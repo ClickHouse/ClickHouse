@@ -1333,10 +1333,12 @@ arrow::Status ArrowFlightServer::DoAction(
             auto query_id = request.info->app_metadata();
             auto result = arrow::flight::CancelFlightInfoResult{arrow::flight::CancelStatus::kNotCancellable};
 
-            if (!query_id.empty())
+            /// The queries of the session are registered under the session context's user.
+            const auto user_name = session->tryGetSessionUserName();
+            if (!query_id.empty() && user_name)
             {
                 auto & process_list = server.context()->getProcessList();
-                auto cancel_result = process_list.sendCancelToQuery(query_id, auth.getUsername());
+                auto cancel_result = process_list.sendCancelToQuery(query_id, *user_name);
                 if (cancel_result == CancellationCode::CancelSent)
                 {
                     result = arrow::flight::CancelFlightInfoResult{arrow::flight::CancelStatus::kCancelled};

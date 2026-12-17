@@ -376,7 +376,7 @@ namespace
         if (engine_args.empty())
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Bad arguments count when creating Redis table engine");
 
-        if (auto named_collection = tryGetNamedCollectionWithOverrides(engine_args, context, true, nullptr, &table_id))
+        if (auto named_collection = tryGetNamedCollectionWithOverrides(engine_args, context, {"host", "port"}, true, nullptr, &table_id))
         {
             validateNamedCollection(
                 *named_collection,

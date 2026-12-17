@@ -453,6 +453,7 @@ The hierarchy of privileges in ClickHouse is shown below:
     - `CREATE HANDLER`
     - `DROP HANDLER`
     - `SHOW HANDLERS`
+  - [`INHERIT TABLE SECRETS`](#inherit-table-secrets)
   - [`INSERT`](#insert)
   - [`INTROSPECTION`](#introspection)
     - `addressToLine`
@@ -946,6 +947,27 @@ GRANT READ ON S3('s3://foo/.*') TO john
 GRANT READ ON S3('s3://bar/.*') TO john
 ```
 
+For `AZURE`, the filter is matched against the URL of the blob, without the query.
+It is the storage account URL (for a connection string, its blob endpoint) with its scheme and host in lower case, then the container and the blob path.
+A port is part of the URL, and a `$`, as in the `$logs` container, has to be escaped in the filter.
+A filter written for the blob path alone has to be rewritten.
+If it starts with the path, like `data/.*`, it matches no blob.
+If it starts with a wildcard, like `.*reports.*`, it can match the storage account URL or the container instead, and then allows every blob of a container named `reports`.
+
+```sql
+GRANT READ ON AZURE('https://myaccount\.blob\.core\.windows\.net/mycontainer/data/.*') TO john
+GRANT READ ON AZURE('http://localhost:10000/devstoreaccount1/mycontainer/.*') TO john
+GRANT READ ON AZURE('https://myaccount\.blob\.core\.windows\.net/[$]logs/.*') TO john
+```
+
+An `abfss://` URL is matched as the URL of the blob endpoint of its account.
+For example, `url('abfss://sales@<account>.dfs.core.windows.net/data/a.csv')` is matched as `https://<account>.blob.core.windows.net/sales/data/a.csv`.
+
+A storage account URL or a container with a character other than an ASCII letter, a digit, `-`, `.`, `_`, `:`, `/` or `$`, or with a dot or empty segment, needs the grant on the whole source.
+So does a blob path that starts with `/` or has a `\`, a dot segment or an empty segment.
+So does a data lake function over an Azure `disk`, because the disk adds a key prefix that the URL does not name.
+So does a OneLake connection string whose `DfsEndpoint`, where writes go, is not the DFS host of its `BlobEndpoint`.
+
 <Warning>
 Source filter takes **regexp** as a parameter, so a grant
 `GRANT READ ON URL('http://www.google.com') TO john;`
@@ -999,6 +1021,27 @@ Allows a user to view secrets in `SHOW` and `SELECT` queries if both
 and
 [`format_display_secrets_in_show_and_select` format setting](/reference/settings/formats/format#format_display_secrets_in_show_and_select)
 are turned on.
+
+### INHERIT TABLE SECRETS {#inherit-table-secrets}
+
+Allows a user to execute `CREATE TABLE ... AS source_table` when the definition of `source_table` has secrets,
+for example a password in the arguments or in the settings of its engine, or a key in an expression.
+`SHOW CREATE TABLE` shows such secrets as `[HIDDEN]`. The new table uses them, though the user cannot see them.
+The new table reads and writes everything these secrets give access to,
+whatever privileges and row policies the user has on `source_table`.
+
+The privilege is granted on the source table. A user who can see the secrets does not need it:
+such a user has the [`displaySecretsInShowAndSelect`](#displaysecretsinshowandselect) privilege, and both the
+[`display_secrets_in_show_and_select` server setting](/reference/settings/server-settings/settings/other#display_secrets_in_show_and_select)
+and the
+[`format_display_secrets_in_show_and_select` format setting](/reference/settings/formats/format#format_display_secrets_in_show_and_select)
+are turned on for the query.
+
+The privilege is checked only if the
+[`inherit_table_secrets_requires_grant`](/reference/settings/server-settings/settings/access-control#access_control_improvements)
+server setting is turned on. Otherwise such a query requires `SELECT` on the source table and no row policies on it.
+
+- `GRANT INHERIT TABLE SECRETS ON db.source_table TO john`
 
 ### NAMED COLLECTION ADMIN {#named-collection-admin}
 

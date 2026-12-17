@@ -23,6 +23,8 @@
 #include <Interpreters/Cache/QueryConditionCache.h>
 #include <Interpreters/Cluster.h>
 #include <Interpreters/ClusterProxy/distributedIndexAnalysis.h>
+#include <Access/EnabledRowPolicies.h>
+#include <Access/Common/RowPolicyDefs.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Storages/StorageProxy.h>
@@ -108,6 +110,19 @@ using namespace DB;
 
 namespace
 {
+/// SELECT row policies of a table, or nullptr when none applies or the combined filter is always true.
+/// A `MergeTree` table has no underlying storages, so only the policies of the table itself matter.
+RowPolicyFilterPtr getEffectiveRowPolicyFilter(const IStorage & storage, const ContextPtr & context)
+{
+    auto storage_id = storage.getStorageID();
+    if (!storage_id.hasDatabase())
+        return nullptr;
+    auto filter = context->getRowPolicyFilter(storage_id.getDatabaseName(), storage_id.getTableName(), RowPolicyFilterType::SELECT_FILTER);
+    if (!filter || filter->isAlwaysTrue())
+        return nullptr;
+    return filter;
+}
+
 template <typename Container, typename Getter>
 size_t countPartitions(const Container & parts, Getter get_partition_id)
 {
@@ -3742,7 +3757,10 @@ ReadFromMergeTree::AnalysisResultPtr ReadFromMergeTree::selectRangesToRead(
             && (!distributed_index_analysis_min_indexes_bytes_to_activate || get_indexes_size() >= distributed_index_analysis_min_indexes_bytes_to_activate)
             /// When `distributed_index_analysis_only_on_coordinator` is set, restrict distributed index analysis to the coordinator (initial query).
             /// Otherwise, subqueries in the predicate (e.g. `IN (SELECT ...)`) on follower replicas would each independently trigger distributed index analysis, causing O(N^2) queries.
-            && (is_initial_query || !settings[Setting::distributed_index_analysis_only_on_coordinator]);
+            && (is_initial_query || !settings[Setting::distributed_index_analysis_only_on_coordinator])
+            /// The replicas analyze the indexes with `mergeTreeAnalyzeIndexes`, which is refused for a user
+            /// whose rows of the table are restricted by a row policy. Such a query analyzes the indexes locally.
+            && !getEffectiveRowPolicyFilter(data, context_);
 
         if (!distributed_index_analysis_enabled)
         {

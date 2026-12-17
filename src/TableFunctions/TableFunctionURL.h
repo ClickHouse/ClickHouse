@@ -47,7 +47,7 @@ public:
 
     static void updateStructureAndFormatArgumentsIfNeeded(ASTs & args, const String & structure_, const String & format_, const ContextPtr & context, bool with_structure)
     {
-        if (auto collection = tryGetNamedCollectionWithOverrides(args, context))
+        if (auto collection = tryGetNamedCollectionWithOverrides(args, context, {"url", "headers"}))
         {
             /// In case of named collection, just add key-value pairs "format='...', structure='...'"
             /// at the end of arguments to override existed format and structure with "auto" values.
@@ -113,7 +113,7 @@ private:
         const std::string & table_name, const String & compression_method_, bool is_insert_query) const override;
 
     const char * getStorageEngineName() const override { return delegate_engine_name; }
-    const String & getFunctionURI() const override { return delegate ? delegate_function_uri : filename; }
+    String getFunctionURI() const override { return delegate ? delegate_function_uri : filename; }
 
     std::optional<String> tryGetFormatFromFirstArgument() override;
 };

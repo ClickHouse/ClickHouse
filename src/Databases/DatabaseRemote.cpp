@@ -591,6 +591,8 @@ StoragePtr DatabaseRemote::fetchTable(const String & table_name, ContextPtr loca
         /* relative_data_path_ = */ String{},
         local_context->getDistributedSettings(),
         LoadingStrictnessLevel::ATTACH,
+        /// The sharding key is synthesized here, not supplied by the user.
+        /* is_fresh_definition = */ false,
         table_cluster,
         /* remote_table_function_ptr_ = */ nullptr,
         /* is_remote_function_ = */ true,
@@ -1041,7 +1043,7 @@ void registerDatabaseRemote(DatabaseFactory & factory)
         String username = "default";
         String password;
 
-        if (auto named_collection = tryGetNamedCollectionWithOverrides(engine_args, args.context))
+        if (auto named_collection = tryGetNamedCollectionWithOverrides(engine_args, args.context, {"host", "port"}))
         {
             validateNamedCollection<ValidateKeysMultiset<ExternalDatabaseEqualKeysSet>>(
                 *named_collection,

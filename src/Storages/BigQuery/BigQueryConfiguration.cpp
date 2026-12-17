@@ -159,7 +159,8 @@ BigQueryConfiguration BigQueryConfiguration::fromArguments(ASTs & args, ContextP
         }
     }
 
-    if (auto named_collection = tryGetNamedCollectionWithOverrides(args, context, /*throw_unknown_collection=*/ true, nullptr, table_id))
+    if (auto named_collection = tryGetNamedCollectionWithOverrides(
+            args, context, /*destination_keys=*/ {"base_url", "storage_api_url", "token_url"}, /*throw_unknown_collection=*/ true, nullptr, table_id))
     {
         configuration = fromNamedCollection(*named_collection);
         /// A collection resolved, so the first argument is the collection name identifier.

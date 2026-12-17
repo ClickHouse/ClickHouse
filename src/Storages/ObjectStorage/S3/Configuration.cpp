@@ -220,14 +220,14 @@ void S3StorageParsedArguments::fromNamedCollection(const NamedCollection & colle
     if (collection_url != raw_collection_url)
     {
         /// Resolving against `s3_base` replaces the stored `url`, which could send the stored credentials to another host.
-        checkNamedCollectionOverride(collection, "url", context);
+        checkNamedCollectionOverride(collection, "url", context, {"url", "metadata_service"});
         url_overridden_by_base_setting = collection_url;
     }
 
     auto filename = collection.getOrDefault<String>("filename", "");
     if (!filename.empty())
         url = S3::URI(
-            std::filesystem::path(collection_url) / filename,
+            appendFilenameToNamedCollectionURL(collection_url, filename),
             settings[Setting::allow_archive_path_syntax],
             /*keep_presigned_query_parameters*/ !settings[Setting::compatibility_s3_presigned_url_query_in_path],
             /*uri_style*/ settings[Setting::s3_uri_style]);
@@ -897,7 +897,7 @@ void S3StorageParsedArguments::fromAST(ASTs & args, ContextPtr context, bool wit
 static void addStructureAndFormatToArgsIfNeededS3(
     ASTs & args, const String & structure_, const String & format_, ContextPtr context, bool with_structure, size_t max_number_of_arguments)
 {
-    if (auto collection = tryGetNamedCollectionWithOverrides(args, context))
+    if (auto collection = tryGetNamedCollectionWithOverrides(args, context, {"url", "metadata_service"}))
     {
         /// In case of named collection, just add key-value pairs "format='...', structure='...'"
         /// at the end of arguments to override existed format and structure with "auto" values.

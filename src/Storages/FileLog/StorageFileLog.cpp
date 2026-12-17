@@ -887,11 +887,14 @@ void registerStorageFileLog(StorageFactory & factory)
         if (args_count != 2)
             throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "Arguments size of StorageFileLog should be 2, path and format name");
 
-        auto path_ast = evaluateConstantExpressionAsLiteral(engine_args[0], args.getContext());
-        auto format_ast = evaluateConstantExpressionAsLiteral(engine_args[1], args.getContext());
+        /// The arguments are expressions of the user who creates the table, so they are evaluated with the context
+        /// of the query, and not with the global context, which is allowed everything: a scalar subquery in an
+        /// argument reads the tables with the grants of that user. The definition keeps the evaluated values.
+        engine_args[0] = evaluateConstantExpressionAsLiteral(engine_args[0], args.getLocalContext());
+        engine_args[1] = evaluateConstantExpressionAsLiteral(engine_args[1], args.getLocalContext());
 
-        auto path = checkAndGetLiteralArgument<String>(path_ast, "path");
-        auto format = checkAndGetLiteralArgument<String>(format_ast, "format");
+        auto path = checkAndGetLiteralArgument<String>(engine_args[0], "path");
+        auto format = checkAndGetLiteralArgument<String>(engine_args[1], "format");
 
         return std::make_shared<StorageFileLog>(
             args.table_id,

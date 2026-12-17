@@ -1268,6 +1268,7 @@ void registerStorageNATS(StorageFactory & factory)
         auto named_collection = tryGetNamedCollectionWithOverrides(
             args.engine_args,
             args.getLocalContext(),
+            /*destination_keys=*/ {"nats_url", "nats_server_list"},
             /*throw_unknown_collection=*/ true,
             /*complex_args=*/ nullptr,
             &args.table_id,

@@ -240,6 +240,8 @@ mergeTreeIndex(database, table [, with_marks = true] [, with_minmax = true])
 | `with_marks`  | Whether include columns with marks to the result. |
 | `with_minmax` | Whether include min-max index to the result.      |
 
+A key expression column needs `SELECT` on the columns it is computed from, and the marks columns need `SELECT` on all physical columns of the table.
+
 ## Returned value {#returned-value}
 
 A table object with columns with values of primary index and min-max index (if enabled) of source table, columns with values of marks (if enabled) for all possible files in data parts of source table and virtual columns:

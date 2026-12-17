@@ -57,6 +57,11 @@ To use the gRPC interface set `grpc_port` in the main [server configuration](/co
     </grpc>
 ```
 
+## Limits {#grpc-limits}
+
+- At most [`max_connections`](/reference/settings/server-settings/settings/max#max_connections) gRPC calls run at a time. A new call is refused when that many calls are running.
+- A streaming call whose first `QueryInfo` does not arrive within [`handshake_timeout_milliseconds`](/reference/settings/server-settings/settings/other#handshake_timeout_milliseconds) is cancelled. A call that fails before authentication, for example with a wrong password, is cancelled in the same way when its client does not receive the error within this time.
+
 ## Built-in client {#grpc-client}
 
 You can write a client in any of the programming languages supported by gRPC using the provided [specification](https://github.com/ClickHouse/ClickHouse/blob/master/src/Server/grpc_protos/clickhouse_grpc.proto).

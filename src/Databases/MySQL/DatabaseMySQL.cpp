@@ -791,6 +791,7 @@ void registerDatabaseMySQL(DatabaseFactory & factory)
         if (auto named_collection = tryGetNamedCollectionWithOverrides(
                 arguments,
                 args.context,
+                /*destination_keys=*/ {"host", "port"},
                 /*throw_unknown_collection=*/ true,
                 /*complex_args=*/ nullptr,
                 /*dependent_table_id=*/ nullptr,

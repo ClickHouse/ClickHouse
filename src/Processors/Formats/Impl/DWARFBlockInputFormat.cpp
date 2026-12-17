@@ -1104,8 +1104,18 @@ void DWARFBlockInputFormat::resetParser()
     units_queue.clear();
     delivery_queue.clear();
     units_in_progress = 0;
-    elf.reset();
+    /// The next input sets only the sections it has, so none of this input's sections may remain.
+    /// They point into `elf` or `file_contents`, so they are reset first.
+    dwarf_context.reset();
     extractor.reset();
+    debug_line_extractor.reset();
+    debug_addr_section.reset();
+    debug_rnglists_extractor.reset();
+    debug_ranges_extractor.reset();
+    elf.reset();
+    file_contents.clear();
+    seen_debug_line_warnings = 0;
+    approx_bytes_read_for_chunk = 0;
 
     IInputFormat::resetParser();
 }

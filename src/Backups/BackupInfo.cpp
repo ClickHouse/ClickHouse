@@ -26,6 +26,21 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
 }
 
+namespace
+{
+
+/// Keys of the named collection of a backup engine that choose where its stored credentials are sent.
+NamedCollectionDestinationKeys getBackupEngineDestinationKeys(const String & backup_engine_name)
+{
+    if (backup_engine_name == "S3")
+        return {"url", "metadata_service"};
+    if (backup_engine_name == "AzureBlobStorage")
+        return {"connection_string", "storage_account_url"};
+    return {};
+}
+
+}
+
 String BackupInfo::toString() const
 {
     ASTPtr ast = toAST();
@@ -507,11 +522,12 @@ NamedCollectionPtr BackupInfo::getNamedCollection(ContextPtr context) const
     /// Apply key-value overrides from the query (e.g., url='...', blob_path='...')
     if (!kv_args.empty())
     {
+        const auto destination_keys = getBackupEngineDestinationKeys(backup_engine_name);
         auto mutable_collection = collection->duplicate();
         auto params_from_query = getParamsMapFromAST(kv_args, context);
         for (const auto & [key, value] : params_from_query)
         {
-            checkNamedCollectionOverride(*collection, key, context);
+            checkNamedCollectionOverride(*collection, key, context, destination_keys);
             /// Marked before the value is written so the mark remembers the replaced stored value.
             mutable_collection->markQueryOverridden(key);
             mutable_collection->setOrUpdate<String>(key, fieldToString(value), {});

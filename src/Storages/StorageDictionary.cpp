@@ -52,6 +52,35 @@ namespace ErrorCodes
 
 namespace
 {
+    /// Keys of the named collection of a dictionary source that choose where its stored credentials are sent.
+    NamedCollectionDestinationKeys getDictionarySourceDestinationKeys(const String & source_type)
+    {
+        /// `secure` chooses the default port when the collection stores no `port`.
+        if (source_type == "clickhouse")
+            return {"host", "port", "secure"};
+        /// A `Host` header chooses the virtual host that receives the stored credentials.
+        if (source_type == "http")
+            return {"url", "endpoint", "headers"};
+        if (source_type == "mongodb")
+            return {"uri", "host", "port"};
+        if (source_type == "mysql" || source_type == "postgresql")
+            return {"host", "port"};
+        if (source_type == "ytsaurus")
+            return {"http_proxy_urls"};
+        return {};
+    }
+
+    /// Keys of the named collection of a dictionary source that choose which data it reads.
+    /// SQL added to the source over a collection that stores one of them requires `SHOW NAMED COLLECTIONS SECRETS`.
+    NamedCollectionDataKeys getDictionarySourceDataKeys(const String & source_type)
+    {
+        if (source_type == "clickhouse" || source_type == "mysql")
+            return {"db", "database", "table", "query", "where"};
+        if (source_type == "postgresql")
+            return {"db", "database", "schema", "table", "query", "where"};
+        return {};
+    }
+
     void checkNamesAndTypesCompatibleWithDictionary(const String & dictionary_name, const ColumnsDescription & columns, const DictionaryStructure & dictionary_structure)
     {
         auto dictionary_names_and_types = StorageDictionary::getNamesAndTypes(dictionary_structure, false);
@@ -401,7 +430,12 @@ void registerStorageDictionary(StorageFactory & factory)
             /// The source type is chosen as in `DictionarySourceFactory::create`.
             const auto & source_type = source_keys.front() == "settings" ? source_keys.back() : source_keys.front();
             checkNamedCollectionOverridesInDictionarySource(
-                *abstract_dictionary_configuration, "dictionary.source." + source_type, local_context);
+                *abstract_dictionary_configuration,
+                "dictionary.source." + source_type,
+                local_context,
+                getDictionarySourceDestinationKeys(source_type),
+                getDictionarySourceDataKeys(source_type),
+                /* applies_dictionary_settings= */ source_type == "clickhouse");
             auto result_storage = std::make_shared<StorageDictionary>(dictionary_id, abstract_dictionary_configuration, local_context);
 
             bool lazy_load = external_dictionaries_loader.isObjectLazy(*abstract_dictionary_configuration, "dictionary")

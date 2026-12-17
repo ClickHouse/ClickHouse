@@ -74,6 +74,10 @@ public:
     /// Returns a reference to the session's ClientInfo.
     const ClientInfo & getClientInfo() const;
 
+    /// Returns the name of the session context's user, which `EXECUTE AS` may have switched from the authenticated user,
+    /// or `std::nullopt` if that user no longer exists.
+    std::optional<String> tryGetSessionUserName() const;
+
     /// Modify the session's ClientInfo.
     void setClientInfo(const ClientInfo & client_info);
     void setClientName(const String & client_name);

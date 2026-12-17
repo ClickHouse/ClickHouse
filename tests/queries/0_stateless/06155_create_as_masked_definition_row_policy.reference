@@ -9,6 +9,8 @@ a row policy applies to it
 a row policy applies to it
 -- copy_ts_target:
 a row policy applies to it
+-- copy_key:
+a row policy applies to it
 -- copy_local:
 MergeTree
 -- copy_no_password:
@@ -28,3 +30,5 @@ URL
 TimeSeries
 -- copy_ts_target_after_drop:
 TimeSeries
+-- copy_key_after_drop:
+MergeTree

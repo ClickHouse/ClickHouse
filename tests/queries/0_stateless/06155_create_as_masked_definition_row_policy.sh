@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Tags: no-fasttest
+# no-fasttest: the fast test does not build the encryption functions
 
 # CREATE TABLE x AS y copies the credentials in the definition of y, which SHOW CREATE TABLE masks.
 # The copy reads through them without the row policies of y, so a user to whom a row policy applies on y,
@@ -31,6 +33,7 @@ client -q "
         METRIC FAMILIES ENGINE = URL('http://user:password@127.0.0.1:1/', 'CSV');
     CREATE TABLE ${db}.ts_target_src ENGINE = TimeSeries
         METRIC FAMILIES ENGINE = URL('http://user:password@127.0.0.1:1/', 'CSV');
+    CREATE TABLE ${db}.key_src (s String, e String DEFAULT encrypt('aes-128-ecb', s, '0123456789abcdef')) ENGINE = MergeTree ORDER BY s;
 "
 
 # the inner table of ts_target_src that holds the masked engine
@@ -40,12 +43,13 @@ ts_inner=$(${CLICKHOUSE_CLIENT} -q "
     WHERE database = '${db}' AND name IN ('.inner_id.metricfamilies.${ts_uuid}', '.inner.metricfamilies.ts_target_src')")
 
 policies="${db}.url_src, ${db}.function_src, ${db}.mv_src, ${db}.ts_src, ${db}.\`${ts_inner}\`,
-          ${db}.local_src, ${db}.url_src_no_password"
+          ${db}.key_src, ${db}.local_src, ${db}.url_src_no_password"
 ${CLICKHOUSE_CLIENT} -q "
     CREATE ROW POLICY p ON ${db}.url_src, ${db}.function_src, ${db}.mv_src, ${db}.local_src, ${db}.url_src_no_password
         FOR SELECT USING id = 1 TO ${user};
     CREATE ROW POLICY p ON ${db}.ts_src FOR SELECT USING metric_name = 'visible' TO ${user};
     CREATE ROW POLICY p ON ${db}.\`${ts_inner}\` FOR SELECT USING metric_family = 'visible' TO ${user};
+    CREATE ROW POLICY p ON ${db}.key_src FOR SELECT USING s = 'a' TO ${user};
     CREATE ROW POLICY p ON ${db}.url_src_open FOR SELECT USING 1 TO ${user};
 "
 
@@ -66,6 +70,7 @@ function try_refused_copies()
     try_copy "copy_ts${1}" ts_src
     # the policy is on an inner table of the source, which a read of the source goes through
     try_copy "copy_ts_target${1}" ts_target_src
+    try_copy "copy_key${1}" key_src
 }
 
 echo "with row policies:"

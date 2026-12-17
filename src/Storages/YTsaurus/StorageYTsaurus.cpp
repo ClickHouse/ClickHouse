@@ -131,7 +131,7 @@ YTsaurusStorageConfiguration StorageYTsaurus::processNamedCollectionResult(
 
 YTsaurusStorageConfiguration StorageYTsaurus::getConfiguration(ASTs engine_args, const YTsaurusSettings & settings, ContextPtr context, const StorageID * table_id)
 {
-    if (auto named_collection = tryGetNamedCollectionWithOverrides(engine_args, context, true, nullptr, table_id))
+    if (auto named_collection = tryGetNamedCollectionWithOverrides(engine_args, context, {"http_proxy_urls"}, true, nullptr, table_id))
     {
         return StorageYTsaurus::processNamedCollectionResult(*named_collection, settings);
     }
