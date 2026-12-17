@@ -4,6 +4,8 @@
 #include <Interpreters/Context_fwd.h>
 #include <Analyzer/IQueryTreeNode.h>
 #include <Common/COW.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Storages/ColumnDefault.h>
 
 #include <functional>
@@ -16,6 +18,7 @@ class Block;
 class NamesAndTypesList;
 struct NameAndTypePair;
 class ColumnsDescription;
+struct ColumnDescription;
 
 class IColumn;
 using ColumnPtr = COW<IColumn>::Ptr;
@@ -47,6 +50,24 @@ std::optional<ActionsDAG> evaluateMissingDefaults(
     ContextPtr context,
     bool save_unneeded_columns = true,
     bool null_as_default = false);
+
+/// Finds the physical columns that the default of a column can read, so that the header given to `evaluateMissingDefaults`
+/// for it holds those instead of all columns of the table. Must not outlive `columns`.
+class ColumnsReadByDefaults
+{
+public:
+    explicit ColumnsReadByDefaults(const ColumnsDescription & columns_);
+
+    /// Inserts into `header` the physical columns other than `column_name` that the default of `column_name` can read,
+    /// itself or through the expressions of the `ALIAS` and `EPHEMERAL` columns it names, which no header holds.
+    /// When it reads none, inserts another physical column, so that `header` is empty only if the table has no other one.
+    void addColumnsReadByDefault(Block & header, const String & column_name) const;
+
+private:
+    const ColumnsDescription & columns;
+    /// The analyzer binds an identifier only to a column whose first name part is one of the identifier's parts.
+    UnorderedMapWithMemoryTracking<String, VectorWithMemoryTracking<const ColumnDescription *>> columns_by_first_part;
+};
 
 /// Tries to convert columns in block to required_columns
 void performRequiredConversions(Block & block, const NamesAndTypesList & required_columns, ContextPtr context,

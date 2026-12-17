@@ -43,15 +43,18 @@
 #include <DataTypes/NestedUtils.h>
 #include <Interpreters/RequiredSourceColumnsVisitor.h>
 #include <Functions/FunctionFactory.h>
+#include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
 #include <Storages/ColumnsDescription.h>
 #include <Storages/StorageInMemoryMetadata.h>
 #include <Storages/StorageDummy.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/checkStackSize.h>
 #include <Common/quoteString.h>
 
 #include <Planner/CollectTableExpressionData.h>
 #include <Planner/Utils.h>
 #include <Planner/PlannerActionsVisitor.h>
+#include <Analyzer/Identifier.h>
 #include <Analyzer/QueryTreeBuilder.h>
 #include <Analyzer/Resolve/QueryAnalyzer.h>
 #include <Analyzer/TableNode.h>
@@ -780,6 +783,84 @@ std::optional<ActionsDAG> evaluateMissingDefaults(
 
     ASTPtr expr_list = defaultRequiredExpressions(header, required_columns, columns, null_as_default);
     return createExpressionsAnalyzer(header, expr_list, save_unneeded_columns, context);
+}
+
+static bool usesFunctionNotBuiltIn(const IAST & ast)
+{
+    if (const auto * function = ast.as<ASTFunction>(); function && !isASTLambdaFunction(*function)
+        && (!FunctionFactory::instance().hasNameOrAlias(function->name) || UserDefinedSQLFunctionFactory::instance().has(function->name)))
+        return true;
+    /// A higher-order function can take a SQL UDF by its bare name: `arrayMap(f, arr)`.
+    if (const auto * identifier = ast.as<ASTIdentifier>(); identifier && UserDefinedSQLFunctionFactory::instance().has(identifier->name()))
+        return true;
+    return std::ranges::any_of(ast.children, [](const ASTPtr & child) { return usesFunctionNotBuiltIn(*child); });
+}
+
+static bool isPhysical(const ColumnDescription & column)
+{
+    return column.default_desc.kind != ColumnDefaultKind::Alias && column.default_desc.kind != ColumnDefaultKind::Ephemeral;
+}
+
+ColumnsReadByDefaults::ColumnsReadByDefaults(const ColumnsDescription & columns_)
+    : columns(columns_)
+{
+    for (const auto & column : columns)
+        columns_by_first_part[Identifier(column.name).at(0)].push_back(&column);
+}
+
+void ColumnsReadByDefaults::addColumnsReadByDefault(Block & header, const String & column_name) const
+{
+    auto add = [&](const ColumnDescription & column)
+    {
+        if (column.name != column_name && !header.has(column.name))
+            header.insert({column.type->createColumn(), column.type, column.name});
+    };
+
+    VectorWithMemoryTracking<const IAST *> expressions;
+    if (const auto & expression = columns.get(column_name).default_desc.expression)
+        expressions.push_back(expression.get());
+    UnorderedSetWithMemoryTracking<String> expanded_columns{column_name};
+
+    while (!expressions.empty())
+    {
+        const IAST & expression = *expressions.back();
+        expressions.pop_back();
+
+        /// A SQL UDF is inlined only by the analyzer here, and its body can read columns no identifier names.
+        if (usesFunctionNotBuiltIn(expression))
+        {
+            for (const auto & column : columns)
+                if (isPhysical(column))
+                    add(column);
+            return;
+        }
+
+        IdentifierNameSet identifiers;
+        expression.collectIdentifierNames(identifiers);
+        UnorderedSetWithMemoryTracking<String> parts;
+        for (const auto & identifier : identifiers)
+            for (const auto & part : Identifier(identifier).getParts())
+                parts.insert(part);
+
+        for (const auto & part : parts)
+        {
+            auto it = columns_by_first_part.find(part);
+            if (it == columns_by_first_part.end())
+                continue;
+
+            for (const auto * column : it->second)
+            {
+                if (isPhysical(*column))
+                    add(*column);
+                else if (column->default_desc.expression && expanded_columns.insert(column->name).second)
+                    expressions.push_back(column->default_desc.expression.get());
+            }
+        }
+    }
+
+    for (auto it = columns.begin(); !header.columns() && it != columns.end(); ++it)
+        if (isPhysical(*it))
+            add(*it);
 }
 
 /// Checks that a type-directed `enumerateStreams` walk over `column` cannot meet a column class
