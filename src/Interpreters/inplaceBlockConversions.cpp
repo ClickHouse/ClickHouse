@@ -60,6 +60,8 @@
 #include <Analyzer/Resolve/QueryAnalyzer.h>
 #include <Analyzer/TableNode.h>
 
+#include <boost/container_hash/hash.hpp>
+
 namespace DB
 {
 
@@ -741,6 +743,35 @@ bool conversionReplacesNullsWithDefault(const DataTypePtr & type_from, const Dat
 namespace
 {
 
+/// `IDataType::equals`, remembered for the pairs of types compared last. An entry holds its types, so that their addresses are
+/// not taken by other types while it is in the cache.
+bool equalsCached(const DataTypePtr & lhs, const DataTypePtr & rhs)
+{
+    if (lhs == rhs)
+        return true;
+
+    struct Entry
+    {
+        DataTypePtr lhs;
+        DataTypePtr rhs;
+        bool equal = false;
+    };
+    using Key = std::pair<const IDataType *, const IDataType *>;
+    static constexpr size_t max_entries = 256;
+    thread_local std::unordered_map<Key, Entry, boost::hash<Key>> cache;
+
+    Key key{lhs.get(), rhs.get()};
+    if (auto it = cache.find(key); it != cache.end())
+        return it->second.equal;
+
+    if (cache.size() >= max_entries)
+        cache.clear();
+
+    bool equal = lhs->equals(*rhs);
+    cache.emplace(key, Entry{lhs, rhs, equal});
+    return equal;
+}
+
 bool isPathUnder(std::string_view path, std::string_view prefix)
 {
     return path.size() > prefix.size() && path.starts_with(prefix) && path[prefix.size()] == '.';
@@ -932,7 +963,7 @@ ConvertibleSubcolumnPrefix getConvertibleSubcolumnPrefix(
         const auto & current = boundaries.back();
         auto rest = rest_of_name(current.size);
 
-        if (rest.empty() || part->equals(*table))
+        if (rest.empty() || equalsCached(part, table))
         {
             accepted = current;
             break;
