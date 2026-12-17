@@ -50,6 +50,7 @@ bool isBoundedByMinMaxIndex(const DataTypePtr & type)
         || which.isDecimal()
         || which.isStringOrFixedString()
         || which.isUUID()
+        || which.isUUID2()
         || which.isIPv4()
         || which.isIPv6();
 }
