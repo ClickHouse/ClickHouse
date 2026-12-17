@@ -2,6 +2,7 @@
 
 #include <map>
 #include <unordered_map>
+#include <tuple>
 #include <unordered_set>
 
 #include <Analyzer/ColumnNode.h>
@@ -1019,6 +1020,19 @@ size_t countColumnReferences(const QueryTreeNodePtr & node, const IQueryTreeNode
     return count;
 }
 
+/// Collect all column nodes in the tree of `node`.
+void collectColumnNodes(const QueryTreeNodePtr & node, std::vector<const ColumnNode *> & result)
+{
+    if (!node)
+        return;
+
+    if (const auto * column_node = node->as<ColumnNode>())
+        result.push_back(column_node);
+
+    for (const auto & child : node->getChildren())
+        collectColumnNodes(child, result);
+}
+
 /// Try to clone the target QueryNode if it IS the join_tree root.
 /// We must clone to avoid modifying shared nodes (e.g., CTEs referenced multiple times).
 /// Returns nullptr if cloning is not possible or not needed.
@@ -1228,6 +1242,73 @@ void SubcolumnPushdownPass::run(QueryTreeNodePtr & query_tree_node, ContextPtr c
     }
 
     std::erase_if(unique_subcolumns, [&](const auto & entry) { return base_columns_still_needed.contains(entry.second->base_column_name); });
+
+    /// The checks above compare columns by their exact names, but two different columns can overlap physically:
+    /// `SELECT getSubcolumn(tt, 'x'), getSubcolumn(tt.x, 'a') FROM (SELECT tt, tt.x FROM t)` would read both `tt.x`
+    /// (pushed down for `tt`) and `tt.x.a` (pushed down for `tt.x`), while `tt.x.a` can be extracted from `tt.x`.
+    /// So a subcolumn is not pushed down if the source still reads a column it is a part of: a projection column that
+    /// stays, a column referenced elsewhere in the source query, or another pushed down subcolumn. If one subcolumn of
+    /// a column is not pushed down, the column stays in the projection, and that can cover other subcolumns in turn.
+    {
+        std::vector<const ColumnNode *> source_column_nodes;
+        collectColumnNodes(cloned_source, source_column_nodes);
+
+        while (true)
+        {
+            std::unordered_set<const IQueryTreeNode *> dropped_projection_nodes;
+            /// (source, name, base column it is pushed down for, empty for the columns that are read anyway)
+            std::vector<std::tuple<const IQueryTreeNode *, String, String>> read_columns;
+            for (const auto & [full_subcolumn_name, access_ptr] : unique_subcolumns)
+            {
+                if (access_ptr->projection_index >= cloned_projection_nodes.size())
+                    continue;
+                const auto * proj_column = cloned_projection_nodes[access_ptr->projection_index]->as<ColumnNode>();
+                if (!proj_column)
+                    continue;
+                dropped_projection_nodes.insert(proj_column);
+                read_columns.emplace_back(
+                    proj_column->getColumnSourceOrNull().get(), proj_column->getColumnName() + "." + access_ptr->subcolumn_name, access_ptr->base_column_name);
+            }
+
+            for (const auto * column_node : source_column_nodes)
+            {
+                if (!dropped_projection_nodes.contains(column_node))
+                    read_columns.emplace_back(column_node->getColumnSourceOrNull().get(), column_node->getColumnName(), String{});
+            }
+
+            /// Subcolumns pushed down for the same column don't cover each other: the column is not read anyway.
+            auto is_covered = [&](const IQueryTreeNode * source, const String & name, const String & base_column_name)
+            {
+                for (const auto & [read_source, read_name, read_base_column_name] : read_columns)
+                {
+                    if (read_source == source && (read_base_column_name.empty() || read_base_column_name != base_column_name) && name.size() > read_name.size() && name.starts_with(read_name) && name[read_name.size()] == '.')
+                        return true;
+                }
+                return false;
+            };
+
+            bool changed = false;
+            for (const auto & [full_subcolumn_name, access_ptr] : unique_subcolumns)
+            {
+                if (base_columns_still_needed.contains(access_ptr->base_column_name)
+                    || access_ptr->projection_index >= cloned_projection_nodes.size())
+                    continue;
+                const auto * proj_column = cloned_projection_nodes[access_ptr->projection_index]->as<ColumnNode>();
+                if (!proj_column)
+                    continue;
+                if (is_covered(proj_column->getColumnSourceOrNull().get(), proj_column->getColumnName() + "." + access_ptr->subcolumn_name, access_ptr->base_column_name))
+                {
+                    base_columns_still_needed.insert(access_ptr->base_column_name);
+                    changed = true;
+                }
+            }
+
+            if (!changed)
+                break;
+
+            std::erase_if(unique_subcolumns, [&](const auto & entry) { return base_columns_still_needed.contains(entry.second->base_column_name); });
+        }
+    }
 
     /// Candidate base columns to drop, mapped to their index in the source projection.
     std::unordered_map<String, size_t> removal_candidates;
