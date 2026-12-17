@@ -3528,9 +3528,9 @@ Maximum length, in bytes, of a query plan step description. Longer descriptions 
     DECLARE(UInt64, log_query_plans_max_size, 1048576, R"(
 Maximum size, in bytes, of the document written to the `query_plan` column of [`system.query_log`](/reference/system-tables/query_log) by [`log_query_plans`](/reference/settings/session-settings/log#log_query_plans).
 
-A query decides how much text its own plan contains: a large `IN` list, a long alias or a folded constant are all rendered into it. This bounds what one query can store on its row, and the document is written into a buffer of this size, so it also bounds what rendering one plan can allocate.
+A query decides how large its own plan is: the number of its steps, and the input columns of its joins, whose names can hold the text of an expression, such as a long literal. This bounds what one query can store on its row, and the document is written into a buffer of this size, so it also bounds what writing one plan can allocate.
 
-A plan that does not fit is not stored truncated, because half a document is not a plan. The column holds the reason instead, as `{"Error": ...}`.
+A plan that does not fit is not stored truncated, because half a document is not a plan. The row has no plan, as when the plan is not logged for another reason, and the server log says why.
 
 `0` means no limit.
 )", EXPERIMENTAL, \

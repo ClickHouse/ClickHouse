@@ -30,6 +30,7 @@
 #include <IO/WriteBufferFromVector.h>
 #include <IO/LimitReadBuffer.h>
 #include <IO/ReadBuffer.h>
+#include <IO/MemoryReadWriteBuffer.h>
 #include <IO/copyData.h>
 
 #include <QueryPipeline/BlockIO.h>
@@ -209,6 +210,7 @@ namespace Setting
     extern const SettingsBool log_formatted_queries;
     extern const SettingsBool log_profile_events;
     extern const SettingsUInt64 log_queries_cut_to_length;
+    extern const SettingsUInt64 log_query_plans_max_size;
     extern const SettingsBool log_queries;
     extern const SettingsMilliseconds log_queries_min_query_duration_ms;
     extern const SettingsLogQueriesType log_queries_min_type;
@@ -938,6 +940,10 @@ static String formatHidingSecretsOnly(const IAST & ast)
     return buf.str();
 }
 
+/// The document is written into a buffer that grows from here up to the limit, rather than
+/// starting at `DBMS_DEFAULT_BUFFER_SIZE`, which every plan would then allocate in full.
+static constexpr size_t PLAN_RENDER_INITIAL_CHUNK_SIZE = 4096;
+
 static void attachQueryPlan(const ContextPtr & context, QueryLogElement & elem)
 {
     auto plan_log_capture = context->getPlanLogCapture();
@@ -952,11 +958,29 @@ static void attachQueryPlan(const ContextPtr & context, QueryLogElement & elem)
     /// log the plan must not fail the query. A plan that is not logged leaves the row without one.
     LockMemoryExceptionInThread lock_memory_exception(VariableContext::Global);
 
+    const size_t max_size = context->getSettingsRef()[Setting::log_query_plans_max_size];
+
     try
     {
+        /// A query decides how large its own plan is, so the document is written into a buffer that
+        /// cannot grow past the limit rather than measured once it already has. `MemoryWriteBuffer`
+        /// throws rather than allocate the chunk that would cross it.
+        MemoryWriteBuffer plan_buffer(max_size, PLAN_RENDER_INITIAL_CHUNK_SIZE);
+        FlatJSONPlanRenderer().render(*captured, plan_buffer);
+        plan_buffer.finalize();
+
         WriteBufferFromString out(elem.query_plan);
-        FlatJSONPlanRenderer().render(*captured, out);
+        copyData(*plan_buffer.tryGetReadBuffer(), out);
         out.finalize();
+    }
+    catch (const WriteBuffer::CurrentBufferExhausted &)
+    {
+        /// A plan over the limit is a query's own doing, not a fault of the server. The exception says
+        /// only that a buffer ran out, naming neither the plan nor the setting, so the message is
+        /// written here instead.
+        elem.query_plan.clear();
+        LOG_INFO(getLogger("executeQuery"),
+            "The query plan is not logged: it does not fit in {} bytes, the limit set by `log_query_plans_max_size`", max_size);
     }
     catch (...)
     {
