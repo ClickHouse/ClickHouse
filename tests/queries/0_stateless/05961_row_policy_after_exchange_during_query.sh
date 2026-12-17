@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Tags: no-replicated-database
+# Tags: no-replicated-database, no-parallel-replicas
 # no-replicated-database: a `Replicated` database refuses a refreshable materialized view without `APPEND` over a non-replicated table.
+# no-parallel-replicas: parallel replicas identify a read by the current name of the table, which the exchange changes during the query.
 
 # `EXCHANGE TABLES`, e.g. by a refresh of a refreshable materialized view, renames a table that a running query holds.
 # The query must still apply the row policies of the name it resolved the table by.
