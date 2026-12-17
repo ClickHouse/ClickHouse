@@ -466,10 +466,15 @@ ASTPtr makeArrayOfDynamicFromText(const ASTPtr & value, const ASTPtr & is_array)
   * hold one - is only parsed when none of its numbers has more digits. The text of a decimal has
   * no trailing zeros. A string of many digits in the array is taken for such a number, so that
   * array is compared as it is, too.
+  *
+  * A nested `Dynamic` may also hold a date, whose text is quoted as the text of a string is, so the
+  * parser would take it for a string, which then equals a string of that text. So an array with a
+  * nested `Dynamic` is only parsed when its text has no quoted string that looks like a date. A
+  * string of that form in the array is taken for a date, so that array is compared as it is, too.
   */
 ASTPtr makeArrayTextIsExact(const ASTPtr & value)
 {
-    return makeASTFunction(
+    auto has_no_long_number = makeASTFunction(
         "or",
         makeASTFunction(
             "not",
@@ -480,6 +485,33 @@ ASTPtr makeArrayTextIsExact(const ASTPtr & value)
                 "match",
                 makeASTFunction("toString", value->clone()),
                 makeLiteral(Field(String(R"((?:^|[^0-9.])0*\.?0*[1-9](?:\.?[0-9]){15})"))))));
+    auto has_no_date = makeASTFunction(
+        "or",
+        makeASTFunction("not", makeASTFunction("match", makeASTFunction("dynamicType", value->clone()), makeLiteral(Field(String("Dynamic"))))),
+        makeASTFunction(
+            "not",
+            makeASTFunction(
+                "match", makeASTFunction("toString", value->clone()), makeLiteral(Field(String(R"('[0-9]{4}-[0-9]{2}-[0-9]{2})"))))));
+    return makeASTFunction("and", std::move(has_no_long_number), std::move(has_no_date));
+}
+
+/** Whether the `Dynamic` `value` holds an array that is converted to an `Array(Dynamic)` through its
+  * text, see `makeArrayOfDynamicFromText`: an array of numbers, strings, booleans and nulls, also in
+  * nested arrays, because the text of a document or a date would be parsed as another type - a date is
+  * written quoted, as a string is - and only when its text is exact, see `makeArrayTextIsExact`.
+  * `prefix` is the start of the name of the type it must hold. `value` is referred to several times.
+  */
+ASTPtr makeIsArrayConvertedThroughText(const ASTPtr & value, const char * prefix)
+{
+    const auto type = [](const char * name) { return makeLiteral(Field(String(name))); };
+    return makeASTFunction(
+        "and",
+        makeASTFunction("startsWith", makeASTFunction("dynamicType", value->clone()), type(prefix)),
+        makeASTFunction(
+            "match",
+            makeASTFunction("dynamicType", value->clone()),
+            type(R"(^Array\((?:Array\(|Nullable\(|LowCardinality\(|Dynamic|Nothing|String|Bool|U?Int\d+|B?Float\d+|Decimal\d*\(\d+,[ ]\d+\)|\))*$)")),
+        makeArrayTextIsExact(value));
 }
 
 /** The `Dynamic` element `element` of an array in the form of `makeCanonicalDynamicNumber`, where an
@@ -493,13 +525,7 @@ ASTPtr makeArrayTextIsExact(const ASTPtr & value)
 ASTPtr makeCanonicalDynamicElement(const ASTPtr & element)
 {
     const auto type = [](const char * name) { return makeLiteral(Field(String(name))); };
-    auto is_array = makeASTFunction(
-        "and",
-        makeASTFunction(
-            "match",
-            makeASTFunction("dynamicType", element->clone()),
-            type(R"(^Array\((?:Array\(|Nullable\(|LowCardinality\(|Dynamic|Nothing|String|Bool|U?Int\d+|B?Float\d+|Decimal\d*\(\d+,[ ]\d+\)|\))*$)")),
-        makeArrayTextIsExact(element));
+    auto is_array = makeIsArrayConvertedThroughText(element, "Array(");
     return makeASTFunction(
         "if",
         is_array->clone(),
@@ -539,10 +565,13 @@ ASTPtr makeCanonicalDynamicValue(const ASTPtr & value)
                 makeASTFunction("CAST", makeASTFunction("array"), type("Dynamic")),
                 makeASTFunction("if", is_array(), dynamic->clone(), std::move(wrapped))),
             type("Array(Dynamic)"));
+        /// Only an array of arrays of the values whose text keeps their types is converted through its
+        /// text, see `makeIsArrayConvertedThroughText`: a date there would become a string.
+        auto converted_through_text = makeIsArrayConvertedThroughText(dynamic, "Array(Array(");
         auto elements = makeASTFunction(
             "if",
-            is_array_of_arrays->clone(),
-            makeArrayOfDynamicFromText(dynamic, is_array_of_arrays),
+            converted_through_text->clone(),
+            makeArrayOfDynamicFromText(dynamic, converted_through_text),
             std::move(other_elements));
         const std::string parameter = "__mongo_canonical_value_" + std::to_string(with_value_depth);
         auto canonical = makeASTFunction(
@@ -555,10 +584,10 @@ ASTPtr makeCanonicalDynamicValue(const ASTPtr & value)
                 makeASTFunction("CAST", canonical_elements->clone(), type("Dynamic")),
                 makeASTFunction("arrayElement", canonical_elements->clone(), makeLiteral(Field(UInt64(1)))));
         });
-        /// An array of arrays whose text is not exact is compared as it is, see `makeArrayTextIsExact`.
+        /// Any other array of arrays is compared as it is, see `makeIsArrayConvertedThroughText`.
         return makeASTFunction(
             "if",
-            makeASTFunction("and", is_array_of_arrays->clone(), makeASTFunction("not", makeArrayTextIsExact(dynamic))),
+            makeASTFunction("and", is_array_of_arrays->clone(), makeASTFunction("not", std::move(converted_through_text))),
             dynamic->clone(),
             std::move(result));
     });
@@ -1576,23 +1605,27 @@ bool isMongoBooleanExpression(const rapidjson::Value & value)
     return !results.empty() && std::ranges::all_of(results, [](const auto * result) { return isMongoBooleanExpression(*result); });
 }
 
-/** Whether the aggregation expression `value` may answer a boolean in some rows and something else in
-  * others: a `$cond` or `$switch` with a boolean result and another one, which is translated to a
-  * `Dynamic`, see `makeMongoConditionalResults`.
+/** Whether the aggregation expression `value` is an operator that never answers a boolean: one that
+  * answers a number, a string, a date or an array whatever its operands are, such as `{"$add": [...]}`.
   */
-bool mayBeMongoBooleanExpression(const rapidjson::Value & value)
+bool isMongoNonBooleanOperator(const rapidjson::Value & value)
 {
-    if (isMongoBooleanExpression(value))
-        return false;
-    const auto results = getMongoConditionalResults(value);
-    return std::ranges::any_of(
-        results, [](const auto * result) { return isMongoBooleanExpression(*result) || mayBeMongoBooleanExpression(*result); });
+    static const UnorderedSetWithMemoryTracking<std::string_view> non_boolean_operators
+        = {"$abs", "$add", "$ceil", "$concat", "$concatArrays", "$exp", "$floor", "$mod", "$multiply", "$range", "$reverseArray",
+           "$round", "$strLenBytes", "$strLenCP", "$trunc", "$cmp", "$dateAdd", "$dateDiff", "$dateFromString", "$dateSubtract",
+           "$dateToString", "$dateTrunc", "$divide", "$indexOfArray", "$indexOfBytes", "$indexOfCP", "$ln", "$log", "$log10",
+           "$ltrim", "$rtrim", "$trim", "$pow", "$rand", "$replaceAll", "$replaceOne", "$setDifference", "$setIntersection",
+           "$setUnion", "$size", "$split", "$sqrt", "$substr", "$substrBytes", "$substrCP", "$subtract", "$toDate", "$toDecimal",
+           "$toDouble", "$toInt", "$toLong", "$toLower", "$toString", "$toUpper", "$map", "$filter", "$slice"};
+    return value.IsObject() && value.MemberCount() == 1 && non_boolean_operators.contains(stringView(value.MemberBegin()->name));
 }
 
 /** Whether the aggregation expression `value` may answer a boolean, which is not known before the
   * query is analyzed, or before it is run: a boolean, an operator answering one, a field or a
-  * variable, any other operator, and a conditional with such a result. A number, a string, a
-  * `null`, an array, and an Extended JSON constant other than a boolean do not.
+  * variable, any other operator that may answer the value of a field - `$arrayElemAt` of an array of
+  * booleans, say - and a conditional with such a result. A number, a string, a `null`, an array, an
+  * Extended JSON constant other than a boolean, and an operator that never answers a boolean (see
+  * `isMongoNonBooleanOperator`) do not.
   */
 bool mayHoldMongoBoolean(const rapidjson::Value & value)
 {
@@ -1610,7 +1643,7 @@ bool mayHoldMongoBoolean(const rapidjson::Value & value)
     const auto results = getMongoConditionalResults(value);
     if (!results.empty())
         return std::ranges::any_of(results, [](const auto * result) { return mayHoldMongoBoolean(*result); });
-    return true;
+    return !isMongoNonBooleanOperator(value);
 }
 
 /** The translation of `value`, wrapped in `toBool` when it always answers a boolean that is not a
@@ -1625,83 +1658,191 @@ ASTPtr parseMarkingBoolean(const rapidjson::Value & value)
     return result;
 }
 
+/** A result of a conditional nested as a result into an enclosing one, whose conversion to `Dynamic`
+  * the outermost of them decides, see `makeMongoConditionalResults`: the condition under which it is
+  * converted (`nullptr` for a result that is a conditional itself, whose own results are converted),
+  * and its translation, made while the condition was built.
+  */
+struct MongoConditionalLeaf
+{
+    ASTPtr converts;
+    ASTPtr translated;
+};
+
+/// The results of the conditionals being translated, see `makeMongoConditionalResults`, by their JSON.
+thread_local UnorderedMapWithMemoryTracking<const rapidjson::Value *, MongoConditionalLeaf> mongo_conditional_leaves;
+
+/** The results of the conditional whose results are `results`, and of the conditionals among them
+  * at any depth, that are not conditionals themselves - the leaves - appended to `leaves`. Each of
+  * `results` and of the nested results is appended to `all`.
+  */
+void collectMongoConditionalLeaves(
+    const VectorWithMemoryTracking<const rapidjson::Value *> & results,
+    VectorWithMemoryTracking<const rapidjson::Value *> & leaves,
+    VectorWithMemoryTracking<const rapidjson::Value *> & all)
+{
+    for (const auto * result : results)
+    {
+        all.push_back(result);
+        const auto nested = getMongoConditionalResults(*result);
+        if (nested.empty())
+            leaves.push_back(result);
+        else
+            collectMongoConditionalLeaves(nested, leaves, all);
+    }
+}
+
+/// `value` converted to `Dynamic`, where an integer literal goes into it as an `Int64`, as a wire insert stores it.
+ASTPtr makeMongoDynamicResult(const ASTPtr & value)
+{
+    ASTPtr result = value->clone();
+    if (const auto * literal = value->as<ASTLiteral>())
+    {
+        const auto & field = literal->value;
+        if (field.getType() == Field::Types::Int64
+            || (field.getType() == Field::Types::UInt64 && field.safeGet<UInt64>() <= static_cast<UInt64>(std::numeric_limits<Int64>::max())))
+            result = makeASTFunction("CAST", std::move(result), makeLiteral(Field(String("Int64"))));
+    }
+    return makeASTFunction("CAST", std::move(result), makeLiteral(Field(String("Dynamic"))));
+}
+
+/** The leaf `value` of a conditional, converted to `Dynamic` when `converts` holds - a constant -
+  * and as it is otherwise, see `makeMongoConditionalResults`. A literal or a field is cheap to refer
+  * to: it is taken by a constant index from a tuple of both forms, which the analyzer folds. Any other
+  * expression is converted to the type `converts` chooses, so it is evaluated only once.
+  */
+ASTPtr makeMongoConditionalLeaf(const ASTPtr & value, const ASTPtr & converts)
+{
+    if (const auto * literal = converts->as<ASTLiteral>(); literal && literal->value == Field(true))
+        return makeMongoDynamicResult(value);
+    if (value->as<ASTLiteral>() || value->as<ASTIdentifier>())
+    {
+        auto index = makeASTFunction("if", converts->clone(), makeLiteral(Field(UInt64(1))), makeLiteral(Field(UInt64(2))));
+        return makeASTFunction("tupleElement", makeASTFunction("tuple", makeMongoDynamicResult(value), value->clone()), std::move(index));
+    }
+    return makeASTFunction(
+        "CAST",
+        value->clone(),
+        makeASTFunction("if", converts->clone(), makeLiteral(Field(String("Dynamic"))), makeASTFunction("toTypeName", value->clone())));
+}
+
 /** The translated results of a `$cond`, `$switch` or `$ifNull`, whose JSON are `results`. When one of
   * them may be a boolean and another one is not one, all of them are converted to `Dynamic`, each keeping
   * the type of its own value: the common type of a `Bool` and a number is a number or a `Bool`, so an
   * `if` would convert the chosen value even when the boolean is in a result that is not chosen.
   * An integer literal goes into the `Dynamic` as an `Int64`, as a wire insert stores it.
+  *
+  * The conditionals among the results, at any depth, are converted together with the outermost one,
+  * whose results they are, so the decision covers their results too - the leaves, see
+  * `collectMongoConditionalLeaves` - and is made once, see `mongo_conditional_leaves`: a nested
+  * conditional that answers a `Bool` field must not have the outer `if` convert it to a number.
+  * A leaf that always answers a boolean converts all of them right away. A leaf that may answer one -
+  * a field, or an operator such as `$arrayElemAt` of an array of booleans, see `mayHoldMongoBoolean` -
+  * is only told from a number by its type, so the categories of the types of the leaves (see
+  * `makeMongoTypeCategory`) are compared, in a constant that the analyzer folds, and the leaves are
+  * converted when they mix a boolean with something else. A `NULL` and a string literal have no
+  * category and do not count. Each leaf is referred to a constant number of times, so the size of
+  * the query grows linearly with the nesting.
   */
 ASTs makeMongoConditionalResults(const VectorWithMemoryTracking<const rapidjson::Value *> & results)
 {
+    /// A conditional nested into an enclosing one, which has decided for its results already.
+    if (!results.empty() && mongo_conditional_leaves.contains(results.front()))
+    {
+        ASTs translated;
+        translated.reserve(results.size());
+        for (const auto * result : results)
+        {
+            const auto & leaf = mongo_conditional_leaves.at(result);
+            if (!leaf.converts)
+                translated.push_back(parseMarkingBoolean(*result));
+            else
+                translated.push_back(makeMongoConditionalLeaf(leaf.translated, leaf.converts));
+        }
+        return translated;
+    }
+
+    VectorWithMemoryTracking<const rapidjson::Value *> leaves;
+    VectorWithMemoryTracking<const rapidjson::Value *> all;
+    collectMongoConditionalLeaves(results, leaves, all);
+
+    const bool all_boolean = std::ranges::all_of(results, [](const auto * result) { return isMongoBooleanExpression(*result); });
+    const bool any_boolean = std::ranges::any_of(leaves, [](const auto * leaf) { return isMongoBooleanExpression(*leaf); });
+    const bool any_may_be_boolean = std::ranges::any_of(leaves, [](const auto * leaf) { return mayHoldMongoBoolean(*leaf); });
+
+    if (all_boolean || (!any_boolean && (!any_may_be_boolean || leaves.size() < 2)))
+    {
+        ASTs translated;
+        translated.reserve(results.size());
+        for (const auto * result : results)
+            translated.push_back(parseMarkingBoolean(*result));
+        return translated;
+    }
+
+    ASTs translated_leaves;
+    translated_leaves.reserve(leaves.size());
+    for (const auto * leaf : leaves)
+        translated_leaves.push_back(parseMarkingBoolean(*leaf));
+
+    ASTPtr converts = makeLiteral(Field(false));
+    if (any_boolean)
+        converts = makeLiteral(Field(true));
+    else
+    {
+        auto categories = makeASTFunction("array");
+        for (const auto & value : translated_leaves)
+        {
+            if (const auto * literal = value->as<ASTLiteral>())
+            {
+                const auto type = literal->value.getType();
+                if (type == Field::Types::Null || type == Field::Types::String)
+                    continue;
+            }
+            categories->arguments->children.push_back(makeMongoTypeCategory(makeASTFunction("toTypeName", value->clone())));
+        }
+        if (categories->arguments->children.size() >= 2)
+            converts = makeASTFunction(
+                "match",
+                makeASTFunction("arrayStringConcat", makeASTFunction("arrayDistinct", std::move(categories)), makeLiteral(Field(String("|")))),
+                makeLiteral(Field(String(R"(Bool.*\||\|.*Bool)"))));
+    }
+
+    if (const auto * literal = converts->as<ASTLiteral>(); literal && literal->value == Field(false))
+    {
+        /// Nothing is converted: the results are translated as they are, nested conditionals too.
+        ASTs translated;
+        translated.reserve(results.size());
+        for (const auto * result : results)
+            translated.push_back(parseMarkingBoolean(*result));
+        return translated;
+    }
+
+    SCOPE_EXIT({
+        for (const auto * result : all)
+            mongo_conditional_leaves.erase(result);
+    });
+    for (const auto * result : all)
+        mongo_conditional_leaves.emplace(result, MongoConditionalLeaf{});
+    for (size_t i = 0; i < leaves.size(); ++i)
+        mongo_conditional_leaves[leaves[i]] = MongoConditionalLeaf{converts, std::move(translated_leaves[i])};
+
     ASTs translated;
     translated.reserve(results.size());
     for (const auto * result : results)
-        translated.push_back(parseMarkingBoolean(*result));
-
-    const bool all_boolean = std::ranges::all_of(results, [](const auto * result) { return isMongoBooleanExpression(*result); });
-    const bool any_boolean = std::ranges::any_of(
-        results, [](const auto * result) { return isMongoBooleanExpression(*result) || mayBeMongoBooleanExpression(*result); });
-    const auto to_dynamic = [](const ASTPtr & value)
     {
-        ASTPtr result = value->clone();
-        if (const auto * literal = value->as<ASTLiteral>())
-        {
-            const auto & field = literal->value;
-            if (field.getType() == Field::Types::Int64
-                || (field.getType() == Field::Types::UInt64 && field.safeGet<UInt64>() <= static_cast<UInt64>(std::numeric_limits<Int64>::max())))
-                result = makeASTFunction("CAST", std::move(result), makeLiteral(Field(String("Int64"))));
-        }
-        return makeASTFunction("CAST", std::move(result), makeLiteral(Field(String("Dynamic"))));
-    };
-
-    if (all_boolean)
-        return translated;
-    if (any_boolean)
-    {
-        for (auto & value : translated)
-            value = to_dynamic(value);
-        return translated;
+        const auto & leaf = mongo_conditional_leaves.at(result);
+        if (!leaf.converts)
+            translated.push_back(parseMarkingBoolean(*result));
+        else
+            translated.push_back(makeMongoConditionalLeaf(leaf.translated, leaf.converts));
     }
-
-    /** A field may be a `Bool` too, which only its type tells. When every result is a literal or a
-      * field - cheap to refer to several times - and the categories of their types (see
-      * `makeMongoTypeCategory`) mix a boolean with something else, every result is converted to
-      * `Dynamic`, by a constant index into a tuple of both forms, which the analyzer folds, so that
-      * the type of the result is the type of the chosen form. A `NULL` and a string literal have no
-      * category and do not count.
-      */
-    const bool only_literals_and_fields = std::ranges::all_of(
-        translated, [](const ASTPtr & value) { return value->as<ASTLiteral>() || value->as<ASTIdentifier>(); });
-    const bool has_field = std::ranges::any_of(translated, [](const ASTPtr & value) { return value->as<ASTIdentifier>() != nullptr; });
-    if (translated.size() < 2 || !only_literals_and_fields || !has_field)
-        return translated;
-
-    auto categories = makeASTFunction("array");
-    for (const auto & value : translated)
-    {
-        if (const auto * literal = value->as<ASTLiteral>())
-        {
-            const auto type = literal->value.getType();
-            if (type == Field::Types::Null || type == Field::Types::String)
-                continue;
-        }
-        categories->arguments->children.push_back(makeMongoTypeCategory(makeASTFunction("toTypeName", value->clone())));
-    }
-    if (categories->arguments->children.size() < 2)
-        return translated;
-    auto converts_boolean = makeASTFunction(
-        "match",
-        makeASTFunction("arrayStringConcat", makeASTFunction("arrayDistinct", std::move(categories)), makeLiteral(Field(String("|")))),
-        makeLiteral(Field(String(R"(Bool.*\||\|.*Bool)"))));
-    auto index = makeASTFunction("if", std::move(converts_boolean), makeLiteral(Field(UInt64(1))), makeLiteral(Field(UInt64(2))));
-    for (auto & value : translated)
-        value = makeASTFunction("tupleElement", makeASTFunction("tuple", to_dynamic(value), value), index->clone());
     return translated;
 }
 
 /** The arguments of the arithmetic operator `name`, see `withNumericOperand`. An expression that
-  * always answers a boolean is rejected right away, as a boolean literal is. A conditional that may
-  * answer a boolean - also from a field - is checked by its type, and when it is a `Dynamic` (see
+  * always answers a boolean is rejected right away, as a boolean literal is. Any other operator that
+  * may answer a boolean (see `mayHoldMongoBoolean`) - a conditional with a field among its results,
+  * `$arrayElemAt` of an array of booleans - is checked by its type, and when it is a `Dynamic` (see
   * `makeMongoConditionalResults`), throws in the rows where it holds a `Bool`, see
   * `withNumericCheck`: ClickHouse takes a `Bool` for the `UInt8` `0` or `1`.
   */
@@ -1725,7 +1866,8 @@ ASTs parseNumericArguments(const rapidjson::Value & value, std::string_view name
     for (size_t i = 0; i < arguments.size(); ++i)
     {
         arguments[i] = withNumericOperand(std::move(arguments[i]), name);
-        if (!getMongoConditionalResults(*operands[i]).empty() && mayHoldMongoBoolean(*operands[i]))
+        /// A field is checked by `withNumericOperand` already.
+        if (operands[i]->IsObject() && mayHoldMongoBoolean(*operands[i]))
             arguments[i] = withValue(std::move(arguments[i]), [&](const ASTPtr & operand) { return withNumericCheck(operand, message); });
     }
     return arguments;

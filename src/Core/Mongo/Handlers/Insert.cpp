@@ -140,6 +140,28 @@ void recordDatePrecision(
     precision.has_time_of_day = precision.has_time_of_day || scale > 0 || text.substr(11, 8) != "00:00:00";
 }
 
+/** Records the precision of the `$date` values at any depth of `value` - an element of an array of
+  * the field `name` that is not a wrapper itself, such as an inner array - see `recordDatePrecision`.
+  * The column of the field is an array of arrays then, whose dates `checkValuesFitColumns` checks too.
+  */
+void recordNestedDatePrecisions(
+    const rapidjson::Value & value,
+    const String & name,
+    rapidjson::Document::AllocatorType & allocator,
+    std::map<String, DatePrecision> & date_precisions)
+{
+    if (isMongoExtendedJSONWrapper(value))
+    {
+        auto [type, converted] = convertMongoExtendedJSONWrapper(value, name, allocator);
+        recordDatePrecision(name, type, converted, date_precisions);
+    }
+    else if (value.IsArray())
+    {
+        for (const auto & element : value.GetArray())
+            recordNestedDatePrecisions(element, name, allocator, date_precisions);
+    }
+}
+
 /** Converts the Extended JSON wrappers among the elements of an array. When every element is a
   * wrapper of one and the same type, that type is returned so the column becomes an array of it -
   * an array of `$date` values becomes `Array(DateTime64(3, 'UTC'))`; otherwise the elements keep
@@ -177,6 +199,7 @@ std::optional<String> convertWrappersInArray(
         else
         {
             all_wrappers = false;
+            recordNestedDatePrecisions(element, field_name, allocator, date_precisions);
             rapidjson::Value converted = convertMongoExtendedJSONWrappersDeep(element, field_name, allocator);
             out.PushBack(converted, allocator);
         }
