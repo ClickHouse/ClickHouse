@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Tags: no-asan, no-tsan, no-msan
+# no-asan, no-tsan, no-msan: the memory tracker does not count `operator new` under these sanitizers, as in
+# 00877_memory_limit_for_new_delete.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
