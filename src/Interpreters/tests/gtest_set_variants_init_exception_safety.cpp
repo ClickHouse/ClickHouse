@@ -197,7 +197,8 @@ TEST(Set, NullMarkerFollowsSuccessfulKeyInsertion)
     first_key_set.setHeader({ColumnWithTypeAndName(string_type->createColumn(), string_type, "x")});
 
     auto first_key = string_type->createColumn();
-    first_key->insert(Field(String(1024, 'x')));
+    /// Exceed the initial `Arena` chunk so insertion must request tracked memory.
+    first_key->insert(Field(String(64 * 1024, 'x')));
     Columns first_key_columns{std::move(first_key)};
     SetKeyColumns first_key_holder;
     first_key_holder.key_columns.reserve(1);
