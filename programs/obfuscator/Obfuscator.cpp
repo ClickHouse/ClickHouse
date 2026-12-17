@@ -1,7 +1,15 @@
 #include <Common/Obfuscator/Obfuscator.h>
 
 #include <Interpreters/Context.h>
+#include <AggregateFunctions/registerAggregateFunctions.h>
+#include <Databases/registerDatabases.h>
+#include <Dictionaries/registerDictionaries.h>
 #include <Formats/registerFormats.h>
+#include <Functions/registerFunctions.h>
+#include <Interpreters/SecretArgumentsRegistry.h>
+#include <Storages/registerStorages.h>
+#include <TableFunctions/registerTableFunctions.h>
+#include <WindowFunctions/registerWindowFunctions.h>
 #include <Formats/ReadSchemaUtils.h>
 #include <Processors/Formats/IInputFormat.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
@@ -105,8 +113,15 @@ try
     });
 
     registerFormats();
-    /// No engine is registered, so the secrets of their arguments are shown.
-    setSecretArgumentsFinder(&NoSecretArgumentsFinder::instance());
+    /// Hiding the secrets of engine arguments needs the engines, which declare them.
+    registerFunctions();
+    registerAggregateFunctions();
+    registerWindowFunctions();
+    registerTableFunctions();
+    registerDatabases();
+    registerStorages();
+    registerDictionaries();
+    setSecretArgumentsFinder(&SecretArgumentsRegistry::instance());
 
     po::options_description description = createOptionsDescription("Options", getTerminalWidth());
     description.add_options()
