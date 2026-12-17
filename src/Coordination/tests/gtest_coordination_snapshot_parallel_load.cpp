@@ -692,7 +692,7 @@ TEST(SnapshotableHashMapLoad, InsertBatchesParallel)
 
     const auto make_batches = [&](IntTable & table)
     {
-        std::vector<IntTable::Batch> batches(num_batches);
+        DB::VectorWithMemoryTracking<IntTable::Batch> batches(num_batches);
         for (size_t b = 0; b < num_batches; ++b)
             for (const auto & [key, value] : batches_data[b])
                 addToBatch(table, batches[b], key, value);

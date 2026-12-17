@@ -2,6 +2,8 @@
 #include <Common/HashTable/HashMap.h>
 #include <Common/ArenaUtils.h>
 #include <Coordination/ParallelScatter.h>
+#include <Common/AllocatorWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/logger_useful.h>
 #include <base/sanitizer_defs.h>
 #include <base/scope_guard.h>
@@ -462,7 +464,7 @@ public:
     {
         List list;
         /// `hashKey` of each element of `list`, in the same order.
-        std::vector<size_t> hashes;
+        VectorWithMemoryTracking<size_t> hashes;
         /// Key size plus value size of the elements, as `approximate_data_size` counts them.
         uint64_t data_size = 0;
 
@@ -525,7 +527,7 @@ public:
     /// same time, wait for all of them, and rethrow the first exception.
     /// If it throws, elements can be in the list but not in the index: the table must be destroyed.
     template <typename RunParallel>
-    size_t insertBatchesParallel(std::vector<Batch> & batches, size_t threads, RunParallel && run_parallel)
+    size_t insertBatchesParallel(VectorWithMemoryTracking<Batch> & batches, size_t threads, RunParallel && run_parallel)
     {
         checkCanLoad();
 
@@ -570,10 +572,10 @@ public:
         /// Not initialized: the scatter constructs each item once. (`new Item[total]` would run the
         /// default constructor of the list iterator, which writes every item.)
         static_assert(std::is_trivially_destructible_v<Item>);
-        std::allocator<Item> item_allocator;
+        AllocatorWithMemoryTracking<Item> item_allocator;
         Item * items = item_allocator.allocate(total);
         SCOPE_EXIT(item_allocator.deallocate(items, total));
-        std::vector<size_t> range_begin;
+        VectorWithMemoryTracking<size_t> range_begin;
         {
             /// The scatter works on units of consecutive batches, so that its table does not grow with
             /// the number of batches.
@@ -616,14 +618,14 @@ public:
             list.splice(list.end(), batch.list);
             approximate_data_size.fetch_add(batch.data_size, std::memory_order_relaxed);
             batch.data_size = 0;
-            std::vector<size_t>().swap(batch.hashes);
+            decltype(batch.hashes)().swap(batch.hashes);
         }
 
         /// Fill the cells: each job inserts the elements of its ranges. A probe stops at the end of its
         /// range, so a job never writes a cell of another range. An element that does not fit before
         /// the end of its range, a duplicate key and the zero key are deferred.
         const size_t num_jobs = std::min(num_ranges, threads * jobs_per_thread);
-        std::vector<std::vector<size_t>> deferred(num_jobs);
+        VectorWithMemoryTracking<VectorWithMemoryTracking<size_t>> deferred(num_jobs);
         run_parallel(num_jobs, [&](size_t job)
         {
             const auto [range_first, range_last] = ParallelScatter::slice(job, num_jobs, num_ranges);

@@ -3,6 +3,8 @@
 
 #include <atomic>
 #include <Common/CopyableAtomic.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/ZooKeeper/IKeeper.h>
 #include <Coordination/ACLMap.h>
 #include <Coordination/KeeperCommon.h>
@@ -79,7 +81,7 @@ struct KeeperSnapshotReader
         size_t nodes_left_in_chunk = 0;
         /// ACL usage of the nodes read by a chunked stream, added to `parent.acl_map` by
         /// `finishStreams`, so that the streams do not contend for the map.
-        std::unordered_map<ACLId, uint64_t> acl_usage;
+        UnorderedMapWithMemoryTracking<ACLId, uint64_t> acl_usage;
 
         Stream(KeeperSnapshotReader & parent_, bool chunked_) : parent(parent_), in(chunked_ ? nullptr : parent.in.get()), chunked(chunked_) {}
     };
@@ -169,7 +171,7 @@ private:
 
     /// Set by `detectChunks` for a chunked snapshot.
     nuraft::ptr<nuraft::buffer> source;
-    std::vector<ChunkInfo> chunks;
+    VectorWithMemoryTracking<ChunkInfo> chunks;
     size_t tail_offset = 0;
     size_t tail_compressed_size = 0;
 

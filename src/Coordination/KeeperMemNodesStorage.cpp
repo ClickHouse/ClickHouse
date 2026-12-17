@@ -7,7 +7,9 @@
 #include <Coordination/ParallelScatter.h>
 #include <Common/CurrentMetrics.h>
 #include <Common/Stopwatch.h>
+#include <Common/LockMemoryExceptionInThread.h>
 #include <Common/ThreadPool.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/getNumberOfCPUCoresToUse.h>
 #include <Common/logger_useful.h>
@@ -17,6 +19,7 @@
 
 #include <atomic>
 #include <filesystem>
+#include <optional>
 #include <set>
 #include <unordered_set>
 #include <mutex>
@@ -77,6 +80,11 @@ void runParallel(size_t threads, size_t num_jobs, Job && job)
         return;
     }
 
+    /// The jobs keep the block of memory exceptions of the caller, e.g. a follower applies a snapshot
+    /// on a NuRaft thread that must not throw them.
+    const bool block_memory_exceptions = LockMemoryExceptionInThread::isBlocked(VariableContext::Global, /*fault_injection=*/ false);
+    const bool block_fault_injections = LockMemoryExceptionInThread::isBlocked(VariableContext::Global, /*fault_injection=*/ true);
+
     ThreadPool pool(
         CurrentMetrics::KeeperSnapshotLoadThreads,
         CurrentMetrics::KeeperSnapshotLoadThreadsActive,
@@ -85,9 +93,12 @@ void runParallel(size_t threads, size_t num_jobs, Job && job)
         /*max_free_threads_*/ 0,
         /*queue_size_*/ 0);
     for (size_t i = 0; i < num_jobs; ++i)
-        pool.scheduleOrThrowOnError(NamedJob{ThreadName::KEEPER_SNAPSHOT_LOAD, [&job, i]
+        pool.scheduleOrThrowOnError(NamedJob{ThreadName::KEEPER_SNAPSHOT_LOAD, [&job, i, block_memory_exceptions, block_fault_injections]
         {
             setThreadName(ThreadName::KEEPER_SNAPSHOT_LOAD);
+            std::optional<LockMemoryExceptionInThread> lock;
+            if (block_memory_exceptions)
+                lock.emplace(VariableContext::Global, block_fault_injections);
             job(i);
         }});
     pool.wait();
@@ -414,10 +425,10 @@ void KeeperMemNodesStorage::loadNodesFromSnapshot(KeeperSnapshotReader & reader,
     /// one per `SNAPSHOT_LOAD_BATCH_NODES` nodes if the snapshot is read by one stream.
     const size_t num_chunks = reader.numStreamChunks();
     const size_t num_batches = num_chunks ? num_chunks : std::max<size_t>(1, (reader.node_count + SNAPSHOT_LOAD_BATCH_NODES - 1) / SNAPSHOT_LOAD_BATCH_NODES);
-    std::vector<Container::Batch> batches(num_batches);
+    VectorWithMemoryTracking<Container::Batch> batches(num_batches);
     /// The ephemeral, TTL and container nodes of each batch, for `KeeperStorage::nodeLoadedFromSnapshot`.
-    std::vector<std::vector<Container::Element *>> special_nodes(num_batches);
-    std::vector<uint64_t> stream_digests(streams.size());
+    VectorWithMemoryTracking<VectorWithMemoryTracking<Container::Element *>> special_nodes(num_batches);
+    VectorWithMemoryTracking<uint64_t> stream_digests(streams.size());
     runParallel(threads, streams.size(), [&](size_t stream_idx)
     {
         auto & stream = *streams[stream_idx];
@@ -469,7 +480,7 @@ void KeeperMemNodesStorage::loadNodesFromSnapshot(KeeperSnapshotReader & reader,
     special_nodes = {};
 
     /// The elements of each batch stay consecutive in `container` if there are no duplicate keys.
-    std::vector<std::pair<Container::iterator, size_t>> batch_ranges;
+    VectorWithMemoryTracking<std::pair<Container::iterator, size_t>> batch_ranges;
     batch_ranges.reserve(num_batches);
     size_t loaded_nodes = 0;
     for (auto & batch : batches)
@@ -533,8 +544,8 @@ void KeeperMemNodesStorage::loadNodesFromSnapshot(KeeperSnapshotReader & reader,
 
         /// Turn the counts into positions in `children`: group by group, so that each group keeps the
         /// order of the snapshot.
-        const std::vector<size_t> group_begin = scatter.finishCounts();
-        std::vector<std::pair<const Container::Element *, Container::Element *>> children(group_begin[num_parent_groups]);
+        const VectorWithMemoryTracking<size_t> group_begin = scatter.finishCounts();
+        VectorWithMemoryTracking<std::pair<const Container::Element *, Container::Element *>> children(group_begin[num_parent_groups]);
 
         /// Find the parent of each node, and write each (child, parent) pair to the next position of its
         /// unit in its group. A node without a parent (an orphan) sends the load to the serial code below;
@@ -562,7 +573,7 @@ void KeeperMemNodesStorage::loadNodesFromSnapshot(KeeperSnapshotReader & reader,
             /// Connect the children: one job per group, so that each parent is changed by one thread only,
             /// and gets its children in the order of the snapshot.
             LOG_TRACE(getLogger("KeeperMemNodeStorage"), "Building structure for children nodes");
-            std::vector<int64_t> data_size_deltas(num_parent_groups);
+            VectorWithMemoryTracking<int64_t> data_size_deltas(num_parent_groups);
             runParallel(threads, num_parent_groups, [&](size_t group)
             {
                 int64_t delta = 0;

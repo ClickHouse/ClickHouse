@@ -31,6 +31,7 @@
 #include <Common/ProfileEvents.h>
 #include <Common/SharedLockGuard.h>
 #include <Common/Stopwatch.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/ZooKeeper/ZooKeeperIO.h>
 #include <Common/logger_useful.h>
@@ -454,7 +455,7 @@ namespace
     };
 
     void writeChunkedSnapshotIndex(
-        WriteBuffer & out, const std::vector<ChunkedSnapshotFrame> & chunks, size_t tail_offset, size_t tail_compressed_size, size_t index_offset)
+        WriteBuffer & out, const VectorWithMemoryTracking<ChunkedSnapshotFrame> & chunks, size_t tail_offset, size_t tail_compressed_size, size_t index_offset)
     {
         WriteBufferFromOwnString index;
         writeBinaryLittleEndian(CHUNKED_SNAPSHOT_INDEX_VERSION, index);
@@ -519,7 +520,7 @@ size_t KeeperStorageSnapshot::serializeChunked(
     serializeSnapshotHeader(snapshot, frames, keeper_context);
     frames.endFrame();
 
-    std::vector<ChunkedSnapshotFrame> chunks;
+    VectorWithMemoryTracking<ChunkedSnapshotFrame> chunks;
     ChunkedSnapshotFrame chunk{.offset = out.count() - out_begin};
     size_t chunk_uncompressed_begin = frames.count();
     const auto end_chunk = [&]

@@ -1,8 +1,8 @@
 #pragma once
 
+#include <Common/VectorWithMemoryTracking.h>
 #include <cstddef>
 #include <utility>
-#include <vector>
 
 namespace DB
 {
@@ -31,9 +31,9 @@ public:
     size_t * counts(size_t unit) { return &positions[unit * num_buckets]; }
 
     /// Returns `num_buckets + 1` values: bucket `b` is [result[b], result[b + 1]) of the output.
-    std::vector<size_t> finishCounts()
+    VectorWithMemoryTracking<size_t> finishCounts()
     {
-        std::vector<size_t> bucket_begin(num_buckets + 1);
+        VectorWithMemoryTracking<size_t> bucket_begin(num_buckets + 1);
         size_t position = 0;
         for (size_t bucket = 0; bucket < num_buckets; ++bucket)
         {
@@ -58,7 +58,7 @@ private:
     const size_t num_units;
     const size_t num_buckets;
     /// [unit][bucket]: the counts after step 1, then the next position of the unit in the bucket.
-    std::vector<size_t> positions;
+    VectorWithMemoryTracking<size_t> positions;
 };
 
 }
