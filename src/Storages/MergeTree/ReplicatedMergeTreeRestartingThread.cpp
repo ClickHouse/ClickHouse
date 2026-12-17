@@ -313,10 +313,12 @@ void ReplicatedMergeTreeRestartingThread::updateQuorumIfWeHavePart()
     {
         ReplicatedMergeTreeQuorumEntry quorum_entry(quorum_str);
 
-        if (!quorum_entry.replicas.contains(storage.replica_name)
+        /// A satisfied entry is left only when its single writer did not finish the insert.
+        if ((!quorum_entry.replicas.contains(storage.replica_name)
+             || quorum_entry.replicas.size() >= quorum_entry.required_number_of_replicas)
             && storage.getActiveContainingPart(quorum_entry.part_name))
         {
-            LOG_WARNING(log, "We have part {} but we is not in quorum. Updating quorum. This shouldn't happen often.", quorum_entry.part_name);
+            LOG_WARNING(log, "We have part {} and its quorum entry still exists. Updating quorum. This shouldn't happen often.", quorum_entry.part_name);
             storage.updateQuorum(quorum_entry.part_name, false);
         }
     }
@@ -330,10 +332,12 @@ void ReplicatedMergeTreeRestartingThread::updateQuorumIfWeHavePart()
             if (zookeeper->tryGet(zkutil::joinZooKeeperPath(parallel_quorum_parts_path, part_name), quorum_str))
             {
                 ReplicatedMergeTreeQuorumEntry quorum_entry(quorum_str);
-                if (!quorum_entry.replicas.contains(storage.replica_name)
+                if ((!quorum_entry.replicas.contains(storage.replica_name)
+                     || (quorum_entry.replicas.size() >= quorum_entry.required_number_of_replicas
+                         && storage.format_version >= MERGE_TREE_DATA_MIN_FORMAT_VERSION_WITH_CUSTOM_PARTITIONING))
                     && storage.getActiveContainingPart(part_name))
                 {
-                    LOG_WARNING(log, "We have part {} but we is not in quorum. Updating quorum. This shouldn't happen often.", part_name);
+                    LOG_WARNING(log, "We have part {} and its quorum entry still exists. Updating quorum. This shouldn't happen often.", part_name);
                     storage.updateQuorum(part_name, true);
                 }
             }

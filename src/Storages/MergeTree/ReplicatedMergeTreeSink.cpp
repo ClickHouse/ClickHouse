@@ -1357,6 +1357,7 @@ void ReplicatedMergeTreeSink::waitForQuorum(
     /// Granularity of the quorum wait: how often we wake up to re-check whether the query was cancelled.
     static constexpr UInt64 quorum_wait_step_ms = 1000;
 
+    bool removed_reached_quorum = false;
     while (true)
     {
         Coordination::EventPtr event = std::make_shared<Poco::Event>();
@@ -1373,6 +1374,16 @@ void ReplicatedMergeTreeSink::waitForQuorum(
         /// If the node has time to disappear, and then appear again for the next insert.
         if (quorum_entry.part_name != part_name)
             break;
+
+        /// Only a replica that fetches the part removes a reached quorum, so with a single replica nobody else would.
+        if (!removed_reached_quorum && quorum_entry.replicas.size() >= quorum_entry.required_number_of_replicas
+            && (!quorum_parallel || storage.format_version >= MERGE_TREE_DATA_MIN_FORMAT_VERSION_WITH_CUSTOM_PARTITIONING)
+            && storage.getActiveContainingPart(part_name))
+        {
+            storage.updateQuorum(part_name, quorum_parallel);
+            removed_reached_quorum = true;
+            continue;
+        }
 
         /// Wait for the quorum watch to fire, but in bounded steps so that a cancelled query stops waiting
         /// promptly instead of blocking for the whole quorum_timeout_ms. The watch is only signalled when the
