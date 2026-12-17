@@ -1105,6 +1105,7 @@ void AlterCommand::apply(
             ++insert_it;
         }
 
+        checkPartialIndexConditionAsUser(index_decl, metadata.columns, context);
         metadata.secondary_indices.emplace(
             insert_it,
             IndexDescription::getIndexFromAST(
@@ -1448,6 +1449,10 @@ void AlterCommand::apply(
                 const auto & declaration = index.definition_ast->as<const ASTIndexDeclaration &>();
                 ASTPtr expression = declaration.getExpression();
                 rename_in(expression, rename_data);
+
+                /// The `WHERE` condition of a partial index references columns too.
+                if (ASTPtr where = declaration.getWhere())
+                    rename_in(where, rename_data);
 
                 /// Of the named arguments of a `text` index, only the values of `preprocessor` and `postprocessor` can reference columns.
                 auto index_type = declaration.getType();

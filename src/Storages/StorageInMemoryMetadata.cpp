@@ -580,7 +580,7 @@ ColumnDependencies StorageInMemoryMetadata::getColumnDependencies(
     for (const auto & index : getSecondaryIndices())
     {
         if (has_dependency(index.name, ColumnDependency::SKIP_INDEX))
-            add_dependent_columns(index.expression->getRequiredColumns(), indices_columns);
+            add_dependent_columns(getColumnsRequiredForIndex(index), indices_columns);
     }
 
     for (const auto & projection : getProjections())
@@ -737,6 +737,22 @@ bool StorageInMemoryMetadata::isSortingKeyDefined() const
 bool StorageInMemoryMetadata::hasSortingKey() const
 {
     return !sorting_key.column_names.empty();
+}
+
+Names StorageInMemoryMetadata::getColumnsRequiredForIndex(const IndexDescription & index) const
+{
+    const auto options = GetColumnsOptions(GetColumnsOptions::AllPhysical).withSubcolumns();
+
+    Names result;
+    NameSet present;
+    for (const auto & name : index.getRequiredColumns())
+    {
+        const auto column = columns.tryGetColumn(options, name);
+        const String & stored_name = column ? column->getNameInStorage() : name;
+        if (present.insert(stored_name).second)
+            result.push_back(stored_name);
+    }
+    return result;
 }
 
 Names StorageInMemoryMetadata::getColumnsRequiredForSortingKey() const
@@ -1121,7 +1137,8 @@ void StorageInMemoryMetadata::addImplicitIndicesForColumn(const ColumnDescriptio
 
         for (const auto & index : secondary_indices)
         {
-            if (index.column_names.front() == column.name && index.type == "minmax")
+            /// A partial index (with `WHERE`) covers only some rows, so it does not replace the implicit index.
+            if (index.column_names.front() == column.name && index.type == "minmax" && !index.where_expression)
             {
                 minmax_index_exists = true;
                 break;
@@ -1178,7 +1195,8 @@ void StorageInMemoryMetadata::addImplicitIndicesForVirtualColumns(ContextPtr con
             return;
 
         for (const auto & index : secondary_indices)
-            if (!index.column_names.empty() && index.column_names.front() == column_name && index.type == "minmax")
+            if (!index.column_names.empty() && index.column_names.front() == column_name && index.type == "minmax"
+                && !index.where_expression)
                 return;
 
         /// A projection has these only when its query selects them.

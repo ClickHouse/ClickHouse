@@ -21,6 +21,7 @@ namespace DB
 {
 
 class IDataPartStorage;
+struct MergeTreeDataPartChecksum;
 class IMergeTreeDataPart;
 class IMergeTreeDataPartInfoForReader;
 
@@ -277,7 +278,13 @@ struct IMergeTreeIndex
     /// `getPhysicalFormat` should be reimplemented and `MergeTreeIndexFactory::registerPotentialSubstreams` called too,
     /// and check all previous extensions for substreams too
     /// (to avoid breaking backward compatibility).
-    [[nodiscard]] virtual MergeTreeIndexSubstreams getSubstreams() const { return {{MergeTreeIndexSubstream::Type::Regular, "", ".idx"}}; }
+    ///
+    /// A partial index (with `WHERE`) prefixes every granule with a has_rows flag, so it is written to its own
+    /// `.idxp` file: a file of the other layout under the same name is then never decoded by mistake.
+    [[nodiscard]] virtual MergeTreeIndexSubstreams getSubstreams() const
+    {
+        return {{MergeTreeIndexSubstream::Type::Regular, "", index.where_expression ? ".idxp" : ".idx"}};
+    }
 
     /// Two distinct questions are asked about a part's copy of an index, and they must not be conflated:
     ///
@@ -336,6 +343,16 @@ struct IMergeTreeIndex
     /// A property of the index type, see `MergeTreeIndexFactory::getPotentialSubstreams`.
     [[nodiscard]] MergeTreeIndexSubstreams getPotentialSubstreams() const;
 
+    /// A partial index (with `WHERE`) stores, next to its granules, a marker file with the signature of the
+    /// predicate that decided which rows were indexed: the identity of the condition, plus whatever the
+    /// condition reads when it is evaluated and is not part of the metadata (the session time zone). A part is
+    /// readable only if the marker equals what the current definition and the reading query would have written.
+    /// The signature is validated against `checksums.txt`, so reading it costs no I/O.
+    static constexpr const char * PARTIAL_INDEX_MARKER_EXTENSION = ".idxs";
+    [[nodiscard]] String getPartialIndexSignature() const { return getPartialIndexSignature(index); }
+    static String getPartialIndexSignature(const IndexDescription & index_description);
+    static MergeTreeDataPartChecksum getPartialIndexMarkerChecksum(const String & signature);
+
     [[nodiscard]] virtual MergeTreeIndexGranulePtr createIndexGranule() const = 0;
 
     /// A more optimal filtering method
@@ -374,7 +391,7 @@ struct IMergeTreeIndex
     [[nodiscard]] virtual bool isCompressible() const { return true; }
 
     [[nodiscard]] Names getColumnsRequiredForIndexCalc() const;
-    [[nodiscard]] const NamesAndTypesList & getColumnsWithTypesRequiredForIndexCalc() const;
+    [[nodiscard]] NamesAndTypesList getColumnsWithTypesRequiredForIndexCalc() const;
 
     /// Tells whether a name shaped like a Map key subcolumn `<map>.key_<k>` belongs to a column or a
     /// subcolumn of the table instead. It looks the name up in the metadata snapshot on demand rather
