@@ -71,6 +71,10 @@ public:
     void setMayHaveReplicatedColumns(bool value) { may_have_replicated_columns = value; }
     [[nodiscard]] bool mayHaveReplicatedColumns() const { return may_have_replicated_columns; }
 
+    /// Whether some column of the chunk, or of the chunk of some input, is a `ColumnReplicated`.
+    [[nodiscard]] static bool hasReplicatedColumns(const Chunk & chunk);
+    [[nodiscard]] static bool hasReplicatedColumns(const IMergingAlgorithm::Inputs & inputs);
+
     virtual ~MergedData() = default;
 
 protected:
