@@ -321,7 +321,8 @@ bool isResolvedCTESubqueryAggregating(const QueryTreeNodePtr & subquery)
 /// (`optimize_aggregation_in_order`). Such an aggregation outputs the groups as it reads its input, so a reference that
 /// reads only a prefix of the result (e.g. with `LIMIT`) stops early, while a materialized CTE reads all of its input.
 /// What the planner decides cannot be known here, so it is assumed for any `GROUP BY` that reads a `MergeTree` table
-/// (also through views, `Merge` and remote tables).
+/// or another table with a sorting key, such as an `Iceberg` table with `ORDER BY` (also through views, `Merge` and
+/// remote tables).
 /// The plan of the materialized CTE and of the inlined references is optimized with the settings of the outer query,
 /// which can differ from the settings of the subquery (e.g. `SETTINGS` inside the subquery), so the setting is
 /// checked in the context of the subquery, of the reference and of the query, and any of them enables the check.
@@ -363,7 +364,15 @@ bool mayCTESubqueryAggregateInOrder(const QueryTreeNodePtr & subquery, const Con
             reads_merge_tree = isMatchingStorageReadThrough(
                 *storage,
                 context,
-                [](const IStorage & nested_storage) { return nested_storage.isMergeTree() || nested_storage.isRemote(); },
+                [&](const IStorage & nested_storage)
+                {
+                    if (nested_storage.isMergeTree() || nested_storage.isRemote())
+                        return true;
+                    /// Other storages with a sorting key (e.g. data lakes such as `IcebergLocal` with `ORDER BY`)
+                    /// can be read in order as well.
+                    const auto metadata = nested_storage.getInMemoryMetadataPtr(context, false);
+                    return metadata->hasSortingKey();
+                },
                 [](const IAST &) { return false; });
     });
     return reads_merge_tree;
