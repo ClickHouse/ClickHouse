@@ -279,12 +279,16 @@ static bool dagReferencesUnshippableSubquerySet(
         if (!column_set)
             continue;
         const auto future_set = column_set->getData();
-        const auto * from_subquery = typeid_cast<const FutureSetFromSubquery *>(future_set.get());
+        auto * from_subquery = typeid_cast<FutureSetFromSubquery *>(future_set.get());
         if (!from_subquery || !visited.insert(from_subquery).second)
             continue;
 
+        /// Marking a set of a fragment that stays local after all is harmless: only a serialized fragment reads the mark.
         if (setCanBeShippedAsValues(*from_subquery, transfer_limits))
+        {
+            from_subquery->markShippedAsValues();
             continue;
+        }
 
         const auto * subquery_plan = from_subquery->getQueryPlan();
         if (!subquery_plan)
@@ -409,36 +413,8 @@ static bool checkQueryPlanActionDAGs(const QueryPlan::Node * node, const std::fu
     return false;
 }
 
-/// Marks the subquery sets that the fragment ships as their values, see `setCanBeShippedAsValues`, also those nested in the
-/// plans of the sets that are shipped as their plans.
-static void markSubquerySetsShippedAsValues(const QueryPlan::Node * node, const SizeLimits & transfer_limits)
-{
-    UnorderedSetWithMemoryTracking<const FutureSetFromSubquery *> visited;
-    std::function<bool(const ActionsDAG &)> mark = [&](const ActionsDAG & dag)
-    {
-        for (const auto & dag_node : dag.getNodes())
-        {
-            if (!dag_node.column || !WhichDataType(dag_node.result_type).isSet())
-                continue;
-            const auto * column_set = typeid_cast<const ColumnSet *>(dag_node.column->getDataColumnPtr().get());
-            if (!column_set)
-                continue;
-            auto * from_subquery = typeid_cast<FutureSetFromSubquery *>(column_set->getData().get());
-            if (!from_subquery || !visited.insert(from_subquery).second)
-                continue;
-
-            if (setCanBeShippedAsValues(*from_subquery, transfer_limits))
-                from_subquery->markShippedAsValues();
-            else if (const auto * plan = from_subquery->getQueryPlan())
-                checkQueryPlanActionDAGs(plan->getRootNode(), mark);
-        }
-        return false;
-    };
-    checkQueryPlanActionDAGs(node, mark);
-}
-
 /// True if any step in the fragment references a subquery set which cannot be shipped. Used to keep that
-/// fragment local instead of shipping it.
+/// fragment local instead of shipping it. Marks the sets that the fragment ships as their values.
 static bool fragmentHasUnshippableSubquerySet(const QueryPlan::Node * node, const SizeLimits & transfer_limits)
 {
     UnorderedSetWithMemoryTracking<const FutureSetFromSubquery *> visited;
@@ -837,8 +813,6 @@ public:
             settings[Setting::max_rows_to_transfer], settings[Setting::max_bytes_to_transfer], OverflowMode::BREAK);
         if (fragmentHasUnshippableSubquerySet(plan_fragment->getRootNode(), transfer_limits))
             return;
-
-        markSubquerySetsShippedAsValues(plan_fragment->getRootNode(), transfer_limits);
 
         auto parallel_replicas_plan = ClusterProxy::createParallelReplicasPlan(std::move(plan_fragment), context);
         if (!parallel_replicas_plan)
