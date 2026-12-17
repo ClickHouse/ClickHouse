@@ -2,6 +2,7 @@
 
 #include <Core/Settings.h>
 #include <Interpreters/Context.h>
+#include <base/arithmeticOverflow.h>
 
 #include <algorithm>
 #include <utility>
@@ -280,7 +281,12 @@ bool MergeTreeReadPoolInOrderSliced::canShare(size_t lane, bool in_flight, bool 
         return false;
     /// A lane whose full slices read less than a compressed block is not worth a request per slice: the
     /// source reading the lane gets the next slice for nothing from the block it has already fetched.
-    return read_marks == 0 || read_bytes / read_marks * max_slice_marks_per_lane[lane] >= min_slice_bytes_to_share;
+    if (read_marks == 0)
+        return true;
+    /// The slice size can be close to the maximum of `size_t` (see `merge_tree_min_rows_for_concurrent_read`).
+    size_t full_slice_bytes = 0;
+    return common::mulOverflow(read_bytes / read_marks, max_slice_marks_per_lane[lane], full_slice_bytes)
+        || full_slice_bytes >= min_slice_bytes_to_share;
 }
 
 void MergeTreeReadPoolInOrderSliced::enqueueLane(size_t lane)
@@ -576,7 +582,7 @@ MergeTreeReadTaskPtr MergeTreeReadPoolInOrderSliced::getTask(size_t task_idx, Me
                 reader_ranges.back().end = readers_end_mark;
             else if (slice.seq + 1 == lane_state.slices_cut && marks < max_marks
                 && !lane_state.unread.empty() && lane_state.unread.front().begin == slice_end)
-                reader_ranges.back().end = std::min(lane_state.unread.front().end, slice_end + max_marks - marks);
+                reader_ranges.back().end = slice_end + std::min(max_marks - marks, lane_state.unread.front().end - slice_end);
         }
 
         source.lane = slice.lane;

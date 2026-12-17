@@ -2,8 +2,10 @@
 
 #include <Processors/Merges/Algorithms/MergeTreeReadInfo.h>
 #include <Storages/MergeTree/MergeTreeSliceInfo.h>
+#include <base/arithmeticOverflow.h>
 
 #include <algorithm>
+#include <limits>
 
 namespace DB
 {
@@ -13,12 +15,22 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
 }
 
+/// A full slice per source. The slice size can be close to the maximum of `size_t`
+/// (see `merge_tree_min_rows_for_concurrent_read`), so the product saturates.
+static size_t maxMarksInFlight(size_t num_sources, size_t max_slice_marks)
+{
+    size_t marks = 0;
+    if (common::mulOverflow(num_sources, max_slice_marks, marks))
+        return std::numeric_limits<size_t>::max();
+    return marks;
+}
+
 MergeTreeInOrderSliceRouter::MergeTreeInOrderSliceRouter(
     SharedHeader header, std::shared_ptr<MergeTreeReadPoolInOrderSliced> pool_, ExpressionActionsPtr virtual_row_conversions_)
     : IProcessor(InputPorts(pool_->numSources(), header), OutputPorts(pool_->numLanes(), header))
     , pool(std::move(pool_))
     , virtual_row_conversions(std::move(virtual_row_conversions_))
-    , max_marks_in_flight(pool->numSources() * pool->maxSliceMarks())
+    , max_marks_in_flight(maxMarksInFlight(pool->numSources(), pool->maxSliceMarks()))
     , input_needed(pool->numSources(), false)
     , lanes(pool->numLanes())
 {
