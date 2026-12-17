@@ -81,3 +81,16 @@ $CLICKHOUSE_CLIENT --query "
         WHERE explain LIKE '%AND column%')
     WHERE explain LIKE '%equals(modulo(%';
     DROP TABLE t_and_split;"
+
+# `arrayElement` is not lazy with the default short-circuit evaluation, so a `Map` lookup in a group would scan the map
+# even on the rows the condition before it rejects. Every lookup gets a filter of its own: 8 + 1 + 8 filters.
+atoms=$(seq 0 7 | sed 's/.*/number % (1000003 + &) < 1000000 AND /' | tr -d '\n')
+lookups=$(seq 0 7 | sed "s/.*/ AND m['absent&'] > 0/" | tr -d '\n')
+$CLICKHOUSE_CLIENT --query "
+    CREATE TABLE t_and_split_map (number UInt64, m Map(String, UInt64)) ENGINE = Memory;
+    SELECT sum(ifNull(toUInt64OrNull(extract(explain, '× ([0-9]+)')), 1)) FROM (
+        EXPLAIN PIPELINE SELECT count() FROM t_and_split_map WHERE ${atoms}number % 2 > 1${lookups}
+        SETTINGS max_threads = 1, query_plan_merge_filters = 1, query_plan_filter_push_down = 0, optimize_move_to_prewhere = 0,
+            short_circuit_function_evaluation = 'enable', short_circuit_function_evaluation_reorder_arguments = 0)
+    WHERE explain LIKE '%FilterTransform%';
+    DROP TABLE t_and_split_map;"
