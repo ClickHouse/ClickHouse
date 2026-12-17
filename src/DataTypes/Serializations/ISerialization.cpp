@@ -5,6 +5,7 @@
 #include <Columns/IColumn.h>
 #include <Compression/CompressionFactory.h>
 #include <Common/Exception.h>
+#include <Common/PODArray.h>
 #include <DataTypes/IDataType.h>
 #include <DataTypes/NestedUtils.h>
 #include <DataTypes/Serializations/ISerialization.h>
@@ -533,6 +534,30 @@ String ISerialization::getFileNameForStream(const String & name_in_storage, cons
     return getNameForSubstreamPath(std::move(stream_name), path.begin(), path.end(), true, false, settings.escape_variant_substreams);
 }
 
+ISerialization::StreamFileNamePrefix ISerialization::getStreamFileNamePrefix(const String & name_in_storage, const StreamFileNameSettings & settings)
+{
+    StreamFileNamePrefix prefix;
+    prefix.escaped_name = escapeForFileName(name_in_storage);
+    if (settings.share_nested_offsets)
+    {
+        auto nested_storage_name = Nested::extractTableName(name_in_storage);
+        if (name_in_storage != nested_storage_name)
+            prefix.escaped_nested_name = escapeForFileName(nested_storage_name);
+    }
+    return prefix;
+}
+
+void ISerialization::getFileNameForStream(const StreamFileNamePrefix & prefix, const SubstreamPath & path, const StreamFileNameSettings & settings, String & file_name)
+{
+    /// The same choice as in `getFileNameForStream(name_in_storage, path, settings)`.
+    if (prefix.escaped_nested_name && isPossibleOffsetsOfNested(path))
+        file_name = *prefix.escaped_nested_name;
+    else
+        file_name = prefix.escaped_name;
+
+    file_name = getNameForSubstreamPath(std::move(file_name), path.begin(), path.end(), true, false, settings.escape_variant_substreams);
+}
+
 String ISerialization::getFileNameForRenamedColumnStream(const String & name_from, const String & name_to, const String & file_name)
 {
     auto name_from_escaped = escapeForFileName(name_from);
@@ -699,9 +724,32 @@ bool tryDeserializeText(const F deserialize, DB::IColumn & column)
 
 }
 
+void ISerialization::serializeBinaryRange(const IColumn & column, size_t begin, size_t end, WriteBuffer & ostr, const FormatSettings & settings) const
+{
+    for (size_t row = begin; row < end; ++row)
+        serializeBinary(column, row, ostr, settings);
+}
+
+bool ISerialization::hasFastSerializeBinaryRange() const
+{
+    return false;
+}
+
 void ISerialization::serializeForHashCalculation(const IColumn & column, size_t row_num, WriteBuffer & ostr) const
 {
     serializeBinary(column, row_num, ostr, getDefaultFormatSettings());
+}
+
+size_t ISerialization::serializeRangeForHashCalculation(
+    const IColumn & column, size_t begin, size_t end, WriteBuffer & ostr, size_t max_bytes, PaddedPODArray<UInt64> & row_ends) const
+{
+    size_t row = begin;
+    for (; row < end && ostr.count() < max_bytes; ++row)
+    {
+        serializeForHashCalculation(column, row, ostr);
+        row_ends.push_back(ostr.count());
+    }
+    return row;
 }
 
 void ISerialization::serializeTextHive(const IColumn & /*column*/, size_t /*row_num*/, WriteBuffer & /*ostr*/, const FormatSettings & /*settings*/) const
