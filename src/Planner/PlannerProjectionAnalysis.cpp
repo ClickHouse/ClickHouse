@@ -255,6 +255,12 @@ size_t replaceScalarSubqueries(const ASTPtr & ast, const ScalarSubqueryValues & 
 /// the settings that change what a projection query means: the stored query has their values that are not the default
 constexpr std::array kept_settings{"count_distinct_implementation", "rewrite_count_distinct_if_with_count_distinct_implementation"};
 
+/// the settings that change the result type of a function: a projection has the types of the server settings, as on a table reload
+constexpr std::array server_settings{
+    "to_start_of_interval_preserves_argument_type", "function_date_trunc_return_type_behavior",
+    "enable_extended_results_for_datetime_functions", "array_count_legacy_uint32_result",
+    "geo_distance_returns_float64_on_float64_arguments", "function_json_value_return_type_allow_nullable"};
+
 /// session settings must not change what a projection means
 ContextMutablePtr createProjectionAnalysisContext(const ASTPtr & query_ast, const ContextPtr & context)
 {
@@ -336,6 +342,9 @@ void storeSettingsOfProjectionQuery(const ASTPtr & query_ast, const ContextPtr &
     for (const auto * setting : kept_settings)
         if (settings.isChanged(setting))
             stored_settings.setSetting(setting, settings.get(setting));
+    const auto & settings_of_server = context->getGlobalContext()->getSettingsRef();
+    for (const auto * setting : server_settings)
+        stored_settings.setSetting(setting, settings_of_server.get(setting));
 }
 
 QueryTreeNodePtr buildProjectionQueryTree(const ASTPtr & query_ast, const StoragePtr & source, const ContextPtr & context, bool only_analyze)
