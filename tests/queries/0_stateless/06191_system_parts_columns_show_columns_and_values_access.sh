@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # `system.parts_columns` shows a column only with `SHOW COLUMNS` on it, and its values only with `SELECT` on it.
 # `system.projection_parts_columns` needs `SHOW COLUMNS` on the table, not only on each of its columns.
-# Neither shows a table under a row policy that filters the user's rows.
+# Under a row policy that filters the user's rows, `system.parts_columns` shows no values of the table.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -25,13 +25,15 @@ $CLICKHOUSE_CLIENT --multiline -q "
     ENGINE = MergeTree ORDER BY id
     SETTINGS auto_statistics_types = 'basic, uniq', enable_block_number_column = 0, enable_block_offset_column = 0,
              min_bytes_for_wide_part = 0, replace_long_file_name_to_hash = 0;
-    CREATE TABLE t_policy (id UInt64, secret UInt64, PROJECTION p (SELECT id, secret ORDER BY secret))
+    CREATE TABLE t_policy (id UInt64, secret UInt64, v UInt64 TTL toDateTime(secret + 4000000000), d Dynamic,
+                           PROJECTION p (SELECT id, secret ORDER BY secret))
     ENGINE = MergeTree ORDER BY id
-    SETTINGS enable_block_number_column = 0, enable_block_offset_column = 0;
+    SETTINGS auto_statistics_types = 'basic', enable_block_number_column = 0, enable_block_offset_column = 0,
+             min_bytes_for_wide_part = 0;
     CREATE TABLE t_map (id UInt64, m Map(String, UInt64), d Dynamic) ENGINE = MergeTree ORDER BY id
     SETTINGS enable_block_number_column = 0, enable_block_offset_column = 0, min_bytes_for_wide_part = 0;
     INSERT INTO t VALUES (1, 42, 42, 5, '{\"a\": 1, \"k_secret\": 1}');
-    INSERT INTO t_policy VALUES (1, 42), (2, 43);
+    INSERT INTO t_policy VALUES (1, 42, 5, 42::UInt64), (2, 43, 6, 43::UInt64);
     INSERT INTO t_map VALUES (1, map('x', 1), 42::UInt64);
 
     CREATE USER $u_col IDENTIFIED WITH plaintext_password BY 'password';
@@ -94,6 +96,18 @@ function dynamic_streams_of()
         FROM system.parts_columns WHERE database = currentDatabase() AND table = 't_map' AND active AND column = 'd'"
 }
 
+function policy_values_of()
+{
+    as_user "$1" "SELECT column, estimates.min, estimates.max, toUnixTimestamp(column_ttl_min), toUnixTimestamp(column_ttl_max)
+        FROM system.parts_columns WHERE database = currentDatabase() AND table = 't_policy' AND active AND column IN ('secret', 'v') ORDER BY column"
+}
+
+function policy_streams_of()
+{
+    as_user "$1" "SELECT length(substreams) > 0, length(filenames) > 0
+        FROM system.parts_columns WHERE database = currentDatabase() AND table = 't_policy' AND active AND column = 'd'"
+}
+
 function projection_columns_of()
 {
     as_user "$1" "SELECT count(), arraySort(groupArray(column)) FROM system.projection_parts_columns WHERE database = currentDatabase() AND table = '$2' AND active"
@@ -134,6 +148,8 @@ values_of "$u_all"
 echo "--- before the row policy"
 columns_of "$u_rp" t_policy
 projection_columns_of "$u_rp" t_policy
+policy_values_of "$u_rp"
+policy_streams_of "$u_rp"
 
 $CLICKHOUSE_CLIENT --multiline -q "
     CREATE ROW POLICY $rp ON ${CLICKHOUSE_DATABASE}.t_policy USING id = 1 TO $u_rp;
@@ -143,21 +159,25 @@ $CLICKHOUSE_CLIENT --multiline -q "
 echo "--- under the row policy"
 columns_of "$u_rp" t_policy
 projection_columns_of "$u_rp" t_policy
+policy_values_of "$u_rp"
+policy_streams_of "$u_rp"
 as_user "$u_rp" "SELECT count() FROM t_policy"
 
 echo "--- always-true row policy"
 columns_of "$u_all" t_policy
 projection_columns_of "$u_all" t_policy
+policy_values_of "$u_all"
+policy_streams_of "$u_all"
 as_user "$u_all" "SELECT count() FROM t_policy"
 
 echo "--- default, a row policy of another user exists"
 as_user default "SELECT countIf(table = 't') > 0 FROM system.parts_columns WHERE database = currentDatabase()"
 as_user default "SELECT countIf(table = 't') > 0 FROM system.projection_parts_columns WHERE database = currentDatabase()"
+columns_of default t_policy
+projection_columns_of default t_policy
 if as_user default "SELECT count() FROM t_policy" >/dev/null 2>&1; then can_read=1; else can_read=0; fi
-for tbl in parts_columns projection_parts_columns; do
-    shown=$(as_user default "SELECT countIf(table = 't_policy') > 0 FROM system.$tbl WHERE database = currentDatabase()")
-    if [ "$shown" = "$can_read" ]; then echo "$tbl: t_policy shown iff readable"; else echo "$tbl: shown=$shown readable=$can_read"; fi
-done
+shown=$(as_user default "SELECT countIf(estimates.min IS NOT NULL) > 0 FROM system.parts_columns WHERE database = currentDatabase() AND table = 't_policy' AND active")
+if [ "$shown" = "$can_read" ]; then echo "t_policy values shown iff readable"; else echo "values shown=$shown readable=$can_read"; fi
 
 $CLICKHOUSE_CLIENT --multiline -q "
     DROP ROW POLICY $rp ON ${CLICKHOUSE_DATABASE}.t_policy;

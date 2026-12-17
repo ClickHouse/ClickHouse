@@ -89,9 +89,9 @@ The same filtering applies to other system tables that describe databases, table
 
 `system.projection_parts_columns` needs the grant on the table itself, such as `GRANT SHOW COLUMNS ON db1.events`. A grant on each of its columns is not enough.
 
-`system.parts_columns` and `system.projection_parts_columns` show no rows of a table if a row policy limits which of its rows the user can read. A policy whose condition is a literal true, such as `USING 1`, does not hide the table. If [`throw_on_unmatched_row_policies`](/reference/settings/server-settings/settings/access-control#access_control_improvements) is enabled, a table is also hidden from a user when it has row policies but none of them is for that user.
-
 In `system.parts_columns`, `estimates.*` are `NULL` unless the user can also `SELECT` the column. The `substreams`, `filenames` and `subcolumns` of a `JSON` or `Dynamic` column are empty in that case. `column_ttl_min` and `column_ttl_max` are `NULL` unless the user can `SELECT` the whole table.
+
+If a row policy limits which rows of a table the user can read, these values are hidden for every column of the table. The rows of the table stay visible. A policy whose condition is a literal true, such as `USING 1`, does not hide the values. If [`throw_on_unmatched_row_policies`](/reference/settings/server-settings/settings/access-control#access_control_improvements) is enabled, the values are also hidden from a user when the table has row policies but none of them is for that user.
 
 `SHOW COLUMNS` implies `SHOW TABLES`, and `SHOW TABLES` or `SHOW DICTIONARIES` implies `SHOW DATABASES`. To make all metadata visible to a monitoring user, grant the whole group:
 

@@ -144,20 +144,19 @@ struct StorageSystemPartsColumns::ColumnsProcessingState : StorageProcessingStat
     std::shared_ptr<const ContextAccessWrapper> access;
     bool check_show_columns = false;
     bool check_select_columns = false;
+    bool hide_values = false;
 };
 
 StorageSystemPartsBase::StorageProcessingStatePtr StorageSystemPartsColumns::prepareStorage(
     ContextPtr context, const StoragesInfo & info, const std::vector<UInt8> & /*columns_mask*/)
 {
-    /// Every row describes whole parts, which also hold the rows a row or masking policy hides.
-    if (info.hasRowOrMaskingPolicy(context))
-        return nullptr;
-
     auto state = std::make_unique<ColumnsProcessingState>();
     state->query_status = context->getProcessListElement();
     state->access = context->getAccess();
     state->check_show_columns = !state->access->isGranted(AccessType::SHOW_COLUMNS, info.database, info.table);
     state->check_select_columns = !state->access->isGranted(AccessType::SELECT, info.database, info.table);
+    /// The values are computed from whole parts, which also hold the rows a row or masking policy hides.
+    state->hide_values = info.hasRowOrMaskingPolicy(context);
 
     auto metadata_snapshot = info.storage->getInMemoryMetadataPtr(context, false);
     size_t metadata_column_number = 0;
@@ -241,7 +240,8 @@ void StorageSystemPartsColumns::processPart(
 
         if (state.check_show_columns && !state.access->isGranted(AccessType::SHOW_COLUMNS, info.database, info.table, column.name))
             continue;
-        const bool can_read_values = !state.check_select_columns || state.access->isGranted(AccessType::SELECT, info.database, info.table, column.name);
+        const bool can_read_values = !state.hide_values
+            && (!state.check_select_columns || state.access->isGranted(AccessType::SELECT, info.database, info.table, column.name));
 
         size_t src_index = 0;
         size_t res_index = 0;
@@ -366,7 +366,7 @@ void StorageSystemPartsColumns::processPart(
             else
                 columns[res_index++]->insertDefault();
         }
-        bool column_has_ttl = !state.check_select_columns && part->ttl_infos.columns_ttl.contains(column.name);
+        bool column_has_ttl = !state.hide_values && !state.check_select_columns && part->ttl_infos.columns_ttl.contains(column.name);
         if (columns_mask[src_index++])
         {
             if (column_has_ttl)

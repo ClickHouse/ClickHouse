@@ -6,7 +6,7 @@ secret	42	42	1	\N	0	\N	\N
 v	5	5	1	\N	0	4000000042	4000000042
 1	1	1	['a']	1
 2	['id','secret']
-['id','secret']
+['d','id','secret','v']
 2	['id','secret']
 1	1	1
 1	1
@@ -36,18 +36,28 @@ n	42	42	1	0	0	\N	\N
 secret	42	42	1	\N	0	\N	\N
 v	5	5	1	\N	0	4000000042	4000000042
 --- before the row policy
-['id','secret']
+['d','id','secret','v']
 2	['id','secret']
+secret	42	43	\N	\N
+v	5	6	4000000042	4000000043
+1	1
 --- under the row policy
-[]
-0	[]
+['d','id','secret','v']
+2	['id','secret']
+secret	\N	\N	\N	\N
+v	\N	\N	\N	\N
+0	0
 1
 --- always-true row policy
-['id','secret']
+['d','id','secret','v']
 2	['id','secret']
+secret	42	43	\N	\N
+v	5	6	4000000042	4000000043
+1	1
 2
 --- default, a row policy of another user exists
 1
 1
-parts_columns: t_policy shown iff readable
-projection_parts_columns: t_policy shown iff readable
+['d','id','secret','v']
+2	['id','secret']
+t_policy values shown iff readable
