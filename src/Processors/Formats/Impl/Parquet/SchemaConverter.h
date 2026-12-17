@@ -281,8 +281,12 @@ private:
     VectorWithMemoryTracking<AbsentListElement> absent_list_elements;
 
     void checkHasColumns();
-    [[nodiscard]] bool hasRequestedDescendantColumn(const String & prefix) const;
-    [[nodiscard]] VectorWithMemoryTracking<std::pair<size_t, String>> collectRequestedSubcolumns(const String & prefix) const;
+    /// With `case_insensitive_column_matching`, only the first `case_insensitive_prefix_size` characters of `prefix`
+    /// are matched case-insensitively. The rest are keys of a shredded `VARIANT` object, which are case-sensitive.
+    [[nodiscard]] bool requestedNameHasPrefix(std::string_view name, std::string_view full_prefix, size_t case_insensitive_prefix_size) const;
+    [[nodiscard]] bool hasRequestedDescendantColumn(const String & prefix, size_t case_insensitive_prefix_size = SIZE_MAX) const;
+    [[nodiscard]] VectorWithMemoryTracking<std::pair<size_t, String>> collectRequestedSubcolumns(
+        const String & prefix, size_t case_insensitive_prefix_size = SIZE_MAX) const;
     void checkSchemaReadDepth(size_t depth) const;
     [[nodiscard]] size_t schemaIdxAfterSubtree(size_t idx, size_t depth) const;
     size_t collectSchemaElementPaths(size_t idx, const String & prefix, size_t depth);

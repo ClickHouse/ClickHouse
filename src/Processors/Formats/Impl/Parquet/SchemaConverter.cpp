@@ -438,7 +438,20 @@ NamesAndTypesList SchemaConverter::inferSchema()
     return res;
 }
 
-bool SchemaConverter::hasRequestedDescendantColumn(const String & prefix) const
+bool SchemaConverter::requestedNameHasPrefix(std::string_view name, std::string_view full_prefix, size_t case_insensitive_prefix_size) const
+{
+    if (name.size() < full_prefix.size())
+        return false;
+
+    if (!options.format.parquet.case_insensitive_column_matching)
+        return name.starts_with(full_prefix);
+
+    const size_t insensitive_size = std::min(case_insensitive_prefix_size, full_prefix.size());
+    return startsWithCaseInsensitiveASCII(name, full_prefix.substr(0, insensitive_size))
+        && name.substr(insensitive_size, full_prefix.size() - insensitive_size) == full_prefix.substr(insensitive_size);
+}
+
+bool SchemaConverter::hasRequestedDescendantColumn(const String & prefix, size_t case_insensitive_prefix_size) const
 {
     if (!sample_block || prefix.empty())
         return false;
@@ -446,21 +459,15 @@ bool SchemaConverter::hasRequestedDescendantColumn(const String & prefix) const
     String full_prefix = prefix + ".";
     for (const auto & column : *sample_block)
     {
-        if (options.format.parquet.case_insensitive_column_matching)
-        {
-            if (startsWithCaseInsensitiveASCII(column.name, full_prefix))
-                return true;
-        }
-        else if (startsWith(column.name, full_prefix))
-        {
+        if (requestedNameHasPrefix(column.name, full_prefix, case_insensitive_prefix_size))
             return true;
-        }
     }
 
     return false;
 }
 
-VectorWithMemoryTracking<std::pair<size_t, String>> SchemaConverter::collectRequestedSubcolumns(const String & prefix) const
+VectorWithMemoryTracking<std::pair<size_t, String>> SchemaConverter::collectRequestedSubcolumns(
+    const String & prefix, size_t case_insensitive_prefix_size) const
 {
     if (!sample_block || prefix.empty())
         return {};
@@ -470,11 +477,7 @@ VectorWithMemoryTracking<std::pair<size_t, String>> SchemaConverter::collectRequ
     for (size_t i = 0; i < sample_block->columns(); ++i)
     {
         const auto & requested_column = sample_block->getByPosition(i);
-        bool matches = options.format.parquet.case_insensitive_column_matching
-            ? startsWithCaseInsensitiveASCII(requested_column.name, full_prefix)
-            : startsWith(requested_column.name, full_prefix);
-
-        if (!matches)
+        if (!requestedNameHasPrefix(requested_column.name, full_prefix, case_insensitive_prefix_size))
             continue;
 
         requested_subcolumns.emplace_back(i, requested_column.name.substr(full_prefix.size()));
@@ -1869,6 +1872,11 @@ bool SchemaConverter::processSubtreeVariantTypedWrapper(TraversalNode & node, si
     if (!node.element->__isset.num_children || node.element->num_children < 1 || node.element->num_children > 2)
         return false;
 
+    /// The name of the column is matched case-insensitively, but the keys of the shredded object below it are not:
+    /// otherwise the residual of `v.a` would answer `v.A.b`, which is not a path of the whole value.
+    const size_t case_insensitive_prefix_size
+        = matchesCaseInsensitively(*node.element) ? node.variant->typed_value_root_name_size : 0;
+
     bool has_value_child = false;
     bool has_typed_value_child = false;
     const parq::SchemaElement * value_child = nullptr;
@@ -1910,7 +1918,7 @@ bool SchemaConverter::processSubtreeVariantTypedWrapper(TraversalNode & node, si
         /// wrapper is decoded with the dictionary of the enclosing `VARIANT`, when it or a path inside it is
         /// requested. A group inside `typed_value` whose only child is a `BYTE_ARRAY` leaf named `value` cannot
         /// be a shredded object, because the fields of a shredded object are groups.
-        if ((!node.requested && !hasRequestedDescendantColumn(node.name)) || !metadata_is_known
+        if ((!node.requested && !hasRequestedDescendantColumn(node.name, case_insensitive_prefix_size)) || !metadata_is_known
             || !value_child || !isPrimitiveNode(*value_child) || !value_child->__isset.type || value_child->type != parq::Type::BYTE_ARRAY
             || value_child->repetition_type == parq::FieldRepetitionType::REPEATED)
         {
@@ -1943,7 +1951,7 @@ bool SchemaConverter::processSubtreeVariantTypedWrapper(TraversalNode & node, si
         return false;
     }
 
-    const bool has_requested_descendants = !node.requested && hasRequestedDescendantColumn(node.name);
+    const bool has_requested_descendants = !node.requested && hasRequestedDescendantColumn(node.name, case_insensitive_prefix_size);
     const IDataType * unwrapped_type_hint = unwrapVariantTypeHint(node.type_hint).get();
     const bool direct_exact_request
         = node.requested
@@ -1986,7 +1994,7 @@ bool SchemaConverter::processSubtreeVariantTypedWrapper(TraversalNode & node, si
     /// wrapper, like the enclosing `VARIANT` reads the descendants that its `typed_value` does not cover.
     VectorWithMemoryTracking<std::pair<size_t, String>> requested_wrapper_subcolumns;
     if (has_requested_descendants && has_value_child && metadata_is_known && !rows_deeper_than_metadata)
-        requested_wrapper_subcolumns = collectRequestedSubcolumns(node.name);
+        requested_wrapper_subcolumns = collectRequestedSubcolumns(node.name, case_insensitive_prefix_size);
 
     size_t primitive_start = primitive_columns.size();
     size_t output_start = output_columns.size();

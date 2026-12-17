@@ -1353,13 +1353,78 @@ bool tryInsertObjectLikeValueIntoTypedColumn(
                 const auto & nested_object = assert_cast<const ColumnObject &>(*current_value.exact_column);
                 const auto & nested_typed_paths = nested_object_type->getTypedPaths();
                 const DataTypePtr nested_dynamic_type = nested_object_type->getDynamicType();
+                const String path_prefix = is_root ? String{} : current_path + ".";
+
+                /// The value of a nested path as a value of its own type: a `Dynamic` value is unwrapped.
+                auto make_nested_leaf_value = [&](const ColumnObject::SortedPathsIterator::PathInfo & info) -> VariantValue
+                {
+                    if (info.type == ColumnObject::SortedPathsIterator::PathType::TYPED)
+                        return makeExactValue(info.column, nested_typed_paths.at(String(info.path)), info.row);
+
+                    const auto & dynamic_column = assert_cast<const ColumnDynamic &>(*info.column);
+                    if (dynamic_column.isNullAt(info.row))
+                        return VariantValue{};
+                    auto value_type = dynamic_column.getTypeAt(info.row);
+                    auto value_column = castColumn({info.column->cut(info.row, 1), nested_dynamic_type, "__parquet_variant_value"}, value_type)
+                                            ->convertToFullColumnIfConst();
+                    return makeExactValue(std::move(value_column), std::move(value_type), 0);
+                };
+
+                /// The flattened paths of the nested object skip their intermediate objects, e.g. `a.b.c` skips `a.b`.
+                /// A skipped intermediate path skips the nested paths, and a declared intermediate path takes the
+                /// whole object, so the nested paths under it are collected into an object value for it.
+                MapWithMemoryTracking<String, VariantValue> declared_intermediate_values;
+
                 for (ColumnObject::SortedPathsIterator it(
                          nested_object, current_value.exact_row_num, format_settings.json.type_json_skip_null_typed_paths);
                      !it.end();
                      it.next())
                 {
                     const auto info = it.getCurrentPathInfo();
-                    String child_path = is_root ? String(info.path) : current_path + "." + String(info.path);
+                    String child_path = path_prefix + String(info.path);
+
+                    bool skip_path = false;
+                    const String * declared_intermediate_path = nullptr;
+                    /// Keys are escaped (`%2E`), so every dot of a flattened path separates two keys.
+                    for (size_t dot_pos = info.path.find('.'); dot_pos != std::string_view::npos; dot_pos = info.path.find('.', dot_pos + 1))
+                    {
+                        String intermediate_path = path_prefix + String(info.path.substr(0, dot_pos));
+                        if (!paths_to_skip.empty() && paths_to_skip.shouldSkip(intermediate_path))
+                        {
+                            skip_path = true;
+                            break;
+                        }
+                        if (auto typed_it = typed_paths.find(intermediate_path); typed_it != typed_paths.end())
+                        {
+                            declared_intermediate_path = &typed_it->first;
+                            break;
+                        }
+                    }
+
+                    if (skip_path)
+                        continue;
+
+                    if (declared_intermediate_path)
+                    {
+                        auto & object_value = declared_intermediate_values[*declared_intermediate_path];
+                        object_value.kind = VariantValue::Kind::Object;
+                        VariantValue * node = &object_value;
+                        std::string_view rest = std::string_view(child_path).substr(declared_intermediate_path->size() + 1);
+                        for (size_t dot_pos = rest.find('.'); dot_pos != std::string_view::npos; dot_pos = rest.find('.'))
+                        {
+                            auto & child = node->object_fields[unescapeDotInJSONKey(String(rest.substr(0, dot_pos)))];
+                            if (!child.isObject())
+                            {
+                                child.clear();
+                                child.kind = VariantValue::Kind::Object;
+                            }
+                            node = &child;
+                            rest = rest.substr(dot_pos + 1);
+                        }
+                        node->object_fields[unescapeDotInJSONKey(String(rest))] = make_nested_leaf_value(info);
+                        continue;
+                    }
+
                     if (info.type == ColumnObject::SortedPathsIterator::PathType::TYPED)
                     {
                         append_paths(
@@ -1383,6 +1448,9 @@ bool tryInsertObjectLikeValueIntoTypedColumn(
                     }
                     insert_dynamic_value(child_path, info.column, info.row);
                 }
+
+                for (const auto & [declared_path, object_value] : declared_intermediate_values)
+                    append_paths(object_value, declared_path, current_depth + 1, false);
                 return;
             }
         }

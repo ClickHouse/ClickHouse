@@ -97,10 +97,14 @@ String appendParquetPath(const String & path, std::string_view child)
 
 bool insertDeclaredVariantObjectPath(DeclaredVariantObjectNode & root, std::string_view path, const DataTypePtr & type)
 {
-    auto [head, tail] = Nested::splitName(path);
-    String key = unescapeDotInJSONKey(String(head));
+    /// Keys of a `JSON` path are escaped (`%2E`), so every dot separates two keys, and an empty key is valid:
+    /// `a.` is an empty key inside the key `a`. Unlike `Nested::splitName`, keep leading and trailing empty keys.
+    const size_t dot_pos = path.find('.');
+    const bool is_leaf = dot_pos == std::string_view::npos;
+    String key = unescapeDotInJSONKey(String(path.substr(0, dot_pos)));
+    std::string_view tail = is_leaf ? std::string_view{} : path.substr(dot_pos + 1);
     DeclaredVariantObjectNode & child = root.children[key];
-    if (tail.empty())
+    if (is_leaf)
     {
         if (!child.children.empty())
             return false;
