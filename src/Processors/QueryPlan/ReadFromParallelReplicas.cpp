@@ -142,6 +142,12 @@ void ReadFromParallelReplicasStep::enableGroupByTopK(size_t top_k_limit)
 
 void ReadFromParallelReplicasStep::initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &)
 {
+    /// Serialize the fragment once, after the plan is optimized, so that the optimizations can still change it, and
+    /// before the connections are made: every replica gets the same data, and a replica that cannot read it is not used
+    /// (see `RemoteQueryExecutor`). An `IN` subquery set that the fragment ships as its plan keeps a copy of the plan for
+    /// this, as the plan itself is consumed to build the set here, see `FutureSetFromSubquery::keepQueryPlanForShipping`.
+    query_plan->ensureSerialized();
+
     Pipes pipes = addPipes(output_header);
 
     auto pipe = Pipe::unitePipes(std::move(pipes));

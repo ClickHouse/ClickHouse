@@ -247,6 +247,14 @@ public:
     [[nodiscard]] const QueryPlan * getQueryPlan() const { return source.get(); }
     QueryPlan * getQueryPlan() { return source.get(); }
 
+    /// Keeps a copy of the plan of the subquery for a parallel replicas fragment which ships this set as its plan:
+    /// the fragment is serialized when its read starts, and by then the plan itself was consumed to build the set here.
+    /// The copy is only serialized, never optimized or executed (see `QueryPlan::cloneSubtreeForShipping`).
+    void keepQueryPlanForShipping();
+
+    /// The plan that is shipped: the kept copy if there is one, otherwise the plan of the subquery if it was not consumed.
+    [[nodiscard]] const QueryPlan * getQueryPlanForShipping() const { return source_for_shipping ? source_for_shipping.get() : source.get(); }
+
     /// A parallel replicas fragment ships this set as its values, because the set is already built with them, instead of
     /// its plan. Set before the fragment is serialized.
     void markShippedAsValues() { shipped_as_values = true; }
@@ -265,6 +273,8 @@ private:
     std::shared_ptr<FutureSetFromSubquery> external_table_set;
 
     std::unique_ptr<QueryPlan> source;
+    /// See `keepQueryPlanForShipping`.
+    std::unique_ptr<QueryPlan> source_for_shipping;
     /// See `markShippedAsValues`.
     bool shipped_as_values = false;
     QueryTreeNodePtr query_tree;

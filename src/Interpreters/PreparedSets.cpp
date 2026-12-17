@@ -424,6 +424,15 @@ std::unique_ptr<QueryPlan> FutureSetFromSubquery::build(
     return plan;
 }
 
+void FutureSetFromSubquery::keepQueryPlanForShipping()
+{
+    std::lock_guard lock(inplace_build_mutex);
+    if (source_for_shipping || !source)
+        return;
+
+    source_for_shipping = std::make_unique<QueryPlan>(QueryPlan::cloneSubtreeForShipping(source->getRootNode(), *source));
+}
+
 void FutureSetFromSubquery::prepareForDistributedPlan(const ContextPtr & context)
 {
     if (set_and_key->set->isCreated())

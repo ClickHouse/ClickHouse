@@ -293,7 +293,7 @@ static bool dagReferencesUnshippableSubquerySet(
             continue;
         }
 
-        const auto * subquery_plan = from_subquery->getQueryPlan();
+        const auto * subquery_plan = from_subquery->getQueryPlanForShipping();
         if (!subquery_plan)
             return true;
 
@@ -334,6 +334,9 @@ static bool dagReferencesUnshippableSubquerySet(
                 subquery_plan->getRootNode(),
                 [&](const ActionsDAG & nested_dag) { return dagReferencesUnshippableSubquerySet(nested_dag, transfer_limits, visited); }))
             return true;
+
+        /// The fragment is serialized when its read starts, and by then the plan was consumed to build the set here.
+        from_subquery->keepQueryPlanForShipping();
     }
     return false;
 }
@@ -417,7 +420,8 @@ static bool checkQueryPlanActionDAGs(const QueryPlan::Node * node, const std::fu
 }
 
 /// True if any step in the fragment references a subquery set which cannot be shipped. Used to keep that
-/// fragment local instead of shipping it. Marks the sets that the fragment ships as their values.
+/// fragment local instead of shipping it. Marks the sets that the fragment ships as their values, and keeps a copy of the
+/// plans of those it ships as their plans.
 static bool fragmentHasUnshippableSubquerySet(const QueryPlan::Node * node, const SizeLimits & transfer_limits)
 {
     UnorderedSetWithMemoryTracking<const FutureSetFromSubquery *> visited;

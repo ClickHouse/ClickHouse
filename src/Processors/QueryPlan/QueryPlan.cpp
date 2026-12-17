@@ -29,6 +29,7 @@
 #include <QueryPipeline/receiveExchangeStreams.h>
 #include <Processors/QueryPlan/CommonSubplanReferenceStep.h>
 #include <Processors/QueryPlan/CreatingSetsStep.h>
+#include <Processors/QueryPlan/MaterializingCTEStep.h>
 #include <Processors/QueryPlan/DistributedPlanSets.h>
 #include <Processors/QueryPlan/ExchangeLookup.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
@@ -1529,10 +1530,37 @@ QueryPlan QueryPlan::cloneSubtree(Node * subplan_root, const QueryPlan & source_
     return result;
 }
 
-void QueryPlan::cloneSubplanAndReplace(Node * node_to_replace, Node * subplan_root, Nodes & nodes)
+QueryPlan QueryPlan::cloneSubtreeForShipping(Node * subplan_root, const QueryPlan & source_plan)
+{
+    QueryPlan result;
+    result.nodes.emplace_back(Node{ .step = {}, .children = {} });
+    auto * subplan_copy_root = &result.nodes.back();
+
+    cloneSubplanAndReplace(subplan_copy_root, subplan_root, result.nodes, /*skip_delayed_steps=*/ true);
+    result.root = subplan_copy_root;
+    result.max_threads = source_plan.max_threads;
+    result.concurrency_control = source_plan.concurrency_control;
+    result.resources.append(source_plan.resources);
+    return result;
+}
+
+/// Serialization skips these steps, see `QueryPlan::serialize`.
+static QueryPlan::Node * skipDelayedSteps(QueryPlan::Node * node)
+{
+    while (node->children.size() == 1
+           && (typeid_cast<const DelayedCreatingSetsStep *>(node->step.get())
+               || typeid_cast<const DelayedMaterializingCTEsStep *>(node->step.get())))
+        node = node->children.front();
+    return node;
+}
+
+void QueryPlan::cloneSubplanAndReplace(Node * node_to_replace, Node * subplan_root, Nodes & nodes, bool skip_delayed_steps)
 {
     if (!subplan_root)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot clone subplan in place because subplan root is null");
+
+    if (skip_delayed_steps)
+        subplan_root = skipDelayedSteps(subplan_root);
 
     struct Frame
     {
@@ -1573,6 +1601,8 @@ void QueryPlan::cloneSubplanAndReplace(Node * node_to_replace, Node * subplan_ro
         {
             size_t next_child = frame.children.size();
             auto * child = frame.node->children[next_child];
+            if (skip_delayed_steps)
+                child = skipDelayedSteps(child);
 
             nodes.emplace_back(Node{ .step = {} });
             nodes.back().children.reserve(child->children.size());

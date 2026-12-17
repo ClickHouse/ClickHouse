@@ -317,7 +317,13 @@ public:
     /// Same as above, preserving the execution limits and resources from the plan that owns the subtree.
     static QueryPlan cloneSubtree(Node * subplan_root, const QueryPlan & source_plan);
 
-    static void cloneSubplanAndReplace(Node * node_to_replace, Node * subplan_root, Nodes & nodes);
+    /// A copy of the subtree that is only serialized, never optimized or executed: a plan of an `IN` subquery that
+    /// a parallel replicas fragment ships after the plan itself was consumed to build the set. It leaves out the
+    /// steps that serialization skips, `DelayedCreatingSetsStep` and `DelayedMaterializingCTEsStep`: their sets
+    /// and CTEs can be built only once, by the plan that owns them.
+    static QueryPlan cloneSubtreeForShipping(Node * subplan_root, const QueryPlan & source_plan);
+
+    static void cloneSubplanAndReplace(Node * node_to_replace, Node * subplan_root, Nodes & nodes, bool skip_delayed_steps = false);
 
 private:
     struct SerializationFlags
