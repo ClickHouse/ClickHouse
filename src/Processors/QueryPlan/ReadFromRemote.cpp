@@ -176,14 +176,20 @@ static void enforceAggregationInOrder(
     }
 }
 
-static String formattedAST(const ASTPtr & ast, bool enable_analyzer)
+/// The query sent to the remote servers must keep the secrets, while the text shown to the user
+/// (a step description, which goes to `EXPLAIN`) must hide them.
+/// Secrets may appear in the query even if the original query has none, e.g. after a view or an SQL UDF is inlined.
+static String formattedAST(const ASTPtr & ast, bool enable_analyzer, bool show_secrets = true)
 {
     if (!ast)
         return {};
 
     WriteBufferFromOwnString buf;
     IAST::FormatSettings ast_format_settings(
-        /*one_line=*/true, /*identifier_quoting_rule=*/IdentifierQuotingRule::Always);
+        /*one_line=*/true,
+        /*identifier_quoting_rule=*/IdentifierQuotingRule::Always,
+        /*identifier_quoting_style=*/IdentifierQuotingStyle::Backticks,
+        show_secrets);
     if (!enable_analyzer)
         ast_format_settings.collapse_identical_nodes_to_aliases = true;
     ast->format(buf, ast_format_settings);
@@ -1078,7 +1084,7 @@ ReadFromParallelRemoteReplicasStep::ReadFromParallelRemoteReplicasStep(
     }
 
     bool enable_analyzer = context->getSettingsRef()[Setting::allow_experimental_analyzer];
-    auto description = fmt::format("Query: {} Replicas: {}", formattedAST(query_ast, enable_analyzer), fmt::join(replicas, ", "));
+    auto description = fmt::format("Query: {} Replicas: {}", formattedAST(query_ast, enable_analyzer, /*show_secrets=*/false), fmt::join(replicas, ", "));
     setStepDescription(std::move(description), context->getSettingsRef()[Setting::query_plan_max_step_description_length]);
 }
 
