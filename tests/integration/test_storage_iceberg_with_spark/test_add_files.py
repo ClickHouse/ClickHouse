@@ -900,7 +900,8 @@ def test_add_files_rejects_group_in_place_of_scalar(started_cluster_iceberg_with
 @pytest.mark.parametrize("storage_type", ["local"])
 def test_add_files_checks_existing_name_mapping(started_cluster_iceberg_with_spark, storage_type):
     """A file without field ids is read through the default name mapping of the table, which is kept as is. If it does
-    not list the current name of a column for its field id, other readers cannot find the column, so the file is rejected."""
+    not list the name of a column of the file for its field id, readers do not find the column, so the file lacks it and
+    is rejected."""
     env = AddFilesTestEnv(
         started_cluster_iceberg_with_spark, storage_type, "test_add_name_mapping",
         schema="(a Nullable(Int32))",
@@ -914,7 +915,7 @@ def test_add_files_checks_existing_name_mapping(started_cluster_iceberg_with_spa
 
     env.write_parquet_arrow("data/import", "no_ids.parquet", pa.table({"a": pa.array([7], type=pa.int32())}))
     error = env.add_files_error(env.table_path("data/import", "no_ids.parquet"))
-    assert "schema.name-mapping.default" in error and "field ids" in error, f"got {error}"
+    assert "lacks column 'a'" in error, f"got {error}"
     assert env.count() == 0
 
 
