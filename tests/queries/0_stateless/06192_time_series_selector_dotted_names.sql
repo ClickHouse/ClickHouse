@@ -15,4 +15,8 @@ CREATE TABLE `metrics.prod`.`metrics.ts` ENGINE = TimeSeries;
 INSERT INTO `metrics.prod`.`metrics.ts` (metric_name, tags, samples) VALUES ('m', map(), [(toDateTime64(1, 3), 33.)]);
 SELECT 'dotted_table', sum(arraySum(x -> x.2, samples)) FROM timeSeriesSelector('metrics.prod', 'metrics.ts', 'm', min_time = 0, max_time = 10, return_columns = 'samples');
 
+-- The table and the selector may be computed expressions, not only string literals.
+SELECT 'computed_selector', sum(arraySum(x -> x.2, samples)) FROM timeSeriesSelector('metrics.prod', 'ts', concat('m', ''), min_time = 0, max_time = 10, return_columns = 'samples');
+SELECT 'computed_table', sum(arraySum(x -> x.2, samples)) FROM timeSeriesSelector('metrics.prod', concat('t', 's'), 'm', min_time = 0, max_time = 10, return_columns = 'samples');
+
 DROP DATABASE `metrics.prod`;

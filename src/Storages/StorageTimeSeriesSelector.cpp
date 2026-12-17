@@ -278,31 +278,16 @@ StorageTimeSeriesSelector::Configuration StorageTimeSeriesSelector::getConfigura
                          [&](auto known_name) { return known_name == name; }))
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Table function '{}' has no argument '{}'", function_name, quoteString(name));
 
-    auto string_argument = [](const ASTPtr & arg) -> std::optional<String>
-    {
-        const auto * literal = arg->as<ASTLiteral>();
-        if (!literal || literal->value.getType() != Field::Types::String)
-            return std::nullopt;
-        return String(literal->value.safeGet<String>());
-    };
-
-    /// The table is given as a single argument, an identifier `mydb.mytable` or a string '[my_db.]mytable', or as the
-    /// database and the table as two arguments. The two-string form is recognized when the table and the selector are
-    /// plain strings and the call has 3 positional arguments, or enough of them that the single-argument form's later
-    /// slots are strings too: the single-argument form fills its 6th slot `store_tags_in_context` with a Bool, the
-    /// two-string form with `return_columns`; at 4 or 5 positional arguments the 4th is the two-string form's
-    /// `min_time`, a non-string timestamp there. The database argument itself may be a dotted name.
-    bool table_as_two_strings = positional_args.size() >= 3
-        && string_argument(positional_args[1]).has_value() && string_argument(positional_args[2]).has_value()
-        && (positional_args.size() == 3
-            || (positional_args.size() >= 4 && positional_args.size() <= 5 && !string_argument(positional_args[3]).has_value())
-            || (positional_args.size() == 6 && string_argument(positional_args[5]).has_value())
-            || positional_args.size() > 6);
+    /// The table is given as a single argument (an identifier `mydb.mytable` or a string '[my_db.]mytable'), or as the
+    /// database and the table as two arguments. The optional arguments are named, so three or more positional arguments
+    /// can only be the database/table/selector layout; the table and the selector may be computed expressions, and the
+    /// database argument itself may be a dotted name.
+    bool table_as_two_arguments = positional_args.size() >= 3;
 
     /// The positional arguments fill the slots in order; the named arguments fill the slots they are given for.
     ASTPtr positional_slots[7] = {};
     size_t next_positional = 0;
-    size_t slot = table_as_two_strings ? 0u : 1u;
+    size_t slot = table_as_two_arguments ? 0u : 1u;
     while (next_positional < positional_args.size() && slot < 3)
         positional_slots[slot++] = positional_args[next_positional++];
 
