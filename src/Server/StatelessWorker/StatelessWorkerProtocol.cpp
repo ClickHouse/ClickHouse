@@ -28,6 +28,7 @@ namespace
 {
 
 constexpr std::string_view COLLECTOR_LOGS = "logs";
+constexpr std::string_view COLLECTOR_QUERY_CONDITION_CACHE = "query_condition_cache";
 constexpr std::string_view COLLECTOR_QUERY_LOG = "query_log";
 
 constexpr std::string_view META_BEGIN_OFFSET = "begin_offset";
@@ -76,6 +77,8 @@ TaskCollectors TaskCollectors::parse(std::string_view value)
     {
         if (name == COLLECTOR_LOGS)
             result.logs = true;
+        else if (name == COLLECTOR_QUERY_CONDITION_CACHE)
+            result.query_condition_cache = true;
         else if (name == COLLECTOR_QUERY_LOG)
             result.query_log = true;
         /// Any other name belongs to a collector this build does not have. A newer coordinator sent
@@ -95,6 +98,8 @@ String TaskCollectors::toString() const
     };
     if (logs)
         append(COLLECTOR_LOGS);
+    if (query_condition_cache)
+        append(COLLECTOR_QUERY_CONDITION_CACHE);
     if (query_log)
         append(COLLECTOR_QUERY_LOG);
     return result;
@@ -108,6 +113,8 @@ void DistributedQueryTaskStatus::write(WriteBuffer & out) const
     writeIntBinary(error_code, out);
     if (logs)
         writeTaskLogsPayloadFrame(out, *logs);
+    if (query_condition_cache_entries && !query_condition_cache_entries->empty())
+        writeQueryConditionCachePayloadFrame(out, *query_condition_cache_entries);
     if (query_log)
         writeTaskQueryLogPayloadFrame(out, *query_log);
     writeVarUInt(TASK_STATUS_PAYLOAD_END, out);
@@ -127,6 +134,11 @@ void DistributedQueryTaskStatus::readPayload(UInt64 tag, ReadBuffer & payload)
     if (tag == TASK_STATUS_PAYLOAD_LOGS)
     {
         logs = readTaskLogsPayload(payload);
+    }
+    else if (tag == TASK_STATUS_PAYLOAD_QUERY_CONDITION_CACHE)
+    {
+        query_condition_cache_entries = readQueryConditionCachePayload(payload);
+        query_condition_cache_payload_bytes = payload.count();
     }
     else if (tag == TASK_STATUS_PAYLOAD_QUERY_LOG)
     {
@@ -284,6 +296,83 @@ void DistributedQueryTaskStatuses::read(ReadBuffer & in)
         readStringBinary(entry.task_id, in);
         entry.status.read(in, DBMS_MIN_PROTOCOL_VERSION_WITH_SERVER_QUERY_TIME_IN_PROGRESS);
     }
+}
+
+
+namespace
+{
+
+void writeQueryConditionCacheEntry(const QueryConditionCacheDelta::Entry & entry, WriteBuffer & out)
+{
+    writeBinary(entry.table_id, out);
+    writeStringBinary(entry.part_name, out);
+    writeVarUInt(entry.condition_hash, out);
+    writeStringBinary(entry.condition, out);
+    /// The mark count precedes the ranges, so the reader checks each range before it keeps it.
+    writeVarUInt(entry.marks_count, out);
+    writeBinary(entry.has_final_mark, out);
+    writeVarUInt(entry.unmatched_marks.size(), out);
+    for (const auto & range : entry.unmatched_marks)
+    {
+        writeVarUInt(range.begin, out);
+        writeVarUInt(range.end, out);
+    }
+}
+
+void readQueryConditionCacheEntry(QueryConditionCacheDelta::Entry & entry, ReadBuffer & in)
+{
+    readBinary(entry.table_id, in);
+    readStringBinary(entry.part_name, in);
+    readVarUInt(entry.condition_hash, in);
+    readStringBinary(entry.condition, in);
+    readVarUInt(entry.marks_count, in);
+    readBinary(entry.has_final_mark, in);
+
+    /// `QueryConditionCache::write` indexes the marks of the entry without bounds checks.
+    if (entry.has_final_mark && entry.marks_count == 0)
+        throw Exception(ErrorCodes::INCORRECT_DATA,
+            "Query condition cache entry for part {} has a final mark but no marks", entry.part_name);
+
+    /// Disjoint ranges are never more than the marks.
+    size_t num_ranges = 0;
+    readVarUInt(num_ranges, in);
+    if (num_ranges > entry.marks_count)
+        throw Exception(ErrorCodes::INCORRECT_DATA,
+            "Query condition cache entry for part {} has {} mark ranges for {} marks", entry.part_name, num_ranges, entry.marks_count);
+    for (size_t j = 0; j < num_ranges; ++j)
+    {
+        MarkRange range{};
+        readVarUInt(range.begin, in);
+        readVarUInt(range.end, in);
+        if (range.begin > range.end || range.end > entry.marks_count)
+            throw Exception(ErrorCodes::INCORRECT_DATA,
+                "Query condition cache entry for part {} has mark range [{}, {}) outside of {} marks",
+                entry.part_name, range.begin, range.end, entry.marks_count);
+        entry.unmatched_marks.push_back(range);
+    }
+}
+
+}
+
+void writeQueryConditionCachePayloadFrame(WriteBuffer & out, const QueryConditionCacheDelta::Entries & entries)
+{
+    WriteBufferFromOwnString payload;
+    writeVarUInt(entries.size(), payload);
+    for (const auto & entry : entries)
+        writeQueryConditionCacheEntry(entry, payload);
+    payload.finalize();
+    writeTaskStatusPayloadFrame(out, TASK_STATUS_PAYLOAD_QUERY_CONDITION_CACHE, payload.stringView());
+}
+
+QueryConditionCacheDelta::EntriesPtr readQueryConditionCachePayload(ReadBuffer & in)
+{
+    /// The counts come from the wire, so nothing is sized from them up front: a truncated payload throws while reading.
+    size_t num_entries = 0;
+    readVarUInt(num_entries, in);
+    auto entries = std::make_shared<QueryConditionCacheDelta::Entries>();
+    for (size_t i = 0; i < num_entries; ++i)
+        readQueryConditionCacheEntry(entries->emplace_back(), in);
+    return entries;
 }
 
 }

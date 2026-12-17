@@ -323,6 +323,7 @@ DistributedQueryTaskStatus makeTaskStatusReply(StatelessTaskExecutor::TaskStatus
     DistributedQueryTaskStatus reply;
     reply.progress = std::move(status.progress);
     reply.logs = std::move(status.logs);
+    reply.query_condition_cache_entries = std::move(status.query_condition_cache_entries);
     reply.query_log = std::move(status.query_log);
     reply.error_message = std::move(status.message);
     reply.error_code = status.error_code;
