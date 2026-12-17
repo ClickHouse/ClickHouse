@@ -8,6 +8,7 @@
 #include <Parsers/ASTColumnsTransformers.h>
 #include <Parsers/ASTConstraintDeclaration.h>
 #include <Parsers/ASTCreateQuery.h>
+#include <Parsers/ASTCreateSQLFunctionQuery.h>
 #include <Parsers/ASTDeleteQuery.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTFunction.h>
@@ -24,6 +25,21 @@ namespace DB
 namespace
 {
 
+void checkExpression(const IAST * ast, const ContextPtr & context);
+
+/// Check the body of the SQL UDF `name`, with the UDFs it calls expanded.
+void checkSQLFunctionBody(const String & name, const ContextPtr & context)
+{
+    auto definition = UserDefinedSQLFunctionFactory::instance().tryGet(name);
+    const auto * create_function_query = definition ? definition->as<ASTCreateSQLFunctionQuery>() : nullptr;
+    if (!create_function_query || !create_function_query->function_core)
+        return;
+
+    ASTPtr body = create_function_query->function_core->clone();
+    UserDefinedSQLFunctionVisitor::visit(body, context);
+    checkExpression(body.get(), context);
+}
+
 void checkExpression(const IAST * ast, const ContextPtr & context)
 {
     if (!ast)
@@ -32,9 +48,12 @@ void checkExpression(const IAST * ast, const ContextPtr & context)
     const String * function_name = nullptr;
     if (const auto * function = ast->as<ASTFunction>())
         function_name = &function->name;
-    /// Check the function of `APPLY(f)` too: its name is not a node of the tree.
+    /// Check the function of `APPLY(f)` too: its name is not a node of the tree, so UDF expansion does not reach it.
     else if (const auto * apply = ast->as<ASTColumnsApplyTransformer>())
+    {
         function_name = &apply->func_name;
+        checkSQLFunctionBody(apply->func_name, context);
+    }
 
     if (function_name)
     {

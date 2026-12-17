@@ -65,6 +65,8 @@ run "ALTER ON CLUSTER ADD PROJECTION INDEX" "ALTER TABLE $db.dst ON CLUSTER test
 # The function of `APPLY(f)` is not a node of the tree.
 run "ALTER ON CLUSTER ADD PROJECTION with APPLY" "ALTER TABLE $db.dst ON CLUSTER test_shard_localhost ADD PROJECTION p (SELECT * APPLY(demangle) ORDER BY s)"
 run "ALTER ON CLUSTER ADD PROJECTION INDEX with APPLY" "ALTER TABLE $db.dst ON CLUSTER test_shard_localhost ADD PROJECTION p INDEX * APPLY(demangle) TYPE basic()"
+run "ALTER ON CLUSTER ADD PROJECTION with APPLY of a SQL UDF" "ALTER TABLE $db.dst ON CLUSTER test_shard_localhost ADD PROJECTION p (SELECT * APPLY(${db}_demangle) ORDER BY s)"
+run "ALTER ON CLUSTER ADD PROJECTION INDEX with APPLY of a SQL UDF" "ALTER TABLE $db.dst ON CLUSTER test_shard_localhost ADD PROJECTION p INDEX * APPLY(${db}_demangle) TYPE basic()"
 # The hosts of `ON CLUSTER` run mutations without the user.
 run "ALTER ON CLUSTER UPDATE" "ALTER TABLE $db.dst ON CLUSTER test_shard_localhost UPDATE s = demangle(s) WHERE 1"
 run "ALTER ON CLUSTER DELETE" "ALTER TABLE $db.dst ON CLUSTER test_shard_localhost DELETE WHERE demangle(s) != ''"
