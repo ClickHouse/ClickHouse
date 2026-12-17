@@ -5,6 +5,7 @@
 #include <Common/PODArray.h>
 
 #include <gtest/gtest.h>
+#include <sanitizer/asan_interface.h>
 #include <sanitizer/common_interface_defs.h>
 
 using namespace DB;
@@ -12,7 +13,7 @@ using namespace DB;
 namespace
 {
 
-/// Check that exactly `[data, end + pad_right)` of the storage is accessible.
+/// Check that exactly `[data - element, end + pad_right)` of the storage is accessible.
 template <typename Array>
 void checkAnnotations(const Array & arr)
 {
@@ -25,6 +26,12 @@ void checkAnnotations(const Array & arr)
     const char * end = begin + arr.capacity() * sizeof(T) + Array::pad_right;
     EXPECT_EQ(__sanitizer_contiguous_container_find_bad_address(begin, mid, end), nullptr)
         << "size " << arr.size() << ", capacity " << arr.capacity();
+
+    if constexpr (Array::pad_left > sizeof(T))
+    {
+        EXPECT_EQ(__asan_region_is_poisoned(const_cast<char *>(begin - sizeof(T)), sizeof(T)), nullptr);
+        EXPECT_TRUE(__asan_address_is_poisoned(begin - Array::pad_left));
+    }
 }
 
 template <typename Array>
@@ -144,6 +151,18 @@ TEST(PODArrayASanDeathTest, ReadPastPadding)
             (void)value;
         },
         "container-overflow");
+}
+
+TEST(PODArrayASanDeathTest, ReadBeforeElementMinusOne)
+{
+    EXPECT_DEATH(
+        {
+            PaddedPODArray<UInt64> arr;
+            arr.push_back(1);
+            volatile UInt64 value = arr.data()[-2];
+            (void)value;
+        },
+        "use-after-poison");
 }
 
 TEST(PODArrayASanDeathTest, WritePastSize)

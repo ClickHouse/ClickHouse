@@ -18,6 +18,7 @@
 #endif
 
 #if defined(ADDRESS_SANITIZER)
+#include <sanitizer/asan_interface.h>
 #include <sanitizer/common_interface_defs.h>
 #endif
 
@@ -137,7 +138,7 @@ protected:
         c_start = allocated + pad_left;
         c_end = c_start;
         c_end_of_storage = allocated + bytes - pad_right;
-        poisonUnusedCapacity();
+        poisonStorage();
 
         if (pad_left)
             memset(c_start - ELEMENT_SIZE, 0, ELEMENT_SIZE);
@@ -149,7 +150,7 @@ protected:
             return;
 
         unprotect();
-        unpoisonUnusedCapacity();
+        unpoisonStorage();
 
         TAllocator::free(c_start - pad_left, allocated_bytes());
     }
@@ -164,7 +165,7 @@ protected:
         }
 
         unprotect();
-        unpoisonUnusedCapacity();
+        unpoisonStorage();
 
         ptrdiff_t end_diff = c_end - c_start;
 
@@ -174,7 +175,7 @@ protected:
         c_start = allocated + pad_left;
         c_end = c_start + end_diff;
         c_end_of_storage = allocated + bytes - pad_right;
-        poisonUnusedCapacity();
+        poisonStorage();
     }
 
     /// Under ASan, the unused capacity is poisoned like in `std::vector`, so that an access to it is reported
@@ -200,6 +201,49 @@ protected:
     /// For storage that is accessible as a whole, such as just allocated.
     void poisonUnusedCapacity() const { annotateEnd(c_end_of_storage, c_end); }
     void unpoisonUnusedCapacity() const { annotateEnd(c_end, c_end_of_storage); }
+
+    /// Under ASan, the left padding is poisoned too, except the element -1, which is zero and may be read,
+    /// such as the offset before the first row. The start is rounded up to the 8-byte granule of ASan,
+    /// so that the poisoning does not reach memory before the allocation.
+    void poisonLeftPadding() const
+    {
+#if defined(ADDRESS_SANITIZER)
+        if constexpr (pad_left > ELEMENT_SIZE)
+        {
+            const char * begin = leftPaddingPoisonBegin();
+            ASAN_POISON_MEMORY_REGION(begin, c_start - ELEMENT_SIZE - begin);
+        }
+#endif
+    }
+
+    void unpoisonLeftPadding() const
+    {
+#if defined(ADDRESS_SANITIZER)
+        if constexpr (pad_left > ELEMENT_SIZE)
+        {
+            const char * begin = leftPaddingPoisonBegin();
+            ASAN_UNPOISON_MEMORY_REGION(begin, c_start - ELEMENT_SIZE - begin);
+        }
+#endif
+    }
+
+    const char * leftPaddingPoisonBegin() const
+    {
+        return reinterpret_cast<const char *>((reinterpret_cast<uintptr_t>(c_start - pad_left) + 7) / 8 * 8);
+    }
+
+    /// For storage that is accessible as a whole, such as just allocated, and before it is given back to the allocator.
+    void poisonStorage() const
+    {
+        poisonLeftPadding();
+        poisonUnusedCapacity();
+    }
+
+    void unpoisonStorage() const
+    {
+        unpoisonLeftPadding();
+        unpoisonUnusedCapacity();
+    }
 
     [[nodiscard]] bool isInitialized() const
     {
@@ -641,7 +685,7 @@ public:
             /// Keep track of the stack content we have to copy.
             char * stack_c_start = arr1.c_start;
             /// The stack memory of arr1 is given to arr2 below, or not used anymore.
-            arr1.unpoisonUnusedCapacity();
+            arr1.unpoisonStorage();
 
             /// arr1 takes ownership of the heap memory of arr2.
             arr1.c_start = arr2.c_start;
@@ -665,7 +709,7 @@ public:
                 memcpy(dest.c_start, src.c_start, PODArrayDetails::byte_size(src.size(), sizeof(T)));
 
                 /// The stack memory of src is not used anymore.
-                src.unpoisonUnusedCapacity();
+                src.unpoisonStorage();
                 src.c_start = Base::null;
                 src.c_end = Base::null;
                 src.c_end_of_storage = Base::null;
