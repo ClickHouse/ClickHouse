@@ -54,6 +54,8 @@ namespace DB
         NamesAndTypesList hive_partition_columns_read_by_defaults;
         /// Inputs of a `DEFAULT` of `columns_description` that are columns the format does not read. Not serialized.
         NameSet unread_inputs_of_defaults;
+        /// `analyzer_compatibility_allow_compound_identifiers_in_unflatten_nested` for the inputs of the defaults. Not serialized.
+        bool allow_compound_nested_members = true;
 
         /// The serialization version of the enclosing step (`ctx.step_version`) since which `columns_added_after_format`
         /// is written. The step that serializes this structure (`ReadFromObjectStorage`) has to register this version in

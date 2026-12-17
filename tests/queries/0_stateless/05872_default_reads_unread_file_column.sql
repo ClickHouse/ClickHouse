@@ -62,3 +62,18 @@ INSERT INTO FUNCTION file(currentDatabase() || '/nested_meta.jsonl', LineAsStrin
 SELECT n.x, d FROM file(currentDatabase() || '/nested_meta.jsonl', JSONEachRow, '`n.x` Array(UInt32), `n.meta` UInt32, d String DEFAULT toJSONString(n)') ORDER BY n.x SETTINGS input_format_allow_errors_num = 1;
 INSERT INTO FUNCTION file(currentDatabase() || '/nested_dep.jsonl', LineAsString, 's String') SETTINGS engine_file_truncate_on_insert = 1 VALUES ('{"n.x":[10],"d":"provided"}'), ('{"n.x":[20],"n.meta":5}');
 SELECT n.x, n.meta, d FROM file(currentDatabase() || '/nested_dep.jsonl', JSONEachRow, '`n.x` Array(UInt32), `n.meta` UInt32 DEFAULT length(d), d String DEFAULT toJSONString(n)') ORDER BY n.x;
+-- The columns of `n` are in the declared order, whichever of them the query reads.
+INSERT INTO FUNCTION file(currentDatabase() || '/nested_order.jsonl', LineAsString, 's String') SETTINGS engine_file_truncate_on_insert = 1 VALUES ('{"n.x":[10],"n.y":[20]}');
+SELECT d FROM file(currentDatabase() || '/nested_order.jsonl', JSONEachRow, 'n Nested(x UInt32, y UInt32), d UInt32 DEFAULT n[1].1');
+SELECT n.y, d FROM file(currentDatabase() || '/nested_order.jsonl', JSONEachRow, 'n Nested(x UInt32, y UInt32), d UInt32 DEFAULT n[1].1');
+SELECT n.x, d FROM file(currentDatabase() || '/nested_order.jsonl', JSONEachRow, 'n Nested(x UInt32, y UInt32), d UInt32 DEFAULT n[1].1') WHERE d = 10;
+SELECT n.y, d FROM file(currentDatabase() || '/nested.parquet', Parquet, 'n Nested(x UInt32, y UInt32), d UInt32 DEFAULT n[1].1');
+-- Without compound columns in `n`, the default of `d` does not read `n.a.b`.
+SET analyzer_compatibility_allow_compound_identifiers_in_unflatten_nested = 0;
+SELECT `n.x`, `n.a.b`, d FROM format(JSONEachRow, '`n.x` Array(UInt32), `n.a.b` Array(UInt32) DEFAULT [length(d)], d String DEFAULT toJSONString(n)', '{"n.x":[10],"d":"provided"}\n{"n.x":[20],"n.a.b":[5]}') ORDER BY `n.x`;
+CREATE TABLE nested_insert (`n.x` Array(UInt32), `n.a.b` Array(UInt32) DEFAULT [length(d)], d String DEFAULT toJSONString(n)) ENGINE = Memory;
+INSERT INTO nested_insert FORMAT JSONEachRow {"n.x":[10],"d":"provided"}, {"n.x":[20],"n.a.b":[5]};
+
+SELECT * FROM nested_insert ORDER BY `n.x`;
+INSERT INTO FUNCTION file(currentDatabase() || '/nested_compound.jsonl', LineAsString, 's String') SETTINGS engine_file_truncate_on_insert = 1 VALUES ('{"n.x":[10],"n.a.b":"bad"}'), ('{"n.x":[20],"n.a.b":[1]}');
+SELECT n.x, d FROM file(currentDatabase() || '/nested_compound.jsonl', JSONEachRow, '`n.x` Array(UInt32), `n.a.b` Array(UInt32), d String DEFAULT toJSONString(n)') ORDER BY n.x SETTINGS input_format_allow_errors_num = 1;

@@ -189,6 +189,9 @@ public:
     NamesAndTypesList getSubcolumns(const String & name_in_storage) const;
     /// Returns column_name.*
     NamesAndTypesList getNested(const String & column_name) const;
+    /// The columns that the analyzer resolves a flattened `Nested` identifier `name` to: the `Array` columns `name.<suffix>`
+    /// of a single-part `name`, with a single-part suffix unless `allow_compound`.
+    NamesAndTypesList getFlattenedNested(const String & name, bool allow_compound) const;
 
     using ColumnTTLs = std::unordered_map<String, ASTPtr>;
     ColumnTTLs getColumnTTLs() const;

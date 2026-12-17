@@ -4,6 +4,7 @@
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/IFunction.h>
+#include <Interpreters/Context.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/createSubcolumnsExtractionActions.h>
 #include <Interpreters/inplaceBlockConversions.h>
@@ -20,6 +21,7 @@
 
 #include <Core/callOnTypeIndex.h>
 #include <Core/BlockMissingValues.h>
+#include <Core/Settings.h>
 
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypesDecimal.h>
@@ -43,6 +45,11 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
     extern const int SIZES_OF_COLUMNS_DOESNT_MATCH;
     extern const int TYPE_MISMATCH;
+}
+
+namespace Setting
+{
+    extern const SettingsBool analyzer_compatibility_allow_compound_identifiers_in_unflatten_nested;
 }
 
 
@@ -163,7 +170,11 @@ static String getColumnOfSubcolumn(const ColumnsDescription & columns, const Blo
 /// Columns that the default of `column_name` reads: directly, through a subcolumn, or through columns absent from
 /// `available_columns`, whose defaults are inlined into the evaluation.
 static NameSet getColumnsReadByDefault(
-    const String & column_name, const ColumnsDescription & columns, const ColumnDefaults & column_defaults, const Block & available_columns)
+    const String & column_name,
+    const ColumnsDescription & columns,
+    const ColumnDefaults & column_defaults,
+    const Block & available_columns,
+    bool allow_compound_nested_members)
 {
     NameSet result;
     NameSet visited{column_name};
@@ -178,14 +189,9 @@ static NameSet getColumnsReadByDefault(
         for (const auto & required : data.requiredColumns())
         {
             Names names{getColumnOfSubcolumn(columns, available_columns, required)};
-            /// A flattened `Nested` `n` is read as its `Array` columns `n.x` and `n.y`.
             if (!columns.has(names.front()) && !available_columns.has(names.front()))
-            {
-                const String prefix = required + ".";
-                for (const auto & column : columns)
-                    if (column.name.starts_with(prefix) && isArray(column.type))
-                        names.push_back(column.name);
-            }
+                for (const auto & column : columns.getFlattenedNested(required, allow_compound_nested_members))
+                    names.push_back(column.name);
             for (const auto & name : names)
             {
                 if (!visited.insert(name).second)
@@ -277,6 +283,7 @@ void AddingDefaultsTransform::transform(Chunk & chunk)
             columns_needing_defaults.emplace_back(col_name, column_idx);
     }
 
+    const bool allow_compound_nested_members = context->getSettingsRef()[Setting::analyzer_compatibility_allow_compound_identifiers_in_unflatten_nested];
     if (columns_to_fill)
     {
         NameSet needing;
@@ -291,7 +298,7 @@ void AddingDefaultsTransform::transform(Chunk & chunk)
         {
             const String name = std::move(to_visit.back());
             to_visit.pop_back();
-            for (const auto & read : getColumnsReadByDefault(name, columns, column_defaults, available_columns))
+            for (const auto & read : getColumnsReadByDefault(name, columns, column_defaults, available_columns, allow_compound_nested_members))
                 if (needing.contains(read) && needed.insert(read).second)
                     to_visit.push_back(read);
         }
@@ -319,7 +326,7 @@ void AddingDefaultsTransform::transform(Chunk & chunk)
     for (const auto & [col_name, col_idx] : columns_needing_defaults)
     {
         NameSet deps;
-        for (const auto & read : getColumnsReadByDefault(col_name, columns, column_defaults, available_columns))
+        for (const auto & read : getColumnsReadByDefault(col_name, columns, column_defaults, available_columns, allow_compound_nested_members))
         {
             if (columns_needing_defaults_set.contains(read))
                 deps.insert(read);

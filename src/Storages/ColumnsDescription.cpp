@@ -680,6 +680,19 @@ NamesAndTypesList ColumnsDescription::getNested(const String & column_name) cons
     return nested;
 }
 
+NamesAndTypesList ColumnsDescription::getFlattenedNested(const String & name, bool allow_compound) const
+{
+    NamesAndTypesList nested;
+    if (name.empty() || name.contains('.'))
+        return nested;
+    const String prefix = name + ".";
+    for (const auto & column : columns)
+        if (column.name.size() > prefix.size() && column.name.starts_with(prefix) && isArray(column.type)
+            && (allow_compound || column.name.find('.', prefix.size()) == String::npos))
+            nested.emplace_back(column.name, column.type);
+    return nested;
+}
+
 static GetColumnsOptions::Kind defaultKindToGetKind(ColumnDefaultKind kind)
 {
     switch (kind)

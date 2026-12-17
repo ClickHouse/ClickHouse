@@ -32,6 +32,7 @@
 
 #include <boost/algorithm/string/predicate.hpp>
 
+#include <map>
 #include <unordered_map>
 
 namespace DB
@@ -44,6 +45,7 @@ namespace ErrorCodes
 
 namespace Setting
 {
+    extern const SettingsBool analyzer_compatibility_allow_compound_identifiers_in_unflatten_nested;
     extern const SettingsBool enable_parsing_to_custom_serialization;
 }
 
@@ -65,17 +67,33 @@ NameSet getDefaultInputs(const ASTPtr & default_expression)
     return columns_context.requiredColumns();
 }
 
-/// An input of a default is a column, a subcolumn, or a flattened `Nested` `n`: the `Array` columns `n.*`, not a scalar `n.s`.
-NamesAndTypesList getColumnsOfDefaultInput(const ColumnsDescription & columns, const String & input)
+/// An input of a default is a column, a subcolumn, or a flattened `Nested`.
+NamesAndTypesList getColumnsOfDefaultInput(const ColumnsDescription & columns, const String & input, bool allow_compound)
 {
     if (auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, input))
         return {*column};
-    const String prefix = input + ".";
-    NamesAndTypesList nested_columns;
-    for (const auto & column : columns)
-        if (column.name.starts_with(prefix) && isArray(column.type))
-            nested_columns.emplace_back(column.name, column.type);
-    return nested_columns;
+    return columns.getFlattenedNested(input, allow_compound);
+}
+
+/// The analyzer builds a flattened `Nested` `n` from the columns `n.*` in the order they are read: keep the declared one.
+void sortColumnsOfFlattenedNested(Names & names, const ColumnsDescription & storage_columns)
+{
+    std::unordered_map<String, size_t> declared_position;
+    for (const auto & column : storage_columns)
+        declared_position.emplace(column.name, declared_position.size());
+    std::map<String, std::vector<size_t>> positions_of_nested;
+    for (size_t i = 0; i < names.size(); ++i)
+        if (auto dot = names[i].find('.'); dot != String::npos && declared_position.contains(names[i]))
+            positions_of_nested[names[i].substr(0, dot)].push_back(i);
+    for (const auto & [_, positions] : positions_of_nested)
+    {
+        Names members;
+        for (size_t i : positions)
+            members.push_back(names[i]);
+        std::ranges::sort(members, {}, [&](const String & name) { return declared_position.at(name); });
+        for (size_t i = 0; i < positions.size(); ++i)
+            names[positions[i]] = std::move(members[i]);
+    }
 }
 
 /// Appends the file columns that the defaults of `columns` read, transitively: `AddingDefaultsTransform` evaluates
@@ -84,7 +102,8 @@ void addFileColumnsReadByDefaults(
     NamesAndTypesList & columns,
     const ColumnsDescription & storage_columns,
     const NamesAndTypesList & file_columns,
-    const UnorderedMapWithMemoryTracking<std::string, DataTypePtr> & hive_partition_columns)
+    const UnorderedMapWithMemoryTracking<std::string, DataTypePtr> & hive_partition_columns,
+    bool allow_compound)
 {
     NameSet names;
     for (const auto & column : columns)
@@ -109,7 +128,7 @@ void addFileColumnsReadByDefaults(
             continue;
         }
         for (const auto & input : getDefaultInputs(column_default->expression))
-            for (const auto & input_column : getColumnsOfDefaultInput(storage_columns, input))
+            for (const auto & input_column : getColumnsOfDefaultInput(storage_columns, input, allow_compound))
                 if (is_file_column(input_column.getNameInStorage()) && names.insert(input_column.name).second)
                     columns.push_back(input_column);
     }
@@ -168,6 +187,7 @@ ReadFromFormatInfo prepareReadingFromFormat(
     const NamesAndTypesList & columns_in_data_file =
         hive_parameters.file_columns.empty() ? storage_snapshot->metadata->getColumns().getAllPhysical() : hive_parameters.file_columns;
     ReadFromFormatInfo info;
+    info.allow_compound_nested_members = context->getSettingsRef()[Setting::analyzer_compatibility_allow_compound_identifiers_in_unflatten_nested];
     /// Collect requested virtual columns and remove them from requested columns.
     Strings columns_to_read;
     for (const auto & column_name : requested_columns)
@@ -207,7 +227,7 @@ ReadFromFormatInfo prepareReadingFromFormat(
         if (defaults_for_omitted_fields)
             addFileColumnsReadByDefaults(
                 info.requested_columns, storage_snapshot->metadata->getColumns(), columns_in_data_file,
-                hive_parameters.hive_partition_columns_to_read_from_file_path_map);
+                hive_parameters.hive_partition_columns_to_read_from_file_path_map, info.allow_compound_nested_members);
 
         if (supports_tuple_elements)
         {
@@ -245,6 +265,7 @@ ReadFromFormatInfo prepareReadingFromFormat(
             columns_to_read.push_back(ExpressionActions::getSmallestColumn(candidates.empty() ? columns_in_data_file : candidates).name);
         }
 
+        sortColumnsOfFlattenedNested(columns_to_read, storage_snapshot->metadata->getColumns());
         info.columns_description = storage_snapshot->getDescriptionForColumns(columns_to_read);
     }
     else
@@ -266,7 +287,7 @@ ReadFromFormatInfo prepareReadingFromFormat(
             if (!column_default)
                 continue;
             for (const auto & input : getDefaultInputs(column_default->expression))
-                for (const auto & column : getColumnsOfDefaultInput(storage_snapshot->metadata->getColumns(), input))
+                for (const auto & column : getColumnsOfDefaultInput(storage_snapshot->metadata->getColumns(), input, info.allow_compound_nested_members))
                     if (needed.insert(column.getNameInStorage()).second)
                         to_visit.push_back(column.getNameInStorage());
         }
@@ -308,7 +329,7 @@ ReadFromFormatInfo prepareReadingFromFormat(
             continue;
         for (const auto & input : getDefaultInputs(column_default.expression))
         {
-            for (const auto & column : getColumnsOfDefaultInput(storage_snapshot->metadata->getColumns(), input))
+            for (const auto & column : getColumnsOfDefaultInput(storage_snapshot->metadata->getColumns(), input, info.allow_compound_nested_members))
             {
                 if (format_reads(column))
                     continue;
@@ -501,7 +522,7 @@ ReadFromFormatInfo updateFormatPrewhereInfo(const ReadFromFormatInfo & info, con
             continue;
         for (const auto & input : getDefaultInputs(column.default_desc.expression))
         {
-            for (const auto & input_column : getColumnsOfDefaultInput(info.columns_description, input))
+            for (const auto & input_column : getColumnsOfDefaultInput(info.columns_description, input, info.allow_compound_nested_members))
             {
                 const auto name = input_column.getNameInStorage();
                 if (info.format_header.has(name) && !new_info.format_header.has(name))
@@ -544,6 +565,7 @@ ReadFromFormatInfo updateFormatPrewhereInfo(const ReadFromFormatInfo & info, con
     new_info.hive_partition_columns_to_read_from_file_path = info.hive_partition_columns_to_read_from_file_path;
     new_info.hive_partition_columns_read_by_defaults = info.hive_partition_columns_read_by_defaults;
     new_info.unread_inputs_of_defaults = info.unread_inputs_of_defaults;
+    new_info.allow_compound_nested_members = info.allow_compound_nested_members;
     for (const auto & column_from_file_path : new_info.hive_partition_columns_to_read_from_file_path)
         new_info.source_header.insert({column_from_file_path.type->createColumn(), column_from_file_path.type, column_from_file_path.name});
 
@@ -1026,7 +1048,7 @@ std::optional<ReadFromFormatInfo> splitLazilyReadColumnsFromFormatInfo(ReadFromF
         NameSet inputs;
         for (const auto & input : getDefaultInputs(column_defaults.at(name).expression))
         {
-            auto input_columns = getColumnsOfDefaultInput(info.columns_description, input);
+            auto input_columns = getColumnsOfDefaultInput(info.columns_description, input, info.allow_compound_nested_members);
             if (input_columns.empty())
                 inputs.insert(input);
             for (const auto & column : input_columns)

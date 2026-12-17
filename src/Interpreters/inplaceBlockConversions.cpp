@@ -235,7 +235,8 @@ struct ResolvedExpressionList
     std::shared_ptr<TableNode> table;
 };
 
-ResolvedExpressionList resolveExpressionList(const Block & header, const ASTPtr & expr_list, ContextPtr context)
+/// The analyzer resolves a flattened `Nested` from the columns in their order: that of `columns` if given, else of `header`.
+ResolvedExpressionList resolveExpressionList(const Block & header, const ASTPtr & expr_list, ContextPtr context, const ColumnsDescription * columns = nullptr)
 {
     auto execution_context = Context::createCopy(context);
     /// Column defaults are stored SQL: read table names in them as written.
@@ -243,9 +244,17 @@ ResolvedExpressionList resolveExpressionList(const Block & header, const ASTPtr 
     auto expression = buildQueryTree(expr_list, execution_context);
 
     ColumnsDescription fake_column_descriptions{};
-    // Add columns from index to ensure names are unique in case of duplicated columns.
-    for (const auto & column : header.getIndexByName())
-        fake_column_descriptions.add(ColumnDescription(column.first, header.getByPosition(column.second).type), /*after_column=*/ "", /*first=*/false, /*add_subcolumns=*/false);
+    /// Each name once, in case of duplicated columns.
+    auto add_column = [&](const String & name)
+    {
+        if (const auto * column = header.findByName(name); column && !fake_column_descriptions.has(name))
+            fake_column_descriptions.add(ColumnDescription(name, column->type), /*after_column=*/ "", /*first=*/false, /*add_subcolumns=*/false);
+    };
+    if (columns)
+        for (const auto & column : *columns)
+            add_column(column.name);
+    for (const auto & column : header)
+        add_column(column.name);
     auto storage = std::make_shared<StorageDummy>(StorageID{"dummy", "dummy"}, fake_column_descriptions);
     auto fake_table_expression = std::make_shared<TableNode>(storage, execution_context);
 
@@ -259,12 +268,13 @@ std::optional<ActionsDAG> createExpressionsAnalyzer(
     const Block & header,
     ASTPtr expr_list,
     bool save_unneeded_columns,
-    ContextPtr context)
+    ContextPtr context,
+    const ColumnsDescription * columns = nullptr)
 {
     if (!expr_list)
         return {};
 
-    auto resolved = resolveExpressionList(header, expr_list, context);
+    auto resolved = resolveExpressionList(header, expr_list, context, columns);
     auto & expression = resolved.expression;
     auto & execution_context = resolved.context;
 
@@ -332,7 +342,7 @@ QueryTreeNodePtr resolveMissingDefaults(
     ASTPtr expr_list = defaultRequiredExpressions(header, required_columns, columns, null_as_default);
     if (!expr_list)
         return nullptr;
-    return resolveExpressionList(header, expr_list, context).expression;
+    return resolveExpressionList(header, expr_list, context, &columns).expression;
 }
 
 std::optional<ActionsDAG> evaluateMissingDefaults(
@@ -347,7 +357,7 @@ std::optional<ActionsDAG> evaluateMissingDefaults(
         return {};
 
     ASTPtr expr_list = defaultRequiredExpressions(header, required_columns, columns, null_as_default);
-    return createExpressionsAnalyzer(header, expr_list, save_unneeded_columns, context);
+    return createExpressionsAnalyzer(header, expr_list, save_unneeded_columns, context, &columns);
 }
 
 /// Checks that a type-directed `enumerateStreams` walk over `column` cannot meet a column class
