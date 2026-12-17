@@ -2099,7 +2099,13 @@ The path to the directory with the schemes for the input data, such as schemas f
 ```
 )", 0) \
     DECLARE(UInt64, format_schema_cache_max_entries, 1000, R"(
-The maximum number of schemas given in the `format_schema` setting with [`format_schema_source`](/reference/settings/formats/format-schema#format_schema_source) = `'string'` or `'query'` that are kept as files in the `__cache__` subdirectory of [`format_schema_path`](#format_schema_path), and the maximum number of compiled [Protobuf](/reference/formats/Protobuf/Protobuf) schemas kept in memory. When there are more, the least recently used ones are deleted. 0 means no limit. Applied at server startup.
+The maximum number of entries in each of the two parts of the format schema cache. 0 means no limit. Applied at server startup. Available since version 27.1.
+
+The two parts are:
+- The results of the schema queries of [`format_schema_source`](/reference/settings/formats/format-schema#format_schema_source) = `'query'`. They are files in the `__cache__` subdirectory of [`format_schema_path`](#format_schema_path).
+- The parsed [Protobuf](/reference/formats/Protobuf/Protobuf) and [CapnProto](/reference/formats/CapnProto) schemas, in memory.
+
+When a part has more entries, the least recently used ones are deleted.
 )", 0) \
     DECLARE(String, google_protos_path, "/usr/share/clickhouse/protos/", R"(
 Defines a directory containing proto files for Protobuf types.

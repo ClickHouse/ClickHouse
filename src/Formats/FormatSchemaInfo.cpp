@@ -1,9 +1,6 @@
-#include "config.h"
-
 #include <base/pathToString.h>
 #include <filesystem>
 #include <Formats/FormatSchemaInfo.h>
-#include <Formats/ProtobufSchemas.h>
 
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnString.h>
@@ -49,14 +46,6 @@ namespace
             return "capnp";
         return "";
     }
-}
-
-
-void FormatSchemaInfo::setCacheMaxEntries([[maybe_unused]] size_t max_entries)
-{
-#if USE_PROTOBUF
-    ProtobufSchemas::instance().setMaxEntries(max_entries);
-#endif
 }
 
 
@@ -193,11 +182,11 @@ void FormatSchemaInfo::verifySchemaFileName(const String & format_schema, bool r
 
 void FormatSchemaInfo::handleSchemaContent(String content, const String & format, const String & format_schema_path)
 {
-    /// The file is read from memory, never from disk. It is in the cache directory, so that relative CapnProto imports
-    /// resolve from there, and it is named by the content, which keys the Protobuf importer cache.
-    schema_path = pathToGenericString(
-        pathFromString(FormatSchemaCache::DIRECTORY_NAME)
-        / FormatSchemaCache::getFileName(content, getFormatSchemaDefaultFileExtension(format)));
+    /// The file is read from memory, never from disk. Its name is only the base of its relative imports,
+    /// which resolve from the cache directory.
+    String extension = getFormatSchemaDefaultFileExtension(format);
+    String file_name = extension.empty() ? "schema" : "schema." + extension;
+    schema_path = pathToGenericString(pathFromString(FormatSchemaCache::DIRECTORY_NAME) / file_name);
     schema_directory = format_schema_path;
     schema_content = std::move(content);
 }
@@ -230,7 +219,7 @@ void FormatSchemaInfo::handleSchemaSourceQuery(
             "engine consumers, and when INSERT data is parsed on the client side. A table of a streaming engine, "
             "such as `Kafka` or `S3Queue`, can name the user for its consumer with `DEFINER = ... SQL SECURITY DEFINER`");
 
-    auto content = query_context->getFormatSchemaCache()->getOrSet(
+    auto content = query_context->getFormatSchemaCache()->getQueryResult(
         format_schema, *user_id, [&] { return querySchema(format_schema, query_context); });
     FailPointInjection::pauseFailPoint(FailPoints::format_schema_cache_pause_after_lookup);
     handleSchemaContent(std::move(content), format, format_schema_path);

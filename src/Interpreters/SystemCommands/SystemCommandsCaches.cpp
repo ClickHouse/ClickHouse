@@ -40,10 +40,6 @@
 
 #include "config.h"
 
-#if USE_PROTOBUF
-#include <Formats/ProtobufSchemas.h>
-#endif
-
 #if USE_AVRO
 #include <Processors/Formats/Impl/AvroConfluentSchemaRegistry.h>
 #endif
@@ -574,17 +570,13 @@ void registerSystemCommandsCaches(SystemCommandFactory & factory)
 
     factory.registerSimpleCommand(Type::CLEAR_FORMAT_SCHEMA_CACHE, AccessType::SYSTEM_DROP_FORMAT_SCHEMA_CACHE, [](ASTSystemQuery & query, SystemCommandContext & context)
     {
-        std::unordered_set<String> caches_to_drop;
+        auto cache = context.system_context->getFormatSchemaCache();
         if (query.schema_cache_format.empty())
-            caches_to_drop = {"Protobuf", "Files"};
+            cache->clear();
+        else if (query.schema_cache_format == "Files")
+            cache->clearQueryResults();
         else
-            caches_to_drop = {query.schema_cache_format};
-#if USE_PROTOBUF
-        if (caches_to_drop.contains("Protobuf"))
-            ProtobufSchemas::instance().clear();
-#endif
-        if (caches_to_drop.contains("Files"))
-            context.system_context->getFormatSchemaCache()->clear();
+            cache->clearParsedSchemas(query.schema_cache_format);
     });
 }
 

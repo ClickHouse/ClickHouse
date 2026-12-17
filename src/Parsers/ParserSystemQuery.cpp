@@ -1615,9 +1615,13 @@ SELECT count() FROM system.schema_inference_cache;
 Clears cache for schemas loaded from [`format_schema_path`](/reference/settings/server-settings/settings/format#format_schema_path).
 
 Supported targets:
-- Protobuf: Removes imported Protobuf message definitions from memory.
-- Files: Deletes cached schema files stored locally in the [`format_schema_path`](/reference/settings/server-settings/settings/format#format_schema_path), generated when `format_schema_source` is set to `query`.
-Note: If no target is specified, both caches are cleared.
+- Protobuf: Removes the parsed Protobuf schemas from memory.
+- Files: Deletes the results of the schema queries of `format_schema_source` set to `query`. They are files in the [`format_schema_path`](/reference/settings/server-settings/settings/format#format_schema_path).
+
+If no target is specified, everything is cleared, the parsed CapnProto schemas too.
+
+Since version 27.1, a changed schema file, or a changed file it imports, is used by the next query without a clear.
+A table structure that schema inference has already cached is not updated by it.
 
 ```sql
 SYSTEM CLEAR|DROP FORMAT SCHEMA CACHE [FOR Protobuf/Files]

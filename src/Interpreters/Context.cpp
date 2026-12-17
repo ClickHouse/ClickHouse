@@ -453,6 +453,7 @@ namespace MergeTreeSetting
 
 namespace ServerSetting
 {
+    extern const ServerSettingsUInt64 format_schema_cache_max_entries;
     extern const ServerSettingsUInt64 max_remote_read_connections;
     extern const ServerSettingsUInt64 background_buffer_flush_schedule_pool_size;
     extern const ServerSettingsUInt64 background_common_pool_size;
@@ -9590,7 +9591,8 @@ void Context::setFormatSchemaPath(const String & path)
 std::shared_ptr<FormatSchemaCache> Context::getFormatSchemaCache() const
 {
     callOnce(shared->format_schema_cache_initialized, [&] {
-        shared->format_schema_cache = std::make_shared<FormatSchemaCache>(shared->format_schema_path);
+        shared->format_schema_cache = std::make_shared<FormatSchemaCache>(
+            shared->format_schema_path, shared->server_settings[ServerSetting::format_schema_cache_max_entries]);
     });
     return shared->format_schema_cache;
 }

@@ -9,8 +9,10 @@
 #include <DataTypes/IDataType.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/assert_cast.h>
 #include <Common/checkStackSize.h>
 #include <Formats/CapnProtoSchemaCompiler.h>
+#include <Formats/FormatSchemaCache.h>
 #include <Formats/FormatSchemaInfo.h>
 #include <base/scope_guard.h>
 #include <boost/algorithm/string/join.hpp>
@@ -78,12 +80,36 @@ CapnProto::ElementSize CapnProto::Type::getElementSize() const
     }
 }
 
+namespace
+{
+
+class ParsedCapnProtoSchema final : public IParsedFormatSchema
+{
+public:
+    explicit ParsedCapnProtoSchema(std::shared_ptr<const CapnProto::CompiledSchema> compiled_) : compiled(std::move(compiled_)) { }
+
+    const std::shared_ptr<const CapnProto::CompiledSchema> compiled;
+};
+
+class CapnProtoFormatSchemaParser final : public IFormatSchemaParser
+{
+public:
+    [[nodiscard]] String getFormatName() const override { return "CapnProto"; }
+    [[nodiscard]] bool parsesOneMessage() const override { return true; }
+
+    ParsedFormatSchemaPtr parse(const FormatSchemaInfo & info, FormatSchemaFiles & files) const override
+    {
+        return std::make_shared<ParsedCapnProtoSchema>(
+            CapnProto::compileSchema(info.schemaDirectory(), info.schemaPath(), info.schemaContent(), info.messageName(), files));
+    }
+};
+
+}
+
 const CapnProto::StructSchema & CapnProtoSchemaParser::getMessageSchema(const FormatSchemaInfo & schema_info)
 {
-    FormatSchemaFiles read_files;
-    auto compiled = CapnProto::compileSchema(
-        schema_info.schemaDirectory(), schema_info.schemaPath(), schema_info.schemaContent(), schema_info.messageName(), read_files);
-    return CapnProto::instantiateSchema(std::move(compiled), schemas.emplace_back());
+    auto schema = getParsedFormatSchema(schema_info, CapnProtoFormatSchemaParser());
+    return CapnProto::instantiateSchema(assert_cast<const ParsedCapnProtoSchema &>(*schema).compiled, schemas.emplace_back());
 }
 
 bool checkIfStructContainsUnnamedUnion(const CapnProto::StructSchema & struct_schema)

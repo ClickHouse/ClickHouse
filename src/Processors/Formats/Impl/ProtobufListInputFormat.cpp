@@ -25,7 +25,7 @@ ProtobufListInputFormat::ProtobufListInputFormat(
     const String & google_protos_path)
     : IRowInputFormat(header_, in_, params_)
     , reader(std::make_unique<ProtobufReader>(in_))
-    , descriptor_holder(ProtobufSchemas::instance().getMessageTypeForFormatSchema(
+    , descriptor_holder(ProtobufSchemas::getMessageTypeForFormatSchema(
           schema_info_.getSchemaInfo(), ProtobufSchemas::WithEnvelope::Yes, google_protos_path))
     , serializer(ProtobufSerializer::create(
           header_->getNames(),
@@ -141,7 +141,7 @@ ProtobufListSchemaReader::ProtobufListSchemaReader(const FormatSettings & format
 
 NamesAndTypesList ProtobufListSchemaReader::readSchema()
 {
-    auto descriptor = ProtobufSchemas::instance().getMessageTypeForFormatSchema(
+    auto descriptor = ProtobufSchemas::getMessageTypeForFormatSchema(
         schema_info, ProtobufSchemas::WithEnvelope::Yes, google_protos_path);
     return protobufSchemaToCHSchema(descriptor.message_descriptor, skip_unsupported_fields, oneof_presence);
 }
