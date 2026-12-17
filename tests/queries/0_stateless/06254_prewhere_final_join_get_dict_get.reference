@@ -1,0 +1,17 @@
+= joinGet is not moved =
+0
+0
+0
+= dictionary functions are not moved =
+0
+0
+0
+0
+0
+= assignCentroid with a dictionary is not moved, with a constant matrix it is =
+0
+0
+0
+1
+= dictGet rewritten into IN a subquery is still moved =
+1

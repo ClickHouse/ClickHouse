@@ -15,6 +15,7 @@
 #include <Functions/UserDefined/UserDefinedExecutableFunctionFactory.h>
 #include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
 #include <Interpreters/ActionsDAG.h>
+#include <Interpreters/ActionsDAGTraversal.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/IdentifierSemantic.h>
 #include <Interpreters/extractStringValueFilters.h>
@@ -663,7 +664,7 @@ void MergeTreeWhereOptimizer::analyzeImpl(Conditions & res, const RPNBuilderTree
             && !cannotBeMoved(conjunct, where_optimizer_context)
             /// When use final, do not take into consideration the conditions with non-sorting keys. Because final select
             /// need to use all sorting keys, it will cause correctness issues if we filter other columns before final merge.
-            && (!where_optimizer_context.is_final || isDeterministicExpressionOverSortingKey(conjunct, where_optimizer_context.context))
+            && (!where_optimizer_context.is_final || canBeEvaluatedBeforeFinal(conjunct, where_optimizer_context.context))
             /// Some identifiers can unable to support PREWHERE (usually because of different types in Merge engine)
             && columnsSupportPrewhere(info.columns)
             /// Do not move conditions involving all queried columns,
@@ -912,7 +913,7 @@ MergeTreeWhereOptimizer::Conditions MergeTreeWhereOptimizer::analyze(const RPNBu
                 !has_invalid_column
                 && !columns.empty()
                 && !cannotBeMoved(conjunct, where_optimizer_context)
-                && (!where_optimizer_context.is_final || isDeterministicExpressionOverSortingKey(conjunct, where_optimizer_context.context))
+                && (!where_optimizer_context.is_final || canBeEvaluatedBeforeFinal(conjunct, where_optimizer_context.context))
                 && columnsSupportPrewhere(columns)
                 && (columns.size() < queried_columns.size()
                     || isReadByTopKFilterOnly(conjunct, columns, where_optimizer_context.top_k_filter_column)
@@ -1253,6 +1254,29 @@ static bool isFunctionDeterministicInScopeOfQuery(const RPNBuilderFunctionTreeNo
     return function_resolver && function_resolver->isDeterministicInScopeOfQuery();
 }
 
+/// `joinGet`, the dictionary functions, `predictXGBoost` and `assignCentroid` with a dictionary name read a `Join` table or
+/// a dictionary on each call, so an `INSERT` into the table or a reload of the dictionary while the query runs can change
+/// the result for the same key
+static bool readsJoinTableOrDictionary(const IFunctionBase & function)
+{
+    const auto & name = function.getName();
+    if (functionIsJoinGet(name) || functionIsDictGet(name) || name == "predictXGBoost")
+        return true;
+
+    const auto & argument_types = function.getArgumentTypes();
+    return name == "assignCentroid" && argument_types.size() > 1 && isString(removeLowCardinalityAndNullable(argument_types[1]));
+}
+
+static bool readsJoinTableOrDictionary(const ActionsDAG::Node & root)
+{
+    auto is_reader = [](const IFunctionBase & function) { return readsJoinTableOrDictionary(function); };
+    return anyReachableNode({&root}, [&](const ActionsDAG::Node * node)
+    {
+        return (node->type == ActionsDAG::ActionType::FUNCTION && is_reader(*node->function_base))
+            || ActionsDAG::hasUnsafeHiddenLambdaBody(*node, is_reader);
+    });
+}
+
 bool MergeTreeWhereOptimizer::isDeterministicExpressionOverSortingKey(const RPNBuilderTreeNode & node, const ContextPtr & context) const
 {
     if (node.isFunction())
@@ -1291,6 +1315,15 @@ bool MergeTreeWhereOptimizer::isDeterministicExpressionOverSortingKey(const RPNB
     }
 
     return node.isConstant() || sorting_key_names.contains(node.getColumnName());
+}
+
+bool MergeTreeWhereOptimizer::canBeEvaluatedBeforeFinal(const RPNBuilderTreeNode & node, const ContextPtr & context) const
+{
+    if (!isDeterministicExpressionOverSortingKey(node, context))
+        return false;
+
+    const auto * dag_node = node.getDAGNode();
+    return dag_node && !readsJoinTableOrDictionary(*dag_node);
 }
 
 bool MergeTreeWhereOptimizer::isSortingKey(const String & column_name) const
