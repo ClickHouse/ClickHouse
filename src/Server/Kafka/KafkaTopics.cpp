@@ -1235,8 +1235,13 @@ void createTopic(
             Int64 retention_ms = 0;
             if (!tryParse(retention_ms, *config_value))
                 throw Error(ErrorCode::INVALID_CONFIG, ErrorCodes::BAD_ARGUMENTS, "Invalid value of `retention.ms`: {}", *config_value);
+            /// A record without a timestamp (-1 in Kafka) is stored as a time before 1970, which would make it expired
+            /// as soon as it is written, so its retention is counted from the time it was written, as in Kafka,
+            /// where such records are retained by the time of the log segment.
             if (retention_ms > 0)
-                ttl = fmt::format(" TTL toDateTime(timestamp) + toIntervalSecond({})", 1 + (retention_ms - 1) / 1000);
+                ttl = fmt::format(
+                    " TTL if(toUnixTimestamp64Milli(timestamp) < 0, append_time, toDateTime(timestamp)) + toIntervalSecond({})",
+                    1 + (retention_ms - 1) / 1000);
         }
         else if (config_name == "cleanup.policy" && *config_value == "delete")
         {
@@ -1251,14 +1256,17 @@ void createTopic(
         }
     }
 
+    /// The time when a record was written, for the retention of the records without a timestamp.
+    const String append_time_column = ttl.empty() ? "" : "append_time DateTime MATERIALIZED now(), ";
+
     String query = fmt::format(
         "CREATE TABLE {} (partition UInt32, key Nullable(String), value Nullable(String), timestamp DateTime64(3), headers Map(String, String), "
-        "CONSTRAINT partition_count CHECK partition < {}) "
+        "{}CONSTRAINT partition_count CHECK partition < {}) "
         "ENGINE = {} PARTITION BY partition ORDER BY tuple(){} "
         "SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1, "
         "add_minmax_index_for_block_number_column = 1, add_minmax_index_for_block_offset_column = 1, "
         "part_minmax_index_columns = 'with_block_number_offset'",
-        table_id.getFullTableName(), num_partitions, settings.topic_engine, ttl);
+        table_id.getFullTableName(), append_time_column, num_partitions, settings.topic_engine, ttl);
 
     /// A topic is a table of the `MergeTree` family: with another engine of `kafka_protocol.topic_engine` the query fails
     /// (it has the settings of `MergeTree`) or creates a table that is not a topic. It is checked before the query,
