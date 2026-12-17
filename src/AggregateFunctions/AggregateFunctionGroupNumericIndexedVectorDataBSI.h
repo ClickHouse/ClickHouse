@@ -1695,13 +1695,10 @@ public:
 
     /** The first half of `toIndexValueMap` of `BSINumericIndexedVector`: the fixed-point value of every index, ordered by the index.
      * The values of a signed type are extended with the sign to 64 bits.
-     * Returns false if the vector has no bit slices, and so no indexes.
      */
-    [[nodiscard]] bool toIndexScaledValueMap(MapWithMemoryTracking<IndexType, UInt64> & index2value) const
+    void toIndexScaledValueMap(MapWithMemoryTracking<IndexType, UInt64> & index2value) const
     {
         const UInt32 total_bit_num = getTotalBitNum();
-        if (total_bit_num == 0)
-            return false;
         WhichDataType which(value_type_id);
         if ((which.isUInt() or which.isInt()) and fraction_bit_num > 0)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "fraction_bit_num should be zero when value type is Int/UInt");
@@ -1744,7 +1741,6 @@ public:
         {
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unsupported value type for toIndexValueMap()");
         }
-        return true;
     }
 
     void read(DB::ReadBuffer & in)
@@ -2194,8 +2190,7 @@ public:
     UInt64 toIndexValueMap(PaddedPODArray<IndexType> & indexes_pod, PaddedPODArray<ValueType> & values_pod) const
     {
         MapWithMemoryTracking<IndexType, UInt64> index2value;
-        if (!this->toIndexScaledValueMap(index2value))
-            return 0;
+        this->toIndexScaledValueMap(index2value);
 
         if (this->isValueTypeSigned())
         {
