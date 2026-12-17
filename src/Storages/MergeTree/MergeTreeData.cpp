@@ -110,6 +110,7 @@
 #include <Interpreters/QueryMetadataCache.h>
 #include <Interpreters/RenameColumnVisitor.h>
 #include <Functions/FunctionFactory.h>
+#include <Functions/TypeMismatchStrictness.h>
 #include <Planner/CollectSets.h>
 #include <Planner/CollectTableExpressionData.h>
 #include <Planner/Planner.h>
@@ -6563,12 +6564,11 @@ Names expressionSourceColumns(const ASTPtr & ast, const ColumnsDescription & col
     return {};
 }
 
-}
-
-void MergeTreeData::checkStoredExpressions(const StorageInMemoryMetadata & metadata, const ContextPtr & local_context, bool analyze_ttl_defaults)
+/// A table is loaded without a query context, so with the strict defaults of `variant_throw_on_type_mismatch` and
+/// `dynamic_throw_on_type_mismatch`. A stored definition is built the same way, or the table could not be loaded.
+void checkKeysIndicesAndProjectionsBuildAsLoaded(const StorageInMemoryMetadata & metadata, const ContextPtr & context)
 {
-    auto context = Context::createCopy(local_context);
-    context->setAnalyzingBackgroundExpressions(true);
+    TypeMismatchStrictnessOverride strictness_of_loading(/*variant_throw_on_type_mismatch=*/ true, /*dynamic_throw_on_type_mismatch=*/ true);
 
     const auto & columns = metadata.columns;
     const auto & virtuals = metadata.virtuals;
@@ -6589,6 +6589,18 @@ void MergeTreeData::checkStoredExpressions(const StorageInMemoryMetadata & metad
 
     for (const auto & projection : metadata.projections)
         ProjectionDescription::getProjectionFromAST(projection.definition_ast, columns, &metadata.partition_key, context);
+}
+
+}
+
+void MergeTreeData::checkStoredExpressions(const StorageInMemoryMetadata & metadata, const ContextPtr & local_context, bool analyze_ttl_defaults)
+{
+    auto context = Context::createCopy(local_context);
+    context->setAnalyzingBackgroundExpressions(true);
+
+    checkKeysIndicesAndProjectionsBuildAsLoaded(metadata, context);
+
+    const auto & columns = metadata.columns;
 
     /// A column TTL resets the column to its `DEFAULT` or `MATERIALIZED` expression in merges.
     ASTPtr ttl_default_expr_list = make_intrusive<ASTExpressionList>();
@@ -7003,6 +7015,10 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
     if (local_context->getClientInfo().is_shared_catalog_internal && !SharedDatabaseCatalog::isInitialQuery(local_context))
         is_initial_alter = false;
 #endif
+
+    /// With the strict setting every build of this ALTER already ran in the mode of loading.
+    if (is_initial_alter && (!shouldThrowOnVariantTypeMismatch() || !shouldThrowOnDynamicTypeMismatch()))
+        checkKeysIndicesAndProjectionsBuildAsLoaded(new_metadata, local_context->getGlobalContext());
 
     /// `CLEAR COLUMN` of `_block_number` / `_block_offset` changes the values by which patch parts find their rows.
     /// The mutation applies the patches that precede it, but a patch written for a part whose values of these columns
