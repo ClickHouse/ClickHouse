@@ -1680,11 +1680,12 @@ void HTTPHandler::processQuery(
     };
     query_flags.parse_query_from_initial_buffer
         = settings[Setting::input_format_max_block_wait_ms] != 0 && url_query_starts_with_insert();
-    /// A handler with a stored query appends the request body to its query text only as the data of an `INSERT` (see
-    /// `SQLDefinedHandler::feeds_request_body_to_query`). Parse the query from the stored text alone, so that the body
-    /// is never parsed as SQL: otherwise a query without a literal data boundary, such as `INSERT INTO t SELECT x FROM
-    /// input('x UInt64')` without `FORMAT`, would be extended by a body starting with `UNION ALL SELECT ...`.
-    if (body_contract_known && feeds_request_body_to_query)
+    /// A handler with a stored query, and a path upload with its generated `INSERT`, append the request body to the
+    /// query text only as the data of an `INSERT` (see `SQLDefinedHandler::feeds_request_body_to_query`). Parse the
+    /// query from that text alone, so that the body is never parsed as SQL: otherwise a query without a literal data
+    /// boundary, such as `INSERT INTO t SELECT x FROM input('x UInt64')` without `FORMAT`, would be extended by a body
+    /// starting with `UNION ALL SELECT ...`, and the first line of an upload could be read as `SETTINGS` after `FORMAT`.
+    if ((body_contract_known && feeds_request_body_to_query) || is_path_table_upload)
         query_flags.parse_query_from_initial_buffer = true;
     query_flags.parse_server_owned_query_without_limits = has_server_owned_query;
 
