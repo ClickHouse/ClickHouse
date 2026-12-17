@@ -130,7 +130,7 @@ void MergeTreeReaderTextIndex::setIndexGranule(MergeTreeIndexGranulePtr index_gr
         && granule->getSerializationVersion() >= MergeTreeTextIndexSerializationVersion::V1_WithCodec
         && !condition_text->hasSearchPatterns();
 
-    postings_serialization = PostingsSerialization(std::move(postings_codec), granule->getSerializationVersion());
+    postings_serialization = PostingsSerialization(std::move(postings_codec), granule->getSerializationVersion(), granule->getScoringKind());
 }
 
 void MergeTreeReaderTextIndex::initializeFallbackReader()
@@ -193,10 +193,12 @@ void MergeTreeReaderTextIndex::initializeFallbackReader()
             std::move(*dag), ExpressionActionsSettings(context_copy->getSettingsRef()));
 
         /// Collect the physical columns this expression requires.
+        /// A required subcolumn is a plain name here; the snapshot gives the subcolumn pair the reader needs.
         for (const auto & req : actions->getRequiredColumnsWithTypes())
         {
             if (fallback_columns_set.insert(req.name).second)
-                fallback_columns_list.push_back(req);
+                fallback_columns_list.push_back(
+                    storage_snapshot->getColumn(GetColumnsOptions(GetColumnsOptions::AllPhysical).withSubcolumns(), req.name));
         }
 
         fallback_expressions.emplace(column.name, std::move(actions));
@@ -429,6 +431,7 @@ PostingListCursorPtr MergeTreeReaderTextIndex::makeLazyCursor(std::string_view t
     return std::make_shared<PostingListCursor>(
         getPostingsStream(token, token_info),
         token_info,
+        granule->getScoringKind(),
         condition_text->postingsCache().get(),
         granule->getIndexIdForCaches());
 }

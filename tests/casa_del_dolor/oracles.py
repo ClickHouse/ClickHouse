@@ -234,6 +234,21 @@ class ElOraculoDeTablas:
                 logger.warn(message)
                 raise ValueError(message)
 
+    # A replica with `always_fetch_merged_part` never merges and fails each assigned merge with `NO_REPLICA_HAS_PART` until another
+    # replica has the merged part, forever when it is the only one. Only the last clause, `SETTINGS`, sets it; the last assignment wins.
+    # Quoted strings and names are removed first, since their text can look like that clause or an assignment
+    ALWAYS_FETCH_MERGED_PART_ON = (
+        r"arrayElement(extractAll(extract(replaceRegexpAll(engine_full, '\'(?:[^\'\\\\]|\\\\.)*\'|`(?:[^`\\\\]|\\\\.)*`', ''), "
+        "'.* SETTINGS (.*)'), '(?:^|, )(always_fetch_merged_part = [^ ,]+)'), -1) "
+        "IN ('always_fetch_merged_part = 1', 'always_fetch_merged_part = true')"
+    )
+    ALWAYS_FETCH_MERGED_PART_TABLE = f"(database, table) IN (SELECT database, name FROM system.tables WHERE {ALWAYS_FETCH_MERGED_PART_ON})"
+    # `part_log` keeps the name a table had at the time of the event, so a table with a UUID is matched by it, which `RENAME` and
+    # `EXCHANGE` keep
+    ALWAYS_FETCH_MERGED_PART_LOGGED_TABLE = (
+        f"if(empty(table_uuid), {ALWAYS_FETCH_MERGED_PART_TABLE}, "
+        f"table_uuid IN (SELECT uuid FROM system.tables WHERE {ALWAYS_FETCH_MERGED_PART_ON}))"
+    )
     # Errors caused by the data, not the server, e.g. a mutation stuck on `MODIFY COLUMN` to a non-Nullable type
     # over NULLs retries forever. `CANNOT_PARSE_*`, `CANNOT_CONVERT_TYPE`, out of range, `CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN`,
     # `CANNOT_READ_ARRAY_FROM_TEXT` (`MODIFY COLUMN` from `String` to `Array`), `NO_COMMON_TYPE`,
@@ -267,6 +282,7 @@ class ElOraculoDeTablas:
         # A Keeper interruption fails the tasks until the session is back, and a replica that never reconnects fails check 6
         " AND NOT (startsWith(last_exception, 'Code: 999.') AND "
         "match(last_exception, 'Coordination error: (Connection loss|Session expired|Operation timeout)'))"
+        f" AND NOT (type = 'MERGE_PARTS' AND startsWith(last_exception, 'Code: 234.') AND {ALWAYS_FETCH_MERGED_PART_TABLE})"
     )
     # Temporary data only in the distributed cache fails merges while no cache server is registered, e.g. after a restart.
     # A merge or mutation cancelled by `SYSTEM STOP MERGES`, `KILL MUTATION`, `TRUNCATE` or a partition operation is retried, not failed
@@ -275,6 +291,7 @@ class ElOraculoDeTablas:
         f"AND NOT (error IN {DATA_FUNCTION_ERRORS} AND exception LIKE '%while executing%FUNCTION%') "
         "AND NOT (error = 241 AND exception LIKE '%fault injected%') "
         "AND NOT (error = 900 AND exception LIKE '%no server is available%') "
+        f"AND NOT (error = 234 AND event_type = 'MergeParts' AND {ALWAYS_FETCH_MERGED_PART_LOGGED_TABLE}) "
         "AND NOT (error = 344 AND exception LIKE '%merges with CLEANUP are not allowed%')"
     )
     # `SYSTEM RESTORE DATABASE REPLICA` on a healthy database with tables fails on its replica's `digest` node, which is expected.
