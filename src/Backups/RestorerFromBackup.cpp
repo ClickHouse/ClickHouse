@@ -529,7 +529,7 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
                     const auto & create = database_info.create_database_query->as<const ASTCreateQuery &>();
                     if (create.storage && create.storage->engine && create.storage->engine->name == "Backup"
                         && create.storage->engine->arguments)
-                        DatabaseBackup::parseAndAuthorizeLocator(create.storage->engine->arguments->children, context);
+                        std::ignore = DatabaseBackup::parseAndAuthorizeLocator(*create.storage, context);
                 }
 
                 /// The database is created by an internal query that checks nothing, so its engine is authorized here,
