@@ -38,10 +38,10 @@ SELECT (SELECT (sum(cityHash64(finalizeAggregation(st))), arraySort(groupUniqArr
      = (SELECT (sum(cityHash64(finalizeAggregation(st))), arraySort(groupUniqArrayMerge(st)))
         FROM (SELECT initializeAggregation('groupUniqArrayState', s) AS st FROM (SELECT concat('a', toString(number % 37)) AS s FROM numbers(20000))));
 
--- An unseeded groupArraySample draws for every row, also when the arguments repeat or are constant.
+-- An unseeded groupArraySample draws for every row, also when the arguments repeat within one block or are constant.
 SELECT k, uniqExact(finalizeAggregation(st)) > 1
 FROM (SELECT toLowCardinality(toString(number % 2)) AS k, initializeAggregation('groupArraySampleArrayArgMinState(1)', ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'], k) AS st FROM numbers(10000))
-GROUP BY k ORDER BY k;
+GROUP BY k ORDER BY k SETTINGS max_block_size = 10000, max_threads = 1;
 SELECT uniqExact(finalizeAggregation(initializeAggregation('groupArraySampleArrayState(1)', ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h']))) > 1 FROM numbers(200);
 
 -- Controls that keep the per-row path: an Array result, a numeric dictionary, a dictionary larger than half the block.
