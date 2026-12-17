@@ -21,14 +21,6 @@ import { VersionHistory } from "/snippets/zh/components/VersionHistory/VersionHi
 
 检测 AND 链中同一表达式上相互冲突或冗余的比较条件。例如，`a < 1 AND a > 5` 会被改写为 `false`。无论此设置如何，同一表达式上两个 `equals` 之间的矛盾 (例如 `a = 1 AND a = 2`) 都会被检测出来。
 
-## optimize_redundant_distinct_in_aggregate_functions {#optimize_redundant_distinct_in_aggregate_functions}
-
-<SettingsInfoBlock type="Bool" default_value="1" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "新增设置，用于移除会忽略相同值的聚合函数中的 DISTINCT，从而无需构建不同值的集合。"}]}]} />
-
-对于结果不受重复值影响的聚合函数，移除其中的 `DISTINCT`，例如将 `min(DISTINCT x)` 重写为 `min(x)`。适用于 `min`、`max`、`any`、`uniq` 家族 (`uniqUpTo` 除外) 、`groupUniqArray`、`groupBitOr`、`groupBitAnd` 和 `groupBitmap`。该优化不适用于 `LowCardinality` 参数，也不适用于分布式查询中的次级查询。
-
 ## optimize_redundant_functions_in_order_by {#optimize_redundant_functions_in_order_by}
 
 <SettingsInfoBlock type="Bool" default_value="1" />

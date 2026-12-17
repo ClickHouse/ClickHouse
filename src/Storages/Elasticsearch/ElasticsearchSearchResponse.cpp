@@ -6,6 +6,8 @@
 #include <Poco/JSON/Array.h>
 #include <Poco/JSON/Parser.h>
 #include <Common/Exception.h>
+#include <Common/assert_cast.h>
+#include <Columns/ColumnString.h>
 
 namespace DB
 {
@@ -141,7 +143,6 @@ bool ElasticsearchSearchResponse::readHit(MutableColumns & columns)
         JSONUtils::skipComma(*in);
 
     last_sort.clear();
-    String hit_id;
     bool has_source = false;
     bool has_id = false;
     bool has_index = false;
@@ -166,14 +167,16 @@ bool ElasticsearchSearchResponse::readHit(MutableColumns & columns)
             columns[*hit_columns.index_pos]->insertData(index_name.data(), index_name.size());
             has_index = true;
         }
-        else if (name == "_id")
+        else if (name == "_id" && hit_columns.id_pos)
         {
             if (has_id)
                 throw Exception(ErrorCodes::INCORRECT_DATA, "Hit #{} has more than one '_id' field", hits_read);
 
-            readJSONString(hit_id, *in, format_settings.json);
-            if (hit_columns.id_pos)
-                columns[*hit_columns.id_pos]->insertData(hit_id.data(), hit_id.size());
+            ColumnString & id_column = assert_cast<ColumnString &>(*columns[*hit_columns.id_pos]);
+            ColumnString::Chars & chars = id_column.getChars();
+            ColumnString::Offsets & offsets = id_column.getOffsets();
+            readJSONStringInto(chars, *in, format_settings.json);
+            offsets.push_back(chars.size());
             has_id = true;
         }
         else if (name == "_source" && hit_columns.source_pos)
@@ -181,18 +184,7 @@ bool ElasticsearchSearchResponse::readHit(MutableColumns & columns)
             if (has_source)
                 throw Exception(ErrorCodes::INCORRECT_DATA, "Hit #{} has more than one '_source' field", hits_read);
 
-            try
-            {
-                hit_columns.source_serialization->deserializeTextJSON(*columns[*hit_columns.source_pos], *in, format_settings);
-            }
-            catch (Exception & e)
-            {
-                if (hit_id.empty())
-                    e.addMessage("while reading the '_source' of hit #{}", hits_read);
-                else
-                    e.addMessage("while reading the '_source' of the document with _id '{}'", hit_id);
-                throw;
-            }
+            hit_columns.source_serialization->deserializeTextJSON(*columns[*hit_columns.source_pos], *in, format_settings);
             has_source = true;
         }
         else if (name == "sort")
