@@ -10,6 +10,7 @@ first in what must not change the binary:
 - the Linux distribution: Debian instead of Ubuntu, with the toolchain of the builder image (the compiler, CMake, Rust
   and the profiles, see ci/jobs/scripts/reproducible_build/Dockerfile), so that the C library, the shell, Ninja, Perl,
   Python, Git and GCC are other versions;
+- the location of the installation of the compiler, called by the same path (see the Dockerfile);
 - the path of the checkout and the depth of the build directory in it;
 - the date and the time (shifted by `libfaketime`), the time zone, the locale, the host name, the user and the umask;
 - no network.
