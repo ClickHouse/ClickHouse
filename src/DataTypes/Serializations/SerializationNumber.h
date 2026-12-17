@@ -2,6 +2,7 @@
 
 #include <Core/Types.h>
 #include <Common/PODArray_fwd.h>
+#include <Common/PaddedSpan.h>
 #include <DataTypes/Serializations/SimpleTextSerialization.h>
 #include <base/TypeName.h>
 
@@ -27,6 +28,9 @@ public:
     static SerializationPtr create();
 
     void serializeText(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings &) const override;
+    void serializeTextEscaped(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings) const override;
+    void serializeTextQuoted(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings) const override;
+    void serializeTextCSV(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings) const override;
     void deserializeText(IColumn & column, ReadBuffer & istr, const FormatSettings & settings, bool whole) const final;
     bool tryDeserializeText(IColumn & column, ReadBuffer & istr, const FormatSettings & settings, bool whole) const final;
     void serializeTextJSON(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings) const override;
@@ -48,7 +52,7 @@ public:
     /// Bulk (de)serialization straight from/into a raw value container. Reused by the IColumn
     /// overloads above and by callers that keep the values outside a ColumnVector - for example the
     /// offsets of a String column, which are sent as-is over the native protocol.
-    static void serializeBinaryBulk(const PaddedPODArray<T> & x, WriteBuffer & ostr, size_t offset, size_t limit);
+    static void serializeBinaryBulk(PaddedSpan<const T> x, WriteBuffer & ostr, size_t offset, size_t limit);
     static void deserializeBinaryBulk(PaddedPODArray<T> & x, ReadBuffer & istr, size_t limit);
 };
 

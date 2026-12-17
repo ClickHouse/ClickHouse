@@ -29,6 +29,8 @@ SET query_plan_lift_up_union = 1;
 SET max_threads = 2;
 SET max_threads_min_free_memory_per_thread = 0;
 SET param__internal_cascades_cluster_node_count = 4;
+-- The expected plans depend on the cost model, so the test sets its values.
+SET param__internal_cascades_cost_config = '{"row_cost":1,"network_weight":1,"hash_table_build_factor":2,"filter_column_read_weight":0,"exchange_fixed_overhead":3000,"task_start_overhead":0}';
 -- The tables stand in for large ones. Without distinct counts the group count stays unknown,
 -- so the aggregation above the union partially aggregates on every node and shuffles the states.
 -- A million real rows is small enough that a single node wins that comparison.

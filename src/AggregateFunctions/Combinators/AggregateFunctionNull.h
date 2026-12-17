@@ -17,6 +17,7 @@
 #include <absl/container/inlined_vector.h>
 
 #include <array>
+#include <cstring>
 
 #include "config.h"
 
@@ -168,6 +169,19 @@ public:
         nested_function->merge(nestedPlace(place), nestedPlace(rhs), arena);
     }
 
+    [[nodiscard]] bool canIntersect() const override { return nested_function->canIntersect(); }
+
+    bool intersect(AggregateDataPtr __restrict place, ConstAggregateDataPtr rhs, Arena * arena) const override
+    {
+        /// The flag tells whether any non-NULL value was aggregated, i.e. whether the intersection is not empty.
+        /// It is cleared both when an operand had no values and when the operands are disjoint.
+        const bool has_values = nested_function->intersect(nestedPlace(place), nestedPlace(rhs), arena);
+        if constexpr (result_is_nullable)
+            if (!has_values)
+                initFlag(place);
+        return has_values;
+    }
+
     [[nodiscard]] bool isAbleToParallelizeMerge() const override { return nested_function->isAbleToParallelizeMerge(); }
     [[nodiscard]] bool isParallelizeMergePrepareNeeded() const override { return nested_function->isParallelizeMergePrepareNeeded(); }
     [[nodiscard]] size_t getEstimatedMergeWork(ConstAggregateDataPtr place) const override
@@ -264,23 +278,27 @@ public:
             ColumnNullable & to_concrete = assert_cast<ColumnNullable &>(to);
             if (getFlag(place))
             {
+                /// Keep the result without a null map while there are no NULLs.
+                IColumn & to_nested = to_concrete.getNestedColumnNoMaterialize();
                 if constexpr (merge)
                 {
-                    nested_function->insertMergeResultInto(nestedPlace(place), to_concrete.getNestedColumn(), arena);
-                    to_concrete.getNullMapData().push_back(false);
+                    nested_function->insertMergeResultInto(nestedPlace(place), to_nested, arena);
+                    if (to_concrete.hasNullMap())
+                        to_concrete.getNullMapData().push_back(false);
                 }
                 else
                 {
-                    nested_function->insertResultInto(nestedPlace(place), to_concrete.getNestedColumn(), arena);
+                    nested_function->insertResultInto(nestedPlace(place), to_nested, arena);
 
                     /// A nested call that threw has already restored the nested column itself.
                     try
                     {
-                        to_concrete.getNullMapData().push_back(false);
+                        if (to_concrete.hasNullMap())
+                            to_concrete.getNullMapData().push_back(false);
                     }
                     catch (...)
                     {
-                        nested_function->rollbackInsertResult(nestedPlace(place), to_concrete.getNestedColumn());
+                        nested_function->rollbackInsertResult(nestedPlace(place), to_nested);
                         throw;
                     }
                 }
@@ -316,8 +334,9 @@ public:
             ColumnNullable & to_concrete = assert_cast<ColumnNullable &>(to);
             if (getFlag(place))
             {
-                to_concrete.getNullMapData().pop_back();
-                nested_function->rollbackInsertResult(nestedPlace(place), to_concrete.getNestedColumn());
+                if (to_concrete.hasNullMap())
+                    to_concrete.getNullMapData().pop_back();
+                nested_function->rollbackInsertResult(nestedPlace(place), to_concrete.getNestedColumnNoMaterialize());
             }
             else
             {
@@ -401,7 +420,7 @@ public:
             auto * aggregate_data_is_null_dst_value = b.CreateLoad(b.getInt8Ty(), aggregate_data_dst_ptr);
             auto * aggregate_data_is_null_src_value = b.CreateLoad(b.getInt8Ty(), aggregate_data_src_ptr);
 
-            auto * is_src_null = nativeBoolCast(b, std::make_shared<DataTypeUInt8>(), aggregate_data_is_null_src_value);
+            auto * is_src_null = nativeBoolCast(b, make_intrusive<DataTypeUInt8>(), aggregate_data_is_null_src_value);
             auto * is_null_result_value = b.CreateSelect(is_src_null, llvm::ConstantInt::get(b.getInt8Ty(), 1), aggregate_data_is_null_dst_value);
             b.CreateStore(is_null_result_value, aggregate_data_dst_ptr);
         }
@@ -434,7 +453,7 @@ public:
             b.CreateStore(llvm::ConstantInt::getNullValue(return_type), nullable_value_ptr);
             auto * nullable_value = b.CreateLoad(return_type, nullable_value_ptr);
 
-            b.CreateCondBr(nativeBoolCast(b, std::make_shared<DataTypeUInt8>(), place), if_not_null, if_null);
+            b.CreateCondBr(nativeBoolCast(b, make_intrusive<DataTypeUInt8>(), place), if_not_null, if_null);
 
             b.SetInsertPoint(if_null);
             b.CreateStore(b.CreateInsertValue(nullable_value, b.getInt1(true), {1}), nullable_value_ptr);
@@ -511,13 +530,27 @@ public:
     {
         const ColumnNullable * column = assert_cast<const ColumnNullable *>(columns[0]);
         const IColumn * nested_column = &column->getNestedColumn();
-        const UInt8 * null_map = column->getNullMapData().data();
+        auto null_map_data = column->tryGetNullMapData();
+        if (!null_map_data)
+        {
+            /// No NULLs.
+            this->nested_function->addBatchSinglePlace(
+                row_begin, row_end, this->nestedPlace(place), &nested_column, arena, if_argument_pos);
+
+            if constexpr (result_is_nullable)
+                if (row_begin < row_end)
+                    this->setFlag(place);
+            return;
+        }
+
+        const UInt8 * null_map = null_map_data->data();
 
         this->nested_function->addBatchSinglePlaceNotNull(
             row_begin, row_end, this->nestedPlace(place), &nested_column, null_map, arena, if_argument_pos);
 
+        /// Any nonzero byte of the null map means NULL, so there is a value only if there is a zero byte.
         if constexpr (result_is_nullable)
-            if (!memoryIsByte(null_map, row_begin, row_end, 1))
+            if (row_begin < row_end && memchr(null_map + row_begin, 0, row_end - row_begin))
                 this->setFlag(place);
     }
 
@@ -531,7 +564,22 @@ public:
     {
         const ColumnNullable * column = assert_cast<const ColumnNullable *>(columns[0]);
         const IColumn * nested_column = &column->getNestedColumn();
-        const UInt8 * null_map = column->getNullMapData().data();
+        auto null_map_data = column->tryGetNullMapData();
+        if (!null_map_data)
+        {
+            /// No NULLs.
+            this->nested_function->addBatchConsecutivePlaces(
+                row_begin, row_end, this->nestedPlace(place), place_stride, &nested_column, arena);
+
+            if constexpr (result_is_nullable)
+            {
+                for (size_t i = row_begin; i < row_end; ++i, place += place_stride)
+                    this->setFlag(place);
+            }
+            return;
+        }
+
+        const UInt8 * null_map = null_map_data->data();
 
         /// One call for all rows, the nested function skips the NULL ones itself, instead of a virtual call per row.
         this->nested_function->addBatchConsecutivePlacesNotNull(
@@ -678,8 +726,10 @@ private:
         ssize_t if_argument_pos) const
     {
         const ColumnNullable * column = assert_cast<const ColumnNullable *>(columns[0]);
-        const UInt8 * null_map = column->getNullMapData().data();
-        const bool has_nulls = !memoryIsZero(null_map, row_begin, row_end);
+        /// A column without a null map has no NULLs.
+        auto null_map_data = column->tryGetNullMapData();
+        const UInt8 * null_map = null_map_data ? null_map_data->data() : nullptr;
+        const bool has_nulls = null_map && !memoryIsZero(null_map, row_begin, row_end);
         if (if_argument_pos >= 0 || (has_nulls && hasManyNulls(null_map, row_begin, row_end)))
         {
             addBatchRowByRow<places_are_non_null>(row_begin, row_end, places, place_offset, columns, arena, if_argument_pos);
@@ -1148,8 +1198,9 @@ public:
             {
                 const ColumnNullable & nullable_col = assert_cast<const ColumnNullable &>(*columns[i]);
                 nested_columns[i] = &nullable_col.getNestedColumn();
-                const ColumnUInt8 & nullmap_column = nullable_col.getNullMapColumn();
-                nullable_filters.push_back(nullmap_column.getData().data());
+                /// The columns without a null map have no NULLs.
+                if (auto null_map = nullable_col.tryGetNullMapData())
+                    nullable_filters.push_back(null_map->data());
             }
             else
             {
@@ -1157,7 +1208,18 @@ public:
             }
         }
 
-        chassert(!nullable_filters.empty());
+        if (nullable_filters.empty())
+        {
+            /// No NULLs, and the `if` argument (if any) passes all rows.
+            if (row_begin < row_end)
+            {
+                this->setFlag(place);
+                this->nested_function->addBatchSinglePlace(
+                    row_begin, row_end, this->nestedPlace(place), nested_columns.data(), arena, -1);
+            }
+            return;
+        }
+
         bool found_one = false;
         if (nullable_filters.size() == 1)
         {

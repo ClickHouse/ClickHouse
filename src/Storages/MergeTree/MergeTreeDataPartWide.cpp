@@ -1,3 +1,4 @@
+#include <base/pathToString.h>
 #include <Storages/MergeTree/IMergedBlockOutputStream.h>
 #include <Storages/MergeTree/MergeTreeDataPartWide.h>
 #include <Storages/MergeTree/MergeTreeReaderWide.h>
@@ -74,8 +75,10 @@ MergeTreeDataPartWide::MergeTreeDataPartWide(
     const MergeTreePartInfo & info_,
     const MutableDataPartStoragePtr & data_part_storage_,
     const IMergeTreeDataPart * parent_part_,
-    PartDirIntent intent)
-    : IMergeTreeDataPart(storage_, storage_settings, name_, info_, data_part_storage_, Type::Wide, parent_part_, intent)
+    PartDirIntent intent,
+    bool persist_version_metadata)
+    : IMergeTreeDataPart(
+        storage_, storage_settings, name_, info_, data_part_storage_, Type::Wide, parent_part_, intent, persist_version_metadata)
 {
 }
 
@@ -376,7 +379,7 @@ void MergeTreeDataPartWide::loadIndexGranularityImpl(
     if (!data_part_storage_.existsFile(marks_file_path))
         throw Exception(
             ErrorCodes::NO_FILE_IN_DATA_PART, "Marks file '{}' doesn't exist",
-            std::string(fs::path(data_part_storage_.getFullPath()) / marks_file_path));
+            pathToGenericString(fs::path(data_part_storage_.getFullPath()) / marks_file_path));
 
     size_t marks_file_size = data_part_storage_.getFileSize(marks_file_path);
     size_t fixed_granularity = index_granularity_info_.fixed_index_granularity;
@@ -468,7 +471,8 @@ void MergeTreeDataPartWide::loadMarksToCache(const Names & column_names, MarkCac
                 read_settings,
                 /*load_marks_threadpool=*/ nullptr,
                 /*num_columns_in_mark=*/ 1,
-                context->getSettingsRef()[Setting::use_streaming_marks_compression]));
+                context->getSettingsRef()[Setting::use_streaming_marks_compression],
+                /*decode_all_marks=*/ true));
 
             loaders.back()->startAsyncLoad();
         });
@@ -708,7 +712,7 @@ void MergeTreeDataPartWide::doCheckConsistency(bool require_part_metadata) const
                             ErrorCodes::BAD_SIZE_OF_FILE_IN_DATA_PART,
                             "Part {} is broken: {} is empty.",
                             getDataPartStorage().getFullPath(),
-                            std::string(fs::path(getDataPartStorage().getFullPath()) / file_path));
+                            pathToGenericString(fs::path(getDataPartStorage().getFullPath()) / file_path));
 
                     /// Compressed marks of different streams compress to different sizes, so compare their
                     /// decompressed sizes. Reading them through also proves that each one is complete.
@@ -743,7 +747,7 @@ void MergeTreeDataPartWide::doCheckConsistency(bool require_part_metadata) const
                         ErrorCodes::BAD_SIZE_OF_FILE_IN_DATA_PART,
                         "Part {} is broken: {} is empty.",
                         getDataPartStorage().getFullPath(),
-                        std::string(fs::path(getDataPartStorage().getFullPath()) / file_path));
+                        pathToGenericString(fs::path(getDataPartStorage().getFullPath()) / file_path));
 
                 /// Compressed marks of different streams compress to different sizes, so compare their
                 /// decompressed sizes. Reading them through also proves that each one is complete.

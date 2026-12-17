@@ -23,6 +23,8 @@
 #include <Planner/PlannerCorrelatedSubqueries.h>
 #include <Planner/Utils.h>
 
+#include <Interpreters/Streaming/Utils.h>
+
 
 namespace DB
 {
@@ -133,7 +135,7 @@ public:
                 collectSets(column_node->getExpression(), *planner_context);
 
                 ActionsDAG alias_column_actions_dag;
-                ColumnNodePtrWithHashSet empty_correlated_columns_set;
+                ColumnNodePtrWithLocalHashSet empty_correlated_columns_set;
                 PlannerActionsVisitor actions_visitor(planner_context, empty_correlated_columns_set, false);
                 auto [outputs, correlated_subtrees] = actions_visitor.visit(alias_column_actions_dag, column_node->getExpression());
                 if (outputs.size() != 1)
@@ -404,6 +406,20 @@ void checkStorageSupportPrewhere(const QueryTreeNodePtr & table_expression)
     }
 }
 
+void markWatermarkColumnsForAccessCheck(const TableNode & table_node, TableExpressionData & table_expression_data, const ContextPtr & context)
+{
+    const auto & modifiers = table_node.getTableExpressionModifiers();
+    if (!modifiers || !modifiers->hasStream() || !modifiers->getStreamSettings()->watermark)
+        return;
+
+    const auto & watermark = *modifiers->getStreamSettings()->watermark;
+    const auto & columns = table_node.getStorageSnapshot()->metadata->getColumns();
+
+    table_expression_data.markColumnForAccessCheck(watermark.time_attribute_column);
+    for (const auto & column_name : collectWatermarkSourceColumns(watermark.expression, columns.getAllPhysical(), context))
+        table_expression_data.markColumnForAccessCheck(column_name);
+}
+
 }
 
 void collectTableExpressionData(QueryTreeNodePtr & query_node, PlannerContextPtr & planner_context)
@@ -421,6 +437,7 @@ void collectTableExpressionData(QueryTreeNodePtr & query_node, PlannerContextPtr
             bool storage_is_merge_tree = table_node->getStorage()->isMergeTree();
             table_expression_data.setIsRemote(storage_is_remote);
             table_expression_data.setIsMergeTree(storage_is_merge_tree);
+            markWatermarkColumnsForAccessCheck(*table_node, table_expression_data, planner_context->getQueryContext());
         }
         else if (auto * table_function_node = table_expression_node->as<TableFunctionNode>())
         {
