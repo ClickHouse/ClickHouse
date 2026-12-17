@@ -14,6 +14,14 @@ keywords: ['ClickHouse Cloud', 'الذكاء الاصطناعي', 'حوكمة ا
   بشكل افتراضي، لا تحتفظ أي من ميزات الذكاء الاصطناعي لدينا ببيانات العملاء، ولا تستخدم بيانات العملاء لتدريب النماذج.
 </Info>
 
+## استضافة النماذج ومناطق المعالجة {#model-hosting-and-processing-regions}
+
+راجع [شروط مطوّر النموذج المعمول بها](/ar/products/cloud/features/ai-ml/model-developer-terms) للاطلاع على النماذج المستخدمة في ClickHouse Cloud وشروطها وسياساتها.
+
+يستخدم ClickStack النموذج Claude Opus 5.5 عبر نقطة النهاية العالمية في Amazon Bedrock. وبفضل [الاستنتاج العالمي cross-Region](https://docs.aws.amazon.com/bedrock/latest/userguide/global-cross-region-inference.html)، يستطيع Amazon Bedrock معالجة طلبات النماذج في أي من مناطق AWS التجارية المدعومة حول العالم. ولا تقتصر المعالجة على المنطقة أو النطاق الجغرافي الذي تقع فيه خدمة ClickHouse Cloud الخاصة بك.
+
+إذا كانت مؤسستك تستخدم [الفوترة المرتبطة بمنصة Claude](/ar/products/cloud/features/ai-ml/linked-billing-claude-platform)، فإن طلبات نماذج Claude تُرسَل إلى Anthropic بدلاً من Amazon Bedrock، ولا تنطبق عليها مناطق معالجة Bedrock الموضحة أعلاه.
+
 <div id="ai-support">
   ## دعم الذكاء الاصطناعي {#ai-support}
 </div>

@@ -7,42 +7,42 @@
       "versionId": "2451d786d09d5a3e9c72dfd0ad749662dacf8618c750eeed3c4c6bdea1347e23",
       "translations": {
         "zh": {
-          "updatedAt": "2026-12-17T00:53:31.184Z",
+          "updatedAt": "2026-12-17T00:55:54.043Z",
           "fileName": "docs.json",
           "postProcessHash": "26bffd751ee85631350690fd3be2dbc2a54633f1dc62dc77e059b1d6c39010ca"
         },
         "fr": {
-          "updatedAt": "2026-12-17T00:53:31.404Z",
+          "updatedAt": "2026-12-17T00:55:54.256Z",
           "fileName": "docs.json",
           "postProcessHash": "26bffd751ee85631350690fd3be2dbc2a54633f1dc62dc77e059b1d6c39010ca"
         },
         "es": {
-          "updatedAt": "2026-12-17T00:53:30.609Z",
+          "updatedAt": "2026-12-17T00:55:53.467Z",
           "fileName": "docs.json",
           "postProcessHash": "26bffd751ee85631350690fd3be2dbc2a54633f1dc62dc77e059b1d6c39010ca"
         },
         "ja": {
-          "updatedAt": "2026-12-17T00:53:30.731Z",
+          "updatedAt": "2026-12-17T00:55:53.611Z",
           "fileName": "docs.json",
           "postProcessHash": "26bffd751ee85631350690fd3be2dbc2a54633f1dc62dc77e059b1d6c39010ca"
         },
         "pt-BR": {
-          "updatedAt": "2026-12-17T00:53:30.955Z",
+          "updatedAt": "2026-12-17T00:55:53.832Z",
           "fileName": "docs.json",
           "postProcessHash": "26bffd751ee85631350690fd3be2dbc2a54633f1dc62dc77e059b1d6c39010ca"
         },
         "ru": {
-          "updatedAt": "2026-12-17T00:53:31.075Z",
+          "updatedAt": "2026-12-17T00:55:53.938Z",
           "fileName": "docs.json",
           "postProcessHash": "26bffd751ee85631350690fd3be2dbc2a54633f1dc62dc77e059b1d6c39010ca"
         },
         "ko": {
-          "updatedAt": "2026-12-17T00:53:30.842Z",
+          "updatedAt": "2026-12-17T00:55:53.722Z",
           "fileName": "docs.json",
           "postProcessHash": "26bffd751ee85631350690fd3be2dbc2a54633f1dc62dc77e059b1d6c39010ca"
         },
         "ar": {
-          "updatedAt": "2026-12-17T00:53:31.295Z",
+          "updatedAt": "2026-12-17T00:55:54.148Z",
           "fileName": "docs.json",
           "postProcessHash": "26bffd751ee85631350690fd3be2dbc2a54633f1dc62dc77e059b1d6c39010ca"
         }
@@ -81333,47 +81333,47 @@
     },
     {
       "fileId": "fd40acef26405b88e146b0aeabd4d6831e97c229ddeb993aaefbfb6070ab8cc7",
-      "versionId": "be5dc0e00c71507b89878aaf14c50286135779c6365e750482b52ad5c5289f88",
+      "versionId": "44304a84cd5852f9af249f1a77349ecb895dfc621754fc6c1193102d5a7759fa",
       "translations": {
-        "es": {
-          "updatedAt": "2026-11-17T19:23:09.522Z",
-          "fileName": "es/products/cloud/features/ai-ml/model-developer-terms.mdx",
-          "postProcessHash": "6f584e033b4bad0ca1e40ba13cce8c4e14775909433150eab26605f55b938d7b"
-        },
-        "ja": {
-          "updatedAt": "2026-11-17T19:23:09.522Z",
-          "fileName": "ja/products/cloud/features/ai-ml/model-developer-terms.mdx",
-          "postProcessHash": "698fe86bbda36391211407c0c955a5cb990919bf4864d355641fda2310406965"
+        "fr": {
+          "updatedAt": "2026-12-17T00:55:58.223Z",
+          "fileName": "fr/products/cloud/features/ai-ml/model-developer-terms.mdx",
+          "postProcessHash": "4108c4cd05de40591652163023ebf4643b58919e41af57f54f0a5c39939c240c"
         },
         "ko": {
-          "updatedAt": "2026-11-17T19:23:09.523Z",
+          "updatedAt": "2026-12-17T00:55:58.224Z",
           "fileName": "ko/products/cloud/features/ai-ml/model-developer-terms.mdx",
-          "postProcessHash": "6a7bedc4702e0995287e9313f4aa8894c6203e59ee5d813beb25bfb6f981c797"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-11-17T19:23:09.523Z",
-          "fileName": "pt-BR/products/cloud/features/ai-ml/model-developer-terms.mdx",
-          "postProcessHash": "cba6f9d869f7b62e386178329b702f328da61ebca6fd7f83bfff6a45f503d987"
-        },
-        "ru": {
-          "updatedAt": "2026-11-17T19:23:09.523Z",
-          "fileName": "ru/products/cloud/features/ai-ml/model-developer-terms.mdx",
-          "postProcessHash": "0c7e5940b1ead1b1502d53d9771d2036302039cc9d677b638edec1f72d63bd90"
+          "postProcessHash": "29de7cf98cd9a3f756dc80d480ce2b22e976c657fb2c08a8f3696f37ad57e5ee"
         },
         "zh": {
-          "updatedAt": "2026-11-17T19:23:09.523Z",
+          "updatedAt": "2026-12-17T00:55:58.226Z",
           "fileName": "zh/products/cloud/features/ai-ml/model-developer-terms.mdx",
-          "postProcessHash": "6a2cc77438a4b98f1995970cd1de43f8fe49b4e8f1b36d7ad690166706cd0635"
+          "postProcessHash": "c1e6ec2aa4822b149bbaaf1b5ce387770c2bca4ae55c3254e3b1d39775e8c63f"
         },
         "ar": {
-          "updatedAt": "2026-11-17T19:23:09.523Z",
+          "updatedAt": "2026-12-17T00:55:58.230Z",
           "fileName": "ar/products/cloud/features/ai-ml/model-developer-terms.mdx",
-          "postProcessHash": "ec80028c8232226f8c1a4e987ef4df9e7665aa241da192673e4f2a2ff38ee849"
+          "postProcessHash": "792a02cbd55f583033bb2c37d45757050af352a643ac0cfa860e21add2414f9f"
         },
-        "fr": {
-          "updatedAt": "2026-11-17T19:23:09.523Z",
-          "fileName": "fr/products/cloud/features/ai-ml/model-developer-terms.mdx",
-          "postProcessHash": "eb2e84dfa8692e040b3a05e993b7d74a59541293644064d9a97d92c8d7b3a8a4"
+        "pt-BR": {
+          "updatedAt": "2026-12-17T00:55:58.230Z",
+          "fileName": "pt-BR/products/cloud/features/ai-ml/model-developer-terms.mdx",
+          "postProcessHash": "904b83ad15d25e8761e73e32777aae4d6df7805bfdb4ebff905cd9af167dda93"
+        },
+        "es": {
+          "updatedAt": "2026-12-17T00:55:58.230Z",
+          "fileName": "es/products/cloud/features/ai-ml/model-developer-terms.mdx",
+          "postProcessHash": "c6af18fc0afdc2356b19e6e5774d573fdb5d0faae64feb4db04cf9c5e49b0965"
+        },
+        "ru": {
+          "updatedAt": "2026-12-17T00:55:58.231Z",
+          "fileName": "ru/products/cloud/features/ai-ml/model-developer-terms.mdx",
+          "postProcessHash": "33de2cf28fff1be76dc47fbc2b231f463d19d7a9b56a4fd2e5ca943595224e8f"
+        },
+        "ja": {
+          "updatedAt": "2026-12-17T00:55:58.231Z",
+          "fileName": "ja/products/cloud/features/ai-ml/model-developer-terms.mdx",
+          "postProcessHash": "c466471d577b8b251709a5e632be9e4aa55991b899a5db4e912e1ef521944d33"
         }
       },
       "fileName": "products/cloud/features/ai-ml/model-developer-terms.mdx"
@@ -84026,47 +84026,47 @@
     },
     {
       "fileId": "39ff71f554c307a8ba020d0927c2ac5d556fcc8c0637cd8c43004200e46368a9",
-      "versionId": "3cb7ae58c0c7c89c3111695c580bed8c2a6f433b864c1cabaebfa1f1bcb151a3",
+      "versionId": "e8a35ad44b9ab04cb072642fa4c0d022cec70ae2a2319fb782392ef047d4bda4",
       "translations": {
-        "es": {
-          "updatedAt": "2026-11-25T16:59:38.939Z",
-          "fileName": "es/products/cloud/reference/security/ai-compliance.mdx",
-          "postProcessHash": "895ce2900b8b0afd2f10784048d7b6a1fbaa48a16b342ad5c7828371181dddbf"
-        },
         "ja": {
-          "updatedAt": "2026-11-25T16:59:38.939Z",
+          "updatedAt": "2026-12-17T00:55:58.224Z",
           "fileName": "ja/products/cloud/reference/security/ai-compliance.mdx",
-          "postProcessHash": "7c1216536a4d2aba35a68a7d373d577ed5dbe3ec51bee8e0bb20e181dcbcad5e"
-        },
-        "ru": {
-          "updatedAt": "2026-11-25T16:59:39.054Z",
-          "fileName": "ru/products/cloud/reference/security/ai-compliance.mdx",
-          "postProcessHash": "29d7ebdec205f33a6c1d64e84b72c608c48f58a63e0a6dab558cd0ccdb746013"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-11-25T16:59:39.078Z",
-          "fileName": "pt-BR/products/cloud/reference/security/ai-compliance.mdx",
-          "postProcessHash": "08a71c8ed2b258f71d42fc6c65b117d13413a52d411a381b36dc0d4f56947ccb"
+          "postProcessHash": "997982cc975fcc6bb10db58f22fba0a8bda203d291e4301ba916b9b2d1b7e080"
         },
         "fr": {
-          "updatedAt": "2026-11-25T16:59:39.180Z",
+          "updatedAt": "2026-12-17T00:55:58.224Z",
           "fileName": "fr/products/cloud/reference/security/ai-compliance.mdx",
-          "postProcessHash": "3a25dfdec2ebb426709fa16c287927e61a1082d9ffac811c228ca28d981f9529"
-        },
-        "zh": {
-          "updatedAt": "2026-11-25T16:59:39.613Z",
-          "fileName": "zh/products/cloud/reference/security/ai-compliance.mdx",
-          "postProcessHash": "30cb3d593b6792e75b617f7d6393589bdc49544a1a3aa5935ceae6c5d1235f72"
+          "postProcessHash": "98cf2f9699c57e34a51c2cc017da27033e49b1802044f849745f7e5f7d26f5bd"
         },
         "ko": {
-          "updatedAt": "2026-11-25T16:59:39.737Z",
+          "updatedAt": "2026-12-17T00:55:58.229Z",
           "fileName": "ko/products/cloud/reference/security/ai-compliance.mdx",
-          "postProcessHash": "747f2c9abf7045192fbb47f59c65a39132afcd28f25b4e6a1342c56b403c115d"
+          "postProcessHash": "2a1a0e41ee73c4771c3fca2f38593d521a0fa7f4a90a44a24a1301cd50a9edb9"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-17T00:55:58.229Z",
+          "fileName": "pt-BR/products/cloud/reference/security/ai-compliance.mdx",
+          "postProcessHash": "767f926586f85bf5f68ed718bd8a621ca52e3aee17ffbc066b7a0935cf79b8ee"
+        },
+        "es": {
+          "updatedAt": "2026-12-17T00:55:58.230Z",
+          "fileName": "es/products/cloud/reference/security/ai-compliance.mdx",
+          "postProcessHash": "6592264e775bd727227cc0e165510016bb00f4e9dc7d3aa36ddcd2c2db400e4f"
         },
         "ar": {
-          "updatedAt": "2026-11-25T16:59:39.756Z",
+          "updatedAt": "2026-12-17T00:55:58.230Z",
           "fileName": "ar/products/cloud/reference/security/ai-compliance.mdx",
-          "postProcessHash": "086a4c6145117f51e319dac258827c314cc27ecd66dd93b0238fdc88e62f05c1"
+          "postProcessHash": "980b429b0d433f242e96ea28bda6e0e93d4d2d13cb21cd86e46dce775b9f64ad"
+        },
+        "zh": {
+          "updatedAt": "2026-12-17T00:55:58.230Z",
+          "fileName": "zh/products/cloud/reference/security/ai-compliance.mdx",
+          "postProcessHash": "10ee0b3734eebb13170faebdcda5e9a7f93bb66504dbb56f6ae2232a970f94b1"
+        },
+        "ru": {
+          "updatedAt": "2026-12-17T00:55:58.231Z",
+          "fileName": "ru/products/cloud/reference/security/ai-compliance.mdx",
+          "postProcessHash": "ec040b62dff13297cd01d5fe8c0a2b4b0cb7a908f14fa731d2afd75048df4305"
         }
       },
       "fileName": "products/cloud/reference/security/ai-compliance.mdx"
