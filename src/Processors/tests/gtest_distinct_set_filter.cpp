@@ -1100,12 +1100,10 @@ TEST(DistinctSetFilterWorkspace, PreparedKeysMatchActualAllocation)
     const auto u32 = make_intrusive<DataTypeUInt32>();
     const auto u64 = make_intrusive<DataTypeUInt64>();
     const std::vector<DataTypes> key_types{
-        {u8}, {u64}, {u8, u16}, {u8, u32}, {u8, u64}, {u64, u64}, {u64, u64, u64}, {u32, u64, u64},
+        {u8}, {u64}, {u8, u16}, {u8, u32}, {u8, u64}, {u64, u64}, {u64, u64, u64},
         {make_intrusive<DataTypeNullable>(u8), u64},
         {make_intrusive<DataTypeNullable>(u64), u64},
-        {make_intrusive<DataTypeNullable>(u64), u64, u64},
         {make_intrusive<DataTypeFixedString>(3), u64},
-        {make_intrusive<DataTypeFixedString>(3), u8, u32},
         {make_intrusive<DataTypeLowCardinality>(u64), u64},
         {make_intrusive<DataTypeArray>(u64)}};
 

@@ -1302,7 +1302,6 @@ void NO_INLINE Aggregator::executeImpl(
 
     /// Const key columns hold one row, addressed as row 0 rather than through the block's range.
     ColumnsHashing::RowRange rows = all_keys_are_const ? ColumnsHashing::RowRange{} : ColumnsHashing::RowRange{row_begin, row_end};
-    /// The top-K pruning skips the rows past the boundary of its heap.
     if constexpr (!for_sub_range)
         rows.skips_rows = params.top_k && !method.top_k_heap.frozen && method.top_k_heap.hasBoundary();
 
@@ -1338,7 +1337,6 @@ void NO_INLINE Aggregator::executeImpl(
     {
         if (!all_keys_are_const && ColumnsHashing::keysOutgrowCache<State>(row_end - row_begin))
         {
-            /// Past the boundary of the top-K heap few rows are asked about, so their keys are packed one by one.
             rows.asks_few_rows = rows.skips_rows;
             run.template operator()<ColumnsHashing::ChunkedState<State>, ColumnsHashing::ChunkedState<StateNoCache>>();
             return;

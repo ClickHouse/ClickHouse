@@ -350,35 +350,30 @@ size_t NO_INLINE Set::insertFromBlockImpl(
     ColumnUInt64::Container * out_new_rows,
     size_t max_keys)
 {
-    auto insert = [&]<bool has_null_map, bool build_filter, bool collect_new_rows>() ALWAYS_INLINE -> size_t
+    auto insert = [&]<bool has_null_map>() ALWAYS_INLINE -> size_t
     {
-        size_t processed_rows = 0;
-        ColumnsHashing::withStateForAskedRows<typename Method::State>(
+        return ColumnsHashing::withStateForAskedRows<typename Method::State>(
             rows,
             has_null_map,
             [&] { return rows - countBytesInFilter(null_map->data(), 0, rows); },
-            [&]<typename State>(bool asks_few_rows) ALWAYS_INLINE
+            [&]<typename State>(bool asks_few_rows) ALWAYS_INLINE -> size_t
             {
-                processed_rows = insertFromBlockImplCase<Method, State, has_null_map, build_filter, collect_new_rows>(
-                    method, key_columns, rows, variants, null_map, out_filter, out_new_rows, max_keys, asks_few_rows);
+                if (out_filter)
+                    return insertFromBlockImplCase<Method, State, has_null_map, true, false>(
+                        method, key_columns, rows, variants, null_map, out_filter, out_new_rows, max_keys, asks_few_rows);
+                else if (out_new_rows)
+                    return insertFromBlockImplCase<Method, State, has_null_map, false, true>(
+                        method, key_columns, rows, variants, null_map, out_filter, out_new_rows, max_keys, asks_few_rows);
+                else
+                    return insertFromBlockImplCase<Method, State, has_null_map, false, false>(
+                        method, key_columns, rows, variants, null_map, out_filter, out_new_rows, max_keys, asks_few_rows);
             });
-        return processed_rows;
-    };
-
-    auto insert_with_null_map = [&]<bool has_null_map>() ALWAYS_INLINE -> size_t
-    {
-        if (out_filter)
-            return insert.template operator()<has_null_map, true, false>();
-        else if (out_new_rows)
-            return insert.template operator()<has_null_map, false, true>();
-        else
-            return insert.template operator()<has_null_map, false, false>();
     };
 
     if (null_map)
-        return insert_with_null_map.template operator()<true>();
+        return insert.template operator()<true>();
     else
-        return insert_with_null_map.template operator()<false>();
+        return insert.template operator()<false>();
 }
 
 

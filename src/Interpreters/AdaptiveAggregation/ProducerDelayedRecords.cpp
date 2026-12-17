@@ -427,7 +427,7 @@ AdaptiveStagedBytes NO_INLINE Aggregator::appendDelayedRecords(
 APPLY_FOR_VARIANTS_CONVERTIBLE_TO_TWO_LEVEL(M)
 #undef M
 
-/// The states of `executeFrozen` for 16-byte keys that outgrow the cache (see `ColumnsHashing::ChunkedState`).
+/// `executeFrozen` also instantiates the variants whose `ChunkedState` differs from `StateNoCache`.
 #define M(NAME) \
     template AdaptiveStagedBytes Aggregator::appendDelayedRecords< \
         std::decay_t<decltype(*std::declval<AggregatedDataVariants &>().NAME##_two_level)>, \

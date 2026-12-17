@@ -37,10 +37,8 @@ NO_INLINE const typename JoinMapOf<TYPE, Maps>::key_type * prepareKeys(const Fin
 
     if constexpr (detail::PacksKeysIntoBlob<KeyGetter>)
     {
-        /// A getter that packs in chunks holds the keys of one chunk, from `prepared_keys_begin`.
-        const size_t begin = key_getter.prepared_keys_begin;
-        if (first >= begin && first - begin + size <= key_getter.prepared_keys.size())
-            return key_getter.prepared_keys.data() + (first - begin);
+        if (const Key * packed = key_getter.preparedKeysForRange(first, size))
+            return packed;
     }
 
     auto & buffer = args.disjunct.ready_keys_buffer;
@@ -49,13 +47,11 @@ NO_INLINE const typename JoinMapOf<TYPE, Maps>::key_type * prepareKeys(const Fin
     Key * const keys = reinterpret_cast<Key *>(buffer.data());
     if constexpr (detail::PacksKeysIntoBlob<KeyGetter>)
     {
-        Arena pool;
         for (size_t i = 0; i < size; ++i)
         {
             if (skip && skip[first + i])
                 continue;
-            auto key_holder = key_getter.getKeyHolder(first + i, pool);
-            keys[i] = keyHolderGetKey(key_holder);
+            keys[i] = key_getter.packRow(first + i);
         }
     }
     else

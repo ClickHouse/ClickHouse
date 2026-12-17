@@ -1,6 +1,7 @@
 #include <Interpreters/HashJoin/HashJoinTable.h>
 
 #include <Columns/ColumnNullable.h>
+#include <Columns/ColumnsCommon.h>
 #include <Columns/ColumnsNumber.h>
 #include <Common/Exception.h>
 #include <Common/iota.h>
@@ -149,6 +150,63 @@ void insertKey(MutableColumns & columns, const KeyLayout & layout, std::string_v
     }
 }
 
+namespace
+{
+
+size_t
+countJoinedRows(std::optional<NullMapView> null_map, const JoinCommon::JoinMask & join_mask, const ScatteredBlock::Selector & selector)
+{
+    if (join_mask.getKind() == JoinCommon::JoinMask::Kind::AllFalse)
+        return 0;
+    if (join_mask.getKind() == JoinCommon::JoinMask::Kind::AllTrue)
+    {
+        if (!null_map)
+            return selector.size();
+        if (selector.isContinuousRange())
+        {
+            const auto [first, second] = selector.getRange();
+            return second - first - countBytesInFilter(null_map->data(), first, second);
+        }
+    }
+
+    size_t joined_rows = 0;
+    if (selector.isContinuousRange())
+    {
+        const auto [first, second] = selector.getRange();
+        for (size_t row = first; row < second; ++row)
+            joined_rows += !(null_map && (*null_map)[row]) && !join_mask.isRowFiltered(row);
+    }
+    else
+    {
+        for (const UInt64 row : selector.getIndexes().getData())
+            joined_rows += !(null_map && (*null_map)[row]) && !join_mask.isRowFiltered(row);
+    }
+    return joined_rows;
+}
+
+}
+
+ColumnsHashing::RowRange joinKeyRows(
+    std::optional<NullMapView> null_map,
+    const JoinCommon::JoinMask & join_mask,
+    const ScatteredBlock::Selector & selector,
+    bool count_asked_rows)
+{
+    if (selector.size() == 0)
+        return {.begin = 0, .end = 0};
+
+    const size_t begin = selector[0];
+    const size_t end = selector[selector.size() - 1] + 1;
+    const bool skips_rows = !selector.isContinuousRange() || join_mask.getKind() != JoinCommon::JoinMask::Kind::AllTrue
+        || (null_map && !memoryIsZero(null_map->data(), begin, end));
+    return {
+        .begin = begin,
+        .end = end,
+        .skips_rows = skips_rows,
+        .asks_few_rows
+        = skips_rows && count_asked_rows && ColumnsHashing::asksAboutFewRows(countJoinedRows(null_map, join_mask, selector), end - begin),
+    };
+}
 }
 
 void HashJoinTable::freezeForProbing()

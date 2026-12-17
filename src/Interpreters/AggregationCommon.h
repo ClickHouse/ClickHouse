@@ -207,7 +207,7 @@ void fillFixedBatchOrdered(size_t num_rows, const char * source, char * dest)
     }
 }
 
-/// Copies a value of `size` bytes, `half < size <= 2 * half`, as two copies of `half` bytes that overlap.
+/// Precondition: `half < size <= 2 * half`. Fixed-size copies avoid a runtime-size `memcpy` per row.
 template <size_t half, typename Key>
 void fillFixedBatchOrderedOverlapping(size_t num_rows, size_t size, const char * source, char * dest)
 {
@@ -221,8 +221,8 @@ void fillFixedBatchOrderedOverlapping(size_t num_rows, size_t size, const char *
     }
 }
 
-/// Packs rows [begin, end) in clause order after `offset` zero bytes, which is the layout of `packFixed`, and of the
-/// nullable `packFixed` for a row without NULLs. Element `i` of `out` is row `begin + i`.
+/// Packs rows [begin, end) in clause order after `offset` zero bytes. Matches `packFixed` (`offset = 0`) and nullable
+/// `packFixed` on rows without NULLs. Element `i` of `out` is row `begin + i`.
 template <typename Key>
 void packFixedBatchOrdered(
     size_t keys_size, const ColumnRawPtrs & key_columns, const Sizes & key_sizes, size_t offset,

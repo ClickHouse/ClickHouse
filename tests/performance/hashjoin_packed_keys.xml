@@ -34,7 +34,7 @@
     <!-- keys32 under parallel_hash -->
     <query>SELECT l.a FROM keys32_probe AS l INNER JOIN keys32_build AS r ON l.a = r.a AND l.b = r.b SETTINGS join_algorithm = 'parallel_hash' FORMAT Null</query>
 
-    <!-- A FixedString(3), UInt8 key (keys32): 1M build keys, half of the 50M probe rows match. -->
+    <!-- `FixedString(3)`, `UInt8` (`keys32`): 1M build keys, half of the 50M probe rows match. -->
     <create_query>CREATE TABLE fs3_build (f FixedString(3), u UInt8) ENGINE = Memory</create_query>
     <create_query>CREATE TABLE fs3_probe (f FixedString(3), u UInt8) ENGINE = Memory</create_query>
 
@@ -44,10 +44,6 @@
     <query>SELECT l.u FROM fs3_probe AS l INNER JOIN fs3_build AS r ON l.f = r.f AND l.u = r.u SETTINGS join_algorithm = 'hash', hash_join_layout = 'serial' FORMAT Null</query>
     <query>SELECT l.u FROM fs3_probe AS l INNER JOIN fs3_build AS r ON l.f = r.f AND l.u = r.u SETTINGS join_algorithm = 'parallel_hash' FORMAT Null</query>
 
-    <!--
-        A UInt64, UInt64, UInt64 key (keys256): 5M build keys, every one matched by two of the 10M probe rows. `cn` is the
-        key `c` in 1% of the probe rows and NULL in the others.
-    -->
     <create_query>CREATE TABLE keys256_build (a UInt64, b UInt64, c UInt64) ENGINE = Memory</create_query>
     <create_query>CREATE TABLE keys256_probe (a UInt64, b UInt64, c UInt64, cn Nullable(UInt64)) ENGINE = Memory</create_query>
 
@@ -56,9 +52,9 @@
 
     <query>SELECT l.a FROM keys256_probe AS l INNER JOIN keys256_build AS r ON l.a = r.a AND l.b = r.b AND l.c = r.c SETTINGS join_algorithm = 'hash', hash_join_layout = 'serial' FORMAT Null</query>
     <query>SELECT l.a FROM keys256_probe AS l INNER JOIN keys256_build AS r ON l.a = r.a AND l.b = r.b AND l.c = r.c SETTINGS join_algorithm = 'parallel_hash' FORMAT Null</query>
-    <!-- 99% of the probe keys are NULL: a 500K-row build, and a probe that looks up one row in a hundred -->
+    <!-- 99% `NULL` probe keys against a 500K-row prefetched build -->
     <query>SELECT l.a FROM keys256_probe AS l INNER JOIN (SELECT a, b, c FROM keys256_build WHERE a % 10 = 0) AS r ON l.a = r.a AND l.b = r.b AND l.cn = r.c SETTINGS join_algorithm = 'hash', hash_join_layout = 'serial' FORMAT Null</query>
-    <!-- The same probe of a 1K-row build, too small to prefetch -->
+    <!-- The same probe against a 1K-row build, too small to prefetch -->
     <query>SELECT l.a FROM keys256_probe AS l INNER JOIN (SELECT a, b, c FROM keys256_build WHERE a &lt; 1000) AS r ON l.a = r.a AND l.b = r.b AND l.cn = r.c SETTINGS join_algorithm = 'hash', hash_join_layout = 'serial' FORMAT Null</query>
     <query>SELECT l.a FROM keys256_probe AS l INNER JOIN (SELECT a, b, c FROM keys256_build WHERE a &lt; 1000) AS r ON l.a = r.a AND l.b = r.b AND l.cn = r.c SETTINGS join_algorithm = 'parallel_hash' FORMAT Null</query>
 

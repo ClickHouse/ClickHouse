@@ -1,7 +1,6 @@
 -- Random settings limits: index_granularity=(1024, None); index_granularity_bytes=(100000, None)
--- GROUP BY, DISTINCT, IN and JOIN over the fixed-width key sets that are batch-packed in clause order: sets with a key
--- of another width than 1, 2, 4, 8 or 16 bytes, nullable sets and keys256 sets. A block of 50000 rows holds several
--- chunks of a set packed in chunks. In order, runs of the sorting prefix are shorter and longer than 256 rows.
+-- `GROUP BY`, `DISTINCT`, `IN`, and `JOIN` over composite fixed-width keys of 4 to 24 bytes, including `FixedString(3)`,
+-- `FixedString(20)`, and `Nullable` columns, sorted prefix runs on both sides of 256 rows, and 300000-row blocks.
 
 DROP TABLE IF EXISTS t_keys_fixed_chunks;
 DROP TABLE IF EXISTS t_keys_fixed_chunks_in_order;
@@ -43,7 +42,6 @@ SELECT toFixedString(reinterpretAsString(toUInt32(intDiv(number, 100) * 7 * 1003
 
 SET max_block_size = 100000, preferred_block_size_bytes = 0, preferred_max_column_in_block_size_bytes = 0;
 
--- Keys of other widths, with and without Nullable.
 SELECT 'group by f3, u, q', count(), sum(cityHash64(toString((f3, u, q, n)))) FROM (SELECT f3, u, q, count() AS n FROM t_keys_fixed_chunks GROUP BY f3, u, q);
 SELECT 'group by f3, u', count(), sum(cityHash64(toString((f3, u, n)))) FROM (SELECT f3, u, count() AS n FROM t_keys_fixed_chunks GROUP BY f3, u);
 SELECT 'group by f3n, u, q', count(), sum(cityHash64(toString((f3n, u, q, n)))) FROM (SELECT f3n, u, q, count() AS n FROM t_keys_fixed_chunks GROUP BY f3n, u, q);
@@ -113,7 +111,6 @@ SELECT count() > 0 FROM (EXPLAIN PIPELINE SELECT DISTINCT a, f3, u FROM t_keys_f
     SETTINGS optimize_distinct_in_order = 1, optimize_read_in_order = 1, max_threads = 1)
 WHERE explain ILIKE '%DistinctSortedStreamTransform%';
 
--- Nullable keys.
 SELECT 'group by a, b, cn', count(), sum(cityHash64(toString((a, b, cn, n)))) FROM (SELECT a, b, cn, count() AS n FROM t_keys_fixed_chunks GROUP BY a, b, cn);
 SELECT 'group by c32, cn', count(), sum(cityHash64(toString((c32, cn, n)))) FROM (SELECT c32, cn, count() AS n FROM t_keys_fixed_chunks GROUP BY c32, cn);
 SELECT 'two-level external a, b, cn', count(), sum(cityHash64(toString((a, b, cn, n)))) FROM (SELECT a, b, cn, count() AS n FROM t_keys_fixed_chunks GROUP BY a, b, cn)
@@ -134,7 +131,6 @@ SELECT 'distinct in order a, cn', count(), sum(cityHash64(toString((a, cn)))) FR
 (SELECT DISTINCT a, cn FROM t_keys_fixed_chunks_in_order)
 SETTINGS optimize_distinct_in_order = 1, optimize_read_in_order = 1, max_threads = 1;
 
--- keys256 without Nullable.
 SELECT 'group by a, b, c', count(), sum(cityHash64(toString((a, b, c, n)))) FROM (SELECT a, b, c, count() AS n FROM t_keys_fixed_chunks GROUP BY a, b, c);
 SELECT 'group by c32, b, c', count(), sum(cityHash64(toString((c32, b, c, n)))) FROM (SELECT c32, b, c, count() AS n FROM t_keys_fixed_chunks GROUP BY c32, b, c);
 SELECT 'top-k a, b, c', groupArray((a, b, c, n)) FROM
@@ -143,7 +139,6 @@ SETTINGS enable_group_by_top_k_optimization = 1;
 SELECT 'distinct c32, b, c', count(), sum(cityHash64(toString((c32, b, c)))) FROM (SELECT DISTINCT c32, b, c FROM t_keys_fixed_chunks);
 SELECT 'in c32, b, c', count(), sum(cityHash64(toString((a, q)))) FROM t_keys_fixed_chunks
 WHERE (c32, b, c) IN (SELECT c32, b, c FROM t_keys_fixed_chunks WHERE a % 3 = 0);
--- A key with NULLs at 99% and at 50% of the rows: the probe and the set skip the rows with NULLs.
 SELECT 'in a, b, c99', count(), sum(cityHash64(toString((a, q)))) FROM t_keys_fixed_chunks
 WHERE (a, b, c99) IN (SELECT a, b, c FROM t_keys_fixed_chunks WHERE a % 3 = 0);
 SELECT 'in a, b, c50', count(), sum(cityHash64(toString((a, q)))) FROM t_keys_fixed_chunks
@@ -167,11 +162,14 @@ SETTINGS join_algorithm = 'parallel_hash', max_threads = 32;
 SELECT 'join hash probe with 99% NULL keys a, b, c99', count(), sum(cityHash64(toString((l.a, l.q, r.k)))) FROM t_keys_fixed_chunks AS l
 INNER JOIN (SELECT DISTINCT a, b, c, a % 5 AS k FROM t_keys_fixed_chunks WHERE q = 1) AS r ON l.a = r.a AND l.b = r.b AND l.c99 = r.c
 SETTINGS join_algorithm = 'hash', query_plan_join_swap_table = false;
+SELECT 'join hash amac probe with 99% NULL keys a, b, c99', count(), sum(cityHash64(toString((l.a, l.q, r.k)))) FROM t_keys_fixed_chunks AS l
+INNER JOIN (SELECT DISTINCT a, b, c, a % 5 AS k FROM t_keys_fixed_chunks WHERE q = 1) AS r ON l.a = r.a AND l.b = r.b AND l.c99 = r.c
+SETTINGS join_algorithm = 'hash', query_plan_join_swap_table = false, enable_amac_in_hash_join = 'on';
 SELECT 'join hash OR with 99% NULL keys a, b, c99', count(), sum(cityHash64(toString((l.a, l.q, r.k)))) FROM t_keys_fixed_chunks AS l
 INNER JOIN (SELECT DISTINCT a, b, c, a % 5 AS k FROM t_keys_fixed_chunks WHERE q = 1) AS r
 ON (l.a = r.a AND l.b = r.b AND l.c99 = r.c) OR (l.a = r.a AND l.b = r.b AND l.c50 = r.c)
 SETTINGS join_algorithm = 'hash', query_plan_join_swap_table = false;
--- The second disjunct searches the rows that the first did not match, by row lists: 1% of the rows.
+-- The first `OR` branch matches 99% of rows, leaving 1% for the second.
 SELECT 'left any join hash OR over row lists a, b, c', count(), sum(cityHash64(toString((l.a, l.q, r.k)))) FROM t_keys_fixed_chunks AS l
 LEFT ANY JOIN (SELECT DISTINCT a, b, c, a % 5 AS k FROM t_keys_fixed_chunks WHERE a % 100 != 0) AS r
 ON (l.a = r.a AND l.b = r.b AND l.c = r.c) OR (l.a + 1 = r.a AND l.b + 7 = r.b AND l.c + 13 = r.c)
@@ -179,7 +177,6 @@ SETTINGS join_algorithm = 'hash', query_plan_join_swap_table = false;
 SELECT 'left join hash with an ON filter on the probe a, b, c', count(), sum(cityHash64(toString((l.a, l.q, r.k)))) FROM t_keys_fixed_chunks AS l
 LEFT JOIN (SELECT DISTINCT a, b, c, a % 5 AS k FROM t_keys_fixed_chunks WHERE q = 1) AS r ON l.a = r.a AND l.b = r.b AND l.c = r.c AND l.a % 100 = 0
 SETTINGS join_algorithm = 'hash', query_plan_join_swap_table = false;
--- A nullable key without NULLs, a residual condition and a build too small to prefetch: the probe is resumed many times.
 SELECT 'left join hash resumed with a residual condition a, b, toNullable(c)', count(), sum(cityHash64(toString((l.a, l.q, r.q)))) FROM t_keys_fixed_chunks AS l
 LEFT JOIN (SELECT a, b, c, q FROM t_keys_fixed_chunks WHERE a < 1000) AS r ON l.a = r.a AND l.b = r.b AND toNullable(l.c) = r.c AND l.q < r.q
 SETTINGS join_algorithm = 'hash', hash_join_layout = 'serial', max_joined_block_size_rows = 100, query_plan_join_swap_table = false;
@@ -193,7 +190,6 @@ SELECT 'distinct in order a, c32, b', count(), sum(cityHash64(toString((a, c32, 
 (SELECT DISTINCT a, c32, b FROM t_keys_fixed_chunks_in_order)
 SETTINGS optimize_distinct_in_order = 1, optimize_read_in_order = 1, max_threads = 1;
 
--- A block of 300000 keys128 keys outgrows the cache, so it is packed in chunks, in the layout of a whole block.
 SELECT 'group by keys128 big block', count(), sum(cityHash64(toString((k, c, n)))) FROM
 (SELECT toUInt32(number % 7) AS c, number % 20011 AS k, count() AS n FROM numbers(300000) GROUP BY c, k)
 SETTINGS max_block_size = 300000, enable_adaptive_aggregator = 0;

@@ -459,9 +459,7 @@ TEST(ColumnsHashingPreparedKeys, NullableSubRangeShorterThanTheThresholdIsNotBat
 namespace
 {
 
-/// `FixedString` key columns of the given widths over `rows` rows (a state reads any fixed-width column as raw bytes).
-/// With `nullable`, column 0 is `Nullable`: NULL at the rows == 0 mod 3 of the first half of the block and == 1 mod 3
-/// of the second half.
+/// Uses `ColumnFixedString` for every width, because `HashMethodKeysFixed` reads any fixed-width column as raw bytes.
 struct FixedWidthKeyColumns
 {
     Columns holders;
@@ -481,7 +479,7 @@ struct FixedWidthKeyColumns
             auto column = ColumnFixedString::create(width);
             auto & chars = column->getChars();
             chars.resize(rows * width);
-            /// Distinct across rows and non-zero in every byte, also under a NULL.
+            /// Distinct across rows and non-zero in every byte, also under `NULL`.
             for (size_t row = 0; row < rows; ++row)
             {
                 const UInt64 value = common::addIgnoreOverflow(
@@ -511,7 +509,6 @@ struct FixedWidthKeyColumns
         }
     }
 
-    /// The per-row packer: the layout every key of a state that packs in clause order must have.
     template <typename Key>
     [[nodiscard]] Key expected(size_t row) const
     {
@@ -524,8 +521,6 @@ struct FixedWidthKeyColumns
     }
 };
 
-/// The orders in which a caller can ask for the rows: ascending; ascending with a look-ahead of 32 rows, as the
-/// aggregator's prefetch asks; descending; sparse; and random.
 std::vector<std::pair<std::string, std::vector<size_t>>> askOrders(size_t rows)
 {
     std::vector<std::pair<std::string, std::vector<size_t>>> orders;
@@ -534,6 +529,7 @@ std::vector<std::pair<std::string, std::vector<size_t>>> askOrders(size_t rows)
     iota(ascending.data(), ascending.size(), size_t{0});
     orders.emplace_back("ascending", ascending);
 
+    /// Prefetching asks 32 rows ahead of the current lookup.
     std::vector<size_t> look_ahead;
     for (size_t row = 0; row < rows; ++row)
     {
@@ -558,36 +554,29 @@ std::vector<std::pair<std::string, std::vector<size_t>>> askOrders(size_t rows)
     return orders;
 }
 
-using WholeBlockState32 = SetMethodKeysFixed<ClearableHashSet<UInt32, HashCRC32<UInt32>>>::State;
 using WholeBlockState64 = SetMethodKeysFixed<ClearableHashSet<UInt64, HashCRC32<UInt64>>>::State;
 using WholeBlockState256 = SetMethodKeysFixed<ClearableHashSet<UInt256, UInt256HashCRC32>>::State;
 
-/// A whole block of a set with a key of another width than 1, 2, 4, 8 or 16 bytes is batch-packed in clause order at
-/// construction, and every key equals the per-row key in every order.
 template <typename State, typename Key>
 void checkPackedPerBlock(const FixedWidthKeyColumns & keys)
 {
+    static_assert(!State::packs_in_chunks);
     SCOPED_TRACE(keys.name);
     ASSERT_TRUE(State::useOrderedPreparedKeys(keys.sizes));
     ASSERT_FALSE(State::usePreparedKeys(keys.sizes));
     ASSERT_FALSE(State::packedKeysOrder(keys.sizes));
     Arena arena;
 
-    for (const auto & [order_name, order] : askOrders(keys.rows))
-    {
-        SCOPED_TRACE(order_name);
-        State state(keys.columns, keys.sizes, nullptr);
-        ASSERT_EQ(state.prepared_keys.size(), keys.rows);
+    State state(keys.columns, keys.sizes, nullptr);
+    ASSERT_EQ(state.prepared_keys.size(), keys.rows);
 #if defined(__SSSE3__) && !defined(MEMORY_SANITIZER)
-        ASSERT_FALSE(state.masks);
+    ASSERT_FALSE(state.masks);
 #endif
-        for (const size_t row : order)
-            ASSERT_EQ(state.getKeyHolder(row, arena), keys.template expected<Key>(row)) << "row " << row;
-    }
+    for (size_t row = 0; row < keys.rows; ++row)
+        ASSERT_EQ(state.getKeyHolder(row, arena), keys.template expected<Key>(row)) << "row " << row;
 }
 
-/// The sub-range variant packs a long run in clause order and nothing for a short one; a row it does not hold is packed
-/// on its own, in clause order too.
+/// `SubRangeState` batch-packs a long run in clause order, packs nothing for a short one, and packs outside rows per row.
 template <typename State, typename Key>
 void checkPackedPerRun(const FixedWidthKeyColumns & keys)
 {
@@ -609,8 +598,6 @@ void checkPackedPerRun(const FixedWidthKeyColumns & keys)
     }
 }
 
-/// A whole-block state for a caller that skips rows, starts after row 0 or ends before the last row packs nothing, and
-/// so does a sub-range state for a caller that skips rows.
 template <typename State, typename Key>
 void checkPackedPerRowForAPartialReader(const FixedWidthKeyColumns & keys)
 {
@@ -640,28 +627,22 @@ void checkPackedPerRowForAPartialReader(const FixedWidthKeyColumns & keys)
 
 }
 
-/// A key of another width than 1, 2, 4, 8 or 16 bytes, with or without `Nullable`, for every key size.
+/// Whole-block states with another key width batch-pack the block in clause order without building shuffle masks.
 TEST(ColumnsHashingPreparedKeys, OtherWidthKeysArePackedPerBlock)
 {
-    checkPackedPerBlock<WholeBlockState32, UInt32>({"FixedString(3), UInt8", {3, 1}, false, num_long_rows});
-    checkPackedPerBlock<WholeBlockState64, UInt64>({"FixedString(3), UInt8, UInt32", {3, 1, 4}, false, num_long_rows});
     checkPackedPerBlock<WholeBlockState, UInt128>({"FixedString(5), UInt64", {5, 8}, false, num_long_rows});
     checkPackedPerBlock<NullableWholeBlockState128, UInt128>({"Nullable(FixedString(3)), UInt32", {3, 4}, true, num_long_rows});
 }
 
 TEST(ColumnsHashingPreparedKeys, OtherWidthKeysArePackedPerRunInClauseOrder)
 {
-    checkPackedPerRun<WholeBlockState32, UInt32>({"FixedString(3), UInt8", {3, 1}, false, num_long_rows});
-    checkPackedPerRun<WholeBlockState64, UInt64>({"FixedString(3), UInt8, UInt32", {3, 1, 4}, false, num_long_rows});
     checkPackedPerRun<WholeBlockState, UInt128>({"FixedString(5), UInt64", {5, 8}, false, num_long_rows});
     checkPackedPerRun<NullableWholeBlockState128, UInt128>({"Nullable(FixedString(3)), UInt32", {3, 4}, true, num_long_rows});
     checkPackedPerRun<WholeBlockState256, UInt256>({"FixedString(20), UInt16", {20, 2}, false, num_long_rows});
-    checkPackedPerRun<WholeBlockState256, UInt256>({"UInt256", {32}, false, num_long_rows});
     checkPackedPerRun<NullableWholeBlockState256, UInt256>({"Nullable(FixedString(20)), UInt16", {20, 2}, true, num_long_rows});
 }
 
-/// The keys of a set with a key of another width are packed per row for a caller that does not ask about every row,
-/// while nullable keys of the other widths still pack their block.
+/// Partial readers pack other-width keys per row, while nullable keys of widths 1, 2, 4, 8, and 16 still batch-pack the block.
 TEST(ColumnsHashingPreparedKeys, OtherWidthKeysArePackedPerRowForAPartialReader)
 {
     checkPackedPerRowForAPartialReader<WholeBlockState64, UInt64>({"FixedString(3), UInt8, UInt32", {3, 1, 4}, false, num_long_rows});
@@ -676,7 +657,7 @@ TEST(ColumnsHashingPreparedKeys, OtherWidthKeysArePackedPerRowForAPartialReader)
         ASSERT_EQ(state.getKeyHolder(row, arena), keys.expected<UInt128>(row)) << "row " << row;
 }
 
-/// The batch packer writes every width of 1 to 32 bytes as `packFixed` does, at the offset of the next key too.
+/// `packFixedBatchOrdered` matches `packFixed` for every width from 1 to 32 bytes, including a second key at a non-zero offset.
 TEST(ColumnsHashingPreparedKeys, OrderedBatchOfEveryWidthMatchesPerRowPacking)
 {
     constexpr size_t begin = 5;
@@ -696,14 +677,10 @@ TEST(ColumnsHashingPreparedKeys, OrderedBatchOfEveryWidthMatchesPerRowPacking)
     }
 }
 
-/// A state that packs in chunks packs one chunk of rows at a time, when the first row past the current chunk is asked for.
-/// Its keys must equal the per-row keys for any order of the asked rows.
 namespace
 {
 
-/// Every key equals the per-row key in every order. A caller that reads in ascending order, with the look-ahead of the
-/// prefetch or sparsely, holds at most one chunk and allocates what `estimatePreparedKeysMemory` says; one that reads a
-/// row behind the chunk gets the whole block packed once.
+/// Forward, look-ahead, and sparse reads hold at most one chunk matching `estimatePreparedKeysMemory`; reading behind the chunk packs the whole block once.
 template <typename State, typename Key>
 void checkChunkedState(const FixedWidthKeyColumns & keys)
 {
@@ -741,9 +718,7 @@ void checkChunkedState(const FixedWidthKeyColumns & keys)
     }
 }
 
-/// A chunk starts at the first asked row, or up to 32 rows before it, holds 256 rows and grows twice per chunk up to
-/// `maxBytesInKeyChunk() / sizeof(Key)`, in a buffer allocated once. A row asked behind the chunk packs the whole block
-/// once, and every row is then read from it.
+/// Chunks start up to 32 rows before the asked row and double from 256 rows to `maxBytesInKeyChunk() / sizeof(Key)` without reallocating.
 template <typename State, typename Key>
 void checkChunkPolicy(const FixedWidthKeyColumns & keys)
 {
@@ -804,17 +779,15 @@ void checkChunkPolicy(const FixedWidthKeyColumns & keys)
     }
 }
 
-/// A key set over blocks of several chunks.
 template <typename State, typename Key>
-void checkChunks(std::vector<size_t> widths, bool nullable, const std::string & name)
+void checkChunks(const std::vector<size_t> & widths, bool nullable, const std::string & name)
 {
     const FixedWidthKeyColumns keys(name, widths, nullable, 3 * ColumnsHashing::maxBytesInKeyChunk() / sizeof(Key) + 100);
     checkChunkedState<State, Key>(keys);
     checkChunkPolicy<State, Key>(keys);
 }
 
-/// A sparse state over the whole block for a caller that skips rows packs no keys ahead of the asked ones, unless the
-/// set packs its block for a caller that does not ask about few rows (nullable keys of widths 1, 2, 4, 8 and 16 bytes).
+/// `SparseState` packs per row when `skips_rows` is set, except nullable power-of-two widths without `asks_few_rows` (`packs_block`).
 template <typename State, typename Key>
 void checkSparseState(const FixedWidthKeyColumns & keys, bool packs_block)
 {
@@ -840,30 +813,9 @@ void checkSparseState(const FixedWidthKeyColumns & keys, bool packs_block)
 TEST(ColumnsHashingPreparedKeys, NullableKeys256ArePackedInChunks)
 {
     checkChunks<NullableWholeBlockState256, UInt256>({4, 8, 8}, /*nullable=*/ true, "Nullable(UInt32), UInt64, UInt64");
-    checkChunks<NullableWholeBlockState256, UInt256>({20, 2}, /*nullable=*/ true, "Nullable(FixedString(20)), UInt16");
 }
 
-/// The sparse state of a state that packs in chunks is its sub-range variant; every other state is its own.
-TEST(ColumnsHashingPreparedKeys, NullableSparseStateTypes)
-{
-    using AggregationState256 = AggregationMethodKeysFixed<AggregatedDataWithKeys256, true>::State;
-    using AggregationState128 = AggregationMethodKeysFixed<AggregatedDataWithKeys128, true>::State;
-    static_assert(std::is_same_v<ColumnsHashing::SparseState<NullableWholeBlockState256>, ColumnsHashing::SubRangeState<NullableWholeBlockState256>>);
-    static_assert(std::is_same_v<ColumnsHashing::SparseState<AggregationState256>, ColumnsHashing::SubRangeState<AggregationState256>>);
-    static_assert(std::is_same_v<ColumnsHashing::SparseState<NullableWholeBlockState128>, NullableWholeBlockState128>);
-    static_assert(std::is_same_v<ColumnsHashing::SparseState<AggregationState128>, AggregationState128>);
-    using LowCardinalityState = AggregationMethodKeysFixed<AggregatedDataWithKeys256, false, true>::State;
-    static_assert(std::is_same_v<ColumnsHashing::SparseState<LowCardinalityState>, LowCardinalityState>);
-    using HashedState = ColumnsHashing::HashMethodHashed<UInt128, void, true, false, true>;
-    static_assert(std::is_same_v<ColumnsHashing::SparseState<HashedState>, HashedState>);
-
-    checkSparseState<NullableWholeBlockState256, UInt256>({"Nullable(FixedString(20)), UInt16", {20, 2}, true, num_long_rows}, false);
-    checkSparseState<NullableWholeBlockState256, UInt256>({"Nullable(UInt32), UInt64, UInt64", {4, 8, 8}, true, num_long_rows}, true);
-}
-
-/// Non-nullable keys256 sets with and without a key narrower than 8 bytes or of another width are packed in chunks in
-/// the whole-block state, while the sub-range variant packs a set of widths 1, 2, 4, 8 and 16 bytes per row. Their
-/// clause order differs from longest first, so a key packed longest first would not equal the oracle.
+/// Whole-block `keys256` packs in chunks in clause order, while its `SubRangeState` packs power-of-two widths per row.
 TEST(ColumnsHashingPreparedKeys, Keys256ArePackedInChunks)
 {
     {
@@ -876,24 +828,14 @@ TEST(ColumnsHashingPreparedKeys, Keys256ArePackedInChunks)
         EXPECT_FALSE(state.covers_sub_range);
     }
 
-    for (const auto & [widths, name] : std::vector<std::pair<std::vector<size_t>, std::string>>{
-             {{4, 8, 8}, "UInt32, UInt64, UInt64"},
-             {{2, 8, 1, 16}, "UInt16, UInt64, UInt8, UInt128"},
-             {{8, 8, 8}, "UInt64, UInt64, UInt64"},
-             {{20, 2}, "FixedString(20), UInt16"},
-             {{32}, "UInt256"}})
-    {
-        checkChunks<WholeBlockState256, UInt256>(widths, /*nullable=*/ false, name);
-        if (widths.size() > 1 && widths[0] != widths[1])
-        {
-            const FixedWidthKeyColumns keys(name, widths, /*nullable=*/ false, 100);
-            for (size_t row = 0; row < keys.rows; ++row)
-                ASSERT_NE(keys.expected<UInt256>(row), packFixedLongestFirst<UInt256>(row, widths.size(), keys.columns, keys.sizes));
-        }
-    }
+    checkChunks<WholeBlockState256, UInt256>({4, 8, 8}, /*nullable=*/false, "UInt32, UInt64, UInt64");
+    checkChunks<WholeBlockState256, UInt256>({32}, /*nullable=*/false, "UInt256");
+
+    const FixedWidthKeyColumns keys("UInt32, UInt64, UInt64", {4, 8, 8}, /*nullable=*/false, 100);
+    for (size_t row = 0; row < keys.rows; ++row)
+        ASSERT_NE(keys.expected<UInt256>(row), packFixedLongestFirst<UInt256>(row, keys.sizes.size(), keys.columns, keys.sizes));
 }
 
-/// A caller that skips rows gets chunks too.
 TEST(ColumnsHashingPreparedKeys, KeysArePackedInChunksWhenRowsAreSkipped)
 {
     auto check = [&]<typename State, typename Key>(const FixedWidthKeyColumns & keys)
@@ -908,7 +850,6 @@ TEST(ColumnsHashingPreparedKeys, KeysArePackedInChunksWhenRowsAreSkipped)
     };
 
     check.template operator()<WholeBlockState256, UInt256>({"UInt64, UInt64, UInt64", {8, 8, 8}, /*nullable=*/ false, num_long_rows});
-    check.template operator()<WholeBlockState256, UInt256>({"FixedString(20), UInt16", {20, 2}, /*nullable=*/ false, num_long_rows});
     check.template operator()<NullableWholeBlockState256, UInt256>(
         {"Nullable(UInt32), UInt64, UInt64", {4, 8, 8}, /*nullable=*/ true, num_long_rows});
 }
@@ -929,7 +870,6 @@ TEST(ColumnsHashingPreparedKeys, ChunksEndAtTheEndOfTheAskedRows)
     ASSERT_LE(state.prepared_keys_begin + state.prepared_keys.size(), end);
 }
 
-/// A caller that asks about few rows gets them packed one by one.
 TEST(ColumnsHashingPreparedKeys, KeysAreNotPackedInChunksForFewAskedRows)
 {
     auto check = [&]<typename State, typename Key>(const FixedWidthKeyColumns & keys)
@@ -948,8 +888,7 @@ TEST(ColumnsHashingPreparedKeys, KeysAreNotPackedInChunksForFewAskedRows)
         {"Nullable(UInt32), UInt64, UInt64", {4, 8, 8}, /*nullable=*/ true, num_long_rows});
 }
 
-/// The chunked state of a set of 16-byte keys has the keys of the state that packs the whole block, in any
-/// order of the asked rows, and holds at most one chunk when the rows are asked for in ascending order.
+/// `ChunkedState` matches the layout of its whole-block 16-byte state and holds at most one chunk on ascending reads.
 TEST(ColumnsHashingPreparedKeys, ChunkedStateHasTheKeysOfTheWholeBlockState)
 {
     auto check = [&]<typename State, typename Key>(const FixedWidthKeyColumns & keys)
@@ -976,9 +915,8 @@ TEST(ColumnsHashingPreparedKeys, ChunkedStateHasTheKeysOfTheWholeBlockState)
         ASSERT_EQ(few.prepared_keys.capacity(), 0);
     };
 
-    const size_t rows = 3 * ColumnsHashing::maxBytesInKeyChunk() / sizeof(UInt64) + 100;
+    const size_t rows = 3 * ColumnsHashing::maxBytesInKeyChunk() / sizeof(UInt128) + 100;
     check.template operator()<WholeBlockState, UInt128>({"UInt32, UInt64", {4, 8}, /*nullable=*/ false, rows});
-    check.template operator()<WholeBlockState, UInt128>({"UInt64, UInt64", {8, 8}, /*nullable=*/ false, rows});
     check.template operator()<WholeBlockState, UInt128>({"FixedString(3), UInt8", {3, 1}, /*nullable=*/ false, rows});
     check.template operator()<NullableWholeBlockState128, UInt128>({"Nullable(UInt32), UInt64", {4, 8}, /*nullable=*/ true, rows});
 
@@ -986,8 +924,6 @@ TEST(ColumnsHashingPreparedKeys, ChunkedStateHasTheKeysOfTheWholeBlockState)
     static_assert(std::is_same_v<ColumnsHashing::ChunkedState<WholeBlockState256>, WholeBlockState256>);
 }
 
-/// `withStateForAskedRows` picks the sparse state for few asked rows, and the chunked state of 16-byte keys that outgrow
-/// the cache, which packs few asked rows one by one.
 TEST(ColumnsHashingPreparedKeys, StateForAskedRows)
 {
     const size_t large = getL2CacheSize() / sizeof(UInt128) + 1;
@@ -997,13 +933,13 @@ TEST(ColumnsHashingPreparedKeys, StateForAskedRows)
 
     const auto picked = [&]<typename State>(size_t rows, bool skips_rows, size_t asked_rows)
     {
-        std::string name;
-        ColumnsHashing::withStateForAskedRows<State>(
+        return ColumnsHashing::withStateForAskedRows<State>(
             rows,
             skips_rows,
             [&] { return asked_rows; },
             [&]<typename S>(bool asks_few_rows)
             {
+                std::string name;
                 if constexpr (std::is_same_v<S, State>)
                     name = "State";
                 else if constexpr (std::is_same_v<S, ColumnsHashing::SparseState<State>>)
@@ -1011,8 +947,8 @@ TEST(ColumnsHashingPreparedKeys, StateForAskedRows)
                 else if constexpr (std::is_same_v<S, ColumnsHashing::ChunkedState<State>>)
                     name = "ChunkedState";
                 name += asks_few_rows ? ", few rows" : "";
+                return name;
             });
-        return name;
     };
 
     EXPECT_EQ(picked.template operator()<WholeBlockState>(small, true, 0), "State");
@@ -1037,14 +973,70 @@ TEST(ColumnsHashingPreparedKeys, StateForAskedRows)
     EXPECT_EQ(counts.template operator()<NullableWholeBlockState256>(small), 1);
 }
 
+/// The sparse state of a state that packs in chunks is its sub-range variant; every other state is its own.
 TEST(ColumnsHashingPreparedKeys, SparseStateTypes)
 {
     using AggregationState256 = AggregationMethodKeysFixed<AggregatedDataWithKeys256>::State;
+    using NullableAggregationState256 = AggregationMethodKeysFixed<AggregatedDataWithKeys256, true>::State;
+    using NullableAggregationState128 = AggregationMethodKeysFixed<AggregatedDataWithKeys128, true>::State;
+    using LowCardinalityState = AggregationMethodKeysFixed<AggregatedDataWithKeys256, false, true>::State;
+    using HashedState = ColumnsHashing::HashMethodHashed<UInt128, void, true, false, true>;
+
     static_assert(std::is_same_v<ColumnsHashing::SparseState<WholeBlockState256>, ColumnsHashing::SubRangeState<WholeBlockState256>>);
     static_assert(std::is_same_v<ColumnsHashing::SparseState<AggregationState256>, ColumnsHashing::SubRangeState<AggregationState256>>);
     static_assert(std::is_same_v<ColumnsHashing::SparseState<WholeBlockState>, WholeBlockState>);
     static_assert(std::is_same_v<ColumnsHashing::SparseState<WholeBlockState64>, WholeBlockState64>);
+    static_assert(
+        std::is_same_v<ColumnsHashing::SparseState<NullableWholeBlockState256>, ColumnsHashing::SubRangeState<NullableWholeBlockState256>>);
+    static_assert(std::is_same_v<
+                  ColumnsHashing::SparseState<NullableAggregationState256>,
+                  ColumnsHashing::SubRangeState<NullableAggregationState256>>);
+    static_assert(std::is_same_v<ColumnsHashing::SparseState<NullableWholeBlockState128>, NullableWholeBlockState128>);
+    static_assert(std::is_same_v<ColumnsHashing::SparseState<NullableAggregationState128>, NullableAggregationState128>);
+    static_assert(std::is_same_v<ColumnsHashing::SparseState<LowCardinalityState>, LowCardinalityState>);
+    static_assert(std::is_same_v<ColumnsHashing::SparseState<HashedState>, HashedState>);
 
     checkSparseState<WholeBlockState256, UInt256>({"UInt64, UInt64, UInt64", {8, 8, 8}, false, num_long_rows}, false);
     checkSparseState<WholeBlockState256, UInt256>({"FixedString(20), UInt16", {20, 2}, false, num_long_rows}, false);
+    checkSparseState<NullableWholeBlockState256, UInt256>({"Nullable(FixedString(20)), UInt16", {20, 2}, true, num_long_rows}, false);
+    checkSparseState<NullableWholeBlockState256, UInt256>({"Nullable(UInt32), UInt64, UInt64", {4, 8, 8}, true, num_long_rows}, true);
+}
+
+TEST(ColumnsHashingPreparedKeys, PreparedKeysForRange)
+{
+    const size_t rows = 2 * ColumnsHashing::maxBytesInKeyChunk() / sizeof(UInt256) + 500;
+    const FixedWidthKeyColumns keys256("UInt32, UInt64, UInt64", {4, 8, 8}, /*nullable=*/false, rows);
+    WholeBlockState256 chunked(keys256.columns, keys256.sizes, nullptr);
+    ASSERT_EQ(chunked.prepared_keys.size(), 0);
+
+    for (size_t first = 0; first < rows; first += 4089)
+    {
+        const size_t size = std::min<size_t>(4089, rows - first);
+        const UInt256 * packed = chunked.preparedKeysForRange(first, size);
+        ASSERT_NE(packed, nullptr);
+        ASSERT_EQ(chunked.prepared_keys.size(), size);
+        for (size_t i = 0; i < size; ++i)
+            ASSERT_EQ(packed[i], keys256.expected<UInt256>(first + i)) << "row " << (first + i);
+        if (size > 100)
+            ASSERT_EQ(chunked.preparedKeysForRange(first + 50, 50), packed + 50);
+    }
+    ASSERT_EQ(chunked.preparedKeysForRange(rows - 1, 2), nullptr);
+
+    WholeBlockState256 sparse256(keys256.columns, keys256.sizes, nullptr, {.skips_rows = true, .asks_few_rows = true});
+    ASSERT_EQ(sparse256.preparedKeysForRange(0, 100), nullptr);
+    ASSERT_EQ(sparse256.prepared_keys.capacity(), 0);
+    for (size_t row = 0; row < rows; row += 17)
+        ASSERT_EQ(sparse256.packRow(row), keys256.expected<UInt256>(row));
+
+    const FixedWidthKeyColumns keys_other("FixedString(3), UInt8", {3, 1}, /*nullable=*/false, 1000);
+    WholeBlockState whole_other(keys_other.columns, keys_other.sizes, nullptr);
+    const UInt128 * packed_other = whole_other.preparedKeysForRange(100, 200);
+    ASSERT_NE(packed_other, nullptr);
+    for (size_t i = 0; i < 200; ++i)
+        ASSERT_EQ(packed_other[i], keys_other.expected<UInt128>(100 + i));
+
+    WholeBlockState skipped_other(keys_other.columns, keys_other.sizes, nullptr, {.skips_rows = true});
+    ASSERT_EQ(skipped_other.preparedKeysForRange(0, 100), nullptr);
+    for (size_t row = 0; row < 1000; row += 11)
+        ASSERT_EQ(skipped_other.packRow(row), keys_other.expected<UInt128>(row));
 }

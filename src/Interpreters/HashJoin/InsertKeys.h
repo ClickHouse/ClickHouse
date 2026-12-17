@@ -54,8 +54,8 @@ struct InsertKeysArgs
     ASOFJoinInequality asof_inequality{};
 };
 
-/// Whether the inserts of a block into `map` prefetch. A two-level map skips the size check of `shouldUseJoinPrefetch`:
-/// summing its buckets would race with the resizes that other threads do under their own slot locks.
+/// A two-level map skips the size check of `shouldUseJoinPrefetch`: summing its buckets would race with the resizes that
+/// other threads do under their own slot locks.
 template <typename KeyGetter, typename Map>
 bool insertPrefetches(bool enable_prefetch, const Map & map)
 {
@@ -297,8 +297,7 @@ BuildResult HashJoinTable::insertTyped(
             rows.key_columns.at(0)->size());
 
     const bool prefetches = JoinBuild::insertPrefetches<KeyGetter>(settings.enable_software_prefetch, map);
-    /// Each slot insert of a parallel build reads about one row in `slots.size()` of the block, and a prefetch over scattered
-    /// rows reads keys far ahead of the row it inserts, so both pack the keys one by one.
+    /// Parallel slot inserts touch a fraction of the block, and prefetching scattered rows jumps wider than one chunk.
     if constexpr (!std::is_same_v<ColumnsHashing::SparseState<KeyGetter>, KeyGetter>)
     {
         if (per_slot.size() > 1 || (prefetches && !rows.selector.isContinuousRange()))
