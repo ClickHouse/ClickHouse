@@ -195,7 +195,8 @@ extern "C" int __wrap_main(int argc, char ** argv)
     CPU_ZERO(&options.cpuMask);
     CPU_SET(0, &options.cpuMask);
     CPU_SET(1, &options.cpuMask);
-    silk::FiberScheduler::initialize(&options);
+    if (silk::FiberScheduler::initialize(&options))
+        std::abort();
     scheduler_started = true;
 
     MainCall main_call{.argc = argc, .argv = argv, .result = 0};
