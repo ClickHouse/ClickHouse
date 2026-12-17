@@ -16,7 +16,8 @@ public:
         const ASTCreateQuery & query,
         const ColumnsDescription & columns_,
         const String & comment,
-        bool is_parameterized_view_ = false);
+        bool is_parameterized_view_ = false,
+        bool converts_query_result_to_columns_ = false);
 
     std::string getName() const override { return "View"; }
     bool isView() const override { return true; }
@@ -56,6 +57,10 @@ public:
 
 protected:
     bool is_parameterized_view;
+    /** The columns are not the ones of the query but chosen for it, e.g. by a table created from the `view` table function,
+      * and the result of the query is converted to them. So a `Nullable` column of a join is converted rather than refused.
+      */
+    const bool converts_query_result_to_columns;
 };
 
 }
