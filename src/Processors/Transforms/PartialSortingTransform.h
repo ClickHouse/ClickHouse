@@ -55,7 +55,8 @@ public:
         const SortDescription & description_,
         UInt64 limit_ = 0,
         TopKThresholdTrackerPtr threshold_tracker_ = nullptr,
-        TopKThresholdCollectorPtr threshold_collector_ = nullptr);
+        TopKThresholdCollectorPtr threshold_collector_ = nullptr,
+        bool with_ties_ = false);
 
     String getName() const override { return "PartialSortingTransform"; }
 
@@ -75,6 +76,8 @@ private:
     const SortDescription description;
     SortDescriptionWithPositions description_with_positions;
     const UInt64 limit;
+    /// also keep the rows equal to the last of the first limit rows
+    const bool with_ties;
     /// the threshold filter compares bytes, which is not the order of a collation
     const bool has_collation;
     RowsBeforeStepCounterPtr read_rows;
