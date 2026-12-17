@@ -1,3 +1,0 @@
-SYNTAX_ERROR
-ExceptionBeforeStart	SELCT 1 FROM mysql(\'[HIDDEN]\', \'[HIDDEN]\', \'[HIDDEN]\', \'[HIDDEN]\', \'[HIDDEN]\')
-comment is logged

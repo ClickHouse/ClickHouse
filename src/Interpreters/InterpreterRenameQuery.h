@@ -84,14 +84,6 @@ public:
     /// does: the row policies belong to the name, so they apply to the new version. Never set this for a user rename.
     void setSkipRowPolicyCheck(bool skip) { skip_row_policy_check = skip; }
 
-    /// Keep the view-dependency edges of a renamed source table on its old name, as `EXCHANGE` does.
-    /// For an internal rename that moves a table away to create its replacement under the same name.
-    void setKeepSourceViewDependencies(bool keep) { keep_source_view_dependencies = keep; }
-
-    /// For the inner-table renames that `renameInMemory` runs inside the rename of their table, which already holds
-    /// the database locks: a pending `DROP DATABASE` would refuse to give them a second shared lock.
-    void setSkipDatabaseLocks(bool skip) { skip_database_locks = skip; }
-
     void extendQueryLogElemImpl(QueryLogElement & elem, const ASTPtr & ast, ContextPtr) const override;
 
     bool renamedInsteadOfExchange() const { return renamed_instead_of_exchange; }
@@ -112,8 +104,6 @@ private:
     bool renamed_instead_of_exchange{false};
     bool skip_access_check{false};
     bool skip_row_policy_check{false};
-    bool keep_source_view_dependencies{false};
-    bool skip_database_locks{false};
     PreSwapCheck pre_swap_check;
 };
 

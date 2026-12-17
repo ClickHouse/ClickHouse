@@ -1,9 +1,7 @@
 #include <Core/Block.h>
 #include <Core/Names.h>
 #include <Core/SortDescription.h>
-#include <Analyzer/TableQualifiers.h>
 #include <IO/Operators.h>
-#include <IO/ReadHelpers.h>
 #include <Columns/IColumn.h>
 #include <Common/Exception.h>
 #include <Common/JSONBuilder.h>
@@ -14,12 +12,11 @@
 #include <Common/logger_useful.h>
 #include <Common/IntervalKind.h>
 #include <Core/Field.h>
+#include <Core/ProtocolDefines.h>
 #include <DataTypes/DataTypesBinaryEncoding.h>
 #include <Processors/QueryPlan/QueryPlanFormat.h>
 #include <DataTypes/DataTypeNullable.h>
-#include <DataTypes/TypeTree.h>
 
-#include <algorithm>
 #include <string_view>
 #include <unordered_set>
 
@@ -37,6 +34,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int INCORRECT_DATA;
+    extern const int SUPPORT_IS_DISABLED;
 }
 
 void dumpSortDescription(const SortDescription & description, ExplainFormatSettings & settings)
@@ -99,18 +97,7 @@ SortDescription commonPrefix(const SortDescription & lhs, const SortDescription 
     return res;
 }
 
-bool comparisonCanMergeDistinctValues(const IDataType & type)
-{
-    auto is_ambiguous = [](const IDataType & subtype)
-    {
-        WhichDataType which(subtype);
-        return which.isFloat() || which.isDynamic() || which.isVariant() || which.isObject();
-    };
-
-    return anyInTypeTree(type, is_ambiguous);
-}
-
-SortDescription getCollationAwareSortPrefixInColumns(const SortDescription & description, const Names & columns, const Block & header)
+SortDescription getCollationAwareSortPrefixInColumns(const SortDescription & description, const Names & columns)
 {
     std::unordered_set<std::string_view> column_set(columns.begin(), columns.end());
 
@@ -125,32 +112,10 @@ SortDescription getCollationAwareSortPrefixInColumns(const SortDescription & des
         if (sort_column_desc.collator)
             break;
 
-        /// A group taken from the sort order is a range of rows that compare equal, and comparison
-        /// merges `-0.0` with `0.0`. The hash grouping the same steps use otherwise - and `GROUP BY` -
-        /// keeps them apart, so a float in the prefix would make the answer depend on which variant the
-        /// plan picks. The column keeps being grouped, just by hash.
-        const auto * column_in_header = header.findByName(sort_column_desc.column_name);
-        if (!column_in_header || !column_in_header->type || comparisonCanMergeDistinctValues(*column_in_header->type))
-            break;
-
-        /// A repeated column must not count twice in the size of the prefix.
-        if (std::ranges::none_of(prefix, [&](const auto & desc) { return desc.column_name == sort_column_desc.column_name; }))
-            prefix.emplace_back(sort_column_desc);
+        prefix.emplace_back(sort_column_desc);
     }
 
     return prefix;
-}
-
-bool sortDescriptionIsAllConstant(const SortDescription & description, const Block & header)
-{
-    for (const auto & column_description : description)
-    {
-        const auto * column = header.findByName(column_description.column_name);
-        if (!column || !column->column || !isColumnConst(*column->column))
-            return false;
-    }
-
-    return true;
 }
 
 #if USE_EMBEDDED_COMPILER
@@ -342,30 +307,14 @@ bool isFillArithmeticValue(const Field & value)
         case Field::Types::Int128:
         case Field::Types::UInt256:
         case Field::Types::Int256:
-        case Field::Types::UInt512:
-        case Field::Types::Int512:
         case Field::Types::Decimal32:
         case Field::Types::Decimal64:
         case Field::Types::Decimal128:
         case Field::Types::Decimal256:
-        case Field::Types::Decimal512:
             return true;
         default:
             return false;
     }
-}
-
-/// No `WITH FILL` parameter is usable as `NaN` or `Inf`, and each fails in its own way. `NaN` compares
-/// greater than every value in the totalized `Field` order, so a `TO` bound of `NaN`, or of the infinity
-/// the fill runs towards, leaves the loop's termination test in `FillingRow::next` always true: the query
-/// generated fill rows until it hit a time limit, and forever without one. A `TO` bound the fill runs
-/// away from is passed at once and nothing is filled. A non-finite `FROM` or `STEP` makes the cursor
-/// itself non-finite, which is where the guards inside `FillingRow::next` stop the fill on their own, so
-/// nothing is filled either - and for `FROM` the bound has by then been emitted as a row, replacing the
-/// fill that a perfectly good `TO` asked for.
-bool isNonFiniteFillValue(const Field & value)
-{
-    return value.isNaN() || value.isInf();
 }
 
 }
@@ -388,20 +337,6 @@ String checkFillDescription(const FillColumnDescription & fill, int direction)
 
     if (!fill.fill_staleness.isNull() && !fill.fill_from.isNull())
         return "WITH FILL STALENESS cannot be used together with WITH FILL FROM";
-
-    if (isNonFiniteFillValue(fill.fill_from))
-        return "WITH FILL FROM value must be finite";
-
-    if (isNonFiniteFillValue(fill.fill_to))
-        return "WITH FILL TO value must be finite";
-
-    if (isNonFiniteFillValue(fill.fill_step))
-        return "WITH FILL STEP value must be finite";
-
-    /// `STALENESS` reaches the same fill loop as `TO`: `updateConstraintsWithStalenessRow` derives the
-    /// loop constraint from it exactly like from `TO`, and writes it into the same `constraints` array.
-    if (isNonFiniteFillValue(fill.fill_staleness))
-        return "WITH FILL STALENESS value must be finite";
 
     if (direction > 0)
     {
@@ -434,17 +369,20 @@ namespace
 
 /// The plan may be client-supplied (`TCPHandler::receiveQueryPlan`), so an out-of-range enum value has
 /// to be rejected instead of cast into the enum: `FillingTransform::getStepFunction` switches on it
-/// without a default case.
+/// without a default case. Same check as `decodeDataType` does for an `Interval` type.
 IntervalKind readIntervalKind(ReadBuffer & in)
 {
     UInt8 kind = 0;
     readIntBinary(kind, in);
-    return IntervalKind::fromBinary(kind);
+    if (kind > static_cast<UInt8>(IntervalKind::Kind::Year))
+        throw Exception(ErrorCodes::INCORRECT_DATA,
+            "Unknown IntervalKind in a serialized WITH FILL description: {0:#04x}", UInt64(kind));
+    return IntervalKind(static_cast<IntervalKind::Kind>(kind));
 }
 
 /// The `WITH FILL` bounds of one column. `step_func`/`staleness_step_func` are not written: they are
 /// rebuilt from the bounds and the column type by `FillingTransform`, which is where they are set.
-void serializeFillColumnDescription(const FillColumnDescription & fill, DataTypeBinaryEncodingVersion type_encoding_version, WriteBuffer & out)
+void serializeFillColumnDescription(const FillColumnDescription & fill, WriteBuffer & out)
 {
     UInt8 flags = 0;
     if (fill.fill_from_type)
@@ -460,19 +398,19 @@ void serializeFillColumnDescription(const FillColumnDescription & fill, DataType
 
     writeFieldBinary(fill.fill_from, out);
     if (fill.fill_from_type)
-        encodeDataType(fill.fill_from_type, out, type_encoding_version);
+        encodeDataType(fill.fill_from_type, out);
 
     writeFieldBinary(fill.fill_to, out);
     if (fill.fill_to_type)
-        encodeDataType(fill.fill_to_type, out, type_encoding_version);
+        encodeDataType(fill.fill_to_type, out);
 
     writeFieldBinary(fill.fill_step, out);
     if (fill.step_kind)
-        writeIntBinary(fill.step_kind->toBinary(), out);
+        writeIntBinary(static_cast<UInt8>(fill.step_kind->kind), out);
 
     writeFieldBinary(fill.fill_staleness, out);
     if (fill.staleness_kind)
-        writeIntBinary(fill.staleness_kind->toBinary(), out);
+        writeIntBinary(static_cast<UInt8>(fill.staleness_kind->kind), out);
 }
 
 void deserializeFillColumnDescription(FillColumnDescription & fill, ReadBuffer & in, size_t max_type_complexity)
@@ -504,21 +442,12 @@ void deserializeFillColumnDescription(FillColumnDescription & fill, ReadBuffer &
 
 }
 
-void serializeSortDescription(
-    const SortDescription & sort_description,
-    WriteBuffer & out,
-    QueryPlanSerializationVersion version,
-    bool for_cache_key,
-    const Block * input_header)
+void serializeSortDescription(const SortDescription & sort_description, WriteBuffer & out, UInt64 version)
 {
     writeVarUInt(sort_description.size(), out);
     for (const auto & desc : sort_description)
     {
-        /// A sort column is a plan-build-local name in a cache key; see `writeCacheKeyColumnName`.
-        if (for_cache_key)
-            writeCacheKeyColumnName(desc.column_name, input_header, out);
-        else
-            writeStringBinary(desc.column_name, out);
+        writeStringBinary(desc.column_name, out);
 
         UInt8 flags = 0;
         if (desc.direction > 0)
@@ -537,16 +466,21 @@ void serializeSortDescription(
 
         if (desc.with_fill)
         {
+            if (version < DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_FILLING_STEP)
+                throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+                    "Serialization of a WITH FILL sort description requires query plan serialization version >= {}; "
+                    "all nodes must run the same version", DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_FILLING_STEP);
+
             /// The alias travels for the `INTERPOLATE` conflict check in `FillingTransform`, which rejects
             /// a fill column that is also an interpolate output under either of its names.
             writeStringBinary(desc.alias, out);
-            serializeFillColumnDescription(desc.fill_description, version.dataTypeEncodingVersion(), out);
+            serializeFillColumnDescription(desc.fill_description, out);
         }
     }
 }
 
 void deserializeSortDescription(
-    SortDescription & sort_description, ReadBuffer & in, size_t max_type_complexity)
+    SortDescription & sort_description, ReadBuffer & in, UInt64 version, size_t max_type_complexity)
 {
     size_t size = 0;
     readVarUInt(size, in);
@@ -574,6 +508,11 @@ void deserializeSortDescription(
         desc.with_fill = (flags & 8);
         if (desc.with_fill)
         {
+            if (version < DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_FILLING_STEP)
+                throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+                    "Deserialization of a WITH FILL sort description requires query plan serialization version >= {}; "
+                    "all nodes must run the same version", DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_FILLING_STEP);
+
             readStringBinary(desc.alias, in);
             deserializeFillColumnDescription(desc.fill_description, in, max_type_complexity);
 
