@@ -4,12 +4,14 @@
 #include <filesystem>
 
 #include <boost/algorithm/string.hpp>
+#include <fmt/ranges.h>
 
 #include <Poco/Util/LayeredConfiguration.h>
 
 #include <Common/HiddenSecret.h>
 #include <Common/escapeForFileName.h>
 #include <Common/SipHash.h>
+#include <Common/StringUtils.h>
 #include <Common/quoteString.h>
 #include <Common/ThreadPool.h>
 #include <Common/threadPoolCallbackRunner.h>
@@ -17,6 +19,7 @@
 
 #include <IO/ReadBufferFromFileBase.h>
 #include <IO/ReadHelpers.h>
+#include <IO/WriteHelpers.h>
 
 #include <Core/Settings.h>
 #include <Core/UUID.h>
@@ -24,6 +27,7 @@
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTLiteral.h>
+#include <Parsers/ASTSetQuery.h>
 #include <Parsers/parseQuery.h>
 #include <Parsers/ParserCreateQuery.h>
 
@@ -96,6 +100,8 @@ namespace ErrorCodes
     extern const int UNKNOWN_SETTING;
     extern const int CANNOT_GET_CREATE_TABLE_QUERY;
     extern const int CANNOT_PARSE_NUMBER;
+    extern const int BACKUP_METADATA_MISMATCH;
+    extern const int ACCESS_DENIED;
     extern const int ENGINE_REQUIRED;
 }
 
@@ -110,10 +116,136 @@ public:
     {}
 };
 
-/// The name is the cache key of the storage policy, so it must cover every input the policy's disk
-/// depends on, including the local database name. Fields are length-prefixed to keep their
-/// boundaries unambiguous, and the name stays a pure function of them because it has to come out
-/// identical on every open of the same database.
+constexpr std::string_view backup_metadata_sha256_setting = "backup_metadata_sha256";
+
+[[nodiscard]] String formatBackupChain(const VectorWithMemoryTracking<String> & chain)
+{
+    return fmt::format("{}", fmt::join(chain, ","));
+}
+
+[[nodiscard]] bool isSHA256(std::string_view digest)
+{
+    return digest.size() == 64 && std::ranges::all_of(digest, [](char c) { return isNumericASCII(c) || (c >= 'a' && c <= 'f'); });
+}
+
+constexpr std::string_view shard_num_in_backup_setting = "shard_num_in_backup";
+constexpr std::string_view replica_num_in_backup_setting = "replica_num_in_backup";
+
+[[nodiscard]] bool isBackupDatabaseSetting(std::string_view name)
+{
+    return name == backup_metadata_sha256_setting || name == shard_num_in_backup_setting || name == replica_num_in_backup_setting;
+}
+
+[[nodiscard]] VectorWithMemoryTracking<String> parsePinnedBackupChain(const Field & value)
+{
+    if (value.getType() != Field::Types::String)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Setting `{}` must be a string", backup_metadata_sha256_setting);
+
+    VectorWithMemoryTracking<String> chain;
+    boost::split(chain, value.safeGet<String>(), boost::is_any_of(","));
+    if (!std::ranges::all_of(chain, isSHA256))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "Setting `{}` must list the SHA-256 of the metadata of the backup and of its base backups in lowercase hex, "
+            "separated by commas",
+            backup_metadata_sha256_setting);
+    return chain;
+}
+
+[[nodiscard]] UInt64 parseBackupSelector(const SettingChange & change)
+{
+    if (change.shorthand)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "{} requires a value", change.name);
+    /// Truncation or overflow could select a different backup source.
+    if (change.value.getType() == Field::Types::Float64)
+    {
+        auto value = change.value.safeGet<Float64>();
+        if (!std::isfinite(value) || std::trunc(value) != value)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "{} must be an integer", change.name);
+    }
+    if (change.value.getType() == Field::Types::String)
+    {
+        const auto & text = change.value.safeGet<String>();
+        ReadBufferFromString buffer(text);
+        UInt64 number = 0;
+        readIntText<ReadIntTextCheckOverflow::CHECK_OVERFLOW>(number, buffer);
+        if (!buffer.eof())
+        {
+            UInt64 multiplier = parseWithSizeSuffix<UInt64>("1" + text.substr(buffer.count()));
+            if (number > std::numeric_limits<UInt64>::max() / multiplier)
+                throw Exception(ErrorCodes::CANNOT_PARSE_NUMBER, "Overflow while parsing a number");
+        }
+    }
+    return SettingFieldUInt64(change.value).value;
+}
+
+/// Fills the selectors and the pinned chain of `config` from the `SETTINGS` of the definition.
+void parseBackupSettings(const ASTStorage & storage, DatabaseBackup::Configuration & config)
+{
+    if (!storage.settings)
+        return;
+
+    /// `SETTINGS name = DEFAULT` and `param_x = ...` are not in `changes`, and would be silently dropped.
+    const auto & settings = *storage.settings;
+    if (!settings.default_settings.empty())
+    {
+        const auto & name = *settings.default_settings.begin();
+        if (!isBackupDatabaseSetting(name))
+            throw Exception(ErrorCodes::UNKNOWN_SETTING, "Unknown setting `{}` of a `Backup` database", name);
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "DEFAULT is not supported for setting `{}` of a `Backup` database", name);
+    }
+    if (!settings.query_parameters.empty())
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Query parameters are not supported in the settings of a `Backup` database");
+
+    for (const auto & change : settings.changes)
+    {
+        if (!isBackupDatabaseSetting(change.name))
+            throw Exception(ErrorCodes::UNKNOWN_SETTING, "Unknown setting `{}` of a `Backup` database", change.name);
+        if (change.name == backup_metadata_sha256_setting)
+        {
+            if (std::ranges::count(settings.changes, change.name, &SettingChange::name) > 1)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Setting `{}` of a `Backup` database is given more than once", change.name);
+            config.pinned_backup_chain = parsePinnedBackupChain(change.value);
+            continue;
+        }
+
+        config.has_selectors = true;
+        if (change.name == shard_num_in_backup_setting)
+            config.shard_num_in_backup = parseBackupSelector(change);
+        else
+            config.replica_num_in_backup = parseBackupSelector(change);
+    }
+}
+
+/// The SHA-256 of the metadata of `backup` and of its base backups, `backup` first.
+[[nodiscard]] VectorWithMemoryTracking<String> getBackupChain(const IBackup & backup)
+{
+    BackupUtils::openBaseBackups(backup);
+    VectorWithMemoryTracking<String> chain{backup.getMetadataSHA256()};
+    for (auto base_backup = backup.getBaseBackup(); base_backup; base_backup = base_backup->getBaseBackup())
+        chain.push_back(base_backup->getMetadataSHA256());
+    return chain;
+}
+
+/// `chain` is `getBackupChain(backup)`. The locator is not named in the message: it can carry credentials.
+void checkPinnedBackupChain(const VectorWithMemoryTracking<String> & pinned, const VectorWithMemoryTracking<String> & chain, const IBackup & backup)
+{
+    if (pinned == chain)
+        return;
+
+    VectorWithMemoryTracking<String> uuids{toString(backup.getUUID())};
+    for (auto base_backup = backup.getBaseBackup(); base_backup; base_backup = base_backup->getBaseBackup())
+        uuids.push_back(toString(base_backup->getUUID()));
+    throw Exception(ErrorCodes::BACKUP_METADATA_MISMATCH,
+        "The destination of the `Backup` database holds the backups {} (the backup first, then its base backups) with metadata "
+        "of SHA-256 {}, but its definition pins {} (setting `{}`): the backups or their metadata were changed. To read the "
+        "backups the destination holds now, create the database again without this setting",
+        fmt::join(uuids, ","), formatBackupChain(chain), formatBackupChain(pinned), backup_metadata_sha256_setting);
+}
+
+/// Every open replaces the policy with this name (see `beforeLoadingMetadata`), so a policy left by an earlier database
+/// with the same name is never reused. The name has to come out identical on every open of the same database: policies
+/// cannot be removed, so a new name on each open would keep every earlier backup registered until restart. Fields are
+/// length-prefixed to keep their boundaries unambiguous.
 String buildStoragePolicyName(const String & local_database_name, const DatabaseBackup::Configuration & config, const String & root)
 {
     const std::string_view backup_info_string = config.backup_info;
@@ -278,9 +410,14 @@ void DatabaseBackup::beforeLoadingMetadata(ContextMutablePtr local_context, Load
 
     try
     {
-        backup = BackupFactory::instance().createBackup(backup_open_params);
-        roots = BackupMetadataFinder::selectRootPaths(*backup, config.shard_num_in_backup, config.replica_num_in_backup,
+        auto opened_backup = BackupFactory::instance().createBackup(backup_open_params);
+        /// The locator is resolved again here, with no user, so it can name other backups than the authorized ones:
+        /// a re-pointed named collection, a backup created again at the same path, or a `.backup` written over.
+        if (!config.pinned_backup_chain.empty())
+            checkPinnedBackupChain(config.pinned_backup_chain, getBackupChain(*opened_backup), *opened_backup);
+        roots = BackupMetadataFinder::selectRootPaths(*opened_backup, config.shard_num_in_backup, config.replica_num_in_backup,
             BackupMetadataFinder::SelectionPolicy::RequireUnique);
+        backup = std::move(opened_backup);
     }
     catch (...)
     {
@@ -302,25 +439,26 @@ void DatabaseBackup::beforeLoadingMetadata(ContextMutablePtr local_context, Load
     for (const auto & root : roots)
     {
         auto storage_policy_name = buildStoragePolicyName(getDatabaseName(), config, root);
-        getContext()->getOrCreateStoragePolicy(storage_policy_name, [&](const StoragePoliciesMap &)
-        {
-            /// The data of the root is under the same root, without its leading `/`.
-            std::string_view relative_root = root;
-            while (relative_root.starts_with('/'))
-                relative_root.remove_prefix(1);
 
-            DiskBackup::PathPrefixReplacement path_prefix_replacement;
-            path_prefix_replacement.from = data_path;
-            path_prefix_replacement.to = joinBackupPath(relative_root, pathToGenericString(DatabaseCatalog::getDataDirPath(config.database_name) / ""));
+        /// The data of the root is under the same root, without its leading `/`.
+        std::string_view relative_root = root;
+        while (relative_root.starts_with('/'))
+            relative_root.remove_prefix(1);
 
-            DiskBackupConfiguration disk_backup_config;
+        DiskBackup::PathPrefixReplacement path_prefix_replacement;
+        path_prefix_replacement.from = data_path;
+        path_prefix_replacement.to = joinBackupPath(relative_root, pathToGenericString(DatabaseCatalog::getDataDirPath(config.database_name) / ""));
 
-            auto disk = std::make_shared<DiskBackup>(backup, std::move(path_prefix_replacement), disk_backup_config, "");
-            auto volume = std::make_shared<SingleDiskVolume>("_volume_backup_disk", disk);
+        DiskBackupConfiguration disk_backup_config;
 
-            static constexpr double move_factor_for_single_disk_volume = 0.0;
-            return std::make_shared<StoragePolicy>(storage_policy_name, Volumes{volume}, move_factor_for_single_disk_volume);
-        });
+        auto disk = std::make_shared<DiskBackup>(backup, std::move(path_prefix_replacement), disk_backup_config, "");
+        auto volume = std::make_shared<SingleDiskVolume>("_volume_backup_disk", disk);
+
+        static constexpr double move_factor_for_single_disk_volume = 0.0;
+        /// Replaced, not reused: a policy left by an earlier open of a database with this name wraps the backups that open
+        /// read, which can differ from the ones opened now.
+        getContext()->addOrReplaceTemporaryStoragePolicy(
+            std::make_shared<StoragePolicy>(storage_policy_name, Volumes{volume}, move_factor_for_single_disk_volume));
     }
 }
 
@@ -532,8 +670,15 @@ ASTPtr DatabaseBackup::getCreateDatabaseQueryImpl() const
     /// the load path parses the second argument with `BackupInfo::fromAST`, which takes a function.
     String query = fmt::format("CREATE DATABASE {} ENGINE = Backup({}, {})",
         backQuoteIfNeed(database_name), quoteString(config.database_name), config.backup_info);
-    if (config.has_selectors)
-        query += fmt::format(" SETTINGS shard_num_in_backup = {}, replica_num_in_backup = {}", config.shard_num_in_backup, config.replica_num_in_backup);
+    if (config.has_selectors || !config.pinned_backup_chain.empty())
+    {
+        Strings engine_settings;
+        if (config.has_selectors)
+            engine_settings.push_back(fmt::format("shard_num_in_backup = {}, replica_num_in_backup = {}", config.shard_num_in_backup, config.replica_num_in_backup));
+        if (!config.pinned_backup_chain.empty())
+            engine_settings.push_back(fmt::format("{} = {}", backup_metadata_sha256_setting, quoteString(formatBackupChain(config.pinned_backup_chain))));
+        query += fmt::format(" SETTINGS {}", fmt::join(engine_settings, ", "));
+    }
 
     ParserCreateQuery parser;
     ASTPtr ast = parseQuery(parser,
@@ -613,7 +758,7 @@ DatabaseBackup::Configuration parseArguments(ASTs engine_args, ContextPtr, bool 
 
 }
 
-void DatabaseBackup::parseAndAuthorizeLocator(const ASTs & engine_args, ContextPtr query_context)
+VectorWithMemoryTracking<String> DatabaseBackup::parseAndAuthorizeLocator(const ASTStorage & storage, ContextPtr query_context)
 {
     /** A locator that is not a function is refused right here rather than left to creation time.
       *
@@ -628,75 +773,58 @@ void DatabaseBackup::parseAndAuthorizeLocator(const ASTs & engine_args, ContextP
       * Only `parseArguments` may formulate the refusal: the offending text can carry credentials and must
       * not be echoed.
       */
+    ASTs engine_args;
+    if (storage.engine->arguments)
+        engine_args = storage.engine->arguments->children;
     auto config = parseArguments(engine_args, query_context, /*allow_locator_in_string_literal=*/ false);
-    authorizeBackup(config.backup_info, query_context);
+    parseBackupSettings(storage, config);
+    return authorizeBackup(config, query_context);
 }
 
-void DatabaseBackup::authorizeBackup(const SecretString & backup_info, ContextPtr query_context)
+VectorWithMemoryTracking<String> DatabaseBackup::authorizeBackup(const Configuration & config, ContextPtr query_context)
 {
     /// The database opens the backup and its base backups later with its own context, which checks nothing.
     BackupFactory::CreateParams backup_open_params;
     backup_open_params.open_mode = IBackup::OpenMode::READ;
     backup_open_params.context = query_context;
-    backup_open_params.backup_info = BackupInfo::fromString(backup_info);
-    BackupUtils::openBaseBackups(*BackupFactory::instance().createBackup(backup_open_params));
+    backup_open_params.backup_info = BackupInfo::fromString(config.backup_info);
+    auto opened_backup = BackupFactory::instance().createBackup(backup_open_params);
+    auto chain = getBackupChain(*opened_backup);
+    if (!config.pinned_backup_chain.empty())
+        checkPinnedBackupChain(config.pinned_backup_chain, chain, *opened_backup);
+    return chain;
+}
+
+void DatabaseBackup::pinBackupChain(ASTStorage & storage, const VectorWithMemoryTracking<String> & chain)
+{
+    if (!storage.settings)
+    {
+        auto settings = make_intrusive<ASTSetQuery>();
+        settings->is_standalone = false;
+        storage.set(storage.settings, settings);
+    }
+    storage.settings->changes.setSetting(backup_metadata_sha256_setting, Field(formatBackupChain(chain)));
+}
+
+bool DatabaseBackup::tryRemovePinnedBackupChain(ASTCreateQuery & create)
+{
+    auto * storage = create.storage;
+    if (!storage || !storage->engine || storage->engine->name != "Backup" || !storage->settings)
+        return false;
+    if (!storage->settings->changes.removeSetting(backup_metadata_sha256_setting))
+        return false;
+    if (storage->settings->changes.empty())
+        storage->reset(storage->settings);
+    return true;
+}
+
+bool DatabaseBackup::hasBuiltinSetting(std::string_view name)
+{
+    return isBackupDatabaseSetting(name);
 }
 
 namespace
 {
-
-void parseBackupSelection(const ASTStorage * storage, DatabaseBackup::Configuration & config)
-{
-    if (storage->settings)
-    {
-        config.has_selectors = true;
-        auto is_selector = [](std::string_view name)
-        {
-            return name == "shard_num_in_backup" || name == "replica_num_in_backup";
-        };
-        if (!storage->settings->default_settings.empty())
-        {
-            const auto & name = *storage->settings->default_settings.begin();
-            if (!is_selector(name))
-                throw Exception(ErrorCodes::UNKNOWN_SETTING, "Unknown Backup database setting {}", name);
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "DEFAULT is not supported for Backup database setting {}", name);
-        }
-        if (!storage->settings->query_parameters.empty())
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Query parameters are not supported in Backup database settings");
-        for (const auto & change : storage->settings->changes)
-        {
-            if (!is_selector(change.name))
-                throw Exception(ErrorCodes::UNKNOWN_SETTING, "Unknown Backup database setting {}", change.name);
-            /// Truncation or overflow could select a different backup source.
-            if (change.value.getType() == Field::Types::Float64)
-            {
-                auto value = change.value.safeGet<Float64>();
-                if (!std::isfinite(value) || std::trunc(value) != value)
-                    throw Exception(ErrorCodes::BAD_ARGUMENTS, "{} must be an integer", change.name);
-            }
-            if (change.shorthand)
-                throw Exception(ErrorCodes::BAD_ARGUMENTS, "{} requires a value", change.name);
-            if (change.value.getType() == Field::Types::String)
-            {
-                const auto & text = change.value.safeGet<String>();
-                ReadBufferFromString buffer(text);
-                UInt64 number = 0;
-                readIntText<ReadIntTextCheckOverflow::CHECK_OVERFLOW>(number, buffer);
-                if (!buffer.eof())
-                {
-                    UInt64 multiplier = parseWithSizeSuffix<UInt64>("1" + text.substr(buffer.count()));
-                    if (number > std::numeric_limits<UInt64>::max() / multiplier)
-                        throw Exception(ErrorCodes::CANNOT_PARSE_NUMBER, "Overflow while parsing a number");
-                }
-            }
-            SettingFieldUInt64 value(change.value);
-            if (change.name == "shard_num_in_backup")
-                config.shard_num_in_backup = value.value;
-            else
-                config.replica_num_in_backup = value.value;
-        }
-    }
-}
 
 void findBackupDatabaseSecretArguments(FunctionSecretArgumentsFinder & finder)
 {
@@ -954,9 +1082,26 @@ void registerDatabaseBackup(DatabaseFactory & factory)
             = isLoadingFromExistingMetadata(args.mode) || args.create_query.attach_short_syntax || is_internal_metadata_replay;
 
         auto config = parseArguments(engine_args, args.context, /*allow_locator_in_string_literal=*/ from_existing_metadata);
-        parseBackupSelection(engine_define, config);
-        if (has_real_user && !from_existing_metadata)
-            DatabaseBackup::authorizeBackup(config.backup_info, args.context);
+        parseBackupSettings(*engine_define, config);
+
+        /// A new definition stores the chain authorized here, and every later open reads only that chain. Without a user
+        /// there is nothing to authorize: the definition must carry the pin of whoever authorized it (the initiator of
+        /// `ON CLUSTER`, or a backup made by a server that pins); `beforeLoadingMetadata` checks it.
+        if (!from_existing_metadata)
+        {
+            if (has_real_user)
+            {
+                config.pinned_backup_chain = DatabaseBackup::authorizeBackup(config, args.context);
+                /// Metadata is written from this query after the database is created (`InterpreterCreateQuery::createDatabase`).
+                DatabaseBackup::pinBackupChain(*engine_define, config.pinned_backup_chain);
+            }
+            else if (config.pinned_backup_chain.empty())
+                throw Exception(ErrorCodes::ACCESS_DENIED,
+                    "A `Backup` database without setting `{}` cannot be created with no user to authorize its backup: "
+                    "such a definition comes from a server that does not pin the backup (an older initiator of `ON CLUSTER`, "
+                    "or a backup made by an older server). Create the database as a user",
+                    backup_metadata_sha256_setting);
+        }
 
         if (args.mode == LoadingStrictnessLevel::ATTACH_FULL_DEFINITION)
         {
@@ -970,7 +1115,7 @@ void registerDatabaseBackup(DatabaseFactory & factory)
                     || stored_create->storage->engine->name != "Backup")
                     throw Exception(ErrorCodes::BAD_ARGUMENTS, "Stored database definition is not a Backup database; attach its stored definition before recreating it");
                 DatabaseBackup::Configuration stored_config;
-                parseBackupSelection(stored_create->storage, stored_config);
+                parseBackupSettings(*stored_create->storage, stored_config);
                 if (config.shard_num_in_backup != stored_config.shard_num_in_backup
                     || config.replica_num_in_backup != stored_config.replica_num_in_backup)
                     throw Exception(ErrorCodes::BAD_ARGUMENTS, "Backup database selection does not match stored metadata; recreate the database");
@@ -981,11 +1126,8 @@ void registerDatabaseBackup(DatabaseFactory & factory)
     };
 
     factory.registerDatabase("Backup", create_fn, {.custom = findBackupDatabaseSecretArguments},
-        {.supports_arguments = true, .supports_settings = true, .is_external = true,
-         .has_builtin_setting_fn = [](std::string_view name)
-         {
-             return name == "shard_num_in_backup" || name == "replica_num_in_backup";
-         }}, Documentation{
+        {.supports_arguments = true, .supports_settings = true, .is_external = true, .has_builtin_setting_fn = DatabaseBackup::hasBuiltinSetting},
+        Documentation{
         .description = R"DOCS_MD(
 Database backup allows to instantly attach table/database from [backups](/concepts/features/backup-restore/overview) in read-only mode.
 
@@ -1019,10 +1161,11 @@ The backup destination can be any valid backup [destination](/concepts/features/
 - `database_name_inside_backup` — Name of the database inside the backup.
 - `backup_destination` — Backup destination.
 
-**Settings**
+## Settings {#settings}
 
-- `shard_num_in_backup`: Stored shard identifier. Zero or omission selects the shard only when the choice is unique.
-- `replica_num_in_backup`: Stored replica identifier within the selected shard. Zero or omission selects the replica only when the choice is unique.
+- `shard_num_in_backup` — Stored shard identifier. Zero or omission selects the shard only when the choice is unique.
+- `replica_num_in_backup` — Stored replica identifier within the selected shard. Zero or omission selects the replica only when the choice is unique.
+- `backup_metadata_sha256` — The SHA-256 of the metadata file (`.backup`) of the backup and of each of its base backups, in lowercase hex, the backup first, separated by commas. It is set by the server when the database is created, from the backups it opened with the rights of the user who creates the database, and is shown by `SHOW CREATE DATABASE`. The database later opens only these backups: if its destination holds other ones, for example because a named collection in the destination was changed, the backup was created again at the same path or its metadata file was written over, attaching the database fails with `BACKUP_METADATA_MISMATCH`, and at server startup the database is loaded without tables. Create the database again to read the new backups. If the setting is given in `CREATE DATABASE`, it must match the backups the destination holds. A database created by a server without this setting has none and opens whatever its destination holds.
 
 ## Usage example {#usage-example}
 
