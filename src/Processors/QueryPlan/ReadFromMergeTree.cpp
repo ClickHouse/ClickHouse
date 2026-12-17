@@ -2050,6 +2050,7 @@ static std::optional<size_t> estimateReadBytes(
 
     const bool use_subcolumn_sizes = settings[Setting::allow_calculating_subcolumns_sizes_for_merge_tree_reading];
     const auto & virtuals = storage_snapshot->metadata->virtuals;
+    const auto & table_columns = storage_snapshot->metadata->getColumns();
 
     /// A metadata-only `ALTER TABLE ... RENAME COLUMN` does not rewrite the part: until the mutation
     /// is applied the part still holds the old name, and the reader resolves the new name through
@@ -2084,7 +2085,7 @@ static std::optional<size_t> estimateReadBytes(
         /// The name of a requested column as it is stored in this particular part.
         auto try_get_column_in_part = [&](const String & col_name) -> std::optional<NameAndTypePair>
         {
-            auto col = data_part.tryGetColumn(col_name);
+            auto col = data_part.tryGetColumnForTable(col_name, table_columns);
 
             if (!alter_conversions)
                 return col;
@@ -2097,9 +2098,9 @@ static std::optional<size_t> estimateReadBytes(
             if (!col && alter_conversions->isColumnRenamed(name_in_part))
             {
                 name_in_part = alter_conversions->getColumnOldName(name_in_part);
-                col = data_part.tryGetColumn(col_in_storage->isSubcolumn()
-                    ? Nested::concatenateName(name_in_part, col_in_storage->getSubcolumnName())
-                    : name_in_part);
+                col = col_in_storage->isSubcolumn()
+                    ? data_part.tryGetColumn(Nested::concatenateName(name_in_part, col_in_storage->getSubcolumnName()))
+                    : data_part.getColumnsDescription().tryGetPhysical(name_in_part);
             }
 
             /// A pending `DROP COLUMN` leaves the data in the part, but it is stale: the reader treats
@@ -2794,6 +2795,11 @@ Pipe ReadFromMergeTree::spreadMarkRangesAmongStreamsWithOrder(
         /// time, so `read_in_order_use_buffering = 0` must disable it like it disables
         /// the buffering before `MergingSortedTransform`.
         if (!settings[Setting::read_in_order_use_buffering])
+            return false;
+
+        /// 0 is the value under `compatibility` below 26.12, so it must give the plan of
+        /// those versions.
+        if (settings[Setting::read_in_order_max_bytes_to_prefetch] == 0)
             return false;
 
         /// With `read_in_order_use_virtual_row_per_block`, the sources emit zero-row virtual-row
@@ -5834,12 +5840,17 @@ static bool isFilledFromDefaultInSomePart(
 #endif
             );
 
-        const auto name_in_part = alter_conversions && alter_conversions->isColumnRenamed(column_name)
-            ? alter_conversions->getColumnOldName(column_name)
-            : column_name;
+        const bool is_renamed = alter_conversions && alter_conversions->isColumnRenamed(column_name);
+        const auto name_in_part = is_renamed ? alter_conversions->getColumnOldName(column_name) : column_name;
 
         const bool share_nested = (*data_part.storage.getSettings())[MergeTreeSetting::share_nested_offsets];
-        const auto column_in_part = data_part.tryGetColumn(name_in_part);
+        /// A column of the table that has the name of a subcolumn of another column (`a.size0` next to an `Array`
+        /// column `a`) is filled from its default in a part that does not hold it, see `tryGetColumnForTable`.
+        /// The old name of a pending `RENAME COLUMN` was the name of a column, but the current metadata does not
+        /// declare it any more, so it is looked up only among the columns of the part, not among their subcolumns.
+        const auto column_in_part = is_renamed
+            ? data_part.getColumnsDescription().tryGetPhysical(name_in_part)
+            : data_part.tryGetColumnForTable(name_in_part, metadata->getColumns());
         if (!column_in_part || (alter_conversions && alter_conversions->isColumnDropped(name_in_part, share_nested)))
             return true;
 
@@ -6489,6 +6500,44 @@ bool ReadFromMergeTree::workerIndexAnalysisCanPruneReceivedMarks() const
         || (query_info.row_level_filter && has_set_from_tuple(query_info.row_level_filter->actions));
 }
 
+bool ReadFromMergeTree::canRecordInQueryConditionCache(const RangesInDataParts & parts, bool use_sampling) const
+{
+    /// If we have neither a WHERE nor a PREWHERE condition, the query condition cache doesn't save anything --> disable it.
+    bool has_where_or_prewhere = query_info.prewhere_info || query_info.filter_actions_dag;
+    if (!allow_query_condition_cache || !has_where_or_prewhere)
+        return false;
+
+    /// TODO(unique-key): unique-key multi-versioned bitmap is conflicted with the single-versioned query-condition cache
+    if (storage_snapshot->metadata->hasUniqueKey())
+        return false;
+
+    /// SAMPLE-ing narrows the marks too, but the query condition cache cache key encodes only the WHERE predicate.
+    /// Avoid that SAMPLE-narrowed entries poison the cache (later non-SAMPLE-ing queries would return wrong results).
+    if (use_sampling)
+        return false;
+
+    if (filterDependsOnNonDeterministicVirtuals(storage_snapshot->metadata->virtuals, query_info))
+        return false;
+
+    /// See the same gate in `selectRangesToRead`.
+    if (MergeTreeDataSelectExecutor::hasPendingAlterOrMetadataMutations(parts, mutations_snapshot))
+        return false;
+
+    /// The granules a TopK read drops depend on the running threshold, i.e. on the rows of every part
+    /// in the read, not only on the part being read. The per-part `appliesMutationsBeforePrewhere` guard
+    /// of the write paths is therefore not enough: a part without mutations of its own may record its
+    /// granules as empty under a threshold tightened by rows that an on-fly mutation or a patch part
+    /// rewrote in another part. The part names stay the same until the mutation is materialized, so a
+    /// later read that does not apply it (`apply_mutations_on_fly = 0`, `apply_patch_parts = 0`, or any
+    /// read after `KILL MUTATION`) would skip rows. A read with such a snapshot never consults the cache
+    /// (see `filterPartsByQueryConditionCache`), so don't write from it either. See issue #122564.
+    if (top_k_filter_info && mutations_snapshot
+        && (mutations_snapshot->hasDataMutations() || mutations_snapshot->hasPatchParts()))
+        return false;
+
+    return true;
+}
+
 void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[maybe_unused]] const BuildQueryPipelineSettings & settings)
 {
     /// A distributed worker reads its per-read bucket task parameter: the coordinator's marks, whether it
@@ -6703,37 +6752,7 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
 
     auto query_id_holder = result.checkLimits(*context, data, *data_settings);
 
-    /// If we have neither a WHERE nor a PREWHERE condition, the query condition cache doesn't save anything --> disable it.
-    bool has_where_or_prewhere = query_info.prewhere_info || query_info.filter_actions_dag;
-    if (!allow_query_condition_cache || !has_where_or_prewhere)
-        reader_settings.use_query_condition_cache = false;
-
-    /// TODO(unique-key): unique-key multi-versioned bitmap is conflicted with the single-versioned query-condition cache
-    if (storage_snapshot->metadata->hasUniqueKey())
-        reader_settings.use_query_condition_cache = false;
-
-    /// SAMPLE-ing narrows the marks too, but the query condition cache cache key encodes only the WHERE predicate.
-    /// Avoid that SAMPLE-narrowed entries poison the cache (later non-SAMPLE-ing queries would return wrong results).
-    if (result.sampling.use_sampling)
-        reader_settings.use_query_condition_cache = false;
-
-    if (filterDependsOnNonDeterministicVirtuals(storage_snapshot->metadata->virtuals, query_info))
-        reader_settings.use_query_condition_cache = false;
-
-    /// See the same gate in `selectRangesToRead`.
-    if (MergeTreeDataSelectExecutor::hasPendingAlterOrMetadataMutations(result.parts_with_ranges, mutations_snapshot))
-        reader_settings.use_query_condition_cache = false;
-
-    /// The granules a TopK read drops depend on the running threshold, i.e. on the rows of every part
-    /// in the read, not only on the part being read. The per-part `appliesMutationsBeforePrewhere` guard
-    /// of the write paths is therefore not enough: a part without mutations of its own may record its
-    /// granules as empty under a threshold tightened by rows that an on-fly mutation or a patch part
-    /// rewrote in another part. The part names stay the same until the mutation is materialized, so a
-    /// later read that does not apply it (`apply_mutations_on_fly = 0`, `apply_patch_parts = 0`, or any
-    /// read after `KILL MUTATION`) would skip rows. A read with such a snapshot never consults the cache
-    /// (see `filterPartsByQueryConditionCache`), so don't write from it either. See issue #122564.
-    if (top_k_filter_info && mutations_snapshot
-        && (mutations_snapshot->hasDataMutations() || mutations_snapshot->hasPatchParts()))
+    if (!canRecordInQueryConditionCache(result.parts_with_ranges, result.sampling.use_sampling))
         reader_settings.use_query_condition_cache = false;
 
     /// For a TopK read, granules fully filtered by the dynamic `__topKFilter` PREWHERE may be
@@ -7925,9 +7944,11 @@ ReadFromMergeTree::PartsForPrewhere ReadFromMergeTree::getPartsForPrewhere(const
     /// Pruning parts decides by itself whether the read is large enough to load statistics.
     /// It prunes the parts whose statistics are in memory regardless, before the primary key is probed below.
     RangesInDataParts parts_with_deferred_statistics;
+    NameSet deferred_statistics_columns;
     res.parts = MergeTreeDataSelectExecutor::filterPartsByStatistics(
         res.parts, getStorageMetadata(), query_info, mutations_snapshot, indexes->key_condition,
-        min_marks_per_part_to_load_statistics, getContext(), log, unused_stats, &parts_with_deferred_statistics);
+        min_marks_per_part_to_load_statistics, getContext(), log, unused_stats, &parts_with_deferred_statistics,
+        &deferred_statistics_columns);
 
     if (!selectivity_estimator_columns || !settings[Setting::use_statistics] || !getStorageMetadata()->hasStatistics())
     {
@@ -7941,8 +7962,10 @@ ReadFromMergeTree::PartsForPrewhere ReadFromMergeTree::getPartsForPrewhere(const
         res.parts, getStorageMetadata(), indexes->key_condition, min_marks_to_load_statistics(res.parts), settings, log);
 
     /// The statistics are loaded for ordering the conditions anyway, so prune the parts whose statistics
-    /// were not loaded above as well. The other parts were already checked and are not checked again.
-    if (res.use_statistics && !parts_with_deferred_statistics.empty())
+    /// were not loaded above as well, if ordering loads every statistic their pruning needs. The others were checked above.
+    if (res.use_statistics && !parts_with_deferred_statistics.empty()
+        && std::ranges::all_of(deferred_statistics_columns, [&](const String & column)
+            { return std::ranges::find(*selectivity_estimator_columns, column) != selectivity_estimator_columns->end(); }))
     {
         const auto kept_parts = MergeTreeDataSelectExecutor::filterPartsByStatistics(
             parts_with_deferred_statistics, getStorageMetadata(), query_info, mutations_snapshot, /*key_condition=*/nullptr,
@@ -7976,6 +7999,7 @@ IStorage::ColumnSizeByName ReadFromMergeTree::getColumnSizesForPrewhere(
     if (parts.size() == parts_before_pruning)
         return data.getColumnSizes(columns, calculate_subcolumn_sizes);
 
+    const auto & table_columns = getStorageMetadata()->getColumns();
     IStorage::ColumnSizeByName result;
     if (calculate_subcolumn_sizes)
     {
@@ -7984,7 +8008,7 @@ IStorage::ColumnSizeByName ReadFromMergeTree::getColumnSizesForPrewhere(
         for (const auto & part : parts)
             data_parts.push_back(part.data_part);
         MergeTreeData::addColumnSizesOfParts(
-            data_parts, columns, /* with_columns = */ true, getContext()->getSettingsRef()[Setting::max_threads], result);
+            data_parts, columns, table_columns, /* with_columns = */ true, getContext()->getSettingsRef()[Setting::max_threads], result);
     }
     else
     {
@@ -7992,7 +8016,7 @@ IStorage::ColumnSizeByName ReadFromMergeTree::getColumnSizesForPrewhere(
         {
             for (const auto & column_name : columns)
             {
-                if (const auto column = part.data_part->tryGetColumn(column_name))
+                if (const auto column = part.data_part->tryGetColumnForTable(column_name, table_columns))
                     result[column_name].add(part.data_part->getColumnSize(column->getNameInStorage()));
             }
         }
@@ -8008,10 +8032,21 @@ IStorage::ColumnSizeByName ReadFromMergeTree::getColumnSizesForPrewhere(
     return result;
 }
 
+bool ReadFromMergeTree::canEstimateFromStatistics() const
+{
+    /// Reading statistics files can increase query latencies, so check the in-memory metadata first.
+    if (!getStorageMetadata()->hasStatistics() || !getContext()->getSettingsRef()[Setting::use_statistics])
+        return false;
+
+    /// The statistics also describe the rows a row policy hides, so estimates made from them would reveal their values,
+    /// see `filterPartsByStatistics`.
+    return !query_info.row_level_filter && !getEffectiveRowPolicyFilter(data, getContext());
+}
+
 ConditionSelectivityEstimatorPtr ReadFromMergeTree::getConditionSelectivityEstimator(
     const Names & required_columns, const RangesInDataParts & parts) const
 {
-    if (!getStorageMetadata()->hasStatistics() || !getContext()->getSettingsRef()[Setting::use_statistics])
+    if (!canEstimateFromStatistics())
         return nullptr;
     return data.getConditionSelectivityEstimator(parts, required_columns, getContext());
 }
@@ -8022,9 +8057,10 @@ ConditionSelectivityEstimatorPtr ReadFromMergeTree::getConditionSelectivityEstim
     if (analyzed_result_ptr || indexes)
         return getConditionSelectivityEstimator(required_columns);
 
-    const auto & settings = getContext()->getSettingsRef();
-    if (!getStorageMetadata()->hasStatistics() || !settings[Setting::use_statistics])
+    if (!canEstimateFromStatistics())
         return nullptr;
+
+    const auto & settings = getContext()->getSettingsRef();
 
     /// Statistics-only plans have not built indexes yet. Analyze the scalar predicate
     /// without executing `IN` subqueries, which belong to the actual execution plan.
@@ -8054,9 +8090,7 @@ ConditionSelectivityEstimatorPtr ReadFromMergeTree::getConditionSelectivityEstim
 
 ConditionSelectivityEstimatorPtr ReadFromMergeTree::getConditionSelectivityEstimator(const Names & required_columns, const AnalysisResultPtr & analyzed_result) const
 {
-    /// Just attempting to read statistics files on disk can increase query latencies
-    /// First check the in-memory metadata if statistics are present at all
-    if (!getStorageMetadata()->hasStatistics() || !getContext()->getSettingsRef()[Setting::use_statistics])
+    if (!canEstimateFromStatistics())
         return nullptr;
 
     const RangesInDataParts & parts = analyzed_result ? analyzed_result->parts_with_ranges : getParts();
@@ -8792,24 +8826,11 @@ void ReadFromMergeTree::serialize(Serialization & ctx) const
         flags |= 32;
     /// The optimizer may have turned the query-condition cache off for correctness rather than
     /// performance (e.g. lazy FINAL or vector-search reads call `disableQueryConditionCache`), so the
-    /// worker's rebuilt read must not silently re-enable it. Carried as a bare flag bit with no extra
-    /// payload, so the stream layout is the same at every version -- but a peer reading step version 0
-    /// (below `DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_QUERY_CONDITION_CACHE_FLAG`) ignores the
-    /// bit and would rebuild the read with the cache enabled, which is exactly the contract the
-    /// optimizer rejected. Fail closed for such a peer instead of shipping a read it cannot honour.
+    /// worker's rebuilt read must not silently re-enable it. Carried as a bare flag bit with no extra payload.
     /// (`allow_top_k_prewhere_query_condition_cache` needs no bit: it only matters together with
     /// `top_k_filter_info`, and a TopK-stamped read is rejected above.)
     if (!allow_query_condition_cache)
-    {
-        if (ctx.step_version < 1)
-            throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-                "A ReadFromMergeTree step with the query condition cache disabled requires query plan "
-                "serialization version >= {} (ReadFromMergeTree step version 1), but the peer only supports "
-                "version {}; all nodes must be upgraded",
-                DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_QUERY_CONDITION_CACHE_FLAG, ctx.version);
-
         flags |= 64;
-    }
 
     writeIntBinary(flags, ctx.out);
     if (table_expression_modifiers && table_expression_modifiers->hasSampleSizeRatio())
@@ -8831,35 +8852,19 @@ void ReadFromMergeTree::serialize(Serialization & ctx) const
     /// unpruned - correct, just unoptimized - which is what still happens with `make_distributed_plan`.
     /// `05153_join_runtime_filters_index_analysis_modes` pins which modes prune.
 
-    /// Bucketed reads exist only since query-plan serialization version 2. If the peer only understands
-    /// version 1, throw a clear error rather than write bytes it would misread (the deserialize side checks
-    /// the same).
-    if (distributed_read_bucket_count > 0 && ctx.version < 2)
-        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-            "make_distributed_plan: a bucketed ReadFromMergeTree read requires query plan serialization "
-            "version >= 2; all nodes must run the same version");
-
     /// Every distributed bucket's marks travel in its own per-read task parameter (set during fan-out),
     /// so the shared step carries only the bucket count and this read's parameter key.
     writeVarUInt(distributed_read_bucket_count, ctx.out);
 
     const bool ship_input_order_info = query_info.input_order_info != nullptr && distributed_read_bucket_count > 0;
 
-    if (ctx.version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_READ_IN_ORDER)
+    writeVarUInt(ship_input_order_info ? 1 : 0, ctx.out);
+    if (ship_input_order_info)
     {
-        writeVarUInt(ship_input_order_info ? 1 : 0, ctx.out);
-        if (ship_input_order_info)
-        {
-            writeVarUInt(query_info.input_order_info->used_prefix_of_sorting_key_size, ctx.out);
-            writeIntBinary(static_cast<Int8>(query_info.input_order_info->direction), ctx.out);
-            writeVarUInt(query_info.input_order_info->limit, ctx.out);
-        }
+        writeVarUInt(query_info.input_order_info->used_prefix_of_sorting_key_size, ctx.out);
+        writeIntBinary(static_cast<Int8>(query_info.input_order_info->direction), ctx.out);
+        writeVarUInt(query_info.input_order_info->limit, ctx.out);
     }
-    else if (ship_input_order_info)
-        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-            "make_distributed_plan: a ReadInOrder distributed read requires query plan serialization "
-            "version >= {}; all nodes must run the same version",
-            DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_READ_IN_ORDER);
     if (distributed_read_bucket_count > 0)
         writeStringBinary(distributed_read_param_name, ctx.out);
 }
@@ -8916,8 +8921,7 @@ std::unique_ptr<IQueryPlanStep> ReadFromMergeTree::deserialize(Deserialization &
     const bool has_row_level_filter = flags & 8;
     const bool has_prewhere_info = flags & 16;
     const bool enable_parallel_reading = flags & 32;
-    /// Step version 0 never wrote bit 64; read it only from a peer that knows the flag.
-    const bool query_condition_cache_disabled = ctx.step_version >= 1 && (flags & 64);
+    const bool query_condition_cache_disabled = flags & 64;
 
     std::optional<TableExpressionModifiers::Rational> sample_size_ratio;
     std::optional<TableExpressionModifiers::Rational> sample_offset_ratio;
@@ -8954,22 +8958,13 @@ std::unique_ptr<IQueryPlanStep> ReadFromMergeTree::deserialize(Deserialization &
     Int8 input_order_direction = 1;
     UInt64 input_order_limit = 0;
     bool has_input_order_info = false;
-    if (ctx.version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_READ_IN_ORDER)
+    readVarUInt(has_input_order_info, ctx.in);
+    if (has_input_order_info)
     {
-        readVarUInt(has_input_order_info, ctx.in);
-        if (has_input_order_info)
-        {
-            readVarUInt(input_order_prefix_size, ctx.in);
-            readIntBinary(input_order_direction, ctx.in);
-            readVarUInt(input_order_limit, ctx.in);
-        }
+        readVarUInt(input_order_prefix_size, ctx.in);
+        readIntBinary(input_order_direction, ctx.in);
+        readVarUInt(input_order_limit, ctx.in);
     }
-    /// A version-1 bucketed step had a trailing part-name payload this reader would leave unconsumed; fail
-    /// closed at the version boundary instead of misparsing the rest of the plan.
-    if (distributed_read_bucket_count > 0 && ctx.version < 2)
-        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-            "make_distributed_plan: a bucketed ReadFromMergeTree read requires query plan serialization "
-            "version >= 2; all nodes must run the same version");
     String distributed_read_param_name;
     if (distributed_read_bucket_count > 0)
         readStringBinary(distributed_read_param_name, ctx.in);
@@ -9097,11 +9092,9 @@ std::unique_ptr<IQueryPlanStep> ReadFromMergeTree::deserialize(Deserialization &
 void registerReadFromMergeTreeStep(QueryPlanStepRegistry & registry);
 void registerReadFromMergeTreeStep(QueryPlanStepRegistry & registry)
 {
-    /// Version 1 carries the `allow_query_condition_cache` flag bit (bit 64 of the flags byte).
-    registry.registerStep(
-        "ReadFromMergeTree",
-        ReadFromMergeTree::deserialize,
-        {{0, 0}, {1, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_QUERY_CONDITION_CACHE_FLAG}});
+    /// Version 1 carries the `allow_query_condition_cache` flag bit (bit 64 of the flags byte). Every supported plan
+    /// version writes it.
+    registry.registerStep("ReadFromMergeTree", ReadFromMergeTree::deserialize, {{1, 0}});
 }
 
 }

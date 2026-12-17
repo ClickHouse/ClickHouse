@@ -19,6 +19,7 @@ namespace DB
     ONCE(ldap_access_storage_fail_role_reconciliation) \
     ONCE(nats_fail_resubscribe_within_query) \
     ONCE(reverse_index_build_index_throw) \
+    ONCE(parquet_read_manager_throw_after_row_group_read) \
     ONCE(reattach_tables_throw_after_detach) \
     REGULAR(replicated_queue_unfail_entries) \
     REGULAR(ldap_access_storage_fail_role_reconciliation_after_first_user) \
@@ -30,6 +31,7 @@ namespace DB
     PAUSEABLE(replicated_queue_pause_before_selecting_entry) \
     PAUSEABLE_ONCE(reattach_tables_pause_before_detach) \
     ONCE(transaction_mutation_csn_store_fail_after_write) \
+    REGULAR(transaction_skip_store_pending_invalid_tids) \
     ONCE(local_directory_sync_fail) \
     ONCE(replicated_merge_tree_insert_quorum_fail_0) \
     REGULAR(replicated_merge_tree_commit_zk_fail_when_recovering_from_hw_fault) \
@@ -135,6 +137,7 @@ namespace DB
     ONCE(distributed_cache_server_fail_metrics_request) \
     ONCE(distributed_cache_server_fail_show_request) \
     ONCE(distributed_cache_server_fail_show_streaming) \
+    ONCE(distributed_cache_server_fail_usage_request) \
     ONCE(distributed_cache_fail_show_row_insert) \
     ONCE(distributed_cache_server_reply_slow_down) \
     ONCE(distributed_cache_server_refuse_over_connection_limit) \
@@ -145,6 +148,7 @@ namespace DB
     REGULAR(file_cache_stall_free_space_ratio_keeping_thread) \
     PAUSEABLE(file_cache_pause_before_do_eviction) \
     PAUSEABLE(file_cache_pause_eviction_with_locked_key) \
+    PAUSEABLE_ONCE(file_cache_background_eviction_pause_after_push) \
     PAUSEABLE_ONCE(file_cache_slru_pause_promotion_before_downgrade) \
     PAUSEABLE_ONCE(file_cache_pause_free_space_keeping_after_size_read) \
     PAUSEABLE(file_segment_pause_before_write) \
@@ -161,6 +165,7 @@ namespace DB
     REGULAR(distributed_cache_fail_connect_retriable) \
     ONCE(distributed_cache_simulate_stale_connection) \
     REGULAR(distributed_cache_write_fail_object_storage) \
+    REGULAR(distributed_cache_server_stop_write_request) \
     REGULAR(write_through_cache_fail) \
     REGULAR(object_storage_queue_fail_commit) \
     REGULAR(object_storage_queue_fail_after_insert) \
@@ -357,6 +362,7 @@ namespace DB
     REGULAR(s3_slow_response) \
     REGULAR(local_object_storage_slow_response) \
     ONCE(backup_add_empty_memory_table) \
+    ONCE(backup_coordination_fail_reading_file_infos) \
     ONCE(backup_from_snapshot_fail_after_batch) \
     ONCE(backup_from_snapshot_fail_after_lock_file_creation) \
     ONCE(backup_from_snapshot_fail_before_batch_checkpoint) \
@@ -438,6 +444,7 @@ namespace DB
     REGULAR(rmt_merge_selecting_task_no_free_threads) \
     REGULAR(rmt_merge_selecting_task_max_part_size) \
     REGULAR(merge_tree_load_statistics_throw) \
+    REGULAR(text_index_preprocessor_analysis_throw) \
     REGULAR(merge_tree_load_outdated_parts_retryable_error) \
     REGULAR(merge_tree_load_outdated_parts_schedule_error) \
     PAUSEABLE(merge_tree_load_outdated_parts_pause) \
@@ -504,6 +511,7 @@ namespace DB
     REGULAR(transaction_hold_unknown_state) \
     PAUSEABLE_ONCE(unique_key_delete_pause_before_commit) \
     PAUSEABLE_ONCE(unique_key_insert_pause_before_commit) \
+    PAUSEABLE_ONCE(unique_key_merge_pause_before_commit) \
     ONCE(attach_to_group_failure) \
     ONCE(thread_group_switcher_post_attach_failure) \
     REGULAR(tx_log_abort_cleanup_multi) \
@@ -520,9 +528,11 @@ namespace DB
     PAUSEABLE(iceberg_compaction_merge_pause_in_step) \
     PAUSEABLE_ONCE(iceberg_compaction_pause_before_metadata_commit) \
     REGULAR(iceberg_compaction_refuse_metadata_commit) \
+    REGULAR(iceberg_compaction_reach_memory_limit) \
     ONCE(iceberg_compaction_lose_metadata_commit_response) \
     ONCE(iceberg_compaction_lose_metadata_commit_request) \
     PAUSEABLE_ONCE(iceberg_compaction_pause_before_commit_reconciliation) \
+    PAUSEABLE_ONCE(iceberg_expire_snapshots_pause_before_metadata_commit) \
     PAUSEABLE_ONCE(iceberg_reader_pause_before_next_file) \
     PAUSEABLE_ONCE(datalake_optimize_pause_before_arming_compaction) \
     PAUSEABLE_ONCE(datalake_background_pause_before_loading_metadata) \
