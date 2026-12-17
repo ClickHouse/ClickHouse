@@ -318,10 +318,13 @@ namespace
         return field_descriptor.message_type()->field(0)->name();
     }
 
-    /// Whether `data_type` is `Tuple(value T)`, the whole message of a Google wrapper field.
+    /// Whether `data_type` is `Tuple(value T)` (`Array(Tuple(value T))` for a repeated field), the whole message of a Google wrapper field.
     bool isGoogleWrapperMessageTuple(const IDataType & data_type, const FieldDescriptor & field_descriptor)
     {
-        const auto * tuple_type = typeid_cast<const DataTypeTuple *>(&data_type);
+        const IDataType * message_type = &data_type;
+        if (const auto * array_type = typeid_cast<const DataTypeArray *>(message_type); array_type && field_descriptor.is_repeated())
+            message_type = array_type->getNestedType().get();
+        const auto * tuple_type = typeid_cast<const DataTypeTuple *>(message_type);
         return tuple_type && tuple_type->hasExplicitNames() && tuple_type->getElements().size() == 1
             && ColumnNameWithProtobufFieldNameComparator::equals(tuple_type->getElementNames()[0], googleWrapperColumnName(field_descriptor));
     }
@@ -3749,7 +3752,7 @@ namespace
             if (equal_field)
             {
                 /// We have an exact match, no need to compare prefixes.
-                /// A column named like a Google wrapper field holds the wrapper's value, unless it is `Tuple(value T)`.
+                /// A column named like a Google wrapper field holds the wrapper's value, unless it holds the whole wrapper message.
                 std::string_view suffix;
                 if (google_wrappers_special_treatment && isGoogleWrapperField(*equal_field)
                     && !(column_type && isGoogleWrapperMessageTuple(*column_type, *equal_field)))
