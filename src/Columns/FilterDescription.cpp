@@ -36,7 +36,7 @@ ALWAYS_INLINE bool tryConvertColumnToBool(const IColumn & column, IColumnFilter 
         return false;
     chassert(res.size() == column.size());
 
-    auto & data = column_typed->getData();
+    const auto & data = column_typed->getData();
 #if USE_X86_64_MULTITARGET_CODE
     if (isArchSupported(TargetArch::x86_64_v4))
     {
@@ -131,7 +131,7 @@ ColumnPtr FilterDescription::preprocessFilterColumn(ColumnPtr column)
     ColumnPtr null_map_column;
     if (const auto * nullable_column = checkAndGetColumn<ColumnNullable>(column.get()))
     {
-        null_map_column = nullable_column->getNullMapColumnPtr();
+        null_map_column = nullable_column->tryGetNullMapColumnPtr();
         column = nullable_column->getNestedColumnPtr();
     }
 
@@ -146,7 +146,7 @@ ColumnPtr FilterDescription::preprocessFilterColumn(ColumnPtr column)
             column_filter = std::move(assert_cast<ColumnUInt8 &>(*mut_col).getData());
         }
 
-        const NullMap & null_map = assert_cast<const ColumnUInt8 &>(*null_map_column).getData();
+        NullMapView null_map = assert_cast<const ColumnUInt8 &>(*null_map_column).getData();
         IColumn::Filter & res = *column_filter;
 
         const auto size = res.size();
@@ -173,7 +173,7 @@ ColumnPtr FilterDescription::preprocessFilterColumn(ColumnPtr column)
 FilterDescription::FilterDescription(const IColumn & column_)
 {
     data_holder = preprocessFilterColumn(column_.getPtr());
-    data = &assert_cast<const ColumnUInt8 &>(*data_holder).getData();
+    data = assert_cast<const ColumnUInt8 &>(*data_holder).getData();
 }
 
 ColumnPtr FilterDescription::filter(const IColumn & column, ssize_t result_size_hint) const

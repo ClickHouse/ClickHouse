@@ -74,6 +74,12 @@ public:
         return nested_func->getBaseAggregateFunctionWithSameStateRepresentation();
     }
 
+    /// Merging states only combines what the states already hold, it does not do what the settings may forbid
+    /// (e.g. `estimateCompressionRatioMerge` only adds byte counters and never runs the codec).
+    void checkAllowedBySettings(const Settings & /*settings*/) const override
+    {
+    }
+
     /// The state is the state of the nested function.
     [[nodiscard]] bool canIntersect() const override { return nested_func->canIntersect(); }
 
