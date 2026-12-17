@@ -27,7 +27,8 @@ $CLICKHOUSE_CLIENT -q "SYSTEM DISABLE FAILPOINT backup_coordination_prepare_memo
 
 echo "files left: $(find "${backups_disk_path}${backup_name}" -type f 2>/dev/null | wc -l)"
 
-# The destination is free again.
+# The destination is free again, and the files of a backup are counted where it writes them.
 $CLICKHOUSE_CLIENT -q "BACKUP TABLE t TO Disk('backups', '$backup_name')" | grep -o "BACKUP_CREATED"
+echo "files after a successful backup: $([ "$(find "${backups_disk_path}${backup_name}" -type f | wc -l)" -gt 0 ] && echo yes || echo no)"
 
 $CLICKHOUSE_CLIENT -q "DROP TABLE t"
