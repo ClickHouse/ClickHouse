@@ -7984,8 +7984,7 @@ void QueryAnalyzer::inlineViewSubqueryIfNeeded(QueryTreeNodePtr & join_tree_node
                     return;
         }
 
-        /// Null if the policy reads no table. Otherwise the wrapper query below gets this context too: its planner makes the
-        /// sets of the policy.
+        /// The wrapper query below gets this context too: its planner makes the sets of the policy.
         ContextMutablePtr row_policy_context;
         if (rowPolicyMayReadTables(row_policy_filter->expression, storage_snapshot->metadata->getColumns()))
             row_policy_context = createRowPolicyContext(scope.context);

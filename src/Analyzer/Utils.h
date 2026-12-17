@@ -268,10 +268,8 @@ void updateContextForSubqueryExecution(ContextMutablePtr & mutable_context);
 /// named in the AST.
 bool collectReferencedNames(const IAST & ast, NameSet & prefixes, NameSet & full_names);
 
-/// A row policy filters rows by the result of its subqueries, so the reader's settings must not make them read only part
-/// of a table or stop early. Set the overflow modes to `throw`, `skip_unavailable_shards` and the parallel replicas
-/// settings to 0 and `additional_table_filters` to empty, and pin them with `CONST` constraints so that a nested
-/// `SETTINGS` clause cannot change them. The limits are kept.
+/// Make the subqueries of a row policy complete: the overflow modes become `throw`, `skip_unavailable_shards` and the parallel
+/// replicas settings 0, `additional_table_filters` empty, each pinned by a `CONST` constraint. The limits are kept.
 void updateContextForRowPolicySubquery(ContextMutablePtr & mutable_context);
 
 /// A copy of `context` with `updateContextForRowPolicySubquery` applied: the context of the subqueries of a row policy.
@@ -287,9 +285,8 @@ String scalarSubqueryKeySuffix(const Context & context);
 /// (see `rowPolicyMayReadTables`). An asterisk or a columns matcher in an expression uses every `ALIAS` column.
 bool referencedAliasColumnsMayReadTables(const ASTPtr & expression, const ColumnsDescription & columns);
 
-/// False only if the row policy `filter_expression` over a table with `columns` cannot read a table: no subquery, no `IN` with a
-/// set that is not written in the expression, no unknown function (a SQL UDF, an executable UDF or a table function), in the
-/// expression or in an `ALIAS` column the expression uses. The result is a superset of the policies whose evaluation reads a table.
+/// False only if the row policy `filter_expression` cannot read a table: no subquery, no `IN` with a non-literal set and no unknown
+/// function (SQL UDF, executable UDF, table function), also in the `ALIAS` columns it uses. A superset of the policies that read a table.
 bool rowPolicyMayReadTables(const ASTPtr & filter_expression, const ColumnsDescription & columns);
 
 /** Build query to read specified columns from table expression.

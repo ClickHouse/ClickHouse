@@ -1150,7 +1150,6 @@ std::optional<FilterDAGInfo> buildRowPolicyFilterIfNeeded(const StoragePtr & sto
     const auto & storage_snapshot
         = table_node ? table_node->getStorageSnapshot() : table_expression->as<TableFunctionNode &>().getStorageSnapshot();
 
-    /// Null if the policy reads no table: then the settings of the query cannot drop rows it depends on.
     ContextPtr row_policy_context;
     if (rowPolicyMayReadTables(row_policy_filter->expression, storage_snapshot->metadata->getColumns()))
         row_policy_context = planner_context->getRowPolicyContext();

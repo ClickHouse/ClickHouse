@@ -199,7 +199,6 @@ public:
     /// It has a key and a name of its own, so the policy neither adopts nor changes a set of the query with the same source.
     static SetKey createSetKey(const DataTypePtr & left_operand_type, const QueryTreeNodePtr & set_source_node, bool row_policy_set = false);
 
-    /// The key of the set in `PreparedSets`.
     static PreparedSets::Hash createSetHash(const QueryTreeNodePtr & set_source_node, bool row_policy_set);
 
     /// The context of the row policies of this query, see `createRowPolicyContext`. Its functions may keep it weakly,
