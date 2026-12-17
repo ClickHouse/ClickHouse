@@ -670,6 +670,14 @@ SELECT area/period FROM account_orders FORMAT JSON;
 
 كتابة بيانات أعمدة [JSON](/ar/reference/data-types/newjson) و[Dynamic](/ar/reference/data-types/dynamic) بتنسيق مسطّح (جميع الأنواع/المسارات كأعمدة فرعية منفصلة).
 
+## output_format_native_write_header_for_empty_result {#output_format_native_write_header_for_empty_result}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "1"},{"label": "كتابة كتلة تتضمن أسماء الـcolumns وأنواعها للنتيجة الخالية من الصفوف في تنسيق الإخراج `Native`"}]}]} />
+
+عندما لا تحتوي النتيجة على أي صفوف، تُكتب في تنسيق الإخراج `Native` كتلة واحدة تتضمن أسماء الـcolumns الخاصة بها وأنواعها دون أي صفوف، كي يتمكن القارئ من معرفة بنية النتيجة، كما هو الحال في البروتوكول الأصلي. وإذا كان هذا الإعداد معطّلًا، يكون الإخراج لمثل هذه النتيجة فارغًا.
+
 ## output_format_native_write_json_as_string {#output_format_native_write_json_as_string}
 
 <SettingsInfoBlock type="Bool" default_value="0" />

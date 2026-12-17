@@ -277,6 +277,45 @@ SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'ht
 └────────────┴───────────┴──────────────┴──────────────────────────────────────────────────────┘
 ```
 
+## timeSeriesDownsampleSortedArray {#timeSeriesDownsampleSortedArray}
+
+導入バージョン: v26.12.0
+
+Unix エポックから数えた各時間間隔 `(k * interval, (k + 1) * interval]` について最後のサンプルのみを保持し、それ以外のサンプルを削除します。
+
+サンプルは、最初の要素をタイムスタンプとし、タイムスタンプでソート済みのタプルです。`TimeSeries` テーブルの `histograms` カラムのタプルについては、直前のサンプルが削除されたサンプルのカウンターリセットのヒントが再検出されます。
+
+`TimeSeries` テーブルの `samples_downsampling_periods` 設定に基づいて生成される `TTL` ルールでは、この関数が使用されます。
+
+**構文**
+
+```sql
+timeSeriesDownsampleSortedArray(sorted_samples, interval)
+```
+
+**引数**
+
+* `sorted_samples` — タイムスタンプでソート済みのサンプル。各サンプルは、最初の要素がタイムスタンプであるタプルです。[`Array(Tuple(DateTime64, ...))`](/ja/reference/data-types/array) または [`Array(Tuple(DateTime, ...))`](/ja/reference/data-types/array) または [`Array(Tuple(UInt32, ...))`](/ja/reference/data-types/array)
+* `interval` — 時間間隔の長さ (秒単位)。正の定数である必要があります。[`(U)Int8/16/32/64`](/ja/reference/data-types/int-uint)
+
+**戻り値**
+
+各時間間隔の最後のサンプル。型は `sorted_samples` と同じです。[`Array(Tuple(T1, ...))`](/ja/reference/data-types/array)
+
+**例**
+
+**使用例**
+
+```sql title=Query
+SELECT timeSeriesDownsampleSortedArray([(1501, 66.), (1502, 67.), (1508, 68.), (1512, 69.)]::Array(Tuple(UInt32, Float64)), 6) AS result
+```
+
+```response title=Response
+┌─result────────────────┐
+│ [(1502,67),(1512,69)] │
+└───────────────────────┘
+```
+
 ## timeSeriesExtractTag {#timeSeriesExtractTag}
 
 導入バージョン: v26.1.0

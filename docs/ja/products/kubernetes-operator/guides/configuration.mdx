@@ -1310,6 +1310,19 @@ env:
 
 この間隔は、オペレーターの `OBSERVE_INTERVAL` 環境変数(デフォルトは `15s`)で制御します。`0` に設定すると観測が無効になり、観測された状態の遷移は `RESYNC_PERIOD` の周期でのみ反映されます。
 
+## オブジェクトキャッシュ {#object-cache}
+
+オペレーターは、自身が作成するすべてのリソースに付与する `clickhouse.com/cluster` ラベルが付いた Kubernetes の組み込みオブジェクトのみをキャッシュし、Secrets、PersistentVolumeClaims、Jobs は API server から直接読み取ります。そのため、watch 対象の名前空間内に無関係なオブジェクトがあっても、メモリ使用量が増えることはありません。
+
+v0.0.8 以前のオペレーターでは、すべてのリソースにこのラベルが付与されるわけではありません。これらのバージョンからアップグレードする場合は、`ENABLE_FILTERED_CACHE` 環境変数を `false` に設定してすべてのオブジェクトをキャッシュするようにし、一時停止中のクラスターを再開してください。Keeper のレプリカは、ラベルを反映するために 1 つずつ再起動されます。新しいバージョンがすべてのクラスターをリコンサイルし、各クラスターが `ConfigurationInSync=True` および `ClusterSizeAligned=True` を報告したら、この変数を削除してください。
+
+```yaml
+# in the operator Deployment spec
+env:
+- name: ENABLE_FILTERED_CACHE
+  value: "false"
+```
+
 ## リコンサイルの一時停止 {#pausing-reconciliation}
 
 `ClickHouseCluster` または `KeeperCluster` に `clickhouse.com/pause-reconciliation: "true"` アノテーションを設定すると、オペレーターによるリコンサイルを停止できます。オペレーターは一時停止中のリソースについて、理由を `ReconciliationPaused` として `ReconcileSucceeded=False` を報告し、それ以外はリソースに手を加えません。オペレーターが手動で加えた変更を元に戻してしまう場合に役立ちます。一時停止中、オペレーターは `Ready` と `Healthy` を含むすべての状態条件を、理由を `ReconciliationPaused` として `Unknown` と報告します。この間、クラスターの状態は確認しません。再開するにはアノテーションを削除します。保留中の spec の変更は、次回のリコンサイル時に適用されます。

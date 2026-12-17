@@ -1012,8 +1012,9 @@ SELECT currentQueryID();
 
 도입 버전: v26.8.0
 
-쿼리를 호출한 HTTP 요청 URL(경로 및 쿼리 문자열)을 반환합니다.
+쿼리를 호출한 HTTP 요청 URL(경로 및 쿼리 문자열)을 클라이언트가 보낸 그대로 반환합니다.
 쿼리가 HTTP를 통해 호출되지 않은 경우에는 빈 문자열을 반환합니다.
+`password` 매개변수처럼 URL에 포함되어 전달된 자격 증명도 그대로 반환됩니다.
 
 SQL로 정의된 HTTP 핸들러(`CREATE HANDLER`)와 함께 사용하면 요청 경로에
 내장된 매개변수를 추출하는 데 유용합니다.
@@ -5172,7 +5173,7 @@ SELECT pg_table_is_visible(0)
 └────────────────────────┘
 ```
 
-## planToASCII {#planToASCII}
+## planToString {#planToString}
 
 도입 버전: v26.12.0
 
@@ -5185,7 +5186,7 @@ SELECT pg_table_is_visible(0)
 **구문**
 
 ```sql
-planToASCII(query_plan)
+planToString(query_plan)
 ```
 
 **인수**
@@ -5204,7 +5205,7 @@ planToASCII(query_plan)
 SELECT count() FROM numbers(1000) WHERE number % 3 = 0 SETTINGS log_query_plans = 1 FORMAT Null;
 SYSTEM FLUSH LOGS query_log;
 
-SELECT planToASCII(query_plan)
+SELECT planToString(query_plan)
 FROM system.query_log
 WHERE type = 'QueryFinish' AND query_plan::String != '{}'
 ORDER BY event_time_microseconds DESC

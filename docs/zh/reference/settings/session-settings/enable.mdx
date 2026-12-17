@@ -143,13 +143,13 @@ import { PrivatePreviewBadge } from "/snippets/zh/components/PrivatePreviewBadge
 
 ## enable_elasticsearch {#enable_elasticsearch}
 
-<ExperimentalBadge />
+<BetaBadge />
 
 <SettingsInfoBlock type="Bool" default_value="0" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "新增设置，用于控制是否启用实验性的 Elasticsearch 集成（`Elasticsearch` 表引擎和 `elasticsearch` 表函数）。"}]}, {"id": "row-2","items": [{"label": "26.10"},{"label": "0"},{"label": "新增设置，用于控制是否启用实验性的 Elasticsearch 集成（`Elasticsearch` 表引擎和 `elasticsearch` 表函数）。"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "0"},{"label": "Elasticsearch 集成已进入 Beta 阶段。"}]}, {"id": "row-2","items": [{"label": "26.11"},{"label": "0"},{"label": "新增设置，用于控制是否启用实验性的 Elasticsearch 集成（`Elasticsearch` 表引擎和 `elasticsearch` 表函数）。"}]}, {"id": "row-3","items": [{"label": "26.10"},{"label": "0"},{"label": "新增设置，用于控制是否启用实验性的 Elasticsearch 集成（`Elasticsearch` 表引擎和 `elasticsearch` 表函数）。"}]}]} />
 
-启用实验性的 Elasticsearch 集成，包括 `Elasticsearch` 表引擎和 `elasticsearch` 表函数。
+启用 Elasticsearch 集成，包括 `Elasticsearch` 表引擎和 `elasticsearch` 表函数。
 
 ## enable_eval_table_function {#enable_eval_table_function}
 
@@ -381,6 +381,16 @@ SET dialect = 'clickhouse_json';
 为 [JSON](/zh/reference/data-types/newjson) 类型启用惰性类型提示。
 
 启用该设置后，仅添加或更改类型提示的 `ALTER TABLE ... MODIFY COLUMN json JSON(path TypeName)` 属于仅修改元数据的操作：对于已有 parts，类型提示会在查询时应用，并在插入和后台合并期间被 materialized，而无需重写历史数据。
+
+## enable_keyed_recursive_cte {#enable_keyed_recursive_cte}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "0"},{"label": "新增设置，用于控制是否启用递归 CTE 的实验性 `USING KEY` 修饰符。"}]}]} />
+
+启用递归公用表表达式的实验性 `USING KEY` 修饰符 (`WITH RECURSIVE name USING KEY (columns) AS (...)`) ，该修饰符会将递归切换为基于键的 (半朴素) 求值。
 
 ## enable_kusto_dialect {#enable_kusto_dialect}
 

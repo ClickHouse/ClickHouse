@@ -1315,6 +1315,19 @@ Al margen del bucle de reconciliación, el operador observa periódicamente el e
 
 El intervalo se controla mediante la variable de entorno `OBSERVE_INTERVAL` del operador (valor predeterminado: `15s`). Si se establece en `0`, se desactiva la observación y los cambios del estado observado solo se reflejan con la cadencia de `RESYNC_PERIOD`.
 
+## Caché de objetos {#object-cache}
+
+El operador solo almacena en caché los objetos integrados de Kubernetes etiquetados con `clickhouse.com/cluster`, una etiqueta que asigna a cada recurso que crea, y lee los Secrets, PersistentVolumeClaims y Jobs directamente desde el servidor de API. Así, su uso de memoria no aumenta por la presencia de objetos ajenos en los espacios de nombres observados.
+
+Las versiones del operador hasta la v0.0.8 no asignan esta etiqueta a todos los recursos. Si actualiza desde alguna de ellas, establezca la variable de entorno `ENABLE_FILTERED_CACHE` en `false` para almacenar en caché todos los objetos y reanude los clústeres pausados. Las réplicas de Keeper se reinician de una en una para incorporar la etiqueta. Elimine la variable cuando la nueva versión haya reconciliado todos los clústeres y cada uno indique `ConfigurationInSync=True` y `ClusterSizeAligned=True`.
+
+```yaml
+# in the operator Deployment spec
+env:
+- name: ENABLE_FILTERED_CACHE
+  value: "false"
+```
+
 ## Pausar la reconciliación {#pausing-reconciliation}
 
 Añada la anotación `clickhouse.com/pause-reconciliation: "true"` a un `ClickHouseCluster` o `KeeperCluster` para que el operador deje de reconciliarlo. El operador informa `ReconcileSucceeded=False` con el motivo `ReconciliationPaused` en el recurso pausado y no realiza ninguna otra acción sobre él. Esto resulta útil cuando necesita intervenir manualmente y el operador podría revertir sus cambios. Mientras la reconciliación esté pausada, el operador informa todas las condiciones de estado (incluidas `Ready` y `Healthy`) como `Unknown` con el motivo `ReconciliationPaused`, ya que no observa el cluster. Elimine la anotación para reanudar la reconciliación; los cambios pendientes en la especificación se aplicarán en la siguiente reconciliación.

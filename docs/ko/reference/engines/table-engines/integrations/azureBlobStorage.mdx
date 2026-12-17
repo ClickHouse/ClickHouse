@@ -144,7 +144,7 @@ SETTINGS filesystem_cache_name = 'cache_for_azure', enable_filesystem_cache = 1;
 
 `wildcard`: 파일 경로의 `{_partition_id}` 와일드카드를 실제 파티션 키로 대체합니다. 읽기는 지원되지 않습니다. 경로에 `{_partition_id}`가 포함된 경우 기본값으로 선택됩니다.
 
-`partition_strategy`가 설정되지 않은 경우, 다른 글롭이 있는 경로는 파티션 전략을 사용하지 않고 `PARTITION BY`를 무시합니다. 글롭이 없는 경로는 `file_like_engine_default_partition_strategy`가 `hive`일 때 `hive`를 사용하며, 그렇지 않은 경우 파티션 전략을 사용하지 않습니다.
+`partition_strategy`가 설정되지 않은 경우, 다른 글롭이 있는 경로는 파티션 전략을 사용하지 않고 `PARTITION BY`를 무시합니다. 글롭이 없는 경로는 `file_like_engine_default_partition_strategy`가 `hive`일 때 `hive`를 사용하며, 그렇지 않은 경우 파티션 전략을 사용하지 않습니다. 로드 시 `partition_strategy`가 없고 경로에 글롭이 없는 저장된 정의는, 해당 정의가 26.6 이전 버전에서만 생성될 수 있었던 경우(예: 파티션 키가 `Nullable` 컬럼인 경우) 26.6 이전 버전에서 생성된 테이블과 마찬가지로 파티션 전략을 사용하지 않습니다. 그 외의 경우에는 `hive`를 사용합니다.
 
 `hive`는 읽기 및 쓰기에 Hive 스타일 파티셔닝을 사용합니다. 읽기는 Hive 생태계의 관례에 따라 숨김 경로(`_` 또는 `.`로 시작하는 세그먼트, 예: `_temporary/`, `.spark-staging-<id>/`, `_SUCCESS`)를 건너뛰는 재귀적 글롭 패턴을 사용해 구현됩니다. 쓰기는 다음 포맷으로 파일을 생성합니다: `<prefix>/<key1=val1/key2=val2...>/<snowflakeid>.<toLower(file_format)>`.
 

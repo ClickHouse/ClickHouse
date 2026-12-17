@@ -878,6 +878,10 @@ BlobKiller 线程的执行次数
 
 写透缓存为在新的 File 段中继续缓存，而收缩某个滞留在当前写入 offset 之后的覆盖 File 段 (中间的 ranges 交由另一台分布式缓存服务器处理) 的次数
 
+### CachedWriteBufferIgnoredBytes {#cachedwritebufferignoredbytes}
+
+以写透缓存方式写入分布式缓存时，因 File 段中已包含而未写入的字节数 (重试的请求会重复发送这些字节)
+
 ### CacheWarmerBytesDownloaded {#cachewarmerbytesdownloaded}
 
 专用后台线程拉取到文件系统缓存的数据量。
@@ -1631,7 +1635,7 @@ DiskS3 存储上的 POST、DELETE、PUT 和 PATCH 请求中 429 和 503 错误�
 
 ### DistrCacheBackgroundWrites {#distrcachebackgroundwrites}
 
-分布式缓存写入缓冲区事件。在后台线程上执行的缓存写入次数 (即已获取后台写入槽位)
+分布式缓存写入缓冲区事件。交由后台线程写入分布式缓存的数据块数量
 
 ### DistrCacheConnectAttempts {#distrcacheconnectattempts}
 
@@ -1675,7 +1679,7 @@ Distributed Cache registry 事件。分布式缓存哈希环重建的次数
 
 ### DistrCacheInlineWrites {#distrcacheinlinewrites}
 
-分布式缓存写入缓冲区事件。在调用线程上以内联方式执行的缓存写入次数 (即临时数据的写入，这类写入没有可与之重叠的对象存储写入)
+分布式缓存写入缓冲区事件。在查询线程上写入分布式缓存的数据块数量 (即临时数据的写入，这类写入没有可与之并行执行的对象存储写入)
 
 ### DistrCacheKeptConnectionsInflightBytes {#distrcachekeptconnectionsinflightbytes}
 
@@ -2027,7 +2031,7 @@ Distributed Cache 事件。由于哈希选中的服务器发生变化 (例如服
 
 ### DistrCacheSkippedWrites {#distrcacheskippedwrites}
 
-分布式缓存写入缓冲区事件。由于没有空闲的后台写入槽位 (已达到服务器设置 `distributed_cache_write_pool_size` 设定的上限) ，或后台写入无法启动，而跳过写穿缓存写入的写入缓冲区数量。数据仍会写入对象存储
+分布式缓存写入缓冲区事件。由于没有空闲的后台写入槽位 (已达到服务器设置 `distributed_cache_write_pool_size` 设定的上限) ，或后台写入无法启动，写入缓冲区跳过写穿缓存写入的次数。数据仍会写入对象存储
 
 ### DistrCacheSlowedDownServerSkipped {#distrcachesloweddownserverskipped}
 
@@ -2051,7 +2055,7 @@ Distributed Cache registry 事件。服务器 registry 成功更新的次数
 
 ### DistrCacheSystemTablesErrors {#distrcachesystemtableserrors}
 
-Distributed Cache 客户端事件。在请求内部信息系统表 (system.distributed&#95;cache、system.distributed&#95;cache&#95;metrics、system.distributed&#95;cache&#95;events) 时发生的分布式缓存错误数量。这些请求不会重试，因此可重试错误和不可重试错误会合并统计
+Distributed Cache 客户端事件。在请求内部信息系统表 (`system.distributed_cache`、`system.distributed_cache_metrics`、`system.distributed_cache_events`、`system.distributed_cache_usage`) 时发生的分布式缓存错误数量。这些请求不会重试，因此可重试错误和不可重试错误会合并统计
 
 ### DistrCacheTemporaryDataRegistryCallbackFailures {#distrcachetemporarydataregistrycallbackfailures}
 
@@ -2185,6 +2189,18 @@ Distributed Cache 客户端事件。写请求期间发生的可重试分布式�
 
 查询因遵守 `max_distributed_cache_write_bandwidth_for_server` 限流而休眠的总时长。
 
+### DistrCacheWriteThroughChunksWritten {#distrcachewritethroughchunkswritten}
+
+分布式缓存写入缓冲区事件。由后台线程或在查询线程上完整写入分布式缓存的数据块数量
+
+### DistrCacheWriteThroughSegmentResumes {#distrcachewritethroughsegmentresumes}
+
+分布式缓存写入缓冲区事件。某个 File 段被放弃后，改用后续 File 段恢复缓存的次数
+
+### DistrCacheWriteThroughSegmentSuspends {#distrcachewritethroughsegmentsuspends}
+
+分布式缓存写入缓冲区事件。向缓存写入 File 段的操作被放弃的次数 (缓存服务器发送了 `Stop` 或 `SlowDown`；或者在 `distributed_cache_retry_range` 不为零时，没有空闲的后台写入槽位，或客户端写入失败) 。之后会从文件的后续位置继续缓存
+
 ### DistributedAsyncInsertionFailures {#distributedasyncinsertionfailures}
 
 异步插入到 分布式表 的失败次数 (当 &#39;distributed&#95;foreground&#95;insert&#39; = 0 时)
@@ -2240,6 +2256,10 @@ Distributed Cache 客户端事件。写请求期间发生的可重试分布式�
 ### DistributedIndexAnalysisMissingParts {#distributedindexanalysismissingparts}
 
 分布式索引分析期间缺失且将由本地处理的 parts 数量
+
+### DistributedIndexAnalysisOnWorkersAnalysisThreads {#distributedindexanalysisonworkersanalysisthreads}
+
+无状态工作线程可用于分析索引分析任务中 parts 的线程数：取实际生效的 `max_threads`，而非其实际使用的线程数
 
 ### DistributedIndexAnalysisOnWorkersAnalyzedParts {#distributedindexanalysisonworkersanalyzedparts}
 
@@ -4156,6 +4176,14 @@ MergeTree 表在初始化过程中加载数据分区片段所耗费的微秒数�
 ### LoadedMarksMemoryBytes {#loadedmarksmemorybytes}
 
 已加载标记的内存表示大小。
+
+### LoadedPartStatistics {#loadedpartstatistics}
+
+按 分片 和列统计的统计信息加载次数
+
+### LoadedPartStatisticsMicroseconds {#loadedpartstatisticsmicroseconds}
+
+按每个 分片、每列计算的统计信息加载耗时
 
 ### LoadedPrimaryIndexBytes {#loadedprimaryindexbytes}
 

@@ -270,6 +270,24 @@ El número de filas en un mensaje de RabbitMQ depende de si el formato se basa e
 * En los formatos basados en filas, el número de filas en un mensaje de RabbitMQ se puede controlar con la configuración `rabbitmq_max_rows_per_message`.
 * En los formatos basados en bloques, no es posible dividir un bloque en partes más pequeñas, pero el número de filas de un bloque se puede controlar con la configuración general [max&#95;block&#95;size](/es/reference/settings/session-settings/max#max_block_size).
 
+## Seguridad SQL {#sql-security}
+
+La tabla analiza en segundo plano los datos que consume con los privilegios de su definidor, del mismo modo que una [vista materializada](/es/reference/statements/create/view#sql_security) ejecuta su consulta. Esto es importante para los formatos que evalúan expresiones, como `Values`. La cláusula va después del motor y de sus ajustes:
+
+```sql
+CREATE TABLE t (...) ENGINE = RabbitMQ(...) [SETTINGS ...] [DEFINER = { user | CURRENT_USER }] [SQL SECURITY { DEFINER | INVOKER }]
+```
+
+* `SQL SECURITY DEFINER` — los datos se analizan con el acceso del definidor. La configuración de formato proviene de la tabla y del servidor, no del perfil de configuración del definidor, por lo que los mismos datos se analizan de la misma manera sea cual sea el definidor.
+* `SQL SECURITY INVOKER` — los datos se analizan sin usuario, porque nadie invoca el consumo en segundo plano; por tanto, las expresiones SQL que contengan, como en el formato `Values`, no se interpretan: solo se aceptan literales.
+* `SQL SECURITY NONE` no es compatible.
+
+Una tabla sin la cláusula, como una creada antes de la versión 26.12, analiza los datos sin usuario, igual que con `SQL SECURITY INVOKER`. Una tabla nueva recibe la cláusula de forma predeterminada solo si el ajuste del servidor [`apply_default_sql_security_to_streaming_tables`](/es/reference/settings/server-settings/settings/other#apply_default_sql_security_to_streaming_tables) está habilitado: en ese caso recibe [`default_streaming_table_sql_security`](/es/reference/settings/session-settings/default#default_streaming_table_sql_security), que es `DEFINER = CURRENT_USER SQL SECURITY DEFINER`.
+
+Un `SELECT` directo sobre la tabla analiza los datos con los permisos del usuario que lo ejecuta. `ALTER TABLE ... MODIFY SQL SECURITY` modifica la cláusula. No se puede eliminar un usuario mientras sea el definidor de una tabla, salvo en el caso de una tabla de una base de datos `Ordinary`, que entonces deja de consumir. Un servidor de la versión 26.11 o anterior no puede cargar una tabla con la cláusula.
+
+Una tabla no puede tener un definidor si toma el origen de los datos (como la dirección, el topic o la ruta), el formato o el esquema de una [colección con nombre](/es/reference/statements/create/named-collection): defínalos en la definición de la tabla, de modo que `ALTER NAMED COLLECTION` no pueda cambiar lo que se analiza en nombre del definidor. Una tabla ya almacenada con un definidor que los toma de la colección se carga, pero analiza los datos sin usuario.
+
 ## Durabilidad de los datos ante un corte de energía {#data-durability}
 
 El motor `RabbitMQ` puede perder silenciosamente filas ya consumidas si la caché de páginas del sistema operativo se descarta antes de que los datos insertados se escriban en disco. Después de enviar un lote a las vistas materializadas dependientes, el consumidor envía `basic.ack` al broker, lo que permite a este eliminar esos mensajes. Sin embargo, las filas insertadas solo son duraderas una vez que la parte de destino se ha sincronizado mediante fsync, lo cual no ocurre de forma síncrona de manera predeterminada (`fsync_after_insert = 0`). Si se pierde la caché de páginas después de la confirmación, pero antes de que la parte de destino se haya sincronizado mediante fsync, el broker ya habrá eliminado los mensajes y el consumidor los omitirá al reconectarse, por lo que las filas se perderán sin que se produzca ningún error y `count()` será simplemente menor. La terminación forzosa de un proceso no pone esto de manifiesto, ya que el kernel conserva la caché de páginas y finalmente la escribe en disco. En cambio, la pérdida de la caché de páginas sí lo revela; por ejemplo, ante un corte de energía a nivel de dispositivo o un reinicio no limpio del host o del kernel.

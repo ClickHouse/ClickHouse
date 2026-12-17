@@ -1012,8 +1012,9 @@ SELECT currentQueryID();
 
 引入版本：v26.8.0
 
-返回调用该查询的 HTTP 请求 URL (路径和查询字符串) 。
+返回调用该查询的 HTTP 请求 URL (路径和查询字符串) ，内容与客户端发送时完全一致。
 如果该查询不是通过 HTTP 调用的，则返回空字符串。
+通过 URL 传递的凭证 (例如 `password` 参数) 也会一并返回。
 
 与 SQL 定义的 HTTP 处理程序 (`CREATE HANDLER`) 结合使用时，可用于提取
 嵌入请求路径中的参数。
@@ -5174,7 +5175,7 @@ SELECT pg_table_is_visible(0)
 └────────────────────────┘
 ```
 
-## planToASCII {#planToASCII}
+## planToString {#planToString}
 
 引入版本：v26.12.0
 
@@ -5187,7 +5188,7 @@ SELECT pg_table_is_visible(0)
 **语法**
 
 ```sql
-planToASCII(query_plan)
+planToString(query_plan)
 ```
 
 **参数**
@@ -5206,7 +5207,7 @@ planToASCII(query_plan)
 SELECT count() FROM numbers(1000) WHERE number % 3 = 0 SETTINGS log_query_plans = 1 FORMAT Null;
 SYSTEM FLUSH LOGS query_log;
 
-SELECT planToASCII(query_plan)
+SELECT planToString(query_plan)
 FROM system.query_log
 WHERE type = 'QueryFinish' AND query_plan::String != '{}'
 ORDER BY event_time_microseconds DESC

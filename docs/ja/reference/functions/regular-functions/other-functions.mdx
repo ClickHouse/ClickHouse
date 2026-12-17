@@ -1012,11 +1012,12 @@ SELECT currentQueryID();
 
 導入バージョン: v26.8.0
 
-クエリを実行した HTTP リクエストの URL (パスおよびクエリ文字列) を返します。
+クエリを実行した HTTP リクエストの URL (パスおよびクエリ文字列) を、クライアントが送信したとおりに返します。
 クエリが HTTP 経由で実行されなかった場合は、空文字列を返します。
+`password` パラメーターなど、URL で渡された認証情報も含めて返されます。
 
 SQL で定義された HTTP ハンドラー (`CREATE HANDLER`) と組み合わせることで、リクエストパスに
-埋め込まれたパラメータを抽出できます。
+埋め込まれたパラメーターを抽出できます。
 
 <Note>
   この関数は非決定的です。同じ引数に対して異なる結果を返す場合があります。
@@ -5170,7 +5171,7 @@ SELECT pg_table_is_visible(0)
 └────────────────────────┘
 ```
 
-## planToASCII {#planToASCII}
+## planToString {#planToString}
 
 導入バージョン: v26.12.0
 
@@ -5183,7 +5184,7 @@ SELECT pg_table_is_visible(0)
 **構文**
 
 ```sql
-planToASCII(query_plan)
+planToString(query_plan)
 ```
 
 **引数**
@@ -5202,7 +5203,7 @@ planToASCII(query_plan)
 SELECT count() FROM numbers(1000) WHERE number % 3 = 0 SETTINGS log_query_plans = 1 FORMAT Null;
 SYSTEM FLUSH LOGS query_log;
 
-SELECT planToASCII(query_plan)
+SELECT planToString(query_plan)
 FROM system.query_log
 WHERE type = 'QueryFinish' AND query_plan::String != '{}'
 ORDER BY event_time_microseconds DESC

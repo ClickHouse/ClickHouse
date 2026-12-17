@@ -1316,6 +1316,19 @@ Fora do loop de reconciliação, o operador observa periodicamente o estado vis�
 
 O intervalo é controlado pela variável de ambiente `OBSERVE_INTERVAL` do operador (padrão: `15s`). Defini-la como `0` desativa a observação: nesse caso, as transições do estado observado passam a aparecer apenas na cadência de `RESYNC_PERIOD`.
 
+## Cache de objetos {#object-cache}
+
+O operador armazena em cache apenas os objetos integrados do Kubernetes rotulados com `clickhouse.com/cluster`, rótulo que ele define em todos os recursos que cria, e lê Secrets, PersistentVolumeClaims e Jobs diretamente do servidor de API. Assim, seu uso de memória não aumenta por causa de objetos não relacionados nos namespaces monitorados.
+
+Versões do operador até a v0.0.8 não definem esse rótulo em todos os recursos. Ao atualizar a partir dessas versões, defina a variável de ambiente `ENABLE_FILTERED_CACHE` como `false` para armazenar todos os objetos em cache e retome os clusters pausados. As réplicas do Keeper são reiniciadas uma de cada vez para receber o rótulo. Remova a variável assim que a nova versão tiver reconciliado todos os clusters e cada um deles indicar `ConfigurationInSync=True` e `ClusterSizeAligned=True`.
+
+```yaml
+# in the operator Deployment spec
+env:
+- name: ENABLE_FILTERED_CACHE
+  value: "false"
+```
+
 ## Pausando a reconciliação {#pausing-reconciliation}
 
 Defina a anotação `clickhouse.com/pause-reconciliation: "true"` em um `ClickHouseCluster` ou `KeeperCluster` para impedir que o operador o reconcilie. O operador informa `ReconcileSucceeded=False` com o motivo `ReconciliationPaused` no recurso pausado e não faz nenhuma outra alteração — isso é útil para intervenções manuais quando o operador poderia desfazer suas alterações. Enquanto a reconciliação estiver pausada, o operador informa todas as condições de estado (incluindo `Ready` e `Healthy`) como `Unknown`, com o motivo `ReconciliationPaused` — ele não verifica o estado do cluster. Remova a anotação para retomar a reconciliação; as alterações pendentes na especificação serão aplicadas na próxima reconciliação.

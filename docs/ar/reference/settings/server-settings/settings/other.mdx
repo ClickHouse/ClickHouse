@@ -30,6 +30,22 @@ import { CloudNotSupportedBadge } from "/snippets/ar/components/CloudNotSupporte
 
 <SettingsInfoBlock type="String" default_value="" changeable_without_restart="No" />قائمة الأقراص المسموح بها للاستخدام مع Iceberg
 
+## apply_default_sql_security_to_streaming_tables {#apply_default_sql_security_to_streaming_tables}
+
+<SettingsInfoBlock type="Bool" default_value="0" changeable_without_restart="No" />
+
+عند ضبطه على true، فإن استعلام `CREATE TABLE` لجدول يستخدم محرك تدفق (`Kafka` و`RabbitMQ` و`NATS` و`Pulsar` و`FileLog` و`S3Queue` و`AzureQueue`) لا يحدد `DEFINER` ولا `SQL SECURITY` يأخذ القيمة الافتراضية من الإعداد [`default_streaming_table_sql_security`](/ar/reference/settings/session-settings/default#default_streaming_table_sql_security). وبالقيمة الافتراضية لهذا الإعداد، يسجّل الجدول المستخدمَ الذي أنشأه بوصفه المُعرِّف الخاص به، ويحلّل البيانات التي يستهلكها في الخلفية بصلاحيات ذلك المستخدم.
+
+عند ضبطه على false، يُخزَّن هذا الاستعلام كما كُتب. ويحلّل الجدول البيانات التي يستهلكها دون مستخدم، كما في حالة `SQL SECURITY INVOKER`، لذا لا تُقبل إلا القيم الحرفية في المواضع التي كانت الصيغة ستقيّم فيها تعبيرًا. ولإجراء التحليل بصلاحيات المستخدم الذي أنشأ الجدول، حدّد `SQL SECURITY DEFINER`.
+
+لا يمكن أن يكون للجدول مُعرِّف إذا كان يأخذ مصدر البيانات أو الصيغة من [مجموعة مسمّاة](/ar/reference/statements/create/named-collection). وعند تفعيل هذا الإعداد، يتسبب `DEFINER` الافتراضي المُضاف تلقائيًا في فشل `CREATE TABLE` لمثل هذا الجدول، رغم عدم كتابة أي عبارة. لذا إمّا أن تحدد المصدر والصيغة في تعريف الجدول بدلًا من المجموعة المسمّاة، أو أن تنشئ الجدول باستخدام `SQL SECURITY INVOKER`. أما `CREATE TABLE ... AS`، الذي لا يمكن أن يتضمن هذه العبارة، فاضبط له [`default_streaming_table_sql_security`](/ar/reference/settings/session-settings/default#default_streaming_table_sql_security) على `INVOKER` على مستوى الاستعلام.
+
+لا يستطيع الخادم ذو الإصدار 26.11 أو الأقدم تحميل جدول يتضمن العبارة `SQL SECURITY`. لذا لا تفعّل هذا الإعداد إلا إذا لم يكن أي خادم في العنقود، أو في قاعدة بيانات `Replicated`، يعمل بأحد هذه الإصدارات، ولم يكن الرجوع إلى أحدها مخططًا له.
+
+<Note>
+  لا يؤثر تغيير هذا الإعداد إلا في الجداول التي تُنشأ بعده؛ إذ تبقى التعريفات المخزَّنة للجداول الموجودة دون تغيير.
+</Note>
+
 ## auth_use_forwarded_address {#auth_use_forwarded_address}
 
 استخدم العنوان الأصلي للمصادقة للعملاء المتصلين عبر وكيل.
@@ -637,6 +653,16 @@ import { CloudNotSupportedBadge } from "/snippets/ar/components/CloudNotSupporte
 ```xml
 <include_from>/etc/clickhouse-server/substitutions.xml</include_from>
 ```
+
+## index_analysis_thread_pool_queue_size {#index_analysis_thread_pool_queue_size}
+
+<SettingsInfoBlock type="UInt64" default_value="10000" changeable_without_restart="Yes" />
+
+الحد الأقصى لعدد المهام التي يمكن جدولتها في مجمّع خيوط مخصص لتحليل الفهرس.
+
+<Note>
+  القيمة `0` تعني عدم وجود حد.
+</Note>
 
 ## insert_deduplication_version {#insert_deduplication_version}
 

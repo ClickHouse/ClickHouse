@@ -270,6 +270,24 @@ RabbitMQ 엔진은 ClickHouse에서 지원하는 모든 [포맷](/ko/reference/f
 * 행 기반 포맷에서는 하나의 RabbitMQ 메시지에 들어가는 행 수를 `rabbitmq_max_rows_per_message` 설정으로 제어할 수 있습니다.
 * 블록 기반 포맷에서는 블록을 더 작은 파트로 나눌 수는 없지만, 하나의 블록에 들어가는 행 수는 공통 설정 [max&#95;block&#95;size](/ko/reference/settings/session-settings/max#max_block_size)로 제어할 수 있습니다.
 
+## SQL 보안 {#sql-security}
+
+이 테이블은 [materialized view](/ko/reference/statements/create/view#sql_security)가 쿼리를 실행할 때와 마찬가지로, 소비한 데이터를 백그라운드에서 정의자(Definer)의 권한으로 파싱합니다. 이는 `Values`처럼 표현식을 평가하는 포맷에서 중요합니다. 이 절은 엔진과 엔진 설정 뒤에 지정합니다:
+
+```sql
+CREATE TABLE t (...) ENGINE = RabbitMQ(...) [SETTINGS ...] [DEFINER = { user | CURRENT_USER }] [SQL SECURITY { DEFINER | INVOKER }]
+```
+
+* `SQL SECURITY DEFINER` — 데이터는 정의자(Definer)의 액세스 권한으로 파싱됩니다. 형식 설정은 정의자의 설정 프로파일(Settings Profile)이 아니라 테이블과 서버에서 가져오므로, 어떤 정의자를 사용하더라도 동일한 데이터는 동일하게 파싱됩니다.
+* `SQL SECURITY INVOKER` — 백그라운드 소비는 어떤 사용자도 호출하지 않으므로 데이터는 사용자 없이 파싱됩니다. 따라서 `Values` 형식 등에 포함된 SQL 표현식(SQL expression)은 해석되지 않으며, 리터럴(literals)만 허용됩니다.
+* `SQL SECURITY NONE`은 지원되지 않습니다.
+
+버전 26.12 이전에 생성된 테이블처럼 이 절이 없는 테이블은 `SQL SECURITY INVOKER`와 마찬가지로 사용자 없이 데이터를 파싱합니다. 새 테이블에는 [`apply_default_sql_security_to_streaming_tables`](/ko/reference/settings/server-settings/settings/other#apply_default_sql_security_to_streaming_tables) 서버 설정이 활성화된 경우에만 이 절이 기본으로 지정되며, 이때 [`default_streaming_table_sql_security`](/ko/reference/settings/session-settings/default#default_streaming_table_sql_security) 값인 `DEFINER = CURRENT_USER SQL SECURITY DEFINER`가 적용됩니다.
+
+테이블에서 직접 `SELECT`를 실행하면 이를 실행하는 사용자의 권한으로 데이터가 파싱됩니다. 이 절은 `ALTER TABLE ... MODIFY SQL SECURITY`로 변경할 수 있습니다. 사용자가 테이블의 정의자로 지정되어 있는 동안에는 해당 사용자를 삭제할 수 없습니다. 단, `Ordinary` 데이터베이스의 테이블은 예외이며, 이 경우 해당 테이블은 소비를 중단합니다. 버전 26.11 이하의 서버는 이 절이 있는 테이블을 로드할 수 없습니다.
+
+주소, 토픽, 경로 등의 데이터 소스나 포맷, 스키마(schema)를 [명명된 컬렉션](/ko/reference/statements/create/named-collection)에서 가져오는 테이블은 정의자를 가질 수 없습니다. `ALTER NAMED COLLECTION`으로 정의자 권한으로 파싱되는 내용을 바꿀 수 없도록 이러한 항목은 테이블 정의(table definition)에 직접 지정하십시오. 이미 저장된 테이블 중 정의자가 있으면서 이러한 항목을 컬렉션에서 가져오는 테이블은 로드는 되지만, 데이터는 사용자 없이 파싱됩니다.
+
 ## 전원 손실 시 데이터 내구성 {#data-durability}
 
 `RabbitMQ` 엔진은 삽입된 데이터가 디스크에 기록되기 전에 OS 페이지 캐시가 사라지면 이미 소비한 행이 조용히 손실될 수 있습니다. Batch가 종속 materialized view에 푸시된 후 consumer는 브로커에 `basic.ack`를 보내며, 브로커는 이를 통해 해당 메시지를 삭제합니다. 하지만 삽입된 행은 대상 파트가 fsync된 후에야 내구성을 갖습니다. 기본적으로 이는 동기적으로 수행되지 않습니다(`fsync_after_insert = 0`). 확인 응답 후 대상 파트가 fsync되기 전에 페이지 캐시가 손실되면 브로커는 이미 메시지를 삭제한 상태이며, consumer는 다시 연결할 때 해당 메시지 다음부터 처리를 재개합니다. 따라서 오류 없이 행이 손실되고 `count()`는 단순히 더 작게 나타납니다. 일반적인 프로세스 강제 종료로는 커널이 페이지 캐시를 유지하고 결국 디스크에 기록하므로 이 문제가 드러나지 않습니다. 반면 페이지 캐시가 손실되면 이 문제가 드러납니다. 예로는 장치 수준의 전원 손실이나 비정상적인 호스트 또는 커널 재설정이 있습니다.

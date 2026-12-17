@@ -13,6 +13,14 @@ import { VersionHistory } from "/snippets/ko/components/VersionHistory/VersionHi
 
 이 설정은 [system.settings](/ko/reference/system-tables/settings)에서 확인할 수 있으며, [source](https://github.com/ClickHouse/ClickHouse/blob/master/src/Core/Settings.cpp)를 기반으로 자동 생성됩니다.
 
+## allow_suspicious_aggregate_function_version_0 {#allow_suspicious_aggregate_function_version_0}
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "0"},{"label": "새 설정입니다. 기본 상태 버전이 0이 아닌 집계 함수에 상태 버전 0을 명시적으로 지정하면 타입 이름에 해당 버전이 보존되지 않으므로 기본적으로 거부됩니다."}]}]} />
+
+기본 상태 버전이 0이 아닌 집계 함수(aggregate function)에 상태 버전 0을 명시적으로 지정한 `AggregateFunction` 타입(예: `AggregateFunction(0, sumMap, Array(UInt8), Array(UInt8))`)을 `CREATE TABLE`, `ALTER TABLE ... ADD/MODIFY COLUMN`, `CAST` 및 테이블 함수의 구조 인수에서 선언할 수 있도록 허용합니다. 타입 이름에는 이러한 버전이 보존되지 않습니다. 즉, 타입 이름은 버전 없이 출력되고 다시 읽을 때는 기본 버전으로 해석됩니다. 따라서 `Variant` 내부처럼 이름을 거쳐 왕복 변환(round trip)되는 경우 해당 타입이 그대로 유지되지 않습니다.
+
 ## allow_suspicious_codecs {#allow_suspicious_codecs}
 
 <SettingsInfoBlock type="Bool" default_value="0" />

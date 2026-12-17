@@ -878,6 +878,10 @@ Merge モードでパッチパートを適用するための索引の構築に�
 
 ライトスルーキャッシュが、新しい file segment でキャッシュを継続するために、書き込み中の offset より後方に残っていたカバリングファイルセグメント (その間の範囲は別の分散キャッシュサーバーへ送られた) を縮小した回数
 
+### CachedWriteBufferIgnoredBytes {#cachedwritebufferignoredbytes}
+
+分散キャッシュへのライトスルーキャッシュにおいて、ファイルセグメントに既に存在していたため書き込まれなかったバイト数 (再試行されたリクエストでは同じデータが再送されるため)
+
 ### CacheWarmerBytesDownloaded {#cachewarmerbytesdownloaded}
 
 専用のバックグラウンドスレッドがファイルシステムキャッシュに取得したデータ量。
@@ -1631,7 +1635,7 @@ write syscall の待機に費やされた合計時間です。これには page 
 
 ### DistrCacheBackgroundWrites {#distrcachebackgroundwrites}
 
-分散キャッシュの書き込みバッファに関するイベント。バックグラウンドスレッドで実行されたキャッシュ書き込みの回数 (バックグラウンド書き込み用の slot を取得したもの)
+分散キャッシュの書き込みバッファに関するイベント。分散キャッシュに書き込むためにバックグラウンドスレッドへ渡された chunk の数
 
 ### DistrCacheConnectAttempts {#distrcacheconnectattempts}
 
@@ -1675,7 +1679,7 @@ write syscall の待機に費やされた合計時間です。これには page 
 
 ### DistrCacheInlineWrites {#distrcacheinlinewrites}
 
-分散キャッシュの書き込みバッファに関するイベント。呼び出し元スレッド上でインラインに実行されたキャッシュ書き込みの回数 (一時データの書き込みであり、並行して実行されるオブジェクトストレージへの書き込みが存在しないもの)
+分散キャッシュの書き込みバッファに関するイベント。クエリスレッド上で分散キャッシュに書き込まれた chunk の数 (一時データの書き込みであり、並列に実行されるオブジェクトストレージへの書き込みが存在しないもの)
 
 ### DistrCacheKeptConnectionsInflightBytes {#distrcachekeptconnectionsinflightbytes}
 
@@ -2027,7 +2031,7 @@ Distributed Cache イベント。最終的な受信確認の前に接続が切�
 
 ### DistrCacheSkippedWrites {#distrcacheskippedwrites}
 
-分散キャッシュの書き込みバッファに関するイベント。バックグラウンド書き込みslotに空きがなかった (`distributed_cache_write_pool_size` server settingで設定された上限に達した) 、またはバックグラウンド書き込みを開始できなかったため、ライトスルーcacheへの書き込みをスキップした書き込みバッファの数。データはobject storageには書き込まれます
+分散キャッシュの書き込みバッファに関するイベント。バックグラウンド書き込みslotに空きがなかった (`distributed_cache_write_pool_size` server settingで設定された上限に達した) 、またはバックグラウンド書き込みを開始できなかったため、書き込みバッファがライトスルーcacheへの書き込みをスキップした回数。データはオブジェクトストレージには書き込まれます
 
 ### DistrCacheSlowedDownServerSkipped {#distrcachesloweddownserverskipped}
 
@@ -2051,7 +2055,7 @@ Distributed Cache イベント。最終的な受信確認の前に接続が切�
 
 ### DistrCacheSystemTablesErrors {#distrcachesystemtableserrors}
 
-分散キャッシュのクライアントイベント。イントロスペクション用システムテーブル (system.distributed&#95;cache、system.distributed&#95;cache&#95;metrics、system.distributed&#95;cache&#95;events) へのリクエスト時に発生した分散キャッシュのエラー数。これらのリクエストは再試行されないため、再試行可能なエラーと再試行不可能なエラーはまとめてカウントされます
+分散キャッシュのクライアントイベント。イントロスペクション用システムテーブル (`system.distributed_cache`、`system.distributed_cache_metrics`、`system.distributed_cache_events`、`system.distributed_cache_usage`) へのリクエスト時に発生した分散キャッシュエラー数。これらのリクエストは再試行されないため、再試行可能なエラーと再試行不可のエラーはまとめてカウントされます
 
 ### DistrCacheTemporaryDataRegistryCallbackFailures {#distrcachetemporarydataregistrycallbackfailures}
 
@@ -2185,6 +2189,18 @@ Distributed Cache 接続イベント。分散キャッシュサーバーが、�
 
 クエリが &#39;max&#95;distributed&#95;cache&#95;write&#95;bandwidth&#95;for&#95;server&#39; のスロットリングに従うためにスリープしていた合計時間。
 
+### DistrCacheWriteThroughChunksWritten {#distrcachewritethroughchunkswritten}
+
+分散キャッシュの書き込みバッファに関するイベント。バックグラウンドスレッドまたはクエリスレッド上で、分散キャッシュへの書き込みが完了した chunk の数
+
+### DistrCacheWriteThroughSegmentResumes {#distrcachewritethroughsegmentresumes}
+
+分散キャッシュの書き込みバッファに関するイベント。ファイルセグメントが破棄された後、後続のファイルセグメントでキャッシュ処理が再開された回数
+
+### DistrCacheWriteThroughSegmentSuspends {#distrcachewritethroughsegmentsuspends}
+
+分散キャッシュの書き込みバッファに関するイベント。ファイルセグメントのキャッシュへの書き込みを断念した回数 (キャッシュサーバーが `Stop` または `SlowDown` を送信した場合、あるいは `distributed_cache_retry_range` が 0 以外の値に設定されている状態で、空いているバックグラウンド書き込みスロットがなかった場合やクライアント側で書き込みに失敗した場合) 。キャッシュはファイル内の後続の位置から再開されます
+
 ### DistributedAsyncInsertionFailures {#distributedasyncinsertionfailures}
 
 分散テーブルへの非同期挿入の失敗回数 (`distributed_foreground_insert` = 0 の場合)
@@ -2240,6 +2256,10 @@ Distributed Cache 接続イベント。分散キャッシュサーバーが、�
 ### DistributedIndexAnalysisMissingParts {#distributedindexanalysismissingparts}
 
 分散索引解析で不足し、ローカルで解決されるパーツ数
+
+### DistributedIndexAnalysisOnWorkersAnalysisThreads {#distributedindexanalysisonworkersanalysisthreads}
+
+ステートレスワーカーが索引解析タスクのパーツを解析する際に使用できるスレッド数。実際に使用したスレッド数ではなく、実効的な `max_threads` の値を示します
 
 ### DistributedIndexAnalysisOnWorkersAnalyzedParts {#distributedindexanalysisonworkersanalyzedparts}
 
@@ -4156,6 +4176,14 @@ Keeper がバッチ処理した書き込みリクエストの総数
 ### LoadedMarksMemoryBytes {#loadedmarksmemorybytes}
 
 読み込まれたマークのインメモリ表現のサイズ。
+
+### LoadedPartStatistics {#loadedpartstatistics}
+
+パーツごと、カラムごとの統計情報の読み込み回数
+
+### LoadedPartStatisticsMicroseconds {#loadedpartstatisticsmicroseconds}
+
+パーツごと・カラムごとの統計情報の読み込みにかかった経過時間
 
 ### LoadedPrimaryIndexBytes {#loadedprimaryindexbytes}
 

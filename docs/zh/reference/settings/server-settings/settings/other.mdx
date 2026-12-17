@@ -30,6 +30,22 @@ import { CloudNotSupportedBadge } from "/snippets/zh/components/CloudNotSupporte
 
 <SettingsInfoBlock type="String" default_value="" changeable_without_restart="No" />允许用于 Iceberg 的磁盘列表
 
+## apply_default_sql_security_to_streaming_tables {#apply_default_sql_security_to_streaming_tables}
+
+<SettingsInfoBlock type="Bool" default_value="0" changeable_without_restart="No" />
+
+如果为 true，当流式引擎 (`Kafka`、`RabbitMQ`、`NATS`、`Pulsar`、`FileLog`、`S3Queue`、`AzureQueue`) 表的 `CREATE TABLE` 查询既未指定 `DEFINER` 也未指定 `SQL SECURITY` 时，将从 [`default_streaming_table_sql_security`](/zh/reference/settings/session-settings/default#default_streaming_table_sql_security) 设置中获取默认值。在该设置取默认值时，表会将创建者记录为其 definer，并在后台以该用户的权限解析所消费的数据。
+
+如果为 false，此类查询将按原样存储。表在解析所消费的数据时不关联任何用户，效果等同于 `SQL SECURITY INVOKER`，因此在格式需要对表达式求值的位置只接受字面量。若要以创建者的权限进行解析，请指定 `SQL SECURITY DEFINER`。
+
+如果表从[命名集合](/zh/reference/statements/create/named-collection)中获取数据源或格式，则该表不能拥有 definer。启用此设置后，即使未显式编写任何子句，自动注入的默认 `DEFINER` 也会导致此类表的 `CREATE TABLE` 失败。此时，可以改为在表定义中 (而非命名集合中) 设置数据源和格式，或者使用 `SQL SECURITY INVOKER` 创建该表。对于无法携带该子句的 `CREATE TABLE ... AS`，请针对该查询将 [`default_streaming_table_sql_security`](/zh/reference/settings/session-settings/default#default_streaming_table_sql_security) 设置为 `INVOKER`。
+
+26.11 或更早版本的服务端无法加载带有 `SQL SECURITY` 子句的表。仅当集群或 `Replicated` 数据库中没有任何服务端运行此类版本，且不打算降级到此类版本时，才应启用此设置。
+
+<Note>
+  更改此设置仅影响之后创建的表；已有表的已存储定义保持不变。
+</Note>
+
 ## auth_use_forwarded_address {#auth_use_forwarded_address}
 
 对于通过代理连接的客户端，使用源地址进行身份验证。
@@ -637,6 +653,16 @@ HSTS 的过期时间，单位为秒。
 ```xml
 <include_from>/etc/clickhouse-server/substitutions.xml</include_from>
 ```
+
+## index_analysis_thread_pool_queue_size {#index_analysis_thread_pool_queue_size}
+
+<SettingsInfoBlock type="UInt64" default_value="10000" changeable_without_restart="Yes" />
+
+索引分析线程池中可调度的最大作业数。
+
+<Note>
+  值为 `0` 表示不限制。
+</Note>
 
 ## insert_deduplication_version {#insert_deduplication_version}
 

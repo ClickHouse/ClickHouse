@@ -59,7 +59,7 @@ SETTINGS
     [kafka_compression_level = -1,]
     [kafka_partition_shard_num = '',]
     [kafka_shard_count = 0]
-[DEFINER = user SQL SECURITY DEFINER];
+[DEFINER = { user | CURRENT_USER }] [SQL SECURITY { DEFINER | INVOKER }];
 ```
 
 Parámetros obligatorios:
@@ -115,9 +115,27 @@ Parámetros opcionales:
 
 ## Seguridad SQL {#sql-security}
 
+La tabla analiza en segundo plano los datos que consume con los privilegios de su definidor, del mismo modo que una [vista materializada](/es/reference/statements/create/view#sql_security) ejecuta su consulta. Esto es relevante para los formatos que evalúan expresiones, como `Values`. La cláusula se indica después del motor y sus ajustes:
+
+```sql
+CREATE TABLE t (...) ENGINE = Kafka(...) [SETTINGS ...] [DEFINER = { user | CURRENT_USER }] [SQL SECURITY { DEFINER | INVOKER }]
+```
+
+* `SQL SECURITY DEFINER` — los datos se analizan con los permisos de acceso del definidor. La configuración de formato procede de la tabla y del servidor, no del perfil de configuración del definidor, por lo que los mismos datos se analizan de la misma manera sea cual sea el definidor.
+* `SQL SECURITY INVOKER` — los datos se analizan sin usuario, ya que nadie invoca el consumo en segundo plano; por tanto, las expresiones SQL que contengan, como en el formato `Values`, no se interpretan: solo se aceptan literales.
+* `SQL SECURITY NONE` no es compatible.
+
+Una tabla sin la cláusula, como las creadas antes de la versión 26.12, analiza los datos sin usuario, igual que con `SQL SECURITY INVOKER`. Una tabla nueva recibe la cláusula de forma predeterminada solo si el ajuste del servidor [`apply_default_sql_security_to_streaming_tables`](/es/reference/settings/server-settings/settings/other#apply_default_sql_security_to_streaming_tables) está habilitado; en ese caso, recibe [`default_streaming_table_sql_security`](/es/reference/settings/session-settings/default#default_streaming_table_sql_security), que es `DEFINER = CURRENT_USER SQL SECURITY DEFINER`.
+
+Un `SELECT` directo sobre la tabla analiza los datos con los permisos del usuario que lo ejecuta. `ALTER TABLE ... MODIFY SQL SECURITY` modifica la cláusula. No se puede eliminar un usuario mientras sea el definidor de una tabla, salvo que se trate de una tabla de una base de datos `Ordinary`, que en ese caso deja de consumir. Un servidor con la versión 26.11 o anterior no puede cargar una tabla que tenga la cláusula.
+
+Una tabla no puede tener un definidor si toma el origen de los datos (como la dirección, el topic o la ruta), el formato o el esquema de una [colección con nombre](/es/reference/statements/create/named-collection): defínalos en la definición de la tabla, de modo que `ALTER NAMED COLLECTION` no pueda cambiar lo que se analiza en nombre del definidor. Una tabla almacenada con un definidor que los toma de la colección se carga, pero analiza los datos sin usuario.
+
+### Consulta de esquema {#sql-security-schema-query}
+
 Cuando [`format_schema_source`](/es/reference/settings/formats/format-schema#format_schema_source) se establece en `query`, el esquema de un formato como `Protobuf` o `CapnProto` se obtiene de una consulta.
 Esa consulta se ejecuta en nombre de un usuario, pero el consumidor en segundo plano que envía mensajes a las vistas materializadas no tiene ninguno asociado.
-`DEFINER` indica el usuario que la ejecuta:
+Con `SQL SECURITY DEFINER`, el consumidor la ejecuta como el definidor:
 
 ```sql
 CREATE TABLE queue (id Int64, name String)
@@ -132,14 +150,13 @@ SETTINGS kafka_broker_list = 'localhost:9092',
 DEFINER = alice SQL SECURITY DEFINER;
 ```
 
-* Solo la consulta de esquema del consumidor en segundo plano se ejecuta como el definer. Las vistas materializadas que leen la tabla y los `INSERT` en ella se ejecutan igual que antes.
 * Una consulta ejecutada por un usuario, como `INSERT` o un `SELECT` directo, ejecuta la consulta de esquema como ese usuario.
-* El definer necesita el privilegio `SELECT` sobre lo que lee la consulta de esquema. Para especificar otro usuario se requiere el privilegio `SET DEFINER`.
+* El definidor necesita el privilegio `SELECT` sobre lo que lee la consulta de esquema. Para especificar otro usuario se requiere el privilegio `SET DEFINER`.
 * Califique las tablas de la consulta de esquema con su base de datos: si una tabla no la indica, el consumidor la busca en la base de datos predeterminada del servidor.
-* Para establecer el definer de una tabla existente, use `ALTER TABLE queue MODIFY SQL SECURITY DEFINER DEFINER = alice`. `MODIFY SQL SECURITY INVOKER` lo elimina.
+* Para establecer el definidor de una tabla existente, use `ALTER TABLE queue MODIFY SQL SECURITY DEFINER DEFINER = alice`. `MODIFY SQL SECURITY INVOKER` lo elimina.
 * Un `format_schema` tiene prioridad sobre un `kafka_schema`, y un valor en la definición de la tabla tiene prioridad sobre su colección con nombre.
-* Se rechaza un definer cuando el esquema proviene de la colección con nombre y el `format_schema_source` del consumidor es `query`. El consumidor obtiene este valor de la tabla, de su colección con nombre o del `system_profile` del servidor, cuyo valor predeterminado es `default_profile`. Si el esquema se traslada a la colección, el definer deja de usarse en cuanto la tabla se vuelve a cargar.
-* `SQL SECURITY NONE` no es compatible.
+* Se rechaza un definidor cuando el esquema proviene de la colección con nombre, de modo que ni `ALTER NAMED COLLECTION` ni un cambio posterior del `format_schema_source` del servidor a `query` puedan convertirlo en una consulta ejecutada como el definidor. En su lugar, establezca el esquema en la definición de la tabla. Una tabla almacenada cuyo esquema se traslada a la colección se carga, pero analiza los datos sin usuario, igual que ocurre con la fuente o el formato procedentes de la colección (véase más arriba).
+* Con `SQL SECURITY INVOKER` o sin la cláusula, el consumidor no puede ejecutar la consulta de esquema.
 
 ## TLS y SASL con colecciones con nombre {#kafka-tls-sasl-named-collections}
 

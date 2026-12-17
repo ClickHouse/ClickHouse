@@ -879,6 +879,10 @@ Número de veces que el almacenamiento en caché de escritura directa (write-thr
 
 Número de veces que el almacenamiento en caché de escritura directa (write-through) redujo un file segment que lo abarcaba y que quedaba por detrás del offset en el que se estaba escribiendo (los rangos intermedios se enviaron a otro servidor de distributed cache), con el fin de continuar el almacenamiento en caché en un nuevo file segment
 
+### CachedWriteBufferIgnoredBytes {#cachedwritebufferignoredbytes}
+
+Bytes que el almacenamiento en caché de escritura directa en la Distributed Cache no escribió porque el segmento de archivo ya los contenía (una solicitud reintentada vuelve a enviarlos)
+
 ### CacheWarmerBytesDownloaded {#cachewarmerbytesdownloaded}
 
 Cantidad de datos descargados a la caché del sistema de archivos por hilos dedicados en segundo plano.
@@ -1632,7 +1636,7 @@ Cuántas transformadas preliminares de `DISTINCT` liberaron su hash table y come
 
 ### DistrCacheBackgroundWrites {#distrcachebackgroundwrites}
 
-Evento del búfer de escritura de Distributed Cache. Número de escrituras en cache que se ejecutaron en un background thread (se adquirió un slot de escritura en segundo plano)
+Evento del búfer de escritura de Distributed Cache. Número de bloques entregados a un hilo en segundo plano para escribirlos en Distributed Cache
 
 ### DistrCacheConnectAttempts {#distrcacheconnectattempts}
 
@@ -1676,7 +1680,7 @@ Evento del registro de Distributed Cache. Número de reconstrucciones del hash r
 
 ### DistrCacheInlineWrites {#distrcacheinlinewrites}
 
-Evento del búfer de escritura de Distributed Cache. Número de escrituras en caché que se ejecutaron de forma inline en el thread que las invocó (escrituras de temporary data, que no tienen ninguna escritura en almacenamiento de objetos con la que solaparse)
+Evento del búfer de escritura de Distributed Cache. Número de bloques escritos en Distributed Cache en el thread de la consulta (escrituras de datos temporales, que no tienen ninguna escritura en almacenamiento de objetos con la que ejecutarse en paralelo)
 
 ### DistrCacheKeptConnectionsInflightBytes {#distrcachekeptconnectionsinflightbytes}
 
@@ -2028,7 +2032,7 @@ Evento de Distributed Cache. Número de cambios de servidor durante la lectura o
 
 ### DistrCacheSkippedWrites {#distrcacheskippedwrites}
 
-Evento del búfer de escritura de Distributed Cache. Número de búferes de escritura que omitieron la escritura en la caché con lectura/escritura directa porque no había ningún slot de escritura en segundo plano disponible (se alcanzó el límite establecido por el server setting `distributed_cache_write_pool_size`) o porque no se pudo iniciar una escritura en segundo plano. Los datos se escriben igualmente en el almacenamiento de objetos
+Evento del búfer de escritura de Distributed Cache. Número de veces que un búfer de escritura omitió la escritura en la caché con lectura/escritura directa porque no había ningún slot de escritura en segundo plano disponible (se alcanzó el límite establecido por el server setting `distributed_cache_write_pool_size`) o porque no se pudo iniciar una escritura en segundo plano. Los datos se escriben igualmente en el almacenamiento de objetos
 
 ### DistrCacheSlowedDownServerSkipped {#distrcachesloweddownserverskipped}
 
@@ -2052,7 +2056,7 @@ Evento del registro de Distributed Cache. Número de actualizaciones exitosas en
 
 ### DistrCacheSystemTablesErrors {#distrcachesystemtableserrors}
 
-Evento de Client de Distributed Cache. Número de errores de distributed cache en las solicitudes a las tablas del sistema de introspección (system.distributed&#95;cache, system.distributed&#95;cache&#95;metrics, system.distributed&#95;cache&#95;events). Estas solicitudes no se reintentan, por lo que los errores reintentables y no reintentables se contabilizan conjuntamente
+Evento del cliente de la caché distribuida. Número de errores de distributed cache en las solicitudes a las tablas del sistema de introspección (`system.distributed_cache`, `system.distributed_cache_metrics`, `system.distributed_cache_events`, `system.distributed_cache_usage`). Estas solicitudes no se reintentan, por lo que los errores reintentables y no reintentables se contabilizan conjuntamente
 
 ### DistrCacheTemporaryDataRegistryCallbackFailures {#distrcachetemporarydataregistrycallbackfailures}
 
@@ -2186,6 +2190,18 @@ Bytes que pasaron por el limitador &#39;max&#95;distributed&#95;cache&#95;write&
 
 Tiempo total durante el que una consulta permaneció en espera para cumplir con la limitación de velocidad de &#39;max&#95;distributed&#95;cache&#95;write&#95;bandwidth&#95;for&#95;server&#39;.
 
+### DistrCacheWriteThroughChunksWritten {#distrcachewritethroughchunkswritten}
+
+Evento del búfer de escritura de la caché distribuida. Número de bloques escritos por completo en la Distributed Cache, ya sea por un background thread o en el thread de la consulta
+
+### DistrCacheWriteThroughSegmentResumes {#distrcachewritethroughsegmentresumes}
+
+Evento del búfer de escritura de la caché distribuida. Número de veces que el almacenamiento en caché se reanudó con un segmento de archivo posterior tras abandonarse uno anterior
+
+### DistrCacheWriteThroughSegmentSuspends {#distrcachewritethroughsegmentsuspends}
+
+Evento del búfer de escritura de la caché distribuida. Número de veces que se abandonó la escritura de un segmento de archivo en la caché (un servidor de caché envió `Stop` o `SlowDown`, o bien, con un valor distinto de cero en `distributed_cache_retry_range`, no había ningún cupo de escritura en segundo plano libre o falló una escritura en el lado del cliente). El almacenamiento en caché se reanuda más adelante en el archivo
+
 ### DistributedAsyncInsertionFailures {#distributedasyncinsertionfailures}
 
 Número de fallos de la inserción asíncrona en una tabla distribuida (con &#39;distributed&#95;foreground&#95;insert&#39; = 0)
@@ -2241,6 +2257,10 @@ Tiempo total empleado durante el análisis distribuido de índices
 ### DistributedIndexAnalysisMissingParts {#distributedindexanalysismissingparts}
 
 Número de partes faltantes durante el análisis distribuido de índices que se resolverán de forma local
+
+### DistributedIndexAnalysisOnWorkersAnalysisThreads {#distributedindexanalysisonworkersanalysisthreads}
+
+Threads en los que un trabajador stateless puede analizar las partes de una tarea de análisis de índices: el valor efectivo de `max_threads`, no los threads que utilizó realmente
 
 ### DistributedIndexAnalysisOnWorkersAnalyzedParts {#distributedindexanalysisonworkersanalyzedparts}
 
@@ -4157,6 +4177,14 @@ Número de archivos de marcas cargados.
 ### LoadedMarksMemoryBytes {#loadedmarksmemorybytes}
 
 Tamaño de las representaciones en memoria de las marcas cargadas.
+
+### LoadedPartStatistics {#loadedpartstatistics}
+
+Número de cargas de estadísticas por parte y por columna
+
+### LoadedPartStatisticsMicroseconds {#loadedpartstatisticsmicroseconds}
+
+Tiempo transcurrido en la carga de estadísticas por parte y por columna
 
 ### LoadedPrimaryIndexBytes {#loadedprimaryindexbytes}
 

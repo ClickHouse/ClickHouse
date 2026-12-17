@@ -674,6 +674,14 @@ Distributed Cache 클라이언트 메트릭입니다. 임시 데이터용으로 
 
 현재 사용 중인 Distributed Cache의 연결 수
 
+### DistrCacheUsedConnectionsForBackgroundOperations {#distrcacheusedconnectionsforbackgroundoperations}
+
+머지, 뮤테이션 및 쿼리 이외의 기타 작업이 점유하고 있는 현재 사용 중인 Distributed Cache 연결 수입니다
+
+### DistrCacheUsedConnectionsForQueries {#distrcacheusedconnectionsforqueries}
+
+현재 사용 중인 Distributed Cache 연결 중 쿼리가 점유하고 있는 연결 수
+
 ### DistrCacheWriteBuffers {#distrcachewritebuffers}
 
 Distributed Cache 쓰기 버퍼 개수
@@ -1365,6 +1373,18 @@ ALTER TABLE FETCH PARTITION으로 데이터 파트를 가져오는 작업에 사
 ### MergeTreeFetchPartitionThreadsScheduled {#mergetreefetchpartitionthreadsscheduled}
 
 ALTER TABLE FETCH PARTITION에서 큐에 대기 중이거나 실행 중인 데이터 파트 fetch 작업 수
+
+### MergeTreeIndexAnalysisThreads {#mergetreeindexanalysisthreads}
+
+상태 비저장 워커에서 MergeTree 파트의 인덱스 분석(Index Analysis)에 사용되는 스레드 풀의 스레드 수입니다.
+
+### MergeTreeIndexAnalysisThreadsActive {#mergetreeindexanalysisthreadsactive}
+
+작업을 실행 중인 상태 비저장 워커에서 MergeTree 파트의 인덱스 분석(Index Analysis)에 사용되는 스레드 풀의 스레드 수입니다.
+
+### MergeTreeIndexAnalysisThreadsScheduled {#mergetreeindexanalysisthreadsscheduled}
+
+상태 비저장 워커에서 MergeTree 파트의 인덱스 분석(Index Analysis)에 사용되는 스레드 풀에서 큐에 대기 중이거나 활성 상태인 작업의 수입니다.
 
 ### MergeTreeOutdatedPartsLoaderThreads {#mergetreeoutdatedpartsloaderthreads}
 
@@ -2458,13 +2478,21 @@ TimeSeries 테이블의 Tags 테이블에서 사용하는 중복 제거 캐시�
 
 생성된 temporary files 수
 
+### TransactionLatestSnapshot {#transactionlatestsnapshot}
+
+트랜잭션(transaction) 로그에서 로드된 최신 CSN으로, 새 트랜잭션 TID의 `start_csn`으로 사용됩니다.
+
 ### TransactionLogEntries {#transactionlogentries}
 
-마지막 목록 조회 시점의 트랜잭션(transaction) 로그(`/log`)에 있는 엔트리 수
+이 레플리카가 로드한 트랜잭션(transaction) 로그(`/log`)의 커밋 엔트리 수
 
 ### TransactionsRunning {#transactionsrunning}
 
 이 레플리카에서 시작되어 현재 실행 중인 트랜잭션(transaction) 수
+
+### TransactionWatermark {#transactionwatermark}
+
+전역 워터마크(watermark)로, 새 트랜잭션(transaction)이 읽는 스냅샷입니다.
 
 ### TransactionWatermarkLag {#transactionwatermarklag}
 

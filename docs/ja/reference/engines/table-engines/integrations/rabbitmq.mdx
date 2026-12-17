@@ -270,6 +270,24 @@ RabbitMQエンジンは、ClickHouseでサポートされているすべての[�
 * 行ベースのフォーマットでは、1 つの RabbitMQ メッセージに含める行数は、`rabbitmq_max_rows_per_message` の設定で制御できます。
 * ブロックベースのフォーマットでは、ブロックをさらに小さなパーツに分割することはできませんが、1 つのブロックに含める行数は、一般設定 [max&#95;block&#95;size](/ja/reference/settings/session-settings/max#max_block_size) で制御できます。
 
+## SQLセキュリティ {#sql-security}
+
+このテーブルは、[materialized view](/ja/reference/statements/create/view#sql_security) がクエリを実行するときと同様に、消費したデータをバックグラウンドで定義者の権限によりパースします。これは、`Values` のように式を評価するフォーマットで重要になります。この句は、エンジンとその設定の後に記述します。
+
+```sql
+CREATE TABLE t (...) ENGINE = RabbitMQ(...) [SETTINGS ...] [DEFINER = { user | CURRENT_USER }] [SQL SECURITY { DEFINER | INVOKER }]
+```
+
+* `SQL SECURITY DEFINER` — データは定義者のアクセス権限でパースされます。フォーマット設定は定義者の設定プロファイルではなく、テーブルとサーバーから取得されるため、定義者が誰であっても同じデータは同じようにパースされます。
+* `SQL SECURITY INVOKER` — バックグラウンドでのデータ利用を呼び出すユーザーが存在しないため、データはユーザーなしでパースされます。そのため、`Values` 形式などに含まれるSQL式は解釈されず、リテラルのみが受け付けられます。
+* `SQL SECURITY NONE` はサポートされていません。
+
+この句を持たないテーブル (バージョン 26.12 より前に作成されたテーブルなど) は、`SQL SECURITY INVOKER` と同様に、ユーザーなしでデータをパースします。新しいテーブルにデフォルトでこの句が付与されるのは、[`apply_default_sql_security_to_streaming_tables`](/ja/reference/settings/server-settings/settings/other#apply_default_sql_security_to_streaming_tables) サーバー設定が有効な場合のみです。その場合、[`default_streaming_table_sql_security`](/ja/reference/settings/session-settings/default#default_streaming_table_sql_security) (`DEFINER = CURRENT_USER SQL SECURITY DEFINER`) が付与されます。
+
+テーブルに対して直接 `SELECT` を実行すると、データは実行したユーザーの権限でパースされます。句は `ALTER TABLE ... MODIFY SQL SECURITY` で変更できます。テーブルの定義者になっているユーザーは削除できません。ただし、`Ordinary` データベース内のテーブルは例外で、その場合、テーブルはデータ利用を停止します。バージョン 26.11 以前のサーバーでは、この句を持つテーブルを読み込めません。
+
+アドレス、トピック、パスといったデータのソース、フォーマット、またはスキーマを[名前付きコレクション](/ja/reference/statements/create/named-collection)から取得するテーブルには、定義者を設定できません。これらはテーブル定義で指定してください。これにより、定義者の権限でパースされる内容が `ALTER NAMED COLLECTION` によって変更されるのを防げます。定義者を持ち、これらをコレクションから取得する保存済みのテーブルは読み込まれますが、データはユーザーなしでパースされます。
+
 ## 電源喪失時のデータ永続性 {#data-durability}
 
 `RabbitMQ` エンジンでは、挿入データがディスクに書き込まれる前に OS page cache が失われると、すでに消費された行がエラーなしに失われる可能性があります。バッチが依存先の materialized view にプッシュされると、コンシューマー は broker に `basic.ack` を送信し、broker はそれらのメッセージを削除できます。ただし、挿入された行が永続化されるのは、ターゲットパーツが fsync された後です。デフォルトではこれは同期的に行われません (`fsync_after_insert = 0`) 。確認応答の後、かつターゲットパーツが fsync される前に page cache が失われると、broker はすでにメッセージを削除しており、コンシューマー は再接続時にそれらのメッセージを過ぎた位置から処理を再開するため、行はエラーなしに失われ、`count()` は単に小さくなります。通常のプロセス kill では、kernel が page cache を保持し、最終的に書き戻すため、この問題は表面化しません。一方、page cache が失われるとこの問題は表面化します。たとえば、デバイスレベルの電源喪失や、正常でない host または kernel のリセットが該当します。

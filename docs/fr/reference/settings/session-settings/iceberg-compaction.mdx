@@ -41,6 +41,9 @@ Fonctionne comme `max_bytes_to_merge_at_max_space_in_pool` pour `MergeTree` : lo
 `number_of_free_entries_in_pool_to_lower_max_size_of_merge`, la limite est abaissée à `max_bytes_to_merge_at_min_space_in_pool`
 (ces deux paramètres figurent dans la section `merge_tree` de la configuration).
 Les fichiers d’une partition qui dépassent cette limite sont fusionnés lors des fusions suivantes. Ne s’applique pas à une fusion qui applique des fichiers de suppression par position.
+Dans une table dotée d’un ordre de tri, ce paramètre limite également la taille totale des séquences triées fusionnées ; une telle fusion est divisée en segments selon
+des plages de la clé de tri, d’environ deux fois `iceberg_data_file_size_lower_threshold_compaction` chacun, qui écrivent chacun un fichier, s’exécutent en
+parallèle et sont validés indépendamment.
 
 ## iceberg_compaction_max_rows_to_merge {#iceberg_compaction_max_rows_to_merge}
 

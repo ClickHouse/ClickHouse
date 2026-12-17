@@ -672,7 +672,7 @@ const ServerSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "max_*",
-      count: 30,
+      count: 32,
       settings: [
         { name: "max_active_parts_loading_thread_pool_size", path: "/max#max_active_parts_loading_thread_pool_size", default: "64" },
         { name: "max_authentication_methods_per_user", path: "/max#max_authentication_methods_per_user", default: "100" },
@@ -687,6 +687,8 @@ const ServerSettingsExplorer = ({ href: baseRoute }) => {
         { name: "max_http_index_page_size", path: "/max#max_http_index_page_size", default: "10485760" },
         { name: "max_iceberg_manifest_decode_thread_pool_free_size", path: "/max#max_iceberg_manifest_decode_thread_pool_free_size", default: "0" },
         { name: "max_iceberg_manifest_decode_thread_pool_size", path: "/max#max_iceberg_manifest_decode_thread_pool_size", default: "100" },
+        { name: "max_index_analysis_thread_pool_free_size", path: "/max#max_index_analysis_thread_pool_free_size", default: "0" },
+        { name: "max_index_analysis_thread_pool_size", path: "/max#max_index_analysis_thread_pool_size", default: "0" },
         { name: "max_keep_alive_requests", path: "/max#max_keep_alive_requests", default: "10000" },
         { name: "max_materialized_views_count_for_table", path: "/max#max_materialized_views_count_for_table", default: "0" },
         { name: "max_merges_bandwidth_for_server", path: "/max#max_merges_bandwidth_for_server", default: "0" },
@@ -1470,11 +1472,12 @@ const ServerSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "Другое",
-      count: 134,
+      count: 136,
       settings: [
         { name: "abort_on_logical_error", path: "/other#abort_on_logical_error", default: "0" },
         { name: "ai_function_allow_sql_named_collections", path: "/other#ai_function_allow_sql_named_collections", default: "1" },
         { name: "allowed_disks_for_table_engines", path: "/other#allowed_disks_for_table_engines", default: '""' },
+        { name: "apply_default_sql_security_to_streaming_tables", path: "/other#apply_default_sql_security_to_streaming_tables", default: "0" },
         { name: "auth_use_forwarded_address", path: "/other#auth_use_forwarded_address", default: "false" },
         { name: "bcrypt_workfactor", path: "/other#bcrypt_workfactor", default: "12" },
         { name: "blob_storage_log", path: "/other#blob_storage_log" },
@@ -1514,6 +1517,7 @@ const ServerSettingsExplorer = ({ href: baseRoute }) => {
         { name: "ignore_empty_sql_security_in_create_view_query", path: "/other#ignore_empty_sql_security_in_create_view_query", default: "1" },
         { name: "implicit_default_workload", path: "/other#implicit_default_workload", default: "0" },
         { name: "include_from", path: "/other#include_from", default: '""' },
+        { name: "index_analysis_thread_pool_queue_size", path: "/other#index_analysis_thread_pool_queue_size", default: "10000" },
         { name: "insert_deduplication_version", path: "/other#insert_deduplication_version", default: "new_unified_hash" },
         { name: "io_thread_pool_queue_size", path: "/other#io_thread_pool_queue_size", default: "10000" },
         { name: "keep_alive_timeout", path: "/other#keep_alive_timeout", default: "30" },

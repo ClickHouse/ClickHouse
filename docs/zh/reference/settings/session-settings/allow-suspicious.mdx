@@ -13,6 +13,14 @@ import { VersionHistory } from "/snippets/zh/components/VersionHistory/VersionHi
 
 这些设置可在 [system.settings](/zh/reference/system-tables/settings) 中查看，并根据 [源代码](https://github.com/ClickHouse/ClickHouse/blob/master/src/Core/Settings.cpp) 自动生成。
 
+## allow_suspicious_aggregate_function_version_0 {#allow_suspicious_aggregate_function_version_0}
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "0"},{"label": "新增设置。对于默认状态版本不为 0 的聚合函数，默认拒绝显式指定状态版本 0，因为类型名称不会保留该版本。"}]}]} />
+
+允许在 `CREATE TABLE`、`ALTER TABLE ... ADD/MODIFY COLUMN`、`CAST` 以及表函数的 structure 参数中，为默认状态版本不为 0 的聚合函数声明显式指定状态版本 0 的 `AggregateFunction` 类型 (例如 `AggregateFunction(0, sumMap, Array(UInt8), Array(UInt8))`) 。类型名称不会保留此类版本：输出类型名称时会省略该版本，再读回时则会被解析为默认版本。因此，该类型经由其名称往返转换后无法保持不变，例如在 `Variant` 内部时。
+
 ## allow_suspicious_codecs {#allow_suspicious_codecs}
 
 <SettingsInfoBlock type="Bool" default_value="0" />

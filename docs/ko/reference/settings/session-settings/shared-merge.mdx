@@ -13,6 +13,25 @@ import { VersionHistory } from "/snippets/ko/components/VersionHistory/VersionHi
 
 이러한 설정은 [system.settings](/ko/reference/system-tables/settings)에서 확인할 수 있으며, [소스 코드](https://github.com/ClickHouse/ClickHouse/blob/master/src/Core/Settings.cpp)에서 자동으로 생성됩니다.
 
+## shared_merge_tree_max_replica_delay_for_sequential_consistency {#shared_merge_tree_max_replica_delay_for_sequential_consistency}
+
+<SettingsInfoBlock type="UInt64" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "0"},{"label": "이 변경 사항은 26.12에 백포트되었으며 해당 버전에 기록되어 있습니다."}]}, {"id": "row-2","items": [{"label": "26.12"},{"label": "0"},{"label": "새 설정입니다."}]}]} />
+
+복제 지연(replication lag)이 이 값(초) 이상인 레플리카에서 실행되는 `SELECT` 쿼리에 순차 일관성을 강제로 적용합니다(`select_sequential_consistency`가 활성화된 것처럼 동작합니다).
+
+이 설정을 사용하면 `select_sequential_consistency`를 비활성화된 상태로 유지하여 최신 상태의 레플리카에서는 동기식 ZooKeeper 요청을 생략하면서도, 뒤처진 레플리카에서는 일관된 읽기를 보장할 수 있습니다.
+
+가능한 값:
+
+* 양의 정수 - 이 값(초) 이상 지연된 레플리카는 순차 일관성을 적용하여 읽기를 수행합니다.
+* 0 - 복제 지연(Replica Lag)을 검사하지 않습니다.
+
+관련 항목:
+
+* [select&#95;sequential&#95;consistency](/ko/reference/settings/session-settings/other#select_sequential_consistency)
+
 ## shared_merge_tree_sequential_consistency_initial_parts_update_backoff_ms {#shared_merge_tree_sequential_consistency_initial_parts_update_backoff_ms}
 
 <SettingsInfoBlock type="UInt64" default_value="50" />

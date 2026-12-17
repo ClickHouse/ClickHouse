@@ -13,6 +13,25 @@ import { VersionHistory } from "/snippets/ar/components/VersionHistory/VersionHi
 
 هذه الإعدادات متوفرة في [system.settings](/ar/reference/system-tables/settings)، وهي مُنشأة تلقائيًا من [المصدر](https://github.com/ClickHouse/ClickHouse/blob/master/src/Core/Settings.cpp).
 
+## shared_merge_tree_max_replica_delay_for_sequential_consistency {#shared_merge_tree_max_replica_delay_for_sequential_consistency}
+
+<SettingsInfoBlock type="UInt64" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "0"},{"label": "نُقل هذا التغيير إلى الإصدار 26.12 وهو مسجّل هناك."}]}, {"id": "row-2","items": [{"label": "26.12"},{"label": "0"},{"label": "إعداد جديد."}]}]} />
+
+يفرض الاتساق التسلسلي (كما لو كان `select_sequential_consistency` مفعّلًا) على استعلامات `SELECT` المنفّذة على أي نسخة متماثلة يبلغ تأخر النسخ المتماثل فيها هذه القيمة (بالثواني) أو يتجاوزها.
+
+يتيح ذلك إبقاء `select_sequential_consistency` معطّلًا لتجنّب طلب ZooKeeper المتزامن على النسخ المتماثلة المحدّثة، مع ضمان عمليات قراءة متّسقة على النسخ المتماثلة المتأخرة.
+
+القيم الممكنة:
+
+* عدد صحيح موجب - تُجري النسخة المتماثلة المتأخرة بهذا العدد من الثواني على الأقل عمليات القراءة بالاتساق التسلسلي.
+* 0 - لا يُفحص تأخر النسخة المتماثلة.
+
+انظر أيضًا:
+
+* [select&#95;sequential&#95;consistency](/ar/reference/settings/session-settings/other#select_sequential_consistency)
+
 <div id="shared_merge_tree_sequential_consistency_initial_parts_update_backoff_ms">
   ## shared_merge_tree_sequential_consistency_initial_parts_update_backoff_ms {#shared_merge_tree_sequential_consistency_initial_parts_update_backoff_ms}
 </div>

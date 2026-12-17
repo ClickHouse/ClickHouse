@@ -277,6 +277,46 @@ SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'ht
 └────────────┴───────────┴──────────────┴──────────────────────────────────────────────────────┘
 ```
 
+## timeSeriesDownsampleSortedArray {#timeSeriesDownsampleSortedArray}
+
+Добавлено в: v26.12.0
+
+Сохраняет последнюю выборку в каждом интервале `(k * interval, (k + 1) * interval]`, отсчитываемом от эпохи Unix, и удаляет остальные выборки.
+
+Выборки представляют собой кортежи, отсортированные по временной метке, у которых первым элементом является временная метка. Для кортежей столбца `histograms`
+таблицы `TimeSeries` признак сброса счётчика определяется заново у тех выборок, предыдущая выборка которых была удалена.
+
+Эта функция используется правилами `TTL`, которые генерируются для настройки `samples_downsampling_periods` таблицы `TimeSeries`.
+
+**Синтаксис**
+
+```sql
+timeSeriesDownsampleSortedArray(sorted_samples, interval)
+```
+
+**Аргументы**
+
+* `sorted_samples` — выборки, отсортированные по временной метке: кортежи, первым элементом которых является временная метка. [`Array(Tuple(DateTime64, ...))`](/ru/reference/data-types/array), [`Array(Tuple(DateTime, ...))`](/ru/reference/data-types/array) или [`Array(Tuple(UInt32, ...))`](/ru/reference/data-types/array)
+* `interval` — длина интервалов в секундах, положительная константа. [`(U)Int8/16/32/64`](/ru/reference/data-types/int-uint)
+
+**Возвращаемое значение**
+
+Последняя выборка каждого интервала; тип совпадает с типом `sorted_samples`. [`Array(Tuple(T1, ...))`](/ru/reference/data-types/array)
+
+**Примеры**
+
+**Пример использования**
+
+```sql title=Query
+SELECT timeSeriesDownsampleSortedArray([(1501, 66.), (1502, 67.), (1508, 68.), (1512, 69.)]::Array(Tuple(UInt32, Float64)), 6) AS result
+```
+
+```response title=Response
+┌─result────────────────┐
+│ [(1502,67),(1512,69)] │
+└───────────────────────┘
+```
+
 ## timeSeriesExtractTag {#timeSeriesExtractTag}
 
 Добавлено в: v26.1.0

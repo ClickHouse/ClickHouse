@@ -144,7 +144,7 @@ Con la estrategia de particionamiento `hive`, la predeterminada según `file_lik
 
 `wildcard`: sustituye el comodín `{_partition_id}` en la ruta del archivo por la clave de partición real. No admite lectura. Se selecciona por defecto cuando la ruta contiene `{_partition_id}`.
 
-Cuando no se establece `partition_strategy`, una ruta con otro glob no usa ninguna estrategia de particionamiento e ignora `PARTITION BY`. Una ruta sin glob usa `hive` cuando `file_like_engine_default_partition_strategy` es `hive`; de lo contrario, no usa ninguna estrategia de particionamiento.
+Cuando no se establece `partition_strategy`, una ruta con otro glob no usa ninguna estrategia de particionamiento e ignora `PARTITION BY`. Una ruta sin glob usa `hive` cuando `file_like_engine_default_partition_strategy` es `hive`; de lo contrario, no usa ninguna estrategia de particionamiento. Al cargarse, una definición almacenada sin `partition_strategy` y con una ruta sin glob no usa ninguna estrategia de particionamiento, al igual que las tablas creadas antes de la versión 26.6, siempre que solo una de esas versiones haya podido crearla; por ejemplo, cuando su clave de partición es una columna `Nullable`. En caso contrario, usa `hive`.
 
 `hive` implementa el particionado de estilo Hive para lectura y escritura. La lectura se implementa mediante un patrón glob recursivo que omite las rutas ocultas (segmentos que empiezan por `_` o `.`, p. ej. `_temporary/`, `.spark-staging-<id>/`, `_SUCCESS`), siguiendo la convención del ecosistema Hive. La escritura genera archivos con el siguiente formato: `<prefix>/<key1=val1/key2=val2...>/<snowflakeid>.<toLower(file_format)>`.
 

@@ -30,6 +30,22 @@ AI 함수(예: `aiGenerate`, `aiEmbed`, `aiSimilarity`)에서 `CREATE NAMED COLL
 
 <SettingsInfoBlock type="String" default_value="" changeable_without_restart="No" />Iceberg에서 사용할 수 있도록 허용된 디스크 목록
 
+## apply_default_sql_security_to_streaming_tables {#apply_default_sql_security_to_streaming_tables}
+
+<SettingsInfoBlock type="Bool" default_value="0" changeable_without_restart="No" />
+
+true이면 `DEFINER`와 `SQL SECURITY`를 모두 지정하지 않은 스트리밍 엔진(streaming engine)(`Kafka`, `RabbitMQ`, `NATS`, `Pulsar`, `FileLog`, `S3Queue`, `AzureQueue`) 테이블의 `CREATE TABLE` 쿼리는 [`default_streaming_table_sql_security`](/ko/reference/settings/session-settings/default#default_streaming_table_sql_security) 설정에서 기본값을 가져옵니다. 해당 설정이 기본값이면 테이블은 생성한 사용자를 정의자(Definer)로 기록하고, 백그라운드에서 소비하는 데이터를 해당 사용자의 권한으로 파싱합니다.
+
+false이면 이러한 쿼리는 작성된 그대로 저장됩니다. 이 테이블은 `SQL SECURITY INVOKER`와 마찬가지로 사용자 없이 소비하는 데이터를 파싱하므로, 포맷이 표현식을 평가하는 위치에는 리터럴(literals)만 허용됩니다. 생성한 사용자의 권한으로 파싱하려면 `SQL SECURITY DEFINER`를 지정하십시오.
+
+데이터 소스나 포맷을 [명명된 컬렉션](/ko/reference/statements/create/named-collection)에서 가져오는 테이블에는 정의자를 지정할 수 없습니다. 이 설정을 활성화하면 절을 직접 작성하지 않았더라도 자동으로 추가되는 기본 `DEFINER` 때문에 이러한 테이블의 `CREATE TABLE`이 실패합니다. 명명된 컬렉션 대신 테이블 정의(table definition)에서 소스와 포맷을 지정하거나, `SQL SECURITY INVOKER`로 테이블을 생성하십시오. 절을 포함할 수 없는 `CREATE TABLE ... AS`에서는 해당 쿼리에 한해 [`default_streaming_table_sql_security`](/ko/reference/settings/session-settings/default#default_streaming_table_sql_security)를 `INVOKER`로 설정하십시오.
+
+버전 26.11 이하의 서버는 `SQL SECURITY` 절이 있는 테이블을 로드할 수 없습니다. 클러스터 또는 `Replicated` 데이터베이스에 해당 버전을 실행하는 서버가 없고 해당 버전으로 다운그레이드할 계획도 없는 경우에만 이 설정을 활성화하십시오.
+
+<Note>
+  이 설정을 변경해도 이후에 생성되는 테이블에만 적용되며, 기존 테이블에 저장된 정의는 변경되지 않습니다.
+</Note>
+
 ## auth_use_forwarded_address {#auth_use_forwarded_address}
 
 프록시를 통해 연결된 클라이언트의 인증에 원래 주소를 사용합니다.
@@ -637,6 +653,16 @@ false이면 [`default_normal_view_sql_security`](/ko/reference/settings/session-
 ```xml
 <include_from>/etc/clickhouse-server/substitutions.xml</include_from>
 ```
+
+## index_analysis_thread_pool_queue_size {#index_analysis_thread_pool_queue_size}
+
+<SettingsInfoBlock type="UInt64" default_value="10000" changeable_without_restart="Yes" />
+
+인덱스 분석(Index Analysis) 스레드 풀에 예약할 수 있는 최대 작업 수입니다.
+
+<Note>
+  값이 `0`이면 무제한입니다.
+</Note>
 
 ## insert_deduplication_version {#insert_deduplication_version}
 

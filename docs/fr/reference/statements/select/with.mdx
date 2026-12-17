@@ -532,6 +532,84 @@ SELECT sum(number) FROM (SELECT number FROM test_table LIMIT 100);
 └─────────────┘
 ```
 
+### Récursion par clé {#keyed-recursion}
+
+Par défaut, une `CTE` récursive est évaluée de manière naïve : chaque étape redérive des lignes à partir de l’intégralité de la table de travail et le résultat est la concaténation de toutes les étapes. Une requête récursive sur des données cycliques ne se termine donc pas d’elle-même et doit être protégée explicitement (voir [Détection de cycles](#cycle-detection)).
+
+Depuis la version 27.1, le modificateur facultatif `USING KEY (<key columns>)` fait passer la `CTE` à une évaluation par clé (semi-naïve). Ce modificateur est expérimental et nécessite l’activation du paramètre `enable_keyed_recursive_cte` :
+
+* La récursion accumule une ligne par clé. Une ligne produite dont la clé est déjà accumulée remplace la ligne accumulée. Si plusieurs lignes ayant la même clé sont produites au cours d’une même étape, la dernière produite est conservée ; la notion de dernière ligne n’est bien définie que si le membre récursif trie son résultat avec `ORDER BY`. Dans le cas contraire, les lignes provenant de différents membres récursifs ou de flux parallèles peuvent être produites dans n’importe quel ordre.
+* Seules les lignes qui ont effectivement modifié l’état accumulé forment la table de travail de l’étape suivante ; une ligne redérivée à l’identique n’est donc pas propagée. C’est ce qui permet à la récursion de se terminer sur des données cycliques sans protection contre les cycles.
+* Le résultat de la `CTE` est la table accumulée par clé au moment de la convergence, et non la concaténation des étapes.
+* L’état accumulé est en outre exposé aux membres récursifs sous le nom `<cte_name>_settled`, ce qui permet à un membre récursif de comparer une ligne candidate à la ligne actuellement accumulée et d’écarter les lignes qui n’apportent aucune amélioration.
+
+Les colonnes de clé doivent constituer un sous-ensemble des colonnes de projection du terme non récursif, et la `CTE` doit effectivement être récursive ; sinon, l’erreur `BAD_ARGUMENTS` est levée. Toutes les colonnes de la `CTE` doivent avoir des types dont les valeurs peuvent être comparées par égalité, car une ligne produite n’est propagée que si elle diffère de la ligne accumulée : les états des fonctions d’agrégation, y compris à l’intérieur de `Tuple`, `Array`, `Map` ou `Variant`, sont rejetés avec `ILLEGAL_TYPE_OF_ARGUMENT`, tout comme `Dynamic` et `JSON`, dont les types de valeurs ne sont connus qu’à l’exécution ; conservez plutôt le résultat de `finalizeAggregation`.
+
+Autres points à garder à l’esprit :
+
+* Le nom `<cte_name>_settled` est injecté dans la portée des membres récursifs ; au sein de ceux-ci, il masque donc toute table ou `CTE` portant ce nom.
+* Contrairement à l’évaluation par défaut, l’évaluation par clé ne produit aucune ligne avant d’avoir convergé ; un `LIMIT` dans la requête externe ne peut donc pas interrompre la récursion prématurément.
+* Une sous-requête scalaire dans un membre récursif ne peut lire ni la table de travail ni `<cte_name>_settled`, car elle est évaluée une seule fois avant le début de la récursion ; l’erreur `UNSUPPORTED_METHOD` est alors levée. Il en va de même pour `EXISTS` lorsque `execute_exists_as_scalar_subquery` est activé (comportement par défaut). Utilisez plutôt `IN` ou un `JOIN`, qui lisent l’état de chaque étape.
+
+**Exemple :** Accessibilité dans un graphe cyclique
+
+```sql
+SET enable_keyed_recursive_cte = 1;
+
+CREATE TABLE edges (u UInt64, v UInt64) ENGINE = Memory;
+INSERT INTO edges VALUES (1, 2), (2, 3), (3, 1), (3, 4);
+
+WITH RECURSIVE reach USING KEY (node) AS
+(
+    SELECT 1 :: UInt64 AS node
+    UNION ALL
+    SELECT e.v AS node FROM reach r INNER JOIN edges e ON e.u = r.node
+)
+SELECT node FROM reach ORDER BY node;
+```
+
+```text
+┌─node─┐
+│    1 │
+│    2 │
+│    3 │
+│    4 │
+└──────┘
+```
+
+**Exemple :** Plus courts chemins, en écartant à l&#39;aide de `<cte_name>_settled` les candidats qui n&#39;apportent aucune amélioration
+
+Le prédicat compare un candidat à l&#39;état accumulé avant l&#39;étape : plusieurs candidats pour un même nœud peuvent donc le satisfaire au cours d&#39;une même étape. Avec `ORDER BY cost DESC`, le moins coûteux d&#39;entre eux est le dernier émis, et c&#39;est donc lui qui est conservé.
+
+```sql
+SET enable_keyed_recursive_cte = 1;
+
+CREATE TABLE w_edges (u UInt64, v UInt64, w Float64) ENGINE = Memory;
+INSERT INTO w_edges VALUES (1, 2, 1), (2, 3, 1), (1, 3, 5), (3, 4, 1), (1, 4, 10);
+
+WITH RECURSIVE sp USING KEY (node) AS
+(
+    SELECT 1 :: UInt64 AS node, 0 :: Float64 AS cost
+    UNION ALL
+    SELECT e.v AS node, s.cost + e.w AS cost
+    FROM sp s
+    INNER JOIN w_edges e ON e.u = s.node
+    LEFT JOIN sp_settled st ON st.node = e.v
+    WHERE s.cost + e.w < if(st.node = 0, 1e308, st.cost)
+    ORDER BY cost DESC
+)
+SELECT node, cost FROM sp ORDER BY node;
+```
+
+```text
+┌─node─┬─cost─┐
+│    1 │    0 │
+│    2 │    1 │
+│    3 │    2 │
+│    4 │    3 │
+└──────┴──────┘
+```
+
 ## Virgule finale {#trailing-comma}
 
 Une virgule est autorisée après le dernier élément de la clause `WITH` :

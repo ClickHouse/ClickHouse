@@ -1308,6 +1308,19 @@ operator 会并发协调多个集群；每个控制器可并行执行的协调�
 
 该时间间隔由 operator 的 `OBSERVE_INTERVAL` 环境变量控制 (默认值为 `15s`) 。将其设置为 `0` 即可禁用观测，此时观测状态的变化只会按照 `RESYNC_PERIOD` 的周期体现出来。
 
+## 对象缓存 {#object-cache}
+
+operator 仅缓存带有 `clickhouse.com/cluster` 标签的 Kubernetes 内置对象 (它会为自己创建的每个资源设置该标签) ，而 Secrets、PersistentVolumeClaims 和 Jobs 则直接从 API 服务器读取。因此，其内存使用量不会因所监视命名空间中存在无关对象而增长。
+
+v0.0.8 及更早版本的 operator 不会为所有资源设置此标签。从这些版本升级时，请将 `ENABLE_FILTERED_CACHE` 环境变量设置为 `false` 以缓存所有对象，并恢复已暂停的集群。Keeper 副本会逐个重启以应用该标签。待新版本对所有集群完成 reconcile，且每个集群均报告 `ConfigurationInSync=True` 和 `ClusterSizeAligned=True` 后，再移除该变量。
+
+```yaml
+# in the operator Deployment spec
+env:
+- name: ENABLE_FILTERED_CACHE
+  value: "false"
+```
+
 ## 暂停协调 {#pausing-reconciliation}
 
 在 `ClickHouseCluster` 或 `KeeperCluster` 上设置 `clickhouse.com/pause-reconciliation: "true"` 注解，即可让 operator 停止对其进行协调。operator 会在已暂停的资源上报告 `ReconcileSucceeded=False`，原因为 `ReconciliationPaused`，除此之外不会对该资源做任何改动。如果 operator 会覆盖您的手动更改，可借此进行人工干预。暂停期间，operator 会将所有状态条件 (包括 `Ready` 和 `Healthy`) 报告为 `Unknown`，原因为 `ReconciliationPaused`，因为此时它不会观测该集群。移除该注解即可恢复协调；待处理的 spec 变更将在下一次协调时生效。

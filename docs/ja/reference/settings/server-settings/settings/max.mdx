@@ -98,6 +98,22 @@ HTTP 経由でディレクトリ一覧を表示する際に使用される、HTT
 
 <SettingsInfoBlock type="UInt64" default_value="100" changeable_without_restart="No" />Iceberg のデータマニフェストファイル のデコードに使用するスレッドの合計最大数。この設定は非推奨であり、効果はありません。Iceberg のマニフェストファイルは I/O スレッドプール上で読み取られます。
 
+## max_index_analysis_thread_pool_free_size {#max_index_analysis_thread_pool_free_size}
+
+<SettingsInfoBlock type="UInt64" default_value="0" changeable_without_restart="Yes" />
+
+索引解析スレッドプール内の**アイドル状態**のスレッド数が `max_index_analysis_thread_pool_free_size` を超えると、ClickHouse はアイドル状態のスレッドが占有しているリソースを解放し、プールサイズを縮小します。スレッドは必要に応じて再度作成できます。
+
+## max_index_analysis_thread_pool_size {#max_index_analysis_thread_pool_size}
+
+<SettingsInfoBlock type="UInt64" default_value="0" changeable_without_restart="Yes" />
+
+ClickHouse は、索引解析スレッドプールのスレッドを使用して、ステートレスワーカー上で MergeTree パーツの索引を並列に解析します。`max_index_analysis_thread_pool_size` は、このプールのスレッド数の上限を指定します。このプールはすべてのクエリで共有されます。
+
+<Note>
+  値が `0` の場合は、CPU コア数の 2 倍になります。
+</Note>
+
 ## max_keep_alive_requests {#max_keep_alive_requests}
 
 <SettingsInfoBlock type="UInt64" default_value="10000" changeable_without_restart="No" />

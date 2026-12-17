@@ -144,7 +144,7 @@ Avec la stratégie de partitionnement `hive`, utilisée par défaut et définie 
 
 `wildcard` : remplace le caractère générique `{_partition_id}` dans le chemin du fichier par la clé de partition réelle. La lecture n’est pas prise en charge. Cette stratégie est sélectionnée par défaut lorsque le chemin contient `{_partition_id}`.
 
-Lorsqu’aucune `partition_strategy` n’est définie, un chemin contenant un autre glob n’utilise aucune stratégie de partitionnement et ignore `PARTITION BY`. Un chemin sans glob utilise `hive` lorsque `file_like_engine_default_partition_strategy` est `hive` ; sinon, il n’utilise aucune stratégie de partitionnement.
+Lorsqu’aucune `partition_strategy` n’est définie, un chemin contenant un autre glob n’utilise aucune stratégie de partitionnement et ignore `PARTITION BY`. Un chemin sans glob utilise `hive` lorsque `file_like_engine_default_partition_strategy` est `hive` ; sinon, il n’utilise aucune stratégie de partitionnement. Au chargement, une définition stockée sans `partition_strategy` et dont le chemin ne contient pas de glob n’utilise aucune stratégie de partitionnement, comme le faisaient les tables créées avant la version 26.6, lorsque seule une telle version a pu la créer, par exemple lorsque sa clé de partition est une colonne `Nullable`. Sinon, elle utilise `hive`.
 
 `hive` applique un partitionnement de style Hive en lecture comme en écriture. La lecture est implémentée à l’aide d’un motif glob récursif qui ignore les chemins cachés (segments commençant par `_` ou `.`, par exemple `_temporary/`, `.spark-staging-<id>/`, `_SUCCESS`), conformément à la convention de l’écosystème Hive. L’écriture génère des fichiers au format suivant : `<prefix>/<key1=val1/key2=val2...>/<snowflakeid>.<toLower(file_format)>`.
 

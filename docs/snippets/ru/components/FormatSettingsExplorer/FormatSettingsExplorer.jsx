@@ -351,7 +351,7 @@ const FormatSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "output_format_*",
-      count: 131,
+      count: 132,
       settings: [
         { name: "output_format_always_write_decimal_point_in_float_and_decimal", path: "/output-format#output_format_always_write_decimal_point_in_float_and_decimal", default: "0" },
         { name: "output_format_arrow_compression_method", path: "/output-format#output_format_arrow_compression_method", default: "lz4_frame" },
@@ -404,6 +404,7 @@ const FormatSettingsExplorer = ({ href: baseRoute }) => {
         { name: "output_format_msgpack_uuid_representation", path: "/output-format#output_format_msgpack_uuid_representation", default: "ext" },
         { name: "output_format_native_encode_types_in_binary_format", path: "/output-format#output_format_native_encode_types_in_binary_format", default: "0" },
         { name: "output_format_native_use_flattened_dynamic_and_json_serialization", path: "/output-format#output_format_native_use_flattened_dynamic_and_json_serialization", default: "0" },
+        { name: "output_format_native_write_header_for_empty_result", path: "/output-format#output_format_native_write_header_for_empty_result", default: "1" },
         { name: "output_format_native_write_json_as_string", path: "/output-format#output_format_native_write_json_as_string", default: "0" },
         { name: "output_format_orc_compression_block_size", path: "/output-format#output_format_orc_compression_block_size", default: "262144" },
         { name: "output_format_orc_compression_method", path: "/output-format#output_format_orc_compression_method", default: "zstd" },

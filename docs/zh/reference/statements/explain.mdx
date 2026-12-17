@@ -1360,6 +1360,8 @@ EXPLAIN WHATIF [empirical = 0] SELECT ...
 * `projection_scan_budget_rows` — PROJECTION估算在改为对粒度进行抽样之前最多可读取的行数。默认值：`10000000`。`0` 表示不限制；`max_rows_to_read` 可进一步降低该上限。抽样至少会读取约 30 个粒度，且每个parts至少读取一个；如果 `max_rows_to_read` 的限制无法满足这一要求，则估算结果为 `unsupported`。
 * `empirical` — `1` (默认值) 在内存中对基线剪枝后剩余的数据粒度应用索引，以测量跳过比例 (上界) 。`0` 不执行这一步。无论取何值，如果经验估算未得出结果 (因为已禁用，或无法在内存中评估索引) ，估算器就会改用列[统计信息](/zh/reference/engines/table-engines/mergetree-family/mergetree#column-statistics)；如果两者都不可用，最终仅汇总索引是否适用。
 
+从 27.1 版本起，`max_rows_to_read` 和 `max_bytes_to_read` 作用于整个 `EXPLAIN WHATIF` 语句：它们统计该语句在其子查询及所有估算中合计读取的行数和字节数。一旦语句达到其中任一限制，其余估算将不再扫描表。需要扫描的候选结果共同分摊行数限制：每个候选结果的扫描上限为 `max_rows_to_read` 减去该语句的子查询在估算之前已读取的行数，再除以需要扫描的候选结果数量。不适用的候选结果，以及即使作为唯一候选结果、其估算也不会扫描表的候选结果，均不参与分摊。`index_scan_budget_rows` 和 `projection_scan_budget_rows` 仍是针对单次估算的限制。
+
 **输出**
 
 ```text

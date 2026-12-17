@@ -1317,6 +1317,19 @@ En dehors de la boucle de réconciliation, l’opérateur observe périodiquemen
 
 L’intervalle est défini par la variable d’environnement `OBSERVE_INTERVAL` de l’opérateur (valeur par défaut : `15s`). Lui attribuer la valeur `0` désactive l’observation : les transitions de l’état observé ne remontent alors qu’au rythme défini par `RESYNC_PERIOD`.
 
+## Cache d&#39;objets {#object-cache}
+
+L&#39;opérateur ne met en cache que les objets Kubernetes intégrés portant le libellé `clickhouse.com/cluster`, qu&#39;il applique à chaque ressource qu&#39;il crée, et lit les Secrets, PersistentVolumeClaims et Jobs directement depuis le serveur API. Son utilisation de la mémoire n&#39;augmente donc pas en fonction des objets sans rapport présents dans les espaces de noms surveillés.
+
+Les versions de l&#39;opérateur jusqu&#39;à v0.0.8 incluse n&#39;appliquent pas ce libellé à toutes les ressources. Lors d&#39;une mise à niveau depuis l&#39;une de ces versions, définissez la variable d’environnement `ENABLE_FILTERED_CACHE` sur `false` afin de mettre en cache tous les objets, puis reprenez les clusters en pause. Les répliques Keeper redémarrent l&#39;une après l&#39;autre pour prendre en compte le libellé. Supprimez la variable une fois que la nouvelle version a réconcilié tous les clusters et que chacun indique `ConfigurationInSync=True` et `ClusterSizeAligned=True`.
+
+```yaml
+# in the operator Deployment spec
+env:
+- name: ENABLE_FILTERED_CACHE
+  value: "false"
+```
+
 ## Suspendre la réconciliation {#pausing-reconciliation}
 
 Ajoutez l&#39;annotation `clickhouse.com/pause-reconciliation: "true"` sur un `ClickHouseCluster` ou un `KeeperCluster` pour empêcher l&#39;opérateur de le réconcilier. L&#39;opérateur signale alors `ReconcileSucceeded=False` avec la raison `ReconciliationPaused` sur la ressource suspendue, sans y apporter aucune autre modification — ce qui s&#39;avère utile pour intervenir manuellement lorsque l&#39;opérateur risquerait d&#39;écraser vos modifications. Pendant la suspension, l&#39;opérateur signale toutes les conditions d&#39;état (y compris `Ready` et `Healthy`) comme `Unknown` avec la raison `ReconciliationPaused`, car il n&#39;observe plus le cluster. Supprimez l&#39;annotation pour reprendre la réconciliation : les modifications de la spec en attente seront appliquées lors de la prochaine réconciliation.

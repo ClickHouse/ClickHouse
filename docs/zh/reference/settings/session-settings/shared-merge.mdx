@@ -13,6 +13,25 @@ import { VersionHistory } from "/snippets/zh/components/VersionHistory/VersionHi
 
 这些设置可在 [system.settings](/zh/reference/system-tables/settings) 中查看，并由 [源文件](https://github.com/ClickHouse/ClickHouse/blob/master/src/Core/Settings.cpp) 自动生成。
 
+## shared_merge_tree_max_replica_delay_for_sequential_consistency {#shared_merge_tree_max_replica_delay_for_sequential_consistency}
+
+<SettingsInfoBlock type="UInt64" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "0"},{"label": "该变更已回移至 26.12，并记录在该版本中。"}]}, {"id": "row-2","items": [{"label": "26.12"},{"label": "0"},{"label": "新增设置。"}]}]} />
+
+当副本的复制延迟大于或等于此值 (单位为秒) 时，对在该副本上执行的 `SELECT` 查询强制启用顺序一致性 (效果等同于启用 `select_sequential_consistency`) 。
+
+这样一来，可以让 `select_sequential_consistency` 保持禁用状态，避免在数据已是最新的副本上发起同步 ZooKeeper 请求，同时仍能在落后的副本上获得一致的读取结果。
+
+可选值：
+
+* 正整数 - 延迟达到或超过该秒数的副本将以顺序一致性方式读取。
+* 0 - 不检查副本延迟。
+
+另请参阅：
+
+* [select&#95;sequential&#95;consistency](/zh/reference/settings/session-settings/other#select_sequential_consistency)
+
 <div id="shared_merge_tree_sequential_consistency_initial_parts_update_backoff_ms">
   ## shared_merge_tree_sequential_consistency_initial_parts_update_backoff_ms {#shared_merge_tree_sequential_consistency_initial_parts_update_backoff_ms}
 </div>

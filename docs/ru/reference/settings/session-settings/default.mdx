@@ -13,17 +13,13 @@ import { VersionHistory } from "/snippets/ru/components/VersionHistory/VersionHi
 
 Эти настройки доступны в [system.settings](/ru/reference/system-tables/settings) и автоматически генерируются из [исходного кода](https://github.com/ClickHouse/ClickHouse/blob/master/src/Core/Settings.cpp).
 
-<div id="default_format">
-  ## default_format
-</div>
+## default_format {#default_format}
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.8"},{"label": ""},{"label": "Новая настройка формата по умолчанию, когда запрос не содержит предложения FORMAT."}]}]} />
 
 Задаёт формат результата запроса, если запрос не содержит предложения `FORMAT` и не применяется другое переопределение формата.
 
-<div id="default_materialized_view_sql_security">
-  ## default_materialized_view_sql_security
-</div>
+## default_materialized_view_sql_security {#default_materialized_view_sql_security}
 
 <SettingsInfoBlock type="SQLSecurityType" default_value="DEFINER" />
 
@@ -33,17 +29,13 @@ import { VersionHistory } from "/snippets/ru/components/VersionHistory/VersionHi
 
 Значение по умолчанию — `DEFINER`.
 
-<div id="default_max_bytes_in_join">
-  ## default_max_bytes_in_join
-</div>
+## default_max_bytes_in_join {#default_max_bytes_in_join}
 
 <SettingsInfoBlock type="UInt64" default_value="1000000000" />
 
 Максимальный размер правой таблицы, если требуется ограничение, но `max_bytes_in_join` не задан.
 
-<div id="default_normal_view_sql_security">
-  ## default_normal_view_sql_security
-</div>
+## default_normal_view_sql_security {#default_normal_view_sql_security}
 
 <SettingsInfoBlock type="SQLSecurityType" default_value="INVOKER" />
 
@@ -53,9 +45,25 @@ import { VersionHistory } from "/snippets/ru/components/VersionHistory/VersionHi
 
 Значение по умолчанию — `INVOKER`.
 
-<div id="default_table_engine">
-  ## default_table_engine
-</div>
+## default_streaming_table_sql_security {#default_streaming_table_sql_security}
+
+<SettingsInfoBlock type="SQLSecurityType" default_value="DEFINER" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "DEFINER"},{"label": "Новая настройка"}]}]} />
+
+Значение SQL SECURITY по умолчанию для новой таблицы потокового движка (`Kafka`, `RabbitMQ`, `NATS`, `Pulsar`, `FileLog`, `S3Queue`, `AzureQueue`), которая в фоновом режиме разбирает получаемые данные с правами своего определителя. Применяется, только если включена настройка сервера [`apply_default_sql_security_to_streaming_tables`](/ru/reference/settings/server-settings/settings/other#apply_default_sql_security_to_streaming_tables); в противном случае таблица, созданная без этой секции, ведёт себя так же, как с `INVOKER`. [Подробнее о безопасности SQL](/ru/reference/statements/create/view#sql_security).
+
+Таблица не может иметь определителя, если она получает источник данных или формат из [именованной коллекции](/ru/reference/statements/create/named-collection). При значении по умолчанию `DEFINER` запрос `CREATE TABLE` для такой таблицы завершается ошибкой; чтобы создать её, установите для этой настройки значение `INVOKER` либо задайте источник и формат в определении таблицы, а не в именованной коллекции.
+
+Возможные значения:
+
+* `DEFINER` — таблица получает `DEFINER = CURRENT_USER SQL SECURITY DEFINER`.
+* `INVOKER` — таблица получает `SQL SECURITY INVOKER` и разбирает данные без пользователя, поскольку фоновое потребление никем не инициируется.
+* `NONE` — таблица не получает секцию `SQL SECURITY`. Она разбирает данные так же, как с `INVOKER` (как и таблицы, созданные до появления этой секции), и её могут загрузить серверы более старых версий. Сама секция `SQL SECURITY NONE` этими движками не поддерживается.
+
+При использовании `ON CLUSTER` каждый хост проверяет, существует ли определитель новой таблицы, поэтому на хосте, где такого пользователя нет, запрос завершается ошибкой `UNKNOWN_USER`. Так происходит, например, когда пользователь определён только в `users.xml` хоста, на котором выполняется запрос. Чтобы этого избежать, храните пользователей в реплицируемом хранилище доступа или определите их на каждом хосте, укажите `DEFINER`, существующий на всех хостах, либо установите для настройки значение `INVOKER` или `NONE`.
+
+## default_table_engine {#default_table_engine}
 
 <SettingsInfoBlock type="DefaultTableEngine" default_value="MergeTree" />
 
@@ -113,9 +121,7 @@ ENGINE = Log
 └──────────────────────────────────────────────────────────────────────────┘
 ```
 
-<div id="default_temporary_table_engine">
-  ## default_temporary_table_engine
-</div>
+## default_temporary_table_engine {#default_temporary_table_engine}
 
 <SettingsInfoBlock type="DefaultTableEngine" default_value="Memory" />
 
@@ -149,9 +155,7 @@ ENGINE = Log
 └──────────────────────────────────────────────────────────────────────────┘
 ```
 
-<div id="default_view_definer">
-  ## default_view_definer
-</div>
+## default_view_definer {#default_view_definer}
 
 <SettingsInfoBlock type="String" default_value="CURRENT_USER" />
 

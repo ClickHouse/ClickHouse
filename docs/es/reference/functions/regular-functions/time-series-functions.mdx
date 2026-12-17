@@ -277,6 +277,46 @@ SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'ht
 └────────────┴───────────┴──────────────┴──────────────────────────────────────────────────────┘
 ```
 
+## timeSeriesDownsampleSortedArray {#timeSeriesDownsampleSortedArray}
+
+Introducido en: v26.12.0
+
+Conserva la última muestra de cada intervalo `(k * interval, (k + 1) * interval]`, contado desde la época Unix, y elimina las demás muestras.
+
+Las muestras son tuplas ordenadas por marca de tiempo cuyo primer elemento es la marca de tiempo. En las tuplas de la columna `histograms`
+de una tabla `TimeSeries`, el indicador de reinicio del contador de una muestra cuya muestra anterior se elimina se vuelve a detectar.
+
+Las reglas `TTL` generadas para el parámetro de configuración `samples_downsampling_periods` de una tabla `TimeSeries` utilizan esta función.
+
+**Sintaxis**
+
+```sql
+timeSeriesDownsampleSortedArray(sorted_samples, interval)
+```
+
+**Argumentos**
+
+* `sorted_samples` — Muestras ordenadas por marca de tiempo; tuplas cuyo primer elemento es la marca de tiempo. [`Array(Tuple(DateTime64, ...))`](/es/reference/data-types/array) o [`Array(Tuple(DateTime, ...))`](/es/reference/data-types/array) o [`Array(Tuple(UInt32, ...))`](/es/reference/data-types/array)
+* `interval` — Duración de los intervalos en segundos; debe ser una constante positiva. [`(U)Int8/16/32/64`](/es/reference/data-types/int-uint)
+
+**Valor devuelto**
+
+La última muestra de cada intervalo, con el mismo tipo que `sorted_samples`. [`Array(Tuple(T1, ...))`](/es/reference/data-types/array)
+
+**Ejemplos**
+
+**Ejemplo de uso**
+
+```sql title=Query
+SELECT timeSeriesDownsampleSortedArray([(1501, 66.), (1502, 67.), (1508, 68.), (1512, 69.)]::Array(Tuple(UInt32, Float64)), 6) AS result
+```
+
+```response title=Response
+┌─result────────────────┐
+│ [(1502,67),(1512,69)] │
+└───────────────────────┘
+```
+
 ## timeSeriesExtractTag {#timeSeriesExtractTag}
 
 Introducido en: v26.1.0

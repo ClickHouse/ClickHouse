@@ -277,6 +277,46 @@ SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'ht
 └────────────┴───────────┴──────────────┴──────────────────────────────────────────────────────┘
 ```
 
+## timeSeriesDownsampleSortedArray {#timeSeriesDownsampleSortedArray}
+
+引入版本：v26.12.0
+
+以 Unix 纪元为起点，保留每个时间间隔 `(k * interval, (k + 1) * interval]` 内的最后一个样本，并删除其余样本。
+
+样本为按时间戳排序的元组，其第一个元素即时间戳。对于 `TimeSeries` 表中 `histograms` 列的元组，
+若某个样本的前一个样本被删除，则会重新检测该样本的计数器重置提示。
+
+`TimeSeries` 表的 `samples_downsampling_periods` 设置所生成的 `TTL` 规则会使用此函数。
+
+**语法**
+
+```sql
+timeSeriesDownsampleSortedArray(sorted_samples, interval)
+```
+
+**参数**
+
+* `sorted_samples` — 按时间戳排序的样本，每个样本为一个元组，其第一个元素为时间戳。[`Array(Tuple(DateTime64, ...))`](/zh/reference/data-types/array) 或 [`Array(Tuple(DateTime, ...))`](/zh/reference/data-types/array) 或 [`Array(Tuple(UInt32, ...))`](/zh/reference/data-types/array)
+* `interval` — 时间间隔的长度 (单位：秒) ，必须为正的常量。[`(U)Int8/16/32/64`](/zh/reference/data-types/int-uint)
+
+**返回值**
+
+每个时间间隔内的最后一个样本，类型与 `sorted_samples` 相同。[`Array(Tuple(T1, ...))`](/zh/reference/data-types/array)
+
+**示例**
+
+**使用示例**
+
+```sql title=Query
+SELECT timeSeriesDownsampleSortedArray([(1501, 66.), (1502, 67.), (1508, 68.), (1512, 69.)]::Array(Tuple(UInt32, Float64)), 6) AS result
+```
+
+```response title=Response
+┌─result────────────────┐
+│ [(1502,67),(1512,69)] │
+└───────────────────────┘
+```
+
 ## timeSeriesExtractTag {#timeSeriesExtractTag}
 
 引入版本：v26.1.0

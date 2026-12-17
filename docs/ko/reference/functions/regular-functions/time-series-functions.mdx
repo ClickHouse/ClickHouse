@@ -276,6 +276,46 @@ SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'ht
 └────────────┴───────────┴──────────────┴──────────────────────────────────────────────────────┘
 ```
 
+## timeSeriesDownsampleSortedArray {#timeSeriesDownsampleSortedArray}
+
+도입 버전: v26.12.0
+
+유닉스 에포크부터 계산한 각 인터벌 `(k * interval, (k + 1) * interval]`의 마지막 샘플만 유지하고 나머지 샘플은 제거합니다.
+
+샘플은 타임스탬프 기준으로 정렬된 튜플(tuples)이며, 각 튜플의 첫 번째 요소는 타임스탬프입니다. `TimeSeries` 테이블의 `histograms` 컬럼에 있는 튜플(tuples)에서는
+직전 샘플이 제거된 샘플의 카운터 초기화 힌트를 다시 감지합니다.
+
+`TimeSeries` 테이블의 `samples_downsampling_periods` 설정에 따라 생성되는 `TTL` 규칙에서 이 함수를 사용합니다.
+
+**구문**
+
+```sql
+timeSeriesDownsampleSortedArray(sorted_samples, interval)
+```
+
+**인수**
+
+* `sorted_samples` — 타임스탬프 기준으로 정렬된 샘플이며, 첫 번째 요소가 타임스탬프인 튜플(tuples)입니다. [`Array(Tuple(DateTime64, ...))`](/ko/reference/data-types/array) 또는 [`Array(Tuple(DateTime, ...))`](/ko/reference/data-types/array) 또는 [`Array(Tuple(UInt32, ...))`](/ko/reference/data-types/array)
+* `interval` — 초 단위의 인터벌 길이이며, 양의 상수여야 합니다. [`(U)Int8/16/32/64`](/ko/reference/data-types/int-uint)
+
+**반환 값**
+
+각 인터벌의 마지막 샘플을 `sorted_samples`와 동일한 타입으로 반환합니다. [`Array(Tuple(T1, ...))`](/ko/reference/data-types/array)
+
+**예시**
+
+**사용 예시**
+
+```sql title=Query
+SELECT timeSeriesDownsampleSortedArray([(1501, 66.), (1502, 67.), (1508, 68.), (1512, 69.)]::Array(Tuple(UInt32, Float64)), 6) AS result
+```
+
+```response title=Response
+┌─result────────────────┐
+│ [(1502,67),(1512,69)] │
+└───────────────────────┘
+```
+
 ## timeSeriesExtractTag {#timeSeriesExtractTag}
 
 도입 버전: v26.1.0

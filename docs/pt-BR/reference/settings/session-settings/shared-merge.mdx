@@ -13,6 +13,25 @@ import { VersionHistory } from "/snippets/pt-BR/components/VersionHistory/Versio
 
 Estas configurações estão disponíveis em [system.settings](/pt-BR/reference/system-tables/settings) e são autogeradas a partir do [código-fonte](https://github.com/ClickHouse/ClickHouse/blob/master/src/Core/Settings.cpp).
 
+## shared_merge_tree_max_replica_delay_for_sequential_consistency {#shared_merge_tree_max_replica_delay_for_sequential_consistency}
+
+<SettingsInfoBlock type="UInt64" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "0"},{"label": "A alteração recebeu backport para a 26.12 e está registrada lá."}]}, {"id": "row-2","items": [{"label": "26.12"},{"label": "0"},{"label": "Nova configuração."}]}]} />
+
+Força a consistência sequencial (como se `select_sequential_consistency` estivesse habilitado) em consultas `SELECT` executadas em uma réplica cujo atraso de replicação seja maior ou igual a este valor, em segundos.
+
+Isso permite manter `select_sequential_consistency` desabilitado para evitar a requisição síncrona ao ZooKeeper em réplicas atualizadas e, ainda assim, obter leituras consistentes em réplicas que ficaram defasadas.
+
+Valores possíveis:
+
+* Inteiro positivo - uma réplica com atraso de pelo menos esse número de segundos faz leituras com consistência sequencial.
+* 0 - O atraso da réplica não é verificado.
+
+Veja também:
+
+* [select&#95;sequential&#95;consistency](/pt-BR/reference/settings/session-settings/other#select_sequential_consistency)
+
 ## shared_merge_tree_sequential_consistency_initial_parts_update_backoff_ms {#shared_merge_tree_sequential_consistency_initial_parts_update_backoff_ms}
 
 <SettingsInfoBlock type="UInt64" default_value="50" />

@@ -675,6 +675,14 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 
 Количество соединений с Distributed Cache, используемых в данный момент
 
+### DistrCacheUsedConnectionsForBackgroundOperations {#distrcacheusedconnectionsforbackgroundoperations}
+
+Количество используемых в данный момент соединений с Distributed Cache, которые удерживаются слияниями, мутациями и другими операциями, выполняемыми вне запросов
+
+### DistrCacheUsedConnectionsForQueries {#distrcacheusedconnectionsforqueries}
+
+Количество используемых в данный момент соединений с Distributed Cache, удерживаемых запросами
+
 ### DistrCacheWriteBuffers {#distrcachewritebuffers}
 
 Количество буферов записи в Distributed Cache
@@ -1366,6 +1374,18 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 ### MergeTreeFetchPartitionThreadsScheduled {#mergetreefetchpartitionthreadsscheduled}
 
 Количество операций загрузки частей в ALTER TABLE FETCH PARTITION, находящихся в очереди или выполняющихся
+
+### MergeTreeIndexAnalysisThreads {#mergetreeindexanalysisthreads}
+
+Количество потоков в пуле потоков, используемом для анализа индексов частей MergeTree на воркерах без сохранения состояния.
+
+### MergeTreeIndexAnalysisThreadsActive {#mergetreeindexanalysisthreadsactive}
+
+Количество потоков в пуле потоков для анализа индексов частей MergeTree на воркерах без сохранения состояния, выполняющих задачу.
+
+### MergeTreeIndexAnalysisThreadsScheduled {#mergetreeindexanalysisthreadsscheduled}
+
+Количество заданий, находящихся в очереди или выполняющихся в пуле потоков, который используется для анализа индексов частей MergeTree на воркерах без сохранения состояния.
 
 ### MergeTreeOutdatedPartsLoaderThreads {#mergetreeoutdatedpartsloaderthreads}
 
@@ -2459,13 +2479,21 @@ materialized view Number с периодическим обновлением (R
 
 Число созданных временных файлов
 
+### TransactionLatestSnapshot {#transactionlatestsnapshot}
+
+Последний CSN, загруженный из журнала транзакций; используется как `start_csn` в TID новой транзакции
+
 ### TransactionLogEntries {#transactionlogentries}
 
-Количество записей в журнале транзакций (`/log`) на момент последнего получения списка
+Количество записей о коммитах в журнале транзакций (`/log`), загруженных этой репликой
 
 ### TransactionsRunning {#transactionsrunning}
 
 Количество выполняющихся транзакций, начатых на этой реплике
+
+### TransactionWatermark {#transactionwatermark}
+
+Глобальная водяная метка; снимок, из которого читает данные новая транзакция
 
 ### TransactionWatermarkLag {#transactionwatermarklag}
 

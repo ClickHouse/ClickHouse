@@ -532,6 +532,84 @@ SELECT sum(number) FROM (SELECT number FROM test_table LIMIT 100);
 └─────────────┘
 ```
 
+### キー付き再帰 {#keyed-recursion}
+
+デフォルトでは、再帰 `CTE` はナイーブに評価されます。つまり、各ステップで作業テーブル全体から行を再導出し、結果はすべてのステップの連結となります。そのため、循環を含むデータに対する再帰クエリは自然には終了せず、明示的に対策する必要があります ([サイクル検出](#cycle-detection)を参照) 。
+
+バージョン 27.1 以降では、任意指定の `USING KEY (<key columns>)` 修飾子を使用すると、`CTE` がキー付き (セミナイーブ) 評価に切り替わります。この機能は実験的であり、設定 `enable_keyed_recursive_cte` を有効にする必要があります。
+
+* 再帰では、キーごとに 1 行が蓄積されます。プロデュースされた行のキーがすでに蓄積済みの場合、蓄積済みの行はその行で置換されます。1 つのステップ内で同じキーを持つ複数の行がプロデュースされた場合は、最後にプロデュースされた行が保持されます。どの行が最後になるかが明確に定まるのは、再帰メンバーが `ORDER BY` で結果を並べ替えている場合のみです。そうでない場合、異なる再帰メンバーや並列ストリームからの行は任意の順序でプロデュースされる可能性があります。
+* 蓄積されたステートを実際に変更した行のみが次のステップの作業テーブルを構成するため、変更なしで再導出された行は伝播されません。これにより、循環ガードがなくても、循環を含むデータに対する再帰が終了します。
+* `CTE` の結果は、各ステップの連結ではなく、収束時点で蓄積されているキー付きテーブルです。
+* 蓄積されたステートは、`<cte_name>_settled` という名前で再帰メンバーにも公開されます。これにより、再帰メンバーは候補行を現在蓄積されている行と比較し、改善にならない行を除外できます。
+
+キーカラムは非再帰項のプロジェクションカラムのサブセットである必要があり、また `CTE` は実際に再帰的でなければなりません。これらを満たさない場合は `BAD_ARGUMENTS` が送出されます。プロデュースされた行は蓄積済みの行と異なる場合にのみ伝播されるため、`CTE` のすべてのカラムは、値の等値比較が可能な型でなければなりません。集約関数の状態 (`Tuple`、`Array`、`Map`、`Variant` の内部にあるものも含む) は `ILLEGAL_TYPE_OF_ARGUMENT` で拒否されます。値の型が実行時にしか判明しない `Dynamic` と `JSON` も同様です。代わりに `finalizeAggregation` の結果を保持してください。
+
+その他の注意点は以下のとおりです。
+
+* `<cte_name>_settled` という名前は再帰メンバーのスコープに注入されるため、再帰メンバー内では同名のテーブルや `CTE` が隠蔽されます。
+* デフォルトの評価とは異なり、キー付き評価は収束するまで行を一切生成しないため、外側のクエリの `LIMIT` で再帰を早期に打ち切ることはできません。
+* 再帰メンバー内のスカラーサブクエリは再帰の開始前に一度だけ評価されるため、作業テーブルや `<cte_name>_settled` を読み取ることはできず、`UNSUPPORTED_METHOD` が送出されます。`execute_exists_as_scalar_subquery` が有効 (デフォルト) な場合の `EXISTS` も同様です。代わりに、各ステップのステートを読み取れる `IN` または `JOIN` を使用してください。
+
+**例:** 循環グラフにおける到達可能性
+
+```sql
+SET enable_keyed_recursive_cte = 1;
+
+CREATE TABLE edges (u UInt64, v UInt64) ENGINE = Memory;
+INSERT INTO edges VALUES (1, 2), (2, 3), (3, 1), (3, 4);
+
+WITH RECURSIVE reach USING KEY (node) AS
+(
+    SELECT 1 :: UInt64 AS node
+    UNION ALL
+    SELECT e.v AS node FROM reach r INNER JOIN edges e ON e.u = r.node
+)
+SELECT node FROM reach ORDER BY node;
+```
+
+```text
+┌─node─┐
+│    1 │
+│    2 │
+│    3 │
+│    4 │
+└──────┘
+```
+
+**例:** 最短パス — `<cte_name>_settled` を使用して改善しない候補を棄却する
+
+述語は、そのステップより前に蓄積されたステートと候補を比較するため、1 つのステップ内で同じノードに対する複数の候補がこれを通過する場合があります。`ORDER BY cost DESC` を指定すると、それらのうち最もコストの低いものが最後に生成されるため、その候補が保持されます。
+
+```sql
+SET enable_keyed_recursive_cte = 1;
+
+CREATE TABLE w_edges (u UInt64, v UInt64, w Float64) ENGINE = Memory;
+INSERT INTO w_edges VALUES (1, 2, 1), (2, 3, 1), (1, 3, 5), (3, 4, 1), (1, 4, 10);
+
+WITH RECURSIVE sp USING KEY (node) AS
+(
+    SELECT 1 :: UInt64 AS node, 0 :: Float64 AS cost
+    UNION ALL
+    SELECT e.v AS node, s.cost + e.w AS cost
+    FROM sp s
+    INNER JOIN w_edges e ON e.u = s.node
+    LEFT JOIN sp_settled st ON st.node = e.v
+    WHERE s.cost + e.w < if(st.node = 0, 1e308, st.cost)
+    ORDER BY cost DESC
+)
+SELECT node, cost FROM sp ORDER BY node;
+```
+
+```text
+┌─node─┬─cost─┐
+│    1 │    0 │
+│    2 │    1 │
+│    3 │    2 │
+│    4 │    3 │
+└──────┴──────┘
+```
+
 ## 末尾のカンマ {#trailing-comma}
 
 `WITH`句では、最後の要素の後にもカンマを付けられます。

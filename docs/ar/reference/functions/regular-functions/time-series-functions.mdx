@@ -277,6 +277,46 @@ SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'ht
 └────────────┴───────────┴──────────────┴──────────────────────────────────────────────────────┘
 ```
 
+## timeSeriesDownsampleSortedArray {#timeSeriesDownsampleSortedArray}
+
+أُضيف في: v26.12.0
+
+تحتفظ بآخر عينة في كل فاصل زمني `(k * interval, (k + 1) * interval]` بدءًا من حقبة Unix، وتحذف بقية العينات.
+
+العينات صفوف مرتبة مرتّبة حسب الطابع الزمني، ويكون العنصر الأول في كل منها هو الطابع الزمني. وبالنسبة إلى الصفوف المرتبة في العمود `histograms`
+من جدول `TimeSeries`، يُعاد اكتشاف تلميح إعادة تعيين العداد لكل عينة حُذفت العينة التي تسبقها.
+
+تستخدم هذه الدالةَ قواعدُ `TTL` المُولَّدة للإعداد `samples_downsampling_periods` في جدول `TimeSeries`.
+
+**الصيغة**
+
+```sql
+timeSeriesDownsampleSortedArray(sorted_samples, interval)
+```
+
+**الوسيطات**
+
+* `sorted_samples` — عينات مرتّبة حسب الطابع الزمني، وهي صفوف مرتبة يكون العنصر الأول فيها هو الطابع الزمني. [`Array(Tuple(DateTime64, ...))`](/ar/reference/data-types/array) أو [`Array(Tuple(DateTime, ...))`](/ar/reference/data-types/array) أو [`Array(Tuple(UInt32, ...))`](/ar/reference/data-types/array)
+* `interval` — طول الفترات الزمنية بالثواني، وهو ثابت موجب. [`(U)Int8/16/32/64`](/ar/reference/data-types/int-uint)
+
+**القيمة المعادة**
+
+آخر عينة في كل فاصل زمني، وتكون من نوع `sorted_samples` نفسه. [`Array(Tuple(T1, ...))`](/ar/reference/data-types/array)
+
+**أمثلة**
+
+**مثال على الاستخدام**
+
+```sql title=Query
+SELECT timeSeriesDownsampleSortedArray([(1501, 66.), (1502, 67.), (1508, 68.), (1512, 69.)]::Array(Tuple(UInt32, Float64)), 6) AS result
+```
+
+```response title=Response
+┌─result────────────────┐
+│ [(1502,67),(1512,69)] │
+└───────────────────────┘
+```
+
 ## timeSeriesExtractTag {#timeSeriesExtractTag}
 
 أُضيف في: v26.1.0

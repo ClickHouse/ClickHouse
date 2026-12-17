@@ -144,7 +144,7 @@ SETTINGS filesystem_cache_name = 'cache_for_azure', enable_filesystem_cache = 1;
 
 `wildcard`: ファイルパス内の `{_partition_id}` ワイルドカードを実際のパーティションキーに置き換えます。読み取りはサポートされていません。パスに `{_partition_id}` が含まれる場合、デフォルトで選択されます。
 
-`partition_strategy` が設定されていない場合、別の glob を含むパスではパーティション方式は使用されず、`PARTITION BY` は無視されます。glob を含まないパスでは、`file_like_engine_default_partition_strategy` が `hive` の場合は `hive` が使用され、それ以外の場合はパーティション方式は使用されません。
+`partition_strategy` が設定されていない場合、別の glob を含むパスではパーティション方式は使用されず、`PARTITION BY` は無視されます。glob を含まないパスでは、`file_like_engine_default_partition_strategy` が `hive` の場合は `hive` が使用され、それ以外の場合はパーティション方式は使用されません。ロード時、`partition_strategy` を持たず、かつ glob を含まないパスを持つ保存済みの定義は、バージョン 26.6 より前のバージョンでしか作成できなかったもの (たとえばパーティションキーが `Nullable` カラムである場合) であれば、バージョン 26.6 より前に作成されたテーブルと同様に、パーティション方式を使用しません。それ以外の場合は `hive` が使用されます。
 
 `hive` は、読み取りと書き込みに Hive スタイルのパーティション化を実装します。読み取りは再帰的な glob パターンを使用して行われ、Hive エコシステムの慣例に従って隠しパス (`_` または `.` で始まるセグメント。例: `_temporary/`、`.spark-staging-<id>/`、`_SUCCESS`) はスキップされます。書き込みでは、次のフォーマットでファイルが生成されます: `<prefix>/<key1=val1/key2=val2...>/<snowflakeid>.<toLower(file_format)>`。
 

@@ -14,7 +14,7 @@ Le moteur de base de données Backup permet d’attacher instantanément une tab
 Le moteur de base de données Backup fonctionne avec les sauvegardes incrémentielles et non incrémentielles.
 
 <div id="creating-a-database">
-  ## Création d’une base de données
+  ## Création d’une base de données {#creating-a-database}
 </div>
 
 ```sql
@@ -29,8 +29,12 @@ La destination de sauvegarde peut être toute [destination](/fr/concepts/feature
 * `database_name_inside_backup` — Nom de la base de données dans la sauvegarde.
 * `backup_destination` — Destination de sauvegarde.
 
+## Paramètres {#settings}
+
+* `backup_metadata_sha256` — Le SHA-256 du fichier de métadonnées (`.backup`) de la sauvegarde et de chacune de ses sauvegardes de base, en hexadécimal minuscule, séparés par des virgules, celui de la sauvegarde en premier. Il est défini par le serveur lors de la création de la base de données, à partir des sauvegardes qu’il a ouvertes avec les droits de l’utilisateur qui crée la base de données, et il est affiché par `SHOW CREATE DATABASE`. La base de données n’ouvre ensuite que ces sauvegardes : si sa destination en contient d’autres, par exemple parce qu’une collection nommée de la destination a été modifiée, que la sauvegarde a été recréée au même path ou que son fichier de métadonnées a été écrasé, le rattachement de la base de données échoue avec `BACKUP_METADATA_MISMATCH`, et au démarrage du serveur, la base de données est chargée sans tables. Recréez la base de données pour lire les nouvelles sauvegardes. Si le paramètre est spécifié dans `CREATE DATABASE`, il doit correspondre aux sauvegardes présentes dans la destination. Une base de données créée par un serveur qui ne prend pas en charge ce paramètre n’en dispose pas et ouvre tout ce que contient sa destination.
+
 <div id="usage-example">
-  ## Exemple d&#39;utilisation
+  ## Exemple d&#39;utilisation {#usage-example}
 </div>
 
 Prenons un exemple avec une destination de sauvegarde `Disk`. Commençons par configurer le disque de sauvegarde dans `storage.xml` :

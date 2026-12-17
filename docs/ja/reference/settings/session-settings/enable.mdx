@@ -145,13 +145,13 @@ AMAC は `enable_software_prefetch_in_join` の設定にかかわらず、ハッ
 
 ## enable_elasticsearch {#enable_elasticsearch}
 
-<ExperimentalBadge />
+<BetaBadge />
 
 <SettingsInfoBlock type="Bool" default_value="0" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "実験的な Elasticsearch インテグレーション（`Elasticsearch` テーブルエンジンおよび `elasticsearch` テーブル関数）の利用可否を制御する新しい設定。"}]}, {"id": "row-2","items": [{"label": "26.10"},{"label": "0"},{"label": "実験的な Elasticsearch インテグレーション（`Elasticsearch` テーブルエンジンおよび `elasticsearch` テーブル関数）の利用可否を制御する新しい設定。"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "0"},{"label": "Elasticsearch インテグレーションがベータに移行しました。"}]}, {"id": "row-2","items": [{"label": "26.11"},{"label": "0"},{"label": "実験的な Elasticsearch インテグレーション（`Elasticsearch` テーブルエンジンおよび `elasticsearch` テーブル関数）の利用可否を制御する新しい設定。"}]}, {"id": "row-3","items": [{"label": "26.10"},{"label": "0"},{"label": "実験的な Elasticsearch インテグレーション（`Elasticsearch` テーブルエンジンおよび `elasticsearch` テーブル関数）の利用可否を制御する新しい設定。"}]}]} />
 
-実験的な Elasticsearch インテグレーション (`Elasticsearch` テーブルエンジンおよび `elasticsearch` テーブル関数) を有効化します。
+Elasticsearch インテグレーション (`Elasticsearch` テーブルエンジンおよび `elasticsearch` テーブル関数) を有効化します。
 
 ## enable_eval_table_function {#enable_eval_table_function}
 
@@ -384,6 +384,16 @@ SET dialect = 'clickhouse_json';
 この設定を有効にすると、型ヒントの追加または変更のみを行う `ALTER TABLE ... MODIFY COLUMN json JSON(path TypeName)` は
 メタデータのみの操作になります。既存のパーツでは型ヒントがクエリ時に適用され、
 履歴データを書き換える代わりに、データ挿入時およびバックグラウンドマージ時にマテリアライズされます。
+
+## enable_keyed_recursive_cte {#enable_keyed_recursive_cte}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "0"},{"label": "再帰 CTE の実験的な `USING KEY` 修飾子の利用可否を制御する新しい設定。"}]}]} />
+
+再帰的な共通テーブル式 (`WITH RECURSIVE name USING KEY (columns) AS (...)`) の実験的な `USING KEY` 修飾子を有効にします。この修飾子を使用すると、再帰の評価方式がキー付き (semi-naive) 評価に切り替わります。
 
 ## enable_kusto_dialect {#enable_kusto_dialect}
 

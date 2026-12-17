@@ -40,7 +40,7 @@ CREATE DATABASE database_name ENGINE = Replicated('zookeeper_name_configured_in_
 
 使用 `Replicated` 数据库的 DDL 查询与 [ON CLUSTER](/zh/reference/statements/distributed-ddl) 查询的工作方式类似，但也有一些细微差别。
 
-首先，DDL 请求会先尝试在 initiator (最初接收用户请求的主机) 上执行。如果请求未能完成，用户会立即收到错误，其他主机不会再尝试执行。如果请求已在 initiator 上成功完成，那么其他所有主机都会自动重试，直到执行成功为止。initiator 会尝试等待其他主机上的查询执行完成 (等待时间不超过 [distributed&#95;ddl&#95;task&#95;timeout](/zh/reference/settings/session-settings/distributed-ddl#distributed_ddl_task_timeout)) ，并返回一张包含各主机查询执行状态的表。
+首先，DDL 请求会先尝试在 发起服务器 (最初接收用户请求的主机) 上执行。如果请求未能完成，用户会立即收到错误，其他主机不会再尝试执行。如果请求已在 发起服务器 上成功完成，那么其他所有主机都会自动重试，直到执行成功为止。发起服务器 会尝试等待其他主机上的查询执行完成 (等待时间不超过 [distributed&#95;ddl&#95;task&#95;timeout](/zh/reference/settings/session-settings/distributed-ddl#distributed_ddl_task_timeout)) ，并返回一张包含各主机查询执行状态的表。
 
 发生错误时的行为由 [distributed&#95;ddl&#95;output&#95;mode](/zh/reference/settings/session-settings/distributed-ddl#distributed_ddl_output_mode) 设置控制。对于 `Replicated` 数据库，最好将其设置为 `null_status_on_timeout` —— 也就是说，如果某些主机未能在 [distributed&#95;ddl&#95;task&#95;timeout](/zh/reference/settings/session-settings/distributed-ddl#distributed_ddl_task_timeout) 时间内执行完请求，则不要抛出异常，而是在表中将它们的状态显示为 `NULL`。
 
@@ -49,6 +49,8 @@ CREATE DATABASE database_name ENGINE = Replicated('zookeeper_name_configured_in_
 创建数据库的新副本时，该副本会自行创建表。如果某个副本长时间不可用，导致落后于复制日志，它会将本地元数据与 ZooKeeper 中的当前元数据进行比对，把带数据的多余表移动到一个单独的非复制表数据库中 (以免误删多余内容) ，创建缺失的表，并在表已重命名时更新表名。数据复制是在 `ReplicatedMergeTree` 级别进行的，也就是说，如果表不是复制表，数据就不会被复制 (数据库只负责元数据) 。
 
 允许使用 [`ALTER TABLE FREEZE|ATTACH|FETCH|DROP|DROP DETACHED|DETACH PARTITION|PART`](/zh/reference/statements/alter/partition) 查询，但这些操作不会被复制。数据库引擎只会在当前副本上添加/拉取/移除分区/分片。不过，如果表本身使用的是 Replicated 表引擎，那么在使用 `ATTACH` 之后，数据仍会被复制。
+
+当查询需要被复制时，[`MOVE PARTITION ... TO TABLE`](/zh/reference/statements/alter/partition#move-partition-to-table) 和 [`REPLACE PARTITION ... FROM`](/zh/reference/statements/alter/partition#replace-partition) 所涉及的另一张表必须位于同一数据库中：其他数据库中的表在每个副本上都是各不相同的表，因此此类查询会被拒绝。
 
 如果你只需要配置集群，而不维护表复制，请参阅 [Cluster Discovery](/zh/guides/oss/deployment-and-scaling/cluster-discovery) 功能。
 

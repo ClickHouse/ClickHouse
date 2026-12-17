@@ -270,6 +270,24 @@ Le nombre de lignes dans un message RabbitMQ dépend du fait que le format soit 
 * Pour les formats orientés lignes, le nombre de lignes dans un message RabbitMQ peut être contrôlé en définissant `rabbitmq_max_rows_per_message`.
 * Pour les formats orientés blocs, il n’est pas possible de diviser un bloc en parties plus petites, mais le nombre de lignes dans un bloc peut être contrôlé par le paramètre général [max&#95;block&#95;size](/fr/reference/settings/session-settings/max#max_block_size).
 
+## Sécurité SQL {#sql-security}
+
+La table analyse en arrière-plan les données qu&#39;elle consomme avec les droits de son définisseur, de la même manière qu&#39;une [vue matérialisée](/fr/reference/statements/create/view#sql_security) exécute sa requête. Ce point est important pour les formats qui évaluent des expressions, comme `Values`. La clause se place après le moteur et ses paramètres :
+
+```sql
+CREATE TABLE t (...) ENGINE = RabbitMQ(...) [SETTINGS ...] [DEFINER = { user | CURRENT_USER }] [SQL SECURITY { DEFINER | INVOKER }]
+```
+
+* `SQL SECURITY DEFINER` — les données sont analysées avec les droits d’accès du définisseur. Les paramètres de format proviennent de la table et du serveur, et non du settings profile du définisseur ; les mêmes données sont donc analysées de la même manière quel que soit le définisseur.
+* `SQL SECURITY INVOKER` — les données sont analysées sans utilisateur, car personne n’invoque la consommation en arrière-plan ; les expressions SQL qu’elles contiennent, par exemple dans le format `Values`, ne sont donc pas interprétées : seuls les littéraux sont acceptés.
+* `SQL SECURITY NONE` n’est pas pris en charge.
+
+Une table sans cette clause, par exemple une table créée avant la version 26.12, analyse les données sans utilisateur, comme avec `SQL SECURITY INVOKER`. Une nouvelle table ne reçoit cette clause par défaut que si le paramètre du serveur [`apply_default_sql_security_to_streaming_tables`](/fr/reference/settings/server-settings/settings/other#apply_default_sql_security_to_streaming_tables) est activé : elle reçoit alors [`default_streaming_table_sql_security`](/fr/reference/settings/session-settings/default#default_streaming_table_sql_security), c’est-à-dire `DEFINER = CURRENT_USER SQL SECURITY DEFINER`.
+
+Un `SELECT` direct sur la table analyse les données avec les droits de l’utilisateur qui l’exécute. `ALTER TABLE ... MODIFY SQL SECURITY` modifie la clause. Un utilisateur ne peut pas être supprimé tant qu’il est le définisseur d’une table, sauf s’il s’agit d’une table d’une base de données `Ordinary`, qui cesse alors toute consommation. Un serveur en version 26.11 ou antérieure ne peut pas charger une table comportant cette clause.
+
+Une table ne peut pas avoir de définisseur si elle tire la source des données (adresse, topic ou chemin), le format ou le schéma d’une [collection nommée](/fr/reference/statements/create/named-collection) : définissez-les dans la définition de table, afin que `ALTER NAMED COLLECTION` ne puisse pas modifier ce qui est analysé au nom du définisseur. Une table stockée avec un définisseur qui les tire de la collection se charge, mais analyse les données sans utilisateur.
+
 ## Durabilité des données en cas de coupure d’alimentation {#data-durability}
 
 Le moteur `RabbitMQ` peut perdre silencieusement des lignes déjà consommées si le cache de pages du système d’exploitation est perdu avant que les données insérées ne soient écrites sur le disque. Après l’envoi d’un lot vers les vues matérialisées dépendantes, le consommateur envoie `basic.ack` au broker, ce qui lui permet de supprimer ces messages. Toutefois, les lignes insérées ne deviennent durables qu’une fois la part cible synchronisée sur le disque, ce qui ne se produit pas de manière synchrone par défaut (`fsync_after_insert = 0`). Si le cache de pages est perdu après l’accusé de réception, mais avant la synchronisation sur le disque de la part cible, le broker a déjà supprimé les messages et le consommateur les ignore lors de la reconnexion : les lignes sont donc perdues sans erreur et `count()` est simplement inférieur. Un simple arrêt forcé du processus ne révèle pas ce problème, car le kernel conserve le cache de pages et finit par l’écrire sur le disque. En revanche, la perte du cache de pages le révèle ; par exemple, en cas de coupure d’alimentation au niveau du périphérique ou de réinitialisation non propre de l’hôte ou du kernel.

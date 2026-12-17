@@ -98,6 +98,22 @@ import SettingsInfoBlock from "/snippets/ar/components/SettingsInfoBlock/Setting
 
 <SettingsInfoBlock type="UInt64" default_value="100" changeable_without_restart="No" />الحد الأقصى للعدد الإجمالي للخيوط المستخدمة في فك ترميز ملفات البيان الخاصة ببيانات Iceberg. تم إهمال هذا الإعداد ولم يعد له أي تأثير، إذ تتم قراءة ملفات البيان الخاصة بـ Iceberg في مجمّع خيوط الإدخال والإخراج.
 
+## max_index_analysis_thread_pool_free_size {#max_index_analysis_thread_pool_free_size}
+
+<SettingsInfoBlock type="UInt64" default_value="0" changeable_without_restart="Yes" />
+
+إذا تجاوز عدد خيوط التنفيذ **الخاملة** في مجمّع خيوط المخصّص لتحليل الفهرس القيمة `max_index_analysis_thread_pool_free_size`، فسيحرّر ClickHouse الموارد التي تشغلها خيوط التنفيذ الخاملة ويقلّص حجم المجمّع. ويمكن إنشاء خيوط التنفيذ مجددًا عند الحاجة.
+
+## max_index_analysis_thread_pool_size {#max_index_analysis_thread_pool_size}
+
+<SettingsInfoBlock type="UInt64" default_value="0" changeable_without_restart="Yes" />
+
+يستخدم ClickHouse خيوط التنفيذ من مجمّع خيوط المخصّص لتحليل الفهرس، وذلك لتحليل فهارس أجزاء بيانات MergeTree بالتوازي على stateless worker. ويحدّد `max_index_analysis_thread_pool_size` الحد الأقصى لعدد خيوط التنفيذ في هذا المجمّع، وهو مشترك بين جميع الاستعلامات.
+
+<Note>
+  تعني القيمة `0` ضعف عدد أنوية وحدة المعالجة المركزية.
+</Note>
+
 ## max_keep_alive_requests {#max_keep_alive_requests}
 
 <SettingsInfoBlock type="UInt64" default_value="10000" changeable_without_restart="لا" />

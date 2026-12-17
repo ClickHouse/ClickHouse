@@ -1012,8 +1012,9 @@ SELECT currentQueryID();
 
 Introduite dans : v26.8.0
 
-Renvoie l’URL de la requête HTTP (chemin et chaîne de requête) ayant déclenché la requête.
+Renvoie l’URL de la requête HTTP (chemin et chaîne de requête) ayant déclenché la requête, telle que le client l’a envoyée.
 Renvoie une chaîne vide si la requête n’a pas été effectuée via HTTP.
+Les identifiants transmis dans l’URL, comme le paramètre `password`, sont également renvoyés.
 
 Utile, en combinaison avec les gestionnaires HTTP définis en SQL (`CREATE HANDLER`), pour extraire les paramètres
 intégrés au chemin de la requête.
@@ -5178,7 +5179,7 @@ SELECT pg_table_is_visible(0)
 └────────────────────────┘
 ```
 
-## planToASCII {#planToASCII}
+## planToString {#planToString}
 
 Introduit dans : v26.12.0
 
@@ -5191,7 +5192,7 @@ Un plan vide, comme celui d&#39;une ligne `QueryStart`, génère une chaîne vid
 **Syntaxe**
 
 ```sql
-planToASCII(query_plan)
+planToString(query_plan)
 ```
 
 **Arguments**
@@ -5210,7 +5211,7 @@ Le plan de requête sous forme d&#39;arborescence textuelle. [`String`](/fr/refe
 SELECT count() FROM numbers(1000) WHERE number % 3 = 0 SETTINGS log_query_plans = 1 FORMAT Null;
 SYSTEM FLUSH LOGS query_log;
 
-SELECT planToASCII(query_plan)
+SELECT planToString(query_plan)
 FROM system.query_log
 WHERE type = 'QueryFinish' AND query_plan::String != '{}'
 ORDER BY event_time_microseconds DESC

@@ -1361,6 +1361,8 @@ EXPLAIN WHATIF [empirical = 0] SELECT ...
 * `projection_scan_budget_rows` — 프로젝션을 추정할 때 그래뉼 샘플링으로 전환하기 전까지 읽을 수 있는 최대 행 수입니다. 기본값: `10000000`. `0`은 제한이 없음을 의미하며, `max_rows_to_read`로 이 값을 낮출 수 있습니다. 샘플링 시에는 최소 약 30개의 그래뉼과 파트당 1개의 그래뉼을 읽으며, `max_rows_to_read`가 이를 허용하지 않으면 추정 결과는 `unsupported`가 됩니다.
 * `empirical` — `1`(기본값)은 기본 가지치기 후 남은 그래뉼(Granule)에 인덱스를 메모리상에서 적용해 스킵 비율의 상한을 측정합니다. `0`은 이 단계를 건너뜁니다. 어느 쪽이든 경험적 평가로 결과를 얻지 못하면(비활성화되었거나 인덱스를 메모리에서 평가할 수 없는 경우) 추정기는 컬럼 [통계](/ko/reference/engines/table-engines/mergetree-family/mergetree#column-statistics)로 폴백합니다. 컬럼 통계도 사용할 수 없으면 적용 가능 여부만 요약합니다.
 
+버전 27.1부터 `max_rows_to_read`와 `max_bytes_to_read`는 `EXPLAIN WHATIF` SQL 문 전체에 적용됩니다. 즉, 해당 SQL 문이 서브쿼리와 모든 추정에서 읽는 행(rows)과 바이트를 모두 합산하여 계산합니다. SQL 문이 이 제한 중 하나에 도달하면 나머지 추정은 테이블을 스캔(Scan)하지 않습니다. 스캔을 수행하는 후보들은 행 제한을 나누어 사용합니다. 각 후보는 `max_rows_to_read`에서 추정 전에 SQL 문의 서브쿼리가 읽은 행을 뺀 값을 스캔을 수행하는 후보 수로 나눈 값을 기준으로 스캔 계획을 세웁니다. 해당 없음 상태인 후보, 또는 유일한 후보이더라도 추정 과정에서 테이블을 스캔하지 않는 후보는 할당을 받지 않습니다. `index_scan_budget_rows`와 `projection_scan_budget_rows`는 기존과 같이 단일 추정에 대한 제한으로 적용됩니다.
+
 **출력**
 
 ```text

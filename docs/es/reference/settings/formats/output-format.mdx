@@ -670,6 +670,14 @@ Escribe los tipos de datos en formato binario en lugar de los nombres de tipo en
 
 Escribe los datos de las columnas [JSON](/es/reference/data-types/newjson) y [Dynamic](/es/reference/data-types/dynamic) en formato aplanado (todos los tipos/rutas como subcolumnas separadas).
 
+## output_format_native_write_header_for_empty_result {#output_format_native_write_header_for_empty_result}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "1"},{"label": "Escribe un bloque con los nombres y tipos de las columnas para un resultado sin filas en el formato de salida `Native`"}]}]} />
+
+Cuando un resultado no tiene filas, escribe en el formato de salida `Native` un bloque sin filas con los nombres y tipos de sus columnas, de modo que el lector pueda conocer igualmente la estructura del resultado, como ocurre con el protocolo nativo. Si está deshabilitado, la salida para ese resultado queda vacía.
+
 ## output_format_native_write_json_as_string {#output_format_native_write_json_as_string}
 
 <SettingsInfoBlock type="Bool" default_value="0" />

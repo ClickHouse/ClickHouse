@@ -30,6 +30,22 @@ import { CloudNotSupportedBadge } from "/snippets/ru/components/CloudNotSupporte
 
 <SettingsInfoBlock type="String" default_value="" changeable_without_restart="No" />Список дисков, разрешённых для использования с Iceberg
 
+## apply_default_sql_security_to_streaming_tables {#apply_default_sql_security_to_streaming_tables}
+
+<SettingsInfoBlock type="Bool" default_value="0" changeable_without_restart="No" />
+
+Если true, запрос `CREATE TABLE` для таблицы с потоковым движком (`Kafka`, `RabbitMQ`, `NATS`, `Pulsar`, `FileLog`, `S3Queue`, `AzureQueue`), в котором не указаны ни `DEFINER`, ни `SQL SECURITY`, получает значение по умолчанию из настройки [`default_streaming_table_sql_security`](/ru/reference/settings/session-settings/default#default_streaming_table_sql_security). При значении этой настройки по умолчанию таблица сохраняет создавшего её пользователя в качестве определителя и в фоновом режиме разбирает читаемые данные с разрешениями этого пользователя.
+
+Если false, такой запрос сохраняется в том виде, в каком он записан. Таблица разбирает читаемые данные без пользователя, как при `SQL SECURITY INVOKER`, поэтому там, где формат вычислял бы выражение, допускаются только литералы. Чтобы разбирать данные с разрешениями пользователя, создавшего таблицу, укажите `SQL SECURITY DEFINER`.
+
+Таблица не может иметь определителя, если она берёт источник данных или формат из [именованной коллекции](/ru/reference/statements/create/named-collection). При включённой настройке автоматически подставляемый `DEFINER` приводит к ошибке `CREATE TABLE` для такой таблицы, даже если секция явно не указана. В этом случае либо задайте источник и формат в определении таблицы, а не в именованной коллекции, либо создайте таблицу с `SQL SECURITY INVOKER`. Для `CREATE TABLE ... AS`, где эту секцию указать нельзя, установите для запроса настройку [`default_streaming_table_sql_security`](/ru/reference/settings/session-settings/default#default_streaming_table_sql_security) в значение `INVOKER`.
+
+Сервер версии 26.11 или более ранней не может загрузить таблицу с секцией `SQL SECURITY`. Включайте эту настройку, только если ни один сервер кластера или базы данных `Replicated` не работает на такой версии и понижать версию до неё не планируется.
+
+<Note>
+  Изменение этой настройки влияет только на таблицы, созданные после него; сохранённые определения существующих таблиц не меняются.
+</Note>
+
 ## auth_use_forwarded_address {#auth_use_forwarded_address}
 
 Использовать исходный адрес для аутентификации клиентов, подключающихся через прокси.
@@ -638,6 +654,16 @@ Refreshable materialized views всегда получают значения п
 ```xml
 <include_from>/etc/clickhouse-server/substitutions.xml</include_from>
 ```
+
+## index_analysis_thread_pool_queue_size {#index_analysis_thread_pool_queue_size}
+
+<SettingsInfoBlock type="UInt64" default_value="10000" changeable_without_restart="Yes" />
+
+Максимальное количество заданий, которые можно поставить в очередь пула потоков анализа индексов.
+
+<Note>
+  Значение `0` означает отсутствие ограничения.
+</Note>
 
 ## insert_deduplication_version {#insert_deduplication_version}
 

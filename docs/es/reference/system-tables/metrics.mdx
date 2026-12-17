@@ -675,6 +675,14 @@ Número de servidores con datos temporales committed
 
 Número de conexiones actualmente en uso con Distributed Cache
 
+### DistrCacheUsedConnectionsForBackgroundOperations {#distrcacheusedconnectionsforbackgroundoperations}
+
+Número de conexiones a Distributed Cache actualmente en uso que mantienen las fusiones, las mutaciones y otras tareas que se ejecutan fuera de una consulta
+
+### DistrCacheUsedConnectionsForQueries {#distrcacheusedconnectionsforqueries}
+
+Número de conexiones a Distributed Cache actualmente en uso y ocupadas por consultas
+
 ### DistrCacheWriteBuffers {#distrcachewritebuffers}
 
 Número de búferes de escritura de la caché distribuida
@@ -1366,6 +1374,18 @@ Número de hilos para obtener partes mediante ALTER TABLE FETCH PARTITION
 ### MergeTreeFetchPartitionThreadsScheduled {#mergetreefetchpartitionthreadsscheduled}
 
 Número de recuperaciones de partes en cola o activas en ALTER TABLE FETCH PARTITION
+
+### MergeTreeIndexAnalysisThreads {#mergetreeindexanalysisthreads}
+
+Número de threads del pool de hilos utilizado para el análisis de índices de las partes de MergeTree en trabajadores sin estado.
+
+### MergeTreeIndexAnalysisThreadsActive {#mergetreeindexanalysisthreadsactive}
+
+Número de threads del pool de hilos utilizado para el análisis de índices de las partes de MergeTree en trabajadores sin estado que ejecutan una tarea.
+
+### MergeTreeIndexAnalysisThreadsScheduled {#mergetreeindexanalysisthreadsscheduled}
+
+Número de trabajos en cola o activos en el pool de hilos que se utiliza para el análisis de índices de las partes de MergeTree en trabajadores sin estado.
 
 ### MergeTreeOutdatedPartsLoaderThreads {#mergetreeoutdatedpartsloaderthreads}
 
@@ -2459,13 +2479,21 @@ Número de entradas en las cachés de deduplicación de las tablas de etiquetas 
 
 Número de archivos temporales creados
 
+### TransactionLatestSnapshot {#transactionlatestsnapshot}
+
+Último CSN cargado desde el log de transacciones; corresponde al `start_csn` del TID de una nueva transacción
+
 ### TransactionLogEntries {#transactionlogentries}
 
-Número de entradas en el log de transacciones (`/log`) en su última enumeración
+Número de entradas de commit del log de transacciones (`/log`) cargadas por esta réplica
 
 ### TransactionsRunning {#transactionsrunning}
 
 Número de transacciones en curso iniciadas en esta réplica
+
+### TransactionWatermark {#transactionwatermark}
+
+Marca de agua global; la instantánea que lee una transacción nueva
 
 ### TransactionWatermarkLag {#transactionwatermarklag}
 

@@ -13,6 +13,25 @@ import { VersionHistory } from "/snippets/ja/components/VersionHistory/VersionHi
 
 これらの設定は [system.settings](/ja/reference/system-tables/settings) で確認でき、[ソース](https://github.com/ClickHouse/ClickHouse/blob/master/src/Core/Settings.cpp) から自動生成されています。
 
+## shared_merge_tree_max_replica_delay_for_sequential_consistency {#shared_merge_tree_max_replica_delay_for_sequential_consistency}
+
+<SettingsInfoBlock type="UInt64" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "0"},{"label": "この変更は 26.12 にバックポートされ、そちらに記録されています。"}]}, {"id": "row-2","items": [{"label": "26.12"},{"label": "0"},{"label": "新しい設定"}]}]} />
+
+レプリケーションラグがこの値 (秒) 以上のレプリカで実行される `SELECT` クエリに対して、逐次整合性を強制します (`select_sequential_consistency` を有効にした場合と同様の動作) 。
+
+これにより、`select_sequential_consistency` を無効のままにして最新状態のレプリカでは同期的な ZooKeeper リクエストを回避しつつ、遅れているレプリカでは整合性のある読み取りを確保できます。
+
+設定可能な値:
+
+* 正の整数 - この秒数以上遅延しているレプリカでは、逐次整合性を保った読み取りが行われます。
+* 0 - レプリカラグをチェックしません。
+
+関連項目:
+
+* [select&#95;sequential&#95;consistency](/ja/reference/settings/session-settings/other#select_sequential_consistency)
+
 ## shared_merge_tree_sequential_consistency_initial_parts_update_backoff_ms {#shared_merge_tree_sequential_consistency_initial_parts_update_backoff_ms}
 
 <SettingsInfoBlock type="UInt64" default_value="50" />

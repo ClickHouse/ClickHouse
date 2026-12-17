@@ -57,7 +57,7 @@ SETTINGS
     [kafka_compression_level = -1,]
     [kafka_partition_shard_num = '',]
     [kafka_shard_count = 0]
-[DEFINER = user SQL SECURITY DEFINER];
+[DEFINER = { user | CURRENT_USER }] [SQL SECURITY { DEFINER | INVOKER }];
 ```
 
 必需参数：
@@ -113,9 +113,27 @@ SETTINGS
 
 ## SQL 安全性 {#sql-security}
 
+该表在后台使用其 definer 的权限解析所消费的数据，这与 [materialized view](/zh/reference/statements/create/view#sql_security) 运行其查询的方式相同。这对于会计算表达式的格式 (例如 `Values`) 尤为重要。该子句位于引擎及其设置之后：
+
+```sql
+CREATE TABLE t (...) ENGINE = Kafka(...) [SETTINGS ...] [DEFINER = { user | CURRENT_USER }] [SQL SECURITY { DEFINER | INVOKER }]
+```
+
+* `SQL SECURITY DEFINER` — 以 definer 的访问权限解析数据。格式设置来自表和服务器，而非 definer 的设置配置文件，因此无论 definer 是谁，相同的数据都会以相同的方式解析。
+* `SQL SECURITY INVOKER` — 数据在没有用户的情况下解析，因为后台数据消费没有调用者，所以其中的 SQL 表达式 (例如 `Values` 格式中的表达式) 不会被解释，只接受字面量。
+* 不支持 `SQL SECURITY NONE`。
+
+没有该子句的表 (例如在 26.12 版本之前创建的表) 会在没有用户的情况下解析数据，与 `SQL SECURITY INVOKER` 相同。只有启用了 [`apply_default_sql_security_to_streaming_tables`](/zh/reference/settings/server-settings/settings/other#apply_default_sql_security_to_streaming_tables) 服务器设置，新表才会默认带有该子句，其值为 [`default_streaming_table_sql_security`](/zh/reference/settings/session-settings/default#default_streaming_table_sql_security)，即 `DEFINER = CURRENT_USER SQL SECURITY DEFINER`。
+
+直接对该表执行 `SELECT` 时，会以执行查询的用户的权限解析数据。可使用 `ALTER TABLE ... MODIFY SQL SECURITY` 更改该子句。当某个用户是某张表的 definer 时，无法删除该用户；但如果该表位于 `Ordinary` 数据库中，则可以删除，此后该表会停止消费。26.11 或更早版本的服务器无法加载带有该子句的表。
+
+如果表从[命名集合](/zh/reference/statements/create/named-collection)中获取数据来源 (例如地址、topic 或路径) 、格式或 schema，则该表不能设置 definer。请在表定义中直接设置这些内容，以免 `ALTER NAMED COLLECTION` 更改以 definer 身份解析的内容。对于已存储的、设置了 definer 且从命名集合中获取这些内容的表，仍可正常加载，但会在没有用户的情况下解析数据。
+
+### Schema 查询 {#sql-security-schema-query}
+
 当 [`format_schema_source`](/zh/reference/settings/formats/format-schema#format_schema_source) 设置为 `query` 时，`Protobuf` 或 `CapnProto` 等格式的 schema 由查询提供。
-该查询必须以某个用户的身份运行，而负责将消息推送到 materialized view 的后台消费者并不关联任何用户。
-`DEFINER` 用于指定运行该查询的用户：
+该查询必须以某个用户的身份运行，而负责将消息推送到物化视图的后台消费者并不关联任何用户。
+使用 `SQL SECURITY DEFINER` 时，消费者会以 definer 身份运行该查询：
 
 ```sql
 CREATE TABLE queue (id Int64, name String)
@@ -130,14 +148,13 @@ SETTINGS kafka_broker_list = 'localhost:9092',
 DEFINER = alice SQL SECURITY DEFINER;
 ```
 
-* 只有后台消费者的 schema 查询会以定义者身份运行。读取该表的 materialized view 以及向该表执行的 `INSERT` 仍按原有方式运行。
 * 由用户执行的查询 (例如 `INSERT` 或直接的 `SELECT`) 会以该用户身份运行 schema 查询。
-* 定义者需要对 schema 查询所读取的对象拥有 `SELECT` 权限。若要指定其他用户，则需要 `SET DEFINER` 特权。
+* definer 需要对 schema 查询所读取的对象拥有 `SELECT` 权限。若要指定其他用户，则需要 `SET DEFINER` 特权。
 * 请为 schema 查询中的表加上数据库名限定：对于未指定数据库的表，消费者会在服务器的默认数据库中查找。
-* 若要为现有表设置定义者，请使用 `ALTER TABLE queue MODIFY SQL SECURITY DEFINER DEFINER = alice`。使用 `MODIFY SQL SECURITY INVOKER` 可将其移除。
+* 若要为现有表设置 definer，请使用 `ALTER TABLE queue MODIFY SQL SECURITY DEFINER DEFINER = alice`。使用 `MODIFY SQL SECURITY INVOKER` 可将其移除。
 * `format_schema` 优先于 `kafka_schema`，表定义中的值优先于其命名集合中的值。
-* 当 schema 来自命名集合且消费者的 `format_schema_source` 为 `query` 时，定义者会被拒绝。消费者会从表、其命名集合或服务器的 `system_profile` (默认为 `default_profile`) 中获取该设置。将 schema 移至命名集合后，表在下次重新加载时将不再使用定义者。
-* 不支持 `SQL SECURITY NONE`。
+* 当 schema 来自命名集合时，definer 会被拒绝，以防止有人借助 `ALTER NAMED COLLECTION`，并在之后将服务器的 `format_schema_source` 改为 `query`，将其变成以 definer 身份运行的查询。请改为在表定义中设置 schema。对于已存储的表，若其 schema 移至命名集合，该表仍可加载，但解析时不关联任何用户，与 source 或格式来自命名集合时的情况相同 (见上文)。
+* 使用 `SQL SECURITY INVOKER` 或未指定该子句时，消费者无法运行 schema 查询。
 
 ## 结合命名集合使用 TLS 和 SASL {#kafka-tls-sasl-named-collections}
 

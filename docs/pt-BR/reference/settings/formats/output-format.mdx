@@ -670,6 +670,14 @@ Grava os tipos de dados em formato binário em vez dos nomes dos tipos no format
 
 Grava os dados de colunas [JSON](/pt-BR/reference/data-types/newjson) e [Dynamic](/pt-BR/reference/data-types/dynamic) em formato achatado (todos os tipos/caminhos como subcolunas separadas).
 
+## output_format_native_write_header_for_empty_result {#output_format_native_write_header_for_empty_result}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "1"},{"label": "Grava um bloco com os nomes e os tipos das colunas para um resultado sem linhas no formato de saída `Native`"}]}]} />
+
+Quando um resultado não tem linhas, grava no formato de saída `Native` um bloco com os nomes e os tipos de suas colunas, sem nenhuma linha, para que o leitor ainda conheça a estrutura do resultado, assim como no protocolo nativo. Se desabilitada, a saída para esse tipo de resultado fica vazia.
+
 ## output_format_native_write_json_as_string {#output_format_native_write_json_as_string}
 
 <SettingsInfoBlock type="Bool" default_value="0" />

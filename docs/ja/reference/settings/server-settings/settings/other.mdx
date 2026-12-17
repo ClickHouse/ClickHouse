@@ -30,6 +30,22 @@ AI関数 (`aiGenerate`、`aiEmbed`、`aiSimilarity` など) で、`CREATE NAMED 
 
 <SettingsInfoBlock type="String" default_value="" changeable_without_restart="No" />Iceberg で使用できるディスクの一覧
 
+## apply_default_sql_security_to_streaming_tables {#apply_default_sql_security_to_streaming_tables}
+
+<SettingsInfoBlock type="Bool" default_value="0" changeable_without_restart="No" />
+
+true の場合、ストリーミングエンジン (`Kafka`、`RabbitMQ`、`NATS`、`Pulsar`、`FileLog`、`S3Queue`、`AzureQueue`) のテーブルに対する `CREATE TABLE` クエリで `DEFINER` と `SQL SECURITY` のいずれも指定されていなければ、[`default_streaming_table_sql_security`](/ja/reference/settings/session-settings/default#default_streaming_table_sql_security) 設定の値がデフォルトとして適用されます。その設定がデフォルト値のままであれば、テーブルは作成したユーザーを定義者として記録し、バックグラウンドで消費するデータをそのユーザーのアクセス許可でパースします。
+
+false の場合、このようなクエリは記述されたとおりに保存されます。テーブルは `SQL SECURITY INVOKER` の場合と同様に、ユーザーを伴わずに消費データをパースするため、フォーマットが expression を評価する箇所ではリテラルしか受け付けられません。作成したユーザーのアクセス許可でパースするには、`SQL SECURITY DEFINER` を指定してください。
+
+データのソースまたはフォーマットを[名前付きコレクション](/ja/reference/statements/create/named-collection)から取得するテーブルは、定義者を持つことができません。この設定を有効にすると、句を何も記述していなくても、自動的に付与されるデフォルトの `DEFINER` によって、そのようなテーブルの `CREATE TABLE` は失敗します。名前付きコレクションを使わずにテーブル定義でソースとフォーマットを指定するか、`SQL SECURITY INVOKER` を指定してテーブルを作成してください。句を指定できない `CREATE TABLE ... AS` の場合は、そのクエリで [`default_streaming_table_sql_security`](/ja/reference/settings/session-settings/default#default_streaming_table_sql_security) を `INVOKER` に設定してください。
+
+バージョン 26.11 以前のサーバーは、`SQL SECURITY` 句を含むテーブルを読み込めません。この設定は、クラスターまたは `Replicated` データベース内にそのようなバージョンで稼働するサーバーが存在せず、かつそのバージョンへのダウングレードも予定されていない場合にのみ有効にしてください。
+
+<Note>
+  この設定の変更は、変更後に作成されるテーブルにのみ影響します。既存のテーブルの保存済み定義は変更されません。
+</Note>
+
 ## auth_use_forwarded_address {#auth_use_forwarded_address}
 
 プロキシ経由で接続するクライアントの認証に、接続元アドレスを使用します。
@@ -639,6 +655,16 @@ false の場合、作成時に [`default_normal_view_sql_security`](/ja/referenc
 ```xml
 <include_from>/etc/clickhouse-server/substitutions.xml</include_from>
 ```
+
+## index_analysis_thread_pool_queue_size {#index_analysis_thread_pool_queue_size}
+
+<SettingsInfoBlock type="UInt64" default_value="10000" changeable_without_restart="Yes" />
+
+索引解析スレッドプールにスケジュールできるジョブの最大数です。
+
+<Note>
+  `0` を指定すると無制限になります。
+</Note>
 
 ## insert_deduplication_version {#insert_deduplication_version}
 

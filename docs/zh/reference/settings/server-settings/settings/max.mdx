@@ -98,6 +98,22 @@ import SettingsInfoBlock from "/snippets/zh/components/SettingsInfoBlock/Setting
 
 <SettingsInfoBlock type="UInt64" default_value="100" changeable_without_restart="No" />用于解码 Iceberg 数据 manifest 文件的最大线程总数。该设置已弃用，且不再生效：Iceberg 清单文件改为在 IO 线程池中读取。
 
+## max_index_analysis_thread_pool_free_size {#max_index_analysis_thread_pool_free_size}
+
+<SettingsInfoBlock type="UInt64" default_value="0" changeable_without_restart="Yes" />
+
+如果索引分析线程池中**空闲**线程的数量超过 `max_index_analysis_thread_pool_free_size`，ClickHouse 将释放空闲线程占用的资源，并缩小线程池的规模。如有需要，可以重新创建线程。
+
+## max_index_analysis_thread_pool_size {#max_index_analysis_thread_pool_size}
+
+<SettingsInfoBlock type="UInt64" default_value="0" changeable_without_restart="Yes" />
+
+ClickHouse 会使用索引分析线程池中的线程，在无状态工作节点上并行分析 MergeTree parts 的索引。`max_index_analysis_thread_pool_size` 用于限制该线程池的最大线程数，该线程池由所有查询共享。
+
+<Note>
+  值为 `0` 时，表示使用 CPU 核心数的两倍。
+</Note>
+
 ## max_keep_alive_requests {#max_keep_alive_requests}
 
 <SettingsInfoBlock type="UInt64" default_value="10000" changeable_without_restart="No" />

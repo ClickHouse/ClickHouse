@@ -532,6 +532,84 @@ SELECT sum(number) FROM (SELECT number FROM test_table LIMIT 100);
 └─────────────┘
 ```
 
+### 带键递归 {#keyed-recursion}
+
+默认情况下，递归 `CTE` 采用朴素方式求值：每个步骤都会基于整个工作表重新推导行，结果是所有步骤的拼接。因此，对含环数据执行递归查询时，查询不会自行终止，必须显式加以防护 (参见[环检测](#cycle-detection)) 。
+
+自 27.1 版本起，可选的 `USING KEY (<key columns>)` 修饰符会将 `CTE` 切换为带键 (半朴素) 求值。该功能为实验性功能，需要启用设置 `enable_keyed_recursive_cte`：
+
+* 递归过程中每个键只累积一行。如果生产出的行的键已被累积，则该行会替换已累积的行。如果同一步骤中生产出多个键相同的行，则保留最后生产的那一行；只有当递归成员使用 `ORDER BY` 对其结果排序时，“最后一行”才有明确定义，否则来自不同递归成员或并行流的行可能以任意顺序生产。
+* 只有真正改变了累积状态的行才会构成下一步骤的工作表，因此重新推导出但未发生变化的行不会被传播。正因如此，即使没有环防护，递归在含环数据上也能终止。
+* `CTE` 的结果是收敛时累积的带键表，而不是各步骤的拼接。
+* 累积状态还会以 `<cte_name>_settled` 为名暴露给递归成员，使递归成员能够将候选结果行与当前已累积的行进行比较，并排除没有改进的行。
+
+键列必须是非递归项投影列的子集，且该 `CTE` 必须确实是递归的；否则会引发 `BAD_ARGUMENTS`。`CTE` 的所有列都必须是值可进行相等比较的类型，因为只有当生产出的行与已累积的行不同时才会被传播：聚合函数状态 (包括位于 `Tuple`、`Array`、`Map` 或 `Variant` 内部的情况) 会被拒绝并报 `ILLEGAL_TYPE_OF_ARGUMENT`，`Dynamic` 和 `JSON` 同样如此，因为它们的值类型只有在运行时才能确定；请改为保留 `finalizeAggregation` 的结果。
+
+其他注意事项：
+
+* 名称 `<cte_name>_settled` 会被注入到递归成员的作用域中，因此在递归成员内部，它会遮蔽任何同名的表或 `CTE`。
+* 与默认求值不同，带键求值在收敛之前不会产出任何行，因此外层查询中的 `LIMIT` 无法提前终止递归。
+* 递归成员中的标量子查询无法读取工作表或 `<cte_name>_settled`，因为它在递归开始前只会求值一次；这种情况会引发 `UNSUPPORTED_METHOD`。当 `execute_exists_as_scalar_subquery` 已启用 (默认) 时，`EXISTS` 也是如此。请改用 `IN` 或 `JOIN`，它们会读取每个步骤的状态。
+
+**示例：** 含环图上的可达性
+
+```sql
+SET enable_keyed_recursive_cte = 1;
+
+CREATE TABLE edges (u UInt64, v UInt64) ENGINE = Memory;
+INSERT INTO edges VALUES (1, 2), (2, 3), (3, 1), (3, 4);
+
+WITH RECURSIVE reach USING KEY (node) AS
+(
+    SELECT 1 :: UInt64 AS node
+    UNION ALL
+    SELECT e.v AS node FROM reach r INNER JOIN edges e ON e.u = r.node
+)
+SELECT node FROM reach ORDER BY node;
+```
+
+```text
+┌─node─┐
+│    1 │
+│    2 │
+│    3 │
+│    4 │
+└──────┘
+```
+
+**示例：** 最短路径，使用 `<cte_name>_settled` 排除未带来改进的候选结果
+
+该谓词将候选结果与本步之前累积的状态进行比较，因此在同一步内，同一节点的多个候选结果都可能通过该谓词。`ORDER BY cost DESC` 使其中代价最小的候选结果最后生成，因此最终保留的正是它。
+
+```sql
+SET enable_keyed_recursive_cte = 1;
+
+CREATE TABLE w_edges (u UInt64, v UInt64, w Float64) ENGINE = Memory;
+INSERT INTO w_edges VALUES (1, 2, 1), (2, 3, 1), (1, 3, 5), (3, 4, 1), (1, 4, 10);
+
+WITH RECURSIVE sp USING KEY (node) AS
+(
+    SELECT 1 :: UInt64 AS node, 0 :: Float64 AS cost
+    UNION ALL
+    SELECT e.v AS node, s.cost + e.w AS cost
+    FROM sp s
+    INNER JOIN w_edges e ON e.u = s.node
+    LEFT JOIN sp_settled st ON st.node = e.v
+    WHERE s.cost + e.w < if(st.node = 0, 1e308, st.cost)
+    ORDER BY cost DESC
+)
+SELECT node, cost FROM sp ORDER BY node;
+```
+
+```text
+┌─node─┬─cost─┐
+│    1 │    0 │
+│    2 │    1 │
+│    3 │    2 │
+│    4 │    3 │
+└──────┴──────┘
+```
+
 ## 行尾逗号 {#trailing-comma}
 
 `WITH` 子句中的最后一个元素后可以加逗号：

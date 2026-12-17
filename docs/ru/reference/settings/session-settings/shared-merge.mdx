@@ -13,6 +13,25 @@ import { VersionHistory } from "/snippets/ru/components/VersionHistory/VersionHi
 
 Эти настройки доступны в [system.settings](/ru/reference/system-tables/settings) и автоматически генерируются на основе [исходного кода](https://github.com/ClickHouse/ClickHouse/blob/master/src/Core/Settings.cpp).
 
+## shared_merge_tree_max_replica_delay_for_sequential_consistency {#shared_merge_tree_max_replica_delay_for_sequential_consistency}
+
+<SettingsInfoBlock type="UInt64" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "0"},{"label": "Изменение было бэкпортировано в 26.12 и зафиксировано там."}]}, {"id": "row-2","items": [{"label": "26.12"},{"label": "0"},{"label": "Новая настройка."}]}]} />
+
+Принудительно включает последовательную согласованность (как если бы была включена настройка `select_sequential_consistency`) для `SELECT`-запросов, выполняемых на реплике, задержка репликации которой больше или равна этому значению (в секундах).
+
+Это позволяет оставлять настройку `select_sequential_consistency` отключенной, чтобы избежать синхронного запроса к ZooKeeper на актуальных репликах, и при этом обеспечивать согласованное чтение на отставших репликах.
+
+Возможные значения:
+
+* Положительное целое число — реплика, отстающая как минимум на указанное число секунд, выполняет чтение с последовательной согласованностью.
+* 0 — отставание реплики не проверяется.
+
+См. также:
+
+* [select&#95;sequential&#95;consistency](/ru/reference/settings/session-settings/other#select_sequential_consistency)
+
 ## shared_merge_tree_sequential_consistency_initial_parts_update_backoff_ms {#shared_merge_tree_sequential_consistency_initial_parts_update_backoff_ms}
 
 <SettingsInfoBlock type="UInt64" default_value="50" />

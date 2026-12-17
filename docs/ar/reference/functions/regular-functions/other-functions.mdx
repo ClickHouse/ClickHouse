@@ -1012,10 +1012,11 @@ SELECT currentQueryID();
 
 أُضيف في: v26.8.0
 
-تعيد URL لطلب HTTP (المسار وسلسلة الاستعلام) الذي استدعى الاستعلام.
+تعيد URL لطلب HTTP (المسار وسلسلة الاستعلام) الذي استدعى الاستعلام، كما أرسله العميل.
 تعيد سلسلة فارغة إذا لم يُستدعَ الاستعلام عبر HTTP.
+تُعاد أيضًا بيانات الاعتماد المُمرَّرة في URL، مثل المَعلمة `password`.
 
-تكون مفيدة، بالاقتران مع معالجات HTTP المعرّفة باستخدام SQL (`CREATE HANDLER`)، لاستخراج المعلمات
+تكون مفيدة، بالاقتران مع معالجات HTTP المعرّفة بلغة SQL (`CREATE HANDLER`)، لاستخراج المعلمات
 المضمّنة في مسار الطلب.
 
 <Note>
@@ -5173,7 +5174,7 @@ SELECT pg_table_is_visible(0)
 └────────────────────────┘
 ```
 
-## planToASCII {#planToASCII}
+## planToString {#planToString}
 
 أُضيف في: v26.12.0
 
@@ -5186,7 +5187,7 @@ SELECT pg_table_is_visible(0)
 **الصيغة**
 
 ```sql
-planToASCII(query_plan)
+planToString(query_plan)
 ```
 
 **الوسيطات**
@@ -5205,7 +5206,7 @@ planToASCII(query_plan)
 SELECT count() FROM numbers(1000) WHERE number % 3 = 0 SETTINGS log_query_plans = 1 FORMAT Null;
 SYSTEM FLUSH LOGS query_log;
 
-SELECT planToASCII(query_plan)
+SELECT planToString(query_plan)
 FROM system.query_log
 WHERE type = 'QueryFinish' AND query_plan::String != '{}'
 ORDER BY event_time_microseconds DESC

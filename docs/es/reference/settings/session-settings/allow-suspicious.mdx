@@ -13,6 +13,14 @@ import { VersionHistory } from "/snippets/es/components/VersionHistory/VersionHi
 
 Estos ajustes están disponibles en [system.settings](/es/reference/system-tables/settings) y se generan automáticamente a partir del [código fuente](https://github.com/ClickHouse/ClickHouse/blob/master/src/Core/Settings.cpp).
 
+## allow_suspicious_aggregate_function_version_0 {#allow_suspicious_aggregate_function_version_0}
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "0"},{"label": "Nuevo ajuste. De forma predeterminada, se rechaza una versión de estado 0 explícita de una función de agregación cuya versión de estado predeterminada no es 0, porque el nombre del tipo no la conserva."}]}]} />
+
+Permite declarar un tipo `AggregateFunction` con una versión de estado 0 explícita de una función de agregación cuya versión de estado predeterminada no es 0 (por ejemplo, `AggregateFunction(0, sumMap, Array(UInt8), Array(UInt8))`) en `CREATE TABLE`, `ALTER TABLE ... ADD/MODIFY COLUMN`, `CAST` y el argumento de estructura de las funciones de tabla. El nombre del tipo no conserva dicha versión: se imprime sin ella y, al volver a leerse, se interpreta como la versión predeterminada, por lo que el tipo no se mantiene intacto en un ciclo de ida y vuelta a través de su nombre, por ejemplo, dentro de un `Variant`.
+
 ## allow_suspicious_codecs {#allow_suspicious_codecs}
 
 <SettingsInfoBlock type="Bool" default_value="0" />

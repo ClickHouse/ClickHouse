@@ -879,6 +879,10 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 
 عدد المرات التي قلّص فيها التخزين المؤقت من نوع write-through file segment مغطّيًا بقي خلف الـ offset الذي تجري الكتابة عنده (حيث انتقلت الـ ranges الواقعة بينهما إلى خادم distributed cache آخر)، وذلك لمواصلة التخزين المؤقت في مقطع ملف جديد
 
+### CachedWriteBufferIgnoredBytes {#cachedwritebufferignoredbytes}
+
+البايتات التي لم يكتبها التخزين المؤقت من نوع write-through إلى distributed cache لأنها موجودة مسبقًا في file segment (إذ يكررها الطلب الذي أُعيدت محاولته)
+
 ### CacheWarmerBytesDownloaded {#cachewarmerbytesdownloaded}
 
 حجم البيانات التي جرى جلبها إلى ذاكرة التخزين المؤقت لنظام الملفات بواسطة سلاسل تنفيذ خلفية مخصصة.
@@ -1632,7 +1636,7 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 
 ### DistrCacheBackgroundWrites {#distrcachebackgroundwrites}
 
-حدث مخزن الكتابة المؤقت الخاص بـ Distributed Cache. عدد عمليات الكتابة في ذاكرة التخزين المؤقت التي نُفّذت على خيط تنفيذ خلفي (أي تم الحصول على slot كتابة خلفية)
+حدث مخزن الكتابة المؤقت الخاص بـ Distributed Cache. عدد المقاطع المُسلَّمة إلى خيط تنفيذ خلفي لكتابتها في distributed cache
 
 ### DistrCacheConnectAttempts {#distrcacheconnectattempts}
 
@@ -1676,7 +1680,7 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 
 ### DistrCacheInlineWrites {#distrcacheinlinewrites}
 
-حدث مخزن الكتابة المؤقت الخاص بـ Distributed Cache. عدد عمليات الكتابة إلى ذاكرة التخزين المؤقت التي نُفِّذت inline على خيط التنفيذ المُستدعي (عمليات كتابة البيانات المؤقتة، التي لا ترافقها عملية كتابة إلى تخزين كائني لتتداخل معها)
+حدث مخزن الكتابة المؤقت الخاص بـ Distributed Cache. عدد المقاطع المكتوبة إلى distributed cache على خيط تنفيذ الاستعلام (عمليات كتابة البيانات المؤقتة، التي لا ترافقها عملية كتابة إلى تخزين كائني لتُنفَّذ بالتوازي معها)
 
 ### DistrCacheKeptConnectionsInflightBytes {#distrcachekeptconnectionsinflightbytes}
 
@@ -2028,7 +2032,7 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 
 ### DistrCacheSkippedWrites {#distrcacheskippedwrites}
 
-حدث مخزن الكتابة المؤقت الخاص بـ Distributed Cache. عدد الـ مخازن الكتابة المؤقتة التي تخطّت الكتابة عبر write-through cache بسبب عدم توفّر أي slot كتابة في الخلفية (بلوغ الحد المحدّد بواسطة server setting المسمى `distributed_cache_write_pool_size`) أو تعذّر بدء عملية كتابة في الخلفية. ومع ذلك تُكتب البيانات إلى تخزين كائني
+حدث مخزن الكتابة المؤقت الخاص بـ Distributed Cache. عدد المرات التي تخطّى فيها مخزن الكتابة المؤقت الكتابة عبر write-through cache بسبب عدم توفّر أي slot كتابة في الخلفية (بلوغ الحد المحدّد بواسطة server setting المسمى `distributed_cache_write_pool_size`) أو تعذّر بدء عملية كتابة في الخلفية. ومع ذلك تُكتب البيانات إلى تخزين كائني
 
 ### DistrCacheSlowedDownServerSkipped {#distrcachesloweddownserverskipped}
 
@@ -2052,7 +2056,7 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 
 ### DistrCacheSystemTablesErrors {#distrcachesystemtableserrors}
 
-حدث صادر عن عميل Distributed Cache. عدد أخطاء Distributed Cache أثناء طلبات جداول النظام الخاصة بالاستبطان (system.distributed&#95;cache, system.distributed&#95;cache&#95;metrics, system.distributed&#95;cache&#95;events). لا تُعاد محاولة هذه الطلبات، لذا تُحتسب الأخطاء القابلة لإعادة المحاولة وغير القابلة لإعادة المحاولة معًا
+حدث صادر عن عميل Distributed Cache. عدد أخطاء Distributed Cache أثناء طلبات جداول النظام الخاصة بالاستبطان (`system.distributed_cache`, `system.distributed_cache_metrics`, `system.distributed_cache_events`, `system.distributed_cache_usage`). لا تُعاد محاولة هذه الطلبات، لذا تُحتسب الأخطاء القابلة لإعادة المحاولة وغير القابلة لإعادة المحاولة معًا
 
 ### DistrCacheTemporaryDataRegistryCallbackFailures {#distrcachetemporarydataregistrycallbackfailures}
 
@@ -2186,6 +2190,18 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 
 إجمالي الوقت الذي ظل فيه الاستعلام في حالة انتظار امتثالًا لآلية تقييد المعدل في &#39;max&#95;distributed&#95;cache&#95;write&#95;bandwidth&#95;for&#95;server&#39;.
 
+### DistrCacheWriteThroughChunksWritten {#distrcachewritethroughchunkswritten}
+
+حدث مخزن الكتابة المؤقت الخاص بـ Distributed Cache. عدد المقاطع التي كُتبت بالكامل إلى distributed cache، سواء بواسطة خيط تنفيذ خلفي أو على خيط تنفيذ الاستعلام
+
+### DistrCacheWriteThroughSegmentResumes {#distrcachewritethroughsegmentresumes}
+
+حدث مخزن الكتابة المؤقت الخاص بـ Distributed Cache. عدد المرات التي استُؤنف فيها التخزين المؤقت باستخدام file segment لاحق بعد التخلي عن file segment سابق
+
+### DistrCacheWriteThroughSegmentSuspends {#distrcachewritethroughsegmentsuspends}
+
+حدث مخزن الكتابة المؤقت لذاكرة التخزين المؤقت الموزعة. عدد مرات التوقف عن كتابة file segment إلى ذاكرة التخزين المؤقت (عند إرسال خادم ذاكرة التخزين المؤقت `Stop` أو `SlowDown`، أو عند تعيين قيمة غير صفرية لـ `distributed_cache_retry_range` وعدم توفر خانة كتابة في الخلفية أو فشل عملية كتابة على جهة العميل). يُستأنف التخزين المؤقت لاحقًا في موضع تالٍ من الملف
+
 ### حالات فشل الإدراج غير المتزامن في جدول Distributed {#distributedasyncinsertionfailures}
 
 عدد حالات الفشل في الإدراج غير المتزامن في جدول Distributed (مع &#39;distributed&#95;foreground&#95;insert&#39; = 0)
@@ -2241,6 +2257,10 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 ### DistributedIndexAnalysisMissingParts {#distributedindexanalysismissingparts}
 
 عدد الأجزاء المفقودة أثناء تحليل الفهرس الموزع التي سيجري التعامل معها محليًا
+
+### DistributedIndexAnalysisOnWorkersAnalysisThreads {#distributedindexanalysisonworkersanalysisthreads}
+
+عدد خيوط التنفيذ التي يمكن لـ stateless worker أن يحلّل فيها أجزاء البيانات ضمن مهمة تحليل الفهرس: أي القيمة الفعلية لـ `max_threads`، لا عدد خيوط التنفيذ التي استخدمها فعليًا
 
 ### DistributedIndexAnalysisOnWorkersAnalyzedParts {#distributedindexanalysisonworkersanalyzedparts}
 
@@ -4157,6 +4177,14 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 ### LoadedMarksMemoryBytes {#loadedmarksmemorybytes}
 
 حجم تمثيلات العلامات المحمّلة في الذاكرة.
+
+### LoadedPartStatistics {#loadedpartstatistics}
+
+عدد مرات تحميل الإحصاءات لكل جزء بيانات ولكل عمود
+
+### LoadedPartStatisticsMicroseconds {#loadedpartstatisticsmicroseconds}
+
+الوقت المنقضي في تحميل الإحصاءات لكل جزء بيانات ولكل عمود
 
 ### LoadedPrimaryIndexBytes {#loadedprimaryindexbytes}
 

@@ -21,6 +21,13 @@ import { VersionHistory } from "/snippets/zh/components/VersionHistory/VersionHi
 
 小于该值的数据文件会被选中进行合并整理。
 
+更准确地说，该设置作用于已排序的连续序列：即一次压缩合并中各个分段任务写入的文件，这些文件覆盖排序键的
+连续范围。并非由合并整理写入的文件，视为仅包含一个文件的连续序列。一个分区中小于该值的连续序列，会在单次合并的
+限制范围内 (`iceberg_compaction_max_bytes_to_merge`、`iceberg_compaction_max_rows_to_merge` 和
+`iceberg_max_number_datafiles_to_compact`) 相互合并。对于定义了排序顺序的表，较大的连续序列由 `MergeTree` 的
+合并选择器进行相互合并；该选择器会合并大小相近的连续序列，从而使连续序列的数量随数据量呈对数增长。对于未定义排序顺序的表，
+较大的连续序列不会被合并。
+
 默认值为 Iceberg 表属性 `write.target-file-size-bytes` 文档默认值 (512 MiB) 的 `0.75` 倍，这也是 `rewrite_data_files` 存储过程推导其 `min-file-size-bytes` 选项的方式，
 参见 https://iceberg.apache.org/docs/1.5.2/configuration/。
 

@@ -276,6 +276,46 @@ SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'ht
 └────────────┴───────────┴──────────────┴──────────────────────────────────────────────────────┘
 ```
 
+## timeSeriesDownsampleSortedArray {#timeSeriesDownsampleSortedArray}
+
+Introduit dans : v26.12.0
+
+Conserve le dernier échantillon de chaque intervalle `(k * interval, (k + 1) * interval]`, compté à partir de l&#39;époque Unix, et supprime les autres échantillons.
+
+Les échantillons sont des tuples triés par timestamp, dont le premier élément est le timestamp. Pour les tuples de la colonne `histograms`
+d&#39;une table `TimeSeries`, l&#39;indication de réinitialisation du compteur est à nouveau détectée pour tout échantillon dont l&#39;échantillon précédent a été supprimé.
+
+Cette fonction est utilisée par les règles `TTL` générées pour le paramètre `samples_downsampling_periods` d&#39;une table `TimeSeries`.
+
+**Syntaxe**
+
+```sql
+timeSeriesDownsampleSortedArray(sorted_samples, interval)
+```
+
+**Arguments**
+
+* `sorted_samples` — Échantillons triés par timestamp, sous forme de tuples dont le premier élément est le timestamp. [`Array(Tuple(DateTime64, ...))`](/fr/reference/data-types/array) ou [`Array(Tuple(DateTime, ...))`](/fr/reference/data-types/array) ou [`Array(Tuple(UInt32, ...))`](/fr/reference/data-types/array)
+* `interval` — Durée des intervalles en secondes ; constante positive. [`(U)Int8/16/32/64`](/fr/reference/data-types/int-uint)
+
+**Valeur renvoyée**
+
+Le dernier échantillon de chaque intervalle, du même type que `sorted_samples`. [`Array(Tuple(T1, ...))`](/fr/reference/data-types/array)
+
+**Exemples**
+
+**Exemple d’utilisation**
+
+```sql title=Query
+SELECT timeSeriesDownsampleSortedArray([(1501, 66.), (1502, 67.), (1508, 68.), (1512, 69.)]::Array(Tuple(UInt32, Float64)), 6) AS result
+```
+
+```response title=Response
+┌─result────────────────┐
+│ [(1502,67),(1512,69)] │
+└───────────────────────┘
+```
+
 ## timeSeriesExtractTag {#timeSeriesExtractTag}
 
 Introduit dans : v26.1.0

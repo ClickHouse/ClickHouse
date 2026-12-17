@@ -1012,8 +1012,9 @@ SELECT currentQueryID();
 
 Introducido en: v26.8.0
 
-Devuelve la URL de la solicitud HTTP (la ruta y la cadena de consulta) que invocó la consulta.
+Devuelve la URL de la solicitud HTTP (la ruta y la cadena de consulta) que invocó la consulta, tal como la envió el cliente.
 Devuelve una cadena vacía si la consulta no se invocó mediante HTTP.
+También se devuelven las credenciales incluidas en la URL, como el parámetro `password`.
 
 Resulta útil, en combinación con handlers HTTP definidos en SQL (`CREATE HANDLER`), para extraer parámetros
 incluidos en la ruta de la solicitud.
@@ -5178,7 +5179,7 @@ SELECT pg_table_is_visible(0)
 └────────────────────────┘
 ```
 
-## planToASCII {#planToASCII}
+## planToString {#planToString}
 
 Introducido en: v26.12.0
 
@@ -5191,7 +5192,7 @@ Un plan vacío, como el de una fila `QueryStart`, se genera como una cadena vac�
 **Sintaxis**
 
 ```sql
-planToASCII(query_plan)
+planToString(query_plan)
 ```
 
 **Argumentos**
@@ -5210,7 +5211,7 @@ El plan de consulta como árbol de texto. [`String`](/es/reference/data-types/st
 SELECT count() FROM numbers(1000) WHERE number % 3 = 0 SETTINGS log_query_plans = 1 FORMAT Null;
 SYSTEM FLUSH LOGS query_log;
 
-SELECT planToASCII(query_plan)
+SELECT planToString(query_plan)
 FROM system.query_log
 WHERE type = 'QueryFinish' AND query_plan::String != '{}'
 ORDER BY event_time_microseconds DESC

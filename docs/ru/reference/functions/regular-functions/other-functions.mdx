@@ -1012,8 +1012,9 @@ SELECT currentQueryID();
 
 Добавлено в: v26.8.0
 
-Возвращает URL HTTP-запроса (путь и строку запроса), которым был вызван запрос.
+Возвращает URL HTTP-запроса (путь и строку запроса), которым был вызван запрос, в том виде, в каком его отправил клиент.
 Возвращает пустую строку, если запрос был выполнен не через HTTP.
+Учётные данные, переданные в URL (например, параметр `password`), также возвращаются.
 
 Полезна в сочетании с определёнными в SQL HTTP-обработчиками (`CREATE HANDLER`) для извлечения параметров,
 встроенных в путь запроса.
@@ -5178,7 +5179,7 @@ SELECT pg_table_is_visible(0)
 └────────────────────────┘
 ```
 
-## planToASCII {#planToASCII}
+## planToString {#planToString}
 
 Добавлено в: v26.12.0
 
@@ -5191,7 +5192,7 @@ SELECT pg_table_is_visible(0)
 **Синтаксис**
 
 ```sql
-planToASCII(query_plan)
+planToString(query_plan)
 ```
 
 **Аргументы**
@@ -5210,7 +5211,7 @@ planToASCII(query_plan)
 SELECT count() FROM numbers(1000) WHERE number % 3 = 0 SETTINGS log_query_plans = 1 FORMAT Null;
 SYSTEM FLUSH LOGS query_log;
 
-SELECT planToASCII(query_plan)
+SELECT planToString(query_plan)
 FROM system.query_log
 WHERE type = 'QueryFinish' AND query_plan::String != '{}'
 ORDER BY event_time_microseconds DESC

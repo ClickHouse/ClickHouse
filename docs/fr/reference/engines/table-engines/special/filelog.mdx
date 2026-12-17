@@ -125,6 +125,24 @@ Colonnes virtuelles supplémentaires lorsque `handle_error_mode='stream'` :
 
 Remarque : les colonnes virtuelles `_raw_record` et `_error` ne sont renseignées qu&#39;en cas d&#39;exception lors de l&#39;analyse ; elles sont toujours `NULL` lorsque le message a été analysé avec succès.
 
+## Sécurité SQL {#sql-security}
+
+La table analyse en arrière-plan les données qu&#39;elle consomme avec les droits de son définisseur, de la même manière qu&#39;une [vue matérialisée](/fr/reference/statements/create/view#sql_security) exécute sa requête. C&#39;est important pour les formats qui évaluent des expressions, comme `Values`. La clause se place après le moteur et ses paramètres :
+
+```sql
+CREATE TABLE t (...) ENGINE = FileLog('path_to_logs', 'format') [SETTINGS ...] [DEFINER = { user | CURRENT_USER }] [SQL SECURITY { DEFINER | INVOKER }]
+```
+
+* `SQL SECURITY DEFINER` — les données sont analysées avec les droits d&#39;accès du définisseur. Les paramètres de format proviennent de la table et du serveur, et non du settings profile du définisseur : les mêmes données sont donc analysées de la même manière quel que soit le définisseur.
+* `SQL SECURITY INVOKER` — les données sont analysées sans utilisateur, car personne n&#39;invoque la consommation en arrière-plan ; les expressions SQL qu&#39;elles contiennent, par exemple dans le format `Values`, ne sont donc pas interprétées : seuls les littéraux sont acceptés.
+* `SQL SECURITY NONE` n&#39;est pas pris en charge.
+
+Une table sans cette clause, par exemple une table créée avant la version 26.12, analyse les données sans utilisateur, comme avec `SQL SECURITY INVOKER`. Une nouvelle table ne reçoit la clause par défaut que si le paramètre du serveur [`apply_default_sql_security_to_streaming_tables`](/fr/reference/settings/server-settings/settings/other#apply_default_sql_security_to_streaming_tables) est activé : elle reçoit alors [`default_streaming_table_sql_security`](/fr/reference/settings/session-settings/default#default_streaming_table_sql_security), qui vaut `DEFINER = CURRENT_USER SQL SECURITY DEFINER`.
+
+Un `SELECT` direct sur la table analyse les données avec les droits de l&#39;utilisateur qui l&#39;exécute. `ALTER TABLE ... MODIFY SQL SECURITY` modifie la clause. Un utilisateur ne peut pas être supprimé tant qu&#39;il est le définisseur d&#39;une table, sauf s&#39;il s&#39;agit d&#39;une table d&#39;une base de données `Ordinary`, qui cesse alors toute consommation. Un serveur en version 26.11 ou antérieure ne peut pas charger une table comportant cette clause.
+
+Une table ne peut pas avoir de définisseur si elle tire la source des données (adresse, topic ou chemin), le format ou le schéma d&#39;une [collection nommée](/fr/reference/statements/create/named-collection) : définissez-les dans la définition de table, afin que `ALTER NAMED COLLECTION` ne puisse pas modifier ce qui est analysé au nom du définisseur. Une table stockée dont le définisseur tire ces éléments de la collection se charge, mais analyse les données sans utilisateur.
+
 ## Durabilité des données {#data-durability}
 
 Le moteur `FileLog` enregistre la position consommée pour un fragment avant que l&#39;insertion à laquelle appartient ce fragment soit validée. Ainsi, en cas d&#39;interruption du serveur, la position enregistrée peut être en avance sur les données ayant atteint la table cible. Au redémarrage, chaque fichier de log reprend à la position enregistrée dans son répertoire de métadonnées, de sorte que ces lignes ne sont jamais relues : elles sont perdues sans qu&#39;aucune erreur ne soit signalée et `count()` est simplement inférieur. Une défaillance de processus ordinaire suffit à provoquer ce problème, sans nécessiter de coupure d&#39;alimentation, car la position est enregistrée dans un fichier de métadonnées renommé à son emplacement définitif alors que la partie cible est encore en cours d&#39;écriture.

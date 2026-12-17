@@ -674,6 +674,14 @@ DistributedCache::ConnectionPool::SharedLimit に基づく、オープン中の�
 
 現在使用されている分散キャッシュへの接続数
 
+### DistrCacheUsedConnectionsForBackgroundOperations {#distrcacheusedconnectionsforbackgroundoperations}
+
+マージやミューテーションなど、クエリ以外の処理によって保持されている 分散キャッシュ への現在使用中の接続数
+
+### DistrCacheUsedConnectionsForQueries {#distrcacheusedconnectionsforqueries}
+
+クエリが保持している、分散キャッシュ への現在使用中の接続数
+
 ### DistrCacheWriteBuffers {#distrcachewritebuffers}
 
 分散キャッシュの書き込みバッファ数
@@ -1365,6 +1373,18 @@ ALTER TABLE FETCH PARTITION でパートの取得を行っているスレッド�
 ### MergeTreeFetchPartitionThreadsScheduled {#mergetreefetchpartitionthreadsscheduled}
 
 ALTER TABLE FETCH PARTITION における、キュー待ちまたは実行中のパートフェッチ数
+
+### MergeTreeIndexAnalysisThreads {#mergetreeindexanalysisthreads}
+
+ステートレスワーカー上で MergeTree パーツの索引解析に使用されるスレッドプール内のスレッド数。
+
+### MergeTreeIndexAnalysisThreadsActive {#mergetreeindexanalysisthreadsactive}
+
+ステートレスワーカー上で MergeTree パーツの索引解析に使用されるスレッドプールのうち、タスクを実行中のスレッド数。
+
+### MergeTreeIndexAnalysisThreadsScheduled {#mergetreeindexanalysisthreadsscheduled}
+
+ステートレスワーカー上で MergeTree パーツの索引解析に使用されるスレッドプールにおける、キュー内のジョブまたは有効なジョブの数。
 
 ### MergeTreeOutdatedPartsLoaderThreads {#mergetreeoutdatedpartsloaderthreads}
 
@@ -2458,13 +2478,21 @@ TimeSeries テーブルの tags テーブルが持つ重複排除キャッシュ
 
 作成された一時ファイル数
 
+### TransactionLatestSnapshot {#transactionlatestsnapshot}
+
+トランザクションログから読み込まれた最新の CSN。新しいトランザクションの TID の `start_csn` として使用されます
+
 ### TransactionLogEntries {#transactionlogentries}
 
-最後に一覧表示した時点でのトランザクションログ (`/log`) 内のエントリ数
+このレプリカが読み込んだトランザクションログ (`/log`) のコミットエントリ数
 
 ### TransactionsRunning {#transactionsrunning}
 
 このレプリカで開始され、現在実行中のトランザクションの数
+
+### TransactionWatermark {#transactionwatermark}
+
+グローバルなウォーターマーク。新しいトランザクションが読み取るスナップショットを示します
 
 ### TransactionWatermarkLag {#transactionwatermarklag}
 

@@ -1311,6 +1311,19 @@ env:
 
 인터벌은 연산자의 `OBSERVE_INTERVAL` 환경 변수(기본값 `15s`)로 제어합니다. 이 값을 `0`으로 설정하면 관측이 비활성화되며, 이때 관측된 상태 전환은 `RESYNC_PERIOD` 주기에 맞춰서만 반영됩니다.
 
+## 객체 캐시 {#object-cache}
+
+연산자는 자신이 생성하는 모든 리소스에 `clickhouse.com/cluster` 레이블을 설정하며, 이 레이블이 지정된 Kubernetes 내장 객체만 캐시합니다. Secret, PersistentVolumeClaim, Job은 API 서버에서 직접 읽습니다. 따라서 감시(watch) 대상 네임스페이스에 관련 없는 객체가 있더라도 메모리 사용량(memory usage)이 늘어나지 않습니다.
+
+v0.0.8 이하 버전의 연산자는 일부 리소스에 이 레이블을 설정하지 않습니다. 해당 버전에서 업그레이드할 때는 `ENABLE_FILTERED_CACHE` 환경 변수를 `false`로 설정하여 모든 객체를 캐시하도록 하고, 일시 중지된 클러스터를 재개하십시오. Keeper 복제본(replicas)은 레이블을 적용하기 위해 한 번에 하나씩 재시작됩니다. 새 버전이 모든 클러스터를 조정하고 각 클러스터가 `ConfigurationInSync=True` 및 `ClusterSizeAligned=True`를 보고하면 이 변수를 제거하십시오.
+
+```yaml
+# in the operator Deployment spec
+env:
+- name: ENABLE_FILTERED_CACHE
+  value: "false"
+```
+
 ## 리컨실리에이션 일시 중지 {#pausing-reconciliation}
 
 `ClickHouseCluster` 또는 `KeeperCluster`에 `clickhouse.com/pause-reconciliation: "true"` 어노테이션을 설정하면 연산자가 해당 리소스의 리컨실리에이션을 중지합니다. 연산자는 일시 중지된 리소스에 `ReconcileSucceeded=False`와 사유 `ReconciliationPaused`를 보고하며, 그 외에는 리소스를 건드리지 않습니다. 연산자가 수동 변경 사항을 되돌리려 할 때 유용합니다. 일시 중지된 동안 연산자는 클러스터 상태를 관찰하지 않으므로 `Ready`와 `Healthy`를 포함한 모든 상태 조건을 사유가 `ReconciliationPaused`인 `Unknown`으로 보고합니다. 재개하려면 어노테이션을 제거하세요. 보류 중인 spec 변경 사항은 다음 리컨실리에이션에서 적용됩니다.

@@ -98,6 +98,22 @@ import SettingsInfoBlock from "/snippets/ru/components/SettingsInfoBlock/Setting
 
 <SettingsInfoBlock type="UInt64" default_value="100" changeable_without_restart="No" />Максимальное общее количество потоков, используемых для декодирования файлов манифестов данных Iceberg. Эта настройка устарела и ни на что не влияет: файлы манифестов Iceberg читаются в пуле потоков IO.
 
+## max_index_analysis_thread_pool_free_size {#max_index_analysis_thread_pool_free_size}
+
+<SettingsInfoBlock type="UInt64" default_value="0" changeable_without_restart="Yes" />
+
+Если число **бездействующих** потоков в пуле потоков анализа индексов превышает `max_index_analysis_thread_pool_free_size`, ClickHouse освобождает ресурсы, занятые бездействующими потоками, и уменьшает размер пула. При необходимости потоки можно создать снова.
+
+## max_index_analysis_thread_pool_size {#max_index_analysis_thread_pool_size}
+
+<SettingsInfoBlock type="UInt64" default_value="0" changeable_without_restart="Yes" />
+
+ClickHouse использует потоки из пула потоков анализа индексов для параллельного анализа индексов частей MergeTree на воркерах без сохранения состояния. `max_index_analysis_thread_pool_size` задаёт максимальное количество потоков в этом пуле, общем для всех запросов.
+
+<Note>
+  Значение `0` означает удвоенное количество ядер CPU.
+</Note>
+
 ## max_keep_alive_requests {#max_keep_alive_requests}
 
 <SettingsInfoBlock type="UInt64" default_value="10000" changeable_without_restart="No" />

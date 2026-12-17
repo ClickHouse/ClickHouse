@@ -38,10 +38,11 @@ const MergeTreeSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "allow_experimental_*",
-      count: 2,
+      count: 3,
       settings: [
         { name: "allow_experimental_replacing_merge_with_cleanup", path: "/allow-experimental#allow_experimental_replacing_merge_with_cleanup", default: "0" },
-        { name: "allow_experimental_reverse_key", path: "/allow-experimental#allow_experimental_reverse_key", default: "0" }
+        { name: "allow_experimental_reverse_key", path: "/allow-experimental#allow_experimental_reverse_key", default: "0" },
+        { name: "allow_experimental_text_index_scoring", path: "/allow-experimental#allow_experimental_text_index_scoring", default: "0" }
       ],
       children: []
     },

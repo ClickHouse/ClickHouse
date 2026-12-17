@@ -149,13 +149,13 @@ Habilita a otimização de consultas em que analisamos os resultados de funçõe
 
 ## enable_elasticsearch {#enable_elasticsearch}
 
-<ExperimentalBadge />
+<BetaBadge />
 
 <SettingsInfoBlock type="Bool" default_value="0" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "Nova configuração que controla a habilitação da integração experimental com o Elasticsearch (o motor de tabela `Elasticsearch` e a função de tabela `elasticsearch`)."}]}, {"id": "row-2","items": [{"label": "26.10"},{"label": "0"},{"label": "Nova configuração que controla a habilitação da integração experimental com o Elasticsearch (o motor de tabela `Elasticsearch` e a função de tabela `elasticsearch`)."}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "0"},{"label": "A integração com o Elasticsearch passou para Beta."}]}, {"id": "row-2","items": [{"label": "26.11"},{"label": "0"},{"label": "Nova configuração que controla a habilitação da integração experimental com o Elasticsearch (o motor de tabela `Elasticsearch` e a função de tabela `elasticsearch`)."}]}, {"id": "row-3","items": [{"label": "26.10"},{"label": "0"},{"label": "Nova configuração que controla a habilitação da integração experimental com o Elasticsearch (o motor de tabela `Elasticsearch` e a função de tabela `elasticsearch`)."}]}]} />
 
-Habilita a integração experimental com o Elasticsearch: o motor de tabela `Elasticsearch` e a função de tabela `elasticsearch`.
+Habilita a integração com o Elasticsearch: o motor de tabela `Elasticsearch` e a função de tabela `elasticsearch`.
 
 ## enable_eval_table_function {#enable_eval_table_function}
 
@@ -389,6 +389,16 @@ Habilita os Lazy Type Hints para o tipo [JSON](/pt-BR/reference/data-types/newjs
 Com essa configuração habilitada, `ALTER TABLE ... MODIFY COLUMN json JSON(path TypeName)`, que apenas adiciona ou altera
 type hints, é uma operação somente de metadados: os type hints são aplicados no momento da consulta às partes existentes e
 materializados durante inserções e mesclagens em segundo plano, em vez de regravar os dados históricos.
+
+## enable_keyed_recursive_cte {#enable_keyed_recursive_cte}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "0"},{"label": "Nova configuração que controla a habilitação do modificador experimental `USING KEY` de uma CTE recursiva."}]}]} />
+
+Habilita o modificador experimental `USING KEY` de uma expressão de tabela comum recursiva (`WITH RECURSIVE name USING KEY (columns) AS (...)`), que faz a recursão passar a usar avaliação por chave (semi-naive).
 
 ## enable_kusto_dialect {#enable_kusto_dialect}
 

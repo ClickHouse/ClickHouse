@@ -878,6 +878,10 @@ write-through 캐싱이 중단된 횟수(공간 예약 실패, 캐시 쓰기 실
 
 write-through 캐싱이 새로운 파일 세그먼트에서 캐싱을 계속하기 위해, 기록 중인 offset보다 뒤에 남아 있던 커버링 파일 세그먼트를 축소한 횟수입니다(그 사이의 range는 다른 Distributed Cache 서버로 전달됨).
 
+### CachedWriteBufferIgnoredBytes {#cachedwritebufferignoredbytes}
+
+Distributed Cache로의 라이트스루 캐싱(write-through caching) 과정에서 파일 세그먼트에 이미 존재하여 쓰지 않은 바이트 수입니다(재시도된 요청은 이러한 바이트를 다시 전송합니다).
+
 ### CacheWarmerBytesDownloaded {#cachewarmerbytesdownloaded}
 
 전용 백그라운드 스레드가 파일 시스템 캐시로 가져와 저장한 데이터의 양입니다.
@@ -1631,7 +1635,7 @@ write syscall을 대기하는 데 소요된 총 시간입니다. 여기에는 �
 
 ### DistrCacheBackgroundWrites {#distrcachebackgroundwrites}
 
-Distributed Cache 쓰기 버퍼 이벤트입니다. 백그라운드 스레드에서 실행된 캐시 쓰기 횟수입니다(백그라운드 쓰기 슬롯을 획득한 경우).
+Distributed Cache 쓰기 버퍼 이벤트입니다. Distributed Cache에 쓰도록 백그라운드 스레드에 전달된 청크 수입니다.
 
 ### DistrCacheConnectAttempts {#distrcacheconnectattempts}
 
@@ -1675,7 +1679,7 @@ Distributed Cache 레지스트리 이벤트입니다. Distributed Cache hash rin
 
 ### DistrCacheInlineWrites {#distrcacheinlinewrites}
 
-Distributed Cache 쓰기 버퍼 이벤트. 호출 스레드에서 인라인으로 실행된 캐시 쓰기 횟수(겹칠 객체 스토리지 쓰기가 없는 임시 데이터의 쓰기)
+Distributed Cache 쓰기 버퍼 이벤트. 쿼리 스레드에서 Distributed Cache에 기록된 청크 수(병렬로 실행할 객체 스토리지 쓰기가 없는 임시 데이터의 쓰기)
 
 ### DistrCacheKeptConnectionsInflightBytes {#distrcachekeptconnectionsinflightbytes}
 
@@ -2027,7 +2031,7 @@ Distributed Cache 이벤트입니다. hash로 선택된 서버가 변경되어(�
 
 ### DistrCacheSkippedWrites {#distrcacheskippedwrites}
 
-Distributed Cache 쓰기 버퍼 이벤트입니다. 사용 가능한 백그라운드 쓰기 슬롯이 없어(`distributed_cache_write_pool_size` 서버 설정으로 지정된 한도에 도달) 또는 백그라운드 쓰기를 시작할 수 없어 write-through 캐시 쓰기를 건너뛴 쓰기 버퍼의 수입니다. 이 경우에도 데이터는 객체 스토리지에 기록됩니다
+Distributed Cache 쓰기 버퍼 이벤트입니다. 사용 가능한 백그라운드 쓰기 슬롯이 없어(`distributed_cache_write_pool_size` 서버 설정으로 지정된 한도에 도달) 또는 백그라운드 쓰기를 시작할 수 없어 쓰기 버퍼가 write-through 캐시 쓰기를 건너뛴 횟수입니다. 이 경우에도 데이터는 객체 스토리지에 기록됩니다
 
 ### DistrCacheSlowedDownServerSkipped {#distrcachesloweddownserverskipped}
 
@@ -2051,7 +2055,7 @@ Distributed Cache 레지스트리 이벤트입니다. 서버 레지스트리가 
 
 ### DistrCacheSystemTablesErrors {#distrcachesystemtableserrors}
 
-Distributed Cache 클라이언트 이벤트. 내부 검사용 시스템 테이블 요청(system.distributed&#95;cache, system.distributed&#95;cache&#95;metrics, system.distributed&#95;cache&#95;events) 중 발생한 Distributed Cache 오류 수입니다. 이러한 요청은 재시도되지 않으므로 재시도 가능한 오류와 재시도 불가능한 오류가 함께 집계됩니다.
+Distributed Cache 클라이언트 이벤트. 내부 검사용 시스템 테이블 요청(`system.distributed_cache`, `system.distributed_cache_metrics`, `system.distributed_cache_events`, `system.distributed_cache_usage`) 중 발생한 Distributed Cache 오류 수입니다. 이러한 요청은 재시도되지 않으므로 재시도 가능한 오류와 재시도 불가능한 오류가 함께 집계됩니다.
 
 ### DistrCacheTemporaryDataRegistryCallbackFailures {#distrcachetemporarydataregistrycallbackfailures}
 
@@ -2185,6 +2189,18 @@ Distributed Cache 쓰기 버퍼 이벤트. 재시도 가능한 쓰기 오류가 
 
 &#39;max&#95;distributed&#95;cache&#95;write&#95;bandwidth&#95;for&#95;server&#39; 스로틀링을 준수하기 위해 쿼리가 대기한 총 시간입니다.
 
+### DistrCacheWriteThroughChunksWritten {#distrcachewritethroughchunkswritten}
+
+Distributed Cache 쓰기 버퍼 이벤트입니다. 백그라운드 스레드 또는 쿼리 스레드에서 Distributed Cache에 완전히 기록된 청크 수입니다.
+
+### DistrCacheWriteThroughSegmentResumes {#distrcachewritethroughsegmentresumes}
+
+Distributed Cache 쓰기 버퍼 이벤트입니다. 파일 세그먼트 하나가 중단된 후 그다음 파일 세그먼트에서 캐싱이 재개된 횟수입니다.
+
+### DistrCacheWriteThroughSegmentSuspends {#distrcachewritethroughsegmentsuspends}
+
+Distributed Cache 쓰기 버퍼 이벤트입니다. 파일 세그먼트를 캐시에 쓰는 작업을 중단한 횟수입니다(캐시 서버가 `Stop` 또는 `SlowDown`을 보낸 경우, 또는 `distributed_cache_retry_range`가 0이 아닐 때 사용 가능한 백그라운드 쓰기 슬롯이 없거나 클라이언트 측에서 쓰기가 실패한 경우). 캐싱은 이후 파일의 뒷부분에서 재개됩니다
+
 ### DistributedAsyncInsertionFailures {#distributedasyncinsertionfailures}
 
 분산 테이블에 비동기로 삽입할 때 발생한 실패 횟수(&#39;distributed&#95;foreground&#95;insert&#39; = 0인 경우)
@@ -2240,6 +2256,10 @@ Distributed Cache 쓰기 버퍼 이벤트. 재시도 가능한 쓰기 오류가 
 ### DistributedIndexAnalysisMissingParts {#distributedindexanalysismissingparts}
 
 분산 인덱스 분석 중 로컬에서 처리될 누락된 파트 수
+
+### DistributedIndexAnalysisOnWorkersAnalysisThreads {#distributedindexanalysisonworkersanalysisthreads}
+
+상태 비저장 워커가 인덱스 분석(Index Analysis) 작업의 파트를 분석하는 데 사용할 수 있는 스레드 수입니다. 실제로 사용한 스레드 수가 아니라 실제 적용되는 `max_threads` 값을 나타냅니다.
 
 ### DistributedIndexAnalysisOnWorkersAnalyzedParts {#distributedindexanalysisonworkersanalyzedparts}
 
@@ -4156,6 +4176,14 @@ Keeper가 배치 단위로 처리한 쓰기 요청의 총 개수
 ### LoadedMarksMemoryBytes {#loadedmarksmemorybytes}
 
 메모리에 로드된 마크 표현의 크기입니다.
+
+### LoadedPartStatistics {#loadedpartstatistics}
+
+파트 및 컬럼별 통계 로드 횟수
+
+### LoadedPartStatisticsMicroseconds {#loadedpartstatisticsmicroseconds}
+
+파트별, 컬럼별 통계 로드에 소요된 경과 시간
 
 ### LoadedPrimaryIndexBytes {#loadedprimaryindexbytes}
 

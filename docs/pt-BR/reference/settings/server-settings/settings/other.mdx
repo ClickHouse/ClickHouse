@@ -30,6 +30,22 @@ Isso vale tanto para o parâmetro `credentials` quanto para as configurações `
 
 <SettingsInfoBlock type="String" default_value="" changeable_without_restart="No" />Lista de discos permitidos para uso com Iceberg
 
+## apply_default_sql_security_to_streaming_tables {#apply_default_sql_security_to_streaming_tables}
+
+<SettingsInfoBlock type="Bool" default_value="0" changeable_without_restart="No" />
+
+Se true, uma consulta `CREATE TABLE` de uma tabela de um mecanismo de streaming (`Kafka`, `RabbitMQ`, `NATS`, `Pulsar`, `FileLog`, `S3Queue`, `AzureQueue`) que não especifique `DEFINER` nem `SQL SECURITY` recebe o valor default da configuração [`default_streaming_table_sql_security`](/pt-BR/reference/settings/session-settings/default#default_streaming_table_sql_security). Com o valor default dessa configuração, a tabela registra o usuário que a criou como seu definidor e interpreta os dados que consome em segundo plano com as permissões desse usuário.
+
+Se false, a consulta é armazenada exatamente como foi escrita. A tabela interpreta os dados que consome sem um usuário, assim como ocorre com `SQL SECURITY INVOKER`; portanto, apenas literais são aceitos onde o formato avaliaria uma expressão. Para interpretar os dados com as permissões do usuário que criou a tabela, especifique `SQL SECURITY DEFINER`.
+
+Uma tabela não pode ter um definidor se obtiver a fonte dos dados ou o formato de uma [coleção nomeada](/pt-BR/reference/statements/create/named-collection). Com esta configuração ativada, o `DEFINER` default injetado faz com que o `CREATE TABLE` dessa tabela falhe, mesmo que nenhuma cláusula tenha sido escrita. Nesse caso, defina a fonte e o formato na definição da tabela, e não na coleção nomeada, ou crie a tabela com `SQL SECURITY INVOKER`. Para `CREATE TABLE ... AS`, que não aceita a cláusula, defina [`default_streaming_table_sql_security`](/pt-BR/reference/settings/session-settings/default#default_streaming_table_sql_security) como `INVOKER` para a consulta.
+
+Servidores na versão 26.11 ou anterior não conseguem carregar uma tabela com a cláusula `SQL SECURITY`. Habilite esta configuração somente quando nenhum servidor de um cluster, ou de um banco de dados `Replicated`, executar essa versão e não houver downgrade planejado para ela.
+
+<Note>
+  Alterar esta configuração afeta apenas as tabelas criadas posteriormente; as definições armazenadas das tabelas existentes permanecem inalteradas.
+</Note>
+
 ## auth_use_forwarded_address {#auth_use_forwarded_address}
 
 Use o endereço de origem para autenticar clientes conectados por meio de proxy.
@@ -637,6 +653,16 @@ Observe que os arquivos de configuração carregados separadamente da configura�
 ```xml
 <include_from>/etc/clickhouse-server/substitutions.xml</include_from>
 ```
+
+## index_analysis_thread_pool_queue_size {#index_analysis_thread_pool_queue_size}
+
+<SettingsInfoBlock type="UInt64" default_value="10000" changeable_without_restart="Yes" />
+
+Número máximo de jobs que podem ser agendados no pool de threads de análise de índice.
+
+<Note>
+  O valor `0` significa ilimitado.
+</Note>
 
 ## insert_deduplication_version {#insert_deduplication_version}
 

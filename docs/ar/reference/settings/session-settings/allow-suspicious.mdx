@@ -13,6 +13,14 @@ import { VersionHistory } from "/snippets/ar/components/VersionHistory/VersionHi
 
 هذه الإعدادات متاحة في [system.settings](/ar/reference/system-tables/settings) وهي مُولَّدة تلقائيًا من [المصدر](https://github.com/ClickHouse/ClickHouse/blob/master/src/Core/Settings.cpp).
 
+## allow_suspicious_aggregate_function_version_0 {#allow_suspicious_aggregate_function_version_0}
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "0"},{"label": "إعداد جديد. يُرفض افتراضيًا تحديد إصدار الحالة 0 صراحةً لدالة تجميعية يكون إصدار حالتها الافتراضي غير 0، لأن اسم النوع لا يحتفظ بهذا الإصدار."}]}]} />
+
+يسمح بتعريف نوع `AggregateFunction` مع تحديد إصدار الحالة 0 صراحةً لدالة تجميعية يكون إصدار حالتها الافتراضي غير 0 (مثل `AggregateFunction(0, sumMap, Array(UInt8), Array(UInt8))`) في `CREATE TABLE` و`ALTER TABLE ... ADD/MODIFY COLUMN` و`CAST` ووسيط البنية في دوال الجداول. لا يحتفظ اسم النوع بهذا الإصدار، إذ يُطبع من دونه ويُقرأ لاحقًا على أنه الإصدار الافتراضي، وبالتالي لا يبقى النوع سليمًا عند تحويله إلى اسمه ثم إعادة بنائه منه، كما هو الحال مثلًا داخل `Variant`.
+
 ## allow_suspicious_codecs {#allow_suspicious_codecs}
 
 <SettingsInfoBlock type="Bool" default_value="0" />

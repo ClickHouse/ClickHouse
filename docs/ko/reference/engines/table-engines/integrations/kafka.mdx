@@ -58,7 +58,7 @@ SETTINGS
     [kafka_compression_level = -1,]
     [kafka_partition_shard_num = '',]
     [kafka_shard_count = 0]
-[DEFINER = user SQL SECURITY DEFINER];
+[DEFINER = { user | CURRENT_USER }] [SQL SECURITY { DEFINER | INVOKER }];
 ```
 
 필수 매개변수:
@@ -114,9 +114,27 @@ SETTINGS
 
 ## SQL 보안 {#sql-security}
 
+이 테이블은 [materialized view](/ko/reference/statements/create/view#sql_security)가 쿼리를 실행할 때와 마찬가지로, 소비한 데이터를 백그라운드에서 정의자(Definer)의 권한으로 파싱합니다. 이는 `Values`처럼 표현식을 평가하는 포맷에서 중요합니다. 이 절은 엔진과 엔진 설정 뒤에 위치합니다:
+
+```sql
+CREATE TABLE t (...) ENGINE = Kafka(...) [SETTINGS ...] [DEFINER = { user | CURRENT_USER }] [SQL SECURITY { DEFINER | INVOKER }]
+```
+
+* `SQL SECURITY DEFINER` — 데이터는 정의자(Definer)의 액세스 권한으로 파싱됩니다. 형식 설정은 정의자의 설정 프로파일(Settings Profile)이 아니라 테이블과 서버에서 가져오므로, 정의자가 누구든 동일한 데이터는 동일하게 파싱됩니다.
+* `SQL SECURITY INVOKER` — 백그라운드 소비를 호출하는 사용자가 없으므로 데이터는 사용자 없이 파싱됩니다. 따라서 `Values` 형식에 포함된 SQL 표현식(SQL expression) 등은 해석되지 않으며, 리터럴(literals)만 허용됩니다.
+* `SQL SECURITY NONE`은 지원되지 않습니다.
+
+26.12 버전 이전에 생성된 테이블처럼 이 절이 없는 테이블은 `SQL SECURITY INVOKER`와 마찬가지로 사용자 없이 데이터를 파싱합니다. 새 테이블은 [`apply_default_sql_security_to_streaming_tables`](/ko/reference/settings/server-settings/settings/other#apply_default_sql_security_to_streaming_tables) 서버 설정이 활성화된 경우에만 기본적으로 이 절을 갖게 되며, 이때 [`default_streaming_table_sql_security`](/ko/reference/settings/session-settings/default#default_streaming_table_sql_security)의 값인 `DEFINER = CURRENT_USER SQL SECURITY DEFINER`가 적용됩니다.
+
+테이블에서 직접 `SELECT`를 실행하면 실행한 사용자의 권한으로 데이터를 파싱합니다. `ALTER TABLE ... MODIFY SQL SECURITY`로 이 절을 변경할 수 있습니다. 사용자가 테이블의 정의자로 지정되어 있는 동안에는 해당 사용자를 삭제할 수 없습니다. 단, `Ordinary` 데이터베이스에 있는 테이블은 예외이며, 이 경우 해당 테이블은 소비를 중단합니다. 26.11 버전 이하의 서버는 이 절이 있는 테이블을 로드할 수 없습니다.
+
+주소, 토픽, 경로 등의 데이터 소스나 포맷 또는 스키마(schema)를 [명명된 컬렉션](/ko/reference/statements/create/named-collection)에서 가져오는 테이블은 정의자를 가질 수 없습니다. `ALTER NAMED COLLECTION`으로 정의자 권한으로 파싱되는 대상을 바꿀 수 없도록, 이러한 값은 테이블 정의(table definition)에 직접 지정하십시오. 정의자가 있으면서 이러한 값을 컬렉션에서 가져오는 기존 테이블은 로드는 되지만, 데이터는 사용자 없이 파싱됩니다.
+
+### 스키마 쿼리 {#sql-security-schema-query}
+
 [`format_schema_source`](/ko/reference/settings/formats/format-schema#format_schema_source)를 `query`로 설정하면 `Protobuf`나 `CapnProto` 같은 포맷의 스키마(schema)를 쿼리에서 가져옵니다.
 이 쿼리는 특정 사용자의 권한으로 실행되지만, materialized view로 메시지를 푸시하는 백그라운드 컨슈머에는 연결된 사용자가 없습니다.
-`DEFINER`는 이 쿼리를 실행할 사용자를 지정합니다:
+`SQL SECURITY DEFINER`를 사용하면 컨슈머는 이 쿼리를 정의자(definer) 권한으로 실행합니다:
 
 ```sql
 CREATE TABLE queue (id Int64, name String)
@@ -131,14 +149,13 @@ SETTINGS kafka_broker_list = 'localhost:9092',
 DEFINER = alice SQL SECURITY DEFINER;
 ```
 
-* 정의자(definer) 권한으로 실행되는 것은 백그라운드 컨슈머의 스키마 쿼리뿐입니다. 테이블을 읽는 materialized view와 테이블에 대한 `INSERT`는 기존과 동일하게 실행됩니다.
 * `INSERT`나 직접 실행하는 `SELECT`처럼 사용자가 실행하는 쿼리에서는 스키마 쿼리도 해당 사용자 권한으로 실행됩니다.
 * 정의자에게는 스키마 쿼리가 읽는 대상에 대한 `SELECT` 권한이 필요합니다. 다른 사용자를 정의자로 지정하려면 `SET DEFINER` 권한(privilege)이 필요합니다.
 * 스키마 쿼리의 테이블에는 데이터베이스 이름을 함께 지정하십시오. 컨슈머는 데이터베이스가 지정되지 않은 테이블을 서버의 기본 데이터베이스(Default Database)에서 찾습니다.
 * 기존 테이블의 정의자를 설정하려면 `ALTER TABLE queue MODIFY SQL SECURITY DEFINER DEFINER = alice`를 사용하십시오. 정의자 설정을 제거하려면 `MODIFY SQL SECURITY INVOKER`를 사용합니다.
 * `format_schema`는 `kafka_schema`보다 우선하며, 테이블 정의(table definition)에 지정된 값은 해당 명명된 컬렉션의 값보다 우선합니다.
-* 스키마를 명명된 컬렉션에서 가져오고 컨슈머의 `format_schema_source`가 `query`이면 정의자 지정이 거부됩니다. 컨슈머는 `format_schema_source` 값을 테이블, 해당 명명된 컬렉션 또는 서버의 `system_profile`(기본값은 `default_profile`)에서 가져옵니다. 스키마를 컬렉션으로 옮긴 후 테이블이 다시 로드되면 정의자는 더 이상 사용되지 않습니다.
-* `SQL SECURITY NONE`은 지원되지 않습니다.
+* 스키마를 명명된 컬렉션에서 가져오면 정의자 지정이 거부됩니다. 이는 `ALTER NAMED COLLECTION`이나 이후 서버의 `format_schema_source`를 `query`로 변경하는 작업으로 인해 해당 스키마가 정의자 권한으로 실행되는 쿼리로 바뀌는 것을 방지하기 위함입니다. 대신 스키마를 테이블 정의에 지정하십시오. 저장된 테이블의 스키마가 컬렉션으로 옮겨지면 테이블은 로드되지만, 컬렉션에서 가져온 소스나 포맷과 마찬가지로 사용자 없이 파싱됩니다(위 내용 참조).
+* `SQL SECURITY INVOKER`를 사용하거나 이 절을 지정하지 않으면 컨슈머는 스키마 쿼리를 실행할 수 없습니다.
 
 ## 명명된 컬렉션을 사용한 TLS 및 SASL {#kafka-tls-sasl-named-collections}
 

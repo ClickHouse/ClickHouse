@@ -669,6 +669,14 @@ Définit la manière dont un UUID est représenté en sortie au format MsgPack.
 
 Écrire les données des colonnes [JSON](/fr/reference/data-types/newjson) et [Dynamic](/fr/reference/data-types/dynamic) dans un format aplati (tous les types/chemins comme sous-colonnes distinctes).
 
+## output_format_native_write_header_for_empty_result {#output_format_native_write_header_for_empty_result}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "1"},{"label": "Écrit un bloc contenant les noms et les types des colonnes pour un ensemble de résultats sans lignes au format de sortie `Native`"}]}]} />
+
+Lorsqu&#39;un ensemble de résultats ne contient aucune ligne, écrit au format de sortie `Native` un bloc contenant les noms et les types de ses colonnes, sans aucune ligne, afin que le lecteur connaisse malgré tout la structure de l&#39;ensemble de résultats, comme avec le protocole natif. Si ce paramètre est désactivé, la sortie d&#39;un tel ensemble de résultats est vide.
+
 ## output_format_native_write_json_as_string {#output_format_native_write_json_as_string}
 
 <SettingsInfoBlock type="Bool" default_value="0" />

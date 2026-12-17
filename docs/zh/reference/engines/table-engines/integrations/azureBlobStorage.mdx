@@ -144,7 +144,7 @@ SETTINGS filesystem_cache_name = 'cache_for_azure', enable_filesystem_cache = 1;
 
 `wildcard`：将文件路径中的 `{_partition_id}` 通配符替换为实际的分区键。不支持读取。当路径包含 `{_partition_id}` 时默认选用。
 
-未设置 `partition_strategy` 时，包含其他 glob 的路径不使用分区策略，并忽略 `PARTITION BY`。不含 glob 的路径在 `file_like_engine_default_partition_strategy` 为 `hive` 时使用 `hive`；否则不使用分区策略。
+未设置 `partition_strategy` 时，包含其他 glob 的路径不使用分区策略，并忽略 `PARTITION BY`。不含 glob 的路径在 `file_like_engine_default_partition_strategy` 为 `hive` 时使用 `hive`；否则不使用分区策略。加载时，对于未指定 `partition_strategy` 且路径不含 glob 的已存储定义，如果它只可能由 26.6 之前的版本创建 (例如其分区键为 `Nullable` 列) ，则与 26.6 版本之前创建的表一样，不使用分区策略；否则使用 `hive`。
 
 `hive` 对读写采用 hive 风格分区。读取通过递归 glob pattern 实现，并遵循 Hive 生态系统的惯例跳过隐藏路径 (即以 `_` 或 `.` 开头的路径段，例如 `_temporary/`、`.spark-staging-<id>/`、`_SUCCESS`) 。写入会按以下格式生成文件：`<prefix>/<key1=val1/key2=val2...>/<snowflakeid>.<toLower(file_format)>`。
 

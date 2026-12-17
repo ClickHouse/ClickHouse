@@ -149,13 +149,13 @@ Active une optimisation de requête qui analyse les résultats des fonctions et 
 
 ## enable_elasticsearch {#enable_elasticsearch}
 
-<ExperimentalBadge />
+<BetaBadge />
 
 <SettingsInfoBlock type="Bool" default_value="0" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "Nouveau paramètre conditionnant l'activation de l'intégration expérimentale Elasticsearch (la table engine `Elasticsearch` et la fonction de table `elasticsearch`)."}]}, {"id": "row-2","items": [{"label": "26.10"},{"label": "0"},{"label": "Nouveau paramètre conditionnant l'activation de l'intégration expérimentale Elasticsearch (la table engine `Elasticsearch` et la fonction de table `elasticsearch`)."}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "0"},{"label": "L'intégration Elasticsearch est passée en bêta."}]}, {"id": "row-2","items": [{"label": "26.11"},{"label": "0"},{"label": "Nouveau paramètre conditionnant l'activation de l'intégration expérimentale Elasticsearch (la table engine `Elasticsearch` et la fonction de table `elasticsearch`)."}]}, {"id": "row-3","items": [{"label": "26.10"},{"label": "0"},{"label": "Nouveau paramètre conditionnant l'activation de l'intégration expérimentale Elasticsearch (la table engine `Elasticsearch` et la fonction de table `elasticsearch`)."}]}]} />
 
-Active l&#39;intégration expérimentale Elasticsearch, à savoir la table engine `Elasticsearch` et la fonction de table `elasticsearch`.
+Active l&#39;intégration Elasticsearch, à savoir la table engine `Elasticsearch` et la fonction de table `elasticsearch`.
 
 ## enable_eval_table_function {#enable_eval_table_function}
 
@@ -389,6 +389,16 @@ Active les indications de type différées pour le type [JSON](/fr/reference/dat
 Lorsque ce paramètre est activé, une requête `ALTER TABLE ... MODIFY COLUMN json JSON(path TypeName)` qui se contente d&#39;ajouter ou de modifier
 des indications de type constitue une opération limitée aux métadonnées : les indications de type sont appliquées au moment de la requête pour les parts existantes et
 matérialisés lors des insertions et des fusions en arrière-plan, plutôt que de réécrire les données historiques.
+
+## enable_keyed_recursive_cte {#enable_keyed_recursive_cte}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "0"},{"label": "Nouveau paramètre conditionnant l'activation du modificateur expérimental `USING KEY` d'une CTE récursive."}]}]} />
+
+Active le modificateur expérimental `USING KEY` d&#39;une expression de table commune récursive (`WITH RECURSIVE name USING KEY (columns) AS (...)`), qui fait basculer la récursion vers une évaluation par clé (semi-naïve).
 
 ## enable_kusto_dialect {#enable_kusto_dialect}
 

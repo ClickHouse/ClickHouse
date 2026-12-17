@@ -670,6 +670,14 @@ Native 出力フォーマットでは、型名の代わりにデータ型をバ�
 
 [JSON](/ja/reference/data-types/newjson) および [Dynamic](/ja/reference/data-types/dynamic) カラムのデータを、フラット化されたフォーマット (すべての型/パスを個別のサブカラムとして扱う) で書き込みます。
 
+## output_format_native_write_header_for_empty_result {#output_format_native_write_header_for_empty_result}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "1"},{"label": "`Native` 出力フォーマットで、行を含まない結果に対してカラム名と型を含むブロックを書き込みます"}]}]} />
+
+結果に行が含まれない場合、`Native` 出力フォーマットでは、カラムの名前と型のみを含む (行を含まない) ブロックを 1 つ書き込みます。これにより、ネイティブプロトコルと同様に、リーダー側でも結果の構造を把握できます。無効にした場合、このような結果に対する出力は空になります。
+
 ## output_format_native_write_json_as_string {#output_format_native_write_json_as_string}
 
 <SettingsInfoBlock type="Bool" default_value="0" />

@@ -13,9 +13,7 @@ import { VersionHistory } from "/snippets/ja/components/VersionHistory/VersionHi
 
 これらの設定は [system.settings](/ja/reference/system-tables/settings) で確認でき、[ソースコード](https://github.com/ClickHouse/ClickHouse/blob/master/src/Core/Settings.cpp) から自動生成されています。
 
-<div id="page_cache_block_size">
-  ## page_cache_block_size
-</div>
+## page_cache_block_size {#page_cache_block_size}
 
 <SettingsInfoBlock type="UInt64" default_value="1048576" />
 
@@ -27,9 +25,7 @@ import { VersionHistory } from "/snippets/ja/components/VersionHistory/VersionHi
 
 1 MiB のような大きな値は高スループットのクエリに適しており、64 KiB のような小さな値は低レイテンシのポイントクエリに適しています。
 
-<div id="page_cache_inject_eviction">
-  ## page_cache_inject_eviction
-</div>
+## page_cache_inject_eviction {#page_cache_inject_eviction}
 
 <SettingsInfoBlock type="Bool" default_value="0" />
 
@@ -37,9 +33,7 @@ import { VersionHistory } from "/snippets/ja/components/VersionHistory/VersionHi
 
 ユーザー空間ページキャッシュでは、ランダムに一部のページが無効化されることがあります。テスト用です。
 
-<div id="page_cache_lookahead_blocks">
-  ## page_cache_lookahead_blocks
-</div>
+## page_cache_lookahead_blocks {#page_cache_lookahead_blocks}
 
 <SettingsInfoBlock type="UInt64" default_value="16" />
 
@@ -49,9 +43,15 @@ import { VersionHistory } from "/snippets/ja/components/VersionHistory/VersionHi
 
 値を大きくすると高スループットのクエリに適しており、低レイテンシのポイントクエリでは先読みを行わないほうが適しています。
 
-<div id="page_cache_max_coalesced_bytes">
-  ## page_cache_max_coalesced_bytes
-</div>
+## page_cache_max_blocks_per_read {#page_cache_max_blocks_per_read}
+
+<SettingsInfoBlock type="UInt64" default_value="256" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "256"},{"label": "この変更は 26.12 にバックポートされており、変更内容は 26.12 に記録されています。"}]}, {"id": "row-2","items": [{"label": "26.12"},{"label": "256"},{"label": "新しい設定。ユーザー空間のページキャッシュを介したシーケンシャルな読み取りで、1 回の読み取りまたはプリフェッチにより複数のBlockを読み込むようになりました。"}]}]} />
+
+ファイルを順次読み取る際に、1 回の読み取りまたはプリフェッチで読み込む、ユーザー空間のページキャッシュの連続したBlock数の最大値です。seek 直後の読み取りでは 1 Blockを読み込み、以降のシーケンシャルな読み取りでは、読み込むBlock数がそのたびに 2 倍になります。ただし、この値と読み取りバッファのサイズを上限とします。0 または 1 を指定すると、すべての読み取りおよびプリフェッチで 1 Blockずつ読み込みます。
+
+## page_cache_max_coalesced_bytes {#page_cache_max_coalesced_bytes}
 
 <SettingsInfoBlock type="UInt64" default_value="16777216" />
 

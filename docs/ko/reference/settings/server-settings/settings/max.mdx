@@ -98,6 +98,22 @@ HTTP를 통해 디렉터리 목록을 조회할 때 사용되는 HTTP 인덱스 
 
 <SettingsInfoBlock type="UInt64" default_value="100" changeable_without_restart="No" />Iceberg 데이터 매니페스트 파일을 디코딩하는 데 사용할 최대 총 스레드 수입니다. 이 설정은 사용 중단 권고 상태이며 아무런 효과가 없습니다. Iceberg 매니페스트 파일은 입출력 스레드 풀(IO Thread Pool)에서 읽습니다.
 
+## max_index_analysis_thread_pool_free_size {#max_index_analysis_thread_pool_free_size}
+
+<SettingsInfoBlock type="UInt64" default_value="0" changeable_without_restart="Yes" />
+
+인덱스 분석(Index Analysis) 스레드 풀에 있는 **유휴 상태** 스레드 수가 `max_index_analysis_thread_pool_free_size`를 초과하면 ClickHouse는 유휴 상태의 스레드가 점유하고 있던 리소스를 해제하고 풀 크기를 줄입니다. 스레드는 필요할 때 다시 생성될 수 있습니다.
+
+## max_index_analysis_thread_pool_size {#max_index_analysis_thread_pool_size}
+
+<SettingsInfoBlock type="UInt64" default_value="0" changeable_without_restart="Yes" />
+
+ClickHouse는 인덱스 분석(Index Analysis) 스레드 풀의 스레드를 사용하여 상태 비저장 워커에서 MergeTree 파트의 인덱스(indexes)를 병렬로 분석합니다. `max_index_analysis_thread_pool_size`는 모든 쿼리가 공유하는 이 풀의 최대 스레드 수를 제한합니다.
+
+<Note>
+  값이 `0`이면 CPU 코어 수의 2배로 설정됩니다.
+</Note>
+
 ## max_keep_alive_requests {#max_keep_alive_requests}
 
 <SettingsInfoBlock type="UInt64" default_value="10000" changeable_without_restart="No" />

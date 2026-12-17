@@ -52,6 +52,8 @@ Ao criar uma nova réplica do banco de dados, essa réplica cria as tabelas por 
 
 As consultas [`ALTER TABLE FREEZE|ATTACH|FETCH|DROP|DROP DETACHED|DETACH PARTITION|PART`](/pt-BR/reference/statements/alter/partition) são permitidas, mas não são replicadas. O motor do banco de dados apenas adicionará/buscará/removerá a partição/parte na réplica atual. No entanto, se a própria tabela usar um motor de tabela Replicated, os dados serão replicados após o uso de `ATTACH`.
 
+Quando a consulta é replicada, a outra tabela envolvida em [`MOVE PARTITION ... TO TABLE`](/pt-BR/reference/statements/alter/partition#move-partition-to-table) e [`REPLACE PARTITION ... FROM`](/pt-BR/reference/statements/alter/partition#replace-partition) deve estar no mesmo banco de dados: uma tabela de outro banco de dados é uma tabela diferente em cada réplica, portanto esse tipo de consulta é rejeitado.
+
 Caso você precise apenas configurar um cluster sem manter a replicação das tabelas, consulte o recurso [Cluster Discovery](/pt-BR/guides/oss/deployment-and-scaling/cluster-discovery).
 
 ## Exemplo de uso {#usage-example}

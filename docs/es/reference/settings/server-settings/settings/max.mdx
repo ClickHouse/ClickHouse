@@ -98,6 +98,22 @@ Valor predeterminado: `10485760` (10 MiB).
 
 <SettingsInfoBlock type="UInt64" default_value="100" changeable_without_restart="No" />Número total máximo de hilos que se usarán para decodificar los archivos de manifiesto de datos de Iceberg. Este parámetro de configuración está obsoleto y no tiene ningún efecto: los archivos de manifiesto de Iceberg se leen en el grupo de hilos de E/S.
 
+## max_index_analysis_thread_pool_free_size {#max_index_analysis_thread_pool_free_size}
+
+<SettingsInfoBlock type="UInt64" default_value="0" changeable_without_restart="Yes" />
+
+Si el número de threads **inactivos** en el grupo de hilos de análisis de índices supera `max_index_analysis_thread_pool_free_size`, ClickHouse liberará los recursos ocupados por los threads inactivos y reducirá el tamaño del grupo. Los threads pueden volver a crearse si es necesario.
+
+## max_index_analysis_thread_pool_size {#max_index_analysis_thread_pool_size}
+
+<SettingsInfoBlock type="UInt64" default_value="0" changeable_without_restart="Yes" />
+
+ClickHouse utiliza threads del grupo de hilos de análisis de índices para analizar en paralelo los índices de las partes de MergeTree en trabajadores sin estado. `max_index_analysis_thread_pool_size` limita el número máximo de threads del grupo, que comparten todas las consultas.
+
+<Note>
+  Un valor de `0` equivale al doble del número de núcleos de CPU.
+</Note>
+
 ## max_keep_alive_requests {#max_keep_alive_requests}
 
 <SettingsInfoBlock type="UInt64" default_value="10000" changeable_without_restart="No" />

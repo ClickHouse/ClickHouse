@@ -98,6 +98,22 @@ Par défaut : `10485760` (10 MiB).
 
 <SettingsInfoBlock type="UInt64" default_value="100" changeable_without_restart="No" />Nombre total maximal de threads à utiliser pour décoder les Iceberg data manifest files. Ce paramètre est obsolète et n’a aucun effet : les fichiers manifestes Iceberg sont lus sur le pool de threads d’E/S.
 
+## max_index_analysis_thread_pool_free_size {#max_index_analysis_thread_pool_free_size}
+
+<SettingsInfoBlock type="UInt64" default_value="0" changeable_without_restart="Yes" />
+
+Si le nombre de fils d’exécution **inactifs** dans le thread pool d’analyse d’index dépasse `max_index_analysis_thread_pool_free_size`, ClickHouse libère les ressources occupées par les fils d’exécution inactifs et réduit la taille du pool. De nouveaux fils d’exécution peuvent être créés si nécessaire.
+
+## max_index_analysis_thread_pool_size {#max_index_analysis_thread_pool_size}
+
+<SettingsInfoBlock type="UInt64" default_value="0" changeable_without_restart="Yes" />
+
+ClickHouse utilise des fils d’exécution du thread pool d’analyse d’index pour analyser en parallèle les index des parts MergeTree sur des workers sans état. `max_index_analysis_thread_pool_size` limite le nombre maximum de fils d’exécution de ce pool, partagé par toutes les requêtes.
+
+<Note>
+  Une valeur de `0` correspond à deux fois le nombre de cœurs CPU.
+</Note>
+
 ## max_keep_alive_requests {#max_keep_alive_requests}
 
 <SettingsInfoBlock type="UInt64" default_value="10000" changeable_without_restart="No" />

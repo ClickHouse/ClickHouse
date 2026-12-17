@@ -270,6 +270,24 @@ RabbitMQ 引擎 支持 ClickHouse 支持的所有[格式](/zh/reference/formats/
 * 对于按行组织的格式，可通过设置 `rabbitmq_max_rows_per_message` 控制单条 RabbitMQ 消息中的行数。
 * 对于按块组织的格式，我们无法将块进一步拆分为更小的部分，但单个块中的行数可以通过通用设置 [max&#95;block&#95;size](/zh/reference/settings/session-settings/max#max_block_size) 控制。
 
+## SQL 安全性 {#sql-security}
+
+该表在后台以其 definer 的权限解析所消费的数据，与 [materialized view](/zh/reference/statements/create/view#sql_security) 执行其查询的方式相同。这一点对会计算表达式的格式 (例如 `Values`) 尤为重要。该子句位于引擎及其设置之后：
+
+```sql
+CREATE TABLE t (...) ENGINE = RabbitMQ(...) [SETTINGS ...] [DEFINER = { user | CURRENT_USER }] [SQL SECURITY { DEFINER | INVOKER }]
+```
+
+* `SQL SECURITY DEFINER` — 使用 definer 的访问权限解析数据。格式设置来自表和服务器，而非 definer 的设置配置文件，因此无论 definer 是谁，相同的数据都会以相同的方式解析。
+* `SQL SECURITY INVOKER` — 在没有用户的情况下解析数据。由于后台数据消费没有调用者，其中的 SQL 表达式 (例如 `Values` 格式中的表达式) 不会被解释，只接受字面量。
+* 不支持 `SQL SECURITY NONE`。
+
+没有该子句的表 (例如在 26.12 版本之前创建的表) 会在没有用户的情况下解析数据，与 `SQL SECURITY INVOKER` 的行为相同。只有在启用了 [`apply_default_sql_security_to_streaming_tables`](/zh/reference/settings/server-settings/settings/other#apply_default_sql_security_to_streaming_tables) 服务器设置时，新表才会默认带有该子句，其值为 [`default_streaming_table_sql_security`](/zh/reference/settings/session-settings/default#default_streaming_table_sql_security)，即 `DEFINER = CURRENT_USER SQL SECURITY DEFINER`。
+
+直接对该表执行 `SELECT` 时，会使用执行查询的用户的权限解析数据。可使用 `ALTER TABLE ... MODIFY SQL SECURITY` 更改该子句。如果某个用户是某张表的 definer，则无法删除该用户；但 `Ordinary` 数据库中的表除外，删除用户后该表会停止消费。26.11 或更早版本的服务器无法加载带有该子句的表。
+
+如果表从[命名集合](/zh/reference/statements/create/named-collection)中获取数据的 source (例如地址、topic 或路径) 、格式或 schema，则该表不能设置 definer：请在表定义中直接设置这些内容，以免 `ALTER NAMED COLLECTION` 更改以 definer 身份解析的内容。对于已存储的、设置了 definer 且从命名集合获取这些内容的表，仍可正常加载，但会在没有用户的情况下解析数据。
+
 ## 断电时的数据持久性 {#data-durability}
 
 如果已插入的数据尚未写入磁盘，OS page cache 就被丢弃，`RabbitMQ` 引擎可能会在不报错的情况下丢失已消费的行。批次被推送到依赖的 materialized view 后，消费者会向 broker 发送 `basic.ack`，broker 随后即可删除这些消息。然而，插入的行只有在目标 parts 完成 fsync 后才真正持久化；默认情况下，这一过程不会同步执行 (`fsync_after_insert = 0`) 。如果在发送确认后、目标 parts 完成 fsync 前 page cache 丢失，broker 已删除消息，而消费者重新连接后会跳过这些消息继续消费，因此这些行会在没有任何错误的情况下丢失，`count()` 只会变小。普通的进程 kill 不会暴露此问题，因为 kernel 会保留 page cache，并最终将其写回。page cache 丢失则会暴露此问题，例如设备级断电，以及主机或 kernel 的非正常重置。

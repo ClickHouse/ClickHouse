@@ -668,6 +668,14 @@ SELECT area/period FROM account_orders FORMAT JSON;
 
 Записывает данные из столбцов [JSON](/ru/reference/data-types/newjson) и [Dynamic](/ru/reference/data-types/dynamic) в уплощенном формате (все типы/пути — как отдельные подстолбцы).
 
+## output_format_native_write_header_for_empty_result {#output_format_native_write_header_for_empty_result}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "1"},{"label": "Записывать блок с именами и типами столбцов для результата без строк в формате вывода `Native`"}]}]} />
+
+Если результат не содержит строк, в формате вывода `Native` записывается один блок с именами и типами его столбцов, но без строк. Благодаря этому считыватель всё равно получает structure результата — так же, как при использовании собственного протокола. Если настройка отключена, вывод для такого результата будет пустым.
+
 ## output_format_native_write_json_as_string {#output_format_native_write_json_as_string}
 
 <SettingsInfoBlock type="Bool" default_value="0" />

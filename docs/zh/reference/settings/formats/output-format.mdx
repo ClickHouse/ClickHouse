@@ -670,6 +670,14 @@ UUID 在 MsgPack 格式中的输出方式。
 
 以扁平化格式写入 [JSON](/zh/reference/data-types/newjson) 和 [Dynamic](/zh/reference/data-types/dynamic) 列中的数据 (所有类型/路径均作为独立的子列) 。
 
+## output_format_native_write_header_for_empty_result {#output_format_native_write_header_for_empty_result}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "1"},{"label": "对于没有行的结果，在 `Native` 输出格式中写入一个包含列名和类型的块"}]}]} />
+
+当结果没有任何行时，在 `Native` 输出格式中写入一个仅包含列名和类型、不含任何行的块，使读取器仍能获知结果的结构，这与原生协议的行为一致。若禁用此设置，此类结果的输出将为空。
+
 ## output_format_native_write_json_as_string {#output_format_native_write_json_as_string}
 
 <SettingsInfoBlock type="Bool" default_value="0" />

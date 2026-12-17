@@ -1,7 +1,7 @@
 const SessionSettingsExplorer = ({ href: baseRoute }) => {
-  // Mintlify의 프로덕션 렌더러는 모듈 범위 바인딩을 유지하지 않고
-  // 내보낸 컴포넌트를 평가합니다. 지연 상태(lazy state)는 생성된 데이터를
-  // 해당 평가 범위에 유지하면서 마운트당 한 번만 생성합니다.
+  // Mintlify의 프로덕션 렌더러는 모듈 스코프 바인딩을 유지하지 않고
+  // 내보낸 컴포넌트를 평가합니다. 지연 상태(lazy state)를 사용하면 생성된 데이터를
+  // 해당 평가 스코프 내에 유지하면서 마운트당 한 번만 구성합니다.
   const [entries] = useState(() => [
     {
       label: "additional_*",
@@ -174,8 +174,9 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "allow_suspicious_*",
-      count: 9,
+      count: 10,
       settings: [
+        { name: "allow_suspicious_aggregate_function_version_0", path: "/allow-suspicious#allow_suspicious_aggregate_function_version_0", default: "0" },
         { name: "allow_suspicious_codecs", path: "/allow-suspicious#allow_suspicious_codecs", default: "0" },
         { name: "allow_suspicious_fixed_string_types", path: "/allow-suspicious#allow_suspicious_fixed_string_types", default: "0" },
         { name: "allow_suspicious_indexes", path: "/allow-suspicious#allow_suspicious_indexes", default: "0" },
@@ -590,12 +591,13 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "default_*",
-      count: 7,
+      count: 8,
       settings: [
         { name: "default_format", path: "/default#default_format", default: '""' },
         { name: "default_materialized_view_sql_security", path: "/default#default_materialized_view_sql_security", default: "DEFINER" },
         { name: "default_max_bytes_in_join", path: "/default#default_max_bytes_in_join", default: "1000000000" },
         { name: "default_normal_view_sql_security", path: "/default#default_normal_view_sql_security", default: "INVOKER" },
+        { name: "default_streaming_table_sql_security", path: "/default#default_streaming_table_sql_security", default: "DEFINER" },
         { name: "default_table_engine", path: "/default#default_table_engine", default: "MergeTree" },
         { name: "default_temporary_table_engine", path: "/default#default_temporary_table_engine", default: "Memory" },
         { name: "default_view_definer", path: "/default#default_view_definer", default: "CURRENT_USER" }
@@ -668,7 +670,7 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "distributed_cache_*",
-      count: 31,
+      count: 32,
       settings: [
         { name: "distributed_cache_alignment", path: "/distributed-cache#distributed_cache_alignment", default: "0" },
         { name: "distributed_cache_bypass_connection_pool", path: "/distributed-cache#distributed_cache_bypass_connection_pool", default: "0" },
@@ -699,6 +701,7 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
         { name: "distributed_cache_receive_timeout_milliseconds", path: "/distributed-cache#distributed_cache_receive_timeout_milliseconds", default: "10000" },
         { name: "distributed_cache_receive_timeout_ms", path: "/distributed-cache#distributed_cache_receive_timeout_ms", default: "3000" },
         { name: "distributed_cache_registry_show_certificate_and_signature", path: "/distributed-cache#distributed_cache_registry_show_certificate_and_signature", default: "0" },
+        { name: "distributed_cache_retry_range", path: "/distributed-cache#distributed_cache_retry_range", default: "16777216" },
         { name: "distributed_cache_send_timeout_ms", path: "/distributed-cache#distributed_cache_send_timeout_ms", default: "3000" },
         { name: "distributed_cache_tcp_keep_alive_timeout_ms", path: "/distributed-cache#distributed_cache_tcp_keep_alive_timeout_ms", default: "2900" },
         { name: "distributed_cache_throw_on_error", path: "/distributed-cache#distributed_cache_throw_on_error", default: "0" },
@@ -779,7 +782,7 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "enable_*",
-      count: 88,
+      count: 89,
       settings: [
         { name: "enable_adaptive_aggregator", path: "/enable#enable_adaptive_aggregator", default: "1" },
         { name: "enable_add_distinct_to_in_subqueries", path: "/enable#enable_add_distinct_to_in_subqueries", default: "0" },
@@ -810,6 +813,7 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
         { name: "enable_job_stack_trace", path: "/enable#enable_job_stack_trace", default: "0" },
         { name: "enable_json_ast_dialect", path: "/enable#enable_json_ast_dialect", default: "0" },
         { name: "enable_json_lazy_type_hints", path: "/enable#enable_json_lazy_type_hints", default: "0" },
+        { name: "enable_keyed_recursive_cte", path: "/enable#enable_keyed_recursive_cte", default: "0" },
         { name: "enable_kusto_dialect", path: "/enable#enable_kusto_dialect", default: "0" },
         { name: "enable_lateral_join", path: "/enable#enable_lateral_join", default: "0" },
         { name: "enable_lazy_columns_replication", path: "/enable#enable_lazy_columns_replication", default: "1" },
@@ -2321,11 +2325,12 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "page_cache_*",
-      count: 4,
+      count: 5,
       settings: [
         { name: "page_cache_block_size", path: "/page-cache#page_cache_block_size", default: "1048576" },
         { name: "page_cache_inject_eviction", path: "/page-cache#page_cache_inject_eviction", default: "0" },
         { name: "page_cache_lookahead_blocks", path: "/page-cache#page_cache_lookahead_blocks", default: "16" },
+        { name: "page_cache_max_blocks_per_read", path: "/page-cache#page_cache_max_blocks_per_read", default: "256" },
         { name: "page_cache_max_coalesced_bytes", path: "/page-cache#page_cache_max_coalesced_bytes", default: "16777216" }
       ],
       children: []
@@ -2792,8 +2797,9 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
     { label: "serialize_*", count: 1, settings: [{ name: "serialize_query_plan", path: "/serialize#serialize_query_plan", default: "0" }], children: [] },
     {
       label: "shared_merge_*",
-      count: 4,
+      count: 5,
       settings: [
+        { name: "shared_merge_tree_max_replica_delay_for_sequential_consistency", path: "/shared-merge#shared_merge_tree_max_replica_delay_for_sequential_consistency", default: "0" },
         {
           name: "shared_merge_tree_sequential_consistency_initial_parts_update_backoff_ms",
           path: "/shared-merge#shared_merge_tree_sequential_consistency_initial_parts_update_backoff_ms",

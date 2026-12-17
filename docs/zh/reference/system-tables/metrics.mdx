@@ -674,6 +674,14 @@ S3ObjectStorage 的 &#39;plain&#95;rewritable&#39; 内存映射中的文件条�
 
 当前已使用的 分布式缓存 连接数
 
+### DistrCacheUsedConnectionsForBackgroundOperations {#distrcacheusedconnectionsforbackgroundoperations}
+
+当前被合并、变更及其他非查询任务占用的 分布式缓存 连接数
+
+### DistrCacheUsedConnectionsForQueries {#distrcacheusedconnectionsforqueries}
+
+当前被查询占用的 分布式缓存 连接数
+
 ### DistrCacheWriteBuffers {#distrcachewritebuffers}
 
 分布式缓存写入缓冲区数量
@@ -1365,6 +1373,18 @@ ALTER TABLE FETCH PARTITION 使用的线程数
 ### MergeTreeFetchPartitionThreadsScheduled {#mergetreefetchpartitionthreadsscheduled}
 
 ALTER TABLE FETCH PARTITION 中排队中或正在进行的数据分片拉取数量
+
+### MergeTreeIndexAnalysisThreads {#mergetreeindexanalysisthreads}
+
+无状态工作节点上用于对 MergeTree parts 执行索引分析的线程池中的线程数。
+
+### MergeTreeIndexAnalysisThreadsActive {#mergetreeindexanalysisthreadsactive}
+
+无状态工作节点上用于 MergeTree parts 索引分析的线程池中，正在执行任务的线程数。
+
+### MergeTreeIndexAnalysisThreadsScheduled {#mergetreeindexanalysisthreadsscheduled}
+
+无状态工作节点上用于对 MergeTree parts 执行索引分析的线程池中，排队中或活跃的作业数量。
 
 ### MergeTreeOutdatedPartsLoaderThreads {#mergetreeoutdatedpartsloaderthreads}
 
@@ -2458,13 +2478,21 @@ TimeSeries 表的 tags 表中去重缓存的条目数量
 
 创建的临时 File 数量
 
+### TransactionLatestSnapshot {#transactionlatestsnapshot}
+
+从事务日志中加载的最新 CSN，即新事务 TID 中的 `start_csn`
+
 ### TransactionLogEntries {#transactionlogentries}
 
-事务日志 (`/log`) 中最近一次列出时的条目数
+此副本已加载的事务日志 (`/log`) 中的提交条目数
 
 ### TransactionsRunning {#transactionsrunning}
 
 在此副本上启动且正在运行的事务数
+
+### TransactionWatermark {#transactionwatermark}
+
+全局水位线，即新事务所读取的快照
 
 ### TransactionWatermarkLag {#transactionwatermarklag}
 

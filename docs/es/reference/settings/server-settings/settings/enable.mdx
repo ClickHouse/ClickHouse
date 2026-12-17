@@ -22,7 +22,7 @@ Estas opciones de configuración corresponden al servidor de ClickHouse y se gen
 
 ## enable_iceberg_rest_catalog {#enable_iceberg_rest_catalog}
 
-<SettingsInfoBlock type="Bool" default_value="0" changeable_without_restart="No" />Activa el servidor experimental de catálogo REST de Iceberg, configurado en la sección `iceberg_rest_catalog`. Los cambios surten efecto tras reiniciar el servidor.
+<SettingsInfoBlock type="Bool" default_value="0" changeable_without_restart="No" />Activa el catálogo REST experimental de Iceberg. Lo utilizan (a) las bases de datos con `catalog_type = 'clickhouse'` y (b) los clientes externos, a través de los agentes de escucha configurados en la sección `iceberg_rest_catalog`. Los cambios surten efecto tras reiniciar el servidor.
 
 ## enable_read_through_distributed_cache {#enable_read_through_distributed_cache}
 

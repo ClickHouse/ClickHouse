@@ -13,6 +13,25 @@ import { VersionHistory } from "/snippets/fr/components/VersionHistory/VersionHi
 
 Ces paramètres sont disponibles dans [system.settings](/fr/reference/system-tables/settings) et sont générés automatiquement à partir du [fichier source](https://github.com/ClickHouse/ClickHouse/blob/master/src/Core/Settings.cpp).
 
+## shared_merge_tree_max_replica_delay_for_sequential_consistency {#shared_merge_tree_max_replica_delay_for_sequential_consistency}
+
+<SettingsInfoBlock type="UInt64" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "0"},{"label": "La modification a fait l'objet d'un rétroportage vers la 26.12 et y est consignée."}]}, {"id": "row-2","items": [{"label": "26.12"},{"label": "0"},{"label": "Nouveau paramètre."}]}]} />
+
+Force la cohérence séquentielle (comme si `select_sequential_consistency` était activé) pour les requêtes `SELECT` exécutées sur une réplique dont le retard de réplication est supérieur ou égal à cette valeur, exprimée en secondes.
+
+Il est ainsi possible de laisser `select_sequential_consistency` désactivé afin d&#39;éviter la requête ZooKeeper synchrone sur les répliques à jour, tout en garantissant des lectures cohérentes sur les répliques en retard.
+
+Valeurs possibles :
+
+* Entier positif - une réplique présentant un retard d&#39;au moins ce nombre de secondes effectue ses lectures avec une cohérence séquentielle.
+* 0 - Le retard de réplication n&#39;est pas vérifié.
+
+Voir aussi :
+
+* [select&#95;sequential&#95;consistency](/fr/reference/settings/session-settings/other#select_sequential_consistency)
+
 ## shared_merge_tree_sequential_consistency_initial_parts_update_backoff_ms {#shared_merge_tree_sequential_consistency_initial_parts_update_backoff_ms}
 
 <SettingsInfoBlock type="UInt64" default_value="50" />
