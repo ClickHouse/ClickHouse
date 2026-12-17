@@ -21,7 +21,7 @@ Ces paramètres sont disponibles dans [system.settings](/fr/reference/system-tab
 
 Lors de la lecture depuis BigQuery via la Storage Read API (`bigquery_use_storage_read_api`), transmet à BigQuery, comme restriction de lignes de la session de lecture, les conditions de la clause `WHERE` que BigQuery évalue de la même manière que ClickHouse. BigQuery ne renvoie ainsi que les lignes qui les satisfont et ignore les partitions et les blocs clusterisés qui n&#39;en contiennent aucune.
 
-Il s&#39;agit des comparaisons d&#39;une colonne avec une constante (`=`, `!=`, `<`, `<=`, `>`, `>=`, `IN`, `NOT IN`, `IS NULL`, `IS NOT NULL`) portant sur des colonnes de type `INT64`, `FLOAT64`, `BOOL`, `STRING` (sans collation), `DATE`, `DATETIME`, `TIMESTAMP`, `NUMERIC` et `BIGNUMERIC`, combinées avec `AND`, `OR` et `NOT`. La condition complète est toujours évaluée par ClickHouse : une condition non transmise implique donc simplement que davantage de lignes sont lues. `EXPLAIN actions = 1` affiche la restriction de lignes d&#39;une requête.
+Il s&#39;agit des comparaisons d&#39;une colonne avec une constante (`=`, `!=`, `<`, `<=`, `>`, `>=`, `IN`, `NOT IN`, `IS NULL`, `IS NOT NULL`) portant sur des colonnes de type `INT64`, `FLOAT64`, `BOOL`, `STRING` (sans collation), `DATE`, `DATETIME` (déclaré dans une time zone à décalage fixe, telle que `UTC`), `TIMESTAMP`, `NUMERIC` et `BIGNUMERIC`, combinées avec `AND`, `OR` et `NOT`. La condition complète est toujours évaluée par ClickHouse : une condition non transmise implique donc simplement que davantage de lignes sont lues. `EXPLAIN actions = 1` affiche la restriction de lignes d&#39;une requête.
 
 ## bigquery_use_storage_read_api {#bigquery_use_storage_read_api}
 

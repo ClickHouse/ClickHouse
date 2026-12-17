@@ -10,7 +10,7 @@
 /// GSSAPI/Kerberos (RFC 4752, requires a build with krb5; the ticket comes
 /// from the default credential cache, filled by ClickHouse's `kerberosInit`).
 
-#include <Storages/Kafka/Clients/Config.h>
+#include <Storages/Kafka/Clients/ClientConfig.h>
 #include <Storages/Kafka/Clients/Types.h>
 
 #include <memory>

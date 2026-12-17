@@ -226,7 +226,7 @@ std::string TableMetadata::getLocation() const
     if (path.empty())
         return location_without_path;
 
-    return appendObjectStorageKeySegment(location_without_path, path);
+    return location_without_path + "/" + path;
 }
 
 std::string TableMetadata::getLocationWithEndpoint(const std::string & endpoint_, DB::S3UriStyle uri_style) const
@@ -401,12 +401,17 @@ std::string TableMetadata::getMetadataLocation(const std::string & iceberg_metad
     std::string metadata_location = iceberg_metadata_file_location;
     if (!metadata_location.empty())
     {
-        std::string data_location = getLocation();
+        /// The metadata location never contains the endpoint, so compare it with the table location without the endpoint.
+        /// `getLocation` puts the endpoint in front ("http://host:port/bucket/path/") and does not repeat the bucket when the
+        /// endpoint already names it ("http://host:port/bucket"), so removing the endpoint from it does not always leave
+        /// "bucket/path/".
+        std::string data_location = (!endpoint.empty() && azure_account_with_suffix.empty())
+            ? withTrailingSlash(appendObjectStorageKeySegment(location_without_path, path))
+            : getLocation();
 
         // Use the actual storage type prefix (e.g., s3://, file://, etc.)
         removeStorageScheme(metadata_location, storage_type_str);
-        if (!removeStorageScheme(data_location, storage_type_str) && !endpoint.empty() && data_location.starts_with(endpoint))
-            data_location = data_location.substr(endpoint.size());
+        removeStorageScheme(data_location, storage_type_str);
 
         if (metadata_location.starts_with(data_location))
         {

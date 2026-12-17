@@ -78,12 +78,13 @@ kubectl -n $NS get events --watch
 
 ### クラスターの準備状態 {#cluster-readiness}
 
-クラスターが準備状態のしきい値をまたいだときに、両方の Kind で発行されます。
+クラスターが準備状態のしきい値をまたいだときに、両方の Kind で発行されます。クラスターをゼロに
+スケーリングして停止した場合、`ClusterNotReady` は発行されません。
 
-| Reason            | Type    | Meaning                                                                                                                                              |
-| ----------------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ClusterReady`    | Normal  | クラスターが準備完了になりました。すべての ClickHouse 分片に少なくとも 1 つの Ready なレプリカがあるか、Keeper クォーラムで leader が存在し、十分な数の followers が稼働しています (または単一の standalone レプリカが稼働しています) 。 |
-| `ClusterNotReady` | Warning | クラスターが準備完了状態ではなくなりました。ClickHouse 分片で Ready なレプリカが 1 つも残っていないか、Keeper クォーラムで leader が失われたか、followers が不足しています。                                        |
+| 理由            | 種別    | Meaning                                                                                                                                                                                       |
+| ----------------- | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ClusterReady`    | Normal  | クラスターが準備完了になりました。すべての ClickHouse 分片に少なくとも 1 つの Ready なレプリカがあるか、Keeper クォーラムで leader が存在し、十分な数の followers が稼働しています (または単一の standalone レプリカが稼働しています) 。あるいは、クラスターがゼロにスケーリングされ、レプリカが 1 つも残っていません。 |
+| `ClusterNotReady` | Warning | クラスターが準備完了状態ではなくなりました。ClickHouse 分片で Ready なレプリカが 1 つも残っていないか、Keeper クォーラムで leader が失われたか、followers が不足しています。                                                                                 |
 
 ### スケーリング {#scaling}
 
@@ -113,6 +114,17 @@ kubectl -n $NS get events --watch
 | ------------------------ | ------- | -------------------------------------------------------------- |
 | `ExternalSecretNotFound` | Warning | 参照先の Secret がクラスターのネームスペース内に存在しません。                            |
 | `ExternalSecretInvalid`  | Warning | Secret は存在しますが、必要なキーが不足しています (`Observe` policy の場合にのみ報告されます) 。 |
+
+### Keeper の可用性 {#keeper-availability}
+
+クラスターにレプリカが存在するにもかかわらず
+Keeper にノードが 1 つも存在しない間、`ClickHouseCluster` に対して繰り返し発行されます。たとえば、`ClickHouseCluster` より先に `KeeperCluster` を
+[ゼロにスケール](/ja/products/kubernetes-operator/guides/scaling#scaling-to-zero)
+した場合などが該当します。
+
+| 理由              | 種別       | 意味                                                               |
+| --------------- | ------- | ---------------------------------------------------------------- |
+| `NoKeeperNodes` | Warning | Keeper にノードが存在しないため、Keeper がスケールアップされるまで、レプリケートテーブルは読み取り専用になります。 |
 
 ### バージョンチェック {#version-checks}
 
@@ -168,6 +180,7 @@ kubectl -n $NS get events \
 * **`HorizontalScaleBlocked`** — 想定されたスケール変更が、安全のため保留されています。何かを強制する前に、まずメッセージで正確な制約内容を確認してください。
 * **`ExternalSecretNotFound` / `ExternalSecretInvalid`** — Secret 名またはそのキーを修正してください。オペレーターがそれを使用できるようになると、対応する `ExternalSecretValid` condition は `True` に変わります。
 * **`ClickHouseWarning`** — 問題はオペレーターではなく ClickHouse 内にあります。メッセージは `system.warnings` の行と同様に扱ってください。
+* **`NoKeeperNodes`** — `KeeperCluster` がゼロにスケールダウンされた状態で ClickHouse が稼働しています。Keeper を再びスケールアップするか、先に `ClickHouseCluster` を停止してください。
 
 ## 関連ガイド {#related-guides}
 
