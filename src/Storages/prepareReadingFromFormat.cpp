@@ -57,15 +57,25 @@ namespace Setting
 namespace
 {
 
-bool usesFunctionNotBuiltIn(const IAST & ast)
+bool usesFunctionNotBuiltIn(const IAST & ast, const ContextPtr & context)
 {
-    if (const auto * function = ast.as<ASTFunction>(); function && !isASTLambdaFunction(*function)
-        && (!FunctionFactory::instance().hasNameOrAlias(function->name) || UserDefinedSQLFunctionFactory::instance().has(function->name)))
-        return true;
-    /// A higher-order function can take a SQL UDF by its bare name: `arrayMap(f, arr)`.
-    if (const auto * identifier = ast.as<ASTIdentifier>(); identifier && UserDefinedSQLFunctionFactory::instance().has(identifier->name()))
-        return true;
-    return std::ranges::any_of(ast.children, [](const ASTPtr & child) { return usesFunctionNotBuiltIn(*child); });
+    if (const auto * function = ast.as<ASTFunction>(); function && !isASTLambdaFunction(*function))
+    {
+        if (!FunctionFactory::instance().hasNameOrAlias(function->name) || UserDefinedSQLFunctionFactory::instance().has(function->name))
+            return true;
+        /// A higher-order function takes a SQL UDF by its bare name as the first of at least two arguments: `arrayMap(f, arr)`.
+        if (function->arguments && function->arguments->children.size() >= 2)
+        {
+            const auto * identifier = function->arguments->children[0]->as<ASTIdentifier>();
+            if (identifier && !identifier->compound() && UserDefinedSQLFunctionFactory::instance().has(identifier->name()))
+            {
+                auto resolver = FunctionFactory::instance().tryGet(function->name, context);
+                if (resolver && resolver->isHigherOrderFunction())
+                    return true;
+            }
+        }
+    }
+    return std::ranges::any_of(ast.children, [&](const ASTPtr & child) { return usesFunctionNotBuiltIn(*child, context); });
 }
 
 bool isSameOrNestedColumn(const String & lhs, const String & rhs)
@@ -587,7 +597,7 @@ bool ReadFromFormatInfo::defaultsDependOnTheirBlock(const ContextPtr & context) 
         };
         const auto & expression = *column.default_desc.expression;
         /// A SQL UDF is inlined only by the analyzer here, and its body can read columns no identifier names.
-        if (usesFunctionNotBuiltIn(expression))
+        if (usesFunctionNotBuiltIn(expression, context))
         {
             for (const auto & physical_column : physical_columns)
                 add(physical_column);
@@ -608,11 +618,14 @@ bool ReadFromFormatInfo::defaultsDependOnTheirBlock(const ContextPtr & context) 
         for (const auto & hive_column : hive_partition_columns_read_by_defaults)
             if (!available.has(hive_column.name))
                 available.insert({hive_column.type->createColumn(), hive_column.type, hive_column.name});
-        /// A column the default does not name keeps the block non-empty: the `_dummy` placeholder would hide a column named `_dummy`.
-        for (auto it = physical_columns.begin(); !available.columns() && it != physical_columns.end(); ++it)
-            add(*it);
+        /// The analyzer needs a non-empty block. The placeholder is named so that it does not hide a column.
         if (!available.columns())
-            available.insert({DataTypeUInt8().createColumn(), std::make_shared<DataTypeUInt8>(), "_dummy"});
+        {
+            String placeholder = "_dummy";
+            while (columns_description.has(placeholder))
+                placeholder = "_" + placeholder;
+            available.insert({DataTypeUInt8().createColumn(), std::make_shared<DataTypeUInt8>(), placeholder});
+        }
 
         auto dag = evaluateMissingDefaults(available, {{column.name, column.type}}, columns_description, context, false);
         if (dag && dag->hasNonDeterministicOrStatefulFunctions())
