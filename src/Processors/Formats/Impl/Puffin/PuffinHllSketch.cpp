@@ -4,7 +4,6 @@
 
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
-#include <IO/WriteHelpers.h>
 #include <Common/Exception.h>
 #include <Common/assert_cast.h>
 
@@ -175,13 +174,9 @@ PuffinColumnHllSketch::PuffinColumnHllSketch(const DataTypePtr & type_)
     impl = std::make_unique<Impl>(std::move(type));
 }
 
-void PuffinColumnHllSketch::update(const IColumn & column)
+void PuffinColumnHllSketch::updateNotNull(const ColumnPtr & column, std::optional<NullMapView> null_map)
 {
-    const ColumnPtr full_column = column.convertToFullIfWrapped()->convertToFullColumnIfLowCardinality();
-    if (const auto * nullable = typeid_cast<const ColumnNullable *>(full_column.get()))
-        impl->update(*nullable->getNestedColumnPtr(), nullable->tryGetNullMapData());
-    else
-        impl->update(*full_column, std::nullopt);
+    impl->update(*column, null_map);
 }
 
 PuffinColumnHllSketch::Serialized PuffinColumnHllSketch::serialize() const
@@ -232,7 +227,7 @@ PuffinColumnHllSketch::PuffinColumnHllSketch(const DataTypePtr &)
     throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "HLL sketches are disabled, ClickHouse was built without DataSketches");
 }
 
-void PuffinColumnHllSketch::update(const IColumn &)
+void PuffinColumnHllSketch::updateNotNull(const ColumnPtr &, std::optional<ColumnUInt8::ContainerView>)
 {
 }
 
@@ -258,13 +253,7 @@ PuffinColumnHllSketch::~PuffinColumnHllSketch() = default;
 
 PuffinBlob makeHllSketchBlobMetadata(Int32 field_id, Int64 snapshot_id, Int64 sequence_number, UInt64 ndv)
 {
-    PuffinBlob blob;
-    blob.type = PUFFIN_DATASKETCHES_HLL_BLOB_TYPE;
-    blob.fields = {field_id};
-    blob.snapshot_id = snapshot_id;
-    blob.sequence_number = sequence_number;
-    blob.properties.emplace("ndv", toString(ndv));
-    return blob;
+    return makeSketchBlobMetadata(PUFFIN_DATASKETCHES_HLL_BLOB_TYPE, field_id, snapshot_id, sequence_number, ndv);
 }
 
 }

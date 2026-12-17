@@ -204,18 +204,9 @@ PuffinColumnThetaSketch::PuffinColumnThetaSketch(const DataTypePtr & type_)
     impl = std::make_unique<Impl>(std::move(type), std::move(*cast_to));
 }
 
-void PuffinColumnThetaSketch::update(const IColumn & column)
+void PuffinColumnThetaSketch::updateNotNull(const ColumnPtr & column, std::optional<NullMapView> null_map)
 {
-    const ColumnPtr full_column = column.convertToFullIfWrapped()->convertToFullColumnIfLowCardinality();
-    ColumnPtr nested = full_column;
-    std::optional<NullMapView> null_map;
-    if (const auto * nullable = typeid_cast<const ColumnNullable *>(full_column.get()))
-    {
-        /// `std::nullopt` if the column has no null map, which means it has no NULLs.
-        null_map = nullable->tryGetNullMapData();
-        nested = nullable->getNestedColumnPtr();
-    }
-    impl->update(nested, null_map);
+    impl->update(column, null_map);
 }
 
 namespace
@@ -333,7 +324,7 @@ PuffinColumnThetaSketch::PuffinColumnThetaSketch(const DataTypePtr &)
     throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Theta sketches are disabled, ClickHouse was built without DataSketches");
 }
 
-void PuffinColumnThetaSketch::update(const IColumn &)
+void PuffinColumnThetaSketch::updateNotNull(const ColumnPtr &, std::optional<ColumnUInt8::ContainerView>)
 {
 }
 
@@ -359,13 +350,7 @@ PuffinColumnThetaSketch::~PuffinColumnThetaSketch() = default;
 
 PuffinBlob makeThetaSketchBlobMetadata(Int32 field_id, Int64 snapshot_id, Int64 sequence_number, UInt64 ndv)
 {
-    PuffinBlob blob;
-    blob.type = PUFFIN_DATASKETCHES_THETA_BLOB_TYPE;
-    blob.fields = {field_id};
-    blob.snapshot_id = snapshot_id;
-    blob.sequence_number = sequence_number;
-    blob.properties.emplace("ndv", toString(ndv));
-    return blob;
+    return makeSketchBlobMetadata(PUFFIN_DATASKETCHES_THETA_BLOB_TYPE, field_id, snapshot_id, sequence_number, ndv);
 }
 
 #if USE_DATASKETCHES

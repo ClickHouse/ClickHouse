@@ -1,6 +1,6 @@
 #pragma once
 
-#include <Processors/Formats/Impl/Puffin/PuffinCommon.h>
+#include <Processors/Formats/Impl/Puffin/PuffinColumnSketch.h>
 #include <DataTypes/IDataType.h>
 
 #include <memory>
@@ -10,29 +10,22 @@
 namespace DB
 {
 
-class IColumn;
-
-class PuffinColumnHllSketch
+class PuffinColumnHllSketch final : public IPuffinColumnSketch
 {
 public:
-    struct Serialized
-    {
-        String bytes;
-        UInt64 ndv = 0;
-    };
-
     static bool isSupportedType(const DataTypePtr & type);
 
     explicit PuffinColumnHllSketch(const DataTypePtr & type);
     PuffinColumnHllSketch(PuffinColumnHllSketch && other) noexcept;
     PuffinColumnHllSketch & operator=(PuffinColumnHllSketch && other) noexcept;
-    ~PuffinColumnHllSketch();
+    ~PuffinColumnHllSketch() override;
 
-    void update(const IColumn & column);
-    [[nodiscard]] Serialized serialize() const;
-    void reset();
+    [[nodiscard]] Serialized serialize() const override;
+    void reset() override;
 
 private:
+    void updateNotNull(const ColumnPtr & column, std::optional<ColumnUInt8::ContainerView> null_map) override;
+
     struct Impl;
     std::unique_ptr<Impl> impl;
 };
