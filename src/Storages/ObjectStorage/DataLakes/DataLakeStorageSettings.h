@@ -23,6 +23,8 @@ class SettingsChanges;
     M(CLASS_NAME, Bool) \
     M(CLASS_NAME, CapnProtoEnumComparingMode) \
     M(CLASS_NAME, Char) \
+    M(CLASS_NAME, ChartOutput) \
+    M(CLASS_NAME, ChartType) \
     M(CLASS_NAME, DateTimeInputFormat) \
     M(CLASS_NAME, DateTimeOutputFormat) \
     M(CLASS_NAME, DateTimeOverflowBehavior) \
@@ -35,6 +37,7 @@ class SettingsChanges;
     M(CLASS_NAME, InputFormatColumnMatchingCaseSensitivity) \
     M(CLASS_NAME, Int64) \
     M(CLASS_NAME, IntervalOutputFormat) \
+    M(CLASS_NAME, Map) \
     M(CLASS_NAME, MsgPackUUIDRepresentation) \
     M(CLASS_NAME, ORCCompression) \
     M(CLASS_NAME, ParquetCompression) \
@@ -49,6 +52,7 @@ class SettingsChanges;
     M(CLASS_NAME, NonZeroUInt64) \
     M(CLASS_NAME, UInt64Auto) \
     M(CLASS_NAME, URI) \
+    M(CLASS_NAME, VortexCompression) \
     M(CLASS_NAME, DatabaseDataLakeCatalogType)
 
 // clang-format off
@@ -178,6 +182,33 @@ Stored in the table definition, so it survives a server restart. Falls back to t
 Per-table counterpart of the query-level setting of the same name: max total number of rows of the data files merged by one compaction merge.
 Stored in the table definition, so it survives a server restart. Falls back to the query-level setting when not set explicitly.
 )", DATABASE_AND_TABLE_SETTING) \
+    DECLARE(NonZeroUInt64, iceberg_compaction_max_parsing_threads, 2, R"(
+Max number of threads that decode the input files of one background compaction merge of this Iceberg table. A merge is a background
+task and many merges can run at the same time, so a merge gets a small budget, not the budget of a query.
+)", DATABASE_AND_TABLE_SETTING) \
+    DECLARE(NonZeroUInt64, iceberg_compaction_max_download_threads, 4, R"(
+Max number of threads that prefetch the input files of one background compaction merge of this Iceberg table, for all its input files
+together. The default is the same as the default of `max_download_threads`.
+)", DATABASE_AND_TABLE_SETTING) \
+    DECLARE(NonZeroUInt64, iceberg_compaction_parquet_memory_high_watermark, 512_MiB, R"(
+Max memory of the Parquet readers of one background compaction merge of this Iceberg table, for all its input files together. A merge
+is a background task and many merges can run at the same time, so a merge gets a small budget, not the budget of a query. If the
+`SETTINGS` of the table have a lower `input_format_parquet_memory_high_watermark`, it is used. `input_format_parquet_memory_low_watermark`
+is limited to this value too.
+
+It is a soft limit: every reader of the merge can read at least one piece of its file, also above the limit. Thus the memory of a
+merge with many input files can be much larger than this value.
+)", DATABASE_AND_TABLE_SETTING) \
+    DECLARE(NonZeroUInt64, iceberg_compaction_parquet_row_group_size_bytes, 64_MiB, R"(
+Max size of a row group before compression, as `output_format_parquet_row_group_size_bytes`, in the Parquet files written by a background
+compaction merge of this Iceberg table. The writer of a merge keeps in memory the rows of the row group it collects and, with
+`output_format_parquet_parallel_encoding`, of several row groups being encoded, so the memory of a merge grows with this value.
+
+The size is chosen by priority:
+- When the table or its `DataLakeCatalog` database sets this setting, a merge uses it, also above `output_format_parquet_row_group_size_bytes`.
+- Else, when the server settings or the `SETTINGS` of the table set `output_format_parquet_row_group_size_bytes`, a merge uses it.
+- Else, a merge uses 64 MiB, the default of this setting.
+)", DATABASE_AND_TABLE_SETTING) \
     DECLARE(DatabaseDataLakeCatalogType, storage_catalog_type, DatabaseDataLakeCatalogType::NONE, "Catalog type", 0) \
     DECLARE(SecretString, storage_catalog_credential, "", "", 0)             \
     DECLARE(String, storage_auth_scope, "PRINCIPAL_ROLE:ALL", "Authorization scope for client credentials or token exchange", 0)             \
@@ -226,6 +257,13 @@ struct DataLakeStorageSettings
     static bool hasBuiltin(std::string_view name);
     /// Returns the canonical name of a setting given under one of its aliases.
     static std::string_view resolveName(std::string_view name);
+
+    /// Whether `name` is a deprecated setting that connected a table to a catalog. A table rejects these settings when
+    /// it gets its catalog (see `checkNoDeprecatedCatalogSettings`), so a `DataLakeCatalog` database does not give them.
+    static bool isDeprecatedCatalogSetting(std::string_view name);
+
+    /// Throws if one of the deprecated settings that connected a table to a catalog is set.
+    void checkNoDeprecatedCatalogSettings() const;
 
     void serialize(WriteBuffer & out) const;
     static DataLakeStorageSettings deserialize(ReadBuffer & in);

@@ -25,6 +25,7 @@ using MergeTreeDataPartsVector = std::vector<MergeTreeDataPartPtr>;
 class UniqueKeyMergeRowMap
 {
 public:
+    /// Throws LIMIT_EXCEEDED if the merged part has more rows than the dense index's UInt32 row numbers address.
     UniqueKeyMergeRowMap(
         const MergeTreeDataPartsVector & sources,
         const DeleteBitmapSnapshot & read_snapshot,
@@ -42,10 +43,8 @@ private:
     /// Resolved once: `toMergedRow` runs per index entry and per late kill.
     std::vector<ConstDeleteBitmapPtr> source_bitmaps;
     const MergedPartOffsets & merged_part_offsets;
-    /// Each source's first merged row, used when the merge appends the sources in order.
-    std::vector<UInt64> merged_start;
-    /// Per source, the rows dead at the snapshot before each bitmap container; empty without dead rows.
-    std::vector<std::vector<UInt64>> dead_before_container;
+    /// Per source, the rows dead at the snapshot before a given row.
+    std::vector<DeleteBitmapPrefixCounts> dead_prefix_counts;
     UInt64 merged_rows_count = 0;
 };
 

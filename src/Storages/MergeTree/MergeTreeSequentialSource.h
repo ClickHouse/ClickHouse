@@ -8,8 +8,8 @@
 namespace DB
 {
 
-class MergedPartOffsets;
-using MergedPartOffsetsPtr = std::shared_ptr<MergedPartOffsets>;
+class IMergedPartOffsets;
+using MergedPartOffsetsPtr = std::shared_ptr<IMergedPartOffsets>;
 
 enum MergeTreeSequentialSourceType
 {
@@ -67,5 +67,8 @@ bool canPrefetchInMergeOrMutation(
 
 /// Sets the cache policy of a merge's or mutation's reads from `force_read_through_cache_for_merges` and `cache_temporarily_for_merges`.
 void setMergeCachePolicy(ReadSettings & read_settings, const MergeTreeSettings & storage_settings);
+
+/// The context's read settings with a merge's cache policy and the merges throttler.
+ReadSettings getMergeReadSettings(const ContextPtr & context, const MergeTreeSettings & storage_settings);
 
 }
