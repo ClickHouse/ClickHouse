@@ -244,7 +244,7 @@ std::vector<size_t> getJsonChunkSizes(SortingQueueStrategy strategy, const Strin
 {
     auto json_type = DataTypeFactory::instance().get("JSON");
     auto header = std::make_shared<const Block>(Block{
-        {ColumnUInt64::create(), std::make_shared<DataTypeUInt64>(), "key"},
+        {ColumnUInt64::create(), DB::make_intrusive<DataTypeUInt64>(), "key"},
         {json_type->createColumn(), json_type, "j"},
     });
 

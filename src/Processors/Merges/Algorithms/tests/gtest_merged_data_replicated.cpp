@@ -524,8 +524,8 @@ TEST(MergedDataReplicated, BatchQueueByteLimitAfterLateReplicatedChunk)
     auto get_chunk_sizes = [&](SortingQueueStrategy strategy)
     {
         Block header;
-        header.insert(ColumnWithTypeAndName(ColumnInt64::create(), std::make_shared<DataTypeInt64>(), "key"));
-        header.insert(ColumnWithTypeAndName(ColumnString::create(), std::make_shared<DataTypeString>(), "value"));
+        header.insert(ColumnWithTypeAndName(ColumnInt64::create(), DB::make_intrusive<DataTypeInt64>(), "key"));
+        header.insert(ColumnWithTypeAndName(ColumnString::create(), DB::make_intrusive<DataTypeString>(), "value"));
 
         SortDescription description;
         description.emplace_back(SortColumnDescription("key", 1, 1));
