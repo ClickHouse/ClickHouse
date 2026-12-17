@@ -108,6 +108,8 @@ protected:
 
         if (method == static_cast<UInt8>(CompressionMethodByte::LZ4))
         {
+            //LZ4::statistics(compressed_buffer + COMPRESSED_BLOCK_HEADER_SIZE, to, size_decompressed, stat);
+
             if (variant == LZ4_REFERENCE)
             {
                 if (LZ4_decompress_fast(
@@ -149,7 +151,7 @@ private:
             return false;
 
         memory.resize(size_decompressed + LZ4::ADDITIONAL_BYTES_AT_END_OF_BUFFER);
-        working_buffer = WorkingBuffer::fromPaddedStorage(memory, 0, size_decompressed);
+        working_buffer = Buffer(memory.data(), &memory[size_decompressed]);
 
         decompress(working_buffer.begin(), size_decompressed, size_compressed_without_checksum);
 
