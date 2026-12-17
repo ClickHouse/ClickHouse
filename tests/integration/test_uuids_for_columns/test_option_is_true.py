@@ -81,6 +81,27 @@ def table_column_uuids(node, table, database="default"):
     return dict(row.split("\t") for row in rows)
 
 
+def metadata_text(node, table, database="default"):
+    path = node.query(
+        f"SELECT metadata_path FROM system.tables WHERE database = '{database}' AND name = '{table}'"
+    ).strip()
+    assert path
+    if not path.startswith("/"):
+        path = "/var/lib/clickhouse/" + path
+    return node.exec_in_container(["cat", path])
+
+
+def time_series_table_names(node, table, database="default"):
+    table_uuid = node.query(
+        f"SELECT uuid FROM system.tables WHERE database = '{database}' AND table = '{table}'"
+    ).strip()
+    inner = node.query(
+        f"SELECT name FROM system.tables WHERE database = '{database}' "
+        f"AND name LIKE '.inner_id.%{table_uuid}' ORDER BY name"
+    ).strip().splitlines()
+    return [table, *inner]
+
+
 @pytest.mark.parametrize(
     "node",
     [node_1, node_3],
@@ -1178,6 +1199,113 @@ def test_on_cluster_alter_replay_does_not_mint_uuids(started_cluster):
     zero_uuids(node_2.query(
         "SELECT uuid FROM system.columns WHERE database = 'default' AND table = 'uuid_nil_replica' AND name = 'x'"
     ))
+
+
+def test_on_cluster_uuid_generation_follows_initiator(started_cluster):
+    """
+    `ON CLUSTER` workers must follow the submitting host's `enable_uuids_for_columns` value for
+    schema and inner columns that are only generated on replay (engine-inferred and TimeSeries).
+    """
+    config = "/etc/clickhouse-server/config.d/enable_uuids_for_columns_is_true.xml"
+    inferred_file = "uuid_mixed_setting_infer.csv"
+    tables = {
+        "inferred_disabled": "uuid_mixed_infer_disabled",
+        "timeseries_disabled": "uuid_mixed_ts_disabled",
+        "explicit_disabled": "uuid_mixed_explicit_disabled",
+        "inferred_enabled": "uuid_mixed_infer_enabled",
+        "timeseries_enabled": "uuid_mixed_ts_enabled",
+    }
+
+    for node in (node_1, node_2):
+        node.exec_in_container(
+            ["bash", "-c", f"printf 'x\nUInt8\n1\n' > /var/lib/clickhouse/user_files/{inferred_file}"]
+        )
+    node_1.query(
+        "DROP TABLE IF EXISTS uuid_mixed_infer_disabled, uuid_mixed_ts_disabled, "
+        "uuid_mixed_explicit_disabled, uuid_mixed_infer_enabled, uuid_mixed_ts_enabled "
+        "ON CLUSTER 'cluster'"
+    )
+
+    try:
+        node_1.exec_in_container(["bash", "-c", f"sed -i 's|true|false|' {config}"])
+        node_1.restart_clickhouse()
+
+        # The submitting host has column UUIDs disabled while node_2 still has them enabled.
+        node_1.query(
+            f"CREATE TABLE {tables['inferred_disabled']} ON CLUSTER 'cluster' "
+            f"ENGINE = File(CSVWithNamesAndTypes, '{inferred_file}')"
+        )
+        node_1.query(
+            f"CREATE TABLE {tables['timeseries_disabled']} ON CLUSTER 'cluster' ENGINE = TimeSeries",
+            settings={"enable_time_series_table": 1},
+        )
+        node_1.query(
+            f"CREATE TABLE {tables['explicit_disabled']} ON CLUSTER 'cluster' (x UInt8) ENGINE = Memory"
+        )
+
+        zero_uuids(
+            node_2.query(
+                f"SELECT uuid FROM system.columns WHERE database = 'default' "
+                f"AND table = '{tables['inferred_disabled']}'"
+            )
+        )
+        zero_uuids(
+            node_2.query(
+                f"SELECT uuid FROM system.columns WHERE database = 'default' "
+                f"AND table = '{tables['explicit_disabled']}'"
+            )
+        )
+        disabled_ts_names = time_series_table_names(node_2, tables["timeseries_disabled"])
+        assert len(disabled_ts_names) > 1
+        zero_uuids(
+            node_2.query(
+                f"SELECT uuid FROM system.columns WHERE database = 'default' AND ("
+                + " OR ".join(f"table = '{name}'" for name in disabled_ts_names)
+                + ")"
+            )
+        )
+        for node in (node_1, node_2):
+            for table in (
+                tables["inferred_disabled"],
+                tables["explicit_disabled"],
+                *disabled_ts_names,
+            ):
+                assert "COLUMN_UUID" not in metadata_text(node, table)
+
+        # The submitting host has column UUIDs enabled while node_1 has them disabled.
+        node_3.query(
+            f"CREATE TABLE {tables['inferred_enabled']} ON CLUSTER 'cluster' "
+            f"ENGINE = File(CSVWithNamesAndTypes, '{inferred_file}')"
+        )
+        node_3.query(
+            f"CREATE TABLE {tables['timeseries_enabled']} ON CLUSTER 'cluster' ENGINE = TimeSeries",
+            settings={"enable_time_series_table": 1},
+        )
+
+        inferred_uuid = column_uuid(node_2, tables["inferred_enabled"], "x")
+        assert inferred_uuid != "00000000-0000-0000-0000-000000000000"
+        assert inferred_uuid in metadata_text(node_1, tables["inferred_enabled"])
+
+        enabled_ts_names = time_series_table_names(node_2, tables["timeseries_enabled"])
+        assert len(enabled_ts_names) > 1
+        rows = node_2.query(
+            f"SELECT table, name, uuid FROM system.columns WHERE database = 'default' AND ("
+            + " OR ".join(f"table = '{name}'" for name in enabled_ts_names)
+            + ") ORDER BY table, name"
+        ).strip().splitlines()
+        assert rows
+        for row in rows:
+            table_name, _, column_uuid_value = row.split("\t")
+            assert column_uuid_value != "00000000-0000-0000-0000-000000000000"
+            assert column_uuid_value in metadata_text(node_1, table_name)
+    finally:
+        node_1.exec_in_container(["bash", "-c", f"sed -i 's|false|true|' {config}"])
+        node_1.restart_clickhouse()
+        node_1.query(
+            "DROP TABLE IF EXISTS uuid_mixed_infer_disabled, uuid_mixed_ts_disabled, "
+            "uuid_mixed_explicit_disabled, uuid_mixed_infer_enabled, uuid_mixed_ts_enabled "
+            "ON CLUSTER 'cluster'"
+        )
 
 
 def test_create_as_table_after_disabling(started_cluster):
