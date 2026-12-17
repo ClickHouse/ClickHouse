@@ -23,6 +23,9 @@
 namespace DB
 {
 
+class DistributedPlanStageProgress;
+using DistributedPlanStageProgressPtr = std::shared_ptr<DistributedPlanStageProgress>;
+
 /// Tracks the tasks of a query on its stateless workers with one status poll per worker, which also keeps the query alive there.
 class RemoteTaskTracker
 {
@@ -35,7 +38,7 @@ public:
 
     /// One poll thread for each of the query's `workers`; the query is open on them with a lease of `query_lease_ms_`.
     RemoteTaskTracker(String unique_query_id_, size_t workers, UInt64 query_lease_ms_, ContextPtr context_,
-        DistributedQueryCancellationPtr cancellation_, StageWakeupPtr stage_wakeup_, LoggerPtr logger_, bool trace_stage_timing_);
+        DistributedQueryCancellationPtr cancellation_, StageWakeupPtr stage_wakeup_, LoggerPtr logger_, DistributedPlanStageProgressPtr stage_progress_);
     /// Ends the polls of workers the query was not cleaned up on.
     ~RemoteTaskTracker();
 
@@ -62,9 +65,6 @@ public:
 
     /// Wait for all tasks of the stage to finish
     bool waitForStage(const String & stage_name, std::optional<UInt64> timeout_ms);
-
-    /// When the final successful task status for the stage was applied.
-    std::optional<std::chrono::system_clock::time_point> getStageFinishTime(const String & stage_name);
 
     /// Tears the query down on its workers, once: `cancel_query` to each worker with tasks that have not ended, then a wait of
     /// at most `TEARDOWN_WAIT_MS` until every `start_tasks` request has its reply and every started task has its final status,
@@ -121,14 +121,14 @@ private:
         Int64 finished_tasks = 0;
         std::promise<void> promise;
         bool promise_signaled = false;
-        std::optional<std::chrono::system_clock::time_point> finish_time;
     };
 
     using StageInfoPtr = std::shared_ptr<StageInfo>;
 
     const String unique_query_id;
     const UInt64 query_lease_ms;
-    const bool trace_stage_timing;
+    /// Told about every task that succeeds, for the spans of the stages. Null when the query is not traced.
+    const DistributedPlanStageProgressPtr stage_progress;
     ContextPtr context;
     QueryStatusPtr query_status;
 

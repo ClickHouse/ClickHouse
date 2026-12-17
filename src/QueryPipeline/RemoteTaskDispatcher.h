@@ -29,14 +29,14 @@ public:
     /// `workers` are the query's workers, in the order of `WorkerIndex`; the other fields are the same in every batch.
     RemoteTaskDispatcher(const UUID & unique_query_id_, const VectorWithMemoryTracking<WorkerAddress> & worker_addresses,
         String initial_query_id_, ExchangeDescriptions exchanges_, SettingsChanges settings_changes_,
-        ContextPtr context_, DistributedQueryCancellationPtr cancellation_, StageWakeupPtr stage_wakeup_, LoggerPtr logger_, bool trace_stage_timing);
+        ContextPtr context_, DistributedQueryCancellationPtr cancellation_, StageWakeupPtr stage_wakeup_, LoggerPtr logger_,
+        DistributedPlanStageProgressPtr stage_progress);
 
     /// Appends each worker's part of the stage to that worker's queued batch; `flush` sends the batches.
     void enqueueStage(StagePerWorker stage);
     /// Hands the queued batches to the senders and returns without waiting for a worker's reply.
     void flush();
     bool waitForStage(const String & stage_name, std::optional<UInt64> timeout_ms);
-    std::optional<std::chrono::system_clock::time_point> getStageFinishTime(const String & stage_name);
     /// Cancels the query's tasks on their workers and cleans the query up there.
     void cleanup();
 

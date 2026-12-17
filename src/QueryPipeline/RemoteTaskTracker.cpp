@@ -1,4 +1,5 @@
 #include <QueryPipeline/RemoteTaskTracker.h>
+#include <QueryPipeline/DistributedPlanSpans.h>
 
 #include <Server/StatelessWorker/StatelessWorkerClient.h>
 #include <Interpreters/Context.h>
@@ -48,10 +49,10 @@ namespace FailPoints
 }
 
 RemoteTaskTracker::RemoteTaskTracker(String unique_query_id_, size_t workers, UInt64 query_lease_ms_, ContextPtr context_,
-    DistributedQueryCancellationPtr cancellation_, StageWakeupPtr stage_wakeup_, LoggerPtr logger_, bool trace_stage_timing_)
+    DistributedQueryCancellationPtr cancellation_, StageWakeupPtr stage_wakeup_, LoggerPtr logger_, DistributedPlanStageProgressPtr stage_progress_)
     : unique_query_id(std::move(unique_query_id_))
     , query_lease_ms(query_lease_ms_)
-    , trace_stage_timing(trace_stage_timing_)
+    , stage_progress(std::move(stage_progress_))
     , context(std::move(context_))
     , query_status(context->getProcessListElement())
     , cancellation(std::move(cancellation_))
@@ -482,23 +483,14 @@ bool RemoteTaskTracker::isTerminalTaskStatus(const String & status)
     return status != "Running" && status != "Failing";
 }
 
-std::optional<std::chrono::system_clock::time_point> RemoteTaskTracker::getStageFinishTime(const String & stage_name)
-{
-    std::lock_guard g(lock);
-    const auto it = all_stages.find(stage_name);
-    if (it == all_stages.end() || it->second->finished_tasks != it->second->started_tasks)
-        return {};
-    return it->second->finish_time;
-}
-
 void RemoteTaskTracker::setTaskFinished(const String & stage_name)
 {
     std::lock_guard g(lock);
     auto & stage = all_stages[stage_name];
     stage->finished_tasks++;
 
-    if (trace_stage_timing && stage->finished_tasks == stage->started_tasks)
-        stage->finish_time = std::chrono::system_clock::now();
+    if (stage_progress)
+        stage_progress->taskSucceeded(stage_name);
 
     if (stage->finished_tasks == stage->started_tasks && stage_results.contains(stage_name) && !stage->promise_signaled)
     {
