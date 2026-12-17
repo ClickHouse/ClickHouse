@@ -5,6 +5,7 @@
 #include <DataTypes/IDataType.h>
 #include <Parsers/IAST.h>
 #include <Parsers/ASTLiteral.h>
+#include <Common/PODArray.h>
 #include <Common/SipHash.h>
 
 #include <span>
@@ -169,8 +170,8 @@ requires (sizeof(TUInt) >= 4)
 class DfcmPredictor
 {
 public:
-    explicit DfcmPredictor(size_t table_size)
-        : table(table_size, 0), prev_value{0}, hash{0}
+    explicit DfcmPredictor(std::span<TUInt> table_)
+        : table(table_), prev_value{0}, hash{0}
     {
     }
 
@@ -203,7 +204,7 @@ private:
         }
     }
 
-    VectorWithMemoryTracking<TUInt> table;
+    std::span<TUInt> table;
     TUInt prev_value;
     size_t hash;
 };
@@ -213,8 +214,8 @@ requires (sizeof(TUInt) >= 4)
 class FcmPredictor
 {
 public:
-    explicit FcmPredictor(size_t table_size)
-        : table(table_size, 0), hash{0}
+    explicit FcmPredictor(std::span<TUInt> table_)
+        : table(table_), hash{0}
     {
     }
 
@@ -244,7 +245,7 @@ private:
         }
     }
 
-    VectorWithMemoryTracking<TUInt> table;
+    std::span<TUInt> table;
     size_t hash;
 };
 
@@ -261,8 +262,14 @@ class FPCOperation
     static constexpr size_t CHUNK_SIZE = 64;
 
 public:
-    FPCOperation(std::span<std::byte> destination, UInt8 compression_level)
-        : dfcm_predictor(1u << compression_level), fcm_predictor(1u << compression_level), chunk{}, result{destination}, result_initial_pointer{result.data()}
+    /// Both predictors start with zeros. Split one allocation between them and keep ownership
+    /// in the caller so each predictor only needs a view of its own table.
+    FPCOperation(std::span<std::byte> destination, std::span<TUInt> tables)
+        : dfcm_predictor(tables.first(tables.size() / 2))
+        , fcm_predictor(tables.last(tables.size() / 2))
+        , chunk{}
+        , result{destination}
+        , result_initial_pointer{result.data()}
     {
     }
 
@@ -490,12 +497,19 @@ UInt32 CompressionCodecFPC::doCompressData(const char * source, UInt32 source_si
     auto dest_size = getMaxCompressedDataSize(source_size);
     auto destination = std::as_writable_bytes(std::span(dest, dest_size).subspan(HEADER_SIZE));
     auto src = std::as_bytes(std::span(source, source_size));
+    auto encode = [&]<typename TUInt>()
+    {
+        PODArray<TUInt> tables;
+        tables.resize_fill(2u << compression_level);
+        return static_cast<UInt32>(HEADER_SIZE + FPCOperation<TUInt>(destination, {tables.data(), tables.size()}).encode(src));
+    };
+
     switch (float_width)
     {
         case sizeof(Float64):
-            return static_cast<UInt32>(HEADER_SIZE + FPCOperation<UInt64>(destination, compression_level).encode(src));
+            return encode.operator()<UInt64>();
         case sizeof(Float32):
-            return static_cast<UInt32>(HEADER_SIZE + FPCOperation<UInt32>(destination, compression_level).encode(src));
+            return encode.operator()<UInt32>();
         default:
             break;
     }
@@ -515,12 +529,19 @@ UInt32 CompressionCodecFPC::doDecompressData(const char * source, UInt32 source_
 
     auto destination = std::as_writable_bytes(std::span(dest, uncompressed_size));
     auto src = compressed_data.subspan(HEADER_SIZE);
+    auto decode = [&]<typename TUInt>()
+    {
+        PODArray<TUInt> tables;
+        tables.resize_fill(2u << compressed_level);
+        return FPCOperation<TUInt>(destination, {tables.data(), tables.size()}).decode(src, uncompressed_size);
+    };
+
     switch (compressed_float_width)
     {
         case sizeof(Float64):
-            return FPCOperation<UInt64>(destination, compressed_level).decode(src, uncompressed_size);
+            return decode.operator()<UInt64>();
         case sizeof(Float32):
-            return FPCOperation<UInt32>(destination, compressed_level).decode(src, uncompressed_size);
+            return decode.operator()<UInt32>();
         default:
             throw Exception(ErrorCodes::CANNOT_DECOMPRESS, "Cannot decompress FPC-encoded data. File has incorrect float width");
     }
