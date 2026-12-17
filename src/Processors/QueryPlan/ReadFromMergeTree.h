@@ -732,7 +732,6 @@ public:
     /// a hypothetical projection that the projection optimization also weighs
     void setHypotheticalProjection(std::shared_ptr<HypotheticalProjection> projection) { hypothetical_projection = std::move(projection); }
     const std::shared_ptr<HypotheticalProjection> & getHypotheticalProjection() const { return hypothetical_projection; }
-    /// a read of the baseline plan of EXPLAIN WHATIF
     void setWhatIfBaseline() { whatif_baseline = true; }
     bool isTopKPrewhereQueryConditionCacheAllowed() const { return allow_top_k_prewhere_query_condition_cache; }
     bool isQueryConditionCacheAllowed() const { return allow_query_condition_cache; }
