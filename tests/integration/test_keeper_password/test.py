@@ -96,7 +96,7 @@ def test_password_works(started_cluster):
         auth_connection = get_zk_no_password(node2.name, timeout=1)
         auth_connection.get_children("/")
 
-    print(node3.query("select * from system.zookeeper where path = '/'", timeout=3))
+    print(node3.query("select * from system.zookeeper where path = '/'", timeout=60))
 
     node3.replace_in_config(
         "/etc/clickhouse-server/config.d/use_keeper_from_second.xml",
@@ -104,6 +104,13 @@ def test_password_works(started_cluster):
         "qqqqqq",
     )
 
-    with pytest.raises(Exception):
-        node3.restart_clickhouse(stop_start_wait_sec=10)
-        print(node3.query("select * from system.zookeeper where path = '/'", timeout=3))
+    node3.restart_clickhouse()
+    # The server starts fine with a wrong Keeper password; it is the Keeper read that
+    # must fail. insert_keeper_max_retries=0 means a single attempt: ZCONNECTIONLOSS is
+    # a hardware error, so the default 20 retries would back off for ~143 s.
+    error = node3.query_and_get_error(
+        "select * from system.zookeeper where path = '/'",
+        settings={"insert_keeper_max_retries": 0},
+        timeout=60,
+    )
+    assert "All connection tries failed while connecting to ZooKeeper" in error

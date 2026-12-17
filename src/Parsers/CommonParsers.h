@@ -4,6 +4,8 @@
 
 #include <string_view>
 #include <unordered_set>
+#include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 // On illumos, <sys/regset.h> defines SS as a macro (x86 segment register).
 // Undef it to allow use of SS as a parser keyword name below.
@@ -267,11 +269,13 @@ namespace DB
     MR_MACROS(HDFS, "HDFS") \
     MR_MACROS(HH, "HH") \
     MR_MACROS(HIERARCHICAL, "HIERARCHICAL") \
+    MR_MACROS(HOP, "HOP") \
     MR_MACROS(HOST, "HOST") \
     MR_MACROS(HOUR, "HOUR") \
     MR_MACROS(HOURS, "HOURS") \
     MR_MACROS(HTTP, "HTTP") \
     MR_MACROS(HYPOTHETICAL, "HYPOTHETICAL") \
+    MR_MACROS(ICEBERG_WAREHOUSE, "ICEBERG WAREHOUSE") \
     MR_MACROS(ID, "ID") \
     MR_MACROS(IDENTIFIED, "IDENTIFIED") \
     MR_MACROS(IF_EMPTY, "IF EMPTY") \
@@ -416,6 +420,7 @@ namespace DB
     MR_MACROS(NULLS, "NULLS") \
     MR_MACROS(OFFSET, "OFFSET") \
     MR_MACROS(ON_DELETE, "ON DELETE") \
+    MR_MACROS(ON_LOCAL_GROUP, "ON LOCAL GROUP") \
     MR_MACROS(ON_UPDATE, "ON UPDATE") \
     MR_MACROS(ON_VOLUME, "ON VOLUME") \
     MR_MACROS(ON, "ON") \
@@ -566,6 +571,7 @@ namespace DB
     MR_MACROS(SUBPARTITION_BY, "SUBPARTITION BY") \
     MR_MACROS(SUBPARTITION, "SUBPARTITION") \
     MR_MACROS(SUBPARTITIONS, "SUBPARTITIONS") \
+    MR_MACROS(SUBSTRAIT, "SUBSTRAIT") \
     MR_MACROS(SUSPEND, "SUSPEND") \
     MR_MACROS(SYNC, "SYNC") \
     MR_MACROS(SYNTAX, "SYNTAX") \
@@ -575,6 +581,7 @@ namespace DB
     MR_MACROS(TABLES, "TABLES") \
     MR_MACROS(TAG, "TAG") \
     MR_MACROS(TAGS, "TAGS") \
+    MR_MACROS(TAIL, "TAIL") \
     MR_MACROS(TEMPORARY_TABLE, "TEMPORARY TABLE") \
     MR_MACROS(TEMPORARY, "TEMPORARY") \
     MR_MACROS(TEST, "TEST") \
@@ -597,6 +604,7 @@ namespace DB
     MR_MACROS(TRUE_KEYWORD, "TRUE") /*The name differs from the value*/ \
     MR_MACROS(TRUNCATE, "TRUNCATE") \
     MR_MACROS(TTL, "TTL") \
+    MR_MACROS(TUMBLE, "TUMBLE") \
     MR_MACROS(TYPE, "TYPE") \
     MR_MACROS(TYPEOF, "TYPEOF") \
     MR_MACROS(UNBOUNDED, "UNBOUNDED") \
@@ -703,9 +711,9 @@ enum class Keyword : size_t
 
 std::string_view toStringView(Keyword type);
 
-const std::vector<String> & getAllKeyWords();
+const VectorWithMemoryTracking<String> & getAllKeyWords();
 
-const std::unordered_set<std::string> & getKeyWordSet();
+const UnorderedSetWithMemoryTracking<std::string> & getKeyWordSet();
 
 
 /** Parse specified keyword such as SELECT or compound keyword such as ORDER BY.
@@ -767,9 +775,9 @@ protected:
 class ParserTokenSequence : public IParserBase
 {
 private:
-    std::vector<TokenType> token_types;
+    VectorWithMemoryTracking<TokenType> token_types;
 public:
-    ParserTokenSequence(const std::vector<TokenType> & token_types_) : token_types(token_types_) {} /// NOLINT
+    ParserTokenSequence(const VectorWithMemoryTracking<TokenType> & token_types_) : token_types(token_types_) {} /// NOLINT
 
 protected:
     [[nodiscard]] const char * getName() const override { return "token sequence"; }

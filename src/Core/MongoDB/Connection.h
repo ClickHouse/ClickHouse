@@ -87,6 +87,12 @@ struct TLSContext;
 /// Throws `SUPPORT_IS_DISABLED` if it does and ClickHouse is built without SSL.
 std::shared_ptr<TLSContext> makeTLSContext(const URI & uri);
 
+/// The reply in a message that a server has sent, after the header of 16 bytes: `payload` is the rest of the message,
+/// `operation` is the operation code from the header. Decompresses `OP_COMPRESSED` (to at most `max_message_size` bytes),
+/// and takes the body of `OP_MSG` or the only document of the legacy `OP_REPLY`.
+/// Throws `MONGODB_ERROR` with `address` in the message if the reply is malformed.
+BSON::Document decodeReply(StringWithMemoryTracking && payload, Int32 operation, Int32 max_message_size, const HostAndPort & address);
+
 /** A connection to one MongoDB server, with the wire protocol of MongoDB 3.6 and newer (`OP_MSG`):
   * https://www.mongodb.com/docs/manual/reference/mongodb-wire-protocol/
   *

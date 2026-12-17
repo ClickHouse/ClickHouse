@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Core/Defines.h>
 #include <Core/Names.h>
 #include <Core/ResultColumnOrigin.h>
@@ -133,16 +134,6 @@ struct FormatSettings : FormatSettingsEnums
     bool trim_fixed_string = false;
     bool defaults_for_omitted_fields = true;
     bool is_writing_to_terminal = false;
-    /// The data that is written to the terminal is not trusted: what is selected was not chosen
-    /// by the user who looks at the terminal. The client sets it for the queries that its AI agent
-    /// runs without asking the user: the model chooses them, and the data that it reads can
-    /// prompt-inject it. A format that is marked with
-    /// `FormatFactory::markOutputFormatSanitizesDataForTerminal` then writes no byte of a value or
-    /// of a name that a terminal could take for a control (`ESC`, the other C0 controls except the
-    /// line feed and the tab, DEL, the C1 controls, the bytes that are not UTF-8) but its visible
-    /// replacement, and keeps the escape sequences of its own, such as the colors. The other
-    /// formats do not look at it: their output has to be sanitized as a whole.
-    bool sanitize_data_for_terminal = false;
     bool try_infer_variant = false;
 
     /// The zone to read a date/time that declares none in, filled by `getFormatSettings`. Null in
@@ -322,6 +313,10 @@ struct FormatSettings : FormatSettingsEnums
     String bool_false_representation = "false";
     bool allow_special_bool_values = true;
     bool allow_special_bool_values_inside_variant = false;
+    /// If not null, the non-throwing readers of an integer into `Time` and `Time64` set it to true when they saturate an out-of-range value.
+    bool * time_overflow_saturated = nullptr;
+    /// If true, a Variant tries its variants in the fallback order of SerializationVariant.
+    bool variant_text_fallback_order = false;
 
     using CSV = CSVFormatSettings;
     CSV csv{};
@@ -422,6 +417,12 @@ struct FormatSettings : FormatSettingsEnums
         bool write_file_logical_type = false;
         size_t max_dictionary_size = 1024 * 1024;
     } parquet{};
+
+    struct PCAP
+    {
+        UInt64 max_block_size = DEFAULT_BLOCK_SIZE;
+        size_t prefer_block_bytes = DEFAULT_BLOCK_SIZE * 256;
+    } pcap{};
 
     struct Pretty
     {
@@ -577,6 +578,11 @@ struct FormatSettings : FormatSettingsEnums
         bool preserve_order = false;
         size_t max_block_size = DEFAULT_BLOCK_SIZE;
         bool output_string_as_string = true;
+        VortexCompression output_compression = VortexCompression::DEFAULT;
+        bool parallel_encoding = true;
+        /// The presets of single columns, which replace `output_compression` for them. The output format
+        /// parses their names, because `getFormatSettings` runs for every query and must not throw on them.
+        VectorWithMemoryTracking<std::pair<String, String>> output_compression_by_column;
     } vortex{};
 
     struct CapnProto
@@ -611,6 +617,25 @@ struct FormatSettings : FormatSettingsEnums
 
     struct
     {
+        ChartType type = ChartType::Auto;
+        ChartOutput output = ChartOutput::Auto;
+        String x;
+        String y;
+        String series;
+        String value;
+        String title;
+        /// In characters and lines, for the text.
+        UInt64 text_width = 0;
+        UInt64 text_height = 0;
+        /// In pixels, for the image.
+        UInt64 image_width = 0;
+        UInt64 image_height = 0;
+        UInt64 grid_size = 0;
+        UInt64 max_rows = 1000000;
+    } chart{};
+
+    struct
+    {
         UInt64 max_batch_size = DEFAULT_BLOCK_SIZE;
         String table_name = "table";
         bool include_column_names = true;
@@ -626,6 +651,17 @@ struct FormatSettings : FormatSettingsEnums
 
     struct
     {
+        String sheet;
+        String range;
+        /// Not set means automatic detection.
+        std::optional<bool> header;
+        bool skip_empty_rows = true;
+        String output_sheet_name = "Sheet1";
+        bool output_write_header = true;
+    } excel{};
+
+    struct
+    {
         bool output_string_as_string;
         bool skip_fields_with_unsupported_types_in_schema_inference;
     } bson{};
@@ -637,6 +673,7 @@ struct FormatSettings : FormatSettingsEnums
         bool decode_types_in_binary_format = false;
         bool write_json_as_string = false;
         bool use_flattened_dynamic_and_json_serialization = false;
+        bool write_header_for_empty_result = true;
     } native{};
 
     struct

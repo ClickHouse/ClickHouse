@@ -24,6 +24,8 @@
 #include <base/insertAtEnd.h>
 
 #include "config.h"
+#include <Common/MapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 
 namespace DB
@@ -32,6 +34,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
+    extern const int SYNTAX_ERROR;
 }
 
 bool parseAuthenticationValidUntil(IParserBase::Pos & pos, Expected & expected, ASTPtr & valid_until, bool & is_interval)
@@ -88,6 +91,11 @@ bool parseAuthenticationValidUntil(IParserBase::Pos & pos, Expected & expected, 
                     }
                 }
             }
+
+            /// A top-level alias is formatted after the parentheses of the interval, where it cannot be parsed back.
+            if (!valid_until->tryGetAlias().empty())
+                throw Exception(ErrorCodes::SYNTAX_ERROR, "Top-level aliases are not allowed in VALID FOR.");
+
             return true;
         }
 
@@ -339,7 +347,7 @@ namespace
     bool parseIdentifiedWith(
         IParserBase::Pos & pos,
         Expected & expected,
-        std::vector<boost::intrusive_ptr<ASTAuthenticationData>> & authentication_methods,
+        VectorWithMemoryTracking<boost::intrusive_ptr<ASTAuthenticationData>> & authentication_methods,
         bool should_parse_no_password)
     {
         return IParserBase::wrapParseImpl(pos, [&]
@@ -382,7 +390,7 @@ namespace
         });
     }
 
-    bool parseIdentifiedOrNotIdentified(IParserBase::Pos & pos, Expected & expected, std::vector<boost::intrusive_ptr<ASTAuthenticationData>> & authentication_methods)
+    bool parseIdentifiedOrNotIdentified(IParserBase::Pos & pos, Expected & expected, VectorWithMemoryTracking<boost::intrusive_ptr<ASTAuthenticationData>> & authentication_methods)
     {
         return IParserBase::wrapParseImpl(pos, [&]
         {
@@ -598,7 +606,7 @@ namespace
         });
     }
 
-    bool parseAddIdentifiedWith(IParserBase::Pos & pos, Expected & expected, std::vector<boost::intrusive_ptr<ASTAuthenticationData>> & auth_data)
+    bool parseAddIdentifiedWith(IParserBase::Pos & pos, Expected & expected, VectorWithMemoryTracking<boost::intrusive_ptr<ASTAuthenticationData>> & auth_data)
     {
         return IParserBase::wrapParseImpl(pos, [&]
         {
@@ -664,7 +672,7 @@ bool ParserCreateUserQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expec
     std::optional<AllowedClientHosts> hosts;
     std::optional<AllowedClientHosts> add_hosts;
     std::optional<AllowedClientHosts> remove_hosts;
-    std::vector<boost::intrusive_ptr<ASTAuthenticationData>> auth_data;
+    VectorWithMemoryTracking<boost::intrusive_ptr<ASTAuthenticationData>> auth_data;
     boost::intrusive_ptr<ASTRolesOrUsersSet> roles;
     boost::intrusive_ptr<ASTRolesOrUsersSet> default_roles;
     boost::intrusive_ptr<ASTSettingsProfileElements> settings;
@@ -867,9 +875,9 @@ bool ParserCreateUserQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expec
     return true;
 }
 
-std::map<String, Documentation> ParserCreateUserQuery::getDocumentation() const
+MapWithMemoryTracking<String, Documentation> ParserCreateUserQuery::getDocumentation() const
 {
-    std::map<String, Documentation> documentation;
+    MapWithMemoryTracking<String, Documentation> documentation;
 
     documentation["CREATE USER"] =
     {
@@ -995,13 +1003,14 @@ In ClickHouse Cloud, by default, passwords must meet the following complexity re
     ```
 
     The length of the password is limited to 72 characters with this method.
+    The password cannot contain a zero byte.
     The bcrypt work factor parameter, which defines the amount of computations and time needed to compute the hash and verify the password, can be modified in the server configuration:
 
     ```xml
     <bcrypt_workfactor>12</bcrypt_workfactor>
     ```
 
-    The work factor must be between 4 and 31, with a default value of 12.
+    The work factor must be between 4 and 31, with a default value of 12. It must not be greater than the server setting `max_bcrypt_workfactor`, 16 by default, which also limits the work factor of hashes given with `bcrypt_hash`.
 
 <Warning>
    For applications with high-frequency authentication,
@@ -1096,6 +1105,8 @@ Examples:
 Allows you to limit the access rights available to a session authenticated with a particular authentication method. It accepts a list of privileges in the same form as the [GRANT](/reference/statements/grant) statement, in parentheses. The clause is specified after an authentication method (after its `VALID UNTIL` clause, if any) and applies only to that method.
 
 When a user logs in with such an authentication method, the access rights of the session are the intersection of the user's access rights (including the rights from granted roles) with the privileges listed in the clause. The clause never adds any access rights: if a listed privilege is not granted to the user, the session does not have it. Sessions authenticated with such a method also cannot grant privileges (the `GRANT OPTION` never survives the intersection) or administer roles. Administering roles includes not only creating, altering, dropping, granting and revoking roles, but also changing which roles are activated by default for a user (`SET DEFAULT ROLE` and `ALTER USER ... DEFAULT ROLE`), which is rejected as well.
+
+A session authenticated with such a method does not get the implicit `SELECT` on [`system.user_query_log`](/reference/system-tables/user_query_log), which shows the queries made with all authentication methods of the user: it can read the table only if the user is granted it explicitly and the clause lists it, for example `GRANTS (SELECT ON db.table, SELECT ON system.user_query_log)`. The same applies to the other `system` tables, except the few that every user can read when `access_control_improvements.select_from_system_db_requires_grant` is enabled: such a session gets the implicit `SELECT` on them even if the setting is disabled.
 
 `EXECUTE AS` switches the principal of the session, so a statement running under impersonation is limited by the intersection of the **target** user's access rights with the listed privileges, rather than by the rights of the user who logged in. The limit itself is never shed, and impersonating requires `IMPERSONATE ON target` to be both granted to the user and listed in the clause, so a limited credential can never reach further than the same user's unlimited credential.
 

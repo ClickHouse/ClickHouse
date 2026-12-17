@@ -893,9 +893,9 @@ void StorageReplicatedMergeTree::waitMutationToFinishOnReplicas(
                 LOG_TRACE(log, "Failed to wait for mutation '{}', will recheck", mutation_id);
             }
 
-            /// Check if the query was cancelled while we were waiting.
+            /// Throws on `max_execution_time` with `timeout_overflow_mode = 'break'` too: the wait has no partial result.
             if (process_list_element)
-                process_list_element->checkTimeLimit();
+                process_list_element->checkTimeLimit(OverflowMode::THROW);
 
             /// If mutation status is empty, than local replica may just not loaded it into memory.
             if (mutation_status && !mutation_status->latest_fail_reason.empty())
@@ -2330,6 +2330,10 @@ bool StorageReplicatedMergeTree::checkPartsImpl(bool skip_sanity_checks)
     /// detached all unexpected data parts after sanity check.
     for (auto & part_state : unexpected_data_parts)
     {
+        /// Detached as `broken-on-start` when it was loaded.
+        if (part_state.is_broken)
+            continue;
+
         if (!parts_already_detached.contains(part_state.part.get()))
         {
             part_state.part->renameToDetached("ignored", /* ignore_error= */ true);
@@ -13004,7 +13008,7 @@ void StorageReplicatedMergeTree::backupData(
                                  my_replica_name = getReplicaName(),
                                  coordination,
                                  my_parts_backup_entries = std::move(parts_backup_entries),
-                                 &backup_entries_collector]()
+                                 &backup_entries_collector]() mutable
     {
         auto local_component_guard = Coordination::setCurrentComponent("StorageReplicatedMergeTree::post_collecting_task");
         /// Paths inside a backup are logical entry names, so they are joined as strings with
@@ -13014,14 +13018,18 @@ void StorageReplicatedMergeTree::backupData(
         Strings part_names = coordination->getReplicatedPartNames(my_full_zookeeper_path, my_replica_name);
         std::unordered_set<std::string_view> part_names_set{part_names.begin(), part_names.end()};
 
-        for (const auto & part_backup_entries : my_parts_backup_entries)
+        for (auto & part_backup_entries : my_parts_backup_entries)
         {
-            if (part_names_set.contains(part_backup_entries.part_name))
-            {
-                for (const auto & [relative_path, backup_entry] : part_backup_entries.backup_entries)
-                    for (const auto & data_path : data_paths)
-                        backup_entries_collector.addBackupEntry(joinBackupPath(data_path, relative_path), backup_entry);
-            }
+            /// Released after this iteration instead of at the end of the task: the collector keeps the full path and a pointer
+            /// to each entry it adds. Taken out before the check, so that the entries of parts backed up by another replica are
+            /// released too.
+            const auto part_entries = std::exchange(part_backup_entries.backup_entries, {});
+            if (!part_names_set.contains(part_backup_entries.part_name))
+                continue;
+
+            for (const auto & [relative_path, backup_entry] : part_entries)
+                for (const auto & data_path : data_paths)
+                    backup_entries_collector.addBackupEntry(joinBackupPath(data_path, relative_path), backup_entry);
         }
 
         auto mutation_infos = coordination->getReplicatedMutations(my_full_zookeeper_path, my_replica_name);
@@ -13033,7 +13041,7 @@ void StorageReplicatedMergeTree::backupData(
         }
     };
 
-    backup_entries_collector.addPostTask(post_collecting_task);
+    backup_entries_collector.addPostTask(std::move(post_collecting_task));
 }
 
 void StorageReplicatedMergeTree::restoreDataFromBackup(RestorerFromBackup & restorer, const String & data_path_in_backup, const std::optional<ASTs> & partitions)
