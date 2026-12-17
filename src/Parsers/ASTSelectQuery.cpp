@@ -21,6 +21,7 @@
 #include <span>
 
 #include <base/EnumReflection.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 
 namespace DB
 {
@@ -390,19 +391,19 @@ void ASTSelectQuery::formatImpl(WriteBuffer & ostr, const FormatSettings & s, Fo
             ostr << s.nl_or_ws << indent_str << " WITH TIES";
         if (limitAfter())
         {
-            ostr << s.nl_or_ws << indent_str << " AFTER ";
+            ostr << s.nl_or_ws << indent_str << "AFTER ";
             formatLimitRangeBoundary(*limitAfter(), ostr, s, state, frame);
             if (limit_after_all)
                 ostr << " ALL";
             if (limitUntil())
             {
-                ostr << s.nl_or_ws << indent_str << " UNTIL ";
+                ostr << s.nl_or_ws << indent_str << "UNTIL ";
                 formatLimitRangeBoundary(*limitUntil(), ostr, s, state, frame);
             }
         }
         else if (limitUntil())
         {
-            ostr << s.nl_or_ws << indent_str << " UNTIL ";
+            ostr << s.nl_or_ws << indent_str << "UNTIL ";
             formatLimitRangeBoundary(*limitUntil(), ostr, s, state, frame);
         }
     }
@@ -722,7 +723,7 @@ void ASTSelectQuery::normalizeChildrenOrder()
 
     ASTs new_children;
     new_children.reserve(children.size());
-    std::unordered_map<Expression, size_t> new_positions;
+    UnorderedMapWithMemoryTracking<Expression, size_t> new_positions;
 
     for (auto expr : canonical_order)
     {

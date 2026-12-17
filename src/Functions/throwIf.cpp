@@ -92,12 +92,12 @@ public:
                     "Third argument of function {} must be Int8, Int16 or Int32 (passed: {})", getName(), arguments[2].type->getName());
         }
 
-        return std::make_shared<DataTypeUInt8>();
+        return make_intrusive<DataTypeUInt8>();
     }
 
     [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {
-        return std::make_shared<DataTypeUInt8>();
+        return make_intrusive<DataTypeUInt8>();
     }
 
     [[nodiscard]] bool useDefaultImplementationForConstants() const override { return false; }

@@ -3,13 +3,19 @@
 #include <Poco/Exception.h>
 #include <Poco/Net/NetException.h>
 #include <Poco/Net/ServerSocket.h>
+#include <Poco/Net/Socket.h>
 #include <Poco/Net/SocketAddress.h>
 #include <Poco/Net/SocketImpl.h>
 #include <Poco/Net/StreamSocket.h>
 #include <Poco/Net/Throttler.h>
+#include <Poco/Net/WaitUntilDeadline.h>
 
 #include <poll.h>
 
+#include <algorithm>
+#include <cerrno>
+#include <chrono>
+#include <limits>
 #include <memory>
 #include <string>
 #include <vector>
@@ -192,4 +198,128 @@ TEST(SocketSendReceiveNow, ReceiveNowReportsTheEndOfTheStream)
 
     char buffer[16];
     EXPECT_EQ(pair.socket().receiveNow(buffer, static_cast<int>(sizeof(buffer))), -1);
+}
+
+
+/// The wait is not cut short to whole milliseconds: a 500 us timeout is not a zero-timeout probe.
+TEST(SocketTimeout, PollWaitsOutTheWholeTimeout)
+{
+    LoopbackPair pair;
+    const auto start = std::chrono::steady_clock::now();
+    EXPECT_FALSE(pair.socket().poll(Poco::Timespan(0, 500), select_read));
+    EXPECT_GE(std::chrono::steady_clock::now() - start, std::chrono::microseconds(500));
+}
+
+
+/// A blocking receive that gets nothing reports the timeout only once the timeout has passed.
+TEST(SocketTimeout, ReceiveTimesOutOnlyAfterTheTimeout)
+{
+    LoopbackPair pair;
+    pair.client.setReceiveTimeout(Poco::Timespan(0, 500));
+    char buffer[1];
+    /// The first exception of a process is slow to throw, so the timed one is the second.
+    EXPECT_THROW(pair.socket().receiveBytes(buffer, 1), Poco::TimeoutException);
+    const auto start = std::chrono::steady_clock::now();
+    EXPECT_THROW(pair.socket().receiveBytes(buffer, 1), Poco::TimeoutException);
+    EXPECT_GE(std::chrono::steady_clock::now() - start, std::chrono::microseconds(500));
+}
+
+
+/// The same for the wait on several sockets.
+TEST(SocketTimeout, SelectWaitsOutTheWholeTimeout)
+{
+    LoopbackPair pair;
+    Poco::Net::Socket::SocketList read_list{pair.client};
+    Poco::Net::Socket::SocketList write_list;
+    Poco::Net::Socket::SocketList except_list;
+    const auto start = std::chrono::steady_clock::now();
+    EXPECT_EQ(Poco::Net::Socket::select(read_list, write_list, except_list, Poco::Timespan(0, 500)), 0);
+    EXPECT_GE(std::chrono::steady_clock::now() - start, std::chrono::microseconds(500));
+}
+
+
+/// A timeout too large for a deadline on the monotonic clock still waits for readiness (UBSan builds check the
+/// arithmetic).
+TEST(SocketTimeout, PollWithTheLargestTimeoutReturnsWhenReady)
+{
+    LoopbackPair pair;
+    pair.server.sendBytes("x", 1);
+    EXPECT_TRUE(pair.socket().poll(Poco::Timespan(std::numeric_limits<Poco::Timespan::TimeDiff>::max()), select_read));
+}
+
+
+/// A wait that ends ready leaves the remaining time as is: a TLS socket charges its waits itself.
+TEST(SocketTimeout, ReadyPollLeavesTheRemainingTime)
+{
+    LoopbackPair pair;
+    pair.server.sendBytes("x", 1);
+    Poco::Timespan remaining(10, 0);
+    EXPECT_TRUE(pair.socket().pollImpl(remaining, select_read));
+    EXPECT_EQ(remaining.totalMicroseconds(), Poco::Timespan(10, 0).totalMicroseconds());
+}
+
+
+/// A wait that returns 0 before its deadline is not taken as the timeout: the next wait sees the socket ready.
+TEST(SocketTimeout, EarlyZeroIsNotTheTimeout)
+{
+    Poco::Timespan remaining(300, 0);
+    int calls = 0;
+    EXPECT_EQ(Poco::Net::waitUntilDeadline(remaining, [&](int) { return ++calls == 1 ? 0 : 1; }), 1);
+    EXPECT_EQ(calls, 2);
+
+    /// The same after an interrupted wait.
+    calls = 0;
+    EXPECT_EQ(Poco::Net::waitUntilDeadline(remaining, [&](int)
+    {
+        if (++calls > 1)
+            return 1;
+        errno = EINTR;
+        return -1;
+    }), 1);
+    EXPECT_EQ(calls, 2);
+}
+
+
+/// Early zeros until the deadline: the wait reports the timeout only once the timeout has passed.
+TEST(SocketTimeout, EarlyZerosEndAtTheDeadline)
+{
+    Poco::Timespan remaining(0, 20000);
+    int calls = 0;
+    const auto start = std::chrono::steady_clock::now();
+    EXPECT_EQ(Poco::Net::waitUntilDeadline(remaining, [&](int timeout_ms) { return ++calls == 1 ? 0 : ::poll(nullptr, 0, timeout_ms); }), 0);
+    EXPECT_GE(std::chrono::steady_clock::now() - start, std::chrono::microseconds(20000));
+    EXPECT_EQ(remaining.totalMicroseconds(), 0);
+}
+
+
+/// Interrupted waits until the deadline: each `EINTR` is charged, so the wait still ends at the original deadline.
+TEST(SocketTimeout, RepeatedInterruptsEndAtTheDeadline)
+{
+    Poco::Timespan remaining(0, 20000);
+    int calls = 0;
+    const auto start = std::chrono::steady_clock::now();
+    EXPECT_EQ(Poco::Net::waitUntilDeadline(remaining, [&](int timeout_ms)
+    {
+        /// A wait whose deadline never comes reports ready instead of hanging the test.
+        if (++calls > 100)
+            return 1;
+        (void)::poll(nullptr, 0, std::min(timeout_ms, 5));
+        errno = EINTR;
+        return -1;
+    }), 0);
+    EXPECT_GE(std::chrono::steady_clock::now() - start, std::chrono::microseconds(20000));
+    EXPECT_EQ(remaining.totalMicroseconds(), 0);
+    EXPECT_LE(calls, 100);
+}
+
+
+/// A zero timeout is a single readiness probe.
+TEST(SocketTimeout, ZeroTimeoutIsOneProbe)
+{
+    Poco::Timespan remaining(0);
+    int calls = 0;
+    int probe_timeout_ms = -2;
+    EXPECT_EQ(Poco::Net::waitUntilDeadline(remaining, [&](int timeout_ms) { ++calls; probe_timeout_ms = timeout_ms; return 0; }), 0);
+    EXPECT_EQ(calls, 1);
+    EXPECT_EQ(probe_timeout_ms, 0);
 }

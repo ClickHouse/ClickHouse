@@ -19,7 +19,10 @@ for ext in parquet parquet.zst; do
     ${CLICKHOUSE_CLIENT} --query "INSERT INTO FUNCTION s3(s3_conn, filename = '${DIR}/1.${ext}', format = Parquet) SELECT number AS x FROM numbers(1000)"
 done
 
-SETTINGS="--max_threads 1 --enable_parallel_replicas 0"
+# Without the columns cache: once the first query has read all the row groups of the first file (they are small with a
+# randomized `output_format_parquet_row_group_size_bytes`), the second query takes that file from the caches and
+# does not read it at all.
+SETTINGS="--max_threads 1 --enable_parallel_replicas 0 --use_columns_cache 0"
 ${CLICKHOUSE_CLIENT} $SETTINGS --query_id "${Q}zst_one" --query "SELECT x FROM s3(s3_conn, filename = '${DIR}/0.parquet.zst', format = Parquet, structure = 'x UInt64') LIMIT 1 FORMAT Null"
 ${CLICKHOUSE_CLIENT} $SETTINGS --query_id "${Q}zst_two" --query "SELECT x FROM s3(s3_conn, filename = '${DIR}/{0,1}.parquet.zst', format = Parquet, structure = 'x UInt64') LIMIT 1 FORMAT Null"
 ${CLICKHOUSE_CLIENT} $SETTINGS --input_format_allow_seeks 0 --query_id "${Q}no_seeks_one" --query "SELECT x FROM s3(s3_conn, filename = '${DIR}/0.parquet', format = Parquet, structure = 'x UInt64') LIMIT 1 FORMAT Null"

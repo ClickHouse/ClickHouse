@@ -44,6 +44,9 @@ namespace
     /// Reject implausibly large declared payloads before allocating.
     constexpr UInt32 MAX_SERIALIZED_BODY_SIZE = 256U * 1024U * 1024U;
 
+    /// Rows per roaring container: the low 16 bits of a row. CRoaring keeps this internal.
+    constexpr UInt64 CONTAINER_ROWS = 1 << 16;
+
     /// CRC over (magic, version, body_size, body); the trailing crc itself is not covered.
     UInt32 computeCRC32(const char * header, size_t header_size, const char * body, size_t body_size)
     {
@@ -515,6 +518,29 @@ std::unique_ptr<DeleteBitmap> DeleteBitmap::deserialize(ReadBuffer & in)
         *std::get<R32Ptr>(result->bitmap) = roaring::Roaring::readSafe(body.get(), body_size_u32);
     }
     return result;
+}
+
+DeleteBitmapPrefixCounts::DeleteBitmapPrefixCounts(const DeleteBitmap & bitmap_, UInt64 rows_count)
+    : bitmap(bitmap_)
+{
+    if (bitmap.empty())
+        return;
+    before_container.reserve(rows_count / CONTAINER_ROWS + 1);
+    UInt64 count = 0;
+    for (UInt64 container_start = 0; container_start < rows_count; container_start += CONTAINER_ROWS)
+    {
+        before_container.push_back(count);
+        count += bitmap.rangeCardinality(container_start, container_start + CONTAINER_ROWS);
+    }
+}
+
+UInt64 DeleteBitmapPrefixCounts::countBefore(UInt64 row) const
+{
+    if (before_container.empty())
+        return 0;
+    const UInt64 container = row / CONTAINER_ROWS;
+    chassert(container < before_container.size(), fmt::format("row {} is past the bitmap's {} container(s)", row, before_container.size()));
+    return before_container[container] + bitmap.rangeCardinality(container * CONTAINER_ROWS, row);
 }
 
 DeleteBitmapInspection inspectDeleteBitmap(ReadBuffer & in, bool collect_values)
