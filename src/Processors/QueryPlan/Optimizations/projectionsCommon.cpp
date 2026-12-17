@@ -190,8 +190,16 @@ bool hasTypesOfContext(const ActionsDAG::Node & node, const ContextPtr & context
         if (!hasTypesOfContext(*child, context))
             return false;
 
-    auto resolver = FunctionFactory::instance().tryGet(node.function_base->getName(), context);
-    return resolver && resolver->build(getFunctionArgumentColumns(node))->getResultType()->equals(*node.result_type);
+    try
+    {
+        auto resolver = FunctionFactory::instance().tryGet(node.function_base->getName(), context);
+        return resolver && resolver->build(getFunctionArgumentColumns(node))->getResultType()->equals(*node.result_type);
+    }
+    catch (const Exception &)
+    {
+        /// the settings of `context` can forbid what the query that resolved `node` allows, e.g. a `CAST` to `Time`
+        return false;
+    }
 }
 
 void QueryDAG::appendExpression(const ActionsDAG & expression)
