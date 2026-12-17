@@ -148,11 +148,11 @@ namespace
                 make_intrusive<ASTLiteral>(time_series_storage_id.getDatabaseName()),
                 make_intrusive<ASTLiteral>(time_series_storage_id.getTableName()),
                 make_intrusive<ASTLiteral>(labelMatchersToPromQL(label_matchers).toString()),
-                make_intrusive<ASTLiteral>(DecimalField<Decimal64>{min_time_ms, 3}),
-                make_intrusive<ASTLiteral>(DecimalField<Decimal64>{max_time_ms, 3}),
-                make_intrusive<ASTLiteral>(String{table_has_histograms
-                    ? "samples_and_histograms" : (table_has_bucketed_samples ? "samples" : "timestamp_and_value")}),
-                make_intrusive<ASTLiteral>(Field{true}));
+                makeASTFunction("equals", make_intrusive<ASTIdentifier>("min_time"), make_intrusive<ASTLiteral>(DecimalField<Decimal64>{min_time_ms, 3})),
+                makeASTFunction("equals", make_intrusive<ASTIdentifier>("max_time"), make_intrusive<ASTLiteral>(DecimalField<Decimal64>{max_time_ms, 3})),
+                makeASTFunction("equals", make_intrusive<ASTIdentifier>("return_columns"), make_intrusive<ASTLiteral>(String{table_has_histograms
+                    ? "samples_and_histograms" : (table_has_bucketed_samples ? "samples" : "timestamp_and_value")})),
+                makeASTFunction("equals", make_intrusive<ASTIdentifier>("store_tags_in_context"), make_intrusive<ASTLiteral>(Field{true})));
 
             table_exp->children.emplace_back(table_exp->table_function);
 

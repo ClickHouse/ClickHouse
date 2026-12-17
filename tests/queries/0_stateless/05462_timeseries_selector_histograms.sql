@@ -18,14 +18,14 @@ CREATE TABLE ts ENGINE = TimeSeries SETTINGS samples_bucket_step_seconds = 60, r
 CREATE TABLE ts_v11 ENGINE = TimeSeries SETTINGS version = 11, recent_samples_ttl_seconds = 0;
 
 SELECT '-- the returned columns are named by return_columns; a table of an earlier version has no histograms to return';
-DESCRIBE timeSeriesSelector(ts, 'm', 0, 1, 'samples');
-DESCRIBE timeSeriesSelector(ts, 'm', 0, 1, 'histograms');
-DESCRIBE timeSeriesSelector(ts, 'm', 0, 1, 'samples_and_histograms');
-DESCRIBE timeSeriesSelector(ts, 'm', 0, 1, 'timestamp_and_value');
-DESCRIBE timeSeriesSelector(ts_v11, 'm', 0, 1, 'samples');
-DESCRIBE timeSeriesSelector(ts_v11, 'm', 0, 1, 'histograms'); -- { serverError BAD_ARGUMENTS }
-DESCRIBE timeSeriesSelector(ts_v11, 'm', 0, 1, 'samples_and_histograms'); -- { serverError BAD_ARGUMENTS }
-DESCRIBE timeSeriesSelector(ts, 'm', 0, 1, 'floats'); -- { serverError BAD_ARGUMENTS }
+DESCRIBE timeSeriesSelector(ts, 'm', min_time = 0, max_time = 1, return_columns = 'samples');
+DESCRIBE timeSeriesSelector(ts, 'm', min_time = 0, max_time = 1, return_columns = 'histograms');
+DESCRIBE timeSeriesSelector(ts, 'm', min_time = 0, max_time = 1, return_columns = 'samples_and_histograms');
+DESCRIBE timeSeriesSelector(ts, 'm', min_time = 0, max_time = 1, return_columns = 'timestamp_and_value');
+DESCRIBE timeSeriesSelector(ts_v11, 'm', min_time = 0, max_time = 1, return_columns = 'samples');
+DESCRIBE timeSeriesSelector(ts_v11, 'm', min_time = 0, max_time = 1, return_columns = 'histograms'); -- { serverError BAD_ARGUMENTS }
+DESCRIBE timeSeriesSelector(ts_v11, 'm', min_time = 0, max_time = 1, return_columns = 'samples_and_histograms'); -- { serverError BAD_ARGUMENTS }
+DESCRIBE timeSeriesSelector(ts, 'm', min_time = 0, max_time = 1, return_columns = 'floats'); -- { serverError BAD_ARGUMENTS }
 
 -- A float-only series.
 INSERT INTO ts (metric_name, tags, samples) VALUES ('m_float', map('job', 'api'), [(toDateTime64(100, 3), 1.5), (toDateTime64(110, 3), 2.5)]);
@@ -46,55 +46,55 @@ SELECT 'm_buckets', map('job', 'api'), [(toDateTime64(65, 3), 1.)],
     CAST([(toDateTime64(100, 3), 1, 0.5, [(0, 1)]), (toDateTime64(130, 3), 2, 1.5, [(0, 2)]), (toDateTime64(200, 3), 3, 2.5, [(0, 3)])], 'Array(Tuple(timestamp DateTime64(3), count_int Int64, sum Float64, positive_int Array(Tuple(Int32, Int64))))');
 
 SELECT '-- the histogram samples are returned as stored next to the float samples of the row';
-SELECT samples, histograms FROM timeSeriesSelector(ts, 'm_hist', 0, 1000, 'samples_and_histograms');
-SELECT samples, length(histograms), arrayMap(h -> h.count_int, histograms) FROM timeSeriesSelector(ts, 'm_mixed', 0, 1000, 'samples_and_histograms');
+SELECT samples, histograms FROM timeSeriesSelector(ts, 'm_hist', min_time = 0, max_time = 1000, return_columns = 'samples_and_histograms');
+SELECT samples, length(histograms), arrayMap(h -> h.count_int, histograms) FROM timeSeriesSelector(ts, 'm_mixed', min_time = 0, max_time = 1000, return_columns = 'samples_and_histograms');
 
 SELECT '-- the time range cuts both arrays; for a range shorter than a bucket, a row with nothing of the returned kinds in it is dropped';
-SELECT length(samples), length(histograms) FROM timeSeriesSelector(ts, 'm_buckets', 0, 1000, 'samples_and_histograms') ORDER BY ALL;
-SELECT length(samples), length(histograms) FROM timeSeriesSelector(ts, 'm_buckets', 70, 150, 'samples_and_histograms') ORDER BY ALL;
+SELECT length(samples), length(histograms) FROM timeSeriesSelector(ts, 'm_buckets', min_time = 0, max_time = 1000, return_columns = 'samples_and_histograms') ORDER BY ALL;
+SELECT length(samples), length(histograms) FROM timeSeriesSelector(ts, 'm_buckets', min_time = 70, max_time = 150, return_columns = 'samples_and_histograms') ORDER BY ALL;
 -- The bucket 60 has the samples 65 and 100, so its row matches [70, 90] by `min_time` and `max_time` but has nothing in it.
-SELECT count() FROM timeSeriesSelector(ts, 'm_buckets', 70, 90, 'samples_and_histograms');
-SELECT count() FROM timeSeriesSelector(ts, 'm_buckets', 70, 100, 'samples_and_histograms');
+SELECT count() FROM timeSeriesSelector(ts, 'm_buckets', min_time = 70, max_time = 90, return_columns = 'samples_and_histograms');
+SELECT count() FROM timeSeriesSelector(ts, 'm_buckets', min_time = 70, max_time = 100, return_columns = 'samples_and_histograms');
 -- [70, 150] is longer than a bucket, so the rows of the buckets 60 and 120 are returned for their histogram samples also with
 -- 'samples', with empty arrays: the float sample 65 is out of the range.
-SELECT count() FROM timeSeriesSelector(ts, 'm_buckets', 70, 150, 'samples');
-SELECT count() FROM timeSeriesSelector(ts, 'm_buckets', 70, 150, 'histograms');
+SELECT count() FROM timeSeriesSelector(ts, 'm_buckets', min_time = 70, max_time = 150, return_columns = 'samples');
+SELECT count() FROM timeSeriesSelector(ts, 'm_buckets', min_time = 70, max_time = 150, return_columns = 'histograms');
 
 SELECT '-- the rows of a series are merged with timeSeriesGroupArray';
 SELECT timeSeriesGroupArray(samples), arrayMap(h -> (h.timestamp, h.count_int), timeSeriesGroupArray(histograms))
-FROM timeSeriesSelector(ts, 'm_buckets', 0, 1000, 'samples_and_histograms') GROUP BY id;
+FROM timeSeriesSelector(ts, 'm_buckets', min_time = 0, max_time = 1000, return_columns = 'samples_and_histograms') GROUP BY id;
 
 SELECT '-- a range of at least a bucket returns the rows with samples of any kind, an empty array for a returned kind without samples';
-SELECT count(), sum(length(samples)) FROM timeSeriesSelector(ts, 'm_hist', 0, 1000, 'samples');
-SELECT count(), sum(length(histograms)) FROM timeSeriesSelector(ts, 'm_hist', 0, 1000, 'histograms');
-SELECT count(), sum(length(samples)), sum(length(histograms)) FROM timeSeriesSelector(ts, 'm_hist', 0, 1000, 'samples_and_histograms');
-SELECT count(), sum(length(histograms)) FROM timeSeriesSelector(ts, 'm_float', 0, 1000, 'histograms');
-SELECT count(), sum(length(samples)), sum(length(histograms)) FROM timeSeriesSelector(ts, 'm_float', 0, 1000, 'samples_and_histograms');
+SELECT count(), sum(length(samples)) FROM timeSeriesSelector(ts, 'm_hist', min_time = 0, max_time = 1000, return_columns = 'samples');
+SELECT count(), sum(length(histograms)) FROM timeSeriesSelector(ts, 'm_hist', min_time = 0, max_time = 1000, return_columns = 'histograms');
+SELECT count(), sum(length(samples)), sum(length(histograms)) FROM timeSeriesSelector(ts, 'm_hist', min_time = 0, max_time = 1000, return_columns = 'samples_and_histograms');
+SELECT count(), sum(length(histograms)) FROM timeSeriesSelector(ts, 'm_float', min_time = 0, max_time = 1000, return_columns = 'histograms');
+SELECT count(), sum(length(samples)), sum(length(histograms)) FROM timeSeriesSelector(ts, 'm_float', min_time = 0, max_time = 1000, return_columns = 'samples_and_histograms');
 
 SELECT '-- a range shorter than a bucket returns the rows with samples of a returned kind in it; a gap inside a bucket returns nothing';
-SELECT count(), sum(length(samples)) FROM timeSeriesSelector(ts, 'm_hist', 100, 110, 'samples');
-SELECT count(), sum(length(histograms)) FROM timeSeriesSelector(ts, 'm_hist', 100, 110, 'histograms');
-SELECT count(), sum(length(samples)), sum(length(histograms)) FROM timeSeriesSelector(ts, 'm_hist', 100, 100, 'samples_and_histograms');
-SELECT count(), sum(length(histograms)) FROM timeSeriesSelector(ts, 'm_hist', 101, 109, 'histograms');
-SELECT count(), sum(length(histograms)) FROM timeSeriesSelector(ts, 'm_float', 100, 110, 'histograms');
-SELECT count(), sum(length(samples)), sum(length(histograms)) FROM timeSeriesSelector(ts, 'm_float', 100, 110, 'samples_and_histograms');
-SELECT count(), sum(length(samples)) FROM timeSeriesSelector(ts, 'm_mixed', 105, 110, 'samples');
-SELECT count(), sum(length(samples)), sum(length(histograms)) FROM timeSeriesSelector(ts, 'm_mixed', 105, 110, 'samples_and_histograms');
+SELECT count(), sum(length(samples)) FROM timeSeriesSelector(ts, 'm_hist', min_time = 100, max_time = 110, return_columns = 'samples');
+SELECT count(), sum(length(histograms)) FROM timeSeriesSelector(ts, 'm_hist', min_time = 100, max_time = 110, return_columns = 'histograms');
+SELECT count(), sum(length(samples)), sum(length(histograms)) FROM timeSeriesSelector(ts, 'm_hist', min_time = 100, max_time = 100, return_columns = 'samples_and_histograms');
+SELECT count(), sum(length(histograms)) FROM timeSeriesSelector(ts, 'm_hist', min_time = 101, max_time = 109, return_columns = 'histograms');
+SELECT count(), sum(length(histograms)) FROM timeSeriesSelector(ts, 'm_float', min_time = 100, max_time = 110, return_columns = 'histograms');
+SELECT count(), sum(length(samples)), sum(length(histograms)) FROM timeSeriesSelector(ts, 'm_float', min_time = 100, max_time = 110, return_columns = 'samples_and_histograms');
+SELECT count(), sum(length(samples)) FROM timeSeriesSelector(ts, 'm_mixed', min_time = 105, max_time = 110, return_columns = 'samples');
+SELECT count(), sum(length(samples)), sum(length(histograms)) FROM timeSeriesSelector(ts, 'm_mixed', min_time = 105, max_time = 110, return_columns = 'samples_and_histograms');
 
 SELECT '-- each mode reads only its columns';
 -- 'samples' reads no histograms, 'histograms' no float samples (cast to `Array(Tuple(DateTime64(3), Float64))`),
 -- 'samples_and_histograms' both (the type of the histograms names `count_int`).
 SELECT plan NOT LIKE '%histograms%'
-FROM (SELECT arrayStringConcat(groupArray(explain), '\n') AS plan FROM (EXPLAIN actions = 1 SELECT id, samples FROM timeSeriesSelector(ts, 'm_mixed', 0, 1000, 'samples')));
+FROM (SELECT arrayStringConcat(groupArray(explain), '\n') AS plan FROM (EXPLAIN actions = 1 SELECT id, samples FROM timeSeriesSelector(ts, 'm_mixed', min_time = 0, max_time = 1000, return_columns = 'samples')));
 SELECT plan LIKE '%count_int%' AND plan NOT LIKE '%Array(Tuple(DateTime64(3), Float64))%'
-FROM (SELECT arrayStringConcat(groupArray(explain), '\n') AS plan FROM (EXPLAIN actions = 1 SELECT id, histograms FROM timeSeriesSelector(ts, 'm_mixed', 0, 1000, 'histograms')));
+FROM (SELECT arrayStringConcat(groupArray(explain), '\n') AS plan FROM (EXPLAIN actions = 1 SELECT id, histograms FROM timeSeriesSelector(ts, 'm_mixed', min_time = 0, max_time = 1000, return_columns = 'histograms')));
 SELECT plan LIKE '%count_int%' AND plan LIKE '%Array(Tuple(DateTime64(3), Float64))%'
-FROM (SELECT arrayStringConcat(groupArray(explain), '\n') AS plan FROM (EXPLAIN actions = 1 SELECT id, samples, histograms FROM timeSeriesSelector(ts, 'm_mixed', 0, 1000, 'samples_and_histograms')));
+FROM (SELECT arrayStringConcat(groupArray(explain), '\n') AS plan FROM (EXPLAIN actions = 1 SELECT id, samples, histograms FROM timeSeriesSelector(ts, 'm_mixed', min_time = 0, max_time = 1000, return_columns = 'samples_and_histograms')));
 
 SELECT '-- timestamp_and_value returns the float samples only';
-SELECT timestamp, value FROM timeSeriesSelector(ts, 'm_mixed', 0, 1000, 'timestamp_and_value');
+SELECT timestamp, value FROM timeSeriesSelector(ts, 'm_mixed', min_time = 0, max_time = 1000, return_columns = 'timestamp_and_value');
 -- A histogram-only series makes no rows.
-SELECT count() FROM timeSeriesSelector(ts, 'm_hist', 0, 1000, 'timestamp_and_value');
+SELECT count() FROM timeSeriesSelector(ts, 'm_hist', min_time = 0, max_time = 1000, return_columns = 'timestamp_and_value');
 
 SELECT '-- PromQL reads the float samples only: the histogram of m_mixed at 110 is ignored, a histogram-only series gives nothing';
 SELECT position(plan, 'histograms') = 0

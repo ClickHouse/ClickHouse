@@ -21,19 +21,19 @@ INSERT INTO ts (metric_name, tags, samples) VALUES
     ('bar', map('env', 'dev'), [(toDateTime64(100, 3), 100.)]);
 
 SELECT '-- a whole-metric selector: the id set is the only condition on id, the index analysis uses it and prunes the part of the other metric';
-SELECT sample.1 AS timestamp, sample.2 AS value FROM (SELECT arrayJoin(samples) AS sample FROM timeSeriesSelector(ts, 'foo', 0, 1000, 'samples')) ORDER BY value, timestamp;
+SELECT sample.1 AS timestamp, sample.2 AS value FROM (SELECT arrayJoin(samples) AS sample FROM timeSeriesSelector(ts, 'foo', min_time = 0, max_time = 1000, return_columns = 'samples')) ORDER BY value, timestamp;
 SELECT countIf(explain ILIKE '%Condition:%' AND explain ILIKE '%element set%') > 0 AS id_set_in_index_analysis,
        countIf(explain ILIKE '%ffffffff-ffff-ffff-ffff-ffffffffffff%') = 0 AS no_id_range,
        countIf(explain ILIKE '%filter column:%' AND explain ILIKE '%IN subquery%') > 0 AS id_set_in_filter,
        countIf(explain LIKE '%Parts: 1/2%') > 0 AS prunes_the_other_metrics_part
-FROM (EXPLAIN indexes = 1 SELECT sum(length(samples)) FROM timeSeriesSelector(ts, 'foo', 0, 1000, 'samples'));
+FROM (EXPLAIN indexes = 1 SELECT sum(length(samples)) FROM timeSeriesSelector(ts, 'foo', min_time = 0, max_time = 1000, return_columns = 'samples'));
 
 SELECT '-- a partial selector: the same';
-SELECT sample.1 AS timestamp, sample.2 AS value FROM (SELECT arrayJoin(samples) AS sample FROM timeSeriesSelector(ts, 'foo{env="prod"}', 0, 1000, 'samples')) ORDER BY value, timestamp;
+SELECT sample.1 AS timestamp, sample.2 AS value FROM (SELECT arrayJoin(samples) AS sample FROM timeSeriesSelector(ts, 'foo{env="prod"}', min_time = 0, max_time = 1000, return_columns = 'samples')) ORDER BY value, timestamp;
 SELECT countIf(explain ILIKE '%Condition:%' AND explain ILIKE '%element set%') > 0 AS id_set_in_index_analysis,
        countIf(explain ILIKE '%ffffffff-ffff-ffff-ffff-ffffffffffff%') = 0 AS no_id_range,
        countIf(explain ILIKE '%filter column:%' AND explain ILIKE '%IN subquery%') > 0 AS id_set_in_filter,
        countIf(explain LIKE '%Parts: 1/2%') > 0 AS prunes_the_other_metrics_part
-FROM (EXPLAIN indexes = 1 SELECT sum(length(samples)) FROM timeSeriesSelector(ts, 'foo{env="prod"}', 0, 1000, 'samples'));
+FROM (EXPLAIN indexes = 1 SELECT sum(length(samples)) FROM timeSeriesSelector(ts, 'foo{env="prod"}', min_time = 0, max_time = 1000, return_columns = 'samples'));
 
 DROP TABLE ts;

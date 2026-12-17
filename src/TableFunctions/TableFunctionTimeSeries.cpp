@@ -222,10 +222,10 @@ This function is similar to [range selectors](https://prometheus.io/docs/prometh
 ## Syntax {#syntax}
 
 ```sql
-timeSeriesSelector('db_name', 'time_series_table', 'instant_query'[, min_time[, max_time[, return_columns[, store_tags_in_context]]]])
-timeSeriesSelector(db_name.time_series_table, 'instant_query'[, min_time[, max_time[, return_columns[, store_tags_in_context]]]])
-timeSeriesSelector('time_series_table', 'instant_query'[, min_time[, max_time[, return_columns[, store_tags_in_context]]]])
-timeSeriesSelector([database = 'db_name', ]table = 'time_series_table', selector = 'instant_query'[, min_time[, max_time[, return_columns[, store_tags_in_context]]]])
+timeSeriesSelector('db_name', 'time_series_table', 'instant_query')
+timeSeriesSelector(db_name.time_series_table, 'instant_query')
+timeSeriesSelector('time_series_table', 'instant_query')
+timeSeriesSelector([database = 'db_name', ]table = 'time_series_table', selector = 'instant_query'[, min_time = ...[, max_time = ...[, return_columns = ...[, store_tags_in_context = ...]]]])
 ```
 
 ## Arguments {#arguments}
@@ -287,26 +287,26 @@ There is no specific order for returned data.
 
 ```sql
 SELECT id, timeSeriesGroupArray(samples) AS samples
-FROM timeSeriesSelector(mytable, 'http_requests{job="prometheus"}', now() - INTERVAL 10 MINUTES, now(), 'samples')
+FROM timeSeriesSelector(mytable, 'http_requests{job="prometheus"}', min_time = now() - INTERVAL 10 MINUTES, max_time = now(), return_columns = 'samples')
 GROUP BY id
 ```
 
 ```sql
 SELECT id, timestamp, value
-FROM timeSeriesSelector(mytable, 'http_requests{job="prometheus"}', now() - INTERVAL 10 MINUTES, now(), 'timestamp_and_value')
+FROM timeSeriesSelector(mytable, 'http_requests{job="prometheus"}', min_time = now() - INTERVAL 10 MINUTES, max_time = now(), return_columns = 'timestamp_and_value')
 ```
 
 The float samples and the native histogram samples of each time series of a table storing histograms:
 
 ```sql
 SELECT id, timeSeriesGroupArray(samples) AS samples, timeSeriesGroupArray(histograms) AS histograms
-FROM timeSeriesSelector(mytable, 'http_request_duration_seconds{job="prometheus"}', now() - INTERVAL 10 MINUTES, now(), 'samples_and_histograms')
+FROM timeSeriesSelector(mytable, 'http_request_duration_seconds{job="prometheus"}', min_time = now() - INTERVAL 10 MINUTES, max_time = now(), return_columns = 'samples_and_histograms')
 GROUP BY id
 ```
 
 ```sql
 SELECT id, tags
-FROM timeSeriesSelector(mytable, 'http_requests{job="prometheus"}', now() - INTERVAL 10 MINUTES, now(), 'tags')
+FROM timeSeriesSelector(mytable, 'http_requests{job="prometheus"}', min_time = now() - INTERVAL 10 MINUTES, max_time = now(), return_columns = 'tags')
 ```
 
 The optional arguments given by name:

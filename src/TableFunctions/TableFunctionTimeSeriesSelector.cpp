@@ -30,14 +30,10 @@ void TableFunctionTimeSeriesSelector::parseArguments(const ASTPtr & ast_function
 
 VectorWithMemoryTracking<size_t> TableFunctionTimeSeriesSelector::skipAnalysisForArguments(const QueryTreeNodePtr & query_node_table_function, ContextPtr) const
 {
-    /// StorageTimeSeriesSelector::getConfiguration reads every argument from the AST of the call itself: the table can be an
-    /// identifier or a constant expression, the named arguments are the `name = value` nodes. parseArguments receives the AST
-    /// rebuilt from the analyzed tree, so the arguments are passed through unresolved, as they are written in the query.
-    const auto & arguments = query_node_table_function->as<TableFunctionNode &>().getArguments().getNodes();
-
+    /// getConfiguration reads the named arguments (`name = value`) unresolved from the AST of the call itself; the positional
+    /// database, table and selector go through the ordinary analysis, which keeps them as they are written unless they resolve to a constant.
     VectorWithMemoryTracking<size_t> result;
-    for (size_t i = 0; i < arguments.size(); ++i)
-        result.push_back(i);
+    appendNamedArgumentIndexes(query_node_table_function, result);
     return result;
 }
 

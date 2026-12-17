@@ -48,10 +48,10 @@ namespace
                 make_intrusive<ASTLiteral>(time_series_storage_id.getDatabaseName()),
                 make_intrusive<ASTLiteral>(time_series_storage_id.getTableName()),
                 make_intrusive<ASTLiteral>(selector),
-                min_time->clone(),
-                max_time->clone(),
-                make_intrusive<ASTLiteral>(String{"timestamp_and_value"}),
-                make_intrusive<ASTLiteral>(Field{true}));
+                makeASTFunction("equals", make_intrusive<ASTIdentifier>("min_time"), min_time->clone()),
+                makeASTFunction("equals", make_intrusive<ASTIdentifier>("max_time"), max_time->clone()),
+                makeASTFunction("equals", make_intrusive<ASTIdentifier>("return_columns"), make_intrusive<ASTLiteral>(String{"timestamp_and_value"})),
+                makeASTFunction("equals", make_intrusive<ASTIdentifier>("store_tags_in_context"), make_intrusive<ASTLiteral>(Field{true})));
 
             auto select = builder.getSelectQuery();
             list_of_selects->children.push_back(select->as<ASTSelectWithUnionQuery &>().list_of_selects->children.at(0));

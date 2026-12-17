@@ -250,10 +250,9 @@ StorageTimeSeriesSelector::Configuration StorageTimeSeriesSelector::getConfigura
     std::string_view function_name = "timeSeriesSelector";
 
     /// The arguments can be given by name (`name = value`, the shape `ITableFunction::appendNamedArgumentIndexes` recognizes):
-    /// `database`, `table` and `selector`, and the optional `min_time`, `max_time`, `return_columns` and
-    /// `store_tags_in_context`. The positional arguments fill the slots `database`, `table`, `selector`, `min_time`,
-    /// `max_time`, `return_columns`, `store_tags_in_context` in this order; `table` and `selector` are required.
-    /// Split the arguments into the positional ones and the named ones.
+    /// `database`, `table`, `selector` and the optional `min_time`, `max_time`, `return_columns`, `store_tags_in_context`.
+    /// The positional arguments fill the slots `database`, `table`, `selector` in this order; `table` and `selector` are required,
+    /// the optional arguments are given by name only. Split the arguments into the positional ones and the named ones.
     ASTs positional_args;
     positional_args.reserve(args.size());
     std::map<String, ASTPtr> named_args;
@@ -287,19 +286,13 @@ StorageTimeSeriesSelector::Configuration StorageTimeSeriesSelector::getConfigura
         return String(literal->value.safeGet<String>());
     };
 
-    std::optional<QualifiedTableName> qualified_first;
-    if (!positional_args.empty())
-        if (const auto first = string_argument(positional_args[0]))
-            qualified_first = QualifiedTableName::tryParseFromString(*first);
-
     /// The table is given as a single argument, an identifier `mydb.mytable` or a string '[my_db.]mytable', or as the
-    /// database and the table as two arguments. The two-string form is recognized when the first argument is not a
-    /// qualified string, the table and the selector are plain strings, and the call has 3 positional arguments, or
-    /// enough of them that the single-argument form's later slots are strings too: the single-argument form fills its
-    /// 6th slot `store_tags_in_context` with a Bool, the two-string form with `return_columns`; at 4 or 5 positional
-    /// arguments the 4th is the two-string form's `min_time`, a non-string timestamp there.
-    bool table_as_two_strings = (!qualified_first || qualified_first->database.empty())
-        && positional_args.size() >= 3
+    /// database and the table as two arguments. The two-string form is recognized when the table and the selector are
+    /// plain strings and the call has 3 positional arguments, or enough of them that the single-argument form's later
+    /// slots are strings too: the single-argument form fills its 6th slot `store_tags_in_context` with a Bool, the
+    /// two-string form with `return_columns`; at 4 or 5 positional arguments the 4th is the two-string form's
+    /// `min_time`, a non-string timestamp there. The database argument itself may be a dotted name.
+    bool table_as_two_strings = positional_args.size() >= 3
         && string_argument(positional_args[1]).has_value() && string_argument(positional_args[2]).has_value()
         && (positional_args.size() == 3
             || (positional_args.size() >= 4 && positional_args.size() <= 5 && !string_argument(positional_args[3]).has_value())
@@ -310,7 +303,7 @@ StorageTimeSeriesSelector::Configuration StorageTimeSeriesSelector::getConfigura
     ASTPtr positional_slots[7] = {};
     size_t next_positional = 0;
     size_t slot = table_as_two_strings ? 0u : 1u;
-    while (next_positional < positional_args.size() && slot < 7)
+    while (next_positional < positional_args.size() && slot < 3)
         positional_slots[slot++] = positional_args[next_positional++];
 
     ASTPtr slots[7];
@@ -330,7 +323,7 @@ StorageTimeSeriesSelector::Configuration StorageTimeSeriesSelector::getConfigura
 
     if (!slots[1] || !slots[2])
     {
-        std::string_view expected_args = "[database, ] time_series_table, selector[, min_time[, max_time[, return_columns[, store_tags_in_context]]]]";
+        std::string_view expected_args = "[database, ] time_series_table, selector";
         throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,
                         "Table function '{}' requires the arguments table and selector given positionally or by name: {}({})",
                         function_name, function_name, expected_args);
@@ -340,7 +333,7 @@ StorageTimeSeriesSelector::Configuration StorageTimeSeriesSelector::getConfigura
         throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,
                         "Table function '{}' has too many arguments: {}({})",
                         function_name, function_name,
-                        std::string_view("[database, ] time_series_table, selector[, min_time[, max_time[, return_columns[, store_tags_in_context]]]]"));
+                        std::string_view("[database, ] time_series_table, selector"));
 
     StorageID time_series_storage_id = StorageID::createEmpty();
 
@@ -355,9 +348,17 @@ StorageTimeSeriesSelector::Configuration StorageTimeSeriesSelector::getConfigura
     {
         /// timeSeriesSelector( '[my_db.]my_time_series_table', ... )
         auto table_name = getStringConstArgument(slots[1], context, "table");
-        auto qualified_name = QualifiedTableName::tryParseFromString(table_name).value_or(QualifiedTableName{.database = {}, .table = table_name});
-        time_series_storage_id.database_name = qualified_name.database;
-        time_series_storage_id.table_name = qualified_name.table;
+        if (slots[0])
+        {
+            /// The database is given separately, so the table is a plain name and is not split at a dot.
+            time_series_storage_id.table_name = table_name;
+        }
+        else
+        {
+            auto qualified_name = QualifiedTableName::tryParseFromString(table_name).value_or(QualifiedTableName{.database = {}, .table = table_name});
+            time_series_storage_id.database_name = qualified_name.database;
+            time_series_storage_id.table_name = qualified_name.table;
+        }
     }
 
     /// The database given by name or as the first positional argument; it overrides the database of a qualified table name.

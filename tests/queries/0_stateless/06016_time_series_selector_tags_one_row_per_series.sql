@@ -23,12 +23,12 @@ SELECT '-- the tags table has two rows of the time series';
 SELECT count(), uniqExact(id) FROM timeSeriesTags(ts_duplicate) WHERE metric_name = 'm';
 
 SELECT '-- tags';
-SELECT count(), uniqExact(id), any(tags) FROM timeSeriesSelector(ts_duplicate, 'm', 0, 500, 'tags');
+SELECT count(), uniqExact(id), any(tags) FROM timeSeriesSelector(ts_duplicate, 'm', min_time = 0, max_time = 500, return_columns = 'tags');
 
 SELECT '-- tags joined with samples';
 SELECT s.tags, sum(arraySum(x -> x.2, d.samples))
-FROM timeSeriesSelector(ts_duplicate, 'm', 0, 500, 'samples', false) AS d
-INNER JOIN timeSeriesSelector(ts_duplicate, 'm', 0, 500, 'tags') AS s ON d.id = s.id
+FROM timeSeriesSelector(ts_duplicate, 'm', min_time = 0, max_time = 500, return_columns = 'samples', store_tags_in_context = false) AS d
+INNER JOIN timeSeriesSelector(ts_duplicate, 'm', min_time = 0, max_time = 500, return_columns = 'tags') AS s ON d.id = s.id
 GROUP BY s.tags;
 
 CREATE TABLE ts_alias ENGINE = TimeSeries
@@ -39,9 +39,9 @@ INSERT INTO ts_alias (metric_name, tags, samples) VALUES
     ('m', {'host': 'h2', 'job': 'j2'}, [(toDateTime64(100, 3), 2.)]);
 
 SELECT '-- labels stored in the columns series_tags and _series_tags';
-SELECT tags FROM timeSeriesSelector(ts_alias, 'm{host="h1"}', 0, 500, 'tags');
-SELECT tags FROM timeSeriesSelector(ts_alias, 'm{job=~"j1|j2"}', 0, 500, 'tags') ORDER BY tags['host'];
-SELECT tags FROM timeSeriesSelector(ts_alias, 'm{host!="h1", job!="j1"}', 0, 500, 'tags');
+SELECT tags FROM timeSeriesSelector(ts_alias, 'm{host="h1"}', min_time = 0, max_time = 500, return_columns = 'tags');
+SELECT tags FROM timeSeriesSelector(ts_alias, 'm{job=~"j1|j2"}', min_time = 0, max_time = 500, return_columns = 'tags') ORDER BY tags['host'];
+SELECT tags FROM timeSeriesSelector(ts_alias, 'm{host!="h1", job!="j1"}', min_time = 0, max_time = 500, return_columns = 'tags');
 
 DROP TABLE ts_duplicate;
 DROP TABLE ts_alias;
