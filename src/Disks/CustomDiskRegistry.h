@@ -120,6 +120,9 @@ public:
     /// If it was a `cache` layer, `wrapped_disk_name` is set to the name of the disk it wrapped: the shutdown of a `cache` layer
     /// drains only its own queue, while the blobs removed through it are queued in the metadata of the wrapped disk.
     bool wasReleased(const String & name, String & wrapped_disk_name) const;
+    /// Whether a released disk `name` is scheduled for shutdown, being shut down, or still referenced by something else,
+    /// i.e. whether `waitForShutdown` would wait for it.
+    bool isShuttingDown(const String & name) const;
 
     /// Waits for the scheduled shutdowns and shuts down the disks still waiting for their references to
     /// go away. The disks released after that are shut down in place.

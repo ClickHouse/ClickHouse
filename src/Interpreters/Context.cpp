@@ -9247,6 +9247,19 @@ DiskPtr Context::getDiskOrWaitForReleasedCustomDisk(const String & name) const
                 "The custom disk '{}' is not used by any table or database anymore, but it is still referenced and not shut down, "
                 "so its blobs pending removal are not removed yet", disk_name);
 
+        /// `waitForShutdown` returns as well when a table or database with the same definition took the released disk back
+        /// before it was shut down (see `CustomDiskRegistry::tryTakeReleasedDisk`). Its queue of blobs to remove is not drained
+        /// then, so the cleanup of the disk is waited for as for any registered disk. If it was released again meanwhile, its
+        /// shutdown is waited for again. A disk created anew after the shutdown is waited for too, which does no harm.
+        {
+            std::lock_guard lock(shared->storage_policies_mutex);
+            if (auto disk = getDiskSelector(lock)->tryGet(disk_name))
+                return disk;
+            /// `releaseCustomDisk` makes a disk retiring together with its removal from the selector, under `storage_policies_mutex`.
+            if (shared->custom_disk_registry.isShuttingDown(disk_name))
+                continue;
+        }
+
         /// The shutdown of a `cache` layer drains only the queue of its cache entries. The blobs removed through it are queued in
         /// the metadata of the wrapped disk, so wait for that disk as well: for its cleanup if it is still registered (as the
         /// cleanup of a registered `cache` layer does, see `BlobKillerThread::triggerAndWait`), or for its shutdown if it was

@@ -250,6 +250,12 @@ bool CustomDiskRegistry::wasReleased(const String & name, String & wrapped_disk_
     return true;
 }
 
+bool CustomDiskRegistry::isShuttingDown(const String & name) const
+{
+    std::lock_guard lock(mutex);
+    return names_pending_shutdown.contains(name) || lingering_disks.contains(name);
+}
+
 bool CustomDiskRegistry::isBuiltDefinition(UInt128 settings_hash) const
 {
     std::lock_guard lock(mutex);
@@ -347,6 +353,8 @@ void CustomDiskRegistry::finishTakingReleasedDisk(const String & name, const Dis
         lingering_disks.erase(it);
     std::erase_if(retiring_disks, [&](const auto & retiring_disk) { return retiring_disk.second.lock() == disk; });
     LOG_DEBUG(log, "Custom disk {} is used again before it was shut down", backQuote(name));
+    /// `waitForShutdown` is done with the disk as well, which is in the selector again.
+    shutdown_finished_cv.notify_all();
 }
 
 std::vector<std::pair<String, DiskPtr>> CustomDiskRegistry::getRetiringDisks()
