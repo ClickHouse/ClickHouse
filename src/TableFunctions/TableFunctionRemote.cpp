@@ -35,6 +35,7 @@ namespace ErrorCodes
 {
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
     extern const int BAD_ARGUMENTS;
+    extern const int SYNTAX_ERROR;
 }
 
 
@@ -172,12 +173,19 @@ void TableFunctionRemote::parseArguments(const ASTPtr & ast_function, ContextPtr
             }
             else
             {
+                /// `''` is a string literal too, but it is replaced with the name of the current database.
+                const auto * written_literal = args[arg_num]->as<ASTLiteral>();
+                const bool is_string_literal = written_literal && written_literal->value.getType() == Field::Types::String
+                    && !written_literal->value.safeGet<String>().empty();
                 args[arg_num] = evaluateConstantExpressionForDatabaseName(args[arg_num], context);
                 database = checkAndGetLiteralArgument<String>(args[arg_num], "database");
 
                 ++arg_num;
 
-                auto qualified_name = QualifiedTableName::parseFromString(database);
+                auto parsed_name = tryParseRemoteDatabaseArgument(database, is_string_literal);
+                if (!parsed_name)
+                    throw Exception(ErrorCodes::SYNTAX_ERROR, "Invalid qualified name: {}", database);
+                auto qualified_name = std::move(*parsed_name);
                 if (qualified_name.database.empty())
                 {
                     if (arg_num >= args.size())
