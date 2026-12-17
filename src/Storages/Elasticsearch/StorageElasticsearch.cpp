@@ -369,8 +369,8 @@ VirtualColumnsDescription StorageElasticsearch::createVirtuals()
 {
     VirtualColumnsDescription virtual_columns;
 
-    virtual_columns.addEphemeral("_id", std::make_shared<DataTypeString>(), "", VirtualsMaterializationPlace::Reader);
-    virtual_columns.addEphemeral("_index", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Reader);
+    virtual_columns.addEphemeral("_id", make_intrusive<DataTypeString>(), "", VirtualsMaterializationPlace::Reader);
+    virtual_columns.addEphemeral("_index", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Reader);
 
     return virtual_columns;
 }
@@ -379,7 +379,7 @@ ColumnsDescription StorageElasticsearch::getDefaultColumns()
 {
     NamesAndTypesList names_and_types;
 
-    names_and_types.emplace_back("document", std::make_shared<DataTypeObject>(DataTypeObject::SchemaFormat::JSON));
+    names_and_types.emplace_back("document", make_intrusive<DataTypeObject>(DataTypeObject::SchemaFormat::JSON));
     return ColumnsDescription(std::move(names_and_types));
 }
 
@@ -407,9 +407,9 @@ void registerStorageElasticsearch(StorageFactory & factory)
         "Elasticsearch",
         [](const StorageFactory::Arguments & args)
         {
-            if (!isLoadingFromExistingMetadata(args.mode) && !args.getLocalContext()->getSettingsRef()[Setting::enable_elasticsearch])
+            if (isFreshDefinition(args.mode) && !args.getLocalContext()->getSettingsRef()[Setting::enable_elasticsearch])
                 throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-                    "The Elasticsearch table engine is experimental. Set `enable_elasticsearch` setting to enable it");
+                    "The Elasticsearch table engine is disabled. Set `enable_elasticsearch` setting to enable it");
 
             StorageElasticsearch::checkColumns(args.columns);
 
@@ -425,11 +425,12 @@ void registerStorageElasticsearch(StorageFactory & factory)
             .supports_settings = true,
             .supports_schema_inference = true,
             .source_access_type = AccessTypeObjects::Source::ELASTICSEARCH,
+            .named_collection_argument = true,
             .has_builtin_setting_fn = ElasticsearchSettings::hasBuiltin,
         },
         Documentation{
             .description = R"DOCS_MD(
-<ExperimentalBadge/>
+<BetaBadge/>
 
 The `Elasticsearch` engine allows reading documents from an index in [Elasticsearch](https://www.elastic.co/elasticsearch). Each document is returned as one row: its `_source` is exposed as a single column of the [JSON](/reference/data-types/newjson) type, and the document id and index name are available as virtual columns.
 
@@ -449,7 +450,7 @@ ENGINE = Elasticsearch('url', 'index'[, 'user', 'password'][, query('...')][, ke
 ```
 
 <Note>
-The Elasticsearch integration is experimental. Enable it with the [`enable_elasticsearch`](/reference/settings/session-settings/enable#enable_elasticsearch) setting:
+The Elasticsearch integration is in  Beta. Enable it with the [`enable_elasticsearch`](/reference/settings/session-settings/enable#enable_elasticsearch) setting:
 
 ```sql
 SET enable_elasticsearch = 1;

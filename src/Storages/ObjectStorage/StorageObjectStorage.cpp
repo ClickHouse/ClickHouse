@@ -447,9 +447,9 @@ VirtualColumnsDescription StorageObjectStorage::createVirtualColumns(
     {
         virtual_columns_desc.addEphemeral(
             "_headers",
-            std::make_shared<DataTypeMap>(
-                std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()),
-                std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>())),
+            make_intrusive<DataTypeMap>(
+                make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()),
+                make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>())),
             "",
             VirtualsMaterializationPlace::Reader);
     }
@@ -1014,7 +1014,7 @@ void StorageObjectStorage::addFilterPushedDownByInitiator(QueryPlan & query_plan
     const String decoded = base64Decode(serialized);
     ReadBufferFromString in(decoded);
     DeserializedSetsRegistry registry;
-    auto filter = ActionsDAG::deserialize(in, registry, local_context);
+    auto filter = ActionsDAG::deserialize(in, ActionsDAGSerializationVersion(0), registry, local_context);
     QueryPlan::deserializeAndMakeSets(registry, in, local_context);
 
     const auto header = query_plan.getCurrentHeader();

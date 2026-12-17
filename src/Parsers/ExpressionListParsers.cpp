@@ -6,7 +6,6 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
-#include <unordered_set>
 
 #include <base/scope_guard.h>
 
@@ -3685,7 +3684,12 @@ bool ParserExpressionImpl::parse(std::unique_ptr<Layer> start, IParser::Pos & po
                 /// so they count towards the parse depth from push to pop.
                 if (typeid_cast<ArrayLayer *>(layers.back().get()) || typeid_cast<RoundBracketsLayer *>(layers.back().get()))
                     pos.decreaseDepth();
+                const bool finished_keyword_layer
+                    = dynamic_cast<IntervalLayer *>(layers.back().get()) || dynamic_cast<CaseLayer *>(layers.back().get());
                 layers.pop_back();
+                /// A keyword reading's checkpoint is valid only until its layer finishes.
+                if (finished_keyword_layer)
+                    layers.back()->saved_checkpoint.reset();
                 layers.back()->pushOperand(res);
                 continue;
             }
@@ -3957,13 +3961,16 @@ Action ParserExpressionImpl::tryParseOperand(Layers & layers, IParser::Pos & pos
                     /// General form: lambda `_a -> argument OP _a` wrapped in
                     /// `arrayExists` (for `SOME`) or `arrayAll` (for `ALL`). Walk
                     /// `argument` to find a lambda variable name that does not
-                    /// collide with any identifier it references (otherwise the
-                    /// lambda parameter would shadow that identifier).
+                    /// collide with any identifier it references or alias it defines
+                    /// (otherwise the lambda parameter would shadow the identifier
+                    /// or conflict with the alias).
                     UnorderedSetWithMemoryTracking<String> used_identifiers;
                     std::function<void(const IAST *)> collect_identifiers = [&](const IAST * node)
                     {
                         if (!node)
                             return;
+                        if (auto alias = node->tryGetAlias(); !alias.empty())
+                            used_identifiers.insert(alias);
                         if (const auto * ident = node->as<ASTIdentifier>())
                         {
                             /// Record the full name and every part. A compound identifier
@@ -4063,6 +4070,20 @@ Action ParserExpressionImpl::tryParseOperand(Layers & layers, IParser::Pos & pos
         return Action::OPERAND;
     }
 
+    const bool is_array_constructor = isArrayConstructorWithKeyword(pos);
+
+    /// A qualified matcher needs a dot after the first identifier, a function name a dot or `(`. A bare word is one
+    /// identifier, so the next token decides, except in `ARRAY[...]`: only the qualified readings highlight its `ARRAY`.
+    bool maybe_qualified = true;
+    bool maybe_function = true;
+    if (pos->type == TokenType::BareWord && !is_array_constructor)
+    {
+        auto next = pos;
+        ++next;
+        maybe_qualified = next->type == TokenType::Dot;
+        maybe_function = maybe_qualified || next->type == TokenType::OpeningRoundBracket;
+    }
+
     if (ParseDateOperatorExpression(pos, tmp, expected) ||
         ParseTimestampOperatorExpression(pos, tmp, expected) ||
         tuple_literal_parser.parse(pos, tmp, expected) ||
@@ -4070,15 +4091,15 @@ Action ParserExpressionImpl::tryParseOperand(Layers & layers, IParser::Pos & pos
         number_parser.parse(pos, tmp, expected) ||
         literal_parser.parse(pos, tmp, expected) ||
         asterisk_parser.parse(pos, tmp, expected) ||
-        qualified_asterisk_parser.parse(pos, tmp, expected) ||
+        (maybe_qualified && qualified_asterisk_parser.parse(pos, tmp, expected)) ||
         columns_matcher_parser.parse(pos, tmp, expected) ||
-        qualified_columns_matcher_parser.parse(pos, tmp, expected))
+        (maybe_qualified && qualified_columns_matcher_parser.parse(pos, tmp, expected)))
     {
         layers.back()->pushOperand(std::move(tmp));
     }
     else
     {
-        if (isArrayConstructorWithKeyword(pos))
+        if (is_array_constructor)
         {
             ++pos;
             ++pos;
@@ -4088,7 +4109,7 @@ Action ParserExpressionImpl::tryParseOperand(Layers & layers, IParser::Pos & pos
         }
 
         old_pos = pos;
-        if (function_name_parser.parse(pos, tmp, expected) && pos->type == TokenType::OpeningRoundBracket)
+        if (maybe_function && function_name_parser.parse(pos, tmp, expected) && pos->type == TokenType::OpeningRoundBracket)
         {
             ++pos;
             layers.push_back(getFunctionLayer(tmp, layers.front()->is_table_function, isFirstIdentifier(layers)));

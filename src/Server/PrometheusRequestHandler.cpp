@@ -814,6 +814,11 @@ public:
 
         response.setContentType("application/json");
 
+        /// `X-ClickHouse-Summary` is built from the progress passed to the output buffer.
+        context->setProgressCallback(
+            [&out = parent().getOutputStream(response), &request_context = context](const Progress & progress)
+            { out.onProgress(progress, request_context); });
+
         /// A failed table lookup goes to the outer handler, which keeps its HTTP status (e.g. 404 for an unknown table).
         /// With URL path routing the handler is write-only: the lookup is skipped, and the request is rejected in the `try` block below.
         StoragePtr table;

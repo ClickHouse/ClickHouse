@@ -1,6 +1,3 @@
--- Tags: no-fasttest
--- Tag no-fasttest: the Cap'n Proto format is not built in the Fast test build.
-
 -- The only Cap'n Proto shape ClickHouse accepts for a Map column is the one documented in the
 -- CapnProtoMapSerializer constructor comment in src/Formats/CapnProtoSerializer.cpp:
 --     struct Map { struct Entry { key @0 :Key; value @1 :Value; } entries @0 :List(Entry); }
