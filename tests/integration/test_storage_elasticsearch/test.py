@@ -692,6 +692,40 @@ def test_auth():
     assert "401" in error_with_credentials("api_key = 'not-a-key'")
 
 
+def test_version_request_forbidden():
+    create_index_with_documents("version_forbidden", [{"id": i} for i in range(10)])
+
+    api_key = elasticsearch_request(
+        "POST",
+        "/_security/api_key",
+        json_body={
+            "name": "clickhouse_test_read_only",
+            "role_descriptors": {
+                "read_only": {
+                    "cluster": [],
+                    "indices": [{"names": ["version_forbidden"], "privileges": ["read"]}],
+                }
+            },
+        },
+    )["encoded"]
+
+    root_response = requests.get(
+        elasticsearch_url_for_test_process() + "/",
+        headers={"Authorization": f"ApiKey {api_key}"},
+    )
+    assert root_response.status_code == 403
+
+    table_function = elasticsearch_table_function(
+        "version_forbidden",
+        credentials=f"api_key = '{api_key}'",
+        extra_arguments="SETTINGS page_size = 3",
+    )
+    assert (
+        node.query(f"SELECT count(_id), uniqExact(_id) FROM {table_function}")
+        == "10\t10\n"
+    )
+
+
 def test_remote_errors():
     create_index_with_documents("errors", [{"id": 1}])
 
