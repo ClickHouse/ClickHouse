@@ -157,3 +157,19 @@ If the server role cannot access the location, the reason is in the server log, 
 ### Limits
 
 STS accepts a session policy of at most 2048 characters. Very long namespace and table names do not fit.
+
+## Monitoring
+
+The server counts requests in `system.events`:
+
+- `IcebergRESTCatalogRequests`: all requests, including requests that fail.
+- `IcebergRESTCatalogServerErrors`: requests that got a response with a 5xx status.
+- `IcebergRESTCatalogCommitConflicts`: table commits rejected with 409 `CommitFailedException`.
+
+In-process requests from databases with `catalog_type = 'clickhouse'` count too. The log line shows them with `user <internal>`.
+
+The server also writes one line per request to the log at the `debug` level:
+
+```
+GET /v1/my_warehouse/namespaces/my_namespace/tables/my_table -> 200, operation LoadTable, user default, 12 ms
+```

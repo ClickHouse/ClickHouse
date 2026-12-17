@@ -15,6 +15,8 @@
 #include <Server/IcebergRESTCatalog/IcebergRESTCatalogStorage.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/Constant.h>
 
+#include <Common/ProfileEvents.h>
+#include <Common/Stopwatch.h>
 #include <Common/ZooKeeper/KeeperException.h>
 
 #include <Poco/JSON/Array.h>
@@ -26,6 +28,13 @@
 
 #include <algorithm>
 #include <set>
+
+namespace ProfileEvents
+{
+    extern const Event IcebergRESTCatalogRequests;
+    extern const Event IcebergRESTCatalogServerErrors;
+    extern const Event IcebergRESTCatalogCommitConflicts;
+}
 
 namespace DB
 {
@@ -218,6 +227,13 @@ IcebergRESTResponse makeConflictError(const String & type, const String & messag
     return IcebergRESTCatalogService::makeIcebergError(Poco::Net::HTTPResponse::HTTP_CONFLICT, type, message);
 }
 
+/// Another commit changed the table first. The client reloads the table and retries.
+IcebergRESTResponse makeCommitFailedError(const String & message)
+{
+    ProfileEvents::increment(ProfileEvents::IcebergRESTCatalogCommitConflicts);
+    return makeConflictError("CommitFailedException", message);
+}
+
 IcebergRESTResponse makeNoSuchNamespaceError(const IcebergNamespaceName & ns)
 {
     return IcebergRESTCatalogService::makeIcebergError(
@@ -300,13 +316,11 @@ IcebergRESTResponse makeUpdateTableError(
         case UpdateTableResult::Updated:
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Table {}.{} was updated, there is no error to send", joinNamespace(ns), table);
         case UpdateTableResult::VersionMismatch:
-            return makeConflictError(
-                "CommitFailedException",
+            return makeCommitFailedError(
                 fmt::format("Table {}.{} was updated concurrently, retry the commit", joinNamespace(ns), table));
         case UpdateTableResult::UuidNodeMissing:
             /// A concurrent drop. The client reloads and gets 404 if the name is gone.
-            return makeConflictError(
-                "CommitFailedException",
+            return makeCommitFailedError(
                 fmt::format("Table {}.{} was dropped or re-created concurrently, reload the table", joinNamespace(ns), table));
     }
     UNREACHABLE();
@@ -420,19 +434,40 @@ IcebergRESTResponse IcebergRESTCatalogService::handleInternalRequest(const Icebe
 
 IcebergRESTResponse IcebergRESTCatalogService::handleRequest(const IcebergRESTRequest & request, const Context * user_context) const
 {
+    ProfileEvents::increment(ProfileEvents::IcebergRESTCatalogRequests);
+    Stopwatch watch;
+
+    std::optional<IcebergRESTOperation> operation;
+    IcebergRESTResponse response;
     try
     {
-        return handleRequestImpl(request, user_context);
+        response = handleRequestImpl(request, user_context, operation);
     }
     catch (...)
     {
         /// Ok. `convertCurrentExceptionToIcebergError` logs the exception.
-        return convertCurrentExceptionToIcebergError();
+        response = convertCurrentExceptionToIcebergError();
     }
+
+    if (response.status >= Poco::Net::HTTPResponse::HTTP_INTERNAL_SERVER_ERROR)
+        ProfileEvents::increment(ProfileEvents::IcebergRESTCatalogServerErrors);
+
+    /// Query string may carry a password. Log path only.
+    LOG_DEBUG(
+        log,
+        "{} {} -> {}, operation {}, user {}, {} ms",
+        request.method,
+        request.uri.substr(0, request.uri.find('?')),
+        static_cast<int>(response.status),
+        operation ? toString(*operation) : "<unknown>",
+        user_context ? user_context->getUserName() : "<internal>",
+        watch.elapsedMilliseconds());
+
+    return response;
 }
 
 IcebergRESTResponse IcebergRESTCatalogService::handleRequestImpl(
-    const IcebergRESTRequest & request, const Context * user_context) const
+    const IcebergRESTRequest & request, const Context * user_context, std::optional<IcebergRESTOperation> & operation) const
 {
     Poco::URI uri;
     std::vector<std::string> segments;
@@ -461,6 +496,8 @@ IcebergRESTResponse IcebergRESTCatalogService::handleRequestImpl(
             "NotFoundException",
             fmt::format("No route for {} {}", request.method, uri.getPath()));
     }
+
+    operation = match->route->operation;
 
     /// The spec reserves 406 UnsupportedOperationResponse for operations the server does not support.
     if (!match->route->implemented)
@@ -1169,7 +1206,7 @@ IcebergRESTResponse IcebergRESTCatalogService::handleStagedCreateCommit(
             LOG_INFO(log, "Created table {}.{} at {}", joinNamespace(ns), table, pointer.metadata_location);
             return makeTableMetadataResult(pointer.metadata_location, metadata);
         case CreateTableResult::TableExists:
-            return makeConflictError("CommitFailedException", fmt::format("Table already exists: {}.{}", joinNamespace(ns), table));
+            return makeCommitFailedError(fmt::format("Table already exists: {}.{}", joinNamespace(ns), table));
         case CreateTableResult::NamespaceMissing:
             return makeNoSuchNamespaceError(ns);
         case CreateTableResult::LocationOverlaps:
@@ -1493,7 +1530,7 @@ std::expected<IcebergRESTCatalogService::PreparedTableCommit, IcebergRESTRespons
         fillOptionalTableMetadataFields(*prepared.metadata);
 
         if (const auto result = checkTableRequirements(*prepared.metadata, requirements); !result)
-            return std::unexpected(makeConflictError("CommitFailedException", result.error()));
+            return std::unexpected(makeCommitFailedError(result.error()));
 
         if (updates.size() == 0)
             return prepared;
@@ -1507,7 +1544,7 @@ std::expected<IcebergRESTCatalogService::PreparedTableCommit, IcebergRESTRespons
     {
         /// The request was based on metadata that another commit has since replaced. The client retries after reloading.
         if (e.code() == ErrorCodes::METADATA_MISMATCH)
-            return std::unexpected(makeConflictError("CommitFailedException", e.message()));
+            return std::unexpected(makeCommitFailedError(e.message()));
         /// Other errors are not caused by the client. `handleRequest` reports them as internal errors.
         if (e.code() != ErrorCodes::NOT_IMPLEMENTED && e.code() != ErrorCodes::BAD_ARGUMENTS)
             throw;

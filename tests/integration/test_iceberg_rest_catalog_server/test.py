@@ -2327,9 +2327,12 @@ def test_commit_rejected(started_cluster):
         [{"type": "assert-current-schema-id", "current-schema-id": 5}],
         [{"type": "assert-create"}],
     ]
+    conflicts_query = "SELECT sum(value) FROM system.events WHERE event = 'IcebergRESTCatalogCommitConflicts'"
+    conflicts_before = int(node.query(conflicts_query))
     for requirements in conflicts:
         response = commit_table(ns, "events", requirements, [], expected_code=409)
         assert_error_shape(response, "CommitFailedException")
+    assert int(node.query(conflicts_query)) == conflicts_before + len(conflicts)
 
     bad_updates = [
         ({"action": "no-such-action"}, "BadRequestException"),

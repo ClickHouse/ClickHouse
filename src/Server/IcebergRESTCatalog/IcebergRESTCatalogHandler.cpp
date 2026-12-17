@@ -15,7 +15,18 @@
 #include <Server/HTTPHandler.h>
 #include <Server/IServer.h>
 
+#include <Common/ProfileEvents.h>
+
+#include <base/scope_guard.h>
 #include <base/unit.h>
+
+#include <Poco/Exception.h>
+
+namespace ProfileEvents
+{
+    extern const Event IcebergRESTCatalogRequests;
+    extern const Event IcebergRESTCatalogServerErrors;
+}
 
 namespace DB
 {
@@ -96,6 +107,30 @@ void IcebergRESTCatalogHandler::sendResponse(HTTPServerResponse & response, cons
 
 void IcebergRESTCatalogHandler::handleRequest(HTTPServerRequest & request, HTTPServerResponse & response, const ProfileEvents::Event &)
 {
+    /// Service counts requests that reach it. Handler counts requests that end earlier, such as failed authentication.
+    bool reached_service = false;
+    SCOPE_EXIT({
+        if (!reached_service)
+            ProfileEvents::increment(ProfileEvents::IcebergRESTCatalogRequests);
+    });
+
+    const auto send_error = [&](const IcebergRESTResponse & error)
+    {
+        try
+        {
+            if (!response.sent())
+            {
+                /// Consume an unread POST body, so the connection can be reused for the next request.
+                drainRequestIfNeeded(request, response);
+                sendResponse(response, error);
+            }
+        }
+        catch (...)
+        {
+            LOG_ERROR(log, "Cannot send exception to client");
+        }
+    };
+
     try
     {
         Session session(server.context(), ClientInfo::Interface::ICEBERG_REST_CATALOG, request.isSecure());
@@ -119,24 +154,21 @@ void IcebergRESTCatalogHandler::handleRequest(HTTPServerRequest & request, HTTPS
 
         const IcebergRESTRequest catalog_request{
             .method = request.getMethod(), .uri = request.getURI(), .body = std::move(body), .vend_credentials = vend_credentials};
+        reached_service = true;
         sendResponse(response, service->handleExternalRequest(catalog_request, *context));
+    }
+    catch (const Poco::URISyntaxException &)
+    {
+        /// `HTMLForm` parses request URI before authentication. Malformed URI is a client error.
+        send_error(IcebergRESTCatalogService::makeIcebergError(
+            Poco::Net::HTTPResponse::HTTP_BAD_REQUEST, "BadRequestException", "Malformed request URI"));
     }
     catch (...)
     {
         const auto error = service->convertCurrentExceptionToIcebergError();
-        try
-        {
-            if (!response.sent())
-            {
-                /// Consume an unread POST body, so the connection can be reused for the next request.
-                drainRequestIfNeeded(request, response);
-                sendResponse(response, error);
-            }
-        }
-        catch (...)
-        {
-            LOG_ERROR(log, "Cannot send exception to client");
-        }
+        if (!reached_service && error.status >= Poco::Net::HTTPResponse::HTTP_INTERNAL_SERVER_ERROR)
+            ProfileEvents::increment(ProfileEvents::IcebergRESTCatalogServerErrors);
+        send_error(error);
     }
 }
 
