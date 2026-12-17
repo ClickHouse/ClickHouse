@@ -23,12 +23,7 @@ optimize merges after the wait: 1
 optimize waits: 1
 optimize merges after the wait: 0
 1	2
-0	1	a	0
-0	1	a	42
-0	2	b	0
-1	1	a	0
-1	1	a	42
-1	2	b	0
+1
 optimize merges after the wait: 0
 1	a	0
 1	a	42

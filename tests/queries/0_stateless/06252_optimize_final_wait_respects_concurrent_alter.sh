@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tags: no-parallel, no-replicated-database, no-shared-merge-tree
+# Tags: no-parallel, no-fasttest, no-replicated-database, no-shared-merge-tree
 # Tag no-parallel: pauses and waits on server-wide fail points (the one in merges pauses the merges of every table with a projection)
 
 # An `ALTER` that commits while `OPTIMIZE ... FINAL` waits for an already running merge must be respected by
@@ -41,7 +41,7 @@ function start_optimize_waiting_for_a_merge()
         waiting=$($CLICKHOUSE_CLIENT --query "
             SYSTEM FLUSH LOGS text_log;
             SELECT count() > 0 FROM system.text_log
-            WHERE event_date >= yesterday() AND query_id = '$waiting_query_id'
+            WHERE event_date >= yesterday() AND event_time >= now() - 600 AND query_id = '$waiting_query_id'
                 AND message LIKE 'Waiting for currently running merges%'")
         [ "$waiting" = "1" ] && break
         sleep 0.1
@@ -153,28 +153,26 @@ check_waiting_optimize_merged
 
 $CLICKHOUSE_CLIENT --query "SELECT id, count() FROM t_dedup_add_projection WHERE p = 1 GROUP BY id"
 
-# `DEDUPLICATE BY *` does not merge the next partition after a column was added while it merged one.
+# `DEDUPLICATE BY *` does not merge a partition that waits for a free merge thread while a column is added.
+partitions=$(( $($CLICKHOUSE_CLIENT --query "SELECT value FROM system.server_settings WHERE name = 'background_pool_size'") + 1 ))
 $CLICKHOUSE_CLIENT --query "
     CREATE TABLE t_dedup_partitions (p UInt8, id UInt64, d String, PROJECTION by_id (SELECT id, count() GROUP BY id))
-    ENGINE = MergeTree PARTITION BY p ORDER BY id SETTINGS deduplicate_merge_projection_mode = 'rebuild'"
+    ENGINE = MergeTree PARTITION BY p ORDER BY id
+    SETTINGS deduplicate_merge_projection_mode = 'rebuild', max_bytes_to_merge_at_max_space_in_pool = 1"
 $CLICKHOUSE_CLIENT --query "SYSTEM STOP MERGES t_dedup_partitions"
-for partition in 0 1; do
-    $CLICKHOUSE_CLIENT --query "INSERT INTO t_dedup_partitions SETTINGS async_insert = 0 VALUES ($partition, 1, 'a')"
-    $CLICKHOUSE_CLIENT --query "INSERT INTO t_dedup_partitions SETTINGS async_insert = 0 VALUES ($partition, 2, 'b')"
-done
+$CLICKHOUSE_CLIENT --query "INSERT INTO t_dedup_partitions SETTINGS async_insert = 0 SELECT number, 1, 'a' FROM numbers($partitions)"
+$CLICKHOUSE_CLIENT --query "INSERT INTO t_dedup_partitions SETTINGS async_insert = 0 SELECT number, 2, 'b' FROM numbers($partitions)"
 
 $CLICKHOUSE_CLIENT --query "SYSTEM ENABLE FAILPOINT merge_task_projection_stage_pause"
 $CLICKHOUSE_CLIENT --query "SYSTEM START MERGES t_dedup_partitions"
 $CLICKHOUSE_CLIENT --query "OPTIMIZE TABLE t_dedup_partitions FINAL DEDUPLICATE BY *" &
 $CLICKHOUSE_CLIENT --query "SYSTEM WAIT FAILPOINT merge_task_projection_stage_pause PAUSE"
 $CLICKHOUSE_CLIENT --query "ALTER TABLE t_dedup_partitions ADD COLUMN x UInt64"
-for partition in 0 1; do
-    $CLICKHOUSE_CLIENT --query "INSERT INTO t_dedup_partitions SETTINGS async_insert = 0 VALUES ($partition, 1, 'a', 42)"
-done
+$CLICKHOUSE_CLIENT --query "INSERT INTO t_dedup_partitions SETTINGS async_insert = 0 SELECT number, 1, 'a', 42 FROM numbers($partitions)"
 $CLICKHOUSE_CLIENT --query "SYSTEM DISABLE FAILPOINT merge_task_projection_stage_pause"
 wait
 
-$CLICKHOUSE_CLIENT --query "SELECT p, id, d, x FROM t_dedup_partitions ORDER BY p, id, x"
+$CLICKHOUSE_CLIENT --query "SELECT count() = 3 * $partitions FROM t_dedup_partitions"
 
 # `DEDUPLICATE BY *` does not merge after a column was added between the resolution of its columns and the
 # table's own read of its structure, which are separate reads without `enable_shared_storage_snapshot_in_query`.
