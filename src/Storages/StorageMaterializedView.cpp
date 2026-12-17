@@ -219,12 +219,19 @@ namespace
         return count;
     }
 
-    void collectAliases(const IAST & ast, NameSet & aliases)
+    /// Collects the aliases of the outer query. An alias of a nested `SELECT` (e.g. `1 IN (SELECT 1 AS lookup)`) is not
+    /// visible in the outer query, so it must not make `k IN lookup` there look like a reference to an alias, while
+    /// the analyzer reads the table `lookup`. The aliases of table expressions are skipped for the same reason: they
+    /// are not expressions. An `IN` in a nested `SELECT` that refers to an alias of that `SELECT` is then rejected if
+    /// a table with that name exists, which fails closed.
+    void collectAliases(const IAST & ast, NameSet & aliases, bool is_root = true)
     {
+        if (!is_root && (ast.as<ASTSelectWithUnionQuery>() || ast.as<ASTSelectQuery>() || ast.as<ASTTableExpression>()))
+            return;
         if (auto alias = ast.tryGetAlias(); !alias.empty())
             aliases.insert(alias);
         for (const auto & child : ast.children)
-            collectAliases(*child, aliases);
+            collectAliases(*child, aliases, /* is_root= */ false);
     }
 
     /// The names that the right side of `IN` may refer to without naming another table: the columns of the source
@@ -322,7 +329,7 @@ namespace
         /// The same for a table read by `IN table` or `joinGet`: the rows that the first refresh filtered out with
         /// the old contents of the table would never be reconsidered after the table changes.
         InOperandScope in_operand_scope;
-        collectAliases(*select_with_union, in_operand_scope.aliases);
+        collectAliases(*select_with_union->as<ASTSelectWithUnionQuery &>().list_of_selects->children.at(0), in_operand_scope.aliases);
         if (const auto * source_identifier = source_table_expr.database_and_table_name->as<ASTTableIdentifier>())
         {
             const auto source_id = context->tryResolveStorageID(source_identifier->getTableId());
@@ -390,7 +397,7 @@ namespace
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
                 "The settings `limit` and `offset` are not supported in the query of an incremental refresh");
 
-        /// With the overflow mode `break`, a query that reaches a limit finishes successfully with a partial result,
+        /// With the overflow mode `break` (and `any` for `GROUP BY`, which keeps only the first keys), a query that reaches a limit finishes successfully with a partial result,
         /// while the read reports the cursor after all the rows of the bounded stream: the rows that were not read
         /// (or not passed further) would never be appended. Only the mode `throw` is allowed: the refresh fails
         /// and the cursor stays in place.
@@ -400,10 +407,10 @@ namespace
         /// refresh continues from there.
         auto check_overflow_mode = [](const char * name, OverflowMode mode)
         {
-            if (mode == OverflowMode::BREAK)
+            if (mode != OverflowMode::THROW)
                 throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-                    "The setting `{}` = 'break' is not supported in the query of an incremental refresh, "
-                    "because a partial result would lose the rows of the source", name);
+                    "The setting `{}` = '{}' is not supported in the query of an incremental refresh, "
+                    "because a partial result would lose the rows of the source", name, mode == OverflowMode::BREAK ? "break" : "any");
         };
         check_overflow_mode("group_by_overflow_mode", query_settings[Setting::group_by_overflow_mode]);
         check_overflow_mode("sort_overflow_mode", query_settings[Setting::sort_overflow_mode]);
