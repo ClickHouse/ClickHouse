@@ -132,7 +132,8 @@ bool isURLInsideBase(const String & url, const String & base, const ContextPtr &
     /// The delegates read a pattern differently: `file` expands its `{a,b}` groups into paths, an object storage key is
     /// literal, and only the `url` table function generates alternatives separated by `,` and `|`.
     const auto target = classifyURLScheme(base);
-    const String base_directory = base_location->path.substr(0, base_location->path.rfind('/') + 1);
+    const size_t last_slash = base_location->path.rfind('/');
+    const String base_directory = last_slash == String::npos ? String{} : base_location->path.substr(0, last_slash + 1);
 
     auto is_inside = [&](const String & alternative)
     {
