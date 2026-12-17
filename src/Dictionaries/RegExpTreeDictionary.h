@@ -37,6 +37,9 @@ public:
         bool require_nonempty;
         DictionaryLifetime lifetime;
         bool use_async_executor = false;
+        /// Limits of `max_hyperscan_regexp_length` and `max_hyperscan_regexp_total_length` for the patterns compiled by Vectorscan, 0 means unlimited.
+        size_t max_hyperscan_regexp_length = 0;
+        size_t max_hyperscan_regexp_total_length = 0;
     };
 
     const std::string name = "RegExpTree";

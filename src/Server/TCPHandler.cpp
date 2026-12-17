@@ -13,6 +13,7 @@
 #include <Compression/CompressionFactory.h>
 #include <Compression/chooseNetworkCompressionCodec.h>
 #include <Core/Block.h>
+#include <Core/InterserverSecretHash.h>
 #include <Core/NativeProtocolHandshake.h>
 #include <Core/ProtocolDefines.h>
 #include <Core/ServerSettings.h>
@@ -106,6 +107,7 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsBool allow_experimental_codecs_in_received_data;
     extern const SettingsBool async_insert;
     extern const SettingsUInt64 async_insert_max_data_size;
     extern const SettingsBool calculate_text_stack_trace;
@@ -1071,9 +1073,11 @@ void TCPHandler::runImpl()
                 sendLogs(*query_state);
                 sendEndOfStream(*query_state);
 
-                if (query_state->run_query_in_background && !query_state->read_all_data)
+                /// A detached query or an early-finished `input` (for example at `LIMIT`) leaves client `Data` packets unread.
+                if (!query_state->read_all_data
+                    && (query_state->run_query_in_background || query_state->need_receive_data_for_input))
                 {
-                    /// This is an early flush specifically for the detached-query path.
+                    /// This is an early flush specifically for the paths that drain the input.
                     /// `skipData` can block while waiting for the trailing client `Data` packet,
                     /// so `EndOfStream` must reach the client before entering it.
                     ///
@@ -1092,7 +1096,7 @@ void TCPHandler::runImpl()
                     catch (...)
                     {
                         query_state->cancelOut(out);
-                        tryLogCurrentException(log, "Can't skip excessive input packets after the end of a detached query. Close connection.");
+                        tryLogCurrentException(log, "Can't skip excessive input packets after the end of the query. Close connection.");
                         return;
                     }
                 }
@@ -1831,7 +1835,9 @@ void TCPHandler::processOrdinaryQuery(QueryState & state)
 
         std::lock_guard lock(*callback_mutex);
 
-        receivePacketsExpectCancel(state);
+        /// An early-finished `input` leaves `Data` packets, which are not `Cancel`. `runImpl` reads them after `EndOfStream`.
+        if (!state.need_receive_data_for_input || state.received_all_data_for_input)
+            receivePacketsExpectCancel(state);
 
         if (!discard_query_data)
         {
@@ -1892,7 +1898,7 @@ void TCPHandler::processTablesStatusRequest()
 
             /// Mirrors the per-query secret hash, reusing the salt/nonce from the Hello, and
             /// binds the requested tables so a relayed hash cannot be reused for another set.
-            /// `StringWithMemoryTracking` (as in `processQuery`) routes the digest/hash duplicate of
+            /// `StringWithMemoryTracking` routes the digest/hash duplicate of
             /// the potentially large request through the throwing memory-tracker path.
             StringWithMemoryTracking data(salt);
             data += std::to_string(nonce.value());
@@ -2402,6 +2408,11 @@ void TCPHandler::receiveHello()
             if (cluster_secret.empty())
                 throw Exception(ErrorCodes::AUTHENTICATION_FAILED,
                     "Interserver authentication failed: cluster '{}' is not configured with a secret", cluster);
+
+            if (client_tcp_protocol_version < DBMS_MIN_REVISION_WITH_INTERSERVER_SECRET_V3 && salt.starts_with(INTERSERVER_SALT_MARKER_V3))
+                throw Exception(ErrorCodes::AUTHENTICATION_FAILED,
+                    "Interserver authentication failed: the initiator uses the secret hash of protocol revision {}, but declares revision {}",
+                    DBMS_MIN_REVISION_WITH_INTERSERVER_SECRET_V3, client_tcp_protocol_version);
         }
         catch (const Exception & e)
         {
@@ -2510,7 +2521,12 @@ void TCPHandler::receiveAddendum()
         session->setQuotaClientKey(quota_key);
 
     NativeProtocolHandshake::readClientAddendumAfterQuotaKey(
-        *in, client_tcp_protocol_version, proto_send_chunked_cl, proto_recv_chunked_cl, client_parallel_replicas_protocol_version);
+        *in,
+        client_tcp_protocol_version,
+        proto_send_chunked_cl,
+        proto_recv_chunked_cl,
+        client_parallel_replicas_protocol_version,
+        client_query_plan_serialization_capabilities);
 }
 
 
@@ -2608,6 +2624,14 @@ void TCPHandler::sendHello()
     if (client_tcp_protocol_version >= DBMS_MIN_REVISION_WITH_VERSIONED_CLUSTER_FUNCTION_PROTOCOL)
     {
         writeVarUInt(DBMS_CLUSTER_PROCESSING_PROTOCOL_VERSION, *out);
+    }
+
+    /// The maximum version is already sent above.
+    if (client_tcp_protocol_version >= DBMS_MIN_REVISION_WITH_QUERY_PLAN_SERIALIZATION_RANGE)
+    {
+        const QueryPlanSerializationCapabilities own;
+        writeVarUInt(own.min_version, *out);
+        writeVarUInt(own.formats, *out);
     }
 
     out->sync();
@@ -2862,29 +2886,9 @@ void TCPHandler::processQuery(std::shared_ptr<QueryState> & state)
             throw exception; /// NOLINT
         }
 
-        /// `StringWithMemoryTracking` so the duplicate of the (potentially
-        /// large) query body that the hash needs goes through the throwing
-        /// memory-tracker path. With a plain `std::string` the append below
-        /// would allocate through `allocNoThrow` and could push the server
-        /// past `max_server_memory_usage` without throwing.
-        StringWithMemoryTracking data(salt);
-        data += std::to_string(nonce.value());
-        data += cluster_secret;
-        data += state->query;
-        data += state->query_id;
-        data += client_info.initial_user;
-        data += received_extra_roles;
-        /// Cover current roles in the auth hash too, mirroring the sender.
-        if (client_tcp_protocol_version >= DBMS_MIN_PROTOCOL_VERSION_WITH_INTERSERVER_CURRENT_ROLES && client_info.current_roles.has_value())
-        {
-            String current_roles_str;
-            WriteBufferFromString buffer(current_roles_str);
-            writeVectorBinary(*client_info.current_roles, buffer);
-            buffer.finalize();
-            data += current_roles_str;
-        }
-
-        std::string calculated_hash = encodeSHA256(data);
+        std::string calculated_hash = calculateInterserverQueryHash(
+            client_tcp_protocol_version, salt, nonce.value(), cluster_secret, state->query, state->query_id,
+            client_info.initial_user, received_extra_roles, client_info.current_roles);
         chassert(calculated_hash.size() == 32);
 
         /// TODO maybe also check that peer address actually belongs to the cluster?
@@ -3100,7 +3104,7 @@ bool TCPHandler::receiveQueryPlan(QueryState & state)
     /// Query plans can be sent by a client here, so guard type decoding with the effective input limit.
     auto plan_and_sets = QueryPlan::deserialize(*in, context, getBinaryTypeDecodingComplexityLimit(context));
     state.at_packet_boundary = true;
-    LOG_TRACE(log, "Received query plan");
+    LOG_TRACE(log, "Received query plan from a client that supports {}", client_query_plan_serialization_capabilities.toString());
 
     state.plan_and_sets = std::make_shared<QueryPlanAndSets>(std::move(plan_and_sets));
     return true;
@@ -3195,7 +3199,13 @@ bool TCPHandler::skipDataPacket(QueryState & state)
 
     std::shared_ptr<ReadBuffer> maybe_compressed_in;
     if (state.compression == Protocol::Compression::Enable)
-        maybe_compressed_in = std::make_shared<CompressedReadBuffer>(*in, /* allow_different_codecs */ true, /* external_data */ query_kind != ClientInfo::QueryKind::SECONDARY_QUERY);
+    {
+        auto compressed_in = std::make_shared<CompressedReadBuffer>(*in, /* allow_different_codecs */ true, /* external_data */ query_kind != ClientInfo::QueryKind::SECONDARY_QUERY);
+        /// For every query kind: `query_kind` is declared by the client.
+        if (!state.query_context->getSettingsRef()[Setting::allow_experimental_codecs_in_received_data])
+            compressed_in->refuseGatedCodecs();
+        maybe_compressed_in = std::move(compressed_in);
+    }
     else
         maybe_compressed_in = in;
 
@@ -3220,7 +3230,13 @@ void TCPHandler::initBlockInput(QueryState & state)
         /// with another codec that the rest of the data. Example: data sent by Distributed tables.
 
         if (state.compression == Protocol::Compression::Enable)
-            state.maybe_compressed_in = std::make_shared<CompressedReadBuffer>(*in, /* allow_different_codecs */ true, /* external_data */ query_kind != ClientInfo::QueryKind::SECONDARY_QUERY);
+        {
+            auto compressed_in = std::make_shared<CompressedReadBuffer>(*in, /* allow_different_codecs */ true, /* external_data */ query_kind != ClientInfo::QueryKind::SECONDARY_QUERY);
+            /// For every query kind: `query_kind` is declared by the client. Other servers send only generally available codecs.
+            if (!state.query_context->getSettingsRef()[Setting::allow_experimental_codecs_in_received_data])
+                compressed_in->refuseGatedCodecs();
+            state.maybe_compressed_in = std::move(compressed_in);
+        }
         else
             state.maybe_compressed_in = in;
 
