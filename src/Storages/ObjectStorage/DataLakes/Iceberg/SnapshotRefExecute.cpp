@@ -127,7 +127,7 @@ Poco::JSON::Object::Ptr refsObject(const Poco::JSON::Object::Ptr & metadata)
 }
 
 /// An explicit `refs` map must include the implicit `main` branch.
-Poco::JSON::Object::Ptr writableRefs(const Poco::JSON::Object::Ptr & metadata)
+Poco::JSON::Object::Ptr writableRefs(Poco::JSON::Object::Ptr metadata)
 {
     auto refs = refsObject(metadata);
     if (!refs)
@@ -153,10 +153,10 @@ Poco::JSON::Object::Ptr writableRefs(const Poco::JSON::Object::Ptr & metadata)
 Pipe resultPipe(const String & name, const String & type, Int64 snapshot_id, bool skipped)
 {
     Block header{
-        ColumnWithTypeAndName(std::make_shared<DataTypeString>(), "name"),
-        ColumnWithTypeAndName(std::make_shared<DataTypeString>(), "type"),
-        ColumnWithTypeAndName(std::make_shared<DataTypeInt64>(), "snapshot_id"),
-        ColumnWithTypeAndName(std::make_shared<DataTypeUInt8>(), "skipped"),
+        ColumnWithTypeAndName(make_intrusive<DataTypeString>(), "name"),
+        ColumnWithTypeAndName(make_intrusive<DataTypeString>(), "type"),
+        ColumnWithTypeAndName(make_intrusive<DataTypeInt64>(), "snapshot_id"),
+        ColumnWithTypeAndName(make_intrusive<DataTypeUInt8>(), "skipped"),
     };
 
     MutableColumns columns = header.cloneEmptyColumns();
