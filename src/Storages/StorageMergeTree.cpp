@@ -2265,7 +2265,6 @@ std::expected<MergeMutateSelectedEntryPtr, SelectMergeFailure> StorageMergeTree:
         return entry;
     };
 
-    /// `OPTIMIZE ... DEDUPLICATE` resolved its columns and checked the projections against `deduplicate_metadata_snapshot`.
     const auto check_structure_for_deduplicate = [&](FutureMergedMutatedPartPtr future_part) -> std::expected<FutureMergedMutatedPartPtr, SelectMergeFailure>
     {
         if (deduplicate_metadata_snapshot && metadata_snapshot != deduplicate_metadata_snapshot
@@ -3450,8 +3449,7 @@ bool StorageMergeTree::optimize(
             LOG_DEBUG(log, "DEDUPLICATE BY ('{}')", fmt::join(deduplicate_by_columns, "', '"));
     }
 
-    /// For a direct `OPTIMIZE`, `deduplicate_by_columns` were resolved against `query_metadata_snapshot`, which differs
-    /// from `metadata_snapshot` if an `ALTER` committed between the two reads, as it can without `enable_shared_storage_snapshot_in_query`.
+    /// `deduplicate_by_columns` were resolved against `query_metadata_snapshot`, an earlier read without `enable_shared_storage_snapshot_in_query`.
     if (deduplicate && !deduplicate_by_columns.empty() && query_metadata_snapshot
         && query_metadata_snapshot->getColumns().getNamesOfPhysical() != metadata_snapshot->getColumns().getNamesOfPhysical())
     {
