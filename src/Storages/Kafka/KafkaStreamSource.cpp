@@ -37,6 +37,7 @@ namespace ErrorCodes
 {
 extern const int BAD_ARGUMENTS;
 extern const int INVALID_CURSOR_LOOKUP;
+extern const int RECEIVED_ERROR_FROM_REMOTE_IO_SERVER;
 }
 
 namespace
@@ -205,6 +206,15 @@ void KafkaStreamSource::discoverPartitions()
     for (const auto & topic_metadata : metadata.topics)
     {
         const auto & topic = topic_metadata.name;
+        /// A topic always has partitions: a topic without them is one whose metadata is not available at the moment
+        /// (the client keeps `LEADER_NOT_AVAILABLE`, e.g. during the creation of the topic, as a topic without
+        /// partitions). Reading the rest of the topics would be a silently incomplete result, and a bounded stream
+        /// would end at once. The partitions discovered later by an unbounded stream do not need this: the partitions
+        /// that are already known are read anyway, and the next discovery asks again.
+        if (topic_metadata.partitions.empty() && !started)
+            throw Exception(ErrorCodes::RECEIVED_ERROR_FROM_REMOTE_IO_SERVER,
+                "The metadata of topic {} has no partitions: the topic is not available at the moment", topic);
+
         for (const auto & partition_metadata : topic_metadata.partitions)
         {
             const Int32 partition = partition_metadata.partition;
