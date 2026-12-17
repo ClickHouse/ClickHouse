@@ -7,3 +7,9 @@
 d2	dt2
 h	toHour(d2)
 [10,11,12,13,14]
+--- an ignored rename does not rename the column in the expression
+10
+10
+--- a parameter of a lambda is not the column with its name
+k	1
+x	2

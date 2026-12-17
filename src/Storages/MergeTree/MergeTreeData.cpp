@@ -6573,9 +6573,10 @@ void checkAlterKeepsDefaultsOfProjectionColumns(
 {
     /// `RENAME COLUMN` renames the column and the identifiers of the expressions that read it, which keeps the values:
     /// compare the new expression with the old one renamed so. The ALTER cannot rename a column twice or transitively.
+    /// An ignored `RENAME COLUMN IF EXISTS`, such as one of a subcolumn, renames nothing.
     std::vector<RenameColumnData> renames;
     for (const auto & command : commands)
-        if (command.type == AlterCommand::RENAME_COLUMN)
+        if (command.type == AlterCommand::RENAME_COLUMN && !command.ignore)
             renames.push_back(RenameColumnData{command.column_name, command.rename_to});
 
     const auto & old_columns = old_metadata.getColumns();
@@ -6595,7 +6596,7 @@ void checkAlterKeepsDefaultsOfProjectionColumns(
             const String name = std::move(to_visit.back());
             to_visit.pop_back();
 
-            /// A subcolumn is computed with its column. A name that is not a column, such as a lambda parameter, is skipped.
+            /// A subcolumn is computed with its column. A name that is not a column, such as a virtual column, is skipped.
             const auto column = old_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, name);
             if (!column)
                 continue;
@@ -6633,9 +6634,12 @@ void checkAlterKeepsDefaultsOfProjectionColumns(
 
             if (old_default.expression)
             {
-                IdentifierNameSet identifiers;
-                old_default.expression->collectIdentifierNames(identifiers);
-                to_visit.insert(to_visit.end(), identifiers.begin(), identifiers.end());
+                /// Without the parameters of lambdas, which may have the names of columns.
+                RequiredSourceColumnsVisitor::Data required_columns;
+                auto expression = old_default.expression->clone();
+                RequiredSourceColumnsVisitor(required_columns).visit(expression);
+                const auto names = required_columns.requiredColumns();
+                to_visit.insert(to_visit.end(), names.begin(), names.end());
             }
         }
     }
