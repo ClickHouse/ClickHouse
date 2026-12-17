@@ -1903,7 +1903,10 @@ size_t BackupImpl::copyFileToDisk(const String & file_name,
 {
     if (sync && destination_disk->isRemote())
     {
-        /// The data of a remote disk is durable once copied: only the local metadata file mapping the path to it needs an fsync.
+        /// Optimization for remote disks: the data is durable once copied, so only the local
+        /// metadata file mapping the path to it needs an fsync. Passing `sync` straight through
+        /// would also be correct (the generic path's write buffer fsyncs its metadata on `sync`)
+        /// but it forces the slow buffered copy and a pointless `sync` of the remote object.
         size_t size = copyFileToDisk(file_name, destination_disk, destination_path, write_mode, /* sync= */ false);
         destination_disk->getMetadataStorage()->syncMetadataFile(destination_path);
         return size;
