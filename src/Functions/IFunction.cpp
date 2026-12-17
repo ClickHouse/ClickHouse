@@ -164,8 +164,6 @@ ColumnPtr replaceLowCardinalityColumnByNestedAndGetDictionaryIndexes(
     return indexes;
 }
 
-/// Whether the first LowCardinality argument holds String or FixedString values and its dictionary is at most
-/// half the block: the bound under which Aggregator keeps a LowCardinality argument of an aggregate function.
 bool repeatsStringValues(const ColumnsWithTypeAndName & args, size_t input_rows_count)
 {
     for (const auto & arg : args)
@@ -691,7 +689,7 @@ ColumnPtr IExecutableFunction::executeWithoutSparseColumns(
 
             ColumnsWithTypeAndName columns_without_low_cardinality = arguments;
 
-            /// A result that cannot be LowCardinality is computed once per value the rows use and copied to the rows, when that pays off.
+            /// Run the function once per dictionary value the rows use and expand the result to the rows.
             if (!result_type->canBeInsideLowCardinality() && !isArray(result_type)
                 && isCallDeterministicInScopeOfQuery(arguments) && repeatsStringValues(arguments, input_rows_count))
             {
