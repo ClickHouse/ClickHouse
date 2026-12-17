@@ -6641,7 +6641,7 @@ Possible values:
 
 - true, false
 )", 0, \
-        {"26.12", false, true, "New setting to push a subcolumn read through a subquery or a CTE, so that the subquery projects the subcolumn itself instead of the whole column. previous_value=false so `compatibility` with versions below 26.12 restores the pre-existing behavior (no push down)."})                                                                                                                                            \
+        {"27.1", false, true, "New setting to push a subcolumn read through a subquery or a CTE, so that the subquery projects the subcolumn itself instead of the whole column. previous_value=false so `compatibility` with versions below 27.1 restores the pre-existing behavior (no push down)."})                                                                                                                                            \
     DECLARE(Bool, optimize_substitute_columns, false, R"(
 Use [constraints](/reference/statements/create/table#constraints) for column substitution. The default is `false`.
 
