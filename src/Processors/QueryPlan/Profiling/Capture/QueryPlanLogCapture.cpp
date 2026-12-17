@@ -136,7 +136,6 @@ bool QueryPlanLogCapture::canCapturePlan(
     if (ast->hasSecretParts())
         return declined("the query has secret arguments, which the plan would show unmasked");
 
-    /// The plan holds the constants of the query, which the logged texts of a normalized query leave out.
     if (normalize_queries_in_logs)
         return declined("the texts of the query in the logs are normalized, and the plan would show the literals they leave out");
 

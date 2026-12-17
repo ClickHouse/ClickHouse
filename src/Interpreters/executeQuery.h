@@ -162,10 +162,9 @@ struct QueryTextForLogging
     UInt64 normalized_query_hash = 0;
 };
 
-/// `text` is the whole text of a query, its secrets hidden. It is cut to `max_length` (`0`: not cut). With `normalize`,
-/// its literals are replaced by `?` as `normalizeQueryKeepNames` does, before it is cut, and a text that is not
-/// ClickHouse SQL accepted by the parser (`is_clickhouse_sql = false`) is not written, since its literals cannot be
-/// told apart. The hash does not depend on `normalize`.
+/// `text` is the whole text of a query, its secrets hidden, cut to `max_length` (`0`: not cut). With `normalize`, its literals
+/// are replaced by `?` as `normalizeQueryKeepNames` does, before the cut; a text that is not ClickHouse SQL accepted by the
+/// parser (`is_clickhouse_sql = false`) is not written. The hash does not depend on `normalize`.
 QueryTextForLogging prepareQueryTextForLogging(String text, size_t max_length, bool normalize, bool is_clickhouse_sql = true);
 
 /// Prepares a QueryLogElement and, if enabled, logs it to system.query_log
