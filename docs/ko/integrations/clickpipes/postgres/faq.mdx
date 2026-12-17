@@ -309,9 +309,7 @@ Postgres ClickPipe는 [OpenAPI](/ko/products/cloud/features/admin-features/api/o
 
 Postgres 버전 13 이하에서는 CTID 범위 스캔이 매우 느리므로 ClickPipes는 이를 사용하지 않습니다. 대신 전체 테이블을 하나의 파티션으로 읽어 사실상 단일 스레드 방식으로 처리합니다(따라서 파티션당 행 수와 병렬 스레드 설정은 모두 무시됩니다). 이 경우 초기 적재 속도를 높이려면 `snapshot number of tables in parallel` 값을 늘리거나, 큰 테이블에 대해 인덱스가 있는 사용자 지정 파티셔닝 컬럼을 지정할 수 있습니다.
 
-<div id="how-should-i-scope-my-publications-when-setting-up-replication">
-  ### 복제를 설정할 때 publication 범위는 어떻게 설정해야 합니까? {#how-should-i-scope-my-publications-when-setting-up-replication}
-</div>
+### 복제를 설정할 때 publication 범위는 어떻게 설정해야 합니까? {#how-should-i-scope-my-publications-when-setting-up-replication}
 
 ClickPipes가 publication을 관리하도록 할 수도 있고(추가 권한 필요), 직접 생성할 수도 있습니다. ClickPipes 관리형 publication을 사용하면 파이프를 편집할 때 테이블 추가 및 제거가 자동으로 처리됩니다. 직접 관리하는 경우에는 복제할 테이블만 포함하도록 publication 범위를 신중하게 설정하십시오. 불필요한 테이블을 포함하면 Postgres WAL 디코딩이 느려집니다.
 
@@ -351,6 +349,8 @@ WHERE
 
   publication을 수동으로 생성하는 경우에는 파이프에 추가하기 전에 원하는 테이블을 먼저 publication에 추가하십시오.
 </Tip>
+
+Postgres 19 이상에서는 `FOR ALL TABLES EXCEPT (TABLE ...)`를 사용하여 publication에서 특정 테이블을 제외할 수 있습니다. Postgres는 제외된 테이블의 변경 사항을 발행하지 않으므로 ClickPipes에서 해당 테이블을 선택할 수 없으며, 해당 테이블이 포함된 ClickPipe나 resync는 거부됩니다.
 
 <Warning>
   Postgres 읽기 레플리카 또는 핫 대기 인스턴스에서 복제하는 경우에는 기본 인스턴스에 직접 publication을 생성해야 하며, 이 publication은 대기 인스턴스로 자동 전파됩니다. 대기 인스턴스에서는 publication을 생성할 수 없으므로, 이 경우 ClickPipe가 publication을 관리할 수 없습니다.

@@ -311,15 +311,13 @@ Vous ne pouvez pas accélérer un chargement initial déjà en cours. En revanch
 
 Pour les versions 13 ou antérieures de Postgres, les scans de plages CTID sont très lents, et ClickPipes ne les utilise donc pas. À la place, nous lisons l’intégralité de la table comme une seule partition, ce qui revient essentiellement à un fonctionnement monothread (en ignorant donc à la fois le nombre de lignes par partition et les paramètres de threads parallèles). Pour accélérer le chargement initial dans ce cas, vous pouvez augmenter `snapshot number of tables in parallel` ou spécifier une colonne de partitionnement indexée personnalisée pour les grandes tables.
 
-<div id="how-should-i-scope-my-publications-when-setting-up-replication">
-  ### Comment définir le périmètre de mes publications lors de la configuration de la réplication ? {#how-should-i-scope-my-publications-when-setting-up-replication}
-</div>
+### Comment définir le périmètre de mes publications lors de la configuration de la réplication ? {#how-should-i-scope-my-publications-when-setting-up-replication}
 
-Vous pouvez laisser ClickPipes gérer vos publications (cela nécessite des permissions supplémentaires) ou les créer vous-même. Avec les publications gérées par ClickPipes, nous gérons automatiquement l’ajout et la suppression de tables à mesure que vous modifiez le pipe. Si vous les gérez vous-même, définissez soigneusement le périmètre de vos publications pour n’inclure que les tables que vous devez répliquer - inclure des tables inutiles ralentira le décodage du WAL de Postgres.
+Vous pouvez laisser ClickPipes gérer vos publications (cela nécessite des permissions supplémentaires) ou les créer vous-même. Avec les publications gérées par ClickPipes, nous gérons automatiquement l’ajout et la suppression de tables à mesure que vous modifiez le pipeline d’ingestion. Si vous les gérez vous-même, définissez soigneusement le périmètre de vos publications pour n’inclure que les tables que vous devez répliquer - inclure des tables inutiles ralentira le décodage du WAL de Postgres.
 
 Si vous incluez une table dans votre publication, assurez-vous qu’elle dispose soit d’une clé primaire, soit de `REPLICA IDENTITY FULL`. Si vous avez des tables sans clé primaire, créer une publication pour toutes les tables entraînera l’échec des opérations DELETE et UPDATE sur ces tables.
 
-Pour identifier les tables sans clé primaire dans votre base de données, vous pouvez utiliser cette requête :
+Pour identifier les tables sans clé primaire dans votre base de données, vous pouvez utiliser cette requête :
 
 ```sql
 SELECT table_schema, table_name
@@ -332,16 +330,16 @@ WHERE
     table_schema NOT IN ('information_schema', 'pg_catalog', 'pgq', 'londiste');
 ```
 
-Vous avez deux options pour gérer les tables sans clé primaire :
+Vous avez deux options pour gérer les tables sans clé primaire :
 
-1. **Exclure de ClickPipes les tables sans clé primaire** :
-   Créez la publication en n’incluant que les tables ayant une clé primaire :
+1. **Exclure de ClickPipes les tables sans clé primaire** :
+   Créez la publication en n’incluant que les tables ayant une clé primaire :
    ```sql
    CREATE PUBLICATION clickpipes_publication FOR TABLE table_with_primary_key1, table_with_primary_key2, ...;
    ```
 
-2. **Inclure dans ClickPipes les tables sans clé primaire** :
-   Si vous souhaitez inclure des tables sans clé primaire, vous devez modifier leur identité de réplication en `FULL`. Cela garantit le bon fonctionnement des opérations UPDATE et DELETE :
+2. **Inclure dans ClickPipes les tables sans clé primaire** :
+   Si vous souhaitez inclure des tables sans clé primaire, vous devez modifier leur identité de réplication en `FULL`. Cela garantit le bon fonctionnement des opérations UPDATE et DELETE :
    ```sql
    ALTER TABLE table_without_primary_key1 REPLICA IDENTITY FULL;
    ALTER TABLE table_without_primary_key2 REPLICA IDENTITY FULL;
@@ -349,10 +347,12 @@ Vous avez deux options pour gérer les tables sans clé primaire :
    ```
 
 <Tip>
-  Si vous créez une publication manuellement au lieu de laisser ClickPipes la gérer, nous vous déconseillons de créer une publication `FOR ALL TABLES`, car cela génère davantage de trafic de Postgres vers ClickPipes (en envoyant les modifications d’autres tables qui ne font pas partie du pipe) et réduit l’efficacité globale.
+  Si vous créez une publication manuellement au lieu de laisser ClickPipes la gérer, nous vous déconseillons de créer une publication `FOR ALL TABLES`, car cela génère davantage de trafic de Postgres vers ClickPipes (en envoyant les modifications d’autres tables qui ne font pas partie du pipeline d’ingestion) et réduit l’efficacité globale.
 
-  Pour les publications créées manuellement, ajoutez à la publication toutes les tables souhaitées avant de les ajouter au pipe.
+  Pour les publications créées manuellement, ajoutez à la publication toutes les tables souhaitées avant de les ajouter au pipeline d’ingestion.
 </Tip>
+
+À partir de Postgres 19, une publication peut exclure des tables avec `FOR ALL TABLES EXCEPT (TABLE ...)`. Postgres ne publie pas les modifications d’une table exclue : ClickPipes ne vous permet donc pas de la sélectionner et rejette tout ClickPipe ou toute resynchronisation qui l’inclut.
 
 <Warning>
   Si vous répliquez depuis une réplique de lecture / hot standby Postgres, vous devrez créer votre propre publication sur l’instance primaire, qui sera automatiquement propagée vers le standby. Dans ce cas, le ClickPipe ne pourra pas gérer la publication, car il n’est pas possible de créer des publications sur un standby.

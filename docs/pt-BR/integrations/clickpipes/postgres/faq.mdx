@@ -309,9 +309,7 @@ Não é possível acelerar uma carga inicial que já está em execução. No ent
 
 Para versões 13 ou anteriores do Postgres, as varreduras por intervalo de CTID são muito lentas e, por isso, o ClickPipes não as usa. Em vez disso, lemos a tabela inteira como uma única partição, o que, na prática, faz com que o processo seja executado em uma única thread (ignorando, portanto, as configurações de número de linhas por partição e de threads em paralelo). Para acelerar a carga inicial nesse caso, você pode aumentar `snapshot number of tables in parallel` ou especificar uma coluna de particionamento personalizada e indexada para tabelas grandes.
 
-<div id="how-should-i-scope-my-publications-when-setting-up-replication">
-  ### Como devo delimitar o escopo das minhas publicações ao configurar a replicação? {#how-should-i-scope-my-publications-when-setting-up-replication}
-</div>
+### Como devo delimitar o escopo das minhas publicações ao configurar a replicação? {#how-should-i-scope-my-publications-when-setting-up-replication}
 
 Você pode deixar que o ClickPipes gerencie suas publicações (isso requer permissões adicionais) ou criá-las você mesmo. Com publicações gerenciadas pelo ClickPipes, lidamos automaticamente com a adição e a remoção de tabelas conforme você edita o pipe. Se preferir gerenciar isso por conta própria, delimite cuidadosamente o escopo das suas publicações para incluir apenas as tabelas que você precisa replicar — incluir tabelas desnecessárias deixará a decodificação do WAL do Postgres mais lenta.
 
@@ -351,6 +349,8 @@ Você tem duas opções ao lidar com tabelas sem chaves primárias:
 
   Em publicações criadas manualmente, adicione à publicação todas as tabelas desejadas antes de adicioná-las ao pipe.
 </Tip>
+
+No Postgres 19 e versões posteriores, uma publicação pode deixar tabelas de fora com `FOR ALL TABLES EXCEPT (TABLE ...)`. O Postgres não publica alterações de uma tabela deixada de fora; por isso, o ClickPipes não permite selecioná-la e rejeita qualquer ClickPipe ou ressincronização que a inclua.
 
 <Warning>
   Se você estiver replicando a partir de uma réplica de leitura/hot standby do Postgres, precisará criar sua própria publicação na instância primária, que será propagada automaticamente para o standby. Nesse caso, o ClickPipe não poderá gerenciar a publicação, pois não é possível criar publicações em um standby.

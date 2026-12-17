@@ -309,9 +309,7 @@ Postgres ClickPipe は、[OpenAPI](/ja/products/cloud/features/admin-features/ap
 
 Postgres 13 以前では、CTID の範囲スキャンは非常に低速なため、ClickPipes ではこれを使用しません。代わりに、テーブル全体を単一のパーティションとして読み込むため、実質的にシングルスレッドになります (そのため、パーティションあたりの行数と並列スレッド数の設定はいずれも無視されます) 。この場合に初期ロードを高速化するには、`snapshot number of tables in parallel` を増やすか、大きなテーブルに対して独自の索引付きパーティション化カラムを指定してください。
 
-<div id="how-should-i-scope-my-publications-when-setting-up-replication">
-  ### レプリケーションの設定時、パブリケーションのスコープはどのように設定すべきですか？ {#how-should-i-scope-my-publications-when-setting-up-replication}
-</div>
+### レプリケーションの設定時、パブリケーションのスコープはどのように設定すべきですか？ {#how-should-i-scope-my-publications-when-setting-up-replication}
 
 パブリケーションは ClickPipes に管理させることもできます (追加の権限が必要です) 。また、自分で作成して管理することもできます。ClickPipes 管理のパブリケーションでは、パイプの編集に応じたテーブルの追加・削除が自動的に処理されます。自分で管理する場合は、レプリケーションが必要なテーブルだけを含めるよう、パブリケーションのスコープを慎重に設定してください。不要なテーブルまで含めると、Postgres の WAL デコードが遅くなります。
 
@@ -352,8 +350,10 @@ WHERE
   パブリケーションを手動で作成する場合は、パイプに追加する前に、追加したいテーブルをパブリケーションに含めてください。
 </Tip>
 
+Postgres 19 以降では、`FOR ALL TABLES EXCEPT (TABLE ...)` を使用してパブリケーションから特定のテーブルを除外できます。Postgres は除外されたテーブルの変更をパブリッシュしないため、ClickPipes ではそのテーブルを選択できず、そのテーブルを含む ClickPipe や再同期は拒否されます。
+
 <Warning>
-  Postgres の read replica / hot standby からレプリケーションする場合は、プライマリインスタンス上で独自のパブリケーションを作成する必要があります。作成したパブリケーションは自動的に standby に伝播されます。standby ではパブリケーションを作成できないため、この場合 ClickPipe でパブリケーションを管理することはできません。
+  Postgres の 読み取りレプリカ / hot standby からレプリケーションする場合は、プライマリインスタンス上で独自のパブリケーションを作成する必要があります。作成したパブリケーションは自動的に standby に伝播されます。standby ではパブリケーションを作成できないため、この場合 ClickPipe でパブリケーションを管理することはできません。
 </Warning>
 
 <div id="recommended-max_slot_wal_keep_size-settings">

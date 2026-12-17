@@ -309,9 +309,7 @@ ALTER TABLE <db>._peerdb_raw_mirror_<id>
 
 对于 Postgres 13 及更低版本，CTID 范围扫描速度很慢，因此 ClickPipes 不会使用这种方式。我们会改为将整个表作为单个分区读取，这实际上会变成单线程 (因此会忽略“每个分区的行数”和“并行线程数”这两项设置) 。在这种情况下，如需加快初始加载，你可以增大 `snapshot number of tables in parallel`，或者为大表指定一个自定义且带索引的分区列。
 
-<div id="how-should-i-scope-my-publications-when-setting-up-replication">
-  ### 设置复制时，应如何界定 publication 的范围？ {#how-should-i-scope-my-publications-when-setting-up-replication}
-</div>
+### 设置复制时，应如何界定 publication 的范围？ {#how-should-i-scope-my-publications-when-setting-up-replication}
 
 你可以让 ClickPipes 管理 publication (需要额外权限) ，也可以自行创建。使用 ClickPipes 管理的 publication 时，当你编辑管道时，我们会自动处理表的新增和移除。如果选择自行管理，请谨慎界定 publication 的范围，只包含需要复制的表——纳入不必要的表会拖慢 Postgres 的 WAL 解码。
 
@@ -352,8 +350,10 @@ WHERE
   对于手动创建的 publication，请先将你希望包含的表添加到 publication 中，再将它们添加到管道中。
 </Tip>
 
+在 Postgres 19 及更高版本中，可以通过 `FOR ALL TABLES EXCEPT (TABLE ...)` 将部分表排除在 publication 之外。Postgres 不会发布被排除表的变更，因此 ClickPipes 不允许选择这些表，并会拒绝包含这些表的 ClickPipe 或重新同步操作。
+
 <Warning>
-  如果你是从 Postgres 只读副本/热备库进行复制，则需要自行在主实例上创建 publication，它会自动传播到备用实例。在这种情况下，ClickPipe 无法管理该 publication，因为你不能在备用实例上创建 publication。
+  如果你是从 Postgres 只读副本/热备用实例进行复制，则需要自行在主实例上创建 publication，它会自动传播到备用实例。在这种情况下，ClickPipe 无法管理该 publication，因为你不能在备用实例上创建 publication。
 </Warning>
 
 <div id="recommended-max_slot_wal_keep_size-settings">

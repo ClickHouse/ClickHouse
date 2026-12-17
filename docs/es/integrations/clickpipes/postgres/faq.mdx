@@ -311,11 +311,9 @@ No puedes acelerar una carga inicial que ya esté en ejecución. Sin embargo, pu
 
 Para las versiones 13 o anteriores de Postgres, los escaneos por rango de CTID son muy lentos y, por tanto, ClickPipes no los utiliza. En su lugar, leemos toda la tabla como una sola partición, lo que en la práctica hace que el proceso sea de un solo hilo (por lo que se ignoran tanto la configuración del número de filas por partición como la de hilos paralelos). Para acelerar la carga inicial en ese caso, puedes aumentar `snapshot number of tables in parallel` o especificar una columna de particionamiento personalizada e indexada para las tablas grandes.
 
-<div id="how-should-i-scope-my-publications-when-setting-up-replication">
-  ### ¿Cómo debo delimitar mis publicaciones al configurar la replicación? {#how-should-i-scope-my-publications-when-setting-up-replication}
-</div>
+### ¿Cómo debo delimitar mis publicaciones al configurar la replicación? {#how-should-i-scope-my-publications-when-setting-up-replication}
 
-Puede dejar que ClickPipes administre sus publicaciones (requiere permisos adicionales) o crearlas usted mismo. Con las publicaciones administradas por ClickPipes, nos encargamos automáticamente de agregar y quitar tablas a medida que edita el pipe. Si las administra usted mismo, delimite cuidadosamente sus publicaciones para incluir solo las tablas que necesita replicar; incluir tablas innecesarias ralentizará la decodificación del WAL de Postgres.
+Puede dejar que ClickPipes administre sus publicaciones (requiere permisos adicionales) o crearlas usted mismo. Con las publicaciones administradas por ClickPipes, nos encargamos automáticamente de agregar y quitar tablas a medida que edita la canalización. Si las administra usted mismo, delimite cuidadosamente sus publicaciones para incluir solo las tablas que necesita replicar; incluir tablas innecesarias ralentizará la decodificación del WAL de Postgres.
 
 Si incluye alguna tabla en su publicación, asegúrese de que tenga una clave primaria o `REPLICA IDENTITY FULL`. Si tiene tablas sin clave primaria, crear una publicación para todas las tablas hará que las operaciones DELETE y UPDATE fallen en esas tablas.
 
@@ -349,10 +347,12 @@ Tiene dos opciones al trabajar con tablas sin clave primaria:
    ```
 
 <Tip>
-  Si está creando una publicación manualmente en lugar de dejar que ClickPipes la gestione, no recomendamos crear una publicación `FOR ALL TABLES`, ya que esto genera más tráfico de Postgres hacia ClickPipes (al enviar cambios de otras tablas que no están en el pipe) y reduce la eficiencia general.
+  Si está creando una publicación manualmente en lugar de dejar que ClickPipes la gestione, no recomendamos crear una publicación `FOR ALL TABLES`, ya que esto genera más tráfico de Postgres hacia ClickPipes (al enviar cambios de otras tablas que no están en la canalización) y reduce la eficiencia general.
 
-  En las publicaciones creadas manualmente, añada a la publicación todas las tablas que desee antes de agregarlas al pipe.
+  En las publicaciones creadas manualmente, añada a la publicación todas las tablas que desee antes de agregarlas a la canalización.
 </Tip>
+
+En Postgres 19 y versiones posteriores, una publicación puede excluir tablas con `FOR ALL TABLES EXCEPT (TABLE ...)`. Postgres no publica los cambios de una tabla excluida, por lo que ClickPipes no le permite seleccionarla y rechaza cualquier ClickPipe o resincronización que la incluya.
 
 <Warning>
   Si está replicando desde una réplica de lectura o un hot standby de Postgres, deberá crear su propia publicación en la instancia principal, que se propagará automáticamente al standby. En este caso, ClickPipe no podrá gestionar la publicación, ya que no es posible crear publicaciones en un standby.
