@@ -116,7 +116,7 @@ ${CLICKHOUSE_CLIENT} -q "SELECT 'Avro', ${CHECK} FROM avro_back"
 ERR=$(mktemp "${CLICKHOUSE_TMP}/${CLICKHOUSE_TEST_UNIQUE_NAME}.XXXXXX.err")
 # shellcheck disable=SC2086
 timeout -s KILL --kill-after=1 60 ${CLICKHOUSE_LOCAL} --query "
-    SELECT if(number = 0, repeat('x', 100000), repeat('x', 1000000)) AS s FROM numbers(3)
+    SELECT if(number = 0, repeat('x', 100000), repeat('xx', 1000000)) AS s FROM numbers(3)
     SETTINGS output_format_avro_codec = 'null', output_format_avro_sync_interval = 16384
     FORMAT Avro" > /dev/full 2> "$ERR"
 rc=$?

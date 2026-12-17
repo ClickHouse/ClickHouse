@@ -43,6 +43,7 @@ namespace ErrorCodes
     extern const int ILLEGAL_COLUMN;
     extern const int BAD_ARGUMENTS;
     extern const int CANNOT_COMPILE_REGEXP;
+    extern const int CANNOT_WRITE_AFTER_BUFFER_CANCELED;
 }
 
 class AvroSerializerTraits
@@ -71,6 +72,8 @@ bool OutputStreamWriteBufferAdapter::next(uint8_t ** data, size_t * len)
     /// The encoder asks for more space only when the previous span is full.
     out.position() += reserved;
     reserved = 0;
+    if (out.isCanceled())
+        throw Exception(ErrorCodes::CANNOT_WRITE_AFTER_BUFFER_CANCELED, "Cannot write to canceled buffer");
     out.nextIfAtEnd();
     *data = reinterpret_cast<uint8_t *>(out.position());
     *len = out.available();
