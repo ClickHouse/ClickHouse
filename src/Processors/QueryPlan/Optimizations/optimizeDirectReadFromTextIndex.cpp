@@ -1261,8 +1261,8 @@ public:
     }
 
     /// The text index of the scoring predicates of the score.
-    const String & getIndexName() const { return index_name; }
-    bool isScoreColumn(const String & name) const { return score_columns.contains(name); }
+    [[nodiscard]] const String & getIndexName() const { return index_name; }
+    [[nodiscard]] bool isScoreColumn(const String & name) const { return score_columns.contains(name); }
 
 private:
     struct ScoringPredicate
@@ -1655,7 +1655,7 @@ private:
     String index_name;
     std::optional<ScoreActions> score_for_prewhere;
 
-    bool isUsedAbove(size_t position) const { return position < last_position; }
+    [[nodiscard]] bool isUsedAbove(size_t position) const { return position < last_position; }
 
     /// Computes the score ahead of the PREWHERE of the read step, which takes it as an input in place of its calls.
     /// A read step without a PREWHERE gets the dynamic top-k filter as one: it filters the score by the threshold

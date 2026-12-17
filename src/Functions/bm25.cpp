@@ -80,20 +80,20 @@ public:
     static constexpr auto name = "bm25";
     static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionBM25>(); }
 
-    String getName() const override { return name; }
-    bool isVariadic() const override { return true; }
-    size_t getNumberOfArguments() const override { return 0; }
+    [[nodiscard]] String getName() const override { return name; }
+    [[nodiscard]] bool isVariadic() const override { return true; }
+    [[nodiscard]] size_t getNumberOfArguments() const override { return 0; }
 
     /// The score is not a function of its (constant) arguments, so it must survive analysis unchanged.
-    bool isSuitableForConstantFolding() const override { return false; }
+    [[nodiscard]] bool isSuitableForConstantFolding() const override { return false; }
     /// The score of a row depends on the statistics of all parts the query reads, so the result of a condition on it
     /// for a granule cannot be reused across queries (e.g. by the query condition cache).
-    bool isDeterministic() const override { return false; }
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo &) const override { return false; }
-    bool useDefaultImplementationForConstants() const override { return false; }
-    bool useDefaultImplementationForNulls() const override { return false; }
+    [[nodiscard]] bool isDeterministic() const override { return false; }
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo &) const override { return false; }
+    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return false; }
+    [[nodiscard]] bool useDefaultImplementationForNulls() const override { return false; }
 
-    DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
+    [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
         parseBM25FunctionArguments(arguments);
         return make_intrusive<DataTypeFloat32>();
@@ -101,12 +101,13 @@ public:
 
     /// Header computation and constant analysis run the function on zero or one row in dry-run mode
     /// (`ActionsDAG::evaluatePartialResult`): give them a plain column, never a constant to fold.
-    ColumnPtr executeImplDryRun(const ColumnsWithTypeAndName &, const DataTypePtr & result_type, size_t input_rows_count) const override
+    [[nodiscard]] ColumnPtr
+    executeImplDryRun(const ColumnsWithTypeAndName &, const DataTypePtr & result_type, size_t input_rows_count) const override
     {
         return result_type->createColumn()->cloneResized(input_rows_count);
     }
 
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName &, const DataTypePtr &, size_t) const override
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName &, const DataTypePtr &, size_t) const override
     {
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
             "Function bm25 must be rewritten by the query planner and cannot be executed. It is supported only in a query "

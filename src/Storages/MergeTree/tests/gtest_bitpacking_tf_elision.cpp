@@ -38,7 +38,7 @@ struct TermFrequencies
     const PaddedPODArray<UInt8> & doc_lengths;
 
     /// Exact term frequency of the token in `row_id` (>= 1 for rows in the posting list).
-    UInt32 tf(UInt32 row_id) const
+    [[nodiscard]] UInt32 tf(UInt32 row_id) const
     {
         auto it = tf_overflow.find(row_id);
         return it != tf_overflow.end() ? it->second : 1;

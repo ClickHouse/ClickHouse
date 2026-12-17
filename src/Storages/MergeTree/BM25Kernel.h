@@ -56,7 +56,7 @@ struct BM25Weight
     }
 
     /// BM25 contribution of one (term, doc) occurrence.
-    ALWAYS_INLINE Float32 contribution(UInt32 tf, UInt8 dl_byte) const
+    [[nodiscard]] ALWAYS_INLINE Float32 contribution(UInt32 tf, UInt8 dl_byte) const
     {
         return weight * static_cast<Float32>(tf) / (static_cast<Float32>(tf) + length_norm_cache->norm[dl_byte]);
     }

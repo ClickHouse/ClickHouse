@@ -30,30 +30,30 @@ public:
     PostingListScoringCursor(std::shared_ptr<const ScoringPostings> scoring_postings_, const TextIndexDocLengthsReader * doc_lengths_);
 
     /// Exact term frequency of the current row.
-    UInt32 termFrequency() const;
+    [[nodiscard]] UInt32 termFrequency() const;
 
     /// `SmallFloat` doc-length byte of the current row.
-    UInt8 documentLengthByte() const;
+    [[nodiscard]] UInt8 documentLengthByte() const;
 
     /// Index of the current packed block (always 0 for the embedded cursor).
-    size_t currentBlockIndex() const { return is_embedded ? 0 : current_block; }
+    [[nodiscard]] size_t currentBlockIndex() const { return is_embedded ? 0 : current_block; }
 
     /// Point `current_block` at the block containing `doc_id` without decoding its body.
     void seekBlock(uint32_t doc_id);
 
     /// Per-block block-max UB inputs of the current segment.
-    UInt8 minDocumentLengthByte(size_t block_idx) const;
-    UInt8 maxTermFrequencyMinusOne(size_t block_idx) const;
+    [[nodiscard]] UInt8 minDocumentLengthByte(size_t block_idx) const;
+    [[nodiscard]] UInt8 maxTermFrequencyMinusOne(size_t block_idx) const;
 
     /// Per-segment block-max UB inputs of the current segment.
-    UInt8 segmentMinDocumentLengthByte() const;
-    UInt8 segmentMaxTermFrequencyMinusOne() const;
+    [[nodiscard]] UInt8 segmentMinDocumentLengthByte() const;
+    [[nodiscard]] UInt8 segmentMaxTermFrequencyMinusOne() const;
 
     /// Block-max score upper bound of the current block under weight `w`.
-    Float32 blockMaxScore(const BM25Weight & w) const;
+    [[nodiscard]] Float32 blockMaxScore(const BM25Weight & w) const;
 
     /// Block-max score upper bound over the whole current segment under weight `w`.
-    Float32 segmentMaxScore(const BM25Weight & w) const;
+    [[nodiscard]] Float32 segmentMaxScore(const BM25Weight & w) const;
 
 protected:
     /// Also points `current_weights` at the weights of the segment (from the cache or `buildSegmentWeights`).
@@ -64,7 +64,7 @@ protected:
 
 private:
     /// Reads the weights of the current segment from `stream` and finds the offsets of their blocks.
-    PostingListSegmentWeights buildSegmentWeights() const;
+    [[nodiscard]] PostingListSegmentWeights buildSegmentWeights() const;
 
     /// Codec of the weights blocks of the current segment, created for the codec of its row ids, `weights_codec_type`.
     std::unique_ptr<IPostingListWeightsCodec> weights_codec;

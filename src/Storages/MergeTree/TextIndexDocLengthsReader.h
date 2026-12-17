@@ -23,7 +23,7 @@ public:
     explicit TextIndexDocLengthsReader(PaddedPODArray<UInt8> bytes_);
     ~TextIndexDocLengthsReader();
 
-    UInt32 numDocs() const { return num_docs; }
+    [[nodiscard]] UInt32 numDocs() const { return num_docs; }
 
     /// Loads the doc lengths of rows [row_offset, row_offset + num_rows), which start in granule `from_mark`.
     /// Consecutive calls read the stream sequentially; a gap seeks to the granule of `from_mark`.
@@ -33,7 +33,7 @@ public:
     void adjustRightMark(size_t right_mark);
 
     /// Returns the `SmallFloat` doc-length byte of a row loaded by the last `readRows`.
-    UInt8 getByte(UInt32 doc_id) const;
+    [[nodiscard]] UInt8 getByte(UInt32 doc_id) const;
 
 private:
     std::unique_ptr<MergeTreeReaderStream> stream;
