@@ -30,9 +30,10 @@ $CLICKHOUSE_CLIENT --query "
 "
 
 failpoint_name="rmt_merge_task_sleep_in_prepare"
-storage_policy=`$CLICKHOUSE_CLIENT -q "SELECT value FROM system.merge_tree_settings WHERE name = 'storage_policy'"`
+# Each engine checks only its own merge fail point, so pick it by the table's engine.
+engine=$($CLICKHOUSE_CLIENT -q "SELECT engine FROM system.tables WHERE database = currentDatabase() AND name = 't_lwu_block_number'")
 
-if [[ "$storage_policy" == "s3_with_keeper" ]]; then
+if [[ "$engine" == "SharedMergeTree" ]]; then
     failpoint_name="smt_merge_task_sleep_in_prepare"
 fi
 
