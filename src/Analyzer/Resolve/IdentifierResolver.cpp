@@ -107,7 +107,9 @@ QueryTreeNodePtr IdentifierResolver::convertJoinedColumnTypeToNullIfNeeded(
         bool any_changed = false;
         for (auto & arg : arguments)
         {
-            if (arg->getNodeType() == QueryTreeNodeType::COLUMN)
+            /// The argument can be a function as well: a subcolumn of a subcolumn, or a subcolumn of an array-joined column
+            /// that is converted to the declared type of an `ALIAS` column, `_CAST(getSubcolumn(a, 'keys'), 'String')`.
+            if (arg->getNodeType() == QueryTreeNodeType::COLUMN || arg->getNodeType() == QueryTreeNodeType::FUNCTION)
             {
                 auto nullable_arg = convertJoinedColumnTypeToNullIfNeeded(
                     arg, arg->getResultType(), join_kind, resolved_side, scope);
@@ -121,6 +123,10 @@ QueryTreeNodePtr IdentifierResolver::convertJoinedColumnTypeToNullIfNeeded(
 
         if (any_changed)
         {
+            /// A conversion to a type that is not `Nullable` fails for `NULL`, so it has to convert to the `Nullable` type.
+            if (function_node.getFunctionName() == "_CAST" && arguments.size() == 2)
+                return buildCastFunction(arguments[0], makeNullableOrLowCardinalityNullable(function_node.getResultType()), scope.context, true /*resolve*/);
+
             auto function_resolver = FunctionFactory::instance().tryGet(function_node.getFunctionName(), scope.context);
             if (function_resolver)
                 function_node.resolveAsFunction(function_resolver->build(function_node.getArgumentColumns()));
@@ -2743,29 +2749,28 @@ static bool isArrayOf(const DataTypePtr & type, const DataTypePtr & element_type
     return array_type && array_type->getNestedType()->equals(*element_type);
 }
 
-/** Try to rebuild an `ALIAS` column of a table on top of an array-joined column of the same table.
+/** Try to rebuild an `ALIAS` column of a table on top of an array-joined column of the same table,
+  * for an identifier that names the `ALIAS` column by the alias of the array-joined column.
   *
   * Example:
   * CREATE TABLE test_table (a Map(String, UInt64), `a.k` Array(String) ALIAS mapKeys(a)) ENGINE = Memory;
-  * SELECT a.k, test_table.a.k FROM test_table ARRAY JOIN a;
   * SELECT aa.k FROM test_table ARRAY JOIN a AS aa;
   *
   * The name of the column `a.k` starts with the name of the array-joined column `a`, like the name of a column
-  * of `Nested`, so `a.k` is array-joined together with `a`. See issue #83434.
+  * of `Nested`, so `aa.k` is the element of `a.k` that belongs to the element `aa` of `a`. See issue #83434.
   *
   * It is possible only if the `ALIAS` column has one value for every element of `a`, so only the expressions
   * that are known to have it are recognized: the keys and the values of a `Map`, and a subcolumn of `a` that is
   * the array of the same subcolumn of the elements of `a`. For example, `getSubcolumn(a, 'size0')` is the size
-  * of the whole array and the elements of `a` have no counterpart of it, so such a column is left as is.
+  * of the whole array and the elements of `a` have no counterpart of it, so such a column is not resolved.
   *
   * The result has the type of the elements of the `ALIAS` column as it is declared in the table. The `ALIAS`
   * column converts the array to the declared type, and here its elements are converted after `ARRAY JOIN`.
   * It is the same only for the elements of the array: for an empty array `LEFT ARRAY JOIN` adds the default
   * value of the subcolumn, and its conversion is not the default value of the declared type (an empty `String`
-  * is not `NULL`), or it fails (an empty `String` is not a number). So the elements are converted only to or
-  * from `LowCardinality`, which keeps the default value, and a column of another declared type is left as is.
-  *
-  * A subcolumn of such an `ALIAS` column, like `getSubcolumn(a.v, 'x')` for `a.v.x`, is rebuilt in the same way.
+  * is not `NULL`), or it fails (an empty `String` is not a number). So the elements are converted only between
+  * types that differ in `LowCardinality` or in what does not change the values, like the time zone of `DateTime`.
+  * It keeps the default value. A column of another declared type is not resolved.
   */
 static QueryTreeNodePtr tryResolveAliasColumnFromArrayJoinExpression(
     const QueryTreeNodePtr & resolved_expression,
@@ -2773,30 +2778,6 @@ static QueryTreeNodePtr tryResolveAliasColumnFromArrayJoinExpression(
     const QueryTreeNodePtr & array_join_column_inner_expression,
     const ContextPtr & context)
 {
-    if (const auto * subcolumn_function = resolved_expression->as<FunctionNode>())
-    {
-        const auto & subcolumn_function_arguments = subcolumn_function->getArguments().getNodes();
-        if (subcolumn_function->getFunctionName() != "getSubcolumn" || subcolumn_function_arguments.size() != 2 || !subcolumn_function->isResolved())
-            return {};
-
-        const auto * subcolumn_name_node = subcolumn_function_arguments[1]->as<ConstantNode>();
-        if (!subcolumn_name_node || subcolumn_name_node->getValue().getType() != Field::Types::String)
-            return {};
-
-        auto array_join_resolved_alias_column = tryResolveAliasColumnFromArrayJoinExpression(
-            subcolumn_function_arguments[0], array_join_column_expression_typed, array_join_column_inner_expression, context);
-        if (!array_join_resolved_alias_column)
-            return {};
-
-        /// The subcolumn of the whole `ALIAS` column must be the array of the subcolumn of its elements.
-        const auto & subcolumn_name = subcolumn_name_node->getValue().safeGet<String>();
-        auto element_subcolumn_type = array_join_resolved_alias_column->getResultType()->tryGetSubcolumnType(subcolumn_name);
-        if (!element_subcolumn_type || !isArrayOf(subcolumn_function->getResultType(), element_subcolumn_type))
-            return {};
-
-        return wrapExpressionNodeInSubcolumn(std::move(array_join_resolved_alias_column), subcolumn_name, context);
-    }
-
     const auto * alias_column = resolved_expression->as<ColumnNode>();
     if (!alias_column || !alias_column->hasExpression())
         return {};
@@ -2874,9 +2855,11 @@ static QueryTreeNodePtr tryResolveAliasColumnFromArrayJoinExpression(
 
     QueryTreeNodePtr array_join_resolved_expression = wrapExpressionNodeInSubcolumn(std::move(array_join_column), subcolumn_name, context);
 
+    /// The names of the types are compared, like for the conversion of the expression of an `ALIAS` column to its declared type:
+    /// types that are equal can have different names, for example `DateTime` with different time zones.
     const auto & alias_column_element_type = alias_column_array_type->getNestedType();
     auto array_join_resolved_expression_type = array_join_resolved_expression->getResultType();
-    if (array_join_resolved_expression_type->equals(*alias_column_element_type))
+    if (array_join_resolved_expression_type->getName() == alias_column_element_type->getName())
         return array_join_resolved_expression;
 
     if (!recursiveRemoveLowCardinality(array_join_resolved_expression_type)->equals(*recursiveRemoveLowCardinality(alias_column_element_type)))
@@ -2923,12 +2906,6 @@ QueryTreeNodePtr IdentifierResolver::tryResolveExpressionFromArrayJoinExpression
 
         /// When we select subcolumn of array joined column it also should be array joined
         array_join_resolved_expression = matchArrayJoinSubcolumns(array_join_column_inner_expression, array_join_column_expression_typed, resolved_expression, scope);
-        if (array_join_resolved_expression)
-            break;
-
-        /// When we select `ALIAS` column that stands for a subcolumn of array joined column it also should be array joined
-        array_join_resolved_expression = tryResolveAliasColumnFromArrayJoinExpression(
-            resolved_expression, array_join_column_expression_typed, array_join_column_inner_expression, scope.context);
         if (array_join_resolved_expression)
             break;
     }
@@ -3013,22 +2990,24 @@ IdentifierResolveResult IdentifierResolver::tryResolveIdentifierFromArrayJoin(co
         if (compound_expr)
             return { .resolved_identifier = compound_expr, .resolve_place = IdentifierResolvePlace::JOIN_TREE };
 
-        /** The subcolumn was not found in the array-joined column itself. It can be an `ALIAS` column of the table
-          * whose name starts with the name of the array-joined column, which is array-joined together with it.
+        /** The identifier is not a subcolumn of the array-joined column, and it is not a column of the table expression.
+          * It can be an `ALIAS` column of the table whose name starts with the name of the array-joined column,
+          * named here by the alias of the array-joined column.
           *
           * Example: SELECT aa.k FROM test_table ARRAY JOIN a AS aa;
           * where `a.k` is declared as `ALIAS mapKeys(a)`.
           *
-          * The array-joined column has an alias, so the identifier `aa.k` names the column `a.k`, which is not what
-          * was looked up in the beginning of this function. The column is taken from the table expression that the
-          * array-joined column is read from, not from the whole JOIN TREE, where another table can have a column
-          * with the same name. Without an alias the identifier names the same column as `resolve_result`, and that
-          * one is rebuilt on top of the array-joined column in `tryResolveExpressionFromArrayJoinExpressions`.
+          * The column is taken from the table expression that the array-joined column is read from, not from
+          * the whole JOIN TREE, where another table can have a column with the same name.
+          *
+          * Only an identifier that is not resolved otherwise is looked up this way. The names of the table itself,
+          * `a.k` and `test_table.a.k`, are the columns of the table with and without an alias of the array-joined column:
+          * queries use them as arrays in `PREWHERE` and `WHERE`, as keys of `JOIN ... USING` and in `COLUMNS`.
           *
           * The name of the column can be followed by a path inside of the column: `aa.v.x` is the subcolumn `x`
           * of the column `a.v`. The longest name of a column is tried first.
           */
-        const auto * array_join_inner_column = array_join_column_expression_typed.hasAlias()
+        const auto * array_join_inner_column = array_join_column_expression_typed.hasAlias() && !resolve_result.resolved_identifier
             ? array_join_column_expression_typed.getExpressionOrThrow()->as<ColumnNode>()
             : nullptr;
 

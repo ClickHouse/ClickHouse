@@ -2,72 +2,55 @@ aliased array join
 x	10
 y	20
 z	30
-unaliased array join
+y	20	String	UInt64
+z	30	String	UInt64
 x	10
 y	20
 z	30
-qualified identifiers
-x	x	String	String
-y	y	String	String
-z	z	String	String
-x	10
-y	20
-z	30
-columns of the table under aliased array join
+columns of the table
 x	['x','y']	['x','y']
 y	['x','y']	['x','y']
 z	['z']	['z']
-list of columns
-x	10
-y	20
-z	30
-x	10
-y	20
-z	30
-x	10
-y	20
-z	30
+['x','y']	['x','y']	[10,20]
+['x','y']	['x','y']	[10,20]
+['z']	['z']	[30]
+['x','y']	[10,20]
+['x','y']	[10,20]
+['z']	[30]
+('x',10)
+('y',20)
+('y',20)
+['x','y']	('x',10)
+['x','y']	('y',20)
+['z']	('z',30)
 not element-wise aliases
-2	[1]
-2	[2,3,4]
-3	5
-3	6
-3	7
-10	2	['x','y']	('x',10)
-20	2	['x','y']	('y',20)
 10	('x',10)
 20	('y',20)
+2	2	[1]
+2	2	[2,3,4]
 declared type of the alias
 x	10	x	LowCardinality(String)	UInt64	String
 y	20	y	LowCardinality(String)	UInt64	String
 z	30	z	LowCardinality(String)	UInt64	String
-x	10	x	LowCardinality(String)	UInt64	String
-y	20	y	LowCardinality(String)	UInt64	String
-z	30	z	LowCardinality(String)	UInt64	String
+2024-01-01 01:00:00	DateTime(\'Europe/Berlin\')	2024-01-01 00:00:00	DateTime(\'UTC\')
+left array join of an empty map
+"",0,"","LowCardinality(String)"
+"1",10,"1","LowCardinality(String)"
+"[]","[]"
+"[1]","['1']"
 alias of the joined table
 r1
 r2
 r1
 r2
 l1
-r1	['l1']
-r2	['l1']
-left array join of an empty map
-"",0,"","LowCardinality(String)"
-"1",10,"1","LowCardinality(String)"
-"",0,"","LowCardinality(String)"
-"1",10,"1","LowCardinality(String)"
-"[]","[]"
-"[1]","['1']"
 join after array join
-x	String
-y	String
-x	String
-y	String
+x	10	String
+y	20	String
+\N	\N	Nullable(UInt64)	Nullable(String)
+0		UInt64	String
 subcolumn of the alias
-10	UInt64
-20	UInt64
-10	10	UInt64
-20	20	UInt64
+10	[1,2]	2	UInt64
+20	[3]	1	UInt64
 consecutive array joins
 1
