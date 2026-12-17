@@ -15,6 +15,7 @@
 #include <Interpreters/Context.h>
 
 #include <Storages/IStorage.h>
+#include <Storages/StorageProxy.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 
 namespace DB
@@ -22,7 +23,7 @@ namespace DB
 
 ColumnsDescription BlobStorageLogElement::getColumnsDescription()
 {
-    auto event_enum_type = std::make_shared<DataTypeEnum8>(
+    auto event_enum_type = make_intrusive<DataTypeEnum8>(
         DataTypeEnum8::Values{
             {"Upload", static_cast<Int8>(EventType::Upload)},
             {"Delete", static_cast<Int8>(EventType::Delete)},
@@ -31,32 +32,42 @@ ColumnsDescription BlobStorageLogElement::getColumnsDescription()
             {"MultiPartUploadComplete", static_cast<Int8>(EventType::MultiPartUploadComplete)},
             {"MultiPartUploadAbort", static_cast<Int8>(EventType::MultiPartUploadAbort)},
             {"Read", static_cast<Int8>(EventType::Read)},
+            {"Copy", static_cast<Int8>(EventType::Copy)},
         });
 
     return ColumnsDescription
     {
-        {"hostname", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "Hostname of the server executing the query."},
-        {"clickhouse_version", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "Version of the ClickHouse server that produced the row."},
-        {"system_processor", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "CPU architecture of the ClickHouse server that produced the row."},
-        {"event_date", std::make_shared<DataTypeDate>(), "Date of the event."},
-        {"event_time", std::make_shared<DataTypeDateTime>(), "Time of the event."},
-        {"event_time_microseconds", std::make_shared<DataTypeDateTime64>(6), "Time of the event with microseconds precision."},
+        {"hostname", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "Hostname of the server executing the query."},
+        {"clickhouse_version", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "Version of the ClickHouse server that produced the row."},
+        {"system_processor", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "CPU architecture of the ClickHouse server that produced the row."},
+        {"event_date", make_intrusive<DataTypeDate>(), "Date of the event."},
+        {"event_time", make_intrusive<DataTypeDateTime>(), "Time of the event."},
+        {"event_time_microseconds", make_intrusive<DataTypeDateTime64>(6), "Time of the event with microseconds precision."},
 
-        {"event_type", event_enum_type, "Type of the event. Possible values: 'Upload', 'Delete', 'MultiPartUploadCreate', 'MultiPartUploadWrite', 'MultiPartUploadComplete', 'MultiPartUploadAbort', 'Read'"},
+        {"event_type", event_enum_type, "Type of the event. Possible values: 'Upload', 'Delete', 'MultiPartUploadCreate', 'MultiPartUploadWrite', 'MultiPartUploadComplete', 'MultiPartUploadAbort', 'Read', 'Copy'"},
 
-        {"query_id", std::make_shared<DataTypeString>(), "Identifier of the query associated with the event, if any."},
-        {"thread_id", std::make_shared<DataTypeUInt64>(), "Identifier of the thread performing the operation."},
-        {"thread_name", std::make_shared<DataTypeString>(), "Name of the thread performing the operation."},
+        {"query_id", make_intrusive<DataTypeString>(), "Identifier of the query associated with the event, if any."},
+        {"thread_id", make_intrusive<DataTypeUInt64>(), "Identifier of the thread performing the operation."},
+        {"thread_name", make_intrusive<DataTypeString>(), "Name of the thread performing the operation."},
 
-        {"disk_name", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "Name of the associated disk."},
-        {"bucket", std::make_shared<DataTypeString>(), "Name of the bucket."},
-        {"remote_path", std::make_shared<DataTypeString>(), "Path to the remote resource."},
-        {"local_path", std::make_shared<DataTypeString>(), "Path to the metadata file on the local system, which references the remote resource."},
-        {"data_size", std::make_shared<DataTypeUInt64>(), "Size of the data involved in the upload event."},
-        {"elapsed_microseconds", std::make_shared<DataTypeUInt64>(), "Elapsed time for the operation, in microseconds."},
+        {"disk_name", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "Name of the associated disk."},
+        {"bucket", make_intrusive<DataTypeString>(), "Name of the bucket."},
+        {"remote_path", make_intrusive<DataTypeString>(), "Path to the remote resource."},
+        {"local_path", make_intrusive<DataTypeString>(), "Path to the metadata file on the local system, which references the remote resource."},
+        {"source_bucket", make_intrusive<DataTypeString>(), "Name of the bucket the object was copied from, for the 'Copy' event. Empty for other events."},
+        {"source_remote_path", make_intrusive<DataTypeString>(), "Path to the object the data was copied from, for the 'Copy' event. Empty for other events."},
+        {"data_size", make_intrusive<DataTypeUInt64>(), "Size of the data involved in the operation."},
+        {"elapsed_microseconds", make_intrusive<DataTypeUInt64>(), "Elapsed time for the operation, in microseconds."},
 
-        {"error_code", std::make_shared<DataTypeInt32>(), "Error code of the operation. 0 if there was no error."},
-        {"error", std::make_shared<DataTypeString>(), "Error message associated with the event, if any."},
+        {"connection_id", make_intrusive<DataTypeUInt64>(), "Identifier of the HTTP connection that carried the operation, unique within the server process. Group by this to follow one connection: the OS recycles ports and socket inodes as soon as a socket closes, so those cannot tell consecutive connections apart. 0 if no single HTTP request can be attributed to this row: the operation used no HTTP connection; it used more than one - a retried write is logged as a single row whose elapsed time covers all of its attempts, and no single connection describes it; or it shared one request with other rows - a batched delete writes one `Delete` row per object and attributes the connection to the first of them only. All `connection_*` columns are meaningful only when `connection_id` is not 0; otherwise they are all 0."},
+        {"connection_local_port", make_intrusive<DataTypeUInt16>(), "Local TCP port of that connection. Unique only among sockets open at the same moment; use it to join against a packet capture or a /proc/net/tcp row taken at the time."},
+        {"connection_socket_inode", make_intrusive<DataTypeUInt64>(), "Socket inode of that connection, as reported by fstat. Same caveat as the port: unique only while the socket is open. 0 if the OS exposes no inode for sockets, as on macOS."},
+        {"connection_requests", make_intrusive<DataTypeUInt32>(), "Number of requests the connection had already sent before this one. 0 means this was its first request, provided `connection_id` is not 0."},
+        {"connection_age_microseconds", make_intrusive<DataTypeUInt64>(), "Time since the connection's TCP socket was established. Reset by every reconnect, so it measures the life of the socket rather than of the session object."},
+        {"connection_idle_microseconds", make_intrusive<DataTypeUInt64>(), "Time the connection sat idle in the pool before being handed out for this operation. 0 on a connection's first request, and also when `connection_id` is 0."},
+
+        {"error_code", make_intrusive<DataTypeInt32>(), "Error code of the operation. 0 if there was no error."},
+        {"error", make_intrusive<DataTypeString>(), "Error message associated with the event, if any."},
     };
 }
 
@@ -79,8 +90,16 @@ void BlobStorageLogElement::appendToBlock(MutableColumns & columns) const
     columns[i++]->insert(bucket);
     columns[i++]->insert(remote_path);
     columns[i++]->insert(local_path);
+    columns[i++]->insert(source_bucket);
+    columns[i++]->insert(source_remote_path);
     columns[i++]->insert(data_size);
     columns[i++]->insert(elapsed_microseconds);
+    columns[i++]->insert(connection_id);
+    columns[i++]->insert(connection_local_port);
+    columns[i++]->insert(connection_socket_inode);
+    columns[i++]->insert(connection_requests);
+    columns[i++]->insert(connection_age_microseconds);
+    columns[i++]->insert(connection_idle_microseconds);
     columns[i++]->insert(error_code);
     columns[i++]->insert(error_message);
 }
@@ -108,7 +127,7 @@ static std::string_view normalizePath(std::string_view path)
 void BlobStorageLog::prepareTable()
 {
     SystemLog<BlobStorageLogElement>::prepareTable();
-    if (auto merge_tree_table = std::dynamic_pointer_cast<MergeTreeData>(getStorage()))
+    if (auto merge_tree_table = castStorage<MergeTreeData>(getStorage(), DeferredTable::Skip))
     {
         std::unique_lock lock{prepare_mutex};
         const auto & relative_data_path = merge_tree_table->getRelativeDataPath();

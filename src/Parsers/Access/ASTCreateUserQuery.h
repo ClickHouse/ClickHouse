@@ -4,10 +4,12 @@
 #include <Parsers/ASTQueryWithOnCluster.h>
 #include <Parsers/ASTDatabaseOrNone.h>
 #include <Access/Common/AllowedClientHosts.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 
 namespace DB
 {
+class ASTUserNameWithHost;
 class ASTUserNamesWithHost;
 class ASTRolesOrUsersSet;
 class ASTDatabaseOrNone;
@@ -52,10 +54,10 @@ public:
     bool replace_authentication_methods = false;
 
     boost::intrusive_ptr<ASTUserNamesWithHost> names;
-    std::optional<String> new_name;
+    boost::intrusive_ptr<ASTUserNameWithHost> new_name;
     String storage_name;
 
-    std::vector<boost::intrusive_ptr<ASTAuthenticationData>> authentication_methods;
+    VectorWithMemoryTracking<boost::intrusive_ptr<ASTAuthenticationData>> authentication_methods;
 
     std::optional<AllowedClientHosts> hosts;
     std::optional<AllowedClientHosts> add_hosts;

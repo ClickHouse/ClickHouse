@@ -10,6 +10,7 @@
 #include <Storages/StorageInMemoryMetadata.h>
 
 #include <base/scope_guard.h>
+#include <Common/CurrentMemoryTracker.h>
 #include <Common/Exception.h>
 #include <Common/ProfileEvents.h>
 #include <Common/Stopwatch.h>
@@ -47,6 +48,7 @@ namespace DB
 
 namespace ErrorCodes
 {
+    extern const int BAD_ARGUMENTS;
     extern const int LOGICAL_ERROR;
     extern const int CANNOT_WRITE_TO_FILE_DESCRIPTOR;
     extern const int SUPPORT_IS_DISABLED;
@@ -86,6 +88,15 @@ rocksdb::Options makeSSTOptions(rocksdb::Env * env)
     block_based.block_size = 32 * 1024;
     options.table_factory.reset(rocksdb::NewBlockBasedTableFactory(block_based));
     return options;
+}
+
+/// RocksDB allocates the Bloom filter through `operator new`, which the memory tracker counts but does not refuse;
+/// reserving its size first throws `MEMORY_LIMIT_EXCEEDED` instead of passing the limit.
+void reserveBloomFilter(size_t keys)
+{
+    const auto filter_bytes = static_cast<Int64>(static_cast<double>(keys) * SSTIndexWriter::BLOOM_BITS_PER_KEY / 8);
+    std::ignore = CurrentMemoryTracker::alloc(filter_bytes);
+    std::ignore = CurrentMemoryTracker::free(filter_bytes);
 }
 
 LoggerPtr getWriterLogger()
@@ -179,7 +190,7 @@ public:
     {
     }
 
-    const char * Name() const override { return "UniqueKeySSTFileSystem"; }
+    [[nodiscard]] const char * Name() const override { return "UniqueKeySSTFileSystem"; }
 
     rocksdb::IOStatus NewWritableFile(
         const std::string &,
@@ -328,6 +339,9 @@ UInt64 SSTIndexWriter::finish(MergeTreeDataPartChecksums & out_checksums, bool f
         return 0;
     }
 
+    /// `Finish` allocates the whole Bloom filter.
+    reserveBloomFilter(entries_added);
+
     /// Close the RocksDB writer (flushes the SST footer through our
     /// `WriteBuffer`-backed file), finalize the hashing wrapper to fix its byte
     /// count and hash, and record them.
@@ -392,14 +406,10 @@ void SSTIndexWriter::addEncoded(const std::string_view & encoded_key, UInt32 row
 
     openOutputStreamOnFirstEntry();
 
-    /// Detect a duplicate UNIQUE KEY within the block here, before RocksDB
-    /// rejects the non-increasing `Put` with a raw low-level error. Interim
-    /// fail-closed stance: no INSERT-time dedup yet, so a clear defined error.
+    /// One INSERT block may not repeat a key; the commit's probe resolves conflicts only between blocks.
     if (entries_added > 0 && encoded_key == impl->last_key)
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-            "INSERT block contains duplicate UNIQUE KEY values (part rows {} and {}). "
-            "INSERT-time UNIQUE KEY deduplication is not yet implemented; "
-            "deduplicate the block before inserting.",
+            "INSERT block contains duplicate UNIQUE KEY values (part rows {} and {}); deduplicate the block before inserting.",
             impl->last_row_number, row_number);
 
     char value_buf[4];
@@ -410,9 +420,18 @@ void SSTIndexWriter::addEncoded(const std::string_view & encoded_key, UInt32 row
         rocksdb::Slice(value_buf, sizeof(value_buf)));
 
     if (!status.ok())
+    {
+        /// Keys are fed in sorted order, so RocksDB's `InvalidArgument` after a successful
+        /// Put means two rows share a unique key, not a misuse of the writer.
+        if (status.IsInvalidArgument() && entries_added > 0)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "UNIQUE KEY dense index: duplicate key encountered while building the index; "
+                "the unique-key columns must be distinct (enforced by the insert/upsert path)");
+
         throw Exception(ErrorCodes::CANNOT_WRITE_TO_FILE_DESCRIPTOR,
             "SSTIndexWriter::addEncoded failed (row_number={}): {}",
             row_number, status.ToString());
+    }
 
     impl->last_key.assign(encoded_key.data(), encoded_key.size());
     impl->last_row_number = row_number;
@@ -469,7 +488,7 @@ UInt64 SSTIndexWriter::writeDenseIndexOnInsert(
     /// The SST needs Full part storage: load-time rebuild calls `removeFileIfExists`
     /// + `writeFile`, but packed storage only supports these through the writer,
     /// which is not initialized at load/ATTACH time.
-    /// (`MergeTreeDataWriter` forces Full storage for UNIQUE KEY parts.)
+    /// (`MergeTreeData::choosePartFormat` forces Full storage for UNIQUE KEY parts.)
     if (storage.getType() != MergeTreeDataPartStorageType::Full)
         throw Exception(ErrorCodes::LOGICAL_ERROR,
             "UNIQUE KEY dense index requires full part storage, got part storage type {}",

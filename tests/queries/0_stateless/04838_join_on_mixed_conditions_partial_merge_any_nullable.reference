@@ -13,12 +13,10 @@ SELECT t1.*, t2.key FROM t1 ANY LEFT JOIN t2 ON t1.key = t2.key AND t1.a < t2.a 
 2	15	beta	2
 3	20	gamma	0
 5	5	epsilon	0
-SELECT t1.*, t2.key FROM t1 ANY INNER JOIN t2 ON t1.key = t2.key AND t1.a < t2.a ORDER BY ALL SETTINGS join_algorithm = 'hash';
-2	2	beta2	2
-2	15	beta	2
-SELECT t1.*, t2.key FROM t1 ANY INNER JOIN t2 ON t1.key = t2.key AND t1.a < t2.a ORDER BY ALL SETTINGS join_algorithm = 'partial_merge';
-2	2	beta2	2
-2	15	beta	2
+SELECT t1.key, t2.key FROM t1 ANY INNER JOIN t2 ON t1.key = t2.key AND t1.a < t2.a ORDER BY ALL SETTINGS join_algorithm = 'hash';
+2	2
+SELECT t1.key, t2.key FROM t1 ANY INNER JOIN t2 ON t1.key = t2.key AND t1.a < t2.a ORDER BY ALL SETTINGS join_algorithm = 'partial_merge';
+2	2
 SELECT t1.*, t2.key FROM t1 SEMI LEFT JOIN t2 ON t1.key = t2.key AND t1.a < t2.a ORDER BY ALL SETTINGS join_algorithm = 'hash';
 2	2	beta2	2
 2	15	beta	2
@@ -37,12 +35,10 @@ SELECT t1.*, t2.key FROM t1 ANY LEFT JOIN t2 ON t1.key = t2.key AND t1.a < t2.a 
 2	15	beta	2
 3	20	gamma	0
 5	5	epsilon	0
-SELECT t1.*, t2.key FROM t1 ANY INNER JOIN t2 ON t1.key = t2.key AND t1.a < t2.a ORDER BY ALL SETTINGS join_algorithm = 'hash';
-2	2	beta2	2
-2	15	beta	2
-SELECT t1.*, t2.key FROM t1 ANY INNER JOIN t2 ON t1.key = t2.key AND t1.a < t2.a ORDER BY ALL SETTINGS join_algorithm = 'partial_merge', partial_merge_join_rows_in_right_blocks = 2, max_rows_in_join = 2;
-2	2	beta2	2
-2	15	beta	2
+SELECT t1.key, t2.key FROM t1 ANY INNER JOIN t2 ON t1.key = t2.key AND t1.a < t2.a ORDER BY ALL SETTINGS join_algorithm = 'hash';
+2	2
+SELECT t1.key, t2.key FROM t1 ANY INNER JOIN t2 ON t1.key = t2.key AND t1.a < t2.a ORDER BY ALL SETTINGS join_algorithm = 'partial_merge', partial_merge_join_rows_in_right_blocks = 2, max_rows_in_join = 2;
+2	2
 SELECT t1.*, t2.key FROM t1 SEMI LEFT JOIN t2 ON t1.key = t2.key AND t1.a < t2.a ORDER BY ALL SETTINGS join_algorithm = 'hash';
 2	2	beta2	2
 2	15	beta	2

@@ -13,6 +13,7 @@
         "pt-BR/resources/develop-contribute/build/build",
         "pt-BR/resources/develop-contribute/build/build-osx",
         "pt-BR/resources/develop-contribute/build/build-cross-osx",
+        "pt-BR/resources/develop-contribute/build/build-cross-windows",
         "pt-BR/resources/develop-contribute/build/build-cross-arm",
         "pt-BR/resources/develop-contribute/build/build-cross-riscv",
         "pt-BR/resources/develop-contribute/build/build-cross-s390x",
@@ -23,10 +24,8 @@
     {
       "group": "Native protocol",
       "pages": [
-        "pt-BR/resources/develop-contribute/native-protocol/basics",
-        "pt-BR/resources/develop-contribute/native-protocol/client",
-        "pt-BR/resources/develop-contribute/native-protocol/server",
-        "pt-BR/resources/develop-contribute/native-protocol/columns",
+        "pt-BR/resources/develop-contribute/native-protocol/protocol",
+        "pt-BR/resources/develop-contribute/native-protocol/format",
         "pt-BR/resources/develop-contribute/native-protocol/hash"
       ]
     },
@@ -59,7 +58,6 @@
       ]
     }
   ],
-  "icon": "/images/icons/icon-contribute.svg",
   "item": "Development & contributing",
   "root": "pt-BR/resources/develop-contribute/index"
 }

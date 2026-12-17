@@ -23,13 +23,18 @@ from ..test_tools import TSV
 from google.protobuf.internal.encoder import _VarintBytes
 
 
-def get_kafka_producer(port, serializer, retries):
+def get_kafka_producer(port, serializer=None, retries=15, **kwargs):
+    # The constructor of `KafkaProducer` probes the broker version and gives up with
+    # `NoBrokersAvailable` when a single connection attempt does not complete within
+    # `api_version_auto_timeout_ms` (2 seconds). On a loaded machine that happens to a
+    # healthy broker too, so never construct a producer without retries.
     errors = []
     for _ in range(retries):
         try:
             producer = KafkaProducer(
                 bootstrap_servers="localhost:{}".format(port),
                 value_serializer=serializer,
+                **kwargs,
             )
             logging.debug("Kafka Connection establised: localhost:{}".format(port))
             return producer
@@ -207,10 +212,7 @@ def kafka_produce_protobuf_messages(kafka_cluster, topic, start_index, num_messa
         msg.value = str(i)
         serialized_msg = msg.SerializeToString()
         data = data + _VarintBytes(len(serialized_msg)) + serialized_msg
-    producer = KafkaProducer(
-        bootstrap_servers="localhost:{}".format(kafka_cluster.kafka_port),
-        value_serializer=producer_serializer,
-    )
+    producer = get_kafka_producer(kafka_cluster.kafka_port, producer_serializer)
     producer.send(topic=topic, value=data)
     producer.flush()
     logging.debug(("Produced {} messages for topic {}".format(num_messages, topic)))
@@ -264,10 +266,7 @@ def kafka_produce_protobuf_messages_protobuflist(
     # Wrap with the envelope size prefix
     data = _VarintBytes(len(envelope_body)) + envelope_body
 
-    producer = KafkaProducer(
-        bootstrap_servers="localhost:{}".format(kafka_cluster.kafka_port),
-        value_serializer=producer_serializer,
-    )
+    producer = get_kafka_producer(kafka_cluster.kafka_port, producer_serializer)
     producer.send(topic=topic, value=data)
     producer.flush()
     logging.debug("Produced {} ProtobufList messages for topic {}".format(num_messages, topic))
@@ -276,9 +275,7 @@ def kafka_produce_protobuf_messages_protobuflist(
 def kafka_produce_protobuf_messages_no_delimiters(
     kafka_cluster, topic, start_index, num_messages
 ):
-    producer = KafkaProducer(
-        bootstrap_servers="localhost:{}".format(kafka_cluster.kafka_port)
-    )
+    producer = get_kafka_producer(kafka_cluster.kafka_port)
     for i in range(start_index, start_index + num_messages):
         msg = kafka_pb2.KeyValuePair()
         msg.key = i
@@ -297,10 +294,7 @@ def kafka_produce_protobuf_social(kafka_cluster, topic, start_index, num_message
         msg.timestamp = 1000000 + i
         serialized_msg = msg.SerializeToString()
         data = data + _VarintBytes(len(serialized_msg)) + serialized_msg
-    producer = KafkaProducer(
-        bootstrap_servers="localhost:{}".format(kafka_cluster.kafka_port),
-        value_serializer=producer_serializer,
-    )
+    producer = get_kafka_producer(kafka_cluster.kafka_port, producer_serializer)
     producer.send(topic=topic, value=data)
     producer.flush()
     logging.debug(("Produced {} messages for topic {}".format(num_messages, topic)))
@@ -316,10 +310,7 @@ def kafka_produce_protobuf_transaction_oneof(kafka_cluster, topic, start_index, 
         serialized_msg = tbuy.SerializeToString()
         data = data + _VarintBytes(len(serialized_msg)) + serialized_msg
 
-    producer = KafkaProducer(
-        bootstrap_servers="localhost:{}".format(kafka_cluster.kafka_port),
-        value_serializer=producer_serializer,
-    )
+    producer = get_kafka_producer(kafka_cluster.kafka_port, producer_serializer)
     producer.send(topic=topic, value=data)
     producer.flush()
     logging.debug(("Produced {} messages for topic {}".format(num_messages, topic)))
@@ -339,10 +330,6 @@ def avro_message(value):
         }
     )
     bytes_writer = io.BytesIO()
-    # writer = avro.io.DatumWriter(schema)
-    # encoder = avro.io.BinaryEncoder(bytes_writer)
-    # writer.write(value, encoder)
-
     # DataFileWrite seems to be mandatory to get schema encoded
     writer = avro.datafile.DataFileWriter(bytes_writer, avro.io.DatumWriter(), schema)
     if isinstance(value, list):
@@ -376,6 +363,19 @@ def avro_confluent_message(schema_registry_client, value):
         }
     )
     return serializer.encode_record_with_schema("test_subject", schema, value)
+
+
+def row_binary_message(key, value, declared_size=None):
+    """One `(key UInt64, value String)` row in `RowBinary`. `declared_size` replaces the length
+    prefix of `value`; the reader allocates that much before it reads the string."""
+    size = len(value) if declared_size is None else declared_size
+    prefix = bytearray()
+    while True:
+        byte, size = size & 0x7F, size >> 7
+        prefix.append(byte | (0x80 if size else 0))
+        if not size:
+            break
+    return key.to_bytes(8, "little") + bytes(prefix) + value
 
 
 def create_settings_string(settings):
@@ -444,7 +444,7 @@ def generate_new_create_table_query(
     settings_string = create_settings_string(settings)
     query = f"""CREATE TABLE {database}.{table_name} ({columns_def}) ENGINE = Kafka('{brokers}', '{topic_list}', '{consumer_group}', '{format}', '{row_delimiter}')
 {settings_string}
-SETTINGS allow_experimental_kafka_offsets_storage_in_keeper=1"""
+SETTINGS allow_kafka_offsets_storage_in_keeper=1"""
     logging.debug(f"Generated new create query: {query}")
     return query
 

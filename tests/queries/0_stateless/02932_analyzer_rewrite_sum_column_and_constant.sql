@@ -1,4 +1,3 @@
-SET enable_analyzer=1;
 SET optimize_arithmetic_operations_in_aggregate_functions=1;
 SET optimize_syntax_fuse_functions=0;
 
@@ -211,3 +210,15 @@ EXPLAIN QUERY TREE (SELECT (2 * count(decimal32) - sum(decimal32)) + (3 * count(
 -- { echoOff }
 
 DROP TABLE IF EXISTS test_table;
+
+-- `sum(x +/- c)` is computed in the type `sum(x +/- c)` adds in (#136411, #136943).
+DROP TABLE IF EXISTS sum_accumulation_type;
+CREATE TABLE sum_accumulation_type (i64 Int64, ni64 Nullable(Int64), i128 Int128, f64 Float64, bf16 BFloat16) ENGINE = Memory;
+INSERT INTO sum_accumulation_type VALUES (9223372036854775807, 9223372036854775807, 0, 0, 1073741824), (9223372036854775807, 9223372036854775807, 0, 0, 1073741824);
+-- { echoOn }
+SELECT sum(i64 + 1.), sum(1. + i64), sum(i64 - 1.), sum(1. - i64) FROM sum_accumulation_type;
+SELECT sum(ni64 + 1.), sum(i64 + toInt128(1)) FROM sum_accumulation_type;
+SELECT sum(i128 + 9223372036854775808), sum(9223372036854775808 - i128), sum(f64 + 9223372036854775808), sum(f64 - 9223372036854775808) FROM sum_accumulation_type;
+SELECT sum(bf16 + 1), sum(1 - bf16) FROM sum_accumulation_type;
+-- { echoOff }
+DROP TABLE sum_accumulation_type;

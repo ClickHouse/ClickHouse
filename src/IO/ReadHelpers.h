@@ -28,9 +28,11 @@
 #include <Common/StringUtils.h>
 #include <Common/exp10_i32.h>
 
-#include <Formats/FormatSettings.h>
+#include <Core/Defines.h>
+#include <Core/Names.h>
 
 #include <IO/IsTriviallySerializable.h>
+#include <IO/PeekableReadBuffer.h>
 #include <IO/ReadBuffer.h>
 #include <IO/ReadBufferFromMemory.h>
 #include <IO/VarInt.h>
@@ -41,6 +43,9 @@ static constexpr auto DEFAULT_MAX_STRING_SIZE = 1_GiB;
 namespace DB
 {
 
+struct CSVFormatSettings;
+struct JSONFormatSettings;
+
 template <typename Allocator>
 struct Memory;
 class PeekableReadBuffer;
@@ -48,6 +53,7 @@ class PeekableReadBuffer;
 namespace ErrorCodes
 {
     extern const int CANNOT_PARSE_DATE;
+    extern const int CANNOT_PARSE_NUMBER;
     extern const int CANNOT_PARSE_BOOL;
     extern const int CANNOT_PARSE_DATETIME;
     extern const int CANNOT_PARSE_UUID;
@@ -57,6 +63,7 @@ namespace ErrorCodes
     extern const int TOO_LARGE_STRING_SIZE;
     extern const int TOO_LARGE_ARRAY_SIZE;
     extern const int SIZE_OF_FIXED_STRING_DOESNT_MATCH;
+    extern const int VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE;
 }
 
 /// Helper functions for formatted input.
@@ -70,7 +77,7 @@ inline char parseEscapeSequence(char c)
         case 'b':
             return '\b';
         case 'e':
-            return '\x1B';      /// \e escape sequence is non standard for C and C++ but supported by gcc and clang.
+            return '\x1B';      /// \e escape sequence is non standard for C and C++ but supported by clang.
         case 'f':
             return '\f';
         case 'n':
@@ -147,9 +154,12 @@ inline void readFloatBinary(T & x, ReadBuffer & buf)
     readPODBinary(x, buf);
 }
 
+/// Appends bytes to `s` until it holds `size` of them, extending it only by what the buffer already has.
+template <typename Allocator>
+void readStringGrowing(std::basic_string<char, std::char_traits<char>, Allocator> & s, size_t size, ReadBuffer & buf);
+
 /// Templated on the allocator so this works with both `std::string` and
-/// `StringWithMemoryTracking` (and any other `std::basic_string<char>` with
-/// a custom allocator).
+/// `StringWithMemoryTracking`.
 template <typename Allocator>
 inline void readStringBinary(std::basic_string<char, std::char_traits<char>, Allocator> & s, ReadBuffer & buf, size_t max_string_size = DEFAULT_MAX_STRING_SIZE)
 {
@@ -159,8 +169,8 @@ inline void readStringBinary(std::basic_string<char, std::char_traits<char>, All
     if (size > max_string_size)
         throw Exception(ErrorCodes::TOO_LARGE_STRING_SIZE, "Too large string size.");
 
-    s.resize(size);
-    buf.readStrict(s.data(), size);
+    s.clear();
+    readStringGrowing(s, size, buf);
 }
 
 inline void skipStringBinary(ReadBuffer & buf)
@@ -169,6 +179,10 @@ inline void skipStringBinary(ReadBuffer & buf)
     readVarUInt(size, buf);
     buf.ignore(size);
 }
+
+/// The same as `readStringBinary`, but input that ends before the declared size throws
+/// `ATTEMPT_TO_READ_AFTER_EOF` instead of `CANNOT_READ_ALL_DATA`.
+void readStringBinaryGrowing(String & s, ReadBuffer & buf, size_t max_string_size = DEFAULT_MAX_STRING_SIZE);
 
 /// For historical reasons we store IPv6 as a String
 inline void readIPv6Binary(IPv6 & ip, ReadBuffer & buf)
@@ -186,23 +200,29 @@ inline void readIPv6Binary(IPv6 & ip, ReadBuffer & buf)
     buf.readStrict(reinterpret_cast<char*>(&ip.toUnderType()), size);
 }
 
+/// The element count is read from `buf` and the vector is resized to it before the elements are
+/// read, so where the count comes from an untrusted peer, pass a `max_size` that the data can
+/// plausibly have instead of relying on the default. `max_element_size` bounds the size of a `String` element.
 template <StdVector V>
-void readVectorBinary(V & v, ReadBuffer & buf)
+void readVectorBinary(V & v, ReadBuffer & buf, size_t max_size = DEFAULT_MAX_STRING_SIZE, size_t max_element_size = DEFAULT_MAX_STRING_SIZE)
 {
     using T = typename V::value_type;
 
     size_t size = 0;
     readVarUInt(size, buf);
 
-    if (size > DEFAULT_MAX_STRING_SIZE)
+    if (size > max_size)
         throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE,
-                        "Too large array size (maximum: {})", DEFAULT_MAX_STRING_SIZE);
+                        "Too large array size (maximum: {})", max_size);
 
     v.resize(size);
 
     /// std::vector<bool> is bit-packed and has no contiguous element storage, so it cannot use the bulk path.
     if constexpr (is_trivially_serializable<T> && !std::is_same_v<T, bool>)
         readNBytes(reinterpret_cast<char *>(v.data()), size * sizeof(T), buf);
+    else if constexpr (std::is_same_v<T, String>)
+        for (size_t i = 0; i < size; ++i)
+            readStringBinary(v[i], buf, max_element_size);
     else
         for (size_t i = 0; i < size; ++i)
             readBinary(v[i], buf);
@@ -269,8 +289,22 @@ inline void assertStringCaseInsensitive(const String & s, ReadBuffer & buf)
   * If true, then check all characters in s and throw exception if it doesn't match.
   * If false, then return false, and leave position in buffer unchanged.
   */
-bool checkStringByFirstCharacterAndAssertTheRest(const char * s, ReadBuffer & buf);
-bool checkStringByFirstCharacterAndAssertTheRestCaseInsensitive(const char * s, ReadBuffer & buf);
+bool checkStringByFirstCharacterAndAssertTheRestSlow(const char * s, ReadBuffer & buf);
+bool checkStringByFirstCharacterAndAssertTheRestCaseInsensitiveSlow(const char * s, ReadBuffer & buf);
+
+inline bool checkStringByFirstCharacterAndAssertTheRest(const char * s, ReadBuffer & buf)
+{
+    if (buf.hasPendingData() && *buf.position() != *s)
+        return false;
+    return checkStringByFirstCharacterAndAssertTheRestSlow(s, buf);
+}
+
+inline bool checkStringByFirstCharacterAndAssertTheRestCaseInsensitive(const char * s, ReadBuffer & buf)
+{
+    if (buf.hasPendingData() && !equalsCaseInsensitive(*s, *buf.position()))
+        return false;
+    return checkStringByFirstCharacterAndAssertTheRestCaseInsensitiveSlow(s, buf);
+}
 
 inline bool checkStringByFirstCharacterAndAssertTheRest(const String & s, ReadBuffer & buf)
 {
@@ -401,7 +435,7 @@ void readDoubleQuotedStringWithSQLStyle(String & s, ReadBuffer & buf);
 bool tryReadDoubleQuotedString(String & s, ReadBuffer & buf);
 bool tryReadDoubleQuotedStringWithSQLStyle(String & s, ReadBuffer & buf);
 
-void readJSONString(String & s, ReadBuffer & buf, const FormatSettings::JSON & settings);
+void readJSONString(String & s, ReadBuffer & buf, const JSONFormatSettings & settings);
 
 void readBackQuotedString(String & s, ReadBuffer & buf);
 bool tryReadBackQuotedString(String & s, ReadBuffer & buf);
@@ -421,6 +455,7 @@ void readStringUntilAmpersand(String & s, ReadBuffer & buf);
 void readStringUntilEquals(String & s, ReadBuffer & buf);
 void readStringUntilColon(String & s, ReadBuffer & buf);
 
+void readStringUntilWhitespaceDelimiter(String & s, ReadBuffer & buf);
 
 /** Read string in CSV format.
   * Parsing rules:
@@ -435,17 +470,17 @@ void readStringUntilColon(String & s, ReadBuffer & buf);
   * - if string is in quotes, then it will be read until closing quote,
   *   but sequences of two consecutive quotes are parsed as single quote inside string;
   */
-void readCSVString(String & s, ReadBuffer & buf, const FormatSettings::CSV & settings);
+void readCSVString(String & s, ReadBuffer & buf, const CSVFormatSettings & settings);
 
 /// Differ from readCSVString in that it doesn't remove quotes around field if any.
-void readCSVField(String & s, ReadBuffer & buf, const FormatSettings::CSV & settings);
+void readCSVField(String & s, ReadBuffer & buf, const CSVFormatSettings & settings);
 
 /// Read string in CSV format until the first occurrence of first_delimiter or second_delimiter.
 /// Similar to readCSVString if string is in quotes, we read only data in quotes.
-String readCSVStringWithTwoPossibleDelimiters(PeekableReadBuffer & buf, const FormatSettings::CSV & settings, const String & first_delimiter, const String & second_delimiter);
+String readCSVStringWithTwoPossibleDelimiters(PeekableReadBuffer & buf, const CSVFormatSettings & settings, const String & first_delimiter, const String & second_delimiter);
 
 /// Same as above but includes quotes in the result if any.
-String readCSVFieldWithTwoPossibleDelimiters(PeekableReadBuffer & buf, const FormatSettings::CSV & settings, const String & first_delimiter, const String & second_delimiter);
+String readCSVFieldWithTwoPossibleDelimiters(PeekableReadBuffer & buf, const CSVFormatSettings & settings, const String & first_delimiter, const String & second_delimiter);
 
 /// Read and append result to array of characters.
 template <typename Vector>
@@ -470,14 +505,14 @@ template <typename Vector>
 void readStringUntilEOFInto(Vector & s, ReadBuffer & buf);
 
 template <typename Vector, bool include_quotes = false, bool allow_throw = true>
-void readCSVStringInto(Vector & s, ReadBuffer & buf, const FormatSettings::CSV & settings);
+void readCSVStringInto(Vector & s, ReadBuffer & buf, const CSVFormatSettings & settings);
 
 /// ReturnType is either bool or void. If bool, the function will return false instead of throwing an exception.
 template <typename Vector, typename ReturnType = void>
-ReturnType readJSONStringInto(Vector & s, ReadBuffer & buf, const FormatSettings::JSON & settings);
+ReturnType readJSONStringInto(Vector & s, ReadBuffer & buf, const JSONFormatSettings & settings);
 
 template <typename Vector>
-bool tryReadJSONStringInto(Vector & s, ReadBuffer & buf, const FormatSettings::JSON & settings)
+bool tryReadJSONStringInto(Vector & s, ReadBuffer & buf, const JSONFormatSettings & settings)
 {
     return readJSONStringInto<Vector, bool>(s, buf, settings);
 }
@@ -511,7 +546,7 @@ struct NullOutput
     void append(const char *) {}
     void append(const char *, const char *) {}
     void push_back(char) {} /// NOLINT
-    size_t size() const { return 0; }
+    [[nodiscard]] size_t size() const { return 0; }
 };
 
 template <typename ReturnType>
@@ -645,39 +680,40 @@ inline ReturnType readDateTextImpl(DayNum & date, ReadBuffer & buf, const DateLU
     LocalDate local_date;
 
     if constexpr (throw_exception)
-    {
         readDateTextImpl<ReturnType>(local_date, buf, allowed_delimiters);
+    else if (!readDateTextImpl<ReturnType>(local_date, buf, allowed_delimiters))
+        return false;
+
+    if (saturate_on_overflow)
+    {
+        /// Use saturating versions - makeDayNum saturates out-of-range years, convertToDayNum saturates to 0 or 0xFFFF
         ExtendedDayNum ret = makeDayNum(date_lut, local_date.year(), local_date.month(), local_date.day());
         convertToDayNum(date, ret);
+        return ReturnType(true);
     }
-    else
+
+    auto ret = tryToMakeDayNum(date_lut, local_date.year(), local_date.month(), local_date.day());
+    if (!ret)
     {
-        if (!readDateTextImpl<ReturnType>(local_date, buf, allowed_delimiters))
-            return false;
-
-        if (saturate_on_overflow)
-        {
-            /// Use saturating versions - makeDayNum saturates out-of-range years, convertToDayNum saturates to 0 or 0xFFFF
-            ExtendedDayNum ret = makeDayNum(date_lut, local_date.year(), local_date.month(), local_date.day());
-            convertToDayNum(date, ret);
-        }
+        if constexpr (throw_exception)
+            throw Exception(ErrorCodes::CANNOT_PARSE_DATE, "Cannot parse date");
         else
-        {
-            /// Use non-saturating versions - return false for out-of-range values
-            auto ret = tryToMakeDayNum(date_lut, local_date.year(), local_date.month(), local_date.day());
-            if (!ret)
-                return false;
-
-            if (!tryToConvertToDayNum(date, *ret))
-                return false;
-        }
-
-        return true;
+            return false;
     }
+
+    if (!tryToConvertToDayNum(date, *ret))
+    {
+        if constexpr (throw_exception)
+            throw Exception(ErrorCodes::VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE, "Value {} is out of bounds of type Date", ret->toUnderType());
+        else
+            return false;
+    }
+
+    return ReturnType(true);
 }
 
 template <typename ReturnType = void>
-inline ReturnType readDateTextImpl(ExtendedDayNum & date, ReadBuffer & buf, const DateLUTImpl & date_lut, const char * allowed_delimiters = nullptr)
+inline ReturnType readDateTextImpl(ExtendedDayNum & date, ReadBuffer & buf, const DateLUTImpl & date_lut, const char * allowed_delimiters = nullptr, bool saturate_on_overflow = true)
 {
     static constexpr bool throw_exception = std::is_same_v<ReturnType, void>;
 
@@ -687,6 +723,22 @@ inline ReturnType readDateTextImpl(ExtendedDayNum & date, ReadBuffer & buf, cons
         readDateTextImpl<ReturnType>(local_date, buf, allowed_delimiters);
     else if (!readDateTextImpl<ReturnType>(local_date, buf, allowed_delimiters))
         return false;
+
+    if (!saturate_on_overflow)
+    {
+        /// Every four-digit year fits into Date32, so only a calendar-invalid date can fail here
+        auto ret = tryToMakeDayNum(date_lut, local_date.year(), local_date.month(), local_date.day());
+        if (!ret)
+        {
+            if constexpr (throw_exception)
+                throw Exception(ErrorCodes::CANNOT_PARSE_DATE, "Cannot parse date");
+            else
+                return false;
+        }
+
+        date = *ret;
+        return ReturnType(true);
+    }
 
     /// A calendar-invalid date (e.g. month 13) yields 1900-01-01 (-getDayNumOffsetEpoch(), -25567) for Date32 and 1970-01-01 for Date.
     date = makeDayNum(date_lut, local_date.year(), local_date.month(), local_date.day(), -static_cast<Int32>(getDayNumOffsetEpoch()));
@@ -699,14 +751,14 @@ inline void readDateText(LocalDate & date, ReadBuffer & buf)
     readDateTextImpl<void>(date, buf);
 }
 
-inline void readDateText(DayNum & date, ReadBuffer & buf, const DateLUTImpl & date_lut = DateLUT::instance())
+inline void readDateText(DayNum & date, ReadBuffer & buf, const DateLUTImpl & date_lut = DateLUT::instance(), bool saturate_on_overflow = true)
 {
-    readDateTextImpl<void>(date, buf, date_lut);
+    readDateTextImpl<void>(date, buf, date_lut, nullptr, saturate_on_overflow);
 }
 
-inline void readDateText(ExtendedDayNum & date, ReadBuffer & buf, const DateLUTImpl & date_lut = DateLUT::instance())
+inline void readDateText(ExtendedDayNum & date, ReadBuffer & buf, const DateLUTImpl & date_lut = DateLUT::instance(), bool saturate_on_overflow = true)
 {
-    readDateTextImpl<void>(date, buf, date_lut);
+    readDateTextImpl<void>(date, buf, date_lut, nullptr, saturate_on_overflow);
 }
 
 inline bool tryReadDateText(LocalDate & date, ReadBuffer & buf, const char * allowed_delimiters = nullptr)
@@ -719,9 +771,9 @@ inline bool tryReadDateText(DayNum & date, ReadBuffer & buf, const DateLUTImpl &
     return readDateTextImpl<bool>(date, buf, time_zone, allowed_delimiters, saturate_on_overflow);
 }
 
-inline bool tryReadDateText(ExtendedDayNum & date, ReadBuffer & buf, const DateLUTImpl & time_zone = DateLUT::instance(), const char * allowed_delimiters = nullptr)
+inline bool tryReadDateText(ExtendedDayNum & date, ReadBuffer & buf, const DateLUTImpl & time_zone = DateLUT::instance(), const char * allowed_delimiters = nullptr, bool saturate_on_overflow = true)
 {
-    return readDateTextImpl<bool>(date, buf, time_zone, allowed_delimiters);
+    return readDateTextImpl<bool>(date, buf, time_zone, allowed_delimiters, saturate_on_overflow);
 }
 
 UUID parseUUID(std::span<const UInt8> src);
@@ -856,6 +908,23 @@ inline T parseFromStringWithoutAssertEOF(std::string_view str)
 template <typename ReturnType = void, bool dt64_mode = false>
 ReturnType readDateTimeTextFallback(time_t & datetime, ReadBuffer & buf, const DateLUTImpl & date_lut, const char * allowed_date_delimiters = nullptr, const char * allowed_time_delimiters = nullptr, bool saturate_on_overflow = true);
 
+/// A digit-only timestamp is read as a plain integer, so its range has to be checked separately
+template <typename ReturnType, bool dt64_mode>
+inline ReturnType checkParsedDateTimeRange(time_t datetime [[maybe_unused]], bool saturate_on_overflow [[maybe_unused]])
+{
+    if constexpr (!dt64_mode)
+    {
+        if (!saturate_on_overflow && (datetime < 0 || datetime > static_cast<Int64>(UINT32_MAX)))
+        {
+            if constexpr (std::is_same_v<ReturnType, void>)
+                throw Exception(ErrorCodes::VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE, "Value {} is out of bounds of type DateTime", datetime);
+            else
+                return false;
+        }
+    }
+    return ReturnType(true);
+}
+
 template <typename ReturnType = void, bool t64_mode = false>
 ReturnType readTimeTextFallback(time_t & time, ReadBuffer & buf, const DateLUTImpl & date_lut, const char * allowed_date_delimiters = nullptr, const char * allowed_time_delimiters = nullptr);
 
@@ -928,8 +997,9 @@ inline ReturnType readDateTimeTextImpl(time_t & datetime, ReadBuffer & buf, cons
                 second = (s[17] - '0') * 10 + (s[18] - '0');
             }
 
-            if constexpr (throw_exception)
+            if (saturate_on_overflow)
             {
+                /// Use saturating version - makeDateTime saturates out-of-range years
                 if (unlikely(year == 0))
                     datetime = 0;
                 else
@@ -937,30 +1007,29 @@ inline ReturnType readDateTimeTextImpl(time_t & datetime, ReadBuffer & buf, cons
             }
             else
             {
-                if (saturate_on_overflow)
+                /// Use non-saturating version - report out-of-range values instead of clamping them
+                auto datetime_maybe = tryToMakeDateTime(date_lut, year, month, day, hour, minute, second);
+                if (!datetime_maybe)
                 {
-                    /// Use saturating version - makeDateTime saturates out-of-range years
-                    if (unlikely(year == 0))
-                        datetime = 0;
+                    if constexpr (throw_exception)
+                        throw Exception(ErrorCodes::CANNOT_PARSE_DATETIME, "Cannot parse datetime");
                     else
-                        datetime = makeDateTime(date_lut, year, month, day, hour, minute, second);
-                }
-                else
-                {
-                    /// Use non-saturating version - return false for out-of-range values
-                    auto datetime_maybe = tryToMakeDateTime(date_lut, year, month, day, hour, minute, second);
-                    if (!datetime_maybe)
                         return false;
+                }
 
-                    /// For usual DateTime check if value is within supported range
-                    if constexpr (!dt64_mode)
+                /// For usual DateTime check if value is within supported range
+                if constexpr (!dt64_mode)
+                {
+                    if (*datetime_maybe < 0 || *datetime_maybe > static_cast<Int64>(UINT32_MAX))
                     {
-                        if (*datetime_maybe < 0 || *datetime_maybe > static_cast<Int64>(UINT32_MAX))
+                        if constexpr (throw_exception)
+                            throw Exception(ErrorCodes::VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE, "Value {} is out of bounds of type DateTime", *datetime_maybe);
+                        else
                             return false;
                     }
-
-                    datetime = *datetime_maybe;
                 }
+
+                datetime = *datetime_maybe;
             }
 
             if (dt_long)
@@ -970,19 +1039,111 @@ inline ReturnType readDateTimeTextImpl(time_t & datetime, ReadBuffer & buf, cons
 
             return ReturnType(true);
         }
-        /// Why not readIntTextUnsafe? Because for needs of AdFox, parsing of unix timestamp with leading zeros is supported: 000...NNNN.
-        return readIntTextImpl<time_t, ReturnType, ReadIntTextCheckOverflow::CHECK_OVERFLOW>(datetime, buf);
+        if constexpr (throw_exception)
+            readIntTextImpl<time_t, ReturnType, ReadIntTextCheckOverflow::CHECK_OVERFLOW>(datetime, buf);
+        else if (!readIntTextImpl<time_t, ReturnType, ReadIntTextCheckOverflow::CHECK_OVERFLOW>(datetime, buf))
+            return false;
+
+        return checkParsedDateTimeRange<ReturnType, dt64_mode>(datetime, saturate_on_overflow);
     }
     return readDateTimeTextFallback<ReturnType, dt64_mode>(datetime, buf, date_lut, allowed_date_delimiters, allowed_time_delimiters, saturate_on_overflow);
+}
+
+template <typename ReturnType = void, bool t64_mode = false>
+inline ReturnType readTimeTextImpl(time_t & time, ReadBuffer & buf, const DateLUTImpl & date_lut,
+                                    const char * allowed_date_delimiters = nullptr,
+                                    const char * allowed_time_delimiters = nullptr);
+
+/// The value is cut off by the end of the buffer, so copy it and parse the copy. Out of line to keep the in-buffer path small.
+template <typename ReturnType, bool t64_mode>
+NO_INLINE ReturnType readTimeTextSplit(time_t & time, ReadBuffer & buf, int negative_multiplier, const DateLUTImpl & date_lut,
+                             const char * allowed_date_delimiters, const char * allowed_time_delimiters)
+{
+    static constexpr bool throw_exception = std::is_same_v<ReturnType, void>;
+
+    /// Look ahead past the buffer end, then consume only what the value takes, as if it were all in the buffer.
+    if (auto * peekable = dynamic_cast<PeekableReadBuffer *>(&buf))
+    {
+        PeekableReadBufferCheckpoint checkpoint(*peekable);
+        char lookahead[9];
+        size_t lookahead_size = 0;
+        while (lookahead_size < sizeof(lookahead) && !peekable->eof()
+            && (isNumericASCII(*peekable->position()) || isSymbolIn(*peekable->position(), allowed_time_delimiters)))
+        {
+            lookahead[lookahead_size] = *peekable->position();
+            ++lookahead_size;
+            ++peekable->position();
+        }
+        peekable->rollbackToCheckpoint();
+
+        ReadBufferFromMemory lookahead_buf(lookahead, lookahead_size);
+        if constexpr (throw_exception)
+            readTimeTextImpl<ReturnType, t64_mode>(time, lookahead_buf, date_lut, allowed_date_delimiters, allowed_time_delimiters);
+        else if (!readTimeTextImpl<ReturnType, t64_mode>(time, lookahead_buf, date_lut, allowed_date_delimiters, allowed_time_delimiters))
+            return false;
+
+        peekable->ignore(lookahead_buf.position() - lookahead);
+        time *= negative_multiplier;
+        return ReturnType(true);
+    }
+
+    /// hhh:mm:ss. Copy at most this, so a field delimiter after the value (like ':' in CustomSeparated) is left unread.
+    char token[9];
+    size_t token_size = 0;
+    auto copy_digits = [&](size_t max_digits)
+    {
+        for (size_t i = 0; i < max_digits && !buf.eof() && isNumericASCII(*buf.position()); ++i)
+        {
+            token[token_size] = *buf.position();
+            ++token_size;
+            ++buf.position();
+        }
+    };
+
+    copy_digits(3);
+    for (size_t group = 0; group < 2 && !buf.eof() && isSymbolIn(*buf.position(), allowed_time_delimiters); ++group)
+    {
+        /// Take the delimiter only if two digits follow it. If they are past the end of the buffer, assume they are digits.
+        const char * pos = buf.position();
+        const char * end = buf.buffer().end();
+        if ((pos + 1 < end && !isNumericASCII(pos[1])) || (pos + 2 < end && !isNumericASCII(pos[2])))
+            break;
+
+        token[token_size] = *pos;
+        ++token_size;
+        ++buf.position();
+        copy_digits(2);
+    }
+
+    ReadBufferFromMemory token_buf(token, token_size);
+    if constexpr (throw_exception)
+        readTimeTextImpl<ReturnType, t64_mode>(time, token_buf, date_lut, allowed_date_delimiters, allowed_time_delimiters);
+    else if (!readTimeTextImpl<ReturnType, t64_mode>(time, token_buf, date_lut, allowed_date_delimiters, allowed_time_delimiters))
+        return false;
+
+    if (token_buf.position() != token + token_size)
+    {
+        /// Otherwise the Time64 caller reads the fraction after the failed value, as for -.5
+        while (!buf.eof() && *buf.position() == '.')
+            ++buf.position();
+
+        if constexpr (throw_exception)
+            throw Exception(ErrorCodes::CANNOT_PARSE_DATETIME, "Cannot parse Time {}", std::string_view(token, token_size));
+        else
+            return false;
+    }
+
+    time *= negative_multiplier;
+    return ReturnType(true);
 }
 
 /** In hhh:mm:ss format, according to specified time zone.
   * As an exception, also supported parsing of unix timestamp in form of decimal number.
   */
-template <typename ReturnType = void, bool t64_mode = false>
+template <typename ReturnType, bool t64_mode>
 inline ReturnType readTimeTextImpl(time_t & time, ReadBuffer & buf, const DateLUTImpl & date_lut,
-                                    const char * allowed_date_delimiters = nullptr,
-                                    const char * allowed_time_delimiters = nullptr)
+                                    const char * allowed_date_delimiters,
+                                    const char * allowed_time_delimiters)
 {
     static constexpr bool throw_exception = std::is_same_v<ReturnType, void>;
 
@@ -1039,6 +1200,17 @@ inline ReturnType readTimeTextImpl(time_t & time, ReadBuffer & buf, const DateLU
     /// Optimistic path, when whole value is in buffer.
     const char * s = buf.position();
     const char * buf_end = buf.buffer().end();
+
+    /// A value can be split only by the end of a buffer that has at most hhh:mm:ss left. In-memory buffers hold the whole value.
+    if (buf_end - s <= 9 && !buf.isMemoryBuffer())
+    {
+        const char * token_end = s;
+        while (token_end < buf_end && (isNumericASCII(*token_end) || isSymbolIn(*token_end, allowed_time_delimiters)))
+            ++token_end;
+
+        if (token_end == buf_end)
+            return readTimeTextSplit<ReturnType, t64_mode>(time, buf, negative_multiplier, date_lut, allowed_date_delimiters, allowed_time_delimiters);
+    }
 
     // Additional safety check for buffer boundaries
     size_t available_bytes = buf_end - s;
@@ -1232,6 +1404,11 @@ inline ReturnType readDateTimeTextImpl(DateTime64 & datetime64, UInt32 scale, Re
                 negative_fraction_multiplier = -1;
             }
         }
+        /// A negative timestamp with a zero whole part, e.g. `-0.5`, has its sign only in the text.
+        else if (is_negative_timestamp && components.whole == 0 && components.fractional != 0)
+        {
+            negative_fraction_multiplier = -1;
+        }
     }
     /// 253402300800 is the time_t value for 10000-01-01 UTC (a bit over the last year supported by DateTime64).
     /// A whole-seconds value at or above it cannot be a date (DateTime64 goes up to 9999), so it is interpreted
@@ -1396,9 +1573,9 @@ inline ReturnType readTimeTextImpl(Time64 & time64, UInt32 scale, ReadBuffer & b
     return ReturnType(is_ok);
 }
 
-inline void readDateTimeText(time_t & datetime, ReadBuffer & buf, const DateLUTImpl & time_zone = DateLUT::instance())
+inline void readDateTimeText(time_t & datetime, ReadBuffer & buf, const DateLUTImpl & time_zone = DateLUT::instance(), bool saturate_on_overflow = true)
 {
-    readDateTimeTextImpl<void>(datetime, buf, time_zone);
+    readDateTimeTextImpl<void>(datetime, buf, time_zone, nullptr, nullptr, saturate_on_overflow);
 }
 
 inline void readTimeText(time_t & datetime, ReadBuffer & buf, const DateLUTImpl & time_zone = DateLUT::instance())
@@ -1436,16 +1613,19 @@ inline bool tryReadTime64Text(Time64 & time64, UInt32 scale, ReadBuffer & buf, c
     return readTimeTextImpl<bool>(time64, scale, buf, date_lut, allowed_date_delimiters, allowed_time_delimiters);
 }
 
+/// Whether the whole `text` is a `DateTime64` value, so that a conversion to `Date` can ignore its time of day.
+bool isDateTimeText(std::string_view text);
+
 /// Reading a `DateTime`/`DateTime64` column from an unquoted number in the `JSON`, `Values` and similar text
 /// formats (see `SerializationDateTime`/`SerializationDateTime64`). The number is a Unix timestamp (seconds
 /// since the epoch, with optional sub-second precision for `DateTime64`), consistent with `CAST`,
 /// `toDateTime64` and the `Values` format. Parsing stops at the first character that is not part of the
 /// number (e.g. the `,` or `}` following the value in JSON). The `AsRawValue` variants implement the legacy
 /// behavior, where the number is the raw underlying value.
-void readDateTimeAsNumber(time_t & x, ReadBuffer & buf);
-bool tryReadDateTimeAsNumber(time_t & x, ReadBuffer & buf);
-void readDateTimeAsRawValue(time_t & x, ReadBuffer & buf);
-bool tryReadDateTimeAsRawValue(time_t & x, ReadBuffer & buf);
+void readDateTimeAsNumber(time_t & x, ReadBuffer & buf, bool saturate_on_overflow = true);
+bool tryReadDateTimeAsNumber(time_t & x, ReadBuffer & buf, bool saturate_on_overflow = true);
+void readDateTimeAsRawValue(time_t & x, ReadBuffer & buf, bool saturate_on_overflow = true);
+bool tryReadDateTimeAsRawValue(time_t & x, ReadBuffer & buf, bool saturate_on_overflow = true);
 
 void readDateTime64AsNumber(DateTime64 & x, UInt32 scale, ReadBuffer & buf);
 bool tryReadDateTime64AsNumber(DateTime64 & x, UInt32 scale, ReadBuffer & buf);
@@ -1667,8 +1847,8 @@ inline void readText(T & x, ReadBuffer & buf) { readFloatTextPrecise(x, buf); }
 
 inline void readText(String & x, ReadBuffer & buf) { readEscapedString(x, buf); }
 
-inline void readText(DayNum & x, ReadBuffer & buf, const DateLUTImpl & time_zone = DateLUT::instance()) { readDateText(x, buf, time_zone); }
-inline bool tryReadText(DayNum & x, ReadBuffer & buf, const DateLUTImpl & time_zone = DateLUT::instance()) { return tryReadDateText(x, buf, time_zone); }
+inline void readText(DayNum & x, ReadBuffer & buf, const DateLUTImpl & time_zone = DateLUT::instance(), bool saturate_on_overflow = true) { readDateText(x, buf, time_zone, saturate_on_overflow); }
+inline bool tryReadText(DayNum & x, ReadBuffer & buf, const DateLUTImpl & time_zone = DateLUT::instance(), bool saturate_on_overflow = true) { return tryReadDateText(x, buf, time_zone, nullptr, saturate_on_overflow); }
 
 inline void readText(LocalDate & x, ReadBuffer & buf) { readDateText(x, buf); }
 inline bool tryReadText(LocalDate & x, ReadBuffer & buf) { return tryReadDateText(x, buf); }
@@ -1794,7 +1974,7 @@ inline ReturnType readCSVSimple(T & x, ReadBuffer & buf)
 
 // standalone overload for dates: to avoid instantiating DateLUTs while parsing other types
 template <typename T, typename ReturnType = void>
-inline ReturnType readCSVSimple(T & x, ReadBuffer & buf, const DateLUTImpl & time_zone)
+inline ReturnType readCSVSimple(T & x, ReadBuffer & buf, const DateLUTImpl & time_zone, bool saturate_on_overflow = true)
 {
     static constexpr bool throw_exception = std::is_same_v<ReturnType, void>;
 
@@ -1811,8 +1991,8 @@ inline ReturnType readCSVSimple(T & x, ReadBuffer & buf, const DateLUTImpl & tim
         ++buf.position();
 
     if constexpr (throw_exception)
-        readText(x, buf, time_zone);
-    else if (!tryReadText(x, buf, time_zone))
+        readText(x, buf, time_zone, saturate_on_overflow);
+    else if (!tryReadText(x, buf, time_zone, saturate_on_overflow))
         return ReturnType(false);
 
     if (maybe_quote == '\'' || maybe_quote == '\"')
@@ -1840,8 +2020,8 @@ inline bool tryReadCSV(T & x, ReadBuffer & buf)
     return readCSVSimple<T, bool>(x, buf);
 }
 
-inline void readCSV(String & x, ReadBuffer & buf, const FormatSettings::CSV & settings) { readCSVString(x, buf, settings); }
-inline bool tryReadCSV(String & x, ReadBuffer & buf, const FormatSettings::CSV & settings)
+inline void readCSV(String & x, ReadBuffer & buf, const CSVFormatSettings & settings) { readCSVString(x, buf, settings); }
+inline bool tryReadCSV(String & x, ReadBuffer & buf, const CSVFormatSettings & settings)
 {
     x.clear();
     readCSVStringInto<String, false, false>(x, buf, settings);
@@ -1853,8 +2033,8 @@ inline bool tryReadCSV(LocalDate & x, ReadBuffer & buf) { return readCSVSimple<L
 
 inline void readCSV(DayNum & x, ReadBuffer & buf) { readCSVSimple(x, buf); }
 inline bool tryReadCSV(DayNum & x, ReadBuffer & buf) { return readCSVSimple<DayNum, bool>(x, buf); }
-inline void readCSV(DayNum & x, ReadBuffer & buf, const DateLUTImpl & time_zone) { readCSVSimple(x, buf, time_zone); }
-inline bool tryReadCSV(DayNum & x, ReadBuffer & buf, const DateLUTImpl & time_zone) { return readCSVSimple<DayNum, bool>(x, buf, time_zone); }
+inline void readCSV(DayNum & x, ReadBuffer & buf, const DateLUTImpl & time_zone, bool saturate_on_overflow = true) { readCSVSimple(x, buf, time_zone, saturate_on_overflow); }
+inline bool tryReadCSV(DayNum & x, ReadBuffer & buf, const DateLUTImpl & time_zone, bool saturate_on_overflow = true) { return readCSVSimple<DayNum, bool>(x, buf, time_zone, saturate_on_overflow); }
 
 inline void readCSV(LocalDateTime & x, ReadBuffer & buf) { readCSVSimple(x, buf); }
 inline bool tryReadCSV(LocalDateTime & x, ReadBuffer & buf) { return readCSVSimple<LocalDateTime, bool>(x, buf); }
@@ -1887,7 +2067,8 @@ void readBinary(V & x, ReadBuffer & buf)
     readVarUInt(size, buf);
 
     if (size > DEFAULT_MAX_STRING_SIZE)
-        throw Poco::Exception("Too large vector size.");
+        throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE,
+                        "Too large array size {} (maximum: {})", size, DEFAULT_MAX_STRING_SIZE);
 
     x.resize(size);
     for (size_t i = 0; i < size; ++i)
@@ -1959,8 +2140,8 @@ inline void skipWhitespaceIfAny(ReadBuffer & buf, bool one_line = false)
 }
 
 /// Skips json value.
-void skipJSONField(ReadBuffer & buf, std::string_view name_of_field, const FormatSettings::JSON & settings);
-bool trySkipJSONField(ReadBuffer & buf, std::string_view name_of_field, const FormatSettings::JSON & settings);
+void skipJSONField(ReadBuffer & buf, std::string_view name_of_field, const JSONFormatSettings & settings);
+bool trySkipJSONField(ReadBuffer & buf, std::string_view name_of_field, const JSONFormatSettings & settings);
 
 
 /** Read serialized exception.
@@ -2020,24 +2201,40 @@ inline void readTextWithSizeSuffix(T & x, ReadBuffer & buf) { readText(x, buf); 
 template <is_integer T>
 inline void readTextWithSizeSuffix(T & x, ReadBuffer & buf)
 {
-    readIntText(x, buf);
+    const auto number_start = buf.count();
+    readIntText<ReadIntTextCheckOverflow::CHECK_OVERFLOW>(x, buf);
     if (buf.eof())
         return;
 
+    const bool has_digits = buf.count() != number_start;
     /// Updates x depending on the suffix
-    auto finish = [&buf, &x] (UInt64 base, int power_of_two) mutable
+    auto finish = [&buf, &x, has_digits] (UInt64 base, int power_of_two) mutable
     {
         ++buf.position();
+        UInt64 multiplier = 0;
         if (buf.eof())
         {
-            x *= base; /// For decimal suffixes, such as k, M, G etc.
+            multiplier = base; /// For decimal suffixes, such as k, M, G etc.
         }
         else if (*buf.position() == 'i')
         {
-            x = (x << power_of_two); // NOLINT /// For binary suffixes, such as ki, Mi, Gi, etc.
+            multiplier = 1ULL << power_of_two; /// For binary suffixes, such as ki, Mi, Gi, etc.
             ++buf.position();
         }
-        return;
+        else
+            return;
+
+        if (!has_digits)
+            throwNumberWithoutDigits();
+        if (x == 0)
+            return;
+
+        /// The multiplier can be wider than T (e.g. 'T' or 'Ti' for a 32-bit setting).
+        bool overflow = false;
+        if constexpr (sizeof(T) < sizeof(UInt64))
+            overflow = multiplier > static_cast<UInt64>(std::numeric_limits<T>::max());
+        if (overflow || common::mulOverflow(x, static_cast<T>(multiplier), x))
+            throw Exception(ErrorCodes::CANNOT_PARSE_NUMBER, "Overflow while parsing a number with a size suffix");
     };
 
     switch (*buf.position())
@@ -2123,20 +2320,10 @@ inline bool tryParse(T & res, std::string_view s)
 
 
 /** Skip UTF-8 BOM if it is under cursor.
-  * As BOM is usually located at start of stream, and buffer size is usually larger than three bytes,
-  *  the function expects, that all three bytes of BOM is fully in buffer (otherwise it don't skip anything).
+  * If BOM is split between buffers, it is skipped only for PeekableReadBuffer,
+  *  because other buffers cannot return to the start of BOM if it is not there.
   */
-inline void skipBOMIfExists(ReadBuffer & buf)
-{
-    if (!buf.eof()
-        && buf.position() + 3 < buf.buffer().end()
-        && buf.position()[0] == '\xEF'
-        && buf.position()[1] == '\xBB'
-        && buf.position()[2] == '\xBF')
-    {
-        buf.position() += 3;
-    }
-}
+void skipBOMIfExists(ReadBuffer & buf);
 
 
 /// Skip to next character after next \n. If no \n in stream, skip to end.
@@ -2167,7 +2354,17 @@ void saveUpToPosition(ReadBuffer & in, Memory<Allocator<false>> & memory, char *
   * of our buffer and the current cursor in the end of the buffer. When we call eof() it calls next().
   * And this function can fill the buffer with new data, so we will lose the data from previous buffer state.
   */
-bool loadAtPosition(ReadBuffer & in, Memory<Allocator<false>> & memory, char * & current);
+bool loadAtPositionSlow(ReadBuffer & in, Memory<Allocator<false>> & memory, char * & current);
+
+inline bool loadAtPosition(ReadBuffer & in, Memory<Allocator<false>> & memory, char * & current)
+{
+    chassert(current <= in.buffer().end());
+
+    if (current < in.buffer().end())
+        return true;
+
+    return loadAtPositionSlow(in, memory, current);
+}
 
 /// Skip data until start of the next row or eof (the end of row is determined by two delimiters:
 /// row_after_delimiter and row_between_delimiter).
@@ -2181,8 +2378,8 @@ ReturnType readQuotedFieldInto(Vector & s, ReadBuffer & buf);
 void readQuotedField(String & s, ReadBuffer & buf);
 bool tryReadQuotedField(String & s, ReadBuffer & buf);
 
-void readJSONField(String & s, ReadBuffer & buf, const FormatSettings::JSON & settings);
-bool tryReadJSONField(String & s, ReadBuffer & buf, const FormatSettings::JSON & settings);
+void readJSONField(String & s, ReadBuffer & buf, const JSONFormatSettings & settings);
+bool tryReadJSONField(String & s, ReadBuffer & buf, const JSONFormatSettings & settings);
 
 void readTSVField(String & s, ReadBuffer & buf);
 void readTSVFieldCRLF(String & s, ReadBuffer & buf);
