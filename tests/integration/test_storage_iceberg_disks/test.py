@@ -110,6 +110,9 @@ def generate_cluster_def(common_path, port, azure_container):
     <remote_url_allow_hosts>
         <host>azurite1</host>
     </remote_url_allow_hosts>
+    <access_control_improvements>
+        <enable_read_write_grants>1</enable_read_write_grants>
+    </access_control_improvements>
 </clickhouse>
 """
         )
@@ -522,3 +525,31 @@ def test_azure_disk_client_rebuilt_only_on_change(started_cluster):
         instance.query("SYSTEM RELOAD CONFIG")
 
     instance.query(f"DROP TABLE {ch_table} SYNC")
+
+
+def test_azure_disk_requires_the_whole_source_grant(started_cluster):
+    # A disk adds its key prefix, which the URL does not name, so a filtered `AZURE` grant does not
+    # allow a data lake function over it: only the grant on the whole source does.
+    instance = started_cluster.instances["node1"]
+    spark = started_cluster.spark_session
+    TABLE_NAME = f"test_azure_disk_grant_{get_uuid_str()}"
+    write_iceberg_from_df(spark, generate_data(spark, 0, 100), TABLE_NAME)
+    default_upload_directory(
+        started_cluster,
+        "azure",
+        f"/iceberg_data/default/{TABLE_NAME}/",
+        f"/iceberg_data/default/{TABLE_NAME}/",
+    )
+    storage_path = f"var/lib/clickhouse/user_files/iceberg_data/default/{TABLE_NAME}"
+    query = f"SELECT count() FROM icebergAzure(path = '{storage_path}', SETTINGS disk = 'disk_azure_common')"
+    user = f"u_{TABLE_NAME}"
+    instance.query(f"CREATE USER {user}")
+    try:
+        instance.query(f"GRANT CREATE TEMPORARY TABLE ON *.* TO {user}")
+        instance.query(f"GRANT READ ON AZURE('.*') TO {user}")
+        error = instance.query_and_get_error(query, user=user)
+        assert "ACCESS_DENIED" in error and "READ ON AZURE" in error, error
+        instance.query(f"GRANT READ ON AZURE TO {user}")
+        assert instance.query(query, user=user) == "100\n"
+    finally:
+        instance.query(f"DROP USER IF EXISTS {user}")
