@@ -1636,7 +1636,8 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
         if (create.storage && create.storage->engine && StorageFactory::instance().refusesColumnCodecs(create.storage->engine->name))
         {
             /// `Default` in a copied codec stands for a default codec of the table that stores the data, which an `Alias` or
-            /// a materialized view forwards to.
+            /// a materialized view forwards to. A source that does not compress the data itself, e.g. `Merge` or
+            /// `Distributed`, does not tell which codec that is, so it may be an encrypting one.
             StoragePtr source_storage = as_storage;
             std::unordered_set<const IStorage *> visited_storages;
             while (source_storage && visited_storages.insert(source_storage.get()).second)
@@ -1654,6 +1655,10 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
                 const auto source_metadata = merge_tree_data->getInMemoryMetadataPtr(getContext(), false);
                 source_default_codecs = merge_tree_data->getPossibleCompressionCodecsForParts(source_metadata);
             }
+#if USE_SSL
+            else if (!source_storage || !StorageFactory::instance().appliesColumnCodecs(source_storage->getName()))
+                source_default_codecs = {CompressionCodecFactory::instance().get("AES_128_GCM_SIV")};
+#endif
 
             for (const auto & column : as_storage_metadata->getColumns())
             {

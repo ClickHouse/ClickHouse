@@ -302,6 +302,12 @@ bool StorageFactory::refusesColumnCodecs(const String & engine_name) const
     return it != storages.end() && !it->second.features.applies_column_codecs && !it->second.features.stores_no_table_data;
 }
 
+bool StorageFactory::appliesColumnCodecs(const String & engine_name) const
+{
+    auto it = storages.find(engine_name);
+    return it != storages.end() && it->second.features.applies_column_codecs;
+}
+
 
 void StorageFactory::checkColumnCodecsAreApplied(const String & engine_name, const ColumnsDescription & columns,
     LoadingStrictnessLevel mode, const ASTCreateQuery & query, const ContextPtr & local_context) const

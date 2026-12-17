@@ -45,10 +45,12 @@ CREATE TABLE t_mt_dynamic (x Dynamic CODEC(FirstApplicable(T64, ZSTD))) ENGINE =
 CREATE TABLE t_mt_default (x UInt64 CODEC(Delta, Default)) ENGINE = MergeTree ORDER BY tuple();
 CREATE TABLE t_as_dynamic AS t_mt_dynamic ENGINE = File(JSONEachRow);
 CREATE TABLE t_as_default AS t_mt_default ENGINE = StripeLog;
+CREATE TABLE t_merge_zstd AS t_mt_zstd ENGINE = Merge(currentDatabase(), '^t_mt_zstd$');
+CREATE TABLE t_as_merge AS t_merge_zstd ENGINE = StripeLog;
 INSERT INTO t_as_stripelog VALUES (1, 'a', 2);
 SELECT * FROM t_as_stripelog;
 SELECT name, create_table_query LIKE '%CODEC%' FROM system.tables
-WHERE database = currentDatabase() AND name IN ('t_as_stripelog', 't_as_copied_engine', 't_as_s3', 't_as_kafka', 't_as_sub', 't_as_dynamic', 't_as_default')
+WHERE database = currentDatabase() AND name IN ('t_as_stripelog', 't_as_copied_engine', 't_as_s3', 't_as_kafka', 't_as_merge', 't_as_sub', 't_as_dynamic', 't_as_default')
 ORDER BY name;
 CREATE TABLE t_mt_first_aes (s String CODEC(FirstApplicable(T64, AES_128_GCM_SIV))) ENGINE = MergeTree ORDER BY tuple();
 CREATE TABLE t_mt_sub_aes (k UInt64, p Tuple(a String, b String), CODEC p.a (AES_128_GCM_SIV)) ENGINE = MergeTree ORDER BY k;
@@ -75,6 +77,13 @@ CREATE MATERIALIZED VIEW t_mv_default_aes (x UInt64 CODEC(Delta, Default)) ENGIN
 CREATE TABLE t_as AS t_mv_default_aes ENGINE = File(TSV); -- { serverError ILLEGAL_COLUMN }
 CREATE MATERIALIZED VIEW t_mv_to_alias TO t_alias_default_aes (x UInt64 CODEC(Delta, Default)) AS SELECT x FROM t_mt_default_aes;
 CREATE TABLE t_as AS t_mv_to_alias ENGINE = File(TSV); -- { serverError ILLEGAL_COLUMN }
+-- A source that does not compress the data itself, such as `Merge` or `Distributed`, does not tell what `Default` stands for.
+CREATE TABLE t_merge_default_aes AS t_mt_default_aes ENGINE = Merge(currentDatabase(), '^t_mt_default_aes$');
+CREATE TABLE t_as AS t_merge_default_aes ENGINE = File(TSV); -- { serverError ILLEGAL_COLUMN }
+CREATE TABLE t_distributed_default_aes AS t_mt_default_aes ENGINE = Distributed(test_shard_localhost, currentDatabase(), t_mt_default_aes);
+CREATE TABLE t_as AS t_distributed_default_aes ENGINE = File(TSV); -- { serverError ILLEGAL_COLUMN }
+CREATE TABLE t_merge_default AS t_mt_default ENGINE = Merge(currentDatabase(), '^t_mt_default$');
+CREATE TABLE t_as AS t_merge_default ENGINE = StripeLog; -- { serverError ILLEGAL_COLUMN }
 
 -- A TimeSeries table generates no codecs for an inner table of these engines, and refuses a declared one.
 SET allow_experimental_time_series_table = 1;
@@ -116,6 +125,9 @@ SELECT create_table_query LIKE '%CODEC(AES_128_GCM_SIV)%' FROM system.tables WHE
 
 DROP TABLE t_mv_to_alias;
 DROP TABLE t_mv_default_aes;
+DROP TABLE t_merge_default;
+DROP TABLE t_distributed_default_aes;
+DROP TABLE t_merge_default_aes;
 DROP TABLE t_alias_default_aes;
 DROP TABLE t_mt_recompress_aes;
 DROP TABLE t_mt_default_aes;
@@ -129,6 +141,8 @@ DROP TABLE t_mt_default;
 DROP TABLE t_mt_dynamic;
 DROP TABLE t_as_sub;
 DROP TABLE t_as_kafka;
+DROP TABLE t_as_merge;
+DROP TABLE t_merge_zstd;
 DROP TABLE t_as_s3;
 DROP TABLE t_as_copied_engine;
 DROP TABLE t_as_stripelog;

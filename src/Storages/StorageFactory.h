@@ -155,6 +155,9 @@ public:
     /// Whether the engine stores table data without applying column codecs, so it refuses them.
     [[nodiscard]] bool refusesColumnCodecs(const String & engine_name) const;
 
+    /// Whether `engine_name` is a registered engine that compresses the data it stores with the column codecs.
+    [[nodiscard]] bool appliesColumnCodecs(const String & engine_name) const;
+
     /// Throw if a stored column has a codec and the engine refuses column codecs.
     void checkColumnCodecsAreApplied(const String & engine_name, const ColumnsDescription & columns) const;
 
