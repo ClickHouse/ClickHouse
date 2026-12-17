@@ -1227,6 +1227,9 @@ struct FormatImpl<DataTypeDecimal<FieldType>>
 
 ColumnUInt8::MutablePtr copyNullMap(ColumnPtr col);
 
+/// Creates the `Nullable` result of a conversion. The null map is not kept if it has no NULLs.
+ColumnPtr createNullableResult(IColumn::MutablePtr col_to, ColumnUInt8::MutablePtr null_map);
+
 
 /// Generic conversion of any type to String or FixedString via serialization to text.
 template <typename StringColumnType>
@@ -1265,7 +1268,7 @@ struct ConvertImplGenericToString
         }
 
         if (result_type->isNullable() && null_map)
-            return ColumnNullable::create(std::move(col_to), std::move(null_map));
+            return createNullableResult(std::move(col_to), std::move(null_map));
         return col_to;
     }
 };
@@ -1522,26 +1525,21 @@ struct ConvertThroughParsingImpl
     static constexpr bool to_time64 = std::is_same_v<ToDataType, DataTypeTime64>;
     static constexpr bool to_decimal = IsDataTypeDecimal<ToDataType> && !(to_datetime64 || to_time64);
 
-    static bool isAllRead(ReadBuffer & in)
+    static bool isAllRead(ReadBufferFromMemory & in)
     {
         const auto * parsed_end = in.position();
 
         /// In case of FixedString, skip zero padding at the end.
         if constexpr (std::is_same_v<FromDataType, DataTypeFixedString>)
         {
-            while (!in.eof())
-            {
-                char * pos = in.position();
-                char * end = in.buffer().end();
-                while (pos < end && *pos == 0)
-                    ++pos;
-                in.position() = pos;
-                if (pos != end)
-                    break;
-            }
+            char * pos = in.position();
+            char * end = in.buffer().end();
+            while (pos < end && *pos == 0)
+                ++pos;
+            in.position() = pos;
         }
 
-        if (in.eof())
+        if (!in.hasPendingData())
             return true;
 
         /// Special case, that allows to parse string with DateTime or DateTime64 as Date or Date32.
@@ -3384,7 +3382,7 @@ struct ConvertTypesImpl
                 write_buffer.finalize();
 
                 if (null_map)
-                    return ColumnNullable::create(std::move(col_to), std::move(null_map));
+                    return createNullableResult(std::move(col_to), std::move(null_map));
                 return col_to;
             }
             else
@@ -3429,7 +3427,7 @@ struct ConvertTypesImpl
 
                 data_to.resize(offset_to);
                 if (result_type->isNullable() && null_map)
-                    return ColumnNullable::create(std::move(col_to), std::move(null_map));
+                    return createNullableResult(std::move(col_to), std::move(null_map));
                 return col_to;
             }
             else
@@ -3484,7 +3482,7 @@ struct ConvertTypesImpl
                 write_buffer.finalize();
 
                 if (null_map)
-                    return ColumnNullable::create(std::move(col_to), std::move(null_map));
+                    return createNullableResult(std::move(col_to), std::move(null_map));
                 return col_to;
             }
             else
@@ -3786,7 +3784,7 @@ struct ConvertImplGenericFromString
         auto serialization = data_type_to.getDefaultSerialization();
         std::optional<NullMapView> null_map;
         if (column_nullable)
-            null_map = column_nullable->getNullMapData();
+            null_map = column_nullable->tryGetNullMapData();
 
         executeImpl(column_from, *res, *serialization, input_rows_count, null_map, result_type.get(), settings);
         return res;
@@ -4105,7 +4103,7 @@ inline bool renderingCollapsesDistinctValues(const DataTypePtr & type, const For
 }
 
 template <typename ToDataType, typename Name, typename MonotonicityImpl>
-class FunctionConvert final : public IFunction
+class FunctionConvert : public IFunction
 {
 public:
     using Monotonic = MonotonicityImpl;
@@ -4139,6 +4137,8 @@ public:
     {
         return name;
     }
+
+    [[nodiscard]] const FunctionConvertSettings & getSettings() const { return settings; }
 
     void updateHash(SipHash & hash) const override { settings.updateHash(hash); }
 
@@ -4327,18 +4327,21 @@ public:
 
                             continue;
                         }
+                        const auto & arg_nullable = assert_cast<const ColumnNullable &>(*arg.column);
+                        if (!arg_nullable.hasNullMap())
+                            continue;
                         if (result_null_map)
                         {
                             MutableColumnPtr mut = IColumn::mutate(std::move(result_null_map));
                             auto & result_null_map_data = assert_cast<ColumnUInt8 &>(*mut).getData();
-                            const auto & null_map = assert_cast<const ColumnNullable &>(*arg.column).getNullMapData();
+                            NullMapView null_map = *arg_nullable.tryGetNullMapData();
                             for (size_t i = 0; i < input_rows_count; ++i)
                                 result_null_map_data[i] |= null_map[i];
                             result_null_map = std::move(mut);
                         }
                         else
                         {
-                            result_null_map = assert_cast<const ColumnNullable &>(*arg.column).getNullMapColumnPtr();
+                            result_null_map = arg_nullable.tryGetNullMapColumnPtr();
                         }
                     }
                     else if (isDynamic(*arg.type))
@@ -4915,11 +4918,25 @@ public:
         return res;
     }
 
-    template <typename FromDataType, typename ConvertToDataType>
+    template <typename FromDataType, typename ConvertToDataType, ConvertFromStringParsingMode mode = parsing_mode>
     [[nodiscard]] ColumnPtr parse(
         const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count, UInt32 scale [[maybe_unused]]) const
     {
-        using Convert = ConvertThroughParsing<FromDataType, ConvertToDataType, exception_mode, parsing_mode>;
+        /// Same as in ConvertImpl: toDateTimeOrNull and similar functions parse according to cast_string_to_date_time_mode, like toDateTime.
+        if constexpr (mode == ConvertFromStringParsingMode::Basic && has_best_effort_parsing_modes<ConvertToDataType>)
+        {
+            switch (settings.cast_string_to_date_time_mode)
+            {
+                case FormatSettings::DateTimeInputFormat::Basic:
+                    break;
+                case FormatSettings::DateTimeInputFormat::BestEffort:
+                    return parse<FromDataType, ConvertToDataType, ConvertFromStringParsingMode::BestEffort>(arguments, result_type, input_rows_count, scale);
+                case FormatSettings::DateTimeInputFormat::BestEffortUS:
+                    return parse<FromDataType, ConvertToDataType, ConvertFromStringParsingMode::BestEffortUS>(arguments, result_type, input_rows_count, scale);
+            }
+        }
+
+        using Convert = ConvertThroughParsing<FromDataType, ConvertToDataType, exception_mode, mode>;
 
         /// Only the decimal types (`DateTime64` and `Time64` are among them) take the scale. Without it, the other types
         /// share the code with the conversions of `CAST` and of the functions that throw an exception, which do not pass it.
@@ -5676,7 +5693,11 @@ struct ToStringMonotonicity
         if (const auto * low_cardinality_type = checkAndGetDataType<DataTypeLowCardinality>(type_ptr))
             type_ptr = low_cardinality_type->getDictionaryType().get();
 
-        /// Order on enum values (which is the order on integers) is completely arbitrary in respect to the order on strings.
+        if (const auto * nullable_type = checkAndGetDataType<DataTypeNullable>(type_ptr))
+            type_ptr = nullable_type->getNestedType().get();
+
+        /// Enum values are ordered by their numeric codes.
+        /// Their string labels need not have the same order.
         if (WhichDataType(*type_ptr).isEnum())
             return not_monotonic;
 

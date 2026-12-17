@@ -18,8 +18,8 @@
 
 
 #include "Poco/SAX/Locator.h"
+#include <cstddef>
 #include "Poco/XML/XML.h"
-#include "Poco/XML/XMLStream.h"
 #include "Poco/XML/XMLString.h"
 
 
@@ -110,7 +110,7 @@ namespace XML
         /// Return the current error handler.
 
         void parse(InputSource * pInputSource);
-        /// Parse an XML document from the given InputSource.
+        /// Parse an XML document from the input of the given InputSource.
 
         void parse(const char * pBuffer, std::size_t size);
         /// Parses an XML document from the given buffer.
