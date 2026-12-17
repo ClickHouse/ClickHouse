@@ -275,3 +275,40 @@ INSERT INTO `t` VALUES (6,'A\ZB');
 /* comment */ COMMIT;
 INSERT INTO `t` VALUES (7,'A\ZB');
 $$) ORDER BY id;
+
+-- A statement for another table can assign a user variable too.
+SELECT hex(s) FROM format(MySQLDump, 's String', $$SET @mode='';
+INSERT INTO other VALUES (@mode:='NO_BACKSLASH_ESCAPES');
+SET sql_mode=@mode;
+INSERT INTO t VALUES ('A\ZB');$$)
+SETTINGS input_format_mysql_dump_table_name='t';
+
+SELECT id, hex(s) FROM format(MySQLDump, 'id Int32, s String', $$SET @mode='';
+INSERT INTO `t` VALUES (1,'A\ZB');
+INSERT INTO `other` VALUES (@mode:='NO_BACKSLASH_ESCAPES');
+SET sql_mode=@mode;
+INSERT INTO `t` VALUES (2,'A\ZB');
+SET sql_mode='', @mode='';
+REPLACE INTO `other` VALUES (@mode:='NO_BACKSLASH_ESCAPES');
+SET sql_mode=@mode;
+INSERT INTO `t` VALUES (3,'A\ZB');
+SET sql_mode='', @mode='';
+INSERT INTO `other` VALUES ('@mode');
+SET sql_mode=@mode;
+INSERT INTO `t` VALUES (4,'A\ZB');
+SET sql_mode='NO_BACKSLASH_ESCAPES';
+INSERT INTO `other` VALUES ('C:\');
+INSERT INTO `t` VALUES (5,'A\ZB');
+$$) ORDER BY id;
+
+-- Schema inference reads the statements with the same sql_mode.
+SELECT hex(c1) FROM format(MySQLDump, $$SET sql_mode='NO_BACKSLASH_ESCAPES';
+SET @p='C:\';
+INSERT INTO t VALUES ('A\ZB');$$);
+
+SELECT c1, hex(c2) FROM format(MySQLDump, $$INSERT INTO `t` VALUES (1,'A\ZB');
+SET sql_mode='NO_BACKSLASH_ESCAPES';
+INSERT INTO `other` VALUES ('C:\');
+SET @p='C:\';
+INSERT INTO `t` VALUES (2,'A\ZB');
+$$) ORDER BY c1;

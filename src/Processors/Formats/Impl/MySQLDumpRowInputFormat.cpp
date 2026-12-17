@@ -169,7 +169,8 @@ static void copyQuotedString(ReadBuffer & in, String * text, bool backslash_esca
 
 /// Copy the code of a statement after `SET` up to its `;`, or of a versioned comment up to its `*/`, without them. As in MySQL,
 /// a quoted string or a comment can contain them, and a versioned comment is code in a statement but a comment in a versioned comment.
-static void copyStatement(ReadBuffer & in, String * text, bool until_end_of_comment, bool backslash_escapes)
+/// `names_variable` is set if the code has a `@` outside quoted strings and comments.
+static void copyStatement(ReadBuffer & in, String * text, bool until_end_of_comment, bool backslash_escapes, bool * names_variable = nullptr)
 {
     auto append = [&](char c)
     {
@@ -179,7 +180,7 @@ static void copyStatement(ReadBuffer & in, String * text, bool until_end_of_comm
 
     while (!in.eof())
     {
-        char * pos = find_first_symbols<';', '*', '\'', '"', '`', '/', '#', '-'>(in.position(), in.buffer().end());
+        char * pos = find_first_symbols<';', '*', '\'', '"', '`', '/', '#', '-', '@'>(in.position(), in.buffer().end());
         if (text)
             text->append(in.position(), pos);
         in.position() = pos;
@@ -194,7 +195,9 @@ static void copyStatement(ReadBuffer & in, String * text, bool until_end_of_comm
             return;
 
         append(c);
-        if (c == '\'')
+        if (c == '@' && names_variable)
+            *names_variable = true;
+        else if (c == '\'')
             copyQuotedString<'\''>(in, text, backslash_escapes);
         else if (c == '"')
             copyQuotedString<'"'>(in, text, backslash_escapes);
@@ -260,11 +263,6 @@ static String readUntilEndOfQuery(ReadBuffer & in)
 
     skipWhitespaceIfAny(in);
     return result;
-}
-
-static void skipQuery(ReadBuffer & in)
-{
-    readUntilEndOfQuery(in);
 }
 
 namespace
@@ -709,7 +707,7 @@ void applySetStatement(std::string_view text, const SetStatement & statement, si
 }
 
 /// Read a versioned comment after its `/*!`, e.g. `/*!40101 SET NAMES utf8mb4 */`, and apply it if it is a `SET` statement.
-static void readVersionedComment(ReadBuffer & in, MySQLDumpSession * session)
+static void readVersionedComment(ReadBuffer & in, MySQLDumpSession & session)
 {
     String code;
     while (code.size() < 6 && !in.eof() && isNumericASCII(*in.position()))
@@ -725,17 +723,15 @@ static void readVersionedComment(ReadBuffer & in, MySQLDumpSession * session)
     const auto [version_length, runs] = readCommentVersion(code);
     code.erase(0, version_length);
 
-    const std::optional<bool> backslash_escapes = session ? session->state.backslash_escapes : true;
-    copyStatement(in, session ? &code : nullptr, /*until_end_of_comment=*/ true, backslash_escapes != false);
-    if (!session)
-        return;
+    const std::optional<bool> backslash_escapes = session.state.backslash_escapes;
+    copyStatement(in, &code, /*until_end_of_comment=*/ true, backslash_escapes != false);
 
     SetStatement statement = tokenizeSetStatement(code, /*inside_versioned_comment=*/ true, backslash_escapes);
     if (statement.tokens.empty())
         return;
     if (!statement.tokens[0].isWord("set"))
     {
-        applyOtherStatement(statement.tokens[0].text, statement.tokens, *session);
+        applyOtherStatement(statement.tokens[0].text, statement.tokens, session);
         return;
     }
 
@@ -743,15 +739,15 @@ static void readVersionedComment(ReadBuffer & in, MySQLDumpSession * session)
     skipWhitespaceIfAny(in);
     if (!in.eof() && *in.position() != ';')
     {
-        forgetSession(*session);
+        forgetSession(session);
         return;
     }
     statement.certain = statement.certain && runs;
-    applySetStatement(code, statement, 1, *session);
+    applySetStatement(code, statement, 1, session);
 }
 
 static bool skipUntilRowStartedWithOneOfKeywords(
-    const UnorderedSetWithMemoryTracking<String> & keywords, ReadBuffer & in, String * keyword_out = nullptr, MySQLDumpSession * session = nullptr)
+    const UnorderedSetWithMemoryTracking<String> & keywords, ReadBuffer & in, String & keyword_out, MySQLDumpSession & session)
 {
     while (true)
     {
@@ -781,23 +777,20 @@ static bool skipUntilRowStartedWithOneOfKeywords(
             boost::to_lower(keyword);
             if ((in.eof() || isWhitespaceASCII(*in.position())) && keywords.contains(keyword))
             {
-                if (keyword_out)
-                    *keyword_out = keyword;
+                keyword_out = keyword;
 
                 /// Note that position in the buffer is located after keyword.
                 return true;
             }
 
             String text;
-            const std::optional<bool> backslash_escapes = session ? session->state.backslash_escapes : true;
-            copyStatement(in, session ? &text : nullptr, /*until_end_of_comment=*/ false, backslash_escapes != false);
-            if (!session)
-                continue;
+            const std::optional<bool> backslash_escapes = session.state.backslash_escapes;
+            copyStatement(in, &text, /*until_end_of_comment=*/ false, backslash_escapes != false);
             const SetStatement statement = tokenizeSetStatement(text, /*inside_versioned_comment=*/ false, backslash_escapes);
             if (keyword == "set")
-                applySetStatement(text, statement, 0, *session);
+                applySetStatement(text, statement, 0, session);
             else
-                applyOtherStatement(keyword, statement.tokens, *session);
+                applyOtherStatement(keyword, statement.tokens, session);
         }
     }
 }
@@ -950,7 +943,7 @@ static void tryReadColumnNames(ReadBuffer & in, Names * column_names)
 }
 
 static MySQLQueryType skipToInsertOrCreateQuery(
-    String & table_name, ReadBuffer & in, bool skip_create_query = false, MySQLDumpSession * session = nullptr)
+    String & table_name, ReadBuffer & in, bool skip_create_query, MySQLDumpSession & session)
 {
     String current_table_name;
     String keyword;
@@ -962,7 +955,7 @@ static MySQLQueryType skipToInsertOrCreateQuery(
 
     do
     {
-        if (!skipUntilRowStartedWithOneOfKeywords(keywords, in, &keyword, session))
+        if (!skipUntilRowStartedWithOneOfKeywords(keywords, in, keyword, session))
             return MySQLQueryType::NONE;
 
         skipWhitespaceIfAny(in);
@@ -984,8 +977,12 @@ static MySQLQueryType skipToInsertOrCreateQuery(
             table_name = current_table_name;
         else if (current_table_name != table_name)
         {
-            /// The keyword scan splits at spaces, so it must start at a statement: skip the rest of this one.
-            skipQuery(in);
+            /// The keyword scan splits at spaces, so it must start at a statement: skip the rest of this one. It is not copied,
+            /// because it can be large, so a user variable that it names makes every saved variable unknown.
+            bool names_variable = false;
+            copyStatement(in, nullptr, /*until_end_of_comment=*/ false, session.state.backslash_escapes != false, &names_variable);
+            if (names_variable)
+                session.variables.clear();
         }
     } while (current_table_name != table_name);
 
@@ -993,7 +990,7 @@ static MySQLQueryType skipToInsertOrCreateQuery(
     return type;
 }
 
-static bool skipToInsertQuery(String & table_name, ReadBuffer & in, MySQLDumpSession * session = nullptr)
+static bool skipToInsertQuery(String & table_name, ReadBuffer & in, MySQLDumpSession & session)
 {
     return skipToInsertOrCreateQuery(table_name, in, true, session) != MySQLQueryType::NONE;
 }
@@ -1197,7 +1194,7 @@ static void readQuotedBytes(
     throw Exception(ErrorCodes::CANNOT_PARSE_QUOTED_STRING, "Cannot parse quoted string: expected closing quote");
 }
 
-static void skipEndOfInsertQueryIfNeeded(ReadBuffer & in, String & table_name, MySQLDumpSession * session = nullptr)
+static void skipEndOfInsertQueryIfNeeded(ReadBuffer & in, String & table_name, MySQLDumpSession & session)
 {
     skipWhitespaceIfAny(in);
     if (!in.eof() && *in.position() == ';')
@@ -1210,7 +1207,7 @@ static void skipEndOfInsertQueryIfNeeded(ReadBuffer & in, String & table_name, M
     }
 }
 
-static void skipEndOfRow(ReadBuffer & in, String & table_name, MySQLDumpSession * session = nullptr)
+static void skipEndOfRow(ReadBuffer & in, String & table_name, MySQLDumpSession & session)
 {
     skipWhitespaceIfAny(in);
     assertChar(')', in);
@@ -1236,9 +1233,9 @@ static void readFirstCreateAndInsertQueries(
     String & table_name,
     NamesAndTypesList & structure_from_create,
     Names & column_names,
+    MySQLDumpSession & session,
     const BlockNameMap * header_names = nullptr,
-    NameSet * bit_columns = nullptr,
-    MySQLDumpSession * session = nullptr)
+    NameSet * bit_columns = nullptr)
 {
     auto type = skipToInsertOrCreateQuery(table_name, in, false, session);
     bool insert_query_present = type == MySQLQueryType::INSERT;
@@ -1285,7 +1282,7 @@ void MySQLDumpRowInputFormat::readPrefix()
     NamesAndTypesList structure_from_create;
     Names column_names;
     NameSet bit_columns;
-    readFirstCreateAndInsertQueries(*in, table_name, structure_from_create, column_names, &column_indexes_by_names, &bit_columns, &session);
+    readFirstCreateAndInsertQueries(*in, table_name, structure_from_create, column_names, session, &column_indexes_by_names, &bit_columns);
 
     if (!column_names.empty() && format_settings.mysql_dump.map_column_names)
         column_mapping->addColumns(column_names, column_indexes_by_names, format_settings);
@@ -1322,7 +1319,7 @@ bool MySQLDumpRowInputFormat::readRow(MutableColumns & columns, RowReadExtension
         else
             skipField();
     }
-    skipEndOfRow(*in, table_name, &session);
+    skipEndOfRow(*in, table_name, session);
 
     column_mapping->insertDefaultsForNotSeenColumns(columns, types, ext.read_columns);
 
@@ -1339,7 +1336,7 @@ size_t MySQLDumpRowInputFormat::countRows(size_t max_block_size)
     while (!in->eof() && num_rows < max_block_size)
     {
         ValuesBlockInputFormat::skipToNextRow(in, 1, 0);
-        skipEndOfInsertQueryIfNeeded(*in, table_name, &session);
+        skipEndOfInsertQueryIfNeeded(*in, table_name, session);
         ++num_rows;
     }
 
@@ -1430,7 +1427,7 @@ NamesAndTypesList MySQLDumpSchemaReader::readSchema()
 {
     NamesAndTypesList structure_from_create;
     Names names;
-    readFirstCreateAndInsertQueries(in, table_name, structure_from_create, names);
+    readFirstCreateAndInsertQueries(in, table_name, structure_from_create, names, session);
 
     if (!structure_from_create.empty())
         return structure_from_create;
@@ -1459,7 +1456,7 @@ std::optional<DataTypes> MySQLDumpSchemaReader::readRowAndGetDataTypes()
         auto type = tryInferDataTypeByEscapingRule(value, format_settings, FormatSettings::EscapingRule::Quoted);
         data_types.push_back(std::move(type));
     }
-    skipEndOfRow(in, table_name);
+    skipEndOfRow(in, table_name, session);
     return data_types;
 }
 
