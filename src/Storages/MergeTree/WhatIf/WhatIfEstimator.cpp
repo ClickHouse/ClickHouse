@@ -16,6 +16,7 @@
 #include <Interpreters/PreparedSets.h>
 #include <Interpreters/ProcessList.h>
 #include <Processors/QueryPlan/CreatingSetsStep.h>
+#include <Processors/QueryPlan/MaterializingCTEStep.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
@@ -92,14 +93,34 @@ std::vector<ReadFromMergeTree *> collectReadSteps(const QueryPlan::Node * root)
     return steps;
 }
 
+/// the optimizer adds the plans of materialized CTEs below `MaterializingCTEsStep`, after its first input
+void collectMaterializedCTEReads(const QueryPlan::Node * node, std::vector<ReadFromMergeTree *> & reads)
+{
+    const bool materializing = typeid_cast<const MaterializingCTEsStep *>(node->step.get()) != nullptr;
+    for (size_t i = 0; i < node->children.size(); ++i)
+    {
+        if (materializing && i > 0)
+            collectReadSteps(node->children[i], reads, /* skip_sets */ false);
+        else
+            collectMaterializedCTEReads(node->children[i], reads);
+    }
+}
+
 /// the projection half of a read that the optimizer split, as only some parts have the projection it chose
-ReadFromMergeTree * findProjectionHalfOfSplitRead(const std::vector<ReadFromMergeTree *> & read_steps, size_t reads_before_optimization)
+ReadFromMergeTree * findProjectionHalfOfSplitRead(
+    const QueryPlan::Node * root, const std::vector<ReadFromMergeTree *> & read_steps, size_t reads_before_optimization)
 {
     /// a union or a self-join has two reads before optimization too
     if (read_steps.size() != 2 || reads_before_optimization != 1)
         return nullptr;
 
-    /// the optimizer adds the plan of a materialized CTE under `MaterializingCTEsStep`, and that plan can read another table
+    /// a materialized CTE gets its plan during optimization, and a read in that plan is a read of its own
+    std::vector<ReadFromMergeTree *> cte_reads;
+    collectMaterializedCTEReads(root, cte_reads);
+    for (const auto * step : read_steps)
+        if (std::ranges::find(cte_reads, step) != cte_reads.end())
+            return nullptr;
+
     if (read_steps[0]->getMergeTreeData().getStorageID() != read_steps[1]->getMergeTreeData().getStorageID())
         return nullptr;
 
@@ -493,7 +514,7 @@ WhatIfResult estimateHypotheticalObjects(
             "EXPLAIN WHATIF requires a query reading from a MergeTree family table");
     }
 
-    auto * projection_read = findProjectionHalfOfSplitRead(read_steps, reads_before_optimization);
+    auto * projection_read = findProjectionHalfOfSplitRead(plan.getRootNode(), read_steps, reads_before_optimization);
 
     if (read_steps.size() > 1 && !projection_read)
         throw Exception(ErrorCodes::NOT_IMPLEMENTED,
