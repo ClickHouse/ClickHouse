@@ -28,6 +28,7 @@
 #include <csignal>
 #include <limits>
 #include <optional>
+#include <utility>
 #include <vector>
 
 using namespace DB;
@@ -1299,7 +1300,12 @@ TEST(TimeSeriesRateToGridStreaming, CancelStreamingEmissionAndRetry)
         streaming->addRawSamples(*state, *ts, *values, 0, samples.size(), true);
         streaming->finishExternalBucket(*state);
         auto out = fn->getResultType()->createColumn();
-        out->insert(Array{Float64{42}});
+        /// Even an empty series can be appended to a large all-non-null result.
+        const size_t prefix_size = long_window ? 1 : 65536;
+        Array prefix;
+        for (size_t i = 0; i < prefix_size; ++i)
+            prefix.emplace_back(static_cast<Float64>(i + 42));
+        out->insert(prefix);
         auto & array = typeid_cast<ColumnArray &>(*out);
         auto & nullable = typeid_cast<ColumnNullable &>(array.getData());
         ASSERT_TRUE(nullable.dropNullMapIfNoNulls());
@@ -1322,10 +1328,12 @@ TEST(TimeSeriesRateToGridStreaming, CancelStreamingEmissionAndRetry)
             expected = evaluateMaterialized<UInt32, Float64>(fn, {samples}, true);
         }
         ASSERT_EQ(out->size(), 1u);
-        ASSERT_EQ(array.getOffsets().back(), 1u);
-        ASSERT_EQ(nullable.size(), 1u);
+        ASSERT_EQ(array.getOffsets().back(), prefix_size);
+        ASSERT_EQ(nullable.size(), prefix_size);
         ASSERT_FALSE(nullable.hasNullMap());
-        expectGridBitIdentical(extractGridRow(*out), {42.});
+        const auto & restored = std::as_const(nullable).getNestedColumn();
+        for (size_t i = 0; i < prefix_size; ++i)
+            ASSERT_EQ(restored.getFloat64(i), static_cast<Float64>(i + 42));
         streaming->insertStreamingResultInto(*state, *out);
         ASSERT_EQ(out->size(), 2u);
         expectGridBitIdentical(extractGridRow(*out, 1), extractGridRow(*expected));

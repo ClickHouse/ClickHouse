@@ -466,8 +466,10 @@ public:
             /// The writer grows offsets, values and nulls separately. A checkpoint restores
             /// all three sizes, but not the absence of a lazily materialized null map.
             to.rollback(*checkpoint);
-            if (!had_null_map)
-                nullable.dropNullMapIfNoNulls();
+            /// The restored prefix had no nulls. Do not rescan it or ask the mutable
+            /// accessor to allocate a map if materialization itself failed.
+            if (!had_null_map && nullable.hasNullMap())
+                nullable.getNullMapColumnPtr() = nullptr;
             throw;
         }
     }
