@@ -21,6 +21,7 @@
 #include <Coordination/KeeperLogStore.h>
 #include <Coordination/KeeperStateMachine.h>
 #include <Coordination/KeeperStateManager.h>
+#include <Coordination/KeeperReconfiguration.h>
 #include <Coordination/RaftServerConfig.h>
 
 #include <Coordination/WriteBufferFromNuraftBuffer.h>
@@ -31,6 +32,7 @@
 #include <Common/ZooKeeper/KeeperException.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/ZooKeeper/ZooKeeperIO.h>
+#include <Common/Config/ConfigHelper.h>
 #include <Common/logger_useful.h>
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
@@ -42,7 +44,6 @@
 
 #include <future>
 #include <limits>
-#include <sstream>
 #include <thread>
 #include <vector>
 
@@ -72,8 +73,7 @@ TEST(CoordinationSettingsValidation, RejectZeroBatchSizes)
 {
     auto load = [](const std::string & xml)
     {
-        std::istringstream stream(xml); // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-        Poco::AutoPtr<Poco::Util::XMLConfiguration> config = new Poco::Util::XMLConfiguration(stream);
+        Poco::AutoPtr<Poco::Util::XMLConfiguration> config = DB::ConfigHelper::createFromXMLString(xml);
         DB::CoordinationSettings settings;
         settings.loadFromConfig("keeper_server.coordination_settings", *config);
     };
@@ -105,11 +105,10 @@ TEST(CoordinationSettingsValidation, RemoteDiskStreamingRequiresChunks)
 {
     auto load = [](const std::string & chunk_size_setting)
     {
-        std::istringstream stream( // STYLE_CHECK_ALLOW_STD_STRING_STREAM
+        Poco::AutoPtr<Poco::Util::XMLConfiguration> config = DB::ConfigHelper::createFromXMLString(
             "<clickhouse><keeper_server><coordination_settings>"
             "<snapshot_transfer_remote_disk_streaming>true</snapshot_transfer_remote_disk_streaming>"
             + chunk_size_setting + "</coordination_settings></keeper_server></clickhouse>");
-        Poco::AutoPtr<Poco::Util::XMLConfiguration> config = new Poco::Util::XMLConfiguration(stream);
         DB::CoordinationSettings settings;
         settings.loadFromConfig("keeper_server.coordination_settings", *config);
     };
@@ -124,8 +123,7 @@ TEST(CoordinationSettingsValidation, CommitProfilerRequiresSamplingProfiler)
 {
     auto load = [](const std::string & xml)
     {
-        std::istringstream stream(xml); // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-        Poco::AutoPtr<Poco::Util::XMLConfiguration> config = new Poco::Util::XMLConfiguration(stream);
+        Poco::AutoPtr<Poco::Util::XMLConfiguration> config = DB::ConfigHelper::createFromXMLString(xml);
         DB::CoordinationSettings settings;
         settings.loadFromConfig("keeper_server.coordination_settings", *config);
     };
@@ -205,8 +203,7 @@ TEST(CoordinationSettingsParse, NuraftSnapshotSyncCtxTimeout)
 {
     auto load = [](const std::string & xml)
     {
-        std::istringstream stream(xml); // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-        Poco::AutoPtr<Poco::Util::XMLConfiguration> config = new Poco::Util::XMLConfiguration(stream);
+        Poco::AutoPtr<Poco::Util::XMLConfiguration> config = DB::ConfigHelper::createFromXMLString(xml);
         DB::CoordinationSettings settings;
         settings.loadFromConfig("keeper_server.coordination_settings", *config);
         return settings[DB::CoordinationSetting::nuraft_snapshot_sync_ctx_timeout_ms].totalMilliseconds();
@@ -240,8 +237,7 @@ TEST(CoordinationSettingsParse, SnapshotZstdCompressionLevel)
 {
     auto load = [](const std::string & xml)
     {
-        std::istringstream stream(xml); // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-        Poco::AutoPtr<Poco::Util::XMLConfiguration> config = new Poco::Util::XMLConfiguration(stream);
+        Poco::AutoPtr<Poco::Util::XMLConfiguration> config = DB::ConfigHelper::createFromXMLString(xml);
         DB::CoordinationSettings settings;
         settings.loadFromConfig("keeper_server.coordination_settings", *config);
         return static_cast<Int64>(settings[DB::CoordinationSetting::snapshot_zstd_compression_level]);
@@ -265,8 +261,7 @@ TEST(CoordinationSettingsParse, BuildRaftParams)
 {
     auto build = [](const std::string & xml)
     {
-        std::istringstream stream(xml); // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-        Poco::AutoPtr<Poco::Util::XMLConfiguration> config = new Poco::Util::XMLConfiguration(stream);
+        Poco::AutoPtr<Poco::Util::XMLConfiguration> config = DB::ConfigHelper::createFromXMLString(xml);
         DB::CoordinationSettings settings;
         settings.loadFromConfig("keeper_server.coordination_settings", *config);
         return DB::buildRaftParams(settings, getLogger("CoordinationSettingsParse"));
@@ -366,6 +361,17 @@ TEST_P(CoordinationTest, RaftServerClusterConfigParse)
     EXPECT_EQ(
         parse("server.1=host:80,server.2=host:81"),
         (Servers{Cfg{1, "host:80"}, Cfg{2, "host:81"}}));
+}
+
+TEST_P(CoordinationTest, ReconfigPriorityUpdateSerialize)
+{
+    auto config = std::make_shared<nuraft::cluster_config>();
+    config->get_servers().push_back(nuraft::cs_new<nuraft::srv_config>(1, 0, "host:80", "", false, 1));
+    config->get_servers().push_back(nuraft::cs_new<nuraft::srv_config>(2, 0, "host:81", "", false, 1));
+
+    auto updates = DB::joiningToClusterUpdates(config, "server.2=host:81;participant;5");
+    ASSERT_EQ(updates.size(), 1);
+    EXPECT_EQ(DB::serializeClusterConfig(config, updates), "server.2=host:81;participant;5\nserver.1=host:80;participant;1");
 }
 
 TEST_P(CoordinationTest, BuildTest)
@@ -2507,8 +2513,7 @@ struct DispatcherFixture
                 <id>1</id><hostname>localhost</hostname><port>44444</port>
             </server></raft_configuration>
         </keeper_server></clickhouse>)";
-        std::stringstream stream(xml); // NOLINT(readability-isolate-declaration)
-        config = new Poco::Util::XMLConfiguration(stream);
+        config = DB::ConfigHelper::createFromXMLString(xml);
 
         keeper_context = ::makeKeeperContext(false, std::move(settings));
         keeper_context->setLogDisk(std::make_shared<DB::DiskLocal>("LogDisk", dir.path));

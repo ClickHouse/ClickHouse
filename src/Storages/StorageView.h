@@ -49,11 +49,20 @@ public:
     /// or use an outer predicate to analyze the indexes of the tables behind it.
     /// A plain projection of a `MergeTree` table hides no rows unless the view's context has a row policy on it,
     /// or the invoker has a row policy on the view itself, so it stays transparent.
+    /// No view is sealed when `sql_security_view_isolation` is `transparent` in the view's own context.
     bool isSealed(const StorageInMemoryMetadata & metadata, const ContextPtr & context) const;
+
+    /// The same for a caller that has already built the context the query of the view runs with
+    /// (see `StorageInMemoryMetadata::getSQLSecurityOverriddenContext`), which is not cheap to build.
+    bool isSealed(const StorageInMemoryMetadata & metadata, const ContextPtr & context, const ContextPtr & view_context) const;
 
     /// A sealed view hides nothing from a query that runs with the identity of the view's own query (its definer,
     /// with the definer's default roles), so such a query reads it transparently.
     bool isReadByDefiner(const StorageInMemoryMetadata & metadata, const ContextPtr & context) const;
+
+    /// `EXPLAIN` shows the plan of the query, so there a view that runs with other privileges and is transparent otherwise
+    /// is sealed as well if the user may not see its plan.
+    bool isSealedOnlyForExplain(const StorageInMemoryMetadata & metadata, const ContextPtr & context) const;
 
     /// If this is a trivial view over a Distributed table, returns the underlying StorageDistributed.
     /// Returns nullptr otherwise.

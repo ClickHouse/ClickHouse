@@ -1519,13 +1519,11 @@ using AliasMap = UnorderedMapWithMemoryTracking<std::string_view, std::string_vi
             } \
             bool isValueChanged(const Data & data, size_t index) const \
             { \
-                const auto & fi = field_infos[index]; \
-                return fi.ops->is_changed(settingPtr(data, fi.data_offset)); \
+                return *static_cast<const bool *>(settingPtr(data, field_infos[index].changed_offset)); \
             } \
             void setValueChanged(Data & data, size_t index, bool changed) const \
             { \
-                const auto & fi = field_infos[index]; \
-                fi.ops->set_changed(settingPtr(data, fi.data_offset), changed); \
+                *static_cast<bool *>(settingPtr(data, field_infos[index].changed_offset)) = changed; \
             } \
             void resetValueToDefault(Data & data, size_t index) const \
             { \
@@ -1577,6 +1575,7 @@ using AliasMap = UnorderedMapWithMemoryTracking<std::string_view, std::string_vi
                 const UInt64 flags; \
                 const SettingFieldOps * ops;                    /* Type-erased ops, shared per type */ \
                 size_t data_offset;                             /* Byte offset within Data struct */ \
+                size_t changed_offset;                          /* Byte offset of the `changed` flag within Data */ \
             }; \
             \
             VectorWithMemoryTracking<FieldInfo> field_infos;                        /* Metadata for all settings */ \
@@ -1780,7 +1779,12 @@ struct SettingFieldInfoInit
             /* Populate field_infos with one entry per setting */ \
             res.field_infos.reserve(field_info_inits.size()); \
             for (const auto & init : field_info_inits) \
-                res.field_infos.push_back(FieldInfo{String(init.name), init.path, init.type, init.description, init.flags, &init.ops(), init.data_offset}); \
+            { \
+                const SettingFieldOps & ops = init.ops(); \
+                res.field_infos.push_back(FieldInfo{ \
+                    String(init.name), init.path, init.type, init.description, init.flags, &ops, init.data_offset, \
+                    init.data_offset + ops.changed_offset}); \
+            } \
             /* Build name -> index and data offset -> index maps for fast lookups */ \
             for (size_t i = 0, size = res.field_infos.size(); i < size; ++i) \
             { \
