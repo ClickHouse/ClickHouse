@@ -70,6 +70,7 @@ bool OutputStreamWriteBufferAdapter::next(uint8_t ** data, size_t * len)
 {
     /// The encoder asks for more space only when the previous span is full.
     out.position() += reserved;
+    reserved = 0;
     out.nextIfAtEnd();
     *data = reinterpret_cast<uint8_t *>(out.position());
     *len = out.available();

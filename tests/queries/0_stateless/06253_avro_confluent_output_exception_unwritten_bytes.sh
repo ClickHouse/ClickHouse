@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Tags: no-fasttest
 # no-fasttest: the Avro format is not built in the fast test.
+# Random settings limits: http_wait_end_of_query=(None, 0); http_response_buffer_size=(None, 0)
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -57,9 +58,8 @@ for _ in $(seq 1 300); do
 done
 PORT=$(cat "$PORT_FILE")
 
-# Both settings are randomized, and both keep the whole response on the server until the query ends,
-# which hides what the output buffer holds when a row fails. Pin their defaults.
-URL="${CLICKHOUSE_URL}&http_wait_end_of_query=0&http_response_buffer_size=0"
+# The limits line keeps both settings at their defaults, which send the response while the query runs.
+URL="${CLICKHOUSE_URL}"
 
 TIMEOUTS="format_avro_schema_registry_connection_timeout = 60, format_avro_schema_registry_send_timeout = 60,
     format_avro_schema_registry_receive_timeout = 60"
@@ -111,3 +111,14 @@ ${CLICKHOUSE_CLIENT} -q "SELECT 'AvroConfluent', ${CHECK} FROM confluent_back"
 fetch "${DATA} SETTINGS output_format_avro_codec = 'null', max_block_size = 65536 FORMAT Avro" > /dev/null
 ${CLICKHOUSE_CURL} -sS "${INPUT_URL}&query=INSERT%20INTO%20avro_back%20FORMAT%20Avro" --data-binary @"$BODY"
 ${CLICKHOUSE_CLIENT} -q "SELECT 'Avro', ${CHECK} FROM avro_back"
+
+# An output error while a block is written must not hang the writer's destructor.
+ERR=$(mktemp "${CLICKHOUSE_TMP}/${CLICKHOUSE_TEST_UNIQUE_NAME}.XXXXXX.err")
+# shellcheck disable=SC2086
+timeout -s KILL --kill-after=1 60 ${CLICKHOUSE_LOCAL} --query "
+    SELECT if(number = 0, repeat('x', 100000), repeat('x', 1000000)) AS s FROM numbers(3)
+    SETTINGS output_format_avro_codec = 'null', output_format_avro_sync_interval = 16384
+    FORMAT Avro" > /dev/full 2> "$ERR"
+rc=$?
+echo "disk full: $( [[ $rc -eq 137 ]] && echo killed || echo exited ) $(grep -q 'No space left on device' "$ERR" && echo 1 || echo 0)"
+rm -f "$ERR"
