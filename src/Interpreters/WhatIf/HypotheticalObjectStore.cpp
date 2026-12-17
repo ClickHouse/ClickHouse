@@ -255,9 +255,10 @@ void collectUnresolved(
     const ASTPtr & ast,
     const ColumnsDescription & columns,
     const ContextPtr & context,
-    UnorderedSetWithMemoryTracking<const IAST *> & unresolved)
+    UnorderedSetWithMemoryTracking<const IAST *> & unresolved,
+    HypotheticalBinding & binding)
 {
-    if (ast->as<ASTSubquery>())
+    if (unresolved.contains(ast.get()) || ast->as<ASTSubquery>())
         return;
     if (const auto * function = ast->as<ASTFunction>(); function && function->name == "lambda")
         return;
@@ -291,14 +292,18 @@ void collectUnresolved(
             for (const auto & replacement : transformers->children[i]->children)
             {
                 const auto & name = replacement->as<ASTColumnsReplaceTransformer::Replacement &>().name;
-                if (!matcher.isMatchingColumn(name) || (regexp && !columns.tryGetColumn(GetColumnsOptions::AllPhysicalAndAliases, name))
-                    || matcher.findDiscardingTransformer(name) != nodes[i].get())
+                const bool taken_here = matcher.isMatchingColumn(name) && matcher.findDiscardingTransformer(name) == nodes[i].get();
+                const bool other_kind = regexp && !columns.tryGetColumn(GetColumnsOptions::AllPhysicalAndAliases, name);
+                if (!taken_here || other_kind)
                     unresolved.insert(replacement.get());
+                /// the replacement becomes active when its target turns into a kind that the regexp lists
+                if (taken_here && other_kind && columns.has(name))
+                    binding.unlisted_targets.emplace(name, *describeColumn(name, columns));
             }
         }
     }
     for (const auto & child : ast->children)
-        collectUnresolved(child, columns, context, unresolved);
+        collectUnresolved(child, columns, context, unresolved, binding);
 }
 
 HypotheticalBinding bindDefinition(
@@ -311,7 +316,7 @@ HypotheticalBinding bindDefinition(
     UnorderedSetWithMemoryTracking<const IAST *> unresolved;
     /// an alias is visible in the whole query, so it can rename a listed column or be read outside its replacement
     if (!hasAlias(*definition))
-        collectUnresolved(definition, columns, context, unresolved);
+        collectUnresolved(definition, columns, context, unresolved, binding);
     bindNames(*definition, columns, context, {}, unresolved, binding);
     bindExpansions(definition, columns, context, unresolved, binding);
     for (const auto & [matcher, names] : binding.expansions)
@@ -413,6 +418,12 @@ String HypotheticalBinding::changeIn(const StorageInMemoryMetadata & metadata, c
                 "the columns under `{}` were ({}), now ({})", matcher->formatForErrorMessage(), fmt::join(before, ", "), fmt::join(now, ", "));
         for (const auto & name : now)
             names.insert(current.getColumnOrSubcolumn(GetColumnsOptions::All, name).getNameInStorage());
+    }
+    for (const auto & [name, before] : unlisted_targets)
+    {
+        names.insert(name);
+        if (change.empty() && current.tryGetColumn(GetColumnsOptions::AllPhysicalAndAliases, name))
+            change = fmt::format("column {} was {}, now {}", backQuote(name), describe(before), describe(describeColumn(name, current)));
     }
     if (change.empty() && settings != (metadata.hasSettingsChanges() ? metadata.getSettingsChanges()->formatWithSecretsOneLine() : ""))
         change = "the table settings changed";

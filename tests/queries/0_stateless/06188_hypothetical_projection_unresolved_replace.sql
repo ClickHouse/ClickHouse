@@ -128,3 +128,23 @@ ALTER TABLE t_used ADD PROJECTION p_real2 (SELECT COLUMNS('^(a|al)$') REPLACE (x
 ALTER TABLE t_used ADD PROJECTION p_real3 (SELECT COLUMNS('^(a|m)$') REPLACE (x AS m) ORDER BY a);
 ALTER TABLE t_used ADD PROJECTION p_real4 (SELECT COLUMNS('^(a|b)$') REPLACE (x AS b) ORDER BY a);
 DROP TABLE t_used;
+
+SELECT 'an EPHEMERAL regexp target that becomes an ordinary column';
+DROP TABLE IF EXISTS t_kind_change;
+CREATE TABLE t_kind_change (a UInt64, e UInt64 EPHEMERAL, f UInt64 EPHEMERAL 1, c UInt64) ENGINE = MergeTree ORDER BY tuple()
+SETTINGS index_granularity = 10, index_granularity_bytes = 0, add_minmax_index_for_numeric_columns = 0;
+INSERT INTO t_kind_change (a, c) SELECT number, number FROM numbers(100);
+CREATE HYPOTHETICAL PROJECTION p_ephemeral_to_default ON t_kind_change (SELECT COLUMNS('^(a|e)$') REPLACE (c + 1 AS e) ORDER BY a);
+CREATE HYPOTHETICAL PROJECTION p_ephemeral_except ON t_kind_change (SELECT COLUMNS('^(a|e)$') EXCEPT e REPLACE (c + 1 AS e) ORDER BY a);
+CREATE HYPOTHETICAL PROJECTION p_ephemeral_nested ON t_kind_change (SELECT COLUMNS('^a$') REPLACE (tuple(COLUMNS('^(a|e)$') REPLACE (c + 1 AS e)) AS b) ORDER BY a);
+CREATE HYPOTHETICAL PROJECTION p_ephemeral_same_kind ON t_kind_change (SELECT COLUMNS('^(a|f)$') REPLACE (c + 1 AS f) ORDER BY a);
+ALTER TABLE t_kind_change MODIFY COLUMN e UInt64 DEFAULT 0;
+ALTER TABLE t_kind_change MODIFY COLUMN f UInt64 EPHEMERAL 2;
+ALTER TABLE t_kind_change DROP COLUMN c;
+SELECT trim(explain) FROM (EXPLAIN WHATIF SELECT a FROM t_kind_change ORDER BY a)
+WHERE explain LIKE 'With %' OR explain LIKE '  status:%' OR explain LIKE '  reason:%no longer matches%';
+ALTER TABLE t_kind_change ADD PROJECTION p_real (SELECT COLUMNS('^(a|e)$') REPLACE (c + 1 AS e) ORDER BY a); -- { serverError UNKNOWN_IDENTIFIER }
+ALTER TABLE t_kind_change ADD PROJECTION p_real2 (SELECT COLUMNS('^(a|e)$') EXCEPT e REPLACE (c + 1 AS e) ORDER BY a);
+ALTER TABLE t_kind_change ADD PROJECTION p_real3 (SELECT COLUMNS('^a$') REPLACE (tuple(COLUMNS('^(a|e)$') REPLACE (c + 1 AS e)) AS b) ORDER BY a);
+ALTER TABLE t_kind_change ADD PROJECTION p_real4 (SELECT COLUMNS('^(a|f)$') REPLACE (c + 1 AS f) ORDER BY a);
+DROP TABLE t_kind_change;

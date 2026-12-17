@@ -94,3 +94,13 @@ reason:       Hypothetical projection no longer matches the table: column `x` wa
 With p_used_ordinary (normal projection, hypothetical):
 status:       not_applicable
 reason:       Hypothetical projection no longer matches the table: column `x` was UInt64 ALIAS a + 1, now UInt64 ALIAS a + 2. Run CREATE HYPOTHETICAL PROJECTION again
+an EPHEMERAL regexp target that becomes an ordinary column
+With p_ephemeral_to_default (normal projection, hypothetical):
+status:       not_applicable
+reason:       Hypothetical projection no longer matches the table: column `e` was UInt64 EPHEMERAL defaultValueOfTypeName(\'UInt64\'), now UInt64 DEFAULT 0. Run CREATE HYPOTHETICAL PROJECTION again
+With p_ephemeral_except (normal projection, hypothetical):
+status:       applicable
+With p_ephemeral_nested (normal projection, hypothetical):
+status:       applicable
+With p_ephemeral_same_kind (normal projection, hypothetical):
+status:       applicable
