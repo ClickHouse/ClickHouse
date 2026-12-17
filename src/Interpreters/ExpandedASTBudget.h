@@ -10,8 +10,9 @@ namespace DB
 {
 
 /// Counts the AST elements that an expansion copies into a query and throws `TOO_BIG_AST` once they exceed
-/// `max_expanded_ast_elements`. The expansion is the propagation of `WITH` elements, or the replacement of
-/// the calls of SQL user-defined functions with their bodies. A copied element can itself carry copies
+/// `max_expanded_ast_elements`. The expansion is the propagation of `WITH` elements, the replacement of
+/// the calls of SQL user-defined functions with their bodies, or the replacement of the reads of the columns
+/// that an `INSERT` does not write in the `DEFAULT`s of a structure hint. A copied element can itself carry copies
 /// of the elements declared before it, so a `WITH` list whose elements refer to the preceding ones, or a
 /// chain of common table expressions each reading the previous one twice, grows exponentially.
 /// The limit applies to the whole expanded query: the first copy also charges the elements of `root`,
