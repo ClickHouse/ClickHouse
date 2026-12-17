@@ -1,0 +1,16 @@
+-- CREATE USER with bcrypt_hash
+04: 1
+12: 1
+16: 1
+17: greater than the maximum 16 BAD_ARGUMENTS 0
+31: greater than the maximum 16 BAD_ARGUMENTS 0
+-- the same hash with zero padding
+31: greater than the maximum 16 BAD_ARGUMENTS 0
+-- ALTER USER
+1
+BAD_ARGUMENTS
+BAD_ARGUMENTS
+['bcrypt_password','bcrypt_password']
+-- bcrypt_password with the default bcrypt_workfactor
+OK
+AUTHENTICATION_FAILED

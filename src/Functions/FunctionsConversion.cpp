@@ -460,7 +460,17 @@ ExecutableFunctionPtr FunctionCast::prepare(const ColumnsWithTypeAndName & /*sam
 template <typename ToDataType>
 FunctionCast::WrapperType FunctionCast::createWrapper(const DataTypePtr & from_type, const ToDataType * const to_type, bool requested_result_is_nullable) const
 {
-    TypeIndex from_type_index = from_type->getTypeId();
+    const TypeIndex source_type_index = from_type->getTypeId();
+    /// An `Enum8`/`Enum16` column is the `ColumnVector<Int8>`/`ColumnVector<Int16>` holding its
+    /// underlying values, so the accurate path can dispatch it as that integer.
+    TypeIndex from_type_index = source_type_index;
+    if (cast_type == CastType::accurate || cast_type == CastType::accurateOrNull)
+    {
+        if (source_type_index == TypeIndex::Enum8)
+            from_type_index = TypeIndex::Int8;
+        else if (source_type_index == TypeIndex::Enum16)
+            from_type_index = TypeIndex::Int16;
+    }
     WhichDataType which(from_type_index);
     TypeIndex to_type_index = to_type->getTypeId();
     WhichDataType to(to_type_index);
@@ -512,7 +522,7 @@ FunctionCast::WrapperType FunctionCast::createWrapper(const DataTypePtr & from_t
     /// Only a conversion asked for a nullable result reports a failure as NULL, see prepareUnpackDictionaries.
     const bool reports_failures = requested_result_is_nullable && cast_type == CastType::accurateOrNull;
 
-    return [this, from_type_index, to_type, reports_failures]
+    return [this, from_type_index, source_type_index, to_type, reports_failures]
         (ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, const ColumnNullable * column_nullable, size_t input_rows_count)
     {
         ColumnPtr result_column;
@@ -657,7 +667,7 @@ case FormatSettings::DateTimeOverflowBehavior::OVERFLOW_MODE: \
             {
                 throw Exception(ErrorCodes::CANNOT_CONVERT_TYPE,
                     "Conversion from {} to {} is not supported",
-                    from_type_index, to_type->getName());
+                    source_type_index, to_type->getName());
             }
         }
 
@@ -754,13 +764,12 @@ FunctionCast::WrapperType FunctionCast::createDecimalWrapper(const DataTypePtr &
     UInt32 scale = to_type->getScale();
 
     WhichDataType which(type_index);
-    /// A 128- or 256-bit integer is a count of whole seconds like every other integer, and `ConvertImpl` routes it
-    /// through the same overflow-aware transforms as the native widths, so the `CAST` / `accurateCast*` surface to
-    /// `DateTime64` and `Time64` admits it too. Otherwise `CAST(toUInt128(1), 'DateTime64(3)')` is rejected while
-    /// `toDateTime64(toUInt128(1), 3)` succeeds, and `accurateCastOrNull` / `accurateCastOrDefault` report a
-    /// representable value as NULL / the default. The plain `Decimal` targets keep their native-integer admission.
-    static constexpr bool to_date_time = std::is_same_v<ToDataType, DataTypeDateTime64> || std::is_same_v<ToDataType, DataTypeTime64>;
-    bool ok = which.isNativeInt() || which.isNativeUInt() || (to_date_time && (which.isInt() || which.isUInt()))
+    /// A 128- or 256-bit integer is admitted like the native widths: `ConvertImpl` routes it through the same
+    /// overflow-aware transforms that `toDecimal*`, `toDateTime64` and `toTime64` use. Otherwise
+    /// `CAST(toInt256(1), 'Decimal256(0)')` or `CAST(toUInt128(1), 'DateTime64(3)')` is rejected while the
+    /// corresponding `to*` function succeeds, and `accurateCastOrNull` / `accurateCastOrDefault` report a
+    /// representable value as NULL / the default.
+    bool ok = which.isInt() || which.isUInt()
         || which.isDecimal() || which.isFloat() || which.isDateOrDate32() || which.isDateTime() || which.isDateTime64()
         || which.isTime() || which.isTime64() || which.isStringOrFixedString();
     const bool reports_failures = requested_result_is_nullable && cast_type == CastType::accurateOrNull;
@@ -4634,8 +4643,16 @@ FunctionCast::WrapperType FunctionCast::createEnumWrapper(
     }
     else if (isEnum(from_type))
     {
-        auto function = Function::createFromSettings(settings);
-        return createFunctionAdaptor(function, from_type);
+        if (cast_type == CastType::nonAccurate)
+        {
+            auto function = Function::createFromSettings(settings);
+            return createFunctionAdaptor(function, from_type);
+        }
+
+        /// An accurate cast checks an `Enum` value like the number it stores.
+        if (checkAndGetDataType<DataTypeEnum8>(from_type.get()))
+            return createNumberToEnumWrapper<DataTypeEnum8::ColumnType, EnumType>(requested_result_is_nullable);
+        return createNumberToEnumWrapper<DataTypeEnum16::ColumnType, EnumType>(requested_result_is_nullable);
     }
     else if (cast_type == CastType::accurateOrNull && requested_result_is_nullable)
         return createToNullableColumnWrapper();

@@ -4,6 +4,7 @@
 #include <Backups/IBackup.h>
 #include <Backups/DDLAdjustingForBackupVisitor.h>
 #include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
+#include <Databases/DatabaseBackup.h>
 #include <Databases/DDLRenamingVisitor.h>
 #include <Databases/LoadingStrictnessLevel.h>
 #include <Disks/IStoragePolicy.h>
@@ -317,9 +318,22 @@ bool compareRestoredDatabaseDef(
     const ContextPtr & global_context)
 {
     /// A legacy BigLake database still has the `disk` that its restored definition does not, so it must have the same one.
-    return compareRestoredTableDef(restored_database_create_query, create_query_from_backup, global_context)
+    if (compareRestoredTableDef(restored_database_create_query, create_query_from_backup, global_context)
         || (create_query_from_backup_with_disk
-            && compareRestoredTableDef(restored_database_create_query, *create_query_from_backup_with_disk, global_context));
+            && compareRestoredTableDef(restored_database_create_query, *create_query_from_backup_with_disk, global_context)))
+        return true;
+
+    /// A `Backup` database pins the backups it was authorized for when it is created, and a definition backed up
+    /// before the pin existed has none, so the database restored from it has a pin the backed-up one lacks. Only this
+    /// difference is ignored. A pinned definition does not match an existing database without a pin, which can read
+    /// other backups.
+    auto restored = boost::static_pointer_cast<ASTCreateQuery>(restored_database_create_query.clone());
+    auto from_backup = boost::static_pointer_cast<ASTCreateQuery>(create_query_from_backup.clone());
+    const bool restored_had_pin = DatabaseBackup::tryRemovePinnedBackupChain(*restored);
+    const bool from_backup_had_pin = DatabaseBackup::tryRemovePinnedBackupChain(*from_backup);
+    if (!restored_had_pin || from_backup_had_pin)
+        return false;
+    return compareRestoredTableDef(*restored, *from_backup, global_context);
 }
 
 bool isInnerTable(const QualifiedTableName & table_name)

@@ -117,7 +117,6 @@ add_contrib (llvm-project-cmake llvm-project)
 enable_dummy_launchers_if_needed()
 enable_heavy_build_check_if_needed()
 
-add_contrib (miniselect-cmake miniselect)
 add_contrib (pdqsort-cmake pdqsort)
 add_contrib (ipnsort-cmake ipnsort)
 add_contrib (driftsort-cmake driftsort)
@@ -220,7 +219,6 @@ add_contrib (aws-cmake
 )
 
 add_contrib (simdjson-cmake simdjson)
-add_contrib (simdutf-cmake simdutf)
 add_contrib (rapidjson-cmake rapidjson)
 add_contrib (fastops-cmake fastops)
 add_contrib (liburing-cmake liburing)
