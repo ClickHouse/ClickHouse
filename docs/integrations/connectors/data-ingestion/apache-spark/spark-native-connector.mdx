@@ -2108,6 +2108,8 @@ ClickHouse Java client handles compression itself.
 - **Projections aren't pushed down beyond column pruning.** Expressions in the select list are evaluated in Spark.
 - **Aggregation push-down covers `SUM`, `COUNT`, `MIN`, `MAX` and `AVG`** (which Spark splits into `SUM` and
   `COUNT`) only.
+- **String matching filters aren't escaped.** A `_`, `%` or `'` in a `startsWith`, `endsWith` or `contains` value
+  gives wrong results or a failed query. See [Push-down operations](#push-down-operations).
 - **Top-N push-down is all-or-nothing**, and on Spark 3.3 only bare column sort keys are pushed down. See
   [Push-down operations](#push-down-operations).
 - **`spark.clickhouse.read.settings` can't be set per read** with a DataFrame `.option()`. See
@@ -2308,6 +2310,12 @@ run on the ClickHouse server instead of in Spark memory, which reduces the data 
 | **Top-N** | `SupportsPushDownTopN` | `ORDER BY ... LIMIT N` is sent to ClickHouse. Controlled by `spark.clickhouse.read.pushdown.topN` (default `true`). See below. |
 | **Aggregations** | `SupportsPushDownAggregates` | `GROUP BY` + aggregate functions (`SUM`, `COUNT`, `MIN`, `MAX`, and `AVG`, which Spark splits into `SUM` and `COUNT`) are executed in ClickHouse, one partial result per Spark task. |
 | **Runtime filters** | `SupportsRuntimeFiltering` | Lets Spark plan dynamic filters from joins on the scan. Off by default; see below. |
+
+**String matching filters.** Spark's `startsWith`, `endsWith` and `contains` filters, and SQL `LIKE 'abc%'`,
+`LIKE '%abc'` and `LIKE '%abc%'`, are sent to ClickHouse as `LIKE` patterns without escaping the value. In 0.11.0, a
+`_` or `%` in the value acts as a wildcard, so the read can return extra rows, and a `'` makes the query fail. For
+example, `startswith("a_")` also matches `axb`. Spark doesn't re-check pushed filters, so filter on such values with
+an expression Spark can't push down, or check the results.
 
 **Top-N.** Each input partition runs its own local top-N, and Spark performs a final global merge across partitions.
 Push-down is all-or-nothing: if any sort key can't be translated to ClickHouse (for example multi-part column
