@@ -4009,6 +4009,7 @@ namespace
             };
 
             VectorWithMemoryTracking<std::pair<const FieldDescriptor *, std::string_view>> field_descriptors_with_suffixes;
+            VectorWithMemoryTracking<std::pair<const FieldDescriptor *, std::string_view>> other_field_descriptors_with_suffixes;
 
             /// We're going through all the passed columns.
             for (size_t column_idx : collections::range(num_columns))
@@ -4066,6 +4067,11 @@ namespace
                             continue;
                         std::string_view other_suffix;
                         if (!columnNameStartsWithFieldName(column_names[j], *field_descriptor, other_suffix))
+                            continue;
+                        /// Skip a column which exactly matches another field, it's read from that field.
+                        findFieldsByColumnName(column_names[j], message_descriptor, other_field_descriptors_with_suffixes, google_wrappers_special_treatment);
+                        if (std::none_of(other_field_descriptors_with_suffixes.begin(), other_field_descriptors_with_suffixes.end(),
+                                [&](const auto & other) { return other.first == field_descriptor; }))
                             continue;
                         nested_column_indices.push_back(j);
                         nested_column_names.push_back(other_suffix);
