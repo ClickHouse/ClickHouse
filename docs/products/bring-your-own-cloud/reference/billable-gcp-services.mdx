@@ -1,0 +1,91 @@
+---
+title: 'Billable GCP services'
+sidebarTitle: 'Billable GCP services'
+keywords: ['BYOC', 'bring your own cloud', 'GCP', 'Google Cloud', 'billing', 'cost', 'GKE', 'Compute Engine', 'Cloud Storage', 'Cloud NAT', 'Private Service Connect']
+description: 'Google Cloud services provisioned by ClickHouse BYOC, the default node pools, and which resources contribute to your Google Cloud bill'
+doc_type: 'reference'
+---
+
+ClickHouse BYOC provisions a self-contained data plane in your Google Cloud project. This page lists every Google Cloud service the deployment uses, classifies each as mandatory or optional, and describes the default node pools.
+
+<Note>
+Google Cloud bills your project directly for these resources, independently of your ClickHouse Cloud subscription. ClickHouse Cloud charges are based on the memory allocated to your ClickHouse services.
+</Note>
+
+## Mandatory services {#mandatory-services}
+
+These services are provisioned in every BYOC deployment.
+
+| Service | Purpose | Billable? |
+|---------|---------|-----------|
+| **Google Kubernetes Engine (GKE)** | Regional Standard cluster that runs the ClickHouse data plane, with nodes in three zones. | Yes — cluster management fee per hour |
+| **Compute Engine** (VMs in GKE node pools) | Compute for ClickHouse servers, ClickHouse Keeper, and platform components. See [default node pools](#default-node-pools). | Yes — per instance-hour |
+| **Persistent Disk and Hyperdisk** | A 100 GB boot disk per node: Balanced Persistent Disk on N2D and N2 nodes, Hyperdisk Balanced on C4A, C4, and C4D nodes. SSD persistent disks for ClickHouse Keeper and for the monitoring stack. | Yes — per GB-month. Hyperdisk Balanced also bills provisioned IOPS and throughput above the baseline. |
+| **Local SSD** | Cache for ClickHouse server nodes on the C4A, C4, and C4D `-lssd` machine types. | Yes, with the machine type |
+| **Cloud Storage** | ClickHouse table data and backups, and platform monitoring data, in regional buckets in your project. Buckets use uniform bucket-level access and public access prevention. | Yes — storage, operations, and data transfer |
+| **Cloud Load Balancing** | Client traffic to your ClickHouse services: one external passthrough Network Load Balancer for the public endpoint, one internal passthrough Network Load Balancer for the private endpoint, or both, shared by all services on the infrastructure. The public load balancer uses a reserved static external IP address, which isn't charged while it's attached. See [load balancers](/products/bring-your-own-cloud/configuration/configurations#load-balancers) for the defaults. | Yes — per forwarding rule-hour and data processed |
+| **VPC network** (network, subnets, routes) | Network isolation for the data plane. With a ClickHouse-managed VPC, Private Google Access is on, so Cloud Storage and Artifact Registry traffic doesn't pass through Cloud NAT. With a [customer-managed VPC](/products/bring-your-own-cloud/onboarding/customization-gcp), you provide the network and enable Private Google Access. | No |
+| **Cloud NAT** with a static external IP address | Outbound internet access from the private subnet: control plane connectivity, telemetry, and image pulls from public registries. Created with a ClickHouse-managed VPC; with a customer-managed VPC, you provide egress. | Yes — per VM using the gateway, data processed, and the static IP address |
+| **Cloud Logging and Cloud Monitoring** | GKE system component, scheduler, and controller manager logs, and GKE system and control plane metrics. ClickHouse workload logs are not sent to Cloud Logging. | Logs: yes, beyond the free allotment. System metrics: no. Control plane metrics: yes, per sample. |
+| **IAM** (service accounts, custom roles, Workload Identity) | Access for ClickHouse Cloud and for in-cluster components. See [BYOC privilege on GCP](/products/bring-your-own-cloud/reference/privilege-gcp). | No |
+
+## Optional services {#optional-services}
+
+These services are provisioned only when the corresponding feature is enabled.
+
+| Service | Enabled when | Billable? |
+|---------|--------------|-----------|
+| **Private Service Connect** (service attachment and a PSC NAT subnet) | You [enable Private Service Connect](/products/bring-your-own-cloud/onboarding/network-gcp#setup-psc) for private client connectivity. Requires the private load balancer. | No charge for the service attachment. Endpoints are billed to the project that owns them. |
+| **VPC Network Peering** | You [peer](/products/bring-your-own-cloud/onboarding/network-gcp#gcp-vpc-peering) the BYOC VPC with another VPC network. | No for the peering itself. Cross-zone and cross-region data transfer is billable. |
+| **Cloud KMS** (one key ring and key per feature) | You enable [Transparent Data Encryption](/products/bring-your-own-cloud/reference/encryption) or secure named collections. The keys stay in your project after the infrastructure is deleted. | Yes — per key version and per operation, until you destroy the key versions |
+
+## Default node pools {#default-node-pools}
+
+Node pools span the three zones of the region and scale automatically. These are today's defaults: ClickHouse adjusts them as the platform evolves, and they can be [customized](/products/bring-your-own-cloud/configuration/configurations#customizing-node-groups) through support.
+
+| Node pool | Machine type | Default count | Notes |
+|-----------|--------------|---------------|-------|
+| **System** | `n2d-standard-8` | 6 (two per zone). The autoscaler occasionally adds a seventh. | Runs the ClickHouse operator, Istio ingress, the monitoring stack, and other platform components. Always on, and doesn't grow linearly with the number or size of your services. |
+| **ClickHouse Keeper** | `n2d-highmem-4` (or `n2-highmem-4` when N2D capacity is unavailable) | 3 (one per zone) once any service is running. More nodes are added as Keeper ensembles accumulate. | Each warehouse runs its own three-replica Keeper ensemble, and ensembles from several warehouses share these nodes. Scales to zero once no ensemble is running. |
+| **ClickHouse server** | Matched to replica size (see the following table) | One node per replica | Replicas are never packed onto a shared node. Scales to zero when the service is idle. |
+
+| Replica memory | Server machine type |
+|----------------|---------------------|
+| 48 GiB | `c4a-standard-16-lssd` |
+| 112 GiB | `c4a-standard-32-lssd` |
+| 172 GiB | `c4a-standard-48-lssd` |
+| 232 GiB | `c4a-standard-64-lssd` |
+
+If C4A capacity is unavailable in a zone, a 48 GiB replica falls back to `c4d-standard-16-lssd`, then `c4-standard-16-lssd`, then `n2d-standard-16`, and larger replicas fall back to N2D of the same size. In asia-northeast1, servers run on N2D. N2D server nodes have no Local SSD.
+
+For example, an infrastructure running one service with three 48 GiB replicas uses 12 nodes: 6 system, 3 Keeper, and 3 server.
+
+### Storage that persists while services idle {#persistent-storage}
+
+When a service idles, its server nodes are removed. Its Keeper ensemble stops after an idle period (72 hours by default), and the Keeper nodes are removed once no ensemble is running. The service's storage is kept:
+
+- **Cloud Storage buckets** with the service's table data and backups.
+- **Keeper disks:** three 50 GiB SSD persistent disks per warehouse.
+- **Monitoring disks:** about 1 TB of SSD persistent disk for the monitoring stack, shared by the whole infrastructure.
+
+## Data transfer charges {#data-transfer-charges}
+
+Even when individual resources are free, Google Cloud network charges apply:
+
+- **Cross-zone traffic** between nodes and between replicas in the three zones.
+- **Internet egress through Cloud NAT**, for control plane connectivity, telemetry, and image pulls from public registries. The NAT and public load balancer IP addresses use the Premium network tier.
+- **Egress to client networks** through the load balancer or Private Service Connect.
+- **Cross-region traffic** from clients in other regions, which the private load balancer accepts through global access.
+
+See [Google Cloud network pricing](https://cloud.google.com/vpc/network-pricing) for current rates.
+
+## Resources hosted by ClickHouse {#resources-hosted-by-clickhouse}
+
+The DNS zones for your service endpoints and the container image registry are in ClickHouse-owned projects. They don't appear on your Google Cloud bill.
+
+## Related {#related}
+
+- [BYOC architecture](/products/bring-your-own-cloud/overview/architecture) — components ClickHouse Cloud deploys in your account
+- [BYOC privilege on GCP](/products/bring-your-own-cloud/reference/privilege-gcp) — service accounts and roles used in your project
+- [Customer-managed VPC for GCP](/products/bring-your-own-cloud/onboarding/customization-gcp) — deploy into a VPC you manage
+- [Billable AWS services](/products/bring-your-own-cloud/reference/billable-aws-services) and [Billable Azure services](/products/bring-your-own-cloud/reference/billable-azure-services) — the same inventory for the other clouds
