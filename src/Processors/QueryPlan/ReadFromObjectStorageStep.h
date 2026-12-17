@@ -98,6 +98,9 @@ public:
 
     LazyObjectStorageFileRegistryPtr getLazyRowIndexRegistry() const { return lazy_row_index_registry; }
 
+    /// Also passes the sets to the lazy read, if any, so that it keeps evaluating defaults with the sets of this read.
+    void setDefaultExpressionsSets(DefaultExpressionsSetsPtr sets) override;
+
     /// Registers a JOIN runtime filter on a column that every row of this read passes.
     void addJoinRuntimeFilterIndexAnalysisOnDataRead(const RuntimeFilterIndexAnalysisDescriptor & descriptor);
 

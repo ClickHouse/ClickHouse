@@ -3583,6 +3583,19 @@ bool ReadFromFile::canUseLazyMaterialization() const
     return true;
 }
 
+void ReadFromFile::setDefaultExpressionsSets(DefaultExpressionsSetsPtr sets)
+{
+    shared_default_expressions_sets = std::move(sets);
+    /// The lazy read takes the sets from the registry it shares with this read when it creates its readers,
+    /// so the sets assigned after it was split off, as by a `Merge` read for all its children, reach it too.
+    if (lazy_row_index_registry)
+    {
+        if (!shared_default_expressions_sets)
+            shared_default_expressions_sets = createDefaultExpressionsSets();
+        lazy_row_index_registry->default_expressions_sets = shared_default_expressions_sets;
+    }
+}
+
 std::unique_ptr<LazilyReadFromFile> ReadFromFile::keepOnlyRequiredColumnsAndCreateLazyReadStep(const NameSet & required_names)
 {
     /// A row policy is not part of `info`, but the source evaluates it in the main pass via

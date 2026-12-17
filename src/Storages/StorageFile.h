@@ -574,6 +574,9 @@ public:
 
     LazyFileRegistryPtr getLazyRowIndexRegistry() const { return lazy_row_index_registry; }
 
+    /// Also passes the sets to the lazy read, if any, so that it keeps evaluating defaults with the sets of this read.
+    void setDefaultExpressionsSets(DefaultExpressionsSetsPtr sets) override;
+
 private:
     StorageFileSource::TopKQueryConditionCacheKeyPtr makeTopKQueryConditionCacheKey() const;
 

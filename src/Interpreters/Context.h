@@ -1487,7 +1487,7 @@ public:
     /// `undoSettingsLimitingParallelism` can tell the contexts that differ only in such assignments.
     void setSettingLimitingParallelism(std::string_view name, const Field & value);
     /// Restore in `settings` (a copy of the settings of this context) the values replaced by `setSettingLimitingParallelism`,
-    /// except the ones changed again since then, for example by the `SETTINGS` of a view.
+    /// except the ones assigned again since then, for example by the `SETTINGS` of a view, even to the same value.
     void undoSettingsLimitingParallelism(Settings & settings) const;
     void setServerSetting(std::string_view name, const Field & value);
     void applySettingChange(const SettingChange & change);
@@ -2540,6 +2540,8 @@ private:
     void setSettingWithLock(std::string_view name, const String & value, const std::lock_guard<ContextSharedMutex> & lock);
 
     void setSettingWithLock(std::string_view name, const Field & value, const std::lock_guard<ContextSharedMutex> & lock);
+    /// Forget the assignments of `setSettingLimitingParallelism` to this setting: it is assigned anew.
+    void forgetSettingLimitingParallelismWithLock(std::string_view name, const std::lock_guard<ContextSharedMutex> & lock);
 
     void applySettingChangeWithLock(const SettingChange & change, const std::lock_guard<ContextSharedMutex> & lock);
 
