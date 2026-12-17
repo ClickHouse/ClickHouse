@@ -104,7 +104,7 @@ struct PuffinColumnHllSketch::Impl
     }
 
     template <typename T>
-    void updateNumbers(const IColumn & column, const NullMap * null_map)
+    void updateNumbers(const IColumn & column, const std::optional<NullMapView> & null_map)
     {
         const auto & data = assert_cast<const ColumnVectorOrDecimal<T> &>(column).getData();
         for (size_t i = 0; i < data.size(); ++i)
@@ -120,7 +120,7 @@ struct PuffinColumnHllSketch::Impl
         }
     }
 
-    void updateBytes(const IColumn & column, const NullMap * null_map)
+    void updateBytes(const IColumn & column, const std::optional<NullMapView> & null_map)
     {
         for (size_t i = 0; i < column.size(); ++i)
         {
@@ -132,7 +132,7 @@ struct PuffinColumnHllSketch::Impl
         }
     }
 
-    void update(const IColumn & column, const NullMap * null_map)
+    void update(const IColumn & column, const std::optional<NullMapView> & null_map)
     {
         switch (type->getTypeId())
         {
@@ -179,9 +179,9 @@ void PuffinColumnHllSketch::update(const IColumn & column)
 {
     const ColumnPtr full_column = column.convertToFullIfWrapped()->convertToFullColumnIfLowCardinality();
     if (const auto * nullable = typeid_cast<const ColumnNullable *>(full_column.get()))
-        impl->update(nullable->getNestedColumn(), &nullable->getNullMapData());
+        impl->update(*nullable->getNestedColumnPtr(), nullable->tryGetNullMapData());
     else
-        impl->update(*full_column, nullptr);
+        impl->update(*full_column, std::nullopt);
 }
 
 PuffinColumnHllSketch::Serialized PuffinColumnHllSketch::serialize() const

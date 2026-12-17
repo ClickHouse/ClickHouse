@@ -30,7 +30,7 @@
 #include <Storages/ObjectStorage/DataLakes/Iceberg/ManifestFile.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/ChunkPartitioner.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/DataFileStatistics.h>
-#include <Storages/ObjectStorage/DataLakes/DataLakeStatisticsNdv.h>
+#include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergTableStatisticsNdv.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/ManifestWriter.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/SnapshotWriter.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/MultipleFileWriter.h>
@@ -95,12 +95,12 @@ public:
     PartitionWriter & addWriter(const ChunkPartitioner::PartitionKey & partition_key, DataFileUploads & data_file_uploads);
 
     /// The sketches of the values a sink writes, for the NDV statistics of the snapshot. Null if they are not written.
-    std::unique_ptr<DataLakeColumnSketches> createColumnSketches() const;
+    std::unique_ptr<IcebergColumnSketches> createColumnSketches() const;
     /// Called by a sink which has finished without an error: only its values get into the statistics. Thread-safe.
-    void addColumnSketches(DataLakeColumnSketches & sketches);
+    void addColumnSketches(IcebergColumnSketches & sketches);
 
     /// Commits the finished files of `writers` of a sink in a snapshot of their own, before the insert ends. Thread-safe.
-    void commitEarly(std::vector<PartitionWriter *> writers, DataLakeColumnSketches * sketches);
+    void commitEarly(std::vector<PartitionWriter *> writers, IcebergColumnSketches * sketches);
 
     const String & getWriteFormat() const { return write_format; }
 
@@ -126,8 +126,8 @@ private:
     bool write_column_sketches = false;
 
     /// Commits the files of `writers` in one snapshot. Called with `commit_mutex` locked.
-    void commitWriters(std::vector<PartitionWriter *> writers, const VectorWithMemoryTracking<DataLakeColumnSketches::Finished> & sketches);
-    DataLakeColumnSketches::Finished finishColumnSketches(DataLakeColumnSketches & sketches) const;
+    void commitWriters(std::vector<PartitionWriter *> writers, const VectorWithMemoryTracking<IcebergColumnSketches::Finished> & sketches);
+    IcebergColumnSketches::Finished finishColumnSketches(IcebergColumnSketches & sketches) const;
     /// Best-effort removal of the data files of a writer, at most once; never throws.
     void removeDataFiles(PartitionWriter & partition_writer);
     /// Best-effort removal of the staged manifests and statistics; never throws.
@@ -143,7 +143,7 @@ private:
     /// after a commit lost to a concurrent commit to make it the base of the next attempt.
     void readLatestMetadata();
     /// One commit attempt. Returns false if the attempt lost to a concurrent commit.
-    bool initializeMetadata(const VectorWithMemoryTracking<DataLakeColumnSketches::Finished> & sketches);
+    bool initializeMetadata(const VectorWithMemoryTracking<IcebergColumnSketches::Finished> & sketches);
     /// Waits `delay_ms` before the next commit attempt. Throws if the insert is cancelled or runs out of time meanwhile.
     void waitBeforeCommitRetry(UInt64 delay_ms);
 
@@ -156,7 +156,7 @@ private:
     /// The writers of all the sinks. A list: the sinks keep references to them.
     std::list<PartitionWriter> partition_writers;
     /// Of the sinks which have finished without an error.
-    VectorWithMemoryTracking<DataLakeColumnSketches::Finished> column_sketches;
+    VectorWithMemoryTracking<IcebergColumnSketches::Finished> column_sketches;
 
     /// Serializes the commits of the snapshots of the insert.
     std::mutex commit_mutex;
@@ -231,7 +231,7 @@ private:
     /// The uploads of the finished data files of this sink.
     DataFileUploads data_file_uploads;
     /// Of the values this sink writes; given to the session when the sink finishes.
-    std::unique_ptr<DataLakeColumnSketches> column_sketches;
+    std::unique_ptr<IcebergColumnSketches> column_sketches;
     std::unordered_map<ChunkPartitioner::PartitionKey, IcebergWriteSession::PartitionWriter *, ChunkPartitioner::PartitionKeyHasher> writer_per_partition_key;
     /// The sorted chunks of a partition's next data file, merged when it is written.
     struct SortedPendingFile

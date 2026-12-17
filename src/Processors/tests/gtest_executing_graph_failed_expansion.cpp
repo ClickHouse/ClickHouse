@@ -34,7 +34,7 @@ namespace
 SharedHeader makeHeader()
 {
     return std::make_shared<Block>(
-        Block{ColumnWithTypeAndName(ColumnUInt64::create(), std::make_shared<DataTypeUInt64>(), "x")});
+        Block{ColumnWithTypeAndName(ColumnUInt64::create(), make_intrusive<DataTypeUInt64>(), "x")});
 }
 
 /// One output, not connected at first. It has some work to do first, so that the graph hands it out as
@@ -103,7 +103,7 @@ TEST(ExecutingGraphFailedExpansion, LaterExpansionBailsOutInsteadOfLogicalError)
         ExecutingGraph::UpdateNodeBuffers buffers;
 
         /// The initialization prepares both childless expanders, and each of them becomes a task.
-        graph.initializeExecution(queue, async_queue, /*num_threads=*/ 2);
+        graph.initializeExecution(queue, async_queue, /*num_threads=*/ 2, /*query_context_=*/ nullptr, /*step_profiler_=*/ nullptr);
         ASSERT_EQ(queue.size(), 2);
 
         /// What a thread of the executor does with a task before it updates the node.

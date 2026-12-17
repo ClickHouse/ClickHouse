@@ -15,15 +15,11 @@
 #include <memory>
 #include <optional>
 
-namespace DB
-{
-class DataLakeColumnSketches;
-}
-
 namespace DeltaLake
 {
 
 class TableSnapshot;
+class ColumnSketches;
 
 inline constexpr auto TABLE_STATISTICS_DOMAIN = "clickhouse.tableStatistics";
 
@@ -78,7 +74,7 @@ private:
     const DB::ContextPtr context;
     const LoggerPtr log;
 
-    std::unique_ptr<DB::DataLakeColumnSketches> sketches;
+    std::unique_ptr<ColumnSketches> sketches;
     String written_file;
 };
 

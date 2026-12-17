@@ -6,6 +6,7 @@
 #include <Core/UUID.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/StoredObject.h>
 #include <IO/ReadBufferFromFileBase.h>
+#include <IO/SharedThreadPools.h>
 #include <IO/WriteHelpers.h>
 #include <IO/WriteBufferFromString.h>
 #include <Interpreters/Context.h>
@@ -13,10 +14,10 @@
 #include <Processors/Formats/Impl/Puffin/PuffinReader.h>
 #include <Processors/Formats/Impl/Puffin/PuffinHllSketch.h>
 #include <Processors/Formats/Impl/Puffin/PuffinWriter.h>
-#include <Storages/ObjectStorage/DataLakes/DataLakeStatisticsNdv.h>
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/TableSnapshot.h>
 #include <Storages/ObjectStorage/Utils.h>
 #include <Common/Exception.h>
+#include <Common/threadPoolCallbackRunner.h>
 #include <Common/logger_useful.h>
 
 #include <Poco/JSON/Object.h>
@@ -125,6 +126,69 @@ bool shouldWriteDeltaLakeTableStatisticsNdv(const DB::ContextPtr & context)
 
 #if USE_AVRO
 
+class ColumnSketches
+{
+public:
+    explicit ColumnSketches(const DB::Block & header)
+        : runner(
+              (DB::getParquetEncoderThreadPool().initializeWithDefaultSettingsIfNotInitialized(), DB::getParquetEncoderThreadPool().get()),
+              DB::ThreadName::PARQUET_ENCODER)
+    {
+        for (size_t position = 0; position < header.columns(); ++position)
+        {
+            const auto & column = header.getByPosition(position);
+            if (DB::PuffinColumnHllSketch::isSupportedType(column.type))
+                sketches.push_back({position, DB::PuffinColumnHllSketch(column.type)});
+        }
+    }
+
+    void update(const DB::Columns & columns)
+    {
+        try
+        {
+            runner.waitForAllToFinishAndRethrowFirstError();
+            if (failed)
+                return;
+            runner.reserve(sketches.size());
+            for (auto & column_sketch : sketches)
+            {
+                runner.enqueueAndKeepTrack([&column_sketch, column = columns[column_sketch.position]]
+                {
+                    column_sketch.sketch.update(*column);
+                });
+            }
+        }
+        catch (...)
+        {
+            DB::tryLogCurrentException(
+                getLogger("DeltaLakeTableStatisticsNdv"), "Cannot update the column sketches, no statistics will be written");
+            failed = true;
+        }
+    }
+
+    std::optional<std::map<size_t, String>> finish()
+    {
+        runner.waitForAllToFinishAndRethrowFirstError();
+        if (failed)
+            return {};
+        std::map<size_t, String> result;
+        for (const auto & column : sketches)
+            result.emplace(column.position, column.sketch.serialize().bytes);
+        return result;
+    }
+
+private:
+    struct ColumnSketch
+    {
+        size_t position;
+        DB::PuffinColumnHllSketch sketch;
+    };
+
+    std::vector<ColumnSketch> sketches;
+    bool failed = false;
+    DB::ThreadPoolCallbackRunnerLocal<void> runner;
+};
+
 std::unique_ptr<TableStatisticsNdvWriter> TableStatisticsNdvWriter::create(
     const TableSnapshot & snapshot,
     const DB::Block & header,
@@ -188,7 +252,7 @@ TableStatisticsNdvWriter::TableStatisticsNdvWriter(
     , object_storage(std::move(object_storage_))
     , context(std::move(context_))
     , log(getLogger("DeltaLakeTableStatisticsNdv"))
-    , sketches(std::make_unique<DB::DataLakeColumnSketches>(header))
+    , sketches(std::make_unique<ColumnSketches>(header))
 {
 }
 
@@ -313,6 +377,10 @@ void TableStatisticsNdvWriter::onCommitted()
 }
 
 #else
+
+class ColumnSketches
+{
+};
 
 std::unique_ptr<TableStatisticsNdvWriter>
 TableStatisticsNdvWriter::create(const TableSnapshot &, const DB::Block &, String, DB::ObjectStoragePtr, DB::ContextPtr)
