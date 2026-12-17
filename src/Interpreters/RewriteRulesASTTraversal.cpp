@@ -57,13 +57,27 @@ namespace
 /// it would let a rule written for the bare literal match (and rewrite away) a cast that matters,
 /// e.g. `_CAST(256, 'UInt8')` or a Nullable/Enum/Date cast. Such a call therefore matches only a
 /// template that spells out the same `_CAST` call.
+///
+/// A `DateTime64` / `Time64` parameter is substituted as two nested marked wrappers
+/// (`_CAST(_CAST(<literal>, 'Decimal(38, S)'), '<type>')`, see `needExactLiteral`), so the whole
+/// chain of marked wrappers is unwrapped down to the literal.
 ASTPtr unwrapQueryParameterCast(const ASTPtr & node)
 {
-    const auto * func = node->as<ASTFunction>();
-    if (func && func->isQueryParameterSubstitution() && func->name == "_CAST" && func->arguments
-        && func->arguments->children.size() == 2
-        && func->arguments->children[0]->as<ASTLiteral>() && func->arguments->children[1]->as<ASTLiteral>())
-        return func->arguments->children[0];
+    ASTPtr current = node;
+    while (true)
+    {
+        const auto * func = current->as<ASTFunction>();
+        if (!func || !func->isQueryParameterSubstitution() || func->name != "_CAST" || !func->arguments
+            || func->arguments->children.size() != 2 || !func->arguments->children[1]->as<ASTLiteral>())
+            break;
+        const ASTPtr & argument = func->arguments->children[0];
+        if (argument->as<ASTLiteral>())
+            return argument;
+        const auto * inner = argument->as<ASTFunction>();
+        if (!inner || !inner->isQueryParameterSubstitution())
+            break;
+        current = argument;
+    }
     return node;
 }
 

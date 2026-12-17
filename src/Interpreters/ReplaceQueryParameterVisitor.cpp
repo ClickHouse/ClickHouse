@@ -279,7 +279,15 @@ ASTPtr makeASTForQueryParameter(const Field & literal, const String & type_name,
             },
             CustomizationPolicy::Refuse);
         if (carrier_type)
-            return addTypeConversionToAST(addTypeConversionToAST(make_intrusive<ASTLiteral>(literal), carrier_type->getName()), type_name);
+        {
+            /// Mark both wrappers, like the ordinary cast below, so the rewrite-rule matcher sees
+            /// through the whole chain to the literal.
+            auto carrier_cast = addTypeConversionToAST(make_intrusive<ASTLiteral>(literal), carrier_type->getName());
+            carrier_cast->as<ASTFunction &>().setIsQueryParameterSubstitution(true);
+            auto cast = addTypeConversionToAST(std::move(carrier_cast), type_name);
+            cast->as<ASTFunction &>().setIsQueryParameterSubstitution(true);
+            return cast;
+        }
     }
     auto cast = addTypeConversionToAST(make_intrusive<ASTLiteral>(literal), type_name);
     /// Mark the wrapper as parameter substitution so consumers that need to see through it
