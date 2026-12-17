@@ -29,6 +29,12 @@ SELECT t_array_join_alias.a.k, t_array_join_alias.a.v FROM t_array_join_alias AR
 SELECT 'columns of the table under aliased array join';
 SELECT aa.k, a.k, t.a.k FROM t_array_join_alias AS t ARRAY JOIN a AS aa ORDER BY aa.k;
 
+-- A list of columns in COLUMNS takes the array-joined ALIAS columns, like a regular expression does.
+SELECT 'list of columns';
+SELECT COLUMNS(a.k, a.v) FROM t_array_join_alias ARRAY JOIN a ORDER BY ALL;
+SELECT COLUMNS(aa.k, aa.v) FROM t_array_join_alias ARRAY JOIN a AS aa ORDER BY ALL;
+SELECT COLUMNS('a.[kv]') FROM t_array_join_alias ARRAY JOIN a ORDER BY ALL;
+
 DROP TABLE t_array_join_alias;
 
 -- Only an ALIAS column that has one value for every element of the array-joined column is array-joined with it.
@@ -117,6 +123,72 @@ ARRAY JOIN p.a AS aa; -- { serverError UNKNOWN_IDENTIFIER }
 DROP TABLE t_array_join_alias_left;
 DROP TABLE t_array_join_alias_right;
 DROP TABLE t_array_join_alias_plain;
+
+-- LEFT ARRAY JOIN adds the default value for an empty array, and it is the default value of the declared type.
+-- An ALIAS column that converts the elements to another type is not array-joined: the conversion of the default
+-- value of the key is not the default value of the declared type, and it fails for an empty String and a number.
+SELECT 'left array join of an empty map';
+
+DROP TABLE IF EXISTS t_array_join_alias_empty;
+
+CREATE TABLE t_array_join_alias_empty
+(
+    a Map(String, UInt64),
+    `a.k` Array(String) ALIAS mapKeys(a),
+    `a.v` Array(UInt64) ALIAS mapValues(a),
+    `a.lc` Array(LowCardinality(String)) ALIAS mapKeys(a),
+    `a.num` Array(UInt64) ALIAS mapKeys(a),
+    `a.nullable` Array(Nullable(String)) ALIAS mapKeys(a)
+) ENGINE = Memory;
+
+INSERT INTO t_array_join_alias_empty VALUES (map()), (map('1', 10));
+
+SELECT a.k, a.v, a.lc, toTypeName(a.lc) FROM t_array_join_alias_empty LEFT ARRAY JOIN a ORDER BY ALL FORMAT CSV;
+SELECT aa.k, aa.v, aa.lc, toTypeName(aa.lc) FROM t_array_join_alias_empty LEFT ARRAY JOIN a AS aa ORDER BY ALL FORMAT CSV;
+SELECT a.num, a.nullable FROM t_array_join_alias_empty LEFT ARRAY JOIN a ORDER BY ALL FORMAT CSV;
+SELECT aa.num FROM t_array_join_alias_empty LEFT ARRAY JOIN a AS aa; -- { serverError UNKNOWN_IDENTIFIER }
+
+DROP TABLE t_array_join_alias_empty;
+
+-- The elements that are converted to the declared type are selected above another JOIN.
+SELECT 'join after array join';
+
+DROP TABLE IF EXISTS t_array_join_alias_join;
+
+CREATE TABLE t_array_join_alias_join
+(
+    id UInt64,
+    a Map(LowCardinality(String), UInt64),
+    `a.k` Array(String) ALIAS mapKeys(a)
+) ENGINE = Memory;
+
+INSERT INTO t_array_join_alias_join VALUES (1, map('x', 10, 'y', 20));
+
+SELECT l.a.k, toTypeName(l.a.k) FROM t_array_join_alias_join AS l ARRAY JOIN a
+INNER JOIN (SELECT 1 AS id) AS r ON l.id = r.id ORDER BY ALL;
+
+SELECT aa.k, toTypeName(aa.k) FROM t_array_join_alias_join AS l ARRAY JOIN a AS aa
+INNER JOIN (SELECT 1 AS id) AS r ON l.id = r.id ORDER BY ALL;
+
+DROP TABLE t_array_join_alias_join;
+
+-- The name of the ALIAS column can be followed by a path inside of it.
+SELECT 'subcolumn of the alias';
+
+DROP TABLE IF EXISTS t_array_join_alias_nested;
+
+CREATE TABLE t_array_join_alias_nested
+(
+    a Map(String, Tuple(x UInt64)),
+    `a.v` Array(Tuple(x UInt64)) ALIAS mapValues(a)
+) ENGINE = Memory;
+
+INSERT INTO t_array_join_alias_nested VALUES (map('p', tuple(10), 'q', tuple(20)));
+
+SELECT aa.v.x, toTypeName(aa.v.x) FROM t_array_join_alias_nested ARRAY JOIN a AS aa ORDER BY ALL;
+SELECT a.v.x, t.a.v.x, toTypeName(a.v.x) FROM t_array_join_alias_nested AS t ARRAY JOIN a ORDER BY ALL;
+
+DROP TABLE t_array_join_alias_nested;
 
 -- The identifier is looked up once at every ARRAY JOIN: with two lookups, 30 of them take 2^30 lookups.
 SELECT 'consecutive array joins';

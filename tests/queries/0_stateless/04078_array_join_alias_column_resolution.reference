@@ -17,6 +17,16 @@ columns of the table under aliased array join
 x	['x','y']	['x','y']
 y	['x','y']	['x','y']
 z	['z']	['z']
+list of columns
+x	10
+y	20
+z	30
+x	10
+y	20
+z	30
+x	10
+y	20
+z	30
 not element-wise aliases
 2	[1]
 2	[2,3,4]
@@ -42,5 +52,22 @@ r2
 l1
 r1	['l1']
 r2	['l1']
+left array join of an empty map
+"",0,"","LowCardinality(String)"
+"1",10,"1","LowCardinality(String)"
+"",0,"","LowCardinality(String)"
+"1",10,"1","LowCardinality(String)"
+"[]","[]"
+"[1]","['1']"
+join after array join
+x	String
+y	String
+x	String
+y	String
+subcolumn of the alias
+10	UInt64
+20	UInt64
+10	10	UInt64
+20	20	UInt64
 consecutive array joins
 1

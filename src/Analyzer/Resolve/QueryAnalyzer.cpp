@@ -2767,6 +2767,33 @@ QueryAnalyzer::QueryTreeNodesWithNames QueryAnalyzer::resolveQualifiedMatcher(Qu
 
 QueryTreeNodePtr createProjectionForUsing(const ColumnNode & using_column_node, JoinKind join_kind, IdentifierResolveScope & scope, std::optional<JoinTableSide> preserved_side);
 
+/** Returns true if the expression is a subcolumn of an array-joined column: `getSubcolumn(array_join_column, 'path')`,
+  * a subcolumn of such a subcolumn, or its conversion to the declared type of an `ALIAS` column with `_CAST`.
+  *
+  * A subcolumn of an array-joined column is resolved into such a function instead of a column, and so is
+  * an `ALIAS` column of the table that is array-joined together with a column.
+  */
+static bool isSubcolumnOfArrayJoinColumn(const QueryTreeNodePtr & expression)
+{
+    const IQueryTreeNode * node = expression.get();
+    while (const auto * function_node = node->as<FunctionNode>())
+    {
+        const auto & function_name = function_node->getFunctionName();
+        const auto & function_arguments = function_node->getArguments().getNodes();
+        if ((function_name != "getSubcolumn" && function_name != "_CAST") || function_arguments.size() != 2)
+            return false;
+
+        node = function_arguments[0].get();
+    }
+
+    const auto * column_node = node->as<ColumnNode>();
+    if (!column_node)
+        return false;
+
+    auto column_source = column_node->getColumnSourceOrNull();
+    return column_source && column_source->getNodeType() == QueryTreeNodeType::ARRAY_JOIN;
+}
+
 /// Resolve non qualified matcher, using scope join tree node.
 QueryAnalyzer::QueryTreeNodesWithNames QueryAnalyzer::resolveUnqualifiedMatcher(QueryTreeNodePtr & matcher_node, IdentifierResolveScope & scope)
 {
@@ -2823,7 +2850,14 @@ QueryAnalyzer::QueryTreeNodesWithNames QueryAnalyzer::resolveUnqualifiedMatcher(
 
             // TODO: Introduce IdentifierLookupContext::COLUMN and get rid of this check
             auto * resolved_column = resolve_result.resolved_identifier->as<ColumnNode>();
-            if (!resolved_column)
+
+            /// A subcolumn of an array-joined column is not a column node, but it is a column of the JOIN TREE.
+            /// Example: SELECT COLUMNS(a.k) FROM test_table ARRAY JOIN a; where `a.k` is `ALIAS mapKeys(a)`.
+            bool is_subcolumn_of_array_join_column = !resolved_column
+                && resolve_result.isResolvedFromJoinTree()
+                && isSubcolumnOfArrayJoinColumn(resolve_result.resolved_identifier);
+
+            if (!resolved_column && !is_subcolumn_of_array_join_column)
                 throw Exception(ErrorCodes::UNKNOWN_IDENTIFIER,
                         "Identifier '{}' inside COLUMNS matcher must resolve into a column, but got {}. In scope {}",
                         identifier.getFullName(),
@@ -2837,7 +2871,7 @@ QueryAnalyzer::QueryTreeNodesWithNames QueryAnalyzer::resolveUnqualifiedMatcher(
                 node_to_projection_name.emplace(column_node, identifier.getFullName());
             }
 
-            result.emplace_back(column_node, resolved_column->getColumnName());
+            result.emplace_back(column_node, resolved_column ? resolved_column->getColumnName() : identifier.getFullName());
         }
         return result;
     }
