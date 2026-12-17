@@ -60,6 +60,7 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsBool cast_keep_nullable;
     extern const SettingsBool force_optimize_projection;
     extern const SettingsMaxThreads max_threads;
     extern const SettingsBool prefer_optimize_projection;
@@ -190,6 +191,9 @@ static bool doesQueryFilterImplyProjectionWhere(
 {
     if (!projection_where)
         return true;
+    /// the rows of a projection are filtered with the server's `cast_keep_nullable`
+    if (context->getSettingsRef()[Setting::cast_keep_nullable] != context->getGlobalContext()->getSettingsRef()[Setting::cast_keep_nullable])
+        return false;
     if (!query_filter_node)
         return false;
 

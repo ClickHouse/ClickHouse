@@ -40,6 +40,7 @@ namespace DB
 
 namespace Setting
 {
+    extern const SettingsBool cast_keep_nullable;
     extern const SettingsString preferred_optimize_projection_name;
     extern const SettingsBool force_optimize_projection;
     extern const SettingsBool prefer_optimize_projection;
@@ -228,6 +229,9 @@ static bool doesQueryFilterImplyProjectionWhere(
 {
     if (!projection_where)
         return true; /// No projection filter = always applicable
+    /// the rows of a projection are filtered with the server's `cast_keep_nullable`
+    if (context->getSettingsRef()[Setting::cast_keep_nullable] != context->getGlobalContext()->getSettingsRef()[Setting::cast_keep_nullable])
+        return false;
 
     if (!query_filter_node)
         return false; /// Projection has filter but query doesn't
