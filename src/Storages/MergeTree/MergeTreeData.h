@@ -635,6 +635,10 @@ public:
     bool supportsParallelInsert() const override { return true; }
     bool isInsertOrderSensitive() const override;
 
+    /// A streaming read of every engine of the `MergeTree` family that supports it (`StreamFromMergeTree`) reports
+    /// its cursor, see `MergeTreeBoundedStream`.
+    bool reportsStreamingCursor() const override { return true; }
+
     bool supportsSubcolumns() const override { return true; }
     bool supportsSubcolumnCodecs() const override { return true; }
 
