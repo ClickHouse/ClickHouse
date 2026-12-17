@@ -4567,16 +4567,19 @@ void StorageSimpleReplicatedMergeTree::cleanupTask()
     {
         clearOldPartsFromFilesystem();
 
+        /// A replica on static storage does not modify the shared state in Keeper: the expiration of the shared
+        /// deduplication blocks, mutations and drop markers is decided only by the writable replicas,
+        /// so a read-only follower with different settings cannot shorten the deduplication window of the table.
         if (!isStaticStorage())
         {
             clearOldTemporaryDirectories((*getSettings())[MergeTreeSetting::temporary_directories_lifetime].totalSeconds());
             clearEmptyParts();
-        }
 
-        auto zookeeper = getZooKeeper();
-        clearProcessedDropMarkers(zookeeper);
-        clearOldBlocksInKeeper(zookeeper);
-        clearOldMutationsInKeeper(zookeeper);
+            auto zookeeper = getZooKeeper();
+            clearProcessedDropMarkers(zookeeper);
+            clearOldBlocksInKeeper(zookeeper);
+            clearOldMutationsInKeeper(zookeeper);
+        }
     }
     catch (...)
     {
