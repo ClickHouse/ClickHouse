@@ -3,7 +3,7 @@
 name: NightlyDocsAutogenerate
 on:
   schedule:
-    - cron: 13 7 * * *
+    - cron: 0 14 * * *
   workflow_dispatch:
 
 concurrency:
@@ -50,7 +50,7 @@ jobs:
           PYTHONUNBUFFERED=1 python3 -m praktika run 'Config Workflow' --workflow "NightlyDocsAutogenerate" --ci --timestamp
 
   dockers_build_amd:
-    runs-on: [self-hosted, amd-tiny]
+    runs-on: [self-hosted, amd-small-ci-service]
     needs:
     - config_workflow
     name: "Dockers Build (amd)"
@@ -84,7 +84,7 @@ jobs:
           PYTHONUNBUFFERED=1 python3 -m praktika run 'Dockers Build (amd)' --workflow "NightlyDocsAutogenerate" --ci --timestamp
 
   dockers_build_arm:
-    runs-on: [self-hosted, arm-tiny]
+    runs-on: [self-hosted, arm-small-ci-service]
     needs:
     - config_workflow
     name: "Dockers Build (arm)"

@@ -3,6 +3,7 @@
 #include <cerrno>
 #include <chrono>
 #include <exception>
+#include <limits>
 #include <optional>
 #include <string>
 #include <Coordination/CoordinationSettings.h>
@@ -169,6 +170,12 @@ void KeeperStateMachine::init()
             std::lock_guard lock(snapshots_lock);
 
             auto snapshot_buf = snapshot_manager.deserializeSnapshotBufferFromDisk(latest_log_index);
+            if (latest_log_index == std::numeric_limits<uint64_t>::max()
+                || snapshot_manager.deserializeSnapshotMetadataFromBuffer(snapshot_buf)->get_last_log_idx()
+                    == std::numeric_limits<uint64_t>::max())
+                throw Exception(
+                    ErrorCodes::CORRUPTED_DATA, "The last log index of the snapshot is the maximum value and has no next log index");
+
             auto new_storage = KeeperStorage::create(
                 keeper_context->getCoordinationSettings()[CoordinationSetting::dead_session_check_period_ms].totalMilliseconds(),
                 superdigest, keeper_context, /* initialize_system_nodes */ false);
@@ -344,7 +351,11 @@ bool forEachRequestPath(const Coordination::ZooKeeperRequest & request, F && f)
         /// (`prepareRemoveEphemeralNodes` in KeeperStorageImpl.cpp). The paths it touches are only known
         /// from the session's ephemeral bookkeeping, so `findOrphanConflictInLogTail` verifies it
         /// separately before calling this function; reaching it here (e.g. nested in a `Multi`) fails closed.
+        ///
+        /// `EnablePipelinedRequests` is answered by `KeeperTCPHandler` and never reaches the log, so seeing it here
+        /// is unexpected and fails closed.
         case OpNum::Close:
+        case OpNum::EnablePipelinedRequests:
             return false;
         /// `SetWatches`/`SetWatches2` carry lists of paths rather than a single one (`getPath()` returns
         /// only the first data watch, or an empty string if there are no data watches).

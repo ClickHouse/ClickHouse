@@ -57,7 +57,7 @@ static DataTypePtr create(const ASTPtr & arguments)
         }
     }
 
-    return std::make_shared<DataTypeString>();
+    return make_intrusive<DataTypeString>();
 }
 
 void registerDataTypeString(DataTypeFactory & factory)
