@@ -2,7 +2,6 @@
 
 #include <Core/QualifiedTableName.h>
 #include <Interpreters/RequiredSourceColumnsVisitor.h>
-#include <Interpreters/misc.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
@@ -60,8 +59,9 @@ void qualifyJoinGetTableNames(
         return;
     }
 
-    if (auto * function = ast.as<ASTFunction>(); function && function->arguments && functionIsJoinGet(function->name)
-        && !function->arguments->children.empty())
+    /// Not `functionIsJoinGet`: the name of a lambda can start with `joinGet`.
+    if (auto * function = ast.as<ASTFunction>(); function && function->arguments
+        && (function->name == "joinGet" || function->name == "joinGetOrNull") && !function->arguments->children.empty())
     {
         /// A lambda alias of that name hides the function.
         if (scope_aliases.contains(function->name))

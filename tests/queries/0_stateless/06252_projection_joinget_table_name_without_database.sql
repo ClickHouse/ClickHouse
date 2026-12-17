@@ -76,6 +76,13 @@ CREATE TABLE ad (k UInt8, PROJECTION p (WITH CAST(tuple('jx2'), 'Tuple(jx String
 INSERT INTO ad VALUES (1);
 SELECT DISTINCT COLUMNS('^joinGet') FROM mergeTreeProjection(currentDatabase(), ad, p);
 
+SELECT 'lambda named like joinGet';
+CREATE TABLE lj (k UInt8, PROJECTION p (WITH s -> length(s) AS joinGetLength SELECT joinGetLength('jx') + k AS x, count() GROUP BY x)) ENGINE = MergeTree ORDER BY k;
+ALTER TABLE lj ADD PROJECTION p2 (WITH s -> length(s) AS joinGetOrNullLength SELECT joinGetOrNullLength('jx') + k AS x, count() GROUP BY x);
+INSERT INTO lj VALUES (1);
+SELECT DISTINCT COLUMNS('^plus') FROM mergeTreeProjection(currentDatabase(), lj, p);
+SELECT DISTINCT COLUMNS('^plus') FROM mergeTreeProjection(currentDatabase(), lj, p2);
+
 SELECT 'expression';
 CREATE TABLE cx (k UInt8, PROJECTION p (SELECT joinGet(concat('j', 'x'), 'x', k) AS j, count() GROUP BY j)) ENGINE = MergeTree ORDER BY k; -- { serverError BAD_ARGUMENTS }
 ALTER TABLE a ADD PROJECTION p2 (SELECT joinGet(concat('j', 'x'), 'x', k) AS j, count() GROUP BY j); -- { serverError BAD_ARGUMENTS }

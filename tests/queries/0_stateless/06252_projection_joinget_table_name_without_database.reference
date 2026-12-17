@@ -20,4 +20,7 @@ p	SELECT joinGet(\'db.jx\', \'x\', k) AS j, count() GROUP BY j
 alias
 alias named like the database
 1
+lambda named like joinGet
+3
+3
 expression
