@@ -202,20 +202,6 @@ private:
 
 using ExecutableFunctionPtr = std::shared_ptr<IExecutableFunction>;
 
-/// While an instance exists in the current thread, the default implementation for Nulls also runs the nested function
-/// on a block without rows, so it checks its arguments as it does for non-Nullable ones.
-class CheckNullableArgumentsOnEmptyBlock
-{
-public:
-    CheckNullableArgumentsOnEmptyBlock();
-    ~CheckNullableArgumentsOnEmptyBlock();
-    CheckNullableArgumentsOnEmptyBlock(const CheckNullableArgumentsOnEmptyBlock &) = delete;
-    CheckNullableArgumentsOnEmptyBlock & operator=(const CheckNullableArgumentsOnEmptyBlock &) = delete;
-
-private:
-    bool previous;
-};
-
 /** Function with known arguments and return type (when the specific overload was chosen).
   * It is also the point where all function-specific properties are known.
   */

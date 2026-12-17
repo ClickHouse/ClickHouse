@@ -56,9 +56,24 @@ ALTER TABLE t_has_token_nullable_id DELETE WHERE id % ifNull((SELECT max(n) FROM
 DELETE FROM t_has_token_nullable_id WHERE id % ifNull((SELECT max(n) FROM t_has_token_divisor), 1) = 1;
 SELECT id FROM t_has_token_nullable_id ORDER BY id;
 
+SELECT 'scalar subquery in an inlined view';
+SET analyzer_inline_views = 1;
+CREATE TABLE t_has_token_view_src (id Nullable(UInt64)) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_has_token_view_src VALUES (5), (6), (10), (11), (NULL);
+CREATE VIEW t_has_token_view SQL SECURITY INVOKER AS
+SELECT id FROM t_has_token_view_src WHERE id % ifNull((SELECT max(n) FROM t_has_token_divisor), 1) = 0;
+CREATE TABLE t_has_token_target (id UInt64) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_has_token_target VALUES (5), (6), (10), (11), (12);
+ALTER TABLE t_has_token_target DELETE WHERE id IN (SELECT id FROM t_has_token_view) SETTINGS mutations_sync = 2;
+DELETE FROM t_has_token_target WHERE id IN (SELECT id + 1 FROM t_has_token_view);
+SELECT id FROM t_has_token_target ORDER BY id;
+
 DROP TABLE t_has_token_mut;
 DROP TABLE t_has_token_mut_rmt;
 DROP TABLE t_has_token_empty;
 DROP TABLE t_has_token_nullable;
 DROP TABLE t_has_token_divisor;
 DROP TABLE t_has_token_nullable_id;
+DROP TABLE t_has_token_view;
+DROP TABLE t_has_token_view_src;
+DROP TABLE t_has_token_target;

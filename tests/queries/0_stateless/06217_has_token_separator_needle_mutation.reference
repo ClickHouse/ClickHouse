@@ -16,3 +16,5 @@ a b
 scalar subquery
 12
 \N
+scalar subquery in an inlined view
+12

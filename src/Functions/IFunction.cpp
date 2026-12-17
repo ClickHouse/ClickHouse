@@ -16,6 +16,7 @@
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/FunctionSignature.h>
 #include <DataTypes/Native.h>
+#include <Functions/CheckNullableArgumentsOnEmptyBlock.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/FunctionsMiscellaneous.h>
 #include <Interpreters/Context.h>
@@ -176,6 +177,11 @@ CheckNullableArgumentsOnEmptyBlock::CheckNullableArgumentsOnEmptyBlock()
 CheckNullableArgumentsOnEmptyBlock::~CheckNullableArgumentsOnEmptyBlock()
 {
     check_nullable_arguments_on_empty_block = previous;
+}
+
+void CheckNullableArgumentsOnEmptyBlock::stop()
+{
+    check_nullable_arguments_on_empty_block = false;
 }
 
 bool IExecutableFunction::isNullPropagating(const DataTypePtr & result_type) const

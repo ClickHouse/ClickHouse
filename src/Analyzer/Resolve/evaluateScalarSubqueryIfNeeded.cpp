@@ -23,6 +23,7 @@
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypesNumber.h>
+#include <Functions/CheckNullableArgumentsOnEmptyBlock.h>
 #include <Functions/FunctionFactory.h>
 #include <Access/EnabledQuota.h>
 #include <Interpreters/Context.h>
@@ -132,7 +133,8 @@ void QueryAnalyzer::evaluateScalarSubqueryIfNeeded(QueryTreeNodePtr & node, Iden
         || (only_analyze
             && !table_function_arguments_in_resolve_process
             && !parameterized_view_arguments_in_resolve_process);
-    has_scalar_subquery_placeholders |= only_analyze_subquery;
+    if (only_analyze_subquery)
+        CheckNullableArgumentsOnEmptyBlock::stop();
 
     if (early_short_circuit_type_inference_in_process && (execute_for_exists || !query_node))
     {

@@ -1,7 +1,7 @@
 #include <Interpreters/InterpreterDeleteQuery.h>
 #include <Interpreters/InterpreterFactory.h>
 #include <Interpreters/replaceLegacyToTime.h>
-#include <Functions/IFunction.h>
+#include <Functions/CheckNullableArgumentsOnEmptyBlock.h>
 #include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
 #include <Functions/UserDefined/UserDefinedSQLFunctionVisitor.h>
 
@@ -184,14 +184,12 @@ BlockIO InterpreterDeleteQuery::execute()
         MutationsInterpreter::Settings mutation_settings(false);
         auto validation_context = Context::createCopy(getContext());
         validation_context->setAnalyzingBackgroundExpressions(true);
-        MutationsInterpreter interpreter(table, metadata_snapshot, mutation_commands, validation_context, mutation_settings);
         {
-            /// A replica replaying a mutation that an older version accepted does not repeat this check,
-            /// and the placeholder values of unexecuted scalar subqueries are not checked.
+            /// A replica replaying a mutation that an older version accepted does not repeat this check.
             std::optional<CheckNullableArgumentsOnEmptyBlock> check_arguments;
-            if (!isSecondaryDDLReplay(getContext()) && !interpreter.hasScalarSubqueryPlaceholders())
+            if (!isSecondaryDDLReplay(getContext()))
                 check_arguments.emplace();
-            interpreter.validate();
+            MutationsInterpreter(table, metadata_snapshot, mutation_commands, validation_context, mutation_settings).validate();
         }
         getContext()->onQueryExecutionStarted();
         table->mutate(mutation_commands, getContext());

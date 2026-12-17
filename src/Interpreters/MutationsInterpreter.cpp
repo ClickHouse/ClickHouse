@@ -2378,7 +2378,6 @@ void MutationsInterpreter::prepareMutationStages(std::vector<Stage> & prepared_s
 
         QueryAnalyzer query_analyzer(/*only_analyze=*/!execute_scalar_subqueries);
         query_analyzer.resolve(expression, table_node, execution_context);
-        has_scalar_subquery_placeholders |= query_analyzer.hasScalarSubqueryPlaceholders();
         createUniqueAliasesIfNecessary(expression, execution_context);
 
         /// 2. Set up PlannerContext, collect source columns and sets.

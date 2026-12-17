@@ -145,9 +145,6 @@ public:
 
     void resolveConstantExpression(QueryTreeNodePtr & node, const TableExpressionNodePtr & table_expression, ContextPtr context);
 
-    /// Whether a scalar subquery was not executed and its value was replaced by a placeholder of its type.
-    bool hasScalarSubqueryPlaceholders() const { return has_scalar_subquery_placeholders; }
-
     /// the aggregate function name the analyzer uses for a written name
     static std::string rewriteAggregateFunctionNameIfNeeded(
         const std::string & aggregate_function_name,
@@ -415,8 +412,6 @@ private:
 
     /// Subquery counter
     size_t subquery_counter = 1;
-
-    bool has_scalar_subquery_placeholders = false;
 
     /// Global expression node to projection name map
     std::unordered_map<QueryTreeNodePtr, ProjectionName> node_to_projection_name;
