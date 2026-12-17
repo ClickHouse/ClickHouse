@@ -3700,8 +3700,8 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
         if (only_replicated_engine_allowed && table_function->hasUnreplicatedTableDataOnDisk())
             throwUnreplicatedTableDataNotAllowed();
 
-        /// Only for a definition written now, so that an existing table still loads.
-        if (isFreshDefinition(mode))
+        /// Only for a definition written now, so that an existing table still loads and is restored from a backup.
+        if (isFreshDefinition(mode) && mode != LoadingStrictnessLevel::RESTORE)
             throwIfTableColumnsAreMissingFromTableFunction(
                 properties.columns, *table_function, table_function_ast, create.getTable(), table_function_context);
 
