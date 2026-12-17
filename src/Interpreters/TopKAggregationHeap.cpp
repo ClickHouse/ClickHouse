@@ -18,6 +18,7 @@
 #include <Common/iota.h>
 #include <Common/typeid_cast.h>
 #include <Core/Field.h>
+#include <DataTypes/IDataType.h>
 #include <Processors/TopKThresholdTracker.h>
 
 namespace DB
@@ -811,20 +812,38 @@ void TopKAggregationHeapBase::trimToK()
     if (heap_indices.size() <= k)
         return;
 
+    /// A full integer key occurs only once in the hash table. A ranked prefix can
+    /// belong to several groups, and distinct collated strings can have the same rank.
+    const bool unique_rank = !is_prefix_mode && WhichDataType(typed_key_type).isNativeInteger();
     withComparator([&](auto cmp)
     {
+        /// When every new key improves the rank, the best `k` keys are already the suffix.
+        /// Preserve their order so the next trim can take the same path.
+        if (unique_rank && std::is_sorted(heap_indices.rbegin(), heap_indices.rend(), cmp))
+        {
+            const auto keep_begin = heap_indices.end() - k;
+            evicted_rows.assign(heap_indices.begin(), keep_begin);
+            heap_indices.erase(heap_indices.begin(), keep_begin);
+            boundary_row = heap_indices.front();
+            return;
+        }
+
         std::nth_element(heap_indices.begin(), heap_indices.begin() + k - 1, heap_indices.end(), cmp);
         boundary_row = heap_indices[k - 1];
-        boundary_changed = true;
 
-        const auto tied_with_boundary
-            = [&](size_t idx) { return !cmp(idx, boundary_row) && !cmp(boundary_row, idx); };
-        const auto evict_begin = std::partition(heap_indices.begin() + k, heap_indices.end(), tied_with_boundary);
+        auto evict_begin = heap_indices.begin() + k;
+        if (!unique_rank)
+        {
+            const auto tied_with_boundary
+                = [&](size_t idx) { return !cmp(idx, boundary_row) && !cmp(boundary_row, idx); };
+            evict_begin = std::partition(evict_begin, heap_indices.end(), tied_with_boundary);
+        }
 
         evicted_rows.assign(evict_begin, heap_indices.end());
         heap_indices.erase(evict_begin, heap_indices.end());
     });
 
+    boundary_changed = true;
     evicted_keys += evicted_rows.size();
 
     publish_pending = true;
