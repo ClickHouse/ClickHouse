@@ -530,6 +530,7 @@ enum class DatabaseDataLakeCatalogType : uint8_t
     S3_TABLES,
     ICEBERG_DELTA_SHARING,
     ICEBERG_HORIZON,
+    ICEBERG_CLICKHOUSE,
 };
 
 DECLARE_SETTING_ENUM(DatabaseDataLakeCatalogType)
@@ -615,6 +616,7 @@ enum class MergeTreeTextIndexSerializationVersion : uint8_t
     V0_Initial = 0,
     V1_WithCodec = 1,
     V2_WithPositions = 2,
+    V3_WithScoring = 3,
 };
 
 DECLARE_SETTING_ENUM(MergeTreeTextIndexSerializationVersion)

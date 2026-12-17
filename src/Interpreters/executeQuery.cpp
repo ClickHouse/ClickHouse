@@ -3449,7 +3449,7 @@ static BlockIO executeQueryImpl(
                 /// A `SET` may repair an invalid value of the session: `InterpreterSetQuery` checks the new value.
                 const auto * set_query = out_ast->as<ASTSetQuery>();
                 const bool may_repair_session_value = set_query && InterpreterSetQuery::changesHTTPResponseHeaders(*set_query)
-                    && context->hasSessionContext()
+                    && !flags.http_response_headers_from_request && context->hasSessionContext()
                     && headers == context->getSessionContext()->getSettingsRef()[Setting::http_response_headers].value;
                 fillHTTPResponseHeaders(headers, result_details, /* throw_if_invalid= */ !may_repair_session_value);
             }
