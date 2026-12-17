@@ -35,6 +35,8 @@ CREATE TABLE t_rel_day_utc (dt DateTime('UTC')) ENGINE = MergeTree ORDER BY dt S
 INSERT INTO t_rel_day_utc SELECT toDateTime(number * 3600) FROM numbers(2000);
 SELECT count() FROM t_rel_day_utc WHERE toRelativeDayNum(dt, 'America/New_York') = 65535 SETTINGS force_primary_key = 1;
 SELECT groupArray(d) FROM (SELECT toRelativeDayNum(dt, 'America/New_York') AS d FROM t_rel_day_utc ORDER BY toRelativeDayNum(dt, 'America/New_York') LIMIT 3) SETTINGS optimize_read_in_order = 1;
+SELECT groupArray(d) FROM (SELECT toYearNumSinceEpoch(dt, 'America/New_York') AS d FROM t_rel_day_utc ORDER BY toYearNumSinceEpoch(dt, 'America/New_York') LIMIT 3) SETTINGS optimize_read_in_order = 1;
+SELECT groupArray(d) FROM (SELECT toMonthNumSinceEpoch(dt, 'America/New_York') AS d FROM t_rel_day_utc ORDER BY toMonthNumSinceEpoch(dt, 'America/New_York') LIMIT 3) SETTINGS optimize_read_in_order = 1;
 SELECT groupArray(d) FROM (SELECT toRelativeDayNum(dt, 'America/New_York') AS d FROM (SELECT dt FROM t_rel_day_utc ORDER BY dt) ORDER BY d LIMIT 3)
     SETTINGS optimize_sorting_by_input_stream_properties = 1, optimize_read_in_order = 0, query_plan_remove_redundant_sorting = 0;
 SELECT groupArray(d) FROM (SELECT toRelativeDayNum(dt, toNullable('America/New_York')) AS d FROM t_rel_day_utc ORDER BY d LIMIT 3) SETTINGS optimize_read_in_order = 1;
