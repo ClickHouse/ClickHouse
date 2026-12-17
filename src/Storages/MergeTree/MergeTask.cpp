@@ -1112,8 +1112,6 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::prepare() const
             addGatheringColumn(global_ctx, BlockOffsetColumn::name, BlockOffsetColumn::type);
     }
 
-    /// A table without statistics has nothing to build, so the exclusion list is not even parsed for its merges.
-    /// The list is valid: the setting checks it when it is set.
     if ((*merge_tree_settings)[MergeTreeSetting::materialize_statistics_on_merge] && global_ctx->metadata_snapshot->hasStatistics())
     {
         global_ctx->gathered_data.statistics = ColumnsStatistics(
@@ -1129,8 +1127,6 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::prepare() const
     }
     else
     {
-        /// Only the statistics of the columns that get statistics in the new part are loaded from the merged parts,
-        /// not those of the columns that `exclude_materialize_statistics_on_merge` excludes.
         NameSet statistics_to_load;
         for (const auto & [column_name, _] : global_ctx->gathered_data.statistics)
             statistics_to_load.insert(column_name);
@@ -1162,7 +1158,6 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::prepare() const
             }
             const auto & result_statistics = global_ctx->gathered_data.statistics;
 
-            /// Also keeps `loadStatistics` from getting an empty set of columns, which means all columns.
             if (result_statistics.empty())
                 continue;
 

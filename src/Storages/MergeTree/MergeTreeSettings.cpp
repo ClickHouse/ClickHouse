@@ -928,45 +928,13 @@ See also [exclude_materialize_statistics_on_merge](#exclude_materialize_statisti
 )", 0, \
         {"26.1", true, true, "New setting"}) \
     DECLARE(ColumnNameList, exclude_materialize_statistics_on_merge, "", R"(
-Excludes provided comma delimited list of columns from having statistics built and stored during merges. Has no effect if
-[materialize_statistics_on_merge](#materialize_statistics_on_merge) is false.
+Excludes the listed columns from having their statistics built and stored during merges.
 
-Statistics declared with `STATISTICS(...)` in the column definition are excluded as well, not only those that
-[auto_statistics_types](#auto_statistics_types) adds.
+The setting applies to explicitly declared statistics (`STATISTICS` clause) and implicitly created statistics (via setting
+[auto_statistics_types](#auto_statistics_types)).
 
-Only merges are affected. INSERTs still build statistics for the excluded columns, depending on the
-[materialize_statistics_on_insert](/reference/settings/session-settings/materialize-statistics-on-insert#materialize_statistics_on_insert)
-session setting and [exclude_materialize_statistics_on_insert](/reference/settings/session-settings/other#exclude_materialize_statistics_on_insert),
-and so does an explicit [MATERIALIZE STATISTICS](/reference/statements/alter/statistics) query. A merge does not
-keep them: the part it creates has no statistics for the excluded columns, even if all merged parts had them.
-
-Mutations do not use the setting either, as they do not use `materialize_statistics_on_merge`. A mutation that rewrites
-an excluded column, such as `ALTER TABLE ... UPDATE`, builds statistics for it, and one that rewrites a whole part, such
-as `ALTER TABLE ... DELETE` or a mutation of a compact part, builds statistics for all columns, the excluded ones
-included.
-
-The query planner estimates a condition on a column from the parts that have statistics for the column, and applies
-the estimate to all parts. With the default `materialize_statistics_on_insert = 1`, only the inserted parts that have
-not been merged yet have statistics for an excluded column, so estimates for it can be far off. Exclude the column
-with `exclude_materialize_statistics_on_insert` in the INSERTs into the table as well, so that no part has statistics
-for it.
-
-The value is a comma-separated list of column names. Names are case-sensitive. Write a name that contains
-special characters, such as a comma or a space, in backquotes or as a string literal. A column of a
-[Nested](/reference/data-types/nested-data-structures/index) structure is written as `n.x`. Names that are not
-columns of the table are ignored. A value that is not such a list is rejected when it is set, by `CREATE TABLE` or
-`ALTER TABLE`, and by the server at startup if it is set in the `merge_tree` section of the configuration.
-
-The setting refers to columns by name, and `ALTER TABLE ... RENAME COLUMN` and `DROP COLUMN` do not change it. After
-column `b` is renamed to `b2`, merges build statistics for `b2` again, and a column that is added as `b` later is
-excluded. Change the setting in the same query, for example
-`ALTER TABLE tab RENAME COLUMN b TO b2, MODIFY SETTING exclude_materialize_statistics_on_merge = 'b2'`.
-
-For `ReplicatedMergeTree`, `ALTER TABLE ... MODIFY SETTING` is not replicated, so give every replica the same value,
-for example with a separate `ALTER TABLE ... ON CLUSTER ... MODIFY SETTING` query. A query that also changes columns,
-like the `RENAME COLUMN` one above, changes the setting only on the replica that runs it. Replicas with different
-values merge the same parts into different parts: a replica whose merged part differs from the one of another replica
-logs an error, discards its part and downloads the other one.
+The value is a comma-separated list of column names. Spaces around the commas are optional: `'a,b'` and `'a, b'` are the same list.
+Write a column name that contains special characters, such as a comma or a space, in backquotes or as a string literal.
 
 Example:
 

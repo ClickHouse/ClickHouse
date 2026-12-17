@@ -261,10 +261,6 @@ public:
     using Base = std::map<String, ColumnStatisticsPtr>;
     using Base::Base;
 
-    /// Creates empty statistics for every column of `columns` that has statistics, except the columns in
-    /// `exclude_columns`, whose statistics are not even created. INSERTs and merges exclude the columns of
-    /// `exclude_materialize_statistics_on_insert` and `exclude_materialize_statistics_on_merge`, parsed by
-    /// `parseColumnNameList`; mutations exclude nothing.
     explicit ColumnsStatistics(const ColumnsDescription & columns, const NameSet & exclude_columns = {});
     [[nodiscard]] ColumnsStatistics cloneEmpty() const;
 

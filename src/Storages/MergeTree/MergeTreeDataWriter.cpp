@@ -989,7 +989,6 @@ MergeTreeTemporaryPartPtr MergeTreeDataWriter::writeTempPartImpl(
     }
 
     ColumnsStatistics statistics;
-    /// A table without statistics has nothing to build, so it skips the size check and the exclusion list below.
     if (global_settings[Setting::materialize_statistics_on_insert] && metadata_snapshot->hasStatistics())
     {
         const UInt64 max_table_size = global_settings[Setting::materialize_statistics_on_insert_max_table_size];
@@ -1000,8 +999,6 @@ MergeTreeTemporaryPartPtr MergeTreeDataWriter::writeTempPartImpl(
         {
             ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::MergeTreeDataWriterStatisticsCalculationMicroseconds);
             const auto & all_columns = metadata_snapshot->getColumns();
-            /// The list is valid: the setting checks it when it is set. It is parsed for every written part, but the
-            /// default empty value costs nothing.
             statistics = ColumnsStatistics(
                 all_columns, parseColumnNameList(global_settings[Setting::exclude_materialize_statistics_on_insert].value));
             /// A non-physical column is never present in a written block, so `build` below would

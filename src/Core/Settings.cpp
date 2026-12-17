@@ -2682,22 +2682,11 @@ Only build and store column statistics for newly inserted parts (see `materializ
 Excludes specified columns from having statistics built and stored during INSERTs. The excluded columns' statistics will still be built and stored [during merges](/reference/settings/merge-tree-settings/materialize#materialize_statistics_on_merge) or by an explicit
 [MATERIALIZE STATISTICS](/reference/statements/alter/statistics) query.
 
-Statistics declared with `STATISTICS(...)` in the column definition are excluded as well, not only those that
-[auto_statistics_types](/reference/settings/merge-tree-settings/other#auto_statistics_types) adds.
+The setting applies to explicitly declared statistics (`STATISTICS` clause) and implicitly created statistics (via setting
+[auto_statistics_types](/reference/settings/merge-tree-settings/other#auto_statistics_types)).
 
-The setting is not tied to a table. It excludes the named columns in every MergeTree table the query writes to,
-including the target tables of materialized views, and if it is set in a settings profile, it applies to all
-INSERTs of the profile's users. Set it in the `SETTINGS` clause of the INSERTs it is meant for.
-
-The value is a comma-separated list of column names. Names are case-sensitive. Write a name that contains
-special characters, such as a comma or a space, in backquotes or as a string literal. A column of a
-[Nested](/reference/data-types/nested-data-structures/index) structure is written as `n.x`. Names that are not
-columns of the table being inserted into are ignored. A value that is not such a list is rejected when it is set,
-by `SET`, in a `SETTINGS` clause or in a settings profile.
-
-Has no effect if [materialize_statistics_on_insert](#materialize_statistics_on_insert) is false, or on tables larger than
-[materialize_statistics_on_insert_max_table_size](#materialize_statistics_on_insert_max_table_size), because INSERTs build
-no statistics for them.
+The value is a comma-separated list of column names. Spaces around the commas are optional: `'a,b'` and `'a, b'` are the same list.
+Write a column name that contains special characters, such as a comma or a space, in backquotes or as a string literal.
 
 Example:
 
@@ -2711,7 +2700,6 @@ CREATE TABLE tab
 ENGINE = MergeTree ORDER BY a
 SETTINGS auto_statistics_types = 'basic';
 
-SET materialize_statistics_on_insert = 1;
 SET exclude_materialize_statistics_on_insert = 'b'; -- inserted parts get no statistics for `b`
 --SET exclude_materialize_statistics_on_insert = 'b, c'; -- neither column would get statistics on insert
 
