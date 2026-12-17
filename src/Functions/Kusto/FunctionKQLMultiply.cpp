@@ -14,7 +14,6 @@
 
 #include <cmath>
 #include <limits>
-#include <optional>
 
 
 namespace DB
@@ -83,19 +82,16 @@ public:
 
         const IColumn * interval_column = interval_full.get();
         const IColumn * scale_column = scale_full.get();
-        std::optional<NullMapView> interval_nulls;
-        std::optional<NullMapView> scale_nulls;
-        bool has_nullable_argument = false;
+        const NullMap * interval_nulls = nullptr;
+        const NullMap * scale_nulls = nullptr;
         if (const auto * nullable = checkAndGetColumn<ColumnNullable>(interval_column))
         {
-            has_nullable_argument = true;
-            interval_nulls = nullable->tryGetNullMapData();
+            interval_nulls = &nullable->getNullMapData();
             interval_column = &nullable->getNestedColumn();
         }
         if (const auto * nullable = checkAndGetColumn<ColumnNullable>(scale_column))
         {
-            has_nullable_argument = true;
-            scale_nulls = nullable->tryGetNullMapData();
+            scale_nulls = &nullable->getNullMapData();
             scale_column = &nullable->getNestedColumn();
         }
 
@@ -132,7 +128,7 @@ public:
             null_map->getData()[i] = 0;
         }
 
-        if (has_nullable_argument)
+        if (interval_nulls || scale_nulls)
             return ColumnNullable::create(std::move(result), std::move(null_map));
         return result;
     }

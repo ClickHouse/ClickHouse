@@ -89,7 +89,7 @@ private:
         /// `LowCardinality(Nullable(T))` reports itself as not nullable, so strip the wrapper first.
         const auto retyped_as_ticks = [](const DataTypePtr & original) -> DataTypePtr
         {
-            const DataTypePtr ticks = make_intrusive<DataTypeInt64>();
+            const DataTypePtr ticks = std::make_shared<DataTypeInt64>();
             return removeLowCardinality(original)->isNullable() ? makeNullable(ticks) : ticks;
         };
 
@@ -109,7 +109,7 @@ private:
             {
                 if (kind.toAvgNanoseconds() == 1)
                     return slot;
-                const size_t ticks = plan.constant(make_intrusive<DataTypeInt64>(), Field(kind.toAvgNanoseconds()));
+                const size_t ticks = plan.constant(std::make_shared<DataTypeInt64>(), Field(kind.toAvgNanoseconds()));
                 return plan.step("multiply", {slot, ticks});
             };
             value_slot = in_nanoseconds(value_slot, value_kind);

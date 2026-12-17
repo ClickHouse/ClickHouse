@@ -149,6 +149,17 @@ class ContextManager:
         :param to:
         :return:
         """
+        # if not to:
+        #     try:
+        #         to = Shell.get_output_or_raise("git rev-parse --show-toplevel")
+        #     except:
+        #         pass
+        #     if not to:
+        #         if Path(_Settings.DOCKER_WD).is_dir():
+        #             to = _Settings.DOCKER_WD
+        #     if not to:
+        #         assert False, "FIX IT"
+        #     assert to
         old_pwd = os.getcwd()
         if to:
             os.chdir(to)
@@ -698,9 +709,7 @@ class Utils:
         return res
 
     @staticmethod
-    def traverse_path(
-        path, file_suffixes=None, sorted=False, not_exists_ok=False, dir_links=False
-    ):
+    def traverse_path(path, file_suffixes=None, sorted=False, not_exists_ok=False):
         res = []
 
         def is_valid_file(file):
@@ -713,10 +722,6 @@ class Utils:
                 res.append(path)
         elif os.path.isdir(path):
             for root, dirs, files in os.walk(path):
-                if dir_links:
-                    files = files + [
-                        d for d in dirs if os.path.islink(os.path.join(root, d))
-                    ]
                 for file in files:
                     full_path = os.path.join(root, file)
                     if is_valid_file(full_path):
@@ -748,16 +753,12 @@ class Utils:
         file_suffixes=None,
         sorted=False,
         not_exists_ok=False,
-        dir_links=False,
     ) -> List["str"]:
         included_files_ = set()
         for path in include_paths:
             included_files_.update(
                 cls.traverse_path(
-                    path,
-                    file_suffixes=file_suffixes,
-                    not_exists_ok=not_exists_ok,
-                    dir_links=dir_links,
+                    path, file_suffixes=file_suffixes, not_exists_ok=not_exists_ok
                 )
             )
 

@@ -11,24 +11,40 @@
 #include <Processors/QueryPlan/QueryPlanStepRegistry.h>
 #include <Processors/QueryPlan/ReadNothingStep.h>
 #include <Processors/QueryPlan/UnionStep.h>
-#include <Processors/QueryPlan/tests/gtest_register_query_plan_steps.h>
 #include <Common/tests/gtest_global_context.h>
 
 using namespace DB;
+
+namespace DB
+{
+void registerReadNothingStep(QueryPlanStepRegistry & registry);
+}
 
 namespace
 {
 
 SharedHeader makeHeader()
 {
-    auto type = make_intrusive<DataTypeUInt64>();
+    auto type = std::make_shared<DataTypeUInt64>();
     return std::make_shared<const Block>(Block({ColumnWithTypeAndName(type->createColumn(), type, "k")}));
+}
+
+void tryRegisterReadNothingStep()
+{
+    static struct Register
+    {
+        Register()
+        {
+            registerReadNothingStep(QueryPlanStepRegistry::instance());
+        }
+    } registered;
 }
 
 /// Smallest plan that owns a root node: a single source step.
 QueryPlan makeSourcePlan()
 {
-    /// Register only the step deserialized in this test file.
+    /// `registerStep` rejects duplicate names, and other tests in this binary register
+    /// overlapping subsets. Register only the step deserialized in this test file.
     tryRegisterReadNothingStep();
 
     QueryPlan plan;
@@ -79,7 +95,7 @@ TEST(QueryPlanExecutionLimits, SerializationPreservesLimits)
     source.setConcurrencyControl(true);
 
     WriteBufferFromOwnString out;
-    source.serialize(out);
+    source.serialize(out, DBMS_QUERY_PLAN_SERIALIZATION_VERSION);
 
     ReadBufferFromString in(out.str());
     auto deserialized = QueryPlan::deserialize(in, getContext().context, /*max_type_complexity=*/0);
