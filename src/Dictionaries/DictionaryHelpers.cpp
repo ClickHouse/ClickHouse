@@ -2,6 +2,7 @@
 
 #include <Common/assert_cast.h>
 #include <Common/memcpySmall.h>
+#include <base/arithmeticOverflow.h>
 #include <base/unaligned.h>
 
 namespace DB
@@ -10,6 +11,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
+    extern const int TOO_LARGE_STRING_SIZE;
     extern const int TYPE_MISMATCH;
 }
 
@@ -342,10 +344,11 @@ void insertDictionaryStringValues(
     IColumn::Offset * __restrict res_offsets = offsets.data() + old_rows;
 
     const IColumn::Offset old_bytes = chars.size();
-    IColumn::Offset end = old_bytes;
+    size_t end = old_bytes;
     for (size_t i = 0; i < size; ++i)
     {
-        end += values[i].size();
+        if (common::addOverflow(end, values[i].size(), end))
+            throw Exception(ErrorCodes::TOO_LARGE_STRING_SIZE, "Too large size of String column for the values of {} keys", size);
         res_offsets[i] = end;
     }
 
