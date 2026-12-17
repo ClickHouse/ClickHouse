@@ -3709,8 +3709,8 @@ namespace
         {
             out_field_descriptors_with_suffixes.clear();
 
-            /// Find all fields which have the same name as column's name (case-insensitively, a field with the same case wins); i.e. we're checking
-            /// field_name == column_name.
+            /// Find a field which has the same name as column's name (case-insensitively, a field with the same case wins);
+            /// i.e. we're checking field_name == column_name.
             for (int i : collections::range(message_descriptor.field_count()))
             {
                 const auto & field_descriptor = *message_descriptor.field(i);
