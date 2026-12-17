@@ -864,6 +864,10 @@ namespace
                 operator_name = ">=";
             else if (ctx->LE())
                 operator_name = "<=";
+            else if (ctx->TRIM_LOWER())
+                operator_name = ">/";
+            else if (ctx->TRIM_UPPER())
+                operator_name = "</";
             else
                 throwInconsistentSchema("CompareOp", ctx->getText());
 
