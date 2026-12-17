@@ -97,8 +97,8 @@ bool isProtectedSetting(const String & name)
         /// aiEmbed(text, ...)`), so the sandbox turns it off and the query must not turn it on.
         || name == "apply_mutations_on_fly"
         /// With `convert_query_to_cnf` the server optimizes the filters of a query with the
-        /// `CHECK` and `ASSUME` constraints of the tables it reads, and analyzing a constraint
-        /// evaluates its scalar subqueries, which the validation has not seen (`ASSUME x <
+        /// `ASSUME` constraints of the tables it reads, and analyzing a constraint evaluates its
+        /// scalar subqueries, which the validation has not seen (`ASSUME x <
         /// (SELECT generateSerialID('counter'))`). Every optimization that uses constraints is
         /// gated by it, so the sandbox turns it off and the query must not turn it back on.
         || name == "convert_query_to_cnf"

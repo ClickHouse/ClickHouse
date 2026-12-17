@@ -204,7 +204,7 @@ ASTs ConstraintsDescription::filterConstraints(ConstraintType selection) const
 ASTs ConstraintsDescription::filterConstraintsForOptimization() const
 {
     ASTs res;
-    for (const auto & constraint : filterConstraints(ConstraintsDescription::ConstraintType::ALWAYS_TRUE))
+    for (const auto & constraint : filterConstraints(ConstraintsDescription::ConstraintType::ASSUME))
     {
         const auto & declaration = constraint->as<const ASTConstraintDeclaration &>();
         if (declaration.expr && expressionContainsArrayJoin(*declaration.expr))

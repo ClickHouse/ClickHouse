@@ -2481,6 +2481,8 @@ Then, when executing the query `SELECT name FROM users_a WHERE length(name) < 5;
 
 `ASSUME CONSTRAINT` **does not enforce the constraint**, it merely informs the optimizer that the constraint holds true. If the constraint is not actually true, the results of the queries may be incorrect. Therefore, you should only use `ASSUME CONSTRAINT` if you are sure that the constraint is true.
 
+The optimizer uses only `ASSUME` constraints. Since version 27.1, it does not use `CHECK` constraints: a `CHECK` is verified only for inserted rows, so it does not hold for rows stored before `ALTER TABLE ... ADD CONSTRAINT` or changed by `ALTER TABLE ... UPDATE`. To let the optimizer use the expression of a `CHECK` constraint, declare it as an `ASSUME` constraint too.
+
 ## Define storage time with TTL {#ttl-expression}
 
 Defines storage time for values. Can be specified only for MergeTree-family tables. For the detailed description, see [TTL for columns and tables](/reference/engines/table-engines/mergetree-family/mergetree#table_engine-mergetree-ttl).

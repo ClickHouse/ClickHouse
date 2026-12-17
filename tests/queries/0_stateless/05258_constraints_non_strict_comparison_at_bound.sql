@@ -7,8 +7,8 @@ CREATE TABLE t_constraint_bound
 (
     a Int64,
     b Int64,
-    CONSTRAINT c1 CHECK a <= 100,
-    CONSTRAINT c2 CHECK a >= b
+    CONSTRAINT c1 ASSUME a <= 100,
+    CONSTRAINT c2 ASSUME a >= b
 )
 ENGINE = MergeTree ORDER BY a;
 

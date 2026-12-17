@@ -7,7 +7,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$CUR_DIR"/../shell_config.sh
 
 # A user whose settings profile turns on `convert_query_to_cnf`, with which the server optimizes the
-# filters of a query with the `CHECK` and `ASSUME` constraints of the tables it reads - and analyzing
+# filters of a query with the `ASSUME` constraints of the tables it reads - and analyzing
 # a constraint evaluates its scalar subqueries, stored SQL that the validation of the unconfirmed
 # read-only query of the AI agent has not seen. The user connects with `apply_settings_from_server = 0`,
 # so that the value never reaches the client. The read-only query must carry `convert_query_to_cnf = 0`.

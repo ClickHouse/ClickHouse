@@ -44,7 +44,6 @@ public:
     {
         CHECK = 1,
         ASSUME = 2,
-        ALWAYS_TRUE = CHECK | ASSUME,
         ALL = CHECK | ASSUME,
     };
 
@@ -117,13 +116,15 @@ public:
     [[nodiscard]] QueryTreeData getQueryTreeData(const ContextPtr & context, const TableExpressionNodePtr & table_node) const;
 
 private:
-    /// The always-true constraints that the query-time constraint optimizer may rely on: a constraint
-    /// whose expression changes the number of rows (contains `arrayJoin`) is left out.
+    /// The constraints that the query-time constraint optimizer may rely on: the `ASSUME` constraints.
+    /// A `CHECK` is verified only for inserted rows, so it does not hold for rows stored before
+    /// `ALTER TABLE ... ADD CONSTRAINT` or changed by `ALTER TABLE ... UPDATE`. An `ASSUME` whose
+    /// expression changes the number of rows (contains `arrayJoin`) is left out too.
     ///
     /// Such a constraint is rejected at DDL time by `checkExpressionsPreserveRowCount`, but metadata
     /// stored before that check still loads, so it has to be distrusted here as well. Otherwise
     /// `WhereConstraintsOptimizer` and `ConvertQueryToCNFPass::optimizeWithConstraints` would match a
-    /// stored `CHECK` or `ASSUME arrayJoin(arr) > 0` against `WHERE arrayJoin(arr) > 0` and remove the
+    /// stored `ASSUME arrayJoin(arr) > 0` against `WHERE arrayJoin(arr) > 0` and remove the
     /// filter, turning a query over the exploded rows into a query over the base rows. The optimization
     /// is skipped rather than the query being refused, so that reading such a table keeps working.
     [[nodiscard]] ASTs filterConstraintsForOptimization() const;

@@ -1,4 +1,4 @@
--- Table constraints are normalized to conjunctive normal form while the table metadata
+-- `ASSUME` constraints are normalized to conjunctive normal form while the table metadata
 -- is built (ConstraintsDescription::update -> TreeCNFConverter::toCNF), which applies
 -- the distributive law `a OR (b AND c)` -> `(a OR b) AND (a OR c)` in traversePushOr,
 -- src/Interpreters/TreeCNFConverter.cpp.
@@ -45,8 +45,8 @@ CREATE TABLE t_cnf_unit_clause
     x UInt32,
     y UInt32,
     z UInt32,
-    CONSTRAINT c_or_over_and CHECK (x = y) OR (x = y AND z = 1),
-    CONSTRAINT c_greater CHECK x > y
+    CONSTRAINT c_or_over_and ASSUME (x = y) OR (x = y AND z = 1),
+    CONSTRAINT c_greater ASSUME x > y
 )
 ENGINE = Memory; -- { serverError VIOLATED_CONSTRAINT }
 
@@ -57,6 +57,7 @@ DROP TABLE IF EXISTS t_cnf_unit_clause;
 -- learns nothing about `x` and `y`, and the two constraints are satisfiable together, so
 -- the table is created and enforces both of them row by row. Losing a distributed term
 -- here would leave `(x = y)` alone in a clause and refuse this table as well.
+-- The `ASSUME` copies go through the conversion; the `CHECK`s enforce the rows.
 DROP TABLE IF EXISTS t_cnf_wide_clause;
 
 CREATE TABLE t_cnf_wide_clause
@@ -66,7 +67,9 @@ CREATE TABLE t_cnf_wide_clause
     z UInt32,
     w UInt32,
     CONSTRAINT c_or_over_and CHECK (x = y) OR (z = 1 AND w = 2),
-    CONSTRAINT c_greater CHECK x > y
+    CONSTRAINT c_greater CHECK x > y,
+    CONSTRAINT a_or_over_and ASSUME (x = y) OR (z = 1 AND w = 2),
+    CONSTRAINT a_greater ASSUME x > y
 )
 ENGINE = Memory;
 
@@ -85,7 +88,7 @@ CREATE TABLE t_cnf_too_many_clauses
 (
     a UInt32,
     b UInt32,
-    CONSTRAINT disjunction CHECK
+    CONSTRAINT disjunction ASSUME
         (a = 1 AND b = 1)
         OR (a = 2 AND b = 2)
         OR (a = 3 AND b = 3)

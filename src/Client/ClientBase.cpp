@@ -5769,8 +5769,8 @@ String ClientBase::runQueryForAI(const String & query, bool readonly, bool allow
         /// validation refuses a `SETTINGS` clause that touches it.
         pin_setting("distributed_index_analysis", false);
 
-        /// With `convert_query_to_cnf` the filters of the query are optimized with the `CHECK` and
-        /// `ASSUME` constraints of the tables it reads (`optimize_using_constraints`,
+        /// With `convert_query_to_cnf` the filters of the query are optimized with the `ASSUME`
+        /// constraints of the tables it reads (`optimize_using_constraints`,
         /// `optimize_substitute_columns`, `optimize_append_index`), and analyzing a constraint
         /// evaluates its scalar subqueries - stored SQL the validation has not seen, which can call
         /// anything (`ASSUME x < (SELECT generateSerialID('counter'))`). Every one of those
