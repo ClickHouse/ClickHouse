@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest
 
 # Regression test for estimateAverageStringLengthPerRow() in the Parquet V3 reader.
 # It used to multiply avg_dictionary_entry_size by num_values (including nulls),
@@ -28,7 +27,6 @@ ${CLICKHOUSE_CLIENT} --query "
     SELECT count(), sum(length(ifNull(s, '')))
     FROM file('${CLICKHOUSE_TEST_UNIQUE_NAME}.parquet', Parquet, 's Nullable(String)')
     SETTINGS
-        input_format_parquet_use_native_reader_v3 = 1,
         max_memory_usage = '5G'
 "
 

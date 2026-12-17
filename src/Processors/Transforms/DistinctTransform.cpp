@@ -182,17 +182,21 @@ void DistinctTransform::deduplicate(Chunk & chunk)
     if (unlikely(!distinct_set->hasKeyColumns()))
     {
         removeSpecialColumnRepresentations(chunk);
-        convertToFullIfConst(chunk);
 
         auto columns = chunk.detachColumns();
         for (auto & column : columns)
             column = column->cut(0, 1);
 
         chunk.setColumns(std::move(columns), 1);
+        /// After the cut, so that a constant is not copied to every row of the chunk.
+        convertToFullIfConst(chunk);
         set_memory.report(chunk, getOutputPort().getHeader(), 0);
         stopReading();
         return;
     }
+
+    /// Before the chunk is prepared: the preparation drops the rows that repeat the rows of the chunk itself.
+    const size_t num_rows = chunk.getNumRows();
 
     if (max_bytes_before_pass_through)
     {
@@ -225,7 +229,6 @@ void DistinctTransform::deduplicate(Chunk & chunk)
         }
     }
 
-    const size_t num_rows = chunk.getNumRows();
     chunk = distinct_set->filter(std::move(chunk));
 
     set_memory.report(chunk, getOutputPort().getHeader(), distinct_set->getTotalByteCount());
