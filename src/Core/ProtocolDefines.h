@@ -185,9 +185,8 @@ static constexpr auto DBMS_MERGE_TREE_PART_INFO_VERSION = 1;
 /// Version 23 is also the version of release 26.12, with the backport of the plan format and the `ActionsDAG` version
 /// (https://github.com/ClickHouse/ClickHouse/pull/141455), but without `enable_amac_in_hash_join`. So the bytes of
 /// version 23 do not change anymore.
-/// Version 24 is the version of release 27.1. It writes the same bytes as version 23 until a change of the 27.1 cycle
-/// uses it.
-/// Version 24 adds version 1 of the `Filter` step, which carries the query condition cache key.
+/// Version 24 is the version of release 27.1. It adds version 1 of the `Filter` step, which carries the query condition
+/// cache key.
 ///
 /// Rules for this version:
 /// - Bump it once in every release, on master right after the previous release is cut: 27.1 is 24, the next release 25.
