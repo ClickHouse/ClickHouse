@@ -342,7 +342,7 @@ void StorageDictionary::renameInMemory(const StorageID & new_table_id)
     auto old_table_id = getStorageID();
 
     /// In an `Ordinary` database the dictionary is registered in the loader by its full name, which can be taken
-    /// by a dictionary of another database (`r.b`.c and r.`b.c`) or by a dictionary from *.xml config files.
+    /// by a dictionary of another database (`c` in `r.b` and `b.c` in `r`) or by a dictionary from *.xml config files.
     if (location == Location::SameDatabaseAndNameAsDictionary && new_table_id.uuid == UUIDHelpers::Nil
         && new_table_id.getInternalDictionaryName() != old_table_id.getInternalDictionaryName())
     {
