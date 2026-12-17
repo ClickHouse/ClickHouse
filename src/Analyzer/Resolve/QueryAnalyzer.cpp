@@ -2119,6 +2119,15 @@ IdentifierResolveResult QueryAnalyzer::tryResolveIdentifier(const IdentifierLook
         }
     }
 
+    /** Compatibility with the old analyzer: an `ALIAS` column of a table that is named by the alias of an array-joined column.
+      * Example: SELECT aa.k FROM test_table ARRAY JOIN a AS aa; where `a.k` is `ALIAS mapKeys(a)`.
+      *
+      * It is the last step: an identifier that is resolved in any other way, in this scope or in a parent scope,
+      * keeps its meaning, so the queries that were analyzed without it are analyzed in the same way.
+      */
+    if (!resolve_result.resolved_identifier && !resolve_result.ambiguous_in_join_tree && identifier_resolve_context.allow_to_check_join_tree)
+        resolve_result = IdentifierResolver::tryResolveAliasColumnByArrayJoinAlias(identifier_lookup, scope);
+
     it->second.count--;
     if (it->second.count == 0)
     {
@@ -2771,7 +2780,7 @@ QueryTreeNodePtr createProjectionForUsing(const ColumnNode & using_column_node, 
   * a subcolumn of such a subcolumn, or its conversion to the declared type of an `ALIAS` column with `_CAST`.
   *
   * A subcolumn of an array-joined column is resolved into such a function instead of a column, and so is
-  * an `ALIAS` column of the table that is array-joined together with a column.
+  * an `ALIAS` column of the table that is named by the alias of an array-joined column.
   */
 static bool isSubcolumnOfArrayJoinColumn(const QueryTreeNodePtr & expression)
 {
@@ -2852,7 +2861,7 @@ QueryAnalyzer::QueryTreeNodesWithNames QueryAnalyzer::resolveUnqualifiedMatcher(
             auto * resolved_column = resolve_result.resolved_identifier->as<ColumnNode>();
 
             /// A subcolumn of an array-joined column is not a column node, but it is a column of the JOIN TREE.
-            /// Example: SELECT COLUMNS(a.k) FROM test_table ARRAY JOIN a; where `a.k` is `ALIAS mapKeys(a)`.
+            /// Example: SELECT COLUMNS(aa.keys, aa.k) FROM test_table ARRAY JOIN a AS aa; where `a.k` is `ALIAS mapKeys(a)`.
             bool is_subcolumn_of_array_join_column = !resolved_column
                 && resolve_result.isResolvedFromJoinTree()
                 && isSubcolumnOfArrayJoinColumn(resolve_result.resolved_identifier);

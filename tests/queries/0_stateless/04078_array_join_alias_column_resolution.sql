@@ -2,6 +2,7 @@
 -- An ALIAS column whose name starts with the name of a column (`a.k ALIAS mapKeys(a)`, `a.v ALIAS mapValues(a)`)
 -- is selected by the alias of ARRAY JOIN of that column, like a column of Nested: `aa.k` for `ARRAY JOIN a AS aa`.
 -- Previously the analyzer failed with "Unknown expression identifier `aa.k`".
+-- Only an identifier that is not resolved in any other way is looked up like this.
 
 DROP TABLE IF EXISTS t_array_join_alias;
 
@@ -18,6 +19,7 @@ SELECT 'aliased array join';
 SELECT aa.k, aa.v FROM t_array_join_alias ARRAY JOIN a AS aa ORDER BY aa.k;
 SELECT aa.k, aa.v, toTypeName(aa.k), toTypeName(aa.v) FROM t_array_join_alias ARRAY JOIN a AS aa WHERE aa.v > 10 ORDER BY aa.k;
 SELECT COLUMNS(aa.k, aa.v) FROM t_array_join_alias ARRAY JOIN a AS aa ORDER BY ALL;
+SELECT arrayMap(x -> concat(aa.k, x), ['!']) FROM t_array_join_alias ARRAY JOIN a AS aa ORDER BY ALL;
 
 -- The names of the table are the columns of the table, as before: queries use them as arrays.
 SELECT 'columns of the table';
@@ -30,7 +32,8 @@ SELECT a.k, a FROM t_array_join_alias ARRAY JOIN a AS a ORDER BY ALL;
 
 DROP TABLE t_array_join_alias;
 
--- Only an ALIAS column that has one value for every element of the array-joined column is selected by its alias.
+-- Only an ALIAS column that has one value for every element of the array-joined column is selected by its alias:
+-- a subcolumn of that column, written as a function, as a name or as another ALIAS column.
 -- `size0` is the size of the whole array.
 SELECT 'not element-wise aliases';
 
@@ -42,12 +45,14 @@ CREATE TABLE t_array_join_alias_subcolumn
     `a.n` UInt64 ALIAS getSubcolumn(a, 'size0'),
     m Map(String, UInt64),
     `m.s` Array(UInt64) ALIAS getSubcolumn(m, 'values'),
+    `m.kc` Array(String) ALIAS m.keys,
+    `m.s2` Array(UInt64) ALIAS m.s,
     `m.n` UInt64 ALIAS getSubcolumn(m, 'size0')
 ) ENGINE = Memory;
 
 INSERT INTO t_array_join_alias_subcolumn VALUES ([[1], [2, 3, 4]], map('x', 10, 'y', 20));
 
-SELECT mm.s, mm FROM t_array_join_alias_subcolumn ARRAY JOIN m AS mm ORDER BY mm.s;
+SELECT mm.s, mm.kc, mm.s2, mm FROM t_array_join_alias_subcolumn ARRAY JOIN m AS mm ORDER BY mm.s;
 SELECT mm.n FROM t_array_join_alias_subcolumn ARRAY JOIN m AS mm; -- { serverError UNKNOWN_IDENTIFIER }
 SELECT aa.n FROM t_array_join_alias_subcolumn ARRAY JOIN a AS aa; -- { serverError UNKNOWN_IDENTIFIER }
 SELECT a.n, m.n, aa FROM t_array_join_alias_subcolumn ARRAY JOIN a AS aa ORDER BY aa;
@@ -171,6 +176,13 @@ RIGHT JOIN (SELECT 2::UInt64 AS id) AS r ON l.id = r.id SETTINGS join_use_nulls 
 
 SELECT aa.v, aa.k, toTypeName(aa.v), toTypeName(aa.k) FROM t_array_join_alias_join AS l ARRAY JOIN a AS aa
 RIGHT JOIN (SELECT 2::UInt64 AS id) AS r ON l.id = r.id SETTINGS join_use_nulls = 0;
+
+SELECT aa.k, aa.v FROM t_array_join_alias_join AS l ARRAY JOIN a AS aa
+INNER JOIN (SELECT 'x' AS k) AS r ON aa.k = r.k;
+
+-- A column of another table expression of the JOIN TREE with this name is that column, as before.
+SELECT aa.k FROM t_array_join_alias_join AS l ARRAY JOIN a AS aa
+INNER JOIN (SELECT 1 AS id, 'right' AS `aa.k`) AS r ON l.id = r.id;
 
 DROP TABLE t_array_join_alias_join;
 

@@ -7,6 +7,9 @@ z	30	String	UInt64
 x	10
 y	20
 z	30
+['x!']
+['y!']
+['z!']
 columns of the table
 x	['x','y']	['x','y']
 y	['x','y']	['x','y']
@@ -24,8 +27,8 @@ z	['z']	['z']
 ['x','y']	('y',20)
 ['z']	('z',30)
 not element-wise aliases
-10	('x',10)
-20	('y',20)
+10	x	10	('x',10)
+20	y	20	('y',20)
 2	2	[1]
 2	2	[2,3,4]
 declared type of the alias
@@ -49,6 +52,9 @@ x	10	String
 y	20	String
 \N	\N	Nullable(UInt64)	Nullable(String)
 0		UInt64	String
+x	10
+right
+right
 subcolumn of the alias
 10	[1,2]	2	UInt64
 20	[3]	1	UInt64
