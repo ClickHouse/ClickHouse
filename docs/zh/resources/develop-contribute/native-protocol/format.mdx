@@ -296,7 +296,7 @@ BlockInfo 由一系列字段组成，每个字段前面都有一个 VarUInt 类�
 00                      num_rows = 0
 ```
 
-`SELECT 1` 的头部块声明了一个名为 `"1"`、类型为 `UInt8` 的列，行数为零。当协议版本 ≥ 54454 时，还会包含 `has_custom_serialization` 字节：
+`SELECT 1` 的头部数据块声明了一个名为 `"1"`、类型为 `UInt8` 的列，行数为零。当协议版本 ≥ 54454 时，还会包含 `has_custom_serialization` 字节：
 
 ```text
 01 00                   BlockInfo: is_overflows = 0
@@ -334,7 +334,7 @@ BlockInfo 由一系列字段组成，每个字段前面都有一个 VarUInt 类�
 01                      Column[0].data: one UInt8 byte = 1
 ```
 
-(零行结果 (例如仅含表头的块) 通过 `FORMAT Native` 输出时不会产生任何字节：该输出格式不会输出空块。)
+(通过 `FORMAT Native` 输出时，没有行的结果会产生一个块，其中包含各列的名称和类型以及 `num_rows = 0`，因此读取器仍能获知结果的结构：`SELECT 1 AS x WHERE 0 FORMAT Native` 共 10 个字节，即 `01 00 01 78 05 55 49 6e 74 38`。若设置 `output_format_native_write_header_for_empty_result = 0`，或将 `compatibility` 设置为 `26.12` 或更早版本，则不会产生任何字节。)
 
 ### `NativeWithDefaults` 列布局 {#native-with-defaults}
 

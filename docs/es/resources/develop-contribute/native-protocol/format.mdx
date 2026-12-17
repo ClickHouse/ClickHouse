@@ -297,7 +297,7 @@ Un bloque vacío (con BlockInfo), 8 bytes en total:
 00                      num_rows = 0
 ```
 
-Un bloque de encabezado para `SELECT 1` anuncia una columna llamada `"1"` de tipo `UInt8`, sin filas. Con versiones de protocolo ≥ 54454, se incluye el byte `has_custom_serialization`:
+Un bloque de cabecera para `SELECT 1` anuncia una columna llamada `"1"` de tipo `UInt8`, sin filas. Con versiones de protocolo ≥ 54454, se incluye el byte `has_custom_serialization`:
 
 ```text
 01 00                   BlockInfo: is_overflows = 0
@@ -335,7 +335,7 @@ Con `FORMAT Native` (revisión `0`), el mismo bloque de resultados no incluye `B
 01                      Column[0].data: one UInt8 byte = 1
 ```
 
-(Un resultado sin filas, como un bloque que solo contiene el encabezado, no produce ningún byte con `FORMAT Native`, ya que el formato de salida no emite bloques vacíos).
+(Con `FORMAT Native`, un resultado sin filas produce un bloque con los nombres y tipos de las columnas y `num_rows = 0`, de modo que el lector sigue conociendo la estructura del resultado: `SELECT 1 AS x WHERE 0 FORMAT Native` ocupa 10 bytes, `01 00 01 78 05 55 49 6e 74 38`. Con `output_format_native_write_header_for_empty_result = 0`, o con `compatibility` establecido en `26.12` o una versión anterior, no produce ningún byte).
 
 ### Disposición de columnas de `NativeWithDefaults` {#native-with-defaults}
 

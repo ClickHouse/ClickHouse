@@ -316,7 +316,7 @@ Data ファミリーのパケットはすべて、同じ Block のワイヤ形�
 01                      Column[0].data: one UInt8 byte = 1
 ```
 
-(ヘッダーのみのブロックなど、0 行の結果の場合、`FORMAT Native` では 1 バイトも出力されません。この出力フォーマットは空のブロックを出力しないためです。)
+(行を含まない結果の場合、`FORMAT Native` ではカラムの名前と型、および `num_rows = 0` を含むブロックが 1 つ出力されるため、リーダーは結果の構造を把握できます。`SELECT 1 AS x WHERE 0 FORMAT Native` は 10 バイトで、`01 00 01 78 05 55 49 6e 74 38` となります。`output_format_native_write_header_for_empty_result = 0` を指定した場合、または `compatibility` を `26.12` 以前に設定した場合は、1 バイトも出力されません。)
 
 ### `NativeWithDefaults` カラムのレイアウト {#native-with-defaults}
 

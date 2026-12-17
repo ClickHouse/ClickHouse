@@ -333,7 +333,7 @@ revision `0`으로 기록되는 `Native` 파일에도 이 변형이 포함되지
 01                      Column[0].data: one UInt8 byte = 1
 ```
 
-(헤더만 있는 블록처럼 행이 0개인 결과는 `FORMAT Native`로 출력할 때 바이트를 전혀 생성하지 않습니다. 이 출력 형식은 빈 블록을 내보내지 않기 때문입니다.)
+(행(rows)이 없는 결과(result)는 `FORMAT Native`로 출력할 때 컬럼의 이름과 타입, 그리고 `num_rows = 0`을 담은 블록 1개를 생성하므로 리더는 결과의 structure를 여전히 파악할 수 있습니다. 예를 들어 `SELECT 1 AS x WHERE 0 FORMAT Native`의 크기는 10바이트이며, 그 내용은 `01 00 01 78 05 55 49 6e 74 38`입니다. `output_format_native_write_header_for_empty_result = 0`으로 설정하거나 `compatibility`를 `26.12` 이하로 설정하면 바이트를 전혀 생성하지 않습니다.)
 
 ### `NativeWithDefaults` 컬럼 레이아웃(layout) {#native-with-defaults}
 

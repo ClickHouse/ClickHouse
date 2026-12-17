@@ -335,7 +335,7 @@ Avec `FORMAT Native` (révision `0`), le même bloc de résultat ne comporte ni 
 01                      Column[0].data: one UInt8 byte = 1
 ```
 
-(Un résultat sans aucune ligne, comme un bloc réduit à son en-tête, ne produit absolument aucun octet avec `FORMAT Native` : ce format de sortie n&#39;émet jamais de blocs vides.)
+(Avec `FORMAT Native`, un résultat sans aucune ligne produit un bloc contenant les noms et les types des colonnes ainsi que `num_rows = 0`, de sorte qu&#39;un lecteur connaît tout de même la structure du résultat : `SELECT 1 AS x WHERE 0 FORMAT Native` occupe 10 octets, `01 00 01 78 05 55 49 6e 74 38`. Avec `output_format_native_write_header_for_empty_result = 0`, ou lorsque `compatibility` est défini sur `26.12` ou une version antérieure, il ne produit absolument aucun octet.)
 
 ### Disposition des colonnes de `NativeWithDefaults` {#native-with-defaults}
 
