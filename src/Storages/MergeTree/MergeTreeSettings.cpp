@@ -504,7 +504,7 @@ In Compact parts, the typed paths declared `SHARED` in a JSON type are stored li
 
 `0` - the `SHARED` paths are always stored together. Parts that store them separately cannot be read by versions before 26.12.
 )", 0, \
-        {"26.12", 0, 256, "New setting. Compact parts store up to 256 SHARED typed paths of JSON separately; 0 keeps the previous layout, which older versions read"}) \
+        {"27.1", 0, 256, "New setting. Compact parts store up to 256 SHARED typed paths of JSON separately; 0 keeps the previous layout, which older versions read"}) \
     DECLARE(MergeTreeDynamicSerializationVersion, dynamic_serialization_version, "v3", R"(
 Serialization version for Dynamic data type. Required for compatibility.
 
