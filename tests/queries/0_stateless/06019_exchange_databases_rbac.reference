@@ -10,3 +10,7 @@ OK
 a
 OK
 a
+-- a row policy for the user on a table name of either database
+(ACCESS_DENIED)
+(ACCESS_DENIED)
+OK

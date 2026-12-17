@@ -9,10 +9,13 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 A="${CLICKHOUSE_DATABASE}_a"
 B="${CLICKHOUSE_DATABASE}_b"
 USER="user_${CLICKHOUSE_DATABASE}"
+POLICY="policy_${CLICKHOUSE_DATABASE}"
 
 function cleanup()
 {
-    ${CLICKHOUSE_CLIENT} -q "DROP DATABASE IF EXISTS ${A}; DROP DATABASE IF EXISTS ${B}; DROP USER IF EXISTS ${USER}" 2>/dev/null ||:
+    ${CLICKHOUSE_CLIENT} -q "
+        DROP DATABASE IF EXISTS ${A}; DROP DATABASE IF EXISTS ${B}; DROP USER IF EXISTS ${USER};
+        DROP ROW POLICY IF EXISTS ${POLICY} ON ${B}.t" 2>/dev/null ||:
 }
 trap cleanup EXIT
 cleanup
@@ -54,5 +57,12 @@ exchange "${A}" "${B}"
 ${CLICKHOUSE_CLIENT} -q "SELECT s FROM ${B}.t"
 exchange "${B}" "${A}"
 ${CLICKHOUSE_CLIENT} -q "SELECT s FROM ${A}.t"
+
+echo "-- a row policy for the user on a table name of either database"
+${CLICKHOUSE_CLIENT} -q "CREATE ROW POLICY ${POLICY} ON ${B}.t USING s = 'b' TO ${USER}"
+exchange "${A}" "${B}"
+exchange "${B}" "${A}"
+${CLICKHOUSE_CLIENT} -q "DROP ROW POLICY ${POLICY} ON ${B}.t"
+exchange "${A}" "${B}"
 
 ${CLICKHOUSE_CLIENT} -q "DROP DATABASE ${A}; DROP DATABASE ${B}; DROP USER ${USER}"

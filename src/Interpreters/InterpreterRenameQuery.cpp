@@ -244,13 +244,17 @@ void checkNoRowPolicyForRenamedTables(
         {
             /// All the tables of the database get other names. The names to check are taken from the row policies,
             /// not from the tables: the initiator of an `ON CLUSTER` query may have no such database.
-            const String database_name = elem.from.getDatabase();
+            /// `EXCHANGE DATABASES` gives other names to the tables of both databases.
+            Strings database_names{elem.from.getDatabase()};
+            if (rename.exchange)
+                database_names.push_back(elem.to.getDatabase());
+
             const auto & access_control = context->getAccessControl();
             for (const auto & id : access_control.findAll<RowPolicy>())
             {
                 auto policy = access_control.tryRead<RowPolicy>(id);
-                if (policy && policy->getDatabase() == database_name)
-                    check(database_name, policy->getTableName());
+                if (policy && std::ranges::contains(database_names, policy->getDatabase()))
+                    check(policy->getDatabase(), policy->getTableName());
             }
             continue;
         }
