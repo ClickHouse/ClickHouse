@@ -54,6 +54,9 @@ std::optional<JoinSemantics> getJoinSemanticsFromStep(IQueryPlanStep * step)
         /// a filter after the join drops rows of the preserved side
         if (!op.residual_filter.empty())
             return {};
+        /// the join computes its keys above a moved sort, so a stateful key would see other rows
+        if (isSensitiveToEvaluationCount(logical->getActionsDAG()))
+            return {};
         return JoinSemantics{op.kind, op.strictness};
     }
     return {};
