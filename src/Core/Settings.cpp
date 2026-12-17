@@ -1841,7 +1841,7 @@ The setting only affects queries that have `GROUP BY` keys. Aggregation without 
 
 This setting is intended for special cases such as populating a materialized view with `POPULATE`, where the partial results are merged later in the background.
 )", EXPERIMENTAL, \
-        {"26.12", false, false, "New setting to process `GROUP BY` in a streaming fashion: aggregate, finalize and flush the result for every block separately, without merging across blocks."}) \
+        {"27.1", false, false, "New setting to process `GROUP BY` in a streaming fashion: aggregate, finalize and flush the result for every block separately, without merging across blocks."}) \
     \
     DECLARE(Bool, group_by_unwrap_nested_tuples, true, R"(
 Unwraps nested tuples of a `GROUP BY` key at every level, so `GROUP BY ((a, b), c)` groups by the keys `a`, `b` and `c`, as `GROUP BY a, b, c` does.
