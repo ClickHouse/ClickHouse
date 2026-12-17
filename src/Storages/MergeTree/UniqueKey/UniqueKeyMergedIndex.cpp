@@ -130,8 +130,10 @@ namespace
     };
 
     /// Each non-empty source positioned at its first entry; its entry count is checked first, so a
-    /// stale index fails before anything is written.
-    std::vector<SourceCursor> openSourceCursors(const MergeTreeDataPartsVector & sources, const ReadSettings & read_settings)
+    /// grossly stale index fails before anything is written. A row a repeated key shadowed at INSERT has
+    /// no entry, and is dead at the snapshot. The exact check is the merged entry count against the rows.
+    std::vector<SourceCursor> openSourceCursors(
+        const MergeTreeDataPartsVector & sources, const DeleteBitmapSnapshot & read_snapshot, const ReadSettings & read_settings)
     {
         std::vector<SourceCursor> cursors;
         for (size_t i = 0; i < sources.size(); ++i)
@@ -146,10 +148,11 @@ namespace
             auto reader = openSSTReaderFromStorage(part.getDataPartStoragePtr(), SSTIndexWriter::FILE_NAME);
             const auto properties = reader->getProperties();
             const UInt64 entries = properties ? properties->num_entries : 0;
-            if (entries != part.rows_count)
+            const UInt64 dead_at_snapshot = read_snapshot.bitmapAt(part.info)->cardinality();
+            if (entries > part.rows_count || entries + dead_at_snapshot < part.rows_count)
                 throw Exception(ErrorCodes::CORRUPTED_DATA,
-                    "Dense index of source part {} has {} entries, but the part has {} rows",
-                    part.name, entries, part.rows_count);
+                    "Dense index of source part {} has {} entries, but the part has {} rows, {} of them dead",
+                    part.name, entries, part.rows_count, dead_at_snapshot);
 
             SourceCursor cursor{
                 .source_index = i, .part = &part, .reader = reader, .iterator = reader->newIterator(read_settings), .seen_rows = VectorWithMemoryTracking<bool>(part.rows_count)};
@@ -183,7 +186,7 @@ void writeDenseIndexOnMerge(
     setMergeCachePolicy(read_settings, storage_settings);
     addThrottler(read_settings.remote_throttler, context->getMergesThrottler());
     addThrottler(read_settings.local_throttler, context->getMergesThrottler());
-    std::vector<SourceCursor> cursors = openSourceCursors(sources, read_settings);
+    std::vector<SourceCursor> cursors = openSourceCursors(sources, read_snapshot, read_settings);
 
     /// Min-heap on each source's current key: entries leave in ascending order across the sources,
     /// as `SSTIndexWriter::addEncoded` requires.

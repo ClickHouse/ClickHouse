@@ -56,8 +56,8 @@ namespace ProfileEvents
 
 namespace DB::ErrorCodes
 {
+    extern const int CORRUPTED_DATA;
     extern const int MEMORY_LIMIT_EXCEEDED;
-    extern const int SUPPORT_IS_DISABLED;
 }
 
 namespace
@@ -558,9 +558,8 @@ TEST_F(SSTFixture, WriteFromBlockConstUKColumnAccepted)
     EXPECT_TRUE(std::filesystem::exists(finalPath()));
 }
 
-/// A duplicate key inside one block is rejected by the writer; the commit's probe resolves
-/// conflicts between blocks, not within one. Covers the sorted writer directly and the unsorted
-/// writer via `write` with a non-UK sort key.
+/// A key repeated in the input is rejected by a writer given no way to choose a row for it. Covers the
+/// sorted writer directly and the unsorted writer via `write` with a non-UK sort key.
 TEST_F(SSTFixture, DuplicateKeyInBlockRejected)
 {
     auto block = makeUInt64Block({7, 7});
@@ -569,12 +568,12 @@ TEST_F(SSTFixture, DuplicateKeyInBlockRejected)
         SSTIndexWriter::writeFromBlock(
             *storage, block, Names{"k"}, /*permutation=*/nullptr, /*max_encoded_size=*/256,
             checksums, /*fsync=*/false, getContext().context);
-        FAIL() << "expected SUPPORT_IS_DISABLED for a duplicate UNIQUE KEY in the block";
+        FAIL() << "expected CORRUPTED_DATA for a repeated key";
     }
     catch (const DB::Exception & e)
     {
-        EXPECT_EQ(e.code(), DB::ErrorCodes::SUPPORT_IS_DISABLED);
-        EXPECT_NE(e.message().find("duplicate UNIQUE KEY"), std::string::npos) << e.message();
+        EXPECT_EQ(e.code(), DB::ErrorCodes::CORRUPTED_DATA);
+        EXPECT_NE(e.message().find("repeats a key"), std::string::npos) << e.message();
     }
     EXPECT_FALSE(std::filesystem::exists(finalPath()));
 
@@ -587,11 +586,11 @@ TEST_F(SSTFixture, DuplicateKeyInBlockRejected)
             *storage, block_unsorted, /*uk_names=*/Names{"k"}, /*sort_names=*/Names{"other"},
             /*sort_reverse_flags=*/{}, /*permutation=*/nullptr, /*max_encoded_size=*/256,
             checksums, /*fsync=*/false, getContext().context);
-        FAIL() << "expected SUPPORT_IS_DISABLED for a duplicate UNIQUE KEY (unsorted path)";
+        FAIL() << "expected CORRUPTED_DATA for a repeated key (unsorted path)";
     }
     catch (const DB::Exception & e)
     {
-        EXPECT_EQ(e.code(), DB::ErrorCodes::SUPPORT_IS_DISABLED);
+        EXPECT_EQ(e.code(), DB::ErrorCodes::CORRUPTED_DATA);
     }
     EXPECT_FALSE(std::filesystem::exists(finalPath()));
 }
@@ -844,11 +843,12 @@ TEST(UniqueKeyNoRocksDB, WriteDenseIndexOnInsertThrowsSupportIsDisabled)
     auto metadata = std::make_shared<StorageInMemoryMetadata>();
     metadata->unique_key.column_names = {"a"};
     MergeTreeDataPartChecksums checksums;
+    std::vector<UInt64> shadowed_rows;
 
     EXPECT_THROW(
         SSTIndexWriter::writeDenseIndexOnInsert(
             *storage, metadata, block, /*permutation=*/nullptr, /*max_encoded_size=*/256,
-            checksums, /*fsync=*/false, getContext().context),
+            checksums, /*fsync=*/false, getContext().context, UniqueKeyConflictAction{}, shadowed_rows),
         DB::Exception);
 
     EXPECT_FALSE(storage->existsFile(SSTIndexWriter::FILE_NAME));

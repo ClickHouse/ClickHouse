@@ -11,6 +11,7 @@
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/StorageFromMergeTreeDataPart.h>
+#include <Storages/MergeTree/UniqueKey/DeleteBitmapFileOps.h>
 #include <Storages/MergeTree/UniqueKey/SSTIndexWriter.h>
 #include <Storages/MergeTree/UniqueKey/UniqueKeySSTProbe.h>
 #include <Storages/SelectQueryInfo.h>
@@ -42,6 +43,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int CORRUPTED_DATA;
+    extern const int FILE_DOESNT_EXIST;
     extern const int SUPPORT_IS_DISABLED;
     extern const int UNIQUE_KEY_DENSE_INDEX_UNREADABLE;
 }
@@ -60,6 +62,21 @@ namespace
 {
 
 #if USE_ROCKSDB
+/// The part's own kills, which hold every row a key repeated in its INSERT block shadowed; null if it has none. A
+/// listed but missing file throws: from `classifyDenseIndexSST` the load fails for retry, from a rebuild the part is
+/// detached as broken.
+DeleteBitmapPtr readOwnKills(const IMergeTreeDataPart & part)
+{
+    const DeleteBitmapFileOps::BitmapFile file{0, part.info.getPartNameV1()};
+    if (!part.checksums.files.contains(file.fileName()))
+        return nullptr;
+
+    auto own_kills = DeleteBitmapFileOps::tryReadBitmap(part.getDataPartStorage(), file);
+    if (!own_kills)
+        throw Exception(ErrorCodes::FILE_DOESNT_EXIST, "Part {} lists its delete bitmap {}, but it is missing", part.name, file.fileName());
+    return own_kills;
+}
+
 /// Outcome of validating an existing `unique_key_index.sst`.
 enum class DenseIndexSSTStatus
 {
@@ -73,15 +90,15 @@ enum class DenseIndexSSTStatus
 /// `checksums.txt`, so `checkConsistencyBase` rejects the part first. What is
 /// left for this function is damage that keeps the size intact - flipped bytes
 /// inside a block, or a stale index that still checksum-verifies.
-/// `num_entries == rows_count` holds because `SSTIndexWriter` does one `Put` per
-/// row and rejects Nullable UK columns, so an entry-count mismatch flags exactly
-/// that stale case.
+/// `SSTIndexWriter` does one `Put` per row, except for the rows a key repeated in
+/// the INSERT block shadowed, which are among the part's own kills; an entry
+/// count outside that range flags that stale case.
 /// `reason` is filled for the log/exception message.
-DenseIndexSSTStatus classifyDenseIndexSST(const DataPartStoragePtr & storage, UInt64 expected_rows, String & reason)
+DenseIndexSSTStatus classifyDenseIndexSST(const IMergeTreeDataPart & part, String & reason)
 {
     try
     {
-        auto reader = openSSTReaderFromStorage(storage, SSTIndexWriter::FILE_NAME);
+        auto reader = openSSTReaderFromStorage(part.getDataPartStoragePtr(), SSTIndexWriter::FILE_NAME);
 
         auto verify_status = reader->verifyChecksum();
         if (!verify_status.ok())
@@ -98,10 +115,15 @@ DenseIndexSSTStatus classifyDenseIndexSST(const DataPartStoragePtr & storage, UI
             reason = "table properties unavailable after open";
             return DenseIndexSSTStatus::Transient;
         }
-        if (props->num_entries != expected_rows)
+        UInt64 own_killed_rows = 0;
+        if (props->num_entries < part.rows_count)
+            if (const auto own_kills = readOwnKills(part))
+                own_killed_rows = own_kills->cardinality();
+
+        if (props->num_entries > part.rows_count || props->num_entries + own_killed_rows < part.rows_count)
         {
-            reason = fmt::format("entry count {} != part rows_count {} (truncated/stale index)",
-                                 props->num_entries, expected_rows);
+            reason = fmt::format("entry count {} for part rows_count {}, {} of them killed by the part itself (truncated/stale index)",
+                                 props->num_entries, part.rows_count, own_killed_rows);
             return DenseIndexSSTStatus::Corrupt;
         }
         return DenseIndexSSTStatus::Valid;
@@ -162,7 +184,7 @@ void UniqueKeyDenseIndexOps::ensureValidDenseIndex(MutableDataPartPtr & part, bo
         /// validity/generation marker written alongside it, so an unchanged file
         /// loads without a full re-read.
         String reason;
-        switch (classifyDenseIndexSST(part->getDataPartStoragePtr(), part->rows_count, reason))
+        switch (classifyDenseIndexSST(*part, reason))
         {
             case DenseIndexSSTStatus::Valid:
                 return;
@@ -225,7 +247,7 @@ void UniqueKeyDenseIndexOps::ensureValidDenseIndex(MutableDataPartPtr & part, bo
 #if USE_ROCKSDB
         Stopwatch rebuild_watch;
         Block accumulated = readUniqueKeyColumns(data, part, metadata_snapshot, uk_names);
-        /// A merge checks each source's entry count against `rows_count`, so the index must hold every row.
+        /// The index maps part offsets, so the read must yield every row of the part.
         if (accumulated.rows() != part->rows_count)
             throw Exception(ErrorCodes::CORRUPTED_DATA,
                 "ensureValidDenseIndex: part {} has rows_count={} but sequential read yielded {} rows; "
@@ -233,6 +255,7 @@ void UniqueKeyDenseIndexOps::ensureValidDenseIndex(MutableDataPartPtr & part, bo
                 part->name, part->rows_count, accumulated.rows());
 
         const UInt64 rows = accumulated.rows();
+        const auto own_kills = readOwnKills(*part);
         /// Densify the accumulated UK columns: chunk columns are densified in
         /// `readUniqueKeyColumns`, but the accumulator is cloned from the
         /// pipeline header, which may carry a `ColumnSparse`, so the merged
@@ -263,7 +286,13 @@ void UniqueKeyDenseIndexOps::ensureValidDenseIndex(MutableDataPartPtr & part, bo
             /*max_encoded_size=*/std::numeric_limits<UInt64>::max(),
             part->checksums,
             /*fsync=*/true,
-            data.getContext());
+            data.getContext(),
+            /// A key the part repeats keeps the rows outside its own kills, which hold every row its INSERT shadowed
+            [&](std::vector<UInt32> & part_offsets)
+            {
+                if (own_kills)
+                    std::erase_if(part_offsets, [&](UInt32 offset) { return own_kills->contains(offset); });
+            });
 
         part->writeChecksums(part->checksums, data.getContext()->getWriteSettings());
         part->setBytesOnDisk(part->checksums.getTotalSizeOnDisk());

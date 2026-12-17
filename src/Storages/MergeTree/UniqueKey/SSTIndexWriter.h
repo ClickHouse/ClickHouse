@@ -10,6 +10,7 @@
 #include <Columns/IColumn.h>
 #include <Storages/MergeTree/MergeTreeDataPartChecksum.h>
 
+#include <functional>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -21,6 +22,7 @@ namespace DB
 
 class IDataPartStorage;
 struct StorageInMemoryMetadata;
+enum class UniqueKeyConflictAction : uint8_t;
 
 using StorageMetadataPtr = std::shared_ptr<const StorageInMemoryMetadata>;
 
@@ -56,6 +58,10 @@ public:
     /// before the caller records `checksums.txt`, like every other part file.
     /// Empty input records nothing and produces no `.sst` (returns 0).
 
+    /// Given the part offsets of a key the input repeats, leaves the rows that keep an entry, possibly none. Without it,
+    /// a repeated key throws CORRUPTED_DATA, as does a key left with more than one row.
+    using ResolveRepeatedKey = std::function<void(std::vector<UInt32> & part_offsets)>;
+
     /// Dense-index entry point. Empty `uk_names` → 0. Otherwise
     /// dispatches to `writeFromBlock` when the block is already sorted by UK
     /// (UK is a non-Nullable ascending prefix of ORDER BY), else
@@ -70,10 +76,12 @@ public:
         UInt64 max_encoded_size,
         MergeTreeDataPartChecksums & out_checksums,
         bool fsync,
-        ContextPtr context);
+        ContextPtr context,
+        const ResolveRepeatedKey & resolve_repeated_key = {});
 
     /// INSERT-path wrapper: validates storage type, then delegates to `write`.
     /// The caller (`MergeTreeDataWriter`) must check `hasUniqueKey()` before calling.
+    /// A key the block repeats keeps one row by `action`; the part offsets of the others go to `shadowed_rows`.
     static UInt64 writeDenseIndexOnInsert(
         IDataPartStorage & storage,
         const StorageMetadataPtr & metadata_snapshot,
@@ -82,7 +90,9 @@ public:
         UInt64 max_encoded_size,
         MergeTreeDataPartChecksums & out_checksums,
         bool fsync,
-        ContextPtr context);
+        ContextPtr context,
+        UniqueKeyConflictAction action,
+        std::vector<UInt64> & shadowed_rows);
 
     /// Build an SST from a Block whose UK columns are in encoded-key order
     /// after applying `permutation` (or block order if null). O(N).
@@ -95,7 +105,8 @@ public:
         size_t max_encoded_size,
         MergeTreeDataPartChecksums & out_checksums,
         bool fsync,
-        ContextPtr context);
+        ContextPtr context,
+        const ResolveRepeatedKey & resolve_repeated_key = {});
 
     /// Non-prefix UK path: sort source rows by UK columns via
     /// `stableGetPermutation`, batch-encode in UK order via
@@ -109,7 +120,8 @@ public:
         size_t max_encoded_size,
         MergeTreeDataPartChecksums & out_checksums,
         bool fsync,
-        ContextPtr context);
+        ContextPtr context,
+        const ResolveRepeatedKey & resolve_repeated_key = {});
 
     /// Streaming shape of the same contract: `addEncoded` rows, then `finish`.
     /// Dropping the writer without `finish` (error path) cancels the

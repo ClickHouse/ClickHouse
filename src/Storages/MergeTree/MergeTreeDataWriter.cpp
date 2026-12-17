@@ -101,6 +101,7 @@ namespace MergeTreeSetting
     extern const MergeTreeSettingsUInt64 max_bytes_to_buffer_for_packed_part;
     extern const MergeTreeSettingsBool fsync_after_insert;
     extern const MergeTreeSettingsBool fsync_part_directory;
+    extern const MergeTreeSettingsUniqueKeyConflictAction unique_key_conflict_action;
     extern const MergeTreeSettingsBool materialize_skip_indexes_on_merge;
     extern const MergeTreeSettingsString exclude_materialize_skip_indexes_on_merge;
     extern const MergeTreeSettingsUInt64 min_free_disk_bytes_to_perform_insert;
@@ -1219,6 +1220,7 @@ MergeTreeTemporaryPartPtr MergeTreeDataWriter::writeTempPartImpl(
     /// so a crash cannot leave the checksum durable while the SST is not.
     if (metadata_snapshot->hasUniqueKey())
     {
+        temp_part->unique_key_conflict_action = (*data_settings)[MergeTreeSetting::unique_key_conflict_action];
         SSTIndexWriter::writeDenseIndexOnInsert(
             *data_part_storage,
             metadata_snapshot,
@@ -1227,7 +1229,9 @@ MergeTreeTemporaryPartPtr MergeTreeDataWriter::writeTempPartImpl(
             context->getSettingsRef()[Setting::unique_key_max_encoded_size],
             gathered_data.checksums,
             (*data_settings)[MergeTreeSetting::fsync_after_insert] && !defer_fsync,
-            context);
+            context,
+            temp_part->unique_key_conflict_action,
+            temp_part->shadowed_rows);
     }
 
     if ((*data.getSettings())[MergeTreeSetting::materialize_projections_on_insert])

@@ -1,8 +1,11 @@
 #include <gtest/gtest.h>
 
+#include "config.h"
+
 #include <Columns/ColumnsNumber.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypesNumber.h>
+#include <IO/ReadSettings.h>
 #include <IO/SharedThreadPools.h>
 #include <Interpreters/MergeTreeTransaction/VersionMetadata.h>
 #include <Parsers/ASTFunction.h>
@@ -17,6 +20,9 @@
 #include <Storages/MergeTree/UniqueKey/DeleteBitmap.h>
 #include <Storages/MergeTree/UniqueKey/DeleteBitmapFileOps.h>
 #include <Storages/MergeTree/UniqueKey/DeleteBitmapStore.h>
+#include <Storages/MergeTree/UniqueKey/SSTIndexWriter.h>
+#include <Storages/MergeTree/UniqueKey/UniqueKeyDenseIndexOps.h>
+#include <Storages/MergeTree/UniqueKey/UniqueKeySSTProbe.h>
 #include <Storages/MergeTree/UniqueKey/UniqueKeyTxn.h>
 #include <Storages/MergeTree/UniqueKey/tests/gtest_part_storage_fixture.h>
 #include <Storages/StorageMergeTree.h>
@@ -25,13 +31,28 @@
 #include <Common/tests/gtest_global_context.h>
 #include <Common/tests/gtest_global_register.h>
 
+#if USE_ROCKSDB
+#include <rocksdb/iterator.h>
+#endif
+
 #include <filesystem>
 #include <memory>
+#include <numeric>
 #include <span>
 #include <string>
 #include <vector>
 
 using namespace DB;
+
+namespace DB::ErrorCodes
+{
+    extern const int UNIQUE_KEY_DENSE_INDEX_UNREADABLE;
+}
+
+namespace ProfileEvents
+{
+    extern const Event UniqueKeyLoadTimeSSTRebuildCount;
+}
 
 namespace
 {
@@ -111,9 +132,17 @@ struct TableFixture
     /// A real part in the Active set, under the name the caller asks for.
     [[nodiscard]] DataPartPtr addPart(const std::string & part_name, UInt64 first_id, size_t rows) const
     {
+        std::vector<UInt64> ids(rows);
+        std::iota(ids.begin(), ids.end(), first_id);
+        return addPart(part_name, ids);
+    }
+
+    /// The same, holding `ids` in this order.
+    [[nodiscard]] DataPartPtr addPart(const std::string & part_name, const std::vector<UInt64> & ids) const
+    {
         auto id_column = ColumnUInt64::create();
-        for (size_t i = 0; i < rows; ++i)
-            id_column->insertValue(first_id + i);
+        for (const UInt64 id : ids)
+            id_column->insertValue(id);
 
         auto block = std::make_shared<Block>(Block{
             ColumnWithTypeAndName(std::move(id_column), std::make_shared<DataTypeUInt64>(), "id")});
@@ -885,3 +914,95 @@ TEST(DeleteBitmapStoreTest, AnUnpublishedCarrierDoesNotUnpinTheSource)
 
     EXPECT_TRUE(isPinned(store, *tbl.table, *source));
 }
+
+#if USE_ROCKSDB
+namespace
+{
+
+std::vector<UInt64> indexedRows(const IMergeTreeDataPart & part)
+{
+    const auto reader = openSSTReaderFromStorage(part.getDataPartStoragePtr(), SSTIndexWriter::FILE_NAME);
+    std::vector<UInt64> rows;
+    const auto it = reader->newIterator(ReadSettings{});
+    for (it->SeekToFirst(); it->Valid(); it->Next())
+        rows.push_back(decodeRowNumberBE(it->value().data(), it->value().size()));
+    return rows;
+}
+
+UInt64 rebuilds()
+{
+    return ProfileEvents::global_counters[ProfileEvents::UniqueKeyLoadTimeSSTRebuildCount];
+}
+
+/// Stages `own_kills` in `part` and lists it in the part's checksums, as a commit does.
+void stageOwnKills(IMergeTreeDataPart & part, const DeleteBitmap & own_kills)
+{
+    const DeleteBitmapFileOps::BitmapFile file{0, part.info.getPartNameV1()};
+    part.checksums.files[file.fileName()] = DeleteBitmapFileOps::stageBitmap(partStorage(part), file, own_kills);
+}
+
+}
+
+/// A load trusts an index with one entry fewer per own-killed row. The rebuild keeps the row the own kills spare, not
+/// the one the table's action would pick: kills staged against the action (`overwrite`) spare the middle row of key 5.
+TEST(UniqueKeyDenseIndexRebuildTest, ARebuildFollowsTheOwnKillsNotTheAction)
+{
+    TableFixture tbl(/*with_unique_key=*/ true);
+    UniqueKeyDenseIndexOps ops(*tbl.table);
+    auto part = std::const_pointer_cast<IMergeTreeDataPart>(tbl.addPart("all_1_1_0", std::vector<UInt64>{5, 5, 5, 7}));
+    auto own_kills = bitmapWithRow(0);
+    own_kills.add(2);
+    stageOwnKills(*part, own_kills);
+
+    const auto rebuilds_before = rebuilds();
+    ops.ensureValidDenseIndex(part, /*storage_is_writable=*/ true);
+    EXPECT_EQ(rebuilds(), rebuilds_before);
+
+    partStorage(*part).removeFile(SSTIndexWriter::FILE_NAME);
+    ops.ensureValidDenseIndex(part, /*storage_is_writable=*/ true);
+    EXPECT_EQ(indexedRows(*part), (std::vector<UInt64>{1, 3}));
+}
+
+/// Own kills that repeat no key, as a merge writes for the rows killed after its snapshot, keep their entries.
+TEST(UniqueKeyDenseIndexRebuildTest, AKilledRowOfAKeyThatDoesNotRepeatKeepsItsEntry)
+{
+    TableFixture tbl(/*with_unique_key=*/ true);
+    UniqueKeyDenseIndexOps ops(*tbl.table);
+    auto part = std::const_pointer_cast<IMergeTreeDataPart>(tbl.addPart("all_1_1_0", std::vector<UInt64>{1, 2, 3}));
+    stageOwnKills(*part, bitmapWithRow(1));
+
+    partStorage(*part).removeFile(SSTIndexWriter::FILE_NAME);
+    ops.ensureValidDenseIndex(part, /*storage_is_writable=*/ true);
+    EXPECT_EQ(indexedRows(*part), (std::vector<UInt64>{0, 1, 2}));
+}
+
+/// The own kills are read only for an index with fewer entries than rows, and failing to read them fails the
+/// load for retry rather than taking the index for stale.
+TEST(UniqueKeyDenseIndexRebuildTest, MissingOwnKillsFailTheLoadForRetry)
+{
+    TableFixture tbl(/*with_unique_key=*/ true);
+    UniqueKeyDenseIndexOps ops(*tbl.table);
+    auto full = std::const_pointer_cast<IMergeTreeDataPart>(tbl.addPart("all_1_1_0", std::vector<UInt64>{1, 2}));
+    auto shadowed = std::const_pointer_cast<IMergeTreeDataPart>(tbl.addPart("all_2_2_0", std::vector<UInt64>{5, 5, 7}));
+    for (const auto & part : {full, shadowed})
+    {
+        stageOwnKills(*part, bitmapWithRow(0));
+        partStorage(*part).removeFile(DeleteBitmapFileOps::BitmapFile{0, part->info.getPartNameV1()}.fileName());
+    }
+
+    EXPECT_NO_THROW(ops.ensureValidDenseIndex(full, /*storage_is_writable=*/ true));
+
+    const auto rebuilds_before = rebuilds();
+    try
+    {
+        ops.ensureValidDenseIndex(shadowed, /*storage_is_writable=*/ true);
+        FAIL() << "expected UNIQUE_KEY_DENSE_INDEX_UNREADABLE";
+    }
+    catch (const Exception & e)
+    {
+        EXPECT_EQ(e.code(), ErrorCodes::UNIQUE_KEY_DENSE_INDEX_UNREADABLE) << e.message();
+    }
+    EXPECT_EQ(rebuilds(), rebuilds_before);
+    EXPECT_TRUE(partStorage(*shadowed).existsFile(SSTIndexWriter::FILE_NAME));
+}
+#endif
