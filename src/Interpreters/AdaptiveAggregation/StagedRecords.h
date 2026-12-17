@@ -91,6 +91,36 @@ template <typename Key>
 constexpr bool adaptive_key_stages_bytes
     = std::is_same_v<Key, std::string_view> || std::is_same_v<Key, PackedStringRef> || is_keys_and_packed_string<Key>;
 
+/// Whether `State` reads the bytes of its keys in place, from the block's padded column buffers, which
+/// hold them for the whole block: the bytes of a string key by `getKeyBytes`, and the packed values and
+/// the string of a key of fixed-width values and a string by `getKeyParts`.
+template <typename State>
+constexpr bool adaptive_state_reads_key_bytes_in_place = requires(const State & state) { state.getKeyBytes(size_t{}); }
+    || requires(const State & state) { state.getKeyParts(size_t{}); };
+
+/// Whether the kernel of `State` may keep the bytes of its missed string-like keys in the batch (see
+/// `AdaptiveMissBatch`): a state that reads them in place never keeps them. The probe loop checks the
+/// bound on the kept bytes only under this (see `FrozenTableProbe`): the check may stage the batch, a
+/// call that the loops of the other states would carry for nothing.
+template <typename RecordKey, typename State>
+constexpr bool adaptive_misses_may_keep_key_bytes
+    = adaptive_key_stages_bytes<RecordKey> && !adaptive_state_reads_key_bytes_in_place<State>;
+
+/// Whether the kernel of `state` keeps the bytes of its missed string-like keys in the batch. A state whose key
+/// views are block-stable, which the batch serialization of the serialized methods guarantees, returns the bytes
+/// that the probe read. Any other state builds a key again for every read, which for the serialized methods means
+/// serializing it a second time, so it keeps them. The states that never keep the bytes get `std::false_type`,
+/// which stays a constant in the lambdas that capture it, so their probe loops and writer compile without the kept
+/// bytes.
+template <typename RecordKey, typename State>
+auto ALWAYS_INLINE adaptiveMissesKeepKeyBytes(const State & state)
+{
+    if constexpr (adaptive_misses_may_keep_key_bytes<RecordKey, State>)
+        return !state.keyViewsAreBlockStable();
+    else
+        return std::false_type{};
+}
+
 /// Records retain the key holder's width. A numeric table may widen a key for its cell layout,
 /// but staging and rehashing need only the original value.
 template <typename Method>
