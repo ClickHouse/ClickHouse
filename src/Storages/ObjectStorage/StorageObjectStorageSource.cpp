@@ -1989,7 +1989,14 @@ void StorageObjectStorageSource::addNumRowsToCache(const ObjectInfo & object_inf
         object_info.getFileFormat().value_or(configuration->format),
         format_settings,
         read_context);
-    schema_cache.addNumRows(cache_key, num_rows);
+    schema_cache.addNumRows(
+        cache_key,
+        num_rows,
+        getColumnNamesHashForNumRowsCache(
+            object_info.getFileFormat().value_or(configuration->format),
+            format_settings,
+            read_from_format_info.format_header,
+            read_context));
 }
 
 StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReader(bool prefetch_input_format)
@@ -2292,7 +2299,14 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
                 return std::nullopt;
             return std::optional<time_t>(metadata->last_modified.epochTime());
         };
-        return schema_cache->tryGetNumRows(cache_key, get_last_mod_time);
+        return schema_cache->tryGetNumRows(
+            cache_key,
+            get_last_mod_time,
+            getColumnNamesHashForNumRowsCache(
+                object_info->getFileFormat().value_or(configuration->format),
+                format_settings,
+                read_from_format_info.format_header,
+                context_));
     };
 
     /// Row-level delete transformers need real row values: an equality-delete FilterTransform

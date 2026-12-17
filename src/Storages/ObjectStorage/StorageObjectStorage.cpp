@@ -1022,7 +1022,7 @@ void StorageObjectStorage::addFilterPushedDownByInitiator(QueryPlan & query_plan
     const String decoded = base64Decode(serialized);
     ReadBufferFromString in(decoded);
     DeserializedSetsRegistry registry;
-    auto filter = ActionsDAG::deserialize(in, registry, local_context);
+    auto filter = ActionsDAG::deserialize(in, ActionsDAGSerializationVersion(0), registry, local_context);
     QueryPlan::deserializeAndMakeSets(registry, in, local_context);
 
     const auto header = query_plan.getCurrentHeader();
