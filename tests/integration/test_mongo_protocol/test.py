@@ -3750,6 +3750,34 @@ def test_a_union_of_fields_of_other_kinds_is_refused(started_cluster):
         node.query(f"DROP TABLE db.{table}", password="123")
 
 
+def test_a_union_of_a_day_with_a_zoned_timestamp_is_refused(started_cluster):
+    """A `Date` is returned as its midnight in UTC, while the common type of a `UNION ALL` with a
+    `DateTime('Europe/Berlin')` would convert it to its midnight in Berlin, an hour earlier. With a
+    UTC timestamp the instant is kept and the union is answered."""
+    node = cluster.instances["node"]
+    node.query("CREATE DATABASE IF NOT EXISTS db", password="123")
+    for table, column_type, value in [
+        ("union_day", "Date", "'2020-01-01'"),
+        ("union_berlin", "DateTime('Europe/Berlin')", "'2020-01-02 00:00:00'"),
+        ("union_utc", "DateTime('UTC')", "'2020-01-02 00:00:00'"),
+    ]:
+        node.query(f"DROP TABLE IF EXISTS db.{table}", password="123")
+        node.query(f"CREATE TABLE db.{table} (v {column_type}) ENGINE = MergeTree ORDER BY tuple()", password="123")
+        node.query(f"INSERT INTO db.{table} VALUES ({value})", password="123")
+
+    database = make_client()["db"]
+    with pytest.raises(pymongo.errors.OperationFailure, match="value of another kind"):
+        list(database["union_day"].aggregate([{"$project": {"_id": 0, "v": 1}}, {"$unionWith": "union_berlin"}]))
+
+    documents = database["union_day"].aggregate(
+        [{"$project": {"_id": 0, "v": 1}}, {"$unionWith": {"coll": "union_utc", "pipeline": [{"$project": {"_id": 0, "v": 1}}]}}]
+    )
+    assert sorted(document["v"].isoformat() for document in documents) == ["2020-01-01T00:00:00", "2020-01-02T00:00:00"]
+
+    for table in ["union_day", "union_berlin", "union_utc"]:
+        node.query(f"DROP TABLE db.{table}", password="123")
+
+
 def test_the_filter_of_a_find_reads_the_input(started_cluster):
     """A projection that computes a field under the name of a column does not change what the
     filter of the same `find` compares."""
@@ -3877,6 +3905,24 @@ def test_a_map_key_with_a_zero_byte_is_refused(started_cluster):
         list(make_client()["db"]["nul_keys"].find({}, {"_id": 0}))
 
     node.query("DROP TABLE db.nul_keys", password="123")
+
+
+def test_a_tuple_element_name_with_a_zero_byte_is_refused(started_cluster):
+    """A name of an element of a named `Tuple` holding a zero byte cannot be a BSON field name
+    either. It is refused, rather than looked up up to the zero byte, which matched no element and
+    left the value out of the reply."""
+    node = cluster.instances["node"]
+    node.query("CREATE DATABASE IF NOT EXISTS db", password="123")
+    node.query("DROP TABLE IF EXISTS db.nul_tuple", password="123")
+    node.query(
+        "CREATE TABLE db.nul_tuple ENGINE = Memory AS SELECT CAST(tuple(7), 'Tuple(`a\\0b` Int64)') AS t",
+        password="123",
+    )
+
+    with pytest.raises(pymongo.errors.OperationFailure, match="zero bytes"):
+        list(make_client()["db"]["nul_tuple"].find({}, {"_id": 0}))
+
+    node.query("DROP TABLE db.nul_tuple", password="123")
 
 
 def test_a_field_of_a_variable_in_a_document_collection(started_cluster):

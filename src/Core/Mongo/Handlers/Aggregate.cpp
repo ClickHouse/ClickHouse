@@ -9,6 +9,8 @@
 #include <Parsers/ASTSelectWithUnionQuery.h>
 
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeDateTime.h>
+#include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeMap.h>
@@ -129,6 +131,32 @@ std::optional<std::string_view> bsonKind(const DataTypePtr & type)
     return type->getFamilyName();
 }
 
+/** The time zone of a `DateTime` or a `DateTime64`, and `nullptr` for a `Date` or a `Date32`. */
+const DateLUTImpl * timeZoneOfDateTime(const DataTypePtr & type)
+{
+    if (const auto * date_time = typeid_cast<const DataTypeDateTime *>(type.get()))
+        return &date_time->getTimeZone();
+    if (const auto * date_time64 = typeid_cast<const DataTypeDateTime64 *>(type.get()))
+        return &date_time64->getTimeZone();
+    return nullptr;
+}
+
+/** Whether the common type of two date types keeps the instant of each value. A day, a `Date` or
+  * a `Date32`, is returned as its midnight in UTC, while the common type of a day and a timestamp
+  * is the timestamp type, which converts the day to its midnight in the time zone of that type:
+  * a day united with a `DateTime('Europe/Berlin')` would be returned an hour earlier than on its
+  * own. Timestamps of different time zones hold the same instants, and so do days of both kinds.
+  */
+bool unitesDatesKeepingInstants(const DataTypePtr & left, const DataTypePtr & right)
+{
+    const auto * left_zone = timeZoneOfDateTime(left);
+    const auto * right_zone = timeZoneOfDateTime(right);
+    if (!left_zone == !right_zone)
+        return true;
+    const auto * zone = left_zone ? left_zone : right_zone;
+    return zone->getTimeZone() == "UTC";
+}
+
 /** Whether a value of each type is returned as the same kind of BSON value, down to the elements of
   * arrays and the fields of subdocuments: the common type a `UNION ALL` casts both of them to would
   * otherwise change it, and return the `true` of a boolean field united with an integer one as `1`.
@@ -162,6 +190,8 @@ bool haveSameBSONKinds(const DataTypePtr & left_type, const DataTypePtr & right_
 
     const auto left_kind = bsonKind(left);
     const auto right_kind = bsonKind(right);
+    if (left_kind && right_kind && *left_kind == "date" && *right_kind == "date" && !unitesDatesKeepingInstants(left, right))
+        return false;
     return !left_kind || !right_kind || *left_kind == *right_kind;
 }
 
