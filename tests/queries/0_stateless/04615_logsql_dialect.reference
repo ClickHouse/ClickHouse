@@ -156,6 +156,17 @@ info
 warn
 no ip there
 ip=N.N.N.N user=bob dur=Nms
+bob@5.6.7.8 dur=25ms
+ip=5.6.7.8 user=bob [dur=25ms]
+ip=5.6.7.8 user=bob dur=25ms
+ip=5.6.7.8 user=bob $25
+ip=5.6.7.8 \bob dur=25ms
+ip=5.6.7.8  dur=25ms
+ip=5.6.7.8 user=bob []
+ip=5x.6.7.8 user=bob dur=25ms
+ip=5.6.7.8 user=bob $125ms
+ip=5.6.7.8 \1=bob dur=25ms
+ip=5.6.7.8 user=bob \1
 {"level":"error","app":"api"}
 level=error app=api
 2

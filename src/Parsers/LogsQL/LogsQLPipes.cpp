@@ -36,6 +36,11 @@
 namespace DB
 {
 
+namespace ErrorCodes
+{
+    extern const int NOT_IMPLEMENTED;
+}
+
 namespace
 {
 
@@ -103,6 +108,78 @@ String trimText(const char * begin, const char * end)
     while (end > begin && isspace(static_cast<unsigned char>(end[-1])))
         --end;
     return String(begin, end);
+}
+
+/// Convert LogsQL numbered capture references to ClickHouse's \0-\9 syntax.
+String translateRegexpReplacement(const String & replacement, int capture_count)
+{
+    String result;
+    result.reserve(replacement.size());
+
+    for (size_t i = 0; i < replacement.size();)
+    {
+        if (replacement[i] == '\\')
+        {
+            result += "\\\\";
+            ++i;
+            continue;
+        }
+        if (replacement[i] != '$')
+        {
+            result += replacement[i++];
+            continue;
+        }
+        if (i + 1 < replacement.size() && replacement[i + 1] == '$')
+        {
+            result += '$';
+            i += 2;
+            continue;
+        }
+
+        size_t begin = i + 1;
+        const bool braced = begin < replacement.size() && replacement[begin] == '{';
+        if (braced)
+            ++begin;
+
+        size_t end = begin;
+        while (end < replacement.size())
+        {
+            const char c = replacement[end];
+            if ((c < '0' || c > '9') && (c < 'A' || c > 'Z') && (c < 'a' || c > 'z') && c != '_')
+                break;
+            ++end;
+        }
+
+        if (end == begin || (braced && (end == replacement.size() || replacement[end] != '}')))
+        {
+            result += '$';
+            ++i;
+            continue;
+        }
+
+        const std::string_view name(replacement.data() + begin, end - begin);
+        i = end + (braced ? 1 : 0);
+
+        if (name[0] < '0' || name[0] > '9')
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "LogsQL regexp replacement does not support named group references");
+
+        /// Leading zeros and names such as $1x do not refer to a numeric capture in Go.
+        if (name.size() > 1 && name[0] == '0')
+            continue;
+        int group = -1;
+        auto [ptr, ec] = std::from_chars(name.data(), name.data() + name.size(), group);
+        if (ec != std::errc{} || ptr != name.data() + name.size() || group > capture_count)
+            continue;
+        if (group > 9)
+            throw Exception(
+                ErrorCodes::NOT_IMPLEMENTED,
+                "LogsQL regexp replacement cannot refer to capturing group {} (maximum is 9)",
+                group);
+
+        result += '\\';
+        result += static_cast<char>('0' + group);
+    }
+    return result;
 }
 
 }
@@ -1624,18 +1701,20 @@ void LogsQLParser::parsePipeReplace(Layer & layer, bool is_regexp)
     if (limit && *limit > 1)
         throwNotImplemented("A replacement limit greater than 1 in the replace pipe");
 
+    String replacement = args[1];
     if (is_regexp)
     {
         re2::RE2 checked_regexp(args[0], re2::RE2::Quiet);
         if (!checked_regexp.ok())
             throwSyntaxError(fmt::format("invalid regexp {} in the replace_regexp pipe: {}", args[0], checked_regexp.error()));
+        replacement = translateRegexpReplacement(replacement, checked_regexp.NumberOfCapturingGroups());
     }
 
     String function = is_regexp
         ? (limit == 1 ? "replaceRegexpOne" : "replaceRegexpAll")
         : (limit == 1 ? "replaceOne" : "replaceAll");
 
-    ASTPtr expression = makeASTFunction(function, stringValueExpr(field), makeStringLiteral(args[0]), makeStringLiteral(args[1]));
+    ASTPtr expression = makeASTFunction(function, stringValueExpr(field), makeStringLiteral(args[0]), makeStringLiteral(replacement));
     if (condition)
         expression = makeASTFunction("if", condition, expression, stringValueExpr(field));
 

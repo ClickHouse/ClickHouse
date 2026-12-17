@@ -221,6 +221,21 @@ level:=warn | len(app) as app_len | fields app_len;
 level:=error | replace ("here", "there") | fields _msg;
 level:=warn | replace_regexp ("[0-9]+", "N") at _msg | fields _msg;
 
+-- LogsQL numbered capture references and escaping.
+level:=warn | replace_regexp ('ip=([0-9.]+) user=([a-z]+)', '${2}@$1') at _msg | fields _msg;
+level:=warn | replace_regexp ('dur=([0-9]+)ms', '[${0}]') at _msg | fields _msg;
+level:=warn | replace_regexp ('user', '$0') at _msg | fields _msg;
+level:=warn | replace_regexp ('dur=([0-9]+)ms', '$$${1}') at _msg | fields _msg;
+level:=warn | replace_regexp ('user=([a-z]+)', `\${1}`) at _msg | fields _msg;
+level:=warn | replace_regexp ('user=([a-z]+)', '$9') at _msg | fields _msg;
+level:=warn | replace_regexp ('dur=([0-9]+)ms', '[$1x]') at _msg | fields _msg;
+level:=warn | replace_regexp ('[0-9]+', '${0}x') at _msg limit 1 | fields _msg;
+level:=warn | replace ('dur=', '$1') at _msg | fields _msg;
+level:=warn | replace_regexp ('user', `\1`) at _msg | fields _msg;
+level:=warn | replace_regexp ('dur=([0-9]+)ms', `\1`) at _msg | fields _msg;
+level:=warn | replace_regexp ('(i)(p)(=)(5)([.])(6)([.])(7)([.])(8)', '$10') at _msg | fields _msg; -- { serverError NOT_IMPLEMENTED }
+level:=warn | replace_regexp ('user=(?P<who>[a-z]+)', '$who') at _msg | fields _msg; -- { serverError NOT_IMPLEMENTED }
+
 -- pack_json / pack_logfmt
 level:=error | pack_json fields (level, app) as packed | fields packed;
 level:=error | pack_logfmt fields (level, app) as packed | fields packed;
