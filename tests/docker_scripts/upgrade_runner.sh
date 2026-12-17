@@ -591,9 +591,9 @@ then
         # The run stops at the first table that fails. When that can be the table's own failure, check the tables one by
         # one: a table that fails the same way without the filter, because it cannot be analyzed or its files are gone
         # (107 for Iceberg, 742 for Delta Lake) like those of a data lake table its test deleted, or its object storage
-        # cannot be listed (499) like the bucket of an `S3` table its test created without credentials, tells nothing
-        # about the filter.
-        if grep -qE "^Code: ($analysis_errors|107|499|742)\. DB::Exception: Received from " /tmp/row_policy_check_errors.txt
+        # cannot be listed (499 for `S3`, 1000 for HTTP) like the bucket of an `S3` table its test created without
+        # credentials or the host of a `URL` table with a glob that nothing listens on, tells nothing about the filter.
+        if grep -qE "^Code: ($analysis_errors|107|499|742|1000)\. DB::Exception: Received from " /tmp/row_policy_check_errors.txt
         then
             row_policy_verdict=keep
             row_policy_check_deadline=$((SECONDS + 300))
@@ -614,7 +614,7 @@ then
                     row_policy_verdict=judge
                     break
                 fi
-                table_check_error=$(grep -m1 -oE "^Code: ($analysis_errors|107|499|742)\. DB::Exception: Received from " /tmp/table_check_errors.txt ||:)
+                table_check_error=$(grep -m1 -oE "^Code: ($analysis_errors|107|499|742|1000)\. DB::Exception: Received from " /tmp/table_check_errors.txt ||:)
                 if [ -z "$table_check_error" ] || [ "$table_check_error" != "$(grep -m1 -oE '^Code: [0-9]+\. DB::Exception: Received from ' /tmp/row_policy_check_errors.txt ||:)" ]
                 then
                     cat /tmp/table_check_errors.txt >> /tmp/row_policy_check_errors.txt
