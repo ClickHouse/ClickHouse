@@ -1055,6 +1055,9 @@ void optimizeTreeSecondPass(
             });
     }
 
+    /// After everything that changes what the plan does with the columns that are read.
+    traverseQueryPlan(stack, root, [&](auto &) { chooseStringColumnsToDeduplicate(stack); });
+
     /// The merges above rebuild `FilterStep`s and drop the QCC key, so re-walk to set it again
     if (optimization_settings.use_query_condition_cache
         && (join_runtime_filters_were_added || predicates_were_propagated || lazy_materialization_applied))

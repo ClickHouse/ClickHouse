@@ -2,10 +2,12 @@
 
 #include <Columns/ColumnReplicated.h>
 #include <Columns/ColumnString.h>
+#include <Columns/ColumnsCommon.h>
 #include <Common/BitHelpers.h>
 #include <Common/Exception.h>
 #include <Common/ProfileEvents.h>
 #include <Common/assert_cast.h>
+#include <Common/memcpySmall.h>
 #include <DataTypes/Serializations/SerializationString.h>
 #include <IO/ReadBuffer.h>
 #include <IO/VarInt.h>
@@ -31,7 +33,33 @@ namespace ErrorCodes
     extern const int TOO_LARGE_STRING_SIZE;
 }
 
-void StringDeduplicationStats::update(size_t values, size_t stored, size_t deduplicated_bytes) const
+namespace
+{
+
+/// The share of the values that may turn out to be different for the deduplication to go on.
+/// A costly function is calculated once for the values that repeat, so a few of them are enough.
+/// An operation that skips the repeated values does not save more on a value than finding it has cost,
+/// so most of the values have to repeat: measured on `GROUP BY` by a column of URLs, it starts to win
+/// when about 60% of the values repeat.
+size_t getMaxStoredValuesPercent(StringDeduplicationUse use)
+{
+    switch (use)
+    {
+        case StringDeduplicationUse::None: return 0;
+        case StringDeduplicationUse::RepeatedValuesAreSkipped: return 40;
+        case StringDeduplicationUse::CostlyFunction: return 80;
+        case StringDeduplicationUse::Unconditional: return 50;
+    }
+}
+
+}
+
+StringDeduplicationStats::StringDeduplicationStats(StringDeduplicationUse use)
+    : max_stored_values_percent(getMaxStoredValuesPercent(use))
+{
+}
+
+void StringDeduplicationStats::update(size_t values, size_t stored, size_t stored_bytes, size_t deduplicated_bytes) const
 {
     ProfileEvents::increment(ProfileEvents::StringDeduplicationValuesRead, values);
     ProfileEvents::increment(ProfileEvents::StringDeduplicationValuesDeduplicated, values - stored);
@@ -39,9 +67,37 @@ void StringDeduplicationStats::update(size_t values, size_t stored, size_t dedup
 
     const size_t total_read = values_read.fetch_add(values, std::memory_order_relaxed) + values;
     const size_t total_stored = values_stored.fetch_add(stored, std::memory_order_relaxed) + stored;
+    bytes_stored.fetch_add(stored_bytes, std::memory_order_relaxed);
 
-    if (total_read >= MIN_VALUES_TO_EVALUATE && total_stored * 100 > total_read * MAX_STORED_VALUES_PERCENT)
+    if (total_read >= MIN_VALUES_TO_EVALUATE && total_stored * 100 > total_read * max_stored_values_percent)
         disabled.store(true, std::memory_order_relaxed);
+}
+
+StringDeduplicationStats::Expectation StringDeduplicationStats::getExpectedToBeStored(size_t values) const
+{
+    const size_t total_read = values_read.load(std::memory_order_relaxed);
+    if (!total_read)
+        return {};
+
+    /// The counters are updated one after another, so they may be a batch apart: it is an estimate.
+    const double share = static_cast<double>(values) / static_cast<double>(total_read);
+    return {
+        .values = std::min(values, static_cast<size_t>(share * static_cast<double>(values_stored.load(std::memory_order_relaxed)))),
+        .bytes = static_cast<size_t>(share * static_cast<double>(bytes_stored.load(std::memory_order_relaxed)))};
+}
+
+StringDeduplicationController::StringDeduplicationController(double min_compression_ratio_, std::optional<Uses> uses_)
+    : min_compression_ratio(min_compression_ratio_), uses(std::move(uses_))
+{
+}
+
+StringDeduplicationUse StringDeduplicationController::getUse(const String & column_name) const
+{
+    if (!uses)
+        return StringDeduplicationUse::Unconditional;
+
+    const auto it = uses->find(column_name);
+    return it == uses->end() ? StringDeduplicationUse::None : it->second;
 }
 
 StringDeduplicationStatsPtr StringDeduplicationController::getStats(const String & column_name)
@@ -49,7 +105,7 @@ StringDeduplicationStatsPtr StringDeduplicationController::getStats(const String
     std::lock_guard lock(mutex);
     auto & res = stats_by_column[column_name];
     if (!res)
-        res = std::make_shared<const StringDeduplicationStats>();
+        res = std::make_shared<const StringDeduplicationStats>(getUse(column_name));
     return res;
 }
 
@@ -105,11 +161,27 @@ ALWAYS_INLINE bool equalBytes(const char * lhs, const char * rhs, size_t size)
 template <typename SizeReader>
 void StringDeduplicator::deserializeImpl(ColumnReplicated & column, ReadBuffer & istr, size_t limit, SizeReader && read_size)
 {
+    if (column.empty() || current_column != &column || current_column_rows != column.size())
+    {
+        /// Another column. If it is not empty, somebody else has filled it, so the sizes of its values are not known.
+        current_column = column.empty() ? &column : nullptr;
+        current_column_rows = 0;
+        current_column_bytes = 0;
+    }
+
     /// The limit may be much greater than the number of values in the stream, and it sizes the buffer of indexes.
     while (limit)
     {
-        const size_t batch_limit = std::min(limit, MAX_BATCH_SIZE);
-        const size_t num_values = deserializeBatch(column, istr, batch_limit, read_size);
+        const size_t batch_limit = std::min(limit, stats->isEvaluated() ? MAX_BATCH_SIZE : MAX_BATCH_SIZE_BEFORE_EVALUATION);
+
+        /// The filter is about the rows of the column, and the batch continues the column.
+        /// The rows that the filter does not cover are needed.
+        const size_t first_row = column.size();
+        const UInt8 * needed = nullptr;
+        if (rows_filter.data && first_row + batch_limit <= rows_filter.size)
+            needed = rows_filter.data + first_row;
+
+        const size_t num_values = deserializeBatch(column, istr, batch_limit, read_size, needed, rows_filter.skip_all);
         if (num_values < batch_limit)
             break;
         limit -= num_values;
@@ -117,7 +189,8 @@ void StringDeduplicator::deserializeImpl(ColumnReplicated & column, ReadBuffer &
 }
 
 template <typename SizeReader>
-size_t StringDeduplicator::deserializeBatch(ColumnReplicated & column, ReadBuffer & istr, size_t limit, SizeReader & read_size)
+size_t StringDeduplicator::deserializeBatch(
+    ColumnReplicated & column, ReadBuffer & istr, size_t limit, SizeReader & read_size, const UInt8 * needed, bool skip_all)
 {
     auto & nested = assert_cast<ColumnString &>(*column.getNestedColumn());
     ColumnString::Chars & chars = nested.getChars();
@@ -146,6 +219,15 @@ size_t StringDeduplicator::deserializeBatch(ColumnReplicated & column, ReadBuffe
     size_t num_values = 0;
     size_t deduplicated_bytes = 0;
 
+    /// The values that are not needed (see `RowsFilter`): how many of them there are, and the row
+    /// of the nested column that their rows refer to. It is an empty value if the column has no other yet.
+    size_t num_skipped = 0;
+    size_t num_placeholders = 0;
+    size_t placeholder_row = NO_ROW;
+
+    /// The total size of the values, the ones that are not stored too.
+    size_t total_bytes = 0;
+
     /// The row of the nested column that holds the previous value. Checking it first is cheaper
     /// than the table and catches the runs of equal values, which are frequent in sorted data.
     size_t prev_row = NO_ROW;
@@ -153,6 +235,16 @@ size_t StringDeduplicator::deserializeBatch(ColumnReplicated & column, ReadBuffe
     size_t prev_size = 0;
 
     /// Avoid resizing in the loop: let the size be the capacity, and set the real size at the end.
+    /// The capacity is what the values are expected to take, by the values of the column read so far
+    /// (in this block or in another one, by this reader or by another one): a column that grows
+    /// by doubling is copied on every step, which costs as much as storing its values once more.
+    if (find_matches && !skip_all)
+    {
+        const size_t num_needed = needed ? countBytesInFilter(needed, 0, limit) : limit;
+        const auto expected = stats->getExpectedToBeStored(num_needed);
+        chars.reserve(initial_offset + expected.bytes + expected.bytes / 8);
+        offsets.reserve(initial_nested_rows + expected.values + expected.values / 8);
+    }
     chars.resize(std::max(chars.capacity(), static_cast<size_t>(4096)));
 
     try
@@ -170,6 +262,28 @@ size_t StringDeduplicator::deserializeBatch(ColumnReplicated & column, ReadBuffe
                     size,
                     SerializationString::MAX_STRING_SIZE);
 
+            total_bytes += size;
+
+            if (skip_all || (needed && !needed[num_values]))
+            {
+                istr.ignore(size);
+
+                if (unlikely(placeholder_row == NO_ROW))
+                {
+                    if (nested_rows == 0)
+                    {
+                        offsets.push_back(offset);
+                        ++nested_rows;
+                        ++num_placeholders;
+                    }
+                    placeholder_row = nested_rows - 1;
+                }
+
+                indexes[num_values] = static_cast<UInt32>(placeholder_row);
+                ++num_skipped;
+                continue;
+            }
+
             /// Make room for the value even if it is not going to be stored: a value that is not
             /// entirely in the buffer is read into its future place and is dropped from there if it repeats.
             if (unlikely(offset + size > chars.size()))
@@ -180,12 +294,16 @@ size_t StringDeduplicator::deserializeBatch(ColumnReplicated & column, ReadBuffe
             /// An empty value is "read" into its place too: the buffer may be empty and its pointers null.
             const char * value = place;
             bool in_buffer = false;
+            /// Whether the value can be copied from the buffer in pieces of 16 bytes, reading up to 15 bytes
+            /// after its end. The column always has that many bytes after the place of a value (its padding).
+            bool can_overread = false;
             if (size)
             {
                 if (likely(size <= istr.available()))
                 {
                     value = istr.position();
                     in_buffer = true;
+                    can_overread = size + 15 <= istr.available();
                 }
                 else
                     istr.readStrict(place, size);
@@ -225,7 +343,9 @@ size_t StringDeduplicator::deserializeBatch(ColumnReplicated & column, ReadBuffe
 
             if (row == NO_ROW)
             {
-                if (in_buffer)
+                if (likely(can_overread))
+                    memcpySmallAllowReadWriteOverflow15(place, value, size);
+                else if (in_buffer)
                     memcpy(place, value, size);
 
                 row = nested_rows;
@@ -274,10 +394,23 @@ size_t StringDeduplicator::deserializeBatch(ColumnReplicated & column, ReadBuffe
     /// The capacity stays for the next call for the same column.
     chars.resize_assume_reserved(offset);
 
+    if (current_column == &column)
+    {
+        current_column_rows += num_values;
+        current_column_bytes += total_bytes;
+    }
+
     if (find_matches)
     {
         column.getIndexes().insertIndexes(indexes, num_values, nested_rows ? nested_rows - 1 : 0);
-        stats->update(num_values, nested_rows - initial_nested_rows, deduplicated_bytes);
+        /// Only the values that went through the match finder tell how well the column deduplicates.
+        if (num_values != num_skipped)
+            stats->update(
+                num_values - num_skipped, nested_rows - initial_nested_rows - num_placeholders, offset - initial_offset, deduplicated_bytes);
+    }
+    else if (num_skipped)
+    {
+        column.getIndexes().insertIndexes(indexes, num_values, nested_rows ? nested_rows - 1 : 0);
     }
     else
     {
@@ -286,6 +419,13 @@ size_t StringDeduplicator::deserializeBatch(ColumnReplicated & column, ReadBuffe
     }
 
     return num_values;
+}
+
+std::optional<size_t> StringDeduplicator::tryGetBytesOfValues(const IColumn & column) const
+{
+    if (current_column != &column || current_column_rows != column.size())
+        return {};
+    return current_column_bytes;
 }
 
 void StringDeduplicator::deserializeWithInlineSizes(ColumnReplicated & column, ReadBuffer & istr, size_t limit)

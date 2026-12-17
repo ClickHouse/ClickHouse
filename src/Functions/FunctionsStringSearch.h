@@ -231,6 +231,14 @@ public:
 
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
+    [[nodiscard]] bool isCostlyPerValue() const override
+    {
+        if constexpr (requires { Impl::is_costly_per_value; })
+            return Impl::is_costly_per_value;
+        else
+            return false;
+    }
+
     [[nodiscard]] bool isBooleanValued() const override
     {
         if constexpr (requires { Impl::is_boolean_valued; })

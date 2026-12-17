@@ -2087,6 +2087,8 @@ class SettingsRandomizer:
         "deduplicate_strings_on_read": lambda: random.random() < 0.5,
         # Test tables are small and their parts are mostly compact, so make every String column eligible in half of the runs.
         "deduplicate_strings_on_read_min_compression_ratio": lambda: random.choice([0, 4]),
+        # Most test queries have no use for the repeated values, so make the reads find them anyway in half of the runs.
+        "deduplicate_strings_on_read_unconditionally": lambda: random.random() < 0.5,
         "optimize_rewrite_array_exists_to_has": lambda: random.random() < 0.5,
         "optimize_skip_unused_shards": lambda: random.random() < 0.5,
         "optimize_trivial_approximate_count_query": lambda: random.random() < 0.5,

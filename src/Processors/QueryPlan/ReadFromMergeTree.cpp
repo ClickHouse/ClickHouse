@@ -517,6 +517,7 @@ namespace Setting
     extern const SettingsBool apply_string_filters_during_scan;
     extern const SettingsBool deduplicate_strings_on_read;
     extern const SettingsFloat deduplicate_strings_on_read_min_compression_ratio;
+    extern const SettingsBool deduplicate_strings_on_read_unconditionally;
     extern const SettingsBool defer_partition_pruning_after_final;
     extern const SettingsBool distributed_index_analysis_only_on_coordinator;
 }
@@ -6792,13 +6793,18 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
             query_info.row_level_filter ? &query_info.row_level_filter->actions : nullptr);
     }
 
-    /// Read the `String` columns that compress well with their repeated values stored once, as `ColumnReplicated`.
+    /// Read the `String` columns that compress well with their repeated values stored once, as `ColumnReplicated`:
+    /// the columns that the plan has a use for in this representation, or all of them if the query says so.
     /// The algorithms that merge the rows of a `FINAL` query insert the rows of the source columns one by one
     /// into ordinary columns, so they need ordinary source columns.
     if (context->getSettingsRef()[Setting::deduplicate_strings_on_read] && !isQueryWithFinal())
     {
-        reader_settings.string_deduplication = std::make_shared<StringDeduplicationController>(
-            context->getSettingsRef()[Setting::deduplicate_strings_on_read_min_compression_ratio]);
+        const double min_compression_ratio
+            = static_cast<double>(context->getSettingsRef()[Setting::deduplicate_strings_on_read_min_compression_ratio].value);
+        if (context->getSettingsRef()[Setting::deduplicate_strings_on_read_unconditionally])
+            reader_settings.string_deduplication = std::make_shared<StringDeduplicationController>(min_compression_ratio);
+        else if (!string_deduplication_uses.empty())
+            reader_settings.string_deduplication = std::make_shared<StringDeduplicationController>(min_compression_ratio, string_deduplication_uses);
     }
 
     /// Initializing parallel replicas coordinator with empty ranges to read in case of
@@ -7412,6 +7418,12 @@ static const char * readTypeToString(ReadFromMergeTree::ReadType type)
         case ReadFromMergeTree::ReadType::ParallelReplicas:
             return "Parallel";
     }
+}
+
+bool ReadFromMergeTree::needsUsesOfStringColumns() const
+{
+    const auto & settings = context->getSettingsRef();
+    return settings[Setting::deduplicate_strings_on_read] && !settings[Setting::deduplicate_strings_on_read_unconditionally] && !isQueryWithFinal();
 }
 
 void ReadFromMergeTree::describeActions(FormatSettings & format_settings) const

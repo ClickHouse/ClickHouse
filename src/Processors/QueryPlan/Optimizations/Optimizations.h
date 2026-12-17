@@ -434,6 +434,9 @@ void optimizeWindowByLayers(QueryPlan::Node & root);
 ReadFromMergeTree * findReading(QueryPlan::Node & node, std::optional<ActionsDAG> & dag);
 void optimizeCreatingSetPerPartition(QueryPlan::Node & node, QueryPlan::Nodes &, const QueryPlanOptimizationSettings &);
 void updateQueryConditionCache(const Stack & stack, const QueryPlanOptimizationSettings & optimization_settings);
+/// Tells the reading step at the top of the stack which of its `String` columns the steps above it can take with
+/// the repeated values stored once, and what they do with them (see the setting `deduplicate_strings_on_read`).
+void chooseStringColumnsToDeduplicate(const Stack & stack);
 void disableTopKQueryConditionCacheUnderNonDeterministicFilters(const Stack & stack, const QueryPlanOptimizationSettings & optimization_settings);
 bool optimizeVectorSearchWithVectorIndexSecondPass(QueryPlan::Node & root, Stack & stack, QueryPlan::Nodes & nodes, const Optimization::ExtraSettings &);
 bool optimizeVectorSearchWithQuantizedCodes(QueryPlan::Node & root, Stack & stack, QueryPlan::Nodes & nodes, const Optimization::ExtraSettings & settings, size_t max_limit_for_lazy_materialization);

@@ -17,6 +17,8 @@ namespace
 
 struct ExtractImpl
 {
+    static constexpr bool is_costly_per_value = true;
+
 #ifndef NDEBUG
     /// Assert that the JIT-compiled extraction agrees with RE2 for every row. Debug builds only.
     static void verifyExtractAgainstRE2(

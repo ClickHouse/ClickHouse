@@ -97,6 +97,8 @@ struct MatchImpl
     using ResultType = UInt8;
 
     static constexpr bool is_like = (syntax_ == MatchTraits::Syntax::Like);
+    /// A regular expression is matched with every value. A `LIKE` pattern is mostly a search of a substring.
+    static constexpr bool is_costly_per_value = (syntax_ == MatchTraits::Syntax::Re2);
     static constexpr bool is_similar_to = (syntax_ == MatchTraits::Syntax::SimilarTo);
     static constexpr bool is_like_or_similar_to = is_like || is_similar_to;
     static constexpr bool case_insensitive = (case_ == MatchTraits::Case::Insensitive);

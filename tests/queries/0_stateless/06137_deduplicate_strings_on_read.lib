@@ -4,6 +4,8 @@
 # as a ColumnReplicated with the repeated values stored once. It must not change the result of any query,
 # so the same queries are run with and without it. Each test that sources this file does it for one
 # serialization of String and one part format, so that no test runs too long in the sanitizer builds.
+# The columns are read so whatever the query does with them (`deduplicate_strings_on_read_unconditionally`):
+# the choice of the columns by their use is the subject of another test.
 
 # The last queries are filtered while the table is read by the threshold of the rows that the sorting keeps.
 # The filter compares the stored values of a deduplicated column and takes the result for every row from them.
@@ -129,7 +131,7 @@ function test_deduplicate_strings_on_read()
     local plain
     local deduplicated
     plain=$($CLICKHOUSE_CLIENT --deduplicate_strings_on_read 0 --query "$QUERIES" 2>&1)
-    deduplicated=$($CLICKHOUSE_CLIENT --deduplicate_strings_on_read 1 --deduplicate_strings_on_read_min_compression_ratio 0 --query "$QUERIES" 2>&1)
+    deduplicated=$($CLICKHOUSE_CLIENT --deduplicate_strings_on_read 1 --deduplicate_strings_on_read_unconditionally 1 --deduplicate_strings_on_read_min_compression_ratio 0 --query "$QUERIES" 2>&1)
 
     # The results do not depend on the serialization and on the part format either.
     echo "$plain"
@@ -147,7 +149,7 @@ function test_deduplicate_strings_on_read()
     # (The columns cache keeps the columns ordinary, and a subcolumn is read instead of the column for some functions.)
     # The checks of the profile events and of the limit on the bytes to read below are about a read on one server:
     # with parallel replicas, every replica reads and counts its own share of the table.
-    $CLICKHOUSE_CLIENT --deduplicate_strings_on_read 1 --deduplicate_strings_on_read_min_compression_ratio 0 \
+    $CLICKHOUSE_CLIENT --deduplicate_strings_on_read 1 --deduplicate_strings_on_read_unconditionally 1 --deduplicate_strings_on_read_min_compression_ratio 0 \
         --use_columns_cache 0 --optimize_functions_to_subcolumns 0 --max_threads 1 --enable_parallel_replicas 0 \
         --print-profile-events --profile-events-delay-ms=-1 \
         --query "SELECT sum(cityHash64(repeated)) FROM t FORMAT Null" 2>&1 \
@@ -161,28 +163,28 @@ function test_deduplicate_strings_on_read()
         | grep -c -e 'StringDeduplicationValuesDeduplicated' -e Exception
 
     # When the values turn out to be different, the match finder is given up in the middle of a block as well,
-    # not only for the next blocks: 65536 values are enough to find it out, and the batch that is being read finishes.
+    # not only for the next blocks: 16384 values are enough to find it out, and they are read in small batches.
     # (Otherwise all the 150000 values of the block go through the match finder.)
-    $CLICKHOUSE_CLIENT --deduplicate_strings_on_read 1 --deduplicate_strings_on_read_min_compression_ratio 0 \
+    $CLICKHOUSE_CLIENT --deduplicate_strings_on_read 1 --deduplicate_strings_on_read_unconditionally 1 --deduplicate_strings_on_read_min_compression_ratio 0 \
         --use_columns_cache 0 --optimize_functions_to_subcolumns 0 --max_threads 1 --enable_parallel_replicas 0 \
         --max_block_size 150000 --preferred_block_size_bytes 0 \
         --print-profile-events --profile-events-delay-ms=-1 \
         --query "SELECT sum(cityHash64(value)) FROM unique_values FORMAT Null" 2>&1 \
         | grep -o -e 'StringDeduplicationValuesRead: [0-9]*' -e Exception | sort -u \
-        | awk '{ if ($1 == "StringDeduplicationValuesRead:" && $2 >= 65536 && $2 < 131072) print "The match finder is given up within a block"; else print }'
+        | awk '{ if ($1 == "StringDeduplicationValuesRead:" && $2 >= 16384 && $2 < 32768) print "The match finder is given up within a block"; else print }'
 
     # The values that are not stored twice were read from the part as well, so the limit on the bytes to read
     # counts every row with its value, as it does without the setting: about 1 MB, not the 0.1 MB of the indexes.
     for deduplicate in 0 1
     do
-        $CLICKHOUSE_CLIENT --deduplicate_strings_on_read $deduplicate --deduplicate_strings_on_read_min_compression_ratio 0 \
+        $CLICKHOUSE_CLIENT --deduplicate_strings_on_read $deduplicate --deduplicate_strings_on_read_unconditionally 1 --deduplicate_strings_on_read_min_compression_ratio 0 \
             --max_bytes_to_read 500000 --enable_parallel_replicas 0 \
             --query "SELECT count() FROM t WHERE NOT ignore(repeated)" 2>&1 \
             | grep -o -m1 'TOO_MANY_BYTES' || echo "The limit on the bytes to read was not reached"
     done
 
     # The deduplicated columns can be written to another table.
-    $CLICKHOUSE_CLIENT --deduplicate_strings_on_read 1 --deduplicate_strings_on_read_min_compression_ratio 0 --query "
+    $CLICKHOUSE_CLIENT --deduplicate_strings_on_read 1 --deduplicate_strings_on_read_unconditionally 1 --deduplicate_strings_on_read_min_compression_ratio 0 --query "
         CREATE TABLE copy AS t;
         INSERT INTO copy SELECT * FROM t;
         SELECT count(), sum(cityHash64(repeated, runs, mostly_empty, unique, switching)) FROM copy;
@@ -190,7 +192,7 @@ function test_deduplicate_strings_on_read()
     "
 
     # And read after a lightweight delete and a mutation that is not applied yet.
-    $CLICKHOUSE_CLIENT --deduplicate_strings_on_read 1 --deduplicate_strings_on_read_min_compression_ratio 0 --query "
+    $CLICKHOUSE_CLIENT --deduplicate_strings_on_read 1 --deduplicate_strings_on_read_unconditionally 1 --deduplicate_strings_on_read_min_compression_ratio 0 --query "
         DELETE FROM t WHERE id % 3 = 1;
         SELECT count(), sum(cityHash64(repeated, runs, mostly_empty)) FROM t;
         SELECT count(), sum(cityHash64(repeated, runs, mostly_empty)) FROM copy WHERE id % 3 != 1;

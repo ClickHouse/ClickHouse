@@ -26,6 +26,9 @@
 namespace DB
 {
 
+enum class StringDeduplicationUse : uint8_t;
+
+
 class Pipe;
 class ParallelReadingExtension;
 
@@ -831,6 +834,13 @@ public:
     bool canReadColumnsAhead(const Names & column_names, const RangesInDataParts & parts) const;
     bool canReadPrewhereColumnsAhead(const RangesInDataParts & parts) const;
 
+    /// Whether the `String` columns to read with their repeated values stored once (see the setting
+    /// `deduplicate_strings_on_read`) are chosen by what the plan does with them: then the optimization
+    /// of the plan has to tell what it does, and no column is read so if it does not.
+    bool needsUsesOfStringColumns() const;
+    void setStringDeduplicationUses(UnorderedMapWithMemoryTracking<String, StringDeduplicationUse> uses) { string_deduplication_uses = std::move(uses); }
+    const UnorderedMapWithMemoryTracking<String, StringDeduplicationUse> & getStringDeduplicationUses() const { return string_deduplication_uses; }
+
     const FilterDAGInfoPtr & getDeferredRowLevelFilter() const { return deferred_row_level_filter; }
     const PrewhereInfoPtr & getDeferredPrewhereInfo() const { return deferred_prewhere_info; }
     size_t getDistributedReadBucketCount() const { return distributed_read_bucket_count; }
@@ -945,6 +955,9 @@ private:
     /// what still happens with `make_distributed_plan`, and is pinned by
     /// `05153_join_runtime_filters_index_analysis_modes`.
     VectorWithMemoryTracking<RuntimeFilterIndexAnalysisDescriptor> join_runtime_filters_for_index_analysis;
+
+    /// See `needsUsesOfStringColumns`.
+    UnorderedMapWithMemoryTracking<String, StringDeduplicationUse> string_deduplication_uses;
 
     /// Row policy / prewhere deferred to after FINAL, if needed
     FilterDAGInfoPtr deferred_row_level_filter;

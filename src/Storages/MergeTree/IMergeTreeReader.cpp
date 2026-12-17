@@ -25,6 +25,7 @@
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnReplicated.h>
+#include <IO/VarInt.h>
 #include <Columns/ColumnSparse.h>
 #include <Common/MemoryTrackerBlockerInThread.h>
 #include <Common/ServerOwnedMemory.h>
@@ -228,6 +229,10 @@ IMergeTreeReader::IMergeTreeReader(
             if (column.isSubcolumn() || !isString(column.type) || !isString(column_in_part.type))
                 continue;
 
+            /// Only the columns that the query has a use for in this representation.
+            if (settings.string_deduplication->getUse(column.name) == StringDeduplicationUse::None)
+                continue;
+
             /// If some other requested column reads from the same storage column (e.g. the `.size` subcolumn),
             /// the deserialized data may be shared between them through caches, which expect a `ColumnString`.
             if (storage_column_use_count[column.getNameInStorage()] > 1)
@@ -286,6 +291,30 @@ StringDeduplicator * IMergeTreeReader::getStringDeduplicator(const NameAndTypePa
         return nullptr;
 
     return it->second.get();
+}
+
+void IMergeTreeReader::setRowsFilter(const StringDeduplicator::RowsFilter & rows_filter_)
+{
+    rows_filter = rows_filter_;
+    for (auto & [_, deduplicator] : string_deduplicators_by_part_column_name)
+        deduplicator->setRowsFilter(rows_filter_);
+}
+
+std::optional<size_t> IMergeTreeReader::tryGetBytesReadIntoDeduplicatedColumn(size_t pos, const IColumn & column) const
+{
+    if (string_deduplicators_by_part_column_name.empty() || pos >= columns_to_read.size() || !column.isReplicated())
+        return {};
+
+    const auto * deduplicator = getStringDeduplicator(columns_to_read[pos]);
+    if (!deduplicator)
+        return {};
+
+    const auto bytes_of_values = deduplicator->tryGetBytesOfValues(column);
+    if (!bytes_of_values)
+        return {};
+
+    /// The values and their sizes, as for a `ColumnString`.
+    return *bytes_of_values + column.size() * getLengthOfVarUInt(*bytes_of_values);
 }
 
 MutableColumnPtr IMergeTreeReader::createColumnForReading(size_t pos) const

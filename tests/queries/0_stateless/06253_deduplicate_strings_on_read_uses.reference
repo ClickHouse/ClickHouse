@@ -1,0 +1,48 @@
+21617
+21617
+21617
+21617
+VALUE-0	2703
+VALUE-1	2703
+VALUE-10	2703
+VALUE-0	2703
+VALUE-1	2703
+VALUE-10	2703
+value_0	2703
+value_1	2703
+value_10	2703
+value_0	2703
+value_1	2703
+value_10	2703
+value_0	1	135114861
+value_1	1	135117564
+value_10	1	135141891
+value_0	1	135114861
+value_1	1	135117564
+value_10	1	135141891
+100000
+100000
+value_0	0	1352
+value_0	1	1351
+value_1	0	1351
+value_0	0	1352
+value_0	1	1351
+value_1	0	1351
+335334745360974024	27023
+335334745360974024	27023
+21617
+21617
+217
+217
+costly_function	all values are looked up	0
+costly_function_in_prewhere	all values are looked up	0
+function_of_costly_function	all values are looked up	0
+only_key	all values are looked up	0
+only_key_and_constant	all values are looked up	0
+only_key_unique	the lookup is given up	0
+one_of_keys	no values are looked up	0
+cheap_function	no values are looked up	0
+function_of_two_columns	no values are looked up	0
+no_use	no values are looked up	0
+no_use_unconditionally	all values are looked up	0
+costly_function_after_prewhere	the values of the rows that passed PREWHERE are looked up	0

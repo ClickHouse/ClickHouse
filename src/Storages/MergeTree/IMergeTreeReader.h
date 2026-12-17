@@ -96,6 +96,20 @@ public:
     [[nodiscard]] ALWAYS_INLINE const NamesAndTypesList & getColumns() const { return data_part_info_for_read->isWidePart() ? converted_requested_columns : original_requested_columns; }
     [[nodiscard]] size_t numColumnsInResult() const { return getColumns().size(); }
 
+    /// Tells which of the rows that are going to be read into the columns of a block are needed
+    /// (see `StringDeduplicator::RowsFilter`): the reader may leave any values in the other rows.
+    /// The caller sets an empty filter back as soon as these rows are read.
+    void setRowsFilter(const StringDeduplicator::RowsFilter & rows_filter_);
+    [[nodiscard]] const StringDeduplicator::RowsFilter & getRowsFilter() const { return rows_filter; }
+
+    /// Whether the reader has a use for the filter of rows.
+    [[nodiscard]] bool usesRowsFilter() const { return !string_deduplicators_by_part_column_name.empty(); }
+
+    /// The number of bytes that were read from the part to fill the column at the position, if the column was read
+    /// with the deduplication of its values and is still as it was read. It is known without looking at the column
+    /// then, and it is what an ordinary column with the same values would count (see `getBytesInColumn`).
+    [[nodiscard]] std::optional<size_t> tryGetBytesReadIntoDeduplicatedColumn(size_t pos, const IColumn & column) const;
+
     /// Returns column names and types as they are stored on disk (may differ from requested types
     /// when there are pending type-changing mutations). Used to build correct `ColumnsWithTypeAndName`
     /// before `performRequiredConversions` is applied.
@@ -427,6 +441,9 @@ private:
     /// Deduplicators of string values (see `MergeTreeReaderSettings::string_deduplication`) for the columns
     /// that pass all the applicability checks, keyed by the column name in the part. Filled in the constructor.
     UnorderedMapWithMemoryTracking<String, std::unique_ptr<StringDeduplicator>> string_deduplicators_by_part_column_name;
+
+    /// See `setRowsFilter`.
+    StringDeduplicator::RowsFilter rows_filter;
 
     /// Whether the data of the values of a `String` column is compressed in the part at least `min_ratio` times.
     [[nodiscard]] bool isStringColumnCompressedEnough(const NameAndTypePair & column_in_part, double min_ratio) const;

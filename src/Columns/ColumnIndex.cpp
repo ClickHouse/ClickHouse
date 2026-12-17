@@ -1,4 +1,5 @@
 #include <Columns/ColumnIndex.h>
+#include <Common/iota.h>
 #include <Common/Exception.h>
 #include <Common/assert_cast.h>
 #include <DataTypes/NumberTraits.h>
@@ -576,6 +577,30 @@ ColumnIndex::UsedRows ColumnIndex::getUsedRows(size_t start, size_t end, size_t 
     auto find = [&]<typename CurIndexType>(CurIndexType /*type_value*/)
     {
         const auto & data = getIndexesData<CurIndexType>();
+
+        /// The rows of the indexed data are often used all, and in their order: the first use of a row comes after
+        /// the first use of the previous one. It is so for a column whose equal values were found while it was read
+        /// and for a block that a join has replicated. Then the positions are the indexes, and it is found out
+        /// without a table.
+        if (indexed_data_size <= num_rows)
+        {
+            size_t next_row = 0;
+            bool in_order = true;
+            for (size_t i = 0; i < num_rows; ++i)
+            {
+                const size_t row = data[start + i];
+                in_order &= row <= next_row;
+                next_row += row == next_row;
+                positions_data[i] = static_cast<UInt32>(row);
+            }
+
+            if (in_order && next_row == indexed_data_size)
+            {
+                rows.resize(indexed_data_size);
+                iota(rows.data(), rows.size(), UInt64(0));
+                return;
+            }
+        }
 
         /// A table of positions by the row of the indexed data. But the indexed data may be much larger than the range
         /// (the right table of a join, which all blocks share): then the table would take its memory and time for every range.

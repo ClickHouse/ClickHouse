@@ -288,6 +288,13 @@ public:
       */
     virtual bool isExpensive() const { return false; }
 
+    /** Returns true if the function does much more work on a value of its argument than it takes to compare
+      * that value with another one: it matches a regular expression, parses a document, and so on.
+      * It is worth then to calculate the function once for the values that repeat, even if the repeated
+      * values have to be found first (see the setting `deduplicate_strings_on_read`).
+      */
+    virtual bool isCostlyPerValue() const { return false; }
+
     /** Returns true if this is a spatial predicate for which bbox-disjoint pruning is safe.
       * Specifically: if the bounding boxes of the geometry arguments are disjoint,
       * the function is guaranteed to return 0/false for all such rows.
@@ -835,6 +842,8 @@ public:
     [[nodiscard]] virtual bool isVolumeReducing() const { return false; }
     /// See `IFunctionBase::isExpensive`.
     [[nodiscard]] virtual bool isExpensive() const { return false; }
+    /// See `IFunctionBase::isCostlyPerValue`.
+    [[nodiscard]] virtual bool isCostlyPerValue() const { return false; }
     [[nodiscard]] virtual bool isSpatialPredicate() const { return false; }
     /// See IFunctionBase::isBooleanValued.
     [[nodiscard]] virtual bool isBooleanValued() const { return false; }

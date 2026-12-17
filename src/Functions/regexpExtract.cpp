@@ -41,6 +41,8 @@ public:
 
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
+    [[nodiscard]] bool isCostlyPerValue() const override { return true; }
+
     [[nodiscard]] String getSignatureString() const override
     {
         return "(String, const String, [Integer]) -> String";

@@ -8,12 +8,32 @@
 #include <limits>
 #include <memory>
 #include <mutex>
+#include <optional>
 
 namespace DB
 {
 
 class ColumnReplicated;
+class IColumn;
 class ReadBuffer;
+
+/** What in a query can profit from a `String` column that is read with its repeated values stored once
+  * (see `StringDeduplicator`). Finding the repeated values costs about as much as hashing and comparing
+  * every value, so it is done only for a column that something takes an advantage of, and the more that
+  * advantage is, the fewer repeated values are enough to pay for it.
+  */
+enum class StringDeduplicationUse : uint8_t
+{
+    /// Nothing: the repeated values would be found only to be copied back, e.g. to be sent to the client.
+    None = 0,
+    /// Something that takes every distinct value of a block once, but does about as much work on it
+    /// as finding it took: e.g. a `GROUP BY` with the column as its only key.
+    RepeatedValuesAreSkipped,
+    /// A function that does much more work on a value than that, see `IFunctionBase::isCostlyPerValue`.
+    CostlyFunction,
+    /// The query asks for every column, whatever uses it (`deduplicate_strings_on_read_unconditionally`).
+    Unconditional,
+};
 
 /** How well the values of one `String` column deduplicate, see `StringDeduplicator`.
   *
@@ -25,22 +45,40 @@ class ReadBuffer;
 class StringDeduplicationStats
 {
 public:
+    explicit StringDeduplicationStats(StringDeduplicationUse use);
+
     /// Returns false when the values turned out to repeat too rarely for the deduplication to pay off.
     [[nodiscard]] bool isEnabled() const { return !disabled.load(std::memory_order_relaxed); }
 
+    /// Whether enough values were read to tell if the deduplication pays off. Until then the values
+    /// are read in small batches, so that a column that does not deduplicate is given up soon
+    /// by every reader of it.
+    [[nodiscard]] bool isEvaluated() const { return values_read.load(std::memory_order_relaxed) >= MIN_VALUES_TO_EVALUATE; }
+
     /// Account a batch of values that went through the match finder: `stored` of them were not found
-    /// and were copied into the column, the rest repeated an earlier value. `deduplicated_bytes` is
-    /// the total size of the values that were not copied.
-    void update(size_t values, size_t stored, size_t deduplicated_bytes) const;
+    /// and were copied into the column, the rest repeated an earlier value. `stored_bytes` and
+    /// `deduplicated_bytes` are the total sizes of the values that were and were not copied.
+    void update(size_t values, size_t stored, size_t stored_bytes, size_t deduplicated_bytes) const;
+
+    /// How many values and bytes `values` more values are expected to add to the column,
+    /// by what the values read so far added. Zeros if nothing is known yet.
+    struct Expectation
+    {
+        size_t values = 0;
+        size_t bytes = 0;
+    };
+
+    [[nodiscard]] Expectation getExpectedToBeStored(size_t values) const;
 
 private:
     /// After this many values went through the match finder, it is disabled if more than
-    /// `MAX_STORED_VALUES_PERCENT` of them had to be stored.
-    static constexpr size_t MIN_VALUES_TO_EVALUATE = 65536;
-    static constexpr size_t MAX_STORED_VALUES_PERCENT = 50;
+    /// `max_stored_values_percent` of them had to be stored.
+    static constexpr size_t MIN_VALUES_TO_EVALUATE = 16384;
+    const size_t max_stored_values_percent;
 
     mutable std::atomic<size_t> values_read{0};
     mutable std::atomic<size_t> values_stored{0};
+    mutable std::atomic<size_t> bytes_stored{0};
     mutable std::atomic<bool> disabled{false};
 };
 
@@ -51,7 +89,13 @@ using StringDeduplicationStatsPtr = std::shared_ptr<const StringDeduplicationSta
 class StringDeduplicationController
 {
 public:
-    explicit StringDeduplicationController(double min_compression_ratio_) : min_compression_ratio(min_compression_ratio_) {}
+    using Uses = UnorderedMapWithMemoryTracking<String, StringDeduplicationUse>;
+
+    /// `uses_` says what the query does with the columns, by their names. If it is not given, every column is tried.
+    explicit StringDeduplicationController(double min_compression_ratio_, std::optional<Uses> uses_ = {});
+
+    /// What the query does with the column. A column with no use is not tried.
+    [[nodiscard]] StringDeduplicationUse getUse(const String & column_name) const;
 
     /// Only a column whose data in the part is compressed at least this many times is tried:
     /// a low compression ratio means that there are few repetitions of any kind.
@@ -62,6 +106,7 @@ public:
 
 private:
     const double min_compression_ratio;
+    const std::optional<Uses> uses;
 
     std::mutex mutex;
     UnorderedMapWithMemoryTracking<String, StringDeduplicationStatsPtr> stats_by_column;
@@ -93,6 +138,32 @@ public:
     /// Whether the next block of the column should be read with deduplication.
     [[nodiscard]] bool isEnabled() const { return stats->isEnabled(); }
 
+    /** Which of the rows that the column is going to get are needed by the caller.
+      *
+      * The reader of a part may know that a row is going to be removed from the column right after
+      * it is read: an earlier step of `PREWHERE` has filtered it out. Its value is not looked up,
+      * compared or copied then: it is skipped in the stream, and the row refers to an arbitrary
+      * value of the column.
+      */
+    struct RowsFilter
+    {
+        /// One byte per row of the column, counted from its first row: zero if the value is not needed.
+        /// The rows past `size` are needed. No filter if nullptr.
+        const UInt8 * data = nullptr;
+        size_t size = 0;
+        /// No value is needed at all: the rows are read only to be skipped.
+        bool skip_all = false;
+    };
+
+    /// The filter applies to every column that is read until it is set again, so the caller
+    /// has to set an empty one as soon as the rows it described are read.
+    void setRowsFilter(const RowsFilter & rows_filter_) { rows_filter = rows_filter_; }
+
+    /// The total size of the values of all rows of the column, the repeated and the skipped ones too:
+    /// what was read from the stream to fill it. Known only for the column that this object filled last,
+    /// and only while nothing else has changed it.
+    [[nodiscard]] std::optional<size_t> tryGetBytesOfValues(const IColumn & column) const;
+
     /// Reads up to `limit` values (stops at the end of the stream), each one as a size in the
     /// `VarUInt` format followed by the bytes, and appends them to the column.
     void deserializeWithInlineSizes(ColumnReplicated & column, ReadBuffer & istr, size_t limit);
@@ -108,13 +179,18 @@ private:
 
     /// The values are read in batches of at most this many: it bounds the buffer of indexes.
     static constexpr size_t MAX_BATCH_SIZE = 65536;
+    /// The same while it is not known yet if the column deduplicates well, see `StringDeduplicationStats::isEvaluated`.
+    static constexpr size_t MAX_BATCH_SIZE_BEFORE_EVALUATION = 4096;
 
     template <typename SizeReader>
     void deserializeImpl(ColumnReplicated & column, ReadBuffer & istr, size_t limit, SizeReader && read_size);
 
     /// Returns the number of values read, which is less than the limit only at the end of the stream.
+    /// `needed` has a byte for each of the `limit` values (zero if the value is to be skipped), or is nullptr
+    /// if all of them are needed. With `skip_all` none is.
     template <typename SizeReader>
-    size_t deserializeBatch(ColumnReplicated & column, ReadBuffer & istr, size_t limit, SizeReader & read_size);
+    size_t deserializeBatch(
+        ColumnReplicated & column, ReadBuffer & istr, size_t limit, SizeReader & read_size, const UInt8 * needed, bool skip_all);
 
     struct Cell
     {
@@ -128,6 +204,13 @@ private:
     };
 
     StringDeduplicationStatsPtr stats;
+
+    RowsFilter rows_filter;
+
+    /// The column that is being filled, see `tryGetBytesOfValues`.
+    const IColumn * current_column = nullptr;
+    size_t current_column_rows = 0;
+    size_t current_column_bytes = 0;
 
     /// Rows of the nested column by the hash of their values. A cell is only a hint: it may be stale
     /// (left from another column), so a candidate is checked against the offsets of the column

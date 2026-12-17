@@ -62,6 +62,7 @@ template <typename Name, ReplaceRegexpTraits replace>
 struct ReplaceRegexpImpl
 {
     static constexpr auto name = Name::name;
+    static constexpr bool is_costly_per_value = true;
 
     struct Instruction
     {

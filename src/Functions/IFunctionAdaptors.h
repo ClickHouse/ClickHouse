@@ -132,6 +132,8 @@ public:
 
     bool isExpensive() const override { return function->isExpensive(); }
 
+    bool isCostlyPerValue() const override { return function->isCostlyPerValue(); }
+
     bool isInjective(const ColumnsWithTypeAndName & sample_columns) const override;
 
     ComparisonOrderDomain getComparisonOrderDomain() const override
