@@ -21,6 +21,7 @@
 #include <QueryPipeline/RemoteQueryExecutor.h>
 #include <Storages/StorageAlias.h>
 #include <Storages/StorageDistributed.h>
+#include <Storages/Distributed/parseRemoteFunctionArguments.h>
 #include <Storages/NamedCollectionsHelpers.h>
 #include <Storages/getStructureOfRemoteTable.h>
 #include <Common/NetException.h>
@@ -236,12 +237,12 @@ void DatabaseRemote::throwIfLocalChainRefersBack() const
 }
 
 
-Strings DatabaseRemote::fetchTablesList(ContextPtr local_context, const String * only_table, bool ignore_visibility) const
+Strings DatabaseRemote::fetchTablesList(ContextPtr local_context, const String * only_table, bool ignore_visibility, bool wait_for_local_tables) const
 {
     const ProxyClusters clusters = getProxyClusters();
 
     auto sample_block = std::make_shared<const Block>(Block{
-        {ColumnString::create(), std::make_shared<DataTypeString>(), "name"},
+        {ColumnString::create(), make_intrusive<DataTypeString>(), "name"},
     });
 
     String query = fmt::format("SELECT name FROM system.tables WHERE database = {}", quoteString(remote_database));
@@ -407,7 +408,16 @@ Strings DatabaseRemote::fetchTablesList(ContextPtr local_context, const String *
                         && !access->isGranted(AccessType::SHOW_TABLES, remote_database);
                     Strings tables;
                     NameSet local_names;
-                    for (const auto & table : local_database->getLightweightTablesIterator(query_context))
+                    std::vector<LightWeightTableDetails> local_tables;
+                    if (wait_for_local_tables)
+                        local_tables = local_database->getLightweightTablesIterator(query_context);
+                    else
+                    {
+                        /// Name hints can run inside the load job of a table, so do not wait for tables to load here.
+                        for (auto & table_name : local_database->getAllTableNames(query_context))
+                            local_tables.emplace_back(LightWeightTableDetails{std::move(table_name)});
+                    }
+                    for (const auto & table : local_tables)
                     {
                         local_names.insert(table.name);
                         if (check_access_for_tables && !access->isGranted(AccessType::SHOW_TABLES, remote_database, table.name))
@@ -777,7 +787,7 @@ StoragePtr DatabaseRemote::fetchTable(
         /* is_fresh_definition = */ false,
         table_cluster,
         /* remote_table_function_ptr_ = */ nullptr,
-        /* is_remote_function_ = */ true,
+        /* is_remote_function_ = */ hasOwnCredentials(),
         /* is_remote_database_proxy_ = */ true);
 }
 
@@ -891,7 +901,11 @@ VectorWithMemoryTracking<String> DatabaseRemote::getAllTableNames(ContextPtr loc
     /// Do not allow to throw here for the same reason as in `getTablesIterator`.
     try
     {
-        for (auto & table_name : fetchTablesList(local_context ? local_context : getContext()))
+        for (auto & table_name : fetchTablesList(
+                 local_context ? local_context : getContext(),
+                 /* only_table = */ nullptr,
+                 /* ignore_visibility = */ false,
+                 /* wait_for_local_tables = */ false))
             result.emplace_back(std::move(table_name));
     }
     catch (...)
@@ -1015,12 +1029,11 @@ ASTPtr DatabaseRemote::getCreateTableQueryImpl(const String & table_name, Contex
                 /// replayed. Emit the positional form instead, carrying the stored credentials
                 /// explicitly; the password is masked by the usual secret hiding of
                 /// `SHOW CREATE TABLE`, exactly as in a positional definition.
-                engine_arguments = {
-                    make_intrusive<ASTLiteral>(effective_addresses),
-                    make_intrusive<ASTLiteral>(remote_database),
-                    make_intrusive<ASTLiteral>(table_name),
-                    make_intrusive<ASTLiteral>(username),
-                    make_intrusive<ASTLiteral>(String(password))};
+                auto remote_table_arguments = formatRemoteTableArguments(remote_database, table_name);
+                engine_arguments = {make_intrusive<ASTLiteral>(effective_addresses)};
+                engine_arguments.insert(engine_arguments.end(), remote_table_arguments.begin(), remote_table_arguments.end());
+                engine_arguments.push_back(make_intrusive<ASTLiteral>(username));
+                engine_arguments.push_back(make_intrusive<ASTLiteral>(String(password)));
                 if (has_implicit_sharding_key)
                     engine_arguments.push_back(makeASTFunction("rand"));
             }
@@ -1036,10 +1049,13 @@ ASTPtr DatabaseRemote::getCreateTableQueryImpl(const String & table_name, Contex
         }
         else
         {
-            /// Positional arguments: `addresses, remote_db[, user[, password]]` -> insert the table name at index 2.
+            /// Positional arguments: `addresses, remote_db[, user[, password]]` -> replace `remote_db` with the remote
+            /// table, which is `remote_db, table`, or one `` `remote_db`.`table` `` argument for a database name with a dot.
             if (!effective_addresses.empty())
                 engine_arguments[0] = make_intrusive<ASTLiteral>(effective_addresses);
-            engine_arguments.insert(engine_arguments.begin() + 2, make_intrusive<ASTLiteral>(table_name));
+            auto remote_table_arguments = formatRemoteTableArguments(remote_database, table_name);
+            engine_arguments.erase(engine_arguments.begin() + 1);
+            engine_arguments.insert(engine_arguments.begin() + 1, remote_table_arguments.begin(), remote_table_arguments.end());
             if (has_implicit_sharding_key)
                 engine_arguments.push_back(makeASTFunction("rand"));
         }
@@ -1218,7 +1234,7 @@ void registerDatabaseRemote(DatabaseFactory & factory)
         String username = "default";
         SecretString password;
 
-        if (auto named_collection = tryGetNamedCollectionWithOverrides(engine_args, args.context))
+        if (auto named_collection = tryGetNamedCollectionWithOverrides(engine_args, args.context, mysqlPostgreSQLSecretArguments(3)))
         {
             validateNamedCollection<ValidateKeysMultiset<ExternalDatabaseEqualKeysSet>>(
                 *named_collection,
@@ -1294,6 +1310,7 @@ void registerDatabaseRemote(DatabaseFactory & factory)
         .supports_settings = false,
         .is_external = true,
         .source_access_type = AccessTypeObjects::Source::REMOTE,
+        .named_collection_argument = true,
     };
 
     const String common_description = R"DOCS_MD(

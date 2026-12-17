@@ -19,6 +19,7 @@
 #include <Columns/ColumnDecimal.h>
 #include <Columns/ColumnCompressed.h>
 #include <Columns/findEqualRangeEndAssumeSorted.h>
+#include <Columns/findEqualRangeEndOfValuesAssumeSorted.h>
 #include <Columns/IColumnImpl.h>
 #include <Columns/MaskOperations.h>
 #include <Columns/RadixSortHelper.h>
@@ -130,15 +131,8 @@ llvm::Value * ColumnDecimal<T>::compileComparator(llvm::IRBuilderBase & builder,
 template <is_decimal T>
 size_t ColumnDecimal<T>::getEqualRangeEndAssumeSorted(size_t begin, size_t end, int) const
 {
-    if (begin >= end)
-        return begin;
-
-    const T * d = data.data();
-    const auto ref = d[begin].value;
-
-    /// A native integer comparison is cheap, so use a longer linear probe (the default is 8).
-    static constexpr size_t linear_probe = 16;
-    return findEqualRangeEndAssumeSorted(begin, end, linear_probe, [&](size_t i) { return d[i].value == ref; });
+    static_assert(sizeof(T) == sizeof(NativeT));
+    return findEqualRangeEndOfValuesAssumeSorted<NativeT>(data.data(), begin, end);
 }
 
 template <is_decimal T>
@@ -468,11 +462,12 @@ template <is_decimal T>
 void ColumnDecimal<T>::insertFromEither(
     const IColumn & src_true, bool src_true_is_const, const IColumn & src_false, bool src_false_is_const, IColumn::FilterView condition)
 {
+    /// The arrays of the sources rather than spans of them: a source can be this column, and it is read after the resize.
     insertFromEitherFixedSize(
         data,
-        assert_cast<const Self &>(src_true).getData(),
+        assert_cast<const Self &>(src_true).data,
         src_true_is_const,
-        assert_cast<const Self &>(src_false).getData(),
+        assert_cast<const Self &>(src_false).data,
         src_false_is_const,
         condition);
 }

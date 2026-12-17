@@ -102,7 +102,7 @@ NamesAndTypesList collectNested(const NamesAndTypesList & names_and_types, bool 
         elements = collectNested(elements, allow_split_by_underscore, format_name);
 
     for (const auto & [field_name, elements]: nested)
-        result.emplace_back(field_name, std::make_shared<DataTypeTuple>(elements.getTypes(), elements.getNames()));
+        result.emplace_back(field_name, make_intrusive<DataTypeTuple>(elements.getTypes(), elements.getNames()));
 
     return result;
 }

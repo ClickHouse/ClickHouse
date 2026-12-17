@@ -300,6 +300,11 @@ SYSTEM DROP DATABASE REPLICA 'replica_name' [FROM SHARD 'shard_name'] FROM ZKPAT
 
 쿼리 조건 캐시를 삭제합니다.
 
+## SYSTEM CLEAR|DROP AI CALL RESULT CACHE {#drop-ai-call-result-cache}
+
+AI 프로바이더의 응답을 저장하는 캐시인 [AI 호출 결과 캐시](/ko/reference/functions/regular-functions/ai-functions#ai-call-result-cache)를 지웁니다.
+캐시 크기는 서버 설정 `ai_call_result_cache_size`로 구성합니다.
+
 ## SYSTEM CLEAR|DROP ENCRYPTION HEADERS CACHE {#drop-encryption-headers-cache}
 
 암호화 headers 캐시를 지웁니다. 이 캐시는 암호화된 파일 앞부분에서 읽은 암호화 headers를 다시 읽지 않도록 저장합니다. 크기는 `encryption_header_cache_size` 서버 설정으로 설정됩니다.
@@ -1056,10 +1061,9 @@ SYSTEM RESTART REPLICA [ON CLUSTER cluster_name] [db.]replicated_merge_tree_fami
 * [페이지](#drop-page-cache)
 * [컬럼](#drop-columns-cache)
 * [쿼리 조건](#drop-query-condition-cache)
-* [암호화 헤더](#drop-encryption-headers-cache)
 * `UNIQUE KEY` 삭제 비트맵 캐시
 
-[쿼리 캐시](#drop-query-cache)와 [파일 시스템 캐시](#drop-filesystem-cache)는 유지됩니다.
+[쿼리 캐시](#drop-query-cache), [파일 시스템 캐시](#drop-filesystem-cache), [암호화 헤더 캐시](#drop-encryption-headers-cache)는 유지됩니다.
 
 ### SYSTEM RESTORE DATABASE REPLICA {#restore-database-replica}
 
