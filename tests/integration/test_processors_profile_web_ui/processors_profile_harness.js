@@ -9,8 +9,12 @@
 ///    names the other user's database `attacker_db`), so a query of another user is never analyzed
 ///    with the viewer's privileges;
 ///  - the pipeline graph is drawn: its nodes and edges are exactly the processors of the query in
-///    `system.processors_profile_log` and the processors they feed, and every node has its heat;
+///    `system.processors_profile_log` and the processors they feed, every node has its heat, and the
+///    server's own Viz.js (`/js/viz-standalone.js`) renders the DOT with every node and edge;
 ///  - a query without rows in `system.processors_profile_log` gets a message instead of a graph.
+///
+/// The page gets a `Viz` whose `renderSVGElement` renders with that Viz.js and returns a stub SVG
+/// element (no DOM here), so a DOT that Graphviz rejects fails the page's render step.
 ///
 /// Driven by `test.py` inside the `clickhouse/mysql-js-client` container (node:22-alpine); the page
 /// is fetched from `<server>/processors-profile` unless a path is given:
@@ -25,6 +29,8 @@
 
 const vm = require('vm');
 const fs = require('fs');
+const os = require('os');
+const path = require('path');
 
 function extractScript(html) {
     const blocks = [...html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)].map(m => m[1]);
@@ -82,7 +88,7 @@ function element(id) {
 }
 
 function reset() {
-    state = { requests: [], dots: [] };
+    state = { requests: [], dots: [], svgs: [] };
     element('error').style.display = 'none';
     element('error').textContent = '';
     element('graph').innerHTML = '';
@@ -98,7 +104,7 @@ async function recordingFetch(url, options) {
 
 const svgStub = { querySelectorAll: () => [], contents: () => '' };
 
-function makeSandbox(server, config) {
+function makeSandbox(server, config, realViz) {
     const location = new URL(`${server}/processors-profile?user=${encodeURIComponent(config.viewer)}&password=${encodeURIComponent(config.password)}`);
     const attributes = new Map();
     const storage = new Map();
@@ -126,6 +132,10 @@ function makeSandbox(server, config) {
             instance: async () => ({
                 renderSVGElement(dot) {
                     state.dots.push(dot);
+                    const result = realViz.render(dot, { format: 'svg' });
+                    state.svgs.push(result);
+                    if (result.status !== 'success')
+                        throw new Error(result.errors.map(e => e.message).join('; ') || 'Graphviz rejected the DOT');
                     return svgStub;
                 },
             }),
@@ -199,6 +209,11 @@ async function graphScenario(scenario, sandbox, expected) {
         ok &= check(scenario, 'the nodes are the processors of the query', [...graph.nodes].sort(), [...expected.nodes].sort());
         ok &= check(scenario, 'the edges go to the processors each one feeds', sortedEdges(graph.edges), sortedEdges(expected.edges));
         ok &= check(scenario, 'every node has its heat', [...graph.heat].filter(([, hot]) => !hot).map(([label]) => label), []);
+        const svg = state.svgs.length ? state.svgs[state.svgs.length - 1] : { status: 'missing', output: '' };
+        const count = re => (String(svg.output || '').match(re) || []).length;
+        ok &= check(scenario, 'Graphviz draws every node and edge of the graph',
+            { status: svg.status, nodes: count(/class="node"/g), edges: count(/class="edge"/g) },
+            { status: 'success', nodes: graph.nodes.length, edges: graph.edges.length });
     }
     if (!ok) dumpRequests(scenario);
 }
@@ -229,9 +244,15 @@ async function main() {
         html = await response.text();
     }
 
-    const sandbox = makeSandbox(server, config);
+    const vizResponse = await fetch(server + '/js/viz-standalone.js');
+    if (!vizResponse.ok) throw new Error(`GET ${server}/js/viz-standalone.js -> HTTP ${vizResponse.status}`);
+    const vizPath = path.join(os.tmpdir(), 'viz-standalone.js');
+    fs.writeFileSync(vizPath, await vizResponse.text());
+    const realViz = await require(vizPath).instance();
+
+    const sandbox = makeSandbox(server, config, realViz);
     vm.createContext(sandbox);
-    state = { requests: [], dots: [] };
+    state = { requests: [], dots: [], svgs: [] };
     vm.runInContext(withoutInitialLoad(extractScript(html)), sandbox, { filename: 'processors_profile.js' });
 
     const { scenarios } = config;
