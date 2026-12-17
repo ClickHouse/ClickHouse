@@ -19,13 +19,13 @@
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/ExpressionActionsSettings.h>
 #include <Interpreters/convertFieldToType.h>
-#include <numeric>
 
 #include <base/arithmeticOverflow.h>
 
 #include <limits>
 
 #include <Common/FieldAccurateComparison.h>
+#include <Common/iota.h>
 #include <Common/quoteString.h>
 
 #include <IO/ReadHelpers.h>
@@ -1065,7 +1065,7 @@ IMergeTreeIndexCondition::FilteredGranules MergeTreeIndexConditionMinMax::getPos
     auto all_granules = [&bulk]
     {
         FilteredGranules all(bulk.size());
-        std::iota(all.begin(), all.end(), bulk.first_granule);
+        iota(all.data(), all.size(), bulk.first_granule);
         return all;
     };
 
