@@ -7454,7 +7454,7 @@ Possible values:
 - 0 — Disabled.
 - 1 — Enabled.
 )", 0, \
-        {"26.12", false, true, "New setting to compute functions of a calendar day from a day key of an aggregate projection."}) \
+        {"27.1", false, true, "New setting to compute functions of a calendar day from a day key of an aggregate projection."}) \
     DECLARE(UInt64, max_projection_rows_to_use_projection_index, 1'000'000, R"(
 If the number of rows to read from the projection index is less than or equal to this threshold, ClickHouse will try to apply the projection index during query execution.
 )", 0, \
