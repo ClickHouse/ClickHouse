@@ -8,6 +8,7 @@
 #include <Parsers/Prometheus/CreateQueryTimeSeriesSettings.h>
 #include <Parsers/Prometheus/TimeSeriesVersion.h>
 #include <Storages/TimeSeries/TimeSeriesColumnNames.h>
+#include <Storages/TimeSeries/TimeSeriesDownsamplingPeriods.h>
 #include <Storages/TimeSeries/TimeSeriesTagNames.h>
 #include <Storages/TimeSeries/checkTimeSeriesVersion.h>
 
@@ -34,6 +35,7 @@ namespace ErrorCodes
     DECLARE(UInt64, samples_index_granularity, 256, "Sets 'index_granularity' of the inner 'samples' table. When set explicitly, it overrides 'index_granularity' from the engine declaration. Ignored for a non-MergeTree engine. The default is 32768 for tables of version 10 or earlier, which store one sample per row", 0) \
     DECLARE(UInt64, samples_index_granularity_bytes, 262144, "Sets 'index_granularity_bytes' of the inner 'samples' table. When set explicitly, it overrides 'index_granularity_bytes' from the engine declaration. Ignored for a non-MergeTree engine. Requires 'version' to be at least 11", 0) \
     DECLARE(UInt64, recent_samples_ttl_seconds, 345600, "Retention of the additional 'recent samples' target table, which every inserted sample is written to as well. An inner recent samples table always gets 'TTL toDateTime(bucket) + toIntervalSecond(recent_samples_ttl_seconds)' derived from this setting (overriding any TTL from the engine declaration; tables of version 10 or earlier get 'TTL toDateTime(timestamp) + toIntervalSecond(recent_samples_ttl_seconds)'). Queries whose time range fits in the TTL window prefer the recent samples table to the main samples table (see the query-level setting 'time_series_prefer_recent_samples_table'). The default is 4 days; set to 0 to disable the recent samples table", 0) \
+    DECLARE(String, samples_downsampling_periods, "", "Downsampling levels of the inner 'samples' table, a comma-separated list of 'offset:interval' with the durations in whole seconds in the PromQL syntax, for example '30d:5m,180d:1h'. A row whose samples are older than an offset keeps the last sample of each interval after its next merge. Every interval must divide 'samples_bucket_step_seconds' and be a multiple of the previous one, the offsets must increase, and the first offset must be at least 'recent_samples_ttl_seconds' + 'recent_samples_bucket_step_seconds'. Each level becomes a TTL GROUP BY rule of the inner table, whose primary key must be '(id, bucket)' or '(bucket, id)' and which can't declare such rules itself. An empty value keeps every sample. Requires 'version' to be at least 16", 0) \
     DECLARE(UInt64, recent_samples_bucket_step_seconds, 900, "The length in seconds of the time buckets of the 'recent samples' table, see 'samples_bucket_step_seconds'. The default is 15 minutes; the effective value is pinned into the table definition at CREATE time. Requires 'recent_samples_ttl_seconds' to be non-zero and 'version' to be at least 11", 0) \
     DECLARE(ASTFunction, recent_samples_partition_by, String{}, "Partition key of the inner 'recent samples' table, for example 'toStartOfHour(bucket)'. When set explicitly, it overrides the partition key from the engine declaration; if neither is set, 'toStartOfInterval(toDateTime(bucket, 'UTC') - 1, toIntervalHour(5))' is used (without the subtracted second for tables of version 13 or earlier, with 'timestamp' instead of 'bucket' for tables of version 10 or earlier). Requires 'recent_samples_ttl_seconds' to be non-zero", 0) \
     DECLARE(UInt64, recent_samples_index_granularity, 256, "Sets 'index_granularity' of the inner 'recent samples' table. When set explicitly, it overrides 'index_granularity' from the engine declaration. Ignored for a non-MergeTree engine. The default is 8192 for tables of version 10 or earlier, which store one sample per row. Requires 'recent_samples_ttl_seconds' to be non-zero", 0) \
@@ -42,7 +44,7 @@ namespace ErrorCodes
     DECLARE(UInt64, tags_index_granularity, 8192, "Sets 'index_granularity' of the inner 'tags' table. When set explicitly, it overrides 'index_granularity' from the engine declaration. Ignored for a non-MergeTree engine", 0) \
     DECLARE(UInt64, tags_bucket_step_seconds, 86400, "The length in seconds of the time buckets of the 'tags' table: the table contains a row of a time series for each bucket with samples of the series, and the 'bucket' column contains the end of the bucket, i.e. the timestamp rounded up to a multiple of this setting. An inner 'tags' table is ordered by 'bucket' and partitioned by it (see 'tags_partition_by'), and the time series are filtered by time with this column. The default is 1 day; the effective value is pinned into the table definition at CREATE time. Requires 'version' to be at least 13", 0) \
     DECLARE(ASTFunction, tags_partition_by, String{}, "Partition key of the inner 'tags' table, for example 'toStartOfWeek(bucket)'. When set explicitly, it overrides the partition key from the engine declaration; if neither is set, 'toYYYYMM(toDateTime64(bucket, 0, 'UTC') - 1)' is used, i.e. one partition per month, the same as the default partition key of the 'samples' table. A partition of the 'tags' table must not be dropped while the 'samples' table still has samples of its time range, otherwise those samples become invisible to queries. Requires 'version' to be at least 13", 0) \
-    DECLARE(UInt64, tags_deduplication_cache_expiration_seconds, 3600, "Time after which an entry of the deduplication cache of the 'tags' table expires, counted from the moment the time series was written. The actual lifetime of an entry is uniformly random in the range [0.8 * expiration_seconds, expiration_seconds], so the time series written together aren't all written again at the same moment. So every time series is written again at least once per this period, which limits any difference between the cache and the table. The cache is local to the server and cleared by 'TRUNCATE TABLE' executed on it or by 'SYSTEM DROP TIME SERIES CACHES'. Used only when the 'tags' table doesn't store 'min_time' and 'max_time', see 'tags_deduplication_cache_size_bytes'. Set to 0 to disable the cache", 0) \
+    DECLARE(UInt64, tags_deduplication_cache_expiration_seconds, 108000, "Time after which an entry of the deduplication cache of the 'tags' table expires, counted from the moment the time series was written. The actual lifetime of an entry is uniformly random in the range [0.8 * expiration_seconds, expiration_seconds], so the time series written together aren't all written again at the same moment. So every time series is written again at least once per this period, which limits any difference between the cache and the table. The cache is local to the server and cleared by 'TRUNCATE TABLE' executed on it or by 'SYSTEM DROP TIME SERIES CACHES'. Used only when the 'tags' table doesn't store 'min_time' and 'max_time', see 'tags_deduplication_cache_size_bytes'. Set to 0 to disable the cache", 0) \
     DECLARE(UInt64, tags_deduplication_cache_size_bytes, 104857600, "Maximum size in bytes of the deduplication cache of the 'tags' table. The cache remembers the time series written recently, so their tags aren't written again with every insert. When the cache is full, the entries used only once are evicted first, then the least recently used ones (SLRU). The cache is used only when the 'tags' table doesn't store 'min_time' and 'max_time' (tables of version 7 or earlier store them unless 'store_min_time_and_max_time' is disabled), because otherwise every insert changes these columns: the default value is ignored then, and an explicit non-zero value is rejected. Set to 0 to disable the cache, see also 'tags_deduplication_cache_expiration_seconds'", 0) \
     DECLARE(UInt64, metric_families_deduplication_cache_expiration_seconds, 3600, "Time after which an entry of the deduplication cache of the 'metric families' table expires, counted from the moment the metric family was written. The actual lifetime of an entry is uniformly random in the range [0.8 * expiration_seconds, expiration_seconds], so the metric families written together aren't all written again at the same moment. So every metric family is written again at least once per this period, which limits any difference between the cache and the table. The cache is local to the server and cleared by 'TRUNCATE TABLE' executed on it or by 'SYSTEM DROP TIME SERIES CACHES'. Set to 0 to disable the cache", 0) \
     DECLARE(UInt64, metric_families_deduplication_cache_size_bytes, 10485760, "Maximum size in bytes of the deduplication cache of the 'metric families' table. The cache remembers the descriptions of the metric families written recently, so they aren't written again with every insert. When the cache is full, the entries used only once are evicted first, then the least recently used ones (SLRU). Set to 0 to disable the cache, see also 'metric_families_deduplication_cache_expiration_seconds'", 0) \
@@ -208,6 +210,7 @@ void checkTimeSeriesSettings(const TimeSeriesSettings & settings)
     check_setting_requires_version("samples_index_granularity_bytes", TimeSeriesVersion::MIN_WITH_BUCKETED_SAMPLES);
     check_setting_requires_version("recent_samples_bucket_step_seconds", TimeSeriesVersion::MIN_WITH_BUCKETED_SAMPLES);
     check_setting_requires_version("recent_samples_index_granularity_bytes", TimeSeriesVersion::MIN_WITH_BUCKETED_SAMPLES);
+    check_setting_requires_version("samples_downsampling_periods", TimeSeriesVersion::MIN_WITH_SAMPLES_DOWNSAMPLING);
 
     /// The settings of the histograms exist from the version storing them in the samples tables (see TimeSeriesVersion.h).
     check_setting_requires_version("native_histogram_bucket_limit", TimeSeriesVersion::MIN_WITH_NATIVE_HISTOGRAMS);
@@ -226,6 +229,32 @@ void checkTimeSeriesSettings(const TimeSeriesSettings & settings)
     check_setting_requires_version("tags_bucket_step_seconds", TimeSeriesVersion::MIN_WITH_BUCKETED_TAGS);
     check_setting_requires_version("tags_partition_by", TimeSeriesVersion::MIN_WITH_BUCKETED_TAGS);
     check_bucket_step(settings[TimeSeriesSetting::tags_bucket_step_seconds], "tags_bucket_step_seconds");
+    if (const auto & periods_text = settings[TimeSeriesSetting::samples_downsampling_periods].value; !periods_text.empty())
+    {
+        /// A query reads the recent samples table if its time range fits in the retention of that table, otherwise it reads
+        /// the samples table. So that both give the same answer, the samples table must not reduce a sample that the recent
+        /// samples table still holds. A sample stays there less than the retention plus the bucket step and is reduced at least
+        /// the first offset after its timestamp, so the first offset must be at least this sum.
+        const auto periods = TimeSeriesDownsamplingPeriods::parse(periods_text);
+        if (!periods.levels.empty() && settings.isRecentSamplesTargetEnabled())
+        {
+            const UInt64 min_offset_seconds = settings[TimeSeriesSetting::recent_samples_ttl_seconds] + settings[TimeSeriesSetting::recent_samples_bucket_step_seconds];
+            if (periods.levels.front().offset_seconds < min_offset_seconds)
+                throw Exception(ErrorCodes::INVALID_SETTING_VALUE,
+                    "The first offset in `samples_downsampling_periods` must be at least {}s, "
+                    "`recent_samples_ttl_seconds` plus `recent_samples_bucket_step_seconds`, got {}s",
+                    min_offset_seconds, periods.levels.front().offset_seconds);
+        }
+
+        const UInt64 bucket_step_seconds = settings[TimeSeriesSetting::samples_bucket_step_seconds];
+        for (const auto & level : periods.levels)
+        {
+            if (bucket_step_seconds % level.interval_seconds != 0)
+                throw Exception(ErrorCodes::INVALID_SETTING_VALUE,
+                    "Interval {}s in `samples_downsampling_periods` must divide `samples_bucket_step_seconds` ({}s)",
+                    level.interval_seconds, bucket_step_seconds);
+        }
+    }
 
     if (settings.hasMinTimeAndMaxTimeInTagsTable())
     {

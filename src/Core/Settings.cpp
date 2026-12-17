@@ -11893,8 +11893,9 @@ Enable the experimental XGBoost integration: the `XGBOOST` dictionary layout and
 )", EXPERIMENTAL | FEATURE_GATE, \
         {"26.10", false, false, "New setting to gate the experimental XGBoost integration (the `XGBOOST` dictionary layout and the `predictXGBoost` function)."}) \
     DECLARE(Bool, enable_elasticsearch, false, R"(
-Enable the experimental Elasticsearch integration: the `Elasticsearch` table engine and the `elasticsearch` table function.
-)", EXPERIMENTAL | FEATURE_GATE, \
+Enable the Elasticsearch integration: the `Elasticsearch` table engine and the `elasticsearch` table function.
+)", BETA | FEATURE_GATE, \
+        {"27.1", false, false, "The Elasticsearch integration was moved to Beta."}, \
         {"26.11", false, false, "New setting to gate the experimental Elasticsearch integration (the `Elasticsearch` table engine and the `elasticsearch` table function)."}, \
         {"26.10", false, false, "New setting to gate the experimental Elasticsearch integration (the `Elasticsearch` table engine and the `elasticsearch` table function)."}) \
     DECLARE_WITH_ALIAS(Bool, enable_time_series_table, false, R"(

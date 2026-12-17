@@ -55,6 +55,8 @@ BuildQueryPipelineSettings::BuildQueryPipelineSettings(ContextPtr from)
     /// effective settings of the query are known.
     if (from->getClientInfo().query_kind != ClientInfo::QueryKind::INITIAL_QUERY)
         query_result_previews.enabled = false;
+
+    query_condition_cache_sink = from->getQueryConditionCacheSink();
 }
 
 bool BuildQueryPipelineSettings::isSchedulerSpillingEnabled() const
