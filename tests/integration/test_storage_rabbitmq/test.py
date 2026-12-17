@@ -3750,6 +3750,68 @@ def test_rabbitmq_setup_retry_after_failure_on_second_queue(rabbitmq_cluster, db
     connection.close()
 
 
+def test_rabbitmq_drop_after_setup_retry_fails_on_replaced_queue(rabbitmq_cluster, db, unique):
+    # A retry of the setup that fails earlier than the first attempt must not forget the queues that the first attempt
+    # declared, or DROP TABLE leaves them bound to the exchange. The queue that replaced the first one with other
+    # arguments is not the table's queue, so DROP TABLE must keep it.
+    queues = [f"{i}_{db}_rabbitmq" for i in (1, 2, 3)]
+    credentials = pika.PlainCredentials("root", "clickhouse")
+    parameters = pika.ConnectionParameters(
+        rabbitmq_cluster.rabbitmq_ip, rabbitmq_cluster.rabbitmq_port, "/", credentials
+    )
+    connection = pika.BlockingConnection(parameters)
+    channel = connection.channel()
+    for queue in queues:
+        channel.queue_delete(queue=queue)  # Left over from an earlier run under the same name.
+    # The table declares its queues without arguments, so its setup fails on this one.
+    channel.queue_declare(queue=queues[2], durable=True, arguments={"x-max-length": 5})
+
+    def queue_exists(queue):
+        # A passive declare of a missing queue closes the channel, so use a new one.
+        probe = connection.channel()
+        try:
+            probe.queue_declare(queue=queue, passive=True)
+        except pika.exceptions.ChannelClosedByBroker:
+            return False
+        probe.close()
+        return True
+
+    # Unlike CREATE, ATTACH keeps a table whose setup failed, and the setup is retried every 500 ms.
+    instance.query(
+        f"""
+        ATTACH TABLE {db}.rabbitmq UUID '{uuid.uuid4()}' (key UInt64) ENGINE = RabbitMQ
+            SETTINGS rabbitmq_host_port = 'rabbitmq1:5672',
+                     rabbitmq_exchange_name = '{unique}',
+                     rabbitmq_format = 'JSONEachRow',
+                     rabbitmq_num_queues = 3;
+        """
+    )
+    # The attempt in ATTACH declared the first two queues and failed on the third one.
+    assert "CANNOT_CONNECT_RABBITMQ" in instance.query_and_get_error(f"SELECT * FROM {db}.rabbitmq")
+    assert [queue_exists(queue) for queue in queues] == [True, True, True]
+
+    # Replace the first queue with one that the table cannot declare, so the retries fail on it.
+    refused = f"for queue .{queues[0]}. in vhost"
+    refused_before = int(instance.count_in_log(refused))
+    while True:
+        channel.queue_delete(queue=queues[0])
+        try:
+            channel.queue_declare(queue=queues[0], durable=True, arguments={"x-max-length": 6})
+            break
+        except pika.exceptions.ChannelClosedByBroker:
+            channel = connection.channel()  # A retry declared the queue again between the two calls.
+    deadline = time.monotonic() + DEFAULT_TIMEOUT_SEC
+    while int(instance.count_in_log(refused)) == refused_before:
+        assert time.monotonic() < deadline, "the setup was not retried after the first queue was replaced"
+        time.sleep(0.1)
+
+    instance.query(f"DROP TABLE {db}.rabbitmq SYNC")
+    assert [queue_exists(queue) for queue in queues] == [True, False, True]
+    for queue in (queues[0], queues[2]):
+        channel.queue_delete(queue=queue)
+    connection.close()
+
+
 def test_rabbitmq_nack_failed_insert(rabbitmq_cluster, db, unique):
     table_name = f"nack_failed_insert_{uuid.uuid4().hex}"
     exchange = f"{table_name}_exchange"
