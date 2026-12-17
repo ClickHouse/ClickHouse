@@ -23,20 +23,10 @@ void TTLUpdateInfoAlgorithm::execute(Block & block)
         return;
 
     auto ttl_column = executeExpressionAndGetColumn(ttl_expressions.expression, block, description.result_column);
-
-    const size_t rows = block.rows();
-    PaddedPODArray<Int64> timestamps;
-    extractTimestamps(ttl_column.get(), timestamps);
-
-    if (ttl_update_field == TTLUpdateField::TABLE_TTL || ttl_update_field == TTLUpdateField::COLUMNS_TTL)
+    for (size_t i = 0; i < block.rows(); ++i)
     {
-        for (size_t i = 0; i < rows; ++i)
-            new_ttl_info.updateZeroAsNever(timestamps[i]);
-    }
-    else
-    {
-        for (size_t i = 0; i < rows; ++i)
-            new_ttl_info.update(timestamps[i]);
+        Int64 cur_ttl = ITTLAlgorithm::getTimestampByIndex(ttl_column.get(), i);
+        new_ttl_info.update(cur_ttl);
     }
 }
 
@@ -68,7 +58,7 @@ void TTLUpdateInfoAlgorithm::finalize(const MutableDataPartPtr & data_part) cons
     else if (ttl_update_field == TTLUpdateField::COLUMNS_TTL)
     {
         data_part->ttl_infos.columns_ttl[ttl_update_key] = new_ttl_info;
-        data_part->ttl_infos.updatePartMinMaxColumnTTL(new_ttl_info);
+        data_part->ttl_infos.updatePartMinMaxTTL(new_ttl_info);
     }
 
 }
