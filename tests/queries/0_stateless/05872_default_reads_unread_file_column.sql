@@ -68,6 +68,10 @@ SELECT d FROM file(currentDatabase() || '/nested_order.jsonl', JSONEachRow, 'n N
 SELECT n.y, d FROM file(currentDatabase() || '/nested_order.jsonl', JSONEachRow, 'n Nested(x UInt32, y UInt32), d UInt32 DEFAULT n[1].1');
 SELECT n.x, d FROM file(currentDatabase() || '/nested_order.jsonl', JSONEachRow, 'n Nested(x UInt32, y UInt32), d UInt32 DEFAULT n[1].1') WHERE d = 10;
 SELECT n.y, d FROM file(currentDatabase() || '/nested.parquet', Parquet, 'n Nested(x UInt32, y UInt32), d UInt32 DEFAULT n[1].1');
+CREATE TABLE nested_merge_tree (k UInt8, n Nested(x UInt32, y UInt32)) ENGINE = MergeTree ORDER BY k;
+INSERT INTO nested_merge_tree VALUES (1, [10], [20]);
+ALTER TABLE nested_merge_tree ADD COLUMN d String DEFAULT toJSONString(n);
+SELECT n.y, n.x, d FROM nested_merge_tree;
 -- Without compound columns in `n`, the default of `d` does not read `n.a.b`.
 SET analyzer_compatibility_allow_compound_identifiers_in_unflatten_nested = 0;
 SELECT `n.x`, `n.a.b`, d FROM format(JSONEachRow, '`n.x` Array(UInt32), `n.a.b` Array(UInt32) DEFAULT [length(d)], d String DEFAULT toJSONString(n)', '{"n.x":[10],"d":"provided"}\n{"n.x":[20],"n.a.b":[5]}') ORDER BY `n.x`;
