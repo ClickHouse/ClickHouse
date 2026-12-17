@@ -42,6 +42,8 @@
 #include <Formats/EscapingRuleUtils.h>
 #include <Formats/checkEnumValue.h>
 
+#include <optional>
+
 namespace DB
 {
 
@@ -266,14 +268,23 @@ static void insertString(IColumn & column, DataTypePtr type, const char * value,
             case TypeIndex::Int256:
                 insertFromBinaryRepresentation<ColumnInt256>(column, type, value, size);
                 return;
+            case TypeIndex::Int512:
+                insertFromBinaryRepresentation<ColumnInt512>(column, type, value, size);
+                return;
             case TypeIndex::UInt256:
                 insertFromBinaryRepresentation<ColumnUInt256>(column, type, value, size);
+                return;
+            case TypeIndex::UInt512:
+                insertFromBinaryRepresentation<ColumnUInt512>(column, type, value, size);
                 return;
             case TypeIndex::Decimal128:
                 insertFromBinaryRepresentation<ColumnDecimal<Decimal128>>(column, type, value, size);
                 return;
             case TypeIndex::Decimal256:
                 insertFromBinaryRepresentation<ColumnDecimal<Decimal256>>(column, type, value, size);
+                return;
+            case TypeIndex::Decimal512:
+                insertFromBinaryRepresentation<ColumnDecimal<Decimal512>>(column, type, value, size);
                 return;
             default:
                 break;
@@ -544,7 +555,7 @@ bool MsgPackRowInputFormat::readObject(Parser & msgpack_parser)
     if (buf->eof())
         return false;
 
-    PeekableReadBufferCheckpoint checkpoint{*buf};
+    std::optional<PeekableReadBufferCheckpoint> checkpoint;
     size_t offset = 0;
     /// execute() returns parse_return, not bool: both error statuses are negative and so are
     /// indistinguishable from success under a boolean test.
@@ -555,6 +566,8 @@ bool MsgPackRowInputFormat::readObject(Parser & msgpack_parser)
             break;
         if (status != msgpack::PARSE_CONTINUE)
             throw Exception(ErrorCodes::INCORRECT_DATA, "Error occurred while parsing msgpack data.");
+        if (!checkpoint)
+            checkpoint.emplace(*buf);
         buf->position() = buf->buffer().end();
         if (buf->eof())
             throw Exception(ErrorCodes::INCORRECT_DATA, "Unexpected end of file while parsing msgpack object.");
@@ -739,16 +752,16 @@ DataTypePtr MsgPackSchemaReader::getDataType(const msgpack::object & object, siz
     {
         case msgpack::type::object_type::POSITIVE_INTEGER: [[fallthrough]];
         case msgpack::type::object_type::NEGATIVE_INTEGER:
-            return std::make_shared<DataTypeInt64>();
+            return make_intrusive<DataTypeInt64>();
         case msgpack::type::object_type::FLOAT32:
-            return std::make_shared<DataTypeFloat32>();
+            return make_intrusive<DataTypeFloat32>();
         case msgpack::type::object_type::FLOAT64:
-            return std::make_shared<DataTypeFloat64>();
+            return make_intrusive<DataTypeFloat64>();
         case msgpack::type::object_type::BOOLEAN:
-            return std::make_shared<DataTypeUInt8>();
+            return make_intrusive<DataTypeUInt8>();
         case msgpack::type::object_type::BIN: [[fallthrough]];
         case msgpack::type::object_type::STR:
-            return std::make_shared<DataTypeString>();
+            return make_intrusive<DataTypeString>();
         case msgpack::type::object_type::ARRAY:
         {
             msgpack::object_array object_array = object.via.array;
@@ -773,9 +786,9 @@ DataTypePtr MsgPackSchemaReader::getDataType(const msgpack::object & object, siz
             }
 
             if (nested_types_are_equal)
-                return std::make_shared<DataTypeArray>(nested_types[0]);
+                return make_intrusive<DataTypeArray>(nested_types[0]);
 
-            return std::make_shared<DataTypeTuple>(std::move(nested_types));
+            return make_intrusive<DataTypeTuple>(std::move(nested_types));
         }
         case msgpack::type::object_type::MAP:
         {
@@ -785,7 +798,7 @@ DataTypePtr MsgPackSchemaReader::getDataType(const msgpack::object & object, siz
                 auto key_type = getDataType(object_map.ptr[0].key, depth + 1);
                 auto value_type = getDataType(object_map.ptr[0].val, depth + 1);
                 if (key_type && value_type)
-                    return std::make_shared<DataTypeMap>(removeNullable(key_type), value_type);
+                    return make_intrusive<DataTypeMap>(removeNullable(key_type), value_type);
             }
             return nullptr;
         }
@@ -795,7 +808,7 @@ DataTypePtr MsgPackSchemaReader::getDataType(const msgpack::object & object, siz
         {
             msgpack::object_ext object_ext = object.via.ext;
             if (object_ext.type() == int8_t(MsgPackExtensionTypes::UUIDType))
-                return std::make_shared<DataTypeUUID>();
+                return make_intrusive<DataTypeUUID>();
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Msgpack extension type {:x} is not supported", object_ext.type());
         }
     }
@@ -860,10 +873,10 @@ ClickHouse supports reading and writing [MessagePack](https://msgpack.org/) data
 | `uint 32`                                                          | [`IPv4`](/reference/data-types/ipv4)                                                       | `uint 32`                        |
 | `bin 8`                                                            | [`String`](/reference/data-types/string)                                                   | `bin 8`                          |
 | `int 8`                                                            | [`Enum8`](/reference/data-types/enum)                                                      | `int 8`                          |
-| `bin 8`                                                            | [`(U)Int128`/`(U)Int256`](/reference/data-types/int-uint)                                    | `bin 8`                          |
+| `bin 8`                                                            | [`(U)Int128`/`(U)Int256`/`(U)Int512`](/reference/data-types/int-uint)                        | `bin 8`                          |
 | `int 32`                                                           | [`Decimal32`](/reference/data-types/decimal)                                               | `int 32`                         |
 | `int 64`                                                           | [`Decimal64`](/reference/data-types/decimal)                                               | `int 64`                         |
-| `bin 8`                                                            | [`Decimal128`/`Decimal256`](/reference/data-types/decimal)                                   | `bin 8 `                         |
+| `bin 8`                                                            | [`Decimal128`/`Decimal256`/`Decimal512`](/reference/data-types/decimal)                      | `bin 8 `                         |
 
 ## Example usage {#example-usage}
 

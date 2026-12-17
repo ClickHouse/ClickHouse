@@ -343,10 +343,11 @@ Three-component cost with `work`, `network`, and `sequential` dimensions,
 combined via configurable weights:
 
 ```
-total_cost = work * work_weight + network * network_weight + sequential * sequential_weight
+total_cost = work * work_weight + network * network_weight + sequential * sequential_weight * row_cost
 ```
 
-- `work`: rows or bytes processed, divided by parallelism (I/O + CPU combined)
+- `work`: rows or bytes processed, divided by parallelism (I/O + CPU combined). The unit is one
+  scanned byte: the row counts of hash tables and sorts are multiplied by `row_cost`
 - `network`: bytes transferred between nodes
 - `sequential`: single-threaded phases (gather/scatter funnels, merge cursors)
 
@@ -363,7 +364,9 @@ while work spreads over all of them, so one serial row costs about `threads` wor
 rows (Brent's law).
 
 In addition, every exchange adds a fixed `exchange_fixed_overhead` to `sequential`
-(connection setup and metadata), which keeps a plan over a small input local. A
+(connection setup and metadata), and `task_start_overhead` for each task of its larger
+side. This keeps a plan over a small input local, and a plan for more nodes has a larger
+fixed cost. A
 partial top-N is charged for scanning its whole input while its sorted gather carries
 up to `limit * node_count` rows.
 
@@ -372,12 +375,14 @@ key keeps (from the index analysis) times the row width, with the output estimat
 a lower bound (stat hints mark tiny stand-in tables whose physical selection says
 nothing about the pretended size). A filter off the sorting key prunes no granules,
 so the scan can exceed the output estimate by orders of magnitude; without this a
-replicated read of such a table would look almost free.
+replicated read of such a table would look almost free. The bytes of the columns that a
+read scans only for its filter are added with the weight `filter_column_read_weight`.
 
 The whole cost configuration is overridable at query time via one JSON parameter —
 the three weights, the per-exchange overhead, and the calibration constants
 (`expression_cost_per_row`, `hash_table_build_factor`, `unknown_leaf_cost`,
-`funnel_sequential_cost_per_row`, `merge_sequential_cost_per_row`):
+`funnel_sequential_cost_per_row`, `merge_sequential_cost_per_row`, `row_cost`,
+`task_start_overhead`, `filter_column_read_weight`):
 ```sql
 SET param__internal_cascades_cost_config = '{"work_weight":1,"network_weight":1,"sequential_weight":32}';
 ```
@@ -497,6 +502,8 @@ The lists below use class names; `getName` log names may omit the `Implementatio
   `DistinctStep`), translating distribution
   and sort columns through the step's `ActionsDAG` and creating sorted passthrough
   variants; expressions with per-block or non-deterministic functions stay single-node
+- `UnionImplementation` — a `UnionStep` on one node, or on every node when the union comes
+  from the query (`isNarrowingAllowed`) and its inputs have no requirements of their own
 
 **Enforcer rules** (bridge property gaps):
 - `DistributionEnforcer` — adds `GatherExchange`, `BroadcastExchange`,
