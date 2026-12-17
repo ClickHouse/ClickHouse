@@ -448,6 +448,10 @@ std::optional<Float64> StatisticsBasic::estimateEqual(const Field & val) const
     if (is_nullable || !has_default_count)
         return std::nullopt;
 
+    /// `isDefaultAt` compares the bits of a float, so `default_count` misses `-0`, which still equals `0`.
+    if (isFloat(data_type))
+        return std::nullopt;
+
     /// Coerce the literal to the column type (e.g. parse '0'); a value that does not convert cannot
     /// be the default. The try-variant returns NULL instead of throwing on an unconvertible field.
     Field converted = tryConvertFieldToType(val, *data_type);
