@@ -23,28 +23,28 @@ doc_type: 'reference'
 
 아래 표는 `INSERT` 및 `SELECT` 쿼리에서 지원되는 ORC 데이터 타입과, 이에 대응하는 ClickHouse [데이터 타입](/ko/reference/data-types/index)을 비교합니다.
 
-| ORC 데이터 타입 (`INSERT`)         | ClickHouse 데이터 타입                                                                   | ORC 데이터 타입 (`SELECT`) |
-| ----------------------------- | ----------------------------------------------------------------------------------- | --------------------- |
-| `Boolean`                     | [Bool](/ko/reference/data-types/boolean)                                               | `Boolean`             |
+| ORC 데이터 타입 (`INSERT`)         | ClickHouse 데이터 타입                                                                         | ORC 데이터 타입 (`SELECT`) |
+| ----------------------------- | ----------------------------------------------------------------------------------------- | --------------------- |
+| `Boolean`                     | [Bool](/ko/reference/data-types/boolean)                                                  | `Boolean`             |
 | `Tinyint`                     | [Int8/UInt8](/ko/reference/data-types/int-uint)/[Enum8](/ko/reference/data-types/enum)    | `Tinyint`             |
 | `Smallint`                    | [Int16/UInt16](/ko/reference/data-types/int-uint)/[Enum16](/ko/reference/data-types/enum) | `Smallint`            |
-| `Int`                         | [Int32/UInt32](/ko/reference/data-types/int-uint)                                      | `Int`                 |
-| `Bigint`                      | [Int64/UInt64](/ko/reference/data-types/int-uint)                                      | `Bigint`              |
-| `Float`                       | [Float32](/ko/reference/data-types/float)                                              | `Float`               |
-| `Double`                      | [Float64](/ko/reference/data-types/float)                                              | `Double`              |
-| `Decimal`                     | [Decimal](/ko/reference/data-types/decimal)                                            | `Decimal`             |
-| `Date`                        | [Date32](/ko/reference/data-types/date32)                                              | `Date`                |
-| `Timestamp`                   | [DateTime64](/ko/reference/data-types/datetime64)                                      | `Timestamp`           |
-| `String`, `Varchar`, `Binary` | [String](/ko/reference/data-types/string)                                              | `String`              |
-| `Char`                        | [FixedString](/ko/reference/data-types/fixedstring)                                    | `String`              |
-| `List`                        | [배열](/ko/reference/data-types/array)                                                | `List`                |
-| `Struct`                      | [Tuple](/ko/reference/data-types/tuple)                                                | `Struct`              |
-| `Map`                         | [Map](/ko/reference/data-types/map)                                                    | `Map`                 |
-| `Int`                         | [IPv4](/ko/reference/data-types/int-uint)                                              | `Int`                 |
-| `Binary`                      | [IPv6](/ko/reference/data-types/ipv6)                                                  | `Binary`              |
-| `Binary`                      | [Int128/UInt128/Int256/UInt256](/ko/reference/data-types/int-uint)                     | `Binary`              |
-| `Binary`                      | [Decimal256](/ko/reference/data-types/decimal)                                         | `Binary`              |
-| `Union`                       | [Variant](/ko/reference/data-types/variant)                                            | `Union`               |
+| `Int`                         | [Int32/UInt32](/ko/reference/data-types/int-uint)                                         | `Int`                 |
+| `Bigint`                      | [Int64/UInt64](/ko/reference/data-types/int-uint)                                         | `Bigint`              |
+| `Float`                       | [Float32](/ko/reference/data-types/float)                                                 | `Float`               |
+| `Double`                      | [Float64](/ko/reference/data-types/float)                                                 | `Double`              |
+| `Decimal`                     | [Decimal](/ko/reference/data-types/decimal)                                               | `Decimal`             |
+| `Date`                        | [Date32](/ko/reference/data-types/date32)                                                 | `Date`                |
+| `Timestamp`                   | [DateTime64](/ko/reference/data-types/datetime64)                                         | `Timestamp`           |
+| `String`, `Varchar`, `Binary` | [String](/ko/reference/data-types/string)                                                 | `String`              |
+| `Char`                        | [FixedString](/ko/reference/data-types/fixedstring)                                       | `String`              |
+| `List`                        | [배열](/ko/reference/data-types/array)                                                      | `List`                |
+| `Struct`                      | [Tuple](/ko/reference/data-types/tuple)                                                   | `Struct`              |
+| `Map`                         | [Map](/ko/reference/data-types/map)                                                       | `Map`                 |
+| `Int`                         | [IPv4](/ko/reference/data-types/int-uint)                                                 | `Int`                 |
+| `Binary`                      | [IPv6](/ko/reference/data-types/ipv6)                                                     | `Binary`              |
+| `Binary`                      | [Int128/UInt128/Int256/UInt256/Int512/UInt512](/ko/reference/data-types/int-uint)         | `Binary`              |
+| `Binary`                      | [Decimal256/Decimal512](/ko/reference/data-types/decimal)                                 | `Binary`              |
+| `Union`                       | [Variant](/ko/reference/data-types/variant)                                               | `Union`               |
 
 * 기타 타입은 지원되지 않습니다.
 * ORC `Union` 컬럼은 Union의 브랜치 타입을 포함하는 [Variant](/ko/reference/data-types/variant)로 읽히며, `Variant` 컬럼은 브랜치 타입을 포함하는 ORC `Union`으로 작성됩니다. `Variant`는 브랜치 타입을 정렬하므로 브랜치 순서가 ORC 파일과 다를 수 있습니다. 중복된 브랜치 타입이 있는 Union(예: `uniontype<int,int>`)은 지원되지 않습니다.
