@@ -31,7 +31,8 @@ DistributedPlanFormats getDistributedPlanFormats(UInt64 version)
 
 UInt64 distributedPlanFormatsVersionOfPlanVersion(UInt64 plan_version)
 {
-    /// Plan version 21 is release 26.11, 22 is release 26.12 and 23 is release 27.1; their builds before the setting send none.
+    /// Plan version 21 is release 26.11 and 22 is release 26.12. 23 is 26.12 with the backport of the plan format, and the 27.1 builds
+    /// before plan version 24. Their builds before the setting send none.
     if (plan_version <= 21)
         return 1;
     if (plan_version <= 23)
