@@ -15105,7 +15105,8 @@ std::optional<StreamFileNameCollision> findStreamFileNameCollision(
     const NamesAndTypesList & columns_list,
     const MergeTreeSettings & settings,
     MergeTreeMapSerializationVersion map_serialization_version,
-    MergeTreeObjectSharedDataSerializationVersion object_shared_data_serialization_version)
+    MergeTreeObjectSharedDataSerializationVersion object_shared_data_serialization_version,
+    MergeTreeSubstreamNamingVersion substream_naming_version)
 {
     SerializationInfo::Settings serialization_settings
     {
@@ -15117,8 +15118,11 @@ std::optional<StreamFileNameCollision> findStreamFileNameCollision(
         settings[MergeTreeSetting::nullable_serialization_version],
         map_serialization_version,
         settings[MergeTreeSetting::propagate_types_serialization_versions_to_nested_types],
-        settings[MergeTreeSetting::substream_naming_version],
+        substream_naming_version,
     };
+
+    ISerialization::StreamFileNameSettings stream_file_name_settings(settings);
+    stream_file_name_settings.substream_naming_version = substream_naming_version;
 
     ISerialization::EnumerateStreamsSettings enumerate_settings;
     enumerate_settings.object_serialization_version = settings[MergeTreeSetting::object_serialization_version];
@@ -15156,7 +15160,7 @@ std::optional<StreamFileNameCollision> findStreamFileNameCollision(
 
         auto callback = [&](const auto & substream_path)
         {
-            auto full_stream_name = ISerialization::getFileNameForStream(column, substream_path, ISerialization::StreamFileNameSettings(settings));
+            auto full_stream_name = ISerialization::getFileNameForStream(column, substream_path, stream_file_name_settings);
             String stream_group = full_stream_name.starts_with(column_prefix) ? "" : nested_group;
             String stream_name = replaceFileNameToHashIfNeeded(full_stream_name, settings, nullptr);
             auto [it, inserted] = column_streams.emplace(stream_name, StreamOfColumn{full_stream_name, std::move(stream_group)});
@@ -15231,18 +15235,32 @@ void MergeTreeData::checkColumnFilenamesForCollision(const ColumnsDescription & 
     std::set<MergeTreeObjectSharedDataSerializationVersion> shared_data_versions{
         settings[MergeTreeSetting::object_shared_data_serialization_version],
         settings[MergeTreeSetting::object_shared_data_serialization_version_for_small_parts]};
+    /// A part keeps its naming scheme until it is merged, mutations included, so the schema applies to the parts of
+    /// every scheme the active parts have.
+    std::set<MergeTreeSubstreamNamingVersion> naming_versions{settings[MergeTreeSetting::substream_naming_version]};
+    for (const auto & part : getDataPartsVectorForInternalUsage())
+        naming_versions.insert(part->getSerializationInfos().getSettings().substream_naming_version);
 
     std::optional<StreamFileNameCollision> collision;
-    for (auto map_version : map_versions)
+    MergeTreeSubstreamNamingVersion collision_naming_version{};
+    for (auto naming_version : naming_versions)
     {
-        for (auto shared_data_version : shared_data_versions)
+        for (auto map_version : map_versions)
         {
-            collision = findStreamFileNameCollision(columns_list, settings, map_version, shared_data_version);
+            for (auto shared_data_version : shared_data_versions)
+            {
+                collision = findStreamFileNameCollision(columns_list, settings, map_version, shared_data_version, naming_version);
+                if (collision)
+                    break;
+            }
             if (collision)
                 break;
         }
         if (collision)
+        {
+            collision_naming_version = naming_version;
             break;
+        }
     }
 
     if (!collision)
@@ -15266,6 +15284,12 @@ void MergeTreeData::checkColumnFilenamesForCollision(const ColumnsDescription & 
               " (see setting 'replace_long_file_name_to_hash')"
             : ". It may be a collision between a filename for one stream and a hash of filename for another stream"
               " (see setting 'replace_long_file_name_to_hash')";
+
+    if (collision_naming_version != settings[MergeTreeSetting::substream_naming_version])
+        message += fmt::format(
+            ". The collision is in the naming scheme '{}' of existing parts (setting 'substream_naming_version'), which they keep "
+            "until they are merged",
+            SettingFieldMergeTreeSubstreamNamingVersionTraits::toString(collision_naming_version));
 
     if (throw_on_error)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "{}", message);

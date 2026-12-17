@@ -375,7 +375,7 @@ Possible values:
 - basic — Container substreams (`Array` and `Nullable` elements, `JSON` paths) contribute no component to the file name. A nested user-provided name can therefore collide with an automatically generated one, for example both streams of `Array(Tuple(`size0` UInt64))` compete for `size0`.
 - namespaced — Every container substream opens a namespace in the file name (`arr_elems`, `null_elems`, `object_paths`), which makes the file name injective, so such collisions become impossible.
 
-Each part records the scheme it was written with, so changing this setting affects only new parts and existing parts remain readable.
+Each part records the scheme it was written with, so changing this setting affects only inserted and merged parts, and existing parts remain readable. A mutation keeps the scheme of the part it changes. While parts of another scheme are active, `ALTER` also checks the new structure against that scheme.
 
 Servers that predate `namespaced` cannot read a part written with it. Like `serialization_info_version`, this is a forward compatibility knob: keep it at `basic` during a rolling upgrade and switch to `namespaced` once a downgrade is ruled out.
 )", 0, \

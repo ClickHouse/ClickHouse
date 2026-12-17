@@ -132,7 +132,6 @@ namespace MergeTreeSetting
     extern const MergeTreeSettingsBool propagate_types_serialization_versions_to_nested_types;
     extern const MergeTreeSettingsBool share_nested_offsets;
     extern const MergeTreeSettingsMergeTreeMapSerializationVersion map_serialization_version;
-    extern const MergeTreeSettingsMergeTreeSubstreamNamingVersion substream_naming_version;
     extern const MergeTreeSettingsBool enable_row_mask_update_coalescing;
     extern const MergeTreeSettingsUInt64 max_row_mask_update_coalescing_keys;
     extern const MergeTreeSettingsUInt64 max_row_mask_update_coalescing_key_bytes;
@@ -1690,7 +1689,9 @@ getColumnsForNewDataPart(
         (*source_part->storage.getSettings())[MergeTreeSetting::nullable_serialization_version],
         (*source_part->storage.getSettings())[MergeTreeSetting::map_serialization_version],
         (*source_part->storage.getSettings())[MergeTreeSetting::propagate_types_serialization_versions_to_nested_types],
-        (*source_part->storage.getSettings())[MergeTreeSetting::substream_naming_version],
+        /// A mutation keeps the naming scheme of its source part, only merges move a part to the table's
+        /// (see `MergeTreeData::checkColumnFilenamesForCollision`).
+        serialization_infos.getSettings().substream_naming_version,
     };
 
     SerializationInfo::Settings settings;

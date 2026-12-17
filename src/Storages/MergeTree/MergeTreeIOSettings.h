@@ -5,6 +5,7 @@
 #include <optional>
 #include <Compression/ICompressionCodec.h>
 #include <Core/MergeTreeSerializationEnums.h>
+#include <DataTypes/Serializations/SerializationStreamFileNameSettings.h>
 #include <IO/ReadSettings.h>
 #include <IO/WriteSettings.h>
 #include <Interpreters/Context_fwd.h>
@@ -208,6 +209,9 @@ struct MergeTreeWriterSettings
     MergeTreeMapBucketsStrategy map_buckets_strategy = MergeTreeMapBucketsStrategy::SQRT;
     double map_buckets_coefficient = 1.0;
     size_t map_buckets_min_avg_size = 0;
+    /// The naming scheme the part being written records, which may differ from the table's: a mutation keeps the scheme of
+    /// its source part.
+    SerializationStreamFileNameSettings stream_file_name_settings;
 
     /// When non-null, the writer borrows this `PackedFilesWriter` from an outer writer instead
     /// of creating its own. The borrower contributes its packed substreams to the shared

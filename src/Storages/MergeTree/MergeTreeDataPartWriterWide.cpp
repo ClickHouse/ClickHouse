@@ -249,7 +249,7 @@ void MergeTreeDataPartWriterWide::addStreams(const NameAndTypePair & name_and_ty
         if (ISerialization::isEphemeralSubcolumn(substream_path, substream_path.size()))
             return;
 
-        auto full_stream_name = ISerialization::getFileNameForStream(name_and_type, substream_path, ISerialization::StreamFileNameSettings(*storage_settings));
+        auto full_stream_name = ISerialization::getFileNameForStream(name_and_type, substream_path, settings.stream_file_name_settings);
 
         String stream_name = replaceFileNameToHashIfNeeded(full_stream_name, *storage_settings, data_part_storage.get());
 
@@ -349,7 +349,7 @@ MergeTreeDataPartWriterWide::ColumnStreamNames & MergeTreeDataPartWriterWide::ge
     if (inserted)
     {
         it->second.column_name = &it->first;
-        it->second.settings = ISerialization::StreamFileNameSettings(*storage_settings);
+        it->second.settings = settings.stream_file_name_settings;
         it->second.prefix = ISerialization::getStreamFileNamePrefix(column.getNameInStorage(), it->second.settings);
     }
     return it->second;
