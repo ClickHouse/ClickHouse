@@ -9133,6 +9133,7 @@ void QueryAnalyzer::resolveUnion(const QueryTreeNodePtr & union_node, Identifier
 
     std::optional<RecursiveCTETable> recursive_cte_table;
     TableNodePtr recursive_cte_table_node;
+    std::optional<String> duplicate_column_name;
 
     if (union_node_typed.isCTE() && union_node_typed.isRecursiveCTE())
     {
@@ -9165,6 +9166,25 @@ void QueryAnalyzer::resolveUnion(const QueryTreeNodePtr & union_node, Identifier
         auto temporary_table_columns = non_recursive_query_is_query_node
             ? non_recursive_query->as<QueryNode &>().getProjectionColumns()
             : non_recursive_query->as<UnionNode &>().computeProjectionColumns();
+
+        /// Every union in WITH RECURSIVE gets here, also one that does not read itself and repeats a column name.
+        /// The working table needs unique names, so repeated ones are renamed, and rejected below if it is read.
+        NameSet temporary_table_column_names;
+        for (auto & column : temporary_table_columns)
+        {
+            if (temporary_table_column_names.insert(column.name).second)
+                continue;
+
+            if (!duplicate_column_name)
+                duplicate_column_name = column.name;
+
+            String unique_name;
+            size_t suffix = 0;
+            do
+                unique_name = fmt::format("{}_{}", column.name, ++suffix);
+            while (!temporary_table_column_names.insert(unique_name).second);
+            column.name = std::move(unique_name);
+        }
 
         /// Column types are determined by iteratively applying `getLeastSupertype` across the non-recursive
         /// and recursive sides until the types stabilize (or until the configured limit of widening steps).
@@ -9316,6 +9336,13 @@ void QueryAnalyzer::resolveUnion(const QueryTreeNodePtr & union_node, Identifier
 
     if (recursive_cte_table && isStorageUsedInTree(recursive_cte_table->storage, union_node.get()))
     {
+        if (duplicate_column_name)
+            throw Exception(ErrorCodes::ILLEGAL_COLUMN,
+                "Recursive CTE '{}' has more than one column named '{}'. In scope {}",
+                union_node_typed.getCTEName(),
+                *duplicate_column_name,
+                scope.scope_node->formatASTForErrorMessage());
+
         if (union_node_typed.getUnionMode() != SelectUnionMode::UNION_ALL)
             throw Exception(ErrorCodes::UNSUPPORTED_METHOD,
             "Recursive CTE subquery {} with {} union mode is unsupported, only UNION ALL union mode is supported",

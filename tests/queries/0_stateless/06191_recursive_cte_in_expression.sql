@@ -39,6 +39,26 @@ SELECT arraySort(groupArray(n)) FROM r;
 WITH RECURSIVE r AS (SELECT 1 AS n UNION ALL SELECT 2)
 SELECT 2 IN r, 3 IN r;
 
+-- A union that does not read itself may repeat a column name.
+WITH RECURSIVE
+    seq AS (
+        SELECT 1 AS n
+        UNION ALL
+        SELECT n + 1 FROM seq WHERE n < 3
+    ),
+    pairs AS (SELECT 1, 1 UNION ALL SELECT 3, 3)
+SELECT n FROM seq WHERE (n, n) IN pairs ORDER BY n;
+
+WITH RECURSIVE pairs AS (SELECT 1, 1 UNION ALL SELECT 3, 3)
+SELECT (3, 3) IN pairs, (3, 3) IN (SELECT * FROM pairs), (2, 2) IN pairs;
+WITH RECURSIVE pairs AS (SELECT 1, 1 UNION ALL SELECT 3, 3)
+SELECT * FROM pairs ORDER BY ALL;
+
+WITH RECURSIVE r AS (SELECT 1 AS n, 1 AS n UNION ALL SELECT n + 1, n + 1 FROM r WHERE n < 5)
+SELECT * FROM r; -- { serverError ILLEGAL_COLUMN }
+WITH RECURSIVE r AS (SELECT 1 AS n, 1 AS n UNION ALL SELECT n + 1, n + 1 FROM r WHERE n < 5)
+SELECT (2, 2) IN r; -- { serverError ILLEGAL_COLUMN }
+
 -- A table with the name of the CTE must not be read by the recursive CTE.
 CREATE TABLE r (n UInt64) ENGINE = Memory;
 INSERT INTO r VALUES (2);
