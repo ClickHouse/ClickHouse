@@ -404,41 +404,52 @@ void StorageMergeTreeIndex::readImpl(
     const auto & storage_columns = source_metadata_snapshot->getColumns();
     Names columns_from_storage;
 
-    /// Classify each requested name in the same order as `MergeTreeIndexSource::generate`, so the access check authorizes
-    /// the column the output is actually computed from. Otherwise an output name that also happens to be a column or
-    /// subcolumn of the source table (e.g. a column literally named `minmax_t`) would authorize that column instead.
+    /// Classify each requested name in the same order as `MergeTreeIndexSource::generate` and authorize the columns the
+    /// output is computed from, never a source column that merely has the same name.
     static constexpr std::string_view minmax_prefix = "minmax_";
+    bool all_physical_columns_added = false;
     for (const auto & column_name : column_names)
     {
-        /// `minmax_<name>` holds the range of the partition key column (or subcolumn) `<name>`.
-        if (!key_sample_block->has(column_name) && minmax_sample_block && minmax_sample_block->has(column_name)
-            && column_name.starts_with(minmax_prefix))
+        if (key_sample_block->has(column_name))
         {
-            auto source_column_name = column_name.substr(minmax_prefix.size());
-            if (storage_columns.hasColumnOrSubcolumn(GetColumnsOptions::All, source_column_name))
+            const auto & key_expression = source_metadata_snapshot->getPrimaryKey().expression;
+            const auto * key_node = key_expression ? key_expression->getActionsDAG().tryFindInOutputs(column_name) : nullptr;
+            if (!key_node)
             {
-                columns_from_storage.push_back(std::move(source_column_name));
+                columns_from_storage.push_back(column_name);
                 continue;
             }
-        }
 
-        if (storage_columns.hasColumnOrSubcolumn(GetColumnsOptions::All, column_name))
-        {
-            columns_from_storage.push_back(column_name);
+            for (const auto & input : ActionsDAG::cloneSubDAG({key_node}, /*remove_aliases=*/ false).getRequiredColumnsNames())
+                if (storage_columns.hasColumnOrSubcolumn(GetColumnsOptions::All, input))
+                    columns_from_storage.push_back(input);
             continue;
         }
 
-        if (with_marks)
+        /// `minmax_<name>` holds the range of the partition key column (or subcolumn) `<name>`.
+        if (minmax_sample_block && minmax_sample_block->has(column_name) && column_name.starts_with(minmax_prefix))
         {
-            auto [first, second] = Nested::splitName(column_name, true);
-            auto unescaped_name = unescapeForFileName(first);
-
-            if (second == "mark" && storage_columns.hasColumnOrSubcolumn(GetColumnsOptions::All, unescapeForFileName(unescaped_name)))
-            {
-                columns_from_storage.push_back(unescaped_name);
-                continue;
-            }
+            auto source_column_name = column_name.substr(minmax_prefix.size());
+            if (storage_columns.hasColumnOrSubcolumn(GetColumnsOptions::All, source_column_name))
+                columns_from_storage.push_back(std::move(source_column_name));
+            continue;
         }
+
+        if (virtuals_sample_block.has(column_name))
+            continue;
+
+        /// Marks are offsets in the part's files, and a compact part writes all columns into one file.
+        if (with_marks && Nested::splitName(column_name, true).second == "mark")
+        {
+            if (!all_physical_columns_added)
+            {
+                std::ranges::move(storage_columns.getNamesOfPhysical(), std::back_inserter(columns_from_storage));
+                all_physical_columns_added = true;
+            }
+            continue;
+        }
+
+        columns_from_storage.push_back(column_name);
     }
 
     auto source_storage_id = source_table->getStorageID();
