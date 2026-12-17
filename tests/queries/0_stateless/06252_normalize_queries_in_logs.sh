@@ -133,6 +133,17 @@ for v in 0 1; do
     ${CLICKHOUSE_CLIENT} --query_id="${q}c13_$v" --normalize_queries_in_logs=$v --log_query_plans=1 --log_query_plans_probability=1 \
         --query "SELECT count() FROM numbers(10) WHERE toString(number) != 'plan_secret' FORMAT Null"
 done
+# A `transparent` view is not sealed, so its body is a part of the plan of the query that reads it.
+u_plan_on="u_plan_on_${db}"
+u_plan_off="u_plan_off_${db}"
+sql "DROP USER IF EXISTS ${u_plan_on}, ${u_plan_off}"
+sql "CREATE USER ${u_plan_on} SETTINGS normalize_queries_in_logs = 1, sql_security_view_isolation = 'transparent'"
+sql "CREATE USER ${u_plan_off} SETTINGS sql_security_view_isolation = 'transparent'"
+for v in on off; do
+    user_var="u_plan_$v"
+    sql "CREATE VIEW ${db}.v_plan_$v DEFINER = ${!user_var} SQL SECURITY DEFINER AS SELECT dummy FROM system.one WHERE toString(dummy) != 'vplan_${v}_secret'"
+    ${CLICKHOUSE_CLIENT} --query_id="${q}c13_v$v" --log_query_plans=1 --log_query_plans_probability=1 --query "SELECT count() FROM ${db}.v_plan_$v FORMAT Null"
+done
 
 # 14: values of query parameters written as identifiers
 for v in 0 1; do
@@ -254,6 +265,9 @@ done
 echo '-- 13'
 sql "SELECT position(toJSONString(query_plan), 'plan_secret') > 0 FROM $(row c13_0)"
 sql "SELECT toJSONString(query_plan) FROM $(row c13_1)"
+for v in off on; do
+    sql "SELECT position(toJSONString(query_plan), 'vplan_${v}_secret') > 0, toJSONString(query_plan) = '{}' FROM $(row c13_v$v)"
+done
 
 echo '-- 14'
 for v in 0 1; do
@@ -262,9 +276,9 @@ for v in 0 1; do
     sql "SELECT countSubstrings(query, '_secret'), query FROM $(row c14c_$v)"
 done
 
-sql "DROP VIEW ${db}.v_on, ${db}.v_const, ${db}.v_off, ${db}.v_clause, ${db}.mv_on, ${db}.mv_off"
+sql "DROP VIEW ${db}.v_on, ${db}.v_const, ${db}.v_off, ${db}.v_clause, ${db}.mv_on, ${db}.mv_off, ${db}.v_plan_on, ${db}.v_plan_off"
 sql "DROP TABLE ${db}.async_0, ${db}.async_1"
-sql "DROP USER ${u_on}, ${u_const}, ${u_off}"
+sql "DROP USER ${u_on}, ${u_const}, ${u_off}, ${u_plan_on}, ${u_plan_off}"
 
 echo '-- 10'
 mode_query="SELECT countSubstrings(query, 'mode_secret'), query = 'SELECT countSubstrings(query, ?), query = ? FROM system.processes WHERE query_id = queryID()' FROM system.processes WHERE query_id = queryID()"

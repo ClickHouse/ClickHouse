@@ -71,6 +71,8 @@ SELECT ? AS `?`, ? AS "c  d", ? AS `?` FORMAT Null
 -- 13
 1
 {}
+1	0
+0	1
 -- 14
 1	SET param_p = set_secret
 4	SELECT 1 SETTINGS param_p = db_secret.t_secret, `param_q` = q_secret, param_r.s = rs_secret, max_threads = 1 FORMAT Null

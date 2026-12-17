@@ -1049,6 +1049,21 @@ static void writeQueryPlanError(String & query_plan, String reason)
     }
 }
 
+/// Whether a body registered by `Context::addSQLSecurityOverriddenBody`, at any depth, has its texts normalized.
+static bool hasNormalizedSQLSecurityOverriddenBody(const Context::QueryAccessInfo & access_info)
+{
+    std::vector<std::shared_ptr<const Context::SQLSecurityOverriddenBody>> bodies;
+    {
+        std::lock_guard lock(access_info.mutex);
+        bodies = access_info.sql_security_overridden_bodies;
+    }
+
+    for (const auto & body : bodies)
+        if (body->normalize_queries_in_logs || hasNormalizedSQLSecurityOverriddenBody(*body->access_info))
+            return true;
+    return false;
+}
+
 static void attachQueryPlan(const ContextPtr & context, QueryLogElement & elem)
 {
     auto plan_log_capture = context->getPlanLogCapture();
@@ -1058,6 +1073,14 @@ static void attachQueryPlan(const ContextPtr & context, QueryLogElement & elem)
     const auto & captured = plan_log_capture->getCapturedPlan();
     if (!captured)
         return;
+
+    /// The plan contains the plans of the view bodies that are not sealed.
+    if (hasNormalizedSQLSecurityOverriddenBody(*context->getQueryAccessInfoPtr()))
+    {
+        QueryPlanLogCapture::declineCapture(
+            context, "the texts of a view body that the query reads are normalized, and the plan would show the literals they leave out");
+        return;
+    }
 
     /// Runs on the logging path of a query that has already returned its result, so failing to
     /// write the plan must not fail the query.
