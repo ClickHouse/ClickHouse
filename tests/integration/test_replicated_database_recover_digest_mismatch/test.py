@@ -89,6 +89,57 @@ def create_some_tables(db):
     )
 
 
+def test_recover_table_detached_by_failed_restart_replica(started_cluster):
+    db = "recover_detached_table"
+    main_node.query(f"DROP DATABASE IF EXISTS {db} SYNC")
+    main_node.query(
+        f"CREATE DATABASE {db} ENGINE = Replicated('/clickhouse/databases/{db}', 'shard1', 'replica1')"
+    )
+    try:
+        main_node.query(
+            f"CREATE TABLE {db}.t (k UInt64) ENGINE = ReplicatedMergeTree ORDER BY k"
+        )
+        main_node.query(f"INSERT INTO {db}.t VALUES (1), (2)")
+
+        main_node.query("SYSTEM ENABLE FAILPOINT restart_replica_fail_after_detach")
+        try:
+            assert "FAULT_INJECTED" in main_node.query_and_get_error(
+                f"SYSTEM RESTART REPLICA {db}.t"
+            )
+        finally:
+            main_node.query(
+                "SYSTEM DISABLE FAILPOINT restart_replica_fail_after_detach"
+            )
+        assert (
+            main_node.query(
+                f"SELECT count() FROM system.detached_tables WHERE database = '{db}' AND table = 't'"
+            )
+            == "1\n"
+        )
+
+        # The digest in Keeper still counts `t`, so the replica recovers when its DDL worker reconnects.
+        main_node.query("SYSTEM RECONNECT ZOOKEEPER")
+        assert_eq_with_retry(
+            main_node,
+            f"SELECT count() FROM system.tables WHERE database = '{db}' AND name = 't'",
+            "1",
+            retry_count=60,
+            sleep_time=1,
+        )
+        assert main_node.query(f"SELECT count() FROM {db}.t") == "2\n"
+        assert (
+            main_node.query(
+                f"SELECT count() FROM system.detached_tables WHERE database = '{db}'"
+            )
+            == "0\n"
+        )
+        main_node.query(
+            f"CREATE TABLE {db}.t2 (k UInt64) ENGINE = ReplicatedMergeTree ORDER BY k"
+        )
+    finally:
+        main_node.query(f"DROP DATABASE IF EXISTS {db} SYNC")
+
+
 def test_recover_digest_mismatch(started_cluster):
     main_node.query("DROP DATABASE IF EXISTS recover_digest_mismatch SYNC")
     dummy_node.query("DROP DATABASE IF EXISTS recover_digest_mismatch SYNC")
