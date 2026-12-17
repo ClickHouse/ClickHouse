@@ -483,6 +483,18 @@ void collectIdentifierNames(const ASTPtr & ast, NameSet & names)
         collectIdentifierNames(child, names);
 }
 
+/// Collect the names of the functions called in an expression: a call may refer to an alias of a lambda.
+void collectCalledFunctionNames(const ASTPtr & ast, NameSet & names)
+{
+    checkStackSize();
+
+    if (const auto * function = ast->as<ASTFunction>())
+        names.insert(function->name);
+
+    for (const auto & child : ast->children)
+        collectCalledFunctionNames(child, names);
+}
+
 /// Rename the references to the parameter or the alias `old_name` of a lambda in its body.
 /// `sibling_parameters` are the other names bound by this lambda, `nested_parameters` are the names bound by the lambdas
 /// nested in it down to `ast` (their parameters and the aliases in their bodies).
@@ -494,6 +506,7 @@ void collectIdentifierNames(const ASTPtr & ast, NameSet & names)
 /// lambda hides it. `callable_names` are the callable names visible at `ast`.
 /// `rename_identifiers` is false inside a nested lambda that binds `old_name` in another way: the identifiers there
 /// refer to that binding, while the calls still refer to the alias of the outer lambda.
+/// `called_names` are the names of the functions called in the scope of the renaming (see `collectCalledFunctionNames`).
 void renameLambdaParameterReferences(
     ASTPtr & ast,
     const String & old_name,
@@ -501,6 +514,7 @@ void renameLambdaParameterReferences(
     const NameSet & sibling_parameters,
     bool rename_calls,
     const NameSet & callable_names,
+    const NameSet & called_names,
     const NameSet & nested_parameters = {},
     bool rename_identifiers = true)
 {
@@ -513,8 +527,10 @@ void renameLambdaParameterReferences(
             /// The alias `g` of the short identifier `old_name` (`(old_name AS g) + g(-2)`) refers to the binding of
             /// `old_name` in the nested lambda as a value, but to the callable alias `old_name` of the outer lambda
             /// as a function, see `QueryExpressionsAliasVisitor::updateAliasesIfNeeded`. Only the second one is
-            /// renamed, and one alias cannot keep both, so refuse instead of calling another function.
-            if (rename_calls && !identifier->compound() && identifier->name() == old_name && !ast->tryGetAlias().empty())
+            /// renamed, and one alias cannot keep both, so refuse instead of calling another function. If the alias is
+            /// never called (`old_name AS g` is only used as a value), it refers only to the value, which is kept.
+            if (rename_calls && !identifier->compound() && identifier->name() == old_name && !ast->tryGetAlias().empty()
+                && called_names.contains(ast->tryGetAlias()))
                 throw Exception(ErrorCodes::NOT_IMPLEMENTED,
                     "Cannot rewrite the default expression that reads a subcolumn of a calculated column: "
                     "the alias {} of the identifier {} refers to both a value and the callable alias {} of an outer lambda",
@@ -563,7 +579,8 @@ void renameLambdaParameterReferences(
         auto nested_callable_names = getCallableNamesInLambdaBody(callable_names, lambda_aliases);
         nested.merge(bound_names);
         renameLambdaParameterReferences(
-            body, old_name, new_name, sibling_parameters, nested_rename_calls, nested_callable_names, nested, nested_rename_identifiers);
+            body, old_name, new_name, sibling_parameters, nested_rename_calls, nested_callable_names, called_names, nested,
+            nested_rename_identifiers);
         return;
     }
 
@@ -571,7 +588,8 @@ void renameLambdaParameterReferences(
         function->name = new_name;
 
     for (auto & child : ast->children)
-        renameLambdaParameterReferences(child, old_name, new_name, sibling_parameters, rename_calls, callable_names, nested_parameters, rename_identifiers);
+        renameLambdaParameterReferences(
+            child, old_name, new_name, sibling_parameters, rename_calls, callable_names, called_names, nested_parameters, rename_identifiers);
 }
 
 /// Replace the identifiers `name` with `getSubcolumn(column_name, 'subcolumn_name')`.
@@ -635,7 +653,9 @@ void replaceIdentifierWithSubcolumnExtraction(
             bool rename_calls = lambda_aliases.contains(old_name);
 
             parameters.erase(old_name);
-            renameLambdaParameterReferences(body, old_name, new_name, sibling_parameters, rename_calls, body_callable_names);
+            NameSet called_names;
+            collectCalledFunctionNames(body, called_names);
+            renameLambdaParameterReferences(body, old_name, new_name, sibling_parameters, rename_calls, body_callable_names, called_names);
             for (auto * parameter : lambda_parameters_asts)
                 if ((*parameter)->as<ASTIdentifier &>().name() == old_name)
                     replaceIdentifier(*parameter, {new_name});
@@ -705,8 +725,10 @@ bool replaceReferencesToSubcolumn(
         String new_name = "__alias_" + column_name;
         while (used_names.contains(new_name))
             new_name += "_";
+        NameSet called_names;
+        collectCalledFunctionNames(expression, called_names);
         renameLambdaParameterReferences(
-            expression, column_name, new_name, {}, /*rename_calls=*/ callable_aliases.contains(column_name), callable_aliases);
+            expression, column_name, new_name, {}, /*rename_calls=*/ callable_aliases.contains(column_name), callable_aliases, called_names);
         renameLambdaBodyAliases(expression, column_name, new_name);
     }
 
@@ -726,8 +748,10 @@ bool replaceReferencesToSubcolumn(
             /// With `prefer_column_name_to_alias`, the identifiers `getSubcolumn` refer to the column of the table with
             /// this name, if there is one, rather than to the alias: only the calls are renamed then.
             const bool rename_identifiers = !(prefer_column_name_to_alias && columns.has("getSubcolumn"));
+            NameSet called_names;
+            collectCalledFunctionNames(expression, called_names);
             renameLambdaParameterReferences(
-                expression, "getSubcolumn", new_name, {}, /*rename_calls=*/ true, callable_aliases, {}, rename_identifiers);
+                expression, "getSubcolumn", new_name, {}, /*rename_calls=*/ true, callable_aliases, called_names, {}, rename_identifiers);
             renameLambdaBodyAliases(expression, "getSubcolumn", new_name);
         }
     }

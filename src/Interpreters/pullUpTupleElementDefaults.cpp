@@ -234,6 +234,18 @@ void checkDefaultDoesNotReferenceElements(
     NameSet referenced_roots;
     NameSet bound;
     collectExpressionAliases(expression, bound);
+
+    /// The pull-up wraps the defaults into calls of `tuple`, `defaultValueOfTypeName` and `CAST`, which share the scope
+    /// of the defaults. A function call is resolved to a lambda with the same alias, if there is one, so an alias with
+    /// the name of a generated function (`(x -> 7) AS defaultValueOfTypeName`) would silently change the built default.
+    /// The aliases in the body of a lambda are local to it, so they cannot interfere and are not collected.
+    for (const char * generated_function : {"tuple", "defaultValueOfTypeName", "CAST"})
+        if (bound.contains(generated_function))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "DEFAULT expression inside the data type of column '{}' defines the alias '{}', which is the name of a function "
+                "used to build the default value of the column. Use a different alias.",
+                column_name, generated_function);
+
     collectReferencedIdentifiers(expression, referenced, referenced_roots, bound);
 
     /// The default cannot reference the column it is written in, neither directly (`c`) nor through
