@@ -1072,9 +1072,33 @@ def main():
                 if changed_files is not None
                 else None
             )
+            if tests is not None and info.is_merge_queue_event:
+                master_tests = info.get_kv_data()["merge_queue_master_tests"]
+                if master_tests["lookback_bound"]:
+                    # The stored tests are only those changed inside the lookback
+                    # window; the ones changed between the PR CI and the window are
+                    # safe only if the coverage exports reach the window, which
+                    # cannot be checked without CIDB. Fail rather than pass without
+                    # them (a skip would pass too). Not cached, so a rerun selects again.
+                    Result.create_from(
+                        status=Result.Status.ERROR,
+                        info=(
+                            f"Coverage test selection unavailable ({cause}: {ex}), and "
+                            "the tests changed on master since the PR CI cannot be "
+                            "bounded without it (see "
+                            "`Targeting.get_master_uncovered_tests_with_info`)\n"
+                            f"{traceback.format_exc()}"
+                        ),
+                        results=results,
+                    ).complete_job(do_not_cache=True)
+                # Without CIDB the selection cannot tell which of the tests changed on
+                # `master` since the PR CI coverage already knows, so run all of them
+                # rather than none (see `Targeting.get_merge_queue_master_tests`).
+                tests = sorted(set(tests) | set(master_tests["tests"]))
             message = (
                 f"Coverage test selection unavailable ({cause}: {ex}); "
-                f"running only the {len(tests) if tests else 0} changed/new tests."
+                f"running only the {len(tests) if tests else 0} changed/new tests"
+                f"{' and tests changed on master' if info.is_merge_queue_event else ''}."
             )
             print(f"WARNING: {message}")
             info.add_workflow_warning(message)
