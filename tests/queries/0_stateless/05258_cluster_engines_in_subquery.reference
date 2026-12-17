@@ -33,3 +33,8 @@ IN an argument of a lambda in a SQL UDF, not allowed: ReadFromCluster 4
 IN an argument of a lambda, not allowed: ReadFromCluster 4
 IN an argument of a lambda named as a table, not allowed: ReadFromCluster 4
 IN a table in a lambda, not allowed: ReadFromURL 4
+IN a column, not allowed: ReadFromCluster 6
+IN a qualified column, not allowed: ReadFromCluster 6
+IN an alias of a column, not allowed: ReadFromCluster 6
+IN a table with a database, not allowed: ReadFromURL 4
+IN a CTE of a subquery, not allowed: ReadFromURL 4

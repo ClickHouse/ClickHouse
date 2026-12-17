@@ -1,11 +1,13 @@
 #pragma once
 
+#include <Analyzer/Identifier.h>
 #include <Analyzer/InDepthQueryTreeVisitor.h>
 #include <Analyzer/Resolve/ScopeAliases.h>
 #include <Core/Names.h>
 #include <Interpreters/Context_fwd.h>
 
 #include <memory>
+#include <optional>
 #include <unordered_set>
 #include <vector>
 
@@ -28,7 +30,8 @@ public:
 
     /// Whether the query may have `IN` with a subquery (`x IN (SELECT ...)`, `x IN t`, `x IN cte`), which a cluster engine would
     /// execute on every replica. `EXISTS (subquery)` counts where it is rewritten to `IN` (`execute_exists_as_scalar_subquery = 0`).
-    [[nodiscard]] bool mayHaveInWithSubquery() const { return has_in_with_subquery; }
+    /// `x IN t` counts only if there is a table or a CTE `t`, as otherwise `t` is a column.
+    [[nodiscard]] bool mayHaveInWithSubquery() const;
 
     [[nodiscard]] bool shouldReplaceWithClusterAlternatives() const
     {
@@ -73,13 +76,14 @@ private:
     [[nodiscard]] bool isBound(const String & name) const;
     [[nodiscard]] bool isHigherOrderFunction(const String & function_name) const;
 
-    [[nodiscard]] bool mayBeSubquery(const QueryTreeNodePtr & set_node) const;
-    [[nodiscard]] bool aliasMayBeSubquery(String name) const;
+    void visitSetOfIn(const QueryTreeNodePtr & set_node);
+    void visitSetOfIn(const ASTPtr & ast, const NameSet & parameter_names);
+    [[nodiscard]] std::optional<Identifier> getPossibleTable(Identifier identifier) const;
+    [[nodiscard]] bool mayBeTable(const Identifier & identifier, const ContextPtr & identifier_context) const;
 
     void visitSQLUserDefinedFunction(const String & function_name, std::unordered_set<String> & functions_in_expansion);
     void visitSQLUserDefinedFunctionBody(
         const ASTPtr & ast, const NameSet & parameter_names, std::unordered_set<String> & functions_in_expansion);
-    [[nodiscard]] bool astMayBeSubquery(const ASTPtr & ast, const NameSet & parameter_names) const;
 
     /// `with_in`: take the `IN` found by `other`, `with_counts`: its tables, subqueries and joins.
     void merge(const TableFunctionsWithClusterAlternativesVisitor & other, bool with_in, bool with_counts = true);
@@ -97,6 +101,8 @@ private:
     ContextPtr context;
     /// The aliased expressions already visited, shared by all the visitors of the query.
     std::shared_ptr<NodeSet> visited_aliased_expressions;
+    /// The names of the CTEs of the query and of its parent scopes, shared by all the visitors of the query.
+    std::shared_ptr<NameSet> cte_names;
 
     size_t table_count = 0;
     size_t table_function_count = 0;
@@ -105,6 +111,8 @@ private:
 
     bool has_join = false;
     bool has_in_with_subquery = false;
+    /// The identifiers on the right side of `IN` that are a subquery if they name a table, with the context they are resolved in.
+    std::vector<std::pair<Identifier, ContextPtr>> possible_tables_of_in;
 };
 
 }

@@ -109,3 +109,11 @@ $CLICKHOUSE_CLIENT -q "DROP FUNCTION $UDF"
 echo "IN an argument of a lambda, not allowed: $(run "WITH (s, v) -> v IN s AS f SELECT sum(n) FROM $URL WHERE f([1, 3], n)" "enable_parallel_replicas = 1, parallel_replicas_allow_in_with_subquery = 0")"
 echo "IN an argument of a lambda named as a table, not allowed: $(run "SELECT sum(n) FROM $URL WHERE arrayExists(in_set -> n IN in_set, [[1, 3]])" "enable_parallel_replicas = 1, parallel_replicas_allow_in_with_subquery = 0")"
 echo "IN a table in a lambda, not allowed: $(run "SELECT sum(n) FROM $URL WHERE arrayExists(v -> v IN in_set, [n])" "enable_parallel_replicas = 1, parallel_replicas_allow_in_with_subquery = 0")"
+# A column on the right side of `IN` is checked row by row, and only a table or a CTE builds a set from a subquery. Here
+# `n IN arr` holds in every row.
+ARR_URL="url('http://127.0.0.1:${CLICKHOUSE_PORT_HTTP}/?query=SELECT+number+AS+n,+%5Bnumber,+number%2B1%5D+AS+arr+FROM+numbers(4)', TSV, 'n UInt64, arr Array(UInt64)')"
+echo "IN a column, not allowed: $(run "SELECT sum(n) FROM $ARR_URL WHERE n IN arr" "enable_parallel_replicas = 1, parallel_replicas_allow_in_with_subquery = 0")"
+echo "IN a qualified column, not allowed: $(run "SELECT sum(n) FROM $ARR_URL AS u WHERE n IN u.arr" "enable_parallel_replicas = 1, parallel_replicas_allow_in_with_subquery = 0")"
+echo "IN an alias of a column, not allowed: $(run "WITH arr AS a SELECT sum(n) FROM $ARR_URL WHERE n IN a" "enable_parallel_replicas = 1, parallel_replicas_allow_in_with_subquery = 0")"
+echo "IN a table with a database, not allowed: $(run "SELECT sum(n) FROM $URL WHERE n IN ${CLICKHOUSE_DATABASE}.in_set" "enable_parallel_replicas = 1, parallel_replicas_allow_in_with_subquery = 0")"
+echo "IN a CTE of a subquery, not allowed: $(run "SELECT * FROM (WITH c AS (SELECT x FROM in_set) SELECT sum(n) FROM $URL WHERE n IN c)" "enable_parallel_replicas = 1, parallel_replicas_allow_in_with_subquery = 0")"

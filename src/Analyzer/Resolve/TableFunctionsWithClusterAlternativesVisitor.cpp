@@ -13,6 +13,7 @@
 #include <Functions/FunctionFactory.h>
 #include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/DatabaseCatalog.h>
 #include <Parsers/ASTCreateSQLFunctionQuery.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
@@ -28,6 +29,7 @@ namespace Setting
 {
     extern const SettingsBool enable_global_with_statement;
     extern const SettingsBool enable_scopes_for_with_statement;
+    extern const SettingsBool enable_table_namespaces;
     extern const SettingsBool execute_exists_as_scalar_subquery;
 }
 
@@ -72,7 +74,13 @@ TableFunctionsWithClusterAlternativesVisitor::TableFunctionsWithClusterAlternati
     : global_with_aliases(&scope.global_with_aliases)
     , context(scope.context)
     , visited_aliased_expressions(std::make_shared<NodeSet>())
+    , cte_names(std::make_shared<NameSet>())
 {
+    /// The CTEs of the scope of the query are already removed from its `WITH` section.
+    for (const auto * current_scope = &scope; current_scope; current_scope = current_scope->parent_scope)
+        for (const auto & [cte_name, _] : current_scope->cte_name_to_query_node)
+            cte_names->insert(cte_name);
+
     alias_scopes.push_back({.aliases = &scope.aliases, .exists_is_rewritten_to_in = rewritesExistsToIn(scope.context)});
 
     /// The same as `tryResolveIdentifierInParentScopes`: from a query, the aliases of a parent scope are visible only with
@@ -95,6 +103,7 @@ TableFunctionsWithClusterAlternativesVisitor::TableFunctionsWithClusterAlternati
     , own_aliases(std::make_shared<ScopeAliases>())
     , context(subquery.getContext())
     , visited_aliased_expressions(parent.visited_aliased_expressions)
+    , cte_names(parent.cte_names)
 {
     /// The same aliases as `QueryAnalyzer::resolveQuery` collects for the scope of the subquery, with its own settings.
     const auto & settings = context->getSettingsRef();
@@ -130,6 +139,7 @@ TableFunctionsWithClusterAlternativesVisitor::TableFunctionsWithClusterAlternati
     , global_with_aliases(parent.global_with_aliases)
     , context(parent.context)
     , visited_aliased_expressions(parent.visited_aliased_expressions)
+    , cte_names(parent.cte_names)
 {
 }
 
@@ -140,6 +150,7 @@ TableFunctionsWithClusterAlternativesVisitor::TableFunctionsWithClusterAlternati
     , own_lambda_arguments(std::make_shared<NameSet>(lambda.getArguments().getNames().begin(), lambda.getArguments().getNames().end()))
     , context(parent.context)
     , visited_aliased_expressions(parent.visited_aliased_expressions)
+    , cte_names(parent.cte_names)
 {
     /// The same as `QueryAnalyzer::resolveLambda`. The arguments are bound to the arguments of the call, which are resolved
     /// first, as expressions and never as tables, so an argument on the right side of `IN` is never a set built from a subquery.
@@ -181,8 +192,8 @@ void TableFunctionsWithClusterAlternativesVisitor::visitImpl(const QueryTreeNode
             const auto & arguments = function_node.getArguments().getNodes();
             if (isNameOfInFunction(function_name))
             {
-                if (arguments.size() == 2 && mayBeSubquery(arguments[1]))
-                    has_in_with_subquery = true;
+                if (arguments.size() == 2)
+                    visitSetOfIn(arguments[1]);
             }
             else if (function_name == "exists" && arguments.size() == 1
                 && (arguments[0]->getNodeType() == QueryTreeNodeType::QUERY || arguments[0]->getNodeType() == QueryTreeNodeType::UNION))
@@ -227,9 +238,14 @@ void TableFunctionsWithClusterAlternativesVisitor::visitImpl(const QueryTreeNode
 
 bool TableFunctionsWithClusterAlternativesVisitor::needChildVisit(const QueryTreeNodePtr & parent, const QueryTreeNodePtr & child)
 {
+    if (const auto * union_node = child->as<UnionNode>(); union_node && union_node->isCTE())
+        cte_names->insert(union_node->getCTEName());
+
     /// A subquery is a scope of its own.
     if (const auto * subquery = child->as<QueryNode>())
     {
+        if (subquery->isCTE())
+            cte_names->insert(subquery->getCTEName());
         TableFunctionsWithClusterAlternativesVisitor subquery_visitor(*this, *subquery);
         subquery_visitor.visit(child);
         merge(subquery_visitor, /*with_in=*/ true);
@@ -344,43 +360,60 @@ bool TableFunctionsWithClusterAlternativesVisitor::isHigherOrderFunction(const S
     return resolver && resolver->isHigherOrderFunction();
 }
 
-/// Whether the right side of `IN` may be a set built from a subquery. The tree is not resolved yet, so `x IN t` and
-/// `x IN cte` are only identifiers here, as is `x IN s` with an alias `s` of a set of constants.
-bool TableFunctionsWithClusterAlternativesVisitor::mayBeSubquery(const QueryTreeNodePtr & set_node) const
+bool TableFunctionsWithClusterAlternativesVisitor::mayHaveInWithSubquery() const
+{
+    if (has_in_with_subquery)
+        return true;
+    for (const auto & [identifier, identifier_context] : possible_tables_of_in)
+        if (mayBeTable(identifier, identifier_context))
+            return true;
+    return false;
+}
+
+/// Account for the right side of `IN`, if it may be a set built from a subquery. The tree is not resolved yet, so `x IN t`
+/// and `x IN cte` are only identifiers here, as are `x IN s` with an alias `s` of a set of constants and `x IN arr` with a
+/// column `arr`.
+void TableFunctionsWithClusterAlternativesVisitor::visitSetOfIn(const QueryTreeNodePtr & set_node)
 {
     switch (set_node->getNodeType())
     {
         case QueryTreeNodeType::QUERY:
         case QueryTreeNodeType::UNION:
         case QueryTreeNodeType::TABLE_FUNCTION:
-            return true;
+            has_in_with_subquery = true;
+            break;
         case QueryTreeNodeType::IDENTIFIER:
-        {
-            const auto & identifier = set_node->as<const IdentifierNode &>().getIdentifier();
-            return !identifier.isShort() || aliasMayBeSubquery(identifier.getFullName());
-        }
+            if (auto table = getPossibleTable(set_node->as<const IdentifierNode &>().getIdentifier()))
+                possible_tables_of_in.emplace_back(std::move(*table), context);
+            break;
         default:
-            return false;
+            break;
     }
 }
 
-/// Whether `name` may be a table or a CTE. An alias of an expression (`[1, 3]`, `tuple(1, 3)`, a function) is not: the
-/// set is built from its value, which is computed before the query is sent to the replicas. So is an alias of a subquery
-/// (`WITH (SELECT [1, 3]) AS s`), which is a scalar subquery, as is a SQL user-defined function that returns a subquery.
-/// An alias of an identifier (`WITH s1 AS s2`) is followed.
-bool TableFunctionsWithClusterAlternativesVisitor::aliasMayBeSubquery(String name) const
+/// The identifier on the right side of `IN` that may name a table or a CTE: `identifier`, or the identifier that an alias
+/// of it (`WITH t AS s`) is bound to. None if it is bound to a value. An alias of an expression (`[1, 3]`, `tuple(1, 3)`,
+/// a function) is a value: the set is built from its value, which is computed before the query
+/// is sent to the replicas. So is an alias of a subquery (`WITH (SELECT [1, 3]) AS s`), which is a scalar subquery, as is
+/// a SQL user-defined function that returns a subquery, and a lambda argument.
+std::optional<Identifier> TableFunctionsWithClusterAlternativesVisitor::getPossibleTable(Identifier identifier) const
 {
     /// An alias found in a scope is resolved there, so the aliased identifier is looked up from that scope outwards.
     size_t first_scope = 0;
     std::set<std::pair<size_t, String>> visited;
-    while (visited.emplace(first_scope, name).second)
+    while (identifier.isShort())
     {
+        String name = identifier.getFullName();
+        /// A cycle of aliases, which the analyzer rejects.
+        if (!visited.emplace(first_scope, name).second)
+            return {};
+
         const QueryTreeNodePtr * aliased_node = nullptr;
         for (size_t i = first_scope; i < alias_scopes.size() && !aliased_node; ++i)
         {
             /// A lambda argument is bound to a value.
             if (alias_scopes[i].lambda_arguments && alias_scopes[i].lambda_arguments->contains(name))
-                return false;
+                return {};
 
             const auto & alias_map = alias_scopes[i].aliases->alias_name_to_expression_node;
             auto it = alias_map.find(name);
@@ -391,17 +424,35 @@ bool TableFunctionsWithClusterAlternativesVisitor::aliasMayBeSubquery(String nam
             }
         }
         if (!aliased_node)
-            return true;
+            return identifier;
 
         const auto * aliased_identifier = (*aliased_node)->as<IdentifierNode>();
         if (!aliased_identifier)
-            return false;
-        if (!aliased_identifier->getIdentifier().isShort())
-            return true;
-        name = aliased_identifier->getIdentifier().getFullName();
+            return {};
+        identifier = aliased_identifier->getIdentifier();
     }
-    /// A cycle of aliases, which the analyzer rejects.
-    return true;
+    return identifier;
+}
+
+/// Whether `identifier` names a CTE or a table, the same as `IdentifierResolver::tryResolveTableIdentifier`. Only then the
+/// analyzer may resolve an identifier on the right side of `IN` as a table, or else as a column (`x IN arr`), whose values
+/// are checked row by row. The check is deferred to here, so that the database catalog is not searched for every query.
+bool TableFunctionsWithClusterAlternativesVisitor::mayBeTable(const Identifier & identifier, const ContextPtr & identifier_context) const
+{
+    /// A CTE of any scope of the query, as the scope of `identifier` is not known here.
+    if (cte_names->contains(identifier.getFullName()))
+        return true;
+    /// The source of a view is not in the database catalog.
+    if (identifier_context->getViewSource())
+        return true;
+    if (identifier.isCompound() && identifier_context->getSettingsRef()[Setting::enable_table_namespaces])
+        return true;
+    if (identifier.getPartsSize() > 2)
+        return false;
+
+    StorageID storage_id = identifier.isCompound() ? StorageID(identifier[0], identifier[1]) : StorageID("", identifier[0]);
+    storage_id = identifier_context->tryResolveStorageID(storage_id);
+    return DatabaseCatalog::instance().isTableExist(storage_id, identifier_context);
 }
 
 /// Account for `IN` and `EXISTS` with a subquery in the body of the SQL user-defined function `function_name`, which
@@ -448,10 +499,9 @@ void TableFunctionsWithClusterAlternativesVisitor::visitSQLUserDefinedFunctionBo
             return;
         }
 
-        if (isNameOfInFunction(function->name) && arguments && arguments->children.size() == 2
-            && astMayBeSubquery(arguments->children[1], parameter_names))
+        if (isNameOfInFunction(function->name) && arguments && arguments->children.size() == 2)
         {
-            has_in_with_subquery = true;
+            visitSetOfIn(arguments->children[1], parameter_names);
         }
         else if (function->name == "exists" && arguments && arguments->children.size() == 1 && arguments->children[0]->as<ASTSubquery>())
         {
@@ -494,20 +544,23 @@ String TableFunctionsWithClusterAlternativesVisitor::getSQLUserDefinedFunctionRe
     return name;
 }
 
-/// The same as `mayBeSubquery`, for the right side of `IN` in the body of a SQL user-defined function.
-bool TableFunctionsWithClusterAlternativesVisitor::astMayBeSubquery(const ASTPtr & ast, const NameSet & parameter_names) const
+/// The same as above, for the right side of `IN` in the body of a SQL user-defined function.
+void TableFunctionsWithClusterAlternativesVisitor::visitSetOfIn(const ASTPtr & ast, const NameSet & parameter_names)
 {
     if (ast->as<ASTSubquery>() || ast->as<ASTTableIdentifier>())
-        return true;
-    if (const auto * identifier = ast->as<ASTIdentifier>())
     {
-        if (identifier->compound())
-            return true;
-        return !parameter_names.contains(identifier->name()) && aliasMayBeSubquery(identifier->name());
+        has_in_with_subquery = true;
     }
-    if (const auto * function = ast->as<ASTFunction>())
-        return TableFunctionFactory::instance().isTableFunctionName(function->name);
-    return false;
+    else if (const auto * identifier = ast->as<ASTIdentifier>())
+    {
+        if (identifier->compound() || !parameter_names.contains(identifier->name()))
+            if (auto table = getPossibleTable(Identifier(identifier->name_parts)))
+                possible_tables_of_in.emplace_back(std::move(*table), context);
+    }
+    else if (const auto * function = ast->as<ASTFunction>())
+    {
+        has_in_with_subquery |= TableFunctionFactory::instance().isTableFunctionName(function->name);
+    }
 }
 
 void TableFunctionsWithClusterAlternativesVisitor::merge(const TableFunctionsWithClusterAlternativesVisitor & other, bool with_in, bool with_counts)
@@ -520,7 +573,10 @@ void TableFunctionsWithClusterAlternativesVisitor::merge(const TableFunctionsWit
         has_join |= other.has_join;
     }
     if (with_in)
+    {
         has_in_with_subquery |= other.has_in_with_subquery;
+        possible_tables_of_in.insert(possible_tables_of_in.end(), other.possible_tables_of_in.begin(), other.possible_tables_of_in.end());
+    }
 }
 
 }
