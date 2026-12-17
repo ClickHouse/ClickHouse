@@ -750,7 +750,7 @@ behave the same way. Dynamic partition overwrite (`writeTo(...).overwritePartiti
 <Warning>
 **Don't use `saveAsTable` with `overwrite` mode on a ClickHouse table.** `df.write.mode("overwrite").saveAsTable(...)`
 drops the existing table and then fails to create it again, because it can't pass an `ORDER BY`. The table and its
-data are lost.
+data are lost. Tracked in [#649](https://github.com/ClickHouse/spark-clickhouse-connector/issues/649).
 </Warning>
 
 <Tabs>
@@ -798,8 +798,8 @@ df.write()
 <Warning>
 **An overwrite always truncates the whole table.** The connector ignores any partition or filter on an overwrite, so
 `INSERT OVERWRITE ... PARTITION (...)`, `writeTo(...).overwrite(condition)` and `overwrite` mode with `partitionBy`
-all delete every row in the table, including the rows in partitions you didn't name. Partition-level overwrite is
-tracked in [GitHub issue #34](https://github.com/ClickHouse/spark-clickhouse-connector/issues/34).
+all delete every row in the table, including the rows in partitions you didn't name. This is tracked in
+[#650](https://github.com/ClickHouse/spark-clickhouse-connector/issues/650), and partition-level overwrite in [#34](https://github.com/ClickHouse/spark-clickhouse-connector/issues/34).
 </Warning>
 
 ### Streaming writes {#streaming-writes}
@@ -1497,8 +1497,8 @@ Since 0.10.1, you can still use a table that has columns of an unsupported Click
 - Reading one of them (explicitly or through `SELECT *`) or writing to it fails with an error that lists the offending
   columns and their ClickHouse types.
 - The columns are also listed in the `unsupported.columns` table property, shown by `SHOW TBLPROPERTIES`. On Spark
-  3.x, `DESCRIBE TABLE EXTENDED` shows it too; on Spark 4.x, `DESCRIBE TABLE EXTENDED` fails on such a table, and
-  plain `DESCRIBE TABLE` marks the columns as `unsupported`.
+  3.x, `DESCRIBE TABLE EXTENDED` shows it too; on Spark 4.x, `DESCRIBE TABLE EXTENDED` fails on such a table
+  ([#651](https://github.com/ClickHouse/spark-clickhouse-connector/issues/651)), and plain `DESCRIBE TABLE` marks the columns as `unsupported`.
 
 To read such a table, select only the supported columns:
 

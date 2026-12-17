@@ -18,9 +18,8 @@ The ClickHouse Spark connector works with Databricks. This guide covers the Data
 By default, Databricks uses Unity Catalog, which blocks Spark catalog registration. In that case you **must** use the
 **TableProvider API** (format-based access).
 
-If you disable Unity Catalog by creating a cluster with the legacy **No isolation shared** access mode, you can use
-the **Catalog API** instead. It provides centralized configuration and native Spark SQL integration. Workspaces
-created after October 8, 2026, and accounts created after December 18, 2025, don't have this access mode; see [Unity Catalog-only migration](https://docs.databricks.com/aws/en/data-governance/unity-catalog/upgrade/uc-only-migration).
+If you disable Unity Catalog by creating a cluster with the **No isolation shared** access mode, you can use the
+**Catalog API** instead. It provides centralized configuration and native Spark SQL integration.
 
 | Unity Catalog status | Recommended API | Notes |
 |---------------------|------------------|-------|
