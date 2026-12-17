@@ -66,8 +66,11 @@ Chunk IRowInputFormat::read()
     if (got_connection_exception)
         return {};
 
+    /// Offset of the source data before the prefix was read, if it was read in this call.
+    std::optional<size_t> offset_before_prefix;
     if (everySegmentHasPrefix() ? !prefix_read : total_rows == 0)
     {
+        offset_before_prefix = getDataOffsetMaybeCompressed(getReadBuffer());
         try
         {
             readPrefix();
@@ -88,7 +91,13 @@ Chunk IRowInputFormat::read()
 
     size_t num_rows = 0;
     size_t total_rows_before_read = total_rows;
-    size_t chunk_start_offset = getDataOffsetMaybeCompressed(getReadBuffer());
+    /// When the source is decoded through an intermediate buffer (decompression, UTF-16/UTF-32 conversion),
+    /// reading the prefix may consume much more of the source than the prefix itself: the decoded data
+    /// stays in the intermediate buffer and later chunks read it without advancing the source offset.
+    /// Charge these bytes to the first chunk, otherwise they are never accounted in `read_bytes`.
+    size_t chunk_start_offset = offset_before_prefix && !canUseDirectCountForDataOffset(getReadBuffer())
+        ? *offset_before_prefix
+        : getDataOffsetMaybeCompressed(getReadBuffer());
     try
     {
         /// `countRows` skips rows without parsing them, so it cannot skip bad rows as allowed by `input_format_allow_errors_*`.

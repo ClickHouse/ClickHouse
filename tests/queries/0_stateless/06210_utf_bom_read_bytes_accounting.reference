@@ -1,0 +1,6 @@
+utf32.csv 404012
+"sum(length(x))": 100000
+"bytes_read": 404012
+utf16.csv 202006
+"sum(length(x))": 100000
+"bytes_read": 202006
