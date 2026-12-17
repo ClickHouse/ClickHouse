@@ -65,9 +65,11 @@ ${CLICKHOUSE_CLIENT} --quota_key create -q "CREATE MATERIALIZED VIEW remote_mv T
 
 # `127.0.0.2` is a local address: without `prefer_localhost_replica = 0`, `remote` reads it locally, as the user who
 # inserts, and nothing is charged to the quota of the remote user.
+# With `serialize_query_plan = 1`, the remote server does not charge the reads to the quota of its user:
+# https://github.com/ClickHouse/ClickHouse/issues/143064
 for key in a b
 do
-    ${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}&${QUEUE_SETTINGS}&prefer_localhost_replica=0&quota_key=${key}&query=INSERT+INTO+remote_src+FORMAT+JSONEachRow" -d '{"x":1}'
+    ${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}&${QUEUE_SETTINGS}&prefer_localhost_replica=0&serialize_query_plan=0&quota_key=${key}&query=INSERT+INTO+remote_src+FORMAT+JSONEachRow" -d '{"x":1}'
 done
 ${CLICKHOUSE_CLIENT} -q "SYSTEM FLUSH ASYNC INSERT QUEUE remote_src"
 ${CLICKHOUSE_CLIENT} -q "SELECT 'rows:', count(), sum(x) FROM remote_dst"

@@ -40,9 +40,11 @@ ${CLICKHOUSE_CLIENT} -q "CREATE QUOTA ${RQ} KEYED BY client_key FOR INTERVAL 100
 ${CLICKHOUSE_CLIENT} -q "CREATE MATERIALIZED VIEW merge_mv TO merge_dst AS SELECT x + (SELECT sum(x) FROM merge('${CLICKHOUSE_DATABASE}', '^remote_lookup\$')) AS x FROM merge_src"
 
 # `127.0.0.2` is a local address: without `prefer_localhost_replica = 0`, `remote` reads it locally.
+# With `serialize_query_plan = 1`, the remote server does not charge the reads to the quota of its user:
+# https://github.com/ClickHouse/ClickHouse/issues/143064
 for key in a b
 do
-    ${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}&${QUEUE_SETTINGS}&prefer_localhost_replica=0&quota_key=${key}&query=INSERT+INTO+merge_src+FORMAT+JSONEachRow" -d '{"x":1}'
+    ${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}&${QUEUE_SETTINGS}&prefer_localhost_replica=0&serialize_query_plan=0&quota_key=${key}&query=INSERT+INTO+merge_src+FORMAT+JSONEachRow" -d '{"x":1}'
 done
 ${CLICKHOUSE_CLIENT} -q "SYSTEM FLUSH ASYNC INSERT QUEUE merge_src"
 ${CLICKHOUSE_CLIENT} -q "SELECT 'rows:', count(), sum(x) FROM merge_dst"
