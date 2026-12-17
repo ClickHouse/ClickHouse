@@ -1271,7 +1271,7 @@ protected:
 
         /// The number of tasks of the stage.
         const size_t tasks;
-        /// The number of its tasks that ended, successfully or not.
+        /// The number of its tasks that succeeded before the query was cancelled.
         std::atomic<size_t> finished_tasks = 0;
         /// The latest end of one of its tasks, in microseconds since the epoch.
         std::atomic<Int64> latest_finish_us = 0;
@@ -1313,12 +1313,13 @@ protected:
             try
             {
                 executeTask(query_id, task_description, ctx, cancellation);
-                record_finish_time();
+                /// A cancelled task returns without an exception too, but it did not finish its work.
+                if (!cancellation->isCancelled())
+                    record_finish_time();
                 promise.set_value();
             }
             catch (...)
             {
-                record_finish_time();
                 promise.set_exception(std::current_exception());
             }
 
@@ -1838,6 +1839,36 @@ DistributedQueryPlanExecutor::DistributedQueryPlanExecutor(const UUID & unique_q
 
 DistributedQueryPlanExecutor::~DistributedQueryPlanExecutor()
 {
+    finishSpans();
+}
+
+void DistributedQueryPlanExecutor::stop()
+{
+    /// Before `cleanup`: it cancels the tasks still running, and a cancelled task can end without an
+    /// exception, so afterwards a stage that finished cannot be told from one that was cancelled.
+    finishSucceededStageSpans();
+    /// After `cleanup`: it can record the failure that `execution_span` reports. A failure recorded after
+    /// this, e.g. by the reader of the result, is a consequence of the stop and is not on the span.
+    SCOPE_EXIT(finishSpans());
+    cleanup();
+}
+
+void DistributedQueryPlanExecutor::finishSucceededStageSpans()
+{
+    for (const auto & [stage_name, stage_span] : stage_spans)
+        if (const auto finish_time = getStageFinishTime(stage_name))
+            stage_span->finish(OpenTelemetry::SpanStatus::OK, *finish_time);
+}
+
+void DistributedQueryPlanExecutor::finishSpans() noexcept
+{
+    if (spans_finished)
+        return;
+    spans_finished = true;
+
+    if (!execution_span.isTraceEnabled())
+        return;
+
     /// A stage span still open here belongs to a stage that did not finish: the query failed or was
     /// cancelled. Not `ERROR`: the failure is recorded on `execution_span`, and the stage being
     /// waited on when it surfaced is not necessarily the one that failed.
@@ -2045,11 +2076,8 @@ bool DistributedQueryPlanExecutor::execute(UInt64 poll_timeout_ms)
     }
 
     /// The stages nobody waits for (filter-only stages, see `waitsForFilterOnlyStages`): close the
-    /// spans of those that already ended. The others are closed `UNSET` by the destructor.
-    for (const auto & [stage_name, stage_span] : stage_spans)
-        if (stage_span->isTraceEnabled())
-            if (const auto finish_time = getStageFinishTime(stage_name))
-                stage_span->finish(OpenTelemetry::SpanStatus::OK, *finish_time);
+    /// spans of those that already ended. The others are closed `UNSET` by `stop`.
+    finishSucceededStageSpans();
 
     /// Every stage ended without a failure (`waitForStage` throws on one): the distributed
     /// execution is complete, whatever happens to the result afterwards.

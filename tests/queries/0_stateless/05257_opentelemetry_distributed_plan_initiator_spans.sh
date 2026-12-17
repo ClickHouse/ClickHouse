@@ -27,25 +27,48 @@ ${CLICKHOUSE_CLIENT} -q "drop table if exists t_dp_otel_dag"
 ${CLICKHOUSE_CLIENT} -q "create table t_dp_otel_dag (x UInt64) engine = MergeTree order by tuple()"
 ${CLICKHOUSE_CLIENT} -q "insert into t_dp_otel_dag select number % 10 from numbers(10000)"
 
-# $1 - execute_locally, $2 - query id, $3 - trace id, $4 - the expression to aggregate, $5... - extra client arguments.
+# $1 - execute_locally, $2 - query id, $3 - trace id, $4 - the query, without settings, $5... - extra client arguments.
 # The test profile sets a global max_rows_to_group_by; distributed aggregation cannot enforce it
 # once the aggregation is split per bucket and refuses the plan, so it is pinned to 0.
-function run_query
+function run_traced_query
 {
     local _execute_locally="$1"
     local _query_id="$2"
     local _trace_id="$3"
-    local _expression="$4"
+    local _query="$4"
     ${CLICKHOUSE_CLIENT} "${@:5}" \
         --opentelemetry-traceparent "00-$_trace_id-0000000000000073-01" \
         --query_id "$_query_id" \
-        -q "select x, count($_expression) from t_dp_otel_dag group by x format Null
+        -q "$_query
             settings make_distributed_plan = 1, enable_parallel_replicas = 0,
                 distributed_plan_execute_locally = $_execute_locally,
                 distributed_plan_fallback_to_local_execution = 0,
                 distributed_plan_default_shuffle_join_bucket_count = 2,
                 distributed_plan_default_reader_bucket_count = 2,
                 distributed_plan_max_rows_to_broadcast = 0, max_rows_to_group_by = 0" 2>/dev/null
+}
+
+# $1 - execute_locally, $2 - query id, $3 - trace id, $4 - the expression to aggregate, $5... - extra client arguments.
+function run_query
+{
+    run_traced_query "$1" "$2" "$3" "select x, count($4) from t_dp_otel_dag group by x format Null" "${@:5}"
+}
+
+# 1 if an execution or stage span of the trace ends after the initiator's `query` span, which contains them,
+# 0 if none does, -1 while the `query` span is not flushed yet. They end when the execution stops, not when
+# the pipeline is destroyed, so it is 0.
+function spans_ending_after_query_span
+{
+    local _trace_id="$1"
+    local _query_id="$2"
+    ${CLICKHOUSE_CLIENT} -q "
+        with UUIDNumToString(toFixedString(unhex('$_trace_id'), 16)) as t,
+            operation_name = 'query' and attribute['clickhouse.query_id'] = '$_query_id' as is_query_span
+        select if(countIf(is_query_span) = 0, -1,
+            toInt8(maxIf(finish_time_us, operation_name in ('DistributedPlanExecutor::execute', 'DistributedPlanStage::execute'))
+                > maxIf(finish_time_us, is_query_span)))
+        from system.opentelemetry_span_log
+        where finish_date >= yesterday() and trace_id = t"
 }
 
 # The span ids of the `DistributedPlanExecutor::execute` spans of the trace, as a comma-separated
@@ -202,7 +225,7 @@ function run_check
     local _label="$6"
     local _check_stage_ends="${7:-0}"
 
-    local _query_id="$CLICKHOUSE_TEST_UNIQUE_NAME-$_execute_locally-$_execution_status"
+    local _query_id="$CLICKHOUSE_TEST_UNIQUE_NAME-${_label// /_}"
     local _trace_id
     _trace_id=$(${CLICKHOUSE_CLIENT} -q "select lower(hex(generateUUIDv4()))")
     run_query "$_execute_locally" "$_query_id" "$_trace_id" "$_expression" "${@:8}"
@@ -235,6 +258,7 @@ function run_check
     fi
     # Every stage span of the trace must be a well-formed child of the execution span: exact.
     echo "$_label: stage spans outside the execution span: ${_counts[2]:-?}"
+    echo "$_label: spans ending after the query span: $(spans_ending_after_query_span "$_trace_id" "$_query_id")"
     if [[ $_check_stage_ends -eq 1 ]]; then
         echo "$_label: task spans ending after their stage span: $(tasks_ending_after_their_stage "$_trace_id")"
     fi
@@ -246,7 +270,40 @@ run_check 1 "" "OK" "'OK'" "1 1" "local execution" 1
 # A task fails: the execution span records the failure. The stages that finished before it are OK,
 # the others are left UNSET: the failure is on the execution span, not on a stage.
 run_check 0 "throwIf(x = 5, 'injected task failure')" "ERROR" "'OK', 'UNSET'" "1 1" "failing task"
-run_check 1 "sleep(3)" "ERROR" "'OK', 'UNSET'" "1 1" "timeout" 0 --max_execution_time 2.5
+# The query stops on its time limit while every stage still waits for the first one: no stage finished.
+run_check 1 "sleep(3)" "ERROR" "'UNSET'" "1 1" "timeout" 0 --max_execution_time 2.5
 run_check 0 "x" "OK" "'OK'" "1 1" "secondary query" 0 --query_kind secondary_query
+
+# The last stage fails after `stage_0` has finished, while nobody looked at `stage_0` yet: its span is still OK,
+# ending with its last task.
+# $1 - execute_locally, $2 - label for the output.
+function check_stage_finished_before_failure
+{
+    local _execute_locally="$1"
+    local _label="$2"
+    local _query_id="$CLICKHOUSE_TEST_UNIQUE_NAME-${_label// /_}"
+    local _trace_id
+    _trace_id=$(${CLICKHOUSE_CLIENT} -q "select lower(hex(generateUUIDv4()))")
+    run_traced_query "$_execute_locally" "$_query_id" "$_trace_id" \
+        "select throwIf(sum(x) > sleepEachRow(0.5), 'injected failure of the last stage') from t_dp_otel_dag format Null"
+
+    local _status="" _late=""
+    for _retry in {1..30}; do
+        ${CLICKHOUSE_CLIENT} -q "system flush logs opentelemetry_span_log"
+        _status=$(${CLICKHOUSE_CLIENT} -q "
+            with UUIDNumToString(toFixedString(unhex('$_trace_id'), 16)) as t
+            select status_code from system.opentelemetry_span_log
+            where finish_date >= yesterday() and trace_id = t
+                and operation_name = 'DistributedPlanStage::execute' and attribute['clickhouse.distributed.stage'] = 'stage_0'")
+        _late=$(spans_ending_after_query_span "$_trace_id" "$_query_id")
+        [[ -n "$_status" && "$_late" != "-1" ]] && break
+        sleep 1
+    done
+    echo "$_label: stage_0: ${_status:-missing}"
+    echo "$_label: spans ending after the query span: $_late"
+}
+
+check_stage_finished_before_failure 0 "failing last stage"
+check_stage_finished_before_failure 1 "failing last stage, local execution"
 
 ${CLICKHOUSE_CLIENT} -q "drop table t_dp_otel_dag"

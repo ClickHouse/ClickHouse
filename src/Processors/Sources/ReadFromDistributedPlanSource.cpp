@@ -30,7 +30,7 @@ void ReadFromDistributedPlanSource::cleanupLocked()
     /// failure, if any, and the result reader reports one it records later.
     SCOPE_EXIT(cancellation->markExecutionFinished());
     if (distributed_query_executor)
-        distributed_query_executor->cleanup();
+        distributed_query_executor->stop();
 }
 
 std::optional<Chunk> ReadFromDistributedPlanSource::tryGenerate()
@@ -129,9 +129,9 @@ void ReadFromDistributedPlanSource::onCancel() noexcept
     cancellation->cancel();
     try
     {
-        /// Stopped by `max_execution_time`: record the timeout, as `tryGenerate` would, unless a failure is recorded (it, or the task
-        /// failure that outranks it, is the root cause). Not a kill's exception (`KILL QUERY`, the client's Cancel): a cancellation.
-        if (query_status && !cancellation->getFailure())
+        /// Stopped by `max_execution_time`: record the timeout, ranked like `tryGenerate` records it, so it replaces only a
+        /// lower-ranked failure recorded before. Not a kill's exception (`KILL QUERY`, the client's Cancel): a cancellation.
+        if (query_status)
             query_status->checkTimeLimit();
     }
     catch (...)
