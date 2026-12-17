@@ -86,7 +86,7 @@ public:
             }
 
             auto block = MergeTreeIndexGranuleText::readPostingsBlock(
-                postings_stream, state, token_info, block_idx, serialization, index_id);
+                [this]() -> MergeTreeReaderStream & { return postings_stream; }, state, token_info, block_idx, serialization, index_id);
 
             if (block)
                 postings |= *block;

@@ -1664,7 +1664,9 @@ bool MergeTreeDataSelectExecutor::analyzeSinglePart(
                     params.use_skip_indexes_for_disjunctions,
                     partial_eval_results,
                     params.query_status,
-                    log);
+                    log,
+                    /*prefetch_budget=*/ nullptr,
+                    /*prefetched_reader=*/ nullptr);
 
                 if (ranges.ranges.getNumberOfMarks() < total_granules)
                     stats.used_skip_indexes[index_idx] = true;
@@ -3561,6 +3563,44 @@ MarkRanges MergeTreeDataSelectExecutor::markRangesFromPKRange(
     return res;
 }
 
+/// The marks of the skip index that cover `ranges` of the part.
+static MarkRanges getSkipIndexRanges(const MarkRanges & ranges, size_t skip_index_granularity)
+{
+    MarkRanges index_ranges;
+    for (const auto & range : ranges)
+    {
+        /// The end rounds up without forming the sum, which wraps when the granularity is close to the maximum of size_t.
+        MarkRange index_range(
+                range.begin / skip_index_granularity,
+                range.end / skip_index_granularity + (range.end % skip_index_granularity != 0));
+        index_ranges.push_back(index_range);
+    }
+    return index_ranges;
+}
+
+std::unique_ptr<MergeTreeIndexReader> MergeTreeDataSelectExecutor::createSkipIndexReader(
+    MergeTreeIndexPtr index_helper,
+    const MergeTreeDataPartInfoForReaderPtr & part_info,
+    const MarkRanges & ranges,
+    const MergeTreeReaderSettings & reader_settings,
+    MarkCache * mark_cache,
+    UncompressedCache * uncompressed_cache,
+    VectorSimilarityIndexCache * vector_similarity_index_cache,
+    IndexPrefetchBudget * prefetch_budget)
+{
+    const size_t skip_index_granularity = index_helper->index.granularity;
+    return std::make_unique<MergeTreeIndexReader>(
+        index_helper, part_info,
+        part_info->getIndexGranularity().getMarksCountForSkipIndex(skip_index_granularity),
+        getSkipIndexRanges(ranges, skip_index_granularity),
+        mark_cache,
+        uncompressed_cache,
+        vector_similarity_index_cache,
+        reader_settings,
+        /*interruptible_marks_read=*/ true,
+        prefetch_budget);
+}
+
 std::pair<MarkRanges, RangesInDataPartReadHints> MergeTreeDataSelectExecutor::filterMarksUsingIndex(
     MergeTreeIndexPtr index_helper,
     MergeTreeIndexConditionPtr condition,
@@ -3576,7 +3616,9 @@ std::pair<MarkRanges, RangesInDataPartReadHints> MergeTreeDataSelectExecutor::fi
     bool use_skip_indexes_for_disjunctions,
     PartialDisjunctionResult & partial_disjunction_result,
     const QueryStatusPtr & query_status,
-    LoggerPtr log)
+    LoggerPtr log,
+    IndexPrefetchBudget * prefetch_budget,
+    MergeTreeIndexReader * prefetched_reader)
 {
     if (!index_helper->getDeserializedFormat(*part_info, index_helper->getFileName()))
     {
@@ -3607,25 +3649,13 @@ std::pair<MarkRanges, RangesInDataPartReadHints> MergeTreeDataSelectExecutor::fi
         return {ranges, in_read_hints};
     }
 
-    MarkRanges index_ranges;
-    for (const auto & range : ranges)
-    {
-        /// The end rounds up without forming the sum, which wraps when the granularity is close to the maximum of size_t.
-        MarkRange index_range(
-                range.begin / skip_index_granularity,
-                range.end / skip_index_granularity + (range.end % skip_index_granularity != 0));
-        index_ranges.push_back(index_range);
-    }
+    MarkRanges index_ranges = getSkipIndexRanges(ranges, skip_index_granularity);
 
-    MergeTreeIndexReader reader(
-        index_helper, part_info,
-        index_granularity.getMarksCountForSkipIndex(skip_index_granularity),
-        index_ranges,
-        mark_cache,
-        uncompressed_cache,
-        vector_similarity_index_cache,
-        reader_settings,
-        /*interruptible_marks_read=*/ true);
+    std::unique_ptr<MergeTreeIndexReader> own_reader;
+    if (!prefetched_reader)
+        own_reader = createSkipIndexReader(
+            index_helper, part_info, ranges, reader_settings, mark_cache, uncompressed_cache, vector_similarity_index_cache, prefetch_budget);
+    MergeTreeIndexReader & reader = prefetched_reader ? *prefetched_reader : *own_reader;
 
     MarkRanges res;
     size_t ranges_size = ranges.size();
@@ -4005,7 +4035,8 @@ MergeTreeIndexBulkGranulesMinMaxPtr MergeTreeDataSelectExecutor::getMinMaxIndexG
             uncompressed_cache,
             vector_similarity_index_cache,
             reader_settings,
-            /*interruptible_marks_read=*/ true);
+            /*interruptible_marks_read=*/ true,
+            /*prefetch_budget=*/ nullptr);
 
     auto min_max_granules = std::make_shared<MergeTreeIndexBulkGranulesMinMax>(skip_index_minmax->index.name,
                                     skip_index_minmax->index.sample_block, skip_index_granularity, direction,

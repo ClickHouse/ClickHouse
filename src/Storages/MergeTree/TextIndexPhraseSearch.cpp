@@ -4,6 +4,7 @@
 #include <Common/ProfileEvents.h>
 #include <Common/Stopwatch.h>
 #include <IO/ReadBufferFromMemory.h>
+#include <Storages/MergeTree/MergeTreeIndexPrefetch.h>
 #include <Storages/MergeTree/MergeTreeReaderStream.h>
 #include <Storages/MergeTree/TextIndexAnalyzer.h>
 #include <Storages/MergeTree/TextIndexCache.h>
@@ -25,6 +26,7 @@ namespace ProfileEvents
     extern const Event TextIndexPhraseCandidates;
     extern const Event TextIndexPhraseSearches;
     extern const Event TextIndexPhraseCursorSearches;
+    extern const Event TextIndexPositionsPrefetches;
 }
 
 namespace DB
@@ -306,32 +308,76 @@ std::optional<TextIndexPhraseTokens> TextIndexPhraseTokens::resolve(
 namespace
 {
 
-/// Reads the directory of the token's positions, and keeps the stream for its blocks, which follow the directory.
-TextIndexTokenPositions readTokenPositions(
-    const TextIndexPhraseSources & sources, const TokenPostingsInfo & token_info, UInt64 expected_num_docs)
+/// Opens the stream of the token's positions, placed at their directory.
+std::unique_ptr<MergeTreeReaderStream> openTokenPositionsStream(const TextIndexPositionsFile & positions_file, const TokenPostingsInfo & token_info)
 {
-    TextIndexTokenPositions positions;
-    if (token_info.header & PostingsSerialization::Flags::EmbeddedPositions)
-    {
-        ReadBufferFromMemory in(token_info.embedded_positions.data(), token_info.position_bytes);
-        positions.directory = TextIndexBlockedPositionsCodec::readDirectory(in, 0, expected_num_docs, token_info.position_bytes);
-        positions.directory.embedded = token_info.embedded_positions;
-        positions.directory.embedded_size = token_info.position_bytes;
-        return positions;
-    }
-
-    positions.stream = sources.positions_file.openStream();
-    auto & stream = *positions.stream;
+    auto stream = positions_file.openStream();
 
     /// Checked before seeking: an offset outside the stream would leave the buffer out of range.
-    validateTokenPositions(token_info, stream.getFileSize());
+    validateTokenPositions(token_info, stream->getFileSize());
 
     /// The stream reads no further than the token's positions: a remote read requests only them,
     /// and is not cut short by a seek to another token.
-    stream.getDataBuffer()->setReadUntilPosition(token_info.position_offset + token_info.position_bytes);
-    stream.seekToMark({token_info.position_offset, 0});
-    positions.directory = TextIndexBlockedPositionsCodec::readDirectory(
-        *stream.getDataBuffer(), token_info.position_offset, expected_num_docs, token_info.position_bytes);
+    stream->getDataBuffer()->setReadUntilPosition(token_info.position_offset + token_info.position_bytes);
+    stream->seekToMark({token_info.position_offset, 0});
+    return stream;
+}
+
+/// Reads the directories of the unique tokens in their order, and keeps the stream of each token for its blocks,
+/// which follow the directory. While one directory is read, the next stored ones are prefetched on the streams of their tokens.
+std::vector<TextIndexTokenPositions> readTokenPositions(
+    const TextIndexPhraseTokens & phrase, const std::vector<TextIndexPostingsRankCursor> & cursors, const TextIndexPhraseSources & sources)
+{
+    const size_t num_tokens = phrase.unique_infos.size();
+    std::vector<TextIndexTokenPositions> positions(num_tokens);
+
+    /// All streams are opened before any prefetch, so the offsets of all tokens are checked first.
+    std::vector<size_t> stored_tokens;
+    for (size_t u = 0; u < num_tokens; ++u)
+    {
+        const auto & token_info = *phrase.unique_infos[u];
+        if (token_info.header & PostingsSerialization::Flags::EmbeddedPositions)
+        {
+            ReadBufferFromMemory in(token_info.embedded_positions.data(), token_info.position_bytes);
+            positions[u].directory = TextIndexBlockedPositionsCodec::readDirectory(in, 0, cursors[u].numDocuments(), token_info.position_bytes);
+            positions[u].directory.embedded = token_info.embedded_positions;
+            positions[u].directory.embedded_size = token_info.position_bytes;
+        }
+        else
+        {
+            positions[u].stream = openTokenPositionsStream(sources.positions_file, token_info);
+            stored_tokens.push_back(u);
+        }
+    }
+
+    /// A prefetch is counted in the budget from its start until the read of its directory.
+    const size_t window = sources.prefetch_budget ? std::max<size_t>(sources.max_parallel_reads, 1) : 1;
+    std::vector<IndexPrefetchSlot> slots(stored_tokens.size());
+
+    for (size_t i = 0; i < stored_tokens.size(); ++i)
+    {
+        slots[i].reset();
+
+        for (size_t next = i + 1; next < std::min(stored_tokens.size(), i + window); ++next)
+        {
+            if (slots[next])
+                continue;
+
+            auto slot = sources.prefetch_budget->tryAcquire(/*share=*/ 1);
+            if (!slot)
+                break;
+
+            positions[stored_tokens[next]].stream->getDataBuffer()->prefetch(sources.priority);
+            slots[next] = std::move(slot);
+            ProfileEvents::increment(ProfileEvents::TextIndexPositionsPrefetches);
+        }
+
+        const size_t u = stored_tokens[i];
+        const auto & token_info = *phrase.unique_infos[u];
+        positions[u].directory = TextIndexBlockedPositionsCodec::readDirectory(
+            *positions[u].stream->getDataBuffer(), token_info.position_offset, cursors[u].numDocuments(), token_info.position_bytes);
+    }
+
     return positions;
 }
 
@@ -439,12 +485,9 @@ std::shared_ptr<TextIndexPhraseStream> TextIndexPhraseStream::create(const TextS
     {
         /// The directory must hold as many documents as the cursor's checked posting list, which bounds every rank.
         Stopwatch directory_watch;
-        stream->positions.reserve(num_tokens);
-        for (size_t u = 0; u < num_tokens; ++u)
-        {
-            stream->positions.push_back(readTokenPositions(sources, *phrase->unique_infos[u], cursors[u].numDocuments()));
-            stream->stats.blocks_total += stream->positions.back().directory.numBlocks();
-        }
+        stream->positions = readTokenPositions(*phrase, cursors, sources);
+        for (const auto & token_positions : stream->positions)
+            stream->stats.blocks_total += token_positions.directory.numBlocks();
         stream->stats.directory_us = directory_watch.elapsedMicroseconds();
         sortCursorsForIntersection(leapfrog_cursors);
     }

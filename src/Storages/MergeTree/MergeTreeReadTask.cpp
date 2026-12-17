@@ -394,6 +394,16 @@ void MergeTreeReadTask::initializeIndexReader(const MergeTreeIndexBuildContextPt
         part_rows = &lazy_materializing_rows->rows_in_parts[getInfo().part_index_in_query];
     }
 
+    /// The text index readers prefetch large posting lists and positions within the budget of the reading step.
+    if (index_build_context && index_build_context->prefetch_budget)
+    {
+        for (auto & reader : readers.prewhere)
+        {
+            if (auto * text_reader = dynamic_cast<MergeTreeReaderTextIndex *>(reader.get()))
+                text_reader->setPrefetchBudget(index_build_context->prefetch_budget);
+        }
+    }
+
     /// Pass pre-computed text index granules to prewhere readers.
     /// The granules were captured during filterMarksUsingIndex in MergeTreeSkipIndexReader::read.
     if (index_read_result && index_read_result->skip_index_read_result)

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Common/PODArray.h>
+#include <Common/Priority.h>
 #include <Storages/MergeTree/MergeTreeIndicesSerialization.h>
 #include <Storages/MergeTree/TextIndexBlockedPositionsCodec.h>
 #include <Storages/MergeTree/TextIndexPostingsRankCursor.h>
@@ -19,6 +20,7 @@ namespace DB
 
 class MergeTreeReaderStream;
 class TextIndexPostingsCache;
+class IndexPrefetchBudget;
 struct MergeTreeReaderSettings;
 
 /// Candidate-driven phrase matching over blocked positions.
@@ -152,6 +154,11 @@ struct TextIndexPhraseSources
     PostingsSerialization & postings_serialization;
     TextIndexPostingsCache * postings_cache;
     const TextIndexPositionsFile & positions_file;
+    /// The directories of up to `max_parallel_reads` tokens are read at once: while one is read,
+    /// the next ones are prefetched on the streams of their tokens. Without a budget nothing is prefetched.
+    size_t max_parallel_reads = 1;
+    IndexPrefetchBudget * prefetch_budget = nullptr;
+    Priority priority = {};
 };
 
 /// The phrase search of one query in one part, kept across windows like the lazy cursors: each window intersects

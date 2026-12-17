@@ -401,6 +401,7 @@ struct TextIndexSerialization
 using TokenToPostingsMap = absl::flat_hash_map<String, PostingListPtr>;
 
 class TextIndexAnalyzer;
+class IndexStreamsWindow;
 
 /// Text index granule created on reading of the index.
 struct MergeTreeIndexGranuleText final : public IMergeTreeIndexGranule
@@ -415,6 +416,10 @@ public:
     void deserializeBinary(ReadBuffer & istr, MergeTreeIndexVersion version) override;
     void deserializeBinaryWithMultipleStreams(MergeTreeIndexInputStreams & streams, MergeTreeIndexDeserializationState & state) override;
 
+    /// Reads the header if it is not cached, then starts the first dictionary blocks of the tokens missing in the tokens
+    /// cache and the postings of the cached ones.
+    std::vector<IndexPrefetchSlot> prefetchWithMultipleStreams(MergeTreeIndexInputStreams & streams, const MergeTreeIndexDeserializationState & state, Priority priority) override;
+
     [[nodiscard]] bool empty() const override { return is_empty; }
     [[nodiscard]] size_t memoryUsageBytes() const override;
 
@@ -427,8 +432,9 @@ public:
     [[nodiscard]] MergeTreeTextIndexSerializationVersion getSerializationVersion() const { return serialization_version; }
     [[nodiscard]] UInt8 getPositionsCodec() const { return positions_codec; }
 
+    /// `get_stream` is called only on a miss of the postings cache, and returns the stream positioned at the block.
     static PostingListPtr readPostingsBlock(
-        MergeTreeIndexReaderStream & stream,
+        const std::function<MergeTreeIndexReaderStream &()> & get_stream,
         MergeTreeIndexDeserializationState & state,
         const TokenPostingsInfo & token_info,
         size_t block_idx,
@@ -437,9 +443,9 @@ public:
 
 private:
     /// Reads dictionary blocks and analyzes them for tokens.
-    void analyzeDictionaryForTokens(const DictionarySparseIndex & sparse_index, MergeTreeIndexReaderStream & dictionary_stream, MergeTreeIndexDeserializationState & state);
+    void analyzeDictionaryForTokens(const DictionarySparseIndex & sparse_index, MergeTreeIndexDeserializationState & state);
     /// Reads dictionary blocks and analyzes them for patterns.
-    void analyzeDictionaryForPatterns(const DictionarySparseIndex & sparse_index, MergeTreeIndexReaderStream & dictionary_stream, MergeTreeIndexDeserializationState & state);
+    void analyzeDictionaryForPatterns(const DictionarySparseIndex & sparse_index, MergeTreeIndexDeserializationState & state);
     /// Fills tokens and their infos from the cache.
     /// Returns tokens that are not in the cache and need to be read from the dictionary file.
     std::vector<String> fillTokensFromCache(MergeTreeIndexDeserializationState & state);
@@ -447,6 +453,17 @@ private:
     /// Reads the single-segment posting lists of the needed tokens and folds them into the analyzer.
     /// Opens the postings stream itself, once the tokens are known, with a buffer that fits the largest of the lists.
     void analyzePostings(PostingsSerialization & postings_serialization, MergeTreeIndexDeserializationState & state);
+
+    /// The streams of the dictionary and of the postings, created on first use and released at the end of the analysis.
+    /// The reads of a window have `priority`.
+    IndexStreamsWindow & getDictionaryWindow(const MergeTreeIndexDeserializationState & state, Priority priority);
+    IndexStreamsWindow & getPostingsWindow(const MergeTreeIndexDeserializationState & state, Priority priority);
+
+    /// Starts the reads of the single-segment posting lists of `tokens` that the analysis will read, rarest first.
+    void prefetchPostings(std::vector<std::pair<std::string_view, TokenPostingsInfoPtr>> tokens, const MergeTreeIndexDeserializationState & state, size_t share);
+
+    /// Whether the postings of the token are read by `analyzePostings`.
+    [[nodiscard]] bool needsPostingsRead(std::string_view token, const TokenPostingsInfo & token_info) const;
 
     bool is_empty = true;
     MergeTreeIndexTextParams params;
@@ -462,6 +479,11 @@ private:
     MergeTreeTextIndexSerializationVersion serialization_version = MergeTreeTextIndexSerializationVersion::V0_Initial;
     /// Positions on-disk codec persisted in the header.
     UInt8 positions_codec = 0;
+
+    std::unique_ptr<IndexStreamsWindow> dictionary_window;
+    std::unique_ptr<IndexStreamsWindow> postings_window;
+    /// The buffer of a new postings stream: it fits the largest single-segment list known so far.
+    size_t postings_buffer_size = 0;
 };
 
 /// Text index granule created on writing of the index.

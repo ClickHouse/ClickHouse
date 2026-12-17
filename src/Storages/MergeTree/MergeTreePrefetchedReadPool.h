@@ -1,7 +1,9 @@
 #pragma once
 #include <Storages/MergeTree/MergeTreeReadPoolBase.h>
+#include <Common/DequeWithMemoryTracking.h>
 #include <Common/threadPoolCallbackRunner.h>
 #include <Common/ThreadPool_fwd.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <IO/AsyncReadCounters.h>
 #include <boost/heap/priority_queue.hpp>
 #include <queue>
@@ -45,6 +47,10 @@ public:
     static bool checkReadMethodAllowed(LocalFSReadMethod method);
     static bool checkReadMethodAllowed(RemoteFSReadMethod method);
 
+    /// With it, the pool requests the beginning of the skip index of each part before a thread takes its first task,
+    /// see `MergeTreeIndexBuildContext::prefetchIndexReadResult`.
+    void setIndexBuildContext(MergeTreeIndexBuildContextPtr build_context) { index_build_context = std::move(build_context); }
+
 private:
     struct PartStatistic
     {
@@ -63,7 +69,10 @@ private:
     {
     public:
         PrefetchedReaders(
-            ThreadPool & pool, MergeTreeReadTask::Readers readers_, Priority priority_, MergeTreePrefetchedReadPool & read_prefetch);
+            ThreadPool & pool,
+            MergeTreeReadTask::Readers readers_,
+            Priority priority_,
+            MergeTreePrefetchedReadPool & read_prefetch);
 
         /// Refining constructor: runs "refine the task ranges, create readers, prefetch" as a
         /// single job in the prefetch thread pool, so that ranges dropped by the refiner are
@@ -128,6 +137,12 @@ private:
     void createPrefetchedReadersForTask(ThreadTask & task);
     std::function<void()> createPrefetchedTask(IMergeTreeReader * reader, Priority priority);
 
+    /// The look-ahead of the skip indexes does not depend on which tasks the prefetch admits: it covers the parts of all
+    /// tasks, in the order the threads take them, and keeps as many started ahead of the threads as half the prefetch limit.
+    void fillIndexLookAhead();
+    /// Called with the part of a task that a thread takes, then starts the look-ahead of the next parts up to the limit.
+    void continueIndexLookAhead(std::optional<size_t> taken_part_index);
+
     /// Returns a raw thread task to steal (the caller resolves it into a read task
     /// outside of the mutex), or nullptr if there is nothing to steal.
     ThreadTaskPtr stealTask(size_t thread);
@@ -136,6 +151,7 @@ private:
     static std::string dumpTasks(const TasksPerThread & tasks);
 
     RuntimeDataflowStatisticsCacheUpdaterPtr updater;
+    MergeTreeIndexBuildContextPtr index_build_context;
 
     mutable std::mutex mutex;
     ThreadPool & prefetch_threadpool;
@@ -145,6 +161,25 @@ private:
     std::priority_queue<TaskHolder> prefetch_queue; /// the smallest on top
     bool started_prefetches = false;
     LoggerPtr log;
+
+    struct IndexLookAheadPart
+    {
+        MergeTreeReadTaskInfoPtr read_info;
+        Priority priority;
+    };
+
+    enum class IndexLookAheadState : uint8_t
+    {
+        Queued,
+        Started,
+        Taken,
+    };
+
+    /// Under `mutex`, by `part_index_in_query`.
+    DequeWithMemoryTracking<IndexLookAheadPart> index_look_ahead_queue;
+    UnorderedMapWithMemoryTracking<size_t, IndexLookAheadState> index_look_ahead_states;
+    size_t index_look_ahead_started = 0;
+    size_t index_look_ahead_limit = 0;
 
     /// A struct which allows to track max number of tasks which were in the
     /// threadpool simultaneously (similar to CurrentMetrics, but the result
@@ -166,6 +201,9 @@ private:
 
         std::shared_ptr<AsyncReadCounters> counters;
     };
+
+    /// Last: destroyed first, it waits for the look-ahead jobs, which capture all they use by value.
+    ThreadPoolCallbackRunnerLocal<void> index_look_ahead_runner;
 };
 
 }
