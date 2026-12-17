@@ -6,6 +6,7 @@
 #include <Common/StringUtils.h>
 #include <Formats/CapnProtoSchemaSyntax.h>
 #include <Formats/CapnProtoStructLayout.h>
+#include <Formats/FormatSchemaFile.h>
 #include <IO/ReadBufferFromFile.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
@@ -418,306 +419,11 @@ void checkOrdinal(UInt32 ordinal, UInt32 & expected_ordinal, const SourceFile & 
     ++expected_ordinal;
 }
 
-/// It reads the files and compiles the declarations, with the layout of the structs, at once in `compile`.
-/// The structs with the values of the parameters of generic declarations are created afterwards,
-/// when they are asked for, see `IStructFieldsSource`. Nothing is read or checked at that time.
-class Compiler final : public IStructFieldsSource
+/// The numbers of the types and the functions that create the types. Both the compilation of the declarations
+/// and the creation of the structs create types, so it is a base of `Compiler` and of `Instantiation`.
+class TypeBuilder
 {
-public:
-    Compiler(const String & schema_directory_, SchemaStorage & storage_) : schema_directory(schema_directory_), storage(storage_) { }
-
-    const StructSchema & compile(const String & schema_path, const std::optional<String> & schema_content, const String & message_name)
-    {
-        SourceFile * file = nullptr;
-        if (auto path = resolvePath({}, schema_path))
-            file = schema_content ? &addFile(*path, *schema_content) : tryLoadFile(*path);
-
-        if (!file)
-            throw Exception(
-                ErrorCodes::FILE_DOESNT_EXIST,
-                "Cannot open CapnProto schema, file {} doesn't exists",
-                (std::filesystem::path(schema_directory) / schema_path).string());
-
-        /// Check the whole file, and not only the types the message refers to.
-        compileTree(*file->root);
-
-        MeaningPtr message;
-        if (auto it = file->root->nested.find(message_name); it != file->root->nested.end())
-        {
-            message = makeNode(*it->second, {});
-        }
-        else if (auto alias = file->root->aliases.find(message_name); alias != file->root->aliases.end())
-        {
-            auto target = resolveAlias(*file->root, alias->second);
-            if (target->kind == Meaning::Kind::Node)
-                message = target;
-        }
-
-        if (!message)
-            throw Exception(ErrorCodes::CANNOT_PARSE_CAPN_PROTO_SCHEMA, "CapnProto schema doesn't contain message with name {}", message_name);
-
-        if (message->node->declaration->kind != Declaration::Kind::Struct)
-            throw Exception(
-                ErrorCodes::CANNOT_PARSE_CAPN_PROTO_SCHEMA,
-                "The declaration with name {} in CapnProto schema is not a struct, so it cannot be used as a message",
-                message_name);
-
-        compileDependencies(*message);
-        return *getStruct(*message->node, message->bindings);
-    }
-
-    void fillFields(const StructSchema & schema) override
-    {
-        auto it = unfilled_structs.find(&schema);
-        if (it == unfilled_structs.end())
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "Struct {} of CapnProto schema is not known to the compiler of its schema", schema.name);
-
-        const StructInstance & instance = *it->second.instance;
-        const CompiledGroup & group = instance.node->compiled_struct.groups[it->second.group];
-
-        VectorWithMemoryTracking<Field> fields;
-        fields.reserve(group.members.size());
-        for (const auto & member : group.members)
-        {
-            Field & field = fields.emplace_back();
-            field.name = member.name;
-            field.index = static_cast<UInt32>(fields.size() - 1);
-            field.offset = member.offset;
-            field.discriminant = member.discriminant;
-            if (member.group)
-                field.type = Type{.kind = TypeKind::Struct, .struct_schema = instance.schemas[*member.group]};
-            else
-                field.type = materialize(*substitute(member.type, instance.bindings));
-        }
-
-        instance.schemas[it->second.group]->setFields(std::move(fields));
-        unfilled_structs.erase(it);
-    }
-
-    /// Finds what a type expression stands for in a declaration.
-    MeaningPtr resolve(const Expression & expression, Node & scope)
-    {
-        checkSchemaStackSize();
-        if (++resolution_depth > max_schema_nesting_depth)
-            throwSchemaIsNestedTooDeeply();
-        SCOPE_EXIT({ --resolution_depth; });
-
-        const SourceFile & file = *scope.file;
-        switch (expression.kind)
-        {
-            case Expression::Kind::Value:
-                throwError(file, expression.line, "Expected name.");
-            case Expression::Kind::RelativeName:
-                return lookup(expression, scope);
-            case Expression::Kind::AbsoluteName:
-            {
-                if (auto result = findMember(*file.root, expression.name, {}))
-                    return result;
-                throwError(file, expression.line, fmt::format("Not defined: {}", expression.name));
-            }
-            case Expression::Kind::Import:
-            {
-                SourceFile * imported = nullptr;
-                bool is_absolute = expression.name.starts_with('/');
-                std::string_view directory;
-                if (auto pos = file.path.rfind('/'); !is_absolute && pos != String::npos)
-                    directory = std::string_view(file.path).substr(0, pos);
-
-                if (auto path = resolvePath(directory, expression.name))
-                    imported = tryLoadFile(*path);
-
-                if (!imported)
-                    throwError(file, expression.line, fmt::format("Import failed: {}", expression.name));
-                return makeNode(*imported->root, {});
-            }
-            case Expression::Kind::Member:
-            {
-                auto base = resolve(*expression.base, scope);
-                if (base->kind == Meaning::Kind::Node)
-                    if (auto result = findMember(*base->node, expression.name, base->bindings))
-                        return result;
-                throwError(file, expression.line, fmt::format("'{}' has no member named '{}'", toString(*expression.base), expression.name));
-            }
-            case Expression::Kind::Application:
-                return apply(expression, scope);
-        }
-    }
-
-    /// Checks that it can be the type of a field.
-    void validateType(const Meaning & meaning, const Expression & source, const SourceFile & file)
-    {
-        checkSchemaStackSize();
-
-        switch (meaning.kind)
-        {
-            case Meaning::Kind::Parameter:
-                return;
-            case Meaning::Kind::Builtin:
-            {
-                if (meaning.builtin == Builtin::Object)
-                    throwError(file, source.line, "As of Cap'n Proto 0.4, 'Object' has been renamed to 'AnyPointer'.");
-
-                if (meaning.builtin == Builtin::List)
-                {
-                    if (!meaning.element)
-                        throwError(file, source.line, "'List' requires exactly one parameter.");
-
-                    validateType(*meaning.element, source, file);
-
-                    if (meaning.element->kind == Meaning::Kind::Builtin && meaning.element->builtin == Builtin::AnyPointer)
-                        throwError(file, source.line, "'List(AnyPointer)' is not supported.");
-                    if (meaning.element->kind == Meaning::Kind::Builtin && meaning.element->builtin == Builtin::AnyStruct)
-                        throwError(file, source.line, "'List(AnyStruct)' is not supported.");
-                }
-                return;
-            }
-            case Meaning::Kind::Node:
-            {
-                switch (meaning.node->declaration->kind)
-                {
-                    case Declaration::Kind::Enum:
-                    case Declaration::Kind::Struct:
-                    case Declaration::Kind::Interface:
-                        return;
-                    default:
-                        throwError(file, source.line, fmt::format("'{}' is not a type.", toString(source)));
-                }
-            }
-        }
-    }
-
-private:
-    /// A struct with the values of the parameters of generic declarations.
-    struct StructInstance
-    {
-        Node * node = nullptr;
-        Bindings bindings;
-        /// The struct itself and its groups, in the order of `CompiledStruct::groups`.
-        VectorWithMemoryTracking<StructSchema *> schemas;
-    };
-
-    /// A struct or a group of a struct which has no fields yet.
-    struct UnfilledStruct
-    {
-        const StructInstance * instance = nullptr;
-        /// The position in `CompiledStruct::groups`.
-        size_t group = 0;
-    };
-
-    static void checkIsCompiled(const Node & node)
-    {
-        if (!node.is_compiled)
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "Declaration {} of CapnProto schema is used before it is compiled", node.declaration->name);
-    }
-
-    /// Compiles the declarations which the type refers to, and the declarations which they refer to, and so on.
-    /// There is a finite number of them, unlike the structs with the values of the parameters:
-    /// the declaration of a generic struct is compiled once, whatever its parameters are.
-    void compileDependencies(const Meaning & type)
-    {
-        /// The types are owned by the caller and by the declarations, which are compiled only once.
-        VectorWithMemoryTracking<const Meaning *> queue;
-        SetWithMemoryTracking<const Meaning *> visited;
-        queue.push_back(&type);
-        while (!queue.empty())
-        {
-            const Meaning & meaning = *queue.back();
-            queue.pop_back();
-
-            if (!visited.insert(&meaning).second)
-                continue;
-
-            if (meaning.element)
-                queue.push_back(meaning.element.get());
-
-            if (meaning.kind != Meaning::Kind::Node)
-                continue;
-
-            for (const auto & [_, arguments] : meaning.bindings)
-                for (const auto & argument : arguments)
-                    queue.push_back(argument.get());
-
-            Node & node = *meaning.node;
-            Declaration::Kind kind = node.declaration->kind;
-            if (kind != Declaration::Kind::Struct && kind != Declaration::Kind::Enum)
-                continue;
-
-            if (std::exchange(node.has_compiled_dependencies, true))
-                continue;
-
-            compileNode(node);
-            for (const auto & group : node.compiled_struct.groups)
-                for (const auto & member : group.members)
-                    if (member.type)
-                        queue.push_back(member.type.get());
-        }
-    }
-
-    SourceFile * tryLoadFile(const String & path)
-    {
-        if (auto it = files.find(path); it != files.end())
-            return &it->second;
-
-        auto full_path = std::filesystem::path(schema_directory) / path;
-        std::error_code error;
-        if (!std::filesystem::is_regular_file(full_path, error))
-            return nullptr;
-
-        String text;
-        {
-            ReadBufferFromFile in(full_path.string());
-            readStringUntilEOF(text, in);
-        }
-
-        return &addFile(path, text);
-    }
-
-    /// A file added with its text is not read from the directory afterwards, also when another file imports it.
-    SourceFile & addFile(const String & path, std::string_view text)
-    {
-        SourceFile & file = files[path];
-        file.path = path;
-        file.syntax = parseSchema(text, path);
-        file.root = &addNode(file.syntax, nullptr, file);
-        return file;
-    }
-
-    Node & addNode(const Declaration & declaration, Node * parent, SourceFile & file)
-    {
-        checkSchemaStackSize();
-
-        Node & node = nodes.emplace_back();
-        node.declaration = &declaration;
-        node.parent = parent;
-        node.file = &file;
-        node.id = nodes.size();
-
-        for (const auto & nested : declaration.nested)
-        {
-            switch (nested.kind)
-            {
-                case Declaration::Kind::Const:
-                case Declaration::Kind::Annotation:
-                case Declaration::Kind::Enum:
-                case Declaration::Kind::Struct:
-                case Declaration::Kind::Interface:
-                {
-                    Node & child = addNode(nested, &node, file);
-                    node.children.push_back(&child);
-                    node.nested.emplace(nested.name, &child);
-                    break;
-                }
-                case Declaration::Kind::Using:
-                    node.aliases.emplace(nested.name, Alias{.declaration = &nested, .is_being_resolved = false, .target = nullptr});
-                    break;
-                default:
-                    break;
-            }
-        }
-
-        return node;
-    }
-
+protected:
     /// A type can be referred to many times inside of another type, and the number of the references can double
     /// with every step: `using B = Pair(A, A); using C = Pair(B, B);` and so on. The types are a graph for this reason,
     /// and not a tree: a type that is referred to many times is one object, and the functions below keep it this way.
@@ -894,6 +600,290 @@ private:
 
         replaced.emplace(meaning.get(), result);
         return result;
+    }
+
+    /// A key for a struct with the values of its parameters. A parameter that is not set is `AnyPointer`.
+    String getStructKey(const Node & node, const Bindings & bindings)
+    {
+        String key = DB::toString(node.id);
+        for (const Node * scope = &node; scope; scope = scope->parent)
+        {
+            size_t parameter_count = scope->declaration->parameters.size();
+            if (!parameter_count)
+                continue;
+
+            key += '(';
+            auto it = bindings.find(scope);
+            for (size_t i = 0; i < parameter_count; ++i)
+            {
+                if (i)
+                    key += ',';
+                bool is_set = it != bindings.end() && i < it->second.size();
+                key += DB::toString(is_set ? it->second[i]->type_id : getTypeId(any_pointer_type_key));
+            }
+            key += ')';
+        }
+        return key;
+    }
+
+    /// The numbers of the types by their keys.
+    static constexpr auto any_pointer_type_key = "*";
+    MapWithMemoryTracking<String, UInt32> type_ids;
+};
+
+/// It reads the files and compiles the declarations, with the layout of the structs, at once in `compile`.
+/// Nothing changes them afterwards: the structs with the values of the parameters of generic declarations
+/// are created by `Instantiation`.
+class Compiler final : public TypeBuilder
+{
+public:
+    explicit Compiler(const String & schema_directory_) : schema_directory(schema_directory_) { }
+
+    /// Returns the message.
+    MeaningPtr compile(
+        const String & schema_path, const std::optional<String> & schema_content, const String & message_name, FormatSchemaFiles & read_files_)
+    {
+        read_files = &read_files_;
+        SCOPE_EXIT({ read_files = nullptr; });
+
+        SourceFile * file = nullptr;
+        if (auto path = resolvePath({}, schema_path))
+            file = schema_content ? &addFile(*path, *schema_content) : tryLoadFile(*path);
+
+        if (!file)
+            throw Exception(
+                ErrorCodes::FILE_DOESNT_EXIST,
+                "Cannot open CapnProto schema, file {} doesn't exists",
+                (std::filesystem::path(schema_directory) / schema_path).string());
+
+        /// Check the whole file, and not only the types the message refers to.
+        compileTree(*file->root);
+
+        MeaningPtr message;
+        if (auto it = file->root->nested.find(message_name); it != file->root->nested.end())
+        {
+            message = makeNode(*it->second, {});
+        }
+        else if (auto alias = file->root->aliases.find(message_name); alias != file->root->aliases.end())
+        {
+            auto target = resolveAlias(*file->root, alias->second);
+            if (target->kind == Meaning::Kind::Node)
+                message = target;
+        }
+
+        if (!message)
+            throw Exception(ErrorCodes::CANNOT_PARSE_CAPN_PROTO_SCHEMA, "CapnProto schema doesn't contain message with name {}", message_name);
+
+        if (message->node->declaration->kind != Declaration::Kind::Struct)
+            throw Exception(
+                ErrorCodes::CANNOT_PARSE_CAPN_PROTO_SCHEMA,
+                "The declaration with name {} in CapnProto schema is not a struct, so it cannot be used as a message",
+                message_name);
+
+        compileDependencies(*message);
+        return message;
+    }
+
+    /// Finds what a type expression stands for in a declaration.
+    MeaningPtr resolve(const Expression & expression, Node & scope)
+    {
+        checkSchemaStackSize();
+        if (++resolution_depth > max_schema_nesting_depth)
+            throwSchemaIsNestedTooDeeply();
+        SCOPE_EXIT({ --resolution_depth; });
+
+        const SourceFile & file = *scope.file;
+        switch (expression.kind)
+        {
+            case Expression::Kind::Value:
+                throwError(file, expression.line, "Expected name.");
+            case Expression::Kind::RelativeName:
+                return lookup(expression, scope);
+            case Expression::Kind::AbsoluteName:
+            {
+                if (auto result = findMember(*file.root, expression.name, {}))
+                    return result;
+                throwError(file, expression.line, fmt::format("Not defined: {}", expression.name));
+            }
+            case Expression::Kind::Import:
+            {
+                SourceFile * imported = nullptr;
+                bool is_absolute = expression.name.starts_with('/');
+                std::string_view directory;
+                if (auto pos = file.path.rfind('/'); !is_absolute && pos != String::npos)
+                    directory = std::string_view(file.path).substr(0, pos);
+
+                if (auto path = resolvePath(directory, expression.name))
+                    imported = tryLoadFile(*path);
+
+                if (!imported)
+                    throwError(file, expression.line, fmt::format("Import failed: {}", expression.name));
+                return makeNode(*imported->root, {});
+            }
+            case Expression::Kind::Member:
+            {
+                auto base = resolve(*expression.base, scope);
+                if (base->kind == Meaning::Kind::Node)
+                    if (auto result = findMember(*base->node, expression.name, base->bindings))
+                        return result;
+                throwError(file, expression.line, fmt::format("'{}' has no member named '{}'", toString(*expression.base), expression.name));
+            }
+            case Expression::Kind::Application:
+                return apply(expression, scope);
+        }
+    }
+
+    /// Checks that it can be the type of a field.
+    void validateType(const Meaning & meaning, const Expression & source, const SourceFile & file)
+    {
+        checkSchemaStackSize();
+
+        switch (meaning.kind)
+        {
+            case Meaning::Kind::Parameter:
+                return;
+            case Meaning::Kind::Builtin:
+            {
+                if (meaning.builtin == Builtin::Object)
+                    throwError(file, source.line, "As of Cap'n Proto 0.4, 'Object' has been renamed to 'AnyPointer'.");
+
+                if (meaning.builtin == Builtin::List)
+                {
+                    if (!meaning.element)
+                        throwError(file, source.line, "'List' requires exactly one parameter.");
+
+                    validateType(*meaning.element, source, file);
+
+                    if (meaning.element->kind == Meaning::Kind::Builtin && meaning.element->builtin == Builtin::AnyPointer)
+                        throwError(file, source.line, "'List(AnyPointer)' is not supported.");
+                    if (meaning.element->kind == Meaning::Kind::Builtin && meaning.element->builtin == Builtin::AnyStruct)
+                        throwError(file, source.line, "'List(AnyStruct)' is not supported.");
+                }
+                return;
+            }
+            case Meaning::Kind::Node:
+            {
+                switch (meaning.node->declaration->kind)
+                {
+                    case Declaration::Kind::Enum:
+                    case Declaration::Kind::Struct:
+                    case Declaration::Kind::Interface:
+                        return;
+                    default:
+                        throwError(file, source.line, fmt::format("'{}' is not a type.", toString(source)));
+                }
+            }
+        }
+    }
+
+private:
+    /// Compiles the declarations which the type refers to, and the declarations which they refer to, and so on.
+    /// There is a finite number of them, unlike the structs with the values of the parameters:
+    /// the declaration of a generic struct is compiled once, whatever its parameters are.
+    void compileDependencies(const Meaning & type)
+    {
+        /// The types are owned by the caller and by the declarations, which are compiled only once.
+        VectorWithMemoryTracking<const Meaning *> queue;
+        SetWithMemoryTracking<const Meaning *> visited;
+        queue.push_back(&type);
+        while (!queue.empty())
+        {
+            const Meaning & meaning = *queue.back();
+            queue.pop_back();
+
+            if (!visited.insert(&meaning).second)
+                continue;
+
+            if (meaning.element)
+                queue.push_back(meaning.element.get());
+
+            if (meaning.kind != Meaning::Kind::Node)
+                continue;
+
+            for (const auto & [_, arguments] : meaning.bindings)
+                for (const auto & argument : arguments)
+                    queue.push_back(argument.get());
+
+            Node & node = *meaning.node;
+            Declaration::Kind kind = node.declaration->kind;
+            if (kind != Declaration::Kind::Struct && kind != Declaration::Kind::Enum)
+                continue;
+
+            if (std::exchange(node.has_compiled_dependencies, true))
+                continue;
+
+            compileNode(node);
+            for (const auto & group : node.compiled_struct.groups)
+                for (const auto & member : group.members)
+                    if (member.type)
+                        queue.push_back(member.type.get());
+        }
+    }
+
+    SourceFile * tryLoadFile(const String & path)
+    {
+        if (auto it = files.find(path); it != files.end())
+            return &it->second;
+
+        auto full_path = std::filesystem::path(schema_directory) / path;
+        auto file = FormatSchemaFile::stat(full_path.string());
+        if (!file)
+            return nullptr;
+        read_files->push_back(std::move(*file));
+
+        String text;
+        {
+            ReadBufferFromFile in(full_path.string());
+            readStringUntilEOF(text, in);
+        }
+
+        return &addFile(path, text);
+    }
+
+    /// A file added with its text is not read from the directory afterwards, also when another file imports it.
+    SourceFile & addFile(const String & path, std::string_view text)
+    {
+        SourceFile & file = files[path];
+        file.path = path;
+        file.syntax = parseSchema(text, path);
+        file.root = &addNode(file.syntax, nullptr, file);
+        return file;
+    }
+
+    Node & addNode(const Declaration & declaration, Node * parent, SourceFile & file)
+    {
+        checkSchemaStackSize();
+
+        Node & node = nodes.emplace_back();
+        node.declaration = &declaration;
+        node.parent = parent;
+        node.file = &file;
+        node.id = nodes.size();
+
+        for (const auto & nested : declaration.nested)
+        {
+            switch (nested.kind)
+            {
+                case Declaration::Kind::Const:
+                case Declaration::Kind::Annotation:
+                case Declaration::Kind::Enum:
+                case Declaration::Kind::Struct:
+                case Declaration::Kind::Interface:
+                {
+                    Node & child = addNode(nested, &node, file);
+                    node.children.push_back(&child);
+                    node.nested.emplace(nested.name, &child);
+                    break;
+                }
+                case Declaration::Kind::Using:
+                    node.aliases.emplace(nested.name, Alias{.declaration = &nested, .is_being_resolved = false, .target = nullptr});
+                    break;
+                default:
+                    break;
+            }
+        }
+
+        return node;
     }
 
     MeaningPtr resolveAlias(Node & owner, Alias & alias)
@@ -1078,7 +1068,7 @@ private:
             return *lhs->ordinal < *rhs->ordinal;
         });
 
-        EnumSchema & schema = storage.enums.emplace_back();
+        EnumSchema & schema = enums.emplace_back();
         schema.name = declaration.name;
         schema.enumerants.reserve(enumerants.size());
 
@@ -1094,129 +1084,16 @@ private:
 
     void compileStruct(Node & node);
 
-    /// A key for a struct with the values of its parameters. A parameter that is not set is `AnyPointer`.
-    String getStructKey(const Node & node, const Bindings & bindings)
-    {
-        String key = DB::toString(node.id);
-        for (const Node * scope = &node; scope; scope = scope->parent)
-        {
-            size_t parameter_count = scope->declaration->parameters.size();
-            if (!parameter_count)
-                continue;
-
-            key += '(';
-            auto it = bindings.find(scope);
-            for (size_t i = 0; i < parameter_count; ++i)
-            {
-                if (i)
-                    key += ',';
-                bool is_set = it != bindings.end() && i < it->second.size();
-                key += DB::toString(is_set ? it->second[i]->type_id : getTypeId(any_pointer_type_key));
-            }
-            key += ')';
-        }
-        return key;
-    }
-
-    /// Returns the struct with the values of the parameters. The struct and its groups have no fields yet:
-    /// they are filled when they are asked for, see `fillFields`.
-    const StructSchema * getStruct(Node & node, const Bindings & bindings)
-    {
-        String key = getStructKey(node, bindings);
-        if (auto it = structs.find(key); it != structs.end())
-            return it->second;
-
-        if (key.contains('(') && generic_instances >= max_generic_instances)
-            throw Exception(
-                ErrorCodes::CANNOT_PARSE_CAPN_PROTO_SCHEMA,
-                "Too many different parameters of generic structs in CapnProto schema: the limit is {}",
-                max_generic_instances);
-
-        checkIsCompiled(node);
-
-        StructInstance & instance = struct_instances.emplace_back();
-        instance.node = &node;
-        instance.bindings = bindings;
-
-        const auto & groups = node.compiled_struct.groups;
-        instance.schemas.reserve(groups.size());
-        for (size_t i = 0; i < groups.size(); ++i)
-        {
-            StructSchema & schema = storage.structs.emplace_back();
-            schema.name = groups[i].name;
-            schema.size = node.compiled_struct.size;
-            schema.is_group = i != 0;
-            schema.discriminant_offset = groups[i].discriminant_offset;
-            schema.setFieldsSource(*this);
-            instance.schemas.push_back(&schema);
-            unfilled_structs.emplace(&schema, UnfilledStruct{.instance = &instance, .group = i});
-        }
-
-        /// The struct is registered at the end: if something above throws, nothing refers to what was created.
-        const StructSchema * result = instance.schemas.front();
-        bool is_generic = key.contains('(');
-        structs.emplace(std::move(key), result);
-        if (is_generic)
-            ++generic_instances;
-        return result;
-    }
-
-    Type materialize(const Meaning & meaning)
-    {
-        checkSchemaStackSize();
-
-        switch (meaning.kind)
-        {
-            case Meaning::Kind::Parameter:
-                return Type{.kind = TypeKind::AnyPointer};
-            case Meaning::Kind::Builtin:
-            {
-                if (meaning.builtin != Builtin::List)
-                    return Type{.kind = getTypeKind(meaning.builtin)};
-
-                if (!meaning.element)
-                    throw Exception(ErrorCodes::LOGICAL_ERROR, "List without a parameter in CapnProto schema");
-                Type element = materialize(*meaning.element);
-                return Type{.kind = TypeKind::List, .element_type = &storage.types.emplace_back(element)};
-            }
-            case Meaning::Kind::Node:
-            {
-                Node & node = *meaning.node;
-                switch (node.declaration->kind)
-                {
-                    case Declaration::Kind::Enum:
-                        checkIsCompiled(node);
-                        return Type{.kind = TypeKind::Enum, .enum_schema = node.enum_schema};
-                    case Declaration::Kind::Struct:
-                        return Type{.kind = TypeKind::Struct, .struct_schema = getStruct(node, meaning.bindings)};
-                    case Declaration::Kind::Interface:
-                        return Type{.kind = TypeKind::Interface};
-                    default:
-                        throw Exception(ErrorCodes::LOGICAL_ERROR, "Declaration {} in CapnProto schema is not a type", node.declaration->name);
-                }
-            }
-        }
-    }
-
     /// The compiler outlives the call which has created it, so it has its own copy.
     const String schema_directory;
-    SchemaStorage & storage;
+    /// The files that `compile` reads from the directory, with their state before they are read.
+    FormatSchemaFiles * read_files = nullptr;
 
     MapWithMemoryTracking<String, SourceFile> files;
     DequeWithMemoryTracking<Node> nodes;
+    DequeWithMemoryTracking<EnumSchema> enums;
     size_t resolution_depth = 0;
-
-    /// The numbers of the types by their keys.
-    static constexpr auto any_pointer_type_key = "*";
-    MapWithMemoryTracking<String, UInt32> type_ids;
-
-    /// The structs by their keys.
-    MapWithMemoryTracking<String, const StructSchema *> structs;
-    DequeWithMemoryTracking<StructInstance> struct_instances;
-    MapWithMemoryTracking<const StructSchema *, UnfilledStruct> unfilled_structs;
-    size_t generic_instances = 0;
 };
-
 /// Places the members of a struct. The order of the steps is as in the reference implementation
 /// (the class `StructTranslator` in `node-translator.c++`), because the layout depends on it.
 class StructTranslator
@@ -1559,23 +1436,201 @@ void Compiler::compileStruct(Node & node)
     StructTranslator(*this, node).translate(node.compiled_struct);
 }
 
+
 }
 
-const StructSchema & compileSchema(
+class CompiledSchema
+{
+public:
+    explicit CompiledSchema(const String & schema_directory) : compiler(schema_directory) { }
+
+    Compiler compiler;
+    MeaningPtr message;
+};
+
+namespace
+{
+
+/// Creates the structs with the values of the parameters of generic declarations when they are asked for,
+/// see `IStructFieldsSource`. Nothing is read or checked at that time. The compiled schema is only read:
+/// the new types are numbered in a copy of its numbers, so several instantiations can use it at once.
+class Instantiation final : public TypeBuilder, public IStructFieldsSource
+{
+public:
+    Instantiation(std::shared_ptr<const CompiledSchema> compiled_, SchemaStorage & storage_)
+        : TypeBuilder(compiled_->compiler), compiled(std::move(compiled_)), storage(storage_)
+    {
+    }
+
+    const StructSchema & instantiate() { return *getStruct(*compiled->message->node, compiled->message->bindings); }
+
+    void fillFields(const StructSchema & schema) override
+    {
+        auto it = unfilled_structs.find(&schema);
+        if (it == unfilled_structs.end())
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Struct {} of CapnProto schema is not known to the compiler of its schema", schema.name);
+
+        const StructInstance & instance = *it->second.instance;
+        const CompiledGroup & group = instance.node->compiled_struct.groups[it->second.group];
+
+        VectorWithMemoryTracking<Field> fields;
+        fields.reserve(group.members.size());
+        for (const auto & member : group.members)
+        {
+            Field & field = fields.emplace_back();
+            field.name = member.name;
+            field.index = static_cast<UInt32>(fields.size() - 1);
+            field.offset = member.offset;
+            field.discriminant = member.discriminant;
+            if (member.group)
+                field.type = Type{.kind = TypeKind::Struct, .struct_schema = instance.schemas[*member.group]};
+            else
+                field.type = materialize(*substitute(member.type, instance.bindings));
+        }
+
+        instance.schemas[it->second.group]->setFields(std::move(fields));
+        unfilled_structs.erase(it);
+    }
+
+private:
+    /// A struct with the values of the parameters of generic declarations.
+    struct StructInstance
+    {
+        Node * node = nullptr;
+        Bindings bindings;
+        /// The struct itself and its groups, in the order of `CompiledStruct::groups`.
+        VectorWithMemoryTracking<StructSchema *> schemas;
+    };
+
+    /// A struct or a group of a struct which has no fields yet.
+    struct UnfilledStruct
+    {
+        const StructInstance * instance = nullptr;
+        /// The position in `CompiledStruct::groups`.
+        size_t group = 0;
+    };
+
+    static void checkIsCompiled(const Node & node)
+    {
+        if (!node.is_compiled)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Declaration {} of CapnProto schema is used before it is compiled", node.declaration->name);
+    }
+
+    /// Returns the struct with the values of the parameters. The struct and its groups have no fields yet:
+    /// they are filled when they are asked for, see `fillFields`.
+    const StructSchema * getStruct(Node & node, const Bindings & bindings)
+    {
+        String key = getStructKey(node, bindings);
+        if (auto it = structs.find(key); it != structs.end())
+            return it->second;
+
+        if (key.contains('(') && generic_instances >= max_generic_instances)
+            throw Exception(
+                ErrorCodes::CANNOT_PARSE_CAPN_PROTO_SCHEMA,
+                "Too many different parameters of generic structs in CapnProto schema: the limit is {}",
+                max_generic_instances);
+
+        checkIsCompiled(node);
+
+        StructInstance & instance = struct_instances.emplace_back();
+        instance.node = &node;
+        instance.bindings = bindings;
+
+        const auto & groups = node.compiled_struct.groups;
+        instance.schemas.reserve(groups.size());
+        for (size_t i = 0; i < groups.size(); ++i)
+        {
+            StructSchema & schema = storage.structs.emplace_back();
+            schema.name = groups[i].name;
+            schema.size = node.compiled_struct.size;
+            schema.is_group = i != 0;
+            schema.discriminant_offset = groups[i].discriminant_offset;
+            schema.setFieldsSource(*this);
+            instance.schemas.push_back(&schema);
+            unfilled_structs.emplace(&schema, UnfilledStruct{.instance = &instance, .group = i});
+        }
+
+        /// The struct is registered at the end: if something above throws, nothing refers to what was created.
+        const StructSchema * result = instance.schemas.front();
+        bool is_generic = key.contains('(');
+        structs.emplace(std::move(key), result);
+        if (is_generic)
+            ++generic_instances;
+        return result;
+    }
+
+    Type materialize(const Meaning & meaning)
+    {
+        checkSchemaStackSize();
+
+        switch (meaning.kind)
+        {
+            case Meaning::Kind::Parameter:
+                return Type{.kind = TypeKind::AnyPointer};
+            case Meaning::Kind::Builtin:
+            {
+                if (meaning.builtin != Builtin::List)
+                    return Type{.kind = getTypeKind(meaning.builtin)};
+
+                if (!meaning.element)
+                    throw Exception(ErrorCodes::LOGICAL_ERROR, "List without a parameter in CapnProto schema");
+                Type element = materialize(*meaning.element);
+                return Type{.kind = TypeKind::List, .element_type = &storage.types.emplace_back(element)};
+            }
+            case Meaning::Kind::Node:
+            {
+                Node & node = *meaning.node;
+                switch (node.declaration->kind)
+                {
+                    case Declaration::Kind::Enum:
+                        checkIsCompiled(node);
+                        return Type{.kind = TypeKind::Enum, .enum_schema = node.enum_schema};
+                    case Declaration::Kind::Struct:
+                        return Type{.kind = TypeKind::Struct, .struct_schema = getStruct(node, meaning.bindings)};
+                    case Declaration::Kind::Interface:
+                        return Type{.kind = TypeKind::Interface};
+                    default:
+                        throw Exception(ErrorCodes::LOGICAL_ERROR, "Declaration {} in CapnProto schema is not a type", node.declaration->name);
+                }
+            }
+        }
+    }
+
+    /// It keeps the declarations alive.
+    const std::shared_ptr<const CompiledSchema> compiled;
+    SchemaStorage & storage;
+
+    /// The structs by their keys.
+    MapWithMemoryTracking<String, const StructSchema *> structs;
+    DequeWithMemoryTracking<StructInstance> struct_instances;
+    MapWithMemoryTracking<const StructSchema *, UnfilledStruct> unfilled_structs;
+    size_t generic_instances = 0;
+};
+
+}
+
+std::shared_ptr<const CompiledSchema> compileSchema(
     const String & schema_directory,
     const String & schema_path,
     const std::optional<String> & schema_content,
     const String & message_name,
-    SchemaStorage & storage)
+    FormatSchemaFiles & read_files)
+{
+    auto schema = std::make_shared<CompiledSchema>(schema_directory);
+    schema->message = schema->compiler.compile(schema_path, schema_content, message_name, read_files);
+    return schema;
+}
+
+const StructSchema & instantiateSchema(std::shared_ptr<const CompiledSchema> schema, SchemaStorage & storage)
 {
     if (storage.fields_source)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "The storage of CapnProto schema is already used by another schema");
 
-    /// The storage owns the compiler before anything is created in it, so the structs never outlive the compiler.
-    auto compiler = std::make_unique<Compiler>(schema_directory, storage);
-    Compiler & compiler_ref = *compiler;
-    storage.fields_source = std::move(compiler);
-    return compiler_ref.compile(schema_path, schema_content, message_name);
+    /// The storage owns the instantiation before anything is created in it, so the structs never outlive it.
+    auto instantiation = std::make_unique<Instantiation>(std::move(schema), storage);
+    Instantiation & instantiation_ref = *instantiation;
+    storage.fields_source = std::move(instantiation);
+    return instantiation_ref.instantiate();
 }
 
 }

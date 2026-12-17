@@ -80,12 +80,10 @@ CapnProto::ElementSize CapnProto::Type::getElementSize() const
 
 const CapnProto::StructSchema & CapnProtoSchemaParser::getMessageSchema(const FormatSchemaInfo & schema_info)
 {
-    return CapnProto::compileSchema(
-        schema_info.schemaDirectory(),
-        schema_info.schemaPath(),
-        schema_info.schemaContent(),
-        schema_info.messageName(),
-        schemas.emplace_back());
+    FormatSchemaFiles read_files;
+    auto compiled = CapnProto::compileSchema(
+        schema_info.schemaDirectory(), schema_info.schemaPath(), schema_info.schemaContent(), schema_info.messageName(), read_files);
+    return CapnProto::instantiateSchema(std::move(compiled), schemas.emplace_back());
 }
 
 bool checkIfStructContainsUnnamedUnion(const CapnProto::StructSchema & struct_schema)
