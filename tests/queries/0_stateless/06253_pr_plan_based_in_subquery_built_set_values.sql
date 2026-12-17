@@ -3,7 +3,7 @@
 -- on the initiator before the plan fragment is made, and can consume that plan: the analysis of the primary key, the
 -- partition key and the skip indexes when the plan of the subquery cannot be copied (a nested `IN`, a dictionary), and
 -- the `PREWHERE`, the row policies and the filters by virtual columns always. Such a read used to stay local. Now a set
--- built with its values is shipped as the values, unless it is bigger than `max_rows_to_transfer` or `max_bytes_to_transfer`.
+-- built with its values is shipped as the values.
 -- The subqueries read no `MergeTree` table, so a `ReadFromParallelReplicas` in the plan is the read of the table.
 
 DROP ROW POLICY IF EXISTS p_06253 ON t_06253_policy;
@@ -72,13 +72,6 @@ SELECT 'virtual column';
 SELECT count() FROM t_06253 WHERE _partition_id IN (SELECT toString(number) FROM numbers(2));
 SELECT countIf(explain LIKE '%ReadFromParallelReplicas%') > 0 FROM (EXPLAIN optimize = 1, description = 0
     SELECT count() FROM t_06253 WHERE _partition_id IN (SELECT toString(number) FROM numbers(2)));
-
-SELECT 'bigger than max_rows_to_transfer';
-SELECT count() FROM t_06253 WHERE k IN (SELECT number * 10 FROM numbers(1000) WHERE number IN (SELECT number FROM numbers(100)))
-SETTINGS max_rows_to_transfer = 10;
-SELECT countIf(explain LIKE '%ReadFromParallelReplicas%') = 0 FROM (EXPLAIN optimize = 1, description = 0
-    SELECT count() FROM t_06253 WHERE k IN (SELECT number * 10 FROM numbers(1000) WHERE number IN (SELECT number FROM numbers(100)))
-    SETTINGS max_rows_to_transfer = 10);
 
 DROP ROW POLICY p_06253 ON t_06253_policy;
 DROP DICTIONARY d_06253;

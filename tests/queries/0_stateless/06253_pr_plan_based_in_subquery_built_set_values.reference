@@ -19,6 +19,3 @@ row policy
 virtual column
 71429
 1
-bigger than max_rows_to_transfer
-100
-1

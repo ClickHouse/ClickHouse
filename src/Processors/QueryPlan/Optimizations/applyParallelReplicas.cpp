@@ -57,8 +57,6 @@ namespace DB
 namespace Setting
 {
 extern const SettingsBool parallel_replicas_allow_merge_tables;
-extern const SettingsUInt64 max_rows_to_transfer;
-extern const SettingsUInt64 max_bytes_to_transfer;
 extern const SettingsBool parallel_replicas_for_non_replicated_merge_tree;
 }
 
@@ -236,28 +234,19 @@ static bool subtreeIsShippable(const QueryPlan::Node * node)
 static bool checkQueryPlanActionDAGs(const QueryPlan::Node * node, const std::function<bool(const ActionsDAG &)> & predicate);
 
 /// A set that is already built here with all its values, e.g. for index analysis, is shipped as the values: the replicas do
-/// not run the subquery again, and all of them use the set of the initiator. A set that is too big for `max_rows_to_transfer`
-/// and `max_bytes_to_transfer` is shipped as its plan.
-static bool setCanBeShippedAsValues(const FutureSetFromSubquery & future_set, const SizeLimits & transfer_limits)
+/// not run the subquery again, and all of them use the set of the initiator.
+static bool setCanBeShippedAsValues(const FutureSetFromSubquery & future_set)
 {
     const auto set = future_set.get();
-    if (!set || !set->hasExplicitSetElements() || set->isTruncated())
-        return false;
-
-    const auto columns = set->getSetElements();
-    const UInt64 num_rows = columns.empty() ? 0 : columns.front()->size();
-    UInt64 num_bytes = 0;
-    for (const auto & column : columns)
-        num_bytes += column->byteSize();
-    return transfer_limits.softCheck(num_rows, num_bytes);
+    return set && set->hasExplicitSetElements() && !set->isTruncated();
 }
 
 /// True if the DAG references an `IN`/`NOT IN` subquery set which cannot be shipped. A set that is already built with
 /// its values is shipped as them, see `setCanBeShippedAsValues`. Any other set is shipped as its subquery plan, and every
 /// replica rebuilds the set from it, so it is unshippable in three cases:
 /// - the plan is missing: an in-place build consumed it (the subquery source is non-clonable, or the set was built for
-///   `PREWHERE`, a row policy or a filter by virtual columns) and the set is not shipped as its values, e.g. it is bigger
-///   than `max_rows_to_transfer`, which throws `Cannot serialize FutureSetFromSubquery with no query plan`;
+///   `PREWHERE`, a row policy or a filter by virtual columns) and the set is not built with all its values, which throws
+///   `Cannot serialize FutureSetFromSubquery with no query plan`;
 /// - the plan is there but holds a step with no `serialize`. `generateRandom()` is such a source: it is
 ///   read through `ReadFromStorageStep`, whose `isSerializable` accepts only `system.one`, and shipping it
 ///   throws `Method serialize is not implemented`. A present plan says nothing about serializability, so
@@ -268,8 +257,7 @@ static bool setCanBeShippedAsValues(const FutureSetFromSubquery & future_set, co
 ///   result), so it reaches the replicas as a live function and each evaluates it itself.
 /// `visited` holds the sets already checked: a set can be referenced from several places, and the sets nested in
 /// a set's plan are checked recursively.
-static bool dagReferencesUnshippableSubquerySet(
-    const ActionsDAG & dag, const SizeLimits & transfer_limits, UnorderedSetWithMemoryTracking<const FutureSetFromSubquery *> & visited)
+static bool dagReferencesUnshippableSubquerySet(const ActionsDAG & dag, UnorderedSetWithMemoryTracking<const FutureSetFromSubquery *> & visited)
 {
     for (const auto & node : dag.getNodes())
     {
@@ -283,7 +271,7 @@ static bool dagReferencesUnshippableSubquerySet(
         if (!from_subquery || !visited.insert(from_subquery).second)
             continue;
 
-        if (setCanBeShippedAsValues(*from_subquery, transfer_limits))
+        if (setCanBeShippedAsValues(*from_subquery))
             continue;
 
         const auto * subquery_plan = from_subquery->getQueryPlan();
@@ -325,7 +313,7 @@ static bool dagReferencesUnshippableSubquerySet(
         /// The sets the plan of this set uses are shipped with it, so they have to pass the same checks.
         if (checkQueryPlanActionDAGs(
                 subquery_plan->getRootNode(),
-                [&](const ActionsDAG & nested_dag) { return dagReferencesUnshippableSubquerySet(nested_dag, transfer_limits, visited); }))
+                [&](const ActionsDAG & nested_dag) { return dagReferencesUnshippableSubquerySet(nested_dag, visited); }))
             return true;
     }
     return false;
@@ -411,7 +399,7 @@ static bool checkQueryPlanActionDAGs(const QueryPlan::Node * node, const std::fu
 
 /// Marks the subquery sets that the fragment ships as their values, see `setCanBeShippedAsValues`, also those nested in the
 /// plans of the sets that are shipped as their plans.
-static void markSubquerySetsShippedAsValues(const QueryPlan::Node * node, const SizeLimits & transfer_limits)
+static void markSubquerySetsShippedAsValues(const QueryPlan::Node * node)
 {
     UnorderedSetWithMemoryTracking<const FutureSetFromSubquery *> visited;
     std::function<bool(const ActionsDAG &)> mark = [&](const ActionsDAG & dag)
@@ -427,7 +415,7 @@ static void markSubquerySetsShippedAsValues(const QueryPlan::Node * node, const 
             if (!from_subquery || !visited.insert(from_subquery).second)
                 continue;
 
-            if (setCanBeShippedAsValues(*from_subquery, transfer_limits))
+            if (setCanBeShippedAsValues(*from_subquery))
                 from_subquery->markShippedAsValues();
             else if (const auto * plan = from_subquery->getQueryPlan())
                 checkQueryPlanActionDAGs(plan->getRootNode(), mark);
@@ -439,11 +427,10 @@ static void markSubquerySetsShippedAsValues(const QueryPlan::Node * node, const 
 
 /// True if any step in the fragment references a subquery set which cannot be shipped. Used to keep that
 /// fragment local instead of shipping it.
-static bool fragmentHasUnshippableSubquerySet(const QueryPlan::Node * node, const SizeLimits & transfer_limits)
+static bool fragmentHasUnshippableSubquerySet(const QueryPlan::Node * node)
 {
     UnorderedSetWithMemoryTracking<const FutureSetFromSubquery *> visited;
-    return checkQueryPlanActionDAGs(
-        node, [&](const ActionsDAG & dag) { return dagReferencesUnshippableSubquerySet(dag, transfer_limits, visited); });
+    return checkQueryPlanActionDAGs(node, [&](const ActionsDAG & dag) { return dagReferencesUnshippableSubquerySet(dag, visited); });
 }
 
 class ApplyParallelReplicasVisitor : public QueryPlanVisitor<ApplyParallelReplicasVisitor>
@@ -832,13 +819,10 @@ public:
         /// built with them, and otherwise as its subquery plan, so a referenced set with neither makes the whole
         /// fragment unserializable. Keep it local: leaving the split marker unconverted makes it a
         /// pass-through, so the read runs single-node.
-        const auto & settings = context->getSettingsRef();
-        const SizeLimits transfer_limits(
-            settings[Setting::max_rows_to_transfer], settings[Setting::max_bytes_to_transfer], OverflowMode::BREAK);
-        if (fragmentHasUnshippableSubquerySet(plan_fragment->getRootNode(), transfer_limits))
+        if (fragmentHasUnshippableSubquerySet(plan_fragment->getRootNode()))
             return;
 
-        markSubquerySetsShippedAsValues(plan_fragment->getRootNode(), transfer_limits);
+        markSubquerySetsShippedAsValues(plan_fragment->getRootNode());
 
         auto parallel_replicas_plan = ClusterProxy::createParallelReplicasPlan(std::move(plan_fragment), context);
         if (!parallel_replicas_plan)
