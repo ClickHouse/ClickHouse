@@ -6,7 +6,6 @@
 #include <base/noncopyable.h>
 #include <Poco/Net/HTTPRequest.h>
 #include <Poco/Net/NameValueCollection.h>
-#include <Poco/Net/PartSource.h>
 #include <Poco/URI.h>
 
 namespace DB
@@ -85,19 +84,10 @@ private:
     /// This buffer provides data line by line to check for boundary line in a convenient way.
     class MultipartReadBuffer;
 
-    struct Part
-    {
-        std::string name;
-        std::unique_ptr<Poco::Net::PartSource> source;
-    };
-
-    using PartVec = std::vector<Part>;
-
     const size_t max_fields_number, max_field_name_size, max_field_value_size, max_request_header_size;
 
     std::string encoding;
     std::string boundary;
-    PartVec parts;
 };
 
 class HTMLForm::PartHandler

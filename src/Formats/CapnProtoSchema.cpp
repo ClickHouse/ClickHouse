@@ -256,9 +256,9 @@ namespace
     DataTypePtr getEnumDataTypeFromEnumSchema(const CapnProto::EnumSchema & enum_schema)
     {
         const auto & enumerants = enum_schema.enumerants;
-        if (enumerants.size() < 128)
+        if (enumerants.size() <= 128)
             return getEnumDataTypeFromEnumerants<Int8>(enumerants);
-        if (enumerants.size() < 32768)
+        if (enumerants.size() <= 32768)
             return getEnumDataTypeFromEnumerants<Int16>(enumerants);
 
         throw Exception(ErrorCodes::CAPN_PROTO_BAD_TYPE, "ClickHouse supports only 8 and 16-bit Enums");

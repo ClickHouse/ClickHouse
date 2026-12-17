@@ -789,7 +789,7 @@ static String serializeQueryPlan(const QueryPlan & query_plan, const ContextPtr 
         settings[Setting::max_rows_to_transfer], settings[Setting::max_bytes_to_transfer], OverflowMode::THROW);
 
     WriteBufferFromOwnString out;
-    query_plan.serializeForDistributedTask(out, DBMS_QUERY_PLAN_SERIALIZATION_VERSION, sets_transfer_limits);
+    query_plan.serializeForDistributedTask(out, QueryPlanSerializationVersion(), sets_transfer_limits);
     return out.str();
 }
 
@@ -919,7 +919,8 @@ void doExecuteTask(const DistributedQueryTaskDescription & task_description, Obj
     auto logger = Poco::Logger::getShared("executeDistributedQuery");
 
     /// Disable the query condition cache: its per-worker state could make workers read inconsistent
-    /// data for the same fragment.
+    /// data for the same fragment. Skippable marks are instead collected into the query condition cache
+    /// delta installed on the context by the task executor, and shipped back to the coordinator.
     context->setSetting("use_query_condition_cache", false);
 
     Strings input_exchange_streams;

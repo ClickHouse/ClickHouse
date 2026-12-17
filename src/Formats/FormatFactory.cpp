@@ -492,6 +492,7 @@ FormatSettings getFormatSettings(const ContextPtr & context, const Settings & se
     format_settings.native.decode_types_in_binary_format = settings[Setting::input_format_native_decode_types_in_binary_format];
     format_settings.native.write_json_as_string = settings[Setting::output_format_native_write_json_as_string];
     format_settings.native.use_flattened_dynamic_and_json_serialization = settings[Setting::output_format_native_use_flattened_dynamic_and_json_serialization];
+    format_settings.native.write_header_for_empty_result = settings[Setting::output_format_native_write_header_for_empty_result];
     format_settings.max_parser_depth = settings[Setting::max_parser_depth];
     format_settings.date_time_overflow_behavior = settings[Setting::date_time_overflow_behavior];
     format_settings.try_infer_variant = settings[Setting::input_format_try_infer_variants];
@@ -1389,6 +1390,24 @@ bool FormatFactory::checkIfFormatSupportsPrewhere(const String & name, const Con
     const auto & target = getCreators(name);
     auto format_settings = format_settings_ ? *format_settings_ : getFormatSettings(context);
     return target.prewhere_support_checker && target.prewhere_support_checker(format_settings);
+}
+
+void FormatFactory::registerNumRowsDependOnColumnNamesChecker(const String & name, NumRowsDependOnColumnNamesChecker checker)
+{
+    auto & target = getOrCreateCreators(name).num_rows_depend_on_column_names_checker;
+    if (target)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "FormatFactory: Number of rows checker for format {} is already registered", name);
+    target = std::move(checker);
+}
+
+bool FormatFactory::checkIfFormatNumRowsDependOnColumnNames(const String & name, const ContextPtr & context, const std::optional<FormatSettings> & format_settings_) const
+{
+    const auto & checker = getCreators(name).num_rows_depend_on_column_names_checker;
+    if (!checker)
+        return false;
+
+    auto format_settings = format_settings_ ? *format_settings_ : getFormatSettings(context);
+    return checker(format_settings);
 }
 
 void FormatFactory::registerAdditionalInfoForSchemaCacheGetter(

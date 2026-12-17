@@ -189,7 +189,7 @@ namespace
 
         bool is_year_of_era = false; /// If true, year is calculated from era and year of era, the latter cannot be zero or negative.
         bool has_year = false; /// Whether a calendar year was parsed (a century alone or a week-year does not count).
-        bool has_century = false; /// Whether a century (`%C`, Joda `C`) was parsed into `year`.
+        bool has_century = false; /// Whether a century (`%C`, Joda `C`) was parsed. It is stored in `year` if no calendar year was.
 
         Int32 week_year = 1970; /// ISO week-year (`%G`, `%g`, Joda `xxxx`), kept apart from `year`: they differ near January 1.
         bool has_week_year = false;
@@ -277,7 +277,9 @@ namespace
             if (century < 0 || century > 99)
                 RETURN_ERROR(ErrorCodes::CANNOT_PARSE_DATETIME, "Value {} for century must be in the range [0, 99]", century)
 
-            year = 100 * century;
+            /// A parsed year wins over the century in any order, as `setYear` does when it comes after the century.
+            if (!has_year)
+                year = 100 * century;
             has_century = true;
             return {};
         }

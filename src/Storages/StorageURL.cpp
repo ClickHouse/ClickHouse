@@ -1488,7 +1488,8 @@ void StorageURLSource::addNumRowsToCache(const String & uri, size_t num_rows)
         return;
 
     auto cache_key = getKeyForSchemaCache(uri, format, format_settings, getContext());
-    StorageURL::getSchemaCache(getContext()).addNumRows(cache_key, num_rows);
+    StorageURL::getSchemaCache(getContext()).addNumRows(
+        cache_key, num_rows, getColumnNamesHashForNumRowsCache(format, format_settings, block_for_format, getContext()));
 }
 
 std::optional<size_t> StorageURLSource::tryGetNumRowsFromCache(const String & uri, std::optional<time_t> last_mod_time)
@@ -1511,7 +1512,8 @@ std::optional<size_t> StorageURLSource::tryGetNumRowsFromCache(const String & ur
         return last_mod_time;
     };
 
-    return StorageURL::getSchemaCache(getContext()).tryGetNumRows(cache_key, get_last_mod_time);
+    return StorageURL::getSchemaCache(getContext()).tryGetNumRows(
+        cache_key, get_last_mod_time, getColumnNamesHashForNumRowsCache(format, format_settings, block_for_format, getContext()));
 }
 
 StorageURLSink::StorageURLSink(
@@ -2141,8 +2143,7 @@ public:
     void updatePrewhereInfo(const PrewhereInfoPtr & prewhere_info_value) override;
     bool canUpdatePrewhereInfoMultipleTimes() const override { return false; }
 
-    /// TopN dynamic filtering: only the Parquet reader consumes `FormatFilterInfo::top_k_filter`,
-    /// and only for a sort column it physically reads from the file.
+    /// The format reader can apply `FormatFilterInfo::top_k_filter` only to a column it reads from the file.
     bool supportsTopKDynamicFilter(const ColumnWithTypeAndName & sort_column) const override;
     void setTopKFilter(std::shared_ptr<const FormatTopKFilterInfo> info_) override { top_k_filter = std::move(info_); }
 
@@ -2198,7 +2199,8 @@ private:
 
 bool ReadFromURL::supportsTopKDynamicFilter(const ColumnWithTypeAndName & sort_column) const
 {
-    if (!equalsCaseInsensitive(storage->format_name, "Parquet"))
+    if (!formatSupportsTopKDynamicFilter(
+            storage->format_name, sort_column.type, storage->format_settings ? *storage->format_settings : getFormatSettings(getContext())))
         return false;
 
     /// With a structure of only Hive partition columns the format reads them from the file, while the
