@@ -263,6 +263,10 @@ size_t tryTopKThroughJoin(QueryPlan::Node * parent_node, QueryPlan::Nodes & node
     if (join_strictness == JoinStrictness::Semi || join_strictness == JoinStrictness::Anti)
         return 0;
 
+    /// the old any join keeps one right row per key, so it drops right rows
+    if (join_strictness == JoinStrictness::RightAny && preserved_idx == 1)
+        return 0;
+
     const auto & preserved_input_header = join_node->step->getInputHeaders().at(preserved_idx);
     const auto & other_input_header = join_node->step->getInputHeaders().at(1 - preserved_idx);
 
