@@ -12,6 +12,7 @@
 #if CLICKHOUSE_CLOUD
 #include <Storages/MergeTree/BorrowedMergeTreeDataPartInfoForReader.h>
 #endif
+#include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/NestedUtils.h>
 #include <DataTypes/DataTypeNested.h>
@@ -316,12 +317,13 @@ void IMergeTreeReader::fillMissingColumns(
         /// Do a quick check to see if doing any work is necessary to begin with. The frozen columns are filled before it:
         /// when they were all that was missing, the generic filler is skipped, as it walks the streams of every available
         /// array column to collect their offsets.
+        /// A partially read column is registered under its name in the part, which differs from the requested name
+        /// during a pending rename.
         size_t num_columns_to_read = res_columns.size();
         bool missing = false;
-        auto requested_column = converted_requested_columns.begin();
-        for (size_t i = 0; i < num_columns_to_read; i++, requested_column++)
+        for (size_t i = 0; i < num_columns_to_read; i++)
         {
-            if (!res_columns[i] || partially_read_columns.contains(requested_column->name))
+            if (!res_columns[i] || partially_read_columns.contains(columns_to_read[i].name))
             {
                 missing = true;
                 break;
@@ -334,6 +336,12 @@ void IMergeTreeReader::fillMissingColumns(
         }
         else
         {
+            NameSet partially_read_requested_columns;
+            auto requested_column = converted_requested_columns.begin();
+            for (size_t i = 0; i < num_columns_to_read; i++, requested_column++)
+                if (partially_read_columns.contains(columns_to_read[i].name))
+                    partially_read_requested_columns.insert(requested_column->name);
+
             NamesAndTypesList available_columns(columns_to_read.begin(), columns_to_read.end());
 
             NameSet frozen_column_names;
@@ -348,7 +356,7 @@ void IMergeTreeReader::fillMissingColumns(
                 share_nested
                 ? Nested::convertToSubcolumns(available_columns)
                 : available_columns,
-                partially_read_columns,
+                partially_read_requested_columns,
                 storage_snapshot,
                 frozen_column_names,
                 share_nested,
@@ -799,6 +807,20 @@ IMergeTreeReader::ColumnAndSerializationInPart IMergeTreeReader::getColumnAndSer
 
         DataTypePtr type_in_part = required_column.getTypeInStorage();
         DataTypePtr requested_type_in_part = required_column.type;
+
+        /// A leaf renamed by a pending mutation that the part does not store is read as the only leaf of `n` under its old
+        /// name, so that the sizes it shares with the other leaves of `n` are read once.
+        if (requested_as_nested && nested_leaf_in_part && name_pair.second != required_column.getSubcolumnName())
+        {
+            const auto & subcolumn_name = required_column.getSubcolumnName();
+            size_t leaf_in_part_length = nested_leaf_in_part->size() - name_pair.first.size() - 1;
+            String rest = name_pair.second.size() > leaf_in_part_length ? name_pair.second.substr(leaf_in_part_length + 1) : String{};
+            String leaf_name = rest.empty() ? subcolumn_name : subcolumn_name.substr(0, subcolumn_name.size() - rest.size() - 1);
+
+            DataTypePtr leaf_type = assert_cast<const DataTypeArray &>(*required_column.getTypeInStorage()->getSubcolumnType(leaf_name)).getNestedType();
+            type_in_part = createNested({leaf_type}, {name_pair.second.substr(0, leaf_in_part_length)});
+        }
+
         bool frozen = false;
         /// A subcolumn the marker type lacks is extracted from the converted parent, see `injectRequiredColumnsRecursively`.
         if (const auto * missing = infos.getMissingColumnInfo(name_pair.first); missing && !missing->type_name.empty()
