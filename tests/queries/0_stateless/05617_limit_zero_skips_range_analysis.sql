@@ -49,6 +49,10 @@ SELECT k FROM t WHERE flag LIMIT 1 SETTINGS max_rows_to_read = 10 FORMAT Null; -
 
 SELECT count() FROM t WHERE k IN (SELECT k FROM vs) SETTINGS max_rows_to_read = 10;
 
+SELECT k FROM (SELECT k FROM t WHERE flag LIMIT 0 SETTINGS make_distributed_plan = 1) SETTINGS max_rows_to_read = 10;
+SELECT sum(parts), sum(rows), sum(marks) FROM (EXPLAIN ESTIMATE SELECT k FROM t WHERE flag LIMIT 0 SETTINGS make_distributed_plan = 1, distributed_plan_fallback_to_local_execution = 0);
+SELECT k FROM t WHERE flag LIMIT 0 SETTINGS make_distributed_plan = 1, distributed_plan_fallback_to_local_execution = 0, max_rows_to_read = 10; -- { serverError TOO_MANY_ROWS }
+
 -- { echoOff }
 
 DROP VIEW vs;

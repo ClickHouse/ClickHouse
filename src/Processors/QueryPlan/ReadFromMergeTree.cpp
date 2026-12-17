@@ -443,7 +443,6 @@ namespace Setting
     extern const SettingsString force_optimize_projection_name;
     extern const SettingsBool force_primary_key;
     extern const SettingsString ignore_data_skipping_indexes;
-    extern const SettingsBool make_distributed_plan;
     extern const SettingsBool prefer_optimize_projection;
     extern const SettingsUInt64 max_number_of_partitions_for_independent_aggregation;
     extern const SettingsUInt64 max_number_of_partitions_for_independent_distinct;
@@ -3556,9 +3555,8 @@ Pipe ReadFromMergeTree::spreadMarkRangesAmongStreamsFinal(
 ReadFromMergeTree::AnalysisResultPtr ReadFromMergeTree::selectRangesToRead(bool find_exact_ranges) const
 {
     const auto & settings = context->getSettingsRef();
-    /// The ranges are still needed to coordinate replicas or tasks, and to choose a forced or preferred projection.
-    const bool skip_ranges_analysis = no_rows_needed && !is_parallel_reading_from_replicas
-        && !settings[Setting::make_distributed_plan] && !settings[Setting::force_optimize_projection]
+    /// The ranges are still needed to coordinate replicas, and to choose a forced or preferred projection.
+    const bool skip_ranges_analysis = no_rows_needed && !is_parallel_reading_from_replicas && !settings[Setting::force_optimize_projection]
         && !settings[Setting::prefer_optimize_projection] && settings[Setting::force_optimize_projection_name].value.empty();
 
     analyzed_result_ptr = selectRangesToRead(
