@@ -38,10 +38,14 @@ $CLICKHOUSE_CLIENT --multiquery --query "
     CREATE USER $user;
     GRANT CREATE DICTIONARY, CREATE TABLE ON ${replicated_db}.* TO $user;
     GRANT CREATE DATABASE, CREATE DICTIONARY ON ${replicated_new_db}.* TO $user;
+    GRANT TABLE ENGINE ON * TO $user;
     GRANT MYSQL ON *.* TO $user;
     GRANT READ ON DISK TO $user;
     GRANT NAMED COLLECTION ON $nc TO $user;"
 
+# The test configuration sets `table_engines_require_grant`, which also covers the engine of the database the restore
+# creates. `TABLE ENGINE ON Replicated` cannot be granted by name (https://github.com/ClickHouse/ClickHouse/issues/141137), hence
+# `TABLE ENGINE ON *` above.
 # The backups are made once, by `default`: a dictionary and a table that override a key of the collection, a dictionary
 # that only names it, and a `Replicated` database with a dictionary that overrides a key.
 backup="Disk('backups', '${CLICKHOUSE_TEST_UNIQUE_NAME}')"
