@@ -495,11 +495,23 @@ namespace
                     cannotConvertValue(toString(value), TypeName<SrcType>, TypeName<DestType>);
             }
             DestType result{};
+            if constexpr (is_big_int_v<SrcType> || is_big_int_v<DestType>)
+            {
+                /// `boost::numeric_cast` does not check wide integers. Like it, accept a float whose integer part fits.
+                SrcType integer_part = value;
+                if constexpr (is_floating_point<SrcType>)
+                    integer_part = std::trunc(value);
+                if (!accurate::convertNumeric<SrcType, DestType, /* strict= */ false>(integer_part, result))
+                    cannotConvertValue(toString(value), TypeName<SrcType>, TypeName<DestType>);
+                return result;
+            }
             try
             {
                 /// TODO: use accurate::convertNumeric() maybe?
                 if constexpr (std::is_same_v<SrcType, IPv4>)
                     result = boost::numeric_cast<DestType>(value.toUnderType());
+                else if constexpr (std::is_same_v<DestType, IPv4>)
+                    result = IPv4(boost::numeric_cast<IPv4::UnderlyingType>(value));
                 else
                     result = boost::numeric_cast<DestType>(value);
             }

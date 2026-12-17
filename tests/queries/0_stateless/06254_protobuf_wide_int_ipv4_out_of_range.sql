@@ -1,0 +1,46 @@
+-- Tags: no-fasttest
+-- Tag no-fasttest: the Protobuf format is not in the fasttest build.
+
+SET format_schema_source = 'string';
+SET format_schema_message_name = 'M';
+
+-- Reading a value that does not fit a wide integer or `IPv4` column fails like for the other integer types.
+SET format_schema = 'syntax = "proto3"; message M { int64 x = 1; }';
+SELECT * FROM format(ProtobufSingle, 'x UInt128', '\x08\x05');
+SELECT * FROM format(ProtobufSingle, 'x UInt128', '\x08\xff\xff\xff\xff\xff\xff\xff\xff\xff\x01'); -- { serverError PROTOBUF_BAD_CAST }
+SELECT * FROM format(ProtobufSingle, 'x UInt256', '\x08\xff\xff\xff\xff\xff\xff\xff\xff\xff\x01'); -- { serverError PROTOBUF_BAD_CAST }
+SELECT * FROM format(ProtobufSingle, 'x UInt512', '\x08\xff\xff\xff\xff\xff\xff\xff\xff\xff\x01'); -- { serverError PROTOBUF_BAD_CAST }
+SELECT * FROM format(ProtobufSingle, 'x Int128', '\x08\xff\xff\xff\xff\xff\xff\xff\xff\xff\x01');
+SELECT * FROM format(ProtobufSingle, 'x Nullable(UInt128)', '\x08\xff\xff\xff\xff\xff\xff\xff\xff\xff\x01'); -- { serverError PROTOBUF_BAD_CAST }
+SELECT * FROM format(ProtobufSingle, 'x IPv4', '\x08\xff\xff\xff\xff\x0f');
+SELECT * FROM format(ProtobufSingle, 'x IPv4', '\x08\x80\x80\x80\x80\x10'); -- { serverError PROTOBUF_BAD_CAST }
+SELECT * FROM format(ProtobufSingle, 'x IPv4', '\x08\xff\xff\xff\xff\xff\xff\xff\xff\xff\x01'); -- { serverError PROTOBUF_BAD_CAST }
+SELECT * FROM format(ProtobufSingle, 'x UInt32', '\x08\xff\xff\xff\xff\xff\xff\xff\xff\xff\x01'); -- { serverError PROTOBUF_BAD_CAST }
+
+SET format_schema = 'syntax = "proto3"; message M { double x = 1; }';
+SELECT * FROM format(ProtobufSingle, 'x Int128', '\x09\x00\x00\x00\x00\x00\x00\xf0\x7f'); -- { serverError PROTOBUF_BAD_CAST }
+SELECT * FROM format(ProtobufSingle, 'x IPv4', '\x09\x00\x00\x00\x00\x00\x00\xf0\x7f'); -- { serverError PROTOBUF_BAD_CAST }
+SELECT * FROM format(ProtobufSingle, 'x UInt128', '\x09\x00\x00\x00\x00\x00\x00\xe0\xbf');
+SELECT * FROM format(ProtobufSingle, 'x UInt64', '\x09\x00\x00\x00\x00\x00\x00\xe0\xbf');
+SELECT * FROM format(ProtobufSingle, 'x UInt128', '\x09\x00\x00\x00\x00\x00\x00\xf0\xbf'); -- { serverError PROTOBUF_BAD_CAST }
+
+SET format_schema = 'syntax = "proto3"; message M { float x = 1; }';
+SELECT * FROM format(ProtobufSingle, 'x Int512', '\x0d\x00\x00\x80\x7f'); -- { serverError PROTOBUF_BAD_CAST }
+
+-- The same for the default of an absent proto2 field.
+SET format_schema = 'syntax = "proto2"; message M { optional int32 i = 1; optional int64 x = 2 [default = -1]; }';
+SELECT * FROM format(ProtobufSingle, 'i Int32, x UInt128', '\x08\x01'); -- { serverError PROTOBUF_BAD_CAST }
+
+-- Writing a wide integer that does not fit the field fails too.
+SET format_schema = 'syntax = "proto3"; message M { uint64 x = 1; }';
+SELECT hex(formatRow('Protobuf', toUInt128(5) AS x));
+SELECT hex(formatRow('Protobuf', toUInt128('18446744073709551615') AS x));
+SELECT hex(formatRow('Protobuf', toUInt128('18446744073709551621') AS x)); -- { serverError PROTOBUF_BAD_CAST }
+SELECT hex(formatRow('Protobuf', toInt128(-1) AS x)); -- { serverError PROTOBUF_BAD_CAST }
+
+SET format_schema = 'syntax = "proto3"; message M { int64 x = 1; }';
+SELECT hex(formatRow('Protobuf', toInt256(-1) AS x));
+SELECT hex(formatRow('Protobuf', toUInt256('9223372036854775808') AS x)); -- { serverError PROTOBUF_BAD_CAST }
+
+SET format_schema = 'syntax = "proto3"; enum E { A = 0; B = 1; } message M { E x = 1; }';
+SELECT hex(formatRow('Protobuf', toUInt128(4294967297) AS x)); -- { serverError PROTOBUF_BAD_CAST }
