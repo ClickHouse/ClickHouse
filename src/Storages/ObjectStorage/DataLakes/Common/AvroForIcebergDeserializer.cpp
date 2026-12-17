@@ -94,7 +94,8 @@ std::optional<FieldIdMapColumn<ValueColumn>> tryGetFieldIdMapColumn(const IColum
 }
 
 /// Collects several maps keyed by field id into a FieldIdMap: one step per value while every map lists its ids in the
-/// same order (ascending or descending), a std::map otherwise.
+/// same order (ascending or descending), otherwise through a table indexed by field id, and a std::map for ids too large
+/// for that table.
 template <typename T>
 class FieldIdMapBuilder
 {
@@ -108,7 +109,9 @@ public:
 
     T & operator[](Int32 field_id)
     {
-        if (!use_ordered)
+        if (use_ordered)
+            return ordered[field_id];
+        if (index.empty())
         {
             if (position < values.size() && values[position].first == field_id)
                 return values[position++].second;
@@ -127,12 +130,20 @@ public:
                 position = static_cast<size_t>(it - values.begin()) + 1;
                 return it->second;
             }
-            use_ordered = true;
-            for (auto & [id, value] : values)
-                ordered.emplace(id, std::move(value));
-            values.clear();
+            if (!startIndex())
+                return switchToOrdered(field_id);
         }
-        return ordered[field_id];
+        if (field_id < 0 || static_cast<size_t>(field_id) >= max_indexed_id)
+            return switchToOrdered(field_id);
+        if (static_cast<size_t>(field_id) >= index.size())
+            index.resize(std::min(max_indexed_id, std::max(static_cast<size_t>(field_id) + 1, 2 * index.size())), -1);
+        Int32 & slot = index[field_id];
+        if (slot < 0)
+        {
+            slot = static_cast<Int32>(values.size());
+            values.emplace_back(field_id, T{});
+        }
+        return values[slot].second;
     }
 
     FieldIdMap<T> build() &&
@@ -141,6 +152,15 @@ public:
         {
             for (auto & [id, value] : ordered)
                 values.emplace_back(id, std::move(value));
+        }
+        else if (!index.empty())
+        {
+            VectorWithMemoryTracking<std::pair<Int32, T>> sorted;
+            sorted.reserve(values.size());
+            for (Int32 slot : index)
+                if (slot >= 0)
+                    sorted.emplace_back(std::move(values[slot]));
+            values = std::move(sorted);
         }
         else if (descending)
         {
@@ -151,8 +171,38 @@ public:
     }
 
 private:
+    /// Field ids of table columns are at most the table's last-column-id, so the table stays small.
+    bool startIndex()
+    {
+        max_indexed_id = std::max<size_t>(64 * values.capacity(), 4096);
+        size_t size = values.capacity() + 1;
+        for (const auto & [id, value] : values)
+        {
+            if (id < 0 || static_cast<size_t>(id) >= max_indexed_id)
+                return false;
+            size = std::max(size, static_cast<size_t>(id) + 1);
+        }
+        index.assign(size, -1);
+        for (size_t i = 0; i < values.size(); ++i)
+            index[values[i].first] = static_cast<Int32>(i);
+        return true;
+    }
+
+    T & switchToOrdered(Int32 field_id)
+    {
+        use_ordered = true;
+        for (auto & [id, value] : values)
+            ordered.emplace(id, std::move(value));
+        values.clear();
+        index.clear();
+        return ordered[field_id];
+    }
+
     VectorWithMemoryTracking<std::pair<Int32, T>> values;
+    /// Field id -> position in `values`, -1 if absent; used once the ids stop arriving in order.
+    VectorWithMemoryTracking<Int32> index;
     MapWithMemoryTracking<Int32, T> ordered;
+    size_t max_indexed_id = 0;
     size_t position = 0;
     bool descending = false;
     bool use_ordered = false;

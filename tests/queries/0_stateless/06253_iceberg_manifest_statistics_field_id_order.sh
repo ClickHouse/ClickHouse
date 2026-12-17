@@ -102,6 +102,21 @@ ${CLICKHOUSE_CLIENT} --query_id="${CLICKHOUSE_DATABASE}_desc_b" --query "
     SELECT count() FROM icebergLocal('${DESC}/') WHERE b = 20
     SETTINGS use_iceberg_partition_pruning = 1, use_query_condition_cache = 0"
 
+echo '--- statistics listed in neither order, as iceberg-rust and iceberg-go list them'
+SHUF="${ROOT}/warehouse/shuffled_statistics"
+# Written by ClickHouse, then its manifest rewritten with each statistics map in another order.
+cp -r "${CUR_DIR}/data_iceberg/shuffled_statistics" "${SHUF}"
+describe_statistics "${SHUF}"
+${CLICKHOUSE_CLIENT} --query "SELECT * FROM icebergLocal('${SHUF}/') ORDER BY a"
+${CLICKHOUSE_CLIENT} --query_id="${CLICKHOUSE_DATABASE}_shuf_minmax" --query "
+    SELECT min(a), max(a), min(b), max(b), min(c), max(c) FROM icebergLocal('${SHUF}/')
+    SETTINGS optimize_min_max_from_files = 1"
+for column in a b c; do
+    ${CLICKHOUSE_CLIENT} --query_id="${CLICKHOUSE_DATABASE}_shuf_${column}" --query "
+        SELECT count() FROM icebergLocal('${SHUF}/') WHERE ${column} = 1000
+        SETTINGS use_iceberg_partition_pruning = 1, use_query_condition_cache = 0"
+done
+
 ${CLICKHOUSE_CLIENT} --query "SYSTEM FLUSH LOGS query_log"
 ${CLICKHOUSE_CLIENT} --query "
     SELECT
@@ -111,5 +126,7 @@ ${CLICKHOUSE_CLIENT} --query "
     FROM system.query_log
     WHERE event_date >= yesterday() AND type = 'QueryFinish' AND current_database = currentDatabase()
         AND query_id IN ('${CLICKHOUSE_DATABASE}_gaps_minmax', '${CLICKHOUSE_DATABASE}_gaps_c', '${CLICKHOUSE_DATABASE}_gaps_d',
-            '${CLICKHOUSE_DATABASE}_desc_minmax', '${CLICKHOUSE_DATABASE}_desc_a', '${CLICKHOUSE_DATABASE}_desc_b')
+            '${CLICKHOUSE_DATABASE}_desc_minmax', '${CLICKHOUSE_DATABASE}_desc_a', '${CLICKHOUSE_DATABASE}_desc_b',
+            '${CLICKHOUSE_DATABASE}_shuf_minmax', '${CLICKHOUSE_DATABASE}_shuf_a', '${CLICKHOUSE_DATABASE}_shuf_b',
+            '${CLICKHOUSE_DATABASE}_shuf_c')
     ORDER BY query_id"
