@@ -3522,7 +3522,7 @@ Set to `false` to restore the pre-26.8 one-record-per-line output, or set `compa
         {"26.8", false, true, "From 26.8, `EXPLAIN SYNTAX` returns the reformatted query as a single record (with embedded newlines) instead of one record per line. Set this to `false` to restore the pre-26.8 one-record-per-line output."}) \
     \
     DECLARE(UInt64, query_plan_max_step_description_length, 500, R"(
-Maximum length, in bytes, of a query plan step description. Longer descriptions are truncated to this length wherever they are exposed.
+Maximum length, in bytes, of a query plan step description. Longer descriptions are truncated to this length wherever they are exposed. A longer description is masked like the query text (`query_masking_rules` and credentials) before it is cut.
 )", 0, \
         {"25.9", 1000000000, 500, "New setting"}) \
     \

@@ -28,6 +28,10 @@ SETTINGS parallel_replicas_plan_based = 0, log_comment = '06253_masked_query_bas
 SELECT count() FROM t_masked WHERE s != 'https://alice:qwerty06253@example.com/'
 SETTINGS parallel_replicas_plan_based = 0, log_comment = '06253_masked_url' FORMAT Null;
 
+-- The description is cut inside the password of such a URL: it is masked before the cut.
+SELECT count() FROM t_masked WHERE s != 'https://alice:qwerty06253qwerty06253qwerty06253qwerty06253qwerty06253qwerty06253qwerty06253qwerty06253qwerty06253qwerty06253qwerty06253qwerty06253qwerty06253qwerty06253qwerty06253qwerty06253qwerty06253qwerty06253qwerty06253qwerty06253@example.com/'
+SETTINGS parallel_replicas_plan_based = 0, query_plan_max_step_description_length = 234, log_comment = '06253_masked_cut_url' FORMAT Null;
+
 SYSTEM FLUSH LOGS query_log, processors_profile_log;
 
 SELECT
@@ -45,7 +49,7 @@ FROM system.query_log AS q
 INNER JOIN system.processors_profile_log AS p ON p.initial_query_id = q.query_id
 WHERE q.current_database = currentDatabase() AND q.event_date >= yesterday() AND q.event_time >= now() - INTERVAL 10 MINUTE
     AND q.type = 'QueryFinish' AND q.is_initial_query
-    AND q.log_comment IN ('06253_declined_rule', '06253_declined_secret', '06253_masked_query_based', '06253_masked_url')
+    AND q.log_comment IN ('06253_declined_rule', '06253_declined_secret', '06253_masked_cut_url', '06253_masked_query_based', '06253_masked_url')
     AND p.event_date >= yesterday() AND p.event_time >= now() - INTERVAL 10 MINUTE
 GROUP BY q.log_comment
 ORDER BY q.log_comment
