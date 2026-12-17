@@ -167,6 +167,9 @@ public:
     /// Save snapshot which was send by leader to us. After that we will apply it in apply_snapshot.
     void save_logical_snp_obj(nuraft::snapshot & s, uint64_t & obj_id, nuraft::buffer & data, bool is_first_obj, bool is_last_obj) override;
 
+    /// Received objects go to a separate snapshot file; only `apply_snapshot` replaces the storage.
+    bool keeps_received_snapshot_apart() override { return true; }
+
     int read_logical_snp_obj(
         nuraft::snapshot & s, void *& user_snp_ctx, uint64_t obj_id, nuraft::ptr<nuraft::buffer> & data_out, bool & is_last_obj) override;
 
