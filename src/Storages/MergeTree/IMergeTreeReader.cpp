@@ -911,6 +911,17 @@ IMergeTreeReader::ColumnAndSerializationInPart IMergeTreeReader::getColumnAndSer
 
         DataTypePtr frozen_type = frozen_default ? DataTypeFactory::instance().get(frozen_default->type_name) : nullptr;
 
+        /// The same holds when the part does not store the other column `a` but records a frozen default for it (a
+        /// column `n UInt8` added and given another default next to `n.a`): that default is not the one of the
+        /// `Nested` column, so it is not taken, and the column is read as the missing column `a.x`, unless the part
+        /// records a frozen default for the column `a.x`.
+        if (frozen_type && requested_as_nested && !name_pair.second.empty() && !isNested(frozen_type))
+        {
+            parent_is_other_column = true;
+            frozen_default.reset();
+            frozen_type = nullptr;
+        }
+
         /// An array of a `Nested` data structure is requested here as a subcolumn of the structure (`a` of `n`), while a
         /// frozen default is recorded under the name of the column (`n.a`). A default that was frozen while the column
         /// was not an array (`MODIFY COLUMN n.a` from `String` to `Array(UInt8)` came later) is a constant like any
