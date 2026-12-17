@@ -1400,6 +1400,16 @@ static void stripInitiatorOnlySettingsFromQueryText(ASTInsertQuery & query)
 namespace
 {
 
+void collectAliases(const ASTPtr & ast, std::unordered_set<String> & aliases)
+{
+    if (!ast)
+        return;
+    if (String alias = ast->tryGetAlias(); !alias.empty())
+        aliases.insert(alias);
+    for (const auto & child : ast->children)
+        collectAliases(child, aliases);
+}
+
 /// Finds a qualifier that names the source table (`src.x`, `db.src.x`, `src.*`, `db.src.COLUMNS(...)`),
 /// also inside the body of a SQL user defined function. The shard reads the source by its remote name,
 /// so such a qualifier would not resolve there.
@@ -1409,9 +1419,11 @@ struct SourceQualifierFinder
     String table;
     /// The name the shard keeps for the source (its alias), so a qualifier equal to it still resolves there.
     String kept_name;
+    /// The source columns and the aliases of the query. The analyzer takes such a name before a function of the same name.
+    std::unordered_set<String> column_names;
     std::unordered_set<String> visited_functions;
 
-    bool isSourceName(const std::vector<String> & parts, size_t min_extra_parts, const std::unordered_set<String> & lambda_arguments) const
+    [[nodiscard]] bool isSourceName(const std::vector<String> & parts, size_t min_extra_parts, const std::unordered_set<String> & lambda_arguments) const
     {
         /// The first part is a lambda argument, as in `src -> src.x`, so the name does not refer to the table.
         if (parts.empty() || lambda_arguments.contains(parts[0]))
@@ -1467,9 +1479,6 @@ struct SourceQualifierFinder
         {
             if (isSourceName(identifier->name_parts, 1, lambda_arguments))
                 return true;
-            /// A function passed by name, as in `arrayMap(f, arr)`.
-            if (!identifier->compound() && hasInFunctionBody(identifier->name()))
-                return true;
         }
         else if (const auto * apply = ast->as<ASTColumnsApplyTransformer>())
         {
@@ -1491,6 +1500,15 @@ struct SourceQualifierFinder
 
             if (hasInFunctionBody(function->name))
                 return true;
+
+            /// A function passed by name, as in `arrayMap(f, arr)`. Only an argument that is not a column, an alias or a lambda argument.
+            if (function->arguments)
+                for (const auto & argument : function->arguments->children)
+                    if (const auto * argument_identifier = argument->as<ASTIdentifier>(); argument_identifier
+                        && !argument->as<ASTTableIdentifier>() && !argument_identifier->compound()
+                        && !column_names.contains(argument_identifier->name()) && !lambda_arguments.contains(argument_identifier->name())
+                        && hasInFunctionBody(argument_identifier->name()))
+                        return true;
         }
 
         return std::any_of(
@@ -1526,7 +1544,14 @@ std::optional<QueryPipeline> StorageDistributed::distributedWriteBetweenDistribu
             .table = source_name.table,
             /// A table function source is named by the table the query refers to, see below.
             .kept_name = src_distributed.remote_table_function_ptr ? source_name.table : source_name.alias,
+            .column_names = {},
             .visited_functions = {}};
+        if (regular_insert_possible)
+        {
+            for (const auto & column : src_distributed.getInMemoryMetadataPtr(local_context, false)->getColumns())
+                finder.column_names.insert(column.name);
+            collectAliases(new_select_query, finder.column_names);
+        }
         if (regular_insert_possible && finder.find(new_select_query, {}))
             return {};
     }

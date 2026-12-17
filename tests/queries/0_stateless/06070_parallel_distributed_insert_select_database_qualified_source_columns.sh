@@ -37,9 +37,7 @@ for query in "${queries[@]}"
 do
     for mode in 0 1 2
     do
-        $CLICKHOUSE_CLIENT -q "INSERT INTO dst_dist $query SETTINGS parallel_distributed_insert_select = $mode, distributed_foreground_insert = 1"
-        $CLICKHOUSE_CLIENT -q "SELECT $mode, arraySort(groupArray(x)) FROM dst_local"
-        $CLICKHOUSE_CLIENT -q "TRUNCATE TABLE dst_local"
+        $CLICKHOUSE_CLIENT -q "INSERT INTO dst_dist $query SETTINGS parallel_distributed_insert_select = $mode, distributed_foreground_insert = 1; SELECT $mode, arraySort(groupArray(x)) FROM dst_local; TRUNCATE TABLE dst_local"
     done
 done
 
@@ -52,9 +50,7 @@ $CLICKHOUSE_CLIENT -q "
 
 for mode in 0 1 2
 do
-    $CLICKHOUSE_CLIENT -q "INSERT INTO dst_dist SELECT tpl_dist.x FROM tpl_dist SETTINGS parallel_distributed_insert_select = $mode, distributed_foreground_insert = 1"
-    $CLICKHOUSE_CLIENT -q "SELECT $mode, arraySort(groupArray(x)) FROM dst_local"
-    $CLICKHOUSE_CLIENT -q "TRUNCATE TABLE dst_local"
+    $CLICKHOUSE_CLIENT -q "INSERT INTO dst_dist SELECT tpl_dist.x FROM tpl_dist SETTINGS parallel_distributed_insert_select = $mode, distributed_foreground_insert = 1; SELECT $mode, arraySort(groupArray(x)) FROM dst_local; TRUNCATE TABLE dst_local"
 done
 
 # A column named like the source table keeps the parallel mode when the destination has no sharding key
@@ -65,14 +61,10 @@ $CLICKHOUSE_CLIENT -q "
     INSERT INTO multi_src_local VALUES (1, tuple(42)), (2, tuple(43));
 "
 
-$CLICKHOUSE_CLIENT -q "INSERT INTO multi_dst_dist SELECT multi_src_dist.x FROM multi_src_dist SETTINGS parallel_distributed_insert_select = 2, prefer_localhost_replica = 0, distributed_foreground_insert = 1"
-$CLICKHOUSE_CLIENT -q "SELECT arraySort(groupArray(x)) FROM dst_local"
-$CLICKHOUSE_CLIENT -q "TRUNCATE TABLE dst_local"
+$CLICKHOUSE_CLIENT -q "INSERT INTO multi_dst_dist SELECT multi_src_dist.x FROM multi_src_dist SETTINGS parallel_distributed_insert_select = 2, prefer_localhost_replica = 0, distributed_foreground_insert = 1; SELECT arraySort(groupArray(x)) FROM dst_local; TRUNCATE TABLE dst_local"
 
 # A lambda argument named like the source table keeps the parallel mode when the destination has no sharding key
-$CLICKHOUSE_CLIENT -q "INSERT INTO multi_dst_dist SELECT arraySum(arrayMap(multi_src_dist -> multi_src_dist.x, [tuple(42) :: Tuple(x UInt64)])) FROM multi_src_dist SETTINGS parallel_distributed_insert_select = 2, prefer_localhost_replica = 0, distributed_foreground_insert = 1"
-$CLICKHOUSE_CLIENT -q "SELECT arraySort(groupArray(x)) FROM dst_local"
-$CLICKHOUSE_CLIENT -q "TRUNCATE TABLE dst_local"
+$CLICKHOUSE_CLIENT -q "INSERT INTO multi_dst_dist SELECT arraySum(arrayMap(multi_src_dist -> multi_src_dist.x, [tuple(42) :: Tuple(x UInt64)])) FROM multi_src_dist SETTINGS parallel_distributed_insert_select = 2, prefer_localhost_replica = 0, distributed_foreground_insert = 1; SELECT arraySort(groupArray(x)) FROM dst_local; TRUNCATE TABLE dst_local"
 
 # A column named like the source table does not change what the qualifier means
 $CLICKHOUSE_CLIENT -q "
@@ -83,9 +75,7 @@ $CLICKHOUSE_CLIENT -q "
 
 for mode in 0 1 2
 do
-    $CLICKHOUSE_CLIENT -q "INSERT INTO dst_dist SELECT shadow_dist.x FROM shadow_dist SETTINGS parallel_distributed_insert_select = $mode, distributed_foreground_insert = 1"
-    $CLICKHOUSE_CLIENT -q "SELECT $mode, arraySort(groupArray(x)) FROM dst_local"
-    $CLICKHOUSE_CLIENT -q "TRUNCATE TABLE dst_local"
+    $CLICKHOUSE_CLIENT -q "INSERT INTO dst_dist SELECT shadow_dist.x FROM shadow_dist SETTINGS parallel_distributed_insert_select = $mode, distributed_foreground_insert = 1; SELECT $mode, arraySort(groupArray(x)) FROM dst_local; TRUNCATE TABLE dst_local"
 done
 
 # Mutually recursive functions end in an exception
@@ -104,29 +94,30 @@ $CLICKHOUSE_CLIENT -q "
 
 # Two shards and a destination with a sharding key: each shard aggregates its own rows in the parallel mode
 $CLICKHOUSE_CLIENT -q "
-    CREATE TABLE key_src_local (x UInt64) ENGINE = Memory;
+    CREATE TABLE key_src_local (x UInt64, ${CLICKHOUSE_DATABASE}_key_x UInt64 DEFAULT x) ENGINE = Memory;
     CREATE TABLE key_src AS key_src_local ENGINE = Remote('127.0.0.1,127.0.0.1', currentDatabase(), key_src_local, x);
     CREATE TABLE key_dst AS dst_local ENGINE = Remote('127.0.0.1,127.0.0.1', currentDatabase(), dst_local, x);
-    INSERT INTO key_src_local VALUES (1), (2);
+    INSERT INTO key_src_local (x) VALUES (1), (2);
+    CREATE FUNCTION ${CLICKHOUSE_DATABASE}_key_x AS () -> key_src.x;
 "
 
 key_queries=(
     "SELECT sum(arraySum(arrayMap(key_src -> key_src.x, [tuple(42) :: Tuple(x UInt64)]))) FROM key_src"
     "SELECT count(key_src.x) FROM key_src AS key_src"
     "SELECT count(key_src.x) FROM key_src"
+    "SELECT count(${CLICKHOUSE_DATABASE}_key_x) FROM key_src"
 )
 
 for query in "${key_queries[@]}"
 do
     for mode in 1 2
     do
-        $CLICKHOUSE_CLIENT -q "INSERT INTO key_dst $query SETTINGS parallel_distributed_insert_select = $mode, prefer_localhost_replica = 0, distributed_foreground_insert = 1"
-        $CLICKHOUSE_CLIENT -q "SELECT $mode, arraySort(groupArray(x)) FROM dst_local"
-        $CLICKHOUSE_CLIENT -q "TRUNCATE TABLE dst_local"
+        $CLICKHOUSE_CLIENT -q "INSERT INTO key_dst $query SETTINGS parallel_distributed_insert_select = $mode, prefer_localhost_replica = 0, distributed_foreground_insert = 1; SELECT $mode, arraySort(groupArray(x)) FROM dst_local; TRUNCATE TABLE dst_local"
     done
 done
 
 $CLICKHOUSE_CLIENT -q "
+    DROP FUNCTION ${CLICKHOUSE_DATABASE}_key_x;
     DROP TABLE key_dst;
     DROP TABLE key_src;
     DROP TABLE key_src_local;
