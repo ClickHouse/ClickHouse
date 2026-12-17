@@ -19,6 +19,7 @@
 
 #include <Common/UnorderedSetWithMemoryTracking.h>
 
+#include <boost/algorithm/string/case_conv.hpp>
 #include <boost/algorithm/string/predicate.hpp>
 
 #include <vortex_ffi.h>
@@ -134,10 +135,21 @@ VortexScanPlan planVortexScan(
     /// values, and if none is left there is no scan at all, only a row count.
     ///
     /// A header entry can also name a subcolumn, `name.sub`, which `ArrowIPC::buildChunk` can only
-    /// extract once the whole field `name` has been read - hence the second name per column.
+    /// extract once the whole field `name` has been read - hence the second name per column, and a third when `name` has a dot.
     /// With case-insensitive matching all fields equal to the name up to case are read, `ArrowIPC::buildChunk` picks one.
     const bool case_insensitive = format_settings.arrow.case_insensitive_column_matching;
+    auto normalize = [&](std::string_view name)
+    {
+        std::string result(name);
+        if (case_insensitive)
+            boost::to_lower(result);
+        return result;
+    };
     UnorderedSetWithMemoryTracking<std::string> added_column_names;
+    UnorderedSetWithMemoryTracking<std::string> file_field_names;
+    for (const auto & field : file_schema.fields)
+        file_field_names.insert(normalize(field.name));
+    auto in_file = [&](std::string_view name) { return file_field_names.contains(normalize(name)); };
     auto add_column_name = [&](const std::string & name)
     {
         for (const auto & field : file_schema.fields)
@@ -148,6 +160,9 @@ VortexScanPlan planVortexScan(
     {
         add_column_name(column.name);
         add_column_name(Nested::extractTableName(column.name));
+        if (!in_file(column.name))
+            if (const auto nested_names = Nested::tryGetColumnAndSubcolumnPair(column.name, in_file))
+                add_column_name(String(nested_names->first));
     }
 
     if (filter_info)

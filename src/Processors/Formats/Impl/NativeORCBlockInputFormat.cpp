@@ -1326,12 +1326,25 @@ static const ORC::Type * traverseDownORCTypeByName(
     if (ORC::STRUCT == orc_type->getKind())
     {
         /// The fields of the root are columns, and one named like a dotted request wins over a subcolumn of another one.
+        /// Otherwise the request is read from its shortest dotted prefix that is a column.
         if (orc_type->getColumnId() == 0 && target.contains('.'))
         {
-            if (auto column = matchORCStructFieldsByName(orc_type, {target}, ignore_case, ambiguous).front())
+            auto find_column = [&](std::string_view name)
+            { return matchORCStructFieldsByName(orc_type, {String(name)}, ignore_case, ambiguous).front(); };
+            if (auto column = find_column(target))
                 return orc_type->getSubtype(*column);
             if (ambiguous && *ambiguous)
                 return nullptr;
+            std::optional<size_t> root;
+            const auto names = Nested::tryGetColumnAndSubcolumnPair(target, [&](std::string_view prefix)
+            {
+                root = find_column(prefix);
+                return root.has_value() || (ambiguous && *ambiguous);
+            });
+            if (ambiguous && *ambiguous)
+                return nullptr;
+            if (root)
+                return traverseDownORCTypeByName(String(names->second), orc_type->getSubtype(*root), type, ignore_case, ambiguous);
         }
         const auto [next_target, next_orc_type] = search_struct_field(target, orc_type);
         return next_orc_type ? traverseDownORCTypeByName(next_target, next_orc_type, type, ignore_case, ambiguous) : nullptr;
@@ -2228,6 +2241,28 @@ ORCColumnToCHColumn::ORCColumnToCHColumn(
     , nested_table_type_hints(std::move(nested_table_type_hints_))
     , structs_without_field_ids(std::move(structs_without_field_ids_))
     , top_level_read_names(std::move(top_level_read_names_))
+    , file_column_names(
+          [&]
+          {
+              UnorderedSetWithMemoryTracking<String> names;
+              for (size_t i = 0; i < file_schema.getSubtypeCount(); ++i)
+              {
+                  if (!top_level_read_names)
+                      names.insert(file_schema.getFieldName(i));
+                  else if (auto it = top_level_read_names->find(file_schema.getSubtype(i)->getColumnId()); it != top_level_read_names->end())
+                      names.insert(it->second);
+              }
+              return names;
+          }())
+    , lowercase_file_column_names(
+          [&]
+          {
+              UnorderedSetWithMemoryTracking<String> names;
+              if (case_insensitive_matching)
+                  for (const auto & name : file_column_names)
+                      names.insert(boost::to_lower_copy(name));
+              return names;
+          }())
 {
 }
 
@@ -3912,6 +3947,11 @@ void ORCColumnToCHColumn::orcColumnsToCHChunk(
         }
         return it;
     };
+    auto is_file_column = [&](std::string_view name)
+    {
+        return file_column_names.contains(String(name))
+            || (case_insensitive_matching && lowercase_file_column_names.contains(boost::to_lower_copy(String(name))));
+    };
 
     Columns columns_list;
     columns_list.reserve(header.columns());
@@ -3929,6 +3969,9 @@ void ORCColumnToCHColumn::orcColumnsToCHChunk(
 
             /// Check if it's a column from nested table.
             String nested_table_name = Nested::extractTableName(header_column.name);
+            if (!is_file_column(header_column.name))
+                if (const auto pair = Nested::tryGetColumnAndSubcolumnPair(header_column.name, is_file_column))
+                    nested_table_name = String(pair->first);
             auto orc_nested_column_it
                 = nested_table_name == header_column.name ? name_to_column_ptr.end() : find_orc_column(nested_table_name);
             if (orc_nested_column_it != name_to_column_ptr.end())
@@ -3943,7 +3986,11 @@ void ORCColumnToCHColumn::orcColumnsToCHChunk(
                         if (name_and_type.name.starts_with(nested_table_name + "."))
                             nested_columns.push_back(name_and_type);
                     }
-                    auto nested_table_type = Nested::collect(nested_columns).front().type;
+                    /// Named relative to the root under a dot-free table name, as `collect` groups by the first dot.
+                    NamesAndTypesList nested_members;
+                    for (const auto & nested_column : nested_columns)
+                        nested_members.emplace_back("_." + nested_column.name.substr(nested_table_name.size() + 1), nested_column.type);
+                    auto nested_table_type = Nested::collect(nested_members).front().type;
 
                     const auto & orc_column_with_type = orc_nested_column_it->second;
                     /// Under the data lake schema the fields of a struct are matched by field id and get their defaults, which
