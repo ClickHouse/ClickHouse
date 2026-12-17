@@ -1,6 +1,5 @@
 #include <Storages/StoragePrometheusQuery.h>
 
-#include <Access/Common/AccessFlags.h>
 #include <Common/logger_useful.h>
 #include <Columns/IColumn.h>
 #include <Core/Settings.h>
@@ -96,11 +95,8 @@ StoragePrometheusQuery::Configuration StoragePrometheusQuery::getConfiguration(A
     {
         if (args.size() == min_num_args)
         {
-            /// prometheusQuery( '[my_db.]my_time_series_table', ... )
-            auto table_name = getStringConstArgument(args[argument_index++], context, "table_name");
-            auto qualified_name = QualifiedTableName::tryParseFromString(table_name).value_or(QualifiedTableName{.database = {}, .table = table_name});
-            time_series_storage_id.database_name = qualified_name.database;
-            time_series_storage_id.table_name = qualified_name.table;
+            /// prometheusQuery( 'my_time_series_table', ... )
+            time_series_storage_id.table_name = getStringConstArgument(args[argument_index++], context, "table_name");
         }
         else
         {
@@ -111,9 +107,6 @@ StoragePrometheusQuery::Configuration StoragePrometheusQuery::getConfiguration(A
     }
 
     time_series_storage_id = context->resolveStorageID(time_series_storage_id);
-    /// The configuration is read from the definition of the TimeSeries table, as `DESCRIBE TABLE` of it does. Checked before the table
-    /// is looked up, so that an error tells nothing about a table without the grant: neither whether it exists nor its version.
-    context->checkAccess(AccessType::SHOW_COLUMNS, time_series_storage_id);
 
     auto time_series_storage = storagePtrToTimeSeries(DatabaseCatalog::instance().getTable(time_series_storage_id, context));
     checkTimeSeriesVersionSupportedByPromQL(*time_series_storage);
@@ -189,8 +182,8 @@ StoragePrometheusQuery::StoragePrometheusQuery(
 VirtualColumnsDescription StoragePrometheusQuery::createVirtuals()
 {
     VirtualColumnsDescription desc;
-    desc.addEphemeral("_table", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
-    desc.addEphemeral("_database", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_table", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_database", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
     return desc;
 }
 
@@ -200,10 +193,6 @@ void StoragePrometheusQuery::applySettingsForPrometheusQuery(Context & context)
         context.setSetting("enable_materialized_cte", true);
 
     context.setSetting("empty_result_for_aggregation_by_empty_set", false);
-
-    /// The column `histogram` of an instant vector over a table storing native histograms has a `Nullable(Tuple)` type (see
-    /// getResultColumns), which `CAST` rejects without the setting.
-    context.setSetting("enable_nullable_tuple_type", true);
 }
 
 

@@ -32,7 +32,7 @@ integration:
 | Long, Long Varchar                   | String                 |                                                                                                                           |
 | Binary, VarBinary                    | String                 |                                                                                                                           |
 | Long VarBinary                       | String                 |                                                                                                                           |
-| JSON                                 | String                 | [네이티브 JSON](#native-json)을 활성화하면 `JSON`으로 매핑됩니다. MariaDB `JSON` 컬럼은 `json_valid` 체크 제약 조건으로 감지됩니다(MariaDB 10.4.3 이상).     |
+| JSON                                 | String                 | MySQL 전용입니다. MariaDB의 `json`은 CONSTRAINT가 있는 `text`의 alias일 뿐입니다.                                                         |
 | Geometry &amp; Geometry Types        | String                 | WKT(Well-Known Text)입니다. WKT에서는 미세한 정밀도 손실이 발생할 수 있습니다.                                                                   |
 | UUID                                 | UUID                   | MariaDB 전용입니다. CDC 중에 추가되는 컬럼은 원시 16바이트를 담는 `String`으로 추가됩니다.                                                             |
 | INET4, INET6                         | String                 | MariaDB 전용입니다.                                                                                                            |
@@ -43,32 +43,3 @@ integration:
 | Date                                 | Date32                 | 일/월이 00이면 01로 매핑됩니다.                                                                                                      |
 | Time                                 | DateTime64(6)          | unix epoch 기준 시간 오프셋입니다.                                                                                                  |
 | Datetime, Timestamp                  | DateTime64(6)          | 일/월이 00이면 01로 매핑됩니다.                                                                                                      |
-
-## 네이티브 JSON {#native-json}
-
-기본적으로 `JSON` 컬럼은 `String`으로 복제됩니다. 필요한 경우 ClickHouse의 [네이티브 JSON 타입](/ko/reference/data-types/newjson)에 매핑하여 필드를 서브컬럼으로 쿼리할 수 있습니다.
-
-<Note>
-  네이티브 JSON 타입 매핑은 ClickPipe를 생성할 때만 구성할 수 있습니다. 기존 ClickPipe에서 이 설정을 변경하려면 ClickPipe를 재생성해야 합니다.
-</Note>
-
-네이티브 JSON 타입 매핑을 활성화하려면 새 ClickPipe의 테이블을 구성할 때 **Sync JSON values in native JSON format**을 켜십시오. [OpenAPI](/ko/integrations/clickpipes/programmatic-access/openapi)를 사용하는 경우 MySQL 소스 설정에서 `useJsonNativeFormat`을 `true`로 설정하십시오. [Terraform](/ko/integrations/clickpipes/programmatic-access/terraform)을 사용하는 경우 `source.mysql.settings`에서 `use_json_native_format`을 `true`로 설정하십시오(provider 3.45.0 이상).
-
-| MySQL 타입 | 네이티브 JSON 꺼짐(기본값) | 네이티브 JSON 켜짐 | 네이티브 JSON 켜짐, 널 허용 컬럼 활성화됨 |
-| -------- | ----------------- | ------------ | -------------------------- |
-| `JSON`   | `String`          | `JSON`       | `Nullable(JSON)`           |
-
-ClickHouse의 JSON 타입은 최상위 수준에서 객체만 허용하지만, MySQL과 MariaDB는 모든 JSON 값을 허용합니다. ClickPipes는 객체가 아닌 값을 `{"_value": ...}` 형태로 감쌉니다.
-
-| 소스 값                         | `JSON`                                                           | `Nullable(JSON)`    |
-| ---------------------------- | ---------------------------------------------------------------- | ------------------- |
-| `{"theme": "dark"}`          | `{"theme": "dark"}`                                              | `{"theme": "dark"}` |
-| `"dark"`, `42`, `["a", "b"]` | `{"_value": "dark"}`, `{"_value": 42}`, `{"_value": ["a", "b"]}` | `JSON`과 동일          |
-| JSON `null`                  | `{}`                                                             | `{}`                |
-| SQL `NULL`                   | `{}`                                                             | `NULL`              |
-
-예를 들어 `JSON` 컬럼 `preferences`에서는 객체 필드가 서브컬럼이 되고, 감싸진 값은 `_value` 아래에 위치합니다.
-
-```sql
-SELECT preferences.theme, preferences._value FROM users;
-```

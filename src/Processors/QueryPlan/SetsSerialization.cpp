@@ -63,7 +63,7 @@ QueryPlanAndSets::QueryPlanAndSets(QueryPlanAndSets &&) noexcept = default;
 struct QueryPlanAndSets::Set
 {
     CityHash_v1_0_2::uint128 hash;
-    ListWithMemoryTracking<ColumnSet::MutablePtr> columns;
+    ListWithMemoryTracking<ColumnSet *> columns;
 };
 struct QueryPlanAndSets::SetFromStorage : public QueryPlanAndSets::Set
 {
@@ -82,7 +82,7 @@ struct QueryPlanAndSets::SetFromSubquery : public QueryPlanAndSets::Set
 
 /// The payload of a `TupleValues` record: column count, row count, then per column the encoded
 /// type and the native-encoded data.
-static void writeSetValues(const DataTypes & types, const Columns & columns, DataTypeBinaryEncodingVersion type_encoding_version, WriteBuffer & out)
+static void writeSetValues(const DataTypes & types, const Columns & columns, WriteBuffer & out)
 {
     if (columns.size() != types.size())
         throw Exception(ErrorCodes::LOGICAL_ERROR,
@@ -102,7 +102,7 @@ static void writeSetValues(const DataTypes & types, const Columns & columns, Dat
                 "Invalid number of rows in column of Set. Expected {} got {}",
                 num_rows, columns[col]->size());
 
-        encodeDataType(types[col], out, type_encoding_version);
+        encodeDataType(types[col], out);
         auto serialization = types[col]->getDefaultSerialization();
         NativeWriter::writeData(*serialization, columns[col], out, {}, 0, 0, 0);
     }
@@ -128,7 +128,7 @@ void QueryPlan::serializeSets(SerializedSetsRegistry & registry, WriteBuffer & o
         else if (auto * from_tuple = typeid_cast<FutureSetFromTuple *>(set.get()))
         {
             writeIntBinary(SetSerializationKind::TupleValues, out);
-            writeSetValues(from_tuple->getTypes(), from_tuple->getKeyColumns(), flags.version.dataTypeEncodingVersion(), out);
+            writeSetValues(from_tuple->getTypes(), from_tuple->getKeyColumns(), out);
         }
         else if (auto * from_subquery = typeid_cast<FutureSetFromSubquery *>(set.get()))
         {
@@ -163,7 +163,7 @@ void QueryPlan::serializeSets(SerializedSetsRegistry & registry, WriteBuffer & o
                         "it exceeds the transfer limits", num_rows, num_bytes);
 
                 writeIntBinary(SetSerializationKind::TupleValues, out);
-                writeSetValues(built_set->getElementsTypes(), columns, flags.version.dataTypeEncodingVersion(), out);
+                writeSetValues(built_set->getElementsTypes(), columns, out);
             }
             else
             {
@@ -295,7 +295,7 @@ static void makeSetsFromStorage(ListWithMemoryTracking<QueryPlanAndSets::SetFrom
         /// The `StorageSet` this replica resolved the name to, so its set is mutable like any other.
         auto future_set = std::make_shared<FutureSetFromStorage>(
             set.hash, nullptr, storage_set->getSet(), table_node->getStorageID(), /*is_mutable_during_query_=*/ true);
-        for (auto & column : set.columns)
+        for (auto * column : set.columns)
             column->setData(future_set);
     }
 }
@@ -308,7 +308,7 @@ static void makeSetsFromTuple(ListWithMemoryTracking<QueryPlanAndSets::SetFromTu
     {
         auto future_set = std::make_shared<FutureSetFromTuple>(
             set.hash, nullptr, std::move(set.set_columns), set_settings.transform_null_in, set_settings.size_limits);
-        for (auto & column : set.columns)
+        for (auto * column : set.columns)
             column->setData(future_set);
     }
 }
@@ -329,7 +329,7 @@ static void makeSetsFromSubqueries(QueryPlan & plan, ListWithMemoryTracking<Quer
         auto future_set = std::make_shared<FutureSetFromSubquery>(
             set.hash, nullptr, std::make_unique<QueryPlan>(std::move(subquery_plan)), nullptr, nullptr, FutureSetSettings(settings));
 
-        for (auto & column : set.columns)
+        for (auto * column : set.columns)
             column->setData(future_set);
 
         subqueries.push_back(std::move(future_set));
