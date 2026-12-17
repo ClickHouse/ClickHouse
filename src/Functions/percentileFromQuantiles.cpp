@@ -62,7 +62,7 @@ public:
                     getName());
         }
 
-        return std::make_shared<DataTypeFloat64>();
+        return make_intrusive<DataTypeFloat64>();
     }
 
     [[nodiscard]] bool useDefaultImplementationForConstants() const override { return false; }
@@ -112,7 +112,7 @@ public:
         else
         {
             // Try to cast the column
-            percentile_column = castColumn(arguments[1], std::make_shared<DataTypeFloat64>());
+            percentile_column = castColumn(arguments[1], make_intrusive<DataTypeFloat64>());
 
             if (const auto * col_const_casted = checkAndGetColumnConst<ColumnFloat64>(percentile_column.get()))
             {

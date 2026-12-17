@@ -53,7 +53,7 @@ public:
 
     [[nodiscard]] String getName() const override { return "serializedHLL"; }
 
-    static DataTypePtr createResultType() { return std::make_shared<DataTypeString>(); }
+    static DataTypePtr createResultType() { return make_intrusive<DataTypeString>(); }
 
     [[nodiscard]] bool allocatesMemoryInArena() const override { return false; }
 

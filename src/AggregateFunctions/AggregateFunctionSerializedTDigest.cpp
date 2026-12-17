@@ -46,7 +46,7 @@ public:
 
     static DataTypePtr createResultType()
     {
-        return std::make_shared<DataTypeString>();
+        return make_intrusive<DataTypeString>();
     }
 
     [[nodiscard]] bool allocatesMemoryInArena() const override { return false; }

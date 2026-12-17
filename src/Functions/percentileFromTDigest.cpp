@@ -45,7 +45,7 @@ public:
             throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
                 "Second argument for function {} must be a numeric percentile value (0.0-1.0)", getName());
 
-        return std::make_shared<DataTypeFloat64>();
+        return make_intrusive<DataTypeFloat64>();
     }
 
     [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
