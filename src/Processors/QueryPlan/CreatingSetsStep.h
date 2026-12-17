@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Processors/QueryPlan/ITransformingStep.h>
+#include <Processors/QueryPlan/QueryPlan.h>
 #include <QueryPipeline/SizeLimits.h>
 #include <Interpreters/PreparedSets.h>
 
@@ -97,7 +98,8 @@ public:
 
     static VectorWithMemoryTracking<std::unique_ptr<QueryPlan>> makePlansForSets(
         DelayedCreatingSetsStep && step,
-        const QueryPlanOptimizationSettings & optimization_settings);
+        const QueryPlanOptimizationSettings & optimization_settings,
+        const MaterializedCTESet & outer_ctes);
 
     [[nodiscard]] SizeLimits getNetworkTransferLimits() const { return network_transfer_limits; }
     [[nodiscard]] PreparedSetsCachePtr getPreparedSetsCache() const { return prepared_sets_cache; }

@@ -2,20 +2,15 @@
 
 #include <Interpreters/MaterializedCTE.h>
 #include <Common/VectorWithMemoryTracking.h>
-#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Processors/QueryPlan/IQueryPlanStep.h>
 #include <Processors/QueryPlan/ITransformingStep.h>
 #include <Processors/QueryPlan/QueryPlan.h>
-
-#include <unordered_set>
 
 namespace DB
 {
 
 class IQueryTreeNode;
 using QueryTreeNodePtr = std::shared_ptr<IQueryTreeNode>;
-
-using MaterializedCTESet = UnorderedSetWithMemoryTracking<MaterializedCTEPtr>;
 
 
 class MaterializingCTEStep : public ITransformingStep
@@ -110,7 +105,12 @@ public:
     /// out — the per-CTE check `if (cte->plan)` makes the call a no-op
     /// for CTEs whose plan has already been claimed (which happens when a
     /// recursive `buildSetInplace` claims the same CTE first).
-    void optimizePlans(const QueryPlanOptimizationSettings & optimization_settings);
+    void optimizePlans(const QueryPlanOptimizationSettings & optimization_settings, const MaterializedCTESet & outer_ctes);
+
+    const auto & getCTEs() const
+    {
+        return ctes;
+    }
 
     /// Drop the CTEs in `ctes_to_erase` from this step, so that it no longer
     /// claims them. Returns true if the step is left owning nothing, i.e. the
@@ -123,21 +123,9 @@ private:
     VectorWithMemoryTracking<MaterializedCTEPtr> ctes;
 };
 
-/// Strip every `DelayedMaterializingCTEsStep` node from `plan`'s tree, at
-/// any depth. Called from `DelayedCreatingSetsStep::makePlansForSets` when
-/// attaching a pre-built IN-subquery plan for runtime set construction; the
-/// strip forces the outer query plan to win `is_materialization_planned`
-/// for every referenced CTE so the outer `MaterializingCTEsStep`'s
-/// `DelayedPortsProcessor` becomes the single point that gates every
-/// reader. Nested `DelayedCreatingSetsStep` source plans (held in
-/// `subqueries`, not in the immediate node tree) are not touched.
-void removeAllDelayedMaterializingCTEsStep(QueryPlan & plan);
-
-/// Same as `removeAllDelayedMaterializingCTEsStep`, but restricted to the CTEs
-/// in `ctes_to_remove`: a step that also owns CTEs outside that set keeps those
-/// and stays in the plan. Used by `ReadFromMerge` and the parallel replicas local
-/// plan to stop a nested plan from claiming a CTE that the outer query references
-/// as well - see the comments at the call sites.
+/// Relinquish only the CTEs gated above `plan`, including in its `UNION` branches.
+/// Nested sets keep their gates for standalone builds and inherit this delegation
+/// only when attached for runtime execution.
 void removeDelayedMaterializingCTEsStepFor(QueryPlan & plan, const MaterializedCTESet & ctes_to_remove);
 
 /// Every materialized CTE reachable from `node`. Pointer identity is what matters:

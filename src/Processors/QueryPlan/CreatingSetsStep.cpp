@@ -307,7 +307,8 @@ QueryPipelineBuilderPtr addCreatingSetsTransform(QueryPipelineBuilderPtr pipelin
 
 VectorWithMemoryTracking<std::unique_ptr<QueryPlan>> DelayedCreatingSetsStep::makePlansForSets(
     DelayedCreatingSetsStep && step,
-    const QueryPlanOptimizationSettings & optimization_settings)
+    const QueryPlanOptimizationSettings & optimization_settings,
+    const MaterializedCTESet & outer_ctes)
 {
     VectorWithMemoryTracking<std::unique_ptr<QueryPlan>> plans;
 
@@ -321,31 +322,11 @@ VectorWithMemoryTracking<std::unique_ptr<QueryPlan>> DelayedCreatingSetsStep::ma
         if (!plan)
             continue;
 
-        /// The set's plan was built by the Planner under
-        /// `forceMaterializeCTE`, which plants a safety-net
-        /// `DelayedMaterializingCTEsStep` per dependency level on the
-        /// source plan so that `buildSetInplace` / `buildOrderedSetInplace`
-        /// can materialize the referenced CTEs synchronously if that path
-        /// fires first. Here we are attaching the plan for *runtime* set
-        /// construction; for the runtime path, we want the outer plan's
-        /// `MaterializingCTEsStep` to be the single canonical writer site
-        /// so its `DelayedPortsProcessor` lazily gates every reader,
-        /// including readers that sit on the "main" (always-eventually-pulled)
-        /// side of an inner `CreatingSets` gate. The outer plan can only
-        /// win that role if no surviving `DelayedMaterializingCTEsStep`
-        /// inside this sub-plan claims `is_materialization_planned` first
-        /// via the recursive `plan->optimize(...)` below — that includes
-        /// per-branch safety-nets planted by `buildPlanForQueryNode` below
-        /// each `UnionStep` / `IntersectOrExceptStep` branch, which sit
-        /// *below* the union-level safety-net.
-        ///
-        /// So strip every `DelayedMaterializingCTEsStep` in this sub-plan
-        /// tree, not just the top contiguous chain. Nested
-        /// `DelayedCreatingSetsStep` source plans (held in
-        /// `subqueries`, not as children of any node in this tree) are
-        /// untouched — they keep their safety-nets for their own
-        /// `buildSetInplace` / `buildOrderedSetInplace` consumers.
-        removeAllDelayedMaterializingCTEsStep(*plan);
+        /// `forceMaterializeCTE` gives a standalone set build its own gates. At runtime
+        /// the recursive optimization must not claim a writer already gated above this
+        /// set, even under a `UNION` branch. A separately planned view, however, can
+        /// have local CTEs whose only gate is inside the set plan.
+        removeDelayedMaterializingCTEsStepFor(*plan, outer_ctes);
 
         plan->optimize(optimization_settings);
         plans.emplace_back(std::move(plan));

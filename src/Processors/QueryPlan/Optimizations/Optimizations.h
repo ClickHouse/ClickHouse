@@ -513,7 +513,10 @@ UseProjectionsResult optimizeUseNormalProjections(
 /// Returns `COUNT()` query directly from the text index posting metadata.
 bool optimizeTrivialCountFromTextIndex(QueryPlan::Node & node, QueryPlan::Nodes & nodes, const QueryPlanOptimizationSettings & optimization_settings);
 
-bool addPlansForSets(const QueryPlanOptimizationSettings & optimization_settings, QueryPlan & plan, QueryPlan::Node & node, QueryPlan::Nodes & nodes);
+/// CTEs gated above the current step, including gates in an enclosing plan.
+MaterializedCTESet collectOuterMaterializedCTEs(const QueryPlan & plan, const Stack & stack);
+
+bool addPlansForSets(const QueryPlanOptimizationSettings & optimization_settings, QueryPlan & plan, const Stack & stack, QueryPlan::Nodes & nodes);
 void removeSetsOfAlwaysFalseScope(QueryPlan::Node & node, QueryPlan::Nodes & nodes);
 
 /// Resolve all DelayedMaterializingCTEsStep nodes in the plan tree.

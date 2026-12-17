@@ -3,6 +3,7 @@
 #include <Core/Block_fwd.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Core/Names.h>
 #include <Core/SortDescription.h>
 #include <Core/Field.h>
@@ -46,6 +47,9 @@ class WriteBuffer;
 class QueryPlan;
 using QueryPlanPtr = std::unique_ptr<QueryPlan>;
 using QueryPlanPtrs = VectorWithMemoryTracking<QueryPlanPtr>;
+
+struct MaterializedCTE;
+using MaterializedCTESet = UnorderedSetWithMemoryTracking<std::shared_ptr<MaterializedCTE>>;
 
 class Pipe;
 
@@ -260,6 +264,17 @@ public:
     /// into this one (set sources, materialized CTEs, correlated subqueries), so they stay alive and
     /// follow this plan's distributed-plan decision.
     void takeContextsFrom(const QueryPlan & kept_aside_plan);
+
+    /// Gates delegated to an enclosing plan also cover subplans attached later during optimization.
+    void addOuterMaterializedCTEs(const MaterializedCTESet & ctes)
+    {
+        outer_materialized_ctes.insert(outer_materialized_ctes.end(), ctes.begin(), ctes.end());
+    }
+    const auto & getOuterMaterializedCTEs() const
+    {
+        return outer_materialized_ctes;
+    }
+
     void addStorageHolder(StoragePtr storage) { resources.storage_holders.emplace_back(std::move(storage)); }
 
     void addResources(QueryPlanResourceHolder resources_) { resources = std::move(resources_); }
@@ -333,6 +348,8 @@ private:
     static QueryPlanAndSets deserializeSets(QueryPlan plan, DeserializedSetsRegistry & registry, ReadBuffer & in, const SerializationFlags & flags, const ContextPtr & context, size_t max_type_complexity);
 
     QueryPlanResourceHolder resources;
+    /// The enclosing steps own the handles. A CTE can itself own a `QueryPlan`.
+    VectorWithMemoryTracking<std::weak_ptr<MaterializedCTE>> outer_materialized_ctes;
     Nodes nodes;
     Node * root = nullptr;
 

@@ -10,8 +10,6 @@
 #include <Common/Logger.h>
 #include <Common/logger_useful.h>
 
-#include <functional>
-#include <stack>
 #include <Common/StackWithMemoryTracking.h>
 
 namespace DB
@@ -124,7 +122,8 @@ QueryPipelineBuilderPtr DelayedMaterializingCTEsStep::updatePipeline(QueryPipeli
         "Cannot build pipeline in DelayedMaterializingCTEs. This step should be optimized out.");
 }
 
-void DelayedMaterializingCTEsStep::optimizePlans(const QueryPlanOptimizationSettings & optimization_settings)
+void DelayedMaterializingCTEsStep::optimizePlans(
+    const QueryPlanOptimizationSettings & optimization_settings, const MaterializedCTESet & outer_ctes)
 {
     for (const auto & cte : ctes)
     {
@@ -144,6 +143,8 @@ void DelayedMaterializingCTEsStep::optimizePlans(const QueryPlanOptimizationSett
         if (cte->is_plan_optimized.exchange(true))
             continue;
 
+        /// A runtime set inside the writer must not claim a dependency gated above this level.
+        removeDelayedMaterializingCTEsStepFor(*cte->plan, outer_ctes);
         cte->plan->optimize(optimization_settings);
     }
 }
@@ -183,42 +184,15 @@ VectorWithMemoryTracking<DelayedMaterializingCTEsStep::ClaimedCTE> DelayedMateri
     return claimed;
 }
 
-/// Strip *every* `DelayedMaterializingCTEsStep` node from `plan`'s tree,
-/// wherever it sits — at the root, under a single wrapper step (e.g.
-/// `CreatingSetStep` planted by `FutureSetFromSubquery::build`), or
-/// arbitrarily deep, including the per-branch safety-nets that
-/// `buildPlanForQueryNode` plants below each branch of a `UnionStep` /
-/// `IntersectOrExceptStep` in addition to the union-level one planted by
-/// `buildPlanForUnionNode`.
-///
-/// Called from `DelayedCreatingSetsStep::makePlansForSets` when attaching a
-/// pre-built IN-subquery plan for *runtime* set construction. The strip is
-/// what guarantees the outer query plan's `resolveMaterializingCTEs` wins
-/// `is_materialization_planned.exchange(true)` for every referenced CTE — if
-/// any `DelayedMaterializingCTEsStep` survives in the sub-plan tree, the
-/// sub-plan's recursive `plan->optimize` will claim the CTE first, attach the
-/// writer somewhere inside the sub-plan tree (in the worst case inside a
-/// single `UnionStep` branch), and leave the outer-plan step degenerate. That
-/// loses the lazy back-pressure path through the outer `MaterializingCTEsStep`'s
-/// `DelayedPortsProcessor` that gates every reader in the sub-plans
-/// (including readers on the "main" side of inner `CreatingSets` gates,
-/// which are only `setNeeded` after the outer gate first wakes them - see
-/// `DelayedPortsProcessor::prepare` lines 130-138).
-///
-/// Nested `DelayedCreatingSetsStep` source plans are *not* touched: their
-/// plans live in `subqueries`, not as children of any node in the immediate
-/// tree, so a tree walk of the immediate plan does not reach them. Their
-/// own safety-nets remain available for their own `buildSetInplace` /
-/// `buildOrderedSetInplace` consumers.
-///
-/// `predicate` is invoked once per `DelayedMaterializingCTEsStep` node
-/// found; the node is spliced out of the tree only when it returns true. It is
-/// allowed to mutate the step (that is how `removeDelayedMaterializingCTEsStepFor`
-/// drops a subset of a step's CTEs and keeps the rest).
-static void removeDelayedMaterializingCTEsStepIf(
-    QueryPlan & plan,
-    const std::function<bool(DelayedMaterializingCTEsStep &)> & predicate)
+void removeDelayedMaterializingCTEsStepFor(QueryPlan & plan, const MaterializedCTESet & ctes_to_remove)
 {
+    if (ctes_to_remove.empty())
+        return;
+
+    /// Remember the enclosing gates even if this plan has no matching step itself:
+    /// its nested sets are still held separately by `DelayedCreatingSetsStep`.
+    plan.addOuterMaterializedCTEs(ctes_to_remove);
+
     /// Strip any `DelayedMaterializingCTEsStep` chain at the root via
     /// `replaceRootNode`. We loop because consecutive root-level safety-nets
     /// can be stacked (one per dependency level when
@@ -230,7 +204,7 @@ static void removeDelayedMaterializingCTEsStepIf(
         if (!root)
             return;
         auto * delayed = typeid_cast<DelayedMaterializingCTEsStep *>(root->step.get());
-        if (!delayed || !predicate(*delayed))
+        if (!delayed || !delayed->eraseCTEs(ctes_to_remove))
             break;
         if (root->children.size() != 1)
             throw Exception(
@@ -260,7 +234,7 @@ static void removeDelayedMaterializingCTEsStepIf(
         {
             while (auto * delayed = typeid_cast<DelayedMaterializingCTEsStep *>(child->step.get()))
             {
-                if (!predicate(*delayed))
+                if (!delayed->eraseCTEs(ctes_to_remove))
                     break;
                 if (child->children.size() != 1)
                     throw Exception(
@@ -274,20 +248,6 @@ static void removeDelayedMaterializingCTEsStepIf(
         for (auto * child : node->children)
             stack.push(child);
     }
-}
-
-void removeAllDelayedMaterializingCTEsStep(QueryPlan & plan)
-{
-    removeDelayedMaterializingCTEsStepIf(plan, [](DelayedMaterializingCTEsStep &) { return true; });
-}
-
-void removeDelayedMaterializingCTEsStepFor(QueryPlan & plan, const MaterializedCTESet & ctes_to_remove)
-{
-    if (ctes_to_remove.empty())
-        return;
-
-    removeDelayedMaterializingCTEsStepIf(
-        plan, [&](DelayedMaterializingCTEsStep & step) { return step.eraseCTEs(ctes_to_remove); });
 }
 
 MaterializedCTESet collectMaterializedCTEsFromQueryTree(const QueryTreeNodePtr & node)

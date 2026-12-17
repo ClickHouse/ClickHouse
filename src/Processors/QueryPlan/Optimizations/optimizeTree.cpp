@@ -1160,7 +1160,7 @@ void addStepsToBuildSets(
             continue;
         }
 
-        addPlansForSets(optimization_settings, plan, *frame.node, nodes);
+        addPlansForSets(optimization_settings, plan, stack, nodes);
 
         stack.pop_back();
     }
