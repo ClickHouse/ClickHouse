@@ -130,7 +130,7 @@ void MergeTreeReaderTextIndex::setIndexGranule(MergeTreeIndexGranulePtr index_gr
         && granule->getSerializationVersion() >= MergeTreeTextIndexSerializationVersion::V1_WithCodec
         && !condition_text->hasSearchPatterns();
 
-    postings_serialization = PostingsSerialization(std::move(postings_codec), granule->getSerializationVersion());
+    postings_serialization = PostingsSerialization(std::move(postings_codec), granule->getSerializationVersion(), granule->getScoringKind());
 }
 
 void MergeTreeReaderTextIndex::initializeFallbackReader()
@@ -198,10 +198,12 @@ void MergeTreeReaderTextIndex::initializeFallbackReader()
             std::move(*dag), ExpressionActionsSettings(context_copy->getSettingsRef()));
 
         /// Collect the physical columns this expression requires.
+        /// A required subcolumn is a plain name here; the snapshot gives the subcolumn pair the reader needs.
         for (const auto & req : actions->getRequiredColumnsWithTypes())
         {
             if (fallback_columns_set.insert(req.name).second)
-                fallback_columns_list.push_back(req);
+                fallback_columns_list.push_back(
+                    storage_snapshot->getColumn(GetColumnsOptions(GetColumnsOptions::AllPhysical).withSubcolumns(), req.name));
         }
 
         fallback_expressions.emplace(column.name, std::move(actions));
@@ -434,6 +436,7 @@ PostingListCursorPtr MergeTreeReaderTextIndex::makeLazyCursor(std::string_view t
     return std::make_shared<PostingListCursor>(
         getPostingsStream(token, token_info),
         token_info,
+        granule->getScoringKind(),
         condition_text->postingsCache().get(),
         granule->getIndexIdForCaches());
 }
@@ -637,15 +640,12 @@ void MergeTreeReaderTextIndex::createEmptyColumns(MutableColumns & columns, size
 
 std::unique_ptr<MergeTreeReaderStream> MergeTreeReaderTextIndex::makePostingsStream(const TokenPostingsInfo & token_info) const
 {
-    /// use_page_cache_lookahead: a cursor can skip segments forward (`getPostingsStream`),
-    /// and a whole-list read drops the stream at the end of the list (`readAllPostingsForToken`).
-    return makeTextIndexInputStream(
+    return makeTextIndexPostingsStream(
         *data_part_info_for_read,
         index_read_task.index.index->getFileName(),
         index_read_task.index.index->getSubstreams()[2],
         settings,
-        estimatePostingListBufferSize(token_info),
-        /*use_page_cache_lookahead=*/ false);
+        token_info);
 }
 
 MergeTreeReaderStream & MergeTreeReaderTextIndex::getPostingsStream(std::string_view token, const TokenPostingsInfo & token_info)
