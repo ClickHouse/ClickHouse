@@ -737,13 +737,21 @@ df.write()
 
 ### Write modes {#writing-modes}
 
-Both the TableProvider API and the Catalog API support the following Spark write modes:
+The TableProvider API (`df.write.format("clickhouse")`) supports the following Spark write modes:
 
 - **`append`**: adds data to the existing table.
 - **`overwrite`**: replaces all data in the table. The table is truncated first.
 
-Other save modes, such as `errorifexists` and `ignore`, aren't supported. Dynamic partition overwrite
-(`writeTo(...).overwritePartitions()`) fails with `does not support dynamic overwrite`.
+Other save modes, such as `errorifexists` and `ignore`, fail with `UNSUPPORTED_DATA_SOURCE_SAVE_MODE`. With the
+Catalog API, use `writeTo(...).append()`, `writeTo(...).overwrite(...)`, `INSERT INTO` or `INSERT OVERWRITE`, which
+behave the same way. Dynamic partition overwrite (`writeTo(...).overwritePartitions()`) fails with
+`does not support dynamic overwrite`.
+
+<Warning>
+**Don't use `saveAsTable` with `overwrite` mode on a ClickHouse table.** `df.write.mode("overwrite").saveAsTable(...)`
+drops the existing table and then fails to create it again, because it can't pass an `ORDER BY`. The table and its
+data are lost.
+</Warning>
 
 <Tabs>
 <Tab title="Python">
@@ -1488,8 +1496,9 @@ Since 0.10.1, you can still use a table that has columns of an unsupported Click
 - Queries and writes that don't touch those columns work as usual.
 - Reading one of them (explicitly or through `SELECT *`) or writing to it fails with an error that lists the offending
   columns and their ClickHouse types.
-- The columns are also listed in the `unsupported.columns` table property, shown by `SHOW TBLPROPERTIES` and
-  `DESCRIBE TABLE EXTENDED`.
+- The columns are also listed in the `unsupported.columns` table property, shown by `SHOW TBLPROPERTIES`. On Spark
+  3.x, `DESCRIBE TABLE EXTENDED` shows it too; on Spark 4.x, `DESCRIBE TABLE EXTENDED` fails on such a table, and
+  plain `DESCRIBE TABLE` marks the columns as `unsupported`.
 
 To read such a table, select only the supported columns:
 
