@@ -65,6 +65,13 @@ class EC2Instance:
         host_id: str = ""
         host_resource_group_name: str = ""
 
+        # Instance metadata (IMDS) options, passed through verbatim to
+        # RunInstances and also enforced on already-running instances via
+        # ModifyInstanceMetadataOptions. Keys are the EC2 API names, e.g.
+        # {"HttpTokens": "required", "HttpEndpoint": "enabled",
+        #  "InstanceMetadataTags": "enabled"} to expose instance tags through IMDS.
+        metadata_options: Dict[str, Any] = field(default_factory=dict)
+
         # Desired behavior
         start_on_deploy: bool = True
 
@@ -288,6 +295,20 @@ class EC2Instance:
                         f"EC2Instance '{self.name}': ensured {len(merged_tags)} tag(s) on {len(instance_ids)} existing instance(s)"
                     )
 
+                    # Enforce metadata options on already-running instances:
+                    # RunInstances below only covers new instances, so without
+                    # this a change such as enabling InstanceMetadataTags would
+                    # never reach the existing fleet (e.g. the long-lived macOS
+                    # Dedicated Hosts).
+                    if self.metadata_options:
+                        for iid in instance_ids:
+                            ec2.modify_instance_metadata_options(
+                                InstanceId=iid, **self.metadata_options
+                            )
+                        print(
+                            f"EC2Instance '{self.name}': enforced metadata options on {len(instance_ids)} existing instance(s)"
+                        )
+
                 missing = self.quantity - len(existing_instances)
                 if missing <= 0:
                     print(
@@ -374,6 +395,9 @@ class EC2Instance:
             placement = self._desired_placement()
             if placement:
                 req["Placement"] = placement
+
+            if self.metadata_options:
+                req["MetadataOptions"] = dict(self.metadata_options)
 
             merged_tags = self._merged_tags()
             req["TagSpecifications"] = [

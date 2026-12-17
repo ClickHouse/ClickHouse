@@ -10,6 +10,7 @@ from praktika.infrastructure.sqs_queue import SQSQueue
 
 from . import iam_scope
 from .runner_pool import (
+    _CLOUDWATCH_AGENT_STATEMENT,
     _EC2_MESSAGES_STATEMENT,
     _SSM_MANAGED_INSTANCE_CORE_STATEMENT,
     _SSM_MESSAGES_STATEMENT,
@@ -254,14 +255,13 @@ class DedicatedRunnerPool:
                     "Resource": allowed_secret_resources,
                 }
             )
-        # Caller-supplied extra statements (e.g. ec2:DescribeInstances).
+        # Caller-supplied extra statements.
         runner_statements.extend(self.iam_statements)
+        runner_statements.append(_CLOUDWATCH_AGENT_STATEMENT)
         self.ec2_role = IAMRole.Config(
             name=f"{self.name}-role",
             trust_service="ec2.amazonaws.com",
-            policy_arns=[
-                "arn:aws:iam::aws:policy/CloudWatchAgentServerPolicy",
-            ],
+            policy_arns=[],
             inline_policies={
                 "RunnerAccess": {
                     "Version": "2012-10-17",
@@ -378,5 +378,15 @@ class DedicatedRunnerPool:
                         praktika_resource_tag="runner",
                         runner_type=runner_type,
                         tags=dict(runtime_tags),
+                        # Expose instance tags (e.g. github:runner-type) through
+                        # IMDS so the runner can read them without
+                        # ec2:DescribeInstances/ec2:DescribeTags. Mirrors the
+                        # LaunchTemplate-based RunnerPool, which sets the same
+                        # option (see launch_template.py).
+                        metadata_options={
+                            "HttpTokens": "required",
+                            "HttpEndpoint": "enabled",
+                            "InstanceMetadataTags": "enabled",
+                        },
                     )
                 )
