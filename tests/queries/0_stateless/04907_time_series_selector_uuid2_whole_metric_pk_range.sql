@@ -29,6 +29,8 @@ FROM
     FROM
     (
         EXPLAIN indexes = 1 SELECT sum(value) FROM timeSeriesSelector(ts_uuid2_range, 'foo', 0, 1000, 'timestamp_and_value')
+        -- With parallel replicas the plan does not show the primary-key condition with the whole-metric range.
+        SETTINGS enable_parallel_replicas = 0
     )
 );
 
