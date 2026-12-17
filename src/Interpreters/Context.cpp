@@ -10945,9 +10945,13 @@ FormatEncodingRunnerPtr Context::getFormatEncodingRunner() const
     auto query_context = getQueryContext();
 
     std::lock_guard<ContextSharedMutex> lock(query_context->mutex);
-    if (!query_context->format_encoding_runner)
-        query_context->format_encoding_runner = std::make_shared<FormatEncodingRunner>(query_context->getSettingsRef());
-    return query_context->format_encoding_runner;
+    auto runner = query_context->format_encoding_runner.lock();
+    if (!runner)
+    {
+        runner = std::make_shared<FormatEncodingRunner>(query_context->getSettingsRef());
+        query_context->format_encoding_runner = runner;
+    }
+    return runner;
 }
 
 AIQuotaTrackerPtr Context::getAIQuotaTracker() const
