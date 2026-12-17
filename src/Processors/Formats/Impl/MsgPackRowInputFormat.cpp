@@ -42,6 +42,8 @@
 #include <Formats/EscapingRuleUtils.h>
 #include <Formats/checkEnumValue.h>
 
+#include <optional>
+
 namespace DB
 {
 
@@ -553,7 +555,7 @@ bool MsgPackRowInputFormat::readObject(Parser & msgpack_parser)
     if (buf->eof())
         return false;
 
-    PeekableReadBufferCheckpoint checkpoint{*buf};
+    std::optional<PeekableReadBufferCheckpoint> checkpoint;
     size_t offset = 0;
     /// execute() returns parse_return, not bool: both error statuses are negative and so are
     /// indistinguishable from success under a boolean test.
@@ -564,6 +566,8 @@ bool MsgPackRowInputFormat::readObject(Parser & msgpack_parser)
             break;
         if (status != msgpack::PARSE_CONTINUE)
             throw Exception(ErrorCodes::INCORRECT_DATA, "Error occurred while parsing msgpack data.");
+        if (!checkpoint)
+            checkpoint.emplace(*buf);
         buf->position() = buf->buffer().end();
         if (buf->eof())
             throw Exception(ErrorCodes::INCORRECT_DATA, "Unexpected end of file while parsing msgpack object.");
@@ -748,16 +752,16 @@ DataTypePtr MsgPackSchemaReader::getDataType(const msgpack::object & object, siz
     {
         case msgpack::type::object_type::POSITIVE_INTEGER: [[fallthrough]];
         case msgpack::type::object_type::NEGATIVE_INTEGER:
-            return std::make_shared<DataTypeInt64>();
+            return make_intrusive<DataTypeInt64>();
         case msgpack::type::object_type::FLOAT32:
-            return std::make_shared<DataTypeFloat32>();
+            return make_intrusive<DataTypeFloat32>();
         case msgpack::type::object_type::FLOAT64:
-            return std::make_shared<DataTypeFloat64>();
+            return make_intrusive<DataTypeFloat64>();
         case msgpack::type::object_type::BOOLEAN:
-            return std::make_shared<DataTypeUInt8>();
+            return make_intrusive<DataTypeUInt8>();
         case msgpack::type::object_type::BIN: [[fallthrough]];
         case msgpack::type::object_type::STR:
-            return std::make_shared<DataTypeString>();
+            return make_intrusive<DataTypeString>();
         case msgpack::type::object_type::ARRAY:
         {
             msgpack::object_array object_array = object.via.array;
@@ -782,9 +786,9 @@ DataTypePtr MsgPackSchemaReader::getDataType(const msgpack::object & object, siz
             }
 
             if (nested_types_are_equal)
-                return std::make_shared<DataTypeArray>(nested_types[0]);
+                return make_intrusive<DataTypeArray>(nested_types[0]);
 
-            return std::make_shared<DataTypeTuple>(std::move(nested_types));
+            return make_intrusive<DataTypeTuple>(std::move(nested_types));
         }
         case msgpack::type::object_type::MAP:
         {
@@ -794,7 +798,7 @@ DataTypePtr MsgPackSchemaReader::getDataType(const msgpack::object & object, siz
                 auto key_type = getDataType(object_map.ptr[0].key, depth + 1);
                 auto value_type = getDataType(object_map.ptr[0].val, depth + 1);
                 if (key_type && value_type)
-                    return std::make_shared<DataTypeMap>(removeNullable(key_type), value_type);
+                    return make_intrusive<DataTypeMap>(removeNullable(key_type), value_type);
             }
             return nullptr;
         }
@@ -804,7 +808,7 @@ DataTypePtr MsgPackSchemaReader::getDataType(const msgpack::object & object, siz
         {
             msgpack::object_ext object_ext = object.via.ext;
             if (object_ext.type() == int8_t(MsgPackExtensionTypes::UUIDType))
-                return std::make_shared<DataTypeUUID>();
+                return make_intrusive<DataTypeUUID>();
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Msgpack extension type {:x} is not supported", object_ext.type());
         }
     }

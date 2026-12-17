@@ -87,7 +87,7 @@ void applyPatchesToBlock(
     UInt64 source_data_version);
 
 /// Helpers defined in applyPatches.cpp, shared with the legacy formats (applyPatchesLegacy.cpp).
-const PaddedPODArray<UInt64> & getColumnUInt64Data(const Block & block, const String & column_name);
+PaddedSpan<const UInt64> getColumnUInt64Data(const Block & block, const String & column_name);
 PaddedPODArray<UInt64> & getColumnUInt64Data(Block & block, const String & column_name);
 bool canApplyPatchInplace(const IColumn & column);
 IColumn::Versions & addDataVersionForColumn(Block & block, const String & column_name, UInt64 num_rows, UInt64 data_version);

@@ -2,7 +2,8 @@
 
 set(COMPACT_SYMBOLS_SOURCES
     compact-symbols.cpp
-    ${ClickHouse_SOURCE_DIR}/src/Common/CompactSymbols.cpp)
+    ${ClickHouse_SOURCE_DIR}/src/Common/CompactSymbols.cpp
+    ${ClickHouse_SOURCE_DIR}/src/Common/iota.cpp)
 
 if (NOT(
     CMAKE_HOST_SYSTEM_NAME STREQUAL CMAKE_SYSTEM_NAME
