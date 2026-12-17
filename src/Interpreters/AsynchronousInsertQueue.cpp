@@ -40,6 +40,7 @@
 #include <Interpreters/executeQuery.h>
 #include <Interpreters/InsertDeduplication.h>
 #include <Interpreters/StorageID.h>
+#include <Interpreters/misc.h>
 #include <Parsers/ASTInsertQuery.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTLiteral.h>
@@ -644,6 +645,24 @@ bool readUsesClientIdentity(const StoragePtr & storage, const ContextPtr & conte
 bool queryReadsUsingClientIdentity(
     const IAST & query, const String & default_database, const ContextPtr & context, SetWithMemoryTracking<String> & visited)
 {
+    /// Resolves the table named by `identifier` (if there is one) and checks whether reading it reads from remote servers.
+    auto named_table_reads_using_client_identity = [&](const ASTIdentifier & identifier)
+    {
+        StorageID table_id = StorageID::createEmpty();
+        if (const auto * table_identifier = identifier.as<ASTTableIdentifier>())
+            table_id = table_identifier->getTableId();
+        else if (identifier.name_parts.size() == 1)
+            table_id = StorageID("", identifier.name_parts[0]);
+        else if (identifier.name_parts.size() == 2)
+            table_id = StorageID(identifier.name_parts[0], identifier.name_parts[1]);
+        else
+            return false;
+        if (table_id.database_name.empty())
+            table_id.database_name = default_database;
+        auto table = DatabaseCatalog::instance().tryGetTable(table_id, context);
+        return table && readUsesClientIdentity(table, context, visited);
+    };
+
     if (const auto * table_expression = query.as<ASTTableExpression>())
     {
         if (const auto * function = table_expression->table_function ? table_expression->table_function->as<ASTFunction>() : nullptr)
@@ -651,15 +670,22 @@ bool queryReadsUsingClientIdentity(
             if (isRemoteTableFunction(function->name))
                 return true;
         }
-        if (const auto * table_identifier = table_expression->database_and_table_name
-                ? table_expression->database_and_table_name->as<ASTTableIdentifier>() : nullptr)
+    }
+    /// A table anywhere in the query: in a table expression (`FROM`, `JOIN`), or the right operand of `IN` when the
+    /// default database was added to it.
+    else if (const auto * table_identifier = query.as<ASTTableIdentifier>())
+    {
+        if (named_table_reads_using_client_identity(*table_identifier))
+            return true;
+    }
+    /// The right operand of `IN` that names a table (`x IN t`, `x IN db.t`) is a plain identifier.
+    else if (const auto * function = query.as<ASTFunction>())
+    {
+        if (functionIsInOrGlobalInOperator(function->name) && function->arguments && function->arguments->children.size() == 2)
         {
-            StorageID table_id = table_identifier->getTableId();
-            if (table_id.database_name.empty())
-                table_id.database_name = default_database;
-            if (auto table = DatabaseCatalog::instance().tryGetTable(table_id, context))
+            if (const auto * identifier = function->arguments->children[1]->as<ASTIdentifier>())
             {
-                if (readUsesClientIdentity(table, context, visited))
+                if (named_table_reads_using_client_identity(*identifier))
                     return true;
             }
         }
@@ -751,16 +777,26 @@ bool insertUsesClientIdentity(const StoragePtr & table, const ContextPtr & conte
     return false;
 }
 
-/// Whether an insert into `table` runs materialized views: of the table itself, or of the target of a materialized view
-/// or of an `Alias` it is.
-bool insertRunsViews(const StoragePtr & table)
+/// Whether an insert into `table` runs materialized views that read in the context of the user who inserts, with the quota
+/// of that user: of the table itself, or of the target of a materialized view or of an `Alias` it is. A view with
+/// `SQL SECURITY DEFINER` or `NONE` reads in a context of its own (and so do the views it pushes to), without that quota.
+bool insertRunsViews(const StoragePtr & table, const ContextPtr & context)
 {
     SetWithMemoryTracking<String> visited;
     StoragePtr storage = table;
     while (storage && visited.insert(storage->getStorageID().getFullTableName()).second)
     {
-        if (!DatabaseCatalog::instance().getDependentViews(storage->getStorageID()).empty())
-            return true;
+        for (const auto & view_id : DatabaseCatalog::instance().getDependentViews(storage->getStorageID()))
+        {
+            /// A view that is not found (e.g. dropped concurrently) is not run.
+            auto view = DatabaseCatalog::instance().tryGetTable(view_id, context);
+            if (!view)
+                continue;
+            const auto view_metadata = view->getInMemoryMetadataPtr(context, false);
+            const auto sql_security_type = view_metadata->sql_security_type;
+            if (sql_security_type != SQLSecurityType::DEFINER && sql_security_type != SQLSecurityType::NONE)
+                return true;
+        }
 
         if (const auto * materialized_view = dynamic_cast<const StorageMaterializedView *>(storage.get()))
             storage = materialized_view->tryGetTargetTable();
@@ -2027,7 +2063,7 @@ try
         if (insert_query.table_id)
         {
             if (auto table = DatabaseCatalog::instance().tryGetTable(insert_query.table_id, global_context))
-                data->insert_runs_views = insertRunsViews(table);
+                data->insert_runs_views = insertRunsViews(table, global_context);
         }
 
         if (key.data_kind == AsynchronousInsertQueueDataKind::Parsed)
