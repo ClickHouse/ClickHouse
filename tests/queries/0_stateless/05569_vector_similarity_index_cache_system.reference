@@ -1,8 +1,5 @@
-after insert	0
-after prewarm t1	1
-after prewarm t1 and t2	1
-prewarm idx_a	['idx_a']
-prewarm both indexes	['idx_a','idx_b']
-prewarm keys before ann	1
-1
-prewarm keys after ann	1
+SYSTEM PREWARM VECTOR SIMILARITY INDEX CACHE ON CLUSTER c FOR TABLE db.t INDEX `idx-a`
+05569 all a	1	0
+05569 all b	1	0
+05569 single a	1	0
+05569 single b	0	1

@@ -20,6 +20,8 @@
 
 #include <algorithm>
 #include <limits>
+#include <Common/MapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 
 namespace DB
@@ -204,7 +206,8 @@ enum class SystemQueryTargetType : uint8_t
         }
         else if (!database && ParserKeyword{Keyword::TABLE}.ignore(pos, expected))
         {
-            parseDatabaseAndTableAsAST(pos, expected, res->database, res->table);
+            if (!parseDatabaseAndTableAsAST(pos, expected, res->database, res->table))
+                return false;
         }
         else if (ParserKeyword{Keyword::ZKPATH}.ignore(pos, expected))
         {
@@ -295,7 +298,7 @@ bool ParserSystemQuery::parseImpl(IParser::Pos & pos, ASTPtr & node, Expected & 
     /// SYSTEM CLEAR [...] CACHE is the preferred syntax but we need to retain support for DROP.
     if (!found)
     {
-        static const std::vector<std::pair<std::string_view, Type>> system_aliases = {
+        static const VectorWithMemoryTracking<std::pair<std::string_view, Type>> system_aliases = {
             {"DROP DNS CACHE", Type::CLEAR_DNS_CACHE},
             {"DROP CONNECTIONS CACHE", Type::CLEAR_CONNECTIONS_CACHE},
             {"DROP MARK CACHE", Type::CLEAR_MARK_CACHE},
@@ -312,6 +315,7 @@ bool ParserSystemQuery::parseImpl(IParser::Pos & pos, ASTPtr & node, Expected & 
             {"DROP COLUMNS CACHE", Type::CLEAR_COLUMNS_CACHE},
             {"DROP MMAP CACHE", Type::CLEAR_MMAP_CACHE},
             {"DROP QUERY CONDITION CACHE", Type::CLEAR_QUERY_CONDITION_CACHE},
+            {"DROP AI CALL RESULT CACHE", Type::CLEAR_AI_CALL_RESULT_CACHE},
             {"DROP ENCRYPTION HEADERS CACHE", Type::CLEAR_ENCRYPTION_HEADERS_CACHE},
             {"DROP QUERY CACHE", Type::CLEAR_QUERY_CACHE},
             {"DROP COMPILED EXPRESSION CACHE", Type::CLEAR_COMPILED_EXPRESSION_CACHE},
@@ -557,30 +561,6 @@ bool ParserSystemQuery::parseImpl(IParser::Pos & pos, ASTPtr & node, Expected & 
                 }
                 else if (ParserKeyword{Keyword::PULL}.ignore(pos, expected))
                     res->sync_replica_mode = SyncReplicaMode::PULL;
-            }
-            break;
-        }
-
-        case Type::PREWARM_VECTOR_SIMILARITY_INDEX_CACHE:
-        {
-            if (!parseQueryWithOnCluster(res, pos, expected))
-                return false;
-
-            if (!ParserKeyword{Keyword::FOR}.ignore(pos, expected)
-                || !ParserKeyword{Keyword::TABLE}.ignore(pos, expected))
-            {
-                expected.add(pos, "FOR TABLE");
-                return false;
-            }
-            if (!parseDatabaseAndTableAsAST(pos, expected, res->database, res->table))
-                return false;
-            if (ParserKeyword{Keyword::INDEX}.ignore(pos, expected))
-            {
-                ASTPtr index_ast;
-                if (!ParserIdentifier{}.parse(pos, index_ast, expected))
-                    return false;
-                if (!tryGetIdentifierNameInto(index_ast, res->index))
-                    return false;
             }
             break;
         }
@@ -842,25 +822,35 @@ bool ParserSystemQuery::parseImpl(IParser::Pos & pos, ASTPtr & node, Expected & 
         {
             ParserLiteral tag_parser;
             ASTPtr ast;
-            if (ParserKeyword{Keyword::TAG}.ignore(pos, expected) && tag_parser.parse(pos, ast, expected))
+            if (ParserKeyword{Keyword::TAG}.ignore(pos, expected))
+            {
+                if (!tag_parser.parse(pos, ast, expected))
+                    return false;
                 res->query_result_cache_tag = std::make_optional<String>(ast->as<ASTLiteral>()->value.safeGet<String>());
+            }
             if (!parseQueryWithOnCluster(res, pos, expected))
                 return false;
             break;
         }
+        case Type::PREWARM_VECTOR_SIMILARITY_INDEX_CACHE:
         case Type::CLEAR_VECTOR_SIMILARITY_INDEX_CACHE:
         {
-            /// SYSTEM CLEAR VECTOR SIMILARITY INDEX CACHE [ON CLUSTER cluster] [FOR TABLE [db.]table]
             if (!parseQueryWithOnCluster(res, pos, expected))
                 return false;
 
+            const bool prewarm = res->type == Type::PREWARM_VECTOR_SIMILARITY_INDEX_CACHE;
             if (ParserKeyword{Keyword::FOR}.ignore(pos, expected))
             {
-                if (!ParserKeyword{Keyword::TABLE}.ignore(pos, expected))
+                if (!ParserKeyword{Keyword::TABLE}.ignore(pos, expected)
+                    || !parseDatabaseAndTableAsAST(pos, expected, res->database, res->table))
                     return false;
-                if (!parseDatabaseAndTableAsAST(pos, expected, res->database, res->table))
+
+                if (prewarm && ParserKeyword{Keyword::INDEX}.ignore(pos, expected)
+                    && !ParserIdentifier{}.parse(pos, res->index, expected))
                     return false;
             }
+            else if (prewarm)
+                return false;
             break;
         }
         case Type::CLEAR_FILESYSTEM_CACHE:
@@ -870,11 +860,20 @@ bool ParserSystemQuery::parseImpl(IParser::Pos & pos, ASTPtr & node, Expected & 
             if (path_parser.parse(pos, ast, expected))
             {
                 res->filesystem_cache_name = ast->as<ASTLiteral>()->value.safeGet<String>();
-                if (ParserKeyword{Keyword::KEY}.ignore(pos, expected) && ParserIdentifier().parse(pos, ast, expected))
+                if (ParserKeyword{Keyword::KEY}.ignore(pos, expected))
                 {
+                    /// An empty cache name means "all caches", which would silently ignore `KEY` and `OFFSET`.
+                    if (res->filesystem_cache_name.empty())
+                        return false;
+                    if (!ParserIdentifier().parse(pos, ast, expected))
+                        return false;
                     res->key_to_drop = ast->as<ASTIdentifier>()->name();
-                    if (ParserKeyword{Keyword::OFFSET}.ignore(pos, expected) && ParserLiteral().parse(pos, ast, expected))
+                    if (ParserKeyword{Keyword::OFFSET}.ignore(pos, expected))
+                    {
+                        if (!ParserLiteral().parse(pos, ast, expected))
+                            return false;
                         res->offset_to_drop = ast->as<ASTLiteral>()->value.safeGet<UInt64>();
+                    }
                 }
             }
             if (!parseQueryWithOnCluster(res, pos, expected))
@@ -923,6 +922,8 @@ bool ParserSystemQuery::parseImpl(IParser::Pos & pos, ASTPtr & node, Expected & 
                     res->schema_cache_storage = toStringView(Keyword::URL);
                 else if (ParserKeyword{Keyword::AZURE}.ignore(pos, expected))
                     res->schema_cache_storage = toStringView(Keyword::AZURE);
+                else if (ParserKeyword{Keyword::GCS}.ignore(pos, expected))
+                    res->schema_cache_storage = toStringView(Keyword::GCS);
                 else
                     return false;
             }
@@ -965,8 +966,10 @@ bool ParserSystemQuery::parseImpl(IParser::Pos & pos, ASTPtr & node, Expected & 
             else
                 return false;
 
-            if (ParserKeyword{Keyword::FROM}.ignore(pos, expected) && ParserIdentifierWithOptionalParameters{}.parse(pos, ast, expected))
+            if (ParserKeyword{Keyword::FROM}.ignore(pos, expected))
             {
+                if (!ParserIdentifierWithOptionalParameters{}.parse(pos, ast, expected))
+                    return false;
                 ast->as<ASTFunction &>().setKind(ASTFunction::Kind::BACKUP_NAME);
                 res->backup_source = ast;
                 res->children.push_back(res->backup_source);
@@ -1256,6 +1259,8 @@ bool ParserSystemQuery::parseImpl(IParser::Pos & pos, ASTPtr & node, Expected & 
         res->children.push_back(res->database);
     if (res->table)
         res->children.push_back(res->table);
+    if (res->index)
+        res->children.push_back(res->index);
     if (res->query_settings)
         res->children.push_back(res->query_settings);
 
@@ -1263,9 +1268,9 @@ bool ParserSystemQuery::parseImpl(IParser::Pos & pos, ASTPtr & node, Expected & 
     return true;
 }
 
-std::map<String, Documentation> ParserSystemQuery::getDocumentation() const
+MapWithMemoryTracking<String, Documentation> ParserSystemQuery::getDocumentation() const
 {
-    std::map<String, Documentation> documentation;
+    MapWithMemoryTracking<String, Documentation> documentation;
 
     documentation["SYSTEM"] =
     {
@@ -1435,7 +1440,13 @@ Requires the `SYSTEM DROP VECTOR SIMILARITY INDEX CACHE` privilege for all or a 
 
 ## SYSTEM PREWARM VECTOR SIMILARITY INDEX CACHE {#prewarm-vector-similarity-index-cache}
 
-Loads deserialized HNSW granules of a `MergeTree` table into the [vector similarity index cache](#drop-vector-similarity-index-cache). `INDEX name` limits the load to one vector similarity index. Loading stops starting new loads once the cache reaches `vector_similarity_index_cache_prewarm_ratio` of its configured size. The check is repeated before each granule of a part, so granules of the same part are not read after the ratio is reached. A load that has already started may exceed that ratio, and the cache then evicts down to `vector_similarity_index_cache_size` and `vector_similarity_index_cache_max_entries`.
+Loads HNSW granules of a `MergeTree` table into the [vector similarity index cache](#drop-vector-similarity-index-cache) before the first search.
+Use `INDEX` to preload a single index.
+
+Prewarming stops when the cache reaches `vector_similarity_index_cache_prewarm_ratio` of its capacity or its entry limit.
+Loads already in progress can exceed the threshold and evict cached granules.
+
+Requires the `SYSTEM PREWARM VECTOR SIMILARITY INDEX CACHE` privilege on the table.
 
 ```sql
 SYSTEM PREWARM VECTOR SIMILARITY INDEX CACHE [ON CLUSTER cluster_name] FOR TABLE [db.]table [INDEX index_name]
@@ -1477,7 +1488,7 @@ SYSTEM DROP DISK METADATA CACHE <disk_name>
 
 Introduced in: v21.6.0
 
-Reloads the metadata of the disk `disk_name`. For a `MergeTree` table whose disks are all read-only, it also scans the table's data directory again and loads the data parts that appeared there since the last scan, so that the parts written to the same storage by another writer become visible without re-attaching the table. Parts removed from the storage are not detected. The MergeTree setting [`refresh_parts_interval`](/reference/settings/merge-tree-settings/refresh#refresh_parts_interval) does the same periodically.
+Reloads the metadata of the disk `disk_name`. For a `MergeTree` table whose disks are all read-only, it also scans the table's data directory again and loads the data parts that appeared there since the last scan, so that the parts written to the same storage by another writer become visible without re-attaching the table. The parts removed from the storage are removed from the table. The MergeTree setting [`refresh_parts_interval`](/reference/settings/merge-tree-settings/refresh#refresh_parts_interval) does the same periodically.
 
 ```sql
 SYSTEM RESTART DISK [ON CLUSTER cluster_name] disk_name
@@ -1566,9 +1577,14 @@ The compiled expression cache is enabled/disabled with the query/user/profile-le
 
 Clears the query condition cache.
 
+## SYSTEM CLEAR|DROP AI CALL RESULT CACHE {#drop-ai-call-result-cache}
+
+Clears the [AI call result cache](/reference/functions/regular-functions/ai-functions#ai-call-result-cache), the cache of the responses of AI providers.
+Its size is configured by the server setting `ai_call_result_cache_size`.
+
 ## SYSTEM CLEAR|DROP ENCRYPTION HEADERS CACHE {#drop-encryption-headers-cache}
 
-Clears the encryption headers cache. This cache holds the encryption headers read from the front of encrypted files and is used by the experimental `use_reader_executor` read path to avoid re-reading them; its size is configured by the `encryption_header_cache_size` server setting.
+Clears the encryption headers cache. This cache holds the encryption headers read from the front of encrypted files to avoid re-reading them; its size is configured by the `encryption_header_cache_size` server setting.
 
 ## SYSTEM CLEAR|DROP QUERY CACHE {#drop-query-cache}
 
@@ -2302,6 +2318,28 @@ Parts present on a replica before metadata loss are not re-fetched from other on
 Parts in all states are moved to `detached/` folder. Parts active before data loss (committed) are attached.
 </Note>
 
+The statement also clears the server-wide data caches: the restored parts get new names, which can be the former names and paths of other parts, so cached entries for these names would be stale.
+
+This affects all tables on the server, not only the restored one: queries on them have to fill the caches again. With `ON CLUSTER`, the caches are cleared on every server where the replica is restored.
+
+The cleared caches include:
+
+- [mark](#drop-mark-cache)
+- [uncompressed](#drop-uncompressed-cache)
+- [primary index](#drop-primary-index-cache)
+- [statistics](#drop-statistics-cache)
+- [index mark](#drop-index-mark-cache)
+- [index uncompressed](#drop-index-uncompressed-cache)
+- [vector similarity index](#drop-vector-similarity-index-cache)
+- [text index](#drop-text-index-caches)
+- [mmap](#drop-mmap-cache)
+- [page](#drop-page-cache)
+- [columns](#drop-columns-cache)
+- [query condition](#drop-query-condition-cache)
+- `UNIQUE KEY` delete bitmap caches
+
+The [query cache](#drop-query-cache), the [filesystem cache](#drop-filesystem-cache) and the [encryption headers cache](#drop-encryption-headers-cache) are kept.
+
 ### SYSTEM RESTORE DATABASE REPLICA {#restore-database-replica}
 
 Restores a replica if data is [possibly] present but Zookeeper metadata is lost.
@@ -2478,7 +2516,7 @@ SYSTEM REFRESH VIEW [db.]name
 
 ### SYSTEM WAIT VIEW {#wait-view}
 
-Waits for the running refresh to complete. If no refresh is running, returns immediately. If the latest refresh attempt failed, reports an error.
+Waits for the running refresh to complete, including a due refresh that is still waiting for its `refresh_coordination_jitter_ms` delay. If no refresh is running or due, returns immediately. If the latest refresh attempt failed, reports an error.
 
 Can be used right after creating a new refreshable materialized view (without EMPTY keyword) to wait for the initial refresh to complete.
 
@@ -2652,6 +2690,7 @@ SYSTEM UNLOAD DICTIONARIES | DICTIONARY [db.]name
 SYSTEM [CLEAR|DROP] ... CACHE [ON CLUSTER cluster_name]
 SYSTEM [CLEAR|DROP] SCHEMA CACHE [FOR File | S3 | URL | HDFS | Azure]
 SYSTEM PREWARM MARK CACHE | PRIMARY INDEX CACHE [ON CLUSTER cluster_name] [db.]table
+SYSTEM PREWARM VECTOR SIMILARITY INDEX CACHE [ON CLUSTER cluster_name] FOR TABLE [db.]table [INDEX index_name]
 SYSTEM DROP REPLICA 'replica_name' [FROM TABLE|DATABASE|ZKPATH ...]
 SYSTEM DROP DATABASE REPLICA 'replica_name' [FROM SHARD 'shard_name'] [FROM DATABASE|ZKPATH ...]
 SYSTEM FLUSH LOGS [table [, ...]]

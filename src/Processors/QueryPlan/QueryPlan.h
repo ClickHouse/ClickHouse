@@ -5,6 +5,7 @@
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Core/Names.h>
 #include <Core/SortDescription.h>
+#include <Core/QueryPlanSerializationCapabilities.h>
 #include <Core/Field.h>
 #include <QueryPipeline/SizeLimits.h>
 #include <Interpreters/Context_fwd.h>
@@ -66,7 +67,7 @@ struct DeserializedSetsRegistry;
 class SettingsChanges;
 
 /// The id of the exchange that each send and receive step writes to or reads from.
-using MapStepToExchangeIds = std::unordered_map<const IQueryPlanStep *, UInt32>;
+using MapStepToExchangeIds = UnorderedMapWithMemoryTracking<const IQueryPlanStep *, UInt32>;
 
 /// Options from EXPLAIN queries based on plan.
 class QueryPlanLogCapture;
@@ -153,12 +154,14 @@ public:
     bool isCompleted() const; /// Tree is not empty and root hasOutputStream()
     const SharedHeader & getCurrentHeader() const; /// Checks that (isInitialized() && !isCompleted())
 
-    void serialize(WriteBuffer & out, size_t max_supported_version) const;
+    /// Writes the plan with the version and the format of `choice`. Use `chooseQueryPlanSerialization` to choose them for a
+    /// peer.
+    void serialize(WriteBuffer & out, QueryPlanSerializationChoice choice = {}) const;
     /// Serialization for a distributed-plan worker task: every subquery set ships as its built
     /// values (a `TupleValues` record bounded by `sets_transfer_limits`), and a set without
     /// complete values is an error, because a `SubqueryPlan` record would make every task re-run
     /// the subquery.
-    void serializeForDistributedTask(WriteBuffer & out, size_t max_supported_version, const SizeLimits & sets_transfer_limits) const;
+    void serializeForDistributedTask(WriteBuffer & out, QueryPlanSerializationVersion version, const SizeLimits & sets_transfer_limits) const;
     static QueryPlanAndSets deserialize(ReadBuffer & in, const ContextPtr & context, size_t max_type_complexity, bool skip_data = false);
     static QueryPlan makeSets(QueryPlanAndSets plan_and_sets, const ContextPtr & context);
 
@@ -166,7 +169,10 @@ public:
     static void deserializeAndMakeSets(DeserializedSetsRegistry & registry, ReadBuffer & in, const ContextPtr & context);
 
     /// Serializes the query plan and store the result
-    void ensureSerialized(size_t max_supported_version) const;
+    void ensureSerialized(QueryPlanSerializationChoice choice = {}) const;
+
+    /// The version and the format of the data that `ensureSerialized` stored.
+    QueryPlanSerializationChoice getSerializedChoice() const;
 
     /// Get cached serialized data
     std::string_view getSerializedData() const;
@@ -181,6 +187,9 @@ public:
     /// expansion is then left to `convertToDistributed`; a plan that skipped the decision keeps its
     /// `Delayed*` placeholder steps and fails with a logical error when the pipeline is built.
     void optimize(const QueryPlanOptimizationSettings & optimization_settings);
+
+    /// Makes the filter at the root of the plan the `PREWHERE` of the table that the plan reads, if that table can execute it.
+    bool tryMoveRootFilterToPrewhere();
 
     /// Converts the original plan to distributed plan and replaces the original plan with a plan that
     /// contains a step that executes the distributed plan and a step that receives the result.
@@ -314,7 +323,9 @@ private:
     struct SerializationFlags
     {
         /// Query-plan serialization version of the stream, set on deserialize from the leading version field.
-        UInt64 version = 0;
+        QueryPlanSerializationVersion version;
+        /// The plan format of the stream, set on deserialize from the field after the version.
+        QueryPlanSerializationFormat format = QueryPlanSerializationFormat::Binary;
         bool skip_data = false;
         /// See `serializeForDistributedTask`.
         bool sets_must_be_ready = false;
@@ -343,6 +354,7 @@ private:
     /// Cached serialized representation
     /// FIXME: temporary measure to avoid changing many methods to bypass serialized plan
     mutable std::unique_ptr<WriteBufferFromOwnString> serialized_plan;
+    mutable QueryPlanSerializationChoice serialized_plan_choice;
 
     enum class DistributedPlanDecision
     {

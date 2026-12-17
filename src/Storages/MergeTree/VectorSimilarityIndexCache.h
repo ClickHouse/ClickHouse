@@ -3,9 +3,9 @@
 #include <Common/CacheBase.h>
 #include <Common/ProfileEvents.h>
 #include <Common/SipHash.h>
-#include <Core/UUID.h>
 #include <Storages/MergeTree/MergeTreeIndices.h>
 
+#include <atomic>
 #include <unordered_set>
 
 namespace ProfileEvents
@@ -62,20 +62,10 @@ struct VectorSimilarityIndexCacheCell
 
     MergeTreeIndexGranulePtr granule;
     size_t memory_bytes;
-    UUID table_uuid = UUIDHelpers::Nil;
-    String part_name;
-    String logical_index_name;
 
-    VectorSimilarityIndexCacheCell(
-        MergeTreeIndexGranulePtr granule_,
-        UUID table_uuid_,
-        String part_name_,
-        String logical_index_name_)
+    explicit VectorSimilarityIndexCacheCell(MergeTreeIndexGranulePtr granule_)
         : granule(std::move(granule_))
         , memory_bytes(granule->memoryUsageBytes() + ENTRY_OVERHEAD_BYTES_GUESS)
-        , table_uuid(table_uuid_)
-        , part_name(std::move(part_name_))
-        , logical_index_name(std::move(logical_index_name_))
     {
     }
 
@@ -105,19 +95,13 @@ public:
 
     /// LoadFunc should have signature () -> MergeTreeIndexGranulePtr.
     template <typename LoadFunc>
-    MergeTreeIndexGranulePtr getOrSet(
-        const Key & key,
-        UUID table_uuid,
-        String part_name,
-        String logical_index_name,
-        LoadFunc && load)
+    MergeTreeIndexGranulePtr getOrSet(const Key & key, LoadFunc && load)
     {
         auto wrapped_load = [&]() -> std::shared_ptr<VectorSimilarityIndexCacheCell>
         {
             MergeTreeIndexGranulePtr granule;
             load(granule);
-            return std::make_shared<VectorSimilarityIndexCacheCell>(
-                std::move(granule), table_uuid, part_name, logical_index_name);
+            return std::make_shared<VectorSimilarityIndexCacheCell>(std::move(granule));
         };
 
         auto result = Base::getOrSet(key, wrapped_load);
@@ -134,8 +118,14 @@ public:
         Base::remove([path_to_data_part](const Key & key, const MappedPtr &) { return key.path_to_data_part == path_to_data_part; });
     }
 
-    /// Keeps `CacheBase::clear`, which clears the whole cache, visible next to the overload below.
-    using Base::clear;
+    /// Stop all prewarm workers on eviction, even if it brings the cache back below the threshold.
+    size_t getGeneration() const { return generation.load(std::memory_order_relaxed); }
+
+    void clear()
+    {
+        Base::clear();
+        generation.fetch_add(1, std::memory_order_relaxed);
+    }
 
     /// Removes the entries of several data parts.
     void clear(const std::unordered_set<String> & paths_to_data_parts)
@@ -144,9 +134,12 @@ public:
     }
 
 private:
+    std::atomic<size_t> generation{0};
+
     /// Called for each individual entry being evicted from cache
     void onEntryRemoval(const size_t weight_loss, const MappedPtr & mapped_ptr) override
     {
+        generation.fetch_add(1, std::memory_order_relaxed);
         ProfileEvents::increment(ProfileEvents::VectorSimilarityIndexCacheWeightLost, weight_loss);
         UNUSED(mapped_ptr);
     }

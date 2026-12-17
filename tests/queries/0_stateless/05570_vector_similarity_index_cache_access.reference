@@ -1,6 +1,2 @@
-without show	1
-hidden	0
-visible	1
-after table-level prewarm	1
-on cluster current	1
-on cluster default	0
+05570 current	1	0
+05570 default	0	1
