@@ -17,11 +17,9 @@ import { VersionHistory } from "/snippets/ru/components/VersionHistory/VersionHi
 
 ## adaptive_codec_selection_period {#adaptive_codec_selection_period}
 
-<BetaBadge />
-
 <SettingsInfoBlock type="NonZeroUInt64" default_value="8" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "8"},{"label": "Новая настройка"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "8"},{"label": "Адаптивный выбор кодека готов к использованию в продакшн-среде. Значение по умолчанию не изменилось."}]}, {"id": "row-2","items": [{"label": "26.11"},{"label": "8"},{"label": "Новая настройка"}]}]} />
 
 Оценка блока означает, что блок сжимается каждым кодеком-кандидатом и сохраняется наименьший результат. При включённой настройке `enable_adaptive_codec_selection` поток столбца разделяется на окна, каждое из которых содержит указанное количество блоков. Один блок в каждом окне служит выборкой: он оценивается, а остальные блоки повторно используют выбранный для него кодек-победитель.
 Блок, повторно использующий победителя, оценивается заново, если победитель записывает больше байтов на байт исходных данных, чем кодек, занявший второе место на оценённом блоке. Если ни один кодек не уменьшил размер оценённого блока, победителя нет, и оценивается следующий блок.
@@ -149,6 +147,18 @@ import { VersionHistory } from "/snippets/ru/components/VersionHistory/VersionHi
 дополнительно требуется `nullable_serialization_version = 'allow_sparse'`).
 Если оставить этот параметр отключённым, вставки/слияния останутся такими же быстрыми, как и раньше; при включении
 добавляется проход O(rows) для каждого столбца, поддерживающего разреженное хранение.
+
+## count_affected_rows_in_mutations {#count_affected_rows_in_mutations}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "Новая настройка"}]}]} />
+
+Подсчитывает строки, затронутые каждой командой `ALTER TABLE ... DELETE` и `ALTER TABLE ... UPDATE`, и выводит их в
+столбце `affected_rows` таблицы [system.mutations](/ru/reference/system-tables/mutations). Части, обработанные мутацией при
+отключённой настройке, ничего не добавляют к `affected_rows`.
+
+Для подсчёта в каждый блок обрабатываемой мутацией части добавляется временный столбец с индексом команды, а часть, все строки которой удаляются несколькими командами `DELETE`, читается ещё один раз. Отключите настройку, если эти накладные расходы для вас важнее, чем число затронутых строк.
 
 ## deduplicate_merge_projection_mode {#deduplicate_merge_projection_mode}
 

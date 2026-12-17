@@ -137,7 +137,7 @@ public:
 
             if (arguments[0]->onlyNull() || arguments[1]->onlyNull()
                 || (arguments.size() == 3 && arguments[2]->onlyNull()))
-                return makeNullable(std::make_shared<DataTypeNothing>());
+                return makeNullable(make_intrusive<DataTypeNothing>());
         }
 
         const DataTypePtr & first_arg = arguments[0];
@@ -166,7 +166,7 @@ public:
                 getName(),
                 elem_type->getName());
 
-        return std::make_shared<DataTypeArray>(elem_type);
+        return make_intrusive<DataTypeArray>(elem_type);
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
@@ -211,8 +211,8 @@ public:
                     const auto nested_default_type = removeNullable(default_argument.type);
                     if (const auto * nullable_default_column = checkAndGetColumn<ColumnNullable>(materialized_default_column.get()))
                     {
-                        const auto & null_map = nullable_default_column->getNullMapData();
-                        if (nested_default_type->isDefaultInsertTrivial() || memoryIsZero(null_map.data(), 0, null_map.size()))
+                        auto null_map_data = nullable_default_column->tryGetNullMapData();
+                        if (!null_map_data || nested_default_type->isDefaultInsertTrivial() || memoryIsZero(null_map_data->data(), 0, null_map_data->size()))
                             materialized_default_column = nullable_default_column->getNestedColumnWithDefaultOnNull();
                         else
                         {
@@ -222,7 +222,7 @@ public:
                             filled_default_column->reserve(nested_default_column.size());
                             for (size_t row = 0; row < nested_default_column.size(); ++row)
                             {
-                                if (null_map[row])
+                                if ((*null_map_data)[row])
                                     nested_default_type->insertDefaultInto(*filled_default_column);
                                 else
                                     filled_default_column->insertFrom(nested_default_column, row);

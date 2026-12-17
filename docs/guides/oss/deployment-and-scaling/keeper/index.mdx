@@ -80,6 +80,7 @@ Internal coordination settings are located in the `<keeper_server>.<coordination
 | `fresh_log_gap`                    | When node became fresh.                                                                                                                                                                                                  | `200`                                                                                                        |
 | `max_requests_batch_size`          | Max size of batch in requests count before it will be sent to RAFT.                                                                                                                                                      | `100`                                                                                                        |
 | `force_sync`                       | Call `fsync` on each write to coordination log.                                                                                                                                                                          | `true`                                                                                                       |
+| `changelog_prefill_next_file`      | A background thread writes zeros into the next changelog file before the writer needs it, so a `fsync` of the changelog does not wait for a filesystem journal commit. It helps with `force_sync` where an `fsync` is slow, such as network block storage (EBS). Works on Linux, with a local latest log disk, a non-zero `max_log_file_size` and uncompressed changelogs. See the note below the table for the costs and for the steps before a downgrade. | `false`                                                                                                      |
 | `quorum_reads`                     | Execute read requests as writes through whole RAFT consensus with similar speed.                                                                                                                                         | `false`                                                                                                      |
 | `raft_logs_level`                  | Text logging level about coordination (trace, debug, and so on).                                                                                                                                                         | `system default`                                                                                             |
 | `auto_forwarding`                  | Allow to forward write requests from followers to the leader.                                                                                                                                                            | `true`                                                                                                       |
@@ -105,6 +106,25 @@ Internal coordination settings are located in the `<keeper_server>.<coordination
 | `experimental_use_rocksdb`         | Use rocksdb as backend storage                                                                                                    | `0`                                                                                                        |
 | `slow_member_backpressure_no_progress_timeout_ms` | How long the leader keeps waiting for a replica that makes no progress at all, while the backpressure is on with [`bpon`](#four-letter-word-commands), before leaving it behind. Progress means an accepted response - log entries taken, or a snapshot object saved - so a replica that is merely slow keeps resetting this and only one that is stuck stops being waited for. The default is five minutes, and it is meant to be that large: a replica applying a large snapshot can be quiet for minutes and is exactly the one worth waiting for. A replica the leader cannot reach at all is dropped straight away, without waiting for this. `0` means the leader never stops waiting for a replica it can reach. | `300000` |
 | `slow_member_backpressure_max_uncommitted_log_entries` | The value `nuraft_max_uncommitted_log_entries` takes while the slow member backpressure is switched on with [`bpon`](#four-letter-word-commands). Holding the commit index back does not stop the leader appending, so without a tighter limit the log runs further ahead and the replica falls further behind instead of catching up. Tightening it makes the leader refuse new requests with a retriable error until the replica closes the gap. `0` leaves the limit unchanged. | `0` |
+
+<Note>
+`changelog_prefill_next_file` has these costs:
+
+- About twice the bytes are written to the changelog disk: the zeros, and then the records over them.
+- Disk space for one more changelog file (up to `max_log_file_size + log_file_overallocate_size`) is reserved.
+- A start can wait up to 10 seconds for the first prefilled file, and a start begins a new changelog file (the last file is not continued).
+
+A crash leaves zeros after the last record of the last changelog, and the next start of this version truncates them. Zeros before a gap in the log stop the start with `CORRUPTED_DATA`.
+
+Before a downgrade of Keeper to a version without `changelog_prefill_next_file`, do these steps for each Keeper of the cluster, one at a time:
+
+1. Set `changelog_prefill_next_file` to `false`.
+2. Restart Keeper and wait until it has started.
+3. Make sure that its log has no message that starts with `Cannot truncate the zero`. If there is one, restart Keeper again. If the message stays, do not downgrade.
+4. Remove the setting.
+
+An older version reads the zeros after the last record of a changelog as a damaged record. It can then append records to such a file behind the zeros, where its next start does not read them, so these records are lost.
+</Note>
 
 Quorum configuration is located in the `<keeper_server>.<raft_configuration>` section and contain servers description.
 
@@ -514,6 +534,7 @@ The following features are available:
 | `persistent_watches`   | Support for ZooKeeper `addWatch` with `PERSISTENT` watches, and for `removeWatches` and `removeAllWatches`                                                | `1`     |
 | `create_with_stats`    | Support for ZooKeeper `create` that returns the `Stat` of the created node (the `Create2` request)                                                       | `0`     |
 | `create_ttl`           | Support for ZooKeeper `create` with `PERSISTENT_WITH_TTL` nodes. TTL nodes cannot have children.                                                       | `0`     |
+| `pipelined_requests`   | Support for `EnablePipelinedRequests` request, which lets the client send several queued requests with one socket write                                  | `1`     |
 
 <Note>
 Some of the feature flags are enabled by default from version 25.7.
