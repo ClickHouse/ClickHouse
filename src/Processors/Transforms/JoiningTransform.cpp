@@ -228,6 +228,14 @@ IProcessor::Status JoiningTransform::prepare()
 
     has_virtual_row = isVirtualRow(input_chunk);
     has_input = input_chunk.hasRows() || on_totals || has_virtual_row;
+
+    /// A chunk without rows is not the end of the left side: `work` without input would stop the non-joined rows.
+    if (!has_input)
+    {
+        input.setNeeded();
+        return Status::NeedData;
+    }
+
     return Status::Ready;
 }
 

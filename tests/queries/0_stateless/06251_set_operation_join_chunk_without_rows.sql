@@ -41,4 +41,12 @@ SETTINGS rewrite_intersect_except_distinct_to_join = 0, max_threads = 1;
 SELECT count(), sum(x) FROM ((SELECT x FROM t_empty_chunk WHERE x < 10 UNION ALL SELECT x FROM t_empty_chunk WHERE x > 100 GROUP BY ALL) INTERSECT DISTINCT SELECT number AS x FROM numbers(5))
 SETTINGS rewrite_intersect_except_distinct_to_join = 0, max_threads = 1;
 
+SELECT '-- the non-joined rows of RIGHT and FULL joins after a chunk without rows from the left side';
+SELECT count(), sum(l.x), sum(r.number) FROM (SELECT x FROM t_empty_chunk WHERE x > 100 GROUP BY x) AS l FULL JOIN numbers(5) AS r ON l.x = r.number
+SETTINGS query_plan_join_swap_table = 'false', min_joined_block_size_rows = 0, min_joined_block_size_bytes = 0, optimize_aggregation_in_order = 1, max_threads = 1;
+SELECT count(), sum(l.x), sum(r.number) FROM (SELECT x FROM t_empty_chunk WHERE x < 3 UNION ALL SELECT x FROM t_empty_chunk WHERE x > 100 GROUP BY ALL) AS l RIGHT JOIN numbers(5) AS r ON l.x = r.number
+SETTINGS query_plan_join_swap_table = 'false', min_joined_block_size_rows = 0, min_joined_block_size_bytes = 0, optimize_aggregation_in_order = 1, max_threads = 1;
+SELECT count(), sum(x) FROM (SELECT number AS x FROM numbers(5) EXCEPT DISTINCT SELECT x FROM t_empty_chunk WHERE x > 100 GROUP BY x)
+SETTINGS rewrite_intersect_except_distinct_to_join = 1, query_plan_join_swap_table = 'true', min_joined_block_size_rows = 0, min_joined_block_size_bytes = 0, optimize_aggregation_in_order = 1, max_threads = 1;
+
 DROP TABLE t_empty_chunk;

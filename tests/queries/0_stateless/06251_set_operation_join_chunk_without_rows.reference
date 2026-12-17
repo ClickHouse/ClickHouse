@@ -13,3 +13,7 @@
 -- the same without the rewrite to a join
 5	35
 5	10
+-- the non-joined rows of RIGHT and FULL joins after a chunk without rows from the left side
+5	0	10
+5	3	10
+5	10
