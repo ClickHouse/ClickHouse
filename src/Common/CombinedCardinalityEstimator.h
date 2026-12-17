@@ -149,7 +149,10 @@ public:
             {
                 auto & container = getContainer<Medium>();
 
-                size_t max_unique_values = std::min(n - i, medium_set_size_max - container.size());
+                /// A set that `read` took from a serialized state may hold more than `medium_set_size_max`
+                /// values. Such a set has no room, like a full one.
+                const size_t room = container.size() < medium_set_size_max ? medium_set_size_max - container.size() : 0;
+                size_t max_unique_values = std::min(n - i, room);
                 size_t batch_end = i + max_unique_values;
 
                 /// Add up to max_unique_values without checking the size in the loop.
