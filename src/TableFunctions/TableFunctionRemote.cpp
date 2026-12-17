@@ -15,6 +15,8 @@
 #include <TableFunctions/TableFunctionFactory.h>
 #include <TableFunctions/registerTableFunctions.h>
 #include <Access/Common/AccessFlags.h>
+#include <Access/EnabledRowPolicies.h>
+#include <Common/quoteString.h>
 #include <Common/logger_useful.h>
 
 #include <algorithm>
@@ -118,6 +120,17 @@ void TableFunctionRemote::checkCanBeUsedToCreateTable(const ContextPtr & context
 
     context->checkAccess(AccessType::SELECT, remote_table_id);
     context->checkAccess(AccessType::INSERT, remote_table_id);
+
+    /// A query that comes back to this server with the credentials of the function is not filtered by the row policies
+    /// of the user. So the grants are not enough when a row policy hides rows of the target from the user.
+    const String & database = remote_table_id.database_name.empty() ? context->getCurrentDatabase() : remote_table_id.database_name;
+    auto row_policy_filter = context->getRowPolicyFilter(database, remote_table_id.table_name, RowPolicyFilterType::SELECT_FILTER);
+    if (row_policy_filter && !row_policy_filter->isAlwaysTrue())
+        throw Exception(
+            ErrorCodes::ACCESS_DENIED,
+            "Cannot create a table over {}.{} with the table function `{}` because a row policy applies to it. "
+            "A query to the table can read with the credentials of the function the rows that the policy hides",
+            backQuoteIfNeed(database), backQuoteIfNeed(remote_table_id.table_name), name);
 }
 
 bool TableFunctionRemote::hasLocalShard() const

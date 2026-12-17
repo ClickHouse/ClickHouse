@@ -6,6 +6,10 @@ ACCESS_DENIED
 ACCESS_DENIED
 --- the table can be written to, so reading the target is not enough
 ACCESS_DENIED
+--- a row policy hides rows of the target from the user, which a query with the credentials of the function would read
+visible
+ACCESS_DENIED
+ACCESS_DENIED
 --- a table function as the target is analyzed as the user, also when the columns are given
 BAD_ARGUMENTS
 ACCESS_DENIED

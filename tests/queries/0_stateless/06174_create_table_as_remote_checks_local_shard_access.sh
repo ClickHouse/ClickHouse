@@ -15,6 +15,7 @@ secret_database="${CLICKHOUSE_DATABASE}_secret"
 
 function cleanup()
 {
+    $CLICKHOUSE_CLIENT -q "DROP ROW POLICY IF EXISTS p_${CLICKHOUSE_DATABASE} ON ${secret_database}.policied"
     $CLICKHOUSE_CLIENT -q "DROP USER IF EXISTS ${user}"
     $CLICKHOUSE_CLIENT -q "DROP DATABASE IF EXISTS ${secret_database}"
 }
@@ -27,6 +28,8 @@ $CLICKHOUSE_CLIENT -q "
     CREATE TABLE ${secret_database}.readable (s String) ENGINE = MergeTree ORDER BY s;
     CREATE TABLE ${secret_database}.own (s String) ENGINE = MergeTree ORDER BY s;
     INSERT INTO ${secret_database}.own VALUES ('canary');
+    CREATE TABLE ${secret_database}.policied (s String) ENGINE = MergeTree ORDER BY s;
+    INSERT INTO ${secret_database}.policied VALUES ('visible'), ('hidden');
     CREATE TABLE own (s String) ENGINE = MergeTree ORDER BY s;
     INSERT INTO own VALUES ('mine');
 
@@ -34,6 +37,8 @@ $CLICKHOUSE_CLIENT -q "
     GRANT CREATE TABLE, SELECT, INSERT ON ${CLICKHOUSE_DATABASE}.* TO ${user};
     GRANT SELECT ON ${secret_database}.readable TO ${user};
     GRANT CREATE TEMPORARY TABLE, REMOTE ON *.* TO ${user};
+    GRANT SELECT, INSERT ON ${secret_database}.policied TO ${user};
+    CREATE ROW POLICY p_${CLICKHOUSE_DATABASE} ON ${secret_database}.policied FOR SELECT USING s = 'visible' TO ${user};
 "
 
 # Prints the name of the error, or the output of the query.
@@ -60,6 +65,11 @@ as_user "CREATE TABLE leak_3 (s String) AS cluster('test_shard_localhost', ${sec
 
 echo "--- the table can be written to, so reading the target is not enough"
 as_user "CREATE TABLE leak_4 (s String) AS remote('127.0.0.1', ${secret_database}.readable)"
+
+echo "--- a row policy hides rows of the target from the user, which a query with the credentials of the function would read"
+as_user "SELECT * FROM ${secret_database}.policied"
+as_user "CREATE TABLE leak_16 (s String) AS remote('127.0.0.1', ${secret_database}.policied, 'default')"
+as_user "CREATE TABLE leak_17 AS remote('127.0.0.1', ${secret_database}.policied)"
 
 echo "--- a table function as the target is analyzed as the user, also when the columns are given"
 # `merge` finds no table that the user may see.
