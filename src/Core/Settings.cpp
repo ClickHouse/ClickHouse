@@ -8323,6 +8323,7 @@ Possible values:
 - `6` — Also carries whether the query is a part of `BACKUP` or `RESTORE`.
 - `7` — Also carries the UUID of the parent table, which a `Replicated` database uses to execute the query only if the table exists.
 - `8` — Also carries the user and the roles of the initiator, which the hosts use with the server setting `distributed_ddl_use_initial_user_and_roles`.
+- `9` — Also carries whether the initiator had `enable_uuids_for_columns` enabled for a `CREATE` query, so the hosts follow the initiator's decision.
 
 Cloud default value: `6`.
 )", 0) \

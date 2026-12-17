@@ -19,6 +19,7 @@
 #include <Interpreters/DDLWorker.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Parsers/ASTBackupQuery.h>
+#include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTQueryWithOnCluster.h>
 #include <Parsers/ASTQueryWithTableAndOutput.h>
 #include <Parsers/ASTRenameQuery.h>
@@ -54,6 +55,7 @@ namespace Setting
 namespace ServerSetting
 {
     extern const ServerSettingsBool distributed_ddl_use_initial_user_and_roles;
+    extern const ServerSettingsBool enable_uuids_for_columns;
 }
 
 namespace ErrorCodes
@@ -117,7 +119,7 @@ void DDLLogEntry::assertVersion() const
                         version, NORMALIZE_CREATE_ON_INITIATOR_VERSION, DDL_ENTRY_FORMAT_MAX_VERSION);
 }
 
-void DDLLogEntry::setSettingsIfRequired(ContextPtr context)
+void DDLLogEntry::setSettingsIfRequired(ContextPtr context, const ASTPtr & query_ast)
 {
     version = context->getSettingsRef()[Setting::distributed_ddl_entry_format_version];
     if (version < NORMALIZE_CREATE_ON_INITIATOR_VERSION || version > DDL_ENTRY_FORMAT_MAX_VERSION)
@@ -131,6 +133,13 @@ void DDLLogEntry::setSettingsIfRequired(ContextPtr context)
     parent_table_uuid = context->getParentTable();
     if (parent_table_uuid.has_value())
         version = std::max(version, PARENT_TABLE_UUID_VERSION);
+
+    /// A CREATE TABLE may infer its columns (or the inner columns of a TimeSeries table) on every host,
+    /// so the hosts must know whether the initiator had column UUIDs enabled.
+    enable_uuids_for_columns = query_ast && query_ast->as<ASTCreateQuery>()
+        && context->getServerSettings()[ServerSetting::enable_uuids_for_columns];
+    if (enable_uuids_for_columns)
+        version = std::max(version, ENABLE_UUIDS_FOR_COLUMNS_VERSION);
 
     settings.emplace(context->getSettingsRef().changes());
 
@@ -210,6 +219,9 @@ String DDLLogEntry::toString() const
         wb << "initiator_roles: " << initiator_user_roles << "\n";
     }
 
+    if (version >= ENABLE_UUIDS_FOR_COLUMNS_VERSION)
+        wb << "enable_uuids_for_columns: " << enable_uuids_for_columns << "\n";
+
     return wb.str();
 }
 
@@ -285,6 +297,13 @@ void DDLLogEntry::parse(const String & data)
     {
         rb >> "initiator_user: " >> initiator_user >> "\n";
         rb >> "initiator_roles: " >> initiator_user_roles >> "\n";
+    }
+
+    if (version >= ENABLE_UUIDS_FOR_COLUMNS_VERSION)
+    {
+        checkString("enable_uuids_for_columns: ", rb);
+        readBoolText(enable_uuids_for_columns, rb);
+        checkChar('\n', rb);
     }
 
     assertEOF(rb);

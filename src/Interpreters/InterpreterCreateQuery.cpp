@@ -283,6 +283,13 @@ InterpreterCreateQuery::InterpreterCreateQuery(const ASTPtr & query_ptr_, Contex
 {
 }
 
+bool InterpreterCreateQuery::isColumnUUIDsEnabled() const
+{
+    if (initiator_enable_uuids_for_columns.has_value())
+        return *initiator_enable_uuids_for_columns;
+    return getContext()->getServerSettings()[ServerSetting::enable_uuids_for_columns];
+}
+
 
 BlockIO InterpreterCreateQuery::createDatabase(ASTCreateQuery & create)
 {
@@ -3023,7 +3030,7 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
     /// a DDL entry or a backup), which is the only case where fresh column UUIDs are minted.
     const bool is_fresh_create = mode == LoadingStrictnessLevel::CREATE && !is_restore_from_backup
         && !getContext()->isDDLOrOnClusterInternal();
-    const bool enable_column_uuids = getContext()->getServerSettings()[ServerSetting::enable_uuids_for_columns];
+    const bool enable_column_uuids = isColumnUUIDsEnabled();
 
     DatabasePtr target_database = DatabaseCatalog::instance().tryGetDatabase(database_name);
     /// An unknown database is the normal case for an `ON CLUSTER` statement submitted from a host that
@@ -3686,7 +3693,7 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
         && !expectsExistingState(mode)
         && create.uuid != UUIDHelpers::Nil
         && database->getUUID() != UUIDHelpers::Nil
-        && getContext()->getServerSettings()[ServerSetting::enable_uuids_for_columns])
+        && isColumnUUIDsEnabled())
     {
         for (auto & target : create.targets->targets)
         {
@@ -3964,7 +3971,7 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
                     && create.uuid != UUIDHelpers::Nil
                     && (mode == LoadingStrictnessLevel::CREATE || mode == LoadingStrictnessLevel::SECONDARY_CREATE)
                     && !is_restore_from_backup
-                    && getContext()->getServerSettings()[ServerSetting::enable_uuids_for_columns];
+                    && isColumnUUIDsEnabled();
                 applyColumnUUIDPolicyToInferredColumns(
                     *res, create_query, generate_column_uuids, reset_column_uuids, deterministic_inferred_uuids);
             }
@@ -4334,6 +4341,7 @@ BlockIO InterpreterCreateQuery::doCreateOrReplaceTable(
         DDLGuardPtr ddl_guard;
         InterpreterCreateQuery create_interpreter(query_ptr, create_context);
         create_interpreter.setInternal(internal);
+        create_interpreter.setInitiatorEnableColumnUUIDs(initiator_enable_uuids_for_columns);
         [[maybe_unused]] bool done = create_interpreter.doCreateTable(create, properties, ddl_guard, mode, generate_column_uuids, reset_column_uuids);
         ddl_guard.reset();
         chassert(done);

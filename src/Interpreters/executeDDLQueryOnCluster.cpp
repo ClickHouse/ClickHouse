@@ -220,7 +220,7 @@ BlockIO executeDDLQueryOnCluster(const ASTPtr & query_ptr_, ContextPtr context, 
     ClusterProxy::stripInitiatorOnlySettingsFromDDLQuery(query_ptr);
     entry.query = query_ptr->formatWithSecretsOneLine();
     entry.initiator = ddl_worker.getCommonHostID();
-    entry.setSettingsIfRequired(context);
+    entry.setSettingsIfRequired(context, query_ptr);
     entry.tracing_context = OpenTelemetry::CurrentContext();
     entry.initial_query_id = context->getClientInfo().initial_query_id;
     if (context->getServerSettings()[ServerSetting::distributed_ddl_use_initial_user_and_roles])

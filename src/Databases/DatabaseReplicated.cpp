@@ -1736,7 +1736,7 @@ BlockIO DatabaseReplicated::tryEnqueueReplicatedDDL(const ASTPtr & query, Contex
     DDLLogEntry entry;
     entry.query = query->formatWithSecretsOneLine();
     entry.initiator = host_fqdn_id;
-    entry.setSettingsIfRequired(query_context);
+    entry.setSettingsIfRequired(query_context, query);
     entry.tracing_context = OpenTelemetry::CurrentContext();
     entry.initial_query_id = query_context->getClientInfo().initial_query_id;
     entry.is_backup_restore = flags.distributed_backup_restore;

@@ -642,7 +642,8 @@ bool DDLWorker::tryExecuteQuery(DDLTaskBase & task, const ZooKeeperPtr & zookeep
             QueryFlags{
                 .internal = internal,
                 .distributed_backup_restore = task.entry.is_backup_restore,
-                .parse_server_formatted_query_text = true });
+                .parse_server_formatted_query_text = true,
+                .initiator_enable_uuids_for_columns = task.entry.enable_uuids_for_columns });
 
         if (auto txn = query_context->getZooKeeperMetadataTransaction())
         {

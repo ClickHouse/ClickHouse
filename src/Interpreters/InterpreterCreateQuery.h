@@ -2,6 +2,7 @@
 #include "config.h"
 
 #include <Core/NamesAndAliases.h>
+#include <optional>
 #include <Core/QualifiedTableName.h>
 #include <Access/Common/AccessRightsElement.h>
 #include <Databases/LoadingStrictnessLevel.h>
@@ -80,6 +81,12 @@ public:
     void setIsRestoreFromBackup(bool is_restore_from_backup_)
     {
         is_restore_from_backup = is_restore_from_backup_;
+    }
+
+    /// For a query replayed from a distributed DDL entry: whether its initiator had `enable_uuids_for_columns`.
+    void setInitiatorEnableColumnUUIDs(std::optional<bool> value)
+    {
+        initiator_enable_uuids_for_columns = value;
     }
 
     void setIsSystemLogTable(bool is_system_log_table_)
@@ -162,6 +169,8 @@ private:
     BlockIO createDatabase(ASTCreateQuery & create);
     BlockIO createTable(ASTCreateQuery & create);
     [[nodiscard]] LoadingStrictnessLevel getTableLoadingStrictnessLevel(const ASTCreateQuery & create) const;
+    /// Column UUIDs enabled according to the initiator of a replayed DDL entry, or the local setting.
+    [[nodiscard]] bool isColumnUUIDsEnabled() const;
 
     /// Calculate list of columns, constraints, indices, etc... of table. Rewrite query in canonical way.
     /// `generate_column_uuids` mints a fresh UUID for every column that has none (see `generateColumnRandomUUIDs`),
@@ -287,5 +296,6 @@ private:
 
     String as_database_saved;
     String as_table_saved;
+    std::optional<bool> initiator_enable_uuids_for_columns;
 };
 }

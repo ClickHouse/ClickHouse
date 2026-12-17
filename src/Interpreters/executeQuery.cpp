@@ -3960,6 +3960,8 @@ static BlockIO executeQueryImpl(
                     if (auto * create_interpreter = typeid_cast<InterpreterCreateQuery *>(interpreter.get()))
                     {
                         create_interpreter->setIsRestoreFromBackup(flags.distributed_backup_restore);
+                        if (flags.initiator_enable_uuids_for_columns)
+                            create_interpreter->setInitiatorEnableColumnUUIDs(*flags.initiator_enable_uuids_for_columns);
                         /// `InterpreterCreateQuery` uses `internal` to mean "initiated by the server itself, so all
                         /// the restrictions for user queries (access checks among them) can be skipped". A query
                         /// written by the user is never that, even when it is executed as a nested `internal` query.
