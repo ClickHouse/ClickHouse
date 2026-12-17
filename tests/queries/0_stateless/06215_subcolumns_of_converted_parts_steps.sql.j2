@@ -47,7 +47,7 @@ CREATE TABLE t_{{ side }} (id UInt8, k UInt8 DEFAULT 0, {{ x }} {{ c[1] }}) ENGI
 SETTINGS {{ kind_settings }}, enable_block_number_column = 1, enable_block_offset_column = 1;
 {% if side == 'before' %}SYSTEM STOP MERGES t_{{ side }};{% endif %}
 INSERT INTO t_{{ side }} (id, {{ x }}) VALUES (1, {{ c[3][0] }}), (2, {{ c[3][1] }}), (3, {{ c[3][2] }});
-ALTER TABLE t_{{ side }} MODIFY COLUMN {{ x }} {{ c[2] }} SETTINGS mutations_sync = {{ 2 if side == 'after' else 0 }}, enable_json_lazy_type_hints = {{ c[7] }};
+ALTER TABLE t_{{ side }} MODIFY COLUMN {{ x }} {{ c[2] }} SETTINGS mutations_sync = {{ 2 if side == 'after' else 0 }}, alter_sync = {{ 2 if side == 'after' else 0 }}, enable_json_lazy_type_hints = {{ c[7] }};
 ALTER TABLE t_{{ side }} UPDATE k = 1 WHERE {{ c[5].replace('@', x) }} SETTINGS mutations_sync = {{ 2 if side == 'after' else 0 }};
 {% if variant == 'onfly_patch' %}UPDATE t_{{ side }} SET {{ x }} = {{ c[6] }} WHERE id = 2;{% endif %}
 {% if side == 'after' %}OPTIMIZE TABLE t_{{ side }} FINAL;{% endif %}
@@ -75,7 +75,7 @@ CREATE TABLE t_{{ side }} (id UInt8, t {{ c[1] }}) ENGINE = MergeTree ORDER BY i
 {% if side == 'before' %}SYSTEM STOP MERGES t_{{ side }};{% endif %}
 INSERT INTO t_{{ side }} VALUES (1, {{ c[2][0] }}), (2, {{ c[2][1] }}), (3, {{ c[2][2] }});
 {% if c[5] %}ALTER TABLE t_{{ side }} ADD COLUMN c {{ c[3] }};{% endif %}
-ALTER TABLE t_{{ side }} MODIFY COLUMN t {{ c[4] }} SETTINGS mutations_sync = {{ 2 if side == 'after' else 0 }};
+ALTER TABLE t_{{ side }} MODIFY COLUMN t {{ c[4] }} SETTINGS mutations_sync = {{ 2 if side == 'after' else 0 }}, alter_sync = {{ 2 if side == 'after' else 0 }};
 {% if not c[5] %}ALTER TABLE t_{{ side }} ADD COLUMN c {{ c[3] }};{% endif %}
 {% if side == 'after' %}OPTIMIZE TABLE t_{{ side }} FINAL;{% endif %}
 {% endfor %}
@@ -118,9 +118,9 @@ CREATE TABLE t_{{ side }} (id UInt64, k UInt8 DEFAULT 0) ENGINE = MergeTree ORDE
 SETTINGS {{ kind_settings }}, enable_block_number_column = 1, enable_block_offset_column = 1;
 {% if side == 'before' %}SYSTEM STOP MERGES t_{{ side }};{% endif %}
 INSERT INTO t_{{ side }} VALUES (1, 0), (2, 0);
-ALTER TABLE t_{{ side }} ADD COLUMN x Nullable(Tuple(a UInt32)) SETTINGS mutations_sync = {{ 2 if side == 'after' else 0 }};
+ALTER TABLE t_{{ side }} ADD COLUMN x Nullable(Tuple(a UInt32)) SETTINGS mutations_sync = {{ 2 if side == 'after' else 0 }}, alter_sync = {{ 2 if side == 'after' else 0 }};
 UPDATE t_{{ side }} SET x = tuple(2) WHERE id = 1;
-ALTER TABLE t_{{ side }} MODIFY COLUMN x Tuple(a String) DEFAULT tuple('1') SETTINGS mutations_sync = {{ 2 if side == 'after' else 0 }};
+ALTER TABLE t_{{ side }} MODIFY COLUMN x Tuple(a String) DEFAULT tuple('1') SETTINGS mutations_sync = {{ 2 if side == 'after' else 0 }}, alter_sync = {{ 2 if side == 'after' else 0 }};
 {% if side == 'after' %}OPTIMIZE TABLE t_{{ side }} FINAL;{% endif %}
 {% endfor %}
 {% set label = kind ~ ' absent' %}

@@ -49,7 +49,7 @@ SETTINGS {{ kind_settings }}, enable_block_number_column = 1, enable_block_offse
 {% if side == 'before' %}SYSTEM STOP MERGES {{ t }};{% endif %}
 {% if variant == 'omit' %}INSERT INTO {{ t }} (id) VALUES (11), (12);{% endif %}
 INSERT INTO {{ t }} (id{% for c in columns %}, x_{{ c[0] }}{% endfor %}) VALUES {% for i in range(3) %}{% if i %}, {% endif %}({{ i + 1 }}{% for c in columns %}, {{ c[3][i] }}{% endfor %}){% endfor %};
-ALTER TABLE {{ t }} {% for c in columns %}{% if not loop.first %}, {% endif %}MODIFY COLUMN x_{{ c[0] }} {{ c[2] }}{% endfor %} SETTINGS mutations_sync = {{ 2 if side == 'after' else 0 }};
+ALTER TABLE {{ t }} {% for c in columns %}{% if not loop.first %}, {% endif %}MODIFY COLUMN x_{{ c[0] }} {{ c[2] }}{% endfor %} SETTINGS mutations_sync = {{ 2 if side == 'after' else 0 }}, alter_sync = {{ 2 if side == 'after' else 0 }};
 {% if variant == 'patch' %}UPDATE {{ t }} SET k = 1 WHERE id = 1;{% endif %}
 {% if variant == 'patchx' %}UPDATE {{ t }} SET {% for c in columns %}{% if not loop.first %}, {% endif %}x_{{ c[0] }} = x_{{ c[0] }}{% endfor %} WHERE id = 2;{% endif %}
 {% if side == 'after' %}OPTIMIZE TABLE {{ t }} FINAL;{% endif %}
