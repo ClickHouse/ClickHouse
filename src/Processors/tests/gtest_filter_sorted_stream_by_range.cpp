@@ -11,6 +11,7 @@
 #include <Columns/ColumnVector.h>
 #include <Columns/ColumnsNumber.h>
 #include <Core/Block.h>
+#include <Core/SortDescription.h>
 #include <Core/UUID.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeLowCardinality.h>
@@ -222,6 +223,14 @@ ColumnPtr makeTimeSeriesIdColumn(const std::vector<std::pair<UInt64, UUID>> & va
     elems.push_back(std::move(col_u64));
     elems.push_back(std::move(col_lc));
     return ColumnTuple::create(std::move(elems));
+}
+
+SortDescription makeMergeOrder(const KeyDescription & pk, int direction = 1)
+{
+    SortDescription order;
+    for (const auto & name : pk.column_names)
+        order.emplace_back(name, direction);
+    return order;
 }
 
 Chunk makeChunk(ColumnPtr key_col, const std::vector<UInt64> & payloads)
@@ -508,7 +517,7 @@ TEST(FilterSortedStreamByRange, ConstSparseAndReplicatedColumnWrappers)
         indexes->insertValue(0);
         indexes->insertValue(0);
         indexes->insertValue(1);
-        auto replicated = ColumnReplicated::create(std::move(nested), std::move(indexes));
+        auto replicated = ColumnReplicated::create(nested, std::move(indexes));
         Chunk chunk = makeChunk(std::move(replicated), {10, 20, 30});
         h.transform->transform(chunk);
         EXPECT_EQ(h.eval_count->load(), 0u);
@@ -543,8 +552,8 @@ TEST(FilterSortedStreamByRange, ConstSparseAndReplicatedColumnWrappers)
             const auto & tuple = assert_cast<const ColumnTuple &>(*full);
             const UInt64 a = tuple.getColumn(0).getUInt(row);
             const UInt64 b = tuple.getColumn(1).getUInt(row);
-            return std::make_pair(a, b) > std::make_pair<UInt64, UInt64>(5, 10)
-                && std::make_pair(a, b) <= std::make_pair<UInt64, UInt64>(5, 20);
+            const std::pair key{a, b};
+            return key > std::pair<UInt64, UInt64>{5, 10} && key <= std::pair<UInt64, UInt64>{5, 20};
         };
         auto th = makeHarness(tuple_type, t_pred, FilterSortedStreamByRange::KeyRange{0, t_lower, t_upper});
 
@@ -694,6 +703,36 @@ TEST(FilterSortedStreamByRange, VirtualRowTotalsCancellationAndFailClosedTypes)
     }
 }
 
+TEST(FilterSortedStreamByRange, DistributedFinalReverseReadAcrossLayerBoundary)
+{
+    tryRegisterFunctions();
+    auto context = Context::createCopy(getContext().context);
+    auto type = make_intrusive<DataTypeUInt64>();
+    ColumnsDescription cols;
+    cols.add(ColumnDescription("k", type));
+    cols.add(ColumnDescription("payload", type));
+    auto pk = KeyDescription::getKeyFromAST(make_intrusive<ASTIdentifier>("k"), cols, {}, context);
+    const VectorWithMemoryTracking<SplitPartsByRanges::Values> borders{{Field(UInt64(10))}};
+
+    /// Both lanes read the same boundary granule backwards. Equal keys must stay in
+    /// one lane, in input order, so that its FINAL merge can pick the winning row.
+    auto check_layer = [&](size_t layer, const std::vector<UInt64> & expected)
+    {
+        SCOPED_TRACE(layer);
+        Block header{{type->createColumn(), type, "k"}, {type->createColumn(), type, "payload"}};
+        Pipe pipe(std::make_shared<SourceFromSingleChunk>(std::make_shared<const Block>(std::move(header))));
+        addLayerRangeFilterToPipe(pipe, pk, borders, layer, /*in_reverse_order=*/false, makeMergeOrder(pk, -1), context);
+        auto * filter = typeid_cast<FilterSortedStreamByRange *>(pipe.getProcessors().back().get());
+        ASSERT_NE(filter, nullptr);
+        EXPECT_FALSE(filter->hasKeyRange());
+        auto chunk = makeChunk(makeUInt64Column({11, 10, 10, 9}), {1, 2, 3, 4});
+        filter->transform(chunk);
+        EXPECT_EQ(extractPayloads(chunk), expected);
+    };
+    check_layer(0, {2, 3, 4});
+    check_layer(1, {1});
+}
+
 TEST(FilterSortedStreamByRange, PartsSplitterKeyRangeWiring)
 {
     tryRegisterFunctions();
@@ -736,7 +775,7 @@ TEST(FilterSortedStreamByRange, PartsSplitterKeyRangeWiring)
         borders.push_back({Field(Tuple{Field(UInt64(20)), Field(makeTestUUID(1, 3))})});
 
         Pipe pipe = build_pipe(cols);
-        addLayerRangeFilterToPipe(pipe, pk, borders, /*layer_index=*/1, /*in_reverse_order=*/false, context);
+        addLayerRangeFilterToPipe(pipe, pk, borders, /*layer_index=*/1, /*in_reverse_order=*/false, makeMergeOrder(pk), context);
         const auto * filter = find_range_filter(pipe);
         ASSERT_NE(filter, nullptr);
         EXPECT_TRUE(filter->hasKeyRange());
@@ -755,8 +794,9 @@ TEST(FilterSortedStreamByRange, PartsSplitterKeyRangeWiring)
         Borders single_col_borders;
         single_col_borders.push_back({Field(UInt64(10))});
 
+        const auto order = makeMergeOrder(pk);
         Pipe forward_pipe = build_pipe(cols);
-        addLayerRangeFilterToPipe(forward_pipe, pk, single_col_borders, /*layer_index=*/0, /*in_reverse_order=*/false, context);
+        addLayerRangeFilterToPipe(forward_pipe, pk, single_col_borders, /*layer_index=*/0, /*in_reverse_order=*/false, order, context);
         const auto * forward_filter = find_range_filter(forward_pipe);
         ASSERT_NE(forward_filter, nullptr);
         EXPECT_TRUE(forward_filter->hasKeyRange());
@@ -765,11 +805,11 @@ TEST(FilterSortedStreamByRange, PartsSplitterKeyRangeWiring)
         const String payload = "greater(tuple(k), tuple(__layer_lower_0))";
         cols.add(ColumnDescription(payload, make_intrusive<DataTypeString>()));
         Pipe last_layer = build_pipe(cols);
-        addLayerRangeFilterToPipe(last_layer, pk, single_col_borders, /*layer_index=*/1, /*in_reverse_order=*/false, context);
+        addLayerRangeFilterToPipe(last_layer, pk, single_col_borders, /*layer_index=*/1, /*in_reverse_order=*/false, order, context);
         EXPECT_EQ(last_layer.getHeader().getByName(payload).type->getName(), "String");
 
         Pipe reverse_pipe = build_pipe(cols);
-        addLayerRangeFilterToPipe(reverse_pipe, pk, single_col_borders, /*layer_index=*/0, /*in_reverse_order=*/true, context);
+        addLayerRangeFilterToPipe(reverse_pipe, pk, single_col_borders, /*layer_index=*/0, /*in_reverse_order=*/true, order, context);
         const auto * reverse_filter = find_range_filter(reverse_pipe);
         ASSERT_NE(reverse_filter, nullptr);
         EXPECT_FALSE(reverse_filter->hasKeyRange());
@@ -778,10 +818,25 @@ TEST(FilterSortedStreamByRange, PartsSplitterKeyRangeWiring)
         multi_col_borders.push_back({Field(UInt64(10)), Field(UInt64(5))});
 
         Pipe multi_col_pipe = build_pipe(cols);
-        addLayerRangeFilterToPipe(multi_col_pipe, pk, multi_col_borders, /*layer_index=*/0, /*in_reverse_order=*/false, context);
+        addLayerRangeFilterToPipe(multi_col_pipe, pk, multi_col_borders, /*layer_index=*/0, /*in_reverse_order=*/false, order, context);
         const auto * multi_col_filter = find_range_filter(multi_col_pipe);
         ASSERT_NE(multi_col_filter, nullptr);
         EXPECT_FALSE(multi_col_filter->hasKeyRange());
+
+        /// Neither endpoint probe is valid for a stream not sorted by the compared prefix.
+        Pipe invalid = build_pipe(cols);
+        auto add_filter = [&](const SortDescription & merge_order)
+        {
+            addLayerRangeFilterToPipe(invalid, pk, multi_col_borders, 0, false, merge_order, context);
+        };
+        EXPECT_THROW(add_filter({}), Exception);
+        auto wrong_order = order;
+        wrong_order.front().column_name = "b";
+        EXPECT_THROW(add_filter(wrong_order), Exception);
+        wrong_order = order;
+        wrong_order.back().direction = -1;
+        EXPECT_THROW(add_filter(wrong_order), Exception);
+        EXPECT_EQ(find_range_filter(invalid), nullptr);
     }
 
     /// 3. String leading key -> KeyRange enabled.
@@ -796,7 +851,7 @@ TEST(FilterSortedStreamByRange, PartsSplitterKeyRangeWiring)
         borders.push_back({Field(String("mid"))});
 
         Pipe pipe = build_pipe(cols);
-        addLayerRangeFilterToPipe(pipe, pk, borders, /*layer_index=*/1, /*in_reverse_order=*/false, context);
+        addLayerRangeFilterToPipe(pipe, pk, borders, /*layer_index=*/1, /*in_reverse_order=*/false, makeMergeOrder(pk), context);
         const auto * filter = find_range_filter(pipe);
         ASSERT_NE(filter, nullptr);
         EXPECT_TRUE(filter->hasKeyRange());
@@ -818,7 +873,7 @@ TEST(FilterSortedStreamByRange, PartsSplitterKeyRangeWiring)
         borders.push_back({Field(UInt64(10))});
 
         Pipe pipe = build_pipe(cols);
-        addLayerRangeFilterToPipe(pipe, pk, borders, /*layer_index=*/0, /*in_reverse_order=*/false, context);
+        addLayerRangeFilterToPipe(pipe, pk, borders, /*layer_index=*/0, /*in_reverse_order=*/false, makeMergeOrder(pk), context);
         const auto * filter = find_range_filter(pipe);
         ASSERT_NE(filter, nullptr);
         EXPECT_FALSE(filter->hasKeyRange());
@@ -843,7 +898,7 @@ TEST(FilterSortedStreamByRange, PartsSplitterKeyRangeWiring)
         borders.push_back({Field(UInt64(10))});
 
         Pipe pipe = build_pipe(cols);
-        addLayerRangeFilterToPipe(pipe, pk, borders, /*layer_index=*/0, /*in_reverse_order=*/false, context);
+        addLayerRangeFilterToPipe(pipe, pk, borders, /*layer_index=*/0, /*in_reverse_order=*/false, makeMergeOrder(pk), context);
         const auto * filter = find_range_filter(pipe);
         ASSERT_NE(filter, nullptr);
         EXPECT_FALSE(filter->hasKeyRange());
@@ -861,7 +916,7 @@ TEST(FilterSortedStreamByRange, PartsSplitterKeyRangeWiring)
         borders.push_back({Field(Float64(1.5))});
 
         Pipe pipe = build_pipe(cols);
-        addLayerRangeFilterToPipe(pipe, pk, borders, /*layer_index=*/0, /*in_reverse_order=*/false, context);
+        addLayerRangeFilterToPipe(pipe, pk, borders, /*layer_index=*/0, /*in_reverse_order=*/false, makeMergeOrder(pk), context);
         const auto * filter = find_range_filter(pipe);
         ASSERT_NE(filter, nullptr);
         EXPECT_FALSE(filter->hasKeyRange());
@@ -877,7 +932,7 @@ TEST(FilterSortedStreamByRange, PartsSplitterKeyRangeWiring)
         borders.push_back({Field(UInt64(10))});
 
         Pipe pipe = build_pipe(cols);
-        addLayerRangeFilterToPipe(pipe, pk, borders, /*layer_index=*/0, /*in_reverse_order=*/false, context);
+        addLayerRangeFilterToPipe(pipe, pk, borders, /*layer_index=*/0, /*in_reverse_order=*/false, makeMergeOrder(pk), context);
         const auto * filter = find_range_filter(pipe);
         ASSERT_NE(filter, nullptr);
         EXPECT_FALSE(filter->hasKeyRange());
@@ -898,7 +953,7 @@ TEST(FilterSortedStreamByRange, PartsSplitterKeyRangeWiring)
         borders.push_back({Field(UInt64(10))});
 
         Pipe pipe = build_pipe(cols);
-        addLayerRangeFilterToPipe(pipe, pk, borders, /*layer_index=*/0, /*in_reverse_order=*/false, context);
+        addLayerRangeFilterToPipe(pipe, pk, borders, /*layer_index=*/0, /*in_reverse_order=*/false, makeMergeOrder(pk), context);
         const auto * filter = find_range_filter(pipe);
         ASSERT_NE(filter, nullptr);
         EXPECT_FALSE(filter->hasKeyRange());
@@ -943,7 +998,7 @@ TEST(FilterSortedStreamByRange, DISABLED_MicrobenchTimeSeriesTupleLC)
             id_ast->setAlias("id_alias");
         ASTPtr order_by = makeASTFunction("tuple", std::move(id_ast), make_intrusive<ASTIdentifier>("ts"));
         auto pk = KeyDescription::getKeyFromAST(order_by, cols, {}, context);
-        addLayerRangeFilterToPipe(pipe, pk, borders, /*layer_index=*/1, /*in_reverse_order=*/false, context);
+        addLayerRangeFilterToPipe(pipe, pk, borders, /*layer_index=*/1, /*in_reverse_order=*/false, makeMergeOrder(pk), context);
 
 
         arenas.push_back(Pipe::detachProcessors(std::move(pipe)));

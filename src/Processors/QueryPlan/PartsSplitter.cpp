@@ -1049,7 +1049,11 @@ static const ActionsDAG::Node & buildRangeFilter(
 
     const auto * filter = lower ? beyond_border(*lower, true) : nullptr;
     if (!upper)
+    {
+        if (!filter)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "A layer range filter requires at least one border");
         return *filter;
+    }
     const auto * within_upper = function("not", {beyond_border(*upper, false)});
     return filter ? *function("and", {filter, within_upper}) : *within_upper;
 }
@@ -1514,9 +1518,29 @@ void addLayerRangeFilterToPipe(
     const VectorWithMemoryTracking<VectorWithMemoryTracking<Field>> & borders,
     size_t layer_index,
     bool in_reverse_order,
+    const SortDescription & merge_order,
     ContextPtr context)
 {
-    applyRangeFilter(pipe, "filter distributed FINAL layer", primary_key, borders, layer_index, in_reverse_order, /*read_in_reverse=*/false, context);
+    if (borders.empty() || pipe.empty())
+        return;
+
+    /// Both endpoint probes require a monotone primary key. A reverse scan flips
+    /// the merge order, but not which layer owns the rows equal to a border.
+    const auto & keys = primary_key.column_names;
+    if (keys.empty() || merge_order.size() < keys.size())
+        throw Exception(ErrorCodes::INCORRECT_DATA, "Missing primary key in the distributed FINAL merge order");
+    const int direction = merge_order.front().direction;
+    if (direction != 1 && direction != -1)
+        throw Exception(ErrorCodes::INCORRECT_DATA, "Invalid distributed FINAL merge direction {}", direction);
+    for (size_t i = 0; i < keys.size(); ++i)
+    {
+        const auto & column = merge_order[i];
+        if (column.column_name != keys[i] || column.direction != direction || column.collator)
+            throw Exception(ErrorCodes::INCORRECT_DATA, "Incompatible distributed FINAL merge order for primary key column {}", keys[i]);
+    }
+
+    const bool read_in_reverse = (direction < 0) != in_reverse_order;
+    applyRangeFilter(pipe, "filter distributed FINAL layer", primary_key, borders, layer_index, in_reverse_order, read_in_reverse, context);
 }
 
 RangesInDataParts findPKRangesForFinalAfterSkipIndex(

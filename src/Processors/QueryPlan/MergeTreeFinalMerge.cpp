@@ -228,7 +228,7 @@ Pipe buildDistributedFinalPipe(
 
         pipe.addSimpleTransform([sorting_expr](const SharedHeader & header)
                                 { return std::make_shared<ExpressionTransform>(header, sorting_expr); });
-        addLayerRangeFilterToPipe(pipe, primary_key, lane.borders, lane.index, *in_reverse_order, context);
+        addLayerRangeFilterToPipe(pipe, primary_key, lane.borders, lane.index, *in_reverse_order, sort_description, context);
         if (!out_projection)
             out_projection = createProjection(pipe.getHeader());
         addMergingFinal(pipe, sort_description, merging_params, metadata_snapshot, max_block_size_rows, enable_vertical_final);
