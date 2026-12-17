@@ -90,6 +90,8 @@ create database db1;
 
 Create persistent remote tables on Cluster C to connect to the other clusters. The recommended way to supply the credentials is a [named collection](/concepts/features/configuration/server-config/named-collections): the password is masked in `SHOW CREATE TABLE` either way, but a named collection also keeps it out of the table's on-disk `.sql` metadata file and lets you rotate it in one place (an existing table picks up a rotated password after a `DETACH TABLE` / `ATTACH TABLE` or a server restart; `ALTER NAMED COLLECTION` alone does not reach already-created tables).
 
+In ClickHouse Cloud, contact Support to enable named collections on Cluster C before continuing; see [Cloud compatibility](/products/cloud/guides/cloud-compatibility#named-collections).
+
 ```
 CREATE NAMED COLLECTION cluster_a AS
     host = 'clusterA.us-west-2.aws.clickhouse.cloud',
