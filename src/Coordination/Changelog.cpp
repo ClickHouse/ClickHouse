@@ -18,6 +18,7 @@
 #include <IO/WriteBufferFromFile.h>
 #include <IO/WriteHelpers.h>
 #include <IO/ZstdDeflatingAppendableWriteBuffer.h>
+#include <IO/ZstdInflatingReadBuffer.h>
 #include <base/errnoToString.h>
 #include <base/scope_guard.h>
 #include <boost/algorithm/string/join.hpp>
@@ -98,6 +99,7 @@ namespace FailPoints
     extern const char keeper_changelog_readahead_pre_drain[];
     extern const char keeper_changelog_readahead_fill_exception[];
     extern const char keeper_changelog_preallocate_no_space[];
+    extern const char keeper_changelog_write_thread_before_append[];
 }
 
 namespace
@@ -348,13 +350,17 @@ public:
 
             auto latest_log_disk = getLatestLogDisk();
             chassert(file_description->disk == latest_log_disk);
+            if (!dynamic_cast<const DiskLocal *>(latest_log_disk.get()))
+                initial_file_size = mode == WriteMode::Append && latest_log_disk->existsFile(file_description->path)
+                    ? latest_log_disk->getFileSize(file_description->path) : 0;
             file_buf = latest_log_disk->writeFile(file_description->path, DBMS_DEFAULT_BUFFER_SIZE, mode);
             chassert(file_buf);
             last_index_written.reset();
             current_file_description = std::move(file_description);
             directory_sync_pending = log_file_settings.force_sync;
 
-            if (log_file_settings.compress_logs)
+            /// Readers pick the decoder from the file name, so an existing file keeps its encoding.
+            if (current_file_description->is_compressed)
                 compressed_buffer = std::make_unique<ZstdDeflatingAppendableWriteBuffer>(
                     std::move(file_buf),
                     /* compression level = */ 3,
@@ -473,7 +479,12 @@ public:
                 }
             }
             else
+            {
                 file_buffer->next();
+                /// The buffer of `DiskEncrypted` only encrypts into the buffer of the file it wraps.
+                if (auto * decorator = dynamic_cast<WriteBufferDecorator<WriteBufferFromFileBase> *>(file_buffer))
+                    decorator->getNestedBuffer()->next();
+            }
         }
         entry_storage.addLogLocations(std::move(unflushed_indices_with_log_location));
         unflushed_indices_with_log_location.clear();
@@ -812,7 +823,14 @@ public:
     {
         compression_method = chooseCompressionMethod(changelog_description->path, "");
         auto read_buffer_from_file = changelog_description->disk->readFile(changelog_description->path, getReadSettings());
-        read_buf = wrapReadBufferWithCompressionMethod(std::move(read_buffer_from_file), compression_method);
+        if (compression_method == CompressionMethod::Zstd)
+        {
+            /// `ZstdDeflatingAppendableWriteBuffer` flushes records without closing the frame.
+            read_buf = std::make_unique<ZstdInflatingReadBuffer>(
+                std::move(read_buffer_from_file), DBMS_DEFAULT_BUFFER_SIZE, nullptr, 0, 0, /* throw_on_truncated_input_= */ false);
+        }
+        else
+            read_buf = wrapReadBufferWithCompressionMethod(std::move(read_buffer_from_file), compression_method);
     }
 
     /// start_log_index -- all entries with index < start_log_index will be skipped, but accounted into total_entries_read_from_log
@@ -994,11 +1012,11 @@ ChangelogFileStartupReadResult readChangelogFile(
 }
 
 /// Shared between the serial and parallel startup readers: validates the very first in-scope
-/// changelog file against `start_to_read_from`/`last_commited_log_index`. Throws CORRUPTED_DATA if
+/// changelog file against `reserved_logs_start`/`last_commited_log_index`. Throws CORRUPTED_DATA if
 /// this file starts more than one index past what should already be committed (data loss); warns
 /// (but doesn't fail) if fewer logs than requested are retained on disk.
 void checkFirstChangelogFile(
-    uint64_t from_log_index, uint64_t to_log_index, uint64_t last_commited_log_index, uint64_t start_to_read_from, LoggerPtr log)
+    uint64_t from_log_index, uint64_t to_log_index, uint64_t last_commited_log_index, uint64_t reserved_logs_start, LoggerPtr log)
 {
     LOG_INFO(
         log, "from log index: {}, to log index: {}, last committed log index: {}", from_log_index, to_log_index, last_commited_log_index);
@@ -1011,12 +1029,12 @@ void checkFirstChangelogFile(
             last_commited_log_index,
             from_log_index);
 
-    if (from_log_index > start_to_read_from)
+    if (from_log_index > reserved_logs_start)
         LOG_WARNING(
             log,
             "Don't have required amount of reserved log records. Need to read from {}, smallest available log index on disk "
             "{}.",
-            start_to_read_from,
+            reserved_logs_start,
             from_log_index);
 }
 
@@ -1055,6 +1073,7 @@ struct StitchState
 StitchState replayStartupMetadata(
     const std::vector<ChangelogFileStartupReadResult> & results,
     uint64_t start_to_read_from,
+    uint64_t reserved_logs_start,
     uint64_t last_commited_log_index,
     LoggerPtr log)
 {
@@ -1099,7 +1118,7 @@ StitchState replayStartupMetadata(
         if (!stitch_state.last_log_read_result)
         {
             checkFirstChangelogFile(
-                file_description->from_log_index, file_description->to_log_index, last_commited_log_index, start_to_read_from, log);
+                file_description->from_log_index, file_description->to_log_index, last_commited_log_index, reserved_logs_start, log);
         }
         else if (file_description->from_log_index > stitch_state.last_read_index
                  && (file_description->from_log_index - stitch_state.last_read_index) > 1)
@@ -1256,6 +1275,23 @@ LogEntryStorage::LogEntryStorage(const LogFileSettings & log_settings, ReadAhead
     , log(getLogger("Changelog"))
     , readahead_settings(std::move(readahead_settings_))
 {
+}
+
+void LogEntryStorage::ignoreLatestLogsCacheLimits()
+{
+    if (latest_logs_cache.hasUnlimitedSpace())
+        return;
+
+    chassert(latest_logs_cache.empty() && logs_location.empty());
+    LOG_WARNING(
+        log,
+        "latest_logs_cache_size_threshold ({}) and latest_logs_cache_entry_count_threshold ({}) are ignored because compress_logs "
+        "is enabled or compressed changelog files exist: their entries cannot be read back from disk, so the latest logs cache is "
+        "unlimited",
+        latest_logs_cache.size_threshold,
+        latest_logs_cache.count_threshold);
+    latest_logs_cache.size_threshold = 0;
+    latest_logs_cache.count_threshold = 0;
 }
 
 LogEntryStorage::~LogEntryStorage()
@@ -3609,6 +3645,7 @@ Changelog::Changelog(
     : changelogs_detached_dir("detached")
     , rotate_interval(log_file_settings.rotate_interval)
     , compress_logs(log_file_settings.compress_logs)
+    , force_sync(log_file_settings.force_sync)
     , startup_read_max_streams(
           log_file_settings.startup_read_max_streams == 0 ? getNumberOfCPUCoresToUse() : log_file_settings.startup_read_max_streams)
     , startup_read_buffer_size(log_file_settings.startup_read_buffer_size)
@@ -3744,7 +3781,7 @@ Changelog::Changelog(
     }
 }
 
-void Changelog::readChangelogAndInitWriter(uint64_t last_commited_log_index, uint64_t logs_to_keep)
+void Changelog::readChangelogAndInitWriter(uint64_t last_commited_log_index, uint64_t logs_to_keep, bool load_last_commited_entry)
 {
     std::lock_guard writer_lock(writer_mutex);
 
@@ -3757,6 +3794,11 @@ void Changelog::readChangelogAndInitWriter(uint64_t last_commited_log_index, uin
     else
         start_to_read_from = 1;
 
+    /// Fewer reserved logs on disk than `logs_to_keep` asks for are warned about
+    const uint64_t reserved_logs_start = start_to_read_from;
+    if (load_last_commited_entry && last_commited_log_index > 0)
+        start_to_read_from = std::min(start_to_read_from, last_commited_log_index);
+
     /// Files with to_log_index >= start_to_read_from, in from_log_index order.
     std::vector<ChangelogFileDescriptionPtr> in_scope_files;
     for (const auto & [from_idx, file_description] : existing_changelogs)
@@ -3768,21 +3810,26 @@ void Changelog::readChangelogAndInitWriter(uint64_t last_commited_log_index, uin
     const bool any_in_scope_compressed
         = std::ranges::any_of(in_scope_files, [](const auto & file_description) { return file_description->is_compressed; });
 
+    /// Positions in compressed files are decompressed offsets, so their entries must never be evicted.
+    if (compress_logs || any_in_scope_compressed)
+        entry_storage.ignoreLatestLogsCacheLimits();
+
     /// A single in-scope file has no parallelism to exploit; `startup_read_max_streams <= 1`
     /// (explicitly requested, or auto-resolved to 1 on a single-core machine) selects serial too.
     const bool use_serial_read = compress_logs || any_in_scope_compressed || force_serial_startup_read_for_test
         || startup_read_max_streams <= 1 || in_scope_files.size() <= 1;
 
     if (use_serial_read)
-        readChangelogAndInitWriterSerialLocked(last_commited_log_index, start_to_read_from);
+        readChangelogAndInitWriterSerialLocked(last_commited_log_index, start_to_read_from, reserved_logs_start);
     else
-        readChangelogAndInitWriterParallelLocked(last_commited_log_index, start_to_read_from, std::move(in_scope_files));
+        readChangelogAndInitWriterParallelLocked(last_commited_log_index, start_to_read_from, reserved_logs_start, std::move(in_scope_files));
 
     initialized = true;
 }
 
 /// Keep this control flow in sync with replayStartupMetadata, which mirrors it over metadata only.
-void Changelog::readChangelogAndInitWriterSerialLocked(uint64_t last_commited_log_index, uint64_t start_to_read_from)
+void Changelog::readChangelogAndInitWriterSerialLocked(
+    uint64_t last_commited_log_index, uint64_t start_to_read_from, uint64_t reserved_logs_start)
 {
     std::optional<ChangelogReadResult> last_log_read_result;
 
@@ -3805,7 +3852,7 @@ void Changelog::readChangelogAndInitWriterSerialLocked(uint64_t last_commited_lo
                     changelog_description.from_log_index,
                     changelog_description.to_log_index,
                     last_commited_log_index,
-                    start_to_read_from,
+                    reserved_logs_start,
                     log);
             }
             else if (changelog_description.from_log_index > last_read_index && (changelog_description.from_log_index - last_read_index) > 1)
@@ -3986,7 +4033,10 @@ void Changelog::finalizeChangelogsAfterRead(
 }
 
 void Changelog::readChangelogAndInitWriterParallelLocked(
-    uint64_t last_commited_log_index, uint64_t start_to_read_from, std::vector<ChangelogFileDescriptionPtr> in_scope_files)
+    uint64_t last_commited_log_index,
+    uint64_t start_to_read_from,
+    uint64_t reserved_logs_start,
+    std::vector<ChangelogFileDescriptionPtr> in_scope_files)
 {
     chassert(in_scope_files.size() > 1);
     chassert(startup_read_max_streams > 0);
@@ -4034,7 +4084,7 @@ void Changelog::readChangelogAndInitWriterParallelLocked(
 
     /// (2) metadata replay, decisions only. (3) build entry_storage state from the result.
     Stopwatch stitch_watch;
-    StitchState stitch_state = replayStartupMetadata(results, start_to_read_from, last_commited_log_index, log);
+    StitchState stitch_state = replayStartupMetadata(results, start_to_read_from, reserved_logs_start, last_commited_log_index, log);
     materializeEntryStorage(entry_storage, results, stitch_state, unlimited_cache_mode);
     max_log_id.store(stitch_state.last_read_index, std::memory_order_relaxed);
     ProfileEvents::increment(ProfileEvents::KeeperChangelogStartupStitchMicroseconds, stitch_watch.elapsedMicroseconds());
@@ -4245,7 +4295,8 @@ void Changelog::writeThread()
 
         {
             std::lock_guard lock{durable_idx_mutex};
-            last_durable_idx = flush.index;
+            if (flush.epoch == durable_idx_epoch)
+                last_durable_idx = flush.index;
         }
 
         pending_appends = 0;
@@ -4324,6 +4375,8 @@ void Changelog::writeThread()
                 if (!batch_append_ok)
                     continue;
 
+                FailPointInjection::pauseFailPoint(FailPoints::keeper_changelog_write_thread_before_append);
+
                 std::lock_guard writer_lock(writer_mutex);
                 chassert(current_writer);
 
@@ -4372,6 +4425,7 @@ void Changelog::writeAt(uint64_t index, const LogEntryPtr & log_entry)
         /// longer durably persisted. Without this, the NuRaft follower durability
         /// loop would see the stale high value and skip waiting for the fsync.
         std::lock_guard lock{durable_idx_mutex};
+        ++durable_idx_epoch;
         last_durable_idx = std::min(last_durable_idx, index - 1);
     }
 
@@ -4453,6 +4507,9 @@ void Changelog::compact(uint64_t up_to_log_index)
     if (!initialized)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Changelog must be initialized before compacting records");
 
+    /// wait for all appends to finish before removing the active changelog file
+    flush();
+
     std::lock_guard lock(writer_mutex);
     LOG_INFO(log, "Compact logs up to log index {}, our max log id is {}", up_to_log_index, max_log_id.load(std::memory_order_relaxed));
 
@@ -4498,6 +4555,69 @@ void Changelog::compact(uint64_t up_to_log_index)
         current_writer->rotate(up_to_log_index + 1);
 
     LOG_INFO(log, "Compaction up to {} finished new min index {}, new max index {}", up_to_log_index, getStartIndex(), max_log_id.load(std::memory_order_relaxed));
+}
+
+void Changelog::discardAllEntries(uint64_t last_log_index)
+{
+    if (!initialized)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Changelog must be initialized before discarding records");
+
+    /// wait for all appends to finish before removing the files they write to
+    flush();
+
+    {
+        std::lock_guard lock{durable_idx_mutex};
+        ++durable_idx_epoch;
+        last_durable_idx = std::min(last_durable_idx, last_log_index);
+    }
+
+    std::vector<ChangelogFileDescriptionPtr> changelogs_to_remove;
+
+    {
+        std::lock_guard lock(writer_mutex);
+        LOG_WARNING(
+            log,
+            "Discarding all logs, the next log index will be {}, our max log id is {}",
+            last_log_index + 1,
+            max_log_id.load(std::memory_order_relaxed));
+
+        for (auto it = existing_changelogs.rbegin(); it != existing_changelogs.rend(); ++it)
+        {
+            it->second->marked_as_deleted = true;
+            changelogs_to_remove.push_back(it->second);
+        }
+        existing_changelogs.clear();
+        max_log_id.store(last_log_index, std::memory_order_relaxed);
+    }
+
+    /// Newest first, each removal durable before the next one, so an interrupted discard leaves a prefix of the log.
+    /// The new changelog can have the same path as a removed one.
+    for (const auto & changelog_description : changelogs_to_remove)
+    {
+        LOG_INFO(log, "Removing changelog {} because all logs are discarded", changelog_description->getPathSafe());
+        auto op = removeChangelogAsync(changelog_description);
+        op->done.wait(false);
+        if (auto error = op->getError())
+        {
+            tryLogException(
+                std::move(error),
+                log,
+                fmt::format(
+                    "Failed to remove a changelog while discarding all logs up to {}. Terminating to avoid an inconsistent changelog state",
+                    last_log_index),
+                LogsLevel::fatal);
+            std::terminate();
+        }
+
+        if (force_sync)
+            changelog_description->withReadLock([&] { syncParentDirectory(changelog_description->disk, changelog_description->path); });
+    }
+
+    entry_storage.cleanUpTo(last_log_index + 1);
+    entry_storage.cleanAfter(last_log_index);
+
+    std::lock_guard lock(writer_mutex);
+    current_writer->rotate(last_log_index + 1);
 }
 
 uint64_t Changelog::getNextEntryIndex() const
@@ -4667,7 +4787,12 @@ std::shared_ptr<bool> Changelog::flushAsync()
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Changelog must be initialized before flushing records");
 
     auto failed = std::make_shared<bool>(false);
-    bool pushed = write_operations.push(Flush{max_log_id.load(std::memory_order_relaxed), failed});
+    uint64_t epoch = 0;
+    {
+        std::lock_guard lock{durable_idx_mutex};
+        epoch = durable_idx_epoch;
+    }
+    bool pushed = write_operations.push(Flush{max_log_id.load(std::memory_order_relaxed), failed, epoch});
 
     if (!pushed)
     {
@@ -4684,9 +4809,8 @@ uint64_t Changelog::size() const
     return entry_storage.size();
 }
 
-void Changelog::shutdown()
+void Changelog::shutdownWriteThreads()
 {
-    LOG_DEBUG(log, "Shutting down Changelog");
     if (!changelog_operation_queue.isFinished())
         changelog_operation_queue.finish();
 
@@ -4698,12 +4822,22 @@ void Changelog::shutdown()
 
     if (write_thread->joinable())
         write_thread->join();
+}
 
+void Changelog::shutdownAppendCompletionThread()
+{
     if (!append_completion_queue.isFinished())
         append_completion_queue.finish();
 
     if (append_completion_thread->joinable())
         append_completion_thread->join();
+}
+
+void Changelog::shutdown()
+{
+    LOG_DEBUG(log, "Shutting down Changelog");
+    shutdownWriteThreads();
+    shutdownAppendCompletionThread();
 
     if (current_writer)
     {

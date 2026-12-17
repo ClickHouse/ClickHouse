@@ -78,7 +78,8 @@ The size of the URL is limited to 1 MiB by default, this can be changed with the
 </Note>
 
 If successful, you receive the 200 response code and the result in the response body.
-If an error occurs, you receive the 500 response code and an error description text in the response body.
+If an error occurs, you receive an error description text in the response body.
+The response code depends on the error, see [HTTP response codes of errors](#http-error-response-codes).
 
 Requests using GET are 'readonly'. This means that for queries that modify data, you can only use the POST method. 
 You can send the query itself either in the POST body or in the URL parameter. Let's look at some examples.
@@ -116,7 +117,7 @@ X-ClickHouse-Summary: {"read_rows":"1","read_bytes":"1","written_rows":"0","writ
 Date: Tue, 11 Nov 2025 18:16:01 GMT
 Connection: Close
 Content-Type: text/tab-separated-values; charset=UTF-8
-Access-Control-Expose-Headers: X-ClickHouse-Query-Id,X-ClickHouse-Summary,X-ClickHouse-Server-Display-Name,X-ClickHouse-Format,X-ClickHouse-Timezone,X-ClickHouse-Exception-Code,X-ClickHouse-Exception-Tag
+Access-Control-Expose-Headers: X-ClickHouse-Query-Id,X-ClickHouse-Summary,X-ClickHouse-Server-Display-Name,X-ClickHouse-Format,X-ClickHouse-Format-Content-Type,X-ClickHouse-Timezone,X-ClickHouse-Exception-Code,X-ClickHouse-Exception-Tag,Content-Disposition
 X-ClickHouse-Server-Display-Name: MacBook-Pro.local
 X-ClickHouse-Query-Id: ec0d8ec6-efc4-4e1d-a14f-b748e01f5294
 X-ClickHouse-Format: TabSeparated
@@ -319,7 +320,7 @@ INSERT INTO t SELECT number FROM numbers(10) SETTINGS limit = 2;
 ```
 
 <Warning>
-`filter` is not an access-control mechanism. It adds a `WHERE` clause over a wrapping subquery, so the underlying data can be read and processed before the filter is applied. To restrict which rows a user can access, use [row policies](/concepts/features/security/access-rights#row-policy-management) or [`additional_table_filters`](/reference/settings/session-settings/additional#additional_table_filters).
+`filter` is not an access-control mechanism. It adds a `WHERE` clause over a wrapping subquery, so the underlying data can be read and processed before the filter is applied. To restrict which rows a user can access, use [row policies](/concepts/features/security/access-rights#row-policy-management).
 </Warning>
 
 ### Override formats and compression {#format-and-compression-overrides}
@@ -330,13 +331,35 @@ INSERT INTO t SELECT number FROM numbers(10) SETTINGS limit = 2;
 | `input_format` | Overrides the input format for `INSERT`. It takes precedence over the query's `FORMAT` clause and `format`. |
 | `format` | Overrides the format in both directions unless a direction-specific setting is provided. |
 | `default_format` | Sets the output format when the query has no `FORMAT` clause, no path extension, and no other format override. |
-| `compression` | Compresses the response body, for example with `compression=gz`. This is independent of HTTP `Content-Encoding` and the ClickHouse-native `compress` parameter. |
+| `compression` | Compresses the response body, for example with `compression=gz`. This is independent of HTTP `Content-Encoding` and the ClickHouse-native `compress` parameter. The compression level is set by [`output_format_compression_level`](/reference/settings/formats/output-format#output_format_compression_level). |
 
 The format settings also work with other protocols, including the native client and `clickhouse-local`. `input_format` and `output_format` correspond to the `--input-format` and `--output-format` options. The `--format` option maps to the bidirectional `format` setting in `clickhouse-local`, while in `clickhouse-client` it keeps its historical output-only meaning and maps to `output_format`.
 
 `compression` is specific to HTTP response shaping and is consumed before query execution. Supply it through an HTTP URL parameter, a path extension, or a user profile. It is rejected in an in-query `SETTINGS` clause.
 
 Binary and compressed HTTP responses include a `Content-Disposition: attachment; filename=…` header. The filename is derived from the URL path, or uses `result.<format>.<compression>` when the path does not provide one.
+
+### Download a query result as a file {#into-outfile}
+
+A query with [`INTO OUTFILE`](/reference/statements/select/into-outfile) returns the file as the response. The server does not write a file. A query written for the command-line client can be pasted into a browser UI, and the browser downloads the result.
+
+- The response has a `Content-Disposition: attachment` header with the file name, without directories.
+- The format and the compression come from the file name, like in the command-line client.
+- The `FORMAT` clause and the `format` and `output_format` settings win over the file extension. `default_format` applies only to a file name without a known extension.
+- The response is never framed, even if `framing_output_format` is set.
+- If the query fails before the response starts, the response is the error message as plain text, without `Content-Disposition`, so a browser shows the error instead of saving it as the file. This applies to every response that would be an attachment, unless the message is compressed with the file: by the `compression` setting, the compression in the URL path, or `compress=1`.
+- If the query fails after the response starts, the transfer breaks. Discard the incomplete file.
+
+```bash
+curl -OJ 'http://localhost:8123/' --data-binary "SELECT number FROM numbers(3) INTO OUTFILE 'numbers.csv.gz'"
+zcat numbers.csv.gz
+```
+
+```response
+0
+1
+2
+```
 
 ### Use a path table with a query {#implicit-table}
 
@@ -351,7 +374,7 @@ If the query already contains a `FROM` clause, the path component only supplies 
 
 ### Upload data to a path table {#path-table-inserts}
 
-An HTTP `PUT` request to `/database/table.format` inserts the request body into an existing table. The path extension supplies the input format by default. As with a regular `INSERT`, the `input_format` setting takes precedence over the path format, followed by the bidirectional `format` setting. The request must contain at least one decoded byte and must not include a `query` parameter. This is useful when a file name already contains both the target table and the input format:
+An HTTP `PUT` request to `/database/table.format` inserts the request body into a table. The path extension supplies the input format by default. As with a regular `INSERT`, the `input_format` setting takes precedence over the path format, followed by the bidirectional `format` setting. The request must contain at least one decoded byte and must not include a `query` parameter. This is useful when a file name already contains both the target table and the input format:
 
 ```bash
 printf '1,"one"\n2,"two"\n' \
@@ -363,13 +386,13 @@ printf '{"a":3,"b":"three"}\n' \
       'http://localhost:8123/my_db/hits.JSONEachRow'
 ```
 
-The table must already exist. For a database-prefixed upload, `http_allow_database_as_path` enables the
+By default, the table must already exist; see [below](#path-table-inserts-create-table) for how to let the upload
+create it. For a database-prefixed upload, `http_allow_database_as_path` enables the
 `/database/table.format` path. An unqualified `/table.format` upload still requires
 `http_allow_table_as_file`. The request body may use a compression suffix such as `.CSV.gz`; the server
 decompresses it before inserting the rows. Path-table `PUT` uploads use normal `INSERT` semantics, so repeating
-the same request can insert the rows again. Auto-creation, schema inference, and multipart uploads are not
-supported. Use the regular [`INSERT` over HTTP](#insert-queries) form when the query or upload behavior needs
-to be customized.
+the same request can insert the rows again. Multipart uploads are not supported. Use the regular
+[`INSERT` over HTTP](#insert-queries) form when the query or upload behavior needs to be customized.
 
 The final path component is percent-decoded after path splitting, so an encoded format dot such as
 `hits%2ECSV` is also accepted.
@@ -380,6 +403,54 @@ gzip -c rows.csv \
   | curl -X PUT --data-binary @- \
       'http://localhost:8123/my_db/hits.CSV.gz'
 ```
+
+#### Create the table on upload {#path-table-inserts-create-table}
+
+With the `http_put_create_table_with_inferred_schema_if_not_exists` setting enabled, a `PUT` upload to a table that
+does not exist creates the table first. The setting can be passed as a URL parameter or set in a user profile:
+
+```bash
+printf '1,"one",1.5\n2,"two",2.5\n' \
+  | curl -X PUT --data-binary @- \
+      'http://localhost:8123/my_db/events.CSV?http_put_create_table_with_inferred_schema_if_not_exists=1'
+
+curl 'http://localhost:8123/?query=SHOW+CREATE+TABLE+my_db.events+FORMAT+TSVRaw'
+```
+
+```response
+CREATE TABLE my_db.events
+(
+    `c1` Nullable(Int64),
+    `c2` Nullable(String),
+    `c3` Nullable(Float64)
+)
+ENGINE = MergeTree
+ORDER BY tuple()
+SETTINGS index_granularity = 8192
+```
+
+The structure of the table is determined by [schema inference](/concepts/features/operations/insert/schema-inference)
+from the uploaded data, the same way as for the `file`, `url` and `s3` table functions. So the format has to support
+schema inference, and the schema inference settings apply. Formats that carry the names of the columns, such as
+`CSVWithNames`, `JSONEachRow`, `Parquet` or `Native`, give the table meaningful column names.
+
+The table is created as by a `CREATE TABLE` query without the `ENGINE` and `ORDER BY` clauses: with the engine from the
+[`default_table_engine`](/reference/settings/session-settings/default#default_table_engine) setting and, for the
+`MergeTree` family, with an empty primary key. It suits loading and exploring the data. For a table that is queried
+a lot, create it explicitly with a suitable `ORDER BY` key and column types.
+
+Things to be aware of:
+
+- Creating the table requires the privileges of such a `CREATE TABLE` query in addition to the `INSERT` privilege:
+  the `CREATE TABLE` privilege and, if the server requires grants for table engines, the `TABLE ENGINE` privilege
+  for the default engine.
+- If the table already exists, the setting has no effect: the rows are inserted into the existing table,
+  whatever its structure is.
+- Only the table is created. The database must exist.
+- If the insertion fails after the table has been created, for example on a malformed row in the middle of
+  the data, the table remains.
+- The table is created by the upload itself: there is no separate `CREATE TABLE` query in `system.query_log`.
+  The server logs the definition of the created table at the `debug` level.
 
 ## Insert queries over HTTP/HTTPS {#insert-queries}
 
@@ -553,7 +624,7 @@ To send a compressed `POST` request, append the request header `Content-Encoding
 
 In order for ClickHouse to compress the response, append the `Accept-Encoding: compression_method` header to the request. 
 
-You can configure the data compression level using the [`http_zlib_compression_level`](/reference/settings/session-settings/http#http_zlib_compression_level) setting for all compression methods.
+You can configure the data compression level of the `gzip` and `deflate` methods using the [`http_zlib_compression_level`](/reference/settings/session-settings/http#http_zlib_compression_level) setting. Other methods use a fixed level.
 
 <Info>
 Some HTTP clients might decompress data from the server by default (with `gzip` and `deflate`) and you might get decompressed data even if you use the compression settings correctly.
@@ -625,7 +696,13 @@ echo 'SELECT 1' | curl 'http://user:password@localhost:8123/' -d @-
 2. In the `user` and `password` URL parameters
 
 <Warning>
-We don't recommend using this method as the parameter might be logged by web proxy and cached in the browser
+We don't recommend using this method. The password is part of the URL, so it can be:
+
+- logged by a web proxy and cached in the browser;
+- returned by [`currentRequestURL`](/reference/functions/regular-functions/other-functions#currentRequestURL), including in a [`CREATE HANDLER`](/reference/statements/create/handler) handler that another user defined;
+- sent to the remote servers that the query connects to.
+
+Use HTTP Basic Authentication or the `X-ClickHouse-User` and `X-ClickHouse-Key` headers instead.
 </Warning>
 
 For example:
@@ -767,7 +844,32 @@ curl -sS "http://localhost:8123?role=my_role&role=my_other_role" --data-binary "
 
 In this case, `?role=my_role&role=my_other_role` works similarly to executing `SET ROLE my_role, my_other_role` before the statement.
 
-The `role` query parameter is not affected by the `access_control_improvements.readonly_restricts_set_role` server setting, which refuses only the `SET ROLE` statement.
+The `role` query parameter is not affected by the `access_control_improvements.readonly_restricts_set_role` server setting, which refuses only the `SET ROLE` and `SET DEFAULT ROLE` statements.
+
+## HTTP response codes of errors {#http-error-response-codes}
+
+The response code of an error depends on its ClickHouse error code.
+If the error occurs before ClickHouse finishes sending the response headers, the `X-ClickHouse-Exception-Code` response header contains the ClickHouse error code.
+The response code is set only when the error happens before the response starts, see [HTTP response codes caveats](#http_response_codes_caveats).
+
+| Response code | Errors |
+|---------------|--------|
+| `400 Bad Request` | An error in the query: a syntax error, a wrong type or number of arguments, a wrong use of an aggregate function, a value that cannot be parsed or converted, a division by zero, or a wrong setting value. For example, `SYNTAX_ERROR`, `ILLEGAL_TYPE_OF_ARGUMENT`, `NOT_AN_AGGREGATE`, `CANNOT_PARSE_TEXT`, `ILLEGAL_DIVISION`. |
+| `401 Unauthorized` | The user has to give a password: `REQUIRED_PASSWORD`. |
+| `403 Forbidden` | The user is unknown, the password is wrong, or access is denied. For example, `AUTHENTICATION_FAILED`, `ACCESS_DENIED`. |
+| `404 Not Found` | The query names an object that does not exist, such as a table, a database, a function or a setting. For example, `UNKNOWN_TABLE`, `UNKNOWN_FUNCTION`. |
+| `408 Request Time-out` | The query has run longer than its time limit: `TIMEOUT_EXCEEDED`. |
+| `409 Conflict` | The table, database, dictionary, access entity (such as a user or a role) or HTTP handler to create already exists. For example, `TABLE_ALREADY_EXISTS`. |
+| `411 Length Required` | The request has no length: `HTTP_LENGTH_REQUIRED`. |
+| `413 Request Entity Too Large` | An `ALTER` would make the metadata of a table larger than `max_query_size`, or a Kusto query is larger than `max_query_size`: `QUERY_IS_TOO_LARGE`. An SQL query larger than `max_query_size` is a `SYNTAX_ERROR` and returns `400`. |
+| `415 Unsupported Media Type` | The server does not accept the content type or the encoding of the request body: `UNSUPPORTED_MEDIA_TYPE`. |
+| `500 Internal Server Error` | Any other error. |
+| `501 Not Implemented` | The query uses a feature that is not supported: `NOT_IMPLEMENTED`. |
+| `503 Service Unavailable` | A temporary condition on the server, such as a network timeout. A retry can succeed. For example, `SOCKET_TIMEOUT`, `CANNOT_SCHEDULE_TASK`. |
+
+Since version 27.1, more errors in the query return `400`, for example `ILLEGAL_TYPE_OF_ARGUMENT` and `NOT_AN_AGGREGATE`.
+The `409` response code is also used since version 27.1.
+Before, these errors returned `500`.
 
 ## HTTP response codes caveats {#http_response_codes_caveats}
 
@@ -1032,6 +1134,10 @@ The configuration methods for different `type`s are discussed next.
 `predefined_query_handler` supports setting `Settings` and `query_params` values. You can configure `query` in the type of `predefined_query_handler`.
 
 `query` value is a predefined query of `predefined_query_handler`, which is executed by ClickHouse when an HTTP request is matched and the result of the query is returned. It is a must configuration.
+
+The request body is appended to the query only as the data of an `INSERT` (or of the `input` table function). It never extends any other configured query.
+
+The body of an `INSERT` query is its data verbatim. Leading whitespace in the body, such as a space or a newline, is part of the data and is not skipped.
 
 The following example defines the values of [`max_threads`](/reference/settings/session-settings/max-threads#max_threads) and [`max_final_threads`](/reference/settings/session-settings/max#max_final_threads) settings, then queries the system table to check whether these settings were set successfully.
 
