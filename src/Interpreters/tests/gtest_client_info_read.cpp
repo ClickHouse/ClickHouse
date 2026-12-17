@@ -259,6 +259,27 @@ TEST(ClientInfoRead, ValidNumericAddressRoundTripsSecondaryQuery)
     }
 }
 
+TEST(ClientInfoRead, LocalInterfaceDoesNotImplyInProcessQuery)
+{
+    ClientInfo sender;
+    sender.query_kind = ClientInfo::QueryKind::SECONDARY_QUERY;
+    sender.interface = ClientInfo::Interface::LOCAL;
+    sender.initial_address = Poco::Net::SocketAddress("127.0.0.1:9000");
+    sender.is_in_process_query = true;
+
+    WriteBufferFromOwnString buf;
+    sender.write(buf, DBMS_TCP_PROTOCOL_VERSION);
+    buf.finalize();
+
+    ClientInfo receiver;
+    receiver.is_in_process_query = true; /// Reuse a `ClientInfo` from an in-process query.
+    ReadBufferFromString in(buf.str());
+    receiver.read(in, DBMS_TCP_PROTOCOL_VERSION);
+    EXPECT_EQ(receiver.interface, ClientInfo::Interface::LOCAL);
+    EXPECT_FALSE(receiver.is_in_process_query);
+    EXPECT_TRUE(in.eof());
+}
+
 /// Numeric IPv4 and IPv6 addresses, with or without numeric ports, must be accepted. For a
 /// comma-separated `X-Forwarded-For` chain, the last proxy-appended element is used after trimming.
 TEST(ClientInfoForwardedFor, ParsesNumericAddresses)

@@ -377,6 +377,7 @@ void ClientInfo::read(ReadBuffer & in, UInt64 client_protocol_revision, bool wit
     if (client_protocol_revision < DBMS_MIN_REVISION_WITH_CLIENT_INFO)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Method ClientInfo::read is called for unsupported client revision");
 
+    is_in_process_query = false;
     UInt8 read_query_kind = 0;
     readBinary(read_query_kind, in);
     query_kind = QueryKind(read_query_kind);

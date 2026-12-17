@@ -465,6 +465,7 @@ void registerDictionarySourceClickHouse(DictionarySourceFactory & factory)
                 context->getRemoteHostFilter().checkHostAndPort(configuration->host, toString(configuration->port));
         }
 
+        context->getClientInfo().is_in_process_query = configuration->is_local;
         context->applySettingsChanges(readSettingsFromDictionaryConfig(config, config_prefix));
         /// The source query is stored in the dictionary definition: its table names are read as written.
         context->setAllowCompoundTableIdentifierQualification(false);

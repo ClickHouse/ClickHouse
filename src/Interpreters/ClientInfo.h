@@ -106,6 +106,8 @@ public:
     bool is_secure = false;
     /// The connection was accepted on the introspection port.
     bool is_from_introspection_port = false;
+    /// Copied when `SQL SECURITY` rebuilds the query context. Never serialized, even for the `LOCAL` interface.
+    bool is_in_process_query = false;
     String certificate;
     /// The server name that the client asked for in the Server Name Indication (SNI) extension of the TLS
     /// handshake, on the connection that the initial query came through. Empty if that connection is not
