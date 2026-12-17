@@ -366,7 +366,8 @@ KeeperStateManager::KeeperStateManager(
 
 void KeeperStateManager::loadLogStore(uint64_t last_commited_index, uint64_t logs_to_keep)
 {
-    log_store->init(last_commited_index, logs_to_keep);
+    /// Also load the entry at the last committed index: the startup check compares its term with the snapshot's.
+    log_store->init(last_commited_index, logs_to_keep, /*load_last_commited_entry=*/true);
     log_store_initialized = true;
 }
 
