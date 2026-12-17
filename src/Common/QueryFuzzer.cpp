@@ -1789,6 +1789,33 @@ void QueryFuzzer::fuzzTableStorage(ASTStorage & storage, ASTColumns * columns_li
         }
     }
 
+    /// A Keeper path from the statement makes the copy share the original's state; a suffix puts it beside the original, not under it
+    if (storage.settings)
+    {
+        const bool is_kafka = engine_name == "Kafka";
+        const bool is_queue = engine_name == "S3Queue" || engine_name == "AzureQueue";
+        const bool is_paimon = startsWith(engine_name, "Paimon");
+        for (auto & change : storage.settings->changes)
+        {
+            const bool is_keeper_path = (is_kafka && change.name == "kafka_keeper_path")
+                || (is_queue && (change.name == "keeper_path" || change.name == "s3queue_keeper_path"))
+                || (is_paimon && change.name == "paimon_keeper_path");
+            if (!is_keeper_path || change.value.getType() != Field::Types::String)
+                continue;
+            String path = change.value.safeGet<String>();
+            while (path.ends_with('/'))
+                path.pop_back();
+            if (path.empty())
+                continue;
+            /// A copy of a copy gets a new suffix, not a second one
+            const size_t pos = path.rfind("_fuzz_");
+            if (pos != String::npos && pos + strlen("_fuzz_") < path.size()
+                && path.find_first_not_of("0123456789", pos + strlen("_fuzz_")) == String::npos)
+                path.resize(pos);
+            change.value = path + "_fuzz_" + std::to_string(fuzz_rand());
+        }
+    }
+
     /// Swap the format, compression, partition strategy and structure of `File`, `URL`, `S3`, `Kafka` ..., and redraw
     /// the parameters of the engines the test created, before any engine swap below
     fuzzStorageArguments(*storage.engine, storage.settings);
