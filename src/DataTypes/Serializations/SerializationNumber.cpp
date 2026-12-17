@@ -52,6 +52,16 @@ bool tryDeserializeNumberText(T & x, ReadBuffer & istr, const FormatSettings & s
         return tryReadText(x, istr);
 }
 
+template <typename T>
+void serializeNumberText(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings)
+{
+    auto x = assert_cast<const ColumnVector<T> &>(column).getData()[row_num];
+    if constexpr (is_floating_point<T>)
+        writeFloatText(x, ostr, settings, settings.always_write_decimal_point_in_float_and_decimal);
+    else
+        writeText(x, ostr);
+}
+
 /// CSV number field: the value may be wrapped in optional quotes (mirrors readCSVSimple).
 template <typename T>
 void deserializeNumberCSV(T & x, ReadBuffer & istr, const FormatSettings & settings)
@@ -128,11 +138,25 @@ void SerializationNumber<T>::serializeTextHive(const IColumn & column, size_t ro
 template <typename T>
 void SerializationNumber<T>::serializeText(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings) const
 {
-    auto x = assert_cast<const ColumnVector<T> &>(column).getData()[row_num];
-    if constexpr (is_floating_point<T>)
-        writeFloatText(x, ostr, settings, settings.always_write_decimal_point_in_float_and_decimal);
-    else
-        writeText(x, ostr);
+    serializeNumberText<T>(column, row_num, ostr, settings);
+}
+
+template <typename T>
+void SerializationNumber<T>::serializeTextEscaped(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings) const
+{
+    serializeNumberText<T>(column, row_num, ostr, settings);
+}
+
+template <typename T>
+void SerializationNumber<T>::serializeTextQuoted(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings) const
+{
+    serializeNumberText<T>(column, row_num, ostr, settings);
+}
+
+template <typename T>
+void SerializationNumber<T>::serializeTextCSV(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings) const
+{
+    serializeNumberText<T>(column, row_num, ostr, settings);
 }
 
 template <typename T>
@@ -353,7 +377,7 @@ void SerializationNumber<T>::deserializeBinary(IColumn & column, ReadBuffer & is
 }
 
 template <typename T>
-void SerializationNumber<T>::serializeBinaryBulk(const PaddedPODArray<T> & x, WriteBuffer & ostr, size_t offset, size_t limit)
+void SerializationNumber<T>::serializeBinaryBulk(PaddedSpan<const T> x, WriteBuffer & ostr, size_t offset, size_t limit)
 {
     if (const size_t size = x.size(); limit == 0 || offset + limit > size)
         limit = size - offset;
@@ -413,12 +437,14 @@ template class SerializationNumber<UInt32>;
 template class SerializationNumber<UInt64>;
 template class SerializationNumber<UInt128>;
 template class SerializationNumber<UInt256>;
+template class SerializationNumber<UInt512>;
 template class SerializationNumber<Int8>;
 template class SerializationNumber<Int16>;
 template class SerializationNumber<Int32>;
 template class SerializationNumber<Int64>;
 template class SerializationNumber<Int128>;
 template class SerializationNumber<Int256>;
+template class SerializationNumber<Int512>;
 template class SerializationNumber<BFloat16>;
 template class SerializationNumber<Float32>;
 template class SerializationNumber<Float64>;

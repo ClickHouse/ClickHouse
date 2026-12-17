@@ -21,6 +21,13 @@ SELECT timeSeriesTagsToMap([('region', 'eu')], 'instance', NULL);
 SELECT 'An empty separate value does not conflict with the same tag in the array (the array value wins):';
 SELECT timeSeriesTagsToMap(map('__name__', 'bar', 'x', '1'), '__name__', '');
 
+SELECT 'An empty value between two identical tags does not make them conflict:';
+SELECT timeSeriesTagsToMap([('a', 'b'), ('a', '')], 'a', 'b');
+SELECT timeSeriesTagsToMap([('a', 'b'), ('a', ''), ('a', 'b')]);
+SELECT timeSeriesTagsToMap([('a', 'b')], 'a', NULL, 'a', 'b');
+SELECT timeSeriesGroupToTags(timeSeriesTagsToGroup([('a', 'b'), ('a', '')], 'a', 'b'));
+SELECT timeSeriesTagsToMap([('a', 'b'), ('a', '')], 'a', 'c'); -- { serverError BAD_ARGUMENTS }
+
 SELECT 'Empty input produces an empty map:';
 SELECT timeSeriesTagsToMap(CAST([], 'Array(Tuple(String, String))'));
 
