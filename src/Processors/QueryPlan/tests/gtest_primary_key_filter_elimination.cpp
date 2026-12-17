@@ -76,8 +76,8 @@ protected:
 
         StorageInMemoryMetadata metadata;
         ColumnsDescription columns;
-        columns.add(ColumnDescription("k", std::make_shared<DataTypeUInt64>()));
-        columns.add(ColumnDescription("amount", std::make_shared<DataTypeUInt64>()));
+        columns.add(ColumnDescription("k", make_intrusive<DataTypeUInt64>()));
+        columns.add(ColumnDescription("amount", make_intrusive<DataTypeUInt64>()));
         metadata.setColumns(columns);
 
         ASTPtr order_by = make_intrusive<ASTIdentifier>("k");
@@ -117,7 +117,7 @@ protected:
         database->attachTable(context, table_name, storage, {});
         metadata_handle = storage->getInMemoryMetadataPtr(context, false);
 
-        auto type = std::make_shared<DataTypeUInt64>();
+        auto type = make_intrusive<DataTypeUInt64>();
         auto key = type->createColumn();
         auto amount = type->createColumn();
         for (UInt64 value = 0; value < 256; ++value)
@@ -155,7 +155,7 @@ protected:
 
     const ActionsDAG::Node & compare(ActionsDAG & dag, const String & function, UInt64 bound) const
     {
-        auto type = std::make_shared<DataTypeUInt64>();
+        auto type = make_intrusive<DataTypeUInt64>();
         const auto & constant = dag.addColumn(type->createColumnConst(1, bound), type, toString(bound));
         return dag.addFunction(
             FunctionFactory::instance().get(function, context), {&dag.findInOutputs("k"), &constant}, function + toString(bound));
@@ -163,7 +163,7 @@ protected:
 
     [[nodiscard]] QueryPlanStepPtr makeRead() const
     {
-        ActionsDAG broad_filter(NamesAndTypesList{{"k", std::make_shared<DataTypeUInt64>()}});
+        ActionsDAG broad_filter(NamesAndTypesList{{"k", make_intrusive<DataTypeUInt64>()}});
         const auto & predicate = compare(broad_filter, "less", 243);
         broad_filter.getOutputs() = {&predicate};
 
@@ -182,13 +182,13 @@ protected:
         AggregateFunctionProperties properties;
         AggregateDescription sum;
         sum.function = AggregateFunctionFactory::instance().get(
-            "sum", NullsAction::EMPTY, {std::make_shared<DataTypeUInt64>()}, {}, properties);
+            "sum", NullsAction::EMPTY, {make_intrusive<DataTypeUInt64>()}, {}, properties);
         sum.argument_names = {"amount"};
         sum.column_name = "sum(amount)";
         Aggregator::Params params(
             Names{}, AggregateDescriptions{sum}, /*overflow_row=*/false, /*max_threads=*/1,
             /*max_block_size=*/7, /*min_hit_rate_to_use_consecutive_keys_optimization=*/0.5f,
-            /*serialize_string_with_zero_byte=*/false, /*enable_packed_string_keys=*/true,
+            /*enable_packed_string_keys=*/true,
             /*enable_fixed_and_packed_string_keys=*/true);
         params.only_merge = false;
         return std::make_unique<AggregatingStep>(

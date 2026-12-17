@@ -218,7 +218,7 @@ bool canSplitReadDefaults(const ReadFromMergeTree & reading, const RangesInDataP
         /// Combining the available columns of different parts could invent defaults that no reader evaluates.
         LoadedMergeTreeDataPartInfoForReader part_info(part.data_part, nullptr);
         Names dependency_columns = names;
-        injectRequiredColumns(part_info, reading.getStorageSnapshot(), /*with_subcolumns=*/true, dependency_columns);
+        injectRequiredColumns(part_info, reading.getStorageSnapshot(), /*index_read_tasks=*/{}, /*with_subcolumns=*/true, dependency_columns);
 
         Block available_columns;
         for (const auto & name : dependency_columns)
