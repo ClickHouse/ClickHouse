@@ -286,9 +286,11 @@ ContextMutablePtr createProjectionAnalysisContext(const ASTPtr & query_ast, cons
     query_context->setSetting("enable_scalar_subquery_optimization", false);
     /// parallel replicas would turn a `GLOBAL IN` set into a temporary table
     query_context->setSetting("enable_parallel_replicas", Field(0));
-    /// resolve aliases with the server settings, as a table reload does
-    query_context->setSetting(
-        "prefer_column_name_to_alias", context->getGlobalContext()->getSettingsRef()[Setting::prefer_column_name_to_alias].value);
+    /// resolve aliases and result types with the server settings, as a table reload does
+    const auto & settings_of_server = context->getGlobalContext()->getSettingsRef();
+    query_context->setSetting("prefer_column_name_to_alias", settings_of_server[Setting::prefer_column_name_to_alias].value);
+    for (const auto * setting : server_settings)
+        query_context->setSetting(setting, settings_of_server.get(setting));
     /// positional arguments are resolved only in an initial query
     query_context->setQueryKindInitial();
 
@@ -344,9 +346,6 @@ void storeSettingsOfProjectionQuery(const ASTPtr & query_ast, const ContextPtr &
     for (const auto * setting : kept_settings)
         if (settings.isChanged(setting))
             stored_settings.setSetting(setting, settings.get(setting));
-    const auto & settings_of_server = context->getGlobalContext()->getSettingsRef();
-    for (const auto * setting : server_settings)
-        stored_settings.setSetting(setting, settings_of_server.get(setting));
 }
 
 QueryTreeNodePtr buildProjectionQueryTree(const ASTPtr & query_ast, const StoragePtr & source, const ContextPtr & context, bool only_analyze)

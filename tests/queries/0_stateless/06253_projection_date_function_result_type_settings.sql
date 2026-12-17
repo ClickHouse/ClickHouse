@@ -15,6 +15,7 @@ DROP TABLE IF EXISTS t_nested;
 DROP TABLE IF EXISTS t_if_numeric;
 DROP TABLE IF EXISTS t_if_strings;
 DROP TABLE IF EXISTS t_tuple_element;
+DROP TABLE IF EXISTS t_minmax_count;
 
 SELECT 'toStartOfInterval, INSERT with another value';
 
@@ -302,6 +303,22 @@ WHERE database = currentDatabase() AND table = 't_tuple_element' AND name = 'p' 
 SELECT tupleElement(tuple(x), 'x', toString(x)) AS k, toTypeName(k), count() FROM t_tuple_element GROUP BY k ORDER BY k
 SETTINGS optimize_use_projections = 1, force_optimize_projection = 1, enable_named_columns_in_function_tuple = 0;
 
+SELECT 'implicit minmax_count projection, read with another value';
+
+CREATE TABLE t_minmax_count (dt DateTime64(3, 'UTC')) ENGINE = MergeTree ORDER BY toStartOfInterval(dt, INTERVAL 1 HOUR);
+INSERT INTO t_minmax_count VALUES ('2022-12-12 12:00:00'), ('2022-12-12 14:30:00');
+
+SELECT min(toStartOfInterval(dt, INTERVAL 1 HOUR)) AS a, max(toStartOfInterval(dt, INTERVAL 1 HOUR)), toTypeName(a), count()
+FROM t_minmax_count SETTINGS optimize_use_projections = 1, optimize_use_implicit_projections = 1, force_optimize_projection = 1,
+    to_start_of_interval_preserves_argument_type = 1;
+
+SELECT min(toStartOfInterval(dt, INTERVAL 1 HOUR)) AS a, max(toStartOfInterval(dt, INTERVAL 1 HOUR)), toTypeName(a), count()
+FROM t_minmax_count SETTINGS optimize_use_projections = 1, optimize_use_implicit_projections = 1, to_start_of_interval_preserves_argument_type = 0;
+
+SELECT min(toStartOfInterval(dt, INTERVAL 1 HOUR)) FROM t_minmax_count
+SETTINGS optimize_use_projections = 1, optimize_use_implicit_projections = 1, force_optimize_projection = 1,
+    to_start_of_interval_preserves_argument_type = 0; -- { serverError PROJECTION_NOT_USED }
+
 DROP TABLE t_interval;
 DROP TABLE t_interval_alter;
 DROP TABLE t_date_trunc;
@@ -316,3 +333,4 @@ DROP TABLE t_nested;
 DROP TABLE t_if_numeric;
 DROP TABLE t_if_strings;
 DROP TABLE t_tuple_element;
+DROP TABLE t_minmax_count;
