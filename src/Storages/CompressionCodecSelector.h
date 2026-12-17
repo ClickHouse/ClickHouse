@@ -3,7 +3,10 @@
 #include <Common/Exception.h>
 #include <Common/StringUtils.h>
 #include <Poco/Util/AbstractConfiguration.h>
+#include <Compression/CompressionCodecFirstApplicable.h>
 #include <Compression/CompressionFactory.h>
+#include <Parsers/ASTFunction.h>
+#include <Parsers/ASTIdentifier.h>
 
 namespace DB
 {
@@ -27,7 +30,8 @@ namespace ErrorCodes
             <min_part_size>10000000000</min_part_size>         <!-- The minimum size of a part in bytes. -->
             <min_part_size_ratio>0.01</min_part_size_ratio>    <!-- The minimum size of the part relative to all the data in the table. -->
 
-            <!-- Which compression method to choose. -->
+            <!-- Which compression method to choose. A method for some data types only is used for the columns of those
+                 types, the other columns keep the choice of the previous options. -->
             <method>zstd</method>
             <level>2</level>
         </case>
@@ -83,6 +87,22 @@ private:
             return part_size >= min_part_size
                 && part_size_ratio >= min_part_size_ratio;
         }
+
+        [[nodiscard]] CompressionCodecPtr getCodec(const CompressionCodecPtr & previous) const
+        {
+            const auto & factory = CompressionCodecFactory::instance();
+            /// Throws for an unknown, column-level only or lossy method and for a wrong level.
+            CompressionCodecPtr codec = factory.get(family_name, level);
+            if (!factory.getFamilyProperties(family_name).is_applicable_to_type)
+                return codec;
+
+            /// The columns of other types and the streams without a data type (statistics, skip indices) use `previous`.
+            ASTPtr method = level ? ASTPtr(makeASTFunction(family_name, CompressionCodecFactory::makeLevelLiteral(*level)))
+                                  : ASTPtr(make_intrusive<ASTIdentifier>(family_name));
+            ASTPtr first_applicable
+                = makeASTFunction(FIRST_APPLICABLE_CODEC_NAME, std::move(method), make_intrusive<ASTIdentifier>(DEFAULT_CODEC_NAME));
+            return factory.get(makeASTFunction("CODEC", std::move(first_applicable)), static_cast<const IDataType *>(nullptr), previous);
+        }
     };
 
     std::vector<Element> elements;
@@ -117,7 +137,7 @@ public:
 
         for (const auto & element : elements)
             if (element.check(part_size, part_size_ratio))
-                res = factory.get(element.family_name, element.level);
+                res = element.getCodec(res);
 
         return res;
     }

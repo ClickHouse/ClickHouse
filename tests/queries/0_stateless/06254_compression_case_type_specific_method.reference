@@ -1,0 +1,37 @@
+-- T64 case that first matches on a merge
+all_1_1_0	LZ4
+all_2_2_0	LZ4
+all_3_3_0	LZ4
+all_1_3_1	FirstApplicable(T64, LZ4)
+f	f	['LZ4']
+i	i	['T64']
+s	s	['LZ4']
+s	s.size	['LZ4']
+30	435
+1
+f	0.	7.25	30
+i	0	29	30
+s	\N	\N	30
+-- T64 case that first matches on a merge, only columns of a type T64 applies to
+all_1_1_0	LZ4
+all_2_2_0	LZ4
+all_3_3_0	LZ4
+all_1_3_1	FirstApplicable(T64, LZ4)
+i	i	['T64']
+30	435
+1
+i	0	29	30
+-- FPC case
+test
+compact	FirstApplicable(FPC, LZ4)
+wide	FirstApplicable(FPC, LZ4)
+f	f	['FPC']
+s	s	['LZ4']
+s	s.size	['LZ4']
+10	11.25	10
+-- FPC case after a zstd case: the other columns use the codec of the zstd case
+FirstApplicable(FPC, ZSTD(1))
+f	f	['FPC']
+s	s	['ZSTD']
+s	s.size	['ZSTD']
+10	11.25	10
