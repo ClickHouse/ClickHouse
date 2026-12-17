@@ -100,6 +100,7 @@ $CLICKHOUSE_CLIENT -q "
     CREATE TABLE key_dst AS dst_local ENGINE = Remote('127.0.0.1,127.0.0.1', currentDatabase(), dst_local, x);
     INSERT INTO key_src_local (x) VALUES (1), (2);
     CREATE FUNCTION ${CLICKHOUSE_DATABASE}_key_x AS () -> key_src.x;
+    CREATE FUNCTION ${CLICKHOUSE_DATABASE}_key_add AS y -> y + key_src.x;
 "
 
 key_queries=(
@@ -109,6 +110,9 @@ key_queries=(
     "SELECT count(${CLICKHOUSE_DATABASE}_key_x) FROM key_src"
     "WITH tuple(42) :: Tuple(x UInt64) AS key_src SELECT sum(key_src.x) FROM key_src"
     "SELECT sum(x) + (SELECT sum(key_src.number) FROM numbers(2) AS key_src) FROM key_src"
+    "SELECT sum(x) + (SELECT sum(key_src.x) FROM (SELECT tuple(42) :: Tuple(x UInt64) AS key_src)) FROM key_src"
+    "WITH y -> y + 1 AS ${CLICKHOUSE_DATABASE}_key_add SELECT sum(${CLICKHOUSE_DATABASE}_key_add(x)) FROM key_src"
+    "SELECT (SELECT sum(${CLICKHOUSE_DATABASE}_key_add(x)) FROM ${CLICKHOUSE_DATABASE}.key_src_local AS key_src) + sum(${CLICKHOUSE_DATABASE}_key_add(x)) FROM key_src"
 )
 
 for query in "${key_queries[@]}"
@@ -119,7 +123,26 @@ do
     done
 done
 
+# The shard keeps the qualifier when the remote table has the same name as the source
 $CLICKHOUSE_CLIENT -q "
+    CREATE DATABASE ${CLICKHOUSE_DATABASE}_same;
+    CREATE TABLE ${CLICKHOUSE_DATABASE}_same.same_src (x UInt64) ENGINE = Memory;
+    CREATE TABLE same_src AS ${CLICKHOUSE_DATABASE}_same.same_src ENGINE = Remote('127.0.0.1,127.0.0.1', '${CLICKHOUSE_DATABASE}_same', same_src, x);
+    INSERT INTO ${CLICKHOUSE_DATABASE}_same.same_src VALUES (1), (2);
+"
+
+for query in "SELECT count(same_src.x) FROM same_src" "SELECT count(${CLICKHOUSE_DATABASE}.same_src.x) FROM ${CLICKHOUSE_DATABASE}.same_src"
+do
+    for mode in 1 2
+    do
+        $CLICKHOUSE_CLIENT -q "INSERT INTO key_dst $query SETTINGS parallel_distributed_insert_select = $mode, prefer_localhost_replica = 0, distributed_foreground_insert = 1; SELECT $mode, arraySort(groupArray(x)) FROM dst_local; TRUNCATE TABLE dst_local"
+    done
+done
+
+$CLICKHOUSE_CLIENT -q "
+    DROP TABLE same_src;
+    DROP DATABASE ${CLICKHOUSE_DATABASE}_same;
+    DROP FUNCTION ${CLICKHOUSE_DATABASE}_key_add;
     DROP FUNCTION ${CLICKHOUSE_DATABASE}_key_x;
     DROP TABLE key_dst;
     DROP TABLE key_src;

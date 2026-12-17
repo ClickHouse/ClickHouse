@@ -1400,8 +1400,7 @@ static void stripInitiatorOnlySettingsFromQueryText(ASTInsertQuery & query)
 namespace
 {
 
-/// The aliases of a subquery are not visible outside of it, so they are collected when the subquery is entered.
-/// The alias of a table is a table name, not an expression, see `collectTableNames`.
+/// The aliases of a subquery are not visible outside of it. The alias of a table is a table name, not an expression.
 void collectAliases(const ASTPtr & ast, std::unordered_set<String> & aliases)
 {
     if (!ast)
@@ -1421,43 +1420,26 @@ void collectAliases(const ASTPtr & ast, std::unordered_set<String> & aliases)
         collectAliases(child, aliases);
 }
 
-/// The names and aliases of the tables of a subquery. A qualifier with such a name refers to that table inside the subquery.
-void collectTableNames(const ASTPtr & ast, std::unordered_set<String> & names)
-{
-    if (!ast || ast->as<ASTSubquery>())
-        return;
-    if (const auto * table_expression = ast->as<ASTTableExpression>())
-    {
-        const DatabaseAndTableWithAlias table_name(*table_expression);
-        for (const auto & name : {table_name.alias, table_name.table})
-            if (!name.empty())
-                names.insert(name);
-        if (!table_name.database.empty() && !table_name.table.empty())
-            names.insert(table_name.database + "." + table_name.table);
-        return;
-    }
-    for (const auto & child : ast->children)
-        collectTableNames(child, names);
-}
-
 /// Finds a qualifier that names the source table (`src.x`, `db.src.x`, `src.*`, `db.src.COLUMNS(...)`),
 /// also inside the body of a SQL user defined function. The shard reads the source by its remote name,
-/// so such a qualifier would not resolve there.
+/// so such a qualifier would not resolve there and the query runs without the parallel mode instead.
+/// That changes the rows of an aggregation (one result instead of one per shard), so a name is taken as
+/// the source only when it surely is. Otherwise the parallel mode stays as it was.
 struct SourceQualifierFinder
 {
     String database;
     String table;
-    /// The name the shard keeps for the source (its alias), so a qualifier equal to it still resolves there.
-    String kept_name;
+    /// The names the shard keeps for the source (its alias, or the remote table name when it is the same),
+    /// so a qualifier equal to one of them still resolves there.
+    std::unordered_set<String> kept_names;
     /// The analyzer takes a name that is a column or a subcolumn of the source before a table qualifier.
     ColumnsDescription source_columns;
     /// The source columns, including the virtual ones. The analyzer takes such a name before a function of the same name.
     std::unordered_set<String> column_names;
     /// The aliases of the expressions in scope. The analyzer takes such a name before a function or a table of the same name.
     std::unordered_set<String> aliases;
-    /// The tables of the subqueries in scope, which a qualifier inside the subquery refers to instead of the source.
-    std::unordered_set<String> local_table_names;
-    std::unordered_set<String> visited_functions;
+    /// The SQL user defined functions on the current call chain, to stop on a recursive function.
+    std::unordered_set<String> functions_in_progress;
 
     [[nodiscard]] bool isSourceName(const std::vector<String> & parts, size_t min_extra_parts, const std::unordered_set<String> & lambda_arguments) const
     {
@@ -1479,9 +1461,7 @@ struct SourceQualifierFinder
         for (size_t i = 0; i + min_extra_parts < parts.size(); ++i)
         {
             prefix += (i ? "." : "") + parts[i];
-            if (local_table_names.contains(prefix))
-                return false;
-            if ((prefix == table && prefix != kept_name) || prefix == database + "." + table)
+            if ((prefix == table || prefix == database + "." + table) && !kept_names.contains(prefix))
                 return true;
         }
         return false;
@@ -1489,12 +1469,14 @@ struct SourceQualifierFinder
 
     bool hasInFunctionBody(const String & name)
     {
-        if (!visited_functions.insert(name).second)
+        if (!functions_in_progress.insert(name).second)
             return false;
         auto user_defined_function = UserDefinedSQLFunctionFactory::instance().tryGet(name);
         const auto * create_function = user_defined_function ? user_defined_function->as<ASTCreateSQLFunctionQuery>() : nullptr;
         /// The lambda arguments of the query do not reach the body of the function.
-        return create_function && find(create_function->function_core, {});
+        const bool found = create_function && find(create_function->function_core, {});
+        functions_in_progress.erase(name);
+        return found;
     }
 
     bool find(const ASTPtr & ast, const std::unordered_set<String> & lambda_arguments)
@@ -1502,21 +1484,9 @@ struct SourceQualifierFinder
         if (!ast)
             return false;
 
+        /// A qualifier in a subquery refers to the tables of the subquery, unless the subquery is correlated.
         if (ast->as<ASTSubquery>())
-        {
-            const auto outer_aliases = aliases;
-            const auto outer_local_table_names = local_table_names;
-            for (const auto & child : ast->children)
-            {
-                collectAliases(child, aliases);
-                collectTableNames(child, local_table_names);
-            }
-            const bool found = std::any_of(
-                ast->children.begin(), ast->children.end(), [&](const ASTPtr & child) { return find(child, lambda_arguments); });
-            aliases = outer_aliases;
-            local_table_names = outer_local_table_names;
-            return found;
-        }
+            return false;
 
         auto has_qualifier = [&](const ASTPtr & qualifier_ast)
         {
@@ -1562,7 +1532,8 @@ struct SourceQualifierFinder
                 return find(function->arguments->children[1], inner_lambda_arguments);
             }
 
-            if (hasInFunctionBody(function->name))
+            /// A lambda alias, as in `WITH y -> y + 1 AS f`, is called before a function of the same name.
+            if (!aliases.contains(function->name) && hasInFunctionBody(function->name))
                 return true;
 
             /// A function passed by name, as in `arrayMap(f, arr)`. Only an argument that is not a column, an alias or a lambda argument.
@@ -1607,13 +1578,19 @@ std::optional<QueryPipeline> StorageDistributed::distributedWriteBetweenDistribu
         SourceQualifierFinder finder{
             .database = source_name.database.empty() ? local_context->getCurrentDatabase() : source_name.database,
             .table = source_name.table,
-            /// A table function source is named by the table the query refers to, see below.
-            .kept_name = src_distributed.remote_table_function_ptr ? source_name.table : source_name.alias,
+            .kept_names = {},
             .source_columns = {},
             .column_names = {},
             .aliases = {},
-            .local_table_names = {},
-            .visited_functions = {}};
+            .functions_in_progress = {}};
+        if (!source_name.alias.empty())
+            finder.kept_names.insert(source_name.alias);
+        /// A table function source is named by the table the query refers to, see below.
+        if (src_distributed.remote_table_function_ptr || src_distributed.getRemoteTableName() == source_name.table)
+            finder.kept_names.insert(source_name.table);
+        if (!src_distributed.remote_table_function_ptr && src_distributed.getRemoteTableName() == source_name.table
+            && src_distributed.getRemoteDatabaseName() == finder.database)
+            finder.kept_names.insert(finder.database + "." + source_name.table);
         if (regular_insert_possible)
         {
             const auto source_metadata = src_distributed.getInMemoryMetadataPtr(local_context, false);
