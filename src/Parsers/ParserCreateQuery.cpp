@@ -3388,8 +3388,19 @@ When the data type is not known, as for marks, the first alternative that is app
 
 The specialized codecs above can shrink the right data dramatically, but choosing them takes expertise, and no single choice fits a column whose data changes over time. With the MergeTree setting [`enable_adaptive_codec_selection`](/reference/settings/merge-tree-settings/enable#enable_adaptive_codec_selection), which is enabled by default, ClickHouse chooses for you. For columns that use the default codec (`CODEC(Default)` or no `CODEC` at all), the codec that compresses a block smallest is chosen among the table's default codec, `NONE`, and specialized codecs suited to the column type, each on its own and, when the default codec is a general-purpose compression such as `LZ4` or `ZSTD`, followed by it. The choice is made on one block in every [`adaptive_codec_selection_period`](/reference/settings/merge-tree-settings/other#adaptive_codec_selection_period) blocks and reused for the blocks in between.
 
+Adaptive selection does not choose the general-purpose compression or its level. They always come from the default codec of the part: the [`default_compression_codec`](/reference/settings/merge-tree-settings/other#default_compression_codec) setting, otherwise the [`compression`](/reference/settings/server-settings/settings/other#compression) section of the server configuration, or the codec of a `TTL ... RECOMPRESS` rule that applies to the part. For each block, adaptive selection only decides whether to put a specialized codec in front of the default codec, to use the specialized codec alone, or to store the block raw. For example, with `ZSTD(1)` as the default codec, a block of a `UInt64` column is written with `ZSTD(1)`, `T64, ZSTD(1)`, `T64` or `NONE`.
+
+Each data type has at most one specialized codec:
+
+- `T64` for integers up to 64 bits, enums, dates and times, `Decimal32`/`Decimal64` and `IPv4`;
+- `ALP(AUTO)` for `Float32`/`Float64`.
+
+Other codecs, such as `Delta`, `DoubleDelta`, `Gorilla`, `GCD` or another level of `ZSTD`, are never candidates, and the candidates cannot be configured. Values of other types, such as `String`, `UUID` or `IPv6`, select between the default codec and `NONE`.
+
+The choice is made for every stream of a column separately, with the data type of the stream. Streams that hold the structure of a value are numbers: the sizes of `Array` and `Map` values are `UInt64`, the null map of `Nullable` is `UInt8`, and with [`string_serialization_version`](/reference/settings/merge-tree-settings/other#string_serialization_version) set to `with_size_stream` the lengths of `String` values are a separate `UInt64` stream. These streams can get `T64` even when the values are strings.
+
 <Note>
-Specialized codecs are currently chosen for integers up to 64 bits, enums, dates and times, `Decimal32`/`Decimal64`, `IPv4`, and `Float32`/`Float64`. Other columns select between the default codec and `NONE` for their values.
+A column with an explicit `CODEC`, other than a lone `CODEC(Default)`, is not selected adaptively, and neither are its structural streams. They get only the general-purpose part of the declared codec. For example, in a `Map(String, String)` column with `CODEC(ZSTD(1))`, the lengths of keys and values and the sizes of the maps are compressed with `ZSTD(1)` alone, where adaptive selection could choose `T64, ZSTD(1)`.
 </Note>
 
 A block on which the choice is made is never larger than the default codec would make it, and incompressible data is stored raw (compressing it would produce a slightly larger file that is slower to read). The work happens in the background, on merges and mutations, where the data is recompressed anyway. Insert speed is unaffected. Queries often get faster, as a smaller block is less to fetch and less to decompress. Each block records the codec it was written with, so reading requires no setting, and the feature can be switched off at any time with all data remaining readable.

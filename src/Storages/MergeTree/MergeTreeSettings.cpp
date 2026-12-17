@@ -2992,6 +2992,9 @@ Requires `enable_block_number_column` and `enable_block_offset_column` to be ena
     DECLARE(Bool, enable_adaptive_codec_selection, true, R"(
 When enabled, merges and mutations choose a codec per block for columns that use the default codec (no `CODEC` clause, or `CODEC(Default)`).
 The candidates are the table's default codec (see the `default_compression_codec` setting), `NONE`, and specialized codecs suited to the column type, each on its own and, when the default codec is a general-purpose compression such as `LZ4` or `ZSTD`, followed by it.
+The general-purpose compression and its level are not chosen: they always come from the default codec. The specialized codecs are `T64` for integers, enums, dates and times, `Decimal32`/`Decimal64` and `IPv4`, and `ALP(AUTO)` for `Float32`/`Float64`. Other codecs, such as `Delta` or `Gorilla`, are never candidates.
+The choice is made for every stream of a column, so the sizes of `Array` and `Map` values and the lengths of `String` values with `string_serialization_version` set to `with_size_stream`, which are `UInt64` streams, can get `T64` in a column of strings.
+A column with an explicit `CODEC` is not selected adaptively, and its structural streams, such as these sizes, get only the general-purpose part of the declared codec.
 The smallest output wins and incompressible blocks are stored raw. The choice is made on one block in every `adaptive_codec_selection_period` blocks and reused for the blocks in between.
 A column whose default codec includes encryption (e.g. `AES_128_GCM_SIV`) is never selected adaptively, so encryption is always applied.
 Per-block codecs are reported by the [`mergeTreeCodecBlockCounts`](/reference/functions/table-functions/index) table function.
