@@ -7,6 +7,12 @@ files that look alike
 "read_rows":"60000" "total_rows_to_read":"60000"
 "read_rows":"60000" "total_rows_to_read":"60000"
 "read_rows":"60000" "total_rows_to_read":"60000"
+files that look alike: the total is known before the last file
+1
+files that disagree on rows per byte: the total waits for the last file
+"read_rows":"60000" "total_rows_to_read":"60000"
+"read_rows":"60000" "total_rows_to_read":"60000"
+0
 a filter that prunes all files but one
 "read_rows":"10000" "total_rows_to_read":"10000"
 "read_rows":"10000" "total_rows_to_read":"10000"
