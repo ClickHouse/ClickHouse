@@ -1,0 +1,35 @@
+<test>
+    <settings>
+        <max_threads>1</max_threads>
+        <use_query_condition_cache>0</use_query_condition_cache>
+        <optimize_rewrite_like_perfect_affix>0</optimize_rewrite_like_perfect_affix>
+        <use_text_index_like_evaluation_by_dictionary_scan>1</use_text_index_like_evaluation_by_dictionary_scan>
+    </settings>
+    <create_query>
+        CREATE TABLE tab
+        (
+            id UInt64,
+            body String,
+            INDEX idx body TYPE text(tokenizer = array)
+        ) ENGINE = MergeTree ORDER BY id
+    </create_query>
+    <fill_query>
+        INSERT INTO tab
+        SELECT if(b = 3 AND n = 0, key, if(b = 1 AND n = 1, 375 + key, 750 + number)),
+            concat('REQ', leftPad(toString(key), 3, '0'), ['A', 'OA', 'OK0', 'OKAY'][b + 1], if(b = 3 AND n = 0, '', leftPad(toString(n), 4, '0')))
+        FROM (SELECT number, intDiv(number, 32768) AS key, intDiv(number % 32768, 8192) AS b, number % 8192 AS n FROM numbers(375 * 32768))
+    </fill_query>
+    <fill_query>OPTIMIZE TABLE tab FINAL</fill_query>
+
+    <query>SELECT count() FROM tab WHERE body LIKE 'REQ___OKAY'</query>
+    <query>SELECT count() FROM tab WHERE body LIKE 'REQ___OKA_'</query>
+    <query>SELECT count() FROM tab WHERE body LIKE 'REQ___OK__'</query>
+    <query>SELECT count() FROM tab WHERE body LIKE 'REQ___OA0001'</query>
+
+    <query>SELECT count() FROM tab WHERE body ILIKE 'req___okay'</query>
+    <query>SELECT count() FROM tab WHERE body ILIKE 'req___oka_'</query>
+    <query>SELECT count() FROM tab WHERE body ILIKE 'req___ok__'</query>
+    <query>SELECT count() FROM tab WHERE body ILIKE 'req___oa0001'</query>
+
+    <drop_query>DROP TABLE tab</drop_query>
+</test>

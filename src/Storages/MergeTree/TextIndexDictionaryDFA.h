@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -53,8 +54,7 @@ namespace DB
 ///   - `ac`:    rejected at the 2nd byte. State 1 has no transition for a byte > 'c' and state 0 has none for a byte
 ///              > 'a', so no token after `ac` can match -> stop. `b` and `ca` are never read.
 ///
-/// `MergeTreeIndexGranuleText::analyzeDictionaryForPatterns` also tests the first token of every dictionary block
-/// (from the sparse index) this way, so dictionary blocks which cannot contain a matching token are not read at all.
+/// The DFA also tells which dictionary blocks can hold a matching token, so only those are read.
 class TextIndexDictionaryDFA
 {
 public:
@@ -156,7 +156,17 @@ public:
         /// The result depends only on `token`. The previously tested tokens are only used to compute it faster.
         Result next(std::string_view token, std::string & lower_bound);
 
+        /// Whether some string in [`begin`, `end`) matches; no `end` means no upper bound. Leaves the cursor at `end`.
+        [[nodiscard]] bool acceptsInRange(std::string_view begin, std::optional<std::string_view> end);
+
     private:
+        /// Reads `token` into `path` and returns how many bytes were read.
+        size_t advance(std::string_view token);
+        /// Whether some string >= `token.substr(position)` matches from `path[position]`.
+        [[nodiscard]] bool acceptsAtOrAbove(std::string_view token, size_t position) const;
+        /// Whether some string < `token.substr(position)` matches from `path[position]`.
+        [[nodiscard]] bool acceptsBelow(std::string_view token, size_t position) const;
+
         const TextIndexDictionaryDFA & automaton;
         /// `path[i]` is the state after reading the first `i` bytes of `previous_token`. It ends where the previous
         /// token was rejected, so `path.size() - 1` is the number of bytes of `previous_token` which the DFA has read.
