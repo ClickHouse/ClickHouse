@@ -18,14 +18,14 @@ x 1 0
 # TYPE gauge_metric gauge
 gauge_metric{region="us",zone="a"} 42 0
 # EOF
-ts 1 1520879607.789
-ts 2 1520879607
-ts 3 0
 ts 4 -0.5
+ts 3 0
+ts 2 1520879607
+ts 1 1520879607.789
 # EOF
 special NaN 0
-special +Inf 0
-special -Inf 0
+special +Inf 1
+special -Inf 2
 # EOF
 # EOF
 Row 1:

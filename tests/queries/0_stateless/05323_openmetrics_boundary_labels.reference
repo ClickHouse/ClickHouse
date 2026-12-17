@@ -1,5 +1,5 @@
 # TYPE h histogram
-h_bucket{le="-1",m="a"} 0 0
+h_bucket{le="0",m="a"} 0 0
 h_bucket{le="2.5",m="a"} 1 0
 h_bucket{le="10",m="a"} 4 0
 h_bucket{le="+Inf",m="a"} 5 0

@@ -17,7 +17,7 @@ SELECT metric_name, 'h' AS metric_family, 'histogram' AS type, tags, [(toDateTim
 SELECT metric_name, 'g' AS metric_family, 'gaugehistogram' AS type, tags, [(toDateTime64(1, 3), value)] AS samples FROM
 (
     SELECT 1 AS n, 'g_bucket' AS metric_name, map('le', '+Inf') AS tags, 3. AS value
-    UNION ALL SELECT 2, 'g_gsum', map(), -2.5
+    UNION ALL SELECT 2, 'g_gsum', map(), 2.5
 ) ORDER BY n FORMAT OpenMetrics; -- { clientError BAD_ARGUMENTS }
 SELECT metric_name, 'g' AS metric_family, 'gaugehistogram' AS type, tags, [(toDateTime64(1, 3), value)] AS samples FROM
 (
@@ -54,6 +54,6 @@ SELECT metric_name, 'h' AS metric_family, 'histogram' AS type, tags, [(toDateTim
 SELECT metric_name, 'g' AS metric_family, 'gaugehistogram' AS type, tags, [(toDateTime64(1, 3), value)] AS samples FROM
 (
     SELECT 1 AS n, 'g_bucket' AS metric_name, map('le', '+Inf') AS tags, 3. AS value
-    UNION ALL SELECT 2, 'g_gsum', map(), -2.5
+    UNION ALL SELECT 2, 'g_gsum', map(), 2.5
     UNION ALL SELECT 3, 'g_gcount', map(), 3.
 ) ORDER BY n FORMAT OpenMetrics;

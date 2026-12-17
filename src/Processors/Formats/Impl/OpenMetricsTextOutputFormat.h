@@ -47,6 +47,7 @@ private:
         std::optional<size_t> type;
         std::optional<size_t> unit;
         std::optional<size_t> tags;
+        std::optional<size_t> histograms;
         size_t samples = 0;
     };
 
@@ -77,6 +78,7 @@ private:
     void finalizeImpl() override;
 
     void flushCurrentFamily();
+    void mergeSeriesFragments();
     String getString(const Columns & columns, size_t row_num, size_t column_pos);
 
     ColumnPositions pos;

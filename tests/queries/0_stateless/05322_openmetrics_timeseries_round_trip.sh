@@ -37,4 +37,4 @@ echo "--- re-export is identical"
 $CLICKHOUSE_CLIENT $SETTINGS --param_table=ts_dst --query "$QUERY" | diff - "${CLICKHOUSE_TMP}/exported.om" && echo "OK"
 
 echo "--- imported table"
-$CLICKHOUSE_CLIENT $SETTINGS --query "SELECT * FROM ts_dst ORDER BY metric_family, metric_name, tags FORMAT Vertical"
+$CLICKHOUSE_CLIENT $SETTINGS --query "SELECT * FROM ts_dst ORDER BY metric_family, metric_name, tags, samples FORMAT Vertical"

@@ -37,7 +37,8 @@ SELECT 'x' AS metric_name, 'untyped' AS type, [(fromUnixTimestamp64Milli(toInt64
 SELECT 'gauge_metric' AS metric_name, 'gauge' AS type, map('region', 'us', 'zone', 'a') AS tags,
        [(fromUnixTimestamp64Milli(toInt64(0)), 42.0)] AS samples FORMAT OpenMetrics;
 
--- Timestamp on the wire: sub-second (trailing-zero strip), whole second, epoch 0, negative.
+-- Timestamp on the wire: sub-second (trailing-zero strip), whole second, epoch 0, negative. The points of a
+-- series are written in the order of their timestamps.
 SELECT 'ts' AS metric_name, [
     (fromUnixTimestamp64Milli(toInt64(1520879607789)), 1.0),
     (fromUnixTimestamp64Milli(toInt64(1520879607000)), 2.0),
@@ -48,8 +49,8 @@ SELECT 'ts' AS metric_name, [
 -- Special sample values use the canonical OpenMetrics spellings NaN / +Inf / -Inf.
 SELECT 'special' AS metric_name, [
     (fromUnixTimestamp64Milli(toInt64(0)), CAST('nan', 'Float64')),
-    (fromUnixTimestamp64Milli(toInt64(0)), CAST('inf', 'Float64')),
-    (fromUnixTimestamp64Milli(toInt64(0)), CAST('-inf', 'Float64'))
+    (fromUnixTimestamp64Milli(toInt64(1000)), CAST('inf', 'Float64')),
+    (fromUnixTimestamp64Milli(toInt64(2000)), CAST('-inf', 'Float64'))
 ] AS samples FORMAT OpenMetrics;
 
 -- A zero-row result still terminates the stream with `# EOF`.

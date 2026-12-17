@@ -7,5 +7,5 @@ h_bucket{le="+Inf",job="b"} 1 1
 # TYPE g gaugehistogram
 g_bucket{le="+Inf"} 3 1
 g_gcount 3 1
-g_gsum -2.5 1
+g_gsum 2.5 1
 # EOF

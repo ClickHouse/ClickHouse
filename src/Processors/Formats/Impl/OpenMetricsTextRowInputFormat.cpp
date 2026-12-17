@@ -744,15 +744,20 @@ bool OpenMetricsTextRowInputFormat::readRow(MutableColumns & columns, RowReadExt
         ext.read_columns[*column_loc.samples] = 1;
     }
 
+    /// The other columns, e.g. `histograms` of a `TimeSeries` table, get their defaults.
+    for (size_t i = 0; i < columns.size(); ++i)
+        if (!ext.read_columns[i])
+            columns[i]->insertDefault();
+
     return true;
 }
 
 NamesAndTypesList OpenMetricsTextSchemaReader::readSchema()
 {
-    auto str = std::make_shared<DataTypeString>();
-    auto tags = std::make_shared<DataTypeArray>(std::make_shared<DataTypeTuple>(DataTypes{str, str}));
-    auto samples = std::make_shared<DataTypeArray>(std::make_shared<DataTypeTuple>(
-        DataTypes{std::make_shared<DataTypeDateTime64>(3), std::make_shared<DataTypeFloat64>()}));
+    auto str = make_intrusive<DataTypeString>();
+    auto tags = make_intrusive<DataTypeArray>(make_intrusive<DataTypeTuple>(DataTypes{str, str}));
+    auto samples = make_intrusive<DataTypeArray>(make_intrusive<DataTypeTuple>(
+        DataTypes{make_intrusive<DataTypeDateTime64>(3), make_intrusive<DataTypeFloat64>()}));
     return {
         {"metric_name",   str},
         {"metric_family", str},

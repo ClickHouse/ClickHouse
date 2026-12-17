@@ -17,6 +17,7 @@ Row 1:
 metric_name:   
 tags:          {}
 samples:       []
+histograms:    []
 metric_family: http_requests
 type:          counter
 unit:          
@@ -27,6 +28,7 @@ Row 2:
 metric_name:   http_requests_total
 tags:          {'__name__':'http_requests_total','code':'200','method':'GET'}
 samples:       [('2024-01-01 00:00:00.000',34)]
+histograms:    []
 metric_family: http_requests
 type:          counter
 unit:          
@@ -36,7 +38,8 @@ Row 3:
 ──────
 metric_name:   http_requests_total
 tags:          {'__name__':'http_requests_total','code':'200','method':'POST'}
-samples:       [('2024-01-01 00:00:00.000',1027),('2024-01-01 00:00:15.500',1038)]
+samples:       [('2024-01-01 00:00:00.000',1027)]
+histograms:    []
 metric_family: http_requests
 type:          counter
 unit:          
@@ -44,9 +47,21 @@ help:          Total number of HTTP requests
 
 Row 4:
 ──────
+metric_name:   http_requests_total
+tags:          {'__name__':'http_requests_total','code':'200','method':'POST'}
+samples:       [('2024-01-01 00:00:15.500',1038)]
+histograms:    []
+metric_family: http_requests
+type:          counter
+unit:          
+help:          Total number of HTTP requests
+
+Row 5:
+──────
 metric_name:   temperature_celsius
 tags:          {'__name__':'temperature_celsius','room':'a'}
 samples:       [('2024-01-01 00:00:00.000',21.5)]
+histograms:    []
 metric_family: temperature_celsius
 type:          gauge
 unit:          celsius

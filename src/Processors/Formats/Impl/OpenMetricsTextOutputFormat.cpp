@@ -242,6 +242,9 @@ OpenMetricsTextOutputFormat::OpenMetricsTextOutputFormat(
     getColumnPos(header, "type", isStringOrFixedString, pos.type);
     getColumnPos(header, "unit", isStringOrFixedString, pos.unit);
     getColumnPos(header, "tags", isTagsColumnType, pos.tags);
+    /// The native histogram samples of a `TimeSeries` table. OpenMetrics text 1.0 cannot represent them, so a row with
+    /// such samples is rejected rather than exported without them.
+    getColumnPos(header, "histograms", isArray, pos.histograms);
 
     /// `getColumnPos` strips `Nullable` from optional columns before predicate validation, but `write`
     /// later casts `tags` straight to `ColumnMap` / `ColumnArray`. Accepting `Nullable(...)` here would
@@ -303,6 +306,8 @@ void OpenMetricsTextOutputFormat::flushCurrentFamily()
     /// Every series is also assigned to its metric point: the label set without the boundary label
     /// (`le` / `quantile`) or, for `stateset`, without the state label named after the family. All
     /// samples of one metric point are emitted together, and the metric points do not interleave.
+    mergeSeriesFragments();
+
     const auto * suffixes = OpenMetricsText::familySampleSuffixes(current_family.type);
     const bool is_stateset = current_family.type == "stateset";
 
@@ -438,6 +443,8 @@ void OpenMetricsTextOutputFormat::flushCurrentFamily()
             std::optional<double> inf_bucket;
             std::optional<double> count;
             bool has_sum = false;
+            bool has_negative_bucket = false;
+            bool has_negative_sum = false;
         };
         const std::string_view count_name = (*suffixes)[1];
         const std::string_view sum_name = (*suffixes)[2];
@@ -466,6 +473,18 @@ void OpenMetricsTextOutputFormat::flushCurrentFamily()
                         current_family.name, point.has_sum ? sum_name : count_name,
                         current_family.name, point.has_sum ? count_name : sum_name,
                         millisToSecondsString(ms), FORMAT_NAME);
+                /// A histogram with a negative bucket threshold must not have `_sum`, and a gauge histogram
+                /// may have a negative `_gsum` only if it has a negative bucket threshold.
+                if (current_family.type == "histogram" && point.has_negative_bucket && point.has_sum)
+                    throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                        "OpenMetrics histogram '{}' has '{}{}' together with a bucket with a negative 'le' "
+                        "at timestamp {} for output format '{}'",
+                        current_family.name, current_family.name, sum_name, millisToSecondsString(ms), FORMAT_NAME);
+                if (current_family.type == "gaugehistogram" && !point.has_negative_bucket && point.has_negative_sum)
+                    throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                        "OpenMetrics gaugehistogram '{}' has a negative '{}{}' without a bucket with a negative 'le' "
+                        "at timestamp {} for output format '{}'",
+                        current_family.name, current_family.name, sum_name, millisToSecondsString(ms), FORMAT_NAME);
             }
             histogram_points.clear();
         };
@@ -491,6 +510,8 @@ void OpenMetricsTextOutputFormat::flushCurrentFamily()
                 else if (key.suffix_rank == 2)
                 {
                     point.has_sum = true;
+                    if (value < 0)
+                        point.has_negative_sum = true;
                 }
                 else if (key.suffix_rank == 0)
                 {
@@ -502,6 +523,8 @@ void OpenMetricsTextOutputFormat::flushCurrentFamily()
                             formatSampleValue(value), formatSampleValue(point.last_bucket),
                             millisToSecondsString(ms), FORMAT_NAME);
                     point.last_bucket = value;
+                    if (key.boundary < 0)
+                        point.has_negative_bucket = true;
                     if (std::isinf(key.boundary))
                         point.inf_bucket = value;
                 }
@@ -565,7 +588,7 @@ void OpenMetricsTextOutputFormat::flushCurrentFamily()
     /// timestamp, all its buckets, `_count`, `_sum` and `_created` come before the next timestamp. The
     /// series of one metric point are adjacent (see the sort above), so merge their points by timestamp:
     /// repeatedly take the next point with the smallest timestamp, preferring the earlier series on ties.
-    /// Each series keeps the order of its own points, so a single series is written as given. A min-heap
+    /// The points of each series are ordered by timestamp (see `mergeSeriesFragments`). A min-heap
     /// of the series' cursors keeps the merge `O(points * log(series))`.
     using HeapEntry = std::pair<Int64, size_t>; /// (timestamp of the next point, series index)
     VectorWithMemoryTracking<HeapEntry> heap;
@@ -606,6 +629,60 @@ void OpenMetricsTextOutputFormat::flushCurrentFamily()
     current_family = {};
 }
 
+void OpenMetricsTextOutputFormat::mergeSeriesFragments()
+{
+    /// A query over a `TimeSeries` table returns a series in several rows (one per time bucket, and possibly
+    /// several unmerged rows for one bucket). OpenMetrics allows a single value per series and timestamp, so merge
+    /// the rows of each series (the same sample name and label set) into the first of them, order its points by
+    /// timestamp, and drop the repeated points with the same value. Different values for one series and timestamp
+    /// cannot be represented, and choosing one of them would silently lose data, so they are rejected.
+    auto & all_series = current_family.series;
+    MapWithMemoryTracking<std::pair<String, VectorWithMemoryTracking<std::pair<String, String>>>, size_t> first_by_identity;
+    VectorWithMemoryTracking<Series> merged;
+    merged.reserve(all_series.size());
+    for (auto & series : all_series)
+    {
+        auto sorted_tags = series.tags;
+        std::sort(sorted_tags.begin(), sorted_tags.end());
+        const auto [it, inserted] = first_by_identity.try_emplace({series.metric_name, std::move(sorted_tags)}, merged.size());
+        if (inserted)
+        {
+            merged.push_back(std::move(series));
+        }
+        else
+        {
+            auto & points = merged[it->second].points;
+            points.insert(points.end(), series.points.begin(), series.points.end());
+        }
+    }
+
+    for (auto & series : merged)
+    {
+        auto & points = series.points;
+        std::stable_sort(points.begin(), points.end(), [](const auto & lhs, const auto & rhs) { return lhs.first < rhs.first; });
+        size_t kept = 0;
+        for (size_t i = 0; i < points.size(); ++i)
+        {
+            if (kept > 0 && points[kept - 1].first == points[i].first)
+            {
+                const double prev = points[kept - 1].second;
+                const double value = points[i].second;
+                if (prev == value || (std::isnan(prev) && std::isnan(value)))
+                    continue;
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "OpenMetrics sample '{}' has different values {} and {} at timestamp {} for output format '{}': "
+                    "an exposition allows a single value per series and timestamp",
+                    series.metric_name, formatSampleValue(prev), formatSampleValue(value),
+                    millisToSecondsString(points[i].first), FORMAT_NAME);
+            }
+            points[kept++] = points[i];
+        }
+        points.resize(kept);
+    }
+
+    all_series = std::move(merged);
+}
+
 String OpenMetricsTextOutputFormat::getString(const Columns & columns, size_t row_num, size_t column_pos)
 {
     WriteBufferFromOwnString tout;
@@ -623,6 +700,15 @@ void OpenMetricsTextOutputFormat::write(const Columns & columns, size_t row_num)
     if (pos.tags.has_value())
         extractTags(*columns[*pos.tags], row_num, series.tags, name_tag);
     extractPoints(*columns[pos.samples], row_num, timestamp_scale, series.points);
+
+    if (pos.histograms.has_value())
+    {
+        const auto & histogram_offsets = assert_cast<const ColumnArray &>(*columns[*pos.histograms]).getOffsets();
+        if (histogram_offsets[row_num] != histogram_offsets[ssize_t(row_num) - 1])
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "Series '{}' has native histogram samples, which cannot be represented in output format '{}'",
+                series.metric_name.empty() && name_tag ? *name_tag : series.metric_name, FORMAT_NAME);
+    }
 
     if (name_tag)
     {
@@ -752,6 +838,7 @@ The columns are the outer columns of the [TimeSeries](/reference/engines/table-e
 | `type` | [String](/reference/data-types/string) | `# TYPE` value. Optional. |
 | `unit` | [String](/reference/data-types/string) | `# UNIT` value. Optional. |
 | `tags` | [Array](/reference/data-types/array)([Tuple](/reference/data-types/tuple)([String](/reference/data-types/string), [String](/reference/data-types/string))) or [Map(String, String)](/reference/data-types/map) | The series' labels. Optional. |
+| `histograms` | [Array](/reference/data-types/array) | The native histogram samples of a `TimeSeries` table. Optional. OpenMetrics text 1.0 cannot represent them: on output, a row with a non-empty `histograms` array raises `BAD_ARGUMENTS`; on input, the column gets its default (an empty array). |
 
 `metric_name` and `samples` are required on output; the inferred external schema (used by `file` and `format` when no structure is given) contains all seven columns, with `tags` inferred as `Array(Tuple(String, String))`. Both `tags` spellings are accepted on input and output. The `DateTime64` in `samples` may have any scale; the wire format carries millisecond precision.
 
@@ -761,6 +848,7 @@ The format reports `supports_subsets_of_columns = 1`, so a query that reads Open
 
 - **Input** buffers the whole exposition to `# EOF`, then emits one row per `(metric_name, tags)` series with all of that series' points collected into `samples`. Labels are sorted by name so a series' `tags` array is deterministic. `metric_family` is derived from the sample name and the declared `# TYPE` metadata (for example a `foo_bucket` sample under `# TYPE foo histogram` gets `metric_family = foo`). A family with `# HELP`/`# TYPE`/`# UNIT` descriptors but no samples becomes a metadata-only row: empty `metric_name`, `tags` and `samples`, and the family metadata.
 - **Output** groups consecutive rows by `metric_family` (or by `metric_name` when `metric_family` is empty) to emit `# HELP`/`# TYPE`/`# UNIT` once per family, then one sample line per point. Rows must therefore be ordered so that each family is contiguous — add `ORDER BY metric_family` (or `metric_name`) to the query. Conflicting `help`/`type`/`unit` values within one family raise `BAD_ARGUMENTS`.
+- On output, the rows of one series (the same `metric_name` and label set) are merged, as `TimeSeries` returns a series in several rows, and its points are written in the order of their timestamps. A point repeated with the same value at the same timestamp is written once; different values of one series at the same timestamp raise `BAD_ARGUMENTS`, as an exposition holds a single value per series and timestamp.
 - On output, a `__name__` tag is not written as a label: it is the sample name, and it must match `metric_name` if both are set. A row with an empty `metric_name`, no tags and no points only provides the metadata of its `metric_family`; `SELECT * FROM <TimeSeries table>` returns such a row for every metric family. A family whose rows have no points is still written with its `# HELP`/`# TYPE`/`# UNIT` descriptors.
 
 ### Timestamp handling {#timestamp-handling}
@@ -778,7 +866,7 @@ The writer enforces the [OpenMetrics 1.0](https://prometheus.io/docs/specs/om/op
 - **Sample names.** For the types with a suffix rule, each sample name must be the family name plus one of the type's suffixes: `_total` or `_created` for `counter`; `_bucket`, `_count`, `_sum`, or `_created` for `histogram`; `_bucket`, `_gcount`, `_gsum`, or `_created` for `gaugehistogram`; no suffix, `_count`, `_sum`, or `_created` for `summary`; `_info` for `info`. For `unknown`, `gauge`, `stateset`, and an empty type, the sample name must be the family name itself. A `counter` family name must not end with `_total`: the suffix lives on `metric_name`, never on `metric_family`. Histogram `_bucket` samples must carry an `le` label (a real number or `+Inf`, not `NaN`), and bare `summary` samples a `quantile` label (a real number in `[0, 1]`).
 - **Sample order.** Within a family, the series of each metric point (a label set without `le` / `quantile`, and for `stateset` without the state label named after the family) are kept together, including the fragments of one series that arrive in several rows; buckets are sorted by increasing `le` and quantiles by increasing `quantile`, and they are followed by the other samples in the order `_count` (`_gcount`), `_sum` (`_gsum`), `_created`. The samples of one metric point are contiguous: all samples of a label set at one timestamp are written before the samples at the next timestamp, ordered by increasing timestamp. The writer establishes this order itself, so the query only has to keep each family contiguous.
 - **Sample values.** `stateset` values must be `0` or `1` and every sample must carry the label named after the family; `info` values must be `1`; `_total`, `_count`, `_sum`, `_bucket`, `_gcount`, and `_gsum` values must not be `NaN`, and, except for `_gsum`, not negative; summary quantile values must not be negative; `_bucket`, `_count`, and `_gcount` values must be integers.
-- **Histogram points.** A `histogram` or `gaugehistogram` point (the samples of one label set at one timestamp, not counting `_created`) is checked as a whole: it must have the `le="+Inf"` bucket, its cumulative bucket values must not decrease as `le` grows, and `_count` (`_gcount`), if present, must equal the `+Inf` bucket.
+- **Histogram points.** A `histogram` or `gaugehistogram` point (the samples of one label set at one timestamp, not counting `_created`) is checked as a whole: it must have the `le="+Inf"` bucket, its cumulative bucket values must not decrease as `le` grows, and `_count` (`_gcount`), if present, must equal the `+Inf` bucket. A `histogram` point with a bucket with a negative `le` must not have `_sum`, and a `gaugehistogram` point may have a negative `_gsum` only if it has a bucket with a negative `le`.
 - **Escaping.** `# HELP` text is escaped on output (`\\`, `\n`, `\"`) and unescaped on input, so it may contain backslashes, newlines and double quotes. Exactly one space separates the family name from the text, and the reader consumes one separator character, so leading spaces and tabs of the text are preserved. Label values use the same escapes.
 - **Unit suffix rule.** When `unit` is set, `metric_family` must end with `_<unit>`.
 - **Exposition structure.** `# HELP`/`# TYPE`/`# UNIT` are emitted at most once per family; there are no blank lines between families; the stream ends with `# EOF`.
