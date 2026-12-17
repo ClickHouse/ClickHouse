@@ -1422,7 +1422,8 @@ void writeDecimalFractional(const T & x, UInt32 scale, WriteBuffer & ostr, bool 
     ostr.write(point_and_digits, length + 1);
 }
 
-template <typename T>
+/// `may_have_wide_scale`: see `DecimalUtils::getWholePart`.
+template <typename T, bool may_have_wide_scale = false>
 void writeText(Decimal<T> x, UInt32 scale, WriteBuffer & ostr, bool trailing_zeros = false,
                bool fixed_fractional_length = false, UInt32 fractional_length = 0,
                bool force_decimal_point = false)
@@ -1464,7 +1465,7 @@ void writeText(Decimal<T> x, UInt32 scale, WriteBuffer & ostr, bool trailing_zer
         rounded_scale = fractional_length;
     }
 
-    T part = DecimalUtils::getWholePart(rounded, rounded_scale);
+    T part = DecimalUtils::getWholePart<Decimal<T>, may_have_wide_scale>(rounded, rounded_scale);
 
     if (x.value < 0 && part == 0)
     {
@@ -1476,7 +1477,7 @@ void writeText(Decimal<T> x, UInt32 scale, WriteBuffer & ostr, bool trailing_zer
     bool fractional_written = false;
     if (rounded_scale || (fixed_fractional_length && fractional_length > 0))
     {
-        part = DecimalUtils::getFractionalPart(rounded, rounded_scale);
+        part = DecimalUtils::getFractionalPart<Decimal<T>, may_have_wide_scale>(rounded, rounded_scale);
         if (part || trailing_zeros)
         {
             if (part < 0)

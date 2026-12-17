@@ -256,6 +256,24 @@ FOR_EACH_ARITHMETIC_TYPE(INVOKE);
 #undef INVOKE
 #undef DISPATCH
 
+/// `convertFromDecimalBatch` from a `Decimal128` of a scale with a multiplier wider than 64 bits (see
+/// `DecimalUtils::getWholePart`) to an integer. A function of its own, so that the other scales keep their code.
+template <typename ToDataType>
+void convertFromDecimal128OfWideScaleBatch(
+    const Decimal128 * __restrict from,
+    typename ToDataType::FieldType * __restrict to,
+    size_t size,
+    UInt32 scale);
+
+#define FOR_EACH_INTEGER_DATA_TYPE(M) \
+    M(DataTypeInt8) M(DataTypeUInt8) M(DataTypeInt16) M(DataTypeUInt16) M(DataTypeInt32) M(DataTypeUInt32) M(DataTypeInt64) \
+    M(DataTypeUInt64) M(DataTypeInt128) M(DataTypeUInt128) M(DataTypeInt256) M(DataTypeUInt256) M(DataTypeInt512) M(DataTypeUInt512)
+
+#define DISPATCH(TO_DATA_TYPE) \
+    extern template void convertFromDecimal128OfWideScaleBatch<TO_DATA_TYPE>(const Decimal128 * __restrict, typename TO_DATA_TYPE::FieldType * __restrict, size_t, UInt32);
+FOR_EACH_INTEGER_DATA_TYPE(DISPATCH)
+#undef DISPATCH
+
 
 template <typename FromDataType, typename ToDataType, typename ReturnType>
 requires (is_arithmetic_v<typename FromDataType::FieldType> && IsDataTypeDecimal<ToDataType>)

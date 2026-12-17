@@ -352,28 +352,30 @@ NO_INLINE inline Int128 divideByWideMultiplier128(Int128 value, UInt32 scale)
  * Sign of result follows sign of `decimal` value.
  * If scale is to big, result is undefined.
  *
- * Always inlined: its callers are loops over a column (`convertFromDecimalBatch`, `writeText`).
+ * With `may_have_wide_scale`, a `Decimal128` scale with a wide multiplier (see `hasWideMultiplier128`) takes two
+ * 64-bit divisions instead. It is for the callers that branch on the scale already, so that the other scales run
+ * the same code as without it.
  */
-template <typename DecimalType>
-ALWAYS_INLINE inline typename DecimalType::NativeType getWholePart(const DecimalType & decimal, UInt32 scale)
+template <typename DecimalType, bool may_have_wide_scale = false>
+inline typename DecimalType::NativeType getWholePart(const DecimalType & decimal, UInt32 scale)
 {
     if (scale == 0)
         return decimal.value;
 
     using T = typename DecimalType::NativeType;
-    const T multiplier = scaleMultiplier<T>(scale);
-
-    if constexpr (std::is_same_v<T, Int128>)
+    if constexpr (may_have_wide_scale)
     {
+        static_assert(std::is_same_v<T, Int128>);
         if (hasWideMultiplier128(scale))
         {
+            const T multiplier = scaleMultiplier<T>(scale);
             if (decimal.value < multiplier && decimal.value > -multiplier)
                 return T(0);
             return divideByWideMultiplier128(decimal.value, scale);
         }
     }
 
-    return decimal.value / multiplier;
+    return decimal.value / scaleMultiplier<T>(scale);
 }
 
 
@@ -398,22 +400,23 @@ inline typename DecimalType::NativeType getFractionalPartWithScaleMultiplier(
  *
  * Result is always positive.
  * If scale is to big, result is undefined.
+ * `may_have_wide_scale`: see `getWholePart`.
  */
-template <typename DecimalType>
-ALWAYS_INLINE inline typename DecimalType::NativeType getFractionalPart(const DecimalType & decimal, UInt32 scale)
+template <typename DecimalType, bool may_have_wide_scale = false>
+inline typename DecimalType::NativeType getFractionalPart(const DecimalType & decimal, UInt32 scale)
 {
     if (scale == 0)
         return 0;
 
     using T = typename DecimalType::NativeType;
-    const T multiplier = scaleMultiplier<T>(scale);
-
-    if constexpr (std::is_same_v<T, Int128>)
+    if constexpr (may_have_wide_scale)
     {
+        static_assert(std::is_same_v<T, Int128>);
         if (hasWideMultiplier128(scale))
         {
             /// The remainder, without the slow division by the multiplier: see `getWholePart`.
             /// As below, the sign is kept when the whole part is zero.
+            const T multiplier = scaleMultiplier<T>(scale);
             if (decimal.value < multiplier && decimal.value > -multiplier)
                 return decimal.value;
             const T result = decimal.value - divideByWideMultiplier128(decimal.value, scale) * multiplier;
@@ -421,11 +424,12 @@ ALWAYS_INLINE inline typename DecimalType::NativeType getFractionalPart(const De
         }
     }
 
-    return getFractionalPartWithScaleMultiplier(decimal, multiplier);
+    return getFractionalPartWithScaleMultiplier(decimal, scaleMultiplier<T>(scale));
 }
 
 /// Decimal to integer/float conversion
-template <typename To, typename DecimalType, typename ReturnType>
+/// `may_have_wide_scale`: see `getWholePart`.
+template <typename To, typename DecimalType, typename ReturnType, bool may_have_wide_scale = false>
 ReturnType convertToImpl(const DecimalType & decimal, UInt32 scale, To & result)
 {
     using DecimalNativeType = typename DecimalType::NativeType;
@@ -439,7 +443,7 @@ ReturnType convertToImpl(const DecimalType & decimal, UInt32 scale, To & result)
     }
     else if constexpr (is_integer<To> && (sizeof(To) >= sizeof(DecimalNativeType)))
     {
-        DecimalNativeType whole = getWholePart(decimal, scale);
+        DecimalNativeType whole = getWholePart<DecimalType, may_have_wide_scale>(decimal, scale);
 
         if constexpr (is_unsigned_v<To>)
         {
@@ -458,7 +462,7 @@ ReturnType convertToImpl(const DecimalType & decimal, UInt32 scale, To & result)
     {
         using CastTo = std::conditional_t<(is_big_int_v<DecimalNativeType> && std::is_same_v<To, UInt8>), uint8_t, To>;
 
-        const DecimalNativeType whole = getWholePart(decimal, scale);
+        const DecimalNativeType whole = getWholePart<DecimalType, may_have_wide_scale>(decimal, scale);
 
         static const constexpr CastTo min_to = std::numeric_limits<To>::min();
         static const constexpr CastTo max_to = std::numeric_limits<To>::max();

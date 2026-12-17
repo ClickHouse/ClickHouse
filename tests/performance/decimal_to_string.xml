@@ -30,6 +30,8 @@
          of zero, or of one digit. The multiplier of such a scale takes more than 64 bits. -->
     <query>SELECT count() FROM zeros(2000000) WHERE NOT ignore(toString(reinterpret(reinterpretAsUInt128(randomString(16)), 'Decimal128(20)'))) SETTINGS max_threads = 1</query>
     <query>SELECT count() FROM zeros(2000000) WHERE NOT ignore(toString(reinterpret(reinterpretAsUInt128(randomString(16)), 'Decimal128(30)'))) SETTINGS max_threads = 1</query>
+    <!-- `Decimal128` with a scale of 18 and a whole part of 64 bits or more: the scales up to 19 keep their code. -->
+    <query>SELECT count() FROM zeros(10000000) WHERE NOT ignore(toString(reinterpret(reinterpretAsUInt128(randomString(16)), 'Decimal128(18)'))) SETTINGS max_threads = 1</query>
     <query>SELECT count() FROM zeros(50000) WHERE NOT ignore(toString(reinterpret(reinterpretAsUInt256(randomString(32)), 'Decimal256(40)'))) SETTINGS max_threads = 1</query>
     <query>SELECT count() FROM zeros(15000) WHERE NOT ignore(toString(reinterpret(reinterpretAsUInt256(randomString(32)), 'Decimal256(76)'))) SETTINGS max_threads = 1</query>
 
