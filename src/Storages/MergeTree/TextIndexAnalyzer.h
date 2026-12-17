@@ -2,8 +2,9 @@
 #include <Storages/MergeTree/MergeTreeIndexText.h>
 #include <Storages/MergeTree/MergeTreeIndexConditionText.h>
 #include <Storages/MergeTree/PostingListSegment.h>
-#include <absl/container/flat_hash_map.h>
-#include <absl/container/node_hash_map.h>
+#include <Common/AbslFlatHashMap.h>
+#include <Common/AbslFlatHashSet.h>
+#include <Common/AbslNodeHashMap.h>
 #include <mutex>
 
 namespace DB
@@ -84,7 +85,7 @@ public:
 
     [[nodiscard]] bool alwaysFalse() const { return always_false; }
     [[nodiscard]] const TokenToPostingsInfosMap & getAllTokenInfos() const { return all_token_infos; }
-    [[nodiscard]] const absl::flat_hash_set<String> & getMissingTokens() const { return missing_tokens; }
+    [[nodiscard]] const AbslFlatHashSet<String> & getMissingTokens() const { return missing_tokens; }
     [[nodiscard]] const QueryBuilder & getQueryBuilder(const TextSearchQuery & query) const;
 
     /// True if at least one active query still depends on this token.
@@ -118,7 +119,7 @@ public:
     void analyzeCardinalitiesAndBypassHints(double selectivity_threshold, size_t total_rows);
 
 private:
-    using QueryHashes = absl::flat_hash_set<UInt128>;
+    using QueryHashes = AbslFlatHashSet<UInt128>;
 
     /// Applies `operation` to every active query that references `token`,
     /// then cleans up `queries_by_token` for any query that just failed.
@@ -141,11 +142,11 @@ private:
 
     TextSearchMode global_search_mode;
     /// One builder per parsed query, keyed by the query's stable hash. Node map because `QueryBuilder` is not movable.
-    absl::node_hash_map<UInt128, QueryBuilder> query_builders;
+    AbslNodeHashMap<UInt128, QueryBuilder> query_builders;
     /// Active queries that still depend on a given token.
-    absl::flat_hash_map<String, QueryHashes> queries_by_token;
+    AbslFlatHashMap<String, QueryHashes> queries_by_token;
     /// Pattern queries grouped by their compiled regex; static for the analyzer's lifetime.
-    absl::flat_hash_map<const OptimizedRegularExpression *, QueryHashes> queries_by_pattern;
+    AbslFlatHashMap<const OptimizedRegularExpression *, QueryHashes> queries_by_pattern;
     std::vector<TextIndexDictionaryDFA::Cursor> pattern_cursors;
 
     /* Fields updated dynamically during text index analysis. */
@@ -154,9 +155,9 @@ private:
     /// Dictionary entries observed during the scan, keyed by token.
     TokenToPostingsInfosMap all_token_infos;
     /// Tokens looked up and not present in the dictionary.
-    absl::flat_hash_set<String> missing_tokens;
+    AbslFlatHashSet<String> missing_tokens;
     /// Tokens whose posting list has been added (embedded or read from disk).
-    absl::flat_hash_set<String> tokens_with_postings;
+    AbslFlatHashSet<String> tokens_with_postings;
     /// Row ranges still readable after the analysis of the primary key and prior skip indexes.
     std::optional<ReadableRows> readable_rows;
 };

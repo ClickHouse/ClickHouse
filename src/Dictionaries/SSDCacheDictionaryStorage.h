@@ -10,8 +10,8 @@
 #include <city.h>
 #include <fcntl.h>
 #include <sys/stat.h>
-#include <absl/container/flat_hash_map.h>
-#include <absl/container/flat_hash_set.h>
+#include <Common/AbslFlatHashMap.h>
+#include <Common/AbslFlatHashSet.h>
 #include <Common/ErrnoException.h>
 #include <Common/ProfileEvents.h>
 #include <Common/filesystemHelpers.h>
@@ -1142,9 +1142,9 @@ private:
         size_t fetched_columns_index = 0;
         size_t fetched_columns_index_without_default = 0;
 
-        using BlockIndexToKeysMap = absl::flat_hash_map<size_t, PaddedPODArray<KeyToBlockOffset>, DefaultHash<size_t>>;
+        using BlockIndexToKeysMap = AbslFlatHashMap<size_t, PaddedPODArray<KeyToBlockOffset>, DefaultHash<size_t>>;
         BlockIndexToKeysMap block_to_keys_map;
-        absl::flat_hash_set<size_t, DefaultHash<size_t>> unique_blocks_to_request;
+        AbslFlatHashSet<size_t, DefaultHash<size_t>> unique_blocks_to_request;
         PaddedPODArray<size_t> blocks_to_request;
 
         time_t strict_max_lifetime_seconds = static_cast<time_t>(configuration.strict_max_lifetime_seconds);
@@ -1456,7 +1456,7 @@ private:
                     PaddedPODArray<KeyType> keys_to_update;
                     current_memory_buffer_partition.readKeys(keys_to_update);
 
-                    absl::flat_hash_set<KeyType, DefaultHash<KeyType>> updated_keys;
+                    AbslFlatHashSet<KeyType, DefaultHash<KeyType>> updated_keys;
 
                     Int64 keys_to_update_size = static_cast<Int64>(keys_to_update.size());
 

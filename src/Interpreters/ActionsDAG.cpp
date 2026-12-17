@@ -55,7 +55,7 @@
 #include <Common/logger_useful.h>
 #include <DataTypes/DataTypeSet.h>
 
-#include <absl/container/flat_hash_map.h>
+#include <Common/AbslFlatHashMap.h>
 #include <absl/container/inlined_vector.h>
 
 
@@ -2116,7 +2116,7 @@ Block ActionsDAG::updateHeader(const Block & header) const
 
     {
         using inline_vector = absl::InlinedVector<size_t, 7>; // 64B, holding max 7 size_t elements inlined
-        absl::flat_hash_map<std::string_view, inline_vector> input_positions;
+        AbslFlatHashMap<std::string_view, inline_vector> input_positions;
 
         /// We insert from last to first in the inlinedVector so it's easier to pop_back matches later
         for (size_t pos = inputs.size(); pos != 0; pos--)
@@ -2170,7 +2170,7 @@ ActionsDAG::MatchedInputPositions ActionsDAG::matchInputNodesToHeader(const Node
     MatchedInputPositions result;
 
     using inline_vector = absl::InlinedVector<size_t, 7>;
-    absl::flat_hash_map<std::string_view, inline_vector> input_positions;
+    AbslFlatHashMap<std::string_view, inline_vector> input_positions;
 
     for (size_t pos = input_nodes.size(); pos != 0; pos--)
         input_positions[input_nodes[pos - 1]->result_name].emplace_back(pos - 1);

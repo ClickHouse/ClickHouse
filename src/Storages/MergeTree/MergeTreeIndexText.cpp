@@ -2828,7 +2828,7 @@ void MergeTreeIndexAggregatorText::addDocumentsFromMap(ColumnPtr column, size_t 
     /// buffer must be padded: PaddedPODArray is, std::string is not.
     PaddedPODArray<UInt8> token;
     /// Keys already seen in this row; drives `is_duplicate`. See ITokenizer.h.
-    absl::flat_hash_set<std::string_view> keys_in_row;
+    AbslFlatHashSet<std::string_view> keys_in_row;
 
     for (size_t i = start_row; i < start_row + rows_read; ++i)
     {

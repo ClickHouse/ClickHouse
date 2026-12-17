@@ -11,7 +11,8 @@
 #include <Storages/MergeTree/TextIndexPhraseSearch.h>
 #include <Interpreters/ExpressionActions.h>
 
-#include <absl/container/flat_hash_map.h>
+#include <Common/AbslFlatHashMap.h>
+#include <Common/AbslBTreeMap.h>
 #include <roaring/roaring.hh>
 
 namespace DB
@@ -20,7 +21,7 @@ namespace DB
 class TextIndexAnalyzer;
 class MergeTreeIndexConditionText;
 
-using PostingsBlocksMap = absl::flat_hash_map<std::string_view, absl::btree_map<size_t, PostingListPtr>>;
+using PostingsBlocksMap = AbslFlatHashMap<std::string_view, AbslBTreeMap<size_t, PostingListPtr>>;
 
 /// A part of "direct read from text index" optimization.
 /// This reader fills virtual columns for text search filters
@@ -158,12 +159,12 @@ private:
     NamesAndTypesList fallback_columns_list;
     /// Per-virtual-column compiled expression of the original search predicate.
     /// Executed on the physical columns when use_fallback[i] is true.
-    absl::flat_hash_map<String, ExpressionActionsPtr> fallback_expressions;
+    AbslFlatHashMap<String, ExpressionActionsPtr> fallback_expressions;
     /// Per-virtual-column flag: true if this column's query was abandoned during the scan
     /// and the predicate must be evaluated directly via fallback_expressions.
     std::vector<bool> use_fallback;
     /// A separate stream is created for each token to read postings blocks continuously without additional seeks.
-    absl::flat_hash_map<std::string_view, std::unique_ptr<MergeTreeReaderStream>> postings_streams;
+    AbslFlatHashMap<std::string_view, std::unique_ptr<MergeTreeReaderStream>> postings_streams;
 
     /// The position data (.pos file), of which a stream is opened for each token of a phrase query. Empty if the part has no positions.
     std::optional<TextIndexPositionsFile> positions_file;

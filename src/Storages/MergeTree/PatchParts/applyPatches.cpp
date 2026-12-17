@@ -19,7 +19,7 @@
 #include <Common/SipHash.h>
 #include <Common/logger_useful.h>
 #include <Core/Names.h>
-#include <absl/container/flat_hash_map.h>
+#include <Common/AbslFlatHashMap.h>
 #include <base/types.h>
 #include <algorithm>
 #include <optional>
@@ -445,7 +445,7 @@ struct RunEntry
 struct EqualRunScratch
 {
     /// Identities need a mixing hash: absl takes the control tag from the top bits of the hash.
-    absl::flat_hash_map<UInt128, UInt32, UInt128Hash> run_map;
+    AbslFlatHashMap<UInt128, UInt32, UInt128Hash> run_map;
     PaddedPODArray<RunEntry> run_entries;
     /// Rows [first, second) of each cursor in the run that may match a main row.
     VectorWithMemoryTracking<std::pair<size_t, size_t>> patch_ranges;
@@ -788,7 +788,7 @@ std::vector<PatchIndicesPtr> applyPatchesMergeOnKey(const Block & result_block, 
     BlockCursor result_cursor(sorting_key_block, sorting_key);
 
     PatchIndicesGroups indices_groups;
-    absl::flat_hash_map<UInt128, size_t, UInt128TrivialHash> group_index_by_columns;
+    AbslFlatHashMap<UInt128, size_t, UInt128TrivialHash> group_index_by_columns;
     std::vector<Block> patch_blocks; // Keeps columns referenced by cursors alive.
     std::vector<BlockCursor> cursors;
 

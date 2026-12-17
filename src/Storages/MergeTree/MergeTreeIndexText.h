@@ -16,9 +16,9 @@
 #include <Storages/MergeTree/TextIndexPositionCodec.h>
 #include <Formats/MarkInCompressedFile.h>
 
-#include <absl/container/btree_map.h>
-#include <absl/container/flat_hash_map.h>
-#include <absl/container/flat_hash_set.h>
+#include <Common/AbslBTreeMap.h>
+#include <Common/AbslFlatHashMap.h>
+#include <Common/AbslFlatHashSet.h>
 #include <base/defines.h>
 #include <base/types.h>
 #include <base/PackedStringRef.h>
@@ -366,7 +366,7 @@ struct TokenPostingsInfo
 };
 
 using TokenPostingsInfoPtr = std::shared_ptr<TokenPostingsInfo>;
-using TokenToPostingsInfosMap = absl::flat_hash_map<String, TokenPostingsInfoPtr>;
+using TokenToPostingsInfosMap = AbslFlatHashMap<String, TokenPostingsInfoPtr>;
 
 struct DictionaryBlock
 {
@@ -501,7 +501,7 @@ struct TextIndexSerialization
     static DictionaryBlock deserializeDictionaryBlock(ReadBuffer & istr, bool with_postings);
 };
 
-using TokenToPostingsMap = absl::flat_hash_map<String, PostingListPtr>;
+using TokenToPostingsMap = AbslFlatHashMap<String, PostingListPtr>;
 
 class TextIndexAnalyzer;
 
