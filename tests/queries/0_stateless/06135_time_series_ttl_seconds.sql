@@ -74,3 +74,29 @@ SELECT metric_name, arrayMap(x -> x.2, samples) FROM ts FINAL ORDER BY metric_na
 SELECT metric_name FROM timeSeriesTags({CLICKHOUSE_DATABASE:Identifier}.ts) GROUP BY metric_name ORDER BY metric_name;
 
 DROP TABLE ts;
+
+SELECT '-- 100-year retention on version 13 keeps live samples and tags';
+CREATE TABLE ts ENGINE = TimeSeries
+SETTINGS version = 13, ttl_seconds = 3153600000, recent_samples_ttl_seconds = 0;
+
+INSERT INTO ts (metric_name, tags, samples) VALUES ('live', {'job': 'test'}, [(now64(3), 1.0)]);
+
+OPTIMIZE TABLE ts FINAL;
+
+SELECT (SELECT count() FROM timeSeriesSamples({CLICKHOUSE_DATABASE:Identifier}.ts)),
+       (SELECT count() FROM timeSeriesTags({CLICKHOUSE_DATABASE:Identifier}.ts));
+
+DROP TABLE ts;
+
+SELECT '-- 100-year retention on default version keeps live samples and tags';
+CREATE TABLE ts ENGINE = TimeSeries
+SETTINGS ttl_seconds = 3153600000, recent_samples_ttl_seconds = 0;
+
+INSERT INTO ts (metric_name, tags, samples) VALUES ('live', {'job': 'test'}, [(now64(3), 1.0)]);
+
+OPTIMIZE TABLE ts FINAL;
+
+SELECT (SELECT count() FROM timeSeriesSamples({CLICKHOUSE_DATABASE:Identifier}.ts)),
+       (SELECT count() FROM timeSeriesTags({CLICKHOUSE_DATABASE:Identifier}.ts));
+
+DROP TABLE ts;

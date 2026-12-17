@@ -750,7 +750,10 @@ namespace
             ttl_seconds += bucket_step_seconds;
         return makeASTOperator(
             "plus",
-            makeASTFunction("toDateTime", make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Bucket)),
+            makeASTFunction("toDateTime64",
+                make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Bucket),
+                make_intrusive<ASTLiteral>(static_cast<UInt64>(0)),
+                make_intrusive<ASTLiteral>(String{"UTC"})),
             makeASTFunction("toIntervalSecond", make_intrusive<ASTLiteral>(ttl_seconds)));
     }
 
@@ -776,13 +779,17 @@ namespace
     ASTPtr getRecentSamplesTTLFromSettings(const TimeSeriesSettings & settings)
     {
         UInt64 ttl_seconds = settings[TimeSeriesSetting::recent_samples_ttl_seconds];
+        ASTPtr time;
         if (settings.hasBucketedSamples())
-            return makeBucketTTLExpression(
-                ttl_seconds,
-                settings[TimeSeriesSetting::recent_samples_bucket_step_seconds],
-                settings.hasEndInclusiveBuckets());
-
-        ASTPtr time = makeASTFunction("toDateTime", make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Timestamp));
+        {
+            if (!settings.hasEndInclusiveBuckets())
+                ttl_seconds += settings[TimeSeriesSetting::recent_samples_bucket_step_seconds];
+            time = makeASTFunction("toDateTime", make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Bucket));
+        }
+        else
+        {
+            time = makeASTFunction("toDateTime", make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Timestamp));
+        }
         return makeASTOperator("plus", std::move(time), makeASTFunction("toIntervalSecond", make_intrusive<ASTLiteral>(ttl_seconds)));
     }
 

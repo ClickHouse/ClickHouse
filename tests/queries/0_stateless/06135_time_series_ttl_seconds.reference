@@ -1,6 +1,6 @@
 -- generated TTL and ttl_only_drop_parts on samples and tags
-samples	toDateTime(bucket) + toIntervalSecond(2592000)	1
-tags	toDateTime(bucket) + toIntervalSecond(2592000)	1
+samples	toDateTime64(bucket, 0, \'UTC\') + toIntervalSecond(2592000)	1
+tags	toDateTime64(bucket, 0, \'UTC\') + toIntervalSecond(2592000)	1
 -- ttl_seconds cannot be altered after CREATE and requires version >= 13
 -- expired parts of both samples and tags are dropped
 samples	2
@@ -17,3 +17,7 @@ recent_only	[30]
 -- UInt32 timestamps
 new_u32	[2]
 new_u32
+-- 100-year retention on version 13 keeps live samples and tags
+1	1
+-- 100-year retention on default version keeps live samples and tags
+1	1
