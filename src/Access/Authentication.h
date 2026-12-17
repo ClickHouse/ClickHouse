@@ -15,7 +15,6 @@ namespace ErrorCodes
 
 class Credentials;
 class ExternalAuthenticators;
-class OneTimePasswordUsageTracker;
 class SettingsChanges;
 
 /// TODO: Try to move this checking to Credentials.
@@ -43,11 +42,7 @@ struct Authentication
     /// of the codes (RFC 6238, Section 5.2). Returns false if the code has already been used before.
     /// Must be called exactly once after the whole authentication succeeds, so that a failed attempt
     /// (e.g. a wrong password combined with a valid code) cannot consume the code.
-    static bool consumeOneTimePassword(
-        const Credentials & credentials,
-        const String & user_name,
-        const AuthenticationData & authentication_method,
-        OneTimePasswordUsageTracker & usage_tracker);
+    static bool consumeOneTimePassword(const Credentials & credentials, const AuthenticationData & authentication_method);
 
     /** The `mysql_native_password` auth response (`MySQLNative41Credentials`) is a hash of the password alone, so it can be
       * verified only against `plaintext_password` and `double_sha1_password` methods, and it cannot carry a one-time password.
@@ -63,11 +58,6 @@ struct Authentication
       */
     static bool mysqlNative41CannotVerify(const AuthenticationData & authentication_method);
 
-    /// Whether this authentication method accepts an empty password, judged by its password hash or by the absence of a password,
-    /// with the same checks as a login. Ignores `VALID UNTIL`. Methods verified by an external system (LDAP, HTTP, Kerberos, JWT)
-    /// and key- or certificate-based methods do not count, nor do methods with a one-time password, which is a secret on its own.
-    static bool acceptsEmptyPassword(const AuthenticationData & authentication_method);
-
     // A signaling class used to communicate requirements for credentials.
     template <typename CredentialsType>
     class Require : public Exception
@@ -77,7 +67,7 @@ struct Authentication
         const String & getRealm() const;
 
         Require * clone() const override { return new Require(*this); }
-        void rethrow() const override { throw *this; } /// NOLINT(bugprone-exception-copy-constructor-throws,cert-err60-cpp)
+        void rethrow() const override { throw *this; } /// NOLINT(cert-err60-cpp)
 
     private:
         const String realm;

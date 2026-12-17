@@ -3,7 +3,6 @@
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>
-#include <DataTypes/Serializations/ISerialization.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/WriteBufferFromString.h>
 #include <Common/Exception.h>
@@ -68,8 +67,8 @@ ColumnPtr deserialize(const DataTypePtr & type, const Streams & streams, size_t 
     settings.native_format = false;
     ISerialization::DeserializeBinaryBulkStatePtr state;
     serialization->deserializeBinaryBulkStatePrefix(settings, state, nullptr);
-    auto column = type->createColumn();
-    serialization->deserializeBinaryBulkWithMultipleStreams(*column, rows, settings, state, nullptr);
+    ColumnPtr column = type->createColumn();
+    serialization->deserializeBinaryBulkWithMultipleStreams(column, 0, rows, settings, state, nullptr);
     return column;
 }
 
@@ -93,8 +92,8 @@ void forEachCase(Check && check)
 {
     for (bool nullable : {false, true})
     {
-        DataTypePtr inner = nullable ? makeNullable(make_intrusive<DataTypeUInt64>()) : make_intrusive<DataTypeString>();
-        auto type = make_intrusive<DataTypeLowCardinality>(inner);
+        DataTypePtr inner = nullable ? makeNullable(std::make_shared<DataTypeUInt64>()) : std::make_shared<DataTypeString>();
+        auto type = std::make_shared<DataTypeLowCardinality>(inner);
         auto column = type->createColumn();
         for (size_t i = 0; i < 20; ++i)
         {
