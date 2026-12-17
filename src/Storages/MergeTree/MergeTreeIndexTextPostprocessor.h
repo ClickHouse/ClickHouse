@@ -59,6 +59,9 @@ public:
 
     [[nodiscard]] bool hasActions() const { return actions.has_value(); }
 
+    /// The postprocessor is `lower`, `upper`, `lowerUTF8` or `upperUTF8` applied directly to the index column: every token survives it.
+    [[nodiscard]] bool isCaseConversion() const { return is_case_conversion; }
+
     /// Non-null when the postprocessor is an `if`/`multiIf(token IN/NOT IN (<string literals>), '', token)`
     /// filter, enabling the fast path (drop decided per distinct token, dropped tokens build no postings).
     [[nodiscard]] const MergeTreeIndexTextInlineFilter * getInlineFilter() const { return inline_filter ? &*inline_filter : nullptr; }
@@ -85,6 +88,7 @@ private:
     DataTypePtr string_type;
     /// Set when the filter is an `IN`/`NOT IN` over string literals; enables the drop fast path.
     std::optional<MergeTreeIndexTextInlineFilter> inline_filter;
+    bool is_case_conversion = false;
 };
 
 }

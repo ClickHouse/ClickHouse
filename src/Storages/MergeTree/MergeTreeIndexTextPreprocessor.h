@@ -33,6 +33,10 @@ public:
 
     [[nodiscard]] bool isASCIILowerOrUpper() const { return is_ascii_lower_or_upper; }
 
+    /// The preprocessor is `lower`, `upper`, `lowerUTF8` or `upperUTF8` applied directly to the index column: it keeps
+    /// every token of the text, possibly split and in another case.
+    [[nodiscard]] bool isCaseConversion() const { return is_case_conversion; }
+
     /// Copy of the index expression; for an `Array` index the analysis that builds `original_actions` rewrites it in place.
     [[nodiscard]] const ASTPtr & getIndexExpressionAST() const { return index_expression_ast; }
 
@@ -40,6 +44,8 @@ private:
     /// True only when the preprocessor is exactly lower/upper applied directly to the index column
     /// (no nested transformations, and not the UTF-8 variants).
     bool is_ascii_lower_or_upper = false;
+    /// Also for the UTF-8 variants: a token looked up in the index is still found after them.
+    bool is_case_conversion = false;
     /// The name of the column on which the index is defined.
     String index_column_name;
     /// The type of the column on which the index is defined.

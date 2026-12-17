@@ -158,6 +158,7 @@ public:
         MergeTreeIndexTextPostprocessorPtr postprocessor_,
         bool has_positions_,
         IsShadowingColumn is_column_shadowing_map_subcolumn_,
+        IsShadowingJSONSubcolumn is_shadowing_json_subcolumn_,
         JSONIndexArgumentTypes json_argument_types_,
         TextIndexAutomatonBudgetPtr automaton_budget_ = nullptr);
 
@@ -250,6 +251,17 @@ private:
         RPNElement & out,
         bool ascii_case_folding = false) const;
 
+    /// `undeclared_json_path`: the needle is looked up for a text conversion of an undeclared JSON path.
+    bool buildFunctionNode(
+        const RPNBuilderFunctionTreeNode & function_node,
+        const String & function_name,
+        const RPNBuilderTreeNode & argument_node,
+        DataTypePtr value_type,
+        Field value_field,
+        RPNElement & out,
+        bool ascii_case_folding,
+        bool & undeclared_json_path) const;
+
     /// `position(s, 'x') > 0` and similar checks, handled as `s LIKE '%x%'`.
     bool traverseSubstringOccurrenceNode(const RPNBuilderFunctionTreeNode & function_node, RPNElement & out) const;
 
@@ -324,6 +336,7 @@ private:
     std::optional<size_t> indexed_fixed_string_size;
     std::optional<String> normalized_index_column_name;
     IsShadowingColumn is_column_shadowing_map_subcolumn;
+    IsShadowingJSONSubcolumn is_shadowing_json_subcolumn;
     /// A private clone of the index tokenizer when it is stateful, so concurrent conditions do not
     /// share mutable parsing state; null otherwise.
     std::shared_ptr<const ITokenizer> owned_tokenizer;
