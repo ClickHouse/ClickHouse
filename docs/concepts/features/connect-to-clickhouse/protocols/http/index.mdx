@@ -696,7 +696,13 @@ echo 'SELECT 1' | curl 'http://user:password@localhost:8123/' -d @-
 2. In the `user` and `password` URL parameters
 
 <Warning>
-We don't recommend using this method as the parameter might be logged by web proxy and cached in the browser
+We don't recommend using this method. The password is part of the URL, so it can be:
+
+- logged by a web proxy and cached in the browser;
+- returned by [`currentRequestURL`](/reference/functions/regular-functions/other-functions#currentRequestURL), including in a [`CREATE HANDLER`](/reference/statements/create/handler) handler that another user defined;
+- sent to the remote servers that the query connects to.
+
+Use HTTP Basic Authentication or the `X-ClickHouse-User` and `X-ClickHouse-Key` headers instead.
 </Warning>
 
 For example:
