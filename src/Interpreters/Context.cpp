@@ -9221,6 +9221,14 @@ StoragePolicyPtr Context::getOrCreateStoragePolicy(const String & name, StorageP
     return storage_policy;
 }
 
+void Context::addOrReplaceTemporaryStoragePolicy(StoragePolicyPtr storage_policy) const
+{
+    std::lock_guard lock(shared->storage_policies_mutex);
+
+    auto storage_policy_selector = getStoragePolicySelector(lock);
+    const_cast<StoragePolicySelector *>(storage_policy_selector.get())->addOrReplaceTemporary(std::move(storage_policy));
+}
+
 DisksMap Context::getDisksMap() const
 {
     std::lock_guard lock(shared->storage_policies_mutex);

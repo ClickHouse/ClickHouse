@@ -3,13 +3,14 @@
 #include <IO/Deflate/CPUFeatures.h>
 
 #include <base/defines.h>
+#include <base/simd.h>
 #include <base/unaligned.h>
 
 #include <algorithm>
 #include <array>
 #include <cstddef>
 
-#if defined(__aarch64__) && defined(__ARM_NEON)
+#if CH_SIMD_ARM
 #    include <arm_neon.h>
 #    if defined(__ARM_FEATURE_CRC32)
 #        include <arm_acle.h>
@@ -1327,7 +1328,7 @@ ALWAYS_INLINE UInt32 adler32Bytes(UInt32 adler, const UInt8 * p, size_t size)
 }
 
 
-#if defined(__aarch64__) && defined(__ARM_NEON) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+#if CH_SIMD_ARM && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
 
 /** The implementation for AArch64 with NEON.
   *
