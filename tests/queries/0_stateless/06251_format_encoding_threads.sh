@@ -23,14 +23,14 @@ ${CLICKHOUSE_LOCAL} --max_threads 64 -q "
     SELECT count(), sum(number) FROM file('${DIR}/many/*.vortex', Vortex)"
 
 # With one thread nothing goes to a thread pool.
-for format in Parquet Arrow Vortex; do
+for format in Parquet Vortex; do
     ${CLICKHOUSE_LOCAL} --max_threads 1 -q "
         SELECT number, toString(number) FROM numbers(1000000) INTO OUTFILE '${DIR}/one_thread.${format}' FORMAT ${format};
         SELECT '${format}', sum(value) FROM system.events WHERE event = 'LocalThreadPoolJobs'"
 done
 
 # A query has at most `max_threads` threads of the pipeline and `max_threads` threads of the formats.
-for format in Parquet Arrow Vortex; do
+for format in Parquet Vortex; do
     ${CLICKHOUSE_CLIENT} --query_id "${U}_${format}_many" -q "
         INSERT INTO FUNCTION file('${U}/${format}/{_partition_id}', ${format}) PARTITION BY number % 100
             SELECT number, toString(number) AS s FROM numbers(1000000)

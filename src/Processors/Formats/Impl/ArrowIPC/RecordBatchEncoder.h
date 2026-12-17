@@ -14,12 +14,6 @@
 
 #include <optional>
 
-namespace DB
-{
-class FormatEncodingRunner;
-using FormatEncodingRunnerPtr = std::shared_ptr<FormatEncodingRunner>;
-}
-
 namespace DB::ArrowIPC
 {
 
@@ -30,11 +24,7 @@ namespace DB::ArrowIPC
 class RecordBatchEncoder
 {
 public:
-    /// Without `encoding_runner_` the calling thread compresses the buffers alone.
-    explicit RecordBatchEncoder(const FormatSettings & settings_, FormatEncodingRunnerPtr encoding_runner_ = nullptr)
-        : settings(settings_), encoding_runner(std::move(encoding_runner_))
-    {
-    }
+    explicit RecordBatchEncoder(const FormatSettings & settings_) : settings(settings_) { }
 
     struct EncodedBatch
     {
@@ -88,7 +78,6 @@ private:
     void appendOffsets(IColumn::OffsetsView ch_offsets, size_t begin, size_t end);
 
     const FormatSettings & settings;
-    FormatEncodingRunnerPtr encoding_runner;
     VectorWithMemoryTracking<flatbuf::FieldNode> nodes;
     VectorWithMemoryTracking<flatbuf::Buffer> buffers;
     PODArray<char> body;

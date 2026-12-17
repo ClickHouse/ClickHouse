@@ -131,11 +131,7 @@ size_t countDictionaries(const ArrowIPC::DictPlan & plan)
 }
 
 ArrowIPCBlockOutputFormat::ArrowIPCBlockOutputFormat(
-    WriteBuffer & out_,
-    SharedHeader header_,
-    bool stream_,
-    const FormatSettings & format_settings_,
-    FormatEncodingRunnerPtr encoding_runner_)
+    WriteBuffer & out_, SharedHeader header_, bool stream_, const FormatSettings & format_settings_)
     : IOutputFormat(header_, out_), stream(stream_), format_settings(format_settings_)
 {
     const Block & header = *header_;
@@ -147,7 +143,7 @@ ArrowIPCBlockOutputFormat::ArrowIPCBlockOutputFormat(
         column_types.push_back(column.type);
     }
     message_writer.emplace(out);
-    encoder = std::make_unique<ArrowIPC::RecordBatchEncoder>(format_settings, std::move(encoding_runner_));
+    encoder = std::make_unique<ArrowIPC::RecordBatchEncoder>(format_settings);
 
     column_dict_plans = ArrowIPC::assignOutputDictionaries(column_types, format_settings);
     size_t num_dictionaries = 0;
@@ -488,31 +484,27 @@ void ArrowIPCBlockOutputFormat::resetFormatterImpl()
 void registerOutputFormatArrow(FormatFactory & factory);
 void registerOutputFormatArrow(FormatFactory & factory)
 {
-    factory.registerOutputFormatWithEncodingRunner(
+    factory.registerOutputFormat(
         "Arrow",
         [](WriteBuffer & buf,
            const Block & sample,
            const FormatSettings & format_settings,
-           FormatFilterInfoPtr /*format_filter_info*/,
-           FormatEncodingRunnerPtr encoding_runner) -> OutputFormatPtr
+           FormatFilterInfoPtr /*format_filter_info*/) -> OutputFormatPtr
         {
-            return std::make_shared<ArrowIPCBlockOutputFormat>(
-                buf, std::make_shared<const Block>(sample), false, format_settings, std::move(encoding_runner));
+            return std::make_shared<ArrowIPCBlockOutputFormat>(buf, std::make_shared<const Block>(sample), false, format_settings);
         });
     factory.markFormatHasNoAppendSupport("Arrow");
     factory.markOutputFormatNotTTYFriendly("Arrow");
     factory.setContentType("Arrow", "application/octet-stream");
 
-    factory.registerOutputFormatWithEncodingRunner(
+    factory.registerOutputFormat(
         "ArrowStream",
         [](WriteBuffer & buf,
            const Block & sample,
            const FormatSettings & format_settings,
-           FormatFilterInfoPtr /*format_filter_info*/,
-           FormatEncodingRunnerPtr encoding_runner) -> OutputFormatPtr
+           FormatFilterInfoPtr /*format_filter_info*/) -> OutputFormatPtr
         {
-            return std::make_shared<ArrowIPCBlockOutputFormat>(
-                buf, std::make_shared<const Block>(sample), true, format_settings, std::move(encoding_runner));
+            return std::make_shared<ArrowIPCBlockOutputFormat>(buf, std::make_shared<const Block>(sample), true, format_settings);
         });
     factory.markFormatHasNoAppendSupport("ArrowStream");
     factory.markOutputFormatPrefersLargeBlocks("ArrowStream");

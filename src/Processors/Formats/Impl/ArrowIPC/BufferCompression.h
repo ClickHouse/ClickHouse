@@ -11,11 +11,6 @@
 #include <vector>
 #include <base/sanitizer_defs.h>
 
-namespace DB
-{
-class FormatEncodingRunner;
-}
-
 namespace DB::ArrowIPC
 {
 
@@ -67,13 +62,12 @@ private:
     void * lz4_ctx = nullptr;
 };
 
-/// Compresses each input buffer independently into `out[i]`, in the calling thread and in the threads
-/// of `encoding_runner` when the work is large enough (empty inputs yield empty outputs). Mirrors the Apache
+/// Compresses each input buffer independently into `out[i]`, in parallel across the shared format
+/// thread pool when the work is large enough (empty inputs yield empty outputs). Mirrors the Apache
 /// Arrow writer, whose codec is multi-threaded; compression CPU is the dominant cost here.
 void compressBuffersParallel(
     CompressionCodec codec, int level,
-    const VectorWithMemoryTracking<std::pair<const char *, size_t>> & inputs, VectorWithMemoryTracking<PODArray<char>> & out,
-    FormatEncodingRunner * encoding_runner);
+    const VectorWithMemoryTracking<std::pair<const char *, size_t>> & inputs, VectorWithMemoryTracking<PODArray<char>> & out);
 
 /// One buffer to decompress into a pre-sized destination slot.
 struct DecompressJob

@@ -873,7 +873,7 @@ RecordBatchEncoder::EncodedBatch RecordBatchEncoder::encode(
         result.nodes = std::move(nodes);
 
         /// Compress every (non-empty) buffer independently. Like the Apache Arrow writer, do this in
-        /// parallel across the threads of `encoding_runner` — compression CPU dominates here. The body is
+        /// parallel across the shared format thread pool — compression CPU dominates here. The body is
         /// then assembled sequentially (each buffer: an 8-byte little-endian uncompressed length, then
         /// the compressed bytes; or, if compression does not shrink it, the raw bytes with a -1 prefix).
         const size_t n = buffers.size();
@@ -881,7 +881,7 @@ RecordBatchEncoder::EncodedBatch RecordBatchEncoder::encode(
         for (size_t i = 0; i < n; ++i)
             inputs[i] = {body.data() + buffers[i].offset(), static_cast<size_t>(buffers[i].length())};
         VectorWithMemoryTracking<PODArray<char>> compressed(n);
-        compressBuffersParallel(codec, level, inputs, compressed, encoding_runner.get());
+        compressBuffersParallel(codec, level, inputs, compressed);
 
         for (size_t i = 0; i < n; ++i)
         {

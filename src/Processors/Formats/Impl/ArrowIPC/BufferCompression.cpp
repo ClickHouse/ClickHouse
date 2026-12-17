@@ -5,13 +5,9 @@
 #include <Common/Exception.h>
 #include <Common/threadPoolCallbackRunner.h>
 #include <Common/setThreadName.h>
-#include <Formats/FormatEncodingRunner.h>
-#include <Formats/FormatEncodingWorkers.h>
 #include <IO/SharedThreadPools.h>
 #include <algorithm>
-#include <atomic>
 #include <cstring>
-#include <functional>
 
 /// For `ZSTD_findDecompressedSize`, which `zstd.h` exposes only to static linkers.
 #define ZSTD_STATIC_LINKING_ONLY
@@ -329,40 +325,22 @@ void runInGroups(size_t count, size_t total_bytes, F && body)
 
 void compressBuffersParallel(
     CompressionCodec codec, int level,
-    const VectorWithMemoryTracking<std::pair<const char *, size_t>> & inputs, VectorWithMemoryTracking<PODArray<char>> & out,
-    FormatEncodingRunner * encoding_runner)
+    const VectorWithMemoryTracking<std::pair<const char *, size_t>> & inputs, VectorWithMemoryTracking<PODArray<char>> & out)
 {
-    const size_t count = inputs.size();
-    out.resize(count);
+    out.resize(inputs.size());
     size_t total_bytes = 0;
     for (const auto & in : inputs)
         total_bytes += in.second;
 
-    /// Every thread takes the next buffer until none is left.
-    std::atomic<size_t> next_buffer{0};
-    auto compress = [&]
+    runInGroups(inputs.size(), total_bytes, [&](size_t lo, size_t hi)
     {
-        Compressor compressor; /// A codec context is not thread-safe, so each thread has its own.
-        for (size_t i = next_buffer.fetch_add(1); i < count; i = next_buffer.fetch_add(1))
+        Compressor compressor; /// codec contexts are not thread-safe: one per group
+        for (size_t i = lo; i < hi; ++i)
         {
             if (inputs[i].second > 0)
                 out[i] = compressor.compress(codec, inputs[i].first, inputs[i].second, level);
         }
-    };
-
-    /// The calling thread is one of the threads.
-    const size_t threads = encoding_runner ? std::min(count, encoding_runner->maxThreads()) : 1;
-    if (threads <= 1 || total_bytes < MIN_BYTES_FOR_PARALLEL)
-    {
-        compress();
-        return;
-    }
-
-    FormatEncodingWorkers workers(*encoding_runner, threads - 1, std::ref(compress));
-    workers.wake(threads - 1);
-    compress();
-    workers.stop();
-    workers.rethrowException();
+    });
 }
 
 void decompressBuffersParallel(CompressionCodec codec, const VectorWithMemoryTracking<DecompressJob> & jobs)
