@@ -280,7 +280,7 @@ public:
         return Aggregator{Base::window, Base::grid_ticks_per_second, Base::column_to_grid_multiplier};
     }
 
-    StatePtr createStreamingState(Limits limits) const override
+    [[nodiscard]] StatePtr createStreamingState(Limits limits) const override
     {
         auto owner = this->weak_from_this().lock();
         if (!owner)

@@ -525,11 +525,11 @@ TEST(TimeSeriesRateToGridStreaming, OverlappingChunksAcrossExternalBucketLayouts
             auto [ts, values] = makeFlatColumns(samples);
             auto [other_ts, other_values] = makeFlatColumns(overlap);
             /// Multiple sorted chunks in the same grid bucket, then an overlapping part.
-            streaming->addRawSamples(*state, *ts, *values, 0, 256);
-            streaming->addRawSamples(*state, *ts, *values, 256, split);
-            streaming->addRawSamples(*state, *other_ts, *other_values, 0, overlap.size());
+            streaming->addRawSamples(*state, *ts, *values, 0, 256, true);
+            streaming->addRawSamples(*state, *ts, *values, 256, split, true);
+            streaming->addRawSamples(*state, *other_ts, *other_values, 0, overlap.size(), true);
             streaming->finishExternalBucket(*state);
-            streaming->addRawSamples(*state, *ts, *values, split, samples.size());
+            streaming->addRawSamples(*state, *ts, *values, split, samples.size(), true);
             streaming->finishExternalBucket(*state);
             auto result = fn->getResultType()->createColumn();
             streaming->insertStreamingResultInto(*state, *result);
@@ -560,7 +560,7 @@ TEST(TimeSeriesRateToGridStreaming, GapsAndStaleOnlyBucketsDoNotConsumeTheBucket
     for (size_t limit : {size_t{2}, samples.size()})
     {
         auto state = streaming->createStreamingState({samples.size(), limit});
-        streaming->addRawSamples(*state, *ts, *values, 0, samples.size());
+        streaming->addRawSamples(*state, *ts, *values, 0, samples.size(), true);
         streaming->finishExternalBucket(*state);
         auto out = fn->getResultType()->createColumn();
         streaming->insertStreamingResultInto(*state, *out);
@@ -650,7 +650,7 @@ TEST(TimeSeriesRateToGridStreaming, PerSeriesLimitsBeforeFilteringAndCompaction)
     {
         try
         {
-            streaming->addRawSamples(state, *ts, *values, begin, end);
+            streaming->addRawSamples(state, *ts, *values, begin, end, true);
             FAIL() << "Expected a per-series limit failure";
         }
         catch (const Exception & e)
@@ -660,10 +660,10 @@ TEST(TimeSeriesRateToGridStreaming, PerSeriesLimitsBeforeFilteringAndCompaction)
     };
 
     auto state = streaming->createStreamingState({5, 1});
-    streaming->addRawSamples(*state, *ts, *values, 0, 3);
-    streaming->addRawSamples(*state, *ts, *values, 3, 4);
+    streaming->addRawSamples(*state, *ts, *values, 0, 3, true);
+    streaming->addRawSamples(*state, *ts, *values, 3, 4, true);
     streaming->finishExternalBucket(*state);
-    streaming->addRawSamples(*state, *ts, *values, 4, 5);
+    streaming->addRawSamples(*state, *ts, *values, 4, 5, true);
     streaming->finishExternalBucket(*state);
     streaming->insertStreamingResultInto(*state, *out);
     const auto expected = evaluateMaterialized<UInt32, Float64>(fn, {{{60, 2.0}, {80, 4.0}}}, true);
@@ -672,29 +672,29 @@ TEST(TimeSeriesRateToGridStreaming, PerSeriesLimitsBeforeFilteringAndCompaction)
 
     streaming->resetStreamingState(*state);
     expect_rejected(*state, 4, 6); /// A new index in the middle of a chunk.
-    expectLogicalError([&] { streaming->addRawSamples(*state, *ts, *values, 0, 0); });
+    expectLogicalError([&] { streaming->addRawSamples(*state, *ts, *values, 0, 0, true); });
     expectLogicalError([&] { streaming->finishExternalBucket(*state); });
     expectLogicalError([&] { streaming->insertStreamingResultInto(*state, *out); });
     EXPECT_EQ(out->size(), 1u);
     streaming->resetStreamingState(*state);
-    streaming->addRawSamples(*state, *ts, *values, 0, 5);
+    streaming->addRawSamples(*state, *ts, *values, 0, 5, true);
     streaming->finishExternalBucket(*state);
     streaming->insertStreamingResultInto(*state, *out);
     expectGridBitIdentical(extractGridRow(*out, 1), extractGridRow(*expected));
 
     auto no_input = streaming->createStreamingState({0, 1});
-    streaming->addRawSamples(*no_input, *ts, *values, 0, 0);
+    streaming->addRawSamples(*no_input, *ts, *values, 0, 0, true);
     expect_rejected(*no_input, 0, 1);
     auto no_buckets = streaming->createStreamingState({5, 0});
-    streaming->addRawSamples(*no_buckets, *ts, *values, 0, 2);
+    streaming->addRawSamples(*no_buckets, *ts, *values, 0, 2, true);
     streaming->finishExternalBucket(*no_buckets);
     expect_rejected(*no_buckets, 2, 3);
 
     /// Distinct grid indices must not conceal backwards external buckets.
     auto backwards = streaming->createStreamingState({2, 2});
-    streaming->addRawSamples(*backwards, *ts, *values, 5, 6);
+    streaming->addRawSamples(*backwards, *ts, *values, 5, 6, true);
     streaming->finishExternalBucket(*backwards);
-    streaming->addRawSamples(*backwards, *ts, *values, 4, 5);
+    streaming->addRawSamples(*backwards, *ts, *values, 4, 5, true);
     try
     {
         streaming->finishExternalBucket(*backwards);
@@ -722,11 +722,11 @@ TEST(TimeSeriesRateToGridStreaming, LongWindowBucketLimitAndReuseAfterLargeSerie
         samples.push_back({t, static_cast<Float64>(t)});
     auto [ts, values] = makeFlatColumns(samples);
     auto limited = streaming->createStreamingState({samples.size(), 2});
-    streaming->addRawSamples(*limited, *ts, *values, 0, 2);
+    streaming->addRawSamples(*limited, *ts, *values, 0, 2, true);
     streaming->finishExternalBucket(*limited);
     try
     {
-        streaming->addRawSamples(*limited, *ts, *values, 2, 3);
+        streaming->addRawSamples(*limited, *ts, *values, 2, 3, true);
         FAIL() << "The third distinct bucket must exceed the limit even after finishExternalBucket";
     }
     catch (const Exception & e)
@@ -736,10 +736,10 @@ TEST(TimeSeriesRateToGridStreaming, LongWindowBucketLimitAndReuseAfterLargeSerie
 
     /// Exercise the bounded index set beyond its inline capacity.
     auto state = streaming->createStreamingState({samples.size() + 1, samples.size()});
-    streaming->addRawSamples(*state, *ts, *values, 0, samples.size());
+    streaming->addRawSamples(*state, *ts, *values, 0, samples.size(), true);
     streaming->finishExternalBucket(*state);
     streaming->resetStreamingState(*state);
-    streaming->addRawSamples(*state, *ts, *values, 0, 2);
+    streaming->addRawSamples(*state, *ts, *values, 0, 2, true);
     streaming->finishExternalBucket(*state);
     auto out = fn->getResultType()->createColumn();
     streaming->insertStreamingResultInto(*state, *out);
@@ -760,7 +760,7 @@ TEST(TimeSeriesRateToGridStreaming, RejectBackwardsBucketBeforeBuffering)
         samples.push_back({t, static_cast<Float64>(t)});
     auto [ts, values] = makeFlatColumns(samples);
     auto state = streaming->createStreamingState({samples.size(), 1});
-    streaming->addRawSamples(*state, *ts, *values, samples.size() - 1, samples.size());
+    streaming->addRawSamples(*state, *ts, *values, samples.size() - 1, samples.size(), true);
     streaming->finishExternalBucket(*state);
 
     /// The raw budget allows the whole backwards batch. The first index must be rejected
@@ -771,7 +771,7 @@ TEST(TimeSeriesRateToGridStreaming, RejectBackwardsBucketBeforeBuffering)
         ThreadGroupSwitcher switcher(group, ThreadName::UNKNOWN, /*allow_existing_group=*/true);
         try
         {
-            streaming->addRawSamples(*state, *ts, *values, 0, samples.size() - 1);
+            streaming->addRawSamples(*state, *ts, *values, 0, samples.size() - 1, true);
             FAIL() << "Expected backwards input to be rejected on ingestion";
         }
         catch (const Exception & e)
@@ -1043,7 +1043,7 @@ TEST(TimeSeriesRateToGridStreaming, CancelSingleBucketUpdates)
         samples.push_back({t, static_cast<Float64>(t)});
     auto [ts, values] = makeFlatColumns(samples);
     auto state = streaming->createStreamingState({samples.size(), 1});
-    auto add = [&] { streaming->addRawSamples(*state, *ts, *values, 0, samples.size()); };
+    auto add = [&] { streaming->addRawSamples(*state, *ts, *values, 0, samples.size(), true); };
     auto finish = [&] { streaming->finishExternalBucket(*state); };
     auto out = fn->getResultType()->createColumn();
     auto emit = [&] { streaming->insertStreamingResultInto(*state, *out); };
@@ -1104,7 +1104,7 @@ TEST(TimeSeriesRateToGridStreaming, CancelStreamingEmissionAndRetry)
         }
         auto [ts, values] = makeFlatColumns(samples);
         auto state = streaming->createStreamingState({samples.size(), samples.size()});
-        streaming->addRawSamples(*state, *ts, *values, 0, samples.size());
+        streaming->addRawSamples(*state, *ts, *values, 0, samples.size(), true);
         streaming->finishExternalBucket(*state);
         auto out = fn->getResultType()->createColumn();
         out->insert(Array{Float64{42}});

@@ -52,7 +52,7 @@ public:
 
     /// The state pins the shared aggregate instance whose grid defines the bucket indices.
     /// After a failed update the caller must discard or reset the state, never emit partial data.
-    virtual StatePtr createStreamingState(Limits limits) const = 0;
+    [[nodiscard]] virtual StatePtr createStreamingState(Limits limits) const = 0;
 
     /// Start a new series with the same limits. Only small buffers are retained.
     virtual void resetStreamingState(StreamingStateBase & state) const = 0;
@@ -69,7 +69,7 @@ public:
         const IColumn & value_column,
         size_t row_begin,
         size_t row_end,
-        bool filter_stale_markers = true) const = 0;
+        bool filter_stale_markers) const = 0;
 
     /// Finalizes the current external bucket: collapses duplicate timestamps across all
     /// chunks/parts fed since the previous call and compacts into grid-bucket summaries.
