@@ -26,7 +26,7 @@ CREATE TABLE queue_b (x UInt64)
 ENGINE = S3Queue('http://whatever-we-dont-care:9001/root/06169_b/', 'username', 'password', CSV)
 SETTINGS mode = 'unordered', keeper_path = '/clickhouse/{database}/06169_b';
 ALTER TABLE queue_b MODIFY SETTING enable_hash_ring_filtering;
-DETACH TABLE queue_b;
+DETACH TABLE queue_b SYNC;
 ATTACH TABLE queue_b;
 SELECT value, changed FROM system.s3_queue_settings
 WHERE database = currentDatabase() AND table = 'queue_b' AND name = 'enable_hash_ring_filtering';
@@ -39,6 +39,18 @@ CREATE TABLE queue_c (s String)
 ENGINE = S3Queue(s3_conn, filename = {CLICKHOUSE_DATABASE:String} || '/06169/*.csv', format = CSV)
 SETTINGS mode = 'unordered', keeper_path = '/clickhouse/{database}/06169_c', parallel_inserts, input_format_csv_skip_first_lines = 1;
 SELECT s FROM queue_c ORDER BY s SETTINGS stream_like_engine_allow_direct_select = 1;
+
+-- A valueless format setting reaches the parser too: the quotes are removed. By its legacy `s3queue_` name it is
+-- still rejected, as `Settings` does not have that name.
+INSERT INTO FUNCTION s3(s3_conn, filename = {CLICKHOUSE_DATABASE:String} || '/06169_quotes/data.csv', format = TSVRaw, structure = 's String')
+VALUES ('''alpha'''), ('''beta''');
+CREATE TABLE queue_g (s String)
+ENGINE = S3Queue(s3_conn, filename = {CLICKHOUSE_DATABASE:String} || '/06169_quotes/*.csv', format = CSV)
+SETTINGS mode = 'unordered', keeper_path = '/clickhouse/{database}/06169_g', format_csv_allow_single_quotes;
+SELECT s FROM queue_g ORDER BY s SETTINGS stream_like_engine_allow_direct_select = 1;
+CREATE TABLE queue_h (s String)
+ENGINE = S3Queue(s3_conn, filename = {CLICKHOUSE_DATABASE:String} || '/06169_quotes/*.csv', format = CSV)
+SETTINGS mode = 'unordered', keeper_path = '/clickhouse/{database}/06169_h', s3queue_format_csv_allow_single_quotes; -- { serverError UNKNOWN_SETTING }
 
 -- A valueless queue setting that is not a Bool is still rejected.
 CREATE TABLE queue_d (x UInt64)
@@ -56,7 +68,7 @@ SELECT extract(engine_full, 'SETTINGS.*') FROM system.tables WHERE database = cu
 -- ALTER stores the valueless form of a data lake setting, and the table loads again.
 CREATE TABLE iceberg_f (x Int32) ENGINE = IcebergLocal(currentDatabase() || '/06169/iceberg_f/');
 ALTER TABLE iceberg_f MODIFY SETTING iceberg_use_version_hint;
-DETACH TABLE iceberg_f;
+DETACH TABLE iceberg_f SYNC;
 ATTACH TABLE iceberg_f;
 SELECT extract(engine_full, 'SETTINGS.*') FROM system.tables WHERE database = currentDatabase() AND name = 'iceberg_f';
 
@@ -64,6 +76,7 @@ DROP TABLE queue_a SYNC;
 DROP TABLE queue_az SYNC;
 DROP TABLE queue_b SYNC;
 DROP TABLE queue_c SYNC;
+DROP TABLE queue_g SYNC;
 DROP TABLE iceberg_e SYNC;
 DROP TABLE delta_lake_e SYNC;
 DROP TABLE iceberg_f SYNC;

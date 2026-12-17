@@ -6,6 +6,8 @@ true	1
 1
 2
 3
+alpha
+beta
 SETTINGS iceberg_use_version_hint
 1
 SETTINGS iceberg_use_version_hint
