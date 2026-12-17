@@ -4360,9 +4360,9 @@ void ReadFromMergeTree::applyFilters(ActionDAGNodes added_filter_nodes)
         /// the set-building pipeline before the set is ready.
         /// Building sets synchronously here eliminates this race condition entirely.
         if (query_info.prewhere_info)
-            VirtualColumnUtils::buildSetsForDAG(query_info.prewhere_info->prewhere_actions, context);
+            VirtualColumnUtils::buildSetsForDAG(query_info.prewhere_info->prewhere_actions, context, /*keep_values_for_parallel_replicas=*/ true);
         if (query_info.row_level_filter)
-            VirtualColumnUtils::buildSetsForDAG(query_info.row_level_filter->actions, context);
+            VirtualColumnUtils::buildSetsForDAG(query_info.row_level_filter->actions, context, /*keep_values_for_parallel_replicas=*/ true);
     }
 }
 

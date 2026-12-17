@@ -445,7 +445,7 @@ void FutureSetFromSubquery::prepareForDistributedPlan(const ContextPtr & context
         convertSetSourceForDistributedPlan(*source, context);
 }
 
-void FutureSetFromSubquery::buildSetInplace(const ContextPtr & context)
+void FutureSetFromSubquery::buildSetInplace(const ContextPtr & context, bool keep_values_for_parallel_replicas)
 {
     if (external_table_set)
         external_table_set->buildSetInplace(context);
@@ -464,8 +464,9 @@ void FutureSetFromSubquery::buildSetInplace(const ContextPtr & context)
         prepareForDistributedPlan(context);
         prepared_sets_cache = nullptr;
     }
-    else if (settings[Setting::parallel_replicas_plan_based] && context->canUseParallelReplicasOnInitiator()
-             && !set_and_key->set->isCreated() && !set_and_key->set->hasExplicitSetElements())
+    else if (keep_values_for_parallel_replicas && settings[Setting::parallel_replicas_plan_based]
+             && context->canUseParallelReplicasOnInitiator() && !set_and_key->set->isCreated()
+             && !set_and_key->set->hasExplicitSetElements())
     {
         /// This build consumes the plan of the subquery, so a plan-based parallel replicas fragment can ship the set only
         /// as its values (see `FutureSetFromSubquery::markShippedAsValues`): keep them. A cached set has no values.

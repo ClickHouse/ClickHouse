@@ -71,7 +71,7 @@ namespace ErrorCodes
 namespace VirtualColumnUtils
 {
 
-static bool buildSetsForDagImpl(const ActionsDAG & dag, const ContextPtr & context, bool ordered)
+static bool buildSetsForDagImpl(const ActionsDAG & dag, const ContextPtr & context, bool ordered, bool keep_values_for_parallel_replicas = false)
 {
     bool all_sets_are_ready = true;
 
@@ -90,7 +90,7 @@ static bool buildSetsForDagImpl(const ActionsDAG & dag, const ContextPtr & conte
                         if (ordered)
                             set_from_subquery->buildOrderedSetInplace(context);
                         else
-                            set_from_subquery->buildSetInplace(context);
+                            set_from_subquery->buildSetInplace(context, keep_values_for_parallel_replicas);
                     }
 
                     /// The set can stay unbuilt: an in-place build is a no-op once the subquery plan has been
@@ -106,9 +106,9 @@ static bool buildSetsForDagImpl(const ActionsDAG & dag, const ContextPtr & conte
     return all_sets_are_ready;
 }
 
-bool buildSetsForDAG(const ActionsDAG & dag, const ContextPtr & context)
+bool buildSetsForDAG(const ActionsDAG & dag, const ContextPtr & context, bool keep_values_for_parallel_replicas)
 {
-    return buildSetsForDagImpl(dag, context, /* ordered = */ false);
+    return buildSetsForDagImpl(dag, context, /* ordered = */ false, keep_values_for_parallel_replicas);
 }
 
 void buildSetsForDAGExcludingGlobalIn(const ActionsDAG & dag, const ContextPtr & context)
@@ -172,9 +172,9 @@ void buildSetsForDAGKeepingElements(const ActionsDAG & dag, const ContextPtr & c
     buildSetsForDagImpl(dag, context, /* ordered = */ false);
 }
 
-ExpressionActionsPtr buildFilterExpression(ActionsDAG dag, ContextPtr context)
+ExpressionActionsPtr buildFilterExpression(ActionsDAG dag, ContextPtr context, bool keep_values_for_parallel_replicas)
 {
-    buildSetsForDAG(dag, context);
+    buildSetsForDAG(dag, context, keep_values_for_parallel_replicas);
     return std::make_shared<ExpressionActions>(std::move(dag), ExpressionActionsSettings(context));
 }
 

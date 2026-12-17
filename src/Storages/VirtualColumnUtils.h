@@ -47,14 +47,16 @@ void filterBlockWithPredicate(const ActionsDAG::Node * predicate, Block & block,
 
 
 /// Just filters block. Block should contain all the required columns.
-ExpressionActionsPtr buildFilterExpression(ActionsDAG dag, ContextPtr context);
+/// See `buildSetsForDAG` for `keep_values_for_parallel_replicas`.
+ExpressionActionsPtr buildFilterExpression(ActionsDAG dag, ContextPtr context, bool keep_values_for_parallel_replicas = false);
 void filterBlockWithExpression(const ExpressionActionsPtr & actions, Block & block);
 
 /// Builds sets used by ActionsDAG inplace.
 /// Returns false if some set could not be built and is still not ready. Executing the DAG then throws
 /// "Not-ready Set is passed as the second argument", so a caller that executes the DAG right away must
 /// check the result.
-bool buildSetsForDAG(const ActionsDAG & dag, const ContextPtr & context);
+/// `keep_values_for_parallel_replicas`: the DAG filters a `MergeTree` read, see `FutureSetFromSubquery::buildSetInplace`.
+bool buildSetsForDAG(const ActionsDAG & dag, const ContextPtr & context, bool keep_values_for_parallel_replicas = false);
 
 /// The same, but a set built from a subquery keeps its explicit elements when
 /// `use_index_for_in_with_subqueries` allows it (the way `buildOrderedSetsForDAG` builds it), so a
