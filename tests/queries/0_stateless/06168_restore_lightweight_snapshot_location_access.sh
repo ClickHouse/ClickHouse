@@ -26,6 +26,7 @@ DROP USER IF EXISTS ${user}, ${user2};
 DROP NAMED COLLECTION IF EXISTS ${nc};
 DROP NAMED COLLECTION IF EXISTS ${nc}_l;
 DROP NAMED COLLECTION IF EXISTS ${nc}_a;
+DROP NAMED COLLECTION IF EXISTS ${nc}_o;
 CREATE TABLE ${db}.secret (s String) ENGINE = MergeTree ORDER BY tuple() SETTINGS fsync_after_insert = 1;
 INSERT INTO ${db}.secret VALUES ('canary_04_lw');
 BACKUP TABLE ${db}.secret TO S3('${s3}/${uniq}/secret', 'test', 'testtest') FORMAT Null;
@@ -128,6 +129,14 @@ ${CLICKHOUSE_CLIENT} -q "CREATE NAMED COLLECTION ${nc}_l AS url = '${s3}/${uniq}
 restore default "RESTORE TABLE ${db}.secret AS ${db}.d5 FROM S3(${nc}_l) FORMAT Null"
 ${CLICKHOUSE_CLIENT} -q "SELECT count() FROM system.tables WHERE database = '${db}' AND name = 'd5'"
 
+echo '--- a collection whose url is OVERRIDABLE'
+${CLICKHOUSE_CLIENT} -m -q "
+CREATE NAMED COLLECTION ${nc}_o AS url = '${s3}/${uniq}/primary' OVERRIDABLE, access_key_id = 'test', secret_access_key = 'testtest';
+GRANT NAMED COLLECTION ON ${nc}_o TO ${user};
+"
+restore "${user}" "RESTORE TABLE ${db}.secret AS ${db}.d6 FROM S3(${nc}_o) FORMAT Null"
+${CLICKHOUSE_CLIENT} --user "${user}" -q "SELECT s FROM ${db}.d6"
+
 echo '--- a Backup database opened through the collection after its url is locked'
 # A Backup database opens its backup in its own context, which has no user: only the override lock applies there.
 ${CLICKHOUSE_CLIENT} -m -q "
@@ -159,4 +168,5 @@ DROP USER ${user}, ${user2};
 DROP NAMED COLLECTION ${nc};
 DROP NAMED COLLECTION ${nc}_l;
 DROP NAMED COLLECTION ${nc}_a;
+DROP NAMED COLLECTION ${nc}_o;
 "

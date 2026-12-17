@@ -15,6 +15,9 @@ allowed
 --- a collection whose url is NOT OVERRIDABLE
 refused: override of url not allowed
 0
+--- a collection whose url is OVERRIDABLE
+allowed
+canary_04_lw
 --- a Backup database opened through the collection after its url is locked
 refused: override of url not allowed
 0
