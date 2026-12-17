@@ -193,16 +193,43 @@ DROP TABLE IF EXISTS t_array_join_alias_nested;
 
 CREATE TABLE t_array_join_alias_nested
 (
+    id UInt64,
     a Map(String, Tuple(x UInt64, arr Array(UInt64))),
     `a.v` Array(Tuple(x UInt64, arr Array(UInt64))) ALIAS mapValues(a)
 ) ENGINE = Memory;
 
-INSERT INTO t_array_join_alias_nested VALUES (map('p', tuple(10, [1, 2]), 'q', tuple(20, [3])));
+INSERT INTO t_array_join_alias_nested VALUES (1, map('p', tuple(10, [1, 2]), 'q', tuple(20, [3])));
 
 SELECT aa.v.x, aa.v.arr, aa.v.arr.size0, toTypeName(aa.v.x) FROM t_array_join_alias_nested ARRAY JOIN a AS aa ORDER BY ALL;
 SELECT aa.v.y FROM t_array_join_alias_nested ARRAY JOIN a AS aa; -- { serverError UNKNOWN_IDENTIFIER }
 
+-- The path is one subcolumn of the array-joined column, like `aa.values.arr.size0`,
+-- so it is NULL on the side of an outer JOIN that has no match as well.
+SELECT aa.v.x, aa.v.arr, aa.v.arr.size0, toTypeName(aa.v.x), toTypeName(aa.v.arr), toTypeName(aa.v.arr.size0)
+FROM t_array_join_alias_nested AS l ARRAY JOIN a AS aa
+RIGHT JOIN (SELECT 2::UInt64 AS id) AS r ON l.id = r.id SETTINGS join_use_nulls = 1;
+
 DROP TABLE t_array_join_alias_nested;
+
+-- The same when the element of the ALIAS column is an array, which cannot be NULL itself.
+DROP TABLE IF EXISTS t_array_join_alias_sizes;
+
+CREATE TABLE t_array_join_alias_sizes
+(
+    id UInt64,
+    a Map(String, Array(UInt64)),
+    `a.v` Array(Array(UInt64)) ALIAS mapValues(a)
+) ENGINE = Memory;
+
+INSERT INTO t_array_join_alias_sizes VALUES (1, map('x', [1, 2], 'y', [3]));
+
+SELECT aa.v, aa.v.size0, toTypeName(aa.v.size0) FROM t_array_join_alias_sizes ARRAY JOIN a AS aa ORDER BY ALL;
+
+SELECT aa.v, aa.v.size0, aa.values.size0, toTypeName(aa.v.size0), toTypeName(aa.values.size0)
+FROM t_array_join_alias_sizes AS l ARRAY JOIN a AS aa
+RIGHT JOIN (SELECT 2::UInt64 AS id) AS r ON l.id = r.id SETTINGS join_use_nulls = 1;
+
+DROP TABLE t_array_join_alias_sizes;
 
 -- An ALIAS of another ALIAS column is selected if no ALIAS column on the way converts the values.
 SELECT 'aliases of aliases';

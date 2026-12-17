@@ -58,6 +58,10 @@ right
 subcolumn of the alias
 10	[1,2]	2	UInt64
 20	[3]	1	UInt64
+\N	[]	\N	Nullable(UInt64)	Array(UInt64)	Nullable(UInt64)
+[1,2]	2	UInt64
+[3]	1	UInt64
+[]	\N	\N	Nullable(UInt64)	Nullable(UInt64)
 aliases of aliases
 1
 key	key

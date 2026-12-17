@@ -3202,20 +3202,13 @@ QueryTreeNodePtr tryResolveAliasColumnFromArrayJoinColumn(
         if (!subcolumn_type || !element_subcolumn_type || !isArrayOf(subcolumn_type, element_subcolumn_type))
             return {};
 
-        auto array_join_column = std::make_shared<ColumnNode>(array_join_column_node.getColumn(), array_join_column_node.getColumnSource());
-        QueryTreeNodePtr resolved_identifier = wrapExpressionNodeInSubcolumn(std::move(array_join_column), String(element_subcolumn_path), scope.context);
-
-        /// The names of the types are compared, like for the conversion of the expression of an `ALIAS` column to its declared type:
-        /// types that are equal can have different names, for example `DateTime` with different time zones.
-        const auto & alias_column_element_type = alias_column_array_type->getNestedType();
-        auto resolved_identifier_type = resolved_identifier->getResultType();
-        if (resolved_identifier_type->getName() != alias_column_element_type->getName())
-        {
-            if (!isConversionWithoutChangeOfValues(resolved_identifier_type, alias_column_element_type))
-                return {};
-
-            resolved_identifier = buildCastFunction(resolved_identifier, alias_column_element_type, scope.context, true /*resolve*/);
-        }
+        /** The path that follows the name of the `ALIAS` column in the identifier continues the path of the subcolumn,
+          * so the result is one subcolumn of the array-joined column, the same expression that an ordinary identifier
+          * is resolved into: `aa.v.x` is `aa.values.x`. A subcolumn of a subcolumn would be another expression, and
+          * what is done with an ordinary identifier later (`NULL` of an outer JOIN) would not be the same for it.
+          */
+        String resolved_subcolumn_path(element_subcolumn_path);
+        DataTypePtr resolved_declared_type = alias_column_array_type->getNestedType();
 
         size_t nested_path_parts_size = identifier_view.getPartsSize() - alias_column_identifier_view.getPartsSize();
         if (nested_path_parts_size != 0)
@@ -3223,10 +3216,29 @@ QueryTreeNodePtr tryResolveAliasColumnFromArrayJoinColumn(
             IdentifierView nested_path_view(identifier);
             nested_path_view.popFirst(identifier.getPartsSize() - nested_path_parts_size);
 
-            if (!resolved_identifier->getResultType()->hasSubcolumn(nested_path_view.getFullName()))
+            resolved_subcolumn_path += '.';
+            resolved_subcolumn_path += nested_path_view.getFullName();
+
+            resolved_declared_type = resolved_declared_type->tryGetSubcolumnType(nested_path_view.getFullName());
+            if (!resolved_declared_type)
+                return {};
+        }
+
+        if (!array_join_column_node.getColumnType()->hasSubcolumn(resolved_subcolumn_path))
+            return {};
+
+        auto array_join_column = std::make_shared<ColumnNode>(array_join_column_node.getColumn(), array_join_column_node.getColumnSource());
+        QueryTreeNodePtr resolved_identifier = wrapExpressionNodeInSubcolumn(std::move(array_join_column), resolved_subcolumn_path, scope.context);
+
+        /// The names of the types are compared, like for the conversion of the expression of an `ALIAS` column to its declared type:
+        /// types that are equal can have different names, for example `DateTime` with different time zones.
+        auto resolved_identifier_type = resolved_identifier->getResultType();
+        if (resolved_identifier_type->getName() != resolved_declared_type->getName())
+        {
+            if (!isConversionWithoutChangeOfValues(resolved_identifier_type, resolved_declared_type))
                 return {};
 
-            resolved_identifier = wrapExpressionNodeInSubcolumn(resolved_identifier, String(nested_path_view.getFullName()), scope.context);
+            resolved_identifier = buildCastFunction(resolved_identifier, resolved_declared_type, scope.context, true /*resolve*/);
         }
 
         return resolved_identifier;
