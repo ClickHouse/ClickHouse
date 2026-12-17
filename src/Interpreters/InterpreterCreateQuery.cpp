@@ -1765,7 +1765,7 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
             SelectQueryOptions{}.analyze().checkSubqueryTableAccess());
 
         auto columns_from_select = as_select_sample->getNamesAndTypesList();
-        if (mode < LoadingStrictnessLevel::ATTACH)
+        if (!expectsExistingState(mode))
         {
             /// Same as for `CREATE TABLE ... AS SELECT`: pin the state version into the inferred types.
             for (auto & column : columns_from_select)

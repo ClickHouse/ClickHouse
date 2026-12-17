@@ -3257,7 +3257,7 @@ static BlockIO executeQueryImpl(
         {
             const char * insert_data = out_ast ? getInsertData(out_ast) : nullptr;
             query.assign(begin, max_query_size ? std::min(static_cast<size_t>((insert_data ? insert_data : end) - begin), max_query_size) : static_cast<size_t>((insert_data ? insert_data : end) - begin));
-
+        }
         /// The secrets are hidden in the logged text of a query that has failed here
         /// the same way as in the text of a query that goes on, as far as it is possible.
         if (out_ast)
