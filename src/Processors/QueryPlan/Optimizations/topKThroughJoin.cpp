@@ -313,7 +313,7 @@ size_t tryTopKThroughJoin(QueryPlan::Node * parent_node, QueryPlan::Nodes & node
             if (!logical_join)
                 return false;
 
-            /// `USING` can cast a key and keep its name
+            /// using can cast a key and keep its name
             const auto * output = logical_join->getActionsDAG().tryFindInOutputs(name);
             while (output && output->type == ActionsDAG::ActionType::ALIAS)
                 output = output->children.front();
