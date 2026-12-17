@@ -1,4 +1,5 @@
 import json
+import os
 import uuid
 
 import pytest
@@ -6,6 +7,7 @@ import requests
 
 from helpers.cluster import ClickHouseCluster
 from helpers.config_cluster import elasticsearch_pass, elasticsearch_user
+from helpers.mock_servers import start_mock_servers
 from helpers.test_tools import wait_condition
 
 cluster = ClickHouseCluster(__file__)
@@ -692,37 +694,63 @@ def test_auth():
     assert "401" in error_with_credentials("api_key = 'not-a-key'")
 
 
-def test_version_request_forbidden():
-    create_index_with_documents("version_forbidden", [{"id": i} for i in range(10)])
+VERSION_PROXY_PORT = 9201
 
-    api_key = elasticsearch_request(
-        "POST",
-        "/_security/api_key",
-        json_body={
-            "name": "clickhouse_test_read_only",
-            "role_descriptors": {
-                "read_only": {
-                    "cluster": [],
-                    "indices": [{"names": ["version_forbidden"], "privileges": ["read"]}],
-                }
-            },
-        },
-    )["encoded"]
 
-    root_response = requests.get(
-        elasticsearch_url_for_test_process() + "/",
-        headers={"Authorization": f"ApiKey {api_key}"},
+def set_version_proxy_root_reply(reply):
+    node.exec_in_container(
+        [
+            "curl",
+            "-sf",
+            "-X",
+            "POST",
+            "-d",
+            json.dumps(reply),
+            f"http://localhost:{VERSION_PROXY_PORT}/_mock/root",
+        ]
     )
-    assert root_response.status_code == 403
 
-    table_function = elasticsearch_table_function(
-        "version_forbidden",
-        credentials=f"api_key = '{api_key}'",
-        extra_arguments="SETTINGS page_size = 3",
+
+def version_proxy_sorts():
+    return json.loads(
+        node.exec_in_container(
+            ["curl", "-sf", f"http://localhost:{VERSION_PROXY_PORT}/_mock/sorts"]
+        )
     )
-    assert (
-        node.query(f"SELECT count(_id), uniqExact(_id) FROM {table_function}")
-        == "10\t10\n"
+
+
+def test_sort_depends_on_version():
+    start_mock_servers(
+        cluster,
+        os.path.join(os.path.dirname(__file__), "mocks"),
+        [("elasticsearch_version_proxy.py", "node", str(VERSION_PROXY_PORT))],
+    )
+    create_index_with_documents("version_proxy", [{"id": i} for i in range(1000)])
+
+    table_function = (
+        f"elasticsearch('http://localhost:{VERSION_PROXY_PORT}', 'version_proxy', "
+        f"{BASIC_AUTH_ARGUMENTS}, SETTINGS page_size = 7)"
+    )
+    shard_doc = [{"_shard_doc": "asc"}]
+    doc_and_shard_doc = [{"_doc": "asc"}, {"_shard_doc": "asc"}]
+
+    for root_reply, expected_sort in (
+        ({"version": "7.15.2"}, shard_doc),
+        ({"version": "8.19.3"}, doc_and_shard_doc),
+        ({"status": 403}, shard_doc),
+    ):
+        set_version_proxy_root_reply(root_reply)
+        assert (
+            node.query(f"SELECT count(_id), uniqExact(_id) FROM {table_function}")
+            == "1000\t1000\n"
+        ), root_reply
+        sorts = version_proxy_sorts()
+        assert sorts, root_reply
+        assert all(sort == expected_sort for sort in sorts), (root_reply, sorts[0])
+
+    set_version_proxy_root_reply({"version": "unknown"})
+    assert "no valid version number" in node.query_and_get_error(
+        f"SELECT count(_id) FROM {table_function}"
     )
 
 

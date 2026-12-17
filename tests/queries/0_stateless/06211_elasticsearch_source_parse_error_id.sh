@@ -32,6 +32,9 @@ class Handler(BaseHTTPRequestHandler):
             if not size:
                 return
 
+    def do_GET(self):
+        self.reply('{"version":{"number":"7.17.0"}}')
+
     def do_POST(self):
         self.skip_body()
         if self.path.split("?")[0].endswith("/_pit"):
