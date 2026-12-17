@@ -725,7 +725,7 @@ StorageURLSource::StorageURLSource(
     , hive_partition_columns_read_by_defaults(info.hive_partition_columns_read_by_defaults)
     , allow_query_condition_cache((http_method.empty() || http_method == Poco::Net::HTTPRequest::HTTP_GET) && !callback && params.empty())
 {
-    if (canUseNumRowsFromSchemaCache(format_settings, getContext()))
+    if (getContext()->getSettingsRef()[Setting::use_cache_for_count_from_files] && canUseNumRowsFromSchemaCache(format_settings, getContext()))
         num_rows_cache_header_hash = getColumnNamesHashForNumRowsCache(format, format_settings, block_for_format, getContext());
 
     /// Lazy initialization. We should not perform requests in constructor, because we need to do it in query pipeline.

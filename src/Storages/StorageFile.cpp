@@ -2408,14 +2408,16 @@ StorageFileSource::StorageFileSource(
     , count_in_one_chunk(count_in_one_chunk_)
     , lazy_row_index_registry(std::move(lazy_row_index_registry_))
 {
+    /// Before `readers_counter` is incremented: if the constructor throws, `beforeDestroy` does not run.
+    if (storage->format_name != "Distributed" && getContext()->getSettingsRef()[Setting::use_cache_for_count_from_files]
+        && canUseNumRowsFromSchemaCache(storage->format_settings, getContext()))
+        num_rows_cache_header_hash = getColumnNamesHashForNumRowsCache(storage->format_name, storage->format_settings, block_for_format, getContext());
+
     if (!storage->use_table_fd)
     {
         read_lock = storage->lockRwlock(RWLockImpl::Read, getContext());
         storage->readers_counter.fetch_add(1, std::memory_order_release);
     }
-
-    if (canUseNumRowsFromSchemaCache(storage->format_settings, getContext()))
-        num_rows_cache_header_hash = getColumnNamesHashForNumRowsCache(storage->format_name, storage->format_settings, block_for_format, getContext());
 }
 
 void StorageFileSource::beforeDestroy()
