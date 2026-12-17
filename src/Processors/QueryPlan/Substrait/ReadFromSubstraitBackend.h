@@ -24,9 +24,6 @@ public:
 
     QueryPlanStepPtr clone() const override;
 
-    void describeActions(FormatSettings & settings) const override;
-    void describeActions(JSONBuilder::JSONMap & map) const override;
-
 private:
     substrait::Plan plan;
     String backend_url;

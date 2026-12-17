@@ -6,7 +6,6 @@
 #include <Core/Settings.h>
 #include <Formats/FormatFactory.h>
 #include <IO/ConnectionTimeouts.h>
-#include <IO/Operators.h>
 #include <IO/PeekableReadBuffer.h>
 #include <IO/ReadWriteBufferFromHTTP.h>
 #include <Interpreters/ActionsDAG.h>
@@ -16,7 +15,6 @@
 #include <Processors/Formats/IInputFormat.h>
 #include <Processors/Formats/ISchemaReader.h>
 #include <Processors/ISource.h>
-#include <Processors/QueryPlan/QueryPlanFormat.h>
 #include <Processors/Transforms/ExpressionTransform.h>
 #include <QueryPipeline/Pipe.h>
 #include <QueryPipeline/QueryPipeline.h>
@@ -26,7 +24,6 @@
 #include <Poco/String.h>
 #include <Poco/URI.h>
 #include <Common/Exception.h>
-#include <Common/JSONBuilder.h>
 
 namespace DB
 {
@@ -175,13 +172,6 @@ void ReadFromSubstraitBackend::initializePipeline(QueryPipelineBuilder & pipelin
 }
 
 QueryPlanStepPtr ReadFromSubstraitBackend::clone() const { return std::make_unique<ReadFromSubstraitBackend>(*this); }
-
-void ReadFromSubstraitBackend::describeActions(FormatSettings & settings) const
-{
-    settings.out << settings.detail_prefix << "Substrait plan: " << plan.ByteSizeLong() << " bytes\n";
-}
-
-void ReadFromSubstraitBackend::describeActions(JSONBuilder::JSONMap & map) const { map.add("Substrait Plan Bytes", plan.ByteSizeLong()); }
 
 }
 
