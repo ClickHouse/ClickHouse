@@ -2086,14 +2086,16 @@ ClickHouse Java client handles compression itself.
 - **Inserts have no connector-level timeout.** A stalled insert can hang unless you set `option.socket_timeout`. See
   [Timeout configuration](#timeout-configuration).
 - **Complex partition and sharding expressions** such as `toYYYYMM(event_date)` or `intHash64(user_id)` can't be
-  evaluated by Spark. By
-  default they're ignored with a warning. With `spark.clickhouse.write.distributed.convertLocal=true`, an unsupported
+  evaluated by Spark. By default they're ignored with a warning. On Spark 3.3, writes to tables partitioned by
+  `toYYYYMM`, `toYYYYMMDD` or `toYear` fail by default, see
+  [Write fails with unsupported partition expression](#troubleshooting-partition-expression). With `spark.clickhouse.write.distributed.convertLocal=true`, an unsupported
   sharding key fails the write by default. See
   [Writing to local tables with an unsupported sharding key](#convert-local-unsupported-sharding).
 - **Spark SQL executes one statement at a time.**
 - **`INSERT INTO ... VALUES` without a column list fails** with `Unable to resolve <column> given [col1, col2, ...]`,
   because the inline values have no column names. List the columns, for example
   `INSERT INTO clickhouse.default.t (id, name) VALUES (1, 'a')`, or use `INSERT INTO ... SELECT` with column aliases.
+  On Spark 3.3 the column list doesn't help; use `INSERT INTO ... SELECT` with column aliases.
 
 **Reads and push-down**
 
@@ -2188,10 +2190,10 @@ smaller partitions, also reduce the rows each task holds in memory.
 node.
 
 **Cause**: The connector reads the cluster topology from `system.clusters` and connects directly to each shard. If the
-shard hostnames are internal cluster DNS names that Spark executors can't resolve, the connections fail.
+shard hostnames are internal cluster DNS names that the Spark driver or executors can't resolve, the connections fail.
 
 **Fix**:
-- Configure DNS so that Spark executors can resolve all shard hostnames.
+- Configure DNS so that the Spark driver and executors can resolve all shard hostnames.
 - Alternatively, use coordinator-only routing (less parallelism):
   ```text
   spark.clickhouse.read.distributed.convertLocal   false
@@ -2207,16 +2209,21 @@ that contains `Unsupported ClickHouse expression: FuncExpr[toYYYYMM(key)]`: a `C
 **Cause**: The connector can't translate the ClickHouse partition expression into a Spark transform, so Spark can't
 cluster the rows by partition.
 
-**Fix**: Keep `spark.clickhouse.ignoreUnsupportedTransform=true` (the default); this error appears when it's set to `false`. The connector logs a warning and skips
-the partition-level clustering requirement. ClickHouse still handles routing correctly when writing to the
-`Distributed` table.
+**Fix**: Keep `spark.clickhouse.ignoreUnsupportedTransform=true` (the default); this error appears when it's set to
+`false`. The connector logs a warning and skips the partition-level clustering requirement. ClickHouse still handles
+routing correctly when writing to the `Distributed` table.
+
+**On Spark 3.3**, the connector maps `toYYYYMM`, `toYYYYMMDD` and `toYear` to Spark's `months`, `days` and `years`
+transforms, which Spark 3.3 can't evaluate. Writes to such tables fail with `AnalysisException: months(d) is not
+currently supported` whatever `ignoreUnsupportedTransform` is set to. Set
+`spark.clickhouse.write.repartitionByPartition=false` to write to them.
 
 <Warning>
 If you also have `spark.clickhouse.write.distributed.convertLocal=true`, ignoring unsupported sharding keys can cause
 incorrect data distribution. In that case, either use a supported sharding key, or set
-`spark.clickhouse.write.distributed.convertLocal.allowUnsupportedSharding=true` only if you have verified your data
-distribution: rows may be written to the wrong shard, causing data skew or incorrect query results when querying shards
-directly.
+`spark.clickhouse.write.distributed.convertLocal.allowUnsupportedSharding=true` only if your queries don't depend on
+shard placement: each batch goes to a randomly chosen shard, which causes data skew and incorrect results when you query
+shards directly.
 </Warning>
 
 ### Variant integers come back as quoted strings {#troubleshooting-variant-integer-roundtrip}
@@ -2261,7 +2268,7 @@ set `spark.clickhouse.write.format=json`, or write `NULL` instead of an empty ar
 | A query or insert runs or hangs for too long, or ends with "Broken pipe" | [Timeout configuration](#timeout-configuration) |
 | `Too many parts` errors | [Write performance](#write-performance) and the batch metrics in [Write metrics](#write-metrics) |
 | `NoSuchMethodError` with the `binary` read format | [Read performance](#read-performance) |
-| A write fails with `INVALID_WRITE_DISTRIBUTION.PARTITION_NUM_WITH_UNSPECIFIED_DISTRIBUTION` | [Write parallelism](#write-parallelism) |
+| A write fails with `INVALID_WRITE_DISTRIBUTION.PARTITION_NUM_WITH_UNSPECIFIED_DISTRIBUTION`, or on Spark 3.3 and 3.4 with `The number of partitions can't be specified with unspecified distribution` | [Write parallelism](#write-parallelism) |
 | A table setting passed as `option.<key>` has no effect | [Table settings](#configuring-clickhouse-options) |
 
 ## Monitoring {#monitoring}
@@ -2283,7 +2290,7 @@ query:
 | batches 0-25% … 75-100% of configured batch size | How full the flushed batches were relative to `spark.clickhouse.write.batchSize`. Many small batches mean many small inserts, and can cause `Too many parts` errors. Since 0.10.1 |
 | clients connected to ClickHouse | ClickHouse clients the write tasks opened. Since 0.10.1 |
 
-Reads report the number of blocks and the data size read.
+Reads report the data size read. The "number of blocks" read metric is always `0` in 0.11.0.
 
 ## Push-down operations {#push-down-operations}
 
@@ -2311,9 +2318,10 @@ spark.clickhouse.read.runtimeFilter.enabled   true
 ```
 
 Spark adds a runtime filter only when it estimates a benefit, and it often replaces the filter with `true` at
-execution. In our tests with 0.11.0, the runtime filters Spark planned didn't appear in the SQL sent to ClickHouse, so
-don't count on this setting to reduce the data fetched. Check `system.query_log` to see what your queries actually
-send.
+execution. When Spark does plan one, typically for a broadcast join whose other side keeps a filter that Spark
+evaluates itself, the connector adds it to the ClickHouse query as an `IN (...)` predicate. When the filter on the
+other side is pushed down to ClickHouse, Spark usually plans none. Check `system.query_log` to see what your queries
+actually send.
 
 **Not pushed down.** Joins, and select-list expressions other than plain column references, always run in Spark.
 
@@ -2379,7 +2387,8 @@ With the default of `0`, no specific partition count is enforced. When the data 
 added.
 
 On a table without partition or sharding keys there is nothing to cluster the data by, and a value greater than 0 fails
-the write with `INVALID_WRITE_DISTRIBUTION.PARTITION_NUM_WITH_UNSPECIFIED_DISTRIBUTION`. Repartition the DataFrame
+the write with `INVALID_WRITE_DISTRIBUTION.PARTITION_NUM_WITH_UNSPECIFIED_DISTRIBUTION` (on Spark 3.3 and 3.4:
+`The number of partitions can't be specified with unspecified distribution`). Repartition the DataFrame
 explicitly before writing instead.
 
 A bare `df.repartition(16)` performs a round-robin shuffle and isn't equivalent to
@@ -2445,7 +2454,7 @@ df.repartition(16, col("SHARD_COLUMN"))
 **By default, the connector connects directly to each shard node instead of routing all traffic through the
 Distributed coordinator.** This has three consequences:
 
-1. **All shard hostnames must be reachable** from Spark executors. The connector reads the cluster topology from
+1. **All shard hostnames must be reachable** from the Spark driver and executors. The connector reads the cluster topology from
    `system.clusters` on the coordinator node, then opens direct connections to each shard. If `system.clusters` returns
    internal hostnames that can't be resolved from outside the cluster, reads and writes fail.
 2. **Writes target the Distributed table on each shard node.** With the default settings
@@ -2493,9 +2502,9 @@ Spark has to evaluate the sharding key. ClickHouse accepts complex expressions a
 
 <Warning>
 Setting `spark.clickhouse.write.distributed.convertLocal.allowUnsupportedSharding=true` allows the write anyway. This
-is dangerous and may cause data corruption due to incorrect sharding. Spark can't evaluate the unsupported sharding
-expression, so you must make sure that your data is properly sorted and sharded before writing. Set it only if you
-understand the risks and have verified your data distribution.
+is dangerous: Spark can't evaluate the unsupported sharding expression, so each batch is written to a randomly chosen
+shard, and rows don't end up on the shard the sharding key selects. Sorting or sharding the data before writing doesn't
+change this. Set it only if your queries don't depend on shard placement.
 </Warning>
 
 ## Contributing and support {#contributing-and-support}
