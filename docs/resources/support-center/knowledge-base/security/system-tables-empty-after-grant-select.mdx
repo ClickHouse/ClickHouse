@@ -93,8 +93,6 @@ The same filtering applies to other system tables that describe databases, table
 
 In `system.parts_columns`, `estimates.*` are `NULL` unless the user can also `SELECT` the column. The `substreams`, `filenames` and `subcolumns` of a `JSON` or `Dynamic` column are empty in that case. `column_ttl_min` and `column_ttl_max` are `NULL` unless the user can `SELECT` the whole table.
 
-Before version 27.1, both tables showed all columns to a user with `SHOW TABLES`.
-
 `SHOW COLUMNS` implies `SHOW TABLES`, and `SHOW TABLES` or `SHOW DICTIONARIES` implies `SHOW DATABASES`. To make all metadata visible to a monitoring user, grant the whole group:
 
 ```sql
