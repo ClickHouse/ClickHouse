@@ -9,8 +9,10 @@
 #include <Functions/IFunction.h>
 #include <Interpreters/ActionsDAG.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
+#include <Processors/QueryPlan/DistinctStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
+#include <Processors/QueryPlan/LimitByStep.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 
 #include <algorithm>
@@ -127,17 +129,12 @@ ColumnsOfTable followColumns(const ActionsDAG & dag, const ColumnsOfTable & colu
     return result;
 }
 
-/// A `GROUP BY` looks the key of the rows that repeat up once, if its keys are constants and columns with the same
-/// repeated rows (see `groupRowsOfReplicatedColumns`).
-void addUseOfAggregationKeys(const AggregatingStep & aggregating, const ColumnsOfTable & columns, Uses & uses)
+/// A `GROUP BY`, a `DISTINCT` and a `LIMIT BY` look the key of the rows that repeat up once, if the keys are constants
+/// and columns with the same repeated rows (see `groupRowsOfReplicatedColumns`).
+void addUseOfKeys(const Names & keys, const Block & input_header, const ColumnsOfTable & columns, Uses & uses)
 {
-    /// The aggregation in order and the one by grouping sets take the keys as ordinary columns.
-    if (aggregating.inOrder() || aggregating.isGroupingSets())
-        return;
-
-    const auto & input_header = *aggregating.getInputHeaders().front();
     const String * source = nullptr;
-    for (const auto & key : aggregating.getParams().keys)
+    for (const auto & key : keys)
     {
         if (const auto it = columns.find(key); it != columns.end())
         {
@@ -154,6 +151,30 @@ void addUseOfAggregationKeys(const AggregatingStep & aggregating, const ColumnsO
 
     if (source)
         addUse(uses, *source, StringDeduplicationUse::RepeatedValuesAreSkipped);
+}
+
+/// The use of the columns by the first step above the reading one that is not an expression.
+void addUseOfStep(const IQueryPlanStep & step, const ColumnsOfTable & columns, Uses & uses)
+{
+    if (step.getInputHeaders().size() != 1)
+        return;
+
+    const auto & input_header = *step.getInputHeaders().front();
+
+    if (const auto * aggregating = typeid_cast<const AggregatingStep *>(&step))
+    {
+        /// The aggregation in order and the one by grouping sets take the keys as ordinary columns.
+        if (!aggregating->inOrder() && !aggregating->isGroupingSets())
+            addUseOfKeys(aggregating->getParams().keys, input_header, columns, uses);
+    }
+    else if (const auto * distinct = typeid_cast<const DistinctStep *>(&step))
+    {
+        addUseOfKeys(distinct->getColumnNames(), input_header, columns, uses);
+    }
+    else if (const auto * limit_by = typeid_cast<const LimitByStep *>(&step))
+    {
+        addUseOfKeys(limit_by->getColumns(), input_header, columns, uses);
+    }
 }
 
 }
@@ -218,8 +239,7 @@ void chooseStringColumnsToDeduplicate(const Stack & stack)
         }
         else
         {
-            if (const auto * aggregating = typeid_cast<const AggregatingStep *>(step))
-                addUseOfAggregationKeys(*aggregating, columns, uses);
+            addUseOfStep(*step, columns, uses);
             break;
         }
     }

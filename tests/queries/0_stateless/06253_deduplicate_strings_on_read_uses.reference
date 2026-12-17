@@ -22,6 +22,10 @@ value_1	1	135117564
 value_10	1	135141891
 100000
 100000
+37
+37
+37
+37
 value_0	0	1352
 value_0	1	1351
 value_1	0	1351
@@ -40,6 +44,8 @@ function_of_costly_function	all values are looked up	0
 only_key	all values are looked up	0
 only_key_and_constant	all values are looked up	0
 only_key_unique	the lookup is given up	0
+only_distinct_column	all values are looked up	0
+only_limit_by_column	all values are looked up	0
 one_of_keys	no values are looked up	0
 cheap_function	no values are looked up	0
 function_of_two_columns	no values are looked up	0

@@ -1385,7 +1385,7 @@ for the columns that the query uses in a way that wins this time back:
 
 - a column that is an argument of a function which does much more work on a value than that, such as matching
 a regular expression or extracting from JSON (the other arguments have to be constants);
-- a column that is the only key of a `GROUP BY`, if at least 60% of its values turn out to be repeated.
+- a column that is the only key of a `GROUP BY`, of a `DISTINCT` or of a `LIMIT BY`, if at least 60% of its values turn out to be repeated.
 
 Other columns are read as usual: for example, a column that is only returned to the client, or a key of a `GROUP BY`
 by several columns. See also `deduplicate_strings_on_read_unconditionally`.

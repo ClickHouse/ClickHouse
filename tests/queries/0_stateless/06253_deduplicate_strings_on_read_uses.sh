@@ -6,7 +6,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 # With `deduplicate_strings_on_read`, the repeated values of a String column are found only if the query
 # does something with the column that wins the time of finding them back: calculates a costly function of it,
-# or groups by it alone. The profile event `StringDeduplicationValuesRead` tells how many values were looked up.
+# or has it as the only key of GROUP BY, DISTINCT or LIMIT BY. The profile event `StringDeduplicationValuesRead` tells how many values were looked up.
 # It also tells that the values of the rows that an earlier step of PREWHERE has filtered out are not looked up.
 
 # What the events depend on besides the query: the columns cache keeps the columns ordinary, a search of a substring
@@ -45,6 +45,8 @@ run function_of_costly_function 0 "SELECT upper(replaceRegexpOne(repeated, '_(\\
 run only_key 0 "SELECT repeated, count() FROM t GROUP BY repeated ORDER BY repeated LIMIT 3"
 run only_key_and_constant 0 "SELECT repeated, 1 AS one, sum(id) FROM t GROUP BY repeated, one ORDER BY repeated LIMIT 3"
 run only_key_unique 0 "SELECT count() FROM (SELECT unique FROM t GROUP BY unique)"
+run only_distinct_column 0 "SELECT count() FROM (SELECT DISTINCT repeated FROM t)"
+run only_limit_by_column 0 "SELECT count() FROM (SELECT repeated FROM t LIMIT 1 BY repeated)"
 run one_of_keys 0 "SELECT repeated, id % 2 AS parity, count() FROM t GROUP BY repeated, parity ORDER BY repeated, parity LIMIT 3"
 run cheap_function 0 "SELECT sum(cityHash64(repeated)), count() FROM t WHERE repeated LIKE '%_3%'"
 run function_of_two_columns 0 "SELECT count() FROM t WHERE match(concat(repeated, unique), '_3\\\\d?unique')"
