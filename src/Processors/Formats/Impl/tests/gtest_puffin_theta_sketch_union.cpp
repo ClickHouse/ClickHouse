@@ -121,7 +121,7 @@ void updateInChunks(pcg64 & rng, PuffinColumnThetaSketch & sketch, const DataTyp
     size_t begin = 0;
     while (begin < rows.size())
     {
-        const size_t end = std::min(rows.size(), begin + 1 + rng() % 70000);
+        const size_t end = std::min<size_t>(rows.size(), begin + 1 + rng() % 70000);
         auto column = type->createColumn();
         for (size_t i = begin; i < end; ++i)
         {
