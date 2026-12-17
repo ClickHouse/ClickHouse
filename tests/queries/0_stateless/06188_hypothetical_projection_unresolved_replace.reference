@@ -31,7 +31,7 @@ With p_except_first (normal projection, hypothetical):
 status:       applicable
 With p_star_except_first (normal projection, hypothetical):
 status:       not_applicable
-reason:       Hypothetical projection no longer matches the table: the columns under `* EXCEPT (b, c) REPLACE (c + 1 AS b)` were (a, b, c), now (a, b). Run CREATE HYPOTHETICAL PROJECTION again
+reason:       Hypothetical projection no longer matches the table: the columns under `EXCEPT (b, c)` were (b, c), now (b). Run CREATE HYPOTHETICAL PROJECTION again
 With p_replace_first (normal projection, hypothetical):
 status:       applicable
 With p_regexp_absent (normal projection, hypothetical):
