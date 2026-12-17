@@ -3529,18 +3529,18 @@ void Context::addSQLSecurityOverriddenBody(const StorageID & view_id, const Cont
 
     std::lock_guard lock(query_access_info->mutex);
     auto & bodies = query_access_info->sql_security_overridden_bodies;
-    for (size_t i = 0; i < bodies.size(); ++i)
+    for (auto & body : bodies)
     {
-        if (bodies[i]->query_hash == query_hash && bodies[i]->user == user && StorageID::DatabaseAndTableNameEqual{}(bodies[i]->view, view_id))
+        if (body->query_hash == query_hash && body->user == user && StorageID::DatabaseAndTableNameEqual{}(body->view, view_id))
         {
             /// A body read several times has one row: it is normalized if one of the reads is.
-            if (normalize_queries_in_logs && !bodies[i]->normalize_queries_in_logs)
+            if (normalize_queries_in_logs && !body->normalize_queries_in_logs)
             {
-                auto normalized_body = *bodies[i];
+                auto normalized_body = *body;
                 normalized_body.normalize_queries_in_logs = true;
-                bodies[i] = std::make_shared<const SQLSecurityOverriddenBody>(std::move(normalized_body));
+                body = std::make_shared<const SQLSecurityOverriddenBody>(std::move(normalized_body));
             }
-            body_query_context->setQueryAccessInfo(bodies[i]->access_info);
+            body_query_context->setQueryAccessInfo(body->access_info);
             return;
         }
     }
