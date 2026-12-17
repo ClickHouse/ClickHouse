@@ -1,7 +1,7 @@
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionStringToString.h>
 #include <base/find_symbols.h>
-#include <base/hex.h>
+#include <Common/Hex.h>
 
 
 namespace DB
@@ -120,7 +120,7 @@ template <URLCodeStrategy code_strategy, bool space_as_plus>
 struct CodeURLComponentImpl
 {
     static void vector(
-        const ColumnString::Chars & data, const ColumnString::Offsets & offsets,
+        ColumnString::CharsView data, ColumnString::OffsetsView offsets,
         ColumnString::Chars & res_data, ColumnString::Offsets & res_offsets,
         size_t input_rows_count)
     {
@@ -162,7 +162,7 @@ struct CodeURLComponentImpl
         res_data.resize(res_offset);
     }
 
-    [[noreturn]] static void vectorFixed(const ColumnString::Chars &, size_t, ColumnString::Chars &, size_t)
+    [[noreturn]] static void vectorFixed(ColumnString::CharsView, size_t, ColumnString::Chars &, size_t)
     {
         throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Column of type FixedString is not supported by URL functions");
     }
@@ -263,6 +263,7 @@ SELECT decodeURLFormComponent('http://127.0.0.1:8123/?query=SELECT%201+2%2B3') A
     FunctionDocumentation documentation_decodeURLFormComponent = {description_decodeURLFormComponent, syntax_decodeURLFormComponent, arguments_decodeURLFormComponent, {}, returned_value_decodeURLFormComponent, examples_decodeURLFormComponent, introduced_in_decodeURLFormComponent, category_decodeURLFormComponent};
 
     factory.registerFunction<FunctionDecodeURLFormComponent>(documentation_decodeURLFormComponent);
+    factory.registerAlias("url_decode", "decodeURLFormComponent", FunctionFactory::Case::Insensitive);
 
     /// encodeURLFormComponent documentation
     FunctionDocumentation::Description description_encodeURLFormComponent = R"(
@@ -291,6 +292,7 @@ SELECT encodeURLFormComponent('http://127.0.0.1:8123/?query=SELECT 1 2+3') AS En
     FunctionDocumentation documentation_encodeURLFormComponent = {description_encodeURLFormComponent, syntax_encodeURLFormComponent, arguments_encodeURLFormComponent, {}, returned_value_encodeURLFormComponent, examples_encodeURLFormComponent, introduced_in_encodeURLFormComponent, category_encodeURLFormComponent};
 
     factory.registerFunction<FunctionEncodeURLFormComponent>(documentation_encodeURLFormComponent);
+    factory.registerAlias("url_encode", "encodeURLFormComponent", FunctionFactory::Case::Insensitive);
 }
 
 }

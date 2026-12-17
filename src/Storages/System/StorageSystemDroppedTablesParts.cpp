@@ -2,6 +2,7 @@
 #include <Common/FailPoint.h>
 #include <Common/ProfileEvents.h>
 #include <Storages/System/SystemTableSourceRegistry.h>
+#include <Storages/StorageProxy.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Columns/ColumnString.h>
 #include <DataTypes/DataTypeString.h>
@@ -56,7 +57,7 @@ StoragesDroppedInfoStream::StoragesDroppedInfoStream(std::optional<ActionsDAG> f
         if (query_status && !query_status->checkTimeLimit())
             break;
 
-        StoragePtr storage = dropped_table.table;
+        auto storage = castStorage<MergeTreeData>(dropped_table.table, DeferredTable::Skip);
         if (!storage)
             continue;
 
@@ -74,9 +75,6 @@ StoragesDroppedInfoStream::StoragesDroppedInfoStream(std::optional<ActionsDAG> f
             }
         });
 
-        if (!dynamic_cast<MergeTreeData *>(storage.get()))
-            continue;
-
         if (check_access_for_tables && !access->isGranted(AccessType::SHOW_TABLES, database_name, table_name))
             continue;
 
@@ -93,11 +91,11 @@ StoragesDroppedInfoStream::StoragesDroppedInfoStream(std::optional<ActionsDAG> f
         }
     }
 
-    block_to_filter.insert(ColumnWithTypeAndName(std::move(database_column_mut), std::make_shared<DataTypeString>(), "database"));
-    block_to_filter.insert(ColumnWithTypeAndName(std::move(table_column_mut), std::make_shared<DataTypeString>(), "table"));
-    block_to_filter.insert(ColumnWithTypeAndName(std::move(engine_column_mut), std::make_shared<DataTypeString>(), "engine"));
-    block_to_filter.insert(ColumnWithTypeAndName(std::move(active_column_mut), std::make_shared<DataTypeUInt8>(), "active"));
-    block_to_filter.insert(ColumnWithTypeAndName(std::move(storage_uuid_column_mut), std::make_shared<DataTypeUUID>(), "uuid"));
+    block_to_filter.insert(ColumnWithTypeAndName(std::move(database_column_mut), make_intrusive<DataTypeString>(), "database"));
+    block_to_filter.insert(ColumnWithTypeAndName(std::move(table_column_mut), make_intrusive<DataTypeString>(), "table"));
+    block_to_filter.insert(ColumnWithTypeAndName(std::move(engine_column_mut), make_intrusive<DataTypeString>(), "engine"));
+    block_to_filter.insert(ColumnWithTypeAndName(std::move(active_column_mut), make_intrusive<DataTypeUInt8>(), "active"));
+    block_to_filter.insert(ColumnWithTypeAndName(std::move(storage_uuid_column_mut), make_intrusive<DataTypeUUID>(), "uuid"));
 
     if (block_to_filter.rows())
     {

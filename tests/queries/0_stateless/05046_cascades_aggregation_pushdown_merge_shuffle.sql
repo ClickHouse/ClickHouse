@@ -30,7 +30,7 @@ SET query_plan_optimize_join_order_randomize = 0;
 -- strategy does not depend on the machine's core count.
 SET max_threads = 32;
 SET param__internal_cascades_cluster_node_count = 4;
-SET param__internal_cascades_cost_config = '{"exchange_fixed_overhead":0}';
+SET param__internal_cascades_cost_config = '{"exchange_fixed_overhead":0,"row_cost":1,"network_weight":1,"hash_table_build_factor":2,"filter_column_read_weight":0,"task_start_overhead":0}';
 SET param__internal_join_table_stat_hints = '{"t_ms_facts": {"cardinality": 100000000, "avg_row_bytes": 12, "distinct_keys": {"key": 100}}, "t_ms_dims": {"cardinality": 1000, "avg_row_bytes": 20, "distinct_keys": {"key": 1000}}}';
 
 -- Shuffle-merge evidence, pinned as the full legacy EXPLAIN: the variant-A sandwich (the
@@ -43,7 +43,8 @@ EXPLAIN SELECT t1.key AS k, count() AS c, sum(t1.value) AS s FROM t_ms_facts AS 
 SETTINGS make_distributed_plan = 1, enable_cascades_optimizer = 1, explain_query_plan_default = 'legacy';
 
 SELECT '-- execution through the Shuffle merge';
-SELECT t1.key AS k, count() AS c, sum(t1.value) AS s FROM t_ms_facts AS t1 LEFT JOIN t_ms_dims AS t2 ON t1.key = t2.key GROUP BY t1.key ORDER BY k;
+SELECT t1.key AS k, count() AS c, sum(t1.value) AS s FROM t_ms_facts AS t1 LEFT JOIN t_ms_dims AS t2 ON t1.key = t2.key GROUP BY t1.key ORDER BY k
+SETTINGS distributed_plan_fallback_to_local_execution = 0;
 
 SELECT '-- the same execution without the distributed planner must match';
 SELECT t1.key AS k, count() AS c, sum(t1.value) AS s FROM t_ms_facts AS t1 LEFT JOIN t_ms_dims AS t2 ON t1.key = t2.key GROUP BY t1.key ORDER BY k

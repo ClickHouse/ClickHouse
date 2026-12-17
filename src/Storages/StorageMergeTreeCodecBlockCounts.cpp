@@ -5,7 +5,6 @@
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnString.h>
 #include <Columns/IColumn.h>
-#include <Compression/ICompressionCodec.h>
 #include <Compression/getCompressionCodecForFile.h>
 #include <Core/Field.h>
 #include <DataTypes/DataTypeString.h>
@@ -13,7 +12,6 @@
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/StorageID.h>
-#include <Parsers/IAST.h>
 #include <Processors/ISource.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
@@ -21,6 +19,7 @@
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
 #include <Storages/MergeTree/MergeTreeData.h>
+#include <Storages/StorageProxy.h>
 #include <Storages/StorageSnapshot.h>
 #include <Storages/VirtualColumnUtils.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
@@ -46,7 +45,7 @@ const String PART_NAME_COLUMN = "part_name";
 const String COLUMN_COLUMN = "column";
 const String SUBSTREAM_COLUMN = "substream";
 const String DATA_COMPRESSED_BYTES_COLUMN = "data_compressed_bytes";
-const String DATA_UNCOMPRESSED_BYTES_COLUMN = "data_uncompressed_bytes";
+[[clang::no_destroy]] const String DATA_UNCOMPRESSED_BYTES_COLUMN = "data_uncompressed_bytes";
 const String CODEC_BLOCK_COUNTS_COLUMN = "codec_block_counts";
 
 Map codecCountsToField(const std::map<String, UInt64> & counts)
@@ -98,7 +97,7 @@ protected:
         auto component_guard = Coordination::setCurrentComponent("MergeTreeCodecBlockCountsSource::generate");
 
         /// One part per call. generate is called repeatedly until it returns an empty chunk.
-        /// Thus we skip parts with empty ColumnsSubstreams (e.g. Compact without substream marks) and parts
+        /// Thus we skip parts with empty ColumnsSubstreams (e.g. written by an older version) and parts
         /// where keys_filter drops every row, instead of returning an empty chunk for them.
         while (part_index < data_parts.size())
         {
@@ -169,7 +168,7 @@ private:
         }
 
         const size_t num_rows = column_column->size();
-        const auto string_type = std::make_shared<DataTypeString>();
+        const auto string_type = make_intrusive<DataTypeString>();
         return Block{
             {string_type->createColumnConst(num_rows, part->name), string_type, PART_NAME_COLUMN},
             {std::move(column_column), string_type, COLUMN_COLUMN},
@@ -212,7 +211,7 @@ private:
             UInt32 size_compressed = 0;
             UInt32 size_decompressed = 0;
             auto codec = getCompressionCodecForFile(*read_buffer, size_compressed, size_decompressed, true);
-            ++counts[codec->getCodecDescription()->formatForLogging()];
+            ++counts[getCodecFamilyChain(codec)];
         }
         return codecCountsToField(counts);
     }
@@ -252,7 +251,7 @@ public:
     {
     }
 
-    std::string getName() const override { return "ReadFromMergeTreeCodecBlockCounts"; }
+    [[nodiscard]] std::string getName() const override { return "ReadFromMergeTreeCodecBlockCounts"; }
 
     void initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &) override;
 
@@ -272,9 +271,9 @@ void ReadFromMergeTreeCodecBlockCounts::applyFilters(ActionDAGNodes added_filter
         return;
 
     Block block_to_filter{
-        {{}, std::make_shared<DataTypeString>(), PART_NAME_COLUMN},
-        {{}, std::make_shared<DataTypeString>(), COLUMN_COLUMN},
-        {{}, std::make_shared<DataTypeString>(), SUBSTREAM_COLUMN},
+        {{}, make_intrusive<DataTypeString>(), PART_NAME_COLUMN},
+        {{}, make_intrusive<DataTypeString>(), COLUMN_COLUMN},
+        {{}, make_intrusive<DataTypeString>(), SUBSTREAM_COLUMN},
     };
 
     auto dag = VirtualColumnUtils::splitFilterDagForAllowedInputs(filter_actions_dag->getOutputs().at(0), &block_to_filter, context);
@@ -313,7 +312,7 @@ void StorageMergeTreeCodecBlockCounts::checkSourceTableAccess(const StoragePtr &
     context->checkAccess(AccessType::SELECT, source_table->getStorageID(), source_metadata->getColumns().getNamesOfPhysical());
 }
 
-StoragePtr StorageMergeTreeCodecBlockCounts::resolveSourceTable(const StorageID & source_table_id, const ContextPtr & context)
+std::shared_ptr<MergeTreeData> StorageMergeTreeCodecBlockCounts::resolveSourceTable(const StorageID & source_table_id, const ContextPtr & context)
 {
     /// `SHOW TABLES` is the privilege that governs whether the table's existence may be learned, and it is implied
     /// by a grant on any single column of it, so this only adds a tier below the `SELECT` check on every column
@@ -324,11 +323,13 @@ StoragePtr StorageMergeTreeCodecBlockCounts::resolveSourceTable(const StorageID 
     auto source_table = DatabaseCatalog::instance().getTable(source_table_id, context);
     checkSourceTableAccess(source_table, context);
 
-    if (!dynamic_cast<const MergeTreeData *>(source_table.get()))
+    /// Reading the parts is what the function is for, so a not yet loaded source table is loaded here.
+    auto merge_tree = castStorage<MergeTreeData>(source_table, DeferredTable::Load);
+    if (!merge_tree)
         throw Exception(
             ErrorCodes::BAD_ARGUMENTS, "Table function mergeTreeCodecBlockCounts expected MergeTree table, got: {}", source_table->getName());
 
-    return source_table;
+    return merge_tree;
 }
 
 void StorageMergeTreeCodecBlockCounts::read(
@@ -344,35 +345,27 @@ void StorageMergeTreeCodecBlockCounts::read(
     storage_snapshot->check(column_names);
 
     /// Under the reader's context, see the constructor.
-    auto source_table = resolveSourceTable(source_table_id, context);
-    const auto source_storage_id = source_table->getStorageID();
+    auto merge_tree = resolveSourceTable(source_table_id, context);
+    const auto source_storage_id = merge_tree->getStorageID();
 
-    /// A cast to a base class, so not `assert_cast`, which asserts the exact type and would reject every
-    /// `MergeTree` table. `resolveSourceTable` has already rejected a source table that is not a `MergeTree`.
-    const auto & merge_tree = dynamic_cast<const MergeTreeData &>(*source_table);
+    /// Every column describes whole parts, including the rows a row policy hides: the part name contains the partition ID,
+    /// and the sizes, substreams and codec counts depend on the values of those rows. The policy cannot be applied to them.
+    if (getEffectiveRowPolicyFilter(*merge_tree, context))
+        throw Exception(
+            ErrorCodes::ACCESS_DENIED,
+            "Cannot read from `mergeTreeCodecBlockCounts` because a row policy is applied on table {}. "
+            "Every column of the function describes whole parts, which also hold the rows the policy hides",
+            source_storage_id.getNameForLogs());
 
     /// `system.parts_columns` lists patch parts, so this function does too.
-    auto data_parts = merge_tree.getDataPartsVectorForInternalUsage(
+    auto data_parts = merge_tree->getDataPartsVectorForInternalUsage(
         {MergeTreeData::DataPartState::Active}, {MergeTreeData::DataPartKind::Regular, MergeTreeData::DataPartKind::Patch});
     std::erase_if(data_parts, [](const MergeTreeData::DataPartPtr & part) { return part->isEmpty(); });
 
     auto sample_block = std::make_shared<const Block>(storage_snapshot->getSampleBlockForColumns(column_names));
 
-    /// A row policy denies only `codec_block_counts`, whose counts aggregate all rows of a part, including rows the policy should hide.
-    /// The other columns are metadata that `system.parts_columns` reports regardless of row policies.
-    if (sample_block->has(CODEC_BLOCK_COUNTS_COLUMN))
-    {
-        if (getEffectiveRowPolicyFilter(*source_table, context))
-            throw Exception(
-                ErrorCodes::ACCESS_DENIED,
-                "Cannot read column `{}` from `mergeTreeCodecBlockCounts` because a row policy is applied on table {}. "
-                "The counts would cover rows the policy hides",
-                CODEC_BLOCK_COUNTS_COLUMN,
-                source_storage_id.getNameForLogs());
-    }
-
     /// The parts reference the source table's MergeTreeData without owning it.
-    query_plan.addStorageHolder(source_table);
+    query_plan.addStorageHolder(merge_tree);
 
     query_plan.addStep(
         std::make_unique<ReadFromMergeTreeCodecBlockCounts>(

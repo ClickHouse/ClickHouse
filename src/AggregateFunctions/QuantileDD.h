@@ -68,7 +68,7 @@ public:
         data.deserialize(buf);
     }
 
-    Value get(Float64 level) const
+    [[nodiscard]] Value get(Float64 level) const
     {
         return getImpl<Value>(level);
     }
@@ -78,7 +78,7 @@ public:
         getManyImpl(levels, indices, size, result);
     }
 
-    Float64 getFloat(Float64 level) const
+    [[nodiscard]] Float64 getFloat(Float64 level) const
     {
         return getImpl<Float64>(level);
     }
@@ -92,9 +92,20 @@ private:
     DDSketchDenseLogarithmic data;
 
     template <typename T>
-    T getImpl(Float64 level) const
+    [[nodiscard]] T getImpl(Float64 level) const
     {
-        return static_cast<T>(data.get(level));
+        Float64 value = data.get(level);
+        if constexpr (std::is_integral_v<T>)
+        {
+            /// An empty sketch returns NaN, and the value of a bin can be above the largest value of `T`
+            if (isNaN(value))
+                return 0;
+            if (value <= static_cast<Float64>(std::numeric_limits<T>::lowest()))
+                return std::numeric_limits<T>::lowest();
+            if (value >= static_cast<Float64>(std::numeric_limits<T>::max()))
+                return std::numeric_limits<T>::max();
+        }
+        return static_cast<T>(value);
     }
 
     template <typename T>
