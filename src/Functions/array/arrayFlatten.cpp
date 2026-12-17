@@ -41,7 +41,7 @@ public:
         while (isArray(nested_type))
             nested_type = checkAndGetDataType<DataTypeArray>(nested_type.get())->getNestedType();
 
-        return std::make_shared<DataTypeArray>(nested_type);
+        return make_intrusive<DataTypeArray>(nested_type);
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override

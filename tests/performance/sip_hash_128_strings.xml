@@ -64,8 +64,8 @@
     <query>SELECT count() FROM uint32_values WHERE NOT ignore(sipHash128(x, 'c')) SETTINGS max_threads = 1</query>
     <query>SELECT count() FROM arrays_0_8 WHERE NOT ignore(sipHash64(a)) SETTINGS max_threads = 1</query>
     <query>SELECT count() FROM maps_0_5 WHERE NOT ignore(sipHash128(m)) SETTINGS max_threads = 1</query>
-    <!-- Blocks of 7 rows are smaller than a group of rows hashed side by side. -->
-    <query>SELECT count() FROM numbers(1000000) WHERE NOT ignore(sipHash64(toUInt8(number))) SETTINGS max_block_size = 7, max_threads = 1</query>
+    <!-- The cost of the pipeline per block of 7 rows is almost all of this query's time, and the code layout of each arm build changes it by about 30%. -->
+    <query disabled="1">SELECT count() FROM numbers(1000000) WHERE NOT ignore(sipHash64(toUInt8(number))) SETTINGS max_block_size = 7, max_threads = 1</query>
     <query>SELECT count() FROM arrays_long_among_short WHERE NOT ignore(sipHash64(a)) SETTINGS max_threads = 1</query>
     <!-- In a tuple, a NULL in `n` is hashed; as an argument of its own, it would make the result NULL. -->
     <query>SELECT count() FROM uint32_nullable_values WHERE NOT ignore(sipHash64(x, tuple(n))) SETTINGS max_threads = 1</query>

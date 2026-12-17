@@ -769,7 +769,6 @@ struct ContextSharedPart : boost::noncopyable
     String license_file TSA_GUARDED_BY(mutex);                  /// BYOC license text, deliberately not exposed to SQL
     bool show_license_expiration_warnings TSA_GUARDED_BY(mutex) = true; /// Whether to show the license expiration warning in system.warnings
     bool throw_on_unknown_workload TSA_GUARDED_BY(mutex) = false;
-    bool cpu_slot_preemption TSA_GUARDED_BY(mutex) = false;
     UInt64 cpu_slot_quantum_ns TSA_GUARDED_BY(mutex) = 10'000'000;
     UInt64 cpu_slot_preemption_timeout_ms TSA_GUARDED_BY(mutex) = 1000;
     bool cpu_slot_parking TSA_GUARDED_BY(mutex) = true;
@@ -1017,6 +1016,9 @@ struct ContextSharedPart : boost::noncopyable
 #if USE_NURAFT
     mutable std::shared_ptr<KeeperDispatcher> keeper_dispatcher;
 #endif
+
+    mutable std::mutex distributed_query_temporary_files_storage_mutex;
+    mutable ObjectStoragePtr distributed_query_temporary_files_storage TSA_GUARDED_BY(distributed_query_temporary_files_storage_mutex);
 
     mutable std::mutex stateless_worker_provider_mutex;
     mutable StatelessWorkersProviderRegistryPtr stateless_workers_registry TSA_GUARDED_BY(stateless_worker_provider_mutex);
@@ -2276,6 +2278,15 @@ void Context::setTemporaryStorageInDistributedCache([[maybe_unused]] size_t max_
 #endif
 }
 
+void Context::setTemporaryStorageDisabled(const String & reason)
+{
+    std::lock_guard lock(shared->mutex);
+    if (shared->root_temp_data_on_disk)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Temporary storage is already set");
+
+    shared->root_temp_data_on_disk = std::make_shared<TemporaryDataOnDiskScope>(TemporaryDataOnDiskSettings{}, NoTemporaryFiles{reason});
+}
+
 void Context::setTemporaryStorageInCache(const String & cache_disk_name, size_t max_size, const String & fallback_policy_name)
 {
     auto disk_ptr = getDisk(cache_disk_name);
@@ -2312,6 +2323,20 @@ void Context::setTemporaryStorageInCache(const String & cache_disk_name, size_t 
         shared->root_temp_data_on_disk = std::make_shared<TemporaryDataOnDiskScope>(std::move(temporary_data_on_disk_settings), file_cache.get());
     }
     shared->temporary_volume_legacy = volume;
+}
+
+ObjectStoragePtr Context::getOrCreateDistributedQueryTemporaryFilesStorage(const std::function<ObjectStoragePtr()> & creator) const
+{
+    std::lock_guard lock(shared->distributed_query_temporary_files_storage_mutex);
+    if (!shared->distributed_query_temporary_files_storage)
+        shared->distributed_query_temporary_files_storage = creator();
+    return shared->distributed_query_temporary_files_storage;
+}
+
+void Context::resetDistributedQueryTemporaryFilesStorage() const
+{
+    std::lock_guard lock(shared->distributed_query_temporary_files_storage_mutex);
+    shared->distributed_query_temporary_files_storage.reset();
 }
 
 void Context::setFlagsPath(const String & path)
@@ -3091,12 +3116,6 @@ void Context::setThrowOnUnknownWorkload(bool value)
     shared->throw_on_unknown_workload = value;
 }
 
-bool Context::getCPUSlotPreemption() const
-{
-    SharedLockGuard lock(shared->mutex);
-    return shared->cpu_slot_preemption;
-}
-
 UInt64 Context::getCPUSlotQuantum() const
 {
     SharedLockGuard lock(shared->mutex);
@@ -3109,10 +3128,9 @@ UInt64 Context::getCPUSlotPreemptionTimeout() const
     return shared->cpu_slot_preemption_timeout_ms;
 }
 
-void Context::setCPUSlotPreemption(bool cpu_slot_preemption, UInt64 cpu_slot_quantum_ns, UInt64 cpu_slot_preemption_timeout_ms)
+void Context::setCPUSlotPreemption(UInt64 cpu_slot_quantum_ns, UInt64 cpu_slot_preemption_timeout_ms)
 {
     std::lock_guard lock(shared->mutex);
-    shared->cpu_slot_preemption = cpu_slot_preemption;
     shared->cpu_slot_quantum_ns = cpu_slot_quantum_ns;
     shared->cpu_slot_preemption_timeout_ms = cpu_slot_preemption_timeout_ms;
 }
@@ -4571,9 +4589,9 @@ void Context::setCurrentDatabase(const String & name)
     setCurrentDatabaseWithLock(name, lock);
 }
 
-void Context::setCurrentDatabaseUnchecked(const String & name)
+void Context::setCurrentDatabaseUnchecked(const String & name, bool allow_empty)
 {
-    if (name.empty())
+    if (name.empty() && !allow_empty)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Database name cannot be empty");
 
     std::lock_guard lock(mutex);
@@ -9036,6 +9054,14 @@ StoragePolicyPtr Context::getOrCreateStoragePolicy(const String & name, StorageP
     return storage_policy;
 }
 
+void Context::addOrReplaceTemporaryStoragePolicy(StoragePolicyPtr storage_policy) const
+{
+    std::lock_guard lock(shared->storage_policies_mutex);
+
+    auto storage_policy_selector = getStoragePolicySelector(lock);
+    const_cast<StoragePolicySelector *>(storage_policy_selector.get())->addOrReplaceTemporary(std::move(storage_policy));
+}
+
 DisksMap Context::getDisksMap() const
 {
     std::lock_guard lock(shared->storage_policies_mutex);
@@ -10016,6 +10042,11 @@ ZooKeeperMetadataTransactionPtr Context::getZooKeeperMetadataTransaction() const
     return metadata_transaction;
 }
 
+void Context::resetZooKeeperMetadataTransaction()
+{
+    metadata_transaction.reset();
+}
+
 void Context::setParentTable(UUID uuid)
 {
     chassert(!parent_table_uuid.has_value());
@@ -10091,6 +10122,12 @@ void Context::setCurrentTransaction(MergeTreeTransactionPtr txn)
     merge_tree_transaction = std::move(txn);
     if (!merge_tree_transaction)
         merge_tree_transaction_holder = {};
+}
+
+void Context::resetCurrentTransactionOfCopy()
+{
+    chassert(this != session_context.lock().get() && this != query_context.lock().get());
+    merge_tree_transaction.reset();
 }
 
 MergeTreeTransactionPtr Context::getCurrentTransaction() const
@@ -10379,10 +10416,12 @@ StatelessWorkersProviderPtr Context::getStatelessWorkersProvider() const
     {
         auto provider = query_context_ptr->getStatelessWorkersProvider(
             query_context_ptr->getSettingsRef()[Setting::distributed_plan_worker_cluster]);
+        String log_name = StatelessWorkersProviderRegistry::getClusterLogName(getConfigRef(), provider->getClusterName());
         /// Taken one time, so that the planning and the allocation of the query see the same workers.
         if (auto query_snapshot = provider->tryGetQuerySnapshot())
             provider = std::move(query_snapshot);
         query_context_ptr->stateless_worker_provider = std::move(provider);
+        query_context_ptr->stateless_worker_cluster_log_name = std::move(log_name);
     }
     return query_context_ptr->stateless_worker_provider;
 }
@@ -10408,6 +10447,19 @@ StatelessWorkerAllocationPtr Context::getOrCreateStatelessWorkerAllocation() con
             = provider->allocate(workers_num, settings[Setting::distributed_plan_workers_provisioning_timeout_ms]);
     }
     return query_context_ptr->stateless_worker_allocation;
+}
+
+String Context::getStatelessWorkerClusterForQueryLog() const
+{
+    auto query_context_ptr = query_context.lock();
+    if (!query_context_ptr)
+        return {};
+
+    std::lock_guard lock(query_context_ptr->stateless_worker_allocation_mutex);
+    if (!query_context_ptr->stateless_worker_allocation)
+        return {};
+
+    return query_context_ptr->stateless_worker_cluster_log_name;
 }
 
 StatelessWorkersProviderRegistryPtr Context::getStatelessWorkersProviderRegistry() const
@@ -10706,15 +10758,18 @@ bool Context::isParallelReplicasEnabled() const
              && getAutomaticParallelReplicasMode(settings_ref) != 0);
 }
 
-bool Context::canUseTaskBasedParallelReplicasImpl(bool ignore_automatic_parallel_replicas) const
+bool Context::canUseTaskBasedParallelReplicasImpl(bool ignore_automatic_parallel_replicas, bool ignore_transaction) const
 {
     const auto & settings_ref = getSettingsRef();
 
+    /// Only this server has the transaction of the query: other replicas would read without its snapshot. A query that
+    /// does not use parallel replicas is not rejected by their checks either, also with `enable_parallel_replicas = 2`.
     return settings_ref[Setting::allow_experimental_parallel_reading_from_replicas] > 0
         && settings_ref[Setting::parallel_replicas_mode] == ParallelReplicasMode::READ_TASKS
         && (settings_ref[Setting::max_parallel_replicas] > 1
             || !settings_ref[Setting::parallel_replicas_prefer_local_replica])
-        && (ignore_automatic_parallel_replicas || getAutomaticParallelReplicasMode(settings_ref) == 0);
+        && (ignore_automatic_parallel_replicas || getAutomaticParallelReplicasMode(settings_ref) == 0)
+        && (ignore_transaction || !merge_tree_transaction);
 }
 
 bool Context::mayUseTaskBasedParallelReplicas() const
@@ -10742,10 +10797,22 @@ bool Context::canReplaceClusterEngineWithClusterVariant() const
         && !isDistributed();
 }
 
+bool Context::canUseParallelReplicasOnInitiatorImpl(bool ignore_transaction) const
+{
+    const bool collaborate_with_initiator = getClientInfo().collaborate_with_initiator;
+    return canUseTaskBasedParallelReplicasImpl(/*ignore_automatic_parallel_replicas=*/collaborate_with_initiator, ignore_transaction)
+        && !collaborate_with_initiator
+        && (!is_sql_security_overridden_body || getSettingsRef()[Setting::parallel_replicas_plan_based]);
+}
+
 bool Context::canUseParallelReplicasOnInitiator() const
 {
-    return canUseTaskBasedParallelReplicas() && !getClientInfo().collaborate_with_initiator
-        && (!is_sql_security_overridden_body || getSettingsRef()[Setting::parallel_replicas_plan_based]);
+    return canUseParallelReplicasOnInitiatorImpl(/*ignore_transaction=*/false);
+}
+
+bool Context::canUseParallelReplicasOnInitiatorIgnoringTransaction() const
+{
+    return canUseParallelReplicasOnInitiatorImpl(/*ignore_transaction=*/true);
 }
 
 bool Context::canUseParallelReplicasOnFollower() const
@@ -10769,7 +10836,7 @@ bool Context::canUseParallelReplicasCustomKey() const
 bool Context::canUseParallelReplicasCustomKeyForCluster(const Cluster & cluster) const
 {
     return canUseParallelReplicasCustomKey() && cluster.getShardCount() == 1 && cluster.getShardsInfo()[0].getAllNodeCount() > 1
-        && !is_sql_security_overridden_body;
+        && !is_sql_security_overridden_body && !merge_tree_transaction;
 }
 
 bool Context::canUseOffsetParallelReplicas() const

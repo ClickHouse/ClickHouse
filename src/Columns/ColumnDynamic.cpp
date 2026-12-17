@@ -74,7 +74,7 @@ const DataTypePtr & ColumnDynamic::getSharedVariantDataType()
 ColumnDynamic::ColumnDynamic(size_t max_dynamic_types_) : max_dynamic_types(max_dynamic_types_), global_max_dynamic_types(max_dynamic_types)
 {
     /// Create Variant with shared variant.
-    setVariantType(std::make_shared<DataTypeVariant>(DataTypes{getSharedVariantDataType()}));
+    setVariantType(make_intrusive<DataTypeVariant>(DataTypes{getSharedVariantDataType()}));
 }
 
 ColumnDynamic::ColumnDynamic(
@@ -165,7 +165,7 @@ bool ColumnDynamic::addNewVariant(const DataTypePtr & new_variant, const String 
     const DataTypes & current_variants = assert_cast<const DataTypeVariant &>(*variant_info.variant_type).getVariants();
     DataTypes all_variants = current_variants;
     all_variants.push_back(new_variant);
-    auto new_variant_type = std::make_shared<DataTypeVariant>(all_variants);
+    auto new_variant_type = make_intrusive<DataTypeVariant>(all_variants);
     updateVariantInfoAndExpandVariantColumn(new_variant_type);
     return true;
 }
@@ -243,7 +243,7 @@ VectorWithMemoryTracking<ColumnVariant::Discriminator> * ColumnDynamic::combineV
 
         DataTypes all_variants = current_variants;
         all_variants.insert(all_variants.end(), other_variants.begin(), other_variants.end());
-        auto new_variant_type = std::make_shared<DataTypeVariant>(all_variants);
+        auto new_variant_type = make_intrusive<DataTypeVariant>(all_variants);
         updateVariantInfoAndExpandVariantColumn(new_variant_type);
     }
 
@@ -598,7 +598,7 @@ void ColumnDynamic::doInsertRangeFrom(const IColumn & src_, size_t start, size_t
             new_variants.push_back(src_variants[discr]);
         }
 
-        auto new_variant_type = std::make_shared<DataTypeVariant>(new_variants);
+        auto new_variant_type = make_intrusive<DataTypeVariant>(new_variants);
         updateVariantInfoAndExpandVariantColumn(new_variant_type);
         auto shared_variant_discr = getSharedVariantDiscriminator();
         for (const auto & variant_name : dynamic_src.variant_info.variant_names)
@@ -1603,11 +1603,11 @@ void ColumnDynamic::prepareVariantsForSquashing(const VectorWithMemoryTracking<C
         for (const auto & [_, new_variant] : variants_with_sizes)
             result_variants.push_back(new_variant);
 
-        result_variant_type = std::make_shared<DataTypeVariant>(result_variants);
+        result_variant_type = make_intrusive<DataTypeVariant>(result_variants);
     }
     else
     {
-        result_variant_type = std::make_shared<DataTypeVariant>(all_variants);
+        result_variant_type = make_intrusive<DataTypeVariant>(all_variants);
     }
 
     if (!result_variant_type->equals(*variant_info.variant_type))
@@ -1739,11 +1739,11 @@ void ColumnDynamic::chooseDynamicStructureForMerge(const VectorWithMemoryTrackin
         for (const auto & variant_with_size : variants_with_sizes)
             result_variants.push_back(std::get<2>(variant_with_size));
 
-        result_variant_type = std::make_shared<DataTypeVariant>(result_variants);
+        result_variant_type = make_intrusive<DataTypeVariant>(result_variants);
     }
     else
     {
-        result_variant_type = std::make_shared<DataTypeVariant>(all_variants);
+        result_variant_type = make_intrusive<DataTypeVariant>(all_variants);
     }
 
     /// Now we have resulting Variant and can set variant info.
