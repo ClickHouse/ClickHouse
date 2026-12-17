@@ -37,9 +37,9 @@ $CLICKHOUSE_CLIENT -m --insert_keeper_fault_injection_probability=0 -q "
     drop table if exists t_rmt;
     create table t_rmt (k UInt32, d DateTime('UTC'), v UInt8)
         engine = ReplicatedMergeTree('/clickhouse/tables/{database}/t_rmt', 'r1') order by k ttl d + interval 1 day;
-    insert into t_rmt select number, toDateTime('2100-01-01 00:00:00', 'UTC'), 0 from numbers(100);
-
     system stop merges t_rmt;
+    insert into t_rmt select number, if(number = 0, toDateTime('2000-01-01 00:00:00', 'UTC'), toDateTime('2100-01-01 00:00:00', 'UTC')), 0 from numbers(100);
+
     alter table t_rmt materialize ttl settings mutations_sync = 0;
     alter table t_rmt remove ttl settings alter_sync = 2;
 "
@@ -49,9 +49,64 @@ $CLICKHOUSE_CLIENT -m -q "
     alter table t_rmt update v = 1 where 1 settings mutations_sync = 2, max_execution_time = 120;
 
     select count(), sum(v) from t_rmt;
+    select countIf(d < '2001-01-01') from t_rmt;
     select command, is_done, latest_fail_reason from system.mutations
     where database = currentDatabase() and table = 't_rmt' order by command;
     drop table t_rmt;
+"
+
+echo 'TTL re-added:'
+
+# The TTL is added back while an ALTER created after the MATERIALIZE TTL is not finished: the ALTER that adds
+# the TTL waits for that ALTER, and that ALTER waits for the MATERIALIZE TTL of the same part.
+$CLICKHOUSE_CLIENT -m --insert_keeper_fault_injection_probability=0 -q "
+    drop table if exists t_readd;
+    create table t_readd (k UInt32, d DateTime('UTC'), v UInt8, x UInt8)
+        engine = ReplicatedMergeTree('/clickhouse/tables/{database}/t_readd', 'r1') order by k ttl d + interval 1 day;
+    system stop merges t_readd;
+    insert into t_readd select number, toDateTime('2100-01-01 00:00:00', 'UTC'), 0, 0 from numbers(100);
+
+    alter table t_readd materialize ttl settings mutations_sync = 0;
+    alter table t_readd remove ttl settings alter_sync = 2;
+    alter table t_readd drop column x settings alter_sync = 0;
+"
+
+# The next ALTER is refused until the metadata of DROP COLUMN is applied here.
+x_columns=1
+for ((i = 0; i < 300; ++i)); do
+    x_columns=$($CLICKHOUSE_CLIENT -q "select count() from system.columns where database = currentDatabase() and table = 't_readd' and name = 'x'")
+    if [[ $x_columns -eq 0 ]]; then
+        break
+    fi
+    sleep 0.1
+done
+if [[ $x_columns -ne 0 ]]; then
+    echo "DROP COLUMN x was not applied to the table metadata" >&2 && exit 1
+fi
+
+$CLICKHOUSE_CLIENT -m -q "
+    alter table t_readd modify ttl d + interval 1 day settings alter_sync = 0, materialize_ttl_after_modify = 0;
+    system start merges t_readd;
+    alter table t_readd update v = 1 where 1 settings mutations_sync = 2, max_execution_time = 120;
+"
+
+# The ALTER that adds the TTL back runs after DROP COLUMN finishes, not necessarily before the UPDATE.
+has_ttl=0
+for ((i = 0; i < 300; ++i)); do
+    has_ttl=$($CLICKHOUSE_CLIENT -q "select position(create_table_query, 'TTL') > 0 from system.tables where database = currentDatabase() and name = 't_readd'")
+    if [[ $has_ttl -eq 1 ]]; then
+        break
+    fi
+    sleep 0.1
+done
+echo -n 'TTL is back: '
+echo "$has_ttl"
+
+$CLICKHOUSE_CLIENT -m -q "
+    select count(), sum(v) from t_readd;
+    select command, is_done, latest_fail_reason from system.mutations
+    where database = currentDatabase() and table = 't_readd' order by command;
+    drop table t_readd;
 "
 
 echo 'lagging replica:'

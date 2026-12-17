@@ -1,6 +1,13 @@
 one replica:
 INCORRECT_QUERY
 100	100
+1
+(MATERIALIZE TTL)	1	
+(UPDATE v = 1 WHERE 1)	1	
+TTL re-added:
+TTL is back: 1
+100	100
+(DROP COLUMN x)	1	
 (MATERIALIZE TTL)	1	
 (UPDATE v = 1 WHERE 1)	1	
 lagging replica:

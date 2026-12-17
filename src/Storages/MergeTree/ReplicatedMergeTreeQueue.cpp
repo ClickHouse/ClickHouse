@@ -2676,6 +2676,18 @@ MutationCommands ReplicatedMergeTreeQueue::getMutationCommands(
     return commands;
 }
 
+bool ReplicatedMergeTreeQueue::hasAlterMutationAppliedSince(const String & mutation_znode_name, int32_t metadata_version) const
+{
+    std::lock_guard lock(state_mutex);
+    for (auto it = mutations_by_znode.lower_bound(mutation_znode_name); it != mutations_by_znode.end(); ++it)
+    {
+        const auto & mutation_entry = *it->second.entry;
+        if (mutation_entry.isAlterMutation() && mutation_entry.alter_version <= metadata_version)
+            return true;
+    }
+    return false;
+}
+
 void ReplicatedMergeTreeQueue::addAffectedRowsToMutations(const AffectedRowsByMutationCommandsMap & affected_rows)
 {
     if (affected_rows.empty())

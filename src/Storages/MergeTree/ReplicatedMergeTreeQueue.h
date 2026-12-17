@@ -497,6 +497,9 @@ public:
     MutationCommands getMutationCommands(const MergeTreeData::DataPartPtr & part, Int64 desired_mutation_version,
                                          Strings & mutation_ids) const;
 
+    /// Whether this replica has applied the metadata of an ALTER whose mutation was created at or after the mutation `mutation_znode_name`.
+    bool hasAlterMutationAppliedSince(const String & mutation_znode_name, int32_t metadata_version) const;
+
     /// Adds the number of rows affected by each delete and update command of mutations while mutating a part by this replica.
     void addAffectedRowsToMutations(const AffectedRowsByMutationCommandsMap & affected_rows);
 
