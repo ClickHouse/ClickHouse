@@ -251,8 +251,13 @@ public:
             return std::make_unique<CastOverloadResolverImpl>(context_, cast_type, internal, diagnostic, false /*keep_nullable*/, DataTypeValidationSettings{});
 
         const auto & settings_ref = context_->getSettingsRef();
+        DataTypeValidationSettings validation_settings(settings_ref);
+        /// A `CAST` of a stored definition (a key, an index, a TTL) keeps the version it spells,
+        /// and a DDL worker replays what its initiator accepted.
+        if (!context_->shouldCheckAggregateFunctionsAgainstSettings() || context_->isDDLOrOnClusterInternal())
+            validation_settings.allow_suspicious_aggregate_function_version_0 = true;
         return std::make_unique<CastOverloadResolverImpl>(
-            context_, cast_type, internal, diagnostic, settings_ref[Setting::cast_keep_nullable], DataTypeValidationSettings(settings_ref));
+            context_, cast_type, internal, diagnostic, settings_ref[Setting::cast_keep_nullable], validation_settings);
     }
 
     static FunctionBasePtr createInternalCast(
@@ -431,7 +436,7 @@ SETTINGS cast_keep_nullable = 1
 When `x` is written as a number and `T` is a `Decimal` or an integer wider than 64 bits, the digits
 of the number are read directly with `T`, so no precision is lost on the way. Without this,
 `CAST(0.1 AS Decimal256(76))` would read `0.1` as a `Float64` first and return
-`0.1000000000000000127244406382982157680441515146893321226564617167921968152`. This applies to a
+`0.1000000000000000127407036708854983366254064757844793202538020642629466718208`. This applies to a
 number written as the argument; a number that first takes part in an expression, as in
 `CAST(0.1 + 0 AS Decimal256(76))`, is still read as a `Float64`. A number not written plainly in
 decimal - in brackets, in hexadecimal, or with a leading plus - is read with `T` from the way it is

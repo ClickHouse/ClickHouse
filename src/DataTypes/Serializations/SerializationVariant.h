@@ -138,6 +138,8 @@ public:
     void deserializeBinary(IColumn & column, ReadBuffer & istr, const FormatSettings & settings) const override;
 
     void serializeForHashCalculation(const IColumn & column, size_t row_num, WriteBuffer & ostr) const override;
+    size_t serializeRangeForHashCalculation(
+        const IColumn & column, size_t begin, size_t end, WriteBuffer & ostr, size_t max_bytes, PaddedPODArray<UInt64> & row_ends) const override;
 
     void serializeTextEscaped(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings) const override;
     void deserializeTextEscaped(IColumn & column, ReadBuffer & istr, const FormatSettings & settings) const override;
@@ -173,6 +175,8 @@ public:
     static VectorWithMemoryTracking<size_t> getVariantsDeserializeTextOrder(const DataTypes & variant_types);
 
 private:
+    static VectorWithMemoryTracking<size_t> getVariantsDeserializeTextFallbackOrder(const DataTypes & variant_types);
+
     friend SerializationVariantElement;
     friend SerializationVariantElementNullMap;
 
@@ -277,6 +281,8 @@ private:
     VariantSerializations variant_serializations;
     std::vector<String> variant_names;
     VectorWithMemoryTracking<size_t> deserialize_text_order;
+    /// The order computed when `Time`, `Time64`, `BFloat16` and `Interval` have no rank.
+    VectorWithMemoryTracking<size_t> deserialize_text_fallback_order;
     /// Whether the MongoDB shell `ISODate("...")` wrapper may be a part of a JSON value of this `Variant`.
     bool allowsISODateWrapperInJSON(const FormatSettings & settings) const;
 
