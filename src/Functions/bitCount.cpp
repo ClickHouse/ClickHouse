@@ -16,11 +16,10 @@ struct BitCountImpl
 {
     using ResultType = std::conditional_t<(sizeof(A) * 8 >= 256), UInt16, UInt8>;
     static constexpr bool allow_string_or_fixed_string = true;
-    /// 8191 is the largest N for which 8 * N fits UInt16.
     static constexpr auto signature =
         "(UInt256 | Int256 | UInt512 | Int512) -> UInt16"
         " OR (NativeNumber | UInt128 | Int128) -> UInt8"
-        " OR (F : FixedString) -> selectIf(lessOrEquals(sizeOfValueInMemory(F), 8191), UInt16, UInt32)"
+        " OR (FixedString) -> UInt32"
         " OR (String) -> UInt64";
 
     static ResultType apply(A a)
@@ -96,7 +95,7 @@ Returns the number of bits set to one in `x`:
 - [`UInt8`](/reference/data-types/int-uint) for a float or an integer of up to 128 bits.
 - [`UInt16`](/reference/data-types/int-uint) for a 256-bit or 512-bit integer.
 - [`UInt64`](/reference/data-types/int-uint) for a `String`.
-- [`UInt16`](/reference/data-types/int-uint) for a `FixedString(N)` with `N` up to 8191, and [`UInt32`](/reference/data-types/int-uint) for a larger `N` (since version 26.12; earlier versions return `UInt16` for every `N`).
+- [`UInt32`](/reference/data-types/int-uint) for a `FixedString` (since version 27.1; earlier versions return `UInt16`).
 
 <Note>
 The function does not convert the input value to a larger type ([sign extension](https://en.wikipedia.org/wiki/Sign_extension)).

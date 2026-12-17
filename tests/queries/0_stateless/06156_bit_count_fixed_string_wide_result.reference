@@ -1,5 +1,5 @@
-n8191	65528	UInt16
-n16	UInt16
+n8191	65528	UInt32
+n16	UInt32
 const	65536	UInt32
 vector	65536	UInt32
 rows	0	65536

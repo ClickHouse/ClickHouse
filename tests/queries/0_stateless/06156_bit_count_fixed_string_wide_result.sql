@@ -1,4 +1,4 @@
--- The bit count of a FixedString(N) is up to 8 * N: UInt16 up to N = 8191, UInt32 from N = 8192.
+-- The bit count of a FixedString(N) is up to 8 * N, so the result is UInt32 for every N.
 SELECT 'n8191', bitCount(toFixedString(repeat('\xFF', 8191), 8191)) AS c, toTypeName(c);
 SELECT 'n16', toTypeName(bitCount(toFixedString('a', 16)));
 SELECT 'const', bitCount(toFixedString(repeat('\xFF', 8192), 8192)) AS c, toTypeName(c);
