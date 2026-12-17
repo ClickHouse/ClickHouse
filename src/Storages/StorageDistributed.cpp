@@ -480,11 +480,13 @@ void renameCompoundAliasesOfShardingKey(ASTPtr & ast, const std::unordered_map<S
         {
             /// The right side of `IN` may name a table. But a compound alias of the key is still an alias there:
             /// `TreeRewriter` substituted it (`MarkTableIdentifiersVisitor` keeps the known aliases), and the analyzer
-            /// resolves an identifier on the right of `IN` as an expression before trying a table.
+            /// resolves an identifier on the right of `IN` as an expression before trying a table. An identifier there
+            /// that defines a compound alias (`b IN (arr AS \`c.x\`)`) is visited too, so that the alias is renamed.
             if (is_in && i == 1)
             {
                 const auto * right_identifier = arguments[i]->as<ASTIdentifier>();
-                if (right_identifier && !new_names.contains(right_identifier->name()))
+                if (right_identifier && !new_names.contains(right_identifier->name())
+                    && !new_names.contains(right_identifier->tryGetAlias()))
                     continue;
             }
             renameCompoundAliasesOfShardingKey(arguments[i], new_names, defining_aliases);
