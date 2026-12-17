@@ -121,6 +121,15 @@ std::optional<String> convertWrappersInArray(
     return std::nullopt;
 }
 
+/// Whether a value is an `ObjectId`, which is what a driver generates as the `_id` of a document.
+bool isObjectIdValue(const rapidjson::Value & value)
+{
+    if (!isMongoExtendedJSONWrapper(value))
+        return false;
+    const auto & member = *value.MemberBegin();
+    return std::string_view(member.name.GetString()) == "$oid" && member.value.IsString();
+}
+
 /** Flattens a Mongo document into a JSON object whose member names are the ClickHouse column
   * names: nested documents become dot separated paths, and values of types
   * that do not map onto a column are skipped.
@@ -144,8 +153,20 @@ void flattenDocument(
         String name = it->name.GetString();
         /// An endpoint-created collection keeps its object id in a dedicated column. An existing
         /// ClickHouse table can have an `_id` column of its own, which must receive this value.
+        /// A table without one has nowhere to keep it: an `ObjectId` is dropped, because a driver
+        /// generates one for every document it inserts and refusing it would refuse every insert
+        /// into such a table, while an `_id` of any other type was chosen by the application to
+        /// address the document, and dropping it would acknowledge a write that can no longer be
+        /// found by it.
         if (drop_object_id && prefix.empty() && name == "_id")
-            continue;
+        {
+            if (isObjectIdValue(it->value))
+                continue;
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS,
+                "The document has an '_id' that is not an ObjectId, and the table has no '_id' column to keep it in: "
+                "the document could not be addressed by it after the insert");
+        }
 
         String full_name = prefix.empty() ? name : prefix + "." + name;
 
@@ -420,7 +441,9 @@ std::vector<Document> InsertHandler::handle(const std::vector<OpMessageSection> 
                     /// being silently dropped, and a column a document has no field for keeps its default.
                     /// The object id a client generates is one of them: it is written when the table has
                     /// an `_id` column of its own and dropped when it has none, because it names nothing
-                    /// there - it is not a field the document was written with.
+                    /// there - it is not a field the document was written with. An `_id` that is not an
+                    /// `ObjectId` was chosen by the application, and a table without an `_id` column
+                    /// refuses it instead.
                     std::map<String, String> wrapper_types;
                     flattenDocument(document, "", row, allocator, wrapper_types, /* drop_object_id = */ !row_shape.has_object_id);
                 }

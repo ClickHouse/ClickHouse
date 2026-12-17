@@ -3482,6 +3482,26 @@ def test_equal_documents_are_all_inserted(started_cluster):
     node.query("DROP TABLE db.equal_documents", password="123")
 
 
+def test_chosen_object_id_into_table_without_id_column(started_cluster):
+    """A table created in ClickHouse without an `_id` column has nowhere to keep an object id: the
+    `ObjectId` a driver generates is dropped, while an `_id` the application chose is refused
+    instead of being acknowledged and lost."""
+    node = cluster.instances["node"]
+    node.query("CREATE DATABASE IF NOT EXISTS db", password="123")
+    node.query("DROP TABLE IF EXISTS db.no_id_column", password="123")
+    node.query("CREATE TABLE db.no_id_column (v Int64) ENGINE = MergeTree ORDER BY tuple()", password="123")
+
+    collection = make_client()["db"]["no_id_column"]
+    collection.insert_one({"v": 1})
+    with pytest.raises(pymongo.errors.WriteError):
+        collection.insert_one({"_id": "chosen", "v": 2})
+    with pytest.raises(pymongo.errors.WriteError):
+        collection.insert_one({"_id": 3, "v": 3})
+    assert node.query("SELECT v FROM db.no_id_column ORDER BY v", password="123") == "1\n"
+
+    node.query("DROP TABLE db.no_id_column", password="123")
+
+
 def test_a_long_in_list_on_a_collection_of_documents(started_cluster):
     """`$in` over a path of a stored document is answered by one comparison per candidate, which
     are combined by one `or` rather than a chain as deep as there are candidates."""
