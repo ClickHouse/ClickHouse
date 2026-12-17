@@ -615,62 +615,6 @@ std::optional<String> updateDefaultNameMapping(Poco::JSON::Object::Ptr metadata,
     return value;
 }
 
-/// Whether every entry of `expected` has an entry of `actual` with the same field id, which lists the same name and, recursively,
-/// covers the nested entries. `actual` can have more entries and names, as a mapping keeps the names that a column had.
-bool nameMappingCovers(const Poco::JSON::Array::Ptr & actual, const Poco::JSON::Array::Ptr & expected)
-{
-    if (!expected)
-        return true;
-    for (const auto & expected_var : *expected)
-    {
-        const auto & expected_entry = expected_var.extract<Poco::JSON::Object::Ptr>();
-        const auto expected_id = expected_entry->getValue<Int64>("field-id");
-        const auto expected_name = expected_entry->getArray("names")->getElement<String>(0);
-        const auto expected_nested = expected_entry->has("fields") ? expected_entry->getArray("fields") : nullptr;
-
-        bool found = false;
-        if (actual)
-        {
-            for (const auto & actual_var : *actual)
-            {
-                if (actual_var.type() != typeid(Poco::JSON::Object::Ptr))
-                    continue;
-                const auto & actual_entry = actual_var.extract<Poco::JSON::Object::Ptr>();
-                if (!actual_entry->has("field-id") || actual_entry->isNull("field-id") || actual_entry->getValue<Int64>("field-id") != expected_id)
-                    continue;
-                const auto names = actual_entry->has("names") && !actual_entry->isNull("names") ? actual_entry->getArray("names") : nullptr;
-                if (!names || std::none_of(names->begin(), names->end(), [&](const auto & name) { return name.toString() == expected_name; }))
-                    continue;
-                const auto actual_nested = actual_entry->has("fields") && !actual_entry->isNull("fields") ? actual_entry->getArray("fields") : nullptr;
-                found = nameMappingCovers(actual_nested, expected_nested);
-                break;
-            }
-        }
-        if (!found)
-            return false;
-    }
-    return true;
-}
-
-/// An existing default name mapping is kept as is, but a file without field ids is read through it: a reader that resolves the
-/// columns by id finds none of the columns whose current name the mapping does not list for their id, and fails.
-void checkNameMappingResolvesSchema(const String & name_mapping, const Poco::JSON::Object::Ptr & current_schema, const String & registration_path)
-{
-    Poco::JSON::Object::Ptr schema_as_struct = new Poco::JSON::Object;
-    schema_as_struct->set(Iceberg::f_type, "struct");
-    schema_as_struct->set(Iceberg::f_fields, current_schema->getArray(Iceberg::f_fields));
-
-    Poco::JSON::Parser parser;
-    const auto parsed = parser.parse(name_mapping);
-    const auto & actual = parsed.extract<Poco::JSON::Array::Ptr>();
-    if (!nameMappingCovers(actual, buildNameMappingOfType(Poco::Dynamic::Var(schema_as_struct))))
-        throw Exception(ErrorCodes::BAD_ARGUMENTS,
-            "add_files: file {} has columns without parquet field ids, but the `{}` property of the table does not list the current "
-            "name of every column for its field id, so other readers could not find the columns of the file. Update the property or "
-            "write the files with field ids",
-            registration_path, name_mapping_property);
-}
-
 /// Expand trailing-slash paths into concrete *.parquet files below them.
 std::vector<String> expandPaths(
     const std::vector<String> & raw_paths,
@@ -1947,18 +1891,6 @@ AddFilesResult addFiles(
         analyzed_files.push_back(analyzeFile(
             path, resolver, object_storage, iceberg_type_by_field_id, schema_fields, field_names,
             allow_missing_columns, context, format_settings));
-    }
-
-    /// A file without field ids is read through the existing default name mapping, if any. This is checked before the
-    /// columns: a column that the mapping does not resolve would look missing from the file.
-    if (has_name_mapping)
-    {
-        const String name_mapping = metadata->getObject(Iceberg::f_properties)->getValue<String>(name_mapping_property);
-        for (const auto & file : analyzed_files)
-        {
-            if (file.lacks_field_ids)
-                checkNameMappingResolvesSchema(name_mapping, current_schema, file.registration_path);
-        }
     }
 
     /// The default name mapping lets readers find the columns of files without field ids. A catalog publishes the metadata
