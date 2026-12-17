@@ -196,7 +196,7 @@ REGISTER_FUNCTION(ArrayCumSum)
         {"arr1", "The source array of numeric values.", {"Array(T)"}},
         {"[arr2, ..., arrN]", "Optional. Additional arrays of the same size, passed as arguments to the lambda function if specified.", {"Array(T)"}}
     };
-    FunctionDocumentation::ReturnedValue returned_value = {"Returns an array of the partial sums of the elements in the source array. The result type matches the input array's numeric type.", {"Array(T)"}};
+    FunctionDocumentation::ReturnedValue returned_value = {"Returns an array of the partial sums of the elements in the source array. The element type is widened to fit the running total: native unsigned integers become `UInt64`, native signed integers become `Int64`, floats become `Float64`, and decimals keep their scale `S` with the largest precision of their type, at least `Decimal(38, S)`. Wider integers keep their type.", {"Array(UInt64)", "Array(Int64)", "Array(Float64)", "Array(Decimal)"}};
     FunctionDocumentation::Examples examples = {
         {"Basic usage", "SELECT arrayCumSum([1, 1, 1, 1]) AS res", "[1,2,3,4]"},
         {"With lambda", "SELECT arrayCumSum(x -> x * 2, [1, 2, 3]) AS res", "[2,6,12]"}
