@@ -36,6 +36,9 @@ struct QueryFlags
     /// For a distributed DDL replay, whether the submitting host had `enable_uuids_for_columns` enabled.
     /// The workers must follow the initiator's decision instead of their own server setting.
     std::optional<bool> initiator_enable_uuids_for_columns = std::nullopt;
+    /// If true, the URL of the HTTP request sets `http_response_headers`, so the value of the query is not the one of
+    /// the session even if it is equal to it.
+    bool http_response_headers_from_request = false;
 };
 
 }
