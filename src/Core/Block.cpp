@@ -15,6 +15,7 @@
 #include <DataTypes/NestedUtils.h>
 #include <DataTypes/Serializations/SerializationInfo.h>
 #include <DataTypes/TypeTree.h>
+#include <DataTypes/subcolumnResolution.h>
 #include <IO/Operators.h>
 #include <IO/WriteBufferFromString.h>
 #include <base/sort.h>
@@ -523,17 +524,36 @@ const ColumnWithTypeAndName * Block::findByName(const std::string & name, bool c
 
 std::optional<ColumnWithTypeAndName> Block::findSubcolumnByName(const std::string & name) const
 {
+    /// The columns that the name continues decide between them in the order of the block.
+    std::vector<size_t> positions;
     for (auto [column_name, subcolumn_name] : Nested::getAllColumnAndSubcolumnPairs(name))
     {
-        const auto * column = findByName(column_name, false);
-        if (!column)
-            continue;
-
-        auto subcolumn_type = column->type->tryGetSubcolumnType(subcolumn_name);
-        auto subcolumn = column->type->tryGetSubcolumn(subcolumn_name, column->column);
-        if (subcolumn_type && subcolumn)
-            return ColumnWithTypeAndName(subcolumn, subcolumn_type, name);
+        if (auto position = findPositionByName(column_name, false))
+            positions.push_back(*position);
     }
+
+    if (positions.empty())
+        return std::nullopt;
+
+    const ColumnWithTypeAndName * column = &data[positions.front()];
+    if (positions.size() > 1)
+    {
+        std::ranges::sort(positions);
+        NamesAndTypes claimants;
+        for (auto position : positions)
+            claimants.emplace_back(data[position].name, data[position].type);
+
+        auto claimant = SubcolumnResolution::findColumnOfSubcolumn(name, claimants);
+        if (!claimant)
+            return std::nullopt;
+        column = &data[positions[*claimant]];
+    }
+
+    auto subcolumn_name = std::string_view(name).substr(column->name.size() + 1);
+    auto subcolumn_type = column->type->tryGetSubcolumnType(subcolumn_name);
+    auto subcolumn = column->type->tryGetSubcolumn(subcolumn_name, column->column);
+    if (subcolumn_type && subcolumn)
+        return ColumnWithTypeAndName(subcolumn, subcolumn_type, name);
 
     return std::nullopt;
 }

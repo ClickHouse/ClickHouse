@@ -210,8 +210,12 @@ size_t applyStreamsMultiplier(size_t requested_num_streams, Float64 num_streams_
 
 /// `ColumnsDescription` registers no subcolumns for an ALIAS column, so a name like `arr.size0`
 /// never resolves through the subcolumn index even though the alias expression can produce it.
+/// A stored column that resolves the name takes it before an ALIAS column.
 std::optional<std::pair<String, String>> tryGetSubcolumnOfAliasColumn(const ColumnsDescription & storage_columns, const String & name)
 {
+    if (auto column = storage_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, name); column && column->isSubcolumn())
+        return {};
+
     for (auto [parent_name, subcolumn_name] : Nested::getAllColumnAndSubcolumnPairs(name))
     {
         const auto * parent = storage_columns.tryGet(String(parent_name));

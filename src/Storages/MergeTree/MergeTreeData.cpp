@@ -7332,7 +7332,32 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
                                     || get_map_key_types(old_other_column->type, subcolumn) == get_map_key_types(other_column->type, subcolumn))
                                 && (!resolves_deeper_names(other_column->type, subcolumn)
                                     || get_own_subcolumns(old_column->type) == get_own_subcolumns(column.type)))
+                            {
+                                /// Of two claims of a name with the same priority the column declared first owns it,
+                                /// so a reorder (`MODIFY COLUMN ... FIRST`) may move it to the other column.
+                                String name_prefix = column.name + ".";
+                                for (const auto * columns_description : {&old_metadata.columns, &new_columns})
+                                {
+                                    for (const auto & name_in_storage : {column.name, other_column->name})
+                                    {
+                                        for (const auto & subcolumn_in_table : columns_description->getSubcolumns(name_in_storage))
+                                        {
+                                            if (!subcolumn_in_table.name.starts_with(name_prefix))
+                                                continue;
+                                            auto old_owner = old_metadata.columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, subcolumn_in_table.name);
+                                            auto new_owner = new_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, subcolumn_in_table.name);
+                                            if (old_owner && new_owner && old_owner->getNameInStorage() != new_owner->getNameInStorage())
+                                                throw Exception(
+                                                    ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN,
+                                                    "Cannot alter the table: the subcolumn {} would be read from column {} instead of column {}",
+                                                    backQuoteIfNeed(subcolumn_in_table.name),
+                                                    backQuoteIfNeed(new_owner->getNameInStorage()),
+                                                    backQuoteIfNeed(old_owner->getNameInStorage()));
+                                        }
+                                    }
+                                }
                                 continue;
+                            }
 
                             throw Exception(
                                 ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN,

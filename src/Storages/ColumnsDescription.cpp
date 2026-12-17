@@ -17,6 +17,7 @@
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/NestedUtils.h>
 #include <DataTypes/Serializations/SerializationQuantizedVector.h>
+#include <DataTypes/subcolumnResolution.h>
 #include <Compression/CompressionCodecQuantized.h>
 #include <IO/ReadBuffer.h>
 #include <IO/ReadBufferFromString.h>
@@ -466,9 +467,10 @@ void ColumnsDescription::add(ColumnDescription column, const String & after_colu
 
     /// Aliases don't have real subcolumns, they should be extracted
     /// using getSubcolumn after expression evaluation.
-    if (add_subcolumns && column.default_desc.kind != ColumnDefaultKind::Alias)
-        addSubcolumns(column.name, column.type);
-    columns.get<0>().insert(insert_it, std::move(column));
+    const bool register_subcolumns = add_subcolumns && column.default_desc.kind != ColumnDefaultKind::Alias;
+    auto inserted_it = columns.get<0>().insert(insert_it, std::move(column)).first;
+    if (register_subcolumns)
+        addSubcolumns(inserted_it->name, inserted_it->type);
     invalidateGetCache();
 }
 
@@ -504,7 +506,9 @@ void ColumnsDescription::rename(const String & column_from, const String & colum
     }
 
     /// Before `modify_key`: `column_from` may refer to the name of the renamed column itself.
-    const bool has_subcolumns = subcolumns.get<1>().find(column_from) != subcolumns.get<1>().end();
+    /// A column whose claims all belong to other columns may own some under the new name.
+    const bool register_subcolumns = it->default_desc.kind != ColumnDefaultKind::Alias
+        && (subcolumns.get<1>().find(column_from) != subcolumns.get<1>().end() || !subcolumns.empty());
     removeSubcolumns(column_from);
 
     bool renamed = columns.get<1>().modify_key(it, [&column_to] (String & old_name)
@@ -512,7 +516,7 @@ void ColumnsDescription::rename(const String & column_from, const String & colum
         old_name = column_to;
     });
 
-    if (renamed && has_subcolumns)
+    if (renamed && register_subcolumns)
         addSubcolumns(column_to, it->type);
     invalidateGetCache();
 }
@@ -534,6 +538,15 @@ void ColumnsDescription::modifyColumnOrder(const String & column_name, const Str
         }
 
         columns.get<0>().insert(get_new_pos(), moving_columns.begin(), moving_columns.end());
+
+        /// The declaration order decides between two claims of a subcolumn name with the same priority.
+        for (const auto & column : moving_columns)
+        {
+            if (column.default_desc.kind == ColumnDefaultKind::Alias)
+                continue;
+            removeSubcolumns(column.name);
+            addSubcolumns(column.name, column.type);
+        }
     };
 
     if (first)
@@ -606,8 +619,8 @@ void ColumnsDescription::flattenNested()
             if (!nested_column.statistics.empty())
                 nested_column.statistics.data_type = nested_column.type;
 
-            addSubcolumns(nested_column.name, nested_column.type);
-            columns.get<0>().insert(it, std::move(nested_column));
+            auto inserted_it = columns.get<0>().insert(it, std::move(nested_column)).first;
+            addSubcolumns(inserted_it->name, inserted_it->type);
         }
     }
     invalidateGetCache();
@@ -905,20 +918,23 @@ Names ColumnsDescription::getColumnNamesForSelectAccessCheck(
         /// access check authorizes that column and nothing else. `tryGetColumnOrSubcolumn` enables
         /// dynamic subcolumns (via `GetColumnsOptions::withSubcolumns`), so besides regular
         /// subcolumns it also resolves `Dynamic` / `JSON` / dynamic `Map` paths (e.g. `json.a.b` or
-        /// `d.\`Tuple(a UInt64)\`.a`): they are resolved by the same type-aware, first-matching-prefix
-        /// logic as `ColumnsDescription::tryGetDynamicSubcolumn` and the analyzer's
+        /// `d.\`Tuple(a UInt64)\`.a`): they are resolved by the same rules between columns as
+        /// `ColumnsDescription::tryGetDynamicSubcolumn` and the analyzer's
         /// `TableExpressionData::tryGetSubcolumnInfo`, and `getNameInStorage` returns their parent
         /// column. A real column (including one whose name legitimately contains a dot) resolves to
-        /// itself.
+        /// itself. A subcolumn is resolved among the columns a `SELECT` reads, not `EPHEMERAL` ones.
         ///
         /// We must NOT fall back to the longest *existing* dotted prefix here: it is not type-aware
         /// and can disagree with identifier resolution. When a shorter dynamic column and a longer
-        /// dotted real column coexist (e.g. `json JSON` and `\`json.a\` JSON`), `json.a.b` resolves
-        /// through `json`, so authorizing `json.a` instead would let a grant on `json.a` alone read
-        /// `json`. Names that resolve to nothing (virtual or unknown columns) are left unchanged,
-        /// which fails closed for the access check.
+        /// dotted real column coexist (e.g. `json JSON` and `\`json.a\` Tuple(c UInt64)`), `json.a.b`
+        /// resolves through `json`, so authorizing `json.a` instead would let a grant on `json.a`
+        /// alone read `json`. Names that resolve to nothing (virtual or unknown columns) are left
+        /// unchanged, which fails closed for the access check.
         String name_to_check = name;
-        if (auto column = tryGetColumnOrSubcolumn(GetColumnsOptions::All, name); column && column->isSubcolumn())
+        std::optional<NameAndTypePair> column;
+        if (!has(name))
+            column = tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysicalAndAliases, name);
+        if (column && column->isSubcolumn())
         {
             /// A subcolumn inherits the grants of its column, like a column inherits the grants of its table. A grant or
             /// revoke that names the subcolumn itself (e.g. ``GRANT SELECT(`json.a`)`` or ``REVOKE SELECT(`t.a`)``) takes
@@ -952,7 +968,9 @@ Names ColumnsDescription::getSubcolumnsWithExplicitGrant(
     Names result;
     for (auto & name : access_rights.getColumnsWithExplicitGrantAndPrefix(flags, database, table, column_name + '.'))
     {
-        auto subcolumn = tryGetColumnOrSubcolumn(GetColumnsOptions::All, name);
+        if (has(name))
+            continue;
+        auto subcolumn = tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysicalAndAliases, name);
         if (subcolumn && subcolumn->isSubcolumn() && subcolumn->getNameInStorage() == column_name)
             result.push_back(std::move(name));
     }
@@ -1290,6 +1308,31 @@ ColumnsDescription ColumnsDescription::parse(const String & str)
     return result;
 }
 
+/// Whether the claim of `column_name` takes the subcolumn name from `owner_name`, which claimed it before.
+/// A column without data (EPHEMERAL) never takes a name from a stored one.
+static bool takesSubcolumnFrom(
+    const ColumnsDescription::ColumnsContainer & columns, const String & column_name, const String & owner_name, const String & subcolumn_name)
+{
+    auto column_it = columns.get<1>().find(column_name);
+    auto owner_it = columns.get<1>().find(owner_name);
+    if (column_it == columns.get<1>().end() || owner_it == columns.get<1>().end())
+        return false;
+
+    const bool is_stored = column_it->default_desc.kind != ColumnDefaultKind::Ephemeral;
+    if (is_stored != (owner_it->default_desc.kind != ColumnDefaultKind::Ephemeral))
+        return is_stored;
+
+    NamesAndTypes claimants;
+    for (const auto & column : columns)
+    {
+        if (column.name == column_name || column.name == owner_name)
+            claimants.emplace_back(column.name, column.type);
+    }
+
+    auto position = SubcolumnResolution::findColumnOfSubcolumn(subcolumn_name, claimants, /*allow_dynamic_subcolumns=*/ false);
+    return position && claimants[*position].name == column_name;
+}
+
 void ColumnsDescription::addSubcolumns(const String & name_in_storage, const DataTypePtr & type_in_storage)
 {
     IDataType::forEachSubcolumn([&](const auto &, const auto & subname, const auto & subdata)
@@ -1302,7 +1345,13 @@ void ColumnsDescription::addSubcolumns(const String & name_in_storage, const Dat
         ///     `attribute` Map(LowCardinality(String), String)
         ///
         /// Here, `attribute.values` is the column, **but**, `attribute` will have a `values` subcolumn.
-        subcolumns.get<0>().insert(std::move(subcolumn));
+        ///
+        /// Several columns may claim one subcolumn name (`a.b.c` of the columns `a` and `a.b`), the index keeps the
+        /// claim of the column that the name belongs to.
+        auto [it, inserted] = subcolumns.get<0>().insert(subcolumn);
+        if (!inserted && it->getNameInStorage() != name_in_storage
+            && takesSubcolumnFrom(columns, name_in_storage, it->getNameInStorage(), subcolumn.name))
+            subcolumns.get<0>().replace(it, std::move(subcolumn));
     }, ISerialization::SubstreamData(type_in_storage->getDefaultSerialization()).withType(type_in_storage));
     invalidateGetCache();
 }
@@ -1310,10 +1359,28 @@ void ColumnsDescription::addSubcolumns(const String & name_in_storage, const Dat
 void ColumnsDescription::removeSubcolumns(const String & name_in_storage)
 {
     auto range = subcolumns.get<1>().equal_range(name_in_storage);
-    if (range.first != range.second)
+    if (range.first == range.second)
+        return;
+
+    Names removed_names;
+    for (auto it = range.first; it != range.second; ++it)
+        removed_names.push_back(it->name);
+    subcolumns.get<1>().erase(range.first, range.second);
+    invalidateGetCache();
+
+    /// The names may be claimed by other columns as well.
+    NameSet claimants;
+    for (const auto & removed_name : removed_names)
     {
-        subcolumns.get<1>().erase(range.first, range.second);
-        invalidateGetCache();
+        for (auto [column_name, _] : Nested::getAllColumnAndSubcolumnPairs(removed_name))
+        {
+            if (column_name == name_in_storage || !claimants.emplace(column_name).second)
+                continue;
+
+            const auto * column = tryGet(String(column_name));
+            if (column && column->default_desc.kind != ColumnDefaultKind::Alias)
+                addSubcolumns(column->name, column->type);
+        }
     }
 }
 
@@ -1331,13 +1398,58 @@ VectorWithMemoryTracking<String> ColumnsDescription::getAllRegisteredNames() con
 
 std::optional<NameAndTypePair> ColumnsDescription::tryGetDynamicSubcolumn(const String & column_name, const GetColumnsOptions & options) const
 {
-    for (auto [ordinary_column_name, dynamic_subcolumn_name] : Nested::getAllColumnAndSubcolumnPairs(column_name))
+    auto pairs = Nested::getAllColumnAndSubcolumnPairs(column_name);
+    auto find_column = [&](std::string_view name) -> const ColumnDescription *
     {
-        auto it = columns.get<1>().find(String(ordinary_column_name));
+        auto it = columns.get<1>().find(String(name));
         if (it != columns.get<1>().end() && it->type->hasDynamicSubcolumns() && (defaultKindToGetKind(it->default_desc.kind) & options.kind))
+            return &*it;
+        return nullptr;
+    };
+    auto is_stored = [](const ColumnDescription & column)
+    {
+        return (defaultKindToGetKind(column.default_desc.kind) & GetColumnsOptions::AllPhysical) != 0;
+    };
+
+    /// The stored columns decide between them by the rules between columns. An ALIAS or EPHEMERAL column is used
+    /// only for a name that no stored column resolves.
+    std::vector<const ColumnDescription *> stored_claimants;
+    for (auto [prefix, _] : pairs)
+    {
+        if (const auto * column = find_column(prefix); column && is_stored(*column))
+            stored_claimants.push_back(column);
+    }
+
+    if (!stored_claimants.empty())
+    {
+        NamesAndTypes claimants;
+        if (stored_claimants.size() == 1)
+            claimants.emplace_back(stored_claimants.front()->name, stored_claimants.front()->type);
+        else
         {
-            if (auto dynamic_subcolumn_type = it->type->tryGetSubcolumnType(dynamic_subcolumn_name))
-                return NameAndTypePair(String(ordinary_column_name), String(dynamic_subcolumn_name), it->type, dynamic_subcolumn_type);
+            for (const auto & column : columns)
+            {
+                if (std::ranges::contains(stored_claimants, &column))
+                    claimants.emplace_back(column.name, column.type);
+            }
+        }
+
+        if (auto position = SubcolumnResolution::findColumnOfSubcolumn(column_name, claimants))
+        {
+            const auto & column = claimants[*position];
+            auto dynamic_subcolumn_name = std::string_view(column_name).substr(column.name.size() + 1);
+            if (auto dynamic_subcolumn_type = column.type->tryGetSubcolumnType(dynamic_subcolumn_name))
+                return NameAndTypePair(column.name, String(dynamic_subcolumn_name), column.type, dynamic_subcolumn_type);
+        }
+    }
+
+    for (auto [ordinary_column_name, dynamic_subcolumn_name] : pairs)
+    {
+        const auto * column = find_column(ordinary_column_name);
+        if (column && !is_stored(*column))
+        {
+            if (auto dynamic_subcolumn_type = column->type->tryGetSubcolumnType(dynamic_subcolumn_name))
+                return NameAndTypePair(String(ordinary_column_name), String(dynamic_subcolumn_name), column->type, dynamic_subcolumn_type);
         }
     }
 

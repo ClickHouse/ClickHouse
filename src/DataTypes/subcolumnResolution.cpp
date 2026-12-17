@@ -1,4 +1,5 @@
 #include <DataTypes/subcolumnResolution.h>
+#include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/Serializations/ISerialization.h>
 #include <Common/Exception.h>
@@ -354,6 +355,45 @@ std::unique_ptr<IDataType::SubcolumnInfo> findSubcolumn(
         throw Exception(ErrorCodes::ILLEGAL_COLUMN, "There is no subcolumn {} in type {}", subcolumn_name, data.type->getName());
 
     return nullptr;
+}
+
+std::optional<size_t> findColumnOfSubcolumn(std::string_view subcolumn_name, const NamesAndTypes & columns, bool allow_dynamic_subcolumns)
+{
+    if (columns.size() == 1)
+    {
+        const auto & column = columns.front();
+        auto data = SubstreamData(column.type->getDefaultSerialization()).withType(column.type);
+        if (findSubcolumn(subcolumn_name.substr(column.name.size() + 1), data, 0, false, allow_dynamic_subcolumns))
+            return 0;
+        return {};
+    }
+
+    size_t first_component_size = subcolumn_name.find('.');
+    if (columns.empty() || first_component_size == std::string_view::npos)
+        return {};
+
+    /// The columns become the elements of one Tuple. Every claimant starts with the first component of the name,
+    /// which is replaced by a valid element name, since a column may be named `null`.
+    static constexpr std::string_view element_prefix = "c";
+    DataTypes types;
+    Strings names;
+    for (const auto & column : columns)
+    {
+        chassert(subcolumn_name.starts_with(column.name + "."));
+        types.push_back(column.type);
+        names.push_back(String(element_prefix) + column.name.substr(first_component_size));
+    }
+    String name = String(element_prefix) + String(subcolumn_name.substr(first_component_size));
+
+    auto tuple = make_intrusive<DataTypeTuple>(types, names);
+    auto info = findSubcolumn(name, SubstreamData(tuple->getDefaultSerialization()).withType(tuple), 0, false, allow_dynamic_subcolumns);
+    if (!info || info->substreams_path.empty() || info->substreams_path.front().type != ISerialization::Substream::TupleElement)
+        return {};
+
+    auto it = std::ranges::find(names, info->substreams_path.front().name_of_substream);
+    if (it == names.end() || *it == name)
+        return {};
+    return it - names.begin();
 }
 
 }

@@ -1,4 +1,5 @@
 #include <Analyzer/Resolve/TableExpressionData.h>
+#include <DataTypes/subcolumnResolution.h>
 #include <Common/Exception.h>
 #include <Common/quoteString.h>
 
@@ -35,7 +36,7 @@ const ColumnNameToColumnNodeMap & AnalysisTableExpressionData::getColumnNodeMap(
     ensureColumnMembershipSetsArePopulated();
     if (populate_column_node_map)
     {
-        for (auto & alias_column_name : populate_column_node_map(node_map))
+        for (auto & alias_column_name : populate_column_node_map(node_map, ephemeral_columns))
             unresolved_alias_columns.insert(std::move(alias_column_name));
     }
     return node_map;
@@ -82,6 +83,59 @@ void AnalysisTableExpressionData::setColumnNodeMapPopulator(ColumnNodeMapPopulat
 ColumnNameToColumnNodeMap & AnalysisTableExpressionData::emplaceColumnNodeMap() const
 {
     return column_name_to_column_node.emplace();
+}
+
+std::optional<AnalysisTableExpressionData::SubcolumnInfo> AnalysisTableExpressionData::tryGetSubcolumnInfo(std::string_view full_identifier_name) const
+{
+    ensureColumnMembershipSetsArePopulated();
+    auto pairs = Nested::getAllColumnAndSubcolumnPairs(full_identifier_name);
+    /// Use `column_names` as a fast existence check before forcing the
+    /// `column_name_to_column_node` map to be built.
+    if (std::ranges::none_of(pairs, [&](const auto & pair) { return column_names.contains(pair.first); }))
+        return std::nullopt;
+
+    const auto & node_map = getColumnNodeMap();
+    std::vector<std::string_view> claimant_names;
+    for (auto [column_name, _] : pairs)
+    {
+        auto it = node_map.find(column_name);
+        if (it != node_map.end() && !subcolumn_names.contains(String(column_name)) && !unresolved_alias_columns.contains(column_name)
+            && !it->second->hasExpression() && !ephemeral_columns.contains(column_name))
+            claimant_names.push_back(column_name);
+    }
+
+    NamesAndTypes claimants;
+    if (claimant_names.size() == 1)
+        claimants.emplace_back(String(claimant_names.front()), node_map.find(claimant_names.front())->second->getResultType());
+    else if (claimant_names.size() > 1)
+    {
+        for (const auto & column : column_names_and_types)
+        {
+            if (std::ranges::contains(claimant_names, std::string_view(column.name))
+                && std::ranges::none_of(claimants, [&](const auto & claimant) { return claimant.name == column.name; }))
+                claimants.emplace_back(column.name, node_map.find(column.name)->second->getResultType());
+        }
+    }
+
+    if (auto position = SubcolumnResolution::findColumnOfSubcolumn(full_identifier_name, claimants))
+    {
+        const auto & column = claimants[*position];
+        auto subcolumn_name = full_identifier_name.substr(column.name.size() + 1);
+        if (auto subcolumn_type = column.type->tryGetSubcolumnType(subcolumn_name))
+            return SubcolumnInfo{tryGetColumnNode(column.name), subcolumn_name, subcolumn_type};
+    }
+
+    for (auto [column_name, subcolumn_name] : pairs)
+    {
+        auto it = node_map.find(column_name);
+        if (it == node_map.end())
+            continue;
+        /// The type is checked first: `tryGetColumnNode` resolves an ALIAS column, and this lookup is only a probe.
+        if (auto subcolumn_type = it->second->getResultType()->tryGetSubcolumnType(subcolumn_name))
+            return SubcolumnInfo{tryGetColumnNode(column_name), subcolumn_name, subcolumn_type};
+    }
+
+    return std::nullopt;
 }
 
 }

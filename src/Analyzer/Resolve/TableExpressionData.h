@@ -73,8 +73,10 @@ struct AnalysisTableExpressionData
     /// Install a populator that materialises the map on first `getColumnNodeMap()`, and a resolver
     /// of the expression of an ALIAS column, called on the first `tryGetColumnNode` of this column.
     /// The populator receives the (initially empty) map by reference and inserts every column into it,
-    /// ALIAS columns with not yet resolved expressions; it returns the names of the ALIAS columns.
-    using ColumnNodeMapPopulator = std::function<std::vector<std::string>(ColumnNameToColumnNodeMap &)>;
+    /// ALIAS columns with not yet resolved expressions; it returns the names of the ALIAS columns,
+    /// and inserts the names of the EPHEMERAL columns into the set it receives.
+    using ColumnNameSet = std::unordered_set<std::string, StringTransparentHash, std::equal_to<>>;
+    using ColumnNodeMapPopulator = std::function<std::vector<std::string>(ColumnNameToColumnNodeMap &, ColumnNameSet &)>;
     using AliasColumnResolver = std::function<void(const ColumnNodePtr &)>;
     void setColumnNodeMapPopulator(ColumnNodeMapPopulator populator, AliasColumnResolver alias_column_resolver);
 
@@ -140,33 +142,18 @@ struct AnalysisTableExpressionData
         DataTypePtr subcolumn_type;
     };
 
-    std::optional<SubcolumnInfo> tryGetSubcolumnInfo(std::string_view full_identifier_name) const
-    {
-        ensureColumnMembershipSetsArePopulated();
-        for (auto [column_name, subcolumn_name] : Nested::getAllColumnAndSubcolumnPairs(full_identifier_name))
-        {
-            /// Use `column_names` as a fast existence check before forcing the
-            /// `column_name_to_column_node` map to be built.
-            if (!column_names.contains(column_name))
-                continue;
-            const auto & node_map = getColumnNodeMap();
-            auto it = node_map.find(column_name);
-            if (it == node_map.end())
-                continue;
-            /// The type is checked first: `tryGetColumnNode` resolves an ALIAS column, and this lookup is only a probe.
-            if (auto subcolumn_type = it->second->getResultType()->tryGetSubcolumnType(subcolumn_name))
-                return SubcolumnInfo{tryGetColumnNode(column_name), subcolumn_name, subcolumn_type};
-        }
-
-        return std::nullopt;
-    }
+    /// The columns with data decide between them by the rules between columns. An ALIAS or EPHEMERAL column is
+    /// used only for a name that none of them resolves, the shortest prefix first.
+    std::optional<SubcolumnInfo> tryGetSubcolumnInfo(std::string_view full_identifier_name) const;
 
 private:
     mutable std::optional<ColumnNameToColumnNodeMap> column_name_to_column_node;
     ColumnNodeMapPopulator populate_column_node_map;
     AliasColumnResolver resolve_alias_column;
     /// Names of ALIAS columns, which were not requested from this object yet.
-    mutable std::unordered_set<std::string, StringTransparentHash, std::equal_to<>> unresolved_alias_columns;
+    mutable ColumnNameSet unresolved_alias_columns;
+    /// Names of the EPHEMERAL columns of a table, filled together with the column node map.
+    mutable ColumnNameSet ephemeral_columns;
 };
 
 }
