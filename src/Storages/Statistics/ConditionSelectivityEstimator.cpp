@@ -193,7 +193,7 @@ RelationProfile ConditionSelectivityEstimator::estimateRelationProfileImpl(std::
                     rpn_stack.push(element.function == RPNElement::FUNCTION_AND ? left_element : right_element);
                 else if (right_element->function == RPNElement::ALWAYS_FALSE || left_element->function == RPNElement::ALWAYS_TRUE)
                     rpn_stack.push(element.function == RPNElement::FUNCTION_AND ? right_element : left_element);
-                else if (element.tryToMergeClauses(*left_element, *right_element))
+                else if (element.tryToMergeClauses(*left_element, *right_element, metadata))
                     rpn_stack.push(&element);
                 else
                 {
@@ -321,6 +321,59 @@ bool isAlwaysTrueEquality(const ActionsDAG::Node & node)
     WhichDataType which(removeLowCardinality(node.children[0]->result_type));
     return which.isInteger() || which.isDecimal() || which.isEnum() || which.isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64()
         || which.isStringOrFixedString() || which.isUUID() || which.isIPv4() || which.isIPv6();
+}
+
+/// `Dynamic` and `Variant` columns keep the types of the constants compared with them.
+static bool hasValuesOfSeveralTypes(const DataTypePtr & type)
+{
+    const auto nested = removeLowCardinalityAndNullable(type);
+    return isDynamic(nested) || isVariant(nested);
+}
+
+/// `accurateLess` compares numbers of any `Field` type with each other, other values only within one type.
+static Field::Types::Which getComparisonClass(Field::Types::Which which)
+{
+    switch (which)
+    {
+        case Field::Types::UInt64:
+        case Field::Types::Int64:
+        case Field::Types::Float64:
+        case Field::Types::UInt128:
+        case Field::Types::Int128:
+        case Field::Types::UInt256:
+        case Field::Types::Int256:
+        case Field::Types::UInt512:
+        case Field::Types::Int512:
+        case Field::Types::Bool:
+        case Field::Types::Decimal32:
+        case Field::Types::Decimal64:
+        case Field::Types::Decimal128:
+        case Field::Types::Decimal256:
+        case Field::Types::Decimal512:
+            return Field::Types::Float64;
+        default:
+            return which;
+    }
+}
+
+/// Whether the bounds that are not NULL or an infinity compare with each other.
+static bool boundsCompare(const Ranges & first, const Ranges & second = {})
+{
+    std::optional<Field::Types::Which> bounds_class;
+    auto compares = [&](const Field & bound)
+    {
+        if (bound.isNull())
+            return true;
+        const auto bound_class = getComparisonClass(bound.getType());
+        if (!bounds_class)
+            bounds_class = bound_class;
+        return *bounds_class == bound_class;
+    };
+    for (const Ranges * ranges : {&first, &second})
+        for (const Range & range : *ranges)
+            if (!compares(range.left) || !compares(range.right))
+                return false;
+    return true;
 }
 
 bool ConditionSelectivityEstimator::extractAtomFromTree(const StorageMetadataPtr & metadata, const RPNBuilderTreeNode & node, RPNElement & out) const
@@ -548,11 +601,15 @@ bool ConditionSelectivityEstimator::extractAtomFromTree(const StorageMetadataPtr
                 }
             }
 
+            bool has_values_of_several_types = false;
             if (metadata)
             {
                 const ColumnDescription * column_desc = metadata->getColumns().tryGet(column_name);
                 if (column_desc)
+                {
                     column_type = removeLowCardinalityAndNullable(column_desc->type);
+                    has_values_of_several_types = hasValuesOfSeveralTypes(column_desc->type);
+                }
                 else
                 {
                     /// Not a real column (e.g. a function expression like lower(col) or toDecimal64(col, 3)).
@@ -660,7 +717,20 @@ bool ConditionSelectivityEstimator::extractAtomFromTree(const StorageMetadataPtr
             /// Every check that could reject this atom has passed, so the ranges will actually be used.
             if (set_for_ranges)
             {
-                auto set_ranges = set_for_ranges->getPlainRanges();
+                std::shared_ptr<const PlainRanges> set_ranges;
+                if (has_values_of_several_types)
+                {
+                    /// Point ranges of elements that do not compare are kept unsorted: the elements are distinct.
+                    const ColumnPtr elements = set_for_ranges->getSetElements().front();
+                    Ranges ranges;
+                    ranges.reserve(elements->size());
+                    for (size_t i = 0; i < elements->size(); ++i)
+                        ranges.emplace_back((*elements)[i]);
+                    const bool elements_compare = boundsCompare(ranges);
+                    set_ranges = std::make_shared<const PlainRanges>(ranges, /*may_have_intersection*/ elements_compare, /*ordered*/ false);
+                }
+                else
+                    set_ranges = set_for_ranges->getPlainRanges();
                 if (!set_ranges)
                     return false;
 
@@ -1008,7 +1078,7 @@ const ConditionSelectivityEstimator::AtomMap ConditionSelectivityEstimator::atom
 };
 
 /// merge CNF or DNF
-bool ConditionSelectivityEstimator::RPNElement::tryToMergeClauses(RPNElement & lhs, RPNElement & rhs)
+bool ConditionSelectivityEstimator::RPNElement::tryToMergeClauses(RPNElement & lhs, RPNElement & rhs, const StorageMetadataPtr & metadata)
 {
     auto can_merge_with = [](const RPNElement & e, Function function_to_merge)
     {
@@ -1063,6 +1133,23 @@ bool ConditionSelectivityEstimator::RPNElement::tryToMergeClauses(RPNElement & l
     };
     if (can_merge_with(lhs, function) && can_merge_with(rhs, function))
     {
+        /// Ranges of one `Dynamic` or `Variant` column are merged only when their bounds compare.
+        auto ranges_compare = [&](const ColumnRanges & l_ranges, const ColumnRanges & r_ranges)
+        {
+            for (const auto & [column_name, ranges] : l_ranges)
+            {
+                auto rit = r_ranges.find(column_name);
+                if (rit == r_ranges.end() || !metadata)
+                    continue;
+                const ColumnDescription * column_desc = metadata->getColumns().tryGet(column_name);
+                if (column_desc && hasValuesOfSeveralTypes(column_desc->type) && !boundsCompare(ranges.ranges, rit->second.ranges))
+                    return false;
+            }
+            return true;
+        };
+        if (!ranges_compare(lhs.column_ranges, rhs.column_ranges) || !ranges_compare(lhs.column_not_ranges, rhs.column_not_ranges))
+            return false;
+
         /// Carry over what either side absorbed, and absorb a side that is itself only a factor. Both
         /// are conjunctive factors, so they multiply into this clause's own factor. A finalized side
         /// already knows its selectivity; an unknown atom does not, and `finalize` would give it
