@@ -658,7 +658,7 @@ than the new table generates (e.g. `MergeTree` of a samples table of [version](#
 of the same family, without the arguments of the old engine.
 
 An engine of the [tags](#tags-table) table which merges rows (any engine of the `MergeTree` family except `MergeTree` itself) must have
-`id` and `bucket` in its sorting key in tables of [version](#schema-versioning) 17 or later:
+`id` and `bucket` in its sorting key in tables of [version](#schema-versioning) 13 or later:
 otherwise a merge would mix the rows of different time series or buckets, so such a `CREATE TABLE` query is rejected.
 
 The [tags](#tags-table) table keeps the tag columns (and the `tags` Map) outside its sorting key,
