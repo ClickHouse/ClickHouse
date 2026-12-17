@@ -1830,6 +1830,29 @@ void MergeTreeData::checkProperties(
         }
     }
 
+    /// A previous primary key must be a prefix of its sorting key too: `AlterCommands::apply` protects and retires
+    /// a previous key by the columns of its sorting key only, so a previous primary key with other columns
+    /// could keep a dropped column and make the table impossible to load.
+    for (size_t version = 0; version < new_metadata.previous_sorting_keys.size(); ++version)
+    {
+        const auto & previous_key = new_metadata.previous_sorting_keys[version];
+        const auto & previous_sorting_columns = previous_key.sorting_key.column_names;
+        const auto & previous_primary_columns = previous_key.primary_key.column_names;
+
+        if (previous_primary_columns.size() > previous_sorting_columns.size())
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "Previous primary key number {} must be a prefix of its sorting key, but its length: {} "
+                "is greater than the sorting key length: {}",
+                version, previous_primary_columns.size(), previous_sorting_columns.size());
+
+        for (size_t i = 0; i < previous_primary_columns.size(); ++i)
+            if (previous_primary_columns[i] != previous_sorting_columns[i])
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "Previous primary key number {} must be a prefix of its sorting key, "
+                    "but the column in the position {} is {}, not {}",
+                    version, i, previous_sorting_columns[i], previous_primary_columns[i]);
+    }
+
     /// This is ALTER, not CREATE/ATTACH TABLE. Let us check that all new columns used in the sorting key
     /// expression have just been added (so that the sorting order is guaranteed to be valid with the new key).
     /// If ALTER starts a new version of the sorting key, the existing data parts keep the previous one,
