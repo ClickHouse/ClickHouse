@@ -12,13 +12,14 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # A BACKUP of a database of many small `ReplicatedMergeTree` tables must fail at the memory limit of the query while it
 # collects the tables. Such a table keeps the backup entries of its parts until all tables are collected, and each table
 # has fewer than 1000 files, so the limit is checked only by the count of the entries of all tables together.
-# 40 tables of 8 wide parts of 11 columns make about 9 thousand files.
+# 40 tables of 8 wide parts of 11 columns make about 9 thousand files. With the tables on object storage, the backup
+# reaches the limit already while it reads their parts, so only the configurations with a local disk check the count.
 
 columns=$(seq 1 10 | sed 's/.*/c& UInt64/' | paste -sd, -)
 values=$(seq 1 10 | sed 's/.*/number/' | paste -sd, -)
 for i in $(seq 1 40); do
     echo "CREATE TABLE t_$i (k UInt64, $columns) ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/t_$i', 'r1') ORDER BY k
-        SETTINGS storage_policy = 'default', min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0,
+        SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0,
             min_bytes_for_full_part_storage = 0, max_bytes_to_merge_at_max_space_in_pool = 1;
         INSERT INTO t_$i SELECT number, $values FROM numbers(8)
         SETTINGS max_block_size = 1, min_insert_block_size_rows = 1, max_insert_block_size = 1;"
