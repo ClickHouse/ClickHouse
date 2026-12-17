@@ -32,19 +32,7 @@ struct DecayedSumState
     Int64 covered_end = 0;
     Float64 previous_sum = 0;
     Float64 previous_time = 0;
-};
-
-struct DecayedCountState
-{
-    Int64 covered_start = 0;
-    Int64 covered_end = 0;
-    Float64 previous_sum = 0;
-    Float64 previous_time = 0;
-    /// The total relative to `later_time`, the latest time of the frame, kept while no row leaves the frame.
-    bool later_valid = false;
-    bool frame_start_moved = false;
-    Float64 later_count = 0;
-    Float64 later_time = 0;
+    bool rows_left = false;
 };
 
 struct DecayedAvgState
@@ -54,12 +42,7 @@ struct DecayedAvgState
     Float64 previous_sum = 0;
     Float64 previous_count = 0;
     Float64 previous_time = 0;
-    /// The totals relative to `later_time`, the latest time of the frame, kept while no row leaves the frame.
-    bool later_valid = false;
-    bool frame_start_moved = false;
-    Float64 later_sum = 0;
-    Float64 later_count = 0;
-    Float64 later_time = 0;
+    bool rows_left = false;
 };
 
 Float64 getDecayLength(const Array & parameters, const String & name)
@@ -98,9 +81,9 @@ bool framesOverlap(Int64 covered_start, Int64 covered_end, Int64 start, Int64 en
 }
 
 /// The later time in the direction of decay: weights relative to it are at most 1.
-Float64 laterTime(Float64 reference, Float64 time, Float64 decay_length)
+Float64 laterTime(Float64 time, Float64 other, Float64 decay_length)
 {
-    return std::isfinite(time) && (time - reference) / decay_length > 0 ? time : reference;
+    return std::isfinite(other) && (other - time) / decay_length > 0 ? other : time;
 }
 
 class WindowFunctionExponentialTimeDecayedSum final : public IGeneralWindowFunction
@@ -224,77 +207,62 @@ public:
         return WindowFunctionRequirements{.frame_start = true, .frame_end = true};
     }
 
-    [[nodiscard]] size_t sizeOfState() const override { return sizeof(DecayedCountState); }
-    [[nodiscard]] size_t alignOfState() const override { return alignof(DecayedCountState); }
-    void createState(char * place) const override { new (place) DecayedCountState(); }
-    void resetPartition(char * place) const override { new (place) DecayedCountState(); }
+    [[nodiscard]] size_t sizeOfState() const override { return sizeof(DecayedSumState); }
+    [[nodiscard]] size_t alignOfState() const override { return alignof(DecayedSumState); }
+    void createState(char * place) const override { new (place) DecayedSumState(); }
+    void resetPartition(char * place) const override { new (place) DecayedSumState(); }
 
     Int64 evaluate(char * place, const WindowBounds & bounds, const WindowArguments & arguments, IColumn & result) const override
     {
-        DecayedCountState & state = *reinterpret_cast<DecayedCountState *>(place);
+        DecayedSumState & state = *reinterpret_cast<DecayedSumState *>(place);
         auto & data = assert_cast<ColumnFloat64 &>(result).getData();
         for (Int64 i = 0; i < bounds.rows; ++i)
         {
             const Int64 start = bounds.frame_start[i];
             const Int64 end = bounds.frame_end[i];
             Float64 count = 0;
-            Float64 output = 0;
-            bool later_valid = false;
             if (start < end)
             {
                 const Float64 back_time = argumentAt(arguments, 0, end - 1);
-                const bool overlap = framesOverlap(state.covered_start, state.covered_end, start, end);
-                if (overlap)
+                Float64 reference = back_time;
+                if (framesOverlap(state.covered_start, state.covered_end, start, end))
                 {
+                    /// Until a row leaves the frame, the count stays relative to the latest time of its rows, so it cannot overflow.
+                    state.rows_left = state.rows_left || start != state.covered_start;
+                    if (!state.rows_left)
+                    {
+                        reference = laterTime(reference, state.previous_time, decay_length);
+                        for (Int64 row = state.covered_end; row + 1 < end; ++row)
+                            reference = laterTime(reference, argumentAt(arguments, 0, row), decay_length);
+                    }
                     for (Int64 row = state.covered_start; row < start; ++row)
                         count -= std::exp((argumentAt(arguments, 0, row) - back_time) / decay_length);
-                    count += std::exp((state.previous_time - back_time) / decay_length) * state.previous_sum;
+                    count += std::exp((state.previous_time - reference) / decay_length) * state.previous_sum;
                     for (Int64 row = state.covered_end; row < end; ++row)
-                        count += std::exp((argumentAt(arguments, 0, row) - back_time) / decay_length);
+                        count += std::exp((argumentAt(arguments, 0, row) - reference) / decay_length);
                 }
                 else
                 {
+                    state.rows_left = false;
                     for (Int64 row = start; row < end; ++row)
                         count += std::exp((argumentAt(arguments, 0, row) - back_time) / decay_length);
-                }
-                output = count;
-
-                const bool rows_left = overlap && start != state.covered_start;
-                if (rows_left)
-                    state.frame_start_moved = true;
-                else if (!overlap)
-                    state.frame_start_moved = false;
-
-                /// The count overflows when a row is much later than the last one: count relative to the latest time instead.
-                if (!std::isfinite(count) && !rows_left && std::isfinite(back_time)
-                    && (!overlap || state.later_valid || (!state.frame_start_moved && std::isfinite(state.previous_sum))))
-                {
-                    const bool continue_later = overlap && state.later_valid;
-                    Float64 reference = continue_later ? laterTime(back_time, state.later_time, decay_length) : back_time;
-                    for (Int64 row = continue_later ? state.covered_end : start; row < end; ++row)
-                        reference = laterTime(reference, argumentAt(arguments, 0, row), decay_length);
-
-                    Float64 later_count = 0;
-                    if (overlap)
+                    if (!std::isfinite(count))
                     {
-                        const Float64 decay = std::exp(((continue_later ? state.later_time : state.previous_time) - reference) / decay_length);
-                        later_count = decay * (continue_later ? state.later_count : state.previous_sum);
+                        for (Int64 row = start; row < end; ++row)
+                            reference = laterTime(reference, argumentAt(arguments, 0, row), decay_length);
+                        count = 0;
+                        for (Int64 row = start; row < end; ++row)
+                            count += std::exp((argumentAt(arguments, 0, row) - reference) / decay_length);
                     }
-                    for (Int64 row = overlap ? state.covered_end : start; row < end; ++row)
-                        later_count += std::exp((argumentAt(arguments, 0, row) - reference) / decay_length);
-
-                    state.later_count = later_count;
-                    state.later_time = reference;
-                    later_valid = true;
-                    output = later_count * std::exp((reference - back_time) / decay_length);
                 }
                 state.previous_sum = count;
-                state.previous_time = back_time;
+                state.previous_time = reference;
+                if (reference != back_time)
+                    count *= std::exp((reference - back_time) / decay_length);
             }
             state.covered_start = start;
             state.covered_end = end;
-            state.later_valid = later_valid;
-            data.push_back(output);
+            data.push_back(count);
         }
         return state.covered_start;
     }
@@ -332,87 +300,76 @@ public:
             const Int64 start = bounds.frame_start[i];
             const Int64 end = bounds.frame_end[i];
             Float64 avg = std::numeric_limits<Float64>::quiet_NaN();
-            bool later_valid = false;
             if (start < end)
             {
                 Float64 sum = 0;
                 Float64 count = 0;
                 const Float64 back_time = argumentAt(arguments, ARGUMENT_TIME, end - 1);
-                const bool overlap = framesOverlap(state.covered_start, state.covered_end, start, end);
-                if (overlap)
+                Float64 reference = back_time;
+                if (framesOverlap(state.covered_start, state.covered_end, start, end))
                 {
+                    /// Until a row leaves the frame, the totals stay relative to the latest time of its rows, so they cannot overflow.
+                    state.rows_left = state.rows_left || start != state.covered_start;
+                    if (!state.rows_left)
+                    {
+                        reference = laterTime(reference, state.previous_time, decay_length);
+                        for (Int64 row = state.covered_end; row + 1 < end; ++row)
+                            reference = laterTime(reference, argumentAt(arguments, ARGUMENT_TIME, row), decay_length);
+                    }
                     for (Int64 row = state.covered_start; row < start; ++row)
                     {
                         const Float64 decay = std::exp((argumentAt(arguments, ARGUMENT_TIME, row) - back_time) / decay_length);
                         sum -= decay * argumentAt(arguments, ARGUMENT_VALUE, row);
                         count -= decay;
                     }
-                    const Float64 decay = std::exp((state.previous_time - back_time) / decay_length);
+                    const Float64 decay = std::exp((state.previous_time - reference) / decay_length);
                     sum += decay * state.previous_sum;
                     count += decay * state.previous_count;
                     for (Int64 row = state.covered_end; row < end; ++row)
                     {
-                        const Float64 row_decay = std::exp((argumentAt(arguments, ARGUMENT_TIME, row) - back_time) / decay_length);
+                        const Float64 row_decay = std::exp((argumentAt(arguments, ARGUMENT_TIME, row) - reference) / decay_length);
                         sum += row_decay * argumentAt(arguments, ARGUMENT_VALUE, row);
                         count += row_decay;
                     }
                 }
                 else
                 {
+                    state.rows_left = false;
                     for (Int64 row = start; row < end; ++row)
                     {
                         const Float64 decay = std::exp((argumentAt(arguments, ARGUMENT_TIME, row) - back_time) / decay_length);
                         sum += decay * argumentAt(arguments, ARGUMENT_VALUE, row);
                         count += decay;
                     }
-                }
-                avg = sum / count;
-
-                const bool rows_left = overlap && start != state.covered_start;
-                if (rows_left)
-                    state.frame_start_moved = true;
-                else if (!overlap)
-                    state.frame_start_moved = false;
-
-                /// The totals overflow when a row is much later than the last one: sum relative to the latest time instead.
-                if ((!std::isfinite(sum) || !std::isfinite(count)) && !rows_left && std::isfinite(back_time)
-                    && (!overlap || state.later_valid
-                        || (!state.frame_start_moved && std::isfinite(state.previous_sum) && std::isfinite(state.previous_count))))
-                {
-                    const bool continue_later = overlap && state.later_valid;
-                    Float64 reference = continue_later ? laterTime(back_time, state.later_time, decay_length) : back_time;
-                    for (Int64 row = continue_later ? state.covered_end : start; row < end; ++row)
-                        reference = laterTime(reference, argumentAt(arguments, ARGUMENT_TIME, row), decay_length);
-
-                    Float64 later_sum = 0;
-                    Float64 later_count = 0;
-                    if (overlap)
+                    if (!std::isfinite(sum) || !std::isfinite(count))
                     {
-                        const Float64 decay = std::exp(((continue_later ? state.later_time : state.previous_time) - reference) / decay_length);
-                        later_sum = decay * (continue_later ? state.later_sum : state.previous_sum);
-                        later_count = decay * (continue_later ? state.later_count : state.previous_count);
+                        Float64 later_time = reference;
+                        for (Int64 row = start; row < end; ++row)
+                            later_time = laterTime(later_time, argumentAt(arguments, ARGUMENT_TIME, row), decay_length);
+                        Float64 later_sum = 0;
+                        Float64 later_count = 0;
+                        for (Int64 row = start; row < end; ++row)
+                        {
+                            const Float64 decay = std::exp((argumentAt(arguments, ARGUMENT_TIME, row) - later_time) / decay_length);
+                            later_sum += decay * argumentAt(arguments, ARGUMENT_VALUE, row);
+                            later_count += decay;
+                        }
+                        /// An infinite value whose weight relative to `later_time` rounds to 0 makes the sum nan: keep the infinite sum then.
+                        if (!std::isfinite(count) || !std::isnan(later_sum))
+                        {
+                            reference = later_time;
+                            sum = later_sum;
+                            count = later_count;
+                        }
                     }
-                    for (Int64 row = overlap ? state.covered_end : start; row < end; ++row)
-                    {
-                        const Float64 decay = std::exp((argumentAt(arguments, ARGUMENT_TIME, row) - reference) / decay_length);
-                        later_sum += decay * argumentAt(arguments, ARGUMENT_VALUE, row);
-                        later_count += decay;
-                    }
-
-                    state.later_sum = later_sum;
-                    state.later_count = later_count;
-                    state.later_time = reference;
-                    later_valid = true;
-                    if (!std::isfinite(count) || (!std::isfinite(sum) && std::isfinite(later_sum)))
-                        avg = later_sum / later_count;
                 }
                 state.previous_sum = sum;
                 state.previous_count = count;
-                state.previous_time = back_time;
+                state.previous_time = reference;
+                avg = sum / count;
             }
             state.covered_start = start;
             state.covered_end = end;
-            state.later_valid = later_valid;
             data.push_back(avg);
         }
         return state.covered_start;

@@ -59,6 +59,27 @@ SELECT id, round(exponentialTimeDecayedAvg(10)(v, t) OVER (ORDER BY id ROWS BETW
 FROM VALUES('id UInt32, t Float64, v Float64', (1, 7097, 1), (2, 0, 0), (3, -10, 1e308))
 ORDER BY id;
 
+SELECT 'first frame with a later row';
+SELECT t, round(exponentialTimeDecayedAvg(10)(v, t) OVER w, 6) AS a, exponentialTimeDecayedCount(10)(t) OVER w AS c
+FROM VALUES('t Float64, v Float64', (7200, 5), (7100, 1), (0, 3))
+WINDOW w AS (ORDER BY t DESC ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)
+ORDER BY t DESC;
+
+SELECT id, round(exponentialTimeDecayedAvg(10)(v, t) OVER w, 6) AS a, exponentialTimeDecayedCount(10)(t) OVER w AS c
+FROM VALUES('id UInt32, t Float64, v Float64', (1, 7200, 5), (2, 0, 3), (3, 7200, 1))
+WINDOW w AS (ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND 1 FOLLOWING)
+ORDER BY id;
+
+SELECT id, round(exponentialTimeDecayedAvg(10)(v, t) OVER (ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND 1 FOLLOWING), 6) AS a
+FROM VALUES('id UInt32, t Float64, v Float64', (1, 7095, 3), (2, 0, 0), (3, -10, 0))
+ORDER BY id;
+
+SELECT 'growing frame adding several rows';
+SELECT k, round(exponentialTimeDecayedAvg(10)(v, t) OVER w, 6) AS a, exponentialTimeDecayedCount(10)(t) OVER w AS c
+FROM VALUES('k Int32, t Float64, v Float64', (0, 0, 3), (10, 7800, 5), (11, 0, 3), (13, 7800, 5))
+WINDOW w AS (ORDER BY k RANGE BETWEEN UNBOUNDED PRECEDING AND 1 FOLLOWING)
+ORDER BY k;
+
 SELECT 'negative decay length';
 SELECT t, round(exponentialTimeDecayedAvg(-10)(v, t) OVER w, 6) AS a, exponentialTimeDecayedCount(-10)(t) OVER w AS c
 FROM VALUES('t Float64, v Float64', (0, 5), (7200, 3))

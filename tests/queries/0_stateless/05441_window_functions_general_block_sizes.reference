@@ -28,12 +28,12 @@ decayed over a sliding frame, block size 3: 1045102645762744780
 decayed over a sliding frame, block size 5: 1045102645762744780
 decayed over a sliding frame, block size 8: 1045102645762744780
 decayed over a sliding frame, block size 65505: 1045102645762744780
-decayed over a growing frame, block size 1: 11643873588672462781
-decayed over a growing frame, block size 2: 11643873588672462781
-decayed over a growing frame, block size 3: 11643873588672462781
-decayed over a growing frame, block size 5: 11643873588672462781
-decayed over a growing frame, block size 8: 11643873588672462781
-decayed over a growing frame, block size 65505: 11643873588672462781
+decayed over a growing frame, block size 1: 423450356957691182
+decayed over a growing frame, block size 2: 423450356957691182
+decayed over a growing frame, block size 3: 423450356957691182
+decayed over a growing frame, block size 5: 423450356957691182
+decayed over a growing frame, block size 8: 423450356957691182
+decayed over a growing frame, block size 65505: 423450356957691182
 general with aggregates, block size 1: 7374826459270448937
 general with aggregates, block size 2: 7374826459270448937
 general with aggregates, block size 3: 7374826459270448937
