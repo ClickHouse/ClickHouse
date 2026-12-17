@@ -153,6 +153,39 @@ TEST(RuntimeFilterLookup, ExactContainsQueriesSet)
     EXPECT_EQ(filter.getStats().rows_passed.load(), 2);
 }
 
+TEST(RuntimeFilterLookup, UInt32ExactFilterHandlesBlockBoundariesAndGaps)
+{
+    tryRegisterFunctions();
+    const auto type = make_intrusive<DataTypeUInt32>();
+    auto keys = [](std::initializer_list<UInt32> values)
+    {
+        auto column = ColumnUInt32::create();
+        for (UInt32 value : values)
+            column->insertValue(value);
+        return column;
+    };
+    auto make_filter = [&] { return RuntimeFilter::Adaptive(type, makeGeometry(512_KiB, 100, 3, 1.0), std::nullopt, false); };
+
+    RuntimeFilter source(/*filters_to_merge_=*/0, makeRuntimeFilterConfig(), make_filter());
+    source.insert(keys({128, 191, 192, 255, 256, 512, 128}));
+    source.finishInsert();
+
+    /// Probe both halves of a block, an empty block, and keys on either side of the range.
+    auto probe = keys({0, 127, 128, 190, 191, 192, 193, 255, 256, 384, 512, 513, 640, std::numeric_limits<UInt32>::max()});
+    expectMask(source.find({std::move(probe), type, "k"}), {0, 0, 1, 0, 1, 1, 0, 1, 1, 0, 1, 0, 0, 0});
+    EXPECT_EQ(source.getStats().rows_passed.load(), 6);
+
+    RuntimeFilter destination(/*filters_to_merge_=*/1, makeRuntimeFilterConfig(), make_filter());
+    destination.enableIndexAnalysis();
+    destination.insert(keys({0, 512}));
+    destination.merge(source);
+    destination.finishInsert();
+    const auto recorded = destination.getRecordedKeyValues();
+    ASSERT_TRUE(recorded);
+    EXPECT_EQ(recorded->size(), 7);
+    expectMask(destination.find({keys({0, 127, 128, 384, 512}), type, "k"}), {1, 0, 1, 0, 1});
+}
+
 TEST(RuntimeFilterLookup, ExactNotContainsQueriesSet)
 {
     const auto type = makeUInt64Type();

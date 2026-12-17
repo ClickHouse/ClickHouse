@@ -43,6 +43,7 @@
 #include <Common/HashTable/Hash.h>
 #include <Common/MergeLock.h>
 #include <Common/ProfileEvents.h>
+#include <Common/assert_cast.h>
 #include <Common/logger_useful.h>
 #include <Common/typeid_cast.h>
 #include <base/unaligned.h>
@@ -475,6 +476,76 @@ Overloaded(Ts...) -> Overloaded<Ts...>;
 
 }
 
+/// Split the range into blocks of 128 keys. Empty blocks share a zero bitmap, so a sparse
+/// range needs only a two-byte index per block and a probe takes two indexed loads.
+struct detail::UInt32RangeBitmap
+{
+    using Block = std::array<UInt64, 2>;
+    static constexpr size_t keys_per_block = sizeof(Block) * 8;
+
+    ColumnPtr column;
+    size_t first_block;
+    VectorWithMemoryTracking<UInt16> indices;
+    VectorWithMemoryTracking<Block> blocks;
+
+    static std::shared_ptr<const UInt32RangeBitmap> tryBuild(const ColumnPtr & values, UInt64 bytes_limit)
+    {
+        const auto & keys = assert_cast<const ColumnUInt32 &>(*values).getData();
+        if (keys.empty() || keys.size() > std::numeric_limits<UInt16>::max())
+            return {};
+
+        const auto [min_key, max_key] = std::minmax_element(keys.begin(), keys.end());
+        const auto first = *min_key / keys_per_block;
+        const auto num_blocks = *max_key / keys_per_block - first + 1;
+        const size_t max_blocks = std::min(num_blocks, keys.size()) + 1;
+
+        /// Bound the directory by the space for one block per key, even with a large filter budget.
+        if (num_blocks * sizeof(UInt16) > keys.size() * sizeof(Block)
+            || (num_blocks + 1) * sizeof(UInt16) + max_blocks * sizeof(Block) > bytes_limit)
+            return {};
+
+        auto bitmap = std::make_shared<UInt32RangeBitmap>();
+        bitmap->column = values;
+        bitmap->first_block = first;
+        bitmap->indices.resize(num_blocks + 1);
+        bitmap->blocks.reserve(max_blocks);
+        bitmap->blocks.emplace_back();
+        for (UInt32 key : keys)
+        {
+            auto & index = bitmap->indices[key / keys_per_block - first];
+            if (!index)
+            {
+                index = static_cast<UInt16>(bitmap->blocks.size());
+                bitmap->blocks.emplace_back();
+            }
+            bitmap->blocks[index][key / 64 % 2] |= 1ULL << (key % 64);
+        }
+        return bitmap;
+    }
+
+    ColumnPtr find(const ColumnPtr & values, std::optional<size_t> & rows_passed) const
+    {
+        auto full_column = values->convertToFullIfWrapped()->convertToFullColumnIfLowCardinality();
+        const auto & keys = assert_cast<const ColumnUInt32 &>(*full_column).getData();
+        auto result = ColumnUInt8::create(keys.size());
+        auto & mask = result->getData();
+        size_t passed = 0;
+        for (size_t i = 0; i < keys.size(); ++i)
+        {
+            const UInt32 key = keys[i];
+            /// Unsigned subtraction also maps keys below the range to the trailing empty entry.
+            const size_t offset = std::min(key / keys_per_block - first_block, indices.size() - 1);
+            const UInt64 word = blocks[indices[offset]][key / 64 % 2];
+            mask[i] = (word >> (key % 64)) & 1;
+            passed += mask[i];
+        }
+        rows_passed = passed;
+        return result;
+    }
+
+    size_t bytes() const { return indices.capacity() * sizeof(UInt16) + blocks.capacity() * sizeof(Block); }
+};
+
 static size_t countPassedStats(ColumnPtr values);
 
 template <bool negate>
@@ -561,7 +632,15 @@ void ExactSetRuntimeFilter<negate>::finishInsert()
         return;
     }
 
-    /// Keep the set-backed state for normal set lookups.
+    /// Keep the original keys for index analysis and merging, but release the hash table.
+    if constexpr (!negate)
+    {
+        if (!is_full && !bound_key_bytes && WhichDataType(filter_column_target_type).isUInt32())
+        {
+            if (auto bitmap = detail::UInt32RangeBitmap::tryBuild(set.getSetElements().front(), bytes_limit))
+                lookup_state = std::move(bitmap);
+        }
+    }
 }
 
 template <bool negate>
@@ -581,7 +660,7 @@ void ExactSetRuntimeFilter<negate>::finishInsert(RuntimeFilterEvaluationState & 
 }
 
 template <bool negate>
-ColumnPtr ExactSetRuntimeFilter<negate>::find(const ColumnWithTypeAndName & values, std::optional<size_t> & /*rows_passed*/) const
+ColumnPtr ExactSetRuntimeFilter<negate>::find(const ColumnWithTypeAndName & values, std::optional<size_t> & rows_passed) const
 {
     if (!is_finished)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Runtime filter set is not ready for lookups");
@@ -600,6 +679,7 @@ ColumnPtr ExactSetRuntimeFilter<negate>::find(const ColumnWithTypeAndName & valu
                 return single_element_equals_function->execute(
                     arguments, single_element_equals_function->getResultType(), values.column->size(), /* dry_run = */ false);
             },
+            [&](const BitmapPtr & bitmap) -> ColumnPtr { return bitmap->find(values.column, rows_passed); },
             [&](const Many & many) -> ColumnPtr
             {
                 if (!many.exact_values)
@@ -618,6 +698,7 @@ ColumnPtr ExactSetRuntimeFilter<negate>::getValuesColumn() const
         Overloaded{
             [](const Empty & empty) -> ColumnPtr { return empty.column; },
             [](const Single & single) -> ColumnPtr { return single.column; },
+            [](const BitmapPtr & bitmap) -> ColumnPtr { return bitmap->column; },
             [this](const Many & many) -> ColumnPtr
             {
                 if (!many.exact_values)
@@ -677,6 +758,12 @@ RuntimeFilterDescription ExactSetRuntimeFilter<negate>::describe() const
             {
                 description.kind = RuntimeFilterKind::SingleValue;
                 description.keys = 1;
+            },
+            [&](const BitmapPtr & bitmap)
+            {
+                description.kind = RuntimeFilterKind::ExactSet;
+                description.keys = bitmap->column->size();
+                description.bytes = bitmap->bytes();
             },
             [&](const Many &)
             {
