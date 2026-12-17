@@ -3,6 +3,7 @@ import pytest
 from helpers.cluster import ClickHouseCluster
 from helpers.test_tools import assert_eq_with_retry
 from helpers.database_disk import get_database_disk_name
+from helpers.network import PartitionManager
 
 cluster = ClickHouseCluster(__file__)
 
@@ -138,6 +139,71 @@ def test_recover_table_detached_by_failed_restart_replica(started_cluster):
         )
     finally:
         main_node.query(f"DROP DATABASE IF EXISTS {db} SYNC")
+
+
+def test_recover_twice_after_moving_table_to_broken_tables(started_cluster):
+    db = "recover_twice"
+    for node in [main_node, dummy_node]:
+        for name in [db, f"{db}_broken_tables", f"{db}_broken_replicated_tables"]:
+            node.query(f"DROP DATABASE IF EXISTS {name} SYNC")
+    main_node.query(
+        f"CREATE DATABASE {db} ENGINE = Replicated('/clickhouse/databases/{db}', 'shard1', 'replica1')"
+    )
+    started_cluster.get_kazoo_client("zoo1").set(
+        f"/clickhouse/databases/{db}/logs_to_keep", b"10"
+    )
+    dummy_node.query(
+        f"CREATE DATABASE {db} ENGINE = Replicated('/clickhouse/databases/{db}', 'shard1', 'replica2')"
+    )
+    settings = {"distributed_ddl_task_timeout": 0}
+
+    def lose_replica_and_wait(first_query, new_table):
+        with PartitionManager() as pm:
+            pm.drop_instance_zk_connections(dummy_node)
+            if first_query:
+                main_node.query_with_retry(first_query, settings=settings)
+            for _ in range(12):
+                main_node.query_with_retry(
+                    f"CREATE TABLE {db}.tmp (n int) ENGINE = Memory", settings=settings
+                )
+                main_node.query_with_retry(f"DROP TABLE {db}.tmp", settings=settings)
+            main_node.query_with_retry(
+                f"CREATE TABLE {db}.{new_table} (n int) ENGINE = Memory",
+                settings=settings,
+            )
+            # The DDL worker sees that the replica is lost only when it re-initializes with a new Keeper session.
+            dummy_node.query("SYSTEM RECONNECT ZOOKEEPER")
+        assert_eq_with_retry(
+            dummy_node,
+            f"SELECT count() FROM system.tables WHERE database = '{db}' AND name = '{new_table}'",
+            "1",
+            retry_count=60,
+            sleep_time=1,
+        )
+
+    try:
+        main_node.query(
+            f"CREATE TABLE {db}.old (n int) ENGINE = MergeTree ORDER BY n",
+            settings=settings,
+        )
+        dummy_node.query(f"SYSTEM SYNC DATABASE REPLICA {db}")
+        dummy_node.query(f"INSERT INTO {db}.old VALUES (42)")
+
+        # The first recovery moves `old`, dropped while the replica was away, to the broken tables database.
+        lose_replica_and_wait(f"DROP TABLE {db}.old SYNC", "new1")
+        assert (
+            dummy_node.query(
+                f"SELECT groupArray(n) FROM merge('{db}_broken_tables', '^old_')"
+            )
+            == "[42]\n"
+        )
+
+        # A second recovery without a server restart in between must converge too.
+        lose_replica_and_wait(None, "new2")
+    finally:
+        for node in [main_node, dummy_node]:
+            for name in [db, f"{db}_broken_tables", f"{db}_broken_replicated_tables"]:
+                node.query(f"DROP DATABASE IF EXISTS {name} SYNC")
 
 
 def test_recover_digest_mismatch(started_cluster):

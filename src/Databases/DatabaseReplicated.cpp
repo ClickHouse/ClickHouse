@@ -1849,9 +1849,11 @@ void DatabaseReplicated::recoverLostReplica(const ZooKeeperPtr & current_zookeep
 
     /// A failed `SYSTEM RESTART REPLICA` leaves its table detached, with the metadata file and data in place, so `CREATE` below
     /// would refuse the name. Attach such tables back; they are compared with ZooKeeper below like any other local table.
+    /// A detached entry can outlive its metadata file (a table an earlier recovery moved to another database): skip it.
+    auto db_disk = getDisk();
     for (auto detached_it = getDetachedTablesIterator(getContext(), {}, /*skip_not_loaded=*/false); detached_it->isValid(); detached_it->next())
     {
-        if (detached_it->isPermanently())
+        if (detached_it->isPermanently() || !db_disk->existsFile(getObjectMetadataPath(detached_it->table())))
             continue;
 
         auto attach_query = make_intrusive<ASTCreateQuery>();
