@@ -7,10 +7,10 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # A BACKUP of a table with many files must fail at the memory limit of the query instead of growing past it.
 # Its per-file state is allocated with `operator new`, which the memory tracker counts but does not refuse at the
 # limit, so without explicit checks such a backup completes with several times the limit in use.
-# 100 wide parts of 51 columns make about 11 thousand files, about 10 MiB of backup entries.
+# 100 wide parts of 101 columns make about 21 thousand files, about 19 MiB of backup entries.
 
-columns=$(seq 1 50 | sed 's/.*/c& UInt64/' | paste -sd, -)
-values=$(seq 1 50 | sed 's/.*/number/' | paste -sd, -)
+columns=$(seq 1 100 | sed 's/.*/c& UInt64/' | paste -sd, -)
+values=$(seq 1 100 | sed 's/.*/number/' | paste -sd, -)
 
 $CLICKHOUSE_CLIENT -q "
     CREATE TABLE t (k UInt64, $columns) ENGINE = MergeTree ORDER BY k
@@ -28,4 +28,18 @@ $CLICKHOUSE_CLIENT --max_memory_usage 5M -q "BACKUP TABLE t TO Null SETTINGS id 
 
 $CLICKHOUSE_CLIENT -q "SELECT status, error LIKE '%MEMORY_LIMIT_EXCEEDED%' FROM system.backups WHERE id = '$backup_id'"
 
-$CLICKHOUSE_CLIENT -q "DROP TABLE t"
+# An incremental backup of a small table, whose base backup has all those files: the state of the base backup does not
+# fit in the limit either, and the backup fails before it writes anything.
+base_backup="Disk('backups', '${CLICKHOUSE_TEST_UNIQUE_NAME}_base')"
+$CLICKHOUSE_CLIENT -q "BACKUP TABLE t TO $base_backup FORMAT Null"
+
+$CLICKHOUSE_CLIENT -q "
+    CREATE TABLE s (x UInt64) ENGINE = MergeTree ORDER BY x;
+    INSERT INTO s VALUES (1)"
+
+incremental_id="${CLICKHOUSE_TEST_UNIQUE_NAME}_incremental"
+$CLICKHOUSE_CLIENT --max_memory_usage 1M -q "BACKUP TABLE s TO Null SETTINGS id = '$incremental_id', base_backup = $base_backup" >/dev/null 2>&1
+
+$CLICKHOUSE_CLIENT -q "SELECT status, error LIKE '%MEMORY_LIMIT_EXCEEDED%' FROM system.backups WHERE id = '$incremental_id'"
+
+$CLICKHOUSE_CLIENT -q "DROP TABLE t; DROP TABLE s"
