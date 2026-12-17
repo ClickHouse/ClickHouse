@@ -42,7 +42,8 @@
 #endif
 #include <Storages/System/ServerSettingColumnsParams.h>
 #if ENABLE_DISTRIBUTED_CACHE
-#    include <Disks/IO/WriteBufferFromDistributedCache.h>
+#    include <Core/DistributedCacheDefines.h>
+#    include <DistributedCache/DistributedCacheBackgroundWriter.h>
 #    include <Server/DistributedCache/DistributedCacheServerConnectionRegistry.h>
 #endif
 #include <base/clickhouseGetEnv.h>
@@ -112,6 +113,12 @@ namespace ErrorCodes
 
 namespace
 {
+#if ENABLE_DISTRIBUTED_CACHE
+    constexpr UInt64 default_distributed_cache_write_pool_size = DistributedCache::DEFAULT_WRITE_THROUGH_BACKGROUND_POOL_SIZE;
+#else
+    constexpr UInt64 default_distributed_cache_write_pool_size = 100;
+#endif
+
     constexpr int getDefaultOomScore() {
 #if defined(OS_LINUX) && !defined(NDEBUG)
         /// In debug version on Linux, increase oom score so that clickhouse is killed
@@ -227,6 +234,23 @@ If the number of **idle** threads in the prefixes deserialization Thread pool ex
 )", 0) \
     DECLARE(UInt64, prefixes_deserialization_thread_pool_thread_pool_queue_size, 10000, R"(
 The maximum number of jobs that can be scheduled on the prefixes deserialization Thread pool.
+
+<Note>
+A value of `0` means unlimited.
+</Note>
+)", 0) \
+    DECLARE(UInt64, max_index_analysis_thread_pool_size, 0, R"(
+ClickHouse uses threads from the index analysis Thread pool to analyze the indexes of MergeTree parts in parallel on stateless workers. `max_index_analysis_thread_pool_size` limits the maximum number of threads in the pool, shared by all queries.
+
+<Note>
+A value of `0` means twice the number of CPU cores.
+</Note>
+)", 0) \
+    DECLARE(UInt64, max_index_analysis_thread_pool_free_size, 0, R"(
+If the number of **idle** threads in the index analysis Thread pool exceeds `max_index_analysis_thread_pool_free_size`, ClickHouse will release resources occupied by idling threads and decrease the pool size. Threads can be created again if necessary.
+)", 0) \
+    DECLARE(UInt64, index_analysis_thread_pool_queue_size, 10000, R"(
+The maximum number of jobs that can be scheduled on the index analysis Thread pool.
 
 <Note>
 A value of `0` means unlimited.
@@ -1680,16 +1704,16 @@ Maximum size of batch for MultiRead request to [Zoo]Keeper that support batching
     DECLARE(UInt64, load_marks_threadpool_queue_size, 10000, R"(Number of tasks which is possible to push into prefetches pool)", 0) \
     DECLARE(NonZeroUInt64, threadpool_writer_pool_size, 100, R"(Size of background pool for write requests to object storages)", 0) \
     DECLARE(UInt64, threadpool_writer_queue_size, 10000, R"(Number of tasks which is possible to push into background pool for write requests to object storages)", 0) \
-    DECLARE(UInt64, iceberg_compaction_threadpool_pool_size, 50, R"(Size of background pool for iceberg compaction)", 0) \
-    DECLARE(UInt64, iceberg_compaction_threadpool_queue_size, 1000000, R"(Number of tasks which is possible to push into iceberg compaction pool)", 0) \
-    DECLARE(UInt64, iceberg_scheduler_compaction_threadpool_pool_size, 50, R"(Size of background pool for iceberg compaction scheduler)", 0) \
-    DECLARE(UInt64, iceberg_scheduler_compaction_threadpool_queue_size, 1000000, R"(Number of tasks which is possible to push into iceberg compaction scheduler pool)", 0) \
+    DECLARE(UInt64, iceberg_compaction_threadpool_pool_size, 50, R"(Size of background pool for iceberg compaction. The setting is deprecated and has no effect: the merges of the Iceberg compaction run on the pool of background merges and mutations, see `background_pool_size`.)", SettingsTierType::OBSOLETE) \
+    DECLARE(UInt64, iceberg_compaction_threadpool_queue_size, 1000000, R"(Number of tasks which is possible to push into iceberg compaction pool. The setting is deprecated and has no effect: the merges of the Iceberg compaction run on the pool of background merges and mutations, see `background_pool_size`.)", SettingsTierType::OBSOLETE) \
+    DECLARE(UInt64, iceberg_scheduler_compaction_threadpool_pool_size, 50, R"(Size of background pool for iceberg compaction scheduler. The setting is deprecated and has no effect: the Iceberg compaction is scheduled on the common background schedule pool, see `background_schedule_pool_size`.)", SettingsTierType::OBSOLETE) \
+    DECLARE(UInt64, iceberg_scheduler_compaction_threadpool_queue_size, 1000000, R"(Number of tasks which is possible to push into iceberg compaction scheduler pool. The setting is deprecated and has no effect: the Iceberg compaction is scheduled on the common background schedule pool, see `background_schedule_pool_size`.)", SettingsTierType::OBSOLETE) \
     DECLARE(UInt64, iceberg_catalog_threadpool_pool_size, 50, R"(Size of background pool for iceberg catalog)", 0) \
     DECLARE(UInt64, iceberg_catalog_threadpool_queue_size, 10000, R"(Number of tasks which is possible to push into iceberg catalog pool)", 0) \
     DECLARE(UInt64, iceberg_background_schedule_pool_size, 10, "Size of thread pool to asynchronously fetch the latest metadata from a remote iceberg catalog; the pool is shared by all the active tables.", 0) \
     DECLARE(UInt64, drop_distributed_cache_pool_size, 8, R"(The size of the threadpool used for dropping distributed cache.)", 0) \
     DECLARE(UInt64, drop_distributed_cache_queue_size, 1000, R"(The queue size of the threadpool used for dropping distributed cache.)", 0) \
-    DECLARE(UInt64, distributed_cache_write_pool_size, 100, R"(The maximum number of distributed cache write requests that run on a background thread at the same time (across all queries). When the limit is reached, the write-through cache write is skipped (the data is still written to object storage), so it neither blocks waiting for a slot nor creates an unbounded number of threads. Writes of temporary data do not use background threads and are not affected by the limit.)", 0) \
+    DECLARE(UInt64, distributed_cache_write_pool_size, default_distributed_cache_write_pool_size, R"(The maximum number of background threads writing to the distributed cache, across all queries (one thread per file being written). When the limit is reached, an `INSERT` skips caching the current file segment (the data is still written to object storage), also with `distributed_cache_throw_on_error`. The query never waits for a thread. Writes of temporary data do not use background threads and are not affected by the limit.)", 0) \
     DECLARE(Bool, distributed_cache_apply_throttling_settings_from_client, true, R"(Whether cache server should apply throttling settings received from client.)", 0) \
     DECLARE(UInt64, distributed_cache_temporary_data_max_files_per_server, 100000, R"(Maximum number of committed temporary files retained by one distributed cache server. The default is high because the limit is only a backstop that bounds the memory used to track the files; the capacity is mainly limited by `distributed_cache_temporary_data_max_bytes_per_server`. When the limit is reached, the server rejects publication of new committed temporary files. `0` means unlimited.)", 0) \
     DECLARE(UInt64, distributed_cache_temporary_data_max_bytes_per_server, 1_TiB, R"(Maximum total size in bytes of committed temporary files retained by one distributed cache server. Committed temporary files are pinned in the file cache and cannot be evicted until they are released or expire, so this limit bounds how much of the cache they can occupy. The default is 1 TiB. When the limit is reached, the server rejects publication of new committed temporary files. `0` means unlimited.)", 0) \
@@ -2912,9 +2936,6 @@ void ServerSettings::checkUnknownSettings(const Poco::Util::AbstractConfiguratio
 
         /// Startup
         "startup_scripts",
-#if CLICKHOUSE_CLOUD
-        "predefined_system_tables",
-#endif
         "fail_points_active",
 
         /// SSL and security
@@ -4216,7 +4237,7 @@ ChangeableSettingsMap collectChangeableServerSettings(ContextPtr context)
 #endif
 #if ENABLE_DISTRIBUTED_CACHE
             {"distributed_cache_write_pool_size",
-             {std::to_string(WriteBufferFromDistributedCache::getBackgroundWritePoolSize()), ChangeableWithoutRestart::Yes}},
+             {std::to_string(DistributedCacheBackgroundWriter::instance().getMaxWriters()), ChangeableWithoutRestart::Yes}},
 #else
             {"distributed_cache_write_pool_size", {std::nullopt, ChangeableWithoutRestart::Yes}},
 #endif
@@ -4252,6 +4273,12 @@ ChangeableSettingsMap collectChangeableServerSettings(ContextPtr context)
              {getMergeTreePrefixesDeserializationThreadPool().isInitialized() ? std::to_string(getMergeTreePrefixesDeserializationThreadPool().get().getMaxFreeThreads()) : "0", ChangeableWithoutRestart::Yes}},
             {"prefixes_deserialization_thread_pool_thread_pool_queue_size",
              {getMergeTreePrefixesDeserializationThreadPool().isInitialized() ? std::to_string(getMergeTreePrefixesDeserializationThreadPool().get().getQueueSize()) : "0", ChangeableWithoutRestart::Yes}},
+            {"max_index_analysis_thread_pool_size",
+             {getMergeTreeIndexAnalysisThreadPool().isInitialized() ? std::to_string(getMergeTreeIndexAnalysisThreadPool().get().getMaxThreads()) : "0", ChangeableWithoutRestart::Yes}},
+            {"max_index_analysis_thread_pool_free_size",
+             {getMergeTreeIndexAnalysisThreadPool().isInitialized() ? std::to_string(getMergeTreeIndexAnalysisThreadPool().get().getMaxFreeThreads()) : "0", ChangeableWithoutRestart::Yes}},
+            {"index_analysis_thread_pool_queue_size",
+             {getMergeTreeIndexAnalysisThreadPool().isInitialized() ? std::to_string(getMergeTreeIndexAnalysisThreadPool().get().getQueueSize()) : "0", ChangeableWithoutRestart::Yes}},
             {"max_format_parsing_thread_pool_size",
              {getFormatParsingThreadPool().isInitialized() ? std::to_string(getFormatParsingThreadPool().get().getMaxThreads()) : "0", ChangeableWithoutRestart::Yes}},
             {"max_format_parsing_thread_pool_free_size",
