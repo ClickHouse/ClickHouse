@@ -2389,6 +2389,7 @@ TEST_P(CoordinationTest, CoveredStaleApplySkipsWithoutDivergence)
 /// NuRaft does not apply a received snapshot that its commit index already covers (a follower that
 /// dropped the transfer on a new term commits the new leader's log), so local commits that reach the
 /// pending install release its retention pin. A pending install above the commits stays applicable.
+/// Commits of config entries release it the same way.
 TEST_P(CoordinationTest, PendingInstallCoveredByLocalCommitsIsReleased)
 {
     ChangelogDirTest snapshots("./snapshots");
@@ -2441,6 +2442,26 @@ TEST_P(CoordinationTest, PendingInstallCoveredByLocalCommitsIsReleased)
     EXPECT_EQ(state_machine->last_commit_index(), 10);
     ASSERT_NE(state_machine->last_snapshot(), nullptr);
     EXPECT_EQ(state_machine->last_snapshot()->get_last_log_idx(), 10);
+
+    saveInstallSnapshot(*state_machine, ctx, 11, "/from_snap11");
+    EXPECT_EQ(snapshotFilesForIdx("./snapshots", 11).size(), 1u);
+    for (uint64_t idx = 11; idx <= 14; ++idx)
+    {
+        auto conf = std::make_shared<nuraft::cluster_config>(idx, idx - 1);
+        state_machine->commit_config(idx, conf);
+        if (idx >= 12)
+        {
+            nuraft::snapshot s(idx, 0, std::make_shared<nuraft::cluster_config>());
+            auto info = executeCreateSnapshotTask(*state_machine, snapshots_queue, s);
+            ASSERT_NE(info, nullptr);
+        }
+    }
+    EXPECT_TRUE(snapshotFilesForIdx("./snapshots", 11).empty());
+    EXPECT_EQ(snapshotFilesForIdx("./snapshots", 14).size(), 1u);
+    EXPECT_FALSE(committedNodeExists(state_machine->getStorageUnsafe(), "/from_snap11"));
+    EXPECT_EQ(state_machine->last_commit_index(), 14);
+    ASSERT_NE(state_machine->last_snapshot(), nullptr);
+    EXPECT_EQ(state_machine->last_snapshot()->get_last_log_idx(), 14);
 }
 
 /// A queued same-index create that drains after a state-equivalent install at the same index was
