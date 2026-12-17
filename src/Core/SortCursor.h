@@ -57,38 +57,55 @@ struct SortCursorImpl
     };
     VectorWithMemoryTracking<SortValueColumn> sort_value_columns;
 
+    template <typename T>
+    [[nodiscard]] static ALWAYS_INLINE int compareValuesOfType(
+        const SortValueColumn & lhs, size_t lhs_pos, const SortValueColumn & rhs, size_t rhs_pos, int nan_direction_hint)
+    {
+        return CompareHelper<T>::compare(
+            static_cast<const T *>(lhs.values)[lhs_pos], static_cast<const T *>(rhs.values)[rhs_pos], nan_direction_hint);
+    }
+
     /// The result of `compareAt` of the columns of `lhs` and `rhs`, which have the same position in the sort description.
     [[nodiscard]] static ALWAYS_INLINE int compareSortValues(
         const SortValueColumn & lhs, size_t lhs_pos, const SortValueColumn & rhs, size_t rhs_pos, int nan_direction_hint)
     {
-        auto compare = [&]<typename T>()
-        {
-            return CompareHelper<T>::compare(
-                static_cast<const T *>(lhs.values)[lhs_pos], static_cast<const T *>(rhs.values)[rhs_pos], nan_direction_hint);
-        };
-
         if (lhs.values_type == rhs.values_type)
         {
             if (lhs.values_type == TypeIndex::UInt64)
-                return compare.template operator()<UInt64>();
+                return compareValuesOfType<UInt64>(lhs, lhs_pos, rhs, rhs_pos, nan_direction_hint);
 
             switch (lhs.values_type)
             {
                 case TypeIndex::LowCardinality:
                     return compareLowCardinalityValues(lhs, lhs_pos, rhs, rhs_pos, nan_direction_hint);
-                case TypeIndex::UInt8: return compare.template operator()<UInt8>();
-                case TypeIndex::UInt16: return compare.template operator()<UInt16>();
-                case TypeIndex::UInt32: return compare.template operator()<UInt32>();
-                case TypeIndex::Int8: return compare.template operator()<Int8>();
-                case TypeIndex::Int16: return compare.template operator()<Int16>();
-                case TypeIndex::Int32: return compare.template operator()<Int32>();
-                case TypeIndex::Int64: return compare.template operator()<Int64>();
-                case TypeIndex::Float32: return compare.template operator()<Float32>();
-                case TypeIndex::Float64: return compare.template operator()<Float64>();
+                case TypeIndex::UInt8: return compareValuesOfType<UInt8>(lhs, lhs_pos, rhs, rhs_pos, nan_direction_hint);
+                case TypeIndex::UInt16: return compareValuesOfType<UInt16>(lhs, lhs_pos, rhs, rhs_pos, nan_direction_hint);
+                case TypeIndex::UInt32: return compareValuesOfType<UInt32>(lhs, lhs_pos, rhs, rhs_pos, nan_direction_hint);
+                case TypeIndex::Int8: return compareValuesOfType<Int8>(lhs, lhs_pos, rhs, rhs_pos, nan_direction_hint);
+                case TypeIndex::Int16: return compareValuesOfType<Int16>(lhs, lhs_pos, rhs, rhs_pos, nan_direction_hint);
+                case TypeIndex::Int32: return compareValuesOfType<Int32>(lhs, lhs_pos, rhs, rhs_pos, nan_direction_hint);
+                case TypeIndex::Int64: return compareValuesOfType<Int64>(lhs, lhs_pos, rhs, rhs_pos, nan_direction_hint);
+                case TypeIndex::Float32: return compareValuesOfType<Float32>(lhs, lhs_pos, rhs, rhs_pos, nan_direction_hint);
+                case TypeIndex::Float64: return compareValuesOfType<Float64>(lhs, lhs_pos, rhs, rhs_pos, nan_direction_hint);
                 default: break;
             }
         }
         return lhs.column->compareAt(lhs_pos, rhs_pos, *rhs.column, nan_direction_hint);
+    }
+
+    /// Whether `compareAt` of the sort columns of `lhs` and `rhs` with `nan_direction_hint = 1` returns 0.
+    [[nodiscard]] static ALWAYS_INLINE bool sortValuesEqual(const SortValueColumn & lhs, size_t lhs_pos, const SortValueColumn & rhs, size_t rhs_pos)
+    {
+        chassert(!lhs.null_map == !rhs.null_map);
+        if (lhs.null_map)
+        {
+            const bool lhs_is_null = lhs.null_map[lhs_pos];
+            const bool rhs_is_null = rhs.null_map[rhs_pos];
+            if (lhs_is_null || rhs_is_null)
+                return lhs_is_null && rhs_is_null;
+        }
+
+        return compareSortValues(lhs, lhs_pos, rhs, rhs_pos, /* nan_direction_hint = */ 1) == 0;
     }
 
     [[nodiscard]] static ALWAYS_INLINE size_t lowCardinalityIndexAt(const SortValueColumn & values, size_t pos)
