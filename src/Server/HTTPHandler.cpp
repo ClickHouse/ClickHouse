@@ -73,7 +73,6 @@
 
 #include <algorithm>
 #include <atomic>
-#include <boost/algorithm/string/predicate.hpp>
 #include <boost/algorithm/string/trim.hpp>
 #include <format>
 #include <memory>
@@ -1403,17 +1402,8 @@ void HTTPHandler::processQuery(
         /// `dynamic_query_handler` may set `Content-Disposition: inline` or a fixed filename via
         /// `http_response_headers`; that explicit contract must win over the automatic attachment,
         /// mirroring the `Content-Type` guard above.
-        /// Configured HTTP header names are case-insensitive, so match `Content-Disposition` that way —
-        /// a config spelling like `content-disposition` is applied earlier and must still suppress the
-        /// automatic attachment header below.
-        bool content_disposition_configured = false;
-        if (http_response_headers_override)
-            for (const auto & header : *http_response_headers_override)
-                if (boost::iequals(header.first, "Content-Disposition"))
-                {
-                    content_disposition_configured = true;
-                    break;
-                }
+        bool content_disposition_configured
+            = http_response_headers_override && http_response_headers_override->contains("Content-Disposition");
         bool response_is_binary = details.format && isBinaryOutputFormat(*details.format);
         bool response_is_compressed = !disposition_compression.empty();
         String out_file_name;
@@ -2358,7 +2348,7 @@ std::string SQLDefinedQueryHandler::getQuery(HTTPServerRequest & request, HTMLFo
 HTTPRequestHandlerFactoryPtr createDynamicHandlerFactory(IServer & server,
     const Poco::Util::AbstractConfiguration & config,
     const std::string & config_prefix,
-    std::unordered_map<String, String> & common_headers,
+    HTTPResponseHeaders & common_headers,
     const std::optional<String> & default_session_user)
 {
     auto query_param_name = config.getString(config_prefix + ".handler.query_param_name", "query");
@@ -2406,7 +2396,7 @@ HTTPRequestHandlerFactoryPtr createDynamicHandlerFactory(IServer & server,
 HTTPRequestHandlerFactoryPtr createPredefinedHandlerFactory(IServer & server,
     const Poco::Util::AbstractConfiguration & config,
     const std::string & config_prefix,
-    std::unordered_map<String, String> & common_headers,
+    HTTPResponseHeaders & common_headers,
     const std::optional<String> & default_session_user)
 {
     if (!config.has(config_prefix + ".handler.query"))

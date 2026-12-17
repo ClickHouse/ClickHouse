@@ -163,9 +163,9 @@ void ReplicasStatusHandler::handleRequest(HTTPServerRequest & request, HTTPServe
 HTTPRequestHandlerFactoryPtr createReplicasStatusHandlerFactory(IServer & server,
     const Poco::Util::AbstractConfiguration & config,
     const std::string & config_prefix,
-    std::unordered_map<String, String> & common_headers)
+    HTTPResponseHeaders & common_headers)
 {
-    std::unordered_map<String, String> http_response_headers_override
+    HTTPResponseHeaders http_response_headers_override
         = parseHTTPResponseHeadersWithCommons(config, config_prefix, "text/plain; charset=UTF-8", common_headers);
 
     auto creator = [&server, http_response_headers_override]() -> std::unique_ptr<ReplicasStatusHandler>

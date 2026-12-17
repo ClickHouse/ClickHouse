@@ -53,10 +53,10 @@ class RedirectRequestHandler : public HTTPRequestHandler
 {
 private:
     std::string url;
-    std::unordered_map<String, String> http_response_headers_override;
+    HTTPResponseHeaders http_response_headers_override;
 
 public:
-    explicit RedirectRequestHandler(std::string url_, std::unordered_map<String, String> http_response_headers_override_ = {})
+    explicit RedirectRequestHandler(std::string url_, HTTPResponseHeaders http_response_headers_override_ = {})
         : url(std::move(url_)), http_response_headers_override(http_response_headers_override_)
     {
     }
@@ -132,7 +132,7 @@ private:
 HTTPRequestHandlerFactoryPtr createRedirectHandlerFactory(
     const Poco::Util::AbstractConfiguration & config,
     const std::string & config_prefix,
-    std::unordered_map<String, String> common_headers)
+    HTTPResponseHeaders common_headers)
 {
     std::string url = config.getString(config_prefix + ".handler.location");
 
@@ -178,28 +178,26 @@ static auto createPingHandlerFactory(IServer & server)
 }
 
 static auto createPingHandlerFactory(IServer & server, const Poco::Util::AbstractConfiguration & config, const String & config_prefix,
-                                     std::unordered_map<String, String> common_headers)
+                                     const HTTPResponseHeaders & common_headers)
 {
-    auto creator = [&server, &config, config_prefix, common_headers]() -> std::unique_ptr<StaticRequestHandler>
+    auto headers = parseHTTPResponseHeadersWithCommons(config, config_prefix, "text/html; charset=UTF-8", common_headers);
+    auto creator = [&server, headers_override = std::move(headers)]() -> std::unique_ptr<StaticRequestHandler>
     {
         constexpr auto ping_response_expression = "Ok.\n";
-
-        auto headers = parseHTTPResponseHeadersWithCommons(config, config_prefix, "text/html; charset=UTF-8", common_headers);
-
         return std::make_unique<StaticRequestHandler>(
-            server, ping_response_expression, headers);
+            server, ping_response_expression, headers_override);
     };
     return std::make_shared<HandlingRuleHTTPHandlerFactory<StaticRequestHandler>>(std::move(creator));
 }
 
 template <typename UIRequestHandler>
 static auto createWebUIHandlerFactory(IServer & server, const Poco::Util::AbstractConfiguration & config, const String & config_prefix,
-                                      std::unordered_map<String, String> common_headers)
+                                      const HTTPResponseHeaders & common_headers)
 {
-    auto creator = [&server, &config, config_prefix, common_headers]() -> std::unique_ptr<UIRequestHandler>
+    auto headers = parseHTTPResponseHeadersWithCommons(config, config_prefix, "text/html; charset=UTF-8", common_headers);
+    auto creator = [&server, headers_override = std::move(headers)]() -> std::unique_ptr<UIRequestHandler>
     {
-        auto headers = parseHTTPResponseHeadersWithCommons(config, config_prefix, "text/html; charset=UTF-8", common_headers);
-        return std::make_unique<UIRequestHandler>(server, headers);
+        return std::make_unique<UIRequestHandler>(server, headers_override);
     };
     return std::make_shared<HandlingRuleHTTPHandlerFactory<UIRequestHandler>>(std::move(creator));
 }
@@ -217,18 +215,7 @@ static inline auto createHandlersFactoryFromConfig(
     Poco::Util::AbstractConfiguration::Keys keys;
     config.keys(prefix, keys);
 
-    std::unordered_map<String, String> common_headers_override;
-
-    if (std::find(keys.begin(), keys.end(), "common_http_response_headers") != keys.end())
-    {
-        auto common_headers_prefix = prefix + ".common_http_response_headers";
-        Poco::Util::AbstractConfiguration::Keys headers_keys;
-        config.keys(common_headers_prefix, headers_keys);
-        for (const auto & header_key : headers_keys)
-        {
-            common_headers_override[header_key] = config.getString(common_headers_prefix + "." + header_key);
-        }
-    }
+    HTTPResponseHeaders common_headers_override = parseHTTPResponseHeadersSection(config, prefix + ".common_http_response_headers");
 
     /// Process configured rules first, then fall back to defaults. This guarantees that a
     /// configured rule (e.g. a redirect for `/upyachka` or a dynamic-query handler under a URL

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Server/HTTP/HTTPRequestHandler.h>
+#include <Server/HTTPResponseHeaderWriter.h>
 
 
 namespace DB
@@ -14,11 +15,11 @@ class IndexRequestHandler : public HTTPRequestHandler
 {
 private:
     IServer & server;
-    const std::unordered_map<String, String> http_response_headers_override;
+    const HTTPResponseHeaders http_response_headers_override;
 
 public:
     explicit IndexRequestHandler(IServer & server_) : server(server_) {}
-    IndexRequestHandler(IServer & server_, const std::unordered_map<String, String> & http_response_headers_override_);
+    IndexRequestHandler(IServer & server_, const HTTPResponseHeaders & http_response_headers_override_);
     void handleRequest(HTTPServerRequest & request, HTTPServerResponse & response, const ProfileEvents::Event & write_event) override;
 };
 

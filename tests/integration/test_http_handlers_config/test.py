@@ -1242,3 +1242,48 @@ def test_command_line_handlers_survive_reload():
         assert response.content == b"from_command_line"
     finally:
         cluster.shutdown()
+
+
+def test_header_names_case_insensitive():
+    with contextlib.closing(
+        SimpleCluster(
+            ClickHouseCluster(__file__, "test_header_names_case"),
+            "header_names_case",
+            "test_header_names_case",
+        )
+    ) as cluster:
+        instance = cluster.instance
+
+        def check_routes():
+            for endpoint in ("lower", "dynamic_lower?query=SELECT%201"):
+                response = instance.http_request(endpoint, method="GET")
+                assert response.status_code == 200, (endpoint, response.content)
+                assert response.headers["Content-Type"] == "text/csv; charset=UTF-8", (endpoint, response.headers)
+            response = instance.http_request("s4", method="GET")
+            assert response.headers["X-Common"] == "rule", response.headers
+
+        check_routes()
+
+        duplicate_config = "/etc/clickhouse-server/config.d/duplicate_headers.xml"
+        rule = "<rule_duplicate><url>/duplicate</url><handler><type>{}</type>{}<http_response_headers>{}</http_response_headers></handler></rule_duplicate>"
+        for name, section in (
+            ("x-a", rule.format("static", "<response_content>hi</response_content>", "<x-a>1</x-a><X-A>2</X-A>")),
+            ("x-b", "<common_http_response_headers><x-b>1</x-b><X-B>2</X-B></common_http_response_headers>"),
+            ("x-c", rule.format("ping", "", "<x-c>1</x-c><X-C>2</X-C>")),
+        ):
+            instance.replace_config(duplicate_config, f"<clickhouse><http_handlers>{section}</http_handlers></clickhouse>")
+            error = instance.query_and_get_error("SYSTEM RELOAD CONFIG")
+            assert "INVALID_CONFIG_PARAMETER" in error, error
+            assert f"header '{name}'" in error.lower(), error
+
+            instance.exec_in_container(["rm", duplicate_config])
+            instance.query("SYSTEM RELOAD CONFIG")
+
+        # A failed reload stops the HTTP listener; the next good reload starts it again.
+        for _ in range(100):
+            try:
+                check_routes()
+                break
+            except Exception:
+                time.sleep(0.3)
+        check_routes()

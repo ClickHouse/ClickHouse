@@ -18,7 +18,6 @@
 #include <Common/Exception.h>
 
 #include <memory>
-#include <unordered_map>
 #include <Poco/Util/LayeredConfiguration.h>
 #include <filesystem>
 
@@ -107,7 +106,7 @@ void StaticRequestHandler::writeResponse(WriteBuffer & out)
 }
 
 StaticRequestHandler::StaticRequestHandler(
-    IServer & server_, const String & expression, const std::unordered_map<String, String> & http_response_headers_override_, int status_)
+    IServer & server_, const String & expression, const HTTPResponseHeaders & http_response_headers_override_, int status_)
     : server(server_), status(status_), http_response_headers_override(http_response_headers_override_), response_expression(expression)
 {
 }
@@ -115,12 +114,12 @@ StaticRequestHandler::StaticRequestHandler(
 HTTPRequestHandlerFactoryPtr createStaticHandlerFactory(IServer & server,
     const Poco::Util::AbstractConfiguration & config,
     const std::string & config_prefix,
-    std::unordered_map<String, String> & common_headers)
+    HTTPResponseHeaders & common_headers)
 {
     int status = config.getInt(config_prefix + ".handler.status", 200);
     std::string response_content = config.getString(config_prefix + ".handler.response_content", "Ok.\n");
 
-    std::unordered_map<String, String> http_response_headers_override
+    HTTPResponseHeaders http_response_headers_override
         = parseHTTPResponseHeadersWithCommons(config, config_prefix, "text/plain; charset=UTF-8", common_headers);
 
     auto creator = [&server, http_response_headers_override, response_content, status]() -> std::unique_ptr<StaticRequestHandler>
