@@ -597,7 +597,7 @@ namespace
             {
                 case FieldTypeId::TYPE_INT32:
                 {
-                    write_function = [this](NumberType value) { writeInt(value); };
+                    write_function = [this](NumberType value) { writeInt(castNumber<Int32>(value)); };
                     read_function = [this]() -> NumberType { return castNumber<NumberType>(readInt()); };
                     default_function = [this]() -> NumberType { return castNumber<NumberType>(field_descriptor.default_value_int32()); };
                     break;
@@ -605,7 +605,7 @@ namespace
 
                 case FieldTypeId::TYPE_SINT32:
                 {
-                    write_function = [this](NumberType value) { writeSInt(value); };
+                    write_function = [this](NumberType value) { writeSInt(castNumber<Int32>(value)); };
                     read_function = [this]() -> NumberType { return castNumber<NumberType>(readSInt()); };
                     default_function = [this]() -> NumberType { return castNumber<NumberType>(field_descriptor.default_value_int32()); };
                     break;
@@ -613,7 +613,7 @@ namespace
 
                 case FieldTypeId::TYPE_UINT32:
                 {
-                    write_function = [this](NumberType value) { writeUInt(value); };
+                    write_function = [this](NumberType value) { writeUInt(castNumber<UInt32>(value)); };
                     read_function = [this]() -> NumberType { return castNumber<NumberType>(readUInt()); };
                     default_function = [this]() -> NumberType { return castNumber<NumberType>(field_descriptor.default_value_uint32()); };
                     break;
