@@ -85,6 +85,7 @@ KeeperContext::KeeperContext(bool standalone_keeper_, CoordinationSettingsPtr co
         KeeperFeatureFlag::LIST_WITH_STAT_AND_DATA,
         KeeperFeatureFlag::LIST_WITH_OPTIONS,
         KeeperFeatureFlag::MAX_REQUEST_SIZE,
+        KeeperFeatureFlag::PIPELINED_REQUESTS,
     };
 
     for (const auto feature_flag : enabled_by_default_feature_flags)
@@ -355,6 +356,11 @@ DiskPtr KeeperContext::getLatestLogDisk() const
 void KeeperContext::setLogDisk(DiskPtr disk)
 {
     log_storage = disk;
+    latest_log_storage = std::move(disk);
+}
+
+void KeeperContext::setLatestLogDisk(DiskPtr disk)
+{
     latest_log_storage = std::move(disk);
 }
 
@@ -822,6 +828,8 @@ bool KeeperContext::isOperationSupported(Coordination::OpNum operation) const
             return feature_flags.isEnabled(KeeperFeatureFlag::CREATE_CONTAINER);
         case Coordination::OpNum::TryRemove:
             return feature_flags.isEnabled(KeeperFeatureFlag::TRY_REMOVE);
+        case Coordination::OpNum::EnablePipelinedRequests:
+            return feature_flags.isEnabled(KeeperFeatureFlag::PIPELINED_REQUESTS);
         case Coordination::OpNum::SetWatch:
         case Coordination::OpNum::SetWatch2:
         case Coordination::OpNum::AddWatch:
