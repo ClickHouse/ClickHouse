@@ -29,3 +29,13 @@ json array wide	[NULL,NULL]	[2,1]	[NULL]	[2]	[NULL]	[2]	[[NULL],[NULL]]	[[2],[1]
 json array compact	[NULL,NULL]	[2,1]	[NULL]	[2]	[NULL]	[2]	[[NULL],[NULL]]	[[2],[1]]
 json array wide prewhere	[NULL,NULL]	[NULL]
 json array compact prewhere	[NULL,NULL]	[NULL]
+json null parts	t_json_null_compact	JSON(a Nullable(UInt32), b Array(Nullable(UInt32)))
+json null parts	t_json_null_wide	JSON(a Nullable(UInt32), b Array(Nullable(UInt32)))
+json null memory	1	0	[1,0]
+json null memory	2	5	[5]
+json null wide	1	0	[1,0]
+json null wide	2	5	[5]
+json null compact	1	0	[1,0]
+json null compact	2	5	[5]
+json null wide prewhere	1	[1,0]
+json null compact prewhere	1	[1,0]

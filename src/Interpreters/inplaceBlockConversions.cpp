@@ -41,6 +41,7 @@
 #include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/NestedUtils.h>
+#include <DataTypes/hasNullable.h>
 #include <Interpreters/RequiredSourceColumnsVisitor.h>
 #include <Functions/CastOverloadResolver.h>
 #include <Functions/FunctionFactory.h>
@@ -1044,6 +1045,10 @@ ConvertibleSubcolumnPrefix getConvertibleSubcolumnPrefix(
                     accepted = current;
                     break;
                 }
+                /// The conversion of an object turns a NULL that the new type of a typed path cannot hold into a default,
+                /// while a CAST throws on it.
+                if (hasTypeThatCanContainNulls(part_path->second))
+                    break;
                 consume(path.path.size(), path.path, part_path->second, type_in_table_of_path, path.rest);
                 break;
             }

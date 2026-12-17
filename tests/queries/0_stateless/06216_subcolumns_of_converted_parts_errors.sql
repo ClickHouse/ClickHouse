@@ -1,8 +1,8 @@
 -- A subcolumn of a part whose type cannot be converted to the table's fails as the whole column does (it was read from the
 -- streams of another type), an `ALTER` that changes the values of a key subcolumn is rejected, and a `Memory` table reads a
 -- subcolumn of a block of the old type as the whole column converted. A typed `JSON` path named as a combined subcolumn or a
--- sub-object of another path is read as that typed path, and a typed path of a `JSON` inside arrays has the size subcolumns
--- named after the arrays around it.
+-- sub-object of another path is read as that typed path, a typed path of a `JSON` inside arrays has the size subcolumns
+-- named after the arrays around it, and a NULL of a typed path whose new type has no NULL is read as the default.
 
 SET enable_analyzer = 1, optimize_functions_to_subcolumns = 1, mutations_sync = 0, alter_sync = 0, enable_lightweight_update = 1;
 SET allow_experimental_nullable_tuple_type = 1;
@@ -21,6 +21,9 @@ DROP TABLE IF EXISTS t_json_compact;
 DROP TABLE IF EXISTS t_json_array_memory;
 DROP TABLE IF EXISTS t_json_array_wide;
 DROP TABLE IF EXISTS t_json_array_compact;
+DROP TABLE IF EXISTS t_json_null_memory;
+DROP TABLE IF EXISTS t_json_null_wide;
+DROP TABLE IF EXISTS t_json_null_compact;
 
 CREATE TABLE t_wide (id UInt8, k UInt8 DEFAULT 0, v Variant(UInt64)) ENGINE = MergeTree ORDER BY id
 SETTINGS min_bytes_for_wide_part = 0, enable_block_number_column = 1, enable_block_offset_column = 1;
@@ -154,6 +157,26 @@ FROM t_json_array_compact;
 SELECT 'json array wide prewhere', v.a.size0, w.j.a.size0 FROM t_json_array_wide PREWHERE v.a.size1[1] = 2;
 SELECT 'json array compact prewhere', v.a.size0, w.j.a.size0 FROM t_json_array_compact PREWHERE v.a.size1[1] = 2;
 
+CREATE TABLE t_json_null_memory (id UInt8, j JSON(a Nullable(UInt32), b Array(Nullable(UInt32)))) ENGINE = Memory;
+CREATE TABLE t_json_null_wide AS t_json_null_memory ENGINE = MergeTree ORDER BY id SETTINGS min_bytes_for_wide_part = 0;
+CREATE TABLE t_json_null_compact AS t_json_null_memory ENGINE = MergeTree ORDER BY id
+SETTINGS min_bytes_for_wide_part = '100G', min_rows_for_wide_part = 1000000000;
+SYSTEM STOP MERGES t_json_null_wide;
+SYSTEM STOP MERGES t_json_null_compact;
+INSERT INTO t_json_null_memory VALUES (1, '{"a": null, "b": [1, null]}'), (2, '{"a": 5, "b": [5]}');
+INSERT INTO t_json_null_wide SELECT * FROM t_json_null_memory;
+INSERT INTO t_json_null_compact SELECT * FROM t_json_null_memory;
+ALTER TABLE t_json_null_memory MODIFY COLUMN j JSON(a UInt32, b Array(UInt32));
+ALTER TABLE t_json_null_wide MODIFY COLUMN j JSON(a UInt32, b Array(UInt32));
+ALTER TABLE t_json_null_compact MODIFY COLUMN j JSON(a UInt32, b Array(UInt32));
+SELECT 'json null parts', table, type FROM system.parts_columns
+WHERE database = currentDatabase() AND table IN ('t_json_null_wide', 't_json_null_compact') AND active AND column = 'j' ORDER BY table;
+SELECT 'json null memory', id, j.a, j.b FROM t_json_null_memory ORDER BY id;
+SELECT 'json null wide', id, j.a, j.b FROM t_json_null_wide ORDER BY id;
+SELECT 'json null compact', id, j.a, j.b FROM t_json_null_compact ORDER BY id;
+SELECT 'json null wide prewhere', id, j.b FROM t_json_null_wide PREWHERE j.a = 0;
+SELECT 'json null compact prewhere', id, j.b FROM t_json_null_compact PREWHERE j.a = 0;
+
 DROP TABLE t_wide;
 DROP TABLE t_compact;
 DROP TABLE t_omitted;
@@ -168,3 +191,6 @@ DROP TABLE t_json_compact;
 DROP TABLE t_json_array_memory;
 DROP TABLE t_json_array_wide;
 DROP TABLE t_json_array_compact;
+DROP TABLE t_json_null_memory;
+DROP TABLE t_json_null_wide;
+DROP TABLE t_json_null_compact;
