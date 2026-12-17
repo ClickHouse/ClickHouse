@@ -2,7 +2,8 @@
 -- streams of another type), an `ALTER` that changes the values of a key subcolumn is rejected, and a `Memory` table reads a
 -- subcolumn of a block of the old type as the whole column converted. A typed `JSON` path named as a combined subcolumn or a
 -- sub-object of another path is read as that typed path, a typed path of a `JSON` inside arrays has the size subcolumns
--- named after the arrays around it, and a NULL of a typed path whose new type has no NULL is read as the default.
+-- named after the arrays around it, and a NULL of a typed path whose new type has no NULL is read as the default. A `Tuple` element
+-- renamed by position in a `Nested` member is read from the element of the part.
 
 SET enable_analyzer = 1, optimize_functions_to_subcolumns = 1, mutations_sync = 0, alter_sync = 0, enable_lightweight_update = 1;
 SET allow_experimental_nullable_tuple_type = 1;
@@ -24,6 +25,8 @@ DROP TABLE IF EXISTS t_json_array_compact;
 DROP TABLE IF EXISTS t_json_null_memory;
 DROP TABLE IF EXISTS t_json_null_wide;
 DROP TABLE IF EXISTS t_json_null_compact;
+DROP TABLE IF EXISTS t_nested_wide;
+DROP TABLE IF EXISTS t_nested_compact;
 
 CREATE TABLE t_wide (id UInt8, k UInt8 DEFAULT 0, v Variant(UInt64)) ENGINE = MergeTree ORDER BY id
 SETTINGS min_bytes_for_wide_part = 0, enable_block_number_column = 1, enable_block_offset_column = 1;
@@ -177,6 +180,25 @@ SELECT 'json null compact', id, j.a, j.b FROM t_json_null_compact ORDER BY id;
 SELECT 'json null wide prewhere', id, j.b FROM t_json_null_wide PREWHERE j.a = 0;
 SELECT 'json null compact prewhere', id, j.b FROM t_json_null_compact PREWHERE j.a = 0;
 
+CREATE TABLE t_nested_wide (id UInt8, n Nested(x Tuple(a UInt32), w Tuple(a Tuple(c UInt32)), y String)) ENGINE = MergeTree ORDER BY id
+SETTINGS min_bytes_for_wide_part = 0, share_nested_offsets = 1;
+CREATE TABLE t_nested_compact AS t_nested_wide ENGINE = MergeTree ORDER BY id
+SETTINGS min_bytes_for_wide_part = '100G', min_rows_for_wide_part = 1000000000, share_nested_offsets = 1;
+SYSTEM STOP MERGES t_nested_wide;
+SYSTEM STOP MERGES t_nested_compact;
+INSERT INTO t_nested_wide VALUES (1, [(7), (11)], [((8)), ((12))], ['p', 'q']), (2, [(5)], [((6))], ['r']);
+INSERT INTO t_nested_compact SELECT * FROM t_nested_wide;
+ALTER TABLE t_nested_wide MODIFY COLUMN `n.x` Array(Tuple(b UInt32)), MODIFY COLUMN `n.w` Array(Tuple(b Tuple(d String)));
+ALTER TABLE t_nested_compact MODIFY COLUMN `n.x` Array(Tuple(b UInt32)), MODIFY COLUMN `n.w` Array(Tuple(b Tuple(d String)));
+SELECT 'nested parts', table, column, type FROM system.parts_columns
+WHERE database = currentDatabase() AND table IN ('t_nested_wide', 't_nested_compact') AND active AND column IN ('n.x', 'n.w') ORDER BY table, column;
+SELECT 'nested wide', id, n.x.b FROM t_nested_wide ORDER BY id;
+SELECT 'nested wide', id, n.x.b, n.w.b.d, n.w.b, n.y FROM t_nested_wide ORDER BY id;
+SELECT 'nested compact', id, n.x.b, n.w.b.d, n.w.b, n.y FROM t_nested_compact ORDER BY id;
+SELECT 'nested wide whole', id, n.x, n.w FROM t_nested_wide ORDER BY id;
+SELECT 'nested wide prewhere', id, n.w.b.d FROM t_nested_wide PREWHERE has(n.x.b, 7);
+SELECT 'nested compact prewhere', id, n.w.b.d FROM t_nested_compact PREWHERE has(n.x.b, 7);
+
 DROP TABLE t_wide;
 DROP TABLE t_compact;
 DROP TABLE t_omitted;
@@ -194,3 +216,5 @@ DROP TABLE t_json_array_compact;
 DROP TABLE t_json_null_memory;
 DROP TABLE t_json_null_wide;
 DROP TABLE t_json_null_compact;
+DROP TABLE t_nested_wide;
+DROP TABLE t_nested_compact;

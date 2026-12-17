@@ -155,9 +155,13 @@ IMergeTreeReader::IMergeTreeReader(
                 columns_extracted_from_source.insert(original_column.name);
             }
             else if (prefix && prefix->isWholeSubcolumn(subcolumn_name) && prefix->in_part != subcolumn_name
-                     && column.name == original_column.name && column.getSubcolumnName() == subcolumn_name)
+                     && column.name == original_column.name)
             {
-                subcolumn_name_in_part = prefix->in_part;
+                /// A `Nested` leaf is read as the subcolumn `<leaf>.<subcolumn>` of its parent, so only the end of the name differs.
+                auto name_in_part = getStorageAndSubcolumnNameInPart(column).second;
+                size_t leaf_size = name_in_part.size() - std::min(name_in_part.size(), subcolumn_name.size());
+                if (name_in_part.ends_with(subcolumn_name) && (leaf_size == 0 || name_in_part[leaf_size - 1] == '.'))
+                    subcolumn_name_in_part = name_in_part.substr(0, leaf_size) + prefix->in_part;
             }
         }
 

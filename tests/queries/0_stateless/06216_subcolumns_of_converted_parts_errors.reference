@@ -39,3 +39,17 @@ json null compact	1	0	[1,0]
 json null compact	2	5	[5]
 json null wide prewhere	1	[1,0]
 json null compact prewhere	1	[1,0]
+nested parts	t_nested_compact	n.w	Array(Tuple(a Tuple(c UInt32)))
+nested parts	t_nested_compact	n.x	Array(Tuple(a UInt32))
+nested parts	t_nested_wide	n.w	Array(Tuple(a Tuple(c UInt32)))
+nested parts	t_nested_wide	n.x	Array(Tuple(a UInt32))
+nested wide	1	[7,11]
+nested wide	2	[5]
+nested wide	1	[7,11]	['8','12']	[('8'),('12')]	['p','q']
+nested wide	2	[5]	['6']	[('6')]	['r']
+nested compact	1	[7,11]	['8','12']	[('8'),('12')]	['p','q']
+nested compact	2	[5]	['6']	[('6')]	['r']
+nested wide whole	1	[(7),(11)]	[(('8')),(('12'))]
+nested wide whole	2	[(5)]	[(('6'))]
+nested wide prewhere	1	['8','12']
+nested compact prewhere	1	['8','12']
