@@ -18,9 +18,13 @@ SET optimize_aggregation_in_order = 0;
 SET max_block_size = 65409, max_insert_block_size = 1048449, min_insert_block_size_rows = 1048449, min_insert_block_size_bytes = 0;
 
 DROP TABLE IF EXISTS t;
+DROP TABLE IF EXISTS start_time;
 CREATE TABLE t (k String, m UInt32, x UInt32) ENGINE = MergeTree ORDER BY (k, m)
     SETTINGS index_granularity = 4, index_granularity_bytes = '10Mi';
 INSERT INTO t SELECT if(number < 12, 'A', 'B'), number % 12 + 1, 1000 - number FROM numbers(24);
+
+-- Only the queries of this run are counted, also when the test runs again in the same database.
+CREATE TABLE start_time ENGINE = Memory AS SELECT now64(6) AS value;
 
 SELECT '-- max and argMax';
 SELECT k, max(m), argMax(x, m) FROM remote('127.0.0.{1,2}', currentDatabase(), t) GROUP BY k ORDER BY k
@@ -56,7 +60,8 @@ SELECT '-- rows read by both shards';
 SYSTEM FLUSH LOGS query_log;
 SELECT log_comment, read_rows FROM system.query_log
 WHERE event_date >= yesterday() AND current_database = currentDatabase() AND type = 'QueryFinish' AND is_initial_query
-    AND startsWith(log_comment, 'max_by_sorting_key_')
+    AND startsWith(log_comment, 'max_by_sorting_key_') AND query_start_time_microseconds >= (SELECT value FROM start_time)
 ORDER BY log_comment;
 
 DROP TABLE t;
+DROP TABLE start_time;
