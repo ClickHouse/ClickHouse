@@ -145,6 +145,10 @@ public:
     /// itself temporary. Policies from the configuration stay until the server stops.
     void remove(const String & name);
 
+    /// Adds a temporary storage policy, replacing an existing one with the same name. Throws unless the name starts with
+    /// `TMP_STORAGE_POLICY_PREFIX`, which `updateFromConfig` and `checkCompatibleWith` also take to mean "not from config".
+    void addOrReplaceTemporary(StoragePolicyPtr storage_policy);
+
 private:
     StoragePoliciesMap policies;
 };
