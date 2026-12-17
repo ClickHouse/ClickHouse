@@ -8,6 +8,7 @@
 #include <Server/IcebergRESTCatalog/IcebergRESTCatalogService.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergWrites.h>
 #include <Poco/Net/HTTPRequest.h>
+#include <base/pathToString.h>
 
 #include <algorithm>
 #include <sstream>
@@ -70,7 +71,7 @@ std::unique_ptr<DB::ReadBuffer> ClickHouseCatalog::createReadBuffer(
     const std::optional<DB::HTTPHeaderEntries> & /* auth_headers */) const
 {
     /// Skip URL encoding. Catalog expects encoded names, like `foo%2Fbar`.
-    Poco::URI uri(getBaseURL(catalog_state) / endpoint, /* enable_url_encoding */ false);
+    Poco::URI uri(pathToGenericString(getBaseURL(catalog_state) / endpoint), /* enable_url_encoding */ false);
     if (!params.empty())
         uri.setQueryParameters(params);
 
