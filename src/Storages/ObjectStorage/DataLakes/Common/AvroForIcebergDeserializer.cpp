@@ -93,14 +93,12 @@ std::optional<FieldIdMapColumn<ValueColumn>> tryGetFieldIdMapColumn(const IColum
     return FieldIdMapColumn<ValueColumn>{array, keys, values};
 }
 
-/// Collects the values of several maps keyed by field id (`value_counts`, `column_sizes`, ...) into a FieldIdMap. Writers
-/// usually list the ids of every map in the same order, ascending or descending, mostly the same ids in every map, so this
-/// takes one step per value; any other order switches to a std::map.
+/// Collects several maps keyed by field id into a FieldIdMap: one step per value while every map lists its ids in the
+/// same order (ascending or descending), a std::map otherwise.
 template <typename T>
 class FieldIdMapBuilder
 {
 public:
-    /// Starts the next map, which has `size` values.
     void startMap(size_t size)
     {
         position = 0;
@@ -112,10 +110,8 @@ public:
     {
         if (!use_ordered)
         {
-            /// The id that follows in the previous map, a new last id, or one of the collected ids.
             if (position < values.size() && values[position].first == field_id)
                 return values[position++].second;
-            /// The second id decides whether `values` is kept ascending or descending.
             if (values.size() == 1)
                 descending = field_id < values.front().first;
             if (values.empty() || (descending ? field_id < values.back().first : values.back().first < field_id))
