@@ -4349,7 +4349,12 @@ static void executeASTFuzzerQueries(const ASTPtr & ast, const ContextMutablePtr 
         forEachStatement(fuzzed_ast, [&](const ASTPtr & statement)
         {
             auto * create = statement->as<ASTCreateQuery>();
-            if (create && !create->isTemporary() && !(create->attach && !create->columns_list && (!create->storage || !create->storage->engine)))
+            if (!create || create->isTemporary())
+                return;
+            /// For a database, a `SETTINGS` clause without `ENGINE` defines an `Atomic` one.
+            const bool has_definition = create->columns_list
+                || (create->storage && (create->storage->engine || (!create->table && create->storage->settings)));
+            if (!create->attach || has_definition)
                 created_uuids.push_back(create->uuid = UUIDHelpers::generateV4());
         });
 
