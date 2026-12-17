@@ -3655,9 +3655,10 @@ StorageMerge::StorageListWithLocks ReadFromMerge::getSelectedTables(
             /// The `_table` and `_database` values of the rows always carry the name of the child
             /// (the `Merge` engine produces these columns itself, even if the child reads from
             /// other tables), so the child can be pruned by its own name.
+            /// The query's condition must not run on the name of a table the user cannot see: it could throw and print the name.
             if (storage.get() != storage_merge.get())
-                if (!table_filter || table_filter(iterator->databaseName(), iterator->name()))
-                    if (granted_show_on_all_tables || access->isGranted(AccessType::SHOW_TABLES, iterator->databaseName(), iterator->name()))
+                if (granted_show_on_all_tables || access->isGranted(AccessType::SHOW_TABLES, iterator->databaseName(), iterator->name()))
+                    if (!table_filter || table_filter(iterator->databaseName(), iterator->name()))
                     {
                         StorageMetadataPtr child_metadata_snapshot;
                         if (!granted_select_on_all_tables)
