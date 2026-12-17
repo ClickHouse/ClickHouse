@@ -870,7 +870,11 @@ void appendTypedValue(BSON::DocumentBuilder & document, const String & key, cons
             BSON::DocumentBuilder child;
             for (size_t i = 0; i < names.size(); ++i)
             {
-                auto it = value.FindMember(names[i].c_str());
+                /// The name is looked up with its length: as a C string, a name with a NUL byte would
+                /// match no member and the element would be left out of the reply silently, instead of
+                /// reaching `BSON::DocumentBuilder`, which refuses a field name that BSON cannot hold.
+                const rapidjson::Value name(rapidjson::StringRef(names[i].data(), static_cast<rapidjson::SizeType>(names[i].size())));
+                auto it = value.FindMember(name);
                 if (it != value.MemberEnd())
                     appendTypedValue(child, names[i], it->value, types[i]);
             }
