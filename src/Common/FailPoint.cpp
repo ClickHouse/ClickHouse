@@ -148,6 +148,7 @@ namespace DB
     REGULAR(file_cache_stall_free_space_ratio_keeping_thread) \
     PAUSEABLE(file_cache_pause_before_do_eviction) \
     PAUSEABLE(file_cache_pause_eviction_with_locked_key) \
+    PAUSEABLE_ONCE(file_cache_background_eviction_pause_after_push) \
     PAUSEABLE_ONCE(file_cache_slru_pause_promotion_before_downgrade) \
     PAUSEABLE(file_segment_pause_before_write) \
     PAUSEABLE(remote_fs_gather_pause_in_read) \
@@ -552,6 +553,10 @@ namespace DB
     REGULAR(keeper_changelog_readahead_fill_exception) \
     ONCE(keeper_changelog_preallocate_no_space) \
     PAUSEABLE(keeper_changelog_write_thread_before_append) \
+    REGULAR(keeper_changelog_zero_tail_truncate_error) \
+    REGULAR(keeper_changelog_finalize_truncate_error) \
+    REGULAR(keeper_changelog_prefill_write_error) \
+    PAUSEABLE(keeper_changelog_prefill_before_write) \
     ONCE(distributed_plan_record_failure_while_starting_tasks) \
     ONCE(distributed_plan_local_start_stage_fails_after_first_task) \
     ONCE(distributed_plan_delay_root_cause_report) \
