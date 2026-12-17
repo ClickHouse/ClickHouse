@@ -19,21 +19,21 @@
 1
 1	0	1
 -- 3
-0	0
-1	0
+0	0	SELECT ? SETTINGS normalize_queries_in_logs = ? FORMAT Null	SELECT ? SETTINGS normalize_queries_in_logs = ? FORMAT `Null`
+1	0	1
 1	1
-0	0
-ExceptionBeforeStart	1	0
+0	0	SELECT ? SETTINGS normalize_queries_in_logs = ? FORMAT Null	SELECT ? SETTINGS normalize_queries_in_logs = ? FORMAT `Null`
+ExceptionBeforeStart	1	0	SELECT ? SETTINGS normalize_queries_in_logs = ?
 QueryFinish	1
 ExceptionBeforeStart	1
 ExceptionBeforeStart	
 -- 4
 1	1
-0
+0	SELECT concat(toString(dummy), ?) FROM remote(?, system.one) WHERE toString(dummy) != ? FORMAT Null
 SELECT concat(toString(`__table1`.`dummy`), ?) AS `concat(toString(dummy), ?)` FROM `system`.`one` AS `__table1` WHERE toString(`__table1`.`dummy`) != ?
-1	0
+1	0	1
 1
-0
+0	SELECT concat(toString(`__table1`.`dummy`), ?) AS `concat(toString(dummy), ?)` FROM `system`.`one` AS `__table1` WHERE toString(`__table1`.`dummy`) != ?
 1
 -- 5
 1
@@ -43,19 +43,19 @@ ExceptionBeforeStart	1
 ExceptionBeforeStart		1
 -- 7
 1	1
-0	1
+0	1	SELECT ? AS h FORMAT Null
 -- 8
 1	1	0
 1	0	1
 -- 9
-c9a	1	0
-c9b_on	1	1
-c9b_const	1	0
-c9c	1	0
-c9d	1	1
-c9e	1	1
-c9f	1	0
-c9g	1	0
+c9a	1	0	1
+c9b_on	1	1	0
+c9b_const	1	0	1
+c9c	1	0	1
+c9d	1	1	0
+c9e	1	1	0
+c9f	1	0	1
+c9g	1	0	1
 SELECT ? AS s, getSetting(?) AS g
 -- 11
 1
@@ -70,10 +70,10 @@ QueryFinish	SELECT ? AS `\\`?\\`` FORMAT Null
 1
 {}
 -- 10
-1
-1
-0
-1
-0
+1	0
+1	0
+0	1
+1	0
+0	1
 -- normalizeQueryKeepNames
 SELECT ? AS `f(\'abc\', 12345)`, "x \'y\'" FROM t

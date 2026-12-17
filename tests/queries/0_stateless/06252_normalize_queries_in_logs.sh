@@ -180,22 +180,23 @@ sql "SELECT count() > 0, countIf(message LIKE '%secret%' OR message LIKE '%27182
     FROM $(text_log_lines "${q}c1_1")"
 
 echo '-- 3'
-sql "SELECT query LIKE '%off_secret%', formatted_query LIKE '%off_secret%' FROM $(row c3a)"
-sql "SELECT count() > 0, countIf(message LIKE '%off_secret%') FROM $(text_log_lines "${q}c3a")"
+sql "SELECT query LIKE '%off_secret%', formatted_query LIKE '%off_secret%', query, formatted_query FROM $(row c3a)"
+sql "SELECT count() > 0, countIf(message LIKE '%off_secret%'), countIf(position(message, (SELECT query FROM $(row c3a))) > 0) > 0 FROM $(text_log_lines "${q}c3a")"
 sql "SELECT query LIKE '%on_secret%', formatted_query LIKE '%on_secret%' FROM $(row c3b)"
-sql "SELECT query LIKE '%native_secret%', formatted_query LIKE '%native_secret%' FROM $(row c3c)"
-sql "SELECT type, query != '', query LIKE '%c1_secret%' FROM $(row c3d1)"
+sql "SELECT query LIKE '%native_secret%', formatted_query LIKE '%native_secret%', query, formatted_query FROM $(row c3c)"
+sql "SELECT type, query != '', query LIKE '%c1_secret%', query FROM $(row c3d1)"
 sql "SELECT type, query LIKE '%c0_secret%' FROM $(row c3d0)"
 sql "SELECT type, query LIKE '%pfail_secret%' FROM $(row c3e_0)"
 sql "SELECT type, query FROM $(row c3e_1)"
 
 echo '-- 4'
 sql "SELECT query LIKE '%alias_secret%', query LIKE '%remote_secret%' FROM $(shard_row c4a_0)"
-sql "SELECT query LIKE '%secret%' FROM $(row c4a_1)"
+sql "SELECT query LIKE '%secret%', query FROM $(row c4a_1)"
 sql "SELECT query FROM $(shard_row c4a_1)"
-sql "SELECT count() > 0, countIf(message LIKE '%secret%') FROM $(text_log_lines "$(sql "SELECT query_id FROM $(shard_row c4a_1)")")"
+sql "SELECT count() > 0, countIf(message LIKE '%secret%'), countIf(position(message, (SELECT query FROM $(shard_row c4a_1))) > 0) > 0
+    FROM $(text_log_lines "$(sql "SELECT query_id FROM $(shard_row c4a_1)")")"
 sql "SELECT query LIKE '%alias_secret%' FROM $(row c4b)"
-sql "SELECT query LIKE '%secret%' FROM $(shard_row c4b)"
+sql "SELECT query LIKE '%secret%', query FROM $(shard_row c4b)"
 sql "SELECT query = '' FROM $(shard_row c4c)"
 
 echo '-- 5'
@@ -208,7 +209,7 @@ sql "SELECT type, query, normalized_query_hash = (SELECT normalized_query_hash F
 
 echo '-- 7'
 sql "SELECT query LIKE '%heredoc_secret%', length(query) < length('${heredoc_query}') FROM $(row c7_0)"
-sql "SELECT query LIKE '%heredoc_secret%', normalized_query_hash = (SELECT normalized_query_hash FROM $(row c7_0)) FROM $(row c7_1)"
+sql "SELECT query LIKE '%heredoc_secret%', normalized_query_hash = (SELECT normalized_query_hash FROM $(row c7_0)), query FROM $(row c7_1)"
 
 echo '-- 8'
 sql "SELECT count() > 0, countIf(query LIKE '%refresh_secret%') > 0, countIf(query LIKE '%SELECT ? AS s_off%') > 0 FROM system.query_log WHERE event_date >= yesterday()
@@ -218,7 +219,7 @@ sql "SELECT count() > 0, countIf(query LIKE '%refresh_secret%'), countIf(query L
 
 echo '-- 9'
 for c in c9a c9b_on c9b_const c9c c9d c9e c9f c9g; do
-    sql "SELECT '$c', count(), countIf(query LIKE '%body_%_secret%') FROM system.query_log WHERE event_date >= yesterday()
+    sql "SELECT '$c', count(), countIf(query LIKE '%body_%_secret%'), countIf(query = 'SELECT ? AS s, getSetting(?) AS g') FROM system.query_log WHERE event_date >= yesterday()
         AND initial_query_id = '${q}$c' AND is_initial_query = 0 AND type = 'QueryFinish'"
 done
 sql "SELECT query FROM system.query_log WHERE event_date >= yesterday() AND initial_query_id = '${q}c9a' AND is_initial_query = 0 AND type = 'QueryFinish'"
@@ -244,7 +245,7 @@ sql "DROP TABLE ${db}.async_0, ${db}.async_1"
 sql "DROP USER ${u_on}, ${u_const}, ${u_off}"
 
 echo '-- 10'
-mode_query="SELECT countSubstrings(query, 'mode_secret') FROM system.processes WHERE query_id = queryID()"
+mode_query="SELECT countSubstrings(query, 'mode_secret'), query = 'SELECT countSubstrings(query, ?), query = ? FROM system.processes WHERE query_id = queryID()' FROM system.processes WHERE query_id = queryID()"
 ${CLICKHOUSE_LOCAL} --normalize_queries_in_logs=1 --query "${mode_query}"
 ${CLICKHOUSE_LOCAL} --normalize_queries_in_logs=1 --query "${mode_query}" -- --normalize_queries_in_logs_mode=false
 ${CLICKHOUSE_LOCAL} --normalize_queries_in_logs=1 --query "${mode_query}" -- --normalize_queries_in_logs_mode=per_query
