@@ -763,11 +763,6 @@ public:
     /// or throws an exception otherwise.
     [[nodiscard]] DataTypePtr getResultType() const override;
 
-    [[nodiscard]] QueryTreeNodeType getNodeType() const override
-    {
-        return QueryTreeNodeType::QUERY;
-    }
-
     void dumpTreeImpl(WriteBuffer & buffer, FormatState & format_state, size_t indent) const override;
 
     void setProjectionAliasesToOverride(Names pr_aliases)

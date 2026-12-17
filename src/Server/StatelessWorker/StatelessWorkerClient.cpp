@@ -167,6 +167,8 @@ void sendTaskBatch(const String & endpoint_uri, const String & unique_query_id, 
             .withHeaders(getTraceContextHeaders())
             .withOutCallback([&batch](WriteBuffer & out) { serializeTaskBatch(batch, out); })
             .withDelayInit(false)
+            /// A cancelled query reads the reply too: it tells whether the worker runs the tasks that the teardown waits for.
+            .withoutQueryCancellationCheck()
             .create(creds);
         /// Read the rest of the body, otherwise the keep-alive connection is closed.
         in->ignoreAll();
