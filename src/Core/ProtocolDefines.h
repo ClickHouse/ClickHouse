@@ -182,13 +182,20 @@ static constexpr auto DBMS_MERGE_TREE_PART_INFO_VERSION = 1;
 /// Version 23 also writes the plan format (`QueryPlanSerializationFormat`) right after the version at the start of the
 /// plan, and the version of every top-level `ActionsDAG` (`DBMS_ACTIONS_DAG_SERIALIZATION_VERSION`) at its start. A peer
 /// below it reads neither.
-/// Version 23 also adds the read size-limit plan settings (`max_rows_to_read`, `read_overflow_mode_leaf`, ...), written by
+/// Version 23 is also the version of release 26.12, with the backport of the plan format and the `ActionsDAG` version
+/// (https://github.com/ClickHouse/ClickHouse/pull/141455), but without `enable_amac_in_hash_join`. So the bytes of
+/// version 23 do not change anymore.
+/// Version 24 is the version of release 27.1. It writes the same bytes as version 23 until a change of the 27.1 cycle
+/// uses it.
+/// Version 24 also adds the read size-limit plan settings (`max_rows_to_read`, `read_overflow_mode_leaf`, ...), written by
 /// a read step whose size limits are not the defaults. A peer below it applies the limits of the query to the read.
 ///
 /// Rules for this version:
-/// - Bump it once in every release, on master right after the previous release is cut: 27.1 is 23, the next release 24.
+/// - Bump it once in every release, on master right after the previous release is cut: 27.1 is 24, the next release 25.
 ///   Every change of the release cycle uses that value. Whoever bumps it also updates the "Last bumped for release" line
-///   below. A release branch never changes it, so the formats of a released version never change.
+///   below. A release branch never changes it, so the formats of a released version never change. The only exception
+///   is a backport that brings a release branch to a version which master already has, with the same bytes (26.12 at
+///   version 23). Then master bumps the version at once, so the version of the release branch does not change on master.
 /// - It is the version of everything an initiator and its stateless workers exchange: the plan, the task and the data of
 ///   the tasks. The initiator writes at this constant. A worker reads every version from
 ///   `DBMS_MIN_SUPPORTED_QUERY_PLAN_SERIALIZATION_VERSION` up to its own, and writes the data that others read in the
@@ -211,7 +218,7 @@ static constexpr auto DBMS_MERGE_TREE_PART_INFO_VERSION = 1;
 ///   after it. A change of behaviour needs a setting whose history record keeps the old value.
 ///
 /// Last bumped for release 27.1.
-static constexpr auto DBMS_QUERY_PLAN_SERIALIZATION_VERSION = 23;
+static constexpr auto DBMS_QUERY_PLAN_SERIALIZATION_VERSION = 24;
 /// The oldest query-plan serialization version that can be written or read. Below it, the step settings were
 /// encoded in a binary form that is not supported anymore. A plan is not serialized for such a peer, and a plan
 /// from such a peer is not deserialized. Raise it only when the releases that write a lower version are end of life,
@@ -284,7 +291,7 @@ static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_SET_OPERATI
 /// actions DAG. Below it, a join whose two inputs share a column name is not sent.
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_JOIN_INPUT_SIDES = 22;
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_HASH_JOIN_AMAC = 23;
-static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_READ_SIZE_LIMITS = 23;
+static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_READ_SIZE_LIMITS = 24;
 /// Version 1 added the initiator's settings changes to the task.
 /// Version 2 added per-stream streaming-exchange ports to exchange_stream_sources.
 /// Version 3 added the error code of a failed task to its status reply.
