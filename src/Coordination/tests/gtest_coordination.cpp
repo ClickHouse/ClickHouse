@@ -123,10 +123,9 @@ TEST(CoordinationSettingsValidation, SnapshotNodesPerChunk)
 {
     auto load = [](const std::string & value)
     {
-        std::istringstream stream( // STYLE_CHECK_ALLOW_STD_STRING_STREAM
+        Poco::AutoPtr<Poco::Util::XMLConfiguration> config = DB::ConfigHelper::createFromXMLString(
             "<clickhouse><keeper_server><coordination_settings><snapshot_nodes_per_chunk>" + value
             + "</snapshot_nodes_per_chunk></coordination_settings></keeper_server></clickhouse>");
-        Poco::AutoPtr<Poco::Util::XMLConfiguration> config = new Poco::Util::XMLConfiguration(stream);
         DB::CoordinationSettings settings;
         settings.loadFromConfig("keeper_server.coordination_settings", *config);
     };
@@ -142,10 +141,9 @@ TEST(CoordinationSettingsValidation, SnapshotLoadThreads)
 {
     auto load = [](const std::string & value)
     {
-        std::istringstream stream( // STYLE_CHECK_ALLOW_STD_STRING_STREAM
+        Poco::AutoPtr<Poco::Util::XMLConfiguration> config = DB::ConfigHelper::createFromXMLString(
             "<clickhouse><keeper_server><coordination_settings><snapshot_load_threads>" + value
             + "</snapshot_load_threads></coordination_settings></keeper_server></clickhouse>");
-        Poco::AutoPtr<Poco::Util::XMLConfiguration> config = new Poco::Util::XMLConfiguration(stream);
         DB::CoordinationSettings settings;
         settings.loadFromConfig("keeper_server.coordination_settings", *config);
     };
