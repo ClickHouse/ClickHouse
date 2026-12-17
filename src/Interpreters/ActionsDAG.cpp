@@ -5582,9 +5582,10 @@ static ColumnConst::Ptr deserializeConstant(
         FutureSet::Hash hash;
         readBinary(hash, in);
 
-        ColumnPtr column_set = ColumnSet::create(1, nullptr);
-        registry.sets[hash].push_back(column_set);
-        return ColumnConst::create(column_set, 0);
+        auto column_set = ColumnSet::create(1, nullptr);
+        auto column_const = ColumnConst::create(column_set->getPtr(), 0);
+        registry.sets[hash].push_back(std::move(column_set));
+        return column_const;
     }
 
     if (WhichDataType(type).isFunction())

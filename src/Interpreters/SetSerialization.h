@@ -1,4 +1,5 @@
 #pragma once
+#include <Columns/ColumnSet.h>
 #include <Interpreters/PreparedSets.h>
 #include <Common/ListWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
@@ -39,8 +40,8 @@ struct DeserializedSetsRegistry
         UInt64 operator()(const FutureSet::Hash & key) const { return key.low64 ^ key.high64; }
     };
 
-    /// Owning: a pass may remove the node that holds a column before QueryPlan::makeSets fills it.
-    UnorderedMapWithMemoryTracking<FutureSet::Hash, ListWithMemoryTracking<ColumnPtr>, Hashing> sets;
+    /// The registry co-owns the columns: the `ActionsDAG` node of a column can be removed before the set is made.
+    UnorderedMapWithMemoryTracking<FutureSet::Hash, ListWithMemoryTracking<ColumnSet::MutablePtr>, Hashing> sets;
 };
 
 }
