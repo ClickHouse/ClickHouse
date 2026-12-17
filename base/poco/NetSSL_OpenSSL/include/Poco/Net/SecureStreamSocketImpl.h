@@ -117,10 +117,11 @@ namespace Net
         ///
         /// Returns the number of bytes received.
 
-        int waitForSendOrReceive(Poco::Timespan & timeout, int mode);
-        int sendNow(const void * buffer, int length);
-        int receiveNow(void * buffer, int length);
-        void throwHeldSendError();
+        [[nodiscard]] int waitForSendOrReceive(Poco::Timespan & timeout, int mode);
+        [[nodiscard]] int sendNow(const void * buffer, int length);
+        [[nodiscard]] int receiveNow(void * buffer, int length);
+        [[noreturn]] void throwHeldSendError();
+        [[nodiscard]] Poco::UInt64 bytesSentNow() const;
         /// The non-blocking calls of `SocketImpl` for the TLS stream.
 
         int sendTo(const void * buffer, int length, const SocketAddress & address, int flags = 0);

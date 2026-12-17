@@ -6,6 +6,7 @@
 
 #include <optional>
 #include <string_view>
+#include <Common/MapWithMemoryTracking.h>
 
 
 namespace DB
@@ -143,7 +144,7 @@ public:
     {
     }
 
-    [[nodiscard]] std::map<String, Documentation> getDocumentation() const override;
+    [[nodiscard]] MapWithMemoryTracking<String, Documentation> getDocumentation() const override;
 
 protected:
     [[nodiscard]] const char * getName() const override { return "COLUMNS transformers"; }
