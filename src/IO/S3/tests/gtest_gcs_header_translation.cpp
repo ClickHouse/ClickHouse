@@ -621,7 +621,7 @@ TEST(GCSHeaderTranslation, CreateIfAbsentWithHMACReportsALostRace)
 /// The failed condition can be the answer to the stored attempt, so the outcome of the write is unknown.
 TEST(GCSHeaderTranslation, CreateIfAbsentWithHMACAfterAStoredAttemptIsUnknownWithoutProof)
 {
-    ScriptedGCSServer server([](size_t number, const Poco::Net::HTTPServerRequest & request, Poco::Net::HTTPServerResponse & response)
+    ScriptedGCSServer server([](size_t number, const DB::HTTPServerRequest & request, DB::HTTPServerResponse & response)
     {
         if (number == 0)
             respond(response, Poco::Net::HTTPResponse::HTTP_SERVICE_UNAVAILABLE);

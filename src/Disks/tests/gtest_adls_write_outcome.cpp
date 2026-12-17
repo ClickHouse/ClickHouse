@@ -10,15 +10,9 @@
 #include <Common/Exception.h>
 #include <Common/RemoteHostFilter.h>
 
-#include <Poco/Net/HTTPRequestHandler.h>
-#include <Poco/Net/HTTPRequestHandlerFactory.h>
 #include <Server/tests/TestHTTPServer.h>
 #include <Poco/Net/HTTPServerParams.h>
-#include <Poco/Net/HTTPServerRequest.h>
-#include <Poco/Net/HTTPServerResponse.h>
 #include <Poco/Net/ServerSocket.h>
-#include <Poco/NullStream.h>
-#include <Poco/StreamCopier.h>
 
 #include <functional>
 #include <mutex>
@@ -32,15 +26,14 @@ namespace
 /// Answers each request by its number: the method, the query and the status code.
 using Answer = std::function<Poco::Net::HTTPResponse::HTTPStatus(size_t number, const std::string & method, const std::string & uri)>;
 
-class ScriptedHandler : public Poco::Net::HTTPRequestHandler
+class ScriptedHandler : public DB::HTTPRequestHandler
 {
 public:
     ScriptedHandler(const Answer & answer_, std::mutex & mutex_, size_t & count_) : answer(answer_), mutex(mutex_), count(count_) {}
 
-    void handleRequest(Poco::Net::HTTPServerRequest & request, Poco::Net::HTTPServerResponse & response) override
+    void handleRequest(DB::HTTPServerRequest & request, DB::HTTPServerResponse & response, const ProfileEvents::Event &) override
     {
-        Poco::NullOutputStream sink;
-        Poco::StreamCopier::copyStream(request.stream(), sink);
+        (void)DB::readRequestBody(request);
         size_t number = 0;
         {
             std::lock_guard lock(mutex);
@@ -52,7 +45,7 @@ public:
         response.set("x-ms-request-id", "test");
         response.set("x-ms-request-server-encrypted", "true");
         response.setContentLength(0);
-        response.send();
+        DB::sendResponse(response);
     }
 
 private:
@@ -61,14 +54,14 @@ private:
     size_t & count;
 };
 
-class ScriptedHandlerFactory : public Poco::Net::HTTPRequestHandlerFactory
+class ScriptedHandlerFactory : public DB::HTTPRequestHandlerFactory
 {
 public:
     explicit ScriptedHandlerFactory(Answer answer_) : answer(std::move(answer_)) {}
 
-    Poco::Net::HTTPRequestHandler * createRequestHandler(const Poco::Net::HTTPServerRequest &) override
+    std::unique_ptr<DB::HTTPRequestHandler> createRequestHandler(const DB::HTTPServerRequest &) override
     {
-        return new ScriptedHandler(answer, mutex, count);
+        return std::make_unique<ScriptedHandler>(answer, mutex, count);
     }
 
 private:
@@ -88,7 +81,7 @@ struct WriteResult
 WriteResult write(Answer answer)
 {
     Poco::Net::ServerSocket server_socket(Poco::Net::SocketAddress("127.0.0.1", 0));
-    DB::TestHTTPServer server(new ScriptedHandlerFactory(std::move(answer)), server_socket, new Poco::Net::HTTPServerParams);
+    DB::TestHTTPServer server(std::make_shared<ScriptedHandlerFactory>(std::move(answer)), server_socket, new Poco::Net::HTTPServerParams);
     server.start();
 
     DB::RemoteHostFilter remote_host_filter;
