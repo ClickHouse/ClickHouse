@@ -25,11 +25,11 @@ ROWS="SELECT number AS x, intDiv(number, 4) AS k, (number * 3 + intDiv(number, 4
 queries=""
 function add_shape()
 {
-    local label=$1 aggregates=$2 rows=${3:-$ROWS}
+    local label=$1 aggregates=$2 rows=${3:-$ROWS} setting=${4:-adaptive_aggregator_combine_rows}
     for value in 0 1; do
         queries+="
         SELECT 'result', '${label}', count(), sum(cityHash64(*)) FROM (
-            SELECT k, ${aggregates} FROM (${rows}) GROUP BY k SETTINGS adaptive_aggregator_combine_rows = ${value});
+            SELECT k, ${aggregates} FROM (${rows}) GROUP BY k SETTINGS ${setting} = ${value});
         SELECT 'staged', '${label}', sum(value) FROM system.events WHERE event = 'AdaptiveAggregationStagedRecords';"
     done
 }
@@ -81,6 +81,8 @@ add_shape "max before argMax" "max(o), argMax(x, o)"
 add_shape "min alone" "min(o)"
 # `argAndMax` returns the value of the best row together with its ordering value.
 add_shape "argAndMax alone" "argAndMax(x, o)"
+# Release 26.12 named the setting `adaptive_aggregator_combine_arg_min_max`, which is now an alias of it.
+add_shape "the old name of the setting" "argMax(x, o), max(o), count()" "$ROWS" adaptive_aggregator_combine_arg_min_max
 
 # A producer stops probing its frozen table once a sample of 65536 rows has almost no hits, and stages the
 # remaining misses through the loop without the probe. The lanes of this shape are long enough for that.

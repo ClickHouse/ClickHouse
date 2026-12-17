@@ -162,7 +162,7 @@ static constexpr auto DBMS_MERGE_TREE_PART_INFO_VERSION = 1;
 /// Version 22 adds the `window_sliding_aggregation_min_frame_rows` plan setting, written only towards a peer at this
 /// version or above. A peer below it adds the rows of every window frame again, which can change only the speed, the
 /// memory use and the last digits of floating-point results.
-/// Version 22 also registers the `adaptive_aggregator_combine_rows` plan setting, written only towards a peer
+/// Version 22 also registers the `adaptive_aggregator_combine_arg_min_max` plan setting, written only towards a peer
 /// at this version or above. A peer below it stages every missed row, which changes only the speed and the memory.
 /// Version 22 also introduces version 1 of the `Window` step, which carries the `IntervalKind` of INTERVAL window frame
 /// offsets. A change to the bytes of a step does not need this version by itself, but release 26.11 shipped at
@@ -185,8 +185,9 @@ static constexpr auto DBMS_MERGE_TREE_PART_INFO_VERSION = 1;
 /// Version 23 is also the version of release 26.12, with the backport of the plan format and the `ActionsDAG` version
 /// (https://github.com/ClickHouse/ClickHouse/pull/141455), but without `enable_amac_in_hash_join`. So the bytes of
 /// version 23 do not change anymore.
-/// Version 24 is the version of release 27.1. It writes the same bytes as version 23 until a change of the 27.1 cycle
-/// uses it.
+/// Version 24 is the version of release 27.1. It renames the `adaptive_aggregator_combine_arg_min_max` plan setting to
+/// `adaptive_aggregator_combine_rows`, written only towards a peer at this version or above. The old name is an alias
+/// of the new one, so a worker at this version takes the value that an initiator of release 26.12 sends.
 ///
 /// Rules for this version:
 /// - Bump it once in every release, on master right after the previous release is cut: 27.1 is 24, the next release 25.
@@ -258,7 +259,7 @@ static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_PARALLEL_SI
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_FIXED_AND_PACKED_STRING_KEYS_SETTING = 21;
 /// First query-plan serialization version that knows the `adaptive_aggregator_combine_rows` plan setting
 /// name. Gates writing it in `AggregatingStep::serializeSettings`.
-static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_ADAPTIVE_AGGREGATOR_COMBINE_ROWS = 22;
+static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_ADAPTIVE_AGGREGATOR_COMBINE_ROWS = 24;
 /// First global query-plan version that writes version 2 of `Distinct` and `PreDistinct`, adding the limit hint.
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_DISTINCT_LIMIT_HINT = 21;
 /// First query-plan serialization version that knows `max_external_merge_fan_in`. Below it, the name is not written,

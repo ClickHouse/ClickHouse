@@ -1,8 +1,10 @@
 #include <gtest/gtest.h>
 
+#include <Core/BaseSettings.h>
 #include <Core/Block.h>
 #include <Core/ProtocolDefines.h>
 #include <DataTypes/DataTypesNumber.h>
+#include <IO/ReadBufferFromString.h>
 #include <IO/WriteBufferFromString.h>
 #include <Interpreters/Aggregator.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
@@ -137,5 +139,26 @@ TEST(AdaptiveAggregatorPlanSetting, CombineRowsNotCarriedTowardsAPeerThatPredate
             /*combine_rows=*/keep);
         EXPECT_FALSE(wireCarries(settings, "adaptive_aggregator_combine_rows")) << "keep = " << keep;
         EXPECT_TRUE(wireCarries(settings, "enable_adaptive_aggregator")) << "keep = " << keep;
+    }
+}
+
+TEST(AdaptiveAggregatorPlanSetting, CombineRowsReadUnderItsOldName)
+{
+    /// Release 26.12 writes the setting as `adaptive_aggregator_combine_arg_min_max`, an alias of
+    /// `adaptive_aggregator_combine_rows`, so a newer worker takes the value that such an initiator
+    /// sends. The stream has the layout of `QueryPlanSerializationSettings::write`: the name, the flags
+    /// and the value of each setting, and an empty name at the end.
+    for (bool keep : {false, true})
+    {
+        WriteBufferFromOwnString out;
+        BaseSettingsHelpers::writeString("adaptive_aggregator_combine_arg_min_max", out);
+        BaseSettingsHelpers::writeFlags(BaseSettingsHelpers::Flags{}, out);
+        BaseSettingsHelpers::writeString(keep ? "1" : "0", out);
+        BaseSettingsHelpers::writeString(std::string_view{}, out);
+
+        ReadBufferFromString in(out.str());
+        QueryPlanSerializationSettings settings;
+        settings.read(in);
+        EXPECT_EQ(settings[QueryPlanSerializationSetting::adaptive_aggregator_combine_rows], keep) << "keep = " << keep;
     }
 }
