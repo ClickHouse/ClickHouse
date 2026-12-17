@@ -468,7 +468,8 @@ private:
     std::string superseded_snapshot_etag;
     AtomicStopwatch previous_refresh;
 
-    /// See `getListedStateTime`. The default value means that the state was never built by listing the object storage.
+    /// See `getListedStateTime`. The default value means that the current state was not built by listing the object storage:
+    /// there was no load yet, or the state was read from the snapshot file.
     std::atomic<std::chrono::steady_clock::time_point> listed_state_time{std::chrono::steady_clock::time_point{}};
 
     /// See `registerPathSharedWithOtherServers`. The paths are normalized, and are never removed.
@@ -494,6 +495,15 @@ private:
     std::mutex snapshot_write_mutex;
     /// Protected by `snapshot_write_mutex`.
     SnapshotBase snapshot_base;
+    /// Whether the last listing of the object storage has skipped a directory because of a removal that is not committed
+    /// (see `loadRemoteLayout`). Set under `load_mutex`; the tasks of the listing set it, so it is atomic.
+    std::atomic<bool> last_listing_skipped_pending_removal = false;
+    /// The state lacks a directory of a storage shared with other servers because of such a removal. If the removal is
+    /// rolled back, the directory is where it was, and neither the snapshot file nor the state of the server that rolled
+    /// it back changes, so nobody would publish it again. Such a state is not published: the object storage is listed
+    /// again first, and while the removal is there, the file is written without the state, so the readers list the
+    /// object storage and see the directory under its path. Protected by `snapshot_write_mutex`.
+    bool state_lacks_directories_of_pending_removals = false;
     /// The version of `fs` that this server could not publish, so it replaced the snapshot file with a file without
     /// the state. Every state that is published after that includes the changes up to this version: it is built by
     /// a listing that starts after that file is seen. Protected by `snapshot_write_mutex`.
