@@ -711,6 +711,8 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::prepare() const
                 getReadSettings(),
                 PartDirIntent::OpenExisting);
             builder->withPartStorageType(global_ctx->future_part->part_format.storage_type);
+            /// The checkpoint directory has no `tmp_` prefix, but the part is not committed yet.
+            builder->withoutPersistedVersionMetadata();
         }
         else
         {
