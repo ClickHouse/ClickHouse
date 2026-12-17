@@ -7,4 +7,9 @@ choice	Enum16(\'omitted\' = 0, \'x\' = 256)
 x	Int32
 choice	Enum16(\'omitted\' = 0, \'x\' = 32767)
 x	Int32
+small	Int32
+large	Int32
+choice	Enum16(\'omitted\' = 0, \'small\' = 1, \'large\' = 256)
 1	x
+5	0	small
+0	7	large
