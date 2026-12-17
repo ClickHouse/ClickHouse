@@ -1,4 +1,4 @@
-1	1
+1	0
 0	1
 1
 1
@@ -45,8 +45,8 @@ ExceptionBeforeStart		1
 1	1
 0	1
 -- 8
-1	1
-1	0
+1	1	0
+1	0	1
 -- 9
 c9a	1	0
 c9b_on	1	1
@@ -64,8 +64,8 @@ SELECT ? AS `unicode ?` FORMAT Null
 QueryFinish
 QueryFinish	SELECT ? AS `\\`?\\`` FORMAT Null
 -- 12
-1	1
-0	1
+1	1	0
+0	1	1
 -- 13
 1
 {}

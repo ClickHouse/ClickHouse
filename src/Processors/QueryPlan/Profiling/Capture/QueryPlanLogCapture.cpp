@@ -138,8 +138,7 @@ bool QueryPlanLogCapture::canCapturePlan(
 
     /// The plan holds the constants of the query, which the logged texts of a normalized query leave out.
     if (normalize_queries_in_logs)
-        return declined(
-            "setting `normalize_queries_in_logs` keeps the literals of the query out of the logs, and the plan would show them");
+        return declined("the texts of the query in the logs are normalized, and the plan would show the literals they leave out");
 
     /// Each text of the plan is masked when it is captured, but that only catches what still
     /// matches a rule. The plan holds what the analyzer made of the query: a masked literal can

@@ -30,7 +30,7 @@ done
 # 2: system.processes
 for v in 0 1; do
     ${CLICKHOUSE_CLIENT} --normalize_queries_in_logs=$v \
-        --query "SELECT countSubstrings(query, 'proc_secret'), startsWith(query, 'SELECT countSubstrings(query, ') FROM system.processes WHERE query_id = queryID()"
+        --query "SELECT countSubstrings(query, 'proc_secret'), query = 'SELECT countSubstrings(query, ?), query = ? FROM system.processes WHERE query_id = queryID()' FROM system.processes WHERE query_id = queryID()"
 done
 
 # 3: the SETTINGS clause, the transport and the constraints
@@ -211,9 +211,9 @@ sql "SELECT query LIKE '%heredoc_secret%', length(query) < length('${heredoc_que
 sql "SELECT query LIKE '%heredoc_secret%', normalized_query_hash = (SELECT normalized_query_hash FROM $(row c7_0)) FROM $(row c7_1)"
 
 echo '-- 8'
-sql "SELECT count() > 0, countIf(query LIKE '%refresh_secret%') > 0 FROM system.query_log WHERE event_date >= yesterday()
+sql "SELECT count() > 0, countIf(query LIKE '%refresh_secret%') > 0, countIf(query LIKE '%SELECT ? AS s_off%') > 0 FROM system.query_log WHERE event_date >= yesterday()
     AND current_database = '${db}' AND type = 'QueryFinish' AND query_kind = 'Insert' AND query LIKE '%(s_off)%'"
-sql "SELECT count() > 0, countIf(query LIKE '%refresh_secret%') FROM system.query_log WHERE event_date >= yesterday()
+sql "SELECT count() > 0, countIf(query LIKE '%refresh_secret%'), countIf(query LIKE '%SELECT ? AS s_on%') > 0 FROM system.query_log WHERE event_date >= yesterday()
     AND current_database = '${db}' AND type = 'QueryFinish' AND query_kind = 'Insert' AND query LIKE '%(s_on)%'"
 
 echo '-- 9'
@@ -232,7 +232,7 @@ sql "SELECT type, query FROM $(row c11_esc_1)"
 
 echo '-- 12'
 for v in 0 1; do
-    sql "SELECT query LIKE '%async_secret%', startsWith(query, 'INSERT INTO') FROM $(flush_row c12_$v)"
+    sql "SELECT query LIKE '%async_secret%', startsWith(query, 'INSERT INTO'), position(query, 'log_comment = ?') > 0 FROM $(flush_row c12_$v)"
 done
 
 echo '-- 13'
