@@ -1,0 +1,18 @@
+plan	1
+plan, payload computed above the sort	1
+plan, exact rows before limit	0
+one key	100	1
+one thread	100	1
+two keys	100	1
+nullable key	14286	1
+string key	24	1
+low cardinality and tuple keys	14	1
+float key with nan	30000	1
+small blocks	46	1
+large limit	1993	1
+remerge	100	1
+external sort	46	1
+all rows tie	100000
+constant key	100000
+offset	50	2	2
+limit above the rows	100000
