@@ -85,6 +85,16 @@ CustomDiskRegistrationPtr MergeTreeSettings::resolveDiskSetting(
     return registration;
 }
 
+CustomDiskRegistrationPtr MergeTreeSettings::getRegistrationOfDefaultStoragePolicy(
+    const String & effective_storage_policy, const SettingsChanges & changes, ContextPtr context)
+{
+    if (changes.tryGet("disk") || changes.tryGet("storage_policy"))
+        return nullptr;
+    if (!effective_storage_policy.starts_with(StoragePolicySelector::TMP_STORAGE_POLICY_PREFIX))
+        return nullptr;
+    return context->getCustomDiskRegistrationOfStoragePolicy(effective_storage_policy);
+}
+
 CustomDiskRegistrationPtr MergeTreeSettings::resolveDiskSetting(
     SettingChange & change, ContextPtr context, bool is_loading_from_existing_metadata, bool for_system_database, bool stored_definition)
 {

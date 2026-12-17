@@ -25,8 +25,6 @@
 #include <Poco/Util/AbstractConfiguration.h>
 #include <Poco/Util/Application.h>
 
-#include <Disks/StoragePolicy.h>
-#include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
 
 #include "config.h"
@@ -3370,12 +3368,9 @@ CustomDiskRegistrationPtr MergeTreeSettingsImpl::loadFromQuery(
 
     /// The server's `merge_tree` defaults can name the implicit storage policy of a custom disk as well. The table
     /// uses it without naming it, so keep the disk registered for this table as if the policy was in its definition.
-    if (!custom_disk_registration && !changes.tryGet("disk") && !changes.tryGet("storage_policy"))
-    {
-        const String & policy_name = (*this)[MergeTreeSetting::storage_policy].value;
-        if (policy_name.starts_with(StoragePolicySelector::TMP_STORAGE_POLICY_PREFIX))
-            custom_disk_registration = context->getCustomDiskRegistrationOfStoragePolicy(policy_name);
-    }
+    if (!custom_disk_registration)
+        custom_disk_registration = MergeTreeSettings::getRegistrationOfDefaultStoragePolicy(
+            (*this)[MergeTreeSetting::storage_policy].value, changes, context);
 
     return custom_disk_registration;
 }
