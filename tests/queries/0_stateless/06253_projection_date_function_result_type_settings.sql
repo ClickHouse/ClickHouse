@@ -14,6 +14,7 @@ DROP TABLE IF EXISTS t_json_dynamic;
 DROP TABLE IF EXISTS t_nested;
 DROP TABLE IF EXISTS t_if_numeric;
 DROP TABLE IF EXISTS t_if_strings;
+DROP TABLE IF EXISTS t_tuple_element;
 
 SELECT 'toStartOfInterval, INSERT with another value';
 
@@ -281,6 +282,26 @@ SELECT if(c, 'a', 'b') AS k, toTypeName(k), sum(v) FROM t_if_strings GROUP BY k 
 SETTINGS optimize_use_projections = 1, force_optimize_projection = 1, optimize_if_transform_const_strings_to_lowcardinality = 1,
     optimize_if_transform_strings_to_enum = 0;
 
+SELECT 'tupleElement with a default, INSERT with another value';
+
+CREATE TABLE t_tuple_element
+(
+    x UInt64,
+    PROJECTION p (SELECT tupleElement(tuple(x), 'x', toString(x)) AS k, count() GROUP BY k)
+)
+ENGINE = MergeTree ORDER BY tuple() SETTINGS materialize_projections_on_insert = 1;
+SYSTEM STOP MERGES t_tuple_element;
+
+INSERT INTO t_tuple_element SETTINGS enable_named_columns_in_function_tuple = 1 VALUES (1), (2);
+
+SELECT DISTINCT name, column, type FROM system.projection_parts_columns
+WHERE database = currentDatabase() AND table = 't_tuple_element' AND active AND column_position = 1;
+SELECT count(), sum(parent_rows) FROM system.projection_parts
+WHERE database = currentDatabase() AND table = 't_tuple_element' AND name = 'p' AND active;
+
+SELECT tupleElement(tuple(x), 'x', toString(x)) AS k, toTypeName(k), count() FROM t_tuple_element GROUP BY k ORDER BY k
+SETTINGS optimize_use_projections = 1, force_optimize_projection = 1, enable_named_columns_in_function_tuple = 0;
+
 DROP TABLE t_interval;
 DROP TABLE t_interval_alter;
 DROP TABLE t_date_trunc;
@@ -294,3 +315,4 @@ DROP TABLE t_json_dynamic;
 DROP TABLE t_nested;
 DROP TABLE t_if_numeric;
 DROP TABLE t_if_strings;
+DROP TABLE t_tuple_element;
