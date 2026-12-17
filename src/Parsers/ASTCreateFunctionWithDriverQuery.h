@@ -5,6 +5,7 @@
 
 #include <utility>
 #include <vector>
+#include <Common/VectorWithMemoryTracking.h>
 
 
 namespace DB
@@ -43,7 +44,7 @@ public:
 
     /// Engine arguments are name/value pairs, with the value being a literal AST.
     /// We keep them in a vector to preserve user-specified order when re-formatting.
-    std::vector<std::pair<String, ASTPtr>> engine_arguments;
+    VectorWithMemoryTracking<std::pair<String, ASTPtr>> engine_arguments;
 
     /// The body the user provided after AS - free text passed to driver's stdin.
     String source_code;
