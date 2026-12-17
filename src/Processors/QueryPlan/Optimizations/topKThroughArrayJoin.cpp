@@ -1,5 +1,4 @@
 #include <Core/SortDescription.h>
-#include <Functions/FunctionFactory.h>
 #include <Processors/QueryPlan/ArrayJoinStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/LimitStep.h>
@@ -52,15 +51,7 @@ bool shouldSkipTopKAboveMergeTreeInput(
 void addArrayJoinEmptinessFilter(const ArrayJoinStep & array_join, QueryPlan::Node *& input_node, QueryPlan::Nodes & nodes)
 {
     ActionsDAG dag(input_node->step->getOutputHeader()->getColumnsWithTypeAndName());
-    auto not_empty_function = FunctionFactory::instance().get("notEmpty", nullptr);
-
-    ActionsDAG::NodeRawConstPtrs not_empty;
-    for (const auto & name : array_join.getColumns())
-        not_empty.push_back(&dag.addFunction(not_empty_function, {&dag.findInOutputs(name)}, {}));
-
-    const auto * condition = not_empty.front();
-    if (not_empty.size() > 1)
-        condition = &dag.addFunction(FunctionFactory::instance().get("or", nullptr), std::move(not_empty), {});
+    const auto * condition = &array_join.addNonEmptyCondition(dag);
 
     if (condition->column)
         return;
@@ -123,9 +114,8 @@ size_t tryTopKThroughArrayJoin(QueryPlan::Node * parent_node, QueryPlan::Nodes &
         return 0;
 
     auto * array_join_step = typeid_cast<ArrayJoinStep *>(array_join_node->step.get());
-    /// a fused element filter can empty a non-empty array, a sizes-only column is not an array
-    if (!array_join_step || array_join_step->hasElementFilter() || !array_join_step->getOnlySizesColumns().empty()
-        || array_join_node->children.size() != 1)
+    /// a fused element filter can empty a non-empty array
+    if (!array_join_step || array_join_step->hasElementFilter() || array_join_node->children.size() != 1)
         return 0;
 
     /// aligned arrays must throw `SIZES_OF_ARRAYS_DONT_MATCH` also for the rows the moved sort drops

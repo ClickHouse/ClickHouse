@@ -41,11 +41,14 @@ public:
     [[nodiscard]] bool isLeft() const { return array_join.is_left; }
     [[nodiscard]] bool isUnaligned() const { return is_unaligned; }
 
-    /// array joined columns that nothing reads the elements of
-    [[nodiscard]] const NameSet & getOnlySizesColumns() const { return only_sizes_columns; }
-
     /// the step as arrayJoin(col), or arrayJoin(emptyArrayToSingle(col)) for LEFT, empty if it has no such form
     [[nodiscard]] std::optional<ActionsDAG> toActionsDAG() const;
+
+    /// a filter of the elements can move into the step
+    [[nodiscard]] bool canFuseElementFilter() const { return !element_filter && only_sizes_columns.empty(); }
+
+    /// adds to a dag over the input the condition that an inner join keeps the row
+    [[nodiscard]] const ActionsDAG::Node & addNonEmptyCondition(ActionsDAG & dag) const;
 
     /// Attach an element-space filter (the fuse-filter pass sets this); the DAG references only joined columns
     void setElementFilter(ActionsDAG filter_dag, String filter_column_name, bool remove_filter_column);

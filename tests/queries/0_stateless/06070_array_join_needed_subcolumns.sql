@@ -19,6 +19,9 @@ SELECT sum(arraySum(arr)) FROM t_sizes ARRAY JOIN arr AS x;
 SELECT count(), sum(id) FROM t_sizes ARRAY JOIN arr SETTINGS make_distributed_plan = 1, distributed_plan_execute_locally = 1, distributed_plan_fallback_to_local_execution = 0, max_rows_to_group_by = 0;
 -- nothing reads y once the sorting is removed, the sizes are still compared
 SELECT sum(x) FROM (SELECT x FROM t_sizes ARRAY JOIN arr AS x, arr2 AS y ORDER BY y); -- { serverError SIZES_OF_ARRAYS_DONT_MATCH }
+-- a column that passes by is still read lazily through the step
+SELECT l.tup FROM t_sizes AS l ARRAY JOIN arr INNER JOIN t_sizes AS r ON l.id = r.id ORDER BY r.tup.a DESC LIMIT 2 SETTINGS query_plan_optimize_lazy_materialization = 1, query_plan_max_limit_for_lazy_materialization = 10;
+SELECT count() FROM (EXPLAIN actions = 1 SELECT l.tup FROM t_sizes AS l ARRAY JOIN arr INNER JOIN t_sizes AS r ON l.id = r.id ORDER BY r.tup.a DESC LIMIT 2 SETTINGS query_plan_optimize_lazy_materialization = 1, query_plan_max_limit_for_lazy_materialization = 10) WHERE explain LIKE '%Lazily read columns: tup%' OR explain LIKE '%ARRAY JOIN arr.size0 (only sizes)%';
 
 SELECT '-- the columns that the plan reads';
 SELECT arraySort(groupUniqArray(extract(explain, '(?:arr2?|tup)[.\\w]*'))) FROM (EXPLAIN header = 1 SELECT count() FROM t_sizes ARRAY JOIN arr) WHERE match(explain, '^\\W*(Header: )?(arr2?|tup)\\b');

@@ -26,7 +26,7 @@ size_t tryFuseFilterIntoArrayJoin(QueryPlan::Node * parent_node, QueryPlan::Node
 
     auto * child_node = parent_node->children.front();
     auto * array_join = typeid_cast<ArrayJoinStep *>(child_node->step.get());
-    if (!array_join || array_join->hasElementFilter() || !array_join->getOnlySizesColumns().empty())
+    if (!array_join || !array_join->canFuseElementFilter())
         return 0;
 
     auto & expression = filter->getExpression();

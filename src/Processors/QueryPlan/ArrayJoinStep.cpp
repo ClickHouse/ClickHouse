@@ -3,6 +3,8 @@
 #include <Formats/FormatSettings.h>
 #include <Interpreters/SetSerialization.h>
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeString.h>
+#include <Functions/FunctionFactory.h>
 #include <Functions/IFunctionAdaptors.h>
 #include <Functions/array/emptyArrayToSingle.h>
 #include <Processors/QueryPlan/QueryPlanFormat.h>
@@ -68,14 +70,19 @@ void ArrayJoinStep::updateOutputHeader()
 
 std::optional<ActionsDAG> ArrayJoinStep::toActionsDAG() const
 {
-    /// a sizes-only column can be the sizes, not an array
-    if (is_unaligned || !only_sizes_columns.empty())
+    if (is_unaligned)
         return {};
 
     ActionsDAG dag(getInputHeaders().front()->getNamesAndTypesList());
     for (const auto & name : array_join.columns)
     {
         const auto * array = &dag.findInOutputs(name);
+        /// the step reads the sizes and does not return the column
+        if (only_sizes_columns.contains(name))
+        {
+            std::erase(dag.getOutputs(), array);
+            continue;
+        }
         if (array_join.is_left)
         {
             if (!isArray(array->result_type))
@@ -86,6 +93,30 @@ std::optional<ActionsDAG> ArrayJoinStep::toActionsDAG() const
         dag.addOrReplaceInOutputs(dag.addAlias(dag.addArrayJoin(*array, {}), name));
     }
     return dag;
+}
+
+const ActionsDAG::Node & ArrayJoinStep::addNonEmptyCondition(ActionsDAG & dag) const
+{
+    ActionsDAG::NodeRawConstPtrs not_empty;
+    for (const auto & name : array_join.columns)
+    {
+        /// a sizes-only column can be the sizes already
+        const auto * sizes = &dag.findInOutputs(name);
+        if (sizes->result_type->tryGetSubcolumnType(sizes_subcolumn))
+        {
+            const DataTypePtr string_type = make_intrusive<DataTypeString>();
+            const auto & subcolumn = dag.addColumn(string_type->createColumnConst(1, String(sizes_subcolumn)), string_type, String(sizes_subcolumn));
+            sizes = &dag.addFunction(FunctionFactory::instance().get("getSubcolumn", nullptr), {sizes, &subcolumn}, {});
+        }
+
+        const auto & zero = dag.addColumn(sizes->result_type->createColumnConst(1, Field(UInt64(0))), sizes->result_type, "0");
+        not_empty.push_back(&dag.addFunction(FunctionFactory::instance().get("notEquals", nullptr), {sizes, &zero}, {}));
+    }
+
+    /// the join drops a row only when all its arrays are empty
+    if (not_empty.size() == 1)
+        return *not_empty.front();
+    return dag.addFunction(FunctionFactory::instance().get("or", nullptr), std::move(not_empty), {});
 }
 
 NameSet ArrayJoinStep::getReadColumns() const
