@@ -402,10 +402,6 @@ namespace
 
             if (enum_comparing_mode == FormatSettings::CapnProtoEnumComparingMode::BY_VALUES)
             {
-                const auto & enum_type = assert_cast<const DataTypeEnum<EnumType> &>(*data_type);
-                if (capnp_enum_value > std::numeric_limits<EnumType>::max() || !enum_type.hasValue(static_cast<EnumType>(capnp_enum_value)))
-                    throw Exception(ErrorCodes::INCORRECT_DATA, "Unexpected value {} in CapnProto enum", capnp_enum_value);
-
                 assert_cast<ColumnVector<EnumType> &>(column).insertValue(static_cast<EnumType>(capnp_enum_value));
             }
             else

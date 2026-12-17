@@ -64,10 +64,15 @@ struct CountSubstringsImpl
         /// Current index in the column of strings.
         size_t i = 0;
 
-        /// Row whose start position has already been applied (`input_rows_count` means none yet). `Impl::advancePos`
-        /// is O(n) for UTF-8 policies, so the start is resolved once per row, when the first match lands in it,
-        /// instead of on every match, which would make the loop quadratic in the row size.
-        size_t row_with_start_applied = input_rows_count;
+        /// `Impl::countChars` is O(n) for UTF-8 policies, so counting from the row start on every match
+        /// would make the loop quadratic in the row size. Instead keep a cursor inside the current row and
+        /// count only the bytes newly traversed since the previous match, visiting every byte at most once.
+        /// `counted_row_begin` identifies the row the cursor belongs to: only a row containing a match sets
+        /// the cursor, and such a row is non-empty (the index scan below leaves
+        /// `haystack_offsets[static_cast<ssize_t>(i) - 1] <= pos < haystack_offsets[i]`), so two of them always differ in start offset.
+        const UInt8 * counted_row_begin = nullptr;
+        const UInt8 * counted_up_to = nullptr;
+        size_t chars_before = 0;
 
         typename Impl::SearcherInBigHaystack searcher = Impl::createSearcherInBigHaystack(needle.data(), needle.size(), end - pos);
 
@@ -87,27 +92,31 @@ struct CountSubstringsImpl
             if (i == input_rows_count)
                 break;
 
-            if (start_pos && row_with_start_applied != i)
+            size_t start = 0;
+            if (start_pos)
             {
-                row_with_start_applied = i;
-                const size_t start = start_pos->getUInt(i);
-                if (start > 1)
-                {
-                    const auto * row_begin = reinterpret_cast<const char *>(begin + haystack_offsets[static_cast<ssize_t>(i) - 1]);
-                    const auto * row_end = reinterpret_cast<const char *>(begin + haystack_offsets[i]);
-                    const auto * from = reinterpret_cast<const UInt8 *>(Impl::advancePos(row_begin, row_end, start - 1));
-                    if (pos < from)
-                    {
-                        pos = from;
-                        continue;
-                    }
-                }
+                start = start_pos->getUInt(i);
+                if (start)  /// Positions are 1-based.
+                    --start;
             }
 
             /// We check that the entry does not pass through the boundaries of strings.
             if (const UInt8 * match_end = searcher.matchEnd(pos, begin + haystack_offsets[i]))
             {
-                ++res[i];
+                const UInt8 * const row_begin = begin + haystack_offsets[static_cast<ssize_t>(i) - 1];
+                if (counted_row_begin != row_begin)
+                {
+                    /// The cursor belongs to an earlier row: restart it at the beginning of this one.
+                    counted_row_begin = row_begin;
+                    counted_up_to = row_begin;
+                    chars_before = 0;
+                }
+                chars_before += Impl::countChars(reinterpret_cast<const char *>(counted_up_to), reinterpret_cast<const char *>(pos));
+                counted_up_to = pos;
+
+                auto found_offset = chars_before;
+                if (found_offset >= start)
+                    ++res[i];
 
                 /// Intersecting substrings in haystack accounted only once
                 pos = match_end;

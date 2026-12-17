@@ -297,32 +297,6 @@ void insertStringsFromEither(
 
 }
 
-void ColumnString::insertRangesFrom(std::span<const SourceRange> ranges)
-{
-    size_t num_rows = 0;
-    for (const auto & range : ranges)
-        num_rows += range.length;
-    offsets.reserve(offsets.size() + num_rows);
-
-    for (const auto & range : ranges)
-    {
-        const ColumnString & src = assert_cast<const ColumnString &>(*range.column);
-        chassert(range.start + range.length <= src.offsets.size());
-
-        const size_t src_begin = src.offsetAt(range.start);
-        const size_t num_bytes = src.offsetAt(range.start + range.length) - src_begin;
-        const size_t old_chars_size = chars.size();
-        chars.resize(old_chars_size + num_bytes);
-        if (range.length == 1)
-            memcpySmallAllowReadWriteOverflow15(chars.data() + old_chars_size, src.chars.data() + src_begin, num_bytes);
-        else
-            memcpy(chars.data() + old_chars_size, src.chars.data() + src_begin, num_bytes);
-
-        for (size_t row = range.start; row < range.start + range.length; ++row)
-            offsets.push_back(old_chars_size + (src.offsets[row] - src_begin));
-    }
-}
-
 void ColumnString::insertFromEither(
     const IColumn & src_true_, bool src_true_is_const, const IColumn & src_false_, bool src_false_is_const, IColumn::FilterView condition)
 {

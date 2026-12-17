@@ -77,15 +77,12 @@ public:
 void throwIfInsideTransaction(const MergeTreeTransactionPtr & current, std::string_view operation);
 
 /// Begin the transaction a unique-key write commits under, refusing the query's explicit one.
-/// Its snapshot covers the creation csn of every part in `source_parts`.
-MergeTreeTransactionHolder beginUniqueKeyTransaction(
-    const ContextPtr & context, std::string_view operation, const std::vector<MergeTreeDataPartPtr> & source_parts = {});
+MergeTreeTransactionHolder beginUniqueKeyTransaction(const ContextPtr & context, std::string_view operation);
 
 /// For a caller with no query context that knows the answer -- today only the background merge task,
 /// which is handed the OPTIMIZE query's transaction as a member. Prefer the overload above: it
 /// cannot be passed the wrong transaction.
-MergeTreeTransactionHolder beginUniqueKeyTransaction(
-    const MergeTreeTransactionPtr & current, std::string_view operation, const std::vector<MergeTreeDataPartPtr> & source_parts = {});
+MergeTreeTransactionHolder beginUniqueKeyTransaction(const MergeTreeTransactionPtr & current, std::string_view operation);
 
 class UniqueKeyTxnManager
 {
@@ -106,14 +103,7 @@ public:
     CSN commitTransaction(
         MergeTreeTransactionHolder & transaction, IUniqueKeyCommit & commit);
 
-    /// The creation csn of @part, a part of this table, once a commit still in flight for it has finished.
-    /// Throws SERIALIZATION_ERROR if the creation is not committed.
-    CSN creationCSN(const IMergeTreeDataPart & part);
-
 private:
-    /// Returns once every write that published a part into @partition_id before the call has left its commit.
-    void waitForCommitsInFlight(const String & partition_id);
-
     /// Throws ABORTED if an Active part in @partition_id is unresolved
     void throwIfUnresolvedPart(const String & partition_id, std::string_view kind) const;
 

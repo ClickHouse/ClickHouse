@@ -4,6 +4,8 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
+CLICKHOUSE_CLIENT="${CLICKHOUSE_CLIENT} --enable_database_cluster=1"
+
 # A read through a `Cluster` database must apply the row policy of the current user on the remote
 # server, like a `Distributed` table does. `prefer_localhost_replica = 0` sends the query over the network.
 # `serialize_query_plan = 1` skips row policies on remote server: https://github.com/ClickHouse/ClickHouse/issues/112891

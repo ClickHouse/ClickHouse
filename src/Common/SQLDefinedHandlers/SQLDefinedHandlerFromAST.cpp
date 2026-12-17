@@ -100,9 +100,9 @@ bool statementRequiresMutatingMethod(const IAST & statement)
 {
     if (const auto * create = statement.as<ASTCreateQuery>(); create && create->isTemporary())
         return false;
-    /// `EXECUTE AS <user>` - bare or wrapping a statement - checks the `IMPERSONATE` privilege, which is denied
-    /// under any `readonly` (see `ContextAccess`, `IMPERSONATE` is part of `write_dcl_access`,
-    /// which is part of `not_readonly_flags`). So impersonation can never run over a safe method
+    /// `EXECUTE AS <user>` - bare or wrapping a statement - checks the `IMPERSONATE` privilege, which belongs
+    /// to `ACCESS_MANAGEMENT` and is therefore denied under any `readonly` (see `ContextAccess`,
+    /// `write_dcl_access` is part of `not_readonly_flags`). So impersonation can never run over a safe method
     /// and requires a mutating one, whatever the wrapped statement is. The session-visible effect of the bare
     /// form is additionally fenced off by `statementHasSideEffectsUnderReadonly`.
     if (statement.as<ASTExecuteAsQuery>())
@@ -117,8 +117,6 @@ bool queryRequiresMutatingMethod(const IAST & query)
     const auto statements = getExecutedStatements(query);
     return std::any_of(statements.begin(), statements.end(),
         [](const IAST * statement) { return statementRequiresMutatingMethod(*statement); });
-}
-
 }
 
 /// Whether the query itself reads the HTTP request body as its data.
@@ -145,9 +143,6 @@ bool queryConsumesRequestBody(const IAST & query)
     insert->tryFindInputFunction(input_function);
     return input_function != nullptr;
 }
-
-namespace
-{
 
 /// Whether the query wraps - inside `EXECUTE AS` or `PARALLEL WITH` - a statement that takes the HTTP request
 /// body as its data. Such a handler can never work: both wrappers re-format their statements and run them

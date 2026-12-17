@@ -334,7 +334,7 @@ public:
         if constexpr (!ImplSupportsEscape<Impl>::value)
         {
             if (arguments.size() >= 3)
-                column_start_pos = clampUnsignedIntegerColumnToUInt64(arguments[2].column);
+                column_start_pos = arguments[2].column;
         }
 
         /// Optimization for `Enum` haystacks (https://github.com/ClickHouse/ClickHouse/issues/73114):

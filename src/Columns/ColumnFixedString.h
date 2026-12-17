@@ -179,8 +179,6 @@ public:
     void doInsertRangeFrom(const IColumn & src, size_t start, size_t length) override;
 #endif
 
-    void insertRangesFrom(std::span<const SourceRange> ranges) override;
-
     void insertFromEither(
         const IColumn & src_true,
         bool src_true_is_const,

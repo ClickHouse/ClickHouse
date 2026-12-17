@@ -210,7 +210,6 @@ void StorageObjectStorageConfiguration::initialize(
     {
         configuration_to_initialize.fromNamedCollection(*named_collection, local_context);
         configuration_to_initialize.named_collection_name = *getNamedCollectionName(engine_args);
-        configuration_to_initialize.named_collection = std::move(named_collection);
 
         /// A base-URL setting (e.g. `s3_base`) rewrote a relative URL coming from the named
         /// collection. Materialize the resolved URL back into the engine args as a `url='...'`

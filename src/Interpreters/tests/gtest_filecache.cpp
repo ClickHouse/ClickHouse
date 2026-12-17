@@ -98,7 +98,7 @@ using namespace DB;
 
 static constexpr auto TEST_LOG_LEVEL = "debug";
 
-/// Diagnostics must go through this logger: the root channel is a `ConsoleChannel` that
+/// Diagnostics must go through this logger: the root channel is a `ConsoleChannel(std::cerr)` that
 /// serialises its writers under a static mutex, which a bare `std::cerr <<` would not take.
 /// Must stay lazy: a logger keeps whatever channel the root had when it was created, so one created
 /// before `SetUp` installs the channel silently drops every message.
@@ -420,7 +420,7 @@ public:
 
     static void setupLogs(const std::string & level)
     {
-        Poco::AutoPtr<Poco::ConsoleChannel> channel(new Poco::ConsoleChannel);
+        Poco::AutoPtr<Poco::ConsoleChannel> channel(new Poco::ConsoleChannel(std::cerr));
         Poco::Logger::root().setChannel(channel);
         Poco::Logger::root().setLevel(level);
     }

@@ -651,7 +651,7 @@ bool hasAllTokensInRange(const TextSearchQuery & query, const TextIndexAnalyzer:
 
 }
 
-bool MergeTreeIndexConditionText::mayBeTrueOnGranule(const MergeTreeIndexGranulePtr & idx_granule, const UpdatePartialDisjunctionResultFn & update_partial_disjunction_result_fn) const
+bool MergeTreeIndexConditionText::mayBeTrueOnGranule(MergeTreeIndexGranulePtr idx_granule, const UpdatePartialDisjunctionResultFn & update_partial_disjunction_result_fn) const
 {
     const auto * granule = typeid_cast<const MergeTreeIndexGranuleText *>(idx_granule.get());
     if (!granule)
@@ -958,13 +958,6 @@ VectorWithMemoryTracking<String> MergeTreeIndexConditionText::stringToTokens(std
     return VectorWithMemoryTracking<String>(unique_tokens.begin(), unique_tokens.end());
 }
 
-/// A preprocessor such as `toValidUTF8` can make a needle valid UTF-8, while the scan still matches its raw bytes.
-static bool isValidUTF8Needle(std::string_view raw, std::string_view processed)
-{
-    auto is_valid = [](std::string_view s) { return UTF8::isValidUTF8(reinterpret_cast<const UInt8 *>(s.data()), s.size()); };
-    return is_valid(raw) && is_valid(processed);
-}
-
 VectorWithMemoryTracking<String> MergeTreeIndexConditionText::substringToTokens(const Field & field, bool is_prefix, bool is_suffix) const
 {
     VectorWithMemoryTracking<String> tokens;
@@ -973,7 +966,7 @@ VectorWithMemoryTracking<String> MergeTreeIndexConditionText::substringToTokens(
     const String processed_storage = has_preprocessor ? preprocessor->processConstant(raw) : String{};
     const String & input = has_preprocessor ? processed_storage : raw;
 
-    if (!isValidUTF8Needle(raw, input))
+    if (!UTF8::isValidUTF8(reinterpret_cast<const UInt8 *>(input.data()), input.size()))
         return tokens;
 
     tokenizer->substringToTokens(input.data(), input.size(), tokens, is_prefix, is_suffix);
@@ -1038,7 +1031,7 @@ VectorWithMemoryTracking<String> MergeTreeIndexConditionText::stringLikeToTokens
 
     /// The tokenizer would tokenize such a pattern differently than the scan does and could prune a
     /// granule holding matching rows. No tokens means "cannot prune", as for a pattern like `LIKE '%a%'`.
-    if (likePatternHasUnknownBackslashEscape(pattern) || (tokenizer->requiresValidUTF8() && !isValidUTF8Needle(raw, pattern)))
+    if (likePatternHasUnknownBackslashEscape(pattern))
         return tokens;
 
     tokenizer->stringLikeToTokens(pattern.data(), pattern.size(), tokens);
@@ -1677,17 +1670,6 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
         /// The position increment gap keeps a phrase matched by positions within one `Array` element.
         const bool use_positions = has_positions;
 
-        /// Without positions, the index answers "all tokens exist" and the row-level `hasPhrase` checks adjacency.
-        /// A phrase of exactly one token has no adjacency to check, so it is the same as `hasAllTokens`, which is exact.
-        /// The count is taken before dedup: 'a a' is two tokens and still needs the row-level check.
-        /// Not for a nullable column: the `UInt8` virtual column cannot carry the NULL the predicate returns, which NOT flips to true.
-        const bool column_is_nullable = !index_column_type || isNullableOrLowCardinalityNullable(index_column_type);
-        auto exact_if_single_token = [&](const VectorWithMemoryTracking<String> & phrase_tokens)
-        {
-            if (!use_positions && candidate_for_exact_mode && !column_is_nullable && phrase_tokens.size() == 1)
-                direct_read_mode = TextIndexDirectReadMode::Exact;
-        };
-
         /// An Array phrase carries the tokens verbatim: neither the tokenizer nor the preprocessor applies.
         if (value_field.getType() == Field::Types::Array)
         {
@@ -1704,8 +1686,6 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
 
             if (has_postprocessor)
                 phrase_tokens = postprocessor->processTokens(std::move(phrase_tokens));
-
-            exact_if_single_token(phrase_tokens);
 
             std::set<String> dedup(phrase_tokens.begin(), phrase_tokens.end());
             VectorWithMemoryTracking<String> unique_tokens(dedup.begin(), dedup.end());
@@ -1774,12 +1754,6 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
         /// in Hint mode any false positives are resolved by the row-level filter.
         /// An all-dropped phrase yields empty tokens, i.e. a query that matches nothing (consistent with hasAllTokens).
         auto tokens = stringToTokens(value_field, /*compact=*/ true);
-
-        VectorWithMemoryTracking<String> phrase_tokens;
-        tokenizer->stringToTokens(value.data(), value.size(), phrase_tokens);
-        if (has_postprocessor)
-            phrase_tokens = postprocessor->processTokens(std::move(phrase_tokens));
-        exact_if_single_token(phrase_tokens);
 
         out.function = RPNElement::FUNCTION_HAS_ALL_TOKENS;
         out.text_search_queries.emplace_back(std::make_shared<TextSearchQuery>(function_name, TextSearchMode::All, direct_read_mode, std::move(tokens)));
