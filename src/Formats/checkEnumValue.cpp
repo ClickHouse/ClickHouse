@@ -55,7 +55,7 @@ void checkEnumColumn(const EnumType & type, const IColumn & column, const UInt8 
         }
     }
 
-    /// Pass B, only for an `Enum` with a gap and only when pass A found nothing: a table of the range.
+    /// Pass B, for an `Enum` with a gap: a table of the range.
     const size_t range = static_cast<size_t>(static_cast<Int64>(max_value) - static_cast<Int64>(min_value) + 1);
     if (!suspicious && range != values.size())
     {
@@ -82,7 +82,7 @@ void checkEnumColumn(const EnumType & type, const IColumn & column, const UInt8 
     if (!suspicious)
         return;
 
-    /// Pass C: find the first non-NULL value that is not an element and throw for it, as the text formats do.
+    /// Pass C: throw for the first non-NULL value that is not an element.
     for (size_t i = 0; i < size; ++i)
     {
         if (null_map && null_map[i])
@@ -112,9 +112,8 @@ void checkColumn(const IDataType & type, const IColumn & column, const UInt8 * n
             break;
         case TypeIndex::Nullable:
         {
-            /// Under a NULL the nested column holds a default that need not be an element. A NULL of an outer
-            /// `Nullable(Tuple)` or `Nullable(JSON)` hides the row as well.
-            /// A column without a null map has no NULLs (`SerializationNullable` reads into one while the data has none).
+            /// The nested value under a NULL, own or of an outer `Nullable(Tuple)` or `Nullable(JSON)`, need not be an element.
+            /// A column without a null map has no NULLs.
             const auto & nullable = assert_cast<const ColumnNullable &>(column);
             const UInt8 * nested_null_map = null_map;
             NullMap combined_null_map;
