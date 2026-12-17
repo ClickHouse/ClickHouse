@@ -28,6 +28,7 @@
 #include <Storages/StorageMergeTree.h>
 #include <Common/CurrentThread.h>
 #include <Common/ThreadStatus.h>
+#include <Common/iota.h>
 #include <Common/tests/gtest_global_context.h>
 #include <Common/tests/gtest_global_register.h>
 
@@ -37,7 +38,6 @@
 
 #include <filesystem>
 #include <memory>
-#include <numeric>
 #include <span>
 #include <string>
 #include <vector>
@@ -133,7 +133,7 @@ struct TableFixture
     [[nodiscard]] DataPartPtr addPart(const std::string & part_name, UInt64 first_id, size_t rows) const
     {
         std::vector<UInt64> ids(rows);
-        std::iota(ids.begin(), ids.end(), first_id);
+        iota(ids.data(), rows, first_id);
         return addPart(part_name, ids);
     }
 

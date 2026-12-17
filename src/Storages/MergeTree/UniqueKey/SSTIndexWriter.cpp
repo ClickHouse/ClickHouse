@@ -15,6 +15,7 @@
 #include <Common/Exception.h>
 #include <Common/ProfileEvents.h>
 #include <Common/Stopwatch.h>
+#include <Common/iota.h>
 #include <Common/logger_useful.h>
 #include <IO/HashingWriteBuffer.h>
 #include <IO/WriteBufferFromFileBase.h>
@@ -41,7 +42,6 @@ namespace ProfileEvents
 #include <algorithm>
 #include <cstring>
 #include <limits>
-#include <numeric>
 #include <span>
 #include <string>
 #include <vector>
@@ -649,7 +649,7 @@ SSTIndexWriter::SortedKeys sortKeysFromBlock(
     SSTIndexWriter::SortedKeys keys;
     UniqueKeyEncoding::encodeBlock(uk_columns, permutation, max_encoded_size, keys.encoded);
     keys.part_offsets.resize(num_rows);
-    std::iota(keys.part_offsets.begin(), keys.part_offsets.end(), UInt32{0});
+    iota(keys.part_offsets.data(), num_rows, UInt32{0});
     return keys;
 #else
     (void)block; (void)unique_key_column_names; (void)permutation; (void)max_encoded_size;
