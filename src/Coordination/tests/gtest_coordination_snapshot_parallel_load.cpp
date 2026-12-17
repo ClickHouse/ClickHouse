@@ -446,18 +446,19 @@ TEST_P(CoordinationTestWithCompression, ChunkedSnapshotBrokenIndexFallsBack)
     /// An index with a correct checksum and correct frames, but wrong node counts, can only come
     /// from a broken writer. The chunks are then read in parallel, and the load fails. The LSMT
     /// storage reads every snapshot sequentially, so the index does not matter to it.
-    for (const int moved : {1, -1})
+    for (const bool to_first : {true, false})
     {
         auto broken = copyBuffer(chunked);
         auto broken_index = index;
-        broken_index.chunks[1].nodes += moved;
-        broken_index.chunks[2].nodes -= moved;
+        /// One node moves from one chunk to the other.
+        ++broken_index.chunks[to_first ? 1 : 2].nodes;
+        --broken_index.chunks[to_first ? 2 : 1].nodes;
         broken_index.write(broken);
         EXPECT_EQ(countStreams(broken, ctx, 4).second, 4);
         if (GetParam().use_lsmt_storage)
-            EXPECT_EQ(loadSnapshot(broken, ctx).state, reference.state) << moved;
+            EXPECT_EQ(loadSnapshot(broken, ctx).state, reference.state) << to_first;
         else
-            EXPECT_THROW(loadSnapshot(broken, ctx), DB::Exception) << moved;
+            EXPECT_THROW(loadSnapshot(broken, ctx), DB::Exception) << to_first;
     }
 }
 
