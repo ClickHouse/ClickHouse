@@ -16,6 +16,8 @@ from ci.jobs.scripts.coverage_selection import (
     build_bracket_spans_queries,
     build_candidate_queries,
     build_candidate_query,
+    build_covered_tests_queries,
+    build_snapshot_revisions_query,
     build_selector_smoke_seed_query,
     canonical_coverage_path,
     load_snapshots,
@@ -578,6 +580,218 @@ class Targeting:
 
         return sorted(result)
 
+    @classmethod
+    def merge_queue_master_tests_lookback_hours(cls, config=SELECTION_CONFIG):
+        """How far back `get_merge_queue_master_tests` looks on `master`.
+
+        Every coverage shard used by the selection has an export at most
+        `coverage_max_age_hours` older than the selection cutoff (see
+        `validate_snapshots`), stamped at most `coverage_revision_lag_hours`
+        after the `master` revision it ran on was checked out. That revision had
+        every test merged before it, so a test that landed earlier than this is
+        in the coverage of its shard. `get_master_uncovered_tests_with_info`
+        checks the lag assumption and fails when an export breaks it. The window
+        starts at the time of the config job, a little after the cutoff (the
+        workflow start), so it is widened by the settle time and one more hour.
+        """
+        return (
+            config.coverage_max_age_hours
+            + config.coverage_revision_lag_hours
+            + config.coverage_settle_hours
+            + 1
+        )
+
+    # `master` commits are stored by this many leading characters.
+    MERGE_QUEUE_COMMIT_PREFIX = 12
+
+    @classmethod
+    def get_merge_queue_master_tests(cls, now=None):
+        """The stateless tests that `master` added or changed after the last CI run
+        of the PR in a merge-queue entry, recently enough that the coverage
+        selection may not know them, with the `master` commit of the last change.
+
+        The PR CI ran the full stateless suite on the PR merged into the `master`
+        of that time. A test that landed on `master` later never ran with the PR's
+        code, and until a coverage export of a revision with its current contents
+        records it, the coverage selection of the merge-queue targeted check
+        cannot select it either. So a PR can break it while both sides are green:
+        e.g. https://github.com/ClickHouse/ClickHouse/pull/136067 changed the
+        result of every PromQL query, and
+        `05876_promql_double_exponential_smoothing`, added to `master` by
+        https://github.com/ClickHouse/ClickHouse/pull/135090 after the PR's last
+        CI run, failed on `master` once both were merged.
+
+        The targeted check keeps only those of these tests that no coverage
+        snapshot of a revision with their current contents has recorded (see
+        `get_master_uncovered_tests_with_info`), so the ones the coverage
+        selection can already judge are not rerun for every unrelated PR.
+
+        Runs in the `Config Workflow` job of the merge queue, which unshallows
+        the repository. HEAD is the merge-queue commit: the merge of the queue
+        base (`master` with the entries ahead) and the PR head. The PR CI cannot
+        have been based on a `master` older than the PR head commit, so the tests
+        changed on the first-parent history of the queue base after the PR head
+        commit time are the ones the PR CI may have missed. When the PR has
+        merged `master` since, its merge base bounds the range more tightly, and
+        `merge_queue_master_tests_lookback_hours` bounds it too.
+
+        Returns `{"tests": {test: commit}, "commits": [...], "base": commit,
+        "lookback_bound": bool}`: `commits` are the first-parent commits of the
+        range, newest first, `base` is the commit the range starts after, and
+        `lookback_bound` tells whether the lookback (not the PR CI) bounds it.
+        Commits are abbreviated to `MERGE_QUEUE_COMMIT_PREFIX` characters.
+        """
+        commits = Shell.get_output_or_raise("git rev-list --parents -n 1 HEAD").split()
+        if len(commits) != 3:
+            raise RuntimeError(
+                f"Expected the merge-queue commit to have two parents, got: {commits}"
+            )
+        _, queue_base, pr_head = commits
+        pr_head_time = Shell.get_output_or_raise(f"git log -1 --format=%cI {pr_head}")
+        lookback_hours = cls.merge_queue_master_tests_lookback_hours()
+        since = (
+            (now or datetime.now(timezone.utc)) - timedelta(hours=lookback_hours)
+        ).strftime("%Y-%m-%dT%H:%M:%SZ")
+        base = Shell.get_output_or_raise(f"git merge-base {queue_base} {pr_head}")
+        pr_head_base = Shell.get_output(
+            f"git rev-list -n 1 --first-parent --before={pr_head_time} {queue_base}"
+        )
+        if pr_head_base and Shell.check(
+            f"git merge-base --is-ancestor {base} {pr_head_base}"
+        ):
+            base = pr_head_base
+        lookback_base = Shell.get_output(
+            f"git rev-list -n 1 --first-parent --before={since} {queue_base}"
+        )
+        # Bound by the lookback only when it actually shortens the range.
+        lookback_bound = (
+            bool(lookback_base)
+            and lookback_base != base
+            and Shell.check(f"git merge-base --is-ancestor {base} {lookback_base}")
+        )
+        if lookback_bound:
+            base = lookback_base
+        print(
+            f"Stateless tests changed on master after the PR head {pr_head[:12]} "
+            f"({pr_head_time}) and after {since}: {base[:12]}..{queue_base[:12]}"
+        )
+        # One record per first-parent commit, newest first: `\0<commit>`, then the
+        # files it changed relative to its first parent. Deleted files count too: a
+        # deleted fixture changes the test that reads it, and `tests_from_changed_files`
+        # maps the files of a removed test to nothing.
+        log = Shell.get_output_or_raise(
+            f"git log --first-parent --diff-merges=first-parent --no-renames"
+            f" --diff-filter=AMD --name-only --format=%x00%H {base}..{queue_base}"
+            f" -- tests/queries/0_stateless/"
+        )
+        range_commits = Shell.get_output_or_raise(
+            f"git rev-list --first-parent {base}..{queue_base}"
+        ).split()
+        files_by_commit = {}
+        for record in log.split("\0")[1:]:
+            commit, *files = record.split("\n")
+            files_by_commit[commit.strip()] = [f for f in files if f.strip()]
+        tests = {}
+        for commit in range_commits:
+            for test in cls.tests_from_changed_files(
+                files_by_commit.get(commit, []), verbose=False
+            ):
+                tests.setdefault(test, commit[: cls.MERGE_QUEUE_COMMIT_PREFIX])
+        print(f"Found {len(tests)} tests: {tests}")
+        return {
+            "tests": dict(sorted(tests.items())),
+            "commits": [c[: cls.MERGE_QUEUE_COMMIT_PREFIX] for c in range_commits],
+            "base": base[: cls.MERGE_QUEUE_COMMIT_PREFIX],
+            "lookback_bound": lookback_bound,
+        }
+
+    def get_master_uncovered_tests_with_info(self):
+        """The tests of `get_merge_queue_master_tests`, stored by the `Config
+        Workflow` job of the merge queue, that no coverage snapshot of this
+        selection recorded at a `master` revision with their current contents.
+
+        Fail-close: when the coverage snapshots are unhealthy or stale, or an
+        export breaks the `coverage_revision_lag_hours` assumption, the
+        selection fails as it does for a PR with changed source lines, even if
+        the PR itself has none: it cannot tell which tests coverage knows.
+        """
+        data = self.info.get_kv_data()["merge_queue_master_tests"]
+        tests = data["tests"]
+        uncovered = sorted(tests)
+        # With the range bound by the PR CI and no tests in it, there is nothing to
+        # judge. With the range bound by the lookback, the coverage must account for
+        # the history before it even when no test changed inside it.
+        if tests or data["lookback_bound"]:
+            order = {commit: i for i, commit in enumerate(data["commits"])}
+            snapshots = self.coverage_snapshots()
+            revisions = {
+                (row["observed_at"], row["snapshot_check_name"]): row["commit_sha"][
+                    : self.MERGE_QUEUE_COMMIT_PREFIX
+                ]
+                for row in self._query_rows(
+                    [build_snapshot_revisions_query(snapshots, self.config)]
+                )[0]
+            }
+            self.selection_diagnostics["snapshot_revisions"] = [
+                {"observed_at": t, "check_name": n, "commit": c}
+                for (t, n), c in sorted(revisions.items())
+            ]
+            if data["lookback_bound"]:
+                # A test that landed before the window must be in the coverage of
+                # its shard: the newest export of every shard must have run on the
+                # commit the window starts after or on a commit inside it.
+                newest = {}
+                for snapshot in snapshots:
+                    key = (snapshot["check_start_time"], snapshot["check_name"])
+                    newest[snapshot["check_name"]] = max(
+                        newest.get(snapshot["check_name"], key), key
+                    )
+                stale = {
+                    name: revisions.get(key, "")
+                    for name, key in newest.items()
+                    if revisions.get(key, "") not in order
+                    and revisions.get(key, "") != data["base"]
+                }
+                if stale:
+                    raise ValueError(
+                        "The newest coverage export of these shards ran on a revision "
+                        "older than the window of tests changed on master, or its job "
+                        f"was not found (coverage_revision_lag_hours): {stale}"
+                    )
+            if tests:
+                names = [self.selection_test_name(test).rstrip(".") for test in tests]
+                rows, _ = self._query_rows(
+                    build_covered_tests_queries(names, snapshots, self.config)
+                )
+                covered = set()
+                for row in rows:
+                    test = self.selection_test_name(row["test_name"])
+                    revision = revisions.get((row["observed_at"], row["check_name"]), "")
+                    # Commits are newest first: the snapshot ran on the commit of the
+                    # test's last change or a later one.
+                    if (
+                        test in tests
+                        and revision in order
+                        and order[revision] <= order[tests[test]]
+                    ):
+                        covered.add(test)
+                uncovered = [test for test in sorted(tests) if test not in covered]
+        self.selection_diagnostics["master_tests"] = {
+            "changed_on_master": tests,
+            "uncovered": uncovered,
+        }
+        info = (
+            f"Found {len(tests)} tests changed on master since the PR CI, "
+            f"{len(uncovered)} of them without coverage of their current version:\n"
+        )
+        for test in uncovered[:200]:
+            info += f" - {test}\n"
+        return uncovered, Result(
+            name="tests changed on master without coverage",
+            status=Result.Status.OK,
+            info=info,
+        )
+
     def get_previously_failed_tests(self):
         assert self.job_type, "Unsupported job type"
         assert (
@@ -1137,6 +1351,10 @@ class Targeting:
         if not self.info.is_merge_queue_event:
             failed, result = self.get_previously_failed_tests_with_info(strict=True)
             results.append(result)
+        master_uncovered = []
+        if self.info.is_merge_queue_event and self.job_type == self.STATELESS_JOB_TYPE:
+            master_uncovered, result = self.get_master_uncovered_tests_with_info()
+            results.append(result)
         _, result = self.get_most_relevant_tests()
         candidates = self._coverage_candidates
         results.append(result)
@@ -1146,7 +1364,12 @@ class Targeting:
             else lambda test: test
         )
         selection = protect_selection(
-            changed, failed, candidates, normalize, self.config
+            changed,
+            failed,
+            candidates,
+            normalize,
+            self.config,
+            master_uncovered=master_uncovered,
         )
         self.selection_diagnostics.update(
             {
