@@ -9,7 +9,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 dir="${CLICKHOUSE_TMP}/${CLICKHOUSE_TEST_UNIQUE_NAME}"
 rm -rf "$dir"
-mkdir -p "$dir/merge" "$dir/merge_uint" "$dir/fpc" "$dir/two_cases" "$dir/nested"
+mkdir -p "$dir/merge" "$dir/merge_uint" "$dir/fpc" "$dir/two_cases" "$dir/nested" "$dir/zstd_last" "$dir/many_cases"
 
 settings="min_bytes_for_wide_part = 0, enable_adaptive_codec_selection = 0, ratio_of_defaults_for_sparse_serialization = 1, serialization_info_version = 'with_types', string_serialization_version = 'with_size_stream', nullable_serialization_version = 'basic', auto_statistics_types = 'basic, uniq_v2'"
 
@@ -92,5 +92,35 @@ $CLICKHOUSE_LOCAL --path "$dir/nested" --query "
     SELECT default_compression_codec FROM system.parts WHERE database = currentDatabase() AND table = 't' AND active;
     SELECT count(), sum(i), sum(f), sum(length(s)) FROM t;
 "
+
+echo '-- FPC case then zstd case: the zstd case is used for every column'
+$CLICKHOUSE_LOCAL --path "$dir/zstd_last" --query "
+    CREATE TABLE t (f Float64, s String) ENGINE = MergeTree ORDER BY tuple() SETTINGS ${settings};
+    INSERT INTO t SELECT number / 4, toString(number) FROM numbers(10);
+    SELECT default_compression_codec FROM system.parts WHERE database = currentDatabase() AND table = 't' AND active;
+    SELECT column, substream, mapKeys(codec_block_counts) FROM mergeTreeCodecBlockCounts(currentDatabase(), t) ORDER BY column, substream;
+" -- --compression=1 --compression.case.method=FPC --compression.case[1].method=zstd --compression.case[1].level=1
+
+echo '-- 512 matching Delta cases: one FirstApplicable, and the part is loaded after a restart'
+many_cases=(--compression=1 --compression.case.method=Delta)
+for i in {1..511}; do
+    many_cases+=("--compression.case[$i].method=Delta")
+done
+$CLICKHOUSE_LOCAL --path "$dir/many_cases" --query "
+    CREATE TABLE t (x Int64) ENGINE = MergeTree ORDER BY x;
+    INSERT INTO t VALUES (1);
+    SELECT countSubstrings(default_compression_codec, 'FirstApplicable'), countSubstrings(default_compression_codec, 'Delta'),
+        endsWith(default_compression_codec, 'Delta, LZ4)')
+    FROM system.parts WHERE database = currentDatabase() AND table = 't' AND active;
+" -- "${many_cases[@]}"
+$CLICKHOUSE_LOCAL --path "$dir/many_cases" --query "
+    SELECT count(), sum(x) FROM t;
+    SELECT count() FROM system.detached_parts WHERE database = currentDatabase() AND table = 't';
+" -- "${many_cases[@]}"
+# The method byte of the first block of the part and its first payload byte, which is the width of `Delta`.
+part_path=$($CLICKHOUSE_LOCAL --path "$dir/many_cases" --query "SELECT path FROM system.parts WHERE database = currentDatabase() AND table = 't' AND active")
+$CLICKHOUSE_LOCAL --query "
+    SELECT reinterpretAsUInt8(substring(raw_blob, 17, 1)), reinterpretAsUInt8(substring(raw_blob, 26, 1))
+    FROM file('${part_path%/}/*.bin', RawBLOB)"
 
 rm -rf "$dir"

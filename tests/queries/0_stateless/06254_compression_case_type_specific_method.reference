@@ -44,10 +44,20 @@ s	s	['ZSTD']
 s	s.size	['ZSTD']
 10	11.25	10
 -- T64 case then FPC case: each column uses the last matching case that applies to its type
-FirstApplicable(FPC, FirstApplicable(T64, LZ4))
+FirstApplicable(FPC, T64, LZ4)
 f	f	['FPC']
 i	i	['T64']
 s	s	['LZ4']
 s	s.size	['LZ4']
-FirstApplicable(FPC, FirstApplicable(T64, LZ4))
+FirstApplicable(FPC, T64, LZ4)
 10	45	11.25	10
+-- FPC case then zstd case: the zstd case is used for every column
+ZSTD(1)
+f	f	['ZSTD']
+s	s	['ZSTD']
+s	s.size	['ZSTD']
+-- 512 matching Delta cases: one FirstApplicable, and the part is loaded after a restart
+1	512	1
+1	1
+0
+146	8
