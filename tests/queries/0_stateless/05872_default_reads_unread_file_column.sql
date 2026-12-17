@@ -18,6 +18,16 @@ SELECT external FROM file(currentDatabase() || '/external.csv', CSV, 'external U
 SELECT next FROM url('http://localhost:11111/test/' || currentDatabase() || '/external.jsonl', JSONEachRow, 'id UInt32 DEFAULT 5, next UInt32 DEFAULT id + 1');
 SELECT next FROM s3(s3_conn, filename = currentDatabase() || '/external.jsonl', format = JSONEachRow, structure = 'id UInt32 DEFAULT 5, next UInt32 DEFAULT id + 1');
 
+-- A name that an alias in the default stands for is not an input: `x` is not read, so its value does not have to parse.
+INSERT INTO FUNCTION file(currentDatabase() || '/alias.jsonl', LineAsString, 's String') SETTINGS engine_file_truncate_on_insert = 1 VALUES ('{"x":"bad"}'), ('{"x":7}');
+SELECT d FROM file(currentDatabase() || '/alias.jsonl', JSONEachRow, 'x UInt32, d UInt32 DEFAULT (1 AS x) + x') SETTINGS input_format_allow_errors_num = 1;
+SELECT d FROM file(currentDatabase() || '/alias.jsonl', JSONEachRow, 'x UInt32, d UInt32 DEFAULT arraySum(arrayMap(v -> (v AS x, x).2, [1]))') SETTINGS input_format_allow_errors_num = 1;
+SELECT d FROM file(currentDatabase() || '/alias.jsonl', JSONEachRow, 'x UInt32, d UInt32 DEFAULT (arraySum(arrayMap(v -> (v AS x, x).2, [1])) AS x) + x') SETTINGS input_format_allow_errors_num = 1;
+-- The column is still an input inside the definition of its alias, outside the lambda that defines it, and with `prefer_column_name_to_alias`.
+SELECT next FROM file(currentDatabase() || '/external.jsonl', JSONEachRow, 'external UInt32, next UInt32 DEFAULT (external + 1 AS external)');
+SELECT next FROM file(currentDatabase() || '/external.jsonl', JSONEachRow, 'external UInt32, next UInt32 DEFAULT arrayMap(v -> (v AS external), [1])[1] + external');
+SELECT next FROM file(currentDatabase() || '/external.jsonl', JSONEachRow, 'external UInt32, next UInt32 DEFAULT (10 AS external) + external') SETTINGS prefer_column_name_to_alias = 1;
+
 -- Parquet reads tuple elements on their own.
 SELECT next FROM file(currentDatabase() || '/external.parquet', Parquet, 'external UInt32, t Tuple(x UInt32), next UInt32 DEFAULT t.x + external');
 SELECT next FROM file(currentDatabase() || '/external.parquet', Parquet, 'external UInt32, t Tuple(x UInt32) DEFAULT tuple(0), next UInt32 DEFAULT t.x + 1');

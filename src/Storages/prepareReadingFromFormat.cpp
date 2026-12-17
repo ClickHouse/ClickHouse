@@ -12,9 +12,13 @@
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ExpressionActions.h>
+#include <Interpreters/IdentifierSemantic.h>
 #include <Interpreters/RequiredSourceColumnsVisitor.h>
 #include <Interpreters/inplaceBlockConversions.h>
 #include <Interpreters/DatabaseCatalog.h>
+#include <Parsers/ASTFunction.h>
+#include <Parsers/ASTIdentifier.h>
+#include <Parsers/ASTSubquery.h>
 #include <Storages/IStorage.h>
 #include <Storages/SelectQueryInfo.h>
 #include <Storages/VirtualColumnUtils.h>
@@ -47,6 +51,7 @@ namespace Setting
 {
     extern const SettingsBool analyzer_compatibility_allow_compound_identifiers_in_unflatten_nested;
     extern const SettingsBool enable_parsing_to_custom_serialization;
+    extern const SettingsBool prefer_column_name_to_alias;
 }
 
 namespace
@@ -59,12 +64,76 @@ bool isSameOrNestedColumn(const String & lhs, const String & rhs)
     return lhs == rhs || is_nested_in(lhs, rhs) || is_nested_in(rhs, lhs);
 }
 
-NameSet getDefaultInputs(const ASTPtr & default_expression)
+struct DefaultInputsScope
 {
-    RequiredSourceColumnsVisitor::Data columns_context;
-    auto expression = default_expression->clone();
-    RequiredSourceColumnsVisitor(columns_context).visit(expression);
-    return columns_context.requiredColumns();
+    NameSet lambda_arguments;
+    NameSet aliases;
+    /// Inside its definition an alias does not hide the column.
+    NameSet defining;
+};
+
+/// A lambda body is a scope of its own.
+void collectAliasesOfScope(const IAST & ast, NameSet & aliases)
+{
+    if (auto alias = ast.tryGetAlias(); !alias.empty())
+        aliases.insert(alias);
+    const auto * function = ast.as<ASTFunction>();
+    if ((function && function->name == "lambda") || ast.as<ASTSubquery>())
+        return;
+    for (const auto & child : ast.children)
+        collectAliasesOfScope(*child, aliases);
+}
+
+void collectDefaultInputs(const IAST & ast, std::vector<DefaultInputsScope> & scopes, bool aliases_hide_columns, NameSet & inputs)
+{
+    if (ast.as<ASTSubquery>())
+        return;
+    const size_t scope_index = scopes.size() - 1;
+    const String alias = ast.tryGetAlias();
+    const bool defines = !alias.empty() && scopes[scope_index].defining.insert(alias).second;
+    SCOPE_EXIT({ if (defines) scopes[scope_index].defining.erase(alias); });
+
+    if (const auto * identifier = ast.as<ASTIdentifier>())
+    {
+        auto name = IdentifierSemantic::getColumnName(*identifier);
+        if (!name)
+            return;
+        /// As in the analyzer, an alias hides a column of its name or of its first part.
+        auto hidden = [&](const String & part)
+        {
+            return std::ranges::any_of(scopes, [&](const DefaultInputsScope & scope)
+                { return scope.lambda_arguments.contains(part) || (scope.aliases.contains(part) && !scope.defining.contains(part)); });
+        };
+        if (!hidden(*name) && (identifier->name_parts.empty() || !hidden(identifier->name_parts.front())))
+            inputs.insert(*name);
+        return;
+    }
+    if (const auto * function = ast.as<ASTFunction>(); function && function->name == "lambda")
+    {
+        DefaultInputsScope scope;
+        for (auto & argument : RequiredSourceColumnsMatcher::extractNamesFromLambda(*function))
+            scope.lambda_arguments.insert(std::move(argument));
+        const auto & body = function->arguments->children[1];
+        if (aliases_hide_columns)
+            collectAliasesOfScope(*body, scope.aliases);
+        scopes.push_back(std::move(scope));
+        collectDefaultInputs(*body, scopes, aliases_hide_columns, inputs);
+        scopes.pop_back();
+        return;
+    }
+    for (const auto & child : ast.children)
+        collectDefaultInputs(*child, scopes, aliases_hide_columns, inputs);
+}
+
+/// With `prefer_column_name_to_alias` the analyzer resolves a column before an alias of its name.
+NameSet getDefaultInputs(const ASTPtr & default_expression, bool prefer_column_name_to_alias)
+{
+    std::vector<DefaultInputsScope> scopes(1);
+    if (!prefer_column_name_to_alias)
+        collectAliasesOfScope(*default_expression, scopes.front().aliases);
+    NameSet inputs;
+    collectDefaultInputs(*default_expression, scopes, !prefer_column_name_to_alias, inputs);
+    return inputs;
 }
 
 /// An input of a default is a column, a subcolumn, or a flattened `Nested`.
@@ -103,7 +172,8 @@ void addFileColumnsReadByDefaults(
     const ColumnsDescription & storage_columns,
     const NamesAndTypesList & file_columns,
     const UnorderedMapWithMemoryTracking<std::string, DataTypePtr> & hive_partition_columns,
-    bool allow_compound)
+    bool allow_compound,
+    bool prefer_column_name_to_alias)
 {
     NameSet names;
     for (const auto & column : columns)
@@ -127,7 +197,7 @@ void addFileColumnsReadByDefaults(
                 columns.push_back(storage_columns.getPhysical(storage_name));
             continue;
         }
-        for (const auto & input : getDefaultInputs(column_default->expression))
+        for (const auto & input : getDefaultInputs(column_default->expression, prefer_column_name_to_alias))
             for (const auto & input_column : getColumnsOfDefaultInput(storage_columns, input, allow_compound))
                 if (is_file_column(input_column.getNameInStorage()) && names.insert(input_column.name).second)
                     columns.push_back(input_column);
@@ -160,7 +230,7 @@ void setMapColumnsReadByOneSide(ReadFromFormatInfo & info, const ColumnsDescript
         {
             if (!column_default.expression)
                 continue;
-            for (const auto & input : getDefaultInputs(column_default.expression))
+            for (const auto & input : getDefaultInputs(column_default.expression, info.prefer_column_name_to_alias))
                 read_by_default |= isSameOrNestedColumn(name, input);
         }
         if (read_by_default)
@@ -188,6 +258,7 @@ ReadFromFormatInfo prepareReadingFromFormat(
         hive_parameters.file_columns.empty() ? storage_snapshot->metadata->getColumns().getAllPhysical() : hive_parameters.file_columns;
     ReadFromFormatInfo info;
     info.allow_compound_nested_members = context->getSettingsRef()[Setting::analyzer_compatibility_allow_compound_identifiers_in_unflatten_nested];
+    info.prefer_column_name_to_alias = context->getSettingsRef()[Setting::prefer_column_name_to_alias];
     /// Collect requested virtual columns and remove them from requested columns.
     Strings columns_to_read;
     for (const auto & column_name : requested_columns)
@@ -227,7 +298,8 @@ ReadFromFormatInfo prepareReadingFromFormat(
         if (defaults_for_omitted_fields)
             addFileColumnsReadByDefaults(
                 info.requested_columns, storage_snapshot->metadata->getColumns(), columns_in_data_file,
-                hive_parameters.hive_partition_columns_to_read_from_file_path_map, info.allow_compound_nested_members);
+                hive_parameters.hive_partition_columns_to_read_from_file_path_map, info.allow_compound_nested_members,
+                info.prefer_column_name_to_alias);
 
         if (supports_tuple_elements)
         {
@@ -286,7 +358,7 @@ ReadFromFormatInfo prepareReadingFromFormat(
             to_visit.pop_back();
             if (!column_default)
                 continue;
-            for (const auto & input : getDefaultInputs(column_default->expression))
+            for (const auto & input : getDefaultInputs(column_default->expression, info.prefer_column_name_to_alias))
                 for (const auto & column : getColumnsOfDefaultInput(storage_snapshot->metadata->getColumns(), input, info.allow_compound_nested_members))
                     if (needed.insert(column.getNameInStorage()).second)
                         to_visit.push_back(column.getNameInStorage());
@@ -327,7 +399,7 @@ ReadFromFormatInfo prepareReadingFromFormat(
     {
         if (!column_default.expression)
             continue;
-        for (const auto & input : getDefaultInputs(column_default.expression))
+        for (const auto & input : getDefaultInputs(column_default.expression, info.prefer_column_name_to_alias))
         {
             for (const auto & column : getColumnsOfDefaultInput(storage_snapshot->metadata->getColumns(), input, info.allow_compound_nested_members))
             {
@@ -520,7 +592,7 @@ ReadFromFormatInfo updateFormatPrewhereInfo(const ReadFromFormatInfo & info, con
     {
         if (!column.default_desc.expression)
             continue;
-        for (const auto & input : getDefaultInputs(column.default_desc.expression))
+        for (const auto & input : getDefaultInputs(column.default_desc.expression, info.prefer_column_name_to_alias))
         {
             for (const auto & input_column : getColumnsOfDefaultInput(info.columns_description, input, info.allow_compound_nested_members))
             {
@@ -566,6 +638,7 @@ ReadFromFormatInfo updateFormatPrewhereInfo(const ReadFromFormatInfo & info, con
     new_info.hive_partition_columns_read_by_defaults = info.hive_partition_columns_read_by_defaults;
     new_info.unread_inputs_of_defaults = info.unread_inputs_of_defaults;
     new_info.allow_compound_nested_members = info.allow_compound_nested_members;
+    new_info.prefer_column_name_to_alias = info.prefer_column_name_to_alias;
     for (const auto & column_from_file_path : new_info.hive_partition_columns_to_read_from_file_path)
         new_info.source_header.insert({column_from_file_path.type->createColumn(), column_from_file_path.type, column_from_file_path.name});
 
@@ -672,7 +745,7 @@ bool ReadFromFormatInfo::defaultsDependOnTheirBlock(const ContextPtr & context) 
 
         /// A default over an unread column cannot be computed from the block.
         if (!unread_inputs_of_defaults.empty()
-            && std::ranges::any_of(getDefaultInputs(column.default_desc.expression), [&](const String & input) { return unread_inputs_of_defaults.contains(input); }))
+            && std::ranges::any_of(getDefaultInputs(column.default_desc.expression, prefer_column_name_to_alias), [&](const String & input) { return unread_inputs_of_defaults.contains(input); }))
             continue;
 
         Block available;
@@ -1046,7 +1119,7 @@ std::optional<ReadFromFormatInfo> splitLazilyReadColumnsFromFormatInfo(ReadFromF
     auto default_expression_inputs = [&](const String & name)
     {
         NameSet inputs;
-        for (const auto & input : getDefaultInputs(column_defaults.at(name).expression))
+        for (const auto & input : getDefaultInputs(column_defaults.at(name).expression, info.prefer_column_name_to_alias))
         {
             auto input_columns = getColumnsOfDefaultInput(info.columns_description, input, info.allow_compound_nested_members);
             if (input_columns.empty())
