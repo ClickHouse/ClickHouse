@@ -3586,7 +3586,8 @@ ReadFromMergeTree::AnalysisResultPtr ReadFromMergeTree::selectRangesToRead(bool 
         skip_ranges_analysis,
         /*report_index_usage=*/true,
         /*stop_at_first_match=*/false,
-        index_analysis_done_by_coordinator);
+        index_analysis_done_by_coordinator,
+        isWeighedByWhatIf());
 
     /// After the row-limit checks above; like them, the analysis totals count the rows before deletes.
     if (const auto * uk_read_snapshot = tryGetDeleteBitmapSnapshot(*storage_snapshot))
@@ -3623,7 +3624,9 @@ ReadFromMergeTree::AnalysisResultPtr ReadFromMergeTree::selectRangesToReadForEst
         /*check_row_limits=*/false,
         /*skip_ranges_analysis=*/false,
         /*report_index_usage=*/false,
-        /*stop_at_first_match=*/false);
+        /*stop_at_first_match=*/false,
+        /*index_analysis_already_done=*/false,
+        isWeighedByWhatIf());
     return analyzed_result_for_estimation_ptr;
 }
 
@@ -3656,7 +3659,9 @@ ReadFromMergeTree::AnalysisResultPtr ReadFromMergeTree::selectRangesToReadApplyi
         /*check_row_limits=*/true,
         /*skip_ranges_analysis=*/false,
         /*report_index_usage=*/false,
-        /*stop_at_first_match=*/false);
+        /*stop_at_first_match=*/false,
+        /*index_analysis_already_done=*/false,
+        isWeighedByWhatIf());
 
     /// The analysis above records in `indexes` that they are not applied on reading, which is still so for this read.
     indexes->use_skip_indexes_on_data_read = true;
@@ -4445,7 +4450,8 @@ ReadFromMergeTree::AnalysisResultPtr ReadFromMergeTree::selectRangesToRead(
     bool skip_ranges_analysis,
     bool report_index_usage,
     bool stop_at_first_match,
-    bool index_analysis_already_done)
+    bool index_analysis_already_done,
+    bool weighed_by_whatif)
 {
     ProfileEvents::increment(ProfileEvents::IndexAnalysisRounds);
 
@@ -4589,7 +4595,7 @@ ReadFromMergeTree::AnalysisResultPtr ReadFromMergeTree::selectRangesToRead(
     /// compute exact counts from the primary key without reading data, so the max_rows_to_read limit
     /// on the full table scan should not cause an immediate failure.
     bool projection_parts_exist = std::any_of(res_parts.begin(), res_parts.end(), [](const auto & part) { return part.data_part->isProjectionPart(); });
-    bool has_projections = metadata_snapshot->hasProjections() || projection_parts_exist || find_exact_ranges;
+    bool has_projections = metadata_snapshot->hasProjections() || projection_parts_exist || find_exact_ranges || weighed_by_whatif;
     bool support_projection_optimization = settings[Setting::parallel_replicas_support_projection] && (has_projections || find_exact_ranges);
 
     auto reader_settings = MergeTreeReaderSettings::createForQuery(context_, *data_settings_, query_info_);

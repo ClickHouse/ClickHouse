@@ -409,6 +409,9 @@ WhatIfResult estimateHypotheticalObjects(
         interpreter.applyDistributedPlanFallbackIfNeeded();
         plan_context = interpreter.getContext();
         plan = std::move(interpreter).extractQueryPlan();
+        /// the row limit of the query bounds what the estimates read, it must not fail the analysis of the baseline
+        for (auto * baseline_read : collectReadSteps(plan.getRootNode()))
+            baseline_read->setWhatIfBaseline();
     }
 
     /// each plan of the statement runs an `IN` subquery only if no earlier plan built its set
