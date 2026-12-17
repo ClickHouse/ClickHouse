@@ -3769,7 +3769,6 @@ template <typename LeftColumnType, typename A, typename B>
                 }
                 else if constexpr (op_is_prunable_int_div)
                 {
-                    /// See `op_is_prunable_int_div`: an unsigned operand of a mixed-sign pair becomes the signed type of twice its size.
                     constexpr bool mixed_sign = is_signed_v<T0> != is_signed_v<T1>;
                     using SafeT0 = std::conditional_t<mixed_sign && is_unsigned_v<T0>, typename NumberTraits::Construct<true, false, 2 * sizeof(T0)>::Type, T0>;
                     using SafeT1 = std::conditional_t<mixed_sign && is_unsigned_v<T1>, typename NumberTraits::Construct<true, false, 2 * sizeof(T1)>::Type, T1>;
@@ -4985,10 +4984,9 @@ public:
         return (*castColumn(argument, to))[0];
     }
 
-    /// `intDiv` of an unsigned `x` by a signed constant of 1 or -1 has a signed result of the width of `x`, so with
-    /// `D = 2^(width - 1)` the quotient jumps from `D - 1` to `-D` between `x = D - 1` and `D` for 1, and from `-D` to
-    /// `D - 1` between `x = D` and `D + 1` for -1. Returns true when [left_point, right_point] holds both sides of the
-    /// jump; a null endpoint is unbounded, i.e. the limit of the unsigned domain. `arg_type` is the unsigned type of `x`.
+    /// `intDiv` of an unsigned `x` by a signed constant 1 or -1 has a signed result of the width of `x`, so with
+    /// `D = 2^(width - 1)` it jumps between `x = D - 1` and `D` (by 1) or between `x = D` and `D + 1` (by -1).
+    /// Returns true when [left_point, right_point] holds both sides of the jump; a null endpoint is unbounded.
     static bool intDivRangeCrossesSignedWrap(
         const DataTypePtr & arg_type, bool is_divisor_positive, const Field & left_point, const Field & right_point)
     {
