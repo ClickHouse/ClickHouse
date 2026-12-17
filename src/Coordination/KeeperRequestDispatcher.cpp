@@ -598,8 +598,7 @@ void KeeperRequestDispatcher::recreateStreamWithBackoff()
 
     if (stream)
     {
-        /// Read after opening, so it is not below the stream's term: a higher value only delays the early drop.
-        stream_term = server->raft_instance->get_term();
+        stream_term = stream->get_term();
         LOG_INFO(log, "Created append stream for term {}", stream_term);
     }
     else

@@ -197,22 +197,16 @@ void KeeperRequestDispatcherOld::onCommit(const KeeperRequestForSession & reques
                 });
         }
 
-        if (server->isLeaderAlive())
-        {
-            ProfileEvents::increment(ProfileEvents::KeeperReadBatchCount);
-            ProfileEvents::increment(ProfileEvents::KeeperReadBatchTotalRequests, pending_reads.size());
+        /// The committed write shows this node is up to date, so its reads need no live leader, as in the new dispatcher.
+        ProfileEvents::increment(ProfileEvents::KeeperReadBatchCount);
+        ProfileEvents::increment(ProfileEvents::KeeperReadBatchTotalRequests, pending_reads.size());
 
-            using namespace std::chrono;
-            auto now_ms = duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count();
-            for (auto & r : pending_reads)
-                r.time = now_ms;
+        using namespace std::chrono;
+        auto now_ms = duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count();
+        for (auto & r : pending_reads)
+            r.time = now_ms;
 
-            server->putLocalReadRequests(pending_reads);
-        }
-        else
-        {
-            addErrorResponses(pending_reads, Coordination::Error::ZCONNECTIONLOSS, /*may_have_dependent_reads=*/ false);
-        }
+        server->putLocalReadRequests(pending_reads);
     }
 
     /// When Close commits, remove the session from `live_sessions` so that
