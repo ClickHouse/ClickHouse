@@ -137,10 +137,13 @@ MergeTreeTransactionHolder beginUniqueKeyTransaction(
     for (const auto & part : source_parts)
         sources_csn = std::max(sources_csn, part->storage.uniqueKeyTxnManager().creationCSN(*part));
     if (!manager.waitForCSNLoaded(sources_csn))
+    {
         CurrentThread::checkIfNotCancelled();
+        throw Exception(ErrorCodes::ABORTED, "{} on a UNIQUE KEY table is aborted: the server is shutting down", operation);
+    }
 
     auto txn = manager.beginTransaction();
-    chassert(txn->getSnapshot() >= sources_csn || manager.isShuttingDown(),
+    chassert(txn->getSnapshot() >= sources_csn,
         fmt::format("snapshot {}, newest source csn {}", txn->getSnapshot(), sources_csn));
     return MergeTreeTransactionHolder(txn, /*autocommit=*/false);
 }

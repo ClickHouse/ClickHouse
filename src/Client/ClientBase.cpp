@@ -3,6 +3,7 @@
 #include "config.h"
 
 #include <Client/ClientBase.h>
+#include <Client/Autocomplete.h>
 #include <Client/ClientBaseHelpers.h>
 #include <Client/ClientSlashCommands.h>
 #include <Client/InternalTextLogs.h>
@@ -23,7 +24,6 @@
 #include <Client/AI/AIPrompts.h>
 #include <Client/AI/AIProviderSetup.h>
 #include <Client/AI/AIQueryValidation.h>
-#include <IO/WriteBufferSanitizingTerminalOutput.h>
 #endif
 
 #include <Core/Block.h>
@@ -57,6 +57,7 @@
 #include <Parsers/Lexer.h>
 #include <Parsers/parseQuery.h>
 #include <Parsers/ParserQuery.h>
+#include <Parsers/hideSecretsInUnparsedQuery.h>
 #include <Parsers/ASTFromJSON.h>
 #include <Parsers/IAST.h>
 #include <Parsers/ASTInsertQuery.h>
@@ -1412,33 +1413,6 @@ try
         if (has_vertical_output_suffix)
             current_format = "Vertical";
 
-#if USE_CLIENT_AI
-        /// The result of a query that the AI agent runs without asking the user is chosen by the
-        /// model, which the data it reads can prompt-inject, and the formats write the bytes of a
-        /// value to the terminal as they are - `RawBLOB` and `TSVRaw` without any escaping, and
-        /// even the `Pretty` formats keep `ESC`, so that the data can carry a visualization. So no
-        /// control character of the data of such a query may reach the terminal (`INTO OUTFILE` is
-        /// not allowed for it, so the output is the terminal or the pager), while the result has
-        /// to look like the result of the same query typed by the user.
-        ///
-        /// The `Pretty` formats and `Vertical`, which are what the user sees unless a format is
-        /// asked for, make the control characters of the values and of the names visible by
-        /// themselves when told so, and keep their own escape sequences: the colors and the
-        /// redrawing of the glued chunks. The output of every other format goes through a buffer
-        /// that makes every control character visible. It would do so to the escape sequences of
-        /// a format as well, so they are turned off for these formats. Both are done only on the
-        /// client, where the output is formatted, so the server does not see a changed setting,
-        /// which a `readonly = 1` session would reject.
-        const bool output_is_not_trusted = ai_running_unconfirmed_query && !select_into_file;
-        const bool format_sanitizes_data
-            = output_is_not_trusted && FormatFactory::instance().checkIfOutputFormatSanitizesDataForTerminal(current_format);
-        if (output_is_not_trusted && !format_sanitizes_data)
-        {
-            sanitizing_out_buf = std::make_unique<WriteBufferSanitizingTerminalOutput>(*out_buf);
-            out_buf = sanitizing_out_buf.get();
-        }
-#endif
-
         bool logs_into_stdout = server_logs_file == "-";
         bool extras_into_stdout = need_render_progress || logs_into_stdout;
         bool select_only_into_file = select_into_file && !select_into_file_and_stdout;
@@ -1451,17 +1425,6 @@ try
 
         auto format_settings = getFormatSettings(client_context);
         format_settings.is_writing_to_terminal = stdout_is_a_tty && !select_into_file;
-#if USE_CLIENT_AI
-        if (format_sanitizes_data)
-        {
-            format_settings.sanitize_data_for_terminal = true;
-        }
-        else if (output_is_not_trusted)
-        {
-            format_settings.pretty.color = 0;
-            format_settings.pretty.glue_chunks = 0;
-        }
-#endif
 
         /// If the result is written to a terminal that does not support UTF-8 (e.g. with LANG=C),
         /// fall back to ASCII for the Pretty formats. Otherwise Unicode box-drawing characters
@@ -1481,6 +1444,7 @@ try
         {
             format_settings.pretty.squash_consecutive_ms = 0;
             format_settings.pretty.squash_max_wait_ms = 0;
+            format_settings.pretty.max_rows = std::numeric_limits<UInt64>::max();
         }
 
         if (!non_empty_appended_file.empty()
@@ -1540,10 +1504,6 @@ catch (...)
     if (out_file_buf)
         out_file_buf->cancel();
     out_file_buf.reset();
-
-    if (sanitizing_out_buf)
-        sanitizing_out_buf->cancel();
-    sanitizing_out_buf.reset();
 
     if (std_out_wrapper)
         std_out_wrapper->cancel();
@@ -2782,16 +2742,6 @@ void ClientBase::resetOutput()
     }
     out_file_buf.reset();
 
-    /// It wraps `std_out_wrapper` too, and `out_file_buf` wraps it.
-    if (sanitizing_out_buf)
-    {
-        if (sanitizing_out_buf->isCanceled())
-            sanitizing_out_buf.reset();
-        else
-            sanitizing_out_buf->finalize();
-    }
-    sanitizing_out_buf.reset();
-
     if (std_out_wrapper)
     {
         if (std_out_wrapper->isCanceled())
@@ -3990,6 +3940,27 @@ void ClientBase::processParsedSingleQuery(
     if (is_interactive && ai_query_context && !have_error)
         ai_query_context->finishQuery(progress_indication.elapsedSeconds(), cancelled);
 #endif
+
+    /// The predictive autocomplete model learns the queries of the session one by one as they
+    /// finish, the way the next session will find them in `system.user_query_log`: only what ran
+    /// as a query (not the commands of the client), every query of a multi-statement input
+    /// separately, and not the queries that the AI agent ran. Only ClickHouse SQL is learned: the
+    /// model tokenizes the queries with the ClickHouse SQL `Lexer`, which does not recognize the
+    /// tokens of other dialects (e.g. it takes a double-quoted string of `kusto` for a quoted
+    /// identifier), so the model would predict what is not ClickHouse SQL. A query with a secret
+    /// (a password, a key of a storage) is not learned: the model predicts the literals with their
+    /// values, and a secret must not be drawn on the screen as a hint.
+    bool learn_query = autocomplete && !have_error && !cancelled
+        && client_context->getSettingsRef()[Setting::dialect] == Dialect::clickhouse
+        && !parsed_query->hasSecretParts();
+#if USE_CLIENT_AI
+    learn_query = learn_query && !ai_running_query;
+#endif
+    if (learn_query)
+    {
+        /// Without the data of an `INSERT` that follows the query text: it is not SQL.
+        autocomplete->addQuery(String(Autocomplete::withoutInsertData(query_, *parsed_query)));
+    }
 }
 
 
@@ -4208,11 +4179,9 @@ void ClientBase::echoQuery(std::string_view full_query, const ASTPtr & parsed_qu
         text = String{full_query};
     }
 
-#if USE_REPLXX
     /// Highlighting produces ANSI escape sequences, so it only makes sense when writing to a terminal.
     if (highlight_queries && stdout_is_a_tty)
         text = highlighted(text, *client_context, rainbow_parentheses);
-#endif
 
     if (echo_query_formatted)
     {
@@ -5490,10 +5459,8 @@ String ClientBase::firstCellAsTextForAI(const Block & result)
 void ClientBase::echoQueryForAI(const String & query)
 {
     String text = AIAgentDisplay::sanitizeForTerminal(query);
-#if USE_REPLXX
     if (highlight_queries && stdout_is_a_tty)
         text = highlighted(text, *client_context, rainbow_parentheses);
-#endif
     writeString(getPrompt(), *std_out);
     writeString(text, *std_out);
     writeChar('\n', *std_out);
@@ -5777,9 +5744,9 @@ String ClientBase::runQueryForAI(const String & query, bool readonly, bool allow
         pin_setting("apply_mutations_on_fly", false);
 
         /// The server logs of the query are written to the terminal as they are, and they quote the
-        /// text of the query and the messages of its errors, both chosen by the model. They are not
-        /// made visible-safe like the result is, so the query does not ask for them at all; it is a
-        /// protected setting, so the query cannot ask for them itself.
+        /// text of the query and the messages of its errors, both chosen by the model, so the query
+        /// does not ask for them at all; it is a protected setting, so the query cannot ask for them
+        /// itself.
         pin_setting("send_logs_level", String("none"));
 
         /// Parallel replicas would run the validated query on other servers than the tables were
@@ -6694,13 +6661,13 @@ void ClientBase::sanitizeErrorOfUnconfirmedAIQuery()
 namespace
 {
 
-/// Hide the secret parts of a query that was not parsed, for the context of the AI agent. They
-/// cannot be found the way `formatForLogging` finds them (the credentials of an external engine or
-/// of a user, a presigned URL), but they are written as string literals, so every string literal is
-/// hidden, and everything after a literal that is not closed. The structure of the query, where
-/// the syntax error is, survives.
+/// The secret parts of a query that was not parsed are hidden for the context of the AI agent by
+/// `hideSecretsInUnparsedQuery`. They cannot be found the way `formatForLogging` finds them (the
+/// credentials of an external engine or of a user, a presigned URL), but they are written as string
+/// literals, so every string literal is hidden. The structure of the query, where the syntax error
+/// is, survives.
 ///
-/// What is not a string literal is kept, and this is a deliberate limit rather than a guarantee:
+/// What is not a string literal is mostly kept, and this is a deliberate limit rather than a guarantee:
 /// a few engines (`MySQL`, ...) also accept a credential written as a name, bare or quoted, and
 /// such a name stays in the text. Without a parsed query a name cannot be told from a mistyped
 /// keyword (`ELECT`), so hiding every name hides the syntax error as well - the very thing the
@@ -6708,38 +6675,7 @@ namespace
 ///
 /// Other dialects quote their string literals with double quotes
 /// (KQL, PromQL, the JSON of `clickhouse_json`) or with backticks (LogsQL), which are names in SQL,
-/// so `hide_quoted_identifiers` hides those as well - see `dialectCanQuoteStringsAsNames`.
-String hideStringLiteralsOfUnparsedQuery(std::string_view query, bool hide_quoted_identifiers, bool & hidden_parts)
-{
-    hidden_parts = false;
-    String masked_query;
-    Lexer lexer(query.data(), query.data() + query.size());
-    for (Token token = lexer.nextToken(); !token.isEnd(); token = lexer.nextToken())
-    {
-        if (token.isError())
-        {
-            masked_query += "[HIDDEN]";
-            hidden_parts = true;
-            break;
-        }
-
-        if (token.type == TokenType::StringLiteral || token.type == TokenType::HereDoc)
-        {
-            masked_query += "'[HIDDEN]'";
-            hidden_parts = true;
-        }
-        else if (hide_quoted_identifiers && token.type == TokenType::QuotedIdentifier)
-        {
-            masked_query += *token.begin;
-            masked_query += "[HIDDEN]";
-            masked_query += *token.begin;
-            hidden_parts = true;
-        }
-        else
-            masked_query.append(token.begin, token.end);
-    }
-    return masked_query;
-}
+/// so those are hidden as well for them.
 
 /// Whether a token that the SQL lexer takes for a quoted name can be a string literal in the
 /// dialect. Only the SQL dialects - `clickhouse` and `trino` - quote names and only names with
@@ -6760,7 +6696,7 @@ void ClientBase::recordParseErrorForAIContext(std::string_view query, const Stri
     /// The query is in the dialect of the session, which is not necessarily SQL.
     const bool hide_quoted_identifiers = dialectCanQuoteStringsAsNames(client_context->getSettingsRef()[Setting::dialect]);
     bool hidden_parts = false;
-    const String masked_query = hideStringLiteralsOfUnparsedQuery(query, hide_quoted_identifiers, hidden_parts);
+    const String masked_query = hideSecretsInUnparsedQuery(query, hide_quoted_identifiers, &hidden_parts);
 
     /// The message of a parse error quotes the text around the position of the error, literals
     /// included, so it is not recorded when any were hidden. Otherwise it is formatted for the
@@ -6786,7 +6722,7 @@ void ClientBase::recordUnparsedErrorForAIContext(std::string_view input, const E
     /// double quotes.
     const bool hide_quoted_identifiers = dialectCanQuoteStringsAsNames(client_context->getSettingsRef()[Setting::dialect]);
     bool hidden_parts = false;
-    const String masked_input = hideStringLiteralsOfUnparsedQuery(input, hide_quoted_identifiers, hidden_parts);
+    const String masked_input = hideSecretsInUnparsedQuery(input, hide_quoted_identifiers, &hidden_parts);
 
     /// The message of the error can quote the input (a parse error quotes the text around its
     /// position), so it is not recorded when anything was hidden: the model gets the code of the
@@ -7364,13 +7300,11 @@ bool ClientBase::processHelpCommand(const String & word_arg)
             /// Ok: if the terminal width cannot be determined, the default is used.
         }
     }
-#if USE_REPLXX
     /// Documentation snippets are often query fragments, not complete queries, so fall back to
     /// lexer-based highlighting when the parser cannot parse them.
     if (renderer.ansi && client_context)
         renderer.highlight_sql = [this](const String & sql)
         { return highlighted(sql, *client_context, /*rainbow_parentheses=*/false, /*lexer_fallback=*/true); };
-#endif
 
     try
     {
@@ -7854,6 +7788,7 @@ void ClientBase::addCommonOptions(OptionsDescription & options_description)
 
         ("highlight,hilite", po::value<bool>()->default_value(true), "Toggle syntax highlighting of the command prompt and the echoed queries (can also use --hilite)")
         ("hints", po::value<bool>()->default_value(true), "Show as-you-type autocompletion hints (ghost text) in interactive mode; navigate with Up/Down or Ctrl-Up/Ctrl-Down. Accept the inline hint with Tab or Right; Enter accepts a hint only after one is explicitly selected, otherwise it runs the query. Requires --highlight (hints need color). The suggestion hints also need the suggestions, so --disable_suggestion turns those off, while the client's /-commands are a static list and stay hinted. Disable with --hints 0.")
+        ("autocomplete_model", po::value<bool>()->default_value(true), "Predict the next tokens (words, punctuation, literals with their values) from a Markov model seeded from your recent query history (from system.user_query_log, which requires no grants) and updated with the queries you enter this session. The queries with secrets are not learned. The predictions are offered as higher-priority completions, and as inline hints when --hints and --highlight are enabled. It is a part of the suggestions, so --disable_suggestion turns it off as well. Disable with --autocomplete_model 0.")
 
         ("ignore-error", "Do not stop processing after an error occurred")
         ("stacktrace", "Print stack traces of exceptions")
@@ -8021,6 +7956,8 @@ void ClientBase::addOptionsToTheClientConfiguration(const CommandLineOptions & o
         getClientConfiguration().setBool("highlight", options["highlight"].as<bool>());
     if (options.contains("hints") && !options["hints"].defaulted())
         getClientConfiguration().setBool("hints", options["hints"].as<bool>());
+    if (options.contains("autocomplete_model") && !options["autocomplete_model"].defaulted())
+        getClientConfiguration().setBool("autocomplete_model", options["autocomplete_model"].as<bool>());
     if (options.contains("history_file"))
     {
         if (isEmbeeddedClient())
@@ -8236,119 +8173,155 @@ void ClientBase::runInteractive()
 
     LineReader::Patterns query_extenders = {"\\"};
     LineReader::Patterns query_delimiters = {";", "\\G", "\\G;"};
-    [[maybe_unused]] char word_break_characters[] = " \t\v\f\a\b\r\n`~!@#$%^&*()-=+[{]}\\|;:'\",<.>/?";
+    char word_break_characters[] = " \t\v\f\a\b\r\n`~!@#$%^&*()-=+[{]}\\|;:'\",<.>/?";
+
+    /// The predictive autocomplete model (see below) does not outlive the interactive session. Its
+    /// background loader runs a query, in `clickhouse-local` in the context of the application
+    /// itself, and the application shuts that context down when the session is over: a loader that
+    /// is still running then would use databases that are being destroyed (the suggestions are
+    /// destroyed before that as well, see `LocalServer::cleanup`). The guard is declared before the
+    /// line reader, which holds a pointer to the model, so the model is destroyed after it.
+    SCOPE_EXIT({ autocomplete.reset(); });
 
     std::unique_ptr<LineReader> lr;
 
+    LineReader::Highlighter highlight_callback{};
 
-#if USE_REPLXX
-    if (ReplxxLineReader::canRenderTo(stdout_fd))
+    if (ConfigHelper::getBool(getClientConfiguration(), "highlight", true))
     {
-        ReplxxLineReader::Highlighter highlight_callback{};
-
-        if (ConfigHelper::getBool(getClientConfiguration(), "highlight", true))
+        highlight_callback = [this](const String & query, std::vector<LineEditor::Color> & colors, int pos, bool & last_is_delimiter)
         {
-            highlight_callback = [this](const String & query, std::vector<replxx::Replxx::Color> & colors, int pos, bool & last_is_delimiter)
-            {
-                highlight(query, colors, *client_context, pos, rainbow_parentheses, &last_is_delimiter);
-            };
-        }
-
-        /// Don't allow embedded client to read from and write to any file on the server's filesystem.
-        String actual_history_file_path;
-        if (!isEmbeeddedClient())
-        {
-            /// Load command history if present.
-            bool should_create_parent_directories = false;
-            if (getClientConfiguration().has("history_file"))
-                history_file = pathFromString(getClientConfiguration().getString("history_file"));
-            else
-            {
-                history_file = getHistoryFilePath();
-
-                /// Avoid creating parent directories
-                /// if history file path was specified explicitly in config.
-                should_create_parent_directories = true;
-            }
-
-            if (!history_file.empty() && !fs::exists(history_file))
-            {
-                /// Avoid TOCTOU issue.
-                try
-                {
-                    if (should_create_parent_directories && history_file.has_parent_path())
-                        fs::create_directories(history_file.parent_path());
-
-                    FS::createFile(pathToGenericString(history_file));
-                }
-                catch (const ErrnoException & e)
-                {
-                    if (e.getErrno() != EEXIST)
-                        error_stream << getCurrentExceptionMessage(false) << '\n';
-                }
-            }
-
-            actual_history_file_path = pathToGenericString(history_file);
-        }
-
-        /// The command that chooses the AI provider is suggested where none was chosen for the client
-        /// yet: neither in its configuration nor with `? login` of an earlier session. A credential
-        /// of the environment is not such a choice - it is there for every program.
-        bool suggest_ai_login = false;
-#if USE_CLIENT_AI
-        if (!isEmbeeddedClient() && !getClientConfiguration().has("ai.provider"))
-        {
-            std::error_code ec;
-            const auto saved_provider_path = AISavedProvider::getPath();
-            suggest_ai_login = saved_provider_path.empty() || !std::filesystem::exists(saved_provider_path, ec);
-        }
-#endif
-
-        auto options = ReplxxLineReader::Options
-        {
-            .suggest = *suggest,
-            .history_file_path = actual_history_file_path,
-            .history_max_entries = history_max_entries,
-            .multiline = getClientConfiguration().has("multiline"),
-            .ignore_shell_suspend = getClientConfiguration().getBool("ignore_shell_suspend", true),
-            .embedded_mode = isEmbeeddedClient(),
-            .interactive_history_legacy_keymap = getClientConfiguration().getBool("interactive_history_legacy_keymap", false),
-            /// Hints need color, so they are enabled only together with highlighting. Client slash
-            /// commands have a static list and can therefore remain hinted when suggestions are off.
-            .enable_hints = ConfigHelper::getBool(getClientConfiguration(), "hints", true)
-                && ConfigHelper::getBool(getClientConfiguration(), "highlight", true),
-            .enable_suggestion_hints = !getClientConfiguration().getBool("disable_suggestion", false),
-            /// The `/`-commands (`/help`, `/man`, `/clear`) are the client's own; they are dispatched in
-            /// `processQueryText` (and in the AI-chat mode in `processAIChat`), so offer them here.
-            .enable_slash_commands = true,
-            /// The lines of the AI-chat mode are dispatched to the agent in `processQueryText`.
-            .enable_ai_chat = true,
-            .suggest_ai_login = suggest_ai_login,
-            .vim = getClientConfiguration().getBool("vim", false),
-            .extenders = query_extenders,
-            .delimiters = query_delimiters,
-            .word_break_characters = word_break_characters,
-            .highlighter = highlight_callback,
-            .input_stream = input_stream,
-            .output_stream = output_stream,
-            .in_fd = stdin_fd,
-            .out_fd = stdout_fd,
-            .err_fd = stderr_fd,
+            highlight(query, colors, *client_context, pos, rainbow_parentheses, &last_is_delimiter);
         };
+    }
 
-        lr = std::make_unique<ReplxxLineReader>(std::move(options));
+    /// Don't allow embedded client to read from and write to any file on the server's filesystem.
+    String actual_history_file_path;
+    if (!isEmbeeddedClient())
+    {
+        /// Load command history if present.
+        bool should_create_parent_directories = false;
+        if (getClientConfiguration().has("history_file"))
+            history_file = pathFromString(getClientConfiguration().getString("history_file"));
+        else
+        {
+            history_file = getHistoryFilePath();
+
+            /// Avoid creating parent directories
+            /// if history file path was specified explicitly in config.
+            should_create_parent_directories = true;
+        }
+
+        if (!history_file.empty() && !fs::exists(history_file))
+        {
+            /// Avoid TOCTOU issue.
+            try
+            {
+                if (should_create_parent_directories && history_file.has_parent_path())
+                    fs::create_directories(history_file.parent_path());
+
+                FS::createFile(pathToGenericString(history_file));
+            }
+            catch (const ErrnoException & e)
+            {
+                if (e.getErrno() != EEXIST)
+                    error_stream << getCurrentExceptionMessage(false) << '\n';
+            }
+        }
+
+        actual_history_file_path = pathToGenericString(history_file);
+    }
+
+    /// Set up the predictive autocomplete model. It is on by default and is turned off with
+    /// `--autocomplete_model 0`; it is constructed only when enabled, so the disabled paths pay no
+    /// cost. It feeds the completion machinery, so `--disable_suggestion` turns it off too; it does
+    /// not need color: without highlighting the predictions still enrich Tab completion, only the
+    /// ghost-text hints (gated by `enable_hints` below) are unavailable.
+    autocomplete.reset();
+    if (getClientConfiguration().getBool("autocomplete_model", true)
+        && !getClientConfiguration().getBool("disable_suggestion", false))
+    {
+        autocomplete = std::make_unique<Autocomplete>();
+        /// Seed the model from the user's own records of the query log (`system.user_query_log`).
+        if (isEmbeeddedClient())
+        {
+            /// Like the suggestions above: the session of the embedded client was authenticated
+            /// externally, and a `LocalConnection` created from a bare context would read the
+            /// history of the `default` user instead of the history of this one. So the history is
+            /// read through the main connection, synchronously - it is idle at this point - and
+            /// with the same resynchronization discipline, because `load` reports failures rather
+            /// than propagating them.
+            if (connection_needs_resynchronization)
+                resynchronizeConnectionAfterError();
+            connection_needs_resynchronization = true;
+            autocomplete->load(*connection, connection_parameters.timeouts, client_context->getClientInfo(), client_context->getSettingsRef(), error_stream);
+            if (autocomplete->lastExchangeEndedInSync())
+                connection_needs_resynchronization = false;
+        }
+        else if (client_context->getApplicationType() == Context::ApplicationType::CLIENT)
+        {
+            /// A server that is older than `system.user_query_log` is not asked for the history:
+            /// the model starts empty and learns from this session.
+            if (server_revision >= Autocomplete::MIN_SERVER_REVISION)
+                autocomplete->load<Connection>(client_context, connection_parameters);
+            else
+                autocomplete->startWithoutHistory();
+        }
+        /// `clickhouse-local` reads its own context: usually there is no query log there and the
+        /// seeding quietly yields an empty model that then learns from this session, but a
+        /// `clickhouse-local` with a persisted path and a configured query log genuinely seeds
+        /// from it.
+        else if (client_context->getApplicationType() == Context::ApplicationType::LOCAL
+            || client_context->getApplicationType() == Context::ApplicationType::SERVER)
+            autocomplete->load<LocalConnection>(client_context, connection_parameters);
+    }
+
+    /// The command that chooses the AI provider is suggested where none was chosen for the client
+    /// yet: neither in its configuration nor with `? login` of an earlier session. A credential
+    /// of the environment is not such a choice - it is there for every program.
+    bool suggest_ai_login = false;
+#if USE_CLIENT_AI
+    if (!isEmbeeddedClient() && !getClientConfiguration().has("ai.provider"))
+    {
+        std::error_code ec;
+        const auto saved_provider_path = AISavedProvider::getPath();
+        suggest_ai_login = saved_provider_path.empty() || !std::filesystem::exists(saved_provider_path, ec);
     }
 #endif
 
-    if (!lr)
-        lr = std::make_unique<LineReader>(
-            pathToGenericString(history_file),
-            getClientConfiguration().has("multiline"),
-            query_extenders,
-            query_delimiters,
-            input_stream,
-            output_stream,
-            stdin_fd);
+    auto options = LineReader::Options
+    {
+        .suggest = *suggest,
+        .autocomplete = autocomplete.get(),
+        .history_file_path = actual_history_file_path,
+        .history_max_entries = history_max_entries,
+        .multiline = getClientConfiguration().has("multiline"),
+        .ignore_shell_suspend = getClientConfiguration().getBool("ignore_shell_suspend", true),
+        .embedded_mode = isEmbeeddedClient(),
+        .interactive_history_legacy_keymap = getClientConfiguration().getBool("interactive_history_legacy_keymap", false),
+        /// Hints need color, so they are enabled only together with highlighting. Client slash
+        /// commands have a static list and can therefore remain hinted when suggestions are off.
+        .enable_hints = ConfigHelper::getBool(getClientConfiguration(), "hints", true)
+            && ConfigHelper::getBool(getClientConfiguration(), "highlight", true),
+        .enable_suggestion_hints = !getClientConfiguration().getBool("disable_suggestion", false),
+        /// The `/`-commands (`/help`, `/man`, `/clear`) are the client's own; they are dispatched in
+        /// `processQueryText` (and in the AI-chat mode in `processAIChat`), so offer them here.
+        .enable_slash_commands = true,
+        /// The lines of the AI-chat mode are dispatched to the agent in `processQueryText`.
+        .enable_ai_chat = true,
+        .suggest_ai_login = suggest_ai_login,
+        .vim = getClientConfiguration().getBool("vim", false),
+        .extenders = query_extenders,
+        .delimiters = query_delimiters,
+        .word_break_characters = word_break_characters,
+        .highlighter = highlight_callback,
+        .input_stream = input_stream,
+        .in_fd = stdin_fd,
+        .out_fd = stdout_fd,
+        .err_fd = stderr_fd,
+    };
+
+    lr = std::make_unique<LineReader>(std::move(options));
 
 #if USE_CLIENT_AI
     /// The AI agent adds the queries it runs to the history through this reader, so they can be
@@ -8554,6 +8527,20 @@ void ClientBase::runInteractive()
             connection_needs_resynchronization = true;
             suggest->load(*connection, connection_parameters.timeouts, getClientConfiguration().getInt("suggestion_limit", 10000), client_context->getClientInfo(), client_context->getSettingsRef(), error_stream);
             if (suggest->lastExchangeEndedInSync())
+                connection_needs_resynchronization = false;
+        }
+
+        if (autocomplete && autocomplete->getLastError() == ErrorCodes::USER_SESSION_LIMIT_EXCEEDED)
+        {
+            /// Likewise for the predictive autocomplete model: if its separate connection failed to
+            /// open a new session, seed it from the query history through the main session. It is
+            /// the same kind of exchange on the shared connection as the one of the suggestions
+            /// above, so it follows the same resynchronization discipline.
+            if (connection_needs_resynchronization)
+                resynchronizeConnectionAfterError();
+            connection_needs_resynchronization = true;
+            autocomplete->load(*connection, connection_parameters.timeouts, client_context->getClientInfo(), client_context->getSettingsRef(), error_stream);
+            if (autocomplete->lastExchangeEndedInSync())
                 connection_needs_resynchronization = false;
         }
 

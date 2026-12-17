@@ -96,9 +96,6 @@ public:
     /// True if no bits are set.
     [[nodiscard]] bool empty() const;
 
-    /// Rows per roaring container: the low 16 bits of a row. CRoaring keeps this internal.
-    static constexpr UInt64 CONTAINER_ROWS = 1 << 16;
-
     /// |bitmap ∩ [begin, end)|. In 32-bit mode reads only the containers the range covers, not the ones before it.
     [[nodiscard]] size_t rangeCardinality(UInt64 begin, UInt64 end) const;
 
@@ -167,6 +164,22 @@ private:
 
     [[nodiscard]] bool is64Bit() const;
     void upgradeTo64();
+};
+
+/// Counts a `DeleteBitmap`'s set rows before a given row below `rows_count`, from per-container counts taken once.
+/// Borrows the bitmap.
+class DeleteBitmapPrefixCounts
+{
+public:
+    DeleteBitmapPrefixCounts(const DeleteBitmap & bitmap_, UInt64 rows_count);
+
+    /// |bitmap ∩ [0, `row`)|, for `row` < `rows_count`.
+    [[nodiscard]] UInt64 countBefore(UInt64 row) const;
+
+private:
+    const DeleteBitmap & bitmap;
+    /// Set rows before each container, so a lookup reads only the container holding `row`; empty for an empty bitmap.
+    std::vector<UInt64> before_container;
 };
 
 /// Result of a tolerant, non-throwing `.rbm` parse for inspection tooling
