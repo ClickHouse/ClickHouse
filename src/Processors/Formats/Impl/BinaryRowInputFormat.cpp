@@ -3,6 +3,7 @@
 #include <IO/ReadHelpers.h>
 #include <Processors/Formats/Impl/BinaryRowInputFormat.h>
 #include <Formats/FormatFactory.h>
+#include <Formats/checkEnumValue.h>
 #include <Formats/registerWithNamesAndTypes.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypesBinaryEncoding.h>
@@ -35,6 +36,15 @@ BinaryRowInputFormat<with_defaults>::BinaryRowInputFormat(ReadBuffer & in_, Shar
         false,
         false)
 {
+}
+
+template <bool with_defaults>
+Chunk BinaryRowInputFormat<with_defaults>::read()
+{
+    auto chunk = RowInputFormatWithNamesAndTypes<BinaryFormatReader<with_defaults>>::read();
+    if (this->format_settings.check_conversion_from_numbers_to_enum)
+        checkEnumValues(this->getPort().getHeader(), chunk.getColumns());
+    return chunk;
 }
 
 template <bool with_defaults>

@@ -957,6 +957,9 @@ Disabled by default.
     DECLARE(Bool, check_conversion_from_numbers_to_enum, true, R"(
 Throw an exception during Numbers to Enum conversion if the value does not exist in Enum.
 
+It also checks the numbers that binary input formats read straight into an `Enum` column: `MsgPack` and `BSONEachRow` since version 26.12, and `RowBinary` (all variants), `Native` and `Buffers` since version 27.1.
+With `0`, such a number is stored as is, and a later text read of the column fails with `UNKNOWN_ELEMENT_OF_ENUM`.
+
 Possible values:
 
 - 0 — Disabled.

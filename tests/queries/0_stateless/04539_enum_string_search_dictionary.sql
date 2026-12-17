@@ -97,10 +97,11 @@ SELECT 'position', sum(position(c, 'A') != position(toString(c), 'A')) FROM t_es
 
 -- Undefined enum codes must be rejected in the transform path, exactly as the toString(...) path does.
 -- Codes outside the declared value range, and holes inside it, can reach an Enum column through binary
--- deserialization (`SerializationEnum` inherits its binary format from `SerializationNumber`, which
--- stores the raw code without validation). The optimized path must raise `UNKNOWN_ELEMENT_OF_ENUM`
+-- input formats with `check_conversion_from_numbers_to_enum = 0`, which store the raw code without
+-- validation. The optimized path must raise `UNKNOWN_ELEMENT_OF_ENUM`
 -- rather than reading out of bounds (out-of-range codes) or silently reusing a name (holes).
 -- Each block below has more rows than distinct enum names, so the transform path is taken.
+SET check_conversion_from_numbers_to_enum = 0;
 SELECT 'Undefined enum codes rejected';
 -- Out-of-range code (5) above the maximum value.
 SELECT position(x, 'A') FROM format(RowBinary, 'x Enum8(''a'' = 1, ''A'' = 2)', char(5, 5, 5, 5, 5)); -- { serverError UNKNOWN_ELEMENT_OF_ENUM }

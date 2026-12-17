@@ -54,6 +54,8 @@ public:
     /// just binary data.
     std::string getDiagnosticInfo() override { return {}; }
 
+    Chunk read() override;
+
     bool readRow(MutableColumns & columns, RowReadExtension & ext) override;
 };
 
