@@ -25,10 +25,10 @@ WITH RECURSIVE cte AS
 )
 SELECT sum(s) FROM cte SETTINGS use_query_cache = 1; -- { serverError QUERY_CACHE_USED_WITH_NON_THROW_OVERFLOW_MODE }
 
--- A read-only lookup must see the same result as a fresh execution, even without clearing the cache.
+-- Compare a read-only cache lookup with a fresh execution of the same subquery.
 SET enable_writes_to_query_cache = 0, enable_writes_to_query_cache_on_disk = 0;
 SELECT * FROM (SELECT sum(number) AS s FROM v_06297 SETTINGS use_query_cache = 1);
-SYSTEM DROP QUERY CACHE TAG '06297_view_overflow';
+SET enable_reads_from_query_cache = 0, enable_reads_from_query_cache_on_disk = 0;
 SELECT * FROM (SELECT sum(number) AS s FROM v_06297 SETTINGS use_query_cache = 1);
 
 DROP VIEW v_06297;
