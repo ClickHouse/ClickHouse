@@ -91,7 +91,6 @@ void DictionaryDefaultValues::setConstant(const IColumn & result_column, const F
         /// The type of the value is checked here, and not when it is inserted for a key that is not found.
         if (typeid_cast<const ColumnString *>(&result_column))
         {
-            /// A copy with the padding of `PODArray`, so that it can be read past its end, see `getString`.
             const String & string = constant.safeGet<String>();
             constant_string_chars.assign(string.data(), string.data() + string.size());
             constant_string = {constant_string_chars.data(), constant_string_chars.size()};
@@ -307,10 +306,8 @@ void convertDictionaryLookupStatesToDefaultMask(UInt8 * default_mask, UInt8 * nu
 namespace
 {
 
-/// Copies a value to the characters of a `String` result, see `insertDictionaryStringValues`.
 ALWAYS_INLINE void copyStringValue(UInt8 * __restrict to, const char * __restrict from, size_t size)
 {
-    /// A short value is copied by one 16-byte load and store. `memcpy` is faster than that for the longer ones.
     if (size <= 16)
         memcpySmallAllowReadWriteOverflow15(to, from, size);
     else
@@ -326,7 +323,6 @@ void insertDictionaryStringValues(
     size_t size,
     const DictionaryDefaultValues * default_values)
 {
-    /// The keys that have no value get their values here, so that the loops below do not look at the states.
     UInt8 any_key_without_value = 0;
     for (size_t i = 0; i < size; ++i)
         any_key_without_value |= states[i];
@@ -341,8 +337,6 @@ void insertDictionaryStringValues(
     auto & chars = out.getChars();
     auto & offsets = out.getOffsets();
 
-    /// The offsets first: then the characters are allocated once, and the loop that copies them checks nothing.
-    /// Inserting the values one by one costs more than the lookups when the values are short.
     const size_t old_rows = offsets.size();
     offsets.resize(old_rows + size);
     IColumn::Offset * __restrict res_offsets = offsets.data() + old_rows;
@@ -358,9 +352,8 @@ void insertDictionaryStringValues(
     chars.resize(end);
     UInt8 * __restrict res_chars = chars.data();
 
-    /// The values can be read past their ends: the layouts keep them in `Arena`, which has the padding, and so do
-    /// the default values (`DictionaryDefaultValues::getString`). The characters of the result can be written past
-    /// their end (`PaddedPODArray`), and a copy writes over what the copy of the previous value left after it.
+    /// The values are padded (`Arena`, `DictionaryDefaultValues::getString`), so they can be read past their ends, and `chars`
+    /// is a `PaddedPODArray`: what a copy writes past the end of its value is overwritten by the next copy.
     IColumn::Offset begin = old_bytes;
     for (size_t i = 0; i < size; ++i)
     {
