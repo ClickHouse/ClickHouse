@@ -6,17 +6,28 @@
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
+# shellcheck source=./iceberg_snapshot_refs.lib
+. "$CUR_DIR"/iceberg_snapshot_refs.lib
+# shellcheck source=./iceberg.lib
+. "$CUR_DIR"/iceberg.lib
 
-CH="${CLICKHOUSE_CLIENT} --allow_insert_into_iceberg=1 --allow_experimental_iceberg_snapshot_refs=1 --use_iceberg_metadata_files_cache=0 --async_insert=0"
+set -eo pipefail
 
 TABLE="t_iceberg_refs_${CLICKHOUSE_DATABASE}"
 TABLE_PATH="${USER_FILES_PATH}/${TABLE}/"
+$CH --query "DROP TABLE IF EXISTS ${TABLE}"
 rm -rf "${TABLE_PATH}"
 trap "rm -rf '${TABLE_PATH}'" EXIT
 
 $CH --query "CREATE TABLE ${TABLE} (x Int32) ENGINE = IcebergLocal('${TABLE_PATH}') SETTINGS allow_experimental_iceberg_compaction = 0"
 
-echo "phase1_python_branch"
+# Only normalize the expected snapshot ID. A different ID remains visible in the test output.
+normalize_snapshot_id()
+{
+    sed "s/\t$1\t/\t<snapshot>\t/"
+}
+
+echo "phase1_external_branch"
 for i in 1 2 3; do
     $CH --query "INSERT INTO ${TABLE} VALUES (${i})"
 done
@@ -24,38 +35,34 @@ done
 echo "default_count"
 $CH --query "SELECT count() FROM ${TABLE}"
 
-# Point branch `b` at the oldest snapshot (one row).
-branch_id=$(python3 - "${TABLE_PATH}metadata" <<'PY'
-import json, os, re, sys
-d = sys.argv[1]
-latest = max(int(m.group(1)) for f in os.listdir(d) if (m := re.fullmatch(r"v(\d+)\.metadata\.json", f)))
-meta = json.load(open(os.path.join(d, f"v{latest}.metadata.json")))
-parent = {s["snapshot-id"]: s.get("parent-snapshot-id") for s in meta["snapshots"]}
-chain = [meta["current-snapshot-id"]]
-while parent.get(chain[-1]) in parent:
-    chain.append(parent[chain[-1]])
-chain.reverse()
-meta.setdefault("refs", {})["b"] = {"snapshot-id": chain[0], "type": "branch"}
-json.dump(meta, open(os.path.join(d, f"v{latest + 1}.metadata.json"), "w"))
-print(chain[0])
-PY
-)
+metadata="${TABLE_PATH}metadata"
+external=$(iceberg_edit_metadata "$metadata" '
+    .refs["feature/x"] = {type: "branch", "snapshot-id": (.snapshots[]
+        | select((."parent-snapshot-id" // -1) == -1) | ."snapshot-id")}
+    | ."last-updated-ms" += 1')
+branch_id=$(jq -e '.refs["feature/x"]."snapshot-id"' "$external")
 
-echo "ref_b_count"
-$CH --query "SELECT count() FROM ${TABLE} SETTINGS iceberg_ref = 'b'"
+echo "read_external_name"
+$CH --query "SELECT count() FROM ${TABLE} SETTINGS iceberg_ref = 'feature/x'"
 
 echo "ref_main_count"
 $CH --query "SELECT count() FROM ${TABLE} SETTINGS iceberg_ref = 'main'"
 
 echo "unknown_ref"
-$CH --query "SELECT count() FROM ${TABLE} SETTINGS iceberg_ref = 'missing'" 2>&1 | grep -o 'BAD_ARGUMENTS' | head -1
+expect_iceberg_error BAD_ARGUMENTS "Iceberg snapshot reference 'missing' does not exist" \
+    "SELECT count() FROM ${TABLE} SETTINGS iceberg_ref = 'missing'"
 
 echo "ref_and_snapshot_id"
-$CH --query "SELECT count() FROM ${TABLE} SETTINGS iceberg_ref = 'b', iceberg_snapshot_id = ${branch_id}" 2>&1 | grep -o 'BAD_ARGUMENTS' | head -1
+expect_iceberg_error BAD_ARGUMENTS "Time travel with timestamp, snapshot id and snapshot reference" \
+    "SELECT count() FROM ${TABLE} SETTINGS iceberg_ref = 'feature/x', iceberg_snapshot_id = ${branch_id}"
 
 # Use a future timestamp so only the mutual-exclusion check rejects the query.
 echo "ref_and_timestamp"
-$CH --query "SELECT count() FROM ${TABLE} SETTINGS iceberg_ref = 'b', iceberg_timestamp_ms = 4102444800000" 2>&1 | grep -o 'BAD_ARGUMENTS' | head -1
+expect_iceberg_error BAD_ARGUMENTS "Time travel with timestamp, snapshot id and snapshot reference" \
+    "SELECT count() FROM ${TABLE} SETTINGS iceberg_ref = 'feature/x', iceberg_timestamp_ms = 4102444800000"
+
+echo "drop_external_name"
+$CH --query "ALTER TABLE ${TABLE} EXECUTE drop_snapshot_ref(name = 'feature/x')" | normalize_snapshot_id "$branch_id"
 
 $CH --query "DROP TABLE ${TABLE}"
 rm -rf "${TABLE_PATH}"
@@ -65,11 +72,12 @@ $CH --query "CREATE TABLE ${TABLE} (x Int32) ENGINE = IcebergLocal('${TABLE_PATH
 $CH --query "INSERT INTO ${TABLE} VALUES (1)"
 $CH --query "INSERT INTO ${TABLE} VALUES (2)"
 
+snap_id=$(jq -e '."current-snapshot-id"' "$(iceberg_latest_metadata "$metadata")")
 echo "create_branch"
-$CH --query "ALTER TABLE ${TABLE} EXECUTE create_snapshot_ref(name = 'probe')" | cut -f1,2,4
+$CH --query "ALTER TABLE ${TABLE} EXECUTE create_snapshot_ref(name = 'probe')" | normalize_snapshot_id "$snap_id"
 
 echo "create_tag"
-$CH --query "ALTER TABLE ${TABLE} EXECUTE create_snapshot_ref(name = 'v1', type = 'tag')" | cut -f1,2,4
+$CH --query "ALTER TABLE ${TABLE} EXECUTE create_snapshot_ref(name = 'v1', type = 'tag')" | normalize_snapshot_id "$snap_id"
 
 $CH --query "INSERT INTO ${TABLE} VALUES (3)"
 
@@ -81,32 +89,37 @@ echo "tag_after_insert"
 $CH --query "SELECT count() FROM ${TABLE} SETTINGS iceberg_ref = 'v1'"
 
 echo "if_not_exists"
-$CH --query "ALTER TABLE ${TABLE} EXECUTE create_snapshot_ref(name = 'probe', if_not_exists = 1)" | cut -f1,2,4
+$CH --query "ALTER TABLE ${TABLE} EXECUTE create_snapshot_ref(name = 'probe', if_not_exists = 1)" | normalize_snapshot_id "$snap_id"
 
 echo "duplicate_ref"
-$CH --query "ALTER TABLE ${TABLE} EXECUTE create_snapshot_ref(name = 'probe')" 2>&1 | grep -o 'BAD_ARGUMENTS' | head -1
+expect_iceberg_error BAD_ARGUMENTS "Iceberg snapshot reference 'probe' already exists" \
+    "ALTER TABLE ${TABLE} EXECUTE create_snapshot_ref(name = 'probe')"
 
 echo "drop_main"
-$CH --query "ALTER TABLE ${TABLE} EXECUTE drop_snapshot_ref(name = 'main')" 2>&1 | grep -o 'BAD_ARGUMENTS' | head -1
+expect_iceberg_error BAD_ARGUMENTS "reserved Iceberg reference 'main'" \
+    "ALTER TABLE ${TABLE} EXECUTE drop_snapshot_ref(name = 'main')"
 
 echo "insert_with_ref"
-$CH --query "INSERT INTO ${TABLE} SETTINGS iceberg_ref = 'probe' VALUES (9)" 2>&1 | grep -o 'BAD_ARGUMENTS' | head -1
+expect_iceberg_error BAD_ARGUMENTS "does not support the iceberg_ref setting" \
+    "INSERT INTO ${TABLE} SETTINGS iceberg_ref = 'probe' VALUES (9)"
 
 echo "execute_without_gate"
-${CLICKHOUSE_CLIENT} --allow_insert_into_iceberg=1 --allow_experimental_iceberg_snapshot_refs=0 --query \
-    "ALTER TABLE ${TABLE} EXECUTE create_snapshot_ref(name = 'other')" 2>&1 | grep -o 'SUPPORT_IS_DISABLED' | head -1
+expect_iceberg_error SUPPORT_IS_DISABLED "Iceberg snapshot references are experimental" \
+    "ALTER TABLE ${TABLE} EXECUTE create_snapshot_ref(name = 'other') SETTINGS allow_experimental_iceberg_snapshot_refs = 0"
 
 echo "drop_probe"
-$CH --query "ALTER TABLE ${TABLE} EXECUTE drop_snapshot_ref(name = 'probe')" | cut -f1,2,4
+$CH --query "ALTER TABLE ${TABLE} EXECUTE drop_snapshot_ref(name = 'probe')" | normalize_snapshot_id "$snap_id"
 
 echo "read_dropped"
-$CH --query "SELECT count() FROM ${TABLE} SETTINGS iceberg_ref = 'probe'" 2>&1 | grep -o 'BAD_ARGUMENTS' | head -1
+expect_iceberg_error BAD_ARGUMENTS "Iceberg snapshot reference 'probe' does not exist" \
+    "SELECT count() FROM ${TABLE} SETTINGS iceberg_ref = 'probe'"
 
 echo "if_exists"
-$CH --query "ALTER TABLE ${TABLE} EXECUTE drop_snapshot_ref(name = 'probe', if_exists = 1)" | cut -f1,2,4
+$CH --query "ALTER TABLE ${TABLE} EXECUTE drop_snapshot_ref(name = 'probe', if_exists = 1)"
 
 echo "drop_missing"
-$CH --query "ALTER TABLE ${TABLE} EXECUTE drop_snapshot_ref(name = 'probe')" 2>&1 | grep -o 'BAD_ARGUMENTS' | head -1
+expect_iceberg_error BAD_ARGUMENTS "Iceberg snapshot reference 'probe' does not exist" \
+    "ALTER TABLE ${TABLE} EXECUTE drop_snapshot_ref(name = 'probe')"
 
 $CH --query "DROP TABLE ${TABLE}"
 rm -rf "${TABLE_PATH}"
@@ -119,66 +132,40 @@ $CH --query "ALTER TABLE ${TABLE} EXECUTE create_snapshot_ref(name = 'tg', type 
 $CH --query "ALTER TABLE ${TABLE} ADD COLUMN y Nullable(Int32)"
 
 echo "schema_default"
-$CH --query "SELECT * FROM ${TABLE} FORMAT TSVWithNames" | head -1
+$CH --query "SELECT * FROM ${TABLE} LIMIT 0 FORMAT TSVWithNames"
 echo "schema_main"
-$CH --query "SELECT * FROM ${TABLE} SETTINGS iceberg_ref = 'main' FORMAT TSVWithNames" | head -1
+$CH --query "SELECT * FROM ${TABLE} LIMIT 0 SETTINGS iceberg_ref = 'main' FORMAT TSVWithNames"
 echo "schema_branch"
-$CH --query "SELECT * FROM ${TABLE} SETTINGS iceberg_ref = 'br' FORMAT TSVWithNames" | head -1
+$CH --query "SELECT * FROM ${TABLE} LIMIT 0 SETTINGS iceberg_ref = 'br' FORMAT TSVWithNames"
 echo "schema_tag"
-$CH --query "SELECT * FROM ${TABLE} SETTINGS iceberg_ref = 'tg' FORMAT TSVWithNames" | head -1
+$CH --query "SELECT * FROM ${TABLE} LIMIT 0 SETTINGS iceberg_ref = 'tg' FORMAT TSVWithNames"
 
-metadata_versions()
-{
-    find "${TABLE_PATH}metadata" -name 'v*.metadata.json' | wc -l | tr -d ' '
-}
-
-versions_before="$(metadata_versions)"
+before=$(sha256sum "$metadata"/*.metadata.json)
 echo "optimize_manifest_with_ref"
-$CH --query "OPTIMIZE TABLE ${TABLE} MANIFEST SETTINGS iceberg_ref = 'br', allow_experimental_iceberg_compaction = 1" 2>&1 | grep -o 'NOT_IMPLEMENTED' | head -1
+expect_iceberg_error NOT_IMPLEMENTED "MANIFEST is not supported with iceberg_snapshot_id" \
+    "OPTIMIZE TABLE ${TABLE} MANIFEST SETTINGS iceberg_ref = 'br', allow_experimental_iceberg_compaction = 1"
 echo "manifest_metadata_unchanged"
-if [ "$(metadata_versions)" = "${versions_before}" ]; then echo 1; else echo 0; fi
+[[ $(sha256sum "$metadata"/*.metadata.json) == "$before" ]]
+echo 1
 
+snap_id=$(jq -e '."current-snapshot-id"' "$(iceberg_latest_metadata "$metadata")")
 echo "create_slash_name"
-$CH --query "ALTER TABLE ${TABLE} EXECUTE create_snapshot_ref(name = 'feature/x')" | cut -f1,2,4
+$CH --query "ALTER TABLE ${TABLE} EXECUTE create_snapshot_ref(name = 'feature/x')" | normalize_snapshot_id "$snap_id"
 echo "read_created_slash_name"
 $CH --query "SELECT count() FROM ${TABLE} SETTINGS iceberg_ref = 'feature/x'"
 echo "drop_created_slash_name"
-$CH --query "ALTER TABLE ${TABLE} EXECUTE drop_snapshot_ref(name = 'feature/x')" | cut -f1,2,4
+$CH --query "ALTER TABLE ${TABLE} EXECUTE drop_snapshot_ref(name = 'feature/x')" | normalize_snapshot_id "$snap_id"
 
-python3 - "${TABLE_PATH}metadata" <<'PY'
-import json, os, re, sys
-d = sys.argv[1]
-latest = max(int(m.group(1)) for f in os.listdir(d) if (m := re.fullmatch(r"v(\d+)\.metadata\.json", f)))
-meta = json.load(open(os.path.join(d, f"v{latest}.metadata.json")))
-meta.setdefault("refs", {})["feature/x"] = {"snapshot-id": meta["current-snapshot-id"], "type": "branch"}
-json.dump(meta, open(os.path.join(d, f"v{latest + 1}.metadata.json"), "w"))
-PY
-
-echo "read_external_name"
-$CH --query "SELECT count() FROM ${TABLE} SETTINGS iceberg_ref = 'feature/x'"
-echo "drop_external_name"
-$CH --query "ALTER TABLE ${TABLE} EXECUTE drop_snapshot_ref(name = 'feature/x')" | cut -f1,2,4
-
-snap_id="$(python3 - "${TABLE_PATH}metadata" <<'PY'
-import json, os, re, sys
-d = sys.argv[1]
-latest = max(int(m.group(1)) for f in os.listdir(d) if (m := re.fullmatch(r"v(\d+)\.metadata\.json", f)))
-meta = json.load(open(os.path.join(d, f"v{latest}.metadata.json")))
-snap = meta["snapshots"][-1]["snapshot-id"]
-meta["current-snapshot-id"] = None
-json.dump(meta, open(os.path.join(d, f"v{latest + 1}.metadata.json"), "w"))
-print(snap)
-PY
-)"
+iceberg_edit_metadata "$metadata" '."current-snapshot-id" = null | ."last-updated-ms" += 1' > /dev/null
 
 echo "create_without_current"
-$CH --query "ALTER TABLE ${TABLE} EXECUTE create_snapshot_ref(name = 'from_id', snapshot_id = ${snap_id})" | cut -f1,2,4
+$CH --query "ALTER TABLE ${TABLE} EXECUTE create_snapshot_ref(name = 'from_id', snapshot_id = ${snap_id})" | normalize_snapshot_id "$snap_id"
 echo "if_not_exists_without_current"
-$CH --query "ALTER TABLE ${TABLE} EXECUTE create_snapshot_ref(name = 'from_id', snapshot_id = ${snap_id}, if_not_exists = 1)" | cut -f1,2,4
+$CH --query "ALTER TABLE ${TABLE} EXECUTE create_snapshot_ref(name = 'from_id', snapshot_id = ${snap_id}, if_not_exists = 1)" | normalize_snapshot_id "$snap_id"
 echo "if_not_exists_ignores_expired_snapshot_id"
-$CH --query "ALTER TABLE ${TABLE} EXECUTE create_snapshot_ref(name = 'from_id', snapshot_id = 0, if_not_exists = 1)" | cut -f1,2,4
+$CH --query "ALTER TABLE ${TABLE} EXECUTE create_snapshot_ref(name = 'from_id', snapshot_id = 0, if_not_exists = 1)" | normalize_snapshot_id "$snap_id"
 echo "create_requires_current"
-$CH --query "ALTER TABLE ${TABLE} EXECUTE create_snapshot_ref(name = 'needs_current')" 2>&1 | grep -o 'BAD_ARGUMENTS' | head -1
+expect_iceberg_error BAD_ARGUMENTS "requires a current snapshot" \
+    "ALTER TABLE ${TABLE} EXECUTE create_snapshot_ref(name = 'needs_current')"
 
 $CH --query "DROP TABLE ${TABLE}"
-rm -rf "${TABLE_PATH}"

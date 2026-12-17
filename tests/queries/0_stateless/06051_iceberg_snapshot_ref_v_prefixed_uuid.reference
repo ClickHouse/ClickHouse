@@ -2,6 +2,8 @@ pinned
 BAD_ARGUMENTS
 ref_count
 2
+read_dropped
+BAD_ARGUMENTS
 main_count
 3
 metadata_files

@@ -4,8 +4,11 @@
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
+# shellcheck source=./iceberg_snapshot_refs.lib
+. "$CUR_DIR"/iceberg_snapshot_refs.lib
 
-CH="${CLICKHOUSE_CLIENT} --allow_insert_into_iceberg=1 --allow_experimental_iceberg_snapshot_refs=1 --use_iceberg_metadata_files_cache=0 --write_full_path_in_iceberg_metadata=1"
+set -eo pipefail
+CH="$CH --write_full_path_in_iceberg_metadata=1"
 TABLE="t_iceberg_ref_s3_log_${CLICKHOUSE_DATABASE}"
 TABLE_PATH="${CLICKHOUSE_TEST_UNIQUE_NAME}/${CLICKHOUSE_DATABASE}/iceberg_snapshot_ref_s3_metadata_log_uri"
 
@@ -24,8 +27,8 @@ import json, os, sys
 metadata = json.load(sys.stdin)
 log = [entry["metadata-file"] for entry in metadata["metadata-log"]]
 current = os.path.basename(sys.argv[1])
-print(int(bool(log) and log[-1].startswith("s3://")))
-print(int(bool(log) and os.path.basename(log[-1]) == current))
+print(int(len(log) >= 2 and all(path.startswith("s3://") for path in log[-2:])))
+print(int([os.path.basename(path) for path in log[-2:]] == ["v3.metadata.json", current] and current == "v4.metadata.json"))
 print(int(len(log) == len(set(log))))
 ' "${metadata_file}"
 

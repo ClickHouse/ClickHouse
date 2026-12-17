@@ -6,11 +6,14 @@
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
+# shellcheck source=./iceberg_snapshot_refs.lib
+. "$CUR_DIR"/iceberg_snapshot_refs.lib
 
-CH="${CLICKHOUSE_CLIENT} --allow_insert_into_iceberg=1 --allow_experimental_iceberg_snapshot_refs=1 --use_iceberg_metadata_files_cache=0 --async_insert=0"
+set -eo pipefail
 
 TABLE="t_iceberg_ref_legacy_${CLICKHOUSE_DATABASE}"
 TABLE_PATH="${USER_FILES_PATH}/${TABLE}/"
+$CH --query "DROP TABLE IF EXISTS ${TABLE}"
 rm -rf "${TABLE_PATH}"
 trap "rm -rf '${TABLE_PATH}'" EXIT
 
@@ -91,4 +94,3 @@ echo "read_main_after_seeded_drop"
 $CH --query "SELECT count() FROM ${TABLE} SETTINGS iceberg_ref = 'main'"
 
 $CH --query "DROP TABLE ${TABLE}"
-rm -rf "${TABLE_PATH}"

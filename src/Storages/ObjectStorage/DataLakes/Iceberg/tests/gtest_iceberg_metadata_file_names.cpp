@@ -56,19 +56,21 @@ TEST(IcebergMetadataFileNames, TableWithoutCatalogKeepsVersionedNames)
 
 TEST(IcebergMetadataFileNames, StandaloneSuccessorIsDeterministic)
 {
-    const String uuid = "a90eed4c-f74b-4e5b-b630-096fb9d09021";
-    for (const String & prefix : {String(), String("v")})
+    const String dir = "s3://bucket/table/metadata/";
+    const String suffix = "-a90eed4c-f74b-4e5b-b630-096fb9d09021.gz.metadata.json";
+    const auto check_successor = [&](const String & base, const String & expected)
     {
-        const String path = "s3://bucket/table/metadata/" + prefix;
-        const auto successor = [&]
-        {
-            FileNamesGenerator generator("s3://bucket/table", false, CompressionMethod::Gzip, "Parquet");
-            generator.setNextVersion(3, path + "00003-" + uuid + ".gz.metadata.json");
-            return generator.generateMetadataPathWithInfo().path.serialize();
-        };
-        EXPECT_EQ(successor(), path + "00004-" + uuid + ".gz.metadata.json");
-        EXPECT_EQ(successor(), successor());
-    }
+        FileNamesGenerator generator("s3://bucket/table", /* use_uuid_in_metadata */ false, CompressionMethod::Gzip, "Parquet");
+        generator.setNextVersion(3, dir + base);
+        const auto next = generator.generateMetadataPathWithInfo();
+        EXPECT_EQ(next.path.serialize(), dir + expected);
+        EXPECT_EQ(next.version, 4);
+        EXPECT_EQ(next.compression_method, CompressionMethod::Gzip);
+    };
+
+    check_successor("v3.gz.metadata.json", "v4.gz.metadata.json");
+    check_successor("00003" + suffix, "00004" + suffix);
+    check_successor("v00003" + suffix, "v00004" + suffix);
 }
 
 #endif

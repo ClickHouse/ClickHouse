@@ -10,7 +10,9 @@ add_column_with_ref
 BAD_ARGUMENTS
 expire_with_ref
 BAD_ARGUMENTS
-main_count
-1
-branch_count
-1
+main
+x	v
+1	42
+branch
+x	v
+1	42

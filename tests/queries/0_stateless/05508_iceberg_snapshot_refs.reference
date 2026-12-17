@@ -1,7 +1,7 @@
-phase1_python_branch
+phase1_external_branch
 default_count
 3
-ref_b_count
+read_external_name
 1
 ref_main_count
 3
@@ -11,11 +11,13 @@ ref_and_snapshot_id
 BAD_ARGUMENTS
 ref_and_timestamp
 BAD_ARGUMENTS
+drop_external_name
+feature/x	branch	<snapshot>	0
 phase2_create_drop
 create_branch
-probe	branch	0
+probe	branch	<snapshot>	0
 create_tag
-v1	tag	0
+v1	tag	<snapshot>	0
 main_after_insert
 3
 branch_after_insert
@@ -23,7 +25,7 @@ branch_after_insert
 tag_after_insert
 2
 if_not_exists
-probe	branch	1
+probe	branch	<snapshot>	1
 duplicate_ref
 BAD_ARGUMENTS
 drop_main
@@ -33,11 +35,11 @@ BAD_ARGUMENTS
 execute_without_gate
 SUPPORT_IS_DISABLED
 drop_probe
-probe	branch	0
+probe	branch	<snapshot>	0
 read_dropped
 BAD_ARGUMENTS
 if_exists
-probe		1
+probe		0	1
 drop_missing
 BAD_ARGUMENTS
 phase3_schema
@@ -54,20 +56,16 @@ NOT_IMPLEMENTED
 manifest_metadata_unchanged
 1
 create_slash_name
-feature/x	branch	0
+feature/x	branch	<snapshot>	0
 read_created_slash_name
 1
 drop_created_slash_name
-feature/x	branch	0
-read_external_name
-1
-drop_external_name
-feature/x	branch	0
+feature/x	branch	<snapshot>	0
 create_without_current
-from_id	branch	0
+from_id	branch	<snapshot>	0
 if_not_exists_without_current
-from_id	branch	1
+from_id	branch	<snapshot>	1
 if_not_exists_ignores_expired_snapshot_id
-from_id	branch	1
+from_id	branch	<snapshot>	1
 create_requires_current
 BAD_ARGUMENTS

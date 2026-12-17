@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+
+CH="${CLICKHOUSE_CLIENT} --allow_insert_into_iceberg=1 --allow_experimental_iceberg_snapshot_refs=1 --use_iceberg_metadata_files_cache=0 --async_insert=0"
+
+expect_iceberg_error()
+{
+    local code=$1 message=$2 query=$3 error
+    if error=$($CH --query "$query" 2>&1); then
+        echo "Query unexpectedly succeeded: $query" >&2
+        return 1
+    fi
+    if [[ $error != *"($code)"* || $error != *"$message"* ]]; then
+        echo "$error" >&2
+        return 1
+    fi
+    echo "$code"
+}

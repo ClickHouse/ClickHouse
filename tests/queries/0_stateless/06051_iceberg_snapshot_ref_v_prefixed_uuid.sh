@@ -6,10 +6,11 @@
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
+# shellcheck source=./iceberg_snapshot_refs.lib
+. "$CUR_DIR"/iceberg_snapshot_refs.lib
 
-set -e
-
-CH="${CLICKHOUSE_CLIENT} --async_insert=0 --allow_insert_into_iceberg=1 --allow_experimental_iceberg_snapshot_refs=1 --use_iceberg_metadata_files_cache=0 --iceberg_list_only_v_prefixed_metadata_files=1"
+set -eo pipefail
+CH="$CH --iceberg_list_only_v_prefixed_metadata_files=1"
 UUID_A='6f6f6407-c6a5-465f-a808-ea8900e35a38'
 UUID_B='a90eed4c-f74b-4e5b-b630-096fb9d09021'
 SOURCE_PATH="06051_iceberg_snapshot_ref_v_prefixed_uuid/${CLICKHOUSE_TEST_UNIQUE_NAME}/source"
@@ -50,10 +51,8 @@ $CH --query "
     CREATE TABLE ${TABLE} ENGINE = IcebergS3(s3_conn, filename = '${TABLE_PATH}')
     SETTINGS iceberg_metadata_file_path = 'metadata/v3-${UUID_B}.metadata.json'"
 echo "pinned"
-if error=$($CH --query "ALTER TABLE ${TABLE} EXECUTE create_snapshot_ref(name = 'release')" 2>&1); then
-    exit 1
-fi
-grep -o 'BAD_ARGUMENTS' <<< "$error" | head -1
+expect_iceberg_error BAD_ARGUMENTS "without iceberg_metadata_file_path" \
+    "ALTER TABLE ${TABLE} EXECUTE create_snapshot_ref(name = 'release')"
 $CH --query "DROP TABLE ${TABLE}"
 
 $CH --query "CREATE TABLE ${TABLE} ENGINE = IcebergS3(s3_conn, filename = '${TABLE_PATH}')"
@@ -63,6 +62,9 @@ $CH --query "INSERT INTO ${TABLE} VALUES (3)"
 echo "ref_count"
 $CH --query "SELECT count() FROM ${TABLE} SETTINGS iceberg_ref = 'release'"
 $CH --query "ALTER TABLE ${TABLE} EXECUTE drop_snapshot_ref(name = 'release')" > /dev/null
+echo "read_dropped"
+expect_iceberg_error BAD_ARGUMENTS "Iceberg snapshot reference 'release' does not exist" \
+    "SELECT count() FROM ${TABLE} SETTINGS iceberg_ref = 'release'"
 echo "main_count"
 $CH --query "SELECT count() FROM ${TABLE}"
 echo "metadata_files"

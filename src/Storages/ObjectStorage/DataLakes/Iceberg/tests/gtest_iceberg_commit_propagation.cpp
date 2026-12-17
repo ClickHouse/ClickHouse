@@ -6,12 +6,14 @@
 
 #include <cerrno>
 #include <functional>
+#include <string_view>
 
 #include <Common/ErrnoException.h>
 #include <Common/Exception.h>
 #include <Common/tests/gtest_global_context.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage.h>
 #include <IO/CompressionMethod.h>
+#include <IO/ReadBufferFromMemory.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/FileNamesGenerator.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergPath.h>
 
@@ -38,18 +40,13 @@ namespace
 using WriteErrorThrower = std::function<void(const std::string & path)>;
 using ExistsAnswer = std::function<bool(size_t call)>;
 
-/// `writeMetadataFileAndVersionHint` reports a failed commit as `false`, which every caller reads as
-/// a lost compare-and-swap and retries. A write the storage refused (it cannot express the condition,
-/// or it denies the write) fails the same way on every retry, so it has to propagate instead of being
-/// reported as a lost race; everything else stays retryable. This stub makes both outcomes observable
-/// without an object storage: `exists` answers what the test supplies (absent by default, so the
-/// function proceeds to the write), and `writeObject` throws the error the test supplies. Everything
-/// else throws, so an unexpected call is loud rather than silently absorbed.
+constexpr auto ATTEMPTED_METADATA = R"({"refs":{"probe":{"snapshot-id":1,"type":"branch"}}})";
+
 class ThrowingObjectStorage : public IObjectStorage
 {
 public:
-    ThrowingObjectStorage(WriteErrorThrower throw_write_error_, ExistsAnswer exists_answer_)
-        : throw_write_error(std::move(throw_write_error_)), exists_answer(std::move(exists_answer_))
+    ThrowingObjectStorage(WriteErrorThrower throw_write_error_, ExistsAnswer exists_answer_, std::string_view stored_metadata_)
+        : throw_write_error(std::move(throw_write_error_)), exists_answer(std::move(exists_answer_)), stored_metadata(stored_metadata_)
     {
     }
 
@@ -60,10 +57,6 @@ public:
         size_t,
         const WriteSettings & write_settings) override
     {
-        /// The commit must ask for the metadata file to be created exclusively: without the
-        /// condition the write is a plain overwrite and one of two concurrent writers is lost. Only
-        /// the metadata write reaches this stub, because every test leaves the commit before the
-        /// version-hint write. `EXPECT_*` keeps the throw below reachable.
         EXPECT_EQ(write_settings.object_storage_write_if_none_match, "*");
         EXPECT_TRUE(write_settings.object_storage_write_if_match.empty());
 
@@ -71,8 +64,10 @@ public:
         throw Exception(ErrorCodes::LOGICAL_ERROR, "The stub must throw");
     }
 
-    /// Call 0 is the commit's pre-check (absent, so the write is attempted), later calls the check after a refusal.
-    bool exists(const StoredObject &) const override { return exists_answer(exists_calls++); }
+    bool exists(const StoredObject & object) const override
+    {
+        return !object.remote_path.ends_with("version-hint.text") && exists_answer(exists_calls++);
+    }
 
     std::string getName() const override { return "ThrowingObjectStorage"; }
     ObjectStorageType getType() const override { return ObjectStorageType::None; }
@@ -83,19 +78,25 @@ public:
     void startup() override { }
     void shutdown() override { }
 
-    ObjectMetadata getObjectMetadata(const std::string &, bool) const override { unexpected("getObjectMetadata"); }
+    ObjectMetadata getObjectMetadata(const std::string &, bool) const override
+    {
+        ObjectMetadata metadata;
+        metadata.size_bytes = stored_metadata.size();
+        return metadata;
+    }
     std::optional<ObjectMetadata> tryGetObjectMetadata(const std::string &, bool) const override
     {
         unexpected("tryGetObjectMetadata");
     }
     std::unique_ptr<ReadBufferFromFileBase> readObject( /// NOLINT
-        const StoredObject &,
+        const StoredObject & object,
         const ReadSettings &,
         std::optional<size_t>,
         bool,
         bool) const override
     {
-        unexpected("readObject");
+        EXPECT_TRUE(object.remote_path.ends_with("/metadata/v2.metadata.json"));
+        return std::make_unique<ReadBufferFromOwnMemoryFile>(object.remote_path, stored_metadata);
     }
     void removeObjectIfExists(const StoredObject &) override { unexpected("removeObjectIfExists"); }
     void removeObjectsIfExist(
@@ -120,12 +121,16 @@ private:
 
     WriteErrorThrower throw_write_error;
     ExistsAnswer exists_answer;
+    std::string_view stored_metadata;
     mutable size_t exists_calls = 0;
 };
 
 /// Drives the real commit against a stub whose write fails with whatever `throw_write_error` throws.
 bool commitWithFailingWrite(
-    WriteErrorThrower throw_write_error, ExistsAnswer exists_answer = [](size_t) { return false; }, bool verify_write_on_error = false)
+    WriteErrorThrower throw_write_error,
+    ExistsAnswer exists_answer = [](size_t) { return false; },
+    bool verify_write_on_error = false,
+    std::string_view stored_metadata = {})
 {
     Iceberg::IcebergPathResolver resolver(
         "/table",
@@ -141,9 +146,9 @@ bool commitWithFailingWrite(
     return Iceberg::writeMetadataFileAndVersionHint(
         resolver,
         metadata_file_info,
-        "{}",
+        ATTEMPTED_METADATA,
         Iceberg::IcebergPathFromMetadata::deserialize("/table/metadata/version-hint.text"),
-        std::make_shared<ThrowingObjectStorage>(std::move(throw_write_error), std::move(exists_answer)),
+        std::make_shared<ThrowingObjectStorage>(std::move(throw_write_error), std::move(exists_answer), stored_metadata),
         getContext().context,
         /*try_write_version_hint=*/ false,
         verify_write_on_error);
@@ -180,22 +185,29 @@ TEST(IcebergCommitPropagation, RefusedConditionalWriteIsNotReportedAsALostRace)
 
 TEST(IcebergCommitPropagation, VerifyUnconfirmedMetadataWrite)
 {
-    auto commit = [](int code)
+    auto commit = [](int code, std::string_view stored_metadata)
     {
         return commitWithFailingWrite(
             [code](const String &) { throw Exception(code, "Failed conditional write"); },
-            [](size_t) { return false; },
-            /* verify_write_on_error */ true);
+            [stored_metadata](size_t call) { return call > 0 && !stored_metadata.empty(); },
+            /* verify_write_on_error */ true,
+            stored_metadata);
     };
-    EXPECT_FALSE(commit(ErrorCodes::FILE_ALREADY_EXISTS));
-    try
+
+    EXPECT_FALSE(commit(ErrorCodes::FILE_ALREADY_EXISTS, ATTEMPTED_METADATA));
+    EXPECT_TRUE(commit(ErrorCodes::NETWORK_ERROR, ATTEMPTED_METADATA));
+    for (const char * stored : {"", R"({"refs":{"probe":{"snapshot-id":2,"type":"branch"}}})"})
     {
-        commit(ErrorCodes::NETWORK_ERROR);
-        FAIL() << "Unconfirmed write was treated as a conflict";
-    }
-    catch (const Exception & e)
-    {
-        EXPECT_EQ(e.code(), ErrorCodes::CANNOT_WRITE_TO_FILE);
+        SCOPED_TRACE(stored);
+        try
+        {
+            commit(ErrorCodes::NETWORK_ERROR, stored);
+            FAIL() << "Expected an unknown commit outcome";
+        }
+        catch (const Exception & e)
+        {
+            EXPECT_EQ(e.code(), ErrorCodes::CANNOT_WRITE_TO_FILE);
+        }
     }
 }
 

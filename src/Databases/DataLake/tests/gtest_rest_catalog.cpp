@@ -144,32 +144,10 @@ struct RequestCounters
     /// Bodies of the commit requests for `namespace.commit_table`, in arrival order.
     std::mutex commit_bodies_mutex;
     std::vector<std::string> commit_bodies;
-    std::optional<Int64> main_snapshot_id;
     /// `<method> <path>` of the requests a `UriOverride` catalog received after the config request.
     std::mutex uri_override_mutex;
     std::vector<std::string> uri_override_requests;
 };
-
-bool commitAssertsStaleMain(const std::string & body, Int64 main_snapshot_id)
-{
-    auto request = Poco::JSON::Parser().parse(body).extract<Poco::JSON::Object::Ptr>();
-    auto requirements = request ? request->getArray("requirements") : nullptr;
-    if (!requirements)
-        return false;
-
-    for (unsigned i = 0; i < requirements->size(); ++i)
-    {
-        auto requirement = requirements->getObject(i);
-        if (!requirement || requirement->getValue<std::string>("type") != "assert-ref-snapshot-id")
-            continue;
-        if (requirement->getValue<std::string>("ref") != "main")
-            continue;
-        if (!requirement->has("snapshot-id") || requirement->isNull("snapshot-id"))
-            return true;
-        return requirement->getValue<Int64>("snapshot-id") != main_snapshot_id;
-    }
-    return false;
-}
 
 void writeJSON(DB::HTTPServerResponse & response, const std::string & body, Poco::Net::HTTPResponse::HTTPStatus status = Poco::Net::HTTPResponse::HTTP_OK)
 {
@@ -495,17 +473,27 @@ public:
             if (counters)
             {
                 std::lock_guard lock(counters->commit_bodies_mutex);
-                counters->commit_bodies.push_back(request_body);
-            }
-            if (counters && counters->main_snapshot_id && commitAssertsStaleMain(request_body, *counters->main_snapshot_id))
-            {
-                writeError(
-                    response,
-                    Poco::Net::HTTPResponse::HTTP_CONFLICT,
-                    R"({"error":{"message":"Requirement failed: branch main has changed","type":"CommitFailedException","code":409}})");
-                return;
+                counters->commit_bodies.push_back(std::move(request_body));
             }
             writeJSON(response, R"({"metadata":{}})");
+            return;
+        }
+
+        if (path == "/v1/namespaces/namespace/tables/conflict_table")
+        {
+            writeError(
+                response,
+                Poco::Net::HTTPResponse::HTTP_CONFLICT,
+                R"({"error":{"message":"Reference changed","type":"CommitFailedException","code":409}})");
+            return;
+        }
+
+        if (path == "/v1/namespaces/namespace/tables/forbidden_table")
+        {
+            writeError(
+                response,
+                Poco::Net::HTTPResponse::HTTP_FORBIDDEN,
+                R"({"error":{"message":"Forbidden","type":"ForbiddenException","code":403}})");
             return;
         }
 
@@ -1058,243 +1046,115 @@ TEST(RestCatalog, CommitAssertsMainSnapshotOrItsAbsence)
     EXPECT_EQ(counters.commit_bodies.size(), 3u);
 }
 
-TEST(RestCatalog, SetSnapshotRefAssertsTheRefIsAbsent)
+TEST(RestCatalog, SnapshotRefCommitRequirements)
 {
     RequestCounters counters;
-    RestCatalogTestServer server(CatalogShape::TopLevelTable, /* token_expires_in_seconds */ DEFAULT_TOKEN_EXPIRES_IN_SECONDS, &counters);
+    RestCatalogTestServer server(CatalogShape::TopLevelTable, DEFAULT_TOKEN_EXPIRES_IN_SECONDS, &counters);
     auto context = DB::Context::createCopy(getContext().context);
     context->makeQueryContext();
     auto catalog = makeRestCatalog(server, context);
-
-    auto base_metadata = Poco::JSON::Parser()
-        .parse(R"({"table-uuid":"11111111-2222-3333-4444-555555555555"})")
-        .extract<Poco::JSON::Object::Ptr>();
-    EXPECT_THROW(
-        (void)catalog->setSnapshotRef("namespace", "unauthorized_table", base_metadata, "probe", "branch", 42, std::nullopt),
-        DB::HTTPException);
-    ASSERT_TRUE(catalog->setSnapshotRef("namespace", "commit_table", base_metadata, "probe", "branch", 42, std::nullopt));
-
-    std::string body;
-    {
-        std::lock_guard lock(counters.commit_bodies_mutex);
-        ASSERT_EQ(counters.commit_bodies.size(), 1u);
-        body = counters.commit_bodies.back();
-    }
-
-    auto request = Poco::JSON::Parser().parse(body).extract<Poco::JSON::Object::Ptr>();
-    auto requirements = request->getArray("requirements");
-    ASSERT_TRUE(requirements);
-    Poco::JSON::Object::Ptr ref_requirement;
-    size_t ref_requirements = 0;
-    for (unsigned i = 0; i < requirements->size(); ++i)
-    {
-        auto requirement = requirements->getObject(i);
-        if (!requirement || requirement->getValue<std::string>("type") != "assert-ref-snapshot-id")
-            continue;
-        ++ref_requirements;
-        ref_requirement = requirement;
-    }
-    EXPECT_EQ(ref_requirements, 1u) << body;
-    ASSERT_TRUE(ref_requirement) << body;
-    EXPECT_EQ(ref_requirement->getValue<std::string>("ref"), "probe") << body;
-    EXPECT_TRUE(ref_requirement->has("snapshot-id")) << body;
-    EXPECT_TRUE(ref_requirement->isNull("snapshot-id")) << body;
-
-    auto updates = request->getArray("updates");
-    ASSERT_TRUE(updates);
-    ASSERT_EQ(updates->size(), 1u);
-    auto update = updates->getObject(0);
-    EXPECT_EQ(update->getValue<std::string>("action"), "set-snapshot-ref");
-    EXPECT_EQ(update->getValue<std::string>("ref-name"), "probe");
-    EXPECT_EQ(update->getValue<Int64>("snapshot-id"), 42);
-}
-
-TEST(RestCatalog, SetSnapshotRefRetriesWhenCurrentSnapshotMoved)
-{
-    RequestCounters counters;
-    counters.main_snapshot_id = 11;
-    RestCatalogTestServer server(CatalogShape::TopLevelTable, /* token_expires_in_seconds */ DEFAULT_TOKEN_EXPIRES_IN_SECONDS, &counters);
-    auto context = DB::Context::createCopy(getContext().context);
-    context->makeQueryContext();
-    auto catalog = makeRestCatalog(server, context);
-
-    auto base_metadata = Poco::JSON::Parser()
-        .parse(
-            R"({"table-uuid":"11111111-2222-3333-4444-555555555555","current-snapshot-id":10,)"
-            R"("refs":{"main":{"snapshot-id":10,"type":"branch"}}})")
+    auto metadata = Poco::JSON::Parser()
+        .parse(R"({"table-uuid":"11111111-2222-3333-4444-555555555555","current-snapshot-id":11,"refs":{"old":{"snapshot-id":9,"type":"tag"}}})")
         .extract<Poco::JSON::Object::Ptr>();
 
-    EXPECT_TRUE(catalog->setSnapshotRef(
-        "namespace", "commit_table", base_metadata, "probe", "branch", /* snapshot_id */ 10, /* expected_main_snapshot_id */ 10).isNull());
+    ASSERT_TRUE(catalog->setSnapshotRef("namespace", "commit_table", metadata, "probe", "branch", 11, 11));
+    ASSERT_TRUE(catalog->setSnapshotRef("namespace", "commit_table", metadata, "pinned", "tag", 10, std::nullopt));
+    ASSERT_TRUE(catalog->removeSnapshotRef("namespace", "commit_table", metadata, "old"));
 
-    ASSERT_FALSE(catalog->setSnapshotRef(
-        "namespace", "commit_table", base_metadata, "probe", "branch", /* snapshot_id */ 11, /* expected_main_snapshot_id */ 11).isNull());
-
-    ASSERT_FALSE(catalog->setSnapshotRef(
-        "namespace", "commit_table", base_metadata, "pinned", "tag", /* snapshot_id */ 10, /* expected_main_snapshot_id */ std::nullopt).isNull());
-
-    std::vector<std::string> bodies;
+    std::lock_guard lock(counters.commit_bodies_mutex);
+    ASSERT_EQ(counters.commit_bodies.size(), 3u);
+    const auto check_commit = [&](size_t index, const std::string & name, Int64 snapshot_id, const char * create_type, bool assert_main)
     {
-        std::lock_guard lock(counters.commit_bodies_mutex);
-        ASSERT_EQ(counters.commit_bodies.size(), 3u);
-        bodies = counters.commit_bodies;
-    }
-
-    auto requirement_for_ref = [](const std::string & body, const std::string & ref) -> Poco::JSON::Object::Ptr
-    {
+        const auto & body = counters.commit_bodies[index];
+        SCOPED_TRACE(body);
         auto request = Poco::JSON::Parser().parse(body).extract<Poco::JSON::Object::Ptr>();
         auto requirements = request->getArray("requirements");
-        Poco::JSON::Object::Ptr found;
+        ASSERT_TRUE(requirements);
+        ASSERT_EQ(requirements->size(), assert_main ? 3u : 2u);
+
+        Poco::JSON::Object::Ptr uuid;
+        Poco::JSON::Object::Ptr main;
+        Poco::JSON::Object::Ptr ref;
         for (unsigned i = 0; i < requirements->size(); ++i)
         {
             auto requirement = requirements->getObject(i);
-            if (!requirement || requirement->getValue<std::string>("type") != "assert-ref-snapshot-id")
-                continue;
-            if (requirement->getValue<std::string>("ref") != ref)
-                continue;
-            found = requirement;
+            ASSERT_TRUE(requirement);
+            const auto type = requirement->getValue<std::string>("type");
+            if (type == "assert-table-uuid")
+                uuid = requirement;
+            else
+            {
+                ASSERT_EQ(type, "assert-ref-snapshot-id");
+                ASSERT_TRUE(requirement->has("snapshot-id"));
+                if (requirement->getValue<std::string>("ref") == "main")
+                    main = requirement;
+                else
+                    ref = requirement;
+            }
         }
-        return found;
-    };
 
-    auto update_snapshot_id = [](const std::string & body) -> Int64
-    {
-        auto request = Poco::JSON::Parser().parse(body).extract<Poco::JSON::Object::Ptr>();
+        ASSERT_TRUE(uuid);
+        EXPECT_EQ(uuid->getValue<std::string>("uuid"), metadata->getValue<std::string>("table-uuid"));
+        ASSERT_EQ(!main.isNull(), assert_main);
+        if (assert_main)
+            EXPECT_EQ(main->getValue<Int64>("snapshot-id"), snapshot_id);
+        ASSERT_TRUE(ref);
+        EXPECT_EQ(ref->getValue<std::string>("ref"), name);
+
         auto updates = request->getArray("updates");
-        return updates->getObject(0)->getValue<Int64>("snapshot-id");
-    };
-
-    {
-        auto main = requirement_for_ref(bodies[0], "main");
-        ASSERT_TRUE(main) << bodies[0];
-        EXPECT_EQ(main->getValue<Int64>("snapshot-id"), 10) << bodies[0];
-        auto probe = requirement_for_ref(bodies[0], "probe");
-        ASSERT_TRUE(probe) << bodies[0];
-        EXPECT_TRUE(probe->isNull("snapshot-id")) << bodies[0];
-        EXPECT_EQ(update_snapshot_id(bodies[0]), 10);
-    }
-    {
-        auto main = requirement_for_ref(bodies[1], "main");
-        ASSERT_TRUE(main) << bodies[1];
-        EXPECT_EQ(main->getValue<Int64>("snapshot-id"), 11) << bodies[1];
-        auto probe = requirement_for_ref(bodies[1], "probe");
-        ASSERT_TRUE(probe) << bodies[1];
-        EXPECT_TRUE(probe->isNull("snapshot-id")) << bodies[1];
-        EXPECT_EQ(update_snapshot_id(bodies[1]), 11);
-    }
-    {
-        EXPECT_TRUE(requirement_for_ref(bodies[2], "main").isNull()) << bodies[2];
-        auto pinned = requirement_for_ref(bodies[2], "pinned");
-        ASSERT_TRUE(pinned) << bodies[2];
-        EXPECT_TRUE(pinned->isNull("snapshot-id")) << bodies[2];
-        EXPECT_EQ(update_snapshot_id(bodies[2]), 10);
-    }
-}
-
-TEST(RestCatalog, RemoveSnapshotRefAssertsTheCurrentSnapshot)
-{
-    RequestCounters counters;
-    RestCatalogTestServer server(CatalogShape::TopLevelTable, /* token_expires_in_seconds */ DEFAULT_TOKEN_EXPIRES_IN_SECONDS, &counters);
-    auto context = DB::Context::createCopy(getContext().context);
-    context->makeQueryContext();
-    auto catalog = makeRestCatalog(server, context);
-
-    auto base_metadata = Poco::JSON::Parser()
-        .parse(
-            R"({"table-uuid":"11111111-2222-3333-4444-555555555555",)"
-            R"("refs":{"probe":{"snapshot-id":42,"type":"branch"}}})")
-        .extract<Poco::JSON::Object::Ptr>();
-    EXPECT_THROW((void)catalog->removeSnapshotRef("namespace", "unauthorized_table", base_metadata, "probe"), DB::HTTPException);
-    ASSERT_FALSE(catalog->removeSnapshotRef("namespace", "commit_table", base_metadata, "probe").isNull());
-
-    std::string body;
-    {
-        std::lock_guard lock(counters.commit_bodies_mutex);
-        ASSERT_EQ(counters.commit_bodies.size(), 1u);
-        body = counters.commit_bodies.back();
-    }
-
-    auto request = Poco::JSON::Parser().parse(body).extract<Poco::JSON::Object::Ptr>();
-    auto requirements = request->getArray("requirements");
-    ASSERT_TRUE(requirements);
-
-    Poco::JSON::Object::Ptr uuid_requirement;
-    Poco::JSON::Object::Ptr ref_requirement;
-    for (unsigned i = 0; i < requirements->size(); ++i)
-    {
-        auto requirement = requirements->getObject(i);
-        if (!requirement)
-            continue;
-        const auto type = requirement->getValue<std::string>("type");
-        if (type == "assert-table-uuid")
-            uuid_requirement = requirement;
-        else if (type == "assert-ref-snapshot-id")
-            ref_requirement = requirement;
-    }
-    ASSERT_TRUE(uuid_requirement) << body;
-    EXPECT_EQ(uuid_requirement->getValue<std::string>("uuid"), "11111111-2222-3333-4444-555555555555") << body;
-    ASSERT_TRUE(ref_requirement) << body;
-    EXPECT_EQ(ref_requirement->getValue<std::string>("ref"), "probe") << body;
-    ASSERT_TRUE(ref_requirement->has("snapshot-id")) << body;
-    EXPECT_EQ(ref_requirement->getValue<Int64>("snapshot-id"), 42) << body;
-
-    auto updates = request->getArray("updates");
-    ASSERT_TRUE(updates);
-    ASSERT_EQ(updates->size(), 1u);
-    auto update = updates->getObject(0);
-    EXPECT_EQ(update->getValue<std::string>("action"), "remove-snapshot-ref");
-    EXPECT_EQ(update->getValue<std::string>("ref-name"), "probe");
-}
-
-TEST(RestCatalog, RemoveSnapshotRefReturnsNullWhenTheAssertedSnapshotMoved)
-{
-    RequestCounters counters;
-    counters.main_snapshot_id = 11;
-    RestCatalogTestServer server(CatalogShape::TopLevelTable, /* token_expires_in_seconds */ DEFAULT_TOKEN_EXPIRES_IN_SECONDS, &counters);
-    auto context = DB::Context::createCopy(getContext().context);
-    context->makeQueryContext();
-    auto catalog = makeRestCatalog(server, context);
-
-    auto stale = Poco::JSON::Parser()
-        .parse(
-            R"({"table-uuid":"11111111-2222-3333-4444-555555555555",)"
-            R"("refs":{"main":{"snapshot-id":10,"type":"branch"}}})")
-        .extract<Poco::JSON::Object::Ptr>();
-    EXPECT_TRUE(catalog->removeSnapshotRef("namespace", "commit_table", stale, "main").isNull());
-
-    auto current = Poco::JSON::Parser()
-        .parse(
-            R"({"table-uuid":"11111111-2222-3333-4444-555555555555",)"
-            R"("refs":{"main":{"snapshot-id":11,"type":"branch"}}})")
-        .extract<Poco::JSON::Object::Ptr>();
-    ASSERT_FALSE(catalog->removeSnapshotRef("namespace", "commit_table", current, "main").isNull());
-
-    std::vector<std::string> bodies;
-    {
-        std::lock_guard lock(counters.commit_bodies_mutex);
-        ASSERT_EQ(counters.commit_bodies.size(), 2u);
-        bodies = counters.commit_bodies;
-    }
-
-    auto asserted_snapshot = [](const std::string & body) -> Int64
-    {
-        auto request = Poco::JSON::Parser().parse(body).extract<Poco::JSON::Object::Ptr>();
-        auto requirements = request->getArray("requirements");
-        for (unsigned i = 0; i < requirements->size(); ++i)
+        ASSERT_TRUE(updates);
+        ASSERT_EQ(updates->size(), 1u);
+        auto update = updates->getObject(0);
+        ASSERT_TRUE(update);
+        EXPECT_EQ(update->getValue<std::string>("ref-name"), name);
+        if (create_type)
         {
-            auto requirement = requirements->getObject(i);
-            if (!requirement || requirement->getValue<std::string>("type") != "assert-ref-snapshot-id")
-                continue;
-            if (requirement->getValue<std::string>("ref") != "main")
-                continue;
-            return requirement->getValue<Int64>("snapshot-id");
+            EXPECT_TRUE(ref->isNull("snapshot-id"));
+            EXPECT_EQ(update->getValue<std::string>("action"), "set-snapshot-ref");
+            EXPECT_EQ(update->getValue<std::string>("type"), create_type);
+            EXPECT_EQ(update->getValue<Int64>("snapshot-id"), snapshot_id);
         }
-        ADD_FAILURE() << "no assert-ref-snapshot-id for main: " << body;
-        return -1;
+        else
+        {
+            EXPECT_EQ(ref->getValue<Int64>("snapshot-id"), snapshot_id);
+            EXPECT_EQ(update->getValue<std::string>("action"), "remove-snapshot-ref");
+        }
     };
 
-    EXPECT_EQ(asserted_snapshot(bodies[0]), 10) << bodies[0];
-    EXPECT_EQ(asserted_snapshot(bodies[1]), 11) << bodies[1];
+    check_commit(0, "probe", 11, "branch", /* assert_main */ true);
+    check_commit(1, "pinned", 10, "tag", /* assert_main */ false);
+    check_commit(2, "old", 9, nullptr, /* assert_main */ false);
+}
+
+TEST(RestCatalog, SnapshotRefCommitErrors)
+{
+    RequestCounters counters;
+    RestCatalogTestServer server(CatalogShape::TopLevelTable, DEFAULT_TOKEN_EXPIRES_IN_SECONDS, &counters);
+    auto context = DB::Context::createCopy(getContext().context);
+    context->makeQueryContext();
+    auto catalog = makeRestCatalog(server, context);
+    auto metadata = Poco::JSON::Parser()
+        .parse(R"({"refs":{"probe":{"snapshot-id":10,"type":"branch"}}})")
+        .extract<Poco::JSON::Object::Ptr>();
+
+    EXPECT_TRUE(catalog->setSnapshotRef("namespace", "conflict_table", metadata, "new", "branch", 10, 10).isNull());
+    EXPECT_TRUE(catalog->removeSnapshotRef("namespace", "conflict_table", metadata, "probe").isNull());
+
+    for (const auto * table : {"unauthorized_table", "forbidden_table"})
+    {
+        SCOPED_TRACE(table);
+        EXPECT_TRUE(requestWithTokenRefresh(true, [&](bool refreshed)
+        {
+            return catalog->setSnapshotRef("namespace", refreshed ? "commit_table" : table, metadata, "new", "branch", 10, 10);
+        }));
+        EXPECT_TRUE(requestWithTokenRefresh(true, [&](bool refreshed)
+        {
+            return catalog->removeSnapshotRef("namespace", refreshed ? "commit_table" : table, metadata, "probe");
+        }));
+    }
+
+    std::lock_guard lock(counters.commit_bodies_mutex);
+    EXPECT_EQ(counters.commit_bodies.size(), 4u);
 }
 
 /// The integration test cannot tell where these requests go: Nessie keeps only the current snapshot, so it never gets a
