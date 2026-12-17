@@ -640,6 +640,8 @@ void executeQuery(
 
     const size_t shards = cluster->getShardCount();
     ProfileEvents::increment(ProfileEvents::Shards, shards);
+    if (auto process_list_element = context->getProcessListElementSafe())
+        process_list_element->addShards(shards);
 
     /// Tracker is shared between local-missing-table skip path in SelectStreamFactory and
     /// remote unavailable-shard skip path in ReadFromRemote so max_skip_unavailable_shards_num

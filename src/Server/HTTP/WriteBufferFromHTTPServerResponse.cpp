@@ -75,6 +75,13 @@ void WriteBufferFromHTTPServerResponse::writeHeaderProgress()
     writeHeaderProgressImpl("X-ClickHouse-Progress: ", Progress::DisplayMode::Minimal);
 }
 
+QueryStatusPtr WriteBufferFromHTTPServerResponse::getQueryStatus() const
+{
+    if (auto context = progress_context.lock())
+        return context->getProcessListElementSafe();
+    return {};
+}
+
 void WriteBufferFromHTTPServerResponse::writeExceptionCode()
 {
     if (headers_finished_sending || !exception_code)
@@ -109,6 +116,13 @@ void WriteBufferFromHTTPServerResponse::finishSendHeaders()
         response.set("Access-Control-Allow-Origin", "*");
 
     response.set("X-ClickHouse-Exception-Tag", exception_tag);
+
+    /// A shard can be skipped after the last progress update, so the numbers are taken when the headers are sent.
+    if (auto query_status = getQueryStatus())
+    {
+        if (auto skipped_shards = query_status->getSkippedShards())
+            response.set("X-ClickHouse-Skipped-Shards", fmt::format("{}/{}", skipped_shards, query_status->getShards()));
+    }
 
     writeHeaderSummary();
     writeExceptionCode();
@@ -157,6 +171,8 @@ void WriteBufferFromHTTPServerResponse::onProgress(const Progress & progress, Co
     /// Cannot add new headers if body was started to send.
     if (headers_finished_sending)
         return;
+
+    progress_context = context;
 
     if (progress.memory_usage)
     {

@@ -8,6 +8,7 @@
 #include <Interpreters/DatabaseCatalog.h>
 #include <Storages/StorageProxy.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
+#include <Interpreters/ProcessList.h>
 #include <Interpreters/SelectQueryOptions.h>
 #include <Interpreters/TranslateQualifiedNamesVisitor.h>
 #include <Parsers/ASTSelectQuery.h>
@@ -216,6 +217,8 @@ void SelectStreamFactory::createForShard(
                     "There is no table {} on local replica of shard {}, and no remote replicas configured. Skipping.",
                     main_table.getNameForLogs(), shard_info.shard_num);
                 ProfileEvents::increment(ProfileEvents::DistributedShardsSkipped);
+                if (auto process_list_element = context->getProcessListElementSafe())
+                    process_list_element->addSkippedShard();
                 if (unavailable_shard_tracker)
                     unavailable_shard_tracker->onShardSkipped();
             }

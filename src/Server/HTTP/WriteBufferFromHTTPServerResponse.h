@@ -16,6 +16,8 @@
 namespace DB
 {
 
+class QueryStatus;
+
 /// Postpone sending HTTP header until first data is flushed. This is needed in HTTP servers
 ///  to change some HTTP headers (e.g. response code) before any data is sent to the client.
 ///
@@ -84,6 +86,8 @@ private:
 
     /// Used to write the header X-ClickHouse-Progress / X-ClickHouse-Summary
     void writeHeaderProgressImpl(const char * header_name, Progress::DisplayMode mode);
+    /// Must be called under locked mutex.
+    std::shared_ptr<QueryStatus> getQueryStatus() const;
     /// Used to write the header X-ClickHouse-Progress
     void writeHeaderProgress();
     /// Used to write the header X-ClickHouse-Summary
@@ -105,6 +109,8 @@ private:
     bool headers_finished_sending = false;    /// If true, you could not add any headers.
 
     Progress accumulated_progress;
+    /// The query context seen by the progress callback; X-ClickHouse-Skipped-Shards is read from it.
+    std::weak_ptr<const Context> progress_context;
     bool send_progress = false;
     size_t send_progress_interval_ms = 100;
     Stopwatch progress_watch;

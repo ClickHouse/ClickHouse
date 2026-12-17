@@ -140,6 +140,10 @@ protected:
     /// Progress of output stream
     Progress progress_out;
 
+    /// The shards the reads of the query expected to use, and the ones skipped by `skip_unavailable_shards`.
+    std::atomic<UInt64> shards { 0 };
+    std::atomic<UInt64> skipped_shards { 0 };
+
     /// Profile events reported by the remote servers executing parts of this query. They are not
     /// part of the local counters of `thread_group` and are collected for the quotas over profile
     /// events; allocated on the first report.
@@ -280,6 +284,26 @@ public:
     ProgressValues getProgressOut() const
     {
         return progress_out.getValues();
+    }
+
+    void addShards(UInt64 count)
+    {
+        shards += count;
+    }
+
+    UInt64 getShards() const
+    {
+        return shards.load(std::memory_order_relaxed);
+    }
+
+    void addSkippedShard()
+    {
+        ++skipped_shards;
+    }
+
+    UInt64 getSkippedShards() const
+    {
+        return skipped_shards.load(std::memory_order_relaxed);
     }
 
     ThrottlerPtr getUserNetworkThrottler();

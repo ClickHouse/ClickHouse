@@ -1854,7 +1854,7 @@ Possible values:
 
 - 1 — skipping enabled.
 
-    If a shard is unavailable, ClickHouse returns a result based on partial data and does not report node availability issues. On a read, if *every* shard was skipped before returning any data there is no partial data left to return, so the query throws `ALL_CONNECTION_TRIES_FAILED` instead of returning an empty result. This check covers reads only; `INSERT` has its own handling of a fully unavailable destination cluster.
+    If a shard is unavailable, ClickHouse returns a result based on partial data. For a read, the shards skipped and the shards expected are reported to HTTP clients in the `X-ClickHouse-Skipped-Shards` response header, as `skipped/expected`, and are counted in the `DistributedShardsSkipped` and `Shards` profile events. The header is sent when the response starts, so a shard skipped after other shards have begun to answer is not counted in it. On a read, if *every* shard was skipped before returning any data there is no partial data left to return, so the query throws `ALL_CONNECTION_TRIES_FAILED` instead of returning an empty result. This check covers reads only; `INSERT` has its own handling of a fully unavailable destination cluster.
 
 - 0 — skipping disabled.
 
