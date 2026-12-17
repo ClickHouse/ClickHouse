@@ -1462,7 +1462,9 @@ private:
     /// pointing into the records, which are freed only after the table is converted or written, unless `copy_keys`:
     /// records read back from a spill go before, so their new keys are copied into `arena` too. The rows
     /// that an argument record stands for beyond its own go to the `count` states here (see
-    /// `AdaptiveArgumentLayout::multiplicity_offset`). Returns how many records it skipped.
+    /// `AdaptiveArgumentLayout::multiplicity_offset`). `places`, `records` and `diverged_records` are the
+    /// working memory of the walk of argument records (see `AdaptiveMergeTask`). Returns how many records
+    /// it skipped.
     template <typename Method, bool copy_keys, typename Table, typename Filter>
     size_t drainAdaptivePartition(
         Table & table,
@@ -1470,7 +1472,8 @@ private:
         const AdaptiveRecordRanges & ranges,
         const Filter & filter,
         PaddedPODArray<AggregateDataPtr> & places,
-        RowPointers & records) const;
+        RowPointers & records,
+        PaddedPODArray<UInt32> & diverged_records) const;
 
     /// Counts the groups of one partition's argument records into `counting_table`, only those whose routing
     /// hash `filter` takes: a record adds the rows it stands for to the count its group keeps in the mapped

@@ -629,7 +629,8 @@ size_t NO_INLINE Aggregator::drainAdaptivePartition(
     const AdaptiveRecordRanges & ranges,
     const Filter & filter,
     PaddedPODArray<AggregateDataPtr> & places,
-    RowPointers & records) const
+    RowPointers & records,
+    PaddedPODArray<UInt32> & diverged_records) const
 {
     using Key = AdaptiveRecordKey<Method>;
     const bool prefetch = prefetchesStagedKeys<Key>(table);
@@ -715,8 +716,10 @@ size_t NO_INLINE Aggregator::drainAdaptivePartition(
 
             places.clear();
             /// The records that carry slot fields (see `AdaptiveArgumentLayout`), which the walk notes while
-            /// it reads them anyway.
-            PaddedPODArray<UInt32> diverged_records;
+            /// it reads them anyway. The buffer is the caller's, as `places` and `records` are, so that the
+            /// drain has no local with a destructor: its cleanup code would worsen the register allocation of
+            /// the walks of all record formats, which this one function holds.
+            diverged_records.clear();
 
             /// The walk writes `records` by index from its start and grows it only past its size, by doubling,
             /// to at least 4096 records, which spares the smallest steps. The records of this drain are its
@@ -1620,12 +1623,12 @@ Aggregator::AggregatedChunks Aggregator::mergeAndConvertAdaptiveBucketImpl(
             for_each_spilled_block([&](const AdaptiveRecordRanges & ranges)
             {
                 skipped += drainAdaptivePartition<Method, adaptive_key_stages_bytes<AdaptiveRecordKey<Method>>>(
-                    table, arena, ranges, filter, task.record_places, task.records);
+                    table, arena, ranges, filter, task.record_places, task.records, task.diverged_records);
             });
             for_each_in_memory_partition([&](const AdaptiveRecordRanges & ranges)
             {
                 skipped += drainAdaptivePartition<Method, /*copy_keys=*/false>(
-                    table, arena, ranges, filter, task.record_places, task.records);
+                    table, arena, ranges, filter, task.record_places, task.records, task.diverged_records);
             });
             if (!task.places.empty())
                 mergeSourceStates(task.places, task.source_slots, parallel_merge, task.merge_order, task.merge_group, arena, is_cancelled);

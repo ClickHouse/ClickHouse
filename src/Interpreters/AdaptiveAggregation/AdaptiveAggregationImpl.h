@@ -347,8 +347,9 @@ struct AdaptiveAggregationSession
 /// One adaptive merge task, which merges a sequence of buckets one at a time (see
 /// `Aggregator::mergeAndConvertAdaptiveBucket`). It keeps the bucket it merged last, whose table it takes over for the
 /// next one, and its working memory, so the units of its buckets do not allocate it again: the places of a unit's
-/// merge and the source slots whose states merge into them, the places, pointers and ranges of a partition's records,
-/// and for a count-first unit the hashes of its best groups and the counts an ascending selection keeps.
+/// merge and the source slots whose states merge into them, the places, pointers and ranges of a partition's records
+/// and the indexes of the records that carry slot fields, and for a count-first unit the hashes of its best groups and
+/// the counts an ascending selection keeps.
 struct AdaptiveMergeTask
 {
     /// The first bucket of the run of buckets that the task merged last, whose slot holds the task's table,
@@ -364,6 +365,7 @@ struct AdaptiveMergeTask
     AggregateDataPtrs merge_group;
     PaddedPODArray<AggregateDataPtr> record_places;
     RowPointers records;
+    PaddedPODArray<UInt32> diverged_records;
     AdaptiveRecordRanges ranges;
     std::vector<std::pair<UInt64, UInt64>> best_counts_and_hashes;
     PaddedPODArray<UInt64> best_hashes;
