@@ -271,7 +271,9 @@ void PartialSortingTransform::transform(Chunk & chunk)
         }
     }
 
-    sortBlock(block, description, limit, IColumn::PermutationSortStability::Unstable, with_ties);
+    /// a partial sort of most of a block is slower than a full one, the merge cuts the rows then
+    const bool sort_fully = with_ties && limit > block.rows() / 3;
+    sortBlock(block, description, sort_fully ? 0 : limit, IColumn::PermutationSortStability::Unstable, with_ties);
 
     if (threshold_collector && block.rows())
         threshold_collector->add(
