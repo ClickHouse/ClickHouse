@@ -3019,7 +3019,7 @@ class TestCase:
 
     # The settings the server refuses to combine with use_query_cache when they are not
     # 'throw' (QUERY_CACHE_USED_WITH_NON_THROW_OVERFLOW_MODE), because a non-throw mode
-    # can truncate the result. Keep in sync with executeQuery.cpp.
+    # can truncate the result. Keep in sync with `checkQueryResultCacheOverflowModes`.
     OVERFLOW_MODE_SETTINGS = (
         "read_overflow_mode",
         "read_overflow_mode_leaf",
@@ -3027,6 +3027,7 @@ class TestCase:
         "sort_overflow_mode",
         "result_overflow_mode",
         "timeout_overflow_mode",
+        "timeout_overflow_mode_leaf",
         "set_overflow_mode",
         "join_overflow_mode",
         "transfer_overflow_mode",
