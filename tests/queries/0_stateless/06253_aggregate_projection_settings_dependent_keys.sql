@@ -25,6 +25,67 @@ SELECT count() FROM tab WHERE t >= '2024-03-01 00:00:00' SETTINGS optimize_use_p
 
 DROP TABLE tab;
 
+-- Nor in a query that does not set it, because the `INSERT` could.
+SET session_timezone = 'America/New_York';
+
+CREATE TABLE tab
+(
+    t DateTime,
+    PROJECTION p (SELECT toStartOfDay(t), count() GROUP BY toStartOfDay(t))
+)
+ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO tab VALUES (1709254800), (1709294400);
+
+SET session_timezone = DEFAULT;
+
+SELECT 'The INSERT sets the time zone', (SELECT groupArray((d, c)) FROM (SELECT toDate(t) AS d, count() AS c FROM tab GROUP BY d ORDER BY d) SETTINGS optimize_use_projection_day_keys = 0)
+    = (SELECT groupArray((d, c)) FROM (SELECT toDate(t) AS d, count() AS c FROM tab GROUP BY d ORDER BY d) SETTINGS optimize_use_projection_day_keys = 1);
+SELECT toDate(t) AS d, count() FROM tab GROUP BY d SETTINGS force_optimize_projection_name = 'p'; -- { serverError INCORRECT_DATA }
+
+DROP TABLE tab;
+
+-- A time zone argument folded from a function that is not deterministic, such as `currentDatabase`, can have another value
+-- in the query than it had in the `INSERT`.
+SET session_timezone = 'UTC';
+
+CREATE TABLE tab
+(
+    t DateTime('UTC'),
+    PROJECTION p
+    (
+        SELECT toDate(t, if(currentDatabase() = 'system', 'UTC', 'America/New_York')), count()
+        GROUP BY toDate(t, if(currentDatabase() = 'system', 'UTC', 'America/New_York'))
+    )
+)
+ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO tab VALUES ('2024-03-01 01:00:00'), ('2024-03-01 12:00:00');
+
+USE system;
+SELECT toYYYYMM(t) AS m, count() FROM {CLICKHOUSE_DATABASE:Identifier}.tab GROUP BY m ORDER BY m SETTINGS optimize_use_projection_day_keys = 1;
+SELECT toYYYYMM(t) AS m, count() FROM {CLICKHOUSE_DATABASE:Identifier}.tab GROUP BY m SETTINGS optimize_use_projection_day_keys = 1, force_optimize_projection_name = 'p'; -- { serverError INCORRECT_DATA }
+USE {CLICKHOUSE_DATABASE:Identifier};
+
+DROP TABLE tab;
+
+-- The moment of the key has to be a column: an expression can depend on settings.
+SET cast_string_to_date_time_mode = 'best_effort';
+
+CREATE TABLE tab
+(
+    s String,
+    PROJECTION p (SELECT toDate(CAST(s AS DateTime('UTC'))), count() GROUP BY toDate(CAST(s AS DateTime('UTC'))))
+)
+ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO tab VALUES ('04/03/2024 00:00:00');
+
+SET cast_string_to_date_time_mode = 'best_effort_us';
+
+SELECT toYYYYMM(CAST(s AS DateTime('UTC'))) AS m, count() FROM tab GROUP BY m ORDER BY m SETTINGS optimize_use_projection_day_keys = 1;
+
+DROP TABLE tab;
+
+SET cast_string_to_date_time_mode = DEFAULT;
+
 -- A key with the time zone in its type can.
 SET session_timezone = 'UTC';
 
@@ -54,6 +115,19 @@ SET cast_string_to_date_time_mode = 'best_effort_us';
 
 SELECT CAST(s AS DATETIME) AS d FROM tab ORDER BY d LIMIT 1 SETTINGS optimize_read_in_order = 0;
 SELECT CAST(s AS DATETIME) AS d FROM tab ORDER BY d LIMIT 1 SETTINGS optimize_read_in_order = 1;
+
+DROP TABLE tab;
+
+-- Nor is a cast of a cast of a `String`.
+SET cast_string_to_date_time_mode = 'best_effort';
+
+CREATE TABLE tab (s String) ENGINE = MergeTree ORDER BY CAST(CAST(s AS DateTime('UTC')) AS Date);
+INSERT INTO tab VALUES ('04/03/2024 00:00:00'), ('03/04/2024 00:00:00');
+
+SET cast_string_to_date_time_mode = 'best_effort_us';
+
+SELECT CAST(CAST(s AS DateTime('UTC')) AS DATE) AS d FROM tab ORDER BY d LIMIT 1 SETTINGS optimize_read_in_order = 0;
+SELECT CAST(CAST(s AS DateTime('UTC')) AS DATE) AS d FROM tab ORDER BY d LIMIT 1 SETTINGS optimize_read_in_order = 1;
 
 DROP TABLE tab;
 

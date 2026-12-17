@@ -1,7 +1,6 @@
 #include <Processors/QueryPlan/Optimizations/projectionDayKeys.h>
 
 #include <Columns/ColumnConst.h>
-#include <Core/Settings.h>
 #include <Interpreters/Context.h>
 #include <Common/DateLUT.h>
 #include <Common/DateLUTImpl.h>
@@ -16,6 +15,7 @@
 #include <Functions/IFunction.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
+#include <Storages/VirtualColumnUtils.h>
 
 #include <algorithm>
 #include <limits>
@@ -26,11 +26,6 @@
 
 namespace DB
 {
-
-namespace Setting
-{
-    extern const SettingsTimezone session_timezone;
-}
 
 namespace ErrorCodes
 {
@@ -176,6 +171,23 @@ bool isDayKey(const FunctionOfDayCall & call)
 
     const auto name = call.node->function_base->getName();
     return name == "toStartOfDay" || name == "toDate" || name == "toDate32";
+}
+
+/// Whether a key gives the same values whatever the session that computes it is.
+///
+/// A key of a projection is computed with the settings of the `INSERT`, and the projection is analyzed with the settings of the
+/// query, and nothing tells what the settings of the `INSERT` were. So a key is taken for other functions of the day only if
+/// its value cannot depend on them:
+/// - the moment is a column, and not an expression, which can depend on settings, such as a cast of a `String` on
+///   `cast_string_to_date_time_mode`;
+/// - the expression names the time zone, in an argument or in the type of the column, instead of taking the time zone of the
+///   session;
+/// - the expression is deterministic: an argument with the time zone can be a constant folded from a function such as
+///   `currentDatabase`, whose value in the query is not the one of the `INSERT`.
+bool isStableAcrossSessions(const FunctionOfDayCall & call)
+{
+    return call.time_zone_is_explicit && skipAliases(call.moment)->type == ActionsDAG::ActionType::INPUT
+        && VirtualColumnUtils::isDeterministic(call.node);
 }
 
 /// A key of a projection that is the day of a moment.
@@ -460,11 +472,6 @@ FunctionsOfDayFromKeys computeFunctionsOfDayFromKeys(
 {
     FunctionsOfDayFromKeys res;
 
-    /// The projection is analyzed in the time zone of the query, and it was computed in the time zone of the session of the
-    /// `INSERT`. If the query sets the time zone of its session, it is likely not that one: a key that takes the day in the
-    /// time zone of the session would be the day in a time zone other than the query thinks.
-    const bool query_sets_time_zone = !context->getSettingsRef()[Setting::session_timezone].value.empty();
-
     VectorWithMemoryTracking<DayKey> day_keys;
     UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> key_nodes;
     for (const auto * key : keys)
@@ -472,8 +479,7 @@ FunctionsOfDayFromKeys computeFunctionsOfDayFromKeys(
         const auto * key_node = skipAliases(key);
         key_nodes.insert(key_node);
 
-        if (auto call = tryGetFunctionOfDayCall(*key_node);
-            call && isDayKey(*call) && (call->time_zone_is_explicit || !query_sets_time_zone))
+        if (auto call = tryGetFunctionOfDayCall(*key_node); call && isDayKey(*call) && isStableAcrossSessions(*call))
             day_keys.push_back({.key = key, .call = *call});
     }
 

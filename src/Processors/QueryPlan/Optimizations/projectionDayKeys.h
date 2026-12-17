@@ -21,6 +21,9 @@ namespace DB
 /// moment, and a function that disagrees with the key there is not computed from it. For example, in a time zone east of UTC
 /// `toStartOfDay` of the zero moment is the start of 1970-01-02, and `toDate` cannot be computed from it.
 ///
+/// The key is computed with the settings of the `INSERT`, and they are not known. So `t` has to be a column, the key has to
+/// name the time zone, in an argument or in the type of the column, and the key has to be deterministic.
+///
 /// A comparison of `t` with a constant is one more function of a day when the constant is a boundary between days:
 /// `t >= '2024-03-01 00:00:00'` is `toDate(t) >= '2024-03-01'`. Such comparisons are what a query has in the filter for
 /// a range of days, and what the setting `optimize_time_filter_with_preimage` turns `toYear(t) = 2024` into. The key

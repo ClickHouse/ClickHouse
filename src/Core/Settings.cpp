@@ -7449,6 +7449,8 @@ A comparison of `t` with a constant that is a boundary between days is computed 
 
 The function and the key must take the day in the same time zone, and the function is not computed from a key that disagrees with it on the zero `DateTime` value. For example, in a time zone east of UTC `toDate(t)` is not computed from the key `toStartOfDay(t)`, because `toStartOfDay` of the first hours of 1970-01-01 UTC is the start of the next day there. `DateTime64` expressions are not supported.
 
+The key is computed with the settings of the `INSERT`, so it is taken for other functions only if its value does not depend on the session: `t` must be a column, the key must name the time zone, in an argument or in the type of the column, and it must be deterministic. For example, `toStartOfDay(t)` of a `DateTime` column without a time zone takes the day in the time zone of the session, and is used only for itself.
+
 Possible values:
 
 - 0 — Disabled.

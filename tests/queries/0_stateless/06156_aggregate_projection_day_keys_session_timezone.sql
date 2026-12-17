@@ -16,7 +16,7 @@ SET session_timezone = 'America/New_York';
 SELECT toStartOfDay(t) AS d, count() FROM session_day GROUP BY d ORDER BY d SETTINGS optimize_use_projection_day_keys = 0;
 SELECT toStartOfDay(t) AS d, count() FROM session_day GROUP BY d ORDER BY d SETTINGS optimize_use_projection_day_keys = 1;
 
--- In the same time zone as the column, the projection can still be used.
+-- The key takes the day in the time zone of the session, so it is not used even in the time zone of the column.
 SELECT toStartOfDay(t, 'UTC') AS d, count() FROM session_day GROUP BY d ORDER BY d SETTINGS optimize_use_projection_day_keys = 1;
 
 DROP TABLE session_day;
