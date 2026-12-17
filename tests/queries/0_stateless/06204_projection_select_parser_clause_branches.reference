@@ -1,0 +1,8 @@
+with_without_list	1
+no_select_keyword	1
+select_without_list	1
+where_without_expression	1
+order_by_without_list	1
+all_clauses	1	1
+single_order_by	1	1
+CREATE TABLE t\n(\n    `a` Int,\n    `b` Int,\n    PROJECTION p\n    (\n        WITH\n            1 AS c\n        SELECT\n            a + c,\n            sum(b)\n        WHERE a > 0\n        GROUP BY a\n        ORDER BY\n            a,\n            b\n    )\n)\nENGINE = MergeTree\nORDER BY a
