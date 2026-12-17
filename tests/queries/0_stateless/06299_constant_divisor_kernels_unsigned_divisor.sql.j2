@@ -1,0 +1,35 @@
+-- `modulo`, `intDiv` and `positiveModulo` of a signed column by an unsigned constant (an integer literal is unsigned)
+-- and `positiveModulo` of an unsigned column by a constant have constant-divisor loops.
+-- They must give the same results as the loop over two columns: `materialize` makes the divisor a column.
+
+DROP TABLE IF EXISTS t_constant_divisor;
+CREATE TABLE t_constant_divisor (x32 Int32, x64 Int64, u32 UInt32, u64 UInt64) ENGINE = Memory;
+INSERT INTO t_constant_divisor SELECT toInt32(v), v, reinterpretAsUInt32(toInt32(v)), reinterpretAsUInt64(v) FROM (SELECT toInt64(arrayJoin([-9223372036854775808, -9223372036854775807, -4294967296, -2147483649, -2147483648, -2147483647, -65536, -32769, -32768, -256, -255, -129, -128, -8, -7, -1, 0, 1, 7, 8, 127, 128, 255, 256, 32767, 32768, 65535, 65536, 2147483647, 2147483648, 4294967295, 4294967296, 9223372036854775807])) AS v);
+INSERT INTO t_constant_divisor SELECT toInt32(v), v, reinterpretAsUInt32(toInt32(v)), reinterpretAsUInt64(v) FROM (SELECT bitShiftRight(reinterpretAsInt64(cityHash64(number)), number % 64) AS v FROM numbers(1000));
+INSERT INTO t_constant_divisor SELECT toInt32(v), v, reinterpretAsUInt32(toInt32(v)), reinterpretAsUInt64(v) FROM (SELECT toInt64(number) - 500 AS v FROM numbers(1000));
+
+{% set modulo_divisors = [1, 2, 7, 100, 128, 255, 256, 1000, 32768, 65535, 65536, 100000, 2147483647, 2147483648, 2147483649, 4294967295, 4294967296, 1000000000000, 9223372036854775807, 9223372036854775808, 18446744073709551615] -%}
+{% set int_div_divisors = {'x32': [1, 2, 7, 100, 128, 255, 256, 1000, 32768, 65535], 'x64': [1, 2, 7, 100, 128, 255, 256, 1000, 32768, 65535, 65536, 1000000, 2147483648, 4294967295]} -%}
+{% for column in ['x32', 'x64'] -%}
+SELECT 'modulo', '{{ column }}', count(), {% for d in modulo_divisors %}countIf({{ column }} % {{ d }} != {{ column }} % materialize({{ d }})){% if not loop.last %} + {% endif %}{% endfor %} FROM t_constant_divisor;
+SELECT 'intDiv', '{{ column }}', count(), {% for d in int_div_divisors[column] %}countIf(intDiv({{ column }}, {{ d }}) != intDiv({{ column }}, materialize({{ d }}))){% if not loop.last %} + {% endif %}{% endfor %} FROM t_constant_divisor;
+{% endfor -%}
+{% for column in ['x32', 'x64', 'u32', 'u64'] -%}
+SELECT 'positiveModulo', '{{ column }}', count(), {% for d in modulo_divisors %}countIf(positiveModulo({{ column }}, {{ d }}) != positiveModulo({{ column }}, materialize({{ d }}))){% if not loop.last %} + {% endif %}{% endfor %} FROM t_constant_divisor;
+{% endfor %}
+SELECT x, toTypeName(x), toTypeName(x % 7), x % 7, x % 4, x % 2147483648, x % 4294967295, intDiv(x, 7), intDiv(x, 65535), positiveModulo(x, 7), positiveModulo(x, 2147483648)
+FROM (SELECT materialize(toInt32(arrayJoin([-2147483648, -2147483647, -15, -7, -1, 0, 1, 15, 2147483647]))) AS x);
+SELECT x, toTypeName(x), toTypeName(x % 7), x % 7, x % 4, x % 9223372036854775808, x % 18446744073709551615, intDiv(x, 7), intDiv(x, 4294967295), positiveModulo(x, 7), positiveModulo(x, 9223372036854775808)
+FROM (SELECT materialize(toInt64(arrayJoin([-9223372036854775808, -9223372036854775807, -15, -7, -1, 0, 1, 15, 9223372036854775807]))) AS x);
+
+-- A Nullable constant divisor.
+SELECT countIf(x32 % toNullable(7) != x32 % materialize(7)), countIf(isNull(x64 % CAST(NULL, 'Nullable(UInt8)'))) = count() FROM t_constant_divisor;
+
+-- Division by zero is an error for a row, but not for an empty column, as in the loop over two columns.
+SELECT x32 % 0, x64 % toUInt64(0), intDiv(x32, 0), intDiv(x64, toUInt32(0)), positiveModulo(x64, 0), positiveModulo(u32, toUInt64(0)) FROM t_constant_divisor WHERE 0;
+SELECT x32 % 0 FROM t_constant_divisor; -- { serverError ILLEGAL_DIVISION }
+SELECT intDiv(x64, 0) FROM t_constant_divisor; -- { serverError ILLEGAL_DIVISION }
+SELECT positiveModulo(x64, 0) FROM t_constant_divisor; -- { serverError ILLEGAL_DIVISION }
+SELECT positiveModulo(u32, toUInt64(0)) FROM t_constant_divisor; -- { serverError ILLEGAL_DIVISION }
+
+DROP TABLE t_constant_divisor;

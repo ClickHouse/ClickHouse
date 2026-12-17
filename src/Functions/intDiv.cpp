@@ -27,6 +27,11 @@ struct DivideIntegralByConstantImpl
     static const constexpr bool allow_fixed_string = false;
     static const constexpr bool allow_string_integer = false;
 
+    /// An integer literal is unsigned, so `intDiv(x, 100)` of an `Int32` or `Int64` column is such a pair.
+    static constexpr bool signed_by_unsigned = is_signed_v<A> && !is_signed_v<B>;
+    /// `DivideIntegralImpl` reinterprets an unsigned divisor as signed when it is as wide as the dividend.
+    static_assert(!signed_by_unsigned || sizeof(B) < sizeof(A));
+
     template <OpCase op_case>
     static void NO_INLINE process(const A * __restrict a, const B * __restrict b, ResultType * __restrict c, size_t size, std::optional<NullMapView> right_nullmap)
     {
@@ -35,7 +40,18 @@ struct DivideIntegralByConstantImpl
             if (right_nullmap && (*right_nullmap)[0])
                 return;
 
+            /// As in the generic loop, a zero divisor fails for a row, not for an empty column.
+            if constexpr (signed_by_unsigned)
+            {
+                if (size == 0)
+                    return;
+            }
+
             vectorConstant(a, *b, c, size);
+        }
+        else if constexpr (signed_by_unsigned)
+        {
+            BinaryOperation<A, B, Op>::template process<op_case>(a, b, c, size, right_nullmap);
         }
         else
         {
@@ -120,7 +136,8 @@ private:
     }
 };
 
-/** Specializations are specified for dividing numbers of the type UInt64, UInt32, Int64, Int32 by the numbers of the same sign.
+/** Specializations are specified for dividing numbers of the type UInt64, UInt32, Int64, Int32 by the numbers of the same sign,
+  * and Int64 and Int32 by narrower unsigned numbers (an integer literal is unsigned: `intDiv(x, 100)`).
   * Can be expanded to all possible combinations, but more code is needed.
   */
 
@@ -147,6 +164,13 @@ template <> struct BinaryOperationImpl<Int32, Int8, DivideIntegralImpl<Int32, In
 template <> struct BinaryOperationImpl<Int32, Int16, DivideIntegralImpl<Int32, Int16>> : DivideIntegralByConstantImpl<Int32, Int16> {};
 template <> struct BinaryOperationImpl<Int32, Int32, DivideIntegralImpl<Int32, Int32>> : DivideIntegralByConstantImpl<Int32, Int32> {};
 template <> struct BinaryOperationImpl<Int32, Int64, DivideIntegralImpl<Int32, Int64>> : DivideIntegralByConstantImpl<Int32, Int64> {};
+
+template <> struct BinaryOperationImpl<Int64, UInt8, DivideIntegralImpl<Int64, UInt8>> : DivideIntegralByConstantImpl<Int64, UInt8> {};
+template <> struct BinaryOperationImpl<Int64, UInt16, DivideIntegralImpl<Int64, UInt16>> : DivideIntegralByConstantImpl<Int64, UInt16> {};
+template <> struct BinaryOperationImpl<Int64, UInt32, DivideIntegralImpl<Int64, UInt32>> : DivideIntegralByConstantImpl<Int64, UInt32> {};
+
+template <> struct BinaryOperationImpl<Int32, UInt8, DivideIntegralImpl<Int32, UInt8>> : DivideIntegralByConstantImpl<Int32, UInt8> {};
+template <> struct BinaryOperationImpl<Int32, UInt16, DivideIntegralImpl<Int32, UInt16>> : DivideIntegralByConstantImpl<Int32, UInt16> {};
 }
 
 struct NameIntDiv { static constexpr auto name = "intDiv"; };

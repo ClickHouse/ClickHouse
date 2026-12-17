@@ -2,4 +2,6 @@
     <query>SELECT count() FROM numbers(200000000) WHERE NOT ignore(intDiv(number, 1000000000))</query>
     <query>SELECT count() FROM numbers(200000000) WHERE NOT ignore(divide(number, 1000000000))</query>
     <query>SELECT count() FROM numbers(200000000) WHERE NOT ignore(toUInt32(divide(number, 1000000000)))</query>
+    <query>SELECT count() FROM numbers(500000000) WHERE NOT ignore(intDiv(toInt32(number), 7))</query>
+    <query>SELECT count() FROM numbers(200000000) WHERE NOT ignore(intDiv(toInt64(number), 100))</query>
 </test>

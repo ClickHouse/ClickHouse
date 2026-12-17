@@ -28,6 +28,9 @@ struct ModuloByConstantImpl
     static const constexpr bool allow_fixed_string = false;
     static const constexpr bool allow_string_integer = false;
 
+    /// An integer literal is unsigned, so `x % 7` of an `Int32` or `Int64` column is such a pair.
+    static constexpr bool signed_by_unsigned = is_signed_v<A> && !is_signed_v<B>;
+
     template <OpCase op_case>
     static void NO_INLINE process(const A * __restrict a, const B * __restrict b, ResultType * __restrict c, size_t size, std::optional<NullMapView> right_nullmap)
     {
@@ -35,7 +38,17 @@ struct ModuloByConstantImpl
         {
             if (right_nullmap && (*right_nullmap)[0])
                 return;
+            /// As in the generic loop, a zero divisor fails for a row, not for an empty column.
+            if constexpr (signed_by_unsigned)
+            {
+                if (size == 0)
+                    return;
+            }
             vectorConstant(a, *b, c, size);
+        }
+        else if constexpr (signed_by_unsigned)
+        {
+            BinaryOperation<A, B, Op>::template process<op_case>(a, b, c, size, right_nullmap);
         }
         else
         {
@@ -78,7 +91,15 @@ struct ModuloByConstantImpl
         }
 
         /// Modulo with too large divisor.
-        if (b > std::numeric_limits<A>::max()) [[unlikely]]
+        constexpr auto max_divisor = []
+        {
+            /// `|lowest(A)|` is not too large: it is a power of two, and the loop below gives 0 for `lowest(A)`.
+            if constexpr (signed_by_unsigned)
+                return static_cast<make_unsigned_t<A>>(std::numeric_limits<A>::max()) + 1U;
+            else
+                return std::numeric_limits<A>::max();
+        }();
+        if (b > max_divisor) [[unlikely]]
         {
             for (size_t i = 0; i < size; ++i)
                 dst[i] = static_cast<ResultType>(src[i]);
@@ -125,17 +146,19 @@ struct ModuloByConstantImpl
             /// For 64-bit types, suppress auto-vectorization: there is no
             /// vpmuludq for 64-bit, so the compiler emits scalar
             /// extract/insert sequences that are slower than the scalar loop.
-            libdivide::divider<A, libdivide::BRANCHFULL> divider(static_cast<A>(b));
+            /// In the type of the dividend: `q * b` is unsigned for an unsigned `B` at least as wide as a signed `A`.
+            const A divisor = static_cast<A>(b);
+            libdivide::divider<A, libdivide::BRANCHFULL> divider(divisor);
             if constexpr (sizeof(A) >= 8)
             {
 #pragma clang loop vectorize(disable)
                 for (size_t i = 0; i < size; ++i)
-                    dst[i] = static_cast<ResultType>(src[i] - (src[i] / divider) * b);
+                    dst[i] = static_cast<ResultType>(src[i] - (src[i] / divider) * divisor);
             }
             else
             {
                 for (size_t i = 0; i < size; ++i)
-                    dst[i] = static_cast<ResultType>(src[i] - (src[i] / divider) * b);
+                    dst[i] = static_cast<ResultType>(src[i] - (src[i] / divider) * divisor);
             }
         }
         else
@@ -175,9 +198,68 @@ struct ModuloLegacyByConstantImpl : ModuloByConstantImpl<A, B>
     using Op = ModuloLegacyImpl<A, B>;
 };
 
+/// `positiveModulo` by an unsigned constant: the remainder of `ModuloByConstantImpl`, plus `b` if it is negative, as in
+/// `PositiveModuloImpl::apply`. Not for a signed divisor: the loop of `modulo` gives 0 for `lowest(A) % -1`, where `apply` throws.
+template <typename A, typename B>
+struct PositiveModuloByConstantImpl : BinaryOperation<A, B, PositiveModuloImpl<A, B>>
+{
+    static_assert(!is_signed_v<B>);
+
+    using Op = PositiveModuloImpl<A, B>;
+    using Modulo = ModuloByConstantImpl<A, B>;
+    using ResultType = typename Op::ResultType;
+    using RemainderType = typename Modulo::ResultType;
+    static const constexpr bool allow_fixed_string = false;
+    static const constexpr bool allow_string_integer = false;
+
+    template <OpCase op_case>
+    static void NO_INLINE process(const A * __restrict a, const B * __restrict b, ResultType * __restrict c, size_t size, std::optional<NullMapView> right_nullmap)
+    {
+        if constexpr (op_case == OpCase::RightConstant)
+        {
+            if (right_nullmap && (*right_nullmap)[0])
+                return;
+            /// As in the generic loop, a zero divisor fails for a row, not for an empty column.
+            if (size)
+                vectorConstant(a, *b, c, size);
+        }
+        else
+        {
+            BinaryOperation<A, B, Op>::template process<op_case>(a, b, c, size, right_nullmap);
+        }
+    }
+
+    static ResultType process(A a, B b) { return Op::template apply<ResultType>(a, b); }
+
+    static void NO_INLINE NO_SANITIZE_UNDEFINED vectorConstant(const A * __restrict src, B b, ResultType * __restrict dst, size_t size)
+    {
+        if constexpr (!is_signed_v<A>)
+        {
+            static_assert(std::is_same_v<ResultType, RemainderType>);
+            Modulo::vectorConstant(src, b, dst, size);
+        }
+        else
+        {
+            PODArray<RemainderType> remainders(size);
+            Modulo::vectorConstant(src, b, remainders.data(), size);
+
+            /// Unsigned addition, as in `PositiveModuloImpl::apply`: `b` may not fit `RemainderType`, the sum is in `[0, b)`.
+            using UnsignedRemainder = make_unsigned_t<RemainderType>;
+            const auto unsigned_b = static_cast<UnsignedRemainder>(b);
+            for (size_t i = 0; i < size; ++i)
+            {
+                RemainderType r = remainders[i];
+                dst[i] = static_cast<ResultType>(static_cast<UnsignedRemainder>(r) + (r < 0 ? unsigned_b : UnsignedRemainder(0)));
+            }
+        }
+    }
+};
+
 }
 
-/** Specializations are specified for dividing numbers of the type UInt64 and UInt32 by the numbers of the same sign.
+/** Specializations are specified for dividing numbers of the type UInt64, UInt32, Int64 and Int32 by the numbers of the same sign,
+  * and Int64 and Int32 by unsigned numbers (an integer literal is unsigned: `x % 7`).
+  * For `positiveModulo`, they are specified for UInt64, UInt32, Int64 and Int32 by unsigned numbers.
   * Can be expanded to all possible combinations, but more code is needed.
   */
 
@@ -202,6 +284,36 @@ template <> struct BinaryOperationImpl<Int32, Int8, ModuloImpl<Int32, Int8>> : M
 template <> struct BinaryOperationImpl<Int32, Int16, ModuloImpl<Int32, Int16>> : ModuloByConstantImpl<Int32, Int16> {};
 template <> struct BinaryOperationImpl<Int32, Int32, ModuloImpl<Int32, Int32>> : ModuloByConstantImpl<Int32, Int32> {};
 template <> struct BinaryOperationImpl<Int32, Int64, ModuloImpl<Int32, Int64>> : ModuloByConstantImpl<Int32, Int64> {};
+
+template <> struct BinaryOperationImpl<Int64, UInt8, ModuloImpl<Int64, UInt8>> : ModuloByConstantImpl<Int64, UInt8> {};
+template <> struct BinaryOperationImpl<Int64, UInt16, ModuloImpl<Int64, UInt16>> : ModuloByConstantImpl<Int64, UInt16> {};
+template <> struct BinaryOperationImpl<Int64, UInt32, ModuloImpl<Int64, UInt32>> : ModuloByConstantImpl<Int64, UInt32> {};
+template <> struct BinaryOperationImpl<Int64, UInt64, ModuloImpl<Int64, UInt64>> : ModuloByConstantImpl<Int64, UInt64> {};
+
+template <> struct BinaryOperationImpl<Int32, UInt8, ModuloImpl<Int32, UInt8>> : ModuloByConstantImpl<Int32, UInt8> {};
+template <> struct BinaryOperationImpl<Int32, UInt16, ModuloImpl<Int32, UInt16>> : ModuloByConstantImpl<Int32, UInt16> {};
+template <> struct BinaryOperationImpl<Int32, UInt32, ModuloImpl<Int32, UInt32>> : ModuloByConstantImpl<Int32, UInt32> {};
+template <> struct BinaryOperationImpl<Int32, UInt64, ModuloImpl<Int32, UInt64>> : ModuloByConstantImpl<Int32, UInt64> {};
+
+template <> struct BinaryOperationImpl<UInt64, UInt8, PositiveModuloImpl<UInt64, UInt8>> : PositiveModuloByConstantImpl<UInt64, UInt8> {};
+template <> struct BinaryOperationImpl<UInt64, UInt16, PositiveModuloImpl<UInt64, UInt16>> : PositiveModuloByConstantImpl<UInt64, UInt16> {};
+template <> struct BinaryOperationImpl<UInt64, UInt32, PositiveModuloImpl<UInt64, UInt32>> : PositiveModuloByConstantImpl<UInt64, UInt32> {};
+template <> struct BinaryOperationImpl<UInt64, UInt64, PositiveModuloImpl<UInt64, UInt64>> : PositiveModuloByConstantImpl<UInt64, UInt64> {};
+
+template <> struct BinaryOperationImpl<UInt32, UInt8, PositiveModuloImpl<UInt32, UInt8>> : PositiveModuloByConstantImpl<UInt32, UInt8> {};
+template <> struct BinaryOperationImpl<UInt32, UInt16, PositiveModuloImpl<UInt32, UInt16>> : PositiveModuloByConstantImpl<UInt32, UInt16> {};
+template <> struct BinaryOperationImpl<UInt32, UInt32, PositiveModuloImpl<UInt32, UInt32>> : PositiveModuloByConstantImpl<UInt32, UInt32> {};
+template <> struct BinaryOperationImpl<UInt32, UInt64, PositiveModuloImpl<UInt32, UInt64>> : PositiveModuloByConstantImpl<UInt32, UInt64> {};
+
+template <> struct BinaryOperationImpl<Int64, UInt8, PositiveModuloImpl<Int64, UInt8>> : PositiveModuloByConstantImpl<Int64, UInt8> {};
+template <> struct BinaryOperationImpl<Int64, UInt16, PositiveModuloImpl<Int64, UInt16>> : PositiveModuloByConstantImpl<Int64, UInt16> {};
+template <> struct BinaryOperationImpl<Int64, UInt32, PositiveModuloImpl<Int64, UInt32>> : PositiveModuloByConstantImpl<Int64, UInt32> {};
+template <> struct BinaryOperationImpl<Int64, UInt64, PositiveModuloImpl<Int64, UInt64>> : PositiveModuloByConstantImpl<Int64, UInt64> {};
+
+template <> struct BinaryOperationImpl<Int32, UInt8, PositiveModuloImpl<Int32, UInt8>> : PositiveModuloByConstantImpl<Int32, UInt8> {};
+template <> struct BinaryOperationImpl<Int32, UInt16, PositiveModuloImpl<Int32, UInt16>> : PositiveModuloByConstantImpl<Int32, UInt16> {};
+template <> struct BinaryOperationImpl<Int32, UInt32, PositiveModuloImpl<Int32, UInt32>> : PositiveModuloByConstantImpl<Int32, UInt32> {};
+template <> struct BinaryOperationImpl<Int32, UInt64, PositiveModuloImpl<Int32, UInt64>> : PositiveModuloByConstantImpl<Int32, UInt64> {};
 }
 
 struct NameModulo { static constexpr auto name = "modulo"; };
