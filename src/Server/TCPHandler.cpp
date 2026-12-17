@@ -2724,7 +2724,7 @@ void TCPHandler::processQuery(std::shared_ptr<QueryState> & state)
     /// middle of it covers the query text after it. So every field must follow these rules:
     /// - Read only the bytes. Do not parse a value by its type: the settings are parsed after the hash check.
     /// - Bound the field. The part before the query text is read from `header_in`, which bounds it as a whole.
-    /// - Throw on anything unexpected: the connection is then closed without a reply.
+    /// - Throw on anything unexpected. Until a query on the connection is authenticated, it is closed without a reply.
     std::optional<LimitReadBuffer> limited_in;
     if (is_interserver_mode)
         limited_in.emplace(*in, LimitReadBuffer::Settings{

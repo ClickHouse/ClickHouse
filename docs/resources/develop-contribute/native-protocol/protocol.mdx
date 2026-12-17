@@ -663,12 +663,14 @@ The Query field 4 (`auth_hash`) is **not** the shared cluster secret on the wire
 3. **Compute the hash.** For every non-`InitialQuery` Query packet, the client writes `encodeSHA256(salt + nonce + cluster_secret + query + query_id + initial_user + external_roles + current_roles)` into field 4 — a 32-byte digest. (`nonce` is its decimal string form; `external_roles` is appended only when `INTERSERVER_EXTERNALLY_GRANTED_ROLES` (v54472) is negotiated; `current_roles` is the serialized role-name list — `[VarUInt count][String]*count`, without the presence byte — appended only when `INTERSERVER_CURRENT_ROLES` (v54488) is negotiated and the list is present.) For an `InitialQuery`, or when no cluster secret is configured, the client writes an empty string instead.
 4. **Verify.** The server reads field 4 with a 32-byte cap and recomputes the same concatenation using its own copy of the cluster secret; the connection is rejected if the digests differ.
 
-The hash covers the query text, which comes after it, so the server reads the whole Query packet before it can verify the hash. Until then, the server only copies the bytes of the fields, and it closes the connection without a reply if the packet breaks one of these rules:
+The hash covers the query text, and the query text comes after the hash. So the server must read the whole Query packet before it can check the hash. Until the check, the server does not parse the values in the packet. It only reads their bytes and checks two limits:
 
-- The fields before the query text (`query_id`, ClientInfo, the settings, `external_roles`, `auth_hash`, `stage` and `compression`) take at most 4 MiB together.
-- The parameters list is empty, a single `VarUInt 0`: an initiator substitutes the query parameters into the query text.
+- All fields before the query text take at most 4 MiB together. These fields are `query_id`, ClientInfo, the settings, `external_roles`, `auth_hash`, `stage` and `compression`.
+- The parameters list is empty (a single `VarUInt 0`). An initiator puts the parameter values into the query text, so it never sends parameters.
 
-The server parses the values of the settings only after the hash is verified.
+If a packet breaks a limit, the server rejects it. If no query on the connection has passed the hash check yet, the server closes the connection and sends no reply. Otherwise, it sends an `Exception` packet.
+
+The server parses the values of the settings only after the hash check.
 
 External (non-inter-server) clients never enter this mode and always send an empty `auth_hash`.
 
