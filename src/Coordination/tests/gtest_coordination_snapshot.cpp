@@ -2464,8 +2464,8 @@ TEST_P(CoordinationTest, PendingInstallCoveredByLocalCommitsIsReleased)
     EXPECT_EQ(state_machine->last_snapshot()->get_last_log_idx(), 14);
 }
 
-/// Keeper opts in to `keeps_received_snapshot_apart`: the objects of an unfinished transfer do not
-/// change the state that commits change, and the next local snapshot removes the transfer's files.
+/// Keeper opts in to `keeps_received_snapshot_apart`: the objects of an unfinished transfer do not change the state that
+/// commits change, and the next local snapshot, or commits that reach the transfer's snapshot, remove its files.
 TEST_P(CoordinationTest, ReceivedObjectsKeptApartUntilApply)
 {
     ChangelogDirTest snapshots("./snapshots");
@@ -2510,6 +2510,28 @@ TEST_P(CoordinationTest, ReceivedObjectsKeptApartUntilApply)
     auto info = executeCreateSnapshotTask(*state_machine, snapshots_queue, s5);
     ASSERT_NE(info, nullptr);
     EXPECT_TRUE(snapshotFilesForIdx("./snapshots", 10, /*include_tmp_markers=*/true).empty());
+    ASSERT_NE(state_machine->last_snapshot(), nullptr);
+    EXPECT_EQ(state_machine->last_snapshot()->get_last_log_idx(), 5);
+
+    auto storage20 = DB::KeeperStorage::create(500, "", ctx);
+    addNode(*storage20, "/from_snap20", "x");
+    auto buf20 = makeInstallBuffer(*storage20, 20, ctx);
+    ASSERT_GT(buf20->size(), 1);
+    nuraft::snapshot s20(20, 0, std::make_shared<nuraft::cluster_config>());
+    uint64_t obj_id20 = 0;
+    state_machine->save_logical_snp_obj(
+        s20, obj_id20, *sliceBuffer(buf20, 0, buf20->size() / 2), /*is_first_obj=*/true, /*is_last_obj=*/false);
+    EXPECT_EQ(obj_id20, 1);
+    EXPECT_FALSE(snapshotFilesForIdx("./snapshots", 20, /*include_tmp_markers=*/true).empty());
+
+    for (uint64_t idx = 6; idx <= 19; ++idx)
+        commit_create(idx);
+    EXPECT_FALSE(snapshotFilesForIdx("./snapshots", 20, /*include_tmp_markers=*/true).empty());
+
+    commit_create(20);
+    EXPECT_TRUE(snapshotFilesForIdx("./snapshots", 20, /*include_tmp_markers=*/true).empty());
+    EXPECT_FALSE(committedNodeExists(state_machine->getStorageUnsafe(), "/from_snap20"));
+    EXPECT_EQ(state_machine->last_commit_index(), 20);
     ASSERT_NE(state_machine->last_snapshot(), nullptr);
     EXPECT_EQ(state_machine->last_snapshot()->get_last_log_idx(), 5);
 }

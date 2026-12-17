@@ -1560,7 +1560,7 @@ nuraft::ptr<nuraft::buffer> KeeperStateMachine::commitImpl(uint64_t log_idx, nur
     }
 
     keeper_context->setLastCommitIndex(log_idx);
-    releasePendingSnapshotCoveredByCommits(log_idx);
+    releaseReceivedSnapshotCoveredByCommits(log_idx);
 
     return nullptr;
 }
@@ -1806,27 +1806,36 @@ void KeeperStateMachine::commit_config(const uint64_t log_idx, nuraft::ptr<nuraf
         cluster_config = ClusterConfig::deserialize(*tmp);
         keeper_context->setLastCommitIndex(log_idx);
     }
-    releasePendingSnapshotCoveredByCommits(log_idx);
+    releaseReceivedSnapshotCoveredByCommits(log_idx);
 }
 
-void KeeperStateMachine::releasePendingSnapshotCoveredByCommits(uint64_t log_idx)
+void KeeperStateMachine::releaseReceivedSnapshotCoveredByCommits(uint64_t log_idx)
 {
     const uint64_t pending_log_idx = pending_snapshot_to_apply_log_idx.load(std::memory_order_relaxed);
-    if (pending_log_idx == 0 || log_idx < pending_log_idx)
+    const uint64_t receive_log_idx = snapshot_receive_log_idx.load(std::memory_order_relaxed);
+    if ((pending_log_idx == 0 || log_idx < pending_log_idx) && (receive_log_idx == 0 || log_idx < receive_log_idx))
         return;
 
-    std::lock_guard lock(snapshots_lock);
-    if (!pending_snapshot_to_apply || log_idx < pending_snapshot_to_apply->get_last_log_idx())
-        return;
+    std::optional<DetachedSnapshotReceiveFiles> detached_receive_files;
+    {
+        std::lock_guard lock(snapshots_lock);
+        if (pending_snapshot_to_apply && log_idx >= pending_snapshot_to_apply->get_last_log_idx())
+        {
+            LOG_INFO(
+                log,
+                "Local commits up to log index {} cover the received snapshot {}, it will not be applied",
+                log_idx,
+                pending_snapshot_to_apply->get_last_log_idx());
+            pending_snapshot_to_apply.reset();
+            pending_snapshot_to_apply_log_idx.store(0, std::memory_order_relaxed);
+            snapshot_manager.setProtectedPendingSnapshotIndex(0);
+        }
+        if (snapshot_receive_ctx && log_idx >= snapshot_receive_ctx->log_idx)
+            detached_receive_files = detachUnfinishedSnapshotReceiveForCleanup();
+    }
 
-    LOG_INFO(
-        log,
-        "Local commits up to log index {} cover the received snapshot {}, it will not be applied",
-        log_idx,
-        pending_snapshot_to_apply->get_last_log_idx());
-    pending_snapshot_to_apply.reset();
-    pending_snapshot_to_apply_log_idx.store(0, std::memory_order_relaxed);
-    snapshot_manager.setProtectedPendingSnapshotIndex(0);
+    if (detached_receive_files)
+        cleanupDetachedSnapshotReceive(*detached_receive_files);
 }
 
 void KeeperStateMachine::rollback(uint64_t log_idx, nuraft::buffer & data)
@@ -2185,6 +2194,7 @@ void KeeperStateMachine::save_logical_snp_obj(
                 /// If there is non-finalized state from previous call - clean it up.
                 cancelIfHasUnfinishedSnapshotReceive();
                 snapshot_receive_ctx = snapshot_manager.beginSnapshotReceiveToDisk(s.get_last_log_idx());
+                snapshot_receive_log_idx.store(s.get_last_log_idx(), std::memory_order_relaxed);
             }
 
             if (!snapshot_receive_ctx || snapshot_receive_ctx->log_idx != s.get_last_log_idx())
@@ -2247,6 +2257,7 @@ void KeeperStateMachine::save_logical_snp_obj(
                 snapshot_file_info = snapshot_manager.finalizeSnapshotReceiveToDisk(*snapshot_receive_ctx);
                 /// Registered now — a later throw must not let the catch's cancel unlink it.
                 snapshot_receive_ctx.reset();
+                snapshot_receive_log_idx.store(0, std::memory_order_relaxed);
             }
         }
 
@@ -2907,6 +2918,7 @@ void KeeperStateMachine::cancelIfHasUnfinishedSnapshotReceive()
     const auto disk = snapshot_receive_ctx->disk;
     const auto snapshot_file_name = snapshot_receive_ctx->snapshot_file_name;
     snapshot_receive_ctx.reset();
+    snapshot_receive_log_idx.store(0, std::memory_order_relaxed);
 
     try
     {
@@ -2934,6 +2946,7 @@ KeeperStateMachine::detachUnfinishedSnapshotReceiveForCleanup()
     };
 
     snapshot_receive_ctx.reset(); /// ~SnapshotReceiveCtx cancels the write buffer
+    snapshot_receive_log_idx.store(0, std::memory_order_relaxed);
     return files;
 }
 

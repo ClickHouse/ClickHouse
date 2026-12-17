@@ -282,9 +282,9 @@ private:
     /// different term) and re-point retention protection at its backing snapshot file.
     void advanceLatestSnapshotMeta(const SnapshotMetadataPtr & candidate) TSA_REQUIRES(snapshots_lock);
 
-    /// NuRaft never applies a received snapshot that is already covered by its commit index,
-    /// so a pending install covered by local commits up to `log_idx` is dropped with its retention pin.
-    void releasePendingSnapshotCoveredByCommits(uint64_t log_idx);
+    /// NuRaft neither applies nor receives more of a snapshot that its commit index covers, so a pending install or an
+    /// unfinished receive covered by local commits up to `log_idx` is dropped with its retention pin or its partial file.
+    void releaseReceivedSnapshotCoveredByCommits(uint64_t log_idx);
 
     KeeperResponseForSession processReconfiguration(const KeeperRequestForSession & request_for_session);
 
@@ -308,6 +308,8 @@ private:
     /// Follower snapshot receive context.
     /// Kept for the duration of snapshot transfer, reset on completion/error.
     std::unique_ptr<SnapshotReceiveCtx> snapshot_receive_ctx TSA_GUARDED_BY(snapshots_lock);
+    /// Log index of `snapshot_receive_ctx`, 0 if none; read by the commit paths without `snapshots_lock`.
+    std::atomic<uint64_t> snapshot_receive_log_idx{0};
 
     /// Leader snapshot loader info, stored only in case of remote disk.
     /// Shared across concurrent followers transferring the same snapshot.
