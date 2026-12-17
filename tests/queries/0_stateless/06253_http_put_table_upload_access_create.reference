@@ -1,0 +1,36 @@
+-- readonly = 1 and readonly = 2 in the user's settings refuse to create
+500 164
+500 164
+-- also when the user's settings enable the creation
+500 164
+-- allow_ddl = 0 refuses to create
+500 392
+-- grants on another database do not apply
+403 497
+-- the creator gets no grants on the table it created
+200
+403 497
+403 497
+-- INSERT on only some of the inferred columns: refused before the table is created
+403 497
+0
+200
+-- a grant on another table engine is not enough
+403 497
+200
+-- grants on a table name with a dot do not apply to its parts
+200
+403 497
+403 497
+-- the created table gets an empty primary key, although a constraint forbids it in CREATE TABLE
+200
+400 36
+-- created tables and their rows
+put_acl_c_d.put_acl_c_e	1
+put_acl_c_k4	1
+put_acl_c_v1	1
+put_acl_c_x2c	1
+put_acl_c_x3	1
+Memory
+1	1
+0

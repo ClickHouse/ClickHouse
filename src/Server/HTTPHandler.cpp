@@ -844,7 +844,8 @@ void HTTPHandler::processQuery(
     /// and it often comes from a user profile or a session-wide default rather than from this request.
     /// The extension in the path is written per request and is more specific, so it wins over
     /// `default_format` — but still loses to the explicit `format` / `output_format` overrides.
-    if (!path_info.format.empty())
+    /// Not for an upload: its generated `INSERT` names the format, and it has no result to format.
+    if (!is_path_table_upload && !path_info.format.empty())
     {
         const String & format_override = settings[Setting::format];
         const String & output_format_override = settings[Setting::output_format];
@@ -1194,12 +1195,15 @@ void HTTPHandler::processQuery(
             }
         }
 
-        /// Always set implicit_table_at_top_level so a FROM-less SELECT (whether user-supplied
-        /// or auto-generated) picks up the table from the URL path.
-        SettingsChanges implicit_change;
-        implicit_change.setSetting("implicit_table_at_top_level", qualified_table);
-        context->checkSettingsConstraints(implicit_change, SettingSource::QUERY);
-        context->applySettingsChanges(implicit_change);
+        /// Set implicit_table_at_top_level so a FROM-less SELECT (whether user-supplied or auto-generated)
+        /// picks up the table from the URL path. The generated `INSERT` of an upload has no SELECT.
+        if (!is_path_table_upload)
+        {
+            SettingsChanges implicit_change;
+            implicit_change.setSetting("implicit_table_at_top_level", qualified_table);
+            context->checkSettingsConstraints(implicit_change, SettingSource::QUERY);
+            context->applySettingsChanges(implicit_change);
+        }
 
         if (is_path_table_upload)
         {
