@@ -181,7 +181,7 @@ bool commitFileMetadata(
     if (catalog)
     {
         const auto & [namespace_name, parsed_table_name] = DataLake::parseTableName(table_name);
-        bool committed;
+        bool committed = false;
         try
         {
             committed = catalog->updateMetadata(
@@ -299,7 +299,7 @@ Pipe executeSnapshotRef(
         const auto existing = refs ? refs->getObject(options.name) : Poco::JSON::Object::Ptr{};
 
         String type;
-        Int64 snapshot_id;
+        Int64 snapshot_id = 0;
         if (existing)
         {
             snapshot_id = existing->getValue<Int64>(f_metadata_snapshot_id);
@@ -325,7 +325,7 @@ Pipe executeSnapshotRef(
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "create_snapshot_ref snapshot id {} does not exist", snapshot_id);
         }
 
-        bool committed;
+        bool committed = false;
         if (catalog && catalog->isTransactional())
         {
             const auto & [namespace_name, parsed_table_name] = DataLake::parseTableName(table_name);
