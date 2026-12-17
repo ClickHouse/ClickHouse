@@ -98,6 +98,7 @@ private:
     [[nodiscard]] IcebergRESTResponse handleUnregisterTable(const RoutedRequest & request) const;
     [[nodiscard]] IcebergRESTResponse handleRenameTable(const RoutedRequest & request) const;
     [[nodiscard]] IcebergRESTResponse handleReportMetrics(const RoutedRequest & request) const;
+    [[nodiscard]] IcebergRESTResponse handleLoadCredentials(const RoutedRequest & request) const;
 
     /// Warehouse management API (issue #127488). Each handler checks its `ICEBERG WAREHOUSE` grant.
     [[nodiscard]] IcebergRESTResponse handleCreateWarehouse(const String & body, const Context * user_context) const;
@@ -113,6 +114,14 @@ private:
 
     /// Reads the specified `metadata.json` file from object storage.
     [[nodiscard]] Poco::JSON::Object::Ptr readTableMetadata(const IcebergRESTCatalogWarehouse & warehouse, const IcebergTablePointer & pointer) const;
+
+    /// Gets temporary keys for one table from STS.
+    [[nodiscard]] IcebergRESTCatalog::VendedCredentials vendCredentials(
+        const RoutedRequest & request,
+        const IcebergNamespaceName & ns,
+        const String & table,
+        const String & location,
+        IcebergRESTCatalog::VendedAccessLevel access) const;
 
     /// Vends when the client asked for credentials with the `X-Iceberg-Access-Delegation` header.
     [[nodiscard]] std::optional<IcebergRESTCatalog::VendedCredentials> vendCredentialsIfRequested(

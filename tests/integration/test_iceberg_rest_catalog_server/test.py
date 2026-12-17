@@ -535,6 +535,7 @@ def test_config(started_cluster):
         "POST /v1/{prefix}/namespaces/{namespace}/register",
         "POST /v1/{prefix}/namespaces/{namespace}/tables/{table}/unregister",
         "POST /v1/{prefix}/namespaces/{namespace}/tables/{table}/metrics",
+        "GET /v1/{prefix}/namespaces/{namespace}/tables/{table}/credentials",
     ]
 
     response = catalog_request("GET", "/v1/config", expected_code=400)
@@ -3092,15 +3093,41 @@ def test_pyiceberg_create_table_transaction(started_cluster):
 VENDING_HEADERS = {"X-Iceberg-Access-Delegation": "vended-credentials"}
 
 
-def assert_vended_credentials(result):
-    config = result["config"]
+REFRESH_ENDPOINT_PROPERTY = "client.refresh-credentials-endpoint"
+
+
+def assert_vended_keys(config):
     # The mock STS hands out the keys of `minio_user`.
     assert config["s3.access-key-id"] == sts_access_key
     assert config["s3.secret-access-key"] == sts_secret_key
     current_time_ms = time.time() * 1000
     assert int(config["s3.session-token-expires-at-ms"]) > current_time_ms
+
+
+# Iceberg Java and Trino accept only one S3 credential.
+def single_storage_credential(result):
+    storage_credentials = result["storage-credentials"]
+    assert len(storage_credentials) == 1
+    return storage_credentials[0]
+
+
+# A staged table has no `refresh_endpoint`, because the catalog has no record of it.
+def assert_vended_credentials(result, refresh_endpoint=None):
+    assert_vended_keys(result["config"])
+    assert result["config"].get(REFRESH_ENDPOINT_PROPERTY) == refresh_endpoint
+
+    credential = single_storage_credential(result)
     # The credentials are for the table location.
-    assert result["storage-credentials"] == [{"prefix": result["metadata"]["location"], "config": config}]
+    assert credential["prefix"] == result["metadata"]["location"]
+    assert_vended_keys(credential["config"])
+
+
+def credentials_endpoint(ns, table):
+    return f"v1/my_warehouse/namespaces/{ns}/tables/{table}/credentials"
+
+
+def load_credentials(endpoint, **kwargs):
+    return catalog_request("GET", f"/{endpoint}", **kwargs)
 
 
 def assert_no_credentials(result):
@@ -3114,9 +3141,10 @@ def test_vended_credentials(started_cluster):
     create_namespace([ns])
 
     # Create, stage-create and load give credentials.
-    assert_vended_credentials(create_table(ns, "events", headers=VENDING_HEADERS).json())
+    events_endpoint = credentials_endpoint(ns, "events")
+    assert_vended_credentials(create_table(ns, "events", headers=VENDING_HEADERS).json(), events_endpoint)
     assert_vended_credentials(stage_create_table(ns, "staged", headers=VENDING_HEADERS).json())
-    assert_vended_credentials(load_table(ns, "events", headers=VENDING_HEADERS))
+    assert_vended_credentials(load_table(ns, "events", headers=VENDING_HEADERS), events_endpoint)
 
     # A staged table at a location picked by the client gets credentials too.
     custom = f"{BASE_LOCATION}/custom/{ns}"
@@ -3131,16 +3159,41 @@ def test_vended_credentials(started_cluster):
 
     # The header can list several mechanisms.
     headers = {"X-Iceberg-Access-Delegation": "remote-signing, vended-credentials"}
-    assert_vended_credentials(load_table(ns, "events", headers=headers))
+    assert_vended_credentials(load_table(ns, "events", headers=headers), events_endpoint)
 
     # A commit response has no credentials.
-    committed = commit_table(ns, "events", [], [], headers=VENDING_HEADERS).json()
-    assert "config" not in committed
-    assert "storage-credentials" not in committed
+    assert_no_credentials(commit_table(ns, "events", [], [], headers=VENDING_HEADERS).json())
 
     # Register gives credentials, because clients use its response as a loaded table.
     metadata_location = unregister_table(ns, "events").json()["metadata-location"]
-    assert_vended_credentials(register_table(ns, "registered", metadata_location, headers=VENDING_HEADERS).json())
+    registered = register_table(ns, "registered", metadata_location, headers=VENDING_HEADERS).json()
+    assert_vended_credentials(registered, credentials_endpoint(ns, "registered"))
+
+
+def test_load_credentials(started_cluster):
+    parent = f"vended_{uuid.uuid4().hex[:8]}"
+    create_namespace([parent])
+    create_namespace([parent, "a b"])
+    table = create_table(f"{parent}\x1fa b", "my events", headers=VENDING_HEADERS).json()
+
+    # Names in the endpoint path are percent-encoded.
+    endpoint = table["config"][REFRESH_ENDPOINT_PROPERTY]
+    assert endpoint == f"v1/my_warehouse/namespaces/{parent}%1Fa%20b/tables/my%20events/credentials"
+
+    # The endpoint needs no `X-Iceberg-Access-Delegation` header.
+    result = load_credentials(endpoint).json()
+    assert list(result) == ["storage-credentials"]
+    credential = single_storage_credential(result)
+    assert credential["prefix"] == table["metadata"]["location"]
+    assert_vended_keys(credential["config"])
+
+    # A user who cannot write gets credentials too.
+    load_credentials(endpoint, auth=("readonly_user", ""))
+
+    response = load_credentials(credentials_endpoint(parent, "missing"), expected_code=404)
+    assert_error_shape(response, "NoSuchTableException")
+    response = load_credentials(credentials_endpoint("missing", "events"), expected_code=404)
+    assert_error_shape(response, "NoSuchNamespaceException")
 
 
 def test_vended_credentials_need_header(started_cluster):
@@ -3187,9 +3240,7 @@ def overwrite_metadata_file(metadata_location, metadata):
 
 
 def vended_prefix(ns, table):
-    result = load_table(ns, table, headers=VENDING_HEADERS)
-    (credential,) = result["storage-credentials"]
-    return credential["prefix"]
+    return single_storage_credential(load_table(ns, table, headers=VENDING_HEADERS))["prefix"]
 
 
 # A client with write credentials can overwrite `location` in the metadata file.
@@ -3221,7 +3272,9 @@ def test_vended_credentials_readonly_user(started_cluster):
     readonly_auth = ("readonly_user", "")
 
     # A user who cannot write gets credentials on load.
-    assert_vended_credentials(load_table(ns, "events", auth=readonly_auth, headers=VENDING_HEADERS))
+    assert_vended_credentials(
+        load_table(ns, "events", auth=readonly_auth, headers=VENDING_HEADERS), credentials_endpoint(ns, "events")
+    )
 
     response = create_table(ns, "forbidden", auth=readonly_auth, headers=VENDING_HEADERS, expected_code=403)
     assert_error_shape(response, "ForbiddenException")

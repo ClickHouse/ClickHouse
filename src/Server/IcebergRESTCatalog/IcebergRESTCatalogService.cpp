@@ -72,6 +72,9 @@ constexpr size_t MAX_UNREGISTER_RETRIES = 10;
 /// The Iceberg table property that names the codec of metadata files.
 constexpr auto METADATA_COMPRESSION_CODEC_PROPERTY = "write.metadata.compression-codec";
 
+/// Characters with a meaning in URL. `/`, `?` and `#` end a path segment. Others are encoded as a precaution.
+constexpr auto URL_RESERVED_CHARACTERS = "/?#:;=@&+";
+
 CompressionMethod getMetadataCompressionMethod(const Poco::JSON::Object & metadata)
 {
     const auto properties = getObject(metadata, Iceberg::f_properties);
@@ -240,11 +243,59 @@ IcebergRESTResponse makeNoSuchWarehouseError(const String & name)
         Poco::Net::HTTPResponse::HTTP_NOT_FOUND, "NoSuchWarehouseException", fmt::format("Unknown warehouse: {}", name));
 }
 
+/// Value of `client.refresh-credentials-endpoint`: path of `loadCredentials` for one table.
+/// Example for table `my_table` in namespace `a.b`: `v1/my_warehouse/namespaces/a%1Fb/tables/my_table/credentials`.
+/// Path is relative to catalog URI and has no leading slash, because Trino rejects one.
+String credentialsEndpoint(const String & prefix, const IcebergNamespaceName & ns, const String & table)
+{
+    const auto encode = [](const String & value)
+    {
+        String encoded;
+        Poco::URI::encode(value, URL_RESERVED_CHARACTERS, encoded);
+        return encoded;
+    };
+
+    /// URL has all namespace levels in one place, separated by `0x1F`: `a.b` is `a%1Fb`.
+    const String url_namespace = fmt::format("{}", fmt::join(ns, String(1, NAMESPACE_LEVEL_SEPARATOR)));
+
+    return fmt::format("v1/{}/namespaces/{}/tables/{}/credentials", encode(prefix), encode(url_namespace), encode(table));
+}
+
+/// Clients write data files with credentials of a loaded table, so these allow writes.
+/// An internal request has no user, so it gets write access.
+VendedAccessLevel loadTableAccessLevel(const Context * user_context)
+{
+    const bool readonly = user_context && user_context->getSettingsRef()[Setting::readonly];
+    return readonly ? VendedAccessLevel::ReadOnly : VendedAccessLevel::ReadWrite;
+}
+
+Poco::JSON::Object credentialsConfigToJSON(const VendedCredentials & credentials)
+{
+    Poco::JSON::Object config;
+    for (const auto & [key, value] : credentials.config)
+        config.set(key, value);
+    return config;
+}
+
+/// One `StorageCredential` with table location as prefix.
+Poco::JSON::Array storageCredentialsToJSON(const VendedCredentials & credentials)
+{
+    Poco::JSON::Object storage_credential;
+    storage_credential.set("prefix", credentials.prefix);
+    storage_credential.set("config", credentialsConfigToJSON(credentials));
+
+    Poco::JSON::Array storage_credentials;
+    storage_credentials.add(storage_credential);
+    return storage_credentials;
+}
+
 /// A staged table has no metadata file yet, so `metadata_location` is empty.
+/// It has no record in Keeper either, so `refresh_endpoint` is empty.
 IcebergRESTResponse makeLoadTableResult(
     const std::optional<String> & metadata_location,
     const Poco::JSON::Object::Ptr & metadata,
-    const std::optional<VendedCredentials> & credentials)
+    const std::optional<VendedCredentials> & credentials,
+    const std::optional<String> & refresh_endpoint)
 {
     Poco::JSON::Object result;
     if (metadata_location)
@@ -256,19 +307,14 @@ IcebergRESTResponse makeLoadTableResult(
     if (credentials)
     {
         /// Older field: top-level `config`.
-        Poco::JSON::Object config;
-        for (const auto & [key, value] : credentials->config)
-            config.set(key, value);
+        auto config = credentialsConfigToJSON(*credentials);
+        /// Iceberg Java refreshes keys before they expire only when it gets this property.
+        if (refresh_endpoint)
+            config.set("client.refresh-credentials-endpoint", *refresh_endpoint);
         result.set("config", config);
 
-        /// Newer field: `storage-credentials`. One entry with table location and a copy of `config`.
-        Poco::JSON::Object storage_credential;
-        storage_credential.set("prefix", credentials->prefix);
-        storage_credential.set("config", config);
-
-        Poco::JSON::Array storage_credentials;
-        storage_credentials.add(storage_credential);
-        result.set("storage-credentials", storage_credentials);
+        /// Newer field: `storage-credentials`. One entry with table location and same S3 properties.
+        result.set("storage-credentials", storageCredentialsToJSON(*credentials));
     }
 
     return makeJSON(result, Poco::Net::HTTPResponse::HTTP_OK);
@@ -537,6 +583,8 @@ IcebergRESTResponse IcebergRESTCatalogService::handleRequestImpl(
             return handleRenameTable(routed);
         case IcebergRESTOperation::ReportMetrics:
             return handleReportMetrics(routed);
+        case IcebergRESTOperation::LoadCredentials:
+            return handleLoadCredentials(routed);
         case IcebergRESTOperation::CommitTransaction:
             return handleCommitTransaction(routed);
         default:
@@ -939,7 +987,7 @@ IcebergRESTResponse IcebergRESTCatalogService::handleCreateTable(const RoutedReq
         /// Add a staged record in Keeper when external clients get access control per table. Until then such a client can change any table anyway.
         const auto credentials = vendCredentialsIfRequested(request, ns, name, location, VendedAccessLevel::ReadWrite);
         LOG_INFO(log, "Staged table {}.{} at {}", joinNamespace(ns), name, location);
-        return makeLoadTableResult(std::nullopt, metadata, credentials);
+        return makeLoadTableResult(std::nullopt, metadata, credentials, std::nullopt);
     }
 
     /// Vend before the write, so that an STS error leaves no table behind.
@@ -958,8 +1006,9 @@ IcebergRESTResponse IcebergRESTCatalogService::handleCreateTable(const RoutedReq
         return makeLocationOverlapsError(location, outcome.conflicting_location);
 
     LOG_INFO(log, "Created table {}.{} at {}", joinNamespace(ns), name, pointer.metadata_location);
+    const auto refresh_endpoint = credentialsEndpoint(request.warehouse.name, ns, name);
     /// Answer from memory. The table is registered, so a failed read-back must not turn into a 500.
-    return makeLoadTableResult(pointer.metadata_location, metadata, credentials);
+    return makeLoadTableResult(pointer.metadata_location, metadata, credentials, refresh_endpoint);
 }
 
 std::optional<VendedCredentials> IcebergRESTCatalogService::vendCredentialsIfRequested(
@@ -971,7 +1020,16 @@ std::optional<VendedCredentials> IcebergRESTCatalogService::vendCredentialsIfReq
 {
     if (!request.vend_credentials)
         return std::nullopt;
+    return vendCredentials(request, ns, table, location, access);
+}
 
+VendedCredentials IcebergRESTCatalogService::vendCredentials(
+    const RoutedRequest & request,
+    const IcebergNamespaceName & ns,
+    const String & table,
+    const String & location,
+    VendedAccessLevel access) const
+{
     auto credentials = request.warehouse.vendCredentials(location, access);
     LOG_INFO(
         log,
@@ -997,14 +1055,32 @@ IcebergRESTResponse IcebergRESTCatalogService::handleLoadTable(const RoutedReque
         return makeNoSuchTableError(ns, table);
 
     const auto metadata = readTableMetadata(request.warehouse, *pointer);
-    /// Clients write data files with credentials from load table, so these allow writes.
-    /// An internal request has no user, so it gets write access.
-    const bool readonly = request.user_context && request.user_context->getSettingsRef()[Setting::readonly];
-    const auto access = readonly ? VendedAccessLevel::ReadOnly : VendedAccessLevel::ReadWrite;
     /// Credentials are scoped to table root from Keeper, because only catalog writes it.
     const auto location = tableLocationFromMetadataLocation(pointer->metadata_location);
-    const auto credentials = vendCredentialsIfRequested(request, ns, table, location, access);
-    return makeLoadTableResult(pointer->metadata_location, metadata, credentials);
+    const auto credentials = vendCredentialsIfRequested(request, ns, table, location, loadTableAccessLevel(request.user_context));
+    const auto refresh_endpoint = credentialsEndpoint(request.warehouse.name, ns, table);
+    return makeLoadTableResult(pointer->metadata_location, metadata, credentials, refresh_endpoint);
+}
+
+IcebergRESTResponse IcebergRESTCatalogService::handleLoadCredentials(const RoutedRequest & request) const
+{
+    const auto ns = request.namespaceFromURL();
+    if (!request.warehouse.namespaceExists(ns))
+        return makeNoSuchNamespaceError(ns);
+
+    const auto & table = request.tableFromURL();
+    const auto pointer = request.warehouse.getTable(ns, table);
+    if (!pointer)
+        return makeNoSuchTableError(ns, table);
+
+    /// Credentials are scoped to table root from Keeper, because only catalog writes it.
+    const auto location = tableLocationFromMetadataLocation(pointer->metadata_location);
+    /// Client replaces keys from load table with these, so access level is the one of load table.
+    const auto credentials = vendCredentials(request, ns, table, location, loadTableAccessLevel(request.user_context));
+
+    Poco::JSON::Object result;
+    result.set("storage-credentials", storageCredentialsToJSON(credentials));
+    return makeJSON(result, Poco::Net::HTTPResponse::HTTP_OK);
 }
 
 IcebergRESTResponse IcebergRESTCatalogService::handleTableExists(const RoutedRequest & request) const
@@ -1334,7 +1410,8 @@ IcebergRESTResponse IcebergRESTCatalogService::handleRegisterTable(const RoutedR
     }
 
     LOG_INFO(log, "Registered table {}.{} at {}", joinNamespace(ns), name, metadata_location);
-    return makeLoadTableResult(metadata_location, metadata, credentials);
+    const auto refresh_endpoint = credentialsEndpoint(request.warehouse.name, ns, name);
+    return makeLoadTableResult(metadata_location, metadata, credentials, refresh_endpoint);
 }
 
 /// Removes the table pointer and returns the metadata it pointed at. Files are never touched.

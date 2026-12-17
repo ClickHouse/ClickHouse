@@ -104,7 +104,8 @@ The response is the normal load table response with two more fields, `config` an
         "s3.secret-access-key": "...",
         "s3.session-token": "...",
         "s3.session-token-expires-at-ms": "1796688000000",
-        "client.region": "us-east-1"
+        "client.region": "us-east-1",
+        "client.refresh-credentials-endpoint": "v1/my_warehouse/namespaces/my_namespace/tables/my_table/credentials"
     },
     "storage-credentials": [
         {
@@ -115,7 +116,22 @@ The response is the normal load table response with two more fields, `config` an
 }
 ```
 
-The `config` inside `storage-credentials` is a copy of the first `config`.
+The `config` inside `storage-credentials` has the same S3 properties as the first `config`.
+
+### Refresh the credentials
+
+The credentials expire after one hour. A client gets new ones from the `/credentials` endpoint of the table:
+
+```bash
+curl -u default: http://localhost:8182/v1/my_warehouse/namespaces/my_namespace/tables/my_table/credentials
+```
+
+The response has only the `storage-credentials` field.
+This request does not need the `X-Iceberg-Access-Delegation` header.
+
+The property `client.refresh-credentials-endpoint` of a load table response has the path of this endpoint.
+Iceberg Java reads it and refreshes the credentials before they expire.
+The response of a staged create does not have this property, because the table does not exist in the catalog yet.
 
 ### Credential type `server`
 
