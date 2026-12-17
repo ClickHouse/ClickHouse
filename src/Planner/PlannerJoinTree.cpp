@@ -1954,8 +1954,8 @@ bool allowParallelReplicasForJoinTree(
         return true;
 
     const auto & left_table_expr = join_node->getLeftTableExpressionNode();
-    const auto * left_table = typeid_cast<const TableNode *>(left_table_expr.get());
-    if (left_table && left_table->getStorage()->isView())
+    const auto * left_table_node = typeid_cast<const TableNode *>(left_table_expr.get());
+    if (left_table_node && left_table_node->getStorage()->isView())
         return false;
 
     const auto join_kind = join_node->getKind();
@@ -1963,8 +1963,8 @@ bool allowParallelReplicasForJoinTree(
     if ((join_kind == JoinKind::Inner && join_strictness == JoinStrictness::All) || join_kind == JoinKind::Left)
     {
         // check that left table expression can be used for parallel replicas
-        if (left_table)
-            return parallelReplicasEnabledForStorage(left_table->getStorage(), left_table->getStorageID(), context, query_settings);
+        if (left_table_node)
+            return parallelReplicasEnabledForStorage(left_table_node->getStorage(), left_table_node->getStorageID(), context, query_settings);
 
         const auto * left_table_function = left_table_expr->as<TableFunctionNode>();
         if (left_table_function)
@@ -1991,21 +1991,21 @@ bool allowParallelReplicasForJoinTree(
             return false;
 
         const auto & right_table_expr = join_node->getRightTableExpressionNode();
-        const auto * right_table = right_table_expr->as<TableNode>();
+        const auto * right_table_node = right_table_expr->as<TableNode>();
         const auto * right_table_function = right_table_expr->as<TableFunctionNode>();
-        if (!right_table && !right_table_function)
+        if (!right_table_node && !right_table_function)
             return false;
 
         if (right_table_function && !tableFunctionCanDriveParallelReplicasRead(*right_table_function, query_sets_additional_table_filters))
             return false;
 
-        const auto right_storage = right_table ? right_table->getStorage() : right_table_function->getStorage();
-        const auto right_storage_id = right_table ? right_table->getStorageID() : right_table_function->getStorageID();
+        const auto right_storage = right_table_node ? right_table_node->getStorage() : right_table_function->getStorage();
+        const auto right_storage_id = right_table_node ? right_table_node->getStorageID() : right_table_function->getStorageID();
         if (parallelReplicasEnabledForStorage(right_storage, right_storage_id, context, query_settings))
         {
             const auto * left_table_function = left_table_expr->as<TableFunctionNode>();
-            const auto left_storage = (left_table ? left_table->getStorage() : left_table_function->getStorage());
-            const auto left_storage_id = left_table ? left_table->getStorageID() : left_table_function->getStorageID();
+            const auto left_storage = (left_table_node ? left_table_node->getStorage() : left_table_function->getStorage());
+            const auto left_storage_id = left_table_node ? left_table_node->getStorageID() : left_table_function->getStorageID();
             if (!parallelReplicasEnabledForStorage(left_storage, left_storage_id, context, query_settings))
                 // TODO: support parallel replicas for (non_mt_table RIGHT JOIN mt_table) later
                 return false;
@@ -2547,7 +2547,7 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                     /// The policy of a view is a filter above its plan, so the condition would see the rows that the policy hides.
                     if (is_prewhere_on_view)
                         throw Exception(ErrorCodes::ILLEGAL_PREWHERE,
-                            "PREWHERE is not supported for the view {} with a row policy", storage->getStorageID().getNameForLogs());
+                            "PREWHERE is not supported for the view {} with a row policy", storage_id.getNameForLogs());
 
                     table_expression_data.setRowLevelFilterActions(row_policy_filter_info->actions.clone());
 
@@ -2874,13 +2874,13 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                                 /// This tree is the same inner query re-analyzed with the read column list;
                                 /// it cannot lose the dist table reference the earlier lookup found.
                                 chassert(access_check_dist_node);
-                                const auto & access_check_dist_table = access_check_dist_node->as<TableNode &>();
+                                const auto & typed_access_check_dist_node = access_check_dist_node->as<TableNode &>();
                                 auto referenced_columns = collectSelectedColumnsFromTable(
-                                    access_check_tree, access_check_dist_table.getStorageID(), query_context);
+                                    access_check_tree, typed_access_check_dist_node.getStorageID(), query_context);
                                 checkAccessRights(
-                                    access_check_dist_table.getStorage(),
-                                    access_check_dist_table.getStorageID(),
-                                    access_check_dist_table.getStorageSnapshot(),
+                                    typed_access_check_dist_node.getStorage(),
+                                    typed_access_check_dist_node.getStorageID(),
+                                    typed_access_check_dist_node.getStorageSnapshot(),
                                     referenced_columns,
                                     query_context);
                             }
@@ -2890,11 +2890,11 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                             /// the caller (e.g. SELECT * FROM my_view FINAL SAMPLE 0.1); the inner
                             /// modifiers come from the view body itself. FINAL is OR-ed so either source
                             /// can enable it; for SAMPLE the outer value takes precedence over the inner.
-                            auto & dist_table = dist_table_node->as<TableNode &>();
+                            auto & typed_dist_table_node = dist_table_node->as<TableNode &>();
                             const auto outer_modifiers = table_expression_query_info.table_expression->as<const TableNode &>().getTableExpressionModifiers();
                             if (outer_modifiers)
                             {
-                                const auto inner_modifiers = dist_table.getTableExpressionModifiers();
+                                const auto inner_modifiers = typed_dist_table_node.getTableExpressionModifiers();
                                 bool merged_final = outer_modifiers->hasFinal() || (inner_modifiers && inner_modifiers->hasFinal());
                                 auto merged_sample_size = outer_modifiers->hasSampleSizeRatio()
                                     ? outer_modifiers->getSampleSizeRatio()
@@ -2902,7 +2902,7 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                                 auto merged_sample_offset = outer_modifiers->hasSampleOffsetRatio()
                                     ? outer_modifiers->getSampleOffsetRatio()
                                     : (inner_modifiers ? inner_modifiers->getSampleOffsetRatio() : std::nullopt);
-                                dist_table.setTableExpressionModifiers(TableExpressionModifiers{merged_final, merged_sample_size, merged_sample_offset});
+                                typed_dist_table_node.setTableExpressionModifiers(TableExpressionModifiers{merged_final, merged_sample_size, merged_sample_offset});
                             }
 
                             /// Fold any `additional_table_filters` keyed by this view into the outer
@@ -2946,7 +2946,7 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                             /// runs after the view-keyed handling above cleared additional_filter_ast,
                             /// and parseAdditionalFilterAstIfNeeded is a no-op when no entry matches.
                             parseAdditionalFilterAstIfNeeded(
-                                underlying_dist, dist_table.getStorageID(), dist_table_node->getAlias(), table_expression_query_info, inner_context);
+                                underlying_dist, typed_dist_table_node.getStorageID(), dist_table_node->getAlias(), table_expression_query_info, inner_context);
 
                             /// The filter AST itself is forwarded to the shards by `StorageDistributed`, so resolve it
                             /// against the Distributed table node here only to check access to the columns it reads.
@@ -2988,7 +2988,7 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                             table_expression_query_info.query_tree = table_expression_query_info.query_tree->cloneAndReplace(
                                 table_expression_query_info.table_expression, std::static_pointer_cast<ITableExpressionNode>(inner_query_tree));
                             table_expression_query_info.table_expression = std::static_pointer_cast<ITableExpressionNode>(dist_table_node);
-                            table_expression_query_info.storage_id = dist_table_node->as<TableNode &>().getStorageID();
+                            table_expression_query_info.storage_id = typed_dist_table_node.getStorageID();
                             effective_storage = underlying_dist;
                             auto dist_metadata_snapshot = underlying_dist->getInMemoryMetadataPtr(query_context, false);
                             effective_snapshot = underlying_dist->getStorageSnapshot(dist_metadata_snapshot, query_context);
@@ -3453,7 +3453,7 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
 
                 if (move_prewhere_into_view)
                     throw Exception(ErrorCodes::ILLEGAL_PREWHERE,
-                        "PREWHERE cannot be executed by the table of the view {}", storage->getStorageID().getNameForLogs());
+                        "PREWHERE cannot be executed by the table of the view {}", storage_id.getNameForLogs());
 
                 if (query_context->hasQueryContext() && !select_query_options.is_internal)
                 {
@@ -3907,6 +3907,7 @@ JoinTreeQueryPlan buildQueryPlanForJoinNode(
     if (prepared_join.storage_join && right_table_has_row_policy)
         throw Exception(ErrorCodes::ACCESS_DENIED,
             "Cannot join table {} with the Join engine because a row policy is applied on it",
+            /// NOLINT(storage-live-name): for a message
             prepared_join.storage_join->getStorageID().getNameForLogs());
 
     bool allow_storage_join = !right_table_has_row_policy

@@ -1422,6 +1422,60 @@ def check_storage_casts(files) -> str:
     return "\n".join(violations)
 
 
+# Directories where a query is analyzed and planned. There a storage the query found by name must be referred to by
+# that name: a concurrent `RENAME TABLE` or `EXCHANGE TABLES` changes the current name while the query uses the table.
+QUERY_PATH_DIRECTORIES = (
+    "src/Analyzer/",
+    "src/Planner/",
+    "src/Processors/QueryPlan/",
+    "src/Functions/",
+    "src/TableFunctions/",
+)
+
+# `x->getStorageID()` or `x.getStorageID()`, with the receiver.
+_GET_STORAGE_ID_CALL = re.compile(r"(?P<receiver>[\w\]\)]+)\s*(?:->|\.)\s*getStorageID\s*\(\s*\)")
+
+# Receivers that are not storages, by the naming convention: a table node keeps the name the query found the table by,
+# and a read step of the query plan returns the name it reads the table by.
+_TABLE_NODE_RECEIVER = re.compile(r"(?:node|Node|_table_function|read|reading|step)$")
+
+
+def check_storage_live_name(files) -> str:
+    """Forbid `IStorage::getStorageID` on the query path, except where the current name is what is needed.
+
+    The current name of a storage changes on `RENAME TABLE` and `EXCHANGE TABLES`, also while a query uses the table,
+    so a decision by the name, e.g. a row policy, must use the name the query found the table by. The check is textual,
+    so it skips receivers named like table nodes and cannot see the type of any other receiver.
+    """
+    violations = []
+    for path in files:
+        normalized = path[2:] if path.startswith("./") else path
+        if not normalized.startswith(QUERY_PATH_DIRECTORIES) or "/tests/" in normalized:
+            continue
+        try:
+            lines = pathlib.Path(path).read_text(errors="replace").splitlines()
+        except OSError:
+            continue
+
+        text = _without_comments("\n".join(lines))
+        for match in _GET_STORAGE_ID_CALL.finditer(text):
+            receiver = match.group("receiver")
+            if _TABLE_NODE_RECEIVER.search(receiver):
+                continue
+            line = text.count("\n", 0, match.start("receiver")) + 1
+            # The marker goes on the call or, when the line is long, the one above it.
+            if any("NOLINT(storage-live-name)" in lines[i] for i in (line - 1, line - 2) if i >= 0):
+                continue
+            violations.append(
+                f"{path}:{line}: `getStorageID` on `{receiver}` returns the current name of the table, which a "
+                "concurrent RENAME TABLE or EXCHANGE TABLES can change while the query uses it. Use the name the query "
+                "found the table by: of the table node, `SelectQueryInfo::storage_id`, or "
+                "`ReadFromMergeTree::getResolvedStorageID`. If the current name is what is needed, say why in a "
+                "`/// NOLINT(storage-live-name)` comment."
+            )
+    return "\n".join(violations)
+
+
 def check_file_names(files):
     files_set = set()
     for file in files:
@@ -1860,6 +1914,15 @@ if __name__ == "__main__":
             run_check_concurrent(
                 check_name=testname,
                 check_function=check_storage_casts,
+                files=cpp_files,
+            )
+        )
+    testname = "storage_live_name"
+    if testpattern.lower() in testname.lower():
+        results.append(
+            run_check_concurrent(
+                check_name=testname,
+                check_function=check_storage_live_name,
                 files=cpp_files,
             )
         )

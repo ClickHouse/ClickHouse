@@ -750,6 +750,7 @@ ReadFromMergeTree::ReadFromMergeTree(
     requested_num_streams = std::min<size_t>(requested_num_streams, 256 * getNumberOfCPUCoresToUse());
 
     /// Add explicit description.
+    /// NOLINT(storage-live-name): for the description of the step
     std::string description = data.getStorageID().getFullNameNotQuoted();
     setStepDescription(description, context->getSettingsRef()[Setting::query_plan_max_step_description_length]);
     enable_vertical_final = query_info.isFinal() && context->getSettingsRef()[Setting::enable_vertical_final]
@@ -4757,7 +4758,7 @@ ReadFromMergeTree::AnalysisResultPtr ReadFromMergeTree::selectRangesToRead(
                 return filterPartsNamesByPrimaryKeyAndSkipIndexes(filter_context, parts_ranges_map, parts_to_analyze);
             };
 
-            DistributedIndexAnalysisPartsRanges distributed_index_analysis = distributedIndexAnalysisOnReplicas(data.getStorageID(),
+            DistributedIndexAnalysisPartsRanges distributed_index_analysis = distributedIndexAnalysisOnReplicas(query_info_.getStorageIDFor(data),
                 query_info_.filter_actions_dag.get(),
                 result.sampling.filter_function,
                 indexes_column_names,
@@ -4970,6 +4971,7 @@ ReadFromMergeTree::AnalysisResultPtr ReadFromMergeTree::selectRangesToRead(
                 String part_name = data_part->isProjectionPart() ? fmt::format("{}:{}", data_part->getParentPartName(), data_part->name)
                                                                  : data_part->name;
                 query_condition_cache->write(
+                    /// NOLINT(storage-live-name): only the UUID, which a rename does not change
                     data_part->storage.getStorageID().uuid,
                     part_name,
                     profiled_condition_hash,
@@ -5065,7 +5067,7 @@ String ReadFromMergeTree::getParallelReplicasStreamId() const
             return *read_id;
     }
 
-    return data.getStorageID().getFullTableName();
+    return getResolvedStorageID().getFullTableName();
 }
 
 size_t ReadFromMergeTree::getReplicasCountForParallelReading()
@@ -6197,7 +6199,7 @@ void ReadFromMergeTree::logPredicateStatistics(const AnalysisResult & result) co
     if (result.index_stats.empty())
         return;
 
-    auto storage_id = data.getStorageID();
+    auto storage_id = getResolvedStorageID();
     if (storage_id.database_name.empty())
         return;
 
@@ -6668,8 +6670,8 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
     }
 
     shared_virtual_fields.emplace("_sample_factor", result.sampling.used_sample_factor);
-    shared_virtual_fields.emplace("_table", data.getStorageID().getTableName());
-    shared_virtual_fields.emplace("_database", data.getStorageID().getDatabaseName());
+    shared_virtual_fields.emplace("_table", getResolvedStorageID().getTableName());
+    shared_virtual_fields.emplace("_database", getResolvedStorageID().getDatabaseName());
 
     LOG_DEBUG(
         log,
@@ -6689,7 +6691,7 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
         for (const auto & part : result.parts_with_ranges)
         {
             partition_names.emplace_back(
-                fmt::format("{}.{}", data.getStorageID().getFullNameNotQuoted(), part.data_part->info.getPartitionId()));
+                fmt::format("{}.{}", getResolvedStorageID().getFullNameNotQuoted(), part.data_part->info.getPartitionId()));
         }
         context->getQueryContext()->addQueryAccessInfo(partition_names);
     }
@@ -8766,7 +8768,7 @@ void ReadFromMergeTree::serialize(Serialization & ctx) const
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
             "make_distributed_plan does not support a bucketed distributed read with deferred FINAL filters on the replica path");
 
-    StorageID table_id = data.getStorageID();
+    StorageID table_id = getResolvedStorageID();
     writeStringBinary(table_id.getDatabaseName(), ctx.out);
     writeStringBinary(table_id.getTableName(), ctx.out);
     writeVarUInt(getAllColumnNames().size(), ctx.out);
@@ -9001,7 +9003,7 @@ std::unique_ptr<IQueryPlanStep> ReadFromMergeTree::deserialize(Deserialization &
     /// own read twice. The columns are the read step's own: a plan states its access there, and that
     /// can legitimately differ from the initiator's, as after `replaceVectorColumnWithDistanceColumn`.
     if (ctx.context->hasQueryContext())
-        ctx.context->getQueryContext()->addQueryAccessInfo(storage_ptr->getStorageID(), column_names);
+        ctx.context->getQueryContext()->addQueryAccessInfo(table_id, column_names);
 
     MergeTreeData & table = *merge_tree;
     MergeTreeDataSelectExecutor executor(table);

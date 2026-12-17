@@ -91,6 +91,7 @@ TableNode::TableNode(
 TableNode::TableNode(StoragePtr storage_, TableLockHolder storage_lock_, StorageSnapshotPtr storage_snapshot_)
     : ITableExpressionNode(QueryTreeNodeType::TABLE, children_size)
     , storage(std::move(storage_))
+    /// NOLINT(storage-live-name): the table node takes the name of the storage it is created for
     , storage_id(storage->getStorageID())
     , storage_lock(std::move(storage_lock_))
     , storage_metadata(storage_snapshot_->metadata)
@@ -103,6 +104,7 @@ TableNode::TableNode(StoragePtr storage_, TableLockHolder storage_lock_, Storage
 TableNode::TableNode(StoragePtr storage_, const ContextPtr & context)
     : ITableExpressionNode(QueryTreeNodeType::TABLE, children_size)
     , storage(std::move(storage_))
+    /// NOLINT(storage-live-name): the table node takes the name of the storage it is created for
     , storage_id(storage->getStorageID())
     , storage_lock(storage->lockForShare(context->getInitialQueryId(), context->getSettingsRef()[Setting::lock_acquire_timeout]))
     , storage_metadata(storage->getInMemoryMetadataPtr(context, false))
@@ -148,6 +150,7 @@ void TableNode::adoptMaterializedCTE(MaterializedCTEPtr materialized_cte_, const
 void TableNode::updateStorage(StoragePtr storage_value, const ContextPtr & context)
 {
     storage = std::move(storage_value);
+    /// NOLINT(storage-live-name): the table node takes the name of the storage it is created for
     storage_id = storage->getStorageID();
     storage_lock = storage->lockForShare(context->getInitialQueryId(), context->getSettingsRef()[Setting::lock_acquire_timeout]);
 

@@ -286,6 +286,7 @@ std::pair<QueryPlanPtr, bool> createLocalPlanForParallelReplicas(
             /// Best-effort bug catcher, not an invariant: the analysis is built by the caller from a
             /// different plan, and a storage id cannot tell two occurrences of one table apart.
             const auto * reused_by = typeid_cast<const ReadFromMergeTree *>(reading_nodes.front()->step.get());
+            /// NOLINT(storage-live-name): read steps of the plan, not storages
             chassert(reused_by && reused_by->getStorageID() == analyzed_merge_tree->getStorageID(),
                      "pre-analyzed result belongs to a different table than the scan that reuses it");
             analyzed_result_ptr = analyzed_merge_tree->getAnalyzedResult();

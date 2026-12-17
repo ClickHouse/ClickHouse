@@ -1332,6 +1332,7 @@ getTypedNodesForOptimization(const QueryTreeNodePtr & node, const ContextPtr & c
     /// If view source is set we cannot optimize because it doesn't support moving functions to subcolumns.
     /// The storage is replaced to the view source but it happens only after building a query tree and applying passes.
     auto view_source = context->getViewSource();
+    /// NOLINT(storage-live-name): compares with the source of the view, both by their current names
     if (view_source && view_source->getStorageID().getFullNameNotQuoted() == storage->getStorageID().getFullNameNotQuoted())
         return {};
 
@@ -1395,6 +1396,7 @@ getTypedNodesForChainedOptimization(
 
     /// Same checks as getTypedNodesForOptimization.
     auto view_source = context->getViewSource();
+    /// NOLINT(storage-live-name): compares with the source of the view, both by their current names
     if (view_source && view_source->getStorageID().getFullNameNotQuoted() == storage->getStorageID().getFullNameNotQuoted())
         return {};
 

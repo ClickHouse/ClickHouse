@@ -543,7 +543,7 @@ QueryTreeNodePtr replaceTableExpressionsWithDummyTables(
             const auto & storage = storage_snapshot->storage;
 
             auto storage_dummy = std::make_shared<StorageDummy>(
-                storage.getStorageID(),
+                table_node ? table_node->getStorageID() : table_function_node->getStorageID(),
                 /// To preserve information about alias columns, column description must be extracted directly from storage metadata.
                 storage_snapshot->metadata->getColumns(),
                 storage_snapshot,

@@ -48,11 +48,11 @@ bool readsQueryLocalData(const IQueryPlanStep & step)
     return read && typeid_cast<const StorageValues *>(read->getStorage().get());
 }
 
-UInt64 calculateHashFromStep(const ReadFromParallelRemoteReplicasStep & source)
+UInt64 calculateHashFromStep(const ReadFromParallelRemoteReplicasStep & remote_read)
 {
     SipHash hash;
-    hash.update(source.getSerializationName());
-    hash.update(source.getStorageID().getFullTableName());
+    hash.update(remote_read.getSerializationName());
+    hash.update(remote_read.getStorageID().getFullTableName());
     return hash.get64();
 }
 
@@ -94,6 +94,7 @@ UInt64 calculateHashFromStep(
     update_with_size(read.getSerializationName());
     if (const auto & snapshot = read.getStorageSnapshot())
     {
+        /// NOLINT(storage-live-name): the UUID if there is one, which a rename does not change
         StorageID storage_id = snapshot->storage.getStorageID();
         if (storage_id.hasUUID())
             hash.update(storage_id.uuid.toUnderType());

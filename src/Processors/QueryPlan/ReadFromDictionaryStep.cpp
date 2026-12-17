@@ -38,6 +38,7 @@ ReadFromDictionaryStep::ReadFromDictionaryStep(
     , context(std::move(context_))
 {
     setStepDescription(
+        /// NOLINT(storage-live-name): for the description of the step
         storage->getStorageID().getFullNameNotQuoted(), context->getSettingsRef()[Setting::query_plan_max_step_description_length]);
 }
 

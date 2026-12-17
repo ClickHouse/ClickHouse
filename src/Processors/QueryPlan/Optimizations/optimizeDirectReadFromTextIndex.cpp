@@ -187,7 +187,7 @@ NameSet getColumnsUpdatedOnFly(const ReadFromMergeTree & read_from_merge_tree_st
 #if CLICKHOUSE_CLOUD
     /// Masking policies are the same for all parts.
     const auto & context = read_from_merge_tree_step.getContext();
-    const auto & storage_id = read_from_merge_tree_step.getMergeTreeData().getStorageID();
+    const auto & storage_id = read_from_merge_tree_step.getResolvedStorageID();
 
     for (const auto & command : MergeTreeData::getMaskingPolicyCommands(storage_id, context->getAccess()->getEnabledMaskingPolicies()))
         AlterConversions::addUpdatedColumns(command, updated_columns);

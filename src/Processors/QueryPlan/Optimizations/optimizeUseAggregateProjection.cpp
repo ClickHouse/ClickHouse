@@ -1851,7 +1851,7 @@ UseProjectionsResult optimizeUseAggregateProjections(
     {
         context->getQueryContext()->addQueryAccessInfo(Context::QualifiedProjectionName
         {
-            .storage_id = reading->getMergeTreeData().getStorageID(),
+            .storage_id = reading->getResolvedStorageID(),
             .projection_name = selected_projection_name,
         });
     }

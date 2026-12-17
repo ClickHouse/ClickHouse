@@ -199,6 +199,7 @@ void checkStoragesSupportTransactions(const PlannerContextPtr & planner_context)
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
                 "Storage {} (table {}) does not support transactions",
                 storage->getName(),
+                /// NOLINT(storage-live-name): for a message
                 storage->getStorageID().getNameForLogs());
     }
 }

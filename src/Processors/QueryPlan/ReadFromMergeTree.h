@@ -314,6 +314,7 @@ public:
     /// Such a read cannot be distributed: a worker reads from its own snapshot and cannot reproduce it.
     bool hasPinnedBlockNumbers() const { return max_block_numbers_to_read != nullptr; }
 
+    /// NOLINT(storage-live-name): the current name; decisions use `getResolvedStorageID`
     StorageID getStorageID() const { return data.getStorageID(); }
     /// The name the query found the table by, see `SelectQueryInfo::storage_id`.
     StorageID getResolvedStorageID() const { return query_info.getStorageIDFor(data); }

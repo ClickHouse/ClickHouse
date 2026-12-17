@@ -120,14 +120,14 @@ bool mergeTreeReadCanBeShipped(const ReadFromMergeTree & read)
     /// exactly these swap targets. An APPEND refreshable MV reads a fixed target (like a regular MV)
     /// and is safe to distribute.
     const auto & mergetree_data = read.getMergeTreeData();
-    if (read.getContext()->getRefreshSet().tryGetTaskForInnerTable(mergetree_data.getStorageID()))
+    if (read.getContext()->getRefreshSet().tryGetTaskForInnerTable(read.getResolvedStorageID()))
         return false;
 
     /// A temporary table exists only in the session of the initiator: a replica refuses a read of the temporary
     /// database with `DATABASE_ACCESS_DENIED`. Rejecting the read keeps it out of every fragment - no split marker
     /// is planted above it, and a join whose broadcast side reads it is not lifted into one - while the other
     /// subtrees of the query can still be distributed.
-    if (mergetree_data.getStorageID().database_name == DatabaseCatalog::TEMPORARY_DATABASE)
+    if (read.getResolvedStorageID().database_name == DatabaseCatalog::TEMPORARY_DATABASE)
         return false;
 
     /// A read through `mergeTreeProjection` reads the parts of a projection, but it is serialized as a read of the
@@ -840,7 +840,7 @@ static VectorWithMemoryTracking<ReadToDistribute> collectReadsToDistribute(Query
     {
         if (!mergeTreeReadCanBeCoordinated(*read))
             return {};
-        return {{node, read->getMergeTreeData().getStorageID()}};
+        return {{node, read->getResolvedStorageID()}};
     }
 
     /// A `Merge` read is still opaque at this point, so answer for the union it would be expanded into: the
