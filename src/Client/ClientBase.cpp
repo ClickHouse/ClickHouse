@@ -3676,8 +3676,7 @@ void ClientBase::processParsedSingleQuery(
         /// `send_table_structure_on_insert_with_inline_data = 0`), it takes precedence over `async_insert`
         /// on the client side: both paths send the data inline with the query, and the explicit user choice
         /// determines which client-side flow (and rejection message) applies.
-        /// The `trino` dialect applies its semantics to the query context on the server, so the server parses the
-        /// inline data of such a query as well.
+        /// The server applies the `trino` dialect semantics, so it must parse the inline data of such a query itself.
         bool is_inline_insert_data = (inline_insert_data || !client_context->getSettingsRef()[Setting::send_table_structure_on_insert_with_inline_data]
                 || query_parsed_as_trino)
             && insert && insert->hasInlinedData() && !insert->select;
