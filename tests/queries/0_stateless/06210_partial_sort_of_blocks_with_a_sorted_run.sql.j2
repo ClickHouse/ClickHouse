@@ -1,0 +1,80 @@
+-- `ORDER BY ... LIMIT` sorts a part of every block. If less than a quarter of a block of numbers is requested and the
+-- block is one sorted run, in the requested order or in the opposite one, or starts with such a run of at least half
+-- of the block, the result is taken from the run and from the rows after it, without a selection over the whole block.
+-- The test has blocks of this kind and blocks that are close to it.
+-- Every result must be the beginning of the fully sorted array, which `arraySort` calculates.
+-- Rows with equal keys are in an unspecified order, so only the keys are compared.
+-- A query has a subquery per limit, and they are the parts of one `UNION ALL`.
+
+{% set rows = 10000 -%}
+-- The limits are small ones and the two around a quarter of the block, where the way of sorting changes.
+{% set limits = [10, 1500, 2499, 2500] -%}
+
+{% set patterns = [
+    ('sorted', 'number'),
+    ('reversed', '10000 - number'),
+    ('sorted with ties', 'intDiv(number, 50)'),
+    ('reversed with ties', 'intDiv(10000 - number, 50)'),
+    ('all equal', 'intDiv(number, 100000)'),
+    ('small values last', 'if(number >= 9980, 10000 - number, toInt64(number + 100))'),
+    ('organ pipe', 'if(number < 5000, toInt64(number), 10000 - number)'),
+    ('random', 'intHash64(number) % 10000'),
+    ('sorted, then random', 'if(number < 7000, toInt64(number), toInt64(intHash64(number) % 10000))'),
+    ('sorted, then smaller random', 'if(number < 7000, toInt64(number) + 10000, toInt64(intHash64(number) % 10000))'),
+    ('two sorted runs, the first is longer', 'if(number < 6000, toInt64(number), toInt64(number) - 5000)'),
+    ('two reversed runs, the first is longer', 'if(number < 6000, toInt64(10000 - number), toInt64(15000 - number))'),
+    ('a sorted half, then random', 'multiIf(number < 5000, toInt64(number), number = 5000, toInt64(-1), toInt64(intHash64(number) % 10000))'),
+    ('sorted, a large value near the end', 'if(number = 9990, 20000, toInt64(number))'),
+    ('reversed, a large value near the end', 'if(number = 9990, 20000, toInt64(10000 - number))'),
+    ('sorted with ties, then random', 'if(number < 8000, toInt64(intDiv(number, 100)), toInt64(intHash64(number) % 100))'),
+    ('sorted, a larger value at 6000', 'if(number = 6000, toInt64(number) + 10, toInt64(number))'),
+] -%}
+
+-- The patterns that the other types of keys are checked with: for them only the comparison differs.
+{% set few_patterns = ['sorted', 'reversed', 'organ pipe', 'sorted, then random', 'two sorted runs, the first is longer', 'sorted, a larger value at 6000'] -%}
+{% set few_limits = [10, 1500, 2499] -%}
+
+-- name, key, the limits, whether all patterns are checked, the element of the compared arrays
+{% set types = [
+    ('integers', '{}', limits, true, 'k'),
+    ('Float64', 'toFloat64({}) / 7', few_limits, false, 'k'),
+    ('DateTime', 'toDateTime(1000000 + {})', few_limits, false, 'k'),
+    ('Float64 with NaN', 'if(number = 9000, nan, toFloat64({}))', few_limits, false, 'toString(k)'),
+] -%}
+
+{% for type_name, type_template, type_limits, all_patterns, element in types -%}
+{% for pattern_name, pattern in patterns if all_patterns or pattern_name in few_patterns -%}
+{% for direction, sort_function in [('ASC', 'arraySort'), ('DESC', 'arrayReverseSort')] -%}
+{% set key = type_template.format(pattern) -%}
+{% if type_name == 'Float64 with NaN' -%}
+WITH (SELECT arrayMap(x -> toString(x), {{ sort_function }}(groupArray(k))) FROM (SELECT {{ key }} AS k FROM numbers({{ rows }}))) AS sorted
+{% else -%}
+WITH (SELECT {{ sort_function }}(groupArray(k)) FROM (SELECT {{ key }} AS k FROM numbers({{ rows }}))) AS sorted
+{% endif -%}
+SELECT '{{ type_name }}, {{ pattern_name }}, {{ direction }}', arrayMap(x -> x.2, arraySort(groupArray((l, res = arraySlice(sorted, 1, l)))))
+FROM
+(
+{%- for limit in type_limits %}
+    SELECT {{ limit }} AS l, groupArray({{ element }}) AS res FROM (SELECT {{ key }} AS k FROM numbers({{ rows }}) ORDER BY k {{ direction }} LIMIT {{ limit }}){{ ' UNION ALL' if not loop.last }}
+{%- endfor %}
+)
+SETTINGS max_block_size = {{ rows }}, max_threads = 1;
+{% endfor -%}
+{% endfor -%}
+{% endfor -%}
+
+-- NaN is the first with `NULLS FIRST`, in both directions.
+{% for pattern_name, pattern in patterns if pattern_name in ['sorted', 'reversed', 'sorted, then random'] -%}
+{% for direction, sort_function in [('ASC', 'arraySort'), ('DESC', 'arrayReverseSort')] -%}
+{% set key = 'if(number = 9000, nan, toFloat64({}))'.format(pattern) -%}
+WITH (SELECT arrayMap(x -> toString(x), arrayConcat(arrayFilter(x -> isNaN(x), keys), {{ sort_function }}(arrayFilter(x -> NOT isNaN(x), keys)))) FROM (SELECT groupArray(k) AS keys FROM (SELECT {{ key }} AS k FROM numbers({{ rows }})))) AS sorted
+SELECT 'Float64 with NaN first, {{ pattern_name }}, {{ direction }}', arrayMap(x -> x.2, arraySort(groupArray((l, res = arraySlice(sorted, 1, l)))))
+FROM
+(
+{%- for limit in few_limits %}
+    SELECT {{ limit }} AS l, groupArray(toString(k)) AS res FROM (SELECT {{ key }} AS k FROM numbers({{ rows }}) ORDER BY k {{ direction }} NULLS FIRST LIMIT {{ limit }}){{ ' UNION ALL' if not loop.last }}
+{%- endfor %}
+)
+SETTINGS max_block_size = {{ rows }}, max_threads = 1;
+{% endfor -%}
+{% endfor -%}
