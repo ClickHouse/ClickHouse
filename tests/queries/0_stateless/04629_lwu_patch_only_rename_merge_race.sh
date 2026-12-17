@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tags: no-parallel, no-random-settings, no-random-merge-tree-settings
+# Tags: no-parallel, no-fasttest, no-random-settings, no-random-merge-tree-settings
 # Tag no-parallel: uses the server-wide `mt_select_parts_to_mutate_no_free_threads` failpoint and
 # then relies on the pending RENAME mutation materializing after it is disabled; a concurrent test
 # toggling the same global failpoint could postpone that mutation and make the final read flaky.
