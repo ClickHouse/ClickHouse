@@ -1,6 +1,7 @@
 #include <Interpreters/sortBlock.h>
 
 #include <algorithm>
+#include <ranges>
 
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnNullable.h>
@@ -125,8 +126,7 @@ ColumnsWithSortDescriptions getColumnsWithSortDescription(const Block & block, c
     return result;
 }
 
-/// `equal_ranges`, when requested, receives the ranges (of two or more positions of the permutation) whose
-/// rows compare equal on the whole description; only supported for a full sort (no limit).
+/// fills equal_ranges with the ranges of equal rows that start before the limit
 void getBlockSortPermutationImpl(
     const Block & block,
     const SortDescription & description,
@@ -135,8 +135,6 @@ void getBlockSortPermutationImpl(
     IColumn::Permutation & permutation,
     EqualRanges * equal_ranges = nullptr)
 {
-    chassert(!equal_ranges || limit == 0);
-
     if (block.empty())
         return;
 
@@ -156,7 +154,8 @@ void getBlockSortPermutationImpl(
         return;
 
     /// If only one column to sort by
-    if (columns_with_sort_descriptions.size() == 1)
+    /// with a limit, the ranges come only from the path below
+    if (columns_with_sort_descriptions.size() == 1 && !(equal_ranges && limit))
     {
         auto & column_with_sort_description = columns_with_sort_descriptions[0];
 
@@ -383,14 +382,27 @@ size_t estimateSortingWorkspace(size_t rows)
     return 5 * permutation_bytes + (8 << 10);
 }
 
-void sortBlock(Block & block, const SortDescription & description, UInt64 limit, IColumn::PermutationSortStability stability)
+void sortBlock(
+    Block & block, const SortDescription & description, UInt64 limit, IColumn::PermutationSortStability stability, bool with_ties)
 {
     IColumn::Permutation permutation;
+    EqualRanges equal_ranges;
 
 #ifndef NDEBUG
     block.checkNumberOfRows();
 #endif
-    getBlockSortPermutationImpl(block, description, stability, limit, permutation);
+    const bool find_ties = with_ties && limit && limit < block.rows();
+    getBlockSortPermutationImpl(block, description, stability, limit, permutation, find_ties ? &equal_ranges : nullptr);
+
+    /// the range of the last row within the limit can end after it
+    for (const auto & range : equal_ranges | std::views::reverse)
+    {
+        if (range.from < limit)
+        {
+            limit = std::max<UInt64>(limit, range.to);
+            break;
+        }
+    }
 
 #ifndef NDEBUG
     checkSortedWithPermutation(block, description, limit, permutation);
