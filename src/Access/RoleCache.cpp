@@ -22,7 +22,9 @@ namespace ProfileEvents
 namespace DB
 {
 RoleCache::RoleCache(const AccessControl & access_control_, int expiration_time_seconds)
-    : access_control(access_control_), cache(expiration_time_seconds * 1000ll /* 10 minutes by default*/)
+    : access_control(access_control_)
+    , cache(expiration_time_seconds * 1000ll /* 10 minutes by default*/)
+    , recently_used_enabled_roles(expiration_time_seconds * 1000ll)
 {
 }
 
@@ -53,7 +55,11 @@ RoleCache::getEnabledRoles(boost::container::flat_set<UUID> roles, boost::contai
     if (it != enabled_roles_by_params.end())
     {
         if (auto enabled_roles = it->second.lock())
+        {
+            /// Restarts the expiration time.
+            recently_used_enabled_roles.add(params, enabled_roles);
             return enabled_roles;
+        }
         enabled_roles_by_params.erase(it);
     }
 
@@ -61,6 +67,7 @@ RoleCache::getEnabledRoles(boost::container::flat_set<UUID> roles, boost::contai
     EnabledRoles::Notifications notifications;
     collectEnabledRoles(*res, notifications);
     chassert(notifications.empty()); /// A new `EnabledRoles` has no subscribers yet.
+    recently_used_enabled_roles.add(params, res);
     enabled_roles_by_params.emplace(std::move(params), res);
     return res;
 }
