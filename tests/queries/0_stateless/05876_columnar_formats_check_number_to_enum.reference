@@ -68,6 +68,7 @@ Arrow
 0	5
 1	-56
 2	5
+[5,7,6]
 ArrowStream
 0	a
 1	\N
@@ -91,6 +92,7 @@ ArrowStream
 0	5
 1	-56
 2	5
+[5,7,6]
 Native
 0	a
 1	\N

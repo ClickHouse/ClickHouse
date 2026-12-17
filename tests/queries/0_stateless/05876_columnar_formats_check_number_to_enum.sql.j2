@@ -50,6 +50,11 @@ INSERT INTO FUNCTION file(currentDatabase() || '_05876_union.ORC', 'ORC') SELECT
 SELECT id, CAST(variantElement(u, '{{ E }}'), 'Int8') FROM file(currentDatabase() || '_05876_union.ORC', 'ORC', 'id UInt64, u Variant({{ E }}, String)') ORDER BY id; -- { serverError UNKNOWN_ELEMENT_OF_ENUM }
 SELECT id, CAST(variantElement(u, '{{ E }}'), 'Int8') FROM file(currentDatabase() || '_05876_union.ORC', 'ORC', 'id UInt64, u Variant({{ E }}, String)') ORDER BY id SETTINGS check_conversion_from_numbers_to_enum = 0;
 {% endif -%}
+{% if format in ['Arrow', 'ArrowStream'] -%}
+INSERT INTO FUNCTION file(currentDatabase() || '_05876_union.{{ format }}', '{{ format }}') SELECT [5, 7, 6]::Array(Int8)::Variant(Array(Int8), String) AS v;
+SELECT CAST(variantElement(v, 'Array({{ E }})'), 'Array(Int8)') FROM file(currentDatabase() || '_05876_union.{{ format }}', '{{ format }}', 'v Variant(Array({{ E }}), String)'); -- { serverError UNKNOWN_ELEMENT_OF_ENUM }
+SELECT CAST(variantElement(v, 'Array({{ E }})'), 'Array(Int8)') FROM file(currentDatabase() || '_05876_union.{{ format }}', '{{ format }}', 'v Variant(Array({{ E }}), String)') SETTINGS check_conversion_from_numbers_to_enum = 0;
+{% endif -%}
 {% if format == 'Parquet' -%}
 INSERT INTO FUNCTION file(currentDatabase() || '_05876_variant.Parquet', 'Parquet') SELECT
     '{"a": 7}'::JSON::Dynamic AS d,

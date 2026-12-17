@@ -37,6 +37,7 @@ enum class TupleElementsMatching : uint8_t
 struct InternalCastSettings
 {
     TupleElementsMatching tuple_elements_matching = TupleElementsMatching::Default;
+    /// Off by default: a cast without a context does not check that a number is an `Enum` element, as before.
     bool check_conversion_from_numbers_to_enum = false;
 };
 
