@@ -1681,6 +1681,18 @@ IdentifierResolveResult QueryAnalyzer::tryResolveIdentifierFromAliases(const Ide
             }
         }
 
+        /** The same for the compatibility lookup of an `ALIAS` column of a table by the alias of `ARRAY JOIN`
+          * (see `tryResolveAliasColumnByArrayJoinAlias`): it is gated on the initial context as well, and it is
+          * the last step of the walk for the alias body.
+          */
+        if (!lookup_result.resolved_identifier
+            && !lookup_result.ambiguous_in_join_tree
+            && !identifier_resolve_context.isInitialContext()
+            && identifier_resolve_context.allow_to_check_join_tree)
+        {
+            lookup_result = tryResolveAliasColumnByArrayJoinAlias(alias_identifier_lookup, *scope_to_resolve_alias_expression);
+        }
+
         if (!lookup_result.resolved_identifier)
         {
             // Resolve may succeed in another place or scope
@@ -1916,6 +1928,33 @@ IdentifierResolveResult QueryAnalyzer::tryResolveIdentifierInParentScopes(const 
     return resolve_result;
 }
 
+/** Compatibility with the old analyzer: an `ALIAS` column of a table that is named by the alias of an array-joined column.
+  * Example: SELECT aa.k FROM test_table ARRAY JOIN a AS aa; where `a.k` is `ALIAS mapKeys(a)`.
+  *
+  * It is the last step of the resolution of an identifier. The identifier is first resolved in the ordinary way in its
+  * scope and in all parent scopes, so an identifier that is resolved without this step keeps its meaning, and the
+  * queries that were analyzed without it are analyzed in the same way.
+  *
+  * Only the query that the identifier is in is checked: the scope of the identifier and, if it is not the scope of
+  * a query (the body of a lambda), its parent scopes up to the scope of the query. The queries around that query
+  * are not checked. The old analyzer had no correlated subqueries, so there is nothing to be compatible with, and
+  * the alias of `ARRAY JOIN` of a subquery is never taken for the same alias of the query around it.
+  */
+IdentifierResolveResult QueryAnalyzer::tryResolveAliasColumnByArrayJoinAlias(const IdentifierLookup & identifier_lookup, IdentifierResolveScope & scope)
+{
+    for (auto * scope_to_check = &scope; scope_to_check; scope_to_check = scope_to_check->parent_scope)
+    {
+        auto resolve_result = identifier_resolver.tryResolveAliasColumnByArrayJoinAlias(identifier_lookup, *scope_to_check);
+        if (resolve_result.resolved_identifier)
+            return resolve_result;
+
+        if (isQueryOrUnionNode(scope_to_check->scope_node))
+            break;
+    }
+
+    return {};
+}
+
 static void correctColumnExpressionType(ColumnNode & column_node, const ContextPtr & context)
 {
     if (!column_node.hasExpression())
@@ -2123,10 +2162,16 @@ IdentifierResolveResult QueryAnalyzer::tryResolveIdentifier(const IdentifierLook
       * Example: SELECT aa.k FROM test_table ARRAY JOIN a AS aa; where `a.k` is `ALIAS mapKeys(a)`.
       *
       * It is the last step: an identifier that is resolved in any other way, in this scope or in a parent scope,
-      * keeps its meaning, so the queries that were analyzed without it are analyzed in the same way.
+      * keeps its meaning. Like the niladic functions above, it is gated on the initial context: it is done once,
+      * after the whole scope walk, for the scope of the identifier and not for every parent scope of the walk.
       */
-    if (!resolve_result.resolved_identifier && !resolve_result.ambiguous_in_join_tree && identifier_resolve_context.allow_to_check_join_tree)
-        resolve_result = identifier_resolver.tryResolveAliasColumnByArrayJoinAlias(identifier_lookup, scope);
+    if (!resolve_result.resolved_identifier
+        && !resolve_result.ambiguous_in_join_tree
+        && identifier_resolve_context.isInitialContext()
+        && identifier_resolve_context.allow_to_check_join_tree)
+    {
+        resolve_result = tryResolveAliasColumnByArrayJoinAlias(identifier_lookup, scope);
+    }
 
     it->second.count--;
     if (it->second.count == 0)

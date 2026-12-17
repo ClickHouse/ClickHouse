@@ -3290,16 +3290,25 @@ QueryTreeNodePtr tryResolveAliasColumnByArrayJoinAliasFromJoinTreeNode(
         if (auto array_join_resolved_identifier = identifier_resolver.tryResolveExpressionFromArrayJoinExpressions(resolved_identifier, join_tree_node, scope))
             return array_join_resolved_identifier;
 
-        /// A subcolumn that is converted to a declared type is not rebuilt on the element. It would be the value
-        /// before this `ARRAY JOIN`, so the identifier is not resolved.
-        const auto * column_node = getColumnOfSubcolumn(resolved_identifier.get());
-        for (const auto & array_join_expression : array_join_node->getJoinExpressions().getNodes())
+        /** A subcolumn that is converted to a declared type is not rebuilt on the element. If this `ARRAY JOIN` expands
+          * the subcolumn without the conversion (it expands the column, the subcolumn itself or a subcolumn that it is
+          * a part of), the identifier would be the value before this `ARRAY JOIN`, so it is not resolved.
+          *
+          * Example: SELECT aa.v FROM test_table ARRAY JOIN a AS aa ARRAY JOIN aa.values;
+          * where `a.v` is `Array(Array(LowCardinality(String))) ALIAS getSubcolumn(a, 'values')`.
+          */
+        QueryTreeNodePtr subcolumn = resolved_identifier;
+        while (const auto * function_node = subcolumn->as<FunctionNode>())
         {
-            const auto * array_join_column_node = array_join_expression->as<ColumnNode>();
-            if (column_node && array_join_column_node && !array_join_column_node->hasAlias() && array_join_column_node->hasExpression()
-                && array_join_column_node->getExpression()->isEqual(*column_node))
-                return {};
+            if (function_node->getFunctionName() != "_CAST" || function_node->getArguments().getNodes().size() != 2)
+                break;
+
+            auto converted_expression = function_node->getArguments().getNodes()[0];
+            subcolumn = std::move(converted_expression);
         }
+
+        if (subcolumn != resolved_identifier && identifier_resolver.tryResolveExpressionFromArrayJoinExpressions(subcolumn, join_tree_node, scope))
+            return {};
 
         return resolved_identifier;
     }
@@ -3375,6 +3384,9 @@ QueryTreeNodePtr tryResolveAliasColumnByArrayJoinAliasFromJoinTreeNode(
   * that is not resolved in any other way. So an identifier that is a column of a table expression of the JOIN TREE,
   * an alias or a column of a parent scope keeps its meaning. In particular the names of the table itself, `a.k` and
   * `test_table.a.k`, are the columns of the table: queries use them as arrays.
+  *
+  * Only the JOIN TREE of the scope is checked here. `QueryAnalyzer::tryResolveAliasColumnByArrayJoinAlias` calls it
+  * for the scopes of the query that the identifier is in.
   */
 IdentifierResolveResult IdentifierResolver::tryResolveAliasColumnByArrayJoinAlias(
     const IdentifierLookup & identifier_lookup,

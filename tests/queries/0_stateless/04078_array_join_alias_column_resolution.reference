@@ -70,5 +70,16 @@ above the array join
 [1,2]	[1,2]
 1	1
 2	2
+['one','two']	Array(LowCardinality(String))
+x	['one','two']	Array(LowCardinality(String))
+y	['one','two']	Array(LowCardinality(String))
+subqueries
+[200]	100
+[200]	100
+100
+100
+100	[200]
+[[111]]
+[101]	100
 consecutive array joins
 1

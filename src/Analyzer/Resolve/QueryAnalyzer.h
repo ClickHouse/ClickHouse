@@ -253,6 +253,8 @@ private:
 
     IdentifierResolveResult tryResolveIdentifierInParentScopes(const IdentifierLookup & identifier_lookup, IdentifierResolveScope & scope, IdentifierResolveContext identifier_resolve_context);
 
+    IdentifierResolveResult tryResolveAliasColumnByArrayJoinAlias(const IdentifierLookup & identifier_lookup, IdentifierResolveScope & scope);
+
     IdentifierResolveResult tryResolveIdentifier(const IdentifierLookup & identifier_lookup,
         IdentifierResolveScope & scope,
         IdentifierResolveContext identifier_resolve_context = {});

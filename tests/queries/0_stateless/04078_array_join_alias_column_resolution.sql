@@ -288,6 +288,25 @@ SELECT aa.values, aa.v FROM t_array_join_alias_stages ARRAY JOIN a AS aa ARRAY J
 
 DROP TABLE t_array_join_alias_stages;
 
+DROP TABLE IF EXISTS t_array_join_alias_stages_converted;
+
+CREATE TABLE t_array_join_alias_stages_converted
+(
+    a Array(Map(String, String)),
+    `a.v` Array(Array(LowCardinality(String))) ALIAS getSubcolumn(a, 'values')
+) ENGINE = Memory;
+
+INSERT INTO t_array_join_alias_stages_converted VALUES ([map('x', 'one', 'y', 'two')]);
+
+-- The subcolumn is converted to the declared type of the alias. It is the same array above an ARRAY JOIN of another
+-- subcolumn, and it is not resolved above an ARRAY JOIN that expands it: it would be the array from before that ARRAY JOIN.
+SELECT aa.v, toTypeName(aa.v) FROM t_array_join_alias_stages_converted ARRAY JOIN a AS aa;
+SELECT aa.keys, aa.v, toTypeName(aa.v) FROM t_array_join_alias_stages_converted ARRAY JOIN a AS aa ARRAY JOIN aa.keys ORDER BY aa.keys;
+SELECT aa.values, aa.v FROM t_array_join_alias_stages_converted ARRAY JOIN a AS aa ARRAY JOIN aa.values ORDER BY aa.values; -- { serverError UNKNOWN_IDENTIFIER }
+SELECT aa.v FROM t_array_join_alias_stages_converted ARRAY JOIN a AS aa ARRAY JOIN aa; -- { serverError UNKNOWN_IDENTIFIER }
+
+DROP TABLE t_array_join_alias_stages_converted;
+
 DROP TABLE IF EXISTS t_array_join_alias_using;
 
 CREATE TABLE t_array_join_alias_using
@@ -302,6 +321,44 @@ SELECT aa.v FROM t_array_join_alias_using ARRAY JOIN a AS aa
 RIGHT JOIN (SELECT ('right', 2)::Tuple(keys String, values UInt64) AS aa) AS r USING (aa); -- { serverError AMBIGUOUS_IDENTIFIER }
 
 DROP TABLE t_array_join_alias_using;
+
+SELECT 'subqueries';
+
+DROP TABLE IF EXISTS t_array_join_alias_outer;
+DROP TABLE IF EXISTS t_array_join_alias_inner;
+
+CREATE TABLE t_array_join_alias_outer
+(
+    a Map(String, UInt64),
+    `a.v` Array(UInt64) ALIAS mapValues(a)
+) ENGINE = Memory;
+
+CREATE TABLE t_array_join_alias_inner AS t_array_join_alias_outer;
+
+INSERT INTO t_array_join_alias_outer VALUES (map('x', 100));
+INSERT INTO t_array_join_alias_inner VALUES (map('y', 200));
+
+-- The alias of ARRAY JOIN of a subquery is not the same alias of the query around it.
+SELECT (SELECT groupArray(aa.v) FROM t_array_join_alias_inner ARRAY JOIN a AS aa), aa.v FROM t_array_join_alias_outer ARRAY JOIN a AS aa;
+SELECT (SELECT groupArray(aa.v) FROM t_array_join_alias_inner ARRAY JOIN a AS aa), aa.v FROM t_array_join_alias_outer ARRAY JOIN a AS aa
+SETTINGS allow_correlated_subqueries = 0;
+SELECT aa.v FROM t_array_join_alias_outer ARRAY JOIN a AS aa WHERE aa.v + 100 IN (SELECT aa.v FROM t_array_join_alias_inner ARRAY JOIN a AS aa);
+SELECT aa.v FROM t_array_join_alias_outer ARRAY JOIN a AS aa WHERE EXISTS (SELECT 1 FROM t_array_join_alias_inner ARRAY JOIN a AS aa WHERE aa.v = 200);
+
+-- An alias of the query is resolved in the subquery that uses it.
+SELECT aa.v AS x, (SELECT groupArray(x) FROM t_array_join_alias_inner ARRAY JOIN a AS aa) FROM t_array_join_alias_outer ARRAY JOIN a AS aa;
+
+-- A lambda is a part of its query, also if it takes the identifier from an alias of the query.
+SELECT arrayMap(x -> arrayMap(y -> x + y + aa.v, [10]), [1]) FROM t_array_join_alias_outer ARRAY JOIN a AS aa;
+SELECT arrayMap(x -> x + v, [1]), aa.v AS v FROM t_array_join_alias_outer ARRAY JOIN a AS aa;
+
+-- Only the query of the identifier is checked, not the queries around it: a correlated subquery uses the name of the subcolumn.
+SELECT (SELECT aa.v + 1) FROM t_array_join_alias_outer ARRAY JOIN a AS aa; -- { serverError UNKNOWN_IDENTIFIER }
+SELECT (SELECT groupArray(aa.v) FROM (SELECT a FROM t_array_join_alias_inner) ARRAY JOIN a AS aa)
+FROM t_array_join_alias_outer ARRAY JOIN a AS aa; -- { serverError UNKNOWN_IDENTIFIER }
+
+DROP TABLE t_array_join_alias_outer;
+DROP TABLE t_array_join_alias_inner;
 
 -- The identifier is looked up once at every ARRAY JOIN: with two lookups, 30 of them take 2^30 lookups.
 SELECT 'consecutive array joins';
