@@ -937,11 +937,11 @@ NamesAndTypesList LanceMetadata::getTableSchema(ContextPtr local_context) const
     {
         auto session = Lance::QuerySession::get(local_context);
         auto dataset = session->getOrOpen(options);
-        auto snapshot = session->getPinnedSnapshot(dataset.identityKey());
+        auto snapshot = session->getPinnedSnapshot(options.snapshotKey());
         if (!snapshot)
         {
             snapshot = dataset.currentSnapshot(session->getCancelHandle());
-            session->pinSnapshot(dataset.identityKey(), *snapshot);
+            session->pinSnapshot(options.snapshotKey(), *snapshot);
         }
         auto schema = dataset.tableSchema(*snapshot, local_context, session->getCancelHandle());
         FailPointInjection::pauseFailPoint(FailPoints::lance_metadata_schema_pause);
@@ -960,14 +960,14 @@ std::optional<DataLakeTableStateSnapshot> LanceMetadata::getTableStateSnapshot(C
     if (local_context && local_context->hasQueryContext())
     {
         auto session = Lance::QuerySession::get(local_context);
-        if (auto snapshot = session->getPinnedSnapshot(options.identityKey()))
+        if (auto snapshot = session->getPinnedSnapshot(options.snapshotKey()))
             return DataLakeTableStateSnapshot{*snapshot};
 
         dataset = session->getOrOpen(options);
         const auto snapshot = dataset.currentSnapshot(session->getCancelHandle());
         if (snapshot.version == 0)
             throw Exception(ErrorCodes::LOGICAL_ERROR, "`Lance` returned zero as the current dataset version");
-        session->pinSnapshot(dataset.identityKey(), snapshot);
+        session->pinSnapshot(options.snapshotKey(), snapshot);
         return DataLakeTableStateSnapshot{snapshot};
     }
 

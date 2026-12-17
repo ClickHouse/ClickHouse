@@ -27,10 +27,10 @@ public:
     /// Returns an existing open handle or opens once. Thread-safe.
     DatasetHandle getOrOpen(const DatasetOptions & options);
 
-    /// Record the immutable snapshot pinned for this identity.
-    void pinSnapshot(const String & identity_key, const TableStateSnapshot & snapshot);
+    /// Record the immutable snapshot pinned for this dataset location (`DatasetOptions::snapshotKey`).
+    void pinSnapshot(const String & snapshot_key, const TableStateSnapshot & snapshot);
 
-    std::optional<TableStateSnapshot> getPinnedSnapshot(const String & identity_key) const;
+    std::optional<TableStateSnapshot> getPinnedSnapshot(const String & snapshot_key) const;
 
     /// Require a previously opened handle for the pinned snapshot.
     DatasetHandle getPinned(const DatasetOptions & options, const TableStateSnapshot & pinned_snapshot);
@@ -45,7 +45,9 @@ private:
     void bindToQueryCancellation(const ContextPtr & context);
 
     mutable std::mutex mutex;
+    /// Keyed by `DatasetOptions::identityKey`: a handle carries its credentials and client settings.
     std::unordered_map<String, DatasetHandle> open_datasets;
+    /// Keyed by `DatasetOptions::snapshotKey`: the pin must survive a refresh of the credentials.
     std::unordered_map<String, TableStateSnapshot> pinned_snapshots;
     size_t open_count = 0;
     bool reuse_enabled = true;

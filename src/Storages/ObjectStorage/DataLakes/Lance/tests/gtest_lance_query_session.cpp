@@ -299,6 +299,46 @@ TEST(LanceQuerySession, IdentityKeySensitiveToTimeouts)
     EXPECT_NE(b.identityKey(), c.identityKey());
 }
 
+TEST(LanceQuerySession, SnapshotKeyIgnoresCredentialsAndTimeouts)
+{
+    Lance::DatasetOptions a{.uri = "s3://bucket/ds", .use_s3 = true, .s3_endpoint = "http://localhost:11111"};
+    a.s3_access_key_id = "key1";
+    a.s3_secret_access_key = "secret1";
+    a.s3_session_token = "token1";
+
+    /// Temporary credentials refreshed between query analysis and execution.
+    Lance::DatasetOptions rotated = a;
+    rotated.s3_access_key_id = "key2";
+    rotated.s3_secret_access_key = "secret2";
+    rotated.s3_session_token = "token2";
+    rotated.s3_request_timeout_ms = 1000;
+    EXPECT_NE(a.identityKey(), rotated.identityKey());
+    EXPECT_EQ(a.snapshotKey(), rotated.snapshotKey());
+
+    Lance::DatasetOptions other_uri = a;
+    other_uri.uri = "s3://bucket/other";
+    EXPECT_NE(a.snapshotKey(), other_uri.snapshotKey());
+
+    Lance::DatasetOptions other_endpoint = a;
+    other_endpoint.s3_endpoint = "http://localhost:22222";
+    EXPECT_NE(a.snapshotKey(), other_endpoint.snapshotKey());
+}
+
+TEST(LanceQuerySession, PinSurvivesCredentialRefresh)
+{
+    auto context = Context::createCopy(getContext().context);
+    context->makeQueryContext();
+    auto session = Lance::QuerySession::get(context);
+
+    Lance::DatasetOptions analysis{.uri = "s3://bucket/ds", .use_s3 = true, .s3_session_token = "token1"};
+    Lance::DatasetOptions execution = analysis;
+    execution.s3_session_token = "token2";
+
+    const auto snapshot = makeSnapshot(3, 1);
+    session->pinSnapshot(analysis.snapshotKey(), snapshot);
+    EXPECT_EQ(session->getPinnedSnapshot(execution.snapshotKey()), snapshot);
+}
+
 TEST(LanceQuerySession, PinSnapshotIsIdempotent)
 {
     auto context = Context::createCopy(getContext().context);

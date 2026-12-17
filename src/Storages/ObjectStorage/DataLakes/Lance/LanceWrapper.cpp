@@ -216,6 +216,22 @@ String DatasetOptions::identityKey() const
     return getSipHash128AsHexString(hash);
 }
 
+String DatasetOptions::snapshotKey() const
+{
+    SipHash hash;
+    auto update_string = [&hash](const String & value)
+    {
+        hash.update(value.size());
+        hash.update(value);
+    };
+    update_string(uri);
+    hash.update(static_cast<UInt8>(use_s3));
+    update_string(s3_region);
+    update_string(s3_endpoint);
+    hash.update(static_cast<UInt8>(s3_virtual_hosted_style_request));
+    return getSipHash128AsHexString(hash);
+}
+
 void ensureRuntime(UInt32 worker_threads)
 {
     ch_lance_runtime_config config{.worker_threads = worker_threads};

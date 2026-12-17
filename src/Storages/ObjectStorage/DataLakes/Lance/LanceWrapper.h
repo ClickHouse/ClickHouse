@@ -57,6 +57,11 @@ struct DatasetOptions
     /// Stable cache key for query-scoped dataset reuse (includes credentials fingerprint).
     /// Timeouts are intentionally excluded: they do not change dataset identity.
     [[nodiscard]] String identityKey() const;
+
+    /// Key of the dataset location (URI and endpoint) for query-scoped snapshot pinning. Unlike `identityKey`,
+    /// it excludes the credentials and the client settings, so a refresh of temporary credentials between query
+    /// analysis and execution does not hide the snapshot pinned earlier in the same query.
+    [[nodiscard]] String snapshotKey() const;
 };
 
 struct FragmentInfo

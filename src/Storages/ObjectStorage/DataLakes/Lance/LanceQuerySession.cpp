@@ -116,12 +116,12 @@ DatasetHandle QuerySession::getOrOpen(const DatasetOptions & options)
     return handle;
 }
 
-void QuerySession::pinSnapshot(const String & identity_key, const TableStateSnapshot & snapshot)
+void QuerySession::pinSnapshot(const String & snapshot_key, const TableStateSnapshot & snapshot)
 {
     snapshot.validate(ErrorCodes::LOGICAL_ERROR);
 
     std::lock_guard lock(mutex);
-    if (auto it = pinned_snapshots.find(identity_key); it != pinned_snapshots.end())
+    if (auto it = pinned_snapshots.find(snapshot_key); it != pinned_snapshots.end())
     {
         if (it->second != snapshot)
         {
@@ -132,13 +132,13 @@ void QuerySession::pinSnapshot(const String & identity_key, const TableStateSnap
         }
         return;
     }
-    pinned_snapshots.emplace(identity_key, snapshot);
+    pinned_snapshots.emplace(snapshot_key, snapshot);
 }
 
-std::optional<TableStateSnapshot> QuerySession::getPinnedSnapshot(const String & identity_key) const
+std::optional<TableStateSnapshot> QuerySession::getPinnedSnapshot(const String & snapshot_key) const
 {
     std::lock_guard lock(mutex);
-    if (auto it = pinned_snapshots.find(identity_key); it != pinned_snapshots.end())
+    if (auto it = pinned_snapshots.find(snapshot_key); it != pinned_snapshots.end())
         return it->second;
     return std::nullopt;
 }
@@ -151,9 +151,10 @@ DatasetHandle QuerySession::getPinned(const DatasetOptions & options, const Tabl
         return DatasetHandle::openEphemeral(options, cancel_handle);
 
     const auto key = options.identityKey();
+    const auto snapshot_key = options.snapshotKey();
     std::lock_guard lock(mutex);
 
-    if (auto pin_it = pinned_snapshots.find(key); pin_it != pinned_snapshots.end())
+    if (auto pin_it = pinned_snapshots.find(snapshot_key); pin_it != pinned_snapshots.end())
     {
         if (pin_it->second != pinned_snapshot)
         {
@@ -166,7 +167,7 @@ DatasetHandle QuerySession::getPinned(const DatasetOptions & options, const Tabl
     else
     {
         /// Analysis normally pins first; allow first pin at execution for paths that bypass analysis.
-        pinned_snapshots.emplace(key, pinned_snapshot);
+        pinned_snapshots.emplace(snapshot_key, pinned_snapshot);
     }
 
     if (auto it = open_datasets.find(key); it != open_datasets.end())
