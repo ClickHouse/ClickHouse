@@ -4207,31 +4207,7 @@ void StorageReplicatedMergeTree::cloneMetadataIfNeeded(const String & source_rep
     LOG_WARNING(log, "Metadata version ({}) on replica is not up to date with metadata ({}) on source replica {}",
                 metadata_snapshot->getMetadataVersion(), source_metadata_version, source_replica);
 
-    String source_metadata;
-    String source_columns;
-    while (true)
-    {
-        if (shutdown_called)
-            throw Exception(ErrorCodes::ABORTED, "Cannot clone metadata because shutdown called");
-
-        Coordination::Stat metadata_stat;
-        Coordination::Stat columns_stat;
-        source_metadata = zookeeper->get(source_path + "/metadata", &metadata_stat);
-        source_columns = zookeeper->get(source_path + "/columns", &columns_stat);
-
-        Coordination::Requests ops;
-        Coordination::Responses responses;
-        ops.emplace_back(zkutil::makeCheckRequest(source_path + "/metadata", metadata_stat.version));
-        ops.emplace_back(zkutil::makeCheckRequest(source_path + "/columns", columns_stat.version));
-
-        Coordination::Error code = zookeeper->tryMulti(ops, responses, /* check_session_valid */ true);
-        if (code == Coordination::Error::ZOK)
-            break;
-        if (code == Coordination::Error::ZBADVERSION)
-            LOG_WARNING(log, "Metadata of replica {} was changed", source_path);
-        else
-            zkutil::KeeperMultiException::check(code, ops, responses);
-    }
+    auto [source_metadata, source_columns] = getConsistentMetadataAndColumns(source_path, zookeeper);
 
     ReplicatedMergeTreeLogEntryData dummy_alter;
     dummy_alter.type = LogEntry::ALTER_METADATA;
@@ -4248,6 +4224,43 @@ void StorageReplicatedMergeTree::cloneMetadataIfNeeded(const String & source_rep
     /// We don't need to do anything with mutation_pointer, because mutation log cleanup process is different from
     /// replication log cleanup. A mutation is removed from ZooKeeper only if all replicas had executed the mutation,
     /// so all mutations which are greater or equal to our mutation pointer are still present in ZooKeeper.
+}
+
+
+std::pair<String, String> StorageReplicatedMergeTree::getConsistentMetadataAndColumns(const String & path, const zkutil::ZooKeeperPtr & zookeeper) const
+{
+    while (true)
+    {
+        if (shutdown_called)
+            throw Exception(ErrorCodes::ABORTED, "Cannot read metadata because shutdown called");
+
+        Coordination::Stat metadata_stat;
+        Coordination::Stat columns_stat;
+        String metadata = zookeeper->get(path + "/metadata", &metadata_stat);
+        String columns = zookeeper->get(path + "/columns", &columns_stat);
+
+        Coordination::Requests ops;
+        Coordination::Responses responses;
+        ops.emplace_back(zkutil::makeCheckRequest(path + "/metadata", metadata_stat.version));
+        ops.emplace_back(zkutil::makeCheckRequest(path + "/columns", columns_stat.version));
+
+        Coordination::Error code = zookeeper->tryMulti(ops, responses, /* check_session_valid */ true);
+        if (code == Coordination::Error::ZOK)
+            return {std::move(metadata), std::move(columns)};
+        if (code == Coordination::Error::ZBADVERSION)
+            LOG_WARNING(log, "Metadata at {} was changed", path);
+        else
+            zkutil::KeeperMultiException::check(code, ops, responses);
+    }
+}
+
+
+bool StorageReplicatedMergeTree::hasAnyTTLInZooKeeper() const
+{
+    const auto [metadata, columns] = getConsistentMetadataAndColumns(zookeeper_path, getZooKeeper());
+    if (!ReplicatedMergeTreeTableMetadata::parseRaw(metadata).ttl_table.empty())
+        return true;
+    return std::ranges::any_of(ColumnsDescription::parse(columns), [](const ColumnDescription & column) { return column.ttl != nullptr; });
 }
 
 

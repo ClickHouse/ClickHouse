@@ -1,0 +1,12 @@
+one replica:
+INCORRECT_QUERY
+100	100
+(MATERIALIZE TTL)	1	
+(UPDATE v = 1 WHERE 1)	1	
+lagging replica:
+held replica tried to mutate the part: 1
+mutation done on both replicas: 1
+data on data_r1:
+2100-01-01 00:00:00	2
+data on data_r2:
+2100-01-01 00:00:00	2

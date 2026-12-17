@@ -5130,6 +5130,10 @@ static bool canSkipMutationCommandForPart(const MergeTreeDataPartPtr & part, con
     if (command.type == MutationCommand::APPLY_DELETED_MASK && !part->hasLightweightDelete())
         return true;
 
+    /// Nothing to materialize: the TTL was removed after the mutation was queued.
+    if (command.type == MutationCommand::MATERIALIZE_TTL && !metadata_snapshot->hasAnyTTL())
+        return true;
+
     if (canSkipConversionToNullable(part, metadata_snapshot, command))
         return true;
 

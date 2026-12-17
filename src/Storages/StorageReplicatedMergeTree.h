@@ -715,6 +715,12 @@ private:
     /// Repairs metadata of staled replica. Called from cloneReplica(...)
     void cloneMetadataIfNeeded(const String & source_replica, const String & source_path, zkutil::ZooKeeperPtr & zookeeper);
 
+    /// Reads `<path>/metadata` and `<path>/columns` as one consistent pair.
+    std::pair<String, String> getConsistentMetadataAndColumns(const String & path, const zkutil::ZooKeeperPtr & zookeeper) const;
+
+    /// Whether the table metadata in ZooKeeper, the newest one, has any TTL.
+    bool hasAnyTTLInZooKeeper() const;
+
     /// Clone replica if it is lost.
     void cloneReplicaIfNeeded(zkutil::ZooKeeperPtr zookeeper);
 

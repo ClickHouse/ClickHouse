@@ -12,6 +12,8 @@
 #include <Storages/MergeTree/Compaction/CompactionStatistics.h>
 #include <Core/Settings.h>
 
+#include <algorithm>
+
 namespace ProfileEvents
 {
     extern const Event DataAfterMutationDiffersFromReplica;
@@ -212,6 +214,21 @@ ReplicatedMergeMutateTaskBase::PrepareResult MutateFromLogEntryTask::prepare()
     table_lock_holder = storage.lockForShare(
             RWLockImpl::NO_QUERY, (*storage_settings_ptr)[MergeTreeSetting::lock_acquire_timeout_for_background_operations]);
     const auto metadata_snapshot = storage.getInMemoryMetadataPtr(storage.getContext(), false);
+
+    /// `MutateTask` drops `MATERIALIZE TTL` when the table has no TTL. If this replica has not applied the `ALTER` that
+    /// added one yet, fetch the part from a replica that has, or wait.
+    if (!metadata_snapshot->hasAnyTTL()
+        && std::ranges::any_of(*commands, [](const MutationCommand & command) { return command.type == MutationCommand::MATERIALIZE_TTL; })
+        && storage.hasAnyTTLInZooKeeper())
+    {
+        LOG_DEBUG(log, "Not mutating part {} on this replica yet: the table has no TTL here, but has one in ZooKeeper", entry.new_part_name);
+        return PrepareResult{
+            .prepared_successfully = false,
+            .need_to_check_missing_part_in_fetch = false,
+            .part_log_writer = part_log_writer,
+            .postpone_next_attempt = true,
+        };
+    }
 
     transaction_ptr = std::make_unique<MergeTreeData::Transaction>(storage, NO_TRANSACTION_RAW);
 
