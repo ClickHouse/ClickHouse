@@ -70,9 +70,17 @@ above the array join
 [1,2]	[1,2]
 1	1
 2	2
+1	1	UInt64
+2	2	UInt64
+1	1	UInt64
+2	2	UInt64
+[1,2]	[1,2]	1
+[1,2]	[1,2]	2
 ['one','two']	Array(LowCardinality(String))
 x	['one','two']	Array(LowCardinality(String))
 y	['one','two']	Array(LowCardinality(String))
+['one','two']	one
+['one','two']	two
 subqueries
 [200]	100
 [200]	100

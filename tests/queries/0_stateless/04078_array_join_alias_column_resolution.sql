@@ -286,6 +286,15 @@ INSERT INTO t_array_join_alias_stages VALUES ([map('x', 1, 'y', 2)]);
 SELECT aa.values, aa.v FROM t_array_join_alias_stages ARRAY JOIN a AS aa ORDER BY ALL;
 SELECT aa.values, aa.v FROM t_array_join_alias_stages ARRAY JOIN a AS aa ARRAY JOIN aa ORDER BY aa.values;
 
+-- The ARRAY JOIN above can have an alias. The subcolumn is what its name is resolved into:
+-- of the element, if the alias is the name of the column or of the subcolumn, and of the same column otherwise.
+SELECT aa.values, aa.v, toTypeName(aa.v) FROM t_array_join_alias_stages ARRAY JOIN a AS aa ARRAY JOIN aa AS aa ORDER BY aa.values;
+SELECT aa.values, aa.v, toTypeName(aa.v) FROM t_array_join_alias_stages ARRAY JOIN a AS aa ARRAY JOIN aa.values AS `aa.values` ORDER BY aa.values;
+SELECT aa.values, aa.v, bb.values FROM t_array_join_alias_stages ARRAY JOIN a AS aa ARRAY JOIN aa AS bb ORDER BY bb.values;
+
+-- The alias is of another ARRAY JOIN now, which has no such column.
+SELECT aa.v FROM t_array_join_alias_stages ARRAY JOIN a AS aa ARRAY JOIN [map('z', 3)] AS aa; -- { serverError UNKNOWN_IDENTIFIER }
+
 DROP TABLE t_array_join_alias_stages;
 
 DROP TABLE IF EXISTS t_array_join_alias_stages_converted;
@@ -304,6 +313,9 @@ SELECT aa.v, toTypeName(aa.v) FROM t_array_join_alias_stages_converted ARRAY JOI
 SELECT aa.keys, aa.v, toTypeName(aa.v) FROM t_array_join_alias_stages_converted ARRAY JOIN a AS aa ARRAY JOIN aa.keys ORDER BY aa.keys;
 SELECT aa.values, aa.v FROM t_array_join_alias_stages_converted ARRAY JOIN a AS aa ARRAY JOIN aa.values ORDER BY aa.values; -- { serverError UNKNOWN_IDENTIFIER }
 SELECT aa.v FROM t_array_join_alias_stages_converted ARRAY JOIN a AS aa ARRAY JOIN aa; -- { serverError UNKNOWN_IDENTIFIER }
+SELECT aa.v FROM t_array_join_alias_stages_converted ARRAY JOIN a AS aa ARRAY JOIN aa AS aa; -- { serverError UNKNOWN_IDENTIFIER }
+SELECT aa.v FROM t_array_join_alias_stages_converted ARRAY JOIN a AS aa ARRAY JOIN aa.values AS `aa.values`; -- { serverError UNKNOWN_IDENTIFIER }
+SELECT aa.v, e FROM t_array_join_alias_stages_converted ARRAY JOIN a AS aa ARRAY JOIN aa.values AS e ORDER BY e;
 
 DROP TABLE t_array_join_alias_stages_converted;
 
