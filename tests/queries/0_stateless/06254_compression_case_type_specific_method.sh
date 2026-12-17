@@ -9,18 +9,19 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 dir="${CLICKHOUSE_TMP}/${CLICKHOUSE_TEST_UNIQUE_NAME}"
 rm -rf "$dir"
-mkdir -p "$dir/merge" "$dir/merge_uint" "$dir/fpc" "$dir/two_cases"
+mkdir -p "$dir/merge" "$dir/merge_uint" "$dir/fpc" "$dir/two_cases" "$dir/nested"
 
 settings="min_bytes_for_wide_part = 0, enable_adaptive_codec_selection = 0, ratio_of_defaults_for_sparse_serialization = 1, serialization_info_version = 'with_types', string_serialization_version = 'with_size_stream', nullable_serialization_version = 'basic', auto_statistics_types = 'basic, uniq_v2'"
 
-# An insert of 10 rows is at most 260 bytes, the merge of three such parts at least 2100 bytes: only the merge matches.
+# An insert of 10 rows is at most 260 bytes, the merge of three such parts at least 1600 bytes: only the merge matches.
 function merge_with_t64_case()
 {
     local path=$1
     local columns=$2
     local values=$3
     $CLICKHOUSE_LOCAL --path "$path" --query "
-        CREATE TABLE t (${columns}, INDEX idx_i i TYPE minmax GRANULARITY 1) ENGINE = MergeTree ORDER BY tuple() SETTINGS ${settings};
+        CREATE TABLE t (${columns}, INDEX idx_i i TYPE minmax GRANULARITY 1) ENGINE = MergeTree ORDER BY tuple()
+        SETTINGS ${settings}, packed_skip_index_max_bytes = 0;
         SYSTEM STOP MERGES t;
         INSERT INTO t SELECT ${values} FROM numbers(10);
         INSERT INTO t SELECT ${values} FROM numbers(10, 10);
@@ -32,9 +33,20 @@ function merge_with_t64_case()
         SELECT column, substream, mapKeys(codec_block_counts) FROM mergeTreeCodecBlockCounts(currentDatabase(), t) ORDER BY column, substream;
         SELECT count(), sum(i) FROM t;
         SELECT count() FROM t WHERE i = 5 SETTINGS force_data_skipping_indices = 'idx_i';
+    " -- --compression=1 --compression.case.min_part_size=700 --compression.case.method=T64
+
+    # A new process without the case: the statistics are read from disk and the part codec from its file.
+    $CLICKHOUSE_LOCAL --path "$path" --query "
+        SELECT name, default_compression_codec FROM system.parts WHERE database = currentDatabase() AND table = 't' AND active;
         SELECT column, estimates.min, estimates.max, estimates.cardinality FROM system.parts_columns
         WHERE database = currentDatabase() AND table = 't' AND active ORDER BY column;
-    " -- --compression=1 --compression.case.min_part_size=700 --compression.case.method=T64
+        SELECT count() FROM t WHERE i = 5 SETTINGS force_data_skipping_indices = 'idx_i';
+    "
+
+    # The skip index is a file of its own (packed_skip_index_max_bytes = 0); statistics use the same part codec.
+    local part_path
+    part_path=$($CLICKHOUSE_LOCAL --path "$path" --query "SELECT path FROM system.parts WHERE database = currentDatabase() AND table = 't' AND active")
+    $CLICKHOUSE_COMPRESSOR --stat < "${part_path%/}/skp_idx_idx_i.idx2" | cut -f1 | sort -u
 }
 
 echo '-- T64 case that first matches on a merge'
@@ -63,5 +75,17 @@ $CLICKHOUSE_LOCAL --path "$dir/two_cases" --query "
     SELECT column, substream, mapKeys(codec_block_counts) FROM mergeTreeCodecBlockCounts(currentDatabase(), t) ORDER BY column, substream;
     SELECT count(), sum(f), sum(length(s)) FROM t;
 " -- --compression=1 --compression.case.method=zstd --compression.case.level=1 --compression.case[1].method=FPC
+
+echo '-- T64 case then FPC case: each column uses the last matching case that applies to its type'
+$CLICKHOUSE_LOCAL --path "$dir/nested" --query "
+    CREATE TABLE t (i UInt32, f Float64, s String) ENGINE = MergeTree ORDER BY tuple() SETTINGS ${settings};
+    INSERT INTO t SELECT number, number / 4, toString(number) FROM numbers(10);
+    SELECT default_compression_codec FROM system.parts WHERE database = currentDatabase() AND table = 't' AND active;
+    SELECT column, substream, mapKeys(codec_block_counts) FROM mergeTreeCodecBlockCounts(currentDatabase(), t) ORDER BY column, substream;
+" -- --compression=1 --compression.case.method=T64 --compression.case[1].method=FPC
+$CLICKHOUSE_LOCAL --path "$dir/nested" --query "
+    SELECT default_compression_codec FROM system.parts WHERE database = currentDatabase() AND table = 't' AND active;
+    SELECT count(), sum(i), sum(f), sum(length(s)) FROM t;
+"
 
 rm -rf "$dir"
