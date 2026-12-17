@@ -78,7 +78,7 @@ size_t skipBytes(const ByteSetLookup & set, const char * data, size_t length, si
 {
     if (pos + ByteSetLookup::BLOCK_SIZE <= length)
     {
-        const UInt32 run = std::countr_one(static_cast<UInt32>(set.matchBlock(data + pos)));
+        const size_t run = std::countr_one(set.matchBlock(data + pos));
         if (run < ByteSetLookup::BLOCK_SIZE)
             return pos + run;
         pos += ByteSetLookup::BLOCK_SIZE;
