@@ -6523,7 +6523,7 @@ static bool partsStoreColumns(const RangesInDataParts & parts, const NameSet & c
         for (const auto & part : parts)
         {
             const auto & data_part = part.data_part;
-            auto column_in_part = data_part->tryGetColumn(name_in_storage);
+            auto column_in_part = data_part->tryGetColumnForTable(name_in_storage, columns);
             if (!column_in_part || !column_in_part->type->equals(*type) || !data_part->hasColumnFiles(*column_in_part)
                 || data_part->getSerializationInfos().isMissingColumn(name_in_storage))
                 return false;

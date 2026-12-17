@@ -39,6 +39,9 @@ DROP TABLE IF EXISTS tab_ties;
 DROP TABLE IF EXISTS tab_group;
 DROP TABLE IF EXISTS tab_default;
 DROP TABLE IF EXISTS tab_alter;
+DROP TABLE IF EXISTS tab_shadow;
+DROP DICTIONARY IF EXISTS tab_shadow_dict;
+DROP TABLE IF EXISTS tab_shadow_source;
 
 SYSTEM CLEAR QUERY CONDITION CACHE;
 
@@ -157,6 +160,34 @@ SELECT v FROM tab_alter ORDER BY v DESC LIMIT 5 SETTINGS use_query_condition_cac
 SELECT '--- column added without DEFAULT: repeated run after ALTER';
 SELECT v FROM tab_alter ORDER BY v DESC LIMIT 5;
 
+-- A column named like a subcolumn of another column (`a.size0` next to `a Array(UInt64)`) is read from its DEFAULT in a
+-- part that does not store it, not from the sizes of `a`; the DEFAULT changes on a dictionary reload without renaming the
+-- part, so the repeated run after the reload must not reuse the granules recorded with the old values.
+CREATE TABLE tab_shadow_source (id UInt64, v UInt64) ENGINE = Memory;
+INSERT INTO tab_shadow_source VALUES (0, 2), (1, 1);
+CREATE DICTIONARY tab_shadow_dict (id UInt64, v UInt64) PRIMARY KEY id
+SOURCE(CLICKHOUSE(TABLE 'tab_shadow_source')) LAYOUT(FLAT()) LIFETIME(0);
+SYSTEM RELOAD DICTIONARY tab_shadow_dict;
+CREATE TABLE tab_shadow (id UInt64, a Array(UInt64), `a.size0` UInt64 DEFAULT dictGet('tab_shadow_dict', 'v', intDiv(id, 64)))
+ENGINE = MergeTree ORDER BY id
+SETTINGS index_granularity = 64, index_granularity_bytes = 10485760, min_bytes_for_wide_part = 0, min_bytes_for_full_part_storage = 0,
+    add_minmax_index_for_numeric_columns = 0, add_minmax_index_for_temporal_columns = 0, add_minmax_index_for_string_columns = 0,
+    auto_statistics_types = '';
+INSERT INTO tab_shadow (id, a) SELECT number, [number] FROM numbers(128);
+ALTER TABLE tab_shadow CLEAR COLUMN `a.size0` SETTINGS mutations_sync = 2;
+SYSTEM STOP MERGES tab_shadow;
+
+SELECT '--- column named like a subcolumn: first and repeated runs';
+SELECT `a.size0` FROM tab_shadow ORDER BY `a.size0` LIMIT 5 SETTINGS log_comment = '05565-shadow-first';
+SELECT `a.size0` FROM tab_shadow ORDER BY `a.size0` LIMIT 5 SETTINGS log_comment = '05565-shadow-repeat';
+TRUNCATE TABLE tab_shadow_source;
+INSERT INTO tab_shadow_source VALUES (0, 0), (1, 1);
+SYSTEM RELOAD DICTIONARY tab_shadow_dict;
+SELECT '--- column named like a subcolumn: reference after the reload';
+SELECT `a.size0` FROM tab_shadow ORDER BY `a.size0` LIMIT 5 SETTINGS use_query_condition_cache = 0, use_top_k_dynamic_filtering = 0;
+SELECT '--- column named like a subcolumn: repeated run after the reload';
+SELECT `a.size0` FROM tab_shadow ORDER BY `a.size0` LIMIT 5;
+
 SYSTEM FLUSH LOGS query_log;
 SELECT '--- rows read';
 SELECT log_comment, read_rows
@@ -179,3 +210,6 @@ DROP TABLE tab_ties;
 DROP TABLE tab_group;
 DROP TABLE tab_default;
 DROP TABLE tab_alter;
+DROP TABLE tab_shadow;
+DROP DICTIONARY tab_shadow_dict;
+DROP TABLE tab_shadow_source;

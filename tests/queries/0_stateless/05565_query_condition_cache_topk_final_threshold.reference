@@ -117,6 +117,29 @@
 1000
 1000
 1000
+--- column named like a subcolumn: first and repeated runs
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+--- column named like a subcolumn: reference after the reload
+0
+0
+0
+0
+0
+--- column named like a subcolumn: repeated run after the reload
+0
+0
+0
+0
+0
 --- rows read
 05565-int-first	6400
 05565-int-repeat	64
@@ -130,6 +153,8 @@
 05565-default-repeat	6400
 05565-alter-first	6464
 05565-alter-repeat	64
+05565-shadow-first	128
+05565-shadow-repeat	128
 --- GROUP BY LIMIT: the repeated run reads fewer rows
 05565-group-first	0
 05565-group-repeat	1
