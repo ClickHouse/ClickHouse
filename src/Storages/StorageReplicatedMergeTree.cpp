@@ -554,55 +554,85 @@ StorageReplicatedMergeTree::StorageReplicatedMergeTree(
 
     std::optional<std::unordered_set<std::string>> expected_parts_on_this_replica;
     bool skip_sanity_checks = false;
+
+    /// A full-syntax ATTACH is a definition that the user supplies now, so its path is checked before anything is read
+    /// from it (see `KeeperPathOwner.h`). The table at the path could be dropped after the check, and another one could be
+    /// created there. It is not the table that the query was checked for. So what the table reads from the path until it is
+    /// initialized, here and in the attach thread, is used only after it has made sure that the table at the path
+    /// is still the same, and an exception that is thrown in between is not thrown if the table is another one.
+    KeeperPathObject attached_table_in_keeper;
+    if (expectsExistingState(mode) && keeper_path_claim.check_access)
+        attached_table_in_keeper = keeper_path_claim.check_access().object;
+    if (attached_table_in_keeper.needsVerification())
+        FailPointInjection::pauseFailPoint(FailPoints::keeper_path_pause_before_using_object);
+
     /// It does not make sense for CREATE query
     if (expectsExistingState(mode))
     {
+        bool is_read_from_keeper = false;
         try
         {
-            if (isAttachQuery(mode) && current_zookeeper && current_zookeeper->exists(replica_path + "/is_active"))
+            try
             {
-                throw Exception(ErrorCodes::REPLICA_ALREADY_EXISTS, "There already is an active replica with this replica path {}", replica_path);
-            }
-
-            if (current_zookeeper && current_zookeeper->exists(replica_path + "/host"))
-            {
-                /// Check it earlier if we can (we don't want incompatible version to start).
-                /// If "/host" doesn't exist, then replica is probably dropped and there's nothing to check.
-                ReplicatedMergeTreeAttachThread::checkHasReplicaMetadataInZooKeeper(current_zookeeper, replica_path);
-            }
-
-            if (current_zookeeper && current_zookeeper->exists(replica_path + "/flags/force_restore_data"))
-            {
-                skip_sanity_checks = true;
-                current_zookeeper->remove(replica_path + "/flags/force_restore_data");
-
-                LOG_WARNING(
-                    log,
-                    "Skipping the limits on severity of changes to data parts and columns (flag {}/flags/force_restore_data).",
-                    replica_path);
-            }
-            else if (mode == LoadingStrictnessLevel::FORCE_RESTORE)
-            {
-                skip_sanity_checks = true;
-
-                LOG_WARNING(log, "Skipping the limits on severity of changes to data parts and columns (flag force_restore_data).");
-            } /// In case of force_restore it doesn't make sense to check anything
-            else if (current_zookeeper && current_zookeeper->exists(replica_path))
-            {
-                std::vector<std::string> parts_on_replica;
-                if (current_zookeeper->tryGetChildren(zkutil::joinZooKeeperPath(replica_path, "parts"), parts_on_replica) == Coordination::Error::ZOK)
+                if (isAttachQuery(mode) && current_zookeeper && current_zookeeper->exists(replica_path + "/is_active"))
                 {
-                    expected_parts_on_this_replica.emplace();
-                    for (const auto & part : parts_on_replica)
-                        expected_parts_on_this_replica->insert(part);
+                    throw Exception(ErrorCodes::REPLICA_ALREADY_EXISTS, "There already is an active replica with this replica path {}", replica_path);
                 }
+
+                if (current_zookeeper && current_zookeeper->exists(replica_path + "/host"))
+                {
+                    /// Check it earlier if we can (we don't want incompatible version to start).
+                    /// If "/host" doesn't exist, then replica is probably dropped and there's nothing to check.
+                    ReplicatedMergeTreeAttachThread::checkHasReplicaMetadataInZooKeeper(current_zookeeper, replica_path);
+                }
+
+                if (current_zookeeper && current_zookeeper->exists(replica_path + "/flags/force_restore_data"))
+                {
+                    skip_sanity_checks = true;
+                    removeForceRestoreDataFlag(current_zookeeper, attached_table_in_keeper);
+
+                    LOG_WARNING(
+                        log,
+                        "Skipping the limits on severity of changes to data parts and columns (flag {}/flags/force_restore_data).",
+                        replica_path);
+                }
+                else if (mode == LoadingStrictnessLevel::FORCE_RESTORE)
+                {
+                    skip_sanity_checks = true;
+
+                    LOG_WARNING(log, "Skipping the limits on severity of changes to data parts and columns (flag force_restore_data).");
+                } /// In case of force_restore it doesn't make sense to check anything
+                else if (current_zookeeper && current_zookeeper->exists(replica_path))
+                {
+                    std::vector<std::string> parts_on_replica;
+                    if (current_zookeeper->tryGetChildren(zkutil::joinZooKeeperPath(replica_path, "parts"), parts_on_replica) == Coordination::Error::ZOK)
+                    {
+                        expected_parts_on_this_replica.emplace();
+                        for (const auto & part : parts_on_replica)
+                            expected_parts_on_this_replica->insert(part);
+                    }
+                }
+
+                is_read_from_keeper = true;
             }
+            catch (const Coordination::Exception & e)
+            {
+                if (!Coordination::isHardwareError(e.code))
+                    throw;
+                LOG_ERROR(log, "Caught exception while checking table metadata in ZooKeeper, will recheck later: {}", e.displayText());
+            }
+
+            /// What has been read is used only if it is of the table that the query was checked for. If Keeper has failed,
+            /// nothing of it is used, and the attach thread makes sure of the table before it reads the path again.
+            if (is_read_from_keeper && attached_table_in_keeper.needsVerification() && current_zookeeper)
+                throwIfObjectAtKeeperPathIsReplaced(current_zookeeper, attached_table_in_keeper);
         }
-        catch (const Coordination::Exception & e)
+        catch (...)
         {
-            if (!Coordination::isHardwareError(e.code))
-                throw;
-            LOG_ERROR(log, "Caught exception while checking table metadata in ZooKeeper, will recheck later: {}", e.displayText());
+            /// The exception can tell what the table at the path has.
+            if (attached_table_in_keeper.needsVerification() && current_zookeeper)
+                throwIfObjectAtKeeperPathIsReplaced(current_zookeeper, attached_table_in_keeper);
+            throw;
         }
     }
 
@@ -648,6 +678,7 @@ StorageReplicatedMergeTree::StorageReplicatedMergeTree(
         LOG_INFO(log, "Table will be in readonly mode until initialization is finished");
         attach_thread.emplace(*this);
         attach_thread->setSkipSanityChecks(skip_sanity_checks);
+        attach_thread->setTableInKeeper(attached_table_in_keeper);
         return;
     }
 
@@ -757,6 +788,29 @@ StorageReplicatedMergeTree::StorageReplicatedMergeTree(
     }
 
     initialization_done = true;
+}
+
+
+void StorageReplicatedMergeTree::removeForceRestoreDataFlag(
+    const zkutil::ZooKeeperPtr & zookeeper, const KeeperPathObject & table_in_keeper) const
+{
+    const String flag_path = replica_path + "/flags/force_restore_data";
+    if (!table_in_keeper.needsVerification())
+    {
+        zookeeper->remove(flag_path);
+        return;
+    }
+
+    /// The flag is removed only from the table that the query was checked for, see `addKeeperPathObjectChecks`.
+    Coordination::Requests requests;
+    const size_t num_checks_of_table = addKeeperPathObjectChecks(requests, zookeeper, table_in_keeper);
+    requests.push_back(zkutil::makeRemoveRequest(flag_path, -1));
+
+    Coordination::Responses responses;
+    const auto code = zookeeper->tryMulti(requests, responses);
+    if (isKeeperPathObjectCheckFailed(code, responses, num_checks_of_table))
+        throwObjectAtKeeperPathIsReplaced(table_in_keeper);
+    zkutil::KeeperMultiException::check(code, requests, responses);
 }
 
 

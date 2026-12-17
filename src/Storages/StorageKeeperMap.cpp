@@ -512,15 +512,50 @@ StorageKeeperMap::StorageKeeperMap(
 
     if (attach)
     {
-        /// A definition supplied by the user must match the stored one, as on `CREATE`. An unknown status means Keeper did not
-        /// answer, and the definition is not accepted unverified: the read below throws if Keeper is still unavailable.
-        if (fresh_definition)
+        /// A full-syntax ATTACH is a definition that the user supplies now, so its path is checked before anything is read
+        /// from it (see `KeeperPathOwner.h`). The table at the path could be dropped after the check, and another one could
+        /// be created there. It is not the table that the query was checked for. So the status of the table is accepted only
+        /// after the table has made sure that the table at the path is still the same, and an exception that is thrown
+        /// in between is not thrown if the table is another one: it can tell the definition that the path has.
+        KeeperPathObject table_in_keeper;
+        if (keeper_path_claim.check_access)
+            table_in_keeper = keeper_path_claim.check_access().object;
+        if (table_in_keeper.needsVerification())
+            FailPointInjection::pauseFailPoint(FailPoints::keeper_path_pause_before_using_object);
+
+        try
         {
-            const auto status = getTableStatus(context_);
-            if (status == TableStatus::INVALID_METADATA || status == TableStatus::UNKNOWN)
-                isMetadataStringCompatible(getClient()->get(zk_metadata_path), metadata_string, /*throw_on_error=*/ true);
+            /// The definition of the query is compared with the stored one only after the table has made sure that it is
+            /// of the table that the query was checked for: the status of the table below reports the definition of another table.
+            if (table_in_keeper.needsVerification())
+            {
+                auto client = getClient();
+                std::string stored_metadata_string;
+                const bool has_metadata = client->tryGet(zk_metadata_path, stored_metadata_string);
+                throwIfObjectAtKeeperPathIsReplaced(client, table_in_keeper);
+                if (has_metadata)
+                    isMetadataStringCompatible(stored_metadata_string, metadata_string, /*throw_on_error=*/ true);
+            }
+
+            /// A definition supplied by the user must match the stored one, as on `CREATE`. An unknown status means Keeper
+            /// did not answer, and the definition is not accepted unverified: the read below throws if Keeper is still unavailable.
+            if (fresh_definition)
+            {
+                const auto status = getTableStatus(context_);
+                if (status == TableStatus::INVALID_METADATA || status == TableStatus::UNKNOWN)
+                    isMetadataStringCompatible(getClient()->get(zk_metadata_path), metadata_string, /*throw_on_error=*/ true);
+            }
+            checkTable<false>(context_);
         }
-        checkTable<false>(context_);
+        catch (...)
+        {
+            if (table_in_keeper.needsVerification())
+                throwIfObjectAtKeeperPathIsReplaced(getClient(), table_in_keeper);
+            throw;
+        }
+
+        if (table_in_keeper.needsVerification())
+            throwIfObjectAtKeeperPathIsReplaced(getClient(), table_in_keeper);
         return;
     }
 

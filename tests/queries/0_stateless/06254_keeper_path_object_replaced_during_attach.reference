@@ -1,0 +1,12 @@
+--- a replicated table that is dropped after the check, with another table created at its path
+(UNFINISHED)
+0
+--- the table created at the path has an active replica with the name of the attached one, and the error does not tell it
+(UNFINISHED)
+0
+--- the table at the path stays the same: the table is attached
+1
+--- a KeeperMap table that is dropped after the check, with another table with other columns created at its path
+(UNFINISHED)
+0
+0

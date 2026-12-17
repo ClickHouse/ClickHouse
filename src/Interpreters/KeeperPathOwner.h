@@ -86,6 +86,9 @@ namespace DB
 ///   what another object has: it is replaced by the one of `throwObjectAtKeeperPathIsReplaced`.
 /// - `MOVE PART ... TO SHARD` writes to the path of the destination in the background, after the query has finished.
 ///   So it requires the grant to use the path of every table.
+/// - A full-syntax `ATTACH` defines a table that is expected to be at the path already. The table reads the path until it is
+///   initialized, in the attach thread for a replicated table, and uses what it has read only after it has looked at the nodes
+///   once more. A table that has been initialized is a table of this object, as one that a query has created.
 /// A query of a user who may use the path of every object does not depend on what uses the path, and has nothing
 /// to make sure of.
 ///

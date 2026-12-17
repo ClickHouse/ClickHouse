@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Core/BackgroundSchedulePoolTaskHolder.h>
+#include <Interpreters/KeeperPathOwner.h>
 #include <Common/ZooKeeper/ZooKeeper.h>
 
 namespace DB
@@ -26,6 +27,11 @@ public:
 
     void setSkipSanityChecks(bool skip_sanity_checks_);
 
+    /// The table that a full-syntax ATTACH was checked for, see `KeeperPathOwner.h`. What is read from the path
+    /// is used only if the table at the path is still this one: it could be dropped after the check,
+    /// and another table could be created at the same path.
+    void setTableInKeeper(const KeeperPathObject & table_in_keeper_) { table_in_keeper = table_in_keeper_; }
+
     static void checkHasReplicaMetadataInZooKeeper(const zkutil::ZooKeeperPtr & zookeeper, const String & replica_path);
 
 private:
@@ -43,8 +49,11 @@ private:
 
     bool skip_sanity_checks{false};
 
+    KeeperPathObject table_in_keeper;
+
     void run();
     void runImpl();
+    void runImplForTableAtPath(const zkutil::ZooKeeperPtr & zookeeper);
 
     void finalizeInitialization();
 };

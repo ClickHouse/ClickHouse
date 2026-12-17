@@ -651,6 +651,10 @@ private:
     void createReplicaAttempt(
         const StorageMetadataPtr & metadata_snapshot, QueryStatusPtr process_list_element, const KeeperPathObject & table_in_keeper) const;
 
+    /// Removes the flag `force_restore_data` of the replica. `table_in_keeper` is the table that a full-syntax ATTACH
+    /// was checked for: the flag is removed only from this table, see `addKeeperPathObjectChecks`.
+    void removeForceRestoreDataFlag(const zkutil::ZooKeeperPtr & zookeeper, const KeeperPathObject & table_in_keeper) const;
+
     /** Create nodes in the ZK, which must always be, but which might not exist when older versions of the server are running.
       */
     void createNewZooKeeperNodes(const ZooKeeperRetriesInfo & zookeeper_retries_info);
