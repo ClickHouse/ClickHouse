@@ -1,5 +1,8 @@
 #include <base/pathToString.h>
+#include <algorithm>
+#include <array>
 #include <memory>
+#include <string_view>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnReplicated.h>
 #include <Columns/ColumnsDateTime.h>
@@ -637,16 +640,30 @@ BlocksWithPartition MergeTreeDataWriter::splitBlockIntoParts(
     return result;
 }
 
-/// Every supported SimpleAggregateFunction on a scalar type returns a single value unchanged.
-static bool hasOnlyScalarSimpleAggregates(const Block & block)
+/// Only these supported SimpleAggregateFunction functions return a single input value unchanged.
+static bool hasOnlySingleRowIdentitySimpleAggregates(const Block & block)
 {
+    static constexpr std::array<std::string_view, 11> identity_functions = {
+        "any",
+        "any_respect_nulls",
+        "anyLast",
+        "anyLast_respect_nulls",
+        "min",
+        "max",
+        "sum",
+        "sumWithOverflow",
+        "groupBitAnd",
+        "groupBitOr",
+        "groupBitXor",
+    };
+
     for (const auto & column : block)
     {
-        if (!typeid_cast<const DataTypeCustomSimpleAggregateFunction *>(column.type->getCustomName()))
+        const auto * simple = typeid_cast<const DataTypeCustomSimpleAggregateFunction *>(column.type->getCustomName());
+        if (!simple)
             continue;
 
-        WhichDataType which(column.type);
-        if (which.isArray() || which.isTuple() || which.isMap())
+        if (!std::ranges::contains(identity_functions, simple->getFunctionName()))
             return false;
     }
     return true;
@@ -984,7 +1001,7 @@ MergeTreeTemporaryPartPtr MergeTreeDataWriter::writeTempPartImpl(
         if (block.rows() > 0
             && data.merging_params.mode == MergeTreeData::MergingParams::Aggregating
             && !data.merging_params.allow_tuple_element_aggregation
-            && hasOnlyScalarSimpleAggregates(block)
+            && hasOnlySingleRowIdentitySimpleAggregates(block)
             && hasUniqueSortingKey(block, sort_description, perm_ptr))
         {
             if (perm_ptr)
