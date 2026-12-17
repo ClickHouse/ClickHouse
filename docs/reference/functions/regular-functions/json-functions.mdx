@@ -37,6 +37,45 @@ When multiple keys match with different cases, the first match is returned.
 These functions may be less performant than their case-sensitive counterparts, so use the regular JSONExtract functions if possible.
 </Note>
 
+### JSONExtract functions on the JSON data type {#jsonextract-functions-on-json}
+
+Since version 26.12, these functions read a [`JSON`](/reference/data-types/newjson) value as a JSON document:
+`JSONHas`, `isValidJSON`, `JSONLength`, `JSONKey`, `JSONType`, `JSONExtract*`, `JSONExtractRaw`, `JSONExtractArrayRaw`,
+`JSONExtractKeys`, `JSONExtractKeysAndValues*`, and their case-insensitive variants.
+`JSONExtractLeafValues` and `JSONExtractLeafPathsAndValues` do not accept a `JSON` value, use [`JSONAllValues`](#JSONAllValues) instead.
+
+A function on a `JSON` value `j` returns what it returns on the document of the value, `CAST(j AS String)`.
+The document is written with the format settings of the session.
+The return types are the same as for `String` input.
+
+The document is not the inserted text:
+
+- Keys are sorted by their paths. For `{"a":{"x":1},"a-c":2,"a!":3}`, `JSONExtractKeys` returns `['a!','a-c','a']`.
+- A value and a sub-object at the same path are two members with the same key, and the value comes first.
+  For `'{"a":1,"a.b":2}'::JSON`, `JSONExtractInt(j, 'a')` returns `1`, and `JSONExtractInt(j, 'a', 'b')` returns `0`.
+- A typed path is always present, unless it is `NULL` and `type_json_skip_null_typed_paths = 1`.
+  The root is always an object.
+
+The results differ from `String` input in a few cases:
+
+- A key with a dot is a path. `JSONExtractInt(j, 'a.b')` is `JSONExtractInt(j, 'a', 'b')`.
+  This also holds for non-constant keys and for the case-insensitive variants.
+  With `json_type_escape_dots_in_keys = 1`, `'a.b'` is one key.
+- A value nested deeper than 1024 levels is read, and `isValidJSON(j)` returns `1`.
+- A number is the stored value, not the value read back from its text:
+  - an integral `Float64` of 2^53 and more keeps all its digits, such as `9223372036854775808`;
+  - so does an integral `Float32` of 2^24 and more, such as `1099511627776`;
+  - an integral `Float64` above the 64-bit integer range is a `Double`, not a string of digits;
+  - an integer above the 64-bit range is the string of its digits, also with `allow_simdjson = 0`:
+    a 128-bit, 256-bit or 512-bit integer, or a `Decimal` written without a fractional part;
+  - a `Float64` is not rounded by `allow_simdjson = 0`;
+  - a `Float64` or a `Float32` is not rounded by `output_format_float_precision`.
+
+The result depends on the format settings of the session, such as `output_format_json_quote_64bit_integers`.
+Skip indexes, projections and keys over these functions on `JSON` columns, built before version 26.12, must be rebuilt.
+
+These functions read the whole value. To read one path, use the subcolumn syntax `j.a.b` or the functions [`JSONAllPaths`](#JSONAllPaths) and [`JSONDynamicPaths`](#JSONDynamicPaths).
+
 ## JSONPath syntax {#jsonpath-syntax}
 
 The `JSON_EXISTS`, `JSON_VALUE` and `JSON_QUERY` functions accept a JSONPath

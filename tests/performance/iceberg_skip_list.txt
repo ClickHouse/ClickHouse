@@ -57,6 +57,7 @@ join_planning_pruned_statistics.xml                      # FINAL
 join_swap_bool_literal_json_path.xml                     # JSON column
 json_advanced_shared_data_read_paths.xml                 # JSON column
 json_compact_shared_path_cache.xml                       # JSON column
+json_functions_json_type.xml                             # JSON column
 json_merge_shared_data_statistics.xml                    # JSON column
 json_order_by_shared_data.xml                            # JSON column
 json_shared_data_compact.xml                             # JSON column

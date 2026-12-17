@@ -1,0 +1,37 @@
+<test>
+    <!-- The JSONExtract functions on a JSON column with 32 paths, on MergeTree and on Memory. -->
+    <substitutions>
+        <substitution>
+            <name>table</name>
+            <values>
+                <value>json_functions_merge_tree</value>
+                <value>json_functions_memory</value>
+            </values>
+        </substitution>
+    </substitutions>
+
+    <create_query>
+        create table json_functions_merge_tree (id UInt64, j JSON(typed Int64, typed_string String))
+        engine = MergeTree order by id
+    </create_query>
+    <create_query>create table json_functions_memory (id UInt64, j JSON(typed Int64, typed_string String)) engine = Memory</create_query>
+
+    <!-- Braces are doubled because perf.py expands every query through Python's string formatter. -->
+    <fill_query>
+        insert into json_functions_merge_tree
+        select number, ('{{"typed":' || toString(number) || ',"typed_string":"t' || toString(number % 1000) || '"'
+            || arrayStringConcat(arrayMap(i -> ',"k' || toString(i) || '":' || toString(number * i % 100000)
+                || ',"s' || toString(i) || '":"v' || toString((number + i) % 1000) || '"', range(15)), '') || '}}')::JSON
+        from numbers(10000000)
+    </fill_query>
+    <fill_query>optimize table json_functions_merge_tree final</fill_query>
+    <fill_query>insert into json_functions_memory select * from json_functions_merge_tree where id &lt; 1000000</fill_query>
+
+    <query>select JSONExtractInt(j, 'k5') from {table} format Null</query>
+    <query>select JSONExtractString(j, 's5') from {table} format Null</query>
+    <query>select JSONHas(j, 'k5') from {table} format Null</query>
+    <query>select JSONExtractRaw(j, 'k5') from {table} format Null</query>
+
+    <drop_query>drop table if exists json_functions_merge_tree</drop_query>
+    <drop_query>drop table if exists json_functions_memory</drop_query>
+</test>

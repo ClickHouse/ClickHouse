@@ -1,0 +1,13 @@
+type_json_skip_null_typed_paths = 1	t_typed	1542	0	1	
+type_json_skip_null_typed_paths = 1	t_dup	1568	0	1	
+quote_64bit_integers	t_typed	1122	0	1	
+quote_64bit_floats	t_typed	510	0	1	
+quote_decimals	t_typed	408	0	1	
+quote_denormals	t_typed	306	0	1	
+decimal_trailing_zeros	t_typed	408	0	1	
+named_tuples_as_objects = 0	t_typed	408	0	1	
+skip_null_value_in_named_tuples	t_typed	306	0	1	
+map_as_array_of_tuples	t_typed	306	0	1	
+date_time_output_format = iso	t_typed	408	0	1	
+session_timezone	t_typed	408	0	1	
+trim_fixed_string	t_typed	204	0	1	

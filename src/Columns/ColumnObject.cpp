@@ -2474,6 +2474,24 @@ ColumnObject::SortedPathsIterator::SortedPathsIterator(const ColumnObject & colu
     setCurrentPath();
 }
 
+ColumnObject::SortedPathsIterator::SortedPathsIterator(
+    const ColumnObject & column_object_, size_t row_, bool skip_typed_nulls_, std::string_view prefix_)
+    : column_object(column_object_)
+    , typed_paths_it(std::lower_bound(column_object.sorted_typed_paths.begin(), column_object.sorted_typed_paths.end(), prefix_))
+    , typed_paths_end(column_object.sorted_typed_paths.end())
+    , dynamic_paths_it(column_object.sorted_dynamic_paths.lower_bound(prefix_))
+    , dynamic_paths_end(column_object.sorted_dynamic_paths.end())
+    , row(row_)
+    , skip_typed_nulls(skip_typed_nulls_)
+    , prefix(prefix_)
+{
+    std::tie(shared_data_paths, shared_data_values) = column_object.getSharedDataPathsAndValues();
+    const auto & shared_data_offsets = column_object.getSharedDataOffsets();
+    shared_data_end = shared_data_offsets[row];
+    shared_data_it = findPathLowerBoundInSharedData(prefix, *shared_data_paths, shared_data_offsets[static_cast<ssize_t>(row) - 1], shared_data_end);
+    setCurrentPath();
+}
+
 void ColumnObject::SortedPathsIterator::next()
 {
     switch (current_path_type)
@@ -2514,7 +2532,10 @@ int ColumnObject::SortedPathsIterator::compare(const SortedPathsIterator & rhs, 
 
 bool ColumnObject::SortedPathsIterator::end()
 {
-    return typed_paths_it == typed_paths_end && dynamic_paths_it == dynamic_paths_end && shared_data_it == shared_data_end;
+    if (typed_paths_it == typed_paths_end && dynamic_paths_it == dynamic_paths_end && shared_data_it == shared_data_end)
+        return true;
+    /// The lists are sorted and the smallest path comes first, so no later path starts with the prefix either.
+    return !prefix.empty() && !getCurrentPath().starts_with(prefix);
 }
 
 void ColumnObject::SortedPathsIterator::setCurrentPath()
