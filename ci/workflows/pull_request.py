@@ -127,13 +127,14 @@ workflow = Workflow.Config(
     base_branches=[BASE_BRANCH],
     engine=Workflow.Engine.GH_ACTIONS,
     jobs=[
-        # Only PRs are synced to the private repository, so the `CH Inc sync`
-        # awaiting marker is posted from `Style check` in this workflow only -
-        # the shared job config carries no such hook for backport/merge-queue.
-        JobConfigs.style_check.set_post_hooks(
-            ["python3 ./ci/jobs/scripts/job_hooks/set_sync_status_awaiting_hook.py"]
-        ),
+        JobConfigs.style_check,
         JobConfigs.code_review.set_run_after(CODE_REVIEW_BLOCKING_JOBS),
+        # Only PRs are synced to the private repository, so the `CH Inc sync` awaiting
+        # marker is posted in this workflow only. It runs after `Style check` and
+        # `Code Review` so it fires only once both passed (a red dependency drops it).
+        JobConfigs.set_sync_status_job.set_run_after(
+            [JobNames.STYLE_CHECK, JobNames.CODE_REVIEW]
+        ),
         JobConfigs.docs_job_mintlify,
         JobConfigs.fast_test,
         *JobConfigs.darwin_fast_test_jobs,
@@ -306,7 +307,7 @@ workflow = Workflow.Config(
         # TEMPORARY (revert before merge), see `CFI_TEMP_INTEGRATION_RELEASE_JOBS`.
         *[
             job.set_run_after(CORE_BLOCKING_JOB_NAMES)
-            for job in JobConfigs.functional_tests_full_mq_jobs
+            for job in JobConfigs.functional_tests_master_release_jobs
         ],
         *[
             job.set_run_after(CORE_BLOCKING_JOB_NAMES)

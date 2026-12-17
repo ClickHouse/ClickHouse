@@ -724,6 +724,17 @@ bool tryDeserializeText(const F deserialize, DB::IColumn & column)
 
 }
 
+void ISerialization::serializeBinaryRange(const IColumn & column, size_t begin, size_t end, WriteBuffer & ostr, const FormatSettings & settings) const
+{
+    for (size_t row = begin; row < end; ++row)
+        serializeBinary(column, row, ostr, settings);
+}
+
+bool ISerialization::hasFastSerializeBinaryRange() const
+{
+    return false;
+}
+
 void ISerialization::serializeForHashCalculation(const IColumn & column, size_t row_num, WriteBuffer & ostr) const
 {
     serializeBinary(column, row_num, ostr, getDefaultFormatSettings());
