@@ -6697,7 +6697,7 @@ std::optional<KeyCondition::RPNElement> KeyCondition::tryBuildComparisonAtom(
                 /// as `String`: the comparison of `FixedString` with `String` zero-pads the shorter operand.
                 if (const auto * fixed_key = typeid_cast<const DataTypeFixedString *>(key_expr_type_not_null.get());
                     fixed_key && const_value.safeGet<String>().size() > fixed_key->getN())
-                    const_type = std::make_shared<DataTypeString>();
+                    const_type = make_intrusive<DataTypeString>();
                 /// This exact conversion preserves the candidate's relaxation state.
             }
         }

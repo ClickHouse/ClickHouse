@@ -115,30 +115,30 @@ std::vector<TypeCase> makeTypeCases()
     return {
         {
             "Int32_vs_Int64",
-            std::make_shared<DataTypeInt32>(),
-            std::make_shared<DataTypeInt64>(),
+            make_intrusive<DataTypeInt32>(),
+            make_intrusive<DataTypeInt64>(),
             {{Int64(-10), Int64(-5)}, {Int64(-1), Int64(1)}, {Int64(5), Int64(10)}},
             {Int64(-2147483649LL), Int64(-5), Int64(0), Int64(5), Int64(2147483648LL)},
         },
         {
             "UInt8_vs_UInt64",
-            std::make_shared<DataTypeUInt8>(),
-            std::make_shared<DataTypeUInt64>(),
+            make_intrusive<DataTypeUInt8>(),
+            make_intrusive<DataTypeUInt64>(),
             {{UInt64(0), UInt64(4)}, {UInt64(5), UInt64(5)}, {UInt64(6), UInt64(255)}},
             {UInt64(0), UInt64(5), UInt64(255), UInt64(256), std::numeric_limits<UInt64>::max()},
         },
         {
             "Float32_vs_Float64",
-            std::make_shared<DataTypeFloat32>(),
-            std::make_shared<DataTypeFloat64>(),
+            make_intrusive<DataTypeFloat32>(),
+            make_intrusive<DataTypeFloat64>(),
             {{Float64(-2.5), Float64(-1.0)}, {Float64(-0.0), Float64(0.0)}, {Float64(1.0), Float64(2.5)}},
             {Float64(-1.5), Float64(0.0), Float64(1.5)},
             false,
         },
         {
             "Decimal64_same_scale",
-            std::make_shared<DataTypeDecimal<Decimal64>>(18, 1),
-            std::make_shared<DataTypeDecimal<Decimal64>>(18, 1),
+            make_intrusive<DataTypeDecimal<Decimal64>>(18, 1),
+            make_intrusive<DataTypeDecimal<Decimal64>>(18, 1),
             {
                 {DecimalField<Decimal64>(Decimal64(330), 1), DecimalField<Decimal64>(Decimal64(333), 1)},
                 {DecimalField<Decimal64>(Decimal64(334), 1), DecimalField<Decimal64>(Decimal64(340), 1)},
@@ -151,8 +151,8 @@ std::vector<TypeCase> makeTypeCases()
         },
         {
             "Decimal64_cross_scale",
-            std::make_shared<DataTypeDecimal<Decimal64>>(18, 1),
-            std::make_shared<DataTypeDecimal<Decimal64>>(18, 2),
+            make_intrusive<DataTypeDecimal<Decimal64>>(18, 1),
+            make_intrusive<DataTypeDecimal<Decimal64>>(18, 2),
             {
                 {DecimalField<Decimal64>(Decimal64(330), 1), DecimalField<Decimal64>(Decimal64(333), 1)},
                 {DecimalField<Decimal64>(Decimal64(334), 1), DecimalField<Decimal64>(Decimal64(340), 1)},
@@ -167,8 +167,8 @@ std::vector<TypeCase> makeTypeCases()
         {
             /// None of these bounds is exactly representable at the key scale, so they fall back to scalar evaluation.
             "DateTime64_cross_scale",
-            std::make_shared<DataTypeDateTime64>(3, "UTC"),
-            std::make_shared<DataTypeDateTime64>(4, "UTC"),
+            make_intrusive<DataTypeDateTime64>(3, "UTC"),
+            make_intrusive<DataTypeDateTime64>(4, "UTC"),
             {
                 {DecimalField<DateTime64>(DateTime64(1230), 3), DecimalField<DateTime64>(DateTime64(1230), 3)},
                 {DecimalField<DateTime64>(DateTime64(1231), 3), DecimalField<DateTime64>(DateTime64(1240), 3)},
@@ -183,8 +183,8 @@ std::vector<TypeCase> makeTypeCases()
         {
             /// These bounds are exactly representable at the key scale, so the bulk path compares them in the key type.
             "DateTime64_cross_scale_exact",
-            std::make_shared<DataTypeDateTime64>(3, "UTC"),
-            std::make_shared<DataTypeDateTime64>(4, "UTC"),
+            make_intrusive<DataTypeDateTime64>(3, "UTC"),
+            make_intrusive<DataTypeDateTime64>(4, "UTC"),
             {
                 {DecimalField<DateTime64>(DateTime64(1230), 3), DecimalField<DateTime64>(DateTime64(1230), 3)},
                 {DecimalField<DateTime64>(DateTime64(1231), 3), DecimalField<DateTime64>(DateTime64(1240), 3)},
@@ -271,7 +271,7 @@ TEST(MergeTreeIndexConditionMinMaxDifferential, TypedBoundsMatchScalarRangeEvalu
 TEST(MergeTreeIndexConditionMinMaxDifferential, AllNaNGranuleMatchesScalar)
 {
     auto context = getRegisteredContext();
-    auto float64 = std::make_shared<DataTypeFloat64>();
+    auto float64 = make_intrusive<DataTypeFloat64>();
     auto index = makeIndex(float64, context);
     const Field nan = std::numeric_limits<Float64>::quiet_NaN();
     auto bulk = makeBulkGranules(index, {{nan, nan}});
@@ -289,7 +289,7 @@ TEST(MergeTreeIndexConditionMinMaxDifferential, AllNaNGranuleMatchesScalar)
 TEST(MergeTreeIndexConditionMinMaxDifferential, MixedFiniteAndNaNGranuleMatchesScalar)
 {
     auto context = getRegisteredContext();
-    auto float64 = std::make_shared<DataTypeFloat64>();
+    auto float64 = make_intrusive<DataTypeFloat64>();
     auto index = makeIndex(float64, context);
     const Field min = Float64(1);
     const Field max = std::numeric_limits<Float64>::quiet_NaN();

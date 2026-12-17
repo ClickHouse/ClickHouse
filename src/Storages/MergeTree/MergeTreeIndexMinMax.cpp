@@ -250,7 +250,7 @@ String minMaxInputName(bool is_max, size_t column_index)
 
 const ActionsDAG::Node & addConstUInt8(ActionsDAG & dag, UInt8 value, String name)
 {
-    auto type = std::make_shared<DataTypeUInt8>();
+    auto type = make_intrusive<DataTypeUInt8>();
     auto column = type->createColumnConst(1, Field(value));
     return dag.addColumn(std::move(column), std::move(type), std::move(name));
 }
