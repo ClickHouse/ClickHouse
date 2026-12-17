@@ -1,5 +1,4 @@
 #include <Access/AccessControl.h>
-#include <Common/CurrentMemoryTracker.h>
 #include <Common/CurrentThread.h>
 #include <Access/Common/AccessEntityType.h>
 #include <Backups/BackupCoordinationStage.h>
@@ -1130,11 +1129,7 @@ void BackupEntriesCollector::addBackupEntryUnlocked(const String & file_name, Ba
     if (current_stage == Stage::WRITING_BACKUP)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Adding backup entries is not allowed");
     backup_entries.emplace_back(file_name, backup_entry);
-
-    /// The entries are allocated with `operator new`, which the memory tracker counts but does not refuse at the memory limit.
-    static constexpr size_t check_memory_limit_interval = 1000;
-    if (backup_entries.size() % check_memory_limit_interval == 0)
-        CurrentMemoryTracker::check();
+    BackupUtils::checkMemoryLimitPeriodically(backup_entries.size());
 }
 
 void BackupEntriesCollector::addBackupEntry(const String & file_name, BackupEntryPtr backup_entry)

@@ -39,6 +39,7 @@
 #include <Backups/BackupEntryWrappedWith.h>
 #include <Backups/IBackup.h>
 #include <Backups/RestorerFromBackup.h>
+#include <Backups/BackupUtils.h>
 #include <Columns/ColumnAggregateFunction.h>
 #include <Columns/ColumnConst.h>
 #include <Compression/CompressedReadBuffer.h>
@@ -176,7 +177,6 @@
 #include <Storages/StorageReplicatedMergeTree.h>
 #include <Storages/VirtualColumnUtils.h>
 #include <Common/Config/ConfigHelper.h>
-#include <Common/CurrentMemoryTracker.h>
 #include <Common/CurrentMetrics.h>
 #include <Common/ErrnoException.h>
 #include <Common/FailPoint.h>
@@ -11703,19 +11703,10 @@ MergeTreeData::PartsBackupEntries MergeTreeData::backupParts(
     std::map<DiskPtr, std::shared_ptr<TemporaryFileOnDisk>> temp_dirs;
     TableLockHolder table_lock;
 
-    /// The backup entries are allocated with `operator new`, which the memory tracker counts but does not refuse at the
-    /// memory limit, so the limit is checked explicitly: otherwise a table with millions of files can grow past it.
-    static constexpr size_t check_memory_limit_interval = 1000;
-    size_t num_entries_since_check = 0;
+    size_t num_entries = 0;
 
     for (const auto & part : data_parts)
     {
-        if (num_entries_since_check >= check_memory_limit_interval)
-        {
-            CurrentMemoryTracker::check();
-            num_entries_since_check = 0;
-        }
-
         /// Hard links is the default way to ensure that we'll be keeping access to the files of parts.
         bool make_temporary_hard_links = true;
         bool hold_storage_and_part_ptrs = false;
@@ -11818,7 +11809,8 @@ MergeTreeData::PartsBackupEntries MergeTreeData::backupParts(
                 wrapBackupEntriesWith(backup_entries_from_part, storage_and_part);
         }
 
-        num_entries_since_check += backup_entries_from_part.size();
+        BackupUtils::checkMemoryLimitPeriodically(num_entries, num_entries + backup_entries_from_part.size());
+        num_entries += backup_entries_from_part.size();
         auto & part_backup_entries = res.emplace_back();
         part_backup_entries.part_name = part->name;
         part_backup_entries.part_checksum = part->checksums.getTotalChecksumUInt128();
