@@ -473,11 +473,13 @@ std::optional<Float64> ColumnStatistics::estimateEqual(const Field & val) const
         if (auto estimate = it->second->estimateEqual(val))
             return estimate;
 
-    const std::optional<UInt64> cardinality = tryEstimateCardinality();
-    if (stats_desc.data_type->isValueRepresentedByNumber() && cardinality && stats.contains(StatisticsType::TDigest))
+    const CardinalitySource cardinality_source = getCardinalitySource();
+    const bool has_cardinality = cardinality_source != CardinalitySource::Unknown;
+    const UInt64 cardinality = has_cardinality ? estimateCardinality() : 0;
+    if (stats_desc.data_type->isValueRepresentedByNumber() && has_cardinality && stats.contains(StatisticsType::TDigest))
     {
         /// 2048 is the default number of buckets in TDigest. In this case, TDigest stores exactly one value (with many rows) for every bucket.
-        if (*cardinality < 2048)
+        if (cardinality < 2048)
         {
             return stats.at(StatisticsType::TDigest)->estimateEqual(val);
         }
@@ -488,15 +490,15 @@ std::optional<Float64> ColumnStatistics::estimateEqual(const Field & val) const
         return stats.at(StatisticsType::CountMinSketch)->estimateEqual(val);
     }
 #endif
-    if (cardinality)
+    if (has_cardinality)
     {
-        if (*cardinality == 0 || rows == 0)
+        if (cardinality == 0 || rows == 0)
             return 0;
-        if (getCardinalitySource() == CardinalitySource::AssumedDistinct)
+        if (cardinality_source == CardinalitySource::AssumedDistinct)
         {
             /// Every value is assumed to be in one row. `Basic` answered above for the default value of a column that is
             /// not `Nullable`, so `val` is another value.
-            if (*cardinality > 1)
+            if (cardinality > 1)
                 return 1;
             /// A single value (`min == max`, or a single row) is in all non-NULL rows, unless it is the default value.
             if (hasNullCount() || estimateDefaults() == 0)
@@ -505,7 +507,7 @@ std::optional<Float64> ColumnStatistics::estimateEqual(const Field & val) const
         }
         /// Uniq ignores NULLs, so divide non-NULL row count by distinct values.
         /// `getNonNullRowCount` returns `rows` when null-count tracking is absent.
-        return static_cast<Float64>(getNonNullRowCount()) / static_cast<Float64>(*cardinality);
+        return static_cast<Float64>(getNonNullRowCount()) / static_cast<Float64>(cardinality);
     }
 
     return std::nullopt;
@@ -538,19 +540,26 @@ std::optional<Float64> ColumnStatistics::estimateRange(const Range & range) cons
 ColumnStatistics::CardinalitySource ColumnStatistics::getCardinalitySource() const
 {
     if (external_cardinality || findUniqStats(stats) != nullptr)
-        return CardinalitySource::Counted;
+        return CardinalitySource::Statistics;
     if (assume_all_distinct && stats.contains(StatisticsType::Basic) && canAssumeAllDistinctByType(stats_desc.data_type))
         return CardinalitySource::AssumedDistinct;
     return CardinalitySource::Unknown;
 }
 
-std::optional<UInt64> ColumnStatistics::tryEstimateCardinality() const
+UInt64 ColumnStatistics::estimateCardinality() const
 {
     switch (getCardinalitySource())
     {
-        case CardinalitySource::Counted: return external_cardinality ? *external_cardinality : findUniqStats(stats)->estimateCardinality();
-        case CardinalitySource::AssumedDistinct: return estimateAssumedDistinctCardinality();
-        case CardinalitySource::Unknown: return std::nullopt;
+        case CardinalitySource::Statistics:
+        {
+            if (external_cardinality)
+                return *external_cardinality;
+            return findUniqStats(stats)->estimateCardinality();
+        }
+        case CardinalitySource::AssumedDistinct:
+            return estimateAssumedDistinctCardinality();
+        case CardinalitySource::Unknown:
+            return UInt64(static_cast<Float64>(rows) * ConditionSelectivityEstimator::default_cardinality_ratio);
     }
 }
 
@@ -560,7 +569,8 @@ UInt64 ColumnStatistics::estimateAssumedDistinctCardinality() const
     if (cardinality == 0)
         return 0;
 
-    /// The default count of a Nullable column is the number of NULLs.
+    /// The default count of a Nullable column is the number of NULLs. The default of a Float column is `0` but not `-0`
+    /// (`IColumn::isDefaultAt` compares the bits), so rows with `-0` count as distinct values, as other repeated values do.
     if (const UInt64 default_rows = hasNullCount() ? 0 : std::min(estimateDefaults(), cardinality))
         cardinality = cardinality - default_rows + 1;
 
@@ -575,13 +585,6 @@ UInt64 ColumnStatistics::estimateAssumedDistinctCardinality() const
     }
 
     return cardinality;
-}
-
-UInt64 ColumnStatistics::estimateCardinality() const
-{
-    if (auto cardinality = tryEstimateCardinality())
-        return *cardinality;
-    return UInt64(static_cast<Float64>(rows) * ConditionSelectivityEstimator::default_cardinality_ratio);
 }
 
 bool ColumnStatistics::hasNullCount() const

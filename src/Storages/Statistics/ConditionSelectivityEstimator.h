@@ -11,6 +11,7 @@ namespace DB
 {
 
 class RPNBuilderTreeNode;
+struct MergeTreeSettings;
 
 struct StorageInMemoryMetadata;
 using StorageMetadataPtr = std::shared_ptr<const StorageInMemoryMetadata>;
@@ -180,7 +181,12 @@ bool isAlwaysTrueEquality(const ActionsDAG::Node & node);
 class ConditionSelectivityEstimatorBuilder
 {
 public:
-    explicit ConditionSelectivityEstimatorBuilder(ContextPtr context_, bool assume_floats_distinct_ = false);
+    /// For the statistics of the parts of a MergeTree table with the settings `merge_tree_settings`.
+    ConditionSelectivityEstimatorBuilder(ContextPtr context_, const MergeTreeSettings & merge_tree_settings);
+    /// For statistics that don't come from a MergeTree table (e.g. data lake metadata), to which no MergeTree setting
+    /// applies.
+    explicit ConditionSelectivityEstimatorBuilder(ContextPtr context_);
+
     void addStatistics(const String & column_name, const ColumnStatisticsPtr & column_stats);
     /// Adds the rows of a part or file, which its statistics count.
     void incrementRowCount(UInt64 rows);

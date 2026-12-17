@@ -36,6 +36,7 @@
 #include <Parsers/ExpressionListParsers.h>
 #include <Parsers/parseQuery.h>
 #include <Storages/ColumnsDescription.h>
+#include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/Statistics/ConditionSelectivityEstimator.h>
 #include <Storages/Statistics/Statistics.h>
 #include <Storages/Statistics/StatisticsBasic.h>
@@ -53,6 +54,11 @@ namespace DB::ErrorCodes
 {
 extern const int ILLEGAL_STATISTICS;
 extern const int LOGICAL_ERROR;
+}
+
+namespace DB::MergeTreeSetting
+{
+extern const MergeTreeSettingsBool auto_statistics_assume_floats_distinct;
 }
 
 namespace
@@ -1662,6 +1668,13 @@ std::vector<Field> distinctFloats(size_t count)
     return values;
 }
 
+MergeTreeSettings mergeTreeSettings(bool assume_floats_distinct)
+{
+    MergeTreeSettings settings;
+    settings[MergeTreeSetting::auto_statistics_assume_floats_distinct] = assume_floats_distinct;
+    return settings;
+}
+
 UInt64 ndvOf(const ConditionSelectivityEstimatorPtr & estimator, const String & column_name)
 {
     const auto profile = estimator->estimateRelationProfile(/*metadata=*/nullptr);
@@ -1726,13 +1739,11 @@ TEST(Statistics, AssumedDistinctCardinality)
         auto stats = buildStats({StatisticsType::Basic}, "Float64", distinctFloats(1000));
 
         EXPECT_EQ(stats->getCardinalitySource(), Source::Unknown);
-        EXPECT_FALSE(stats->tryEstimateCardinality().has_value());
         EXPECT_EQ(stats->estimateCardinality(), static_cast<UInt64>(1000 * placeholder_ratio));
         EXPECT_FALSE(stats->estimateEqual(Field(Float64(10))).has_value());
 
         stats->setAssumeAllDistinct(true);
         EXPECT_EQ(stats->getCardinalitySource(), Source::AssumedDistinct);
-        EXPECT_EQ(stats->tryEstimateCardinality(), 1000u);
         EXPECT_EQ(stats->estimateCardinality(), 1000u);
 
         auto equal = stats->estimateEqual(Field(Float64(10)));
@@ -1791,6 +1802,17 @@ TEST(Statistics, AssumedDistinctCardinality)
         EXPECT_EQ(zeros_and_nans_stats->estimateEqual(Field(Float64(10))), 0.0);
     }
 
+    /// `-0` is not the default value (`IColumn::isDefaultAt` compares the bits), so its rows count as distinct values.
+    {
+        std::vector<Field> values(600, Field(Float64(-0.0)));
+        for (const auto & value : distinctFloats(400))
+            values.push_back(value);
+        auto stats = buildStats({StatisticsType::Basic}, "Float64", values);
+        stats->setAssumeAllDistinct(true);
+        EXPECT_EQ(stats->estimateDefaults(), 0u);
+        EXPECT_EQ(stats->estimateCardinality(), 1000u);
+    }
+
     /// A single value is in all non-NULL rows, as with a uniq sketch that counts one value.
     {
         auto stats = buildStats({StatisticsType::Basic}, "Float64", std::vector<Field>(100, Field(Float64(7.5))));
@@ -1844,13 +1866,17 @@ TEST(Statistics, EstimatorAllDistinctAssumption)
 
     const std::vector<std::pair<String, String>> columns{
         {"f64", "Float64"}, {"nf64", "Nullable(Float64)"}, {"lcf64", "LowCardinality(Float64)"}, {"u64", "UInt64"}};
-    auto build_estimator = [&](bool assume_floats_distinct)
+    auto add_statistics = [&](ConditionSelectivityEstimatorBuilder & builder)
     {
-        ConditionSelectivityEstimatorBuilder builder(getContext().context, assume_floats_distinct);
         for (const auto & [column_name, type_name] : columns)
             builder.addStatistics(column_name, buildStats({StatisticsType::Basic}, type_name, distinctFloats(1000)));
         builder.incrementRowCount(1000);
         return builder.getEstimator();
+    };
+    auto build_estimator = [&](bool assume_floats_distinct)
+    {
+        ConditionSelectivityEstimatorBuilder builder(getContext().context, mergeTreeSettings(assume_floats_distinct));
+        return add_statistics(builder);
     };
 
     {
@@ -1880,9 +1906,23 @@ TEST(Statistics, EstimatorAllDistinctAssumption)
             EXPECT_EQ(ndvOf(estimator, column_name), 100u) << column_name;
     }
 
+    /// Enabled by default.
+    {
+        ConditionSelectivityEstimatorBuilder builder(getContext().context, MergeTreeSettings{});
+        EXPECT_EQ(ndvOf(add_statistics(builder), "f64"), 1000u);
+    }
+
+    /// No MergeTree setting applies to statistics that don't come from MergeTree (e.g. data lake metadata).
+    {
+        ConditionSelectivityEstimatorBuilder builder(getContext().context);
+        auto estimator = add_statistics(builder);
+        for (const auto & [column_name, _] : columns)
+            EXPECT_EQ(ndvOf(estimator, column_name), 100u) << column_name;
+    }
+
     /// The flag is set only on the estimator's copy, not on the possibly cached statistics passed in.
     {
-        ConditionSelectivityEstimatorBuilder builder(getContext().context, /*assume_floats_distinct=*/true);
+        ConditionSelectivityEstimatorBuilder builder(getContext().context, mergeTreeSettings(/*assume_floats_distinct=*/true));
         auto stats = buildStats({StatisticsType::Basic}, "Float64", distinctFloats(10));
         builder.addStatistics("f64", stats);
         auto estimator = builder.getEstimator();
@@ -1896,7 +1936,7 @@ TEST(Statistics, EstimatorAllDistinctAssumption)
         values.emplace_back(static_cast<Float64>(i % 10 + 1));
     for (auto uniq_type : {StatisticsType::Uniq, StatisticsType::UniqV2})
     {
-        ConditionSelectivityEstimatorBuilder builder(getContext().context, /*assume_floats_distinct=*/true);
+        ConditionSelectivityEstimatorBuilder builder(getContext().context, mergeTreeSettings(/*assume_floats_distinct=*/true));
         builder.incrementRowCount(1000);
         builder.addStatistics("f64", buildStats({StatisticsType::Basic, uniq_type}, "Float64", values));
         auto estimator = builder.getEstimator();

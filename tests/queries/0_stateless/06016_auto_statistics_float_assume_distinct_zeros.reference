@@ -1,4 +1,10 @@
-non-zero
+-- PREWHERE, non-zero
 Prewhere filter column: and(equals(f, 100.5_Float64), equals(i, 10_UInt8)) (removed)
-zero
+-- PREWHERE, zero
 Prewhere filter column: and(equals(i, 10_UInt8), equals(f, 0_UInt8)) (removed)
+-- estimated rows: f = 100.5
+rows: ~1.0
+-- estimated rows: f = 0
+rows: ~9000.0
+-- estimated rows: GROUP BY f
+rows: ~1001.0

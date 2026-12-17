@@ -214,16 +214,15 @@ public:
     [[nodiscard]] bool hasSum() const;
     enum class CardinalitySource : uint8_t
     {
-        /// A uniq sketch or `setCardinality`.
-        Counted,
-        AssumedDistinct,
-        Unknown,
+        Statistics, /// a uniq sketch or `setCardinality`
+        AssumedDistinct, /// see setting `auto_statistics_assume_floats_distinct`
+        Unknown, /// estimation by magic number
     };
     [[nodiscard]] CardinalitySource getCardinalitySource() const;
 
-    /// Like `tryEstimateCardinality`, but falls back to a fixed fraction of the row count.
+    /// The number of distinct values from the source `getCardinalitySource` returns. For `Unknown`, it is a fixed fraction
+    /// of the row count, which callers dividing by the cardinality must not mistake for a measurement.
     [[nodiscard]] UInt64 estimateCardinality() const;
-    [[nodiscard]] std::optional<UInt64> tryEstimateCardinality() const;
     /// From the MergeTree setting `auto_statistics_assume_floats_distinct`.
     void setAssumeAllDistinct(bool value) { assume_all_distinct = value; }
     /// Sets the number of distinct values `estimateCardinality` returns, known outside the statistics objects (from data

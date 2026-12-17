@@ -2785,16 +2785,17 @@ The `minmax` statistics type is deprecated: it is a subset of `basic`, which sho
 When enabled, the implicit statistics from [auto_statistics_types](#auto_statistics_types) don't include `uniq` and
 `uniq_v2` for `Float32` and `Float64` columns (also inside `Nullable`), because the values of such columns are almost
 always distinct and the sketch costs CPU and memory on every insert and merge. Instead, wherever the optimizer needs
-the number of distinct values of such a column and the parts have `basic` statistics but no sketch of it, it assumes
-that all non-`NULL` values are distinct. The assumed value is capped using `basic` statistics: in a column that is
-not `Nullable`, rows equal to the default value (`0`) count as one value, and a column with equal minimum and maximum
-has one value.
+the number of distinct values of such a column and the parts have `basic` statistics but no `uniq` or `uniq_v2`
+sketch, it assumes that all non-`NULL` values are distinct. The assumed value is capped using `basic` statistics: in a
+column that is not `Nullable`, rows equal to the default value `0` count as one value, and a column with equal minimum
+and maximum has one value. Rows with `-0` are not equal to the default value in `basic` statistics, so like other
+repeated values they are counted as distinct values.
 
 - Only implicit statistics are affected: an explicit `STATISTICS(uniq)` or `STATISTICS(uniq_v2)` on a column still
   builds a sketch, and the optimizer then uses it.
 - The assumption needs `basic`, so nothing is left out if `auto_statistics_types` doesn't contain `basic`.
-- The assumption also applies to such a column that has `basic` but no sketch for another reason, e.g. with
-  `auto_statistics_types = 'basic'`.
+- The assumption also applies to such a column that has `basic` but no `uniq` or `uniq_v2` sketch for another reason,
+  e.g. with `auto_statistics_types = 'basic'`.
 - `BFloat16` and `LowCardinality(...)` columns are not affected.
 - Existing parts are rebuilt with the new set of statistics on their next merge, or with
   `ALTER TABLE ... MATERIALIZE STATISTICS`.
@@ -3989,11 +3990,19 @@ std::string_view MergeTreeSettings::resolveName(std::string_view name)
 
 bool MergeTreeSettings::isReadonlySetting(const String & name)
 {
-    return name == "index_granularity" || name == "index_granularity_bytes" || name == "enable_mixed_granularity_parts"
-        || name == "add_minmax_index_for_numeric_columns" || name == "add_minmax_index_for_string_columns"
-        || name == "add_minmax_index_for_temporal_columns" || name == "add_minmax_index_for_block_number_column"
-        || name == "add_minmax_index_for_block_offset_column" || name == "table_disk" || name == "allow_tuple_element_aggregation"
-        || name == "share_nested_offsets" || name == "escape_index_filenames";
+    return name == "index_granularity"
+        || name == "index_granularity_bytes"
+        || name == "enable_mixed_granularity_parts"
+        || name == "add_minmax_index_for_numeric_columns"
+        || name == "add_minmax_index_for_string_columns"
+        || name == "add_minmax_index_for_temporal_columns"
+        || name == "add_minmax_index_for_block_number_column"
+        || name == "add_minmax_index_for_block_offset_column"
+        || name == "table_disk"
+        || name == "allow_tuple_element_aggregation"
+        || name == "share_nested_offsets"
+        || name == "escape_index_filenames"
+    ;
 }
 
 /// Cloud only
