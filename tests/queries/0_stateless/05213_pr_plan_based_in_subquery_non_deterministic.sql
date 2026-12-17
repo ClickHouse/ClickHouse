@@ -22,27 +22,26 @@ SET cluster_for_parallel_replicas = 'test_cluster_one_shard_three_replicas_local
 SET parallel_replicas_plan_based = 1;
 SET automatic_parallel_replicas_mode = 0;
 
--- `intHash64(k)` is not a key condition, so the set is not built before the fragment is shipped, and would be shipped as
--- its plan. The set is every `k`, so all 100 rows match. `parallel_replicas_local_plan` is left to the value CI
--- randomizes it to.
-SELECT count() FROM t_nondet_in WHERE intHash64(k) IN (SELECT intHash64(number) FROM numbers(100) WHERE rand() >= 0);
+-- `v` is not in the primary key, so the set is not built before the fragment is shipped, and would be shipped as its plan.
+-- The subquery returns 0..99, which is every `v`, so all 100 rows match.
+SELECT count() FROM t_nondet_in WHERE v IN (SELECT number FROM numbers(100) WHERE rand() >= 0);
 
 -- The fragment stays local: the split marker is left unconverted.
 SELECT countIf(explain LIKE '%ReadFromParallelReplicas%') = 0 AS stayed_local
 FROM (EXPLAIN optimize = 1, description = 0
-    SELECT count() FROM t_nondet_in WHERE intHash64(k) IN (SELECT intHash64(number) FROM numbers(100) WHERE rand() >= 0));
+    SELECT count() FROM t_nondet_in WHERE v IN (SELECT number FROM numbers(100) WHERE rand() >= 0));
 
 -- A deterministic subquery is still distributed.
 SELECT countIf(explain LIKE '%ReadFromParallelReplicas%') > 0 AS distributed
 FROM (EXPLAIN optimize = 1, description = 0
-    SELECT count() FROM t_nondet_in WHERE intHash64(k) IN (SELECT intHash64(number) FROM numbers(100) WHERE number % 2 = 0));
+    SELECT count() FROM t_nondet_in WHERE v IN (SELECT number FROM numbers(100) WHERE number % 2 = 0));
 
 -- `now()` must NOT block shipping: it is deterministic within a query, so the initiator folds it and
 -- serializes the folded value - every replica sees the same timestamp. Rejecting it would cost a lot of
 -- parallelism for no correctness gain.
 SELECT countIf(explain LIKE '%ReadFromParallelReplicas%') > 0 AS now_still_distributed
 FROM (EXPLAIN optimize = 1, description = 0
-    SELECT count() FROM t_nondet_in WHERE intHash64(k) IN (SELECT intHash64(number) FROM numbers(100) WHERE toDateTime(number) < now()));
+    SELECT count() FROM t_nondet_in WHERE v IN (SELECT number FROM numbers(100) WHERE toDateTime(number) < now()));
 
 -- On the primary key, the set is built for the index analysis on the initiator, and shipped as its values.
 SELECT count() FROM t_nondet_in WHERE k IN (SELECT number FROM numbers(100) WHERE rand() >= 0);
