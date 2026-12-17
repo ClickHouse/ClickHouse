@@ -696,7 +696,13 @@ echo 'SELECT 1' | curl 'http://user:password@localhost:8123/' -d @-
 2. In the `user` and `password` URL parameters
 
 <Warning>
-We don't recommend using this method as the parameter might be logged by web proxy and cached in the browser
+We don't recommend using this method. The password is part of the URL, so it can be:
+
+- logged by a web proxy and cached in the browser;
+- returned by [`currentRequestURL`](/reference/functions/regular-functions/other-functions#currentRequestURL), including in a [`CREATE HANDLER`](/reference/statements/create/handler) handler that another user defined;
+- sent to the remote servers that the query connects to.
+
+Use HTTP Basic Authentication or the `X-ClickHouse-User` and `X-ClickHouse-Key` headers instead.
 </Warning>
 
 For example:
@@ -1128,6 +1134,10 @@ The configuration methods for different `type`s are discussed next.
 `predefined_query_handler` supports setting `Settings` and `query_params` values. You can configure `query` in the type of `predefined_query_handler`.
 
 `query` value is a predefined query of `predefined_query_handler`, which is executed by ClickHouse when an HTTP request is matched and the result of the query is returned. It is a must configuration.
+
+The request body is appended to the query only as the data of an `INSERT` (or of the `input` table function). It never extends any other configured query.
+
+The body of an `INSERT` query is its data verbatim. Leading whitespace in the body, such as a space or a newline, is part of the data and is not skipped.
 
 The following example defines the values of [`max_threads`](/reference/settings/session-settings/max-threads#max_threads) and [`max_final_threads`](/reference/settings/session-settings/max#max_final_threads) settings, then queries the system table to check whether these settings were set successfully.
 
