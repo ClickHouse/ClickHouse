@@ -15,6 +15,12 @@ SELECT finalizeAggregation(arrayJoin(a)) FROM format(ProtobufSingle, 'a Array(Ag
     SETTINGS format_schema = 'syntax = "proto3"; message L { repeated bytes a = 1; }', format_schema_message_name = 'L';
 -- With version 0 in the type, the state is read in the version 0 layout.
 SELECT uniqMerge(s) FROM format(ProtobufSingle, 's AggregateFunction(0, uniq, UInt64)', '\x0a\x0a\x00\x02\x2c\xcb\xc2\x34\xe7\x83\x06\x65');
+-- A state in the layout of the other version leaves trailing bytes and is rejected.
+-- The version 0 state of `uniqState(number) FROM numbers(2)`, read as version 0 and as version 1:
+SELECT uniqMerge(s) FROM format(ProtobufSingle, 's AggregateFunction(0, uniq, UInt64)', '\x0a\x0a\x00\x02\x00\x00\x00\x00\x2c\xcb\xc2\x34');
+SELECT uniqMerge(s) FROM format(ProtobufSingle, 's AggregateFunction(1, uniq, UInt64)', '\x0a\x0a\x00\x02\x00\x00\x00\x00\x2c\xcb\xc2\x34'); -- { serverError BAD_ARGUMENTS }
+-- The version 1 state above, read as version 0:
+SELECT uniqMerge(s) FROM format(ProtobufSingle, 's AggregateFunction(0, uniq, UInt64)', '\x0a\x0b\x00\x00\x02\x2c\xcb\xc2\x34\xe7\x83\x06\x65'); -- { serverError BAD_ARGUMENTS }
 INSERT INTO FUNCTION file(currentDatabase() || '_pb_state_version_uniq.pb', ProtobufSingle, 's AggregateFunction(1, uniq, UInt64)')
     SELECT uniqState(number + 1) FROM numbers(2) SETTINGS engine_file_truncate_on_insert = 1;
 SELECT hex(raw_blob) FROM file(currentDatabase() || '_pb_state_version_uniq.pb', RawBLOB);

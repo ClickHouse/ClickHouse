@@ -2160,6 +2160,12 @@ namespace
             {
                 ReadBufferFromMemory buf(str.data(), str.length());
                 aggregate_function->deserialize(data, buf, aggregate_function_data_type->getVersion(), &arena);
+                if (!buf.eof())
+                    throw Exception(
+                        ErrorCodes::BAD_ARGUMENTS,
+                        "AggregateFunction state for `{}` has {} trailing byte(s) after deserialization",
+                        aggregate_function->getName(),
+                        buf.available());
                 return data;
             }
             catch (...)
