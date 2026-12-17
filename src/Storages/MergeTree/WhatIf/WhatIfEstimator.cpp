@@ -501,6 +501,9 @@ WhatIfResult estimateHypotheticalObjects(
     if (!analysis_ptr)
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "EXPLAIN WHATIF: query analysis result is not available");
     const auto & analysis = *analysis_ptr;
+    /// a real read checks these limits when it builds its pipeline, which this statement never does; the holder keeps the
+    /// statement admitted to `max_concurrent_queries` of the table until it returns
+    const auto query_id_holder = analysis.checkLimits(*read_step->getContext(), data, *read_step->getDataSettings());
 
     const RangesInDataParts & baseline_parts = analysis.parts_with_ranges;
 
