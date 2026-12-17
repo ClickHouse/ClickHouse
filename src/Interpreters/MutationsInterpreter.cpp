@@ -1860,7 +1860,9 @@ void MutationsInterpreter::prepare(bool dry_run)
                 /// Check if the type of this column is changed and there are projections that have this column in the primary key or indices
                 /// that depend on it. We should rebuild such projections and indices
                 DataTypePtr old_type;
-                if (const auto column = merge_tree_data_part->tryGetColumn(command.column_name))
+                /// The column is looked up with the identity that the table gives it: a column `a.size0` that the part
+                /// does not hold is not the sizes of an `Array` column `a`, and its type is the one recorded below.
+                if (const auto column = merge_tree_data_part->tryGetColumnForTable(command.column_name, metadata_snapshot->getColumns()))
                     old_type = column->type;
                 else
                 {
@@ -2019,6 +2021,24 @@ void MutationsInterpreter::prepare(bool dry_run)
             dependencies.emplace(name, ColumnDependency::TTL_EXPRESSION);
     }
 
+    /// A part rebuilds a broken projection and a missing commit-order projection in every mutation, so it has to read their columns.
+    if (source.isMutatingDataPart() && !settings.apply_on_fly_for_read)
+    {
+        for (const auto & projection : projections_desc)
+        {
+            if (source.hasBrokenProjection(projection.name))
+                LOG_DEBUG(logger, "Will rebuild broken projection {}", projection.name);
+            else if (!source.hasProjection(projection.name) && (projection.with_block_number || projection.with_block_offset))
+                LOG_DEBUG(logger, "Will rebuild commit-order projection {}", projection.name);
+            else
+                continue;
+
+            for (const auto & column : projection.required_columns)
+                dependencies.emplace(column, ColumnDependency::PROJECTION);
+            materialized_projections.insert(projection.name);
+        }
+    }
+
     /// The states of an aggregate projection part were computed from the columns of its parent part, and they can depend on
     /// the nullability of a column even when the analysis folds the expression into a constant (`isNull(x)` for a
     /// non-nullable `x`), so a query can match the projection by that constant, checking only the type the parent part stores.
@@ -2048,7 +2068,7 @@ void MutationsInterpreter::prepare(bool dry_run)
 
         auto get_stored_type = [&](const String & column_name) -> DataTypePtr
         {
-            if (const auto column = merge_tree_data_part->tryGetColumn(column_name))
+            if (const auto column = merge_tree_data_part->tryGetColumnForTable(column_name, metadata_snapshot->getColumns()))
                 return column->type;
             auto stored_name = column_name;
             if (const auto & alter_conversions = source.getAlterConversions();
@@ -2193,23 +2213,9 @@ void MutationsInterpreter::prepare(bool dry_run)
     {
         if (!source.hasProjection(projection.name))
         {
-            if (projection.with_block_number || projection.with_block_offset)
-            {
-                LOG_DEBUG(logger, "Will rebuild commit-order projection {}", projection.name);
-                materialized_projections.insert(projection.name);
+            /// A missing commit-order projection is rebuilt above. A projection on disk but not loaded is handled like a loaded one.
+            if (projection.with_block_number || projection.with_block_offset || !source.hasUnloadedProjection(projection.name))
                 continue;
-            }
-
-            if (!source.hasUnloadedProjection(projection.name))
-                continue;
-        }
-
-        /// Always rebuild broken projections.
-        if (source.hasBrokenProjection(projection.name))
-        {
-            LOG_DEBUG(logger, "Will rebuild broken projection {}", projection.name);
-            materialized_projections.insert(projection.name);
-            continue;
         }
 
         if (need_rebuild_projections)
