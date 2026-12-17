@@ -1,0 +1,7 @@
+case hash_rows_without_mask: ok
+case lc_mask_build: ok
+case lc_masked_hash: ok
+case null_map_scan: ok
+case lc_null_mark: ok
+case lc_mask_early_return: ok
+case lc_mask_intersection: ok
