@@ -40,6 +40,24 @@ SELECT * FROM format(ProtobufSingle, x'0A0208051007') SETTINGS input_format_prot
 DESC format(ProtobufSingle, '') SETTINGS input_format_protobuf_oneof_presence = 0, format_schema = 'syntax = "proto3"; message M { message Child { int32 v = 1; } Child nested = 1; oneof nested_v { int32 a = 2; } }';
 SELECT * FROM format(ProtobufSingle, x'0A0208051007') SETTINGS input_format_protobuf_oneof_presence = 0, format_schema = 'syntax = "proto3"; message M { message Child { int32 v = 1; } Child nested = 1; oneof nested_v { int32 a = 2; } }';
 
+-- Fields whose names differ only in case.
+DESC format(ProtobufSingle, '') SETTINGS format_schema = 'syntax = "proto3"; message M { message First { int32 x = 1; } message Second { int32 y = 1; } First a = 1; Second A = 2; }';
+SELECT * FROM format(ProtobufSingle, x'0A02080512020807') SETTINGS format_schema = 'syntax = "proto3"; message M { message First { int32 x = 1; } message Second { int32 y = 1; } First a = 1; Second A = 2; }';
+
+-- A Google wrapper next to a field named like its flattened name, with `input_format_protobuf_flatten_google_wrappers`.
+DESC format(ProtobufSingle, '') SETTINGS input_format_protobuf_flatten_google_wrappers = 1, format_schema = 'syntax = "proto3"; import "google/protobuf/wrappers.proto"; message M { google.protobuf.Int32Value nested = 1; int32 nested_value = 2; }';
+SELECT * FROM format(ProtobufSingle, x'0A0208051007') SETTINGS input_format_protobuf_flatten_google_wrappers = 1, format_schema = 'syntax = "proto3"; import "google/protobuf/wrappers.proto"; message M { google.protobuf.Int32Value nested = 1; int32 nested_value = 2; }';
+SELECT * FROM format(ProtobufSingle, x'0A0208051007') SETTINGS input_format_protobuf_flatten_google_wrappers = 1, format_schema = 'syntax = "proto3"; import "google/protobuf/wrappers.proto"; message M { int32 nested_value = 2; google.protobuf.Int32Value nested = 1; }';
+
+-- An explicit `Tuple(x Int32)` for a wrapper is still read and written as the wrapper's value.
+SELECT * FROM format(ProtobufSingle, 'nested Tuple(x Int32), k Int32', x'0A0208051007') SETTINGS input_format_protobuf_flatten_google_wrappers = 1, format_schema = 'syntax = "proto3"; import "google/protobuf/wrappers.proto"; message M { google.protobuf.Int32Value nested = 1; int32 k = 2; }';
+INSERT INTO FUNCTION file(currentDatabase() || '_06297.pb', ProtobufSingle, 'nested Tuple(x Int32), k Int32') SELECT tuple(0), 7 SETTINGS engine_file_truncate_on_insert = 1, output_format_protobuf_nullables_with_google_wrappers = 1, format_schema = 'syntax = "proto3"; import "google/protobuf/wrappers.proto"; message M { google.protobuf.Int32Value nested = 1; int32 k = 2; }';
+SELECT hex(raw_blob) FROM file(currentDatabase() || '_06297.pb', RawBLOB);
+
+-- `a_b_c` (from `a.b_c`) next to a message field `a_b` declared first: read as `a.b_c`.
+DESC format(ProtobufSingle, '') SETTINGS format_schema = 'syntax = "proto3"; message M { message First { int32 b_c = 1; } message Second { int32 d = 1; } Second a_b = 2; First a = 1; }';
+SELECT a.b_c FROM format(ProtobufSingle, x'0A02080512020807') SETTINGS format_schema = 'syntax = "proto3"; message M { message First { int32 b_c = 1; } message Second { int32 d = 1; } Second a_b = 2; First a = 1; }';
+
 -- No other field takes the name: still flattened.
 DESC format(ProtobufSingle, '') SETTINGS format_schema = 'syntax = "proto3"; message M { message Child { int32 v = 1; } Child nested = 1; int32 k = 2; }';
 SELECT * FROM format(ProtobufSingle, x'0A0208051003') SETTINGS format_schema = 'syntax = "proto3"; message M { message Child { int32 v = 1; } Child nested = 1; int32 k = 2; }';

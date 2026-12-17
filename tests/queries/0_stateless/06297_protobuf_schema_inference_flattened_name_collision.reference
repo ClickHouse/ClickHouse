@@ -24,9 +24,21 @@ nested	Tuple(\n    v Int32)
 a	Int32
 nested_v	Enum8(\'omitted\' = 0, \'a\' = 2)
 (5)	7	a
-nested	Tuple(\n    v Int32)
+nested_v	Int32
 a	Int32
+5	7
+a	Tuple(\n    x Int32)
+A	Tuple(\n    y Int32)
+(5)	(7)
+nested	Tuple(\n    value Int32)
+nested_value	Int32
 (5)	7
+7	(5)
+(5)	7
+0A001007
+a_b_d	Int32
+a	Tuple(\n    b_c Int32)
+5
 nested_v	Int32
 k	Int32
 5	3

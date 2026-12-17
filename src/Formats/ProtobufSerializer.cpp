@@ -318,6 +318,14 @@ namespace
         return field_descriptor.message_type()->field(0)->name();
     }
 
+    /// Whether `data_type` is `Tuple(value T)`, the whole message of a Google wrapper field.
+    bool isGoogleWrapperMessageTuple(const IDataType & data_type, const FieldDescriptor & field_descriptor)
+    {
+        const auto * tuple_type = typeid_cast<const DataTypeTuple *>(&data_type);
+        return tuple_type && tuple_type->hasExplicitNames() && tuple_type->getElements().size() == 1
+            && ColumnNameWithProtobufFieldNameComparator::equals(tuple_type->getElementNames()[0], googleWrapperColumnName(field_descriptor));
+    }
+
     // Should we omit null values (zero for numbers / empty string for strings) while storing them.
     bool shouldSkipZeroOrEmpty(const FieldDescriptor & field_descriptor, bool google_wrappers_special_treatment = false)
     {
@@ -3637,16 +3645,18 @@ namespace
         }
 
         /// Whether the reader reads a column named `column_name` from `field_descriptor`, and not from another field
-        /// or a oneof of the same message.
-        static bool columnNameMatchesOnlyField(std::string_view column_name, const FieldDescriptor & field_descriptor)
+        /// or (with `oneof_presence`) a oneof of the same message.
+        static bool columnNameMatchesOnlyField(std::string_view column_name, const FieldDescriptor & field_descriptor, bool oneof_presence)
         {
             const auto & message_descriptor = *field_descriptor.containing_type();
-            for (int i : collections::range(message_descriptor.oneof_decl_count()))
-                if (ColumnNameWithProtobufFieldNameComparator::equals(column_name, message_descriptor.oneof_decl(i)->name()))
-                    return false;
+            if (oneof_presence)
+                for (int i : collections::range(message_descriptor.oneof_decl_count()))
+                    if (ColumnNameWithProtobufFieldNameComparator::equals(column_name, message_descriptor.oneof_decl(i)->name()))
+                        return false;
 
             VectorWithMemoryTracking<std::pair<const FieldDescriptor *, std::string_view>> matches;
-            if (!findFieldsByColumnName(column_name, message_descriptor, matches, /* google_wrappers_special_treatment = */ false))
+            if (!findFieldsByColumnName(
+                    column_name, message_descriptor, matches, /* google_wrappers_special_treatment = */ false, /* column_type = */ nullptr))
                 return false;
             return matches[0].first == &field_descriptor
                 && (matches.size() == 1 || matches[1].second.length() > matches[0].second.length());
@@ -3721,28 +3731,32 @@ namespace
             std::string_view column_name,
             const MessageDescriptor & message_descriptor,
             VectorWithMemoryTracking<std::pair<const FieldDescriptor *, std::string_view /* suffix */>> & out_field_descriptors_with_suffixes,
-            bool google_wrappers_special_treatment)
+            bool google_wrappers_special_treatment,
+            const IDataType * column_type)
         {
             out_field_descriptors_with_suffixes.clear();
 
-            /// Find all fields which have the same name as column's name (case-insensitively); i.e. we're checking
-            /// field_name == column_name.
+            /// Find a field which has the same name as column's name (case-insensitively); i.e. we're checking
+            /// field_name == column_name. A field spelled exactly like the column wins.
+            const FieldDescriptor * equal_field = nullptr;
             for (int i : collections::range(message_descriptor.field_count()))
             {
                 const auto & field_descriptor = *message_descriptor.field(i);
-                if (columnNameEqualsToFieldName(column_name, field_descriptor))
-                {
-                    std::string_view suffix =
-                        google_wrappers_special_treatment && isGoogleWrapperField(field_descriptor)
-                        ? googleWrapperColumnName(field_descriptor)
-                        : "";
-                    out_field_descriptors_with_suffixes.emplace_back(&field_descriptor, suffix);
-                    break;
-                }
+                if (columnNameEqualsToFieldName(column_name, field_descriptor) && (!equal_field || field_descriptor.name() == column_name))
+                    equal_field = &field_descriptor;
             }
 
-            if (!out_field_descriptors_with_suffixes.empty())
-                return true; /// We have an exact match, no need to compare prefixes.
+            if (equal_field)
+            {
+                /// We have an exact match, no need to compare prefixes.
+                /// A column named like a Google wrapper field holds the wrapper's value, unless it is `Tuple(value T)`.
+                std::string_view suffix;
+                if (google_wrappers_special_treatment && isGoogleWrapperField(*equal_field)
+                    && !(column_type && isGoogleWrapperMessageTuple(*column_type, *equal_field)))
+                    suffix = googleWrapperColumnName(*equal_field);
+                out_field_descriptors_with_suffixes.emplace_back(equal_field, suffix);
+                return true;
+            }
 
             /// Find all fields which name is used as prefix in column's name; i.e. we're checking
             /// column_name == field_name + '.' + nested_message_field_name
@@ -4035,7 +4049,8 @@ namespace
                 const auto & column_name = column_names[column_idx];
                 const auto & data_type = data_types[column_idx];
 
-                if (!findFieldsByColumnName(column_name, message_descriptor, field_descriptors_with_suffixes, google_wrappers_special_treatment))
+                if (!findFieldsByColumnName(
+                        column_name, message_descriptor, field_descriptors_with_suffixes, google_wrappers_special_treatment, data_type.get()))
                     continue;
 
                 if ((field_descriptors_with_suffixes.size() == 1) && field_descriptors_with_suffixes[0].second.empty())
@@ -4589,11 +4604,12 @@ namespace
     }
 
     std::optional<NameAndTypePair> getNameAndDataTypeFromField(
-        const google::protobuf::FieldDescriptor * field_descriptor, bool skip_unsupported_fields, bool allow_repeat);
+        const google::protobuf::FieldDescriptor * field_descriptor, bool skip_unsupported_fields, bool oneof_presence, bool allow_repeat);
 
     std::optional<NameAndTypePair> getNameAndDataTypeFromFieldRecursive(
         const google::protobuf::FieldDescriptor * field_descriptor,
         bool skip_unsupported_fields,
+        bool oneof_presence,
         bool allow_repeat,
         UnorderedSetWithMemoryTracking<const google::protobuf::FieldDescriptor *> & unresolved_descriptors)
     {
@@ -4613,7 +4629,7 @@ namespace
         {
             /// We don't add the same unresolved descriptor again since we are trying to re-resolve and put in under a Tuple
             auto name_and_type
-                = getNameAndDataTypeFromFieldRecursive(field_descriptor, skip_unsupported_fields, false, unresolved_descriptors);
+                = getNameAndDataTypeFromFieldRecursive(field_descriptor, skip_unsupported_fields, oneof_presence, false, unresolved_descriptors);
             if (!name_and_type)
                 return std::nullopt;
             const auto * tuple_type = assert_cast<const DataTypeTuple *>(name_and_type->type.get());
@@ -4627,7 +4643,7 @@ namespace
         {
             /// We don't add the same unresolved descriptor again since we are trying to re-resolve and put in under an Array
             auto name_and_type
-                = getNameAndDataTypeFromFieldRecursive(field_descriptor, skip_unsupported_fields, false, unresolved_descriptors);
+                = getNameAndDataTypeFromFieldRecursive(field_descriptor, skip_unsupported_fields, oneof_presence, false, unresolved_descriptors);
             if (!name_and_type)
                 return std::nullopt;
             return NameAndTypePair{name_and_type->name, make_intrusive<DataTypeArray>(name_and_type->type)};
@@ -4707,11 +4723,11 @@ namespace
                     SCOPE_EXIT({ unresolved_descriptors.erase(nested_field_descriptor); });
 
                     auto nested_name_and_type = getNameAndDataTypeFromFieldRecursive(
-                        nested_field_descriptor, skip_unsupported_fields, true, unresolved_descriptors);
+                        nested_field_descriptor, skip_unsupported_fields, oneof_presence, true, unresolved_descriptors);
                     if (!nested_name_and_type)
                         return std::nullopt;
                     auto flattened_name = fmt::format("{}_{}", field_descriptor->name(), nested_name_and_type->name);
-                    if (ProtobufSerializerBuilder::columnNameMatchesOnlyField(flattened_name, *field_descriptor))
+                    if (ProtobufSerializerBuilder::columnNameMatchesOnlyField(flattened_name, *field_descriptor, oneof_presence))
                         return NameAndTypePair{std::move(flattened_name), nested_name_and_type->type};
                     return NameAndTypePair{
                         std::string(field_descriptor->name()),
@@ -4734,7 +4750,7 @@ namespace
                     SCOPE_EXIT({ unresolved_descriptors.erase(message_descriptor->field(i)); });
 
                     auto nested_name_and_type = getNameAndDataTypeFromFieldRecursive(
-                        message_descriptor->field(i), skip_unsupported_fields, true, unresolved_descriptors);
+                        message_descriptor->field(i), skip_unsupported_fields, oneof_presence, true, unresolved_descriptors);
                     if (!nested_name_and_type)
                         continue;
                     nested_types.push_back(nested_name_and_type->type);
@@ -4755,12 +4771,12 @@ namespace
     }
 
     std::optional<NameAndTypePair> getNameAndDataTypeFromField(
-        const google::protobuf::FieldDescriptor * field_descriptor, bool skip_unsupported_fields, bool allow_repeat = true)
+        const google::protobuf::FieldDescriptor * field_descriptor, bool skip_unsupported_fields, bool oneof_presence, bool allow_repeat = true)
     {
         /// Keep track of the fields that are pending resolution to avoid recursive types, which are unsupported
         UnorderedSetWithMemoryTracking<const google::protobuf::FieldDescriptor *> unresolved_descriptors{};
         unresolved_descriptors.emplace(field_descriptor);
-        return getNameAndDataTypeFromFieldRecursive(field_descriptor, skip_unsupported_fields, allow_repeat, unresolved_descriptors);
+        return getNameAndDataTypeFromFieldRecursive(field_descriptor, skip_unsupported_fields, oneof_presence, allow_repeat, unresolved_descriptors);
     }
 }
 
@@ -4844,7 +4860,7 @@ NamesAndTypesList protobufSchemaToCHSchema(const google::protobuf::Descriptor * 
             }
         }
 
-        if (auto name_and_type = getNameAndDataTypeFromField(message_descriptor->field(i), skip_unsupported_fields))
+        if (auto name_and_type = getNameAndDataTypeFromField(message_descriptor->field(i), skip_unsupported_fields, oneof_presence))
         {
             schema.push_back(*name_and_type);
             if (oneof_descriptor)
