@@ -459,6 +459,8 @@ bool MetadataStorageFromPlainRewritableObjectStorage::loadRemoteLayout(
     settings.enable_filesystem_cache = false;
     settings.useForSmallRemoteRead(1024);  /// These files are small.
 
+    last_listing_skipped_pending_removal.store(false);
+
     /// This method can do both initial loading and incremental refresh of the metadata.
     ///
     /// We will list directories under __meta and compare it with the base (the current list in memory).
@@ -926,6 +928,8 @@ bool MetadataStorageFromPlainRewritableObjectStorage::loadRemoteLayout(
                         if (!resolves_marker && !is_read_only_disk)
                         {
                             LOG_TRACE(log, "The directory '{}' with the key '{}' is being removed, skipping", local_path, object_path);
+                            /// The removal may be rolled back yet: see `state_lacks_directories_of_pending_removals`.
+                            last_listing_skipped_pending_removal.store(true);
                             return;
                         }
 
@@ -1318,6 +1322,8 @@ void MetadataStorageFromPlainRewritableObjectStorage::load(
                 applied_snapshot_etag = std::move(snapshot.etag);
                 applied_snapshot_had_pending_replaces = !targets_read_from_backups.empty();
                 state_loaded_from_snapshot = true;
+                /// The state is not built by a listing anymore, also if the previous one was: see `getListedStateTime`.
+                listed_state_time.store(std::chrono::steady_clock::time_point{}, std::memory_order_release);
                 superseded_snapshot_etag.clear();
                 /// The state came from the writer: the pending replacements seen by a previous listing are no longer relevant.
                 remote_directories_of_pending_replaces.clear();
@@ -1357,6 +1363,10 @@ void MetadataStorageFromPlainRewritableObjectStorage::load(
             remote_layout[""] = makeRootDirectoryInfo();
             fs.applyLayout(std::move(remote_layout));
             listed_state_time.store(load_started, std::memory_order_release);
+            {
+                std::lock_guard lock(snapshot_write_mutex);
+                state_lacks_directories_of_pending_removals = false;
+            }
             return;
         }
     }
@@ -1409,10 +1419,20 @@ void MetadataStorageFromPlainRewritableObjectStorage::load(
     state_loaded_from_snapshot = false;
     listed_state_time.store(load_started, std::memory_order_release);
 
+    /// See `state_lacks_directories_of_pending_removals`. An incremental listing loses such a directory as well.
+    const bool lacks_directories_of_pending_removals = last_listing_skipped_pending_removal.load() && shared_with_other_servers.load();
     if (observed_snapshot_base)
     {
         snapshot_base = std::move(*observed_snapshot_base);
+        state_lacks_directories_of_pending_removals = lacks_directories_of_pending_removals;
         snapshot_base_lock.unlock();
+    }
+    else
+    {
+        if (snapshot_base_lock.owns_lock())
+            snapshot_base_lock.unlock();
+        std::lock_guard lock(snapshot_write_mutex);
+        state_lacks_directories_of_pending_removals = lacks_directories_of_pending_removals;
     }
 
     if (isSnapshotReader())
@@ -1763,7 +1783,9 @@ void MetadataStorageFromPlainRewritableObjectStorage::writeSnapshotIfDirty(UInt6
 
             /// The state is not known to include the current snapshot file, so it must not replace it. It is checked
             /// before the state is copied, because the task comes here again and again until it lists the object storage.
-            if (!snapshot_base.known)
+            /// The same for a state that lacks a directory whose removal is not committed: it is not the state of the
+            /// storage if the removal is rolled back.
+            if (!snapshot_base.known || state_lacks_directories_of_pending_removals)
             {
                 /// The background task lists the object storage again first (see `snapshotWriteTask`).
                 if (!is_snapshot_task)
@@ -1773,7 +1795,7 @@ void MetadataStorageFromPlainRewritableObjectStorage::writeSnapshotIfDirty(UInt6
                 }
 
                 /// The task could not list it this time (and never does it on a disk with the snapshots disabled),
-                /// so the file lacks the changes of this server.
+                /// or the removal is still not committed, so the file lacks the changes of this server.
                 const UInt64 generation = snapshot_dirty_generation.load();
                 writeSnapshotWithoutState(log, generation);
 
@@ -1991,7 +2013,9 @@ void MetadataStorageFromPlainRewritableObjectStorage::snapshotWriteTask()
     if (isSnapshotWriter() && shared_with_other_servers.load())
     {
         std::lock_guard lock(snapshot_write_mutex);
-        base_unknown = isSnapshotDirty() && !snapshot_base.known && !snapshot_base.write_not_confirmed;
+        /// A state that lacks a directory whose removal is not committed needs another listing as well.
+        base_unknown = isSnapshotDirty() && !snapshot_base.write_not_confirmed
+            && (!snapshot_base.known || state_lacks_directories_of_pending_removals);
     }
 
     /// See `SnapshotBase`: the state has to be built by a listing that starts after the snapshot file is looked at.

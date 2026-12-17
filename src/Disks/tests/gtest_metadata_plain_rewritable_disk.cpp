@@ -2834,6 +2834,8 @@ TEST_F(MetadataPlainRewritableDiskTest, ReaderTrustsSnapshot)
     EXPECT_EQ(reader_storage->marker_listings, 1);
     EXPECT_EQ(sorted(reader.listDirectory("")), std::vector<std::string>({"A", "B"}));
     EXPECT_EQ(reader.getFileSize("A/file"), 4u);
+    /// Nothing is known about the age of a state that was not built by a listing.
+    EXPECT_FALSE(reader.getListedStateTime());
 
     /// Nothing changed: the snapshot is not read again.
     reader.refresh(0);
@@ -2873,6 +2875,15 @@ TEST_F(MetadataPlainRewritableDiskTest, ReaderTrustsSnapshot)
     EXPECT_GT(reader_storage->listings, 0);
     EXPECT_TRUE(listing_reader.existsFile("A/later"));
     EXPECT_EQ(sorted(listing_reader.listDirectory("")), std::vector<std::string>({"A", "C"}));
+    EXPECT_TRUE(listing_reader.getListedStateTime());
+
+    /// Once the reader applies a snapshot again, the time of its last listing does not describe its state anymore.
+    const size_t listings_before = reader_storage->listings;
+    write_file("A/latest", "test");
+    listing_reader.refresh(0);
+    EXPECT_EQ(reader_storage->listings, listings_before);
+    EXPECT_TRUE(listing_reader.existsFile("A/latest"));
+    EXPECT_FALSE(listing_reader.getListedStateTime());
 }
 
 TEST_F(MetadataPlainRewritableDiskTest, ReadOnlyDiskOverWritableStorageDoesNotWriteSnapshot)
@@ -5739,6 +5750,24 @@ TEST_F(MetadataPlainRewritableDiskTest, RemovalUnderPathSharedWithOtherServersTh
         auto read_only_metadata = std::make_shared<MetadataStorageFromPlainRewritableObjectStorage>(read_only_object_storage, "", hard_links_enabled);
         EXPECT_EQ(sorted(read_only_metadata->listDirectory("table/part_1")), (std::vector<std::string>{"linked", "own"}));
         EXPECT_EQ(read_only_metadata->getStorageObjects("table/part_1/linked").front().remote_path, linked_blob);
+    }
+
+    /// Another server that starts does not write under the path, so it leaves the removal alone, and its state has no
+    /// such directory. It does not publish this state: the removal may be rolled back yet (as it is below), and nothing
+    /// would tell the readers of the snapshot file about the directory then.
+    {
+        MetadataStorageFromPlainRewritableObjectStorage other(object_storage, "", hard_links_enabled);
+        EXPECT_EQ(sorted(other.listDirectory("table")), (std::vector<std::string>{"part_2"}));
+        other.shutdown();
+    }
+
+    /// So a read-only disk that starts after that still shows the directory.
+    {
+        LocalObjectStorageSettings read_only_settings("test", "./" + test, /*read_only_=*/true);
+        auto read_only_object_storage = std::make_shared<LocalObjectStorage>(std::move(read_only_settings));
+        auto read_only_metadata = std::make_shared<MetadataStorageFromPlainRewritableObjectStorage>(read_only_object_storage, "", hard_links_enabled);
+        EXPECT_EQ(sorted(read_only_metadata->listDirectory("table")), (std::vector<std::string>{"part_1", "part_2"}));
+        EXPECT_EQ(sorted(read_only_metadata->listDirectory("table/part_1")), (std::vector<std::string>{"linked", "own"}));
     }
 
     /// The server that takes over the writes gives the directory its path back.
