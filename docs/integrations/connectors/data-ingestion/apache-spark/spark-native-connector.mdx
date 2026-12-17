@@ -13,7 +13,8 @@ import { ClickHouseSupportedBadge } from "/snippets/components/ClickHouseSupport
 <ClickHouseSupportedBadge/>
 
 The ClickHouse Spark connector reads ClickHouse tables into Spark and writes Spark DataFrames to ClickHouse. Use it
-for batch ETL in either direction and for querying ClickHouse from Spark SQL.
+for batch ETL in either direction, for streaming writes with `foreachBatch`, and for querying ClickHouse from Spark
+SQL.
 
 The connector talks to ClickHouse over HTTP through the official
 [ClickHouse Java client](https://github.com/ClickHouse/clickhouse-java) (`client-v2`), and manages its own catalog.
@@ -138,8 +139,6 @@ $SPARK_HOME/bin/spark-sql \
   --repositories https://{maven-central-mirror or private-nexus-repo} \
   --packages com.clickhouse.spark:clickhouse-spark-runtime-3.5_2.12:0.11.0
 ```
-
-For SQL-only use cases, [Apache Kyuubi](https://github.com/apache/kyuubi) is recommended for production.
 
 </Tab>
 </Tabs>
@@ -475,7 +474,7 @@ public static void main(String[] args) throws AnalysisException {
             .config("spark.sql.catalog.clickhouse.user", "default")
             .config("spark.sql.catalog.clickhouse.password", "123456")
             .config("spark.sql.catalog.clickhouse.database", "default")
-            .config("spark.clickhouse.write.format", "json")
+            .config("spark.clickhouse.write.format", "arrow")
             .getOrCreate();
 
     // Define the schema for the DataFrame
@@ -514,7 +513,7 @@ object NativeSparkWrite extends App {
     .config("spark.sql.catalog.clickhouse.user", "default")
     .config("spark.sql.catalog.clickhouse.password", "123456")
     .config("spark.sql.catalog.clickhouse.database", "default")
-    .config("spark.clickhouse.write.format", "json")
+    .config("spark.clickhouse.write.format", "arrow")
     .getOrCreate
 
   // Define the rows and the schema for the DataFrame
@@ -560,7 +559,7 @@ spark.conf.set("spark.sql.catalog.clickhouse.http_port", "8123")
 spark.conf.set("spark.sql.catalog.clickhouse.user", "default")
 spark.conf.set("spark.sql.catalog.clickhouse.password", "123456")
 spark.conf.set("spark.sql.catalog.clickhouse.database", "default")
-spark.conf.set("spark.clickhouse.write.format", "json")
+spark.conf.set("spark.clickhouse.write.format", "arrow")
 
 # Create a DataFrame
 data = [Row(id=1, name="Alice"), Row(id=2, name="Bob")]
@@ -746,6 +745,9 @@ Both the TableProvider API and the Catalog API support the following Spark write
 - **`append`**: adds data to the existing table.
 - **`overwrite`**: replaces all data in the table. The table is truncated first.
 
+Other save modes, such as `errorifexists` and `ignore`, aren't supported. Dynamic partition overwrite
+(`writeTo(...).overwritePartitions()`) fails with `does not support dynamic overwrite`.
+
 <Tabs>
 <Tab title="Python">
 
@@ -789,10 +791,75 @@ df.write()
 </Tabs>
 
 <Warning>
-**Partition overwrite isn't supported.** Neither API currently supports partition-level overwrite (for example,
-`overwrite` mode with `partitionBy`). The feature is in progress and tracked in
-[GitHub issue #34](https://github.com/ClickHouse/spark-clickhouse-connector/issues/34).
+**An overwrite always truncates the whole table.** The connector ignores any partition or filter on an overwrite, so
+`INSERT OVERWRITE ... PARTITION (...)`, `writeTo(...).overwrite(condition)` and `overwrite` mode with `partitionBy`
+all delete every row in the table, including the rows in partitions you didn't name. Partition-level overwrite is
+tracked in [GitHub issue #34](https://github.com/ClickHouse/spark-clickhouse-connector/issues/34).
 </Warning>
+
+### Streaming writes {#streaming-writes}
+
+The connector has no streaming sink. To write a Structured Streaming query to ClickHouse, write each micro-batch with
+`foreachBatch`:
+
+<Tabs>
+<Tab title="Python">
+
+```python
+def write_batch(batch_df, batch_id):
+    (batch_df.write
+        .format("clickhouse")
+        .option("host", "your-host")
+        .option("database", "default")
+        .option("table", "events")
+        .mode("append")
+        .save())
+
+query = (stream_df.writeStream
+         .foreachBatch(write_batch)
+         .option("checkpointLocation", "/path/to/checkpoint")
+         .start())
+```
+
+</Tab>
+<Tab title="Scala">
+
+```java
+val query = streamDf.writeStream
+  .foreachBatch { (batchDf: DataFrame, batchId: Long) =>
+    batchDf.write
+      .format("clickhouse")
+      .option("host", "your-host")
+      .option("database", "default")
+      .option("table", "events")
+      .mode("append")
+      .save()
+  }
+  .option("checkpointLocation", "/path/to/checkpoint")
+  .start()
+```
+
+</Tab>
+<Tab title="Java">
+
+```java
+StreamingQuery query = streamDf.writeStream()
+        .foreachBatch((VoidFunction2<Dataset<Row>, Long>) (batchDf, batchId) ->
+                batchDf.write()
+                        .format("clickhouse")
+                        .option("host", "your-host")
+                        .option("database", "default")
+                        .option("table", "events")
+                        .mode("append")
+                        .save())
+        .option("checkpointLocation", "/path/to/checkpoint")
+        .start();
+```
+
+</Tab>
+</Tabs>
+
+A micro-batch that fails and is retried can insert some rows twice. See [Limitations](#limitations).
 
 ### Automatic table creation {#automatic-table-creation}
 
@@ -1038,7 +1105,7 @@ df.write()
 | `spark.clickhouse.read.runtimeFilter.enabled` | `false` | Enable runtime filters for reading. | 0.8.0 |
 | `spark.clickhouse.read.settings` | (none) | ClickHouse settings appended as a `SETTINGS` clause to every generated read query, for example `final=1, max_execution_time=300`. Set it on the Spark session; as a DataFrame `.option()` it has no effect. See [Settings for reads or writes only](#query-settings-tableprovider-api). | 0.9.0 |
 | `spark.clickhouse.read.splitByPartitionId` | `true` | If `true`, build the input partition filter from the virtual column `_partition_id` instead of the partition value. Assembling SQL predicates by partition value has known issues. Requires ClickHouse 21.4+. | 0.4.0 |
-| `spark.clickhouse.sendAnonymousUsageStats` | `true` | Whether to send anonymous usage statistics to ClickHouse when Spark plans a read from ClickHouse or executes a write to it. Also disabled when the `DO_NOT_TRACK` environment variable is set to `true` or `1`. See [Anonymous usage statistics](#anonymous-usage-statistics). | 0.11.0 |
+| `spark.clickhouse.sendAnonymousUsageStats` | `true` | Whether to send anonymous usage statistics to ClickHouse when Spark plans a read from ClickHouse or executes a write to it. Also disabled when the `DO_NOT_TRACK` environment variable is set to `true` or `1`. | 0.11.0 |
 | `spark.clickhouse.useNullableQuerySchema` | `false` | If `true`, mark all fields of the query schema as nullable when `CREATE/REPLACE TABLE ... AS SELECT ...` creates the table. Requires SPARK-43390 (Spark 3.5 and later); on Spark 3.3 and 3.4 it always acts as `true`. | 0.8.0 |
 | `spark.clickhouse.write.batchSize` | `10000` | Number of records per batch when writing to ClickHouse. | 0.1.0 |
 | `spark.clickhouse.write.compression.codec` | `lz4` | Accepted values: `none`, `lz4`. Currently has no effect on the wire: the ClickHouse Java client always compresses insert requests itself, also when this is set to `none`. | 0.3.0 |
@@ -1946,7 +2013,7 @@ separately, and their names aren't symmetric: `binary` is read-only and `arrow` 
 | Direction | Configuration | Value | ClickHouse format | Notes |
 |---|---|---|---|---|
 | Read | `spark.clickhouse.read.format` | `json` (default) | `JSONCompactEachRowWithNamesAndTypes` | Widest compatibility. Maps can be read only with `String` keys |
-| Read | `spark.clickhouse.read.format` | `binary` | `RowBinaryWithNamesAndTypes` | Faster for large reads, but can fail in 0.11.0. See [Limitations](#limitations) |
+| Read | `spark.clickhouse.read.format` | `binary` | `RowBinaryWithNamesAndTypes` | Faster for large reads, but can fail in 0.11.0. See [Read performance](#read-performance) |
 | Write | `spark.clickhouse.write.format` | `arrow` (default) | `ArrowStream` | Faster than JSON for most data types. Stores every value written to a ClickHouse `Variant` column as a `String` |
 | Write | `spark.clickhouse.write.format` | `json` | `JSONEachRow` | Recommended for `VariantType` data |
 
@@ -1957,14 +2024,20 @@ ClickHouse Java client handles compression itself.
 
 **Writes**
 
-- **No partition overwrite.** Neither API supports partition-level overwrite (for example, `overwrite` mode with
-  `partitionBy`). `overwrite` truncates the whole table. See [Write modes](#writing-modes).
+- **No partition overwrite.** An overwrite truncates the whole table, even when you name a partition or a filter.
+  See [Write modes](#writing-modes).
+- **No streaming sink.** `writeStream.format("clickhouse")` fails with `does not support streamed writing`. Use
+  `foreachBatch`, see [Streaming writes](#streaming-writes).
 - **TableProvider API DDL is limited** to automatic table creation. Use the Catalog API for `CREATE`, `DROP` and
   `ALTER`.
 - **The Catalog API doesn't add `allow_nullable_key`** for nullable `ORDER BY` columns; the TableProvider API does. See
   [Table creation options](#table-creation-options).
 - **`spark.clickhouse.write.repartitionNum` works only on tables with partition or sharding keys.** On other tables a
   value greater than 0 fails the write. See [Write parallelism](#write-parallelism).
+- **Writes aren't transactional.** A failed write task isn't rolled back. When Spark runs it again, the rows the failed
+  attempt already inserted can be inserted a second time. Insert deduplication drops a re-sent block only if it's
+  identical to the first one, so some duplicates can remain; write to a `ReplacingMergeTree` table if you need
+  exactly-once results.
 - **Inserts have no connector-level timeout.** A stalled insert can hang unless you set `option.socket_timeout`. See
   [Timeout configuration](#timeout-configuration).
 - **Complex partition and sharding expressions** such as `cityHash64(col_1, col_2)` can't be evaluated by Spark. By
@@ -1972,8 +2045,9 @@ ClickHouse Java client handles compression itself.
   sharding key fails the write by default. See
   [Writing to local tables with an unsupported sharding key](#convert-local-unsupported-sharding).
 - **Spark SQL executes one statement at a time.**
-- **`INSERT INTO ... VALUES` fails** with `Unable to resolve <column> given [col1, col2, ...]`, because the inline
-  values have no column names. Use `INSERT INTO ... SELECT` with column aliases, or the DataFrame API.
+- **`INSERT INTO ... VALUES` without a column list fails** with `Unable to resolve <column> given [col1, col2, ...]`,
+  because the inline values have no column names. List the columns, for example
+  `INSERT INTO clickhouse.default.t (id, name) VALUES (1, 'a')`, or use `INSERT INTO ... SELECT` with column aliases.
 
 **Reads and push-down**
 
@@ -1981,15 +2055,12 @@ ClickHouse Java client handles compression itself.
   [Read parallelism](#read-parallelism).
 - **Joins aren't pushed down.** Each side of a join is read from ClickHouse separately and Spark joins the results.
 - **Projections aren't pushed down beyond column pruning.** Expressions in the select list are evaluated in Spark.
-- **Aggregation push-down covers `SUM`, `COUNT`, `MIN` and `MAX`** only.
+- **Aggregation push-down covers `SUM`, `COUNT`, `MIN`, `MAX` and `AVG`** (which Spark splits into `SUM` and
+  `COUNT`) only.
 - **Top-N push-down is all-or-nothing**, and on Spark 3.3 only bare column sort keys are pushed down. See
   [Push-down operations](#push-down-operations).
 - **`spark.clickhouse.read.settings` can't be set per read** with a DataFrame `.option()`. See
   [Settings for reads or writes only](#query-settings-tableprovider-api).
-- **The `binary` read format can fail in 0.11.0.** On Spark 3.x, binary reads can fail with `NoSuchMethodError` for
-  `ImmutableMap$Builder.buildKeepingLast` (a Guava version conflict with Spark's own Guava). On Spark 4.x, binary reads
-  of `JSON` and `Variant` columns fail with `NoSuchMethodError` for `VariantBuilder.parseJson`. Test it with your Spark
-  version and columns before switching from `json`.
 - **The compression codec configurations have no effect.** See [Supported data formats](#supported-formats).
 
 **Data types**
@@ -2022,93 +2093,21 @@ ClickHouse Java client handles compression itself.
 
 | Tuning | Configuration | Notes |
 |---|---|---|
-| **Use the binary read format** | `spark.clickhouse.read.format=binary` | Binary (`RowBinaryWithNamesAndTypes`) is faster than JSON for large reads. The default is `json` for wider compatibility. Binary reads can fail in 0.11.0, see [Limitations](#limitations); test with your Spark version and columns before switching. |
+| **Use the binary read format** | `spark.clickhouse.read.format=binary` | Binary (`RowBinaryWithNamesAndTypes`) is faster than JSON for large reads. The default is `json` for wider compatibility. In 0.11.0, binary reads fail on Spark 3.x ([#636](https://github.com/ClickHouse/spark-clickhouse-connector/issues/636)) and for `JSON` and `Variant` columns on Spark 4.x; test with your Spark version and columns before switching. |
 | **Column pruning** | Use explicit `SELECT col1, col2` | Avoid `SELECT *`; the connector pushes column selection to ClickHouse. |
 | **Filter push-down** | Keep `WHERE` clauses on native ClickHouse types | String, numeric, and DateTime filters are pushed down. Complex expressions are evaluated in Spark. |
-| **Avoid many small partitions** | A coarse `PARTITION BY`, for example by month | Each ClickHouse partition becomes one Spark task and one query, even when the `WHERE` clause excludes every row in it, and each task has a fixed cost. In our read benchmark, a filter that matched 1 of 512 partitions still ran 512 tasks. |
 | **Parallel reads across shards** | `spark.clickhouse.read.distributed.convertLocal=true` (default) | Enables one Spark task per shard partition. Make sure all shard hosts are accessible. |
 
 ### Write performance {#write-performance}
 
 | Tuning | Configuration | Notes |
 |---|---|---|
-| **Match write concurrency to the server** | Executors × cores, or the number of DataFrame partitions | Every running write task inserts at the same time, and each insert creates a part that ClickHouse has to merge. Too many concurrent tasks is the most common cause of `MEMORY_LIMIT_EXCEEDED` errors. See [Lessons from load testing](#load-testing-lessons). |
+| **Use asynchronous inserts** | `spark.sql.catalog.clickhouse.option.clickhouse_setting_async_insert=1` | With [asynchronous inserts](/concepts/best-practices/selecting-an-insert-strategy#asynchronous-inserts), the server buffers the inserts from all write tasks and flushes them together, so it creates fewer parts. ClickHouse Cloud services usually enable them by default; check with `SELECT value FROM system.settings WHERE name = 'async_insert'`. Keep `wait_for_async_insert=1` (the default) so failed inserts still fail the task. |
+| **Match write concurrency to the server** | Executors × cores, or the number of DataFrame partitions | Without asynchronous inserts, every running write task inserts at the same time, and each insert creates a part that ClickHouse has to merge. Too many concurrent tasks is a common cause of `MEMORY_LIMIT_EXCEEDED` (code 241) errors; if you see them, run fewer write tasks at once before you lower the batch size. |
 | **Tune the batch size** | `spark.clickhouse.write.batchSize` | The default is 10,000. Larger batches mean fewer inserts and fewer parts, up to a point: ClickHouse holds each batch in memory while it inserts it. 50,000 to 100,000 is a good range to start from. |
 | **Arrow write format** | `spark.clickhouse.write.format=arrow` (default) | Arrow is faster than JSON for most data types. On Spark 4.x the Arrow writer handles `VariantType` columns via an internal JSON-string conversion, but stores every value written to a ClickHouse `Variant` column as a `String`; use `json` to write to `Variant` columns. |
 | **Repartition by partition** | `spark.clickhouse.write.repartitionByPartition=true` (default) | Groups rows by partition before writing, which reduces the number of parts created. |
 | **Bound stalled inserts** | `option.socket_timeout` | Inserts have no connector-level timeout. Set a socket timeout so an insert the server never answers fails and is retried instead of hanging the job. See [Timeout configuration](#timeout-configuration). |
-
-### Lessons from load testing {#load-testing-lessons}
-
-We run a recurring write benchmark that loads about 100 million rows of the ClickBench dataset from Amazon EMR into a
-ClickHouse Cloud service with about 13 GB of memory. These are the lessons that apply to most bulk loads:
-
-1. **Concurrency matters more than batch size.** With 32 write tasks running at once, the service sat at its memory
-   limit and inserts failed with `MEMORY_LIMIT_EXCEEDED` (code 241) at every batch size we tried, from 20,000 to
-   100,000 rows. Smaller batches only moved the memory from inserts to background merges. With 16 tasks, peak memory
-   dropped to about 9 GB and the errors stopped. If you see code 241, run fewer write tasks at once, or give ClickHouse
-   more memory, before you lower the batch size.
-2. **Bigger batches help, up to a point.** With 16 tasks, raising the batch size from 50,000 to 100,000 rows raised
-   throughput by about 13% with no increase in peak server memory. At 200,000 rows, memory spikes caused failed tasks
-   and duplicate rows. Raise the batch size only while code 241 errors stay at zero.
-3. **A failed write task can leave duplicate rows.** The connector retries a batch that fails with one of
-   `spark.clickhouse.write.retryableErrorCodes` (default `241`) up to `spark.clickhouse.write.maxRetry` times (default
-   `3`), `spark.clickhouse.write.retryInterval` apart (default `10s`). When the retries run out, the task fails and
-   Spark runs it again. The batches the failed attempt already inserted aren't rolled back, so the new attempt inserts
-   them a second time. Insert deduplication (on by default for replicated tables and in ClickHouse Cloud) drops a
-   re-sent block only if it's identical to the first one, and the new attempt can split rows into blocks differently,
-   so some duplicates can remain. Prevent the failures (lessons 1 and 2), and if you need exactly-once results, write to
-   a `ReplacingMergeTree` table or compare row counts after the load.
-4. **Set a socket timeout.** On one test service, about 1% of inserts stalled on the server for around 10 minutes. A
-   load balancer then dropped the idle connection, and with the default `socket_timeout` of `0` the write tasks waited
-   forever. Setting `option.socket_timeout` to `300000` (5 minutes) made those tasks fail and Spark retried them. Pick
-   a value above your slowest normal insert.
-5. **Repeat a test before you trust it.** A configuration close to the memory limit can pass once and fail on the next
-   run: our 200,000-row batch passed its first run and produced duplicate rows on the second. Server restarts and
-   upgrades also shifted our throughput by up to 20% with no change on the Spark side.
-
-### Recommended starting configuration for bulk loads {#bulk-load-config}
-
-Set the catalog's socket timeout when you create the Spark session, in `spark-defaults.conf` or with `--conf`:
-
-```text
-spark.sql.catalog.clickhouse.option.socket_timeout   300000
-```
-
-Then set the write configuration in the session:
-
-<Tabs>
-<Tab title="Python">
-
-```python
-spark.conf.set("spark.clickhouse.write.batchSize", "100000")
-spark.conf.set("spark.clickhouse.write.format", "arrow")
-spark.conf.set("spark.clickhouse.write.repartitionByPartition", "true")
-```
-
-</Tab>
-<Tab title="Scala">
-
-```java
-spark.conf.set("spark.clickhouse.write.batchSize", "100000")
-spark.conf.set("spark.clickhouse.write.format", "arrow")
-spark.conf.set("spark.clickhouse.write.repartitionByPartition", "true")
-```
-
-</Tab>
-<Tab title="Java">
-
-```java
-spark.conf().set("spark.clickhouse.write.batchSize", "100000");
-spark.conf().set("spark.clickhouse.write.format", "arrow");
-spark.conf().set("spark.clickhouse.write.repartitionByPartition", "true");
-```
-
-</Tab>
-</Tabs>
-
-Start with fewer concurrent write tasks than you think you need, then add more while the server's memory stays below
-its limit.
 
 ## Troubleshooting {#troubleshooting}
 
@@ -2131,7 +2130,8 @@ many cores.
 write task, plus the batch being serialized.
 
 **Fix**: Give the driver (local mode) or executors more memory (`spark.driver.memory`, `spark.executor.memory`), or run
-fewer write tasks at once, for example with fewer cores per executor or fewer partitions.
+fewer write tasks at once, for example with fewer cores per executor. A smaller `spark.clickhouse.write.batchSize`, or
+smaller partitions, also reduce the rows each task holds in memory.
 
 ---
 
@@ -2174,8 +2174,9 @@ directly.
 
 **Symptom**: 64-bit integer values inside a `VariantType` or `JSON` column come back as **string-typed** entries: Spark
 reads the value as a string, not a number. Reading a Variant whose `v` path holds `1` returns the string `"1"` (JSON
-form: `{"v":"1"}`) instead of the number `1`. This happens regardless of the write format: both `arrow` and `json`
-writes are affected. Floats, strings, and booleans are unaffected.
+form: `{"v":"1"}`) instead of the number `1`. It happens on ClickHouse versions before 25.8, or when
+`output_format_json_quote_64bit_integers` is set to `1`, regardless of the write format. Floats, strings, and booleans
+are unaffected.
 
 **Cause**: This is read-side behavior, not a write-path bug. The connector reads `Variant` and `JSON` columns using a
 JSON format, and integers stored inside are held as 64-bit integers. ClickHouse's
@@ -2210,7 +2211,7 @@ set `spark.clickhouse.write.format=json`, or write `NULL` instead of an empty ar
 |---|---|
 | A read is aborted after 60 seconds, or an insert hangs or ends with "Broken pipe" | [Timeout configuration](#timeout-configuration) |
 | `Too many parts` errors | [Write performance](#write-performance) and the batch metrics in [Write metrics](#write-metrics) |
-| `NoSuchMethodError` with the `binary` read format | [Limitations](#limitations) |
+| `NoSuchMethodError` with the `binary` read format | [Read performance](#read-performance) |
 | A write fails with `INVALID_WRITE_DISTRIBUTION.PARTITION_NUM_WITH_UNSPECIFIED_DISTRIBUTION` | [Write parallelism](#write-parallelism) |
 | A table setting passed as `option.<key>` has no effect | [Table settings](#configuring-clickhouse-options) |
 
@@ -2234,31 +2235,6 @@ query:
 | clients connected to ClickHouse | ClickHouse clients the write tasks opened. Since 0.10.1 |
 
 Reads report the number of blocks and the data size read.
-
-### Anonymous usage statistics {#anonymous-usage-statistics}
-
-Since 0.11.0, the connector sends a lightweight, anonymous usage event to ClickHouse when Spark plans a read from
-ClickHouse or executes a write to it, at most one read and one write event per table per Spark application.
-
-The event carries only:
-
-- the connector, ClickHouse Java client, ClickHouse server, Spark and Java versions, and the OS name
-- coarse runtime facts (platform, table engine, wire format, `convertLocal` setting, test-run and streaming flags)
-- a one-way hash of the Spark application name
-- a truncated random table UUID
-
-It never carries data, names, hostnames or credentials. Events are sent asynchronously and best-effort, so they can't
-fail or slow down a job.
-
-To opt out, set either of the following:
-
-```text
-spark.clickhouse.sendAnonymousUsageStats   false
-```
-
-```bash
-export DO_NOT_TRACK=1
-```
 
 ## Push-down operations {#push-down-operations}
 
