@@ -373,6 +373,9 @@ TEST_P(CoordinationTestWithCompression, ChangelogTestFlushThrottling)
 /// the destroyed file buffer.
 TEST_P(CoordinationTestWithCompression, ChangelogTestAppendAfterPreallocationFailure)
 {
+#if !defined(OS_LINUX)
+    GTEST_SKIP() << "Changelog files are preallocated only on Linux, and the failpoint is evaluated only there.";
+#else
     ChangelogDirTest test("./logs");
     this->setLogDirectory("./logs");
 
@@ -395,6 +398,7 @@ TEST_P(CoordinationTestWithCompression, ChangelogTestAppendAfterPreallocationFai
         changelog.append(entry);
         EXPECT_TRUE(changelog.flush());
     }
+#endif
 }
 
 TEST_P(CoordinationTestWithCompression, ChangelogTestFile)
