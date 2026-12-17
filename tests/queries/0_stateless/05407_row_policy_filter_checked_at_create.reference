@@ -13,6 +13,7 @@ untuple	4
 udf	2
 udf table	2
 udf dictionary	1
+callable udf dictionary	1
 higher-order udf	4
 udf calling a udf named like its parameter	2
 arr	1

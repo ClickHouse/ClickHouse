@@ -93,10 +93,26 @@ namespace
             data.found = nested.found;
         }
 
+        static void visitFunctionBody(const String & name, Data & data)
+        {
+            const auto udf = UserDefinedSQLFunctionFactory::instance().tryGet(name);
+            const auto * create_function = udf ? udf->as<ASTCreateSQLFunctionQuery>() : nullptr;
+            const auto * lambda = create_function && create_function->function_core ? create_function->function_core->as<ASTFunction>() : nullptr;
+            if (lambda && isASTLambdaFunction(*lambda) && data.followed_functions.insert(name).second)
+            {
+                const auto parameters = RequiredSourceColumnsMatcher::extractNamesFromLambda(*lambda);
+                visitNested(lambda->arguments->children[1], data, NameSet(parameters.begin(), parameters.end()));
+            }
+        }
+
         static void visit(const ASTIdentifier & identifier, Data & data)
         {
-            /// A column can be qualified with the table, or with the database and the table, and followed by a subcolumn.
             const auto & parts = identifier.name_parts;
+            /// A higher-order function takes a SQL UDF by its name.
+            if (parts.size() == 1 && !data.columns.has(parts[0]) && !data.parameters.contains(parts[0]))
+                visitFunctionBody(parts[0], data);
+
+            /// A column can be qualified with the table, or with the database and the table, and followed by a subcolumn.
             for (size_t qualifier = 0; qualifier < std::min<size_t>(parts.size(), 3) && !data.found; ++qualifier)
             {
                 if ((qualifier == 1 && parts[0] != data.table_id.table_name)
@@ -137,14 +153,7 @@ namespace
                 }
             }
 
-            const auto udf = UserDefinedSQLFunctionFactory::instance().tryGet(name);
-            const auto * create_function = udf ? udf->as<ASTCreateSQLFunctionQuery>() : nullptr;
-            const auto * lambda = create_function && create_function->function_core ? create_function->function_core->as<ASTFunction>() : nullptr;
-            if (lambda && isASTLambdaFunction(*lambda) && data.followed_functions.insert(name).second)
-            {
-                const auto parameters = RequiredSourceColumnsMatcher::extractNamesFromLambda(*lambda);
-                visitNested(lambda->arguments->children[1], data, NameSet(parameters.begin(), parameters.end()));
-            }
+            visitFunctionBody(name, data);
         }
     };
 

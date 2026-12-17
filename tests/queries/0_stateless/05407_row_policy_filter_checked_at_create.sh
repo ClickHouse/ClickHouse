@@ -18,6 +18,9 @@ FPRED="fpred_${CLICKHOUSE_DATABASE}"
 FAPPLY="fapply_${CLICKHOUSE_DATABASE}"
 FOUTER="fouter_${CLICKHOUSE_DATABASE}"
 FUNTUPLE="funtuple_${CLICKHOUSE_DATABASE}"
+FCALL="fcall_${CLICKHOUSE_DATABASE}"
+FCALLOUT="fcallout_${CLICKHOUSE_DATABASE}"
+FPOS="fpos_${CLICKHOUSE_DATABASE}"
 
 $CLICKHOUSE_CLIENT <<EOF
 CREATE TABLE t_src (id UInt64, val String) ENGINE = MergeTree ORDER BY id;
@@ -186,6 +189,22 @@ USE ${CLICKHOUSE_DATABASE};
 SELECT 'udf dictionary', count() FROM t_src;
 DROP ROW POLICY p_udf ON t_src;
 DROP FUNCTION ${FDICT};
+
+-- So is one that passes such a SQL UDF by its name to a higher-order function, also through another UDF or a composition.
+CREATE FUNCTION ${FCALL} AS (i) -> dictGet('d_val', 'val', i) = '3';
+CREATE FUNCTION ${FCALLOUT} AS (a) -> arrayExists(${FCALL}, a);
+CREATE FUNCTION ${FPOS} AS (i) -> i > 2;
+CREATE ROW POLICY p_call ON t_src USING arrayExists(${FPOS}, [nosuch]) TO ALL; -- { serverError UNKNOWN_IDENTIFIER }
+USE default;
+CREATE ROW POLICY p_call ON ${CLICKHOUSE_DATABASE}.t_src USING arrayExists(${FCALL}, [id]) TO ALL;
+ALTER ROW POLICY p_call ON ${CLICKHOUSE_DATABASE}.t_src USING ${FCALLOUT}([id]);
+ALTER ROW POLICY p_call ON ${CLICKHOUSE_DATABASE}.t_src USING arrayExists(${FCALL} | identity, [id]);
+USE ${CLICKHOUSE_DATABASE};
+SELECT 'callable udf dictionary', count() FROM t_src;
+DROP ROW POLICY p_call ON t_src;
+DROP FUNCTION ${FCALLOUT};
+DROP FUNCTION ${FCALL};
+DROP FUNCTION ${FPOS};
 
 -- A parameter of a SQL UDF called as a function is the lambda passed to it, even if a SQL UDF has its name.
 CREATE FUNCTION ${FPASS} AS (${FPRED}, v) -> ${FPRED}(v);
