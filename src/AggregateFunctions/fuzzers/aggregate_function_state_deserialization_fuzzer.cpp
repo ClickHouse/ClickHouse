@@ -255,7 +255,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size)
             {
                 step();
             }
-            catch (...) // NOLINT(bugprone-empty-catch) Ok: a malformed state is rejected with an exception.
+            catch (const Exception &) // NOLINT(bugprone-empty-catch) Ok: a malformed state is rejected with an exception.
             {
             }
         };
@@ -286,9 +286,8 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size)
             attempt([&] { merge_into_new(second, first); });
         }
     }
-    catch (...)
+    catch (const Exception &) // NOLINT(bugprone-empty-catch) Ok: malformed input is rejected with an exception.
     {
-        // Ok
     }
 
     return 0;
