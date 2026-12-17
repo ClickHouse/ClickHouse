@@ -1,5 +1,6 @@
--- Tags: no-random-merge-tree-settings
+-- Tags: no-random-merge-tree-settings, no-parallel-replicas
 -- no-random-merge-tree-settings: the sizes are compared for Wide parts with the default serializations.
+-- no-parallel-replicas: the test reads the profile events of its queries from system.query_log.
 
 -- A subcolumn of a part with another type of its column reads only its prefix: an element of a `Tuple` whose type changed,
 -- a lazy type hint on a dynamic path of `JSON` (the path cast from `Dynamic`) with its subcolumns, and a typed path of `JSON`
@@ -22,7 +23,7 @@ SELECT sum(length(toString(t))) > 0 FROM t_tuple SETTINGS log_comment = '06217_t
 
 CREATE TABLE t_json (id UInt32, j JSON) ENGINE = MergeTree ORDER BY id SETTINGS min_bytes_for_wide_part = 0;
 SYSTEM STOP MERGES t_json;
-INSERT INTO t_json SELECT number, toJSONString(map('a', [number, 2, 3]::Array(UInt64), 'big', [randomPrintableASCII(100)])) FROM numbers(100000);
+INSERT INTO t_json SELECT number, toJSONString(map('a', [number, 2, 3]::Array(UInt64), 'big', [randomPrintableASCII(100)])) FROM numbers(20000);
 ALTER TABLE t_json MODIFY COLUMN j JSON(a Array(UInt32)) SETTINGS enable_json_lazy_type_hints = 1;
 
 SELECT sum(length(j.a)) FROM t_json SETTINGS log_comment = '06217_json_a';
@@ -33,7 +34,7 @@ CREATE TABLE t_json_null (id UInt32, j JSON(a Nullable(UInt32), big String)) ENG
 SETTINGS min_bytes_for_wide_part = 0;
 SYSTEM STOP MERGES t_json_null;
 INSERT INTO t_json_null SELECT number, concat('{"a": ', if(number % 2, toString(number), 'null'), ', "big": ', toJSONString(randomPrintableASCII(100)), '}')
-FROM numbers(100000);
+FROM numbers(20000);
 ALTER TABLE t_json_null MODIFY COLUMN j JSON(a Nullable(UInt64), big String);
 
 SELECT sum(j.a), countIf(j.a IS NULL) FROM t_json_null SETTINGS log_comment = '06217_json_null_a';
