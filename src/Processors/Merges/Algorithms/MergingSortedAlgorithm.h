@@ -68,6 +68,14 @@ private:
     template <typename TSortingQueue>
     Status mergeBatchImpl(TSortingQueue & queue);
 
+    void initializeDefaultQueue();
+    void pushToDefaultQueue(size_t source_num);
+    [[nodiscard]] Status mergeDefault();
+
+    void initializeBatchQueue();
+    void pushToBatchQueue(size_t source_num);
+    [[nodiscard]] Status mergeBatch();
+
     void insertRow(const SortCursorImpl & current);
     void insertRows(const SortCursorImpl & current, size_t num_rows);
     void insertChunk(size_t source_num);
