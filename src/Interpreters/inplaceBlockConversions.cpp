@@ -871,7 +871,7 @@ void ColumnsReadByDefaults::addColumnsReadByDefault(Block & header, const String
         }
     }
 
-    /// The analyzer needs a non-empty block. The placeholder is named like no column and no identifier of the default, so that it binds nothing.
+    /// The analyzer needs a non-empty block; the placeholder must bind no identifier.
     if (!header.columns())
     {
         String placeholder = "_dummy";
