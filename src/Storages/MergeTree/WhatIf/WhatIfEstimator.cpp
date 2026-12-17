@@ -14,6 +14,7 @@
 #include <Parsers/ASTSetQuery.h>
 #include <Interpreters/parseIdentifiersOrStringLiteralsWithSettings.h>
 #include <Interpreters/PreparedSets.h>
+#include <Interpreters/ProcessList.h>
 #include <Processors/QueryPlan/CreatingSetsStep.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
@@ -30,6 +31,7 @@
 #include <Storages/MergeTree/WhatIf/WhatIfFilterAnalysis.h>
 #include <Storages/MergeTree/WhatIf/HypotheticalProjection.h>
 #include <Storages/MergeTree/WhatIf/WhatIfProjectionEstimator.h>
+#include <Storages/MergeTree/WhatIf/WhatIfSampling.h>
 #include <Storages/MergeTree/WhatIf/WhatIfSettings.h>
 #include <Storages/MergeTree/WhatIf/WhatIfStatisticalEstimator.h>
 
@@ -231,6 +233,7 @@ WhatIfCandidateResult evaluateIndex(
     const RangesInDataParts & saved_parts,
     const WhatIfSettings & settings,
     std::vector<UInt8> * surviving_marks,
+    WhatIfScanBudget & budget,
     ContextPtr context)
 {
     const auto & data = read_step->getMergeTreeData();
@@ -343,7 +346,9 @@ WhatIfCandidateResult evaluateIndex(
                 saved_parts,
                 surviving_marks,
                 settings.index_scan_budget_rows,
-                context))
+                budget,
+                context)
+            || budget.count_only)
             return result;
         result.empirical_status = WhatIfCandidateResult::Unsupported;
     }
@@ -367,6 +372,10 @@ WhatIfResult estimateHypotheticalObjects(
     const ASTPtr & select_query, ContextPtr context, const ASTPtr & explain_settings)
 {
     auto settings = WhatIfSettings::fromAST(explain_settings);
+
+    /// a statement in a subquery shares the progress of the outer query
+    const auto process_list_elem = context->getProcessListElement();
+    const ProgressValues read_at_start = process_list_elem ? process_list_elem->getProgressIn() : ProgressValues{};
 
     /// Lock down inner `SETTINGS` so baseline stays deterministic
     auto local_context = Context::createCopy(context);
@@ -535,6 +544,19 @@ WhatIfResult estimateHypotheticalObjects(
 
     const auto & store = context->getHypotheticalObjectStore();
     auto hypo_indexes = store.getForTable(data.getStorageID());
+    const auto hypo_projections = store.getProjectionsForTable(data.getStorageID());
+    WhatIfScanBudget scan_budget;
+    /// the read limits of a query count all its reads, also the ones that build the sets of `IN` subqueries
+    auto count_reads_since = [&](const ProgressValues & before)
+    {
+        if (!process_list_elem)
+            return;
+        const auto read_now = process_list_elem->getProgressIn();
+        scan_budget.rows_read += read_now.read_rows - before.read_rows;
+        scan_budget.bytes_read += read_now.read_bytes - before.read_bytes;
+    };
+    count_reads_since(read_at_start);
+    scan_budget.rows_before = scan_budget.rows_read;
 
     String blanket_not_applicable_reason;
     if (query_with_final)
@@ -543,6 +565,35 @@ WhatIfResult estimateHypotheticalObjects(
     else if (analysis.readFromProjection())
         blanket_not_applicable_reason = "The query is served from projection '"
             + baseline_parts.front().data_part->name + "', so an index on the base table's parts would not be read";
+
+    auto weigh = [&](const HypotheticalProjectionPtr & hypothetical)
+    {
+        const ProgressValues read_before = process_list_elem ? process_list_elem->getProgressIn() : ProgressValues{};
+        /// the optimizer weighs the projection with the settings of the query, not with the ones of the baseline
+        InterpreterSelectQueryAnalyzer interpreter(analyzed_query->clone(), local_context, query_options);
+        interpreter.applyDistributedPlanFallbackIfNeeded();
+        auto weigh_context = interpreter.getContext();
+        auto weigh_plan = std::move(interpreter).extractQueryPlan();
+        for (auto * weigh_read : collectReadSteps(weigh_plan.getRootNode()))
+            if (weigh_read->getMergeTreeData().getStorageID() == data.getStorageID())
+                weigh_read->setHypotheticalProjection(hypothetical);
+        /// the key of the projection can need a set that the baseline did not build
+        optimizeSharingSets(weigh_plan, weigh_context, built_sets);
+        count_reads_since(read_before);
+    };
+
+    /// only the candidates whose estimates would scan as the only candidate share the row limit, so count them before the first scan
+    if (settings.empirical)
+    {
+        WhatIfScanBudget counting = scan_budget;
+        counting.count_only = true;
+        if (blanket_not_applicable_reason.empty())
+            for (const auto & hypothetical : hypo_indexes)
+                evaluateIndex(hypothetical, read_step, analysis, baseline_parts, settings, nullptr, counting, plan_context);
+        for (const auto & hypothetical : hypo_projections)
+            evaluateProjection(hypothetical, read_step, analysis, baseline_parts, settings, weigh, counting, plan_context);
+        scan_budget.candidates = std::max<size_t>(1, counting.scans);
+    }
 
     /// Only track per-candidate surviving marks when a combined row could actually be produced
     const bool want_combined = settings.empirical && blanket_not_applicable_reason.empty()
@@ -573,7 +624,8 @@ WhatIfResult estimateHypotheticalObjects(
         if (want_combined)
             surviving_marks.assign(result.baseline_marks, 0);
         auto index_result = evaluateIndex(
-            hypothetical, read_step, analysis, baseline_parts, settings, want_combined ? &surviving_marks : nullptr, plan_context);
+            hypothetical, read_step, analysis, baseline_parts, settings, want_combined ? &surviving_marks : nullptr, scan_budget,
+            plan_context);
 
         /// push empirically-evaluated candidates in a per-mark survival set we can intersect
         if (want_combined && index_result.status == WhatIfCandidateResult::Applicable && index_result.estimate_source == WhatIfCandidateResult::Empirical)
@@ -631,22 +683,9 @@ WhatIfResult estimateHypotheticalObjects(
         result.candidates.push_back(std::move(combined));
     }
 
-    auto weigh = [&](const HypotheticalProjectionPtr & hypothetical)
-    {
-        /// the optimizer weighs the projection with the settings of the query, not with the ones of the baseline
-        InterpreterSelectQueryAnalyzer interpreter(analyzed_query->clone(), local_context, query_options);
-        interpreter.applyDistributedPlanFallbackIfNeeded();
-        auto weigh_context = interpreter.getContext();
-        auto weigh_plan = std::move(interpreter).extractQueryPlan();
-        for (auto * weigh_read : collectReadSteps(weigh_plan.getRootNode()))
-            if (weigh_read->getMergeTreeData().getStorageID() == data.getStorageID())
-                weigh_read->setHypotheticalProjection(hypothetical);
-        optimizeSharingSets(weigh_plan, weigh_context, built_sets);
-    };
-
-    for (const auto & hypothetical : store.getProjectionsForTable(data.getStorageID()))
+    for (const auto & hypothetical : hypo_projections)
         result.candidates.push_back(
-            evaluateProjection(hypothetical, read_step, analysis, baseline_parts, settings, weigh, plan_context));
+            evaluateProjection(hypothetical, read_step, analysis, baseline_parts, settings, weigh, scan_budget, plan_context));
 
     if (result.candidates.empty())
         appendNoCandidatesRow(result);
