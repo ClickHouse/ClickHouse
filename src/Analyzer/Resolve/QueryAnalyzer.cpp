@@ -9206,7 +9206,8 @@ void QueryAnalyzer::resolveUnion(const QueryTreeNodePtr & union_node, Identifier
 
         /// Every union in WITH RECURSIVE gets here, also one that does not read itself and repeats a column name.
         /// The working table needs unique names, so repeated ones are renamed, and rejected below if it is read.
-        NameSet temporary_table_column_names;
+        UnorderedSetWithMemoryTracking<String> temporary_table_column_names;
+        UnorderedMapWithMemoryTracking<String, size_t> last_suffix_by_name;
         for (auto & column : temporary_table_columns)
         {
             if (temporary_table_column_names.insert(column.name).second)
@@ -9216,7 +9217,7 @@ void QueryAnalyzer::resolveUnion(const QueryTreeNodePtr & union_node, Identifier
                 duplicate_column_name = column.name;
 
             String unique_name;
-            size_t suffix = 0;
+            size_t & suffix = last_suffix_by_name[column.name];
             do
                 unique_name = fmt::format("{}_{}", column.name, ++suffix);
             while (!temporary_table_column_names.insert(unique_name).second);
@@ -9365,8 +9366,12 @@ void QueryAnalyzer::resolveUnion(const QueryTreeNodePtr & union_node, Identifier
         /// Initial resolve with column types from the non-recursive query.
         resolve_recursive_queries_with_current_types();
 
+        /// A union that does not read itself keeps the column types of an ordinary union.
+        bool reads_itself = isStorageUsedInTree(final_temporary_table_storage, union_node.get())
+            || (final_settled_table_storage && isStorageUsedInTree(final_settled_table_storage, union_node.get()));
+
         /// Iteratively widen column types via getLeastSupertype, re-resolving the recursive queries each time.
-        for (size_t step = 0; step < max_widening_steps; ++step)
+        for (size_t step = 0; reads_itself && step < max_widening_steps; ++step)
         {
             bool types_changed = false;
             for (size_t i = 1; i < queries_nodes.size(); ++i)

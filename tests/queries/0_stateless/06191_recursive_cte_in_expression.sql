@@ -53,6 +53,17 @@ WITH RECURSIVE pairs AS (SELECT 1, 1 UNION ALL SELECT 3, 3)
 SELECT (3, 3) IN pairs, (3, 3) IN (SELECT * FROM pairs), (2, 2) IN pairs;
 WITH RECURSIVE pairs AS (SELECT 1, 1 UNION ALL SELECT 3, 3)
 SELECT * FROM pairs ORDER BY ALL;
+WITH RECURSIVE p AS (SELECT 5 AS `1_1`, 1, 1 UNION ALL SELECT 5, 1, 1)
+SELECT (5, 1, 1) IN p, (5, 1, 2) IN p;
+
+-- A union that does not read itself keeps the column types of an ordinary union.
+WITH RECURSIVE
+    seq AS (
+        SELECT toUInt64(1) AS n
+        UNION ALL SELECT n + 1 FROM seq WHERE n < 3
+    ),
+    choices AS (SELECT toUInt64(1) UNION ALL SELECT 1.5)
+SELECT n FROM seq WHERE n IN choices ORDER BY n;
 
 WITH RECURSIVE r AS (SELECT 1 AS n, 1 AS n UNION ALL SELECT n + 1, n + 1 FROM r WHERE n < 5)
 SELECT * FROM r; -- { serverError ILLEGAL_COLUMN }
