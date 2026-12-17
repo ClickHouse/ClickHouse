@@ -79,7 +79,13 @@ ColumnsOfTable followColumns(const ActionsDAG & dag, const ColumnsOfTable & colu
                 if (!source)
                     return nullptr;
 
-                if (node.function_base->isCostlyPerValue())
+                /// The constants are given with their values: the cost of a function may depend on them.
+                ColumnsWithTypeAndName arguments;
+                arguments.reserve(node.children.size());
+                for (const auto * child : node.children)
+                    arguments.emplace_back(child->column && isColumnConst(*child->column) ? child->column : nullptr, child->result_type, child->result_name);
+
+                if (node.function_base->isCostlyPerValue(arguments))
                     addUse(uses, *source, StringDeduplicationUse::CostlyFunction);
 
                 /// A result of a small fixed size is not kept with the repeated rows, see `isLazyReplicationUseful`.

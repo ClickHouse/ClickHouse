@@ -182,15 +182,18 @@ private:
     /// The same while it is not known yet if the column deduplicates well, see `StringDeduplicationStats::isEvaluated`.
     static constexpr size_t MAX_BATCH_SIZE_BEFORE_EVALUATION = 4096;
 
+    /// `sizes_are_inline` tells that `read_size` reads the size of a value from the stream, where it is
+    /// in front of the value: then the values cannot be skipped several at once.
     template <typename SizeReader>
-    void deserializeImpl(ColumnReplicated & column, ReadBuffer & istr, size_t limit, SizeReader && read_size);
+    void deserializeImpl(ColumnReplicated & column, ReadBuffer & istr, size_t limit, SizeReader && read_size, bool sizes_are_inline);
 
     /// Returns the number of values read, which is less than the limit only at the end of the stream.
     /// `needed` has a byte for each of the `limit` values (zero if the value is to be skipped), or is nullptr
     /// if all of them are needed. With `skip_all` none is.
     template <typename SizeReader>
     size_t deserializeBatch(
-        ColumnReplicated & column, ReadBuffer & istr, size_t limit, SizeReader & read_size, const UInt8 * needed, bool skip_all);
+        ColumnReplicated & column, ReadBuffer & istr, size_t limit, SizeReader & read_size, bool sizes_are_inline,
+        const UInt8 * needed, bool skip_all);
 
     struct Cell
     {

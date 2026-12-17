@@ -292,8 +292,10 @@ public:
       * that value with another one: it matches a regular expression, parses a document, and so on.
       * It is worth then to calculate the function once for the values that repeat, even if the repeated
       * values have to be found first (see the setting `deduplicate_strings_on_read`).
+      * The arguments are given with their columns if they are constants: the cost may depend on them,
+      * e.g. a regular expression that is a literal is searched for, which is cheap.
       */
-    virtual bool isCostlyPerValue() const { return false; }
+    virtual bool isCostlyPerValue(const ColumnsWithTypeAndName & /*arguments*/) const { return false; }
 
     /** Returns true if this is a spatial predicate for which bbox-disjoint pruning is safe.
       * Specifically: if the bounding boxes of the geometry arguments are disjoint,
@@ -843,7 +845,7 @@ public:
     /// See `IFunctionBase::isExpensive`.
     [[nodiscard]] virtual bool isExpensive() const { return false; }
     /// See `IFunctionBase::isCostlyPerValue`.
-    [[nodiscard]] virtual bool isCostlyPerValue() const { return false; }
+    [[nodiscard]] virtual bool isCostlyPerValue(const ColumnsWithTypeAndName & /*arguments*/) const { return false; }
     [[nodiscard]] virtual bool isSpatialPredicate() const { return false; }
     /// See IFunctionBase::isBooleanValued.
     [[nodiscard]] virtual bool isBooleanValued() const { return false; }

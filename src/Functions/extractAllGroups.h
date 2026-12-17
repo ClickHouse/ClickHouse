@@ -72,7 +72,10 @@ public:
 
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
-    [[nodiscard]] bool isCostlyPerValue() const override { return true; }
+    [[nodiscard]] bool isCostlyPerValue(const ColumnsWithTypeAndName & arguments) const override
+    {
+        return Regexps::isCostlyPerValue(arguments, 1, /*searches_required_substring=*/ false);
+    }
 
     [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
     [[nodiscard]] ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {1}; }

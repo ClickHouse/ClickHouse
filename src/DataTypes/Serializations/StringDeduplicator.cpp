@@ -159,7 +159,8 @@ ALWAYS_INLINE bool equalBytes(const char * lhs, const char * rhs, size_t size)
 }
 
 template <typename SizeReader>
-void StringDeduplicator::deserializeImpl(ColumnReplicated & column, ReadBuffer & istr, size_t limit, SizeReader && read_size)
+void StringDeduplicator::deserializeImpl(
+    ColumnReplicated & column, ReadBuffer & istr, size_t limit, SizeReader && read_size, bool sizes_are_inline)
 {
     if (column.empty() || current_column != &column || current_column_rows != column.size())
     {
@@ -181,7 +182,7 @@ void StringDeduplicator::deserializeImpl(ColumnReplicated & column, ReadBuffer &
         if (rows_filter.data && first_row + batch_limit <= rows_filter.size)
             needed = rows_filter.data + first_row;
 
-        const size_t num_values = deserializeBatch(column, istr, batch_limit, read_size, needed, rows_filter.skip_all);
+        const size_t num_values = deserializeBatch(column, istr, batch_limit, read_size, sizes_are_inline, needed, rows_filter.skip_all);
         if (num_values < batch_limit)
             break;
         limit -= num_values;
@@ -190,7 +191,8 @@ void StringDeduplicator::deserializeImpl(ColumnReplicated & column, ReadBuffer &
 
 template <typename SizeReader>
 size_t StringDeduplicator::deserializeBatch(
-    ColumnReplicated & column, ReadBuffer & istr, size_t limit, SizeReader & read_size, const UInt8 * needed, bool skip_all)
+    ColumnReplicated & column, ReadBuffer & istr, size_t limit, SizeReader & read_size, bool sizes_are_inline,
+    const UInt8 * needed, bool skip_all)
 {
     auto & nested = assert_cast<ColumnString &>(*column.getNestedColumn());
     ColumnString::Chars & chars = nested.getChars();
@@ -227,6 +229,10 @@ size_t StringDeduplicator::deserializeBatch(
 
     /// The total size of the values, the ones that are not stored too.
     size_t total_bytes = 0;
+
+    /// The bytes of the values that are skipped and are not passed in the stream yet: the values that follow
+    /// one another are skipped at once, which is cheaper than to pass every one of them.
+    size_t bytes_to_skip = 0;
 
     /// The row of the nested column that holds the previous value. Checking it first is cheaper
     /// than the table and catches the runs of equal values, which are frequent in sorted data.
@@ -266,7 +272,10 @@ size_t StringDeduplicator::deserializeBatch(
 
             if (skip_all || (needed && !needed[num_values]))
             {
-                istr.ignore(size);
+                if (sizes_are_inline)
+                    istr.ignore(size);
+                else
+                    bytes_to_skip += size;
 
                 if (unlikely(placeholder_row == NO_ROW))
                 {
@@ -282,6 +291,12 @@ size_t StringDeduplicator::deserializeBatch(
                 indexes[num_values] = static_cast<UInt32>(placeholder_row);
                 ++num_skipped;
                 continue;
+            }
+
+            if (bytes_to_skip)
+            {
+                istr.ignore(bytes_to_skip);
+                bytes_to_skip = 0;
             }
 
             /// Make room for the value even if it is not going to be stored: a value that is not
@@ -382,6 +397,9 @@ size_t StringDeduplicator::deserializeBatch(
                 prev_size = size;
             }
         }
+
+        if (bytes_to_skip)
+            istr.ignore(bytes_to_skip);
     }
     catch (...)
     {
@@ -436,7 +454,7 @@ void StringDeduplicator::deserializeWithInlineSizes(ColumnReplicated & column, R
             return false;
         readVarUInt(size, istr);
         return true;
-    });
+    }, /*sizes_are_inline=*/ true);
 }
 
 void StringDeduplicator::deserializeWithKnownSizes(ColumnReplicated & column, ReadBuffer & istr, const UInt64 * sizes, size_t num_values)
@@ -446,7 +464,7 @@ void StringDeduplicator::deserializeWithKnownSizes(ColumnReplicated & column, Re
         size = *sizes;
         ++sizes;
         return true;
-    });
+    }, /*sizes_are_inline=*/ false);
 }
 
 }

@@ -2,12 +2,12 @@
 21617
 21617
 21617
-VALUE-0	2703
-VALUE-1	2703
-VALUE-10	2703
-VALUE-0	2703
-VALUE-1	2703
-VALUE-10	2703
+V-0	2703
+V-1	2703
+V-10	2703
+V-0	2703
+V-1	2703
+V-10	2703
 value_0	2703
 value_1	2703
 value_10	2703
@@ -34,6 +34,10 @@ value_0	1	1351
 value_1	0	1351
 335334745360974024	27023
 335334745360974024	27023
+21617
+21617
+372970
+372970
 21617
 21617
 217
@@ -48,6 +52,8 @@ only_distinct_column	all values are looked up	0
 only_limit_by_column	all values are looked up	0
 one_of_keys	no values are looked up	0
 cheap_function	no values are looked up	0
+pattern_with_literal	no values are looked up	0
+pattern_is_literal	no values are looked up	0
 function_of_two_columns	no values are looked up	0
 no_use	no values are looked up	0
 no_use_unconditionally	all values are looked up	0

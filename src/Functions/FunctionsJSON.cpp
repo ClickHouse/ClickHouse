@@ -813,7 +813,7 @@ public:
     bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
     /// The document is parsed for every value.
-    bool isCostlyPerValue() const override { return true; }
+    bool isCostlyPerValue(const ColumnsWithTypeAndName & /*arguments*/) const override { return true; }
 
     ExecutableFunctionPtr prepare(const ColumnsWithTypeAndName &) const override
     {

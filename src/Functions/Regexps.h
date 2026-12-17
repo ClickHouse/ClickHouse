@@ -7,8 +7,12 @@
 #include <string>
 #include <utility>
 #include <vector>
+#include <Columns/ColumnConst.h>
 #include <Common/Exception.h>
 #include <Common/OptimizedRegularExpression.h>
+#include <Common/assert_cast.h>
+#include <Core/ColumnsWithTypeAndName.h>
+#include <DataTypes/IDataType.h>
 #include <Common/PODArray_fwd.h>
 #include <Common/ProfileEvents.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -45,6 +49,45 @@ namespace Regexps
 {
 
 using RegexpPtr = std::shared_ptr<OptimizedRegularExpression>;
+
+/** Whether a function that matches the values of a column with the pattern does much more work on a value
+  * than it takes to compare the value with another one (see `IFunctionBase::isCostlyPerValue`).
+  * `pattern_argument` is the number of the argument with the pattern.
+  * `searches_required_substring` tells that the function first searches the values for a substring that every
+  * match contains, and runs the regular expression only on the values that have it (`OptimizedRegularExpression`):
+  * that is cheap, unlike the regular expression itself.
+  */
+inline bool isCostlyPerValue(const ColumnsWithTypeAndName & arguments, size_t pattern_argument, bool searches_required_substring)
+{
+    /// A pattern that is not a constant is prepared for every row.
+    if (pattern_argument >= arguments.size())
+        return true;
+
+    const auto & pattern_column = arguments[pattern_argument].column;
+    if (!pattern_column || !isColumnConst(*pattern_column) || !isString(arguments[pattern_argument].type))
+        return true;
+
+    const String pattern = assert_cast<const ColumnConst &>(*pattern_column).getValue<String>();
+    const auto analysis = OptimizedRegularExpression::analyze(pattern);
+
+    /// A literal is searched for or compared with, not matched.
+    if (analysis.is_trivial || analysis.match_kind != RegexpMatchKind::General)
+        return false;
+
+    /// There is nothing to search the values for first, so the regular expression runs on every value.
+    if (analysis.required_substring.empty())
+        return true;
+
+    /// A pattern anchored to the beginning of a value is tried on every value that begins with its literal,
+    /// and the values usually do: such a pattern describes what the values of the column look like
+    /// (e.g. it takes a URL apart).
+    if (pattern.starts_with('^'))
+        return true;
+
+    /// Otherwise the values that do not have the literal are passed quickly: by the function itself,
+    /// or by `re2`, which skips to the literal that a pattern starts with (but not to one in the middle of it).
+    return !searches_required_substring && !analysis.required_substring_is_prefix;
+}
 
 template <bool like, bool similar_to, bool no_capture, bool case_insensitive>
 inline OptimizedRegularExpression createRegexp(const String & pattern)

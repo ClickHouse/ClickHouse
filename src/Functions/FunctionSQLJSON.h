@@ -511,7 +511,7 @@ public:
     [[nodiscard]] ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {1}; }
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
     /// The document is parsed for every value.
-    [[nodiscard]] bool isCostlyPerValue() const override { return true; }
+    [[nodiscard]] bool isCostlyPerValue(const ColumnsWithTypeAndName & /*arguments*/) const override { return true; }
 
     /// Documentation-only — `JSON_*` functions take a JSON `String` plus a
     /// const-`String` JSONPath; the result-type varies by `Impl` (delegated

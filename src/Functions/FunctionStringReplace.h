@@ -48,10 +48,10 @@ public:
 
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
-    [[nodiscard]] bool isCostlyPerValue() const override
+    [[nodiscard]] bool isCostlyPerValue(const ColumnsWithTypeAndName & arguments) const override
     {
-        if constexpr (requires { Impl::is_costly_per_value; })
-            return Impl::is_costly_per_value;
+        if constexpr (requires { Impl::isCostlyPerValue(arguments); })
+            return Impl::isCostlyPerValue(arguments);
         else
             return false;
     }

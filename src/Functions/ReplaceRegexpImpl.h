@@ -62,7 +62,12 @@ template <typename Name, ReplaceRegexpTraits replace>
 struct ReplaceRegexpImpl
 {
     static constexpr auto name = Name::name;
-    static constexpr bool is_costly_per_value = true;
+
+    /// See `IFunctionBase::isCostlyPerValue`. The pattern is the second argument, and it is given to `re2` as it is.
+    static bool isCostlyPerValue(const ColumnsWithTypeAndName & arguments)
+    {
+        return Regexps::isCostlyPerValue(arguments, 1, /*searches_required_substring=*/ false);
+    }
 
     struct Instruction
     {
