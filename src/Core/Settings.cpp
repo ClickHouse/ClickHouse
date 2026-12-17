@@ -2855,7 +2855,7 @@ Possible values:
 - 1 — Formatted queries are logged in the system table.
 )", 0) \
     DECLARE(Bool, normalize_queries_in_logs, false, R"(
-Replaces the literals in the text of a query written to the logs with `?`, as the [`normalizeQueryKeepNames`](/reference/functions/regular-functions/other-functions#normalizeQueryKeepNames) function does. The values written in a query and the values of its query parameters are then not stored.
+Replaces the literals in the text of a query written to the logs with `?`, as the [`normalizeQueryKeepNames`](/reference/functions/regular-functions/other-functions#normalizeQueryKeepNames) function does. The values written in a query and the values of its query parameters are then not stored in these texts, and no query plan is stored in the `query_plan` column of `system.query_log` ([`log_query_plans`](/reference/settings/session-settings/log-query#log_query_plans)), since a plan holds the constants of the query.
 
 It takes effect when the server setting [`normalize_queries_in_logs_mode`](/reference/settings/server-settings/settings/other#normalize_queries_in_logs_mode) is `per_query`. With `true`, the texts of all queries are normalized. With `false`, the default, this setting is ignored.
 

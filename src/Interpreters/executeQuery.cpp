@@ -3920,7 +3920,7 @@ static BlockIO executeQueryImpl(
                     context->setQueryMetadataCache(query_metadata_cache);
                 }
 
-                if (QueryPlanLogCapture::canCapturePlan(context, out_ast, query, internal))
+                if (QueryPlanLogCapture::canCapturePlan(context, out_ast, query, internal, normalize_queries_in_logs))
                     context->enablePlanLogCapture(QueryPlanLogCapture::collectedStatisticsFromSettings(settings));
 
                 if (out_ast)

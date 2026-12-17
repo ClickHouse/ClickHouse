@@ -30,7 +30,7 @@ done
 # 2: system.processes
 for v in 0 1; do
     ${CLICKHOUSE_CLIENT} --normalize_queries_in_logs=$v \
-        --query "SELECT countSubstrings(query, 'proc_secret') FROM system.processes WHERE query_id = queryID()"
+        --query "SELECT countSubstrings(query, 'proc_secret'), startsWith(query, 'SELECT countSubstrings(query, ') FROM system.processes WHERE query_id = queryID()"
 done
 
 # 3: the SETTINGS clause, the transport and the constraints
@@ -118,12 +118,32 @@ for v in 0 1; do
     ${CLICKHOUSE_CLIENT} --query_id="${q}c11_esc_$v" --normalize_queries_in_logs=$v --query 'SELECT 1 AS "`a\\x`" FORMAT Null'
 done
 
+# 12: flushes of asynchronous inserts
+for v in 0 1; do
+    sql "CREATE TABLE ${db}.async_$v (x UInt8) ENGINE = MergeTree ORDER BY x"
+    http "query_id=${q}c12_$v&async_insert=1&wait_for_async_insert=1&async_insert_use_adaptive_busy_timeout=0&async_insert_busy_timeout_ms=1&normalize_queries_in_logs=$v" \
+        "INSERT INTO ${db}.async_$v SETTINGS log_comment = 'async_secret' VALUES (1)"
+done
+
+# 13: query plans in system.query_log
+for v in 0 1; do
+    ${CLICKHOUSE_CLIENT} --query_id="${q}c13_$v" --normalize_queries_in_logs=$v --log_query_plans=1 --log_query_plans_probability=1 \
+        --query "SELECT count() FROM numbers(10) WHERE toString(number) != 'plan_secret' FORMAT Null"
+done
+
+function flush_row()
+{
+    echo "(SELECT * FROM system.query_log WHERE event_date >= yesterday() AND type = 'QueryFinish' AND query_kind = 'AsyncInsertFlush'
+        AND initial_query_id = (SELECT flush_query_id FROM system.asynchronous_insert_log WHERE event_date >= yesterday() AND query_id = '${q}$1'))"
+}
+
 # The query_log row of an HTTP query is written after its response is sent.
 http_ids="'${q}c3a', '${q}c3b', '${q}c3d1', '${q}c3d0', '${q}c3e_0', '${q}c3e_1', '${q}c4a_0', '${q}c4a_1', '${q}c4b', '${q}c4c', '${q}c6_0', '${q}c6_1'"
 for _ in {1..120}; do
-    sql "SYSTEM FLUSH LOGS query_log, query_thread_log, text_log"
+    sql "SYSTEM FLUSH LOGS query_log, query_thread_log, text_log, asynchronous_insert_log"
     logged=$(sql "SELECT uniqExact(query_id) = 12 AND (SELECT uniqExact(initial_query_id) FROM system.query_log WHERE event_date >= yesterday()
         AND initial_query_id IN ('${q}c4a_0', '${q}c4a_1', '${q}c4b', '${q}c4c') AND is_initial_query = 0 AND type = 'QueryFinish' AND query_kind = 'Select') = 4
+        AND (SELECT count() FROM $(flush_row c12_0)) = 1 AND (SELECT count() FROM $(flush_row c12_1)) = 1
         FROM system.query_log WHERE event_date >= yesterday() AND current_database = currentDatabase() AND query_id IN (${http_ids})
         AND type IN ('QueryFinish', 'ExceptionBeforeStart')")
     [ "$logged" = 1 ] && break
@@ -151,12 +171,13 @@ function text_log_lines()
 
 echo '-- 1'
 sql "SELECT query LIKE '%lit_secret%' AND query LIKE '%271828%' AND query LIKE '%param_secret%', formatted_query LIKE '%lit_secret%' FROM $(row c1_0)"
-sql "SELECT query LIKE '%secret%' OR query LIKE '%271828%', formatted_query LIKE '%secret%' OR formatted_query LIKE '%271828%', query FROM $(row c1_1)"
+sql "SELECT query LIKE '%secret%' OR query LIKE '%271828%', formatted_query LIKE '%secret%' OR formatted_query LIKE '%271828%', query, formatted_query FROM $(row c1_1)"
 sql "SELECT uniqExact(normalized_query_hash) FROM system.query_log WHERE event_date >= yesterday() AND query_id IN ('${q}c1_0', '${q}c1_1') AND type = 'QueryFinish'"
-sql "SELECT count() > 0, countIf(query LIKE '%secret%' OR query LIKE '%271828%'), countIf(normalized_query_hash != (SELECT normalized_query_hash FROM $(row c1_1)))
-    FROM system.query_thread_log WHERE event_date >= yesterday() AND query_id = '${q}c1_1'"
+sql "SELECT count() > 0, countIf(query LIKE '%secret%' OR query LIKE '%271828%'), countIf(normalized_query_hash != (SELECT normalized_query_hash FROM $(row c1_1))),
+    countIf(query != (SELECT query FROM $(row c1_1))) FROM system.query_thread_log WHERE event_date >= yesterday() AND query_id = '${q}c1_1'"
 sql "SELECT countIf(message LIKE '%lit_secret%') > 0 FROM $(text_log_lines "${q}c1_0")"
-sql "SELECT count() > 0, countIf(message LIKE '%secret%' OR message LIKE '%271828%') FROM $(text_log_lines "${q}c1_1")"
+sql "SELECT count() > 0, countIf(message LIKE '%secret%' OR message LIKE '%271828%'), countIf(position(message, (SELECT query FROM $(row c1_1))) > 0) > 0
+    FROM $(text_log_lines "${q}c1_1")"
 
 echo '-- 3'
 sql "SELECT query LIKE '%off_secret%', formatted_query LIKE '%off_secret%' FROM $(row c3a)"
@@ -200,6 +221,7 @@ for c in c9a c9b_on c9b_const c9c c9d c9e c9f c9g; do
     sql "SELECT '$c', count(), countIf(query LIKE '%body_%_secret%') FROM system.query_log WHERE event_date >= yesterday()
         AND initial_query_id = '${q}$c' AND is_initial_query = 0 AND type = 'QueryFinish'"
 done
+sql "SELECT query FROM system.query_log WHERE event_date >= yesterday() AND initial_query_id = '${q}c9a' AND is_initial_query = 0 AND type = 'QueryFinish'"
 
 echo '-- 11'
 sql "SELECT query LIKE '%q_secret%' FROM $(row c11_0)"
@@ -208,7 +230,17 @@ sql "SELECT query FROM $(row c11_unicode)"
 sql "SELECT type FROM $(row c11_esc_0)"
 sql "SELECT type, query FROM $(row c11_esc_1)"
 
+echo '-- 12'
+for v in 0 1; do
+    sql "SELECT query LIKE '%async_secret%', startsWith(query, 'INSERT INTO') FROM $(flush_row c12_$v)"
+done
+
+echo '-- 13'
+sql "SELECT position(toJSONString(query_plan), 'plan_secret') > 0 FROM $(row c13_0)"
+sql "SELECT toJSONString(query_plan) FROM $(row c13_1)"
+
 sql "DROP VIEW ${db}.v_on, ${db}.v_const, ${db}.v_off, ${db}.v_clause, ${db}.mv_on, ${db}.mv_off"
+sql "DROP TABLE ${db}.async_0, ${db}.async_1"
 sql "DROP USER ${u_on}, ${u_const}, ${u_off}"
 
 echo '-- 10'
