@@ -145,6 +145,14 @@ public:
 
     void resolveConstantExpression(QueryTreeNodePtr & node, const TableExpressionNodePtr & table_expression, ContextPtr context);
 
+    /// the aggregate function name the analyzer uses for a written name
+    static std::string rewriteAggregateFunctionNameIfNeeded(
+        const std::string & aggregate_function_name,
+        NullsAction action,
+        const DataTypes & argument_types,
+        const Array & parameters,
+        const ContextPtr & context);
+
 private:
     /// Utility functions
 
@@ -186,20 +194,21 @@ private:
 
     void checkDuplicateTableNamesOrAliasForPasteJoin(const JoinNode & join_node, IdentifierResolveScope & scope) const;
 
-    static std::pair<bool, UInt64> recursivelyCollectMaxOrdinaryExpressions(QueryTreeNodePtr & node, QueryTreeNodes & into);
+    /// `referenced_lambda_arguments`: arguments of the lambdas outside the sub-expression whose
+    /// parameters it references. While it is non-empty, the sub-expression is not a valid GROUP BY key.
+    struct MaxOrdinaryExpressionsResult
+    {
+        bool has_aggregate = false;
+        std::unordered_set<const IQueryTreeNode *> referenced_lambda_arguments;
+        UInt64 pushed_children = 0;
+    };
+    static MaxOrdinaryExpressionsResult recursivelyCollectMaxOrdinaryExpressions(QueryTreeNodePtr & node, QueryTreeNodes & into);
 
     static void expandGroupByAll(QueryNode & query_tree_node_typed);
 
     void expandOrderByAll(QueryNode & query_tree_node_typed, const Settings & settings);
 
     static void expandLimitByAll(QueryNode & query_tree_node_typed);
-
-    static std::string rewriteAggregateFunctionNameIfNeeded(
-        const std::string & aggregate_function_name,
-        NullsAction action,
-        const DataTypes & argument_types,
-        const Array & parameters,
-        const ContextPtr & context);
 
     static std::optional<JoinTableSide> getColumnSideFromJoinTree(const QueryTreeNodePtr & resolved_identifier, const JoinNode & join_node);
 

@@ -5,6 +5,7 @@
 #include <Backups/BackupCoordinationStage.h>
 #include <Common/ZooKeeper/Common.h>
 #include <Common/ZooKeeper/KeeperException.h>
+#include <Common/FailPoint.h>
 #include <Common/escapeForFileName.h>
 #include <Functions/UserDefined/UserDefinedSQLObjectType.h>
 #include <Common/Scheduler/Workload/IWorkloadEntityStorage.h>
@@ -22,7 +23,13 @@ namespace DB
 
 namespace ErrorCodes
 {
+    extern const int FAULT_INJECTED;
     extern const int LOGICAL_ERROR;
+}
+
+namespace FailPoints
+{
+    extern const char backup_coordination_fail_reading_file_infos[];
 }
 
 namespace
@@ -226,7 +233,7 @@ BackupCoordinationOnCluster::BackupCoordinationOnCluster(
 {
     /// If the current host isn't the initiator then there are other hosts working on this backup (at least the initiator itself).
     if (current_host != kInitiator)
-        setBackupQueryIsSentToOtherHosts();
+        setQueryIsSentToOtherHosts();
 }
 
 BackupCoordinationOnCluster::~BackupCoordinationOnCluster() = default;
@@ -252,6 +259,7 @@ void BackupCoordinationOnCluster::createRootNodes()
         zk->createIfNotExists(zookeeper_path + "/repl_sql_objects", "");
         zk->createIfNotExists(zookeeper_path + "/repl_workload_entities", "");
         zk->createIfNotExists(zookeeper_path + "/repl_named_collections", "");
+        zk->createIfNotExists(zookeeper_path + "/repl_sql_defined_handlers", "");
         zk->createIfNotExists(zookeeper_path + "/keeper_map_tables", "");
         zk->createIfNotExists(zookeeper_path + "/rocksdb_tables", "");
         zk->createIfNotExists(zookeeper_path + "/file_infos", "");
@@ -259,12 +267,12 @@ void BackupCoordinationOnCluster::createRootNodes()
     });
 }
 
-void BackupCoordinationOnCluster::setBackupQueryIsSentToOtherHosts()
+void BackupCoordinationOnCluster::setQueryIsSentToOtherHosts()
 {
     stage_sync.setQueryIsSentToOtherHosts();
 }
 
-bool BackupCoordinationOnCluster::isBackupQuerySentToOtherHosts() const
+bool BackupCoordinationOnCluster::isQuerySentToOtherHosts() const
 {
     return stage_sync.isQuerySentToOtherHosts();
 }
@@ -753,6 +761,11 @@ bool BackupCoordinationOnCluster::doesInitiatorTakeNamedCollectionsExportDecisio
     return stage_sync.doesInitiatorTakeNamedCollectionsAccessDecisions();
 }
 
+bool BackupCoordinationOnCluster::doesInitiatorSupportBlobsListContainer() const
+{
+    return stage_sync.doesInitiatorSupportBlobsListContainer();
+}
+
 void BackupCoordinationOnCluster::prepareReplicatedNamedCollections() const
 {
     if (replicated_named_collections)
@@ -776,6 +789,55 @@ void BackupCoordinationOnCluster::prepareReplicatedNamedCollections() const
     replicated_named_collections.emplace();
     for (auto & directory : directories_for_named_collections)
         replicated_named_collections->addDirectory(std::move(directory));
+}
+
+void BackupCoordinationOnCluster::addReplicatedSQLDefinedHandlersDir(const String & replication_id, const String & dir_path)
+{
+    {
+        std::lock_guard lock{replicated_sql_defined_handlers_mutex};
+        if (replicated_sql_defined_handlers)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "`addReplicatedSQLDefinedHandlersDir` must not be called after preparing");
+    }
+
+    auto component_guard = Coordination::setCurrentComponent("BackupCoordinationOnCluster::addReplicatedSQLDefinedHandlersDir");
+    createNodeOfCurrentHost(
+        zookeeper_path + "/repl_sql_defined_handlers",
+        {escapeForFileName(replication_id)},
+        dir_path,
+        "addReplicatedSQLDefinedHandlersDir");
+}
+
+Strings BackupCoordinationOnCluster::getReplicatedSQLDefinedHandlersDirs(const String & replication_id) const
+{
+    auto component_guard = Coordination::setCurrentComponent("BackupCoordinationOnCluster::getReplicatedSQLDefinedHandlersDirs");
+    std::lock_guard lock{replicated_sql_defined_handlers_mutex};
+    prepareReplicatedSQLDefinedHandlers();
+    return replicated_sql_defined_handlers->getDirectories(replication_id, current_host);
+}
+
+void BackupCoordinationOnCluster::prepareReplicatedSQLDefinedHandlers() const
+{
+    if (replicated_sql_defined_handlers)
+        return;
+
+    std::vector<BackupCoordinationReplicatedDirectories<String>::DirectoryPath> directories_for_handlers;
+    with_retries.retryLoop("prepareReplicatedSQLDefinedHandlers",
+        [&](const WithRetries::FaultyKeeper & zk)
+    {
+        directories_for_handlers.clear();
+
+        String path = zookeeper_path + "/repl_sql_defined_handlers";
+        for (const String & escaped_replication_id : zk->getChildren(path))
+        {
+            String replication_id = unescapeForFileName(escaped_replication_id);
+            String handlers_path = path + "/" + escaped_replication_id;
+            readDirectoriesOfHosts(zk, handlers_path, replication_id, directories_for_handlers);
+        }
+    });
+
+    replicated_sql_defined_handlers.emplace();
+    for (auto & directory : directories_for_handlers)
+        replicated_sql_defined_handlers->addDirectory(std::move(directory));
 }
 
 void BackupCoordinationOnCluster::addKeeperMapTable(const String & table_zookeeper_root_path, const String & table_id, const String & data_path_in_backup)
@@ -993,8 +1055,6 @@ void BackupCoordinationOnCluster::prepareFileInfos() const
     if (file_infos)
         return;
 
-    file_infos.emplace(BackupCoordinationFileInfos::Config{plain_backup, data_file_name_gen, data_file_name_prefix_length});
-
     Strings hosts_with_file_infos;
     with_retries.retryLoop("prepareFileInfos::get_hosts",
         [&](const WithRetries::FaultyKeeper & zk)
@@ -1002,12 +1062,25 @@ void BackupCoordinationOnCluster::prepareFileInfos() const
         hosts_with_file_infos = zk->getChildren(zookeeper_path + "/file_infos");
     });
 
+    /// Only on the initiator, which reads the infos after the data files are written: a `ONCE` failpoint is consumed by the first host to reach it.
+    if (current_host == kInitiator)
+    {
+        fiu_do_on(FailPoints::backup_coordination_fail_reading_file_infos,
+        {
+            throw Exception(ErrorCodes::FAULT_INJECTED, "Failpoint backup_coordination_fail_reading_file_infos is triggered");
+        });
+    }
+
+    /// The infos are kept only when all of them are read: after a failure the next call reads them again.
+    /// The cleanup of the backup lists the files to remove through them (see `BackupImpl::tryRemoveAllFiles`).
+    BackupCoordinationFileInfos new_file_infos{BackupCoordinationFileInfos::Config{plain_backup, data_file_name_gen, data_file_name_prefix_length}};
     for (const String & host : hosts_with_file_infos)
     {
         String file_infos_str = deserializeFromMultipleZooKeeperNodes(zookeeper_path + "/file_infos/" + host, "prepareFileInfos");
         auto deserialized_file_infos = FileInfos::deserialize(file_infos_str).file_infos;
-        file_infos->addFileInfos(std::move(deserialized_file_infos), host);
+        new_file_infos.addFileInfos(std::move(deserialized_file_infos), host);
     }
+    file_infos.emplace(std::move(new_file_infos));
 }
 
 bool BackupCoordinationOnCluster::startWritingFile(size_t data_file_index)

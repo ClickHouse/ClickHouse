@@ -21,13 +21,13 @@ doc_type: 'reference'
 
 ### Date/DateTime {#datedatetime}
 
-ClickHouse Go client는 `Date`, `Date32`, `DateTime`, `DateTime64` 날짜/날짜-시간 타입을 지원합니다. Date는 `2006-01-02` 포맷의 문자열로 삽입하거나 네이티브 Go `time.Time{}` 또는 `sql.NullTime`을 사용해 삽입할 수 있습니다. DateTime도 마찬가지로 후자의 타입을 지원하지만, 문자열은 선택적 시간대 오프셋(예: `2006-01-02 15:04:05 +08:00`)과 함께 `2006-01-02 15:04:05` 포맷으로 전달해야 합니다. `time.Time{}`와 `sql.NullTime`은 읽기 시점에도 지원되며, `sql.Scanner` interface를 구현한 모든 타입도 지원됩니다.
+ClickHouse Go Client는 `Date`, `Date32`, `DateTime`, `DateTime64` 날짜/날짜-시간 타입을 지원합니다. Date는 `2006-01-02` 포맷의 문자열로 삽입하거나 네이티브 Go `time.Time{}` 또는 `sql.NullTime`을 사용해 삽입할 수 있습니다. DateTime도 마찬가지로 후자의 타입을 지원하지만, 문자열은 선택적 시간대 오프셋(예: `2006-01-02 15:04:05 +08:00`)과 함께 `2006-01-02 15:04:05` 포맷으로 전달해야 합니다. `time.Time{}`와 `sql.NullTime`은 읽기 시점에도 지원되며, `sql.Scanner` 인터페이스를 구현한 모든 타입도 지원됩니다.
 
 시간대 정보 처리 방식은 ClickHouse 타입과 값이 삽입되는지 읽히는지에 따라 달라집니다.
 
 * **DateTime/DateTime64**
   * **삽입** 시 값은 UNIX timestamp 포맷으로 ClickHouse에 전송됩니다. 시간대가 지정되지 않으면 클라이언트는 자체 로컬 시간대를 사용합니다. `time.Time{}` 또는 `sql.NullTime`도 이에 맞춰 epoch로 변환됩니다.
-  * **select** 시 `time.Time` 값을 반환할 때 컬럼에 시간대가 설정되어 있으면 해당 시간대가 사용됩니다. 그렇지 않으면 server의 시간대가 사용됩니다.
+  * **select** 시 `time.Time` 값을 반환할 때 컬럼에 시간대가 설정되어 있으면 해당 시간대가 사용됩니다. 그렇지 않으면 서버의 시간대가 사용됩니다.
 * **Date/Date32**
   * **삽입** 시 날짜를 unix timestamp로 변환할 때 해당 날짜의 시간대가 고려됩니다. 즉 Date 타입은 ClickHouse에서 locale 정보를 갖지 않으므로, 날짜로 저장되기 전에 시간대에 따른 오프셋이 적용됩니다. 문자열 값에 이 정보가 지정되지 않으면 로컬 시간대가 사용됩니다.
   * **select** 시 날짜를 `time.Time{}` 또는 `sql.NullTime{}` 인스턴스로 스캔하면 시간대 정보 없이 반환됩니다.
@@ -785,6 +785,12 @@ fmt.Printf("Col1: %v, Col2: %v\n", col1, col2)
 ```
 
 [전체 예시](https://github.com/ClickHouse/clickhouse-go/blob/main/examples/clickhouse_api/bfloat16.go)
+
+### JSON 및 Dynamic {#json-dynamic}
+
+레거시 V1 Native 형식에서는 `JSON` 경로가 `max_dynamic_paths`를 초과하여 공유 스토리지를 사용하거나 `Dynamic` 값이 `SharedVariant` 스토리지를 사용하면 드라이버가 디코딩 오류를 반환합니다. `JSON` 컬럼 내부의 `Dynamic` 값도 마찬가지입니다. 이 오류는 Native 전송 방식과 HTTP 전송 방식 모두에서 발생할 수 있습니다.
+
+ClickHouse 25.6 이상에서 이러한 값을 읽으려면 `Options.Settings` 또는 쿼리에 `output_format_native_use_flattened_dynamic_and_json_serialization=1`을 설정하십시오. `readonly=1` 사용자의 경우 관리자가 해당 사용자의 설정 프로파일(Settings Profile)에서 이 설정을 활성화할 수 있습니다. 이전 버전의 서버에서는 `CAST(json_column AS String)`를 사용하여 `JSON`을 Go `string`으로 읽거나, 쿼리에서 `Dynamic` 값을 구체적인 타입으로 캐스팅하십시오. ClickHouse 24.10 이상에서는 `JSON` 컬럼에 `output_format_native_write_json_as_string=1`도 사용할 수 있습니다.
 
 ### QBit {#qbit}
 

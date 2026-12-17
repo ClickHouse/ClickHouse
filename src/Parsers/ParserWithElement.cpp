@@ -7,6 +7,7 @@
 #include <Parsers/ExpressionListParsers.h>
 #include <Parsers/IAST_fwd.h>
 #include <Parsers/ParserWithElement.h>
+#include <Common/MapWithMemoryTracking.h>
 
 
 namespace DB
@@ -108,9 +109,9 @@ bool ParserWithElement::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
     return true;
 }
 
-std::map<String, Documentation> ParserWithElement::getDocumentation() const
+MapWithMemoryTracking<String, Documentation> ParserWithElement::getDocumentation() const
 {
-    std::map<String, Documentation> documentation;
+    MapWithMemoryTracking<String, Documentation> documentation;
 
     documentation["WITH"] =
     {
@@ -634,7 +635,7 @@ SELECT sum(number) FROM (SELECT number FROM test_table LIMIT 100);
 
 By default a recursive `CTE` is evaluated naively: every step re-derives rows from the whole working table and the result is the concatenation of all steps, so a recursive query over cyclic data does not terminate on its own and has to be guarded explicitly (see [Cycle detection](#cycle-detection)).
 
-The optional `USING KEY (<key columns>)` modifier switches the `CTE` to keyed (semi-naive) evaluation. It is experimental and requires the setting `enable_keyed_recursive_cte` to be enabled:
+Since version 27.1, the optional `USING KEY (<key columns>)` modifier switches the `CTE` to keyed (semi-naive) evaluation. It is experimental and requires the setting `enable_keyed_recursive_cte` to be enabled:
 
 - The recursion accumulates one row per key. A produced row whose key is already accumulated replaces the accumulated row. If several rows with the same key are produced within one step, the last produced one is kept; which row is the last one is only well-defined when the recursive member orders its result with `ORDER BY`, otherwise rows from different recursive members or from parallel streams may be produced in any order.
 - Only rows that actually changed the accumulated state form the working table of the next step, so a row that is re-derived unchanged is not propagated. This is what makes the recursion terminate on cyclic data without a cycle guard.
@@ -643,11 +644,11 @@ The optional `USING KEY (<key columns>)` modifier switches the `CTE` to keyed (s
 
 The key columns must be a subset of the projection columns of the non-recursive term, and the `CTE` must actually be recursive; otherwise `BAD_ARGUMENTS` is raised. All columns of the `CTE` must have types whose values can be compared for equality, because a produced row is propagated only when it differs from the accumulated one: aggregate function states, also inside `Tuple`, `Array`, `Map` or `Variant`, are rejected with `ILLEGAL_TYPE_OF_ARGUMENT`, and so are `Dynamic` and `JSON`, whose value types are only known at run time; keep the result of `finalizeAggregation` instead.
 
-Two further points to keep in mind:
+Further points to keep in mind:
 
 - The name `<cte_name>_settled` is injected into the scope of the recursive members, so within them it shadows any table or `CTE` of that name.
 - Unlike the default evaluation, keyed evaluation produces no rows before it converges, so a `LIMIT` in the outer query cannot stop the recursion early.
-- A scalar subquery or `EXISTS` in a recursive member cannot read the working table or `<cte_name>_settled`, because it is evaluated once before the recursion starts; this raises `UNSUPPORTED_METHOD`. Use `IN` or a `JOIN` instead, which read the state of every step.
+- A scalar subquery in a recursive member cannot read the working table or `<cte_name>_settled`, because it is evaluated once before the recursion starts; this raises `UNSUPPORTED_METHOD`. So does `EXISTS` while `execute_exists_as_scalar_subquery` is enabled (the default). Use `IN` or a `JOIN` instead, which read the state of every step.
 
 **Example:** Reachability over a cyclic graph
 
