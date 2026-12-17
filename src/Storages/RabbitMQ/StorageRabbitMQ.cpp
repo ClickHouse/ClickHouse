@@ -694,8 +694,8 @@ void StorageRabbitMQ::bindQueue(size_t queue_id, AMQP::Connection & rabbit_chann
     catch (const Exception & e)
     {
         /// The broker refuses to declare a queue that exists with other arguments: it is not the queue this table declared,
-        /// so `DROP TABLE` must not delete it.
-        if (!rabbit_channel.getChannelCloseReason().empty())
+        /// so `DROP TABLE` must not delete it. A queue refused for another reason (e.g. `403 ACCESS_REFUSED`) is still the table's.
+        if (rabbit_channel.getChannelCloseCode() == AMQP::PRECONDITION_FAILED)
             std::erase(queues, queue_name);
 
         /* This error is most likely a result of an attempt to declare queue with different settings if it was declared before. So for a

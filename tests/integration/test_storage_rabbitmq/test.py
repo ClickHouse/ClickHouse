@@ -3793,13 +3793,16 @@ def test_rabbitmq_drop_after_setup_retry_fails_on_replaced_queue(rabbitmq_cluste
     # Replace the first queue with one that the table cannot declare, so the retries fail on it.
     refused = f"for queue .{queues[0]}. in vhost"
     refused_before = int(instance.count_in_log(refused))
+    deadline = time.monotonic() + DEFAULT_TIMEOUT_SEC
     while True:
         channel.queue_delete(queue=queues[0])
         try:
             channel.queue_declare(queue=queues[0], durable=True, arguments={"x-max-length": 6})
             break
-        except pika.exceptions.ChannelClosedByBroker:
-            channel = connection.channel()  # A retry declared the queue again between the two calls.
+        except pika.exceptions.ChannelClosedByBroker as e:
+            # A retry declared the queue again between the two calls.
+            assert e.reply_code == 406 and time.monotonic() < deadline, f"the first queue was not replaced: {e}"
+            channel = connection.channel()
     deadline = time.monotonic() + DEFAULT_TIMEOUT_SEC
     while int(instance.count_in_log(refused)) == refused_before:
         assert time.monotonic() < deadline, "the setup was not retried after the first queue was replaced"
@@ -3810,6 +3813,65 @@ def test_rabbitmq_drop_after_setup_retry_fails_on_replaced_queue(rabbitmq_cluste
     for queue in (queues[0], queues[2]):
         channel.queue_delete(queue=queue)
     connection.close()
+
+
+def test_rabbitmq_drop_after_setup_retry_refused_access_to_queue(rabbitmq_cluster, db, unique):
+    # A retry of the setup that the broker refuses a queue for a reason other than conflicting arguments, here a missing
+    # permission, must keep that queue for DROP TABLE: it is still the queue that an earlier attempt declared.
+    # A dedicated vhost isolates the permission changes.
+    api = f"http://{rabbitmq_cluster.rabbitmq_ip}:{rabbitmq_cluster.rabbitmq_management_port}/api"
+    auth = ("root", "clickhouse")
+    queues = [f"{i}_{db}_rabbitmq" for i in (1, 2)]
+
+    def management(method, path, **kwargs):
+        requests.request(method, f"{api}/{path}", auth=auth, timeout=30, **kwargs).raise_for_status()
+
+    def allow_configure(regex):
+        management("PUT", f"permissions/{unique}/root", json={"configure": regex, "write": ".*", "read": ".*"})
+
+    def queue_exists(queue):
+        return requests.get(f"{api}/queues/{unique}/{queue}", auth=auth, timeout=30).status_code == 200
+
+    def wait_for_refusal(resource, description):
+        pattern = f"access to {resource} in vhost"
+        count = int(instance.count_in_log(pattern))
+        deadline = time.monotonic() + DEFAULT_TIMEOUT_SEC
+        while int(instance.count_in_log(pattern)) == count:
+            assert time.monotonic() < deadline, description
+            time.sleep(0.1)
+
+    management("PUT", f"vhosts/{unique}")
+    try:
+        allow_configure(".*")
+        # The table declares its queues without arguments, so its setup fails on the second one.
+        management("PUT", f"queues/{unique}/{queues[1]}", json={"durable": True, "arguments": {"x-max-length": 5}})
+        # Unlike CREATE, ATTACH keeps a table whose setup failed, and the setup is retried every 500 ms.
+        instance.query(
+            f"""
+            ATTACH TABLE {db}.rabbitmq UUID '{uuid.uuid4()}' (key UInt64) ENGINE = RabbitMQ
+                SETTINGS rabbitmq_host_port = 'rabbitmq1:5672',
+                         rabbitmq_vhost = '{unique}',
+                         rabbitmq_exchange_name = '{unique}',
+                         rabbitmq_format = 'JSONEachRow',
+                         rabbitmq_num_queues = 2;
+            """
+        )
+        assert "CANNOT_CONNECT_RABBITMQ" in instance.query_and_get_error(f"SELECT * FROM {db}.rabbitmq")
+        assert [queue_exists(queue) for queue in queues] == [True, True]
+
+        # The exchanges are named after the exchange of the table, the queues start with a number.
+        allow_configure(f"^{unique}")
+        wait_for_refusal(f"queue .{queues[0]}.", "the retries were not refused the first queue")
+        # The attempts run one after another, so once one is refused the exchange, none declares the first queue again.
+        allow_configure("")
+        wait_for_refusal(f"exchange .{unique}.", "the retries were not refused the exchange")
+        # DROP TABLE can delete the queues, while the retries are still refused the exchange before they reach a queue.
+        allow_configure("^[0-9]+_")
+
+        instance.query(f"DROP TABLE {db}.rabbitmq SYNC")
+        assert [queue_exists(queue) for queue in queues] == [False, True]
+    finally:
+        requests.delete(f"{api}/vhosts/{unique}", auth=auth, timeout=30)
 
 
 def test_rabbitmq_nack_failed_insert(rabbitmq_cluster, db, unique):
