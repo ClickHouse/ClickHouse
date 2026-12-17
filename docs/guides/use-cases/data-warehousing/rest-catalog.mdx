@@ -28,6 +28,69 @@ This catalog is enabled by default from version 26.12. On earlier versions, or w
 On versions before 25.8, where the feature is experimental, use `SET allow_experimental_database_iceberg = 1;` instead. The SQL below uses that name, because this guide's Docker setup pins ClickHouse 25.5.6.
 </Note>
 
+## Automatic JWT retrieval {#automatic-jwt-retrieval}
+
+ClickHouse can retrieve JWTs from an HTTP(S) endpoint to authenticate to a REST catalog. The endpoint can be a local token service, an internal broker, a Vault endpoint issuing JWTs, or a cloud metadata service. It must return a JWT with an integer `exp` claim in the future, and the catalog must trust its issuer and audience.
+
+ClickHouse sends a GET request to `bearer_token_endpoint`. Use `bearer_token_header` for an optional header sent only to that endpoint, such as a broker credential or a metadata-service header. Choose how to extract the JWT from the response:
+
+| Endpoint response | `bearer_token_response_format` | `bearer_token_response_field` |
+|---|---|---|
+| JWT as the response body | `'raw'` (default) | Ignored |
+| `{"access_token": "<JWT>"}` | `'json'` | `'access_token'` (default) |
+| `{"data": {"token": "<JWT>"}}` | `'json'` | `'data.token'` |
+
+`bearer_token_response_field` supports dot-separated paths through nested JSON objects. The selected value must be a string containing the JWT. Missing fields, invalid JSON, and non-string values cause an exception; ClickHouse does not try another response format.
+
+Token endpoint authentication requires both a server-side hostname allow-list and the session setting `s3_allow_server_credentials_in_user_queries = 1`, because the endpoint may issue tokens using the server's identity. Run the `SET` and `CREATE DATABASE` statements below in the same session.
+
+Allow the endpoint hostname in the ClickHouse server configuration. For example, for a broker at `broker.internal`:
+
+```xml
+<clickhouse>
+    <iceberg_bearer_token_host>
+        <host>broker.internal</host>
+    </iceberg_bearer_token_host>
+</clickhouse>
+```
+
+Create the catalog database with the broker's response format. This example expects `{"data": {"token": "<JWT>"}}`:
+
+```sql
+SET s3_allow_server_credentials_in_user_queries = 1;
+
+CREATE DATABASE iceberg_catalog
+ENGINE = DataLakeCatalog('https://catalog.example/api/catalog')
+SETTINGS
+    catalog_type = 'rest',
+    warehouse = 'my_warehouse',
+    bearer_token_endpoint = 'https://broker.internal/token',
+    bearer_token_header = 'X-Token-Request: <broker-credential>',
+    bearer_token_response_format = 'json',
+    bearer_token_response_field = 'data.token';
+```
+
+### Example: Google Workload Identity Federation for GKE {#google-workload-identity-federation-example}
+
+For ClickHouse running on GKE, configure [Workload Identity Federation with IAM service account impersonation](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/workload-identity#kubernetes-sa-to-iam): link the Pod's Kubernetes service account to an IAM service account and grant that identity access to the catalog.
+The GKE metadata server then provides identity tokens for the workload without storing a service account key in ClickHouse. The same metadata identity endpoint is available on Compute Engine VMs with an attached service account.
+
+Allow `metadata.google.internal` under `iceberg_bearer_token_host` in the server configuration shown above. The catalog must accept Google identity tokens. Replace the catalog URL, warehouse, and URL-encoded `audience` with your values:
+
+```sql
+SET s3_allow_server_credentials_in_user_queries = 1;
+
+CREATE DATABASE iceberg_catalog
+ENGINE = DataLakeCatalog('https://catalog.example/api/catalog')
+SETTINGS
+    catalog_type = 'rest',
+    warehouse = 'my_warehouse',
+    bearer_token_endpoint = 'http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/identity?audience=https%3A%2F%2Fcatalog.example&format=full',
+    bearer_token_header = 'Metadata-Flavor: Google';
+```
+
+The metadata service requires the `Metadata-Flavor: Google` header; it is not sent to the catalog. The endpoint returns the JWT as the response body, so the default `bearer_token_response_format = 'raw'` applies.
+
 ## Local Development Setup {#local-development-setup}
 
 For local development and testing, you can use a containerized REST catalog setup. This approach is ideal for learning, prototyping, and development environments.
