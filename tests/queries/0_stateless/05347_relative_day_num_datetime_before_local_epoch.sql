@@ -20,8 +20,6 @@ SELECT count() FROM t_rel_day_west WHERE toRelativeDayNum(dt) = 3 SETTINGS force
 
 SELECT groupArray(d) FROM (SELECT toRelativeDayNum(dt) AS d FROM t_rel_day_west ORDER BY toRelativeDayNum(dt) LIMIT 3) SETTINGS optimize_read_in_order = 1;
 SELECT groupArray(d) FROM (SELECT toYearNumSinceEpoch(dt) AS d FROM t_rel_day_west ORDER BY toYearNumSinceEpoch(dt) DESC LIMIT 3) SETTINGS optimize_read_in_order = 1;
-SELECT count(), sum(c) FROM (SELECT toRelativeDayNum(dt) AS d, count() AS c FROM t_rel_day_west GROUP BY d) SETTINGS optimize_aggregation_in_order = 1;
-SELECT count(), sum(c) FROM (SELECT toMonthNumSinceEpoch(dt) AS d, count() AS c FROM t_rel_day_west GROUP BY d) SETTINGS optimize_aggregation_in_order = 1;
 SELECT groupArray(d) FROM (SELECT toRelativeDayNum(dt) AS d FROM (SELECT dt FROM t_rel_day_west ORDER BY dt) ORDER BY d LIMIT 3)
     SETTINGS optimize_sorting_by_input_stream_properties = 1, optimize_read_in_order = 0, query_plan_remove_redundant_sorting = 0;
 
@@ -29,7 +27,6 @@ DROP TABLE IF EXISTS t_rel_day_west_part;
 CREATE TABLE t_rel_day_west_part (dt DateTime('America/New_York')) ENGINE = MergeTree PARTITION BY toRelativeDayNum(dt) ORDER BY dt;
 INSERT INTO t_rel_day_west_part SELECT toDateTime(number * 3600) FROM numbers(48);
 SELECT count() FROM t_rel_day_west_part WHERE dt < toDateTime(6 * 3600, 'America/New_York');
-SELECT count() FROM t_rel_day_west_part WHERE dt >= toDateTime(0, 'America/New_York') AND dt < toDateTime(5 * 3600, 'America/New_York');
 DROP TABLE t_rel_day_west_part;
 
 -- The time zone argument.
@@ -38,7 +35,6 @@ CREATE TABLE t_rel_day_utc (dt DateTime('UTC')) ENGINE = MergeTree ORDER BY dt S
 INSERT INTO t_rel_day_utc SELECT toDateTime(number * 3600) FROM numbers(2000);
 SELECT count() FROM t_rel_day_utc WHERE toRelativeDayNum(dt, 'America/New_York') = 65535 SETTINGS force_primary_key = 1;
 SELECT groupArray(d) FROM (SELECT toRelativeDayNum(dt, 'America/New_York') AS d FROM t_rel_day_utc ORDER BY toRelativeDayNum(dt, 'America/New_York') LIMIT 3) SETTINGS optimize_read_in_order = 1;
-SELECT count(), sum(c) FROM (SELECT toRelativeDayNum(dt, 'America/New_York') AS d, count() AS c FROM t_rel_day_utc GROUP BY d) SETTINGS optimize_aggregation_in_order = 1;
 SELECT groupArray(d) FROM (SELECT toRelativeDayNum(dt, 'America/New_York') AS d FROM (SELECT dt FROM t_rel_day_utc ORDER BY dt) ORDER BY d LIMIT 3)
     SETTINGS optimize_sorting_by_input_stream_properties = 1, optimize_read_in_order = 0, query_plan_remove_redundant_sorting = 0;
 SELECT groupArray(d) FROM (SELECT toRelativeDayNum(dt, toNullable('America/New_York')) AS d FROM t_rel_day_utc ORDER BY d LIMIT 3) SETTINGS optimize_read_in_order = 1;

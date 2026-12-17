@@ -1,6 +1,8 @@
 #pragma once
+#include <Columns/ColumnConst.h>
 #include <DataTypes/DataTypeInterval.h>
 #include <DataTypes/DataTypesNumber.h>
+#include <Functions/IFunctionAdaptors.h>
 #include <Functions/IFunctionDateOrDateTime.h>
 #include <Interpreters/castColumn.h>
 
@@ -15,7 +17,7 @@ namespace ErrorCodes
 
 /// See DateTimeTransforms.h
 template <typename ToDataType, typename Transform>
-class FunctionDateOrDateTimeToSomething final : public IFunctionDateOrDateTime<Transform>
+class FunctionDateOrDateTimeToSomething : public IFunctionDateOrDateTime<Transform>
 {
 public:
     static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionDateOrDateTimeToSomething>(); }
@@ -213,6 +215,57 @@ public:
                 Transform::name);
     }
 
+};
+
+/// A call with a time zone argument runs in that time zone, not in the time zone of its first argument,
+/// so a `DateTime` argument is asked about monotonicity in that time zone.
+template <typename Function>
+class FunctionDateOrDateTimeWithTimeZone final : public Function
+{
+public:
+    explicit FunctionDateOrDateTimeWithTimeZone(const ColumnPtr & time_zone)
+    {
+        if (const auto * constant = checkAndGetColumn<ColumnConst>(time_zone.get()))
+        {
+            const Field value = constant->getField();
+            if (value.getType() == Field::Types::String && DateLUTImpl::isSupportedTimeZoneName(value.safeGet<String>()))
+                type_with_time_zone = make_intrusive<DataTypeDateTime>(value.safeGet<String>());
+        }
+    }
+
+    [[nodiscard]] IFunction::Monotonicity getMonotonicityForRange(const IDataType & type, const Field & left, const Field & right) const override
+    {
+        if (!isDateTime(removeNullable(removeLowCardinality(type))))
+            return Function::getMonotonicityForRange(type, left, right);
+        if (!type_with_time_zone)
+            return {};
+        return Function::getMonotonicityForRange(*type_with_time_zone, left, right);
+    }
+
+private:
+    DataTypePtr type_with_time_zone;
+};
+
+/// Builds a call with a time zone argument as `FunctionDateOrDateTimeWithTimeZone`.
+template <typename Function>
+class FunctionDateOrDateTimeOverloadResolver final : public FunctionToOverloadResolverAdaptor
+{
+public:
+    static constexpr auto name = Function::name;
+    using FunctionToOverloadResolverAdaptor::FunctionToOverloadResolverAdaptor;
+
+    static FunctionOverloadResolverPtr create(ContextPtr context)
+    {
+        return std::make_unique<FunctionDateOrDateTimeOverloadResolver>(Function::create(context));
+    }
+
+    FunctionBasePtr buildImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type) const override
+    {
+        if (arguments.size() != 2)
+            return FunctionToOverloadResolverAdaptor::buildImpl(arguments, result_type);
+        auto function = std::make_shared<FunctionDateOrDateTimeWithTimeZone<Function>>(arguments[1].column);
+        return FunctionToOverloadResolverAdaptor(std::move(function)).buildImpl(arguments, result_type);
+    }
 };
 
 }
