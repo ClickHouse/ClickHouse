@@ -13,6 +13,7 @@ DROP TABLE IF EXISTS t_negate_proj;
 DROP TABLE IF EXISTS t_negate_part;
 DROP TABLE IF EXISTS t_negate_rows;
 DROP TABLE IF EXISTS t_negate_vrow;
+DROP TABLE IF EXISTS t_negate_hint;
 
 CREATE TABLE t_negate_i64 (x Int64) ENGINE = MergeTree ORDER BY x;
 INSERT INTO t_negate_i64 VALUES (1), (2), (3), (9223372036854775807);
@@ -119,6 +120,20 @@ SELECT count() > 0 FROM (EXPLAIN actions = 1 SELECT x FROM t_negate_vrow WHERE x
 SELECT x FROM t_negate_vrow WHERE x >= 0 ORDER BY -x DESC LIMIT 1 SETTINGS optimize_read_in_order = 1, read_in_order_use_virtual_row = 1, use_statistics_for_part_pruning = 0;
 SELECT groupArray(x) FROM (SELECT x FROM t_negate_vrow WHERE x >= 0 ORDER BY -x DESC SETTINGS optimize_read_in_order = 1, read_in_order_use_virtual_row = 1, use_statistics_for_part_pruning = 0);
 
+SELECT 'minimum kept by indexHint';
+-- `indexHint` selects whole granules and filters no rows, so it does not prove that the minimum is excluded. An implied hint
+-- (`x > 0`, derived from `x > y AND y >= 0`) follows from conditions applied to the rows.
+CREATE TABLE t_negate_hint (x Int64, y Int64) ENGINE = MergeTree ORDER BY x;
+INSERT INTO t_negate_hint VALUES (-9223372036854775808, 0), (1, 0), (2, 1), (3, 1), (9223372036854775807, 5);
+SELECT count() FROM (EXPLAIN actions = 1 SELECT x FROM t_negate_hint WHERE indexHint(x >= 0) ORDER BY -x LIMIT 1 SETTINGS optimize_read_in_order = 1, enable_parallel_replicas = 0) WHERE explain ILIKE '%Read type: In%Order%';
+SELECT x FROM t_negate_hint WHERE indexHint(x >= 0) ORDER BY -x LIMIT 1 SETTINGS optimize_read_in_order = 1;
+SELECT count() FROM (EXPLAIN PIPELINE SELECT intDiv(-x, 3) AS k, count() FROM t_negate_hint WHERE indexHint(x >= 0) GROUP BY k SETTINGS optimize_aggregation_in_order = 1, enable_parallel_replicas = 0) WHERE explain LIKE '%AggregatingInOrderTransform%';
+SELECT intDiv(-x, 3) AS k, count() FROM t_negate_hint WHERE indexHint(x >= 0) GROUP BY k ORDER BY k SETTINGS optimize_aggregation_in_order = 1;
+SELECT count() > 0 FROM (EXPLAIN actions = 1 SELECT x FROM t_negate_hint WHERE x >= 0 ORDER BY -x LIMIT 1 SETTINGS optimize_read_in_order = 1, enable_parallel_replicas = 0, use_statistics_for_part_pruning = 0) WHERE explain ILIKE '%Read type: InReverseOrder%';
+SELECT x FROM t_negate_hint WHERE x >= 0 ORDER BY -x LIMIT 1 SETTINGS optimize_read_in_order = 1;
+SELECT count() > 0 FROM (EXPLAIN actions = 1 SELECT x FROM t_negate_hint WHERE x > y AND y >= 0 ORDER BY -x LIMIT 1 SETTINGS optimize_read_in_order = 1, enable_parallel_replicas = 0, use_statistics_for_part_pruning = 0, optimize_and_compare_chain = 1) WHERE explain ILIKE '%Read type: InReverseOrder%';
+SELECT x FROM t_negate_hint WHERE x > y AND y >= 0 ORDER BY -x LIMIT 1 SETTINGS optimize_read_in_order = 1;
+
 DROP TABLE t_negate_i64;
 DROP TABLE t_negate_i32;
 DROP TABLE t_negate_d64;
@@ -130,3 +145,4 @@ DROP TABLE t_negate_proj;
 DROP TABLE t_negate_part;
 DROP TABLE t_negate_rows;
 DROP TABLE t_negate_vrow;
+DROP TABLE t_negate_hint;

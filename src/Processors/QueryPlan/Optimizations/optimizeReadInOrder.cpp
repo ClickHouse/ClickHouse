@@ -8,6 +8,7 @@
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/getLeastSupertype.h>
+#include <Functions/indexHint.h>
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ExpressionActions.h>
@@ -697,6 +698,14 @@ bool canWrapAtTypeMinimum(
         return true;
     /// The parts after partition pruning, without an index analysis: the read analyzes them once its order is known.
     const auto & indexes = reading->getIndexes();
+    /// `indexHint` takes part in the key condition but does not filter the rows. An implied hint follows from conditions that do.
+    const auto & filter = reading->getQueryInfo().filter_actions_dag;
+    const bool rows_filtered_by_key = indexes && indexes->key_condition
+        && (!filter || std::ranges::none_of(filter->getNodes(), [](const ActionsDAG::Node & node)
+        {
+            const auto * hint = node.type == ActionsDAG::ActionType::FUNCTION ? FunctionIndexHint::tryGet(node.function_base) : nullptr;
+            return hint && !hint->isImplied();
+        }));
     return std::ranges::any_of(reading->getPartsForPrewhere(/*selectivity_estimator_columns=*/nullptr).parts, [&](const auto & part)
     {
         const auto index = part.data_part->getIndex();
@@ -709,7 +718,7 @@ bool canWrapAtTypeMinimum(
         if (virtual_rows)
             *virtual_rows = false;
         const FieldRef first = (*index->front())[0];
-        return !indexes || !indexes->key_condition
+        return !rows_filtered_by_key
             || indexes->key_condition->generateForPart(part.data_part).mayBeTrueInRange(
                 1, &first, &first, reading->getStorageMetadata()->getPrimaryKey().data_types);
     });
