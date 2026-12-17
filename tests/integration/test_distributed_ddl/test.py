@@ -40,6 +40,39 @@ def test_cluster(request):
         cluster.shutdown()
 
 
+def test_default_database(test_cluster):
+    instance = test_cluster.instances["ch3"]
+
+    test_cluster.ddl_check_query(
+        instance, "DROP DATABASE IF EXISTS test2 ON CLUSTER 'cluster' SYNC FORMAT TSV"
+    )
+    test_cluster.ddl_check_query(
+        instance, "CREATE DATABASE test2 ON CLUSTER 'cluster' FORMAT TSV"
+    )
+    test_cluster.ddl_check_query(
+        instance, "DROP TABLE IF EXISTS null ON CLUSTER 'cluster' FORMAT TSV"
+    )
+    test_cluster.ddl_check_query(
+        instance,
+        "CREATE TABLE IF NOT EXISTS null ON CLUSTER 'cluster2' (s String DEFAULT 'escape\t\nme') ENGINE = Null",
+        settings={"distributed_ddl_entry_format_version": 2},
+    )
+
+    contents = instance.query(
+        "SELECT hostName() AS h, database FROM all_tables WHERE name = 'null' ORDER BY h"
+    )
+    assert TSV(contents) == TSV("ch1\tdefault\nch2\ttest2\nch3\tdefault\nch4\ttest2\n")
+
+    test_cluster.ddl_check_query(
+        instance,
+        "DROP TABLE IF EXISTS null ON CLUSTER cluster2",
+        settings={"distributed_ddl_entry_format_version": 2},
+    )
+    test_cluster.ddl_check_query(
+        instance, "DROP DATABASE IF EXISTS test2 ON CLUSTER 'cluster'"
+    )
+
+
 def test_create_view(test_cluster):
     instance = test_cluster.instances["ch3"]
     test_cluster.ddl_check_query(
@@ -478,12 +511,14 @@ def test_rename(test_cluster):
     # system stop distributed sends does not affect inserts into local shard,
     # so some ids in range (10, 20) will be inserted into rename_shard
     assert instance.query("select count(id), sum(id) from rename").rstrip() == "25\t360"
+    # assert instance.query("select count(id), sum(id) from rename").rstrip() == "20\t290"
     assert (
         instance.query(
             "select count(id), sum(id) from rename where sid like 'old%'"
         ).rstrip()
         == "15\t115"
     )
+    # assert instance.query("select count(id), sum(id) from rename where sid like 'old%'").rstrip() == "10\t45"
     assert (
         instance.query(
             "select count(id), sum(id) from rename where sid like 'new%'"

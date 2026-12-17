@@ -1,2 +1,0 @@
-clickhouse_add_executable (native_client_fuzzer native_client_fuzzer.cpp)
-target_link_libraries (native_client_fuzzer PRIVATE clickhouse_aggregate_functions dbms)

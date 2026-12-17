@@ -1,4 +1,3 @@
-#include <cerrno>
 #include <ctime>
 #include <unistd.h>
 #include <sys/types.h>
@@ -10,7 +9,6 @@
 #include <base/types.h>
 
 #if defined(__linux__)
-#include <sys/syscall.h>
 #include <sys/utsname.h>
 #endif
 
@@ -19,7 +17,6 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int CANNOT_CLOCK_GETTIME;
-    extern const int SYSTEM_ERROR;
 }
 }
 
@@ -44,16 +41,6 @@ UInt64 randomSeed()
     struct utsname sysinfo{};
     if (uname(&sysinfo) == 0)
         hash.update<std::identity>(sysinfo);
-
-    /// Processes in their own PID namespaces on one host can have the same thread ids and host name.
-    UInt64 entropy = 0;
-    ssize_t read_bytes = 0;
-    do
-        read_bytes = ::syscall(SYS_getrandom, &entropy, sizeof(entropy), 0);
-    while (read_bytes < 0 && errno == EINTR);
-    if (read_bytes != static_cast<ssize_t>(sizeof(entropy)))
-        throw DB::ErrnoException(DB::ErrorCodes::SYSTEM_ERROR, "Cannot getrandom");
-    hash.update(entropy);
 #endif
 
     return hash.get64();

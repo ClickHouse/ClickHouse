@@ -10,7 +10,6 @@
 #include <Common/Logger.h>
 #include <Common/PODArray.h>
 #include <Common/HashTable/HashMap.h>
-#include <Common/BitHelpers.h>
 #include <Common/logger_useful.h>
 #include <Storages/MergeTree/TextIndexBlockedPositionsCodec.h>
 #include <Storages/MergeTree/TextIndexPositionCodec.h>
@@ -19,13 +18,9 @@
 #include <absl/container/btree_map.h>
 #include <absl/container/flat_hash_map.h>
 #include <absl/container/flat_hash_set.h>
-#include <base/defines.h>
 #include <base/types.h>
 #include <base/PackedStringRef.h>
 
-#include <algorithm>
-#include <array>
-#include <functional>
 #include <span>
 #include <variant>
 #include <vector>
@@ -34,8 +29,6 @@
 
 namespace DB
 {
-
-class ColumnString;
 
 /**
   * Implementation of inverted index for text search.
@@ -77,8 +70,7 @@ class ColumnString;
   * - Information about posting lists for each token:
   *    1. Header of posting list (VarUInt) (see PostingsSerialization::Flags).
   *    2. Cardinality of token (VarUInt).
-  *    3. a) If EmbeddedPositions flag is set, the byte length (VarUInt) and the bytes of the token's positions.
-  *       b) Otherwise, if HasPositions flag is set, the token's offset and byte length in .pos (VarUInt each).
+  *    3. If HasPositions flag is set, the token's offset and byte length in .pos (VarUInt each).
   *    4. a) If EmbeddedPostings flag is set, posting list embedded into the dictionary block.
   *       b) Otherwise, number of blocks of the posting list (VarUInt), if SingleBlock flag is not set.
   *       c) For each posting list block, offset in file to the block and min-max range of the block. All numbers are encoded as VarUInt.
@@ -92,82 +84,27 @@ class ColumnString;
 
 using PostingListCodecPtr = std::unique_ptr<IPostingListCodec>;
 
-class IPostingListWeightsCodec;
-
-/// The scoring kind of the text index.
-/// Determines the extra data for scoring that is stored in the text index:
-/// the meaning and the codec of the per-row weights of the tokens in the posting lists, and the per-part data.
-/// The weights are positive integers. With `BM25` the weight is the term frequency.
-enum class TextIndexScoringKind : UInt8
-{
-    None = 0,
-    BM25 = 1,
-};
-
-TextIndexScoringKind parseTextIndexScoringKind(std::string_view name);
-std::string_view toString(TextIndexScoringKind kind);
-
-/// Creates the codec of the weights stored with the scoring kind in a posting list segment whose row ids are encoded
-/// by the block codec `row_ids_codec_type`. The codec of the weights is not persisted: the scoring kind determines it.
-std::unique_ptr<IPostingListWeightsCodec> createWeightsCodec(TextIndexScoringKind scoring, IPostingListCodec::Type row_ids_codec_type);
-
 struct MergeTreeIndexTextParams
 {
     size_t dictionary_block_size = 0;
     size_t dictionary_block_frontcoding_compression = 1;
     size_t posting_list_block_size = 1024 * 1024;
     bool enable_positions = false;
-    TextIndexScoringKind scoring = TextIndexScoringKind::None;
     UInt8 positions_codec = static_cast<UInt8>(TextIndexPositionCodec::Encoding::BlockedPfor);
-    /// Free positions between the elements of an `Array` row; 0 for other columns.
-    UInt8 position_increment_gap = 0;
     ASTPtr preprocessor;
     ASTPtr postprocessor;
     MergeTreeTextIndexSerializationVersion serialization_version = MergeTreeTextIndexSerializationVersion::V0_Initial;
-
-    [[nodiscard]] bool hasScoring() const { return scoring != TextIndexScoringKind::None; }
 };
 
 using PostingList = roaring::Roaring;
 using PostingListPtr = std::shared_ptr<PostingList>;
 
-/// Builds per-row term frequencies of one token during the index build, parallel to the posting-list builder's
-/// buffered row ids. With BM25 scoring the term frequency is the weight, so the builder is created lazily
-/// on the token's first in-row repeat.
-class BM25WeightsBuilder
-{
-public:
-    /// Created on the first in-row repeat: all `num_buffered_rows` rows so far
-    /// have `weight == 1`, except the last one, which just repeated (`weight == 2`).
-    explicit BM25WeightsBuilder(size_t num_buffered_rows)
-    {
-        chassert(num_buffered_rows != 0);
-        weights.resize_fill(num_buffered_rows, 1u);
-        weights.back() = 2;
-    }
-
-    ALWAYS_INLINE void incrementLastWeight()
-    {
-        chassert(!weights.empty());
-        ++weights.back();
-    }
-
-    ALWAYS_INLINE void addNewRow() { weights.push_back(1); }
-    [[nodiscard]] std::span<const UInt32> getWeights() const { return {weights.data(), weights.size()}; }
-
-private:
-    PODArray<UInt32, 64> weights;
-};
-
 /// Everything a `PostingListBuilder` needs to add row ids and flush full blocks into the encoder.
 struct PostingListBuildContext
 {
     const IPostingListCodec & codec;
-    size_t segment_size = 0;
-    bool enable_positions = false;
-    TextIndexScoringKind scoring = TextIndexScoringKind::None;
-    const PaddedPODArray<UInt8> * doc_lengths = nullptr;
-    UInt32 doc_lengths_first_row_id = 0;
+    size_t segment_size;
+    bool enable_positions;
 };
 
 /// Builds one token's posting list during the index build.
@@ -177,6 +114,7 @@ struct PostingListBuildContext
 struct PostingListBuilder
 {
 public:
+    /// The maximal capacity that keeps the variant (with its index) within 56 bytes.
     static constexpr size_t inline_capacity = 11;
 
     struct Inline
@@ -188,14 +126,10 @@ public:
     struct Large
     {
         /// Spills a token from the inline storage to the heap.
-        Large(std::array<UInt32, inline_capacity> values_, UInt8 inline_size_);
         Large(std::array<UInt32, inline_capacity> values_, UInt8 inline_size_, UInt32 added_value_);
 
         /// Starts a token on the heap from its first occurrence, with position tracking enabled.
         Large(UInt32 first_value, UInt32 first_position);
-
-        /// Records an in-row repeat of `row_id` for BM25 scoring.
-        void addRowRepeat(UInt32 row_id);
 
         /// Raw row ids of the current (possibly incomplete) segment.
         PODArray<UInt32, 64> values;
@@ -203,8 +137,6 @@ public:
         std::unique_ptr<IPostingListEncoder> encoder;
         /// Positions of the token for phrase search. Null unless positions are enabled.
         std::unique_ptr<PositionListBuilder> positions;
-        /// Per-row weights for BM25 scoring. Created lazily on the token's first in-row repeat.
-        std::unique_ptr<BM25WeightsBuilder> weights;
 
         /// Flushes all buffered row ids into the encoder and clears the buffer.
         /// The caller should control the flush size.
@@ -231,9 +163,9 @@ public:
     /// When positions are enabled, records the position of the token within the row.
     void add(UInt32 value, UInt32 position, const PostingListBuildContext & context);
 
-    [[nodiscard]] bool isLarge() const { return std::holds_alternative<Large>(state); }
-    [[nodiscard]] bool isInline() const { return std::holds_alternative<Inline>(state); }
-    [[nodiscard]] bool isFiltered() const { return std::holds_alternative<Filtered>(state); }
+    bool isLarge() const { return std::holds_alternative<Large>(state); }
+    bool isInline() const { return std::holds_alternative<Inline>(state); }
+    bool isFiltered() const { return std::holds_alternative<Filtered>(state); }
 
     Large & getLarge() { return std::get<Large>(state); }
     Inline & getInline() { return std::get<Inline>(state); }
@@ -266,10 +198,7 @@ static_assert(PostingListBuilder::inline_capacity <= MAX_CARDINALITY_FOR_RAW_POS
 
 struct PostingsSerialization
 {
-    PostingsSerialization(
-        PostingListCodecPtr posting_list_codec_,
-        MergeTreeTextIndexSerializationVersion serialization_version_,
-        TextIndexScoringKind scoring_);
+    PostingsSerialization(PostingListCodecPtr posting_list_codec_, MergeTreeTextIndexSerializationVersion serialization_version_);
 
     enum Flags : UInt64
     {
@@ -288,35 +217,20 @@ struct PostingsSerialization
         HasBlockIndex = 1ULL << 4,
         /// If set, the token has positional data in the .pos file.
         HasPositions = 1ULL << 5,
-        /// If set, the positional data is embedded into the dictionary block instead of .pos.
-        EmbeddedPositions = 1ULL << 6,
-        /// If set, the posting list carries per-row weights for scoring, with the meaning
-        /// and the codec determined by the scoring kind of the index (see `TextIndexScoringKind`).
-        HasWeights = 1ULL << 7,
     };
-
-    /// Returns the scoring kind of the weights stored in a posting list with `header` in an index with the scoring kind `scoring`,
-    /// `None` if the posting list stores no weights. Throws CORRUPTED_DATA if the posting list has weights while the index has no scoring.
-    static TextIndexScoringKind getScoring(UInt64 header, TextIndexScoringKind scoring);
 
     /// Reads the `segment_idx`-th segment of the posting list described by `info` and checks it against the metadata:
     /// a segment cannot hold more row ids than the token or than its row range, and it starts and ends at the range bounds.
-    /// The weights stored for scoring, if any, are skipped.
     PostingListPtr deserializeToBitmap(ReadBuffer & istr, const TokenPostingsInfo & info, size_t segment_idx);
-
-    /// The same, but appends the row ids to `row_ids`. If `weights` is not null, one exact weight
-    /// per decoded row id is appended to it (`1` for every row if the posting list stores no weights).
-    void deserializeToArray(ReadBuffer & istr, const TokenPostingsInfo & info, size_t segment_idx, PaddedPODArray<UInt32> & row_ids, PaddedPODArray<UInt32> * weights);
-
-    [[nodiscard]] const IPostingListCodec * getPostingListCodec() const { return posting_list_codec.get(); }
-    [[nodiscard]] MergeTreeTextIndexSerializationVersion getSerializationVersion() const { return serialization_version; }
+    /// The same, but appends the row ids to `row_ids`.
+    void deserializeToArray(ReadBuffer & istr, const TokenPostingsInfo & info, size_t segment_idx, PaddedPODArray<UInt32> & row_ids);
+    const IPostingListCodec * getPostingListCodec() const { return posting_list_codec.get(); }
 
 private:
     const IPostingListCodec & resolveCodec(UInt64 header);
 
     PostingListCodecPtr posting_list_codec;
     MergeTreeTextIndexSerializationVersion serialization_version;
-    TextIndexScoringKind scoring;
 
     /// Reusable buffers to avoid repeated heap allocations during serialization/deserialization.
     PaddedPODArray<UInt32> raw_postings_buffer;
@@ -332,9 +246,9 @@ struct RowsRange
     RowsRange() = default;
     RowsRange(size_t begin_, size_t end_) : begin(begin_), end(end_) {}
 
-    [[nodiscard]] bool intersects(const RowsRange & other) const;
-    [[nodiscard]] std::optional<RowsRange> intersectWith(const RowsRange & other) const;
-    [[nodiscard]] RowsRange unionWith(const RowsRange & other) const;
+    bool intersects(const RowsRange & other) const;
+    std::optional<RowsRange> intersectWith(const RowsRange & other) const;
+    RowsRange unionWith(const RowsRange & other) const;
 };
 
 /// Stores information about posting list for a token.
@@ -348,21 +262,15 @@ struct TokenPostingsInfo
     absl::InlinedVector<UInt64, 1> offsets;
     absl::InlinedVector<RowsRange, 1> ranges;
     absl::InlinedVector<UInt32, MAX_CARDINALITY_FOR_EMBEDDED_POSTINGS> embedded_postings;
-    /// The per-row weights of the embedded postings. Empty without HasWeights.
-    absl::InlinedVector<UInt32, MAX_CARDINALITY_FOR_EMBEDDED_POSTINGS> embedded_weights;
-    /// The posting list ends no later than this offset in the .pst file, where the next one of its block starts; zero if unknown.
-    UInt64 postings_end = 0;
 
     /// Position data offset in the .pos file
     UInt64 position_offset = 0;
-    /// The first `position_bytes` bytes are the embedded position data.
-    std::array<char, TextIndexBlockedPositionsCodec::MAX_EMBEDDED_BYTES> embedded_positions{};
     /// Byte length of the position blob, so readers bound it by the token's extent, not the file's.
     UInt64 position_bytes = 0;
 
     /// Returns indexes of posting list blocks to read for the given range of rows.
-    [[nodiscard]] std::vector<size_t> getBlocksToRead(const RowsRange & range) const;
-    [[nodiscard]] size_t bytesAllocated() const;
+    std::vector<size_t> getBlocksToRead(const RowsRange & range) const;
+    size_t bytesAllocated() const;
 };
 
 using TokenPostingsInfoPtr = std::shared_ptr<TokenPostingsInfo>;
@@ -373,8 +281,8 @@ struct DictionaryBlock
     DictionaryBlock() = default;
     DictionaryBlock(ColumnPtr tokens_, std::vector<TokenPostingsInfo> token_infos_, UInt64 tokens_format_);
 
-    [[nodiscard]] bool empty() const;
-    [[nodiscard]] size_t size() const;
+    bool empty() const;
+    size_t size() const;
 
     ColumnPtr tokens;
     std::vector<TokenPostingsInfo> token_infos;
@@ -387,19 +295,19 @@ public:
     DictionarySparseIndex() = default;
     DictionarySparseIndex(ColumnPtr tokens_, ColumnPtr offsets_in_file_);
 
-    [[nodiscard]] bool empty() const { return size() == 0; }
-    [[nodiscard]] size_t size() const;
-    [[nodiscard]] size_t lowerBound(std::string_view token) const;
-    [[nodiscard]] size_t upperBound(std::string_view token) const;
+    bool empty() const { return size() == 0; }
+    size_t size() const;
+    size_t lowerBound(std::string_view token) const;
+    size_t upperBound(std::string_view token) const;
 
-    [[nodiscard]] std::string_view getToken(size_t idx) const;
-    [[nodiscard]] UInt64 getOffsetInFile(size_t idx) const;
-    [[nodiscard]] size_t memoryUsageBytes() const;
+    std::string_view getToken(size_t idx) const;
+    UInt64 getOffsetInFile(size_t idx) const;
+    size_t memoryUsageBytes() const;
 
     /// Returns the raw tokens column. Throws if tokens were bit-packed by optimize.
-    [[nodiscard]] ColumnPtr getTokensColumn() const;
+    ColumnPtr getTokensColumn() const;
     /// Returns the raw offsets column. Throws if offsets were bit-packed by optimize.
-    [[nodiscard]] ColumnPtr getOffsetsColumn() const;
+    ColumnPtr getOffsetsColumn() const;
 
     /// Decomposes the tokens column into chars and bit-packed offsets
     /// and bit-packs the offsets in file to reduce memory usage.
@@ -415,31 +323,14 @@ private:
 using DictionarySparseIndexPtr = std::shared_ptr<DictionarySparseIndex>;
 
 
-/// Per-part statistics required for BM25 scoring.
-struct TextIndexScoringStats
-{
-    /// Total number of documents in the data part.
-    UInt64 num_docs = 0;
-    /// Total sum of document lengths in the data part.
-    UInt64 sum_doc_length = 0;
-};
-
 struct TextIndexHeader
 {
     MergeTreeTextIndexSerializationVersion version = MergeTreeTextIndexSerializationVersion::V0_Initial;
-
-    /// Persisted for version >= V1_WithCodec.
     IPostingListCodec::Type codec_type = IPostingListCodec::Type::None;
-    /// The positions fields are persisted for version >= V2_WithPositions.
+    /// has_positions and positions_codec are persisted for version >= V2_WithPositions.
     bool has_positions = false;
     UInt8 positions_codec = 0;
-    UInt8 position_increment_gap = 0;
-    UInt64 positions_block_size = TextIndexBlockedPositionsCodec::BLOCK_SIZE;
-    /// Persisted for version >= V3_WithScoring. The scoring stats follow it for `BM25`.
-    TextIndexScoringKind scoring = TextIndexScoringKind::None;
-
     DictionarySparseIndex sparse_index;
-    TextIndexScoringStats scoring_stats;
 };
 
 struct TextIndexSerialization
@@ -450,8 +341,6 @@ struct TextIndexSerialization
         FrontCodedStrings = 1
     };
 
-    /// Serializes a token's posting list from the build-time `PostingListBuilder` and writes its `TokenPostingsInfo`
-    /// into the dictionary stream, along with optional BM25 scoring payloads and optional positions.
     static void serializePostingsAndTokenInfo(
         PostingListBuilder && postings,
         const PostingListBuildContext & context,
@@ -461,35 +350,22 @@ struct TextIndexSerialization
 
     static void serializeTokens(const ColumnString & tokens, WriteBuffer & ostr, TokensFormat format);
     static void serializeTokenInfo(WriteBuffer & ostr, const TokenPostingsInfo & token_info);
-    /// Writes the row ids and the weights (if not empty, parallel to `row_ids`) as VarUInts.
-    static void serializeRawPostings(std::span<const UInt32> row_ids, std::span<const UInt32> weights, WriteBuffer & ostr);
-    /// Embeds small positions into `info`, writes the rest to `positions_out`.
-    static void serializePositions(TokenPostingsInfo & info, WriteBuffer & positions_out, const std::function<void(WriteBuffer &)> & finalize);
-    static void serializeHeader(const TextIndexHeader & header, WriteBuffer & ostr);
-
-    /// Appends the per-row `SmallFloat` document lengths to the `.dl` substream, which holds one uncompressed byte per row.
-    /// It is read like a column, so it gets a mark per granule of the part (from `state`). The text index has one granule
-    /// per part, so the mark of the first granule is written by the caller with the marks of the other substreams.
-    static void serializeDocLengths(const PaddedPODArray<UInt8> & doc_lengths, MergeTreeIndexOutputStreams & streams, const MergeTreeIndexSerializationState & state);
-
+    static void serializeRawPostings(std::span<const UInt32> row_ids, WriteBuffer & ostr);
     /// Reject a token the reader would refuse (throws `TOO_LARGE_STRING_SIZE`); call before copying a token elsewhere.
     static void checkTokenSize(size_t token_size);
+    static void serializeHeader(const TextIndexHeader & header, WriteBuffer & ostr);
+
     static TextIndexHeader deserializeHeader(ReadBuffer & istr);
-
-    /// Reads the version, posting list codec, feature flags, scoring kind and the BM25 corpus stats (`num_docs`, `sum_doc_length`).
-    /// Skips the doc-lengths segment offsets and the sparse index, which stay empty in the result.
+    /// Reads only the version and posting list codec from the start of the header, without the
+    /// (potentially large) sparse index. The returned header has an empty `sparse_index`.
     static TextIndexHeader deserializeHeaderPrefix(ReadBuffer & istr);
-
-    /// Throws if the positions of a part were built with another gap than the index definition sets.
-    static void checkPositionIncrementGap(const TextIndexHeader & header, const MergeTreeIndexTextParams & params);
-
-    /// If `with_postings` is false, embedded postings (and their inline weights) are skipped.
+    /// If `with_postings` is false, embedded postings are skipped.
     static TokenPostingsInfo deserializeTokenInfo(ReadBuffer & istr, bool with_postings);
+    /// Skips a token info without full deserialization and filling the fields.
+    static void skipTokenInfo(ReadBuffer & istr);
 
-    /// Skips a token info without full deserialization; returns the offset of its posting list in the .pst file, if it has one.
-    static std::optional<UInt64> skipTokenInfo(ReadBuffer & istr);
-
-    /// Deserializes `TokenPostingsInfo` only for tokens at the given sorted indices, skipping postings for others.
+    /// Deserializes `TokenPostingsInfo` only for tokens at the given sorted indices,
+    /// skipping postings for others. Returns a vector parallel to `matched_indices`.
     static std::vector<TokenPostingsInfoPtr> deserializeTokenInfos(ReadBuffer & istr, size_t num_tokens, const std::vector<size_t> & matched_indices);
 
     /// Deserializes tokens from a dictionary block.
@@ -497,7 +373,7 @@ struct TextIndexSerialization
     static std::pair<ColumnPtr, UInt64> deserializeTokens(ReadBuffer & istr);
 
     /// Deserializes a dictionary block into a new DictionaryBlock.
-    /// If `with_postings` is false, embedded postings (and their inline weights) are skipped.
+    /// If `with_postings` is false, embedded postings are skipped.
     static DictionaryBlock deserializeDictionaryBlock(ReadBuffer & istr, bool with_postings);
 };
 
@@ -512,24 +388,23 @@ public:
     explicit MergeTreeIndexGranuleText(MergeTreeIndexTextParams params_);
     ~MergeTreeIndexGranuleText() override;
 
-    [[nodiscard]] const MergeTreeIndexTextParams & getParams() const { return params; }
+    const MergeTreeIndexTextParams & getParams() const { return params; }
 
     void serializeBinary(WriteBuffer & ostr) const override;
     void deserializeBinary(ReadBuffer & istr, MergeTreeIndexVersion version) override;
     void deserializeBinaryWithMultipleStreams(MergeTreeIndexInputStreams & streams, MergeTreeIndexDeserializationState & state) override;
 
-    [[nodiscard]] bool empty() const override { return is_empty; }
-    [[nodiscard]] size_t memoryUsageBytes() const override;
+    bool empty() const override { return is_empty; }
+    size_t memoryUsageBytes() const override;
 
-    [[nodiscard]] const TextIndexAnalyzer & getAnalyzer() const { return *analyzer; }
+    const TextIndexAnalyzer & getAnalyzer() const { return *analyzer; }
 
     void setCurrentRange(RowsRange range) { current_range = std::move(range); }
-    [[nodiscard]] const std::optional<RowsRange> & getCurrentRange() const { return current_range; }
-    [[nodiscard]] const String & getIndexIdForCaches() const { return index_id_for_caches; }
-    [[nodiscard]] IPostingListCodec::Type getPostingsCodecType() const { return postings_codec_type; }
-    [[nodiscard]] MergeTreeTextIndexSerializationVersion getSerializationVersion() const { return serialization_version; }
-    [[nodiscard]] UInt8 getPositionsCodec() const { return positions_codec; }
-    [[nodiscard]] TextIndexScoringKind getScoringKind() const { return scoring; }
+    const std::optional<RowsRange> & getCurrentRange() const { return current_range; }
+    const String & getIndexIdForCaches() const { return index_id_for_caches; }
+    IPostingListCodec::Type getPostingsCodecType() const { return postings_codec_type; }
+    MergeTreeTextIndexSerializationVersion getSerializationVersion() const { return serialization_version; }
+    UInt8 getPositionsCodec() const { return positions_codec; }
 
     static PostingListPtr readPostingsBlock(
         MergeTreeIndexReaderStream & stream,
@@ -566,8 +441,6 @@ private:
     MergeTreeTextIndexSerializationVersion serialization_version = MergeTreeTextIndexSerializationVersion::V0_Initial;
     /// Positions on-disk codec persisted in the header.
     UInt8 positions_codec = 0;
-    /// Scoring kind persisted in the header.
-    TextIndexScoringKind scoring = TextIndexScoringKind::None;
 };
 
 /// Text index granule created on writing of the index.
@@ -580,19 +453,16 @@ struct MergeTreeIndexGranuleTextWritable : public IMergeTreeIndexGranule
         IPostingListCodec::Type posting_list_codec_type_,
         TokenToPostingsBuilderMap && tokens_map_,
         std::unique_ptr<Arena> && arena_,
-        SortedTokens && sorted_tokens_,
-        PaddedPODArray<UInt8> && doc_lengths_,
-        UInt64 num_docs_,
-        UInt64 sum_doc_length_);
+        SortedTokens && sorted_tokens_);
 
     ~MergeTreeIndexGranuleTextWritable() override = default;
 
     void serializeBinary(WriteBuffer & ostr) const override;
-    void serializeBinaryWithMultipleStreams(MergeTreeIndexOutputStreams & streams, const MergeTreeIndexSerializationState & state) const override;
+    void serializeBinaryWithMultipleStreams(MergeTreeIndexOutputStreams & streams) const override;
     void deserializeBinary(ReadBuffer & istr, MergeTreeIndexVersion version) override;
 
-    [[nodiscard]] bool empty() const override { return sorted_tokens.empty(); }
-    [[nodiscard]] size_t memoryUsageBytes() const override;
+    bool empty() const override { return sorted_tokens.empty(); }
+    size_t memoryUsageBytes() const override;
 
     MergeTreeIndexTextParams params;
     IPostingListCodec::Type posting_list_codec_type = IPostingListCodec::Type::None;
@@ -601,11 +471,6 @@ struct MergeTreeIndexGranuleTextWritable : public IMergeTreeIndexGranule
     /// Sorted view of tokens with their posting/position builders (non-owning; references the fields above).
     SortedTokens sorted_tokens;
     LoggerPtr logger;
-
-    /// BM25 scoring state, carried from the granule builder.
-    PaddedPODArray<UInt8> doc_lengths;
-    UInt64 num_docs = 0;
-    UInt64 sum_doc_length = 0;
 };
 
 struct ITokenizer;
@@ -613,53 +478,6 @@ using TokenizerPtr = const ITokenizer *;
 
 class MergeTreeIndexTextPostprocessor;
 struct MergeTreeIndexTextInlineFilter;
-
-namespace detail
-{
-
-/// Bloom filter keeping all bits of a key in one 64-bit word, remixes the hash to not correlate with hash tables using it.
-template <size_t bits_per_key, size_t num_hashes>
-class RegisterBlockedBloomFilter
-{
-    static_assert(bits_per_key > 0);
-    static_assert(num_hashes > 0 && num_hashes * 6 <= 32);
-
-public:
-    void init(size_t num_keys)
-    {
-        words.resize_fill(roundUpToPowerOfTwoOrZero(std::max<size_t>(1, num_keys * bits_per_key / 64)), 0);
-        mask = words.size() - 1;
-    }
-
-    [[nodiscard]] bool empty() const { return words.empty(); }
-
-    ALWAYS_INLINE void add(UInt64 hash)
-    {
-        const UInt64 mixed_hash = intHash64(hash);
-        words[mixed_hash & mask] |= bitsOf(mixed_hash);
-    }
-
-    [[nodiscard]] ALWAYS_INLINE bool mayContain(UInt64 hash) const
-    {
-        const UInt64 mixed_hash = intHash64(hash);
-        const UInt64 bits = bitsOf(mixed_hash);
-        return (words[mixed_hash & mask] & bits) == bits;
-    }
-
-private:
-    static ALWAYS_INLINE UInt64 bitsOf(UInt64 mixed_hash)
-    {
-        UInt64 bits = 0;
-        for (size_t i = 0; i < num_hashes; ++i)
-            bits |= 1ULL << ((mixed_hash >> (32 + 6 * i)) & 63);
-        return bits;
-    }
-
-    PaddedPODArray<UInt64> words;
-    UInt64 mask = 0;
-};
-
-}
 
 struct MergeTreeIndexTextGranuleBuilder
 {
@@ -669,25 +487,19 @@ struct MergeTreeIndexTextGranuleBuilder
         const IPostingListCodec * posting_list_codec_);
 
     /// The context for `addDocument`/`addToken`; created once per batch of added documents.
-    [[nodiscard]] PostingListBuildContext buildContext() const;
+    PostingListBuildContext buildContext() const;
     /// Extracts tokens from the document and adds them to the granule.
     void addDocument(std::string_view document, const PostingListBuildContext & context);
     // Adds a document to the granule. The document is inserted directly as a single token.
-    void addToken(std::string_view token, const PostingListBuildContext & context);
-    /// Starts the next element of an `Array` row, `position_increment_gap` positions after the previous token.
-    void startElement();
+    void addToken(std::string_view token, UInt32 token_position, const PostingListBuildContext & context);
     /// Adds the rows from a column or array of `LowCardinality`, tokenizing each dictionary value once.
     void addDocumentsFromLowCardinality(ColumnPtr column, size_t start_row, size_t rows_read, const PostingListBuildContext & context);
 
     void incrementCurrentRow();
-
-    void setCurrentRow(size_t row);
-
-    /// Takes `count` consecutive positions after the pending gap and returns the first.
-    UInt32 takeTokenPositions(UInt32 count);
+    void setCurrentRow(size_t row) { current_row = row; }
 
     std::unique_ptr<MergeTreeIndexGranuleTextWritable> build();
-    [[nodiscard]] bool empty() const { return is_empty; }
+    bool empty() const { return is_empty; }
     void reset();
 
     void seedDropFilter();
@@ -698,27 +510,15 @@ struct MergeTreeIndexTextGranuleBuilder
 
     bool is_empty = true;
     UInt64 current_row = 0;
-    /// Position of the next token within the current row.
-    UInt32 current_token_position = 0;
-    /// Free positions to skip before the next token, set by `startElement`.
-    UInt32 pending_position_gap = 0;
     UInt64 num_processed_tokens = 0;
-    UInt64 tokens_in_current_row = 0;
-
-    /// Posting list builders for each token.
+    /// Posting list builders for each token. When positions are enabled,
+    /// the builders also accumulate the positions of the tokens.
     TokenToPostingsBuilderMap tokens_map;
     /// Keys may be serialized into arena (see ArenaPackedStringHolder).
     std::unique_ptr<Arena> arena;
     /// IN/NOT IN filter-only postprocessor fast path: `IN` marks dropped tokens in the map on first
     /// insertion, `NOT IN` collects postings only for the pre-seeded keep-set tokens. Non-owning.
     const MergeTreeIndexTextInlineFilter * postprocessor_drop_filter = nullptr;
-    /// Per-row document length quantised to a single `SmallFloat` byte, accumulated when scoring is on.
-    PaddedPODArray<UInt8> doc_lengths;
-    /// Sum of per-row document lengths, used as a per-part statistic for BM25 scoring.
-    UInt64 sum_doc_length = 0;
-
-    /// Skips `tokens_map` probes for tokens outside the keep set; empty for a small keep set.
-    detail::RegisterBlockedBloomFilter</*bits_per_key=*/ 16, /*num_hashes=*/ 4> keep_set_bloom;
 };
 
 class MergeTreeIndexTextPreprocessor;
@@ -739,22 +539,16 @@ struct MergeTreeIndexAggregatorText final : IMergeTreeIndexAggregator
 
     ~MergeTreeIndexAggregatorText() override = default;
 
-    [[nodiscard]] bool empty() const override { return granule_builder.empty(); }
+    bool empty() const override { return granule_builder.empty(); }
     MergeTreeIndexGranulePtr getGranuleAndReset() override;
     void update(const Block & block, size_t * pos, size_t limit) override;
     void setCurrentRow(size_t row) { granule_builder.setCurrentRow(row); }
-    [[nodiscard]] UInt64 getNumProcessedTokens() const { return granule_builder.num_processed_tokens; }
+    UInt64 getNumProcessedTokens() const { return granule_builder.num_processed_tokens; }
 
 private:
     /// Iterates over a ColumnArray(String) slice and calls addDocument<tokenize> on each element.
-    /// For already tokenized rows, `element_token_offsets` mark where the `Array` elements end, to place the gap there.
     template <bool tokenize>
-    void addDocumentsFromArray(
-        ColumnPtr column,
-        size_t start_row,
-        size_t rows_read,
-        const PostingListBuildContext & context,
-        const IColumn::Offsets * element_token_offsets = nullptr);
+    void addDocumentsFromArray(ColumnPtr column, size_t start_row, size_t rows_read, const PostingListBuildContext & context);
 
     /// One token per `(key, value)` pair of a ColumnMap slice. `keyValuePairs` only.
     void addDocumentsFromMap(ColumnPtr column, size_t start_row, size_t rows_read, const PostingListBuildContext & context);
@@ -784,21 +578,21 @@ public:
 
     ~MergeTreeIndexText() override = default;
 
-    [[nodiscard]] MergeTreeIndexTextParams getParams() const { return params; }
-    [[nodiscard]] bool isTextIndex() const override { return true; }
+    MergeTreeIndexTextParams getParams() const { return params; }
+    bool isTextIndex() const override { return true; }
 
-    [[nodiscard]] MergeTreeIndexSubstreams getSubstreams() const override;
+    MergeTreeIndexSubstreams getSubstreams() const override;
     using IMergeTreeIndex::getPhysicalFormat;
-    [[nodiscard]] MergeTreeIndexFormat getPhysicalFormat(
+    MergeTreeIndexFormat getPhysicalFormat(
         const MergeTreeDataPartChecksums & checksums,
         const IDataPartStorage & storage,
         const std::string & relative_path_prefix) const override;
 
-    [[nodiscard]] MergeTreeIndexGranulePtr createIndexGranule() const override;
-    [[nodiscard]] MergeTreeIndexAggregatorPtr createIndexAggregator() const override;
+    MergeTreeIndexGranulePtr createIndexGranule() const override;
+    MergeTreeIndexAggregatorPtr createIndexAggregator() const override;
     MergeTreeIndexConditionPtr createIndexCondition(const ActionsDAG::Node * predicate, ContextPtr context) const override;
 
-    [[nodiscard]] const IPostingListCodec * getPostingListCodec() const { return posting_list_codec.get(); }
+    const IPostingListCodec * getPostingListCodec() const { return posting_list_codec.get(); }
     static DataTypePtr getNestedDataType(const DataTypePtr & data_type);
 
     MergeTreeIndexTextParams params;
@@ -808,8 +602,6 @@ public:
     MergeTreeIndexTextPostprocessorPtr postprocessor;
     /// Name of the index expression rewritten as `optimize_empty_string_comparisons` rewrites queries.
     std::optional<String> normalized_index_column_name;
-    /// Shared by all conditions created by this index object, i.e. by the whole query, see `TextIndexAutomatonBudget`.
-    TextIndexAutomatonBudgetPtr automaton_budget = std::make_shared<TextIndexAutomatonBudget>();
 };
 
 }

@@ -13,7 +13,6 @@
 namespace DB
 {
 
-class IDatabase;
 class CursorTreeNode;
 using CursorTreeNodePtr = std::shared_ptr<CursorTreeNode>;
 
@@ -49,14 +48,12 @@ public:
     bool supportsParallelInsert() const override { return getTargetTable()->supportsParallelInsert(); }
     bool isInsertOrderSensitive() const override { return getTargetTable()->isInsertOrderSensitive(); }
     bool supportsSubcolumns() const override { return getTargetTable()->supportsSubcolumns(); }
-    bool supportsSubcolumnCodecs() const override { return has_inner_table && getTargetTable()->supportsSubcolumnCodecs(); }
     /// readImpl forwards the already-analyzed query tree straight to the target table, so the
     /// initiator must not rewrite functions to subcolumns when the target opts out (e.g. Distributed).
     bool supportsOptimizationToSubcolumns() const override { return getTargetTable()->supportsOptimizationToSubcolumns(); }
     bool supportsOptimizationToTupleElementSubcolumns() const override { return getTargetTable()->supportsOptimizationToTupleElementSubcolumns(); }
     bool hasBucketedMapSerialization() const override { return getTargetTable()->hasBucketedMapSerialization(); }
     bool supportsColumnsWithDynamicStructure() const override;
-    bool supportsQuantizedCodec() const override;
     bool supportsTransactions() const override { return getTargetTable()->supportsTransactions(); }
 
     SinkToStoragePtr write(const ASTPtr & query, const StorageMetadataPtr & /*metadata_snapshot*/, ContextPtr context, bool async_insert) override;
@@ -87,11 +84,6 @@ public:
 
     void checkAlterIsPossible(const AlterCommands & commands, ContextPtr context) const override;
 
-    /// `ON LOCAL GROUP` changes the refresh settings of a refreshable view.
-    bool supportsLocalGroupSettings() const override;
-    SettingsChanges prepareLocalGroupSettings(const SettingsChanges & current, const AlterCommands & commands, ContextPtr context) const override;
-    void setLocalGroupSettings(SettingsChanges overrides, AlterLockHolder & alter_lock_holder, bool apply) override;
-
     Pipe alterPartition(const StorageMetadataPtr & metadata_snapshot, const PartitionCommands & commands, ContextPtr context) override;
 
     void checkAlterPartitionIsPossible(const PartitionCommands & commands, const StorageMetadataPtr & metadata_snapshot, const Settings & settings, ContextPtr local_context) const override;
@@ -102,8 +94,6 @@ public:
 
     void startup() override;
     void flushAndPrepareForShutdown() override;
-    bool hasBackgroundWrites() const override { return isRefreshable(); }
-    void stopBackgroundWrites() override { flushAndPrepareForShutdown(); }
     void shutdown(bool is_drop) override;
 
     QueryProcessingStage::Enum
@@ -113,22 +103,7 @@ public:
 
     StoragePtr getTargetTable() const;
     StoragePtr tryGetTargetTable() const;
-
-    /// Whether a restart can drop the rows that a refresh of this view wrote, so that the refresh
-    /// schedule must not be restored either. `nullopt` if that cannot be told yet: the target involves
-    /// a `Distributed` table whose cluster is not known, e.g. before cluster discovery has started.
-    std::optional<bool> refreshTargetKeepsDataOnlyInMemory() const;
     StorageID getTargetTableId() const;
-
-    /// Throws if `table_id` is the source of an incremental refreshable view: the view's cursor would be applied to another table.
-    /// With `is_drop_database`, views from the same database are ignored, because they are dropped first.
-    static void checkTableIsNotIncrementalRefreshSource(const StorageID & table_id, const ContextPtr & local_context, bool is_drop_database);
-
-    /// Runs `checkTableIsNotIncrementalRefreshSource` for every attached and detached table of `database`.
-    /// Detached tables are included, because `DROP DATABASE` and `RENAME DATABASE` free their names too.
-    /// External databases are skipped.
-    static void checkDatabaseHasNoIncrementalRefreshSources(
-        const IDatabase & database, const String & database_name, const ContextPtr & local_context, bool is_drop_database);
 
     ActionLock getActionLock(StorageActionBlockType type) override;
     void onActionLockRemove(StorageActionBlockType action_type) override;
