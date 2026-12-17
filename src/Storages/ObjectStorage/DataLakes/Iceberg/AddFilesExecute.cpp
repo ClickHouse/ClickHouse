@@ -39,6 +39,7 @@
 #include <Storages/ObjectStorage/DataLakes/Iceberg/StatelessMetadataFileGetter.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/Utils.h>
 #include <Storages/StorageInMemoryMetadata.h>
+#include <Common/FailPoint.h>
 #include <Common/UTF8Helpers.h>
 #include <Common/logger_useful.h>
 
@@ -81,6 +82,7 @@ namespace FailPoints
 {
 extern const char iceberg_add_files_lose_metadata_commit_request[];
 extern const char iceberg_add_files_lose_metadata_commit_response[];
+extern const char iceberg_add_files_pause_before_commit[];
 }
 
 namespace Setting
@@ -588,6 +590,15 @@ FieldNamesById parseNameMappingNames(const String & name_mapping)
     return result;
 }
 
+/// The value of the `schema.name-mapping.default` property that `add_files` sets: the names of the schema, per field id.
+String buildDefaultNameMapping(const Poco::JSON::Object::Ptr & current_schema)
+{
+    Poco::JSON::Object::Ptr schema_as_struct = new Poco::JSON::Object;
+    schema_as_struct->set(Iceberg::f_type, "struct");
+    schema_as_struct->set(Iceberg::f_fields, current_schema->getArray(Iceberg::f_fields));
+    return stringifyJSON(buildNameMappingOfType(Poco::Dynamic::Var(schema_as_struct)), /* indent */ 0);
+}
+
 /// Registered files are written by other tools and usually carry no Iceberg field ids. Without a name
 /// mapping, readers that resolve columns by id read them as NULLs or by position. Like `add_files` of
 /// iceberg-java, set the default name mapping from the current schema unless the table already has one.
@@ -607,10 +618,7 @@ std::optional<String> updateDefaultNameMapping(Poco::JSON::Object::Ptr metadata,
     if (properties->has(name_mapping_property))
         return std::nullopt;
 
-    Poco::JSON::Object::Ptr schema_as_struct = new Poco::JSON::Object;
-    schema_as_struct->set(Iceberg::f_type, "struct");
-    schema_as_struct->set(Iceberg::f_fields, current_schema->getArray(Iceberg::f_fields));
-    String value = stringifyJSON(buildNameMappingOfType(Poco::Dynamic::Var(schema_as_struct)), /* indent */ 0);
+    String value = buildDefaultNameMapping(current_schema);
     properties->set(name_mapping_property, value);
     return value;
 }
@@ -1809,13 +1817,24 @@ AddFilesResult addFiles(
     read_latest_metadata();
 
     /// The table properties as of the analysis: the checks of the name mapping and the metrics modes depend on them.
-    auto stringify_table_properties = [&]() -> String
+    /// A property equal to `ignored_name_mapping` is left out: see the retry below.
+    auto stringify_table_properties = [&](const std::optional<String> & ignored_name_mapping) -> String
     {
         if (!metadata->has(Iceberg::f_properties) || metadata->isNull(Iceberg::f_properties))
             return {};
-        return stringifyJSON(metadata->getObject(Iceberg::f_properties), /* indent */ 0);
+        Poco::JSON::Object::Ptr properties = metadata->getObject(Iceberg::f_properties);
+        if (ignored_name_mapping && properties->has(name_mapping_property)
+            && properties->getValue<String>(name_mapping_property) == *ignored_name_mapping)
+        {
+            properties = new Poco::JSON::Object(*properties);
+            properties->remove(name_mapping_property);
+        }
+        /// No properties and an empty object are the same.
+        if (properties->size() == 0)
+            return {};
+        return stringifyJSON(properties, /* indent */ 0);
     };
-    const String original_table_properties = stringify_table_properties();
+    const String original_table_properties = stringify_table_properties(std::nullopt);
 
     const Int64 original_schema_id = metadata->getValue<Int64>(Iceberg::f_current_schema_id);
     const Int64 partition_spec_id = metadata->getValue<Int64>(Iceberg::f_default_spec_id);
@@ -1881,6 +1900,11 @@ AddFilesResult addFiles(
     const FieldNamesById field_names = has_name_mapping
         ? parseNameMappingNames(metadata->getObject(Iceberg::f_properties)->getValue<String>(name_mapping_property))
         : collectCurrentFieldNames(schema_fields);
+    /// Without a mapping, the files were checked against the names of the current schema, which are the names of the
+    /// mapping that this command sets. A concurrent command that sets the same mapping first, such as another
+    /// `add_files`, does not change how the files are read, so a retry tolerates it.
+    const std::optional<String> own_default_name_mapping
+        = has_name_mapping ? std::nullopt : std::optional<String>(buildDefaultNameMapping(current_schema));
 
     /// Read every file once: footer statistics + bounds.
     std::vector<AnalyzedFile> analyzed_files;
@@ -2230,6 +2254,8 @@ AddFilesResult addFiles(
             snapshot.carryOverParentManifests();
             snapshot.writeManifestListToObjectStorage(object_storage, resolver, context);
 
+            FailPointInjection::pauseFailPoint(FailPoints::iceberg_add_files_pause_before_commit);
+
             updateDefaultNameMapping(metadata, lookupSchema(metadata, original_schema_id));
 
             /// Once `remove_orphan_files` can ignore the lease, it may delete the registered files after the commit.
@@ -2273,7 +2299,7 @@ AddFilesResult addFiles(
                     throw Exception(ErrorCodes::METADATA_MISMATCH, "Table partition spec changed during add_files; restart the command");
                 /// The name mapping that the files without field ids are read with, and the metrics modes, were checked
                 /// against the properties of the first attempt.
-                if (stringify_table_properties() != original_table_properties)
+                if (stringify_table_properties(own_default_name_mapping) != original_table_properties)
                     throw Exception(ErrorCodes::METADATA_MISMATCH, "Table properties changed during add_files; restart the command");
                 check_files_not_registered();
                 continue;
