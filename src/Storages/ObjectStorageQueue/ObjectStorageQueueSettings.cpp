@@ -4,6 +4,7 @@
 #include <Core/BaseSettingsFwdMacrosImpl.h>
 #include <Core/FormatFactorySettings.h>
 #include <Core/Settings.h>
+#include <Core/SettingsSecrets.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTSetQuery.h>
@@ -162,7 +163,10 @@ void ObjectStorageQueueSettings::dumpToSystemEngineSettingsColumns(
             if (auto masked = getSecretArgumentsFinder().renderSecretSetting(setting_name, value); masked && masked->contains(HIDDEN_SECRET))
                 return String(HIDDEN_SECRET);
         }
-        return convertFieldToString(value);
+        String rendered = convertFieldToString(value);
+        if (!display_secrets)
+            CoreSettings::maskSettingValue(setting_name, value, rendered);
+        return rendered;
     };
 
     for (const auto & change : impl->all())
