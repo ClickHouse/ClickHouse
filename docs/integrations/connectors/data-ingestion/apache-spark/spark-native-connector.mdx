@@ -742,7 +742,7 @@ The TableProvider API (`df.write.format("clickhouse")`) supports the following S
 - **`append`**: adds data to the existing table.
 - **`overwrite`**: replaces all data in the table. The table is truncated first.
 
-Other save modes, such as `errorifexists` and `ignore`, fail with `UNSUPPORTED_DATA_SOURCE_SAVE_MODE`. With the
+Other save modes, such as `errorifexists` and `ignore`, fail with an `AnalysisException` (`UNSUPPORTED_DATA_SOURCE_SAVE_MODE` on Spark 4.x). With the
 Catalog API, use `writeTo(...).append()`, `writeTo(...).overwrite(...)`, `INSERT INTO` or `INSERT OVERWRITE`, which
 behave the same way. Dynamic partition overwrite (`writeTo(...).overwritePartitions()`) fails with
 `does not support dynamic overwrite`.
@@ -1052,8 +1052,9 @@ so does the Catalog API (`spark.read.option(...).table(...)`, `df.writeTo(...).o
 read only from the session and ignore a per-operation option: `spark.clickhouse.read.settings`,
 `spark.clickhouse.read.jsonAs`, `spark.clickhouse.read.fixedStringAs`, `spark.clickhouse.read.pushdown.topN`,
 `spark.clickhouse.write.repartitionNum`, `spark.clickhouse.ignoreUnsupportedTransform` and
-`spark.clickhouse.useNullableQuerySchema`. Set `spark.clickhouse.read.distributed.convertLocal` in the session too:
-parts of the read path ignore a per-read option for it.
+`spark.clickhouse.useNullableQuerySchema`. Set `spark.clickhouse.read.distributed.convertLocal` and
+`spark.clickhouse.client.queryTimeout` in the session too: parts of the connector ignore a per-operation option for
+them.
 
 <Tabs>
 <Tab title="Python">
@@ -1461,7 +1462,7 @@ Spark into ClickHouse.
 | `Float64`                                                         | `DoubleType`                   | ✅         | Yes          |                                                    |
 | `String`, `UUID`, `Enum8`, `Enum16`, `IPv4`, `IPv6`               | `StringType`                   | ✅         | Yes          |                                                    |
 | `FixedString`                                                     | `BinaryType`, `StringType`     | ✅         | Yes          | Controlled by `spark.clickhouse.read.fixedStringAs` |
-| `Decimal`                                                         | `DecimalType`                  | ✅         | Yes          | Precision and scale up to `Decimal128`             |
+| `Decimal`                                                         | `DecimalType`                  | ✅         | Yes          | Precision up to 38 (`Decimal128`). A column with higher precision, such as `Decimal256`, makes the whole table unreadable ([#638](https://github.com/ClickHouse/spark-clickhouse-connector/issues/638)) |
 | `Decimal32`                                                       | `DecimalType(9, scale)`        | ✅         | Yes          |                                                    |
 | `Decimal64`                                                       | `DecimalType(18, scale)`       | ✅         | Yes          |                                                    |
 | `Decimal128`                                                      | `DecimalType(38, scale)`       | ✅         | Yes          |                                                    |
@@ -1475,7 +1476,7 @@ Spark into ClickHouse.
 | `JSON`, `Variant`                                                 | `VariantType`                  | ✅         | No           | Spark 4.x and ClickHouse 25.3+. `JSON` can be read as `StringType` with `spark.clickhouse.read.jsonAs=string`. On Spark 3.x, `JSON` maps to `StringType` but its values are read as empty strings in 0.11.0, and `Variant` isn't supported |
 | `Tuple`                                                           | `StructType`                   | ✅         | No           | Supports both named and unnamed tuples. Named tuples map to struct fields by name, unnamed tuples use `_1`, `_2`, etc. Supports nested structs and nullable fields. A tuple with an unsupported element type is itself unsupported |
 | `Object`                                                          |                                | ❌         |              |                                                    |
-| `Nested`                                                          |                                | ❌         |              |                                                    |
+| `Nested`                                                          |                                | ❌         |              | With ClickHouse's default `flatten_nested=1`, a `Nested` column is stored as separate `Array` columns, which can be read |
 | `Point`                                                           |                                | ❌         |              |                                                    |
 | `Polygon`                                                         |                                | ❌         |              |                                                    |
 | `MultiPolygon`                                                    |                                | ❌         |              |                                                    |
@@ -2111,11 +2112,12 @@ ClickHouse Java client handles compression itself.
 **Data types**
 
 - **Unsupported types**: `Object`, `Nested`, `Point`, `Polygon`, `MultiPolygon`, `Ring`, `IntervalQuarter`,
-  `IntervalWeek`, `Decimal256`, `AggregateFunction` and `SimpleAggregateFunction`. Tables that contain them can still
-  be used, see [Columns with unsupported types](#unsupported-column-types).
+  `IntervalWeek`, `AggregateFunction` and `SimpleAggregateFunction`. Tables that contain them can still be used, see
+  [Columns with unsupported types](#unsupported-column-types).
+- **Decimals above precision 38**, such as `Decimal256`, aren't supported, and a table with such a column can't be
+  read at all, not even its other columns ([#638](https://github.com/ClickHouse/spark-clickhouse-connector/issues/638)).
 - **Map keys**: with the default `json` read format, only maps with `String` keys can be read; reading a map with other
   key types fails. Keys can't be nullable. When the connector creates a table, map keys are limited to `StringType`.
-- **Decimals**: precision and scale are supported up to `Decimal128`.
 - **Timestamps**: tables created by the connector use `DateTime`, which has second precision.
 - **`VariantType` needs Spark 4.x and ClickHouse 25.3+.** On Spark 3.x, `JSON` columns map to `StringType` but their
   values are read as empty strings in 0.11.0, and `Variant` columns aren't supported.
@@ -2198,8 +2200,9 @@ shard hostnames are internal cluster DNS names that Spark executors can't resolv
 
 ### Write fails with unsupported partition expression {#troubleshooting-partition-expression}
 
-**Symptom**: Writing to a table with a partition expression such as `PARTITION BY toYYYYMM(key)` fails with
-`CHClientException: [-1] Unsupported transform expression: [-1] Unsupported ClickHouse expression: FuncExpr[toYYYYMM(key)]`.
+**Symptom**: Writing to a table with a partition expression such as `PARTITION BY toYYYYMM(key)` fails with an error
+that contains `Unsupported ClickHouse expression: FuncExpr[toYYYYMM(key)]`: a `CHClientException` on Spark 4.x, an
+`AnalysisException` on Spark 3.x.
 
 **Cause**: The connector can't translate the ClickHouse partition expression into a Spark transform, so Spark can't
 cluster the rows by partition.
