@@ -1380,15 +1380,19 @@ void StorageObjectStorage::addInferredEngineArgsToCreateQuery(ASTs & args, const
 {
     configuration->addStructureAndFormatToArgsIfNeeded(args, "", configuration->format, context, /*with_structure=*/false);
 
-    if (configuration->partition_strategy_was_inferred
+    /// On `ATTACH`, `RESTORE` or replicated-DDL replay the strategy was derived from the stored definition, and
+    /// every later load derives it the same way, so the definition is kept as it is (`RESTORE` compares it
+    /// with the one in the backup).
+    if (configuration->is_create_query
+        && configuration->partition_strategy_was_inferred
         && configuration->partition_strategy_type == PartitionStrategyFactory::StrategyType::NONE
         && !configuration->getRawPath().hasGlobsIgnorePlaceholders()
         && !hasPartitionStrategyArgument(args))
     {
         /// An implicit strategy `none` on a non-globbed path (a `CREATE` under
         /// `file_like_engine_default_partition_strategy = 'wildcard'`) is not recoverable from
-        /// the path shape on reload: `initPartitionStrategy` resolves such a path to `hive` when
-        /// loading from metadata. It must therefore be persisted as an explicit
+        /// the definition on reload: `initPartitionStrategy` resolves such a path to `hive` when
+        /// loading from metadata if `hive` can take the key. It must therefore be persisted as an explicit
         /// `partition_strategy = 'none'` engine argument, which only the S3 and Azure parsers
         /// accept. For any other backend, refuse the definition instead of creating a table
         /// that silently switches to the `hive` strategy after a server restart.
