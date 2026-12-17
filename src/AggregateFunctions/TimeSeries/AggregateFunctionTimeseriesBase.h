@@ -28,7 +28,6 @@
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <AggregateFunctions/TimeSeries/AggregateFunctionTimeSeriesResultWriter.h>
 #include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesSamples.h>
-#include <Common/CurrentThread.h>
 #include <Common/HashTable/HashMap.h>
 #include <Common/TargetSpecific.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -493,23 +492,14 @@ protected:
     }
 
     /// Both the sorted raw chunks and the ordered executor's compact summaries arrive in bucket order.
-    template <bool streaming = false, typename Aggregator, typename ForEachBucket>
+    /// Count both kinds of work: a long first window can contain many buckets, and a long empty grid none.
+    template <typename Aggregator, typename CheckCancelled, typename ForEachBucket>
     void writeOrderedBuckets(
-        Aggregator & aggregator, ConstAggregateDataPtr place, ResultWriter & writer, ForEachBucket && for_each_bucket) const requires raw_samples
+        Aggregator & aggregator, ConstAggregateDataPtr place, ResultWriter & writer,
+        CheckCancelled && check_cancelled, ForEachBucket && for_each_bucket) const requires raw_samples
     {
         size_t grid_index = 0;
         size_t window_end = buckets_per_first_window;
-
-        /// A long first window can contain many buckets, and a long empty grid can contain none.
-        size_t work = 0;
-        auto check_cancelled = [&]
-        {
-            if constexpr (streaming)
-            {
-                if (++work % 4096 == 0)
-                    CurrentThread::checkIfNotCancelled();
-            }
-        };
 
         /// Drop buckets leaving the window before adding any that enter it. Otherwise `unmerge`
         /// might not be able to undo exactly the merge of buckets that never shared a window.
@@ -556,7 +546,7 @@ protected:
             /// range of them is fed to the aggregator.
             const auto sorted_chunks = data(place)->samples.getSortedChunks();
             auto aggregator = derived().createAggregator(getStackSizeForTwoStacksForRawSamples(sorted_chunks));
-            writeOrderedBuckets(aggregator, place, writer, [&](auto && visit)
+            writeOrderedBuckets(aggregator, place, writer, [] {}, [&](auto && visit)
             {
                 forEachSampleBucket(sorted_chunks, visit);
             });

@@ -61,6 +61,8 @@ public:
     /// belonging to the current external bucket.
     /// When `filter_stale_markers` is true, Prometheus stale markers are dropped before
     /// per-bucket timestamp deduplication.
+    /// Checking the bucket limit can detect backwards input early and throw `INCORRECT_DATA`
+    /// here instead of at `finishExternalBucket`.
     virtual void addRawSamples(
         StreamingStateBase & state,
         const IColumn & timestamp_column,

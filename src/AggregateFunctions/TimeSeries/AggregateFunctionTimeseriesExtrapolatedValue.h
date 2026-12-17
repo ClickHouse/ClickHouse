@@ -13,6 +13,7 @@
 #include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesSamples.h>
 #include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesSlidingSum.h>
 #include <AggregateFunctions/TimeSeries/ITimeSeriesRateToGridStreaming.h>
+#include <Common/CurrentThread.h>
 #include <Common/HashTable/HashSet.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <DataTypes/TimeSeries/PrometheusStaleMarker.h>
@@ -71,12 +72,14 @@ struct AggregateFunctionTimeseriesExtrapolatedValueTraits
         UInt64 count = 0;
         Float64 resets = 0;
 
-        void addBucket(const Bucket & bucket)
+        template <typename CheckCancelled>
+        void addBucket(const Bucket & bucket, CheckCancelled && check_cancelled)
         {
-            bucket.forEachChunk([this](std::span<const Sample> samples)
+            bucket.forEachChunk([this, &check_cancelled](std::span<const Sample> samples)
             {
                 for (const auto & [timestamp, value] : samples)
                 {
+                    check_cancelled();
                     if (count == 0)
                     {
                         first_timestamp = timestamp;
@@ -154,7 +157,7 @@ struct AggregateFunctionTimeseriesExtrapolatedValueTraits
         void add(const Bucket & bucket, GridScaleTimestampType bucket_end_timestamp)
         {
             Summary summary;
-            summary.addBucket(bucket);
+            summary.addBucket(bucket, [] {});
             add(std::move(summary), bucket_end_timestamp);
         }
 
@@ -372,25 +375,32 @@ public:
         /// deduplication, matching the SQL selector path (`fromSelector.cpp`). `compareFloats` orders
         /// NaNs by bit pattern, so deduplicating first would let stale marker `0x7ff0000000000002`
         /// beat `0x7ff0000000000001` and drop the point.
-        size_t run_begin = row_begin;
-        if constexpr (std::is_same_v<ValueType, Float64>)
+        /// Bound the work between checks even for one long sorted run or a block of only stale markers.
+        while (row_begin < row_end)
         {
-            if (filter_stale_markers)
+            CurrentThread::checkIfNotCancelled();
+            const size_t block_end = row_begin + std::min(row_end - row_begin, cancellation_interval);
+            size_t run_begin = row_begin;
+            if constexpr (std::is_same_v<ValueType, Float64>)
             {
-                for (size_t i = row_begin; i < row_end; ++i)
+                if (filter_stale_markers)
                 {
-                    if (isPrometheusStaleMarker(values[i])) [[unlikely]]
+                    for (size_t i = row_begin; i < block_end; ++i)
                     {
-                        if (run_begin < i)
-                            add_run(run_begin, i);
-                        run_begin = i + 1;
+                        if (isPrometheusStaleMarker(values[i])) [[unlikely]]
+                        {
+                            if (run_begin < i)
+                                add_run(run_begin, i);
+                            run_begin = i + 1;
+                        }
                     }
                 }
             }
-        }
 
-        if (run_begin < row_end)
-            add_run(run_begin, row_end);
+            if (run_begin < block_end)
+                add_run(run_begin, block_end);
+            row_begin = block_end;
+        }
         streaming.phase = Phase::Pending;
     }
 
@@ -400,8 +410,12 @@ public:
         streaming.beginUpdate();
         if (streaming.pending)
         {
+            CurrentThread::checkIfNotCancelled();
             auto & summaries = streaming.summaries;
             const auto chunks = streaming.pending->raw.samples.getSortedChunks();
+            CurrentThread::checkIfNotCancelled();
+            /// A single internal bucket can contain every accepted sample.
+            CheckCancellation check_cancelled;
             Base::forEachSampleBucket(chunks, [&](size_t index, const typename Traits::Bucket & bucket)
             {
                 const auto first_timestamp = bucket.first_chunk_samples.front().first;
@@ -416,7 +430,7 @@ public:
                 /// individual samples to it: regrouping reset additions changes `Float64` rounding.
                 if (summaries.empty() || summaries.back().first != index)
                     summaries.emplace_back(index, Summary{});
-                summaries.back().second.addBucket(bucket);
+                summaries.back().second.addBucket(bucket, check_cancelled);
             });
             streaming.pending.reset();
         }
@@ -432,6 +446,7 @@ public:
                 "Cannot emit streaming {} with an unfinished external bucket or failed update",
                 Traits::getName());
 
+        CurrentThread::checkIfNotCancelled();
         auto & nullable = typeid_cast<ColumnNullable &>(typeid_cast<ColumnArray &>(to).getData());
         const bool had_null_map = nullable.hasNullMap();
         const auto checkpoint = to.getCheckpoint();
@@ -440,7 +455,7 @@ public:
             typename Base::ResultWriter writer(to, Base::grid_size);
             writer.addRow();
             auto aggregator = createAggregator(0);
-            Base::template writeOrderedBuckets</* streaming = */ true>(aggregator, nullptr, writer, [&](auto && visit)
+            Base::writeOrderedBuckets(aggregator, nullptr, writer, CheckCancellation{}, [&](auto && visit)
             {
                 for (const auto & [index, summary] : streaming.summaries)
                     visit(index, summary);
@@ -459,6 +474,19 @@ public:
 
 private:
     using IndexedSummary = std::pair<size_t, Summary>;
+
+    static constexpr size_t cancellation_interval = 4096;
+
+    struct CheckCancellation
+    {
+        size_t work = 0;
+
+        void operator()()
+        {
+            if (++work % cancellation_interval == 0)
+                CurrentThread::checkIfNotCancelled();
+        }
+    };
 
     struct PendingBucket
     {
@@ -491,9 +519,14 @@ private:
 
         typename Base::Samples & storageForBucket(size_t index)
         {
-            /// Unmerged parts can revisit an index in any order. Charge it once, before
-            /// buffering its samples. Older indices cannot extend an ordered series and
-            /// will be rejected by `finishExternalBucket` after sorting.
+            /// Only the last compacted index can continue. Reject older indices before
+            /// they can consume storage without being charged to the bucket budget.
+            if (!summaries.empty() && index < summaries.back().first)
+                throw Exception(
+                    ErrorCodes::INCORRECT_DATA, "Streaming {} received bucket {} before the last compacted bucket {}",
+                    Traits::getName(), index, summaries.back().first);
+
+            /// Unmerged parts can revisit a pending index in any order. Charge it once.
             if (summaries.empty() || index > summaries.back().first)
             {
                 auto & indices = pending->new_indices;

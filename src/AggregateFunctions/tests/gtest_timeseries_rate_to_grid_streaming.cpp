@@ -242,6 +242,20 @@ GridValues evaluateStreamingByExternalBuckets(
     return extractGridRow(*result);
 }
 
+auto makeCancellingGroup(size_t & checks_left)
+{
+    auto group = std::make_shared<ThreadGroup>(getContext().context, 0);
+    group->setQueryCancellationPredicates(
+        [&] { return checks_left == 0; },
+        [&]
+        {
+            if (!checks_left)
+                throw Exception(ErrorCodes::QUERY_WAS_CANCELLED, "Cancel streaming aggregation");
+            --checks_left;
+        });
+    return group;
+}
+
 }
 
 TEST(TimeSeriesRateToGridStreaming, ExactParityAcrossExtrapolatedFunctionsAndTypes)
@@ -733,6 +747,41 @@ TEST(TimeSeriesRateToGridStreaming, LongWindowBucketLimitAndReuseAfterLargeSerie
     expectGridBitIdentical(extractGridRow(*out), extractGridRow(*expected));
 }
 
+TEST(TimeSeriesRateToGridStreaming, RejectBackwardsBucketBeforeBuffering)
+{
+    MainThreadStatus::getInstance();
+    auto fn = makeExtrapolatedFunction(
+        "timeSeriesRateToGrid", make_intrusive<DataTypeDateTime>(), make_intrusive<DataTypeFloat64>(),
+        Array{UInt64{65535}, UInt64{65536}, UInt64{1}, UInt64{65535}});
+    const auto * streaming = dynamic_cast<const ITimeSeriesRateToGridStreaming *>(fn.get());
+    ASSERT_NE(streaming, nullptr);
+    std::vector<RawSample<UInt32, Float64>> samples;
+    for (UInt32 t = 1; t <= 65535; ++t)
+        samples.push_back({t, static_cast<Float64>(t)});
+    auto [ts, values] = makeFlatColumns(samples);
+    auto state = streaming->createStreamingState({samples.size(), 1});
+    streaming->addRawSamples(*state, *ts, *values, samples.size() - 1, samples.size());
+    streaming->finishExternalBucket(*state);
+
+    /// The raw budget allows the whole backwards batch. The first index must be rejected
+    /// before a second input block is reached, which would throw QUERY_WAS_CANCELLED.
+    {
+        size_t checks_left = 1;
+        auto group = makeCancellingGroup(checks_left);
+        ThreadGroupSwitcher switcher(group, ThreadName::UNKNOWN, /*allow_existing_group=*/true);
+        try
+        {
+            streaming->addRawSamples(*state, *ts, *values, 0, samples.size() - 1);
+            FAIL() << "Expected backwards input to be rejected on ingestion";
+        }
+        catch (const Exception & e)
+        {
+            ASSERT_EQ(e.code(), ErrorCodes::INCORRECT_DATA);
+        }
+    }
+    expectLogicalError([&] { streaming->finishExternalBucket(*state); });
+}
+
 TEST(TimeSeriesRateToGridStreaming, CounterResetRoundingMatchesMaterialized)
 {
     /// Two external buckets fall into the SAME grid bucket [0, 300] and trigger counter resets
@@ -980,6 +1029,60 @@ TEST(TimeSeriesRateToGridStreaming, RollBackOnNullMapAllocationFailure)
     EXPECT_TRUE(nullable.isNullAt(grid_size + 1));
 }
 
+TEST(TimeSeriesRateToGridStreaming, CancelSingleBucketUpdates)
+{
+    MainThreadStatus::getInstance();
+    /// All samples contribute to just one internal bucket and one result point.
+    auto fn = makeExtrapolatedFunction(
+        "timeSeriesRateToGrid", make_intrusive<DataTypeDateTime>(), make_intrusive<DataTypeFloat64>(),
+        Array{UInt64{65535}, UInt64{65535}, UInt64{65535}, UInt64{65535}});
+    const auto * streaming = dynamic_cast<const ITimeSeriesRateToGridStreaming *>(fn.get());
+    ASSERT_NE(streaming, nullptr);
+    std::vector<RawSample<UInt32, Float64>> samples;
+    for (UInt32 t = 1; t <= 65535; ++t)
+        samples.push_back({t, static_cast<Float64>(t)});
+    auto [ts, values] = makeFlatColumns(samples);
+    auto state = streaming->createStreamingState({samples.size(), 1});
+    auto add = [&] { streaming->addRawSamples(*state, *ts, *values, 0, samples.size()); };
+    auto finish = [&] { streaming->finishExternalBucket(*state); };
+    auto out = fn->getResultType()->createColumn();
+    auto emit = [&] { streaming->insertStreamingResultInto(*state, *out); };
+
+    auto cancel = [](size_t checks_left, auto && operation)
+    {
+        auto group = makeCancellingGroup(checks_left);
+        ThreadGroupSwitcher switcher(group, ThreadName::UNKNOWN, /*allow_existing_group=*/true);
+        try
+        {
+            operation();
+            ADD_FAILURE() << "Streaming operation ignored cancellation";
+        }
+        catch (const Exception & e)
+        {
+            EXPECT_EQ(e.code(), ErrorCodes::QUERY_WAS_CANCELLED);
+        }
+    };
+
+    /// Cancel on entry, then after work has already started.
+    for (size_t checks_left : {0u, 2u})
+    {
+        cancel(checks_left, add);
+        expectLogicalError(emit);
+        streaming->resetStreamingState(*state);
+        add();
+        cancel(checks_left, finish);
+        expectLogicalError(emit);
+        streaming->resetStreamingState(*state);
+    }
+    add();
+    finish();
+    cancel(0, emit);
+    ASSERT_EQ(out->size(), 0u);
+    emit();
+    const auto expected = evaluateMaterialized<UInt32, Float64>(fn, {samples}, true);
+    expectGridBitIdentical(extractGridRow(*out), extractGridRow(*expected));
+}
+
 TEST(TimeSeriesRateToGridStreaming, CancelStreamingEmissionAndRetry)
 {
     MainThreadStatus::getInstance();
@@ -1010,10 +1113,9 @@ TEST(TimeSeriesRateToGridStreaming, CancelStreamingEmissionAndRetry)
         ASSERT_TRUE(nullable.dropNullMapIfNoNulls());
         ColumnPtr expected;
         {
-            auto group = std::make_shared<ThreadGroup>(getContext().context, 0);
-            group->setQueryCancellationPredicates(
-                [] { return true; },
-                [] { throw Exception(ErrorCodes::QUERY_WAS_CANCELLED, "Cancel grid emission"); });
+            /// Allow the entry check so cancellation exercises rollback after the writer grows the row.
+            size_t checks_left = 1;
+            auto group = makeCancellingGroup(checks_left);
             ThreadGroupSwitcher switcher(group, ThreadName::UNKNOWN, /*allow_existing_group=*/true);
             try
             {
