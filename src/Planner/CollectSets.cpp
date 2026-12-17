@@ -2,6 +2,7 @@
 #include <Planner/CollectSets.h>
 
 #include <Storages/StorageSet.h>
+#include <Storages/StorageProxy.h>
 #if CLICKHOUSE_CLOUD
 #include <Storages/StorageSharedSetJoin.h>
 #endif
@@ -83,7 +84,7 @@ public:
 
         /// Tables and table functions are replaced with subquery at Analysis stage, except special Set table.
         auto * second_argument_table = in_second_argument->as<TableNode>();
-        StorageSet * storage_set = second_argument_table != nullptr ? dynamic_cast<StorageSet *>(second_argument_table->getStorage().get()) : nullptr;
+        StorageSet * storage_set = second_argument_table != nullptr ? castStorage<StorageSet>(second_argument_table->getStorage(), DeferredTable::Load).get() : nullptr;
 
         if (storage_set)
         {
@@ -93,17 +94,31 @@ public:
             auto set_key = in_second_argument->getTreeHash({.ignore_cte = true});
             if (sets.findStorage(set_key))
                 return;
+
             auto ast = in_second_argument->toAST();
-            sets.addFromStorage(set_key, std::move(ast), storage_set->getSet(), second_argument_table->getStorageID());
+#if CLICKHOUSE_CLOUD
+            if (storage_set->getName() == "SharedSet")
+                sets.addFromStorage(set_key, std::move(ast), static_cast<StorageSharedSet *>(storage_set)->getSet(planner_context.getQueryContext()), second_argument_table->getStorageID());
+            else
+#endif
+                sets.addFromStorage(set_key, std::move(ast), storage_set->getSet(), second_argument_table->getStorageID());
         }
         else if (const auto * constant_node = in_second_argument->as<ConstantNode>())
         {
-            auto set = getSetElementsForConstantValue(
-                in_first_argument->getResultType(), constant_node->getColumn(), constant_node->getResultType(),
-                GetSetElementParams{
-                    .transform_null_in = settings[Setting::transform_null_in],
-                    .forbid_unknown_enum_values = settings[Setting::validate_enum_literals_in_operators],
-                });
+            const GetSetElementParams params{
+                .transform_null_in = settings[Setting::transform_null_in],
+                .forbid_unknown_enum_values = settings[Setting::validate_enum_literals_in_operators],
+            };
+
+            std::optional<ColumnsWithTypeAndName> set_from_values;
+            if (const auto deferred_field = constant_node->tryGetDeferredField())
+                set_from_values = tryGetSetElementsForTupleOfPlainValues(
+                    in_first_argument->getResultType(), deferred_field->safeGet<Tuple>(), params);
+
+            auto set = set_from_values
+                ? std::move(*set_from_values)
+                : getSetElementsForConstantValue(
+                      in_first_argument->getResultType(), constant_node->getColumn(), constant_node->getResultType(), params);
 
             if (set.empty())
                 throw Exception(
@@ -127,11 +142,6 @@ public:
                 return;
 
             auto ast = in_second_argument->toAST();
-#if CLICKHOUSE_CLOUD
-            if (storage_set->getName() == "SharedSet")
-                sets.addFromStorage(set_key, std::move(ast), static_cast<StorageSharedSet *>(storage_set)->getSet(planner_context.getQueryContext()), second_argument_table->getStorageID());
-            else
-#endif
             sets.addFromTuple(set_key, std::move(ast), std::move(set), settings);
         }
         else if (in_second_argument_node_type == QueryTreeNodeType::QUERY ||

@@ -804,7 +804,8 @@ bool GeoJSONRowInputFormat::readRow(MutableColumns & columns, RowReadExtension &
             assertPropertiesIsObjectOrNull(buf);
             if (properties_col_idx.has_value())
                 SerializationNullable::deserializeNullAsDefaultOrNestedTextJSON(
-                    *columns[*properties_col_idx], buf, format_settings, serializations[*properties_col_idx]);
+                    *columns[*properties_col_idx], buf, format_settings, serializations[*properties_col_idx],
+                    getPort().getHeader().getByPosition(*properties_col_idx).type.get());
             else
                 skipJSONValueStrict(buf, format_settings.json);
             has_properties = true;
@@ -924,7 +925,7 @@ NamesAndTypesList GeoJSONExternalSchemaReader::readSchema()
     return {
         /// `id` is `Nullable` so that a feature with an absent or explicit `"id": null` member is
         /// stored as NULL, kept distinct from a feature whose `id` is an explicit empty string `""`.
-        {"id", makeNullable(std::make_shared<DataTypeString>())},
+        {"id", makeNullable(make_intrusive<DataTypeString>())},
         {"geometry", DataTypeFactory::instance().get("Geometry")},
         /// `properties` is `Nullable` so that an explicit GeoJSON `"properties": null` is preserved
         /// as NULL rather than being indistinguishable from a default (empty) JSON object.
@@ -943,7 +944,7 @@ void registerInputFormatGeoJSON(FormatFactory & factory)
         {
             return std::make_shared<GeoJSONRowInputFormat>(
                 buf, std::make_shared<const Block>(sample), std::move(params), settings);
-        });
+        }, /*supports_reset_parser=*/ true);
 
     factory.registerFileExtension("geojson", "GeoJSON");
     factory.setDocumentation("GeoJSON", Documentation{

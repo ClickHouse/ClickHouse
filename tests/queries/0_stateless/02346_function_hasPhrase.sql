@@ -80,20 +80,29 @@ SELECT hasPhrase(['a', 'b'], 'b a');
 SELECT hasPhrase(['a', 'b'], '');
 SELECT hasPhrase(CAST([], 'Array(String)'), 'a');
 SELECT hasPhrase([], 'a');
-SELECT '-- the tokens of one row are one sequence, so a phrase spans elements';
+SELECT '-- a phrase does not span elements';
 SELECT hasPhrase(['a b', 'c'], ['b', 'c']);
+SELECT '-- with the array tokenizer every element is one token, so only a phrase of one token matches';
+SELECT hasPhrase(['the', 'quick', 'brown', 'fox'], ['quick', 'brown'], 'array');
+SELECT hasPhrase(['the', 'quick', 'brown', 'fox'], ['quick', 'fox'], 'array');
+SELECT hasPhrase(['the', 'quick', 'brown', 'fox'], ['quick'], 'array');
+SELECT '-- the internal __hasPhraseInTokenSequences matches a phrase within one token sequence';
+SELECT __hasPhraseInTokenSequences([['the', 'quick', 'brown', 'fox']], ['quick', 'brown']);
+SELECT __hasPhraseInTokenSequences([['the', 'quick', 'brown', 'fox']], ['quick', 'fox']);
+SELECT __hasPhraseInTokenSequences([['the', 'quick'], ['brown', 'fox']], ['quick', 'brown']);
+SELECT __hasPhraseInTokenSequences([['the', 'quick', '', 'brown']], ['quick', 'brown']);
 SELECT '-- empty or NULL element is not a token';
 SELECT hasPhrase(['a', '', 'b'], 'a b');
 SELECT hasPhrase(['a', NULL, 'b'], 'a b');
 SELECT '-- Array(FixedString) input';
 SELECT hasPhrase([toFixedString('aa', 2), toFixedString('bb', 2)], ['aa', 'bb']);
-SELECT '-- a FixedString input needs a tokenizer that splits at its zero padding';
+SELECT '-- a FixedString keeps its zero padding, which some tokenizers put inside a token';
 SELECT hasPhrase(toFixedString('abc', 6), 'abc', 'ngrams(3)');
 SELECT hasPhrase(toFixedString('a b', 8), 'a b');
-SELECT hasPhrase(toFixedString('aa', 4), 'aa', 'array'); -- { serverError BAD_ARGUMENTS }
-SELECT hasPhrase([toFixedString('aa', 4)], ['aa'], 'array'); -- { serverError BAD_ARGUMENTS }
-SELECT hasPhrase(toFixedString('a b', 8), 'a b', 'splitByString([\' \'])'); -- { serverError BAD_ARGUMENTS }
-SELECT hasPhrase([toFixedString('a b', 8)], ['a', 'b'], $$splitByRegexp(' ')$$); -- { serverError BAD_ARGUMENTS }
+SELECT hasPhrase(toFixedString('quick brown', 16), 'quick brown', $$splitByRegexp('\\W+')$$);
+SELECT '-- the padding joins the last token of these, so nothing matches';
+SELECT hasPhrase(toFixedString('a b', 8), 'a b', 'splitByString([\' \'])');
+SELECT hasPhrase([toFixedString('aa', 4)], ['aa'], 'array');
 SELECT '-- Array phrase: elements are tokens';
 SELECT hasPhrase(['a b', 'c'], ['a b', 'c']);
 SELECT hasPhrase('the quick brown fox jumps', ['quick', 'brown']);

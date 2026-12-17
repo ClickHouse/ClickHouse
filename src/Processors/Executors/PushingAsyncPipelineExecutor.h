@@ -1,5 +1,5 @@
 #pragma once
-#include <list>
+#include <Processors/IProcessor_fwd.h>
 #include <memory>
 #include <vector>
 
@@ -11,12 +11,8 @@ class Chunk;
 class QueryPipeline;
 class PushingAsyncSource;
 
-class PipelineExecutor;
-using PipelineExecutorPtr = std::shared_ptr<PipelineExecutor>;
-
-class IProcessor;
-using ProcessorPtr = std::shared_ptr<IProcessor>;
-using Processors = std::list<ProcessorPtr>;
+class IExecutor;
+using ExecutorPtr = std::shared_ptr<IExecutor>;
 
 /// Pushing executor for Chain of processors using several background threads.
 /// Typical usage is:
@@ -36,7 +32,7 @@ public:
     ~PushingAsyncPipelineExecutor();
 
     /// Get structure of returned block or chunk.
-    const Block & getHeader() const;
+    [[nodiscard]] const Block & getHeader() const;
 
     void start();
 

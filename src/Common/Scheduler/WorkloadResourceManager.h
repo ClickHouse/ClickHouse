@@ -7,6 +7,7 @@
 #include <Common/Scheduler/EventQueue.h>
 #include <Common/Scheduler/IWorkloadNode.h>
 #include <Common/Scheduler/IResourceManager.h>
+#include <Common/Scheduler/ResourceSchedulingContext.h>
 #include <Common/Scheduler/WorkloadSettings.h>
 #include <Common/Scheduler/Workload/IWorkloadEntityStorage.h>
 #include <Common/setThreadName.h>
@@ -15,6 +16,7 @@
 
 #include <boost/core/noncopyable.hpp>
 
+#include <atomic>
 #include <memory>
 #include <mutex>
 #include <future>
@@ -46,6 +48,10 @@ namespace DB
  * that is the scheduler's single child, and every parentless workload is attached as a child of it.
  * This keeps the scheduler single-child while letting the otherwise-root workloads be scheduled with
  * fairness/priorities via the normal workload policy machinery.
+ * The implicit root node exists in every resource regardless of entities. Its settings come from the root
+ * workload entity, the WORKLOAD with the empty name (see IWorkloadEntityStorage.h). It is handled like any other
+ * workload, except that its node is the implicit root itself: creating or updating the entity sets the root node's
+ * settings in place, and dropping it resets them to defaults.
  * So every resource has its dedicated thread for processing of resource request and other events (see EventQueue).
  *
  * Here is an example of SQL and corresponding hierarchy of scheduler nodes:
@@ -64,7 +70,7 @@ namespace DB
  *            /     \
  *    production     development   - WorkloadNode
  *        |               |
- *      queue           queue      - FifoQueue (part of parent WorkloadNode internal structure)
+ *      queue           queue      - RequestQueue (part of parent WorkloadNode internal structure)
  *
  * === UPDATING WORKLOADS ===
  * Workload may be created, updated or deleted.
@@ -118,14 +124,15 @@ namespace DB
  *  - all events are processed by specific scheduler thread
  *  - hierarchy-wide actions: requests dequeueing, activations propagation and nodes updates.
  *  - resource version control management
- * FifoQueue::mutex and SemaphoreContraint::mutex
+ * RequestQueue::mutex and SemaphoreContraint::mutex
  *  - serializes query and scheduler threads on specific node accesses
  *  - resource request processing: enqueueRequest(), dequeueRequest() and finishRequest()
  */
 class WorkloadResourceManager : public IResourceManager
 {
 public:
-    explicit WorkloadResourceManager(std::shared_ptr<IWorkloadEntityStorage> storage_);
+    /// `query_slot_admission_uses_priority_`: whether the `QUERY` resource orders sibling workloads by `priority` (compatibility) or by `precedence`.
+    explicit WorkloadResourceManager(std::shared_ptr<IWorkloadEntityStorage> storage_, bool query_slot_admission_uses_priority_ = true);
     ~WorkloadResourceManager() override;
     bool hasResource(const String & resource_name) const override;
     ClassifierPtr acquire(const String & workload_name, const ClassifierSettings & settings) override;
@@ -153,7 +160,7 @@ private:
         CostUnit unit; // Cost unit of the resource
         WorkloadSettings settings; // Settings specific for a given resource
 
-        NodeInfo(CostUnit unit_, const ASTPtr & ast, const String & resource_name);
+        NodeInfo(CostUnit unit_, const ASTPtr & ast, const String & resource_name, bool admission_uses_priority);
     };
 
     /// Ownership control for scheduler nodes, which could be referenced by raw pointers
@@ -172,6 +179,10 @@ private:
 
         const String & getName() const { return resource_name; }
         CostUnit getUnit() const { return unit; }
+
+        /// A dropped resource stays alive while classifiers reference it, but is not handed out to new requests
+        void markDropped() { dropped.store(true); }
+        [[nodiscard]] bool isDropped() const { return dropped.load(); }
 
         /// Hierarchy management
         void createNode(const NodeInfo & info);
@@ -200,13 +211,21 @@ private:
             return it == node_for_workload.end() ? nullptr : it->second;
         }
 
+        /// Runs `task` in the scheduler thread and rethrows its exception in the caller. If the task modifies
+        /// the hierarchy, a failure would leave it half-modified, so the exception terminates the server instead.
         template <class Task>
-        void executeInSchedulerThread(Task && task)
+        void executeInSchedulerThread(Task && task, bool modifies_hierarchy = false)
         {
             std::promise<void> promise;
             auto future = promise.get_future();
             scheduler->event_queue.enqueue([&]
             {
+                if (modifies_hierarchy)
+                {
+                    task();
+                    promise.set_value();
+                    return;
+                }
                 try
                 {
                     task();
@@ -261,7 +280,7 @@ private:
             {
                 scheduler->attachChild(implicit_scheduler_node);
                 updateCurrentVersion();
-            });
+            }, /* modifies_hierarchy = */ true);
         }
 
         // Type-erasure for time-shared vs. space-shared resources
@@ -271,6 +290,7 @@ private:
         ASTPtr resource_entity;
         const String resource_name;
         const CostUnit unit;
+        std::atomic<bool> dropped{false};
         SchedulerNodePtr scheduler;
 
         // TODO(serxa): consider using resource_manager->mutex + scheduler thread for updates and mutex only for reading to avoid slow acquire/release of classifier
@@ -292,7 +312,7 @@ private:
         ~Workload();
 
         void updateWorkload(const ASTPtr & new_entity);
-        String getParent() const;
+        [[nodiscard]] String getParent() const;
     };
 
     class Classifier : public IClassifier
@@ -312,8 +332,16 @@ private:
         void attach(const ResourcePtr & resource, const VersionPtr & version, IWorkloadNode & node);
         void detach(const ResourcePtr & resource);
 
+        /// Size the per-resource scheduling state (one slot per attached leaf) and stamp each link
+        /// with a pointer to its slot. Called once by `acquire()` after all attaches complete, on
+        /// the query-setup thread, before the classifier is handed out — so the hot paths only ever
+        /// read an already-resolved `ResourceLink::scheduling_state`, never allocate.
+        void finalizeResourceStates();
+
     private:
         const ClassifierSettings settings;
+        /// Per-query scheduling context, stamped by get() onto every link this classifier hands out.
+        const ResourceSchedulingContextPtr scheduling_context;
         WorkloadResourceManager * resource_manager{};
         mutable std::mutex mutex;
         struct Attachment
@@ -324,6 +352,9 @@ private:
             WorkloadSettings settings;
         };
         std::unordered_map<String, Attachment> attachments; // TSA_GUARDED_BY(mutex);
+
+        /// Returns nullptr if the resource is not attached or was dropped. Requires `mutex`.
+        [[nodiscard]] const Attachment * findAttachment(const String & resource_name) const;
     };
 
     void createOrUpdateWorkload(const String & workload_name, const ASTPtr & ast);
@@ -338,6 +369,7 @@ private:
     /// Hold shared ownership of the storage so it cannot be destroyed during lazy initialization,
     /// which may run concurrently with server shutdown. The storage is only accessed in the constructor.
     std::shared_ptr<IWorkloadEntityStorage> storage;
+    const bool query_slot_admission_uses_priority;
     scope_guard subscription;
 
     mutable std::mutex mutex;
