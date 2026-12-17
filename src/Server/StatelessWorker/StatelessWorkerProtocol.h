@@ -1,4 +1,5 @@
 #pragma once
+#include <Interpreters/Cache/QueryConditionCacheDelta.h>
 #include <IO/Progress.h>
 #include <base/types.h>
 #include <Core/Block.h>
@@ -6,6 +7,7 @@
 
 #include <optional>
 #include <string_view>
+#include <vector>
 
 namespace DB
 {
@@ -29,15 +31,18 @@ constexpr UInt64 MAX_QUERY_LEASE_MS = 24 * 3600 * 1000;
 /// Payload tags of a task status. A new payload shape gets a new tag; unknown tags are skipped by length.
 constexpr UInt64 TASK_STATUS_PAYLOAD_END = 0;
 constexpr UInt64 TASK_STATUS_PAYLOAD_LOGS = 1;
+constexpr UInt64 TASK_STATUS_PAYLOAD_QUERY_CONDITION_CACHE = 2;
 
 /// The `collect` parameter of `start_tasks`: which payloads the worker adds to status replies. Unknown names are ignored.
 struct TaskCollectors
 {
     bool logs = false;
+    /// Skippable marks found by the scans, merged into the coordinator's query condition cache.
+    bool query_condition_cache = false;
 
     static TaskCollectors parse(std::string_view value);
     [[nodiscard]] String toString() const;
-    [[nodiscard]] bool any() const { return logs; }
+    [[nodiscard]] bool any() const { return logs || query_condition_cache; }
 };
 
 /// Forwarded worker text logs. Present on every status of a task that collects logs once its logs queue exists, also when empty.
@@ -61,6 +66,12 @@ struct DistributedQueryTaskStatus
     Int32 error_code = 0;
 
     std::optional<TaskLogsPayload> logs;
+
+    /// Skippable marks of a finished task, to merge into the coordinator's query condition cache.
+    /// Set only on the `Finished` status when the coordinator asked for them; null otherwise.
+    QueryConditionCacheDelta::EntriesPtr query_condition_cache_entries;
+    /// Size of the received payload carrying them, for logging. Not written.
+    size_t query_condition_cache_payload_bytes = 0;
 
     /// Writes the fixed part (status, error, progress, error code), a payload for each part that is set, and the end tag, in what
     /// the initiator's `formats_version` reads.
@@ -86,6 +97,11 @@ void writeTaskLogsPayload(const TaskLogsPayload & logs, WriteBuffer & out);
 
 /// Reads the counters by column name; unknown columns are ignored, missing ones default to 0.
 TaskLogsPayload readTaskLogsPayload(ReadBuffer & in);
+
+/// Serializes the query condition cache entries and frames them under `TASK_STATUS_PAYLOAD_QUERY_CONDITION_CACHE`.
+void writeQueryConditionCachePayloadFrame(WriteBuffer & out, const QueryConditionCacheDelta::Entries & entries);
+
+QueryConditionCacheDelta::EntriesPtr readQueryConditionCachePayload(ReadBuffer & in);
 
 /// The body of a `get_statuses` request: the count, then the ids of the ended tasks whose final status the initiator has.
 void writeTaskIds(const Strings & task_ids, WriteBuffer & out);

@@ -91,6 +91,9 @@ private:
     /// the worker.
     void handleWorkerLogs(const RunningTaskInfo & task, DistributedQueryTaskStatus & task_status);
 
+    /// Merges the skippable marks a finished task found into the initiator's query condition cache.
+    void mergeQueryConditionCacheEntries(const RunningTaskInfo & task, const DistributedQueryTaskStatus & task_status);
+
     /// Polls the worker with `get_statuses` until the query is cleaned up there or the tracker is destroyed. Each request
     /// acknowledges the ended tasks of the previous reply. A failed request is sent again; no reply for a lease fails the query.
     void pollWorker(const String & endpoint_uri, const String & token);

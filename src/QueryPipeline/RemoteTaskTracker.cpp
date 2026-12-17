@@ -2,6 +2,8 @@
 
 #include <Server/StatelessWorker/StatelessWorkerClient.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/Cache/QueryConditionCache.h>
+#include <Core/Settings.h>
 #include <Interpreters/ProcessList.h>
 #include <Common/CurrentMetrics.h>
 #include <Common/Exception.h>
@@ -35,6 +37,12 @@ namespace ProfileEvents
 
 namespace DB
 {
+
+namespace Setting
+{
+    extern const SettingsBool use_query_condition_cache;
+    extern const SettingsBool allow_experimental_analyzer;
+}
 
 namespace ErrorCodes
 {
@@ -474,8 +482,44 @@ bool RemoteTaskTracker::applyTaskUpdate(const String & unique_task_id, Distribut
     }
     state_changed.notify_all();
     if (finished)
+    {
+        mergeQueryConditionCacheEntries(task, update);
         setTaskFinished(registered.stage_name);
+    }
     return true;
+}
+
+/// Writes are monotonic, so entries from many workers merge without coordination. Only while the query itself uses the
+/// cache, so a cache it would not consult never takes entries.
+void RemoteTaskTracker::mergeQueryConditionCacheEntries(const RunningTaskInfo & task, const DistributedQueryTaskStatus & task_status)
+{
+    if (!task_status.query_condition_cache_entries || task_status.query_condition_cache_entries->empty())
+        return;
+
+    const auto & settings = context->getSettingsRef();
+    if (!settings[Setting::use_query_condition_cache] || !settings[Setting::allow_experimental_analyzer])
+        return;
+
+    auto query_condition_cache = context->getQueryConditionCache();
+    if (!query_condition_cache)
+        return;
+
+    /// An entry keeps one bit per mark. One larger than the whole cache could never be kept, and `write`
+    /// would allocate it before evicting it, so `marks_count` from the wire must not size an allocation.
+    const size_t max_marks_count = query_condition_cache->maxSizeInBytes() * 8;
+    size_t merged = 0;
+    for (const auto & entry : *task_status.query_condition_cache_entries)
+    {
+        if (entry.marks_count > max_marks_count)
+            continue;
+        query_condition_cache->write(
+            entry.table_id, entry.part_name, entry.condition_hash, entry.condition,
+            entry.unmatched_marks, entry.marks_count, entry.has_final_mark);
+        ++merged;
+    }
+
+    LOG_TRACE(logger, "Merged {} of {} query condition cache entries ({} bytes) from task {}",
+        merged, task_status.query_condition_cache_entries->size(), task_status.query_condition_cache_payload_bytes, task.task_id);
 }
 
 bool RemoteTaskTracker::isTerminalTaskStatus(const String & status)
