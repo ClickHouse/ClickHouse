@@ -235,9 +235,11 @@ class ElOraculoDeTablas:
                 raise ValueError(message)
 
     # A replica with `always_fetch_merged_part` never merges and fails each assigned merge with `NO_REPLICA_HAS_PART` until another
-    # replica has the merged part, forever when it is the only one. Only the last clause, `SETTINGS`, sets it; the last assignment wins
+    # replica has the merged part, forever when it is the only one. Only the last clause, `SETTINGS`, sets it; the last assignment wins.
+    # Quoted strings and names are removed first, since their text can look like that clause or an assignment
     ALWAYS_FETCH_MERGED_PART_ON = (
-        "arrayElement(extractAll(extract(engine_full, '.* SETTINGS (.*)'), '(?:^|, )(always_fetch_merged_part = [^ ,]+)'), -1) "
+        r"arrayElement(extractAll(extract(replaceRegexpAll(engine_full, '\'(?:[^\'\\\\]|\\\\.)*\'|`(?:[^`\\\\]|\\\\.)*`', ''), "
+        "'.* SETTINGS (.*)'), '(?:^|, )(always_fetch_merged_part = [^ ,]+)'), -1) "
         "IN ('always_fetch_merged_part = 1', 'always_fetch_merged_part = true')"
     )
     ALWAYS_FETCH_MERGED_PART_TABLE = f"(database, table) IN (SELECT database, name FROM system.tables WHERE {ALWAYS_FETCH_MERGED_PART_ON})"

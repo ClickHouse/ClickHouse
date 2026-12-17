@@ -1479,9 +1479,11 @@ String FuzzConfig::getRandomDistributedCacheServer(const uint64_t rand_val)
 void FuzzConfig::validateClickHouseHealth()
 {
     /// A replica with `always_fetch_merged_part` never merges and fails each assigned merge with `NO_REPLICA_HAS_PART` until another
-    /// replica has the merged part, forever when it is the only one. Only the last clause, `SETTINGS`, sets it; the last assignment wins
+    /// replica has the merged part, forever when it is the only one. Only the last clause, `SETTINGS`, sets it; the last assignment wins.
+    /// Quoted strings and names are removed first, since their text can look like that clause or an assignment
     static const String always_fetch_merged_part_on
-        = R"(arrayElement(extractAll(extract("engine_full", '.* SETTINGS (.*)'), '(?:^|, )(always_fetch_merged_part = [^ ,]+)'), -1) )"
+        = R"(arrayElement(extractAll(extract(replaceRegexpAll("engine_full", '\'(?:[^\'\\\\]|\\\\.)*\'|`(?:[^`\\\\]|\\\\.)*`', ''), )"
+          R"('.* SETTINGS (.*)'), '(?:^|, )(always_fetch_merged_part = [^ ,]+)'), -1) )"
           R"(IN ('always_fetch_merged_part = 1', 'always_fetch_merged_part = true'))";
     static const String always_fetch_merged_part_table
         = R"(("database", "table") IN (SELECT "database", "name" FROM "system"."tables" WHERE )" + always_fetch_merged_part_on + ")";
