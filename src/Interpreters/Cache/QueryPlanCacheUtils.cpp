@@ -579,6 +579,8 @@ bool astReadsTables(const ASTPtr & ast)
     return false;
 }
 
+bool metadataExpressionContainsFunctionsUnsafeForQueryPlanCache(const IAST & ast, const ContextPtr & context);
+
 /// Table constraints are analyzed into the plan by the constraint-based optimizations
 /// (`convert_query_to_cnf`, `optimize_using_constraints`, `optimize_substitute_columns`): their
 /// expressions are folded and used to rewrite the query predicate, while they never appear in the
@@ -593,7 +595,7 @@ bool astReadsTables(const ASTPtr & ast)
 bool constraintsContainFunctionsUnsafeForQueryPlanCache(const StorageInMemoryMetadata & metadata, const ContextPtr & context)
 {
     for (const auto & constraint : metadata.getConstraints().getConstraints())
-        if (astReadsTables(constraint) || astContainsFunctionsUnsafeForQueryPlanCache(constraint, context))
+        if (astReadsTables(constraint) || metadataExpressionContainsFunctionsUnsafeForQueryPlanCache(*constraint, context))
             return true;
     return false;
 }
@@ -692,7 +694,7 @@ bool fillDependency(QueryPlanCacheDependency & dep, const StoragePtr & storage, 
     for (const auto & column : metadata->getColumns())
     {
         if (column.default_desc.kind == ColumnDefaultKind::Alias && column.default_desc.expression
-            && astContainsFunctionsUnsafeForQueryPlanCache(column.default_desc.expression, context))
+            && metadataExpressionContainsFunctionsUnsafeForQueryPlanCache(*column.default_desc.expression, context))
         {
             LOG_DEBUG(getLogger("QueryPlanCache"),
                 "Not caching plan: ALIAS column {} of {}.{} uses a function unsafe for the plan cache", column.name, dep.database, dep.table);
@@ -712,6 +714,47 @@ bool fillDependency(QueryPlanCacheDependency & dep, const StoragePtr & storage, 
     /// query-log access info; a materialized view is read like an ordinary table.
     dep.is_view = isViewExpandedInCacheablePlan(storage);
     return true;
+}
+
+/// Functions that make an aggregate function (`arrayReduce('flameGraph', ...)`) or a data type, which can
+/// be `AggregateFunction(flameGraph, ...)`, from a constant string argument, with the position of that
+/// argument (-1 is the last one).
+/// The analyzed query tree of the query is checked by the value of every string constant (see
+/// `queryTreeIsEligibleImpl`), so a computed name there, such as `arrayReduce(concat('s', 'um'), ...)`,
+/// stays cacheable. But the metadata expressions that are analyzed separately (the body of an expanded
+/// view, `ALIAS` columns and constraints) are checked only as an AST, which shows literals only. So in
+/// them, a computed argument at such a position, e.g. `concat('flame', 'Graph')` or an identifier, is
+/// assumed to name an aggregate function checking access rights (see
+/// `metadataExpressionContainsFunctionsUnsafeForQueryPlanCache`).
+bool hasComputedNameArgument(const ASTFunction & function)
+{
+    static const std::unordered_map<std::string_view, int> name_argument_positions = {
+        {"arrayReduce", 0},
+        {"arrayReduceInRanges", 0},
+        {"initializeAggregation", 0},
+        {"CAST", 1},
+        {"_CAST", 1},
+        {"accurateCast", 1},
+        {"accurateCastOrNull", 1},
+        {"accurateCastOrDefault", 1},
+        {"defaultValueOfTypeName", 0},
+        {"getTypeSerializationStreams", 0},
+        {"dynamicElement", 1},
+        {"variantElement", 1},
+        {"JSONExtract", -1},
+        {"JSONExtractKeysAndValues", -1},
+    };
+
+    const auto it = name_argument_positions.find(getFunctionCanonicalNameIfAny(function.name));
+    if (it == name_argument_positions.end() || !function.arguments || function.arguments->children.empty())
+        return false;
+
+    const auto & arguments = function.arguments->children;
+    const size_t position = it->second < 0 ? arguments.size() - 1 : static_cast<size_t>(it->second);
+    if (position >= arguments.size())
+        return false;
+
+    return !arguments[position]->as<ASTLiteral>();
 }
 
 /// Returns true for functions whose results must not be frozen into a cached plan, and for names
@@ -776,6 +819,21 @@ bool isFunctionUnsafeForPlanCache(const ASTFunction & function, const ContextPtr
     /// serve the plan built with the function instead of throwing `UNKNOWN_FUNCTION`.
     /// The row-policy walker rejects this case too (see `RowPolicyFilterContents::has_unknown_function`).
     return true;
+}
+
+/// `astContainsFunctionsUnsafeForQueryPlanCache` for a metadata expression that is checked only as an
+/// AST: an `ALIAS` column, a constraint or the body of an expanded view (see `hasComputedNameArgument`).
+bool metadataExpressionContainsFunctionsUnsafeForQueryPlanCache(const IAST & ast, const ContextPtr & context)
+{
+    if (const auto * function = ast.as<ASTFunction>())
+        if (hasComputedNameArgument(*function) || isFunctionUnsafeForPlanCache(*function, context))
+            return true;
+
+    for (const auto & child : ast.children)
+        if (metadataExpressionContainsFunctionsUnsafeForQueryPlanCache(*child, context))
+            return true;
+
+    return false;
 }
 
 /// Walks an AST and collects every table identifier used as a table expression, recursing
@@ -909,6 +967,15 @@ private:
             {
                 LOG_DEBUG(getLogger("QueryPlanCache"),
                     "Not caching plan: query or view body uses function {} unsafe for the plan cache", function->name);
+                return false;
+            }
+
+            /// A view body is analyzed separately, so the check of the analyzed query tree does not see its
+            /// constants (see `hasComputedNameArgument`).
+            if (view_body_depth > 0 && hasComputedNameArgument(*function))
+            {
+                LOG_DEBUG(getLogger("QueryPlanCache"),
+                    "Not caching plan: view body passes a computed aggregate function or type name to {}", function->name);
                 return false;
             }
 
@@ -1058,6 +1125,8 @@ private:
                 /// the view body while collecting cache dependencies.
                 auto outer_cte_scopes = std::move(cte_scopes);
                 SCOPE_EXIT({ cte_scopes = std::move(outer_cte_scopes); });
+                ++view_body_depth;
+                SCOPE_EXIT({ --view_body_depth; });
                 if (!collectImpl(*view_query, resolved_id.getDatabaseName(), /*in_set_or_table_position=*/ false, inside_scalar_subquery))
                     return false;
             }
@@ -1075,6 +1144,8 @@ private:
     std::set<std::pair<const ASTWithElement *, bool>> visited_ctes;
     /// (full table name, was reached inside a scalar subquery) - see `visitTableIdentifier`.
     std::set<std::pair<String, bool>> visited;
+    /// How many expanded view bodies the walk is inside of.
+    size_t view_body_depth = 0;
 };
 
 /// Collects dependencies from the logical plan's leaf `ReadFromTable` steps,
@@ -1425,13 +1496,13 @@ namespace
 bool areMetadataExpressionsStillCacheable(const StoragePtr & storage, const StorageInMemoryMetadata & metadata, const ContextPtr & context)
 {
     if (isViewExpandedInCacheablePlan(storage) && metadata.select.inner_query
-        && astContainsFunctionsUnsafeForQueryPlanCache(metadata.select.inner_query, context))
+        && metadataExpressionContainsFunctionsUnsafeForQueryPlanCache(*metadata.select.inner_query, context))
         return false;
 
     for (const auto & column : metadata.getColumns())
     {
         if (column.default_desc.kind == ColumnDefaultKind::Alias && column.default_desc.expression
-            && astContainsFunctionsUnsafeForQueryPlanCache(column.default_desc.expression, context))
+            && metadataExpressionContainsFunctionsUnsafeForQueryPlanCache(*column.default_desc.expression, context))
             return false;
     }
 
