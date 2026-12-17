@@ -2338,8 +2338,10 @@ actually send.
 
 <Note>
 Complex filter expressions that Spark can't compile to SQL (for example user-defined functions or unsupported
-predicates) are **not** pushed down. They're returned to Spark and evaluated in memory after the data is fetched. Use
-`EXPLAIN` in Spark to see which filters were pushed down.
+predicates) are **not** pushed down. They're returned to Spark and evaluated in memory after the data is fetched. Spark's
+`EXPLAIN` doesn't list the filters the connector pushed down
+([#489](https://github.com/ClickHouse/spark-clickhouse-connector/issues/489)): it shows only the filters left to Spark.
+Check `system.query_log` in ClickHouse to see the SQL that was sent.
 </Note>
 
 ## Connector parallelism {#connector-parallelism}
