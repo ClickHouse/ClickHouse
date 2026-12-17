@@ -527,6 +527,9 @@ private:
     /// Global resolve expression node to tree size
     std::unordered_map<QueryTreeNodePtr, size_t> node_to_tree_size;
 
+    /// The number of nodes in all the copies of lambdas made by the analysis, including the copies that were dropped
+    size_t lambda_copies_tree_size = 0;
+
     /// Global scalar subquery to scalar value map
     std::unordered_map<QueryTreeNodePtrWithHash, Block> scalar_subquery_to_scalar_value_local;
     std::unordered_map<QueryTreeNodePtrWithHash, Block> scalar_subquery_to_scalar_value_global;
