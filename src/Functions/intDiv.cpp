@@ -27,7 +27,6 @@ struct DivideIntegralByConstantImpl
     static const constexpr bool allow_fixed_string = false;
     static const constexpr bool allow_string_integer = false;
 
-    /// An integer literal is unsigned, so `intDiv(x, 100)` of an `Int32` or `Int64` column is such a pair.
     static constexpr bool signed_by_unsigned = is_signed_v<A> && !is_signed_v<B>;
     /// `DivideIntegralImpl` reinterprets an unsigned divisor as signed when it is as wide as the dividend.
     static_assert(!signed_by_unsigned || sizeof(B) < sizeof(A));
@@ -136,8 +135,8 @@ private:
     }
 };
 
-/** Specializations are specified for dividing numbers of the type UInt64, UInt32, Int64, Int32 by the numbers of the same sign,
-  * and Int64 and Int32 by narrower unsigned numbers (an integer literal is unsigned: `intDiv(x, 100)`).
+/** Specializations are specified for dividing numbers of the type UInt64, UInt32, Int64, Int32 by the numbers of the same sign.
+  * Also Int64 and Int32 by narrower unsigned numbers.
   * Can be expanded to all possible combinations, but more code is needed.
   */
 

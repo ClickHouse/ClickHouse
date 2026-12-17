@@ -28,7 +28,6 @@ struct ModuloByConstantImpl
     static const constexpr bool allow_fixed_string = false;
     static const constexpr bool allow_string_integer = false;
 
-    /// An integer literal is unsigned, so `x % 7` of an `Int32` or `Int64` column is such a pair.
     static constexpr bool signed_by_unsigned = is_signed_v<A> && !is_signed_v<B>;
 
     template <OpCase op_case>
@@ -198,8 +197,7 @@ struct ModuloLegacyByConstantImpl : ModuloByConstantImpl<A, B>
     using Op = ModuloLegacyImpl<A, B>;
 };
 
-/// `positiveModulo` by an unsigned constant: the remainder of `ModuloByConstantImpl`, plus `b` if it is negative, as in
-/// `PositiveModuloImpl::apply`. Not for a signed divisor: the loop of `modulo` gives 0 for `lowest(A) % -1`, where `apply` throws.
+/// Unsigned divisors only: for `lowest(A) % -1` the loop of `modulo` gives 0, where `PositiveModuloImpl::apply` throws.
 template <typename A, typename B>
 struct PositiveModuloByConstantImpl : BinaryOperation<A, B, PositiveModuloImpl<A, B>>
 {
@@ -219,7 +217,6 @@ struct PositiveModuloByConstantImpl : BinaryOperation<A, B, PositiveModuloImpl<A
         {
             if (right_nullmap && (*right_nullmap)[0])
                 return;
-            /// As in the generic loop, a zero divisor fails for a row, not for an empty column.
             if (size)
                 vectorConstant(a, *b, c, size);
         }
@@ -264,8 +261,7 @@ struct PositiveModuloByConstantImpl : BinaryOperation<A, B, PositiveModuloImpl<A
 }
 
 /** Specializations are specified for dividing numbers of the type UInt64, UInt32, Int64 and Int32 by the numbers of the same sign,
-  * and Int64 and Int32 by unsigned numbers (an integer literal is unsigned: `x % 7`).
-  * For `positiveModulo`, they are specified for UInt64, UInt32, Int64 and Int32 by unsigned numbers.
+  * and Int64 and Int32 by unsigned numbers; for `positiveModulo`, all four types by unsigned numbers.
   * Can be expanded to all possible combinations, but more code is needed.
   */
 
