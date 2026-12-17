@@ -15,8 +15,9 @@ CubeTransform::CubeTransform(
     AggregatingTransformParamsPtr params_,
     bool use_nulls_,
     std::unordered_map<String, Field> constant_key_values_, // STYLE_CHECK_ALLOW_STD_CONTAINERS
-    size_t removed_constant_keys_)
-    : GroupByModifierTransform(std::move(header), params_, use_nulls_, std::move(constant_key_values_), removed_constant_keys_)
+    size_t removed_constant_keys_,
+    bool synthesize_constant_levels_)
+    : GroupByModifierTransform(std::move(header), params_, use_nulls_, std::move(constant_key_values_), removed_constant_keys_, synthesize_constant_levels_)
     , aggregates_mask(getAggregatesMask(params->getHeader(), params->params.aggregates))
 {
     if (keys.size() >= 8 * sizeof(mask))
@@ -90,7 +91,7 @@ Chunk CubeTransform::generate()
         if (!synthesizing)
         {
             synthesizing = true;
-            synthesis_const_mask = params->params.aggregates.empty() ? 0 : constantKeysMask();
+            synthesis_const_mask = synthesize_constant_levels ? constantKeysMask() : 0;
             synthesis_mask = synthesis_const_mask;
         }
 

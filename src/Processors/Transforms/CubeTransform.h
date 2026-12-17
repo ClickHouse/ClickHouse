@@ -18,7 +18,8 @@ public:
         AggregatingTransformParamsPtr params,
         bool use_nulls_,
         std::unordered_map<String, Field> constant_key_values_ = {}, // STYLE_CHECK_ALLOW_STD_CONTAINERS
-        size_t removed_constant_keys_ = 0);
+        size_t removed_constant_keys_ = 0,
+        bool synthesize_constant_levels_ = false);
     String getName() const override { return "CubeTransform"; }
 
 protected:

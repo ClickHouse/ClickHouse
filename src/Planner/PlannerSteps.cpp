@@ -19,6 +19,7 @@
 #include <Planner/Utils.h>
 
 #include <Analyzer/AggregationUtils.h>
+#include <unordered_map>
 #include <Analyzer/ColumnNode.h>
 #include <Analyzer/ConstantNode.h>
 #include <Analyzer/FunctionNode.h>
@@ -1242,28 +1243,63 @@ void addCubeOrRollupStepIfNeeded(QueryPlan & query_plan,
     /// over an empty input: the modifier keeps its constant keys, so gate its empty-input
     /// synthesis (`RollupTransform`/`CubeTransform`, which check this flag) the same way, keeping
     /// `GROUP BY 'k' WITH ROLLUP` consistent with `GROUP BY GROUPING SETS (('k'), ())`.
-    bool all_keys_constant = !query_node.getGroupBy().getNodes().empty();
-    for (const auto & group_by_key_node : query_node.getGroupBy().getNodes())
+    /// The modifier keeps its constant keys (see `AggregateFunctionOfGroupByKeysPass`), so the
+    /// aggregation key names align with the GROUP BY nodes -- unless a key expression got folded
+    /// or deduplicated during the analysis, which changes the count. Only then record the
+    /// constant values by name, for the empty-input synthesis of the constant-only grouping
+    /// levels; a mismatch means the query falls back to the grand-total-only synthesis.
+    const auto & group_by_nodes = query_node.getGroupBy().getNodes();
+    const auto & aggregation_keys = aggregation_analysis_result.aggregation_keys;
+    std::unordered_map<String, Field> constant_key_values;
+    bool all_keys_constant = group_by_nodes.size() == aggregation_keys.size() && !group_by_nodes.empty();
+    if (all_keys_constant)
     {
-        if (!group_by_key_node->as<ConstantNode>())
+        size_t group_by_key_index = 0;
+        for (const auto & group_by_key_node : group_by_nodes)
         {
-            all_keys_constant = false;
-            break;
+            const auto * constant_key = group_by_key_node->as<ConstantNode>();
+            if (!constant_key)
+            {
+                all_keys_constant = false;
+                break;
+            }
+            constant_key_values.emplace(aggregation_keys[group_by_key_index], constant_key->getValue());
+            ++group_by_key_index;
         }
     }
-    if (all_keys_constant && settings[Setting::empty_result_for_aggregation_by_constant_keys_on_empty_set])
+
+    /// The equivalent GROUPING SETS query drops its constant keys only when aggregate functions
+    /// exist (see `AggregateFunctionOfGroupByKeysPass`) and `group_by_use_nulls` is off; with the
+    /// suppression on the dropped keys turn every grouping set keyless, and the keyless
+    /// aggregation over an empty input is suppressed (`empty_result_for_aggregation_by_empty_set`,
+    /// see the constant-keys check in `getAggregatorParams`). The modifier keeps its constant
+    /// keys, so gate its empty-input synthesis -- which checks this flag -- the same way.
+    if (all_keys_constant && !aggregator_params.aggregates.empty()
+        && !settings[Setting::group_by_use_nulls]
+        && settings[Setting::empty_result_for_aggregation_by_constant_keys_on_empty_set])
         aggregator_params.empty_result_for_aggregation_by_empty_set = true;
+
+    /// With the suppression off the dropped keys make the constant-only grouping sets keyless, so
+    /// they report a row each over an empty input; the modifier synthesizes those levels from the
+    /// recorded constant values. With the keys kept (mixed or non-constant keys, no aggregate
+    /// functions, `group_by_use_nulls`) the constant-only sets stay keyed and produce no rows over
+    /// an empty input, and only the grand total is synthesized.
+    const bool synthesize_constant_levels = all_keys_constant && !aggregator_params.aggregates.empty()
+        && !settings[Setting::group_by_use_nulls]
+        && !settings[Setting::empty_result_for_aggregation_by_constant_keys_on_empty_set];
 
     if (query_node.isGroupByWithRollup())
     {
         auto rollup_step = std::make_unique<RollupStep>(
-            query_plan.getCurrentHeader(), std::move(aggregator_params), true /*final*/, settings[Setting::group_by_use_nulls]);
+            query_plan.getCurrentHeader(), std::move(aggregator_params), true /*final*/, settings[Setting::group_by_use_nulls],
+            std::move(constant_key_values), /*removed_constant_keys=*/0, synthesize_constant_levels);
         query_plan.addStep(std::move(rollup_step));
     }
     else if (query_node.isGroupByWithCube())
     {
         auto cube_step = std::make_unique<CubeStep>(
-            query_plan.getCurrentHeader(), std::move(aggregator_params), true /*final*/, settings[Setting::group_by_use_nulls]);
+            query_plan.getCurrentHeader(), std::move(aggregator_params), true /*final*/, settings[Setting::group_by_use_nulls],
+            std::move(constant_key_values), /*removed_constant_keys=*/0, synthesize_constant_levels);
         query_plan.addStep(std::move(cube_step));
     }
 }

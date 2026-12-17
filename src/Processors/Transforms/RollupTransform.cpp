@@ -24,11 +24,13 @@ GroupByModifierTransform::GroupByModifierTransform(
     AggregatingTransformParamsPtr params_,
     bool use_nulls_,
     std::unordered_map<String, Field> constant_key_values_, // STYLE_CHECK_ALLOW_STD_CONTAINERS
-    size_t removed_constant_keys_)
+    size_t removed_constant_keys_,
+    bool synthesize_constant_levels_)
     : IAccumulatingTransform(std::move(header), std::make_shared<const Block>(generateOutputHeader(params_->getHeader(), params_->params.keys, use_nulls_)))
     , params(std::move(params_))
     , use_nulls(use_nulls_)
     , finalized_header(params->getHeader())
+    , synthesize_constant_levels(synthesize_constant_levels_)
     , removed_constant_keys(removed_constant_keys_)
 {
     keys.reserve(params->params.keys_size);
@@ -191,8 +193,9 @@ RollupTransform::RollupTransform(
     AggregatingTransformParamsPtr params_,
     bool use_nulls_,
     std::unordered_map<String, Field> constant_key_values_, // STYLE_CHECK_ALLOW_STD_CONTAINERS
-    size_t removed_constant_keys_)
-    : GroupByModifierTransform(std::move(header), params_, use_nulls_, std::move(constant_key_values_), removed_constant_keys_)
+    size_t removed_constant_keys_,
+    bool synthesize_constant_levels_)
+    : GroupByModifierTransform(std::move(header), params_, use_nulls_, std::move(constant_key_values_), removed_constant_keys_, synthesize_constant_levels_)
     , aggregates_mask(getAggregatesMask(params->getHeader(), params->params.aggregates))
 {
     /// The grouping sets of a ROLLUP over `n` keys are its `n` prefixes and the empty set.
@@ -240,7 +243,7 @@ Chunk RollupTransform::generate()
         if (!synthesizing)
         {
             synthesizing = true;
-            synthesis_level = params->params.aggregates.empty() ? 0 : leadingConstantKeys();
+            synthesis_level = synthesize_constant_levels ? leadingConstantKeys() : 0;
             set_counter = keys.size() - synthesis_level;
         }
 

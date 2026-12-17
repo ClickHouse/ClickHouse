@@ -20,7 +20,8 @@ struct GroupByModifierTransform : public IAccumulatingTransform
         AggregatingTransformParamsPtr params_,
         bool use_nulls_,
         std::unordered_map<String, Field> constant_key_values_ = {}, // STYLE_CHECK_ALLOW_STD_CONTAINERS
-        size_t removed_constant_keys_ = 0);
+        size_t removed_constant_keys_ = 0,
+        bool synthesize_constant_levels_ = false);
 
 protected:
     void consume(Chunk chunk) override;
@@ -66,6 +67,9 @@ protected:
     /// `intermediate_header`.
     std::vector<std::optional<Field>> constant_key_values; // STYLE_CHECK_ALLOW_STD_CONTAINERS
     std::vector<std::optional<Field>> constant_key_values_by_column; // STYLE_CHECK_ALLOW_STD_CONTAINERS
+    /// Whether the empty-input synthesis enumerates the constant-only grouping levels (the new
+    /// analyzer keeps constant keys; the legacy one drops them into keyless aggregation).
+    bool synthesize_constant_levels = false;
 
     /// The number of GROUP BY keys that the analyzer removed as constants before this step.
     size_t removed_constant_keys = 0;
@@ -88,7 +92,8 @@ public:
         AggregatingTransformParamsPtr params,
         bool use_nulls_,
         std::unordered_map<String, Field> constant_key_values_ = {}, // STYLE_CHECK_ALLOW_STD_CONTAINERS
-        size_t removed_constant_keys_ = 0);
+        size_t removed_constant_keys_ = 0,
+        bool synthesize_constant_levels_ = false);
     String getName() const override { return "RollupTransform"; }
 
 protected:
