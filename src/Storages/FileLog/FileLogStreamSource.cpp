@@ -619,6 +619,9 @@ Chunk FileLogStreamSource::generate()
         order.push_back(it->first);
 
     std::vector<UInt64> drained_removed_files;
+    /// A file whose records read in this pass were discarded, because it was rewritten while it was read: it has to be
+    /// read again from the beginning, so the pass did not read everything, even if it returns no rows.
+    bool has_file_to_read_again = false;
     for (const UInt64 inode : order)
     {
         if (isCancelled())
@@ -774,6 +777,7 @@ Chunk FileLogStreamSource::generate()
                 column->popBack(total_rows - previous_total_rows);
             total_rows = previous_total_rows;
             resetPosition(state);
+            has_file_to_read_again = true;
             continue;
         }
 
@@ -800,7 +804,7 @@ Chunk FileLogStreamSource::generate()
         files.erase(inode);
     }
 
-    if (!total_rows && !isCancelled())
+    if (!total_rows && !isCancelled() && !has_file_to_read_again)
     {
         if (bounded)
         {
