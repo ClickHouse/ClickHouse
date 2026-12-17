@@ -39,7 +39,7 @@ namespace DB
 ///     [10 20 30]  [50 55 60 65 70]  [80 85 90]
 ///
 /// Then every bucket of the state is a range of samples going through one or more consecutive chunks.
-template <typename TimestampType, typename ValueType>
+template <typename TimestampType, typename ValueType, void (*check_merge_cancelled)() = nullptr>
 class AggregateFunctionTimeseriesSamples
 {
 public:
@@ -101,7 +101,8 @@ public:
         }
 
         /// Returns the next sample together with the samples following it which have timestamps not greater than `last_timestamp`.
-        ALWAYS_INLINE Bucket nextBucket(Int64 last_timestamp)
+        template <typename CheckCancelled>
+        ALWAYS_INLINE Bucket nextBucket(Int64 last_timestamp, CheckCancelled && check_cancelled)
         {
             chassert(!isFinished());
             const Sample * begin = pos;
@@ -114,7 +115,10 @@ public:
             else
             {
                 while (pos != chunk_end && static_cast<Int64>(pos->first) <= last_timestamp)
+                {
                     ++pos;
+                    check_cancelled();
+                }
             }
 
             Bucket bucket;
@@ -128,6 +132,7 @@ public:
             seekToChunk(next_chunks_begin);
             while (!isFinished() && static_cast<Int64>(pos->first) <= last_timestamp)
             {
+                check_cancelled();
                 ++num_next_chunks;
                 if (static_cast<Int64>(chunk_end[-1].first) <= last_timestamp)
                 {
@@ -138,7 +143,10 @@ public:
                 {
                     const Sample * chunk_begin = pos;
                     while (static_cast<Int64>(pos->first) <= last_timestamp)
+                    {
                         ++pos;
+                        check_cancelled();
+                    }
                     bucket.end_in_last_chunk = pos - chunk_begin;
                     break;
                 }
@@ -643,14 +651,50 @@ private:
             [](const Sample & sample, TimestampType searched_timestamp) { return sample.first < searched_timestamp; });
     }
 
+    /// A small add can merge all previously buffered runs. Charge duplicates and
+    /// bulk copies to the same interval, including the tail of an unpaired run.
+    struct MergeProgress
+    {
+        size_t remaining = MAX_SORTED_CHUNK_SIZE;
+
+        void advance()
+        {
+            if constexpr (check_merge_cancelled != nullptr)
+            {
+                if (--remaining == 0)
+                {
+                    check_merge_cancelled();
+                    remaining = MAX_SORTED_CHUNK_SIZE;
+                }
+            }
+        }
+
+        Sample * copy(const Sample * begin, const Sample * end, Sample * out)
+        {
+            if constexpr (check_merge_cancelled != nullptr)
+            {
+                while (static_cast<size_t>(end - begin) >= remaining)
+                {
+                    out = std::copy_n(begin, remaining, out);
+                    begin += remaining;
+                    check_merge_cancelled();
+                    remaining = MAX_SORTED_CHUNK_SIZE;
+                }
+                remaining -= static_cast<size_t>(end - begin);
+            }
+            return std::copy(begin, end, out);
+        }
+    };
+
     /// Merges two runs of sorted samples to `out`, collapsing the samples with equal timestamps. Returns the end of the merged samples.
     /// It's a galloping merge: the samples of one run going before the next sample of the other run are found and copied together.
-    static Sample * mergeSortedRuns(const Sample * left, const Sample * left_end, const Sample * right, const Sample * right_end, Sample * out)
+    static Sample * mergeSortedRuns(
+        const Sample * left, const Sample * left_end, const Sample * right, const Sample * right_end, Sample * out, MergeProgress & progress)
     {
         while (left != left_end && right != right_end)
         {
             const Sample * left_run_end = gallopingLowerBound(left, left_end, right->first);
-            out = std::copy(left, left_run_end, out);
+            out = progress.copy(left, left_run_end, out);
             left = left_run_end;
             if (left == left_end)
                 break;
@@ -658,21 +702,22 @@ private:
             if (left->first == right->first)
             {
                 *out++ = Sample{left->first, TimeSeriesDuplicateTimestampRule::floatSampleWinner(left->second, right->second)};
+                progress.advance();
                 ++left;
                 ++right;
                 continue;
             }
 
             const Sample * right_run_end = gallopingLowerBound(right, right_end, left->first);
-            out = std::copy(right, right_run_end, out);
+            out = progress.copy(right, right_run_end, out);
             right = right_run_end;
         }
-        out = std::copy(left, left_end, out);
-        return std::copy(right, right_end, out);
+        out = progress.copy(left, left_end, out);
+        return progress.copy(right, right_end, out);
     }
 
     /// Merges two or more sorted chunks into one sorted chunk.
-    static ChunkPtr mergeChunks(const ChunkPtr * chunks, size_t num_chunks)
+    static ChunkPtr mergeChunks(const ChunkPtr * chunks, size_t num_chunks, MergeProgress & progress)
     {
         chassert(num_chunks >= 2);
 
@@ -686,6 +731,7 @@ private:
             const Chunk & chunk = *chunks[i];
             runs.emplace_back(chunk.data(), chunk.data() + chunk.size());
             sample_count += chunk.size();
+            progress.advance();
         }
 
         /// Adjacent runs are merged pairwise until one run is left. Each pass reads the runs written by the previous pass,
@@ -702,9 +748,9 @@ private:
             {
                 Sample * merged_begin = out;
                 if (i + 1 < runs.size())
-                    out = mergeSortedRuns(runs[i].first, runs[i].second, runs[i + 1].first, runs[i + 1].second, out);
+                    out = mergeSortedRuns(runs[i].first, runs[i].second, runs[i + 1].first, runs[i + 1].second, out, progress);
                 else
-                    out = std::copy(runs[i].first, runs[i].second, out);
+                    out = progress.copy(runs[i].first, runs[i].second, out);
                 runs[num_runs_after_pass++] = Run{merged_begin, out};
             }
             runs.resize(num_runs_after_pass);
@@ -723,12 +769,17 @@ private:
     /// A chunk which doesn't overlap with other chunks is kept as it is.
     void mergeOverlappingChunks()
     {
+        /// Multiple small merges can happen within a single call to `addMany`.
+        if constexpr (check_merge_cancelled != nullptr)
+            check_merge_cancelled();
+        MergeProgress progress;
         auto & chunks = sorted_chunks.chunks;
         ::sort(chunks.begin(), chunks.end(), [](const ChunkPtr & lhs, const ChunkPtr & rhs) { return lhs->front().first < rhs->front().first; });
 
         size_t num_result_chunks = 0;
         for (size_t group_begin = 0; group_begin != chunks.size();)
         {
+            progress.advance();
             /// The chunks `[group_begin, group_end)` overlap: each of them begins not after the end of the previous ones.
             size_t group_end = group_begin + 1;
             TimestampType group_last_timestamp = chunks[group_begin]->back().first;
@@ -736,11 +787,12 @@ private:
             {
                 group_last_timestamp = std::max(group_last_timestamp, chunks[group_end]->back().first);
                 ++group_end;
+                progress.advance();
             }
 
             /// No pointer in `chunks` is left empty, so the array stays valid if merging the next chunks throws.
             if (group_end - group_begin > 1)
-                chunks[num_result_chunks] = mergeChunks(chunks.data() + group_begin, group_end - group_begin);
+                chunks[num_result_chunks] = mergeChunks(chunks.data() + group_begin, group_end - group_begin, progress);
             else if (num_result_chunks != group_begin)
                 std::swap(chunks[num_result_chunks], chunks[group_begin]);
 
@@ -752,7 +804,10 @@ private:
 
         sorted_chunks.num_samples = 0;
         for (const auto & chunk : chunks)
+        {
             sorted_chunks.num_samples += chunk->size();
+            progress.advance();
+        }
         sorted_chunks.num_samples_after_merge = sorted_chunks.num_samples;
     }
 

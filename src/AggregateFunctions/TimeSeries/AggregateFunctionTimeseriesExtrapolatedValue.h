@@ -366,7 +366,7 @@ public:
             /// Each accepted sample populates at most one bucket. When the bucket limit
             /// cannot bind, keep the raw classifier's ability to coalesce adjacent buckets.
             if (streaming.limits.max_grid_buckets >= std::min(Base::bucket_count, streaming.limits.max_raw_samples))
-                Base::addSamplesToBuckets(streaming.pending->raw, timestamps.data(), values.data(), begin, end);
+                Base::addSamplesToBuckets(*streaming.pending, timestamps.data(), values.data(), begin, end);
             else
                 Base::addSamplesToBuckets(streaming, timestamps.data(), values.data(), begin, end);
         };
@@ -412,11 +412,11 @@ public:
         {
             CurrentThread::checkIfNotCancelled();
             auto & summaries = streaming.summaries;
-            const auto chunks = streaming.pending->raw.samples.getSortedChunks();
+            const auto chunks = streaming.pending->samples.getSortedChunks();
             CurrentThread::checkIfNotCancelled();
             /// A single internal bucket can contain every accepted sample.
             CheckCancellation check_cancelled;
-            Base::forEachSampleBucket(chunks, [&](size_t index, const typename Traits::Bucket & bucket)
+            Base::forEachSampleBucket(chunks, check_cancelled, [&](size_t index, const typename Traits::Bucket & bucket)
             {
                 const auto first_timestamp = bucket.first_chunk_samples.front().first;
                 if (!summaries.empty() && summaries.back().second.last_timestamp >= first_timestamp)
@@ -488,9 +488,11 @@ private:
         }
     };
 
+    using PendingSamples = AggregateFunctionTimeseriesSamples<TimestampType, ValueType, CurrentThread::checkIfNotCancelled>;
+
     struct PendingBucket
     {
-        typename Base::RawSamplesState raw;
+        PendingSamples samples;
         HashSetWithStackMemory<UInt64, DefaultHash<UInt64>, 4> new_indices;
     };
 
@@ -517,7 +519,7 @@ private:
             return std::exchange(phase, Phase::Failed);
         }
 
-        typename Base::Samples & storageForBucket(size_t index)
+        PendingSamples & storageForBucket(size_t index)
         {
             /// Only the last compacted index can continue. Reject older indices before
             /// they can consume storage without being charged to the bucket budget.
@@ -538,7 +540,7 @@ private:
                         "Streaming {} exceeded the limit of {} grid buckets per series",
                         Traits::getName(), limits.max_grid_buckets);
             }
-            return pending->raw.samples;
+            return pending->samples;
         }
 
         const AggregateFunctionPtr owner;

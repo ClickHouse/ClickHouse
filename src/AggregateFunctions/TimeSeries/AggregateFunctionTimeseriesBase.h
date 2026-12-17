@@ -478,14 +478,15 @@ public:
 
 protected:
     /// The spans in a `Bucket` borrow the sorted chunks. Consume them before modifying the samples.
-    template <typename Visitor>
-    void forEachSampleBucket(std::span<const typename Samples::ChunkPtr> sorted_chunks, Visitor && visit) const requires raw_samples
+    template <typename CheckCancelled, typename Visitor>
+    void forEachSampleBucket(
+        std::span<const typename Samples::ChunkPtr> sorted_chunks, CheckCancelled && check_cancelled, Visitor && visit) const requires raw_samples
     {
         typename Samples::BucketSplitter splitter{sorted_chunks};
         while (!splitter.isFinished())
         {
             const SampleClass sample_class = classifySample(splitter.getNextTimestamp());
-            const Bucket bucket = splitter.nextBucket(static_cast<Int64>(sample_class.time_range.end_time));
+            const Bucket bucket = splitter.nextBucket(static_cast<Int64>(sample_class.time_range.end_time), check_cancelled);
             if (sample_class.bucket_index != NO_BUCKET)
                 visit(sample_class.bucket_index, bucket);
         }
@@ -548,7 +549,7 @@ protected:
             auto aggregator = derived().createAggregator(getStackSizeForTwoStacksForRawSamples(sorted_chunks));
             writeOrderedBuckets(aggregator, place, writer, [] {}, [&](auto && visit)
             {
-                forEachSampleBucket(sorted_chunks, visit);
+                forEachSampleBucket(sorted_chunks, [] {}, visit);
             });
         }
         else
@@ -1409,9 +1410,9 @@ private:
         size_t row_begin,
         size_t row_end) const /// NOLINT
     {
-        /// Only the plain raw state can coalesce runs across bucket boundaries. A streaming
-        /// store enforcing a distinct-bucket limit needs each accepted index before insertion.
-        constexpr bool acceptance_only = std::is_same_v<BucketStore, RawSamplesState>;
+        /// A single sample store can coalesce runs across bucket boundaries. A store
+        /// exposing `storageForBucket` needs each accepted index before insertion.
+        constexpr bool acceptance_only = requires { state->samples; };
         size_t i = row_begin;
         while (i < row_end)
         {

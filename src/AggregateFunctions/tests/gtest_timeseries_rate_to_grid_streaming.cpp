@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
 #include <AggregateFunctions/AggregateFunctionFactory.h>
+#include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesSamples.h>
 #include <AggregateFunctions/TimeSeries/ITimeSeriesRateToGridStreaming.h>
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnDecimal.h>
@@ -254,6 +255,21 @@ auto makeCancellingGroup(size_t & checks_left)
             --checks_left;
         });
     return group;
+}
+
+void expectCancellation(size_t checks_left, auto && operation)
+{
+    auto group = makeCancellingGroup(checks_left);
+    ThreadGroupSwitcher switcher(group, ThreadName::UNKNOWN, /*allow_existing_group=*/true);
+    try
+    {
+        operation();
+        ADD_FAILURE() << "Streaming operation ignored cancellation";
+    }
+    catch (const Exception & e)
+    {
+        EXPECT_EQ(e.code(), ErrorCodes::QUERY_WAS_CANCELLED);
+    }
 }
 
 }
@@ -1048,39 +1064,147 @@ TEST(TimeSeriesRateToGridStreaming, CancelSingleBucketUpdates)
     auto out = fn->getResultType()->createColumn();
     auto emit = [&] { streaming->insertStreamingResultInto(*state, *out); };
 
-    auto cancel = [](size_t checks_left, auto && operation)
-    {
-        auto group = makeCancellingGroup(checks_left);
-        ThreadGroupSwitcher switcher(group, ThreadName::UNKNOWN, /*allow_existing_group=*/true);
-        try
-        {
-            operation();
-            ADD_FAILURE() << "Streaming operation ignored cancellation";
-        }
-        catch (const Exception & e)
-        {
-            EXPECT_EQ(e.code(), ErrorCodes::QUERY_WAS_CANCELLED);
-        }
-    };
-
     /// Cancel on entry, then after work has already started.
     for (size_t checks_left : {0u, 2u})
     {
-        cancel(checks_left, add);
+        expectCancellation(checks_left, add);
         expectLogicalError(emit);
         streaming->resetStreamingState(*state);
         add();
-        cancel(checks_left, finish);
+        expectCancellation(checks_left, finish);
         expectLogicalError(emit);
         streaming->resetStreamingState(*state);
     }
     add();
     finish();
-    cancel(0, emit);
+    expectCancellation(0, emit);
     ASSERT_EQ(out->size(), 0u);
     emit();
     const auto expected = evaluateMaterialized<UInt32, Float64>(fn, {samples}, true);
     expectGridBitIdentical(extractGridRow(*out), extractGridRow(*expected));
+}
+
+TEST(TimeSeriesRateToGridStreaming, CancelOverlappingRunsOnGrowthAndFinish)
+{
+    MainThreadStatus::getInstance();
+    auto fn = makeExtrapolatedFunction(
+        "timeSeriesRateToGrid", make_intrusive<DataTypeDateTime>(), make_intrusive<DataTypeFloat64>(),
+        Array{UInt64{4096}, UInt64{8192}, UInt64{4096}, UInt64{4096}});
+    const auto * streaming = dynamic_cast<const ITimeSeriesRateToGridStreaming *>(fn.get());
+    ASSERT_NE(streaming, nullptr);
+    std::vector<RawSample<UInt32, Float64>> run;
+    for (UInt32 t = 1; t <= 3072; ++t)
+        run.push_back({t, static_cast<Float64>(t)});
+    auto [ts, values] = makeFlatColumns(run);
+    const auto expected = extractGridRow(*evaluateMaterialized<UInt32, Float64>(fn, {run}, true));
+
+    /// Two grid buckets are available, only the first is populated. Exercise both
+    /// the per-index budget check and the raw acceptance path.
+    for (size_t limit : {1u, 2u})
+    {
+        for (bool on_growth : {false, true})
+        {
+            SCOPED_TRACE(::testing::Message() << "limit=" << limit << ", on_growth=" << on_growth);
+            auto state = streaming->createStreamingState({9 * run.size(), limit});
+            auto add_run = [&] { streaming->addRawSamples(*state, *ts, *values, 0, run.size(), true); };
+            /// Eight runs fill the chunk vector. Adding the ninth or finishing the
+            /// external bucket merges the buffered runs. Only 3072 samples survive,
+            /// so summary traversal cannot account for the cancellation.
+            for (size_t i = 0; i < 8; ++i)
+                add_run();
+            expectCancellation(3, [&]
+            {
+                if (on_growth)
+                    add_run();
+                else
+                    streaming->finishExternalBucket(*state);
+            });
+            auto out = fn->getResultType()->createColumn();
+            expectLogicalError([&] { streaming->finishExternalBucket(*state); });
+            expectLogicalError([&] { streaming->insertStreamingResultInto(*state, *out); });
+            streaming->resetStreamingState(*state);
+            for (size_t i = 0; i < 9; ++i)
+                add_run();
+            streaming->finishExternalBucket(*state);
+            streaming->insertStreamingResultInto(*state, *out);
+            expectGridBitIdentical(extractGridRow(*out), expected);
+        }
+    }
+
+    /// Several small merges can occur between two input checks. Each one alone
+    /// stays below the polling interval. Allow just the initial input check.
+    std::vector<RawSample<UInt32, Float64>> block;
+    for (size_t i = 0; i < 16; ++i)
+        block.insert(block.end(), run.begin(), run.begin() + 256);
+    auto [block_ts, block_values] = makeFlatColumns(block);
+    auto state = streaming->createStreamingState({8 * 256 + block.size(), 2});
+    for (size_t i = 0; i < 8; ++i)
+        streaming->addRawSamples(*state, *ts, *values, 0, 256, true);
+    expectCancellation(1, [&] { streaming->addRawSamples(*state, *block_ts, *block_values, 0, block.size(), true); });
+    expectLogicalError([&] { streaming->finishExternalBucket(*state); });
+}
+
+TEST(TimeSeriesRateToGridStreaming, PollDuringLongMergeCopiesAndBucketSplits)
+{
+    MainThreadStatus::getInstance();
+    using Samples = AggregateFunctionTimeseriesSamples<UInt32, Float64, CurrentThread::checkIfNotCancelled>;
+    Samples samples;
+    /// Six runs overlap only at their endpoints. The second pass has three
+    /// 8191-point runs, including a long unpaired copy.
+    static constexpr size_t run_size = 4096;
+    std::vector<UInt32> timestamps(run_size);
+    std::vector<Float64> values(run_size);
+    for (size_t run = 0; run < 6; ++run)
+    {
+        for (size_t i = 0; i < run_size; ++i)
+        {
+            timestamps[i] = static_cast<UInt32>(run * (run_size - 1) + i);
+            values[i] = timestamps[i];
+        }
+        samples.addMany(timestamps.data(), values.data(), run_size);
+    }
+
+    /// Count work in the merge itself, without any streaming entry or summary checks.
+    size_t checks_left = 100;
+    auto group = makeCancellingGroup(checks_left);
+    ThreadGroupSwitcher switcher(group, ThreadName::UNKNOWN, /*allow_existing_group=*/true);
+    const auto chunks = samples.getSortedChunks();
+    EXPECT_GE(100 - checks_left, 18u); /// Three passes of just under six intervals each.
+    ASSERT_EQ(chunks.size(), 1u);
+    ASSERT_EQ(chunks.front()->size(), 6 * (run_size - 1) + 1);
+    UInt32 expected_timestamp = 0;
+    for (const auto & [timestamp, value] : *chunks.front())
+    {
+        ASSERT_EQ(timestamp, expected_timestamp);
+        ASSERT_EQ(value, expected_timestamp);
+        ++expected_timestamp;
+    }
+
+    /// A partially consumed merged chunk and many consecutive chunks can both
+    /// make the splitter do linear work before the first summary is visited.
+    auto check_split = [](std::span<const Samples::ChunkPtr> input)
+    {
+        Samples::BucketSplitter splitter(input);
+        if (splitter.isFinished())
+            FAIL() << "Expected samples to split";
+        size_t work = 0;
+        auto check = [&]
+        {
+            if (++work == run_size)
+                throw Exception(ErrorCodes::QUERY_WAS_CANCELLED, "Cancel bucket split");
+        };
+        EXPECT_THROW(splitter.nextBucket(2 * run_size, check), Exception);
+        EXPECT_EQ(work, run_size);
+    };
+    check_split(chunks);
+    VectorWithMemoryTracking<Samples::ChunkPtr> disjoint;
+    for (UInt32 i = 0; i <= run_size; ++i)
+    {
+        auto chunk = std::make_shared<Samples::Chunk>();
+        chunk->emplace_back(i, i);
+        disjoint.push_back(std::move(chunk));
+    }
+    check_split(disjoint);
 }
 
 TEST(TimeSeriesRateToGridStreaming, CancelStreamingEmissionAndRetry)
