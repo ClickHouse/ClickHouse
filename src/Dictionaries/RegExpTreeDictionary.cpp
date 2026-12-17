@@ -16,6 +16,7 @@
 #include <Common/MapWithMemoryTracking.h>
 #include <Common/OptimizedRegularExpression.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/checkStackSize.h>
 #include <Common/logger_useful.h>
 
 #include <Functions/Regexps.h>
@@ -312,6 +313,7 @@ void RegExpTreeDictionary::initGraph()
 
 void RegExpTreeDictionary::initTopologyOrder(UInt64 node_idx, SetWithMemoryTracking<UInt64> & visited, UInt64 & topology_id)
 {
+    checkStackSize();
     visited.insert(node_idx);
     for (UInt64 child_idx : regex_nodes[node_idx]->children)
         /// there is a cycle when dfs the graph.
@@ -547,6 +549,7 @@ bool RegExpTreeDictionary::setAttributes(
     const UnorderedMapWithMemoryTracking<String, ColumnPtr> & defaults,
     size_t key_index) const
 {
+    checkStackSize();
 
     if (visited_nodes.contains(id))
         return attributes_to_set.attributesFull() == attributes.size();
@@ -596,6 +599,7 @@ bool RegExpTreeDictionary::setAttributesShortCircuit(
     const UnorderedMapWithMemoryTracking<String, const DictionaryAttribute &> & attributes,
     UnorderedSetWithMemoryTracking<String> * defaults) const
 {
+    checkStackSize();
     if (visited_nodes.contains(id))
         return attributes_to_set.attributesFull() == attributes.size();
     visited_nodes.emplace(id);
