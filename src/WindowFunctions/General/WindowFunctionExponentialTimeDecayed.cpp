@@ -331,7 +331,9 @@ public:
                         count -= decay;
                     }
                     const Float64 decay = std::exp((state.previous_time - reference) / decay_length);
-                    sum += decay * state.previous_sum;
+                    /// Totals relative to a later time than the last row can rescale by infinity: a zero sum stays zero.
+                    if (state.previous_sum != 0 || state.previous_time == argumentAt(arguments, ARGUMENT_TIME, state.covered_end - 1))
+                        sum += decay * state.previous_sum;
                     count += decay * state.previous_count;
                     for (Int64 row = state.covered_end; row < end; ++row)
                     {

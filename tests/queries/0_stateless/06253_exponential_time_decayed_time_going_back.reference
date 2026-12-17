@@ -53,6 +53,9 @@ sliding frame, first row leaving
 1	5	2	3
 2	3	2	2.5
 2	4	1.951229	3.512497
+sliding frame, zero values
+5	0	0
+6	0	0
 compared with the exact values
 0	0
 0	0

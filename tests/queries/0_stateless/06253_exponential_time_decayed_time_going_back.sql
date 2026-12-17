@@ -105,6 +105,18 @@ FROM
 WHERE id > 2
 ORDER BY p, id;
 
+SELECT 'sliding frame, zero values';
+SELECT id, a1, a2
+FROM
+(
+    SELECT id,
+        exponentialTimeDecayedAvg(10)(0, t) OVER (ORDER BY id ROWS BETWEEN 3 PRECEDING AND CURRENT ROW) AS a1,
+        exponentialTimeDecayedAvg(10)(0, t) OVER (ORDER BY id ROWS BETWEEN 3 PRECEDING AND 1 FOLLOWING) AS a2
+    FROM VALUES('id UInt32, t Float64', (1, 0), (2, 0), (3, 7800), (4, 7000), (5, 0), (6, 0))
+)
+WHERE id > 4
+ORDER BY id;
+
 SELECT 'compared with the exact values';
 -- Exact values from the whole frame, relative to its latest time m.
 SELECT
