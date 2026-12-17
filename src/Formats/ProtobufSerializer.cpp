@@ -4731,7 +4731,7 @@ namespace
                         return std::nullopt;
                     auto flattened_name = fmt::format("{}_{}", field_descriptor->name(), nested_name_and_type->name);
                     if (ProtobufSerializerBuilder::columnNameMatchesOnlyField(flattened_name, *field_descriptor, oneof_presence))
-                        return NameAndTypePair{std::move(flattened_name), nested_name_and_type->type};
+                        return NameAndTypePair{flattened_name, nested_name_and_type->type};
                     return NameAndTypePair{
                         std::string(field_descriptor->name()),
                         make_intrusive<DataTypeTuple>(DataTypes{nested_name_and_type->type}, Strings{nested_name_and_type->name})};
