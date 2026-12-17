@@ -33,6 +33,7 @@
 #include <IO/Operators.h>
 #include <IO/ReadHelpers.h>
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cmath>
@@ -390,6 +391,91 @@ Int64 ColumnVector<T>::compareTrackAt(size_t n, size_t m, const IColumn & rhs_, 
         [&](size_t row) { return CompareHelper<T>::greater(lhs_value, rhs_data[row], nan_direction_hint); });
 }
 
+/// Returns the lengths of the leading run of values in the requested order and of the leading run in the opposite order;
+/// equal values are in both orders, a pair with NaN in neither. Counts in chunks of pairs, so that the loop is vectorized.
+template <bool ascending, typename T>
+static std::pair<size_t, size_t> getLengthsOfSortedRuns(const T * data, size_t size)
+{
+    static constexpr size_t chunk_size = 1024;
+    auto in_order = [](T lhs, T rhs) { if constexpr (ascending) return lhs <= rhs; else return lhs >= rhs; };
+    auto reversed = [](T lhs, T rhs) { if constexpr (ascending) return lhs >= rhs; else return lhs <= rhs; };
+    auto update_run_length = [](const T * values, size_t count, auto in_run, size_t & length, size_t begin)
+    {
+        size_t in_run_count = 0;
+        for (size_t i = 0; i < count; ++i)
+            in_run_count += in_run(values[i], values[i + 1]);
+        if (in_run_count == count)
+            return;
+        size_t i = 0;
+        while (in_run(values[i], values[i + 1]))
+            ++i;
+        length = begin + i + 1;
+    };
+    size_t in_order_length = size;
+    size_t reversed_length = size;
+    const size_t num_pairs = size - 1;   /// size >= 1 at both call sites
+    for (size_t begin = 0; begin < num_pairs && (in_order_length == size || reversed_length == size); begin += chunk_size)
+    {
+        const size_t count = std::min(chunk_size, num_pairs - begin);
+        if (in_order_length == size)
+            update_run_length(data + begin, count, in_order, in_order_length, begin);
+        if (reversed_length == size)
+            update_run_length(data + begin, count, reversed, reversed_length, begin);
+    }
+    return {in_order_length, reversed_length};
+}
+
+/// Puts the `limit` best rows to `perm[0, limit)` in the order of `compare` and returns true, if the block is one sorted run
+/// in either order or begins with one of at least a half of it. Otherwise returns false and leaves `perm` (the identity) as is.
+template <bool ascending, typename T, typename Compare>
+static bool getPermutationOfSortedRuns(const T * data, size_t size, size_t limit, size_t * perm, Compare compare)
+{
+    const auto [in_order, reversed] = getLengthsOfSortedRuns<ascending>(data, size);
+    if (in_order == size)
+        return true;
+    if (reversed == size)
+    {
+        std::reverse(perm, perm + size);
+        return true;
+    }
+    const size_t run = std::max(in_order, reversed);
+    if (size - run > size / 2)
+        return false;
+
+    /// The best rows of a run in order are its first ones; of a run in the opposite order, its last ones, reversed.
+    if (reversed >= in_order)
+    {
+        std::reverse(perm + (run - limit), perm + run);
+        std::swap_ranges(perm, perm + limit, perm + (run - limit));   /// run > 2 * limit, the ranges do not overlap
+    }
+
+    const size_t rest_size = size - run;
+    const auto [rest_in_order, rest_reversed] = getLengthsOfSortedRuns<ascending>(data + run, rest_size);
+    size_t * second = perm + run;
+    size_t second_size = 0;
+    if (std::max(rest_in_order, rest_reversed) == rest_size)
+    {
+        second_size = std::min(rest_size, limit);
+        if (rest_reversed >= rest_in_order)
+        {
+            second = perm + (size - second_size);
+            std::reverse(second, second + second_size);
+        }
+    }
+    else
+    {
+        const size_t worst = perm[limit - 1];
+        size_t * candidates_end = std::partition(second, perm + size, [&](size_t row) { return compare(row, worst); });
+        second_size = std::min(static_cast<size_t>(candidates_end - second), limit);
+        if (second_size)
+            ::partial_sort(second, second + second_size, candidates_end, compare);
+    }
+
+    if (second_size)
+        sort_detail::mergeRuns(perm, limit, second, second_size, limit, sort_detail::ErasedLess<size_t>::from(compare));
+    return true;
+}
+
 template <typename T>
 void ColumnVector<T>::getPermutation(IColumn::PermutationSortDirection direction, IColumn::PermutationSortStability stability,
                                     size_t limit, int nan_direction_hint, IColumn::Permutation & res) const
@@ -470,6 +556,24 @@ void ColumnVector<T>::getPermutation(IColumn::PermutationSortDirection direction
             }
         }
     }
+
+#ifdef NDEBUG
+    /// A debug build sorts with `::partial_sort`, which shuffles the rows first, so that the order of equal values varies.
+    if constexpr (std::is_arithmetic_v<T>)
+    {
+        /// Shorter blocks are not checked for sorted runs: there is little to gain on them.
+        static constexpr size_t min_rows_to_find_sorted_runs = 256;
+        if (limit && limit < data_size / 4 && data_size >= min_rows_to_find_sorted_runs
+            && stability == IColumn::PermutationSortStability::Unstable)
+        {
+            const bool done = direction == IColumn::PermutationSortDirection::Ascending
+                ? getPermutationOfSortedRuns<true>(data.data(), data_size, limit, res.data(), less(*this, nan_direction_hint))
+                : getPermutationOfSortedRuns<false>(data.data(), data_size, limit, res.data(), greater(*this, nan_direction_hint));
+            if (done)
+                return;
+        }
+    }
+#endif
 
     if (direction == IColumn::PermutationSortDirection::Ascending && stability == IColumn::PermutationSortStability::Unstable)
         this->getPermutationImpl(limit, res, less(*this, nan_direction_hint), DefaultSort(), DefaultPartialSort());

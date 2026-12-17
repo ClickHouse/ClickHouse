@@ -33,10 +33,19 @@
     ('small values last', 'if(number >= 9980, 10000 - number, toInt64(number + 100))'),
     ('organ pipe', 'if(number < 5000, toInt64(number), 10000 - number)'),
     ('random', 'intHash64(number) % 10000'),
+    ('sorted, then random', 'if(number < 7000, toInt64(number), toInt64(intHash64(number) % 10000))'),
+    ('sorted, then smaller random', 'if(number < 7000, toInt64(number) + 10000, toInt64(intHash64(number) % 10000))'),
+    ('two sorted runs, the first is longer', 'if(number < 6000, toInt64(number), toInt64(number) - 5000)'),
+    ('two reversed runs, the first is longer', 'if(number < 6000, toInt64(10000 - number), toInt64(15000 - number))'),
+    ('a sorted half, then random', 'multiIf(number < 5000, toInt64(number), number = 5000, toInt64(-1), toInt64(intHash64(number) % 10000))'),
+    ('sorted, a large value near the end', 'if(number = 9990, 20000, toInt64(number))'),
+    ('reversed, a large value near the end', 'if(number = 9990, 20000, toInt64(10000 - number))'),
+    ('sorted with ties, then random', 'if(number < 8000, toInt64(intDiv(number, 100)), toInt64(intHash64(number) % 100))'),
 ] -%}
 
 -- The patterns that the other types of keys and the second key are checked with: for them only the comparison differs.
 {% set few_patterns = ['reversed, 1% moved', 'sorted with a jitter of 12', 'jitter and 2% random', 'four sorted runs', 'random'] -%}
+{% set few_patterns = few_patterns + ['sorted, then random', 'two sorted runs, the first is longer'] -%}
 {% set few_limits = [10, 1500, 9999] -%}
 
 -- name, key, the limits, whether all patterns are checked, the element of the compared arrays
@@ -46,6 +55,8 @@
     ('Decimal64', 'toDecimal64({}, 2)', few_limits, false, 'k'),
     ('String', 'toString(1000000 + {})', few_limits, false, 'k'),
     ('Nullable', 'if(number % 37 = 0, NULL, {})', few_limits, false, "ifNull(toString(k), 'NULL')"),
+    ('DateTime', 'toDateTime(1000000 + {})', few_limits, false, 'k'),
+    ('Float64 with NaN', 'if(number = 9000, nan, toFloat64({}))', few_limits, false, 'toString(k)'),
 ] -%}
 
 {% for type_name, type_template, type_limits, all_patterns, element in types -%}
@@ -54,6 +65,8 @@
 {% set key = type_template.format(pattern) -%}
 {% if type_name == 'Nullable' -%}
 WITH (SELECT arrayResize(arrayMap(x -> toString(x), {{ sort_function }}(groupArray(k))), {{ rows }}, 'NULL') FROM (SELECT {{ key }} AS k FROM numbers({{ rows }}))) AS sorted
+{% elif type_name == 'Float64 with NaN' -%}
+WITH (SELECT arrayMap(x -> toString(x), {{ sort_function }}(groupArray(k))) FROM (SELECT {{ key }} AS k FROM numbers({{ rows }}))) AS sorted
 {% else -%}
 WITH (SELECT {{ sort_function }}(groupArray(k)) FROM (SELECT {{ key }} AS k FROM numbers({{ rows }}))) AS sorted
 {% endif -%}
@@ -93,4 +106,20 @@ SELECT 'arrays, {{ pattern_name }}', [
     arraySlice(arrayPartialReverseSort({{ limit }}, keys), 1, {{ limit }}) = arraySlice(arrayReverseSort(keys), 1, {{ limit }}){{ ',' if not loop.last }}
 {%- endfor %}]
 SETTINGS max_block_size = {{ rows }}, max_threads = 1;
+{% endfor -%}
+
+-- NaN is the first with `NULLS FIRST`, in both directions.
+{% for pattern_name, pattern in patterns if pattern_name in ['sorted', 'reversed', 'sorted, then random'] -%}
+{% for direction, sort_function in [('ASC', 'arraySort'), ('DESC', 'arrayReverseSort')] -%}
+{% set key = 'if(number = 9000, nan, toFloat64({}))'.format(pattern) -%}
+WITH (SELECT arrayMap(x -> toString(x), arrayConcat(arrayFilter(x -> isNaN(x), keys), {{ sort_function }}(arrayFilter(x -> NOT isNaN(x), keys)))) FROM (SELECT groupArray(k) AS keys FROM (SELECT {{ key }} AS k FROM numbers({{ rows }})))) AS sorted
+SELECT 'Float64 with NaN first, {{ pattern_name }}, {{ direction }}', arrayMap(x -> x.2, arraySort(groupArray((l, res = arraySlice(sorted, 1, l)))))
+FROM
+(
+{%- for limit in few_limits %}
+    SELECT {{ limit }} AS l, groupArray(toString(k)) AS res FROM (SELECT {{ key }} AS k FROM numbers({{ rows }}) ORDER BY k {{ direction }} NULLS FIRST LIMIT {{ limit }}){{ ' UNION ALL' if not loop.last }}
+{%- endfor %}
+)
+SETTINGS max_block_size = {{ rows }}, max_threads = 1;
+{% endfor -%}
 {% endfor -%}
