@@ -21,11 +21,15 @@ $CLICKHOUSE_CLIENT --query "DROP TABLE IF EXISTS dst";
 $CLICKHOUSE_CLIENT --query "CREATE TABLE src (n UInt64, type UInt8) ENGINE=MergeTree ORDER BY type SETTINGS old_parts_lifetime=0";
 $CLICKHOUSE_CLIENT --query "CREATE TABLE dst (n UInt64, type UInt8) ENGINE=MergeTree ORDER BY type SETTINGS old_parts_lifetime=0";
 
+# The loops stop on this flag after their current query: killing a loop would orphan its client.
+STOP_FILE="${CLICKHOUSE_TMP}/stop_${CLICKHOUSE_TEST_UNIQUE_NAME}"
+rm -f "$STOP_FILE"
+
 function thread_insert()
 {
     set -eu
     val=1
-    while clickhouse_test_time_left; do
+    while [ ! -f "$STOP_FILE" ] && clickhouse_test_time_left; do
         $CLICKHOUSE_CLIENT --query "
         BEGIN TRANSACTION;
         INSERT INTO src VALUES /* ($val, 1) */ ($val, 1);
@@ -134,7 +138,7 @@ function thread_partition_dst_to_src()
 {
     set -eu
     i=0
-    while (( i <= 20 )); do
+    while (( i <= 20 )) && [ ! -f "$STOP_FILE" ]; do
         session_id="_dst_to_src_$i"
         session_id_debug="_dst_to_src_debug_$i"
 
@@ -212,7 +216,7 @@ function thread_partition_dst_to_src()
 function thread_select()
 {
     set -eu
-    while clickhouse_test_time_left; do
+    while [ ! -f "$STOP_FILE" ] && clickhouse_test_time_left; do
         output=$(
         $CLICKHOUSE_CLIENT --query "
         BEGIN TRANSACTION;
@@ -237,12 +241,22 @@ thread_select & PID_2=$!
 
 thread_partition_src_to_dst & PID_3=$!
 thread_partition_dst_to_src & PID_4=$!
+
+# Also runs at exit: a worker that outlives a failed run would write into the stderr of its restart.
+function stop_threads()
+{
+    touch "$STOP_FILE"
+    wait "$PID_1" 2>/dev/null ||:
+    wait "$PID_2" 2>/dev/null ||:
+    wait "$PID_3" 2>/dev/null ||:
+    wait "$PID_4" 2>/dev/null ||:
+    rm -f "$STOP_FILE"
+}
+trap stop_threads EXIT
+
 wait $PID_3
 wait $PID_4
-
-kill -TERM $PID_1
-kill -TERM $PID_2
-wait ||:
+stop_threads
 
 wait_for_queries_to_finish 40
 

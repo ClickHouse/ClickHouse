@@ -3,7 +3,6 @@
 #include <city.h>
 #include <farmhash.h>
 #include <metrohash.h>
-#include <wyhash.h>
 #include <MurmurHash2.h>
 #include <MurmurHash3.h>
 
@@ -16,6 +15,7 @@
 #include <Common/OpenSSLHelpers.h>
 #include <Common/SipHash.h>
 #include <Common/SipHashStrings.h>
+#include <Common/wyhash.h>
 #include <Common/typeid_cast.h>
 #include <Common/safe_cast.h>
 #include <Common/HashTable/Hash.h>
@@ -52,6 +52,7 @@
 
 #include <algorithm>
 #include <memory>
+#include <DataTypes/Serializations/ISerialization.h>
 
 /// Hash functions are built on wrapping arithmetic: multiplications by large odd constants,
 /// additions of the length and of the block words. Switch off the check for unsigned integer
@@ -2575,7 +2576,7 @@ struct ImplWyHash64
     static constexpr auto name = "wyHash64";
     using ReturnType = UInt64;
 
-    static UInt64 apply(const char * s, const size_t len) { return wyhash(s, len, 0, _wyp); }
+    static UInt64 apply(const char * s, const size_t len) { return wyhash(s, len, 0); }
     static UInt64 combineHashes(UInt64 h1, UInt64 h2) { return combineHashesFunc<UInt64, ImplWyHash64>(h1, h2); }
 
     static constexpr bool use_int_hash_for_pods = false;
