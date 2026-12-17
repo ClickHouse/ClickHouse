@@ -6,11 +6,13 @@
 #include <string_view>
 
 
-/** A constant table of strings kept in one char array, with offsets instead of pointers.
-  * Pointers in constant data are patched at every start of the position-independent binary, which makes their pages
-  * private to every process. Build `data` and `sizes` from the same X-macro list:
-  *     M(NAME) is `#NAME "\0"` for `data`, and `sizeof(#NAME),` for `sizes`.
-  */
+/// Not constexpr: reaching it in constant evaluation is a compile error.
+void packedStringsSizesDoNotAddUpToSizeOfData();
+
+/// A constant table of strings kept in one char array, with offsets instead of pointers.
+/// Pointers in constant data are patched at every start of the position-independent binary, which makes their pages
+/// private to every process. Build `data` and `sizes` from the same X-macro list:
+///     M(NAME) is `#NAME "\0"` for `data`, and `sizeof(#NAME),` for `sizes`.
 template <size_t COUNT>
 class PackedStrings
 {
@@ -22,7 +24,7 @@ public:
         for (size_t i = 0; i < COUNT; ++i)
             offsets[i + 1] = static_cast<uint32_t>(offsets[i] + sizes[i]);
         if (offsets[COUNT] != SIZE - 1)
-            throw "The sizes of the strings do not add up to the size of the data";
+            packedStringsSizesDoNotAddUpToSizeOfData();
     }
 
     constexpr std::string_view operator[](size_t i) const { return {data + offsets[i], offsets[i + 1] - offsets[i] - 1}; }

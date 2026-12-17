@@ -25,7 +25,7 @@
 #pragma clang diagnostic ignored "-Wzero-as-null-pointer-constant"
 #pragma clang diagnostic ignored "-Wunused-macros"
 #pragma clang diagnostic ignored "-Wold-style-cast"
-// NOLINTBEGIN(modernize-macro-to-enum)
+// NOLINTBEGIN(modernize-macro-to-enum, modernize-use-nullptr)
 #include <cstring>
 
 #define TOTAL_KEYWORDS 5045
@@ -120943,4 +120943,4 @@ const char * TopLevelDomainLookupHash::isValid(const char * str, size_t len)
 }
 #line 5062 "tldLookup.gperf"
 
-// NOLINTEND(modernize-macro-to-enum)
+// NOLINTEND(modernize-macro-to-enum, modernize-use-nullptr)
