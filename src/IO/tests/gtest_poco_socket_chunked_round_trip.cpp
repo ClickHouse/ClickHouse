@@ -63,7 +63,7 @@ TEST(WriteBufferFromPocoSocketChunked, RoundTripRandomSequences)
     constexpr ssize_t finish_chunk = 0;
     constexpr ssize_t next_buffer = -1;
 
-    std::mt19937 rng(42);
+    std::mt19937 rng(42); /// NOLINT(bugprone-random-generator-seed,cert-msc32-c,cert-msc51-cpp) deterministic seed, so a failure is reproducible
     for (size_t buffer_size = 5; buffer_size <= 20; ++buffer_size)
     {
         for (size_t iteration = 0; iteration < 100; ++iteration)
