@@ -1241,6 +1241,13 @@ public:
         return dayOfWeekFromDayIndex(toLUTIndex(v).toUnderType());
     }
 
+    /// A day number needs neither the lookup table nor the check that it is inside it: `outOfRangeDayIndex`
+    /// is plain arithmetic for it and clamps to the representable calendar.
+    [[nodiscard]] UInt8 toDayOfWeek(ExtendedDayNum d) const
+    {
+        return dayOfWeekFromDayIndex(outOfRangeDayIndex(d));
+    }
+
     template <typename DateOrTime>
     [[nodiscard]] UInt8 toDayOfWeek(DateOrTime v, UInt8 week_day_mode) const
     {
