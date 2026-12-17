@@ -28,11 +28,13 @@
 #include <Interpreters/TreeRewriter.h>
 #include <Planner/AnalyzeExpression.h>
 #include <Interpreters/InDepthNodeVisitor.h>
+#include <Interpreters/misc.h>
 #include <Interpreters/addTypeConversionToAST.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTTTLElement.h>
 #include <Storages/extractKeyExpressionList.h>
 #include <Parsers/ASTIdentifier.h>
+#include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTAssignment.h>
 #include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
@@ -1357,6 +1359,45 @@ static void collectFunctionColumnNames(const ASTPtr & ast, NameSet & names)
         collectFunctionColumnNames(child, names);
 }
 
+static void collectAliasesOutsideOfSubqueries(const ASTPtr & ast, std::unordered_set<String> & aliases)
+{
+    if (ast->as<ASTSubquery>() || ast->as<ASTSelectWithUnionQuery>() || ast->as<ASTSelectQuery>())
+        return;
+
+    if (auto alias = ast->tryGetAlias(); !alias.empty())
+        aliases.insert(alias);
+
+    for (const auto & child : ast->children)
+        collectAliasesOutsideOfSubqueries(child, aliases);
+}
+
+/// The first argument of `joinGet` and `dictGet` (and their variations) names a table or a dictionary in a TTL,
+/// even when a column has the same name: `TreeRewriter` (`MarkTableIdentifiersVisitor`) always made it a table
+/// identifier unless it was an alias of the expression. The analyzer reads such an identifier as the column
+/// first, so it is replaced with the name as a string here, and a stored TTL keeps its meaning.
+static void markTableNamesOfJoinGetAndDictGet(ASTPtr & ast, const std::unordered_set<String> & aliases)
+{
+    if (ast->as<ASTSubquery>() || ast->as<ASTSelectWithUnionQuery>() || ast->as<ASTSelectQuery>())
+        return;
+
+    if (auto * function = ast->as<ASTFunction>();
+        function && function->arguments && !function->arguments->children.empty()
+        && (functionIsJoinGet(function->name) || functionIsDictGet(function->name)))
+    {
+        auto & argument = function->arguments->children[0];
+        if (const auto * identifier = argument->as<ASTIdentifier>();
+            identifier && !aliases.contains(identifier->name()) && identifier->createTable())
+        {
+            auto literal = make_intrusive<ASTLiteral>(identifier->name());
+            literal->setAlias(identifier->tryGetAlias());
+            argument = literal;
+        }
+    }
+
+    for (auto & child : ast->children)
+        markTableNamesOfJoinGetAndDictGet(child, aliases);
+}
+
 /// `required_source_columns`, when given, receives the columns of `columns` that the AST refers to. Note
 /// this is deliberately taken from the syntax analysis and not from the built expression: constant folding
 /// can prune a column out of the expression (`WHERE isNull(x)` over a non-`Nullable` `x` folds to `0`),
@@ -1402,6 +1443,11 @@ static ExpressionAndSets analyzeExpressionAndSets(
         }
     }
     TreeOptimizer::foldIfWithConstantCondition(ast);
+    {
+        std::unordered_set<String> aliases;
+        collectAliasesOutsideOfSubqueries(ast, aliases);
+        markTableNamesOfJoinGetAndDictGet(ast, aliases);
+    }
 
     if (required_source_columns)
     {
