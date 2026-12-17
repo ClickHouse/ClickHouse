@@ -60,8 +60,8 @@ public:
 
     /// Inserts into `header` the physical columns other than `column_name` that the default of `column_name` can read,
     /// itself or through the expressions of the `ALIAS` and `EPHEMERAL` columns it names, which no header holds.
-    /// When it reads none, inserts a placeholder named like no column: the analyzer needs a non-empty table, and a
-    /// placeholder named like a column would hide that column.
+    /// When it reads none, inserts a placeholder named like no column and no identifier of the expressions it walks:
+    /// the analyzer needs a non-empty table, and the placeholder must bind no identifier.
     void addColumnsReadByDefault(Block & header, const String & column_name, const ContextPtr & context) const;
 
 private:

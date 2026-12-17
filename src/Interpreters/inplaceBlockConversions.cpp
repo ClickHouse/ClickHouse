@@ -831,11 +831,20 @@ void ColumnsReadByDefaults::addColumnsReadByDefault(Block & header, const String
     if (const auto & expression = columns.get(column_name).default_desc.expression)
         expressions.push_back(expression.get());
     UnorderedSetWithMemoryTracking<String> expanded_columns{column_name};
+    UnorderedSetWithMemoryTracking<String> name_parts;
 
     while (!expressions.empty())
     {
         const IAST & expression = *expressions.back();
         expressions.pop_back();
+
+        IdentifierNameSet identifiers;
+        expression.collectIdentifierNames(identifiers);
+        UnorderedSetWithMemoryTracking<String> parts;
+        for (const auto & identifier : identifiers)
+            for (const auto & part : Identifier(identifier).getParts())
+                parts.insert(part);
+        name_parts.insert(parts.begin(), parts.end());
 
         /// A SQL UDF is inlined only by the analyzer here, and its body can read columns no identifier names.
         if (usesFunctionNotBuiltIn(expression, context))
@@ -845,13 +854,6 @@ void ColumnsReadByDefaults::addColumnsReadByDefault(Block & header, const String
                     add(column);
             break;
         }
-
-        IdentifierNameSet identifiers;
-        expression.collectIdentifierNames(identifiers);
-        UnorderedSetWithMemoryTracking<String> parts;
-        for (const auto & identifier : identifiers)
-            for (const auto & part : Identifier(identifier).getParts())
-                parts.insert(part);
 
         for (const auto & part : parts)
         {
@@ -869,11 +871,11 @@ void ColumnsReadByDefaults::addColumnsReadByDefault(Block & header, const String
         }
     }
 
-    /// The analyzer needs a non-empty block. The placeholder is named so that it does not hide a column.
+    /// The analyzer needs a non-empty block. The placeholder is named like no column and no identifier of the default, so that it binds nothing.
     if (!header.columns())
     {
         String placeholder = "_dummy";
-        while (columns.has(placeholder))
+        while (columns.has(placeholder) || name_parts.contains(placeholder))
             placeholder = "_" + placeholder;
         header.insert({ColumnUInt8::create(), make_intrusive<DataTypeUInt8>(), placeholder});
     }
