@@ -31,3 +31,20 @@ ${CLICKHOUSE_LOCAL} --query "
     FROM file('${DATA_FILE}.fs.bson', BSONEachRow,
         'm Map(FixedString(4), Int32), n Array(Map(LowCardinality(FixedString(4)), Int32)), v Map(String, FixedString(4))')" < /dev/null
 ${CLICKHOUSE_LOCAL} --query "SELECT m, n FROM file('${DATA_FILE}.fs.bson', BSONEachRow)" < /dev/null
+
+echo "--- a FixedString key with a zero byte before other bytes keeps all its bytes"
+${CLICKHOUSE_LOCAL} --output_format_trim_fixed_string=0 --query "
+    SELECT map(toFixedString(concat('a', char(0), 'b'), 8), 1, toFixedString(concat('a', char(92), 'u0000b'), 8), 2) AS m
+    INTO OUTFILE '${DATA_FILE}.nul.bson' TRUNCATE FORMAT BSONEachRow" < /dev/null
+${CLICKHOUSE_LOCAL} --query "SELECT m FROM file('${DATA_FILE}.nul.bson', BSONEachRow, 'm Map(FixedString(8), Int32)')" < /dev/null 2>&1 \
+    | grep -o -m1 'TOO_LARGE_STRING_SIZE'
+${CLICKHOUSE_LOCAL} --query "SELECT m FROM file('${DATA_FILE}.nul.bson', BSONEachRow)" < /dev/null
+
+echo "--- a FixedString inside a Tuple key keeps its padding"
+${CLICKHOUSE_LOCAL} --output_format_trim_fixed_string=0 --query "
+    SELECT map(tuple(CAST(toFixedString('2023-02-01', 12) AS Variant(FixedString(12), Date))), 1,
+        tuple(CAST(toDate('2023-02-01') AS Variant(FixedString(12), Date))), 2) AS m
+    INTO OUTFILE '${DATA_FILE}.variant.bson' TRUNCATE FORMAT BSONEachRow" < /dev/null
+${CLICKHOUSE_LOCAL} --query "
+    SELECT arrayMap(k -> variantType(k.1), mapKeys(m))
+    FROM file('${DATA_FILE}.variant.bson', BSONEachRow, 'm Map(Tuple(Variant(FixedString(12), Date)), Int32)')" < /dev/null

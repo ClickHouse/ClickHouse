@@ -64,14 +64,28 @@ static String toValidUTF8String(const String & name)
     return buf.str();
 }
 
+/// The text of a `Map` key, which becomes a BSON element name. A `FixedString` key is written without its zero
+/// padding, which the input format restores; a key with a zero byte before other bytes is written in full.
+static void serializeMapKeyText(
+    const IColumn & key_column, const DataTypePtr & key_type, size_t row_num, WriteBuffer & buf, const FormatSettings & settings)
+{
+    if (isFixedString(removeLowCardinality(*key_type)))
+    {
+        std::string_view key = key_column.getDataAt(row_num);
+        size_t first_zero = key.find('\0');
+        if (first_zero != std::string_view::npos && key.find_first_not_of('\0', first_zero) == std::string_view::npos)
+        {
+            writeString(key.substr(0, first_zero), buf);
+            return;
+        }
+    }
+    key_type->getDefaultSerialization()->serializeText(key_column, row_num, buf, settings);
+}
+
 BSONEachRowRowOutputFormat::BSONEachRowRowOutputFormat(
     WriteBuffer & out_, SharedHeader header_, const FormatSettings & settings_)
     : IRowOutputFormat(header_, out_), settings(settings_)
 {
-    /// A BSON element name cannot contain a zero byte: write `FixedString` `Map` keys without their zero
-    /// padding, which the input format restores.
-    settings.trim_fixed_string = true;
-
     const auto & sample = getPort(PortKind::Main).getHeader();
     fields.reserve(sample.columns());
     for (const auto & field : sample.getNamesAndTypes())
@@ -290,7 +304,7 @@ size_t BSONEachRowRowOutputFormat::countBSONFieldSize(const IColumn & column, co
             nested_document_sizes.push_back(0);
             for (size_t i = 0; i < map_size; ++i)
             {
-                key_type->getDefaultSerialization()->serializeText(*key_column, offset + i, buf, settings);
+                serializeMapKeyText(*key_column, key_type, offset + i, buf, settings);
                 auto s = countBSONFieldSize(*value_column, value_type, offset + i, toValidUTF8String(buf.str()));
                 document_size += s;
                 buf.restart();
@@ -534,7 +548,7 @@ void BSONEachRowRowOutputFormat::serializeField(const IColumn & column, const Da
             WriteBufferFromOwnString buf;
             for (size_t i = 0; i < map_size; ++i)
             {
-                key_type->getDefaultSerialization()->serializeText(*key_column, offset + i, buf, settings);
+                serializeMapKeyText(*key_column, key_type, offset + i, buf, settings);
                 serializeField(*value_column, value_type, offset + i, toValidUTF8String(buf.str()));
                 buf.restart();
             }

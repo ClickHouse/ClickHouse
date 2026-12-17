@@ -10,3 +10,8 @@ t	Map(String, Nullable(Int32))
 --- FixedString map keys are written without their zero padding
 ['61000000','61626364','00000000']	{'a\0\0\0':1,'abcd':2,'\0\0\0\0':3}	[{'b\0\0\0':4}]	76000000
 {'a':1,'abcd':2,'':3}	[{'b':4}]
+--- a FixedString key with a zero byte before other bytes keeps all its bytes
+TOO_LARGE_STRING_SIZE
+{'a\\u0000b\\u0000\\u0000\\u0000\\u0000\\u0000':1,'a\\u0000b':2}
+--- a FixedString inside a Tuple key keeps its padding
+['FixedString(12)','Date']
