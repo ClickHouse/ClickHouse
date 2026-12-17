@@ -45,6 +45,12 @@ SETTINGS query_plan_merge_expressions = 1, query_plan_merge_filters = 1;
 SELECT 'over a table', count() FROM tz_identity
 WHERE toHour(toDateTime(0, 'UTC') + x) = 0 AND toHour(toDateTime(0, 'Asia/Tokyo') + x) = 9;
 
+-- 860400 is 1970-01-10 in UTC and 1970-01-11 in Asia/Tokyo.
+SELECT 'in sets',
+    d IN (toDateTime(860400, 'UTC')),
+    d IN (toDateTime(860400, 'Asia/Tokyo'))
+FROM (SELECT materialize(toDate(9)) AS d);
+
 -- The same expressions in one zone are still one expression.
 SELECT 'contradiction in one zone',
     (toHour(toDateTime(0, 'UTC') + x) = 0) AND (toHour(toDateTime(0, 'UTC') + x) = 9)

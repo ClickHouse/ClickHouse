@@ -5,6 +5,7 @@ sub-second precision	1
 two distinct sort keys	2
 filter over filter	1
 over a table	1
+in sets	1	0
 contradiction in one zone	0
 repeated sort key	1
 group by	0
