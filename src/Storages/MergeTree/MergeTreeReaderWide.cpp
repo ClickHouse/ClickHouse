@@ -15,6 +15,8 @@
 #include <Storages/MergeTree/checkDataPart.h>
 #include <Common/escapeForFileName.h>
 #include <Common/FailPoint.h>
+#include <Common/Jemalloc.h>
+#include <Common/JemallocCacheArena.h>
 #include <Common/ElapsedTimeProfileEventIncrement.h>
 #include <Common/ProfileEvents.h>
 #include <Core/UUID.h>
@@ -1044,6 +1046,7 @@ bool MergeTreeReaderWide::writeStripeToColumnsCache(
     if (!canWriteToColumnsCache() || !admitStripeToColumnsCache(stripe))
         return true;
 
+    ScopedJemallocThreadArena cache_arena(JemallocCacheArena::getHugePageArenaIndex());
     for (size_t pos = 0; pos < res_columns.size(); ++pos)
     {
         const auto & existing = cachedEntryFor(pos, first_mark);
@@ -1109,6 +1112,8 @@ void MergeTreeReaderWide::accumulateRowsForColumnsCache(
         accumulated_columns.resize(res_columns.size());
     }
 
+    /// The copies are kept by the cache: see `JemallocCacheArena::getHugePageArenaIndex`.
+    ScopedJemallocThreadArena cache_arena(JemallocCacheArena::getHugePageArenaIndex());
     for (size_t pos = 0; pos < res_columns.size(); ++pos)
     {
         const auto * column = rows_of(pos);
@@ -1174,6 +1179,7 @@ void MergeTreeReaderWide::finishAccumulatedGranules()
         const auto & index_granularity = data_part_info_for_read->getIndexGranularity();
         const size_t complete_rows = index_granularity.getMarkStartingRow(accumulated_next_mark) - index_granularity.getMarkStartingRow(accumulated_first_mark);
 
+        ScopedJemallocThreadArena cache_arena(JemallocCacheArena::getHugePageArenaIndex());
         for (size_t pos = 0; pos < accumulated_columns.size(); ++pos)
         {
             auto & column = accumulated_columns[pos];

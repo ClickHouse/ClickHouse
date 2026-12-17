@@ -6,6 +6,7 @@
 
 #include <Common/CurrentMetrics.h>
 #include <Common/Jemalloc.h>
+#include <Common/JemallocCacheArena.h>
 #include <Common/LockMemoryExceptionInThread.h>
 #include <Common/MemoryTrackerBlockerInThread.h>
 #include <Common/ServerOwnedMemory.h>
@@ -476,6 +477,8 @@ ColumnsCache::MappedPtr ColumnsCache::mergeEntries(const MappedPtr & existing, c
     if (!existing->column->isSparse() && incoming_column->isSparse())
         incoming_column = incoming_column->convertToFullColumnIfSparse();
 
+    /// The merged column is kept by the cache: see `JemallocCacheArena::getHugePageArenaIndex`.
+    ScopedJemallocThreadArena cache_arena(JemallocCacheArena::getHugePageArenaIndex());
     auto column = existing->column->cloneEmpty();
     column->reserve(merged->rows);
     if (incoming->row_begin < existing->row_begin)
