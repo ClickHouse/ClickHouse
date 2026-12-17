@@ -139,8 +139,8 @@ ColumnPtr FunctionArrayShuffleImpl<Traits>::executeImpl(const ColumnsWithTypeAnd
         {
             if (arguments.size() > 1)
             {
-                const auto * val = arguments[1].column.get();
-                return val->getUInt(0);
+                /// A negative limit, clamped to Int64 and read as UInt64, is 2^63 or more: the whole array, as for a native -1.
+                return clampIntegerColumnToInt64(arguments[1].column)->getUInt(0);
             }
         }
         return 0;
@@ -152,7 +152,7 @@ ColumnPtr FunctionArrayShuffleImpl<Traits>::executeImpl(const ColumnsWithTypeAnd
 template <typename Traits>
 ColumnPtr FunctionArrayShuffleImpl<Traits>::executeGeneric(const ColumnArray & array, pcg64_fast & rng, size_t limit [[maybe_unused]])
 {
-    const ColumnArray::Offsets & offsets = array.getOffsets();
+    ColumnArray::OffsetsView offsets = array.getOffsets();
 
     size_t size = offsets.size();
     size_t nested_size = array.getData().size();

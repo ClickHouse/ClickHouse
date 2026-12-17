@@ -23,7 +23,9 @@
 #include <Backups/IBackup.h>
 #include <Backups/RestorerFromBackup.h>
 #include <Storages/AlterCommands.h>
+#include <Storages/StorageAlias.h>
 #include <Storages/StorageFactory.h>
+#include <Storages/StorageProxy.h>
 #include <Storages/TimeSeries/TimeSeriesDeduplicationCache.h>
 #include <DataTypes/TimeSeries/TimeSeriesHistogramsColumns.h>
 #include <Storages/TimeSeries/TimeSeriesSink.h>
@@ -533,7 +535,7 @@ void StorageTimeSeries::dropInnerTableIfAny(bool sync, ContextPtr local_context)
                 /// DDLGuards must be locked in order of increasing table name, so the inner guard
                 /// may be requested only when this table's name sorts first.
                 bool may_lock_ddl_guard = getStorageID().getQualifiedName() < inner_table_id.getQualifiedName();
-                InterpreterDropQuery::executeDropQuery(ASTDropQuery::Kind::Drop, getContext(), local_context, inner_table_id,
+                InterpreterDropQuery::executeDropQuery(ASTDropQuery::Kind::Drop, local_context, inner_table_id,
                                                     sync, /* ignore_sync_setting= */ true, may_lock_ddl_guard);
             }
         }
@@ -565,6 +567,21 @@ void StorageTimeSeries::truncate(const ASTPtr &, const StorageMetadataPtr &, Con
                         getStorageID().getNameForLogs());
     }
 
+    /// The inner tables are truncated one by one, so everything is authorized before the first of them is changed.
+    /// The grant on an inner table itself is not required. But a table that stands in place of an inner table can pass
+    /// `TRUNCATE` on to other tables, as an `Alias` does, and that requires the grants on those tables.
+    for (auto target_kind : getTargetKinds())
+    {
+        if (!isInnerTable(target_kind))
+            continue;
+
+        if (auto alias = castStorage<StorageAlias>(getTargetTable(target_kind, local_context), DeferredTable::Load))
+        {
+            for (const auto & [database, table] : alias->getTargetChain())
+                local_context->checkAccess(AccessType::TRUNCATE, database, table);
+        }
+    }
+
     /// The caches are cleared before the truncation: if it fails in the middle, the next insert writes its rows again instead of skipping them.
     clearCaches();
 
@@ -578,7 +595,7 @@ void StorageTimeSeries::truncate(const ASTPtr &, const StorageMetadataPtr &, Con
             /// commits it after all the inner tables are truncated. If the server dies in between, the entry is executed
             /// again, which is safe: TRUNCATE is idempotent.
             InterpreterDropQuery::executeDropQuery(
-                ASTDropQuery::Kind::Truncate, getContext(), local_context, inner_table_id, /* sync= */ true,
+                ASTDropQuery::Kind::Truncate, local_context, inner_table_id, /* sync= */ true,
                 /* ignore_sync_setting= */ false, /* need_ddl_guard= */ false, /* propagate_metadata_transaction= */ false);
         }
     }
@@ -882,8 +899,8 @@ void StorageTimeSeries::restoreDataFromBackup(RestorerFromBackup & restorer, con
 VirtualColumnsDescription StorageTimeSeries::createVirtuals()
 {
     VirtualColumnsDescription desc;
-    desc.addEphemeral("_table", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
-    desc.addEphemeral("_database", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_table", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_database", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
     return desc;
 }
 
@@ -975,6 +992,11 @@ void registerStorageTimeSeries(StorageFactory & factory)
     const String histograms_version = std::to_string(TimeSeriesVersion::MIN_WITH_NATIVE_HISTOGRAMS);
     const String bucketed_tags_version = std::to_string(TimeSeriesVersion::MIN_WITH_BUCKETED_TAGS);
     const String last_time_ranges_version = std::to_string(TimeSeriesVersion::MIN_WITH_BUCKETED_TAGS - 1);
+    const String end_inclusive_buckets_version = std::to_string(TimeSeriesVersion::MIN_WITH_END_INCLUSIVE_BUCKETS);
+    const String last_start_inclusive_buckets_version = std::to_string(TimeSeriesVersion::MIN_WITH_END_INCLUSIVE_BUCKETS - 1);
+    const String plain_default_id_version = std::to_string(TimeSeriesVersion::MIN_WITH_PLAIN_DEFAULT_ID);
+    const String last_low_cardinality_default_id_version = std::to_string(TimeSeriesVersion::MIN_WITH_PLAIN_DEFAULT_ID - 1);
+    const String downsampling_version = std::to_string(TimeSeriesVersion::MIN_WITH_SAMPLES_DOWNSAMPLING);
 
     /// The documentation of the histogram columns is rendered from their registry, so that the names, the types, the codecs and
     /// the descriptions are written once; the fragments are spliced into the markdown below at the places where they are shown.
@@ -1162,6 +1184,11 @@ each bucket makes a row. The rows with the same `id` and `bucket` are merged in 
 using the aggregate function `timeSeriesGroupArray`, which keeps the array of samples sorted and deduplicated.
 Because of that, reading the table before a merge can return several rows for the same `id` and `bucket`.
 
+The buckets are left-open and right-closed: a bucket contains the timestamps in `(bucket - step, bucket]`, where `step` is the length
+of the buckets and the column `bucket` is the end of the bucket, i.e. the timestamp rounded up to a multiple of `step`.
+In tables of [version](#schema-versioning) )DOCS_MD" + last_start_inclusive_buckets_version + R"DOCS_MD( or earlier the buckets are left-closed and right-open:
+a bucket contains the timestamps in `[bucket, bucket + step)`, and `bucket` is its start, i.e. the timestamp rounded down.
+
 From [version](#schema-versioning) )DOCS_MD" + histograms_version + R"DOCS_MD( a row also holds the native histogram samples of the time series within the bucket in the column
 `histograms`, an array of tuples sorted by timestamp and merged by the same aggregate function `timeSeriesGroupArray` (for histograms
 with the same timestamp a stale marker loses to any histogram that isn't one, then the one with the greatest total count is kept, on ties
@@ -1199,10 +1226,10 @@ The _samples_ table must have columns:
 
 | Name | Mandatory? | Default type | Possible types | Description |
 |---|---|---|---|---|
-| `id` | [x] | `Tuple(UInt64, LowCardinality(UUID))` | any | Identifies a combination of a metric names and tags |
+| `id` | [x] | `Tuple(UInt64, UUID)` | any | Identifies a combination of a metric names and tags |
 | `samples` | [x] | `SimpleAggregateFunction(timeSeriesGroupArray, Array(Tuple(timestamp DateTime64(3), value Float64)))` | `SimpleAggregateFunction(timeSeriesGroupArray, Array(Tuple(timestamp DateTime64(X), value Float32 or Float64)))`, the elements must be named `timestamp` and `value` | The samples of a time series within the bucket sorted by timestamp |
 | `histograms` | [x] from version )DOCS_MD" + histograms_version + R"DOCS_MD( | `SimpleAggregateFunction(timeSeriesGroupArray, )DOCS_MD" + histograms_type + R"DOCS_MD()` | the same with `DateTime64(X)` as the type of the timestamps | The native histogram samples of a time series within the bucket sorted by timestamp (see above). The elements are described in [Native histogram samples](#native-histogram-samples) |
-| `bucket` | [x] | `DateTime64(3)` | the type of the timestamps | The start of the bucket: the timestamps of the samples rounded down to a multiple of the bucket length |
+| `bucket` | [x] | `DateTime64(3)` | the type of the timestamps | The end of the bucket: the timestamps of the samples rounded up to a multiple of the bucket length |
 | `min_time` | [x] | `SimpleAggregateFunction(min, DateTime64(3))` | `SimpleAggregateFunction(min, ...)` of the type of the timestamps | The minimum timestamp of the samples in the row |
 | `max_time` | [x] | `SimpleAggregateFunction(max, DateTime64(3))` | `SimpleAggregateFunction(max, ...)` of the type of the timestamps | The maximum timestamp of the samples in the row |
 
@@ -1221,6 +1248,29 @@ Queries reading a time range use the `bucket` column to select granules by the p
 columns to skip the rows whose samples are all outside of the range. The function `timeSeriesSliceSortedArray` then cuts out the requested interval
 of the sorted array of samples.
 
+The [samples_downsampling_periods](#settings) setting reduces old samples in place. Each level has the form `offset:interval`,
+for example `30d:5m,180d:1h`: a row whose samples are all older than the offset keeps the last float sample and the last histogram
+sample of each interval (see the function `timeSeriesDownsampleSortedArray`). The levels become rules of the `TTL` of the inner
+samples table, added to the rules declared for it:
+
+```sql
+TTL toDateTime64(bucket, 0, 'UTC') + toIntervalSecond(offset)
+    GROUP BY id, bucket
+    SET samples = timeSeriesDownsampleSortedArray(timeSeriesGroupArray(samples), interval),
+        histograms = timeSeriesDownsampleSortedArray(timeSeriesGroupArray(histograms), interval),
+        min_time = min(min_time),
+        max_time = max(max_time)
+```
+
+A row is reduced when a merge rewrites it; until then queries read the raw samples. After the reduction `min_time` can be earlier
+than the first remaining sample.
+The intervals are `(k * interval, (k + 1) * interval]`, and a row holds the samples of `(bucket - samples_bucket_step_seconds, bucket]`,
+so each interval lies in one row.
+The inner table gets the `MergeTree` setting `ttl_group_by_only_fully_expired_parts = 1`, so a `TTL` merge takes a part for a level
+when all its rows have expired for it, not every `merge_with_ttl_timeout` while only some of them have. Every other merge of the part
+applies the rules to its expired rows too. The recent samples table is not reduced. PromQL queries are not changed:
+a window shorter than the interval of a reduced range can find no sample.
+
 ### Recent samples table {#recent-samples-table}
 
 The _recent samples_ table is optional and enabled by default (see the [recent_samples_ttl_seconds](#settings) setting;
@@ -1234,6 +1284,8 @@ because it's much smaller (this can be disabled with the query-level setting `ti
 
 The TTL of the inner recent samples table is always derived from the [recent_samples_ttl_seconds](#settings) setting:
 a row expires when all its samples are older than the TTL, i.e. the TTL expression is
+`toDateTime(bucket) + toIntervalSecond(recent_samples_ttl_seconds)`: `bucket` is the end of the bucket.
+In tables of [version](#schema-versioning) )DOCS_MD" + last_start_inclusive_buckets_version + R"DOCS_MD( or earlier `bucket` is the start of the bucket, and the TTL expression is
 `toDateTime(bucket) + toIntervalSecond(recent_samples_ttl_seconds + recent_samples_bucket_step_seconds)`.
 
 ### Tags table {#tags-table}
@@ -1244,15 +1296,16 @@ The _tags_ table must have columns:
 
 | Name | Mandatory? | Default type | Possible types | Description |
 |---|---|---|---|---|
-| `id` | [x] | `Tuple(UInt64, LowCardinality(UUID))` | any (must match the type of `id` in the [samples](#samples-table) table) | An `id` identifies a combination of a metric name and tags. The DEFAULT expression specifies how to calculate such an identifier |
+| `id` | [x] | `Tuple(UInt64, UUID)` | any (must match the type of `id` in the [samples](#samples-table) table) | An `id` identifies a combination of a metric name and tags. The DEFAULT expression specifies how to calculate such an identifier |
 | `metric_name` | [x] | `LowCardinality(String)` | `String` or `LowCardinality(String)` | The name of a metric |
 | `<tag_value_column>` | [ ] | `String` | `String` or `LowCardinality(String)` or `LowCardinality(Nullable(String))` | The value of a specific tag, the tag's name and the name of a corresponding column are specified in the [tags_to_columns](#settings) setting |
 | `tags` | [x] | `Map(LowCardinality(String), String)` | `Map(String, String)` or `Map(LowCardinality(String), String)` or `Map(LowCardinality(String), LowCardinality(String))` | Map of all the tags, including the tag `__name__` containing the name of a metric and including the tags with names enumerated in the [tags_to_columns](#settings) setting. Tables created by older versions of ClickHouse stored in this column only the tags without dedicated columns and without the metric name; reading handles both cases |
-| `bucket` | [x] | `DateTime64(3)` | the type of the timestamps | The start of a time bucket in which the time series has samples, see below. Tables of [version](#schema-versioning) )DOCS_MD" + last_time_ranges_version + R"DOCS_MD( or earlier don't have this column |
+| `bucket` | [x] | `DateTime64(3)` | the type of the timestamps | A time bucket in which the time series has samples, see below. Tables of [version](#schema-versioning) )DOCS_MD" + last_time_ranges_version + R"DOCS_MD( or earlier don't have this column |
 
 The _tags_ table contains a row of a time series for each time bucket in which the time series has samples.
 The length of a bucket is set by the [tags_bucket_step_seconds](#settings) setting (1 day by default), and `bucket` is the timestamp of a sample
-rounded down to a multiple of it. This is how time series are filtered by time: a query over a time range reads only the rows of the buckets
+rounded up to a multiple of it: the buckets are left-open and right-closed, the same as in the [samples](#samples-table) table.
+This is how time series are filtered by time: a query over a time range reads only the rows of the buckets
 intersecting that range, so it finds only the time series which have samples in those buckets.
 The inner _tags_ table is partitioned by the month of `bucket`, the same way as the inner [samples](#samples-table) table
 (see the [tags_partition_by](#settings) setting), and ordered by `(bucket, metric_name, id)`.
@@ -1337,7 +1390,7 @@ ENGINE = TimeSeries
 SETTINGS version = )DOCS_MD" + latest_version + R"DOCS_MD(, recent_samples_ttl_seconds = 345600, samples_bucket_step_seconds = 3600, recent_samples_bucket_step_seconds = 900, tags_bucket_step_seconds = 86400
 SAMPLES INNER COLUMNS
 (
-    `id` Tuple(UInt64, LowCardinality(UUID)),
+    `id` Tuple(UInt64, UUID),
     `samples` SimpleAggregateFunction(timeSeriesGroupArray, Array(Tuple(timestamp DateTime64(3), value Float64))),
     `histograms` SimpleAggregateFunction(timeSeriesGroupArray, )DOCS_MD" + histograms_type + R"DOCS_MD(),
     `bucket` DateTime64(3) CODEC(Delta, T64, ZSTD(3)),
@@ -1347,10 +1400,10 @@ SAMPLES INNER COLUMNS
     CODEC `samples.value` (ALP, ZSTD(4)),
 )DOCS_MD" + histograms_codecs + R"DOCS_MD(
 )
-SAMPLES INNER ENGINE = AggregatingMergeTree PARTITION BY toYYYYMM(toDateTime(bucket, 'UTC')) ORDER BY (id, bucket) SETTINGS index_granularity = 256, index_granularity_bytes = 262144
+SAMPLES INNER ENGINE = AggregatingMergeTree PARTITION BY toYYYYMM(toDateTime64(bucket, 0, 'UTC') - 1) ORDER BY (id, bucket) SETTINGS index_granularity = 256, index_granularity_bytes = 262144
 RECENT SAMPLES INNER COLUMNS
 (
-    `id` Tuple(UInt64, LowCardinality(UUID)),
+    `id` Tuple(UInt64, UUID),
     `samples` SimpleAggregateFunction(timeSeriesGroupArray, Array(Tuple(timestamp DateTime64(3), value Float64))),
     `histograms` SimpleAggregateFunction(timeSeriesGroupArray, )DOCS_MD" + histograms_type + R"DOCS_MD(),
     `bucket` DateTime64(3) CODEC(Delta, T64, ZSTD(3)),
@@ -1360,16 +1413,16 @@ RECENT SAMPLES INNER COLUMNS
     CODEC `samples.value` (ALP, ZSTD(4)),
 )DOCS_MD" + histograms_codecs + R"DOCS_MD(
 )
-RECENT SAMPLES INNER ENGINE = AggregatingMergeTree PARTITION BY toStartOfInterval(toDateTime(bucket, 'UTC'), toIntervalHour(5)) ORDER BY (id, bucket) TTL toDateTime(bucket) + toIntervalSecond(346500) SETTINGS index_granularity = 256, index_granularity_bytes = 131072, ttl_only_drop_parts = 1
+RECENT SAMPLES INNER ENGINE = AggregatingMergeTree PARTITION BY toStartOfInterval(toDateTime(bucket, 'UTC') - 1, toIntervalHour(5)) ORDER BY (id, bucket) TTL toDateTime(bucket) + toIntervalSecond(345600) SETTINGS index_granularity = 256, index_granularity_bytes = 131072, ttl_only_drop_parts = 1
 TAGS INNER COLUMNS
 (
-    `id` Tuple(UInt64, LowCardinality(UUID)) DEFAULT tuple(sipHash64(metric_name), toLowCardinality(reinterpretAsUUID(sipHash128(tags)))),
+    `id` Tuple(UInt64, UUID) DEFAULT tuple(sipHash64(metric_name), reinterpretAsUUID(sipHash128(tags))),
     `metric_name` LowCardinality(String),
     `tags` Map(LowCardinality(String), String),
     `bucket` DateTime64(3),
     INDEX tags_idx tags TYPE text(tokenizer = 'keyValuePairs') GRANULARITY 100000000
 )
-TAGS INNER ENGINE = ReplacingMergeTree PARTITION BY toYYYYMM(toDateTime(bucket, 'UTC')) PRIMARY KEY (bucket, metric_name) ORDER BY (bucket, metric_name, id) SETTINGS index_granularity = 8192
+TAGS INNER ENGINE = ReplacingMergeTree PARTITION BY toYYYYMM(toDateTime64(bucket, 0, 'UTC') - 1) PRIMARY KEY (bucket, metric_name) ORDER BY (bucket, metric_name, id) SETTINGS index_granularity = 8192
 METRIC FAMILIES INNER COLUMNS
 (
     `metric_family` String,
@@ -1394,7 +1447,7 @@ and each target table has its own set of columns:
 ```sql
 CREATE TABLE default.`.inner_id.samples.xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx`
 (
-    `id` Tuple(UInt64, LowCardinality(UUID)),
+    `id` Tuple(UInt64, UUID),
     `samples` SimpleAggregateFunction(timeSeriesGroupArray, Array(Tuple(timestamp DateTime64(3), value Float64))),
     `histograms` SimpleAggregateFunction(timeSeriesGroupArray, )DOCS_MD" + histograms_type + R"DOCS_MD(),
     `bucket` DateTime64(3) CODEC(Delta(8), T64, ZSTD(3)),
@@ -1405,7 +1458,7 @@ CREATE TABLE default.`.inner_id.samples.xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx`
     -- the codecs of the subcolumns of `histograms` as in `SAMPLES INNER COLUMNS` above, `Delta` with the byte size: `Delta(8)`, `Delta(4)`
 )
 ENGINE = AggregatingMergeTree
-PARTITION BY toYYYYMM(toDateTime(bucket, 'UTC'))
+PARTITION BY toYYYYMM(toDateTime64(bucket, 0, 'UTC') - 1)
 ORDER BY (id, bucket)
 SETTINGS index_granularity = 256, index_granularity_bytes = 262144
 ```
@@ -1413,7 +1466,7 @@ SETTINGS index_granularity = 256, index_granularity_bytes = 262144
 ```sql
 CREATE TABLE default.`.inner_id.recentsamples.xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx`
 (
-    `id` Tuple(UInt64, LowCardinality(UUID)),
+    `id` Tuple(UInt64, UUID),
     `samples` SimpleAggregateFunction(timeSeriesGroupArray, Array(Tuple(timestamp DateTime64(3), value Float64))),
     `histograms` SimpleAggregateFunction(timeSeriesGroupArray, )DOCS_MD" + histograms_type + R"DOCS_MD(),
     `bucket` DateTime64(3) CODEC(Delta(8), T64, ZSTD(3)),
@@ -1424,23 +1477,23 @@ CREATE TABLE default.`.inner_id.recentsamples.xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxx
     -- the codecs of the subcolumns of `histograms` as in `SAMPLES INNER COLUMNS` above, `Delta` with the byte size: `Delta(8)`, `Delta(4)`
 )
 ENGINE = AggregatingMergeTree
-PARTITION BY toStartOfInterval(toDateTime(bucket, 'UTC'), toIntervalHour(5))
+PARTITION BY toStartOfInterval(toDateTime(bucket, 'UTC') - 1, toIntervalHour(5))
 ORDER BY (id, bucket)
-TTL toDateTime(bucket) + toIntervalSecond(346500)
+TTL toDateTime(bucket) + toIntervalSecond(345600)
 SETTINGS index_granularity = 256, index_granularity_bytes = 131072, ttl_only_drop_parts = 1
 ```
 
 ```sql
 CREATE TABLE default.`.inner_id.tags.xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx`
 (
-    `id` Tuple(UInt64, LowCardinality(UUID)) DEFAULT tuple(sipHash64(metric_name), toLowCardinality(reinterpretAsUUID(sipHash128(tags)))),
+    `id` Tuple(UInt64, UUID) DEFAULT tuple(sipHash64(metric_name), reinterpretAsUUID(sipHash128(tags))),
     `metric_name` LowCardinality(String),
     `tags` Map(LowCardinality(String), String),
     `bucket` DateTime64(3),
     INDEX tags_idx tags TYPE text(tokenizer = 'keyValuePairs') GRANULARITY 100000000
 )
 ENGINE = ReplacingMergeTree
-PARTITION BY toYYYYMM(toDateTime(bucket, 'UTC'))
+PARTITION BY toYYYYMM(toDateTime64(bucket, 0, 'UTC') - 1)
 PRIMARY KEY (bucket, metric_name)
 ORDER BY (bucket, metric_name, id)
 SETTINGS index_granularity = 8192
@@ -1523,7 +1576,7 @@ The `id` column can be of any comparable non-Nullable type. The `id` types decla
 
 If no `DEFAULT` expression is given for the `id` column, ClickHouse will choose the `DEFAULT` expression automatically based on the `id` type, but only if the `id` type is one of `UUID`, `UInt64`, `UInt128`, `FixedString(16)`, the same types wrapped in `LowCardinality`, or a tuple of two of those types. For such a tuple the automatically chosen expression calculates a hash of the metric name in the first component and a hash of all the tags in the second component.
 
-A `LowCardinality` identifier type, e.g. `Tuple(UInt64, LowCardinality(UUID))`, keeps the identifiers dictionary-encoded: the samples table stores small per-block dictionaries with dictionary indexes instead of repeating the full identifier in every row, which reduces the amount of data read by queries.
+A `LowCardinality` identifier type, e.g. `Tuple(UInt64, LowCardinality(UUID))`, keeps the identifiers dictionary-encoded: the samples table stores small per-block dictionaries with dictionary indexes instead of repeating the full identifier in every row. It is the default type of tables of [version](#schema-versioning) )DOCS_MD" + last_low_cardinality_default_id_version + R"DOCS_MD( or earlier.
 
 Tables of [version](#schema-versioning) 9 or earlier could declare the type and the expression in the settings `id_type` and `id_generator`
 instead (see [Settings of the earlier versions](#settings-of-earlier-versions)). `CREATE TABLE ... AS` such a table doesn't copy these settings:
@@ -1598,9 +1651,11 @@ This is safe here because those columns are functionally dependent on `id`, whic
 rows that a background merge collapses together share the same values. When an aggregating engine of the inner tags table
 is generated (tables of version 7 or earlier) or specified inline, `TimeSeries` sets `allow_dimensions_outside_sorting_key = 1` on it automatically.
 
-The default partition keys of the inner samples tables and the TTL of the inner recent samples table are expressions over
-the start of the bucket converted to a date-time (`toDateTime(bucket, 'UTC')` and `toDateTime(bucket)`), so they work for any type
-of the timestamps (e.g. a raw `UInt32`) and the partitions don't depend on the server timezone.
+The default partition keys of the inner samples, recent samples and tags tables and the TTL of the inner recent samples table are expressions over
+the column `bucket` converted to a date-time (`toDateTime64(bucket, 0, 'UTC')`, `toDateTime(bucket, 'UTC')` and `toDateTime(bucket)`),
+so they work for any type of the timestamps (e.g. a raw `UInt32`) and the partitions don't depend on the server timezone.
+The column `bucket` is the end of a bucket, so the default partition keys take the time one second earlier (`- 1`):
+the bucket ending at midnight of the first day of a month is stored in the partition of the previous month, where its samples belong.
 
 ## Retention {#retention}
 
@@ -1610,27 +1665,27 @@ To delete old data from both tables, set [`ttl_seconds`](#settings) and partitio
 ```sql
 CREATE TABLE my_table ENGINE=TimeSeries
 SETTINGS ttl_seconds = 2592000,
-         samples_partition_by = 'toDate(bucket, \'UTC\')',
-         tags_partition_by = 'toDate(bucket, \'UTC\')'
+         samples_partition_by = 'toDate(toDateTime64(bucket, 0, \'UTC\') - 1)',
+         tags_partition_by = 'toDate(toDateTime64(bucket, 0, \'UTC\') - 1)'
 ```
 
-An inner [samples](#samples-table) table gets `TTL toDateTime(bucket) + toIntervalSecond(ttl_seconds + samples_bucket_step_seconds)`,
-an inner [tags](#tags-table) table gets `TTL toDateTime(bucket) + toIntervalSecond(ttl_seconds + tags_bucket_step_seconds)`,
+Both inner tables get `TTL toDateTime(bucket) + toIntervalSecond(ttl_seconds)` (in version 13, `samples_bucket_step_seconds` and `tags_bucket_step_seconds` are added to the interval),
 and both get `ttl_only_drop_parts = 1` unless declared otherwise: a row expires when all timestamps of its bucket are older than `ttl_seconds`,
 and a part is dropped as a whole once all its buckets expire instead of being rewritten.
 Partitioning by the UTC day of the bucket keeps different days in different parts, so each day is dropped once its newest bucket expires.
+The day is taken one second before the end of the bucket, as the default partition keys do: `bucket` is the end of a bucket, and the bucket ending at midnight belongs to the previous day.
 A partition key that depends on the server time zone can make a query skip parts with matching data after that time zone changes.
 
 You can also declare a custom `TTL` directly in `SAMPLES INNER ENGINE` or `TAGS INNER ENGINE` when `ttl_seconds` is `0`:
 
 ```sql
 CREATE TABLE my_table ENGINE=TimeSeries
-SAMPLES INNER ENGINE = AggregatingMergeTree PARTITION BY toDate(bucket, 'UTC') ORDER BY (id, bucket)
+SAMPLES INNER ENGINE = AggregatingMergeTree PARTITION BY toDate(toDateTime64(bucket, 0, 'UTC') - 1) ORDER BY (id, bucket)
     TTL toDateTime(bucket, 'UTC') + INTERVAL 30 DAY SETTINGS ttl_only_drop_parts = 1
 ```
 
-When declaring custom `TTL`s separately, keep the `TTL` of the [tags](#tags-table) table at least as long as the `TTL` of the [samples](#samples-table) table
-(accounting for `tags_bucket_step_seconds`), otherwise samples of expired `tags` buckets become invisible to queries.
+When declaring custom `TTL`s separately, keep the `TTL` of the [tags](#tags-table) table at least as long as the `TTL` of the [samples](#samples-table) table,
+otherwise samples of expired `tags` buckets become invisible to queries.
 
 The [recent samples](#recent-samples-table) table keeps its own `TTL` set by the [recent_samples_ttl_seconds](#settings) setting.
 Keep the retention of the samples and tags tables longer than that, otherwise a query whose time range fits in the recent samples window
@@ -1674,20 +1729,21 @@ Here is a list of settings which can be specified while defining a `TimeSeries` 
 | `version` | UInt64 | )DOCS_MD" + latest_version + R"DOCS_MD( | The version of the table: it identifies the set of the target tables and their structure. The version is pinned automatically when a table is created and can't be changed afterwards, normally it should be omitted in the `CREATE TABLE` query (see [Schema versioning](#schema-versioning)) |
 | `tags_to_columns` | Map | {} | Map specifying which tags should be put to separate columns in the [tags](#tags-table) table. Syntax: `{'tag1': 'column1', 'tag2' : column2, ...}` |
 | `store_time_ranges` | Bool | true | If set to true then the table stores the time range of each time series in the [time ranges](#time-ranges-table) table and uses it to filter time series by time. Set to false to disable the time ranges table. Applies to tables of [version](#schema-versioning) 8 to )DOCS_MD" + last_time_ranges_version + R"DOCS_MD( only: the earlier versions use `store_min_time_and_max_time` instead, the later versions filter time series by the `bucket` column of the [tags](#tags-table) table |
-| `samples_bucket_step_seconds` | UInt64 | 3600 | The length in seconds of the time buckets of the [samples](#samples-table) table: a row of the table contains the samples of one time series with timestamps in one bucket, and the `bucket` column contains the start of the bucket, i.e. the timestamp rounded down to a multiple of this setting. The default is 1 hour; the effective value is pinned into the table definition at CREATE time |
-| `samples_partition_by` | Expression | `toYYYYMM(toDateTime(bucket, 'UTC'))` | Partition key of the inner [samples](#samples-table) table, for example `toStartOfWeek(toDateTime(bucket, 'UTC'))`. When set explicitly, it overrides the partition key from the engine declaration; if neither is set, one partition per month is used |
+| `samples_bucket_step_seconds` | UInt64 | 3600 | The length in seconds of the time buckets of the [samples](#samples-table) table: a row of the table contains the samples of one time series with timestamps in one bucket, and the `bucket` column contains the end of the bucket, i.e. the timestamp rounded up to a multiple of this setting. The default is 1 hour; the effective value is pinned into the table definition at CREATE time |
+| `samples_partition_by` | Expression | `toYYYYMM(toDateTime64(bucket, 0, 'UTC') - 1)` | Partition key of the inner [samples](#samples-table) table, for example `toStartOfWeek(toDateTime(bucket, 'UTC'))`. When set explicitly, it overrides the partition key from the engine declaration; if neither is set, one partition per month is used |
 | `metric_families_deduplication_cache_size_bytes` | UInt64 | 10485760 | Maximum size in bytes of the deduplication cache of the [metric families](#metric-families-table) table. The cache remembers the descriptions of the metric families written recently, so they aren't written again with every insert. When the cache is full, the entries used only once are evicted first, then the least recently used ones (SLRU). Set to 0 to disable the cache, see also `metric_families_deduplication_cache_expiration_seconds` |
 | `metric_families_deduplication_cache_expiration_seconds` | UInt64 | 3600 | Time after which an entry of the deduplication cache of the [metric families](#metric-families-table) table expires, counted from the moment the metric family was written. The actual lifetime of an entry is uniformly random in the range `[0.8 * expiration_seconds, expiration_seconds]`, so the metric families written together aren't all written again at the same moment. So every metric family is written again at least once per this period, which limits any difference between the cache and the table. The cache is local to the server and cleared by `TRUNCATE TABLE` executed on it or by `SYSTEM DROP TIME SERIES CACHES`. Set to 0 to disable the cache |
 | `tags_deduplication_cache_size_bytes` | UInt64 | 104857600 | Maximum size in bytes of the deduplication cache of the [tags](#tags-table) table. The cache remembers the time series written recently, so their tags aren't written again with every insert. When the cache is full, the entries used only once are evicted first, then the least recently used ones (SLRU). The cache is used only when the [tags](#tags-table) table doesn't store `min_time` and `max_time` (tables of [version](#schema-versioning) 7 or earlier store them unless `store_min_time_and_max_time` is disabled), because otherwise every insert changes these columns: the default value is ignored then, and an explicit non-zero value is rejected. Set to 0 to disable the cache, see also `tags_deduplication_cache_expiration_seconds` |
-| `tags_deduplication_cache_expiration_seconds` | UInt64 | 3600 | Time after which an entry of the deduplication cache of the [tags](#tags-table) table expires, counted from the moment the time series was written. The actual lifetime of an entry is uniformly random in the range `[0.8 * expiration_seconds, expiration_seconds]`, so the time series written together aren't all written again at the same moment. So every time series is written again at least once per this period, which limits any difference between the cache and the table. The cache is local to the server and cleared by `TRUNCATE TABLE` executed on it or by `SYSTEM DROP TIME SERIES CACHES`. Used only when the [tags](#tags-table) table doesn't store `min_time` and `max_time`, see `tags_deduplication_cache_size_bytes`. Set to 0 to disable the cache |
-| `tags_bucket_step_seconds` | UInt64 | 86400 | The length in seconds of the time buckets of the [tags](#tags-table) table: the table contains a row of a time series for each bucket with samples of the series, and the `bucket` column contains the start of the bucket, i.e. the timestamp rounded down to a multiple of this setting. An inner table is ordered by `bucket` and partitioned by it (see `tags_partition_by`), and the time series are filtered by time with this column. The default is 1 day; the effective value is pinned into the table definition at CREATE time. Requires `version` to be at least )DOCS_MD" + bucketed_tags_version + R"DOCS_MD( |
-| `tags_partition_by` | Expression | `toYYYYMM(toDateTime(bucket, 'UTC'))` | Partition key of the inner [tags](#tags-table) table, for example `toStartOfWeek(toDateTime(bucket, 'UTC'))`. When set explicitly, it overrides the partition key from the engine declaration; if neither is set, one partition per month is used, the same as the default partition key of the [samples](#samples-table) table. A partition of the tags table must not be dropped while the samples table still has samples of its time range, otherwise those samples become invisible to queries. Requires `version` to be at least )DOCS_MD" + bucketed_tags_version + R"DOCS_MD( |
-| `ttl_seconds` | UInt64 | 0 | Retention in seconds of the [samples](#samples-table) and [tags](#tags-table) tables (see [Retention](#retention)). When non-zero, an inner samples table gets `TTL toDateTime(bucket) + toIntervalSecond(ttl_seconds + samples_bucket_step_seconds)` and an inner tags table gets `TTL toDateTime(bucket) + toIntervalSecond(ttl_seconds + tags_bucket_step_seconds)` (overriding any `TTL` from the engine declaration), and both get `ttl_only_drop_parts = 1` unless declared otherwise: a row expires when all timestamps of its bucket are older than `ttl_seconds`. `0` means no `TTL` is generated. Fixed at `CREATE` time. Requires `version` to be at least )DOCS_MD" + bucketed_tags_version + R"DOCS_MD( |
+| `tags_deduplication_cache_expiration_seconds` | UInt64 | 108000 | Time after which an entry of the deduplication cache of the [tags](#tags-table) table expires, counted from the moment the time series was written. The actual lifetime of an entry is uniformly random in the range `[0.8 * expiration_seconds, expiration_seconds]`, so the time series written together aren't all written again at the same moment. So every time series is written again at least once per this period, which limits any difference between the cache and the table. The cache is local to the server and cleared by `TRUNCATE TABLE` executed on it or by `SYSTEM DROP TIME SERIES CACHES`. Used only when the [tags](#tags-table) table doesn't store `min_time` and `max_time`, see `tags_deduplication_cache_size_bytes`. Set to 0 to disable the cache |
+| `tags_bucket_step_seconds` | UInt64 | 86400 | The length in seconds of the time buckets of the [tags](#tags-table) table: the table contains a row of a time series for each bucket with samples of the series, and the `bucket` column contains the end of the bucket, i.e. the timestamp rounded up to a multiple of this setting. An inner table is ordered by `bucket` and partitioned by it (see `tags_partition_by`), and the time series are filtered by time with this column. The default is 1 day; the effective value is pinned into the table definition at CREATE time. Requires `version` to be at least )DOCS_MD" + bucketed_tags_version + R"DOCS_MD( |
+| `tags_partition_by` | Expression | `toYYYYMM(toDateTime64(bucket, 0, 'UTC') - 1)` | Partition key of the inner [tags](#tags-table) table, for example `toStartOfWeek(toDateTime(bucket, 'UTC'))`. When set explicitly, it overrides the partition key from the engine declaration; if neither is set, one partition per month is used, the same as the default partition key of the [samples](#samples-table) table. A partition of the tags table must not be dropped while the samples table still has samples of its time range, otherwise those samples become invisible to queries. Requires `version` to be at least )DOCS_MD" + bucketed_tags_version + R"DOCS_MD( |
+| `ttl_seconds` | UInt64 | 0 | Retention in seconds of the [samples](#samples-table) and [tags](#tags-table) tables (see [Retention](#retention)). When non-zero, both inner tables get `TTL toDateTime(bucket) + toIntervalSecond(ttl_seconds)` (overriding any `TTL` from the engine declaration; tables of version )DOCS_MD" + bucketed_tags_version + R"DOCS_MD( add `samples_bucket_step_seconds` and `tags_bucket_step_seconds` respectively), and both get `ttl_only_drop_parts = 1` unless declared otherwise: a row expires when all timestamps of its bucket are older than `ttl_seconds`. `0` means no `TTL` is generated. Fixed at `CREATE` time. Requires `version` to be at least )DOCS_MD" + bucketed_tags_version + R"DOCS_MD( |
 | `samples_index_granularity` | UInt64 | 256 | Sets `index_granularity` of the inner [samples](#samples-table) table. When set explicitly, it overrides `index_granularity` from the engine declaration. Ignored for a non-MergeTree engine. The default is 32768 for tables of [version](#schema-versioning) 10 or earlier, which store one sample per row |
 | `samples_index_granularity_bytes` | UInt64 | 262144 | Sets `index_granularity_bytes` of the inner [samples](#samples-table) table. When set explicitly, it overrides `index_granularity_bytes` from the engine declaration. Ignored for a non-MergeTree engine |
-| `recent_samples_ttl_seconds` | UInt64 | 345600 | Retention of the additional [recent samples](#recent-samples-table) target table, which every inserted sample is written to as well. An inner recent samples table always gets `TTL toDateTime(bucket) + toIntervalSecond(recent_samples_ttl_seconds + recent_samples_bucket_step_seconds)` derived from this setting (overriding any TTL from the engine declaration): a row expires when all its samples are older than the TTL. Queries whose time range fits in the TTL window prefer the recent samples table to the main samples table (see the query-level setting `time_series_prefer_recent_samples_table`). The default is 4 days; the effective value is pinned into the table definition at CREATE time. Set to 0 to disable the recent samples table |
+| `recent_samples_ttl_seconds` | UInt64 | 345600 | Retention of the additional [recent samples](#recent-samples-table) target table, which every inserted sample is written to as well. An inner recent samples table always gets `TTL toDateTime(bucket) + toIntervalSecond(recent_samples_ttl_seconds)` derived from this setting (overriding any TTL from the engine declaration): a row expires when all its samples are older than the TTL. Queries whose time range fits in the TTL window prefer the recent samples table to the main samples table (see the query-level setting `time_series_prefer_recent_samples_table`). The default is 4 days; the effective value is pinned into the table definition at CREATE time. Set to 0 to disable the recent samples table |
+| `samples_downsampling_periods` | String | empty | Downsampling levels of the inner [samples](#samples-table) table, a comma-separated list of `offset:interval` with the durations in whole seconds in the PromQL syntax, for example `30d:5m,180d:1h`. Every interval must divide `samples_bucket_step_seconds` and be a multiple of the previous one, the offsets must increase, and the first offset must be at least `recent_samples_ttl_seconds` + `recent_samples_bucket_step_seconds`. The primary key of the inner table must be `(id, bucket)` or `(bucket, id)`, and the inner table can't declare `TTL ... GROUP BY` rules itself. An empty value keeps every sample. Requires [version](#schema-versioning) )DOCS_MD" + downsampling_version + R"DOCS_MD( or later |
 | `recent_samples_bucket_step_seconds` | UInt64 | 900 | The length in seconds of the time buckets of the [recent samples](#recent-samples-table) table, see `samples_bucket_step_seconds`. The default is 15 minutes; the effective value is pinned into the table definition at CREATE time. Requires `recent_samples_ttl_seconds` to be non-zero |
-| `recent_samples_partition_by` | Expression | `toStartOfInterval(toDateTime(bucket, 'UTC'), toIntervalHour(5))` | Partition key of the inner [recent samples](#recent-samples-table) table, for example `toStartOfHour(toDateTime(bucket, 'UTC'))`. When set explicitly, it overrides the partition key from the engine declaration; if neither is set, one partition per 5 hours is used. Requires `recent_samples_ttl_seconds` to be non-zero |
+| `recent_samples_partition_by` | Expression | `toStartOfInterval(toDateTime(bucket, 'UTC') - 1, toIntervalHour(5))` | Partition key of the inner [recent samples](#recent-samples-table) table, for example `toStartOfHour(toDateTime(bucket, 'UTC'))`. When set explicitly, it overrides the partition key from the engine declaration; if neither is set, one partition per 5 hours is used. Requires `recent_samples_ttl_seconds` to be non-zero |
 | `recent_samples_index_granularity` | UInt64 | 256 | Sets `index_granularity` of the inner [recent samples](#recent-samples-table) table. When set explicitly, it overrides `index_granularity` from the engine declaration. Ignored for a non-MergeTree engine. The default is 8192 for tables of [version](#schema-versioning) 10 or earlier, which store one sample per row. Requires `recent_samples_ttl_seconds` to be non-zero |
 | `recent_samples_index_granularity_bytes` | UInt64 | 131072 | Sets `index_granularity_bytes` of the inner [recent samples](#recent-samples-table) table. When set explicitly, it overrides `index_granularity_bytes` from the engine declaration. Ignored for a non-MergeTree engine. Requires `recent_samples_ttl_seconds` to be non-zero |
 | `native_histogram_bucket_limit` | UInt64 | 0 | The maximum number of buckets (positive and negative together) a single native histogram sample may have. Unlike the Prometheus scrape option of the same name, it doesn't reduce the number of buckets of a bigger histogram by lowering its resolution: an insert with such a histogram is rejected. 0 means no limit. Requires `version` to be at least 12. Can be changed with `ALTER TABLE ... MODIFY SETTING` (see [Altering settings](#altering-settings)) |
@@ -1743,9 +1799,12 @@ the `promql` dialect, and the Prometheus HTTP query API):
 | 8 | The columns `min_time` and `max_time` were moved from the [tags](#tags-table) table to the new optional [time ranges](#time-ranges-table) table (the inner table `.inner_id.timeranges.<uuid>`, the keyword `TIME RANGES`), which is enabled by the [`store_time_ranges`](#settings) setting. The time ranges are always aggregated and always used to filter time series by time. The settings `store_min_time_and_max_time`, `aggregate_min_time_and_max_time` and `filter_by_min_time_and_max_time` apply to the earlier versions only. The inner tags table of a new table uses `ReplacingMergeTree` |
 | 9 | The default partition key of an inner [recent samples](#recent-samples-table) table names the timezone: `toStartOfInterval(toDateTime(timestamp, 'UTC'), toIntervalHour(5))`. Earlier versions generate it without one, and `toStartOfInterval` counts hours from local midnight, so a change of the server timezone moves the meaning of the partition values they have already written. Existing tables keep the key they were created with, which no `ALTER` can change |
 | 10 | External target tables are not supported for new tables: every target of a table of this version is an inner table. The settings `id_type` and `id_generator` are not supported either: the type of the `id` column and the expression generating identifiers are declared in `TAGS INNER COLUMNS` (see [The `id` column](#id-column)). Tables of earlier versions keep their external target tables and these settings. The stored data didn't change |
-| 11 | The [samples](#samples-table) and [recent samples](#recent-samples-table) tables store buckets of samples: a row keeps the samples of one time series within one time bucket (the columns `samples`, `bucket`, `min_time`, `max_time`) in an `AggregatingMergeTree` ordered by `(id, bucket)`. The settings [`samples_bucket_step_seconds`](#settings), [`samples_partition_by`](#settings), [`samples_index_granularity_bytes`](#settings), [`recent_samples_bucket_step_seconds`](#settings) and [`recent_samples_index_granularity_bytes`](#settings) were introduced, and the defaults of [`samples_index_granularity`](#settings) and [`recent_samples_index_granularity`](#settings) changed. Tables of earlier versions store one sample per row in the columns `timestamp` and `value`: they can still be read, written into and queried with PromQL, and the [timeSeriesSelector](/reference/functions/table-functions/timeSeriesSelector) table function reads them without a conversion when its argument `return_columns` is `'timestamp_and_value'` |
+| 11 | The [samples](#samples-table) and [recent samples](#recent-samples-table) tables store buckets of samples: a row keeps the samples of one time series within one time bucket (the columns `samples`, `bucket`, `min_time`, `max_time`) in an `AggregatingMergeTree` ordered by `(id, bucket)`. The column `bucket` is the start of the bucket, i.e. the timestamp rounded down to a multiple of the length of the buckets. The settings [`samples_bucket_step_seconds`](#settings), [`samples_partition_by`](#settings), [`samples_index_granularity_bytes`](#settings), [`recent_samples_bucket_step_seconds`](#settings) and [`recent_samples_index_granularity_bytes`](#settings) were introduced, and the defaults of [`samples_index_granularity`](#settings) and [`recent_samples_index_granularity`](#settings) changed. Tables of earlier versions store one sample per row in the columns `timestamp` and `value`: they can still be read, written into and queried with PromQL, and the [timeSeriesSelector](/reference/functions/table-functions/timeSeriesSelector) table function reads them without a conversion when its argument `return_columns` is `'timestamp_and_value'` |
 | )DOCS_MD" + histograms_version + R"DOCS_MD( | The [samples](#samples-table) and [recent samples](#recent-samples-table) tables store native histogram samples in the column `histograms` of the same rows as the float samples (integer and float histograms with their own count types, the buckets as pairs of the bucket index and the count), with counter reset hints updated as described [above](#samples-table), and merged by `timeSeriesGroupArray`; the outer column `histograms` and the setting [`native_histogram_bucket_limit`](#settings) were introduced. Tables of earlier versions store no histograms: the Prometheus remote-write protocol drops the native histograms sent to them with a warning |
-| )DOCS_MD" + bucketed_tags_version + R"DOCS_MD( | The [tags](#tags-table) table stores a row of a time series for each time bucket with samples of the series (the column `bucket`, the setting [`tags_bucket_step_seconds`](#settings)). An inner table is partitioned by the month of `bucket` (the setting [`tags_partition_by`](#settings)) and ordered by `(bucket, metric_name, id)`. The time series are filtered by time with the `bucket` column, so there is no [time ranges](#time-ranges-table) table and no `store_time_ranges` setting. The [`ttl_seconds`](#settings) setting sets the retention of the [samples](#samples-table) and [tags](#tags-table) tables |
+| )DOCS_MD" + bucketed_tags_version + R"DOCS_MD( | The [tags](#tags-table) table stores a row of a time series for each time bucket with samples of the series (the column `bucket`, the setting [`tags_bucket_step_seconds`](#settings)). The column `bucket` is the start of the bucket, i.e. the timestamp rounded down to a multiple of that setting. An inner table is partitioned by the month of `bucket` (the setting [`tags_partition_by`](#settings)) and ordered by `(bucket, metric_name, id)`. The time series are filtered by time with the `bucket` column, so there is no [time ranges](#time-ranges-table) table and no `store_time_ranges` setting. The [`ttl_seconds`](#settings) setting sets the retention of the [samples](#samples-table) and [tags](#tags-table) tables |
+| )DOCS_MD" + end_inclusive_buckets_version + R"DOCS_MD( | The time buckets of the [samples](#samples-table), [recent samples](#recent-samples-table) and [tags](#tags-table) tables are left-open and right-closed: a bucket contains the timestamps in `(bucket - step, bucket]`, and the column `bucket` is the end of the bucket, i.e. the timestamp rounded up to a multiple of the length of the buckets. PromQL reads samples in ranges `(t - window, t]`, so such a range with `t` and `window` aligned to the buckets covers whole buckets. The TTLs of the inner recent samples, samples and tags tables count from the end of the bucket, and the default partition keys of the inner tables take the time one second before it: `toYYYYMM(toDateTime64(bucket, 0, 'UTC') - 1)` for the samples and tags tables, `toStartOfInterval(toDateTime(bucket, 'UTC') - 1, toIntervalHour(5))` for the recent samples table |
+| )DOCS_MD" + plain_default_id_version + R"DOCS_MD( | The default type of the `id` column is `Tuple(UInt64, UUID)`, generated by `tuple(sipHash64(metric_name), reinterpretAsUUID(sipHash128(tags)))`. Tables of earlier versions use `Tuple(UInt64, LowCardinality(UUID))` by default. A table of any version can declare another type (see [The `id` column](#id-column)) |
+| )DOCS_MD" + downsampling_version + R"DOCS_MD( | The [`samples_downsampling_periods`](#settings) setting was introduced: levels of the form `offset:interval` become `TTL ... GROUP BY` rules of the inner [samples](#samples-table) table that keep the last float sample and the last histogram sample of each interval. Tables of earlier versions must not have the setting |
 
 # Functions {#functions}
 

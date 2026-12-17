@@ -10,8 +10,8 @@ SET session_timezone = 'UTC';
 DROP TABLE IF EXISTS ts;
 CREATE TABLE ts ENGINE = TimeSeries
 SETTINGS ttl_seconds = 2592000,
-         samples_partition_by = 'toDate(bucket, \'UTC\')',
-         tags_partition_by = 'toDate(bucket, \'UTC\')',
+         samples_partition_by = 'toDate(toDateTime64(bucket, 0, \'UTC\') - 1)',
+         tags_partition_by = 'toDate(toDateTime64(bucket, 0, \'UTC\') - 1)',
          recent_samples_ttl_seconds = 0;
 
 SELECT '-- generated TTL and ttl_only_drop_parts on samples and tags';
@@ -60,8 +60,8 @@ DROP TABLE ts;
 SELECT '-- UInt32 timestamps';
 CREATE TABLE ts (samples Array(Tuple(UInt32, Float64))) ENGINE = TimeSeries
 SETTINGS ttl_seconds = 2592000,
-         samples_partition_by = 'toDate(bucket, \'UTC\')',
-         tags_partition_by = 'toDate(bucket, \'UTC\')',
+         samples_partition_by = 'toDate(toDateTime64(bucket, 0, \'UTC\') - 1)',
+         tags_partition_by = 'toDate(toDateTime64(bucket, 0, \'UTC\') - 1)',
          recent_samples_ttl_seconds = 0;
 
 INSERT INTO ts (metric_name, tags, samples) VALUES

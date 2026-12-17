@@ -1,0 +1,1 @@
+Captured on 2026-12-09 from apache/kafka:3.9.1 (image id 44a48f9d78af, KRaft, plaintext) through a recording proxy against ClickHouse 26.12.1.2255 (producer with each codec, consumers in groups of two, a materialized view); files without a hash suffix (k17_*, k36_*, k100_*, k101_*, *_fake) are hand-built.
