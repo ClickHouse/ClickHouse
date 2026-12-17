@@ -198,14 +198,20 @@ static void enforceAggregationInOrder(
     }
 }
 
-static String formattedAST(const ASTPtr & ast)
+/// The query sent to the remote servers must keep the secrets, while the text shown to the user
+/// (a step description, which goes to `EXPLAIN` and `system.query_log`) must hide them.
+/// Secrets may appear in the query even if the original query has none, e.g. after a view or an SQL UDF is inlined.
+static String formattedAST(const ASTPtr & ast, bool show_secrets = true)
 {
     if (!ast)
         return {};
 
     WriteBufferFromOwnString buf;
     IAST::FormatSettings ast_format_settings(
-        /*one_line=*/true, /*identifier_quoting_rule=*/IdentifierQuotingRule::Always);
+        /*one_line=*/true,
+        /*identifier_quoting_rule=*/IdentifierQuotingRule::Always,
+        /*identifier_quoting_style=*/IdentifierQuotingStyle::Backticks,
+        show_secrets);
     ast->format(buf, ast_format_settings);
     return buf.str();
 }
@@ -1276,7 +1282,7 @@ ReadFromParallelRemoteReplicasStep::ReadFromParallelRemoteReplicasStep(
         replicas.push_back(pools_to_use[i]->getAddress());
     }
 
-    auto description = fmt::format("Query: {} Replicas: {}", formattedAST(query_ast), fmt::join(replicas, ", "));
+    auto description = fmt::format("Query: {} Replicas: {}", formattedAST(query_ast, /*show_secrets=*/false), fmt::join(replicas, ", "));
     setStepDescription(std::move(description), context->getSettingsRef()[Setting::query_plan_max_step_description_length]);
 }
 

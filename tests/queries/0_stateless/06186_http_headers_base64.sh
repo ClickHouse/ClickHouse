@@ -35,6 +35,14 @@ echo "-- Encoded words: a long one"
 ${CLICKHOUSE_CURL} -sS -H "X-Test: =?UTF-8?B?$(printf 'eHl6%.0s' {1..1000})?=" "${CLICKHOUSE_URL}&allow_get_client_http_header=1" \
     -d "SELECT length(getClientHTTPHeader('X-Test') AS value), value = repeat('xyz', 1000)"
 
+echo "-- Encoded words that are not valid Base64 are kept as they are"
+header_value '=?UTF-8?B?YW*j?='
+header_value '=?UTF-8?B?YQ?='
+header_value 'a =?UTF-8?B?YWJj?= b =?UTF-8?B?YW*j?= c'
+
+echo "-- Encoded words in the header of a response that the server receives"
+${CLICKHOUSE_CLIENT} -q "SELECT s, _headers['X-Test'] FROM url('http://127.0.0.1:${CLICKHOUSE_PORT_HTTP}/?query=SELECT+1&http_response_headers=' || encodeURLComponent('{\'X-Test\':\'=?UTF-8?B?YW*j?= =?UTF-8?B?YWJj?=\'}'), LineAsString, 's String')"
+
 USER_NAME="u_${CLICKHOUSE_DATABASE}"
 ${CLICKHOUSE_CLIENT} -q "CREATE USER ${USER_NAME} IDENTIFIED WITH plaintext_password BY 'q', plaintext_password BY 'qw', plaintext_password BY 'q:e'"
 
@@ -61,6 +69,9 @@ done
 echo "-- Basic authentication: a wrong password, a password that is only a part of the right one"
 basic_auth_status "$(printf '%s' "${USER_NAME}:x" | base64 | tr -d '\n')"
 basic_auth_status "$(printf '%s' "${USER_NAME}:q:" | base64 | tr -d '\n')"
+
+echo "-- Basic authentication: credentials that are not valid Base64"
+${CLICKHOUSE_CURL} -sS -w '\n%{http_code}\n' -H 'Authorization: Basic ****' "${CLICKHOUSE_URL}" -d 'SELECT 1' | grep -o -E 'BAD_ARGUMENTS|^[0-9]{3}$'
 
 echo "-- Basic authentication of the requests that the server sends"
 for password in 'q' 'qw' 'q:e'

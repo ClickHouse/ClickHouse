@@ -257,7 +257,7 @@ namespace
                 "Incremental refresh requires exactly one source table, but the query references other tables (in a JOIN or a subquery)");
 
         /// A streaming read reports the cursor after all the rows of the bounded stream, also when the query does not
-        /// need the rest of them (see `MergeTreeCommitOrderSource::handleShutdown`). A `LIMIT` stops the read while
+        /// need the rest of them (see `MergeTreeBoundedStream::handleStoppedRead`). A `LIMIT` stops the read while
         /// the rest of the rows still belongs to the result of the query over the whole source, so these rows would
         /// never be appended. Operations like `DISTINCT` and `LIMIT BY` stop the read only when the rest of the rows
         /// cannot change the result, so they are allowed.
