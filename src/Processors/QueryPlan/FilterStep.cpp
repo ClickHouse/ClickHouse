@@ -12,6 +12,7 @@
 #include <unordered_set>
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/IDataType.h>
 #include <Functions/FunctionsLogical.h>
@@ -437,7 +438,7 @@ static bool canGroupAndArguments(const ActionsDAG::NodeRawConstPtrs & arguments)
 
 /// Can the node be evaluated on rows that an earlier filter would discard?
 /// For example, `number % 17` is safe on zero, but `intDiv(10, number)` needs a filter that excludes zero.
-static bool canEvaluateOnDiscardedRows(const ActionsDAG::Node & node)
+static bool canEvaluateOnDiscardedRows(const ActionsDAG::Node & node, bool force_lazy)
 {
     if (node.type == ActionsDAG::ActionType::ARRAY_JOIN || node.type == ActionsDAG::ActionType::PLACEHOLDER)
         return false;
@@ -450,36 +451,40 @@ static bool canEvaluateOnDiscardedRows(const ActionsDAG::Node & node)
     if (function.isStateful() || function.hasObservableSideEffects() || !function.isDeterministicInScopeOfQuery())
         return false;
 
-    const auto function_name = function.getName();
-    /// With default short-circuit evaluation, `arrayElement` scans the `Map` even on rows an earlier condition rejects.
-    if (function_name == "arrayElement" && node.children.size() == 2 && isMap(node.children.front()->result_type))
-        return false;
-
-    if (function_name == FunctionAnd::name)
+    if (function.getName() == FunctionAnd::name)
         return canGroupAndArguments(node.children);
 
     DataTypesWithConstInfo arguments;
     arguments.reserve(node.children.size());
     for (const auto * child : node.children)
         arguments.push_back({child->result_type, child->column != nullptr, child->column.get()});
-    return !function.canThrow(arguments);
+    if (function.canThrow(arguments))
+        return false;
+
+    if (force_lazy || function.isSuitableForShortCircuitArgumentsExecution(arguments))
+        return true;
+
+    /// Eager functions run even on rows an earlier condition rejects. A map lookup or a comparison of strings
+    /// or arrays can scan the entire value, so only allow scalar numeric work on these rows.
+    auto is_numeric = [](const ActionsDAG::Node * n) { return removeNullable(*n->result_type).isValueRepresentedByNumber(); };
+    return !function.isExpensive() && is_numeric(&node) && std::ranges::all_of(node.children, is_numeric);
 }
 
 /// Combine the remaining `AND` conditions into the final filter only if every node of the DAG can safely run
 /// on rows an earlier condition would discard. The final DAG also computes the other outputs of the step,
 /// so all its nodes are checked, not only the conditions.
-static bool canCombineRemainingAndFilters(const ActionsDAG & dag)
+static bool canCombineRemainingAndFilters(const ActionsDAG & dag, bool force_lazy)
 {
     for (const auto & node : dag.getNodes())
-        if (!canEvaluateOnDiscardedRows(node))
+        if (!canEvaluateOnDiscardedRows(node, force_lazy))
             return false;
     return true;
 }
 
-static bool canEvaluateAndAtomsTogether(const ActionsDAG::NodeRawConstPtrs & atoms)
+static bool canEvaluateAndAtomsTogether(const ActionsDAG::NodeRawConstPtrs & atoms, bool force_lazy)
 {
     return canGroupAndArguments(atoms)
-        && allReachableNodes(atoms, [](const ActionsDAG::Node * node) { return canEvaluateOnDiscardedRows(*node); });
+        && allReachableNodes(atoms, [force_lazy](const ActionsDAG::Node * node) { return canEvaluateOnDiscardedRows(*node, force_lazy); });
 }
 
 /// Split on the conjunction so its arguments can stay lazy unless another output needs them.
@@ -628,15 +633,13 @@ struct AndChainSplitMode
 {
     /// Whether the atoms are reordered like the arguments of `and`.
     bool reorder = false;
-    /// Whether the atoms after the first ones can be grouped into one filter. A group relies on the lazy evaluation
-    /// of the arguments of `and`: without it, every condition of the group runs on every row the group receives.
-    bool group = false;
+    ShortCircuitFunctionEvaluation short_circuit = ShortCircuitFunctionEvaluation::DISABLE;
 };
 
 static AndChainSplitMode getAndChainSplitMode(ShortCircuitFunctionEvaluation short_circuit_function_evaluation, bool reorder_arguments)
 {
     const bool lazy = short_circuit_function_evaluation != ShortCircuitFunctionEvaluation::DISABLE;
-    return {.reorder = lazy && reorder_arguments, .group = lazy};
+    return {.reorder = lazy && reorder_arguments, .short_circuit = short_circuit_function_evaluation};
 }
 
 static VectorWithMemoryTracking<ActionsAndName> splitAndChainIntoMultipleFilters(ActionsDAG & dag, const std::string & filter_name, AndChainSplitMode mode)
@@ -648,13 +651,14 @@ static VectorWithMemoryTracking<ActionsAndName> splitAndChainIntoMultipleFilters
     /// Without short-circuit evaluation, every condition gets its own filter, so that each one discards rows
     /// before the next condition is evaluated.
     const bool reorder = mode.reorder;
+    const bool force_lazy = mode.short_circuit == ShortCircuitFunctionEvaluation::FORCE_ENABLE;
     constexpr size_t max_single_atom_filters = 8;
     constexpr size_t max_atoms_per_filter = 16;
     VectorWithMemoryTracking<ActionsAndName> res;
 
     while (true)
     {
-        if (mode.group && res.size() >= max_single_atom_filters)
+        if (mode.short_circuit != ShortCircuitFunctionEvaluation::DISABLE && res.size() >= max_single_atom_filters)
         {
             const auto & output = dag.findInOutputs(filter_name);
             const auto * filter = &output;
@@ -675,7 +679,7 @@ static VectorWithMemoryTracking<ActionsAndName> splitAndChainIntoMultipleFilters
             {
                 /// The final filter computes the other outputs for every row it receives. Before combining, make sure
                 /// they compute nothing, so that no expression runs on rows a later condition would have discarded.
-                if (canCombineRemainingAndFilters(dag) && std::ranges::none_of(used_by_other_outputs, isComputedNode))
+                if (canCombineRemainingAndFilters(dag, force_lazy) && std::ranges::none_of(used_by_other_outputs, isComputedNode))
                     break;
                 /// Keep the last condition for the final filter.
                 limit = atoms.empty() ? 0 : atoms.size() - 1;
@@ -689,7 +693,7 @@ static VectorWithMemoryTracking<ActionsAndName> splitAndChainIntoMultipleFilters
                 group_size = limitGroupToLazyAtoms(atoms, group_size, findLastUsersOfComputedNodes(atoms, used_by_other_outputs));
             atoms.resize(group_size);
 
-            if (atoms.size() > 1 && canEvaluateAndAtomsTogether(atoms))
+            if (atoms.size() > 1 && canEvaluateAndAtomsTogether(atoms, force_lazy))
             {
                 res.push_back(splitAndFilterGroup(dag, output, std::move(arguments), atoms));
                 continue;
