@@ -9,8 +9,7 @@
 
 #include <Common/quoteString.h>
 
-#include <base/StringViewHash.h>
-#include <sparsehash/dense_hash_set>
+#include <absl/container/flat_hash_set.h>
 
 namespace DB
 {
@@ -151,30 +150,30 @@ Names StorageSnapshot::getColumnNamesForSelectAccessCheck(const Names & column_n
     return metadata->getColumns().getColumnNamesForSelectAccessCheck(column_names, context, table_id);
 }
 
+std::optional<NameAndTypePair> StorageSnapshot::tryGetSampleColumn(const String & column_name) const
+{
+    if (auto column = metadata->getColumns().tryGetColumnOrSubcolumn(GetColumnsOptions::All, column_name))
+        return column;
+
+    /// Virtual columns are looked up after ordinary ones, because a user can override them.
+    if (auto virtual_column = metadata->virtuals.tryGet(column_name, VirtualsKind::All, VirtualsMaterializationPlace::All))
+        return NameAndTypePair{column_name, virtual_column->type};
+
+    return {};
+}
+
 Block StorageSnapshot::getSampleBlockForColumns(const Names & column_names) const
 {
     Block res;
 
-    const auto & columns = metadata->getColumns();
     for (const auto & column_name : column_names)
     {
-        auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, column_name);
-        if (column)
-        {
-            res.insert({column->type->createColumn(), column->type, column_name});
-        }
-        else if (auto virtual_column = metadata->virtuals.tryGet(column_name, VirtualsKind::All, VirtualsMaterializationPlace::All))
-        {
-            /// Virtual columns must be appended after ordinary, because user can
-            /// override them.
-            const auto & type = virtual_column->type;
-            res.insert({type->createColumn(), type, column_name});
-        }
-        else
-        {
+        auto column = tryGetSampleColumn(column_name);
+        if (!column)
             throw Exception(ErrorCodes::NOT_FOUND_COLUMN_IN_BLOCK,
                 "Column {} not found in table {}", backQuote(column_name), storage.getStorageID().getNameForLogs());
-        }
+
+        res.insert({column->type->createColumn(), column->type, column_name});
     }
     return res;
 }
@@ -206,11 +205,6 @@ ColumnsDescription StorageSnapshot::getDescriptionForColumns(const Names & colum
     return res;
 }
 
-namespace
-{
-    using DenseHashSet = google::dense_hash_set<std::string_view, StringViewHash>;
-}
-
 void StorageSnapshot::check(const Names & column_names, bool list_columns_in_error) const
 {
     const auto & columns = metadata->getColumns();
@@ -223,8 +217,8 @@ void StorageSnapshot::check(const Names & column_names, bool list_columns_in_err
     if (column_names.empty())
         throw Exception(ErrorCodes::EMPTY_LIST_OF_COLUMNS_QUERIED, "Empty list of columns queried{}", list_of_columns());
 
-    DenseHashSet unique_names;
-    unique_names.set_empty_key(std::string_view());
+    absl::flat_hash_set<std::string_view> unique_names;
+    unique_names.reserve(column_names.size());
 
     for (const auto & name : column_names)
     {
@@ -235,10 +229,8 @@ void StorageSnapshot::check(const Names & column_names, bool list_columns_in_err
                 "There is no column with name {} in table {}{}",
                 backQuote(name), storage.getStorageID().getNameForLogs(), list_of_columns());
 
-        if (unique_names.count(name))
+        if (!unique_names.insert(name).second)
             throw Exception(ErrorCodes::COLUMN_QUERIED_MORE_THAN_ONCE, "Column {} queried more than once", name);
-
-        unique_names.insert(name);
     }
 }
 

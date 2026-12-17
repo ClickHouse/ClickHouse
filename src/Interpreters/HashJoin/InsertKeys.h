@@ -7,6 +7,7 @@
 #include <base/scope_guard.h>
 
 #include <atomic>
+#include <optional>
 #include <type_traits>
 
 namespace ProfileEvents
@@ -34,7 +35,7 @@ struct BuildRows
 struct InsertKeysArgs
 {
     BuildRows rows;
-    ConstNullMapPtr null_map = nullptr;
+    std::optional<NullMapView> null_map;
     const JoinCommon::JoinMask & join_mask;
     Arena & pool;
     bool enable_prefetch = false;
@@ -66,7 +67,7 @@ ALWAYS_INLINE bool emplaceWithPrefetch(Map & map, KeyGetter & key_getter_, const
     const size_t size = args.rows.size;
     const size_t first [[maybe_unused]] = args.rows.first;
     const UInt64 * const list [[maybe_unused]] = args.rows.rows;
-    const ConstNullMapPtr null_map = args.null_map;
+    const std::optional<NullMapView> null_map = args.null_map;
     const JoinCommon::JoinMask & join_mask = args.join_mask;
     Arena & pool = args.pool;
     const auto row_of = [&](size_t i) __attribute__((always_inline)) -> size_t
@@ -250,6 +251,8 @@ template <typename Maps>
 BuildResult
 HashJoinTable::insert(const InsertSettings & settings, const InsertRows & rows, size_t stream, absl::FunctionRef<void(size_t)> add_bytes)
 {
+    /// Rehashing a bucket invalidates the cell pointers cached by `freezeForProbing`.
+    chassert(amac_support == AmacSupport::Unsupported, "insert must not run after freezeForProbing");
     return dispatchType([&]<Type TYPE>() { return insertTyped<TYPE, Maps>(settings, rows, arena(stream), add_bytes); });
 }
 

@@ -9,11 +9,13 @@
 #include <filesystem>
 #include <city.h>
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <absl/container/flat_hash_map.h>
 #include <absl/container/flat_hash_set.h>
 #include <Common/ErrnoException.h>
 #include <Common/ProfileEvents.h>
 #include <Common/filesystemHelpers.h>
+#include <Common/logger_useful.h>
 
 #    include <base/MemorySanitizer.h>
 #    include <Dictionaries/DictionaryHelpers.h>
@@ -535,7 +537,7 @@ public:
                 ErrnoException::throwFromPathWithErrno(ErrorCodes::CANNOT_OPEN_FILE, file_path, ELOOP, "Cannot open file {}", file_path);
             target_path = target_path.parent_path() / FS::readSymlink(target_path);
         }
-        const std::string target_file_path = target_path.string();
+        target_file_path = target_path.string();
 
         /// rename(2) ignores the replaced file's permissions: a file the server cannot read and write must not be replaced.
         if (::access(target_file_path.c_str(), R_OK | W_OK) != 0 && errno != ENOENT)
@@ -573,6 +575,17 @@ public:
             ::unlink(new_file_path.c_str());
             throw;
         }
+    }
+
+    ~SSDCacheFileBuffer()
+    {
+        /// A newer storage with the same path may have replaced the file, so only our own file is removed.
+        struct stat own_stat{};
+        struct stat path_stat{};
+        if (::fstat(file.fd, &own_stat) == 0 && ::lstat(target_file_path.c_str(), &path_stat) == 0
+            && own_stat.st_dev == path_stat.st_dev && own_stat.st_ino == path_stat.st_ino
+            && ::unlink(target_file_path.c_str()) == 0)
+            LOG_INFO(getLogger("SSDCacheDictionaryStorage"), "Removed cache file {}", target_file_path);
     }
 
     void allocateSizeForNextPartition()
@@ -936,6 +949,7 @@ private:
     }
 
     String file_path;
+    String target_file_path;
     size_t block_size;
     size_t file_blocks_size;
     FileDescriptor file;
