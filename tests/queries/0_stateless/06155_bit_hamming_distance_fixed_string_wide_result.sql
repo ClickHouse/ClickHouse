@@ -1,4 +1,4 @@
--- The Hamming distance of two FixedString(N) is up to 8 * N: UInt16 up to N = 8191, UInt32 from N = 8192.
+-- The Hamming distance of two FixedString(N) is up to 8 * N bits, so the result type is UInt32 for every N.
 SELECT 'n8191', bitHammingDistance(toFixedString(repeat('\xFF', 8191), 8191), toFixedString('', 8191)) AS d, toTypeName(d);
 SELECT 'n16', toTypeName(bitHammingDistance(toFixedString('a', 16), toFixedString('b', 16)));
 SELECT 'const-const', bitHammingDistance(toFixedString(repeat('\xFF', 8192), 8192), toFixedString('', 8192)) AS d, toTypeName(d);

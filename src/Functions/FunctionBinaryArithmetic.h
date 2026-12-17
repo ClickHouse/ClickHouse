@@ -222,7 +222,7 @@ public:
         Case<IsDataTypeDecimal<RightDataType> && IsFloatingPoint<LeftDataType>, DataTypeFloat64>,
 
         Case<IsOperation<Operation>::bit_hamming_distance && IsIntegral<LeftDataType> && IsIntegral<RightDataType>, DataTypeUInt8>,
-        Case<IsOperation<Operation>::bit_hamming_distance && IsFixedString<LeftDataType> && IsFixedString<RightDataType>, DataTypeUInt16>,
+        Case<IsOperation<Operation>::bit_hamming_distance && IsFixedString<LeftDataType> && IsFixedString<RightDataType>, DataTypeUInt32>,
         Case<IsOperation<Operation>::bit_hamming_distance && IsString<LeftDataType> && IsString<RightDataType>, DataTypeUInt64>,
 
           /// Decimal <op> Real is not supported (traditional DBs convert Decimal <op> Real to Real)
@@ -249,7 +249,7 @@ public:
         Case<IsOperation<Operation>::allow_decimal && IsDataTypeDecimal<RightDataType> && IsFloatingPoint<LeftDataType>, DataTypeFloat64>,
 
         Case<IsOperation<Operation>::bit_hamming_distance && IsIntegral<LeftDataType> && IsIntegral<RightDataType>, DataTypeUInt8>,
-        Case<IsOperation<Operation>::bit_hamming_distance && IsFixedString<LeftDataType> && IsFixedString<RightDataType>, DataTypeUInt16>,
+        Case<IsOperation<Operation>::bit_hamming_distance && IsFixedString<LeftDataType> && IsFixedString<RightDataType>, DataTypeUInt32>,
         Case<IsOperation<Operation>::bit_hamming_distance && IsString<LeftDataType> && IsString<RightDataType>, DataTypeUInt64>,
 
         /// Decimal <op> Real is not supported (traditional DBs convert Decimal <op> Real to Real)
@@ -569,8 +569,10 @@ private:
 template <typename Op>
 struct FixedStringReduceOperationImpl
 {
-    template <OpCase op_case, typename Result>
-    static void process(const UInt8 * __restrict a, const UInt8 * __restrict b, Result * __restrict result, size_t size, size_t N)
+    static_assert(MAX_FIXEDSTRING_SIZE * 8 <= std::numeric_limits<UInt32>::max(), "The Hamming distance of two FixedString values must fit in UInt32");
+
+    template <OpCase op_case>
+    static void process(const UInt8 * __restrict a, const UInt8 * __restrict b, UInt32 * __restrict result, size_t size, size_t N)
     {
         if constexpr (op_case == OpCase::Vector)
             vectorVector(a, b, result, size, N);
@@ -581,8 +583,7 @@ struct FixedStringReduceOperationImpl
     }
 
 private:
-    template <typename Result>
-    static void vectorVector(const UInt8 * __restrict a, const UInt8 * __restrict b, Result * __restrict result, size_t size, size_t N)
+    static void vectorVector(const UInt8 * __restrict a, const UInt8 * __restrict b, UInt32 * __restrict result, size_t size, size_t N)
     {
         for (size_t i = 0; i < size; ++i)
         {
@@ -594,8 +595,7 @@ private:
         }
     }
 
-    template <typename Result>
-    static void vectorConstant(const UInt8 * __restrict a, const UInt8 * __restrict b, Result * __restrict result, size_t size, size_t N)
+    static void vectorConstant(const UInt8 * __restrict a, const UInt8 * __restrict b, UInt32 * __restrict result, size_t size, size_t N)
     {
         for (size_t i = 0; i < size; ++i)
         {
@@ -1271,10 +1271,6 @@ class FunctionBinaryArithmetic : public IFunction, WithContext
         return ((WhichDataType(left).isTimeOrTime64() && WhichDataType(right).isDateTimeOrDateTime64()) ||
                (WhichDataType(left).isDateTimeOrDateTime64() && WhichDataType(right).isTimeOrTime64()));
     }
-
-    /// The Hamming distance of two FixedString(n) is at most 8 * n bits.
-    static bool fixedStringHammingDistanceFitsUInt16(size_t n) { return n * 8 <= std::numeric_limits<UInt16>::max(); }
-    static_assert(MAX_FIXEDSTRING_SIZE * 8 <= std::numeric_limits<UInt32>::max());
 
     static constexpr bool needs_decimal = IsOperation<Op>::allow_decimal;
     static constexpr bool needs_date_time = is_plus || is_minus
@@ -3047,12 +3043,7 @@ public:
                         if (left.getN() == right.getN())
                         {
                             if constexpr (is_bit_hamming_distance)
-                            {
-                                if (fixedStringHammingDistanceFitsUInt16(left.getN()))
-                                    type_res = make_intrusive<DataTypeUInt16>();
-                                else
-                                    type_res = make_intrusive<DataTypeUInt32>();
-                            }
+                                type_res = make_intrusive<DataTypeUInt32>();
                             else
                                 type_res = make_intrusive<LeftDataType>(left.getN());
                             return true;
@@ -3195,21 +3186,14 @@ public:
 
                 if constexpr (is_bit_hamming_distance)
                 {
-                    auto execute = [&]<typename ResultType>() -> ColumnPtr
-                    {
-                        auto col_res = ColumnVector<ResultType>::create();
-                        auto & data = col_res->getData();
-                        data.resize_fill(col_left->size());
+                    auto col_res = ColumnUInt32::create();
+                    auto & data = col_res->getData();
+                    data.resize_fill(col_left->size());
 
-                        OpReduceImpl::template process<OpCase::Vector>(
-                            col_left->getChars().data(), col_right->getChars().data(), data.data(), data.size(), col_left->getN());
+                    OpReduceImpl::template process<OpCase::Vector>(
+                        col_left->getChars().data(), col_right->getChars().data(), data.data(), data.size(), col_left->getN());
 
-                        return ColumnConst::create(std::move(col_res), col_left_raw->size());
-                    };
-
-                    if (fixedStringHammingDistanceFitsUInt16(col_left->getN()))
-                        return execute.template operator()<UInt16>();
-                    return execute.template operator()<UInt32>();
+                    return ColumnConst::create(std::move(col_res), col_left_raw->size());
                 }
                 else
                 {
@@ -3246,34 +3230,27 @@ public:
 
             if constexpr (is_bit_hamming_distance)
             {
-                auto execute = [&]<typename ResultType>() -> ColumnPtr
+                auto col_res = ColumnUInt32::create();
+                auto & data = col_res->getData();
+                data.resize_fill(is_right_column_const ? col_left->size() : col_right->size());
+
+                if (!is_left_column_const && !is_right_column_const)
                 {
-                    auto col_res = ColumnVector<ResultType>::create();
-                    auto & data = col_res->getData();
-                    data.resize_fill(is_right_column_const ? col_left->size() : col_right->size());
+                    OpReduceImpl::template process<OpCase::Vector>(
+                        col_left->getChars().data(), col_right->getChars().data(), data.data(), data.size(), col_left->getN());
+                }
+                else if (is_left_column_const)
+                {
+                    OpReduceImpl::template process<OpCase::LeftConstant>(
+                        col_left->getChars().data(), col_right->getChars().data(), data.data(), data.size(), col_left->getN());
+                }
+                else
+                {
+                    OpReduceImpl::template process<OpCase::RightConstant>(
+                        col_left->getChars().data(), col_right->getChars().data(), data.data(), data.size(), col_left->getN());
+                }
 
-                    if (!is_left_column_const && !is_right_column_const)
-                    {
-                        OpReduceImpl::template process<OpCase::Vector>(
-                            col_left->getChars().data(), col_right->getChars().data(), data.data(), data.size(), col_left->getN());
-                    }
-                    else if (is_left_column_const)
-                    {
-                        OpReduceImpl::template process<OpCase::LeftConstant>(
-                            col_left->getChars().data(), col_right->getChars().data(), data.data(), data.size(), col_left->getN());
-                    }
-                    else
-                    {
-                        OpReduceImpl::template process<OpCase::RightConstant>(
-                            col_left->getChars().data(), col_right->getChars().data(), data.data(), data.size(), col_left->getN());
-                    }
-
-                    return col_res;
-                };
-
-                if (fixedStringHammingDistanceFitsUInt16(col_left->getN()))
-                    return execute.template operator()<UInt16>();
-                return execute.template operator()<UInt32>();
+                return col_res;
             }
             else
             {

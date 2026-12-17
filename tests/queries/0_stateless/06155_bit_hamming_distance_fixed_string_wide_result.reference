@@ -1,5 +1,5 @@
-n8191	65528	UInt16
-n16	UInt16
+n8191	65528	UInt32
+n16	UInt32
 const-const	65536	UInt32
 vector-const	65536	UInt32
 const-vector	65536	UInt32
