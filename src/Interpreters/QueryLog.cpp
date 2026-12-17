@@ -88,7 +88,8 @@ ColumnsDescription QueryLogElement::getColumnsDescription()
         {"memory_usage", make_intrusive<DataTypeUInt64>(), "Memory consumption by the query."},
 
         {"current_database", low_cardinality_string, "Name of the current database."},
-        {"query", make_intrusive<DataTypeString>(), " Query string."},
+        {"query", make_intrusive<DataTypeString>(), "Query string. The secrets of the query, such as passwords and the credentials in the arguments of table functions and table engines, "
+            "are replaced with `[HIDDEN]`. In a query with a syntax error this is best effort and must not be relied on."},
         {"formatted_query", make_intrusive<DataTypeString>(), "Formatted query string."},
         {"normalized_query_hash", make_intrusive<DataTypeUInt64>(), "A numeric hash value, such as it is identical for queries differ only by values of literals."},
         {"query_kind", low_cardinality_string, "Type of the query."},
@@ -182,6 +183,8 @@ ColumnsDescription QueryLogElement::getColumnsDescription()
         {"is_internal", make_intrusive<DataTypeUInt8>(), "Indicates whether it is an auxiliary query executed internally."},
 
         {"query_plan", make_intrusive<DataTypeObject>(DataTypeObject::SchemaFormat::JSON), "The query plan of the query this row describes, as a JSON document with per-step runtime statistics. A step is an element of `Joins` if it is a join, of `Aggregations` if it is an aggregation, and of `Nodes` otherwise, and refers to the steps below it by `NodeId` in `Children`. Every step has what it reports in common (`IO`, `Time`, `Concurrency`, the bytes it spilled to temporary files, `Spilled`) in its `Statistics`, and its stages as the elements of `Stages`, named by `Name`, such as `Sorting`. A join has its kind, strictness and algorithm, and its stages as fields: `Main`, and each side by its role, `Build` and `Probe`, with the stage of that role and what the join reported about the side. An aggregation has its stages as fields too: `Partial` and `Final` for aggregating the input into states and merging them, and `Main` for a step that only merges states. The indexes and projections of a read, and the runtime filters, are elements of `Indexes`, `Projections` and `RuntimeFilters`, which refer to their step by `NodeId`. A value a step does not have, because it does not apply to the step or was not collected, is absent, as is an empty array, and so are the `Statistics` of a step that has none, such as one of a query that threw. Values a query can compute from others, such as the share of the query's time a step took, are not stored. `Version` tells the layout of the document. Only filled when the `log_query_plans` setting is enabled; on other rows, and on `QueryStart` rows, where no plan exists yet, the document is empty, and so it is when the plan could not be logged. On a row for a query that threw, the plan is the one the query had built when it threw, and it carries no statistics: a query that failed while running had its plan executed in part, and one that failed before running never executed it at all. The plan is masked with `query_masking_rules`; a query in which a rule matches, or one with secret arguments, stores no plan."},
+
+        {"stateless_worker_cluster", low_cardinality_string, "The Stateless Workers cluster that the query allocated workers from for its distributed plans: the cluster's alias if it has one, otherwise its name. The cluster is selected by the `distributed_plan_worker_cluster` setting. The name is resolved from the server configuration when the query selects its cluster, so a later configuration reload does not change it. Empty in `QueryStart` rows, for a query that allocated no Stateless Workers, and for the default cluster when it has neither an alias nor a `default_cluster_name`."},
     };
 }
 
@@ -437,6 +440,8 @@ void QueryLogElement::appendToBlock(MutableColumns & columns) const
             }
         }
     }
+
+    typeid_cast<ColumnLowCardinality &>(*columns[i++]).insertData(stateless_worker_cluster.data(), stateless_worker_cluster.size());
 }
 
 void QueryLogElement::appendClientInfo(const ClientInfo & client_info, MutableColumns & columns, size_t & i)
