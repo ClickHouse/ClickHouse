@@ -75,7 +75,7 @@ public:
 
     void commonSetup()
     {
-        Poco::AutoPtr<Poco::ConsoleChannel> channel(new Poco::ConsoleChannel);
+        Poco::AutoPtr<Poco::ConsoleChannel> channel(new Poco::ConsoleChannel(std::cerr));
         Poco::Logger::root().setChannel(channel);
         const char * log_level = clickhouseGetEnv("TEST_LOG_LEVEL");
         Poco::Logger::root().setLevel(log_level ? log_level : "none");

@@ -375,8 +375,7 @@ void disableSpreadingSmallReadUnderFullSorting(QueryPlan::Node & node);
 void disableCompilationOverAtMostOneRow(QueryPlan::Node & root);
 /// `find_single_node_read` is set only while the probe plan of automatic parallel replicas is optimized: its reads have no
 /// index analysis of their own and take the one of the single-node read they stand for.
-/// true if it left a filter above a final read, which trySplitFilter can make smaller
-bool optimizePrewhere(
+void optimizePrewhere(
     QueryPlan::Node & parent_node,
     bool remove_unused_columns,
     bool suppress_for_vector_search = true,

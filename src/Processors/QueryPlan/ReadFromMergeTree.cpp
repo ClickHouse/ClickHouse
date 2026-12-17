@@ -2050,7 +2050,6 @@ static std::optional<size_t> estimateReadBytes(
 
     const bool use_subcolumn_sizes = settings[Setting::allow_calculating_subcolumns_sizes_for_merge_tree_reading];
     const auto & virtuals = storage_snapshot->metadata->virtuals;
-    const auto & table_columns = storage_snapshot->metadata->getColumns();
 
     /// A metadata-only `ALTER TABLE ... RENAME COLUMN` does not rewrite the part: until the mutation
     /// is applied the part still holds the old name, and the reader resolves the new name through
@@ -2085,7 +2084,7 @@ static std::optional<size_t> estimateReadBytes(
         /// The name of a requested column as it is stored in this particular part.
         auto try_get_column_in_part = [&](const String & col_name) -> std::optional<NameAndTypePair>
         {
-            auto col = data_part.tryGetColumnForTable(col_name, table_columns);
+            auto col = data_part.tryGetColumn(col_name);
 
             if (!alter_conversions)
                 return col;
@@ -2098,9 +2097,9 @@ static std::optional<size_t> estimateReadBytes(
             if (!col && alter_conversions->isColumnRenamed(name_in_part))
             {
                 name_in_part = alter_conversions->getColumnOldName(name_in_part);
-                col = col_in_storage->isSubcolumn()
-                    ? data_part.tryGetColumn(Nested::concatenateName(name_in_part, col_in_storage->getSubcolumnName()))
-                    : data_part.getColumnsDescription().tryGetPhysical(name_in_part);
+                col = data_part.tryGetColumn(col_in_storage->isSubcolumn()
+                    ? Nested::concatenateName(name_in_part, col_in_storage->getSubcolumnName())
+                    : name_in_part);
             }
 
             /// A pending `DROP COLUMN` leaves the data in the part, but it is stale: the reader treats
@@ -5840,17 +5839,12 @@ static bool isFilledFromDefaultInSomePart(
 #endif
             );
 
-        const bool is_renamed = alter_conversions && alter_conversions->isColumnRenamed(column_name);
-        const auto name_in_part = is_renamed ? alter_conversions->getColumnOldName(column_name) : column_name;
+        const auto name_in_part = alter_conversions && alter_conversions->isColumnRenamed(column_name)
+            ? alter_conversions->getColumnOldName(column_name)
+            : column_name;
 
         const bool share_nested = (*data_part.storage.getSettings())[MergeTreeSetting::share_nested_offsets];
-        /// A column of the table that has the name of a subcolumn of another column (`a.size0` next to an `Array`
-        /// column `a`) is filled from its default in a part that does not hold it, see `tryGetColumnForTable`.
-        /// The old name of a pending `RENAME COLUMN` was the name of a column, but the current metadata does not
-        /// declare it any more, so it is looked up only among the columns of the part, not among their subcolumns.
-        const auto column_in_part = is_renamed
-            ? data_part.getColumnsDescription().tryGetPhysical(name_in_part)
-            : data_part.tryGetColumnForTable(name_in_part, metadata->getColumns());
+        const auto column_in_part = data_part.tryGetColumn(name_in_part);
         if (!column_in_part || (alter_conversions && alter_conversions->isColumnDropped(name_in_part, share_nested)))
             return true;
 
@@ -7991,7 +7985,6 @@ IStorage::ColumnSizeByName ReadFromMergeTree::getColumnSizesForPrewhere(
     if (parts.size() == parts_before_pruning)
         return data.getColumnSizes(columns, calculate_subcolumn_sizes);
 
-    const auto & table_columns = getStorageMetadata()->getColumns();
     IStorage::ColumnSizeByName result;
     if (calculate_subcolumn_sizes)
     {
@@ -8000,7 +7993,7 @@ IStorage::ColumnSizeByName ReadFromMergeTree::getColumnSizesForPrewhere(
         for (const auto & part : parts)
             data_parts.push_back(part.data_part);
         MergeTreeData::addColumnSizesOfParts(
-            data_parts, columns, table_columns, /* with_columns = */ true, getContext()->getSettingsRef()[Setting::max_threads], result);
+            data_parts, columns, /* with_columns = */ true, getContext()->getSettingsRef()[Setting::max_threads], result);
     }
     else
     {
@@ -8008,7 +8001,7 @@ IStorage::ColumnSizeByName ReadFromMergeTree::getColumnSizesForPrewhere(
         {
             for (const auto & column_name : columns)
             {
-                if (const auto column = part.data_part->tryGetColumnForTable(column_name, table_columns))
+                if (const auto column = part.data_part->tryGetColumn(column_name))
                     result[column_name].add(part.data_part->getColumnSize(column->getNameInStorage()));
             }
         }

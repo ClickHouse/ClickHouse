@@ -546,8 +546,6 @@ addStatusInfoToQueryLogElement(QueryLogElement & element, const QueryStatusInfo 
         element.spilled_to_disk = std::move(counters.spilled_to_disk);
     }
 
-    element.stateless_worker_cluster = context_ptr->getStatelessWorkerClusterForQueryLog();
-
     addPrivilegesInfoToQueryLogElement(element, context_ptr);
 }
 

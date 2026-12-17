@@ -539,22 +539,15 @@ void optimizeTreeSecondPass(
     /// text index rewrite, which changes the filters. A shipped read gets its PREWHERE on the replicas.
     if (optimization_settings.optimize_prewhere)
     {
-        VectorWithMemoryTracking<QueryPlan::Node *> filters_above_final;
         traverseQueryPlan(stack, root,
             [&](auto & frame_node)
             {
-                if (optimizePrewhere(
-                        frame_node,
-                        optimization_settings.remove_unused_columns,
-                        /*suppress_for_vector_search=*/true,
-                        &optimization_settings.find_single_node_read))
-                    filters_above_final.push_back(&frame_node);
+                optimizePrewhere(
+                    frame_node,
+                    optimization_settings.remove_unused_columns,
+                    /*suppress_for_vector_search=*/true,
+                    &optimization_settings.find_single_node_read);
             });
-
-        /// such a filter still computes what only the moved conditions needed
-        if (optimization_settings.split_filter)
-            for (auto * node : filters_above_final)
-                trySplitFilter(node, nodes, extra_settings);
     }
 
     /// Lazy materialization for plans with joins works on the join expressions, so it runs while the joins
@@ -1078,9 +1071,7 @@ void optimizeTreeSecondPass(
         throw Exception(
             ErrorCodes::PROJECTION_NOT_USED,
             "No projection is used when optimize_use_projections = 1 and force_optimize_projection = 1: {}",
-            optimization_settings.hide_projection_reject_reasons
-                ? "the projections of the read are hidden"
-                : describeProjectionRejections(projection_reject_reasons));
+            describeProjectionRejections(projection_reject_reasons));
 
     if (!optimization_settings.force_projection_name.empty() && has_reading_from_mt
         && !applied_projection_names.contains(optimization_settings.force_projection_name))
@@ -1090,9 +1081,7 @@ void optimizeTreeSecondPass(
             ErrorCodes::INCORRECT_DATA,
             "Projection {} is specified in setting force_optimize_projection_name but not used: {}",
             optimization_settings.force_projection_name,
-            optimization_settings.hide_projection_reject_reasons
-                ? "the projections of the read are hidden"
-                : (it != projection_reject_reasons.end() ? it->second : "the projection was not considered by any read"));
+            it != projection_reject_reasons.end() ? it->second : "the projection was not considered by any read");
     }
 
     /// Before `applyOrder`: a window sorting read by layers keeps one stream per layer, which it may advertise.

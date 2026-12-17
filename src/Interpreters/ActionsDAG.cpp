@@ -4152,13 +4152,8 @@ std::optional<ActionsDAG::ActionsForFilterPushDown> ActionsDAG::splitActionsForF
     if (predicate->type == ActionType::COLUMN || conjunctions_to_push.empty())
         return {};
 
-    /// the filter column can be an alias of the conjunction
-    const auto * conjunction = predicate->getWithoutAlias();
-    if (conjunction->type != ActionType::FUNCTION || conjunction->function_base->getName() != "and")
-        conjunction = predicate;
-
     NodeRawConstPtrs rejected;
-    for (const auto * atom : extractConjunctionAtomsInWrittenOrder(conjunction))
+    for (const auto * atom : extractConjunctionAtoms(predicate))
         if (std::ranges::find(conjunctions_to_push, atom) == conjunctions_to_push.end())
             rejected.push_back(atom);
 
@@ -5583,9 +5578,8 @@ static ColumnConst::Ptr deserializeConstant(
         readBinary(hash, in);
 
         auto column_set = ColumnSet::create(1, nullptr);
-        auto * set_ptr = column_set.get();
-        auto column_const = ColumnConst::create(std::move(column_set), 0);
-        registry.sets[hash].push_back(set_ptr);
+        auto column_const = ColumnConst::create(column_set->getPtr(), 0);
+        registry.sets[hash].push_back(std::move(column_set));
         return column_const;
     }
 

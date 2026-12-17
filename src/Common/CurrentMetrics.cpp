@@ -315,6 +315,9 @@
     M(MergeTreeSubcolumnsReaderThreads, "Number of threads in the thread pool used for subcolumns reading in MergeTree.") \
     M(MergeTreeSubcolumnsReaderThreadsActive, "Number of threads in the thread pool used for subcolumns reading in MergeTree running a task.") \
     M(MergeTreeSubcolumnsReaderThreadsScheduled, "Number of queued or active jobs in the thread pool used for subcolumns reading in MergeTree.") \
+    M(MergeTreeIndexAnalysisThreads, "Number of threads in the thread pool used for the index analysis of MergeTree parts on stateless workers.") \
+    M(MergeTreeIndexAnalysisThreadsActive, "Number of threads in the thread pool used for the index analysis of MergeTree parts on stateless workers running a task.") \
+    M(MergeTreeIndexAnalysisThreadsScheduled, "Number of queued or active jobs in the thread pool used for the index analysis of MergeTree parts on stateless workers.") \
     M(FormatParsingThreads, "Number of threads in the thread pool used for parsing input.") \
     M(FormatParsingThreadsActive, "Number of threads in the thread pool used for parsing input running a task.") \
     M(FormatParsingThreadsScheduled, "Number of queued or active jobs in the thread pool used for parsing input.") \
@@ -530,6 +533,8 @@
     M(DistrCacheOpenedConnections, "Number of open connections to Distributed Cache") \
     M(DistrCacheSharedLimitCount, "Number of opened connections according to DistributedCache::ConnectionPool::SharedLimit") \
     M(DistrCacheUsedConnections, "Number of currently used connections to Distributed Cache") \
+    M(DistrCacheUsedConnectionsForQueries, "Number of currently used connections to Distributed Cache that are held by queries") \
+    M(DistrCacheUsedConnectionsForBackgroundOperations, "Number of currently used connections to Distributed Cache that are held by merges, mutations and other work outside of a query") \
     M(DistrCacheAllocatedConnections, "Number of currently allocated connections to Distributed Cache connection pool") \
     M(DistrCacheBorrowedConnections, "Number of currently borrowed connections to Distributed Cache connection pool") \
     M(DistrCacheTemporaryDataConnectionsBypassingPool, "Distributed Cache client metric. Number of connections opened by temporary data bypassing the connection pool") \

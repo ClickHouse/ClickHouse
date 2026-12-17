@@ -481,14 +481,13 @@ ManifestFileIterator::ManifestFileEntriesHandle ManifestFileIterator::getFilesWi
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot get files from manifest file before it is fully initialized");
 
     SharedLockGuard lock{files_mutex};
-    return ManifestFileEntriesHandle{
+    return ManifestFileEntriesHandle
+    {
         data_files_without_deleted,
         position_deletes_files_without_deleted,
         equality_deletes_files_without_deleted,
-        partition_specification_header,
-        manifest_schema_id,
-        schema_header,
-        partition_key_description};
+        partition_key_description
+    };
 }
 
 
@@ -508,8 +507,7 @@ std::shared_ptr<ManifestFileIterator> ManifestFileIterator::create(
     Int32 table_snapshot_schema_id_,
     Int32 table_format_version_,
     IcebergSchemaProcessor::LegacySchemaScopePtr legacy_schema_scope_,
-    IcebergNameMappingPtr name_mapping_,
-    std::shared_ptr<SharedManifestFilesPruners> shared_pruners_)
+    IcebergNameMappingPtr name_mapping_)
 {
     ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::IcebergManifestFileIteratorCreateMicroseconds);
 
@@ -544,11 +542,10 @@ std::shared_ptr<ManifestFileIterator> ManifestFileIterator::create(
 
     Poco::JSON::Parser parser;
 
-    auto partition_spec_json_string = manifest_file_deserializer_->tryGetAvroMetadataValue("partition-spec");
     Poco::JSON::Array::Ptr partition_specification;
     std::vector<std::optional<size_t>> partition_value_positions;
     size_t partition_record_fields_count = 0;
-    if (partition_spec_json_string)
+    if (auto partition_spec_json_string = manifest_file_deserializer_->tryGetAvroMetadataValue("partition-spec"))
     {
         Poco::Dynamic::Var partition_spec_json = parser.parse(*partition_spec_json_string);
         partition_specification = partition_spec_json.extract<Poco::JSON::Array::Ptr>();
@@ -672,11 +669,8 @@ std::shared_ptr<ManifestFileIterator> ManifestFileIterator::create(
         inherited_first_row_id_,
         context_,
         manifest_schema_id,
-        partition_spec_id_,
         manifest_schema_covers_all_entries,
         std::move(legacy_schema_scope),
-        partition_spec_json_string ? std::move(*partition_spec_json_string) : String{},
-        schema_json_string ? std::move(*schema_json_string) : String{},
         std::make_shared<const PartitionSpecification>(std::move(partition_key.partition_specification)),
         std::move(partition_key.key_description),
         partition_spec_fields_count,
@@ -685,8 +679,7 @@ std::shared_ptr<ManifestFileIterator> ManifestFileIterator::create(
         total_rows,
         std::move(filter_dag_),
         table_snapshot_schema_id_,
-        std::move(name_mapping_),
-        std::move(shared_pruners_)));
+        std::move(name_mapping_)));
 }
 
 ManifestFileIterator::ManifestFileIterator(
@@ -700,11 +693,8 @@ ManifestFileIterator::ManifestFileIterator(
     std::optional<UInt64> inherited_first_row_id_,
     DB::ContextPtr context_,
     Int32 manifest_schema_id_,
-    Int32 partition_spec_id_,
     bool manifest_schema_covers_all_entries_,
     IcebergSchemaProcessor::LegacySchemaScopePtr legacy_schema_scope_,
-    String partition_specification_header_,
-    String schema_header_,
     std::shared_ptr<const PartitionSpecification> common_partition_specification_,
     std::optional<DB::KeyDescription> partition_key_description_,
     size_t partition_spec_fields_count_,
@@ -713,8 +703,7 @@ ManifestFileIterator::ManifestFileIterator(
     size_t total_rows_,
     std::shared_ptr<const ActionsDAG> filter_dag_,
     Int32 table_snapshot_schema_id_,
-    IcebergNameMappingPtr name_mapping_,
-    std::shared_ptr<SharedManifestFilesPruners> shared_pruners_)
+    IcebergNameMappingPtr name_mapping_)
     : manifest_file_deserializer(std::move(manifest_file_deserializer_))
     , path_to_manifest_file(path_to_manifest_file_)
     , format_version(format_version_)
@@ -723,11 +712,8 @@ ManifestFileIterator::ManifestFileIterator(
     , inherited_snapshot_id(inherited_snapshot_id_)
     , context(context_)
     , manifest_schema_id(manifest_schema_id_)
-    , partition_spec_id(partition_spec_id_)
     , manifest_schema_covers_all_entries(manifest_schema_covers_all_entries_)
     , legacy_schema_scope(std::move(legacy_schema_scope_))
-    , partition_specification_header(std::move(partition_specification_header_))
-    , schema_header(std::move(schema_header_))
     , common_partition_specification(std::move(common_partition_specification_))
     , partition_key_description(
           partition_key_description_ ? std::make_shared<const DB::KeyDescription>(std::move(*partition_key_description_)) : nullptr)
@@ -742,7 +728,6 @@ ManifestFileIterator::ManifestFileIterator(
     , filter_dag(std::move(filter_dag_))
     , schema_processor_ptr(&schema_processor)
     , name_mapping(std::move(name_mapping_))
-    , shared_pruners(std::move(shared_pruners_))
 {
     if (!inherited_first_row_id_.has_value())
         return;
@@ -991,37 +976,18 @@ const ManifestFilesPruner * ManifestFileIterator::getOrCreatePruner(Int32 schema
     std::lock_guard lock(pruners_mutex);
     auto it = pruners_by_schema_id.find(schema_id);
     if (it != pruners_by_schema_id.end())
-        return it->second;
+        return it->second.get();
 
-    auto make_pruner = [&](const DB::KeyDescription * partition_key)
-    {
-        return std::make_unique<ManifestFilesPruner>(
-            *schema_processor_ptr,
-            table_snapshot_schema_id,
-            schema_id,
-            filter_dag.get(),
-            partition_key,
-            *common_partition_specification,
-            name_mapping.get(),
-            context);
-    };
-
-    const ManifestFilesPruner * pruner = nullptr;
-    if (shared_pruners)
-    {
-        pruner = shared_pruners->getOrCreate(
-            ManifestPrunerCacheKey{partition_spec_id, partition_specification_header, manifest_schema_id, schema_header},
-            schema_id,
-            partition_key_description,
-            make_pruner);
-    }
-    else
-    {
-        owned_pruners.emplace_back(make_pruner(partition_key_description.get()));
-        pruner = owned_pruners.back().get();
-    }
-
-    return pruners_by_schema_id.emplace(schema_id, pruner).first->second;
+    auto pruner = std::make_unique<ManifestFilesPruner>(
+        *schema_processor_ptr,
+        table_snapshot_schema_id,
+        schema_id,
+        filter_dag.get(),
+        partition_key_description.get(),
+        *common_partition_specification,
+        name_mapping.get(),
+        context);
+    return pruners_by_schema_id.emplace(schema_id, std::move(pruner)).first->second.get();
 }
 
 bool ManifestFileIterator::isInitialized() const

@@ -505,10 +505,6 @@ This works while the query is shipped as text, which is the default. With [`seri
 
 A [Join](/reference/engines/table-engines/special/join) table is a prepared hash table that a `JOIN` or `joinGet` reads as is, so its rows cannot be filtered there. A policy on such a table, including a database-wide `ON db.*` policy, filters a plain `SELECT` from the table, but while it applies, `JOIN` and `joinGet` queries against the table fail with `ACCESS_DENIED`.
 
-## Altering a table that has row policies {#altering-a-table-that-has-row-policies}
-
-Since version 27.1, a column that a row policy of the table reads cannot be dropped or renamed while the policy exists: `ALTER TABLE ... DROP COLUMN` and `ALTER TABLE ... RENAME COLUMN` fail with `ALTER_OF_COLUMN_IS_FORBIDDEN`. Change or drop the policy first. To rename a column, change the filter of the policy to the new name, then rename the column. The check reads the names in the filter outside subqueries. It does not look at other alterations, such as `MODIFY COLUMN`, at the bodies of SQL user defined functions, or at the row policies of other tables that read this table, such as an [Alias](/reference/engines/table-engines/special/alias) table. The check uses the row policies of the server that runs the `ALTER`; the replicas of a [Replicated](/reference/engines/database-engines/replicated) database apply the change without it.
-
 ## ON CLUSTER Clause {#on-cluster-clause}
 
 Allows creating row policies on a cluster, see [Distributed DDL](/reference/statements/distributed-ddl). This is also the convenient way to create the policy on the local tables of every server of the cluster.
