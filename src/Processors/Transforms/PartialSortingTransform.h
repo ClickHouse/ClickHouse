@@ -75,6 +75,8 @@ private:
     const SortDescription description;
     SortDescriptionWithPositions description_with_positions;
     const UInt64 limit;
+    /// the threshold filter compares bytes, which is not the order of a collation
+    const bool has_collation;
     RowsBeforeStepCounterPtr read_rows;
 
     Columns sort_description_threshold_columns;

@@ -210,6 +210,7 @@ PartialSortingTransform::PartialSortingTransform(
     : ISimpleTransform(header_, header_, false)
     , description(description_)
     , limit(limit_)
+    , has_collation(std::ranges::any_of(description_, [](const auto & column) { return column.collator != nullptr; }))
     , threshold_tracker(threshold_tracker_)
     , threshold_collector(threshold_collector_)
 {
@@ -278,7 +279,7 @@ void PartialSortingTransform::transform(Chunk & chunk)
             block.rows());
 
     /// Check if we can use this block for optimization.
-    if ((min_limit_for_partial_sort_optimization <= limit || threshold_tracker) && limit <= block.rows())
+    if (!has_collation && (min_limit_for_partial_sort_optimization <= limit || threshold_tracker) && limit <= block.rows())
     {
         /** If we filtered more than limit rows from block take block last row.
           * Otherwise take last limit row.
