@@ -114,6 +114,11 @@ std::expected<void, std::string> canUseProjectionForReadingStep(ReadFromMergeTre
     return {};
 }
 
+bool projectionBeatsParent(size_t projection_marks, size_t parent_marks, bool wins_tie)
+{
+    return projection_marks < parent_marks || (projection_marks == parent_marks && (parent_marks == 0 || wins_tie));
+}
+
 void rejectProjections(
     UnorderedMapWithMemoryTracking<String, String> & reject_reasons,
     const VectorWithMemoryTracking<const ProjectionDescription *> & projections,

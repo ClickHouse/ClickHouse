@@ -182,17 +182,22 @@ static constexpr auto DBMS_MERGE_TREE_PART_INFO_VERSION = 1;
 /// Version 23 also writes the plan format (`QueryPlanSerializationFormat`) right after the version at the start of the
 /// plan, and the version of every top-level `ActionsDAG` (`DBMS_ACTIONS_DAG_SERIALIZATION_VERSION`) at its start. A peer
 /// below it reads neither.
-/// Version 23 also introduces version 2 of the `BuildRuntimeFilter` step: a build that every task of a join makes from
-/// the broadcast right side carries its rendezvous key and whether it tracks its key range. Release 26.12 shipped at
-/// version 22 with versions up to 1 of the step, so its version 2 needs a value that 26.12 does not have.
-/// Version 23 also introduces version 2 of the `ReadFromMergeTree` step: a read of `_part_starting_offset` without
-/// `FINAL` carries the starting offsets of the parts of the initiator. Release 26.12 shipped at version 22 with
-/// versions up to 1 of the step, so its version 2 needs a value that 26.12 does not have.
+/// Version 23 is also the version of release 26.12, with the backport of the plan format and the `ActionsDAG` version
+/// (https://github.com/ClickHouse/ClickHouse/pull/141455), but without `enable_amac_in_hash_join`. So the bytes of
+/// version 23 do not change anymore.
+/// Version 24 is the version of release 27.1. It writes the same bytes as version 23 until a change of the 27.1 cycle
+/// uses it.
+/// Version 24 introduces version 2 of the `BuildRuntimeFilter` step: a build that every task of a join makes from the
+/// broadcast right side carries its rendezvous key and whether it tracks its key range.
+/// Version 24 also introduces version 2 of the `ReadFromMergeTree` step: a read of `_part_starting_offset` without
+/// `FINAL` carries the starting offsets of the parts of the initiator.
 ///
 /// Rules for this version:
-/// - Bump it once in every release, on master right after the previous release is cut: 27.1 is 23, the next release 24.
+/// - Bump it once in every release, on master right after the previous release is cut: 27.1 is 24, the next release 25.
 ///   Every change of the release cycle uses that value. Whoever bumps it also updates the "Last bumped for release" line
-///   below. A release branch never changes it, so the formats of a released version never change.
+///   below. A release branch never changes it, so the formats of a released version never change. The only exception
+///   is a backport that brings a release branch to a version which master already has, with the same bytes (26.12 at
+///   version 23). Then master bumps the version at once, so the version of the release branch does not change on master.
 /// - It is the version of everything an initiator and its stateless workers exchange: the plan, the task and the data of
 ///   the tasks. The initiator writes at this constant. A worker reads every version from
 ///   `DBMS_MIN_SUPPORTED_QUERY_PLAN_SERIALIZATION_VERSION` up to its own, and writes the data that others read in the
@@ -215,7 +220,7 @@ static constexpr auto DBMS_MERGE_TREE_PART_INFO_VERSION = 1;
 ///   after it. A change of behaviour needs a setting whose history record keeps the old value.
 ///
 /// Last bumped for release 27.1.
-static constexpr auto DBMS_QUERY_PLAN_SERIALIZATION_VERSION = 23;
+static constexpr auto DBMS_QUERY_PLAN_SERIALIZATION_VERSION = 24;
 /// The oldest query-plan serialization version that can be written or read. Below it, the step settings were
 /// encoded in a binary form that is not supported anymore. A plan is not serialized for such a peer, and a plan
 /// from such a peer is not deserialized. Raise it only when the releases that write a lower version are end of life,
@@ -264,7 +269,7 @@ static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_DISTINCT_LI
 /// the parts of the initiator for a read of `_part_starting_offset`, so that every node numbers the rows like the
 /// initiator. Such a read cannot be shipped to a peer below this version: the peer would number the rows of its own
 /// snapshot, so `ReadFromMergeTree::serialize` rejects it instead.
-static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_PART_STARTING_OFFSETS_OF_INITIATOR = 23;
+static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_PART_STARTING_OFFSETS_OF_INITIATOR = 24;
 /// First query-plan serialization version that knows `max_external_merge_fan_in`. Below it, the name is not written,
 /// and the older peer merges all its temporary files at once. Zero, the unlimited fan-in, is not written either,
 /// because it is the default of the reader.
