@@ -76,7 +76,7 @@ CREATE TABLE t_key_arru64_04652 (a Array(UInt64)) ENGINE = MergeTree ORDER BY a 
 CREATE TABLE t_mem_arru64_04652 (a Array(UInt64)) ENGINE = Memory;
 INSERT INTO t_key_arru64_04652 VALUES ([1000000000000000000]),([9223372036854775808]),([18000000000000000000]);
 INSERT INTO t_mem_arru64_04652 VALUES ([1000000000000000000]),([9223372036854775808]),([18000000000000000000]);
-SELECT 'Array(UInt64) / 1e18 signed wrap', (SELECT count() FROM t_key_arru64_04652 WHERE intDiv(a, toInt64(1000000000000000000)) = [toInt64(-9)]) AS keyed, (SELECT count() FROM t_mem_arru64_04652 WHERE intDiv(a, toInt64(1000000000000000000)) = [toInt64(-9)]) AS oracle;
+SELECT 'Array(UInt64) / 1e18 = [-9]', (SELECT count() FROM t_key_arru64_04652 WHERE intDiv(a, toInt64(1000000000000000000)) = [toInt64(-9)]) AS keyed, (SELECT count() FROM t_mem_arru64_04652 WHERE intDiv(a, toInt64(1000000000000000000)) = [toInt64(-9)]) AS oracle;
 SELECT 'Array(UInt64) / 1e18', (SELECT count() FROM t_key_arru64_04652 WHERE intDiv(a, toInt64(1000000000000000000)) = [toInt64(9)]) AS keyed, (SELECT count() FROM t_mem_arru64_04652 WHERE intDiv(a, toInt64(1000000000000000000)) = [toInt64(9)]) AS oracle;
 -- A divisor of 1 wraps the quotient of 2^63 to the minimal `Int64`.
 SELECT 'Array(UInt64) / 1 still wraps', (SELECT count() FROM t_key_arru64_04652 WHERE intDiv(a, toInt64(1)) = [toInt64(-9223372036854775808)]) AS keyed, (SELECT count() FROM t_mem_arru64_04652 WHERE intDiv(a, toInt64(1)) = [toInt64(-9223372036854775808)]) AS oracle;
@@ -87,7 +87,7 @@ CREATE TABLE t_key_tupu64_04652 (a Tuple(UInt64, UInt64)) ENGINE = MergeTree ORD
 CREATE TABLE t_mem_tupu64_04652 (a Tuple(UInt64, UInt64)) ENGINE = Memory;
 INSERT INTO t_key_tupu64_04652 VALUES ((1000000000000000000, 1)),((9223372036854775808, 1)),((18000000000000000000, 1));
 INSERT INTO t_mem_tupu64_04652 VALUES ((1000000000000000000, 1)),((9223372036854775808, 1)),((18000000000000000000, 1));
-SELECT 'Tuple(UInt64, UInt64) / 1e18 signed wrap', (SELECT count() FROM t_key_tupu64_04652 WHERE intDiv(a, toInt64(1000000000000000000)) = (toInt64(-9), toInt64(0))) AS keyed, (SELECT count() FROM t_mem_tupu64_04652 WHERE intDiv(a, toInt64(1000000000000000000)) = (toInt64(-9), toInt64(0))) AS oracle;
+SELECT 'Tuple(UInt64, UInt64) / 1e18 = (-9, 0)', (SELECT count() FROM t_key_tupu64_04652 WHERE intDiv(a, toInt64(1000000000000000000)) = (toInt64(-9), toInt64(0))) AS keyed, (SELECT count() FROM t_mem_tupu64_04652 WHERE intDiv(a, toInt64(1000000000000000000)) = (toInt64(-9), toInt64(0))) AS oracle;
 SELECT 'Tuple(UInt64, UInt64) / 1e18', (SELECT count() FROM t_key_tupu64_04652 WHERE intDiv(a, toInt64(1000000000000000000)) = (toInt64(9), toInt64(0))) AS keyed, (SELECT count() FROM t_mem_tupu64_04652 WHERE intDiv(a, toInt64(1000000000000000000)) = (toInt64(9), toInt64(0))) AS oracle;
 
 -- A signed element with an unsigned constant divisor whose high bit is set: every `Int8` quotient is 0.
@@ -97,7 +97,7 @@ CREATE TABLE t_key_arri8_04652 (a Array(Int8)) ENGINE = MergeTree ORDER BY a SET
 CREATE TABLE t_mem_arri8_04652 (a Array(Int8)) ENGINE = Memory;
 INSERT INTO t_key_arri8_04652 VALUES ([-112]),([-56]),([0]),([56]),([112]);
 INSERT INTO t_mem_arri8_04652 VALUES ([-112]),([-56]),([0]),([56]),([112]);
-SELECT 'Array(Int8) / toUInt8(200) direction flip', (SELECT count() FROM t_key_arri8_04652 WHERE intDiv(a, toUInt8(200)) = [toInt8(1)]) AS keyed, (SELECT count() FROM t_mem_arri8_04652 WHERE intDiv(a, toUInt8(200)) = [toInt8(1)]) AS oracle;
+SELECT 'Array(Int8) / toUInt8(200) = [1]', (SELECT count() FROM t_key_arri8_04652 WHERE intDiv(a, toUInt8(200)) = [toInt8(1)]) AS keyed, (SELECT count() FROM t_mem_arri8_04652 WHERE intDiv(a, toUInt8(200)) = [toInt8(1)]) AS oracle;
 -- The same shape in the `IN` spelling used to violate the `MergeTreeSetIndex` binary-search
 -- invariant and abort a debug build instead of merely over-pruning.
 SELECT 'Array(Int8) / toUInt8(200), IN', (SELECT count() FROM t_key_arri8_04652 WHERE intDiv(a, toUInt8(200)) IN ([toInt8(1)], [toInt8(2)])) AS keyed, (SELECT count() FROM t_mem_arri8_04652 WHERE intDiv(a, toUInt8(200)) IN ([toInt8(1)], [toInt8(2)])) AS oracle;

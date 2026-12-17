@@ -7,12 +7,12 @@ Tuple(Int64, Int64) / 10	2	2
 Array(Array(Int64)) / 10	2	2
 Nullable(Tuple(Int64, Int64)) / 10	2	2
 Array(Int128) / 10	2	2
-Array(UInt64) / 1e18 signed wrap	0	0
+Array(UInt64) / 1e18 = [-9]	0	0
 Array(UInt64) / 1e18	1	1
 Array(UInt64) / 1 still wraps	1	1
-Tuple(UInt64, UInt64) / 1e18 signed wrap	0	0
+Tuple(UInt64, UInt64) / 1e18 = (-9, 0)	0	0
 Tuple(UInt64, UInt64) / 1e18	1	1
-Array(Int8) / toUInt8(200) direction flip	0	0
+Array(Int8) / toUInt8(200) = [1]	0	0
 Array(Int8) / toUInt8(200), IN	0	0
 Array(Int8) / toUInt8(200) = 0	5	5
 Tuple(Int8, Int8) / toUInt8(200)	0	0

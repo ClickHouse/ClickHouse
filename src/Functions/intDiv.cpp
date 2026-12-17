@@ -156,12 +156,13 @@ REGISTER_FUNCTION(IntDiv)
 {
     FunctionDocumentation::Description description = R"(
 Performs an integer division of two values `x` by `y`. In other words it
-computes the quotient rounded down to the next smallest integer.
+computes the quotient rounded towards zero.
 
-The result has the same width as the dividend (the first parameter).
+The result has the same width as the dividend (the first parameter). An integer
+quotient that does not fit in it wraps around: `intDiv(toUInt8(200), toInt8(1))` returns `-56`.
 
-An exception is thrown when dividing by zero, when the quotient does not fit
-in the range of the dividend, or when dividing a minimal negative number by minus one.
+An exception is thrown when dividing by zero, when dividing a minimal negative number by minus one,
+or when an argument is a floating-point number and the quotient does not fit in the range of the result.
     )";
     FunctionDocumentation::Syntax syntax = "intDiv(x, y)";
     FunctionDocumentation::Argument argument1 = {"x", "Left hand operand."};

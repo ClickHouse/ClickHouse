@@ -95,8 +95,7 @@ SELECT (SELECT count() FROM t_intdiv_mono WHERE intDiv(a, toUInt8(100)) IN (0, 1
 
 DROP TABLE t_intdiv_mono;
 
--- sizeof(dividend) > sizeof(divisor): the unsigned divisor widens into the signed dividend type and stays
--- positive (no reinterpretation), so intDiv(Int16, toUInt8(200)) divides by +200 and stays increasing.
+-- A dividend wider than the unsigned divisor: intDiv(Int16, toUInt8(200)) divides by +200 and increases.
 CREATE TABLE t_intdiv_mono (a Int16) ENGINE = MergeTree ORDER BY a SETTINGS index_granularity = 1;
 INSERT INTO t_intdiv_mono SELECT number - 100 FROM numbers(200);
 SELECT (SELECT count() FROM t_intdiv_mono WHERE intDiv(a, toUInt8(200)) IN (0))

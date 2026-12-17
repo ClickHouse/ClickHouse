@@ -119,7 +119,7 @@ SELECT 'c8 live neg eq', count() > 0 FROM (EXPLAIN indexes = 1 SELECT count() FR
 SELECT 'c8 live neg ge', count() > 0 FROM (EXPLAIN indexes = 1 SELECT count() FROM t_cv_neg WHERE intDiv(toInt32(-1000), a) >= 50) WHERE explain ILIKE '%Granules: 3/4%';
 SELECT 'c8 live pos eq', count() > 0 FROM (EXPLAIN indexes = 1 SELECT count() FROM t_cv_pos WHERE intDiv(toInt32(1000), a) = 25) WHERE explain ILIKE '%Granules: 2/4%';
 SELECT 'c8 live pos ge', count() > 0 FROM (EXPLAIN indexes = 1 SELECT count() FROM t_cv_pos WHERE intDiv(toInt32(1000), a) >= 50) WHERE explain ILIKE '%Granules: 2/4%';
-SELECT 'c8 live u8 flip', count() > 0 FROM (EXPLAIN indexes = 1 SELECT count() FROM t_cv_i8p WHERE intDiv(toUInt8(200), a) <= -2) WHERE explain ILIKE '%Granules: 2/4%';
+SELECT 'c8 live u8 le -2', count() > 0 FROM (EXPLAIN indexes = 1 SELECT count() FROM t_cv_i8p WHERE intDiv(toUInt8(200), a) <= -2) WHERE explain ILIKE '%Granules: 2/4%';
 SELECT 'c8 live u8 ge 6', count() > 0 FROM (EXPLAIN indexes = 1 SELECT count() FROM t_cv_i8p WHERE intDiv(toUInt8(200), a) >= 6) WHERE explain ILIKE '%Granules: 3/4%';
 
 DROP TABLE t_cv_neg;

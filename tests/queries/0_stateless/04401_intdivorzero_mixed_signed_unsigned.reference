@@ -1,10 +1,10 @@
-mixed signed/unsigned where divisor casts to -1 (would FPE -> 0)
+mixed signed/unsigned: Int8(-128) / UInt8(255) is 0
 0
 0
-mixed signed/unsigned where divisor casts to -1 but no overflow (valid result)
+mixed signed/unsigned: Int8(-100) / UInt8(255) is 0
 0
 0
-mixed signed/unsigned without cast to -1 (valid result)
+wider operands (valid result)
 0
 0
 plain FPE cases still return 0

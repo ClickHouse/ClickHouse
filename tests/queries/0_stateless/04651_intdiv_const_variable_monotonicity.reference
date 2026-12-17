@@ -29,7 +29,7 @@ c8 live neg eq	1
 c8 live neg ge	1
 c8 live pos eq	1
 c8 live pos ge	1
-c8 live u8 flip	0
+c8 live u8 le -2	0
 c8 live u8 ge 6	1
 c3b pos eq 100	1
 c3b pos eq -56	1
