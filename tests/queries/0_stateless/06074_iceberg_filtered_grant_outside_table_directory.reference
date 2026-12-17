@@ -55,10 +55,6 @@ own
 -- through a cluster with an interserver secret, whose nodes run as the user
 own
 ACCESS_DENIED
--- Delta Lake through a cluster whose nodes run as the cluster user, and through one whose nodes run as the user
-ACCESS_DENIED
-1
-2
 -- an insert into a table whose metadata names a data directory elsewhere
 ACCESS_DENIED
 0

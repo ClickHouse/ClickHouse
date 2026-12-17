@@ -1,4 +1,4 @@
-SET enable_analyzer = 1, optimize_move_to_prewhere = 1;
+SET enable_analyzer = 1, optimize_move_to_prewhere = 1, allow_reorder_prewhere_conditions = 1;
 SET min_marks_per_part_to_load_statistics = 0;
 -- Statistics-load counts measure one local planner, without additional parallel-replica candidate plans.
 SET enable_parallel_replicas = 0;
