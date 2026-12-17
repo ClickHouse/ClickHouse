@@ -1,0 +1,14 @@
+-- Tags: no-fasttest
+-- Tag no-fasttest: the Protobuf format is not in the fasttest build.
+
+-- Fields whose names differ only in case are read from the field with the same case.
+SET format_schema_source = 'string';
+SET format_schema_message_name = 'M';
+SET format_schema = 'syntax = "proto3"; message M { int32 Nested = 1; int32 nested = 2; }';
+
+-- The payload has Nested = 5 and nested = 7.
+SELECT * FROM format(ProtobufSingle, x'08051007');
+SELECT * FROM format(ProtobufSingle, 'nested Int32, Nested Int32', x'08051007');
+
+-- Without a field of the same case, the column is still read case-insensitively.
+SELECT * FROM format(ProtobufSingle, 'NESTED Int32', x'0805') SETTINGS format_schema = 'syntax = "proto3"; message M { int32 Nested = 1; }';

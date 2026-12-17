@@ -3709,19 +3709,24 @@ namespace
         {
             out_field_descriptors_with_suffixes.clear();
 
-            /// Find all fields which have the same name as column's name (case-insensitively); i.e. we're checking
+            /// Find all fields which have the same name as column's name (case-insensitively, a field with the same case wins); i.e. we're checking
             /// field_name == column_name.
             for (int i : collections::range(message_descriptor.field_count()))
             {
                 const auto & field_descriptor = *message_descriptor.field(i);
                 if (columnNameEqualsToFieldName(column_name, field_descriptor))
                 {
+                    bool same_case = (column_name == std::string_view{field_descriptor.name()});
+                    if (!same_case && !out_field_descriptors_with_suffixes.empty())
+                        continue;
                     std::string_view suffix =
                         google_wrappers_special_treatment && isGoogleWrapperField(field_descriptor)
                         ? googleWrapperColumnName(field_descriptor)
                         : "";
+                    out_field_descriptors_with_suffixes.clear();
                     out_field_descriptors_with_suffixes.emplace_back(&field_descriptor, suffix);
-                    break;
+                    if (same_case)
+                        break;
                 }
             }
 
