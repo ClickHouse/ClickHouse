@@ -637,16 +637,17 @@ MergeTreeReadPoolInOrderSliced::schedule(const Demand & demand, const std::vecto
         cut_lanes.push_back(lane);
         marks_cut += result.cut.back().marks;
     };
+    auto was_cut = [&](size_t lane) { return std::ranges::find(cut_lanes, lane) != cut_lanes.end(); };
     auto can_share = [&](size_t lane) TSA_REQUIRES(mutex)
     {
-        const bool in_flight = demand.lane_in_flight[lane] || std::ranges::find(cut_lanes, lane) != cut_lanes.end();
-        return canShare(lane, in_flight, demand.read_ahead_at_limit);
+        return canShare(lane, demand.lane_in_flight[lane] || was_cut(lane), demand.read_ahead_at_limit);
     };
 
     /// The lanes the merge is blocked on are read whatever the read-ahead: those rows are never waste.
+    /// A lane that got its slice as the overlap of another blocked lane is not cut again here.
     for (size_t lane : demand.blocked_lanes)
     {
-        if (lanes[lane].unread.empty())
+        if (lanes[lane].unread.empty() || was_cut(lane))
             continue;
         if (!can_cut())
             break;
