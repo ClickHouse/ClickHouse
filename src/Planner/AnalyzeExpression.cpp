@@ -537,7 +537,8 @@ private:
         return renamed_any;
     }
 
-    /// Replace the references to the renamed arguments of a lambda in its body, including in nested lambdas.
+    /// Bind the references to the arguments of a lambda in its body, including in nested lambdas, to its new arguments node,
+    /// with the new names of the renamed arguments.
     void replaceLambdaArguments(
         QueryTreeNodePtr & node,
         const LambdaArgumentsNode & old_arguments,
@@ -548,11 +549,13 @@ private:
 
         if (const auto * column_node = node->as<ColumnNode>())
         {
+            /// Every argument is bound to the new arguments node, also the ones that keep their names.
             if (column_node->getColumnSourceOrNull().get() == &old_arguments)
             {
-                if (auto it = renamed_arguments.find(column_node->getColumnName()); it != renamed_arguments.end())
-                    node = std::make_shared<ColumnNode>(
-                        NameAndTypePair{it->second, column_node->getColumnType()}, TableExpressionNodeWeakPtr(new_arguments));
+                String name = column_node->getColumnName();
+                if (auto it = renamed_arguments.find(name); it != renamed_arguments.end())
+                    name = it->second;
+                node = std::make_shared<ColumnNode>(NameAndTypePair{std::move(name), column_node->getColumnType()}, TableExpressionNodeWeakPtr(new_arguments));
             }
             return;
         }
