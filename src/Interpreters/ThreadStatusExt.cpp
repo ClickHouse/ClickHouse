@@ -138,11 +138,11 @@ ThreadGroup::ThreadGroup(const ContextWeakPtr & global_context_)
 {
 }
 
-// c-tor for methods createForMaterializedView, createForExplainAnalyze and createWithoutQueryMemoryTracker
-ThreadGroup::ThreadGroup(ThreadGroupPtr parent_thread_group, bool charge_memory_to_parent)
+// c-tor for methods createForMaterializedView, createForExplainAnalyze, createWithoutQueryMemoryTracker and createWithQueryContext
+ThreadGroup::ThreadGroup(ThreadGroupPtr parent_thread_group, bool charge_memory_to_parent, ContextPtr query_context_override)
     : parent(std::move(parent_thread_group))
     , master_thread_id(parent->master_thread_id)
-    , query_context(parent->query_context)
+    , query_context(query_context_override ? ContextWeakPtr(query_context_override) : parent->query_context)
     , global_context(parent->global_context)
     , with_query_context(parent->with_query_context)
     , fatal_error_callback(parent->fatal_error_callback)
@@ -310,6 +310,11 @@ ThreadGroupPtr ThreadGroup::createForMaterializedView(ContextPtr context)
 ThreadGroupPtr ThreadGroup::createWithoutQueryMemoryTracker(ThreadGroupPtr parent_thread_group)
 {
     return ThreadGroupPtr(new ThreadGroup(std::move(parent_thread_group), /*charge_memory_to_parent=*/ false));
+}
+
+ThreadGroupPtr ThreadGroup::createWithQueryContext(ThreadGroupPtr parent_thread_group, ContextPtr query_context_)
+{
+    return ThreadGroupPtr(new ThreadGroup(std::move(parent_thread_group), /*charge_memory_to_parent=*/ true, std::move(query_context_)));
 }
 
 ThreadGroupPtr ThreadGroup::createWithoutQueryContext(ContextPtr global_context_)
