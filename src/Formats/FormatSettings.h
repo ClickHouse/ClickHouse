@@ -195,11 +195,11 @@ struct FormatSettings : FormatSettingsEnums
 
     [[nodiscard]] bool throwOnDateTimeOverflow() const { return date_time_overflow_behavior == DateTimeOverflowBehavior::Throw; }
 
-    /// Sets the fields that change the text a value is written as (`bool_true_representation`, `float_precision`,
-    /// `date_time_output_format`, the `json` fields an object is written with and a few more) to the values of `FormatSettings{}`.
-    void resetValueTextOutput();
-    /// Whether these fields have the values of `FormatSettings{}`.
-    [[nodiscard]] bool hasDefaultValueTextOutput() const;
+    /// Sets the settings that change the text a value is written as (`bool_true_representation`, `float_precision`,
+    /// `date_time_output_format`, the `json` settings an object is written with and a few more) to the values of `FormatSettings{}`.
+    void useDefaultValueOutputSettings();
+    /// Whether these settings have the values of `FormatSettings{}`.
+    [[nodiscard]] bool hasDefaultValueOutputSettings() const;
 
     bool input_format_ipv4_default_on_conversion_error = false;
     bool input_format_ipv6_default_on_conversion_error = false;

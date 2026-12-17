@@ -176,7 +176,7 @@ struct FunctionConvertSettings
     /// (they would change the stored value and diverge from the parser route).
     static FormatSettings normalizeNestedConversionFormatSettings(FormatSettings fs)
     {
-        fs.resetValueTextOutput();
+        fs.useDefaultValueOutputSettings();
         return fs;
     }
 

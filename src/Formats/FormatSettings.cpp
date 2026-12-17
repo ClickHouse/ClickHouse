@@ -9,7 +9,7 @@ namespace DB
 namespace
 {
 
-auto valueTextOutputFields(auto & settings)
+auto getValueOutputSettings(auto & settings)
 {
     return std::tie(
         settings.bool_true_representation,
@@ -39,14 +39,14 @@ const FormatSettings & defaultFormatSettings()
 
 }
 
-void FormatSettings::resetValueTextOutput()
+void FormatSettings::useDefaultValueOutputSettings()
 {
-    valueTextOutputFields(*this) = valueTextOutputFields(defaultFormatSettings());
+    getValueOutputSettings(*this) = getValueOutputSettings(defaultFormatSettings());
 }
 
-bool FormatSettings::hasDefaultValueTextOutput() const
+bool FormatSettings::hasDefaultValueOutputSettings() const
 {
-    return valueTextOutputFields(*this) == valueTextOutputFields(defaultFormatSettings());
+    return getValueOutputSettings(*this) == getValueOutputSettings(defaultFormatSettings());
 }
 
 }
