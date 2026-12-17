@@ -14,13 +14,8 @@
 
 #include <Poco/Event.h>
 #include <Poco/JSON/Object.h>
-#include <Poco/Net/HTTPRequestHandler.h>
-#include <Poco/Net/HTTPRequestHandlerFactory.h>
 #include <Server/tests/TestHTTPServer.h>
-#include <Poco/Net/HTTPServerRequest.h>
-#include <Poco/Net/HTTPServerResponse.h>
 #include <Poco/Net/ServerSocket.h>
-#include <Poco/StreamCopier.h>
 
 #include <silk/fibers/future.h>
 
@@ -43,7 +38,7 @@ class TokenEndpoint
 public:
     TokenEndpoint()
         : server_socket(0)
-        , server(new Factory(*this), server_socket, makeMockServerParams())
+        , server(std::make_shared<Factory>(*this), server_socket, makeMockServerParams())
     {
         server.start();
     }
@@ -60,15 +55,14 @@ public:
     std::atomic<size_t> requests = 0;
 
 private:
-    class Handler : public Poco::Net::HTTPRequestHandler
+    class Handler : public DB::HTTPRequestHandler
     {
     public:
         explicit Handler(TokenEndpoint & endpoint_) : endpoint(endpoint_) {}
 
-        void handleRequest(Poco::Net::HTTPServerRequest & request, Poco::Net::HTTPServerResponse & response) override
+        void handleRequest(DB::HTTPServerRequest & request, DB::HTTPServerResponse & response, const ProfileEvents::Event &) override
         {
-            std::string body;
-            Poco::StreamCopier::copyToString(request.stream(), body);
+            request.getStream()->ignoreAll();
 
             ++endpoint.requests;
             endpoint.release.wait();
@@ -77,18 +71,18 @@ private:
             response.setStatus(Poco::Net::HTTPResponse::HTTP_OK);
             response.setContentType("application/json");
             response.setContentLength(static_cast<std::streamsize>(token_json.size()));
-            response.send() << token_json;
+            DB::sendResponse(response, token_json);
         }
 
     private:
         TokenEndpoint & endpoint;
     };
 
-    class Factory : public Poco::Net::HTTPRequestHandlerFactory
+    class Factory : public DB::HTTPRequestHandlerFactory
     {
     public:
         explicit Factory(TokenEndpoint & endpoint_) : endpoint(endpoint_) {}
-        Poco::Net::HTTPRequestHandler * createRequestHandler(const Poco::Net::HTTPServerRequest &) override { return new Handler(endpoint); }
+        std::unique_ptr<DB::HTTPRequestHandler> createRequestHandler(const DB::HTTPServerRequest &) override { return std::make_unique<Handler>(endpoint); }
 
     private:
         TokenEndpoint & endpoint;

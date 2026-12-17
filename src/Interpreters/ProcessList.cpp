@@ -29,6 +29,7 @@
 #include <Common/typeid_cast.h>
 #include <algorithm>
 #include <chrono>
+#include <limits>
 #include <memory>
 #include <mutex>
 
@@ -1105,8 +1106,28 @@ void QueryStatus::addRemoteProfileEvents(const Block & block, bool from_insert)
 
         if (!remote_profile_events)
             remote_profile_events = std::make_unique<ProfileEvents::Counters>(VariableContext::Process, /* parent = */ nullptr);
-        remote_profile_events->incrementNoTrace(*event, values[row]);
+        ProfileEvents::Count headroom = std::numeric_limits<ProfileEvents::Count>::max() - (*remote_profile_events)[*event];
+        remote_profile_events->incrementNoTrace(*event, std::min(static_cast<ProfileEvents::Count>(values[row]), headroom));
     }
+}
+
+
+static UInt64 addUpToMax(std::atomic<UInt64> & total, UInt64 value)
+{
+    UInt64 old_total = total.load(std::memory_order_relaxed);
+    UInt64 added = 0;
+    do
+    {
+        added = std::min(value, std::numeric_limits<UInt64>::max() - old_total);
+    }
+    while (!total.compare_exchange_weak(old_total, old_total + added, std::memory_order_relaxed));
+    return added;
+}
+
+
+std::pair<UInt64, UInt64> QueryStatus::addSelected(UInt64 rows, UInt64 bytes)
+{
+    return {addUpToMax(selected_rows, rows), addUpToMax(selected_bytes, bytes)};
 }
 
 
