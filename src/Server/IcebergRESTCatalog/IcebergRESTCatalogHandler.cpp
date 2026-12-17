@@ -165,6 +165,7 @@ void IcebergRESTCatalogHandler::handleRequest(HTTPServerRequest & request, HTTPS
     }
     catch (...)
     {
+        /// Ok. `convertCurrentExceptionToIcebergError` logs the exception.
         const auto error = service->convertCurrentExceptionToIcebergError();
         if (!reached_service && error.status >= Poco::Net::HTTPResponse::HTTP_INTERNAL_SERVER_ERROR)
             ProfileEvents::increment(ProfileEvents::IcebergRESTCatalogServerErrors);
