@@ -13,17 +13,13 @@ integration:
 * [JDBC 0.8+](/ko/integrations/language-clients/java/jdbc)
 * [R2DBC Driver](/ko/integrations/language-clients/java/r2dbc)
 
-<div id="clickhouse-client">
-  ## ClickHouse client
-</div>
+## ClickHouse client {#clickhouse-client}
 
 Java 클라이언트는 ClickHouse 서버와의 네트워크 통신 세부 사항을 추상화하는 자체 API를 구현한 라이브러리입니다. 현재는 HTTP 인터페이스만 지원합니다. 이 라이브러리는 다양한 ClickHouse 포맷과 기타 관련 기능을 처리할 수 있는 유틸리티를 제공합니다.
 
 Java Client는 2015년에 개발되었습니다. 현재 코드베이스는 유지보수가 매우 어려워졌고, API도 혼란스러우며, 추가 최적화도 쉽지 않습니다. 이에 따라 2024년에 이를 `client-v2`라는 새로운 구성 요소로 리팩터링했습니다. 이 구성 요소는 더 명확한 API, 더 가벼운 코드베이스, 더 뛰어난 성능, 그리고 ClickHouse 포맷(RowBinary 및 Native 중심)에 대한 더 나은 지원을 제공합니다. JDBC도 가까운 시일 내에 이 클라이언트를 사용할 예정입니다.
 
-<div id="supported-data-types">
-  ### 지원되는 데이터 타입
-</div>
+### 지원되는 데이터 타입 {#supported-data-types}
 
 | **데이터 타입**              | **클라이언트 V2 지원** | **클라이언트 V1 지원** |
 | ----------------------- | --------------- | --------------- |
@@ -77,6 +73,9 @@ Java Client는 2015년에 개발되었습니다. 현재 코드베이스는 유�
 | Variant                 | ✔               | ✗               |
 | Dynamic                 | ✔               | ✗               |
 | JSON                    | ✔               | ✗               |
+| MultiPoint              | ✔               | ✗               |
+| BFloat16                | ✔               | ✗               |
+| QBit                    | ✔               | ✗               |
 
 [ClickHouse 데이터 타입](/ko/reference/data-types/index)
 
@@ -92,51 +91,47 @@ Java Client는 2015년에 개발되었습니다. 현재 코드베이스는 유�
   * **Decimal** — 일관성을 위해 21.9+에서는 `SET output_format_decimal_trailing_zeros=1`을 사용합니다.
   * **Enum** — 문자열과 정수로 모두 처리할 수 있습니다.
   * **UInt64** — client-v1에서는 `long`에 매핑됩니다.
+  * **JSON** — client-v1은 `JSON`을 지원하지 않습니다. 예를 들어 V1 JDBC 드라이버에서 사용하는 `RowBinary` 포맷에서는 `JSON` 값을 `String`으로 읽으며, 서버는 `output_format_binary_write_json_as_string=1`로 설정된 경우에만 값을 문자열로 씁니다. 기본 설정에서는 결과에 잘못된 값이 포함되며 추가 행이 생길 수 있습니다([#3585](https://github.com/ClickHouse/clickhouse-java/issues/3585)). 결과의 마지막 부분을 읽다가 실패할 수도 있고, 오류가 보고되지 않을 수도 있습니다. JSON 텍스트를 읽으려면 클라이언트 옵션 `custom_settings`, 쿼리의 `SETTINGS` 절 또는 사용자 설정에 `output_format_binary_write_json_as_string=1`을 지정하십시오. client-v2에 대해서는 [데이터 타입](/ko/integrations/language-clients/java/client#data-types)을 참조하십시오.
 </Info>
 
-<div id="features">
-  ### 기능
-</div>
+### 기능 {#features}
 
 클라이언트의 기능 표:
 
-| 이름                   | 클라이언트 V2 | 클라이언트 V1 |              비고             |
-| -------------------- | :-------: | :-------: | :-------------------------: |
-| HTTP 연결              |     ✔     |     ✔     |                             |
-| HTTP 압축 (LZ4)        |     ✔     |     ✔     |                             |
-| 애플리케이션 제어 압축         |     ✔     |     ✗     |                             |
-| 서버 응답 압축 - LZ4       |     ✔     |     ✔     |                             |
-| 클라이언트 요청 압축 - LZ4    |     ✔     |     ✔     |                             |
-| HTTPS                |     ✔     |     ✔     |                             |
-| 클라이언트 SSL 인증서 (mTLS) |     ✔     |     ✔     |                             |
-| HTTP 프록시             |     ✔     |     ✔     |                             |
-| POJO SerDe           |     ✔     |     ✗     |                             |
-| 연결 풀                 |     ✔     |     ✔     | Apache HTTP Client를 사용하는 경우 |
-| 이름 지정 매개변수           |     ✔     |     ✔     |                             |
-| 실패 시 재시도             |     ✔     |     ✔     |                             |
-| 장애 조치                |     ✗     |     ✔     |                             |
-| 로드 밸런싱               |     ✗     |     ✔     |                             |
-| 서버 자동 디스커버리          |     ✗     |     ✔     |                             |
-| 로그 코멘트               |     ✔     |     ✔     |                             |
-| 세션 역할                |     ✔     |     ✔     |                             |
-| SSL 클라이언트 인증         |     ✔     |     ✔     |                             |
-| SNI 구성               |     ✔     |     ✗     |                             |
-| 세션 시간대               |     ✔     |     ✔     |                             |
+| 이름                      | 클라이언트 V2 | 클라이언트 V1 |                   비고                  |
+| ----------------------- | :------: | :------: | :-----------------------------------: |
+| HTTP 연결                 |     ✔    |     ✔    |                                       |
+| HTTP 압축                 |     ✔    |     ✔    |                                       |
+| 애플리케이션 제어 압축            |     ✔    |     ✗    |                                       |
+| 서버 응답 압축 - LZ4, ZSTD    |     ✔    |     ✗    |                                       |
+| 클라이언트 요청 압축 - LZ4, ZSTD |     ✔    |     ✔    |                                       |
+| HTTPS                   |     ✔    |     ✔    |                                       |
+| 클라이언트 SSL 인증서 (mTLS)    |     ✔    |     ✔    |                                       |
+| HTTP 프록시                |     ✔    |     ✔    |                                       |
+| POJO SerDe              |     ✔    |     ✗    |                                       |
+| 연결 풀                    |     ✔    |     ✔    |      Apache HTTP Client를 사용하는 경우      |
+| 이름 지정 매개변수              |     ✔    |     ✔    |                                       |
+| 실패 시 재시도                |     ✔    |     ✔    |                                       |
+| 장애 조치                   |     ✗    |     ✔    | 클라이언트 V2는 장애가 발생한 엔드포인트를 30초 동안 격리합니다 |
+| 로드 밸런싱                  |     ✗    |     ✔    |                                       |
+| 서버 자동 디스커버리             |     ✗    |     ✔    |                                       |
+| 로그 코멘트                  |     ✔    |     ✔    |                                       |
+| 세션 역할                   |     ✔    |     ✔    |                                       |
+| SSL 클라이언트 인증            |     ✔    |     ✔    |                                       |
+| SNI 구성                  |     ✔    |     ✗    |                                       |
+| 세션(Sessions)            |     ✔    |     ✔    |                                       |
+| 텔레메트리 (추적, 메트릭)         |     ✔    |     ✗    |                                       |
 
 JDBC 드라이버는 기반 클라이언트 구현과 동일한 기능을 지원합니다. 다른 JDBC 기능은 해당 [페이지](/ko/integrations/language-clients/java/jdbc)에 나와 있습니다.
 
-<div id="compatibility">
-  ### 호환성
-</div>
+### 호환성 {#compatibility}
 
 * 이 리포지토리의 모든 프로젝트는 ClickHouse의 모든 [현재 활성 LTS 버전](https://github.com/ClickHouse/ClickHouse/pulls?q=is%3Aopen+is%3Apr+label%3Arelease)에서 테스트됩니다.
 * [지원 정책](https://github.com/ClickHouse/ClickHouse/blob/master/SECURITY.md#security-change-log-and-support)
 * 보안 수정과 새로운 개선 사항을 놓치지 않도록 클라이언트를 지속적으로 업그레이드할 것을 권장합니다.
 * v2 API로 마이그레이션하는 과정에서 문제가 발생하면 [이슈를 생성하세요](https://github.com/ClickHouse/clickhouse-java/issues/new?assignees=\&labels=v2-feedback\&projects=\&template=v2-feedback.md\&title=). 응답해 드리겠습니다.
 
-<div id="logging">
-  ### 로깅
-</div>
+### 로깅 {#logging}
 
 Java 언어 클라이언트는 로깅에 [SLF4J](https://www.slf4j.org/)를 사용합니다. `Logback`이나 `Log4j`와 같은 SLF4J 호환 로깅 프레임워크는 모두 사용할 수 있습니다.
 예를 들어 Maven을 사용하는 경우 `pom.xml` 파일에 다음 의존성을 추가할 수 있습니다:
@@ -166,22 +161,20 @@ Java 언어 클라이언트는 로깅에 [SLF4J](https://www.slf4j.org/)를 사�
 </dependencies>
 ```
 
-<div id="configuring-logging">
-  #### 로깅 구성
-</div>
+#### 로깅 구성 {#configuring-logging}
 
 이는 사용하는 로깅 프레임워크에 따라 달라집니다. 예를 들어 `Logback`을 사용한다면 `logback.xml`이라는 파일에서 로깅을 구성할 수 있습니다:
 
 ```xml title="logback.xml"
 <configuration>
-    <!-- 콘솔 Appender -->
+    <!-- Console Appender -->
     <appender name="STDOUT" class="ch.qos.logback.core.ConsoleAppender">
         <encoder>
             <pattern>[%d{yyyy-MM-dd HH:mm:ss}] [%level] [%thread] %logger{36} - %msg%n</pattern>
         </encoder>
     </appender>
 
-    <!-- 파일 Appender -->
+    <!-- File Appender -->
     <appender name="FILE" class="ch.qos.logback.core.FileAppender">
         <file>logs/app.log</file>
         <append>true</append>
@@ -190,15 +183,51 @@ Java 언어 클라이언트는 로깅에 [SLF4J](https://www.slf4j.org/)를 사�
         </encoder>
     </appender>
 
-    <!-- 루트 로거 -->
+    <!-- Root Logger -->
     <root level="info">
         <appender-ref ref="STDOUT" />
         <appender-ref ref="FILE" />
     </root>
 
-    <!-- 특정 패키지에 대한 사용자 정의 로그 레벨 -->
+    <!-- Custom Log Levels for Specific Packages -->
     <logger name="com.clickhouse" level="info" />
 </configuration>
 ```
+
+#### HTTP wire 로그 {#http-wire-logs}
+
+클라이언트(`client-v2`)와 JDBC 드라이버(`jdbc-v2`)는 요청과 응답의 바이트 내용을 담은 HTTP wire 로그를 Apache HttpClient 로거 `org.apache.hc.client5.http.wire`에 기록하지 않습니다. 해당 로거나 루트 로거가 `DEBUG`로 설정되어 있어도 마찬가지입니다. wire 로그에는 자격 증명, SQL, 데이터가 포함됩니다. HTTP 트래픽을 살펴보려면 테스트 환경에서 테스트용 자격 증명을 사용하여 패킷을 캡처하십시오.
+
+Apache HttpClient 헤더 로거 `org.apache.hc.client5.http.headers`는 비활성화되어 있지 않습니다. `DEBUG` 수준에서는 `Authorization` 및 `X-ClickHouse-Key`에 포함된 자격 증명을 비롯해 모든 요청 및 응답 헤더를 기록합니다. 운영 환경에서는 이 로거의 수준을 `INFO` 이상으로 유지하십시오. 셰이딩된 빌드 산출물에서 로거 이름은 해당 산출물의 재배치 접두사로 시작합니다. `all` 분류자를 사용하는 `client-v2`의 접두사는 `com.clickhouse.shaded.`(`com.clickhouse.shaded.org.apache.hc.client5.http.headers`)이며, `clickhouse-jdbc-all`의 접두사는 `com.clickhouse.client.internal.`입니다. `clickhouse-jdbc-all`에는 셰이딩되지 않은 이름도 포함됩니다. [안전한 로깅 구성](#safe-logging-configuration)의 표에 이 3가지 이름이 모두 나열되어 있습니다.
+
+#### 클라이언트와 드라이버가 로그에 기록하는 내용 {#what-the-client-logs}
+
+클라이언트(`client-v2`)와 JDBC 드라이버(`jdbc-v2`)는 `TRACE`를 포함한 어떤 로그 수준에서도 애플리케이션 데이터를 기록하지 않습니다. 다음 항목은 절대 로그에 기록하지 않습니다.
+
+* SQL 문, 바인딩된 매개변수 값, 행(row), 요청 및 응답 본문
+* 자격 증명, 토큰 또는 헤더 값
+* 전체 URL 또는 URL 쿼리 문자열, 구성 값
+* 클라이언트 이름 및 클라이언트 메타데이터
+
+쿼리 ID(Query IDs)는 민감한 정보가 아닙니다. 클라이언트는 `system.query_log`에서 쿼리를 찾을 수 있도록 요청 실패나 서버 오류가 발생하면 쿼리 ID(query ID)와 서버 주소(호스트 및 포트)를 함께 로그에 기록합니다. 쿼리 ID가 없는 요청은 `unknown`으로 기록됩니다. 실패 로그에는 예외와 스택 추적이 포함됩니다. 서버 오류 메시지에는 SQL의 일부가 인용될 수 있으므로 실패한 요청의 `DEBUG` 로그에도 해당 부분이 포함될 수 있습니다. 각 로그 수준의 용도는 다음과 같습니다.
+
+* `ERROR`: 드라이버 등록 실패처럼 애플리케이션에 보고할 수 없는 실패를 기록합니다.
+* `WARN`: 클라이언트의 정상 동작을 저해하는 상태를 기록합니다. 서버 오류 응답(쿼리 ID 및 서버 주소 포함), 재시도 후 성공한 작업(재시도 횟수 및 마지막 실패 유형 포함, 작업당 한 번), 격리된 엔드포인트(격리를 유발하는 실패가 발생할 때마다 호스트 이름만 포함), 모든 엔드포인트 사용 불가(엔드포인트를 다시 사용할 수 있을 때까지 한 번), 무시되거나 충돌하는 구성(옵션 이름만 포함), 읽을 수 없는 서버 오류 메시지가 해당합니다.
+* `DEBUG`: 클라이언트 생성 시 사용된 설정, 실패한 요청(서버 주소 및 예외 포함), 정리 작업 실패(예외 포함) 등 제한된 범위의 진단 정보를 기록합니다. `DEBUG` 메시지는 개별 행, 값, 재시도 또는 메타데이터 객체마다 기록되지는 않습니다.
+* `TRACE`: SQL 파서가 함수 호출로 처리하는 삽입 작업이나 JDBC 타입에 매핑할 수 없는 컬럼 타입 등 상세한 진단 정보를 기록합니다.
+
+더 자세한 진단이 필요하면 클라이언트 메트릭과 스팬([관측성 및 모니터링](/ko/integrations/language-clients/java/client#v2-o11y) 참조)을 활용하거나, 테스트 환경에서 테스트 자격 증명을 사용하여 패킷을 캡처하십시오.
+
+#### 안전한 로깅 구성 {#safe-logging-configuration}
+
+애플리케이션의 로깅 구성에서 다음 로거를 설정하십시오. 로거에 명시적으로 지정한 수준은 루트 로거가 `DEBUG`로 설정되어 있어도 적용됩니다. 로거의 출력을 완전히 끄려면 `OFF`를 사용하십시오.
+
+| 로거                                                                                                                                                                            | 권장 수준                                     | 출력 내용                                                                                                                                                                                                    |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `com.clickhouse`                                                                                                                                                              | `INFO`                                    | 모든 ClickHouse Java 모듈의 로그입니다. `client-v2`와 `jdbc-v2`의 `INFO` 수준에서는 애플리케이션에 전달되지 않는 실패, 서버 오류, 성공한 재시도, 격리된 엔드포인트, 무시된 구성을 기록하며, 애플리케이션 데이터는 포함하지 않습니다([클라이언트와 드라이버가 기록하는 내용](#what-the-client-logs) 참조). |
+| `com.clickhouse.client.api`                                                                                                                                                   | `INFO`; 문제 진단 시에만 잠시 `DEBUG` 사용           | 클라이언트(`client-v2`)의 로그입니다. `DEBUG` 수준에서는 새 클라이언트의 설정, 실패한 요청과 해당 서버 주소 및 예외, 정리 작업 실패도 기록합니다.                                                                                                            |
+| `com.clickhouse.jdbc`                                                                                                                                                         | `INFO`; 문제 진단 시에만 잠시 `DEBUG` 사용           | JDBC 드라이버(`jdbc-v2`)의 로그입니다. `DEBUG`와 `TRACE` 수준에서는 SQL 파서가 특별한 방식으로 처리하는 SQL 문에 관한 정보 등 드라이버 진단 정보도 기록하며, SQL 자체는 포함하지 않습니다.                                                                            |
+| `org.apache.hc.client5.http.headers`<br />`com.clickhouse.shaded.org.apache.hc.client5.http.headers`<br />`com.clickhouse.client.internal.org.apache.hc.client5.http.headers` | `INFO` 이상; 운영 환경에서는 절대 `DEBUG`를 사용하지 마십시오 | Apache HttpClient 헤더 로거입니다. 기본 이름과 셰이딩된 빌드 산출물에서 사용하는 이름을 모두 나열했습니다. `DEBUG` 수준에서는 `Authorization`과 `X-ClickHouse-Key`의 자격 증명을 포함한 모든 요청 및 응답 헤더를 기록합니다([HTTP wire 로그](#http-wire-logs) 참조).           |
+| `org.apache.hc.client5.http.wire`                                                                                                                                             | 설정할 필요 없음                                 | Apache HttpClient wire 로거입니다. 클라이언트는 어떤 수준에서도 이 로거에 기록하지 않습니다([HTTP wire 로그](#http-wire-logs) 참조).                                                                                                       |
 
 [변경 로그](https://github.com/ClickHouse/clickhouse-java/blob/main/CHANGELOG.md)

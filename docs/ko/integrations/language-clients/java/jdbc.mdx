@@ -24,33 +24,15 @@ import WideTableWrapper from "/snippets/ko/components/WideTableWrapper/WideTable
 
   ### Setup {#setup}
 
-  <Tabs>
-    <Tab title="Maven">
-      ```xml
-      {/* https://mvnrepository.com/artifact/com.clickhouse/clickhouse-jdbc */}
-      <dependency>
-          <groupId>com.clickhouse</groupId>
-          <artifactId>clickhouse-jdbc</artifactId>
-          <version>0.9.8</version>
-          <classifier>all</classifier>
-      </dependency>
-      ```
-    </Tab>
-
-    <Tab title="Gradle (Kotlin)">
-      ```kotlin
-      // https://mvnrepository.com/artifact/com.clickhouse/clickhouse-jdbc
-      implementation("com.clickhouse:clickhouse-jdbc:0.9.8:all")
-      ```
-    </Tab>
-
-    <Tab title="Gradle">
-      ```groovy
-      // https://mvnrepository.com/artifact/com.clickhouse/clickhouse-jdbc
-      implementation 'com.clickhouse:clickhouse-jdbc:0.9.8:all'
-      ```
-    </Tab>
-  </Tabs>
+  ```xml
+  {/* https://mvnrepository.com/artifact/com.clickhouse/clickhouse-jdbc */}
+  <dependency>
+      <groupId>com.clickhouse</groupId>
+      <artifactId>clickhouse-jdbc</artifactId>
+      <version>0.10.0</version>
+      <classifier>all</classifier>
+  </dependency>
+  ```
 
   애플리케이션에서 JDBC 드라이버를 사용하고 해당 jar를 클래스패스에 추가해야 하는 경우, 다음에서 jar를 다운로드하십시오:
 
@@ -90,21 +72,27 @@ import WideTableWrapper from "/snippets/ko/components/WideTableWrapper/WideTable
   ### 연결 속성 {#connection-properties}
 
   주요 구성 매개변수는 [Java 클라이언트](/ko/integrations/language-clients/java/client#client-configuration)에 정의되어 있습니다. 해당 매개변수는 있는 그대로 드라이버에 전달해야 합니다. 드라이버에는 클라이언트 구성에 포함되지 않는 고유 속성들이 있으며, 아래에 나열되어 있습니다.
+  `Driver#getPropertyInfo`는 모든 클라이언트 및 드라이버 속성을 기본값 및 설명과 함께 반환합니다.
+  `ssl_mode`, `compression.method`, `jdbc_sql_parser`처럼 값이 고정된 속성은 `DriverPropertyInfo#choices`에 해당 값들이 담겨 있습니다.
+  `ssl_mode`의 선택지에는 `TRUST`의 드라이버 별칭인 `none`도 포함됩니다. 그 외 속성의 `choices`는 `null`입니다.
+  모든 `Driver#getPropertyInfo` 결과는 동일한 `choices` 배열을 공유하므로 이를 변경하지 마십시오.
 
   **드라이버 속성**:
 
-  | 속성                                  | 기본값      | 설명                                                                                                          |
-  | ----------------------------------- | -------- | ----------------------------------------------------------------------------------------------------------- |
-  | `disable_frameworks_detection`      | `true`   | User-Agent의 프레임워크 감지를 비활성화합니다                                                                               |
-  | `jdbc_ignore_unsupported_values`    | `false`  | 드라이버 동작에 영향을 미치지 않는 경우 `SQLFeatureNotSupportedException` 발생을 억제합니다                                          |
-  | `clickhouse.jdbc.v1`                | `false`  | 새 JDBC 대신 이전 JDBC 구현을 사용합니다                                                                                 |
-  | `default_query_settings`            | `null`   | 쿼리 작업 시 기본 쿼리 설정을 함께 전달할 수 있습니다                                                                             |
-  | `jdbc_resultset_auto_close`         | `true`   | `Statement`이 닫히면 `ResultSet`도 자동으로 닫힙니다                                                                     |
-  | `beta.row_binary_for_simple_insert` | `false`  | `RowBinary` writer 기반의 `PreparedStatement` 구현을 사용합니다. `INSERT INTO ... VALUES` 쿼리에서만 동작합니다.                 |
-  | `jdbc_resultset_auto_close`         | `true`   | `Statement`이 닫히면 `ResultSet`도 자동으로 닫힙니다                                                                     |
-  | `jdbc_use_max_result_rows`          | `false`  | 서버 속성 `max_result_rows`를 사용해 쿼리가 반환하는 행 수를 제한합니다. 활성화하면 사용자가 설정한 오버플로우 모드를 재정의합니다. 자세한 내용은 JavaDoc을 참조하십시오. |
-  | `jdbc_sql_parser`                   | `JAVACC` | 사용할 SQL 파서를 설정합니다. 선택 가능한 값은 `ANTLR4`, `ANTLR4_PARAMS_PARSER`, `JAVACC`입니다.                                 |
-  | `remember_last_set_roles`           | `true`   | 해당 연결에 마지막으로 설정한 역할을 기억합니다.                                                                                 |
+  | 속성                                          | 기본값      | 설명                                                                                                                                                                                                           |
+  | ------------------------------------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+  | `disable_frameworks_detection`              | `false`  | User-Agent의 프레임워크 감지를 비활성화합니다                                                                                                                                                                                |
+  | `jdbc_ignore_unsupported_values`            | `false`  | 드라이버 동작에 영향을 미치지 않는 경우 `SQLFeatureNotSupportedException` 발생을 억제합니다                                                                                                                                           |
+  | `clickhouse.jdbc.v1`                        | `false`  | 새 JDBC 대신 이전 JDBC 구현을 사용합니다                                                                                                                                                                                  |
+  | `default_query_settings`                    | `null`   | 쿼리 작업 시 기본 쿼리 설정을 함께 전달할 수 있습니다                                                                                                                                                                              |
+  | `jdbc_resultset_auto_close`                 | `true`   | `Statement`이 닫히면 `ResultSet`도 자동으로 닫힙니다                                                                                                                                                                      |
+  | `beta.row_binary_for_simple_insert`         | `false`  | `RowBinary` writer 기반의 `PreparedStatement` 구현을 사용합니다. `INSERT INTO ... VALUES` 쿼리에서만 동작합니다. writer는 `String`을 다른 유형으로 변환하지 않습니다. 자세한 내용은 [PreparedStatement 내부 구성 요소](#preparedstatement-internals)를 참조하십시오. |
+  | `jdbc_resultset_auto_close`                 | `true`   | `Statement`이 닫히면 `ResultSet`도 자동으로 닫힙니다                                                                                                                                                                      |
+  | `jdbc_use_max_result_rows`                  | `false`  | 서버 속성 `max_result_rows`를 사용해 쿼리가 반환하는 행 수를 제한합니다. 활성화하면 사용자가 설정한 오버플로우 모드를 재정의합니다. 자세한 내용은 JavaDoc을 참조하십시오.                                                                                                  |
+  | `jdbc_sql_parser`                           | `JAVACC` | 사용할 SQL 파서를 설정합니다. 선택 가능한 값은 `ANTLR4`, `ANTLR4_PARAMS_PARSER`, `JAVACC`입니다.                                                                                                                                  |
+  | `remember_last_set_roles`                   | `true`   | 해당 연결에 마지막으로 설정한 역할을 기억합니다.                                                                                                                                                                                  |
+  | `jdbc_multi_dimensional_array_element_type` | `true`   | 다차원 배열에서 `Array.getBaseTypeName()` 및 `Array.getBaseType()`은 한 단계 아래 배열 수준인 요소 타입(element type)을 반환합니다. 이전 버전처럼 가장 안쪽의 배열이 아닌 타입을 반환하려면 `false`로 설정하십시오. 아래의 **Array Element Type Metadata**를 참조하십시오.         |
+  | `jdbc_json_parser_factory`                  | `null`   | `JSONEachRow` 결과에 사용할 `JsonParserFactory` 클래스의 정규화된 전체 이름입니다(베타). 이 클래스에는 인수가 없는 public 생성자가 있어야 합니다. [JSONEachRow 결과 집합](#jsoneachrow)을 참조하십시오.                                                             |
 
   <Info>
     **서버 설정**
@@ -138,7 +126,7 @@ import WideTableWrapper from "/snippets/ko/components/WideTableWrapper/WideTable
 
   ```sql
   jdbc:ch:http://localhost:8123/?user=default&password=password&client_name=my-app-01
-  // credentials should be passed in `Properties`. Here it is just for example.
+  // credentials shoud be passed in `Properties`. Here it is just for example.
   ```
 
   참고: JDBC URL 또는 속성은 URL 인코딩할 필요가 없으며 자동으로 인코딩됩니다.
@@ -148,6 +136,67 @@ import WideTableWrapper from "/snippets/ko/components/WideTableWrapper/WideTable
   읽기 전용 프로필과의 충돌을 방지하기 위해 연결(connection) 속성에 기본 설정을 추가하지 않습니다.
   그러나 일부 사용자는 포맷 설정을 전달해야 하는 경우가 있으며(예: JSON을 String으로 읽기), 이 경우 `readonly=2` 프로필 사용을 권장합니다.
   읽기 전용 프로필에 대한 자세한 내용은 [여기](/ko/concepts/features/configuration/settings/constraints-on-settings#read-only)를 참조하십시오.
+
+  ### 쿼리 종료 대기 {#wait-end-of-query}
+
+  HTTP 매개변수 `wait_end_of_query`는 서버가 응답 전송을 시작하는 시점을 제어합니다.
+  드라이버는 애플리케이션에서 실행하는 SQL 문(statements)에 이 매개변수를 설정하지 않습니다. 따라서 서버 기본값인 `0`이 적용되며, 서버는 쿼리가 실행되는 동안 결과 집합의 행(rows)을 전송합니다.
+  `wait_end_of_query=1`로 설정하면 서버는 전체 응답을 보관했다가 쿼리가 종료된 후에야 응답을 전송합니다.
+
+  특정 연결에서 이를 활성화하려면 연결 속성에서 `clickhouse_setting_wait_end_of_query` 속성을 `1`로 설정하거나, JDBC URL에 `clickhouse_setting_wait_end_of_query=1`을 추가하십시오.
+
+  ```java
+  Properties properties = new Properties();
+  properties.setProperty("user", "default");
+  properties.setProperty("password", getPassword());
+  properties.put(ClientConfigProperties.serverSetting("wait_end_of_query"), "1"); // clickhouse_setting_wait_end_of_query
+
+  Connection conn = Driver.connect("jdbc:ch:http://localhost:8123/", properties);
+  ```
+
+  단일 SQL 문에서 활성화하려면 `com.clickhouse.jdbc.StatementImpl#getLocalSettings`를 사용하십시오([작업 식별](#operation-identification) 참조):
+
+  ```java
+  StatementImpl stmt = (StatementImpl) conn.createStatement();
+  stmt.getLocalSettings().waitEndOfQuery(true);
+  ```
+
+  드라이버는 이 속성을 `wait_end_of_query` URL 매개변수로 전송합니다. 이 매개변수는 설정이 아니며, 서버는 쿼리를 파싱하기 전에 이 매개변수를 읽습니다. 따라서 다음과 같이 동작합니다:
+
+  * `readonly=1` 프로필에서는 이 매개변수를 사용할 수 있습니다. 단, 속성에 설정 이름 `http_wait_end_of_query`를 사용하지 마십시오. `readonly=1` 프로필에서는 이 설정 이름이 거부됩니다.
+  * 쿼리의 `SETTINGS` 절로는 이 설정을 활성화할 수 없습니다. 서버는 `SETTINGS wait_end_of_query=1`을 알 수 없는 설정으로 판단하여 거부하며, `SETTINGS http_wait_end_of_query=1`은 응답에 아무런 영향을 주지 않습니다.
+
+  서버 설정 [`http_wait_end_of_query`](/ko/reference/settings/session-settings#http_wait_end_of_query)는 이 매개변수의 기본값을 지정합니다. 특정 사용자의 모든 HTTP 쿼리에서 이를 활성화하려면 해당 사용자의 설정 프로파일(Settings Profile)에서 설정하십시오.
+
+  | 동작                                                                                        | `wait_end_of_query=0` (기본값)                                                                                                                   | `wait_end_of_query=1`                                                                                                                                                      |
+  | ----------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+  | 결과 집합(Result set)의 첫 번째 행(First row)                                                      | 서버가 첫 데이터를 전송하면 사용할 수 있습니다.                                                                                                                   | 쿼리가 종료된 후에만 사용할 수 있습니다.                                                                                                                                                    |
+  | 서버 리소스                                                                                    | 서버는 쿼리(query)가 실행되는 동안 데이터를 전송합니다.                                                                                                            | 서버가 전체 응답을 보관합니다. [`http_response_buffer_size`](/ko/reference/settings/session-settings#http_response_buffer_size)가 기본값 `0`이면 서버는 크기가 작은 응답을 포함한 모든 응답을 자체 디스크의 임시 파일에 기록합니다. |
+  | `executeUpdate` 및 `executeBatch`의 업데이트 건수(update count)                                   | 이 매개변수의 영향을 받지 않습니다. 결과 집합(result set)이 없는 SQL 문을 실행하면, 실행이 끝난 후 서버가 요약을 전송합니다.                                                               | 이 매개변수의 영향을 받지 않습니다.                                                                                                                                                       |
+  | 결과 집합을 반환하는 쿼리의 통계(예: 스팬 속성 `db.response.returned_rows`, `clickhouse.response.read_rows`) | 불완전할 수 있습니다. 서버는 첫 번째 행(rows)을 보내기 전에 `X-ClickHouse-Summary` 헤더를 전송합니다. 따라서 이 헤더에는 그 시점까지의 진행 상황만 담기며, `result_rows`가 `0`일 수 있습니다.            | 모든 통계가 포함됩니다.                                                                                                                                                              |
+  | 쿼리 실행 중 오류                                                                                | 서버가 이미 행을 전송했다면 `ResultSet.next()`는 예외를 발생시키기 전에 행을 반환할 수 있습니다. 드라이버가 오류 메시지의 일부를 행 데이터로 읽어 들이기 때문에, 이렇게 반환된 행 중 마지막 행에는 잘못된 값이 들어 있을 수 있습니다. | `executeQuery`는 서버 오류 코드가 담긴 `SQLException`을 발생시킵니다. 애플리케이션은 행을 하나도 받지 못합니다.                                                                                               |
+
+  권장 사항:
+
+  * 많은 행(rows)을 반환하는 쿼리에는 기본값을 그대로 사용하십시오. 애플리케이션은 쿼리가 실행되는 동안 행을 처리할 수 있으며, 서버는 결과를 보관하지 않습니다.
+  * 결과가 작은 쿼리에서 애플리케이션에 전체 통계가 필요하거나 행을 처리하기 전에 오류를 받아야 한다면 `wait_end_of_query=1`을 사용하십시오.
+  * `wait_end_of_query=1`을 사용하면 드라이버는 쿼리가 끝날 때까지 데이터를 전혀 받지 못합니다. 소켓 타임아웃은 가장 오래 걸리는 쿼리보다 길게 설정하십시오. 이 값은 `socket_timeout` 속성으로 설정하며(기본값 `0`, 타임아웃 없음), `Connection#setNetworkTimeout`으로 변경할 수 있습니다.
+
+  ### 세션(Sessions) 및 시간 제한 {#sessions}
+
+  `clickhouse_setting_session_id` 속성(연결 속성 또는 JDBC URL에 지정)은 연결에 사용할 ClickHouse 세션을 설정합니다. 서버는 하나의 세션에서 한 번에 하나의 쿼리만 실행합니다.
+
+  소켓 타임아웃(`socket_timeout` 속성 또는 `Connection#setNetworkTimeout`)이 발생한 후에도 서버는 쿼리를 계속 실행합니다. 집계처럼 종료 전까지 데이터를 전송하지 않는 쿼리는 끝까지 실행됩니다. 실행이 끝날 때까지 동일한 세션 ID를 사용하는 모든 SQL 문은 새 연결에서도 오류 코드 `373`(`SESSION_IS_LOCKED`)과 함께 `SQLException`을 발생시키며 실패합니다.
+
+  세션에서 오래 실행되는 쿼리를 중지하려면 다음 메서드를 사용하십시오. 이 메서드는 기본적으로 서버에서 쿼리를 중지합니다.
+
+  * `Statement#setQueryTimeout`은 서버 설정 `max_execution_time`을 지정합니다. 서버는 제한 시간에 도달하면 쿼리를 중지하며, 세션은 해제됩니다. `async=true`이면 드라이버는 쿼리 타임아웃을 클라이언트에서만 적용하므로, 소켓 타임아웃이 발생한 후와 마찬가지로 세션이 잠긴 상태로 유지됩니다.
+  * `Statement#cancel()`은 해당 SQL 문의 쿼리에 대한 `KILL QUERY`를 세션 없이 별도 요청으로 전송합니다. 쿼리가 중지되면 세션이 해제됩니다. 이 `KILL QUERY`에는 `SYNC`가 없으므로 `cancel()`은 쿼리가 중지되기 전에 반환될 수 있으며, 그 사이에 시작된 SQL 문은 `SESSION_IS_LOCKED` 오류로 실패합니다.
+
+  소켓 타임아웃은 쿼리 타임아웃보다 길게 설정하십시오. 소켓 타임아웃이 발생한 후 세션을 해제하려면 다음과 같이 하십시오.
+
+  * 해당 연결에서 `Connection#setNetworkTimeout`을 호출한 코드가 없다면, 같은 SQL 문의 `Statement#cancel()`을 호출하십시오.
+  * 실행기를 지정하여 `Connection#setNetworkTimeout`을 호출한 경우(연결 풀(connection pool)에서도 호출할 수 있음), 소켓 타임아웃이 발생하면 드라이버가 연결을 닫습니다. 이후 세션이 없는 연결에서 해당 쿼리 ID(query ID)(`StatementImpl#getLastQueryId()`)에 대해 `KILL QUERY ... SYNC`를 전송하십시오. 쿼리가 이미 종료되었다면 26.11 이상 버전의 서버는 `NOTHING_TO_KILL`(코드 `785`)을 반환합니다.
 
   ### 클라이언트 식별 {#client-identification}
 
@@ -166,10 +215,14 @@ import WideTableWrapper from "/snippets/ko/components/WideTableWrapper/WideTable
   두 방법 모두 쿼리 로그에 다음과 같은 `http_user_agent` 값이 기록됩니다:
 
   ```
-  my-app-01/1.0 jdbc-v2/0.9.7 clickhouse-java-v2/0.9.6 (Linux; jvm:17.0.17) Apache-HttpClient/5.4.4
+  my-app-01/1.0 jdbc-v2/0.12.0 clickhouse-java-v2/0.12.0 (lv:java/17.0.17; os:Linux; arch:amd64; hc:ahc_5.6.4)
   ```
 
+  헤더의 comment 그룹에 키/값 쌍을 추가하려면 `client_id_metadata` 속성을 설정하십시오. 예를 들어
+  `client_id_metadata=fv=flink/2.0.0,api=table`로 설정하면 `(fv:flink/2.0.0; api:table; lv:java/17.0.17; os:Linux; arch:amd64; hc:ahc_5.6.4)` 값이 생성됩니다.
+
   **참고:** `client_name` 속성에는 `app_name/version` 포맷을 사용하는 것을 권장합니다. 이렇게 하면 쿼리 로그에서 애플리케이션을 식별하는 데 도움이 됩니다.
+  애플리케이션을 식별하려면 클라이언트 이름을 사용하십시오. 이를 위해 사용자 정의 `User-Agent` HTTP 헤더를 설정하지 마십시오. 사용자 정의 헤더를 설정하면 `jdbc-v2/<version>`을 포함한 헤더의 애플리케이션 부분이 대체됩니다.
 
   ### 작업 식별 {#operation-identification}
 
@@ -231,7 +284,7 @@ import WideTableWrapper from "/snippets/ko/components/WideTableWrapper/WideTable
 
   #### 초기 구성 {#initial-configuration}
 
-  JDBC에서 초기 JWT 인증을 구성하려면 연결 속성에 `bearer_token` 속성을 전달하거나 JDBC URL에 직접 지정하십시오:
+  JDBC에서 초기 JWT 인증을 구성하려면 연결 속성에 `bearer_token` 속성을 전달하십시오:
 
   ```java showLineNumbers
   import java.sql.Connection;
@@ -247,11 +300,9 @@ import WideTableWrapper from "/snippets/ko/components/WideTableWrapper/WideTable
   }
   ```
 
-  동등한 URL 표현:
-
-  ```plaintext
-  jdbc:ch:https://your-service.clickhouse.cloud:8443?bearer_token=<your_jwt_token>
-  ```
+  <Warning>
+    드라이버는 JDBC URL에서 `bearer_token`도 읽을 수 있지만, URL에 토큰을 넣지 마십시오. 애플리케이션, 연결 풀, 도구는 URL을 로그나 오류 메시지에 기록하는 경우가 많기 때문입니다. 네트워크 구간에서 토큰이 암호화되도록 `https://` URL을 사용하십시오.
+  </Warning>
 
   #### 런타임에 토큰 업데이트 {#updating-token-at-runtime}
 
@@ -320,7 +371,8 @@ import WideTableWrapper from "/snippets/ko/components/WideTableWrapper/WideTable
     * `rs.getByte(1)`는 값이 `Byte` 범위에 맞으면 `Int16` 컬럼의 `Byte` 값을 반환할 수 있습니다.
   * 더 넓은 범위의 자료형에서 더 좁은 범위의 자료형으로 변환하는 것은 데이터 손상 위험이 있어 권장되지 않습니다.
   * `Bool` 유형은 숫자 역할도 합니다.
-  * 모든 숫자 타입은 `java.lang.String`으로 읽을 수 있습니다.
+  * 모든 숫자 타입은 `java.lang.String`으로 읽을 수 있습니다. `Float64` 값의 텍스트 형식은 [쿼리에서의 Decimal 및 Float64 값](#decimal-and-float64-values-in-queries)을 참조하십시오.
+  * `PreparedStatement#setBigDecimal`로 설정한 `BigDecimal`은 쿼리 조건에서 정밀도가 손실될 수 있습니다. [쿼리에서의 Decimal 및 Float64 값](#decimal-and-float64-values-in-queries)을 참조하십시오.
   * Java `Float.MAX_VALUE`를 `Float`로 저장하면 문제가 발생합니다(https://github.com/ClickHouse/clickhouse-java/issues/809). 동일한 값을 `Double`로 저장하면 문제가 해결됩니다.
 
   **문자열 타입**
@@ -330,8 +382,8 @@ import WideTableWrapper from "/snippets/ko/components/WideTableWrapper/WideTable
   | String        | VARCHAR | java.lang.String |
   | FixedString   | VARCHAR | java.lang.String |
 
-  * `String`은 `java.lang.String` 또는 `byte[]` 형식으로만 읽을 수 있습니다.
-  * `FixedString`은 있는 그대로 읽히며, 컬럼 길이에 맞게 0으로 채워집니다. (예를 들어 `'John'`에 대한 `FixedString(10)`은 `'John\0\0\0\0\0\0\0\0\0'`으로 읽힙니다.)
+  * `String`은 `java.lang.String` 또는 `byte[]`로만 읽을 수 있습니다.
+  * `FixedString(N)` 값은 `N` 바이트가 되도록 0 바이트(`\0`)로 패딩됩니다. `getString(...)`과 `String`을 반환할 때의 `getObject(...)`는 마지막 유효한 UTF-8 문자 뒤에서 값을 잘라냅니다. 즉, 끝에 있는 `\0` 문자와 끝부분의 불완전한 멀티바이트 문자(`U+FFFD`로 디코딩됨)를 제거합니다. 예를 들어 `'John'`을 저장한 `FixedString(10)`은 `'John'`으로 읽힙니다. `getBytes(...)`, `getBinaryStream(...)`, `getObject(..., byte[].class)`는 `N` 바이트 전체를 반환합니다.
 
   **열거형 타입**
 
@@ -388,21 +440,22 @@ import WideTableWrapper from "/snippets/ko/components/WideTableWrapper/WideTable
 
   배열에 대한 일반적인 매핑 규칙은 다음과 같습니다:
 
-  | ClickHouse 유형                              | `getBaseTypeName()`                  | `getBaseType()`       |
-  | ------------------------------------------ | ------------------------------------ | --------------------- |
-  | `Array(<기본 유형>)`                           | `<기본 타입>`                            | `<JDBC 원시 유형>`        |
-  | `Array(<Parameterized Type>(<N>))`         | `<매개변수화된 유형>(<N>)`                   | `<기본 타입의 JDBC 유형>`    |
-  | `Array(Nullable(<Type>))`                  | `Nullable(<Type>)`                   | `<내부 유형의 JDBC 유형>`    |
-  | `Array(LowCardinality(<Type>))`            | `LowCardinality(<Type>)`             | `<내부 유형의 JDBC 유형>`    |
-  | `Array(Array(...(<Type>)))`                | `<Type>` (가장 안쪽의 요소)                 | `<가장 안쪽 요소의 JDBC 유형>` |
-  | `Array(Tuple(...))`                        | `Tuple(...)` (전체 정의)                 | `OTHER`               |
-  | `Array(Enum8(...))` / `Array(Enum16(...))` | `Enum8(...)` / `Enum16(...)` (전체 정의) | `VARCHAR`             |
+  | ClickHouse 유형                              | `getBaseTypeName()`                  | `getBaseType()`    |
+  | ------------------------------------------ | ------------------------------------ | ------------------ |
+  | `Array(<기본 유형>)`                           | `<기본 타입>`                            | `<JDBC 원시 유형>`     |
+  | `Array(<Parameterized Type>(<N>))`         | `<매개변수화된 유형>(<N>)`                   | `<기본 타입의 JDBC 유형>` |
+  | `Array(Nullable(<Type>))`                  | `Nullable(<Type>)`                   | `<내부 유형의 JDBC 유형>` |
+  | `Array(LowCardinality(<Type>))`            | `LowCardinality(<Type>)`             | `<내부 유형의 JDBC 유형>` |
+  | `Array(Array(...(<Type>)))`                | `Array(...(<Type>))` (한 단계 안쪽의 배열)   | `ARRAY`            |
+  | `Array(Tuple(...))`                        | `Tuple(...)` (전체 정의)                 | `OTHER`            |
+  | `Array(Enum8(...))` / `Array(Enum16(...))` | `Enum8(...)` / `Enum16(...)` (전체 정의) | `VARCHAR`          |
 
   위 규칙에 대한 참고 사항:
 
-  * 래퍼 타입(`Nullable`, `LowCardinality`)은 `getBaseTypeName()`에서는 유지되지만, `getBaseType()`은 내부 타입의 JDBC 코드로 해석됩니다.
-  * 메타데이터에서는 중첩 배열이 평탄화됩니다. `getBaseTypeName()`은 바로 아래 하위 요소가 아니라 가장 안쪽의 비배열 요소 타입을 반환합니다.
-  * 매개변수화된 타입(`FixedString(N)`, 전체 `Enum`/`Tuple` 정의)은 `getBaseTypeName()`에서 해당 매개변수를 유지합니다.
+  * 래퍼 타입(`Nullable`, `LowCardinality`)은 `getBaseTypeName()`에서는 그대로 유지되지만, `getBaseType()`은 내부 타입의 JDBC 코드로 변환됩니다.
+  * 중첩된 배열은 메타데이터에서 평탄화되지 않습니다. `getBaseTypeName()`은 바로 아래 자식 타입, 즉 다음 배열 수준을 반환하고, `getBaseType()`은 `ARRAY`를 반환합니다. `getResultSet()`의 `VALUE` 컬럼도 동일한 타입이므로, 다음 수준을 읽으려면 해당 컬럼에서 `getArray()`를 호출하십시오.
+    이전 동작을 사용하려면 드라이버 속성 `jdbc_multi_dimensional_array_element_type=false`를 설정하십시오. 이 경우 `getBaseTypeName()`과 `getBaseType()`은 각 배열 수준에서 배열이 아닌 가장 안쪽 타입을 반환합니다(`Array(Array(Int32))`의 경우 `Int32` 및 `INTEGER`). `getResultSet()`의 `VALUE` 컬럼 메타데이터는 이 속성과 관계없이 항상 다음 배열 수준을 보고합니다.
+  * 매개변수화된 타입(`FixedString(N)`, 전체 `Enum`/`Tuple` 정의)은 `getBaseTypeName()`에서 매개변수가 그대로 유지됩니다.
 
   **예시:**
 
@@ -428,8 +481,8 @@ import WideTableWrapper from "/snippets/ko/components/WideTableWrapper/WideTable
   | Array(Nullable(String))                                                    | Nullable(String)                                                    | VARCHAR         |
   | Array(LowCardinality(String))                                              | LowCardinality(String)                                              | VARCHAR         |
   | Array(LowCardinality(Nullable(String)))                                    | LowCardinality(Nullable(String))                                    | VARCHAR         |
-  | Array(Array(Int32))                                                        | Int32                                                               | INTEGER         |
-  | Array(Array(Array(String)))                                                | String                                                              | VARCHAR         |
+  | Array(Array(Int32))                                                        | Array(Int32)                                                        | ARRAY           |
+  | Array(Array(Array(String)))                                                | Array(Array(String))                                                | ARRAY           |
   | Array(Tuple(name String, val Int32))                                       | Tuple(name String, val Int32)                                       | OTHER           |
   | Array(Enum8(&#39;alpha&#39; = 1, &#39;beta&#39; = 2, &#39;gamma&#39; = 3)) | Enum8(&#39;alpha&#39; = 1, &#39;beta&#39; = 2, &#39;gamma&#39; = 3) | VARCHAR         |
 
@@ -647,25 +700,25 @@ import WideTableWrapper from "/snippets/ko/components/WideTableWrapper/WideTable
   | ----------------------- | -------- | --------------------- |
   | UUID                    | OTHER    | java.util.UUID        |
   | IPv4                    | OTHER    | java.net.Inet4Address |
-  | IPv6                    | OTHER    | java.net.Inet6Address |
-  | JSON                    | OTHER    | java.lang.String      |
+  | IPv6                    | OTHER    | java.net.InetAddress  |
+  | JSON                    | OTHER    | java.util.Map         |
   | AggregateFunction       | OTHER    | (이진 표현)               |
   | SimpleAggregateFunction | (래핑된 타입) | (래핑된 클래스)             |
 
   * `UUID`는 JDBC 표준 유형이 아닙니다. 하지만 JDK에 포함되어 있습니다. 기본적으로 `getObject()` 메서드는 `java.util.UUID`를 반환합니다.
   * `UUID`는 `getObject(columnIndex, String.class)` 메서드로 `String`으로 읽고 쓸 수 있습니다.
-  * `IPv4` 및 `IPv6`는 JDBC 표준 타입이 아닙니다. 하지만 JDK에는 포함되어 있습니다. 기본적으로 `getObject()` 메서드는 `java.net.Inet4Address`와 `java.net.Inet6Address`를 반환합니다.
+  * `IPv4` 및 `IPv6`는 JDBC 표준 타입이 아닙니다. 하지만 JDK에는 포함되어 있습니다. 기본적으로 `getObject()` 메서드는 `java.net.Inet4Address`와 `java.net.Inet6Address`를 반환합니다. IPv4 매핑 `IPv6` 값(`::ffff:a.b.c.d`)은 `java.net.Inet4Address`로 반환됩니다. 이 때문에 `ResultSetMetaData#getColumnClassName`은 `IPv6`에 대해 `java.net.InetAddress`를 반환합니다.
   * `getObject(columnIndex, String.class)` 메서드를 사용하면 `IPv4`와 `IPv6`를 `String`으로 읽고 쓸 수 있습니다.
 
   **JSON 타입**
 
-  JSON 타입은 기본적으로 `Map<String, Object>`에 매핑되며, 키는 JSON 객체의 키이고 값은 JSON 객체의 값입니다.
-  예시:
+  기본적으로 `getObject()`는 `JSON` 값을 `Map<String, Object>`로 반환합니다. 이 맵은 평탄한(flat) 구조입니다. 즉, 각 키는 JSON 객체 내 값의 경로이며, 중첩된 객체가 중첩된 맵으로 변환되지 않습니다. 객체 배열은 이러한 평탄한 맵의 `List`로 반환됩니다.
+  예를 들면 다음과 같습니다.
 
   ```json
   {
       "key1": "value1",
-      "key2": ["value2", "value3"]
+      "key2": ["value2", "value3"],
       "key3": {
           "key4": "value4",
           "key5": "value5"
@@ -673,32 +726,33 @@ import WideTableWrapper from "/snippets/ko/components/WideTableWrapper/WideTable
   }
   ```
 
-  다음과 같이 매핑됩니다:
+  다음과 같이 반환됩니다:
 
   ```java
   Map<String, Object> map = new HashMap<>();
   map.put("key1", "value1");
   map.put("key2", Arrays.asList("value2", "value3"));
-  map.put("key3", new HashMap<String, Object>() {{
-      put("key4", "value4");
-      put("key5", "value5");
-  }});
+  map.put("key3.key4", "value4");
+  map.put("key3.key5", "value5");
   ```
 
-  연결(connection) 속성에 서버 설정 `jdbc_read_json_as_string=true`을 전달하면 JSON을 문자열(String)로 더 편리하게 읽을 수 있습니다.
-  이 설정을 사용하면 드라이버가 JSON 값을 문자열로 반환하므로 원하는 JSON 라이브러리로 파싱할 수 있습니다.
+  `JSON` 값을 `String`으로 읽으려면(예: JSON 라이브러리로 파싱하려는 경우) 연결 속성에서 서버 설정 `output_format_binary_write_json_as_string=1`을 지정하십시오(속성 `clickhouse_setting_output_format_binary_write_json_as_string`).
+  그러면 `getString()`과 `getObject()`가 값의 JSON 텍스트를 반환합니다. 예시: `{"key1":"value1","key2":["value2","value3"],"key3":{"key4":"value4","key5":"value5"}}`.
+  이 설정은 설정 프로파일(Settings Profile)이나 `SETTINGS` 절에만 지정하지 말고 연결 속성 또는 URL에 지정하십시오. 드라이버는 이 속성을 사용하여 컬럼을 읽으며, 이 속성이 없으면 오류 없이 결과(result)에 행이 없거나 잘못된 값이 반환될 수 있습니다 ([#3585](https://github.com/ClickHouse/clickhouse-java/issues/3585)).
+  `readonly=1` 프로필이 적용된 사용자는 이 설정을 변경할 수 없습니다(연결 속성(Connection Properties)의 **읽기 전용 프로필(Readonly Profiles)** 참조).
+  이 설정을 사용하더라도 `ResultSetMetaData#getColumnClassName`은 `JSON` 열(column)에 대해 `java.lang.Object`를 반환합니다.
 
   ```java
   Properties properties = new Properties();
   properties.setProperty(
                   ClientConfigProperties.serverSetting(ServerSettings.OUTPUT_FORMAT_BINARY_WRITE_JSON_AS_STRING),
                   "1");
-  try (Connection conn = DriverManager.getConnection(url, properties)) {
-       try (ResultSet rs = stmt.executeQuery("SELECT * FROM test_json ORDER BY order")) {
-          while (rs.next()) {
-              String json = rs.getString("json");
-              // ...
-          }
+  try (Connection conn = DriverManager.getConnection(url, properties);
+       Statement stmt = conn.createStatement();
+       ResultSet rs = stmt.executeQuery("SELECT * FROM test_json ORDER BY order")) {
+      while (rs.next()) {
+          String json = rs.getString("json");
+          // ...
       }
   }
   ```
@@ -711,6 +765,55 @@ import WideTableWrapper from "/snippets/ko/components/WideTableWrapper/WideTable
   properties.put(ClientConfigProperties.serverSetting("output_format_json_quote_64bit_floats"), "0");
   properties.put(ClientConfigProperties.serverSetting("output_format_json_quote_decimals"), "0");
   ```
+
+  ### PreparedStatement 내부 구성 요소 {#preparedstatement-internals}
+
+  `PreparedStatement`가 매개변수 값을 전송하는 방식은 SQL 문과 연결 속성 `beta.row_binary_for_simple_insert`에 따라 달라집니다:
+
+  * 드라이버는 다음 조건을 모두 충족하는 경우에만 값을 SQL 텍스트에 포함하지 않고 `RowBinary` 포맷으로 전송합니다.
+    * `beta.row_binary_for_simple_insert`가 `true`로 설정되어 있습니다(기본값은 `false`).
+    * SQL 문이 `VALUES` 목록이 하나뿐인 `INSERT INTO ... VALUES` 형식이고, 목록의 모든 값이 `?`입니다. 예를 들어 `INSERT INTO t VALUES (?, ?)` 또는 `INSERT INTO t (c1, c2) VALUES (?, ?)`와 같은 형식입니다.
+    * 대상이 테이블 함수(`INSERT INTO FUNCTION ...`)가 아니라 드라이버가 SQL 문에서 식별할 수 있는 테이블입니다.
+  * 그 외의 모든 경우에는 드라이버가 클라이언트 측에서 값을 SQL 텍스트에 직접 넣은 후, 해당 SQL 텍스트를 서버로 전송합니다.
+    여기에는 모든 `SELECT`와 모든 `INSERT INTO ... SELECT`, 그리고 `VALUES` 목록에 리터럴(Literal), 함수 또는 표현식이 포함된 `INSERT`(`VALUES (1, ?)`, `VALUES (now(), ?)`, `VALUES (? + 1)`)와 `VALUES` 목록이 2개 이상인 `INSERT`가 해당됩니다.
+
+  `executeBatch()`에도 동일한 규칙이 적용됩니다.
+
+  두 방식은 `String` 값을 서로 다르게 처리합니다:
+
+  * `RowBinary` writer는 테이블의 컬럼 타입을 알고 있으며, `String`을 다른 타입으로 변환하지 않습니다. 버전 `0.12.0`부터는 `setString()`, `setNString()` 및 `setObject()` 메서드로 전달된 `null`이 아닌 `String`을 `String`, `FixedString`, `Enum8`, `Enum16`, `JSON`, `Dynamic` 또는 `Variant` 컬럼(`Nullable`, `LowCardinality`, `SimpleAggregateFunction` 내부 포함)에만 허용합니다. 그 밖의 타입 컬럼과 `AggregateFunction` 컬럼에서는 setter가 SQL state `22000`인 `SQLException`을 발생시킵니다(날짜 또는 시간 대상 SQL 타입을 지정한 `setObject()` 메서드는 대상 타입을 먼저 검사한 뒤 자체 `SQLException`을 발생시킵니다). 값은 해당 Java 타입에 맞는 setter로 바인딩하십시오. 예를 들어 `setInt()`, `setLong()`, `setBigDecimal()`을 사용하거나, `BigInteger` 또는 `UUID`와 함께 `setObject()`를 사용하십시오.
+  * SQL 텍스트에서는 드라이버가 컬럼 타입을 알지 못합니다. 드라이버는 `String`을 인용 부호로 감싼 리터럴(Literal)로 전송하며, 서버가 자체 규칙에 따라 이를 컬럼 타입으로 변환합니다.
+
+  ### 쿼리의 Decimal 및 Float64 값 {#decimal-and-float64-values-in-queries}
+
+  SQL 텍스트([PreparedStatement 내부 구성 요소](#preparedstatement-internals))에서 `setBigDecimal()`과 `setObject()`는 `BigDecimal`을 `BigDecimal.toString()`으로 변환하여 따옴표 없이 기록합니다(예: `123.45` 또는 `1E+20`).
+  ClickHouse는 따옴표로 감싸지 않은 숫자 중 소수점이나 지수가 있거나 64비트에 들어가지 않는 숫자를 `Float64`(유효 숫자 15–17자리)로 읽습니다.
+  따라서 `WHERE col_decimal < ?`와 같은 조건은 고정밀 `Decimal` 컬럼에 대해 잘못된 결과를 반환할 수 있습니다. 반면 `INSERT INTO ... VALUES (?, ?)`에서 값 전체에 해당하는 `?`는 전체 정밀도를 유지합니다.
+
+  정밀도를 유지하려면 `setString()`으로 값을 설정한 다음 컬럼 타입으로 CAST하십시오. 이렇게 하면 표현식은 `SELECT`와 산술 연산에서도 `Decimal` 타입을 유지합니다:
+
+  ```java
+  public List<BigDecimal> findBelowThreshold(Connection conn, BigDecimal threshold) throws SQLException {
+      String sql = "SELECT col_decimal FROM test_table WHERE col_decimal < CAST(? AS Decimal(38, 10))";
+      List<BigDecimal> results = new ArrayList<>();
+      try (PreparedStatement ps = conn.prepareStatement(sql)) {
+          // toPlainString() prevents scientific notation (for example 1E+20)
+          ps.setString(1, threshold.toPlainString());
+          try (ResultSet rs = ps.executeQuery()) {
+              while (rs.next()) {
+                  results.add(rs.getBigDecimal(1));
+              }
+          }
+      }
+      return results;
+  }
+  ```
+
+  * `toDecimal64(?, S)`, `toDecimal128(?, S)`, `toDecimal256(?, S)`도 사용할 수 있지만, `setString()`과 함께 사용할 때만 동작합니다.
+  * CAST를 사용하지 않으면 문자열 값은 `WHERE col_decimal < ?`처럼 `Decimal` 컬럼과 비교할 때만 동작합니다. `? + 1`, `abs(?)`, `SELECT ?`에서는 값이 `String`으로 처리됩니다.
+  * client-v2에서는 `{threshold:Decimal(38, 10)}`처럼 타입이 지정된 [쿼리 매개변수(query parameter)](/ko/integrations/language-clients/java/client#querystring-sqlquery-mapltstring-object-queryparams-querysettings-settings)를 사용하면 전체 정밀도가 유지됩니다.
+
+  `Float64` 컬럼에서 `ResultSet#getString`을 호출하면 `Double.toString(double)`이 사용됩니다. 따라서 반환되는 텍스트가 서버에서 출력하는 텍스트와 다를 수 있습니다. 예를 들어 `0.0001`은 `1.0E-4`로, `10000000`은 `1.0E7`로 표시됩니다.
 
   ### 날짜, 시간 및 시간대 처리 {#handling-dates-times-and-timezones}
 
@@ -762,6 +865,55 @@ import WideTableWrapper from "/snippets/ko/components/WideTableWrapper/WideTable
   }
   ```
 
+  ### 끝까지 읽기 전에 `ResultSet` 닫기 {#closing-a-resultset-before-the-end}
+
+  애플리케이션이 모든 행(rows)을 읽기 전에 `ResultSet`을 닫으면, 드라이버는 풀이 HTTP 연결을 다시 사용할 수 있도록 나머지 응답을 끝까지 읽어서 폐기합니다. `Statement#close()`도 마찬가지입니다. 서버는 쿼리를 중단하지 않고 전체 결과(result)를 전송합니다. 따라서 결과(result)가 크면 `close()`가 전체 쿼리를 실행하는 것만큼 오래 걸릴 수 있습니다.
+
+  간단히 요약하면 다음과 같습니다.
+
+  * 애플리케이션에 일부 행(rows)만 필요하다면 쿼리에 `LIMIT`을 추가하십시오.
+  * 연결 속성 `jdbc_use_max_result_rows=true`를 설정한 상태에서 `Statement#setMaxRows`를 사용하십시오. 그러면 드라이버가 [`max_result_rows`](/ko/reference/settings/session-settings/max-result#max_result_rows)를 `result_overflow_mode = 'break'`와 함께 전송합니다. 이 속성이 없으면 `setMaxRows`는 `ResultSet`의 행만 제한하며, `close()`는 전체 결과(result)를 읽습니다.
+  * `Statement#setQueryTimeout(seconds)`를 사용하십시오. 드라이버가 [`max_execution_time`](/ko/reference/settings/session-settings/max-execution#max_execution_time)을 전송합니다(`async=true`인 경우는 제외).
+  * 실행 중인 쿼리를 중지하려면 `ResultSet`이 닫히는 동안 `Statement#cancel()`을 호출하십시오. 드라이버가 쿼리 ID(query ID)와 함께 [`KILL QUERY`](/ko/reference/statements/kill#kill-query)를 전송하면 서버가 쿼리를 중지합니다:
+
+  ```java
+  try (Statement stmt = conn.createStatement();
+       ResultSet rs = stmt.executeQuery("SELECT * FROM events")) {
+      while (rs.next()) {
+          // process row data
+          if (noMoreRowsNeeded()) {
+              CompletableFuture<Void> cancel = CompletableFuture.runAsync(() -> {
+                  try {
+                      stmt.cancel();
+                  } catch (SQLException e) {
+                      throw new CompletionException(e);
+                  }
+              });
+              rs.close(); // reads the rest of the response until the server stops the query
+              cancel.join();
+              break;
+          }
+      }
+  }
+  ```
+
+  `cancel()`은 `ResultSet#close()`보다 먼저 호출하지 말고 `ResultSet#close()`와 동시에 호출하며, `cancel()`이 반환될 때까지 `Statement`를 열어 두십시오. `Statement#close()`가 시작된 후에는 `cancel()`이 아무런 동작도 하지 않습니다. `clickhouse_setting_wait_end_of_query=1`을 사용하면 서버는 첫 번째 행(First row)을 전송하기 전에 전체 결과(result)를 생성하므로, `cancel()`을 호출해도 `close()`에 걸리는 시간이 줄어들지 않습니다. 애플리케이션이 데이터를 읽지 않는 동안 서버는 다음 데이터를 쓸 수 있을 때까지 대기하며, 이 쓰기(write)가 끝난 후에야 쿼리를 중단할 수 있습니다. 이 경우 `close()` 전에 호출한 `cancel()`은 최대 `http_send_timeout`(기본값 30초)만큼 대기하며, 이어서 `close()`는 `SQLException`을 발생시키며 실패합니다.
+
+  `cancel()`은 풀의 별도 연결을 하나 더 사용합니다. `KILL QUERY`는 해당 명령을 수신한 서버에서만 쿼리를 중지합니다. 로드 밸런서가 연결을 여러 서버로 분산하는 경우 연결 속성 `jdbc_cluster_name`을 설정하십시오. 그러면 `cancel()`이 `KILL QUERY ON CLUSTER`를 전송합니다.
+
+  ### `WITH TOTALS`를 사용하는 쿼리 {#with-totals}
+
+  `ResultSet`에는 `GROUP BY ... WITH TOTALS` 쿼리의 합계 행이 포함되지 않습니다. `ResultSet`은 바이너리 형식(기본값은 `RowBinaryWithNamesAndTypes`) 또는 `JSONEachRow`(`jdbc_json_parser_factory`와 함께 사용하는 `format=JSONEachRow`)만 읽으며, 서버는 이러한 포맷에서는 합계 행을 기록하지 않습니다. 따라서 `ResultSet`에는 그룹 행만 포함되고, 드라이버는 오류를 발생시키지 않으며, `getMoreResults()`는 `false`를 반환합니다.
+
+  SQL에 `FORMAT` 절을 지정해도 합계 행은 반환되지 않습니다. ClickHouse 26.8 이상에서는 이 절 대신 드라이버의 포맷이 사용됩니다. 이 절이 응답 포맷을 결정하는 것은 이전 버전의 서버이거나 `format=`(빈 값)을 지정한 경우뿐입니다. 이때 `ResultSet`이 읽을 수 없는 포맷(예: `JSON` 또는 `TabSeparated`)을 지정하면 `executeQuery()`가 `SQLException`을 발생시키며 실패합니다.
+
+  합계를 구하려면 다음과 같이 합니다:
+
+  * `WITH TOTALS`를 `WITH ROLLUP`(키가 하나인 경우) 또는 `GROUPING SETS ((key1, key2), ())`로 대체하십시오. 그러면 합계가 `ResultSet`의 일반 행인 총합계 행으로 결과(result)에 포함됩니다. 이 행의 키 열(Key Columns)에는 해당 유형의 기본값(예: `0`)이 들어가므로, `grouping(...)`을 함께 조회하여 해당 행을 찾으십시오. 기본 설정에서 이 값은 그룹 행에서는 `0`이고, 총합계 행에서는 `0`이 아닙니다.
+  * 또는 `conn.unwrap(ConnectionImpl.class).getClient()`로 클라이언트를 가져온 다음, 합계 행이 포함된 포맷으로 응답을 읽으십시오.
+
+  [합계 읽기](/ko/integrations/language-clients/java/client#reading-totals)에서 각각의 예시와 함께 총합계 행과 합계 행의 차이점(`ORDER BY`, `LIMIT`, `HAVING`)을 확인할 수 있습니다.
+
   ## 삽입 {#insert}
 
   ```java showLineNumbers
@@ -773,6 +925,64 @@ import WideTableWrapper from "/snippets/ko/components/WideTableWrapper/WideTable
       ps.executeBatch(); // stream everything on-hand into ClickHouse
   }
   ```
+
+  ## JSONEachRow 결과 집합 {#jsoneachrow}
+
+  <Note>
+    `JSONEachRow` 결과 집합은 베타 단계이며, 향후 릴리스에서 동작이 변경될 수 있습니다.
+  </Note>
+
+  기본적으로 드라이버는 결과(result)를 `RowBinaryWithNamesAndTypes` 포맷으로 읽습니다. 클라이언트의 `JSONEachRowFormatReader`를 사용하면 `JSONEachRow` 포맷으로도 읽을 수 있습니다([JSONEachRow 읽기](/ko/integrations/language-clients/java/client#reading-jsoneachrow) 참조). 예를 들어 다음과 같은 경우에 사용하세요.
+
+  * 코드에서 JDBC API만 사용하며, `getObject(...)`로 `JSON`, `Map`, `Array` 또는 `Tuple` 컬럼을 Jackson 또는 Gson의 `Map` 및 `List` 객체로 가져오는 경우
+  * 애플리케이션에서 `ObjectMapper` 또는 `Gson`을 사용하여 이러한 값을 자체 클래스로 변환하는 경우([활용 사례](/ko/integrations/language-clients/java/client#jsoneachrow-use-cases) 참조)
+
+  ### JSONEachRow 설정 {#jsoneachrow-setup}
+
+  드라이버에는 JSON 라이브러리가 포함되어 있지 않습니다. 드라이버는 `JsonParserFactory` 인터페이스와 클라이언트용 팩토리 2개(`JacksonJsonParserFactory`, `GsonJsonParserFactory`)만 제공합니다. 사용할 팩토리에 맞는 JSON 라이브러리를 애플리케이션에 추가하십시오.
+
+  * Maven 또는 Gradle을 사용하는 경우 `com.fasterxml.jackson.core:jackson-databind`(`jackson-core`와 `jackson-annotations`가 함께 포함됩니다) 또는 `com.google.code.gson:gson`을 추가하십시오. 의존성 선언과 최신 버전은 해당 라이브러리의 공식 리포지토리에서 확인하십시오: [Jackson databind 2.x](https://github.com/FasterXML/jackson-databind/tree/2.x) 또는 [Gson](https://github.com/google/gson). 팩토리에 필요한 버전은 클라이언트 문서에서 확인할 수 있습니다([리더 설정](/ko/integrations/language-clients/java/client#jsoneachrow-setup) 참조).
+  * SQL 도구 등에서 드라이버 jar를 classpath에 직접 추가하는 경우에는 일반적으로 `all` jar를 사용합니다. 이 jar(및 빌드 산출물 `clickhouse-jdbc-all`)에는 Jackson 클래스와 Gson 클래스가 포함되어 있지 않습니다. 동일한 Jackson 버전의 `jackson-databind`, `jackson-core`, `jackson-annotations` jar를 추가하거나 `gson` jar를 추가하십시오. 버전 `0.11.3` 이하에서는 `all` jar를 사용하면 Gson이 classpath에 있더라도 `GsonJsonParserFactory`가 `NoClassDefFoundError`를 발생시키며 실패합니다. 이 경우 `JacksonJsonParserFactory`를 사용하거나, `all` classifier가 없는 `clickhouse-jdbc`를 사용하십시오.
+
+  그런 다음 연결 속성 2개를 설정하십시오:
+
+  * `jdbc_json_parser_factory` (`DriverProperties.JSON_PARSER_FACTORY`): `JsonParserFactory`의 전체 클래스 이름입니다. `com.clickhouse.client.api.data_formats.JacksonJsonParserFactory`, `com.clickhouse.client.api.data_formats.GsonJsonParserFactory` 또는 직접 작성한 클래스를 지정할 수 있습니다. 직접 작성한 클래스는 public이어야 하며(중첩된 클래스는 `static`이어야 함), 인수가 없는 public 생성자가 있어야 합니다. 드라이버는 연결을 생성할 때 클래스를 로드하므로, 팩토리 라이브러리가 클래스패스에 없으면 `DriverManager.getConnection(...)`이 실패합니다. 이 속성을 지정하지 않으면 `JSONEachRow` 결과(result)를 처리할 때 `SQLException`이 발생하며 실패합니다.
+  * `format` (`ClientConfigProperties.INPUT_OUTPUT_FORMAT`): `JSONEachRow`.
+
+  ```java
+  Properties properties = new Properties();
+  properties.setProperty("user", "default");
+  properties.setProperty("password", getPassword());
+  properties.setProperty(DriverProperties.JSON_PARSER_FACTORY.getKey(), JacksonJsonParserFactory.class.getName());
+  properties.setProperty(ClientConfigProperties.INPUT_OUTPUT_FORMAT.getKey(), "JSONEachRow");
+  // Jackson reads a Decimal number as Double: get Decimal values as strings
+  properties.setProperty(ClientConfigProperties.serverSetting("output_format_json_quote_decimals"), "1");
+
+  try (Connection conn = DriverManager.getConnection("jdbc:ch:http://localhost:8123/", properties);
+       Statement stmt = conn.createStatement();
+       ResultSet rs = stmt.executeQuery("SELECT id, price, payload FROM orders")) {
+      while (rs.next()) {
+          long id = rs.getLong("id");
+          BigDecimal price = rs.getBigDecimal("price");
+          Object payload = rs.getObject("payload"); // Map of the parser
+      }
+  }
+  ```
+
+  ### 값 {#jsoneachrow-values}
+
+  클라이언트와 마찬가지로 파서가 각 값의 Java 클래스를 결정합니다([숫자](/ko/integrations/language-clients/java/client#jsoneachrow-numbers) 참조):
+
+  * `JacksonJsonParserFactory`를 사용하면 소수부가 있는 `Decimal` 값은 `Double`로 변환되며, 기본 서버 설정(server settings)에서도 오류 없이 정밀도가 손실될 수 있습니다. 정확한 값이 필요하면 위 코드처럼 `clickhouse_setting_output_format_json_quote_decimals=1`을 설정하거나, `GsonJsonParserFactory`를 사용하거나, `DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS`를 활성화하는 팩토리를 사용하십시오. `output_format_json_quote_decimals=1`을 설정하면 `Decimal` 값은 문자열이 됩니다. 이때 `getBigDecimal(...)`은 정확한 값을 반환하고, `getObject(...)`는 `String`을 반환하며, `getDouble(...)`은 실패합니다. `json_disable_number_quoting`은 `output_format_json_quote_decimals`를 다시 `0`으로 되돌리므로 함께 설정하지 마십시오.
+  * 25.8 이전 버전의 ClickHouse는 64비트 정수(integer)를 문자열로 출력합니다. 숫자로 받으려면 `clickhouse_setting_output_format_json_quote_64bit_integers=0`을 설정하십시오.
+  * `getObject(...)`는 각 값을 드라이버가 첫 번째 행(First row)을 기준으로 판단한 타입의 Java 클래스로 변환합니다. `ResultSetMetaData`도 서버의 컬럼 타입이 아니라 이 타입을 반환합니다. 따라서 이후 행에서 `SQLException`이 발생할 수 있습니다. 예를 들어 Jackson을 사용할 때 `UInt64` 컬럼의 첫 번째 행 값이 `1`이고 이후 행 값이 `3000000000`이면 실패합니다. 첫 번째 값이 `null`이면 이후 값은 문자열이 됩니다. 숫자는 `getBigDecimal(...)` 또는 `getString(...)`으로 읽으십시오. `getLong(...)`과 `getInt(...)`는 범위를 검사하지 않으므로, `UInt64` 값 `18446744073709551615`에 `getLong(...)`을 사용하면 `-1`이 반환됩니다.
+  * 기본적으로 서버는 `nan`과 `inf`를 JSON `null`로 출력합니다. 이 경우 `getObject(...)`는 `null`을 반환하고, `getDouble(...)`은 `0.0`을 반환하며 `wasNull()`은 `true`가 됩니다([제한 사항](/ko/integrations/language-clients/java/client#jsoneachrow-limitations) 참조).
+  * JSON 배열은 `List`로 반환됩니다. `getArray(...)`는 실패하므로 `getObject(...)`로 읽으십시오.
+  * 날짜 및 시간 값은 문자열로 반환됩니다. `getTimestamp(...)`는 실패하므로 `getString(...)`으로 읽으십시오.
+
+  ### 예시 {#jsoneachrow-example}
+
+  [jdbc-v2-json-processors](https://github.com/ClickHouse/clickhouse-java/tree/main/examples/jdbc-v2-json-processors) ([`JdbcV2JsonProcessorsExample.java`](https://github.com/ClickHouse/clickhouse-java/blob/main/examples/jdbc-v2-json-processors/src/main/java/com/clickhouse/examples/jdbc_v2/json_processors/JdbcV2JsonProcessorsExample.java)) 예시는 `JSON` 열(column) `payload`가 있는 테이블을 생성하고 행(rows)을 삽입합니다. 그런 다음 `JacksonJsonParserFactory`, `GsonJsonParserFactory`, 그리고 각 팩토리의 하위 클래스를 사용하여 테이블을 총 네 번 읽습니다. 하위 클래스는 라이브러리 설정을 변경하고 `payload`를 `Payload` 클래스로 변환합니다. 이 하위 클래스들은 중첩된 클래스이므로 `jdbc_json_parser_factory`에 지정하는 전체 이름은 `package.Outer$Inner` 형식이 됩니다. 또한 `public static`으로 선언되어 있으므로 드라이버가 인스턴스를 생성할 수 있습니다. 이 예시를 실행하려면 JDK 17과 리포지토리에서 빌드한 드라이버가 필요합니다(해당 README의 &quot;Requirements&quot; 참조).
 
   ## 관측성 및 모니터링 {#jdbc-v2-o11y}
 
@@ -861,6 +1071,8 @@ import WideTableWrapper from "/snippets/ko/components/WideTableWrapper/WideTable
   ### 로깅 {#logging}
 
   드라이버는 로깅에 [slf4j](https://www.slf4j.org/)를 사용하며, `classpath`에서 사용 가능한 첫 번째 구현체를 사용합니다.
+  드라이버는 HTTP wire 로그를 절대 기록하지 않습니다. [HTTP wire 로그](/ko/integrations/java#http-wire-logs)를 참조하십시오.
+  드라이버는 `TRACE`를 포함한 어떤 수준에서도 SQL, 매개변수 값, 자격 증명 또는 기타 애플리케이션 데이터를 로그로 기록하지 않습니다. 클라이언트는 요청이 실패하면 쿼리 ID(Query IDs)와 서버 주소를 로그로 기록합니다. 로거와 권장 로그 수준은 [클라이언트와 드라이버가 기록하는 로그](/ko/integrations/java#what-the-client-logs) 및 [안전한 로깅 구성](/ko/integrations/java#safe-logging-configuration)을 참조하십시오.
 
   ### 대용량 삽입 시 JDBC 타임아웃 해결 {#resolving-jdbc-timeout-on-large-inserts}
 
@@ -944,7 +1156,7 @@ import WideTableWrapper from "/snippets/ko/components/WideTableWrapper/WideTable
   예시:
 
   ```java
-  String url = "jdbc:ch://my-server:8443/default?" +
+  String url = "jdbc:ch:https://my-server:8443/default?" +
               "jdbc_ignore_unsupported_values=true&" +
               "socket_rcvbuf=800000";
 
@@ -952,7 +1164,7 @@ import WideTableWrapper from "/snippets/ko/components/WideTableWrapper/WideTable
   properties.setProperty("socket_rcvbuf", "900000");
   try (Connection conn = DriverManager.getConnection(url, properties)) {
       // Connection will use socket_rcvbuf=800000 and jdbc_ignore_unsupported_values=true
-      // Endpoints: my-server:8443 protocol: http (not secure)
+      // Endpoints: my-server:8443 protocol: https
       // Database: default
   }
   ```
@@ -992,7 +1204,7 @@ import WideTableWrapper from "/snippets/ko/components/WideTableWrapper/WideTable
   | String            | ✅        | VARCHAR      | java.lang.String | VARCHAR      | java.lang.String |
   | FixedString       | ✅        | VARCHAR      | java.lang.String | VARCHAR      | java.lang.String |
 
-  * 두 버전 모두에서 `FixedString`은 그대로 읽습니다. 예를 들어 `'John'`의 `FixedString(10)`은 `'John\0\0\0\0\0\0\0\0\0'`으로 읽습니다.
+  * `FixedString` 텍스트는 버전에 따라 다르게 처리됩니다. V1은 이를 그대로 읽으며, V2의 `getString(...)`과 `getObject(...)`(`String`을 반환하는 경우)는 끝에 있는 `\0` 패딩과 마지막의 불완전한 멀티바이트 문자를 제거합니다. 예를 들어 `'John'`의 `FixedString(10)`은 V1에서는 `'John\0\0\0\0\0\0'`으로, V2에서는 `'John'`으로 읽습니다. V2에서 `getBytes(...)`는 `N`바이트 전체를 반환합니다.
   * `PreparedStatement#setBytes`를 사용하면 `unhex('<hex_string>')`로 변환된 후 `String`으로 읽습니다.
   * 문자열은 UTF-8 인코딩으로 저장됩니다.
 
@@ -1055,17 +1267,18 @@ import WideTableWrapper from "/snippets/ko/components/WideTableWrapper/WideTable
 
   | ClickHouse 데이터 타입       | V1 호환 여부 | JDBC 유형 (V2) | Java 클래스 (V2)         | JDBC 유형 (V1) | Java 클래스 (V1)         |
   | ----------------------- | -------- | ------------ | --------------------- | ------------ | --------------------- |
-  | JSON                    | ❌        | OTHER        | java.lang.String      | 지원되지 않음      | 지원되지 않음               |
+  | JSON                    | ❌        | OTHER        | java.util.Map         | 지원되지 않음      | 지원되지 않음               |
   | AggregateFunction       | ✅        | OTHER        | (이진 표현)               | OTHER        | (이진 표현)               |
   | SimpleAggregateFunction | ✅        | (래핑된 타입)     | (래핑된 클래스)             | (래핑된 타입)     | (래핑된 클래스)             |
   | UUID                    | ✅        | OTHER        | java.util.UUID        | VARCHAR      | java.util.UUID        |
   | IPv4                    | ✅        | OTHER        | java.net.Inet4Address | VARCHAR      | java.net.Inet4Address |
-  | IPv6                    | ✅        | OTHER        | java.net.Inet6Address | VARCHAR      | java.net.Inet6Address |
+  | IPv6                    | ❌        | OTHER        | java.net.InetAddress  | VARCHAR      | java.net.Inet6Address |
   | Dynamic                 | ❌        | OTHER        | java.Object           | 지원되지 않음      | 지원되지 않음               |
   | Variant                 | ❌        | OTHER        | java.Object           | 지원되지 않음      | 지원되지 않음               |
 
   * V1은 `UUID`에 `VARCHAR`를 사용하지만, 항상 `java.util.UUID` 객체를 반환합니다. V2는 `UUID`를 `OTHER`로 매핑해 이 문제를 해결하고, `java.util.UUID` 객체를 반환합니다.
   * V1은 `IPv4` 및 `IPv6`에 `VARCHAR`를 사용하지만, 반환값은 항상 `java.net.Inet4Address` 및 `java.net.Inet6Address` 객체입니다. V2는 `IPv4` 및 `IPv6`를 `OTHER`로 매핑해 이 문제를 해결했으며, `java.net.Inet4Address` 및 `java.net.Inet6Address` 객체를 반환합니다.
+  * V2는 IPv4 매핑 `IPv6` 값(`::ffff:a.b.c.d`)을 `java.net.Inet4Address`로 반환하는 반면, V1은 이를 `java.net.Inet6Address`로 반환합니다. 항상 `java.net.Inet6Address`로 받으려면 `getObject(columnIndex, Inet6Address.class)`를 사용하세요.
   * `Dynamic` 및 `Variant`는 V2에서 새로 도입된 타입입니다. V1에서는 지원되지 않습니다.
   * `JSON`은 `Dynamic` 타입을 기반으로 합니다. 따라서 V2에서만 지원됩니다.
   * IPv4 및 IPv6 값은 `getBytes(columnIndex)` 메서드를 사용해 `byte[]`로 읽을 수 있습니다. 그러나 이러한 타입에는 전용 클래스를 사용하는 것이 좋습니다.

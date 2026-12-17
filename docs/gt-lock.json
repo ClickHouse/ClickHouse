@@ -7,44 +7,44 @@
       "versionId": "2451d786d09d5a3e9c72dfd0ad749662dacf8618c750eeed3c4c6bdea1347e23",
       "translations": {
         "zh": {
-          "updatedAt": "2026-12-17T19:43:29.806Z",
+          "updatedAt": "2026-12-17T19:49:19.276Z",
           "fileName": "docs.json",
-          "postProcessHash": "26ba9b550b0c3bb69a67d1ac30160ca8a8993f7756ad371416c1bc66a523d613"
+          "postProcessHash": "484d5b19c4dc649252b427199091dcc3146adb5832e470c15b8cf05a9a60fe10"
         },
         "fr": {
-          "updatedAt": "2026-12-17T19:43:29.966Z",
+          "updatedAt": "2026-12-17T19:49:19.433Z",
           "fileName": "docs.json",
-          "postProcessHash": "26ba9b550b0c3bb69a67d1ac30160ca8a8993f7756ad371416c1bc66a523d613"
+          "postProcessHash": "484d5b19c4dc649252b427199091dcc3146adb5832e470c15b8cf05a9a60fe10"
         },
         "es": {
-          "updatedAt": "2026-12-17T19:43:29.359Z",
+          "updatedAt": "2026-12-17T19:49:18.834Z",
           "fileName": "docs.json",
-          "postProcessHash": "26ba9b550b0c3bb69a67d1ac30160ca8a8993f7756ad371416c1bc66a523d613"
+          "postProcessHash": "484d5b19c4dc649252b427199091dcc3146adb5832e470c15b8cf05a9a60fe10"
         },
         "ja": {
-          "updatedAt": "2026-12-17T19:43:29.472Z",
+          "updatedAt": "2026-12-17T19:49:18.933Z",
           "fileName": "docs.json",
-          "postProcessHash": "26ba9b550b0c3bb69a67d1ac30160ca8a8993f7756ad371416c1bc66a523d613"
+          "postProcessHash": "484d5b19c4dc649252b427199091dcc3146adb5832e470c15b8cf05a9a60fe10"
         },
         "pt-BR": {
-          "updatedAt": "2026-12-17T19:43:29.643Z",
+          "updatedAt": "2026-12-17T19:49:19.105Z",
           "fileName": "docs.json",
-          "postProcessHash": "26ba9b550b0c3bb69a67d1ac30160ca8a8993f7756ad371416c1bc66a523d613"
+          "postProcessHash": "484d5b19c4dc649252b427199091dcc3146adb5832e470c15b8cf05a9a60fe10"
         },
         "ru": {
-          "updatedAt": "2026-12-17T19:43:29.725Z",
+          "updatedAt": "2026-12-17T19:49:19.191Z",
           "fileName": "docs.json",
-          "postProcessHash": "26ba9b550b0c3bb69a67d1ac30160ca8a8993f7756ad371416c1bc66a523d613"
+          "postProcessHash": "484d5b19c4dc649252b427199091dcc3146adb5832e470c15b8cf05a9a60fe10"
         },
         "ko": {
-          "updatedAt": "2026-12-17T19:43:29.561Z",
+          "updatedAt": "2026-12-17T19:49:19.020Z",
           "fileName": "docs.json",
-          "postProcessHash": "26ba9b550b0c3bb69a67d1ac30160ca8a8993f7756ad371416c1bc66a523d613"
+          "postProcessHash": "484d5b19c4dc649252b427199091dcc3146adb5832e470c15b8cf05a9a60fe10"
         },
         "ar": {
-          "updatedAt": "2026-12-17T19:43:29.885Z",
+          "updatedAt": "2026-12-17T19:49:19.354Z",
           "fileName": "docs.json",
-          "postProcessHash": "26ba9b550b0c3bb69a67d1ac30160ca8a8993f7756ad371416c1bc66a523d613"
+          "postProcessHash": "484d5b19c4dc649252b427199091dcc3146adb5832e470c15b8cf05a9a60fe10"
         }
       },
       "fileName": "docs.json"
@@ -41116,47 +41116,47 @@
     },
     {
       "fileId": "68ba1b5188088096294b3b116b0236c64140e7423bf7ca3fa95701b526e07709",
-      "versionId": "1aa73d6efbe1875f4ecd23b65232c23d9e2d5cdf7b86fcf52b7e2e54354b3f4d",
+      "versionId": "a4b59606efc5890ac4febf5a833205d27057c73782b519e0c3f0ab3005957c92",
       "translations": {
-        "ru": {
-          "updatedAt": "2026-11-25T16:59:38.931Z",
-          "fileName": "ru/integrations/language-clients/java/client.mdx",
-          "postProcessHash": "9be67952935629284114d82ef1908688ed847a3dbaf5f89bf8466a737dd117aa"
-        },
-        "zh": {
-          "updatedAt": "2026-11-25T16:59:39.286Z",
-          "fileName": "zh/integrations/language-clients/java/client.mdx",
-          "postProcessHash": "9685ca2952bfd53ae020eb169781bdcdd6a92776848b0ae0d0316698845324e3"
-        },
-        "ja": {
-          "updatedAt": "2026-11-25T16:59:39.723Z",
-          "fileName": "ja/integrations/language-clients/java/client.mdx",
-          "postProcessHash": "6919ac626eff5c7bed3f64ddaf1c3276bc21a9e5b3f1c2646e79c097ea353761"
-        },
         "pt-BR": {
-          "updatedAt": "2026-11-25T16:59:39.736Z",
+          "updatedAt": "2026-12-17T19:49:21.105Z",
           "fileName": "pt-BR/integrations/language-clients/java/client.mdx",
-          "postProcessHash": "da906bb391005371c40b0bc7dd9f1aeb952ea8612adf32e9913c0a055569a319"
-        },
-        "ar": {
-          "updatedAt": "2026-11-25T16:59:39.750Z",
-          "fileName": "ar/integrations/language-clients/java/client.mdx",
-          "postProcessHash": "6ea5eed8d110e12cd317f5d9d12f86046350f2871a317c968bd660d3fcc61e32"
-        },
-        "ko": {
-          "updatedAt": "2026-11-25T16:59:39.782Z",
-          "fileName": "ko/integrations/language-clients/java/client.mdx",
-          "postProcessHash": "99f084901d5dee330a550fd3a264e63047257503c54cb27c5960a0617192bf87"
-        },
-        "es": {
-          "updatedAt": "2026-11-25T16:59:39.816Z",
-          "fileName": "es/integrations/language-clients/java/client.mdx",
-          "postProcessHash": "3b371cefe0984334228c22a8686a71c56bbe4bef692080911e62d9f40403da18"
+          "postProcessHash": "e65d174135198967c8dd404c816f7427d9c5849ad4012a4543357c0a1c404b89"
         },
         "fr": {
-          "updatedAt": "2026-11-25T16:59:39.822Z",
+          "updatedAt": "2026-12-17T19:49:21.106Z",
           "fileName": "fr/integrations/language-clients/java/client.mdx",
-          "postProcessHash": "3b74cc09b165c22702ef11f53caac6f978d6b5839709599ca455f501825df841"
+          "postProcessHash": "45e1eca5bb826b90e0ba63a11eedfeb6a49fe2ba13da84066ba94408dff49af1"
+        },
+        "ja": {
+          "updatedAt": "2026-12-17T19:49:21.106Z",
+          "fileName": "ja/integrations/language-clients/java/client.mdx",
+          "postProcessHash": "391f9d9a799c90361d35732b838f31d048c7bd0d63e4f3bae0ac3521003b602a"
+        },
+        "ko": {
+          "updatedAt": "2026-12-17T19:49:21.107Z",
+          "fileName": "ko/integrations/language-clients/java/client.mdx",
+          "postProcessHash": "a48348febb9dfbcb331cf497dcd39b8bc46a574b529a017498479cdeb7ea6bbd"
+        },
+        "ru": {
+          "updatedAt": "2026-12-17T19:49:21.108Z",
+          "fileName": "ru/integrations/language-clients/java/client.mdx",
+          "postProcessHash": "282c0555ba8dcb280cbf1b28f40b7be60ffd002d07de4b112802832cd3f3a94c"
+        },
+        "es": {
+          "updatedAt": "2026-12-17T19:49:21.108Z",
+          "fileName": "es/integrations/language-clients/java/client.mdx",
+          "postProcessHash": "a61d2a7add9b1b4d79655f8fc7a1a5e9d268a6fcc06cac2737f6aed70d73adda"
+        },
+        "zh": {
+          "updatedAt": "2026-12-17T19:49:21.109Z",
+          "fileName": "zh/integrations/language-clients/java/client.mdx",
+          "postProcessHash": "4923c07da71c16531387d9292bd048df3454a14b43198ad74bfb8c0657f05f34"
+        },
+        "ar": {
+          "updatedAt": "2026-12-17T19:49:21.110Z",
+          "fileName": "ar/integrations/language-clients/java/client.mdx",
+          "postProcessHash": "9dea3f5757467cc598d06aa8895d8d5b2abd6a453853e748c11dc7080ea2de08"
         }
       },
       "fileName": "integrations/language-clients/java/client.mdx"
@@ -41211,95 +41211,94 @@
     },
     {
       "fileId": "2a89928ae0d98c162f181e8299f6189fd085786e0c0159926d7520a3e49ff1da",
-      "versionId": "7be9332324817faf90800ec8e72c85bc46e067f12db8a3aa870a0c7a15e53016",
+      "versionId": "5825fd9dbe195ebd9936171f104c54c6cc28cb09bb642e8c04a6900fb5493596",
       "translations": {
-        "es": {
-          "updatedAt": "2026-08-14T10:41:06.632Z",
-          "fileName": "es/integrations/language-clients/java/index.mdx",
-          "postProcessHash": "3de28a3303c240f1a40e19cb2df9c102f0910f74692e1ecb536f21eee2738987"
-        },
-        "ja": {
-          "updatedAt": "2026-08-14T10:41:06.633Z",
-          "fileName": "ja/integrations/language-clients/java/index.mdx",
-          "postProcessHash": "979cc9e55c74a15bfaaf36160d7492658b005561173c7a962cf808d4b72a1330"
-        },
-        "ko": {
-          "updatedAt": "2026-08-14T10:41:06.633Z",
-          "fileName": "ko/integrations/language-clients/java/index.mdx",
-          "postProcessHash": "71a9052468cb415e7c22ae418c8ce137901ac72be87eebc2a19a992a0f25299f"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-08-14T10:41:06.633Z",
-          "fileName": "pt-BR/integrations/language-clients/java/index.mdx",
-          "postProcessHash": "6d4f4c96d5bf8687d938df5c51373741d269a09e98a34c8876e848f3207c35b0"
-        },
-        "ru": {
-          "updatedAt": "2026-08-14T10:41:06.633Z",
-          "fileName": "ru/integrations/language-clients/java/index.mdx",
-          "postProcessHash": "792ce6e7f37b0912e94808bda42994cdfee9ca4379ac34983c0c061df0e89881"
-        },
-        "zh": {
-          "updatedAt": "2026-08-14T10:41:06.633Z",
-          "fileName": "zh/integrations/language-clients/java/index.mdx",
-          "postProcessHash": "0735960df4060bc57af8c69427a16e8098e989105d67992825d5d3e74a37d4ea"
-        },
         "ar": {
-          "updatedAt": "2026-08-14T10:41:06.633Z",
+          "updatedAt": "2026-12-17T19:49:21.104Z",
           "fileName": "ar/integrations/language-clients/java/index.mdx",
-          "postProcessHash": "561e4c3baf6c5f1e5a1cc4a2d104fbdb2aa66cf1a5fb1ded09fb3a4244ffa953"
+          "postProcessHash": "50b37065de7c5dc2ee99a79c09942a6748f4bfc2dc0afc6011321dfcbdbf0421"
         },
         "fr": {
-          "updatedAt": "2026-08-14T10:41:06.633Z",
+          "updatedAt": "2026-12-17T19:49:21.109Z",
           "fileName": "fr/integrations/language-clients/java/index.mdx",
-          "postProcessHash": "213ab8b4cfaa9eca750e318e9c962498eb732b95dad6419bdab3e066cf81c072"
+          "postProcessHash": "d83238847ca136d893a0ab4d31d55cedb2adb6817c56e525feed2214c8103ab1"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-17T19:49:21.109Z",
+          "fileName": "pt-BR/integrations/language-clients/java/index.mdx",
+          "postProcessHash": "b21710c6f2afea5d41fc54d6dc1733dcf6f00aed9e574a183b5fa1de67767b23"
+        },
+        "ja": {
+          "updatedAt": "2026-12-17T19:49:21.110Z",
+          "fileName": "ja/integrations/language-clients/java/index.mdx",
+          "postProcessHash": "d155cb874fa0494b44817d16e0bc8fd500b66afa625a4a035d63a377967219a1"
+        },
+        "es": {
+          "updatedAt": "2026-12-17T19:49:21.110Z",
+          "fileName": "es/integrations/language-clients/java/index.mdx",
+          "postProcessHash": "17b79dbb8c7805e862d86cbfa36042c8209cedad77ae1026bc3114d5a2970697"
+        },
+        "zh": {
+          "updatedAt": "2026-12-17T19:49:21.110Z",
+          "fileName": "zh/integrations/language-clients/java/index.mdx",
+          "postProcessHash": "711384a11e9655a335d23100cceaa0a4462ac79245d068f517868979c3b21ca7"
+        },
+        "ko": {
+          "updatedAt": "2026-12-17T19:49:21.110Z",
+          "fileName": "ko/integrations/language-clients/java/index.mdx",
+          "postProcessHash": "896a674e5721e5b6ef70dbd8a3398df5204dc9f9d38a9c9d26a28dc8ab0ff2eb"
+        },
+        "ru": {
+          "updatedAt": "2026-12-17T19:49:21.111Z",
+          "fileName": "ru/integrations/language-clients/java/index.mdx",
+          "postProcessHash": "1d55f4e20abbfe72aed81bd02a5f02fed248bd4e488f2345191443c9722be834"
         }
       },
-      "fileName": "integrations/language-clients/java/index.mdx",
-      "staged": false
+      "fileName": "integrations/language-clients/java/index.mdx"
     },
     {
       "fileId": "52b1100e32fdef17945c04d6f8495f8707dace586d3ebb22230fb324737e562a",
-      "versionId": "3fc36ce108369ec129bb56535ccef5c6e17a4115a627e8cae37d050f354d8a95",
+      "versionId": "c8d9225326a3cc9da1040e121867212b7b3ab7f7633002426d73a66452b2f8cd",
       "translations": {
-        "es": {
-          "updatedAt": "2026-11-17T19:23:08.052Z",
-          "fileName": "es/integrations/language-clients/java/jdbc.mdx",
-          "postProcessHash": "285c1cd7818cf8b516bbd62abc1b868eacd9881e5377af5fd757bfe4f196cf7e"
+        "pt-BR": {
+          "updatedAt": "2026-12-17T19:49:21.099Z",
+          "fileName": "pt-BR/integrations/language-clients/java/jdbc.mdx",
+          "postProcessHash": "a1a87f2b5a6940cc5a2a362f3c08e158297acebaa877032119ff557cb3dda7e7"
         },
         "ja": {
-          "updatedAt": "2026-11-17T19:23:08.053Z",
+          "updatedAt": "2026-12-17T19:49:21.100Z",
           "fileName": "ja/integrations/language-clients/java/jdbc.mdx",
-          "postProcessHash": "9ac0a865c4abe6a49c7a4db935bdb9e444f0f0cc6f897b884d7fe74339b2da9f"
-        },
-        "ko": {
-          "updatedAt": "2026-11-17T19:23:08.053Z",
-          "fileName": "ko/integrations/language-clients/java/jdbc.mdx",
-          "postProcessHash": "2ee521912c1d87010a1df84915f06fc5d93477632b1631b36b18c8935c5e0411"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-11-17T19:23:08.054Z",
-          "fileName": "pt-BR/integrations/language-clients/java/jdbc.mdx",
-          "postProcessHash": "17c38c9ac54e8ebdfaddd37b9350f25d6ec098814ce72423f05e32571ae0c959"
+          "postProcessHash": "d8d350138921e5c6c0bfb19601401c91bf99e70129683fb57b15d6aee380e88d"
         },
         "ru": {
-          "updatedAt": "2026-11-17T19:23:08.054Z",
+          "updatedAt": "2026-12-17T19:49:21.101Z",
           "fileName": "ru/integrations/language-clients/java/jdbc.mdx",
-          "postProcessHash": "cd5e8081e9c8f885cf1af6ea45441ed07ddd005c5e8f965cff9006031a8d5a76"
-        },
-        "zh": {
-          "updatedAt": "2026-11-17T19:23:08.055Z",
-          "fileName": "zh/integrations/language-clients/java/jdbc.mdx",
-          "postProcessHash": "3826cf31d1882ad7e3045599f840c49fa1ec3ce8a9ff44dace960370c72c89f5"
-        },
-        "ar": {
-          "updatedAt": "2026-11-17T19:23:08.055Z",
-          "fileName": "ar/integrations/language-clients/java/jdbc.mdx",
-          "postProcessHash": "858b606f3ddced75d59acd1ab6a4249addb291e00213310d2260cf3073a8789d"
+          "postProcessHash": "8d1870c2cdb67a6f4628c0cce3e9bf303b6600260a15c04c716083d5201055e6"
         },
         "fr": {
-          "updatedAt": "2026-11-17T19:23:08.056Z",
+          "updatedAt": "2026-12-17T19:49:21.101Z",
           "fileName": "fr/integrations/language-clients/java/jdbc.mdx",
-          "postProcessHash": "d8d8b931adc8817f0c7bff13174559af28928cac91221da1a453609a267cd42a"
+          "postProcessHash": "73fc145f45083d9e4790c7d748b3455f543d0311b53f294ea1af00a7483aaf96"
+        },
+        "ar": {
+          "updatedAt": "2026-12-17T19:49:21.102Z",
+          "fileName": "ar/integrations/language-clients/java/jdbc.mdx",
+          "postProcessHash": "092f75e045c6de25988ee5bd29221954b438407b28d36c3a3d64d5a81a215a78"
+        },
+        "es": {
+          "updatedAt": "2026-12-17T19:49:21.102Z",
+          "fileName": "es/integrations/language-clients/java/jdbc.mdx",
+          "postProcessHash": "0612b7ba9869ef92eedac1f8fe905ae5ee96ad6240bbb3196a2cbbf366ef9975"
+        },
+        "zh": {
+          "updatedAt": "2026-12-17T19:49:21.103Z",
+          "fileName": "zh/integrations/language-clients/java/jdbc.mdx",
+          "postProcessHash": "ee195dfd0d2d6fe323d8dfd7348c01d6f99ea7786513706f5786615942592e9a"
+        },
+        "ko": {
+          "updatedAt": "2026-12-17T19:49:21.104Z",
+          "fileName": "ko/integrations/language-clients/java/jdbc.mdx",
+          "postProcessHash": "df551b097037e73872c630c3bb6ca40a385687601d9857956aa1e56568bdbd70"
         }
       },
       "fileName": "integrations/language-clients/java/jdbc.mdx"
@@ -159840,6 +159839,53 @@
         }
       },
       "fileName": "clickstack/observability/features/apps/sdk.mdx"
+    },
+    {
+      "fileId": "0dbb6a3a78bbc4b173a6268e14faa88d83f887468711db6062de2b997c0768a2",
+      "versionId": "b982ae7eb71f69489fd342caeb2f0298859aacbe2c22753adf2cbbf7686fe5dc",
+      "translations": {
+        "ja": {
+          "updatedAt": "2026-12-17T19:49:21.102Z",
+          "fileName": "ja/integrations/language-clients/java/spring-io-integration.md",
+          "postProcessHash": "716c16e749d034528c24d1cb47fcf558e8af4ec01f516f4f7f8ecc40dbd417b1"
+        },
+        "ru": {
+          "updatedAt": "2026-12-17T19:49:21.103Z",
+          "fileName": "ru/integrations/language-clients/java/spring-io-integration.md",
+          "postProcessHash": "45c9c55bad4604f4e3e7b4a4308e410cff6e6da02ebe5aff9388b7a208ff6b0a"
+        },
+        "ko": {
+          "updatedAt": "2026-12-17T19:49:21.103Z",
+          "fileName": "ko/integrations/language-clients/java/spring-io-integration.md",
+          "postProcessHash": "07d0e5c4ccdab2cae3cddf55c5aa5f549db5bfab1dfbff0d4b3aa16b06cece00"
+        },
+        "es": {
+          "updatedAt": "2026-12-17T19:49:21.103Z",
+          "fileName": "es/integrations/language-clients/java/spring-io-integration.md",
+          "postProcessHash": "2b0386a89fa7f228e6edd5662cdc82b1c874580a65fc44617cd7f5db30c95c1a"
+        },
+        "fr": {
+          "updatedAt": "2026-12-17T19:49:21.104Z",
+          "fileName": "fr/integrations/language-clients/java/spring-io-integration.md",
+          "postProcessHash": "ef9f05e414755afb169675121c0aedbc2b8466d2010aeafd5c38851a78f80d4f"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-17T19:49:21.104Z",
+          "fileName": "pt-BR/integrations/language-clients/java/spring-io-integration.md",
+          "postProcessHash": "26f16cb8a112355bc8e538dc283ccf795ed9dc122ef961c6844b8cae65d50d6c"
+        },
+        "ar": {
+          "updatedAt": "2026-12-17T19:49:21.104Z",
+          "fileName": "ar/integrations/language-clients/java/spring-io-integration.md",
+          "postProcessHash": "08351c5311c482d92f8716a40ba874fe4ca36d5acb45109eff1beb7943ac0e7c"
+        },
+        "zh": {
+          "updatedAt": "2026-12-17T19:49:21.105Z",
+          "fileName": "zh/integrations/language-clients/java/spring-io-integration.md",
+          "postProcessHash": "b7738b8b293e9e6d15c5b6517670ace321e4fcf1b465a721648938ba402b11ac"
+        }
+      },
+      "fileName": "integrations/language-clients/java/spring-io-integration.md"
     }
   ]
 }
