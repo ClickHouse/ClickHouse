@@ -16,8 +16,10 @@
 #include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
+#include <Interpreters/InDepthNodeVisitor.h>
 #include <Interpreters/executeDDLQueryOnCluster.h>
 #include <Interpreters/misc.h>
+#include <Interpreters/RequiredSourceColumnsVisitor.h>
 #include <Interpreters/removeOnClusterClauseIfNeeded.h>
 #include <Parsers/ASTCreateSQLFunctionQuery.h>
 #include <Parsers/ASTFunction.h>
@@ -52,85 +54,107 @@ namespace ErrorCodes
 
 namespace
 {
-    /// Tables and dictionaries named in a filter, or in an ALIAS column or a SQL UDF it reads, are resolved against the reader's current database.
-    bool readsOtherObjects(
-        const IAST & ast,
-        const ColumnsDescription & columns,
-        const StorageID & table_id,
-        NameSet & followed_aliases,
-        NameSet & followed_functions,
-        const NameSet & parameters)
+    /// Finds a table or a dictionary that a filter reads, also through an ALIAS column or the body of a SQL UDF.
+    /// Their names are resolved against the reader's current database.
+    class ReadsOtherObjectsMatcher
     {
-        if (ast.as<ASTSubquery>() || ast.as<ASTSelectWithUnionQuery>() || ast.as<ASTSelectQuery>())
-            return true;
+    public:
+        struct Data
+        {
+            const ColumnsDescription & columns;
+            const StorageID & table_id;
+            /// Each ALIAS expression and each UDF body is visited at most once, so that a cycle among them cannot make this recurse forever.
+            NameSet & followed_aliases;
+            NameSet & followed_functions;
+            /// A parameter of a SQL UDF is bound to an expression of the caller, never to a table.
+            NameSet parameters = {};
+            bool found = false;
+        };
 
-        if (const auto * identifier = ast.as<ASTIdentifier>())
+        using Visitor = ConstInDepthNodeVisitor<ReadsOtherObjectsMatcher, /*top_to_bottom=*/ true, /*need_child_accept_data=*/ true>;
+
+        static bool needChildVisit(const ASTPtr &, const ASTPtr &, const Data & data) { return !data.found; }
+
+        static void visit(const ASTPtr & ast, Data & data)
+        {
+            if (ast->as<ASTSubquery>() || ast->as<ASTSelectWithUnionQuery>() || ast->as<ASTSelectQuery>())
+                data.found = true;
+            else if (const auto * identifier = ast->as<ASTIdentifier>())
+                visit(*identifier, data);
+            else if (const auto * function = ast->as<ASTFunction>())
+                visit(*function, data);
+        }
+
+    private:
+        static void visitNested(const ASTPtr & ast, Data & data, NameSet parameters)
+        {
+            Data nested{data.columns, data.table_id, data.followed_aliases, data.followed_functions, std::move(parameters)};
+            Visitor(nested).visit(ast);
+            data.found = nested.found;
+        }
+
+        static void visit(const ASTIdentifier & identifier, Data & data)
         {
             /// A column can be qualified with the table, or with the database and the table, and followed by a subcolumn.
-            const auto & parts = identifier->name_parts;
-            for (size_t qualifier = 0; qualifier < std::min<size_t>(parts.size(), 3); ++qualifier)
+            const auto & parts = identifier.name_parts;
+            for (size_t qualifier = 0; qualifier < std::min<size_t>(parts.size(), 3) && !data.found; ++qualifier)
             {
-                if ((qualifier == 1 && parts[0] != table_id.table_name)
-                    || (qualifier == 2 && (parts[0] != table_id.database_name || parts[1] != table_id.table_name)))
+                if ((qualifier == 1 && parts[0] != data.table_id.table_name)
+                    || (qualifier == 2 && (parts[0] != data.table_id.database_name || parts[1] != data.table_id.table_name)))
                     continue;
                 String name;
-                for (size_t i = qualifier; i < parts.size(); ++i)
+                for (size_t i = qualifier; i < parts.size() && !data.found; ++i)
                 {
                     name += (i == qualifier ? "" : ".") + parts[i];
-                    const auto * column = columns.tryGet(name);
+                    const auto * column = data.columns.tryGet(name);
                     if (column && column->default_desc.kind == ColumnDefaultKind::Alias && column->default_desc.expression
-                        && followed_aliases.insert(name).second
-                        && readsOtherObjects(*column->default_desc.expression, columns, table_id, followed_aliases, followed_functions, {}))
-                        return true;
+                        && data.followed_aliases.insert(name).second)
+                        visitNested(column->default_desc.expression, data, {});
                 }
             }
         }
 
-        if (const auto * function = ast.as<ASTFunction>())
+        static void visit(const ASTFunction & function, Data & data)
         {
-            const auto & name = function->name;
+            const auto & name = function.name;
             if (functionIsDictGet(name) || functionIsJoinGet(name) || name == "predictXGBoost" || name == "assignCentroid"
                 || name == "hasColumnInTable")
-                return true;
-
-            if (functionIsInOrGlobalInOperator(name) && function->arguments && function->arguments->children.size() == 2)
             {
-                const auto & rhs = function->arguments->children[1];
-                if (const auto * rhs_function = rhs->as<ASTFunction>();
-                    rhs_function && TableFunctionFactory::instance().isTableFunctionName(rhs_function->name))
-                    return true;
-                if (const auto * rhs_identifier = rhs->as<ASTIdentifier>();
-                    rhs_identifier && !columns.has(rhs_identifier->name()) && !parameters.contains(rhs_identifier->name()))
-                    return true;
+                data.found = true;
+                return;
             }
 
-            /// Each body is walked at most once, so that a cycle among them cannot make this recurse forever.
-            /// A parameter of a SQL UDF is bound to an expression of the caller, never to a table.
+            if (functionIsInOrGlobalInOperator(name) && function.arguments && function.arguments->children.size() == 2)
+            {
+                const auto & rhs = function.arguments->children[1];
+                const auto * rhs_function = rhs->as<ASTFunction>();
+                const auto * rhs_identifier = rhs->as<ASTIdentifier>();
+                if ((rhs_function && TableFunctionFactory::instance().isTableFunctionName(rhs_function->name))
+                    || (rhs_identifier && !data.columns.has(rhs_identifier->name()) && !data.parameters.contains(rhs_identifier->name())))
+                {
+                    data.found = true;
+                    return;
+                }
+            }
+
             const auto udf = UserDefinedSQLFunctionFactory::instance().tryGet(name);
             const auto * create_function = udf ? udf->as<ASTCreateSQLFunctionQuery>() : nullptr;
             const auto * lambda = create_function && create_function->function_core ? create_function->function_core->as<ASTFunction>() : nullptr;
-            if (lambda && isASTLambdaFunction(*lambda) && followed_functions.insert(name).second)
+            if (lambda && isASTLambdaFunction(*lambda) && data.followed_functions.insert(name).second)
             {
-                NameSet body_parameters;
-                for (const auto & parameter : lambda->arguments->children[0]->as<ASTFunction &>().arguments->children)
-                    if (const auto * parameter_identifier = parameter->as<ASTIdentifier>())
-                        body_parameters.insert(parameter_identifier->name());
-                if (readsOtherObjects(*lambda->arguments->children[1], columns, table_id, followed_aliases, followed_functions, body_parameters))
-                    return true;
+                const auto parameters = RequiredSourceColumnsMatcher::extractNamesFromLambda(*lambda);
+                visitNested(lambda->arguments->children[1], data, NameSet(parameters.begin(), parameters.end()));
             }
         }
+    };
 
-        for (const auto & child : ast.children)
-            if (child && readsOtherObjects(*child, columns, table_id, followed_aliases, followed_functions, parameters))
-                return true;
-        return false;
-    }
-
-    bool readsOtherObjects(const IAST & ast, const ColumnsDescription & columns, const StorageID & table_id)
+    bool readsOtherObjects(const ASTPtr & filter, const ColumnsDescription & columns, const StorageID & table_id)
     {
         NameSet followed_aliases;
         NameSet followed_functions;
-        return readsOtherObjects(ast, columns, table_id, followed_aliases, followed_functions, {});
+        ReadsOtherObjectsMatcher::Data data{columns, table_id, followed_aliases, followed_functions};
+        ReadsOtherObjectsMatcher::Visitor(data).visit(filter);
+        return data.found;
     }
 
     /// Nothing is disclosed about a table whose columns the user cannot see.
@@ -146,18 +170,34 @@ namespace
             || alias->isTargetTableGranted(context, AccessType::SELECT, "");
     }
 
-    /// A filter over stored columns only is checked without creating a deferred storage.
-    bool referencesOnlyDeclaredColumns(const IAST & ast, const ColumnsDescription & columns)
+    /// A filter that names only stored columns and calls no SQL UDF is checked without creating a deferred storage.
+    class OnlyDeclaredColumnsMatcher
     {
-        if (const auto * identifier = ast.as<ASTIdentifier>())
-            return columns.hasPhysical(identifier->name());
-        if (const auto * function = ast.as<ASTFunction>(); function && UserDefinedSQLFunctionFactory::instance().tryGet(function->name))
-            return false;
+    public:
+        struct Data
+        {
+            const ColumnsDescription & columns;
+            bool only_declared_columns = true;
+        };
 
-        for (const auto & child : ast.children)
-            if (child && !referencesOnlyDeclaredColumns(*child, columns))
-                return false;
-        return true;
+        using Visitor = ConstInDepthNodeVisitor<OnlyDeclaredColumnsMatcher, /*top_to_bottom=*/ true, /*need_child_accept_data=*/ true>;
+
+        static bool needChildVisit(const ASTPtr &, const ASTPtr &, const Data & data) { return data.only_declared_columns; }
+
+        static void visit(const ASTPtr & ast, Data & data)
+        {
+            if (const auto * identifier = ast->as<ASTIdentifier>(); identifier && !data.columns.hasPhysical(identifier->name()))
+                data.only_declared_columns = false;
+            else if (const auto * function = ast->as<ASTFunction>(); function && UserDefinedSQLFunctionFactory::instance().has(function->name))
+                data.only_declared_columns = false;
+        }
+    };
+
+    bool referencesOnlyDeclaredColumns(const ASTPtr & filter, const ColumnsDescription & columns)
+    {
+        OnlyDeclaredColumnsMatcher::Data data{columns};
+        OnlyDeclaredColumnsMatcher::Visitor(data).visit(filter);
+        return data.only_declared_columns;
     }
 
     void checkFilterResolves(const ASTPtr & filter, const StoragePtr & storage, const String & policy_name, const ContextPtr & context)
@@ -170,9 +210,9 @@ namespace
             {
                 const auto metadata = storage->getInMemoryMetadataPtr(context, false);
                 const auto & columns = metadata->getColumns();
-                if (columns.empty() || readsOtherObjects(*filter, columns, storage->getStorageID()))
+                if (columns.empty() || readsOtherObjects(filter, columns, storage->getStorageID()))
                     return;
-                if (referencesOnlyDeclaredColumns(*filter, columns))
+                if (referencesOnlyDeclaredColumns(filter, columns))
                     table_node = std::make_shared<TableNode>(std::make_shared<StorageDummy>(storage->getStorageID(), columns), context);
             }
 
@@ -188,7 +228,7 @@ namespace
                 storage->updateExternalDynamicMetadataIfExists(context);
                 auto metadata = storage->getInMemoryMetadataPtr(context, false);
                 const auto & columns = metadata->getColumns();
-                if (columns.empty() || readsOtherObjects(*filter, columns, storage->getStorageID()))
+                if (columns.empty() || readsOtherObjects(filter, columns, storage->getStorageID()))
                     return;
                 auto snapshot = storage->getStorageSnapshot(metadata, context);
                 table_node = std::make_shared<TableNode>(storage, std::move(lock), std::move(snapshot));
