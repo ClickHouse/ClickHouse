@@ -2,7 +2,7 @@
 # Tags: zookeeper, no-replicated-database, no-fasttest
 # zookeeper: `ON CLUSTER`.
 # no-replicated-database: `ON CLUSTER` is not supported in a `Replicated` database.
-# no-fasttest: creates a `Replicated` database.
+# no-fasttest: creates a `Replicated` database, uses S3.
 
 # Functions of a restored table definition are checked against the restoring user, also when the tables are
 # created without the user: by the hosts of `RESTORE ... ON CLUSTER`, or through the queue of a `Replicated` database.
@@ -15,7 +15,8 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 db=${CLICKHOUSE_DATABASE}
 user="user_${CLICKHOUSE_DATABASE}"
 backup="Disk('backups', '${CLICKHOUSE_TEST_UNIQUE_NAME}')"
-backup_udf="Disk('backups', '${CLICKHOUSE_TEST_UNIQUE_NAME}_udf')"
+s3_backup_udf="http://localhost:11111/test/backups/${CLICKHOUSE_TEST_UNIQUE_NAME}_udf"
+backup_udf="S3('$s3_backup_udf', 'test', 'testtest')"
 
 $CLICKHOUSE_CLIENT --allow_introspection_functions 1 -q "
     DROP USER IF EXISTS $user;
@@ -28,6 +29,7 @@ $CLICKHOUSE_CLIENT --allow_introspection_functions 1 -q "
     GRANT CREATE TABLE, SELECT, INSERT ON ${db}_repl.* TO $user;
     GRANT TABLE ENGINE ON MergeTree TO $user;
     GRANT READ ON DISK TO $user;
+    GRANT READ ON S3 TO $user;
     GRANT CLUSTER ON *.* TO $user;
 "
 $CLICKHOUSE_CLIENT -q "BACKUP TABLE $db.t TO $backup FORMAT Null"
@@ -35,8 +37,9 @@ $CLICKHOUSE_CLIENT -q "BACKUP TABLE $db.t TO $backup_udf FORMAT Null"
 $CLICKHOUSE_CLIENT -q "DROP TABLE $db.t SYNC"
 
 # A backup written by the user can call a SQL UDF in the definition: a stored definition has UDFs expanded.
-backups_dir=$($CLICKHOUSE_CLIENT -q "SELECT path FROM system.disks WHERE name = 'backups'")
-sed -i "s/ORDER BY demangle(s)/ORDER BY ${db}_demangle(s)/" "${backups_dir}${CLICKHOUSE_TEST_UNIQUE_NAME}_udf/metadata/${db}/t.sql"
+metadata="s3('$s3_backup_udf/metadata/$db/t.sql', 'test', 'testtest', 'RawBLOB')"
+definition=$($CLICKHOUSE_CLIENT -q "SELECT replaceOne(raw_blob, 'ORDER BY demangle(s)', 'ORDER BY ${db}_demangle(s)') FROM $metadata FORMAT TSVRaw")
+echo -n "$definition" | $CLICKHOUSE_CLIENT -q "INSERT INTO FUNCTION $metadata SETTINGS s3_truncate_on_insert = 1 FORMAT RawBLOB"
 
 function run()
 {
