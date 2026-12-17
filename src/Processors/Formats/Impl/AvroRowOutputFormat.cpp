@@ -68,12 +68,26 @@ private:
 
 bool OutputStreamWriteBufferAdapter::next(uint8_t ** data, size_t * len)
 {
+    /// The encoder asks for more space only when the previous span is full.
+    out.position() += reserved;
     out.nextIfAtEnd();
     *data = reinterpret_cast<uint8_t *>(out.position());
     *len = out.available();
-    out.position() += out.available();
-
+    reserved = *len;
     return true;
+}
+
+void OutputStreamWriteBufferAdapter::backup(size_t len)
+{
+    chassert(len <= reserved);
+    out.position() += reserved - len;
+    reserved = 0;
+}
+
+void OutputStreamWriteBufferAdapter::flush()
+{
+    out.position() += reserved;
+    reserved = 0;
 }
 
 namespace
