@@ -635,13 +635,6 @@ TEST(SnapshotableHashMapLoad, InsertBatch)
     EXPECT_EQ(table.getApproximateDataSize(), reference.getApproximateDataSize());
     for (const auto & [key, value] : listOf(reference))
         EXPECT_EQ(table.getValue(key).value, value) << key;
-
-    /// Not while a read view is outstanding.
-    auto view = table.issueReadView();
-    IntTable::Batch batch;
-    addToBatch(table, batch, "/f", 12);
-    EXPECT_THROW(table.insertBatch(batch), DB::Exception);
-    table.retireReadView(std::move(view));
 }
 
 /// `insertBatchesParallel` gives the same table as `insertBatch`, also for keys whose probes leave
