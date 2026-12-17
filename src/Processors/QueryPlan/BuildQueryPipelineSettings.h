@@ -23,6 +23,8 @@ struct IParameterLookup;
 using ParameterLookupPtr = std::shared_ptr<IParameterLookup>;
 struct IExchangeLookup;
 using ExchangeLookupPtr = std::shared_ptr<IExchangeLookup>;
+class IQueryConditionCacheSink;
+using QueryConditionCacheSinkPtr = std::shared_ptr<IQueryConditionCacheSink>;
 
 struct BuildQueryPipelineSettings
 {
@@ -42,6 +44,7 @@ struct BuildQueryPipelineSettings
     ExchangeLookupPtr exchange_lookup;
     /// The data that the tasks of this stage share on this worker (`IWorkerPayloadBuilder`). Null outside a distributed task.
     WorkerPayloadsPtr worker_payloads;
+    QueryConditionCacheSinkPtr query_condition_cache_sink; /// Set on stateless workers (a delta).
 
 
     size_t max_threads;
