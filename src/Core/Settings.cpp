@@ -11785,7 +11785,7 @@ Has no effect. No hash function currently requires this setting. It is kept so t
     DECLARE(Bool, enable_keyed_recursive_cte, false, R"(
 Enables the experimental `USING KEY` modifier of a recursive common table expression (`WITH RECURSIVE name USING KEY (columns) AS (...)`), which switches the recursion to keyed (semi-naive) evaluation.
 )", EXPERIMENTAL | FEATURE_GATE, \
-        {"27.1", false, false, "New setting gating the experimental `USING KEY` modifier of a recursive CTE."}) \
+        {"26.12", false, false, "New setting gating the experimental `USING KEY` modifier of a recursive CTE."}) \
     DECLARE(Bool, enable_ipcrypt, false, R"(
 Enable experimental IP address encryption functions (`ipcryptEncrypt`, `ipcryptDecrypt`, `ipcryptPrefixEncrypt`, `ipcryptPrefixDecrypt`).
 )", EXPERIMENTAL | FEATURE_GATE, \
