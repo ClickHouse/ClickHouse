@@ -1159,11 +1159,10 @@ void MemoryWorker::updateResidentMemoryThread()
             const auto purge_total_memory_threshold = static_cast<double>(memory_tracker_limit) * purge_total_memory_threshold_ratio;
             const auto purge_dirty_pages_threshold = static_cast<double>(memory_tracker_limit) * purge_dirty_pages_threshold_ratio;
 
-            /// Without a memory limit there is nothing to compare with.
-            const bool needs_purge = memory_tracker_limit > 0
-                && ((purge_total_memory_threshold_ratio > 0 && static_cast<double>(memory_usage.resident) > purge_total_memory_threshold)
-                    || (purge_dirty_pages_threshold_ratio > 0
-                        && static_cast<double>(pdirty_mib.getValue() * page_size) > purge_dirty_pages_threshold));
+            const bool needs_purge
+                = (purge_total_memory_threshold_ratio > 0 && static_cast<double>(memory_usage.resident) > purge_total_memory_threshold)
+                || (purge_dirty_pages_threshold_ratio > 0
+                    && static_cast<double>(pdirty_mib.getValue() * page_size) > purge_dirty_pages_threshold);
 
             auto current_decay_state = decay_state.load(std::memory_order_relaxed);
             if (needs_purge)
