@@ -193,8 +193,36 @@ do
     $CLICKHOUSE_CLIENT -q "INSERT INTO dst_dist SELECT arraySum(arrayMap(${CLICKHOUSE_DATABASE}_add_x, [x])) + (SELECT 0 AS ${CLICKHOUSE_DATABASE}_add_x) FROM src_dist SETTINGS parallel_distributed_insert_select = $mode, distributed_foreground_insert = 1; SELECT $mode, arraySort(groupArray(x)) FROM dst_local; TRUNCATE TABLE dst_local"
 done
 
+# A tuple column, a lambda alias and a database named like the source keep the parallel mode
+$CLICKHOUSE_CLIENT -q "
+    CREATE TABLE ms_local (x UInt64) ENGINE = Memory;
+    CREATE TABLE ms_dist AS ms_local ENGINE = Remote('127.0.0.1,127.0.0.1', currentDatabase(), ms_local);
+    CREATE TABLE ${CLICKHOUSE_DATABASE}_db_dist AS ms_local ENGINE = Remote('127.0.0.1,127.0.0.1', currentDatabase(), ms_local);
+    CREATE DATABASE ${CLICKHOUSE_DATABASE}_db_dist;
+    CREATE TABLE ${CLICKHOUSE_DATABASE}_db_dist.lookup (x UInt64) ENGINE = Memory;
+    CREATE FUNCTION ${CLICKHOUSE_DATABASE}_add_ms AS y -> y + ms_dist.x;
+    INSERT INTO ms_local VALUES (1), (2);
+    INSERT INTO ${CLICKHOUSE_DATABASE}_db_dist.lookup VALUES (1);
+"
+
+multi_queries=(
+    "SELECT multi_src_dist.* APPLY sum FROM multi_src_dist"
+    "WITH y -> y + 1 AS ${CLICKHOUSE_DATABASE}_add_ms SELECT * APPLY ${CLICKHOUSE_DATABASE}_add_ms FROM ms_dist"
+    "SELECT sum(x) FROM ${CLICKHOUSE_DATABASE}_db_dist WHERE x IN ${CLICKHOUSE_DATABASE}_db_dist.lookup"
+)
+
+for query in "${multi_queries[@]}"
+do
+    $CLICKHOUSE_CLIENT -q "INSERT INTO multi_dst_dist $query SETTINGS parallel_distributed_insert_select = 2, prefer_localhost_replica = 0, distributed_foreground_insert = 1; SELECT arraySort(groupArray(x)) FROM dst_local; TRUNCATE TABLE dst_local"
+done
+
 $CLICKHOUSE_CLIENT -q "
     DROP TABLE multi_dst_dist;
+    DROP TABLE ms_dist;
+    DROP TABLE ms_local;
+    DROP TABLE ${CLICKHOUSE_DATABASE}_db_dist;
+    DROP DATABASE ${CLICKHOUSE_DATABASE}_db_dist;
+    DROP FUNCTION ${CLICKHOUSE_DATABASE}_add_ms;
     DROP TABLE multi_src_dist;
     DROP TABLE multi_src_local;
     DROP FUNCTION ${CLICKHOUSE_DATABASE}_source_x;

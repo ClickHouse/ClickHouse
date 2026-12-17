@@ -1447,15 +1447,12 @@ struct SourceQualifierFinder
         if (parts.empty() || lambda_arguments.contains(parts[0]) || aliases.contains(parts[0]))
             return false;
 
-        /// A tuple column named like the source table, as in `src.x` for the field `x` of the column `src`.
-        if (min_extra_parts)
-        {
-            String full_name;
-            for (const auto & part : parts)
-                full_name += (full_name.empty() ? "" : ".") + part;
-            if (source_columns.hasColumnOrSubcolumn(GetColumnsOptions::All, full_name))
-                return false;
-        }
+        /// A tuple column named like the source table, as in `src.x` for the field `x` of the column `src`, or `src.*`.
+        String full_name;
+        for (const auto & part : parts)
+            full_name += (full_name.empty() ? "" : ".") + part;
+        if (source_columns.hasColumnOrSubcolumn(GetColumnsOptions::All, full_name))
+            return false;
 
         String prefix;
         for (size_t i = 0; i + min_extra_parts < parts.size(); ++i)
@@ -1517,7 +1514,7 @@ struct SourceQualifierFinder
         else if (const auto * apply = ast->as<ASTColumnsApplyTransformer>())
         {
             /// `APPLY f` keeps the function name out of the tree.
-            if (!apply->func_name.empty() && hasInFunctionBody(apply->func_name))
+            if (!apply->func_name.empty() && !aliases.contains(apply->func_name) && hasInFunctionBody(apply->func_name))
                 return true;
         }
         else if (const auto * function = ast->as<ASTFunction>())
@@ -1531,6 +1528,12 @@ struct SourceQualifierFinder
                             inner_lambda_arguments.insert(argument_identifier->name());
                 return find(function->arguments->children[1], inner_lambda_arguments);
             }
+
+            /// The right side of IN is a table, as in `x IN src.lookup` for the table `lookup` of the database `src`.
+            if (function->name.ends_with("in") || function->name.ends_with("In"))
+                if (function->arguments && function->arguments->children.size() == 2
+                    && function->arguments->children[1]->as<ASTIdentifier>())
+                    return find(function->arguments->children[0], lambda_arguments);
 
             /// A lambda alias, as in `WITH y -> y + 1 AS f`, is called before a function of the same name.
             if (!aliases.contains(function->name) && hasInFunctionBody(function->name))
