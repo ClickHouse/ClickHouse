@@ -340,12 +340,14 @@ DataTypePtr FunctionHasPhraseInTokenSequences::getReturnTypeImpl(const ColumnsWi
         {"phrase",
          static_cast<FunctionArgumentDescriptor::TypeValidator>(
              [](const IDataType & type) { return isArray(type) && isStringOrArrayOfStringType(type); }),
-         isColumnConst,
+         /// A lambda instead of `isColumnConst` itself: taking the address of a function gives it a CFI jump table,
+         /// which every call of the function in the binary then goes through.
+         [](const IColumn & column) { return isColumnConst(column); },
          "const Array(String)"}};
 
     validateFunctionArguments(*this, arguments, mandatory_args);
 
-    return std::make_shared<DataTypeNumber<UInt8>>();
+    return make_intrusive<DataTypeNumber<UInt8>>();
 }
 
 ColumnPtr FunctionHasPhraseInTokenSequences::executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const

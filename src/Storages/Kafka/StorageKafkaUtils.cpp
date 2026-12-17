@@ -1,7 +1,6 @@
 #include <Storages/Kafka/StorageKafkaUtils.h>
 
 
-#include <Access/DefinerDependencies.h>
 #include <Core/Settings.h>
 #include <Core/UUID.h>
 #include <DataTypes/DataTypeArray.h>
@@ -13,6 +12,7 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <Databases/DatabaseReplicatedHelpers.h>
 #include <Formats/FormatFactory.h>
+#include <IO/WriteHelpers.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/DDLTask.h>
 #include <Interpreters/evaluateConstantExpression.h>
@@ -23,7 +23,6 @@
 #include <Parsers/ASTSetQuery.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTSQLSecurity.h>
-#include <Storages/AlterCommands.h>
 #include <Storages/checkAndGetLiteralArgument.h>
 #include <Storages/IStorage.h>
 #include <Storages/Kafka/KafkaConfigLoader.h>
@@ -33,6 +32,7 @@
 #include <Storages/NamedCollectionsHelpers.h>
 #include <Storages/StorageFactory.h>
 #include <Storages/StorageMaterializedView.h>
+#include <Storages/StreamingSQLSecurity.h>
 #include <base/getFQDNOrHostName.h>
 #include <Poco/Util/AbstractConfiguration.h>
 #include <Common/CurrentMetrics.h>
@@ -61,13 +61,11 @@ namespace DB
 namespace Setting
 {
     extern const SettingsBool allow_kafka_offsets_storage_in_keeper;
-    extern const SettingsString format_schema_source;
     extern const SettingsBool kafka_disable_num_consumers_limit;
 }
 
 namespace KafkaSetting
 {
-    extern const KafkaSettingsString format_schema_source;
     extern const KafkaSettingsUInt64 input_format_allow_errors_num;
     extern const KafkaSettingsFloat input_format_allow_errors_ratio;
     extern const KafkaSettingsBool input_format_skip_unknown_fields;
@@ -98,7 +96,6 @@ namespace KafkaSetting
 namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
-    extern const int NOT_IMPLEMENTED;
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
     extern const int SUPPORT_IS_DISABLED;
 }
@@ -107,6 +104,36 @@ namespace ErrorCodes
 /// An absolute upper bound on `kafka_num_consumers`, enforced regardless of `kafka_disable_num_consumers_limit`.
 /// A single consumer can read any number of partitions, so no realistic setup ever needs this many.
 static constexpr UInt64 MAX_KAFKA_NUM_CONSUMERS = 10000;
+
+namespace
+{
+
+SecretArgumentsSpec kafkaSecretArguments()
+{
+    return {
+        /// Kafka(named_collection, kafka_sasl_password = '...'); the legacy positional form carries no
+        /// secret and makes the collection name optional, so a named argument can be the first one.
+        .secret_settings = Kafka::settingsToHide(),
+        .settings_as_arguments = true,
+        .custom = [](FunctionSecretArgumentsFinder & finder)
+        {
+            for (size_t i = 0; i < finder.function->arguments->size(); ++i)
+            {
+                const auto arg = finder.function->arguments->at(i)->getFunction();
+                if (!arg || arg->name() != "equals" || !arg->arguments || arg->arguments->size() != 2)
+                    continue;
+
+                String key;
+                if (FunctionSecretArgumentsFinder::tryGetStringFromArgument(*arg->arguments->at(0), &key)
+                    && KafkaConfigLoader::isSensitiveNamedCollectionKey(key))
+                    finder.markSecretArgument(i, /* argument_is_named= */ true);
+            }
+        },
+        .destination_keys = {"kafka_broker_list", "kafka.sasl.oauthbearer.token.endpoint.url"},
+    };
+}
+
+}
 
 void registerStorageKafka(StorageFactory & factory);
 void registerStorageKafka(StorageFactory & factory)
@@ -119,10 +146,11 @@ void registerStorageKafka(StorageFactory & factory)
 
         auto kafka_settings = std::make_unique<KafkaSettings>();
         String collection_name;
-        bool schema_from_named_collection = false;
+        String definer_key_from_named_collection;
         auto named_collection = tryGetNamedCollectionWithOverrides(
             args.engine_args,
             args.getLocalContext(),
+            kafkaSecretArguments(),
             /*throw_unknown_collection=*/ true,
             /*complex_args=*/ nullptr,
             &args.table_id,
@@ -137,11 +165,8 @@ void registerStorageKafka(StorageFactory & factory)
 
             kafka_settings->loadFromNamedCollection(named_collection);
             collection_name = assert_cast<const ASTIdentifier *>(args.engine_args[0].get())->name();
-            /// The schema in use is `format_schema` if set, else `kafka_schema`; a value in the table definition wins over the collection.
-            auto in_definition = [&](const String & key)
-            { return named_collection->isQueryOverridden(key) || (has_settings && args.storage_def->settings->changes.tryGet(key)); };
-            schema_from_named_collection = !in_definition("format_schema")
-                && (named_collection->has("format_schema") || (named_collection->has("kafka_schema") && !in_definition("kafka_schema")));
+            definer_key_from_named_collection = StreamingSQLSecurity::findKeyFromNamedCollection(
+                *named_collection, *args.storage_def, {"kafka_broker_list", "kafka_topic_list", "kafka_format"});
         }
 
         if (has_settings)
@@ -149,14 +174,11 @@ void registerStorageKafka(StorageFactory & factory)
             kafka_settings->loadFromQuery(*args.storage_def);
         }
 
-        /// Only a schema query runs as the definer. The consumer takes the source from the table or its collection, else from
-        /// the server's settings, and neither changes while the table is loaded.
-        const auto & schema_source = (*kafka_settings)[KafkaSetting::format_schema_source];
-        const String consumer_schema_source = schema_source.changed
-            ? schema_source.value
-            : args.getContext()->getGlobalContext()->getSettingsRef()[Setting::format_schema_source].value;
-        if (consumer_schema_source != FormatSettings::FORMAT_SCHEMA_SOURCE_QUERY)
-            schema_from_named_collection = false;
+        /// A schema query of `format_schema_source = 'query'` runs as the definer; block it when it comes from the collection.
+        if (definer_key_from_named_collection.empty() && named_collection)
+            definer_key_from_named_collection = StreamingSQLSecurity::findSchemaKeyFromNamedCollection(
+                *named_collection, *args.storage_def, "kafka_schema");
+        StreamingSQLSecurity::checkDefinerNotFromNamedCollection(args.query, args.mode, collection_name, definer_key_from_named_collection);
 
 // Check arguments and settings
 #define CHECK_KAFKA_STORAGE_ARGUMENT(ARG_NUM, PAR_NAME, EVAL, TYPE) \
@@ -236,11 +258,6 @@ void registerStorageKafka(StorageFactory & factory)
         /// The limit depends on the local CPU count, so a definition read back from metadata may have been
         /// accepted on a bigger server. Validate only a freshly introduced one, so existing tables stay loadable.
         const bool is_fresh_definition = isFreshDefinition(args.mode);
-
-        /// A stored definition stays loadable; its consumer just does not use the definer then.
-        if (args.query.sql_security)
-            StorageKafkaUtils::checkSQLSecurity(
-                args.query.sql_security->as<const ASTSQLSecurity &>(), schema_from_named_collection && is_fresh_definition, collection_name);
 
         if (is_fresh_definition
             && !args.getLocalContext()->getSettingsRef()[Setting::kafka_disable_num_consumers_limit] && num_consumers > max_consumers)
@@ -322,15 +339,10 @@ void registerStorageKafka(StorageFactory & factory)
                     "'kafka_partition_shard_num' and 'kafka_shard_count' are only supported with StorageKafka2 "
                     "(requires 'kafka_keeper_path' and 'kafka_replica_name' to be set)");
 
-            return std::make_shared<StorageKafka>(
-                args.table_id,
-                args.getContext(),
-                args.columns,
-                args.comment,
-                args.query.sql_security,
-                std::move(kafka_settings),
-                collection_name,
-                schema_from_named_collection);
+            auto storage = std::make_shared<StorageKafka>(
+                args.table_id, args.getContext(), args.columns, args.comment, std::move(kafka_settings), collection_name);
+            storage->setDefinerKeyFromNamedCollection(collection_name, definer_key_from_named_collection);
+            return storage;
         }
 
         if (isFreshDefinition(args.mode)
@@ -412,44 +424,21 @@ void registerStorageKafka(StorageFactory & factory)
         info.table_id.uuid = UUIDHelpers::Nil;
         (*kafka_settings)[KafkaSetting::kafka_replica_name].value = context->getMacros()->expand((*kafka_settings)[KafkaSetting::kafka_replica_name].value, info);
 
-        return std::make_shared<StorageKafka2>(
-            args.table_id,
-            args.getContext(),
-            args.columns,
-            args.comment,
-            args.query.sql_security,
-            std::move(kafka_settings),
-            collection_name,
-            schema_from_named_collection);
+        auto storage = std::make_shared<StorageKafka2>(
+            args.table_id, args.getContext(), args.columns, args.comment, std::move(kafka_settings), collection_name);
+        storage->setDefinerKeyFromNamedCollection(collection_name, definer_key_from_named_collection);
+        return storage;
     };
 
     factory.registerStorage(
         "Kafka",
         creator_fn,
-        SecretArgumentsSpec{
-            /// Kafka(named_collection, kafka_sasl_password = '...'); the legacy positional form carries no
-            /// secret and makes the collection name optional, so a named argument can be the first one.
-            .secret_settings = Kafka::settingsToHide(),
-            .settings_as_arguments = true,
-            .custom = [](FunctionSecretArgumentsFinder & finder)
-            {
-                for (size_t i = 0; i < finder.function->arguments->size(); ++i)
-                {
-                    const auto arg = finder.function->arguments->at(i)->getFunction();
-                    if (!arg || arg->name() != "equals" || !arg->arguments || arg->arguments->size() != 2)
-                        continue;
-
-                    String key;
-                    if (FunctionSecretArgumentsFinder::tryGetStringFromArgument(*arg->arguments->at(0), &key)
-                        && KafkaConfigLoader::isSensitiveNamedCollectionKey(key))
-                        finder.markSecretArgument(i, /* argument_is_named= */ true);
-                }
-            },
-        },
+        kafkaSecretArguments(),
         StorageFactory::StorageFeatures{
             .supports_settings = true,
-            .supports_sql_security = true,
+            .parses_background_data_as_definer = true,
             .source_access_type = AccessTypeObjects::Source::KAFKA,
+            .named_collection_argument = true,
             .has_builtin_setting_fn = KafkaSettings::hasBuiltin,
         },
         Documentation{
@@ -502,7 +491,7 @@ SETTINGS
     [kafka_compression_level = -1,]
     [kafka_partition_shard_num = '',]
     [kafka_shard_count = 0]
-[DEFINER = user SQL SECURITY DEFINER];
+[DEFINER = { user | CURRENT_USER }] [SQL SECURITY { DEFINER | INVOKER }];
 ```
 
 Required parameters:
@@ -522,7 +511,10 @@ Optional parameters:
 - `kafka_sasl_username` - SASL username for use with the `PLAIN` and `SASL-SCRAM-..` mechanisms.
 - `kafka_sasl_password` - SASL password for use with the `PLAIN` and `SASL-SCRAM-..` mechanisms.
 - `kafka_schema` — Parameter that must be used if the format requires a schema definition. For example, [Cap'n Proto](https://capnproto.org/) requires the path to the schema file and the name of the root `schema.capnp:Message` object.
-- `kafka_schema_registry_skip_bytes` — The number of bytes to skip from the beginning of each message when using schema registry with envelope headers (e.g., AWS Glue Schema Registry which includes a 19-byte envelope). Range: `[0, 255]`. Default: `0`.
+- `kafka_schema_registry_skip_bytes` - The number of bytes to skip at the beginning of each message before parsing it, to remove a schema registry header. Range: `[0, 255]`. Default: `0`.
+  - The AWS Glue Schema Registry header is 18 bytes: a version byte, a compression byte and a 16-byte schema version UUID.
+  - For uncompressed Protobuf records, the AWS Glue serializer also writes a message index after the header. The index takes one byte when it is below 128, so set `19` and use the `ProtobufSingle` format.
+  - Skipping does not fetch the schema or decompress the payload. Compressed AWS Glue records therefore cannot be parsed in their original format. The remaining bytes must be readable by `kafka_format` on their own.
 - `kafka_num_consumers` — The number of consumers per table. Specify more consumers if the throughput of one consumer is insufficient. The total number of consumers should not exceed the number of partitions in the topic, since only one consumer can be assigned per partition, and must not be greater than the number of physical cores on the server where ClickHouse is deployed. Default: `1`.
 - `kafka_max_block_size` — The maximum batch size (in messages) for poll. Default: [max_insert_block_size](/reference/settings/session-settings/max-insert#max_insert_block_size).
 - `kafka_skip_broken_messages` — Kafka message parser tolerance to schema-incompatible messages per block. If `kafka_skip_broken_messages = N` then the engine skips *N* Kafka messages that cannot be parsed (a message equals a row of data). Default: `0`.
@@ -553,11 +545,11 @@ Note: Kafka brokers must be configured with `broker.rack` and `replica.selector.
 - `kafka_partition_shard_num` — The current shard number for static partition-to-shard affinity. Must be between 1 and `kafka_shard_count` inclusive. Partitions are assigned by the formula `partition_id % kafka_shard_count == kafka_partition_shard_num - 1`. Supports macro expansion (e.g., `'{shard}'`). Must be used together with `kafka_shard_count`. Only supported with StorageKafka2 (requires `kafka_keeper_path` and `kafka_replica_name`). Default: `''` (disabled).
 - `kafka_shard_count` — Total number of shards participating in consumption. Used together with `kafka_partition_shard_num` to statically assign partitions. Must be used together with `kafka_partition_shard_num`. Only supported with StorageKafka2. Default: `0` (disabled).
 
-## SQL security {#sql-security}
+)DOCS_MD" + StreamingSQLSecurity::documentation("Kafka(...)") + R"DOCS_MD(### Schema query {#sql-security-schema-query}
 
 With [`format_schema_source`](/reference/settings/formats/format-schema#format_schema_source) set to `query`, the schema of a format like `Protobuf` or `CapnProto` comes from a query.
 That query runs on behalf of a user, and the background consumer that pushes messages to materialized views has none.
-`DEFINER` names the user that runs it:
+With `SQL SECURITY DEFINER`, the consumer runs it as the definer:
 
 ```sql
 CREATE TABLE queue (id Int64, name String)
@@ -572,14 +564,13 @@ SETTINGS kafka_broker_list = 'localhost:9092',
 DEFINER = alice SQL SECURITY DEFINER;
 ```
 
-- Only the schema query of the background consumer runs as the definer. Materialized views reading the table and `INSERT`s into it run as before.
 - A query run by a user, such as `INSERT` or a direct `SELECT`, runs the schema query as that user.
 - The definer needs `SELECT` on what the schema query reads. Naming another user requires the `SET DEFINER` privilege.
 - Qualify the tables of the schema query with their database: the consumer looks up a table without one in the server's default database.
 - To set the definer of an existing table, use `ALTER TABLE queue MODIFY SQL SECURITY DEFINER DEFINER = alice`. `MODIFY SQL SECURITY INVOKER` removes it.
 - A `format_schema` wins over a `kafka_schema`, and a value in the table definition wins over its named collection.
-- A definer is refused when the schema comes from the named collection and the consumer's `format_schema_source` is `query`. The consumer takes it from the table, its named collection or the server's `system_profile`, which defaults to `default_profile`. After the schema moves to the collection, the definer is not used once the table is loaded again.
-- `SQL SECURITY NONE` is not supported.
+- A definer is refused when the schema comes from the named collection, so that `ALTER NAMED COLLECTION` and a later change of the server's `format_schema_source` to `query` can't turn it into a query run as the definer. Set the schema in the table definition instead. A stored table whose schema moves to the collection loads but parses without a user, as with the source or the format from the collection (see above).
+- With `SQL SECURITY INVOKER` or without the clause, the consumer can't run the schema query.
 
 ## TLS and SASL with named collections {#kafka-tls-sasl-named-collections}
 
@@ -1192,6 +1183,12 @@ String validateBrokerList(const String & broker_list, const ContextPtr & context
     return boost::algorithm::join(canonical_brokers, ",");
 }
 
+void checkBrokerAddress(const RemoteHostFilter & remote_host_filter, const String & host, UInt16 port)
+{
+    /// The name of a host has no colon, so a host with a colon is an IPv6 address.
+    remote_host_filter.checkHostAndPort(host.contains(':') ? "[" + host + "]" : host, toString(port));
+}
+
 SettingsChanges createSettingsAdjustments(KafkaSettings & kafka_settings, const String & schema_name)
 {
     SettingsChanges result;
@@ -1228,54 +1225,6 @@ SettingsChanges createSettingsAdjustments(KafkaSettings & kafka_settings, const 
     return result;
 }
 
-void checkSQLSecurity(const ASTSQLSecurity & sql_security, bool schema_from_named_collection, const String & collection_name)
-{
-    if (sql_security.type == SQLSecurityType::NONE)
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "SQL SECURITY NONE is not supported by the Kafka engine");
-
-    if (sql_security.type == SQLSecurityType::DEFINER && schema_from_named_collection)
-        throw Exception(
-            ErrorCodes::BAD_ARGUMENTS,
-            "SQL SECURITY DEFINER cannot be used with a schema from the named collection `{}`: "
-            "set the schema in the table's SETTINGS, not in the named collection",
-            collection_name);
-}
-
-void checkAlterIsPossible(
-    const AlterCommands & commands, const String & storage_name, bool schema_from_named_collection, const String & collection_name)
-{
-    for (const auto & command : commands)
-    {
-        if (command.type == AlterCommand::MODIFY_SQL_SECURITY)
-            checkSQLSecurity(command.sql_security->as<const ASTSQLSecurity &>(), schema_from_named_collection, collection_name);
-        else if (!command.isCommentAlter())
-            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Alter of type '{}' is not supported by storage {}", command.type, storage_name);
-    }
-}
-
-void updateDefinerDependency(const StorageInMemoryMetadata & metadata, const StorageID & table_id)
-{
-    auto & instance = DefinerDependencies::instance();
-    if (metadata.sql_security_type == SQLSecurityType::DEFINER)
-        instance.addDependency(*metadata.definer, table_id);
-    else
-        instance.removeDependencies(table_id);
-}
-
-std::optional<FormatSettings> getBackgroundConsumerFormatSettings(
-    const StorageInMemoryMetadata & metadata, const ContextPtr & consumer_context, bool schema_from_named_collection)
-{
-    if (metadata.sql_security_type != SQLSecurityType::DEFINER || schema_from_named_collection)
-        return std::nullopt;
-
-    auto format_settings = getFormatSettings(consumer_context);
-    if (format_settings.schema.format_schema_source != FormatSettings::FORMAT_SCHEMA_SOURCE_QUERY)
-        return std::nullopt;
-
-    format_settings.schema.definer_context = metadata.getSQLSecurityOverriddenContext(consumer_context);
-    return format_settings;
-}
-
 bool checkDependencies(const StorageID & table_id, const ContextPtr & context)
 {
     return !DatabaseCatalog::instance().getReadyDependentViews(table_id, context).empty();
@@ -1285,20 +1234,20 @@ VirtualColumnsDescription createVirtuals(StreamingHandleErrorMode handle_error_m
 {
     VirtualColumnsDescription desc;
 
-    desc.addEphemeral("_topic", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Reader);
-    desc.addEphemeral("_key", std::make_shared<DataTypeString>(), "", VirtualsMaterializationPlace::Reader);
-    desc.addEphemeral("_offset", std::make_shared<DataTypeUInt64>(), "", VirtualsMaterializationPlace::Reader);
-    desc.addEphemeral("_partition", std::make_shared<DataTypeUInt64>(), "", VirtualsMaterializationPlace::Reader);
-    desc.addEphemeral("_timestamp", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeDateTime>()), "", VirtualsMaterializationPlace::Reader);
-    desc.addEphemeral("_timestamp_ms", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeDateTime64>(3)), "", VirtualsMaterializationPlace::Reader);
-    desc.addEphemeral("_headers.name", std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Reader);
-    desc.addEphemeral("_headers.value", std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Reader);
-    desc.addEphemeral("_table", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Reader);
+    desc.addEphemeral("_topic", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Reader);
+    desc.addEphemeral("_key", make_intrusive<DataTypeString>(), "", VirtualsMaterializationPlace::Reader);
+    desc.addEphemeral("_offset", make_intrusive<DataTypeUInt64>(), "", VirtualsMaterializationPlace::Reader);
+    desc.addEphemeral("_partition", make_intrusive<DataTypeUInt64>(), "", VirtualsMaterializationPlace::Reader);
+    desc.addEphemeral("_timestamp", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeDateTime>()), "", VirtualsMaterializationPlace::Reader);
+    desc.addEphemeral("_timestamp_ms", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeDateTime64>(3)), "", VirtualsMaterializationPlace::Reader);
+    desc.addEphemeral("_headers.name", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Reader);
+    desc.addEphemeral("_headers.value", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Reader);
+    desc.addEphemeral("_table", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Reader);
 
     if (handle_error_mode == StreamingHandleErrorMode::STREAM)
     {
-        desc.addEphemeral("_raw_message", std::make_shared<DataTypeString>(), "", VirtualsMaterializationPlace::Reader);
-        desc.addEphemeral("_error", std::make_shared<DataTypeString>(), "", VirtualsMaterializationPlace::Reader);
+        desc.addEphemeral("_raw_message", make_intrusive<DataTypeString>(), "", VirtualsMaterializationPlace::Reader);
+        desc.addEphemeral("_error", make_intrusive<DataTypeString>(), "", VirtualsMaterializationPlace::Reader);
     }
 
     return desc;
