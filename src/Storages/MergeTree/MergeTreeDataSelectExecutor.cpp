@@ -1232,8 +1232,7 @@ RangesInDataParts MergeTreeDataSelectExecutor::filterPartsByStatistics(
             if (it == estimates.end())
                 continue;
 
-            /// A column that the part does not hold is not taken for a subcolumn of another column named like it.
-            auto part_column = part.data_part->tryGetColumnForTable(column_name, metadata_columns);
+            auto part_column = part.data_part->tryGetColumn(column_name);
             if (!part_column || !metadata_type || !isRepresentationPreservingConversion(part_column->type.get(), metadata_type.get()))
                 estimates.erase(it);
         }
