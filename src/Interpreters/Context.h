@@ -719,6 +719,8 @@ protected:
     /// replicas (including the replicas of a `Distributed` shard) or a `-Cluster` storage: a replica cannot run them with its
     /// privileges. Plan-based local reads stay allowed.
     bool is_sql_security_overridden_body = false;
+    /// Lazily generated once for every query context when Bernoulli sampling uses seed zero.
+    mutable std::optional<UInt64> bernoulli_sample_seed;
     /// The value of `sql_security_view_isolation` that decides how the body of a `SQL SECURITY DEFINER` / `NONE` view is read:
     /// the one of its definer (or of the profile of a `NONE` view). It is kept apart from the settings on purpose: the settings
     /// of the body take the invoker's `compatibility`, which would change the value, and they are sent to other servers,
@@ -1701,6 +1703,10 @@ public:
     ContextMutablePtr getQueryContext() const;
     bool hasQueryContext() const { return !query_context.expired(); }
     bool isInternalSubquery() const;
+
+    UInt64 getBernoulliSampleSeed() const;
+    /// Whether `getBernoulliSampleSeed` has already drawn the seed, i.e. some read of this query sampled with a fresh random seed.
+    bool hasBernoulliSampleSeed() const;
 
     ContextMutablePtr getSessionContext() const;
     bool hasSessionContext() const { return !session_context.expired(); }
