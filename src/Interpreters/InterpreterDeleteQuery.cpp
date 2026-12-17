@@ -1,6 +1,7 @@
 #include <Interpreters/InterpreterDeleteQuery.h>
 #include <Interpreters/InterpreterFactory.h>
 #include <Interpreters/replaceLegacyToTime.h>
+#include <Functions/IFunction.h>
 #include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
 #include <Functions/UserDefined/UserDefinedSQLFunctionVisitor.h>
 
@@ -12,6 +13,7 @@
 #include <Interpreters/AddDefaultDatabaseVisitor.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
+#include <Interpreters/DDLTask.h>
 #include <Interpreters/FunctionNameNormalizer.h>
 #include <Interpreters/InterpreterAlterQuery.h>
 #include <Interpreters/InterpreterUpdateQuery.h>
@@ -182,7 +184,13 @@ BlockIO InterpreterDeleteQuery::execute()
         MutationsInterpreter::Settings mutation_settings(false);
         auto validation_context = Context::createCopy(getContext());
         validation_context->setAnalyzingBackgroundExpressions(true);
-        MutationsInterpreter(table, metadata_snapshot, mutation_commands, validation_context, mutation_settings).validate();
+        {
+            /// A replica replaying a mutation that an older version accepted does not repeat this check.
+            std::optional<CheckNullableArgumentsOnEmptyBlock> check_arguments;
+            if (!isSecondaryDDLReplay(getContext()))
+                check_arguments.emplace();
+            MutationsInterpreter(table, metadata_snapshot, mutation_commands, validation_context, mutation_settings).validate();
+        }
         getContext()->onQueryExecutionStarted();
         table->mutate(mutation_commands, getContext());
         return {};

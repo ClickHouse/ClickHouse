@@ -22,6 +22,7 @@
 #include <Interpreters/Access/RowPolicyAlterColumns.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
+#include <Interpreters/DDLTask.h>
 #include <Interpreters/ExpandedASTBudget.h>
 #include <Interpreters/FunctionNameNormalizer.h>
 #include <Interpreters/replaceLegacyToTime.h>
@@ -62,6 +63,7 @@
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/MergeTree/MergeTreeVirtualColumns.h>
 
+#include <Functions/IFunction.h>
 #include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
 #include <Functions/UserDefined/UserDefinedSQLFunctionVisitor.h>
 
@@ -648,7 +650,13 @@ BlockIO runCommandSegments(CommandSegments & segments, const StoragePtr & table,
                 MutationsInterpreter::Settings mutation_settings(false);
                 auto validation_context = Context::createCopy(context);
                 validation_context->setAnalyzingBackgroundExpressions(true);
-                MutationsInterpreter(table, metadata_snapshot, *mutation_commands, validation_context, mutation_settings).validate();
+                {
+                    /// A replica replaying a mutation that an older version accepted does not repeat this check.
+                    std::optional<CheckNullableArgumentsOnEmptyBlock> check_arguments;
+                    if (!isSecondaryDDLReplay(context))
+                        check_arguments.emplace();
+                    MutationsInterpreter(table, metadata_snapshot, *mutation_commands, validation_context, mutation_settings).validate();
+                }
                 context->onQueryExecutionStarted();
                 table->mutate(*mutation_commands, context);
             }

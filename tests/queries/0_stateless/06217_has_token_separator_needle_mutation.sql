@@ -35,6 +35,19 @@ SELECT 'empty table';
 CREATE TABLE t_has_token_empty (s String) ENGINE = MergeTree ORDER BY tuple();
 SELECT count() FROM t_has_token_empty WHERE hasToken(s, 'a b'); -- { serverError BAD_ARGUMENTS }
 
+SELECT 'Nullable';
+CREATE TABLE t_has_token_nullable (s Nullable(String), fs Nullable(FixedString(3))) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_has_token_nullable VALUES ('a b', 'abc'), ('c', 'abc'), (NULL, NULL);
+ALTER TABLE t_has_token_nullable DELETE WHERE hasToken(s, 'a b'); -- { serverError BAD_ARGUMENTS }
+DELETE FROM t_has_token_nullable WHERE hasTokenCaseInsensitive(s, 'a.b'); -- { serverError BAD_ARGUMENTS }
+ALTER TABLE t_has_token_nullable UPDATE s = 'x' WHERE hasToken(s, '%s'); -- { serverError BAD_ARGUMENTS }
+ALTER TABLE t_has_token_nullable DELETE WHERE hasToken(fs, 'a'); -- { serverError ILLEGAL_COLUMN }
+ALTER TABLE t_has_token_mut DELETE WHERE hasToken(s, toNullable('a b')); -- { serverError BAD_ARGUMENTS }
+SELECT count() FROM system.mutations WHERE database = currentDatabase() AND NOT is_done;
+ALTER TABLE t_has_token_nullable DELETE WHERE hasToken(s, 'c') SETTINGS mutations_sync = 2;
+SELECT s FROM t_has_token_nullable ORDER BY s;
+
 DROP TABLE t_has_token_mut;
 DROP TABLE t_has_token_mut_rmt;
 DROP TABLE t_has_token_empty;
+DROP TABLE t_has_token_nullable;

@@ -9,3 +9,7 @@ accepted
 a b	0
 d	0
 empty table
+Nullable
+0
+a b
+\N

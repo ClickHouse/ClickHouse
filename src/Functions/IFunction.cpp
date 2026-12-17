@@ -64,6 +64,8 @@ extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
 namespace
 {
 
+thread_local bool check_nullable_arguments_on_empty_block = false;
+
 bool allArgumentsAreConstants(const ColumnsWithTypeAndName & args)
 {
     for (const auto & arg : args)
@@ -163,6 +165,17 @@ ColumnPtr replaceLowCardinalityColumnByNestedAndGetDictionaryIndexes(
 }
 
 
+}
+
+CheckNullableArgumentsOnEmptyBlock::CheckNullableArgumentsOnEmptyBlock()
+    : previous(check_nullable_arguments_on_empty_block)
+{
+    check_nullable_arguments_on_empty_block = true;
+}
+
+CheckNullableArgumentsOnEmptyBlock::~CheckNullableArgumentsOnEmptyBlock()
+{
+    check_nullable_arguments_on_empty_block = previous;
 }
 
 bool IExecutableFunction::isNullPropagating(const DataTypePtr & result_type) const
@@ -405,6 +418,9 @@ ColumnPtr IExecutableFunction::defaultImplementationForNulls(
             /// to the normal paths (all_columns_constant or all_numeric_types) which correctly
             /// produce a constant result, preserving constness consistency between
             /// ExpressionActions::execute and ActionsDAG::updateHeader.
+            if (check_nullable_arguments_on_empty_block)
+                std::ignore = executeWithoutLowCardinalityColumns(
+                    createBlockWithNestedColumns(args), removeNullable(result_type), input_rows_count, dry_run);
             return result_type->createColumn();
         }
 
