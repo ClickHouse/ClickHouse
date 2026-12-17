@@ -246,25 +246,25 @@ void validateContentDefinedCdcArguments(const ColumnsWithTypeAndName & arguments
 DataTypePtr FunctionContentDefinedChunks::getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const
 {
     validateContentDefinedCdcArguments(arguments, name);
-    return std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>());
+    return make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>());
 }
 
 DataTypePtr FunctionContentDefinedChunksUTF8::getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const
 {
     validateContentDefinedCdcArguments(arguments, name);
-    return std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>());
+    return make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>());
 }
 
 DataTypePtr FunctionContentDefinedChunkOffsets::getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const
 {
     validateContentDefinedCdcArguments(arguments, name);
-    return std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt64>());
+    return make_intrusive<DataTypeArray>(make_intrusive<DataTypeUInt64>());
 }
 
 DataTypePtr FunctionContentDefinedChunkOffsetsUTF8::getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const
 {
     validateContentDefinedCdcArguments(arguments, name);
-    return std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt64>());
+    return make_intrusive<DataTypeArray>(make_intrusive<DataTypeUInt64>());
 }
 
 template <bool Utf8Boundaries, bool ReturnOffsets>
