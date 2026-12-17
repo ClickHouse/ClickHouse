@@ -1625,7 +1625,7 @@ struct ConstantKeyHash
     size_t operator()(const ConstantKey & k) const
     {
         SipHash h;
-        k.sample->result_type->updateHash(h);
+        updateHashWithString(h, k.sample->result_type->getName());
         k.sample->column->updateHashWithValue(0, h);
         h.update(k.sample->is_masked_secret);
         return h.get64();
@@ -1639,7 +1639,7 @@ struct ConstantKeyEqual
         /// a masked secret must not be collapsed onto an equal plain constant: the class
         /// representative would render the value instead of `[HIDDEN]` in plan dumps
         return a.sample->is_masked_secret == b.sample->is_masked_secret
-            && a.sample->result_type->equals(*b.sample->result_type)
+            && isSameType(*a.sample->result_type, *b.sample->result_type)
             && constColumnsEqual(a.sample->column, b.sample->column);
     }
 };

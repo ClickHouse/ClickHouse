@@ -1,0 +1,10 @@
+and of two true terms	1	1	1
+and of a true and a false term	0
+chain of inequalities	0
+sub-second precision	1
+two distinct sort keys	2
+filter over filter	1
+over a table	1
+contradiction in one zone	0
+repeated sort key	1
+group by	0
