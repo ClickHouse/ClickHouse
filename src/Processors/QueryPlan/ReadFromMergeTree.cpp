@@ -1,6 +1,7 @@
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <Common/quoteString.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Common/StackWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/SetWithMemoryTracking.h>
@@ -19,6 +20,7 @@
 #include <Core/ServerSettings.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeObject.h>
 #include <DataTypes/IDataType.h>
 #include <DataTypes/NestedUtils.h>
 #include <DataTypes/TypeTree.h>
@@ -34,6 +36,7 @@
 #include <Interpreters/Cache/QueryConditionCacheTimeConditions.h>
 #include <Interpreters/Cluster.h>
 #include <Interpreters/ClusterProxy/distributedIndexAnalysis.h>
+#include <Storages/getEffectiveRowPolicyFilter.h>
 #include <Interpreters/PreparedSets.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
@@ -193,6 +196,89 @@ bool isNodeOverSortingKey(const ActionsDAG::Node * node, const NameSet & sorting
         if (!isNodeOverSortingKey(child, sorting_key_set))
             return false;
     return true;
+}
+
+/// Adds to `names` the inputs that the text search functions of the predicate read. Such a function takes the tokenizer
+/// and the preprocessor of a text index over the expression it reads only if the names match (see `TextIndexDAGReplacer`),
+/// so its result depends on the name.
+void addInputsOfTextSearchFunctions(const ActionsDAG::Node & predicate, NameSet & names)
+{
+    auto is_text_search_function = [](const ActionsDAG::Node & node)
+    {
+        if (node.type != ActionsDAG::ActionType::FUNCTION || !node.function_base)
+            return false;
+        const auto & name = node.function_base->getName();
+        return MergeTreeIndexConditionText::needApplyTokenizer(name) || MergeTreeIndexConditionText::needApplyPreprocessor(name)
+            || MergeTreeIndexConditionText::needApplyPostprocessor(name);
+    };
+
+    std::array<UnorderedSetWithMemoryTracking<const ActionsDAG::Node *>, 2> visited;
+    StackWithMemoryTracking<std::pair<const ActionsDAG::Node *, bool>> stack;
+    stack.emplace(&predicate, false);
+    while (!stack.empty())
+    {
+        auto [node, in_text_search_function] = stack.top();
+        stack.pop();
+        if (!visited[in_text_search_function].insert(node).second)
+            continue;
+
+        if (in_text_search_function && node->type == ActionsDAG::ActionType::INPUT)
+            names.insert(node->result_name);
+
+        const bool in_text_search_function_below = in_text_search_function || is_text_search_function(*node);
+        for (const auto * child : node->children)
+            stack.emplace(child, in_text_search_function_below);
+    }
+}
+
+/// The indexes match the filter by column name, so a `JSON` subcolumn read with a redundant type hint, e.g.
+/// ``j.a.:`UInt32` `` for `j JSON(a UInt32)`, is renamed in the filter to its name without the hints (see
+/// `DataTypeObject::removeRedundantTypeHints`). The name is kept if a key or an index reads the subcolumn by it, if
+/// the name without the hints is another column, such as `j.a` beside `j`, or if a text search function reads it.
+std::optional<ActionsDAG> buildIndexFilterWithoutRedundantTypeHints(const ActionsDAG & filter, const StorageInMemoryMetadata & metadata)
+{
+    const auto & columns = metadata.getColumns();
+    const auto & predicate = *filter.getOutputs().front();
+    UnorderedMapWithMemoryTracking<std::string, ColumnWithTypeAndName> renamed_inputs;
+    std::optional<NameSet> kept_names;
+    for (const auto * input : filter.getInputs())
+    {
+        if (!input->result_name.contains(".:`") || renamed_inputs.contains(input->result_name))
+            continue;
+
+        auto subcolumn = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, input->result_name);
+        if (!subcolumn || !subcolumn->isSubcolumn())
+            continue;
+
+        auto subcolumn_name = DataTypeObject::removeRedundantTypeHints(*subcolumn->getTypeInStorage(), subcolumn->getSubcolumnName());
+        if (subcolumn_name == subcolumn->getSubcolumnName())
+            continue;
+
+        auto name = subcolumn->getNameInStorage() + "." + subcolumn_name;
+        auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, name);
+        if (!column || column->getNameInStorage() != subcolumn->getNameInStorage())
+            continue;
+
+        if (!kept_names)
+        {
+            kept_names.emplace();
+            auto add = [&](const Names & names) { kept_names->insert(names.begin(), names.end()); };
+            add(metadata.getColumnsRequiredForPartitionKey());
+            add(metadata.getColumnsRequiredForSortingKey());
+            add(metadata.getColumnsRequiredForPrimaryKey());
+            for (const auto & index : metadata.getSecondaryIndices())
+                add(index.expression->getRequiredColumns());
+            addInputsOfTextSearchFunctions(predicate, *kept_names);
+        }
+
+        if (!kept_names->contains(input->result_name))
+            renamed_inputs.emplace(input->result_name, ColumnWithTypeAndName{input->result_type, name});
+    }
+
+    if (renamed_inputs.empty())
+        return {};
+
+    return ActionsDAG::buildFilterActionsDAG({&predicate}, renamed_inputs);
 }
 
 /// `Graphite` FINAL rolls rows with different times into one row, so the indexes may prune only by the path,
@@ -859,22 +945,27 @@ static void setAnalyzedSkipIndexReadRanges(
     }
 }
 
-/// Bounds the task size of a pool of a read by parallel replicas, in order or not.
+/// The upper bound of the task size of a read by parallel replicas.
 /// A replica asks the coordinator for one task per thread at once. If that is more than its share, the replica that
 /// starts first (e.g. the initiator with a local plan) takes the whole read before the others ask. Bound the batch by
 /// `sum_marks / replicas^2`, which also leaves something to steal for every other replica. A replica may always take
 /// the smallest segment, though: a read too small for that is not worth balancing, and smaller tasks would only add
 /// requests to the coordinator.
+static size_t minMarksPerTaskCapForParallelReplicas(size_t sum_marks, size_t threads, size_t replicas, size_t min_read_task_size)
+{
+    const size_t max_marks_per_batch
+        = std::max<size_t>(sum_marks / (replicas * replicas), MergeTreeReadPoolParallelReplicas::mark_segment_size_borders.front());
+    return std::max<size_t>(min_read_task_size, max_marks_per_batch / std::max<size_t>(threads, 1));
+}
+
+/// Applies that bound to the settings of a pool of such a read, in order or not.
 static void boundTaskSizeForParallelReplicas(MergeTreeReadPoolBase::PoolSettings & pool_settings, const Settings & settings)
 {
     if (pool_settings.total_query_nodes <= 1)
         return;
 
-    const size_t replicas = pool_settings.total_query_nodes;
-    const size_t max_marks_per_batch = std::max<size_t>(
-        pool_settings.sum_marks / (replicas * replicas), MergeTreeReadPoolParallelReplicas::mark_segment_size_borders.front());
-    pool_settings.max_min_marks_per_task = std::max<size_t>(
-        settings[Setting::merge_tree_min_read_task_size], max_marks_per_batch / std::max<size_t>(pool_settings.threads, 1));
+    pool_settings.max_min_marks_per_task = minMarksPerTaskCapForParallelReplicas(
+        pool_settings.sum_marks, pool_settings.threads, pool_settings.total_query_nodes, settings[Setting::merge_tree_min_read_task_size]);
     pool_settings.min_marks_for_concurrent_read
         = std::min(pool_settings.min_marks_for_concurrent_read, pool_settings.max_min_marks_per_task);
 }
@@ -1600,6 +1691,79 @@ struct PartRangesReadInfo
     }
 };
 
+/// How many streams a read in order of the given parts uses when `num_streams` are requested.
+size_t numStreamsForReadInOrder(size_t num_streams, const PartRangesReadInfo & info, size_t parts)
+{
+    if (num_streams > 1)
+    {
+        /// Reduce num_streams if requested value is unnecessarily large.
+        ///
+        /// Additional increase of streams number in case of skewed parts, like it's
+        /// done in `spreadMarkRangesAmongStreams` won't affect overall performance
+        /// due to the single downstream `MergingSortedTransform`.
+        /// As in `spreadMarkRangesAmongStreams`, the comparison avoids the overflow of
+        /// `num_streams * info.min_marks_for_concurrent_read`.
+        if (info.sum_marks / info.min_marks_for_concurrent_read < num_streams && parts < num_streams)
+        {
+            num_streams = std::max(
+                info.sum_marks / info.min_marks_for_concurrent_read + (info.sum_marks % info.min_marks_for_concurrent_read != 0), parts);
+        }
+    }
+    return num_streams;
+}
+
+}
+
+size_t ReadFromMergeTree::getTasksForParallelReplicas(const RangesInDataParts & parts_with_ranges, size_t streams, size_t replicas) const
+{
+    const auto & settings = context->getSettingsRef();
+    PartRangesReadInfo info(parts_with_ranges, settings, *data_settings);
+    if (info.sum_marks == 0)
+        return 0;
+
+    const bool in_order = query_info.input_order_info != nullptr;
+    streams = std::max<size_t>(streams, 1);
+    if (in_order)
+        streams = numStreamsForReadInOrder(streams, info, parts_with_ranges.size());
+
+    const size_t min_read_task_size = settings[Setting::merge_tree_min_read_task_size];
+    const size_t bound
+        = replicas > 1 ? minMarksPerTaskCapForParallelReplicas(info.sum_marks, streams, replicas, min_read_task_size) : 0;
+
+    size_t min_marks_per_task = info.min_marks_for_concurrent_read;
+    if (bound)
+    {
+        /// For a part on a remote disk a pool raises the task by the size of the columns it reads
+        /// (`merge_tree_min_bytes_per_task_for_remote_reading`), but to no more than
+        /// `sum_marks / (threads * replicas) / 2` (see `calculateMinMarksPerTask`). The sizes are not looked at here.
+        /// A read not in order with raised tasks still has two of them for every stream of every replica, so it passes
+        /// the check with either size and is counted in the smallest tasks. The pool of a read in order uses the biggest
+        /// task of any of its parts for all of them, and a request of a small read is limited by the task, not by the
+        /// bound: such a read is counted in the biggest tasks a pool may use.
+        if (in_order && std::ranges::any_of(parts_with_ranges, [](const auto & part) { return part.data_part->isStoredOnRemoteDisk(); }))
+            min_marks_per_task = std::max(min_marks_per_task, info.sum_marks / (streams * replicas) / 2);
+        min_marks_per_task = std::min(min_marks_per_task, bound);
+    }
+    min_marks_per_task = std::max<size_t>(min_marks_per_task, 1);
+
+    if (!in_order)
+        return info.sum_marks / min_marks_per_task;
+
+    /// A read in order has a pool for every stream (a read without the local plan is counted the same). A request to a
+    /// pool gets the same number of marks of each of its parts: a task, or the bound of a request divided among the parts
+    /// if a task of each would be more than the bound (see `MergeTreeReadPoolParallelReplicasInOrder`). So a pool has
+    /// tasks for as long as a part of it lasts. This is an estimate: the parts are taken as equal, and every stream as
+    /// reading `parts / streams` of them, rounded up. One stream has one pool of all the parts, which lasts exactly as
+    /// long as the biggest of them.
+    const size_t parts_of_stream = (parts_with_ranges.size() + streams - 1) / streams;
+    const size_t marks_of_part
+        = streams == 1 ? *std::ranges::max_element(info.sum_marks_in_parts) : info.sum_marks / streams / parts_of_stream;
+
+    size_t marks_of_part_in_request = min_marks_per_task;
+    if (bound)
+        marks_of_part_in_request = std::min(marks_of_part_in_request, std::max(bound / parts_of_stream, min_read_task_size));
+
+    return streams * (marks_of_part / marks_of_part_in_request);
 }
 
 /// The expression of the first `prefix_size` sorting key columns. It keeps its input columns.
@@ -1886,6 +2050,7 @@ static std::optional<size_t> estimateReadBytes(
 
     const bool use_subcolumn_sizes = settings[Setting::allow_calculating_subcolumns_sizes_for_merge_tree_reading];
     const auto & virtuals = storage_snapshot->metadata->virtuals;
+    const auto & table_columns = storage_snapshot->metadata->getColumns();
 
     /// A metadata-only `ALTER TABLE ... RENAME COLUMN` does not rewrite the part: until the mutation
     /// is applied the part still holds the old name, and the reader resolves the new name through
@@ -1920,7 +2085,7 @@ static std::optional<size_t> estimateReadBytes(
         /// The name of a requested column as it is stored in this particular part.
         auto try_get_column_in_part = [&](const String & col_name) -> std::optional<NameAndTypePair>
         {
-            auto col = data_part.tryGetColumn(col_name);
+            auto col = data_part.tryGetColumnForTable(col_name, table_columns);
 
             if (!alter_conversions)
                 return col;
@@ -1933,9 +2098,9 @@ static std::optional<size_t> estimateReadBytes(
             if (!col && alter_conversions->isColumnRenamed(name_in_part))
             {
                 name_in_part = alter_conversions->getColumnOldName(name_in_part);
-                col = data_part.tryGetColumn(col_in_storage->isSubcolumn()
-                    ? Nested::concatenateName(name_in_part, col_in_storage->getSubcolumnName())
-                    : name_in_part);
+                col = col_in_storage->isSubcolumn()
+                    ? data_part.tryGetColumn(Nested::concatenateName(name_in_part, col_in_storage->getSubcolumnName()))
+                    : data_part.getColumnsDescription().tryGetPhysical(name_in_part);
             }
 
             /// A pending `DROP COLUMN` leaves the data in the part, but it is stale: the reader treats
@@ -2464,21 +2629,7 @@ Pipe ReadFromMergeTree::spreadMarkRangesAmongStreamsWithOrder(
         have_input_columns_removed_after_prewhere = restorePrewhereInputs(query_info.row_level_filter.get(), query_info.prewhere_info.get(), sorting_columns);
     }
 
-    if (num_streams > 1)
-    {
-        /// Reduce num_streams if requested value is unnecessarily large.
-        ///
-        /// Additional increase of streams number in case of skewed parts, like it's
-        /// done in `spreadMarkRangesAmongStreams` won't affect overall performance
-        /// due to the single downstream `MergingSortedTransform`.
-        /// As in `spreadMarkRangesAmongStreams`, the comparison avoids the overflow of
-        /// `num_streams * info.min_marks_for_concurrent_read`.
-        if (info.sum_marks / info.min_marks_for_concurrent_read < num_streams && parts_with_ranges.size() < num_streams)
-        {
-            num_streams = std::max(
-                info.sum_marks / info.min_marks_for_concurrent_read + (info.sum_marks % info.min_marks_for_concurrent_read != 0), parts_with_ranges.size());
-        }
-    }
+    num_streams = numStreamsForReadInOrder(num_streams, info, parts_with_ranges.size());
 
     bool need_preliminary_merge = (parts_with_ranges.size() > settings[Setting::read_in_order_two_level_merge_threshold]);
 
@@ -2644,6 +2795,11 @@ Pipe ReadFromMergeTree::spreadMarkRangesAmongStreamsWithOrder(
         /// time, so `read_in_order_use_buffering = 0` must disable it like it disables
         /// the buffering before `MergingSortedTransform`.
         if (!settings[Setting::read_in_order_use_buffering])
+            return false;
+
+        /// 0 is the value under `compatibility` below 26.12, so it must give the plan of
+        /// those versions.
+        if (settings[Setting::read_in_order_max_bytes_to_prefetch] == 0)
             return false;
 
         /// With `read_in_order_use_virtual_row_per_block`, the sources emit zero-row virtual-row
@@ -3471,6 +3627,46 @@ ReadFromMergeTree::AnalysisResultPtr ReadFromMergeTree::selectRangesToReadForEst
     return analyzed_result_for_estimation_ptr;
 }
 
+ReadFromMergeTree::AnalysisResultPtr ReadFromMergeTree::selectRangesToReadApplyingSkipIndexes() const
+{
+    if (!supportsSkipIndexesOnDataRead())
+        return getOrCreateAnalyzedResult();
+
+    auto result = selectRangesToRead(
+        getParts(),
+        mutations_snapshot,
+        vector_search_parameters,
+        top_k_filter_info,
+        storage_snapshot->metadata,
+        query_info,
+        context,
+        requested_num_streams,
+        max_block_numbers_to_read,
+        data,
+        data_settings,
+        all_column_names,
+        log,
+        indexes,
+        index_read_tasks,
+        /*find_exact_ranges=*/false,
+        is_parallel_reading_from_replicas,
+        allow_query_condition_cache,
+        allow_top_k_prewhere_query_condition_cache,
+        /*supports_skip_indexes_on_data_read=*/false,
+        /*check_row_limits=*/true,
+        /*skip_ranges_analysis=*/false,
+        /*report_index_usage=*/false,
+        /*stop_at_first_match=*/false);
+
+    /// The analysis above records in `indexes` that they are not applied on reading, which is still so for this read.
+    indexes->use_skip_indexes_on_data_read = true;
+
+    if (const auto * uk_read_snapshot = tryGetDeleteBitmapSnapshot(*storage_snapshot))
+        uk_read_snapshot->dropFullyDeadGranules(result->parts_with_ranges);
+
+    return result;
+}
+
 bool ReadFromMergeTree::hasThrowingReadRowLimit() const
 {
     const auto & settings = context->getSettingsRef();
@@ -3706,7 +3902,15 @@ ReadFromMergeTree::IndexAnalysisFilter ReadFromMergeTree::prepareIndexAnalysisFi
         filter_actions_dag_ = graphite_final_filter ? &*graphite_final_filter : nullptr;
     }
 
-    /// The wrapper clones the predicate, so `graphite_final_filter` may be destroyed on return.
+    std::optional<ActionsDAG> filter_without_type_hints;
+    if (filter_actions_dag_)
+    {
+        filter_without_type_hints = buildIndexFilterWithoutRedundantTypeHints(*filter_actions_dag_, metadata);
+        if (filter_without_type_hints)
+            filter_actions_dag_ = &*filter_without_type_hints;
+    }
+
+    /// The wrapper clones the predicate, so `graphite_final_filter` and `filter_without_type_hints` may be destroyed on return.
     auto dag = std::make_shared<ActionsDAGWithInversionPushDown>(
         filter_actions_dag_ ? filter_actions_dag_->getOutputs().front() : nullptr, query_context, /* boolean_context */ true);
     const bool skip_constant_folding
@@ -3744,6 +3948,41 @@ void ReadFromMergeTree::buildKeyConditions(
         };
         indexes->key_condition_rpn_template = std::make_shared<ConditionTemplate<KeyCondition>>(filter.dag, std::move(key_condition_factory), metadata_snapshot, query_context, filter.skip_constant_folding);
     }
+}
+
+bool canSkipIndexBeUsedForTopKFiltering(const IndexDescription & index, const TopKFilterInfo & top_k_filter_info)
+{
+    if (!index.isSimpleSingleColumnIndex()
+        || index.type != "minmax"
+        || top_k_filter_info.column_name != index.column_names[0])
+        return false;
+
+    /// The skip-index top-k path ranks granules via raw Field comparison
+    /// (MinMaxGranuleItem::operator<) which does not respect nulls_direction
+    /// or collation. Only allow types where raw Field ordering matches
+    /// the ORDER BY semantics.
+    /// TODO: generalize MinMaxGranuleItem comparison and getTopKMarks to use
+    /// nulls_direction/collator so this restriction can be lifted.
+    if (top_k_filter_info.data_type->isNullable()
+        || !top_k_filter_info.data_type->isValueRepresentedByNumber())
+        return false;
+
+    if (top_k_filter_info.threshold_tracker
+        && top_k_filter_info.threshold_tracker->getCollator())
+        return false;
+
+    /// The `minmax` index leaves NaN out of the granule bounds. That is harmless while NaN ranks last,
+    /// but under NULLS FIRST a granule whose finite values are all beyond the threshold would be
+    /// skipped together with the NaN rows it holds, which rank before the threshold. The max is also
+    /// NaN for an all-NaN granule and for an index granule merging an all-NaN range with finite ones,
+    /// which a DESC ranking puts first and a DESC threshold skips. So a float key needs ASC NULLS LAST;
+    /// without a threshold tracker, tryOptimizeTopK has already checked NULLS FIRST.
+    if (hasTypeThatCanContainFloat(top_k_filter_info.data_type)
+        && (top_k_filter_info.direction != 1
+            || (top_k_filter_info.threshold_tracker && top_k_filter_info.threshold_tracker->getNullsDirection() != 1)))
+        return false;
+
+    return true;
 }
 
 void ReadFromMergeTree::buildOffsetAndSkipIndexConditions(
@@ -3827,42 +4066,8 @@ void ReadFromMergeTree::buildOffsetAndSkipIndexConditions(
         if (unsubstituted && !unsubstituted->alwaysUnknownOrTrue())
             skip_indexes.useful_indices.emplace_back(index_helper, std::move(condition_template));
 
-        auto can_skip_index_be_used_for_top_k_filtering = [top_k_filter_info](const MergeTreeIndexPtr & skip_index)
-        {
-                if (!top_k_filter_info || !skip_index->index.isSimpleSingleColumnIndex()
-                    || skip_index->index.type != "minmax"
-                    || top_k_filter_info->column_name != skip_index->index.column_names[0])
-                    return false;
-
-                /// The skip-index top-k path ranks granules via raw Field comparison
-                /// (MinMaxGranuleItem::operator<) which does not respect nulls_direction
-                /// or collation. Only allow types where raw Field ordering matches
-                /// the ORDER BY semantics.
-                /// TODO: generalize MinMaxGranuleItem comparison and getTopKMarks to use
-                /// nulls_direction/collator so this restriction can be lifted.
-                if (top_k_filter_info->data_type->isNullable()
-                    || !top_k_filter_info->data_type->isValueRepresentedByNumber())
-                    return false;
-
-                if (top_k_filter_info->threshold_tracker
-                    && top_k_filter_info->threshold_tracker->getCollator())
-                    return false;
-
-                /// The `minmax` index leaves NaN out of the granule bounds. That is harmless while NaN ranks last,
-                /// but under NULLS FIRST a granule whose finite values are all beyond the threshold would be
-                /// skipped together with the NaN rows it holds, which rank before the threshold. The max is also
-                /// NaN for an all-NaN granule and for an index granule merging an all-NaN range with finite ones,
-                /// which a DESC ranking puts first and a DESC threshold skips. So a float key needs ASC NULLS LAST;
-                /// without a threshold tracker, tryOptimizeTopK has already checked NULLS FIRST.
-                if (hasTypeThatCanContainFloat(top_k_filter_info->data_type)
-                    && (top_k_filter_info->direction != 1
-                        || (top_k_filter_info->threshold_tracker && top_k_filter_info->threshold_tracker->getNullsDirection() != 1)))
-                    return false;
-
-                return true;
-        };
-
-        if (settings[Setting::use_skip_indexes_for_top_k] && can_skip_index_be_used_for_top_k_filtering(index_helper))
+        if (settings[Setting::use_skip_indexes_for_top_k] && top_k_filter_info
+            && canSkipIndexBeUsedForTopKFiltering(index_helper->index, *top_k_filter_info))
         {
             skip_indexes.skip_index_for_top_k_filtering = index_helper;
             LOG_TRACE(getLogger("MergeTreeSkipIndexReader"), "Selected index {} on column {} for top-K optimization, k = {}, direction = {}, sort columns = {}",
@@ -4530,7 +4735,10 @@ ReadFromMergeTree::AnalysisResultPtr ReadFromMergeTree::selectRangesToRead(
             && (!distributed_index_analysis_min_indexes_bytes_to_activate || get_indexes_size() >= distributed_index_analysis_min_indexes_bytes_to_activate)
             /// When `distributed_index_analysis_only_on_coordinator` is set, restrict distributed index analysis to the coordinator (initial query).
             /// Otherwise, subqueries in the predicate (e.g. `IN (SELECT ...)`) on follower replicas would each independently trigger distributed index analysis, causing O(N^2) queries.
-            && (is_initial_query || !settings[Setting::distributed_index_analysis_only_on_coordinator]);
+            && (is_initial_query || !settings[Setting::distributed_index_analysis_only_on_coordinator])
+            /// The replicas analyze the indexes with `mergeTreeAnalyzeIndexes`, which is refused for a user
+            /// whose rows of the table are restricted by a row policy. Such a query analyzes the indexes locally.
+            && !getEffectiveRowPolicyFilter(data, context_);
 
         if (!distributed_index_analysis_enabled)
         {
@@ -5632,12 +5840,17 @@ static bool isFilledFromDefaultInSomePart(
 #endif
             );
 
-        const auto name_in_part = alter_conversions && alter_conversions->isColumnRenamed(column_name)
-            ? alter_conversions->getColumnOldName(column_name)
-            : column_name;
+        const bool is_renamed = alter_conversions && alter_conversions->isColumnRenamed(column_name);
+        const auto name_in_part = is_renamed ? alter_conversions->getColumnOldName(column_name) : column_name;
 
         const bool share_nested = (*data_part.storage.getSettings())[MergeTreeSetting::share_nested_offsets];
-        const auto column_in_part = data_part.tryGetColumn(name_in_part);
+        /// A column of the table that has the name of a subcolumn of another column (`a.size0` next to an `Array`
+        /// column `a`) is filled from its default in a part that does not hold it, see `tryGetColumnForTable`.
+        /// The old name of a pending `RENAME COLUMN` was the name of a column, but the current metadata does not
+        /// declare it any more, so it is looked up only among the columns of the part, not among their subcolumns.
+        const auto column_in_part = is_renamed
+            ? data_part.getColumnsDescription().tryGetPhysical(name_in_part)
+            : data_part.tryGetColumnForTable(name_in_part, metadata->getColumns());
         if (!column_in_part || (alter_conversions && alter_conversions->isColumnDropped(name_in_part, share_nested)))
             return true;
 
@@ -6142,7 +6355,7 @@ void ReadFromMergeTree::readDistributedReadTaskBuckets(const BuildQueryPipelineS
     for (size_t lane = 0; lane < num_lanes; ++lane)
     {
         DistributedReadBucket bucket;
-        bucket.marks.deserialize(buf, DBMS_PARALLEL_REPLICAS_PROTOCOL_VERSION);
+        bucket.marks.deserialize(buf, DBMS_DISTRIBUTED_PLAN_READ_BUCKET_MARKS_VERSION);
         readBinary(bucket.needs_merge, buf);
         if (bucket.needs_merge)
         {
@@ -7723,9 +7936,11 @@ ReadFromMergeTree::PartsForPrewhere ReadFromMergeTree::getPartsForPrewhere(const
     /// Pruning parts decides by itself whether the read is large enough to load statistics.
     /// It prunes the parts whose statistics are in memory regardless, before the primary key is probed below.
     RangesInDataParts parts_with_deferred_statistics;
+    NameSet deferred_statistics_columns;
     res.parts = MergeTreeDataSelectExecutor::filterPartsByStatistics(
         res.parts, getStorageMetadata(), query_info, mutations_snapshot, indexes->key_condition,
-        min_marks_per_part_to_load_statistics, getContext(), log, unused_stats, &parts_with_deferred_statistics);
+        min_marks_per_part_to_load_statistics, getContext(), log, unused_stats, &parts_with_deferred_statistics,
+        &deferred_statistics_columns);
 
     if (!selectivity_estimator_columns || !settings[Setting::use_statistics] || !getStorageMetadata()->hasStatistics())
     {
@@ -7739,8 +7954,10 @@ ReadFromMergeTree::PartsForPrewhere ReadFromMergeTree::getPartsForPrewhere(const
         res.parts, getStorageMetadata(), indexes->key_condition, min_marks_to_load_statistics(res.parts), settings, log);
 
     /// The statistics are loaded for ordering the conditions anyway, so prune the parts whose statistics
-    /// were not loaded above as well. The other parts were already checked and are not checked again.
-    if (res.use_statistics && !parts_with_deferred_statistics.empty())
+    /// were not loaded above as well, if ordering loads every statistic their pruning needs. The others were checked above.
+    if (res.use_statistics && !parts_with_deferred_statistics.empty()
+        && std::ranges::all_of(deferred_statistics_columns, [&](const String & column)
+            { return std::ranges::find(*selectivity_estimator_columns, column) != selectivity_estimator_columns->end(); }))
     {
         const auto kept_parts = MergeTreeDataSelectExecutor::filterPartsByStatistics(
             parts_with_deferred_statistics, getStorageMetadata(), query_info, mutations_snapshot, /*key_condition=*/nullptr,
@@ -7774,6 +7991,7 @@ IStorage::ColumnSizeByName ReadFromMergeTree::getColumnSizesForPrewhere(
     if (parts.size() == parts_before_pruning)
         return data.getColumnSizes(columns, calculate_subcolumn_sizes);
 
+    const auto & table_columns = getStorageMetadata()->getColumns();
     IStorage::ColumnSizeByName result;
     if (calculate_subcolumn_sizes)
     {
@@ -7782,7 +8000,7 @@ IStorage::ColumnSizeByName ReadFromMergeTree::getColumnSizesForPrewhere(
         for (const auto & part : parts)
             data_parts.push_back(part.data_part);
         MergeTreeData::addColumnSizesOfParts(
-            data_parts, columns, /* with_columns = */ true, getContext()->getSettingsRef()[Setting::max_threads], result);
+            data_parts, columns, table_columns, /* with_columns = */ true, getContext()->getSettingsRef()[Setting::max_threads], result);
     }
     else
     {
@@ -7790,7 +8008,7 @@ IStorage::ColumnSizeByName ReadFromMergeTree::getColumnSizesForPrewhere(
         {
             for (const auto & column_name : columns)
             {
-                if (const auto column = part.data_part->tryGetColumn(column_name))
+                if (const auto column = part.data_part->tryGetColumnForTable(column_name, table_columns))
                     result[column_name].add(part.data_part->getColumnSize(column->getNameInStorage()));
             }
         }
@@ -7806,10 +8024,21 @@ IStorage::ColumnSizeByName ReadFromMergeTree::getColumnSizesForPrewhere(
     return result;
 }
 
+bool ReadFromMergeTree::canEstimateFromStatistics() const
+{
+    /// Reading statistics files can increase query latencies, so check the in-memory metadata first.
+    if (!getStorageMetadata()->hasStatistics() || !getContext()->getSettingsRef()[Setting::use_statistics])
+        return false;
+
+    /// The statistics also describe the rows a row policy hides, so estimates made from them would reveal their values,
+    /// see `filterPartsByStatistics`.
+    return !query_info.row_level_filter && !getEffectiveRowPolicyFilter(data, getContext());
+}
+
 ConditionSelectivityEstimatorPtr ReadFromMergeTree::getConditionSelectivityEstimator(
     const Names & required_columns, const RangesInDataParts & parts) const
 {
-    if (!getStorageMetadata()->hasStatistics() || !getContext()->getSettingsRef()[Setting::use_statistics])
+    if (!canEstimateFromStatistics())
         return nullptr;
     return data.getConditionSelectivityEstimator(parts, required_columns, getContext());
 }
@@ -7820,9 +8049,10 @@ ConditionSelectivityEstimatorPtr ReadFromMergeTree::getConditionSelectivityEstim
     if (analyzed_result_ptr || indexes)
         return getConditionSelectivityEstimator(required_columns);
 
-    const auto & settings = getContext()->getSettingsRef();
-    if (!getStorageMetadata()->hasStatistics() || !settings[Setting::use_statistics])
+    if (!canEstimateFromStatistics())
         return nullptr;
+
+    const auto & settings = getContext()->getSettingsRef();
 
     /// Statistics-only plans have not built indexes yet. Analyze the scalar predicate
     /// without executing `IN` subqueries, which belong to the actual execution plan.
@@ -7852,9 +8082,7 @@ ConditionSelectivityEstimatorPtr ReadFromMergeTree::getConditionSelectivityEstim
 
 ConditionSelectivityEstimatorPtr ReadFromMergeTree::getConditionSelectivityEstimator(const Names & required_columns, const AnalysisResultPtr & analyzed_result) const
 {
-    /// Just attempting to read statistics files on disk can increase query latencies
-    /// First check the in-memory metadata if statistics are present at all
-    if (!getStorageMetadata()->hasStatistics() || !getContext()->getSettingsRef()[Setting::use_statistics])
+    if (!canEstimateFromStatistics())
         return nullptr;
 
     const RangesInDataParts & parts = analyzed_result ? analyzed_result->parts_with_ranges : getParts();
@@ -8458,7 +8686,7 @@ VectorWithMemoryTracking<String> ReadFromMergeTree::serializeDistributedReadBuck
         for (size_t i = start; i < end; ++i)
         {
             const auto & bucket = distributed_read_buckets[i];
-            bucket.marks.serialize(buf, DBMS_PARALLEL_REPLICAS_PROTOCOL_VERSION);
+            bucket.marks.serialize(buf, DBMS_DISTRIBUTED_PLAN_READ_BUCKET_MARKS_VERSION);
             writeBinary(bucket.needs_merge, buf);
             if (bucket.needs_merge)
             {
@@ -8544,18 +8772,12 @@ void ReadFromMergeTree::serialize(Serialization & ctx) const
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
             "distributed query plan is not supported on UNIQUE KEY tables");
 
-    /// A TopK-stamped read must never be shipped: the dynamic `__topKFilter` in its PREWHERE is not
-    /// registered in `FunctionFactory` and its `TopKThresholdTracker` is process-local, and neither
-    /// `top_k_filter_info` nor the TopK query-condition-cache gate
-    /// (`allow_top_k_prewhere_query_condition_cache`) is carried in the wire format. A worker would
-    /// therefore rebuild the read as an apparent plain read and lose the TopK/cache contract. Two
-    /// upstream guards already keep such reads local -- `tryOptimizeTopK` bails out under
-    /// `make_distributed_plan`, and `mergeTreeReadCanBeShipped` rejects
-    /// `isSelectedForTopKFilterOptimization` reads in `applyParallelReplicas` -- so this is defense in
-    /// depth at the boundary: fail closed rather than ship a read whose contract the peer cannot honour.
-    if (top_k_filter_info)
-        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-            "A ReadFromMergeTree step selected for the TopK filter optimization cannot be serialized");
+    /// A read selected for Top-K filtering (`top_k_filter_info`) is serialized as a plain read: the selection
+    /// and its `TopKThresholdTracker` are local to this server. Plan-based parallel replicas ship such a read
+    /// before `installTopKDynamicFilter` adds `__topKFilter` to its PREWHERE, and a replica optimizes the
+    /// fragment it receives again, so it selects the read for Top-K itself, with its own tracker, when the
+    /// fragment has the sorting step with the limit. `make_distributed_plan` selects a read only for the skip
+    /// index, which narrowed its marks before they were split, and each worker selects the read again.
 
     verifyBucketedReadSupported();
     /// The replica path serializes deferred FINAL filters as ordinary read filters, which would apply them
@@ -8596,24 +8818,11 @@ void ReadFromMergeTree::serialize(Serialization & ctx) const
         flags |= 32;
     /// The optimizer may have turned the query-condition cache off for correctness rather than
     /// performance (e.g. lazy FINAL or vector-search reads call `disableQueryConditionCache`), so the
-    /// worker's rebuilt read must not silently re-enable it. Carried as a bare flag bit with no extra
-    /// payload, so the stream layout is the same at every version -- but a peer reading step version 0
-    /// (below `DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_QUERY_CONDITION_CACHE_FLAG`) ignores the
-    /// bit and would rebuild the read with the cache enabled, which is exactly the contract the
-    /// optimizer rejected. Fail closed for such a peer instead of shipping a read it cannot honour.
+    /// worker's rebuilt read must not silently re-enable it. Carried as a bare flag bit with no extra payload.
     /// (`allow_top_k_prewhere_query_condition_cache` needs no bit: it only matters together with
     /// `top_k_filter_info`, and a TopK-stamped read is rejected above.)
     if (!allow_query_condition_cache)
-    {
-        if (ctx.step_version < 1)
-            throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-                "A ReadFromMergeTree step with the query condition cache disabled requires query plan "
-                "serialization version >= {} (ReadFromMergeTree step version 1), but the peer only supports "
-                "version {}; all nodes must be upgraded",
-                DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_QUERY_CONDITION_CACHE_FLAG, ctx.version);
-
         flags |= 64;
-    }
 
     writeIntBinary(flags, ctx.out);
     if (table_expression_modifiers && table_expression_modifiers->hasSampleSizeRatio())
@@ -8635,35 +8844,19 @@ void ReadFromMergeTree::serialize(Serialization & ctx) const
     /// unpruned - correct, just unoptimized - which is what still happens with `make_distributed_plan`.
     /// `05153_join_runtime_filters_index_analysis_modes` pins which modes prune.
 
-    /// Bucketed reads exist only since query-plan serialization version 2. If the peer only understands
-    /// version 1, throw a clear error rather than write bytes it would misread (the deserialize side checks
-    /// the same).
-    if (distributed_read_bucket_count > 0 && ctx.version < 2)
-        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-            "make_distributed_plan: a bucketed ReadFromMergeTree read requires query plan serialization "
-            "version >= 2; all nodes must run the same version");
-
     /// Every distributed bucket's marks travel in its own per-read task parameter (set during fan-out),
     /// so the shared step carries only the bucket count and this read's parameter key.
     writeVarUInt(distributed_read_bucket_count, ctx.out);
 
     const bool ship_input_order_info = query_info.input_order_info != nullptr && distributed_read_bucket_count > 0;
 
-    if (ctx.version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_READ_IN_ORDER)
+    writeVarUInt(ship_input_order_info ? 1 : 0, ctx.out);
+    if (ship_input_order_info)
     {
-        writeVarUInt(ship_input_order_info ? 1 : 0, ctx.out);
-        if (ship_input_order_info)
-        {
-            writeVarUInt(query_info.input_order_info->used_prefix_of_sorting_key_size, ctx.out);
-            writeIntBinary(static_cast<Int8>(query_info.input_order_info->direction), ctx.out);
-            writeVarUInt(query_info.input_order_info->limit, ctx.out);
-        }
+        writeVarUInt(query_info.input_order_info->used_prefix_of_sorting_key_size, ctx.out);
+        writeIntBinary(static_cast<Int8>(query_info.input_order_info->direction), ctx.out);
+        writeVarUInt(query_info.input_order_info->limit, ctx.out);
     }
-    else if (ship_input_order_info)
-        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-            "make_distributed_plan: a ReadInOrder distributed read requires query plan serialization "
-            "version >= {}; all nodes must run the same version",
-            DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_READ_IN_ORDER);
     if (distributed_read_bucket_count > 0)
         writeStringBinary(distributed_read_param_name, ctx.out);
 }
@@ -8720,8 +8913,7 @@ std::unique_ptr<IQueryPlanStep> ReadFromMergeTree::deserialize(Deserialization &
     const bool has_row_level_filter = flags & 8;
     const bool has_prewhere_info = flags & 16;
     const bool enable_parallel_reading = flags & 32;
-    /// Step version 0 never wrote bit 64; read it only from a peer that knows the flag.
-    const bool query_condition_cache_disabled = ctx.step_version >= 1 && (flags & 64);
+    const bool query_condition_cache_disabled = flags & 64;
 
     std::optional<TableExpressionModifiers::Rational> sample_size_ratio;
     std::optional<TableExpressionModifiers::Rational> sample_offset_ratio;
@@ -8758,22 +8950,13 @@ std::unique_ptr<IQueryPlanStep> ReadFromMergeTree::deserialize(Deserialization &
     Int8 input_order_direction = 1;
     UInt64 input_order_limit = 0;
     bool has_input_order_info = false;
-    if (ctx.version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_READ_IN_ORDER)
+    readVarUInt(has_input_order_info, ctx.in);
+    if (has_input_order_info)
     {
-        readVarUInt(has_input_order_info, ctx.in);
-        if (has_input_order_info)
-        {
-            readVarUInt(input_order_prefix_size, ctx.in);
-            readIntBinary(input_order_direction, ctx.in);
-            readVarUInt(input_order_limit, ctx.in);
-        }
+        readVarUInt(input_order_prefix_size, ctx.in);
+        readIntBinary(input_order_direction, ctx.in);
+        readVarUInt(input_order_limit, ctx.in);
     }
-    /// A version-1 bucketed step had a trailing part-name payload this reader would leave unconsumed; fail
-    /// closed at the version boundary instead of misparsing the rest of the plan.
-    if (distributed_read_bucket_count > 0 && ctx.version < 2)
-        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-            "make_distributed_plan: a bucketed ReadFromMergeTree read requires query plan serialization "
-            "version >= 2; all nodes must run the same version");
     String distributed_read_param_name;
     if (distributed_read_bucket_count > 0)
         readStringBinary(distributed_read_param_name, ctx.in);
@@ -8901,11 +9084,9 @@ std::unique_ptr<IQueryPlanStep> ReadFromMergeTree::deserialize(Deserialization &
 void registerReadFromMergeTreeStep(QueryPlanStepRegistry & registry);
 void registerReadFromMergeTreeStep(QueryPlanStepRegistry & registry)
 {
-    /// Version 1 carries the `allow_query_condition_cache` flag bit (bit 64 of the flags byte).
-    registry.registerStep(
-        "ReadFromMergeTree",
-        ReadFromMergeTree::deserialize,
-        {{0, 0}, {1, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_QUERY_CONDITION_CACHE_FLAG}});
+    /// Version 1 carries the `allow_query_condition_cache` flag bit (bit 64 of the flags byte). Every supported plan
+    /// version writes it.
+    registry.registerStep("ReadFromMergeTree", ReadFromMergeTree::deserialize, {{1, 0}});
 }
 
 }

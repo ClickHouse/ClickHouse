@@ -1,0 +1,31 @@
+-- the text, chosen in the query
+HTTP 200
+y
+1 ┤⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢀⣀⣀⣀⣀⣀⣀⠤⠤⠤⠄
+0 ┤⠤⠤⠤⠔⠒⠒⠒⠒⠒⠒⠉⠉⠉⠉⠉⠉⠁
+  └┬────────────┬────────────┬
+   0           0.5           1
+                x
+-- the text, chosen in the URL
+HTTP 200
+y
+1 ┤⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢀⣀⣀⣀⣀⣀⣀⠤⠤⠤⠄
+0 ┤⠤⠤⠤⠔⠒⠒⠒⠒⠒⠒⠉⠉⠉⠉⠉⠉⠁
+  └┬────────────┬────────────┬
+   0           0.5           1
+                x
+-- the image is not text
+exception: BAD_ARGUMENTS: True | names the other framing format: True
+HTTP 400
+exception: BAD_ARGUMENTS: True | names the other framing format: True
+HTTP 400
+-- both in a framing format for arbitrary bytes
+HTTP 200
+an image: <svg
+HTTP 200
+y
+1 ┤⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢀⣀⣀⣀⣀⣀⣀⠤⠤⠤⠄
+0 ┤⠤⠤⠤⠔⠒⠒⠒⠒⠒⠒⠉⠉⠉⠉⠉⠉⠁
+  └┬────────────┬────────────┬
+   0           0.5           1
+                x

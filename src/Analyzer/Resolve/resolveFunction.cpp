@@ -14,6 +14,7 @@
 #include <Analyzer/MatcherNode.h>
 #include <Analyzer/TableNode.h>
 #include <Analyzer/TableFunctionNode.h>
+#include <Analyzer/QueryFoldedConstantsCache.h>
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/UnionNode.h>
 #include <Analyzer/WindowNode.h>
@@ -29,6 +30,7 @@
 #include <Common/StringUtils.h>
 #include <Common/FieldVisitorConvertToNumber.h>
 #include <Common/HiddenSecret.h>
+#include <Common/checkStackSize.h>
 #include <AggregateFunctions/AggregateFunctionGroupConcat.h>
 #include <AggregateFunctions/Combinators/AggregateFunctionCombinatorFactory.h>
 #include <WindowFunctions/WindowFunctionFactory.h>
@@ -516,6 +518,8 @@ bool isComparisonOfEarlyShortCircuitScalar(const FunctionNode & function)
 
 bool hasUnsafeEarlyShortCircuitScalarUsage(const QueryTreeNodePtr & node, bool placeholder_is_allowed = false)
 {
+    checkStackSize();
+
     if (isEarlyShortCircuitScalarPlaceholder(node))
         return !placeholder_is_allowed;
 
@@ -533,6 +537,8 @@ bool hasUnsafeEarlyShortCircuitScalarUsage(const QueryTreeNodePtr & node, bool p
 
 bool hasFunctionNotSuitableForEarlyShortCircuit(const QueryTreeNodePtr & node, bool is_root = true)
 {
+    checkStackSize();
+
     if (const auto * constant = node->as<ConstantNode>(); constant && constant->hasSourceExpression())
         return hasFunctionNotSuitableForEarlyShortCircuit(constant->getSourceExpression(), is_root);
 
@@ -769,6 +775,8 @@ bool isSafeCountScalarSubqueryForEarlyShortCircuit(
 
 bool containsQueryOrUnion(const QueryTreeNodePtr & node)
 {
+    checkStackSize();
+
     const auto type = node->getNodeType();
     if (type == QueryTreeNodeType::QUERY || type == QueryTreeNodeType::UNION)
         return true;
@@ -782,6 +790,8 @@ bool containsQueryOrUnion(const QueryTreeNodePtr & node)
 
 bool containsCountFunction(const QueryTreeNodePtr & node)
 {
+    checkStackSize();
+
     if (const auto * function = node->as<FunctionNode>(); function && function->getFunctionName() == "count")
         return true;
 
@@ -865,6 +875,8 @@ bool hasScopeDependentNodesForEarlyShortCircuit(
     const QueryTreeNodePtr & node,
     const IdentifierResolveScope & scope)
 {
+    checkStackSize();
+
     const auto node_type = node->getNodeType();
     if (node_type == QueryTreeNodeType::QUERY)
         return !isSafeCountScalarSubqueryForEarlyShortCircuit(node->as<QueryNode &>(), scope);
@@ -896,16 +908,17 @@ FunctionOverloadResolverPtr bindStreamColumnAccessor(const FunctionOverloadResol
 
     const auto stream_column = accessor->getStreamColumn();
     const auto * query_scope = scope.getNearestQueryScope();
-    const auto source = query_scope ? tryGetStreamColumnSource(std::static_pointer_cast<ITableExpressionNode>(query_scope->scope_node), stream_column) : std::nullopt;
+    const QueryTreeNodePtr join_tree = query_scope ? query_scope->scope_node->as<QueryNode &>().getJoinTreeNode() : nullptr;
+    const auto time_attribute = join_tree ? tryGetStreamColumnSource(std::static_pointer_cast<ITableExpressionNode>(join_tree), StreamColumn::TimeAttribute) : std::nullopt;
 
-    if (!source)
+    if (!time_attribute)
         throw Exception(ErrorCodes::ILLEGAL_STREAM,
-            "Function {} can be used only in a query that reads a table as a stream with WATERMARK: only such rows have the column {}. In scope {}",
+            "Function {} reads the column {} of a stream and can be used only in a query that reads a table as a stream with WATERMARK. In scope {}",
             getStreamColumnAccessorName(stream_column),
             getStreamColumnName(stream_column),
             scope.scope_node->formatASTForErrorMessage());
 
-    return std::make_shared<FunctionToOverloadResolverAdaptor>(std::make_shared<FunctionStreamColumnAccessor>(stream_column, source->type));
+    return std::make_shared<FunctionToOverloadResolverAdaptor>(std::make_shared<FunctionStreamColumnAccessor>(stream_column, time_attribute->type));
 }
 }
 
@@ -1209,7 +1222,7 @@ static void validateInColumnsCountMatch(const QueryTreeNodePtr & in_first_argume
         /// check and reach `FunctionIn`'s empty-set fast path, silently returning `0` instead of
         /// throwing `NUMBER_OF_COLUMNS_DOESNT_MATCH`.
         if (right_columns_determined && right_projection_columns.empty())
-            right_projection_columns.emplace_back("1", std::make_shared<DataTypeUInt64>());
+            right_projection_columns.emplace_back("1", make_intrusive<DataTypeUInt64>());
 
         size_t right_columns_count = right_projection_columns.size();
 
@@ -1379,7 +1392,7 @@ QueryTreeNodePtr QueryAnalyzer::makeNullSafeHas(
 
     auto null_const = std::make_shared<ConstantNode>(
         Field{},
-        std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt8>()));
+        make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt8>()));
 
     auto raw_if = std::make_shared<FunctionNode>("if");
     raw_if->getArguments().getNodes() = {is_null_fn, null_const, in_result};
@@ -1491,7 +1504,7 @@ static QueryTreeNodePtr buildScalarInComparison(
 
     auto null_const = std::make_shared<ConstantNode>(
         Field{},
-        std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt8>()));
+        make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt8>()));
 
     auto raw_if = std::make_shared<FunctionNode>("if");
     raw_if->getArguments().getNodes() = {is_null_fn, null_const, ifnull_fn};
@@ -1547,7 +1560,7 @@ QueryTreeNodePtr QueryAnalyzer::castNodeToType(
     auto cast_args = std::make_shared<ListNode>();
     cast_args->getNodes().push_back(node);
     cast_args->getNodes().push_back(
-        std::make_shared<ConstantNode>(target_type->getName(), std::make_shared<DataTypeString>()));
+        std::make_shared<ConstantNode>(target_type->getName(), make_intrusive<DataTypeString>()));
     cast_node->getArgumentsNode() = cast_args;
 
     QueryTreeNodePtr result = cast_node;
@@ -2288,7 +2301,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                 scope.scope_node->formatASTForErrorMessage());
         }
 
-        auto constant_data_type = std::make_shared<DataTypeUInt64>();
+        auto constant_data_type = make_intrusive<DataTypeUInt64>();
         auto new_exists_subquery = std::make_shared<QueryNode>(Context::createCopy(scope.context));
 
         new_exists_subquery->setIsSubquery(true);
@@ -2358,7 +2371,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                 auto res_col = ColumnUInt8::create();
                 const auto * const_node = new_exists_argument->as<ConstantNode>();
                 res_col->getData().push_back(static_cast<UInt8>(const_node->getColumn()->isNullAt(0) ? 0 : 1));
-                ConstantValue const_value(ColumnConst::create(std::move(res_col), 1), std::make_shared<DataTypeUInt8>());
+                ConstantValue const_value(ColumnConst::create(std::move(res_col), 1), make_intrusive<DataTypeUInt8>());
                 auto tme_const_node = std::make_shared<ConstantNode>(std::move(const_value), std::move(node));
                 auto res = tme_const_node->getValueStringRepresentation();
                 node = std::move(tme_const_node);
@@ -2801,7 +2814,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
             /// of diverging into `FunctionIn`'s empty-set fast path.
             if (column_nodes_to_select->getNodes().empty())
             {
-                auto constant_data_type = std::make_shared<DataTypeUInt64>();
+                auto constant_data_type = make_intrusive<DataTypeUInt64>();
                 column_nodes_to_select->getNodes().emplace_back(std::make_shared<ConstantNode>(1UL, constant_data_type));
                 projection_columns.emplace_back("1", std::move(constant_data_type));
             }
@@ -2996,14 +3009,14 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                     {
                         auto proj = calculateFunctionProjectionName(node, parameters_projection_names, arguments_projection_names);
                         node = std::make_shared<ConstantNode>(Field{},
-                            std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt8>()));
+                            make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt8>()));
                         return ProjectionNames{proj};
                     }
 
                     if (left_is_null && compare_nulls && std::any_of(tuple_args.begin(), tuple_args.end(), isNullConstant))
                     {
                         auto proj = calculateFunctionProjectionName(node, parameters_projection_names, arguments_projection_names);
-                        node = std::make_shared<ConstantNode>(is_not_in ? Field{0u} : Field{1u}, std::make_shared<DataTypeUInt8>());
+                        node = std::make_shared<ConstantNode>(is_not_in ? Field{0u} : Field{1u}, make_intrusive<DataTypeUInt8>());
                         return ProjectionNames{proj};
                     }
 
@@ -3020,7 +3033,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
 
                         if (set_elements.empty())
                         {
-                            node = std::make_shared<ConstantNode>(is_not_in ? Field{1u} : Field{0u}, std::make_shared<DataTypeUInt8>());
+                            node = std::make_shared<ConstantNode>(is_not_in ? Field{1u} : Field{0u}, make_intrusive<DataTypeUInt8>());
                             return ProjectionNames{proj};
                         }
 
@@ -3136,12 +3149,12 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
         if (lambda_node)
         {
             size_t lambda_arguments_size = lambda_node->getArguments().getNames().size();
-            argument_column.type = std::make_shared<DataTypeFunction>(DataTypes(lambda_arguments_size, nullptr), nullptr);
+            argument_column.type = make_intrusive<DataTypeFunction>(DataTypes(lambda_arguments_size, nullptr), nullptr);
             function_lambda_arguments_indexes.push_back(function_argument_index);
         }
         else if (is_special_function_in && function_argument_index == 1)
         {
-            argument_column.type = std::make_shared<DataTypeSet>();
+            argument_column.type = make_intrusive<DataTypeSet>();
         }
         else
         {
@@ -3433,6 +3446,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
     }
 
     FunctionBasePtr * function_base_cache = nullptr;
+    std::optional<std::pair<IQueryTreeNode::Hash, bool>> function_cache_key;
 
     if (!function)
     {
@@ -3471,9 +3485,9 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
         if (function && !function->isDeterministic() && !function->isStateful()
             && function->isDeterministicInScopeOfQuery())
         {
-            auto hash = function_node_ptr->getTreeHash({ .compare_aliases = false });
             bool distributed = function->isServerConstant() && scope.context->isDistributed();
-            function_base_cache = &functions_cache[{hash, distributed}];
+            function_cache_key.emplace(function_node_ptr->getTreeHash({ .compare_aliases = false }), distributed);
+            function_base_cache = &functions_cache[*function_cache_key];
         }
     }
 
@@ -3695,7 +3709,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                 arguments_projection_names[function_lambda_argument_index] = lambda_argument_projection_name_buffer.str();
             }
 
-            auto lambda_resolved_type = std::make_shared<DataTypeFunction>(function_data_type_argument_types, lambda_to_resolve_typed.getExpression()->getResultType());
+            auto lambda_resolved_type = make_intrusive<DataTypeFunction>(function_data_type_argument_types, lambda_to_resolve_typed.getExpression()->getResultType());
             lambda_to_resolve_typed.resolve(lambda_resolved_type);
 
             argument_types[function_lambda_argument_index] = lambda_resolved_type;
@@ -3745,7 +3759,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
             argument_columns[1].column = ColumnConst::create(std::move(column_set), 1);
         }
 
-        argument_columns[1].type = std::make_shared<DataTypeSet>();
+        argument_columns[1].type = make_intrusive<DataTypeSet>();
     }
 
     ConstantNodePtr constant_node;
@@ -3841,8 +3855,24 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                 /// Sanity check: do not convert large columns to constants
                 column->byteSize() < 1_MiB)
             {
+                ColumnConstPtr value = column_const->getPtr();
+                /// Null unless automatic parallel replicas consider the query.
+                if (const auto & folded_constants = scope.context->getQueryFoldedConstantsCache())
+                {
+                    /// A call shared within an analysis (see `functions_cache`) is shared with the analysis of the
+                    /// plan with parallel replicas as well, by its value: each analysis builds its own function.
+                    if (function_cache_key && !has_lambda_arguments)
+                        value = folded_constants->shareValue(*function_cache_key, std::move(value));
+
+                    /// The call itself is the expression: the plan has only the outermost constant of
+                    /// `now() - INTERVAL 1 DAY`, and its arguments are resolved to values by now.
+                    const auto has_source = [&](const auto & argument) { return argument.column && folded_constants->tryGetSource(*argument.column); };
+                    if (node->hasOriginalAST() && (!is_deterministic || std::ranges::any_of(argument_columns, has_source)))
+                        folded_constants->recordSource(*value, *node->getOriginalAST(), *node);
+                }
+
                 /// Replace function node with result constant node
-                constant_node = std::make_shared<ConstantNode>(ConstantValue{ column_const->getPtr(), std::move(result_type) }, node, is_deterministic);
+                constant_node = std::make_shared<ConstantNode>(ConstantValue{ std::move(value), std::move(result_type) }, node, is_deterministic);
             }
         }
 

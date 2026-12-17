@@ -1,0 +1,37 @@
+-- a heatmap in the smallest image
+image: 172x122 | inside of the image: True | caption: count | 0 | 1
+-- a long name and a large value
+image: 270x122 | inside of the image: True | caption: a_long_… | 0 | 348000000000
+-- more place: the chart is not wider, the name is shortened
+image: 300x122 | inside of the image: True | caption: a_long_name_… | 0 | 97000000000
+-- enough place
+image: 500x122 | inside of the image: True | caption: a_long_name_of_the_value_column | 0 | 97000000000
+-- a very large value
+image: 214x122 | inside of the image: True | caption: v | 0 | 4.2963e+202
+-- a title above the key
+image: 172x144 | inside of the image: True | caption: A title … | count | 0 | 1
+-- a title of a line chart
+image: 107x400 | inside of the image: True | caption: A title … | y
+-- a title in a wider image
+image: 300x400 | inside of the image: True | caption: A title of the chart that is muc… | y
+-- a heatmap in the narrowest text
+a_long_… 0 ░▒▓█ 182000000000
+░░░▒▒▒▓▓▓███▓
+░░░▒▒▒▓▓▓███▓
+┬─────────┬──
+0        40
+      x
+-- more place: the text is not wider, the name is shortened
+a_long_name_of_the_v… 0 ░▒▓█ 97000000000
+░░░░░░▒▒▒▒▒▒▓▓▓▓▓▓███████
+░░░░░░▒▒▒▒▒▒▓▓▓▓▓▓███████
+┬────┬────┬────┬────┬────
+0   10   20   30   40
+            x
+-- with colors, the key is longer (the colors are removed here)
+a_long_… 0            182000000000
+             
+             
+┬─────────┬──
+0        40
+      x
