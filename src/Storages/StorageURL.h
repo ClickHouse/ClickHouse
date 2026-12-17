@@ -61,9 +61,6 @@ inline RemoteDescriptionCaller tableFunctionURLClusterCaller()
 struct FormatParserSharedResources;
 using FormatParserSharedResourcesPtr = std::shared_ptr<FormatParserSharedResources>;
 
-class FormatEncodingRunner;
-using FormatEncodingRunnerPtr = std::shared_ptr<FormatEncodingRunner>;
-
 /**
  * This class represents table engine for external urls.
  * It sends HTTP GET to server when select is called and
@@ -400,8 +397,7 @@ public:
         const ConnectionTimeouts & timeouts,
         const CompressionMethod & compression_method,
         HTTPHeaderEntries headers = {},
-        String method = Poco::Net::HTTPRequest::HTTP_POST,
-        FormatEncodingRunnerPtr encoding_runner_ = nullptr);
+        String method = Poco::Net::HTTPRequest::HTTP_POST);
 
     ~StorageURLSink() override;
 
@@ -423,7 +419,6 @@ private:
     CompressionMethod compression_method;
     HTTPHeaderEntries headers;
     String http_method;
-    FormatEncodingRunnerPtr encoding_runner;
 
     std::unique_ptr<WriteBuffer> write_buf;
     OutputFormatPtr writer;

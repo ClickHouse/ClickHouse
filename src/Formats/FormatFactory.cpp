@@ -918,8 +918,7 @@ OutputFormatPtr FormatFactory::getOutputFormatParallelIfPossible(
     const Block & sample,
     const ContextPtr & context,
     const std::optional<FormatSettings> & _format_settings,
-    FormatFilterInfoPtr format_filter_info,
-    FormatEncodingRunnerPtr encoding_runner) const
+    FormatFilterInfoPtr format_filter_info) const
 {
     const auto & creators = getCreators(name);
     const auto & output_getter = creators.output_creator;
@@ -947,7 +946,7 @@ OutputFormatPtr FormatFactory::getOutputFormatParallelIfPossible(
         return format;
     }
 
-    return getOutputFormat(name, buf, sample, context, format_settings, format_filter_info, std::move(encoding_runner));
+    return getOutputFormat(name, buf, sample, context, format_settings, format_filter_info);
 }
 
 
@@ -957,8 +956,7 @@ OutputFormatPtr FormatFactory::getOutputFormat(
     const Block & sample,
     const ContextPtr & context,
     const std::optional<FormatSettings> & _format_settings,
-    FormatFilterInfoPtr format_filter_info,
-    FormatEncodingRunnerPtr encoding_runner) const
+    FormatFilterInfoPtr format_filter_info) const
 {
     const auto & creators = getCreators(name);
     if (!creators.output_creator && !creators.output_creator_with_encoding_runner)
@@ -973,8 +971,10 @@ OutputFormatPtr FormatFactory::getOutputFormat(
     OutputFormatPtr format;
     if (creators.output_creator_with_encoding_runner)
     {
-        if (!encoding_runner)
-            encoding_runner = std::make_shared<FormatEncodingRunner>(context->getSettingsRef());
+        /// All the output formats of a query share one runner.
+        auto encoding_runner = context->hasQueryContext()
+            ? context->getFormatEncodingRunner()
+            : std::make_shared<FormatEncodingRunner>(context->getSettingsRef());
         format = creators.output_creator_with_encoding_runner(buf, sample, format_settings, format_filter_info, std::move(encoding_runner));
     }
     else

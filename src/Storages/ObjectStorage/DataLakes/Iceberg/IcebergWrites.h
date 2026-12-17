@@ -191,8 +191,6 @@ private:
     const std::shared_ptr<const Iceberg::IcebergPathResolver> path_resolver;
     const DataLakeStorageSettingsPtr data_lake_settings;
     const String write_format;
-    /// One for all the data files of the insert, so that they share the encoding threads.
-    FormatEncodingRunnerPtr encoding_runner;
 };
 
 class IcebergStorageSink final : public SinkToStorage

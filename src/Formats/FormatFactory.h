@@ -320,18 +320,15 @@ public:
         const Block & sample,
         const ContextPtr & context,
         const std::optional<FormatSettings> & format_settings = std::nullopt,
-        FormatFilterInfoPtr format_filter_info = nullptr,
-        FormatEncodingRunnerPtr encoding_runner = nullptr) const;
+        FormatFilterInfoPtr format_filter_info = nullptr) const;
 
-    /// Pass one `encoding_runner` to all the formats that write the files of a query. It is created here if null.
     OutputFormatPtr getOutputFormat(
         const String & name,
         WriteBuffer & buf,
         const Block & sample,
         const ContextPtr & context,
         const std::optional<FormatSettings> & _format_settings = std::nullopt,
-        FormatFilterInfoPtr format_filter_info = nullptr,
-        FormatEncodingRunnerPtr encoding_runner = nullptr) const;
+        FormatFilterInfoPtr format_filter_info = nullptr) const;
 
     /// Creates a standalone JSONEachRow output format for debugging or testing.
     OutputFormatPtr getDefaultJSONEachRowOutputFormat(WriteBuffer & buf, const Block & sample) const;

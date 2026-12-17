@@ -4,7 +4,6 @@
 
 #include <Common/ArenaUtils.h>
 #include <Core/Settings.h>
-#include <Formats/FormatEncodingRunner.h>
 #include <Parsers/ASTIdentifier.h>
 
 #include <Interpreters/Context.h>
@@ -31,7 +30,6 @@ PartitionedSink::PartitionedSink(
     SharedHeader source_header_)
     : SinkToStorage(source_header_)
     , partition_strategy(partition_strategy_)
-    , encoding_runner(std::make_shared<FormatEncodingRunner>(context_->getSettingsRef()))
     , context(context_)
     , source_header(source_header_)
     , partition_key_actions(partition_strategy->getPartitionKeyActions())

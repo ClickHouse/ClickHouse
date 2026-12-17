@@ -1525,8 +1525,7 @@ StorageURLSink::StorageURLSink(
     const ConnectionTimeouts & timeouts_,
     const CompressionMethod & compression_method_,
     HTTPHeaderEntries headers_,
-    String method,
-    FormatEncodingRunnerPtr encoding_runner_)
+    String method)
     : SinkToStorage(std::make_shared<const Block>(sample_block))
     , uri(std::move(uri_))
     , format(std::move(format_))
@@ -1536,7 +1535,6 @@ StorageURLSink::StorageURLSink(
     , compression_method(compression_method_)
     , headers(std::move(headers_))
     , http_method(std::move(method))
-    , encoding_runner(std::move(encoding_runner_))
 {
 }
 
@@ -1570,8 +1568,7 @@ void StorageURLSink::initBuffers()
         settings[Setting::snappy_mode],
         DBMS_DEFAULT_BUFFER_SIZE, /* existing_memory */ nullptr, /* alignment */ 0, /* compress_empty */ true,
         settings[Setting::max_generic_compression_threads]);
-    writer = FormatFactory::instance().getOutputFormat(
-        format, *write_buf, getHeader(), context, format_settings, /* format_filter_info */ nullptr, encoding_runner);
+    writer = FormatFactory::instance().getOutputFormat(format, *write_buf, getHeader(), context, format_settings);
 }
 
 
@@ -1667,7 +1664,7 @@ public:
 
         context->getRemoteHostFilter().checkURL(parseURI(partition_path));
         return std::make_shared<StorageURLSink>(
-            partition_path, format, format_settings, sample_block, context, timeouts, compression_method, headers, http_method, encoding_runner);
+            partition_path, format, format_settings, sample_block, context, timeouts, compression_method, headers, http_method);
     }
 
 private:

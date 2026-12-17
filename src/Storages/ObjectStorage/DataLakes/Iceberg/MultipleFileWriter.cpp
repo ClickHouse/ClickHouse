@@ -71,8 +71,7 @@ MultipleFileWriter::MultipleFileWriter(
     ContextPtr context_,
     const std::optional<FormatSettings> & format_settings_,
     const String & write_format_,
-    SharedHeader sample_block_,
-    FormatEncodingRunnerPtr encoding_runner_)
+    SharedHeader sample_block_)
     : max_data_file_num_rows(max_data_file_num_rows_)
     , max_data_file_num_bytes(max_data_file_num_bytes_)
     , column_mapper(Iceberg::createColumnMapperFromFields(schema_))
@@ -85,7 +84,6 @@ MultipleFileWriter::MultipleFileWriter(
     , format_settings(format_settings_)
     , write_format(std::move(write_format_))
     , sample_block(sample_block_)
-    , encoding_runner(std::move(encoding_runner_))
 {
 }
 
@@ -125,7 +123,7 @@ void MultipleFileWriter::startNewFile()
     /// and `consume` reads `buffer->count()` to cut the file. The Iceberg data file formats are not formatted
     /// in parallel anyway: the Parquet writer encodes row groups in parallel itself and writes them on the calling thread.
     output_format = FormatFactory::instance().getOutputFormat(
-        write_format, *buffer, *sample_block, context, file_format_settings, format_filter_info, encoding_runner);
+        write_format, *buffer, *sample_block, context, file_format_settings, format_filter_info);
 }
 
 void MultipleFileWriter::consume(const Chunk & chunk)
