@@ -4,10 +4,12 @@
 -- schema cache for every source under every input format and did not stop at the time limit.
 -- The first query of each pair has no limit and looks up every source; the second has a limit that is exceeded
 -- before inference starts, in `break` mode so that it still succeeds, and must not look up the cache.
+-- `file_break_template` must not build a key either: building the `Template` one reads its missing row format file.
 
 INSERT INTO FUNCTION file(currentDatabase() || '_142828_f_{_partition_id}', 'TSV', 'x UInt64') PARTITION BY x SELECT number FROM numbers(100) SETTINGS engine_file_truncate_on_insert = 1;
 DESCRIBE file(currentDatabase() || '_142828_f_*') SETTINGS schema_inference_use_cache_for_file = 1, schema_inference_mode = 'default', max_execution_time = 0, log_comment = 'file_all' FORMAT Null;
 DESCRIBE file(currentDatabase() || '_142828_f_*') SETTINGS schema_inference_use_cache_for_file = 1, schema_inference_mode = 'default', max_execution_time = 0.000001, timeout_overflow_mode = 'break', log_comment = 'file_break' FORMAT Null;
+DESCRIBE file(currentDatabase() || '_142828_f_*') SETTINGS schema_inference_use_cache_for_file = 1, schema_inference_mode = 'default', max_execution_time = 0.000001, timeout_overflow_mode = 'break', format_template_row = '06252_absent_row_format', log_comment = 'file_break_template' FORMAT Null;
 DESCRIBE file(currentDatabase() || '_142828_f_*') SETTINGS schema_inference_use_cache_for_file = 1, schema_inference_mode = 'default', max_execution_time = 0.000001, timeout_overflow_mode = 'throw', log_comment = 'file_throw' FORMAT Null; -- { serverError TIMEOUT_EXCEEDED }
 
 INSERT INTO FUNCTION s3('http://localhost:11111/test/' || currentDatabase() || '_142828/f_{_partition_id}', 'test', 'testtest', 'TSV', 'x UInt64') PARTITION BY x SELECT number FROM numbers(100) SETTINGS s3_truncate_on_insert = 1;
@@ -30,6 +32,6 @@ FROM
     SELECT log_comment, ProfileEvents['SchemaInferenceCacheMisses'] AS misses, if(startsWith(log_comment, 'archive'), 1, 100) AS sources
     FROM system.query_log
     WHERE current_database = currentDatabase() AND type != 'QueryStart'
-        AND log_comment IN ('file_all', 'file_break', 'file_throw', 's3_all', 's3_break', 'url_all', 'url_break', 'archive_all', 'archive_break')
+        AND log_comment IN ('file_all', 'file_break', 'file_break_template', 'file_throw', 's3_all', 's3_break', 'url_all', 'url_break', 'archive_all', 'archive_break')
 )
 ORDER BY log_comment;

@@ -76,7 +76,7 @@ std::optional<ColumnsDescription> ReadBufferIterator::tryGetColumnsFromCache(
     /// If format is unknown, we can iterate through all possible input formats
     /// and check if we have an entry with this format and this file in schema cache.
     /// If we have such entry for some format, we can use this format to read the file.
-    auto keys = getKeysForSchemaCacheLookup(format, format_settings, getContext());
+    SchemaCacheLookupKeys keys(format, format_settings, getContext());
     const auto query_status = getContext()->getProcessListElementSafe();
     for (auto it = begin; it < end; ++it)
     {
@@ -123,9 +123,9 @@ std::optional<ColumnsDescription> ReadBufferIterator::tryGetColumnsFromCache(
         };
 
         const auto source = StorageObjectStorageSource::getUniqueStoragePathIdentifier(*configuration, *object_info);
-        for (auto & key : keys)
+        for (size_t i = 0; i < keys.size(); ++i)
         {
-            key.source = source;
+            const auto & key = keys.get(i, source);
             if (auto columns = schema_cache.tryGetColumns(key, get_last_mod_time))
             {
                 /// Now format is known. It should be the same for all files.

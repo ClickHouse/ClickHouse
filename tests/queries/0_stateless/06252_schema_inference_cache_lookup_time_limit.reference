@@ -2,6 +2,7 @@ archive_all	1
 archive_break	1
 file_all	1
 file_break	1
+file_break_template	1
 file_throw	1
 s3_all	1
 s3_break	1

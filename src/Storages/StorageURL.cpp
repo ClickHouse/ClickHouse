@@ -1956,7 +1956,7 @@ namespace
             /// If format is unknown, we can iterate through all possible input formats
             /// and check if we have an entry with this format and this file in schema cache.
             /// If we have such entry for some format, we can use this format to read the file.
-            auto keys = getKeysForSchemaCacheLookup(format, format_settings, context);
+            SchemaCacheLookupKeys keys(format, format_settings, context);
             const auto query_status = context->getProcessListElementSafe();
             for (size_t i = begin; i < end; ++i)
             {
@@ -1976,9 +1976,9 @@ namespace
                         return last_mod_time;
                     };
 
-                    for (auto & key : keys)
+                    for (size_t j = 0; j < keys.size(); ++j)
                     {
-                        key.source = url;
+                        const auto & key = keys.get(j, url);
                         if (auto columns = schema_cache.tryGetColumns(key, get_last_mod_time))
                         {
                             format = key.format;
