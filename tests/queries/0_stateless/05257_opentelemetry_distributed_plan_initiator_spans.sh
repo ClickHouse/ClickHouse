@@ -15,7 +15,7 @@
 #       ├── DistributedPlanStage::execute
 #       └── ...
 #
-# The execution span ends OK with the last stage and ERROR with the failure of a task; a stage that
+# The execution span ends OK with the last stage and ERROR with a task failure or a timeout; a stage that
 # did not finish is left UNSET. Only lower bounds are asserted: the number of stages and tasks is an
 # implementation detail of the planner.
 
@@ -27,7 +27,7 @@ ${CLICKHOUSE_CLIENT} -q "drop table if exists t_dp_otel_dag"
 ${CLICKHOUSE_CLIENT} -q "create table t_dp_otel_dag (x UInt64) engine = MergeTree order by tuple()"
 ${CLICKHOUSE_CLIENT} -q "insert into t_dp_otel_dag select number % 10 from numbers(10000)"
 
-# $1 - execute_locally, $2 - query id, $3 - trace id, $4 - the expression to aggregate.
+# $1 - execute_locally, $2 - query id, $3 - trace id, $4 - the expression to aggregate, $5... - extra client arguments.
 # The test profile sets a global max_rows_to_group_by; distributed aggregation cannot enforce it
 # once the aggregation is split per bucket and refuses the plan, so it is pinned to 0.
 function run_query
@@ -36,7 +36,7 @@ function run_query
     local _query_id="$2"
     local _trace_id="$3"
     local _expression="$4"
-    ${CLICKHOUSE_CLIENT} \
+    ${CLICKHOUSE_CLIENT} "${@:5}" \
         --opentelemetry-traceparent "00-$_trace_id-0000000000000073-01" \
         --query_id "$_query_id" \
         -q "select x, count($_expression) from t_dp_otel_dag group by x format Null
@@ -190,7 +190,7 @@ function tasks_ending_after_their_stage
 
 # $1 - execute_locally, $2 - the expression to aggregate, $3 - expected status of the execution span,
 # $4 - allowed statuses of the stage spans, $5 - expected minimum counts (see span_counts_query),
-# $6 - label for the output, $7 - 1 to check the end of the stage spans against their in-process tasks.
+# $6 - label for the output, $7 - 1 to check the end of the stage spans against their in-process tasks, $8... - extra client arguments.
 function run_check
 {
     local _execute_locally="$1"
@@ -205,7 +205,7 @@ function run_check
     local _query_id="$CLICKHOUSE_TEST_UNIQUE_NAME-$_execute_locally-$_execution_status"
     local _trace_id
     _trace_id=$(${CLICKHOUSE_CLIENT} -q "select lower(hex(generateUUIDv4()))")
-    run_query "$_execute_locally" "$_query_id" "$_trace_id" "$_expression"
+    run_query "$_execute_locally" "$_query_id" "$_trace_id" "$_expression" "${@:8}"
 
     local _counts=()
     local _counts_ok=0 _chain_ok=0
@@ -246,5 +246,7 @@ run_check 1 "" "OK" "'OK'" "1 1" "local execution" 1
 # A task fails: the execution span records the failure. The stages that finished before it are OK,
 # the others are left UNSET: the failure is on the execution span, not on a stage.
 run_check 0 "throwIf(x = 5, 'injected task failure')" "ERROR" "'OK', 'UNSET'" "1 1" "failing task"
+run_check 1 "sleep(3)" "ERROR" "'OK', 'UNSET'" "1 1" "timeout" 0 --max_execution_time 2.5
+run_check 0 "x" "OK" "'OK'" "1 1" "secondary query" 0 --query_kind secondary_query
 
 ${CLICKHOUSE_CLIENT} -q "drop table t_dp_otel_dag"

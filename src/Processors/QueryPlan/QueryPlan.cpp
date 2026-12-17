@@ -1230,7 +1230,7 @@ void QueryPlan::convertToDistributed(const QueryPlanOptimizationSettings & optim
 
         /// Make plan stub that reads from the executor that executes the distributed plan
         Pipe run_distributed_plan(std::make_shared<ReadFromDistributedPlanSource>(
-            result_header, unique_query_id, std::move(distributed_plan), task_to_host_map, cancellation));
+            result_header, unique_query_id, std::move(distributed_plan), task_to_host_map, cancellation, context->getProcessListElement()));
         Pipes pipes;
         pipes.emplace_back(std::move(run_distributed_plan));
 

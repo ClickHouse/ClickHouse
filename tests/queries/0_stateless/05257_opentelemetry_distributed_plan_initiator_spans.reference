@@ -8,3 +8,9 @@ local execution: task spans ending after their stage span: 0
 failing task: execution and stage spans: OK
 failing task: execution spans descend from the initiator query span: OK
 failing task: stage spans outside the execution span: 0
+timeout: execution and stage spans: OK
+timeout: execution spans descend from the initiator query span: OK
+timeout: stage spans outside the execution span: 0
+secondary query: execution and stage spans: OK
+secondary query: execution spans descend from the initiator query span: OK
+secondary query: stage spans outside the execution span: 0

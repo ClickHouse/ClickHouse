@@ -1829,7 +1829,7 @@ DistributedQueryPlanExecutor::DistributedQueryPlanExecutor(const UUID & unique_q
     std::sort(edges.begin(), edges.end());
 
     execution_span.addAttribute("clickhouse.distributed.query_id", toString(unique_query_id));
-    execution_span.addAttribute("clickhouse.initial_query_id", context->getClientInfo().initial_query_id);
+    execution_span.addAttribute("clickhouse.initial_query_id", logicalQueryId(context->getClientInfo()));
     execution_span.addAttribute("clickhouse.distributed.stages", distributed_query_plan.stages.size());
     execution_span.addAttribute("clickhouse.distributed.tasks", tasks_count);
     execution_span.addAttribute("clickhouse.distributed.stage_dependencies", fmt::format("[{}]", fmt::join(edges, "; ")));
@@ -1903,7 +1903,7 @@ UInt64 DistributedQueryPlanExecutor::startStageSpan(const String & stage_name, c
     span->addAttribute("clickhouse.distributed.tasks", stage.tasks.size());
     span->addAttribute("clickhouse.distributed.filter_only", stage.filter_only ? 1 : 0);
     span->addAttribute("clickhouse.exchange.kind", fmt::format("{}", fmt::join(kinds, ", ")));
-    span->addAttribute("clickhouse.initial_query_id", context->getClientInfo().initial_query_id);
+    span->addAttribute("clickhouse.initial_query_id", logicalQueryId(context->getClientInfo()));
 
     const UInt64 span_id = span->getSpanId();
     stage_spans[stage_name] = std::move(span);
