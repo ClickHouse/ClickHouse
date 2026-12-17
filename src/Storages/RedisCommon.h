@@ -1,12 +1,14 @@
 #pragma once
 
-#include <Common/SecretString.h>
-#include <Common/VectorWithMemoryTracking.h>
+#include <Poco/Redis/Client.h>
+#include <Poco/Redis/Command.h>
+#include <Poco/Redis/Array.h>
+#include <Poco/Types.h>
+
 #include <Core/Defines.h>
 #include <base/BorrowedObjectPool.h>
 #include <Core/Names.h>
 #include <Storages/ColumnsDescription.h>
-#include <Storages/RedisClient.h>
 #include <Storages/StorageFactory.h>
 
 namespace DB
@@ -18,6 +20,7 @@ enum class RedisStorageType : uint8_t
 {
     SIMPLE,
     HASH_MAP,
+    UNKNOWN
 };
 
 
@@ -30,26 +33,25 @@ String serializeStorageType(RedisStorageType storage_type);
 struct RedisConfiguration
 {
     String host;
-    uint32_t port{};
-    uint32_t db_index{};
-    SecretString password;
-    RedisStorageType storage_type{};
-    uint32_t pool_size{};
+    uint32_t port;
+    uint32_t db_index;
+    String password;
+    RedisStorageType storage_type;
+    uint32_t pool_size;
 };
 
 static uint32_t DEFAULT_REDIS_DB_INDEX = 0;
 static uint32_t DEFAULT_REDIS_POOL_SIZE = 16;
+static String DEFAULT_REDIS_PASSWORD;
 
-using RedisCommand = RedisClient::Command;
-using RedisReply = RedisClient::Reply;
+using RedisCommand = Poco::Redis::Command;
+using RedisArray = Poco::Redis::Array;
+using RedisArrayPtr = std::shared_ptr<RedisArray>;
+using RedisBulkString = Poco::Redis::BulkString;
+using RedisSimpleString = String;
+using RedisInteger = Poco::Int64;
 
-/// Keys, or keys and values, as they are stored in Redis.
-using RedisKeys = VectorWithMemoryTracking<String>;
-/// For the `hash_map` storage type: the key of a hash followed by its fields, which are the arguments of `HMGET`.
-using RedisHashMapKeys = VectorWithMemoryTracking<RedisKeys>;
-
-/// A slot of the pool is empty until a connection is established for it.
-using RedisClientPtr = std::unique_ptr<RedisClient::Connection>;
+using RedisClientPtr = std::unique_ptr<Poco::Redis::Client>;
 using RedisPool = BorrowedObjectPool<RedisClientPtr>;
 using RedisPoolPtr = std::shared_ptr<RedisPool>;
 
@@ -69,8 +71,8 @@ using RedisConnectionPtr = std::unique_ptr<RedisConnection>;
 
 RedisConnectionPtr getRedisConnection(RedisPoolPtr pool, const RedisConfiguration & configuration);
 
-/// Gets the fields of every hash with `HKEYS`.
+///get all redis hash key array
 ///    eg: keys -> [key1, key2] and get [[key1, field1, field2], [key2, field1, field2]]
-RedisHashMapKeys getRedisHashMapKeys(const RedisConnectionPtr & connection, const RedisKeys & keys);
+RedisArrayPtr getRedisHashMapKeys(const RedisConnectionPtr & connection, RedisArray & keys);
 
 }

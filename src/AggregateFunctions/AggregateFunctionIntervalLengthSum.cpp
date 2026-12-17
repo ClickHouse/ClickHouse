@@ -1,7 +1,5 @@
 #include <AggregateFunctions/AggregateFunctionFactory.h>
-#include <AggregateFunctions/FactoryHelpers.h>
 #include <AggregateFunctions/Helpers.h>
-#include <DataTypes/DataTypeAggregateFunction.h>
 #include <DataTypes/DataTypeDate.h>
 
 #include <unordered_set>
@@ -11,11 +9,11 @@
 #include <Columns/ColumnsNumber.h>
 
 #include <Common/assert_cast.h>
-#include <Common/NaNUtils.h>
 #include <DataTypes/DataTypesNumber.h>
 
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
+
 
 namespace DB
 {
@@ -71,12 +69,6 @@ struct AggregateFunctionIntervalLengthSumData
 
         segments.insert(std::begin(other.segments), std::end(other.segments));
 
-        if (hasNaN())
-        {
-            sorted = false;
-            return;
-        }
-
         /// either sort whole container or do so partially merging ranges afterwards
         if (!sorted && !other.sorted)
         {
@@ -109,15 +101,6 @@ struct AggregateFunctionIntervalLengthSumData
         sorted = true;
     }
 
-    /// A segment with a NaN end has no place in the order of the segments, and the length of the union is undefined.
-    [[nodiscard]] bool hasNaN() const
-    {
-        if constexpr (is_floating_point<T>)
-            return std::any_of(segments.begin(), segments.end(), [](const Segment & s) { return isNaN(s.first) || isNaN(s.second); });
-        else
-            return false;
-    }
-
     void serialize(WriteBuffer & buf) const
     {
         writeBinary(sorted, buf);
@@ -134,7 +117,7 @@ struct AggregateFunctionIntervalLengthSumData
     {
         readBinary(sorted, buf);
 
-        size_t size = 0;
+        size_t size;
         readBinary(size, buf);
 
         if (unlikely(size > MAX_ARRAY_SIZE))
@@ -168,9 +151,6 @@ private:
         if (data.segments.empty())
             return 0;
 
-        if (data.hasNaN())
-            return std::numeric_limits<TResult>::quiet_NaN();
-
         data.sort();
 
         TResult res = 0;
@@ -184,7 +164,7 @@ private:
             /// Check if current interval intersects with next one then add length, otherwise advance interval end.
             if (curr_segment.second < next_segment.first)
             {
-                res += static_cast<TResult>(length(curr_segment));
+                res += length(curr_segment);
                 curr_segment = next_segment;
             }
             else if (next_segment.second > curr_segment.second)
@@ -192,40 +172,29 @@ private:
                 curr_segment.second = next_segment.second;
             }
         }
-        res += static_cast<TResult>(length(curr_segment));
+        res += length(curr_segment);
 
         return res;
     }
 
 public:
-    [[nodiscard]] String getName() const override { return "intervalLengthSum"; }
+    String getName() const override { return "intervalLengthSum"; }
 
-    explicit AggregateFunctionIntervalLengthSum(const DataTypes & arguments, const Array & parameters_)
-        : IAggregateFunctionDataHelper<Data, AggregateFunctionIntervalLengthSum<T, Data>>(arguments, parameters_, createResultType())
+    explicit AggregateFunctionIntervalLengthSum(const DataTypes & arguments)
+        : IAggregateFunctionDataHelper<Data, AggregateFunctionIntervalLengthSum<T, Data>>(arguments, {}, createResultType())
     {
     }
 
     static DataTypePtr createResultType()
     {
         if constexpr (is_floating_point<T>)
-            return make_intrusive<DataTypeFloat64>();
-        return make_intrusive<DataTypeUInt64>();
+            return std::make_shared<DataTypeFloat64>();
+        return std::make_shared<DataTypeUInt64>();
     }
 
-    /// Parameters are non-semantic here and never reach the serialized state, so parameterized and
-    /// parameterless states share one representation and stay Merge-/CAST-compatible.
-    [[nodiscard]] DataTypePtr getNormalizedStateType() const override
-    {
-        DataTypes normalized_argument_types;
-        normalized_argument_types.reserve(this->argument_types.size());
-        for (const auto & arg : this->argument_types)
-            normalized_argument_types.emplace_back(arg->getNormalizedType());
-        return make_intrusive<DataTypeAggregateFunction>(this->shared_from_this(), normalized_argument_types, Array{});
-    }
+    bool allocatesMemoryInArena() const override { return false; }
 
-    [[nodiscard]] bool allocatesMemoryInArena() const override { return false; }
-
-    [[nodiscard]] AggregateFunctionPtr getOwnNullAdapter(
+    AggregateFunctionPtr getOwnNullAdapter(
         const AggregateFunctionPtr & nested_function,
         const DataTypes & arguments,
         const Array & params,
@@ -241,7 +210,7 @@ public:
         this->data(place).add(begin, end);
     }
 
-    void mergeImpl(AggregateDataPtr __restrict place, ConstAggregateDataPtr rhs, Arena *) const override
+    void merge(AggregateDataPtr __restrict place, ConstAggregateDataPtr rhs, Arena *) const override
     {
         this->data(place).merge(this->data(rhs));
     }
@@ -268,7 +237,7 @@ public:
 
 template <template <typename> class Data>
 AggregateFunctionPtr
-createAggregateFunctionIntervalLengthSum(const std::string & name, const DataTypes & arguments, const Array & parameters, const Settings *)
+createAggregateFunctionIntervalLengthSum(const std::string & name, const DataTypes & arguments, const Array &, const Settings *)
 {
     if (arguments.size() != 2)
         throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,
@@ -284,36 +253,33 @@ createAggregateFunctionIntervalLengthSum(const std::string & name, const DataTyp
 
     for (const auto & arg : args)
     {
-        if (!isNativeNumber(*arg) && !isDate(*arg) && !isDateTime(*arg))
+        if (!isNativeNumber(arg) && !isDate(arg) && !isDateTime(arg))
             throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
                             "Illegal type {} of argument of aggregate function {}, must "
                             "be native integral type, Date/DateTime or Float", arg->getName(), name);
     }
 
-    AggregateFunctionPtr res(createWithBasicNumberOrDateOrDateTime<AggregateFunctionIntervalLengthSum, Data>(*arguments[0], arguments, parameters));
+    AggregateFunctionPtr res(createWithBasicNumberOrDateOrDateTime<AggregateFunctionIntervalLengthSum, Data>(*arguments[0], arguments));
 
     if (res)
         return res;
 
     throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
                     "Illegal type {} of argument of aggregate function {}, must "
-                    "be native integral type, Date/DateTime or Float", arguments.front()->getName(), name);
+                    "be native integral type, Date/DateTime or Float", arguments.front().get()->getName(), name);
 }
 
 }
 
-void registerAggregateFunctionIntervalLengthSum(AggregateFunctionFactory & factory);
 void registerAggregateFunctionIntervalLengthSum(AggregateFunctionFactory & factory)
 {
     FunctionDocumentation::Description description = R"(
 Takes multiple numeric ranges and calculates the total length when all overlapping parts are combined into a single unified range.
 
-<Note>
+:::note
 Arguments must be of the same data type.
 Otherwise, an exception will be thrown.
-</Note>
-
-If a `start` or `end` value is `NaN`, the result is `NaN`.
+:::
     )";
     FunctionDocumentation::Syntax syntax = R"(
 intervalLengthSum(start, end)
@@ -334,7 +300,7 @@ SELECT id, intervalLengthSum(start, end), toTypeName(intervalLengthSum(start, en
         )",
         R"(
 ┌─id─┬─intervalLengthSum(start, end)─┬─toTypeName(intervalLengthSum(start, end))─┐
-│ a  │            3.0999999046325684 │ Float64                                   │
+│ a  │                           3.1 │ Float64                                   │
 └────┴───────────────────────────────┴───────────────────────────────────────────┘
         )"
     },
@@ -371,7 +337,7 @@ SELECT id, intervalLengthSum(start, end), toTypeName(intervalLengthSum(start, en
     FunctionDocumentation::Category category = FunctionDocumentation::Category::AggregateFunction;
     FunctionDocumentation documentation = {description, syntax, arguments, {}, returned_value, examples, introduced_in, category};
 
-    factory.registerFunction("intervalLengthSum", {createAggregateFunctionIntervalLengthSum<AggregateFunctionIntervalLengthSumData>, documentation, {.variant_arguments_conversion = VariantArgumentsConversion::All}});
+    factory.registerFunction("intervalLengthSum", {createAggregateFunctionIntervalLengthSum<AggregateFunctionIntervalLengthSumData>, documentation});
 }
 
 }
