@@ -28,7 +28,7 @@ function other()
 
 owner "CREATE TEMPORARY TABLE secret (card_number String, cvv UInt16) ENGINE = Memory"
 
-uuid=$(owner "SELECT uuid FROM system.tables WHERE is_temporary AND name = 'secret'")
+uuid=$(owner "SELECT uuid FROM system.tables WHERE is_temporary AND database = '' AND name = 'secret'")
 internal_name="\`_temporary_and_external_tables\`.\`_tmp_${uuid}\`"
 
 other "DESCRIBE TABLE ${internal_name} UUID '${uuid}'"
