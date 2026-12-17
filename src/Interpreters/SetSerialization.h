@@ -8,6 +8,7 @@ namespace DB
 {
 
 class FutureSet;
+class QueryFoldedConstantsCache;
 using FutureSetPtr = std::shared_ptr<FutureSet>;
 
 struct SerializedSetsRegistry
@@ -27,6 +28,9 @@ struct SerializedSetsRegistry
     /// Standalone DAG serialization uses this binary's format; a transmitted
     /// query plan overrides it with the negotiated peer version.
     UInt64 query_plan_version = DBMS_QUERY_PLAN_SERIALIZATION_VERSION;
+    /// With `for_cache_key`: identify a constant the query folded from a non-deterministic expression by that
+    /// expression (see the `folded_constants` of `ActionsDAG::updateHash`).
+    const QueryFoldedConstantsCache * folded_constants = nullptr;
     /// With `for_cache_key`: the key matches the two plans of automatic parallel replicas, see `for_autopr_plan_matching`
     /// of `ActionsDAG::updateHash`.
     bool for_autopr_plan_matching = false;

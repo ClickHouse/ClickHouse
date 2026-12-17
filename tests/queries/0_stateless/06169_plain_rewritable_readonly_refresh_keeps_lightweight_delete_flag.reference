@@ -1,0 +1,4 @@
+initial load: 90
+after a refresh that loads no part: 90
+after a refresh that loads a part without a mask: 95
+direct count: 95

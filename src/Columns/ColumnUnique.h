@@ -569,7 +569,7 @@ std::pair<const ColumnType *, std::optional<NullMapView>> ColumnUnique<ColumnTyp
     if (const auto * nullable_column = checkAndGetColumn<ColumnNullable>(&src))
     {
         src_column = typeid_cast<const ColumnType *>(&nullable_column->getNestedColumn());
-        null_map = nullable_column->getNullMapData();
+        null_map = nullable_column->tryGetNullMapData();
     }
     else
         src_column = typeid_cast<const ColumnType *>(&src);
@@ -586,7 +586,7 @@ std::optional<size_t> ColumnUnique<ColumnType>::getSpecialValueIndex(const Colum
 {
     if (null_map && (*null_map)[row])
         return getNullValueIndex();
-    if (getRawColumnPtr()->compareAt(getNestedTypeDefaultValueIndex(), row, src, 1) == 0)
+    if (src.getDataAt(row) == getRawColumnPtr()->getDataAt(getNestedTypeDefaultValueIndex()))
         return getNestedTypeDefaultValueIndex();
     return std::nullopt;
 }

@@ -4,8 +4,6 @@
 #include <Common/Exception.h>
 #include <Formats/FormatSettings.h>
 
-#include <boost/range/adaptor/map.hpp>
-
 
 namespace DB
 {
@@ -30,6 +28,43 @@ constexpr auto getEnumValues()
     for (auto value : magic_enum::enum_values<Type>())
         enum_values[index++] = std::pair{magic_enum::enum_name(value), value};
     return enum_values;
+}
+
+SettingFieldEnumNames::SettingFieldEnumNames(
+    const char * setting_name_, int error_code_, const VectorWithMemoryTracking<std::pair<std::string_view, UInt64>> & names_and_values)
+    : setting_name(setting_name_)
+    , error_code(error_code_)
+{
+    for (const auto & [name, value] : names_and_values)
+    {
+        names.emplace(value, name);
+        values.emplace(name, value);
+    }
+}
+
+const String * SettingFieldEnumNames::findName(UInt64 value) const
+{
+    auto it = names.find(value);
+    if (it == names.end())
+        return nullptr;
+    return &it->second;
+}
+
+UInt64 SettingFieldEnumNames::getValue(std::string_view name) const
+{
+    auto it = values.find(name);
+    if (it != values.end())
+        return it->second;
+
+    String msg;
+    bool need_comma = false;
+    for (const auto & [known_name, value] : values)
+    {
+        if (std::exchange(need_comma, true))
+            msg += ", ";
+        msg += "'" + String{known_name} + "'";
+    }
+    throw Exception(error_code, "Unexpected value of {}: '{}'. Must be one of [{}]", setting_name, String{name}, msg);
 }
 
 IMPLEMENT_SETTING_ENUM(LoadBalancing, ErrorCodes::UNKNOWN_LOAD_BALANCING,
@@ -99,6 +134,12 @@ IMPLEMENT_SETTING_ENUM(HashJoinLayout, ErrorCodes::BAD_ARGUMENTS,
     {{"auto",     HashJoinLayout::AUTO},
      {"serial",   HashJoinLayout::SERIAL},
      {"parallel", HashJoinLayout::PARALLEL}})
+
+
+IMPLEMENT_SETTING_ENUM(HashJoinAmacMode, ErrorCodes::BAD_ARGUMENTS,
+    {{"auto", HashJoinAmacMode::AUTO},
+     {"on",   HashJoinAmacMode::ON},
+     {"off",  HashJoinAmacMode::OFF}})
 
 
 IMPLEMENT_SETTING_ENUM(TotalsMode, ErrorCodes::UNKNOWN_TOTALS_MODE,
@@ -407,7 +448,8 @@ IMPLEMENT_SETTING_ENUM(SQLSecurityType, ErrorCodes::BAD_ARGUMENTS,
 
 IMPLEMENT_SETTING_ENUM(SQLSecurityViewIsolation, ErrorCodes::BAD_ARGUMENTS,
     {{"opaque", SQLSecurityViewIsolation::OPAQUE},
-     {"key_lookup", SQLSecurityViewIsolation::KEY_LOOKUP}})
+     {"key_lookup", SQLSecurityViewIsolation::KEY_LOOKUP},
+     {"transparent", SQLSecurityViewIsolation::UNSEALED}})
 
 IMPLEMENT_SETTING_ENUM(
     GroupArrayActionWhenLimitReached,
@@ -471,7 +513,8 @@ IMPLEMENT_SETTING_ENUM(
      {"paimon_rest", DatabaseDataLakeCatalogType::PAIMON_REST},
      {"horizon", DatabaseDataLakeCatalogType::ICEBERG_HORIZON},
      {"s3tables", DatabaseDataLakeCatalogType::S3_TABLES},
-     {"delta_sharing", DatabaseDataLakeCatalogType::ICEBERG_DELTA_SHARING}})
+     {"delta_sharing", DatabaseDataLakeCatalogType::ICEBERG_DELTA_SHARING},
+     {"clickhouse", DatabaseDataLakeCatalogType::ICEBERG_CLICKHOUSE}})
 
 IMPLEMENT_SETTING_ENUM(
     DatabaseDataLakeSnapshotLoadingMode,

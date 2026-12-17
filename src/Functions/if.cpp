@@ -11,6 +11,7 @@
 #include <Columns/ColumnVariant.h>
 #include <Columns/ColumnDynamic.h>
 #include <Columns/ColumnVector.h>
+#include <Columns/ColumnsCommon.h>
 #include <Columns/MaskOperations.h>
 #include <Core/Settings.h>
 #include <Core/callOnTypeIndex.h>
@@ -695,21 +696,35 @@ private:
         const size_t rows = cond.size();
         res_offsets.resize(rows);
 
-        /// In both loops the choice is between the two columns, and the views are taken from the chosen column
-        /// inside the loop, not from both columns before it. A view is a pair of values, and a choice between values
-        /// that are known before the loop is a choice that the compiler may turn into a branch. That branch follows
-        /// the condition, which is data: for a random condition it is mispredicted for half of the rows. It happened
-        /// both ways: with the views taken before the loop, the row number of a constant array was chosen by a branch
-        /// on AArch64 (15% slower), and with the views in an array indexed by the condition, the argument was chosen
-        /// by a branch on x86-64 (up to 17% slower). `__builtin_unpredictable` does not prevent it inside a loop.
+        /// The choices in the loops follow the condition, which is data: a branch on it is mispredicted for half of
+        /// the rows of a random condition. The compiler turns a plain choice between values known before the loop into
+        /// such a branch (on AArch64 and on x86-64), and `__builtin_unpredictable` does not prevent it inside a loop.
+        /// So both sides are put in an array, and the index into it is hidden from the compiler: the choice is a load.
+        struct Side
+        {
+            const ColumnString::Offset * offsets;
+            const ColumnString::Offset * string_offsets;
+            const UInt8 * chars;
+            size_t row_mask;
+        };
+        const Side sides[2] = {
+            {else_offsets_column.getData().data(), else_strings.getOffsets().data(), else_strings.getChars().data(), else_is_const ? 0 : ~size_t(0)},
+            {then_offsets_column.getData().data(), then_strings.getOffsets().data(), then_strings.getChars().data(), then_is_const ? 0 : ~size_t(0)}};
+        auto choose_side = [&](size_t i) -> const Side &
+        {
+            size_t index = cond[i] != 0;
+            __asm__("" : "+r"(index));
+            return sides[index];
+        };
+
         size_t elements = 0;
         size_t chars = 0;
         for (size_t i = 0; i < rows; ++i)
         {
-            const bool from_then = cond[i];
-            const auto offsets = (from_then ? then_offsets_column : else_offsets_column).getData();
-            const auto string_offsets = (from_then ? then_strings : else_strings).getOffsets();
-            const ssize_t row = (from_then ? then_is_const : else_is_const) ? 0 : i;
+            const Side & side = choose_side(i);
+            const ColumnString::Offset * offsets = side.offsets;
+            const ColumnString::Offset * string_offsets = side.string_offsets;
+            const ssize_t row = i & side.row_mask;
             elements += offsets[row] - offsets[row - 1];
             chars += string_offsets[ssize_t(offsets[row]) - 1] - string_offsets[ssize_t(offsets[row - 1]) - 1];
             res_offsets[i] = elements;
@@ -726,18 +741,17 @@ private:
         ColumnString::Offset out_chars_offset = 0;
         for (size_t i = 0; i < rows; ++i)
         {
-            const bool from_then = cond[i];
-            const auto offsets = (from_then ? then_offsets_column : else_offsets_column).getData();
-            const ColumnString & strings = from_then ? then_strings : else_strings;
-            const auto string_offsets = strings.getOffsets();
-            const ssize_t row = (from_then ? then_is_const : else_is_const) ? 0 : i;
+            const Side & side = choose_side(i);
+            const ColumnString::Offset * offsets = side.offsets;
+            const ColumnString::Offset * string_offsets = side.string_offsets;
+            const ssize_t row = i & side.row_mask;
 
             const ssize_t begin = offsets[row - 1];
             const size_t size = offsets[row] - offsets[row - 1];
             const size_t chars_begin = string_offsets[begin - 1];
             const size_t chars_size = string_offsets[begin + ssize_t(size) - 1] - chars_begin;
 
-            memcpy(out_chars + out_chars_offset, strings.getChars().data() + chars_begin, chars_size);
+            memcpy(out_chars + out_chars_offset, side.chars + chars_begin, chars_size);
             for (size_t k = 0; k < size; ++k)
                 out_offsets[k] = string_offsets[begin + ssize_t(k)] - chars_begin + out_chars_offset;
             out_offsets += size;
@@ -988,7 +1002,7 @@ private:
         ColumnPtr result = std::move(str_column);
 
         if (nullable_wrapper)
-            result = ColumnNullable::create(result, nullable_wrapper->getNullMapColumnPtr());
+            result = ColumnNullable::create(result, nullable_wrapper->tryGetNullMapColumnPtr());
         else if (result_type->isNullable())
             result = ColumnNullable::create(result, ColumnUInt8::create(rows, UInt8{0}));
 
@@ -1017,7 +1031,7 @@ private:
             {
                 data_column = const_nullable_arg->getNestedColumnPtr();
                 if (!data_column->empty())
-                    cond_is_null = cond_is_null || const_nullable_arg->getNullMapData()[0];
+                    cond_is_null = cond_is_null || const_nullable_arg->isNullAt(0);
             }
 
             if (!cond_is_null && !data_column->empty())
@@ -1042,9 +1056,13 @@ private:
 
             if (checkAndGetColumn<ColumnUInt8>(&*new_cond_column))
             {
-                auto nested_column_copy = new_cond_column->cloneResized(new_cond_column->size());
-                typeid_cast<ColumnUInt8 *>(nested_column_copy.get())->applyZeroMap(nullable->getNullMapData());
-                new_cond_column = std::move(nested_column_copy);
+                /// Without a null map the condition has no NULLs, and the nested column is used as is.
+                if (auto cond_null_map = nullable->tryGetNullMapData())
+                {
+                    auto nested_column_copy = new_cond_column->cloneResized(new_cond_column->size());
+                    typeid_cast<ColumnUInt8 *>(nested_column_copy.get())->applyZeroMap(*cond_null_map);
+                    new_cond_column = std::move(nested_column_copy);
+                }
 
                 if (cond_is_const)
                     new_cond_column = ColumnConst::create(new_cond_column, column_size);
@@ -1101,18 +1119,21 @@ private:
         return column;
     }
 
-    /// Return the null map column from a Nullable column, looking through ColumnConst, examples:
+    /// Return the null map column from a Nullable column, looking through ColumnConst, or nullptr if there are no NULLs, examples:
     /// Nullable(size = N, Int32(size = N), UInt8(size = N)) -> UInt8(size = N)
     /// Const(size = N, Nullable(size = 1, Int32(size = 1), UInt8(size = 1))) ->
     /// Const(size = N, UInt8(size = 1))
     static ColumnPtr recursiveGetNullMapFromNullable(const ColumnPtr & column)
     {
         if (const auto * nullable = checkAndGetColumn<ColumnNullable>(&*column))
-            return nullable->getNullMapColumnPtr();
+            return nullable->tryGetNullMapColumnPtr();
         if (const auto * column_const = checkAndGetColumn<ColumnConst>(&*column))
         {
             if (const auto * nullable_inner = checkAndGetColumn<ColumnNullable>(&column_const->getDataColumn()))
-                return ColumnConst::create(nullable_inner->getNullMapColumnPtr(), column_const->size());
+            {
+                if (ColumnPtr inner_null_map = nullable_inner->tryGetNullMapColumnPtr())
+                    return ColumnConst::create(inner_null_map, column_const->size());
+            }
         }
         return nullptr;
     }
@@ -1137,27 +1158,43 @@ private:
           */
         ColumnPtr result_null_mask;
 
+        /// A `Nullable` column without a null map has no NULLs.
+        auto has_no_null_map = [](const ColumnPtr & column)
+        {
+            const auto * nullable = checkAndGetColumn<ColumnNullable>(&*column);
+            return nullable && !nullable->hasNullMap();
+        };
+
+        ColumnPtr then_null_mask = then_is_nullable && !has_no_null_map(arg_then.column) ? recursiveGetNullMapFromNullable(arg_then.column) : nullptr;
+        ColumnPtr else_null_mask = else_is_nullable && !has_no_null_map(arg_else.column) ? recursiveGetNullMapFromNullable(arg_else.column) : nullptr;
+
+        /// If neither branch has NULLs, the result has no NULLs and does not need a null map.
+        if (then_null_mask || else_null_mask)
         {
             ColumnsWithTypeAndName temporary_columns(
             {
                 arg_cond,
                 {
-                    then_is_nullable
-                        ? recursiveGetNullMapFromNullable(arg_then.column)
-                        : DataTypeUInt8().createColumnConstWithDefaultValue(input_rows_count),
+                    then_null_mask ? then_null_mask : DataTypeUInt8().createColumnConstWithDefaultValue(input_rows_count),
                     make_intrusive<DataTypeUInt8>(),
                     ""
                 },
                 {
-                    else_is_nullable
-                        ? recursiveGetNullMapFromNullable(arg_else.column)
-                        : DataTypeUInt8().createColumnConstWithDefaultValue(input_rows_count),
+                    else_null_mask ? else_null_mask : DataTypeUInt8().createColumnConstWithDefaultValue(input_rows_count),
                     make_intrusive<DataTypeUInt8>(),
                     ""
                 }
             });
 
-            result_null_mask = executeImpl(temporary_columns, make_intrusive<DataTypeUInt8>(), input_rows_count);
+            result_null_mask = materializeColumnIfConst(executeImpl(temporary_columns, make_intrusive<DataTypeUInt8>(), input_rows_count));
+
+            /// The NULLs of the branches may be not selected, then the result has no NULLs as well.
+            if (const auto * result_null_mask_vector = typeid_cast<const ColumnUInt8 *>(result_null_mask.get()))
+            {
+                const auto & result_null_mask_data = result_null_mask_vector->getData();
+                if (memoryIsZero(result_null_mask_data.data(), 0, result_null_mask_data.size()))
+                    result_null_mask = nullptr;
+            }
         }
 
         ColumnPtr result_nested_column;
@@ -1181,8 +1218,10 @@ private:
             result_nested_column = executeImpl(temporary_columns, removeNullable(result_type), temporary_columns.front().column->size());
         }
 
-        return ColumnNullable::create(
-            materializeColumnIfConst(result_nested_column), materializeColumnIfConst(result_null_mask));
+        if (!result_null_mask)
+            return ColumnNullable::create(materializeColumnIfConst(result_nested_column));
+
+        return ColumnNullable::create(materializeColumnIfConst(result_nested_column), result_null_mask);
     }
 
     [[nodiscard]] ColumnPtr executeForNullThenElse(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const
@@ -1506,11 +1545,14 @@ public:
             return nullptr;
 
         const ColumnUInt8 * cond_data_col = nullptr;
-        std::optional<NullMapView> cond_null_map;
+        /// A raw pointer rather than `std::optional<NullMapView>`: MemorySanitizer reported the uninitialized
+        /// payload of an empty `std::optional` assigned here.
+        const UInt8 * cond_null_map = nullptr;
         if (const auto * cond_nullable = checkAndGetColumn<ColumnNullable>(cond_col.get()))
         {
             cond_data_col = checkAndGetColumn<ColumnUInt8>(&cond_nullable->getNestedColumn());
-            cond_null_map = cond_nullable->getNullMapData();
+            if (const auto * cond_null_map_column = cond_nullable->tryGetNullMapColumn())
+                cond_null_map = cond_null_map_column->getData().data();
         }
         else
             cond_data_col = checkAndGetColumn<ColumnUInt8>(cond_col.get());
@@ -1527,7 +1569,7 @@ public:
         const UInt8 * __restrict cond = cond_data_col->getData().data();
         if (cond_null_map)
         {
-            const UInt8 * __restrict null_map = cond_null_map->data();
+            const UInt8 * __restrict null_map = cond_null_map;
             for (size_t i = 0; i < input_rows_count; ++i)
                 res[i] = (cond[i] != 0) & (null_map[i] == 0);
         }

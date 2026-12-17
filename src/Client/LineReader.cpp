@@ -1,9 +1,11 @@
 #include <Client/LineReader.h>
 #include <Client/AI/AIAgentDisplay.h>
+#include <Client/Autocomplete.h>
 #include <Client/ClientBaseHelpers.h>
 #include <Client/ClientSlashCommands.h>
 #include <Client/HistoryPicker.h>
 #include <Parsers/Lexer.h>
+#include <base/clickhouseGetEnv.h>
 #include <base/errnoToString.h>
 #include <base/pathToString.h>
 #include <base/scope_guard.h>
@@ -17,6 +19,8 @@
 #include <cstdlib>
 #include <stdexcept>
 #include <string_view>
+#include <tuple>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 #include <cerrno>
@@ -43,6 +47,7 @@
 #include <fmt/format.h>
 #include <Common/Exception.h>
 #include <Common/StringUtils.h>
+#include <Common/UTF8Helpers.h>
 #include <Common/quoteString.h>
 #include "config.h" // USE_CLIENT_AI
 
@@ -141,7 +146,7 @@ int shiftedCursor(int cursor, int delta)
 
 std::string getEditor()
 {
-    const char * editor = std::getenv("EDITOR"); // NOLINT(concurrency-mt-unsafe)
+    const char * editor = clickhouseGetEnv("EDITOR");
 
     if (!editor || !*editor)
         editor = "vim";
@@ -437,6 +442,15 @@ LineReader::Suggest::Words LineReader::Suggest::getMatchingWords(
 
     last_word_empty = last_word.empty();
 
+    /// The line editor measures the word being typed in code points, and here the words are compared and
+    /// cut in bytes of UTF-8: with a word like `да`, two bytes are only its first letter.
+    {
+        const auto * prefix_data = reinterpret_cast<const UInt8 *>(prefix.data());
+        const size_t code_points = UTF8::countCodePoints(prefix_data, prefix.size());
+        prefix_length = prefix.size()
+            - UTF8::computeBytesBeforeCodePoint(prefix_data, prefix.size(), code_points - std::min(prefix_length, code_points));
+    }
+
     std::pair<Words::const_iterator, Words::const_iterator> range;
 
     Words to_search;
@@ -457,11 +471,26 @@ LineReader::Suggest::Words LineReader::Suggest::getMatchingWords(
         recent.assign(recently_used.begin(), recently_used.end());
     }
 
+    /// Words supplied by the callback (the predictive autocomplete model) come ranked by relevance,
+    /// most relevant first. That order is remembered for the prioritization below, while a sorted
+    /// copy is merged into the search dictionary — with the same ordering that the `equal_range`
+    /// lookup below uses, otherwise the merged part of a case-insensitively sorted dictionary would
+    /// be sorted case-sensitively and matches could be lost.
+    Words predicted;
     if (custom_completions_callback)
     {
-        auto new_words = custom_completions_callback(prefix, prefix_length);
-        chassert(std::is_sorted(new_words.begin(), new_words.end()));
-        addNewWords(to_search, new_words, std::less<std::string>{});
+        predicted = custom_completions_callback(prefix, prefix_length);
+        Words sorted_predicted = predicted;
+        if (no_case)
+        {
+            std::sort(sorted_predicted.begin(), sorted_predicted.end(), NoCaseCompare{});
+            addNewWords(to_search, sorted_predicted, NoCaseCompare{});
+        }
+        else
+        {
+            std::sort(sorted_predicted.begin(), sorted_predicted.end());
+            addNewWords(to_search, sorted_predicted, std::less<std::string>{});
+        }
     }
 
     if (no_case)
@@ -538,30 +567,48 @@ LineReader::Suggest::Words LineReader::Suggest::getMatchingWords(
         add_candidates(recent);
     }
 
-    /// Prioritize words that the user has used or already typed.
-    if (!result.empty() && (!recent_set.empty() || !priority_set.empty()))
+    /// Prioritize the model's predictions and words that the user has used or already typed.
+    if (!result.empty() && (!predicted.empty() || !recent_set.empty() || !priority_set.empty()))
     {
-        /// Tier 0: used earlier this session; tier 1: present in the current input; tier 2: rest.
-        /// Compute the tier once per word, then a stable sort preserves the alphabetical order
-        /// within each tier.
-        std::vector<std::pair<int, std::string>> ranked;
+        /// Tier 0: predicted by the model for this exact context (ordered by the model's ranking,
+        /// most likely first — this is what makes the predictions "higher-priority" than the static
+        /// dictionary); tier 1: used earlier this session; tier 2: present in the current input;
+        /// tier 3: rest. Compute the tier once per word, then a stable sort preserves the order
+        /// within each tier (alphabetical for tiers 1-3).
+        std::unordered_map<std::string, size_t> predicted_rank;
+        for (size_t i = 0; i < predicted.size(); ++i)
+            predicted_rank.emplace(fold(predicted[i]), i);
+
+        struct Ranked
+        {
+            int tier;
+            size_t rank;
+            std::string word;
+        };
+        std::vector<Ranked> ranked;
         ranked.reserve(result.size());
         for (auto & w : result)
         {
             std::string folded = fold(w);
-            int tier = 2;
-            if (recent_set.contains(folded))
+            int tier = 3;
+            size_t rank = 0;
+            if (auto it = predicted_rank.find(folded); it != predicted_rank.end())
+            {
                 tier = 0;
-            else if (priority_set.contains(folded))
+                rank = it->second;
+            }
+            else if (recent_set.contains(folded))
                 tier = 1;
-            ranked.emplace_back(tier, std::move(w));
+            else if (priority_set.contains(folded))
+                tier = 2;
+            ranked.emplace_back(Ranked{tier, rank, std::move(w)});
         }
         std::stable_sort(ranked.begin(), ranked.end(),
-            [](const auto & a, const auto & b) { return a.first < b.first; });
+            [](const auto & a, const auto & b) { return std::tie(a.tier, a.rank) < std::tie(b.tier, b.rank); });
 
         result.clear();
         for (auto & p : ranked)
-            result.push_back(std::move(p.second));
+            result.push_back(std::move(p.word));
     }
 
     return result;
@@ -714,6 +761,7 @@ LineReader::LineReader(Options && options)
     , line_editor(options.input_stream, options.in_fd, options.out_fd, options.err_fd)
     , highlighter(std::move(options.highlighter))
     , suggest(options.suggest)
+    , autocomplete(options.autocomplete)
     , word_break_characters(options.word_break_characters.data())
     , enable_slash_commands(options.enable_slash_commands)
     , enable_ai_chat(options.enable_ai_chat)
@@ -812,6 +860,32 @@ LineReader::LineReader(Options && options)
 
     line_editor.setCompletionCallback(callback);
 
+    /// When a predictive model is available, feed its next-token predictions into the completion
+    /// dictionary. `Suggest::getMatchingWords` merges these words in, prefix-matches them against
+    /// the word currently being typed, and ranks the matching ones above the static suggestions, so
+    /// a prediction the user has started typing (e.g. `count` after `SELECT c`) is offered first,
+    /// for both Tab completion and inline hints, reusing all of the existing hint/acceptance
+    /// machinery.
+    ///
+    /// The model predicts the *next* token, so it must see the context *before* the word being
+    /// typed: `prefix` is the text up to the cursor and `prefix_length` the length of that word in
+    /// bytes, so the text without its last `prefix_length` bytes is the context to predict from,
+    /// and these bytes are the beginning of the token to predict (e.g. prefix `SELECT co`,
+    /// length 2 -> predict the tokens that begin with `co` after `SELECT `). The returned words are
+    /// unique and ordered most likely first; `Suggest` relies on that order for its ranking.
+    ///
+    /// The callback is kept by `suggest`, which outlives this reader, so it captures the model and
+    /// not the reader.
+    if (autocomplete)
+    {
+        suggest.setCompletionsCallback(
+            [model = autocomplete](const String & prefix, size_t prefix_length) -> Suggest::Words
+            {
+                const size_t context_length = prefix.size() - std::min(prefix_length, prefix.size());
+                return model->predictNextTokens(prefix.substr(0, context_length), std::string_view(prefix).substr(context_length));
+            });
+    }
+
     line_editor.setCompleteOnEmpty(false);
     line_editor.setWordBreakCharacters(word_break_characters);
     line_editor.setIgnoreCase(true);
@@ -847,6 +921,7 @@ LineReader::LineReader(Options && options)
             hint_selection = -1;
             hint_count = 0;
             hints_visible = false;
+            hint_state_text = context;
             hint_completions.clear();
             hint_completions_context.clear();
             hint_completions_context_size = 0;
@@ -924,7 +999,35 @@ LineReader::LineReader(Options && options)
             const bool last_word_empty
                 = (last_word_pos == std::string::npos) ? context.empty() : (last_word_pos + 1 == context.size());
             if (last_word_empty)
+            {
+                /// Nothing is being typed (the cursor is right after a word break), so there is no
+                /// prefix for `Suggest` to match. A predictive model, however, can still suggest the
+                /// *next* token from the preceding context (e.g. `BY` right after `GROUP `). It
+                /// gives a single prediction when it is confident in it, which is drawn inline,
+                /// and a few probable ones otherwise, which are drawn as a list, like the hints for
+                /// a word that is being typed. `context_size` becomes 0: there is nothing to
+                /// overwrite, so accepting inserts the whole predicted token. The completion snapshot
+                /// is filled exactly as below, so acceptance reuses it.
+                if (autocomplete)
+                {
+                    auto predictions = autocomplete->predictNextTokens(context);
+                    if (!predictions.empty())
+                    {
+                        context_size = 0;
+                        hint_completions = LineEditor::Completions(predictions.begin(), predictions.end());
+                        hint_completions_context = context;
+                        hint_completions_context_size = 0;
+
+                        LineEditor::Hints next_tokens;
+                        const size_t shown_next_tokens = std::min(hint_completions.size(), HINTS_MAX_ROWS);
+                        next_tokens.reserve(shown_next_tokens);
+                        for (size_t i = 0; i < shown_next_tokens; ++i)
+                            next_tokens.push_back(hint_completions[i].text);
+                        return show(std::move(next_tokens), context_size);
+                    }
+                }
                 return LineEditor::Hints{};
+            }
 
             const std::string text = line_editor.getText();
             auto priority = extractIdentifiers(text);
@@ -1353,7 +1456,13 @@ bool LineReader::hintPopupActive()
     /// the input. Hints are shown only at the end of the buffer (including the last line of a
     /// multi-line query), so elsewhere this returns false and Up/Down keep moving between lines
     /// and through history.
-    return hints_visible && isCursorAtEndOfInput();
+    ///
+    /// The hints must also be the hints of the text as it is now. They are computed when the line
+    /// is drawn, which does not happen between the keys of one burst (a paste, a slow connection,
+    /// a script): after `SELECT toTypeNam` with its single hint, the text `e(1), ` and Right that
+    /// arrive together would otherwise make Right accept a hint that is not there, that is, ask
+    /// for the completions of an empty word, which are all the words there are.
+    return hints_visible && isCursorAtEndOfInput() && line_editor.getText() == hint_state_text;
 }
 
 bool LineReader::hintChosen()

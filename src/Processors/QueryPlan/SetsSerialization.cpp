@@ -90,7 +90,7 @@ struct QueryPlanAndSets::SetFromSubquery : public QueryPlanAndSets::Set
 
 /// The payload of a `TupleValues` record: column count, row count, then per column the encoded
 /// type and the native-encoded data.
-static void writeSetValues(const DataTypes & types, const Columns & columns, WriteBuffer & out)
+static void writeSetValues(const DataTypes & types, const Columns & columns, DataTypeBinaryEncodingVersion type_encoding_version, WriteBuffer & out)
 {
     if (columns.size() != types.size())
         throw Exception(ErrorCodes::LOGICAL_ERROR,
@@ -110,7 +110,7 @@ static void writeSetValues(const DataTypes & types, const Columns & columns, Wri
                 "Invalid number of rows in column of Set. Expected {} got {}",
                 num_rows, columns[col]->size());
 
-        encodeDataType(types[col], out);
+        encodeDataType(types[col], out, type_encoding_version);
         auto serialization = types[col]->getDefaultSerialization();
         NativeWriter::writeData(*serialization, columns[col], out, {}, 0, 0, 0);
     }
@@ -181,7 +181,7 @@ void QueryPlan::serializeSets(SerializedSetsRegistry & registry, WriteBuffer & o
             writeSetSourceState(from_tuple->isSourceEmpty(), from_tuple->sourceHasNull(), columns, out, flags.version);
             if (flags.version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_SET_SOURCE_STATE)
                 writeVarUInt(UInt64{from_tuple->get()->transformNullIn()}, out);
-            writeSetValues(from_tuple->getTypes(), columns, out);
+            writeSetValues(from_tuple->getTypes(), columns, flags.version.dataTypeEncodingVersion(), out);
         }
         else if (auto * from_subquery = typeid_cast<FutureSetFromSubquery *>(set.get()))
         {
@@ -225,7 +225,7 @@ void QueryPlan::serializeSets(SerializedSetsRegistry & registry, WriteBuffer & o
                 writeSetSourceState(source_is_empty, source_has_null, columns, out, flags.version);
                 if (flags.version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_SET_SOURCE_STATE)
                     writeVarUInt(UInt64{built_set->transformNullIn()}, out);
-                writeSetValues(built_set->getElementsTypes(), columns, out);
+                writeSetValues(built_set->getElementsTypes(), columns, flags.version.dataTypeEncodingVersion(), out);
             }
             else
             {
