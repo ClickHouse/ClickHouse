@@ -14,7 +14,9 @@
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/castColumn.h>
 #include <base/StringViewHash.h>
+#include <base/arithmeticOverflow.h>
 
 #include <filesystem>
 
@@ -116,7 +118,12 @@ public:
         {
             String old_value = keeper->get(serial_path, &stat);
             counter = parse<UInt64>(old_value);
-            String new_value = toString(counter + increment);
+            UInt64 new_counter = 0;
+            if (common::addOverflow(counter, increment, new_counter))
+                throw Exception(ErrorCodes::LIMIT_EXCEEDED,
+                    "Cannot generate {} values for the series '{}': its counter {} would exceed the maximum value of UInt64",
+                    increment, series_name, counter);
+            String new_value = toString(new_counter);
             auto code = keeper->trySet(serial_path, new_value, stat.version);
 
             if (code == Coordination::Error::ZOK)
@@ -141,7 +148,8 @@ public:
         UInt64 start_value = 0;
         const auto has_start_value = arguments.size() >= 2;
         if (has_start_value)
-            start_value = arguments[1].column->getUInt(0);
+            /// `getUInt` of a `UInt128` or `UInt256` column keeps the low 64 bits, so a larger start value would be stored wrapped.
+            start_value = castColumnAccurate(arguments[1], make_intrusive<DataTypeUInt64>())->getUInt(0);
 
         zkutil::ZooKeeperPtr keeper = context->getZooKeeper();
 
