@@ -417,6 +417,45 @@ UInt32 NO_SANITIZE_UNSIGNED_OVERFLOW decompressDataForType(const char * source, 
     while (items_read < items_count && source_end - source >= 16)
     {
         const UInt64 word = unalignedLoadBigEndian<UInt64>(source);
+        /// Each zero bit repeats the previous delta. Decode 32 such values in one pass,
+        /// advancing by whole bytes so the bit offset stays the same.
+        if ((word << bit_offset) >> 32 == 0 && items_count - items_read >= 32)
+        {
+            if (static_cast<size_t>(output_end - dest) < 32 * sizeof(ValueType))
+                throw Exception(ErrorCodes::CANNOT_DECOMPRESS, "Cannot decompress double-delta-encoded data");
+            for (size_t i = 0; i < 32; ++i)
+            {
+                prev_value += prev_delta;
+                unalignedStoreLittleEndian<ValueType>(dest + i * sizeof(ValueType), prev_value);
+            }
+            items_read += 32;
+            dest += 32 * sizeof(ValueType);
+            source += 4;
+            continue;
+        }
+        /// Four small, nonzero second differences occupy 36 bits. Check all four
+        /// prefixes before decoding them to avoid four dependent lookups.
+        constexpr UInt64 prefixes = (UInt64{2} << 62) | (UInt64{2} << 53) | (UInt64{2} << 44) | (UInt64{2} << 35);
+        constexpr UInt64 mask = prefixes | (prefixes >> 1);
+        const UInt64 window = word << bit_offset;
+        if ((window & mask) == prefixes && items_count - items_read >= 4)
+        {
+            if (static_cast<size_t>(output_end - dest) < 4 * sizeof(ValueType))
+                throw Exception(ErrorCodes::CANNOT_DECOMPRESS, "Cannot decompress double-delta-encoded data");
+            for (size_t i = 0; i < 4; ++i)
+            {
+                const UInt64 payload = window >> (55 - 9 * i);
+                const auto magnitude = static_cast<UnsignedDeltaType>((payload & 63) + 1);
+                prev_delta += (payload & 64) ? static_cast<UnsignedDeltaType>(-magnitude) : magnitude;
+                prev_value += prev_delta;
+                unalignedStoreLittleEndian<ValueType>(dest + i * sizeof(ValueType), prev_value);
+            }
+            items_read += 4;
+            dest += 4 * sizeof(ValueType);
+            source += (bit_offset + 36) / 8;
+            bit_offset = (bit_offset + 36) % 8;
+            continue;
+        }
         const auto write_spec = WRITE_SPEC_LUT[(word << bit_offset) >> (64 - 5)];
         UnsignedDeltaType double_delta = 0;
         if (write_spec.data_bits != 0)
