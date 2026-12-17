@@ -490,8 +490,8 @@ namespace
                 return value;
             if constexpr (is_floating_point<SrcType> && !is_floating_point<DestType>)
             {
-                /// `boost::numeric_cast` does not reject NaN.
-                if (isNaN(value))
+                /// NaN and infinity fit no non-floating-point type, and not every check below rejects them.
+                if (!isFinite(value))
                     cannotConvertValue(toString(value), TypeName<SrcType>, TypeName<DestType>);
             }
             DestType result{};

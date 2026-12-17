@@ -25,6 +25,9 @@ SELECT * FROM format(ProtobufSingle, 'x UInt64', '\x09\x00\x00\x00\x00\x00\x00\x
 SELECT * FROM format(ProtobufSingle, 'x UInt128', '\x09\x00\x00\x00\x00\x00\x00\xf0\xbf'); -- { serverError PROTOBUF_BAD_CAST }
 
 SET format_schema = 'syntax = "proto3"; message M { float x = 1; }';
+SELECT * FROM format(ProtobufSingle, 'x Int256', '\x0d\x00\x00\x20\x40');
+SELECT * FROM format(ProtobufSingle, 'x Int256', '\x0d\x00\x00\x80\xff'); -- { serverError PROTOBUF_BAD_CAST }
+SELECT * FROM format(ProtobufSingle, 'x UInt256', '\x0d\x00\x00\x80\x7f'); -- { serverError PROTOBUF_BAD_CAST }
 SELECT * FROM format(ProtobufSingle, 'x Int512', '\x0d\x00\x00\x80\x7f'); -- { serverError PROTOBUF_BAD_CAST }
 
 -- The same for the default of an absent proto2 field.
