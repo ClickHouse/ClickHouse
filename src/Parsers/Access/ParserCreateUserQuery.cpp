@@ -34,7 +34,6 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
-    extern const int SYNTAX_ERROR;
 }
 
 bool parseAuthenticationValidUntil(IParserBase::Pos & pos, Expected & expected, ASTPtr & valid_until, bool & is_interval)
@@ -91,11 +90,6 @@ bool parseAuthenticationValidUntil(IParserBase::Pos & pos, Expected & expected, 
                     }
                 }
             }
-
-            /// A top-level alias is formatted after the parentheses of the interval, where it cannot be parsed back.
-            if (!valid_until->tryGetAlias().empty())
-                throw Exception(ErrorCodes::SYNTAX_ERROR, "Top-level aliases are not allowed in VALID FOR.");
-
             return true;
         }
 
@@ -1010,7 +1004,7 @@ In ClickHouse Cloud, by default, passwords must meet the following complexity re
     <bcrypt_workfactor>12</bcrypt_workfactor>
     ```
 
-    The work factor must be between 4 and 31, with a default value of 12. It must not be greater than the server setting `max_bcrypt_workfactor`, 16 by default, which also limits the work factor of hashes given with `bcrypt_hash`.
+    The work factor must be between 4 and 31, with a default value of 12.
 
 <Warning>
    For applications with high-frequency authentication,

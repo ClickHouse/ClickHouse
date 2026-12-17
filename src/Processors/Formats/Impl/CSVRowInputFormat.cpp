@@ -361,11 +361,8 @@ void CSVFormatReader::setDataTypes(const DataTypes & types)
     skip_whitespaces_before_field.resize(types.size());
     keep_empty_value_for_field.resize(types.size());
     null_as_default_for_field.resize(types.size());
-    default_insert_trivial_for_field.resize(types.size());
     for (size_t i = 0; i != types.size(); ++i)
     {
-        default_insert_trivial_for_field[i] = types[i]->isDefaultInsertTrivial();
-
         skip_whitespaces_before_field[i]
             = format_settings.csv.trim_whitespaces || !isStringOrFixedString(removeNullable(types[i]));
 
@@ -417,11 +414,7 @@ bool CSVFormatReader::readField(
 
         if (!keep_empty_value)
         {
-            chassert(column_index < default_insert_trivial_for_field.size());
-            if (default_insert_trivial_for_field[column_index])
-                column.insertDefault();
-            else
-                type->insertDefaultInto(column);
+            type->insertDefaultInto(column);
             return false;
         }
     }
@@ -963,8 +956,6 @@ void registerCSVSchemaReader(FormatFactory & factory)
                 result += fmt::format(", column_names_for_schema_inference={}, try_detect_header={}", settings.column_names_for_schema_inference, settings.csv.try_detect_header);
             return result;
         });
-        if (!with_names && !with_types)
-            factory.registerNumRowsDependOnColumnNamesChecker(format_name, [](const FormatSettings & settings) { return settings.csv.try_detect_header; });
     };
 
     registerWithNamesAndTypes("CSV", register_func);

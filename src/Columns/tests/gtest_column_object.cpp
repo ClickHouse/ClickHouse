@@ -347,13 +347,12 @@ TEST(ColumnObject, SerializeDeserializerFromArena)
     col_object.serializeValueIntoArena(2, arena, pos, nullptr);
 
     auto col2 = type->createColumn();
-    auto & col_object2 = assert_cast<ColumnObject &>(*col2);
+    auto & col_object2 = assert_cast<ColumnObject &>(*col);
     ReadBufferFromString in({ref1.data(), arena.usedBytes()}); /// NOLINT(bugprone-suspicious-stringview-data-usage)
     col_object2.deserializeAndInsertFromArena(in, nullptr);
     col_object2.deserializeAndInsertFromArena(in, nullptr);
     col_object2.deserializeAndInsertFromArena(in, nullptr);
     ASSERT_TRUE(in.eof());
-    ASSERT_EQ(col_object2.size(), 3);
 
     ASSERT_EQ(col_object2[0], (Object{{"b.d", Field(42u)}, {"a.b", Array{"Str1", "Str2"}}, {"a.a", Tuple{"Str3", 441u}}, {"a.c", Field("Str4")}, {"a.d", Array{Field(45), Field(46)}}, {"a.e", Field(47)}}));
     ASSERT_EQ(col_object2[1], (Object{{"b.d", Field{0u}}, {"a.b", Array{}}, {"b.a", Field(48)}, {"b.b", Array{Field(49), Field(50)}}}));

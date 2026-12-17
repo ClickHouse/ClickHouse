@@ -184,7 +184,7 @@ private:
             }
             else
             {
-                forEachToken(tokenizer_, input.data(), input.size(), [&](const char * token_start, size_t token_len) ALWAYS_INLINE
+                forEachToken(tokenizer_, input.data(), input.size(), [&](const char * token_start, size_t token_len)
                 {
                     if (token_len <= 16)
                     {

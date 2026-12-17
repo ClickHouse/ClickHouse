@@ -171,11 +171,9 @@ static void readHeaderAndGetCodecAndSize(
     size_t & size_decompressed,
     size_t & size_compressed_without_checksum,
     bool allow_different_codecs,
-    bool external_data,
-    bool refuse_gated_codecs)
+    bool external_data)
 {
     uint8_t method = ICompressionCodec::readMethod(compressed_buffer);
-    CompressionCodecFactory::instance().checkMethodByteIsNotGated(method, /* allow_gated */ !refuse_gated_codecs);
 
     if (!codec)
     {
@@ -197,8 +195,6 @@ static void readHeaderAndGetCodecAndSize(
 
     if (external_data)
         codec->setExternalDataFlag();
-    if (refuse_gated_codecs)
-        codec->setRefuseGatedCodecsFlag();
 
     size_compressed_without_checksum = codec->readCompressedBlockSize(compressed_buffer);
     size_decompressed = codec->readDecompressedBlockSize(compressed_buffer);
@@ -252,8 +248,7 @@ size_t CompressedReadBufferBase::readCompressedData(
             size_decompressed,
             size_compressed_without_checksum,
             allow_different_codecs,
-            external_data,
-            refuse_gated_codecs);
+            external_data);
         compressed_in->position() += size_header_plus_checksum;
     }
     else
@@ -270,8 +265,7 @@ size_t CompressedReadBufferBase::readCompressedData(
             size_decompressed,
             size_compressed_without_checksum,
             allow_different_codecs,
-            external_data,
-            refuse_gated_codecs);
+            external_data);
     }
 
     auto additional_size_at_the_end_of_buffer = codec->getAdditionalSizeAtTheEndOfBuffer();
@@ -336,13 +330,12 @@ size_t CompressedReadBufferBase::readCompressedData(
 }
 
 static void readHeaderAndGetCodec(const char * compressed_buffer, size_t size_decompressed, CompressionCodecPtr & codec,
-                                  bool allow_different_codecs, bool external_data, bool refuse_gated_codecs)
+                                  bool allow_different_codecs, bool external_data)
 {
     ProfileEvents::increment(ProfileEvents::CompressedReadBufferBlocks);
     ProfileEvents::increment(ProfileEvents::CompressedReadBufferBytes, size_decompressed);
 
     uint8_t method = ICompressionCodec::readMethod(compressed_buffer);
-    CompressionCodecFactory::instance().checkMethodByteIsNotGated(method, /* allow_gated */ !refuse_gated_codecs);
 
     if (!codec)
     {
@@ -364,8 +357,6 @@ static void readHeaderAndGetCodec(const char * compressed_buffer, size_t size_de
 
     if (external_data)
         codec->setExternalDataFlag();
-    if (refuse_gated_codecs)
-        codec->setRefuseGatedCodecsFlag();
 }
 
 std::optional<CompressedReadBufferBase::CompressedBlock> CompressedReadBufferBase::readCompressedBlock()
@@ -380,14 +371,14 @@ std::optional<CompressedReadBufferBase::CompressedBlock> CompressedReadBufferBas
 
 void CompressedReadBufferBase::decompressTo(char * to, size_t size_decompressed, size_t size_compressed_without_checksum)
 {
-    readHeaderAndGetCodec(compressed_buffer, size_decompressed, codec, allow_different_codecs, external_data, refuse_gated_codecs);
+    readHeaderAndGetCodec(compressed_buffer, size_decompressed, codec, allow_different_codecs, external_data);
     LZ4::StatisticsHintScope hint_scope(statistics_hint);
     codec->decompress(compressed_buffer, static_cast<UInt32>(size_compressed_without_checksum), to);
 }
 
 void CompressedReadBufferBase::decompress(BufferBase::WorkingBuffer & to, size_t size_decompressed, size_t size_compressed_without_checksum)
 {
-    readHeaderAndGetCodec(compressed_buffer, size_decompressed, codec, allow_different_codecs, external_data, refuse_gated_codecs);
+    readHeaderAndGetCodec(compressed_buffer, size_decompressed, codec, allow_different_codecs, external_data);
 
     if (codec->isNone())
     {

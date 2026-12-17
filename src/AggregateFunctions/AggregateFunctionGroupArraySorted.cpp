@@ -61,15 +61,6 @@ struct GroupArraySortedData
 
     static constexpr size_t partial_sort_max_elements_factor = 2;
 
-    /// The sort strategy trims the values only when there are `max_elements * partial_sort_max_elements_factor` of them.
-    static size_t maxStateSize(size_t max_elements)
-    {
-        if constexpr (strategy == GroupArraySortedStrategy::heap)
-            return max_elements;
-        else
-            return max_elements * partial_sort_max_elements_factor - 1;
-    }
-
     Array values;
 
     static bool compare(const T & lhs, const T & rhs)
@@ -327,9 +318,8 @@ public:
         size_t size = 0;
         readVarUInt(size, buf);
 
-        const size_t max_size = Data::maxStateSize(max_elements);
-        if (unlikely(size > max_size))
-            throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE, "Too large array size {}, it should not exceed {}", size, max_size);
+        if (unlikely(size > max_elements))
+            throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE, "Too large array size, it should not exceed {}", max_elements);
 
         auto & values = this->data(place).values;
 

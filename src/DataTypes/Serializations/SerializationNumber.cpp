@@ -52,16 +52,6 @@ bool tryDeserializeNumberText(T & x, ReadBuffer & istr, const FormatSettings & s
         return tryReadText(x, istr);
 }
 
-template <typename T>
-void serializeNumberText(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings)
-{
-    auto x = assert_cast<const ColumnVector<T> &>(column).getData()[row_num];
-    if constexpr (is_floating_point<T>)
-        writeFloatText(x, ostr, settings, settings.always_write_decimal_point_in_float_and_decimal);
-    else
-        writeText(x, ostr);
-}
-
 /// CSV number field: the value may be wrapped in optional quotes (mirrors readCSVSimple).
 template <typename T>
 void deserializeNumberCSV(T & x, ReadBuffer & istr, const FormatSettings & settings)
@@ -138,25 +128,11 @@ void SerializationNumber<T>::serializeTextHive(const IColumn & column, size_t ro
 template <typename T>
 void SerializationNumber<T>::serializeText(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings) const
 {
-    serializeNumberText<T>(column, row_num, ostr, settings);
-}
-
-template <typename T>
-void SerializationNumber<T>::serializeTextEscaped(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings) const
-{
-    serializeNumberText<T>(column, row_num, ostr, settings);
-}
-
-template <typename T>
-void SerializationNumber<T>::serializeTextQuoted(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings) const
-{
-    serializeNumberText<T>(column, row_num, ostr, settings);
-}
-
-template <typename T>
-void SerializationNumber<T>::serializeTextCSV(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings) const
-{
-    serializeNumberText<T>(column, row_num, ostr, settings);
+    auto x = assert_cast<const ColumnVector<T> &>(column).getData()[row_num];
+    if constexpr (is_floating_point<T>)
+        writeFloatText(x, ostr, settings, settings.always_write_decimal_point_in_float_and_decimal);
+    else
+        writeText(x, ostr);
 }
 
 template <typename T>

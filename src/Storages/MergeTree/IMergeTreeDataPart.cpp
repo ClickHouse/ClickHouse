@@ -1,7 +1,6 @@
 #include <base/pathToString.h>
 #include <Storages/ColumnSize.h>
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
-#include <Storages/MergeTree/IMergeTreeDataPartInfoForReader.h>
 #include <Storages/MergeTree/PrimaryIndexLoader.h>
 #include <Storages/MergeTree/MergeTreeDataPartCompact.h>
 #include <Storages/MergeTree/IDataPartStorage.h>
@@ -31,9 +30,6 @@
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/MergeTreeTransaction.h>
 #include <Interpreters/MergeTreeTransaction/VersionMetadataOnDisk.h>
-#if CLICKHOUSE_CLOUD
-#include <Interpreters/MergeTreeTransaction/VersionMetadataOnKeeper.h>
-#endif
 #include <Interpreters/TransactionManager.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ExpressionElementParsers.h>
@@ -312,7 +308,7 @@ MergeTreePartMinMaxIndex::WrittenFiles MergeTreePartMinMaxIndex::store(
     return written_files;
 }
 
-void MergeTreePartMinMaxIndex::update(const Block & block, const NamesAndTypesList & columns_to_update, const ColumnsDescription & table_columns)
+void MergeTreePartMinMaxIndex::update(const Block & block, const NamesAndTypesList & columns_to_update)
 {
     if (block.rows() == 0)
         return;
@@ -325,11 +321,7 @@ void MergeTreePartMinMaxIndex::update(const Block & block, const NamesAndTypesLi
     {
         FieldRef min_value;
         FieldRef max_value;
-        /// Next to a `Map` column `a` and a `Tuple` column `a.key_x`, the subcolumn `a.key_x.y` is the element
-        /// of `a.key_x`, not a subcolumn of the value of the key `x.y` of `a`.
-        const ColumnWithTypeAndName column_and_type = block.has(column_name)
-            ? block.getByName(column_name)
-            : table_columns.getSubcolumnFromBlock(block, column_name);
+        const ColumnWithTypeAndName & column_and_type = block.getColumnOrSubcolumnByName(column_name);
         const auto & src_column = column_and_type.column;
         /// Only LowCardinality needs unwrapping to expose a nested Nullable; gate the call so other
         /// columns are untouched. LC(Nullable(T)) then takes getExtremesNullLast (keeps the +inf NULL
@@ -660,8 +652,7 @@ IMergeTreeDataPart::IMergeTreeDataPart(
     const MutableDataPartStoragePtr & data_part_storage_,
     Type part_type_,
     const IMergeTreeDataPart * parent_part_,
-    PartDirIntent intent,
-    [[maybe_unused]] bool persist_version_metadata)
+    PartDirIntent intent)
     : DataPartStorageHolder(data_part_storage_)
     , storage(storage_)
     , name(mutable_name)
@@ -675,34 +666,7 @@ IMergeTreeDataPart::IMergeTreeDataPart(
     , mutable_name(name_)
 {
     auto component_guard = Coordination::setCurrentComponent("IMergeTreeDataPart::IMergeTreeDataPart");
-#if CLICKHOUSE_CLOUD
-    /// NOLINT(storage-cast): `storage` is the part's own table, never a proxy.
-    if (const auto * smt = dynamic_cast<const StorageSharedMergeTree *>(&storage))
-    {
-        /// Temporary, attaching and projection parts are not committed, so they have no version znode.
-        auto part_dir = getDataPartStorage().getPartDirectory();
-        bool persist_data = persist_version_metadata
-            && !part_dir.starts_with("tmp_")
-            && !part_dir.starts_with("detached/attaching_")
-            && !part_dir.ends_with(".proj")
-            && !part_dir.ends_with(".tmp_proj");
-
-        LOG_TEST(storage.log, "IMergeTreeDataPart {}, part_dir {}, persist_data {}", name, part_dir, persist_data);
-
-        /// No znode exists at this path, so a Keeper access by mistake fails.
-        String version_metadata_zk_path;
-        if (persist_data)
-            version_metadata_zk_path = smt->getZooKeeperVirtualPartsPathInPartition(info.getPartitionId()) + "/" + name;
-        else
-            version_metadata_zk_path = smt->getZooKeeperPath() + "/not_existing_path/" + name;
-
-        version = std::make_unique<VersionMetadataOnKeeper>(name, &storage, version_metadata_zk_path, persist_data);
-    }
-    else
-#endif
-    {
-        version = std::make_unique<VersionMetadataOnDisk>(this, intent);
-    }
+    version = std::make_unique<VersionMetadataOnDisk>(this, intent);
 
     if (parent_part)
     {
@@ -1045,51 +1009,6 @@ NameAndTypePair IMergeTreeDataPart::getColumn(const String & column_name) const
 std::optional<NameAndTypePair> IMergeTreeDataPart::tryGetColumn(const String & column_name) const
 {
     return getColumnsDescription().tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, column_name);
-}
-
-std::optional<NameAndTypePair> tryGetColumnOfPartForTable(
-    const ColumnsDescription & part_columns, const String & column_name, const ColumnsDescription & table_columns)
-{
-    /// A name without a dot is not a subcolumn, neither in the table nor in the part, so it can only be answered by
-    /// the column that the part stores under that name. This is the common case, and it costs one lookup instead
-    /// of two (the lookups are noticeable for tables with thousands of columns).
-    if (!column_name.contains('.'))
-        return part_columns.tryGetPhysical(column_name);
-
-    if (table_columns.hasPhysical(column_name))
-        return part_columns.tryGetPhysical(column_name);
-
-    auto column_in_part = part_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, column_name);
-    if (!column_in_part)
-        return {};
-
-    /// The table can resolve the name through another column than the part only if it has a column, named like a
-    /// prefix of the name, other than the column that holds the name in the part. That is rare, so the lookup in the
-    /// table, which is as costly as the one in the part for a dynamic subcolumn, is done only in that case.
-    const auto & name_in_part_storage = column_in_part->getNameInStorage();
-    bool table_may_resolve_otherwise = false;
-    for (const auto & [prefix, _] : Nested::getAllColumnAndSubcolumnPairs(column_name))
-    {
-        if (prefix != name_in_part_storage && table_columns.hasPhysical(String(prefix)))
-        {
-            table_may_resolve_otherwise = true;
-            break;
-        }
-    }
-
-    if (!table_may_resolve_otherwise)
-        return column_in_part;
-
-    auto column_in_table = table_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, column_name);
-    if (column_in_table && column_in_table->isSubcolumn() && column_in_table->getNameInStorage() != name_in_part_storage)
-        return {};
-
-    return column_in_part;
-}
-
-std::optional<NameAndTypePair> IMergeTreeDataPart::tryGetColumnForTable(const String & column_name, const ColumnsDescription & table_columns) const
-{
-    return tryGetColumnOfPartForTable(getColumnsDescription(), column_name, table_columns);
 }
 
 SerializationPtr IMergeTreeDataPart::getSerialization(const String & column_name) const
@@ -3417,12 +3336,6 @@ bool IMergeTreeDataPart::hasLightweightDelete() const
 
 void IMergeTreeDataPart::assertHasVersionMetadata(MergeTreeTransaction * txn) const
 {
-    chassert(!txn || storage.supportsTransactions());
-
-    /// A part of a shared storage can come from another replica with any `creation_tid`.
-    if (!txn && storage.isSharedStorage())
-        return;
-
     TransactionID expected_tid = txn ? txn->tid : Tx::NonTransactionalTID;
     auto creation_tid = version->getInfo().creation_tid;
     if (creation_tid != expected_tid)
@@ -3433,6 +3346,8 @@ void IMergeTreeDataPart::assertHasVersionMetadata(MergeTreeTransaction * txn) co
             storage.getStorageID().getNameForLogs(),
             creation_tid,
             txn ? txn->dumpDescription() : "<none>");
+
+    chassert(!txn || storage.supportsTransactions());
 }
 
 bool IMergeTreeDataPart::wasInvolvedInTransaction() const
@@ -4110,7 +4025,7 @@ std::vector<ColumnSize> IMergeTreeDataPart::getSubcolumnSizes(const NamesAndType
 }
 
 std::optional<std::vector<std::pair<String, ColumnSize>>> IMergeTreeDataPart::getColumnAndSubcolumnSizes(
-    const Names & column_names, const ColumnsDescription & table_columns, bool with_columns, bool only_from_memory) const
+    const Names & column_names, bool with_columns, bool only_from_memory) const
 {
     std::vector<std::pair<String, ColumnSize>> sizes;
     sizes.reserve(column_names.size());
@@ -4120,8 +4035,7 @@ std::optional<std::vector<std::pair<String, ColumnSize>>> IMergeTreeDataPart::ge
     for (const auto & column_name : column_names)
     {
         /// Resolved before the cache lookup: a column may have the name of a subcolumn of another column.
-        /// Such a column of the table is not taken for that subcolumn in a part that does not hold it.
-        auto column = tryGetColumnForTable(column_name, table_columns);
+        auto column = tryGetColumn(column_name);
         if (!column)
             continue;
 

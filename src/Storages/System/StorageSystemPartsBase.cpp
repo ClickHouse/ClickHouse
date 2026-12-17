@@ -708,7 +708,7 @@ void ReadFromSystemPartsBase::initializePipeline(QueryPipelineBuilder & pipeline
 }
 
 
-StorageSystemPartsBase::StorageSystemPartsBase(const StorageID & table_id_, ColumnsDescription && columns, bool with_state_column)
+StorageSystemPartsBase::StorageSystemPartsBase(const StorageID & table_id_, ColumnsDescription && columns)
     : StorageWithCommonVirtualColumns(table_id_)
 {
     auto add_alias = [&](const String & alias_name, const String & column_name)
@@ -728,7 +728,7 @@ StorageSystemPartsBase::StorageSystemPartsBase(const StorageID & table_id_, Colu
 
     StorageInMemoryMetadata storage_metadata;
     storage_metadata.setColumns(columns);
-    storage_metadata.setVirtuals(createVirtuals(with_state_column));
+    storage_metadata.setVirtuals(createVirtuals());
     setInMemoryMetadata(storage_metadata);
 }
 
@@ -755,11 +755,10 @@ void StorageSystemPartsBase::processStorage(
     throw Exception(ErrorCodes::LOGICAL_ERROR, "Table {} lists parts, not the rows of a whole storage", getName());
 }
 
-VirtualColumnsDescription StorageSystemPartsBase::createVirtuals(bool with_state_column)
+VirtualColumnsDescription StorageSystemPartsBase::createVirtuals()
 {
     VirtualColumnsDescription desc;
-    if (with_state_column)
-        desc.addEphemeral("_state", make_intrusive<DataTypeString>(), "", VirtualsMaterializationPlace::Reader);
+    desc.addEphemeral("_state", make_intrusive<DataTypeString>(), "", VirtualsMaterializationPlace::Reader);
     desc.addEphemeral("_table", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
     desc.addEphemeral("_database", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
     return desc;

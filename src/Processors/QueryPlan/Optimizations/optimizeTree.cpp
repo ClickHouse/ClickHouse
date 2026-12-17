@@ -319,42 +319,8 @@ void optimizeTreeSecondPass(
 
     Stack stack;
 
-    const auto rerun_filter_push_down = [&](bool rewrite_regardless_of_settings)
-    {
-        traverseQueryPlan(stack, root,
-            [&](auto & frame_node)
-            {
-                /// If there are multiple Expression nodes below Filter node then we need to repeat merging Filter and Expression
-                while (true)
-                {
-                    size_t changed_nodes = 0;
-                    /// The rerun has to see the same `extra_settings` the main passes do. A
-                    /// default-constructed struct reads every field as zero, and
-                    /// `max_step_description_length` coming out 0 truncates the description of every step
-                    /// merged here to the empty string.
-                    if (rewrite_regardless_of_settings || optimization_settings.merge_expressions)
-                        changed_nodes += tryMergeExpressions(&frame_node, nodes, extra_settings);
-                    if (rewrite_regardless_of_settings || optimization_settings.merge_filters)
-                        changed_nodes += tryMergeFilters(&frame_node, nodes, extra_settings);
-                    if (rewrite_regardless_of_settings || optimization_settings.filter_push_down)
-                        changed_nodes += tryPushDownFilter(&frame_node, nodes, extra_settings);
-
-                    if (!changed_nodes)
-                        break;
-                }
-
-                /// `tryMergeExpressions` fuses an expression step into a filter step, which makes those
-                /// expressions required outputs of the filter, so they run on the rows the filter removes.
-                /// `trySplitFilter` splits such a filter; it also extracts a logical join's ON conditions.
-                if ((rewrite_regardless_of_settings || optimization_settings.split_filter)
-                    && typeid_cast<FilterStep *>(frame_node.step.get()))
-                    trySplitFilter(&frame_node, nodes, extra_settings);
-            });
-    };
-
     /// Before the join reordering and index analysis below, which read the join kinds it rewrites.
-    if (convertOuterJoinToInnerJoinTransitively(optimization_settings, root))
-        rerun_filter_push_down(/*rewrite_regardless_of_settings=*/false);
+    convertOuterJoinToInnerJoinTransitively(optimization_settings, root);
 
     /// Before index analysis, so the copied conjuncts take part in it, and before the runtime
     /// filters, which would hide the source filters
@@ -475,9 +441,38 @@ void optimizeTreeSecondPass(
 
     /// A new filter node has to be pushed down. Runtime filters are re-merged unconditionally as
     /// before; a copied predicate alone is no reason to run a rewrite the user turned off
+    const bool rewrite_regardless_of_settings = join_runtime_filters_were_added;
     if (join_runtime_filters_were_added || predicates_were_propagated)
     {
-        rerun_filter_push_down(/*rewrite_regardless_of_settings=*/join_runtime_filters_were_added);
+        traverseQueryPlan(stack, root,
+            [&](auto & frame_node)
+            {
+                /// If there are multiple Expression nodes below Filter node then we need to repeat merging Filter and Expression
+                while (true)
+                {
+                    size_t changed_nodes = 0;
+                    /// The rerun has to see the same `extra_settings` the main passes do. A
+                    /// default-constructed struct reads every field as zero, and
+                    /// `max_step_description_length` coming out 0 truncates the description of every step
+                    /// merged here to the empty string.
+                    if (rewrite_regardless_of_settings || optimization_settings.merge_expressions)
+                        changed_nodes += tryMergeExpressions(&frame_node, nodes, extra_settings);
+                    if (rewrite_regardless_of_settings || optimization_settings.merge_filters)
+                        changed_nodes += tryMergeFilters(&frame_node, nodes, extra_settings);
+                    if (rewrite_regardless_of_settings || optimization_settings.filter_push_down)
+                        changed_nodes += tryPushDownFilter(&frame_node, nodes, extra_settings);
+
+                    if (!changed_nodes)
+                        break;
+                }
+
+                /// `tryMergeExpressions` fuses an expression step into a filter step, which makes those
+                /// expressions required outputs of the filter, so they run on the rows the filter removes.
+                /// `trySplitFilter` splits such a filter; it also extracts a logical join's ON conditions.
+                if ((rewrite_regardless_of_settings || optimization_settings.split_filter)
+                    && typeid_cast<FilterStep *>(frame_node.step.get()))
+                    trySplitFilter(&frame_node, nodes, extra_settings);
+            });
 
         /// After the __applyFilter conjuncts settled, register them on the reading steps
         /// (both the read-time index analysis and seal-gated reading consume them).
@@ -544,22 +539,15 @@ void optimizeTreeSecondPass(
     /// text index rewrite, which changes the filters. A shipped read gets its PREWHERE on the replicas.
     if (optimization_settings.optimize_prewhere)
     {
-        VectorWithMemoryTracking<QueryPlan::Node *> filters_above_final;
         traverseQueryPlan(stack, root,
             [&](auto & frame_node)
             {
-                if (optimizePrewhere(
-                        frame_node,
-                        optimization_settings.remove_unused_columns,
-                        /*suppress_for_vector_search=*/true,
-                        &optimization_settings.find_single_node_read))
-                    filters_above_final.push_back(&frame_node);
+                optimizePrewhere(
+                    frame_node,
+                    optimization_settings.remove_unused_columns,
+                    /*suppress_for_vector_search=*/true,
+                    &optimization_settings.find_single_node_read);
             });
-
-        /// such a filter still computes what only the moved conditions needed
-        if (optimization_settings.split_filter)
-            for (auto * node : filters_above_final)
-                trySplitFilter(node, nodes, extra_settings);
     }
 
     /// Lazy materialization for plans with joins works on the join expressions, so it runs while the joins
@@ -1083,9 +1071,7 @@ void optimizeTreeSecondPass(
         throw Exception(
             ErrorCodes::PROJECTION_NOT_USED,
             "No projection is used when optimize_use_projections = 1 and force_optimize_projection = 1: {}",
-            optimization_settings.hide_projection_reject_reasons
-                ? "the projections of the read are hidden"
-                : describeProjectionRejections(projection_reject_reasons));
+            describeProjectionRejections(projection_reject_reasons));
 
     if (!optimization_settings.force_projection_name.empty() && has_reading_from_mt
         && !applied_projection_names.contains(optimization_settings.force_projection_name))
@@ -1095,9 +1081,7 @@ void optimizeTreeSecondPass(
             ErrorCodes::INCORRECT_DATA,
             "Projection {} is specified in setting force_optimize_projection_name but not used: {}",
             optimization_settings.force_projection_name,
-            optimization_settings.hide_projection_reject_reasons
-                ? "the projections of the read are hidden"
-                : (it != projection_reject_reasons.end() ? it->second : "the projection was not considered by any read"));
+            it != projection_reject_reasons.end() ? it->second : "the projection was not considered by any read");
     }
 
     /// Before `applyOrder`: a window sorting read by layers keeps one stream per layer, which it may advertise.

@@ -196,10 +196,6 @@ private:
 
     using PrewhereSupportChecker = std::function<bool(const FormatSettings & settings)>;
 
-    /// The number of rows read from the same data can depend on the column names of the read
-    /// (e.g. a header row is detected by matching them).
-    using NumRowsDependOnColumnNamesChecker = std::function<bool(const FormatSettings & settings)>;
-
     struct Creators
     {
         String name;
@@ -229,7 +225,6 @@ private:
         AdditionalInfoForSchemaCacheGetter additional_info_for_schema_cache_getter;
         SubsetOfColumnsSupportChecker subset_of_columns_support_checker;
         PrewhereSupportChecker prewhere_support_checker;
-        NumRowsDependOnColumnNamesChecker num_rows_depend_on_column_names_checker;
         Documentation documentation;
     };
 
@@ -408,9 +403,6 @@ public:
 
     void registerPrewhereSupportChecker(const String & name, PrewhereSupportChecker prewhere_support_checker);
     [[nodiscard]] bool checkIfFormatSupportsPrewhere(const String & name, const ContextPtr & context, const std::optional<FormatSettings> & format_settings_ = std::nullopt) const;
-
-    void registerNumRowsDependOnColumnNamesChecker(const String & name, NumRowsDependOnColumnNamesChecker checker);
-    [[nodiscard]] bool checkIfFormatNumRowsDependOnColumnNames(const String & name, const ContextPtr & context, const std::optional<FormatSettings> & format_settings_ = std::nullopt) const;
 
     [[nodiscard]] bool checkIfFormatHasSchemaReader(const String & name) const;
     [[nodiscard]] bool checkIfFormatHasExternalSchemaReader(const String & name) const;

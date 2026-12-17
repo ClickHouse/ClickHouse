@@ -19,7 +19,6 @@ namespace DB
     ONCE(ldap_access_storage_fail_role_reconciliation) \
     ONCE(nats_fail_resubscribe_within_query) \
     ONCE(reverse_index_build_index_throw) \
-    ONCE(parquet_read_manager_throw_after_row_group_read) \
     ONCE(reattach_tables_throw_after_detach) \
     REGULAR(replicated_queue_unfail_entries) \
     REGULAR(ldap_access_storage_fail_role_reconciliation_after_first_user) \
@@ -360,7 +359,6 @@ namespace DB
     REGULAR(s3_slow_response) \
     REGULAR(local_object_storage_slow_response) \
     ONCE(backup_add_empty_memory_table) \
-    ONCE(backup_coordination_fail_reading_file_infos) \
     ONCE(backup_from_snapshot_fail_after_batch) \
     ONCE(backup_from_snapshot_fail_after_lock_file_creation) \
     ONCE(backup_from_snapshot_fail_before_batch_checkpoint) \
@@ -509,7 +507,6 @@ namespace DB
     REGULAR(transaction_hold_unknown_state) \
     PAUSEABLE_ONCE(unique_key_delete_pause_before_commit) \
     PAUSEABLE_ONCE(unique_key_insert_pause_before_commit) \
-    PAUSEABLE_ONCE(unique_key_merge_pause_before_commit) \
     ONCE(attach_to_group_failure) \
     ONCE(thread_group_switcher_post_attach_failure) \
     REGULAR(tx_log_abort_cleanup_multi) \

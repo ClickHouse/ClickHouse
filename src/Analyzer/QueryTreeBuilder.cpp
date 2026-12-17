@@ -1086,7 +1086,6 @@ QueryTreeNodePtr QueryTreeBuilder::buildJoinTree(bool is_subquery, const ASTSele
                     stream_settings = StreamSettings{};
                     stream_settings->subscribe_for_updates = ast_stream_settings.subscribe_for_updates;
                     stream_settings->unordered = ast_stream_settings.unordered;
-                    stream_settings->tail = ast_stream_settings.tail;
                     stream_settings->cursor = ast_stream_settings.cursor;
                     stream_settings->watermark = ast_stream_settings.watermark;
                     stream_settings->window = ast_stream_settings.window;

@@ -672,9 +672,7 @@ AuthenticationData AuthenticationData::fromASTImpl(const ASTAuthenticationData &
 
         if (query.type == AuthenticationType::BCRYPT_PASSWORD)
         {
-            const auto & access_control = context->getAccessControl();
-            int workfactor = access_control.getBcryptWorkfactor();
-            access_control.checkBcryptWorkfactor(workfactor);
+            int workfactor = context->getAccessControl().getBcryptWorkfactor();
             auth_data.setPasswordBcrypt(value, workfactor, /* second_factor */ {}, validate);
             return auth_data;
         }
@@ -749,18 +747,6 @@ AuthenticationData AuthenticationData::fromASTImpl(const ASTAuthenticationData &
         if (query.type == AuthenticationType::BCRYPT_PASSWORD)
         {
             auth_data.setPasswordHashBinary(AuthenticationData::Util::stringToDigest(value), /* second_factor */ {}, validate);
-#if USE_SSL
-            /// Only new definitions are checked: users stored with a greater work factor (`validate` is false) still load.
-            if (validate)
-            {
-                if (!context)
-                    throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot get the maximum bcrypt work factor without context");
-                const auto workfactor = Bcrypt::getWorkFactor(value);
-                if (!workfactor)
-                    throw Exception(ErrorCodes::LOGICAL_ERROR, "Could not get the work factor of a validated bcrypt hash");
-                context->getAccessControl().checkBcryptWorkfactor(*workfactor);
-            }
-#endif
             return auth_data;
         }
 

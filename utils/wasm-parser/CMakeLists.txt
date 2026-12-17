@@ -218,6 +218,7 @@ target_include_directories (parser SYSTEM PRIVATE
     "${CH}/contrib/magic_enum/include/magic_enum"
     "${CH}/contrib/cityhash102/include"
     "${CH}/contrib/libdivide"
+    "${CH}/contrib/miniselect/include"
     "${CH}/contrib/pdqsort"
     "${CH}/contrib/ipnsort"
     "${CH}/contrib/driftsort"

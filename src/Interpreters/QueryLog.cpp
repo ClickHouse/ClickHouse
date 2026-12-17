@@ -88,8 +88,7 @@ ColumnsDescription QueryLogElement::getColumnsDescription()
         {"memory_usage", make_intrusive<DataTypeUInt64>(), "Memory consumption by the query."},
 
         {"current_database", low_cardinality_string, "Name of the current database."},
-        {"query", make_intrusive<DataTypeString>(), "Query string. The secrets of the query, such as passwords and the credentials in the arguments of table functions and table engines, "
-            "are replaced with `[HIDDEN]`. In a query with a syntax error this is best effort and must not be relied on."},
+        {"query", make_intrusive<DataTypeString>(), " Query string."},
         {"formatted_query", make_intrusive<DataTypeString>(), "Formatted query string."},
         {"normalized_query_hash", make_intrusive<DataTypeUInt64>(), "A numeric hash value, such as it is identical for queries differ only by values of literals."},
         {"query_kind", low_cardinality_string, "Type of the query."},
@@ -183,8 +182,6 @@ ColumnsDescription QueryLogElement::getColumnsDescription()
         {"is_internal", make_intrusive<DataTypeUInt8>(), "Indicates whether it is an auxiliary query executed internally."},
 
         {"query_plan", make_intrusive<DataTypeObject>(DataTypeObject::SchemaFormat::JSON), "The query plan of the query this row describes, serialized as JSON, with per-step runtime statistics. Only filled when the `log_query_plans` setting is enabled, and empty for `QueryStart` rows, because no plan exists yet at that point. On a row for a query that threw, the plan is the one the query had built when it threw, and it carries no statistics: a query that failed while running had its plan executed in part, and one that failed before running never executed it at all. The plan is masked with `query_masking_rules`; a query in which a rule matches, or one with secret arguments, stores no plan."},
-
-        {"stateless_worker_cluster", low_cardinality_string, "The Stateless Workers cluster that the query allocated workers from for its distributed plans: the cluster's alias if it has one, otherwise its name. The cluster is selected by the `distributed_plan_worker_cluster` setting. The name is resolved from the server configuration when the query selects its cluster, so a later configuration reload does not change it. Empty in `QueryStart` rows, for a query that allocated no Stateless Workers, and for the default cluster when it has neither an alias nor a `default_cluster_name`."},
     };
 }
 
@@ -440,8 +437,6 @@ void QueryLogElement::appendToBlock(MutableColumns & columns) const
             }
         }
     }
-
-    typeid_cast<ColumnLowCardinality &>(*columns[i++]).insertData(stateless_worker_cluster.data(), stateless_worker_cluster.size());
 }
 
 void QueryLogElement::appendClientInfo(const ClientInfo & client_info, MutableColumns & columns, size_t & i)
