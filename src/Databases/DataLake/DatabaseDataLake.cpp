@@ -1281,7 +1281,7 @@ ASTs DatabaseDataLake::getEngineArgsForNewTable(const String & name, ObjectStora
 SettingsChanges DatabaseDataLake::getSettingsForTables() const
 {
     /// The same settings as for the tables that `tryGetTableImpl` builds.
-    return database_settings.get()->allChanged();
+    return database_settings.get()->getTableSettingsChanges();
 }
 
 /// Returns the storage type of an Iceberg table engine, or nullopt if the engine is not Iceberg.
@@ -1462,7 +1462,7 @@ StoragePtr DatabaseDataLake::maybeCreateTableInExternalCatalog(ContextPtr contex
         checkInheritedEngineArguments(settings, *catalog, *new_table_metadata, context_);
 
     auto storage_settings = std::make_shared<DataLakeStorageSettings>();
-    storage_settings->loadFromSettingsChanges(settings.allChanged());
+    storage_settings->loadFromSettingsChanges(settings.getTableSettingsChanges());
     /// Other databases keep table settings in the `.sql` file with the create query. This database has no such file,
     /// and the catalog does not store ClickHouse settings, so reject any queries that specify them.
     if (create.storage->settings)
@@ -1623,7 +1623,7 @@ StoragePtr DatabaseDataLake::tryGetTableImpl(
     LOG_TEST(log, "Using table endpoint: {}", table_endpoint);
 
     auto storage_settings = std::make_shared<DataLakeStorageSettings>();
-    storage_settings->loadFromSettingsChanges(settings.allChanged());
+    storage_settings->loadFromSettingsChanges(settings.getTableSettingsChanges());
 
     String explicit_metadata_location;
     if (auto table_specific_properties = table_metadata.getDataLakeSpecificProperties();
