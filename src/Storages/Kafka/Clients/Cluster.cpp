@@ -237,9 +237,13 @@ Cluster::Lease Cluster::acquire(Int32 node_id, const BrokerAddress & address, co
             pooled = true;
         }
     }
-    auto connection = makeConnection();
+    std::unique_ptr<BrokerConnection> connection;
     try
     {
+        /// Before the transport exists: an address that is refused gets no connection and no credentials.
+        if (config.connection_validator)
+            config.connection_validator(address.host, address.port);
+        connection = makeConnection();
         connection->open(address.host, address.port, deadline);
     }
     catch (...)

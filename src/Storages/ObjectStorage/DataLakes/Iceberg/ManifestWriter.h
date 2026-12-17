@@ -80,6 +80,10 @@ private:
 /// The Iceberg single-value serialization of `field`.
 std::vector<uint8_t> dumpFieldToBytes(const Field & field, DataTypePtr type);
 
+/// Whether `Iceberg::ManifestEntry::serialize` can write the partition value. Manifests written by other engines can hold
+/// values it cannot.
+bool canWritePartitionValue(const Field & value);
+
 }
 
 namespace DB::Iceberg

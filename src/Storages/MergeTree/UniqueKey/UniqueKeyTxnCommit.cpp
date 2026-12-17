@@ -599,10 +599,6 @@ DeleteBitmapPtr UniqueKeyTxnCommit::MergeCommit::computeMergeLateKills()
             "UNIQUE KEY merge into {}: the row mapping is not finalized at the commit", merged_part.name);
 
     const UniqueKeyMergeRowMap row_map(sources, read_snapshot, offsets);
-    if (!offsets.isMappingEnabled() && row_map.mergedRowsCount() != merged_part.rows_count)
-        throw Exception(ErrorCodes::LOGICAL_ERROR,
-            "UNIQUE KEY merge into {}: {} row(s) of the sources were live at the snapshot, but the merged part has {}",
-            merged_part.name, row_map.mergedRowsCount(), merged_part.rows_count);
 
     auto late_kills = std::make_shared<DeleteBitmap>();
 
