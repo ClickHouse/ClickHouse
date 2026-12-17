@@ -357,6 +357,8 @@ IcebergWriteSession::IcebergWriteSession(
 {
     /// Once per insert, whatever the number of its sinks is.
     readLatestMetadata();
+    /// A commit can advance the version hint, so the source grant is checked for it before anything is written.
+    (void)path_resolver->resolve(filename_generator.generateVersionHint());
 }
 
 void IcebergWriteSession::readLatestMetadata()
@@ -381,12 +383,14 @@ void IcebergWriteSession::readLatestMetadata()
         log.get(),
         persistent_table_components.table_uuid,
         persistent_table_components.metadata_compression_method,
-        /* ignore_metadata_pointer_overrides */ true);
+        /* ignore_metadata_pointer_overrides */ true,
+        [this](const String & path) { path_resolver->checkAccess(path); });
     base_catalog_metadata_location = std::move(catalog_metadata_location);
 
     if (is_retry)
         LOG_DEBUG(log, "Rereading metadata file {} with version {}", metadata_path, last_version);
 
+    path_resolver->checkAccess(metadata_path);
     metadata = deepCopy(getMetadataJSONObject(
         metadata_path,
         object_storage,
@@ -461,7 +465,8 @@ void IcebergWriteSession::readLatestMetadata()
     if (partititon_spec->getArray(Iceberg::f_fields)->size() > 0)
         partitioner = ChunkPartitioner(partititon_spec->getArray(Iceberg::f_fields), current_schema->getArray(Iceberg::f_fields), context, header_with_sort_columns);
 
-    write_column_sketches = shouldWriteIcebergTableStatisticsNdv(context, catalog);
+    write_column_sketches
+        = shouldWriteIcebergTableStatisticsNdv(context, catalog) && canWriteIcebergTableStatisticsNdvOnCurrentSnapshot(metadata);
 }
 
 IcebergWriteSession::~IcebergWriteSession()
@@ -587,12 +592,12 @@ void IcebergStorageSink::consume(Chunk & chunk)
     if (isCancelled() || !chunk.hasRows())
         return;
 
-    if (column_sketches)
-        column_sketches->update(chunk.getColumns());
-
-    /// The partitions and the bounds must describe the stored values.
+    /// The partitions, the bounds and the sketches must describe the stored values.
     if (Poco::toUpper(session->getWriteFormat()) == "ORC")
         ORC::replaceTimestampsStoredAsEpoch(chunk);
+
+    if (column_sketches)
+        column_sketches->update(chunk.getColumns());
 
     size_t start_columns_size = chunk.getNumColumns();
     if (!sort_description.column_names.empty())
@@ -963,7 +968,7 @@ Iceberg::Manifest IcebergWriteSession::createManifest()
         Iceberg::ManifestPartitioning{
             .spec_id = partition_spec_id,
             .spec = partititon_spec,
-            .columns = partitioner ? partitioner->getColumns() : std::vector<String>{},
+            .columns = partitioner ? partitioner->getPartitionFieldNames() : std::vector<String>{},
             .types = partitioner ? partitioner->getResultTypes() : DataTypes{}},
         write_format,
         sample_block,
@@ -1257,12 +1262,14 @@ bool IcebergWriteSession::initializeMetadata(const VectorWithMemoryTracking<Iceb
                     if (compaction_searcher)
                     {
                         const auto schema_id = static_cast<Int32>(current_schema_id);
+                        const auto table_format_version = metadata->getValue<Int32>(Iceberg::f_format_version);
                         const auto manifests_to_merge = compaction_searcher->getManifestsForMerge(
                             partition_key,
                             [&](const ManifestFileCacheKey & candidate)
                             {
                                 return Iceberg::readManifestIfMergeable(
-                                    candidate, partition_key, schema_id, write_format, persistent_table_components, object_storage, context);
+                                    candidate, partition_key, schema_id, table_format_version, write_format, persistent_table_components,
+                                    object_storage, context);
                             });
                         Iceberg::mergeManifests(manifest, manifests_to_merge);
                         for (const auto & merged_manifest : manifests_to_merge)
@@ -1378,7 +1385,9 @@ bool IcebergWriteSession::initializeMetadata(const VectorWithMemoryTracking<Iceb
                     log.get(),
                     persistent_table_components.table_uuid,
                     persistent_table_components.metadata_compression_method,
-                    /* ignore_metadata_pointer_overrides */ true);
+                    /* ignore_metadata_pointer_overrides */ true,
+                    [this](const String & path) { path_resolver->checkAccess(path); });
+                path_resolver->checkAccess(latest.path);
                 return getMetadataJSONObject(latest.path, object_storage, nullptr, context, log, latest.compression_method, std::nullopt);
             };
 

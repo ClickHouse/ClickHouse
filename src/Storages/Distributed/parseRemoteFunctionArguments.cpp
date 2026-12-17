@@ -6,6 +6,7 @@
 #include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
 #include <Storages/checkAndGetLiteralArgument.h>
 #include <Storages/NamedCollectionsHelpers.h>
+#include <Storages/StorageDistributed.h>
 #include <Parsers/ASTIdentifier_fwd.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTFunction.h>
@@ -140,7 +141,7 @@ ParsedRemoteFunctionArguments parseRemoteFunctionArguments(
             if (key_name == "database" || key_name == "db")
                 throwIfUnknownTableFunction(equals->arguments->children[1], context);
         }
-        named_collection = tryGetNamedCollectionWithOverrides(args, context, throw_unknown_collection, &complex_args, dependent_table_id);
+        named_collection = tryGetNamedCollectionWithOverrides(args, context, remoteSecretArguments(), throw_unknown_collection, &complex_args, dependent_table_id);
     }
 
     if (named_collection)

@@ -8,7 +8,7 @@
 
 #if USE_SSL
 
-#include <Storages/Kafka/Clients/Config.h>
+#include <Storages/Kafka/Clients/ClientConfig.h>
 #include <Storages/Kafka/Clients/Net/TCPTransport.h>
 
 #include <Poco/Net/Context.h>
