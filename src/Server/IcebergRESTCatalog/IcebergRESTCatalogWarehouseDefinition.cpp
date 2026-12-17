@@ -62,11 +62,21 @@ String IcebergRESTCatalogWarehouseCredential::getSessionName() const
     return role_session_name.empty() ? "ClickHouseSession" : role_session_name;
 }
 
+IcebergRESTCatalogWarehouseCredential::Type IcebergRESTCatalogWarehouseCredential::parseType(const String & name)
+{
+    if (name == TYPE_AWS_ROLE)
+        return Type::AwsRole;
+    if (name == TYPE_SERVER)
+        return Type::Server;
+    throw Exception(
+        ErrorCodes::BAD_ARGUMENTS, "Unsupported credential type '{}'. Supported types: {}, {}", name, TYPE_AWS_ROLE, TYPE_SERVER);
+}
+
 IcebergRESTCatalogWarehouseCredential IcebergRESTCatalogWarehouseCredential::fromJSON(const Poco::JSON::Object & json)
 {
-    const auto type = getRequiredString(json, "type");
     IcebergRESTCatalogWarehouseCredential credential;
-    if (type == TYPE_SERVER)
+    credential.type = parseType(getRequiredString(json, "type"));
+    if (credential.usesServerIdentity())
     {
         /// Identity comes from environment of server, so a field here would be silently unused.
         for (const auto & [key, value] : json)
@@ -74,12 +84,8 @@ IcebergRESTCatalogWarehouseCredential IcebergRESTCatalogWarehouseCredential::fro
             if (key != "type")
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "Credential type '{}' has no fields, got '{}'", TYPE_SERVER, key);
         }
-        credential.type = Type::Server;
         return credential;
     }
-    if (type != TYPE_AWS_ROLE)
-        throw Exception(
-            ErrorCodes::BAD_ARGUMENTS, "Unsupported credential type '{}'. Supported types: {}, {}", type, TYPE_AWS_ROLE, TYPE_SERVER);
 
     credential.role_arn = getRequiredString(json, "role_arn");
     credential.external_id = getOptionalString(json, "external_id");
@@ -90,12 +96,9 @@ IcebergRESTCatalogWarehouseCredential IcebergRESTCatalogWarehouseCredential::fro
 Poco::JSON::Object::Ptr IcebergRESTCatalogWarehouseCredential::toJSON(bool hide_secrets) const
 {
     Poco::JSON::Object::Ptr json = new Poco::JSON::Object;
-    if (type == Type::Server)
-    {
-        json->set("type", TYPE_SERVER);
+    json->set("type", String(getTypeName()));
+    if (usesServerIdentity())
         return json;
-    }
-    json->set("type", TYPE_AWS_ROLE);
     json->set("role_arn", role_arn);
     if (!external_id.empty())
         json->set("external_id", hide_secrets ? HIDDEN : external_id);
@@ -126,8 +129,19 @@ void IcebergRESTCatalogWarehouseDefinition::validate()
     if (!base_location.starts_with("s3://"))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "'base_location' must be an s3:// URI");
 
-    if (!credential.usesServerIdentity() && credential.role_arn.empty())
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "'role_arn' is required");
+    if (!credential.usesServerIdentity())
+    {
+        if (credential.role_arn.empty())
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "'role_arn' is required");
+        return;
+    }
+
+    /// Identity comes from environment of server, so a role setting would be silently unused.
+    if (!credential.role_arn.empty() || !credential.external_id.empty() || !credential.role_session_name.empty())
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS,
+            "Credential type '{}' does not accept 'role_arn', 'external_id' or 'role_session_name'",
+            IcebergRESTCatalogWarehouseCredential::TYPE_SERVER);
 }
 
 Poco::JSON::Object::Ptr IcebergRESTCatalogWarehouseDefinition::toJSON(const String & name) const

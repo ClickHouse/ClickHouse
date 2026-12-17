@@ -33,6 +33,10 @@ struct IcebergRESTCatalogWarehouseCredential
     };
     Type type = Type::AwsRole;
 
+    /// `aws_role` or `server`.
+    static Type parseType(const String & name);
+    [[nodiscard]] std::string_view getTypeName() const { return usesServerIdentity() ? TYPE_SERVER : TYPE_AWS_ROLE; }
+
     [[nodiscard]] bool usesServerIdentity() const { return type == Type::Server; }
 
     /// Only for `aws_role`.
@@ -60,7 +64,7 @@ struct IcebergRESTCatalogWarehouseDefinition
 
     /// Parses `{"base_location": "s3://...", "credential": {...}}`. Other keys, such as `name`, are ignored.
     static IcebergRESTCatalogWarehouseDefinition fromJSON(const Poco::JSON::Object & json);
-    /// Rules shared by management API and `CREATE ICEBERG WAREHOUSE`. Removes trailing slashes from `base_location`.
+    /// Rules shared by management API and SQL statements. Removes trailing slashes from `base_location`.
     void validate();
     /// Response of the management API: `{"name": ..., "base_location": ..., "credential": {...}}` with secrets hidden.
     [[nodiscard]] Poco::JSON::Object::Ptr toJSON(const String & name) const;

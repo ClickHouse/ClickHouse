@@ -2147,6 +2147,45 @@ def test_warehouse_sql(started_cluster):
     assert "cannot be changed" in error(f"{alter} base_location = 's3://{BUCKET}/other'")
     assert "does not exist" in error("ALTER ICEBERG WAREHOUSE missing SET external_id = 'x'")
 
+    # Credential type `server`
+
+    server_warehouse = f"{warehouse}_server"
+    server_location = f"base_location = '{SERVER_ALLOWED_LOCATION}/{server_warehouse}'"
+    role_settings = f"role_arn = '{role_arn}', external_id = '{EXTERNAL_ID}', role_session_name = '{ROLE_SESSION_NAME}'"
+    create_server = f"CREATE ICEBERG WAREHOUSE {server_warehouse} SETTINGS {server_location}, credential_type"
+    alter_server = f"ALTER ICEBERG WAREHOUSE {server_warehouse} SET"
+
+    def server_credential_in_keeper():
+        return stored_warehouse_definition(server_warehouse)["credential"]
+
+    # Type `server` has no role settings.
+    assert "does not accept" in error(f"{create_server} = 'server', role_arn = '{role_arn}'")
+    assert "Unsupported credential type" in error(f"{create_server} = 'static'")
+    node.query(f"{create_server} = 'server'")
+    assert server_credential_in_keeper() == SERVER_CREDENTIAL
+
+    row = node.query(f"SELECT credential_type, role_arn FROM system.iceberg_warehouses WHERE name = '{server_warehouse}'")
+    assert row == "server\t\n"
+
+    statement = node.query(f"SHOW CREATE ICEBERG WAREHOUSE {server_warehouse} FORMAT TSVRaw")
+    assert "credential_type = 'server'" in statement
+    assert "role_arn" not in statement
+
+    # A role setting does not change the type.
+    assert "does not accept" in error(f"{alter_server} role_arn = '{role_arn}'")
+
+    # Change to `aws_role` takes the role from the same statement.
+    assert "'role_arn' is required" in error(f"{alter_server} credential_type = 'aws_role'")
+    node.query(f"{alter_server} credential_type = 'aws_role', {role_settings}")
+    assert server_credential_in_keeper() == CREDENTIAL
+
+    # Change to `server` removes the stored role.
+    assert "does not accept" in error(f"{alter_server} credential_type = 'server', role_arn = '{role_arn}'")
+    node.query(f"{alter_server} credential_type = 'server'")
+    assert server_credential_in_keeper() == SERVER_CREDENTIAL
+
+    node.query(f"DROP ICEBERG WAREHOUSE {server_warehouse}")
+
     # DROP
 
     # REST no longer serves a dropped warehouse. A second drop passes only with `IF EXISTS`.

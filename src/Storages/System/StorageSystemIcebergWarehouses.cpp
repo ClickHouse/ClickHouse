@@ -25,7 +25,8 @@ ColumnsDescription StorageSystemIcebergWarehouses::getColumnsDescription()
         {"name", make_intrusive<DataTypeString>(), "Name of the warehouse."},
         {"uuid", make_intrusive<DataTypeUUID>(), "UUID of the warehouse. A warehouse dropped and created again under the same name gets a new one."},
         {"base_location", make_intrusive<DataTypeString>(), "Default storage prefix for tables of the warehouse."},
-        {"role_arn", make_intrusive<DataTypeString>(), "IAM role that the server assumes to access the warehouse storage."},
+        {"credential_type", make_intrusive<DataTypeString>(), "How the server accesses the warehouse storage: `aws_role` or `server`."},
+        {"role_arn", make_intrusive<DataTypeString>(), "IAM role that the server assumes to access the warehouse storage. Empty for credential type `server`."},
     };
 }
 
@@ -49,6 +50,7 @@ void StorageSystemIcebergWarehouses::fillData(MutableColumns & res_columns, Cont
         res_columns[col++]->insert(name);
         res_columns[col++]->insert(definition.uuid);
         res_columns[col++]->insert(definition.base_location);
+        res_columns[col++]->insert(String(definition.credential.getTypeName()));
         res_columns[col++]->insert(definition.credential.role_arn);
     }
 }

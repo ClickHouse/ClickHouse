@@ -51,6 +51,7 @@ constexpr auto BASE_LOCATION = "base_location";
 constexpr auto ROLE_ARN = "role_arn";
 constexpr auto EXTERNAL_ID = "external_id";
 constexpr auto ROLE_SESSION_NAME = "role_session_name";
+constexpr auto CREDENTIAL_TYPE = "credential_type";
 
 String getStringValue(const SettingChange & change)
 {
@@ -73,6 +74,8 @@ IcebergRESTCatalogWarehouseDefinition definitionFromSettings(const SettingsChang
             definition.credential.external_id = getStringValue(change);
         else if (change.name == ROLE_SESSION_NAME)
             definition.credential.role_session_name = getStringValue(change);
+        else if (change.name == CREDENTIAL_TYPE)
+            definition.credential.type = IcebergRESTCatalogWarehouseCredential::parseType(getStringValue(change));
         else
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unknown setting `{}` of an Iceberg warehouse", change.name);
     }
@@ -85,6 +88,12 @@ SettingsChanges settingsFromDefinition(const IcebergRESTCatalogWarehouseDefiniti
 {
     SettingsChanges changes;
     changes.emplace_back(BASE_LOCATION, definition.base_location);
+    /// Type `aws_role` is the default, so it is not shown.
+    if (definition.credential.usesServerIdentity())
+    {
+        changes.emplace_back(CREDENTIAL_TYPE, String(definition.credential.getTypeName()));
+        return changes;
+    }
     changes.emplace_back(ROLE_ARN, definition.credential.role_arn);
     if (!definition.credential.external_id.empty())
         changes.emplace_back(EXTERNAL_ID, definition.credential.external_id);
@@ -137,6 +146,8 @@ BlockIO InterpreterAlterIcebergWarehouseQuery::execute()
             changes.external_id = getStringValue(change);
         else if (change.name == ROLE_SESSION_NAME)
             changes.role_session_name = getStringValue(change);
+        else if (change.name == CREDENTIAL_TYPE)
+            changes.type = IcebergRESTCatalogWarehouseCredential::parseType(getStringValue(change));
         else
             throw Exception(
                 ErrorCodes::BAD_ARGUMENTS, "Setting `{}` of an Iceberg warehouse cannot be changed. Only the credential can", change.name);

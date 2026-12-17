@@ -259,22 +259,18 @@ IcebergRESTCatalogWarehouseRegistry::updateCredential(const String & name, const
         return ReplaceCredentialResult::NotFound;
 
     auto definition = IcebergRESTCatalogWarehouseDefinition::fromKeeperData(data, path);
-    if (changes.type)
+    /// Settings of old type are removed.
+    if (changes.type && *changes.type != definition.credential.type)
+    {
+        definition.credential = {};
         definition.credential.type = *changes.type;
+    }
     if (changes.role_arn)
         definition.credential.role_arn = *changes.role_arn;
     if (changes.external_id)
         definition.credential.external_id = *changes.external_id;
     if (changes.role_session_name)
         definition.credential.role_session_name = *changes.role_session_name;
-    /// Identity comes from environment of server, so a field here would be silently unused.
-    if (definition.credential.usesServerIdentity()
-        && !(definition.credential.role_arn.empty() && definition.credential.external_id.empty()
-            && definition.credential.role_session_name.empty()))
-        throw Exception(
-            ErrorCodes::BAD_ARGUMENTS,
-            "Credential type '{}' does not accept `role_arn`, `external_id` or `role_session_name`",
-            IcebergRESTCatalogWarehouseCredential::TYPE_SERVER);
     definition.validate();
     validateServerCredentialLocation(definition);
     checkStorageAccess(name, definition);
