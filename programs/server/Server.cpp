@@ -4698,8 +4698,7 @@ std::unique_ptr<TCPProtocolStackFactory> Server::buildProtocolStackFromConfig(
                 const auto private_key_file = config.getString(prefix + "privateKeyFile", "");
                 if (private_key_file.empty() || config.getString(prefix + "certificateFile", private_key_file).empty())
                 {
-                    ///  builds a context of its own for an ACME certificate too, but it reads the
-                    /// layer-local TLS options only together with a key pair, so the value would be dropped.
+                    /// A layer without its own key pair reads its cipher options from `openSSL.server`, also under ACME.
                     if (type == "tls" && config.has("acme"))
                         throw Exception(
                             ErrorCodes::INVALID_CONFIG_PARAMETER,

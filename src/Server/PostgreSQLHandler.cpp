@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <array>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string_view>
 #include <vector>
@@ -805,33 +806,67 @@ PostgreSQLHandler::PostgreSQLHandler(
 #if USE_SSL
     params.privateKeyFile = config.getString(prefix + Poco::Net::SSLManager::CFG_PRIV_KEY_FILE, "");
     params.certificateFile = config.getString(prefix + Poco::Net::SSLManager::CFG_CERTIFICATE_FILE, params.privateKeyFile);
-    if (!params.privateKeyFile.empty() && !params.certificateFile.empty())
+
+    /// Without a key pair of its own, a module that verifies clients serves the certificate and settings of `openSSL.server`.
+    std::string settings_prefix = prefix;
+    if (params.privateKeyFile.empty() || params.certificateFile.empty())
+    {
+        bool verifies_clients = prefix != Poco::Net::SSLManager::CFG_SERVER_PREFIX
+            && (config.has(prefix + Poco::Net::SSLManager::CFG_VER_MODE) || config.has(prefix + Poco::Net::SSLManager::CFG_VER_DEPTH)
+                || config.has(prefix + Poco::Net::SSLManager::CFG_EXTENDED_VERIFICATION)
+                || !config.getString(prefix + Poco::Net::SSLManager::CFG_CA_LOCATION, "").empty());
+        const std::string server_key_file
+            = config.getString(Poco::Net::SSLManager::CFG_SERVER_PREFIX + Poco::Net::SSLManager::CFG_PRIV_KEY_FILE, "");
+        const std::string server_certificate_file
+            = config.getString(Poco::Net::SSLManager::CFG_SERVER_PREFIX + Poco::Net::SSLManager::CFG_CERTIFICATE_FILE, server_key_file);
+        params.privateKeyFile.clear();
+        params.certificateFile.clear();
+
+        if (verifies_clients)
+        {
+            settings_prefix = Poco::Net::SSLManager::CFG_SERVER_PREFIX;
+            uses_server_certificate = true;
+            static_private_key_file = server_key_file;
+            static_certificate_file = server_certificate_file;
+        }
+    }
+
+    if ((!params.privateKeyFile.empty() && !params.certificateFile.empty()) || uses_server_certificate)
     {
         params.caLocation = config.getString(prefix + Poco::Net::SSLManager::CFG_CA_LOCATION, "");
-        if (params.caLocation.empty())
+        const std::string & ca_prefix = params.caLocation.empty() ? settings_prefix : prefix;
+        if (params.caLocation.empty() && uses_server_certificate)
+        {
+            params.caLocation = config.getString(Poco::Net::SSLManager::CFG_SERVER_PREFIX + Poco::Net::SSLManager::CFG_CA_LOCATION, "");
+        }
+        else if (params.caLocation.empty())
         {
             auto ctx = Poco::Net::SSLManager::instance().defaultServerContext();
             params.caLocation = ctx->getCAPaths().caLocation;
         }
 
         params.verificationMode = Poco::Net::SSLManager::VAL_VER_MODE;
-        if (config.hasProperty(prefix + Poco::Net::SSLManager::CFG_VER_MODE))
+        const std::string & ver_mode_prefix = config.hasProperty(prefix + Poco::Net::SSLManager::CFG_VER_MODE) ? prefix : settings_prefix;
+        if (config.hasProperty(ver_mode_prefix + Poco::Net::SSLManager::CFG_VER_MODE))
         {
-            std::string mode = config.getString(prefix + Poco::Net::SSLManager::CFG_VER_MODE);
+            std::string mode = config.getString(ver_mode_prefix + Poco::Net::SSLManager::CFG_VER_MODE);
             params.verificationMode = Poco::Net::Utility::convertVerificationMode(mode);
         }
 
-        params.verificationDepth = config.getInt(prefix + Poco::Net::SSLManager::CFG_VER_DEPTH, Poco::Net::SSLManager::VAL_VER_DEPTH);
+        params.verificationDepth = config.getInt(
+            prefix + Poco::Net::SSLManager::CFG_VER_DEPTH,
+            config.getInt(settings_prefix + Poco::Net::SSLManager::CFG_VER_DEPTH, Poco::Net::SSLManager::VAL_VER_DEPTH));
         params.loadDefaultCAs
-            = config.getBool(prefix + Poco::Net::SSLManager::CFG_ENABLE_DEFAULT_CA, Poco::Net::SSLManager::VAL_ENABLE_DEFAULT_CA);
-        params.cipherList = config.getString(prefix + Poco::Net::SSLManager::CFG_CIPHER_LIST, Poco::Net::SSLManager::VAL_CIPHER_LIST);
+            = config.getBool(ca_prefix + Poco::Net::SSLManager::CFG_ENABLE_DEFAULT_CA, Poco::Net::SSLManager::VAL_ENABLE_DEFAULT_CA);
         params.cipherList
-            = config.getString(prefix + Poco::Net::SSLManager::CFG_CYPHER_LIST, params.cipherList); // for backwards compatibility
-        params.cipherSuites = config.getString(prefix + Poco::Net::SSLManager::CFG_CIPHER_SUITES, "");
+            = config.getString(settings_prefix + Poco::Net::SSLManager::CFG_CIPHER_LIST, Poco::Net::SSLManager::VAL_CIPHER_LIST);
+        params.cipherList
+            = config.getString(settings_prefix + Poco::Net::SSLManager::CFG_CYPHER_LIST, params.cipherList); // for backwards compatibility
+        params.cipherSuites = config.getString(settings_prefix + Poco::Net::SSLManager::CFG_CIPHER_SUITES, "");
 
-        bool require_tlsv1 = config.getBool(prefix + Poco::Net::SSLManager::CFG_REQUIRE_TLSV1, false);
-        bool require_tlsv1_1 = config.getBool(prefix + Poco::Net::SSLManager::CFG_REQUIRE_TLSV1_1, false);
-        bool require_tlsv1_2 = config.getBool(prefix + Poco::Net::SSLManager::CFG_REQUIRE_TLSV1_2, false);
+        bool require_tlsv1 = config.getBool(settings_prefix + Poco::Net::SSLManager::CFG_REQUIRE_TLSV1, false);
+        bool require_tlsv1_1 = config.getBool(settings_prefix + Poco::Net::SSLManager::CFG_REQUIRE_TLSV1_1, false);
+        bool require_tlsv1_2 = config.getBool(settings_prefix + Poco::Net::SSLManager::CFG_REQUIRE_TLSV1_2, false);
         if (require_tlsv1_2)
             usage = Poco::Net::Context::TLSV1_2_SERVER_USE;
         else if (require_tlsv1_1)
@@ -841,10 +876,10 @@ PostgreSQLHandler::PostgreSQLHandler(
         else
             usage = Poco::Net::Context::SERVER_USE;
 
-        params.dhParamsFile = config.getString(prefix + Poco::Net::SSLManager::CFG_DH_PARAMS_FILE, "");
-        params.ecdhCurve = config.getString(prefix + Poco::Net::SSLManager::CFG_ECDH_CURVE, "");
+        params.dhParamsFile = config.getString(settings_prefix + Poco::Net::SSLManager::CFG_DH_PARAMS_FILE, "");
+        params.ecdhCurve = config.getString(settings_prefix + Poco::Net::SSLManager::CFG_ECDH_CURVE, "");
 
-        std::string disabled_protocols_list = config.getString(prefix + Poco::Net::SSLManager::CFG_DISABLE_PROTOCOLS, "");
+        std::string disabled_protocols_list = config.getString(settings_prefix + Poco::Net::SSLManager::CFG_DISABLE_PROTOCOLS, "");
         Poco::StringTokenizer dp_tok(
             disabled_protocols_list, ";,", Poco::StringTokenizer::TOK_TRIM | Poco::StringTokenizer::TOK_IGNORE_EMPTY);
         disabled_protocols = 0;
@@ -864,8 +899,10 @@ PostgreSQLHandler::PostgreSQLHandler(
                 disabled_protocols |= Poco::Net::Context::PROTO_TLSV1_3;
         }
 
-        extended_verification = config.getBool(prefix + Poco::Net::SSLManager::CFG_EXTENDED_VERIFICATION, false);
-        prefer_server_ciphers = config.getBool(prefix + Poco::Net::SSLManager::CFG_PREFER_SERVER_CIPHERS, false);
+        extended_verification = config.getBool(
+            prefix + Poco::Net::SSLManager::CFG_EXTENDED_VERIFICATION,
+            config.getBool(settings_prefix + Poco::Net::SSLManager::CFG_EXTENDED_VERIFICATION, false));
+        prefer_server_ciphers = config.getBool(settings_prefix + Poco::Net::SSLManager::CFG_PREFER_SERVER_CIPHERS, false);
     }
 #endif
 }
@@ -1171,18 +1208,52 @@ void PostgreSQLHandler::makeSecureConnectionSSL()
 {
     message_transport->send('S', true);
     Poco::Net::Context::Ptr ctx;
-    if (!params.privateKeyFile.empty() && !params.certificateFile.empty())
+    if ((!params.privateKeyFile.empty() && !params.certificateFile.empty()) || uses_server_certificate)
     {
         ctx = Poco::Net::SSLManager::instance().getCustomServerContext(prefix);
         if (!ctx)
         {
-            ctx = new Poco::Net::Context(usage, params);
-            ctx->disableProtocols(disabled_protocols);
-            ctx->enableExtendedCertificateVerification(extended_verification);
-            if (prefer_server_ciphers)
-                ctx->preferServerCiphers();
-            CertificateReloader::instance().tryLoad(config, ctx->sslContext(), prefix);
-            ctx = Poco::Net::SSLManager::instance().setCustomServerContext(prefix, ctx);
+            static std::mutex mutex;
+            std::lock_guard lock(mutex);
+            ctx = Poco::Net::SSLManager::instance().getCustomServerContext(prefix);
+            if (!ctx)
+            {
+                auto make_context = [&](const Poco::Net::Context::Params & context_params)
+                {
+                    Poco::Net::Context::Ptr result = new Poco::Net::Context(usage, context_params);
+                    result->disableProtocols(disabled_protocols);
+                    result->enableExtendedCertificateVerification(extended_verification);
+                    if (prefer_server_ciphers)
+                        result->preferServerCiphers();
+                    return result;
+                };
+
+                ctx = make_context(params);
+                if (uses_server_certificate
+                    && !CertificateReloader::instance().registerAdditionalContext(
+                        ctx->sslContext(), Poco::Net::SSLManager::CFG_SERVER_PREFIX, Poco::Net::SSLManager::VAL_ENABLE_DEFAULT_CA))
+                {
+                    if (config.has("acme"))
+                        throw Exception(
+                            ErrorCodes::OPENSSL_ERROR,
+                            "Cannot serve TLS in '{}': the certificate of '{}' is not loaded yet",
+                            prefix, Poco::Net::SSLManager::CFG_SERVER_PREFIX);
+
+                    LOG_DEBUG(
+                        log,
+                        "Loading the certificate of '{}' statically for TLS in '{}'",
+                        Poco::Net::SSLManager::CFG_SERVER_PREFIX, prefix);
+                    Poco::Net::Context::Params static_params = params;
+                    static_params.privateKeyFile = static_private_key_file;
+                    static_params.certificateFile = static_certificate_file;
+                    ctx = make_context(static_params);
+                    /// Shares the reloadable CA certificates of `openSSL.server`; the key pair stays the one loaded here.
+                    CertificateReloader::instance().registerAdditionalContext(
+                        ctx->sslContext(), Poco::Net::SSLManager::CFG_SERVER_PREFIX, Poco::Net::SSLManager::VAL_ENABLE_DEFAULT_CA);
+                }
+                CertificateReloader::instance().tryLoad(config, ctx->sslContext(), prefix);
+                ctx = Poco::Net::SSLManager::instance().setCustomServerContext(prefix, ctx);
+            }
         }
     }
     else

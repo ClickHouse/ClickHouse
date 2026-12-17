@@ -20,6 +20,7 @@ node = cluster.add_instance(
         "configs/WithPassPhrase.crt",
         "configs/WithPassPhrase.key",
         "configs/cert.xml",
+        "configs/protocols.xml",
     ],
 )
 PASS_PHRASE_TEMPLATE = """<privateKeyPassphraseHandler>
@@ -72,8 +73,32 @@ EOF""".format(
     node.query("SYSTEM RELOAD CONFIG")
 
 
+def change_config_to_no_key():
+    """`openSSL.server` without a key pair; `CertificateReloader` keeps the last loaded certificate."""
+    node.exec_in_container(
+        [
+            "bash",
+            "-c",
+            """cat > /etc/clickhouse-server/config.d/cert.xml << EOF
+<clickhouse>
+    <https_port>8443</https_port>
+    <openSSL>
+        <server>
+            <loadDefaultCAFile>true</loadDefaultCAFile>
+            <cacheSessions>true</cacheSessions>
+            <disableProtocols>sslv2,sslv3</disableProtocols>
+            <preferServerCiphers>true</preferServerCiphers>
+        </server>
+    </openSSL>
+</clickhouse>
+EOF""",
+        ]
+    )
+    node.query("SYSTEM RELOAD CONFIG")
+
+
 def check_certificate_switch(
-    first, second, pass_phrase_first="", pass_phrase_second=""
+    first, second, pass_phrase_first="", pass_phrase_second="", port=8443
 ):
     # Set first key
     change_config_to_key(first, pass_phrase_first)
@@ -86,7 +111,7 @@ def check_certificate_switch(
                 "--silent",
                 "--cacert",
                 "/etc/clickhouse-server/config.d/{cur_name}.crt".format(cur_name=first),
-                "https://localhost:8443/",
+                f"https://localhost:{port}/",
             ]
         )
         == "Ok.\n"
@@ -104,7 +129,7 @@ def check_certificate_switch(
                 "/etc/clickhouse-server/config.d/{cur_name}.crt".format(
                     cur_name=second
                 ),
-                "https://localhost:8443/",
+                f"https://localhost:{port}/",
             ]
         )
         assert False
@@ -124,7 +149,7 @@ def check_certificate_switch(
                 "/etc/clickhouse-server/config.d/{cur_name}.crt".format(
                     cur_name=second
                 ),
-                "https://localhost:8443/",
+                f"https://localhost:{port}/",
             ]
         )
         == "Ok.\n"
@@ -139,7 +164,7 @@ def check_certificate_switch(
                 "--silent",
                 "--cacert",
                 "/etc/clickhouse-server/config.d/{cur_name}.crt".format(cur_name=first),
-                "https://localhost:8443/",
+                f"https://localhost:{port}/",
             ]
         )
         assert False
@@ -162,6 +187,62 @@ def test_cert_with_pass_phrase():
     check_certificate_switch(
         "first", "WithPassPhrase", pass_phrase_second=pass_phrase_for_cert
     )
+
+
+def s_client_output(port):
+    """`openssl s_client` prints `Client Certificate Types:` only when the server sends a CertificateRequest."""
+    return node.exec_in_container(
+        ["bash", "-c", f"openssl s_client -connect localhost:{port} -tls1_2 </dev/null 2>&1 || true"]
+    )
+
+
+def postgres_s_client_output(port):
+    return node.exec_in_container(
+        ["bash", "-c", f"openssl s_client -starttls postgres -connect localhost:{port} -tls1_2 </dev/null 2>&1 || true"]
+    )
+
+
+def test_layer_without_key_pair_follows_reload():
+    """A `<protocols>` layer without its own key pair serves the current certificate of `openSSL.server`,
+    with its own `verificationMode` (`relaxed`, while `openSSL.server` has `none`).
+    Its first connection comes after a reload onto a key with a passphrase."""
+    change_config_to_key("WithPassPhrase", PASS_PHRASE_TEMPLATE.format(pass_phrase="test"))
+    assert "Client Certificate Types:" in s_client_output(8444)
+    assert (
+        node.exec_in_container(
+            [
+                "curl",
+                "--silent",
+                "--cacert",
+                "/etc/clickhouse-server/config.d/WithPassPhrase.crt",
+                "https://localhost:8444/",
+            ]
+        )
+        == "Ok.\n"
+    )
+    server_output = s_client_output(8443)
+    assert "Server certificate" in server_output
+    assert "Client Certificate Types:" not in server_output
+
+    check_certificate_switch("first", "second", port=8444)
+
+
+def test_layer_without_key_pair_keeps_verification_without_server_key():
+    """A reload that removes the key pair of `openSSL.server` does not turn off the client verification of a layer
+    without its own key pair."""
+    change_config_to_key("first")
+    assert "Client Certificate Types:" in s_client_output(8444)
+    assert "Client Certificate Types:" in postgres_s_client_output(5444)
+    try:
+        change_config_to_no_key()
+        output = s_client_output(8444)
+        assert "Server certificate" in output
+        assert "Client Certificate Types:" in output
+        output = postgres_s_client_output(5444)
+        assert "Server certificate" in output
+        assert "Client Certificate Types:" in output
+    finally:
+        change_config_to_key("first")
 
 
 def test_chain_reload():

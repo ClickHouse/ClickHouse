@@ -1,0 +1,20 @@
+<clickhouse>
+    <protocols>
+        <http_impl>
+            <type>http</type>
+        </http_impl>
+        <!-- No key pair of its own: serves the certificate of `openSSL.server`. -->
+        <https_inherited>
+            <type>tls</type>
+            <impl>http_impl</impl>
+            <port>8444</port>
+            <verificationMode>relaxed</verificationMode>
+        </https_inherited>
+        <!-- No key pair of its own: serves the certificate of `openSSL.server`. -->
+        <postgres_inherited>
+            <type>postgres</type>
+            <port>5444</port>
+            <verificationMode>relaxed</verificationMode>
+        </postgres_inherited>
+    </protocols>
+</clickhouse>
