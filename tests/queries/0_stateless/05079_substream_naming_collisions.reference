@@ -16,3 +16,5 @@ subcolumns extracted from Nullable
 sparse
 2	1	2
 [1,2]	ab
+element of a non-flattened Nested beside a dotted column
+[(1),(2)]	3

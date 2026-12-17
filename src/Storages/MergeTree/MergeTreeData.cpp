@@ -15126,29 +15126,43 @@ std::optional<StreamFileNameCollision> findStreamFileNameCollision(
     /// Dynamic streams stay enumerated (the default), so the typed paths and the typed shared data of JSON take part in
     /// the check.
 
-    std::unordered_map<String, std::pair<String, NameAndTypePair>> stream_name_to_column;
+    struct StreamOfColumn
+    {
+        String full_stream_name;
+        /// The flattened Nested group whose shared array sizes this stream is, empty for any other stream.
+        String nested_group;
+    };
+
+    std::unordered_map<String, std::pair<StreamOfColumn, NameAndTypePair>> stream_name_to_column;
 
     for (const auto & column : columns_list)
     {
-        std::unordered_map<String, String> column_streams;
+        std::unordered_map<String, StreamOfColumn> column_streams;
         std::optional<StreamFileNameCollision> collision;
 
-        /// A flattened Nested group shares one offsets stream on purpose, and that is the only way a
-        /// stream name escapes its own column's prefix. Skipping it keeps the comparison below from
-        /// reporting the sharing as a collision.
+        /// The members of a flattened Nested group, as `Nested::collect` gathers them, write their array sizes into one
+        /// file of the group on purpose. Every column whose name has the group's prefix writes its array sizes there,
+        /// so the file is shared only among members: any other stream in it is a collision.
+        String nested_group;
+        if (settings[MergeTreeSetting::share_nested_offsets] && isArray(column.type) && !isNested(column.type))
+        {
+            auto [group, member] = Nested::splitName(column.getNameInStorage());
+            if (!member.empty())
+                nested_group = std::move(group);
+        }
+
+        /// The shared array sizes are the only stream whose name escapes the column's own prefix.
         auto column_prefix = escapeForFileName(column.getNameInStorage());
 
         auto callback = [&](const auto & substream_path)
         {
             auto full_stream_name = ISerialization::getFileNameForStream(column, substream_path, ISerialization::StreamFileNameSettings(settings));
-            if (!full_stream_name.starts_with(column_prefix))
-                return;
-
+            String stream_group = full_stream_name.starts_with(column_prefix) ? "" : nested_group;
             String stream_name = replaceFileNameToHashIfNeeded(full_stream_name, settings, nullptr);
-            auto [it, inserted] = column_streams.emplace(stream_name, full_stream_name);
+            auto [it, inserted] = column_streams.emplace(stream_name, StreamOfColumn{full_stream_name, std::move(stream_group)});
             /// Keep the first one: which later collision gets reported would depend on the enumeration order.
             if (!inserted && !collision)
-                collision = StreamFileNameCollision{stream_name, full_stream_name, it->second, column, {}};
+                collision = StreamFileNameCollision{stream_name, full_stream_name, it->second.full_stream_name, column, {}};
         };
 
         auto serialization = column.type->getSerialization(serialization_settings);
@@ -15158,14 +15172,17 @@ std::optional<StreamFileNameCollision> findStreamFileNameCollision(
         if (collision)
             return collision;
 
-        for (const auto & [stream_name, full_stream_name] : column_streams)
+        for (const auto & [stream_name, stream] : column_streams)
         {
-            auto [it, inserted] = stream_name_to_column.emplace(stream_name, std::pair{full_stream_name, column});
-            if (!inserted)
-            {
-                const auto & [other_full_stream_name, other_column] = it->second;
-                return StreamFileNameCollision{stream_name, full_stream_name, other_full_stream_name, column, other_column};
-            }
+            auto [it, inserted] = stream_name_to_column.emplace(stream_name, std::pair{stream, column});
+            if (inserted)
+                continue;
+
+            const auto & [other_stream, other_column] = it->second;
+            if (!stream.nested_group.empty() && stream.nested_group == other_stream.nested_group)
+                continue;
+
+            return StreamFileNameCollision{stream_name, stream.full_stream_name, other_stream.full_stream_name, column, other_column};
         }
     }
 

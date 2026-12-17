@@ -69,3 +69,16 @@ SELECT 'sparse';
 SELECT sum(a.size0), countIf(s != ''), sum(length(a)) FROM t_sparse;
 SELECT a, s FROM t_sparse WHERE id = 5;
 DROP TABLE t_sparse;
+
+-- An element of a non-flattened Nested against a dotted column of the same name. The array sizes of
+-- `n.a` still go into the file the flattened group `n` shares, so a member of that group collides with them.
+SET flatten_nested = 0;
+DROP TABLE IF EXISTS t_nested_element;
+CREATE TABLE t_nested_element (`n.a` Nested(x UInt64), `n.a.x` UInt64) ENGINE = MergeTree ORDER BY tuple()
+    SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, substream_naming_version = 'namespaced';
+INSERT INTO t_nested_element VALUES ([(1), (2)], 3);
+SELECT 'element of a non-flattened Nested beside a dotted column';
+SELECT * FROM t_nested_element;
+DROP TABLE t_nested_element;
+CREATE TABLE t_nested_element (`n.a` Nested(x UInt64), `n.b` Array(UInt64)) ENGINE = MergeTree ORDER BY tuple()
+    SETTINGS substream_naming_version = 'namespaced'; -- { serverError BAD_ARGUMENTS }
