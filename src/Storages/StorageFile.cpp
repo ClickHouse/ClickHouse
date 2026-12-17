@@ -1189,7 +1189,7 @@ std::unique_ptr<ReadBuffer> selectReadBuffer(
       *   as it might require stack unwinding from arbitrary place;
       * - arbitrary slowdown due to page fault in arbitrary place in the code is difficult to debug.
       *
-      * But we keep this mode for clickhouse-local as it is not so bad for a command line tool.
+      * clickhouse-local still allows it when it is set explicitly.
       */
     if (context->getApplicationType() == Context::ApplicationType::SERVER && read_method == LocalFSReadMethod::mmap)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Using storage_file_read_method=mmap is not safe in server mode. Consider using pread.");
@@ -4974,7 +4974,7 @@ To read data stored in Hive-style `key=value/` directories, use the [`file`](/re
 - [engine_file_truncate_on_insert](/reference/settings/session-settings/engine-file#engine_file_truncate_on_insert) - allows to truncate file before insert into it. Disabled by default.
 - [engine_file_allow_create_multiple_files](/reference/settings/session-settings/engine-file#engine_file_allow_create_multiple_files) - allows to create a new file on each insert if format has suffix. Disabled by default.
 - [engine_file_skip_empty_files](/reference/settings/session-settings/engine-file#engine_file_skip_empty_files) - allows to skip empty files while reading. Disabled by default.
-- [storage_file_read_method](/reference/settings/session-settings/storage#storage_file_read_method) - method of reading data from storage file, one of: `read`, `pread`, `mmap`. The mmap method does not apply to clickhouse-server (it's intended for clickhouse-local). Default value: `pread` for clickhouse-server, `mmap` for clickhouse-local.
+- [storage_file_read_method](/reference/settings/session-settings/storage#storage_file_read_method) - method of reading data from storage file, one of: `read`, `pread`, `mmap`. The mmap method does not apply to clickhouse-server (it's intended for clickhouse-local). Default value: `pread`. Before version 27.1, clickhouse-local used `mmap` by default.
 )DOCS_MD",
             .syntax = "ENGINE = File(format[, path | fd])",
             .related = {"URL"}});
