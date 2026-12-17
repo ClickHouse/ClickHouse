@@ -1460,7 +1460,9 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
         if (create.columns_list->projections)
         {
             const String current_database = getContext()->getCurrentDatabase();
-            const bool qualify_join_get = mode == LoadingStrictnessLevel::CREATE && is_fresh_definition && !current_database.empty();
+            /// An `ON CLUSTER` host and an internal `CREATE` (the refresh of a materialized view) repeat a stored definition.
+            const bool qualify_join_get = mode == LoadingStrictnessLevel::CREATE && is_fresh_definition && !internal
+                && !getContext()->isDDLOrOnClusterInternal() && !current_database.empty();
             for (const auto & projection_ast : create.columns_list->projections->children)
             {
                 auto * declaration = projection_ast->as<ASTProjectionDeclaration>();

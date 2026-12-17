@@ -789,7 +789,7 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
 
     /// Qualified before the query is sent to the hosts of `ON CLUSTER` or to the replicas: they replay it as written.
     if (const String current_database = getContext()->getCurrentDatabase();
-        !current_database.empty() && !isSecondaryDDLReplay(getContext()))
+        !current_database.empty() && !getContext()->isDDLOrOnClusterInternal() && !isSecondaryDDLReplay(getContext()))
     {
         for (const auto & child : alter.command_list->children)
         {
