@@ -1,0 +1,32 @@
+42
+42
+nested	Tuple(\n    v Enum16(\'MINIMUM\' = -32767, \'ZERO\' = 0))
+nested_v	Int32
+nested	Tuple(\n    v Int32)
+nested_v	Int32
+(5)	7
+7	(5)
+nested	Tuple(\n    v Int32)
+(5)
+o	Tuple(\n    nested Tuple(\n        v Int32),\n    nested_v Int32)
+k	Int32
+((5),7)	3
+a	Tuple(\n    b_c Int32)
+a_b_c	Int32
+(5)	7
+a	Tuple(\n    b_c Int32)
+a_b_d	Int32
+(5)	8
+nested	Array(Tuple(\n    v Int32))
+nested_v	Int32
+[(5),(6)]	7
+nested	Tuple(\n    v Int32)
+a	Int32
+nested_v	Enum8(\'omitted\' = 0, \'a\' = 2)
+(5)	7	a
+nested	Tuple(\n    v Int32)
+a	Int32
+(5)	7
+nested_v	Int32
+k	Int32
+5	3

@@ -3636,6 +3636,22 @@ namespace
             return envelope_serializer;
         }
 
+        /// Whether the reader reads a column named `column_name` from `field_descriptor`, and not from another field
+        /// or a oneof of the same message.
+        static bool columnNameMatchesOnlyField(std::string_view column_name, const FieldDescriptor & field_descriptor)
+        {
+            const auto & message_descriptor = *field_descriptor.containing_type();
+            for (int i : collections::range(message_descriptor.oneof_decl_count()))
+                if (ColumnNameWithProtobufFieldNameComparator::equals(column_name, message_descriptor.oneof_decl(i)->name()))
+                    return false;
+
+            VectorWithMemoryTracking<std::pair<const FieldDescriptor *, std::string_view>> matches;
+            if (!findFieldsByColumnName(column_name, message_descriptor, matches, /* google_wrappers_special_treatment = */ false))
+                return false;
+            return matches[0].first == &field_descriptor
+                && (matches.size() == 1 || matches[1].second.length() > matches[0].second.length());
+        }
+
     private:
         /// Collects all field names from the message (used only to format error messages).
         static Strings getFieldNames(const MessageDescriptor & message_descriptor)
@@ -4694,7 +4710,12 @@ namespace
                         nested_field_descriptor, skip_unsupported_fields, true, unresolved_descriptors);
                     if (!nested_name_and_type)
                         return std::nullopt;
-                    return NameAndTypePair{fmt::format("{}_{}", field_descriptor->name(), nested_name_and_type->name), nested_name_and_type->type};
+                    auto flattened_name = fmt::format("{}_{}", field_descriptor->name(), nested_name_and_type->name);
+                    if (ProtobufSerializerBuilder::columnNameMatchesOnlyField(flattened_name, *field_descriptor))
+                        return NameAndTypePair{std::move(flattened_name), nested_name_and_type->type};
+                    return NameAndTypePair{
+                        std::string(field_descriptor->name()),
+                        make_intrusive<DataTypeTuple>(DataTypes{nested_name_and_type->type}, Strings{nested_name_and_type->name})};
                 }
 
                 DataTypes nested_types;
