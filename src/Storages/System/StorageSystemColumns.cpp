@@ -8,14 +8,12 @@
 #include <Columns/ColumnNullable.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeLowCardinality.h>
-#include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypesDecimal.h>
 #include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <Storages/VirtualColumnUtils.h>
-#include <Storages/System/extractTablesFilter.h>
 #include <Storages/System/getQueriedColumnsMaskAndHeader.h>
 #include <Access/ContextAccess.h>
 #include <Databases/IDatabase.h>
@@ -44,40 +42,38 @@ StorageSystemColumns::StorageSystemColumns(const StorageID & table_id_)
     /// NOTE: when changing the list of columns, take care of the ColumnsSource::generate method,
     /// when they are referenced by their numeric positions.
     auto description = ColumnsDescription({
-        { "database",           make_intrusive<DataTypeString>(), "Database name."},
-        { "table",              make_intrusive<DataTypeString>(), "Table name."},
-        { "name",               make_intrusive<DataTypeString>(), "Column name."},
-        { "type",               make_intrusive<DataTypeString>(), "Column type."},
-        { "position",           make_intrusive<DataTypeUInt64>(), "Ordinal position of a column in a table starting with 1."},
-        { "default_kind",       make_intrusive<DataTypeString>(), "Expression type (DEFAULT, MATERIALIZED, ALIAS) for the default value, or an empty string if it is not defined."},
-        { "default_expression", make_intrusive<DataTypeString>(), "Expression for the default value, or an empty string if it is not defined."},
-        { "data_compressed_bytes",      make_intrusive<DataTypeUInt64>(), "The size of compressed data, in bytes."},
-        { "data_uncompressed_bytes",    make_intrusive<DataTypeUInt64>(), "The size of decompressed data, in bytes."},
-        { "marks_bytes",                make_intrusive<DataTypeUInt64>(), "The size of marks, in bytes."},
-        { "comment",                    make_intrusive<DataTypeString>(), "Comment on the column, or an empty string if it is not defined."},
-        { "is_in_partition_key", make_intrusive<DataTypeUInt8>(), "Flag that indicates whether the column is in the partition expression."},
-        { "is_in_sorting_key",   make_intrusive<DataTypeUInt8>(), "Flag that indicates whether the column is in the sorting key expression."},
-        { "is_in_primary_key",   make_intrusive<DataTypeUInt8>(), "Flag that indicates whether the column is in the primary key expression."},
-        { "is_in_sampling_key",  make_intrusive<DataTypeUInt8>(), "Flag that indicates whether the column is in the sampling key expression."},
-        { "compression_codec",   make_intrusive<DataTypeString>(), "Compression codec name."},
-        { "subcolumn_codecs",    make_intrusive<DataTypeMap>(make_intrusive<DataTypeString>(), make_intrusive<DataTypeString>()),
-            "Compression codecs declared for subcolumns of the column, by the subcolumn name relative to the column."},
-        { "character_octet_length",     make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt64>()),
+        { "database",           std::make_shared<DataTypeString>(), "Database name."},
+        { "table",              std::make_shared<DataTypeString>(), "Table name."},
+        { "name",               std::make_shared<DataTypeString>(), "Column name."},
+        { "type",               std::make_shared<DataTypeString>(), "Column type."},
+        { "position",           std::make_shared<DataTypeUInt64>(), "Ordinal position of a column in a table starting with 1."},
+        { "default_kind",       std::make_shared<DataTypeString>(), "Expression type (DEFAULT, MATERIALIZED, ALIAS) for the default value, or an empty string if it is not defined."},
+        { "default_expression", std::make_shared<DataTypeString>(), "Expression for the default value, or an empty string if it is not defined."},
+        { "data_compressed_bytes",      std::make_shared<DataTypeUInt64>(), "The size of compressed data, in bytes."},
+        { "data_uncompressed_bytes",    std::make_shared<DataTypeUInt64>(), "The size of decompressed data, in bytes."},
+        { "marks_bytes",                std::make_shared<DataTypeUInt64>(), "The size of marks, in bytes."},
+        { "comment",                    std::make_shared<DataTypeString>(), "Comment on the column, or an empty string if it is not defined."},
+        { "is_in_partition_key", std::make_shared<DataTypeUInt8>(), "Flag that indicates whether the column is in the partition expression."},
+        { "is_in_sorting_key",   std::make_shared<DataTypeUInt8>(), "Flag that indicates whether the column is in the sorting key expression."},
+        { "is_in_primary_key",   std::make_shared<DataTypeUInt8>(), "Flag that indicates whether the column is in the primary key expression."},
+        { "is_in_sampling_key",  std::make_shared<DataTypeUInt8>(), "Flag that indicates whether the column is in the sampling key expression."},
+        { "compression_codec",   std::make_shared<DataTypeString>(), "Compression codec name."},
+        { "character_octet_length",     std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt64>()),
             "Maximum length in bytes for binary data, character data, or text data and images. In ClickHouse makes sense only for FixedString data type. Otherwise, the NULL value is returned."},
-        { "numeric_precision",          make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt64>()),
+        { "numeric_precision",          std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt64>()),
             "Accuracy of approximate numeric data, exact numeric data, integer data, or monetary data. In ClickHouse it is bit width for integer types and decimal precision for Decimal types. Otherwise, the NULL value is returned."},
-        { "numeric_precision_radix",    make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt64>()),
+        { "numeric_precision_radix",    std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt64>()),
             "The base of the number system is the accuracy of approximate numeric data, exact numeric data, integer data or monetary data. In ClickHouse it's 2 for integer types and 10 for Decimal types. Otherwise, the NULL value is returned."},
-        { "numeric_scale",              make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt64>()),
+        { "numeric_scale",              std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt64>()),
             "The scale of approximate numeric data, exact numeric data, integer data, or monetary data. In ClickHouse makes sense only for Decimal types. Otherwise, the NULL value is returned."},
-        { "datetime_precision",         make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt64>()),
+        { "datetime_precision",         std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt64>()),
             "Decimal precision of DateTime64 data type. For other data types, the NULL value is returned."},
-        { "serialization_hint",         make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()), "A hint for column to choose serialization on inserts according to statistics."},
-        { "statistics",                 make_intrusive<DataTypeString>(), "The types of statistics created in this columns."}
+        { "serialization_hint",         std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()), "A hint for column to choose serialization on inserts according to statistics."},
+        { "statistics",                 std::make_shared<DataTypeString>(), "The types of statistics created in this columns."}
     });
 
     description.setAliases({
-        {"column", make_intrusive<DataTypeString>(), "name"}
+        {"column", std::make_shared<DataTypeString>(), "name"}
     });
 
     storage_metadata.setColumns(description);
@@ -88,8 +84,8 @@ StorageSystemColumns::StorageSystemColumns(const StorageID & table_id_)
 VirtualColumnsDescription StorageSystemColumns::createVirtuals()
 {
     VirtualColumnsDescription desc;
-    desc.addEphemeral("_table", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
-    desc.addEphemeral("_database", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_table", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_database", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
     return desc;
 }
 
@@ -144,11 +140,6 @@ protected:
             const std::string table_name = (*tables)[db_table_num].safeGet<std::string>();
             ++db_table_num;
 
-            /// A shortcut: if we don't allow to list this table in SHOW TABLES, also exclude it from system.columns.
-            /// Checked before the storage is touched: resolving an `Alias` may contact the remote server of its target.
-            if (need_to_check_access_for_tables && !access->isGranted(AccessType::SHOW_TABLES, database_name, table_name))
-                continue;
-
             ColumnsDescription columns;
             Names cols_required_for_partition_key;
             Names cols_required_for_sorting_key;
@@ -158,7 +149,6 @@ protected:
             SerializationInfoByName serialization_hints{{}};
             StoragePtr storage = storages.at(std::make_pair(database_name, table_name));
             const auto * alias = storage->as<StorageAlias>();
-            NameSet chain_granted;
 
             {
                 TableLockHolder table_lock = storage->tryLockForShare(query_id, Poco::Timespan(lock_acquire_timeout.count() * 1000));
@@ -172,22 +162,13 @@ protected:
                 const auto metadata_snapshot = storage->getInMemoryMetadataPtr(context, false);
                 columns = metadata_snapshot->getColumns();
 
-                if (alias)
-                {
-                    Names all_columns;
-                    all_columns.reserve(columns.size());
-                    for (const auto & column : columns)
-                        all_columns.push_back(column.name);
-                    chain_granted = alias->filterColumnsGrantedThroughChain(context, AccessType::SHOW_COLUMNS, all_columns);
-                }
-
-                const bool needs_column_metadata = columns_mask[7] || columns_mask[8] || columns_mask[9] || columns_mask[22];
+                const bool needs_column_metadata = columns_mask[7] || columns_mask[8] || columns_mask[9] || columns_mask[21];
                 bool can_expose_any_column_metadata = !needs_column_metadata;
                 if (needs_column_metadata)
                 {
                     for (const auto & column : columns)
                     {
-                        if (!alias || chain_granted.contains(column.name))
+                        if (!alias || alias->isTargetTableGranted(context, AccessType::SHOW_COLUMNS, column.name))
                         {
                             can_expose_any_column_metadata = true;
                             break;
@@ -211,12 +192,16 @@ protected:
                 if (columns_mask[14])
                     cols_required_for_sampling = metadata_snapshot->getColumnsRequiredForSampling();
 
-                if (can_expose_any_column_metadata && columns_mask[22])
+                if (can_expose_any_column_metadata && columns_mask[21])
                 {
-                    if (auto hints = storage->tryGetSerializationHints(*metadata_snapshot))
+                    if (auto hints = storage->tryGetSerializationHints())
                         serialization_hints = std::move(*hints);
                 }
             }
+
+            /// A shortcut: if we don't allow to list this table in SHOW TABLES, also exclude it from system.columns.
+            if (need_to_check_access_for_tables && !access->isGranted(AccessType::SHOW_TABLES, database_name, table_name))
+                continue;
 
             bool need_to_check_access_for_columns = need_to_check_access_for_tables && !access->isGranted(AccessType::SHOW_COLUMNS, database_name, table_name);
 
@@ -227,7 +212,7 @@ protected:
                 if (need_to_check_access_for_columns && !access->isGranted(AccessType::SHOW_COLUMNS, database_name, table_name, column.name))
                     continue;
 
-                if (alias && !chain_granted.contains(column.name))
+                if (alias && !alias->isTargetTableGranted(context, AccessType::SHOW_COLUMNS, column.name))
                     continue;
 
                 size_t src_index = 0;
@@ -306,14 +291,6 @@ protected:
                         res_columns[res_index++]->insert(column.codec->formatForLogging());
                     else
                         res_columns[res_index++]->insertDefault();
-                }
-
-                if (columns_mask[src_index++])
-                {
-                    Map subcolumn_codecs;
-                    for (const auto & [subcolumn_name, codec] : column.subcolumn_codecs)
-                        subcolumn_codecs.push_back(Tuple{subcolumn_name, codec->formatForLogging()});
-                    res_columns[res_index++]->insert(subcolumn_codecs);
                 }
 
                 /// character_octet_length makes sense for FixedString only
@@ -443,8 +420,6 @@ private:
     std::vector<UInt8> columns_mask;
     const size_t max_block_size;
     std::optional<ActionsDAG> virtual_columns_filter;
-    IDatabase::FilterByNameFunction database_name_filter;
-    IDatabase::FilterByNameFunction table_name_filter;
 };
 
 void ReadFromSystemColumns::applyFilters(ActionDAGNodes added_filter_nodes)
@@ -454,16 +429,8 @@ void ReadFromSystemColumns::applyFilters(ActionDAGNodes added_filter_nodes)
     if (filter_actions_dag)
     {
         Block block_to_filter;
-        block_to_filter.insert(ColumnWithTypeAndName(ColumnString::create(), make_intrusive<DataTypeString>(), "database"));
-        block_to_filter.insert(ColumnWithTypeAndName(ColumnString::create(), make_intrusive<DataTypeString>(), "table"));
-
-        /// Read the conditions on `database` and `table` before the sets below are built: that build
-        /// drops the elements of an `IN` over a subquery, and the extraction needs them (it builds such
-        /// a set itself, keeping them). The block filter of the databases below only sees `database`,
-        /// so it cannot use a condition that names the database together with the table, such as
-        /// `(database, table) IN ((db, t))`; the extraction reads that shape too.
-        database_name_filter = extractNameFilter(filter_actions_dag->getOutputs().at(0), "database", context);
-        table_name_filter = extractNameFilter(filter_actions_dag->getOutputs().at(0), "table", context);
+        block_to_filter.insert(ColumnWithTypeAndName(ColumnString::create(), std::make_shared<DataTypeString>(), "database"));
+        block_to_filter.insert(ColumnWithTypeAndName(ColumnString::create(), std::make_shared<DataTypeString>(), "table"));
 
         virtual_columns_filter = VirtualColumnUtils::splitFilterDagForAllowedInputs(filter_actions_dag->getOutputs().at(0), &block_to_filter, context);
 
@@ -517,8 +484,6 @@ void ReadFromSystemColumns::initializePipeline(QueryPipelineBuilder & pipeline, 
         {
             if (database_name == DatabaseCatalog::TEMPORARY_DATABASE)
                 continue; /// We don't want to show the internal database for temporary tables in system.columns
-            if (database_name_filter && !database_name_filter(database_name))
-                continue;
             database_column_mut->insert(database_name);
         }
 
@@ -526,11 +491,11 @@ void ReadFromSystemColumns::initializePipeline(QueryPipelineBuilder & pipeline, 
         if (context->hasSessionContext())
         {
             external_tables = context->getSessionContext()->getExternalTables();
-            if (!external_tables.empty() && (!database_name_filter || database_name_filter("")))
+            if (!external_tables.empty())
                 database_column_mut->insertDefault(); /// Empty database for external tables.
         }
 
-        block_to_filter.insert(ColumnWithTypeAndName(std::move(database_column_mut), make_intrusive<DataTypeString>(), "database"));
+        block_to_filter.insert(ColumnWithTypeAndName(std::move(database_column_mut), std::make_shared<DataTypeString>(), "database"));
 
         /// Filter block with `database` column.
         if (virtual_columns_filter)
@@ -557,8 +522,6 @@ void ReadFromSystemColumns::initializePipeline(QueryPipelineBuilder & pipeline, 
             {
                 for (auto & [table_name, table] : external_tables)
                 {
-                    if (table_name_filter && !table_name_filter(table_name))
-                        continue;
                     storages[{"", table_name}] = table;
                     table_column_mut->insert(table_name);
                 }
@@ -566,10 +529,7 @@ void ReadFromSystemColumns::initializePipeline(QueryPipelineBuilder & pipeline, 
             else
             {
                 const DatabasePtr & database = databases.at(database_name);
-                /// Enumerating a table means resolving its storage, so let the database skip the
-                /// names the query cannot ask for instead of walking everything it holds.
-                auto iterator = database->getTablesIterator(context, table_name_filter, /* skip_not_loaded */ false);
-                for (; iterator->isValid(); iterator->next())
+                for (auto iterator = database->getTablesIterator(context); iterator->isValid(); iterator->next())
                 {
                     if (const auto & table = iterator->table())
                     {
@@ -583,7 +543,7 @@ void ReadFromSystemColumns::initializePipeline(QueryPipelineBuilder & pipeline, 
         }
 
         database_column = database_column->replicate(offsets);
-        block_to_filter.insert(ColumnWithTypeAndName(std::move(table_column_mut), make_intrusive<DataTypeString>(), "table"));
+        block_to_filter.insert(ColumnWithTypeAndName(std::move(table_column_mut), std::make_shared<DataTypeString>(), "table"));
     }
 
     /// Filter block with `database` and `table` columns.
