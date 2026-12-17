@@ -66,7 +66,7 @@ void applySubstraitOffload(QueryPlan::Node & root, const QueryPlanOptimizationSe
         for (const auto & blocking_step : plan.error())
             blocking_nodes.insert(blocking_step.node);
 
-    /// One subtree per query, so data crosses between ClickHouse and the backend once in each direction.
+    /// One subtree per plan, so data crosses between ClickHouse and the backend once in each direction.
     const auto subtree = findLargestOffloadableSubtree(root, blocking_nodes);
     if (!subtree.root)
         return;

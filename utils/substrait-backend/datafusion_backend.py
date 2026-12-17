@@ -74,13 +74,17 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(message)
             return
 
-        # No Content-Length. The body ends when the connection closes.
-        self.send_response(200)
-        self.send_header("Content-Type", "application/vnd.apache.arrow.stream")
-        self.end_headers()
-        with pa.ipc.new_stream(self.wfile, schema) as writer:
+        body = pa.BufferOutputStream()
+        with pa.ipc.new_stream(body, schema) as writer:
             for batch in batches:
                 writer.write_batch(batch)
+        body = body.getvalue()
+
+        self.send_response(200)
+        self.send_header("Content-Type", "application/vnd.apache.arrow.stream")
+        self.send_header("Content-Length", str(body.size))
+        self.end_headers()
+        self.wfile.write(body)
 
     def log_message(self, format, *args):
         pass

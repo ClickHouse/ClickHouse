@@ -4,7 +4,7 @@ Two programs that run a Substrait plan sent by ClickHouse. Neither is part of th
 
 ```
 POST /   body = serialized substrait.Plan
-200      body = Arrow IPC stream
+200      body = Arrow IPC stream, sent with Content-Length or chunked
 500      body = error text
 ```
 

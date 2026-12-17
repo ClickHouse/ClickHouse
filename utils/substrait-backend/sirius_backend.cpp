@@ -112,8 +112,13 @@ std::string readPlan(tcp::socket & socket)
 ArrowErrorCode
 writeToSocket(ArrowIpcOutputStream * stream, const void * buf, int64_t buf_size_bytes, int64_t * size_written_out, ArrowError * error)
 {
+    /// An empty chunk would end the body.
     boost::system::error_code code;
-    asio::write(*static_cast<tcp::socket *>(stream->private_data), asio::buffer(buf, static_cast<size_t>(buf_size_bytes)), code);
+    if (buf_size_bytes > 0)
+        asio::write(
+            *static_cast<tcp::socket *>(stream->private_data),
+            http::make_chunk(asio::buffer(buf, static_cast<size_t>(buf_size_bytes))),
+            code);
     if (code)
     {
         ArrowErrorSet(error, "%s", code.message().c_str());
@@ -146,9 +151,10 @@ void handle(tcp::socket & socket, Engine & engine)
         return;
     }
 
-    /// No Content-Length. The body ends when the connection closes.
+    /// The body is chunked. A body without its last chunk tells the client that the answer was cut short.
     http::response<http::empty_body> header{http::status::ok, 11};
     header.set(http::field::content_type, "application/vnd.apache.arrow.stream");
+    header.chunked(true);
     header.keep_alive(false);
     http::response_serializer<http::empty_body> serializer{header};
     http::write_header(socket, serializer);
@@ -161,7 +167,7 @@ void handle(tcp::socket & socket, Engine & engine)
     ArrowIpcWriter writer;
     checkArrow(ArrowIpcWriterInit(&writer, &output), "ArrowIpcWriterInit");
 
-    /// The status line is already sent, so a failure here can only cut the stream short. The client sees a truncated stream.
+    /// The status line is already sent, so a failure here leaves the body without its last chunk.
     ArrowError error;
     ArrowErrorInit(&error);
     const ArrowErrorCode code = ArrowIpcWriterWriteArrayStream(&writer, &result, &error);
@@ -169,6 +175,7 @@ void handle(tcp::socket & socket, Engine & engine)
     if (result.release)
         result.release(&result);
     checkArrow(code, "cannot write the result", &error);
+    asio::write(socket, http::make_chunk_last());
 }
 
 }

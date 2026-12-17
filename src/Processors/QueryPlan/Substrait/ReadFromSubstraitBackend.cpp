@@ -2,6 +2,7 @@
 
 #if USE_SUBSTRAIT
 
+#include <Core/Field.h>
 #include <Core/Settings.h>
 #include <Formats/FormatFactory.h>
 #include <IO/ConnectionTimeouts.h>
@@ -22,6 +23,7 @@
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <Poco/Net/HTTPBasicCredentials.h>
 #include <Poco/Net/HTTPRequest.h>
+#include <Poco/String.h>
 #include <Poco/URI.h>
 #include <Common/Exception.h>
 #include <Common/JSONBuilder.h>
@@ -41,6 +43,20 @@ extern const int INCORRECT_DATA;
 
 namespace
 {
+
+/// A body that ends when the connection closes cannot be told from one that was cut short.
+bool hasBodyLength(const Map & response_headers)
+{
+    return std::ranges::any_of(
+        response_headers,
+        [](const Field & field)
+        {
+            const auto & header = field.safeGet<Tuple>();
+            const auto & name = header.at(0).safeGet<String>();
+            return Poco::icompare(name, "Content-Length") == 0
+                || (Poco::icompare(name, "Transfer-Encoding") == 0 && Poco::icompare(header.at(1).safeGet<String>(), "chunked") == 0);
+        });
+}
 
 /// Sends the plan to the backend on the first pull and returns the rows of its answer. The answer is an Arrow IPC stream.
 class SubstraitBackendSource final : public ISource
@@ -73,6 +89,9 @@ private:
     void start()
     {
         backend = requestBackend();
+        if (!hasBodyLength(backend->getResponseHeaders()))
+            throw Exception(
+                ErrorCodes::INCORRECT_DATA, "The backend must send its answer with `Content-Length` or with chunked transfer encoding");
         response = std::make_unique<PeekableReadBuffer>(*backend);
 
         /// The stream is read with the types that the backend gives and then converted.
