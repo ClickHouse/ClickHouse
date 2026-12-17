@@ -66,7 +66,7 @@ QueryPlanAndSets::QueryPlanAndSets(QueryPlanAndSets &&) noexcept = default;
 struct QueryPlanAndSets::Set
 {
     CityHash_v1_0_2::uint128 hash;
-    ListWithMemoryTracking<ColumnSet *> columns;
+    ListWithMemoryTracking<ColumnSet::MutablePtr> columns;
 };
 struct QueryPlanAndSets::SetFromStorage : public QueryPlanAndSets::Set
 {
@@ -405,7 +405,7 @@ static void makeSetsFromStorage(ListWithMemoryTracking<QueryPlanAndSets::SetFrom
         /// The `StorageSet` this replica resolved the name to, so its set is mutable like any other.
         auto future_set = std::make_shared<FutureSetFromStorage>(
             set.hash, nullptr, storage_set->getSet(), table_node->getStorageID(), /*is_mutable_during_query_=*/ true);
-        for (auto * column : set.columns)
+        for (auto & column : set.columns)
             column->setData(future_set);
     }
 }
@@ -424,7 +424,7 @@ static void makeSetsFromTuple(ListWithMemoryTracking<QueryPlanAndSets::SetFromTu
             set_settings.size_limits,
             set.source_is_empty,
             set.source_has_null);
-        for (auto * column : set.columns)
+        for (auto & column : set.columns)
             column->setData(future_set);
     }
 }
@@ -451,7 +451,7 @@ static void makeSetsFromSubqueries(QueryPlan & plan, ListWithMemoryTracking<Quer
         auto future_set = std::make_shared<FutureSetFromSubquery>(
             set.hash, nullptr, std::make_unique<QueryPlan>(std::move(subquery_plan)), nullptr, nullptr, std::move(set_settings));
 
-        for (auto * column : set.columns)
+        for (auto & column : set.columns)
             column->setData(future_set);
 
         subqueries.push_back(std::move(future_set));
