@@ -580,6 +580,24 @@ public:
         return rounded_towards_zero - divisor;
     }
 
+    /// Round `value` up to a multiple of `divisor` (towards positive infinity). Near the maximum of Int64 the result saturates
+    /// to the nearest representable multiple, the same as `roundDownToMultiple` does near the minimum.
+    template <typename DateOrTime, typename Divisor>
+    static DateOrTime roundUpToMultiple(DateOrTime value, Divisor divisor)
+    {
+        if (value <= 0)
+            return static_cast<DateOrTime>(value / divisor * divisor);
+
+        const Int64 v = static_cast<Int64>(value);
+        const Int64 d = static_cast<Int64>(divisor);
+        const Int64 rounded_towards_zero = v - v % d; /// A multiple of d in [0, v], never overflows.
+        if (rounded_towards_zero == v)
+            return value;
+        if (unlikely(rounded_towards_zero > std::numeric_limits<Int64>::max() - d))
+            return static_cast<DateOrTime>(rounded_towards_zero);
+        return static_cast<DateOrTime>(rounded_towards_zero + d);
+    }
+
     static bool isTimeInLUTRange(Time t) { return !isOutOfLUTRange(t); }
 
     /// Whether the UTC offset never changes within the range of the LUT (UTC and other fixed-offset
@@ -2171,10 +2189,19 @@ public:
         return { .year = values.year, .month = values.month, .day = values.day_of_month };
     }
 
+    /// `check_range == false` is the caller's promise that `t` is inside
+    /// [`lut_in_range_min`, `lut_in_range_max`). It is the same property that
+    /// `may_be_out_of_lut_range` decides for the accessors taking a `DateOrTime`.
+    template <bool check_range = true>
     [[nodiscard]] DateTimeComponents toDateTimeComponents(Time t) const
     {
-        if (unlikely(isOutOfLUTRange(t)))
-            return toDateTimeComponentsOutOfRange(t);
+        if constexpr (check_range)
+        {
+            if (unlikely(isOutOfLUTRange(t)))
+                return toDateTimeComponentsOutOfRange(t);
+        }
+        else
+            chassert(!isOutOfLUTRange(t));
 
         const LUTIndex index = findIndexInRange(t);
         const Values & values = lut[index];
@@ -2232,9 +2259,10 @@ public:
         return toDateTimeComponents(getValues(v).date);
     }
 
+    template <bool check_range = true>
     [[nodiscard]] UInt64 toNumYYYYMMDDhhmmss(Time t) const
     {
-        DateTimeComponents components = toDateTimeComponents(t);
+        DateTimeComponents components = toDateTimeComponents<check_range>(t);
 
         return
               components.time.second
