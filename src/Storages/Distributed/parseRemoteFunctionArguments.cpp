@@ -205,6 +205,7 @@ ParsedRemoteFunctionArguments parseRemoteFunctionArguments(
         username = named_collection->getAnyOrDefault<String>({"username", "user"}, "default");
         password = named_collection->getOrDefault<String>("password", "");
 
+        /// A literal override such as `sharding_key = 0` is merged into the collection as text, a complex one is set above.
         if (!sharding_key && named_collection->has("sharding_key"))
         {
             ParserExpression parser;
