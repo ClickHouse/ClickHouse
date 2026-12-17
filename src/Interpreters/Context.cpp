@@ -6566,6 +6566,17 @@ void Context::clearAICallResultCache() const
         shared->ai_call_result_cache->clear();
 }
 
+void Context::setQueryConditionCacheSink(QueryConditionCacheSinkPtr sink)
+{
+    /// Per-query member set once before execution; no lock needed.
+    query_condition_cache_sink = std::move(sink);
+}
+
+QueryConditionCacheSinkPtr Context::getQueryConditionCacheSink() const
+{
+    return query_condition_cache_sink;
+}
+
 void Context::setEncryptionHeaderCache(const String & cache_policy, size_t max_size_in_bytes, double size_ratio)
 {
     std::lock_guard lock(shared->mutex);
@@ -9054,6 +9065,14 @@ StoragePolicyPtr Context::getOrCreateStoragePolicy(const String & name, StorageP
     }
 
     return storage_policy;
+}
+
+void Context::addOrReplaceTemporaryStoragePolicy(StoragePolicyPtr storage_policy) const
+{
+    std::lock_guard lock(shared->storage_policies_mutex);
+
+    auto storage_policy_selector = getStoragePolicySelector(lock);
+    const_cast<StoragePolicySelector *>(storage_policy_selector.get())->addOrReplaceTemporary(std::move(storage_policy));
 }
 
 DisksMap Context::getDisksMap() const
