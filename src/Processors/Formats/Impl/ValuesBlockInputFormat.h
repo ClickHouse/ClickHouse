@@ -102,6 +102,8 @@ private:
 
     const DataTypes types;
     Serializations serializations;
+    /// Whether NULL is read as the default value of the column: `null_as_default` and a type that is neither `Nullable` nor `LowCardinality(Nullable)`.
+    VectorWithMemoryTracking<UInt8> null_as_default_for_column;
 
     BlockMissingValues block_missing_values;
     size_t approx_bytes_read_for_chunk = 0;
