@@ -1259,7 +1259,7 @@ def test_on_cluster_uuid_generation_follows_initiator(started_cluster):
         assert len(disabled_ts_names) > 1
         zero_uuids(
             node_2.query(
-                f"SELECT uuid FROM system.columns WHERE database = 'default' AND ("
+                "SELECT uuid FROM system.columns WHERE database = 'default' AND ("
                 + " OR ".join(f"table = '{name}'" for name in disabled_ts_names)
                 + ")"
             )
@@ -1289,7 +1289,7 @@ def test_on_cluster_uuid_generation_follows_initiator(started_cluster):
         enabled_ts_names = time_series_table_names(node_2, tables["timeseries_enabled"])
         assert len(enabled_ts_names) > 1
         rows = node_2.query(
-            f"SELECT table, name, uuid FROM system.columns WHERE database = 'default' AND ("
+            "SELECT table, name, uuid FROM system.columns WHERE database = 'default' AND ("
             + " OR ".join(f"table = '{name}'" for name in enabled_ts_names)
             + ") ORDER BY table, name"
         ).strip().splitlines()
