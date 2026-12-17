@@ -66,6 +66,8 @@ namespace
     constexpr size_t MAX_SEEN_COUNTER_ENTRIES = 10000;
     /// Keys of the patterns rejected for bit streams, so they are not parsed for every block; bounded and reset like the counter.
     [[clang::no_destroy]] UnorderedSetWithMemoryTracking<UInt128, UInt128Hash> regexp_bitstream_rejected;
+    /// Above it, RE2 is faster even if every row has the required substring: on x86, 563 block ops took 7% less time, 952 12% more.
+    constexpr size_t MAX_BITSTREAM_BLOCK_OPS = 640;
 
     /// Members of a set listed individually are only used when the set (or its complement) is small.
     constexpr size_t SIMD_MEMBERS_MAX = 8;
@@ -133,6 +135,15 @@ public:
     int num_captures = 1;
 };
 
+/// See `RegexpBitstreamMatcher::block_ops`.
+size_t blockOps(const BitstreamProgram & program)
+{
+    size_t ops = program.prologue.size() + program.top.size();
+    for (const auto & loop : program.loops)
+        ops += loop.body.size();
+    return ops;
+}
+
 /// Holds a compiled bit stream matcher, see `CompiledRegexpHolder`.
 class CompiledRegexpBitstreamHolder : public CompiledExpressionCacheEntry
 {
@@ -147,11 +158,9 @@ public:
         , initial_carries(program.initial_carries)
         , matches_empty(program.matches_empty)
         , anchored_start(program.anchored_start)
+        , block_ops(blockOps(program))
         , required_substring(program_required_substring)
     {
-        block_ops = program.prologue.size() + program.top.size();
-        for (const auto & loop : program.loops)
-            block_ops += loop.body.size();
     }
 
     ~CompiledRegexpBitstreamHolder() override
@@ -1425,7 +1434,7 @@ RegexpBitstreamMatcher getRegexpBitstreamMatcher(
         return {};
 
     auto program = tryCompileToBitstreamProgram(pattern, case_insensitive, dot_all);
-    if (!program)
+    if (!program || blockOps(*program) > MAX_BITSTREAM_BLOCK_OPS)
     {
         rejectBitstream(key);
         return {};
