@@ -320,15 +320,6 @@ void checkSchemaMirrorsHeader(const SubstraitSchema & schema, const IQueryPlanSt
                 schema[i].name);
 }
 
-/// A step that has no Substrait representation and why.
-struct SubstraitBlockingStep
-{
-    const QueryPlan::Node * node;
-    SubstraitBlockingReason reason;
-};
-
-using SubstraitBlockingSteps = VectorWithMemoryTracking<SubstraitBlockingStep>;
-
 /// Converts a QueryPlan subtree to a Substrait plan, bottom-up. A step is attempted only after all its children converted.
 /// A converter returns a blocking reason instead of throwing. "No Substrait representation" is an expected answer, not an error.
 class SubstraitPlanSerializer
@@ -1082,6 +1073,12 @@ QueryPlanOptimizationSettings makeSubstraitCompatibleOptimizationSettings(const 
     return settings;
 }
 
+std::expected<substrait::Plan, SubstraitBlockingSteps>
+convertQueryPlanToSubstrait(const QueryPlan::Node & root, size_t max_expression_nodes)
+{
+    return SubstraitPlanSerializer(max_expression_nodes).convert(root);
+}
+
 String serializeQueryPlanToSubstraitJSON(const QueryPlan & plan, const ContextPtr & context)
 {
     const auto * root = plan.getRootNode();
@@ -1089,7 +1086,7 @@ String serializeQueryPlanToSubstraitJSON(const QueryPlan & plan, const ContextPt
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot serialize an uninitialized query plan");
 
     /// The analyzer limits an expanded expression by the same setting, but subqueries merged into one step get around it.
-    const auto substrait_plan = SubstraitPlanSerializer(context->getSettingsRef()[Setting::max_expanded_ast_elements]).convert(*root);
+    const auto substrait_plan = convertQueryPlanToSubstrait(*root, context->getSettingsRef()[Setting::max_expanded_ast_elements]);
     if (!substrait_plan)
     {
         String blocking_steps;
