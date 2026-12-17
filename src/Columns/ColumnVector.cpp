@@ -569,7 +569,6 @@ void ColumnVector<T>::getPermutation(IColumn::PermutationSortDirection direction
 
     if constexpr (look_for_sorted_runs && std::is_arithmetic_v<T>)
     {
-        /// Shorter blocks are not checked for sorted runs: there is little to gain on them.
         static constexpr size_t min_rows_to_find_sorted_runs = 256;
         if (limit && limit < data_size / 4 && data_size >= min_rows_to_find_sorted_runs
             && stability == IColumn::PermutationSortStability::Unstable)
