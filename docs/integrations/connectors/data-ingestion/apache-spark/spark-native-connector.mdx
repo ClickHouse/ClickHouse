@@ -2093,7 +2093,7 @@ ClickHouse Java client handles compression itself.
 
 | Tuning | Configuration | Notes |
 |---|---|---|
-| **Use the binary read format** | `spark.clickhouse.read.format=binary` | Binary (`RowBinaryWithNamesAndTypes`) is faster than JSON for large reads. The default is `json` for wider compatibility. In 0.11.0, binary reads fail on Spark 3.x ([#636](https://github.com/ClickHouse/spark-clickhouse-connector/issues/636)) and for `JSON` and `Variant` columns on Spark 4.x; test with your Spark version and columns before switching. |
+| **Use the binary read format** | `spark.clickhouse.read.format=binary` | Binary (`RowBinaryWithNamesAndTypes`) is faster than JSON for large reads. The default is `json` for wider compatibility. In 0.11.0, binary reads fail on Spark 3.x ([#636](https://github.com/ClickHouse/spark-clickhouse-connector/issues/636)) and for `JSON` and `Variant` columns on Spark 4.x ([#648](https://github.com/ClickHouse/spark-clickhouse-connector/issues/648)); test with your Spark version and columns before switching. |
 | **Column pruning** | Use explicit `SELECT col1, col2` | Avoid `SELECT *`; the connector pushes column selection to ClickHouse. |
 | **Filter push-down** | Keep `WHERE` clauses on native ClickHouse types | String, numeric, and DateTime filters are pushed down. Complex expressions are evaluated in Spark. |
 | **Parallel reads across shards** | `spark.clickhouse.read.distributed.convertLocal=true` (default) | Enables one Spark task per shard partition. Make sure all shard hosts are accessible. |
