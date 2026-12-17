@@ -23,6 +23,9 @@ INSERT INTO FUNCTION file(currentDatabase() || '/alias.jsonl', LineAsString, 's 
 SELECT d FROM file(currentDatabase() || '/alias.jsonl', JSONEachRow, 'x UInt32, d UInt32 DEFAULT (1 AS x) + x') SETTINGS input_format_allow_errors_num = 1;
 SELECT d FROM file(currentDatabase() || '/alias.jsonl', JSONEachRow, 'x UInt32, d UInt32 DEFAULT arraySum(arrayMap(v -> (v AS x, x).2, [1]))') SETTINGS input_format_allow_errors_num = 1;
 SELECT d FROM file(currentDatabase() || '/alias.jsonl', JSONEachRow, 'x UInt32, d UInt32 DEFAULT (arraySum(arrayMap(v -> (v AS x, x).2, [1])) AS x) + x') SETTINGS input_format_allow_errors_num = 1;
+-- With `prefer_column_name_to_alias` the aliases of a lambda body still stand for their names.
+SELECT d FROM file(currentDatabase() || '/alias.jsonl', JSONEachRow, 'x UInt32, d UInt32 DEFAULT arraySum(arrayMap(v -> (v AS x, x).2, [1]))') SETTINGS prefer_column_name_to_alias = 1, input_format_allow_errors_num = 1;
+SELECT d FROM file(currentDatabase() || '/alias.jsonl', JSONEachRow, 'x UInt32, d UInt32 DEFAULT arraySum(arrayMap(v -> (v AS x) + arraySum(arrayMap(w -> x, [1])), [1]))') SETTINGS prefer_column_name_to_alias = 1, input_format_allow_errors_num = 1;
 -- The column is still an input inside the definition of its alias, outside the lambda that defines it, and with `prefer_column_name_to_alias`.
 SELECT next FROM file(currentDatabase() || '/external.jsonl', JSONEachRow, 'external UInt32, next UInt32 DEFAULT (external + 1 AS external)');
 SELECT next FROM file(currentDatabase() || '/external.jsonl', JSONEachRow, 'external UInt32, next UInt32 DEFAULT arrayMap(v -> (v AS external), [1])[1] + external');

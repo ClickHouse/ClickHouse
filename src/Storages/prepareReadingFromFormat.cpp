@@ -84,7 +84,7 @@ void collectAliasesOfScope(const IAST & ast, NameSet & aliases)
         collectAliasesOfScope(*child, aliases);
 }
 
-void collectDefaultInputs(const IAST & ast, std::vector<DefaultInputsScope> & scopes, bool aliases_hide_columns, NameSet & inputs)
+void collectDefaultInputs(const IAST & ast, std::vector<DefaultInputsScope> & scopes, NameSet & inputs)
 {
     if (ast.as<ASTSubquery>())
         return;
@@ -114,25 +114,25 @@ void collectDefaultInputs(const IAST & ast, std::vector<DefaultInputsScope> & sc
         for (auto & argument : RequiredSourceColumnsMatcher::extractNamesFromLambda(*function))
             scope.lambda_arguments.insert(std::move(argument));
         const auto & body = function->arguments->children[1];
-        if (aliases_hide_columns)
-            collectAliasesOfScope(*body, scope.aliases);
+        collectAliasesOfScope(*body, scope.aliases);
         scopes.push_back(std::move(scope));
-        collectDefaultInputs(*body, scopes, aliases_hide_columns, inputs);
+        collectDefaultInputs(*body, scopes, inputs);
         scopes.pop_back();
         return;
     }
     for (const auto & child : ast.children)
-        collectDefaultInputs(*child, scopes, aliases_hide_columns, inputs);
+        collectDefaultInputs(*child, scopes, inputs);
 }
 
 /// With `prefer_column_name_to_alias` the analyzer resolves a column before an alias of its name.
+/// A lambda has no columns of its own, so the aliases of its body still hide them.
 NameSet getDefaultInputs(const ASTPtr & default_expression, bool prefer_column_name_to_alias)
 {
     std::vector<DefaultInputsScope> scopes(1);
     if (!prefer_column_name_to_alias)
         collectAliasesOfScope(*default_expression, scopes.front().aliases);
     NameSet inputs;
-    collectDefaultInputs(*default_expression, scopes, !prefer_column_name_to_alias, inputs);
+    collectDefaultInputs(*default_expression, scopes, inputs);
     return inputs;
 }
 
