@@ -3017,7 +3017,6 @@ keeper_settings = {
             0.2, 0.2, 1024 * 1024, 64 * 1024 * 1024, 26
         ),
         "unflushed_memtables_soft_limit": threshold_generator(0.2, 0.2, 1, 16, 4),
-        "use_new_dispatcher": true_false_lambda,
         "storage_memory_only": true_false_lambda,
         "use_lsmt_storage": true_false_lambda,
         "use_xid_64": true_false_lambda,
