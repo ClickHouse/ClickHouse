@@ -303,10 +303,21 @@ size_t tryTopKThroughJoin(QueryPlan::Node * parent_node, QueryPlan::Nodes & node
         const auto & preserved_input_header = join_node->step->getInputHeaders().at(preserved_idx);
         const auto & other_input_header = join_node->step->getInputHeaders().at(1 - preserved_idx);
 
-        /// the leading sort columns that only the preserved side has
+        /// the leading sort columns that only the preserved side has and the join passes through unchanged
+        const auto * logical_join = typeid_cast<const JoinStepLogical *>(join_node->step.get());
         const auto prefix_end = std::ranges::find_if(description, [&](const auto & sort_col)
         {
-            return !preserved_input_header->has(sort_col.column_name) || other_input_header->has(sort_col.column_name);
+            const auto & name = sort_col.column_name;
+            if (!preserved_input_header->has(name) || other_input_header->has(name))
+                return true;
+            if (!logical_join)
+                return false;
+
+            /// `USING` can cast a key and keep its name
+            const auto * output = logical_join->getActionsDAG().tryFindInOutputs(name);
+            while (output && output->type == ActionsDAG::ActionType::ALIAS)
+                output = output->children.front();
+            return !output || output->type != ActionsDAG::ActionType::INPUT || output->result_name != name;
         });
         description.erase(prefix_end, description.end());
         if (description.empty())
