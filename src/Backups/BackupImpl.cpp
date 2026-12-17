@@ -609,38 +609,32 @@ std::map<String, String> BackupImpl::getEngineSettings() const
 
 size_t BackupImpl::getNumFiles() const
 {
-    SharedLockGuard lock{mutex};
-    return num_files;
+    return num_files.load(std::memory_order_relaxed);
 }
 
 UInt64 BackupImpl::getTotalSize() const
 {
-    SharedLockGuard lock{mutex};
-    return total_size;
+    return total_size.load(std::memory_order_relaxed);
 }
 
 size_t BackupImpl::getNumEntries() const
 {
-    SharedLockGuard lock{mutex};
-    return num_entries;
+    return num_entries.load(std::memory_order_relaxed);
 }
 
 UInt64 BackupImpl::getSizeOfEntries() const
 {
-    SharedLockGuard lock{mutex};
-    return size_of_entries;
+    return size_of_entries.load(std::memory_order_relaxed);
 }
 
 UInt64 BackupImpl::getUncompressedSize() const
 {
-    SharedLockGuard lock{mutex};
-    return uncompressed_size;
+    return uncompressed_size.load(std::memory_order_relaxed);
 }
 
 UInt64 BackupImpl::getCompressedSize() const
 {
-    SharedLockGuard lock{mutex};
-    return compressed_size;
+    return compressed_size.load(std::memory_order_relaxed);
 }
 
 size_t BackupImpl::getNumReadFiles() const
@@ -1213,7 +1207,7 @@ void BackupImpl::readBackupMetadata()
         uncompressed_size += encryption_sidecar->getFileSize();
     }
 #endif
-    compressed_size = uncompressed_size;
+    compressed_size = uncompressed_size.load();
     if (!isArchive())
         setCompressedSize();
 
@@ -2129,16 +2123,14 @@ void BackupImpl::writeFile(const BackupFileInfo & info, BackupEntryPtr entry)
     if (writing_finalized)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Backup is already finalized");
 
-    {
-        std::lock_guard lock{mutex};
 #if CLICKHOUSE_CLOUD
-        /// Only a continued attempt can find the manifest already published.
-        if (params.resume && params.resume->metadata_published())
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "Backup metadata is already published");
+    /// Only a continued attempt can find the manifest already published.
+    if (params.resume && params.resume->metadata_published())
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Backup metadata is already published");
 #endif
-        ++num_files;
-        total_size += info.size;
-    }
+
+    ++num_files;
+    total_size += info.size;
 
     auto src_disk = entry->getDisk();
     auto src_file_path = entry->getFilePath();
@@ -2202,12 +2194,9 @@ void BackupImpl::writeFile(const BackupFileInfo & info, BackupEntryPtr entry)
             writer->syncFileToDisk(data_file_copy);
     }
 
-    {
-        std::lock_guard lock{mutex};
-        ++num_entries;
-        size_of_entries += info.size - info.base_size;
-        uncompressed_size += info.size - info.base_size;
-    }
+    ++num_entries;
+    size_of_entries += info.size - info.base_size;
+    uncompressed_size += info.size - info.base_size;
 }
 
 
@@ -2365,7 +2354,7 @@ void BackupImpl::setCompressedSize()
 #endif
     }
     else
-        compressed_size = uncompressed_size;
+        compressed_size = uncompressed_size.load();
 }
 
 

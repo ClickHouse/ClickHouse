@@ -270,12 +270,17 @@ private:
     std::optional<UUID> uuid;
     String backup_id; /// Set from params on write, from the manifest on read; empty for legacy backups without the field.
     time_t timestamp = 0;
-    size_t num_files = 0;
-    UInt64 total_size = 0;
-    size_t num_entries = 0;
-    UInt64 size_of_entries = 0;
-    UInt64 uncompressed_size = 0;
-    UInt64 compressed_size = 0;
+    /// Not guarded by `mutex`: independent counters, each read on its own by a reporting getter, so
+    /// nothing is gained by bumping them under the lock. `writeFile` runs once per file in the backup
+    /// thread pool and would otherwise take `mutex` exclusively twice per file for nothing else, which
+    /// a shared `mutex` makes more expensive than a plain one: `SharedMutex::unlock` wakes every waiter,
+    /// so writers that find it taken wake up only to queue again.
+    std::atomic<size_t> num_files = 0;
+    std::atomic<UInt64> total_size = 0;
+    std::atomic<size_t> num_entries = 0;
+    std::atomic<UInt64> size_of_entries = 0;
+    std::atomic<UInt64> uncompressed_size = 0;
+    std::atomic<UInt64> compressed_size = 0;
     /// Progress totals for `system.backups` and `system.backup_log`. Atomic rather than guarded by `mutex`:
     /// they are independent counters read only for reporting, so bumping them doesn't need the lock.
     mutable std::atomic<size_t> num_read_files = 0;
