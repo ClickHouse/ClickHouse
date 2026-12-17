@@ -341,6 +341,17 @@ void StorageDictionary::renameInMemory(const StorageID & new_table_id)
 {
     auto old_table_id = getStorageID();
 
+    /// In an `Ordinary` database the dictionary is registered in the loader by its full name, which can be taken
+    /// by a dictionary of another database (`r.b`.c and r.`b.c`) or by a dictionary from *.xml config files.
+    if (location == Location::SameDatabaseAndNameAsDictionary && new_table_id.uuid == UUIDHelpers::Nil
+        && new_table_id.getInternalDictionaryName() != old_table_id.getInternalDictionaryName())
+    {
+        const auto & external_dictionaries_loader = getContext()->getExternalDictionariesLoader();
+        if (external_dictionaries_loader.getCurrentStatus(new_table_id.getFullNameNotQuoted()) != ExternalLoader::Status::NOT_EXIST)
+            throw Exception(ErrorCodes::DICTIONARY_ALREADY_EXISTS,
+                    "Dictionary {} already exists.", new_table_id.getFullNameNotQuoted());
+    }
+
     /// The definer is tracked by the UUID of the dictionary, so a dictionary that gets a UUID (it moves from
     /// an `Ordinary` to an `Atomic` database) starts to be tracked. Before anything is changed, because it can throw.
     /// In the other direction the dependency stays registered with the old UUID, which no longer refers to a table:
