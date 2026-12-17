@@ -1,0 +1,106 @@
+#!/usr/bin/expect -f
+
+# The predictive autocomplete model is on by default, and at the start of every interactive session the client
+# reads the history of the user from `system.user_query_log` for it. Reading that table needs no grants, but a
+# session can still be refused: here, the authentication method of the user has a `GRANTS` clause, which leaves
+# the session without the implicit right to read the table, so this query of the client itself fails with
+# `ACCESS_DENIED`. The user has not asked for anything and cannot do anything about it, so:
+# - the client prints no message about the history;
+# - the model starts empty and learns the queries of the session, as usual.
+
+set basedir [file dirname $argv0]
+set basename [file tail $argv0]
+if {[info exists env(CLICKHOUSE_TMP)]} {
+    set CLICKHOUSE_TMP $env(CLICKHOUSE_TMP)
+} else {
+    set CLICKHOUSE_TMP "."
+}
+exp_internal -f $CLICKHOUSE_TMP/$basename.debuglog 0
+set history_file $CLICKHOUSE_TMP/$basename.history
+set user "user_06190_$env(CLICKHOUSE_DATABASE)"
+
+log_user 0
+set timeout 60
+match_max -d 100000
+# The message that must not be printed. It is tried before the pattern of every `expect` below, on everything
+# that the client has printed so far, so it cannot be skipped over.
+expect_before {
+    -i $any_spawn_id -ex "Cannot load data for command line autocomplete" {
+        puts "the client has printed a message about the history"
+        exit 1
+    }
+}
+expect_after {
+    # Do not ignore eof from expect
+    -i $any_spawn_id eof { exp_continue }
+    # A default timeout action is to do nothing, change it to fail
+    -i $any_spawn_id timeout { exit 1 }
+}
+
+set RIGHT "\033\[C"
+
+# Runs queries with a client that is not interactive, and returns what they print.
+proc run_queries {queries} {
+    global basedir
+    return [exec bash -c "source $basedir/../shell_config.sh ; \$CLICKHOUSE_CLIENT --query \"$queries\""]
+}
+
+run_queries "
+    DROP USER IF EXISTS $user;
+    CREATE USER $user IDENTIFIED WITH no_password GRANTS (SELECT ON system.one);
+"
+# The time of the server: the query log is looked up from here on.
+set start_time [run_queries "SELECT toUnixTimestamp64Micro(now64(6))"]
+
+# The hints need the highlighting and the suggestions, so they are not turned off. The model is not asked for:
+# it is on by default.
+exec bash -c "rm -f $history_file"
+spawn bash -c "stty rows 24 columns 120 ; source $basedir/../shell_config.sh ; \$CLICKHOUSE_CLIENT --user $user --progress-table off --progress no --history_file=$history_file"
+expect ":) "
+
+send -- "SELECT toTypeName(1) AS learned_alias\r"
+expect -re {UInt8}
+expect ":) "
+
+# The model predicts nothing until the client has dealt with the history: with its queries, or, as here, with the
+# refusal of the server. So the line is typed again until its hint is shown: `AS` in the color of the hints, right
+# after the cursor. By then a message about the refusal would have been printed, and it is looked for first.
+set attempts 0
+while {1} {
+    send -- "SELECT toTypeName(2) "
+    expect {
+        -timeout 1
+        -re {\e\[0;90mAS} { break }
+        timeout {
+            incr attempts
+            if {$attempts > 120} { exit 1 }
+            send -- "\003"
+            expect ":) "
+        }
+    }
+}
+
+# The hints are of the query of this session: there is nothing else in the model.
+send -- "$RIGHT "
+expect -re {\e\[0;90mlearned_alias}
+send -- "$RIGHT\r"
+expect -re {\e\[1mlearned_alias\e\[0m[^\r\n]*\r\n[^\r\n]*UInt8}
+expect ":) "
+
+send -- "\004"
+expect eof
+wait
+
+# The server did refuse the query of the history, once: otherwise the session above shows nothing.
+puts [run_queries "
+    SYSTEM FLUSH LOGS query_log;
+    SELECT 'history queries refused with ' || errorCodeToName(exception_code), count()
+    FROM system.query_log
+    WHERE user = '$user' AND event_date >= yesterday() AND event_time_microseconds >= fromUnixTimestamp64Micro($start_time)
+        AND query LIKE '%system.user\\_query\\_log%' AND exception_code != 0
+    GROUP BY exception_code
+    ORDER BY exception_code;
+    DROP USER $user;
+"]
+
+exec bash -c "rm -f $history_file"
