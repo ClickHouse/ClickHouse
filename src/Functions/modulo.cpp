@@ -240,16 +240,22 @@ struct PositiveModuloByConstantImpl : BinaryOperation<A, B, PositiveModuloImpl<A
         }
         else
         {
-            PODArray<RemainderType> remainders(size);
-            Modulo::vectorConstant(src, b, remainders.data(), size);
+            /// In chunks: for an array argument `size` is the number of all its elements.
+            static constexpr size_t max_chunk_size = 4096;
+            PODArray<RemainderType> remainders(std::min(size, max_chunk_size));
 
             /// Unsigned addition, as in `PositiveModuloImpl::apply`: `b` may not fit `RemainderType`, the sum is in `[0, b)`.
             using UnsignedRemainder = make_unsigned_t<RemainderType>;
             const auto unsigned_b = static_cast<UnsignedRemainder>(b);
-            for (size_t i = 0; i < size; ++i)
+            for (size_t begin = 0; begin < size; begin += max_chunk_size)
             {
-                RemainderType r = remainders[i];
-                dst[i] = static_cast<ResultType>(static_cast<UnsignedRemainder>(r) + (r < 0 ? unsigned_b : UnsignedRemainder(0)));
+                const size_t chunk_size = std::min(max_chunk_size, size - begin);
+                Modulo::vectorConstant(src + begin, b, remainders.data(), chunk_size);
+                for (size_t i = 0; i < chunk_size; ++i)
+                {
+                    RemainderType r = remainders[i];
+                    dst[begin + i] = static_cast<ResultType>(static_cast<UnsignedRemainder>(r) + (r < 0 ? unsigned_b : UnsignedRemainder(0)));
+                }
             }
         }
     }
