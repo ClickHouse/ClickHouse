@@ -4,14 +4,14 @@
 SET enable_analyzer = 1;
 
 WITH getSubcolumn(number, 'null') AS _1
-SELECT arrayPartialSort(_1, [3, 1, 2])
+SELECT arrayPartialSort(_1, [2, 1])
 FROM numbers(1)
 GROUP BY number WITH ROLLUP
 ORDER BY ALL
 SETTINGS group_by_use_nulls = 1;
 
 WITH getSubcolumn(number, 'null') AS _1
-SELECT arrayPartialSort(_1, [3, 1, 2]), * APPLY toString
+SELECT arrayPartialSort(_1, [2, 1]), * APPLY toString
 FROM numbers(1)
 GROUP BY number WITH ROLLUP
 ORDER BY ALL
