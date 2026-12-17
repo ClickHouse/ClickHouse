@@ -57,6 +57,27 @@ bool isSameOrNestedColumn(const String & lhs, const String & rhs)
     return lhs == rhs || is_nested_in(lhs, rhs) || is_nested_in(rhs, lhs);
 }
 
+NameSet getDefaultInputs(const ASTPtr & default_expression)
+{
+    RequiredSourceColumnsVisitor::Data columns_context;
+    auto expression = default_expression->clone();
+    RequiredSourceColumnsVisitor(columns_context).visit(expression);
+    return columns_context.requiredColumns();
+}
+
+/// An input of a default is a column, a subcolumn, or a flattened `Nested` (`n` for the columns `n.x` and `n.y`).
+NamesAndTypesList getColumnsOfDefaultInput(const ColumnsDescription & columns, const String & input)
+{
+    if (auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, input))
+        return {*column};
+    const String prefix = input + ".";
+    NamesAndTypesList nested_columns;
+    for (const auto & column : columns)
+        if (column.name.starts_with(prefix))
+            nested_columns.emplace_back(column.name, column.type);
+    return nested_columns;
+}
+
 /// Appends the file columns that the defaults of `columns` read, transitively: `AddingDefaultsTransform` evaluates
 /// the default of a column missing in a file from the columns the format reads.
 void addFileColumnsReadByDefaults(
@@ -87,15 +108,10 @@ void addFileColumnsReadByDefaults(
                 columns.push_back(storage_columns.getPhysical(storage_name));
             continue;
         }
-        RequiredSourceColumnsVisitor::Data columns_context;
-        auto expression = column_default->expression->clone();
-        RequiredSourceColumnsVisitor(columns_context).visit(expression);
-        for (const auto & input : columns_context.requiredColumns())
-        {
-            auto input_column = storage_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, input);
-            if (input_column && is_file_column(input_column->getNameInStorage()) && names.insert(input_column->name).second)
-                columns.push_back(*input_column);
-        }
+        for (const auto & input : getDefaultInputs(column_default->expression))
+            for (const auto & input_column : getColumnsOfDefaultInput(storage_columns, input))
+                if (is_file_column(input_column.getNameInStorage()) && names.insert(input_column.name).second)
+                    columns.push_back(input_column);
     }
 }
 
@@ -125,10 +141,7 @@ void setMapColumnsReadByOneSide(ReadFromFormatInfo & info, const ColumnsDescript
         {
             if (!column_default.expression)
                 continue;
-            RequiredSourceColumnsVisitor::Data columns_context;
-            auto expression = column_default.expression->clone();
-            RequiredSourceColumnsVisitor(columns_context).visit(expression);
-            for (const auto & input : columns_context.requiredColumns())
+            for (const auto & input : getDefaultInputs(column_default.expression))
                 read_by_default |= isSameOrNestedColumn(name, input);
         }
         if (read_by_default)
@@ -252,13 +265,10 @@ ReadFromFormatInfo prepareReadingFromFormat(
             to_visit.pop_back();
             if (!column_default)
                 continue;
-            RequiredSourceColumnsVisitor::Data columns_context;
-            auto expression = column_default->expression->clone();
-            RequiredSourceColumnsVisitor(columns_context).visit(expression);
-            for (const auto & input : columns_context.requiredColumns())
-                if (auto column = storage_snapshot->metadata->getColumns().tryGetColumnOrSubcolumn(GetColumnsOptions::All, input))
-                    if (needed.insert(column->getNameInStorage()).second)
-                        to_visit.push_back(column->getNameInStorage());
+            for (const auto & input : getDefaultInputs(column_default->expression))
+                for (const auto & column : getColumnsOfDefaultInput(storage_snapshot->metadata->getColumns(), input))
+                    if (needed.insert(column.getNameInStorage()).second)
+                        to_visit.push_back(column.getNameInStorage());
         }
         for (const auto & column : columns_in_data_file)
             if (!needed.contains(column.name) && info.columns_description.hasDefault(column.name))
@@ -296,23 +306,22 @@ ReadFromFormatInfo prepareReadingFromFormat(
     {
         if (!column_default.expression)
             continue;
-        RequiredSourceColumnsVisitor::Data columns_context;
-        auto expression = column_default.expression->clone();
-        RequiredSourceColumnsVisitor(columns_context).visit(expression);
-        for (const auto & input : columns_context.requiredColumns())
+        for (const auto & input : getDefaultInputs(column_default.expression))
         {
-            auto column = storage_snapshot->metadata->getColumns().tryGetColumnOrSubcolumn(GetColumnsOptions::All, input);
-            if (!column || format_reads(*column))
-                continue;
-            const auto name = column->getNameInStorage();
-            auto it = hive_parameters.hive_partition_columns_to_read_from_file_path_map.find(name);
-            if (it == hive_parameters.hive_partition_columns_to_read_from_file_path_map.end())
+            for (const auto & column : getColumnsOfDefaultInput(storage_snapshot->metadata->getColumns(), input))
             {
-                unread_columns_read_by_defaults.insert(name);
-                info.unread_inputs_of_defaults.insert(input);
+                if (format_reads(column))
+                    continue;
+                const auto name = column.getNameInStorage();
+                auto it = hive_parameters.hive_partition_columns_to_read_from_file_path_map.find(name);
+                if (it == hive_parameters.hive_partition_columns_to_read_from_file_path_map.end())
+                {
+                    unread_columns_read_by_defaults.insert(name);
+                    info.unread_inputs_of_defaults.insert(input);
+                }
+                else if (!info.hive_partition_columns_read_by_defaults.contains(name))
+                    info.hive_partition_columns_read_by_defaults.emplace_back(name, it->second);
             }
-            else if (!info.hive_partition_columns_read_by_defaults.contains(name))
-                info.hive_partition_columns_read_by_defaults.emplace_back(name, it->second);
         }
     }
     /// Among the read columns, an unread column `k.null` would resolve to a subcolumn of the Hive column `k`.
@@ -490,17 +499,14 @@ ReadFromFormatInfo updateFormatPrewhereInfo(const ReadFromFormatInfo & info, con
     {
         if (!column.default_desc.expression)
             continue;
-        RequiredSourceColumnsVisitor::Data columns_context;
-        auto expression = column.default_desc.expression->clone();
-        RequiredSourceColumnsVisitor(columns_context).visit(expression);
-        for (const auto & input : columns_context.requiredColumns())
+        for (const auto & input : getDefaultInputs(column.default_desc.expression))
         {
-            auto input_column = info.columns_description.tryGetColumnOrSubcolumn(GetColumnsOptions::All, input);
-            if (!input_column)
-                continue;
-            const auto name = input_column->getNameInStorage();
-            if (info.format_header.has(name) && !new_info.format_header.has(name))
-                new_info.format_header.insert(info.format_header.getByName(name));
+            for (const auto & input_column : getColumnsOfDefaultInput(info.columns_description, input))
+            {
+                const auto name = input_column.getNameInStorage();
+                if (info.format_header.has(name) && !new_info.format_header.has(name))
+                    new_info.format_header.insert(info.format_header.getByName(name));
+            }
         }
     }
 
@@ -643,14 +649,9 @@ bool ReadFromFormatInfo::defaultsDependOnTheirBlock(const ContextPtr & context) 
             continue;
 
         /// A default over an unread column cannot be computed from the block.
-        if (!unread_inputs_of_defaults.empty())
-        {
-            RequiredSourceColumnsVisitor::Data columns_context;
-            auto expression = column.default_desc.expression->clone();
-            RequiredSourceColumnsVisitor(columns_context).visit(expression);
-            if (std::ranges::any_of(columns_context.requiredColumns(), [&](const String & input) { return unread_inputs_of_defaults.contains(input); }))
-                continue;
-        }
+        if (!unread_inputs_of_defaults.empty()
+            && std::ranges::any_of(getDefaultInputs(column.default_desc.expression), [&](const String & input) { return unread_inputs_of_defaults.contains(input); }))
+            continue;
 
         Block available;
         for (const auto & physical_column : physical_columns)
@@ -1022,10 +1023,16 @@ std::optional<ReadFromFormatInfo> splitLazilyReadColumnsFromFormatInfo(ReadFromF
     };
     auto default_expression_inputs = [&](const String & name)
     {
-        RequiredSourceColumnsVisitor::Data columns_context;
-        auto expression = column_defaults.at(name).expression->clone();
-        RequiredSourceColumnsVisitor(columns_context).visit(expression);
-        return columns_context.requiredColumns();
+        NameSet inputs;
+        for (const auto & input : getDefaultInputs(column_defaults.at(name).expression))
+        {
+            auto input_columns = getColumnsOfDefaultInput(info.columns_description, input);
+            if (input_columns.empty())
+                inputs.insert(input);
+            for (const auto & column : input_columns)
+                inputs.insert(column.name);
+        }
+        return inputs;
     };
     for (const auto & column : info.source_header)
         if (columns_to_keep.contains(column.name))

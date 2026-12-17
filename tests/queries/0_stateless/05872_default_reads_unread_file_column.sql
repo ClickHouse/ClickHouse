@@ -45,3 +45,15 @@ SELECT k, g, t.a FROM file(currentDatabase() || '/dotted2.parquet', Parquet, 'k 
 
 -- Only a virtual column is requested, so the smallest column `next` is read.
 SELECT _file FROM file(currentDatabase() || '/external.jsonl', JSONEachRow, 'next UInt8 DEFAULT id + 1, id UInt32 DEFAULT 5') SETTINGS optimize_count_from_files = 0;
+
+-- A default over a flattened `Nested` `n` reads all of its columns `n.x` and `n.y`.
+SET flatten_nested = 1;
+INSERT INTO FUNCTION file(currentDatabase() || '/nested.jsonl', LineAsString, 's String') SETTINGS engine_file_truncate_on_insert = 1 VALUES ('{"n.x":[10],"n.y":[20]}');
+INSERT INTO FUNCTION file(currentDatabase() || '/nested.parquet', Parquet, '`n.x` Array(UInt32), `n.y` Array(UInt32)') SETTINGS engine_file_truncate_on_insert = 1 VALUES ([10], [20]);
+SELECT d FROM file(currentDatabase() || '/nested.jsonl', JSONEachRow, 'n Nested(x UInt32, y UInt32), d String DEFAULT if(empty(n.y), \'\', toJSONString(n))');
+SELECT d FROM file(currentDatabase() || '/nested.parquet', Parquet, 'n Nested(x UInt32, y UInt32), d String DEFAULT toJSONString(n)');
+SELECT d FROM file(currentDatabase() || '/nested.jsonl', JSONEachRow, '`n.x` Array(UInt32), d String DEFAULT toJSONString(n), `n.y` Array(UInt32)');
+INSERT INTO FUNCTION file(currentDatabase() || '/nested2.parquet', Parquet, 'k UInt64, `n.x` Array(UInt32), `n.y` Array(UInt32)') SETTINGS engine_file_truncate_on_insert = 1 VALUES (1, [10], [1]), (2, [20], [99]);
+SELECT k, n.y, d FROM file(currentDatabase() || '/nested2.parquet', Parquet, 'k UInt64, n Nested(x UInt32, y UInt32), d String DEFAULT toJSONString(n)') ORDER BY k DESC LIMIT 1 SETTINGS query_plan_optimize_lazy_materialization = 1, query_plan_optimize_lazy_materialization_for_file = 1, query_plan_max_limit_for_lazy_materialization = 0;
+INSERT INTO FUNCTION file(currentDatabase() || '/nested_y.jsonl', LineAsString, 's String') SETTINGS engine_file_truncate_on_insert = 1 VALUES ('{"n.y":[20]}');
+SELECT d, n.y FROM file(currentDatabase() || '/nested_y.jsonl', JSONEachRow, '`n.x` Array(UInt32) DEFAULT [1], `n.y` Array(UInt32), d String DEFAULT toJSONString(n)');

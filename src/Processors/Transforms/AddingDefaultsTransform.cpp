@@ -177,15 +177,26 @@ static NameSet getColumnsReadByDefault(
         RequiredSourceColumnsVisitor(data).visit(expression);
         for (const auto & required : data.requiredColumns())
         {
-            auto name = getColumnOfSubcolumn(columns, available_columns, required);
-            if (!visited.insert(name).second)
-                continue;
+            Names names{getColumnOfSubcolumn(columns, available_columns, required)};
+            /// A flattened `Nested` `n` is read as its columns `n.x` and `n.y`.
+            if (!columns.has(names.front()) && !available_columns.has(names.front()))
+            {
+                const String prefix = required + ".";
+                for (const auto & column : columns)
+                    if (column.name.starts_with(prefix))
+                        names.push_back(column.name);
+            }
+            for (const auto & name : names)
+            {
+                if (!visited.insert(name).second)
+                    continue;
 
-            result.insert(name);
-            if (available_columns.has(name))
-                continue;
-            if (auto it = column_defaults.find(name); it != column_defaults.end())
-                expressions.push_back(it->second.expression);
+                result.insert(name);
+                if (available_columns.has(name))
+                    continue;
+                if (auto it = column_defaults.find(name); it != column_defaults.end())
+                    expressions.push_back(it->second.expression);
+            }
         }
     }
     return result;
