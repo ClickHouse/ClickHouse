@@ -443,7 +443,7 @@ The hierarchy of privileges in ClickHouse is shown below:
       - `ALTER TABLE EXECUTE`
     - `ALTER VIEW`
       - `ALTER VIEW MODIFY QUERY`
-      - `ALTER VIEW REFRESH`
+      - `ALTER VIEW MODIFY REFRESH`
       - `ALTER VIEW MODIFY SQL SECURITY`
   - [`BACKUP`](#backup)
   - [`CLUSTER`](#cluster)
@@ -699,7 +699,7 @@ Allows executing [ALTER](/reference/statements/alter/index) queries according to
   - `ALTER FREEZE PARTITION`. Level: `TABLE`. Aliases: `FREEZE PARTITION`
   - `ALTER EXECUTE`. Level: `TABLE`. Aliases: `ALTER TABLE EXECUTE`
   - `ALTER VIEW`. Level: `GROUP`
-  - `ALTER VIEW REFRESH`. Level: `VIEW`. Aliases: `REFRESH VIEW`
+  - `ALTER VIEW MODIFY REFRESH`. Level: `VIEW`. Aliases: `ALTER TABLE MODIFY REFRESH` (since version 27.1)
   - `ALTER VIEW MODIFY QUERY`. Level: `VIEW`. Aliases: `ALTER TABLE MODIFY QUERY`
   - `ALTER VIEW MODIFY SQL SECURITY`. Level: `VIEW`. Aliases: `ALTER TABLE MODIFY SQL SECURITY`
 

@@ -287,6 +287,14 @@ AccessRights ContextAccess::addImplicitAccessRights(
 
             "functions", /// Can contain user-defined functions
 
+            /// The settings and limits of the server, which hold no secrets.
+            "server_settings",
+            "merge_tree_settings",
+            "replicated_merge_tree_settings",
+
+            /// Shows only the macros of the server setting `public_macros` to a user without the grant on it.
+            "macros",
+
             /// The following tables hide some rows if the current user doesn't have corresponding SHOW privileges.
             "databases",
             "tables",
@@ -1410,6 +1418,18 @@ bool ContextAccess::isGrantedByFilter(const AccessFlags & flags, std::string_vie
             return true;
     }
     return false;
+}
+
+bool ContextAccess::isSelectGrantedWithoutPublicSystemTables(std::string_view table, const Strings & columns) const
+{
+    if (params.full_access)
+        return true;
+
+    /// Then `addImplicitAccessRights` grants the whole `system` database, not only `always_accessible_tables`.
+    if (!access_control->doesSelectFromSystemDatabaseRequireGrant() && !params.authentication_grants)
+        return true;
+
+    return getAccessRights()->isGranted(AccessType::SELECT, DatabaseCatalog::SYSTEM_DATABASE, table, columns);
 }
 
 bool ContextAccess::isGrantedWithFilter(const ContextPtr & context, const AccessFlags & flags, std::string_view parameter, std::string_view to_check_by_filter) const
