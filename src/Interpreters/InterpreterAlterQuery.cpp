@@ -399,6 +399,7 @@ std::unordered_set<const IAST *> pullUpTupleElementDefaultsInAlterQuery(
         NameSet initial_column_names;
         bool starts_alter_segment = true;
         bool has_alter_segment = false;
+        bool previous_on_local_group = false;
         auto existed_initially = [&](const String & name)
         {
             return initial_column_names.contains(name) || (share_nested_offsets && has_nested_in(initial_column_names, name));
@@ -413,6 +414,11 @@ std::unordered_set<const IAST *> pullUpTupleElementDefaultsInAlterQuery(
                 starts_alter_segment = true;
                 continue;
             }
+
+            /// `ON LOCAL GROUP` commands form segments of their own, as in `takeAlterCommands`.
+            if (has_alter_segment && command.on_local_group != previous_on_local_group)
+                starts_alter_segment = true;
+            previous_on_local_group = command.on_local_group;
 
             if (starts_alter_segment)
             {
