@@ -17,6 +17,7 @@ DROP TABLE IF EXISTS t_map_shard_dist;
 CREATE TABLE t_map_shard (id UInt64, tags Map(String, String), arr Array(String), n Nullable(UInt64), j JSON)
 ENGINE = MergeTree ORDER BY id
 SETTINGS map_serialization_version = 'with_buckets', map_serialization_version_for_zero_level_parts = 'with_buckets',
+    map_buckets_strategy = 'constant', max_buckets_in_map = 20, map_buckets_min_avg_size = 0,
     index_granularity = 8192, min_bytes_for_wide_part = 0;
 
 INSERT INTO t_map_shard SELECT
@@ -25,7 +26,7 @@ INSERT INTO t_map_shard SELECT
     arrayMap(i -> repeat('a', 100), range(10)),
     if(number % 3 = 0, NULL, number),
     CAST(concat('{"a":[{"b":"', repeat('w', 200), toString(number % 5), '","pad":"', repeat('x', 2000), '"}]}') AS JSON)
-FROM numbers(10000);
+FROM numbers(1000);
 
 CREATE TABLE t_map_shard_dist AS t_map_shard ENGINE = Distributed(test_shard_localhost, currentDatabase(), t_map_shard);
 
