@@ -787,7 +787,7 @@ StoragePtr DatabaseRemote::fetchTable(
         /* is_fresh_definition = */ false,
         table_cluster,
         /* remote_table_function_ptr_ = */ nullptr,
-        /* is_remote_function_ = */ true,
+        /* is_remote_function_ = */ hasOwnCredentials(),
         /* is_remote_database_proxy_ = */ true);
 }
 
