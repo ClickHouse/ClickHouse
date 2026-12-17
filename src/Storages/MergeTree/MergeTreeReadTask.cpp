@@ -246,6 +246,10 @@ MergeTreeReadTask::Readers MergeTreeReadTask::createReaders(
             new_readers.prewhere.back()->setReadHints(read_info->read_hints, pre_columns_per_step);
     }
 
+    auto patch_subcolumn_sources = read_info->task_columns.subcolumn_sources
+        ? read_info->task_columns.subcolumn_sources
+        : std::make_shared<const SubcolumnSources>();
+
     auto create_patch_reader = [&](size_t part_idx)
     {
         return createMergeTreeReader(
@@ -261,7 +265,8 @@ MergeTreeReadTask::Readers MergeTreeReadTask::createReaders(
             /*deserialization_prefixes_cache=*/ nullptr,
             extras.reader_settings,
             extras.value_size_map,
-            extras.profile_callback);
+            extras.profile_callback,
+            patch_subcolumn_sources);
     };
 
     for (size_t i = 0; i < read_info->patch_parts.size(); ++i)

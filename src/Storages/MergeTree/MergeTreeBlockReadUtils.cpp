@@ -547,6 +547,7 @@ PrewhereExprStepPtr createLightweightDeleteStep(bool remove_filter_column)
 }
 
 void addPatchPartsColumns(
+    const IMergeTreeDataPartInfoForReader & data_part_info_for_reader,
     MergeTreeReadTaskColumns & result,
     const StorageSnapshotPtr & storage_snapshot,
     const GetColumnsOptions & options,
@@ -558,7 +559,7 @@ void addPatchPartsColumns(
         return;
 
     auto columns_to_read = all_columns_to_read;
-    addSourcesOfSubcolumnsForPatches(result, storage_snapshot, options, patch_parts, columns_to_read);
+    addSourcesOfSubcolumnsForPatches(data_part_info_for_reader, result, storage_snapshot, options, patch_parts, columns_to_read);
 
     NameSet required_key_columns;
     result.patch_columns.resize(patch_parts.size());
@@ -628,6 +629,7 @@ void addPatchPartsColumns(
 }
 
 void addSourcesOfSubcolumnsForPatches(
+    const IMergeTreeDataPartInfoForReader & data_part_info_for_reader,
     MergeTreeReadTaskColumns & result,
     const StorageSnapshotPtr & storage_snapshot,
     const GetColumnsOptions & options,
@@ -642,6 +644,8 @@ void addSourcesOfSubcolumnsForPatches(
     if (const auto * merge_tree = dynamic_cast<const MergeTreeData *>(&storage_snapshot->storage))
         share_nested = (*merge_tree->getSettings())[MergeTreeSetting::share_nested_offsets];
 
+    auto alter_conversions = data_part_info_for_reader.isProjectionPart() ? nullptr : data_part_info_for_reader.getAlterConversions();
+
     for (const auto & column_name : Names(columns_to_read))
     {
         auto column_in_storage = storage_snapshot->getColumn(options, column_name);
@@ -651,6 +655,11 @@ void addSourcesOfSubcolumnsForPatches(
         const auto & subcolumn_name = column_in_storage.getSubcolumnName();
         auto it = sources.find(column_name);
         size_t prefix_size = it == sources.end() ? subcolumn_name.size() : getSubcolumnSourcePrefixSize(it->second, column_in_storage);
+
+        /// A part without the column takes the subcolumn from its patches as they store it.
+        if (!getSubcolumnPrefixInPart(data_part_info_for_reader, alter_conversions, column_in_storage, share_nested, prefix_size))
+            continue;
+
         std::optional<String> source;
 
         /// A patch written before an `ALTER` has the old type: the subcolumn of all the rows is extracted from the same source.

@@ -196,3 +196,9 @@ w key pw	[(1,\'bar\'),(2,\'baz\')]	OK
 c key r	[(1,0,10,\'bar\'),(2,0,10,\'baz\')]	OK
 c key tp	[(1,(4,0),10,\'bar\'),(2,(5,0),10,\'baz\')]	OK
 c key pw	[(1,\'bar\'),(2,\'baz\')]	OK
+w absent a	[(1,\'2\'),(2,\'1\')]	OK
+w absent xa	[(1,(\'2\'),\'2\'),(2,(\'1\'),\'1\')]	OK
+w absent pw	[(1)]	OK
+c absent a	[(1,\'2\'),(2,\'1\')]	OK
+c absent xa	[(1,(\'2\'),\'2\'),(2,(\'1\'),\'1\')]	OK
+c absent pw	[(1)]	OK

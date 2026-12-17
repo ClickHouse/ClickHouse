@@ -59,6 +59,7 @@ PrewhereExprStepPtr createLightweightDeleteStep(bool remove_filter_column);
 /// Makes the subcolumns that a patch part cannot provide as they are extracted from a source in the main part as well, and adds
 /// the sources to `columns_to_read`.
 void addSourcesOfSubcolumnsForPatches(
+    const IMergeTreeDataPartInfoForReader & data_part_info_for_reader,
     MergeTreeReadTaskColumns & result,
     const StorageSnapshotPtr & storage_snapshot,
     const GetColumnsOptions & options,
@@ -66,6 +67,7 @@ void addSourcesOfSubcolumnsForPatches(
     Names & columns_to_read);
 
 void addPatchPartsColumns(
+    const IMergeTreeDataPartInfoForReader & data_part_info_for_reader,
     MergeTreeReadTaskColumns & result,
     const StorageSnapshotPtr & storage_snapshot,
     const GetColumnsOptions & options,

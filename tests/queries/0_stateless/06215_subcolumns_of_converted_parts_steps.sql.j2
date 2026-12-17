@@ -110,5 +110,24 @@ UPDATE t_{{ side }} SET v = 'bar' WHERE id = 1;
 {{ q(label, 'pw', 't_before', 't_after', 'id, v', 'tp.r = 0') }}
 {% endfor %}
 
+-- A subcolumn of a column that the part does not have, with a patch part written before the `MODIFY COLUMN`.
+{% for kind, kind_settings in kinds %}
+{% for side in ['before', 'after'] %}
+DROP TABLE IF EXISTS t_{{ side }};
+CREATE TABLE t_{{ side }} (id UInt64, k UInt8 DEFAULT 0) ENGINE = MergeTree ORDER BY id
+SETTINGS {{ kind_settings }}, enable_block_number_column = 1, enable_block_offset_column = 1;
+{% if side == 'before' %}SYSTEM STOP MERGES t_{{ side }};{% endif %}
+INSERT INTO t_{{ side }} VALUES (1, 0), (2, 0);
+ALTER TABLE t_{{ side }} ADD COLUMN x Nullable(Tuple(a UInt32)) SETTINGS mutations_sync = {{ 2 if side == 'after' else 0 }};
+UPDATE t_{{ side }} SET x = tuple(2) WHERE id = 1;
+ALTER TABLE t_{{ side }} MODIFY COLUMN x Tuple(a String) DEFAULT tuple('1') SETTINGS mutations_sync = {{ 2 if side == 'after' else 0 }};
+{% if side == 'after' %}OPTIMIZE TABLE t_{{ side }} FINAL;{% endif %}
+{% endfor %}
+{% set label = kind ~ ' absent' %}
+{{ q(label, 'a', 't_before', 't_after', 'id, x.a', '') }}
+{{ q(label, 'xa', 't_before', 't_after', 'id, x, x.a', '') }}
+{{ q(label, 'pw', 't_before', 't_after', 'id', "x.a = '2'") }}
+{% endfor %}
+
 DROP TABLE t_before;
 DROP TABLE t_after;
