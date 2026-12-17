@@ -69,6 +69,7 @@ namespace Setting
     extern const SettingsUInt64 max_bytes_to_transfer;
     extern const SettingsUInt64 interactive_delay;
     extern const SettingsBool make_distributed_plan;
+    extern const SettingsBool parallel_replicas_plan_based;
     extern const SettingsUInt64 max_rows_to_transfer;
     extern const SettingsOverflowMode transfer_overflow_mode;
     extern const SettingsBool use_index_for_in_with_subqueries;
@@ -461,6 +462,14 @@ void FutureSetFromSubquery::buildSetInplace(const ContextPtr & context)
     if (settings[Setting::make_distributed_plan])
     {
         prepareForDistributedPlan(context);
+        prepared_sets_cache = nullptr;
+    }
+    else if (settings[Setting::parallel_replicas_plan_based] && context->canUseParallelReplicasOnInitiator()
+             && !set_and_key->set->isCreated() && !set_and_key->set->hasExplicitSetElements())
+    {
+        /// This build consumes the plan of the subquery, so a plan-based parallel replicas fragment can ship the set only
+        /// as its values (see `FutureSetFromSubquery::markShippedAsValues`): keep them. A cached set has no values.
+        set_and_key->set->fillSetElements();
         prepared_sets_cache = nullptr;
     }
 

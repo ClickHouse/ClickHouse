@@ -1,0 +1,24 @@
+primary key, nested IN
+100
+1
+primary key, dictionary
+100
+1
+partition key, nested IN
+14286
+1
+skip index, nested IN
+14286
+1
+PREWHERE
+42858
+1
+row policy
+42858
+1
+virtual column
+71429
+1
+bigger than max_rows_to_transfer
+100
+1
