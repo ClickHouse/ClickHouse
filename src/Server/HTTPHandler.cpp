@@ -46,6 +46,7 @@
 #include <Common/logger_useful.h>
 #include <Common/maskSensitiveQueryParameters.h>
 #include <Common/SettingsChanges.h>
+#include <Common/Stopwatch.h>
 #include <Common/StringUtils.h>
 #include <Common/scope_guard_safe.h>
 #include <Common/setThreadName.h>
@@ -71,6 +72,7 @@
 #include <Poco/Util/LayeredConfiguration.h>
 
 #include <algorithm>
+#include <atomic>
 #include <boost/algorithm/string/predicate.hpp>
 #include <boost/algorithm/string/trim.hpp>
 #include <format>
@@ -93,6 +95,7 @@ namespace Setting
     extern const SettingsUInt64 http_max_request_param_data_size;
     extern const SettingsBool http_native_compression_disable_checksumming_on_decompress;
     extern const SettingsUInt64 http_response_buffer_size;
+    extern const SettingsUInt64 interactive_delay;
     extern const SettingsBool http_wait_end_of_query;
     extern const SettingsBool http_write_exception_in_output_format;
     extern const SettingsInt64 http_zlib_compression_level;
@@ -1280,8 +1283,28 @@ void HTTPHandler::processQuery(
         /// should be true for read-only queries.
         auto client_connected = [&request] { return request.checkPeerConnected(); };
         context->setClientConnectedCallback(client_connected);
-        append_callback([&context, client_connected](const Progress &)
+        /// Called for every block read: check the socket (a syscall) at most once per `interactive_delay`, like `TCPHandler`.
+        /// Read the setting at call time, so that the `SETTINGS` clause of the query (applied later in `executeQuery`) takes effect.
+        /// The first call always checks, so that a client that is already gone is noticed even if the query reads
+        /// all its data within the first interval and then spends a long time in processing without further callbacks.
+        struct PeerCheckThrottle
         {
+            AtomicStopwatch last_check;
+            std::atomic<bool> checked_once{false};
+        };
+        auto peer_check_throttle = std::make_shared<PeerCheckThrottle>();
+        append_callback([&context, client_connected, peer_check_throttle](const Progress &)
+        {
+            if (peer_check_throttle->checked_once.exchange(true, std::memory_order_relaxed))
+            {
+                const double peer_check_interval_seconds = static_cast<double>(context->getSettingsRef()[Setting::interactive_delay]) / 1'000'000;
+                if (!peer_check_throttle->last_check.compareAndRestart(peer_check_interval_seconds))
+                    return;
+            }
+            else
+            {
+                peer_check_throttle->last_check.restart();
+            }
             if (!client_connected())
                 context->killCurrentQuery();
         });
