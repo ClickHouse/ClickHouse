@@ -407,7 +407,7 @@ void registerStorageElasticsearch(StorageFactory & factory)
         "Elasticsearch",
         [](const StorageFactory::Arguments & args)
         {
-            if (!isLoadingFromExistingMetadata(args.mode) && !args.getLocalContext()->getSettingsRef()[Setting::enable_elasticsearch])
+            if (isFreshDefinition(args.mode) && !args.getLocalContext()->getSettingsRef()[Setting::enable_elasticsearch])
                 throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
                     "The Elasticsearch table engine is experimental. Set `enable_elasticsearch` setting to enable it");
 
