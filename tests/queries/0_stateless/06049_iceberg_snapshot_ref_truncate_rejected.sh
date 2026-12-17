@@ -14,15 +14,11 @@ TABLE_PATH="${USER_FILES_PATH}/${TABLE}/"
 rm -rf "${TABLE_PATH}"
 trap "rm -rf '${TABLE_PATH}'" EXIT
 
-# `PARTITION BY` makes `DROP PARTITION` a real write. Without it the statement fails for another reason
-# and the `iceberg_ref` rejection is not what the test observes.
+# Use a partitioned table so `DROP PARTITION` would otherwise succeed.
 $CH --query "CREATE TABLE ${TABLE} (x Int32) ENGINE = IcebergLocal('${TABLE_PATH}') PARTITION BY (x) SETTINGS allow_experimental_iceberg_compaction = 0"
 $CH --query "INSERT INTO ${TABLE} VALUES (1)"
 $CH --query "ALTER TABLE ${TABLE} EXECUTE create_snapshot_ref(name = 'branch')" > /dev/null
 
-# Each statement is accepted when the `iceberg_ref` guard is absent. `main_count` then shows whether
-# a write reached `main`. `expire_snapshots` is allowed, so without the guard it runs instead of
-# stopping on `SUPPORT_IS_DISABLED`.
 echo "truncate_with_ref"
 $CH --query "TRUNCATE TABLE ${TABLE} SETTINGS iceberg_ref = 'branch'" 2>&1 | grep -o 'BAD_ARGUMENTS' | head -1
 

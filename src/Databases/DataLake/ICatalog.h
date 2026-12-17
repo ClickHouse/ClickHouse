@@ -341,12 +341,7 @@ public:
         const std::vector<Int64> & snapshot_ids,
         const std::vector<String> & ref_names) const;
 
-    /// Commit `set-snapshot-ref` on a transactional catalog. `type` is `branch` or `tag`.
-    /// Returns the committed table metadata, or `nullptr` on a recoverable conflict so the caller can retry.
-    /// `expected_main_snapshot_id`, when set, asserts that `main` still points at that snapshot. Pass it when
-    /// `snapshot_id` was omitted and therefore means "the table's current snapshot": a concurrent commit that
-    /// advances `main` then conflicts, and the caller retries against the new current snapshot. An explicit
-    /// `snapshot_id` leaves this empty, so the commit is not tied to `main`.
+    /// Return `nullptr` on conflict. Assert `main` only when the caller omitted `snapshot_id`.
     [[nodiscard]] virtual Poco::JSON::Object::Ptr setSnapshotRef(
         const String & namespace_name,
         const String & table_name,
@@ -356,8 +351,7 @@ public:
         Int64 snapshot_id,
         std::optional<Int64> expected_main_snapshot_id) const;
 
-    /// Commit `remove-snapshot-ref` on a transactional catalog.
-    /// Returns the committed table metadata, or `nullptr` on a recoverable conflict so the caller can retry.
+    /// Return `nullptr` if the reference changed since the read.
     [[nodiscard]] virtual Poco::JSON::Object::Ptr removeSnapshotRef(
         const String & namespace_name,
         const String & table_name,
@@ -373,9 +367,7 @@ public:
     /// The Glue catalog does not support such operation.
     [[nodiscard]] virtual bool isTransactional() const { return false; }
 
-    /// True when a non-transactional catalog can publish a metadata file the client has already written.
-    /// Glue stores a pointer to that file via `updateMetadata`. Catalogs that leave `updateMetadata`
-    /// unimplemented must be rejected before the file is written.
+    /// Can `updateMetadata` publish a client-written metadata file?
     [[nodiscard]] virtual bool canPublishRewrittenMetadata() const { return false; }
 
     virtual CredentialsRefreshCallback getCredentialsConfigurationCallback(

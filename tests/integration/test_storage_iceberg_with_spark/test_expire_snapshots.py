@@ -748,7 +748,10 @@ def test_snapshot_ref_clickhouse_spark_roundtrip(started_cluster_iceberg_with_sp
     create_and_populate(
         started_cluster_iceberg_with_spark, instance, storage_type, table_name, 2
     )
-    first_snapshot = get_snapshot_ids(instance, table_name)[0]
+    metadata = read_iceberg_metadata(instance, table_name)
+    (first_snapshot,) = [
+        s["snapshot-id"] for s in metadata["snapshots"] if s.get("parent-snapshot-id") in (None, -1)
+    ]
 
     spark_alter_table(
         started_cluster_iceberg_with_spark,

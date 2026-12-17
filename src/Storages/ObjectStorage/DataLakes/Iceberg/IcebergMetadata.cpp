@@ -235,8 +235,7 @@ void throwIfExplicitIcebergSnapshot(const Settings & settings, std::string_view 
             operation);
 }
 
-/// `main` with no snapshot is an empty table: `refs` has no `main`, and `current-snapshot-id` is absent, null, or `-1`.
-/// An explicit `refs.main` is a real branch even when the current snapshot is unset.
+/// An empty table can have an implicit `main` without a snapshot.
 bool mainHasNoSnapshot(const Poco::JSON::Object::Ptr & metadata)
 {
     if (metadata->has(f_refs) && !metadata->isNull(f_refs))
@@ -774,10 +773,7 @@ IcebergMetadata::getStateImpl(const ContextPtr & local_context, const IcebergMet
     }
     else if (ref_changed)
     {
-        /// Iceberg reads a tag with the schema stored on its snapshot, and a branch (including `main`)
-        /// with the table's current schema. See `SnapshotUtil.schemaFor`.
-        /// `iceberg_ref = 'main'` on a table that has not committed a snapshot is the same empty read
-        /// as omitting the setting. A named ref that is absent still fails in `resolveSnapshotIdFromRef`.
+        /// Tags use the snapshot schema, branches use the current schema.
         const String ref_name = local_context->getSettingsRef()[Setting::iceberg_ref];
         if (ref_name == f_main && mainHasNoSnapshot(metadata_object))
         {
@@ -968,7 +964,7 @@ void IcebergMetadata::truncate(ContextPtr context, std::shared_ptr<DataLake::ICa
             /* use_uuid_in_metadata */ catalog != nullptr,
             compression_method,
             write_format);
-        filename_generator.setVersion(last_version + 1);
+        filename_generator.setNextVersion(last_version, metadata_file_path);
 
         auto metadata_info = filename_generator.generateMetadataPathWithInfo();
 
@@ -1330,6 +1326,12 @@ Pipe IcebergMetadata::executeCommand(
                 "Iceberg snapshot references are experimental. "
                 "To allow create_snapshot_ref and drop_snapshot_ref, enable setting allow_experimental_iceberg_snapshot_refs");
         }
+
+        if (!catalog_ && (*data_lake_settings)[DataLakeStorageSetting::iceberg_metadata_file_path].changed)
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS,
+                "Run create_snapshot_ref and drop_snapshot_ref on a table without iceberg_metadata_file_path "
+                "so it can follow new metadata versions");
 
         checkTableRootIsQueriedPath(command_name);
         if (command_name == "create_snapshot_ref")

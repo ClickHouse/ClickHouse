@@ -61,13 +61,14 @@ void writeMessageToFile(
 /// Whether a conditional write failed because another writer created or changed the object first.
 bool isConditionalWriteConflict(const DB::Exception & e);
 
-/// Writes the metadata file with If-None-Match; false means the write was not confirmed or the path already exists.
+/// With `verify_write_on_error`, only a confirmed conflict returns false. Otherwise an unconfirmed write also returns false.
 bool writeMetadataFile(
     const IcebergPathResolver & resolver,
     const DB::GeneratedMetadataFileWithInfo & metadata_file_info,
     const std::string & metadata_file_content,
     DB::ObjectStoragePtr object_storage,
-    DB::ContextPtr context);
+    DB::ContextPtr context,
+    bool verify_write_on_error = false);
 
 /// Advances the hint, creating it when requested; exact mode confirms that it resolves to this metadata file.
 bool tryWriteVersionHintFile(
@@ -87,7 +88,8 @@ bool writeMetadataFileAndVersionHint(
     const IcebergPathFromMetadata & version_hint_path,
     DB::ObjectStoragePtr object_storage,
     DB::ContextPtr context,
-    bool try_write_version_hint);
+    bool try_write_version_hint,
+    bool verify_write_on_error = false);
 
 /// Removes the metadata file written by `writeMetadataFileAndVersionHint` after the catalog definitively rejected
 /// the commit pointing to it, so that the next attempt, which takes the version from the catalog, can reuse its name.
@@ -187,18 +189,13 @@ void validateTableMetadata(const Poco::JSON::Object & metadata, const String & m
 
 Poco::JSON::Object::Ptr deepCopy(const Poco::JSON::Object::Ptr & object);
 
-/// A named snapshot reference resolved from table metadata.
 struct ResolvedSnapshotRef
 {
     Int64 snapshot_id{};
-    /// Tags are read with the schema recorded on the snapshot.
-    /// Branches, including `main`, are read with the table's current schema.
     bool is_tag = false;
 };
 
-/// Resolve an Iceberg snapshot reference (branch or tag) from table metadata.
-/// `main` falls back to a nonnegative `current-snapshot-id` when `refs` has no `main` entry.
-/// An empty table (no `main` ref and no current snapshot) is handled by the reader, not here.
+/// Resolve a named reference, including the implicit `main` branch.
 ResolvedSnapshotRef resolveSnapshotIdFromRef(const Poco::JSON::Object::Ptr & metadata, const String & ref_name);
 
 

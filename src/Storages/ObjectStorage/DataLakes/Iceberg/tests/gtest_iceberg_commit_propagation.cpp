@@ -27,6 +27,7 @@ namespace DB::ErrorCodes
     extern const int NETWORK_ERROR;
     extern const int LOGICAL_ERROR;
     extern const int CANNOT_OPEN_FILE;
+    extern const int CANNOT_WRITE_TO_FILE;
     extern const int FILE_ALREADY_EXISTS;
     extern const int READONLY;
 }
@@ -123,7 +124,8 @@ private:
 };
 
 /// Drives the real commit against a stub whose write fails with whatever `throw_write_error` throws.
-bool commitWithFailingWrite(WriteErrorThrower throw_write_error, ExistsAnswer exists_answer = [](size_t) { return false; })
+bool commitWithFailingWrite(
+    WriteErrorThrower throw_write_error, ExistsAnswer exists_answer = [](size_t) { return false; }, bool verify_write_on_error = false)
 {
     Iceberg::IcebergPathResolver resolver(
         "/table",
@@ -143,7 +145,8 @@ bool commitWithFailingWrite(WriteErrorThrower throw_write_error, ExistsAnswer ex
         Iceberg::IcebergPathFromMetadata::deserialize("/table/metadata/version-hint.text"),
         std::make_shared<ThrowingObjectStorage>(std::move(throw_write_error), std::move(exists_answer)),
         getContext().context,
-        /*try_write_version_hint=*/ false);
+        /*try_write_version_hint=*/ false,
+        verify_write_on_error);
 }
 
 /// Same, with a write that fails with a plain `Exception` carrying `write_error_code`.
@@ -172,6 +175,27 @@ TEST(IcebergCommitPropagation, RefusedConditionalWriteIsNotReportedAsALostRace)
         {
             EXPECT_EQ(e.code(), code) << e.message();
         }
+    }
+}
+
+TEST(IcebergCommitPropagation, VerifyUnconfirmedMetadataWrite)
+{
+    auto commit = [](int code)
+    {
+        return commitWithFailingWrite(
+            [code](const String &) { throw Exception(code, "Failed conditional write"); },
+            [](size_t) { return false; },
+            /* verify_write_on_error */ true);
+    };
+    EXPECT_FALSE(commit(ErrorCodes::FILE_ALREADY_EXISTS));
+    try
+    {
+        commit(ErrorCodes::NETWORK_ERROR);
+        FAIL() << "Unconfirmed write was treated as a conflict";
+    }
+    catch (const Exception & e)
+    {
+        EXPECT_EQ(e.code(), ErrorCodes::CANNOT_WRITE_TO_FILE);
     }
 }
 

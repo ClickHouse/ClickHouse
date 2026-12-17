@@ -25,7 +25,7 @@ echo "default_count"
 $CH --query "SELECT count() FROM ${TABLE}"
 
 # Point branch `b` at the oldest snapshot (one row).
-python3 - "${TABLE_PATH}metadata" <<'PY'
+branch_id=$(python3 - "${TABLE_PATH}metadata" <<'PY'
 import json, os, re, sys
 d = sys.argv[1]
 latest = max(int(m.group(1)) for f in os.listdir(d) if (m := re.fullmatch(r"v(\d+)\.metadata\.json", f)))
@@ -37,7 +37,9 @@ while parent.get(chain[-1]) in parent:
 chain.reverse()
 meta.setdefault("refs", {})["b"] = {"snapshot-id": chain[0], "type": "branch"}
 json.dump(meta, open(os.path.join(d, f"v{latest + 1}.metadata.json"), "w"))
+print(chain[0])
 PY
+)
 
 echo "ref_b_count"
 $CH --query "SELECT count() FROM ${TABLE} SETTINGS iceberg_ref = 'b'"
@@ -49,10 +51,9 @@ echo "unknown_ref"
 $CH --query "SELECT count() FROM ${TABLE} SETTINGS iceberg_ref = 'missing'" 2>&1 | grep -o 'BAD_ARGUMENTS' | head -1
 
 echo "ref_and_snapshot_id"
-$CH --query "SELECT count() FROM ${TABLE} SETTINGS iceberg_ref = 'b', iceberg_snapshot_id = 1" 2>&1 | grep -o 'BAD_ARGUMENTS' | head -1
+$CH --query "SELECT count() FROM ${TABLE} SETTINGS iceberg_ref = 'b', iceberg_snapshot_id = ${branch_id}" 2>&1 | grep -o 'BAD_ARGUMENTS' | head -1
 
-# The timestamp has to be after every snapshot. `iceberg_timestamp_ms = 1` is older than all of them,
-# so the query throws `BAD_ARGUMENTS` for a missing snapshot even when the mutual-exclusion check is absent.
+# Use a future timestamp so only the mutual-exclusion check rejects the query.
 echo "ref_and_timestamp"
 $CH --query "SELECT count() FROM ${TABLE} SETTINGS iceberg_ref = 'b', iceberg_timestamp_ms = 4102444800000" 2>&1 | grep -o 'BAD_ARGUMENTS' | head -1
 

@@ -2488,9 +2488,6 @@ Poco::JSON::Object::Ptr RestCatalog::setSnapshotRef(
             uuid_requirement->set("uuid", base_metadata->getValue<String>("table-uuid"));
             requirements->add(uuid_requirement);
         }
-        /// Omitting `snapshot_id` means the table's current snapshot. Assert that `main` is still the
-        /// snapshot that was read, so a concurrent commit that advances `main` is a conflict and the
-        /// caller reloads metadata. An explicit snapshot id does not add this requirement.
         if (expected_main_snapshot_id)
         {
             Poco::JSON::Object::Ptr main_requirement = new Poco::JSON::Object;
@@ -2499,8 +2496,7 @@ Poco::JSON::Object::Ptr RestCatalog::setSnapshotRef(
             main_requirement->set("snapshot-id", *expected_main_snapshot_id);
             requirements->add(main_requirement);
         }
-        /// `snapshot-id` is required. `null` asserts that the named ref does not exist yet.
-        /// Omitting the member fails catalogs that validate the REST schema.
+        /// The REST schema requires an explicit null for an absent ref.
         Poco::JSON::Object::Ptr ref_requirement = new Poco::JSON::Object;
         ref_requirement->set("type", "assert-ref-snapshot-id");
         ref_requirement->set("ref", ref_name);
@@ -2523,8 +2519,6 @@ Poco::JSON::Object::Ptr RestCatalog::setSnapshotRef(
     String response;
     try
     {
-        /// A commit is not retried inside the HTTP client: a lost response must not be sent again, and a 409
-        /// is the caller's signal to reload metadata.
         response = sendRequest(*state_snapshot, endpoint, request_body, Poco::Net::HTTPRequest::HTTP_POST, /* ignore_result */ false, /* allow_retries */ false);
     }
     catch (const DB::HTTPException & ex)
@@ -2534,6 +2528,9 @@ Poco::JSON::Object::Ptr RestCatalog::setSnapshotRef(
             LOG_DEBUG(log, "setSnapshotRef conflict for {}/{}: {}", namespace_name, table_name, ex.displayText());
             return nullptr;
         }
+        if (ex.getHTTPStatus() == Poco::Net::HTTPResponse::HTTP_UNAUTHORIZED
+            || ex.getHTTPStatus() == Poco::Net::HTTPResponse::HTTP_FORBIDDEN)
+            throw;
         throw DB::Exception(
             DB::ErrorCodes::DATALAKE_DATABASE_ERROR,
             "Iceberg catalog commit of set-snapshot-ref failed for table {}.{}: {}",
@@ -2617,6 +2614,9 @@ Poco::JSON::Object::Ptr RestCatalog::removeSnapshotRef(
             LOG_DEBUG(log, "removeSnapshotRef conflict for {}/{}: {}", namespace_name, table_name, ex.displayText());
             return nullptr;
         }
+        if (ex.getHTTPStatus() == Poco::Net::HTTPResponse::HTTP_UNAUTHORIZED
+            || ex.getHTTPStatus() == Poco::Net::HTTPResponse::HTTP_FORBIDDEN)
+            throw;
         throw DB::Exception(
             DB::ErrorCodes::DATALAKE_DATABASE_ERROR,
             "Iceberg catalog commit of remove-snapshot-ref failed for table {}.{}: {}",

@@ -12025,6 +12025,7 @@ Allow to execute the Iceberg command `ALTER TABLE ... EXECUTE expire_snapshots`.
         {"26.3", false, false, "New setting."}) \
     DECLARE(Bool, allow_experimental_iceberg_snapshot_refs, false, R"(
 Allow `ALTER TABLE ... EXECUTE create_snapshot_ref` and `ALTER TABLE ... EXECUTE drop_snapshot_ref` for Iceberg tables.
+On standalone tables, run both commands without `iceberg_metadata_file_path` so the table follows new metadata versions.
 )", EXPERIMENTAL, \
         {"26.12", false, false, "New setting."}) \
     DECLARE(Bool, write_full_path_in_iceberg_metadata, false, R"(

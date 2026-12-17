@@ -29,14 +29,8 @@ struct GeneratedMetadataFileWithInfo
 
 /// Generates Iceberg metadata paths (IcebergPathFromMetadata) for new files.
 ///
-/// Metadata files of a table without a catalog are named `v<N>.metadata.json`: the name is the commit lock, since writing
-/// an existing name is refused. Metadata files of a catalog-backed table (`use_uuid_in_metadata`) are named
-/// `<N>-<uuid>.metadata.json` with `N` zero-padded to 5 digits, as the Iceberg spec (section "Metastore Tables") and
-/// Iceberg Java require. Standalone tables may use the `v<N>-<uuid>.metadata.json` form written by other Iceberg clients.
-/// Iceberg Java and pyiceberg parse `N` only from these forms, so other writers keep increasing it.
-/// The UUID is random for catalog writes: the catalog swaps its pointer conditionally and serializes the writers, so a
-/// file that a failed commit left behind must not take the name of the next commit on top of the same base. A caller
-/// can reuse an existing UUID when the metadata file itself is used as the optimistic commit lock.
+/// Standalone writers derive the same successor name from the base file for conditional creation.
+/// Catalog writers use a fresh UUID and commit by swapping the catalog pointer.
 ///
 /// All generated paths use table_location as prefix, ensuring they are
 /// always in the correct format for writing into Iceberg metadata files.
@@ -69,9 +63,7 @@ public:
 
     void setVersion(Int32 initial_version_) { initial_version = initial_version_; }
 
-    void setMetadataUuid(String metadata_uuid_) { metadata_uuid = std::move(metadata_uuid_); }
-
-    void setUseVPrefixInMetadata(bool value) { use_v_prefix_in_metadata = value; }
+    void setNextVersion(Int32 base_version, const String & metadata_path);
 
     void setCompressionMethod(CompressionMethod compression_method_) { compression_method = compression_method_; }
 
@@ -92,7 +84,7 @@ private:
     String metadata_uuid;
     bool use_v_prefix_in_metadata = false;
 
-    Int32 initial_version = 0;
+    Int64 initial_version = 0;
 };
 
 #endif

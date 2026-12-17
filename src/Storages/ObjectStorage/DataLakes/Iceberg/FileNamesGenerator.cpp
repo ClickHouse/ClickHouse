@@ -2,6 +2,11 @@
 
 #include <Common/Exception.h>
 
+#include <filesystem>
+#include <limits>
+
+#include <Poco/UUID.h>
+
 #include <boost/algorithm/string/case_conv.hpp>
 #include <fmt/format.h>
 
@@ -9,6 +14,11 @@
 
 namespace DB
 {
+
+namespace ErrorCodes
+{
+    extern const int BAD_ARGUMENTS;
+}
 
 std::string toIcebergMetadataCompressionExtension(CompressionMethod method)
 {
@@ -62,6 +72,25 @@ FileNamesGenerator & FileNamesGenerator::operator=(const FileNamesGenerator & ot
     return *this;
 }
 
+void FileNamesGenerator::setNextVersion(Int32 base_version, const String & metadata_path)
+{
+    initial_version = static_cast<Int64>(base_version) + 1;
+    if (use_uuid_in_metadata)
+        return;
+
+    metadata_uuid.clear();
+    const String filename = std::filesystem::path(metadata_path).filename();
+    const auto dash = filename.find_first_of(".-");
+    if (dash == String::npos || filename[dash] != '-')
+        return;
+
+    const auto uuid = filename.substr(dash + 1, filename.find('.', dash) - dash - 1);
+    if (!Poco::UUID{}.tryParse(uuid))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Invalid UUID in Iceberg metadata filename '{}'", filename);
+    metadata_uuid = uuid;
+    use_v_prefix_in_metadata = filename.starts_with('v');
+}
+
 Iceberg::IcebergPathFromMetadata FileNamesGenerator::generateDataFileName()
 {
     auto uuid_str = uuid_generator.createRandom().toString();
@@ -93,8 +122,10 @@ GeneratedMetadataFileWithInfo FileNamesGenerator::generateMetadataPathWithInfo()
     auto compression_suffix = toIcebergMetadataCompressionExtension(compression_method);
     if (!compression_suffix.empty())
         compression_suffix = "." + compression_suffix;
-    auto used_version = initial_version++;
-    if (!use_uuid_in_metadata)
+    if (initial_version > std::numeric_limits<Int32>::max())
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Iceberg metadata version cannot be incremented");
+    const auto used_version = static_cast<Int32>(initial_version++);
+    if (!use_uuid_in_metadata && metadata_uuid.empty())
     {
         return GeneratedMetadataFileWithInfo{
             .path = Iceberg::IcebergPathFromMetadata(

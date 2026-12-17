@@ -54,4 +54,21 @@ TEST(IcebergMetadataFileNames, TableWithoutCatalogKeepsVersionedNames)
     EXPECT_EQ(generator.generateMetadataPathWithInfo().path.serialize(), "s3://bucket/table/metadata/v3.metadata.json");
 }
 
+TEST(IcebergMetadataFileNames, StandaloneSuccessorIsDeterministic)
+{
+    const String uuid = "a90eed4c-f74b-4e5b-b630-096fb9d09021";
+    for (const String & prefix : {String(), String("v")})
+    {
+        const String path = "s3://bucket/table/metadata/" + prefix;
+        const auto successor = [&]
+        {
+            FileNamesGenerator generator("s3://bucket/table", false, CompressionMethod::Gzip, "Parquet");
+            generator.setNextVersion(3, path + "00003-" + uuid + ".gz.metadata.json");
+            return generator.generateMetadataPathWithInfo().path.serialize();
+        };
+        EXPECT_EQ(successor(), path + "00004-" + uuid + ".gz.metadata.json");
+        EXPECT_EQ(successor(), successor());
+    }
+}
+
 #endif

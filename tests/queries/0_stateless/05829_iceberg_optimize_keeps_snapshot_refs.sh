@@ -1,7 +1,5 @@
 #!/usr/bin/env bash
 # Tags: no-fasttest, no-replicated-database
-# Data compaction rebuilds Iceberg metadata and used to drop every ref except `main`.
-# `OPTIMIZE` must reject that rewrite before it writes a new metadata file, and the tag must keep its rows.
 # - no-fasttest: requires `IcebergLocal` (USE_AVRO build option)
 # - no-replicated-database: ALTER EXECUTE returns the command result, not replicated DDL status
 
@@ -31,8 +29,7 @@ metadata_versions()
     find "${TABLE_PATH}metadata" -name 'v*.metadata.json' | wc -l | tr -d ' '
 }
 
-# `OPTIMIZE` rejects `iceberg_ref` before it looks for a named ref. This table has none, so the
-# rejection is that check. A table that already has a tag also fails inside compaction.
+# Check the query setting before adding a tag that would itself block compaction.
 versions_before_main="$(metadata_versions)"
 echo "optimize_main_ref"
 $CH --allow_experimental_iceberg_compaction=1 --query "OPTIMIZE TABLE ${TABLE} SETTINGS iceberg_ref = 'main'" 2>&1 | grep -o 'NOT_IMPLEMENTED' | head -1

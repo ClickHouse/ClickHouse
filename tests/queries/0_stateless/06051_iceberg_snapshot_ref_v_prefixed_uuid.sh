@@ -7,7 +7,9 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
-CH="${CLICKHOUSE_CLIENT} --allow_insert_into_iceberg=1 --allow_experimental_iceberg_snapshot_refs=1 --use_iceberg_metadata_files_cache=0 --iceberg_list_only_v_prefixed_metadata_files=1"
+set -e
+
+CH="${CLICKHOUSE_CLIENT} --async_insert=0 --allow_insert_into_iceberg=1 --allow_experimental_iceberg_snapshot_refs=1 --use_iceberg_metadata_files_cache=0 --iceberg_list_only_v_prefixed_metadata_files=1"
 UUID_A='6f6f6407-c6a5-465f-a808-ea8900e35a38'
 UUID_B='a90eed4c-f74b-4e5b-b630-096fb9d09021'
 SOURCE_PATH="06051_iceberg_snapshot_ref_v_prefixed_uuid/${CLICKHOUSE_TEST_UNIQUE_NAME}/source"
@@ -25,13 +27,15 @@ copy_object()
 copy_files()
 {
     local f files
-    files=$($CH --query "SELECT _file FROM s3(s3_conn, filename = '${SOURCE_PATH}/$1/$2', format = 'One') ORDER BY _file") || return 1
+    files=$($CH --query "SELECT _file FROM s3(s3_conn, filename = '${SOURCE_PATH}/$1/$2', format = 'One') ORDER BY _file")
     for f in $files; do
-        copy_object "${SOURCE_PATH}/$1/${f}" "${TABLE_PATH}/$1/${f}" || return 1
+        copy_object "${SOURCE_PATH}/$1/${f}" "${TABLE_PATH}/$1/${f}"
     done
 }
 
 $CH --query "
+    DROP TABLE IF EXISTS ${TABLE};
+    DROP TABLE IF EXISTS ${SOURCE_TABLE};
     CREATE TABLE ${SOURCE_TABLE} (x Int32) ENGINE = IcebergS3(s3_conn, filename = '${SOURCE_PATH}');
     INSERT INTO ${SOURCE_TABLE} VALUES (1);
     INSERT INTO ${SOURCE_TABLE} VALUES (2);"
@@ -42,17 +46,26 @@ copy_files metadata '*.avro'
 copy_object "${SOURCE_PATH}/metadata/v2.metadata.json" "${TABLE_PATH}/metadata/v2-${UUID_A}.metadata.json"
 copy_object "${SOURCE_PATH}/metadata/v3.metadata.json" "${TABLE_PATH}/metadata/v3-${UUID_B}.metadata.json"
 
-# Attach to the copied table. An explicit column list would call `createInitial` and throw
-# `TABLE_ALREADY_EXISTS`, because v3 already has metadata. v3 is the metadata after both inserts.
-# The engine setting pins this table object to that version, so read the committed reference below
-# through an unpinned table function.
 $CH --query "
-    CREATE TABLE ${TABLE}
-    ENGINE = IcebergS3(s3_conn, filename = '${TABLE_PATH}')
+    CREATE TABLE ${TABLE} ENGINE = IcebergS3(s3_conn, filename = '${TABLE_PATH}')
     SETTINGS iceberg_metadata_file_path = 'metadata/v3-${UUID_B}.metadata.json'"
+echo "pinned"
+if error=$($CH --query "ALTER TABLE ${TABLE} EXECUTE create_snapshot_ref(name = 'release')" 2>&1); then
+    exit 1
+fi
+grep -o 'BAD_ARGUMENTS' <<< "$error" | head -1
+$CH --query "DROP TABLE ${TABLE}"
+
+$CH --query "CREATE TABLE ${TABLE} ENGINE = IcebergS3(s3_conn, filename = '${TABLE_PATH}')"
 $CH --query "ALTER TABLE ${TABLE} EXECUTE create_snapshot_ref(name = 'release')" > /dev/null
+$CH --query "INSERT INTO ${TABLE} VALUES (3)"
 
 echo "ref_count"
-$CH --query "SELECT count() FROM icebergS3(s3_conn, filename = '${TABLE_PATH}') SETTINGS iceberg_ref = 'release'"
+$CH --query "SELECT count() FROM ${TABLE} SETTINGS iceberg_ref = 'release'"
+$CH --query "ALTER TABLE ${TABLE} EXECUTE drop_snapshot_ref(name = 'release')" > /dev/null
+echo "main_count"
+$CH --query "SELECT count() FROM ${TABLE}"
+echo "metadata_files"
+$CH --query "SELECT _file FROM s3(s3_conn, filename = '${TABLE_PATH}/metadata/*.metadata.json', format = 'One') ORDER BY _file"
 
 $CH --query "DROP TABLE ${TABLE}; DROP TABLE ${SOURCE_TABLE}"

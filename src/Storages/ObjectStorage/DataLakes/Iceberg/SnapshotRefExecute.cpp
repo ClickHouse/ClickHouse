@@ -2,9 +2,8 @@
 #if USE_AVRO
 
 #include <algorithm>
-#include <cctype>
 #include <chrono>
-#include <filesystem>
+#include <limits>
 
 #include <Poco/String.h>
 
@@ -72,9 +71,6 @@ void validateRefName(const String & name, std::string_view command)
 
     if (!UTF8::isValidUTF8(reinterpret_cast<const UInt8 *>(name.data()), name.size()))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "{} requires a valid UTF-8 snapshot reference name", command);
-
-    /// Iceberg ref names are free-form. `create_snapshot_ref` accepts the same names that `iceberg_ref`
-    /// can read and `drop_snapshot_ref` can remove, including names such as `feature/x`.
 }
 
 void throwIfCatalogCannotCommitRefs(const std::shared_ptr<DataLake::ICatalog> & catalog, std::string_view command)
@@ -130,34 +126,28 @@ Poco::JSON::Object::Ptr refsObject(const Poco::JSON::Object::Ptr & metadata)
     return metadata->getObject(f_refs);
 }
 
-/// Legacy metadata may omit `refs`. `main` is then implied by `current-snapshot-id`, and Java Iceberg
-/// synthesizes that branch only while the map is absent. Once this writer emits an explicit map, the
-/// current snapshot must be recorded as `main` or a later `expireSnapshots` treats it as unreferenced.
-void materializeImpliedMain(Poco::JSON::Object::Ptr metadata)
+/// An explicit `refs` map must include the implicit `main` branch.
+Poco::JSON::Object::Ptr writableRefs(const Poco::JSON::Object::Ptr & metadata)
 {
-    if (!metadata->has(f_current_snapshot_id) || metadata->isNull(f_current_snapshot_id))
-        return;
-
-    const Int64 current_snapshot_id = metadata->getValue<Int64>(f_current_snapshot_id);
-    if (current_snapshot_id < 0)
-        return;
-
-    if (!metadata->has(f_refs) || metadata->isNull(f_refs))
-        metadata->set(f_refs, Poco::JSON::Object::Ptr(new Poco::JSON::Object));
-
-    auto refs = metadata->getObject(f_refs);
+    auto refs = refsObject(metadata);
     if (!refs)
     {
         refs = new Poco::JSON::Object;
         metadata->set(f_refs, refs);
     }
-    if (refs->has(f_main))
-        return;
 
-    Poco::JSON::Object::Ptr main_ref = new Poco::JSON::Object;
-    main_ref->set(f_metadata_snapshot_id, current_snapshot_id);
-    main_ref->set(f_type, f_branch);
-    refs->set(f_main, main_ref);
+    if (!refs->has(f_main) && !metadata->isNull(f_current_snapshot_id))
+    {
+        const auto current = metadata->getValue<Int64>(f_current_snapshot_id);
+        if (current >= 0)
+        {
+            Poco::JSON::Object::Ptr main_ref = new Poco::JSON::Object;
+            main_ref->set(f_metadata_snapshot_id, current);
+            main_ref->set(f_type, f_branch);
+            refs->set(f_main, main_ref);
+        }
+    }
+    return refs;
 }
 
 Pipe resultPipe(const String & name, const String & type, Int64 snapshot_id, bool skipped)
@@ -179,35 +169,6 @@ Pipe resultPipe(const String & name, const String & type, Int64 snapshot_id, boo
     return Pipe(std::make_shared<SourceFromSingleChunk>(std::make_shared<const Block>(std::move(header)), std::move(chunk)));
 }
 
-bool getUuidMetadataFilename(const String & filename, String & uuid)
-{
-    const std::string::size_type version_start = filename.starts_with('v') ? 1 : 0;
-    const auto dash_position = filename.find('-');
-    if (dash_position == std::string::npos || dash_position == version_start
-        || !std::all_of(filename.begin() + version_start, filename.begin() + dash_position, [](char c) { return std::isdigit(static_cast<unsigned char>(c)); }))
-        return false;
-
-    constexpr size_t uuid_size = 36;
-    if (filename.size() < dash_position + 1 + uuid_size + 1 || filename[dash_position + 1 + uuid_size] != '.')
-        return false;
-
-    uuid = filename.substr(dash_position + 1, uuid_size);
-    for (size_t i = 0; i < uuid.size(); ++i)
-    {
-        const bool is_separator = i == 8 || i == 13 || i == 18 || i == 23;
-        if (is_separator ? uuid[i] != '-' : !std::isxdigit(static_cast<unsigned char>(uuid[i])))
-            return false;
-    }
-    return true;
-}
-
-void touchLastUpdatedMs(Poco::JSON::Object::Ptr metadata)
-{
-    auto now = std::chrono::system_clock::now();
-    auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch());
-    metadata->set(f_last_updated_ms, ms.count());
-}
-
 bool commitFileMetadata(
     Poco::JSON::Object::Ptr metadata,
     ContextPtr context,
@@ -223,36 +184,27 @@ bool commitFileMetadata(
     const String & base_catalog_metadata_location,
     LoggerPtr log)
 {
-    /// Preserve the metadata filename scheme already used by this table. Catalog-backed tables use UUID names,
-    /// but standalone tables may also have been created by another Iceberg implementation with UUID names.
-    const auto metadata_filename = std::filesystem::path(metadata_path).filename().string();
-    String metadata_uuid;
-    const bool has_uuid_in_metadata = getUuidMetadataFilename(metadata_filename, metadata_uuid);
-    const bool use_uuid_in_metadata = catalog != nullptr || has_uuid_in_metadata;
     FileNamesGenerator filename_generator(
-        persistent_table_components.path_resolver.getTableLocation(),
-        use_uuid_in_metadata,
-        CompressionMethod::None,
-        write_format);
-    filename_generator.setVersion(last_version + 1);
-    filename_generator.setCompressionMethod(compression_method);
-    if (!catalog && has_uuid_in_metadata)
-    {
-        filename_generator.setMetadataUuid(metadata_uuid);
-        if (metadata_filename.starts_with('v'))
-            filename_generator.setUseVPrefixInMetadata(true);
-    }
+        persistent_table_components.path_resolver.getTableLocation(), catalog != nullptr, compression_method, write_format);
+    filename_generator.setNextVersion(last_version, metadata_path);
+    const auto metadata_info = filename_generator.generateMetadataPathWithInfo();
+    const auto base_timestamp = metadata->getValue<Int64>(f_last_updated_ms);
+    if (base_timestamp == std::numeric_limits<Int64>::max())
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Iceberg last-updated-ms cannot be incremented");
 
-    auto metadata_info = filename_generator.generateMetadataPathWithInfo();
     const Int64 commit_timestamp = std::max<Int64>(
-        metadata->getValue<Int64>(f_last_updated_ms),
+        base_timestamp + 1,
         std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count());
     metadata->set(f_last_updated_ms, commit_timestamp);
-    appendToMetadataLog(
-        metadata,
-        metadata_info.path.serialize(),
-        commit_timestamp,
-        context->getSettingsRef()[Setting::iceberg_metadata_previous_versions_max]);
+
+    /// Other writers may only log previous versions. ClickHouse also logs the current file.
+    const auto max_entries = context->getSettingsRef()[Setting::iceberg_metadata_previous_versions_max].value;
+    const auto base_file = persistent_table_components.path_resolver.reverseResolve(metadata_path).serialize();
+    const auto history = metadata->getArray(f_metadata_log);
+    if (!history || history->size() == 0
+        || history->getObject(static_cast<UInt32>(history->size() - 1))->getValue<String>(f_metadata_file) != base_file)
+        appendToMetadataLog(metadata, base_file, base_timestamp, max_entries);
+    appendToMetadataLog(metadata, metadata_info.path.serialize(), commit_timestamp, max_entries);
     std::string json_representation = stringifyJSON(metadata, 4);
     auto hint_path = filename_generator.generateVersionHint();
     if (!writeMetadataFileAndVersionHint(
@@ -262,7 +214,8 @@ bool commitFileMetadata(
             hint_path,
             object_storage,
             context,
-            data_lake_settings[DataLakeStorageSetting::iceberg_use_version_hint]))
+            data_lake_settings[DataLakeStorageSetting::iceberg_use_version_hint],
+            /* verify_write_on_error */ true))
     {
         LOG_WARNING(log, "Metadata commit conflict while updating snapshot references, retrying");
         return false;
@@ -399,9 +352,6 @@ Pipe executeCreateSnapshotRef(
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Iceberg snapshot reference '{}' already exists", options.name);
         }
 
-        /// Evaluate the current snapshot only when `snapshot_id` was omitted.
-        /// `optional::value_or` would call it even for an explicit id, and a table can have
-        /// snapshots with no current snapshot.
         const bool snapshot_id_is_current = !options.snapshot_id.has_value();
         const Int64 snapshot_id = snapshot_id_is_current
             ? currentSnapshotIdOrThrow(metadata, "create_snapshot_ref")
@@ -412,8 +362,6 @@ Pipe executeCreateSnapshotRef(
         if (catalog_commits_metadata)
         {
             const auto & [namespace_name, parsed_table_name] = DataLake::parseTableName(table_name);
-            /// The omitted id is "whatever `main` points at now". The catalog must reject the commit
-            /// if `main` has moved, so this loop reloads metadata and pins the new current snapshot.
             const std::optional<Int64> expected_main_snapshot_id = snapshot_id_is_current
                 ? std::optional<Int64>(snapshot_id)
                 : std::nullopt;
@@ -433,15 +381,10 @@ Pipe executeCreateSnapshotRef(
         }
         else
         {
-            materializeImpliedMain(metadata);
-            if (!metadata->has(f_refs) || metadata->isNull(f_refs))
-                metadata->set(f_refs, Poco::JSON::Object::Ptr(new Poco::JSON::Object));
-
             Poco::JSON::Object::Ptr branch = new Poco::JSON::Object;
             branch->set(f_metadata_snapshot_id, snapshot_id);
             branch->set(f_type, options.type);
-            metadata->getObject(f_refs)->set(options.name, branch);
-            touchLastUpdatedMs(metadata);
+            writableRefs(metadata)->set(options.name, branch);
 
             if (!commitFileMetadata(
                     metadata,
@@ -532,11 +475,7 @@ Pipe executeDropSnapshotRef(
         }
         else
         {
-            /// A map that already omitted `main` must gain it before the named ref is removed.
-            /// Otherwise the rewritten metadata still has no pointer at the current snapshot.
-            materializeImpliedMain(metadata);
-            metadata->getObject(f_refs)->remove(options.name);
-            touchLastUpdatedMs(metadata);
+            writableRefs(metadata)->remove(options.name);
 
             if (!commitFileMetadata(
                     metadata,

@@ -228,7 +228,8 @@ static Plan getPlan(
         persistent_table_components.metadata_compression_method,
         /* force_fetch_latest_metadata */ true,
         /* ignore_metadata_pointer_overrides */ true);
-    plan.generator.setVersion(metadata_version + 1);
+    plan.generator.setNextVersion(metadata_version, metadata_file_path);
+    plan.generator.setCompressionMethod(getCompressionMethodFromMetadataFile(metadata_file_path));
 
     Poco::JSON::Object::Ptr initial_metadata_object
         = deepCopy(getMetadataJSONObject(metadata_file_path, object_storage, persistent_table_components.metadata_cache, context, log, compression_method, persistent_table_components.table_uuid));
@@ -554,6 +555,7 @@ static bool manifestHasKeyMetadata(
 
 static bool writeConsolidatedManifestFile(
     int metadata_version,
+    const String & metadata_file_path,
     Poco::JSON::Object::Ptr metadata_object,
     const String & base_catalog_metadata_location,
     const PersistentTableComponents & persistent_table_components,
@@ -754,7 +756,7 @@ static bool writeConsolidatedManifestFile(
         /* use_uuid_in_metadata */ catalog != nullptr,
         compression_method,
         write_format);
-    generator.setVersion(metadata_version + 1);
+    generator.setNextVersion(metadata_version, metadata_file_path);
 
     MetadataGenerator metadata_generator(metadata_object, context->getSettingsRef()[Setting::iceberg_metadata_previous_versions_max]);
     auto generated_metadata_info = generator.generateMetadataPathWithInfo();
@@ -1392,6 +1394,7 @@ void compactIcebergManifests(
 
         if (writeConsolidatedManifestFile(
                 metadata_version,
+                metadata_file_path,
                 metadata_object,
                 base_catalog_metadata_location,
                 persistent_table_components,
@@ -1399,7 +1402,7 @@ void compactIcebergManifests(
                 context_,
                 sample_block_,
                 write_format,
-                persistent_table_components.metadata_compression_method,
+                getCompressionMethodFromMetadataFile(metadata_file_path),
                 data_lake_settings,
                 catalog,
                 table_id))
@@ -1442,9 +1445,7 @@ void compactIcebergTable(
         persistent_table_components.metadata_compression_method);
     if (plan.need_optimize)
     {
-        /// `writeMetadataFiles` rebuilds metadata with `createEmptyMetadataFile` and then rewrites only `refs.main`.
-        /// A named branch or tag would disappear, and `clearOldFiles` would remove the metadata it pointed at.
-        /// Reject before any file is written. Drop the ref first if compaction is required.
+        /// Compaction rebuilds only `main` and deletes the files backing other refs.
         if (plan.initial_metadata_object->has(Iceberg::f_refs) && !plan.initial_metadata_object->isNull(Iceberg::f_refs))
         {
             auto refs = plan.initial_metadata_object->getObject(Iceberg::f_refs);

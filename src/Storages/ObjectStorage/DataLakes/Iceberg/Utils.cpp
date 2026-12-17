@@ -434,7 +434,8 @@ bool writeMetadataFile(
     const GeneratedMetadataFileWithInfo & metadata_file_info,
     const std::string & metadata_file_content,
     DB::ObjectStoragePtr object_storage,
-    DB::ContextPtr context)
+    DB::ContextPtr context,
+    bool verify_write_on_error)
 {
     auto storage_metadata_path = resolver.resolve(metadata_file_info.path);
     bool write_attempted = false;
@@ -452,6 +453,7 @@ bool writeMetadataFile(
             /* write-if-none-match */ "*",
             "",
             metadata_file_info.compression_method);
+        return true;
     }
     catch (const Exception & e)
     {
@@ -459,20 +461,44 @@ bool writeMetadataFile(
         /// a refusal (e.g. of the check after an upload) proves nothing was written only while the file is absent.
         if (isRefusedWrite(e) && (!write_attempted || isKnownAbsent(object_storage, storage_metadata_path)))
             throw;
-        if (isConditionalWriteConflict(e))
+        if (write_attempted && isConditionalWriteConflict(e))
+        {
             LOG_DEBUG(
                 getLogger("IcebergWrites"), "Metadata file {} was written by a concurrent commit: {}", storage_metadata_path, e.message());
-        else
-            tryLogCurrentException(__PRETTY_FUNCTION__);
-        return false;
+            return false;
+        }
+        if (!write_attempted && verify_write_on_error)
+            throw;
+        tryLogCurrentException(__PRETTY_FUNCTION__);
     }
     catch (...)
     {
+        if (!write_attempted && verify_write_on_error)
+            throw;
         tryLogCurrentException(__PRETTY_FUNCTION__);
-        return false;
     }
 
-    return true;
+    if (!verify_write_on_error)
+        return false;
+
+    /// A lost response may hide a successful conditional write. References have no new snapshot ID to compare.
+    try
+    {
+        if (object_storage->exists(StoredObject(storage_metadata_path))
+            && readMetadataJSONString(
+                   storage_metadata_path, object_storage, /* use_metadata_cache */ true, context,
+                   getLogger("IcebergWrites"), metadata_file_info.compression_method) == metadata_file_content)
+            return true;
+    }
+    catch (...)
+    {
+        throw Exception(
+            ErrorCodes::CANNOT_WRITE_TO_FILE,
+            "Unknown outcome of Iceberg metadata commit to '{}': {}",
+            storage_metadata_path,
+            getCurrentExceptionMessage(false));
+    }
+    throw Exception(ErrorCodes::CANNOT_WRITE_TO_FILE, "Unknown outcome of Iceberg metadata commit to '{}'", storage_metadata_path);
 }
 
 bool tryWriteVersionHintFile(
@@ -539,9 +565,10 @@ bool tryWriteVersionHintFile(
         /// lastly, let's update it
         try
         {
-            /// Write just the version number for Spark/spec compatibility.
+            /// A numeric hint only resolves files named `v<N>.metadata.json`.
+            const String filename = std::filesystem::path(storage_metadata_path).filename();
             Iceberg::writeMessageToFile(
-                std::to_string(metadata_file_info.version),
+                isVersionNumberedCommitScheme(filename) ? std::to_string(metadata_file_info.version) : filename,
                 storage_version_hint_path,
                 object_storage,
                 context,
@@ -577,9 +604,10 @@ bool writeMetadataFileAndVersionHint(
     const IcebergPathFromMetadata & version_hint_path,
     ObjectStoragePtr object_storage,
     ContextPtr context,
-    bool try_write_version_hint)
+    bool try_write_version_hint,
+    bool verify_write_on_error)
 {
-    if (!writeMetadataFile(resolver, metadata_file_info, metadata_file_content, object_storage, context))
+    if (!writeMetadataFile(resolver, metadata_file_info, metadata_file_content, object_storage, context, verify_write_on_error))
         return false;
 
     (void)tryWriteVersionHintFile(

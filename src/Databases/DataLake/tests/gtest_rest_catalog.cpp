@@ -146,12 +146,9 @@ struct RequestCounters
     /// Bodies of the commit requests for `namespace.commit_table`, in arrival order.
     std::mutex commit_bodies_mutex;
     std::vector<std::string> commit_bodies;
-    /// When set, a commit that asserts `main` at a different snapshot is a 409. A commit that does
-    /// not assert `main` is still accepted: an explicit snapshot id is not "the current snapshot".
     std::optional<Int64> main_snapshot_id;
 };
 
-/// True when the commit asserts `assert-ref-snapshot-id` for `main` at a snapshot other than `main_snapshot_id`.
 bool commitAssertsStaleMain(const std::string & body, Int64 main_snapshot_id)
 {
     auto request = Poco::JSON::Parser().parse(body).extract<Poco::JSON::Object::Ptr>();
@@ -473,7 +470,6 @@ public:
                 std::lock_guard lock(counters->commit_bodies_mutex);
                 counters->commit_bodies.push_back(request_body);
             }
-            /// `main` moved after the client resolved an omitted snapshot id. The assertion fails.
             if (counters && counters->main_snapshot_id && commitAssertsStaleMain(request_body, *counters->main_snapshot_id))
             {
                 writeError(
@@ -1035,7 +1031,6 @@ TEST(RestCatalog, CommitAssertsMainSnapshotOrItsAbsence)
     EXPECT_EQ(counters.commit_bodies.size(), 3u);
 }
 
-/// Creating a ref asserts that it is absent. The REST schema requires `snapshot-id`, and `null` is that assertion.
 TEST(RestCatalog, SetSnapshotRefAssertsTheRefIsAbsent)
 {
     RequestCounters counters;
@@ -1047,6 +1042,9 @@ TEST(RestCatalog, SetSnapshotRefAssertsTheRefIsAbsent)
     auto base_metadata = Poco::JSON::Parser()
         .parse(R"({"table-uuid":"11111111-2222-3333-4444-555555555555"})")
         .extract<Poco::JSON::Object::Ptr>();
+    EXPECT_THROW(
+        (void)catalog->setSnapshotRef("namespace", "unauthorized_table", base_metadata, "probe", "branch", 42, std::nullopt),
+        DB::HTTPException);
     ASSERT_TRUE(catalog->setSnapshotRef("namespace", "commit_table", base_metadata, "probe", "branch", 42, std::nullopt));
 
     std::string body;
@@ -1059,7 +1057,6 @@ TEST(RestCatalog, SetSnapshotRefAssertsTheRefIsAbsent)
     auto request = Poco::JSON::Parser().parse(body).extract<Poco::JSON::Object::Ptr>();
     auto requirements = request->getArray("requirements");
     ASSERT_TRUE(requirements);
-    /// An explicit snapshot id does not assert `main`. Only the new ref's absence is required.
     Poco::JSON::Object::Ptr ref_requirement;
     size_t ref_requirements = 0;
     for (unsigned i = 0; i < requirements->size(); ++i)
@@ -1085,12 +1082,9 @@ TEST(RestCatalog, SetSnapshotRefAssertsTheRefIsAbsent)
     EXPECT_EQ(update->getValue<Int64>("snapshot-id"), 42);
 }
 
-/// Omitting `snapshot_id` means the table's current snapshot. The commit asserts that `main` is still
-/// that snapshot. Unity v2 sends the same request: it forwards every argument to `RestCatalog::setSnapshotRef`.
 TEST(RestCatalog, SetSnapshotRefRetriesWhenCurrentSnapshotMoved)
 {
     RequestCounters counters;
-    /// Session B has already advanced `main` from 10 to 11.
     counters.main_snapshot_id = 11;
     RestCatalogTestServer server(CatalogShape::TopLevelTable, /* token_expires_in_seconds */ DEFAULT_TOKEN_EXPIRES_IN_SECONDS, &counters);
     auto context = DB::Context::createCopy(getContext().context);
@@ -1103,15 +1097,12 @@ TEST(RestCatalog, SetSnapshotRefRetriesWhenCurrentSnapshotMoved)
             R"("refs":{"main":{"snapshot-id":10,"type":"branch"}}})")
         .extract<Poco::JSON::Object::Ptr>();
 
-    /// Session A still holds snapshot 10, which it treated as current. The catalog must not pin `probe` there.
     EXPECT_TRUE(catalog->setSnapshotRef(
         "namespace", "commit_table", base_metadata, "probe", "branch", /* snapshot_id */ 10, /* expected_main_snapshot_id */ 10).isNull());
 
-    /// The caller re-read metadata and retries against snapshot 11.
     ASSERT_FALSE(catalog->setSnapshotRef(
         "namespace", "commit_table", base_metadata, "probe", "branch", /* snapshot_id */ 11, /* expected_main_snapshot_id */ 11).isNull());
 
-    /// An explicit snapshot id stays a pin of that snapshot, even when `main` has moved.
     ASSERT_FALSE(catalog->setSnapshotRef(
         "namespace", "commit_table", base_metadata, "pinned", "tag", /* snapshot_id */ 10, /* expected_main_snapshot_id */ std::nullopt).isNull());
 
@@ -1173,8 +1164,6 @@ TEST(RestCatalog, SetSnapshotRefRetriesWhenCurrentSnapshotMoved)
     }
 }
 
-/// `drop_snapshot_ref` sends `remove-snapshot-ref` and asserts the ref still points at the snapshot that was read.
-/// `UnityV2Catalog::removeSnapshotRef` forwards to this method, so the request is the same.
 TEST(RestCatalog, RemoveSnapshotRefAssertsTheCurrentSnapshot)
 {
     RequestCounters counters;
@@ -1188,6 +1177,7 @@ TEST(RestCatalog, RemoveSnapshotRefAssertsTheCurrentSnapshot)
             R"({"table-uuid":"11111111-2222-3333-4444-555555555555",)"
             R"("refs":{"probe":{"snapshot-id":42,"type":"branch"}}})")
         .extract<Poco::JSON::Object::Ptr>();
+    EXPECT_THROW((void)catalog->removeSnapshotRef("namespace", "unauthorized_table", base_metadata, "probe"), DB::HTTPException);
     ASSERT_FALSE(catalog->removeSnapshotRef("namespace", "commit_table", base_metadata, "probe").isNull());
 
     std::string body;
@@ -1229,8 +1219,6 @@ TEST(RestCatalog, RemoveSnapshotRefAssertsTheCurrentSnapshot)
     EXPECT_EQ(update->getValue<std::string>("ref-name"), "probe");
 }
 
-/// The test catalog answers 409 when a commit asserts `main` at another snapshot.
-/// `removeSnapshotRef` must return null so the caller reloads metadata and retries.
 TEST(RestCatalog, RemoveSnapshotRefReturnsNullWhenTheAssertedSnapshotMoved)
 {
     RequestCounters counters;
