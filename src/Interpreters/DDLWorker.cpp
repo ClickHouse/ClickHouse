@@ -13,6 +13,7 @@
 #include <Interpreters/Cluster.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DDLWorker.h>
+#include <Interpreters/executeDDLQueryOnCluster.h>
 #include <Interpreters/getNamedCollectionsOfQuery.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/ZooKeeperLog.h>
@@ -612,6 +613,14 @@ bool DDLWorker::tryExecuteQuery(DDLTaskBase & task, const ZooKeeperPtr & zookeep
         /// Parallel replicas would send the `SELECT` of `CREATE ... AS SELECT` over the interserver secret, which a replay without a user cannot do.
         if (query_context->getClientInfo().initial_user.empty())
             query_context->setSetting("enable_parallel_replicas", Field{0});
+
+        /// The initiator refuses such a partition value when the entry does not carry the initiating user, but each host
+        /// decides by its own `distributed_ddl_use_initial_user_and_roles` whether to use it. The replicas of a `Replicated`
+        /// database execute only the entries that succeeded on the replica they were submitted to.
+        if (task.query && !query_context->getUserID() && !query_context->getClientInfo().is_replicated_database_internal)
+        {
+            rejectPartitionValuesWithoutInitiatorUser(*task.query);
+        }
 
         chassert(!query_context->getCurrentTransaction());
         if (query_context->getSettingsRef()[Setting::implicit_transaction])
