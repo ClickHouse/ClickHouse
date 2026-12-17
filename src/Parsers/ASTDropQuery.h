@@ -33,6 +33,10 @@ public:
     /// the owner. The rest of the query is still checked for the user of the context. Never parsed nor serialized.
     bool no_access_check{false};
 
+    /// Drop a database only if it has no tables, attached or detached, else throw `DATABASE_NOT_EMPTY`.
+    /// Set only by the server, for the cleanup of the AST fuzzer's copies. Never parsed nor serialized.
+    bool if_no_tables{false};
+
     /// For `TRUNCATE ALL TABLES` query
     bool has_all{false};
 

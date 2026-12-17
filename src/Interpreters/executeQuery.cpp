@@ -4267,6 +4267,8 @@ public:
             (exists(copy.original, context) ? kept : taken).push_back(std::move(copy));
         copies = std::move(kept);
         has_copies = !copies.empty();
+        /// Tables first: a database copy is dropped only when nothing is left in it.
+        std::stable_partition(taken.begin(), taken.end(), [](const FuzzedCopy & copy) { return !copy.copy.table.empty(); });
         return taken;
     }
 
@@ -4290,22 +4292,54 @@ static void forEachStatement(const ASTPtr & ast, const std::function<void(const 
         f(ast);
 }
 
-/// The copy and its original, when the statement creates one of the fuzzer's `<original>__fuzz_<N>` copies.
-static std::optional<std::pair<FuzzedObject, FuzzedObject>> getFuzzedCopyCreatedBy(const ASTPtr & ast, const ContextPtr & context)
+/// The object a non-temporary `CREATE` or `ATTACH` statement makes.
+static std::optional<FuzzedObject> getObjectCreatedBy(const ASTPtr & ast, const ContextPtr & context)
 {
     const auto * create = ast->as<ASTCreateQuery>();
     /// A temporary copy belongs to the fuzzed query's own session and goes with it.
     if (!create || create->isTemporary())
         return {};
-    const bool is_database = !create->table;
-    const String name = is_database ? create->getDatabase() : create->getTable();
-    const size_t pos = name.find("__fuzz_");
-    if (pos == String::npos || pos == 0)
+    if (!create->table)
+        return FuzzedObject{create->getDatabase(), "", UUIDHelpers::Nil, {}};
+    return FuzzedObject{create->database ? create->getDatabase() : context->getCurrentDatabase(), create->getTable(), UUIDHelpers::Nil, {}};
+}
+
+/// The fuzzer names the copies of an object `<name>__fuzz_<N>`, with the object's name cut at its first `__fuzz_`.
+static String getNameOfCopies(const FuzzedObject & object)
+{
+    const String & name = object.table.empty() ? object.database : object.table;
+    return name.substr(0, name.find("__fuzz_"));
+}
+
+/// The copy and its original, when the statement creates one of the fuzzer's copies of an object the seed creates.
+static std::optional<std::pair<FuzzedObject, FuzzedObject>> getFuzzedCopyCreatedBy(
+    const ASTPtr & ast, const std::vector<FuzzedObject> & seed_objects, const ContextPtr & context)
+{
+    auto copy = getObjectCreatedBy(ast, context);
+    if (!copy)
         return {};
-    if (is_database)
-        return std::pair{FuzzedObject{name, "", UUIDHelpers::Nil, {}}, FuzzedObject{name.substr(0, pos), "", UUIDHelpers::Nil, {}}};
-    const String database = create->database ? create->getDatabase() : context->getCurrentDatabase();
-    return std::pair{FuzzedObject{database, name, UUIDHelpers::Nil, {}}, FuzzedObject{database, name.substr(0, pos), UUIDHelpers::Nil, {}}};
+    const String & name = copy->table.empty() ? copy->database : copy->table;
+    const String name_of_copies = getNameOfCopies(*copy);
+    if (name_of_copies.empty() || name_of_copies.size() == name.size())
+        return {};
+
+    /// The seed's own name can contain `__fuzz_` too, so the name of the copy does not tell its original.
+    const FuzzedObject * original = nullptr;
+    size_t candidates = 0;
+    for (const auto & seed : seed_objects)
+    {
+        if (seed.table.empty() == copy->table.empty() && (seed.table.empty() || seed.database == copy->database)
+            && getNameOfCopies(seed) == name_of_copies)
+        {
+            original = &seed;
+            ++candidates;
+        }
+    }
+    if (candidates == 1)
+        return std::pair{std::move(*copy), *original};
+    FuzzedObject by_name = *copy;
+    (by_name.table.empty() ? by_name.database : by_name.table) = name_of_copies;
+    return std::pair{std::move(*copy), std::move(by_name)};
 }
 
 static void dropFuzzedCopiesOfDroppedOriginals(const ContextMutablePtr & context)
@@ -4343,6 +4377,8 @@ static void dropFuzzedCopiesOfDroppedOriginals(const ContextMutablePtr & context
             if (!copy.copy.table.empty())
                 drop->setTable(copy.copy.table);
             drop->is_dictionary = copy.is_dictionary;
+            /// Someone else may have created tables in a database copy: they are not the fuzzer's to drop.
+            drop->if_no_tables = copy.copy.table.empty();
             /// Checked under the DDL guard of the drop: a later object at the name is not dropped.
             drop->uuid = copy.copy.uuid;
             /// The copy was made by an internal `CREATE`, which needs no grant, so the user may have none on it.
@@ -4426,6 +4462,13 @@ static void executeASTFuzzerQueries(const ASTPtr & ast, const ContextMutablePtr 
     auto client_connected = context->getClientConnectedCallback();
 
     ASTPtr base_ast = ast;
+
+    std::vector<FuzzedObject> seed_objects;
+    forEachStatement(ast, [&](const ASTPtr & statement)
+    {
+        if (auto object = getObjectCreatedBy(statement, context))
+            seed_objects.push_back(std::move(*object));
+    });
 
     for (size_t i = 0; i < num_runs; ++i)
     {
@@ -4568,7 +4611,7 @@ static void executeASTFuzzerQueries(const ASTPtr & ast, const ContextMutablePtr 
         {
             forEachStatement(fuzzed_ast, [&](const ASTPtr & statement)
             {
-                auto copy = getFuzzedCopyCreatedBy(statement, context);
+                auto copy = getFuzzedCopyCreatedBy(statement, seed_objects, context);
                 if (copy && isNameFree(copy->first.database, copy->first.table, context))
                 {
                     const auto & create = statement->as<ASTCreateQuery &>();
