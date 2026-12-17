@@ -36,6 +36,10 @@ The target triple is `x86_64-w64-windows-gnu`, that is, mingw-w64 rather than MS
 - mingw-w64 is packaged by every Linux distribution and is freely redistributable, so unlike
   an MSVC-targeted build this needs nothing extracted from a Windows installation and no
   Microsoft licence.
+- The Rust code is built for `x86_64-pc-windows-gnullvm`, the mingw-w64 target of Rust whose
+  runtime is LLVM libunwind and compiler-rt rather than libgcc - the same one the C++ code
+  links. Cargo builds one static library, as on every other platform, and the Rust standard
+  library is compiled from its sources with it.
 
 Two details are worth knowing when reading the code:
 
@@ -65,6 +69,13 @@ install the `mingw-w64-common` and `mingw-w64-x86-64-dev` packages from a newer 
 way `ci/docker/binary-builder/Dockerfile` does - they are data-only packages that install
 cleanly anywhere - and point `-DMINGW_SYSROOT` at them if not at the default location.
 
+For the Rust code, add the target to the Rust toolchain that the build uses (see the
+[Build instructions](/resources/develop-contribute/build/build)):
+
+```bash
+rustup target add x86_64-pc-windows-gnullvm
+```
+
 ## Build ClickHouse {#build-clickhouse}
 
 ```bash
@@ -72,6 +83,12 @@ cd ClickHouse
 cmake -S . -B build-windows -G Ninja \
     -DCMAKE_TOOLCHAIN_FILE=$PWD/cmake/windows/toolchain-x86_64.cmake \
     -DENABLE_LIBRARIES=OFF \
+    -DENABLE_PARQUET=ON \
+    -DENABLE_AVRO=ON \
+    -DENABLE_BROTLI=ON \
+    -DENABLE_BZIP2=ON \
+    -DENABLE_RUST=ON \
+    -DENABLE_VORTEX=ON \
     -DENABLE_TESTS=OFF \
     -DENABLE_UTILS=OFF \
     -DENABLE_CLICKHOUSE_ALL=OFF
@@ -81,6 +98,9 @@ ninja -C build-windows clickhouse
 `ENABLE_LIBRARIES=OFF` is what keeps the optional third-party libraries - HDFS, the
 cloud storage SDKs and so on - out of the build. None of them has been looked at for
 Windows, and the client and local modes do not need them.
+
+The options after it switch a few of these libraries back on: the ones that the file formats
+need, and that do build for Windows. See [File formats](#file-formats).
 
 The resulting binaries are in the PE format and cannot be run on Linux. To test them without
 a Windows machine, use Wine - but note that an `x86_64` PE binary needs an `x86_64` host, or
@@ -136,9 +156,10 @@ What builds for Windows today:
 
 - the C++ runtime: libc++, libc++abi, LLVM libunwind (driving SEH on `x86_64`) and the
   compiler-rt builtins;
-- 116 third-party libraries, among them OpenSSL, Boost, zlib-ng, zstd, LZ4, re2, Abseil,
-  cctz, c-ares and Snappy;
+- more than 120 third-party libraries, among them OpenSSL, Boost, zlib-ng, zstd, LZ4, re2, Abseil,
+  cctz, c-ares, Snappy, Brotli, bzip2, FlatBuffers and Avro;
 - all of Poco - Foundation, Net, XML, JSON, Util and NetSSL;
+- the Rust workspace, with the one member that the build switches on, Vortex;
 - every library under `src`, and `programs`, which link into a native PE `clickhouse.exe`.
 
 `clickhouse-windows-ported`, defined in `cmake/windows/ported_targets.cmake`, is the first two
@@ -159,8 +180,34 @@ Not built for Windows, and why:
 | `libxml2` | Wants `iconv.h`, and its `off_t` use assumes LP64. Only reached through libhdfs3 and the Azure SDK. |
 | `libarchive` | Its `config.h` in `contrib/libarchive-cmake` describes a POSIX host. Until one exists for Windows, `clickhouse-local` there cannot read archives. |
 | `jemalloc` | Builds, but its `pages_map` cannot honour our `MADV_DONTNEED`-based purging. A client does not need a custom allocator. |
-| Keeper, the JIT, the DWARF parser, `libfiu`, `liburing`, `numactl`, Rust | Server-side, Linux-specific, or no Windows target in the CI image. See `cmake/target.cmake`. |
+| Keeper, the JIT, the DWARF parser, `libfiu`, `liburing`, `numactl` | Server-side or Linux-specific. See `cmake/target.cmake`. |
 | `Poco::Net::NetworkInterface`, `MulticastSocket` | Upstream's Windows implementation needs members our Poco fork removed along with the rest of its Windows support. Nothing in ClickHouse uses either. |
+
+### File formats {#file-formats}
+
+The formats that ClickHouse implements without third-party code - `CSV`, `JSONEachRow`,
+`Native`, `ORC` and the rest - are always built. The ones below need a library or generated
+code, which `ENABLE_LIBRARIES=OFF` leaves out, so the build switches them on by name:
+
+| Option | What it adds |
+|---|---|
+| `ENABLE_PARQUET` | `Parquet`, `ParquetMetadata`, `Arrow` and `ArrowStream`. The readers and writers are in ClickHouse; the option adds the structures generated from `parquet.thrift`, the FlatBuffers bindings of the Arrow IPC metadata, and `flatc`, which generates them and is built for the host by the nested native build. |
+| `ENABLE_AVRO` | `Avro` and `AvroConfluent`, on the C++ library of Avro. |
+| `ENABLE_BROTLI`, `ENABLE_BZIP2` | The Brotli compression of Parquet and the `bzip2` codec of Avro, as well as these two compression methods for files. |
+| `ENABLE_RUST`, `ENABLE_VORTEX` | `Vortex`, on the Rust crates of Vortex. `ENABLE_RUST` alone builds no Rust code: every member of the Rust workspace has an option of its own, and Vortex is the only one that is switched on for Windows. |
+
+CI writes a file in each of these formats, with every compression method of Parquet and every
+codec of Avro, and reads it back, and reads files that other implementations wrote (see
+[CI](#ci)).
+
+The sources under `src` that depend on these formats are compiled with them, among them the
+table engines and the catalogs of the data lakes, such as Iceberg and Paimon. This code
+compiles and links for Windows, and none of it has been run there.
+
+An object key, a URL and a path in Keeper are not paths of the file system, even when the code
+assembles them with `std::filesystem::path`: on Windows `operator/` appends a backslash. Such
+a path has to be read back with `pathToGenericString` (see `base/base/pathToString.h`), or,
+for Keeper, built with `zkutil::joinZooKeeperPath`.
 
 ## Remaining work {#remaining-work}
 
@@ -323,6 +370,12 @@ not ASCII, restores both, and then looks for the backups on the host under their
 The last part is the point: a name that enters `std::filesystem::path` through the active code
 page instead of `pathFromString` is still restored correctly, because both directions are
 mangled the same way, but the backup lands in a directory with a different name.
+
+The step checks the [file formats](#file-formats) that need third-party code as well.
+`clickhouse.exe local` writes the same rows in `Parquet`, `ORC`, `Arrow`, `ArrowStream`, `Avro` and
+`Vortex`, then with every compression method of Parquet and every codec of Avro, reads each file back
+and compares a checksum of the rows. It also reads files of the functional tests that
+other implementations of Parquet and Avro wrote.
 
 The C runtime's `main` decodes the command line through the active code page, so `main` in
 `programs/main.cpp` rebuilds `argv` from `GetCommandLineW` as UTF-8 before anything reads it.
