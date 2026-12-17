@@ -10,6 +10,12 @@ TTL is back: 1
 (DROP COLUMN x)	1	
 (MATERIALIZE TTL)	1	
 (UPDATE v = 1 WHERE 1)	1	
+TTL re-added, ALTER of one partition:
+TTL is back: 1
+200	200
+(CLEAR COLUMN x IN PARTITION ID \'1\')	1	
+(MATERIALIZE TTL)	1	
+(UPDATE v = 1 WHERE 1)	1	
 lagging replica:
 held replica tried to mutate the part: 1
 mutation done on both replicas: 1

@@ -217,10 +217,10 @@ ReplicatedMergeMutateTaskBase::PrepareResult MutateFromLogEntryTask::prepare()
 
     /// `MutateTask` drops `MATERIALIZE TTL` when the table has no TTL. If this replica has not applied the `ALTER` that
     /// added one yet, fetch the part from a replica that has, or wait.
-    /// No wait when an `ALTER` created after the mutation is applied here: the TTL was removed after the mutation.
+    /// No wait when an `ALTER` created after the `MATERIALIZE TTL` is applied here: the TTL was removed after the mutation.
     if (!metadata_snapshot->hasAnyTTL()
         && std::ranges::any_of(*commands, [](const MutationCommand & command) { return command.type == MutationCommand::MATERIALIZE_TTL; })
-        && !storage.queue.hasAlterMutationAppliedSince(mutation_ids.back(), metadata_snapshot->getMetadataVersion())
+        && !storage.queue.hasAlterMutationAppliedSinceMaterializeTTL(mutation_ids, metadata_snapshot->getMetadataVersion())
         && storage.hasAnyTTLInZooKeeper())
     {
         LOG_DEBUG(log, "Not mutating part {} on this replica yet: the table has no TTL here, but has one in ZooKeeper", entry.new_part_name);

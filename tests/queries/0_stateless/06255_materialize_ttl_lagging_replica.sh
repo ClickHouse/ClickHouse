@@ -2,6 +2,7 @@
 # Tags: zookeeper, no-parallel, no-shared-merge-tree, no-replicated-database, no-fasttest
 # Tag no-parallel: replicated_queue_fail_next_entry is a server-global ONCE failpoint, so a
 #                  concurrent test would consume it instead of our ALTER_METADATA
+#                  rmt_merge_selecting_task_no_free_threads stops the mutation assignment of every table
 # Tag no-shared-merge-tree: tests ReplicatedMergeTree queue behaviour with failpoints
 # Tag no-replicated-database: the test drives ALTER_METADATA on individual replicas
 
@@ -13,9 +14,10 @@ set -e
 
 function restore_failpoints()
 {
-    # Unconditionally: nothing above guarantees the ONCE failpoint was consumed, and a fail point
+    # Unconditionally: nothing above guarantees the ONCE failpoint was consumed or the REGULAR one disabled, and a fail point
     # left armed is server-global state that fires in whatever test runs next.
     $CLICKHOUSE_CLIENT -q "system disable failpoint replicated_queue_fail_next_entry" ||:
+    $CLICKHOUSE_CLIENT -q "system disable failpoint rmt_merge_selecting_task_no_free_threads" ||:
 
     if [ -z "${held_replica:-}" ]; then
         return
@@ -107,6 +109,76 @@ $CLICKHOUSE_CLIENT -m -q "
     select command, is_done, latest_fail_reason from system.mutations
     where database = currentDatabase() and table = 't_readd' order by command;
     drop table t_readd;
+"
+
+echo 'TTL re-added, ALTER of one partition:'
+
+# An ALTER of one partition is not in the mutations of the other partition, so there the MATERIALIZE TTL and a
+# later UPDATE are mutated in one go, across the unfinished ALTER.
+# The failpoint keeps the mutations unassigned (as when the pool has no free threads) until both are queued.
+$CLICKHOUSE_CLIENT -m --insert_keeper_fault_injection_probability=0 -q "
+    drop table if exists t_readd_part;
+    create table t_readd_part (p UInt8, k UInt32, d DateTime('UTC'), v UInt8, x UInt8)
+        engine = ReplicatedMergeTree('/clickhouse/tables/{database}/t_readd_part', 'r1') partition by p order by k ttl d + interval 1 day;
+    system stop merges t_readd_part;
+    insert into t_readd_part select 1 + number % 2, number, toDateTime('2100-01-01 00:00:00', 'UTC'), 0, 0 from numbers(200);
+
+    system enable failpoint rmt_merge_selecting_task_no_free_threads;
+    alter table t_readd_part materialize ttl settings mutations_sync = 0;
+    alter table t_readd_part remove ttl settings alter_sync = 2;
+"
+
+metadata_version=$($CLICKHOUSE_CLIENT -q "select metadata_version from system.tables where database = currentDatabase() and name = 't_readd_part'")
+$CLICKHOUSE_CLIENT -q "alter table t_readd_part clear column x in partition 1 settings alter_sync = 0"
+
+# The next ALTER is refused until the metadata of CLEAR COLUMN is applied here.
+new_metadata_version=$metadata_version
+for ((i = 0; i < 300; ++i)); do
+    new_metadata_version=$($CLICKHOUSE_CLIENT -q "select metadata_version from system.tables where database = currentDatabase() and name = 't_readd_part'")
+    if [[ $new_metadata_version -gt $metadata_version ]]; then
+        break
+    fi
+    sleep 0.1
+done
+if [[ $new_metadata_version -le $metadata_version ]]; then
+    echo "CLEAR COLUMN x was not applied to the table metadata" >&2 && exit 1
+fi
+
+$CLICKHOUSE_CLIENT -m -q "
+    alter table t_readd_part update v = 1 where 1 settings mutations_sync = 0;
+    alter table t_readd_part modify ttl d + interval 1 day settings alter_sync = 0, materialize_ttl_after_modify = 0;
+    system disable failpoint rmt_merge_selecting_task_no_free_threads;
+    system start merges t_readd_part;
+"
+
+not_done=1
+for ((i = 0; i < 1200; ++i)); do
+    not_done=$($CLICKHOUSE_CLIENT -q "select countIf(not is_done) from system.mutations where database = currentDatabase() and table = 't_readd_part'")
+    if [[ $not_done -eq 0 ]]; then
+        break
+    fi
+    sleep 0.1
+done
+if [[ $not_done -ne 0 ]]; then
+    echo "The mutations of t_readd_part did not finish" >&2 && exit 1
+fi
+
+has_ttl=0
+for ((i = 0; i < 300; ++i)); do
+    has_ttl=$($CLICKHOUSE_CLIENT -q "select position(create_table_query, 'TTL') > 0 from system.tables where database = currentDatabase() and name = 't_readd_part'")
+    if [[ $has_ttl -eq 1 ]]; then
+        break
+    fi
+    sleep 0.1
+done
+echo -n 'TTL is back: '
+echo "$has_ttl"
+
+$CLICKHOUSE_CLIENT -m -q "
+    select count(), sum(v) from t_readd_part;
+    select command, is_done, latest_fail_reason from system.mutations
+    where database = currentDatabase() and table = 't_readd_part' order by command;
+    drop table t_readd_part;
 "
 
 echo 'lagging replica:'
