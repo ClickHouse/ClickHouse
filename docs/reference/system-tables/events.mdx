@@ -3512,6 +3512,10 @@ Number of single `String` join keys of 16 bytes or more that hash joins inserted
 
 Number of single `String` join keys of up to 15 bytes that hash joins inserted inline into their hash tables (see `enable_packed_string_keys_in_hash_join`). A join with `OR` inserts a key for each condition. A row is counted again when it is inserted again: after a `grace_hash` join splits its buckets, or after a spilling join switches to `grace_hash`.
 
+### JoinProbeAmacRows {#joinprobeamacrows}
+
+Number of hash join probe rows processed by AMAC, including skipped rows (see `enable_amac_in_hash_join`).
+
 ### JoinProbeTableRowCount {#joinprobetablerowcount}
 
 Total number of rows in the probe table for a JOIN operation.
@@ -6402,7 +6406,7 @@ Number of times the number of rows is found in schema cache during count from fi
 
 ### SchemaInferenceCacheNumRowsMisses {#schemainferencecachenumrowsmisses}
 
-Number of times the requested source is in cache but the number of rows is not in cache while count from files
+Number of times the requested source is in cache but the number of rows is not in cache or was counted with other column names while count from files
 
 ### SchemaInferenceCacheSchemaHits {#schemainferencecacheschemahits}
 
@@ -6816,6 +6820,10 @@ Number of times shared data parts lock has been acquired for MergeTree tables
 
 Total time spent waiting for shared data parts lock in MergeTree tables
 
+### SharedStorageSnapshotReused {#sharedstoragesnapshotreused}
+
+Number of times a MergeTree table got the storage snapshot that the query had already taken for it, see `enable_shared_storage_snapshot_in_query`.
+
 ### ShortCircuitArgumentsReordered {#shortcircuitargumentsreordered}
 
 Number of blocks on which the `and` or `or` function evaluated its arguments in an order different from the order in the query: a cheap argument before a heavy one, or according to the statistics collected on the previous blocks (setting `short_circuit_function_evaluation_reorder_arguments`). The reordering of the AND chain atoms in `WHERE` / `HAVING`, which is decided once when `FilterStep` builds its pipeline, is not counted.
@@ -7170,11 +7178,11 @@ How many times a streaming exchange source told its sender to stop before the st
 
 ### StreamingExchangePacketsReceived {#streamingexchangepacketsreceived}
 
-Data packets read from streaming exchanges, one per chunk plus one end-of-stream packet per stream.
+Data packets read from streaming exchanges, one or more per chunk plus one end-of-stream packet per stream.
 
 ### StreamingExchangePacketsSent {#streamingexchangepacketssent}
 
-Data packets written whole to the sockets of streaming exchanges, one per chunk plus one end-of-stream packet per stream. Packets that leave in one buffer are counted when the last of them is written whole; the packets of a buffer that is not written whole, because the receiver needed no more data, are not counted.
+Data packets written whole to the sockets of streaming exchanges, one or more per chunk plus one end-of-stream packet per stream. Packets that leave in one buffer are counted when the last of them is written whole; the packets of a buffer that is not written whole, because the receiver needed no more data, are not counted.
 
 ### StreamingExchangeReceiveBytes {#streamingexchangereceivebytes}
 
