@@ -259,6 +259,9 @@ private:
             /// by them (see `InsertQuery::kept_client_identity`). Its `normalized_query_hash` selects the bucket of
             /// `quota` as well.
             QuotaClientIdentity client_identity;
+            /// Whether the query that submitted the insert waits for the flush (`wait_for_async_insert = 1`), and so
+            /// fails itself, and counts the error in its quota, if the flush fails.
+            bool client_waits = false;
 
             Entry(
                 DataChunk && chunk_,

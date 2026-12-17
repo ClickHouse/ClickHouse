@@ -43,6 +43,7 @@
 #include <Interpreters/misc.h>
 #include <Parsers/ASTInsertQuery.h>
 #include <Parsers/ASTFunction.h>
+#include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTTablesInSelectQuery.h>
 #include <Parsers/queryNormalization.h>
@@ -104,6 +105,7 @@ namespace FailPoints
 
 namespace Setting
 {
+    extern const SettingsBool wait_for_async_insert;
     extern const SettingsUInt64 allow_experimental_parallel_reading_from_replicas;
     extern const SettingsDouble async_insert_busy_timeout_decrease_rate;
     extern const SettingsDouble async_insert_busy_timeout_increase_rate;
@@ -803,12 +805,21 @@ bool viewQueryReadsTables(const IAST & query, const StorageID & source, const St
     /// A table identifier outside a table expression, e.g. the right operand of `IN` with the default database added.
     if (query.as<ASTTableIdentifier>())
         return true;
-    /// The right operand of `IN` that names a table (`x IN t`, `x IN db.t`) is a plain identifier.
     if (const auto * function = query.as<ASTFunction>())
     {
+        /// The right operand of `IN` that names a table (`x IN t`, `x IN db.t`) is a plain identifier.
         if (functionIsInOrGlobalInOperator(function->name) && function->arguments && function->arguments->children.size() == 2
             && function->arguments->children[1]->as<ASTIdentifier>())
             return true;
+        /// `dictGetKeys` scans the dictionary with a pipeline whose reads are charged to the quota.
+        if (function->name == "dictGetKeys")
+            return true;
+        /// A user-defined SQL function reads whatever its body reads.
+        if (auto definition = UserDefinedSQLFunctionFactory::instance().tryGet(function->name))
+        {
+            if (viewQueryReadsTables(*definition, source, default_database))
+                return true;
+        }
     }
 
     for (const auto & child : query.children)
@@ -1118,6 +1129,7 @@ AsynchronousInsertQueue::PushResult AsynchronousInsertQueue::pushDataChunk(
     /// runs in a context of its own, without a quota, and with the client identity only of what its entries have in
     /// common, so the quota object and the identity of the client (which selects its bucket) are kept.
     entry->quota = query_context->getQuota();
+    entry->client_waits = query_context->getSettingsRef()[Setting::wait_for_async_insert];
 
     const auto & client_info = query_context->getClientInfo();
     entry->client_identity.quota_key = client_info.quota_key;
@@ -2451,7 +2463,9 @@ void AsynchronousInsertQueue::chargeFlushToQuotas(
     {
         for (const auto & entry : data.entries)
         {
-            if (entry->hasQuota())
+            /// A client that waits for the flush (`wait_for_async_insert = 1`) gets its exception, and its query
+            /// counts the error itself.
+            if (entry->hasQuota() && !entry->client_waits)
                 entry->quota->usedForQuery(entry->client_identity.normalized_query_hash, QuotaType::ERRORS, 1, /* check_exceeded = */ false);
         }
     }
