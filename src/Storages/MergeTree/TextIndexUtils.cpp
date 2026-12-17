@@ -5,7 +5,6 @@
 #include <Common/CurrentThread.h>
 #include <Common/FailPoint.h>
 #include <Common/ProfileEvents.h>
-#include <Common/Stopwatch.h>
 #include <Common/ThreadStatus.h>
 #include <Common/iota.h>
 #include <Common/typeid_cast.h>
@@ -149,7 +148,6 @@ BuildTextIndexTransform::BuildTextIndexTransform(
     , storage_settings(std::move(storage_settings_))
     , segment_numbers(indexes.size(), 0)
     , estimated_allocated_bytes(indexes.size(), 0)
-    , write_stats(indexes.size())
     , max_processed_tokens((*storage_settings)[MergeTreeSetting::text_index_max_processed_tokens_before_flush])
     , max_allocated_bytes((*storage_settings)[MergeTreeSetting::text_index_max_memory_usage_before_flush])
 {
@@ -185,7 +183,6 @@ void BuildTextIndexTransform::aggregate(const Block & block)
 
     for (size_t i = 0; i < indexes.size(); ++i)
     {
-        Stopwatch watch;
         size_t pos = 0;
         auto & aggregator_text = typeid_cast<MergeTreeIndexAggregatorText &>(*aggregators[i]);
         const auto memory_usage_before_update = getCurrentThreadMemoryUsage();
@@ -197,9 +194,6 @@ void BuildTextIndexTransform::aggregate(const Block & block)
 
         if (aggregator_text.getNumProcessedTokens() > max_processed_tokens || estimated_allocated_bytes[i] > max_allocated_bytes)
             writeTemporarySegment(i);
-
-        write_stats[i].rows += block.rows();
-        write_stats[i].build_us += watch.elapsedMicroseconds();
     }
 }
 
@@ -208,20 +202,8 @@ void BuildTextIndexTransform::finalize()
     for (size_t i = 0; i < indexes.size(); ++i)
     {
         if (!aggregators[i]->empty())
-        {
-            Stopwatch watch;
             writeTemporarySegment(i);
-            write_stats[i].build_us += watch.elapsedMicroseconds();
-        }
     }
-}
-
-DataSkippingIndexWriteStatsByName BuildTextIndexTransform::getWriteStats() const
-{
-    DataSkippingIndexWriteStatsByName result;
-    for (size_t i = 0; i < indexes.size(); ++i)
-        result[indexes[i]->index.name].add(write_stats[i]);
-    return result;
 }
 
 std::vector<TextIndexSegment> BuildTextIndexTransform::getSegments(const String & index_name, size_t part_idx) const
@@ -265,10 +247,7 @@ void BuildTextIndexTransform::writeTemporarySegment(size_t i)
     granule->serializeBinaryWithMultipleStreams(streams);
 
     for (auto & stream : streams_holders)
-    {
         stream->finalize();
-        write_stats[i].temporary_bytes += stream->plain_hashing.count() + stream->marks_hashing.count();
-    }
 
     ProfileEvents::increment(ProfileEvents::TextIndexTemporarySegmentsWritten);
 }
@@ -1332,23 +1311,6 @@ bool MergeTextIndexesTask::isNewToken(const TokenSortCursor & cursor) const
 
 bool MergeTextIndexesTask::executeStep()
 {
-    Stopwatch watch;
-    bool has_more_steps = executeStepImpl();
-    elapsed_us += watch.elapsedMicroseconds();
-
-    if (!has_more_steps)
-    {
-        /// Without merged part offsets the segments were built from the rows of the new part.
-        new_data_part->addSkipIndexWriteStats(index_ptr->index.name, DataSkippingIndexWriteStats{
-            .mode = merged_part_offsets ? DataSkippingIndexWriteStats::Mode::Merged : DataSkippingIndexWriteStats::Mode::Calculated,
-            .merge_us = elapsed_us});
-    }
-
-    return has_more_steps;
-}
-
-bool MergeTextIndexesTask::executeStepImpl()
-{
     if (!is_initialized)
     {
         is_initialized = true;
@@ -1498,7 +1460,11 @@ size_t estimatePostingListBufferSize(const TokenPostingsInfo & token_info)
     constexpr size_t min_buffer_size = 16 * 1024;
     size_t largest_segment_bytes = 0;
 
-    if (num_segments == 1)
+    if (num_segments == 1 && token_info.postings_end != 0)
+    {
+        largest_segment_bytes = token_info.postings_end - token_info.offsets.front();
+    }
+    else if (num_segments == 1)
     {
         /// A single segment holds the whole list.
         /// Its row-id deltas are bit-packed to the bit width of the gaps:
@@ -1639,6 +1605,37 @@ std::unique_ptr<MergeTreeReaderStream> makeTextIndexInputStream(
         extension,
         data_part_storage->getFileSize(*actual_stream_name + extension),
         makeTextIndexReaderSettings(reader_settings, substream.type, expected_buffer_size, use_page_cache_lookahead));
+}
+
+std::unique_ptr<MergeTreeReaderStream> makeTextIndexPostingsStream(
+    const IMergeTreeDataPartInfoForReader & data_part_info,
+    const String & index_file_name,
+    const MergeTreeIndexSubstream & substream,
+    const MergeTreeReaderSettings & reader_settings,
+    const TokenPostingsInfo & token_info)
+{
+    /// use_page_cache_lookahead: the seeks can skip segments.
+    auto stream = makeTextIndexInputStream(
+        data_part_info,
+        index_file_name,
+        substream,
+        reader_settings,
+        estimatePostingListBufferSize(token_info),
+        /*use_page_cache_lookahead=*/ false);
+
+    if (token_info.postings_end == 0)
+        return stream;
+
+    if (token_info.postings_end > stream->getFileSize())
+    {
+        throw Exception(ErrorCodes::CORRUPTED_DATA,
+            "Corrupted data in text index: posting list at offset {} is followed by one at offset {} outside the {}-byte file",
+            token_info.offsets.front(), token_info.postings_end, stream->getFileSize());
+    }
+
+    /// A remote read requests only the posting list, so its connection is reused.
+    stream->getDataBuffer()->setReadUntilPosition(token_info.postings_end);
+    return stream;
 }
 
 }

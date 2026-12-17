@@ -63,6 +63,9 @@ MergeTreeReaderTextIndex::MergeTreeReaderTextIndex(
     , index_read_task(std::move(index_read_task_))
     , can_read_incomplete_granules(main_reader_->canReadIncompleteGranules())
     , condition_text(std::dynamic_pointer_cast<MergeTreeIndexConditionText>(index_read_task.index.condition_template->generateUnsubstituted()))
+    , main_uncompressed_cache(main_reader_->uncompressed_cache)
+    , main_columns_cache(main_reader_->columns_cache)
+    , main_mark_cache(main_reader_->mark_cache)
     , resolved_searches(columns_.size())
     , phrase_streams(columns_.size())
     , phrase_chunks(columns_.size())
@@ -112,8 +115,6 @@ MergeTreeReaderTextIndex::MergeTreeReaderTextIndex(
 
     if (index_granule_)
         setIndexGranule(std::move(index_granule_));
-
-    initializeFallbackReader(main_reader_);
 }
 
 void MergeTreeReaderTextIndex::setIndexGranule(MergeTreeIndexGranulePtr index_granule)
@@ -132,8 +133,13 @@ void MergeTreeReaderTextIndex::setIndexGranule(MergeTreeIndexGranulePtr index_gr
     postings_serialization = PostingsSerialization(std::move(postings_codec), granule->getSerializationVersion());
 }
 
-void MergeTreeReaderTextIndex::initializeFallbackReader(const IMergeTreeReader * main_reader)
+void MergeTreeReaderTextIndex::initializeFallbackReader()
 {
+    if (fallback_initialized)
+        return;
+
+    fallback_initialized = true;
+
     /// Check if any virtual column may need a fallback path:
     /// - Pattern queries (LIKE): fallback when dictionary scan is abandoned.
     /// - Phrase queries (hasPhrase with Exact mode): fallback when estimated cardinality is too high
@@ -203,23 +209,29 @@ void MergeTreeReaderTextIndex::initializeFallbackReader(const IMergeTreeReader *
         /// columns of the read task. Writing them to the cache would therefore write bytes no
         /// budget accounted for, so the fallback reader only reads from the cache (entries an
         /// ordinary reader of the same columns put there) and never writes to it.
-        auto fallback_settings = main_reader->settings;
+        auto fallback_settings = settings;
         fallback_settings.enable_columns_cache_writes = false;
 
         fallback_reader = createMergeTreeReader(
-            main_reader->data_part_info_for_read,
+            data_part_info_for_read,
             fallback_columns_list,
-            main_reader->storage_snapshot,
-            main_reader->storage_settings,
-            main_reader->all_mark_ranges,
+            storage_snapshot,
+            storage_settings,
+            all_mark_ranges,
             /*virtual_fields=*/{},
-            main_reader->uncompressed_cache,
-            main_reader->columns_cache,
-            main_reader->mark_cache,
+            main_uncompressed_cache,
+            main_columns_cache,
+            main_mark_cache,
             /*deserialization_prefixes_cache=*/nullptr,
             fallback_settings,
             /*avg_value_size_hints=*/{},
             /*profile_callback=*/{});
+
+        /// Pass on what this reader was given before the fallback reader existed.
+        if (read_request_map)
+            fallback_reader->updateReadRequestMap(read_request_map);
+        if (read_ranges_registry)
+            fallback_reader->setReadRangesRegistry(read_ranges_registry);
     }
 }
 
@@ -340,6 +352,7 @@ void MergeTreeReaderTextIndex::classifyVirtualColumns()
             }
             else
             {
+                initializeFallbackReader();
                 if (!fallback_reader || !fallback_expressions.contains(column.name))
                 {
                     throw Exception(ErrorCodes::LOGICAL_ERROR,
@@ -359,6 +372,7 @@ void MergeTreeReaderTextIndex::classifyVirtualColumns()
             }
             else
             {
+                initializeFallbackReader();
                 if (!fallback_reader || !fallback_expressions.contains(column.name))
                 {
                     throw Exception(ErrorCodes::LOGICAL_ERROR,
@@ -371,8 +385,7 @@ void MergeTreeReaderTextIndex::classifyVirtualColumns()
         }
         else if (
             search_query->getSearchMode() == TextSearchMode::Phrase
-            && search_query->getDirectReadMode() == TextIndexDirectReadMode::Exact
-            && fallback_reader && fallback_expressions.contains(column.name))
+            && search_query->getDirectReadMode() == TextIndexDirectReadMode::Exact)
         {
             /// For phrase queries with positions, check selectivity before reading positional data.
             /// Reading large position lists for common phrases is slower than evaluating `hasPhrase`
@@ -396,8 +409,12 @@ void MergeTreeReaderTextIndex::classifyVirtualColumns()
                 log_cardinality -= static_cast<double>(search_query->getTokens().size() - 1) * std::log(static_cast<double>(num_rows_in_part));
                 if (std::exp(log_cardinality) > static_cast<double>(num_rows_in_part) * selectivity_threshold)
                 {
-                    use_fallback[i] = true;
-                    ProfileEvents::increment(ProfileEvents::TextIndexPhraseFallbacks);
+                    initializeFallbackReader();
+                    if (fallback_reader && fallback_expressions.contains(column.name))
+                    {
+                        use_fallback[i] = true;
+                        ProfileEvents::increment(ProfileEvents::TextIndexPhraseFallbacks);
+                    }
                 }
             }
         }
@@ -416,11 +433,11 @@ PostingListCursorPtr MergeTreeReaderTextIndex::makeLazyCursor(std::string_view t
         granule->getIndexIdForCaches());
 }
 
-void MergeTreeReaderTextIndex::initializePositionsStream()
+void MergeTreeReaderTextIndex::initializePositionsFile()
 {
     const auto & index = *index_read_task.index.index;
     auto index_format = index.getDeserializedFormat(*getDataPart(), index.getFileName());
-    positions_stream = makeTextIndexPositionsStream(index, index_format, *data_part_info_for_read, settings);
+    positions_file = TextIndexPositionsFile::find(index, index_format, *data_part_info_for_read, settings);
 }
 
 size_t MergeTreeReaderTextIndex::readRows(
@@ -481,7 +498,7 @@ size_t MergeTreeReaderTextIndex::readRows(
 
         is_initialized = true;
         classifyVirtualColumns();
-        initializePositionsStream();
+        initializePositionsFile();
     }
 
     const bool any_use_fallback = !use_fallback.empty() && std::ranges::any_of(use_fallback, [](bool b) { return b; });
@@ -615,15 +632,12 @@ void MergeTreeReaderTextIndex::createEmptyColumns(MutableColumns & columns, size
 
 std::unique_ptr<MergeTreeReaderStream> MergeTreeReaderTextIndex::makePostingsStream(const TokenPostingsInfo & token_info) const
 {
-    /// use_page_cache_lookahead: a cursor can skip segments forward (`getPostingsStream`),
-    /// and a whole-list read drops the stream at the end of the list (`readAllPostingsForToken`).
-    return makeTextIndexInputStream(
+    return makeTextIndexPostingsStream(
         *data_part_info_for_read,
         index_read_task.index.index->getFileName(),
         index_read_task.index.index->getSubstreams()[2],
         settings,
-        estimatePostingListBufferSize(token_info),
-        /*use_page_cache_lookahead=*/ false);
+        token_info);
 }
 
 MergeTreeReaderStream & MergeTreeReaderTextIndex::getPostingsStream(std::string_view token, const TokenPostingsInfo & token_info)
@@ -954,7 +968,7 @@ TextIndexPhraseStream & MergeTreeReaderTextIndex::getPhraseStream(size_t column_
             .make_postings_stream = [this](const TokenPostingsInfo & token_info) { return makePostingsStream(token_info); },
             .postings_serialization = *postings_serialization,
             .postings_cache = condition_text->postingsCache().get(),
-            .positions_stream = *positions_stream,
+            .positions_file = *positions_file,
         };
         stream = TextIndexPhraseStream::create(*search_queries[column_idx], sources);
     }
@@ -968,7 +982,7 @@ void MergeTreeReaderTextIndex::applyPostingsPhrase(IColumn & column, size_t colu
     column_data.resize_fill(column_offset + num_rows, 0);
 
     const auto & search_query = *search_queries[column_idx];
-    if (!positions_stream || search_query.getPhraseTokens().empty())
+    if (!positions_file || search_query.getPhraseTokens().empty())
         return;
 
     if (granule->getAnalyzer().getQueryBuilder(search_query).is_failed)
