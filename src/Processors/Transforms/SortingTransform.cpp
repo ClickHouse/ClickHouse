@@ -175,6 +175,8 @@ Chunk MergeSorter::read()
         /// No group can hold more rows than the whole input.
         if (mode == Mode::LimitGroupRows && group_limit < total_input_rows)
             return mergeBatchImpl<Mode::LimitGroupRows>(queue);
+        if (mode == Mode::WithTies && limit)
+            return mergeBatchImpl<Mode::WithTies>(queue);
         return mergeBatchImpl<Mode::PreserveRows>(queue);
     });
 
@@ -334,7 +336,28 @@ Chunk MergeSorter::mergeBatchImpl(TSortingQueue & queue)
             }
 
             rows_to_insert = batch_size - skipped_rows;
-            if (limit && rows_to_insert >= limit - total_merged_rows)
+            if constexpr (merge_mode == Mode::WithTies)
+            {
+                size_t rows = 0;
+                if (!last_key_cursor && rows_to_insert >= limit - total_merged_rows)
+                {
+                    rows = limit - total_merged_rows;
+                    last_key_cursor = current.impl;
+                    last_key_row = first_row + rows - 1;
+                }
+
+                /// past the limit, only the rows with the key of the last row within it are taken
+                if (last_key_cursor)
+                {
+                    using Cursor = std::decay_t<decltype(current)>;
+                    const Cursor last_key(last_key_cursor);
+                    while (rows < batch_size && !current.template greaterAt<false>(last_key, first_row + rows, last_key_row))
+                        ++rows;
+                    limit_reached = rows < batch_size;
+                    rows_to_insert = batch_size = rows;
+                }
+            }
+            else if (limit && rows_to_insert >= limit - total_merged_rows)
             {
                 rows_to_insert = limit - total_merged_rows;
                 batch_size = rows_to_insert + skipped_rows;
