@@ -616,9 +616,6 @@ You can run these Spark SQL statements from any API: Java, Scala, PySpark, or th
 The TableProvider API is a format-based access pattern: you name the `clickhouse` format and pass the connection
 details as options on each read or write, without registering a catalog.
 
-After the read and write examples, the TableProvider examples on this page are in Python. The Scala and Java calls
-take the same options and differ only in syntax, as shown here.
-
 ### Read data {#format-based-read}
 
 <Tabs>
@@ -1042,7 +1039,13 @@ spark.conf().set("spark.clickhouse.write.format", "arrow");
 </Tab>
 </Tabs>
 
-A **per-operation option** (TableProvider API only) overrides the global value:
+A **per-operation option** overrides the global value. The TableProvider API takes it with `.option()`, as below, and
+so does the Catalog API (`spark.read.option(...).table(...)`, `df.writeTo(...).option(...)`). Some configurations are
+read only from the session and ignore a per-operation option: `spark.clickhouse.read.settings`,
+`spark.clickhouse.read.jsonAs`, `spark.clickhouse.read.fixedStringAs`, `spark.clickhouse.read.pushdown.topN`,
+`spark.clickhouse.read.distributed.convertLocal`, `spark.clickhouse.write.repartitionNum`,
+`spark.clickhouse.ignoreUnsupportedTransform` and `spark.clickhouse.useNullableQuerySchema`.
+
 
 <Tabs>
 <Tab title="Python">
@@ -1591,6 +1594,12 @@ CREATE TABLE flexible_data (
 ) ENGINE = MergeTree() ORDER BY id
 ```
 
+<Note>
+When a `Variant` lists both `String` and `JSON`, ClickHouse stores JSON objects as the `String` variant by default,
+because its `input_format_json_read_objects_as_strings` setting defaults to `1`. To store them as `JSON`, write with
+the `json` format and turn the setting off, as shown in [Write format support](#write-format-support).
+</Note>
+
 #### JSON type hints {#json-type-hints}
 
 Since 0.10.1, the `clickhouse.column.<name>.json_hints` property adds type hints to the `JSON` type of a column: typed
@@ -1750,8 +1759,12 @@ variant_df = df.select(
     parse_json("json_string").alias("data")
 )
 
-# Create the table with a JSON column and write to it
-variant_df.writeTo("clickhouse.default.user_data").create()
+# Create the table with a JSON column and write to it.
+# The id column inferred from Python is nullable, so allow a nullable sorting key.
+(variant_df.writeTo("clickhouse.default.user_data")
+    .tableProperty("order_by", "id")
+    .tableProperty("settings.allow_nullable_key", "1")
+    .create())
 ```
 
 </Tab>
@@ -1774,7 +1787,9 @@ val variantDF = jsonData.select(
 )
 
 // Create the table with a JSON column and write to it
-variantDF.writeTo("clickhouse.default.user_data").create()
+variantDF.writeTo("clickhouse.default.user_data")
+  .tableProperty("order_by", "id")
+  .create()
 ```
 
 </Tab>
@@ -1802,7 +1817,9 @@ Dataset<Row> variantDF = jsonDF.select(
 );
 
 // Create the table with a JSON column and write to it
-variantDF.writeTo("clickhouse.default.user_data").create();
+variantDF.writeTo("clickhouse.default.user_data")
+    .tableProperty("order_by", "id")
+    .create();
 ```
 
 </Tab>
@@ -1814,16 +1831,18 @@ variantDF.writeTo("clickhouse.default.user_data").create();
 
 | Format | Support | Notes |
 |--------|---------|-------|
-| JSON | ✅ Full | Supports both `JSON` and `Variant` types. Recommended for `VariantType` data |
+| JSON | ✅ Full | Supports both `JSON` and `Variant` types. Recommended for `VariantType` data. In a `Variant` that also lists `String`, JSON objects are stored as `String` unless you set `input_format_json_read_objects_as_strings=0` |
 | Arrow | ⚠️ Partial | Supports writing to the ClickHouse `JSON` type. Writes to a ClickHouse `Variant` column succeed, but every value is stored as the `String` variant. Full support is pending resolution of https://github.com/ClickHouse/ClickHouse/issues/92752 |
 
-To write to a ClickHouse `Variant` column, switch to the JSON format:
+To write to a ClickHouse `Variant` column, switch to the JSON format, and turn off
+`input_format_json_read_objects_as_strings` so that JSON objects are stored as the `JSON` variant instead of `String`:
 
 <Tabs>
 <Tab title="Python">
 
 ```python
 spark.conf.set("spark.clickhouse.write.format", "json")
+spark.conf.set("spark.clickhouse.write.option.clickhouse_setting_input_format_json_read_objects_as_strings", "0")
 ```
 
 </Tab>
@@ -1831,6 +1850,7 @@ spark.conf.set("spark.clickhouse.write.format", "json")
 
 ```java
 spark.conf.set("spark.clickhouse.write.format", "json")
+spark.conf.set("spark.clickhouse.write.option.clickhouse_setting_input_format_json_read_objects_as_strings", "0")
 ```
 
 </Tab>
@@ -1838,6 +1858,7 @@ spark.conf.set("spark.clickhouse.write.format", "json")
 
 ```java
 spark.conf().set("spark.clickhouse.write.format", "json");
+spark.conf().set("spark.clickhouse.write.option.clickhouse_setting_input_format_json_read_objects_as_strings", "0");
 ```
 
 </Tab>
@@ -1848,8 +1869,8 @@ spark.conf().set("spark.clickhouse.write.format", "json");
 1. **Use the JSON type for JSON-only data.** If you store only JSON objects, use the default `JSON` type (no
    `variant_types` property).
 2. **List types explicitly.** With `Variant()`, list every type you plan to store.
-3. **Use the JSON format for writes.** It's the recommended write format for `VariantType` data, for better
-   compatibility.
+3. **Use the JSON format for writes to `Variant` columns.** With `arrow`, every value is stored as `String`. Also set
+   `input_format_json_read_objects_as_strings=0`, see [Write format support](#write-format-support).
 4. **Consider query patterns.** The `JSON` and `Variant` types support ClickHouse's JSON path queries for efficient
    filtering.
 5. **Add type hints for performance.** When you know the type of some JSON paths, declare them with the `json_hints`
@@ -1884,6 +1905,10 @@ events = [
     (3, "2024-01-01 10:10:00", '{"action": "logout", "duration": 600}')
 ]
 df = spark.createDataFrame(events, ["event_id", "event_time", "json_data"])
+
+# Write Variant columns with the json format, and store JSON objects as the JSON variant
+spark.conf.set("spark.clickhouse.write.format", "json")
+spark.conf.set("spark.clickhouse.write.option.clickhouse_setting_input_format_json_read_objects_as_strings", "0")
 
 # Convert to VariantType and write
 variant_events = df.select(
@@ -1931,6 +1956,10 @@ val events = Seq(
   (2L, "2024-01-01 10:05:00", """{"action": "purchase", "amount": 99.99}"""),
   (3L, "2024-01-01 10:10:00", """{"action": "logout", "duration": 600}""")
 ).toDF("event_id", "event_time", "json_data")
+
+// Write Variant columns with the json format, and store JSON objects as the JSON variant
+spark.conf.set("spark.clickhouse.write.format", "json")
+spark.conf.set("spark.clickhouse.write.option.clickhouse_setting_input_format_json_read_objects_as_strings", "0")
 
 // Convert to VariantType and write
 val variantEvents = events.select(
@@ -1982,6 +2011,10 @@ StructType eventSchema = new StructType(new StructField[]{
     DataTypes.createStructField("json_data", DataTypes.StringType, false)
 });
 Dataset<Row> eventsDF = spark.createDataFrame(events, eventSchema);
+
+// Write Variant columns with the json format, and store JSON objects as the JSON variant
+spark.conf().set("spark.clickhouse.write.format", "json");
+spark.conf().set("spark.clickhouse.write.option.clickhouse_setting_input_format_json_read_objects_as_strings", "0");
 
 // Convert to VariantType and write
 Dataset<Row> variantEvents = eventsDF.select(
@@ -2208,7 +2241,7 @@ set `spark.clickhouse.write.format=json`, or write `NULL` instead of an empty ar
 
 | Problem | See |
 |---|---|
-| A read is aborted after 60 seconds, or an insert hangs or ends with "Broken pipe" | [Timeout configuration](#timeout-configuration) |
+| A query or insert runs or hangs for too long, or ends with "Broken pipe" | [Timeout configuration](#timeout-configuration) |
 | `Too many parts` errors | [Write performance](#write-performance) and the batch metrics in [Write metrics](#write-metrics) |
 | `NoSuchMethodError` with the `binary` read format | [Read performance](#read-performance) |
 | A write fails with `INVALID_WRITE_DISTRIBUTION.PARTITION_NUM_WITH_UNSPECIFIED_DISTRIBUTION` | [Write parallelism](#write-parallelism) |
