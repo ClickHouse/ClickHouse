@@ -66,7 +66,9 @@ MarkRanges skipIndexWindowsOverlapping(const MarkRanges & baseline, size_t granu
 
 size_t windowsInRange(const MarkRange & range, size_t granularity)
 {
-    return (range.end - range.begin + granularity - 1) / granularity;
+    /// no sum with the granularity, which wraps when it is close to the maximum of size_t
+    const size_t marks = range.getNumberOfMarks();
+    return marks / granularity + (marks % granularity != 0);
 }
 
 size_t countWindows(const MarkRanges & windows, size_t granularity)
@@ -130,6 +132,7 @@ bool tryEstimateEmpirical(
     const RangesInDataParts & saved_parts,
     std::vector<UInt8> * surviving_marks,
     UInt64 index_scan_budget_rows,
+    WhatIfScanBudget & budget,
     ContextPtr context)
 {
     const auto & data = read_step->getMergeTreeData();
@@ -161,8 +164,8 @@ bool tryEstimateEmpirical(
         limit_settings[Setting::max_rows_to_read],
         limit_settings[Setting::max_bytes_to_read],
         limit_settings[Setting::read_overflow_mode]);
-    UInt64 total_rows_read = 0;
-    UInt64 total_bytes_read = 0;
+    UInt64 & total_rows_read = budget.rows_read;
+    UInt64 & total_bytes_read = budget.bytes_read;
 
     const size_t skip_index_granularity = index_helper->index.granularity;
     auto index_expression = index_helper->index.expression;
@@ -184,7 +187,7 @@ bool tryEstimateEmpirical(
         marks_to_scan += saved_parts[i].ranges.getNumberOfMarks();
     }
     const UInt64 read_limit = limit_settings[Setting::max_rows_to_read];
-    const size_t step = samplingStep(rows_to_scan, windows_to_scan, index_scan_budget_rows, read_limit);
+    const size_t step = samplingStep(rows_to_scan, windows_to_scan, index_scan_budget_rows, budget.rowsShare(read_limit));
     /// the baseline marks of `step` windows on average, so the sample reads about one window of every `step`
     const size_t run = step <= 1 ? 0 : (marks_to_scan * step + windows_to_scan - 1) / windows_to_scan;
 
@@ -200,15 +203,25 @@ bool tryEstimateEmpirical(
         sampled |= countWindows(read_ranges[i], skip_index_granularity) < part_windows[i];
         rows_planned += part.index_granularity->getRowsCountInRanges(read_ranges[i]);
     }
-    if (read_limit != 0 && rows_planned > read_limit)
+    if (const UInt64 share = budget.rowsShare(read_limit); share != 0 && rows_planned > share)
     {
-        result.empirical_unsupported_reason = fmt::format(
-            "The estimate would read {} rows, over max_rows_to_read = {} (a sample keeps at least ~{} index windows and one per part)",
-            rows_planned,
-            read_limit,
-            min_sampled_units);
+        result.empirical_unsupported_reason = budget.overShareReason(rows_planned, read_limit, "index windows");
         return false;
     }
+    if (budget.count_only)
+    {
+        /// with no baseline granules the estimate reads nothing
+        if (rows_planned != 0)
+            ++budget.scans;
+        return false;
+    }
+    if (budget.reachedLimit(read_limits.max_rows, read_limits.max_bytes))
+    {
+        result.empirical_unsupported_reason = "The statement already reached `max_rows_to_read` or "
+            "`max_bytes_to_read`, so the index is not scanned";
+        return false;
+    }
+    const UInt64 rows_before_scan = total_rows_read;
     /// the windows out of the sample are unknown, so the caller does not combine this candidate
     if (sampled)
         surviving_marks = nullptr;
@@ -368,9 +381,14 @@ bool tryEstimateEmpirical(
 
                 total_rows_read += block.rows();
                 total_bytes_read += block.bytes();
-                /// throw mode raises here; break mode returns false so we don't pass off a partial scan as done
-                if (!read_limits.check(total_rows_read, total_bytes_read, "rows or bytes to read",
-                                       ErrorCodes::TOO_MANY_ROWS, ErrorCodes::TOO_MANY_BYTES))
+                /// a scan that ends exactly at a limit is complete. Past it throw mode raises here, and break mode returns false,
+                /// as at it with rows left, so we don't pass off a partial scan as done
+                const bool past_limit = (read_limits.max_rows && total_rows_read > read_limits.max_rows)
+                    || (read_limits.max_bytes && total_bytes_read > read_limits.max_bytes);
+                const bool rows_left = total_rows_read - rows_before_scan < rows_planned;
+                if (!read_limits.check(
+                        total_rows_read, total_bytes_read, "rows or bytes to read", ErrorCodes::TOO_MANY_ROWS, ErrorCodes::TOO_MANY_BYTES)
+                    && (past_limit || rows_left))
                 {
                     result.empirical_unsupported_reason = "The scan hit `max_rows_to_read` or "
                         "`max_bytes_to_read` before finishing, so the partial result is discarded";
