@@ -758,6 +758,15 @@ std::optional<size_t> findLongestComponent(std::string_view name, const Strings 
     return result;
 }
 
+/// Whether a name of `names` other than the one at `position` is under it or it is under that name.
+bool hasOverlappingName(const Strings & names, size_t position)
+{
+    for (size_t i = 0; i < names.size(); ++i)
+        if (i != position && (isPathUnder(names[i], names[position]) || isPathUnder(names[position], names[i])))
+            return true;
+    return false;
+}
+
 /// Whether `name` resolves to a substream of `kind` in `type`: a declared name (a `Tuple` element) takes the place of a generated one.
 bool resolvesToSubstream(const IDataType & type, std::string_view name, ISerialization::Substream::Type kind)
 {
@@ -931,13 +940,16 @@ ConvertibleSubcolumnPrefix getConvertibleSubcolumnPrefix(
             const auto * table_tuple = typeid_cast<const DataTypeTuple *>(table.get());
             if (!table_tuple)
                 break;
+            /// A name through elements whose names are under one another resolves to one of them by the type's own rule.
             auto element = findLongestComponent(rest, table_tuple->getElementNames());
-            if (!element)
+            if (!element || hasOverlappingName(table_tuple->getElementNames(), *element))
                 break;
             auto positions = tryGetTupleCastElementPositions(*part_tuple, *table_tuple);
             if (!positions || !(*positions)[*element])
                 break;
             size_t part_element = *(*positions)[*element];
+            if (hasOverlappingName(part_tuple->getElementNames(), part_element))
+                break;
             consume(
                 table_tuple->getElementNames()[*element].size(),
                 part_tuple->getElementNames()[part_element],

@@ -13,6 +13,7 @@ DROP TABLE IF EXISTS t_sorting_key;
 DROP TABLE IF EXISTS t_partition_key;
 DROP TABLE IF EXISTS t_not_key;
 DROP TABLE IF EXISTS t_memory;
+DROP TABLE IF EXISTS t_tuple_memory;
 DROP TABLE IF EXISTS t_json_memory;
 DROP TABLE IF EXISTS t_json_wide;
 DROP TABLE IF EXISTS t_json_compact;
@@ -77,6 +78,19 @@ ALTER TABLE t_memory MODIFY COLUMN m Map(String, String), MODIFY COLUMN m16 Map(
 SELECT 'memory', id, m.key_k, m['k'], m16.key_k, v.String, v.UInt64, t.y, a.size0 FROM t_memory ORDER BY id;
 SELECT 'memory key', id, m.key_k FROM t_memory ORDER BY id;
 
+-- `Tuple` elements whose names are under one another: `v.a.b` of the table is the element `b` of `a`.
+CREATE TABLE t_tuple_memory (
+    v1 Tuple(x Tuple(y UInt32), z UInt32),
+    v2 Tuple(a Tuple(b UInt32), `a.b` UInt32),
+    v3 Tuple(`a.b` UInt32, a Tuple(b UInt32)),
+    v4 Array(Tuple(x Tuple(y UInt32), z UInt32)))
+ENGINE = Memory;
+INSERT INTO t_tuple_memory VALUES (((7), 99), ((7), 99), (99, (7)), [((7), 99)]);
+ALTER TABLE t_tuple_memory MODIFY COLUMN v1 Tuple(a Tuple(b UInt32), `a.b` UInt32), MODIFY COLUMN v2 Tuple(p Tuple(b UInt32), q UInt32),
+    MODIFY COLUMN v3 Tuple(q UInt32, p Tuple(d UInt32)), MODIFY COLUMN v4 Array(Tuple(a Tuple(b UInt32), `a.b` UInt32));
+SELECT 'tuple memory', v1.a.b, v2.p.b, v2.q, v3.p.d, v3.q, v4.a.b FROM t_tuple_memory;
+SELECT 'tuple memory', v1, v2, v3, v4 FROM t_tuple_memory;
+
 CREATE TABLE t_json_memory (id UInt8, j JSON) ENGINE = Memory;
 CREATE TABLE t_json_wide (id UInt8, j JSON) ENGINE = MergeTree ORDER BY id SETTINGS min_bytes_for_wide_part = 0;
 CREATE TABLE t_json_compact (id UInt8, j JSON) ENGINE = MergeTree ORDER BY id
@@ -105,6 +119,7 @@ DROP TABLE t_sorting_key;
 DROP TABLE t_partition_key;
 DROP TABLE t_not_key;
 DROP TABLE t_memory;
+DROP TABLE t_tuple_memory;
 DROP TABLE t_json_memory;
 DROP TABLE t_json_wide;
 DROP TABLE t_json_compact;

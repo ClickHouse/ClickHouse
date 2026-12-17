@@ -8,6 +8,8 @@ memory	1			0	\N	5	7	[7]
 memory	2	5	5	5	bb	\N	77	[77,78]
 memory key	1	
 memory key	2	5
+tuple memory	7	7	99	7	99	[7]
+tuple memory	((7),99)	((7),99)	(99,(7))	[((7),99)]
 json parts	t_json_compact	JSON
 json parts	t_json_wide	JSON
 json memory	1	2	3
