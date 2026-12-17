@@ -126,7 +126,7 @@ public:
 
     [[nodiscard]] Path getRawPath() const override { return url.key; }
     void setRawPath(const Path & path) override { url.key = path.path; }
-    [[nodiscard]] std::string_view getRawURI() const override { return url.uri_str; }
+    [[nodiscard]] String getRawURI() const override { return String(std::string_view(url.uri_str)); }
 
     [[nodiscard]] String getNamespace() const override { return url.bucket; }
     [[nodiscard]] String getDataSourceDescription() const override;
