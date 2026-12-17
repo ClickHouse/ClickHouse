@@ -1387,7 +1387,8 @@ TEST(ObjectStorageParallelListing, ComponentRegexpsMakeUpWholeGlobRegexp)
                         joined += makeRegexpPatternFromGlobs(glob.substr(pos, next == std::string::npos ? next : next - pos));
                         if (next == std::string::npos)
                             break;
-                        joined += '/';
+                        /// The separator is literal text, which the regexp has quoted.
+                        joined += "\\/";
                         pos = next + 1;
                     }
                     ASSERT_EQ(makeRegexpPatternFromGlobs(glob), joined) << "glob: " << glob;

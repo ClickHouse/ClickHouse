@@ -83,11 +83,23 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size)
     data += 8;
     size -= 8;
 
+    /// One working memory for all the calls, as the codec has: no call depends on what an earlier one left in it.
+    MinLZ::Scratch scratch;
+
     /// The input as a block: the decoder restores the data or rejects the block.
     {
         const ExactBuffer block(reinterpret_cast<const UInt8 *>(data), size);
         const ExactBuffer output(said_size);
-        (void)MinLZ::decompress(block.data, size, output.data, said_size);
+        (void)MinLZ::decompress(block.data, size, output.data, said_size, scratch);
+
+        /// The codec gives no working memory to the decoder of a block that is said not to need it.
+        if (!MinLZ::needsScratchToDecompress(block.data, size))
+        {
+            MinLZ::Scratch unused;
+            (void)MinLZ::decompress(block.data, size, output.data, said_size, unused);
+            if (unused.allocatedBytes() != 0)
+                abort();
+        }
     }
 
     /// The input as data: the decoder restores what the encoder wrote. The input is repeated, because the blocks
@@ -100,13 +112,24 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size)
                 memcpy(source.data + i * size, data, size);
 
         const ExactBuffer compressed(MinLZ::maxCompressedSize(source_size));
-        const size_t compressed_size = MinLZ::compress(source.data, source_size, compressed.data, level);
-        if (compressed_size > source_size + 2)
+        const size_t compressed_size = MinLZ::compress(source.data, source_size, compressed.data, level, scratch);
+        if (compressed_size == 0 || compressed_size > source_size + 2)
             abort();
+
+        /// The codec gives no working memory to the encoder of the data that is said not to need it.
+        if (!MinLZ::needsScratchToCompress(source_size, level))
+        {
+            MinLZ::Scratch unused;
+            const ExactBuffer again(MinLZ::maxCompressedSize(source_size));
+            if (MinLZ::compress(source.data, source_size, again.data, level, unused) != compressed_size
+                || 0 != memcmp(again.data, compressed.data, compressed_size)
+                || unused.allocatedBytes() != 0)
+                abort();
+        }
 
         const ExactBuffer block(compressed.data, compressed_size);
         const ExactBuffer restored(source_size);
-        if (!MinLZ::decompress(block.data, compressed_size, restored.data, source_size)
+        if (!MinLZ::decompress(block.data, compressed_size, restored.data, source_size, scratch)
             || (source_size && 0 != memcmp(restored.data, source.data, source_size)))
             abort();
 
@@ -117,7 +140,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size)
         const ExactBuffer damaged(compressed.data, damaged_size);
         if (damage)
             damaged.data[position] ^= damage;
-        (void)MinLZ::decompress(damaged.data, damaged_size, restored.data, source_size);
+        (void)MinLZ::decompress(damaged.data, damaged_size, restored.data, source_size, scratch);
     }
 
     return 0;

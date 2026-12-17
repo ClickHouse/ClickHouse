@@ -198,11 +198,15 @@ struct ResolvedSnapshotRef
 /// Resolve a named reference, including the implicit `main` branch.
 ResolvedSnapshotRef resolveSnapshotIdFromRef(const Poco::JSON::Object::Ptr & metadata, const String & ref_name);
 
+/// The `manifest-list` of a snapshot that a writer builds on; writing on top of a snapshot that lists its `manifests` itself is not supported.
+String getManifestListPathForWrite(const Poco::JSON::Object::Ptr & snapshot);
 
 std::pair<Poco::Dynamic::Var, bool> getIcebergType(DataTypePtr type, Int32 & iter);
 bool isIcebergVariantType(const DataTypePtr & type);
 void checkIcebergTypeSupportedByFormatVersion(const Poco::Dynamic::Var & type, Int64 format_version, const String & column_name);
 Poco::Dynamic::Var getAvroType(DataTypePtr type, Int32 field_id);
+/// Whether `getAvroType` supports the type, i.e. a manifest partition field of this type can be written.
+bool canGetAvroType(const DataTypePtr & type);
 
 /// Spec: https://iceberg.apache.org/spec/?h=metadata.json#table-metadata-fields
 std::pair<Poco::JSON::Object::Ptr, String> createEmptyMetadataFile(
@@ -218,8 +222,14 @@ std::pair<Poco::JSON::Object::Ptr, String> createEmptyMetadataFile(
 /// Returns the compression method.
 CompressionMethod setMetadataCompressionCodecProperty(Poco::JSON::Object::Ptr metadata_object, const ContextPtr & context);
 
+/// The default partition spec, an object with `spec-id` and `fields`. Throws ICEBERG_SPECIFICATION_VIOLATION if it can't be resolved.
+Poco::JSON::Object::Ptr getDefaultPartitionSpec(const Poco::JSON::Object::Ptr & metadata);
+
 /// Format version 1 requires `schema` (the current schema) and `partition-spec` (the default spec's fields) next to `schemas` and `partition-specs`.
 void setFormatVersion1SchemaAndPartitionSpec(Poco::JSON::Object::Ptr metadata);
+
+/// Version in a metadata file name: `N` of `v<N>.metadata.json`, `v<N>-<uuid>.metadata.json` or `<N>-<uuid>.metadata.json`.
+std::optional<Int32> tryGetMetadataFileVersion(const String & file_name);
 
 /// Parses the version out of a metadata file name: `v<N>.metadata.json`, `v<N>-<uuid>.metadata.json` or `<N>-<uuid>.metadata.json`.
 /// Any other name gets version -1, so the metadata file written after it gets version 0.
@@ -228,6 +238,7 @@ MetadataFileWithInfo getMetadataFileAndVersion(const std::string & path);
 /// `ignore_metadata_pointer_overrides` distrusts the version a configured pointer names
 /// (`iceberg_metadata_file_path`, `version-hint.text`) and resolves by listing; the scheme that name
 /// is spelled in still counts, and a listing these callers cannot order unambiguously is refused.
+/// `check_access` gets the metadata directory before it is listed and each file before it is probed or read, not the returned one.
 MetadataFileWithInfo getLatestOrExplicitMetadataFileAndVersion(
     const ObjectStoragePtr & object_storage,
     const String & table_path,
@@ -238,7 +249,8 @@ MetadataFileWithInfo getLatestOrExplicitMetadataFileAndVersion(
     const std::optional<String> & table_uuid,
     CompressionMethod known_compression_method,
     bool force_fetch_latest_metadata = true,
-    bool ignore_metadata_pointer_overrides = false);
+    bool ignore_metadata_pointer_overrides = false,
+    const std::function<void(const String & path)> & check_access = {});
 
 struct CatalogMetadataFilePath
 {
@@ -261,7 +273,8 @@ MetadataFileWithInfo getLatestMetadataFileAndVersionWithCatalog(
     Poco::Logger * log,
     const std::optional<String> & table_uuid,
     CompressionMethod known_compression_method,
-    bool ignore_metadata_pointer_overrides = true);
+    bool ignore_metadata_pointer_overrides = true,
+    const std::function<void(const String & path)> & check_access = {});
 
 std::pair<Poco::JSON::Object::Ptr, Int32> parseTableSchemaV1Method(const Poco::JSON::Object::Ptr & metadata_object);
 std::pair<Poco::JSON::Object::Ptr, Int32> parseTableSchemaV2Method(const Poco::JSON::Object::Ptr & metadata_object);

@@ -329,8 +329,11 @@ Pipe executeCreateSnapshotRef(
             context,
             log.get(),
             persistent_table_components.table_uuid,
-            persistent_table_components.metadata_compression_method);
+            persistent_table_components.metadata_compression_method,
+            /* ignore_metadata_pointer_overrides */ true,
+            [&](const String & path) { persistent_table_components.path_resolver.checkAccess(path); });
 
+        persistent_table_components.path_resolver.checkAccess(metadata_path);
         auto metadata = deepCopy(getMetadataJSONObject(
             metadata_path,
             object_storage,
@@ -440,8 +443,11 @@ Pipe executeDropSnapshotRef(
             context,
             log.get(),
             persistent_table_components.table_uuid,
-            persistent_table_components.metadata_compression_method);
+            persistent_table_components.metadata_compression_method,
+            /* ignore_metadata_pointer_overrides */ true,
+            [&](const String & path) { persistent_table_components.path_resolver.checkAccess(path); });
 
+        persistent_table_components.path_resolver.checkAccess(metadata_path);
         auto metadata = deepCopy(getMetadataJSONObject(
             metadata_path,
             object_storage,
