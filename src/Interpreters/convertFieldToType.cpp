@@ -1453,6 +1453,7 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
                 Tuple updated_entry(2);
 
                 updated_entry[0] = convertFieldToType(key, key_type, nullptr, format_settings, strict, convert_inexact_floats);
+                throwIfNarrowFloatOverflow(key, updated_entry[0], key_type, format_settings);
 
                 if (updated_entry[0].isNull() && (!canContainNull(key_type) || (strict && !key.isNull())))
                     have_unconvertible_element = true;

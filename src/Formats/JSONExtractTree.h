@@ -48,7 +48,7 @@ struct JSONExtractInsertSettings
     /// If not null, a `Float32` or `BFloat16` node that gets a finite number too large for its type sets it
     /// instead of storing infinity. Used inside `VariantNode` so that the value goes to a wider member.
     bool * narrow_float_overflow = nullptr;
-    /// If true, an unnamed `Tuple` read from a JSON array must take all the array elements. Used inside `VariantNode`
+    /// If true, an unnamed `Tuple` read from a JSON array or object must take all its elements. Used inside `VariantNode`
     /// after a member got a narrow float overflow, so that a shorter tuple member does not drop the remaining values.
     bool reject_partial_tuples = false;
 };

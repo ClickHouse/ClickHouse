@@ -71,9 +71,12 @@ SELECT v, variantType(v) FROM values('v Variant(Tuple(LowCardinality(Nullable(Fl
 SELECT v FROM format(Values, 'v Variant(Array(Nullable(Tuple(Float32, UInt64))))', '([(1e100,42)])'); -- { serverError TYPE_MISMATCH }
 SELECT v, variantType(v) FROM format(Values, 'v Variant(Array(Nullable(Tuple(Float32, UInt64))))', '([NULL,(1.5,42)])');
 SELECT v, variantType(v) FROM format(Values, 'v Variant(Array(Nullable(Tuple(BFloat16, UInt64))), Array(Nullable(Tuple(Float64, UInt64))))', '([(1e100,42)])');
+SELECT v FROM values('v Variant(Array(Nullable(Tuple(Map(Float32, UInt64), UInt64))))', [(map(1e100, 42), 43)]); -- { serverError TYPE_MISMATCH }
+SELECT v, variantType(v) FROM values('v Variant(Array(Nullable(Tuple(Map(Float32, UInt64), UInt64))), Array(Nullable(Tuple(Map(Float64, UInt64), UInt64))))', [(map(1e100, 42), 43)]);
 
 -- After an overflow, a shorter tuple member must not drop the second number.
 SELECT JSONExtract('[1e100,42]', 'Variant(Tuple(Float32, UInt64), Tuple(Float64), Tuple(String, String))') AS v, variantType(v);
+SELECT JSONExtract('{"a":1e100,"b":42}', 'Variant(Tuple(Float32, UInt64), Tuple(Float64), Tuple(String, String))') AS v, variantType(v);
 
 -- `1e400` overflows Float64 as well. Text input still sees that the number is not spelled as infinity and rejects it
 -- without a wider alternative; `JSONExtract` checks the value as Float64, where it is already infinity, and keeps it.

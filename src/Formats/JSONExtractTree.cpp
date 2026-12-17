@@ -1831,6 +1831,13 @@ public:
                         return false;
                     }
                 }
+
+                if (insert_settings.reject_partial_tuples && it != object.end())
+                {
+                    set_size(old_size);
+                    error = fmt::format("cannot read Tuple of size {} from a larger JSON object", nested.size());
+                    return false;
+                }
             }
             else
             {

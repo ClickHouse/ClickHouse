@@ -53,5 +53,7 @@ inf	Float32
 (NULL,16777217)	Tuple(LowCardinality(Nullable(Float32)), UInt64)
 [NULL,(1.5,42)]	Array(Nullable(Tuple(Float32, UInt64)))
 [(1e100,42)]	Array(Nullable(Tuple(Float64, UInt64)))
+[({1e100:42},43)]	Array(Nullable(Tuple(Map(Float64, UInt64), UInt64)))
+('1e100','42')	Tuple(String, String)
 ('1e100','42')	Tuple(String, String)
 inf
