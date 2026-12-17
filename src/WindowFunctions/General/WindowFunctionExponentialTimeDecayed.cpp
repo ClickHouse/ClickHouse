@@ -225,7 +225,11 @@ public:
             {
                 const Float64 back_time = argumentAt(arguments, 0, end - 1);
                 Float64 reference = back_time;
-                if (framesOverlap(state.covered_start, state.covered_end, start, end))
+                const bool overlap = framesOverlap(state.covered_start, state.covered_end, start, end);
+                /// Rescaling a count relative to a later time than the last row amplifies its error: recompute it once a row leaves.
+                const bool rebase = overlap && !state.rows_left && start != state.covered_start
+                    && state.previous_time != argumentAt(arguments, 0, state.covered_end - 1);
+                if (overlap && !rebase)
                 {
                     /// Until a row leaves the frame, the count stays relative to the latest time of its rows, so it cannot overflow.
                     state.rows_left = state.rows_left || start != state.covered_start;
@@ -243,7 +247,7 @@ public:
                 }
                 else
                 {
-                    state.rows_left = false;
+                    state.rows_left = rebase;
                     for (Int64 row = start; row < end; ++row)
                         count += std::exp((argumentAt(arguments, 0, row) - back_time) / decay_length);
                     if (!std::isfinite(count))
@@ -306,7 +310,11 @@ public:
                 Float64 count = 0;
                 const Float64 back_time = argumentAt(arguments, ARGUMENT_TIME, end - 1);
                 Float64 reference = back_time;
-                if (framesOverlap(state.covered_start, state.covered_end, start, end))
+                const bool overlap = framesOverlap(state.covered_start, state.covered_end, start, end);
+                /// Rescaling totals relative to a later time than the last row amplifies their error: recompute them once a row leaves.
+                const bool rebase = overlap && !state.rows_left && start != state.covered_start
+                    && state.previous_time != argumentAt(arguments, ARGUMENT_TIME, state.covered_end - 1);
+                if (overlap && !rebase)
                 {
                     /// Until a row leaves the frame, the totals stay relative to the latest time of its rows, so they cannot overflow.
                     state.rows_left = state.rows_left || start != state.covered_start;
@@ -334,7 +342,7 @@ public:
                 }
                 else
                 {
-                    state.rows_left = false;
+                    state.rows_left = rebase;
                     for (Int64 row = start; row < end; ++row)
                     {
                         const Float64 decay = std::exp((argumentAt(arguments, ARGUMENT_TIME, row) - back_time) / decay_length);

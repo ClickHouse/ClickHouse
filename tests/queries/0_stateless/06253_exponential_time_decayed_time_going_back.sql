@@ -92,6 +92,19 @@ FROM VALUES('id UInt32, t Float64, v Float64', (1, 7200, 5), (2, 100, 3))
 WINDOW w AS (ORDER BY id ROWS BETWEEN 1 PRECEDING AND CURRENT ROW)
 ORDER BY id;
 
+SELECT 'sliding frame, first row leaving';
+SELECT p, id, round(c, 6), a
+FROM
+(
+    SELECT p, id, exponentialTimeDecayedCount(10)(t) OVER w AS c, round(exponentialTimeDecayedAvg(10)(v, t) OVER w, 6) AS a
+    FROM VALUES('p UInt8, id UInt32, t Float64, v Float64',
+        (1, 1, 365, 0), (1, 2, 0, 1), (1, 3, 0, 3), (1, 4, 0, 3), (1, 5, 0, 3),
+        (2, 1, 1000, 1), (2, 2, 0, 2), (2, 3, 0, 3), (2, 4, 0.5, 4))
+    WINDOW w AS (PARTITION BY p ORDER BY id ROWS BETWEEN 1 PRECEDING AND CURRENT ROW)
+)
+WHERE id > 2
+ORDER BY p, id;
+
 SELECT 'compared with the exact values';
 -- Exact values from the whole frame, relative to its latest time m.
 SELECT

@@ -47,6 +47,12 @@ negative decay length
 sliding frame, growing step
 1	5	1
 2	5	inf
+sliding frame, first row leaving
+1	3	2	2
+1	4	2	3
+1	5	2	3
+2	3	2	2.5
+2	4	1.951229	3.512497
 compared with the exact values
 0	0
 0	0
