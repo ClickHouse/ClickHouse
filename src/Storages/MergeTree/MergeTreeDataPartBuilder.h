@@ -61,6 +61,9 @@ public:
     Self & withPartFormat(MergeTreeDataPartFormat format_);
     Self & withPartFormatFromDisk();
     Self & withBytesAndRows(size_t bytes_uncompressed, size_t rows_count, UInt32 part_level);
+    /// Do not persist the version metadata of the part, because its Keeper znode may not exist.
+    /// Used only by `SharedMergeTree`.
+    Self & withoutPersistedVersionMetadata();
 
     using PartStorageAndMarkType = std::pair<MutableDataPartStoragePtr, std::optional<MarkType>>;
 
@@ -103,6 +106,7 @@ private:
     MergeTreeSettingsPtr settings;
 
     const PartDirIntent intent;
+    bool persist_version_metadata = true;
     const ReadSettings read_settings;
 };
 

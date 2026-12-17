@@ -897,16 +897,17 @@ bool planScan(
     const RangesInDataParts & baseline_parts,
     bool filters_on_offsets,
     UInt64 projection_scan_budget_rows,
+    const WhatIfScanBudget & budget,
     const Settings & query_settings)
 {
+    const UInt64 read_limit = query_settings[Setting::max_rows_to_read];
     UInt64 rows_to_scan = 0;
     for (const auto & part_with_ranges : baseline_parts)
     {
         rows_to_scan += part_with_ranges.data_part->rows_count;
         plan.marks_to_scan += part_with_ranges.data_part->index_granularity->getMarksCountWithoutFinal();
     }
-    plan.sample_step
-        = samplingStep(rows_to_scan, plan.marks_to_scan, projection_scan_budget_rows, query_settings[Setting::max_rows_to_read]);
+    plan.sample_step = samplingStep(rows_to_scan, plan.marks_to_scan, projection_scan_budget_rows, budget.rowsShare(read_limit));
 
     /// a sample's row offsets are not the part's, so an offset filter can't be applied to it
     if (plan.sample_step > 1 && filters_on_offsets)
@@ -925,13 +926,9 @@ bool planScan(
         plan.ranges.push_back(marksToScan(part_with_ranges.data_part, plan.sample_step));
         rows_planned += part_with_ranges.data_part->index_granularity->getRowsCountInRanges(plan.ranges.back());
     }
-    if (const UInt64 read_limit = query_settings[Setting::max_rows_to_read]; read_limit != 0 && rows_planned > read_limit)
+    if (const UInt64 share = budget.rowsShare(read_limit); share != 0 && rows_planned > share)
     {
-        result.empirical_unsupported_reason = fmt::format(
-            "The estimate would read {} rows, over max_rows_to_read = {} (a sample keeps at least ~{} granules and one per part)",
-            rows_planned,
-            read_limit,
-            min_sampled_units);
+        result.empirical_unsupported_reason = budget.overShareReason(rows_planned, read_limit, "granules");
         return false;
     }
     return true;
@@ -974,6 +971,7 @@ bool buildScenarios(
     const ScanPlan & plan,
     ReadFromMergeTree * read_step,
     const RangesInDataParts & baseline_parts,
+    WhatIfScanBudget & budget,
     const ContextPtr & context)
 {
     const auto & data = read_step->getMergeTreeData();
@@ -985,8 +983,15 @@ bool buildScenarios(
     /// check read limits by hand
     const SizeLimits read_limits(
         query_settings[Setting::max_rows_to_read], query_settings[Setting::max_bytes_to_read], query_settings[Setting::read_overflow_mode]);
-    UInt64 total_rows_read = 0;
-    UInt64 total_bytes_read = 0;
+    UInt64 & total_rows_read = budget.rows_read;
+    UInt64 & total_bytes_read = budget.bytes_read;
+
+    if (budget.reachedLimit(read_limits.max_rows, read_limits.max_bytes))
+    {
+        result.empirical_unsupported_reason = "The statement already reached the read limit of the query "
+            "(max_rows_to_read / max_bytes_to_read), so the projection is not scanned";
+        return false;
+    }
 
     for (auto & scenario : out.scenarios)
         scenario = std::make_shared<HypotheticalProjection>(projection.clone());
@@ -1250,12 +1255,13 @@ bool tryEstimateProjection(
     ReadFromMergeTree * read_step,
     const RangesInDataParts & baseline_parts,
     UInt64 projection_scan_budget_rows,
+    WhatIfScanBudget & budget,
     const WeighHypotheticalProjection & weigh)
 {
     /// the scan obeys the read limits of the scope that reads the table
     const auto context = read_step->getContext();
     ScanPlan plan;
-    if (!planScan(result, plan, baseline_parts, filters_on_offsets, projection_scan_budget_rows, context->getSettingsRef()))
+    if (!planScan(result, plan, baseline_parts, filters_on_offsets, projection_scan_budget_rows, budget, context->getSettingsRef()))
         return false;
     /// the groups of a sample do not scale to the groups of the part
     if (projection.type == ProjectionDescription::Type::Aggregate && plan.sample_step > 1)
@@ -1264,10 +1270,15 @@ bool tryEstimateProjection(
                                               "cannot show the number of groups of a part (see projection_scan_budget_rows)";
         return false;
     }
+    if (budget.count_only)
+    {
+        ++budget.scans;
+        return false;
+    }
 
     Stopwatch watch;
     Scenarios built;
-    if (!buildScenarios(result, built, projection, plan, read_step, baseline_parts, context))
+    if (!buildScenarios(result, built, projection, plan, read_step, baseline_parts, budget, context))
         return false;
 
     const size_t weighed = built.layouts_differ ? 1 + built.layouts : 1;
@@ -1381,6 +1392,7 @@ WhatIfCandidateResult evaluateProjection(
     const RangesInDataParts & baseline_parts,
     const WhatIfSettings & settings,
     const WeighHypotheticalProjection & weigh,
+    WhatIfScanBudget & budget,
     ContextPtr context)
 {
     const auto & data = read_step->getMergeTreeData();
@@ -1535,7 +1547,8 @@ WhatIfCandidateResult evaluateProjection(
         const auto & parts_to_scan = probe->outcome.parent_read;
         if (tryEstimateProjection(
                 result, *projection, filters_on_offsets, relaxing_setting, read_step, parts_to_scan,
-                settings.projection_scan_budget_rows, weigh))
+                settings.projection_scan_budget_rows, budget, weigh)
+            || budget.count_only)
             return result;
         result.empirical_status = WhatIfCandidateResult::Unsupported;
     }
