@@ -34,17 +34,11 @@ constexpr std::array sensitive_exact_names{
     std::string_view{"sig"},
 };
 
-char asciiToLower(char c)
-{
-    return (c >= 'A' && c <= 'Z') ? static_cast<char>(c | 0x20) : c;
-}
-
 /// The name as a peer interprets it: percent-decoded and in lower case.
 String normalizeParameterName(std::string_view raw_name)
 {
     String name = decodeQueryComponent(raw_name);
-    for (char & c : name)
-        c = asciiToLower(c);
+    toLowerASCII(name);
     return name;
 }
 
