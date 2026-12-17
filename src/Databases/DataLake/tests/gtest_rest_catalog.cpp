@@ -479,6 +479,12 @@ public:
             return;
         }
 
+        if (path == "/v1/namespaces/namespace/tables/null_metadata_table")
+        {
+            writeJSON(response, R"({"metadata":null})");
+            return;
+        }
+
         if (path == "/v1/namespaces/namespace/tables/conflict_table")
         {
             writeError(
@@ -1139,6 +1145,13 @@ TEST(RestCatalog, SnapshotRefCommitErrors)
 
     EXPECT_TRUE(catalog->setSnapshotRef("namespace", "conflict_table", metadata, "new", "branch", 10, 10).isNull());
     EXPECT_TRUE(catalog->removeSnapshotRef("namespace", "conflict_table", metadata, "probe").isNull());
+
+    expectThrowsCode(
+        [&] { catalog->setSnapshotRef("namespace", "null_metadata_table", metadata, "new", "branch", 10, 10); },
+        DB::ErrorCodes::DATALAKE_DATABASE_ERROR);
+    expectThrowsCode(
+        [&] { catalog->removeSnapshotRef("namespace", "null_metadata_table", metadata, "probe"); },
+        DB::ErrorCodes::DATALAKE_DATABASE_ERROR);
 
     for (const auto * table : {"unauthorized_table", "forbidden_table"})
     {

@@ -296,6 +296,14 @@ protected:
         std::unique_ptr<AccessToken> & new_access_token);
 
 private:
+    [[nodiscard]] Poco::JSON::Object::Ptr commitSnapshotRef(
+        const String & namespace_name,
+        const String & table_name,
+        const Poco::JSON::Object & base_metadata,
+        const Poco::JSON::Object::Ptr & update,
+        std::optional<Int64> expected_ref_snapshot_id,
+        std::optional<Int64> expected_main_snapshot_id) const;
+
     [[nodiscard]] bool isSnapshotCommitted(const CatalogState & catalog_state, const String & endpoint, const Poco::JSON::Object::Ptr & snapshot) const;
 
     /// Builds the body of the `POST /tables` request. If there is no `location`, the catalog uses its default location.
