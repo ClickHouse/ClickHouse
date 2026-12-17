@@ -59,8 +59,8 @@ SELECT mm.n FROM t_array_join_alias_subcolumn ARRAY JOIN m AS mm; -- { serverErr
 
 DROP TABLE t_array_join_alias_subcolumn;
 
--- The columns of `system.query_log`: `mapKeys` returns Array(String) here, so the ALIAS expression
--- is converted to the declared type, and the elements keep the declared type.
+-- The columns are declared as in the query log table: `mapKeys` returns Array(String) here, so the ALIAS
+-- expression is converted to the declared type, and the elements keep the declared type.
 SELECT 'declared type of the alias';
 
 DROP TABLE IF EXISTS t_array_join_alias_log;
