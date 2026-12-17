@@ -200,3 +200,9 @@
 
     A task that fails before the coordinator polls its status reports `EXCHANGE_PEER_DISCONNECTED` instead of its own error, https://github.com/ClickHouse/ClickHouse/issues/142601
 01332_join_type_syntax_position
+
+    The `memory_usage` of the initial query in `system.query_log` misses the memory of the tasks, so a comparison of the memory of two queries depends on how much of their work ran in tasks
+05345_robin_hood_large_hash_tables
+
+    A task needs more memory than the local query (exchange buffers, https://github.com/ClickHouse/ClickHouse/issues/127169), so the query sometimes exceeds the `max_memory_usage` that the test sets
+03030_system_flush_distributed_settings

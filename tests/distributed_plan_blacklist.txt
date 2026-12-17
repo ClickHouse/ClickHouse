@@ -225,6 +225,7 @@
 05899_wasm_assemblyscript_abort_string_decode
 05899_wasm_assemblyscript_string_utf16_surrogate_decode
 05997_group_by_use_nulls_executable_udf_aggregate_argument
+06187_wasm_batch_rows_probe_limit_and_empty_payload
 
     An AI function on a worker has no user and throws `ACCESS_DENIED`, https://github.com/ClickHouse/ClickHouse/issues/138435
 04142_ai_functions_named_collection_access
@@ -715,6 +716,7 @@
 06054_join_order_dphyp_hyperedge_branches
 06057_hypothetical_projection_matcher_transformers
 06057_seal_gated_read_progress
+06222_sorting_step_describe_actions_json
 
     The tasks run as separate queries, so the columns cache events are not in the `ProfileEvents` of the initial query
 04064_columns_cache_metrics
@@ -978,7 +980,6 @@
 05338_string_filters_position_comparisons
 05340_adaptive_aggregator_nullable_keys
 05343_external_limit_by_limits_metrics
-05345_robin_hood_large_hash_tables
 05345_string_filters_during_scan_merge_tree_short_values_bulk_scan
 05346_columns_cache_stripes_whole_reader_chain
 05346_hash_join_row_store_tuples
@@ -1456,6 +1457,7 @@
     A vector search in a distributed plan does not use the vector index optimizations of a local plan (the index read, `_distance` without rescoring, the quantized shortlist), https://github.com/ClickHouse/ClickHouse/issues/114456
 02354_vector_search_binary_quantization
 02354_vector_search_concurrent_readers
+02354_vector_search_quantize_codec_cleared_column
 02354_vector_search_quantize_codec_turboquant
 02354_vector_search_quantized_codes_without_rescoring
 02354_vector_search_rescoring_and_prewhere
@@ -1515,7 +1517,6 @@
     A task needs more memory than the local query (exchange buffers, merges of partial states that do not spill, https://github.com/ClickHouse/ClickHouse/issues/127169), so the query exceeds the `max_memory_usage` that the test sets
 01017_uniqCombined_memory_usage
 01655_plan_optimizations_optimize_read_in_window_order_long
-03030_system_flush_distributed_settings
 04029_window_parallel_arrow_memory_guard
 04617_array_json_shared_data_buckets_insert_memory
 05244_partial_merge_join_preserves_left_order
@@ -1694,3 +1695,6 @@
 
     A join executed in a distributed plan does not record its hash table sizes, so the statistics of the next query are empty, https://github.com/ClickHouse/ClickHouse/issues/142600
 06017_join_order_hash_table_stats_outer_runtime_filter
+
+    `EXPLAIN SUBSTRAIT` does not turn off the distributed plan, so the blocking steps are the exchange steps, https://github.com/ClickHouse/ClickHouse/issues/142717
+05360_explain_substrait_blocking_reasons
