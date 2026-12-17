@@ -7,8 +7,6 @@
 #include <IO/WriteBufferFromFile.h>
 #include <Poco/Util/AbstractConfiguration.h>
 
-#include <filesystem>
-
 
 namespace DB
 {
@@ -39,9 +37,6 @@ public:
     ReservationPtr reserve(UInt64 bytes) override;
 
     ReservationPtr reserve(UInt64 bytes, const ReservationConstraints & constraints) override;
-
-    ReservationPtr reserveAndGetUnreservedSpace(
-        UInt64 bytes, const std::optional<ReservationConstraints> & constraints, std::optional<UInt64> & unreserved_space) override;
 
     std::optional<UInt64> getTotalSpace() const override;
     std::optional<UInt64> getAvailableSpace() const override;
@@ -83,11 +78,10 @@ public:
 
     void listFiles(const String & path, std::vector<String> & file_names) const override;
 
-    void prepareRead(
+    std::unique_ptr<ReadBufferFromFileBase> readFile(
         const String & path,
         const ReadSettings & settings,
-        std::optional<size_t> read_hint,
-        ReadPipeline & pipeline) const override;
+        std::optional<size_t> read_hint) const override;
 
     std::unique_ptr<WriteBufferFromFileBase> writeFile(
         const String & path,
@@ -149,8 +143,17 @@ public:
 
     void shutdown() override;
 
+    /// Check if the disk is OK to proceed read/write operations. Currently the check is
+    /// rudimentary. The more advanced choice would be using
+    /// https://github.com/smartmontools/smartmontools. However, it's good enough for now.
+    bool canRead() const noexcept;
+    bool canWrite() noexcept;
+
     bool supportsStat() const override { return true; }
     struct stat stat(const String & path) const override;
+
+    bool supportsChmod() const override { return true; }
+    void chmod(const String & path, mode_t mode) override;
 
     ObjectStoragePtr getObjectStorage() override;
 
@@ -158,18 +161,17 @@ protected:
     void checkAccessImpl(const String & path) override;
 
 private:
-    bool tryReserve(UInt64 bytes, const std::optional<ReservationConstraints> & constraints, UInt64 & unreserved_space);
+    std::optional<UInt64> tryReserve(UInt64 bytes, const std::optional<ReservationConstraints> & constraints = std::nullopt);
 
     /// Setup disk for healthy check.
     /// Throw exception if it's not possible to setup necessary files and directories.
     void setup();
 
-    /// The disk root joined with a disk-relative UTF-8 path. Both parts have to enter
-    /// `std::filesystem` through `pathFromString`, or on Windows they would be decoded
-    /// through the active code page and name the wrong file under a non-ASCII root.
-    std::filesystem::path absolutePath(const String & path) const;
+    /// Read magic number from disk checker file. Return std::nullopt if exception happens.
+    std::optional<UInt32> readDiskCheckerMagicNumber() const noexcept;
 
     const String disk_path;
+    const String disk_checker_path = ".disk_checker_file";
     std::atomic<UInt64> keep_free_space_bytes;
     LoggerPtr logger;
     DataSourceDescription data_source_description;
@@ -177,11 +179,15 @@ private:
     UInt64 reserved_bytes = 0;
     UInt64 reservation_count = 0;
 
-    mutable std::mutex reservation_mutex;
+    static std::mutex reservation_mutex;
 
     std::atomic<bool> broken{false};
     std::atomic<bool> readonly{false};
-    std::optional<DiskLocalCheckThread> disk_checker;
+    std::unique_ptr<DiskLocalCheckThread> disk_checker;
+    /// A magic number to vaguely check if reading operation generates correct result.
+    /// -1 means there is no available disk_checker_file yet.
+    Int64 disk_checker_magic_number = -1;
+    bool disk_checker_can_check_read = true;
 };
 
 
