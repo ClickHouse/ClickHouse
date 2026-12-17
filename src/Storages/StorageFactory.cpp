@@ -306,9 +306,15 @@ bool StorageFactory::refusesColumnCodecs(const String & engine_name) const
 void StorageFactory::checkColumnCodecsAreApplied(const String & engine_name, const ColumnsDescription & columns,
     LoadingStrictnessLevel mode, const ASTCreateQuery & query, const ContextPtr & local_context) const
 {
-    if (!refusesColumnCodecs(engine_name))
-        return;
     if (isReplayedTableDefinition(mode, query, local_context) || local_context->getParentTable())
+        return;
+    checkColumnCodecsAreApplied(engine_name, columns);
+}
+
+
+void StorageFactory::checkColumnCodecsAreApplied(const String & engine_name, const ColumnsDescription & columns) const
+{
+    if (!refusesColumnCodecs(engine_name))
         return;
     for (const auto & column : columns)
     {

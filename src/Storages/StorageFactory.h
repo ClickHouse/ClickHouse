@@ -155,7 +155,10 @@ public:
     /// Whether the engine stores table data without applying column codecs, so it refuses them.
     [[nodiscard]] bool refusesColumnCodecs(const String & engine_name) const;
 
-    /// Throw if a fresh definition has a codec on a stored column of an engine that refuses column codecs.
+    /// Throw if a stored column has a codec and the engine refuses column codecs.
+    void checkColumnCodecsAreApplied(const String & engine_name, const ColumnsDescription & columns) const;
+
+    /// The same for a fresh definition: a replayed one is not checked.
     void checkColumnCodecsAreApplied(const String & engine_name, const ColumnsDescription & columns, LoadingStrictnessLevel mode,
         const ASTCreateQuery & query, const ContextPtr & local_context) const;
 

@@ -2894,6 +2894,7 @@ Compression is supported for the following table engines:
 - [Join](/reference/engines/table-engines/special/join). Only supported the default compression.
 
 Since version 27.1, table engines that don't apply column codecs refuse them, for example `StripeLog`, `File`, `S3` or `SQLite`.
+So does `INSERT INTO FUNCTION` for a codec in the structure of such a table function, for example `file`.
 `CREATE TABLE ... AS` another table drops the copied codecs for these engines, except an encryption codec, which is refused.
 Engines that store no table data of their own, such as `Memory`, `Null`, `Buffer`, `Distributed` and `Merge`, accept them.
 Tables created by earlier versions still load.

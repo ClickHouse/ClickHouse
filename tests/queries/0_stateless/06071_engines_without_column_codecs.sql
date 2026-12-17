@@ -21,6 +21,12 @@ CREATE TABLE t_url_file (k UInt64, s String CODEC(LZ4)) ENGINE = URL('file://' |
 CREATE TABLE t_url_function (k UInt64, s String CODEC(LZ4)) AS url('file://' || currentDatabase() || '_06071_url.tsv', 'TSV'); -- { serverError ILLEGAL_COLUMN }
 CREATE TABLE t_file_function_structure (s String) AS file(currentDatabase() || '_06071_structure.tsv', 'TSV', 's String CODEC(AES_128_GCM_SIV)'); -- { serverError ILLEGAL_COLUMN }
 CREATE TABLE t_file_function_structure (s String) AS file(currentDatabase() || '_06071_structure.tsv', 'TSV', 's String');
+INSERT INTO FUNCTION file(currentDatabase() || '_06071_insert.tsv', 'TSV', 's String CODEC(AES_128_GCM_SIV)') VALUES ('secret'); -- { serverError ILLEGAL_COLUMN }
+INSERT INTO FUNCTION url('file://' || currentDatabase() || '_06071_insert_url.tsv', 'TSV', 's String CODEC(ZSTD)') VALUES ('secret'); -- { serverError ILLEGAL_COLUMN }
+INSERT INTO FUNCTION file(currentDatabase() || '_06071_insert.tsv', 'TSV', 's String') SETTINGS engine_file_truncate_on_insert = 1 VALUES ('secret');
+-- Reading applies no codec, so a codec in the structure is not refused there.
+SELECT * FROM file(currentDatabase() || '_06071_insert.tsv', 'TSV', 's String CODEC(ZSTD)');
+INSERT INTO FUNCTION null('s String CODEC(ZSTD)') VALUES ('secret');
 SET enable_subcolumn_codecs = 1;
 CREATE TABLE t_file_function_subcolumn (k UInt64, p Tuple(a String), CODEC p.a (ZSTD)) AS file(currentDatabase() || '_06071.tsv', 'TSV'); -- { serverError ILLEGAL_COLUMN }
 CREATE TABLE t_url_function_subcolumn (k UInt64, p Tuple(a String), CODEC p.a (ZSTD)) AS url('file://' || currentDatabase() || '_06071_url.tsv', 'TSV'); -- { serverError ILLEGAL_COLUMN }
