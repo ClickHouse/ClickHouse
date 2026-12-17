@@ -17,6 +17,7 @@ parts_columns	0
 mutations	0
 0
 0
+0
 The owner works with its temporary tables
 tmp_memory	
 tmp_merge_tree	
