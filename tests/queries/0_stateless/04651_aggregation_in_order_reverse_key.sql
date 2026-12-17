@@ -52,7 +52,7 @@ SYSTEM STOP MERGES aio_asc;
 INSERT INTO aio_asc SELECT number % 4, number FROM numbers(20);
 INSERT INTO aio_asc SELECT number % 4, number + 7 FROM numbers(20);
 
--- Int32 DESC key: negate() of a DESC key column is not used as a reversed key, as its first index value is the maximum of a part.
+-- `Int32` `DESC` key: `negate` of a `DESC` key column is not used as a reversed key, as its first index value is the maximum of a part.
 CREATE TABLE aio_mono (x Int32, y Int32) ENGINE = MergeTree ORDER BY (x DESC, y DESC);
 SYSTEM STOP MERGES aio_mono;
 INSERT INTO aio_mono SELECT number % 4, number % 8 FROM numbers(40);
