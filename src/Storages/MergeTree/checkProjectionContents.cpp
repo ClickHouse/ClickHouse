@@ -513,7 +513,12 @@ ProjectionContentsCheckResult checkProjectionContents(const MergeTreeData::DataP
             continue;
         }
 
-        if (auto reason = findNonRepeatableExpression(*projection.query_ast, calculation_context))
+        /// The description replaces the scalar subqueries of the query with their values when it is built, see
+        /// `storeValuesOfScalarSubqueries`, so the definition, which keeps the query as it is written, is checked too.
+        auto reason = findNonRepeatableExpression(*projection.query_ast, calculation_context);
+        if (!reason && projection.definition_ast)
+            reason = findNonRepeatableExpression(*projection.definition_ast, calculation_context);
+        if (reason)
         {
             appendLine(result.note, fmt::format(
                 "Projection {} of part {} could not be verified: its query {}", projection.name, part->name, *reason));

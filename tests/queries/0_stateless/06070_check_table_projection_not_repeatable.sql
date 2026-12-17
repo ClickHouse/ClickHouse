@@ -154,3 +154,29 @@ ALTER TABLE t_check_proj_deleted_fail MATERIALIZE PROJECTION p;
 CHECK TABLE t_check_proj_deleted_fail SETTINGS check_query_single_value_result = 1, check_query_verify_projection_deleted_rows = 1;
 SELECT name, is_broken FROM system.projection_parts WHERE database = currentDatabase() AND table = 't_check_proj_deleted_fail' AND active;
 DROP TABLE t_check_proj_deleted_fail;
+
+-- A scalar subquery is replaced with its value in the description of the projection, which is built again from the definition
+-- by a metadata-only `ALTER`, with the current value. The definition keeps the subquery, so the projection is not verified.
+SELECT 'scalar subquery';
+
+DROP TABLE IF EXISTS t_check_proj_scalar;
+DROP TABLE IF EXISTS t_check_proj_scalar_allowed;
+CREATE TABLE t_check_proj_scalar_allowed (k UInt64) ENGINE = Memory;
+INSERT INTO t_check_proj_scalar_allowed VALUES (1);
+CREATE TABLE t_check_proj_scalar
+(
+    k UInt64,
+    v UInt64,
+    PROJECTION p (SELECT k, v WHERE k = (SELECT max(k) FROM t_check_proj_scalar_allowed) ORDER BY v)
+)
+ENGINE = MergeTree ORDER BY k
+SETTINGS min_bytes_for_wide_part = 0, lightweight_mutation_projection_mode = 'rebuild';
+INSERT INTO t_check_proj_scalar VALUES (1, 11), (2, 22), (3, 33);
+DELETE FROM t_check_proj_scalar WHERE k = 3;
+TRUNCATE TABLE t_check_proj_scalar_allowed;
+INSERT INTO t_check_proj_scalar_allowed VALUES (2);
+ALTER TABLE t_check_proj_scalar ADD COLUMN z UInt64;
+CHECK TABLE t_check_proj_scalar SETTINGS check_query_verify_projection_deleted_rows = 1;
+SELECT name, is_broken FROM system.projection_parts WHERE database = currentDatabase() AND table = 't_check_proj_scalar' AND active;
+DROP TABLE t_check_proj_scalar;
+DROP TABLE t_check_proj_scalar_allowed;
