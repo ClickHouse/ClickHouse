@@ -110,7 +110,12 @@ workflow = Workflow.Config(
     base_branches=[BASE_BRANCH],
     engine=Workflow.Engine.GH_ACTIONS,
     jobs=[
-        JobConfigs.style_check,
+        # Only PRs are synced to the private repository, so the `CH Inc sync`
+        # awaiting marker is posted from `Style check` in this workflow only -
+        # the shared job config carries no such hook for backport/merge-queue.
+        JobConfigs.style_check.set_post_hooks(
+            ["python3 ./ci/jobs/scripts/job_hooks/set_sync_status_awaiting_hook.py"]
+        ),
         JobConfigs.code_review.set_run_after(CODE_REVIEW_BLOCKING_JOBS),
         JobConfigs.docs_job_mintlify,
         JobConfigs.fast_test,
@@ -295,7 +300,7 @@ workflow = Workflow.Config(
         JobConfigs.build_profile_diff_job.set_allow_failure(),
         JobConfigs.docs_examples_job.set_run_after(CORE_BLOCKING_JOB_NAMES),
         # Keeper stress (PR): 3 no-fault scenarios (prod-mix, read-multi, write-multi),
-        # default backend only, 15 min each. Runs when src/Coordination or stress test files change.
+        # default backend only, 15 min each. Runs when `KEEPER_STRESS_PATHS` (filter_job.py) change.
         JobConfigs.keeper_stress_job.set_name("Keeper Stress Tests (PR)").set_timeout(
             3 * 3600
         ),

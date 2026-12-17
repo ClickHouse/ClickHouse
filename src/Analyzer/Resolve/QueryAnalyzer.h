@@ -201,7 +201,15 @@ private:
 
     void checkDuplicateTableNamesOrAliasForPasteJoin(const JoinNode & join_node, IdentifierResolveScope & scope) const;
 
-    static std::pair<bool, UInt64> recursivelyCollectMaxOrdinaryExpressions(QueryTreeNodePtr & node, QueryTreeNodes & into);
+    /// `referenced_lambda_arguments`: arguments of the lambdas outside the sub-expression whose
+    /// parameters it references. While it is non-empty, the sub-expression is not a valid GROUP BY key.
+    struct MaxOrdinaryExpressionsResult
+    {
+        bool has_aggregate = false;
+        std::unordered_set<const IQueryTreeNode *> referenced_lambda_arguments;
+        UInt64 pushed_children = 0;
+    };
+    static MaxOrdinaryExpressionsResult recursivelyCollectMaxOrdinaryExpressions(QueryTreeNodePtr & node, QueryTreeNodes & into);
 
     static void expandGroupByAll(QueryNode & query_tree_node_typed);
 
@@ -475,6 +483,13 @@ private:
 
     QueryTreeNodes * resolved_scalar_subqueries = nullptr;
     const UnorderedSetWithMemoryTracking<const IAST *> * aliased_in_operands = nullptr;
+
+    /// The working table and the `<cte_name>_settled` table of each `USING KEY` recursive CTE whose
+    /// recursive members are being resolved, with the name of the table. A scalar subquery or `EXISTS`
+    /// is evaluated once during analysis, while these tables are still empty, so reading them there
+    /// would silently fold a wrong constant instead of reading the state of each iteration.
+    /// See `evaluateScalarSubqueryIfNeeded`.
+    std::vector<std::pair<StoragePtr, String>> keyed_recursive_cte_tables_in_resolve_process;
 };
 
 }
