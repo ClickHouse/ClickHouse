@@ -4107,14 +4107,20 @@ static BlockIO executeQueryImpl(
 std::pair<std::shared_ptr<QueryFuzzer>, std::unique_lock<std::mutex>> getGlobalASTFuzzer()
 {
     static std::mutex mutex;
+    static std::shared_ptr<QueryFuzzer> fuzzer = []
+    {
 #if WITH_COVERAGE
-    /// Under LLVM coverage builds we use a fixed seed so that the set of AST mutations
-    /// (and therefore the set of branches taken inside `QueryFuzzer`) is stable run-to-run.
-    /// Without this, coverage of `QueryFuzzer.cpp` and friends flickers between coverage runs.
-    static std::shared_ptr<QueryFuzzer> fuzzer = std::make_shared<QueryFuzzer>(pcg64(0xC0FFEEULL));
+        /// Under LLVM coverage builds we use a fixed seed so that the set of AST mutations
+        /// (and therefore the set of branches taken inside `QueryFuzzer`) is stable run-to-run.
+        /// Without this, coverage of `QueryFuzzer.cpp` and friends flickers between coverage runs.
+        auto result = std::make_shared<QueryFuzzer>(pcg64(0xC0FFEEULL));
 #else
-    static std::shared_ptr<QueryFuzzer> fuzzer = std::make_shared<QueryFuzzer>(randomSeed());
+        auto result = std::make_shared<QueryFuzzer>(randomSeed());
 #endif
+        /// Each copy is dropped right after its statement, so later queries must not use its name.
+        result->register_fuzzed_tables = false;
+        return result;
+    }();
     return {fuzzer, std::unique_lock(mutex)};
 }
 
@@ -4436,6 +4442,8 @@ static void executeASTFuzzerQueries(const ASTPtr & ast, const ContextMutablePtr 
             fuzz_context->setSetting("allow_experimental_parallel_reading_from_replicas", Field(UInt64(0)));
             /// A direct read of a stream-like table (Kafka, FileLog, ...) consumes its messages, which may belong to another session.
             fuzz_context->setSetting("stream_like_engine_allow_direct_select", Field(false));
+            /// A `CREATE` in `PARALLEL WITH` or `EXECUTE AS` keeps the UUID chosen above, so its copy is dropped.
+            fuzz_context->setSetting("database_replicated_allow_explicit_uuid", Field(UInt64(1)));
 
             /// Limit resources for each fuzzed query to prevent runaway execution.
             fuzz_context->setSetting("max_execution_time", Field(UInt64(10)));
