@@ -6,12 +6,22 @@
 #include <Common/PODArray.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Interpreters/AdaptiveAggregation/StagedRecords.h>
+#include <Interpreters/Aggregator.h>
 
 namespace DB
 {
 
 class AdaptiveMissBatch;
 class IColumn;
+
+/// The argument columns of a block by their positions in the header, as `aggregate_instructions` hold them:
+/// whole rows, with constant, replicated and `LowCardinality` columns materialized (see
+/// `Aggregator::prepareAggregateInstructions`). `aggregates_positions` gives the header position of each
+/// argument. Of a column that several aggregates read, a full instance that one of them prepared is
+/// preferred to a `Sparse` one, which an aggregate of one argument keeps as it is, because reading a
+/// `Sparse` column takes a pass over its offsets.
+VectorWithMemoryTracking<const IColumn *> argumentColumnsByPosition(
+    const ColumnNumbersList & aggregates_positions, const Aggregator::AggregateFunctionInstruction * aggregate_instructions);
 
 /// The sources of the arguments that the writer stages for the records of a batch of misses (see
 /// `Aggregator::appendDelayedRecords`), by the layout of the records (see `AdaptiveArgumentLayout`): for each

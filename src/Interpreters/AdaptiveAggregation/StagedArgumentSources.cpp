@@ -10,6 +10,25 @@
 namespace DB
 {
 
+VectorWithMemoryTracking<const IColumn *> argumentColumnsByPosition(
+    const ColumnNumbersList & aggregates_positions, const Aggregator::AggregateFunctionInstruction * aggregate_instructions)
+{
+    VectorWithMemoryTracking<const IColumn *> columns;
+    for (size_t i = 0; i < aggregates_positions.size(); ++i)
+    {
+        for (size_t j = 0; j < aggregates_positions[i].size(); ++j)
+        {
+            const size_t position = aggregates_positions[i][j];
+            if (columns.size() <= position)
+                columns.resize(position + 1);
+            const IColumn *& column = columns[position];
+            if (!column || column->isSparse())
+                column = aggregate_instructions[i].arguments[j];
+        }
+    }
+    return columns;
+}
+
 StagedArgumentSources::StagedArgumentSources(
     const AdaptiveArgumentLayout & layout, const AdaptiveMissBatch & misses, std::span<const IColumn * const> columns)
     : sources(layout.num_positions)

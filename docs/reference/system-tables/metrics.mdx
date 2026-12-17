@@ -50,6 +50,14 @@ Number of threads in the Aggregator thread pool running a task.
 
 Number of queued or active jobs in the Aggregator thread pool.
 
+### AICallResultCacheBytes {#aicallresultcachebytes}
+
+Total size of the AI call result cache in bytes
+
+### AICallResultCacheCells {#aicallresultcachecells}
+
+Total number of entries in the AI call result cache
+
 ### AIRequestThreads {#airequestthreads}
 
 Number of threads in the AI request thread pool.
@@ -706,6 +714,34 @@ Number of threads used for INSERT into Distributed running a task.
 
 Number of queued or active jobs used for INSERT into Distributed.
 
+### DistributedPlanTaskDispatchThreads {#distributedplantaskdispatchthreads}
+
+Number of threads that send the `start_tasks` batches of distributed queries to the stateless workers.
+
+### DistributedPlanTaskDispatchThreadsActive {#distributedplantaskdispatchthreadsactive}
+
+Number of threads sending a `start_tasks` batch of a distributed query to a stateless worker.
+
+### DistributedPlanTaskDispatchThreadsScheduled {#distributedplantaskdispatchthreadsscheduled}
+
+Number of queued or active jobs sending the `start_tasks` batches of distributed queries to the stateless workers.
+
+### DistributedQueryTemporaryFilesPendingRemoval {#distributedquerytemporaryfilespendingremoval}
+
+Number of temporary files of distributed queries that wait for removal in background threads
+
+### DistributedQueryTemporaryFilesRemoverThreads {#distributedquerytemporaryfilesremoverthreads}
+
+Number of threads that remove temporary files of distributed queries.
+
+### DistributedQueryTemporaryFilesRemoverThreadsActive {#distributedquerytemporaryfilesremoverthreadsactive}
+
+Number of threads that remove temporary files of distributed queries and run a task.
+
+### DistributedQueryTemporaryFilesRemoverThreadsScheduled {#distributedquerytemporaryfilesremoverthreadsscheduled}
+
+Number of queued or active jobs that remove temporary files of distributed queries.
+
 ### DistributedSend {#distributedsend}
 
 Number of connections to remote servers sending data that was INSERTed into Distributed tables. Both synchronous and asynchronous mode.
@@ -1130,10 +1166,6 @@ Number of consumers which are currently used by direct or background reads
 
 Number of active Kafka consumers which have some partitions assigned.
 
-### KafkaLibrdkafkaThreads {#kafkalibrdkafkathreads}
-
-Number of active librdkafka threads
-
 ### KafkaProducers {#kafkaproducers}
 
 Number of active Kafka producer created
@@ -1276,7 +1308,7 @@ The value the global memory tracker would have had with no corrections from a me
 
 ### Merge {#merge}
 
-Number of executing background merges
+Number of background merges and mutations listed in `system.merges`: the ones being executed and the ones that wait for a free slot of the background pool
 
 ### MergeJoinBlocksCacheBytes {#mergejoinblockscachebytes}
 
@@ -2082,6 +2114,18 @@ Number of threads in the StartupSystemTables thread pool running a task.
 
 Number of queued or active jobs in the StartupSystemTables thread pool.
 
+### StatelessWorkerDiscoveryClientThreads {#statelessworkerdiscoveryclientthreads}
+
+Number of threads in the pool that sends lease requests to the stateless worker discovery service.
+
+### StatelessWorkerDiscoveryClientThreadsActive {#statelessworkerdiscoveryclientthreadsactive}
+
+Number of threads in the pool that sends lease requests to the stateless worker discovery service, running a request.
+
+### StatelessWorkerDiscoveryClientThreadsScheduled {#statelessworkerdiscoveryclientthreadsscheduled}
+
+Number of queued or running lease requests to the stateless worker discovery service.
+
 ### StatelessWorkerDiscoveryDyingWorkers {#statelessworkerdiscoverydyingworkers}
 
 Number of stateless workers that have been evicted and are awaiting removal, as tracked by the stateless worker discovery service.
@@ -2105,6 +2149,18 @@ Number of stateless workers currently held by the server but not used by any run
 ### StatelessWorkerInUse {#statelessworkerinuse}
 
 Number of stateless workers currently in use by running queries.
+
+### StatelessWorkerProbeThreads {#statelessworkerprobethreads}
+
+Number of threads in the pool that checks whether newly leased stateless workers are reachable.
+
+### StatelessWorkerProbeThreadsActive {#statelessworkerprobethreadsactive}
+
+Number of threads in the pool that checks whether newly leased stateless workers are reachable, running a check.
+
+### StatelessWorkerProbeThreadsScheduled {#statelessworkerprobethreadsscheduled}
+
+Number of queued or running reachability checks of newly leased stateless workers.
 
 ### StatelessWorkerServerActiveTasks {#statelessworkerserveractivetasks}
 
@@ -2280,19 +2336,23 @@ Number of connections to TCP server (clients with native interface), also includ
 
 ### TCPServerThreads {#tcpserverthreads}
 
-Number of threads in the thread pool that serves the connections of the TCP-based listeners: native, HTTP, MySQL, PostgreSQL, interserver, Keeper and the other servers built on `TCPServer`.
+Number of threads in the thread pool that serves the connections of the TCP-based listeners: native, HTTP, MySQL, PostgreSQL, interserver, Keeper and the other servers built on `TCPServer`, and the calls of the gRPC server.
 
 ### TCPServerThreadsActive {#tcpserverthreadsactive}
 
-Number of threads in the thread pool of the TCP-based listeners serving a connection.
+Number of threads in the thread pool of the TCP-based listeners serving a connection or a gRPC call.
 
 ### TCPServerThreadsScheduled {#tcpserverthreadsscheduled}
 
-Number of queued or active jobs in the thread pool of the TCP-based listeners. A job serves one connection, or ends at once if its listener stopped before it started.
+Number of queued or active jobs in the thread pool of the TCP-based listeners. A job serves one connection or one gRPC call, or ends at once if its listener stopped before it started.
 
 ### TemporaryFilesForAggregation {#temporaryfilesforaggregation}
 
 Number of temporary files created for external aggregation
+
+### TemporaryFilesForBackupPacks {#temporaryfilesforbackuppacks}
+
+Number of temporary files with the pack objects of a packed backup downloaded by RESTORE
 
 ### TemporaryFilesForDistinct {#temporaryfilesfordistinct}
 

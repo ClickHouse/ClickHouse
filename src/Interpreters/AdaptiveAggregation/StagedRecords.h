@@ -49,8 +49,8 @@ inline constexpr size_t staged_max_sharing_slots = std::numeric_limits<StagedSlo
 /// `Nullable` field is a null byte followed by the value. The drain rebuilds each of these arguments with
 /// one `IColumn::gatherFromRows` over the records. Variable-size arguments follow the key, serialized one
 /// after another in their layout order (see `StagedVariableArgumentsWriter`). A column read by several
-/// aggregates is staged once. A single numeric key used as an argument shares its key bytes instead of
-/// occupying another field.
+/// aggregates is staged once. A single numeric key that the records store as a fixed-width value shares its
+/// key bytes with its argument.
 ///
 /// A record of a row selection with several ordering groups keeps a row per group, its slots (see
 /// `AdaptiveRowSelection`). The arguments of an aggregate come from one row of the record, so the slots whose
@@ -79,6 +79,7 @@ struct AdaptiveArgumentLayout
     /// The producers stage the normalized argument values (`LowCardinality` removed, constant, sparse and
     /// replicated columns read as full ones), so the layout follows the types without `LowCardinality`.
     /// `with_multiplicity` tells that a record may stand for several rows (see `multiplicity_offset`).
+    /// `key_is_fixed_width` tells that the records store the key as a fixed-width value, not as its bytes.
     /// `aggregate_slots` gives the slot of each aggregate of an ordering group and `compared_aggregates` the
     /// aggregates whose arguments every row of a record repeats, both empty without a row selection. The
     /// caller guarantees that every aggregate of a slot selects the best row of its group, and that the slots
@@ -88,6 +89,7 @@ struct AdaptiveArgumentLayout
         const ColumnNumbers & keys_positions,
         const ColumnNumbersList & aggregates_positions,
         bool with_multiplicity,
+        bool key_is_fixed_width,
         std::span<const std::optional<size_t>> aggregate_slots,
         std::span<const size_t> compared_aggregates);
 
@@ -168,7 +170,8 @@ struct AdaptiveArgumentLayout
     /// `isStagedString`), so that a record's size follows from the lengths in it (see
     /// `StagedFixedKeyStringArgumentRecord` and `StagedByteKeyStringArgumentRecord`).
     bool variable_fields_are_strings = false;
-    /// A single numeric grouping key used as an argument is read from the key's bytes in the record.
+    /// A single numeric grouping key that the records store as a fixed-width value, used as an argument, is
+    /// read from the key's bytes in the record.
     std::optional<Field> key_field;
     size_t fixed_bytes = 0;
     /// One past the highest argument position, a slot field's included, the size of the column vectors the
@@ -184,6 +187,36 @@ struct AdaptiveArgumentLayout
 template <typename Key>
 constexpr bool adaptive_key_stages_bytes
     = std::is_same_v<Key, std::string_view> || std::is_same_v<Key, PackedStringRef> || is_keys_and_packed_string<Key>;
+
+/// Whether `State` reads the bytes of its keys in place, from the block's padded column buffers, which
+/// hold them for the whole block: the bytes of a string key by `getKeyBytes`, and the packed values and
+/// the string of a key of fixed-width values and a string by `getKeyParts`.
+template <typename State>
+constexpr bool adaptive_state_reads_key_bytes_in_place = requires(const State & state) { state.getKeyBytes(size_t{}); }
+    || requires(const State & state) { state.getKeyParts(size_t{}); };
+
+/// Whether the kernel of `State` may keep the bytes of its missed string-like keys in the batch (see
+/// `AdaptiveMissBatch`): a state that reads them in place never keeps them. The probe loop checks the
+/// bound on the kept bytes only under this (see `FrozenTableProbe`): the check may stage the batch, a
+/// call that the loops of the other states would carry for nothing.
+template <typename RecordKey, typename State>
+constexpr bool adaptive_misses_may_keep_key_bytes
+    = adaptive_key_stages_bytes<RecordKey> && !adaptive_state_reads_key_bytes_in_place<State>;
+
+/// Whether the kernel of `state` keeps the bytes of its missed string-like keys in the batch. A state whose key
+/// views are block-stable, which the batch serialization of the serialized methods guarantees, returns the bytes
+/// that the probe read. Any other state builds a key again for every read, which for the serialized methods means
+/// serializing it a second time, so it keeps them. The states that never keep the bytes get `std::false_type`,
+/// which stays a constant in the lambdas that capture it, so their probe loops and writer compile without the kept
+/// bytes.
+template <typename RecordKey, typename State>
+auto ALWAYS_INLINE adaptiveMissesKeepKeyBytes(const State & state)
+{
+    if constexpr (adaptive_misses_may_keep_key_bytes<RecordKey, State>)
+        return !state.keyViewsAreBlockStable();
+    else
+        return std::false_type{};
+}
 
 /// Records retain the key holder's width. A numeric table may widen a key for its cell layout,
 /// but staging and rehashing need only the original value.
@@ -1054,7 +1087,7 @@ public:
             else if (const auto & serialized_size = serialized_in_scratch[j])
             {
                 chassert(scratch_value);
-                memcpy(to, scratch_value, *serialized_size);
+                memcpy(to, scratch_value, *serialized_size); // NOLINT(clang-analyzer-unix.cstring.NullArg)
                 to += *serialized_size;
                 scratch_value += *serialized_size;
             }

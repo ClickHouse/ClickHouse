@@ -24,6 +24,8 @@
 #include <base/insertAtEnd.h>
 
 #include "config.h"
+#include <Common/MapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 
 namespace DB
@@ -32,6 +34,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
+    extern const int SYNTAX_ERROR;
 }
 
 bool parseAuthenticationValidUntil(IParserBase::Pos & pos, Expected & expected, ASTPtr & valid_until, bool & is_interval)
@@ -88,6 +91,11 @@ bool parseAuthenticationValidUntil(IParserBase::Pos & pos, Expected & expected, 
                     }
                 }
             }
+
+            /// A top-level alias is formatted after the parentheses of the interval, where it cannot be parsed back.
+            if (!valid_until->tryGetAlias().empty())
+                throw Exception(ErrorCodes::SYNTAX_ERROR, "Top-level aliases are not allowed in VALID FOR.");
+
             return true;
         }
 
@@ -339,7 +347,7 @@ namespace
     bool parseIdentifiedWith(
         IParserBase::Pos & pos,
         Expected & expected,
-        std::vector<boost::intrusive_ptr<ASTAuthenticationData>> & authentication_methods,
+        VectorWithMemoryTracking<boost::intrusive_ptr<ASTAuthenticationData>> & authentication_methods,
         bool should_parse_no_password)
     {
         return IParserBase::wrapParseImpl(pos, [&]
@@ -382,7 +390,7 @@ namespace
         });
     }
 
-    bool parseIdentifiedOrNotIdentified(IParserBase::Pos & pos, Expected & expected, std::vector<boost::intrusive_ptr<ASTAuthenticationData>> & authentication_methods)
+    bool parseIdentifiedOrNotIdentified(IParserBase::Pos & pos, Expected & expected, VectorWithMemoryTracking<boost::intrusive_ptr<ASTAuthenticationData>> & authentication_methods)
     {
         return IParserBase::wrapParseImpl(pos, [&]
         {
@@ -598,7 +606,7 @@ namespace
         });
     }
 
-    bool parseAddIdentifiedWith(IParserBase::Pos & pos, Expected & expected, std::vector<boost::intrusive_ptr<ASTAuthenticationData>> & auth_data)
+    bool parseAddIdentifiedWith(IParserBase::Pos & pos, Expected & expected, VectorWithMemoryTracking<boost::intrusive_ptr<ASTAuthenticationData>> & auth_data)
     {
         return IParserBase::wrapParseImpl(pos, [&]
         {
@@ -664,7 +672,7 @@ bool ParserCreateUserQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expec
     std::optional<AllowedClientHosts> hosts;
     std::optional<AllowedClientHosts> add_hosts;
     std::optional<AllowedClientHosts> remove_hosts;
-    std::vector<boost::intrusive_ptr<ASTAuthenticationData>> auth_data;
+    VectorWithMemoryTracking<boost::intrusive_ptr<ASTAuthenticationData>> auth_data;
     boost::intrusive_ptr<ASTRolesOrUsersSet> roles;
     boost::intrusive_ptr<ASTRolesOrUsersSet> default_roles;
     boost::intrusive_ptr<ASTSettingsProfileElements> settings;
@@ -867,9 +875,9 @@ bool ParserCreateUserQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expec
     return true;
 }
 
-std::map<String, Documentation> ParserCreateUserQuery::getDocumentation() const
+MapWithMemoryTracking<String, Documentation> ParserCreateUserQuery::getDocumentation() const
 {
-    std::map<String, Documentation> documentation;
+    MapWithMemoryTracking<String, Documentation> documentation;
 
     documentation["CREATE USER"] =
     {
@@ -995,13 +1003,14 @@ In ClickHouse Cloud, by default, passwords must meet the following complexity re
     ```
 
     The length of the password is limited to 72 characters with this method.
+    The password cannot contain a zero byte.
     The bcrypt work factor parameter, which defines the amount of computations and time needed to compute the hash and verify the password, can be modified in the server configuration:
 
     ```xml
     <bcrypt_workfactor>12</bcrypt_workfactor>
     ```
 
-    The work factor must be between 4 and 31, with a default value of 12.
+    The work factor must be between 4 and 31, with a default value of 12. It must not be greater than the server setting `max_bcrypt_workfactor`, 16 by default, which also limits the work factor of hashes given with `bcrypt_hash`.
 
 <Warning>
    For applications with high-frequency authentication,

@@ -56,7 +56,9 @@ void AdaptiveRowArguments::addParts(const IColumn & column, const UInt32 * value
     }
     else if (const auto * nullable = typeid_cast<const ColumnNullable *>(&column))
     {
-        addParts(nullable->getNullMapColumn(), value_rows);
+        /// A column without a null map has no NULLs, so its values alone tell its rows apart.
+        if (const auto * null_map = nullable->tryGetNullMapColumn())
+            addParts(*null_map, value_rows);
         addParts(nullable->getNestedColumn(), value_rows);
     }
     else if (const auto * tuple = typeid_cast<const ColumnTuple *>(&column))

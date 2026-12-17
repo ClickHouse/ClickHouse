@@ -35,7 +35,7 @@ public:
         const ColumnNumbersList & aggregates_positions,
         std::span<const std::optional<size_t>> aggregate_slots,
         std::span<const size_t> compared_aggregates,
-        std::optional<size_t> key_field_position)
+        std::optional<size_t> key_position)
     {
         for (const auto & positions : aggregates_positions)
             for (const auto position : positions)
@@ -47,7 +47,7 @@ public:
         const auto compared = [&](size_t aggregate) { return std::ranges::find(compared_aggregates, aggregate) != compared_aggregates.end(); };
         for (size_t i = 0; i < aggregates_positions.size(); ++i)
             for (const auto position : aggregates_positions[i])
-                repeated[position] |= position == key_field_position || compared(i);
+                repeated[position] |= position == key_position || compared(i);
 
         /// The nodes of the sets are the positions, and after them the slots.
         parents.resize(positions_end + slots);
@@ -205,16 +205,18 @@ std::unique_ptr<const AdaptiveArgumentLayout> AdaptiveArgumentLayout::build(
     const ColumnNumbers & keys_positions,
     const ColumnNumbersList & aggregates_positions,
     bool with_multiplicity,
+    bool key_is_fixed_width,
     std::span<const std::optional<size_t>> aggregate_slots,
     std::span<const size_t> compared_aggregates)
 {
     auto layout = std::make_unique<AdaptiveArgumentLayout>();
-    /// A single numeric key stores the argument's exact bytes. Other key layouts may pack several fields or
-    /// null markers, so their arguments need separate storage.
-    std::optional<size_t> key_field_position;
+    /// Every row of a record has the value of a single numeric key. When the records store the key as a
+    /// fixed-width value, it holds the argument's exact bytes. Other key layouts may pack several fields or null
+    /// markers, so their arguments need separate storage.
+    std::optional<size_t> key_position;
     if (keys_positions.size() == 1 && stagedType(header, keys_positions.front())->isValueRepresentedByNumber())
-        key_field_position = keys_positions.front();
-    ArgumentSets sets(aggregates_positions, aggregate_slots, compared_aggregates, key_field_position);
+        key_position = keys_positions.front();
+    ArgumentSets sets(aggregates_positions, aggregate_slots, compared_aggregates, key_position);
     layout->num_positions = sets.positionsEnd();
 
     VectorWithMemoryTracking<UInt8> staged(sets.positionsEnd());
@@ -235,7 +237,7 @@ std::unique_ptr<const AdaptiveArgumentLayout> AdaptiveArgumentLayout::build(
 
             if (values->isFixedAndContiguous())
             {
-                if (position == key_field_position)
+                if (key_is_fixed_width && position == key_position)
                 {
                     layout->key_field = AdaptiveArgumentLayout::Field{.position = position, .type = std::move(type), .slot = 0};
                     continue;
