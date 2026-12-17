@@ -343,47 +343,6 @@ private:
     [[nodiscard]] Values outOfRangeValues(Time t) const { return valuesForOutOfRangeDayIndex(findDayIndexOutOfRange(t)); }
     [[nodiscard]] Values outOfRangeValues(ExtendedDayNum d) const { return valuesForOutOfRangeDayIndex(outOfRangeDayIndex(d)); }
 
-    /// Splitting a time of day into hours, minutes and seconds without three divisions in sequence.
-    /// See https://www.benjoffe.com/fast-time-of-day
-    static constexpr UInt64 seconds_per_minute_reciprocal = 4581298450; /// (1 << 38) / 60 + 1
-    static constexpr UInt64 seconds_per_hour_reciprocal = 76354975;     /// (1 << 38) / 3600 + 1
-    static constexpr UInt32 time_of_day_reciprocal_shift = 38;
-    /// The largest argument both reciprocals are exact for; the hour one binds. Exactness over the whole range
-    /// is checked out of band, since a compile-time loop over it is past the constexpr step limit.
-    static constexpr UInt32 time_of_day_reciprocal_max = 89949598;
-    static constexpr UInt32 time_of_day_first_inexact = time_of_day_reciprocal_max + 1;
-    static_assert(seconds_per_minute_reciprocal == (1ULL << time_of_day_reciprocal_shift) / 60 + 1);
-    static_assert(seconds_per_hour_reciprocal == (1ULL << time_of_day_reciprocal_shift) / 3600 + 1);
-    static_assert(
-        ((time_of_day_reciprocal_max * seconds_per_minute_reciprocal) >> time_of_day_reciprocal_shift) == time_of_day_reciprocal_max / 60);
-    static_assert(
-        ((time_of_day_reciprocal_max * seconds_per_hour_reciprocal) >> time_of_day_reciprocal_shift) == time_of_day_reciprocal_max / 3600);
-    static_assert(
-        ((time_of_day_first_inexact * seconds_per_minute_reciprocal) >> time_of_day_reciprocal_shift) == time_of_day_first_inexact / 60);
-    static_assert(
-        ((time_of_day_first_inexact * seconds_per_hour_reciprocal) >> time_of_day_reciprocal_shift) != time_of_day_first_inexact / 3600,
-        "the bound must be maximal");
-
-    struct HoursMinutesSeconds
-    {
-        UInt32 hour;
-        UInt8 minute;
-        UInt8 second;
-    };
-
-    /// `time_of_day` is a clock reading in seconds, so it never approaches the bound above: the callers cap it
-    /// at a day plus a daylight saving shift, or at 999:59:59 for the `Time` data type, which is why the hour
-    /// does not fit in a `UInt8`.
-    static HoursMinutesSeconds toHoursMinutesSeconds(UInt32 time_of_day)
-    {
-        chassert(time_of_day <= time_of_day_reciprocal_max);
-        const UInt32 total_minutes = static_cast<UInt32>((time_of_day * seconds_per_minute_reciprocal) >> time_of_day_reciprocal_shift);
-        const UInt32 hour = static_cast<UInt32>((time_of_day * seconds_per_hour_reciprocal) >> time_of_day_reciprocal_shift);
-        return {.hour = hour,
-                .minute = static_cast<UInt8>(total_minutes - hour * 60),
-                .second = static_cast<UInt8>(time_of_day - total_minutes * 60)};
-    }
-
     /// ISO day of week (Monday = 1 ... Sunday = 7) of a day index (a day count from DATE_LUT_MIN_YEAR-01-01,
     /// whose day zero, 1900-01-01, is a Monday), computed without reading the lookup table.
     /// See https://www.benjoffe.com/fast-day-of-week
@@ -2327,10 +2286,9 @@ public:
         }
         else
         {
-            const HoursMinutesSeconds hms = toHoursMinutesSeconds(static_cast<UInt32>(time));
-            res.time.second = hms.second;
-            res.time.minute = hms.minute;
-            res.time.hour = hms.hour;
+            res.time.second = time % 60;
+            res.time.minute = time / 60 % 60;
+            res.time.hour = time / 3600;
         }
 
         /// In case time was changed backwards at the start of next day, we will repeat the hour 23.
@@ -2351,10 +2309,9 @@ public:
         if (res.is_negative)
             t = -t;
 
-        const HoursMinutesSeconds hms = toHoursMinutesSeconds(static_cast<UInt32>(t));
-        res.hour = hms.hour;
-        res.minute = hms.minute;
-        res.second = hms.second;
+        res.hour = t / 3600;
+        res.minute = t / 60 % 60;
+        res.second = t % 60;
         return res;
     }
 
