@@ -53,8 +53,10 @@ The runtime JAR bundles the ClickHouse Java client, so it's the only library you
    - Select **Volumes** and navigate to the uploaded JAR file
    - Click **Install**
 
-Databricks supports JAR libraries from volumes on Databricks Runtime 13.3 LTS and above. Libraries stored in DBFS work
-only up to Databricks Runtime 14.3 LTS, and workspace files can't hold JAR libraries on dedicated compute. See
+Databricks supports JAR libraries from volumes on Databricks Runtime 13.3 LTS and above with the Dedicated access
+mode. On No isolation shared compute, volumes aren't supported; install the connector with Maven coordinates
+([Option 3](#installation-maven)) instead. Libraries stored in DBFS work only up to Databricks Runtime 14.3 LTS, and
+workspace files can't hold JAR libraries on dedicated compute. See
 [Install libraries](https://docs.databricks.com/aws/en/libraries/).
 
 <div className="ch-image-lg">
@@ -80,6 +82,8 @@ only up to Databricks Runtime 14.3 LTS, and workspace files can't hold JAR libra
 4. Restart the cluster to load the library.
 
 ### Option 2: Install with the Databricks CLI {#installation-cli}
+
+Like Option 1, this installs the JAR from a Unity Catalog volume, so it needs the Dedicated access mode.
 
 ```bash
 # Upload the JAR to a Unity Catalog volume
