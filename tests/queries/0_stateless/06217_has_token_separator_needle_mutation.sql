@@ -47,7 +47,18 @@ SELECT count() FROM system.mutations WHERE database = currentDatabase() AND NOT 
 ALTER TABLE t_has_token_nullable DELETE WHERE hasToken(s, 'c') SETTINGS mutations_sync = 2;
 SELECT s FROM t_has_token_nullable ORDER BY s;
 
+SELECT 'scalar subquery';
+CREATE TABLE t_has_token_divisor (n UInt64) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_has_token_divisor VALUES (5);
+CREATE TABLE t_has_token_nullable_id (id Nullable(UInt64)) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_has_token_nullable_id VALUES (5), (6), (10), (11), (12), (NULL);
+ALTER TABLE t_has_token_nullable_id DELETE WHERE id % ifNull((SELECT max(n) FROM t_has_token_divisor), 1) = 0 SETTINGS mutations_sync = 2;
+DELETE FROM t_has_token_nullable_id WHERE id % ifNull((SELECT max(n) FROM t_has_token_divisor), 1) = 1;
+SELECT id FROM t_has_token_nullable_id ORDER BY id;
+
 DROP TABLE t_has_token_mut;
 DROP TABLE t_has_token_mut_rmt;
 DROP TABLE t_has_token_empty;
 DROP TABLE t_has_token_nullable;
+DROP TABLE t_has_token_divisor;
+DROP TABLE t_has_token_nullable_id;

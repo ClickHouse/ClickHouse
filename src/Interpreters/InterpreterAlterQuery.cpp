@@ -650,12 +650,14 @@ BlockIO runCommandSegments(CommandSegments & segments, const StoragePtr & table,
                 MutationsInterpreter::Settings mutation_settings(false);
                 auto validation_context = Context::createCopy(context);
                 validation_context->setAnalyzingBackgroundExpressions(true);
+                MutationsInterpreter interpreter(table, metadata_snapshot, *mutation_commands, validation_context, mutation_settings);
                 {
-                    /// A replica replaying a mutation that an older version accepted does not repeat this check.
+                    /// A replica replaying a mutation that an older version accepted does not repeat this check,
+                    /// and the placeholder values of unexecuted scalar subqueries are not checked.
                     std::optional<CheckNullableArgumentsOnEmptyBlock> check_arguments;
-                    if (!isSecondaryDDLReplay(context))
+                    if (!isSecondaryDDLReplay(context) && !interpreter.hasScalarSubqueryPlaceholders())
                         check_arguments.emplace();
-                    MutationsInterpreter(table, metadata_snapshot, *mutation_commands, validation_context, mutation_settings).validate();
+                    interpreter.validate();
                 }
                 context->onQueryExecutionStarted();
                 table->mutate(*mutation_commands, context);

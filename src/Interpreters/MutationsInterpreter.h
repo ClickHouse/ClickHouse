@@ -155,6 +155,9 @@ public:
 
     void validate();
 
+    /// Whether the stages were built with placeholders for scalar subqueries that a dry run does not execute.
+    bool hasScalarSubqueryPlaceholders() const { return has_scalar_subquery_placeholders; }
+
     /// Throws if the mutation contains non-deterministic functions, subqueries or virtual columns on a
     /// Replicated* storage and `allow_nondeterministic_mutations` is disabled.  Static so it can be called
     /// without constructing a full `MutationsInterpreter`. Functions and subqueries are checked first,
@@ -403,6 +406,7 @@ private:
     std::vector<Stage> stages;
     bool is_prepared = false; /// Has the sequence of stages been prepared.
     bool deleted_mask_updated = false;
+    bool has_scalar_subquery_placeholders = false;
 
     NameSet materialized_indices;
     NameSet materialized_projections;

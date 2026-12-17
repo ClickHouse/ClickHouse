@@ -13,3 +13,6 @@ Nullable
 0
 a b
 \N
+scalar subquery
+12
+\N
