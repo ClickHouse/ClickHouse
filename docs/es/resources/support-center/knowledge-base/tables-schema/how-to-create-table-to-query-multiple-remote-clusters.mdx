@@ -6,15 +6,11 @@ tags: ['Implementaciones y escalado']
 keywords: ['Consulta', 'Clúster remoto']
 ---
 
-<div id="question">
-  ## Pregunta
-</div>
+## Pregunta {#question}
 
 ¿Cómo creo una tabla que permita consultar otros clústeres o instancias?
 
-<div id="answer">
-  ## Respuesta
-</div>
+## Respuesta {#answer}
 
 A continuación se muestra un ejemplo sencillo para probar la funcionalidad.
 
@@ -36,7 +32,7 @@ create database db1;
 Crea la tabla:
 
 ```
-CREATE TABLE db1.table1_remote1
+ CREATE TABLE db1.table1_remote1
 (
     `id` UInt32,
     `timestamp_column` DateTime,
@@ -84,7 +80,7 @@ ORDER BY id;
 Insertar filas de muestra:
 
 ```
-insert into db1.table1_remote1
+insert into db1.table1_remote2
 values
 (4, '2023-09-29 00:04:00', 'x'),
 (5, '2023-09-29 00:05:00', 'y'),
@@ -98,7 +94,7 @@ En el clúster C:
 ./clickhouse client --host clusterC.us-west-2.aws.clickhouse.cloud --secure --password 'Password123!'
 ```
 
-Crea la base de datos:
+Cree la base de datos:
 
 ```
 create database db1;
@@ -136,7 +132,7 @@ create table db1.table1_merge_remote
   timestamp_column DateTime,
   string_column String
 )
-engine = Merge('db1', 'table.\_main');
+engine = Merge('db1', 'table1_remote.\_main');
 ```
 
 Comprueba los resultados:
@@ -160,7 +156,7 @@ Query id: 46b6e741-bbd1-47ed-b40e-69ddb6e0c364
 │  6 │ 2023-09-29 00:06:00 │ z             │
 └────┴─────────────────────┴───────────────┘
 
-6 rows in set. Elapsed: 0.275 sec.
+6 rows in set. Elapsed: 0.275 sec. 
 ```
 
 Para más información:

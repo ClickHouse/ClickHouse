@@ -6,15 +6,11 @@ tags: ['배포 및 스케일링']
 keywords: ['쿼리', '원격 클러스터']
 ---
 
-<div id="question">
-  ## 질문
-</div>
+## 질문 {#question}
 
 다른 클러스터 또는 인스턴스를 쿼리할 수 있는 테이블은 어떻게 생성합니까?
 
-<div id="answer">
-  ## 답변
-</div>
+## 답변 {#answer}
 
 아래는 기능을 테스트하기 위한 간단한 예시입니다.
 
@@ -36,7 +32,7 @@ create database db1;
 테이블을 생성합니다:
 
 ```
-CREATE TABLE db1.table1_remote1
+ CREATE TABLE db1.table1_remote1
 (
     `id` UInt32,
     `timestamp_column` DateTime,
@@ -84,7 +80,7 @@ ORDER BY id;
 샘플 행을 삽입하세요:
 
 ```
-insert into db1.table1_remote1
+insert into db1.table1_remote2
 values
 (4, '2023-09-29 00:04:00', 'x'),
 (5, '2023-09-29 00:05:00', 'y'),
@@ -136,7 +132,7 @@ create table db1.table1_merge_remote
   timestamp_column DateTime,
   string_column String
 )
-engine = Merge('db1', 'table.\_main');
+engine = Merge('db1', 'table1_remote.\_main');
 ```
 
 결과를 확인하십시오:
@@ -160,7 +156,7 @@ Query id: 46b6e741-bbd1-47ed-b40e-69ddb6e0c364
 │  6 │ 2023-09-29 00:06:00 │ z             │
 └────┴─────────────────────┴───────────────┘
 
-6 rows in set. Elapsed: 0.275 sec.
+6 rows in set. Elapsed: 0.275 sec. 
 ```
 
 자세한 내용은 다음을 참조하십시오:

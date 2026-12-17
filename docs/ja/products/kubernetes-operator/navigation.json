@@ -1,5 +1,6 @@
 {
   "item": "Kubernetes Operator",
+  "icon": "/images/icons/icon-kubernetes-operator.svg",
   "pages": [
     "ja/products/kubernetes-operator/overview",
     {

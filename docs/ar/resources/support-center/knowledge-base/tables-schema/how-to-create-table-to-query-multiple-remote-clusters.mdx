@@ -6,15 +6,11 @@ tags: ['عمليات النشر والتوسعة']
 keywords: ['استعلام', 'مجموعة بعيدة']
 ---
 
-<div id="question">
-  ## السؤال
-</div>
+## السؤال {#question}
 
 كيف يمكنني إنشاء جدول يتيح الاستعلام عن البيانات من عناقيد أو مثيلات أخرى؟
 
-<div id="answer">
-  ## الإجابة
-</div>
+## الإجابة {#answer}
 
 فيما يلي مثال بسيط لاختبار الوظيفة.
 
@@ -84,7 +80,7 @@ ORDER BY id;
 أدرج صفوفاً نموذجية:
 
 ```
-insert into db1.table1_remote1
+insert into db1.table1_remote2
 values
 (4, '2023-09-29 00:04:00', 'x'),
 (5, '2023-09-29 00:05:00', 'y'),
@@ -136,7 +132,7 @@ create table db1.table1_merge_remote
   timestamp_column DateTime,
   string_column String
 )
-engine = Merge('db1', 'table.\_main');
+engine = Merge('db1', 'table1_remote.\_main');
 ```
 
 اختبر النتائج:

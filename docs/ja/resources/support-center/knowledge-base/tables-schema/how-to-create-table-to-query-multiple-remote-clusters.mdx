@@ -6,15 +6,11 @@ tags: ['デプロイメントとスケーリング']
 keywords: ['クエリ', 'リモートクラスター']
 ---
 
-<div id="question">
-  ## 質問
-</div>
+## 質問 {#question}
 
 他のクラスターやインスタンスに対してクエリを実行できるテーブルを作成するにはどうすればよいですか？
 
-<div id="answer">
-  ## 回答
-</div>
+## 回答 {#answer}
 
 以下は機能をテストするための簡単な例です。
 
@@ -36,7 +32,7 @@ create database db1;
 テーブルを作成します：
 
 ```
-CREATE TABLE db1.table1_remote1
+ CREATE TABLE db1.table1_remote1
 (
     `id` UInt32,
     `timestamp_column` DateTime,
@@ -62,7 +58,7 @@ values
 ./clickhouse client --host clusterB.us-east-2.aws.clickhouse.cloud --secure --password 'Password123!'
 ```
 
-データベースを作成します。
+データベースを作成します：
 
 ```
 create database db1;
@@ -84,7 +80,7 @@ ORDER BY id;
 サンプル行を挿入します：
 
 ```
-insert into db1.table1_remote1
+insert into db1.table1_remote2
 values
 (4, '2023-09-29 00:04:00', 'x'),
 (5, '2023-09-29 00:05:00', 'y'),
@@ -136,7 +132,7 @@ create table db1.table1_merge_remote
   timestamp_column DateTime,
   string_column String
 )
-engine = Merge('db1', 'table.\_main');
+engine = Merge('db1', 'table1_remote.\_main');
 ```
 
 結果を確認します：
@@ -160,7 +156,7 @@ Query id: 46b6e741-bbd1-47ed-b40e-69ddb6e0c364
 │  6 │ 2023-09-29 00:06:00 │ z             │
 └────┴─────────────────────┴───────────────┘
 
-6 rows in set. Elapsed: 0.275 sec.
+6 rows in set. Elapsed: 0.275 sec. 
 ```
 
 詳しくは：

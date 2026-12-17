@@ -7,44 +7,44 @@
       "versionId": "2451d786d09d5a3e9c72dfd0ad749662dacf8618c750eeed3c4c6bdea1347e23",
       "translations": {
         "zh": {
-          "updatedAt": "2026-12-17T01:23:03.421Z",
+          "updatedAt": "2026-12-17T01:25:06.959Z",
           "fileName": "docs.json",
-          "postProcessHash": "1ce880c577173eced7572de5899a8a9c807e45b0f73defd6ed80419dca5a27cf"
+          "postProcessHash": "26ba9b550b0c3bb69a67d1ac30160ca8a8993f7756ad371416c1bc66a523d613"
         },
         "fr": {
-          "updatedAt": "2026-12-17T01:23:03.636Z",
+          "updatedAt": "2026-12-17T01:25:07.190Z",
           "fileName": "docs.json",
-          "postProcessHash": "1ce880c577173eced7572de5899a8a9c807e45b0f73defd6ed80419dca5a27cf"
+          "postProcessHash": "26ba9b550b0c3bb69a67d1ac30160ca8a8993f7756ad371416c1bc66a523d613"
         },
         "es": {
-          "updatedAt": "2026-12-17T01:23:02.859Z",
+          "updatedAt": "2026-12-17T01:25:06.365Z",
           "fileName": "docs.json",
-          "postProcessHash": "1ce880c577173eced7572de5899a8a9c807e45b0f73defd6ed80419dca5a27cf"
+          "postProcessHash": "26ba9b550b0c3bb69a67d1ac30160ca8a8993f7756ad371416c1bc66a523d613"
         },
         "ja": {
-          "updatedAt": "2026-12-17T01:23:02.981Z",
+          "updatedAt": "2026-12-17T01:25:06.509Z",
           "fileName": "docs.json",
-          "postProcessHash": "1ce880c577173eced7572de5899a8a9c807e45b0f73defd6ed80419dca5a27cf"
+          "postProcessHash": "26ba9b550b0c3bb69a67d1ac30160ca8a8993f7756ad371416c1bc66a523d613"
         },
         "pt-BR": {
-          "updatedAt": "2026-12-17T01:23:03.202Z",
+          "updatedAt": "2026-12-17T01:25:06.745Z",
           "fileName": "docs.json",
-          "postProcessHash": "1ce880c577173eced7572de5899a8a9c807e45b0f73defd6ed80419dca5a27cf"
+          "postProcessHash": "26ba9b550b0c3bb69a67d1ac30160ca8a8993f7756ad371416c1bc66a523d613"
         },
         "ru": {
-          "updatedAt": "2026-12-17T01:23:03.316Z",
+          "updatedAt": "2026-12-17T01:25:06.853Z",
           "fileName": "docs.json",
-          "postProcessHash": "1ce880c577173eced7572de5899a8a9c807e45b0f73defd6ed80419dca5a27cf"
+          "postProcessHash": "26ba9b550b0c3bb69a67d1ac30160ca8a8993f7756ad371416c1bc66a523d613"
         },
         "ko": {
-          "updatedAt": "2026-12-17T01:23:03.090Z",
+          "updatedAt": "2026-12-17T01:25:06.635Z",
           "fileName": "docs.json",
-          "postProcessHash": "1ce880c577173eced7572de5899a8a9c807e45b0f73defd6ed80419dca5a27cf"
+          "postProcessHash": "26ba9b550b0c3bb69a67d1ac30160ca8a8993f7756ad371416c1bc66a523d613"
         },
         "ar": {
-          "updatedAt": "2026-12-17T01:23:03.531Z",
+          "updatedAt": "2026-12-17T01:25:07.071Z",
           "fileName": "docs.json",
-          "postProcessHash": "1ce880c577173eced7572de5899a8a9c807e45b0f73defd6ed80419dca5a27cf"
+          "postProcessHash": "26ba9b550b0c3bb69a67d1ac30160ca8a8993f7756ad371416c1bc66a523d613"
         }
       },
       "fileName": "docs.json"
@@ -94636,51 +94636,50 @@
     },
     {
       "fileId": "4866b7dcf3b3bc3045bcdaf0270e134bcde7f4d14c0f3b2967ea3a919ac41ccb",
-      "versionId": "d3fc09e144fe8273efc0d69d2a132cd5ae33bc9f75c163010df77f0490cf3a0d",
+      "versionId": "21fda4dd779370b84382b70557b21aac5f7c3f8362bcf5a939b1cadea7caec60",
       "translations": {
         "es": {
-          "updatedAt": "2026-08-14T10:41:08.551Z",
+          "updatedAt": "2026-12-17T01:25:09.911Z",
           "fileName": "es/resources/support-center/knowledge-base/tables-schema/how-to-create-table-to-query-multiple-remote-clusters.mdx",
-          "postProcessHash": "10bde892801dc2a33d053d0919b8c8b3ccdf1c370c9c079370497b40e46d733c"
+          "postProcessHash": "5d0a5f5d356615e8b5c3798103dc53d480ed257497fd847d1c6530be978d51cd"
         },
         "ja": {
-          "updatedAt": "2026-08-14T10:41:08.551Z",
+          "updatedAt": "2026-12-17T01:25:09.911Z",
           "fileName": "ja/resources/support-center/knowledge-base/tables-schema/how-to-create-table-to-query-multiple-remote-clusters.mdx",
-          "postProcessHash": "405388a58bbce6e429d5add4757a1ae02afea20d0d3fd783196d9997f10e7686"
+          "postProcessHash": "e58052136a82469304a1c51cc78cae0406dd4828fb2c62b1110466010bec9516"
         },
         "ko": {
-          "updatedAt": "2026-08-14T10:41:08.551Z",
+          "updatedAt": "2026-12-17T01:25:09.911Z",
           "fileName": "ko/resources/support-center/knowledge-base/tables-schema/how-to-create-table-to-query-multiple-remote-clusters.mdx",
-          "postProcessHash": "d154fecca590b2e75da7b1ee9ff02a09779955092be53ddbcd7187db9a6221d4"
+          "postProcessHash": "db927bda3390d776c78b54b849d72bcd1d46b58e407a803eb0b3804f5976da7d"
         },
         "pt-BR": {
-          "updatedAt": "2026-08-14T10:41:08.551Z",
+          "updatedAt": "2026-12-17T01:25:09.912Z",
           "fileName": "pt-BR/resources/support-center/knowledge-base/tables-schema/how-to-create-table-to-query-multiple-remote-clusters.mdx",
-          "postProcessHash": "303b2e07b21f82429ef9f9e3e56d42df809895ebb7e3d0c8ccdc8a8d08d12e34"
+          "postProcessHash": "193a83d61751e200083b9718a0871b4d0304627b10d4043b80359290c20b4ee7"
         },
         "ru": {
-          "updatedAt": "2026-08-14T10:41:08.551Z",
+          "updatedAt": "2026-12-17T01:25:09.912Z",
           "fileName": "ru/resources/support-center/knowledge-base/tables-schema/how-to-create-table-to-query-multiple-remote-clusters.mdx",
-          "postProcessHash": "b88a541148a2cceceba0082c9512473ff164c984a5fdfa6c77d9930d6a03aa84"
+          "postProcessHash": "31ca1326cafdaec0615efb36f09f5a60eb3f773cfa97cf22d42f69188c40eb1d"
         },
         "zh": {
-          "updatedAt": "2026-08-14T10:41:08.552Z",
+          "updatedAt": "2026-12-17T01:25:09.912Z",
           "fileName": "zh/resources/support-center/knowledge-base/tables-schema/how-to-create-table-to-query-multiple-remote-clusters.mdx",
-          "postProcessHash": "c87dc70e5acae534b2799596c635a72009515d6361240dc052ad6b6b6445d6a0"
+          "postProcessHash": "c58e04227713a9918278a38ad3a899b21728d4d082f586f5c7afadb2a3b965ad"
         },
         "ar": {
-          "updatedAt": "2026-08-14T10:41:08.552Z",
+          "updatedAt": "2026-12-17T01:25:09.912Z",
           "fileName": "ar/resources/support-center/knowledge-base/tables-schema/how-to-create-table-to-query-multiple-remote-clusters.mdx",
-          "postProcessHash": "89555deb8c46abe7e7b691f65ea99ac3f0ebc1695500bcef35663f76d727cea7"
+          "postProcessHash": "a1ca482bb6935ce2c4f11ccd05792effb4bed953ba4c8651ea3a356d6c09a22c"
         },
         "fr": {
-          "updatedAt": "2026-08-14T10:41:08.552Z",
+          "updatedAt": "2026-12-17T01:25:09.913Z",
           "fileName": "fr/resources/support-center/knowledge-base/tables-schema/how-to-create-table-to-query-multiple-remote-clusters.mdx",
-          "postProcessHash": "a41e6ff3645d12859067a0f0eda3563cf00a60a884bae936eebbf4f549b0d1ae"
+          "postProcessHash": "4def68eefb37afa76307352335bb437f355f88475e449d82f0bbf894613d8322"
         }
       },
-      "fileName": "resources/support-center/knowledge-base/tables-schema/how-to-create-table-to-query-multiple-remote-clusters.mdx",
-      "staged": false
+      "fileName": "resources/support-center/knowledge-base/tables-schema/how-to-create-table-to-query-multiple-remote-clusters.mdx"
     },
     {
       "fileId": "6386362713c271fece8e0e6190f0ab0ca03f71673f33d9bcfeb844aa57468249",

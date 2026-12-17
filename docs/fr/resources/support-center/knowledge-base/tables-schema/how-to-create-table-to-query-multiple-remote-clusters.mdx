@@ -6,15 +6,11 @@ tags: ['Déploiements et mise à l’échelle']
 keywords: ['Requête', 'Cluster distant']
 ---
 
-<div id="question">
-  ## Question
-</div>
+## Question {#question}
 
 Comment créer une table qui peut interroger d’autres clusters ou instances ?
 
-<div id="answer">
-  ## Réponse
-</div>
+## Réponse {#answer}
 
 Voici un exemple simple pour tester les fonctionnalités.
 
@@ -84,7 +80,7 @@ ORDER BY id;
 Insérez des lignes d&#39;exemple :
 
 ```
-insert into db1.table1_remote1
+insert into db1.table1_remote2
 values
 (4, '2023-09-29 00:04:00', 'x'),
 (5, '2023-09-29 00:05:00', 'y'),
@@ -136,7 +132,7 @@ create table db1.table1_merge_remote
   timestamp_column DateTime,
   string_column String
 )
-engine = Merge('db1', 'table.\_main');
+engine = Merge('db1', 'table1_remote.\_main');
 ```
 
 Testez les résultats :

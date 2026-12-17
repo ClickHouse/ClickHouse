@@ -6,15 +6,11 @@ tags: ['Implantações e escalonamento']
 keywords: ['Consulta', 'Cluster remoto']
 ---
 
-<div id="question">
-  ## Pergunta
-</div>
+## Pergunta {#question}
 
 Como criar uma tabela que possa consultar outros clusters ou instâncias?
 
-<div id="answer">
-  ## Resposta
-</div>
+## Resposta {#answer}
 
 Abaixo está um exemplo simples para testar a funcionalidade.
 
@@ -36,7 +32,7 @@ create database db1;
 Crie a tabela:
 
 ```
-CREATE TABLE db1.table1_remote1
+ CREATE TABLE db1.table1_remote1
 (
     `id` UInt32,
     `timestamp_column` DateTime,
@@ -84,7 +80,7 @@ ORDER BY id;
 Insira linhas de exemplo:
 
 ```
-insert into db1.table1_remote1
+insert into db1.table1_remote2
 values
 (4, '2023-09-29 00:04:00', 'x'),
 (5, '2023-09-29 00:05:00', 'y'),
@@ -136,7 +132,7 @@ create table db1.table1_merge_remote
   timestamp_column DateTime,
   string_column String
 )
-engine = Merge('db1', 'table.\_main');
+engine = Merge('db1', 'table1_remote.\_main');
 ```
 
 Teste os resultados:
@@ -160,7 +156,7 @@ Query id: 46b6e741-bbd1-47ed-b40e-69ddb6e0c364
 │  6 │ 2023-09-29 00:06:00 │ z             │
 └────┴─────────────────────┴───────────────┘
 
-6 rows in set. Elapsed: 0.275 sec.
+6 rows in set. Elapsed: 0.275 sec. 
 ```
 
 Para mais informações:

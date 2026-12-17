@@ -6,15 +6,11 @@ tags: ['部署与扩缩容']
 keywords: ['查询', '远程集群']
 ---
 
-<div id="question">
-  ## 问题
-</div>
+## 问题 {#question}
 
 如何创建一个能够查询其他集群或实例的表？
 
-<div id="answer">
-  ## 解答
-</div>
+## 解答 {#answer}
 
 以下是一个用于测试功能的简单示例。
 
@@ -36,7 +32,7 @@ create database db1;
 创建表：
 
 ```
-CREATE TABLE db1.table1_remote1
+ CREATE TABLE db1.table1_remote1
 (
     `id` UInt32,
     `timestamp_column` DateTime,
@@ -84,7 +80,7 @@ ORDER BY id;
 插入样本行：
 
 ```
-insert into db1.table1_remote1
+insert into db1.table1_remote2
 values
 (4, '2023-09-29 00:04:00', 'x'),
 (5, '2023-09-29 00:05:00', 'y'),
@@ -136,7 +132,7 @@ create table db1.table1_merge_remote
   timestamp_column DateTime,
   string_column String
 )
-engine = Merge('db1', 'table.\_main');
+engine = Merge('db1', 'table1_remote.\_main');
 ```
 
 测试结果：
@@ -160,7 +156,7 @@ Query id: 46b6e741-bbd1-47ed-b40e-69ddb6e0c364
 │  6 │ 2023-09-29 00:06:00 │ z             │
 └────┴─────────────────────┴───────────────┘
 
-6 rows in set. Elapsed: 0.275 sec.
+6 rows in set. Elapsed: 0.275 sec. 
 ```
 
 更多信息：
