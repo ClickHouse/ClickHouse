@@ -5,11 +5,11 @@ import requests
 
 from helpers.cluster import ClickHouseCluster
 from .prometheus_test_utils import (
-    WRITE_V2_CONTENT_TYPE,
     assert_remote_write_v2_written_headers,
     extract_protobuf_from_remote_read_response,
     get_response_to_remote_read,
     get_response_to_remote_write,
+    get_response_to_remote_write_v2,
     remote_pb2,
     send_protobuf_to_remote_write,
     types_pb2,
@@ -456,7 +456,7 @@ def test_remote_write_v2_invalid_histograms_are_rejected():
         ),
     ]
     for bad_histogram, expected_error in cases:
-        response = get_response_to_remote_write(
+        response = get_response_to_remote_write_v2(
             node.ip_address,
             9093,
             "/write",
@@ -464,8 +464,6 @@ def test_remote_write_v2_invalid_histograms_are_rejected():
                 ({"__name__": "good_float"}, [], {TIMESTAMP_MS: 1.0}),
                 ({"__name__": "bad_v2_hist"}, [bad_histogram]),
             ),
-            content_type=WRITE_V2_CONTENT_TYPE,
-            headers={"X-Prometheus-Remote-Write-Version": "2.0.0"},
         )
         assert response.status_code == requests.codes.bad_request, response.text
         assert expected_error in response.text, response.text
@@ -489,7 +487,7 @@ def test_remote_write_v2_table_of_an_older_version_drops_histograms():
     )
 
     events_before = get_events()
-    response = get_response_to_remote_write(
+    response = get_response_to_remote_write_v2(
         node.ip_address,
         9093,
         "/write",
@@ -504,8 +502,6 @@ def test_remote_write_v2_table_of_an_older_version_drops_histograms():
             ({"__name__": "both", "job": "api"}, [], {TIMESTAMP_MS: 1.0}),
             ({"__name__": "samples_only", "job": "api"}, [], {TIMESTAMP_MS: 2.0}),
         ),
-        content_type=WRITE_V2_CONTENT_TYPE,
-        headers={"X-Prometheus-Remote-Write-Version": "2.0.0"},
     )
     events_after = get_events()
 
@@ -536,7 +532,7 @@ def test_remote_write_v2_table_of_an_older_version_drops_histograms():
         == events_before["PrometheusRemoteWriteDroppedHistograms"] + 2
     )
 
-    histogram_only_response = get_response_to_remote_write(
+    histogram_only_response = get_response_to_remote_write_v2(
         node.ip_address,
         9093,
         "/write",
@@ -548,8 +544,6 @@ def test_remote_write_v2_table_of_an_older_version_drops_histograms():
                 ("METRIC_TYPE_HISTOGRAM", "Dropped histogram help", "seconds"),
             ),
         ),
-        content_type=WRITE_V2_CONTENT_TYPE,
-        headers={"X-Prometheus-Remote-Write-Version": "2.0.0"},
     )
     events_after_histogram_only = get_events()
 

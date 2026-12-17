@@ -324,59 +324,55 @@ namespace
                 TimeSeriesColumnNames::Histograms, type->getName());
         return timestamp_type;
     }
-}
 
-
-namespace
-{
-template <typename TimeSeriesProto>
-Block makePrometheusHistogramsBlockImpl(
-    std::span<const TimeSeriesProto * const> time_series,
-    size_t num_metadata_rows,
-    const StorageInMemoryMetadata & metadata)
-{
-    const auto sizes = countSizes(time_series);
-    if (!sizes.num_histograms)
-        return {};
-    ProfileEvents::increment(ProfileEvents::PrometheusRemoteWriteHistograms, sizes.num_histograms);
-
-    const auto timestamp_type = getHistogramsTimestampType(metadata);
-    const size_t num_rows = time_series.size() + num_metadata_rows;
-    SampleColumns columns{timestamp_type, sizes};
-
-    /// Element k of the array of a row is histogram sample k of the time series.
-    auto offsets = ColumnArray::ColumnOffsets::create();
-    auto & offsets_data = offsets->getData();
-    offsets_data.reserve(num_rows);
-
-    for (const auto * element : time_series)
+    /// The time series of both versions of the remote-write protocol have histogram samples with the same fields.
+    template <typename TimeSeriesProto>
+    Block makeHistogramsBlock(
+        std::span<const TimeSeriesProto * const> time_series, size_t num_metadata_rows, const StorageInMemoryMetadata & metadata)
     {
-        for (const auto & histogram : element->histograms())
-            appendHistogram(histogram, columns);
-        offsets_data.push_back(columns.view.size());
+        const auto sizes = countSizes(time_series);
+        if (!sizes.num_histograms)
+            return {};
+        ProfileEvents::increment(ProfileEvents::PrometheusRemoteWriteHistograms, sizes.num_histograms);
+
+        const auto timestamp_type = getHistogramsTimestampType(metadata);
+        const size_t num_rows = time_series.size() + num_metadata_rows;
+        SampleColumns columns{timestamp_type, sizes};
+
+        /// Element k of the array of a row is histogram sample k of the time series.
+        auto offsets = ColumnArray::ColumnOffsets::create();
+        auto & offsets_data = offsets->getData();
+        offsets_data.reserve(num_rows);
+
+        for (const auto * element : time_series)
+        {
+            for (const auto & histogram : element->histograms())
+                appendHistogram(histogram, columns);
+            offsets_data.push_back(columns.view.size());
+        }
+        offsets_data.resize_fill(num_rows, columns.view.size()); /// The metadata rows have no histograms.
+
+        MutableColumns elements(Registry::getPayloadElements().size() + 1);
+        elements[Registry::getTimestampPosition()] = std::move(columns.timestamps);
+        for (const auto column : Registry::getPayloadElements())
+            elements[Registry::getTuplePosition(column)] = std::move(columns.payload[static_cast<size_t>(column)]);
+
+        Block block;
+        block.insert(ColumnWithTypeAndName{
+            ColumnArray::create(ColumnTuple::create(std::move(elements)), std::move(offsets)),
+            Registry::makeHistogramsArrayType(timestamp_type),
+            TimeSeriesColumnNames::Histograms});
+        return block;
     }
-    offsets_data.resize_fill(num_rows, columns.view.size()); /// The metadata rows have no histograms.
-
-    MutableColumns elements(Registry::getPayloadElements().size() + 1);
-    elements[Registry::getTimestampPosition()] = std::move(columns.timestamps);
-    for (const auto column : Registry::getPayloadElements())
-        elements[Registry::getTuplePosition(column)] = std::move(columns.payload[static_cast<size_t>(column)]);
-
-    Block block;
-    block.insert(ColumnWithTypeAndName{
-        ColumnArray::create(ColumnTuple::create(std::move(elements)), std::move(offsets)),
-        Registry::makeHistogramsArrayType(timestamp_type),
-        TimeSeriesColumnNames::Histograms});
-    return block;
 }
-}
+
 
 Block makePrometheusHistogramsBlock(
     std::span<const prometheus::TimeSeries * const> time_series,
     size_t num_metadata_rows,
     const StorageInMemoryMetadata & metadata)
 {
-    return makePrometheusHistogramsBlockImpl(time_series, num_metadata_rows, metadata);
+    return makeHistogramsBlock(time_series, num_metadata_rows, metadata);
 }
 
 Block makePrometheusHistogramsBlock(
@@ -384,20 +380,12 @@ Block makePrometheusHistogramsBlock(
     size_t num_metadata_rows,
     const StorageInMemoryMetadata & metadata)
 {
-    return makePrometheusHistogramsBlockImpl(time_series, num_metadata_rows, metadata);
+    return makeHistogramsBlock(time_series, num_metadata_rows, metadata);
 }
 
 
-namespace
+void dropPrometheusHistograms(size_t num_histograms, const StorageTimeSeries & time_series_storage)
 {
-template <typename TimeSeriesProto>
-void dropPrometheusHistogramsImpl(
-    const google::protobuf::RepeatedPtrField<TimeSeriesProto> & time_series,
-    const StorageTimeSeries & time_series_storage)
-{
-    size_t num_histograms = 0;
-    for (const auto & element : time_series)
-        num_histograms += element.histograms_size();
     if (!num_histograms)
         return;
     ProfileEvents::increment(ProfileEvents::PrometheusRemoteWriteHistograms, num_histograms);
@@ -413,21 +401,6 @@ void dropPrometheusHistogramsImpl(
         time_series_storage.getVersion(),
         TimeSeriesVersion::MIN_WITH_NATIVE_HISTOGRAMS,
         TimeSeriesVersion::MIN_WITH_NATIVE_HISTOGRAMS);
-}
-}
-
-void dropPrometheusHistograms(
-    const google::protobuf::RepeatedPtrField<prometheus::TimeSeries> & time_series,
-    const StorageTimeSeries & time_series_storage)
-{
-    dropPrometheusHistogramsImpl(time_series, time_series_storage);
-}
-
-void dropPrometheusHistograms(
-    const google::protobuf::RepeatedPtrField<io::prometheus::write::v2::TimeSeries> & time_series,
-    const StorageTimeSeries & time_series_storage)
-{
-    dropPrometheusHistogramsImpl(time_series, time_series_storage);
 }
 
 }

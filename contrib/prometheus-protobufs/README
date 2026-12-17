@@ -1,7 +1,9 @@
-Files "prompb/remote.proto" and "prompb/types.proto" were downloaded from the Prometheus repository:
+Files "prompb/remote.proto", "prompb/types.proto" and "prompb/io/prometheus/write/v2/types.proto" were downloaded
+from the Prometheus repository:
 https://github.com/prometheus/prometheus/tree/main/prompb
 
 "prompb/types.proto" is the file of the tag v3.5.0, verbatim.
+"prompb/io/prometheus/write/v2/types.proto" is the file of the tag v3.17.0, verbatim.
 "prompb/remote.proto" differs from upstream only by the import path of "prompb/types.proto".
 
 After updating the files, regenerate the Python stubs used by the integration tests:

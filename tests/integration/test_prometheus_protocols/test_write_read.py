@@ -4,8 +4,9 @@ from helpers.cluster import ClickHouseCluster
 from helpers.test_tools import assert_eq_with_retry, wait_condition
 from .prometheus_test_utils import (
     WRITE_V1_CONTENT_TYPE,
-    WRITE_V2_CONTENT_TYPE,
+    assert_no_remote_write_v2_written_headers,
     assert_remote_write_v2_written_headers,
+    check_remote_write_response,
     compress_remote_write_request,
     convert_read_request_to_protobuf,
     convert_time_series_to_protobuf,
@@ -14,6 +15,7 @@ from .prometheus_test_utils import (
     extract_protobuf_from_remote_read_response,
     get_response_to_remote_read,
     get_response_to_remote_write,
+    get_response_to_remote_write_v2,
     receive_protobuf_from_remote_read,
     remote_pb2,
     send_protobuf_to_remote_write,
@@ -372,7 +374,17 @@ def test_remote_read_undecodable_body():
     assert "Cannot decode the request body" in response.text
 
 
-def _send_write_v2(time_series, content_encoding="snappy", metadata=None):
+# Sends a RemoteWrite 2.0 request and returns the response without checking it.
+def post_write_v2(protobuf, path="/write", content_encoding="snappy"):
+    return get_response_to_remote_write_v2(
+        node.ip_address, 9093, path, protobuf, content_encoding=content_encoding
+    )
+
+
+# Sends time series
+# [ ({'label_name1': 'label_value1', ...}, {timestamp1: value1, ...} ), ... ]
+# via the RemoteWrite 2.0 protocol; `metadata` is (metric_type, help, unit) of the first of them.
+def send_write_v2(time_series, content_encoding="snappy", metadata=None):
     protobuf = convert_time_series_to_write_v2_protobuf(time_series)
     if metadata:
         metric_type, help_text, unit = metadata
@@ -382,20 +394,13 @@ def _send_write_v2(time_series, content_encoding="snappy", metadata=None):
         protobuf.symbols.append(help_text)
         series_metadata.unit_ref = len(protobuf.symbols)
         protobuf.symbols.append(unit)
-    send_protobuf_to_remote_write(
-        node.ip_address,
-        9093,
-        "/write",
-        protobuf,
-        content_encoding=content_encoding,
-        headers={
-            "Content-Type": WRITE_V2_CONTENT_TYPE,
-            "X-Prometheus-Remote-Write-Version": "2.0.0",
-        },
+    check_remote_write_response(
+        post_write_v2(protobuf, content_encoding=content_encoding)
     )
 
 
-def _read_samples(metric_name, start_time, end_time):
+# Reads the time series of a metric via the RemoteRead protocol.
+def read_time_series(metric_name, start_time, end_time):
     read_request = convert_read_request_to_protobuf(
         f"^{metric_name}$", start_time, end_time
     )
@@ -414,8 +419,8 @@ def test_remote_write_v2_single_metric():
             {start_time: 1.0},
         )
     ]
-    _send_write_v2(time_series)
-    series = _read_samples("rw2_up", start_time, start_time + 1)
+    send_write_v2(time_series)
+    series = read_time_series("rw2_up", start_time, start_time + 1)
     assert len(series) == 1
     assert len(series[0].samples) == 1
     assert series[0].samples[0].value == 1.0
@@ -437,8 +442,8 @@ def test_remote_write_v2_multiple_metrics():
             {start_time: 100.0},
         ),
     ]
-    _send_write_v2(time_series)
-    series = _read_samples("rw2_http_requests_total", start_time, start_time + 1)
+    send_write_v2(time_series)
+    series = read_time_series("rw2_http_requests_total", start_time, start_time + 1)
     assert len(series) == 1
     assert len(series[0].samples) == 1
     assert series[0].samples[0].value == 100.0
@@ -449,8 +454,8 @@ def test_remote_write_v2_multiple_samples():
     count = 5
     samples = {start_time + i: float(i) for i in range(count)}
     time_series = [({"__name__": "rw2_multi_sample"}, samples)]
-    _send_write_v2(time_series)
-    series = _read_samples("rw2_multi_sample", start_time, start_time + count)
+    send_write_v2(time_series)
+    series = read_time_series("rw2_multi_sample", start_time, start_time + count)
     assert len(series) == 1
     assert len(series[0].samples) == count
     assert [sample.value for sample in series[0].samples] == [float(i) for i in range(count)]
@@ -459,7 +464,7 @@ def test_remote_write_v2_multiple_samples():
 def test_remote_write_v2_metadata():
     start_time = 1724118250
     time_series = [({"__name__": "rw2_metadata"}, {start_time: 1.0})]
-    _send_write_v2(
+    send_write_v2(
         time_series,
         metadata=(
             "METRIC_TYPE_COUNTER",
@@ -474,6 +479,7 @@ def test_remote_write_v2_metadata():
     ) == "rw2_metadata\tcounter\trequests\tTotal number of remote write v2 requests\n"
 
 
+# A time series without samples has nothing to write its metadata with, so the request is rejected.
 def test_remote_write_v2_rejects_metadata_only():
     metric_name = "rw2_metadata_only"
     protobuf = convert_time_series_to_write_v2_protobuf(
@@ -481,14 +487,7 @@ def test_remote_write_v2_rejects_metadata_only():
     )
     series_metadata = protobuf.timeseries[0].metadata
     series_metadata.type = series_metadata.MetricType.Value("METRIC_TYPE_COUNTER")
-    response = get_response_to_remote_write(
-        node.ip_address,
-        9093,
-        "/write",
-        protobuf,
-        content_type=WRITE_V2_CONTENT_TYPE,
-        headers={"X-Prometheus-Remote-Write-Version": "2.0.0"},
-    )
+    response = post_write_v2(protobuf)
     assert response.status_code == requests.codes.bad_request
     assert_remote_write_v2_written_headers(response, 0)
     assert node.query(
@@ -500,12 +499,14 @@ def test_remote_write_v2_rejects_metadata_only():
 def test_remote_write_v2_zstd():
     start_time = 1724118300
     time_series = [({"__name__": "rw2_zstd_data"}, {start_time: 42.0})]
-    _send_write_v2(time_series, content_encoding="zstd")
-    series = _read_samples("rw2_zstd_data", start_time, start_time + 1)
+    send_write_v2(time_series, content_encoding="zstd")
+    series = read_time_series("rw2_zstd_data", start_time, start_time + 1)
     assert len(series) == 1
     assert series[0].samples[0].value == 42.0
 
 
+# Integer, float and custom-bucket histograms: in a request of their own, next to a float series,
+# and in a series with the same labels as a float one.
 @pytest.mark.parametrize(
     "case, include_float, same_labels",
     [
@@ -585,27 +586,20 @@ def test_remote_write_v2_native_histograms(case, include_float, same_labels):
         series_metadata.unit_ref = len(protobuf.symbols)
         protobuf.symbols.append("seconds")
 
-    response = get_response_to_remote_write(
-        node.ip_address,
-        9093,
-        "/write",
-        protobuf,
-        content_type=WRITE_V2_CONTENT_TYPE,
-        headers={"X-Prometheus-Remote-Write-Version": "2.0.0"},
-    )
+    response = post_write_v2(protobuf)
     assert response.status_code == requests.codes.no_content, response.text
     assert_remote_write_v2_written_headers(
         response, 1 if include_float else 0, histograms_written=3
     )
 
     if include_float:
-        float_series = _read_samples(metric_name, start_time, start_time + 4)
+        float_series = read_time_series(metric_name, start_time, start_time + 4)
         assert len(float_series) == 1
         assert [(s.timestamp, s.value) for s in float_series[0].samples] == [
             (start_time * 1000, 42.0)
         ]
 
-    read_series = _read_samples(histogram_metric_name, start_time, start_time + 4)
+    read_series = read_time_series(histogram_metric_name, start_time, start_time + 4)
     assert len(read_series) == 1
     assert len(read_series[0].histograms) == 3
     assert node.query(
@@ -632,6 +626,7 @@ def test_remote_write_v2_native_histograms(case, include_float, same_labels):
         )
 
 
+# Nothing of a request with an invalid time series is written, a valid time series before it included.
 @pytest.mark.parametrize("with_valid_series", [False, True])
 def test_remote_write_v2_rejects_samples_and_histograms_in_same_series(
     with_valid_series,
@@ -655,14 +650,7 @@ def test_remote_write_v2_rejects_samples_and_histograms_in_same_series(
         timestamp=(start_time + 1) * 1000,
     )
 
-    response = get_response_to_remote_write(
-        node.ip_address,
-        9093,
-        "/write",
-        protobuf,
-        content_type=WRITE_V2_CONTENT_TYPE,
-        headers={"X-Prometheus-Remote-Write-Version": "2.0.0"},
-    )
+    response = post_write_v2(protobuf)
     assert response.status_code == requests.codes.bad_request
     assert "cannot contain both samples and histograms" in response.text
     assert_remote_write_v2_written_headers(response, 0, histograms_written=0)
@@ -692,13 +680,7 @@ def test_remote_write_v2_invalid_first_symbol():
         [({"__name__": metric_name}, {1724118375: 1.0})]
     )
     protobuf.symbols[0] = "not-empty"
-    response = get_response_to_remote_write(
-        node.ip_address,
-        9093,
-        "/write",
-        protobuf,
-        content_type=WRITE_V2_CONTENT_TYPE,
-    )
+    response = post_write_v2(protobuf)
     assert response.status_code == requests.codes.bad_request
     assert_remote_write_v2_written_headers(response, 0)
     assert node.query(
@@ -707,17 +689,12 @@ def test_remote_write_v2_invalid_first_symbol():
     ) == "0\n"
 
 
+# A request of one version of the protocol sent as the other one must not pass for an empty request.
 def test_remote_write_wrong_schema():
     v1_request = convert_time_series_to_protobuf(
         [({"__name__": "rw1_as_rw2"}, {1724118380: 1.0})]
     )
-    response = get_response_to_remote_write(
-        node.ip_address,
-        9093,
-        "/write",
-        v1_request,
-        content_type=WRITE_V2_CONTENT_TYPE,
-    )
+    response = post_write_v2(v1_request)
     assert response.status_code == requests.codes.bad_request
 
     v2_request = convert_time_series_to_write_v2_protobuf(
@@ -735,14 +712,7 @@ def test_remote_write_wrong_schema():
 def test_remote_write_v2_missing_metric_name():
     time_series = [({"job": "testjob", "instance": "localhost:9090"}, {1724118400: 1.0})]
     protobuf = convert_time_series_to_write_v2_protobuf(time_series)
-    response = get_response_to_remote_write(
-        node.ip_address,
-        9093,
-        "/write",
-        protobuf,
-        content_type=WRITE_V2_CONTENT_TYPE,
-        headers={"X-Prometheus-Remote-Write-Version": "2.0.0"},
-    )
+    response = post_write_v2(protobuf)
     assert response.status_code == requests.codes.bad_request
 
 
@@ -767,9 +737,7 @@ def test_remote_write_v2_unsupported_proto_parameter(proto):
     )
     assert response.status_code == requests.codes.unsupported_media_type
     assert "Content-Type" in response.text
-    assert "X-Prometheus-Remote-Write-Samples-Written" not in response.headers
-    assert "X-Prometheus-Remote-Write-Histograms-Written" not in response.headers
-    assert "X-Prometheus-Remote-Write-Exemplars-Written" not in response.headers
+    assert_no_remote_write_v2_written_headers(response)
 
 
 def test_remote_write_explicit_v1_content_type():
@@ -784,7 +752,7 @@ def test_remote_write_explicit_v1_content_type():
         protobuf,
         headers={"Content-Type": WRITE_V1_CONTENT_TYPE},
     )
-    series = _read_samples("rw1_explicit_proto", start_time, start_time + 1)
+    series = read_time_series("rw1_explicit_proto", start_time, start_time + 1)
     assert len(series) == 1
     assert series[0].samples[0].value == 3.0
 
@@ -795,40 +763,28 @@ def test_remote_write_v2_written_sample_count():
     protobuf = convert_time_series_to_write_v2_protobuf(
         [({"__name__": "rw2_written_count"}, samples)]
     )
-    response = get_response_to_remote_write(
-        node.ip_address,
-        9093,
-        "/write",
-        protobuf,
-        content_type=WRITE_V2_CONTENT_TYPE,
-        headers={"X-Prometheus-Remote-Write-Version": "2.0.0"},
-    )
+    response = post_write_v2(protobuf)
     assert response.status_code == requests.codes.no_content
     assert_remote_write_v2_written_headers(response, 3)
-    series = _read_samples("rw2_written_count", start_time, start_time + 3)
+    series = read_time_series("rw2_written_count", start_time, start_time + 3)
     assert len(series) == 1
     assert len(series[0].samples) == 3
 
 
+# A request which timed out can still be written later, so the response doesn't tell how much is written.
 def test_remote_write_v2_async_insert_timeout_omits_written_headers():
     start_time = 1724118850
     metric_name = "rw2_async_timeout"
     protobuf = convert_time_series_to_write_v2_protobuf(
         [({"__name__": metric_name}, {start_time: 1.0})]
     )
-    response = get_response_to_remote_write(
-        node.ip_address,
-        9093,
-        "/write?async_insert=1&wait_for_async_insert_timeout=0"
-        "&async_insert_use_adaptive_busy_timeout=0&async_insert_busy_timeout_max_ms=3000",
+    response = post_write_v2(
         protobuf,
-        content_type=WRITE_V2_CONTENT_TYPE,
-        headers={"X-Prometheus-Remote-Write-Version": "2.0.0"},
+        path="/write?async_insert=1&wait_for_async_insert_timeout=0"
+        "&async_insert_use_adaptive_busy_timeout=0&async_insert_busy_timeout_max_ms=3000",
     )
     assert response.status_code == requests.codes.service_unavailable
-    assert "X-Prometheus-Remote-Write-Samples-Written" not in response.headers
-    assert "X-Prometheus-Remote-Write-Histograms-Written" not in response.headers
-    assert "X-Prometheus-Remote-Write-Exemplars-Written" not in response.headers
+    assert_no_remote_write_v2_written_headers(response)
     assert_eq_with_retry(
         node,
         "SELECT count() FROM timeSeriesData(prometheus) "
@@ -846,17 +802,10 @@ def test_remote_write_v2_rejects_sample_start_timestamp():
         [({"__name__": metric_name}, {start_time: 1.0})]
     )
     protobuf.timeseries[0].samples[0].start_timestamp = (start_time - 10) * 1000
-    response = get_response_to_remote_write(
-        node.ip_address,
-        9093,
-        "/write",
-        protobuf,
-        content_type=WRITE_V2_CONTENT_TYPE,
-        headers={"X-Prometheus-Remote-Write-Version": "2.0.0"},
-    )
+    response = post_write_v2(protobuf)
     assert response.status_code == requests.codes.bad_request
     assert_remote_write_v2_written_headers(response, 0)
-    assert _read_samples(metric_name, start_time, start_time + 1) == []
+    assert read_time_series(metric_name, start_time, start_time + 1) == []
 
 
 def test_remote_write_v2_rejects_histogram_start_timestamp():
@@ -871,19 +820,13 @@ def test_remote_write_v2_rejects_histogram_start_timestamp():
         timestamp=start_time * 1000,
         start_timestamp=(start_time - 10) * 1000,
     )
-    response = get_response_to_remote_write(
-        node.ip_address,
-        9093,
-        "/write",
-        protobuf,
-        content_type=WRITE_V2_CONTENT_TYPE,
-        headers={"X-Prometheus-Remote-Write-Version": "2.0.0"},
-    )
+    response = post_write_v2(protobuf)
     assert response.status_code == requests.codes.bad_request
     assert_remote_write_v2_written_headers(response, 0)
-    assert _read_samples(metric_name, start_time, start_time + 1) == []
+    assert read_time_series(metric_name, start_time, start_time + 1) == []
 
 
+# A label `__name__` with an empty value after the metric name doesn't change the metric the metadata belongs to.
 def test_remote_write_v2_duplicate_empty_metric_name_with_metadata():
     start_time = 1724118885
     metric_name = "rw2_duplicate_empty_name"
@@ -896,14 +839,7 @@ def test_remote_write_v2_duplicate_empty_metric_name_with_metadata():
     series_metadata.type = series_metadata.MetricType.Value("METRIC_TYPE_GAUGE")
     series_metadata.help_ref = len(protobuf.symbols)
     protobuf.symbols.append("Gauge with trailing empty name")
-    response = get_response_to_remote_write(
-        node.ip_address,
-        9093,
-        "/write",
-        protobuf,
-        content_type=WRITE_V2_CONTENT_TYPE,
-        headers={"X-Prometheus-Remote-Write-Version": "2.0.0"},
-    )
+    response = post_write_v2(protobuf)
     assert response.status_code == requests.codes.no_content, response.text
     assert_remote_write_v2_written_headers(response, 1)
     assert (
@@ -923,17 +859,10 @@ def test_remote_write_v2_rejects_exemplars():
         [({"__name__": metric_name}, {start_time: 1.0})]
     )
     protobuf.timeseries[0].exemplars.add(timestamp=start_time * 1000, value=1.0)
-    response = get_response_to_remote_write(
-        node.ip_address,
-        9093,
-        "/write",
-        protobuf,
-        content_type=WRITE_V2_CONTENT_TYPE,
-        headers={"X-Prometheus-Remote-Write-Version": "2.0.0"},
-    )
+    response = post_write_v2(protobuf)
     assert response.status_code == requests.codes.bad_request
     assert_remote_write_v2_written_headers(response, 0)
-    series = _read_samples(metric_name, start_time, start_time + 1)
+    series = read_time_series(metric_name, start_time, start_time + 1)
     assert series == []
 
 
