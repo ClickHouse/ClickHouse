@@ -43,10 +43,10 @@ function merge_with_t64_case()
         SELECT count() FROM t WHERE i = 5 SETTINGS force_data_skipping_indices = 'idx_i';
     "
 
-    # The skip index is a file of its own (packed_skip_index_max_bytes = 0).
+    # The skip index is a file of its own (packed_skip_index_max_bytes = 0), with a hashed name on a case-insensitive filesystem.
     local part_path
     part_path=$($CLICKHOUSE_LOCAL --path "$path" --query "SELECT path FROM system.parts WHERE database = currentDatabase() AND table = 't' AND active")
-    $CLICKHOUSE_COMPRESSOR --stat < "${part_path%/}/skp_idx_idx_i.idx2" | cut -f1 | sort -u
+    $CLICKHOUSE_COMPRESSOR --stat < "${part_path%/}"/*.idx2 | cut -f1 | sort -u
     # statistics.packed: UInt8 version, UInt64 number of files, (name, offset, size) per file, then the files back to back.
     $CLICKHOUSE_LOCAL --query "
         SELECT substring(raw_blob, reinterpretAsUInt64(substring(raw_blob, 11 + reinterpretAsUInt8(substring(raw_blob, 10, 1)), 8)) + 1)
