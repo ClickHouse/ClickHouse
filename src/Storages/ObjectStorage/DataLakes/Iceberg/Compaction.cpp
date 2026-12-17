@@ -226,7 +226,7 @@ static Plan getPlan(
         persistent_table_components.metadata_compression_method,
         /* force_fetch_latest_metadata */ true,
         /* ignore_metadata_pointer_overrides */ true);
-    plan.generator.setNextVersion(metadata_version, metadata_file_path);
+    plan.generator.setBaseMetadata(metadata_version, metadata_file_path);
     plan.generator.setCompressionMethod(getCompressionMethodFromMetadataFile(metadata_file_path));
 
     /// The codec of the file being read is described by its name, and it is not necessarily the
@@ -726,7 +726,7 @@ static bool writeConsolidatedManifestFile(
         catalog != nullptr,
         compression_method,
         write_format);
-    generator.setNextVersion(metadata_version, metadata_file_path);
+    generator.setBaseMetadata(metadata_version, metadata_file_path);
 
     MetadataGenerator metadata_generator(metadata_object, context->getSettingsRef()[Setting::iceberg_metadata_previous_versions_max]);
     auto generated_metadata_info = generator.generateMetadataPathWithInfo();

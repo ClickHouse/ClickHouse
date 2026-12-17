@@ -186,7 +186,7 @@ bool commitFileMetadata(
 {
     FileNamesGenerator filename_generator(
         persistent_table_components.path_resolver.getTableLocation(), catalog != nullptr, compression_method, write_format);
-    filename_generator.setNextVersion(last_version, metadata_path);
+    filename_generator.setBaseMetadata(last_version, metadata_path);
     const auto metadata_info = filename_generator.generateMetadataPathWithInfo();
     const auto base_timestamp = metadata->getValue<Int64>(f_last_updated_ms);
     if (base_timestamp == std::numeric_limits<Int64>::max())

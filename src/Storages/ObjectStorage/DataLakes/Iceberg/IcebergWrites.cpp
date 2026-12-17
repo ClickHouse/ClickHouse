@@ -368,7 +368,7 @@ void IcebergWriteSession::readLatestMetadata()
         filename_generator = FileNamesGenerator(
             persistent_table_components.path_resolver.getTableLocation(),
             catalog != nullptr, metadata_compression_method, write_format);
-    filename_generator.setNextVersion(last_version, metadata_path);
+    filename_generator.setBaseMetadata(last_version, metadata_path);
 
     /// A change of the schema between the attempts conflicts with this insert.
     const auto schema_id = metadata->getValue<Int64>(Iceberg::f_current_schema_id);

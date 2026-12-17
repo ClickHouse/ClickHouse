@@ -45,7 +45,7 @@ FileNamesGenerator::FileNamesGenerator(
         table_location += '/';
 }
 
-void FileNamesGenerator::setNextVersion(Int32 base_version, const String & metadata_path)
+void FileNamesGenerator::setBaseMetadata(Int32 base_version, const String & metadata_path)
 {
     if (!has_catalog)
     {

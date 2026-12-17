@@ -21,7 +21,7 @@ namespace
 String generateCatalogMetadataFileName(Int32 base_version, CompressionMethod compression_method = CompressionMethod::None)
 {
     FileNamesGenerator generator("s3://bucket/table", /* has_catalog */ true, compression_method, "Parquet");
-    generator.setVersion(base_version + 1);
+    generator.setBaseMetadata(base_version, /* metadata_path */ {});
     return std::filesystem::path(generator.generateMetadataPathWithInfo().path.serialize()).filename();
 }
 
@@ -48,9 +48,9 @@ TEST(IcebergMetadataFileNames, CatalogTableNameIsUniquePerCommit)
 {
     const String base = "s3://bucket/table/metadata/v00003-a90eed4c-f74b-4e5b-b630-096fb9d09021.metadata.json";
     FileNamesGenerator generator("s3://bucket/table", /* has_catalog */ true, CompressionMethod::None, "Parquet");
-    generator.setNextVersion(3, base);
+    generator.setBaseMetadata(3, base);
     const auto first = generator.generateMetadataPathWithInfo();
-    generator.setNextVersion(3, base);
+    generator.setBaseMetadata(3, base);
     const auto retry = generator.generateMetadataPathWithInfo();
     EXPECT_TRUE(first.path.serialize().starts_with("s3://bucket/table/metadata/00004-"));
     EXPECT_TRUE(retry.path.serialize().starts_with("s3://bucket/table/metadata/00004-"));
@@ -60,7 +60,7 @@ TEST(IcebergMetadataFileNames, CatalogTableNameIsUniquePerCommit)
 TEST(IcebergMetadataFileNames, TableWithoutCatalogKeepsVersionedNames)
 {
     FileNamesGenerator generator("s3://bucket/table", /* has_catalog */ false, CompressionMethod::None, "Parquet");
-    generator.setVersion(3);
+    generator.setBaseMetadata(2, "s3://bucket/table/metadata/v2.metadata.json");
     EXPECT_EQ(generator.generateMetadataPathWithInfo().path.serialize(), "s3://bucket/table/metadata/v3.metadata.json");
 }
 
@@ -71,7 +71,7 @@ TEST(IcebergMetadataFileNames, StandaloneSuccessorIsDeterministic)
     FileNamesGenerator generator("s3://bucket/table", /* has_catalog */ false, CompressionMethod::Gzip, "Parquet");
     const auto check_successor = [&](const String & base, const String & expected)
     {
-        generator.setNextVersion(3, dir + base);
+        generator.setBaseMetadata(3, dir + base);
         const auto next = generator.generateMetadataPathWithInfo();
         EXPECT_EQ(next.path.serialize(), dir + expected);
         EXPECT_EQ(next.version, 4);
@@ -87,9 +87,9 @@ TEST(IcebergMetadataFileNames, StandaloneSuccessorIsDeterministic)
 TEST(IcebergMetadataFileNames, RejectsInvalidUUIDAndVersionOverflow)
 {
     FileNamesGenerator generator("s3://bucket/table", /* has_catalog */ false, CompressionMethod::None, "Parquet");
-    EXPECT_THROW(generator.setNextVersion(3, "v3-invalid.metadata.json"), DB::Exception);
+    EXPECT_THROW(generator.setBaseMetadata(3, "v3-invalid.metadata.json"), DB::Exception);
 
-    generator.setNextVersion(std::numeric_limits<Int32>::max(), "v2147483647.metadata.json");
+    generator.setBaseMetadata(std::numeric_limits<Int32>::max(), "v2147483647.metadata.json");
     EXPECT_THROW(generator.generateMetadataPathWithInfo(), DB::Exception);
 }
 

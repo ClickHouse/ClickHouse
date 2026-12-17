@@ -1025,7 +1025,7 @@ void IcebergMetadata::truncate(ContextPtr context, std::shared_ptr<DataLake::ICa
             catalog != nullptr,
             compression_method,
             write_format);
-        filename_generator.setNextVersion(last_version, metadata_file_path);
+        filename_generator.setBaseMetadata(last_version, metadata_file_path);
 
         auto metadata_info = filename_generator.generateMetadataPathWithInfo();
 

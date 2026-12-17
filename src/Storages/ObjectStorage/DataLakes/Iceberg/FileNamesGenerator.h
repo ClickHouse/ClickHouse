@@ -58,9 +58,7 @@ public:
     Iceberg::IcebergPathFromMetadata generateDeletionVectorFile();
     Iceberg::IcebergPathFromMetadata generateStatisticsFileName(Int64 snapshot_id);
 
-    void setVersion(Int32 version) { next_version = version; }
-
-    void setNextVersion(Int32 base_version, const String & metadata_path);
+    void setBaseMetadata(Int32 base_version, const String & metadata_path);
 
     void setCompressionMethod(CompressionMethod compression_method_) { compression_method = compression_method_; }
 

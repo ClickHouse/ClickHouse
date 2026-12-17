@@ -1464,7 +1464,7 @@ void mutate(
             catalog != nullptr,
             CompressionMethod::None,
             write_format);
-        filename_generator.setNextVersion(last_version, metadata_path);
+        filename_generator.setBaseMetadata(last_version, metadata_path);
         filename_generator.setCompressionMethod(compression_method);
 
         auto metadata = deepCopy(getMetadataJSONObject(metadata_path, object_storage, persistent_table_components.metadata_cache, context, log, compression_method, persistent_table_components.table_uuid));
@@ -1746,7 +1746,7 @@ void alter(
             catalog != nullptr,
             CompressionMethod::None,
             write_format);
-        filename_generator.setNextVersion(last_version, metadata_path);
+        filename_generator.setBaseMetadata(last_version, metadata_path);
         filename_generator.setCompressionMethod(compression_method);
 
         auto metadata = deepCopy(getMetadataJSONObject(metadata_path, object_storage, persistent_table_components.metadata_cache, context, log, compression_method, persistent_table_components.table_uuid));
