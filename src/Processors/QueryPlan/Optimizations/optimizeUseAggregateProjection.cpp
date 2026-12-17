@@ -1042,7 +1042,9 @@ static AggregateProjectionCandidates getAggregateProjectionCandidates(
             {
                 AggregateProjectionCandidate candidate{.info = std::move(info), .dag = std::move(*proj_dag)};
                 candidate.projection = projection;
-                candidate.non_nullable_source_columns.assign(non_nullable_part_columns.begin(), non_nullable_part_columns.end());
+                /// A folded null check is matched: the other source columns of the projection must not have been nullable either.
+                if (!non_nullable_part_columns.empty())
+                    candidate.non_nullable_source_columns = projection->non_nullable_source_columns;
                 candidate.has_filter = (dag.filter_node != nullptr);
                 candidates.real.emplace_back(std::move(candidate));
             }
@@ -1131,7 +1133,9 @@ static AggregateProjectionCandidates getAggregateProjectionCandidates(
         {
             AggregateProjectionCandidate candidate{.info = std::move(info), .dag = std::move(*proj_dag)};
             candidate.projection = projection;
-            candidate.non_nullable_source_columns.assign(non_nullable_part_columns.begin(), non_nullable_part_columns.end());
+            /// A folded null check is matched: the other source columns of the projection must not have been nullable either.
+            if (!non_nullable_part_columns.empty())
+                candidate.non_nullable_source_columns = projection->non_nullable_source_columns;
             candidate.has_filter = (dag.filter_node != nullptr);
             candidates.real.emplace_back(std::move(candidate));
         }

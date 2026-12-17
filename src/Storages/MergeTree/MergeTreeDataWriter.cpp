@@ -1381,7 +1381,7 @@ MergeTreeTemporaryPartPtr MergeTreeDataWriter::writeProjectionPartImpl(
 
     /// The block was calculated by `projection` from the columns of the table it was analyzed with,
     /// so the null checks in it were computed from the columns which were not nullable in this analysis.
-    new_data_part->setNonNullableSourceColumns(projection.non_nullable_null_check_columns);
+    new_data_part->setNonNullableSourceColumns(projection.non_nullable_source_columns);
 
     projection_part_storage->createDirectories();
 

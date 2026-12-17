@@ -133,7 +133,7 @@ ProjectionDescription ProjectionDescription::clone() const
     other.type = type;
     other.required_columns = required_columns;
     other.column_read_only_to_count_rows = column_read_only_to_count_rows;
-    other.non_nullable_null_check_columns = non_nullable_null_check_columns;
+    other.non_nullable_source_columns = non_nullable_source_columns;
     other.sample_block = sample_block;
     other.sample_block_for_keys = sample_block_for_keys;
     other.metadata = metadata;
@@ -623,8 +623,20 @@ void ProjectionDescription::fillProjectionDescriptionByQuery(
             for (const auto & name : argument_columns)
                 if (!name.empty())
                     null_check_columns.insert(name);
-        result.non_nullable_null_check_columns.assign(null_check_columns.begin(), null_check_columns.end());
-        std::sort(result.non_nullable_null_check_columns.begin(), result.non_nullable_null_check_columns.end());
+        /// The other expressions of such a projection are matched by their analysis with the current nullability of
+        /// their columns too (`ifNull(v, 10)` is folded into `v` for a non-nullable `v`), so record every source column.
+        if (!null_check_columns.empty())
+        {
+            for (const auto & name : result.required_columns)
+            {
+                if (name == result.column_read_only_to_count_rows)
+                    continue;
+                if (const auto column = columns.tryGetPhysical(name); column && !canContainNull(*column->type))
+                    null_check_columns.insert(name);
+            }
+        }
+        result.non_nullable_source_columns.assign(null_check_columns.begin(), null_check_columns.end());
+        std::sort(result.non_nullable_source_columns.begin(), result.non_nullable_source_columns.end());
     }
 
     {

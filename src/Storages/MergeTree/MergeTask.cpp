@@ -2050,7 +2050,7 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::prepareProjectionsToMergeAndRe
         else if (projection_parts.size() == global_ctx->future_part->parts.size()
             && std::ranges::any_of(projection_parts, [&](const auto & projection_part)
             {
-                return !std::ranges::includes(*projection_part->getNonNullableSourceColumns(), projection.non_nullable_null_check_columns);
+                return !std::ranges::includes(*projection_part->getNonNullableSourceColumns(), projection.non_nullable_source_columns);
             }))
         {
             /// The merged projection part would not record these columns, and no query with a folded null check

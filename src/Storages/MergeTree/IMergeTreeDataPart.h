@@ -1018,8 +1018,8 @@ private:
     SecondaryIndexColumnTypes secondary_index_column_types;
 
     /// For a projection part: the columns of the table which were not nullable when the states of this part were
-    /// computed, among the columns which the projection checks with `isNull` or `isNotNull`
-    /// (`ProjectionDescription::non_nullable_null_check_columns`). The analysis of a query folds `isNull(x)` into 0
+    /// computed, among the source columns of a projection which checks a column with `isNull` or `isNotNull`
+    /// (`ProjectionDescription::non_nullable_source_columns`). The analysis of a query folds `isNull(x)` into 0
     /// for a non-nullable `x`, and such a query can read these states only if they were computed from a non-nullable `x`.
     /// The type which the parent part stores now does not prove it: the part could be written by a version which
     /// did not rebuild the projection when the nullability of `x` changed.
