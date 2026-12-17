@@ -1977,6 +1977,11 @@ void loadFuzzerTableSettings(const FuzzConfig & fc, const bool has_cloud_feature
         replicatedDatabaseSettings.erase(entry);
         allDatabaseSettings.erase(entry);
     }
+    if (fc.remote_servers.size() < 2)
+    {
+        /// On a single server a table rarely has another replica that merges, so `always_fetch_merged_part` only stops its merges
+        mergeTreeTableSettings.erase("always_fetch_merged_part");
+    }
     /// The MergeTree settings `ProjectionDescription::getProjectionFromAST` accepts in `WITH SETTINGS`, for both forms
     static const std::vector<String> projection_setting_names
         = {"add_minmax_index_for_block_number_column",
