@@ -2,6 +2,8 @@
 #include <Columns/ColumnsNumber.h>
 #include <Core/ColumnWithTypeAndName.h>
 #include <DataTypes/DataTypesNumber.h>
+#include <IO/ReadBufferFromMemory.h>
+#include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 #include <Dictionaries/DictionaryStructure.h>
 #include <Interpreters/Context.h>
@@ -12,11 +14,14 @@
 #include <Parsers/ASTQueryWithOutput.h>
 #include <Parsers/ASTSetQuery.h>
 #include <Parsers/Lexer.h>
+#include <Parsers/ParserDataType.h>
 #include <Parsers/ParserQuery.h>
 #include <Parsers/parseQuery.h>
+#include <Poco/String.h>
 #include <Poco/Util/AbstractConfiguration.h>
 #include <Common/SettingsChanges.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/filesystemHelpers.h>
 
@@ -73,13 +78,63 @@ ASTPtr parseDictionaryQueryAsSelect(const String & query, const String & descrip
     return ast;
 }
 
-/// The number of times each name is an alias in the query.
-void countAliases(const IAST & ast, UnorderedMapWithMemoryTracking<String, size_t> & aliases)
+/// The number of times each name is an alias in the query. A node that the parser puts in several places, such as the operand
+/// of `BETWEEN` in both of its comparisons, is written once in the query, so it is counted once.
+void countAliases(const IAST & ast, UnorderedMapWithMemoryTracking<String, size_t> & aliases, UnorderedSetWithMemoryTracking<const IAST *> & visited)
 {
+    if (!visited.insert(&ast).second)
+        return;
     if (const String alias = ast.tryGetAlias(); !alias.empty())
         ++aliases[alias];
     for (const auto & child : ast.children)
-        countAliases(*child, aliases);
+        countAliases(*child, aliases, visited);
+}
+
+/// The number of tokens from `begin` that continue a type name of several words whose first word is `tokens[begin - 1]`,
+/// as `ParserDataType` reads them: `DOUBLE PRECISION`, `CHAR VARYING`, `NATIONAL CHARACTER VARYING`, `BINARY LARGE OBJECT`,
+/// `INT(11) UNSIGNED`. None of these words starts a statement.
+size_t continuationOfTypeName(const VectorWithMemoryTracking<Token> & tokens, size_t begin)
+{
+    const auto is_word = [&](size_t i, std::string_view word)
+    {
+        return i < tokens.size() && tokens[i].type == TokenType::BareWord
+            && boost::iequals(std::string_view(tokens[i].begin, tokens[i].size()), word);
+    };
+    /// `VARYING` or `LARGE OBJECT` at `i`: the number of its tokens.
+    const auto varying_or_large_object = [&](size_t i) -> size_t
+    {
+        if (is_word(i, "VARYING"))
+            return 1;
+        if (is_word(i, "LARGE") && is_word(i + 1, "OBJECT"))
+            return 2;
+        return 0;
+    };
+
+    if (begin == 0)
+        return 0;
+    const size_t first = begin - 1;
+    if (is_word(first, "NATIONAL"))
+    {
+        if (is_word(begin, "CHAR") || is_word(begin, "CHARACTER"))
+            return 1 + varying_or_large_object(begin + 1);
+        return 0;
+    }
+    if (is_word(first, "BINARY") || is_word(first, "CHAR") || is_word(first, "CHARACTER") || is_word(first, "NCHAR"))
+        return varying_or_large_object(begin);
+    if (is_word(first, "DOUBLE"))
+        return is_word(begin, "PRECISION") ? 1 : 0;
+    if (tokens[first].type == TokenType::BareWord && isIntegerTypeName(Poco::toUpper(String(tokens[first].begin, tokens[first].size()))))
+    {
+        size_t i = begin;
+        /// The display width of MySQL: `INT(11) UNSIGNED`.
+        if (i + 2 < tokens.size() && tokens[i].type == TokenType::OpeningRoundBracket && tokens[i + 1].type == TokenType::Number
+            && tokens[i + 2].type == TokenType::ClosingRoundBracket)
+            i += 3;
+        if (is_word(i, "SIGNED") || is_word(i, "UNSIGNED"))
+            return i + 1 - begin;
+        return 0;
+    }
+    return 0;
 }
 
 /// Standard SQL keywords that SQL Server reserves, so it never reads them as an alias. Keywords that SQL Server does not reserve,
@@ -252,10 +307,19 @@ void checkExternalDictionaryODBCQueryIsUnambiguous(const String & query, const S
     {
         if ((tokens[i].type == TokenType::BareWord || tokens[i].type == TokenType::QuotedIdentifier) && isWordAS(tokens[i - 1]))
         {
-            std::string_view text(tokens[i].begin, tokens[i].size());
-            if (tokens[i].type == TokenType::QuotedIdentifier && text.size() >= 2)
-                text = text.substr(1, text.size() - 2);
-            ++names_written_after_as[String(text)];
+            String name;
+            if (tokens[i].type == TokenType::QuotedIdentifier)
+            {
+                /// Decoded as `ParserIdentifier` does, so that `"a""b"` is the alias `a"b`. Typographic quotes are rejected before.
+                ReadBufferFromMemory buf(tokens[i].begin, tokens[i].size());
+                if (*tokens[i].begin == '`')
+                    readBackQuotedStringWithSQLStyle(name, buf);
+                else
+                    readDoubleQuotedStringWithSQLStyle(name, buf);
+            }
+            else
+                name.assign(tokens[i].begin, tokens[i].size());
+            ++names_written_after_as[name];
         }
     }
 
@@ -265,7 +329,8 @@ void checkExternalDictionaryODBCQueryIsUnambiguous(const String & query, const S
     /// statement. So every alias must be written after `AS`. It is a best effort, counted on the tokens: `AS` in
     /// `CAST(x AS T)` counts too. The alias is not shown, because the query can come from a named collection.
     UnorderedMapWithMemoryTracking<String, size_t> aliases;
-    countAliases(*ast, aliases);
+    UnorderedSetWithMemoryTracking<const IAST *> visited;
+    countAliases(*ast, aliases, visited);
     for (const auto & [alias, count] : aliases)
     {
         const auto it = names_written_after_as.find(alias);
@@ -281,6 +346,9 @@ void checkExternalDictionaryODBCQueryIsUnambiguous(const String & query, const S
     /// such a word as a keyword. So a bare word there must be a keyword that SQL Server reserves (`AS` is one of them).
     /// It is decided on the tokens only, so the parser cannot hide a keyword behind a name it reads elsewhere.
     /// The number in `TOP n` or `TOP (n)` is not an expression after which SQL Server reads an alias: `SELECT TOP 1 x`.
+    /// The later words of a type name after `AS` or `::`, as in `CAST(x AS DOUBLE PRECISION)` or `x::DOUBLE PRECISION`, are a
+    /// part of the type: the query is parsed by ClickHouse above, and none of these words starts a statement. The word after
+    /// the type is checked.
     const auto is_word = [&](size_t i, std::string_view word)
     { return tokens[i].type == TokenType::BareWord && boost::iequals(std::string_view(tokens[i].begin, tokens[i].size()), word); };
     const auto ends_top = [&](size_t i)
@@ -291,6 +359,15 @@ void checkExternalDictionaryODBCQueryIsUnambiguous(const String & query, const S
     };
     for (size_t i = 1; i < tokens.size(); ++i)
     {
+        if (i >= 2 && (isWordAS(tokens[i - 2]) || tokens[i - 2].type == TokenType::DoubleColon))
+        {
+            /// `tokens[i - 1]` is the first word of a type or an alias, skip the words that continue a type.
+            if (const size_t continuation = continuationOfTypeName(tokens, i))
+            {
+                i += continuation - 1;
+                continue;
+            }
+        }
         if (tokens[i].type == TokenType::BareWord && endsExpression(tokens[i - 1]) && !ends_top(i - 1)
             && !isKeywordReservedBySQLServer(std::string_view(tokens[i].begin, tokens[i].size())))
             throw Exception(

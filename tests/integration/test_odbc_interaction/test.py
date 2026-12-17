@@ -1125,6 +1125,9 @@ def test_odbc_dictionary_query_must_be_unambiguous_select(started_cluster):
             # `BETWEEN` repeats its operand in the AST, which does not hide the keyword either.
             ("SELECT 1 AS id, CASE WHEN QUALIFY BETWEEN 1 AND 2 THEN ''a'' END AS value FROM (SELECT 1 AS QUALIFY) QUALIFY EXEC(''DROP TABLE t1'')", "can contain only standard SQL keywords"),
             ("SELECT 1 AS id, CASE WHEN QUALIFY NOT BETWEEN 1 AND 2 THEN ''a'' END AS value FROM (SELECT 1 AS QUALIFY) QUALIFY EXEC(''DROP TABLE t1'')", "can contain only standard SQL keywords"),
+            # The word after a type of several words is checked.
+            ("SELECT x AS id, CAST(y AS DOUBLE PRECISION) SHUTDOWN FROM t1", "must write every alias with AS"),
+            ("SELECT x AS id, y AS value FROM t1 WHERE CAST(x AS INT(11) UNSIGNED) > 0 QUALIFY EXEC(''DROP TABLE t1'')", "can contain only standard SQL keywords"),
         ]:
             create(query)
             error = node1.query_and_get_error("SYSTEM RELOAD DICTIONARY odbc_dict_select")
@@ -1137,12 +1140,24 @@ def test_odbc_dictionary_query_must_be_unambiguous_select(started_cluster):
             # A word after an expression is checked, a word elsewhere is a name, even if ClickHouse has such a keyword.
             "SELECT QUALIFY AS id, y AS value FROM (SELECT x AS QUALIFY, y FROM t1) AS s",
             "SELECT a.x AS id, CASE WHEN b.y IS NULL THEN ''n'' ELSE b.y END AS value FROM t1 AS a LEFT JOIN t1 AS b ON a.x = b.x WHERE a.x IN (SELECT x FROM t1)",
+            # Types of several words.
+            "SELECT x AS id, y AS value FROM t1 WHERE CAST(x AS DOUBLE PRECISION) > 0",
+            "SELECT x AS id, CAST(y AS CHAR VARYING(10)) AS value FROM t1",
+            "SELECT x AS id, CAST(y AS NATIONAL CHARACTER VARYING(10)) AS value FROM t1",
+            "SELECT x AS id, y AS value FROM t1 WHERE CAST(x AS INT UNSIGNED) > 0",
+            # A quoted alias with an escaped quote.
+            "SELECT x AS id, y AS \"va\"\"lue\" FROM t1",
+            # An alias in the operand of `BETWEEN`, which the parser puts in both of its comparisons.
+            "SELECT x AS id, y AS value FROM t1 WHERE (SELECT max(x) AS m FROM t1) BETWEEN 0 AND 1000000",
+            "SELECT x AS id, y AS value FROM t1 WHERE (SELECT max(x) AS m FROM t1) NOT BETWEEN -2 AND -1",
         ]:
             create(query)
             node1.query("SYSTEM RELOAD DICTIONARY odbc_dict_select")
 
-        # Syntax of SQL Server passes the check. SQLite does not have it, so the load fails there.
+        # Syntax of SQL Server, MySQL and PostgreSQL passes the check. SQLite does not have it, so the load fails there.
         for query in [
+            "SELECT x AS id, y AS value FROM t1 WHERE x::DOUBLE PRECISION > 0",
+            "SELECT x AS id, y AS value FROM t1 WHERE CAST(x AS INT(11) UNSIGNED) > 0",
             "SELECT x AS id, DATEADD(day, 1, y) AS value FROM t1",
             "SELECT x AS id, EXTRACT(YEAR FROM y) AS value FROM t1",
             "SELECT TOP 1 x AS id, y AS value FROM t1",
@@ -1150,6 +1165,6 @@ def test_odbc_dictionary_query_must_be_unambiguous_select(started_cluster):
         ]:
             create(query)
             error = node1.query_and_get_error("SYSTEM RELOAD DICTIONARY odbc_dict_select")
-            assert "INCORRECT_QUERY" not in error, error
+            assert "INCORRECT_QUERY" not in error and "SYNTAX_ERROR" not in error, error
     finally:
         node1.query("DROP DICTIONARY IF EXISTS odbc_dict_select")
