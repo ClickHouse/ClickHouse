@@ -43,38 +43,69 @@ SELECT intDiv(toInt8(-6), toUInt512('{{ 2 ** 512 - 1 }}'));
 SELECT intDiv(toUInt64(1), toInt64(0)); -- { serverError ILLEGAL_DIVISION }
 SELECT intDiv(toInt8(1), toUInt512(0)); -- { serverError ILLEGAL_DIVISION }
 
--- Every mixed-sign pair of widths up to 256 bits over edge values, compared with the division of the same
--- values as `Int512`, which holds all of them, so the oracle is exact: two columns, a constant divisor, a
--- constant dividend. Each line prints the numbers of wrong rows of `intDiv`, `intDivOrNull`, `intDivOrZero`.
-{%- macro wrong(a, b, r) -%}
-countIf(intDiv({{ a }}, {{ b }}) != CAST(intDiv(toInt512({{ a }}), toInt512({{ b }})), '{{ r }}')),
-countIf(isNull(intDivOrNull({{ a }}, {{ b }})) OR intDivOrNull({{ a }}, {{ b }}) != CAST(intDiv(toInt512({{ a }}), toInt512({{ b }})), '{{ r }}')),
-countIf(intDivOrZero({{ a }}, {{ b }}) != CAST(intDiv(toInt512({{ a }}), toInt512({{ b }})), '{{ r }}'))
+-- Every mixed-sign pair with an unsigned operand of up to 32 bits over edge values, compared with the division
+-- of the same values as `Int512`, which holds all of them, so the oracle is exact: two columns, a constant
+-- divisor, a constant dividend. Each line prints the numbers of wrong rows of `intDiv`, `intDivOrNull`,
+-- `intDivOrZero`. The constant cases run the same kernel on each row, so they use the boundary values only.
+-- The pairs with a wider unsigned operand are in 06253_intdiv_mixed_signed_unsigned_wide.
+{%- macro aliases(cases, r) -%}
+{%- for e, n, x, y, x512, y512 in cases %}
+    CAST(intDiv({{ x512 }}, {{ y512 }}), '{{ r }}') AS {{ e }},
+    intDivOrNull({{ x }}, {{ y }}) AS {{ n }},
+{%- endfor -%}
 {%- endmacro -%}
 
-{%- set unsigned_types = ['UInt8', 'UInt16', 'UInt32', 'UInt64', 'UInt128', 'UInt256'] -%}
-{%- set signed_types = ['Int8', 'Int16', 'Int32', 'Int64', 'Int128', 'Int256'] -%}
+{%- macro wrong(cases) -%}
+(countIf({% for e, n, x, y, x512, y512 in cases %}{{ ' OR ' if not loop.first }}intDiv({{ x }}, {{ y }}) != {{ e }}{% endfor %}),
+        countIf({% for e, n, x, y, x512, y512 in cases %}{{ ' OR ' if not loop.first }}isNull({{ n }}) OR {{ n }} != {{ e }}{% endfor %}),
+        countIf({% for e, n, x, y, x512, y512 in cases %}{{ ' OR ' if not loop.first }}intDivOrZero({{ x }}, {{ y }}) != {{ e }}{% endfor %}))
+{%- endmacro -%}
+
+{%- set widths = [8, 16, 32, 64, 128, 256] -%}
 {%- set grids = {} -%}
+{%- set boundaries = {} -%}
+{%- for w in widths -%}
+{%- set _ = grids.update({'UInt' ~ w: [0, 1, 2, 3, 2 ** (w - 1) - 1, 2 ** (w - 1), 2 ** w - 2, 2 ** w - 1]}) -%}
+{%- set _ = grids.update({'Int' ~ w: [-(2 ** (w - 1)), -(2 ** (w - 1)) + 1, -3, -2, -1, 0, 1, 2, 3, 2 ** (w - 1) - 2, 2 ** (w - 1) - 1]}) -%}
+{%- set _ = boundaries.update({'UInt' ~ w: [1, 3, 2 ** (w - 1), 2 ** w - 1]}) -%}
+{%- set _ = boundaries.update({'Int' ~ w: [-(2 ** (w - 1)), -3, -1, 1, 2 ** (w - 1) - 1]}) -%}
+{%- endfor -%}
 {%- set pairs = [] -%}
-{%- for u in unsigned_types -%}
-{%- set w = u[4:] | int -%}
-{%- set _ = grids.update({u: [0, 1, 2, 3, 2 ** (w - 1) - 1, 2 ** (w - 1), 2 ** w - 2, 2 ** w - 1]}) -%}
-{%- set _ = grids.update({signed_types[loop.index0]: [-(2 ** (w - 1)), -(2 ** (w - 1)) + 1, -3, -2, -1, 0, 1, 2, 3, 2 ** (w - 1) - 2, 2 ** (w - 1) - 1]}) -%}
-{%- for s in signed_types -%}
-{%- set _ = pairs.append((u, s)) -%}
-{%- set _ = pairs.append((s, u)) -%}
+{%- for u in ['UInt8', 'UInt16', 'UInt32'] -%}
+{%- for w in widths -%}
+{%- set _ = pairs.append((u, 'Int' ~ w)) -%}
+{%- set _ = pairs.append(('Int' ~ w, u)) -%}
 {%- endfor -%}
 {%- endfor %}
 
 {% for t0, t1 in pairs -%}
 {%- set r = 'Int' ~ (t0 | replace('U', '') | replace('Int', '')) -%}
-SELECT '{{ t0 }} / {{ t1 }}',
-    (SELECT ({{ wrong('a', 'b', r) }})
-        FROM (SELECT CAST(arrayJoin(['{{ grids[t0] | join("', '") }}']) AS {{ t0 }}) AS a)
-        CROSS JOIN (SELECT CAST(arrayJoin(['{{ grids[t1] | join("', '") }}']) AS {{ t1 }}) AS b)
-        WHERE b != 0),
-    (SELECT ({% for b in grids[t1] if b != 0 %}{% if not loop.first %}) + ({% endif %}{{ wrong('a', "CAST('" ~ b ~ "' AS " ~ t1 ~ ")", r) }}{% endfor %})
-        FROM (SELECT CAST(arrayJoin(['{{ grids[t0] | join("', '") }}']) AS {{ t0 }}) AS a)),
-    (SELECT ({% for a in grids[t0] %}{% if not loop.first %}) + ({% endif %}{{ wrong("CAST('" ~ a ~ "' AS " ~ t0 ~ ")", 'b', r) }}{% endfor %})
-        FROM (SELECT CAST(arrayJoin(['{{ grids[t1] | join("', '") }}']) AS {{ t1 }}) AS b) WHERE b != 0);
+{%- set columns = [('e', 'n', 'a', 'b', 'a512', 'b512')] -%}
+{%- set divisors = [] -%}
+{%- for v in boundaries[t1] -%}
+{%- set _ = divisors.append(('de' ~ loop.index0, 'dn' ~ loop.index0, 'a', 'd' ~ loop.index0, 'a512', 'toInt512(d' ~ loop.index0 ~ ')')) -%}
+{%- endfor -%}
+{%- set dividends = [] -%}
+{%- for v in boundaries[t0] -%}
+{%- set _ = dividends.append(('ce' ~ loop.index0, 'cn' ~ loop.index0, 'c' ~ loop.index0, 'b', 'toInt512(c' ~ loop.index0 ~ ')', 'b512')) -%}
+{%- endfor -%}
+WITH
+{%- for v in boundaries[t1] %}
+    CAST('{{ v }}' AS {{ t1 }}) AS d{{ loop.index0 }},
+{%- endfor -%}
+{%- for v in boundaries[t0] %}
+    CAST('{{ v }}' AS {{ t0 }}) AS c{{ loop.index0 }},
+{%- endfor %}
+    toInt512(a) AS a512,
+    toInt512(b) AS b512,
+{{- aliases(columns, r) }}
+{{- aliases(divisors, r) }}
+{{- aliases(dividends, r) }}
+    '{{ t0 }} / {{ t1 }}' AS pair
+SELECT pair,
+    {{ wrong(columns) }},
+    {{ wrong(divisors) }},
+    {{ wrong(dividends) }}
+FROM (SELECT CAST(arrayJoin(['{{ grids[t0] | join("', '") }}']) AS {{ t0 }}) AS a, CAST(arrayJoin(['{{ grids[t1] | join("', '") }}']) AS {{ t1 }}) AS b)
+WHERE b != 0;
 {% endfor %}
