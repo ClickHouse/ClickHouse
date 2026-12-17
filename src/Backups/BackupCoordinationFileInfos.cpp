@@ -1,6 +1,9 @@
 #include <Backups/BackupCoordinationFileInfos.h>
 #include <Backups/getBackupDataFileName.h>
 #include <IO/PackedFilesWriter.h>
+#include <Common/CurrentMemoryTracker.h>
+#include <Common/FailPoint.h>
+#include <Common/LockMemoryExceptionInThread.h>
 #include <Common/quoteString.h>
 #include <Common/Exception.h>
 
@@ -12,6 +15,12 @@ namespace ErrorCodes
 {
     extern const int BACKUP_ENTRY_ALREADY_EXISTS;
     extern const int LOGICAL_ERROR;
+    extern const int MEMORY_LIMIT_EXCEEDED;
+}
+
+namespace FailPoints
+{
+    extern const char backup_coordination_prepare_memory_limit_exceeded[];
 }
 
 using SizeAndChecksum = std::pair<UInt64, UInt128>;
@@ -58,12 +67,34 @@ void copyFileInfoToReference(const BackupFileInfo & target, BackupFileInfo & ref
     reference.encrypted_by_disk = target.encrypted_by_disk;
 }
 
+/// The names of the data files and the map of checksums grow with the number of files, and `operator new`
+/// allocations are counted by the memory tracker but not refused at the memory limit.
+void checkMemoryLimitPeriodically(size_t num_processed_infos)
+{
+    static constexpr size_t check_memory_limit_interval = 1000;
+    if (num_processed_infos % check_memory_limit_interval != 0)
+        return;
+
+    /// Behaves like the memory limit check below hitting the limit: it is suppressed where the memory tracker would not throw either.
+    fiu_do_on(FailPoints::backup_coordination_prepare_memory_limit_exceeded,
+    {
+        if (!LockMemoryExceptionInThread::isBlocked(VariableContext::Global, true) && !std::uncaught_exceptions())
+            throw Exception(ErrorCodes::MEMORY_LIMIT_EXCEEDED, "Injecting memory limit exceeded while preparing the file infos of a backup");
+    });
+
+    CurrentMemoryTracker::check();
+}
+
 }
 
 void BackupCoordinationFileInfos::prepare() const
 {
     if (prepared)
         return;
+
+    /// After a failure `prepare` runs again: the cleanup of the backup lists the files to remove through it
+    /// (see `BackupImpl::tryRemoveAllFiles`). So it starts from scratch, and every field of the infos it sets is set again.
+    file_infos_for_all_hosts.clear();
 
     /// Make a list of all file infos from all hosts.
     size_t total_num_infos = 0;
@@ -134,11 +165,14 @@ void BackupCoordinationFileInfos::prepare() const
         /// For plain backup all file infos are stored as is, without checking for duplicates or skipping empty files.
         for (size_t i = 0; i != file_infos_for_all_hosts.size(); ++i)
         {
+            checkMemoryLimitPeriodically(i);
+
             auto & info = *(file_infos_for_all_hosts[i]);
             info.data_file_name = info.file_name;
             info.data_file_index = i;
             info.base_size = 0; /// Base backup must not be used while creating a plain backup.
             info.base_checksum = 0;
+            info.data_file_copies.clear(); /// `try_resolve_reference` fills it only after this iteration of the target.
 
             if (info.reference_target.empty())
             {
@@ -178,6 +212,8 @@ void BackupCoordinationFileInfos::prepare() const
 
         for (size_t i = 0; i != file_infos_for_all_hosts.size(); ++i)
         {
+            checkMemoryLimitPeriodically(i);
+
             auto & info = *(file_infos_for_all_hosts[i]);
 
             if (!info.reference_target.empty())
