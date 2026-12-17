@@ -4812,8 +4812,10 @@ public:
 
     [[nodiscard]] FunctionStability getStability(const ColumnsWithTypeAndName & arguments) const override
     {
-        /// The parsing mode is a part of the function, and does not come from `cast_string_to_date_time_mode`.
-        return getStabilityOfConversionFunction(arguments, getConversionTarget<ToDataType, Name>(), /* uses_cast_settings */ false);
+        /// A function with the basic parsing mode, such as `toDateTimeOrNull`, parses a point in time with
+        /// `cast_string_to_date_time_mode`, like `CAST` (see `parse`). The best effort modes are a part of the function.
+        constexpr bool uses_cast_settings = parsing_mode == ConvertFromStringParsingMode::Basic && has_best_effort_parsing_modes<ToDataType>;
+        return getStabilityOfConversionFunction(arguments, getConversionTarget<ToDataType, Name>(), uses_cast_settings);
     }
 
     /// Documentation-only — same opt-in mechanism as `FunctionConvert`:
