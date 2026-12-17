@@ -20,9 +20,7 @@ SELECT (SELECT count() FROM (SELECT a, toString(a) AS b FROM t_intdiv_mono) WHER
 
 DROP TABLE t_intdiv_mono;
 
--- UInt8 over the whole domain: intDiv(a, 100) is a step function whose endpoints intDiv(0,100)=0 and
--- intDiv(255,100)=0 are equal while the interior jumps, so endpoint comparison alone cannot prove
--- monotonicity. The whole-domain IN with no other key bound also exercises the unbounded (null, null) path.
+-- UInt8 over the whole domain: the IN with no other key bound exercises the unbounded (null, null) range.
 CREATE TABLE t_intdiv_mono (a UInt8) ENGINE = MergeTree ORDER BY a SETTINGS index_granularity = 1;
 INSERT INTO t_intdiv_mono SELECT number FROM numbers(256);
 SELECT (SELECT count() FROM t_intdiv_mono WHERE intDiv(a, toInt16(100)) IN (1))
@@ -34,11 +32,7 @@ SELECT (SELECT count() FROM t_intdiv_mono WHERE intDiv(a, toInt16(-100)) IN (0, 
 
 DROP TABLE t_intdiv_mono;
 
--- UInt32 crossing 2^31, tested with NOT IN. NOT IN is the operator that surfaces the silent over-pruning
--- (IN returns the right count even when unpruned), and UInt32 is a mid width not otherwise covered.
--- All rows share one granule whose key range [100, 4294967295] spans the discontinuity. The endpoints
--- intDiv(100, 2e9)=0 and intDiv(4294967295->-1, 2e9)=0 are equal while the interior jumps to 1 and -1,
--- so endpoint comparison cannot prove monotonicity and the range must be reported non-monotonic.
+-- UInt32 crossing 2^31 in one granule, with NOT IN, which surfaces over-pruning that IN does not.
 CREATE TABLE t_intdiv_mono (a UInt32) ENGINE = MergeTree ORDER BY a SETTINGS index_granularity = 8192;
 INSERT INTO t_intdiv_mono VALUES (100), (2147483647), (2147483648), (4000000000), (4294967295);
 SELECT (SELECT count() FROM t_intdiv_mono WHERE intDiv(a, toInt64(2000000000)) NOT IN (0))
@@ -83,24 +77,19 @@ SELECT count()
 
 DROP TABLE t_intdiv_mono;
 
--- Mirror case: signed dividend with an unsigned constant divisor whose high bit is set. DivideIntegralImpl
--- reinterprets the divisor through make_signed_t of the wider operand, so toUInt8(200) becomes -56 and the
--- function is monotonic DEcreasing, but the raw constant compares as positive. Without deriving the sign
--- from the effective divisor the chain is reported increasing, building a reversed Range and aborting with
--- Invalid binary search result in MergeTreeSetIndex. intDiv(a, toUInt8(200)) == intDiv(a, toInt8(-56)).
+-- Signed dividend with an unsigned constant divisor whose high bit is set: monotonic increasing.
 CREATE TABLE t_intdiv_mono (a Int8) ENGINE = MergeTree ORDER BY a SETTINGS index_granularity = 1;
 INSERT INTO t_intdiv_mono SELECT number - 127 FROM numbers(255);
 SELECT (SELECT count() FROM t_intdiv_mono WHERE intDiv(a, toUInt8(200)) IN (1, 2))
      = (SELECT countIf(intDiv(a, toUInt8(200)) IN (1, 2)) FROM t_intdiv_mono);
 SELECT (SELECT count() FROM t_intdiv_mono WHERE intDiv(a, toUInt8(200)) NOT IN (0))
      = (SELECT countIf(intDiv(a, toUInt8(200)) NOT IN (0)) FROM t_intdiv_mono);
--- The reinterpreted divisor is negative, so read-in-order keeps intDiv in the prefix sort under DESC
--- (exactly one Prefix sort description line).
+-- Read-in-order keeps intDiv in the prefix sort under DESC (exactly one Prefix sort description line).
 SELECT count()
        FROM (EXPLAIN actions = 1 SELECT a FROM t_intdiv_mono ORDER BY intDiv(a, toUInt8(200)) DESC
              SETTINGS optimize_read_in_order = 1)
        WHERE explain LIKE '%Prefix sort description%';
--- High bit NOT set (toUInt8(100) stays positive): no flip, still prunes correctly.
+-- High bit not set: prunes correctly too.
 SELECT (SELECT count() FROM t_intdiv_mono WHERE intDiv(a, toUInt8(100)) IN (0, 1))
      = (SELECT countIf(intDiv(a, toUInt8(100)) IN (0, 1)) FROM t_intdiv_mono);
 
@@ -115,7 +104,7 @@ SELECT (SELECT count() FROM t_intdiv_mono WHERE intDiv(a, toUInt8(200)) IN (0))
 
 DROP TABLE t_intdiv_mono;
 
--- Wider width: Int32 dividend with a UInt32 divisor whose high bit is set (3e9 reinterprets negative).
+-- Wider width: Int32 dividend with a UInt32 divisor whose high bit is set (3e9).
 CREATE TABLE t_intdiv_mono (a Int32) ENGINE = MergeTree ORDER BY a SETTINGS index_granularity = 8192;
 INSERT INTO t_intdiv_mono SELECT number - 500 FROM numbers(1000);
 SELECT (SELECT count() FROM t_intdiv_mono WHERE intDiv(a, toUInt32(3000000000)) IN (0))
@@ -125,8 +114,8 @@ DROP TABLE t_intdiv_mono;
 
 -- Decimal divisor: intDiv computes in the decimal's native signed width (DecimalBinaryOperation feeds both
 -- operands into DivideIntegralImpl<NativeResultType, NativeResultType>), casting the dividend into that
--- width, so a UInt64 dividend >= 2^63 reinterprets as negative just like the signed-integer-divisor case,
--- but the wrap boundary depends on the decimal width and scale rather than the dividend width. intDiv must
+-- width, so a UInt64 dividend >= 2^63 reinterprets as negative, and the wrap boundary depends on the
+-- decimal width and scale rather than the dividend width. intDiv must
 -- therefore not be reported monotonic for a Decimal divisor, otherwise key analysis builds a reversed Range
 -- and aborts with Invalid binary search result in MergeTreeSetIndex (or silently over-prunes in release).
 -- With `decimal_check_overflow = 1` (the default) an operand that does not fit the native width now raises
@@ -291,3 +280,47 @@ SELECT count() FROM (EXPLAIN indexes = 1 SELECT sum(a) FROM t_intdiv_mono WHERE 
 DROP TABLE t_intdiv_mono;
 
 SET decimal_check_overflow = 1;
+
+-- A unit divisor wraps the quotient out of the signed result type at one point: between 2^(w-1) - 1 and 2^(w-1)
+-- for 1, between 2^(w-1) and 2^(w-1) + 1 for -1. Each query prints 1 when the count read through the primary key
+-- equals the count from an identical `Memory` table.
+CREATE TABLE t_intdiv_mono (a UInt8) ENGINE = MergeTree ORDER BY a SETTINGS index_granularity = 1, add_minmax_index_for_numeric_columns = 0;
+CREATE TABLE m_intdiv_mono (a UInt8) ENGINE = Memory;
+INSERT INTO t_intdiv_mono SELECT number + 126 FROM numbers(6);
+INSERT INTO m_intdiv_mono SELECT number + 126 FROM numbers(6);
+SELECT (SELECT count() FROM t_intdiv_mono WHERE intDiv(a, -1) = -128) = (SELECT count() FROM m_intdiv_mono WHERE intDiv(a, -1) = -128);
+SELECT (SELECT count() FROM t_intdiv_mono WHERE intDiv(a, -1) = 127) = (SELECT count() FROM m_intdiv_mono WHERE intDiv(a, -1) = 127);
+SELECT (SELECT count() FROM t_intdiv_mono WHERE intDiv(a, -1) NOT IN (-127, -126)) = (SELECT count() FROM m_intdiv_mono WHERE intDiv(a, -1) NOT IN (-127, -126));
+SELECT (SELECT count() FROM t_intdiv_mono WHERE intDiv(a, 1) = -128) = (SELECT count() FROM m_intdiv_mono WHERE intDiv(a, 1) = -128);
+SELECT (SELECT count() FROM t_intdiv_mono WHERE intDiv(a, 1) = 127) = (SELECT count() FROM m_intdiv_mono WHERE intDiv(a, 1) = 127);
+DROP TABLE t_intdiv_mono;
+DROP TABLE m_intdiv_mono;
+
+CREATE TABLE t_intdiv_mono (a UInt64) ENGINE = MergeTree ORDER BY a SETTINGS index_granularity = 1, add_minmax_index_for_numeric_columns = 0;
+CREATE TABLE m_intdiv_mono (a UInt64) ENGINE = Memory;
+INSERT INTO t_intdiv_mono SELECT number + 9223372036854775806 FROM numbers(6);
+INSERT INTO m_intdiv_mono SELECT number + 9223372036854775806 FROM numbers(6);
+SELECT (SELECT count() FROM t_intdiv_mono WHERE intDiv(a, toInt64(-1)) = -9223372036854775808) = (SELECT count() FROM m_intdiv_mono WHERE intDiv(a, toInt64(-1)) = -9223372036854775808);
+SELECT (SELECT count() FROM t_intdiv_mono WHERE intDiv(a, toInt64(-1)) = 9223372036854775807) = (SELECT count() FROM m_intdiv_mono WHERE intDiv(a, toInt64(-1)) = 9223372036854775807);
+SELECT (SELECT count() FROM t_intdiv_mono WHERE intDiv(a, toInt64(1)) = -9223372036854775808) = (SELECT count() FROM m_intdiv_mono WHERE intDiv(a, toInt64(1)) = -9223372036854775808);
+DROP TABLE t_intdiv_mono;
+DROP TABLE m_intdiv_mono;
+
+-- An unsigned constant divisor divides a signed dividend as it is: `intDiv(a, toUInt8(128))` increases.
+CREATE TABLE t_intdiv_mono (a Int8) ENGINE = MergeTree ORDER BY a SETTINGS index_granularity = 1, add_minmax_index_for_numeric_columns = 0;
+CREATE TABLE m_intdiv_mono (a Int8) ENGINE = Memory;
+INSERT INTO t_intdiv_mono SELECT arrayJoin([-128, -127, -126, -125, -124, -123, -122, -121, -120, 0, 1, 2, 3, 4, 5]);
+INSERT INTO m_intdiv_mono SELECT arrayJoin([-128, -127, -126, -125, -124, -123, -122, -121, -120, 0, 1, 2, 3, 4, 5]);
+SELECT (SELECT count() FROM t_intdiv_mono WHERE intDiv(a, toUInt8(128)) = -1) = (SELECT count() FROM m_intdiv_mono WHERE intDiv(a, toUInt8(128)) = -1);
+SELECT (SELECT count() FROM t_intdiv_mono WHERE intDiv(a, toUInt8(128)) NOT IN (0)) = (SELECT count() FROM m_intdiv_mono WHERE intDiv(a, toUInt8(128)) NOT IN (0));
+DROP TABLE t_intdiv_mono;
+DROP TABLE m_intdiv_mono;
+
+-- Any other signed constant divisor of an unsigned dividend is exact, so read-in-order keeps intDiv in the prefix sort.
+CREATE TABLE t_intdiv_mono (a UInt32) ENGINE = MergeTree ORDER BY a;
+INSERT INTO t_intdiv_mono SELECT number FROM numbers(10);
+SELECT count()
+       FROM (EXPLAIN actions = 1 SELECT a FROM t_intdiv_mono ORDER BY intDiv(a, -2)
+             SETTINGS optimize_read_in_order = 1)
+       WHERE explain LIKE '%Prefix sort description%';
+DROP TABLE t_intdiv_mono;

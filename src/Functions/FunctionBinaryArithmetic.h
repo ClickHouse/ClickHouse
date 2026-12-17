@@ -2764,7 +2764,7 @@ protected:
         /// The divisor is a constant here (see `isSuitableForShortCircuitArgumentsExecution`). Division by a zero
         /// constant throws on every row, but it must not be moved ahead of a condition that skips all the rows,
         /// so the divisor must be known to be non-zero. Division of the minimal signed number by minus one depends
-        /// on the rows, so the divisor must be unsigned, and must stay positive after the cast to a signed type.
+        /// on the rows, so the divisor must be unsigned.
         if constexpr (IsOperation<Op>::int_div || IsOperation<Op>::modulo || IsOperation<Op>::positive_modulo)
             return !divisor_is_known_safe || !isNativeInteger(left) || !isNativeUInt(right);
 
@@ -3484,9 +3484,7 @@ template <typename LeftColumnType, typename A, typename B>
     /// The null condition has to match exactly when the underlying operation would raise an FPE:
     ///  - floating division (`divideOrNull`): only division by zero (the signed `INT_MIN / -1`
     ///    overflow is a valid floating-point result, not an FPE);
-    ///  - integer division (`intDivOrNull`): division by zero and signed `INT_MIN / -1`, computed
-    ///    with the same operand casts as `DivideIntegralImpl::apply` (so mixed signed/unsigned
-    ///    operands such as `Int8(-128) / UInt8(255)` are handled like the actual division);
+    ///  - integer division (`intDivOrNull`): division by zero and signed `INT_MIN / -1`;
     ///  - modulo (`moduloOrNull`, `positiveModuloOrNull`): for integer modulo, division by zero and
     ///    signed `INT_MIN / -1` (the `idiv` instruction computes the quotient too, so the overflow
     ///    raises just like division); for floating modulo, only division by zero, because the float
@@ -3497,7 +3495,7 @@ template <typename LeftColumnType, typename A, typename B>
         if constexpr (is_div_floating_or_null)
             return b == 0;
         else if constexpr (is_int_div_or_null)
-            return integerDivisionLeadsToFPE(a, b);
+            return divisionLeadsToFPE(a, b);
         else
             return moduloLeadsToFPE(a, b);
     }
@@ -3691,15 +3689,14 @@ template <typename LeftColumnType, typename A, typename B>
             /// the conversion does not slow them down measurably.
             constexpr bool op_computes_in_result_type = IsOperation<Op>::div_floating || is_div_floating_or_null;
 
-            /// Integer division casts both operands to the signed type of the dividend size when
-            /// either operand is signed (`DivideIntegralImpl`), so when the dividend is at least as
-            /// wide as the divisor, pre-converting both operands to that type is exact, including
-            /// the checks for division by zero and division of the minimal signed number by minus
-            /// one (the check is done on the same type either way). A narrower dividend is exact
-            /// only when both operands are unsigned - otherwise the minimal-signed-number check
-            /// would be performed on the wider type and stop matching.
+            /// Pre-converting both operands to the common type below keeps integer division exact: the wider type for
+            /// two operands of one sign (a narrower dividend only when both are unsigned, else the minimal-signed-number
+            /// check would move to the wider type), a signed type holding both for a mixed-sign pair (none holds `UInt512`).
+            constexpr bool int_div_unsigned_operand_too_wide_to_prune = is_signed_v<T0> != is_signed_v<T1>
+                && ((is_unsigned_v<T0> && sizeof(T0) == sizeof(UInt512)) || (is_unsigned_v<T1> && sizeof(T1) == sizeof(UInt512)));
             constexpr bool op_is_prunable_int_div = (is_int_div || is_int_div_or_zero || is_int_div_or_null)
                 && is_integer<T0> && is_integer<T1>
+                && !int_div_unsigned_operand_too_wide_to_prune
                 && (sizeof(T0) >= sizeof(T1) || (is_unsigned_v<T0> && is_unsigned_v<T1>));
 
             /// Modulo is computed in the signed type of the wider operand when either operand is
@@ -3773,11 +3770,11 @@ template <typename LeftColumnType, typename A, typename B>
                 }
                 else if constexpr (op_is_prunable_int_div)
                 {
-                    /// `DivideIntegralImpl` casts both operands to the signed type of the wider
-                    /// operand size when either operand is signed, and to the wider unsigned
-                    /// type otherwise.
-                    using WiderType = std::conditional_t<(sizeof(T0) >= sizeof(T1)), T0, T1>;
-                    using CommonType = std::conditional_t<is_signed_v<T0> || is_signed_v<T1>, make_signed_t<WiderType>, WiderType>;
+                    /// See `op_is_prunable_int_div`: an unsigned operand of a mixed-sign pair becomes the signed type of twice its size.
+                    constexpr bool mixed_sign = is_signed_v<T0> != is_signed_v<T1>;
+                    using SafeT0 = std::conditional_t<mixed_sign && is_unsigned_v<T0>, typename NumberTraits::Construct<true, false, 2 * sizeof(T0)>::Type, T0>;
+                    using SafeT1 = std::conditional_t<mixed_sign && is_unsigned_v<T1>, typename NumberTraits::Construct<true, false, 2 * sizeof(T1)>::Type, T1>;
+                    using CommonType = std::conditional_t<(sizeof(SafeT0) >= sizeof(SafeT1)), SafeT0, SafeT1>;
                     return getNumericPairPlanViaCommonType<DataTypeNumber<CommonType>, ResultDataType>();
                 }
                 else if constexpr (op_is_prunable_positive_modulo)
@@ -4462,20 +4459,7 @@ public:
         {
             const Field divisor = (*right.column)[0];
             if (divisor.getType() == Field::Types::UInt64 && divisor.safeGet<UInt64>() != 0)
-            {
-                /// For a signed dividend, the unsigned divisor is cast to the signed type of the same size
-                /// (see `DivideIntegralImpl::apply`), so it must stay positive after this cast,
-                /// otherwise e.g. `intDiv(toInt8(-128), toUInt8(255))` divides by minus one.
-                const auto left_type = removeNullable(recursiveRemoveLowCardinality(arguments[0].type));
-                const auto right_type = removeNullable(recursiveRemoveLowCardinality(arguments[1].type));
-                if (isNativeUInt(left_type))
-                    divisor_is_known_safe = true;
-                else if (isNativeUInt(right_type) && right_type->getSizeOfValueInMemory() <= sizeof(UInt64))
-                {
-                    const UInt64 max_signed = (UInt64(1) << (right_type->getSizeOfValueInMemory() * 8 - 1)) - 1;
-                    divisor_is_known_safe = divisor.safeGet<UInt64>() <= max_signed;
-                }
-            }
+                divisor_is_known_safe = true;
         }
         return Base::canThrowImpl(arguments, divisor_is_known_safe);
     }
@@ -4630,24 +4614,16 @@ public:
                         && (isDecimal(divisor_type) || decimalDivConstDivisorTruncates(arg_type, divisor_type, constant)))
                         return {false, true, false, false};
 
-                    // `intDiv(unsigned, signed-integer-const)` reinterprets the dividend through a signed
-                    // cast (see `DivideIntegralImpl`/`intDivRangeCrossesSignedWrap`); a Float divisor
-                    // computes through floating point and never wraps. An unbounded range over an unsigned
-                    // domain always contains the discontinuity, so it is never always-monotonic; report
-                    // monotonicity only when an endpoint keeps the range on one side of it.
-                    if (name_view == "intDiv" && isUInt(arithmetic_arg_type) && isInt(divisor_type))
+                    // `intDiv(unsigned, signed unit constant)` wraps at one point (see `intDivRangeCrossesSignedWrap`),
+                    // which an unbounded range over an unsigned domain always contains.
+                    if (name_view == "intDiv" && isUInt(arithmetic_arg_type) && isInt(divisor_type)
+                        && (accurateEquals(constant, Field(1)) || accurateEquals(constant, Field(-1))))
                     {
                         if (intDivRangeCrossesSignedWrap(
-                                arithmetic_arg_type, getArithmeticField(left_point), getArithmeticField(right_point)))
+                                arithmetic_arg_type, is_constant_positive, getArithmeticField(left_point), getArithmeticField(right_point)))
                             return {false, true, false, false};
                         return {true, is_constant_positive, false};
                     }
-
-                    // Mirror case: a signed dividend with an unsigned constant divisor whose high bit
-                    // is set reinterprets the divisor as negative (see `intDivConstReinterpretsNegative`),
-                    // so the function is monotonic decreasing even though the raw constant looks positive.
-                    if (name_view == "intDiv" && intDivConstReinterpretsNegative(arg_type, divisor_type, constant))
-                        is_constant_positive = false;
 
                     // division is saturated to `inf`, thus it doesn't have overflow issues.
                     return {true, is_constant_positive, true};
@@ -4813,16 +4789,14 @@ public:
                     is_strict = false;
 
                 bool is_constant_positive = accurateLess(Field(0), constant);
-                if (name_view == "intDiv"
-                    && intDivConstDividendReinterpretsNegative(const_type, arg_type, constant))
-                    is_constant_positive = false;
 
                 // `c / x` has derivative `-c / x^2`, whose sign is `-sign(c)` for every `x != 0`: the
                 // direction is the same on the negative and the positive branch, only the values differ.
                 // The range must strictly exclude 0 (the function is undefined there and the two
-                // branches are not joined).
-                if ((accurateLess(left_point, Field(0)) && accurateLess(right_point, Field(0)))
-                    || (accurateLess(Field(0), left_point) && accurateLess(Field(0), right_point)))
+                // branches are not joined), and [-1, 1] when the quotient wraps there.
+                const Int64 excluded = name_view == "intDiv" && intDivConstDividendWrapsAtUnitDivisor(const_type, arg_type, constant) ? 1 : 0;
+                if ((accurateLess(left_point, Field(-excluded)) && accurateLess(right_point, Field(-excluded)))
+                    || (accurateLess(Field(excluded), left_point) && accurateLess(Field(excluded), right_point)))
                     return {true, !is_constant_positive, false, is_strict};
             }
             // variable / constant
@@ -4855,27 +4829,19 @@ public:
                     && (isDecimal(divisor_type) || decimalDivConstDivisorTruncates(arg_type, divisor_type, constant)))
                     return {false, true, false, false};
 
-                // `intDiv(unsigned, signed-integer-const)` is a step function (see
-                // `intDivRangeCrossesSignedWrap`): a range crossing the discontinuity is non-monotonic,
-                // so reject it (no pruning); a range on one side is monotonic on that range but not
-                // always-monotonic. The wrap is exclusive to the signed-integer divisor path; a Float
-                // divisor computes through floating point and never wraps.
-                if (name_view == "intDiv" && isUInt(arithmetic_arg_type) && isInt(divisor_type))
+                // `intDiv(unsigned, signed unit constant)` wraps at one point (see `intDivRangeCrossesSignedWrap`):
+                // a range on one side of it is monotonic, but not always-monotonic.
+                if (name_view == "intDiv" && isUInt(arithmetic_arg_type) && isInt(divisor_type)
+                    && (accurateEquals(constant, Field(1)) || accurateEquals(constant, Field(-1))))
                 {
                     if (intDivRangeCrossesSignedWrap(
-                            arithmetic_arg_type, getArithmeticField(left_point), getArithmeticField(right_point)))
+                            arithmetic_arg_type, is_constant_positive, getArithmeticField(left_point), getArithmeticField(right_point)))
                         return {false, true, false, false};
                     return {true, is_constant_positive, false, is_strict};
                 }
 
-                // Mirror case: a signed dividend with an unsigned constant divisor whose high bit
-                // is set reinterprets the divisor as negative (see `intDivConstReinterpretsNegative`),
-                // so the function is monotonic decreasing even though the raw constant looks positive.
-                if (name_view == "intDiv" && intDivConstReinterpretsNegative(arg_type, divisor_type, constant))
-                    is_constant_positive = false;
-
                 // `divide` is floating-point (saturates, order-preserving), `intDiv` by a Float divisor
-                // computes through floating point, and `intDiv` with an unsigned result never wraps, so
+                // computes through floating point, and `intDiv` by any other integer never wraps, so
                 // all are always monotonic.
                 return {true, is_constant_positive, true, is_strict};
             }
@@ -5020,59 +4986,26 @@ public:
         return (*castColumn(argument, to))[0];
     }
 
-    /// `intDiv` casts the dividend to a signed type when the divisor is signed (see `DivideIntegralImpl`),
-    /// so an unsigned dividend whose value is >= 2^(width-1) reinterprets as negative
-    /// (e.g. `intDiv(UInt64, Int64-const)` has an `Int64` result, and `intDiv(2^63, c)` flips sign
-    /// relative to `intDiv(2^63 - 1, c)`). `intDiv` is therefore a step function with a single
-    /// discontinuity at `D = 2^(width-1)`: it is monotonic on each side of `D` but not across it.
-    /// Returns true when the range [left_point, right_point] contains `D` in its interior, i.e. when
-    /// `left_point < D <= right_point` over the unsigned input domain. A null endpoint means the range
-    /// is unbounded there, so it extends to the unsigned domain limits (0 on the left, max on the right),
-    /// which always places `D` strictly inside. Endpoint comparison of the transformed values cannot
-    /// detect this because both endpoints can map to the same output while the interior jumps.
-    /// `arg_type` is the unsigned dividend type (already stripped of Nullable/LowCardinality).
-    static bool intDivRangeCrossesSignedWrap(const DataTypePtr & arg_type, const Field & left_point, const Field & right_point)
+    /// `intDiv` of an unsigned `x` by a signed constant of 1 or -1 has a signed result of the width of `x`, so with
+    /// `D = 2^(width - 1)` the quotient jumps from `D - 1` to `-D` between `x = D - 1` and `D` for 1, and from `-D` to
+    /// `D - 1` between `x = D` and `D + 1` for -1. Returns true when [left_point, right_point] holds both sides of the
+    /// jump; a null endpoint is unbounded, i.e. the limit of the unsigned domain. `arg_type` is the unsigned type of `x`.
+    static bool intDivRangeCrossesSignedWrap(
+        const DataTypePtr & arg_type, bool is_divisor_positive, const Field & left_point, const Field & right_point)
     {
         const size_t width_bytes = arg_type->getSizeOfValueInMemory();
-        // `D = 2^(8 * width_bytes - 1)` is the first unsigned value that reinterprets as negative.
-        const UInt512 wrap_point = UInt512(1) << (8 * width_bytes - 1);
+        // The first `x` after the jump.
+        const UInt512 wrap_point = (UInt512(1) << (8 * width_bytes - 1)) + (is_divisor_positive ? 0 : 1);
         const Field wrap_field(wrap_point);
 
-        // left_point < D: a null left bound is -inf over the unsigned domain (== 0 < D), so it crosses.
         const bool left_below = left_point.isNull() || accurateLess(left_point, wrap_field);
-        // D <= right_point: a null right bound is +inf over the unsigned domain (== max >= D), so it crosses.
         const bool right_at_or_above = right_point.isNull() || accurateLessOrEqual(wrap_field, right_point);
         return left_below && right_at_or_above;
     }
 
-    /// Mirror of the unsigned-dividend wrap: when the dividend is signed and the divisor is an
-    /// unsigned constant, `DivideIntegralImpl` reinterprets the divisor through `make_signed_t` of
-    /// the wider operand type. With `sizeof(dividend) <= sizeof(divisor)` an unsigned constant whose
-    /// high bit is set (`>= 2^(8 * divisor_width - 1)`) becomes negative, so `intDiv` divides by an
-    /// effectively negative value and is monotonic decreasing even though the raw constant compares
-    /// as positive (e.g. `intDiv(Int8, toUInt8(200))` == `intDiv(Int8, toInt8(-56))`). With
-    /// `sizeof(dividend) > sizeof(divisor)` the divisor widens into the dividend's signed type and
-    /// stays positive, so no flip occurs. The signed dividend is never reinterpreted, so there is no
-    /// discontinuity (unlike `intDivRangeCrossesSignedWrap`): the function is fully monotonic, only
-    /// its direction is reversed. Returns true when the divisor reinterprets as negative.
-    static bool intDivConstReinterpretsNegative(const DataTypePtr & arg_type, const DataTypePtr & divisor_type, const Field & constant)
-    {
-        if (!isInt(arg_type) || !isUInt(divisor_type))
-            return false;
-        if (arg_type->getSizeOfValueInMemory() > divisor_type->getSizeOfValueInMemory())
-            return false;
-        const size_t divisor_width_bytes = divisor_type->getSizeOfValueInMemory();
-        const Field wrap_field(UInt512(1) << (8 * divisor_width_bytes - 1));
-        return accurateLessOrEqual(wrap_field, constant);
-    }
-
-    /// `intDiv` casts the dividend through `make_signed_t` whenever either operand is a signed integer
-    /// (see `DivideIntegralImpl`), so a constant *dividend* of unsigned type whose high bit is set
-    /// (`>= 2^(8 * width - 1)`) divides as a negative number even though the raw `Field` compares as
-    /// positive (`intDiv(toUInt8(200), x)` == `intDiv(toInt8(-56), x)`). Unlike
-    /// `intDivConstReinterpretsNegative` the operand widths do not matter: the dividend is cast in its
-    /// own width.
-    static bool intDivConstDividendReinterpretsNegative(
+    /// Whether `intDiv(c, x)` of an unsigned constant `c` and a signed `x` does not fit its signed result type of the
+    /// width of `c` for some `x`: for `c >= 2^(width - 1)`, at `x = 1` (and at `x = -1` when `c` is larger).
+    static bool intDivConstDividendWrapsAtUnitDivisor(
         const DataTypePtr & dividend_type, const DataTypePtr & divisor_type, const Field & constant)
     {
         if (!isUInt(dividend_type) || !isInt(divisor_type))
@@ -5191,12 +5124,6 @@ private:
             if (isFloat(divisor_type) && accurateLess(value, Field(Int64(0))))
                 return true;
         }
-        if constexpr (IsOperation<Op>::int_div)
-        {
-            if (intDivConstReinterpretsNegative(dividend_type, divisor_type, value))
-                return true;
-        }
-
         if constexpr (IsOperation<Op>::int_div || IsOperation<Op>::int_div_or_zero || IsOperation<Op>::int_div_or_null)
         {
             if (isFloat(divisor_type) && isInteger(dividend_type))

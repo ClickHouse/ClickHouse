@@ -1,0 +1,80 @@
+-- `intDiv`, `intDivOrZero` and `intDivOrNull` of a signed and an unsigned integer return the true truncated
+-- quotient, reduced modulo 2^width of the result type. Issue #119738.
+
+SELECT intDiv(200, toInt8(10));
+SELECT intDiv(toInt8(-100), 200);
+SELECT intDiv(toUInt64(18446744073709551615), toInt64(3));
+SELECT intDiv(toInt64(-6), toUInt64(18446744073709551615));
+SELECT intDiv(toUInt64(18446744073709551615), toInt64(-3));
+SELECT intDiv(toInt32(-6), toUInt32(4294967295));
+SELECT intDiv(toUInt32(4294967295), toInt32(3));
+
+-- The examples of the issue.
+SELECT intDiv(toUInt64(10000000000000000000), toInt64(3));
+SELECT intDiv(toUInt64(10000000000000000000), toInt128(3));
+SELECT intDivOrZero(toUInt64(10000000000000000000), toInt64(3));
+SELECT intDiv(toInt64(-9000000000000000000), toUInt64(10000000000000000000));
+SELECT intDiv(toUInt128('200000000000000000000000000000000000000'), toInt128(3));
+
+-- These threw ILLEGAL_DIVISION or returned NULL.
+SELECT intDiv(toInt8(-128), toUInt8(255));
+SELECT intDiv(toUInt64(9223372036854775808), toInt64(-1));
+SELECT intDivOrNull(toInt8(-128), toUInt8(255));
+SELECT intDivOrNull(toUInt64(9223372036854775808), toInt64(-1));
+SELECT intDivOrNull(toInt64(-9223372036854775808), toUInt64(18446744073709551615));
+SELECT intDivOrZero(toInt8(-128), toUInt8(255));
+
+SELECT intDivOrZero(200, toInt8(10)), intDivOrNull(200, toInt8(10)), 200 DIV toInt8(10), toInt8(-100) DIV 200;
+
+-- A quotient that does not fit the result type wraps.
+SELECT intDiv(toUInt64(18446744073709551615), toInt64(1));
+SELECT intDiv(toUInt64(18446744073709551615), toInt64(-1));
+SELECT intDiv(toUInt8(200), toInt8(1));
+
+SELECT intDiv(toNullable(toUInt8(200)), toInt8(10)), intDiv(toLowCardinality(toUInt8(200)), toInt8(10));
+SELECT intDiv(toIPv6('8000::'), -1);
+SELECT tupleIntDiv((toUInt8(200), toInt8(-100)), (toInt8(10), 200));
+
+SELECT intDiv(toUInt512('{{ 2 ** 512 - 1 }}'), toInt8(3));
+SELECT intDiv(toUInt512('{{ 2 ** 512 - 1 }}'), toInt512(-3));
+SELECT intDiv(toInt512(-6), toUInt512('{{ 2 ** 512 - 1 }}'));
+SELECT intDiv(toInt8(-6), toUInt512('{{ 2 ** 512 - 1 }}'));
+
+SELECT intDiv(toUInt64(1), toInt64(0)); -- { serverError ILLEGAL_DIVISION }
+SELECT intDiv(toInt8(1), toUInt512(0)); -- { serverError ILLEGAL_DIVISION }
+
+-- Every mixed-sign pair of widths up to 256 bits over edge values, compared with the division of the same
+-- values as `Int512`, which holds all of them, so the oracle is exact: two columns, a constant divisor, a
+-- constant dividend. Each line prints the numbers of wrong rows of `intDiv`, `intDivOrNull`, `intDivOrZero`.
+{%- macro wrong(a, b, r) -%}
+countIf(intDiv({{ a }}, {{ b }}) != CAST(intDiv(toInt512({{ a }}), toInt512({{ b }})), '{{ r }}')),
+countIf(isNull(intDivOrNull({{ a }}, {{ b }})) OR intDivOrNull({{ a }}, {{ b }}) != CAST(intDiv(toInt512({{ a }}), toInt512({{ b }})), '{{ r }}')),
+countIf(intDivOrZero({{ a }}, {{ b }}) != CAST(intDiv(toInt512({{ a }}), toInt512({{ b }})), '{{ r }}'))
+{%- endmacro -%}
+
+{%- set unsigned_types = ['UInt8', 'UInt16', 'UInt32', 'UInt64', 'UInt128', 'UInt256'] -%}
+{%- set signed_types = ['Int8', 'Int16', 'Int32', 'Int64', 'Int128', 'Int256'] -%}
+{%- set grids = {} -%}
+{%- set pairs = [] -%}
+{%- for u in unsigned_types -%}
+{%- set w = u[4:] | int -%}
+{%- set _ = grids.update({u: [0, 1, 2, 3, 2 ** (w - 1) - 1, 2 ** (w - 1), 2 ** w - 2, 2 ** w - 1]}) -%}
+{%- set _ = grids.update({signed_types[loop.index0]: [-(2 ** (w - 1)), -(2 ** (w - 1)) + 1, -3, -2, -1, 0, 1, 2, 3, 2 ** (w - 1) - 2, 2 ** (w - 1) - 1]}) -%}
+{%- for s in signed_types -%}
+{%- set _ = pairs.append((u, s)) -%}
+{%- set _ = pairs.append((s, u)) -%}
+{%- endfor -%}
+{%- endfor %}
+
+{% for t0, t1 in pairs -%}
+{%- set r = 'Int' ~ (t0 | replace('U', '') | replace('Int', '')) -%}
+SELECT '{{ t0 }} / {{ t1 }}',
+    (SELECT ({{ wrong('a', 'b', r) }})
+        FROM (SELECT CAST(arrayJoin(['{{ grids[t0] | join("', '") }}']) AS {{ t0 }}) AS a)
+        CROSS JOIN (SELECT CAST(arrayJoin(['{{ grids[t1] | join("', '") }}']) AS {{ t1 }}) AS b)
+        WHERE b != 0),
+    (SELECT ({% for b in grids[t1] if b != 0 %}{% if not loop.first %}) + ({% endif %}{{ wrong('a', "CAST('" ~ b ~ "' AS " ~ t1 ~ ")", r) }}{% endfor %})
+        FROM (SELECT CAST(arrayJoin(['{{ grids[t0] | join("', '") }}']) AS {{ t0 }}) AS a)),
+    (SELECT ({% for a in grids[t0] %}{% if not loop.first %}) + ({% endif %}{{ wrong("CAST('" ~ a ~ "' AS " ~ t0 ~ ")", 'b', r) }}{% endfor %})
+        FROM (SELECT CAST(arrayJoin(['{{ grids[t1] | join("', '") }}']) AS {{ t1 }}) AS b) WHERE b != 0);
+{% endfor %}

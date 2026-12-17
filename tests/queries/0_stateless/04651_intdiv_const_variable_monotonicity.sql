@@ -69,9 +69,7 @@ SELECT 'c2 divide pos c<0 eq', (SELECT count() FROM t_cv_pos WHERE divide(toInt3
 SELECT 'c2 divide pos c>0 eq', (SELECT count() FROM t_cv_pos WHERE divide(toInt32(1000), a) = 25) = (SELECT count() FROM m_cv_pos WHERE divide(toInt32(1000), a) = 25);
 
 -- ---------------------------------------------------------------------------------------------
--- Case 3: unsigned constant dividend with its high bit set. `intDiv` casts the dividend through
--- `make_signed_t`, so `intDiv(toUInt8(200), x)` == `intDiv(toInt8(-56), x)`. BOTH range signs are
--- load-bearing: on the negative range master is accidentally correct, so a `!`-only fix breaks it.
+-- Case 3: unsigned constant dividend with its high bit set, on a positive and on a negative range.
 -- ---------------------------------------------------------------------------------------------
 CREATE TABLE t_cv_i8p (a Int8) ENGINE = MergeTree ORDER BY a SETTINGS index_granularity = 1, add_minmax_index_for_numeric_columns = 0;
 CREATE TABLE m_cv_i8p (a Int8) ENGINE = Memory;
@@ -135,3 +133,28 @@ DROP TABLE t_cv_i64n;
 DROP TABLE m_cv_i64n;
 DROP TABLE t_cv_i64p;
 DROP TABLE m_cv_i64p;
+
+-- ---------------------------------------------------------------------------------------------
+-- Case 3b: `intDiv(toUInt8(200), x)` decreases on each side of 0, but its quotient does not fit
+-- `Int8` at `x = 1` (200 wraps to -56) and at `x = -1` (-200 wraps to 56).
+-- ---------------------------------------------------------------------------------------------
+CREATE TABLE t_cv_u8cp (a Int8) ENGINE = MergeTree ORDER BY a SETTINGS index_granularity = 1, add_minmax_index_for_numeric_columns = 0;
+CREATE TABLE m_cv_u8cp (a Int8) ENGINE = Memory;
+INSERT INTO t_cv_u8cp SELECT number + 1 FROM numbers(10);
+INSERT INTO m_cv_u8cp SELECT number + 1 FROM numbers(10);
+CREATE TABLE t_cv_u8cn (a Int8) ENGINE = MergeTree ORDER BY a SETTINGS index_granularity = 1, add_minmax_index_for_numeric_columns = 0;
+CREATE TABLE m_cv_u8cn (a Int8) ENGINE = Memory;
+INSERT INTO t_cv_u8cn SELECT -10 + number FROM numbers(10);
+INSERT INTO m_cv_u8cn SELECT -10 + number FROM numbers(10);
+
+SELECT 'c3b pos eq 100', (SELECT count() FROM t_cv_u8cp WHERE intDiv(toUInt8(200), a) = 100) = (SELECT count() FROM m_cv_u8cp WHERE intDiv(toUInt8(200), a) = 100);
+SELECT 'c3b pos eq -56', (SELECT count() FROM t_cv_u8cp WHERE intDiv(toUInt8(200), a) = -56) = (SELECT count() FROM m_cv_u8cp WHERE intDiv(toUInt8(200), a) = -56);
+SELECT 'c3b pos not in', (SELECT count() FROM t_cv_u8cp WHERE intDiv(toUInt8(200), a) NOT IN (20, 22)) = (SELECT count() FROM m_cv_u8cp WHERE intDiv(toUInt8(200), a) NOT IN (20, 22));
+SELECT 'c3b neg eq 56', (SELECT count() FROM t_cv_u8cn WHERE intDiv(toUInt8(200), a) = 56) = (SELECT count() FROM m_cv_u8cn WHERE intDiv(toUInt8(200), a) = 56);
+SELECT 'c3b neg eq -100', (SELECT count() FROM t_cv_u8cn WHERE intDiv(toUInt8(200), a) = -100) = (SELECT count() FROM m_cv_u8cn WHERE intDiv(toUInt8(200), a) = -100);
+SELECT 'c3b neg not in', (SELECT count() FROM t_cv_u8cn WHERE intDiv(toUInt8(200), a) NOT IN (-20, -22)) = (SELECT count() FROM m_cv_u8cn WHERE intDiv(toUInt8(200), a) NOT IN (-20, -22));
+
+DROP TABLE t_cv_u8cp;
+DROP TABLE m_cv_u8cp;
+DROP TABLE t_cv_u8cn;
+DROP TABLE m_cv_u8cn;

@@ -24,6 +24,6 @@ c6 wrap pos le -1	1
 c6 wrap g2 ge 50	1
 c6 wrap g2 eq 1	1
 c6 wrap g2 le -50	1
-c8 live wrap ge	1
-c8 live wrap eq	1
+c8 live wrap ge	0
+c8 live wrap eq	0
 c8 live wrap le	1
