@@ -59,13 +59,17 @@ using RegexpPtr = std::shared_ptr<OptimizedRegularExpression>;
   */
 inline bool isCostlyPerValue(const ColumnsWithTypeAndName & arguments, size_t pattern_argument, bool searches_required_substring)
 {
-    /// A pattern that is not a constant is prepared for every row.
     if (pattern_argument >= arguments.size())
+        return false;
+
+    /// A pattern that is not a constant is prepared for every row.
+    const auto & pattern_column = arguments[pattern_argument].column;
+    if (!pattern_column || !isColumnConst(*pattern_column))
         return true;
 
-    const auto & pattern_column = arguments[pattern_argument].column;
-    if (!pattern_column || !isColumnConst(*pattern_column) || !isString(arguments[pattern_argument].type))
-        return true;
+    /// Only a plain string is looked at.
+    if (!isString(arguments[pattern_argument].type))
+        return false;
 
     const String pattern = assert_cast<const ColumnConst &>(*pattern_column).getValue<String>();
     const auto analysis = OptimizedRegularExpression::analyze(pattern);
