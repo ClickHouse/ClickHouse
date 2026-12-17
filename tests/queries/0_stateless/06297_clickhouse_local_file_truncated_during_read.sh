@@ -15,11 +15,12 @@ mkfifo "$FIFO"
 $CLICKHOUSE_LOCAL --max_threads=1 --max_block_size=1000 --input_format_parallel_parsing=0 \
     -q "SELECT * FROM file('$DATA_FILE', TSV, 'n UInt64, s String') FORMAT TSV" > "$FIFO" 2>/dev/null &
 PID=$!
-exec 3<"$FIFO"
-head -c 1000000 <&3 | wc -c
+# Let bash pick the descriptor: under CI, shell_config.sh sends the xtrace output to fd 3.
+exec {fifo_fd}<"$FIFO"
+head -c 1000000 <&"$fifo_fd" | wc -c
 truncate -s 4096 "$DATA_FILE"
-cat <&3 > /dev/null
-exec 3<&-
+cat <&"$fifo_fd" > /dev/null
+exec {fifo_fd}<&-
 wait $PID
 RC=$?
 [ "$RC" -lt 128 ] && echo "not killed by a signal" || echo "killed by signal $((RC - 128))"
