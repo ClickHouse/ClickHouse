@@ -10,6 +10,7 @@
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/IDataType.h>
 #include <Interpreters/convertFieldToType.h>
 #include <IO/ReadHelpers.h>
@@ -19,6 +20,7 @@
 #include <Common/assert_cast.h>
 #include <Common/FieldVisitorToString.h>
 
+#include <algorithm>
 #include <mutex>
 #include <unordered_map>
 
@@ -49,6 +51,15 @@ enum BasicFeatureMask : UInt8
     DefaultCount = 1u << 2,
     ExactSum = 1u << 3,
 };
+
+/// `IColumn::isDefaultAt` compares the bits of a float, so it does not count `-0`, which still equals `0`.
+bool containsFloat(const DataTypePtr & type)
+{
+    if (const auto * tuple = typeid_cast<const DataTypeTuple *>(type.get()))
+        return std::ranges::any_of(
+            tuple->getElements(), [](const DataTypePtr & element) { return containsFloat(removeLowCardinalityAndNullable(element)); });
+    return isFloat(type);
+}
 
 std::optional<NullMapView> tryGetNullMap(const IColumn & column)
 {
@@ -448,8 +459,7 @@ std::optional<Float64> StatisticsBasic::estimateEqual(const Field & val) const
     if (is_nullable || !has_default_count)
         return std::nullopt;
 
-    /// `isDefaultAt` compares the bits of a float, so `default_count` misses `-0`, which still equals `0`.
-    if (isFloat(data_type))
+    if (containsFloat(data_type))
         return std::nullopt;
 
     /// Coerce the literal to the column type (e.g. parse '0'); a value that does not convert cannot
