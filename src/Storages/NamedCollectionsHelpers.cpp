@@ -533,7 +533,7 @@ bool areConnectionCredentialsFromServerConfig(const NamedCollection & collection
         return false;
     if (!collection.hasAny({"user", "username"}))
         return false;
-    for (const char * key : {"addresses_expr", "host", "hostname", "port", "user", "username", "password"})
+    for (const char * key : {"addresses_expr", "host", "hostname", "port", "secure", "user", "username", "password"})
     {
         if (collection.isQueryOverridden(key))
             return false;

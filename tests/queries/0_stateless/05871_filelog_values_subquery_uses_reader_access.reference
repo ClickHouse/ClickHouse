@@ -1,0 +1,6 @@
+-- the user cannot read the secret table directly
+ACCESS_DENIED
+-- an expression that needs no grants is still evaluated
+k1	ab
+-- a subquery planted in the file is checked against the grants of the reader
+ACCESS_DENIED

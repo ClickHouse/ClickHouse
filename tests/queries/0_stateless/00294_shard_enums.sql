@@ -76,8 +76,8 @@ create table enums_copy engine = TinyLog as select * from enums;
 select * from enums_copy;
 
 drop table enums_copy;
-create table enums_copy engine = TinyLog as select * from remote('127.0.0.2', currentDatabase(), enums);
-select * from remote('127.0.0.2', currentDatabase(), enums_copy);
+create table enums_copy engine = TinyLog as select * from cluster('test_shard_localhost', currentDatabase(), enums) settings prefer_localhost_replica = 0;
+select * from cluster('test_shard_localhost', currentDatabase(), enums_copy) settings prefer_localhost_replica = 0;
 
 drop table enums_copy;
 drop table enums;

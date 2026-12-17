@@ -240,12 +240,8 @@ public:
     }
     UInt64 getWorkerClusterFunctionProtocolVersion() const { return worker_cluster_function_protocol_version; }
 
-    /// The user and the password of the connection come from the configuration of the server (for example, a cluster in
-    /// `remote_servers`), not from a query. See `checkCanSendQueryOnBehalfOf`.
     void setCredentialsFromServerConfig(bool value) { credentials_from_server_config = value; }
 
-    /// The peer of the connection is this process: it answered the `Hello` with a nonce that this process has sent
-    /// (see `ServerHelloNonce`). Known once the connection is established.
     bool isConnectionToThisServer() const { return is_connection_to_this_server; }
 
     /// Throws `ACCESS_DENIED` if the connection leads to this server with credentials from a query for a user other than

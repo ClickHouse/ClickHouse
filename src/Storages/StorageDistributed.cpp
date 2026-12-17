@@ -245,12 +245,12 @@ namespace ActionLocks
 namespace
 {
 
-/// Runs `Connection::checkCanSendQueryOnBehalfOf` before anything is sent, so that `CREATE` of a `Remote` table or an async
-/// `INSERT` fails at once. A replica that is unreachable now is checked again when a query is sent to it.
-void checkReplicasDoNotConnectToThisServerAsAnotherUser(
-    const Cluster & cluster, const String & query_user, bool skip_local_replicas, const ContextPtr & context)
+/// Throws `ACCESS_DENIED` if a replica of `cluster` is this server reached as a user other than `query_user`.
+/// A replica that cannot be reached now is checked when a query is sent to it.
+void checkCanQueryReplicasAs(const Cluster & cluster, const String & query_user, const ContextPtr & context)
 {
     const auto & settings = context->getSettingsRef();
+    const bool skip_local_replicas = settings[Setting::prefer_localhost_replica];
     const auto timeouts = ConnectionTimeouts::getTCPTimeoutsWithFailover(settings);
     const auto & shards_info = cluster.getShardsInfo();
     const auto & shards_addresses = cluster.getShardsAddresses();
@@ -1390,11 +1390,7 @@ SinkToStoragePtr StorageDistributed::write(const ASTPtr &, const StorageMetadata
     /// Otherwise the queue would retry refused blocks forever. It sends them on behalf of `initial_user`, because
     /// `current_user` is not written into the queued blocks (see `DistributedSink`).
     if (!insert_sync)
-        checkReplicasDoNotConnectToThisServerAsAnotherUser(
-            *cluster,
-            local_context->getClientInfo().initial_user,
-            /* skip_local_replicas = */ settings[Setting::prefer_localhost_replica],
-            local_context);
+        checkCanQueryReplicasAs(*cluster, local_context->getClientInfo().initial_user, local_context);
 
     Names columns_to_send;
     if (settings[Setting::insert_allow_materialized_columns])
@@ -3234,15 +3230,6 @@ void registerStorageRemote(StorageFactory & factory)
             args.getLocalContext()->checkAccess(AccessType::SELECT, parsed.remote_table_id);
             args.getLocalContext()->checkAccess(AccessType::INSERT, parsed.remote_table_id);
         }
-
-        /// Refuse the definition now rather than on every query. A local replica is queried in-process under the user of the
-        /// query, as checked above.
-        if (!loading_from_existing_metadata)
-            checkReplicasDoNotConnectToThisServerAsAnotherUser(
-                *parsed.cluster,
-                Connection::getUserOfQuery(&args.getLocalContext()->getClientInfo()),
-                /* skip_local_replicas = */ true,
-                args.getLocalContext());
 
         return std::make_shared<StorageDistributed>(
             args.table_id,

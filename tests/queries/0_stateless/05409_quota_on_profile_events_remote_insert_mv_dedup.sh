@@ -49,7 +49,7 @@ ${CLICKHOUSE_CLIENT} -q "CREATE TABLE dim_05409 (k UInt32, v UInt32) ENGINE = Me
 ${CLICKHOUSE_CLIENT} -q "INSERT INTO dim_05409 SELECT number, number * 10 FROM numbers(100)"
 ${CLICKHOUSE_CLIENT} -q "CREATE TABLE src_remote_05409 (k UInt32) ENGINE = MergeTree ORDER BY k"
 ${CLICKHOUSE_CLIENT} -q "CREATE TABLE dst_remote_05409 (k UInt32, v UInt32) ENGINE = MergeTree ORDER BY k"
-${CLICKHOUSE_CLIENT} -q "CREATE MATERIALIZED VIEW mv_remote_05409 TO dst_remote_05409 AS SELECT s.k AS k, d.v AS v FROM src_remote_05409 AS s INNER JOIN remote('127.0.0.3', ${CLICKHOUSE_DATABASE}.dim_05409) AS d ON s.k = d.k"
+${CLICKHOUSE_CLIENT} -q "CREATE MATERIALIZED VIEW mv_remote_05409 TO dst_remote_05409 AS SELECT s.k AS k, d.v AS v FROM src_remote_05409 AS s INNER JOIN cluster('test_shard_localhost', ${CLICKHOUSE_DATABASE}.dim_05409) AS d ON s.k = d.k"
 ${CLICKHOUSE_CLIENT} -q "GRANT INSERT, SELECT ON ${CLICKHOUSE_DATABASE}.src_remote_05409 TO ${U}"
 ${CLICKHOUSE_CLIENT} -q "CREATE QUOTA ${Q} FOR INTERVAL 100 year MAX SelectedRows = 1000000, SelectedBytes = 1000000000 TO ${U}"
 ${CLICKHOUSE_CLIENT} --prefer_localhost_replica 0 --user "${U}" --async_insert 0 -q "INSERT INTO FUNCTION cluster('test_shard_localhost', ${CLICKHOUSE_DATABASE}.src_remote_05409) VALUES (1), (2)"

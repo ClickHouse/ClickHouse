@@ -49,7 +49,9 @@ run "$svc" "INSERT INTO FUNCTION ${as_svc} VALUES (3)"
 run "$svc" "SELECT count() FROM remote('127.0.0.{2,3}:${CLICKHOUSE_PORT_TCP}', ${CLICKHOUSE_DATABASE}, t, '${svc}', '')"
 
 echo "Remote table engine"
-$CLICKHOUSE_CLIENT --query "CREATE TABLE r_default (x UInt64) ENGINE = Remote('127.0.0.2:${CLICKHOUSE_PORT_TCP}', ${CLICKHOUSE_DATABASE}, t, '${svc}', '')" 2>&1 | refused
+# The definition is accepted: the refusal happens when a query is sent over it.
+$CLICKHOUSE_CLIENT --query "CREATE TABLE r_default (x UInt64) ENGINE = Remote('127.0.0.2:${CLICKHOUSE_PORT_TCP}', ${CLICKHOUSE_DATABASE}, t, '${svc}', '')"
+run "default" "SELECT x FROM r_default SETTINGS serialize_query_plan = 0"
 run "$svc" "CREATE TABLE r_svc (x UInt64) ENGINE = Remote('127.0.0.2:${CLICKHOUSE_PORT_TCP}', ${CLICKHOUSE_DATABASE}, t, '${svc}', '')"
 $CLICKHOUSE_CLIENT --query "GRANT SELECT, INSERT ON ${CLICKHOUSE_DATABASE}.r_svc TO ${bob}"
 # With `serialize_query_plan`, the initiator builds the plan and checks the access to the target table `t` before
@@ -115,4 +117,4 @@ run "$bob" "SELECT count() FROM ${db_conf}.one"
 run "$bob" "SELECT dictGet('${CLICKHOUSE_DATABASE}.d_conf', 'v', toUInt64(1))"
 $CLICKHOUSE_CLIENT --query "DROP DICTIONARY d_conf; DROP DATABASE ${db_conf}; DROP TABLE r_conf"
 
-$CLICKHOUSE_CLIENT --query "DROP TABLE r_svc; DROP USER ${svc}, ${bob}"
+$CLICKHOUSE_CLIENT --query "DROP TABLE r_default; DROP TABLE r_svc; DROP USER ${svc}, ${bob}"
