@@ -140,9 +140,6 @@
 [submodule "contrib/azure"]
 	path = contrib/azure
 	url = https://github.com/ClickHouse/azure-sdk-for-cpp
-[submodule "contrib/wyhash"]
-	path = contrib/wyhash
-	url = https://github.com/wangyi-fudan/wyhash
 [submodule "contrib/vectorscan"]
 	path = contrib/vectorscan
 	url = https://github.com/ClickHouse/vectorscan
@@ -170,9 +167,6 @@
 [submodule "contrib/libdivide"]
 	path = contrib/libdivide
 	url = https://github.com/ridiculousfish/libdivide
-[submodule "contrib/ulid-c"]
-	path = contrib/ulid-c
-	url = https://github.com/ClickHouse/ulid-c.git
 [submodule "contrib/crc32-vpmsum"]
 	path = contrib/crc32-vpmsum
 	url = https://github.com/antonblanchard/crc32-vpmsum.git
