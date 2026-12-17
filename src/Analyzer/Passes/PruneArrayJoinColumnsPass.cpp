@@ -105,10 +105,12 @@ ExpressionUsage * findReferencedExpression(const ColumnNode & column_node, Array
 }
 
 /// The element type of a table column `Array(Tuple(...))` with named elements: the pass splits such a column like `nested()`.
+/// An `ALIAS` column is not split. Its elements are not subcolumns that the storage can read, and for `z ALIAS arr`
+/// the elements would be read as `arr.a`, which needs a grant on `arr`, while a grant on `z` is enough to read `z`.
 const DataTypeTuple * getSplittableTupleType(const QueryTreeNodePtr & expression)
 {
     const auto * column_node = expression->as<ColumnNode>();
-    if (!column_node)
+    if (!column_node || column_node->hasExpression())
         return nullptr;
 
     auto source = column_node->getColumnSourceOrNull();

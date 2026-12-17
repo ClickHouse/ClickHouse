@@ -597,6 +597,12 @@ void optimizeArrayTupleElementToSubcolumn(QueryTreeNodePtr & node, FunctionNode 
     if (!second_argument_constant_node)
         return;
 
+    /// `ctx.column` is the column behind a trivial `ALIAS` (`z ALIAS arr`). A grant on `z` is enough to read `z`,
+    /// while `arr.a` needs a grant on `arr`, so `tupleElement(z, 'a')` is left as it is.
+    const auto * first_argument_column_node = function_arguments_nodes[0]->as<ColumnNode>();
+    if (!first_argument_column_node || first_argument_column_node->hasExpression())
+        return;
+
     const auto * tuple_type = typeid_cast<const DataTypeTuple *>(assert_cast<const DataTypeArray &>(*ctx.column.type).getNestedType().get());
     if (!tuple_type)
         return;
