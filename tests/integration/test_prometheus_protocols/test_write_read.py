@@ -351,6 +351,102 @@ def test_remote_write_truncated_zstd_frame(end):
     ) == "0\n"
 
 
+# Encodes a varint of the protobuf wire format.
+def encode_varint(value):
+    result = b""
+    while value >= 0x80:
+        result += bytes([(value & 0x7F) | 0x80])
+        value >>= 7
+    return result + bytes([value])
+
+
+# Encodes a field of a protobuf message which has a length: a string or a nested message.
+def encode_field(number, value):
+    return encode_varint((number << 3) | 2) + encode_varint(len(value)) + value
+
+
+# Encodes the messages `Label` and `Sample`.
+def encode_label(name, value):
+    return encode_field(1, name) + encode_field(2, value)
+
+
+def encode_sample(value, timestamp_ms):
+    return b"\x09" + struct.pack("<d", value) + b"\x10" + encode_varint(timestamp_ms)
+
+
+# Sends a body encoded by hand, to send what the protobuf library never makes.
+def post_encoded_write_request(body):
+    return requests.post(
+        f"http://{node.ip_address}:9093/write",
+        data=compress_remote_write_request(body, "snappy"),
+        headers={
+            "Content-Encoding": "snappy",
+            "Content-Type": "application/x-protobuf",
+            "User-Agent": requests.utils.default_user_agent(),
+            "X-Prometheus-Remote-Write-Version": "0.1.0",
+        },
+    )
+
+
+def test_remote_write_unknown_fields():
+    """The fields of a message go in any order, and the fields a receiver doesn't know are skipped:
+    the ones with an unknown number, and the known ones written with another wire type."""
+    unknown_fields = (
+        b"\x38\x05"  # A varint.
+        + b"\x39" + b"\x00" * 8  # 8 bytes.
+        + b"\x3a\x02ab"  # A string.
+        + b"\x3b\x38\x01\x3c"  # A group with a field in it.
+        + b"\x3d" + b"\x00" * 4  # 4 bytes.
+    )
+    time_series = (
+        unknown_fields
+        + encode_field(2, unknown_fields + encode_sample(1.0, 1724118000000))
+        + encode_field(1, unknown_fields + encode_label(b"job", b"any_order"))
+        + b"\x08\x05"  # The field `labels` written as a varint.
+        + encode_field(1, encode_field(2, b"unknown_fields_test") + encode_field(1, b"__name__"))
+        + encode_field(2, b"\x08\x05" + encode_sample(2.0, 1724118001000))
+    )
+    response = post_encoded_write_request(
+        unknown_fields + encode_field(1, time_series) + unknown_fields
+    )
+    assert response.status_code == requests.codes.no_content, response.text
+    assert (
+        node.query(
+            "SELECT tags['job'], arrayMap(x -> (toUnixTimestamp64Milli(x.1), x.2), samples) "
+            "FROM prometheus WHERE metric_name = 'unknown_fields_test'"
+        )
+        == "any_order\t[(1724118000000,1),(1724118001000,2)]\n"
+    )
+
+
+@pytest.mark.parametrize(
+    "garbage",
+    [
+        pytest.param(b"\x10\xff", id="varint_not_ended"),
+        pytest.param(b"\x10" + b"\xff" * 10 + b"\x01", id="varint_too_long"),
+        pytest.param(b"\x12\x05abc", id="length_beyond_the_end"),
+        pytest.param(b"\x11\x01\x02\x03", id="fixed64_not_ended"),
+        pytest.param(b"\x02\x00", id="field_number_zero"),
+        pytest.param(b"\x3b\x38\x01", id="group_not_ended"),
+        pytest.param(b"\x3c", id="end_of_group_without_group"),
+        pytest.param(b"\x3f\x00", id="unknown_wire_type"),
+        pytest.param(
+            encode_field(1, encode_field(1, encode_label(b"job", b"\xff"))),
+            id="label_not_utf8",
+        ),
+    ],
+)
+def test_remote_write_malformed_request(garbage):
+    """A body which is not a valid message gets 400, and no series of it is written."""
+    time_series = encode_field(
+        1, encode_label(b"__name__", b"malformed_request_test")
+    ) + encode_field(2, encode_sample(1.0, 1724118000000))
+    response = post_encoded_write_request(encode_field(1, time_series) + garbage)
+    assert response.status_code == requests.codes.bad_request, response.text
+    assert "Cannot parse WriteRequest" in response.text
+    assert node.query("SELECT count() FROM timeSeriesTags(prometheus) WHERE metric_name = 'malformed_request_test'") == "0\n"
+
+
 def test_remote_read_undecodable_body():
     response = requests.get(
         f"http://{node.ip_address}:9093/read_auth_ok",

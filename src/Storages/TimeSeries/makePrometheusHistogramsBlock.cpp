@@ -360,13 +360,8 @@ Block makePrometheusHistogramsBlock(
 }
 
 
-void dropPrometheusHistograms(
-    const google::protobuf::RepeatedPtrField<prometheus::TimeSeries> & time_series,
-    const StorageTimeSeries & time_series_storage)
+void dropPrometheusHistograms(size_t num_histograms, const StorageTimeSeries & time_series_storage)
 {
-    size_t num_histograms = 0;
-    for (const auto & element : time_series)
-        num_histograms += element.histograms_size();
     if (!num_histograms)
         return;
     ProfileEvents::increment(ProfileEvents::PrometheusRemoteWriteHistograms, num_histograms);
