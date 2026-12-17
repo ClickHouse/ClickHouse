@@ -69,7 +69,7 @@ public:
             {"type", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isString), nullptr, "String"}
         };
         validateFunctionArguments(*this, arguments, mandatory_args);
-        return std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>());
+        return make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>());
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & /*result_type*/, size_t input_rows_count) const override

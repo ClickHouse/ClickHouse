@@ -321,7 +321,8 @@ void KeeperMemNodesStorage::updateCommittedNode(std::string_view path, std::opti
 
 void KeeperMemNodesStorage::removeCommittedNode(std::string_view path)
 {
-    container.erase(path);
+    /// Remove the name from the children of the parent before the node is erased: the set of children holds a view
+    /// of the key of the node, and `erase` frees the key when no read view is outstanding (as `removeNode` does).
     if (path != "/")
     {
         auto parent_path = Coordination::parentNodePath(path);
@@ -333,6 +334,7 @@ void KeeperMemNodesStorage::removeCommittedNode(std::string_view path)
             }
         );
     }
+    container.erase(path);
 }
 
 void KeeperMemNodesStorage::loadNodesFromSnapshot(KeeperSnapshotReader & reader, KeeperStorage * storage, uint64_t * out_digest)

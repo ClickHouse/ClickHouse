@@ -1690,7 +1690,7 @@ TokenPostingsInfo TextIndexSerialization::deserializeTokenInfo(ReadBuffer & istr
     return info;
 }
 
-void TextIndexSerialization::skipTokenInfo(ReadBuffer & istr)
+std::optional<UInt64> TextIndexSerialization::skipTokenInfo(ReadBuffer & istr)
 {
     using enum PostingsSerialization::Flags;
 
@@ -1717,21 +1717,26 @@ void TextIndexSerialization::skipTokenInfo(ReadBuffer & istr)
     {
         chassert(header & RawPostings);
         skipVarUInts(istr, cardinality);
+        return std::nullopt;
     }
-    else
+
+    UInt64 num_postings_blocks = 1;
+
+    if (!(header & SingleBlock))
+        readVarUInt(num_postings_blocks, istr);
+
+    std::optional<UInt64> offset;
+    for (size_t j = 0; j < num_postings_blocks; ++j)
     {
-        UInt64 num_postings_blocks = 1;
+        if (j == 0)
+            readVarUInt(offset.emplace(), istr);
+        else
+            ignoreVarUInt(istr);
 
-        if (!(header & SingleBlock))
-            readVarUInt(num_postings_blocks, istr);
-
-        for (size_t j = 0; j < num_postings_blocks; ++j)
-        {
-            ignoreVarUInt(istr);
-            ignoreVarUInt(istr);
-            ignoreVarUInt(istr);
-        }
+        ignoreVarUInt(istr);
+        ignoreVarUInt(istr);
     }
+    return offset;
 }
 
 std::pair<ColumnPtr, UInt64> TextIndexSerialization::deserializeTokens(ReadBuffer & istr)
@@ -1764,16 +1769,30 @@ std::vector<TokenPostingsInfoPtr> TextIndexSerialization::deserializeTokenInfos(
     chassert(matched_indices.back() < num_tokens);
     chassert(std::is_sorted(matched_indices.begin(), matched_indices.end()));
 
-    for (size_t i = 0, j = 0; i < num_tokens && j < matched_indices.size(); ++i)
+    /// Each posting list is contiguous in the .pst file, so a later one starts no earlier than the end of an earlier one.
+    TokenPostingsInfo * unbounded = nullptr;
+    auto bound = [&](UInt64 next_offset)
     {
-        if (matched_indices[j] != i)
+        if (unbounded && next_offset > unbounded->offsets.back())
+            unbounded->postings_end = next_offset;
+        unbounded = nullptr;
+    };
+
+    for (size_t i = 0, j = 0; i < num_tokens && (j < matched_indices.size() || unbounded); ++i)
+    {
+        if (j == matched_indices.size() || matched_indices[j] != i)
         {
-            skipTokenInfo(istr);
+            if (auto offset = skipTokenInfo(istr))
+                bound(*offset);
             continue;
         }
 
-        auto info = deserializeTokenInfo(istr, /*with_postings=*/ true);
-        result.emplace_back(std::make_shared<TokenPostingsInfo>(std::move(info)));
+        auto & info = *result.emplace_back(std::make_shared<TokenPostingsInfo>(deserializeTokenInfo(istr, /*with_postings=*/ true)));
+        if (!(info.header & PostingsSerialization::Flags::EmbeddedPostings) && !info.offsets.empty())
+        {
+            bound(info.offsets.front());
+            unbounded = &info;
+        }
         ++j;
     }
 
@@ -2600,19 +2619,6 @@ MergeTreeIndexSubstreams MergeTreeIndexText::getSubstreams() const
     return substreams;
 }
 
-MergeTreeIndexSubstreams MergeTreeIndexText::getPotentialSubstreams() const
-{
-    /// `.pos` unconditionally: whether a part holds it is a property of that part, not of the
-    /// current `params.enable_positions`.
-    return
-    {
-        {MergeTreeIndexSubstream::Type::Regular, "", ".idx"},
-        {MergeTreeIndexSubstream::Type::TextIndexDictionary, ".dct", ".idx"},
-        {MergeTreeIndexSubstream::Type::TextIndexPostings, ".pst", ".idx"},
-        {MergeTreeIndexSubstream::Type::TextIndexPositions, ".pos", ".idx"}
-    };
-}
-
 MergeTreeIndexFormat MergeTreeIndexText::getPhysicalFormat(
     const MergeTreeDataPartChecksums & checksums, const IDataPartStorage & storage, const std::string & relative_path_prefix) const
 {
@@ -2827,6 +2833,18 @@ MergeTreeIndexPtr textIndexCreator(StorageMetadataPtr metadata_snapshot, const I
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unexpected text index arguments: {}", fmt::join(std::views::keys(options), ", "));
 
     return std::make_shared<MergeTreeIndexText>(std::move(metadata_snapshot), index, index_params, std::move(tokenizer), std::move(posting_list_codec));
+}
+
+MergeTreeIndexSubstreams textIndexPotentialSubstreams()
+{
+    /// `.pos` unconditionally: whether a part holds it does not depend on the current `enable_positions`.
+    return
+    {
+        {MergeTreeIndexSubstream::Type::Regular, "", ".idx"},
+        {MergeTreeIndexSubstream::Type::TextIndexDictionary, ".dct", ".idx"},
+        {MergeTreeIndexSubstream::Type::TextIndexPostings, ".pst", ".idx"},
+        {MergeTreeIndexSubstream::Type::TextIndexPositions, ".pos", ".idx"}
+    };
 }
 
 void textIndexValidator(const IndexDescription & index, bool /*is_stored_definition*/, const MergeTreeSettings & settings)

@@ -17,9 +17,9 @@
 
 #include <fmt/ranges.h>
 
-#include <algorithm>
-
 #include <Common/UnorderedSetWithMemoryTracking.h>
+
+#include <boost/algorithm/string/predicate.hpp>
 
 #include <vortex_ffi.h>
 
@@ -135,12 +135,14 @@ VortexScanPlan planVortexScan(
     ///
     /// A header entry can also name a subcolumn, `name.sub`, which `ArrowIPC::buildChunk` can only
     /// extract once the whole field `name` has been read - hence the second name per column.
+    /// With case-insensitive matching all fields equal to the name up to case are read, `ArrowIPC::buildChunk` picks one.
+    const bool case_insensitive = format_settings.arrow.case_insensitive_column_matching;
     UnorderedSetWithMemoryTracking<std::string> added_column_names;
     auto add_column_name = [&](const std::string & name)
     {
-        const bool in_file = std::ranges::any_of(file_schema.fields, [&](const auto & field) { return field.name == name; });
-        if (in_file && added_column_names.emplace(name).second)
-            plan.column_names.push_back(name);
+        for (const auto & field : file_schema.fields)
+            if ((case_insensitive ? boost::iequals(field.name, name) : field.name == name) && added_column_names.emplace(field.name).second)
+                plan.column_names.push_back(field.name);
     };
     for (const auto & column : header)
     {
@@ -168,6 +170,7 @@ VortexScanPlan planVortexScan(
         {
             ProfileEvents::increment(ProfileEvents::VortexTopKFilterPushdown);
             plan.filter = plan.filter ? buildVortexExpression(vortex_ffi_expr_and, plan.filter.get(), threshold.get()) : std::move(threshold);
+            plan.has_top_k_threshold = true;
         }
     }
 
