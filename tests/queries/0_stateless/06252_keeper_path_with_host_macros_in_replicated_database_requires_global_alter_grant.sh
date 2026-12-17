@@ -17,7 +17,6 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 user="u_${CLICKHOUSE_DATABASE}"
 database="${CLICKHOUSE_DATABASE}_replicated"
 atomic_database="${CLICKHOUSE_DATABASE}_atomic"
-tables_path="/clickhouse/tables/${CLICKHOUSE_TEST_ZOOKEEPER_PREFIX}"
 
 # The explicit arguments of a replicated table are not allowed in a `Replicated` database by default.
 # The result of a query to a `Replicated` database has the names of the hosts.
@@ -54,8 +53,8 @@ $CLICKHOUSE_CLIENT "${settings[@]}" -q "
 "
 
 echo "--- a path with the macros that the replicas expand by themselves"
-run_as_user "CREATE TABLE ${database}.with_shard (id UInt64) ENGINE = ReplicatedMergeTree('${tables_path}/with_shard/{shard}', '{replica}') ORDER BY id"
-run_as_user "CREATE TABLE ${database}.with_replica (id UInt64) ENGINE = ReplicatedMergeTree('${tables_path}/with_replica_{replica}', '{replica}') ORDER BY id"
+run_as_user "CREATE TABLE ${database}.with_shard (id UInt64) ENGINE = ReplicatedMergeTree('/clickhouse/tables/${CLICKHOUSE_TEST_ZOOKEEPER_PREFIX}/with_shard/{shard}', '{replica}') ORDER BY id"
+run_as_user "CREATE TABLE ${database}.with_replica (id UInt64) ENGINE = ReplicatedMergeTree('/clickhouse/tables/${CLICKHOUSE_TEST_ZOOKEEPER_PREFIX}/with_replica_{replica}', '{replica}') ORDER BY id"
 tables_of_user
 
 # A `Replicated` database requires the macros in an explicit path, so only the default path is left.
@@ -65,11 +64,11 @@ tables_of_user
 
 # A database that is not `Replicated` creates the table only on the host that has got the query, which checks the path.
 echo "--- a path with the macros in a database that is not Replicated"
-run_as_user "CREATE TABLE ${atomic_database}.with_shard (id UInt64) ENGINE = ReplicatedMergeTree('${tables_path}/plain/{shard}', 'r1') ORDER BY id"
+run_as_user "CREATE TABLE ${atomic_database}.with_shard (id UInt64) ENGINE = ReplicatedMergeTree('/clickhouse/tables/${CLICKHOUSE_TEST_ZOOKEEPER_PREFIX}/plain/{shard}', 'r1') ORDER BY id"
 $CLICKHOUSE_CLIENT -q "SELECT name FROM system.tables WHERE database = '${atomic_database}' ORDER BY name"
 
 echo "--- with the grant on every table"
 $CLICKHOUSE_CLIENT -q "GRANT ALTER TABLE ON *.* TO ${user}"
-run_as_user "CREATE TABLE ${database}.with_shard (id UInt64) ENGINE = ReplicatedMergeTree('${tables_path}/with_shard/{shard}', '{replica}') ORDER BY id"
-run_as_user "CREATE TABLE ${database}.with_replica (id UInt64) ENGINE = ReplicatedMergeTree('${tables_path}/with_replica_{replica}', '{replica}') ORDER BY id"
+run_as_user "CREATE TABLE ${database}.with_shard (id UInt64) ENGINE = ReplicatedMergeTree('/clickhouse/tables/${CLICKHOUSE_TEST_ZOOKEEPER_PREFIX}/with_shard/{shard}', '{replica}') ORDER BY id"
+run_as_user "CREATE TABLE ${database}.with_replica (id UInt64) ENGINE = ReplicatedMergeTree('/clickhouse/tables/${CLICKHOUSE_TEST_ZOOKEEPER_PREFIX}/with_replica_{replica}', '{replica}') ORDER BY id"
 tables_of_user
