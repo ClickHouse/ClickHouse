@@ -3104,9 +3104,13 @@ Chunk StorageFileSource::generate()
             UInt64 num_rows = chunk.getNumRows();
             total_rows_in_file += num_rows;
             size_t chunk_size = 0;
+            size_t rows_read = 0;
             if (input_format && storage->format_name != "Distributed")
+            {
                 chunk_size = input_format->getApproxBytesReadForChunk();
-            progress(num_rows, chunk_size ? chunk_size : chunk.bytes());
+                rows_read = input_format->getApproxRowsReadForChunk();
+            }
+            progress(rows_read ? rows_read : num_rows, chunk_size ? chunk_size : chunk.bytes());
 
             /// The order is important, hive partition columns must be added before virtual columns
             /// because they are part of the schema
@@ -3195,6 +3199,15 @@ Chunk StorageFileSource::generate()
             }
 
             return chunk;
+        }
+
+        /// The rows that the format read after its last chunk, but returned in no chunk, e.g. the last row groups of
+        /// a Parquet file, if `PREWHERE` filtered out all their rows.
+        if (input_format)
+        {
+            auto [rows_read, bytes_read] = input_format->getApproxRowsAndBytesReadAfterLastChunk();
+            if (rows_read || bytes_read)
+                progress(rows_read, bytes_read);
         }
 
         /// Read only once for file descriptor.
@@ -3416,7 +3429,8 @@ void StorageFileSource::addNumRowsToCache(const String & path, size_t num_rows) 
         return;
 
     auto key = getKeyForSchemaCache(path, storage->format_name, storage->format_settings, getContext());
-    StorageFile::getSchemaCache(getContext()).addNumRows(key, num_rows);
+    StorageFile::getSchemaCache(getContext()).addNumRows(
+        key, num_rows, getColumnNamesHashForNumRowsCache(storage->format_name, storage->format_settings, block_for_format, getContext()));
 }
 
 std::optional<size_t> StorageFileSource::tryGetNumRowsFromCache(const String & path, time_t last_mod_time) const
@@ -3431,7 +3445,8 @@ std::optional<size_t> StorageFileSource::tryGetNumRowsFromCache(const String & p
         return last_mod_time;
     };
 
-    return schema_cache.tryGetNumRows(key, get_last_mod_time);
+    return schema_cache.tryGetNumRows(
+        key, get_last_mod_time, getColumnNamesHashForNumRowsCache(storage->format_name, storage->format_settings, block_for_format, getContext()));
 }
 
 bool ReadFromFile::supportsTopKDynamicFilter(const ColumnWithTypeAndName & sort_column) const
@@ -4014,7 +4029,10 @@ void ReadFromFile::initializePipeline(QueryPipelineBuilder & pipeline, const Bui
     size_t output_ports = pipe.numOutputPorts();
     const bool parallelize_output = ctx->getSettingsRef()[Setting::parallelize_output_from_storages];
     /// `max_num_streams` is a read-parallelism request, not a thread budget.
-    const size_t resize_to = std::min(max_num_streams, build_settings.max_threads);
+    size_t resize_to = std::min(max_num_streams, build_settings.max_threads);
+    /// A read that only counts rows passes on chunks without values (see `readsOnlyRowCount`): more streams would only start threads.
+    if (count_in_one_chunk)
+        resize_to = std::min(resize_to, output_ports);
     if (parallelize_output && storage->parallelizeOutputAfterReading(ctx) && output_ports > 0 && output_ports < resize_to)
         pipe.resize(resize_to);
     /// The sources of a split file read whole buckets, and the rows passing a filter may all be in one of them.
