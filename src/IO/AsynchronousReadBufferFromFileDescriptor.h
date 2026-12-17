@@ -109,6 +109,7 @@ private:
     /// Reads one internal buffer straight into `to`, bypassing the working buffer. Returns 0 at EOF.
     size_t readBufferInto(char * to);
 
+    IAsynchronousReader::FileDescriptorPtr descriptor;
     const std::string query_id;
     const std::string current_reader_id;
 
