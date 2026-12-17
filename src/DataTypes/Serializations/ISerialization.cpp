@@ -734,8 +734,8 @@ void ISerialization::alignRowForHashCalculation(WriteBuffer & ostr, size_t row_a
 {
     static constexpr char padding[8] = {};
     chassert(row_alignment >= 1 && row_alignment <= sizeof(padding) && std::has_single_bit(row_alignment));
-    if (const size_t padding_size = (0 - ostr.count()) & (row_alignment - 1))
-        ostr.write(padding, padding_size);
+    if (const size_t misalignment = ostr.count() & (row_alignment - 1))
+        ostr.write(padding, row_alignment - misalignment);
 }
 
 size_t ISerialization::serializeRangeForHashCalculation(
