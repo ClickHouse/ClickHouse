@@ -6,7 +6,6 @@
 #include <Storages/ObjectStorage/StorageObjectStorageSink.h>
 #include <Interpreters/Context.h>
 #include <Common/logger_useful.h>
-#include <Common/SharedLockGuard.h>
 #include <Common/SipHash.h>
 #include <Core/Settings.h>
 #include <Storages/ColumnsDescription.h>
@@ -14,9 +13,6 @@
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergPath.h>
 #include <Storages/StorageURL.h>
 #include <IO/CompressionMethod.h>
-#include <DataTypes/IDataType.h>
-#include <Parsers/ASTFunction.h>
-#include <Parsers/ASTIdentifier.h>
 
 #include <boost/algorithm/string/replace.hpp>
 #include <Poco/URI.h>
@@ -115,7 +111,6 @@ void StorageObjectStorageConfiguration::update( ///NOLINT
         return;
     }
 
-    options.explicit_request_settings = getExplicitRequestSettings();
     object_storage_ptr->applyNewSettings(context->getConfigRef(), getTypeName() + ".", context, options);
 }
 
@@ -182,9 +177,9 @@ void StorageObjectStorageConfiguration::initialize(
     std::string disk_name;
     if (configuration_to_initialize.isDataLakeConfiguration())
     {
-        const auto storage_settings = configuration_to_initialize.getDataLakeSettings();
-        disk_name = (*storage_settings)[DataLakeStorageSetting::disk].changed
-            ? (*storage_settings)[DataLakeStorageSetting::disk].value
+        const auto & storage_settings = configuration_to_initialize.getDataLakeSettings();
+        disk_name = storage_settings[DataLakeStorageSetting::disk].changed
+            ? storage_settings[DataLakeStorageSetting::disk].value
             : "";
     }
     if (engine_args.empty() && table_id)
@@ -212,8 +207,7 @@ void StorageObjectStorageConfiguration::initialize(
                  configuration_to_initialize.is_replayed_definition))
     {
         configuration_to_initialize.fromNamedCollection(*named_collection, local_context);
-        configuration_to_initialize.named_collection_name = *getNamedCollectionName(engine_args);
-        configuration_to_initialize.named_collection = std::move(named_collection);
+        configuration_to_initialize.initialized_from_named_collection = true;
 
         /// A base-URL setting (e.g. `s3_base`) rewrote a relative URL coming from the named
         /// collection. Materialize the resolved URL back into the engine args as a `url='...'`
@@ -285,28 +279,6 @@ String StorageObjectStorageConfiguration::computeSchemaHash(const ColumnsDescrip
     return getSipHash128AsHexString(hash);
 }
 
-StorageObjectStorageConfiguration::Paths StorageObjectStorageConfiguration::getPaths() const
-{
-    SharedLockGuard lock(paths_mutex);
-    return getPathsImpl();
-}
-
-void StorageObjectStorageConfiguration::setPaths(const Paths & paths)
-{
-    std::lock_guard lock(paths_mutex);
-    setPathsImpl(paths);
-}
-
-void StorageObjectStorageConfiguration::addPath(const Path & path)
-{
-    std::lock_guard lock(paths_mutex);
-    auto paths = getPathsImpl();
-    if (std::ranges::find(paths, path.path, &Path::path) != paths.end())
-        return;
-    paths.push_back(path);
-    setPathsImpl(paths);
-}
-
 void StorageObjectStorageConfiguration::setSchemaHash(const String & hash)
 {
     schema_hash = hash;
@@ -320,93 +292,13 @@ void StorageObjectStorageConfiguration::setSchemaHash(const String & hash)
     setPaths({path});
 }
 
-namespace
-{
-
-bool hasAlias(const IAST & ast)
-{
-    if (!ast.tryGetAlias().empty())
-        return true;
-    for (const auto & child : ast.children)
-        if (hasAlias(*child))
-            return true;
-    return false;
-}
-
-/// A stored definition with `PARTITION BY`, no `partition_strategy` and a path with neither a glob nor
-/// `{_partition_id}` was created either before 26.6, with no partition strategy (`PARTITION BY` was ignored),
-/// or since, with the implicit `hive` strategy. The text of the two is the same. A table of the first kind
-/// is told apart only when `hive` could not have taken its partition key: then no `CREATE` since 26.6
-/// produced it under `hive`. Returns why `hive` can't take the key, or nothing if it can.
-///
-/// The check repeats the conditions under which a table with an implicit `hive` strategy loaded from 26.6 on
-/// (`createHivePartitionStrategy` and the constructor of `StorageObjectStorage`), without analyzing the key:
-/// before 26.6 `PARTITION BY` of such a table was never analyzed, so it can name a column that doesn't exist
-/// or apply a function to the wrong type. It may say that `hive` takes a key it doesn't, never the reverse.
-/// Keep the conditions as they are even if `hive` later takes more keys (e.g. `Nullable` columns): a
-/// table created before 26.6 with such a key would then load as `hive` and read no rows.
-///
-/// The result must not depend on anything a load can change in the stored definition: the load does not store
-/// the strategy it picks, and an `ATTACH` replaces a format `auto` with the format it infers, so the format
-/// is not checked.
-///
-/// An alias anywhere in the key changes what its names refer to (in `tuple(toString(x) AS k, k AS v)` the second
-/// `k` is `toString(x)`, not the column `k`), which is not known without analyzing the key. So a key with an alias
-/// is left to `hive`, as before this check.
-///
-/// A definition without columns (a full `ATTACH` or a replayed `CREATE` that infers them from the data) is left to
-/// `hive` too: the inferred columns are stored, and the next load would judge the key by them.
-std::optional<String> whyImplicitHiveCanNotTakePartitionKey(
-    const ASTPtr & partition_by, const NamesAndTypesList & ordinary_columns, bool path_has_schema_hash)
-{
-    if (path_has_schema_hash)
-        return "the path has a `{_schema_hash}` placeholder";
-
-    if (hasAlias(*partition_by) || ordinary_columns.empty())
-        return std::nullopt;
-
-    ASTs key_elements;
-    if (const auto * tuple = partition_by->as<ASTFunction>(); tuple && tuple->name == "tuple")
-    {
-        if (tuple->arguments)
-            key_elements = tuple->arguments->children;
-    }
-    else
-        key_elements.push_back(partition_by);
-
-    NameSet key_columns;
-    for (const auto & key_element : key_elements)
-    {
-        /// As in the analyzed key, an element names a column by its result name: `toString(k)` names a column `toString(k)`.
-        const auto name = key_element->getColumnName();
-        const auto column = ordinary_columns.tryGetByName(name);
-        if (!column)
-            return fmt::format("`{}` is not an ordinary column of the table", name);
-
-        /// The type of an expression is not known without analyzing it, so only the type of a column is checked.
-        const auto & type = column->type;
-        if (key_element->as<ASTIdentifier>()
-            && !isInteger(type) && !isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64(type) && !isStringOrFixedString(type))
-            return fmt::format("column `{}` has type `{}`", name, type->getName());
-
-        key_columns.insert(name);
-    }
-
-    if (key_columns == ordinary_columns.getNameSet())
-        return "the partition key has every column of the table";
-
-    return std::nullopt;
-}
-
-}
-
 void StorageObjectStorageConfiguration::initPartitionStrategy(ASTPtr partition_by, const ColumnsDescription & columns, ContextPtr context)
 {
     /// An explicit `partition_strategy = 'none'` contradicts a `{_partition_id}` placeholder in
     /// the path: only the `wildcard` strategy substitutes the placeholder, so under `none` it
-    /// would be read and written literally. Reject the definition, but only a fresh one: loading
+    /// would be read and written literally. Reject the definition, but only on `CREATE`: loading
     /// from existing metadata must not throw, since that would abort server startup.
-    if ((is_create_query || !is_replayed_definition)
+    if (is_create_query
         && partition_by
         && partition_strategy_was_set
         && partition_strategy_type == PartitionStrategyFactory::StrategyType::NONE
@@ -445,17 +337,8 @@ void StorageObjectStorageConfiguration::initPartitionStrategy(ASTPtr partition_b
             if (!is_create_query)
             {
                 /// Backward compatibility on ATTACH / server startup / RESTORE / replicated-DDL replay:
-                /// derive the implicit strategy from the definition rather than from the mutable default.
-                /// A key `hive` can't take means the table was created before 26.6, with no strategy.
-                if (const auto reason = whyImplicitHiveCanNotTakePartitionKey(
-                        partition_by, columns.getOrdinary(), getRawPath().hasSchemaHashWildcard()))
-                    LOG_INFO(
-                        getLogger("StorageObjectStorageConfiguration"),
-                        "The definition of the table at '{}' has `PARTITION BY` and no `partition_strategy`, and the 'hive' "
-                        "strategy can not take its partition key: {}. Loading it with no partition strategy, as before 26.6",
-                        getRawPath().path, *reason);
-                else
-                    partition_strategy_type = PartitionStrategyFactory::StrategyType::HIVE;
+                /// derive the implicit strategy from the path rather than from the mutable default.
+                partition_strategy_type = PartitionStrategyFactory::StrategyType::HIVE;
             }
             else
             {
@@ -485,9 +368,9 @@ void StorageObjectStorageConfiguration::initPartitionStrategy(ASTPtr partition_b
 
     /// The `hive` strategy builds its read glob from the compression method (see
     /// `HiveStylePartitionStrategy::getPathForRead`), and table reads set `throw_on_zero_files_match = false`,
-    /// so reject a misspelled codec in a fresh definition rather than let the table look empty. Only there:
+    /// so reject a misspelled codec on `CREATE` rather than let the table look empty. Only on `CREATE`:
     /// loading existing metadata must not throw, since that would abort server startup.
-    if ((is_create_query || !is_replayed_definition) && partition_strategy_type == PartitionStrategyFactory::StrategyType::HIVE)
+    if (is_create_query && partition_strategy_type == PartitionStrategyFactory::StrategyType::HIVE)
         chooseCompressionMethod(/* path */ "", compression_method);
 
     partition_strategy = PartitionStrategyFactory::get(
@@ -517,7 +400,7 @@ String StorageObjectStorageConfiguration::getURIForAccessCheck(const String & wr
 {
     /// The URI as the user typed it, which passed the source access check, e.g. `http://host/bucket/data/{_partition_id}.tsv`,
     /// and the path inside the storage that it names, e.g. `data/{_partition_id}.tsv`.
-    const String granted_uri(getRawURI());
+    const String & granted_uri = getRawURI();
     String granted_path = getRawPath().path;
 
     /// When the URI is the path itself, e.g. for a local path, the path is used as is: parsing it as a URI

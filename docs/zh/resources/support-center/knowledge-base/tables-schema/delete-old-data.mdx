@@ -11,7 +11,7 @@ keywords: ['删除数据', '生存时间 (TTL)', '数据保留', '清理', '数�
 简短的回答是“可以”。ClickHouse 提供了多种可通过删除旧数据来释放磁盘空间的机制。每种机制都适用于不同的场景。
 
 <div id="ttl">
-  ## 生存时间 (TTL) {#ttl}
+  ## 生存时间 (TTL)
 </div>
 
 ClickHouse 允许在满足特定条件时自动删除数据。该条件通过基于任意列的表达式来配置，通常只是针对某个时间戳列设置一个固定偏移量。
@@ -24,12 +24,14 @@ ClickHouse 允许在满足特定条件时自动删除数据。该条件通过基
 
 有关[配置 TTL](/zh/reference/engines/table-engines/mergetree-family/mergetree#table_engine-mergetree-ttl)的更多信息。
 
-## DELETE FROM {#delete-from}
+<div id="delete-from">
+  ## DELETE FROM
+</div>
 
 [DELETE FROM](/zh/reference/statements/delete) 允许在 ClickHouse 中执行标准的 DELETE 查询。过滤条件中命中的行会被标记为已删除，并且不会出现在后续的结果集中。行的清理会异步进行。
 
 <Note>
-  DELETE FROM 从 23.3 及以上版本起已正式可用。在 22.8 至 23.2 版本中，它属于 Experimental，必须通过以下方式启用：
+  DELETE FROM 从 23.3 及以上版本起已正式可用。在较早版本中，它属于 Experimental，必须通过以下方式启用：
 
   ```sql
   SET allow_experimental_lightweight_delete = true;
@@ -37,7 +39,7 @@ ClickHouse 允许在满足特定条件时自动删除数据。该条件通过基
 </Note>
 
 <div id="alter-delete">
-  ## ALTER DELETE {#alter-delete}
+  ## ALTER DELETE
 </div>
 
 ALTER DELETE 通过异步批次操作删除行。与 DELETE FROM 不同，在执行 ALTER DELETE 之后、批次操作完成之前运行的查询，仍会包含作为删除目标的行。更多详情请参阅 [ALTER DELETE](/zh/reference/statements/alter/delete) 文档。
@@ -49,14 +51,16 @@ ALTER DELETE 通过异步批次操作删除行。与 DELETE FROM 不同，在执
 有关[变更](/zh/reference/statements/alter/index#mutations)的更多信息。
 
 <div id="drop-partition">
-  ## 删除分区 {#drop-partition}
+  ## 删除分区
 </div>
 
 `ALTER TABLE ... DROP PARTITION` 提供了一种以较低成本删除整个分区的方式。它的灵活性没有那么高，并且要求在创建表时就配置好合适的分区方案，但仍然适用于大多数常见场景。与变更一样，如需经常使用，需要从外部系统执行。
 
 更多详情请参见[分区操作](/zh/reference/statements/alter/partition)。
 
-## TRUNCATE {#truncate}
+<div id="truncate">
+  ## TRUNCATE
+</div>
 
 清空表中的所有数据算是相当激进的做法，但在某些情况下，这正是你需要的。
 

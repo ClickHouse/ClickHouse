@@ -7,7 +7,6 @@
 
 #include <Functions/FunctionFactory.h>
 #include <AggregateFunctions/AggregateFunctionFactory.h>
-#include <WindowFunctions/WindowFunctionFactory.h>
 
 namespace DB
 {
@@ -74,18 +73,20 @@ void FunctionNameNormalizer::visit(IAST * ast)
     if (auto * node_func = ast->as<ASTFunction>())
     {
         const String & canonical_name
-            = getWindowFunctionCanonicalNameIfAny(getAggregateFunctionCanonicalNameIfAny(getFunctionCanonicalNameIfAny(node_func->name)));
+            = getAggregateFunctionCanonicalNameIfAny(getFunctionCanonicalNameIfAny(node_func->name));
         if (canonicalNameCanReparseShape(canonical_name, *node_func))
             node_func->name = canonical_name;
     }
 
-    /// The codec of `TTL ... RECOMPRESS` is not an expression, and a codec might have the same name as a function.
-    const auto * ttl_elem = ast->as<ASTTTLElement>();
     for (auto & child : ast->children)
-    {
-        if (ttl_elem && child == ttl_elem->recompression_codec)
-            continue;
         visit(child.get());
+
+    if (auto * ttl_elem = ast->as<ASTTTLElement>())
+    {
+        for (const auto & a : ttl_elem->group_by_key)
+            visit(a.get());
+        for (const auto & a : ttl_elem->group_by_assignments)
+            visit(a.get());
     }
 }
 
