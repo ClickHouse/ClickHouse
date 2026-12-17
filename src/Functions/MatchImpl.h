@@ -200,7 +200,11 @@ struct MatchImpl
         chassert(start_pos_ == nullptr);
 
         if (input_rows_count == 0)
+        {
+            /// Compile the pattern anyway, so that an invalid one is rejected on an empty block, e.g. when a mutation is validated.
+            Regexps::createRegexp<is_like, is_similar_to, /*no_capture*/ true, case_insensitive>(needle);
             return;
+        }
 
         /// Shortcut for the silly but practical case that the pattern matches everything/nothing independently of the haystack:
         /// - col [not] [i]like '%' / '%%' / any run of '%'
@@ -437,7 +441,10 @@ struct MatchImpl
         chassert(res.size() == input_rows_count);
 
         if (input_rows_count == 0)
+        {
+            Regexps::createRegexp<is_like, is_similar_to, /*no_capture*/ true, case_insensitive>(needle);
             return;
+        }
 
         /// Shortcut for the silly but practical case that the pattern matches everything/nothing independently of the haystack:
         /// - col [not] [i]like '%' / '%%' / any run of '%'
