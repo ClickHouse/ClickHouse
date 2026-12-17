@@ -36,6 +36,7 @@ public:
         , filter_column_name(other.filter_column_name)
         , remove_filter_column(other.remove_filter_column)
         , condition(other.condition)
+        , condition_from_plan(other.condition_from_plan)
         , rows_keep_positions_for_query_condition_cache(other.rows_keep_positions_for_query_condition_cache)
         , optimize_constant_columns_after_filter(other.optimize_constant_columns_after_filter)
     {}
@@ -88,6 +89,10 @@ public:
     RemoveUnusedColumnsResult removeUnusedColumns(const VectorWithMemoryTracking<size_t> & unneeded_output_positions, const VectorWithMemoryTracking<PrunedInput> & inputs) override;
 
     [[nodiscard]] UnneededInputPositions getUnneededColumns(const VectorWithMemoryTracking<size_t> & unneeded_output_positions) const override;
+
+    [[nodiscard]] VectorWithMemoryTracking<ColumnsToSubcolumns> getNeededSubcolumns(const ColumnsToSubcolumns & needed) const override;
+    ReplacedColumns
+    replaceColumnsWithSubcolumns(const ColumnsToSubcolumns & needed, const VectorWithMemoryTracking<ReplacedColumns> & replaced) override;
 
     [[nodiscard]] bool supportsDataflowStatisticsCollection() const override { return true; }
 
@@ -170,6 +175,9 @@ private:
     bool remove_filter_column;
 
     std::optional<std::pair<UInt64, String>> condition; /// for query condition cache
+    /// The `condition` was read from a serialized plan, and nothing verified that it describes this filter.
+    /// Such a key may feed only a per-query sink, never the shared cache (see `transformPipeline`).
+    bool condition_from_plan = false;
     bool rows_keep_positions_for_query_condition_cache = false;
 
     std::optional<bool> optimize_constant_columns_after_filter;
