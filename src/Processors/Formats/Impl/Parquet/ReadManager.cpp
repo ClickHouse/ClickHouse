@@ -1693,6 +1693,10 @@ ReadManager::ReadResult ReadManager::read()
                     if (exception)
                         std::rethrow_exception(copyMutableException(exception));
 
+                    /// Errors of the tasks are not recorded after `cancel`, so the accounting may be incomplete.
+                    if (cancelled)
+                        return {};
+
                     for (const RowGroup & row_group : reader.row_groups)
                     {
                         chassert(row_group.stage.load(std::memory_order_relaxed) == ReadStage::Deallocated);
