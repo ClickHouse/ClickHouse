@@ -397,6 +397,20 @@ std::optional<String> findNondeterministicFunctionInCalculation(
     return {};
 }
 
+/// Adds the required columns of a projection which the parent part does not store, and which therefore are not read, as columns
+/// of the default values of their types. Only a normal projection without `WHERE` can be checked with such a column, and it
+/// only copies it and leaves it out of the comparison, see `getColumnsToCompare`, so its values do not matter.
+void addColumnsNotStoredInPart(Block & block, const ProjectionDescription & projection, const StorageInMemoryMetadata & table_metadata)
+{
+    for (const auto & name : projection.required_columns)
+    {
+        if (block.has(name))
+            continue;
+        const auto type = table_metadata.getColumns().getColumnOrSubcolumn(GetColumnsOptions::AllPhysical, name).type;
+        block.insert({type->createColumnConstWithDefaultValue(block.rows())->convertToFullColumnIfConst(), type, name});
+    }
+}
+
 /// The columns of the projection which are compared: the ones that the projection part stores, calculated from the columns
 /// that the parent part stores. A column which a part does not store is filled by its default expression on every read,
 /// which can give different values (for example, `rand`). An empty optional means that the projection cannot be verified:
@@ -554,7 +568,11 @@ ProjectionContentsCheckResult checkProjectionContents(const MergeTreeData::DataP
             *columns_to_compare,
             ProjectionDigest(projection, *columns_to_compare),
             ProjectionDigest(projection, *columns_to_compare)});
-        columns_to_read.insert(projection.required_columns.begin(), projection.required_columns.end());
+        /// The columns which the parent part does not store are not read: the reader would evaluate their defaults on the deleted
+        /// rows too, where they can fail (for example, a division by zero). See `addColumnsNotStoredInPart`.
+        for (const auto & column : projection.required_columns)
+            if (part->tryGetColumn(column))
+                columns_to_read.insert(column);
     }
 
     if (projections.empty())
@@ -591,6 +609,10 @@ ProjectionContentsCheckResult checkProjectionContents(const MergeTreeData::DataP
             throwIfQueryKilled(context);
             if (block.rows() == 0)
                 continue;
+
+            for (const auto & projection : projections)
+                if (!projection.not_repeatable)
+                    addColumnsNotStoredInPart(block, *projection.description, *metadata_snapshot);
 
             Block block_with_all_rows = block;
             block_with_all_rows.erase(RowExistsColumn::name);

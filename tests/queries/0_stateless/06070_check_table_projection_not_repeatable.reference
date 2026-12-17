@@ -19,3 +19,6 @@ p	0
 scalar subquery
 all_1_1_0_2	1	Projection p of part all_1_1_0_2 could not be verified: its query uses a subquery
 p	0
+column whose default fails on deleted rows
+1
+p	0

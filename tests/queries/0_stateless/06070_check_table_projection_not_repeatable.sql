@@ -180,3 +180,18 @@ CHECK TABLE t_check_proj_scalar SETTINGS check_query_verify_projection_deleted_r
 SELECT name, is_broken FROM system.projection_parts WHERE database = currentDatabase() AND table = 't_check_proj_scalar' AND active;
 DROP TABLE t_check_proj_scalar;
 DROP TABLE t_check_proj_scalar_allowed;
+
+-- A column which the part does not store is not read, because its default would be evaluated on the deleted rows too: here
+-- the deleted row divides by zero. It is left out of the comparison anyway.
+SELECT 'column whose default fails on deleted rows';
+
+DROP TABLE IF EXISTS t_check_proj_default_fail;
+CREATE TABLE t_check_proj_default_fail (k UInt64, v UInt64, PROJECTION p (SELECT * ORDER BY k))
+ENGINE = MergeTree ORDER BY k
+SETTINGS min_bytes_for_wide_part = 0, lightweight_mutation_projection_mode = 'rebuild';
+INSERT INTO t_check_proj_default_fail VALUES (1, 0), (2, 2), (3, 4);
+DELETE FROM t_check_proj_default_fail WHERE k = 1;
+ALTER TABLE t_check_proj_default_fail ADD COLUMN w UInt64 DEFAULT intDiv(100, v);
+CHECK TABLE t_check_proj_default_fail SETTINGS check_query_single_value_result = 1, check_query_verify_projection_deleted_rows = 1;
+SELECT name, is_broken FROM system.projection_parts WHERE database = currentDatabase() AND table = 't_check_proj_default_fail' AND active;
+DROP TABLE t_check_proj_default_fail;
