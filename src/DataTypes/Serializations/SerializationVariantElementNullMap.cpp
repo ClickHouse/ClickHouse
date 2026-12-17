@@ -199,7 +199,7 @@ SerializationVariantElementNullMap::VariantNullMapSubcolumnCreator::VariantNullM
 
 DataTypePtr SerializationVariantElementNullMap::VariantNullMapSubcolumnCreator::create(const DB::DataTypePtr &) const
 {
-    return std::make_shared<DataTypeUInt8>();
+    return make_intrusive<DataTypeUInt8>();
 }
 
 SerializationPtr SerializationVariantElementNullMap::VariantNullMapSubcolumnCreator::create(const DB::SerializationPtr &, const DataTypePtr &) const

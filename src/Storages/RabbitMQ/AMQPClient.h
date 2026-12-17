@@ -106,9 +106,30 @@ struct MessageProperties
     FieldTable headers;
 };
 
+/// Each credential is a path to a PEM file or the PEM contents, at most one of the two.
+/// Without a CA the certificate of the broker is not verified.
+struct TLSSettings
+{
+    String ca_file;
+    String client_cert_file;
+    String client_key_file;
+
+    String ca_pem;
+    String client_cert_pem;
+    String client_key_pem;
+
+    [[nodiscard]] bool hasCA() const { return !ca_file.empty() || !ca_pem.empty(); }
+    [[nodiscard]] bool hasClientCertificate() const { return !client_cert_file.empty() || !client_cert_pem.empty(); }
+    [[nodiscard]] bool hasClientKey() const { return !client_key_file.empty() || !client_key_pem.empty(); }
+};
+
+/// Checks that the credentials of the TLS settings can be loaded. Throws `BAD_ARGUMENTS`.
+void validateTLSSettings(const TLSSettings & tls);
+
 struct ConnectionSettings
 {
     Address address;
+    TLSSettings tls;
     Poco::Timespan connect_timeout{5, 0};
     /// Bounds waiting for a reply and every single read or write on the socket.
     Poco::Timespan request_timeout{30, 0};

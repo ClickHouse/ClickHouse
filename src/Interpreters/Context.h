@@ -1,9 +1,11 @@
 #pragma once
 
 #include <base/types.h>
+#include <Common/CopyPolicy.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Access/QueryPrivilegesInfo.h>
+#include <Access/Common/SQLSecurityDefs.h>
 #include <Core/BackgroundSchedulePoolTaskHolder.h>
 #include <Core/Block_fwd.h>
 #include <Core/Joins.h>
@@ -148,6 +150,7 @@ class TextIndexTokensCache;
 class TextIndexHeaderCache;
 class TextIndexPostingsCache;
 class ProcessList;
+class QueryFoldedConstantsCache;
 class QueryStatus;
 using QueryStatusPtr = std::shared_ptr<QueryStatus>;
 class Macros;
@@ -156,6 +159,9 @@ struct FileProgress;
 class Clusters;
 class QueryResultCache;
 class QueryConditionCache;
+class IQueryConditionCacheSink;
+using QueryConditionCacheSinkPtr = std::shared_ptr<IQueryConditionCacheSink>;
+class AICallResultCache;
 class EncryptionHeaderCache;
 class ISystemLog;
 class QueryLog;
@@ -233,6 +239,8 @@ using StoragePolicyPtr = std::shared_ptr<const IStoragePolicy>;
 using StoragePoliciesMap = std::map<String, StoragePolicyPtr>;
 class StoragePolicySelector;
 using StoragePolicySelectorPtr = std::shared_ptr<const StoragePolicySelector>;
+class IObjectStorage;
+using ObjectStoragePtr = std::shared_ptr<IObjectStorage>;
 class ServerType;
 template <class Queue>
 class MergeTreeBackgroundExecutor;
@@ -256,6 +264,8 @@ using LoadTaskPtrs = std::vector<LoadTaskPtr>;
 
 class IClassifier;
 using ClassifierPtr = std::shared_ptr<IClassifier>;
+class QuerySchedulingGroup;
+using QuerySchedulingGroupPtr = std::shared_ptr<QuerySchedulingGroup>;
 class IResourceManager;
 using ResourceManagerPtr = std::shared_ptr<IResourceManager>;
 
@@ -403,7 +413,7 @@ protected:
 
     ClientInfo client_info;
     ExternalTablesInitializer external_tables_initializer_callback;
-    QueryPlanDeserializationCallback query_plan_deserialization_callback;
+    ResetOnCopy<QueryPlanDeserializationCallback> query_plan_deserialization_callback;
 
     InputInitializer input_initializer_callback;
     InputBlocksReader input_blocks_reader;
@@ -428,7 +438,7 @@ protected:
     /// `ClientInfo::http_handler_name` / `http_request_url`) so that they are serialized on distributed
     /// fan-out and remain visible to `currentHandler()` / `currentRequestURL()` on remote shards.
     bool can_use_query_result_cache = false;
-    std::unique_ptr<Settings> settings{};  /// Setting for query execution.
+    DeepCopyPtr<std::unique_ptr<Settings>> settings;  /// Setting for query execution.
 
     using ProgressCallback = std::function<void(const Progress & progress)>;
     ProgressCallback progress_callback;  /// Callback for tracking progress of query execution.
@@ -437,10 +447,10 @@ protected:
     FileProgressCallback file_progress_callback; /// Callback for tracking progress of file loading.
 
     using InteractiveCancelCallback = std::function<bool()>;
-    InteractiveCancelCallback interactive_cancel_callback; /// Callback for usage in interactive sessions with CompletedPipelineExecutor
+    ResetOnCopy<InteractiveCancelCallback> interactive_cancel_callback; /// Callback for usage in interactive sessions with CompletedPipelineExecutor
 
     using ClientConnectedCallback = std::function<bool()>;
-    ClientConnectedCallback client_connected_callback; /// Returns false once the client has disconnected. Not inherited by copies.
+    ResetOnCopy<ClientConnectedCallback> client_connected_callback; /// Returns false once the client has disconnected.
 
     std::weak_ptr<QueryStatus> process_list_elem;  /// For tracking total resource usage for query.
     bool has_process_list_elem = false;     /// It's impossible to check if weak_ptr was initialized or not
@@ -468,8 +478,8 @@ protected:
 
     TemporaryTablesMapping external_tables_mapping;
     /// History of query ids for `system.session_query_ids`, lives on the session context.
-    mutable std::shared_ptr<SessionQueryIdsHistory> session_query_ids_history;
-    mutable std::shared_ptr<HypotheticalObjectStore> hypothetical_object_store;
+    mutable ResetOnCopy<std::shared_ptr<SessionQueryIdsHistory>> session_query_ids_history;
+    mutable ResetOnCopy<std::shared_ptr<HypotheticalObjectStore>> hypothetical_object_store;
     /// Query scalars. Each entry carries whether it was supplied by the client over the wire (the
     /// `Scalar` packet, i.e. the `clickhouse-client --external ... --scalar` feature or an initiator
     /// shipping scalars to a shard) rather than computed by the server itself. The origin travels with
@@ -481,7 +491,7 @@ protected:
     Scalars special_scalars;
 
     /// Mapping between identifiers and time series tags collected in the context of the currently executed query.
-    std::shared_ptr<ContextTimeSeriesTagsCollector> time_series_tags_collector;
+    ResetOnCopy<std::shared_ptr<ContextTimeSeriesTagsCollector>> time_series_tags_collector;
 
     /// Used in s3Cluster table function. With this callback, a worker node could ask an initiator
     /// about next file to read from s3.
@@ -492,9 +502,10 @@ protected:
     std::optional<MergeTreeAllRangesCallback> merge_tree_all_ranges_callback;
     UUID parallel_replicas_group_uuid{UUIDHelpers::Nil};
 
-    BlockMarshallingCallback block_marshalling_callback;
+    /// On a stateless worker, collects query condition cache entries to send back to the coordinator.
+    QueryConditionCacheSinkPtr query_condition_cache_sink;
 
-    mutable RuntimeDataflowStatisticsCacheUpdaterPtr dataflow_cache_updater;
+    BlockMarshallingCallback block_marshalling_callback;
 
     bool is_under_restore = false;
 
@@ -508,7 +519,7 @@ protected:
     /// A pinned point-in-time storage snapshot to read instead of taking a fresh one, keyed by table uuid.
     /// Used by atomic `CREATE MATERIALIZED VIEW ... POPULATE` to populate the view from the exact data
     /// captured at the moment the view was subscribed to new inserts. See InterpreterCreateQuery.
-    std::unordered_map<UUID, StorageSnapshotPtr> pinned_storage_snapshots;
+    ResetOnCopy<std::unordered_map<UUID, StorageSnapshotPtr>> pinned_storage_snapshots;
 
 public:
     struct SQLSecurityOverriddenBody;
@@ -582,7 +593,7 @@ public:
 protected:
     /// In some situations, we want to be able to transfer the access info from children back to parents (e.g. definers context).
     /// Therefore, query_access_info must be a pointer.
-    QueryAccessInfoPtr query_access_info;
+    DeepCopyPtr<QueryAccessInfoPtr> query_access_info;
 
 public:
     /// Record names of created objects of factories (for testing, etc)
@@ -631,6 +642,9 @@ protected:
     mutable QueryFactoriesInfo query_factories_info;
     /// Created by `makeQueryContext` and shared by every context copied from the query context.
     DistributedPlanLocalObjectPtr distributed_plan_local_object;
+    /// Set by the interpreter of a query that automatic parallel replicas consider, and shared by every context copied
+    /// from its context.
+    std::shared_ptr<QueryFoldedConstantsCache> query_folded_constants_cache;
     QueryPrivilegesInfoPtr query_privileges_info;
     /// Query metrics for reading data asynchronously with IAsynchronousReader.
     mutable std::shared_ptr<AsyncReadCounters> async_read_counters;
@@ -639,8 +653,22 @@ protected:
 
     /// TODO: maybe replace with temporary tables?
     StoragePtr view_source;                 /// Temporary StorageValues used to generate alias columns for materialized views
-    Tables table_function_results;          /// Temporary tables obtained by execution of table functions. Keyed by AST tree id.
-    mutable std::mutex table_function_results_mutex;
+    /// Temporary tables obtained by execution of table functions. Keyed by AST tree id.
+    struct TableFunctionResults
+    {
+        mutable std::mutex mutex;
+        Tables tables TSA_GUARDED_BY(mutex);
+
+        TableFunctionResults() = default;
+        /// Under the lock of the source: `Context::executeTableFunction` may write to it concurrently.
+        TableFunctionResults(const TableFunctionResults & other)
+        {
+            std::lock_guard lock(other.mutex);
+            tables = other.tables;
+        }
+        TableFunctionResults & operator=(const TableFunctionResults &) = delete;
+    };
+    TableFunctionResults table_function_results;
 
     ContextWeakMutablePtr query_context;
     ContextWeakMutablePtr session_context;      /// Session context or nullptr. Could be equal to this.
@@ -662,6 +690,9 @@ protected:
     /// Unlike query_kind == SECONDARY_QUERY (which comes from the client and can be spoofed),
     /// this flag can only be set server-side and is safe to use for security-sensitive checks.
     bool is_ddl_or_on_cluster_internal = false;
+    /// Set for a query replayed without its user (`ON CLUSTER`, a `Replicated` database): its rights to use and to see named
+    /// collections, see `ContextAccessParams::replay_named_collection_rights`.
+    std::shared_ptr<const AccessRightsElements> replay_named_collection_rights;
     /// Set for CREATE queries a Replicated database replays from a definition it already stored.
     /// Such a definition describes existing state, so validation that may reject a new one must not run.
     bool is_recovery_from_stored_metadata = false;
@@ -685,6 +716,11 @@ protected:
     /// replicas (including the replicas of a `Distributed` shard) or a `-Cluster` storage: a replica cannot run them with its
     /// privileges. Plan-based local reads stay allowed.
     bool is_sql_security_overridden_body = false;
+    /// The value of `sql_security_view_isolation` that decides how the body of a `SQL SECURITY DEFINER` / `NONE` view is read:
+    /// the one of its definer (or of the profile of a `NONE` view). It is kept apart from the settings on purpose: the settings
+    /// of the body take the invoker's `compatibility`, which would change the value, and they are sent to other servers,
+    /// which may not know every value.
+    std::optional<SQLSecurityViewIsolation> sql_security_view_isolation_of_body;
     /// Which join statistics EXPLAIN ANALYZE needs. It is a context field rather than a setting on
     /// purpose: only Interpreter may turn it on, but it must reach every join of the
     /// query, including joins in nested plans, which EXPLAIN also prints.
@@ -693,6 +729,8 @@ protected:
     /// single-node plan. It is a context field rather than a setting, because it must reach every planning of that
     /// plan, including views analyzed later by their own interpreters, and no `SETTINGS` clause there may undo it.
     bool is_automatic_parallel_replicas_probe = false;
+    /// Set for the query that `EXPLAIN` describes: its plan is shown to the user, see `StorageView::readImpl`.
+    bool is_explain = false;
     /// Set for the context `system.tables` reads table totals with: a storage that would have to read remote
     /// storage (e.g. data lake metadata) to compute `totalRows`/`totalBytes` returns nullopt instead.
     bool totals_without_storage_access = false;
@@ -709,9 +747,10 @@ protected:
     /// Temporary data for query execution accounting.
     TemporaryDataOnDiskScopePtr temp_data_on_disk;
 
-    /// Resource classifier for a query, holds smart pointers required for ResourceLink
-    /// NOTE: all resource links became invalid after `classifier` destruction
-    mutable ClassifierPtr classifier;
+    /// Scheduling group of the query. Its classifier keeps the `ResourceLink`s of the query valid. Not copied.
+    mutable QuerySchedulingGroupPtr scheduling_group;
+    /// Group of the query this query context is a part of, see `setParentSchedulingGroup`.
+    QuerySchedulingGroupPtr parent_scheduling_group;
 
     /// The query changes only metadata (see `isMetadataQuery`), so it is exempt from workload scheduling.
     /// Copied to child contexts, so the sub-queries it runs are exempt too.
@@ -743,13 +782,13 @@ protected:
         }
     };
 
-    mutable StorageCache storage_cache;
+    mutable ResetOnCopy<StorageCache> storage_cache;
     /// Cache for reverse lookups of serialized dictionary keys used in `dictGetKeys` function.
     /// This is a per query cache and not shared across queries.
-    mutable ReverseLookupCachePtr reverse_lookup_cache;
+    mutable ResetOnCopy<ReverseLookupCachePtr> reverse_lookup_cache;
 
     /// AI-function quota usage for the current query, shared by every AI function call in it.
-    mutable AIQuotaTrackerPtr ai_quota_tracker;
+    mutable ResetOnCopy<AIQuotaTrackerPtr> ai_quota_tracker;
 
     /// this is a mode of parallel replicas where we set parallel_replicas_count and parallel_replicas_offset
     /// and generate specific filters on the replicas (e.g. when using parallel replicas with sample key)
@@ -802,11 +841,11 @@ public:
 
 protected:
     using SampleBlockCache = std::unordered_map<std::string, SharedHeader>;
-    mutable SampleBlockCache sample_block_cache;
-    mutable std::mutex sample_block_cache_mutex;
+    mutable ResetOnCopy<SampleBlockCache> sample_block_cache;
+    mutable ResetOnCopy<std::mutex> sample_block_cache_mutex;
 
-    QueryMetadataCacheWeakPtr query_metadata_cache;
-    QueryPlanLogCapturePtr query_plan_log_capture;
+    ResetOnCopy<QueryMetadataCacheWeakPtr> query_metadata_cache;
+    ResetOnCopy<QueryPlanLogCapturePtr> query_plan_log_capture;
 
     NameToNameMap query_parameters;   /// Dictionary with query parameters for prepared statements.
                                                      /// (key=name, value)
@@ -822,15 +861,15 @@ protected:
                                                     /// to DatabaseOnDisk::commitCreateTable(...) or IStorage::alter(...) without changing
                                                     /// thousands of signatures.
                                                     /// And I hope it will be replaced with more common Transaction sometime.
-    std::optional<UUID> parent_table_uuid; /// See comment on setParentTable().
-    StopToken ddl_query_cancellation; // See comment on setDDLQueryCancellation().
-    Coordination::Requests ddl_additional_checks_on_enqueue; // See comment on setDDLAdditionalChecksOnEnqueue().
+    ResetOnCopy<std::optional<UUID>> parent_table_uuid; /// See comment on setParentTable().
+    ResetOnCopy<StopToken> ddl_query_cancellation; // See comment on setDDLQueryCancellation().
+    ResetOnCopy<Coordination::Requests> ddl_additional_checks_on_enqueue; // See comment on setDDLAdditionalChecksOnEnqueue().
 
     MergeTreeTransactionPtr merge_tree_transaction;     /// Current transaction context. Can be inside session or query context.
                                                         /// It's shared with all children contexts.
     MergeTreeTransactionHolder merge_tree_transaction_holder;   /// It will rollback or commit transaction on Context destruction.
 
-    std::shared_ptr<BackupsInMemoryHolder> backups_in_memory; /// Backups stored in memory (see "BACKUP ... TO Memory()" statement)
+    ResetOnCopy<std::shared_ptr<BackupsInMemoryHolder>> backups_in_memory; /// Backups stored in memory (see "BACKUP ... TO Memory()" statement)
 
     /// Final `STREAM [BOUNDED]` cursor holder (tree + its mutex), shared across `Context::createCopy` so
     /// parallel reading streams serialize their merges into the one tree.
@@ -850,7 +889,7 @@ protected:
 
     mutable ThrottlerPtr backups_query_throttler;           /// A query-wide throttler for BACKUPs
 
-    mutable std::mutex mutex_shared_context;    /// mutex to avoid accessing destroyed shared context pointer
+    mutable ResetOnCopy<std::mutex> mutex_shared_context;    /// mutex to avoid accessing destroyed shared context pointer
                                                 /// some Context methods can be called after the shared context is destroyed
                                                 /// example, Context::handleCrash() method - called from signal handler
 };
@@ -871,6 +910,7 @@ private:
     mutable std::mutex stateless_worker_allocation_mutex;
     mutable StatelessWorkerAllocationPtr stateless_worker_allocation;
     mutable StatelessWorkersProviderPtr stateless_worker_provider;
+    mutable String stateless_worker_cluster_log_name;
 
     Context();
     Context(const Context &);
@@ -996,6 +1036,16 @@ public:
     [[noreturn]]
 #endif
     void setTemporaryStorageInDistributedCache(size_t max_size);
+    /// Spilling to disk throws `NOT_IMPLEMENTED` with `reason`, for a process that has no temporary storage.
+    void setTemporaryStorageDisabled(const String & reason);
+
+    /// The object storage for the temporary files of distributed queries, one for all queries. `creator` makes it
+    /// on the first call and on the first call after a reset.
+    /// The context owns the storage, so it is destroyed together with the context and not by the destructor of
+    /// a global variable at exit: the storage can be S3, and its client must not outlive the AWS SDK.
+    ObjectStoragePtr getOrCreateDistributedQueryTemporaryFilesStorage(const std::function<ObjectStoragePtr()> & creator) const;
+    /// Makes the next `getOrCreateDistributedQueryTemporaryFilesStorage` create the storage again, from the current config.
+    void resetDistributedQueryTemporaryFilesStorage() const;
 
     using ConfigurationPtr = Poco::AutoPtr<Poco::Util::AbstractConfiguration>;
 
@@ -1095,6 +1145,12 @@ public:
     /// Resource management related
     ResourceManagerPtr getResourceManager() const;
     ClassifierPtr getWorkloadClassifier() const;
+    /// Scheduling group of the query, created on first use. A copy of a query context uses the group of that
+    /// context, a part of a query the group of its query. NOTE: Workload cannot be changed after the group is created.
+    QuerySchedulingGroupPtr getSchedulingGroup() const;
+    /// Makes this query context a part of the query that owns `group`, scheduled under the settings of that
+    /// query, not its own. Call after `makeQueryContext` and before the group is created.
+    void setParentSchedulingGroup(QuerySchedulingGroupPtr group);
     /// Marks the query as a metadata query (see `is_metadata_query`).
     /// Must be called before the workload classifier is first acquired.
     void setMetadataQuery();
@@ -1112,10 +1168,9 @@ public:
     void setMutationWorkload(const String & value);
     bool getThrowOnUnknownWorkload() const;
     void setThrowOnUnknownWorkload(bool value);
-    bool getCPUSlotPreemption() const;
     UInt64 getCPUSlotQuantum() const;
     UInt64 getCPUSlotPreemptionTimeout() const;
-    void setCPUSlotPreemption(bool cpu_slot_preemption, UInt64 cpu_slot_quantum_ns, UInt64 cpu_slot_preemption_timeout_ms);
+    void setCPUSlotPreemption(UInt64 cpu_slot_quantum_ns, UInt64 cpu_slot_preemption_timeout_ms);
     bool getCPUSlotParking() const;
     void setCPUSlotParking(bool value);
     UInt64 getConcurrentThreadsSoftLimitNum() const;
@@ -1145,6 +1200,11 @@ public:
     /// Get callback for reading data for input()
     InputBlocksReader getInputBlocksReaderCallback() const;
     void resetInputCallbacks();
+
+    /// Clears the callbacks that a protocol handler sets for one request: they can refer to the stack of the handler.
+    /// Call it for a context copy that works after the request has ended, for example for `BACKUP ... ASYNC`.
+    void resetClientRequestCallbacks();
+
     /// Clear cached table function results (e.g. StorageInput) to avoid stale state across queries.
     void clearTableFunctionResults();
 
@@ -1293,6 +1353,11 @@ public:
     void addDistributedPlanLocalObject(DistributedPlanLocalObject::Kind kind, const String & name) const;
     std::shared_ptr<const DistributedPlanLocalObject> getDistributedPlanLocalObject() const;
 
+    /// What the analyses of this query folded its non-deterministic constants to (see `QueryFoldedConstantsCache`).
+    /// Null unless automatic parallel replicas consider the query.
+    const std::shared_ptr<QueryFoldedConstantsCache> & getQueryFoldedConstantsCache() const { return query_folded_constants_cache; }
+    void setQueryFoldedConstantsCache(std::shared_ptr<QueryFoldedConstantsCache> cache) { query_folded_constants_cache = std::move(cache); }
+
     /// RAII scope that suppresses calls to addQueryFactoriesInfo() on the current thread.
     /// Use it in introspection paths (e.g. reading system.functions) where instantiating
     /// every function — and the helper functions they construct internally — must not
@@ -1355,7 +1420,8 @@ public:
     void setCurrentDatabase(const String & name);
     /// Set current_database without validating that database exists.
     /// Use during bootstrap/restore scenarios where database may not be loaded yet.
-    void setCurrentDatabaseUnchecked(const String & name);
+    /// With `allow_empty`, an empty name leaves the context without a current database.
+    void setCurrentDatabaseUnchecked(const String & name, bool allow_empty = false);
     /// Set current_database for global context. We don't validate that database
     /// exists because it should be set before databases loading.
     void setCurrentDatabaseNameInGlobalContext(const String & name);
@@ -1652,6 +1718,7 @@ public:
     {
         return is_background_operation;
     }
+    void setBackgroundOperation() { is_background_operation = true; }
     ContextMutablePtr getBackgroundContext() const;
 
     ContextMutablePtr getBufferContext() const;
@@ -1674,10 +1741,10 @@ public:
     FileProgressCallback getFileProgressCallback() const { return file_progress_callback; }
 
     void setInteractiveCancelCallback(InteractiveCancelCallback && callback) { interactive_cancel_callback = callback; }
-    InteractiveCancelCallback getInteractiveCancelCallback() const { return interactive_cancel_callback; }
+    InteractiveCancelCallback getInteractiveCancelCallback() const { return interactive_cancel_callback.get(); }
 
     void setClientConnectedCallback(ClientConnectedCallback && callback) { client_connected_callback = callback; }
-    ClientConnectedCallback getClientConnectedCallback() const { return client_connected_callback; }
+    ClientConnectedCallback getClientConnectedCallback() const { return client_connected_callback.get(); }
 
     /** Set in executeQuery and InterpreterSelectQuery. Then it is used in QueryPipeline,
       *  to update and monitor information about the total number of resources spent for the query.
@@ -1753,6 +1820,8 @@ public:
     StatelessWorkersProviderPtr getStatelessWorkersProvider() const;
     /// The query's allocation, shared by all of its distributed plans.
     StatelessWorkerAllocationPtr getOrCreateStatelessWorkerAllocation() const;
+    /// The name `system.query_log` shows for the cluster the query allocated workers from, empty if it allocated none.
+    String getStatelessWorkerClusterForQueryLog() const;
 
     /// Set auxiliary zookeepers configuration at server starting or configuration reloading.
     void reloadAuxiliaryZooKeepersConfigIfChanged(const ConfigurationPtr & config);
@@ -1917,6 +1986,15 @@ public:
     void updateQueryConditionCacheConfiguration(const Poco::Util::AbstractConfiguration & config, size_t max_cache_size);
     std::shared_ptr<QueryConditionCache> getQueryConditionCache() const;
     void clearQueryConditionCache() const;
+
+    void setAICallResultCache(size_t max_size_in_bytes, UInt64 ttl_seconds);
+    void updateAICallResultCacheConfiguration(const Poco::Util::AbstractConfiguration & config, size_t max_cache_size);
+    std::shared_ptr<AICallResultCache> getAICallResultCache() const;
+    void clearAICallResultCache() const;
+
+    /// Where a stateless worker task records query condition cache entries for the coordinator (nullptr elsewhere).
+    void setQueryConditionCacheSink(QueryConditionCacheSinkPtr sink);
+    QueryConditionCacheSinkPtr getQueryConditionCacheSink() const;
 
     void setEncryptionHeaderCache(const String & cache_policy, size_t max_size_in_bytes, double size_ratio);
     void updateEncryptionHeaderCacheConfiguration(const Poco::Util::AbstractConfiguration & config, size_t max_cache_size);
@@ -2104,6 +2182,9 @@ public:
 
     using StoragePolicyCreator = std::function<StoragePolicyPtr(const StoragePoliciesMap & storage_policies_map)>;
     StoragePolicyPtr getOrCreateStoragePolicy(const String & name, StoragePolicyCreator creator) const;
+    /// Installs the policy, replacing any policy already cached under its name. The name must be temporary
+    /// (`StoragePolicySelector::TMP_STORAGE_POLICY_PREFIX`), otherwise this throws.
+    void addOrReplaceTemporaryStoragePolicy(StoragePolicyPtr storage_policy) const;
 
     /// Get the server uptime in seconds.
     double getUptimeSeconds() const;
@@ -2134,6 +2215,14 @@ public:
     bool isDDLOrOnClusterInternal() const { return is_ddl_or_on_cluster_internal; }
     void setDDLOrOnClusterInternal(bool value) { is_ddl_or_on_cluster_internal = value; }
 
+    /// A host that replays a query without its user (`ON CLUSTER`, a `Replicated` database) has full access, except for the
+    /// rights to use and to see named collections: it has only `rights`, derived from the query (see `getNamedCollectionRightsOfQuery`).
+    void setReplayNamedCollectionRights(AccessRightsElements rights);
+    /// For a replay, adds the rights of definitions that it takes from elsewhere than its query: a backup (the initiator
+    /// checked the same definitions), or the server's metadata for a short `ATTACH`. Does nothing for another query.
+    void addReplayNamedCollectionRights(const AccessRightsElements & rights);
+    bool isReplayWithNamedCollectionRights() const;
+
     bool isRecoveryFromStoredMetadata() const { return is_recovery_from_stored_metadata; }
 
     bool skipsForcedProjectionCheck() const { return skip_forced_projection_check; }
@@ -2156,6 +2245,8 @@ public:
 
     bool isSQLSecurityOverriddenBody() const { return is_sql_security_overridden_body; }
     void setSQLSecurityOverriddenBody(bool value) { is_sql_security_overridden_body = value; }
+    std::optional<SQLSecurityViewIsolation> getSQLSecurityViewIsolationOfBody() const { return sql_security_view_isolation_of_body; }
+    void setSQLSecurityViewIsolationOfBody(SQLSecurityViewIsolation value) { sql_security_view_isolation_of_body = value; }
     /// Turns off in the body of a `SQL SECURITY DEFINER` / `NONE` view the parallel replicas modes that would hand its reads
     /// to other replicas. Called once the settings of the body are applied, and again after each `SETTINGS` clause inside it.
     void restrictParallelReplicasInSQLSecurityOverriddenBody();
@@ -2168,6 +2259,9 @@ public:
 
     bool isAutomaticParallelReplicasProbe() const { return is_automatic_parallel_replicas_probe; }
     void setIsAutomaticParallelReplicasProbe(bool value) { is_automatic_parallel_replicas_probe = value; }
+
+    [[nodiscard]] bool isExplain() const { return is_explain; }
+    void setIsExplain(bool value) { is_explain = value; }
 
     [[nodiscard]] bool totalsWithoutStorageAccess() const { return totals_without_storage_access; }
     void setTotalsWithoutStorageAccess(bool value) { totals_without_storage_access = value; }
@@ -2223,12 +2317,17 @@ public:
     void setQueryMetadataCache(const QueryMetadataCachePtr & query_metadata_cache_);
 
     /// Query parameters for prepared statements.
+    /// The writers below take `mutex`, and so does `createCopy`.
+    /// `getQueryParameters` returns a reference without taking it, so it is only for a context
+    /// that no other thread modifies, such as the context of the current query.
+    /// For a context that is shared between threads (the session context), use `getQueryParametersCopy`.
     bool hasQueryParameters() const;
     const NameToNameMap & getQueryParameters() const;
+    NameToNameMap getQueryParametersCopy() const;
 
     /// Throws if parameter with the given name already set.
     void setQueryParameter(const String & name, const String & value);
-    void setQueryParameters(const NameToNameMap & parameters) { query_parameters = parameters; }
+    void setQueryParameters(const NameToNameMap & parameters);
 
     /// Overrides values of existing parameters.
     void addQueryParameters(const NameToNameMap & parameters);
@@ -2241,10 +2340,14 @@ public:
     void initZooKeeperMetadataTransaction(ZooKeeperMetadataTransactionPtr txn, bool attach_existing = false);
     /// Returns context of current distributed DDL query or nullptr.
     ZooKeeperMetadataTransactionPtr getZooKeeperMetadataTransaction() const;
+    /// Detaches a copy of a query context from the transaction of that query.
+    /// The transaction can be committed only once, so a nested query that must not commit it runs without it.
+    void resetZooKeeperMetadataTransaction();
 
     /// Tells DatabaseReplicated to make this query conditional: it'll only succeed if table with the given UUID exists.
     /// Used by refreshable materialized views to prevent creating inner tables after the MV is dropped.
     /// A CREATE with a parent table re-creates the view's inner table from its stored definition.
+    /// A RENAME moves only a table created with the same parent.
     void setParentTable(UUID uuid);
     std::optional<UUID> getParentTable() const;
     /// Allows cancelling DDL query in DatabaseReplicated. Usage:
@@ -2272,6 +2375,9 @@ public:
     void initCurrentTransaction(MergeTreeTransactionPtr txn);
     void setCurrentTransaction(MergeTreeTransactionPtr txn);
     MergeTreeTransactionPtr getCurrentTransaction() const;
+    /// Detaches a copy of a query context from the transaction of that query: a nested query runs outside of it.
+    /// The transaction itself is owned by the session or query context and is not affected.
+    void resetCurrentTransactionOfCopy();
 
     bool isServerCompletelyStarted() const;
     void setServerCompletelyStarted();
@@ -2340,6 +2446,8 @@ public:
     /// variant over `cluster_for_parallel_replicas`, which ships the query text to the replicas.
     bool canReplaceClusterEngineWithClusterVariant() const;
     bool canUseParallelReplicasOnInitiator() const;
+    /// Whether the initiator would use parallel replicas if the query were not inside a transaction.
+    bool canUseParallelReplicasOnInitiatorIgnoringTransaction() const;
     bool canUseParallelReplicasOnFollower() const;
     bool canUseParallelReplicasCustomKey() const;
     bool canUseParallelReplicasCustomKeyForCluster(const Cluster & cluster) const;
@@ -2391,7 +2499,8 @@ private:
     /// `ignore_automatic_parallel_replicas` is for cluster engines (`s3`, `url`, a table of a data lake catalog, ...):
     /// `automatic_parallel_replicas_mode` only decides for `MergeTree` reads, so they use parallel replicas whenever
     /// they are enabled. It is also set for a follower, which reads the way the initiator decided.
-    bool canUseTaskBasedParallelReplicasImpl(bool ignore_automatic_parallel_replicas) const;
+    bool canUseTaskBasedParallelReplicasImpl(bool ignore_automatic_parallel_replicas, bool ignore_transaction = false) const;
+    bool canUseParallelReplicasOnInitiatorImpl(bool ignore_transaction) const;
 
     std::shared_ptr<const SettingsConstraintsAndProfileIDs> getSettingsConstraintsAndCurrentProfilesWithLock() const;
 

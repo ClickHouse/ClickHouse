@@ -21,7 +21,7 @@ import { VersionHistory } from "/snippets/zh/components/VersionHistory/VersionHi
 
 通过 Storage Read API (`bigquery_use_storage_read_api`) 从 BigQuery 读取数据时，将 `WHERE` 中 BigQuery 与 ClickHouse 求值方式一致的条件作为读取会话的行限制发送给 BigQuery，使 BigQuery 只返回满足这些条件的行，并跳过不含任何满足条件的行的分区和聚簇块。
 
-这类条件是列与常量之间的比较 (`=`、`!=`、`<`、`<=`、`>`、`>=`、`IN`、`NOT IN`、`IS NULL`、`IS NOT NULL`) ，适用于 `INT64`、`FLOAT64`、`BOOL`、`STRING` (不带排序规则) 、`DATE`、`DATETIME`、`TIMESTAMP`、`NUMERIC` 和 `BIGNUMERIC` 类型的列，并可通过 `AND`、`OR` 和 `NOT` 组合。完整的条件仍会由 ClickHouse 求值，因此某个条件未被发送，只意味着需要读取更多的行。可使用 `EXPLAIN actions = 1` 查看查询的行限制。
+这类条件是列与常量之间的比较 (`=`、`!=`、`<`、`<=`、`>`、`>=`、`IN`、`NOT IN`、`IS NULL`、`IS NOT NULL`) ，适用于 `INT64`、`FLOAT64`、`BOOL`、`STRING` (不带排序规则) 、`DATE`、`DATETIME` (在具有固定偏移量的时区中声明，例如 `UTC`) 、`TIMESTAMP`、`NUMERIC` 和 `BIGNUMERIC` 类型的列，并可通过 `AND`、`OR` 和 `NOT` 组合。完整的条件仍会由 ClickHouse 求值，因此某个条件未被发送，只意味着需要读取更多的行。可使用 `EXPLAIN actions = 1` 查看查询的行限制。
 
 ## bigquery_use_storage_read_api {#bigquery_use_storage_read_api}
 

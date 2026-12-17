@@ -355,9 +355,10 @@ void MergeTreeCommitOrderSource::work()
     if (subscription->isDisabled())
         return;
 
-    auto [safe_block_numbers, was_updated] = subscription->snapshot();
+    auto [safe_block_numbers, subscription_updated] = subscription->snapshot();
     auto classification = classifyPartitions(read_state, safe_block_numbers, stream_settings);
-    read_state.updatePartitionSet(classification);
+    if (subscription_updated)
+        read_state.updatePartitionSet(classification);
 
     const bool has_work = read_state.hasWork(classification);
     if (!has_work)
