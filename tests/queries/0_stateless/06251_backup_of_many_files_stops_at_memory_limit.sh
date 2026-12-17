@@ -17,9 +17,11 @@ $CLICKHOUSE_CLIENT -q "
     SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, min_bytes_for_full_part_storage = 0,
         max_bytes_to_merge_at_max_space_in_pool = 1"
 
+# One insert thread: each thread writes its own part with buffers for all 101 columns, and one thread per core of a large
+# machine does not fit in the memory limit of a test.
 $CLICKHOUSE_CLIENT -q "
     INSERT INTO t SELECT number, $values FROM numbers(100)
-    SETTINGS max_block_size = 1, min_insert_block_size_rows = 1, max_insert_block_size = 1"
+    SETTINGS max_block_size = 1, min_insert_block_size_rows = 1, max_insert_block_size = 1, max_insert_threads = 1"
 
 $CLICKHOUSE_CLIENT -q "SELECT count() FROM system.parts WHERE database = currentDatabase() AND table = 't' AND active"
 
