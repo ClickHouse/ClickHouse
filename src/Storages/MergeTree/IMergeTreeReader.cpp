@@ -507,6 +507,20 @@ void IMergeTreeReader::evaluateMissingDefaults(Block additional_columns, Columns
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Column {} to extract a subcolumn from is not read", source);
         }
 
+        /// Extracted before the defaults are evaluated, as a default expression may read the subcolumn.
+        it = original_requested_columns.begin();
+        for (size_t pos = 0; pos < num_columns; ++pos, ++it)
+        {
+            if (res_columns[pos] || !isExtractedFromSource(pos))
+                continue;
+
+            res_columns[pos] = extractSubcolumnFromSource(additional_columns, *it, sources_of_columns[pos]);
+            if (!additional_columns.has(it->name))
+                additional_columns.insert({res_columns[pos], it->type, it->name});
+            if (full_requested_columns_set.emplace(it->name).second)
+                full_requested_columns.emplace_back(it->name, it->type);
+        }
+
         auto context_copy = createContextForDefaultExpressions();
         auto combined_columns = buildCombinedColumnsForDefaultExpressions();
 
@@ -528,11 +542,8 @@ void IMergeTreeReader::evaluateMissingDefaults(Block additional_columns, Columns
         it = original_requested_columns.begin();
         for (size_t pos = 0; pos < num_columns; ++pos, ++it)
         {
-            if (!res_columns[pos] && isExtractedFromSource(pos))
-            {
-                res_columns[pos] = extractSubcolumnFromSource(additional_columns, *it, sources_of_columns[pos]);
+            if (isExtractedFromSource(pos))
                 continue;
-            }
 
             if (additional_columns.has(it->name))
             {

@@ -135,6 +135,8 @@ bool injectRequiredColumnsRecursively(
             if (subcolumn_sources)
                 (*subcolumn_sources)[column_name] = source;
             add_column(source);
+            /// An input of a default expression is extracted by the reader before the defaults are evaluated.
+            add_column(column_name);
         };
 
         if (column_in_part
