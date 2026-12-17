@@ -1159,6 +1159,7 @@ void SerializationObject::deserializeBinaryBulkWithMultipleStreams(
         column_object.setMaxDynamicPaths(structure_state->sorted_dynamic_paths->size());
         column_object.setDynamicPaths(*structure_state->sorted_dynamic_paths);
         column_object.setStatistics(structure_state->statistics);
+        column_object.fixDynamicStructure();
     }
 
     auto & dynamic_paths = column_object.getDynamicPaths();
