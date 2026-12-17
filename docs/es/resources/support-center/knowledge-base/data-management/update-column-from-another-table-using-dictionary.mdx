@@ -1,0 +1,157 @@
+---
+title: 'Cómo hacer un update de una columna con valores de otra table mediante un diccionario'
+sidebarTitle: 'Hacer un update de una columna desde otra table'
+slug: /resources/support-center/knowledge-base/data-management/update-column-from-another-table-using-dictionary
+description: 'Rellene o corrija una columna con valores obtenidos de otra table cargando dicha table en un diccionario y llamando a dictGet en ALTER TABLE ... UPDATE.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Managing Data', 'Functions']
+keywords: ['update', 'dictionary', 'dictGet', 'dictHas', 'mutation', 'ALTER TABLE UPDATE', 'join']
+---
+
+[`ALTER TABLE ... UPDATE`](/es/reference/statements/alter/update) no admite las cláusulas `FROM` ni `JOIN`, y cualquier subconsulta que haga referencia a la fila a la que se está aplicando un update se rechaza con el error `Correlated subqueries in mutation update are not supported`. Para asignar a una columna valores almacenados en otra table, cargue esa table en un [diccionario](/es/reference/statements/create/dictionary) y obtenga el valor con [`dictGet`](/es/reference/functions/regular-functions/ext-dict-functions#dictGet) en la expresión de update.
+
+## Ejemplo {#example}
+
+La table `orders` tiene una columna `region` vacía. La región de cada cliente está en la table `customers`:
+
+```sql
+CREATE TABLE orders
+(
+    order_id UInt64,
+    customer_id String,
+    region String
+)
+ENGINE = MergeTree
+ORDER BY order_id;
+
+CREATE TABLE customers
+(
+    customer_id String,
+    region String
+)
+ENGINE = MergeTree
+ORDER BY customer_id;
+
+INSERT INTO orders (order_id, customer_id) VALUES
+    (1, 'c-100'),
+    (2, 'c-200'),
+    (3, 'c-100'),
+    (4, 'c-999');
+
+INSERT INTO customers VALUES
+    ('c-100', 'EMEA'),
+    ('c-200', 'APAC');
+```
+
+Cree un diccionario sobre `customers`, con la columna de la unión como clave:
+
+```sql
+CREATE DICTIONARY customers_dict
+(
+    customer_id String,
+    region String
+)
+PRIMARY KEY customer_id
+SOURCE(CLICKHOUSE(TABLE 'customers'))
+LAYOUT(COMPLEX_KEY_HASHED())
+LIFETIME(0);
+```
+
+Actualice la columna. `dictHas` limita el update a las filas que tienen una coincidencia:
+
+```sql
+ALTER TABLE orders
+    UPDATE region = dictGet('customers_dict', 'region', customer_id)
+    WHERE dictHas('customers_dict', customer_id)
+SETTINGS mutations_sync = 1;
+
+SELECT * FROM orders ORDER BY order_id;
+```
+
+```text
+   ┌─order_id─┬─customer_id─┬─region─┐
+1. │        1 │ c-100       │ EMEA   │
+2. │        2 │ c-200       │ APAC   │
+3. │        3 │ c-100       │ EMEA   │
+4. │        4 │ c-999       │        │
+   └──────────┴─────────────┴────────┘
+```
+
+Elimine el diccionario una vez finalizado el update:
+
+```sql
+DROP DICTIONARY customers_dict;
+```
+
+## Valores que provienen de una unión de varias tables {#values-from-a-join}
+
+Un diccionario puede cargar el resultado de una consulta en lugar de una table. Incluya la unión en la `QUERY` de la fuente y asigne a cada columna del resultado el nombre del atributo de diccionario que alimenta. En este ejemplo, el responsable de un pedido se obtiene a través de `customers` y `regions`:
+
+```sql
+CREATE TABLE regions
+(
+    region String,
+    manager String
+)
+ENGINE = MergeTree
+ORDER BY region;
+
+INSERT INTO regions VALUES
+    ('EMEA', 'Dana'),
+    ('APAC', 'Kim');
+
+ALTER TABLE orders ADD COLUMN manager String;
+
+CREATE DICTIONARY customer_managers_dict
+(
+    customer_id String,
+    manager String
+)
+PRIMARY KEY customer_id
+SOURCE(CLICKHOUSE(QUERY '
+    SELECT c.customer_id AS customer_id, r.manager AS manager
+    FROM default.customers AS c
+    INNER JOIN default.regions AS r ON c.region = r.region
+'))
+LAYOUT(COMPLEX_KEY_HASHED())
+LIFETIME(0);
+
+ALTER TABLE orders
+    UPDATE manager = dictGet('customer_managers_dict', 'manager', customer_id)
+    WHERE dictHas('customer_managers_dict', customer_id)
+SETTINGS mutations_sync = 1;
+
+SELECT * FROM orders ORDER BY order_id;
+```
+
+```text
+   ┌─order_id─┬─customer_id─┬─region─┬─manager─┐
+1. │        1 │ c-100       │ EMEA   │ Dana    │
+2. │        2 │ c-200       │ APAC   │ Kim     │
+3. │        3 │ c-100       │ EMEA   │ Dana    │
+4. │        4 │ c-999       │        │         │
+   └──────────┴─────────────┴────────┴─────────┘
+```
+
+Una sola sentencia `ALTER TABLE ... UPDATE` puede asignar varias columnas, separadas por comas, de modo que las partes afectadas se reescriban una sola vez.
+
+## Aspectos a tener en cuenta {#things-to-know}
+
+* **Filas sin coincidencia.** Para una clave que no está en el diccionario, `dictGet` devuelve el valor predeterminado del atributo (una cadena vacía o `0`). Sin la condición `WHERE dictHas(...)`, el update sobrescribe la columna de esas filas con ese valor predeterminado. Si prefiere conservar el valor actual, use [`dictGetOrDefault`](/es/reference/functions/regular-functions/ext-dict-functions#dictGetOrDefault): `UPDATE region = dictGetOrDefault('customers_dict', 'region', customer_id, region) WHERE 1`.
+* **Tipo de clave y disposición.** Para una clave `String` o una clave compuesta por varias columnas, use [`COMPLEX_KEY_HASHED`](/es/reference/statements/create/dictionary/layouts/hashed#complex_key_hashed). Una clave de una sola columna puede pasarse a `dictGet` tal cual; una clave de varias columnas se pasa como tupla, por ejemplo `dictGet('prices_dict', 'price', (sku, currency))`. Para una única clave `UInt64`, use `HASHED`. Consulte [cómo pasar claves a las funciones de diccionario](/es/reference/functions/regular-functions/ext-dict-functions#passing-keys).
+* **El update es una mutación.** Reescribe en segundo plano las partes de datos que contienen filas coincidentes y, de forma predeterminada, la sentencia finaliza antes de que se complete ese trabajo. Con [`mutations_sync = 1`](/es/reference/settings/session-settings/mutations#mutations_sync), la sentencia espera a que termine. De lo contrario, supervise el progreso en [`system.mutations`](/es/reference/system-tables/mutations) y conserve el diccionario hasta que `is_done` sea `1`.
+* **El diccionario es una copia en memoria.** Se carga por completo en el primer uso, por lo que la table de búsqueda debe caber en memoria; la columna `bytes_allocated` de [`system.dictionaries`](/es/reference/system-tables/dictionaries) muestra su tamaño. Con [`LIFETIME(0)`](/es/reference/statements/create/dictionary/lifetime) nunca se actualiza: si modifica la table de origen después de que se haya cargado el diccionario, ejecute `SYSTEM RELOAD DICTIONARY customers_dict` antes del update.
+* **Tables replicadas.** `dictGet` y `dictHas` son funciones no deterministas, ya que el contenido de un diccionario puede variar entre servidores. En una table `ReplicatedMergeTree`, la sentencia falla a menos que lo permita con [`allow_nondeterministic_mutations = 1`](/es/reference/settings/session-settings/allow-nondeterministic#allow_nondeterministic_mutations):
+
+  ```text
+  Code: 36. DB::Exception: The source storage is replicated so ALTER UPDATE/ALTER DELETE statements must use only deterministic functions. Function 'dictGet' is non-deterministic. (BAD_ARGUMENTS)
+  ```
+
+  Con este parámetro de configuración habilitado, usted es responsable de garantizar que el diccionario exista en cada réplica y contenga los mismos datos en todas ellas. Créelo con `ON CLUSTER` o en una base de datos `Replicated`, y no modifique la table de origen hasta que la mutación haya finalizado.
+* **ClickHouse Cloud.** Un diccionario que lee de una table de ClickHouse puede requerir `USER` y `PASSWORD` en su origen. Consulte la nota en [Origen del diccionario ClickHouse](/es/reference/statements/create/dictionary/sources/clickhouse).
+
+## Alternativas {#alternatives}
+
+* Una table con el motor [`Join`](/es/reference/engines/table-engines/special/join) y la función [`joinGet`](/es/reference/functions/regular-functions/other-functions#joinGet) funcionan de la misma manera: `UPDATE region = joinGet('default.customers_join', 'region', customer_id)`. Escriba el nombre de la table `Join` precedido de su base de datos. `joinGet` también es no determinista, por lo que se aplica la nota sobre las tables replicadas.
+* La sentencia [`UPDATE`](/es/reference/statements/update) ligera admite la misma expresión: `UPDATE orders SET region = dictGet('customers_dict', 'region', customer_id) WHERE dictHas('customers_dict', customer_id)`. Es una funcionalidad en fase beta y requiere la configuración de la table que se describe en su página.

@@ -11,12 +11,12 @@ doc_type: 'reference'
 
 導入バージョン: v26.8.0
 
-時間グリッドの各タイムステップにおいて、決定論的な疑似ランダム方式で最大 k 個の時系列を選択します。
+時間グリッドの各時間ステップにおいて、決定論的な疑似ランダム方式で最大 k 個の時系列を選択します。
 
 各入力行が 1 つの時系列に対応します。`key` は系列を識別する値、`sampling_key` は選択順序として使用される系列ごとのハッシュ、`values` は共通の時間グリッドに揃えられた系列の値です (そのため、すべての行の `values` 配列は
-同じサイズでなければなりません) 。各タイムステップでは、そのステップで非 NULL の値を持つ系列のうち、サンプリングキーが小さい順に k 個の系列が選択されます。サンプリングキーが同じ場合は、`key` が小さい系列が優先されます。
+同じサイズでなければなりません) 。各時間ステップでは、そのステップで非 NULL の値を持つ系列のうち、サンプリングキーが小さい順に k 個の系列が選択されます。サンプリングキーが同じ場合は、`key` が小さい系列が優先されます (UInt64 以外の型のキーは `ORDER BY` と同様に比較されます) 。
 
-この関数は PromQL の `limitk()` 集約オペレーターを実装したもので、タイムステップごとにサイズ `k` の有界ヒープを 1 つだけ保持します。そのため、
+この関数は PromQL の `limitk()` 集約オペレーターを実装したもので、時間ステップごとにサイズ `k` の有界ヒープを 1 つだけ保持します。そのため、
 ステートのサイズは集計対象の系列数に依存しません。
 
 <Note>
@@ -32,13 +32,13 @@ timeSeriesLimitKMasks(k, key, sampling_key, values)
 **引数**
 
 * `k` — 各時間ステップで選択する系列の数。全時間ステップ共通の単一の値か、時間ステップごとに 1 つずつ値を持つ配列のいずれかを指定します。すべての行で同じ値である必要があります。[`UInt*`](/ja/reference/data-types/int-uint) または [`Array(UInt*)`](/ja/reference/data-types/array)
-* `key` — 時系列の識別子。[`UInt64`](/ja/reference/data-types/int-uint)
+* `key` — 時系列の識別子。UInt64、またはその他の比較可能な任意の型の値 (例: タグの配列) を指定します。UInt64 以外の型のキーは `ORDER BY` と同様に比較されます。[`UInt64`](/ja/reference/data-types/int-uint) または [`Any`](/ja/reference/data-types/index)
 * `sampling_key` — 選択順序を決定する系列ごとのハッシュ値。例: `timeSeriesGroupToSamplingKey(key)`。[`UInt64`](/ja/reference/data-types/int-uint)
 * `values` — 時間グリッドに揃えた時系列の値。時間ステップごとに 1 つの要素を持ちます。[`Array(Nullable(Float32))`](/ja/reference/data-types/array) または [`Array(Nullable(Float64))`](/ja/reference/data-types/array) または [`Array(Float32)`](/ja/reference/data-types/array) または [`Array(Float64)`](/ja/reference/data-types/array)
 
 **戻り値**
 
-選択された系列を、それぞれのステップごとのマスクと組にして `key` の昇順で返します。系列が時間ステップ `t` で選択されている場合は `steps_mask[t] = 1` となります。どの時間ステップでも選択されなかった系列は返されません。[`Array(Tuple(key UInt64, steps_mask Array(UInt8)))`](/ja/reference/data-types/array)
+選択された系列を、それぞれのステップごとのマスクと組にして `key` の昇順で返します。系列が時間ステップ `t` で選択されている場合は `steps_mask[t] = 1` となります。どの時間ステップでも選択されなかった系列は返されません。`T` は、他の集約関数と同様に、`key` 引数の型から `Nullable` と `LowCardinality` を除いた型です (`key` が NULL の行はスキップされます) 。[`Array(Tuple(key T, steps_mask Array(UInt8)))`](/ja/reference/data-types/array)
 
 **例**
 

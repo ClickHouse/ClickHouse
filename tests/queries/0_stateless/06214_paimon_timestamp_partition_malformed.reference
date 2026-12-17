@@ -1,0 +1,9 @@
+valid INSIDE
+1
+0
+nano_negative BAD_ARGUMENTS
+nano_too_large BAD_ARGUMENTS
+offset_negative BAD_ARGUMENTS
+offset_int32_overflow BAD_ARGUMENTS
+offset_past_end BAD_ARGUMENTS
+offset_truncated BAD_ARGUMENTS
