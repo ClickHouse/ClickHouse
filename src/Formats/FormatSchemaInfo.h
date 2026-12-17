@@ -33,6 +33,12 @@ public:
         ContextPtr definer_context_ = nullptr);
     FormatSchemaInfo(const FormatSettings & settings, const String & format, bool require_message);
 
+    /// The default of the server setting `format_schema_cache_max_entries`.
+    static constexpr size_t DEFAULT_CACHE_MAX_ENTRIES = 1000;
+
+    /// Bounds the number of compiled Protobuf schemas, 0 means no limit.
+    static void setCacheMaxEntries(size_t max_entries);
+
     /// Returns path to the schema file.
     [[nodiscard]] const String & schemaPath() const { return schema_path; }
     [[nodiscard]] String absoluteSchemaPath() const { return schema_directory + schema_path; }

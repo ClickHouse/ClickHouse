@@ -1,6 +1,9 @@
+#include "config.h"
+
 #include <base/pathToString.h>
 #include <filesystem>
 #include <Formats/FormatSchemaInfo.h>
+#include <Formats/ProtobufSchemas.h>
 
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnString.h>
@@ -46,6 +49,14 @@ namespace
             return "capnp";
         return "";
     }
+}
+
+
+void FormatSchemaInfo::setCacheMaxEntries([[maybe_unused]] size_t max_entries)
+{
+#if USE_PROTOBUF
+    ProtobufSchemas::instance().setMaxEntries(max_entries);
+#endif
 }
 
 
@@ -216,8 +227,8 @@ void FormatSchemaInfo::handleSchemaSourceQuery(
             ErrorCodes::ACCESS_DENIED,
             "The schema query of format_schema_source='query' can only be executed on behalf of a user, "
             "and the current context has none. This is the case in background tasks, such as streaming "
-            "engine consumers, and when INSERT data is parsed on the client side. A `Kafka` table can name "
-            "the user for its consumer with `DEFINER = ... SQL SECURITY DEFINER`");
+            "engine consumers, and when INSERT data is parsed on the client side. A table of a streaming engine, "
+            "such as `Kafka` or `S3Queue`, can name the user for its consumer with `DEFINER = ... SQL SECURITY DEFINER`");
 
     auto content = query_context->getFormatSchemaCache()->getOrSet(
         format_schema, *user_id, [&] { return querySchema(format_schema, query_context); });

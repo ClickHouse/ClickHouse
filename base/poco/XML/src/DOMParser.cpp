@@ -17,7 +17,6 @@
 #include "Poco/SAX/WhitespaceFilter.h"
 #include "Poco/SAX/InputSource.h"
 #include "Poco/XML/NamePool.h"
-#include <sstream>
 
 
 namespace Poco {
