@@ -26,6 +26,7 @@ GRANT CREATE DATABASE ON *.* TO ${user};
 GRANT TABLE ENGINE ON *.* TO ${user};
 GRANT READ ON S3 TO ${user};
 GRANT NAMED COLLECTION ON ${nc} TO ${user};
+GRANT SHOW NAMED COLLECTIONS SECRETS ON ${nc} TO ${user};
 GRANT SELECT ON ${db}_literal.* TO ${user};
 CREATE NAMED COLLECTION ${nc} AS access_key_id = 'test', secret_access_key = 'testtest';
 CREATE TABLE ${db}.t (x UInt64) ENGINE = MergeTree ORDER BY x COMMENT 'base';
