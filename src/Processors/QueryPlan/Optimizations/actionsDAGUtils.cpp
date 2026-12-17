@@ -14,6 +14,7 @@
 #include <Columns/ColumnFunction.h>
 #include <Columns/ColumnSet.h>
 #include <Core/SortDescription.h>
+#include <DataTypes/DataTypeDateTime.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/IDataType.h>
 #include <Interpreters/PreparedSets.h>
@@ -50,6 +51,31 @@ static bool constantsMatch(
     const IColumn & inner, const IDataType & inner_type, const IColumn & outer, const IDataType & outer_type, size_t max_set_size);
 
 /// `formatRow` and `formatRowNoNewline` write the names of their arguments into the result.
+static bool isFunctionReadingArgumentNames(std::string_view name)
+{
+    return name == "formatRow" || name == "formatRowNoNewline";
+}
+
+/// Whether a `CAST` from one type to another gives the same values whatever the settings it is computed with are. A key is
+/// computed with the settings of the `INSERT` and matched with the settings of the query, so two spellings of a cast are
+/// one calculation only for such a conversion. For example, a cast of a `String` to `DateTime` depends on
+/// `cast_string_to_date_time_mode`, a cast to a type of a date or a time can depend on `date_time_overflow_behavior`, and a
+/// `DateTime` without a time zone is in the time zone of the session.
+static bool castDoesNotDependOnSettings(const DataTypePtr & from_type, const DataTypePtr & to_type)
+{
+    const auto from = removeLowCardinalityAndNullable(from_type);
+    const auto to = removeLowCardinalityAndNullable(to_type);
+
+    if (isNativeNumber(from) && isNativeNumber(to))
+        return true;
+
+    /// A `DateTime` is within the range of `Date` and of `Date32`.
+    if (const auto * date_time = typeid_cast<const DataTypeDateTime *>(from.get()))
+        return date_time->hasExplicitTimeZone() && isDateOrDate32(to);
+
+    return false;
+}
+
 static bool readsArgumentNames(const ActionsDAG & lambda_dag)
 {
     for (const auto & node : lambda_dag.getNodes())
@@ -57,8 +83,7 @@ static bool readsArgumentNames(const ActionsDAG & lambda_dag)
         if (node.type != ActionsDAG::ActionType::FUNCTION)
             continue;
 
-        const auto name = node.function_base->getName();
-        if (name == "formatRow" || name == "formatRowNoNewline")
+        if (isFunctionReadingArgumentNames(node.function_base->getName()))
             return true;
 
         const auto * capture = typeid_cast<const FunctionCapture *>(node.function_base.get());
@@ -397,12 +422,19 @@ static MatchedTrees::Matches matchTreesImpl(
                                     /// are compared instead of the spellings. The names of the types are compared because
                                     /// `equals` does not look at everything a type has, such as the time zone.
                                     const bool is_cast_to_same_type = (func_name == "CAST" || func_name == "_CAST") && num_children == 2
-                                        && parent->result_type->getName() == frame.node->result_type->getName();
+                                        && parent->result_type->getName() == frame.node->result_type->getName()
+                                        && castDoesNotDependOnSettings(frame.node->children[0]->result_type, frame.node->result_type);
+
+                                    /// The arguments of such a function have to be spelled the same way, because their names
+                                    /// are a part of the result.
+                                    const bool compare_argument_names = isFunctionReadingArgumentNames(func_name);
 
                                     bool all_children_matched = true;
                                     for (size_t i = 0; all_children_matched && i < num_children; ++i)
                                     {
-                                        if (frame.mapped_children[i] == nullptr)
+                                        if (compare_argument_names && children[i]->result_name != frame.node->children[i]->result_name)
+                                            all_children_matched = false;
+                                        else if (frame.mapped_children[i] == nullptr)
                                         {
                                             const auto * inner_col = children[i]->column.get();
                                             const auto * outer_col = frame.node->children[i]->column.get();

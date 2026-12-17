@@ -1,0 +1,79 @@
+-- A key of a projection is computed with the settings of the `INSERT`, and the query is analyzed with its own settings.
+-- A query must not take a key that depends on these settings for another expression than the key itself.
+
+SET enable_parallel_replicas = 0;
+SET optimize_use_projections = 1, optimize_use_implicit_projections = 0;
+
+-- A key that takes the day in the time zone of the session cannot serve another function of the day in a query that sets
+-- the time zone of its session.
+SET session_timezone = 'UTC';
+
+DROP TABLE IF EXISTS tab;
+CREATE TABLE tab
+(
+    t DateTime,
+    PROJECTION p (SELECT toStartOfDay(t), count() GROUP BY toStartOfDay(t))
+)
+ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO tab VALUES ('2024-03-01 01:00:00'), ('2024-03-01 12:00:00');
+
+SET session_timezone = 'America/New_York';
+
+SELECT toDate(t, 'America/New_York') AS d, count() FROM tab GROUP BY d ORDER BY d SETTINGS optimize_use_projection_day_keys = 0;
+SELECT toDate(t, 'America/New_York') AS d, count() FROM tab GROUP BY d ORDER BY d SETTINGS optimize_use_projection_day_keys = 1;
+SELECT count() FROM tab WHERE t >= '2024-03-01 00:00:00' SETTINGS optimize_use_projection_day_keys = 1;
+
+DROP TABLE tab;
+
+-- A key with the time zone in its type can.
+SET session_timezone = 'UTC';
+
+CREATE TABLE tab
+(
+    t DateTime('UTC'),
+    PROJECTION p (SELECT toStartOfDay(t), count() GROUP BY toStartOfDay(t))
+)
+ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO tab VALUES ('2024-03-01 01:00:00'), ('2024-03-01 12:00:00');
+
+SET session_timezone = 'America/New_York';
+
+SELECT toDate(t) AS d, count() FROM tab GROUP BY d ORDER BY d SETTINGS force_optimize_projection_name = 'p';
+
+DROP TABLE tab;
+
+SET session_timezone = 'UTC';
+
+-- A cast of a `String` depends on `cast_string_to_date_time_mode`, so another spelling of it is another expression.
+SET cast_string_to_date_time_mode = 'best_effort';
+
+CREATE TABLE tab (s String) ENGINE = MergeTree ORDER BY CAST(s AS DateTime);
+INSERT INTO tab SELECT formatDateTime(arrayJoin([toDate('2024-03-04'), toDate('2024-04-03')]), '%d/%m/%Y 00:00:00');
+
+SET cast_string_to_date_time_mode = 'best_effort_us';
+
+SELECT CAST(s AS DATETIME) AS d FROM tab ORDER BY d LIMIT 1 SETTINGS optimize_read_in_order = 0;
+SELECT CAST(s AS DATETIME) AS d FROM tab ORDER BY d LIMIT 1 SETTINGS optimize_read_in_order = 1;
+
+DROP TABLE tab;
+
+SET cast_string_to_date_time_mode = DEFAULT;
+
+-- `formatRowNoNewline` writes the names of its arguments, so they are a part of its result.
+CREATE TABLE tab
+(
+    t DateTime('UTC'),
+    PROJECTION p
+    (
+        SELECT formatRowNoNewline('JSONEachRow', CAST(t AS DATE)), count()
+        GROUP BY formatRowNoNewline('JSONEachRow', CAST(t AS DATE))
+    )
+)
+ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO tab VALUES ('2024-03-01 01:00:00');
+
+SELECT formatRowNoNewline('JSONEachRow', CAST(t AS Date)) AS r, count() FROM tab GROUP BY r SETTINGS optimize_use_projections = 0;
+SELECT formatRowNoNewline('JSONEachRow', CAST(t AS Date)) AS r, count() FROM tab GROUP BY r SETTINGS optimize_use_projections = 1;
+SELECT formatRowNoNewline('JSONEachRow', CAST(t AS DATE)) AS r, count() FROM tab GROUP BY r SETTINGS force_optimize_projection_name = 'p';
+
+DROP TABLE tab;

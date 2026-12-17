@@ -10,8 +10,8 @@ SET optimize_read_in_order = 1, optimize_aggregation_in_order = 1;
 
 DROP TABLE IF EXISTS tab;
 
-CREATE TABLE tab (t DateTime64(3, 'UTC'), x UInt64) ENGINE = MergeTree ORDER BY CAST(t AS DATE);
-INSERT INTO tab SELECT toDateTime64('2024-01-01 00:00:00', 3, 'UTC') + number * 3600, number FROM numbers(3000);
+CREATE TABLE tab (t DateTime('UTC'), x UInt64) ENGINE = MergeTree ORDER BY CAST(t AS DATE);
+INSERT INTO tab SELECT toDateTime('2024-01-01 00:00:00', 'UTC') + number * 3600, number FROM numbers(3000);
 
 SELECT 'ORDER BY CAST(t AS DATE)', countIf(explain LIKE '%Read type: InOrder%') FROM (EXPLAIN actions = 1 SELECT x FROM tab ORDER BY CAST(t AS DATE) LIMIT 5);
 SELECT 'ORDER BY CAST(t AS Date)', countIf(explain LIKE '%Read type: InOrder%') FROM (EXPLAIN actions = 1 SELECT x FROM tab ORDER BY CAST(t AS Date) LIMIT 5);
