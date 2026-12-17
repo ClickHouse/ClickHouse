@@ -56,6 +56,22 @@ SELECT count() FROM t_read;
 DROP TABLE t_read;
 "
 
+echo '-- change data feed'
+cp -r "$CUR_DIR/data_delta_lake/kernel_data/cdf-table-with-cdc-and-dvs" "$DIR/cdf"
+(cd "$DIR/cdf" && find . -type f -printf '%P\n') | while read -r file; do
+    echo "INSERT INTO FUNCTION s3('$S3/cdf/$file', 'test', 'testtest', 'RawBLOB') SELECT * FROM file('$DIR/cdf/$file', 'RawBLOB');"
+done | $CLICKHOUSE_CLIENT -m
+
+function cdf()
+{
+    echo "SELECT id, comment, _change_type, _commit_version FROM deltaLake('$S3/cdf/', 'test', 'testtest', SETTINGS delta_lake_read_through_object_storage = $1)"
+}
+
+$CLICKHOUSE_CLIENT -m -q "
+SELECT _change_type, count(), sum(id) FROM ($(cdf 1)) GROUP BY _change_type ORDER BY _change_type SETTINGS delta_lake_snapshot_start_version = 0;
+SELECT (SELECT groupArray(tuple(*)) FROM ($(cdf 1) ORDER BY ALL)) = (SELECT groupArray(tuple(*)) FROM ($(cdf 0) ORDER BY ALL)) SETTINGS delta_lake_snapshot_start_version = 0;
+"
+
 echo '-- missing table'
 $CLICKHOUSE_CLIENT -q "SELECT count() FROM deltaLakeLocal('$DIR/missing', $SETTINGS)" 2>&1 | grep -o -m1 "DELTA_KERNEL_ERROR\|FILE_DOESNT_EXIST\|BAD_ARGUMENTS\|CANNOT_EXTRACT_TABLE_STRUCTURE" | head -1
 

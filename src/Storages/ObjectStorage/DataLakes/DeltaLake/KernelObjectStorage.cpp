@@ -18,6 +18,8 @@
 #include <Common/ThreadGroupSwitcher.h>
 #include <Common/ThreadStatus.h>
 #include <Common/Exception.h>
+#include <Common/StringUtils.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/isValidUTF8.h>
 
 #include <delta_kernel_ffi.hpp>
@@ -27,6 +29,7 @@
 #include <algorithm>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <ranges>
 
 
@@ -48,6 +51,17 @@ namespace DB::ErrorCodes
 namespace DeltaLake
 {
 
+struct ObjectMetadataCache
+{
+    std::mutex mutex;
+    DB::UnorderedMapWithMemoryTracking<std::string, DB::ObjectMetadata> metadata_by_key TSA_GUARDED_BY(mutex);
+};
+
+ObjectMetadataCachePtr createObjectMetadataCache()
+{
+    return std::make_shared<ObjectMetadataCache>();
+}
+
 namespace
 {
 
@@ -61,8 +75,42 @@ struct ObjectStorageContext
     DB::ReadSettings read_settings;
     DB::FileCachePtr cache;
     std::shared_ptr<DB::FilesystemCacheLog> cache_log;
-    DB::ThreadGroupPtr thread_group;
+    std::weak_ptr<DB::ThreadGroup> thread_group;
+    ObjectMetadataCachePtr metadata_cache;
     bool validate_etag_on_read = false;
+
+    [[nodiscard]] bool isImmutable(std::string_view key) const
+    {
+        if (!key.starts_with(table_key))
+            return false;
+        const auto name = key.substr(table_key.size());
+        constexpr std::string_view log_directory = "_delta_log/";
+        return name.starts_with(log_directory) && name.size() > log_directory.size() && isNumericASCII(name[log_directory.size()])
+            && name.find('/', log_directory.size()) == std::string_view::npos;
+    }
+
+    void remember(const std::string & key, const DB::ObjectMetadata & metadata) const
+    {
+        if (!isImmutable(key))
+            return;
+        std::lock_guard lock(metadata_cache->mutex);
+        metadata_cache->metadata_by_key.try_emplace(key, metadata);
+    }
+
+    [[nodiscard]] DB::ObjectMetadata getObjectMetadata(const std::string & key) const
+    {
+        if (isImmutable(key))
+        {
+            std::lock_guard lock(metadata_cache->mutex);
+            if (auto it = metadata_cache->metadata_by_key.find(key); it != metadata_cache->metadata_by_key.end())
+                return it->second;
+        }
+        auto metadata = object_storage->tryGetObjectMetadata(key, /* with_tags */ false);
+        if (!metadata)
+            throw DB::Exception(DB::ErrorCodes::FILE_DOESNT_EXIST, "The object `{}` does not exist", key);
+        remember(key, *metadata);
+        return std::move(*metadata);
+    }
 
     [[nodiscard]] std::unique_ptr<DB::ReadBufferFromFileBase> open(const std::string & key, const DB::ObjectMetadata & metadata) const
     {
@@ -184,7 +232,7 @@ void runCallback(void * context, ::EngineExecResult<T> * out, F && f)
         std::optional<DB::ThreadStatus> thread_status;
         if (!DB::hasThreadStatus())
             thread_status.emplace();
-        DB::ThreadGroupSwitcher switcher(storage.thread_group, DB::ThreadName::UNKNOWN, /* allow_existing_group */ true);
+        DB::ThreadGroupSwitcher switcher(storage.thread_group.lock(), DB::ThreadName::UNKNOWN, /* allow_existing_group */ true);
         T result = f(storage);
         out->tag = ::EngineExecResult<T>::Tag::Success;
         out->success._0 = result;
@@ -206,16 +254,14 @@ void runCallback(void * context, ::EngineExecResult<T> * out, F && f)
     const Sink<::ExternalPushBytesFn, ::KernelBytesSlice> & emit)
 {
     const auto key = storage.toKey(path);
-    auto metadata = storage.object_storage->tryGetObjectMetadata(key, /* with_tags */ false);
-    if (!metadata)
-        throw DB::Exception(DB::ErrorCodes::FILE_DOESNT_EXIST, "The object `{}` does not exist", key);
+    const auto metadata = storage.getObjectMetadata(key);
 
-    const uint64_t size = metadata->size_bytes;
+    const uint64_t size = metadata.size_bytes;
     const uint64_t begin = std::min(offset, size);
     const uint64_t end = size - begin < length ? size : begin + length;
     if (begin < end)
     {
-        auto in = storage.open(key, *metadata);
+        auto in = storage.open(key, metadata);
         if (begin != 0)
             in->seek(begin, SEEK_SET);
         in->setReadUntilPosition(end);
@@ -233,7 +279,7 @@ void runCallback(void * context, ::EngineExecResult<T> * out, F && f)
                 "Read {} bytes instead of {} of the object `{}` from offset {}", end - begin - remaining, end - begin, key, begin);
     }
 
-    return ::ExternalObjectMeta{.size = size, .last_modified_ms = toMilliseconds(*metadata)};
+    return ::ExternalObjectMeta{.size = size, .last_modified_ms = toMilliseconds(metadata)};
 }
 
 bool listObjectsImpl(
@@ -259,6 +305,7 @@ bool listObjectsImpl(
             const auto & metadata = object->metadata.has_value()
                 ? *object->metadata
                 : storage.object_storage->getObjectMetadata(object->relative_path, /* with_tags */ false);
+            storage.remember(object->relative_path, metadata);
             paths.push_back(storage.toPath(object->relative_path));
             objects.push_back(::ExternalObject{
                 .path = KernelUtils::toDeltaString(paths.back()),
@@ -309,7 +356,8 @@ void freeContext(void * context)
     ::ExclusiveEngineBuilder * builder,
     DB::ObjectStoragePtr object_storage,
     const std::string & table_location,
-    const std::string & table_directory_key)
+    const std::string & table_directory_key,
+    ObjectMetadataCachePtr metadata_cache)
 {
     KernelPointerWrapper<::ExclusiveEngineBuilder, ::free_engine_builder> guard(builder);
 
@@ -331,6 +379,7 @@ void freeContext(void * context)
         .cache = {},
         .cache_log = {},
         .thread_group = DB::CurrentThread::getGroup(),
+        .metadata_cache = std::move(metadata_cache),
     });
     const size_t common_suffix = commonSuffixOfSegments(context->table_path, context->table_key);
     context->root_path = context->table_path.substr(0, context->table_path.size() - common_suffix);

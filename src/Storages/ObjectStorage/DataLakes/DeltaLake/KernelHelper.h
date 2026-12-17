@@ -5,6 +5,7 @@
 #include <Core/Types.h>
 #include <Interpreters/Context_fwd.h>
 #include <Storages/ObjectStorage/StorageObjectStorage.h>
+#include <Storages/ObjectStorage/DataLakes/DeltaLake/KernelObjectStorage.h>
 
 #include <string>
 #include <utility>
@@ -49,9 +50,11 @@ public:
     /// with object storage layer.
     [[nodiscard]] virtual ::ExclusiveEngineBuilder * createBuilder() const = 0;
 
-    [[nodiscard]] ::ExclusiveEngineBuilder * createReadBuilder() const;
+    [[nodiscard]] ::ExclusiveEngineBuilder * createReadBuilder(ObjectMetadataCachePtr metadata_cache = {}) const;
 
     void readThroughObjectStorage(DB::ObjectStoragePtr object_storage) { read_object_storage = std::move(object_storage); }
+
+    [[nodiscard]] bool readsThroughObjectStorage() const { return read_object_storage != nullptr; }
 
     /// Make the table location ready for a brand-new table; the local helper creates the root directory, object stores (S3/Azure) default to a no-op.
     virtual void prepareForTableCreation() const {}

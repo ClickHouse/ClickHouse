@@ -12,5 +12,11 @@
 3
 -- table
 4
+-- change data feed
+delete	13	68
+insert	18	93
+update_postimage	6	28
+update_preimage	6	28
+1
 -- missing table
 DELTA_KERNEL_ERROR

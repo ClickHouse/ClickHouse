@@ -106,12 +106,17 @@ std::string escapeForKernelUrl(std::string path)
 
 }
 
-::ExclusiveEngineBuilder * IKernelHelper::createReadBuilder() const
+::ExclusiveEngineBuilder * IKernelHelper::createReadBuilder(ObjectMetadataCachePtr metadata_cache) const
 {
     auto * builder = createBuilder();
     if (!read_object_storage)
         return builder;
-    return builderWithObjectStorage(builder, read_object_storage, getTableLocation(), getTableDirectoryKey());
+    return builderWithObjectStorage(
+        builder,
+        read_object_storage,
+        getTableLocation(),
+        getTableDirectoryKey(),
+        metadata_cache ? std::move(metadata_cache) : createObjectMetadataCache());
 }
 
 std::string IKernelHelper::resolveDataFilePath(const std::string & path, const DB::ContextPtr &) const
