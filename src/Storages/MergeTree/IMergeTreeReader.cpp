@@ -891,23 +891,23 @@ IMergeTreeReader::ColumnAndSerializationInPart IMergeTreeReader::getColumnAndSer
     {
         /// A column `a.x` requested as the subcolumn `x` of a `Nested` column `a` is missing from a part that has another
         /// kind of column `a`, such as a `JSON` column. The streams of the `Nested` column, like its shared sizes `a.size0`,
-        /// must not be looked up in that column, so the column is read as the missing column `a.x` in its own right.
+        /// must not be looked up in that column, and neither is a default frozen for it. The column is read as the missing
+        /// column `a.x` in its own right, unless the part records a frozen default for the column `a.x` (see below).
+        bool parent_is_other_column = false;
         if (requested_as_nested && !name_pair.second.empty())
         {
             auto parent_in_part = part_columns.tryGetPhysical(name_pair.first);
-            if (parent_in_part && !isNested(parent_in_part->type))
-            {
-                NameAndTypePair missed_column{Nested::concatenateName(name_pair.first, name_pair.second), required_column.type};
-                return {missed_column, IDataType::getSerialization(missed_column)};
-            }
+            parent_is_other_column = parent_in_part && !isNested(parent_in_part->type);
         }
 
         /// A subcolumn the frozen type lacks is extracted from the converted parent, see `injectRequiredColumnsRecursively`.
         String frozen_name = name_pair.first;
         String frozen_subcolumn_name = name_pair.second;
         String frozen_leaf_name;
-        auto frozen_default = tryGetFrozenColumnDefault(
-            infos, alter_conversions.get(), frozen_name, share_nested_offsets, /*with_pending_freezes=*/ !is_projection_part);
+        std::optional<SerializationInfoByName::MissingColumnInfo> frozen_default;
+        if (!parent_is_other_column)
+            frozen_default = tryGetFrozenColumnDefault(
+                infos, alter_conversions.get(), frozen_name, share_nested_offsets, /*with_pending_freezes=*/ !is_projection_part);
 
         DataTypePtr frozen_type = frozen_default ? DataTypeFactory::instance().get(frozen_default->type_name) : nullptr;
 
@@ -974,6 +974,12 @@ IMergeTreeReader::ColumnAndSerializationInPart IMergeTreeReader::getColumnAndSer
             DataTypePtr requested_frozen_type = frozen_subcolumn_name.empty() ? frozen_type : frozen_type->getSubcolumnType(frozen_subcolumn_name);
             NameAndTypePair frozen_column{frozen_name, frozen_subcolumn_name, frozen_type, requested_frozen_type};
             return {frozen_column, IDataType::getSerialization(frozen_column), true, frozen_default->default_expression, frozen_default_row, frozen_leaf_name};
+        }
+
+        if (parent_is_other_column)
+        {
+            NameAndTypePair missed_column{Nested::concatenateName(name_pair.first, name_pair.second), required_column.type};
+            return {missed_column, IDataType::getSerialization(missed_column)};
         }
 
         if (!column_in_part)
