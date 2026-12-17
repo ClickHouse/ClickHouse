@@ -26,6 +26,7 @@
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <Common/CurrentThread.h>
 #include <Common/JSONBuilder.h>
+#include <Core/ProtocolDefines.h>
 #include <Core/Settings.h>
 #include <Interpreters/Context.h>
 
@@ -832,9 +833,10 @@ QueryPlanStepPtr FilterStep::clone() const
 void registerFilterStep(QueryPlanStepRegistry & registry);
 void registerFilterStep(QueryPlanStepRegistry & registry)
 {
-    /// Version 1 may carry the query condition cache key. It is tied to plan version 23, the release after 26.12:
-    /// 26.12 is at 22 and knows only version 0.
-    registry.registerStep("Filter", FilterStep::deserialize, QueryPlanStepRegistry::StepVersions{{0, 0}, {1, 23}});
+    /// Version 1 may carry the query condition cache key. 26.12 is at plan version 23 and knows only version 0.
+    const QueryPlanStepRegistry::StepVersions versions{
+        {0, 0}, {1, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_FILTER_QUERY_CONDITION_CACHE_KEY}};
+    registry.registerStep("Filter", FilterStep::deserialize, versions);
 }
 
 }
