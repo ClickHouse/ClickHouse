@@ -294,9 +294,9 @@ PrometheusHistogramsBlockBuilder::PrometheusHistogramsBlockBuilder(const Storage
 
 PrometheusHistogramsBlockBuilder::~PrometheusHistogramsBlockBuilder() = default;
 
-void PrometheusHistogramsBlockBuilder::add(const prometheus::TimeSeries & time_series)
+void PrometheusHistogramsBlockBuilder::add(const google::protobuf::RepeatedPtrField<prometheus::Histogram> & histograms)
 {
-    for (const auto & histogram : time_series.histograms())
+    for (const auto & histogram : histograms)
         appendHistogram(histogram, state->samples);
     state->offsets->getData().push_back(state->samples.view.size());
 }

@@ -30,6 +30,9 @@
 #include <Storages/TimeSeries/checkTimeSeriesVersion.h>
 #include <Storages/TimeSeries/splitTimeSeriesType.h>
 
+#include <google/protobuf/io/coded_stream.h>
+#include <google/protobuf/wire_format_lite.h>
+
 #include <chrono>
 #include <exception>
 #include <optional>
@@ -79,7 +82,7 @@ std::string_view metricTypeToString(prometheus::MetricMetadata::MetricType metri
 }
 
 /// Builds the outer columns `metric_name`, `tags` and the samples of a TimeSeries table from the time series of a request
-/// selected for writing, added one by one: one row per time series, then the rows of the metadata (see `finish`).
+/// selected for writing, read one by one: one row per time series, then the rows of the metadata (see `finish`).
 class TimeSeriesBlockBuilder
 {
 public:
@@ -103,40 +106,57 @@ public:
         values = value_type->createColumn();
     }
 
-    /// The number of time series added.
-    [[nodiscard]] size_t size() const { return metric_name_column->size(); }
+    /// The number of rows of time series.
+    [[nodiscard]] size_t size() const { return tags_offsets->size(); }
 
-    void add(const prometheus::TimeSeries & element)
+    /// Adds a label of the time series being read.
+    void addLabel(std::string_view name, std::string_view value)
     {
-        std::string_view metric_name;
-        bool has_metric_name = false;
-        for (const auto & label : element.labels())
+        if (!has_metric_name && name == TimeSeriesTagNames::MetricName && !value.empty())
         {
-            if (!has_metric_name && label.name() == TimeSeriesTagNames::MetricName && !label.value().empty())
-            {
-                metric_name = label.value();
-                has_metric_name = true;
-            }
-            else
-            {
-                tags_names->insertData(label.name().data(), label.name().size());
-                tags_values->insertData(label.value().data(), label.value().size());
-            }
+            metric_name_column->insertData(value.data(), value.size());
+            has_metric_name = true;
         }
-        if (metric_name.empty())
+        else
+        {
+            tags_names->insertData(name.data(), name.size());
+            tags_values->insertData(value.data(), value.size());
+        }
+    }
+
+    /// Adds a sample of the time series being read.
+    void addSample(Int64 timestamp_ms, Float64 value)
+    {
+        insertMillisecondsAsTimeSeriesTimestamp(timestamp_ms, *timestamps);
+        values->insert(value);
+    }
+
+    /// Ends the row of the time series being read.
+    void finishRow()
+    {
+        if (!has_metric_name)
             throw Exception(
                 ErrorCodes::ILLEGAL_TIME_SERIES_TAGS,
                 "Metric name is missing: a time series has no `{}` label with a non-empty value",
                 TimeSeriesTagNames::MetricName);
-        metric_name_column->insertData(metric_name.data(), metric_name.size());
+        has_metric_name = false;
         tags_offsets->insert(tags_names->size());
-
-        for (const auto & sample : element.samples())
-        {
-            insertMillisecondsAsTimeSeriesTimestamp(sample.timestamp(), *timestamps);
-            values->insert(sample.value());
-        }
         time_series_offsets->insert(timestamps->size());
+    }
+
+    /// Removes the labels of the time series being read, which gets no row. Such a series has no samples.
+    void discardRow()
+    {
+        if (has_metric_name)
+            metric_name_column->popBack(1);
+        has_metric_name = false;
+        const auto & offsets = tags_offsets->getData();
+        if (const size_t num_tags = tags_names->size() - (offsets.empty() ? 0 : offsets.back()))
+        {
+            tags_names->popBack(num_tags);
+            tags_values->popBack(num_tags);
+        }
+        chassert(timestamps->size() == (time_series_offsets->empty() ? 0 : time_series_offsets->getData().back()));
     }
 
     /// Returns the columns with `num_metadata_rows` rows without a time series after the added ones.
@@ -180,6 +200,9 @@ private:
     MutableColumnPtr timestamps;
     MutableColumnPtr values;
     ColumnArray::ColumnOffsets::MutablePtr time_series_offsets = ColumnArray::ColumnOffsets::create();
+
+    /// Whether the time series being read has its metric name in `metric_name_column`.
+    bool has_metric_name = false;
 };
 
 Block makeMetricsMetadataBlock(
@@ -234,9 +257,131 @@ void appendBlock(Block & block, Block block_to_append)
 /// get a row of the "tags" table only - a phantom series discoverable through `timeSeriesTags` and the labels API with
 /// nothing to read. That is a series with histograms only when the table stores no histograms (a version before
 /// `TimeSeriesVersion::MIN_WITH_NATIVE_HISTOGRAMS`, see `dropPrometheusHistograms`), or a series sent without any sample.
-bool isTimeSeriesToWrite(const prometheus::TimeSeries & element, bool store_histograms)
+bool isTimeSeriesToWrite(size_t num_samples, size_t num_histograms, bool store_histograms)
 {
-    return element.samples_size() || (store_histograms && element.histograms_size());
+    return num_samples || (store_histograms && num_histograms);
+}
+
+using google::protobuf::io::CodedInputStream;
+using google::protobuf::internal::WireFormatLite;
+
+constexpr UInt32 makeLengthDelimitedTag(int field_number)
+{
+    return WireFormatLite::MakeTag(field_number, WireFormatLite::WIRETYPE_LENGTH_DELIMITED);
+}
+
+/// Other fields are skipped as unknown ones, field number 0 and an end-group tag are errors.
+bool skipUnknownField(CodedInputStream & input, UInt32 tag)
+{
+    return WireFormatLite::GetTagFieldNumber(tag) && WireFormatLite::SkipField(&input, tag);
+}
+
+/// Reads an element of a repeated message field with `read_fields`, which reads the fields up to the end of the element,
+/// as the generated parser does.
+template <typename ReadFields>
+bool readElement(CodedInputStream & input, ReadFields && read_fields)
+{
+    int length = 0;
+    if (!input.ReadVarintSizeAsInt(&length))
+        return false;
+    const auto [limit, recursion_budget] = input.IncrementRecursionDepthAndPushLimit(length);
+    if (recursion_budget < 0 || !read_fields())
+        return false;
+    /// False if the element ended on a zero or an end-group tag.
+    return input.DecrementRecursionDepthAndPopLimit(limit);
+}
+
+/// Parses an element of a repeated message field into `message`.
+bool parseElement(CodedInputStream & input, google::protobuf::MessageLite & message)
+{
+    message.Clear();
+    return readElement(input, [&]
+    {
+        /// The end of the element stops `MergePartialFromCodedStream` at a field boundary too, so the bytes left are checked.
+        return message.MergePartialFromCodedStream(&input) && input.BytesUntilLimit() == 0;
+    });
+}
+
+/// Reads a string field of a message held in memory as a view of its bytes, checking UTF-8 as the generated parser does.
+bool readStringField(CodedInputStream & input, std::string_view & value, const char * field_name)
+{
+    int length = 0;
+    if (!input.ReadVarintSizeAsInt(&length))
+        return false;
+    const void * data = nullptr;
+    int size = 0;
+    input.GetDirectBufferPointerInline(&data, &size);
+    if (length > size)
+        return false;
+    value = {static_cast<const char *>(data), static_cast<size_t>(length)};
+    return input.Skip(length) && WireFormatLite::VerifyUtf8String(value.data(), length, WireFormatLite::PARSE, field_name);
+}
+
+/// Reads an element of the field `labels` of a time series. `name` and `value` point into the buffer of `input`,
+/// or into `buffer` if the element doesn't fit in the buffer, and stay valid until `input` is read further.
+bool readLabel(CodedInputStream & input, String & buffer, std::string_view & name, std::string_view & value)
+{
+    int length = 0;
+    if (!input.ReadVarintSizeAsInt(&length))
+        return false;
+    const void * data = nullptr;
+    int size = 0;
+    std::string_view element;
+    /// `Skip` within the buffer doesn't read further, so `element` stays valid.
+    if (input.GetDirectBufferPointer(&data, &size) && size >= length && input.Skip(length))
+        element = {static_cast<const char *>(data), static_cast<size_t>(length)};
+    else if (input.ReadString(&buffer, length))
+        element = buffer;
+    else
+        return false;
+
+    CodedInputStream label_input{reinterpret_cast<const uint8_t *>(element.data()), length};
+    name = {};
+    value = {};
+    while (const UInt32 tag = label_input.ReadTag())
+    {
+        if (tag == makeLengthDelimitedTag(prometheus::Label::kNameFieldNumber))
+        {
+            if (!readStringField(label_input, name, "prometheus.Label.name"))
+                return false;
+        }
+        else if (tag == makeLengthDelimitedTag(prometheus::Label::kValueFieldNumber))
+        {
+            if (!readStringField(label_input, value, "prometheus.Label.value"))
+                return false;
+        }
+        else if (!skipUnknownField(label_input, tag))
+            return false;
+    }
+    return label_input.ConsumedEntireMessage();
+}
+
+/// Reads an element of the field `samples` of a time series.
+bool readSample(CodedInputStream & input, Int64 & timestamp_ms, Float64 & value)
+{
+    timestamp_ms = 0;
+    value = 0;
+    return readElement(input, [&]
+    {
+        constexpr UInt32 value_tag = WireFormatLite::MakeTag(prometheus::Sample::kValueFieldNumber, WireFormatLite::WIRETYPE_FIXED64);
+        constexpr UInt32 timestamp_tag = WireFormatLite::MakeTag(prometheus::Sample::kTimestampFieldNumber, WireFormatLite::WIRETYPE_VARINT);
+        while (const UInt32 tag = input.ReadTag())
+        {
+            if (tag == value_tag)
+            {
+                if (!WireFormatLite::ReadPrimitive<double, WireFormatLite::TYPE_DOUBLE>(&input, &value))
+                    return false;
+            }
+            else if (tag == timestamp_tag)
+            {
+                if (!WireFormatLite::ReadPrimitive<int64_t, WireFormatLite::TYPE_INT64>(&input, &timestamp_ms))
+                    return false;
+            }
+            else if (!skipUnknownField(input, tag))
+                return false;
+        }
+        return true;
+    });
 }
 
 /// Calls `on_accepted` once the block is stored; for an async insert that is when its flush succeeds.
@@ -321,6 +466,85 @@ struct PrometheusRemoteWriteProtocol::Request
             histograms.emplace(*metadata);
     }
 
+    /// Reads an element of the field `timeseries`: its labels and samples go straight into the columns.
+    bool readTimeSeries(CodedInputStream & input)
+    {
+        ++num_time_series;
+        size_t num_samples = 0;
+        series_histograms.Clear();
+        const bool parsed = readElement(input, [&]
+        {
+            std::string_view name;
+            std::string_view value;
+            Int64 timestamp_ms = 0;
+            Float64 sample_value = 0;
+            while (const UInt32 tag = input.ReadTag())
+            {
+                if (tag == makeLengthDelimitedTag(prometheus::TimeSeries::kLabelsFieldNumber))
+                {
+                    if (!readLabel(input, label_buffer, name, value))
+                        return false;
+                    tryAdd([&] { time_series.addLabel(name, value); });
+                }
+                else if (tag == makeLengthDelimitedTag(prometheus::TimeSeries::kSamplesFieldNumber))
+                {
+                    if (!readSample(input, timestamp_ms, sample_value))
+                        return false;
+                    ++num_samples;
+                    tryAdd([&] { time_series.addSample(timestamp_ms, sample_value); });
+                }
+                else if (tag == makeLengthDelimitedTag(prometheus::TimeSeries::kExemplarsFieldNumber))
+                {
+                    /// Exemplars are dropped from every series of the request: Prometheus sends each one in a series of its own
+                    /// without samples, which is not among the selected ones.
+                    if (!parseElement(input, exemplar))
+                        return false;
+                    ++num_exemplars;
+                }
+                else if (tag == makeLengthDelimitedTag(prometheus::TimeSeries::kHistogramsFieldNumber))
+                {
+                    if (!parseElement(input, *series_histograms.Add()))
+                        return false;
+                }
+                else if (!skipUnknownField(input, tag))
+                    return false;
+            }
+            return true;
+        });
+        if (!parsed)
+            return false;
+
+        num_histograms += series_histograms.size();
+        if (isTimeSeriesToWrite(num_samples, series_histograms.size(), store_histograms))
+        {
+            tryAdd([&]
+            {
+                time_series.finishRow();
+                if (histograms)
+                    histograms->add(series_histograms);
+            });
+        }
+        else if (!error)
+            time_series.discardRow();
+        return true;
+    }
+
+    /// Adds to the block unless an earlier time series failed to; keeps the error for `write`.
+    template <typename Add>
+    void tryAdd(Add && add)
+    {
+        if (error)
+            return;
+        try
+        {
+            add();
+        }
+        catch (...)
+        {
+            error = std::current_exception();
+        }
+    }
+
     Block makeBlock()
     {
         const size_t num_time_series_rows = time_series.size();
@@ -340,6 +564,11 @@ struct PrometheusRemoteWriteProtocol::Request
     TimeSeriesBlockBuilder time_series;
     std::optional<PrometheusHistogramsBlockBuilder> histograms;
     google::protobuf::RepeatedPtrField<prometheus::MetricMetadata> metrics_metadata;
+
+    /// Reused for each time series.
+    String label_buffer;
+    prometheus::Exemplar exemplar;
+    google::protobuf::RepeatedPtrField<prometheus::Histogram> series_histograms;
 
     size_t num_time_series = 0;
     size_t num_histograms = 0;
@@ -364,32 +593,26 @@ PrometheusRemoteWriteProtocol::PrometheusRemoteWriteProtocol(
 PrometheusRemoteWriteProtocol::~PrometheusRemoteWriteProtocol() = default;
 
 
-void PrometheusRemoteWriteProtocol::addTimeSeries(const prometheus::TimeSeries & time_series)
+bool PrometheusRemoteWriteProtocol::parse(google::protobuf::io::ZeroCopyInputStream & body)
 {
-    ++request->num_time_series;
-    request->num_histograms += time_series.histograms_size();
-
-    /// Exemplars are dropped from every series of the request: Prometheus sends each one in a series of its own without samples,
-    /// which is not among the selected ones.
-    request->num_exemplars += time_series.exemplars_size();
-
-    if (request->error || !isTimeSeriesToWrite(time_series, request->store_histograms))
-        return;
-    try
+    CodedInputStream input{&body};
+    while (const UInt32 tag = input.ReadTag())
     {
-        request->time_series.add(time_series);
-        if (request->histograms)
-            request->histograms->add(time_series);
+        if (tag == makeLengthDelimitedTag(prometheus::WriteRequest::kTimeseriesFieldNumber))
+        {
+            if (!request->readTimeSeries(input))
+                return false;
+        }
+        else if (tag == makeLengthDelimitedTag(prometheus::WriteRequest::kMetadataFieldNumber))
+        {
+            if (!parseElement(input, *request->metrics_metadata.Add()))
+                return false;
+        }
+        else if (!skipUnknownField(input, tag))
+            return false;
     }
-    catch (...)
-    {
-        request->error = std::current_exception();
-    }
-}
-
-void PrometheusRemoteWriteProtocol::addMetricMetadata(const prometheus::MetricMetadata & metric_metadata)
-{
-    *request->metrics_metadata.Add() = metric_metadata;
+    /// `ReadTag` also returns 0 on a zero tag and a malformed one, which aren't the end of the body.
+    return input.ConsumedEntireMessage();
 }
 
 

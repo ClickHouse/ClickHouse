@@ -29,8 +29,8 @@ public:
     explicit PrometheusHistogramsBlockBuilder(const StorageInMemoryMetadata & metadata);
     ~PrometheusHistogramsBlockBuilder();
 
-    /// Adds the row of a time series.
-    void add(const prometheus::TimeSeries & time_series);
+    /// Adds the row of a time series with its histogram samples.
+    void add(const google::protobuf::RepeatedPtrField<prometheus::Histogram> & histograms);
 
     /// Returns the block, an empty one if the time series have no histogram samples.
     Block finish(size_t num_metadata_rows);
