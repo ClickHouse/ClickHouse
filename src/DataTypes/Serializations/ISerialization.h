@@ -10,6 +10,7 @@
 #include <base/demangle.h>
 #include <Common/typeid_cast.h>
 #include <Common/ThreadPool_fwd.h>
+#include <Common/PODArray_fwd.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Formats/MarkInCompressedFile.h>
 #include <Storages/MergeTree/MergeTreeDataPartType.h>
@@ -540,6 +541,11 @@ public:
     /// Method that is used to serialize value for generic hash calculation of a value in the column.
     /// Note that this method should respect compatibility.
     virtual void serializeForHashCalculation(const IColumn & column, size_t row_num, WriteBuffer & ostr) const;
+
+    /// `serializeForHashCalculation` of the rows from `begin` to `end`, stopping after the row that takes `ostr.count` to
+    /// `max_bytes` or past. Appends `ostr.count` after each row to `row_ends` and returns the row after the last one written.
+    [[nodiscard]] virtual size_t serializeRangeForHashCalculation(
+        const IColumn & column, size_t begin, size_t end, WriteBuffer & ostr, size_t max_bytes, PaddedPODArray<UInt64> & row_ends) const;
 
     /** Text serialization with escaping but without quoting.
       */

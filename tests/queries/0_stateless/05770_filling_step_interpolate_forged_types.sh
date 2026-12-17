@@ -274,7 +274,8 @@ with_lambda("well-formed folded lambda", lambda_node(("e", U8), ("x", U8), U8, c
 # `arrayExists(e -> e, a)` is pushed down below `DISTINCT`, so the plan has to be optimized and executed to show it,
 # and the plan is as good as with any other name of the lambda.
 A = [("a", ARR8)]
-DISTINCT = vu(1) + read_nothing(A) + sb("Distinct") + vu(0) + sb("") + header(A) + vu(0) + vu(1) + sb("a")   # DISTINCT a
+# `Distinct` at step version 2: the columns, then `preserve_input_order` (false) and the limit hint (none).
+DISTINCT = vu(1) + read_nothing(A) + sb("Distinct") + vu(2) + sb("") + header(A) + vu(0) + vu(1) + sb("a") + NUL + vu(0)
 EXISTS = bytes([FUNCTION]) + sb("f") + U8 + vu(2) + vu(1) + vu(0) + NUL + sb("arrayExists")   # of the nodes 1 and 0
 for name in ("lambda", "indexHint"):
     FILTER = [(INPUT, "a", ARR8, ()), lambda_node(("e", U8), ("e", U8), U8, name=name), EXISTS]
