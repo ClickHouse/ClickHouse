@@ -2847,6 +2847,8 @@ public:
 
     static KeeperServer * server(KeeperDispatcher & dispatcher) { return dispatcher.server.get(); }
 
+    static KeeperRequestDispatcher * requestDispatcher(KeeperDispatcher & dispatcher) { return dispatcher.dispatcher.get(); }
+
     static KeeperSpecialResponseRouter router(KeeperDispatcher & dispatcher)
     {
         return [&dispatcher](const KeeperResponseForSession & response)
@@ -3713,10 +3715,11 @@ struct KeeperOverDispatcherHarness
         fixture.dispatcher.reset();
         DispatcherAccessor::setServer(*keeper_dispatcher, std::move(fixture.server));
 
-        auto dispatcher = std::make_unique<DB::KeeperRequestDispatcher>(
-            DispatcherAccessor::server(*keeper_dispatcher), DispatcherAccessor::router(*keeper_dispatcher));
-        request_dispatcher = dispatcher.get();
-        DispatcherAccessor::setDispatcher(*keeper_dispatcher, std::move(dispatcher));
+        DispatcherAccessor::setDispatcher(
+            *keeper_dispatcher,
+            std::make_unique<DB::KeeperRequestDispatcher>(
+                DispatcherAccessor::server(*keeper_dispatcher), DispatcherAccessor::router(*keeper_dispatcher)));
+        request_dispatcher = DispatcherAccessor::requestDispatcher(*keeper_dispatcher);
     }
 
     /// Without a context, the destructor of `KeeperDispatcher` skips the raft shutdown that this
