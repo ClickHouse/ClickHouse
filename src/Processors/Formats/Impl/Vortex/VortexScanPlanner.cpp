@@ -19,7 +19,7 @@
 
 #include <Common/UnorderedSetWithMemoryTracking.h>
 
-#include <boost/algorithm/string/predicate.hpp>
+#include <Common/StringUtils.h>
 
 #include <vortex_ffi.h>
 
@@ -141,7 +141,7 @@ VortexScanPlan planVortexScan(
     auto add_column_name = [&](const std::string & name)
     {
         for (const auto & field : file_schema.fields)
-            if ((case_insensitive ? boost::iequals(field.name, name) : field.name == name) && added_column_names.emplace(field.name).second)
+            if ((case_insensitive ? equalsCaseInsensitive(field.name, name) : field.name == name) && added_column_names.emplace(field.name).second)
                 plan.column_names.push_back(field.name);
     };
     for (const auto & column : header)
