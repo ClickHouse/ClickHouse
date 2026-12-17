@@ -310,6 +310,10 @@ static bool hasSubqueryOrInOverTable(const IAST & ast)
 /// compute another value. Such columns are renamed to unique names in the query tree before the actions
 /// are built, and their inputs get the original names back afterwards (`restoreRenamedInputs`).
 ///
+/// A lambda argument may have the name of an action as well, e.g. `x -> x + (a + 1)` with the argument
+/// named `plus(a, 1_UInt8)`. Then `PlannerActionsVisitor` would take the computed `a + 1` for the argument
+/// in the body of the lambda. Such arguments are renamed to unique names, which are internal to the lambda.
+///
 /// The traversal follows what `PlannerActionsVisitor` names: it does not enter subqueries, tables, the
 /// set of `IN`, or the arguments of `exists`, which have their own scopes.
 class RenameColumnsCollidingWithActionNames
@@ -334,8 +338,8 @@ public:
         /// be the name of another column, which did not collide before: e.g. `modulo(a, 2_UInt8)` renamed to
         /// `__analyze_expression_column_0` makes `plus(modulo(a, 2_UInt8), 1_UInt8)` the action
         /// `plus(__analyze_expression_column_0, 1_UInt8)`, which may be a column as well. So the names are
-        /// collected again after every replacement, until no column has the name of an action. Every round
-        /// renames at least one more column of the expression, and a unique name is never an action name
+        /// collected again after every replacement, until no column or lambda argument has the name of
+        /// an action. Every round renames at least one more column or lambda argument of the expression, and a unique name is never an action name
         /// (the name of a function has parentheses, the name of a constant has the suffix of its type, the name
         /// of a lambda has an arrow), so the loop ends.
         while (true)
@@ -343,6 +347,7 @@ public:
             action_names.clear();
             column_names.clear();
             lambda_argument_names.clear();
+            lambda_nodes.clear();
             node_to_name.clear();
             visited.clear();
             collect(expression_list);
@@ -366,8 +371,14 @@ public:
                 new_renamed_columns.emplace(column_name, std::move(unique_name));
             }
 
+            bool renamed_lambda_arguments = renameLambdaArgumentsCollidingWithActionNames(taken_names, next_unique_name_index);
+
             if (new_renamed_columns.empty())
+            {
+                if (renamed_lambda_arguments)
+                    continue;
                 break;
+            }
 
             replaced.clear();
             replace(expression_list, new_renamed_columns);
@@ -461,6 +472,8 @@ private:
             /// of them would be taken for the argument instead of being captured.
             for (const auto & argument_name : lambda_node->getArguments().getNames())
                 lambda_argument_names.insert(argument_name);
+
+            lambda_nodes.push_back(node);
         }
 
         forEachExpressionChild(node, [this](QueryTreeNodePtr & child) { collect(child); });
@@ -483,6 +496,74 @@ private:
         forEachExpressionChild(node, [&](QueryTreeNodePtr & child) { replace(child, renamed_columns); });
     }
 
+    /// Rename the arguments of the lambdas that have the name of an action. Returns whether any was renamed.
+    bool renameLambdaArgumentsCollidingWithActionNames(NameSet & taken_names, size_t & next_unique_name_index)
+    {
+        bool renamed_any = false;
+        for (const auto & lambda : lambda_nodes)
+        {
+            auto & lambda_node = lambda->as<LambdaNode &>();
+            auto old_arguments = lambda_node.getArgumentsTyped();
+            Names new_argument_names = old_arguments->getNames();
+
+            UnorderedMapWithMemoryTracking<String, String> renamed_arguments;
+            for (auto & argument_name : new_argument_names)
+            {
+                if (!action_names.contains(argument_name))
+                    continue;
+
+                String unique_name;
+                do
+                    unique_name = fmt::format("__analyze_expression_lambda_argument_{}", next_unique_name_index++);
+                while (taken_names.contains(unique_name));
+
+                taken_names.insert(unique_name);
+                renamed_arguments.emplace(argument_name, unique_name);
+                argument_name = std::move(unique_name);
+            }
+
+            if (renamed_arguments.empty())
+                continue;
+
+            auto new_arguments = std::make_shared<LambdaArgumentsNode>(std::move(new_argument_names));
+            new_arguments->resolve(old_arguments->getTypes());
+            lambda_node.getChildren()[0] = new_arguments;
+
+            replaced.clear();
+            replaceLambdaArguments(lambda_node.getExpression(), *old_arguments, new_arguments, renamed_arguments);
+            renamed_any = true;
+        }
+
+        return renamed_any;
+    }
+
+    /// Replace the references to the renamed arguments of a lambda in its body, including in nested lambdas.
+    void replaceLambdaArguments(
+        QueryTreeNodePtr & node,
+        const LambdaArgumentsNode & old_arguments,
+        const LambdaArgumentsNodePtr & new_arguments,
+        const UnorderedMapWithMemoryTracking<String, String> & renamed_arguments)
+    {
+        checkStackSize();
+
+        if (const auto * column_node = node->as<ColumnNode>())
+        {
+            if (column_node->getColumnSourceOrNull().get() == &old_arguments)
+            {
+                if (auto it = renamed_arguments.find(column_node->getColumnName()); it != renamed_arguments.end())
+                    node = std::make_shared<ColumnNode>(
+                        NameAndTypePair{it->second, column_node->getColumnType()}, TableExpressionNodeWeakPtr(new_arguments));
+            }
+            return;
+        }
+
+        if (!replaced.insert(node.get()).second)
+            return;
+
+        forEachExpressionChild(
+            node, [&](QueryTreeNodePtr & child) { replaceLambdaArguments(child, old_arguments, new_arguments, renamed_arguments); });
+    }
+
     const PlannerContext & planner_context;
     const NamesAndTypesList & available_columns;
     QueryTreeNodeToName node_to_name;
@@ -490,6 +571,8 @@ private:
     NameSet column_names;
     /// The names of the arguments of the lambdas of the expression.
     NameSet lambda_argument_names;
+    /// The lambdas of the expression.
+    QueryTreeNodes lambda_nodes;
     UnorderedSetWithMemoryTracking<const IQueryTreeNode *> visited;
     UnorderedSetWithMemoryTracking<const IQueryTreeNode *> replaced;
     /// The unique name of a renamed column -> its original name.
