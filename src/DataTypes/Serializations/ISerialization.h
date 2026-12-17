@@ -10,6 +10,7 @@
 #include <base/demangle.h>
 #include <Common/typeid_cast.h>
 #include <Common/ThreadPool_fwd.h>
+#include <Common/PODArray_fwd.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Formats/MarkInCompressedFile.h>
 #include <Storages/MergeTree/MergeTreeDataPartType.h>
@@ -533,6 +534,11 @@ public:
     /// Note that this method should respect compatibility.
     virtual void serializeForHashCalculation(const IColumn & column, size_t row_num, WriteBuffer & ostr) const;
 
+    /// `serializeForHashCalculation` of the rows from `begin` to `end`, stopping after the row that takes `ostr.count` to
+    /// `max_bytes` or past. Appends `ostr.count` after each row to `row_ends` and returns the row after the last one written.
+    [[nodiscard]] virtual size_t serializeRangeForHashCalculation(
+        const IColumn & column, size_t begin, size_t end, WriteBuffer & ostr, size_t max_bytes, PaddedPODArray<UInt64> & row_ends) const;
+
     /** Text serialization with escaping but without quoting.
       */
     virtual void serializeTextEscaped(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings &) const = 0;
@@ -611,6 +617,20 @@ public:
 
     static String getFileNameForStream(const NameAndTypePair & column, const SubstreamPath & path, const StreamFileNameSettings & settings);
     static String getFileNameForStream(const String & name_in_storage, const SubstreamPath & path, const StreamFileNameSettings & settings);
+
+    /// The part of a stream file name that depends on the column only. A part writer asks for the streams of
+    /// one column for every granule, and makes this part once.
+    struct StreamFileNamePrefix
+    {
+        String escaped_name;
+        /// For a column of a Nested, whose offsets streams are shared: the escaped name of the Nested.
+        std::optional<String> escaped_nested_name;
+    };
+
+    static StreamFileNamePrefix getStreamFileNamePrefix(const String & name_in_storage, const StreamFileNameSettings & settings);
+
+    /// Puts into `file_name` what `getFileNameForStream(name_in_storage, path, settings)` returns, reusing its memory.
+    static void getFileNameForStream(const StreamFileNamePrefix & prefix, const SubstreamPath & path, const StreamFileNameSettings & settings, String & file_name);
     static String getFileNameForRenamedColumnStream(const NameAndTypePair & column_from, const NameAndTypePair & column_to, const String & file_name);
     static String getFileNameForRenamedColumnStream(const String & name_from, const String & name_to, const String & file_name);
 

@@ -93,8 +93,10 @@
     M(ZooKeeperRequest, "Number of requests to ZooKeeper in fly.") \
     M(DelayedInserts, "Number of INSERT queries that are throttled due to high number of active data parts for partition in a MergeTree table.") \
     M(TransactionsRunning, "Number of running transactions started on this replica") \
+    M(TransactionLatestSnapshot, "Latest CSN loaded from the transaction log; the `start_csn` of a new transaction's TID") \
+    M(TransactionWatermark, "Global watermark; the snapshot a new transaction reads") \
     M(TransactionWatermarkLag, "Latest transaction snapshot minus the global watermark; new transactions read this many CSNs behind") \
-    M(TransactionLogEntries, "Number of entries in the transaction log (`/log`) at its last listing") \
+    M(TransactionLogEntries, "Number of commit entries of the transaction log (`/log`) loaded by this replica") \
     M(ContextLockWait, "Number of threads waiting for lock in Context. This is global lock.") \
     M(StorageBufferRows, "Number of rows in buffers of Buffer tables") \
     M(StorageBufferBytes, "Number of bytes in buffers of Buffer tables") \
@@ -315,6 +317,9 @@
     M(MergeTreeSubcolumnsReaderThreads, "Number of threads in the thread pool used for subcolumns reading in MergeTree.") \
     M(MergeTreeSubcolumnsReaderThreadsActive, "Number of threads in the thread pool used for subcolumns reading in MergeTree running a task.") \
     M(MergeTreeSubcolumnsReaderThreadsScheduled, "Number of queued or active jobs in the thread pool used for subcolumns reading in MergeTree.") \
+    M(MergeTreeIndexAnalysisThreads, "Number of threads in the thread pool used for the index analysis of MergeTree parts on stateless workers.") \
+    M(MergeTreeIndexAnalysisThreadsActive, "Number of threads in the thread pool used for the index analysis of MergeTree parts on stateless workers running a task.") \
+    M(MergeTreeIndexAnalysisThreadsScheduled, "Number of queued or active jobs in the thread pool used for the index analysis of MergeTree parts on stateless workers.") \
     M(FormatParsingThreads, "Number of threads in the thread pool used for parsing input.") \
     M(FormatParsingThreadsActive, "Number of threads in the thread pool used for parsing input running a task.") \
     M(FormatParsingThreadsScheduled, "Number of queued or active jobs in the thread pool used for parsing input.") \
@@ -530,6 +535,8 @@
     M(DistrCacheOpenedConnections, "Number of open connections to Distributed Cache") \
     M(DistrCacheSharedLimitCount, "Number of opened connections according to DistributedCache::ConnectionPool::SharedLimit") \
     M(DistrCacheUsedConnections, "Number of currently used connections to Distributed Cache") \
+    M(DistrCacheUsedConnectionsForQueries, "Number of currently used connections to Distributed Cache that are held by queries") \
+    M(DistrCacheUsedConnectionsForBackgroundOperations, "Number of currently used connections to Distributed Cache that are held by merges, mutations and other work outside of a query") \
     M(DistrCacheAllocatedConnections, "Number of currently allocated connections to Distributed Cache connection pool") \
     M(DistrCacheBorrowedConnections, "Number of currently borrowed connections to Distributed Cache connection pool") \
     M(DistrCacheTemporaryDataConnectionsBypassingPool, "Distributed Cache client metric. Number of connections opened by temporary data bypassing the connection pool") \
@@ -645,15 +652,18 @@
     M(ExchangeServerThreads, "Number of threads in the distributed exchange server handshake thread pool.") \
     M(ExchangeServerThreadsActive, "Number of threads in the distributed exchange server handshake thread pool running a task.") \
     M(ExchangeServerThreadsScheduled, "Number of queued or active jobs in the distributed exchange server handshake thread pool.") \
-    M(TCPServerThreads, "Number of threads in the thread pool that serves the connections of the TCP-based listeners: native, HTTP, MySQL, PostgreSQL, interserver, Keeper and the other servers built on `TCPServer`.") \
-    M(TCPServerThreadsActive, "Number of threads in the thread pool of the TCP-based listeners serving a connection.") \
-    M(TCPServerThreadsScheduled, "Number of queued or active jobs in the thread pool of the TCP-based listeners. A job serves one connection, or ends at once if its listener stopped before it started.") \
+    M(TCPServerThreads, "Number of threads in the thread pool that serves the connections of the TCP-based listeners: native, HTTP, MySQL, PostgreSQL, interserver, Keeper and the other servers built on `TCPServer`, and the calls of the gRPC server.") \
+    M(TCPServerThreadsActive, "Number of threads in the thread pool of the TCP-based listeners serving a connection or a gRPC call.") \
+    M(TCPServerThreadsScheduled, "Number of queued or active jobs in the thread pool of the TCP-based listeners. A job serves one connection or one gRPC call, or ends at once if its listener stopped before it started.") \
     M(StreamingExchangeSinksWithFullSendQueue, "Number of streaming exchange sinks that take no chunks because their queue of packets waiting for the socket is full.") \
     M(ReadonlyDisks, "Number of disks that were marked as readonly during disk check.") \
     M(BrokenDisks, "Number of disks that were marked as broken during disk check.") \
     M(TaskTrackerThreads, "Number of threads used by the distributed query remote task tracker.") \
     M(TaskTrackerThreadsActive, "Number of threads in the distributed query remote task tracker thread pool running a task.") \
     M(TaskTrackerThreadsScheduled, "Number of queued or active jobs in the distributed query remote task tracker thread pool.") \
+    M(DistributedPlanTaskDispatchThreads, "Number of threads that send the `start_tasks` batches of distributed queries to the stateless workers.") \
+    M(DistributedPlanTaskDispatchThreadsActive, "Number of threads sending a `start_tasks` batch of a distributed query to a stateless worker.") \
+    M(DistributedPlanTaskDispatchThreadsScheduled, "Number of queued or active jobs sending the `start_tasks` batches of distributed queries to the stateless workers.") \
     M(DropDistributedCacheThreads, "Number of threads in the threadpool for drop distributed cache query.") \
     M(DropDistributedCacheThreadsActive, "Number of active threads in the threadpool for drop distributed cache query.") \
     M(DropDistributedCacheThreadsScheduled, "Number of queued or active jobs in the threadpool for drop distributed cache.") \

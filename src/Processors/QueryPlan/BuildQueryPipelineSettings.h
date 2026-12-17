@@ -23,6 +23,8 @@ struct IParameterLookup;
 using ParameterLookupPtr = std::shared_ptr<IParameterLookup>;
 struct IExchangeLookup;
 using ExchangeLookupPtr = std::shared_ptr<IExchangeLookup>;
+class IQueryConditionCacheSink;
+using QueryConditionCacheSinkPtr = std::shared_ptr<IQueryConditionCacheSink>;
 
 [[noreturn]] void throwMissingDistributedPlanTaskLookup();
 
@@ -65,6 +67,7 @@ struct BuildQueryPipelineSettings
     BlockMarshallingCallback block_marshalling_callback;
     CheckedLookupPtr<IParameterLookup> parameter_lookup;
     CheckedLookupPtr<IExchangeLookup> exchange_lookup;
+    QueryConditionCacheSinkPtr query_condition_cache_sink; /// Set on stateless workers (a delta).
 
 
     size_t max_threads;
