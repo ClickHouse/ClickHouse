@@ -1,6 +1,7 @@
 #include <IO/NullWriteBuffer.h>
 #include <IO/HashingWriteBuffer.h>
 #include <Common/DateLUT.h>
+#include <Common/DateLUTImpl.h>
 #include <Functions/FunctionsMiscellaneous.h>
 #include <Storages/MergeTree/MergeTreeDataPartChecksum.h>
 #include <Storages/MergeTree/MergeTreeIndices.h>
