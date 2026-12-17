@@ -1,13 +1,12 @@
 #include <Analyzer/Passes/RewriteSumFunctionWithSumAndCountPass.h>
 
 #include <AggregateFunctions/AggregateFunctionFactory.h>
+#include <AggregateFunctions/AggregateFunctionSkipNaN.h>
 #include <Analyzer/InDepthQueryTreeVisitor.h>
 #include <Analyzer/ColumnNode.h>
 #include <Analyzer/ConstantNode.h>
 #include <Analyzer/FunctionNode.h>
 #include <Analyzer/Utils.h>
-#include <Common/NaNUtils.h>
-#include <Core/Field.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <Functions/FunctionFactory.h>
@@ -72,10 +71,12 @@ public:
         if (!literal_type || !WhichDataType(literal_type).isNumber())
             return;
 
-        /// With `aggregate_functions_skip_nan`, the rows in which the sum with the constant is NaN are skipped. For a constant
-        /// that is NaN or infinity, these are not the rows in which the column is NaN: `inf - inf` is NaN.
-        if (const auto & literal_value = literal->getValue(); getSettings()[Setting::aggregate_functions_skip_nan]
-            && literal_value.getType() == Field::Types::Float64 && !isFinite(literal_value.safeGet<Float64>()))
+        /// With `aggregate_functions_skip_nan`, `sum` skips the rows in which the sum with the constant is NaN, and the
+        /// rewritten expression is not the same. For a constant that is NaN or infinity, the skipped rows are not the rows
+        /// in which the column is NaN: `inf - inf` is NaN. If every row of a group is skipped, `sum(-1 - x)` is 0, while
+        /// `-1 * count(x) - sum(x)` is -0.
+        if (getSettings()[Setting::aggregate_functions_skip_nan]
+            && canAggregateFunctionSkipNaN(*function_node->getAggregateFunction()))
             return;
 
         const auto * column_node = func_plus_minus_nodes[column_id]->as<ColumnNode>();
