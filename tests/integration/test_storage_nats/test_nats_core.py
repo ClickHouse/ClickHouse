@@ -1,4 +1,5 @@
 import asyncio
+import io
 import json
 import logging
 import random
@@ -6,6 +7,8 @@ import threading
 import time
 import uuid
 
+import avro.datafile
+import avro.io
 import pytest
 from google.protobuf.internal.encoder import _VarintBytes
 
@@ -1508,6 +1511,44 @@ def test_max_rows_per_message_zero(nats_cluster):
     nats_helpers.wait_for_table_is_ready(instance, "test.nats")
 
     assert "BAD_ARGUMENTS" in instance.query_and_get_error("INSERT INTO test.nats VALUES (1, 2)", timeout=60)
+
+
+def test_nats_insert_avro_table_rows_in_file(nats_cluster):
+    # `output_format_avro_rows_in_file` in the table's `SETTINGS` overrides
+    # `nats_max_rows_per_message` on `INSERT`, like the same query setting.
+    instance.query(
+        """
+        CREATE TABLE test.nats (key UInt64, value UInt64)
+            ENGINE = NATS
+            SETTINGS nats_url = 'nats1:4444',
+                     nats_subjects = 'avro_rows_in_file',
+                     nats_format = 'Avro',
+                     nats_max_rows_per_message = 4,
+                     output_format_avro_rows_in_file = 2;
+        """
+    )
+    nats_helpers.wait_for_table_is_ready(instance, "test.nats")
+
+    async def insert_and_receive():
+        nc = await nats_connect_ssl(nats_cluster)
+        sub = await nc.subscribe("avro_rows_in_file")
+        await nc.flush()
+        await asyncio.to_thread(
+            instance.query_with_retry,
+            "INSERT INTO test.nats SELECT number * 10, number * 100 FROM numbers(4)",
+        )
+        messages = [(await sub.next_msg(60)).data for _ in range(2)]
+        await nc.drain()
+        return messages
+
+    records = [
+        list(avro.datafile.DataFileReader(io.BytesIO(message), avro.io.DatumReader()))
+        for message in asyncio.run(insert_and_receive())
+    ]
+    assert records == [
+        [{"key": 0, "value": 0}, {"key": 10, "value": 100}],
+        [{"key": 20, "value": 200}, {"key": 30, "value": 300}],
+    ]
 
 
 def test_row_based_formats(nats_cluster):

@@ -2242,6 +2242,49 @@ def test_kafka_insert_avro(kafka_cluster, create_query_generator):
     "create_query_generator",
     [k.generate_old_create_table_query, k.generate_new_create_table_query],
 )
+def test_kafka_insert_avro_table_rows_in_file(kafka_cluster, create_query_generator):
+    # `output_format_avro_rows_in_file` in the table's `SETTINGS` overrides
+    # `kafka_max_rows_per_message` on `INSERT`, like the same query setting.
+    suffix = k.random_string(6)
+    kafka_table = f"kafka_{suffix}"
+
+    admin_client = k.get_admin_client(kafka_cluster)
+    topic_name = f"avro_table_rows_in_file_{suffix}" + k.get_topic_postfix(
+        create_query_generator
+    )
+    with k.kafka_topic(admin_client, topic_name):
+        create_query = create_query_generator(
+            kafka_table,
+            "key UInt64, value UInt64",
+            topic_list=topic_name,
+            consumer_group=topic_name,
+            format="Avro",
+            settings={
+                "kafka_max_rows_per_message": 4,
+                "output_format_avro_rows_in_file": 2,
+            },
+        )
+        instance.query(create_query)
+
+        instance.query(
+            f"INSERT INTO test.{kafka_table} SELECT number * 10, number * 100 FROM numbers(4)"
+        )
+
+        messages = k.kafka_consume_with_retry(
+            kafka_cluster, topic_name, 2, need_decode=False
+        )
+        assert [k.decode_avro(message) for message in messages] == [
+            "{'key': 0, 'value': 0}\n{'key': 10, 'value': 100}\n",
+            "{'key': 20, 'value': 200}\n{'key': 30, 'value': 300}\n",
+        ]
+
+        instance.query(f"DROP TABLE test.{kafka_table}")
+
+
+@pytest.mark.parametrize(
+    "create_query_generator",
+    [k.generate_old_create_table_query, k.generate_new_create_table_query],
+)
 def test_kafka_produce_consume_avro(kafka_cluster, create_query_generator):
     suffix = k.random_string(6)
     kafka_table = f"kafka_{suffix}"

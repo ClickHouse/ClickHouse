@@ -544,12 +544,13 @@ StoragePulsar::write(const ASTPtr &, const StorageMetadataPtr & metadata_snapsho
 
     size_t max_rows = max_rows_per_message;
     /// Need for backward compatibility.
-    if (format_name == "Avro" && local_context->getSettingsRef()[Setting::output_format_avro_rows_in_file].changed)
-        max_rows = local_context->getSettingsRef()[Setting::output_format_avro_rows_in_file].value;
+    if (format_name == "Avro" && modified_context->getSettingsRef()[Setting::output_format_avro_rows_in_file].changed)
+        max_rows = modified_context->getSettingsRef()[Setting::output_format_avro_rows_in_file].value;
 
     /// `MessageQueueSink` advances the row only inside the per-message loop, so a zero limit
     /// would make an `INSERT` into a row-based format spin without ever consuming a row.
-    /// The table setting is validated at `CREATE`, but the query setting above can override it.
+    /// `pulsar_max_rows_per_message` is validated at `CREATE`, but `output_format_avro_rows_in_file`
+    /// of the query or of the table can override it.
     if (max_rows < 1)
         throw Exception(
             ErrorCodes::BAD_ARGUMENTS,
