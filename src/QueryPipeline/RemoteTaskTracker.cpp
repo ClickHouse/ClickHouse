@@ -2,7 +2,13 @@
 
 #include <Server/StatelessWorker/StatelessWorkerClient.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/ForwardedQueryLog.h>
 #include <Interpreters/ProcessList.h>
+#include <Interpreters/QueryLog.h>
+#include <Columns/IColumn.h>
+#include <Core/Block.h>
+#include <Core/Settings.h>
+#include <base/getFQDNOrHostName.h>
 #include <Common/CurrentMetrics.h>
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
@@ -31,10 +37,18 @@ namespace ProfileEvents
     extern const Event DistributedPlanQueryCancelRequests;
     extern const Event DistributedPlanQueryCleanupRequests;
     extern const Event DistributedPlanTaskStatusRequests;
+    extern const Event DistributedPlanForwardedQueryLogRows;
+    extern const Event DistributedPlanForwardedQueryLogRejectedPayloads;
 }
 
 namespace DB
 {
+
+namespace Setting
+{
+    extern const SettingsBool distributed_plan_forward_worker_query_log;
+    extern const SettingsBool log_queries;
+}
 
 namespace ErrorCodes
 {
@@ -47,12 +61,15 @@ namespace FailPoints
     extern const char distributed_plan_cancel_query_lost[];
 }
 
-RemoteTaskTracker::RemoteTaskTracker(String unique_query_id_, size_t workers, UInt64 query_lease_ms_, ContextPtr context_,
-    DistributedQueryCancellationPtr cancellation_, StageWakeupPtr stage_wakeup_, LoggerPtr logger_)
+RemoteTaskTracker::RemoteTaskTracker(String unique_query_id_, String initial_query_id_, size_t workers, UInt64 query_lease_ms_,
+    ContextPtr context_, DistributedQueryCancellationPtr cancellation_, StageWakeupPtr stage_wakeup_, LoggerPtr logger_)
     : unique_query_id(std::move(unique_query_id_))
+    , initial_query_id(std::move(initial_query_id_))
     , query_lease_ms(query_lease_ms_)
     , context(std::move(context_))
     , query_status(context->getProcessListElement())
+    , query_log(context->getSettingsRef()[Setting::distributed_plan_forward_worker_query_log] && context->getSettingsRef()[Setting::log_queries]
+        ? context->getQueryLog() : nullptr)
     , cancellation(std::move(cancellation_))
     , stage_wakeup(std::move(stage_wakeup_))
     , thread_pool(CurrentMetrics::TaskTrackerThreads, CurrentMetrics::TaskTrackerThreadsActive, CurrentMetrics::TaskTrackerThreadsScheduled,
@@ -453,6 +470,8 @@ bool RemoteTaskTracker::applyTaskUpdate(const String & unique_task_id, Distribut
     const auto & task = registered.info;
 
     handleWorkerLogs(task, update);
+    if (isTerminalTaskStatus(update.status))
+        handleWorkerQueryLog(task, update);
 
     auto progress_callback = context->getProgressCallback();
     if (progress_callback)
@@ -474,6 +493,47 @@ bool RemoteTaskTracker::applyTaskUpdate(const String & unique_task_id, Distribut
     if (finished)
         setTaskFinished(registered.stage_name);
     return true;
+}
+
+void RemoteTaskTracker::handleWorkerQueryLog(const RunningTaskInfo & task, const DistributedQueryTaskStatus & task_status)
+{
+    if (!query_log || (!task_status.query_log && task_status.query_log_error.empty()))
+        return;
+
+    String error = task_status.query_log_error;
+    if (error.empty())
+    {
+        try
+        {
+            const Block block = convertForwardedQueryLogRows(*task_status.query_log, task.task_id, initial_query_id);
+            const auto & hostnames = *block.getByName("hostname").column;
+            const String & local_hostname = getFQDNOrHostName();
+            size_t num_rows = 0;
+            for (size_t row = 0; row < block.rows(); ++row)
+            {
+                /// This server is the task's worker too, and has logged the row itself.
+                if (hostnames.getDataAt(row) == local_hostname)
+                    continue;
+                /// The element owns its values, built inside the callback, as `SystemLog::add` requires.
+                query_log->add([&](QueryLogElement & e)
+                {
+                    e.forwarded_row.reserve(block.columns());
+                    for (const auto & column : block)
+                        e.forwarded_row.push_back((*column.column)[row]);
+                });
+                ++num_rows;
+            }
+            ProfileEvents::increment(ProfileEvents::DistributedPlanForwardedQueryLogRows, num_rows);
+            return;
+        }
+        catch (...)
+        {
+            error = getCurrentExceptionMessage(/*with_stacktrace=*/ false);
+        }
+    }
+
+    ProfileEvents::increment(ProfileEvents::DistributedPlanForwardedQueryLogRejectedPayloads);
+    LOG_WARNING(logger, "The rows of system.query_log of task {} on {} are not written: {}", task.task_id, task.endpoint_uri, error);
 }
 
 bool RemoteTaskTracker::isTerminalTaskStatus(const String & status)

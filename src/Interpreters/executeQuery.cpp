@@ -650,7 +650,8 @@ QueryLogElement logQueryStart(
     bool log_as_internal,
     const String & query_database,
     const String & query_table,
-    bool async_insert)
+    bool async_insert,
+    bool * added_to_query_log)
 {
     const Settings & settings = context->getSettingsRef();
 
@@ -723,6 +724,8 @@ QueryLogElement logQueryStart(
                     " (the setting was changed for the query).");
 
             query_log->add([&](QueryLogElement & e) { e = elem; });
+            if (added_to_query_log)
+                *added_to_query_log = true;
         }
         else if (elem.type < settings[Setting::log_queries_min_type])
         {
@@ -1127,7 +1130,8 @@ static void logQueryFinishImpl(
     QueryResultCacheUsage query_result_cache_usage,
     bool internal,
     bool log_as_internal,
-    std::chrono::system_clock::time_point time)
+    std::chrono::system_clock::time_point time,
+    bool * added_to_query_log)
 {
     const Settings & settings = context->getSettingsRef();
     auto log_queries = settings[Setting::log_queries];
@@ -1202,6 +1206,8 @@ static void logQueryFinishImpl(
             {
                 attachQueryPlan(context, elem);
                 query_log->add([&](QueryLogElement & e) { e = elem; });
+                if (added_to_query_log)
+                    *added_to_query_log = true;
                 logSQLSecurityOverriddenBodies(*query_log, elem, *context->getQueryAccessInfoPtr(), settings[Setting::log_queries_cut_to_length]);
             }
         }
@@ -1251,11 +1257,12 @@ void logQueryFinish(
     std::shared_ptr<OpenTelemetry::SpanHolder> query_span,
     QueryResultCacheUsage query_result_cache_usage,
     bool internal,
-    bool log_as_internal)
+    bool log_as_internal,
+    bool * added_to_query_log)
 {
     const auto time_now = std::chrono::system_clock::now();
     auto query_pipeline_finalized_info = finalizeQueryPipelineBeforeLogging(std::move(query_pipeline), query_result_cache_usage, pulling_pipeline, context);
-    logQueryFinishImpl(elem, context, query_ast, query_pipeline_finalized_info, pulling_pipeline, query_span, query_result_cache_usage, internal, log_as_internal, time_now);
+    logQueryFinishImpl(elem, context, query_ast, query_pipeline_finalized_info, pulling_pipeline, query_span, query_result_cache_usage, internal, log_as_internal, time_now, added_to_query_log);
 
     /// The queries finished here (the deferred flush of asynchronous inserts, the tasks of a distributed
     /// plan, refreshes of materialized views) are not run by `executeQuery`, whose finish callback charges
@@ -1313,7 +1320,8 @@ void logQueryException(
     bool internal,
     bool log_as_internal,
     bool log_error,
-    bool charge_quota_profile_events)
+    bool charge_quota_profile_events,
+    bool * added_to_query_log)
 {
     const Settings & settings = context->getSettingsRef();
     auto log_queries = settings[Setting::log_queries];
@@ -1380,6 +1388,8 @@ void logQueryException(
 
         attachQueryPlan(context, elem);
         query_log->add([&](QueryLogElement & e) { e = elem; });
+        if (added_to_query_log)
+            *added_to_query_log = true;
         logSQLSecurityOverriddenBodies(*query_log, elem, *context->getQueryAccessInfoPtr(), settings[Setting::log_queries_cut_to_length]);
     }
 
@@ -4147,7 +4157,7 @@ static BlockIO executeQueryImpl(
                                     pulling_pipeline = pipeline.pulling(),
                                     query_span](const QueryPipelineFinalizedInfo & query_pipeline_finalized_info, std::chrono::system_clock::time_point finish_time) mutable
             {
-                logQueryFinishImpl(elem, context, out_ast, query_pipeline_finalized_info, pulling_pipeline, query_span, query_result_cache_usage, internal, log_as_internal, finish_time);
+                logQueryFinishImpl(elem, context, out_ast, query_pipeline_finalized_info, pulling_pipeline, query_span, query_result_cache_usage, internal, log_as_internal, finish_time, /*added_to_query_log=*/ nullptr);
 
                 if (implicit_tcl_executor->transactionRunning())
                 {

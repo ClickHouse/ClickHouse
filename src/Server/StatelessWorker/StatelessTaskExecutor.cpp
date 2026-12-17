@@ -3,6 +3,8 @@
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ProcessList.h>
+#include <Interpreters/ForwardedQueryLog.h>
+#include <Interpreters/QueryLogElement.h>
 #include <Interpreters/ClientInfo.h>
 #include <Parsers/ASTSelectQuery.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/ObjectStorageFactory.h>
@@ -383,7 +385,7 @@ void StatelessTaskExecutor::scheduleTask(const String & unique_task_id, TaskStat
 
         auto task_function = [unique_task_id, task_description = std::move(task_description_), distributed_query_id = unique_query_id,
             collectors = task_state->collectors, trace_context = std::move(trace_context_), logs_queue_slot = task_state->logs_queue,
-            query_wakeup = task_state->query_wakeup, task_promise, is_task_cancelled, update_progress, report_failure] mutable
+            query_log_slot = task_state->query_log, query_wakeup = task_state->query_wakeup, task_promise, is_task_cancelled, update_progress, report_failure] mutable
         {
             /// The promise must be fulfilled strictly after the last log line of this task:
             /// `getStatuses` treats a ready future as a terminal state
@@ -396,6 +398,12 @@ void StatelessTaskExecutor::scheduleTask(const String & unique_task_id, TaskStat
                 logs_queue_slot->set(logs_queue);
 
                 auto query_scope = QueryScope::create(query_context);
+
+                /// Declared after the scope, so the rows are released while the thread is still attached to the query
+                /// that allocated them.
+                VectorWithMemoryTracking<QueryLogElement> query_log_rows;
+                if (collectors.query_log)
+                    query_log_rows.reserve(MAX_FORWARDED_QUERY_LOG_ROWS_PER_TASK);
 
                 if (logs_queue)
                     CurrentThread::attachInternalTextLogsQueue(logs_queue, client_logs_level);
@@ -411,7 +419,8 @@ void StatelessTaskExecutor::scheduleTask(const String & unique_task_id, TaskStat
                     /// A dispatched task is by definition not the initiator's in-process execution, so its
                     /// exchanges use the streaming/persisted transports rather than in-memory queues.
                     doExecuteTask(task_description, object_storage, object_storage_path, distributed_query_id, query_context,
-                        /*execute_locally=*/false, is_task_cancelled, update_progress, report_failure);
+                        /*execute_locally=*/false, is_task_cancelled, update_progress, report_failure,
+                        collectors.query_log ? &query_log_rows : nullptr);
                 }
                 catch (...)
                 {
@@ -425,6 +434,17 @@ void StatelessTaskExecutor::scheduleTask(const String & unique_task_id, TaskStat
                     /// Models a task that frees its resources long after its exchange connections close.
                     if (!DistributedQueryCancellation::isConsequence(task_failure->code))
                         fiu_do_on(FailPoints::distributed_plan_delay_failed_task_release, { sleepForMilliseconds(5000); });
+                }
+
+                /// The rows are observability data: a failure to render them does not change how the task ended.
+                try
+                {
+                    *query_log_slot = renderForwardedQueryLogRows(query_log_rows);
+                }
+                catch (...)
+                {
+                    tryLogCurrentException(getLogger("StatelessTaskExecutor"),
+                        fmt::format("Cannot render the rows of system.query_log of task {}", task_description.task.task_id));
                 }
             }
             catch (...)
@@ -578,7 +598,7 @@ StatelessTaskExecutor::QueryStatuses StatelessTaskExecutor::getStatuses(const St
         const bool ended = hasEnded(completion_future);
         auto logs = drainLogs(task_state->logs_queue->get(), *task_state->forwarded_logs);
         Progress progress_delta = task_state->progress->fetchAndResetPiecewiseAtomically();
-        TaskStatus status{Result::TaskRunnig, "", std::move(progress_delta), 0, std::move(logs)};
+        TaskStatus status{Result::TaskRunnig, "", std::move(progress_delta), 0, std::move(logs), nullptr};
         if (ended)
         {
             if (const auto & failure = completion_future.get())
@@ -589,6 +609,7 @@ StatelessTaskExecutor::QueryStatuses StatelessTaskExecutor::getStatuses(const St
             }
             else
                 status.result = Result::TaskFinished;
+            status.query_log = *task_state->query_log;
             result.tasks.push_back({std::move(task_id), std::move(status)});
             continue;
         }

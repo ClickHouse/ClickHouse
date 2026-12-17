@@ -907,7 +907,7 @@ static void addTaskSpanAttributes(
 void doExecuteTask(const DistributedQueryTaskDescription & task_description, ObjectStoragePtr object_storage,
     const String & object_storage_path, const String & distributed_query_id, ContextMutablePtr context,
     bool execute_locally, std::function<bool()> is_cancelled, ProgressCallback progress_callback,
-    std::function<void()> on_failure)
+    std::function<void()> on_failure, VectorWithMemoryTracking<QueryLogElement> * query_log_rows)
 {
     Stopwatch execute_task_watch;
     const auto & task = task_description.task;
@@ -1036,6 +1036,7 @@ void doExecuteTask(const DistributedQueryTaskDescription & task_description, Obj
     /// helpers below treat a null AST as QueryKind::Select, which is correct here.
     const ASTPtr no_ast;
 
+    bool added_to_query_log = false;
     auto query_log_elem = logQueryStart(
         std::chrono::system_clock::now(),
         context,
@@ -1047,10 +1048,15 @@ void doExecuteTask(const DistributedQueryTaskDescription & task_description, Obj
         /*log_as_internal*/ false,
         /*database*/ "",
         /*table*/ "",
-        /*async_insert*/ false);
+        /*async_insert*/ false,
+        query_log_rows ? &added_to_query_log : nullptr);
 
     try
     {
+        /// Inside the `try`, so a memory limit here still logs the exception row.
+        if (added_to_query_log)
+            query_log_rows->push_back(query_log_elem);
+
         LOG_TEST(logger, "Executing task '{}', pipeline:\n{}",
             task.task_id,
             [&pipeline]() -> String
@@ -1077,12 +1083,21 @@ void doExecuteTask(const DistributedQueryTaskDescription & task_description, Obj
         /// The data work is done; a filter that has not arrived by now has nothing left to serve.
         receive_branches.finish();
 
+        added_to_query_log = false;
         logQueryFinish(query_log_elem, context, no_ast, std::move(pipeline), false,
-            query_span, QueryResultCacheUsage::None, false, /*log_as_internal*/ false);
+            query_span, QueryResultCacheUsage::None, false, /*log_as_internal*/ false,
+            query_log_rows ? &added_to_query_log : nullptr);
+        if (added_to_query_log)
+            query_log_rows->push_back(std::move(query_log_elem));
     }
     catch (...)
     {
-        logQueryException(query_log_elem, context, execute_task_watch, no_ast, query_span, false, /*log_as_internal*/ false, true);
+        added_to_query_log = false;
+        logQueryException(query_log_elem, context, execute_task_watch, no_ast, query_span, false, /*log_as_internal*/ false, true,
+            /*charge_quota_profile_events=*/ true, query_log_rows ? &added_to_query_log : nullptr);
+        /// Within the reserved capacity, so this does not allocate.
+        if (added_to_query_log && query_log_rows->size() < query_log_rows->capacity())
+            query_log_rows->push_back(std::move(query_log_elem));
         if (on_failure)
         {
             /// The task's own exception is rethrown below, so an error of the callback is only logged.

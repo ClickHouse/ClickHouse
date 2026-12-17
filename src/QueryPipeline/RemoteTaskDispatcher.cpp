@@ -71,7 +71,7 @@ RemoteTaskDispatcher::RemoteTaskDispatcher(const UUID & unique_query_id_, const 
     , cancellation(std::move(cancellation_))
     , logger(std::move(logger_))
     , query_lease_ms(getQueryLeaseMs(context))
-    , running_tasks(unique_query_id, worker_addresses.size(), query_lease_ms, context, cancellation, std::move(stage_wakeup_), logger)
+    , running_tasks(unique_query_id, initial_query_id, worker_addresses.size(), query_lease_ms, context, cancellation, std::move(stage_wakeup_), logger)
     /// One sender per worker, so all workers get their batches at the same time. No free threads: the batches usually go out at
     /// the start, and an idle sender would hold a global pool thread until the query ends.
     , task_senders(CurrentMetrics::DistributedPlanTaskDispatchThreads, CurrentMetrics::DistributedPlanTaskDispatchThreadsActive,
@@ -217,6 +217,7 @@ void RemoteTaskDispatcher::sendQueuedBatches(Worker & worker)
 {
     TaskCollectors collectors;
     collectors.logs = running_tasks.receivesWorkerLogs();
+    collectors.query_log = running_tasks.receivesWorkerQueryLog();
     while (auto batch = takeNextBatch(worker))
     {
         const auto token = openOnWorker(worker);

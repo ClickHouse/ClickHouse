@@ -16,7 +16,7 @@ cluster = ClickHouseCluster(__file__)
 
 node1 = cluster.add_instance(
     "node1",
-    main_configs=["configs/config.d/coordinator.xml"],
+    main_configs=["configs/config.d/stateless_worker.xml"],
     stay_alive=True,
 )
 node2 = cluster.add_instance(
@@ -187,8 +187,8 @@ def test_worker_query_log_reaches_coordinator(started_cluster):
 
 
 def test_worker_query_log_of_failed_task(started_cluster):
-    """A task that fails on the worker has its `ExceptionWhileProcessing` row on the coordinator. The coordinator writes
-    the rows of a task before it records the task's failure, so they are queued before the query returns its error."""
+    """A task that fails on the worker has its `ExceptionWhileProcessing` row on the coordinator. The rows come with the
+    final status of the task, which the teardown of the query waits for before the query returns its error."""
     query_id = f"qlog_failed_{uuid.uuid4().hex}"
     error = node1.query_and_get_error(
         "SELECT sum(id + throwIf(id = 999999, 'boom on worker')) FROM t_worker_logs "

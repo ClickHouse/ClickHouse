@@ -295,21 +295,13 @@ QueryLogElement makeQueryLogElement(QueryLogElementType type, const String & que
     return elem;
 }
 
-/// The rows of one task as the worker renders them: a start and a finish, through the registry as `executeQuery` adds them.
+/// The rows of one task as the worker renders them: a start and a finish.
 Block renderTaskRows()
 {
-    auto rows = std::make_shared<ForwardedQueryLogRows>();
-    auto & registry = ForwardedQueryLogRegistry::instance();
-    registry.registerTask(task_query_id, rows);
-    registry.add(makeQueryLogElement(QUERY_START, task_query_id));
-    /// A row of another query the task runs, such as a dictionary load, is not the task's.
-    registry.add(makeQueryLogElement(QUERY_START, "dictionary_load"));
-    registry.add(makeQueryLogElement(QUERY_FINISH, task_query_id));
-    registry.unregisterTask(task_query_id);
-    /// After the task has ended nothing is kept.
-    registry.add(makeQueryLogElement(EXCEPTION_WHILE_PROCESSING, task_query_id));
-
-    auto block = rows->render();
+    VectorWithMemoryTracking<QueryLogElement> rows;
+    rows.push_back(makeQueryLogElement(QUERY_START, task_query_id));
+    rows.push_back(makeQueryLogElement(QUERY_FINISH, task_query_id));
+    auto block = renderForwardedQueryLogRows(rows);
     EXPECT_NE(block, nullptr);
     return *block;
 }
@@ -337,13 +329,6 @@ DistributedQueryTaskStatus makeEndedStatus(ConstBlockPtr query_log)
     return s;
 }
 
-TaskCollectors queryLogCollector()
-{
-    TaskCollectors collectors;
-    collectors.query_log = true;
-    return collectors;
-}
-
 }
 
 TEST(TaskCollectors, QueryLogParseAndFormat)
@@ -353,7 +338,7 @@ TEST(TaskCollectors, QueryLogParseAndFormat)
     EXPECT_TRUE(parsed.query_log);
     EXPECT_TRUE(TaskCollectors::parse("query_log").any());
     EXPECT_EQ(parsed.toString(), "logs,query_log");
-    EXPECT_EQ(queryLogCollector().toString(), "query_log");
+    EXPECT_EQ(TaskCollectors::parse("query_log").toString(), "query_log");
 }
 
 /// Real rows of `system.query_log`, with `Settings`, `ProfileEvents` and `transaction_id`, through the payload and the
@@ -363,7 +348,7 @@ TEST(ForwardedQueryLog, RealRowsRoundTrip)
     Block rendered = renderTaskRows();
     ASSERT_EQ(rendered.rows(), 2u);
 
-    auto out = deserialize(serialize(makeEndedStatus(std::make_shared<const Block>(rendered)), queryLogCollector()));
+    auto out = deserialize(serialize(makeEndedStatus(std::make_shared<const Block>(rendered))));
     EXPECT_TRUE(out.query_log_error.empty()) << out.query_log_error;
     ASSERT_NE(out.query_log, nullptr);
 
@@ -386,24 +371,6 @@ TEST(ForwardedQueryLog, RealRowsRoundTrip)
     expectSameRows(rendered, flushed);
 }
 
-/// The frame is written only when the coordinator asked for it and the task has rows, so a running task costs nothing.
-TEST(ForwardedQueryLog, FrameOnlyWhenAskedAndPresent)
-{
-    auto rows = std::make_shared<const Block>(renderTaskRows());
-    TaskCollectors logs_only;
-    logs_only.logs = true;
-    TaskCollectors both = logs_only;
-    both.query_log = true;
-
-    EXPECT_EQ(serialize(makeEndedStatus(rows), logs_only), serialize(makeEndedStatus(nullptr), logs_only));
-    EXPECT_EQ(serialize(makeEndedStatus(nullptr), both), serialize(makeEndedStatus(nullptr), logs_only));
-    EXPECT_NE(serialize(makeEndedStatus(rows), both), serialize(makeEndedStatus(nullptr), both));
-
-    auto out = deserialize(serialize(makeEndedStatus(nullptr), both));
-    EXPECT_EQ(out.query_log, nullptr);
-    EXPECT_TRUE(out.query_log_error.empty());
-}
-
 /// A payload the coordinator cannot read is reported, not thrown, and the payloads after it are still read.
 TEST(ForwardedQueryLog, UnreadablePayloadIsRejectedNotThrown)
 {
@@ -411,7 +378,7 @@ TEST(ForwardedQueryLog, UnreadablePayloadIsRejectedNotThrown)
     in.logs = TaskLogsPayload{.begin_offset = 3, .dropped_total = 0, .rows = makeLogRows(2)};
 
     WriteBufferFromOwnString wb;
-    writeFixedBodyAsOldWorker(in, wb);
+    writeFixedBody(in, wb);
     writeTaskStatusPayloadFrame(wb, TASK_STATUS_PAYLOAD_QUERY_LOG, "not a native block");
     writeTaskLogsPayloadFrame(wb, *in.logs);
     writeVarUInt(TASK_STATUS_PAYLOAD_END, wb);
@@ -430,9 +397,9 @@ TEST(ForwardedQueryLog, TooManyRowsAreRejected)
     for (UInt64 i = 0; i <= MAX_FORWARDED_QUERY_LOG_ROWS_PER_TASK; ++i)
         column->insertValue(i);
     Block block;
-    block.insert({std::move(column), std::make_shared<DataTypeUInt64>(), "read_rows"});
+    block.insert({std::move(column), DB::make_intrusive<DataTypeUInt64>(), "read_rows"});
 
-    auto out = deserialize(serialize(makeEndedStatus(std::make_shared<const Block>(block)), queryLogCollector()));
+    auto out = deserialize(serialize(makeEndedStatus(std::make_shared<const Block>(block))));
     EXPECT_EQ(out.query_log, nullptr);
     EXPECT_NE(out.query_log_error.find("at most"), String::npos) << out.query_log_error;
 }
@@ -447,13 +414,13 @@ TEST(ForwardedQueryLog, ConvertsByColumnName)
     auto extra = ColumnUInt64::create();
     extra->insertValue(1);
     extra->insertValue(2);
-    worker.insert({std::move(extra), std::make_shared<DataTypeUInt64>(), "column_of_a_newer_version"});
+    worker.insert({std::move(extra), DB::make_intrusive<DataTypeUInt64>(), "column_of_a_newer_version"});
 
     /// An `Enum8` with a value this server does not have: the values the rows use still convert.
     auto & type_column = worker.getByName("type");
     auto values = typeid_cast<const DataTypeEnum8 &>(*type_column.type).getValues();
     values.emplace_back("TypeOfANewerVersion", 100);
-    type_column.type = std::make_shared<DataTypeEnum8>(values);
+    type_column.type = DB::make_intrusive<DataTypeEnum8>(values);
 
     Block converted = convertForwardedQueryLogRows(worker, task_query_id, initial_query_id);
     EXPECT_FALSE(converted.has("column_of_a_newer_version"));

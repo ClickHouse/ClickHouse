@@ -25,15 +25,22 @@ constexpr UInt64 MAX_QUERY_LEASE_MS = 24 * 3600 * 1000;
 /// Payload tags of a task status. A new payload shape gets a new tag; unknown tags are skipped by length.
 constexpr UInt64 TASK_STATUS_PAYLOAD_END = 0;
 constexpr UInt64 TASK_STATUS_PAYLOAD_LOGS = 1;
+/// The `system.query_log` rows of an ended task: one Native block in the worker's layout of `system.query_log`.
+constexpr UInt64 TASK_STATUS_PAYLOAD_QUERY_LOG = 2;
+
+/// A task logs at most two rows: its start, and its finish or exception.
+constexpr size_t MAX_FORWARDED_QUERY_LOG_ROWS_PER_TASK = 2;
 
 /// The `collect` parameter of `start_tasks`: which payloads the worker adds to status replies. Unknown names are ignored.
 struct TaskCollectors
 {
     bool logs = false;
+    /// The task's rows of `system.query_log`, sent with the status of the ended task.
+    bool query_log = false;
 
     static TaskCollectors parse(std::string_view value);
     [[nodiscard]] String toString() const;
-    [[nodiscard]] bool any() const { return logs; }
+    [[nodiscard]] bool any() const { return logs || query_log; }
 };
 
 /// Forwarded worker text logs. Present on every status of a task that collects logs once its logs queue exists, also when empty.
@@ -58,6 +65,13 @@ struct DistributedQueryTaskStatus
 
     std::optional<TaskLogsPayload> logs;
 
+    /// The task's rows of `system.query_log`, in the worker's layout. The worker sets them only in the status of an
+    /// ended task whose coordinator asked for them.
+    ConstBlockPtr query_log;
+    /// Set instead of `query_log` when the coordinator could not read the payload. The rows are then not written,
+    /// and the query goes on: they are observability data.
+    String query_log_error;
+
     /// Writes the fixed part (status, error, progress, error code), a payload for each part that is set, and the end tag.
     void write(WriteBuffer & out) const;
     /// Reads the fixed part, then the payloads until the end tag.
@@ -81,6 +95,13 @@ void writeTaskLogsPayload(const TaskLogsPayload & logs, WriteBuffer & out);
 
 /// Reads the counters by column name; unknown columns are ignored, missing ones default to 0.
 TaskLogsPayload readTaskLogsPayload(ReadBuffer & in);
+
+/// Serializes the rows of `system.query_log` of a task as one Native block and frames it under
+/// `TASK_STATUS_PAYLOAD_QUERY_LOG`.
+void writeTaskQueryLogPayloadFrame(WriteBuffer & out, const Block & rows);
+
+/// Reads the block of the query log payload. Throws if it has more than `MAX_FORWARDED_QUERY_LOG_ROWS_PER_TASK` rows.
+Block readTaskQueryLogPayload(ReadBuffer & in);
 
 /// The body of a `get_statuses` request: the count, then the ids of the ended tasks whose final status the initiator has.
 void writeTaskIds(const Strings & task_ids, WriteBuffer & out);

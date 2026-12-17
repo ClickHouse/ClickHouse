@@ -47,6 +47,8 @@ public:
         /// Log lines drained on this poll together with the loss counters; set only when the task
         /// collects logs (see `setupTask`).
         std::optional<TaskLogsPayload> logs;
+        /// The task's rows of `system.query_log`; set only in the status of an ended task that collects them.
+        ConstBlockPtr query_log;
     };
 
     /// The error a task ended with.
@@ -160,6 +162,9 @@ private:
         std::shared_ptr<LogsQueueSlot> logs_queue = std::make_shared<LogsQueueSlot>();
         /// Lines handed to status replies so far.
         std::shared_ptr<ForwardedLogsCounter> forwarded_logs = std::make_shared<ForwardedLogsCounter>();
+        /// The task's rows of `system.query_log`, rendered on the task's thread before `completion_future` is ready, so
+        /// `getStatuses` reads them only once the task has ended. Null when they are not collected or there are none.
+        std::shared_ptr<ConstBlockPtr> query_log = std::make_shared<ConstBlockPtr>();
         /// The wake-up of the task's query.
         QueryWakeupPtr query_wakeup;
         /// A status reply has carried the task's failure, so a poll no longer replies at once for it.

@@ -23,6 +23,8 @@
 namespace DB
 {
 
+class QueryLog;
+
 /// Tracks the tasks of a query on its stateless workers with one status poll per worker, which also keeps the query alive there.
 class RemoteTaskTracker
 {
@@ -34,13 +36,18 @@ public:
     };
 
     /// One poll thread for each of the query's `workers`; the query is open on them with a lease of `query_lease_ms_`.
-    RemoteTaskTracker(String unique_query_id_, size_t workers, UInt64 query_lease_ms_, ContextPtr context_,
+    /// `initial_query_id_` is the id of the query the tasks belong to, which their rows of `system.query_log` must have.
+    RemoteTaskTracker(String unique_query_id_, String initial_query_id_, size_t workers, UInt64 query_lease_ms_, ContextPtr context_,
         DistributedQueryCancellationPtr cancellation_, StageWakeupPtr stage_wakeup_, LoggerPtr logger_);
     /// Ends the polls of workers the query was not cleaned up on.
     ~RemoteTaskTracker();
 
     /// Whether forwarded worker logs have somewhere to go: the initiator's `send_logs_level` queue.
     bool receivesWorkerLogs() const { return initiator_logs_queue != nullptr; }
+
+    /// Whether the rows of `system.query_log` of the tasks are written here: `distributed_plan_forward_worker_query_log` and
+    /// `log_queries` are on, and this server has a `system.query_log`.
+    bool receivesWorkerQueryLog() const { return query_log != nullptr; }
 
     /// Tracks a task whose start is still to be sent: `waitForStage` counts it and `cancel` cancels it.
     /// Never runs after `cancel`: `start` and `cleanup` both hold the source's `executor_mutex`.
@@ -90,6 +97,11 @@ private:
     /// the worker.
     void handleWorkerLogs(const RunningTaskInfo & task, DistributedQueryTaskStatus & task_status);
 
+    /// Writes the rows of `system.query_log` of an ended task into this server's `system.query_log`. Called once per task,
+    /// because a final status is applied once. Rows this server logged itself, as the task's worker, are skipped. A payload
+    /// that cannot be written is counted and logged, and does not fail the query.
+    void handleWorkerQueryLog(const RunningTaskInfo & task, const DistributedQueryTaskStatus & task_status);
+
     /// Polls the worker with `get_statuses` until the query is cleaned up there or the tracker is destroyed. Each request
     /// acknowledges the ended tasks of the previous reply. A failed request is sent again; no reply for a lease fails the query.
     void pollWorker(const String & endpoint_uri, const String & token);
@@ -123,9 +135,12 @@ private:
     using StageInfoPtr = std::shared_ptr<StageInfo>;
 
     const String unique_query_id;
+    const String initial_query_id;
     const UInt64 query_lease_ms;
     ContextPtr context;
     QueryStatusPtr query_status;
+    /// Set only if the tasks' rows of `system.query_log` are written here, see `receivesWorkerQueryLog`.
+    std::shared_ptr<QueryLog> query_log;
 
     std::mutex lock;
     UnorderedMapWithMemoryTracking<String, StageInfoPtr> all_stages TSA_GUARDED_BY(lock);
