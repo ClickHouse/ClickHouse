@@ -3,6 +3,8 @@
 SET explain_query_plan_default = 'legacy';
 SET optimize_move_to_prewhere = 1;
 SET optimize_move_to_prewhere_if_final = 1;
+SET query_plan_optimize_prewhere = 1;
+SET allow_reorder_prewhere_conditions = 1;
 
 CREATE TABLE t_prewhere_final_lookup (k UInt64, data String, v UInt64) ENGINE = ReplacingMergeTree(v) ORDER BY k;
 INSERT INTO t_prewhere_final_lookup SELECT number, 'old', 1 FROM numbers(100);
@@ -40,6 +42,29 @@ SELECT count() FROM (EXPLAIN actions = 1 SELECT * FROM t_prewhere_final_lookup F
 SELECT count() > 0 FROM (EXPLAIN actions = 1 SELECT * FROM t_prewhere_final_lookup FINAL WHERE assignCentroid([toFloat32(k), toFloat32(k)], [[0, 0], [100, 100]]::Array(Array(Float32))) = 1) WHERE explain LIKE '%Prewhere filter%';
 
 SELECT '= dictGet rewritten into IN a subquery is still moved =';
+SELECT count() > 0 FROM (EXPLAIN actions = 1 SELECT * FROM t_prewhere_final_lookup FINAL WHERE dictGet('d_prewhere_final_lookup', 'f', k) = 1 SETTINGS optimize_inverse_dictionary_lookup = 1) WHERE explain LIKE '%Prewhere filter%';
+
+SET allow_reorder_prewhere_conditions = 0;
+
+SELECT '= joinGet is not moved (no reorder) =';
+SELECT count() FROM (EXPLAIN actions = 1 SELECT * FROM t_prewhere_final_lookup FINAL WHERE joinGet('j_prewhere_final_lookup', 'f', k) = 1) WHERE explain LIKE '%Prewhere filter%';
+SELECT count() FROM (EXPLAIN actions = 1 SELECT * FROM t_prewhere_final_lookup FINAL WHERE joinGetOrNull('j_prewhere_final_lookup', 'f', k) = 1) WHERE explain LIKE '%Prewhere filter%';
+SELECT count() FROM (EXPLAIN actions = 1 SELECT * FROM t_prewhere_final_lookup FINAL WHERE arrayExists(x -> joinGet('j_prewhere_final_lookup', 'f', x) = 1, [k])) WHERE explain LIKE '%Prewhere filter%';
+
+SELECT '= dictionary functions are not moved (no reorder) =';
+SELECT count() FROM (EXPLAIN actions = 1 SELECT * FROM t_prewhere_final_lookup FINAL WHERE dictHas('d_prewhere_final_lookup', k)) WHERE explain LIKE '%Prewhere filter%';
+SELECT count() FROM (EXPLAIN actions = 1 SELECT * FROM t_prewhere_final_lookup FINAL WHERE dictGet('d_prewhere_final_lookup', 'f', k) = 1 SETTINGS optimize_inverse_dictionary_lookup = 0) WHERE explain LIKE '%Prewhere filter%';
+SELECT count() FROM (EXPLAIN actions = 1 SELECT * FROM t_prewhere_final_lookup FINAL WHERE dictGetOrDefault('d_prewhere_final_lookup', 'f', k, 0) = 1) WHERE explain LIKE '%Prewhere filter%';
+SELECT count() FROM (EXPLAIN actions = 1 SELECT * FROM t_prewhere_final_lookup FINAL WHERE arrayExists(x -> dictHas('d_prewhere_final_lookup', x), [k])) WHERE explain LIKE '%Prewhere filter%';
+SELECT count() FROM (EXPLAIN actions = 1 SELECT * FROM t_prewhere_final_lookup FINAL WHERE arrayExists(x -> dictHas('d_prewhere_final_lookup', x) AND x = k, [k])) WHERE explain LIKE '%Prewhere filter%';
+
+SELECT '= assignCentroid with a dictionary is not moved, with a constant matrix it is (no reorder) =';
+SELECT count() FROM (EXPLAIN actions = 1 SELECT * FROM t_prewhere_final_lookup FINAL WHERE assignCentroid([toFloat32(k), toFloat32(k)], 'c_prewhere_final_lookup') = 1) WHERE explain LIKE '%Prewhere filter%';
+SELECT count() FROM (EXPLAIN actions = 1 SELECT * FROM t_prewhere_final_lookup FINAL WHERE assignCentroid([toFloat32(k), toFloat32(k)], toNullable('c_prewhere_final_lookup')) = 1) WHERE explain LIKE '%Prewhere filter%';
+SELECT count() FROM (EXPLAIN actions = 1 SELECT * FROM t_prewhere_final_lookup FINAL WHERE assignCentroid([toFloat32(k), toFloat32(k)], toLowCardinality('c_prewhere_final_lookup')) = 1) WHERE explain LIKE '%Prewhere filter%';
+SELECT count() > 0 FROM (EXPLAIN actions = 1 SELECT * FROM t_prewhere_final_lookup FINAL WHERE assignCentroid([toFloat32(k), toFloat32(k)], [[0, 0], [100, 100]]::Array(Array(Float32))) = 1) WHERE explain LIKE '%Prewhere filter%';
+
+SELECT '= dictGet rewritten into IN a subquery is still moved (no reorder) =';
 SELECT count() > 0 FROM (EXPLAIN actions = 1 SELECT * FROM t_prewhere_final_lookup FINAL WHERE dictGet('d_prewhere_final_lookup', 'f', k) = 1 SETTINGS optimize_inverse_dictionary_lookup = 1) WHERE explain LIKE '%Prewhere filter%';
 
 DROP DICTIONARY c_prewhere_final_lookup;
