@@ -35,6 +35,10 @@ Windows 向けのクロスビルドは [ビルド手順](/ja/resources/develop-c
 * mingw-w64 はどの Linux ディストリビューションでもパッケージとして提供されており、自由に再配布できます。そのため、
   MSVC をターゲットとするビルドとは異なり、Windows のインストール環境から何かを取り出す必要はなく、
   Microsoft のライセンスも不要です。
+* Rust コードは `x86_64-pc-windows-gnullvm` 向けにビルドされます。これは Rust の mingw-w64 ターゲットで、
+  ランタイムとして libgcc ではなく LLVM libunwind と compiler-rt (C++ コードがリンクするものと同じ) を使用します。
+  他のすべてのプラットフォームと同様に Cargo が 1 つの静的ライブラリをビルドし、その際 Rust 標準
+  ライブラリも Cargo によってソースからコンパイルされます。
 
 コードを読む際に知っておくべき点が 2 つあります。
 
@@ -62,6 +66,13 @@ mingw-w64 12 以降が必要です。古いリリース (Ubuntu 24.04 に含ま�
 `ci/docker/binary-builder/Dockerfile` と同様の方法で、より新しいリリースから `mingw-w64-common` および `mingw-w64-x86-64-dev` パッケージを
 インストールしてください。これらはデータのみのパッケージで、どの環境にも問題なくインストールできます。デフォルト以外の場所にインストールした場合は、`-DMINGW_SYSROOT` でその場所を指定してください。
 
+Rust コードについては、ビルドで使用する Rust ツールチェーンにターゲットを追加してください (
+[ビルド手順](/ja/resources/develop-contribute/build/build)を参照):
+
+```bash
+rustup target add x86_64-pc-windows-gnullvm
+```
+
 ## ClickHouse のビルド {#build-clickhouse}
 
 ```bash
@@ -69,6 +80,12 @@ cd ClickHouse
 cmake -S . -B build-windows -G Ninja \
     -DCMAKE_TOOLCHAIN_FILE=$PWD/cmake/windows/toolchain-x86_64.cmake \
     -DENABLE_LIBRARIES=OFF \
+    -DENABLE_PARQUET=ON \
+    -DENABLE_AVRO=ON \
+    -DENABLE_BROTLI=ON \
+    -DENABLE_BZIP2=ON \
+    -DENABLE_RUST=ON \
+    -DENABLE_VORTEX=ON \
     -DENABLE_TESTS=OFF \
     -DENABLE_UTILS=OFF \
     -DENABLE_CLICKHOUSE_ALL=OFF
@@ -77,6 +94,9 @@ ninja -C build-windows clickhouse
 
 `ENABLE_LIBRARIES=OFF` は、HDFS、クラウドストレージの SDK などのオプションのサードパーティ製ライブラリをビルドから除外するための設定です。これらはいずれも
 Windows 向けには検証されておらず、クライアントモードおよびローカルモードでは必要ありません。
+
+その後に続くオプションは、これらのライブラリの一部を再び有効にします。対象となるのは、ファイルフォーマットに必要で、かつ
+Windows 向けにビルドできるライブラリです。[ファイルフォーマット](#file-formats)を参照してください。
 
 生成されるバイナリは PE フォーマットのため、Linux 上では実行できません。Windows マシンがない環境でテストするには
 Wine を使用してください。ただし、`x86_64` の PE バイナリを実行するには `x86_64` のホスト、または
@@ -127,9 +147,10 @@ TLS 経由でリモートサーバーに 1 件のクエリを送信する `click
 
 * C++ ランタイム: libc++、libc++abi、LLVM libunwind (`x86_64` で SEH を駆動) 、および
   compiler-rt builtins
-* 116 個のサードパーティ製ライブラリ (OpenSSL、Boost、zlib-ng、zstd、LZ4、re2、Abseil、
-  cctz、c-ares、Snappy など)
+* 120 個を超えるサードパーティ製ライブラリ (OpenSSL、Boost、zlib-ng、zstd、LZ4、re2、Abseil、
+  cctz、c-ares、Snappy、Brotli、bzip2、FlatBuffers、Avro など)
 * Poco 全体 (Foundation、Net、XML、JSON、Util、NetSSL)
+* Rust ワークスペース (ビルドで有効化される唯一のメンバーである Vortex を含む)
 * `src` 配下のすべてのライブラリおよび `programs`。これらはリンクされ、ネイティブな PE 形式の `clickhouse.exe` になります。
 
 `cmake/windows/ported_targets.cmake` で定義されている `clickhouse-windows-ported` は、上記のうち最初の 2 つに相当します。このターゲットは `clickhouse` に包含されず、`clickhouse` と並行してビルドされます。バイナリが実際にリンクしているものではなく contrib リストから導出されるため、まだどこからも依存されていないサードパーティ製ライブラリも引き続きカバー対象に含まれるからです。
@@ -138,14 +159,33 @@ TLS 経由でリモートサーバーに 1 件のクエリを送信する `click
 
 Windows 向けにビルドされないものとその理由:
 
-| コンポーネント                                                  | 理由                                                                                                                                  |
-| -------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-| `libuv`                                                  | `src/win/` のソースを選択する必要があります。nats-io、Cassandra、AMQP-CPP 経由でのみ使用されます。                                                                 |
-| `libxml2`                                                | `iconv.h` を必要とし、`off_t` の使い方が LP64 を前提としています。libhdfs3 と Azure SDK 経由でのみ使用されます。                                                      |
-| `libarchive`                                             | `contrib/libarchive-cmake` 内の `config.h` は POSIX ホストを前提に記述されています。Windows 用のものが用意されるまで、Windows 上の `clickhouse-local` はアーカイブを読み込めません。 |
-| `jemalloc`                                               | ビルドは可能ですが、`pages_map` が当プロジェクトの `MADV_DONTNEED` ベースのパージに対応できません。クライアントにカスタムアロケータは不要です。                                              |
-| Keeper、JIT、DWARF パーサー、`libfiu`、`liburing`、`numactl`、Rust | サーバー側専用、Linux 固有、または CI イメージに Windows ターゲットが存在しないためです。`cmake/target.cmake` を参照してください。                                               |
-| `Poco::Net::NetworkInterface`、`MulticastSocket`          | アップストリームの Windows 実装には、当プロジェクトの Poco フォークで Windows サポートの他の部分とともに削除したメンバーが必要です。ClickHouse ではどちらも使用していません。                            |
+| コンポーネント                                             | 理由                                                                                                                                  |
+| --------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `libuv`                                             | `src/win/` のソースを選択する必要があります。nats-io、Cassandra、AMQP-CPP 経由でのみ使用されます。                                                                 |
+| `libxml2`                                           | `iconv.h` を必要とし、`off_t` の使い方が LP64 を前提としています。libhdfs3 と Azure SDK 経由でのみ使用されます。                                                      |
+| `libarchive`                                        | `contrib/libarchive-cmake` 内の `config.h` は POSIX ホストを前提に記述されています。Windows 用のものが用意されるまで、Windows 上の `clickhouse-local` はアーカイブを読み込めません。 |
+| `jemalloc`                                          | ビルドは可能ですが、`pages_map` が当プロジェクトの `MADV_DONTNEED` ベースのパージに対応できません。クライアントにカスタムアロケータは不要です。                                              |
+| Keeper、JIT、DWARF パーサー、`libfiu`、`liburing`、`numactl` | サーバー側専用、または Linux 固有のためです。`cmake/target.cmake` を参照してください。                                                                           |
+| `Poco::Net::NetworkInterface`、`MulticastSocket`     | アップストリームの Windows 実装には、当プロジェクトの Poco フォークで Windows サポートの他の部分とともに削除したメンバーが必要です。ClickHouse ではどちらも使用していません。                            |
+
+### ファイルフォーマット {#file-formats}
+
+ClickHouse が third-party のコードを使わずに実装しているフォーマット (`CSV`、`JSONEachRow`、
+`Native`、`ORC` など) は常にビルドされます。以下のフォーマットはライブラリまたは生成された
+コードを必要とし、`ENABLE_LIBRARIES=OFF` ではこれらが除外されるため、ビルド時に名前を指定して個別に有効化します。
+
+| オプション                           | 追加されるもの                                                                                                                                                                                                                                |
+| ------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ENABLE_PARQUET`                | `Parquet`、`ParquetMetadata`、`Arrow`、`ArrowStream`。リーダーとライターは ClickHouse 側に実装されています。このオプションによって追加されるのは、`parquet.thrift` から生成される構造、Arrow IPC メタデータの FlatBuffers バインディング、およびそれらを生成する `flatc` です。`flatc` はネストされたネイティブビルドによってホスト向けにビルドされます。 |
+| `ENABLE_AVRO`                   | Avro の C++ ライブラリを基盤とする `Avro` と `AvroConfluent`。                                                                                                                                                                                       |
+| `ENABLE_BROTLI`, `ENABLE_BZIP2` | Parquet の Brotli 圧縮と Avro の `bzip2` コーデック、およびファイル向けのこれら 2 つの圧縮方式。                                                                                                                                                                      |
+| `ENABLE_RUST`, `ENABLE_VORTEX`  | Vortex の Rust クレートを基盤とする `Vortex`。`ENABLE_RUST` だけでは Rust コードはビルドされません。Rust ワークスペースの各メンバーにはそれぞれ専用のオプションがあり、Windows で有効化されるのは Vortex のみです。                                                                                              |
+
+CI では、Parquet のすべての圧縮方式と Avro のすべてのコーデックを用いて、これらの各フォーマットでファイルを書き込んでから読み戻すほか、他の実装が書き込んだファイルの読み取りも行います ([CI](#ci) を参照) 。
+
+`src` 配下にあるこれらのフォーマットに依存するソースは、フォーマットとあわせてコンパイルされます。これにはテーブルエンジンや、Iceberg や Paimon などのデータレイクのカタログも含まれます。このコードは Windows 向けにコンパイルおよびリンクできますが、Windows 上で実行されたことは一度もありません。
+
+オブジェクトキー、URL、Keeper 内のパスは、コード内で `std::filesystem::path` を使って組み立てられる場合であっても、ファイルシステムのパスではありません。Windows では `operator/` がバックスラッシュを追記するためです。このようなパスは `pathToGenericString` (`base/base/pathToString.h` を参照) で読み戻すか、Keeper の場合は `zkutil::joinZooKeeperPath` で構築する必要があります。
 
 ## 残りの作業 {#remaining-work}
 
@@ -288,9 +328,16 @@ https://builds.clickhouse.com/master/windows/clickhouse.exe
 `clickhouse.exe local` を使って、名前が ASCII ではない `Disk` 宛先と `File` 宛先にテーブルをバックアップし、両方を復元した後、ホスト上でそのバックアップを UTF-8 の名前で探します。
 肝心なのは最後の部分です。`pathFromString` ではなくアクティブコードページを経由して `std::filesystem::path` に渡された名前でも、往復とも同じように化けるため復元自体は正しく行われますが、バックアップは別の名前のディレクトリに格納されてしまいます。
 
-C ランタイムの `main` はコマンドラインをアクティブコードページでデコードするため、
-`programs/main.cpp` 内の `main` は、どこからも読み取られる前に `GetCommandLineW` から `argv` を UTF-8 として再構築します。
-このステップでは、非 ASCII の `--query` を渡し、クエリが受け取った文字列の `hex` を比較することでこれを検証します。Wine は UTF-8 ロケールで実行されます。そうしないと、プログラムの起動前に Wine 自体が Unix のコマンドラインをより狭いコードページでデコードしてしまうためです。
+このステップでは、third-party のコードを必要とする[ファイルフォーマット](#file-formats)も検証します。
+`clickhouse.exe local` は同じ行を `Parquet`、`ORC`、`Arrow`、`ArrowStream`、`Avro`、
+`Vortex` で書き出し、さらに Parquet のすべての圧縮方式と Avro のすべてのコーデックでも書き出したうえで、各ファイルを読み戻して
+行のチェックサムを比較します。また、Parquet と Avro の他の実装が書き出した機能テストのファイルも読み取ります。
+
+C ランタイムの `main` はコマンドラインをアクティブコードページ経由でデコードするため、
+`programs/main.cpp` 内の `main` は、他の処理が読み取る前に `GetCommandLineW` から `argv` を UTF-8 として再構築します。
+このステップでは、非 ASCII の `--query` を渡し、クエリが受け取った文字列の `hex` を比較することでこれを確認します。
+また、Wine は UTF-8 ロケールで実行します。そうしないと、プログラムの起動前に Wine 自体が
+Unix のコマンドラインをより狭いコードページでデコードしてしまうためです。
 
 Windows ではなく Wine 上で実行することには制約があり、このようなチェックを書く前に知っておくべき点が 1 つあります。Wine は、成功を返しながらインターフェイス全体をスタブで済ませている場合があります。`JobObjectExtendedLimitInformation` を指定した `QueryInformationJobObject` は、呼び出し元の構造体をゼロで埋めて true を返します (Wine の `dlls/ntdll/unix/sync.c` 内の
 `NtQueryInformationJobObject` を参照) 。そのため、`SetInformationJobObject` で設定した制限は読み戻せず、`getMemoryAmountOrZero` 内のクランプを Wine 上でエンドツーエンドに確認することはできません。そこでセルフテストでは、判定ロジックである `windowsJobObjectMemoryLimit` (この理由から個別に宣言されています) を、オペレーティングシステムが返すはずの値で検証します。それとは別に、ジョブが報告する値が何であっても、メモリ量がその範囲内に収まることをアサートします。

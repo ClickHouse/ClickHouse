@@ -36,6 +36,10 @@ Le triplet cible est `x86_64-w64-windows-gnu`, c&#39;est-à-dire mingw-w64 et no
 * mingw-w64 est disponible sous forme de paquet dans toutes les distributions Linux et librement redistribuable ; ainsi, contrairement
   à une construction ciblant MSVC, celle-ci ne nécessite ni fichiers extraits d&#39;une installation Windows ni
   licence Microsoft.
+* Le code Rust est compilé pour `x86_64-pc-windows-gnullvm`, la cible mingw-w64 de Rust dont
+  l&#39;environnement d’exécution repose sur LLVM libunwind et compiler-rt plutôt que sur libgcc, soit le même que celui auquel est lié le code C++.
+  Cargo produit une seule bibliothèque statique, comme sur toutes les autres plateformes, et la bibliothèque standard
+  Rust y est compilée à partir de ses sources.
 
 Deux points sont utiles à connaître à la lecture du code :
 
@@ -65,6 +69,13 @@ installez les paquets `mingw-w64-common` et `mingw-w64-x86-64-dev` d&#39;une ver
 `ci/docker/binary-builder/Dockerfile` (il s&#39;agit de paquets ne contenant que des données, qui s&#39;installent
 sans problème sur n&#39;importe quel système), puis faites pointer `-DMINGW_SYSROOT` vers eux s&#39;ils ne se trouvent pas à l&#39;emplacement par défaut.
 
+Pour le code Rust, ajoutez la cible à la chaîne d&#39;outils Rust utilisée pour la construction (voir les
+[instructions de construction](/fr/resources/develop-contribute/build/build)) :
+
+```bash
+rustup target add x86_64-pc-windows-gnullvm
+```
+
 ## Compiler ClickHouse {#build-clickhouse}
 
 ```bash
@@ -72,6 +83,12 @@ cd ClickHouse
 cmake -S . -B build-windows -G Ninja \
     -DCMAKE_TOOLCHAIN_FILE=$PWD/cmake/windows/toolchain-x86_64.cmake \
     -DENABLE_LIBRARIES=OFF \
+    -DENABLE_PARQUET=ON \
+    -DENABLE_AVRO=ON \
+    -DENABLE_BROTLI=ON \
+    -DENABLE_BZIP2=ON \
+    -DENABLE_RUST=ON \
+    -DENABLE_VORTEX=ON \
     -DENABLE_TESTS=OFF \
     -DENABLE_UTILS=OFF \
     -DENABLE_CLICKHOUSE_ALL=OFF
@@ -81,6 +98,9 @@ ninja -C build-windows clickhouse
 `ENABLE_LIBRARIES=OFF` permet d&#39;exclure de la construction les bibliothèques tierces facultatives (HDFS, les
 SDKS de stockage cloud, etc.). Aucune d&#39;entre elles n&#39;a été vérifiée pour
 Windows, et les modes client et local n&#39;en ont pas besoin.
+
+Les options qui suivent réactivent certaines de ces bibliothèques : celles dont les formats de fichiers
+ont besoin et qui se compilent effectivement pour Windows. Voir [Formats de fichiers](#file-formats).
 
 Les binaires obtenus sont au format PE et ne peuvent pas être exécutés sous Linux. Pour les tester sans
 machine Windows, utilisez Wine. Notez toutefois qu&#39;un binaire PE `x86_64` nécessite un hôte `x86_64`, ou
@@ -136,9 +156,10 @@ Ce qui se compile aujourd&#39;hui pour Windows :
 
 * l&#39;environnement d’exécution C++ : libc++, libc++abi, LLVM libunwind (qui gère SEH sur `x86_64`) et les
   builtins compiler-rt ;
-* 116 bibliothèques tierces, dont OpenSSL, Boost, zlib-ng, zstd, LZ4, re2, Abseil,
-  cctz, c-ares et Snappy ;
+* plus de 120 bibliothèques tierces, dont OpenSSL, Boost, zlib-ng, zstd, LZ4, re2, Abseil,
+  cctz, c-ares, Snappy, Brotli, bzip2, FlatBuffers et Avro ;
 * l&#39;intégralité de Poco : Foundation, Net, XML, JSON, Util et NetSSL ;
+* l&#39;espace de travail Rust, avec le seul membre activé par la construction : Vortex ;
 * toutes les bibliothèques de `src` et de `programs`, qui sont liées en un exécutable PE natif `clickhouse.exe`.
 
 `clickhouse-windows-ported`, défini dans `cmake/windows/ported_targets.cmake`, regroupe les deux premiers
@@ -153,14 +174,40 @@ ce fichier, accompagnée d&#39;une note - ne supprimez pas la couverture sans le
 
 Ce qui n&#39;est pas compilé pour Windows, et pourquoi :
 
-| Composant                                                               | Raison                                                                                                                                                                                                                  |
-| ----------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `libuv`                                                                 | Nécessite de sélectionner ses sources `src/win/`. Utilisé uniquement via nats-io, Cassandra et AMQP-CPP.                                                                                                                |
-| `libxml2`                                                               | Requiert `iconv.h`, et son utilisation de `off_t` suppose LP64. Utilisé uniquement via libhdfs3 et le SDK Azure.                                                                                                        |
-| `libarchive`                                                            | Son `config.h` dans `contrib/libarchive-cmake` décrit un hôte POSIX. Tant qu&#39;il n&#39;en existe pas pour Windows, `clickhouse-local` ne peut pas y lire d&#39;archives.                                             |
-| `jemalloc`                                                              | Se compile, mais son `pages_map` ne peut pas respecter notre purge basée sur `MADV_DONTNEED`. Un client n&#39;a pas besoin d&#39;un allocateur personnalisé.                                                            |
-| Keeper, le JIT, le parseur DWARF, `libfiu`, `liburing`, `numactl`, Rust | Côté serveur, spécifiques à Linux, ou sans cible Windows dans l&#39;image d&#39;intégration continue. Voir `cmake/target.cmake`.                                                                                        |
-| `Poco::Net::NetworkInterface`, `MulticastSocket`                        | L&#39;implémentation Windows en amont nécessite des membres que notre fork de Poco a supprimés en même temps que le reste de sa prise en charge de Windows. Rien dans ClickHouse n&#39;utilise l&#39;un ou l&#39;autre. |
+| Composant                                                         | Raison                                                                                                                                                                                                                  |
+| ----------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `libuv`                                                           | Nécessite de sélectionner ses sources `src/win/`. Utilisé uniquement via nats-io, Cassandra et AMQP-CPP.                                                                                                                |
+| `libxml2`                                                         | Requiert `iconv.h`, et son utilisation de `off_t` suppose LP64. Utilisé uniquement via libhdfs3 et le SDK Azure.                                                                                                        |
+| `libarchive`                                                      | Son `config.h` dans `contrib/libarchive-cmake` décrit un hôte POSIX. Tant qu&#39;il n&#39;en existe pas pour Windows, `clickhouse-local` ne peut pas y lire d&#39;archives.                                             |
+| `jemalloc`                                                        | Se compile, mais son `pages_map` ne peut pas respecter notre purge basée sur `MADV_DONTNEED`. Un client n&#39;a pas besoin d&#39;un allocateur personnalisé.                                                            |
+| Keeper, le JIT, le parseur DWARF, `libfiu`, `liburing`, `numactl` | Côté serveur ou spécifiques à Linux. Voir `cmake/target.cmake`.                                                                                                                                                         |
+| `Poco::Net::NetworkInterface`, `MulticastSocket`                  | L&#39;implémentation Windows en amont nécessite des membres que notre fork de Poco a supprimés en même temps que le reste de sa prise en charge de Windows. Rien dans ClickHouse n&#39;utilise l&#39;un ou l&#39;autre. |
+
+### Formats de fichiers {#file-formats}
+
+Les formats que ClickHouse implémente sans code tiers (`CSV`, `JSONEachRow`,
+`Native`, `ORC`, etc.) sont toujours compilés. Ceux ci-dessous nécessitent une bibliothèque ou du code
+généré, que `ENABLE_LIBRARIES=OFF` exclut ; la construction les active donc explicitement :
+
+| Option                          | Ce qu&#39;elle ajoute                                                                                                                                                                                                                                                                                                                                   |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ENABLE_PARQUET`                | `Parquet`, `ParquetMetadata`, `Arrow` et `ArrowStream`. Les lecteurs et les rédacteurs font partie de ClickHouse ; l&#39;option ajoute les structures générées à partir de `parquet.thrift`, les liaisons FlatBuffers des métadonnées Arrow IPC, ainsi que `flatc`, qui les génère et est compilé pour l&#39;hôte par la construction native imbriquée. |
+| `ENABLE_AVRO`                   | `Avro` et `AvroConfluent`, basés sur la bibliothèque C++ d&#39;Avro.                                                                                                                                                                                                                                                                                    |
+| `ENABLE_BROTLI`, `ENABLE_BZIP2` | La compression Brotli de Parquet et le codec `bzip2` d&#39;Avro, ainsi que ces deux méthodes de compression pour les fichiers.                                                                                                                                                                                                                          |
+| `ENABLE_RUST`, `ENABLE_VORTEX`  | `Vortex`, basé sur les crates Rust de Vortex. `ENABLE_RUST` seul ne compile aucun code Rust : chaque membre de l&#39;espace de travail Rust dispose de sa propre option, et Vortex est le seul à être activé pour Windows.                                                                                                                              |
+
+L&#39;intégration continue écrit un fichier dans chacun de ces formats, avec chaque méthode de compression de Parquet et chaque
+codec d&#39;Avro, puis le relit ; elle lit également des fichiers écrits par d&#39;autres implémentations (voir
+[CI](#ci)).
+
+Les sources de `src` qui dépendent de ces formats sont compilées avec eux, notamment les
+moteurs de table et les catalogues des lacs de données, tels qu&#39;Iceberg et Paimon. Ce code
+se compile et se lie sous Windows, mais aucune partie n&#39;y a encore été exécutée.
+
+Une clé d&#39;objet, une URL et un chemin dans Keeper ne sont pas des chemins du système de fichiers, même lorsque le code
+les assemble avec `std::filesystem::path` : sous Windows, `operator/` ajoute un antislash. Un tel
+chemin doit être relu avec `pathToGenericString` (voir `base/base/pathToString.h`) ou,
+pour Keeper, construit avec `zkutil::joinZooKeeperPath`.
 
 ## Travail restant {#remaining-work}
 
@@ -289,14 +336,14 @@ https://builds.clickhouse.com/master/windows/clickhouse.exe
 
 Le script d&#39;installation le télécharge depuis cet emplacement (voir [Essayer sous Windows](#try-it-on-windows)).
 Il s&#39;agit du binaire d&#39;un portage inachevé (voir [Travail restant](#remaining-work)) : il est
-publié pour permettre d&#39;essayer le portage sans construction croisée, et non en tant que construction prise en charge.
+publié pour permettre d&#39;essayer le portage sans compilation croisée, et non en tant que construction prise en charge.
 
 Le job fait partie des flux de travail `PR` et `MasterCI`. Les flux de travail `BackportPR` et `ReleaseBranchCI`
 ne l&#39;exécutent pas, si bien qu&#39;un cherry-pick vers une branche de version peut casser la construction Windows
 sans que l&#39;intégration continue ne le signale.
 
 Le job **exécute** ensuite ce qu&#39;il a construit, sous Wine : `clickhouse.exe --version` et
-`clickhouse.exe local --query "SELECT 1"`. C&#39;est pourquoi cette construction croisée, la seule parmi celles
+`clickhouse.exe local --query "SELECT 1"`. C&#39;est pourquoi cette compilation croisée, la seule parmi celles
 présentées ici, s&#39;exécute sur un runner `amd64` - un PE `x86_64` nécessite un hôte `x86_64`, et la version ARM de
 Wine ne fournit aucun émulateur `x86` - et pourquoi `binary-builder` installe `wine64` sur `amd64`.
 Le fait que `clickhouse-local` réponde à une requête triviale couvre tout le chemin de démarrage : la configuration, le
@@ -309,7 +356,7 @@ L&#39;étape exécute également une copie de l&#39;exécutable auto-extractible
 répondre à la requête et laisser à la place de la copie le programme, identique à
 `programs/clickhouse.exe` ; la seconde exécution ne doit laisser aucun autre fichier à côté de celui-ci.
 
-Répondre à une requête ne couvre pas tout, et la construction croisée est configurée avec
+Répondre à une requête ne couvre pas tout, et la compilation croisée est configurée avec
 `ENABLE_TESTS=0` ; un comportement situé hors de tout chemin emprunté par un `SELECT` ne peut donc être
 vérifié nulle part ailleurs. C&#39;est le rôle de `utils/windows-selftest` : un petit exécutable, lié uniquement à `_poco_net`
 et `common`, que la même étape exécute juste après `clickhouse.exe`. Il couvre l&#39;émulation de
@@ -324,11 +371,17 @@ C&#39;est cette dernière partie qui compte : un nom qui entre dans `std::filesy
 active plutôt que via `pathFromString` est malgré tout restauré correctement, car la conversion est
 altérée de la même manière dans les deux sens, mais la sauvegarde se retrouve dans un répertoire portant un autre nom.
 
-Le `main` de l’environnement d’exécution C décode la ligne de commande via la page de code active ; c&#39;est pourquoi `main` dans
-`programs/main.cpp` reconstruit `argv` en UTF-8 à partir de `GetCommandLineW` avant toute lecture.
-L&#39;étape le vérifie en passant un `--query` non ASCII et en comparant le `hex` de la chaîne reçue par la
+L&#39;étape vérifie également les [formats de fichiers](#file-formats) qui nécessitent du code tiers.
+`clickhouse.exe local` écrit les mêmes lignes en `Parquet`, `ORC`, `Arrow`, `ArrowStream`, `Avro` et
+`Vortex`, puis avec chaque méthode de compression de Parquet et chaque codec d&#39;Avro, relit chaque fichier
+et compare une somme de contrôle des lignes. Elle lit aussi des fichiers des tests fonctionnels écrits par
+d&#39;autres implémentations de Parquet et d&#39;Avro.
+
+La fonction `main` de l’environnement d’exécution C décode la ligne de commande via la page de codes active ; c’est pourquoi `main` dans
+`programs/main.cpp` reconstruit `argv` à partir de `GetCommandLineW` en UTF-8 avant toute lecture.
+Cette étape le vérifie en passant un `--query` contenant des caractères non ASCII et en comparant le `hex` de la chaîne reçue par la
 requête. Elle exécute Wine avec un paramètre régional UTF-8, faute de quoi Wine lui-même décoderait la
-ligne de commande Unix via une page de code plus restreinte avant le démarrage du programme.
+ligne de commande Unix via une page de codes plus restreinte avant le démarrage du programme.
 
 Avant d&#39;écrire une telle vérification, il faut connaître une limite de l&#39;exécution sous Wine plutôt que sous
 Windows : Wine remplace des interfaces entières par des stubs tout en signalant un succès. `QueryInformationJobObject` pour

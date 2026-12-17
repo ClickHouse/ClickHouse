@@ -36,6 +36,10 @@ Windows용 교차 빌드는 [빌드 지침](/ko/resources/develop-contribute/bui
 * mingw-w64는 모든 Linux 배포판에서 패키지로 제공되며 자유롭게 재배포할 수 있습니다. 따라서
   MSVC 대상 빌드와 달리 Windows 설치본에서 따로 추출할 것이 없으며 Microsoft
   라이선스도 필요하지 않습니다.
+* Rust 코드는 `x86_64-pc-windows-gnullvm`용으로 빌드됩니다. 이 대상은 libgcc 대신 LLVM libunwind와
+  compiler-rt를 런타임으로 사용하는 Rust의 mingw-w64 대상이며, C++ 코드가 링크하는 것과 동일한
+  런타임입니다. 다른 모든 플랫폼과 마찬가지로 Cargo는 하나의 정적 라이브러리를 빌드하며, Rust 표준
+  라이브러리도 Cargo가 소스에서 함께 컴파일합니다.
 
 코드를 읽을 때 알아 두면 좋은 두 가지 사항이 있습니다.
 
@@ -65,6 +69,13 @@ mingw-w64 12 이상이 필요합니다. 이전 릴리스(예: Ubuntu 24.04의 11
 설치하십시오. 이 패키지들은 데이터만 포함하므로 어떤 환경에도 문제없이 설치됩니다. 기본 위치에 설치하지 않았다면
 `-DMINGW_SYSROOT`로 해당 위치를 지정하십시오.
 
+Rust 코드를 빌드하려면 빌드에 사용하는 Rust 툴체인에 대상을 추가하십시오
+([빌드 지침](/ko/resources/develop-contribute/build/build) 참조):
+
+```bash
+rustup target add x86_64-pc-windows-gnullvm
+```
+
 ## ClickHouse 빌드 {#build-clickhouse}
 
 ```bash
@@ -72,6 +83,12 @@ cd ClickHouse
 cmake -S . -B build-windows -G Ninja \
     -DCMAKE_TOOLCHAIN_FILE=$PWD/cmake/windows/toolchain-x86_64.cmake \
     -DENABLE_LIBRARIES=OFF \
+    -DENABLE_PARQUET=ON \
+    -DENABLE_AVRO=ON \
+    -DENABLE_BROTLI=ON \
+    -DENABLE_BZIP2=ON \
+    -DENABLE_RUST=ON \
+    -DENABLE_VORTEX=ON \
     -DENABLE_TESTS=OFF \
     -DENABLE_UTILS=OFF \
     -DENABLE_CLICKHOUSE_ALL=OFF
@@ -80,6 +97,9 @@ ninja -C build-windows clickhouse
 
 `ENABLE_LIBRARIES=OFF`는 HDFS, 클라우드 스토리지 SDK 등 선택 사항인 타사 라이브러리를 빌드에서 제외하는 설정입니다. 이 라이브러리들은 모두
 Windows 환경에서 검토된 적이 없으며, 클라이언트 모드와 로컬 모드에서는 필요하지 않습니다.
+
+그 뒤의 옵션들은 이 라이브러리 중 파일 형식에 필요하면서 Windows에서도 빌드되는
+일부 라이브러리를 다시 활성화합니다. [파일 형식](#file-formats)을 참조하십시오.
 
 생성된 바이너리는 PE 포맷이므로 Linux에서 실행할 수 없습니다. Windows 머신 없이 테스트하려면
 Wine을 사용하십시오. 단, `x86_64` PE 바이너리를 실행하려면 `x86_64` 호스트가 필요하며, ARM에서는
@@ -135,9 +155,10 @@ PowerShell, PowerShell 7, Git Bash 및 MSYS2에서 설치 스크립트를 실행
 
 * C++ 런타임: libc++, libc++abi, LLVM libunwind(`x86_64`에서 SEH를 구동) 및
   compiler-rt 내장 함수(builtins)
-* OpenSSL, Boost, zlib-ng, zstd, LZ4, re2, Abseil, cctz, c-ares, Snappy를 포함한
-  116개의 타사 라이브러리
+* OpenSSL, Boost, zlib-ng, zstd, LZ4, re2, Abseil, cctz, c-ares, Snappy, Brotli, bzip2, FlatBuffers, Avro를 포함한
+  120개가 넘는 타사 라이브러리
 * Poco 전체 - Foundation, Net, XML, JSON, Util, NetSSL
+* Rust 워크스페이스(빌드에서 활성화하는 유일한 멤버인 Vortex 포함)
 * `src` 아래의 모든 라이브러리와 `programs`. 이들은 링크되어 네이티브 PE `clickhouse.exe`가 됩니다.
 
 `cmake/windows/ported_targets.cmake`에 정의된 `clickhouse-windows-ported`는 위 항목 중 처음 두 가지에 해당합니다. 이 타깃은 `clickhouse`에 포함되지 않고 별도로 함께 빌드됩니다. 바이너리가 실제로 링크하는 항목이 아니라 contrib 목록을 기준으로 구성되므로, 아직 어디에서도 의존하지 않는 타사 라이브러리도 계속 빌드 대상에 포함됩니다.
@@ -146,14 +167,39 @@ PowerShell, PowerShell 7, Git Bash 및 MSYS2에서 설치 스크립트를 실행
 
 Windows용으로 빌드되지 않는 항목과 그 이유는 다음과 같습니다.
 
-| 구성 요소                                                        | 사유                                                                                                                                    |
-| ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------- |
-| `libuv`                                                      | `src/win/` 소스를 선택하도록 설정해야 합니다. nats-io, Cassandra, AMQP-CPP를 통해서만 사용됩니다.                                                              |
-| `libxml2`                                                    | `iconv.h`가 필요하며, `off_t` 사용 방식이 LP64를 전제로 합니다. libhdfs3와 Azure SDK를 통해서만 사용됩니다.                                                       |
-| `libarchive`                                                 | `contrib/libarchive-cmake`의 `config.h`가 POSIX 호스트 기준으로 작성되어 있습니다. Windows용 파일이 마련되기 전까지 Windows의 `clickhouse-local`은 아카이브를 읽을 수 없습니다. |
-| `jemalloc`                                                   | 빌드는 되지만, `pages_map`이 `MADV_DONTNEED` 기반 메모리 회수를 지원하지 못합니다. 클라이언트에는 사용자 정의 메모리 할당자가 필요하지 않습니다.                                        |
-| Keeper, JIT, DWARF 파서, `libfiu`, `liburing`, `numactl`, Rust | 서버 측 전용이거나 Linux 전용이거나, CI image에 Windows 타깃이 없습니다. `cmake/target.cmake`를 참조하십시오.                                                     |
-| `Poco::Net::NetworkInterface`, `MulticastSocket`             | 업스트림의 Windows 구현에는 당사 Poco 포크에서 나머지 Windows 지원과 함께 제거한 멤버가 필요합니다. ClickHouse에서는 둘 다 사용하지 않습니다.                                        |
+| 구성 요소                                                  | 사유                                                                                                                                    |
+| ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `libuv`                                                | `src/win/` 소스를 선택하도록 설정해야 합니다. nats-io, Cassandra, AMQP-CPP를 통해서만 사용됩니다.                                                              |
+| `libxml2`                                              | `iconv.h`가 필요하며, `off_t` 사용 방식이 LP64를 전제로 합니다. libhdfs3와 Azure SDK를 통해서만 사용됩니다.                                                       |
+| `libarchive`                                           | `contrib/libarchive-cmake`의 `config.h`가 POSIX 호스트 기준으로 작성되어 있습니다. Windows용 파일이 마련되기 전까지 Windows의 `clickhouse-local`은 아카이브를 읽을 수 없습니다. |
+| `jemalloc`                                             | 빌드는 되지만, `pages_map`이 `MADV_DONTNEED` 기반 메모리 회수를 지원하지 못합니다. 클라이언트에는 사용자 정의 메모리 할당자가 필요하지 않습니다.                                        |
+| Keeper, JIT, DWARF 파서, `libfiu`, `liburing`, `numactl` | 서버 측 전용이거나 Linux 전용입니다. `cmake/target.cmake`를 참조하십시오.                                                                                 |
+| `Poco::Net::NetworkInterface`, `MulticastSocket`       | 업스트림의 Windows 구현에는 당사 Poco 포크에서 나머지 Windows 지원과 함께 제거한 멤버가 필요합니다. ClickHouse에서는 둘 다 사용하지 않습니다.                                        |
+
+### 파일 형식 {#file-formats}
+
+ClickHouse가 타사 코드 없이 구현하는 포맷(`CSV`, `JSONEachRow`,
+`Native`, `ORC` 등)은 항상 빌드됩니다. 아래 포맷은 라이브러리나 생성된
+코드가 필요하고 `ENABLE_LIBRARIES=OFF`를 지정하면 제외되므로, 빌드에서 각 포맷을 이름으로 지정해 활성화합니다.
+
+| 옵션                              | 추가되는 항목                                                                                                                                                                                                                         |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ENABLE_PARQUET`                | `Parquet`, `ParquetMetadata`, `Arrow`, `ArrowStream`. 리더와 writer는 ClickHouse에 포함되어 있으며, 이 옵션은 `parquet.thrift`에서 생성된 구조체, Arrow IPC 메타데이터의 FlatBuffers 바인딩, 그리고 이들을 생성하는 `flatc`를 추가합니다. `flatc`는 중첩된 네이티브 빌드를 통해 호스트용으로 빌드됩니다. |
+| `ENABLE_AVRO`                   | Avro C++ 라이브러리 기반의 `Avro` 및 `AvroConfluent`.                                                                                                                                                                                    |
+| `ENABLE_BROTLI`, `ENABLE_BZIP2` | Parquet의 Brotli 압축과 Avro의 `bzip2` 코덱, 그리고 파일에 적용되는 이 두 가지 압축 방식.                                                                                                                                                                |
+| `ENABLE_RUST`, `ENABLE_VORTEX`  | Vortex Rust 크레이트 기반의 `Vortex`. `ENABLE_RUST`만으로는 Rust 코드가 빌드되지 않습니다. Rust 워크스페이스의 각 멤버마다 별도의 옵션이 있으며, Windows에서 활성화되는 것은 Vortex뿐입니다.                                                                                            |
+
+CI는 Parquet의 모든 압축 방식과 Avro의 모든
+코덱으로 각 포맷의 파일을 쓴 뒤 다시 읽어 들이며, 다른 구현체가 작성한 파일도 읽습니다([CI](#ci) 참조).
+
+`src` 아래에서 이 포맷들에 의존하는 소스는 해당 포맷과 함께 컴파일되며, 여기에는
+테이블 엔진과 Iceberg, Paimon 같은 데이터 레이크의 카탈로그가 포함됩니다. 이 코드는
+Windows용으로 컴파일 및 링크되지만, Windows에서 실제로 실행된 적은 없습니다.
+
+객체 키, URL, Keeper의 경로는 코드에서 `std::filesystem::path`로 조합하더라도
+파일 시스템 경로가 아닙니다. Windows에서는 `operator/`가 백슬래시를 붙이기 때문입니다. 이러한
+경로는 `pathToGenericString`(`base/base/pathToString.h` 참조)으로 다시 읽어야 하며,
+Keeper 경로는 `zkutil::joinZooKeeperPath`로 구성해야 합니다.
 
 ## 남은 작업 {#remaining-work}
 
@@ -306,11 +352,16 @@ Job 객체(Job object)의 메모리 제한을 검사합니다. 포트에서 구�
 들어간 이름은 양방향 모두 같은 방식으로 깨지므로 복원은 올바르게 되지만,
 백업은 다른 이름의 디렉터리에 저장됩니다.
 
+이 단계에서는 타사 코드가 필요한 [파일 형식](#file-formats)도 검사합니다.
+`clickhouse.exe local`은 동일한 행(rows)을 `Parquet`, `ORC`, `Arrow`, `ArrowStream`, `Avro`,
+`Vortex` 형식으로 기록하고, 이어서 Parquet의 모든 압축 방식과 Avro의 모든 코덱으로도 기록한 다음, 각 파일을 다시 읽어
+행의 체크섬을 비교합니다. 또한 Parquet과 Avro의 다른 구현체가 작성한 기능 테스트용 파일도 읽습니다.
+
 C 런타임의 `main`은 활성 코드 페이지를 통해 명령줄을 디코딩하므로, `programs/main.cpp`의 `main`은
-다른 코드가 읽기 전에 `GetCommandLineW`를 사용해 `argv`를 UTF-8로 다시 구성합니다.
-이 단계에서는 ASCII가 아닌 `--query`를 전달하고 쿼리가 받은 문자열의 `hex`를 비교하여 이를 검사합니다.
-Wine은 UTF-8 로캘에서 실행됩니다. 그렇지 않으면 프로그램이 시작되기 전에 Wine 자체가
-더 제한적인 코드 페이지로 Unix 명령줄을 디코딩하게 됩니다.
+다른 코드가 `argv`를 읽기 전에 `GetCommandLineW`를 바탕으로 `argv`를 UTF-8로 재구성합니다.
+이 단계는 비ASCII `--query`를 전달한 뒤 쿼리가 받은 문자열의 `hex`를 비교하여 이를 검사합니다.
+또한 Wine을 UTF-8 로캘에서 실행합니다. 그렇지 않으면 프로그램이 시작되기 전에 Wine 자체가
+Unix 명령줄을 더 좁은 코드 페이지로 디코딩하게 됩니다.
 
 이러한 검사를 작성하기 전에, Windows가 아닌 Wine에서 실행할 때의 한계 하나를 알아 두는 것이 좋습니다.
 Wine은 일부 인터페이스 전체를 스텁으로 처리하면서도 성공을 보고합니다. `JobObjectExtendedLimitInformation`에 대한

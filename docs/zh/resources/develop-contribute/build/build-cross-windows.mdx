@@ -33,6 +33,10 @@ Windows 交叉构建以[构建说明](/zh/resources/develop-contribute/build/bui
 * 各 Linux 发行版均提供 mingw-w64 软件包，且可自由再分发，因此与
   面向 MSVC 的构建版本不同，这种方式既无需从 Windows 安装中提取任何内容，也不需要
   Microsoft 许可证。
+* Rust 代码针对 `x86_64-pc-windows-gnullvm` 构建。这是 Rust 的 mingw-w64 目标，其
+  运行时采用 LLVM libunwind 和 compiler-rt 而非 libgcc，与 C++ 代码所链接的运行时相同。
+  与其他所有平台一样，Cargo 会构建出一个静态库，Rust 标准库
+  也会在此过程中从源码编译。
 
 阅读代码时，有两个细节值得注意：
 
@@ -59,6 +63,13 @@ libc++ 区域设置支持所调用的、带 `_l` 后缀的按区域设置 CRT �
 请参照 `ci/docker/binary-builder/Dockerfile` 的做法，从较新的发行版安装 `mingw-w64-common` 和 `mingw-w64-x86-64-dev` 软件包——
 它们是仅包含数据的软件包，可在任何环境中顺利安装——如果它们未安装在默认位置，请将 `-DMINGW_SYSROOT` 指向它们。
 
+对于 Rust 代码，请将该目标平台添加到构建所用的 Rust 工具链中 (参见
+[构建说明](/zh/resources/develop-contribute/build/build)) ：
+
+```bash
+rustup target add x86_64-pc-windows-gnullvm
+```
+
 ## 构建 ClickHouse {#build-clickhouse}
 
 ```bash
@@ -66,6 +77,12 @@ cd ClickHouse
 cmake -S . -B build-windows -G Ninja \
     -DCMAKE_TOOLCHAIN_FILE=$PWD/cmake/windows/toolchain-x86_64.cmake \
     -DENABLE_LIBRARIES=OFF \
+    -DENABLE_PARQUET=ON \
+    -DENABLE_AVRO=ON \
+    -DENABLE_BROTLI=ON \
+    -DENABLE_BZIP2=ON \
+    -DENABLE_RUST=ON \
+    -DENABLE_VORTEX=ON \
     -DENABLE_TESTS=OFF \
     -DENABLE_UTILS=OFF \
     -DENABLE_CLICKHOUSE_ALL=OFF
@@ -74,6 +91,9 @@ ninja -C build-windows clickhouse
 
 `ENABLE_LIBRARIES=OFF` 的作用是将可选的第三方库 (HDFS、云存储 SDK 等) 排除在构建版本之外。这些库均尚未针对
 Windows 做过适配，而且客户端模式和本地模式也用不到它们。
+
+其后的几个选项会重新启用其中部分库，即文件格式所需、且能在 Windows 上正常构建的那些库。参见
+[文件格式](#file-formats)。
 
 生成的二进制文件为 PE 格式，无法在 Linux 上运行。如果手头没有
 Windows 机器，可以使用 Wine 进行测试——但请注意，`x86_64` PE 二进制文件需要在 `x86_64` 主机上运行，或者
@@ -128,9 +148,10 @@ PowerShell、PowerShell 7、Git Bash 和 MSYS2 中运行安装脚本；运行 `c
 
 * C++ 运行时：libc++、libc++abi、LLVM libunwind (在 `x86_64` 上驱动 SEH) 以及
   compiler-rt 内建函数；
-* 116 个第三方库，其中包括 OpenSSL、Boost、zlib-ng、zstd、LZ4、re2、Abseil、
-  cctz、c-ares 和 Snappy；
+* 超过 120 个第三方库，其中包括 OpenSSL、Boost、zlib-ng、zstd、LZ4、re2、Abseil、
+  cctz、c-ares、Snappy、Brotli、bzip2、FlatBuffers 和 Avro；
 * 全部 Poco 组件——Foundation、Net、XML、JSON、Util 和 NetSSL；
+* Rust 工作区，以及构建中唯一启用的成员 Vortex；
 * `src` 下的所有库以及 `programs`，它们最终链接为原生 PE 格式的 `clickhouse.exe`。
 
 `clickhouse-windows-ported` 定义于 `cmake/windows/ported_targets.cmake`，涵盖上述前两项。
@@ -143,14 +164,40 @@ PowerShell、PowerShell 7、Git Bash 和 MSYS2 中运行安装脚本；运行 `c
 
 未在 Windows 上构建的内容及原因：
 
-| 组件                                                      | 原因                                                                                                              |
-| ------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
-| `libuv`                                                 | 需要选用其 `src/win/` 下的源文件。仅被 nats-io、Cassandra 和 AMQP-CPP 引用。                                                      |
-| `libxml2`                                               | 依赖 `iconv.h`，且其对 `off_t` 的用法假定了 LP64 模型。仅被 libhdfs3 和 Azure SDK 引用。                                             |
-| `libarchive`                                            | `contrib/libarchive-cmake` 中的 `config.h` 针对的是 POSIX 主机。在提供 Windows 版本之前，Windows 上的 `clickhouse-local` 无法读取归档文件。 |
-| `jemalloc`                                              | 可以构建，但其 `pages_map` 无法配合我们基于 `MADV_DONTNEED` 的内存回收机制。客户端也无需自定义分配器。                                              |
-| Keeper、JIT、DWARF 解析器、`libfiu`、`liburing`、`numactl`、Rust | 属于服务端组件、仅适用于 Linux，或 CI 镜像中没有 Windows 目标。参见 `cmake/target.cmake`。                                               |
-| `Poco::Net::NetworkInterface`、`MulticastSocket`         | 上游的 Windows 实现依赖某些成员，而我们的 Poco 分支在移除其余 Windows 支持时已将其一并删除。ClickHouse 中没有任何地方用到这两者。                              |
+| 组件                                                 | 原因                                                                                                              |
+| -------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| `libuv`                                            | 需要选用其 `src/win/` 下的源文件。仅被 nats-io、Cassandra 和 AMQP-CPP 引用。                                                      |
+| `libxml2`                                          | 依赖 `iconv.h`，且其对 `off_t` 的用法假定了 LP64 模型。仅被 libhdfs3 和 Azure SDK 引用。                                             |
+| `libarchive`                                       | `contrib/libarchive-cmake` 中的 `config.h` 针对的是 POSIX 主机。在提供 Windows 版本之前，Windows 上的 `clickhouse-local` 无法读取归档文件。 |
+| `jemalloc`                                         | 可以构建，但其 `pages_map` 无法配合我们基于 `MADV_DONTNEED` 的内存回收机制。客户端也无需自定义分配器。                                              |
+| Keeper、JIT、DWARF 解析器、`libfiu`、`liburing`、`numactl` | 属于服务端组件或仅适用于 Linux。参见 `cmake/target.cmake`。                                                                     |
+| `Poco::Net::NetworkInterface`、`MulticastSocket`    | 上游的 Windows 实现依赖某些成员，而我们的 Poco 分支在移除其余 Windows 支持时已将其一并删除。ClickHouse 中没有任何地方用到这两者。                              |
+
+### 文件格式 {#file-formats}
+
+ClickHouse 无需第三方代码即可实现的格式 (`CSV`、`JSONEachRow`、
+`Native`、`ORC` 等) 始终会被构建。下列格式需要依赖某个库或生成的
+代码，而 `ENABLE_LIBRARIES=OFF` 会将其排除，因此构建时需按名称逐一启用：
+
+| 选项                              | 新增内容                                                                                                                                                                           |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `ENABLE_PARQUET`                | `Parquet`、`ParquetMetadata`、`Arrow` 和 `ArrowStream`。读取器和写入器由 ClickHouse 自身实现；该选项会添加由 `parquet.thrift` 生成的结构、Arrow IPC 元数据的 FlatBuffers 绑定，以及用于生成它们的 `flatc`，后者由嵌套的原生构建针对宿主机构建。 |
+| `ENABLE_AVRO`                   | `Avro` 和 `AvroConfluent`，基于 Avro 的 C++ 库。                                                                                                                                      |
+| `ENABLE_BROTLI`, `ENABLE_BZIP2` | Parquet 的 Brotli 压缩和 Avro 的 `bzip2` 编解码器，以及用于文件的这两种压缩方法。                                                                                                                       |
+| `ENABLE_RUST`, `ENABLE_VORTEX`  | `Vortex`，基于 Vortex 的 Rust crates。仅启用 `ENABLE_RUST` 不会构建任何 Rust 代码：Rust 工作区的每个成员都有各自的选项，而 Vortex 是唯一在 Windows 上启用的成员。                                                           |
+
+CI 会以上述每种格式写入文件 (涵盖 Parquet 的所有压缩方法和 Avro 的所有
+编解码器) 并将其读回，同时还会读取由其他实现写入的文件 (参见
+[CI](#ci)) 。
+
+`src` 下依赖这些格式的源代码会随之一同编译，其中包括
+表引擎以及 Iceberg、Paimon 等数据湖的目录。这些代码
+可以在 Windows 上编译和链接，但均未在该平台上运行过。
+
+对象键、URL 以及 Keeper 中的路径都不是文件系统路径，即使代码
+使用 `std::filesystem::path` 来拼接它们也是如此：在 Windows 上，`operator/` 会追加反斜杠。此类
+路径必须使用 `pathToGenericString` 读回 (参见 `base/base/pathToString.h`) ；
+对于 Keeper 路径，则须使用 `zkutil::joinZooKeeperPath` 构建。
 
 ## 剩余工作 {#remaining-work}
 
@@ -249,13 +296,13 @@ Windows 二进制文件没有去除符号的变体。它不包含调试信息，
 
 ## CI {#ci}
 
-`Build (amd_windows)` 作业会构建 `clickhouse`、`clickhouse-windows-ported`、
-`clickhouse-windows-selftest` 和 `self-extracting`。该作业
+`Build (amd_windows)` Job会构建 `clickhouse`、`clickhouse-windows-ported`、
+`clickhouse-windows-selftest` 和 `self-extracting`。该Job
 由 `ci/defs/defs.py` 中的 `BuildTypes.AMD_WINDOWS` 定义，其 cmake 标志位于
 `ci/jobs/build_clickhouse.py` 中，运行在 `clickhouse/binary-builder` 镜像中，该镜像
 安装了 `mingw-w64`。
 
-该作业会将 `clickhouse.exe` 作为制品发布，并在其 CI 报告中提供链接。与其他平台一样，它是一个
+该Job会将 `clickhouse.exe` 作为制品发布，并在其 CI 报告中提供链接。与其他平台一样，它是一个
 自解压可执行程序 (参见
 [自解压可执行程序](#the-self-extracting-executable)) ，因此可以
 下载到 Windows 机器上直接运行：大小约为 90 MB，而非 440 MB。
@@ -270,11 +317,11 @@ https://builds.clickhouse.com/master/windows/clickhouse.exe
 这是一个尚未完成的移植版本的二进制文件 (参见 [剩余工作](#remaining-work)) ：
 发布它是为了让用户无需交叉构建即可试用该移植，而不是作为受支持的构建版本。
 
-该作业属于 `PR` 和 `MasterCI` 工作流。`BackportPR` 和 `ReleaseBranchCI`
+该Job属于 `PR` 和 `MasterCI` 工作流。`BackportPR` 和 `ReleaseBranchCI`
 工作流不会运行它，因此 cherry-pick 到发布分支的变更可能会破坏 Windows 构建版本，
 而 CI 不会给出任何提示。
 
-随后，该作业会在 Wine 下**运行**构建产物：`clickhouse.exe --version` 和
+随后，该Job会在 Wine 下**运行**构建产物：`clickhouse.exe --version` 和
 `clickhouse.exe local --query "SELECT 1"`。正因如此，在这里的所有交叉构建中，唯有这一个
 运行在 `amd64` runner 上——`x86_64` PE 需要 `x86_64` 主机，而 ARM 版本的
 Wine 不附带 `x86` 模拟器——这也是 `binary-builder` 在 `amd64` 上安装 `wine64` 的原因。
@@ -291,7 +338,7 @@ Wine 不附带 `x86` 模拟器——这也是 `binary-builder` 在 `amd64` 上�
 `ENABLE_TESTS=0` 进行配置，因此任何 `SELECT` 都不会经过的行为便无处
 检查。`utils/windows-selftest` 正是为此而设：一个仅链接 `_poco_net`
 和 `common` 的小型可执行程序，同一步骤会在运行 `clickhouse.exe` 后紧接着运行它。它覆盖了
-`MSG_DONTWAIT` 的模拟 (Winsock 中没有与之等价的功能) ，以及作业对象施加的内存限制
+`MSG_DONTWAIT` 的模拟 (Winsock 中没有与之等价的功能) ，以及Job对象施加的内存限制
 (Windows 容器正是以此限制进程) 。凡是该移植实现了、但查询无法覆盖的功能，都应在那里添加检查。
 
 该步骤还会运行 `utils/windows-selftest/backup-non-ascii-names.sh`，该脚本让
@@ -300,11 +347,17 @@ Wine 不附带 `x86` 模拟器——这也是 `binary-builder` 在 `amd64` 上�
 关键在于最后一步：如果名称是通过活跃代码页而非 `pathFromString` 传入 `std::filesystem::path` 的，
 恢复仍然会成功，因为两个方向的转换错得一模一样，但备份会落到一个名称不同的目录中。
 
-C 运行时的 `main` 会通过活跃代码页解码命令行，因此 `programs/main.cpp` 中的 `main`
+该步骤还会检查需要依赖第三方代码的[文件格式](#file-formats)。
+`clickhouse.exe local` 会分别以 `Parquet`、`ORC`、`Arrow`、`ArrowStream`、`Avro` 和
+`Vortex` 格式写入相同的行，再依次使用 Parquet 的每种压缩方法和 Avro 的每种编解码器写入，然后读回每个文件，
+并比较这些行的校验和。它还会读取功能测试中由
+Parquet 和 Avro 的其他实现所写入的文件。
+
+C 运行时的 `main` 会通过活跃代码页对命令行进行解码，因此 `programs/main.cpp` 中的 `main`
 会在任何代码读取 `argv` 之前，基于 `GetCommandLineW` 将其重建为 UTF-8。
-该步骤通过传入一个非 ASCII 的 `--query`，并比较查询所接收字符串的 `hex` 来验证这一点。
-它在 UTF-8 区域设置下运行 Wine；否则，Wine 自身会在程序启动前就用更窄的代码页解码
-Unix 命令行。
+该步骤通过传入包含非 ASCII 字符的 `--query`，并比较查询所接收字符串的 `hex` 来验证这一点。
+它在 UTF-8 区域设置下运行 Wine；否则，Wine 本身会在程序启动之前就通过更窄的代码页对
+Unix 命令行进行解码。
 
 编写此类检查之前，需要了解在 Wine 而非 Windows 上运行的一个局限：
 Wine 会将整组接口实现为桩函数，却照样返回成功。针对 `JobObjectExtendedLimitInformation` 调用
@@ -312,4 +365,4 @@ Wine 会将整组接口实现为桩函数，却照样返回成功。针对 `JobO
 Wine 的 `dlls/ntdll/unix/sync.c` 中的 `NtQueryInformationJobObject`) ，因此通过
 `SetInformationJobObject` 设置的限制无法读回，`getMemoryAmountOrZero` 中的限幅也无法
 在其中进行端到端观察。因此，自测会以操作系统可能提供的值来检验决策逻辑 `windowsJobObjectMemoryLimit`
-(正是出于这个原因才将其单独声明) ，并另外断言：无论 job 报告的值是多少，内存量都不会超出该值。
+(正是出于这个原因才将其单独声明) ，并另外断言：无论 Job 报告的值是多少，内存量都不会超出该值。
