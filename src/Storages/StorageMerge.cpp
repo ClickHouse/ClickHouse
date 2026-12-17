@@ -69,6 +69,7 @@
 #include <Planner/Utils.h>
 #include <Processors/QueryPlan/BuildQueryPipelineSettings.h>
 #include <Processors/QueryPlan/CreatingSetsStep.h>
+#include <Processors/QueryPlan/Optimizations/Optimizations.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
@@ -78,6 +79,7 @@
 #include <Processors/QueryPlan/ReadNothingStep.h>
 #include <Processors/QueryPlan/UnionStep.h>
 #include <Processors/ISimpleTransform.h>
+#include <Processors/PrefetchingConcatProcessor.h>
 #include <Processors/Sources/NullSource.h>
 #include <Processors/Transforms/AggregatingTransform.h>
 #include <Processors/Transforms/ExpressionTransform.h>
@@ -1356,10 +1358,24 @@ void ReadFromMerge::initializePipeline(QueryPipelineBuilder & pipeline, const Bu
     {
         auto & child_plan = child_plans->at(i);
         const auto & table = *table_it;
+
+        /// See `concatStreamsOfSinglePartReads`. The check is before the pipeline, which consumes the parts of the index analysis.
+        const bool concat_streams = concat_max_bytes_to_prefetch && child_plan.plan.isInitialized()
+            && QueryPlanOptimizations::givesConsecutiveRangesOfOnePart(*child_plan.plan.getRootNode());
+
         auto source_pipeline = buildPipeline(child_plan, common_processed_stage);
 
         if (source_pipeline && source_pipeline->initialized())
         {
+            const size_t num_streams = source_pipeline->getNumStreams();
+            if (concat_streams && num_streams > 1)
+            {
+                /// The merge above lets every stream buffer `concat_max_bytes_per_stream`. A smaller shared budget would read ahead less.
+                const size_t max_buffered_bytes = std::max(concat_max_bytes_to_prefetch, num_streams * concat_max_bytes_per_stream);
+                source_pipeline->addTransform(
+                    std::make_shared<PrefetchingConcatProcessor>(source_pipeline->getSharedHeader(), num_streams, max_buffered_bytes));
+            }
+
             resources.storage_holders.push_back(std::get<1>(table));
             resources.table_locks.push_back(std::get<2>(table));
 

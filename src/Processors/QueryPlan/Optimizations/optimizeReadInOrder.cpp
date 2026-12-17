@@ -2645,6 +2645,14 @@ static bool keepsEveryStream(const IQueryPlanStep & step)
     return distinct && distinct->isPreliminary() && !distinct->isDeduplicationSkipped();
 }
 
+/// The first child of a step that builds sets is the main stream, and `DelayedPortsProcessor` keeps its ports as they are.
+static bool keepsEveryStream(const QueryPlan::Node & node)
+{
+    const auto * step = node.step.get();
+    return typeid_cast<const CreatingSetsStep *>(step) || typeid_cast<const DelayedCreatingSetsStep *>(step)
+        || (node.children.size() == 1 && keepsEveryStream(*step));
+}
+
 /// Whether the streams of the read, in their order, are consecutive ranges of one data part.
 /// It repeats the choices of `ReadFromMergeTree::spreadMarkRanges` on the index analysis, which the read keeps for the pipeline.
 static bool readsConsecutiveRangesOfOnePart(const ReadFromMergeTree & reading)
@@ -2673,26 +2681,74 @@ static bool readsConsecutiveRangesOfOnePart(const ReadFromMergeTree & reading)
     return analysis->split_parts.layers.empty() && analysis->parts_with_ranges.size() == 1;
 }
 
+bool givesConsecutiveRangesOfOnePart(const QueryPlan::Node & node)
+{
+    const auto * source = &node;
+    while (keepsEveryStream(*source))
+        source = source->children.front();
+
+    const auto * reading = typeid_cast<const ReadFromMergeTree *>(source->step.get());
+    return reading && readsConsecutiveRangesOfOnePart(*reading);
+}
+
 void useConcatForReadInOrderOfSinglePart(QueryPlan::Node & node)
 {
+    /// A union has the flags by the position of the input, so it must not keep the flags of an earlier run of this pass.
+    for (auto * input : node.children)
+        if (auto * union_step = typeid_cast<UnionStep *>(input->step.get()))
+            union_step->concatStreamsOfInputs({}, 0, 0);
+
     auto * sorting = typeid_cast<SortingStep *>(node.step.get());
     if (!sorting || sorting->getType() == SortingStep::Type::Full || node.children.size() != 1)
         return;
 
-    /// The first child of a step that builds sets is the main stream, and `DelayedPortsProcessor` keeps its ports as they are.
-    auto keeps_every_stream = [](const QueryPlan::Node & plan_node)
+    const auto * child = node.children.front();
+    sorting->setInputStreamsAreConsecutiveRanges(givesConsecutiveRangesOfOnePart(*child));
+
+    /// Below, the sorting merges the streams of several reads. Each read of one part concatenates its streams where
+    /// they are united, so the sorting gets one stream from it. The conditions on buffering, the budget and the limit
+    /// are those of the concatenation in `SortingStep::mergingSorted`. The pre-filter of `LIMIT BY` needs every stream.
+    const auto & sort_settings = sorting->getSettings();
+    const bool can_concat = sorting->getUseBuffering() && sort_settings.read_in_order_use_buffering
+        && sort_settings.read_in_order_max_bytes_to_prefetch && !sorting->getLimit();
+    if (sorting->getType() != SortingStep::Type::FinishSorting || !can_concat || sorting->hasLimitByHint())
+        return;
+
+    const size_t max_bytes_to_prefetch = sort_settings.read_in_order_max_bytes_to_prefetch;
+    const size_t max_bytes_per_stream = sort_settings.max_block_bytes;
+
+    /// The tables of a `Merge` table are separate plans, so its reading step concatenates their streams itself.
+    /// Only steps that compute nothing can be between it and the sorting: they get one stream of a table.
+    auto concat_in_merge_table = [&](const QueryPlan::Node * input)
     {
-        const auto * step = plan_node.step.get();
-        return typeid_cast<const CreatingSetsStep *>(step) || typeid_cast<const DelayedCreatingSetsStep *>(step)
-            || (plan_node.children.size() == 1 && keepsEveryStream(*step));
+        while (const auto * expression = typeid_cast<const ExpressionStep *>(input->step.get()))
+        {
+            if (!expression->getExpression().trivial())
+                return;
+            input = input->children.front();
+        }
+
+        if (auto * merge = typeid_cast<ReadFromMerge *>(input->step.get()))
+            merge->concatStreamsOfSinglePartReads(max_bytes_to_prefetch, max_bytes_per_stream);
     };
 
-    const auto * child = node.children.front();
-    while (keeps_every_stream(*child))
-        child = child->children.front();
+    auto * union_step = typeid_cast<UnionStep *>(child->step.get());
+    if (!union_step)
+    {
+        concat_in_merge_table(child);
+        return;
+    }
 
-    const auto * reading = typeid_cast<const ReadFromMergeTree *>(child->step.get());
-    sorting->setInputStreamsAreConsecutiveRanges(reading && readsConsecutiveRangesOfOnePart(*reading));
+    VectorWithMemoryTracking<bool> inputs_to_concat;
+    inputs_to_concat.reserve(child->children.size());
+    for (const auto * branch : child->children)
+    {
+        inputs_to_concat.push_back(givesConsecutiveRangesOfOnePart(*branch));
+        if (!inputs_to_concat.back())
+            concat_in_merge_table(branch);
+    }
+
+    union_step->concatStreamsOfInputs(std::move(inputs_to_concat), max_bytes_to_prefetch, max_bytes_per_stream);
 }
 
 }

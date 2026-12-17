@@ -238,6 +238,14 @@ public:
     bool canReadInOrder(const InputOrderInfo & order_info_, bool allow_shorter_read_key = false);
     [[nodiscard]] const InputOrderInfoPtr & getInputOrder() const { return order_info; }
 
+    /// Makes every table whose plan gives consecutive ranges of one data part (`givesConsecutiveRangesOfOnePart`)
+    /// concatenate its streams. The sorting above then merges one stream of that table. See `useConcatForReadInOrderOfSinglePart`.
+    void concatStreamsOfSinglePartReads(size_t max_bytes_to_prefetch, size_t max_bytes_per_stream)
+    {
+        concat_max_bytes_to_prefetch = max_bytes_to_prefetch;
+        concat_max_bytes_per_stream = max_bytes_per_stream;
+    }
+
     /// Whether the child plans have been created (`filterTablesAndCreateChildrenPlans`).
     [[nodiscard]] bool hasChildPlans() const { return child_plans.has_value(); }
     /// Drops the child plans, so that they are created again when they are needed next. For a first-pass
@@ -290,6 +298,10 @@ private:
     QueryProcessingStage::Enum common_processed_stage;
 
     InputOrderInfoPtr order_info;
+
+    /// See `concatStreamsOfSinglePartReads`. 0 means that the tables do not concatenate their streams.
+    size_t concat_max_bytes_to_prefetch = 0;
+    size_t concat_max_bytes_per_stream = 0;
 
     struct AliasData
     {

@@ -73,4 +73,28 @@ FROM (
     )
 );
 
+-- A `Merge` table concatenates inside `ReadFromMerge`, below the `ExpressionStep` computing the
+-- monotonic sort key. That step would then run on one stream, so the table does not concatenate.
+-- (`EXPLAIN PIPELINE graph = 1` is needed to see the child pipelines.)
+DROP TABLE IF EXISTS merge_monotonic_expr_prefetching;
+CREATE TABLE merge_monotonic_expr_prefetching (d DateTime, value UInt64)
+ENGINE = Merge(currentDatabase(), '^t_monotonic_expr_prefetching$');
+
+-- Positive control: the trivial-projection read through the `Merge` table still uses
+-- PrefetchingConcat.
+SELECT 'merge_baseline_prefetching_used';
+SELECT count() > 0 FROM (
+    EXPLAIN PIPELINE graph = 1 SELECT * FROM merge_monotonic_expr_prefetching
+    PREWHERE value % 10 != 9
+    ORDER BY d
+) WHERE explain LIKE '%PrefetchingConcat%';
+
+SELECT 'merge_no_prefetching_monotonic_expression';
+SELECT count() > 0 FROM (
+    EXPLAIN PIPELINE graph = 1 SELECT * FROM merge_monotonic_expr_prefetching
+    PREWHERE value % 10 != 9
+    ORDER BY toDate(d)
+) WHERE explain LIKE '%PrefetchingConcat%';
+
+DROP TABLE merge_monotonic_expr_prefetching;
 DROP TABLE t_monotonic_expr_prefetching;

@@ -27,6 +27,10 @@
          regressions for filter-less read-in-order queries. -->
     <query>SELECT * FROM read_in_order_single_part ORDER BY key FORMAT Null</query>
 
+    <!-- A heavy PREWHERE with more than 8 streams. The read-ahead budget of the concatenation grows with the
+         number of streams, so a stream reads ahead as much as under `MergingSortedTransform`. -->
+    <query>SELECT * FROM read_in_order_single_part PREWHERE cityHash64(repeat(key, 20)) % 4 != 0 ORDER BY key FORMAT Null SETTINGS max_threads = 32</query>
+
     <!-- Aggregation in order on the same single-part table. -->
     <query>SELECT key, sum(payload) FROM read_in_order_single_part GROUP BY key ORDER BY key FORMAT Null SETTINGS optimize_aggregation_in_order = 1</query>
 
