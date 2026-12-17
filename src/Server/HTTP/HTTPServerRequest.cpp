@@ -10,8 +10,6 @@
 #include <Server/HTTP/HTTPServerResponse.h>
 #include <Server/HTTP/ReadHeaders.h>
 
-#include <Poco/Net/HTTPHeaderStream.h>
-#include <Poco/Net/HTTPStream.h>
 #include <Poco/Net/NetException.h>
 #include <Poco/String.h>
 
@@ -81,6 +79,8 @@ HTTPServerRequest::HTTPServerRequest(HTTPContextPtr context, HTTPServerResponse 
             throw Poco::Net::MessageException("Timeout exceeded while reading HTTP headers");
         }
     }
+
+    checkBodyFraming(*this);
 
     auto in = std::move(socket_in);
 
