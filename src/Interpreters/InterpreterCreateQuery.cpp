@@ -4932,7 +4932,14 @@ AccessRightsElements InterpreterCreateQuery::getRequiredAccess() const
         {
             const auto & target_id = target.table_id;
             if (target_id)
+            {
+                /// A target can be written with a `UUID` clause, and a table with a UUID is looked up by the UUID alone.
+                /// The UUID of a temporary table is not a secret (it is in the name of the table), and every privilege
+                /// on the database of temporary tables is granted to everyone, so a temporary table of another session
+                /// must not become a target: the view would read from it and write to it.
+                DatabaseCatalog::assertNotTemporaryDatabase(target_id.database_name);
                 required_access.emplace_back(AccessType::SELECT | AccessType::INSERT, target_id.database_name, target_id.table_name);
+            }
         }
     }
 
