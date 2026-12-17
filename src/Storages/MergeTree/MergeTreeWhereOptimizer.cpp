@@ -1254,9 +1254,8 @@ static bool isFunctionDeterministicInScopeOfQuery(const RPNBuilderFunctionTreeNo
     return function_resolver && function_resolver->isDeterministicInScopeOfQuery();
 }
 
-/// `joinGet`, the dictionary functions, `predictXGBoost` and `assignCentroid` with a dictionary name read a `Join` table or
-/// a dictionary on each call, so an `INSERT` into the table or a reload of the dictionary while the query runs can change
-/// the result for the same key
+/// These read a `Join` table or a dictionary on each call (`assignCentroid` when its second argument is a dictionary name),
+/// so an `INSERT` or a dictionary reload during the query can change the result for the same key.
 static bool readsJoinTableOrDictionary(const IFunctionBase & function)
 {
     const auto & name = function.getName();
