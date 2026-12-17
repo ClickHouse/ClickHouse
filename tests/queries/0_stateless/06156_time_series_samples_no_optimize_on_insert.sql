@@ -1,11 +1,11 @@
 -- Tags: no-parallel-replicas
 -- Tag no-parallel-replicas: each replica returns the rows of `timeSeriesSamples` again, see https://github.com/ClickHouse/ClickHouse/issues/118130.
 
--- The samples tables of a table with buckets of samples are written without `optimize_on_insert`: the rows of a series sent twice
+-- The inner tables are written without `optimize_on_insert` unless it is set explicitly: the rows of a series sent twice
 -- in one insert stay separate rows (like the rows written by different inserts) until a merge, and the samples are the same.
 
 SET allow_experimental_time_series_table = 1;
-SET optimize_on_insert = 1;
+SET optimize_on_insert = DEFAULT;
 
 DROP TABLE IF EXISTS ts;
 CREATE TABLE ts ENGINE = TimeSeries SETTINGS recent_samples_ttl_seconds = 0;
