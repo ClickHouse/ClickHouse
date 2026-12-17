@@ -2429,6 +2429,119 @@ TEST(SZ3Test, DecompressRejectsTamperedInterpolationDimensions)
         << "Decompression must reject tampered interpolation dimensions before any out-of-bounds access";
 }
 
+template <typename T>
+void checkSZ3InterpolationHeaderField(size_t field_offset, T invalid_value, const char * field_name)
+{
+    auto codec = makeCodec("SZ3('ALGO_INTERP', 'ABS', 0.001)", make_intrusive<DataTypeFloat64>());
+    codec->setAndCheckVectorDimension(32);
+
+    constexpr size_t num_values = 8192;
+    std::vector<Float64> values(num_values);
+    for (size_t i = 0; i < num_values; ++i)
+        values[i] = static_cast<double>(i) * 0.5;
+
+    const UInt32 source_size = static_cast<UInt32>(values.size() * sizeof(Float64));
+    PODArray<char> encoded(codec->getCompressedReserveSize(source_size));
+    const UInt32 encoded_size = codec->compress(reinterpret_cast<const char *>(values.data()), source_size, encoded.data());
+    encoded.resize(encoded_size);
+
+    SZ3::Config config;
+    SZ_load_config(config, encoded.data() + sz3StreamOffset(), encoded_size - sz3StreamOffset());
+    ASSERT_EQ(config.cmprAlgo, SZ3::ALGO_INTERP);
+    ASSERT_EQ(config.N, 2u);
+    ASSERT_EQ(config.num, num_values);
+
+    PODArray<char> decoded(source_size);
+    ASSERT_EQ(codec->decompress(encoded.data(), encoded_size, decoded.data()), source_size);
+
+    auto inner = sz3ExtractInnerBuffer(encoded.data());
+    ASSERT_GE(inner.size(), field_offset + sizeof(T));
+    memcpy(inner.data() + field_offset, &invalid_value, sizeof(T));
+    auto tampered = sz3RebuildBlockWithInner(encoded.data(), encoded_size, inner);
+
+    try
+    {
+        codec->decompress(tampered.data(), static_cast<UInt32>(tampered.size()), decoded.data());
+        FAIL() << "Invalid " << field_name << " was accepted";
+    }
+    catch (const Exception & e)
+    {
+        EXPECT_EQ(e.code(), ErrorCodes::CORRUPTED_DATA);
+        EXPECT_NE(e.message().find(field_name), std::string::npos) << e.message();
+    }
+}
+
+constexpr size_t sz3BlocksizeOffset = 2 * sizeof(size_t);
+constexpr size_t sz3InterpIdOffset = sz3BlocksizeOffset + sizeof(unsigned int);
+constexpr size_t sz3DirectionIdOffset = sz3InterpIdOffset + sizeof(int);
+constexpr size_t sz3AnchorStrideOffset = sz3DirectionIdOffset + sizeof(int);
+
+TEST(SZ3Test, DecompressRejectsInvalidAnchorStride)
+{
+    checkSZ3InterpolationHeaderField(sz3AnchorStrideOffset, size_t{3}, "anchor_stride");
+}
+
+TEST(SZ3Test, DecompressRejectsZeroBlocksize)
+{
+    checkSZ3InterpolationHeaderField(sz3BlocksizeOffset, 0u, "blocksize");
+}
+
+TEST(SZ3Test, DecompressRejectsOddBlocksize)
+{
+    checkSZ3InterpolationHeaderField(sz3BlocksizeOffset, 3u, "blocksize");
+}
+
+TEST(SZ3Test, DecompressRejectsNegativeInterpId)
+{
+    checkSZ3InterpolationHeaderField(sz3InterpIdOffset, -1, "interp_id");
+}
+
+TEST(SZ3Test, DecompressRejectsHighInterpId)
+{
+    checkSZ3InterpolationHeaderField(sz3InterpIdOffset, 2, "interp_id");
+}
+
+TEST(SZ3Test, DecompressRejectsNegativeDirectionSequenceId)
+{
+    checkSZ3InterpolationHeaderField(sz3DirectionIdOffset, -1, "direction_sequence_id");
+}
+
+TEST(SZ3Test, DecompressRejectsHighDirectionSequenceId)
+{
+    checkSZ3InterpolationHeaderField(sz3DirectionIdOffset, 2, "direction_sequence_id");
+}
+
+TEST(SZ3Test, DecompressAcceptsZeroAnchorStride)
+{
+    auto codec = makeCodec("SZ3('ALGO_INTERP', 'ABS', 0.001)", make_intrusive<DataTypeFloat64>());
+
+    constexpr size_t num_values = 4096;
+    std::vector<Float64> values(num_values);
+    for (size_t i = 0; i < num_values; ++i)
+        values[i] = static_cast<double>(i) * 0.5;
+
+    const UInt32 source_size = static_cast<UInt32>(values.size() * sizeof(Float64));
+    PODArray<char> encoded(codec->getCompressedReserveSize(source_size));
+    const UInt32 encoded_size = codec->compress(reinterpret_cast<const char *>(values.data()), source_size, encoded.data());
+    encoded.resize(encoded_size);
+
+    SZ3::Config config;
+    SZ_load_config(config, encoded.data() + sz3StreamOffset(), encoded_size - sz3StreamOffset());
+    ASSERT_EQ(config.cmprAlgo, SZ3::ALGO_INTERP);
+    ASSERT_EQ(config.N, 1u);
+    ASSERT_EQ(config.num, num_values);
+
+    auto inner = sz3ExtractInnerBuffer(encoded.data());
+    constexpr size_t anchor_stride_offset = sizeof(size_t) + sizeof(unsigned int) + 2 * sizeof(int);
+    ASSERT_GE(inner.size(), anchor_stride_offset + sizeof(size_t));
+    size_t anchor_stride = 1;
+    memcpy(&anchor_stride, inner.data() + anchor_stride_offset, sizeof(anchor_stride));
+    ASSERT_EQ(anchor_stride, 0u);
+
+    PODArray<char> decoded(source_size);
+    EXPECT_EQ(codec->decompress(encoded.data(), encoded_size, decoded.data()), source_size);
+}
+
 TEST(SZ3Test, DecompressFreesScratchBufferOnTruncatedPayload)
 {
     /// Regression for a memory leak (and a check that no parse step reads out of bounds) in the SZ3 generic
