@@ -3,12 +3,9 @@
 #include <span>
 #include <type_traits>
 
-#include <AggregateFunctions/IAggregateFunction.h>
 #include <Common/Arena.h>
 #include <Common/HashTable/HashTableKeyHolder.h>
 #include <Interpreters/AdaptiveAggregation/AdaptiveAggregationImpl.h>
-#include <Interpreters/AdaptiveAggregation/Combining/AdaptiveMissCombiner.h>
-#include <Interpreters/AdaptiveAggregation/Combining/AdaptiveRowSelection.h>
 #include <Interpreters/AdaptiveAggregation/StagedArgumentSources.h>
 #include <Interpreters/Aggregator.h>
 
