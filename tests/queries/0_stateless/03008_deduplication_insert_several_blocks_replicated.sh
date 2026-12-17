@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tags: long, no-fasttest, no-parallel, no-object-storage, no-flaky-check, no-msan
+# Tags: long, no-fasttest, no-parallel, no-object-storage, no-flaky-check
 # Tag no-flaky-check -- not compatible with ThreadFuzzer
 
 CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -15,6 +15,7 @@ CASE_STDERR=$(mktemp -p "$CLICKHOUSE_TMP" 03008_dedup_stderr_XXXXXX)
 trap 'rm -f "$CASE_STDERR"' EXIT
 
 RUN_ONLY=""
+#RUN_ONLY="Test case 52: insert_method=InsertSelect engine=ReplicatedMergeTree use_insert_token=False single_thread=True deduplicate_src_table=False deduplicate_dst_table=True insert_unique_blocks=True"
 
 i=0
 for insert_method in "InsertSelect" "InsertValues"; do

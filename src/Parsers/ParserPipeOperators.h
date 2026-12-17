@@ -1,7 +1,6 @@
 #pragma once
 
 #include <Parsers/IParserBase.h>
-#include <Common/MapWithMemoryTracking.h>
 
 namespace DB
 {
@@ -17,14 +16,6 @@ namespace DB
   * `query` is the query parsed so far (ASTSelectWithUnionQuery), and `pos` must point to the first `|>` token.
   * On success, `query` is replaced with the transformed query.
   */
-class ParserPipeOperators : public IParserBase
-{
-public:
-    [[nodiscard]] MapWithMemoryTracking<String, Documentation> getDocumentation() const override;
-
-protected:
-    [[nodiscard]] const char * getName() const override { return "pipe operators"; }
-    bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
-};
+bool parsePipeOperators(IParser::Pos & pos, ASTPtr & query, Expected & expected);
 
 }
