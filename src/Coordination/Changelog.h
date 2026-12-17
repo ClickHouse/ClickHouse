@@ -218,12 +218,9 @@ struct LogLocation
     size_t size_in_file;
 };
 
-/// Locations of the persisted log entries [firstIndex(), lastIndex()]. The range is dense: locations are added in
-/// index order, without gaps and without repeats (LogEntryStorage::cleanUpTo and cleanAfter treat a missing index as a
-/// logical error). One 16-byte slot per entry in a deque, plus one file reference per run of consecutive entries in
-/// the same file, instead of one hash-map node with its own shared_ptr per entry. Dropping the compacted head frees
-/// whole deque blocks, so the compaction under the global lock of NuRaft does not erase the indices one by one.
-/// Not thread-safe: every access holds the changelog_lock of KeeperLogStore, every mutation exclusively.
+/// Locations of the log entries [firstIndex(), lastIndex()], with no gaps.
+/// One 16-byte slot per entry, and one file reference per run of entries in the same file.
+/// Not thread-safe: the caller holds changelog_lock.
 class LogLocationIndex
 {
 public:
@@ -235,20 +232,20 @@ public:
         size_t size_in_file;
     };
 
-    bool empty() const { return slots.empty(); }
-    size_t size() const { return slots.size(); }
+    [[nodiscard]] bool empty() const { return slots.empty(); }
+    [[nodiscard]] size_t size() const { return slots.size(); }
     /// Precondition: !empty().
-    uint64_t firstIndex() const { return first_index; }
-    uint64_t lastIndex() const { return first_index + slots.size() - 1; }
+    [[nodiscard]] uint64_t firstIndex() const { return first_index; }
+    [[nodiscard]] uint64_t lastIndex() const { return first_index + slots.size() - 1; }
 
-    bool contains(uint64_t index) const { return !slots.empty() && index >= first_index && index - first_index < slots.size(); }
+    [[nodiscard]] bool contains(uint64_t index) const { return !slots.empty() && index >= first_index && index - first_index < slots.size(); }
 
     /// `index` must be lastIndex() + 1, or any index when the index is empty. Anything else throws LOGICAL_ERROR.
     void add(uint64_t index, const LogLocation & location);
 
-    std::optional<View> find(uint64_t index) const;
+    [[nodiscard]] std::optional<View> find(uint64_t index) const;
     /// Throws LOGICAL_ERROR if `index` is not located.
-    View at(uint64_t index) const;
+    [[nodiscard]] View at(uint64_t index) const;
 
     /// Drops [firstIndex(), index). Everything if index > lastIndex().
     void eraseBefore(uint64_t index);
@@ -295,7 +292,7 @@ private:
     };
 
     /// Position in `runs` of the run that holds `index`. Precondition: contains(index).
-    size_t runOf(uint64_t index) const;
+    [[nodiscard]] size_t runOf(uint64_t index) const;
 
     uint64_t first_index = 0;
     std::deque<Slot> slots;
@@ -401,7 +398,7 @@ struct LogEntryStorage
     ~LogEntryStorage();
 
     void addEntry(uint64_t index, const LogEntryPtr & log_entry);
-    void addEntryWithLocation(uint64_t index, const LogEntryPtr & log_entry, LogLocation log_location);
+    void addEntryWithLocation(uint64_t index, const LogEntryPtr & log_entry, const LogLocation & log_location);
     /// clean all logs up to (but not including) index
     void cleanUpTo(uint64_t index);
     /// clean all logs after (but not including) index
@@ -492,9 +489,6 @@ struct LogEntryStorage
 private:
     void updateTermInfoWithNewEntry(uint64_t index, uint64_t term);
 
-    /// min_index_with_location and max_index_with_location are the bounds of logs_location while it is not empty.
-    void assertLocationBounds() const;
-
     struct InMemoryCache
     {
         explicit InMemoryCache(size_t size_threshold_, size_t count_threshold_);
@@ -541,8 +535,6 @@ private:
     mutable std::mutex logs_location_mutex;
     std::vector<IndexWithLogLocation> unapplied_indices_with_log_locations;
     LogLocationIndex logs_location;
-    size_t max_index_with_location = 0;
-    size_t min_index_with_location = 0;
 
     /// store indices of logs that contain config changes
     std::unordered_set<uint64_t> logs_with_config_changes;
@@ -565,7 +557,7 @@ private:
     /// Append bounded fill cursors covering `file`'s valid runs over [from_index, end_limit).
     /// PRECONDITION: caller holds changelog_lock (shared); from_index is located and its location is in
     /// `file`. Returns the exclusive end of the emitted coverage (== from_index when nothing to emit).
-    /// Bounded by max_index_with_location, never by latest_logs_cache: the cache window moves forward
+    /// Bounded by `logs_location.lastIndex()`, never by latest_logs_cache: the cache window moves forward
     /// with appends, so a cached entry may be evicted before the fill reaches it and gets served from
     /// the already-decoded read-ahead instead of stalling on a replan.
     uint64_t appendRunCursors(
@@ -575,8 +567,8 @@ private:
         uint64_t end_limit) const;
 
     /// Shared N+1 planning step: extend the window with the next file's cursors past `coverage_end`.
-    /// PRECONDITION: `coverage_end` is located and non-zero (caller must guard the zero/unlocated case,
-    /// e.g. the peer site's `if (prev_file)` check), otherwise `logs_location.at` throws LOGICAL_ERROR.
+    /// PRECONDITION: `coverage_end` is located or above `logs_location.lastIndex()` (the caller guards 0, e.g. the
+    /// peer site's `if (prev_file)` check); otherwise `logs_location.at` throws `LOGICAL_ERROR`.
     void appendNextFileCursors(LogReadPlan::ReadAheadWindow & window, uint64_t coverage_end) const;
 
     /// Mark a reader closed and remove it from the map. Fill task self-exits asynchronously.

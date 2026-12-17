@@ -311,6 +311,8 @@
     M(KeeperRejectedCommittedLogRollback) \
     M(KeeperChangelogWrittenBytes) \
     M(KeeperChangelogFileSyncMicroseconds) \
+    M(KeeperChangelogCompactions) \
+    M(KeeperChangelogCompactMicroseconds) \
     M(KeeperChangelogStartupReadMicroseconds) \
     M(KeeperChangelogStartupStitchMicroseconds) \
     M(KeeperChangelogStartupReadEntries) \

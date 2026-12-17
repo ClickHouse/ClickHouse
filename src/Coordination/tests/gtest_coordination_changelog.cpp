@@ -359,7 +359,7 @@ TEST(LogLocationIndex, RejectsGapsAndRepeats)
     EXPECT_THROW(index.add(20, makeLocation(file, 0, 10)), DB::Exception); /// repeat
     EXPECT_THROW(index.add(15, makeLocation(file, 0, 10)), DB::Exception); /// repeat
     EXPECT_THROW(index.add(9, makeLocation(file, 0, 10)), DB::Exception);  /// below the range
-    EXPECT_THROW(index.at(21), DB::Exception);
+    EXPECT_THROW((void)index.at(21), DB::Exception);
     EXPECT_EQ(index.firstIndex(), 10u);
     EXPECT_EQ(index.lastIndex(), 20u);
     EXPECT_EQ(index.at(20).position, 2000u);
