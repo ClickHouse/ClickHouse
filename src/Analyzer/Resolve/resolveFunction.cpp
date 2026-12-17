@@ -1677,7 +1677,7 @@ ProjectionNames QueryAnalyzer::resolveUniquePredicate(
     ColumnTransformersNodes is_not_null_transformers;
     is_not_null_transformers.push_back(std::make_shared<ApplyColumnTransformerNode>(make_builtin_function("isNotNull")));
     auto where_function = make_builtin_function("and");
-    where_function->getArguments().getNodes().push_back(std::make_shared<ConstantNode>(static_cast<UInt8>(1), std::make_shared<DataTypeUInt8>()));
+    where_function->getArguments().getNodes().push_back(std::make_shared<ConstantNode>(static_cast<UInt8>(1), make_intrusive<DataTypeUInt8>()));
     where_function->getArguments().getNodes().push_back(std::make_shared<MatcherNode>(std::move(is_not_null_transformers)));
     new_unique_subquery->getWhere() = std::move(where_function);
 
@@ -1692,7 +1692,7 @@ ProjectionNames QueryAnalyzer::resolveUniquePredicate(
 
     auto if_null_function = make_builtin_function("ifNull");
     if_null_function->getArguments().getNodes().push_back(std::move(new_unique_argument));
-    if_null_function->getArguments().getNodes().push_back(std::make_shared<ConstantNode>(static_cast<UInt8>(1), std::make_shared<DataTypeUInt8>()));
+    if_null_function->getArguments().getNodes().push_back(std::make_shared<ConstantNode>(static_cast<UInt8>(1), make_intrusive<DataTypeUInt8>()));
     node = std::move(if_null_function);
     resolveExpressionNode(
         node,
