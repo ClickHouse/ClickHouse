@@ -3,6 +3,7 @@
 #include <Core/BaseSettings.h>
 #include <Core/BaseSettingsFwdMacrosImpl.h>
 #include <Core/FormatFactorySettings.h>
+#include <Core/Settings.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTSetQuery.h>
@@ -13,6 +14,8 @@
 #include <Common/CurrentThread.h>
 #include <Common/HiddenSecret.h>
 #include <Common/Exception.h>
+
+#include <algorithm>
 
 namespace DB
 {
@@ -262,5 +265,25 @@ bool ObjectStorageQueueSettings::hasBuiltin(std::string_view name)
     if (auto maybe_new_name = adjustSettingName(name); maybe_new_name.has_value())
         name = *maybe_new_name;
     return ObjectStorageQueueSettingsImpl::hasBuiltin(name);
+}
+
+SettingsChanges ObjectStorageQueueSettings::getFormatSettingsChanges(const Settings & settings)
+{
+#define QUEUE_SETTING_NAME(TYPE, NAME, ...) #NAME,
+    static constexpr std::string_view queue_setting_names[] = {OBJECT_STORAGE_QUEUE_RELATED_SETTINGS(QUEUE_SETTING_NAME, QUEUE_SETTING_NAME)};
+#undef QUEUE_SETTING_NAME
+
+    SettingsChanges changes;
+    const ObjectStorageQueueSettingsImpl defaults;
+    for (const auto & setting : defaults.all())
+    {
+        const auto & name = setting.getName();
+        if (std::ranges::contains(queue_setting_names, name))
+            continue;
+        Field value = settings.get(name);
+        if (value != setting.getValue())
+            changes.emplace_back(name, std::move(value));
+    }
+    return changes;
 }
 }
