@@ -1,9 +1,7 @@
 #pragma once
 
-#include <base/types.h>
+#include <Core/Field.h>
 #include <Common/VectorWithMemoryTracking.h>
-
-#include <string_view>
 
 
 namespace DB
@@ -17,12 +15,19 @@ struct TimeSeriesDownsamplingPeriods
     {
         UInt64 offset_seconds = 0;
         UInt64 interval_seconds = 0;
+
+        /// The durations as they are written in the setting.
+        String offset;
+        String interval;
     };
 
     VectorWithMemoryTracking<Level> levels;
 
-    /// Throws `INVALID_SETTING_VALUE` for a wrong value.
-    static TimeSeriesDownsamplingPeriods parse(std::string_view text);
+    /// Reads the map `offset -> interval` of the setting, in any order. Throws `INVALID_SETTING_VALUE` for a wrong value.
+    static TimeSeriesDownsamplingPeriods fromMap(const Map & map);
+
+    /// The map `offset -> interval` in the order of the offsets, which the table definition stores.
+    Map toMap() const;
 };
 
 }

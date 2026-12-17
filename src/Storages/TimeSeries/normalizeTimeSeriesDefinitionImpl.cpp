@@ -65,7 +65,7 @@ namespace TimeSeriesSetting
     extern const TimeSeriesSettingsASTFunction recent_samples_partition_by;
     extern const TimeSeriesSettingsUInt64 recent_samples_ttl_seconds;
     extern const TimeSeriesSettingsUInt64 samples_bucket_step_seconds;
-    extern const TimeSeriesSettingsString samples_downsampling_periods;
+    extern const TimeSeriesSettingsMapOrKeyValueList samples_downsampling_periods;
     extern const TimeSeriesSettingsUInt64 samples_index_granularity;
     extern const TimeSeriesSettingsUInt64 samples_index_granularity_bytes;
     extern const TimeSeriesSettingsASTFunction samples_partition_by;
@@ -806,7 +806,7 @@ namespace
     ///               max_time   = max(max_time)
     ASTs getSamplesDownsamplingTTLRulesFromSettings(const TimeSeriesSettings & settings, const ASTStorage & inner_engine)
     {
-        const auto periods = TimeSeriesDownsamplingPeriods::parse(settings[TimeSeriesSetting::samples_downsampling_periods].value);
+        const auto periods = TimeSeriesDownsamplingPeriods::fromMap(settings[TimeSeriesSetting::samples_downsampling_periods].value);
         if (periods.levels.empty())
             return {};
 
@@ -3181,6 +3181,15 @@ void normalizeTimeSeriesDefinitionImpl(ASTCreateQuery & create_query, const Norm
         {
             setEngineSettings(*create_query.storage, "tags_to_columns",
                 Field(settings[TimeSeriesSetting::tags_to_columns].value));
+        }
+
+        /// Store `samples_downsampling_periods` as the map in the order of the offsets, whatever form was written.
+        /// `ALTER ... MODIFY SETTING` writes every changed setting back as its value, which is the map for this setting,
+        /// so the definition does not change then.
+        if (settings[TimeSeriesSetting::samples_downsampling_periods].isChanged() && create_query.storage)
+        {
+            setEngineSettings(*create_query.storage, "samples_downsampling_periods",
+                Field(TimeSeriesDownsamplingPeriods::fromMap(settings[TimeSeriesSetting::samples_downsampling_periods].value).toMap()));
         }
 
         /// A RECENT SAMPLES declaration can't be used with `recent_samples_ttl_seconds = 0`

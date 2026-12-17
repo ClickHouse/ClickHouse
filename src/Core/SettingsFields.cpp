@@ -429,6 +429,45 @@ private:
     }
 };
 
+struct SettingFieldMapSyntax::MapLiteralOrKeyValueList
+{
+    static Map parseText(std::string_view text)
+    {
+        std::string_view trimmed_text = trimWhitespace(text);
+        if (trimmed_text.empty() || trimmed_text.starts_with('{'))
+            return MapLiteral::parseText(trimmed_text);
+
+        Map map;
+        for (size_t pos = 0; pos != std::string_view::npos;)
+        {
+            const size_t comma = trimmed_text.find(',', pos);
+            const std::string_view element = trimmed_text.substr(pos, comma - pos);
+            pos = (comma == std::string_view::npos) ? comma : (comma + 1);
+
+            /// Quotes and braces are not accepted, so that a map literal without its braces is not read as such a list.
+            const size_t colon = element.find(':');
+            const std::string_view key = trimWhitespace(element.substr(0, colon));
+            const std::string_view value = (colon == std::string_view::npos) ? std::string_view{} : trimWhitespace(element.substr(colon + 1));
+            if (key.empty() || value.empty() || value.contains(':') || element.find_first_of("'\"{}") != std::string_view::npos)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Element '{}' must have the form key:value", trimWhitespace(element));
+
+            map.push_back(Tuple{String{key}, String{value}});
+        }
+        return map;
+    }
+
+    static Map parseField(const Field & field)
+    {
+        /// A text is read by `parseText` of this syntax, so it is not passed to `MapLiteral::parseField`.
+        if (field.getType() == Field::Types::String)
+            return parseText(field.safeGet<String>());
+
+        return MapLiteral::parseField(field);
+    }
+
+    static Map validate(Map map) { return MapLiteral::validate(std::move(map)); }
+};
+
 template <typename Syntax>
 SettingFieldMapWithSyntax<Syntax>::SettingFieldMapWithSyntax(const Field & f) : value(Syntax::validate(Syntax::parseField(f))) {}
 
@@ -488,6 +527,7 @@ void SettingFieldMapWithSyntax<Syntax>::readBinary(ReadBuffer & in)
 
 template struct SettingFieldMapWithSyntax<SettingFieldMapSyntax::MapLiteral>;
 template struct SettingFieldMapWithSyntax<SettingFieldMapSyntax::MapLiteralOrKeysAsValues>;
+template struct SettingFieldMapWithSyntax<SettingFieldMapSyntax::MapLiteralOrKeyValueList>;
 
 namespace
 {

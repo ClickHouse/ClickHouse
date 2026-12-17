@@ -447,6 +447,7 @@ namespace SettingFieldMapSyntax
 {
     struct MapLiteral;
     struct MapLiteralOrKeysAsValues;
+    struct MapLiteralOrKeyValueList;
 }
 
 /// The map literal only: `{'a':'x','b':'y'}`.
@@ -455,6 +456,11 @@ using SettingFieldMap = SettingFieldMapWithSyntax<SettingFieldMapSyntax::MapLite
 /// The map literal: `{'a':'x','b':'y'}`,
 /// or an array of keys which become the values too: `['a', 'b']` is read as `{'a':'a','b':'b'}`.
 using SettingFieldMapOrKeysAsValues = SettingFieldMapWithSyntax<SettingFieldMapSyntax::MapLiteralOrKeysAsValues>;
+
+/// The map literal: `{'a':'x','b':'y'}`,
+/// or a list of keys and values without quotes: `a:x,b:y` is read as `{'a':'x','b':'y'}`.
+/// A key or a value with a comma, a colon, a quote or a brace can be written only in the map literal.
+using SettingFieldMapOrKeyValueList = SettingFieldMapWithSyntax<SettingFieldMapSyntax::MapLiteralOrKeyValueList>;
 
 struct SettingFieldChar final
 {
