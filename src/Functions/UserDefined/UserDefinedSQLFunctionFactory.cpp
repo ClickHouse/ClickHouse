@@ -226,7 +226,7 @@ static void checkCanBeRegistered(const ContextPtr & context, const String & func
 
 static void checkCanBeUnregistered(const ContextPtr & context, const String & function_name)
 {
-    /// A stored function can have the name of a built-in (it can predate the built-in or this check); it must stay droppable.
+    /// A stored function can have the name of a built-in (it can predate the built-in); it must stay droppable.
     if (!context->getUserDefinedSQLObjectsStorage().has(function_name)
         && (FunctionFactory::instance().hasNameOrAlias(function_name)
             || AggregateFunctionFactory::instance().hasNameOrAlias(function_name)
@@ -336,8 +336,7 @@ ASTPtr UserDefinedSQLFunctionFactory::get(const String & function_name) const
 ASTPtr UserDefinedSQLFunctionFactory::tryGet(const std::string & function_name) const
 {
     ASTPtr ast = getContext()->getUserDefinedSQLObjectsStorage().tryGet(function_name);
-    /// A definition stored under the name of a built-in (before the built-in existed, or before the name check
-    /// ignored case) is not used: the name means the built-in.
+    /// A definition stored under the name of a built-in is not used: the name means the built-in.
     if (ast && (FunctionFactory::instance().hasNameOrAlias(function_name)
                 || AggregateFunctionFactory::instance().hasNameOrAlias(function_name)
                 || WindowFunctionFactory::instance().hasNameOrAlias(function_name)))
