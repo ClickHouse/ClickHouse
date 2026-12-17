@@ -3,7 +3,6 @@
 #include <city.h>
 #include <farmhash.h>
 #include <metrohash.h>
-#include <wyhash.h>
 #include <MurmurHash2.h>
 #include <MurmurHash3.h>
 
@@ -16,6 +15,7 @@
 #include <Common/OpenSSLHelpers.h>
 #include <Common/SipHash.h>
 #include <Common/SipHashStrings.h>
+#include <Common/wyhash.h>
 #include <Common/typeid_cast.h>
 #include <Common/safe_cast.h>
 #include <Common/HashTable/Hash.h>
@@ -52,6 +52,7 @@
 
 #include <algorithm>
 #include <memory>
+#include <DataTypes/Serializations/ISerialization.h>
 
 /// Hash functions are built on wrapping arithmetic: multiplications by large odd constants,
 /// additions of the length and of the block words. Switch off the check for unsigned integer
@@ -888,6 +889,31 @@ struct ImplXxHash32
     static constexpr bool return_bigint_instead_of_fixedstring = false;
 };
 
+/// `XXH64` with the 32-byte stripe loop kept scalar: in the AVX-512 clone, clang vectorizes it with `vpmullq`, which is slower,
+/// because the guard of `XXH64_round` checks `__AVX512F__`, which a target attribute does not define.
+ALWAYS_INLINE inline UInt64 xxHash64WithScalarStripes(const char * s, size_t len, UInt64 seed)
+{
+    const auto * p = reinterpret_cast<const xxh_u8 *>(s);
+    UInt64 h = seed + XXH_PRIME64_5;
+    if (len >= 32)
+    {
+        UInt64 acc[4];
+        XXH64_initAccs(acc, seed);
+        const auto * limit = p + len - 31;
+        do
+        {
+            for (auto & a : acc)
+            {
+                a = XXH64_round(a, XXH_readLE64(p));
+                __asm__("" : "+r"(a)); /// Blocks SLP vectorization of the 4 lanes; `#pragma clang loop vectorize(disable)` does not stop it.
+                p += 8;
+            }
+        } while (p < limit);
+        h = XXH64_mergeAccs(acc);
+    }
+    return XXH64_finalize(h + len, p, len, XXH_unaligned);
+}
+
 struct ImplXxHash64
 {
     static constexpr auto name = "xxHash64";
@@ -895,6 +921,7 @@ struct ImplXxHash64
     using uint128_t = CityHash_v1_0_2::uint128;
 
     static auto apply(const char * s, const size_t len) { return XXH_INLINE_XXH64(s, len, 0); }
+    static ALWAYS_INLINE UInt64 applyPadded(const char * s, const size_t len) { return xxHash64WithScalarStripes(s, len, 0); }
 
     /*
        With current implementation with more than 1 arguments it will give the results
@@ -923,6 +950,7 @@ struct ImplXxHash64Spark
     static constexpr Int64 custom_null_hash = 42; /// (3)
 
     static auto apply(const char * s, const size_t len) { return XXH_INLINE_XXH64(s, len, 42); }
+    static ALWAYS_INLINE UInt64 applyPadded(const char * s, const size_t len) { return xxHash64WithScalarStripes(s, len, 42); }
 
     static Int64 combineHashes(UInt64 /*h1*/, UInt64 /*h2*/)
     {
@@ -940,6 +968,11 @@ struct ImplXXH3
     using uint128_t = CityHash_v1_0_2::uint128;
 
     static auto apply(const char * s, const size_t len) { return XXH_INLINE_XXH3_64bits(s, len); }
+    /// `XXH3_64bits` is not always inlined: call its always inlined body, with the same arguments.
+    static ALWAYS_INLINE UInt64 applyPadded(const char * s, const size_t len)
+    {
+        return XXH3_64bits_internal(s, len, 0, XXH3_kSecret, sizeof(XXH3_kSecret), XXH3_hashLong_64b_default);
+    }
 
     /*
        With current implementation with more than 1 arguments it will give the results
@@ -992,7 +1025,7 @@ private:
         {
             auto col_to = ColumnVector<ToType>::create();
 
-            const typename ColVecType::Container & vec_from = col_from->getData();
+            typename ColVecType::ContainerView vec_from = col_from->getData();
             typename ColumnVector<ToType>::Container & vec_to = col_to->getData();
 
             size_t size = vec_from.size();
@@ -1022,7 +1055,7 @@ public:
 
     DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {
-        return std::make_shared<DataTypeNumber<typename Impl::ReturnType>>();
+        return make_intrusive<DataTypeNumber<typename Impl::ReturnType>>();
     }
 
     bool useDefaultImplementationForConstants() const override { return true; }
@@ -1334,6 +1367,11 @@ private:
         const bool contiguous = type->isValueUnambiguouslyRepresentedInContiguousMemoryRegion();
         if (hashManyGeneric<first>(*column, vec_to, *type, contiguous))
             return;
+        if (!contiguous && !typeid_cast<const ColumnConst *>(column))
+        {
+            executeSerializedRows<first>(key_cols, key, *column, *type->getDefaultSerialization(), vec_to);
+            return;
+        }
         std::optional<WriteBufferFromOwnString> buf;
         if (!contiguous)
             buf.emplace();
@@ -1369,6 +1407,62 @@ private:
             else
                 vec_to[i] = combineHashes(key, vec_to[i], hash);
         }
+    }
+
+    /// Serializes the rows as `executeGeneric` does, a chunk of rows into one buffer, and hashes the rows of the chunk one by one.
+    template <bool first>
+    static void executeSerializedRows(
+        const KeyColumnsType & key_cols,
+        KeyType key,
+        const IColumn & column,
+        const ISerialization & serialization,
+        typename ColumnVector<ToType>::Container & vec_to)
+    {
+        /// A chunk ends after `max_chunk_rows` rows, or after the row that takes it past `max_chunk_bytes`.
+        constexpr size_t max_chunk_rows = 256;
+        constexpr size_t max_chunk_bytes = 64 * 1024;
+        /// A chunk of rows below `max_chunk_bytes` and one row of `DBMS_DEFAULT_BUFFER_SIZE` fit in the buffer that is kept.
+        constexpr size_t max_retained_bytes = 2 * DBMS_DEFAULT_BUFFER_SIZE;
+        /// Each row starts at an address aligned to `row_alignment`, for the hash functions that load words.
+        constexpr size_t row_alignment = 8;
+        static constexpr char padding[row_alignment] = {};
+        PODArray<char> chars;
+        PaddedPODArray<UInt64> ends;
+        ends.reserve(max_chunk_rows);
+        WriteBufferFromVector<PODArray<char>> out(chars);
+        for (size_t begin = 0, size = vec_to.size(); begin < size;)
+        {
+            ends.clear();
+            /// Past the cap, the buffer of an outlier chunk is freed instead of being kept for the rest of the column.
+            out.restart(max_retained_bytes);
+            size_t end = begin;
+            for (; end < size && end - begin < max_chunk_rows && out.count() < max_chunk_bytes; ++end)
+            {
+                out.write(padding, (row_alignment - out.count() % row_alignment) % row_alignment);
+                serialization.serializeForHashCalculation(column, end, out);
+                ends.push_back(out.count());
+            }
+            const char * data = chars.data();
+            chassert(chars.empty() || reinterpret_cast<uintptr_t>(data) % row_alignment == 0);
+            UInt64 row_begin = 0;
+            for (size_t i = begin; i < end; ++i)
+            {
+                if constexpr (Keyed)
+                {
+                    if (!key_cols.is_const && i != 0)
+                        key = Impl::getKey(key_cols, i);
+                }
+                const UInt64 row_end = ends[i - begin];
+                const ToType hash = apply(key, data + row_begin, row_end - row_begin);
+                if constexpr (first)
+                    vec_to[i] = hash;
+                else
+                    vec_to[i] = combineHashes(key, vec_to[i], hash);
+                row_begin = (row_end + row_alignment - 1) / row_alignment * row_alignment;
+            }
+            begin = end;
+        }
+        out.finalize();
     }
 
     /// The unkeyed `sipHash64` and `sipHash128` hash the strings of a `ColumnString` or a `ColumnFixedString` several at a
@@ -1514,12 +1608,8 @@ private:
             offsets.clear();
             /// Past the cap, the buffer of an outlier chunk is freed instead of being kept for the rest of the column.
             out.restart(DBMS_DEFAULT_BUFFER_SIZE);
-            size_t end = begin;
-            for (; end < size && end - begin < max_chunk_rows && out.count() < max_chunk_bytes; ++end)
-            {
-                serialization.serializeForHashCalculation(column, end, out);
-                offsets.push_back(out.count());
-            }
+            const size_t end = serialization.serializeRangeForHashCalculation(
+                column, begin, std::min(size, begin + max_chunk_rows), out, max_chunk_bytes, offsets);
             out.finalize();
             const char * data = reinterpret_cast<const char *>(chars.data());
             if constexpr (first)
@@ -1651,8 +1741,8 @@ private:
             key = Impl::getKey(key_cols, 0);
         if (const ColumnString * col_from = checkAndGetColumn<ColumnString>(column))
         {
-            const typename ColumnString::Chars & data = col_from->getChars();
-            const typename ColumnString::Offsets & offsets = col_from->getOffsets();
+            typename ColumnString::CharsView data = col_from->getChars();
+            typename ColumnString::OffsetsView offsets = col_from->getOffsets();
             size_t size = offsets.size();
 
             if constexpr (hashes_many_strings)
@@ -1683,7 +1773,7 @@ private:
         }
         else if (const ColumnFixedString * col_from_fixed = checkAndGetColumn<ColumnFixedString>(column))
         {
-            const typename ColumnString::Chars & data = col_from_fixed->getChars();
+            typename ColumnString::CharsView data = col_from_fixed->getChars();
             size_t n = col_from_fixed->getN();
             size_t size = data.size() / n;
 
@@ -1748,7 +1838,7 @@ private:
         if (const ColumnArray * col_from = checkAndGetColumn<ColumnArray>(column))
         {
             const IColumn * nested_column = &col_from->getData();
-            const ColumnArray::Offsets & offsets = col_from->getOffsets();
+            ColumnArray::OffsetsView offsets = col_from->getOffsets();
             const size_t nested_size = nested_column->size();
 
             typename ColumnVector<ToType>::Container vec_temp(nested_size);
@@ -1864,7 +1954,12 @@ private:
             bool is_first = first;
             executeForArgument(key_cols, nested_type, &nested_col, vec_to, is_first);
 
-            if (combineManyNulls<first>(col_from->getNullMapData(), original_vec_to, null_hash, vec_to))
+            /// A column without a null map has no NULLs.
+            auto null_map = col_from->tryGetNullMapData();
+            if (!null_map)
+                return;
+
+            if (combineManyNulls<first>(*null_map, original_vec_to, null_hash, vec_to))
                 return;
             for (size_t i = 0; i < vec_to.size(); ++i)
             {
@@ -2084,10 +2179,10 @@ public:
         /// backward-compatible
         if constexpr (std::is_same_v<ToType, UInt128> && !Impl::return_bigint_instead_of_fixedstring)
         {
-            return std::make_shared<DataTypeFixedString>(sizeof(UInt128));
+            return make_intrusive<DataTypeFixedString>(sizeof(UInt128));
         }
         else
-            return std::make_shared<DataTypeNumber<ToType>>();
+            return make_intrusive<DataTypeNumber<ToType>>();
     }
 
     DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
@@ -2095,10 +2190,10 @@ public:
         /// backward-compatible
         if constexpr (std::is_same_v<ToType, UInt128> && !Impl::return_bigint_instead_of_fixedstring)
         {
-            return std::make_shared<DataTypeFixedString>(sizeof(UInt128));
+            return make_intrusive<DataTypeFixedString>(sizeof(UInt128));
         }
         else
-            return std::make_shared<DataTypeNumber<ToType>>();
+            return make_intrusive<DataTypeNumber<ToType>>();
     }
 
     ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
@@ -2177,7 +2272,7 @@ public:
     }
 
     /// For data that is followed by at least 7 readable bytes, such as a value of a padded column.
-    static ToType applyPadded(const KeyType & key, const char * begin, size_t size)
+    static ALWAYS_INLINE ToType applyPadded(const KeyType & key, const char * begin, size_t size)
     {
         if constexpr (!Keyed && requires { Impl::applyPadded(begin, size); })
             return Impl::applyPadded(begin, size);
@@ -2383,7 +2478,7 @@ public:
 
     [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {
-        return std::make_shared<DataTypeUInt64>();
+        return make_intrusive<DataTypeUInt64>();
     }
 
     [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
@@ -2481,7 +2576,7 @@ struct ImplWyHash64
     static constexpr auto name = "wyHash64";
     using ReturnType = UInt64;
 
-    static UInt64 apply(const char * s, const size_t len) { return wyhash(s, len, 0, _wyp); }
+    static UInt64 apply(const char * s, const size_t len) { return wyhash(s, len, 0); }
     static UInt64 combineHashes(UInt64 h1, UInt64 h2) { return combineHashesFunc<UInt64, ImplWyHash64>(h1, h2); }
 
     static constexpr bool use_int_hash_for_pods = false;
