@@ -2911,8 +2911,6 @@ Possible values:
     DECLARE(Bool, log_processors_profiles, true, R"(
 Write time that processor spent during execution/waiting for data to `system.processors_profile_log` table.
 
-The step descriptions are masked like the plan in `system.query_log.query_plan` (see `log_query_plans`). A query with secret arguments, or in which a `query_masking_rules` rule matches its text or a query parameter of the session, stores no step descriptions.
-
 See also:
 
 - [`system.processors_profile_log`](/reference/system-tables/processors_profile_log)
@@ -2932,7 +2930,7 @@ Enabling this setting makes the captured query collect per-processor timings, wh
 
 That cost is decided before the query runs, so a captured query pays it even where its row is dropped afterwards by [`log_queries_min_type`](/reference/settings/session-settings/log#log_queries_min_type) or [`log_queries_min_query_duration_ms`](/reference/settings/session-settings/log#log_queries_min_query_duration_ms) — neither is knowable that early. A query answered from the [query cache](/concepts/features/performance/caches/query-cache) executes no plan and so has none to store.
 
-It also causes step descriptions produced by plan optimizations (for example merged expressions) to be retained rather than discarded, which makes them visible in `system.processors_profile_log.plan_step_description` as well.
+It also causes step descriptions produced by plan optimizations (for example merged expressions) to be retained rather than discarded, which makes them visible in `system.processors_profile_log.plan_step_description` as well when the server setting `store_plan_step_description_in_processors_profile_log` is enabled.
 
 See also:
 
@@ -3522,7 +3520,7 @@ Set to `false` to restore the pre-26.8 one-record-per-line output, or set `compa
         {"26.8", false, true, "From 26.8, `EXPLAIN SYNTAX` returns the reformatted query as a single record (with embedded newlines) instead of one record per line. Set this to `false` to restore the pre-26.8 one-record-per-line output."}) \
     \
     DECLARE(UInt64, query_plan_max_step_description_length, 500, R"(
-Maximum length, in bytes, of a query plan step description. Longer descriptions are truncated to this length wherever they are exposed. A longer description is masked like the query text (`query_masking_rules` and credentials) before it is cut.
+Maximum length, in bytes, of a query plan step description. Longer descriptions are truncated to this length wherever they are exposed.
 )", 0, \
         {"25.9", 1000000000, 500, "New setting"}) \
     \

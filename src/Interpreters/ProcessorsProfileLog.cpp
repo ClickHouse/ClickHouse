@@ -1,5 +1,6 @@
 #include <Interpreters/ProcessorsProfileLog.h>
 
+#include <Core/ServerSettings.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeDate.h>
@@ -18,10 +19,7 @@
 #include <Common/config_version.h>
 #include <Common/ClickHouseRevision.h>
 #include <Common/DateLUTImpl.h>
-#include <Common/SensitiveDataMasker.h>
-#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/logger_useful.h>
-#include <Common/maskURIPassword.h>
 
 namespace DB
 {
@@ -29,6 +27,11 @@ namespace DB
 namespace Setting
 {
 extern const SettingsBool log_processors_profiles;
+}
+
+namespace ServerSetting
+{
+extern const ServerSettingsBool store_plan_step_description_in_processors_profile_log;
 }
 
 ColumnsDescription ProcessorProfileLogElement::getColumnsDescription()
@@ -46,7 +49,7 @@ ColumnsDescription ProcessorProfileLogElement::getColumnsDescription()
         {"parent_ids", make_intrusive<DataTypeArray>(make_intrusive<DataTypeUInt64>()), "Parent processors IDs."},
         {"plan_step", make_intrusive<DataTypeUInt64>(), "ID of the query plan step which created this processor, unique within the query. It is one plus the number in `step_uniq_id`. The value is zero if the processor was not added from any step."},
         {"plan_step_name", make_intrusive<DataTypeString>(), "Name of the query plan step which created this processor. The value is empty if the processor was not added from any step."},
-        {"plan_step_description", make_intrusive<DataTypeString>(), "Description of the query plan step which created this processor. The value is empty if the processor was not added from any step."},
+        {"plan_step_description", make_intrusive<DataTypeString>(), "Description of the query plan step which created this processor. The value is empty if the processor was not added from any step, or if the server setting `store_plan_step_description_in_processors_profile_log` is disabled (the default)."},
         {"plan_group", make_intrusive<DataTypeUInt64>(), "Group of the processor if it was created by query plan step. A group is a logical partitioning of processors added from the same query plan step. Group is used only for beautifying the result of EXPLAIN PIPELINE result."},
 
         {"initial_query_id", make_intrusive<DataTypeString>(), "ID of the initial query in the same query chain."},
@@ -142,10 +145,8 @@ void logProcessorProfile(
             processor_elem.exception_code = exception_code;
             processor_elem.exception = exception;
 
-            /// A step description can contain values of the query, so it is hidden or masked like `system.query_log.query_plan`.
-            const bool hide_descriptions = context->areStepDescriptionsHiddenInProcessorsProfileLog();
-            const auto masker = SensitiveDataMasker::getInstance();
-            UnorderedMapWithMemoryTracking<std::string_view, String> masked_descriptions;
+            const bool store_plan_step_description
+                = context->getServerSettings()[ServerSetting::store_plan_step_description_in_processors_profile_log];
 
             for (const auto & info : profile_infos)
             {
@@ -155,19 +156,8 @@ void logProcessorProfile(
                 /// One plus the step index, so that 0 means no step.
                 processor_elem.plan_step = info.plan_step_index == PlanStepIndex::NONE ? 0 : info.plan_step_index + 1;
                 processor_elem.plan_step_name = info.plan_step_name;
-                if (hide_descriptions)
-                    processor_elem.plan_step_description.clear();
-                else
-                {
-                    auto [it, inserted] = masked_descriptions.try_emplace(info.plan_step_description, info.plan_step_description);
-                    if (inserted)
-                    {
-                        if (masker)
-                            masker->wipeSensitiveData(it->second);
-                        maskCredentialsInText(it->second);
-                    }
-                    processor_elem.plan_step_description = it->second;
-                }
+                if (store_plan_step_description)
+                    processor_elem.plan_step_description = info.plan_step_description;
                 processor_elem.plan_group = info.plan_group;
                 processor_elem.processor_uniq_id = info.processor_uniq_id;
                 processor_elem.step_uniq_id = info.step_uniq_id;

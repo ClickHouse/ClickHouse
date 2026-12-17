@@ -11041,16 +11041,6 @@ QueryPlanLogCapturePtr Context::getPlanLogCapture() const
     return getQueryContext()->query_plan_log_capture;
 }
 
-void Context::hideStepDescriptionsInProcessorsProfileLog()
-{
-    hide_step_descriptions_in_processors_profile_log = true;
-}
-
-bool Context::areStepDescriptionsHiddenInProcessorsProfileLog() const
-{
-    return hide_step_descriptions_in_processors_profile_log;
-}
-
 ServerSettings Context::getServerSettingsCopy() const
 {
     /// Synchronize with the runtime writers of `shared->server_settings`

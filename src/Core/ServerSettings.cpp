@@ -1599,6 +1599,13 @@ Comma-separated list of users to ignore an early memory limit check. If user is 
     DECLARE(Bool, prepare_system_log_tables_on_startup, false, R"(
 If true, ClickHouse creates all configured `system.*_log` tables before the startup. It can be helpful if some startup scripts depend on these tables.
 )", 0) \
+    DECLARE(Bool, store_plan_step_description_in_processors_profile_log, false, R"(
+Enables or disables storing the descriptions of the query plan steps in the `plan_step_description` column of [`system.processors_profile_log`](/reference/system-tables/processors_profile_log). When disabled, the column is empty.
+
+A step description can contain values of the query, for example the query that parallel replicas send to the replicas, and it is not masked: neither [`query_masking_rules`](/reference/settings/server-settings/settings/query#query_masking_rules) nor the hiding of secrets applies to it. Enable this setting only if everyone who can read `system.processors_profile_log` may see the queries of all users.
+
+Since version 27.1, the column is empty unless this setting is enabled. Before, the descriptions were always stored. A change takes effect after a server restart.
+)", 0) \
     DECLARE(Bool, use_shared_merge_tree_log_pipeline, false, R"(
 Only available on ClickHouse Cloud. When enabled, the system logs are written through a `SharedMergeTree` pipeline
 and the `system` database becomes a Shared database, so every replica sees the same log tables.

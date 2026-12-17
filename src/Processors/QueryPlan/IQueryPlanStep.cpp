@@ -1,6 +1,4 @@
 #include <Common/CurrentThread.h>
-#include <Common/SensitiveDataMasker.h>
-#include <Common/maskURIPassword.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Formats/FormatSettings.h>
@@ -335,13 +333,7 @@ void IQueryPlanStep::setStepDescription(std::string description, size_t limit)
 {
     if (description.size() > limit)
     {
-        /// Masked before the cut: a cut inside a secret leaves a part that the masks no longer recognize.
-        if (const auto masker = SensitiveDataMasker::getInstance())
-            masker->wipeSensitiveData(description);
-        maskCredentialsInText(description);
-
-        if (description.size() > limit)
-            description.resize(limit);
+        description.resize(limit);
         description.shrink_to_fit();
     }
 

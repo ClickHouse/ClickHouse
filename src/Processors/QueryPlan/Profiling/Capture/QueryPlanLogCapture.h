@@ -27,10 +27,6 @@ public:
     /// client sent it, before `query_masking_rules` were applied.
     static bool canCapturePlan(const ContextPtr & context, const ASTPtr & ast, std::string_view query, bool internal);
 
-    /// Why the texts of the plan of this query could show what its logged text hides, or nullptr if they cannot. `query`
-    /// is the text of the query as the client sent it, before `query_masking_rules` were applied.
-    static const char * whyPlanTextsCanShowMaskedValues(const ContextPtr & context, const ASTPtr & ast, std::string_view query);
-
     /// What the settings of a logged query ask its plan to collect beyond the default statistics.
     static CollectedStatistics collectedStatisticsFromSettings(const Settings & settings);
 

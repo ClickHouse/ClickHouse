@@ -209,7 +209,6 @@ namespace Setting
     extern const SettingsOverflowMode join_overflow_mode;
     extern const SettingsString log_comment;
     extern const SettingsBool log_formatted_queries;
-    extern const SettingsBool log_processors_profiles;
     extern const SettingsBool log_profile_events;
     extern const SettingsUInt64 log_queries_cut_to_length;
     extern const SettingsUInt64 log_query_plans_max_size;
@@ -3874,10 +3873,6 @@ static BlockIO executeQueryImpl(
                     query_metadata_cache = std::make_shared<QueryMetadataCache>();
                     context->setQueryMetadataCache(query_metadata_cache);
                 }
-
-                if (settings[Setting::log_processors_profiles]
-                    && QueryPlanLogCapture::whyPlanTextsCanShowMaskedValues(context, out_ast, query))
-                    context->hideStepDescriptionsInProcessorsProfileLog();
 
                 if (QueryPlanLogCapture::canCapturePlan(context, out_ast, query, internal))
                     context->enablePlanLogCapture(QueryPlanLogCapture::collectedStatisticsFromSettings(settings));
