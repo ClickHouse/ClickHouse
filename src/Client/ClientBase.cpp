@@ -4824,7 +4824,8 @@ bool ClientBase::processQueryText(const String & text)
 
 #if USE_CLIENT_AI
     /// Handle the AI chat command: "? <free text>".
-    if (trimmed_input.starts_with("?"))
+    /// In the `q` dialect `?` is an operator (`?1 2 1` is `distinct`), so the text is a query there.
+    if (trimmed_input.starts_with("?") && client_context->getSettingsRef()[Setting::dialect] != Dialect::q)
     {
         auto free_text = trim(trimmed_input.substr(1), [](char c) { return isWhitespaceASCII(c); });
         return processAIChat(free_text);

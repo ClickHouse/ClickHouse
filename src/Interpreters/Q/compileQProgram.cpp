@@ -1742,6 +1742,13 @@ QValue QCompiler::compileApply(const QNodePtr & node, QEnvironment & env, QScope
         QValue aggregate = compile(pair->children[0], env, scope);
         if (group.kind != QValueKind::Column)
             throwQError(ErrorCodes::TYPE_MISMATCH, node->offset, "The right argument of 'fby' must be a column");
+        /// A group that is a uniform function, like `fby sums h`, is a window function, which cannot be in the partition of
+        /// another window: it is computed before, like the argument of an aggregate (see `columnForAggregation`).
+        if (group.windowed)
+        {
+            group.ast = columnForAggregation(group, scope);
+            group.windowed = false;
+        }
 
         /// The groups of `fby` are within the groups of the by phrase: the partition of the template stays, and the
         /// groups of `fby` divide it further. `update y:(sum;x) fby h by g from t` sums `x` by `h` within each `g`.

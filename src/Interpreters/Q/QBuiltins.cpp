@@ -242,7 +242,8 @@ QValue unary(Call & call, const String & function, std::optional<QType> qtype = 
     else
         result.qtype = qtype;
     result.qtype_is_exact = result.qtype && (!keep_qtype || call.args[0].qtype_is_exact);
-    result.is_string = string_result || (keep_qtype && call.args[0].is_string);
+    /// A function on strings keeps a symbol a symbol: `upper `abc` is a symbol.
+    result.is_string = (string_result && result.qtype != QType::Symbol) || (keep_qtype && call.args[0].is_string);
     return result;
 }
 
@@ -519,7 +520,9 @@ QValue extremum(Call & call, bool minimum)
 /// The aggregates that q defines item by item for a list of lists of numbers (`sum`, `prd`, `min`, `max`, `avg`): the
 /// aggregate of the first items of the lists, of the second items, and so on. `sum (1 2;3 4)` is `4 6`, and
 /// `min (1 4;2 3)` is `1 3` (not the least of the lists by their order). Each aggregate is the same function on the list
-/// of the items at one position, so it skips the nulls and keeps its q type as for a simple list.
+/// of the items at one position, so it keeps its q type as for a simple list. Unlike the aggregate of a simple list, it
+/// does not skip the nulls: the lists are added (multiplied, compared) item by item, and a null item makes a null, so
+/// `sum (1 0N;3 4)` is `4 0N`. A null is the least of all values in q, so `min` gives it too, while `max` skips it.
 std::optional<QValue> aggregateItemwise(Call & call, const String & function)
 {
     if (call.args.size() != 1)
@@ -534,8 +537,14 @@ std::optional<QValue> aggregateItemwise(Call & call, const String & function)
     items.qtype_is_exact = arg.qtype_is_exact;
     items.aggregated = arg.aggregated;
     QValue item = call.compiler.callBuiltin(function, {items}, call.env, call.scope, call.offset);
+    ASTPtr item_ast = item.ast;
+    if (function != "max")
+    {
+        String x = call.compiler.newLambdaParameter();
+        item_ast = fn("if", fn("arrayExists", makeLambda({x}, fn("isNull", ident(x))), items.ast->clone()), lit(Field()), std::move(item_ast));
+    }
     QValue result = QCompiler::scalar(
-        fn("arrayMap", makeLambda({index}, item.ast), fn("arrayEnumerate", fn("arrayElement", arg.ast->clone(), one()))), 1);
+        fn("arrayMap", makeLambda({index}, std::move(item_ast)), fn("arrayEnumerate", fn("arrayElement", arg.ast->clone(), one()))), 1);
     result.qtype = item.qtype;
     result.qtype_is_exact = item.qtype_is_exact;
     result.aggregated = arg.aggregated;
@@ -646,6 +655,22 @@ QValue uniform(Call & call, const std::function<ASTPtr(ASTPtr)> & over_column, c
     QValue result = value;
     result.ast = over_list(value.ast);
     return result;
+}
+
+/// The running or moving sums (products, averages) of floats make a NaN where q makes its null, as `sums 0w -0w` is
+/// `0w 0n`: the NaN is made the q null, as in `nanAsNull`, both for a column and for a list (of the result of `uniform`).
+/// The items that are not floats (as far as their q type tells) never make a NaN, and their result stays not nullable.
+void floatNansAsNulls(QCompiler & compiler, QValue & result, const QValue & arg)
+{
+    if (result.ast == arg.ast || arg.is_string || (arg.qtype && arg.qtype != QType::Float && arg.qtype != QType::Real))
+        return;
+    if (result.kind == QValueKind::Column)
+        result.ast = nanAsNull(result.ast);
+    else if (result.depth == 1)
+    {
+        String item = compiler.newLambdaParameter();
+        result.ast = fn("arrayMap", makeLambda({item}, nanAsNull(ident(item))), result.ast);
+    }
 }
 
 /// `arrayMap((v, i) -> body, list, arrayEnumerate(list))`: a function of the items and their 1-based indices.
@@ -774,8 +799,17 @@ std::optional<std::pair<std::function<ASTPtr(ASTPtr)>, QType>> accessor(const St
         {"uu", {[](ASTPtr x) { return fn("toMinute", x); }, QType::Int}},
         {"ss", {[](ASTPtr x) { return fn("toSecond", x); }, QType::Int}},
         {"date", {[](ASTPtr x) { return fn("toDate32", x); }, QType::Date}},
-        {"month", {[](ASTPtr x) { return fn("toStartOfMonth", fn("toDate32", x)); }, QType::Month}},
-        {"week", {[](ASTPtr x) { return fn("toMonday", fn("toDate32", x)); }, QType::Date}},
+        /// `toStartOfMonth` and `toMonday` give a `Date`, which clamps the dates before 1970: the day is shifted in `Date32`.
+        {"month", {[](ASTPtr x)
+            {
+                ASTPtr date = fn("toDate32", x);
+                return fn("addDays", date, fn("minus", lit(Field(static_cast<Int64>(1))), fn("toDayOfMonth", date->clone())));
+            }, QType::Month}},
+        {"week", {[](ASTPtr x)
+            {
+                ASTPtr date = fn("toDate32", x);
+                return fn("subtractDays", date, fn("minus", fn("toDayOfWeek", date->clone()), lit(Field(static_cast<Int64>(1)))));
+            }, QType::Date}},
         {"minute", {[](ASTPtr x) { return fn("toTime", fn("toStartOfMinute", x)); }, QType::Minute}},
         {"second", {[](ASTPtr x) { return fn("toTime", x); }, QType::Second}},
         {"time", {[](ASTPtr x) { return fn("toTime64", x, lit(Field(static_cast<UInt64>(3)))); }, QType::Time}},
@@ -1974,6 +2008,8 @@ QValue movingWindow(Call & call, const String & function)
         });
     /// Only the moving extremes keep the type of the items: the sums of booleans are ints (`2 msum 11b` is `1 2i`),
     /// the averages and the deviations are floats, and the counts are longs.
+    if (function == "sum" || function == "avg")
+        floatNansAsNulls(call.compiler, moving, call.arg(1));
     if (function == "sum")
         moving.qtype = sumType(moving.qtype);
     else if (function == "avg" || function == "stddevPop")
@@ -2001,6 +2037,22 @@ QValue xbar(Call & call)
     /// `7 xbar 2000.01m` is 2000.01m, the month zero. (`toStartOfInterval` counts the months from 1900 and the days and
     /// the nanoseconds from 1970, so its buckets are other ones when the width does not divide those offsets.)
     bool step_is_clock = step.qtype == QType::Timespan || step.qtype == QType::Minute || step.qtype == QType::Second || step.qtype == QType::Time;
+    auto nanoseconds_in_unit = [](QType type) -> UInt64
+    {
+        switch (type)
+        {
+            case QType::Minute: return 60'000'000'000;
+            case QType::Second: return 1'000'000'000;
+            case QType::Time: return 1'000'000;
+            default: return 1;
+        }
+    };
+    /// A width that is a time is an exact integer count of nanoseconds (a floating count of seconds would lose one).
+    std::optional<QType> step_type = step.qtype;
+    auto clock_width_nanoseconds = [&](ASTPtr width)
+    {
+        return fn("multiply", temporalToNumber(std::move(width), *step_type, call), lit(Field(nanoseconds_in_unit(*step_type))));
+    };
     bool counted = value.qtype == QType::Timestamp || ((value.qtype == QType::Month || value.qtype == QType::Date) && !step_is_clock);
     if (counted)
     {
@@ -2010,7 +2062,7 @@ QValue xbar(Call & call)
             {
                 /// A width that is a time is a number of nanoseconds for a timestamp.
                 if (step_is_clock)
-                    width = fn("toInt64", fn("multiply", fn("toFloat64", std::move(width)), lit(Field(static_cast<UInt64>(1'000'000'000)))));
+                    width = clock_width_nanoseconds(std::move(width));
                 ASTPtr count = temporalToNumber(std::move(x), temporal_type, call);
                 return numberToTemporal(fn("minus", count, fn("positiveModulo", count, std::move(width))), temporal_type, call);
             },
@@ -2026,8 +2078,7 @@ QValue xbar(Call & call)
             {
                 ASTPtr interval;
                 if (step_is_clock)
-                    interval = fn("toIntervalNanosecond",
-                        fn("toInt64", fn("multiply", fn("toFloat64", std::move(width)), lit(Field(static_cast<UInt64>(1'000'000'000))))));
+                    interval = fn("toIntervalNanosecond", clock_width_nanoseconds(std::move(width)));
                 else if (temporal_type == QType::Month)
                     interval = fn("toIntervalMonth", std::move(width));
                 else if (temporal_type == QType::Date)
@@ -2044,23 +2095,12 @@ QValue xbar(Call & call)
         /// Times of day are rounded as integer counts of nanoseconds: the value and a width that is a time are exact
         /// there, and a floating count of seconds would lose a nanosecond (`1 xbar 0D00:00:00.000000009` stays 9
         /// nanoseconds). A width that is a number counts the units of the value. The conversions keep a null.
-        auto nanoseconds_in_unit = [](QType type) -> UInt64
-        {
-            switch (type)
-            {
-                case QType::Minute: return 60'000'000'000;
-                case QType::Second: return 1'000'000'000;
-                case QType::Time: return 1'000'000;
-                default: return 1;
-            }
-        };
         QType clock_type = *value.qtype;
-        std::optional<QType> step_type = step.qtype;
         return binary(call,
             [&](ASTPtr width, ASTPtr x)
             {
                 ASTPtr width_nanoseconds = step_is_clock
-                    ? fn("multiply", temporalToNumber(std::move(width), *step_type, call), lit(Field(nanoseconds_in_unit(*step_type))))
+                    ? clock_width_nanoseconds(std::move(width))
                     : fn("toInt64", fn("multiply", std::move(width), lit(Field(nanoseconds_in_unit(clock_type)))));
                 ASTPtr count = fn("multiply", temporalToNumber(std::move(x), clock_type, call), lit(Field(nanoseconds_in_unit(clock_type))));
                 ASTPtr rounded = fn("minus", count, fn("positiveModulo", count->clone(), std::move(width_nanoseconds)));
@@ -2474,6 +2514,8 @@ const std::unordered_map<String, Handler> & handlers()
                     result.qtype = a.qtype;
                     result.qtype_is_exact = a.qtype_is_exact && b.qtype_is_exact && result.kind != QValueKind::Column;
                 }
+                /// A string alternative stays a string: `count ?[1b;"abc";"def"]` is 3.
+                result.is_string = a.is_string && b.is_string;
                 return result;
             }
             c.expectArgs(2);
@@ -3100,6 +3142,7 @@ const std::unordered_map<String, Handler> & handlers()
                 [&](ASTPtr list) { return fn("arrayCumSum", nullsAsZeros(c.compiler, std::move(list))); });
             if (result.ast != c.arg(0).ast)
                 result.qtype = sumType(result.qtype);
+            floatNansAsNulls(c.compiler, result, c.arg(0));
             return result;
         };
         auto running = [](const String & function)
@@ -3145,6 +3188,8 @@ const std::unordered_map<String, Handler> & handlers()
                 [&](ASTPtr list) { return runningProducts(c.compiler, std::move(list), integer); });
             if (integer && result.ast != c.arg(0).ast)
                 result.qtype = sumType(result.qtype);
+            if (!integer)
+                floatNansAsNulls(c.compiler, result, c.arg(0));
             return result;
         };
         /// A shift (`prev`, `next`, `xprev`) brings a null in place of an item that is missing. The null of a symbol
