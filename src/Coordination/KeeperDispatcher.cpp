@@ -510,6 +510,15 @@ bool KeeperDispatcher::putRequest(const Coordination::ZooKeeperRequestPtr & requ
         return dispatcher->putRequest(request, session_id, use_xid_64);
 }
 
+PutRequestResult KeeperDispatcher::tryPutRequest(
+    const Coordination::ZooKeeperRequestPtr & request, int64_t session_id, bool use_xid_64, bool is_retry)
+{
+    if (dispatcher_old)
+        return dispatcher_old->putRequest(request, session_id, use_xid_64) ? PutRequestResult::Queued : PutRequestResult::ShuttingDown;
+    else
+        return dispatcher->tryPutRequest(request, session_id, use_xid_64, is_retry);
+}
+
 void KeeperDispatcher::forceRecovery()
 {
     server->forceRecovery();
@@ -769,43 +778,51 @@ void KeeperDispatcher::clusterUpdateThread()
             return;
         const auto & action = update.action;
 
-        /// The server joined after the add was queued: joining it again could undo a later removal
-        if (const auto * add = std::get_if<AddRaftServer>(&action); add && update.config_log_idx_when_queued
-            && server->getKeeperStateMachine()->getLastConfigLogIdxWithServer(add->id) > *update.config_log_idx_when_queued)
+        try
         {
-            LOG_DEBUG(log, "Processing config update {}: the server joined, done", action);
-            continue;
-        }
+            /// The server joined after the add was queued: joining it again could undo a later removal
+            if (const auto * add = std::get_if<AddRaftServer>(&action); add && update.config_log_idx_when_queued
+                && server->getKeeperStateMachine()->getLastConfigLogIdxWithServer(add->id) > *update.config_log_idx_when_queued)
+            {
+                LOG_DEBUG(log, "Processing config update {}: the server joined, done", action);
+                continue;
+            }
 
-        /// `rcfg` waits for the configuration and queues the add again by itself.
-        if (const auto res = server->applyConfigUpdate(action, last_command_was_leader_change);
-            res == Accepted || (res == JoinStarted && update.accepted))
-        {
-            LOG_DEBUG(log, "Processing config update {}: accepted", action);
-            if (update.accepted)
-                update.accepted->store(true);
-        }
-        else if (res == JoinStarted
-            && ++update.joins_started >= keeper_context->getCoordinationSettings()[CoordinationSetting::configuration_change_tries_count])
-        {
-            LOG_WARNING(log, "Not waiting for config update {} anymore: started {} joins (configuration_change_tries_count), "
-                "the server is added only if the last one succeeds", action, update.joins_started);
-        }
-        else
-        {
+            const auto res = server->applyConfigUpdate(action, last_command_was_leader_change);
             last_command_was_leader_change = res == WaitBeforeChangingLeader;
 
-            (void)cluster_update_queue.pushFront(update);
-            LOG_DEBUG(log, "Processing config update {}: {}, backoff", action, res == JoinStarted ? "join started" : "declined");
+            /// `rcfg` waits for the configuration and queues the add again by itself.
+            if (res == Accepted || (res == JoinStarted && update.accepted))
+            {
+                LOG_DEBUG(log, "Processing config update {}: accepted", action);
+                if (update.accepted)
+                    update.accepted->store(true);
+            }
+            else if (res == JoinStarted
+                && ++update.joins_started >= keeper_context->getCoordinationSettings()[CoordinationSetting::configuration_change_tries_count])
+            {
+                LOG_WARNING(log, "Not waiting for config update {} anymore: started {} joins (configuration_change_tries_count), "
+                    "the server is added only if the last one succeeds", action, update.joins_started);
+            }
+            else
+            {
+                (void)cluster_update_queue.pushFront(update);
+                LOG_DEBUG(log, "Processing config update {}: {}, backoff", action, res == JoinStarted ? "join started" : "declined");
 
-            const auto & settings = keeper_context->getCoordinationSettings();
-            auto backoff = std::chrono::milliseconds(50);
-            if (last_command_was_leader_change)
-                backoff = std::chrono::milliseconds(settings[CoordinationSetting::sleep_before_leader_change_ms].totalMilliseconds());
-            else if (!update.accepted && std::holds_alternative<AddRaftServer>(action))
-                /// NuRaft logs a warning for every `add_srv` it declines
-                backoff = std::max(backoff, std::chrono::milliseconds(settings[CoordinationSetting::heart_beat_interval_ms].totalMilliseconds()));
-            std::this_thread::sleep_for(backoff);
+                const auto & settings = keeper_context->getCoordinationSettings();
+                auto backoff = std::chrono::milliseconds(50);
+                if (last_command_was_leader_change)
+                    backoff = std::chrono::milliseconds(settings[CoordinationSetting::sleep_before_leader_change_ms].totalMilliseconds());
+                else if (!update.accepted && std::holds_alternative<AddRaftServer>(action))
+                    /// NuRaft logs a warning for every `add_srv` it declines
+                    backoff = std::max(backoff, std::chrono::milliseconds(settings[CoordinationSetting::heart_beat_interval_ms].totalMilliseconds()));
+                std::this_thread::sleep_for(backoff);
+            }
+        }
+        catch (...)
+        {
+            last_command_was_leader_change = false;
+            tryLogCurrentException(log, fmt::format("Dropping config update {}", action));
         }
     }
 }
