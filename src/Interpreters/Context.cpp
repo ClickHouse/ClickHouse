@@ -5426,6 +5426,14 @@ void StreamingCursor::mergeAt(const Strings & sub_path, const CursorTreeNodePtr 
     if (!tree)
         tree = std::make_shared<CursorTreeNode>();
 
+    /// A holder serves exactly one streaming read: either a local table, which reports at the root,
+    /// or a `Distributed` table, whose shards report under their numbers. A root report after a shard
+    /// report would reset the tree and lose the cursor of that shard, so mixing them is a logical error.
+    const bool root_reported = reported_paths.contains(Strings{});
+    if (canonical_path.empty() ? (!reported_paths.empty() && !root_reported) : root_reported)
+        throw Exception(ErrorCodes::LOGICAL_ERROR,
+            "The cursor of a streaming read is reported both at the root and under a shard of the same holder");
+
     /// The first report under this path replaces the cursor of the previous refresh there.
     if (reported_paths.insert(canonical_path).second)
     {
