@@ -368,8 +368,17 @@ static void readAndInsertString(ReadBuffer & in, IColumn & column, BSONType bson
     {
         auto size = readBSONSize(in);
         auto subtype = getBSONBinarySubtype(readBSONType(in));
-        if (subtype == BSONBinarySubtype::BINARY || subtype == BSONBinarySubtype::BINARY_OLD)
+        if (subtype == BSONBinarySubtype::BINARY)
+        {
             readAndInsertStringImpl<is_fixed_string>(in, column, size);
+        }
+        else if (subtype == BSONBinarySubtype::BINARY_OLD)
+        {
+            /// The data of the old binary subtype starts with its own size.
+            if (size < sizeof(BSONSizeT) || readBSONSize(in) != size - sizeof(BSONSizeT))
+                throw Exception(ErrorCodes::INCORRECT_DATA, "Incorrect size of BSON Binary data with the old binary subtype");
+            readAndInsertStringImpl<is_fixed_string>(in, column, size - sizeof(BSONSizeT));
+        }
         else
             throw Exception(
                 ErrorCodes::ILLEGAL_COLUMN,
