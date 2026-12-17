@@ -354,7 +354,7 @@ public:
             /// The query does not need the rest of the rows (e.g. a `DISTINCT` by constants already has its result),
             /// so it stopped the read. A bounded read still has to report the cursor after all its blocks: they are
             /// consumed by the query, although they are not read, and the next incremental refresh must not get them
-            /// again, the same as in `MergeTreeCommitOrderSource::handleShutdown`. If the query was stopped by
+            /// again, the same as in `MergeTreeBoundedStream::handleShutdown`. If the query was stopped by
             /// an exception instead, it fails, and the reported cursor is discarded along with it.
             /// If the read did not start, it returned nothing, and the cursor stays in place.
             reportFinalCursorOfStoppedRead();
