@@ -310,6 +310,7 @@ public:
         std::optional<RowLevelFilter> row_level_filter_,
         std::shared_ptr<const StorageMemory> storage_,
         bool bounded_,
+        bool tail_,
         CursorTreeNodePtr cursor_,
         ContextPtr context_)
         : ISource(header_)
@@ -318,6 +319,7 @@ public:
         , row_level_filter(std::move(row_level_filter_))
         , storage(std::move(storage_))
         , bounded(bounded_)
+        , tail(tail_)
         , resume_cursor(std::move(cursor_))
         , context(std::move(context_))
         , wakeup(storage->stream_subscribers->subscribe())
@@ -409,6 +411,15 @@ protected:
         generation = snapshot->generation;
         next_block_number = snapshot->first_block_number;
         end_block_number = snapshot->first_block_number + snapshot->blocks.size();
+
+        /// `TAIL` skips the blocks that the table already has: the read starts after them. It cannot be combined with
+        /// a cursor (the parser does not allow it).
+        if (tail)
+        {
+            next_block_number = end_block_number;
+            initialized = true;
+            return;
+        }
 
         /// An empty cursor is reported by a read that was skipped before it looked at the data (e.g. by a constant false
         /// filter): it carries no position, so the read starts from the first block, as without a cursor.
@@ -650,6 +661,8 @@ private:
     const std::optional<RowLevelFilter> row_level_filter;
     const std::shared_ptr<const StorageMemory> storage;
     const bool bounded;
+    /// Whether the read starts after the blocks that the table has when it starts (`STREAM TAIL`).
+    const bool tail;
     /// The cursor to resume the read after, if any.
     const CursorTreeNodePtr resume_cursor;
     const ContextPtr context;
@@ -749,7 +762,7 @@ public:
 
         auto source = std::make_shared<MemoryStreamingSource>(
             header, std::move(columns), std::move(nested_arrays), std::move(source_row_level_filter), storage,
-            !stream_settings.subscribe_for_updates, stream_settings.cursor, context);
+            !stream_settings.subscribe_for_updates, stream_settings.tail, stream_settings.cursor, context);
         source->setStorageLimits(query_info.storage_limits);
 
         Pipe pipe(std::move(source));
