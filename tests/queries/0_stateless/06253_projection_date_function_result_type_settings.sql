@@ -12,6 +12,8 @@ DROP TABLE IF EXISTS t_json_where;
 DROP TABLE IF EXISTS t_json_where_agg;
 DROP TABLE IF EXISTS t_json_dynamic;
 DROP TABLE IF EXISTS t_nested;
+DROP TABLE IF EXISTS t_if_numeric;
+DROP TABLE IF EXISTS t_if_strings;
 
 SELECT 'toStartOfInterval, INSERT with another value';
 
@@ -235,6 +237,50 @@ WHERE database = currentDatabase() AND table = 't_nested' AND name = 'p' AND act
 SELECT toUnixTimestamp64Milli(toStartOfInterval(dt, INTERVAL 300 SECOND)) AS b, sum(v) FROM t_nested GROUP BY b ORDER BY b
 SETTINGS optimize_use_projections = 1, force_optimize_projection = 1, to_start_of_interval_preserves_argument_type = 1;
 
+SELECT 'if of Int64 and Float64 in a normal projection, INSERT with another value';
+
+CREATE TABLE t_if_numeric
+(
+    c UInt8,
+    x Int64,
+    y Float64,
+    PROJECTION p (SELECT if(c, x, y) AS k WHERE x > 0 ORDER BY c)
+)
+ENGINE = MergeTree ORDER BY tuple() SETTINGS materialize_projections_on_insert = 1;
+SYSTEM STOP MERGES t_if_numeric;
+
+INSERT INTO t_if_numeric SETTINGS allow_lossy_numeric_supertype = 1 VALUES (1, 1, 2);
+INSERT INTO t_if_numeric SETTINGS use_variant_as_common_type = 0 VALUES (0, 3, 4.5);
+
+SELECT DISTINCT name, column, type FROM system.projection_parts_columns
+WHERE database = currentDatabase() AND table = 't_if_numeric' AND active AND column NOT IN ('c', 'x', 'y');
+SELECT count(), sum(rows) FROM system.projection_parts
+WHERE database = currentDatabase() AND table = 't_if_numeric' AND name = 'p' AND active;
+
+SELECT 'if of constant strings, INSERT with another value';
+
+CREATE TABLE t_if_strings
+(
+    c UInt8,
+    v UInt64,
+    PROJECTION p (SELECT if(c, 'a', 'b') AS k, sum(v) GROUP BY k)
+)
+ENGINE = MergeTree ORDER BY tuple() SETTINGS materialize_projections_on_insert = 1;
+SYSTEM STOP MERGES t_if_strings;
+
+INSERT INTO t_if_strings SETTINGS optimize_if_transform_const_strings_to_lowcardinality = 0 VALUES (1, 1), (0, 2);
+INSERT INTO t_if_strings SETTINGS optimize_if_transform_strings_to_enum = 1 VALUES (1, 4);
+INSERT INTO t_if_strings SETTINGS compatibility = '26.11' VALUES (0, 8);
+
+SELECT DISTINCT name, column, type FROM system.projection_parts_columns
+WHERE database = currentDatabase() AND table = 't_if_strings' AND active AND column_position = 1;
+SELECT count(), sum(parent_rows) FROM system.projection_parts
+WHERE database = currentDatabase() AND table = 't_if_strings' AND name = 'p' AND active;
+
+SELECT if(c, 'a', 'b') AS k, toTypeName(k), sum(v) FROM t_if_strings GROUP BY k ORDER BY k
+SETTINGS optimize_use_projections = 1, force_optimize_projection = 1, optimize_if_transform_const_strings_to_lowcardinality = 1,
+    optimize_if_transform_strings_to_enum = 0;
+
 DROP TABLE t_interval;
 DROP TABLE t_interval_alter;
 DROP TABLE t_date_trunc;
@@ -246,3 +292,5 @@ DROP TABLE t_json_where;
 DROP TABLE t_json_where_agg;
 DROP TABLE t_json_dynamic;
 DROP TABLE t_nested;
+DROP TABLE t_if_numeric;
+DROP TABLE t_if_strings;

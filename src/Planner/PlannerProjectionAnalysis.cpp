@@ -259,7 +259,9 @@ constexpr std::array kept_settings{"count_distinct_implementation", "rewrite_cou
 constexpr std::array server_settings{
     "to_start_of_interval_preserves_argument_type", "function_date_trunc_return_type_behavior",
     "enable_extended_results_for_datetime_functions", "array_count_legacy_uint32_result",
-    "geo_distance_returns_float64_on_float64_arguments", "function_json_value_return_type_allow_nullable"};
+    "geo_distance_returns_float64_on_float64_arguments", "function_json_value_return_type_allow_nullable",
+    "allow_lossy_numeric_supertype", "use_variant_as_common_type", "optimize_if_transform_const_strings_to_lowcardinality",
+    "optimize_if_transform_strings_to_enum"};
 
 /// session settings must not change what a projection means
 ContextMutablePtr createProjectionAnalysisContext(const ASTPtr & query_ast, const ContextPtr & context)

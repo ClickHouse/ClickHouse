@@ -44,3 +44,11 @@ toUnixTimestamp64Milli of toStartOfInterval, INSERT with another value
 1	3
 1670846400000	3
 1670846700000	4
+if of Int64 and Float64 in a normal projection, INSERT with another value
+p	if(c, x, y)	Variant(Float64, Int64)
+2	2
+if of constant strings, INSERT with another value
+p	if(c, \'a\', \'b\')	LowCardinality(String)
+3	4
+a	LowCardinality(String)	5
+b	LowCardinality(String)	10
