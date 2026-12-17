@@ -576,6 +576,12 @@ CursorTreeNodePtr StorageObjectStorage::loadRefreshCursor(ContextPtr query_conte
     return refreshCursorFromStorage(*stored);
 }
 
+bool StorageObjectStorage::hasOnlyLegacyRefreshCursor(ContextPtr query_context)
+{
+    auto metadata = getExternalMetadata(query_context);
+    return metadata && metadata->hasOnlyLegacyRefreshCursor(query_context);
+}
+
 void StorageObjectStorage::resolveHivePartitioningSamplePathIfDeferred(const ContextPtr & query_context)
 {
     if (!hive_partitioning_sample_path_deferred)

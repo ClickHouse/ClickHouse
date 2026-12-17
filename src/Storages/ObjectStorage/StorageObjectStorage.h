@@ -211,6 +211,8 @@ public:
     /// so the refresh reads/persists the cursor here instead of in the Keeper znode.
     bool isTransactionalRefreshTarget();
     CursorTreeNodePtr loadRefreshCursor(ContextPtr query_context, const UUID & view_uuid);
+    /// True when the table has a refresh cursor that is not bound to a view, so a new view cannot tell it from its own.
+    bool hasOnlyLegacyRefreshCursor(ContextPtr query_context);
 
     std::optional<UInt64> totalRows(ContextPtr query_context) const override;
     std::optional<UInt64> totalRowsInSnapshot(const StorageSnapshotPtr & storage_snapshot, ContextPtr query_context) const override;

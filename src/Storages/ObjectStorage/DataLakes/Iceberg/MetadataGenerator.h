@@ -33,6 +33,8 @@ bool isRefreshCursorSummaryKey(const String & key);
 void carryForwardRefreshCursors(Poco::JSON::Object & summary, const Poco::JSON::Object & parent_summary);
 /// The cursor of the view among the refresh cursors of a summary; the legacy one only while no view has its own.
 std::optional<String> selectRefreshCursor(const std::map<String, String> & cursors, const UUID & view_uuid);
+/// True when the only cursor is the legacy one, so the view that owns it is unknown.
+bool hasOnlyLegacyRefreshCursor(const std::map<String, String> & cursors);
 
 /// Files the snapshot takes out of the table. A `replace` snapshot both adds and removes, and
 /// the table-wide `total-*` counters only stay right if the removals are subtracted from them.

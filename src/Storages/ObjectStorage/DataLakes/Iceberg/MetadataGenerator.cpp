@@ -65,6 +65,11 @@ std::optional<String> selectRefreshCursor(const std::map<String, String> & curso
     return std::nullopt;
 }
 
+bool hasOnlyLegacyRefreshCursor(const std::map<String, String> & cursors)
+{
+    return cursors.size() == 1 && cursors.contains(Iceberg::f_refresh_cursor);
+}
+
 namespace
 {
 

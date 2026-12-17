@@ -618,6 +618,12 @@ std::optional<String> IcebergMetadata::getRefreshCursor(ContextPtr local_context
     return selectRefreshCursor(state.first->refresh_cursors, view_uuid);
 }
 
+bool IcebergMetadata::hasOnlyLegacyRefreshCursor(ContextPtr local_context) const
+{
+    auto state = getRelevantState(local_context);
+    return state.first && DB::hasOnlyLegacyRefreshCursor(state.first->refresh_cursors);
+}
+
 IcebergDataSnapshotPtr
 IcebergMetadata::getIcebergDataSnapshot(const IcebergMetadataFilesCacheCellPtr & metadata_cell, Int64 snapshot_id, ContextPtr local_context) const
 {

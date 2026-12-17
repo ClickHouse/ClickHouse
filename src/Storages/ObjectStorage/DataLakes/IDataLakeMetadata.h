@@ -135,6 +135,8 @@ public:
     /// Reads the incremental refreshable-MV cursor persisted in the current table snapshot (as stored),
     /// or nullopt if absent/unsupported. The write path commits it atomically with the appended data.
     [[nodiscard]] virtual std::optional<String> getRefreshCursor(ContextPtr, const UUID & /*view_uuid*/) const { return std::nullopt; }
+    /// True when the current table snapshot has a refresh cursor that is not bound to a view.
+    [[nodiscard]] virtual bool hasOnlyLegacyRefreshCursor(ContextPtr) const { return false; }
 
     virtual void modifyFormatSettings(FormatSettings &, const Context &) const {}
 

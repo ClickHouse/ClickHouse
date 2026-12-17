@@ -45,6 +45,7 @@
 #include <Storages/VirtualColumnUtils.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
+#include <Storages/ObjectStorage/StorageObjectStorage.h>
 
 #include <Core/ServerSettings.h>
 #include <Core/Settings.h>
@@ -335,6 +336,19 @@ StorageMaterializedView::StorageMaterializedView(
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
                 "CREATE OR REPLACE and REPLACE are not supported for incremental refreshable materialized views");
         validateIncrementalDefinition(select.select_query, mv_db_context);
+
+        /// A new view cannot tell the cursor of another view from its own, and would skip source rows.
+        if (mode == LoadingStrictnessLevel::CREATE && !has_inner_table)
+        {
+            auto target = DatabaseCatalog::instance().tryGetTable(to_table_id, mv_db_context);
+            if (auto * object_storage = target ? castStorage<StorageObjectStorage>(target, DeferredTable::Load).get() : nullptr;
+                object_storage && object_storage->isTransactionalRefreshTarget() && object_storage->hasOnlyLegacyRefreshCursor(mv_db_context))
+                throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                    "Cannot create incremental refreshable materialized view {}: its target {} has a refresh cursor of another view "
+                    "that is not bound to that view, so the new view would resume from it. "
+                    "That view stores its own cursor at its next refresh that appends rows",
+                    table_id_.getFullTableName(), to_table_id.getFullTableName());
+        }
     }
 
     storage_metadata.setSelectQuery(select);
