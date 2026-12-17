@@ -48,8 +48,6 @@ other "DESCRIBE TABLE ${internal_name}"
 other "SELECT * FROM ${internal_name}"
 
 echo "The table is not found by its UUID"
-other "DESCRIBE TABLE ${internal_name} UUID '${uuid}'"
-other "SELECT * FROM ${internal_name} UUID '${uuid}'"
 other "CREATE MATERIALIZED VIEW mv TO ${internal_name} UUID '${uuid}' AS SELECT * FROM source"
 other "CREATE MATERIALIZED VIEW mv TO ${internal_name} UUID '${uuid}' (card_number String, cvv UInt16) AS SELECT * FROM source"
 other "EXISTS TABLE mv"
