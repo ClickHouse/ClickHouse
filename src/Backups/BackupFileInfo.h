@@ -5,6 +5,8 @@
 #include <Common/Logger.h>
 #include <Common/VectorWithMemoryTracking.h>
 
+#include <memory>
+
 namespace DB
 {
 
@@ -57,21 +59,59 @@ struct BackupFileInfo
     /// Whether this file is encrypted by an encrypted disk.
     bool encrypted_by_disk = false;
 
-    /// Set if this file is just a reference to another file
-    String reference_target;
+    /// The fields below are set only for some of the files of a backup, but an empty `String` or `Strings` still costs
+    /// 24 bytes in every file info, and a backup of millions of files keeps one info per file resident. So they are held
+    /// behind pointers and allocated only where they are used. They are two groups rather than one because the two kinds
+    /// of file do not overlap: a lightweight snapshot gives every file an object key and no file a reference, so a single
+    /// group would be allocated for every file of such a backup only to carry the reference fields it never sets.
 
-    /// (While writing a backup) if this list is not empty then after writing
-    /// `data_file_name` it should be copied to this list of destinations too.
-    /// This is used for plain backups.
-    Strings data_file_copies;
+    /// Set for a file that is a reference to another file, and for the target of such a file in a plain backup.
+    struct ReferenceExtras
+    {
+        /// Set if this file is just a reference to another file
+        String reference_target;
 
-    /// if this file uses lightwegith backup, we only store object key in the metafile.
-    String object_key;
+        /// (While writing a backup) if this list is not empty then after writing
+        /// `data_file_name` it should be copied to this list of destinations too.
+        /// This is used for plain backups.
+        Strings data_file_copies;
+    };
+
+    /// Set for a file whose data the backup does not store, only the key of the object holding it.
+    struct SnapshotExtras
+    {
+        /// if this file uses lightwegith backup, we only store object key in the metafile.
+        String object_key;
+    };
+
+    /// Empty for a file that is not a reference. Reading it allocates nothing.
+    [[nodiscard]] const String & referenceTarget() const;
+    [[nodiscard]] bool isReference() const { return reference_extras && !reference_extras->reference_target.empty(); }
+    /// Allocates the group unless `target` is empty.
+    void setReferenceTarget(String target);
+
+    /// Empty outside a plain backup, and there for every file that is not the target of a reference.
+    [[nodiscard]] const Strings & dataFileCopies() const;
+    void addDataFileCopy(String copy_file_name);
+
+    /// Empty for a file whose data the backup stores itself. Reading it allocates nothing.
+    [[nodiscard]] const String & objectKey() const;
+    [[nodiscard]] bool hasObjectKey() const { return snapshot_extras && !snapshot_extras->object_key.empty(); }
+    /// Allocates the group unless `key` is empty.
+    void setObjectKey(String key);
 
     /// Whether this file writes its data file to the backup. A reference writes nothing, its target writes the data. A file
     /// with an `object_key` writes nothing, the backup stores only the key. All the other files sharing a data file return
     /// true, and `IBackupCoordination::startWritingFile` lets only one of them write it.
-    [[nodiscard]] bool hasDataToWrite() const { return !data_file_name.empty() && reference_target.empty() && object_key.empty(); }
+    [[nodiscard]] bool hasDataToWrite() const { return !data_file_name.empty() && !isReference() && !hasObjectKey(); }
+
+    BackupFileInfo() = default;
+    ~BackupFileInfo() = default;
+    BackupFileInfo(BackupFileInfo &&) noexcept = default;
+    BackupFileInfo & operator=(BackupFileInfo &&) noexcept = default;
+    /// Deep-copying, so that a copy keeps the value semantics the fields had while they were stored inline.
+    BackupFileInfo(const BackupFileInfo & other);
+    BackupFileInfo & operator=(const BackupFileInfo & other);
 
     struct LessByFileName
     {
@@ -96,6 +136,10 @@ struct BackupFileInfo
     /// Note: this format doesn't allow to parse data back.
     /// Must be used only for debugging purposes.
     [[nodiscard]] String describe() const;
+
+private:
+    std::unique_ptr<ReferenceExtras> reference_extras;
+    std::unique_ptr<SnapshotExtras> snapshot_extras;
 };
 
 using BackupFileInfos = std::vector<BackupFileInfo>;
