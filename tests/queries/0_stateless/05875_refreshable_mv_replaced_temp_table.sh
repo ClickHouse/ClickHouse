@@ -40,13 +40,13 @@ do
     replace="create or replace table $temp_table (x Int64) engine Memory"
 
     refresh_with_replaced_temp_table "$db.mv" "$replace"
-    $CLICKHOUSE_CLIENT -q "select engine = '$table_engine', total_rows from system.tables where database = '$db' and name = 'tgt'"
+    $CLICKHOUSE_CLIENT -q "select engine, total_rows from system.tables where database = '$db' and name = 'tgt'"
 
     # The next refresh publishes its own table, with the engine of the target.
     $CLICKHOUSE_CLIENT -q "
         system refresh view $db.mv;
         system wait view $db.mv;
-        select engine = '$table_engine', total_rows from system.tables where database = '$db' and name = 'tgt';"
+        select engine, total_rows from system.tables where database = '$db' and name = 'tgt';"
 
     # A table created by an earlier refresh is not published either: neither the previous target, ...
     $CLICKHOUSE_CLIENT -q "insert into $db.src values (2)"
@@ -56,7 +56,7 @@ do
     refresh_with_replaced_temp_table "$db.mv" "rename table $temp_table to $db.saved"
     $CLICKHOUSE_CLIENT -q "insert into $db.src values (4)"
     refresh_with_replaced_temp_table "$db.mv" "exchange tables $temp_table and $db.saved"
-    $CLICKHOUSE_CLIENT -q "select engine = '$table_engine', total_rows from system.tables where database = '$db' and name = 'tgt'"
+    $CLICKHOUSE_CLIENT -q "select engine, total_rows from system.tables where database = '$db' and name = 'tgt'"
 
     # Without the target the refresh renames instead of exchanging.
     refresh_with_replaced_temp_table "$db.mv" "$replace; drop table $db.tgt"

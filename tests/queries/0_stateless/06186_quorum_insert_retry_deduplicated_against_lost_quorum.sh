@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Tags: replica, no-shared-merge-tree, no-replicated-database
+# Tags: replica, no-shared-merge-tree, no-replicated-database, no-simple-replicated-merge-tree
 # Tag no-shared-merge-tree: SharedMergeTree has no insert quorum.
 # Tag no-replicated-database: three explicit replicas share one ZooKeeper path.
+# Tag no-simple-replicated-merge-tree: the test checks the `quorum/failed_parts` node of `ReplicatedMergeTree`; `SimpleReplicatedMergeTree` has a different quorum.
 
 # A quorum INSERT retried on another replica is deduplicated against the part of the original INSERT and waits for its
 # quorum. When that quorum is marked as failed instead, no replica keeps the data, so the retry must not return OK.

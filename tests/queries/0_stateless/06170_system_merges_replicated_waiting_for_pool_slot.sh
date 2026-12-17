@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# Tags: zookeeper, no-parallel, no-fasttest, no-shared-merge-tree, no-replicated-database
+# Tags: zookeeper, no-parallel, no-fasttest, no-shared-merge-tree, no-replicated-database, no-simple-replicated-merge-tree
 # - no-parallel: the test occupies every thread of the pool of merges, and toggles the server-global fail point
 #   `rmt_mutate_task_pause_in_prepare`.
 # - no-fasttest: a test that runs alone is kept out of the fast test.
 # - no-shared-merge-tree: the test is about the merges and mutations of `ReplicatedMergeTree`.
 # - no-replicated-database: the test looks at one replica, and the fail point holds the mutations of this server only.
+# - no-simple-replicated-merge-tree: the test checks the entries of `system.replication_queue`, `SimpleReplicatedMergeTree` has no replication queue.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
