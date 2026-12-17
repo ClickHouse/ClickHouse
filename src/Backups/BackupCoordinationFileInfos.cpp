@@ -1,7 +1,7 @@
 #include <Backups/BackupCoordinationFileInfos.h>
+#include <Backups/BackupUtils.h>
 #include <Backups/getBackupDataFileName.h>
 #include <IO/PackedFilesWriter.h>
-#include <Common/CurrentMemoryTracker.h>
 #include <Common/FailPoint.h>
 #include <Common/LockMemoryExceptionInThread.h>
 #include <Common/quoteString.h>
@@ -67,22 +67,18 @@ void copyFileInfoToReference(const BackupFileInfo & target, BackupFileInfo & ref
     reference.encrypted_by_disk = target.encrypted_by_disk;
 }
 
-/// The names of the data files and the map of checksums grow with the number of files, and `operator new`
-/// allocations are counted by the memory tracker but not refused at the memory limit.
-void checkMemoryLimitPeriodically(size_t num_processed_infos)
+/// The names of the data files and the map of checksums that `prepare` makes grow with the number of files.
+void checkMemoryLimitInPrepare(size_t num_processed_infos)
 {
-    static constexpr size_t check_memory_limit_interval = 1000;
-    if (num_processed_infos % check_memory_limit_interval != 0)
-        return;
-
-    /// Behaves like the memory limit check below hitting the limit: it is suppressed where the memory tracker would not throw either.
+    /// Fails at the first file info, where the check below checks the limit too, and is suppressed where the memory tracker
+    /// would not throw either.
     fiu_do_on(FailPoints::backup_coordination_prepare_memory_limit_exceeded,
     {
         if (!LockMemoryExceptionInThread::isBlocked(VariableContext::Global, true) && !std::uncaught_exceptions())
             throw Exception(ErrorCodes::MEMORY_LIMIT_EXCEEDED, "Injecting memory limit exceeded while preparing the file infos of a backup");
     });
 
-    CurrentMemoryTracker::check();
+    BackupUtils::checkMemoryLimitPeriodically(num_processed_infos);
 }
 
 }
@@ -165,7 +161,7 @@ void BackupCoordinationFileInfos::prepare() const
         /// For plain backup all file infos are stored as is, without checking for duplicates or skipping empty files.
         for (size_t i = 0; i != file_infos_for_all_hosts.size(); ++i)
         {
-            checkMemoryLimitPeriodically(i);
+            checkMemoryLimitInPrepare(i);
 
             auto & info = *(file_infos_for_all_hosts[i]);
             info.data_file_name = info.file_name;
@@ -212,7 +208,7 @@ void BackupCoordinationFileInfos::prepare() const
 
         for (size_t i = 0; i != file_infos_for_all_hosts.size(); ++i)
         {
-            checkMemoryLimitPeriodically(i);
+            checkMemoryLimitInPrepare(i);
 
             auto & info = *(file_infos_for_all_hosts[i]);
 
