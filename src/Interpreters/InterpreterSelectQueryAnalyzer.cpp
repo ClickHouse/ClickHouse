@@ -502,10 +502,12 @@ static QueryTreeNodePtr buildQueryTreeAndRunPasses(const ASTPtr & query,
         /// Shards of distributed queries run only the resolve passes, and the initiator cannot
         /// rewrite functions to subcolumns because it does not know the shards' schema and indexes.
         /// Rewrites inside WHERE/PREWHERE do not change the header, so they are applied here.
-        /// Parallel-replica secondary queries are skipped: the initiator already ran the full pass
-        /// against its replica of the table, so re-running it on a replica could diverge from the
-        /// local replica's WHERE.
+        /// Skip parallel-replica secondary queries (the initiator already ran the full pass against
+        /// its replica) and serialized logical plans (`build_logical_plan`), including those built
+        /// while handling a nested `SECONDARY_QUERY`, because the builder only sees its local copy
+        /// of the table rather than the target shard's metadata.
         bool is_query_on_shard = !context->getClientInfo().collaborate_with_initiator
+            && !select_query_options.build_logical_plan
             && (context->getClientInfo().query_kind == ClientInfo::QueryKind::SECONDARY_QUERY
                 || select_query_options.is_local_plan_for_distributed_query);
 

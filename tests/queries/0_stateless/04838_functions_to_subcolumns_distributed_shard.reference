@@ -8,6 +8,7 @@ correctness
 10000
 10000
 10000
+10000
 0
 3334
 10000
@@ -49,6 +50,7 @@ k1	10
 10000
 read amplification
 04838_map_dist_local	1	1
+04838_map_dist_nested_plan_remote	0	0
 04838_map_dist_plan	1	1
 04838_map_dist_plan_remote	0	0
 04838_map_dist_remote	1	1

@@ -10,6 +10,7 @@ SET optimize_functions_to_subcolumns_on_shards = 1;
 SET enable_parallel_replicas = 0;
 SET log_queries = 1;
 
+DROP VIEW IF EXISTS v_map_shard_plan_remote;
 DROP TABLE IF EXISTS t_map_shard;
 DROP TABLE IF EXISTS t_map_shard_dist;
 
@@ -28,6 +29,11 @@ FROM numbers(10000);
 
 CREATE TABLE t_map_shard_dist AS t_map_shard ENGINE = Distributed(test_shard_localhost, currentDatabase(), t_map_shard);
 
+CREATE VIEW v_map_shard_plan_remote AS
+SELECT count() AS c FROM t_map_shard_dist
+WHERE tags['k1'] != ''
+SETTINGS serialize_query_plan = 1, prefer_localhost_replica = 0, enable_parallel_replicas = 0;
+
 SELECT 'correctness';
 
 SELECT count() FROM t_map_shard WHERE tags['k1'] != '' SETTINGS log_comment = '04838_map_local';
@@ -35,6 +41,9 @@ SELECT count() FROM t_map_shard_dist WHERE tags['k1'] != '' SETTINGS log_comment
 SELECT count() FROM t_map_shard_dist WHERE tags['k1'] != '' SETTINGS log_comment = '04838_map_dist_remote', prefer_localhost_replica = 0, serialize_query_plan = 0;
 SELECT count() FROM t_map_shard_dist WHERE tags['k1'] != '' SETTINGS log_comment = '04838_map_dist_plan', prefer_localhost_replica = 1, serialize_query_plan = 1;
 SELECT count() FROM t_map_shard_dist WHERE tags['k1'] != '' SETTINGS log_comment = '04838_map_dist_plan_remote', prefer_localhost_replica = 0, serialize_query_plan = 1;
+-- Nested distributed query: outer remote() sends SECONDARY_QUERY to intermediate, whose view builds a
+-- serialized logical plan (build_logical_plan = true) for the leaf shard; must not rewrite on intermediate.
+SELECT sum(c) FROM remote('127.0.0.1', currentDatabase(), v_map_shard_plan_remote) SETTINGS log_comment = '04838_map_dist_nested_plan_remote', prefer_localhost_replica = 0, serialize_query_plan = 0;
 SELECT count() FROM t_map_shard_dist WHERE tags['k1'] != '' SETTINGS log_comment = '04838_map_dist_noopt', prefer_localhost_replica = 1, serialize_query_plan = 0, optimize_functions_to_subcolumns = 0;
 SELECT count() FROM t_map_shard_dist WHERE tags['k1'] != '' SETTINGS log_comment = '04838_map_dist_shard_off', prefer_localhost_replica = 1, serialize_query_plan = 0, optimize_functions_to_subcolumns_on_shards = 0;
 SELECT count() FROM t_map_shard_dist WHERE tags['k1'] != '' SETTINGS log_comment = '04838_map_dist_remote_shard_off', prefer_localhost_replica = 0, serialize_query_plan = 0, optimize_functions_to_subcolumns_on_shards = 0;
@@ -109,8 +118,9 @@ SELECT
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND is_initial_query
     AND log_comment IN (
-        '04838_map_dist_local', '04838_map_dist_remote', '04838_map_dist_plan',
-        '04838_map_dist_plan_remote', '04838_map_dist_shard_off', '04838_map_dist_remote_shard_off'
+        '04838_map_dist_local', '04838_map_dist_nested_plan_remote', '04838_map_dist_remote',
+        '04838_map_dist_plan', '04838_map_dist_plan_remote', '04838_map_dist_shard_off',
+        '04838_map_dist_remote_shard_off'
     )
 GROUP BY log_comment
 ORDER BY log_comment;
@@ -140,5 +150,6 @@ WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND is_initi
     AND log_comment = '04838_json_dist'
 GROUP BY log_comment;
 
+DROP VIEW v_map_shard_plan_remote;
 DROP TABLE t_map_shard_dist;
 DROP TABLE t_map_shard;
