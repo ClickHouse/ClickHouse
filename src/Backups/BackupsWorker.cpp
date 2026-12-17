@@ -1055,7 +1055,7 @@ void BackupsWorker::writeBackupEntries(
         if (failed)
             break;
 
-        /// The runner keeps every task until the end.
+        /// Writing keeps state for each file, for example the data files the coordination has started writing.
         BackupUtils::checkMemoryLimitPeriodically(i);
 
         size_t index = !writing_order.empty() ? writing_order[i] : i;
