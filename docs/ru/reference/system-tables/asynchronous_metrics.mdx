@@ -115,11 +115,7 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 
 ### CGroupMaxCPU {#cgroupmaxcpu}
 
-Максимальное число ядер CPU по данным CGroups: минимум из квоты CPU, делённой на её период, и количества CPU в действующем cpuset.
-
-### CGroupMemoryInactiveFile {#cgroupmemoryinactivefile}
-
-Объём памяти в байтах, занятый неактивным страничным кэшем файлов в той же cgroup, из которой считывается CGroupMemoryUsed. Это освобождаемая память: ядро может освободить её при нехватке памяти. Kubernetes и cAdvisor вычисляют размер рабочего набора (WSS), вычитая это значение из необработанного показателя использования памяти cgroup (memory.current в cgroup v2, memory.usage&#95;in&#95;bytes в cgroup v1). Обратите внимание, что CGroupMemoryUsed не является этим необработанным показателем, поскольку из него уже исключён страничный кэш файлов. Значение совпадает с тем, которое Кубелет использует для контейнера в cgroup v2, а также в cgroup v1, если Сервер работает в контейнере, где точкой монтирования контроллера памяти является собственная cgroup контейнера. В cgroup v1 значение считывается из корня точки монтирования контроллера памяти, поэтому на хосте, где Сервер работает во вложенной cgroup v1, оно охватывает всю иерархию под этим корнем, а не только собственную cgroup Сервера. Метрика отсутствует, если ядро не предоставляет эту статистику в memory.stat.
+Максимальное число ядер CPU по данным CGroups.
 
 ### CGroupMemoryTotal {#cgroupmemorytotal}
 
@@ -165,37 +161,9 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 
 Расчётное количество blob-объектов, поставленных в очередь на удаление из объектного хранилища диска (очередь удалённых blob-объектов менеджера blob-объектов), сгруппированное по имени диска. Диски без репликации blob-объектов возвращают 0.
 
-### DictionaryFailedCount {#dictionaryfailedcount}
-
-Количество словарей, находящихся в данный момент в состоянии ошибки (включая промежуточное состояние FAILED&#95;AND&#95;RELOADING).
-
-### DictionaryLoadedCount {#dictionaryloadedcount}
-
-Количество словарей, находящихся в данный момент в загруженном состоянии (включая промежуточное состояние LOADED&#95;AND&#95;RELOADING).
-
-### DictionaryLoadingCount {#dictionaryloadingcount}
-
-Количество словарей, которые в данный момент загружаются впервые (без учёта повторной загрузки уже загруженных словарей или словарей, загрузка которых завершилась ошибкой).
-
-### DictionaryMaxQueryCount {#dictionarymaxquerycount}
-
-Максимальное число запросов среди загруженных словарей; для каждого словаря подсчёт ведётся с момента его последней загрузки.
-
 ### DictionaryMaxUpdateDelay {#dictionarymaxupdatedelay}
 
 Максимальная задержка обновления словаря (в секундах)
-
-### DictionaryTotalBytesAllocated {#dictionarytotalbytesallocated}
-
-Общий объём памяти в байтах, выделенной всеми загруженными в данный момент словарями (сумма значений `getBytesAllocated` по всем экземплярам словарей).
-
-### DictionaryTotalCount {#dictionarytotalcount}
-
-Общее количество словарей, известных Серверу (независимо от статуса загрузки).
-
-### DictionaryTotalElementCount {#dictionarytotalelementcount}
-
-Общее количество ключей, хранящихся во всех загруженных в данный момент словарях.
 
 ### DictionaryTotalFailedUpdates {#dictionarytotalfailedupdates}
 
@@ -249,17 +217,9 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 
 Количество работающих процессов, запущенных для пользовательских функций executable и executable&#95;pool, включая их дочерние процессы.
 
-### FilesystemCacheActiveBytes {#filesystemcacheactivebytes}
-
-Уникальные байты виртуальной файловой системы `cache`, отданные из кэша за последнее полное окно оценки эффективности (`efficiency_window_sec`), с округлением вверх до гранул по 64 КиБ. Учитываются только байты, отданные из кэша; чтение, при котором кэш заполняется, не учитывается. При попадании в кэш учитываются байты, которые кэш помещает в буфер чтения (один буфер, по умолчанию размером `prefetch_buffer_size`, с усечением в конце чтения), а не байты, которые распаковывает запрос. Чтение учитывается в момент, когда считыватель освобождает сегмент файла, поэтому чтение в конце окна может быть учтено в следующем окне. Окно замораживается не позднее чем через одно обновление асинхронных метрик после своего завершения. Сумма активных, пассивных и бездействующих байтов равна размеру кэша без учёта временных данных и незавершённых загрузок.
-
 ### FilesystemCacheBytes {#filesystemcachebytes}
 
 Общее количество байтов в виртуальной файловой системе `cache`. Этот кэш хранится на диске.
-
-### FilesystemCacheBytesBySegmentSize {#filesystemcachebytesbysegmentsize}
-
-Количество байт в виртуальной файловой системе `cache` в разбивке по размеру диапазона сегмента файла. Ключ — верхняя граница интервала размеров в байтах (включительно) или `inf`. Временные данные не учитываются. Загрузка учитывается в момент, когда загрузчик освобождает сегмент файла.
 
 ### FilesystemCacheCapacity {#filesystemcachecapacity}
 
@@ -268,30 +228,6 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 ### FilesystemCacheFiles {#filesystemcachefiles}
 
 Общее число кэшированных сегментов файлов в виртуальной файловой системе `cache`. Этот кэш хранится на диске.
-
-### FilesystemCacheFileSegmentsBySize {#filesystemcachefilesegmentsbysize}
-
-Количество сегментов файлов в виртуальной файловой системе `cache` в разбивке по размеру их диапазона. Ключ — верхняя граница (включительно) интервала размеров в байтах или `inf`. Временные данные не учитываются. Загрузка учитывается в момент, когда загрузчик освобождает сегмент файла.
-
-### FilesystemCacheIdleBytes {#filesystemcacheidlebytes}
-
-Объём в байтах виртуальной файловой системы `cache`, приходящийся на сегменты файла без единого попадания в кэш за последнее полное окно оценки эффективности. Временные данные не учитываются.
-
-### FilesystemCacheLargeSegmentsActiveBytes {#filesystemcachelargesegmentsactivebytes}
-
-Часть `FilesystemCacheActiveBytes`, приходящаяся на крупные сегменты файлов, то есть на сегменты с диапазоном больше `boundary_alignment`.
-
-### FilesystemCacheLargeSegmentsIdleBytes {#filesystemcachelargesegmentsidlebytes}
-
-Часть `FilesystemCacheIdleBytes`, приходящаяся на крупные сегменты файла, то есть на сегменты, диапазон которых превышает `boundary_alignment`.
-
-### FilesystemCacheLargeSegmentsPassiveBytes {#filesystemcachelargesegmentspassivebytes}
-
-Часть `FilesystemCachePassiveBytes`, приходящаяся на крупные сегменты файлов, то есть на сегменты с диапазоном больше `boundary_alignment`.
-
-### FilesystemCachePassiveBytes {#filesystemcachepassivebytes}
-
-Объём в байтах данных виртуальной файловой системы `cache`, которые не были получены из кэша за последнее полное окно оценки эффективности, в сегментах файла, где было хотя бы одно попадание в кэш. Эффективность кэша вычисляется как active / (active + passive).
 
 ### FilesystemLogsPathAvailableBytes {#filesystemlogspathavailablebytes}
 
@@ -483,7 +419,7 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 
 ### jemalloc.mergetree_arena.active_bytes {#jemallocmergetree_arenaactive_bytes}
 
-Активные байты, суммированные по выделенному пулу арен jemalloc для MergeTree (арен `jemalloc.mergetree_arena.count`). Содержит долгоживущее состояние таблиц для всех движков, а не только для MergeTree: объект хранилища и его метаданные, создаваемые `StorageFactory::get`, а для MergeTree — также метаданные на уровне части (`SerializationInfoByName`, дерево `MergeTreeDataPartChecksums`, кэш размеров подстолбцов каждой `IMergeTreeDataPart`, map `ColumnSize`/`IndexSize` для каждой части, `MinMaxIndex`, `VersionMetadataOnDisk` и сам объект `MergeTreeDataPart{Compact,Wide}`), метаданные, общие для частей таблицы (`NamesAndTypesList`, `column_name_to_position`, map `serializations` и `ColumnsSubstreams`, см. `SharedPartColumns.h`), а также метаданные на уровне таблицы (клоны `StorageInMemoryMetadata` / `ColumnsDescription` / `VirtualColumnsDescription`, создаваемые через `setProperties`, агрегацию `serialization_hints` и `shared_part_columns_cache`). В эту метрику входят как активные части, так и устаревшие части, ожидающие очистки. Не пересекается с ареной кэша и JIT-ареной. Столбцы `system.parts.primary_key_bytes_in_memory[_allocated]` и `system.parts.index_granularity_bytes_in_memory[_allocated]` для каждой части являются подмножествами этой метрики (если их значения ненулевые). Первичный индекс выделяется здесь даже при владении им `PrimaryIndexCache` (намеренно: его перенос на границе кэша может завершиться ошибкой после коммита части), поэтому `PrimaryIndexCacheBytes` пересекается с этой метрикой.
+Активные байты, суммированные по выделенному пулу jemalloc-арен MergeTree (арен `jemalloc.mergetree_arena.count`). Содержит долгоживущее состояние таблиц для всех движков, а не только для MergeTree: объект хранилища и его метаданные, создаваемые `StorageFactory::get`, а для MergeTree — также метаданные на уровне части (`SerializationInfoByName`, дерево `MergeTreeDataPartChecksums`, делегаты `Poco::LRUCache<String, ColumnSize>` внутри каждой `IMergeTreeDataPart`, map `ColumnSize`/`IndexSize` для каждой части, `MinMaxIndex`, `VersionMetadataOnDisk` и сам объект `MergeTreeDataPart{Compact,Wide}`), метаданные, общие для частей таблицы (`NamesAndTypesList`, `column_name_to_position`, map `serializations` и `ColumnsSubstreams`, см. `SharedPartColumns.h`), а также метаданные на уровне таблицы (клоны `StorageInMemoryMetadata` / `ColumnsDescription` / `VirtualColumnsDescription`, создаваемые через `setProperties`, агрегацию `serialization_hints` и `shared_part_columns_cache`). В эту метрику входят как активные части, так и устаревшие части, ожидающие очистки. Не пересекается с ареной кэша и JIT-ареной. Столбцы `system.parts.primary_key_bytes_in_memory[_allocated]` и `system.parts.index_granularity_bytes_in_memory[_allocated]` для каждой части являются подмножествами этой метрики (если их значения ненулевые). Первичный индекс выделяется здесь даже при владении им `PrimaryIndexCache` (намеренно: его перенос на границе кэша может завершиться ошибкой после коммита части), поэтому `PrimaryIndexCacheBytes` пересекается с этой метрикой.
 
 ### jemalloc.mergetree_arena.count {#jemallocmergetree_arenacount}
 
@@ -607,7 +543,7 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 
 ### KeeperLatestLogsCacheSize {#keeperlatestlogscachesize}
 
-Память, занимаемая кэшем в памяти для последних записей журнала: сами записи журнала плюс накладные расходы на выделение памяти для каждой записи. Это значение ограничивается параметром `latest_logs_cache_size_threshold`, который игнорируется для сжатых журналов (`compress_logs`)
+Память, занимаемая кэшем в памяти для последних записей журнала: сами записи журнала плюс накладные расходы на выделение памяти для каждой записи. Это значение ограничивается параметром `latest_logs_cache_size_threshold`
 
 ### Размер последнего снимка Keeper {#keeperlatestsnapshotsize}
 
