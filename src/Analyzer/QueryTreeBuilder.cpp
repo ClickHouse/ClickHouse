@@ -77,6 +77,7 @@ namespace Setting
     extern const SettingsUInt64 max_rows_to_sort;
     extern const SettingsUInt64 max_parser_depth;
     extern const SettingsUInt64 max_parser_backtracks;
+    extern const SettingsBool enable_keyed_recursive_cte;
 }
 
 
@@ -156,6 +157,7 @@ private:
         bool is_materialized = false;
         /// The common table expression is in the list of `WITH RECURSIVE`.
         bool is_recursive = false;
+        Names key_columns = {}; /// WITH RECURSIVE name USING KEY (a, b) AS (...)
     };
 
     [[nodiscard]] QueryTreeNodePtr buildSelectOrUnionExpression(
@@ -397,9 +399,10 @@ QueryTreeNodePtr QueryTreeBuilder::buildSelectWithUnionExpression(
     /// so everything that is done for a `UNION` and not for a query is done as before. A `UNION` in the list of
     /// `WITH RECURSIVE` is marked as a recursive common table expression by the caller, whether it refers to itself
     /// or not, and such a `UNION` is of the non-recursive query and the recursive ones: it is left as it is.
+    /// So is a `UNION` of a common table expression with `USING KEY`.
     const auto union_mode = select_with_union_query_typed.union_mode;
     std::optional<ValuesFromUnionOfConstants> values;
-    if (!cte_data.is_recursive && (union_mode == SelectUnionMode::UNION_ALL || union_mode == SelectUnionMode::UNION_DISTINCT))
+    if (!cte_data.is_recursive && cte_data.key_columns.empty() && (union_mode == SelectUnionMode::UNION_ALL || union_mode == SelectUnionMode::UNION_DISTINCT))
         values = tryBuildValuesFromUnionOfConstants(select_with_union_query_typed.list_of_selects, updated_context);
 
     /// A limit of any query that reads the rows of the chain applies to them, and some limits are checked for every stream
@@ -420,6 +423,7 @@ QueryTreeNodePtr QueryTreeBuilder::buildSelectWithUnionExpression(
     union_node->setIsCTE(!cte_data.cte_name.empty());
     union_node->setCTEName(std::string(cte_data.cte_name));
     union_node->setIsMaterialized(cte_data.is_materialized);
+    union_node->setRecursiveCTEKeyColumns(cte_data.key_columns);
     union_node->setOriginalAST(select_with_union_query);
 
     auto union_context = union_node->getContext();
@@ -520,6 +524,7 @@ QueryTreeNodePtr QueryTreeBuilder::buildSelectIntersectExceptQuery(
     union_node->setIsCTE(!cte_data.cte_name.empty());
     union_node->setCTEName(std::string(cte_data.cte_name));
     union_node->setIsMaterialized(cte_data.is_materialized);
+    union_node->setRecursiveCTEKeyColumns(cte_data.key_columns);
     union_node->setOriginalAST(select_intersect_except_query);
 
     auto union_context = union_node->getContext();
@@ -850,8 +855,27 @@ QueryTreeNodePtr QueryTreeBuilder::buildWithElement(const ASTWithElement & with_
         .cte_name = with_element.name,
         .is_materialized = with_element.is_materialized,
         .is_recursive = is_recursive,
+        .key_columns = {},
     };
-    return buildSelectWithUnionExpression(with_element_subquery, true /*is_subquery*/, cte_data /*cte_data*/, with_element.aliases /*aliases*/, context);
+
+    if (with_element.key_columns)
+    {
+        if (!context->getSettingsRef()[Setting::enable_keyed_recursive_cte])
+            throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+                "Keyed recursive common table expressions (USING KEY) are experimental. "
+                "Set enable_keyed_recursive_cte = 1 to enable them");
+
+        for (const auto & key_column : with_element.key_columns->children)
+            cte_data.key_columns.push_back(key_column->as<ASTIdentifier &>().name());
+    }
+
+    auto query_node = buildSelectWithUnionExpression(with_element_subquery, true /*is_subquery*/, cte_data /*cte_data*/, with_element.aliases /*aliases*/, context);
+
+    if (!cte_data.key_columns.empty() && query_node->getNodeType() != QueryTreeNodeType::UNION)
+        throw Exception(ErrorCodes::UNSUPPORTED_METHOD,
+            "USING KEY is supported only for recursive UNION common table expressions");
+
+    return query_node;
 }
 
 QueryTreeNodePtr QueryTreeBuilder::buildExpression(const ASTPtr & expression, const ContextPtr & context) const
@@ -1180,6 +1204,7 @@ QueryTreeNodePtr QueryTreeBuilder::buildJoinTree(bool is_subquery, const ASTSele
                     stream_settings = StreamSettings{};
                     stream_settings->subscribe_for_updates = ast_stream_settings.subscribe_for_updates;
                     stream_settings->unordered = ast_stream_settings.unordered;
+                    stream_settings->tail = ast_stream_settings.tail;
                     stream_settings->cursor = ast_stream_settings.cursor;
                     stream_settings->watermark = ast_stream_settings.watermark;
                     stream_settings->window = ast_stream_settings.window;
