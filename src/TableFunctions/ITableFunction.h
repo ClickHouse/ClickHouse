@@ -55,6 +55,8 @@ public:
       */
     virtual std::vector<size_t> skipAnalysisForArguments(const QueryTreeNodePtr & /*query_node_table_function*/, ContextPtr /*context*/) const { return {}; }
 
+    /// Evaluates the arguments, with the context of the query that names the function. `executeImpl` may get the
+    /// global context instead, which has no user (`CREATE TABLE ... AS f(...)`, see `execute`).
     virtual void parseArguments(const ASTPtr & /*ast_function*/, ContextPtr /*context*/) {}
 
     /// Returns actual table structure probably requested from remote server, may fail
@@ -96,12 +98,18 @@ public:
     /// Check that the user has the required source access (e.g. READ ON MYSQL, WRITE ON S3).
     void checkSourceAccess(ContextPtr context, bool is_insert_query) const;
 
+    /// Whether `checkSourceAccess` passes, without throwing.
+    bool isSourceAccessGranted(ContextPtr context, bool is_insert_query) const;
+
     /// Check the `TABLE ENGINE` grant, for engines that opt in via `requiresTableEngineGrant`.
     void checkEngineAccess(ContextPtr context) const;
 
     /// Check the `CREATE TEMPORARY TABLE` grant, required to use a table function unless it is allowed
     /// in readonly mode and the query is not an insert.
     void checkCreateTemporaryTableAccess(ContextPtr context, bool is_insert_query) const;
+
+    /// Whether this is a `*Cluster` table function (e.g. `s3Cluster`, `urlCluster`). Overridden by `ITableFunctionCluster`.
+    virtual bool isClusterFunction() const { return false; }
 
     virtual ~ITableFunction() = default;
 
@@ -121,7 +129,6 @@ private:
     /// gated by their delegated data access, source engines by `checkSourceAccess`.
     virtual bool requiresTableEngineGrant() const { return false; }
 
-    virtual bool isClusterFunction() const { return false; }
     /// The database storage name is used to check privileges.
     /// For example for s3Cluster the database storage name is S3Cluster, and we need to check
     /// privileges as if it was S3.

@@ -53,6 +53,8 @@
 #include <Common/JSONBuilder.h>
 #include <Common/quoteString.h>
 #include <Common/StringUtils.h>
+#include <Common/maskURIPassword.h>
+#include <Common/SensitiveDataMasker.h>
 #include <Core/Defines.h>
 #include <Core/Settings.h>
 
@@ -899,6 +901,8 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
 
                 auto format_settings = getFormatSettings(query_context);
                 format_settings.json.quote_64bit_integers = false;
+                /// Unescaped, so that the masking of the output recognizes the URLs in it.
+                format_settings.json.escape_forward_slashes = false;
 
                 JSONBuilder::FormatSettings json_format_settings{.settings = format_settings};
                 JSONBuilder::FormatContext format_context{.out = buf};
@@ -1043,10 +1047,22 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
     buf.finalize();
     if (insert_buf)
     {
+        /// The visitors above hide declared secrets. Credentials anywhere else, like in a URL
+        /// that a plan step prints, and the text that `query_masking_rules` match are hidden
+        /// like in an exception message: the configured rules first, then the built-in masking.
+        std::optional<String> masked;
+        if (!canDisplaySecrets(query_context))
+        {
+            masked = buf.str();
+            if (auto masker = SensitiveDataMasker::getInstance())
+                masker->wipeSensitiveData(*masked);
+            maskCredentialsInText(*masked);
+        }
+        const String & text = masked ? *masked : buf.str();
         if (single_line)
-            res_columns[0]->insertData(buf.str().data(), buf.str().size());
+            res_columns[0]->insertData(text.data(), text.size());
         else
-            fillColumn(*res_columns[0], buf.str());
+            fillColumn(*res_columns[0], text);
     }
 
     return QueryPipeline(std::make_shared<SourceFromSingleChunk>(std::make_shared<const Block>(sample_block.cloneWithColumns(std::move(res_columns)))));

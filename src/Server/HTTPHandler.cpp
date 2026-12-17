@@ -68,7 +68,6 @@ namespace Setting
     extern const SettingsBool http_wait_end_of_query;
     extern const SettingsBool http_write_exception_in_output_format;
     extern const SettingsInt64 http_zlib_compression_level;
-    extern const SettingsUInt64 output_format_compression_level;
     extern const SettingsUInt64 readonly;
     extern const SettingsBool send_progress_in_http_headers;
     extern const SettingsInt64 zstd_window_log_max;
@@ -350,14 +349,17 @@ void HTTPHandler::processQuery(
     bool enable_http_compression = params.getParsedLast<bool>("enable_http_compression", settings[Setting::enable_http_compression]);
     Int64 http_zlib_compression_level
         = params.getParsed<Int64>("http_zlib_compression_level", settings[Setting::http_zlib_compression_level]);
+    /// The level of the transport-level compression of the response (`Accept-Encoding` -> `Content-Encoding`).
     /// `http_zlib_compression_level` is for the zlib-based methods only. Other methods have their own ranges
-    /// and meanings of levels (e.g. `lz4` switches to the slow high-compression mode starting from level 2),
-    /// so they use the generic `output_format_compression_level`.
+    /// and meanings of levels (e.g. level 12 is valid for zlib with `libdeflate`, but not for `xz`),
+    /// so they use a fixed moderate level that is valid for all of them.
+    /// `output_format_compression_level` is deliberately not used here: it is the level of a query result
+    /// written as a compressed file (`INTO OUTFILE`, the `file` or `s3` table functions), and not of the transport.
     auto compression_level_for_method = [&](CompressionMethod method)
     {
         if (method == CompressionMethod::Gzip || method == CompressionMethod::Zlib)
             return static_cast<int>(http_zlib_compression_level);
-        return static_cast<int>(settings[Setting::output_format_compression_level]);
+        return 3;
     };
 
     used_output.out_holder =

@@ -265,7 +265,7 @@ BACKUP TABLE nonexistent_04510 TO AzureQueue('http://localhost:11111/acct', 'con
                  'SEKRIT_AZQTO'); -- { serverError BACKUP_ENGINE_NOT_FOUND }
 BACKUP TABLE nonexistent_04510 TO AzureBlobStorage('DefaultEndpointsProtocol=https;AccountName=a;AccountKey=SEKRIT_AZTOCSKEY==;',
                  'cont', 'blob', 'acct', 'SEKRIT_AZTOCS5'); -- { serverError BAD_ARGUMENTS }
-BACKUP TABLE nonexistent_04510 TO AzureBlobStorage('http://localhost:11111/acct', 'visible_04510_cont', 'visible_04510_dir/b.zip'); -- { serverError STD_EXCEPTION }
+BACKUP TABLE nonexistent_04510 TO AzureBlobStorage('http://localhost:11111/acct', 'visible_04510_cont', 'visible_04510_dir/b.zip'); -- { serverError BAD_ARGUMENTS }
 
 -- A named collection can be overridden per statement, and the destination evaluates those overrides as
 -- constant expressions. An override this rule cannot read may hold either credential, and hiding a

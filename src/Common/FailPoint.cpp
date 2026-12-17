@@ -111,6 +111,7 @@ static struct InitFiu
     ONCE(column_aggregate_function_ensureOwnership_exception) \
     ONCE(column_aggregate_function_expand_exception) \
     REGULAR(keepermap_fail_drop_data) \
+    REGULAR(storage_buffer_fail_capturing_flush_identity) \
     REGULAR(keeper_fault_on_watch_request) \
     REGULAR(lazy_pipe_fds_fail_close) \
     PAUSEABLE(infinite_sleep) \
@@ -126,6 +127,7 @@ static struct InitFiu
     PAUSEABLE(storage_merge_tree_background_clear_old_parts_pause) \
     PAUSEABLE_ONCE(storage_shared_merge_tree_mutate_pause_before_wait) \
     PAUSEABLE(database_replicated_startup_pause) \
+    PAUSEABLE(refresh_mv_pause_before_exchange) \
     ONCE(keeper_leader_sets_invalid_digest) \
     ONCE(parallel_replicas_wait_for_unused_replicas) \
     REGULAR(plain_object_storage_copy_fail_on_file_move) \
@@ -134,6 +136,7 @@ static struct InitFiu
     PAUSEABLE(database_replicated_stop_entry_execution) \
     PAUSEABLE_ONCE(database_replicated_pause_before_initial_query_execution) \
     REGULAR(remove_merge_tree_part_delay) \
+    REGULAR(text_index_preprocessor_analysis_throw) \
     REGULAR(plain_object_storage_copy_temp_source_file_fail_on_file_move) \
     REGULAR(plain_object_storage_copy_temp_target_file_fail_on_file_move) \
     REGULAR(output_format_sleep_on_progress) \
@@ -144,6 +147,7 @@ static struct InitFiu
     REGULAR(slowdown_parallel_replicas_local_plan_read) \
     ONCE(iceberg_writes_cleanup) \
     ONCE(backup_add_empty_memory_table) \
+    ONCE(backup_coordination_finish_zk_fail_before_op) \
     PAUSEABLE_ONCE(backup_pause_on_start) \
     PAUSEABLE_ONCE(restore_pause_on_start) \
     PAUSEABLE(sc_state_application_pause) \
@@ -190,7 +194,8 @@ static struct InitFiu
     REGULAR(query_metric_log_delay_collect) \
     ONCE(keeper_changelog_preallocate_no_space) \
     ONCE(zk_send_thread_request_window_throw) \
-    REGULAR(aggregate_function_state_transfer_throw)
+    ONCE(hash_join_throw_after_data_release) \
+REGULAR(aggregate_function_state_transfer_throw)
 
 namespace FailPoints
 {

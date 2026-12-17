@@ -1698,7 +1698,8 @@ void addBuildSubqueriesForMaterializedCTEsIfNeeded(
 void addAdditionalFilterStepIfNeeded(QueryPlan & query_plan,
     const QueryNode & query_node,
     const SelectQueryOptions & select_query_options,
-    PlannerContextPtr & planner_context
+    PlannerContextPtr & planner_context,
+    UsefulSets & useful_sets
 )
 {
     if (select_query_options.subquery_depth != 0)
@@ -1731,6 +1732,7 @@ void addAdditionalFilterStepIfNeeded(QueryPlan & query_plan,
         filter_info.column_name,
         filter_info.do_remove_column);
     filter_step->setStepDescription("additional result filter");
+    appendSetsFromActionsDAG(filter_step->getExpression(), useful_sets);
     query_plan.addStep(std::move(filter_step));
 }
 
@@ -1805,6 +1807,12 @@ Planner::Planner(const QueryTreeNodePtr & query_tree_,
 {
 }
 
+/// Whether the planned query runs a subquery, in its expressions or in a row policy or an additional filter.
+static bool runsSubquery(const QueryTreeNodePtr & query_tree, PlannerContext & planner_context)
+{
+    return planner_context.getPreparedSets().hasSubqueries() || containsCorrelatedSubquery(query_tree);
+}
+
 void Planner::buildQueryPlanIfNeeded()
 {
     if (query_plan.isInitialized())
@@ -1820,6 +1828,11 @@ void Planner::buildQueryPlanIfNeeded()
         buildPlanForUnionNode();
     else
         buildPlanForQueryNode();
+
+    /// The quota exemption of a system table does not cover the subqueries the query runs.
+    if (select_query_options.ignore_quota && runsSubquery(query_tree, *planner_context))
+        select_query_options.ignore_quota = false;
+
     extendQueryContextAndStoragesLifetime(query_plan, planner_context);
 }
 
@@ -1855,9 +1868,12 @@ void Planner::buildPlanForUnionNode()
     SharedHeaders query_plans_headers;
     query_plans_headers.reserve(queries_size);
 
+    bool all_branches_ignore_quota = true;
     for (const auto & query_node : union_queries_nodes)
     {
-        Planner query_planner(query_node, select_query_options, planner_context->getGlobalPlannerContext());
+        /// Every branch has its own options, so that the exemptions of one branch do not leak into its siblings.
+        SelectQueryOptions branch_select_query_options = select_query_options;
+        Planner query_planner(query_node, branch_select_query_options, planner_context->getGlobalPlannerContext());
 
         query_planner.buildQueryPlanIfNeeded();
         for (const auto & row_policy : query_planner.getUsedRowPolicies())
@@ -1867,7 +1883,14 @@ void Planner::buildPlanForUnionNode()
         auto query_node_plan = std::make_unique<QueryPlan>(std::move(query_planner).extractQueryPlan());
         query_plans_headers.push_back(query_node_plan->getCurrentHeader());
         query_plans.push_back(std::move(query_node_plan));
+
+        /// The quota and limit exemptions of the system tables are a property of the whole query -
+        /// `InterpreterSelectQueryAnalyzer` reads them back from the options after the plan is
+        /// built. The quota exemption holds only if every branch is exempt.
+        all_branches_ignore_quota = all_branches_ignore_quota && branch_select_query_options.ignore_quota;
+        select_query_options.ignore_limits |= branch_select_query_options.ignore_limits;
     }
+    select_query_options.ignore_quota |= all_branches_ignore_quota;
 
     Block union_common_header = buildCommonHeaderForUnion(
         query_plans_headers, union_mode, union_node.getContext()->getSettingsRef()[Setting::use_variant_as_common_type]);
@@ -2409,7 +2432,7 @@ void Planner::buildPlanForQueryNode()
         }
 
         // For additional_result_filter setting
-        addAdditionalFilterStepIfNeeded(query_plan, query_node, select_query_options, planner_context);
+        addAdditionalFilterStepIfNeeded(query_plan, query_node, select_query_options, planner_context, useful_sets);
     }
 
     const auto & client_info = query_context->getClientInfo();

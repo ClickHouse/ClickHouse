@@ -27,9 +27,7 @@ using ValueMaskingFunc = std::function<bool(String &)>;
 /// precondition holds by construction and needs no check.
 inline bool maskURLCredentials(String & value)
 {
-    bool masked = maskURIPassword(&value);
-    masked |= maskPresignedURLParameters(value);
-    return masked;
+    return maskURICredentials(value);
 }
 
 /// The settings of the query-level `Settings` collection whose value can carry a credential, and how

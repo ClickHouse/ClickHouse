@@ -17,6 +17,7 @@
 namespace DB::ErrorCodes
 {
     extern const int LOGICAL_ERROR;
+    extern const int UNEXPECTED_PACKET_FROM_SERVER;
 }
 
 namespace ProfileEvents
@@ -125,6 +126,22 @@ DB::Block getSampleBlock()
     return Block(std::move(temp_columns));
 }
 
+void checkBlockStructure(const DB::Block & block)
+{
+    using namespace DB;
+
+    static const Block sample_block = getSampleBlock();
+
+    /// Not `blocksHaveEqualStructure`: a sparse column of the expected type is as unusable for the
+    /// consumers as a column of another type.
+    if (!blocksHaveIdenticalStructure(sample_block, block))
+        throw Exception(
+            ErrorCodes::UNEXPECTED_PACKET_FROM_SERVER,
+            "Unexpected structure of a block with profile events: {}, expected: {}",
+            block.dumpStructure(),
+            sample_block.dumpStructure());
+}
+
 DB::Block getProfileEvents(
     const String & host_name,
     DB::InternalProfileEventsQueuePtr profile_queue,
@@ -170,6 +187,11 @@ DB::Block getProfileEvents(
     /// after the queue creation decision was already made during connection setup.
     while (profile_queue && profile_queue->tryPop(curr_block))
     {
+        /// The blocks of the queue are the packets of other servers. They are checked where they are
+        /// received (see `Connection::receiveProfileEvents`), but the columns are appended below by position
+        /// and without a check of their types, so whatever has put a block into the queue, it must fit.
+        checkBlockStructure(curr_block);
+
         auto curr_columns = curr_block.getColumns();
         for (size_t j = 0; j < curr_columns.size(); ++j)
             columns[j]->insertRangeFrom(*curr_columns[j], 0, curr_columns[j]->size());

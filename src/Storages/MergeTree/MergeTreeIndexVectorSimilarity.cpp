@@ -268,11 +268,11 @@ void MergeTreeIndexGranuleVectorSimilarity::deserializeBinary(ReadBuffer & istr,
 
     UInt64 dimensions;
     readIntBinary(dimensions, istr);
+
     index = std::make_shared<USearchIndexWithSerialization>(dimensions, metric_kind, scalar_kind, usearch_hnsw_params);
-
     index->deserialize(istr);
-
     auto statistics = index->getStatistics();
+
     LOG_TRACE(logger, "Loaded vector similarity index: {}", statistics.toString());
 }
 

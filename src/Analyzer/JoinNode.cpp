@@ -10,6 +10,7 @@
 #include <Parsers/ASTSubquery.h>
 #include <Parsers/ASTTablesInSelectQuery.h>
 #include <Common/assert_cast.h>
+#include <Common/checkStackSize.h>
 #include <Common/SipHash.h>
 
 namespace DB
@@ -139,6 +140,8 @@ ASTPtr JoinNode::toASTTableJoin() const
 
 void JoinNode::dumpTreeImpl(WriteBuffer & buffer, FormatState & format_state, size_t indent) const
 {
+    checkStackSize();
+
     buffer << std::string(indent, ' ') << "JOIN id: " << format_state.getNodeId(this);
 
     if (locality != JoinLocality::Unspecified)

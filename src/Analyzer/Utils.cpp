@@ -31,6 +31,8 @@
 
 #include <Functions/FunctionHelpers.h>
 #include <Functions/FunctionFactory.h>
+#include <Functions/UserDefined/UserDefinedExecutableFunctionFactory.h>
+#include <Functions/UserDefined/UserDefinedWebAssembly.h>
 
 #include <Storages/IStorage.h>
 
@@ -249,6 +251,20 @@ bool isCorrelatedQueryOrUnionNode(const QueryTreeNodePtr & node)
     auto * union_node = node->as<UnionNode>();
 
     return (query_node != nullptr && query_node->isCorrelated()) || (union_node != nullptr && union_node->isCorrelated());
+}
+
+bool containsCorrelatedSubquery(const QueryTreeNodePtr & node)
+{
+    if (isCorrelatedQueryOrUnionNode(node))
+        return true;
+
+    for (const auto & child : node->getChildren())
+    {
+        if (child && containsCorrelatedSubquery(child))
+            return true;
+    }
+
+    return false;
 }
 
 bool checkCorrelatedColumn(
@@ -905,7 +921,30 @@ void rerunFunctionResolve(FunctionNode * function_node, ContextPtr context)
         // Special case, don't need to be resolved. It must be processed by GroupingFunctionsResolvePass.
         if (name == "grouping")
             return;
-        auto function = FunctionFactory::instance().get(name, context);
+
+        /// A user defined function, executable or WebAssembly, is not in `FunctionFactory`.
+        /// It cannot have the name of a function from there, so the order of the lookups does not matter.
+        auto function = FunctionFactory::instance().tryGet(name, context);
+
+        if (!function)
+        {
+            /// An executable user defined function can have parameters.
+            Array parameters;
+            const auto & parameter_nodes = function_node->getParameters().getNodes();
+            parameters.reserve(parameter_nodes.size());
+            for (const auto & parameter_node : parameter_nodes)
+                parameters.push_back(parameter_node->as<ConstantNode &>().getValue());
+
+            function = UserDefinedExecutableFunctionFactory::tryGet(name, context, std::move(parameters));
+        }
+
+        if (!function && UserDefinedWebAssemblyFunctionFactory::instance().has(name))
+            function = UserDefinedWebAssemblyFunctionFactory::instance().get(name, context);
+
+        /// Throws the exception about an unknown function.
+        if (!function)
+            function = FunctionFactory::instance().get(name, context);
+
         function_node->resolveAsFunction(function->build(function_node->getArgumentColumns()));
     }
     else if (function_node->isAggregateFunction())

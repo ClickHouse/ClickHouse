@@ -7,6 +7,7 @@
 #include <Interpreters/Cluster.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/getHeaderForProcessingStage.h>
+#include <Planner/Utils.h>
 #include <Interpreters/SelectQueryOptions.h>
 #include <Interpreters/InterpreterSelectQuery.h>
 #include <Interpreters/AddDefaultDatabaseVisitor.h>
@@ -19,6 +20,7 @@
 #include <QueryPipeline/RemoteQueryExecutor.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <Storages/IStorage.h>
+#include <Storages/removeGroupingFunctionSpecializations.h>
 #include <Storages/SelectQueryInfo.h>
 
 #include <algorithm>
@@ -148,7 +150,11 @@ void IStorageCluster::read(
 
     if (context->getSettingsRef()[Setting::allow_experimental_analyzer])
     {
-        sample_block = InterpreterSelectQueryAnalyzer::getSampleBlock(query_info.query, context, SelectQueryOptions(processed_stage));
+        /// The replicas re-analyze this query, so it must not name CTEs or `grouping` specializations of the initiator's query tree.
+        auto query_tree_to_send = query_info.query_tree->clone();
+        removeGroupingFunctionSpecializations(query_tree_to_send);
+        query_to_send = queryNodeToDistributedSelectQuery(query_tree_to_send);
+        sample_block = InterpreterSelectQueryAnalyzer::getSampleBlock(query_to_send, context, SelectQueryOptions(processed_stage));
     }
     else
     {

@@ -19,6 +19,19 @@ namespace DB
         extern const int UNKNOWN_TYPE;
     }
 
+    namespace
+    {
+        /// `generate` writes the values by fixed positions: the key columns come first, and the value is the last column.
+        /// A block with any other column in between (such as the range of a range dictionary) would get the values
+        /// of Redis into columns of unrelated types.
+        void checkNumberOfColumns(const Block & sample_block, size_t expected)
+        {
+            if (sample_block.columns() != expected)
+                throw Exception(ErrorCodes::LOGICAL_ERROR,
+                    "Redis source expects a block of {} columns, but got {}: {}",
+                    expected, sample_block.columns(), sample_block.dumpStructure());
+        }
+    }
 
     RedisSource::RedisSource(
         RedisConnectionPtr connection_,
@@ -32,6 +45,8 @@ namespace DB
         , storage_type(storage_type_)
         , max_block_size{max_block_size_}
     {
+        /// For `SIMPLE`, the key and the value. For `HASH_MAP`, the key of the hash, the field of the hash, and the value.
+        checkNumberOfColumns(*sample_block, storage_type == RedisStorageType::HASH_MAP ? 3 : 2);
         description.init(*sample_block);
     }
 
@@ -85,8 +100,6 @@ namespace DB
                 case ValueType::vtFloat64:
                     insert<Float64>(column, string_value);
                     break;
-                case ValueType::vtEnum8:
-                case ValueType::vtEnum16:
                 case ValueType::vtString:
                     assert_cast<ColumnString &>(column).insert(parse<String>(string_value));
                     break;

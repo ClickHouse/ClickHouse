@@ -53,14 +53,9 @@ static NO_INLINE size_t getStackSize(void ** out_address)
     void * address;
 
 #if defined(OS_DARWIN)
-    // pthread_get_stacksize_np() returns a value too low for the main thread on
-    // OSX 10.9, http://mail.openjdk.java.net/pipermail/hotspot-dev/2013-October/011369.html
-    //
-    // Multiple workarounds possible, adopt the one made by https://github.com/robovm/robovm/issues/274
-    // https://developer.apple.com/library/mac/documentation/Cocoa/Conceptual/Multithreading/CreatingThreads/CreatingThreads.html
-    // Stack size for the main thread is 8MB on OSX excluding the guard page size.
+    /// For the main thread it follows `RLIMIT_STACK` at exec, e.g. `ulimit -s`.
     pthread_t thread = pthread_self();
-    size = pthread_main_np() ? (8 * 1024 * 1024) : pthread_get_stacksize_np(thread);
+    size = pthread_get_stacksize_np(thread);
 
     // stack address points to the start of the stack, not the end how it's returned by pthread_get_stackaddr_np
     address = reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(pthread_get_stackaddr_np(thread)) - size);
@@ -132,7 +127,12 @@ static NO_INLINE size_t getStackSize(void ** out_address)
                         used_stack_size, total_stack_size);
 }
 
-void checkStackSize()
+namespace detail
+{
+
+constinit thread_local StackSizeCheckWindow stack_size_check_window;
+
+void checkStackSizeSlow(const void * frame_address)
 {
     /// Not implemented for coroutines.
     if (Fiber::getCurrentFiber())
@@ -145,7 +145,6 @@ void checkStackSize()
     if (unlikely(!stack_bounds.max_size))
         return;
 
-    const void * frame_address = __builtin_frame_address(0);
     uintptr_t int_frame_address = reinterpret_cast<uintptr_t>(frame_address);
     uintptr_t int_stack_address = reinterpret_cast<uintptr_t>(stack_bounds.address);
 
@@ -165,7 +164,12 @@ void checkStackSize()
     size_t stack_size = int_stack_address + stack_bounds.max_size - int_frame_address;
     size_t max_stack_size_allowed = stack_bounds.max_size / STACK_SIZE_FREE_RATIO;
 
+    /// The next checks of the frames in the allowed part of the stack do not come here.
+    stack_size_check_window = {int_stack_address + stack_bounds.max_size - max_stack_size_allowed, max_stack_size_allowed};
+
     /// Just check if we have eat more than a STACK_SIZE_FREE_RATIO of stack size already.
     if (unlikely(stack_size > max_stack_size_allowed))
         throwTooDeepRecursion(stack_size, stack_bounds.max_size);
+}
+
 }

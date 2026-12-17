@@ -583,6 +583,7 @@ void LocalServer::setupUsers()
     access_control.setEnableReadWriteGrants(config.getBool("access_control_improvements.enable_read_write_grants", true));
     access_control.setEnableUserNameAccessType(config.getBool("access_control_improvements.enable_user_name_access_type", true));
     access_control.setThrowOnInvalidReplicatedAccessEntities(config.getBool("access_control_improvements.throw_on_invalid_replicated_access_entities", true));
+    access_control.setThrowOnAmbiguousUserOrRoleNames(config.getBool("access_control_improvements.throw_on_ambiguous_user_or_role_names", false));
 
     if (getClientConfiguration().has("config-file") || fs::exists("config.xml"))
     {

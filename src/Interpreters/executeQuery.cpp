@@ -8,6 +8,7 @@
 #include <Common/typeid_cast.h>
 #include <Common/thread_local_rng.h>
 #include <Common/SensitiveDataMasker.h>
+#include <Common/maskURIPassword.h>
 #include <Common/FailPoint.h>
 #include <Common/FieldVisitorToString.h>
 #include <Common/SignalHandlers.h>
@@ -422,6 +423,15 @@ static UInt64 getQueryMetricLogInterval(ContextPtr context)
     return interval_milliseconds;
 }
 
+/// `IAST::formatForLogging` for the query text in `system.query_log` and the like: credentials anywhere in the text,
+/// like in a URL in a string literal, are hidden too (`maskCredentialsInText`), before the text is cut.
+static String formatASTForQueryLog(const IAST & ast, size_t max_length = 0)
+{
+    String text = ast.formatForLogging();
+    maskCredentialsInText(text);
+    return wipeSensitiveDataAndCutToLength(std::move(text), max_length, false);
+}
+
 String formatQueryForLogging(const String & query, const Settings & settings)
 {
     const char * pos = query.data();
@@ -440,7 +450,7 @@ String formatQueryForLogging(const String & query, const Settings & settings)
         settings[Setting::max_parser_depth],
         settings[Setting::max_parser_backtracks],
         /*skip_insignificant*/ true);
-    return ast ? ast->formatForLogging(settings[Setting::log_queries_cut_to_length]) : "";
+    return ast ? formatASTForQueryLog(*ast, settings[Setting::log_queries_cut_to_length]) : "";
 }
 
 QueryLogElement logQueryStart(
@@ -469,7 +479,7 @@ QueryLogElement logQueryStart(
     elem.current_database = context->getCurrentDatabase();
     elem.query = query_for_logging;
     if (query_ast && settings[Setting::log_formatted_queries])
-        elem.formatted_query = query_ast->formatForLogging();
+        elem.formatted_query = formatASTForQueryLog(*query_ast);
     elem.normalized_query_hash = normalized_query_hash;
     elem.query_kind = query_ast ? query_ast->getQueryKind() : IAST::QueryKind::Select;
 
@@ -764,11 +774,34 @@ void logQueryFinishImpl(
         logProcessorProfile(context, query_pipeline_finalized_info.processors_profile_infos, query_pipeline_finalized_info.pipeline_dump);
 }
 
+/// The text of a query for logging: `query_masking_rules`, then `maskCredentialsInText`, then cut. Masked before it is
+/// cut, which could leave a partial credential that is no longer recognized.
+static String maskQueryTextForLogging(const String & query, size_t max_length)
+{
+    String text = wipeSensitiveDataAndCutToLength(query, 0, true);
+    maskCredentialsInText(text);
+    return wipeSensitiveDataAndCutToLength(std::move(text), max_length, false);
+}
+
+/// The one-line format of `ast` with its secrets hidden, but without `query_masking_rules`.
+static String formatHidingSecretsOnly(const IAST & ast)
+{
+    WriteBufferFromOwnString buf;
+    IAST::FormatSettings settings(/*one_line=*/ true);
+    settings.show_secrets = false;
+    settings.print_pretty_type_names = false;
+    settings.identifier_quoting_rule = IdentifierQuotingRule::WhenNecessary;
+    settings.identifier_quoting_style = IdentifierQuotingStyle::Backticks;
+    ast.format(buf, settings);
+    return buf.str();
+}
+
 void logQueryFinish(
     QueryLogElement & elem,
     const ContextMutablePtr & context,
     const ASTPtr & query_ast,
     QueryPipeline && query_pipeline,
+
     bool pulling_pipeline,
     std::shared_ptr<OpenTelemetry::SpanHolder> query_span,
     QueryResultCacheUsage query_result_cache_usage,
@@ -904,7 +937,7 @@ void logExceptionBeforeStart(
     {
         elem.query_kind = ast->getQueryKind();
         if (settings[Setting::log_formatted_queries])
-            elem.formatted_query = ast->formatForLogging();
+            elem.formatted_query = formatASTForQueryLog(*ast);
     }
 
     addPrivilegesInfoToQueryLogElement(elem, context);
@@ -1401,14 +1434,20 @@ static BlockIO executeQueryImpl(
         /// MUST go before any modification (except for prepared statements,
         /// since it substitute parameters and without them query does not contain
         /// parameters), to keep query as-is in query_log and server log.
+        /// Credentials anywhere in the text, like in a URL in a string literal, are hidden by `maskCredentialsInText`
+        /// before the text is cut, which could leave a partial credential it no longer recognizes.
         if (out_ast && out_ast->hasSecretParts())
         {
-            /// IAST::formatForLogging() wipes secret parts in AST and then calls wipeSensitiveDataAndCutToLength().
-            query_for_logging = out_ast->formatForLogging(log_queries_cut_to_length);
+            /// An error can quote a value the query text hides, like a setting value it rejects: the messages of
+            /// the query hide these values too. Compared without `query_masking_rules`, whose replacements would
+            /// stop the comparison.
+            CurrentThread::attachQuerySecrets(collectHiddenValues(out_ast->formatWithSecretsOneLine(), formatHidingSecretsOnly(*out_ast)));
+
+            query_for_logging = formatASTForQueryLog(*out_ast, log_queries_cut_to_length);
         }
         else
         {
-            query_for_logging = wipeSensitiveDataAndCutToLength(query, log_queries_cut_to_length, true);
+            query_for_logging = maskQueryTextForLogging(query, log_queries_cut_to_length);
         }
 
         normalized_query_hash = normalizedQueryHash(query_for_logging, false);
@@ -1419,7 +1458,7 @@ static BlockIO executeQueryImpl(
         if (query.empty())
             query.assign(begin, std::min(static_cast<size_t>(end - begin), max_query_size));
 
-        query_for_logging = wipeSensitiveDataAndCutToLength(query, log_queries_cut_to_length, true);
+        query_for_logging = maskQueryTextForLogging(query, log_queries_cut_to_length);
         logQuery(query_for_logging, context, internal, stage);
 
         normalized_query_hash = normalizedQueryHash(query_for_logging, false);

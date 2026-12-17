@@ -27,6 +27,9 @@ public:
     ASTPtr clone() const override;
     QueryKind getQueryKind() const override { return QueryKind::Show; }
 
+    /// `where_expression` and `limit_length` are not in `children`, so they are checked here.
+    bool hasSecretParts() const override;
+
 protected:
     void formatQueryImpl(WriteBuffer & ostr, const FormatSettings & settings, FormatState &, FormatStateStacked) const override;
 };

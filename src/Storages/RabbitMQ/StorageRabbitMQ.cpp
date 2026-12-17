@@ -252,6 +252,8 @@ StorageRabbitMQ::StorageRabbitMQ(
 
     rabbitmq_context = addSettings(getContext());
     rabbitmq_context->makeQueryContext();
+    /// The messages are consumed without a user, so they must not be run as code: see `Context::areExpressionsInInputDataAllowed`.
+    rabbitmq_context->forbidExpressionsInInputData();
 
     if (queue_base.empty())
     {
@@ -1461,6 +1463,7 @@ void registerStorageRabbitMQ(StorageFactory & factory)
         if (auto named_collection = tryGetNamedCollectionWithOverrides(
             args.engine_args,
             args.getLocalContext(),
+            /* destination_keys= */ {"rabbitmq_host_port", "rabbitmq_address"},
             /*throw_unknown_collection=*/ true,
             /*complex_args=*/ nullptr,
             &args.table_id,

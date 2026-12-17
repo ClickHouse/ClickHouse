@@ -27,6 +27,11 @@ void dumpToMapColumn(const Counters::Snapshot & counters, DB::IColumn * column, 
 
 DB::Block getSampleBlock();
 
+/// Throws if `block` is not laid out exactly as `getSampleBlock`: the same names, types and kinds of columns
+/// in the same order. A `ProfileEvents` packet is produced by another server, and its consumers address the
+/// columns by position and cast them to the exact types, so it has to be checked before any of them gets it.
+void checkBlockStructure(const DB::Block & block);
+
 DB::Block getProfileEvents(
     const String & host_name,
     DB::InternalProfileEventsQueuePtr profile_queue,

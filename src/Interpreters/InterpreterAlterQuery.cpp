@@ -17,6 +17,8 @@
 #include <Interpreters/FunctionNameNormalizer.h>
 #include <Interpreters/IdentifierSemantic.h>
 #include <Interpreters/InterpreterCreateQuery.h>
+#include <Interpreters/InterpreterSelectQueryAnalyzer.h>
+#include <Interpreters/InterpreterSelectWithUnionQuery.h>
 #include <Interpreters/MutationsInterpreter.h>
 #include <Interpreters/MutationsDateTimeLiteralVisitor.h>
 #include <Interpreters/MutationsNonDeterministicHelpers.h>
@@ -37,6 +39,7 @@
 #include <Storages/MutationCommands.h>
 #include <Storages/StorageFactory.h>
 #include <Storages/PartitionCommands.h>
+#include <Storages/SelectQueryDescription.h>
 #include <Storages/StorageKeeperMap.h>
 #include <Storages/StorageProxy.h>
 
@@ -53,6 +56,7 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsBool allow_experimental_analyzer;
     extern const SettingsBool allow_statistics;
     extern const SettingsBool fsync_metadata;
     extern const SettingsSeconds lock_acquire_timeout;
@@ -107,6 +111,60 @@ void checkNoRowPolicyForExport(const ASTAlterQuery & alter, const ContextPtr & c
                 "Cannot change the settings of table {}.{} that send its data elsewhere because a row policy applies to it. "
                 "The data is copied as it is stored, so its rows cannot be filtered",
                 backQuoteIfNeed(database), backQuoteIfNeed(alter.getTable()));
+    }
+}
+
+/// The storage analyzes the new query of `MODIFY QUERY` in `AlterCommands::apply`, which checks the access of
+/// the user to what the query reads: the view is going to read it without the user. But the statement may
+/// be applied by a host that works without the submitting user (a host of a `Replicated` database, or a host
+/// of `ON CLUSTER` that does not run as the initiating user), and the analysis there checks nothing.
+/// So the query is analyzed here as the submitting user, before the statement is handed over.
+void checkModifiedQueryPermissions(
+    const ASTAlterQuery & alter, const StoragePtr & table, const String & database_name, const ContextPtr & context)
+{
+    /// The steps are the ones of `AlterCommands::apply`, so that a query gets the same answer here and there.
+    bool refreshable = false;
+    if (table)
+    {
+        /// Bypass the per-query snapshot cache: a snapshot cached here would be returned to `alter` and to the reads after it.
+        auto metadata = table->getInMemoryMetadataPtr(/*bypass_metadata_cache=*/ true);
+        refreshable = metadata->refresh != nullptr;
+    }
+
+    /// The names that are left without a database, such as the name of a parameterized view,
+    /// are looked up in the database of the view (see `StorageMaterializedView::alter`).
+    ContextMutablePtr view_database_context;
+
+    for (const auto & child : alter.command_list->children)
+    {
+        const auto & command = child->as<const ASTAlterCommand &>();
+        if (command.type == ASTAlterCommand::MODIFY_REFRESH)
+            refreshable = true;
+        if (command.type != ASTAlterCommand::MODIFY_QUERY || !command.select)
+            continue;
+
+        if (!view_database_context)
+        {
+            view_database_context = Context::createCopy(context);
+            view_database_context->setCurrentDatabase(database_name);
+        }
+
+        /// The query gets to the storage with its CTEs expanded, and after that with the database of the view
+        /// added to the names of the tables that have none. The order matters: the name of a CTE inside its own
+        /// body is the name of a table.
+        auto select = command.select->clone();
+        if (auto * select_with_union = select->as<ASTSelectWithUnionQuery>())
+            ApplyWithSubqueryVisitor::visit(*select_with_union);
+
+        AddDefaultDatabaseVisitor visitor(context, database_name);
+        visitor.visit(select);
+
+        SelectQueryDescription::getSelectQueryFromASTForMatView(select->clone(), refreshable, view_database_context);
+        if (view_database_context->getSettingsRef()[Setting::allow_experimental_analyzer])
+            InterpreterSelectQueryAnalyzer::getSampleBlock(select, view_database_context);
+        else
+            InterpreterSelectWithUnionQuery::getSampleBlock(
+                select, view_database_context, /*is_subquery=*/ false, /*is_create_parameterized_view=*/ refreshable);
     }
 }
 
@@ -214,7 +272,7 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
 
         DDLQueryOnClusterParams params;
         params.access_to_check = getRequiredAccess();
-        params.additional_access_check = [captured_query_ptr = query_ptr](bool throw_if_unresolved)
+        params.additional_access_check = [captured_query_ptr = query_ptr, table, context = getContext()](bool throw_if_unresolved)
         {
             /// `throw_if_unresolved` means the hosts do not run the query as this user.
             if (!throw_if_unresolved)
@@ -229,6 +287,10 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
                 if (const auto * declaration = command.index_decl->as<ASTIndexDeclaration>())
                     rejectTextIndexTransformWithoutInitiatorUser(*declaration);
             }
+
+            /// The hosts would analyze the new query of a view with full access, so it is analyzed here as the user.
+            const auto default_database = captured_alter.getDatabase().empty() ? context->getCurrentDatabase() : captured_alter.getDatabase();
+            checkModifiedQueryPermissions(captured_alter, table, default_database, context);
         };
         /// The hosts run the entry without the user, so the row policy is checked here before the entry is enqueued.
         checkNoRowPolicyForExport(alter, getContext());
@@ -246,6 +308,7 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
     DatabasePtr database = DatabaseCatalog::instance().getDatabase(table_id.database_name);
 
     checkAddedIndexPermissions(alter, table, getContext());
+    checkModifiedQueryPermissions(alter, table, table_id.database_name, getContext());
 
     if (database->shouldReplicateQuery(getContext(), query_ptr))
     {

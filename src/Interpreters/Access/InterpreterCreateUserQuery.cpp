@@ -303,10 +303,12 @@ BlockIO InterpreterCreateUserQuery::execute()
         if (query.if_exists)
         {
             auto ids = storage->find<User>(names);
-            storage->tryUpdate(ids, update_func);
+            /// The IDs are resolved in the requested storage, but the update goes through `AccessControl`,
+            /// so a rename is checked against the names in the other storages too.
+            access_control.tryUpdate(ids, update_func);
         }
         else
-            storage->update(storage->getIDs<User>(names), update_func);
+            access_control.update(storage->getIDs<User>(names), update_func);
     }
     else
     {
@@ -322,6 +324,9 @@ BlockIO InterpreterCreateUserQuery::execute()
                 plaintext_password_allowed, getContext()->getServerSettings()[ServerSetting::max_authentication_methods_per_user]);
             new_users.emplace_back(std::move(new_user));
         }
+
+        if (query.grantees)
+            RolesOrUsersSet::throwIfAmbiguousNames(*query.grantees, access_control, names);
 
         if (!query.storage_name.empty())
         {

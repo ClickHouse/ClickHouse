@@ -3,6 +3,8 @@
 #include <Parsers/ASTWithAlias.h>
 #include <IO/Operators.h>
 
+#include <algorithm>
+
 
 namespace DB
 {
@@ -10,6 +12,15 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
+}
+
+bool ASTTTLElement::hasSecretParts() const
+{
+    auto has_secret_parts = [](const ASTPtr & ast) { return ast->hasSecretParts(); };
+    return std::ranges::any_of(group_by_key, has_secret_parts)
+        || std::ranges::any_of(group_by_assignments, has_secret_parts)
+        || (recompression_codec && recompression_codec->hasSecretParts())
+        || childrenHaveSecretParts();
 }
 
 ASTPtr ASTTTLElement::clone() const

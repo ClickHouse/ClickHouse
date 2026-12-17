@@ -343,7 +343,7 @@ BackupInfo BackupInfo::withoutS3Credentials(ContextPtr context) const
     return res;
 }
 
-NamedCollectionPtr BackupInfo::getNamedCollection(ContextPtr context) const
+NamedCollectionPtr BackupInfo::getNamedCollection(ContextPtr context, const std::vector<String> & destination_keys) const
 {
     if (id_arg.empty())
         return nullptr;
@@ -365,7 +365,7 @@ NamedCollectionPtr BackupInfo::getNamedCollection(ContextPtr context) const
         auto params_from_query = getParamsMapFromAST(kv_args, context);
         for (const auto & [key, value] : params_from_query)
         {
-            checkNamedCollectionOverride(*collection, key, context);
+            checkNamedCollectionOverride(*collection, key, context, destination_keys);
             mutable_collection->setOrUpdate<String>(key, fieldToString(value), {});
         }
         collection = std::move(mutable_collection);

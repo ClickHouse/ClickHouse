@@ -778,14 +778,12 @@ void IMergeTreeDataPart::removeIndexMarksFromCache(MarkCache * index_mark_cache)
 
     for (const auto & index_description : secondary_indices)
     {
-        auto skip_index = MergeTreeIndexFactory::instance().get(index_description);
-        auto index_name = skip_index->getFileName();
-        auto index_format = skip_index->getDeserializedFormat(checksums, index_name);
+        /// Do not build the index: it may analyze its expressions, and a part may outlive the global context shutdown.
+        auto index_name = getIndexFileName(index_description.name, index_description.escape_filenames);
 
-        if (!index_format)
-            continue;
-
-        for (const auto & substream : index_format.substreams)
+        /// A superset of what this part holds: evicting an absent key is a no-op,
+        /// and `getStreamNameOrHash` skips substreams absent from the checksums.
+        for (const auto & substream : MergeTreeIndexFactory::instance().getPotentialSubstreams(index_description.type))
         {
             auto stream_name = getStreamNameOrHash(index_name + substream.suffix, substream.extension, checksums);
             if (!stream_name)
@@ -2008,7 +2006,17 @@ void IMergeTreeDataPart::loadColumns(bool require, bool load_metadata_version)
 
     SerializationInfoByName infos({});
     if (auto in = readFileIfExists(SERIALIZATION_FILE_NAME))
-        infos = SerializationInfoByName::readJSON(loaded_columns, *in);
+    {
+        try
+        {
+            infos = SerializationInfoByName::readJSON(loaded_columns, *in);
+        }
+        catch (Exception & e)
+        {
+            e.addMessage("While reading {} of part {}", SERIALIZATION_FILE_NAME, name);
+            throw;
+        }
+    }
 
     std::optional<int32_t> loaded_metadata_version;
     if (load_metadata_version)

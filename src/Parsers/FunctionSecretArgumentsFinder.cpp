@@ -17,6 +17,32 @@ namespace DB
 
 namespace
 {
+
+/// `url` and `URL` take failover options separated by `|`, which is not URL syntax: mask each option on its own.
+bool maskFailoverURLCredentials(String & url)
+{
+    bool masked = false;
+    String result;
+    for (size_t begin = 0;;)
+    {
+        size_t end = std::min(url.find('|', begin), url.size());
+        String option = url.substr(begin, end - begin);
+        masked |= maskURICredentials(option);
+        result += option;
+        if (end == url.size())
+            break;
+        result += '|';
+        begin = end + 1;
+    }
+    if (masked)
+        url = std::move(result);
+    return masked;
+}
+
+}
+
+namespace
+{
     /// Masks credential material embedded in an S3 URL itself: the userinfo part and the values of
     /// presigned-URL query parameters. The parameter set mirrors `BackupInfo::removeCredentialsFromS3URL`
     /// (which strips the same fields from persisted backup metadata). Returns true if anything was masked.
@@ -479,7 +505,7 @@ void FunctionSecretArgumentsFinder::findMongoDBSecretArguments()
     }
 
     chassert(result.count == 0);
-    maskURIPassword(&uri);
+    maskURICredentials(uri);
     result.count = 1;
     result.replacement = std::move(uri);
 }
@@ -901,7 +927,7 @@ void FunctionSecretArgumentsFinder::findURLSecretArguments(size_t url_offset)
                 String url;
                 if (equals_func->arguments->at(1)->tryGetString(&url, /* allow_identifier= */ false))
                 {
-                    if (maskURIPassword(&url))
+                    if (maskFailoverURLCredentials(url))
                         result.replaced_arguments[i] = "url = " + quoteString(url);
                 }
                 else
@@ -920,7 +946,7 @@ void FunctionSecretArgumentsFinder::findURLSecretArguments(size_t url_offset)
     if (tryGetStringFromArgument(url_offset, &uri, /* allow_identifier= */ false))
     {
         /// A readable url literal: mask only its userinfo password, keeping the host and path visible.
-        if (maskURIPassword(&uri))
+        if (maskFailoverURLCredentials(uri))
             result.replaced_arguments[url_offset] = quoteString(uri);
     }
     else
@@ -1129,6 +1155,23 @@ void FunctionSecretArgumentsFinder::findTableEngineSecretArguments()
         /// the same finder (it also handles the named-collection form `Remote(named_collection, ...)`).
         findRemoteFunctionSecretArguments();
     }
+    else if (engine_name == "NATS")
+    {
+        /// NATS(named_collection, nats_password = 'password', nats_credentials = '...', ...)
+        findNATSTableEngineSecretArguments();
+    }
+    else if (engine_name == "RabbitMQ")
+    {
+        /// RabbitMQ(named_collection, rabbitmq_address = '...', rabbitmq_password = '...')
+        findRabbitMQTableEngineSecretArguments();
+    }
+    else if (engine_name == "Kafka")
+    {
+        /// Kafka(named_collection, kafka_sasl_password = '...'); the legacy positional form carries no
+        /// secret and makes the collection name optional, so a named argument can be the first one.
+        findSecretNamedArgument("kafka_sasl_password", 0);
+        markNamedArgumentsWithUnreadableKeys(0);
+    }
     else if ((engine_name == "JDBC") || (engine_name == "ODBC"))
     {
         /// JDBC('DSN', database, table)
@@ -1136,6 +1179,94 @@ void FunctionSecretArgumentsFinder::findTableEngineSecretArguments()
         /// The DSN (connection string) may contain credentials.
         findXDBCSecretArguments();
     }
+}
+
+void FunctionSecretArgumentsFinder::markNamedArgumentsWithUnreadableKeys(size_t start)
+{
+    /// The named-collection parser does not require the key of a `key = value` argument to be a plain
+    /// literal or identifier: it evaluates the key as a constant expression. This finder works on the
+    /// AST alone and cannot evaluate an expression, so it fails closed: the value of every argument
+    /// whose key it cannot read is hidden.
+    for (size_t i = start; i < function->arguments->size(); ++i)
+    {
+        const auto equals_func = function->arguments->at(i)->getFunction();
+        if (!equals_func || (equals_func->name() != "equals"))
+            continue;
+
+        if (!equals_func->arguments || equals_func->arguments->size() != 2)
+            continue;
+
+        if (tryGetStringFromArgument(*equals_func->arguments->at(0), nullptr))
+            continue;
+
+        markSecretArgument(i, /* argument_is_named= */ true);
+    }
+}
+
+void FunctionSecretArgumentsFinder::findBrokerTableEngineSecretArguments(
+    std::span<const std::string_view> secret_keys, std::string_view address_key)
+{
+    /// NATS(named_collection [, nats_password = 'password'] [, nats_token = 'token']
+    ///      [, nats_credential_file = '/path'] [, nats_credentials = 'user JWT and seed']
+    ///      [, nats_url = 'nats://user:password@host:4222']
+    ///      [, nats_server_list = 'nats://user:password@host:4222,...'], ...)
+    /// RabbitMQ(named_collection [, rabbitmq_password = '...'] [, rabbitmq_address = 'amqp://user:pass@host'], ...)
+    /// The only positional argument these engines accept is the name of a named collection, so the
+    /// credentials can only appear as named overrides. The `SETTINGS` clause form is masked
+    /// separately by the engine's own `SETTINGS_TO_HIDE`, which this function must stay in sync with.
+    /// A destination key (`nats_server_list`) is hidden whole: each list entry can carry userinfo.
+    /// Fail closed on a key we cannot read as a plain literal: it can name a secret setting.
+    for (size_t i = 0; i < function->arguments->size(); ++i)
+    {
+        const auto equals_func = function->arguments->at(i)->getFunction();
+        if (!equals_func || equals_func->name() != "equals" || !equals_func->hasArguments()
+            || equals_func->arguments->size() != 2)
+        {
+            /// The engine accepts no positional arguments except the collection name in the first
+            /// position, but it rejects them only after the query has been formatted for logging.
+            /// A malformed positional argument can carry a secret (a credential file path, a url
+            /// with a password), so hide it whole rather than leak it (fail closed).
+            if (i > 0 || !function->arguments->at(i)->isIdentifier())
+                markSecretArgument(i, /* argument_is_named= */ false);
+            continue;
+        }
+
+        String key;
+        if (!equals_func->arguments->at(0)->tryGetString(&key, /* allow_identifier= */ true))
+        {
+            markSecretArgument(i, /* argument_is_named= */ true);
+        }
+        else if (key == address_key)
+        {
+            String url;
+            if (equals_func->arguments->at(1)->tryGetString(&url, /* allow_identifier= */ false))
+            {
+                /// An '@' is the only reliable sign of a credential here; see the engine's `_fwd.h`.
+                if (url.contains('@'))
+                    markSecretArgument(i, /* argument_is_named= */ true);
+            }
+            else
+            {
+                /// A url built from a constant expression can embed credentials in its pieces, which
+                /// we cannot evaluate here; hide it whole rather than leak.
+                markSecretArgument(i, /* argument_is_named= */ true);
+            }
+        }
+        else if (std::find(secret_keys.begin(), secret_keys.end(), key) != secret_keys.end())
+        {
+            markSecretArgument(i, /* argument_is_named= */ true);
+        }
+    }
+}
+
+void FunctionSecretArgumentsFinder::findNATSTableEngineSecretArguments()
+{
+    findBrokerTableEngineSecretArguments(nats_secret_keys, "nats_url");
+}
+
+void FunctionSecretArgumentsFinder::findRabbitMQTableEngineSecretArguments()
+{
+    findBrokerTableEngineSecretArguments(rabbitmq_secret_keys, "rabbitmq_address");
 }
 
 void FunctionSecretArgumentsFinder::findExternalDistributedTableEngineSecretArguments()

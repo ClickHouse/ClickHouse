@@ -132,7 +132,7 @@ private:
             return Pipe(std::make_unique<NullSource>(std::make_shared<const Block>(header)));
         }
 
-        auto modified_context = Context::createCopy(file_log.filelog_context);
+        auto modified_context = configureContext(getContext());
 
         auto max_streams_number = std::min<UInt64>((*file_log.filelog_settings)[FileLogSetting::max_threads], file_log.file_infos.file_names.size());
 
@@ -759,6 +759,10 @@ bool StorageFileLog::streamToViews()
 
     auto new_context = Context::createCopy(filelog_context);
 
+    /// The files are consumed here without a user, so they must not be run as code: see `Context::areExpressionsInInputDataAllowed`.
+    /// A direct `SELECT` is another matter: it reads the files with the context of the query, with the access rights of its user.
+    new_context->forbidExpressionsInInputData();
+
     /// Create a fresh query context from filelog_context, discarding any caches attached to the previous context to
     /// ensure no stale state is reused.
     new_context->makeQueryContext();
@@ -881,11 +885,14 @@ void registerStorageFileLog(StorageFactory & factory)
         if (args_count != 2)
             throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "Arguments size of StorageFileLog should be 2, path and format name");
 
-        auto path_ast = evaluateConstantExpressionAsLiteral(engine_args[0], args.getContext());
-        auto format_ast = evaluateConstantExpressionAsLiteral(engine_args[1], args.getContext());
+        /// The arguments are expressions of the user who creates the table, so they are evaluated with the context
+        /// of the query, and not with the global context, which is allowed everything: a scalar subquery in an
+        /// argument reads the tables with the grants of that user. The definition keeps the evaluated values.
+        engine_args[0] = evaluateConstantExpressionAsLiteral(engine_args[0], args.getLocalContext());
+        engine_args[1] = evaluateConstantExpressionAsLiteral(engine_args[1], args.getLocalContext());
 
-        auto path = checkAndGetLiteralArgument<String>(path_ast, "path");
-        auto format = checkAndGetLiteralArgument<String>(format_ast, "format");
+        auto path = checkAndGetLiteralArgument<String>(engine_args[0], "path");
+        auto format = checkAndGetLiteralArgument<String>(engine_args[1], "format");
 
         return std::make_shared<StorageFileLog>(
             args.table_id,

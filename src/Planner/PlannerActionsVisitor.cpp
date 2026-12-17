@@ -21,6 +21,7 @@
 #include <DataTypes/FieldToDataType.h>
 
 #include <Common/FieldVisitorToString.h>
+#include <Common/checkStackSize.h>
 #include <Common/quoteString.h>
 
 #include <Columns/ColumnSet.h>
@@ -108,6 +109,8 @@ public:
 
     String calculateActionNodeName(const QueryTreeNodePtr & node)
     {
+        checkStackSize();
+
         auto it = node_to_name.find(node);
         if (it != node_to_name.end())
             return it->second;

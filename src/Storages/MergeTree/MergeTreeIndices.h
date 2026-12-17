@@ -256,7 +256,7 @@ struct IMergeTreeIndex
     /// Reimplement if you want new index format.
     ///
     /// NOTE: In case getSubstreams() is reimplemented,
-    /// getDeserializedFormat() should be reimplemented too,
+    /// getDeserializedFormat() should be reimplemented and `MergeTreeIndexFactory::registerPotentialSubstreams` called too,
     /// and check all previous extensions for substreams too
     /// (to avoid breaking backward compatibility).
     virtual MergeTreeIndexSubstreams getSubstreams() const { return {{MergeTreeIndexSubstream::Type::Regular, "", ".idx"}}; }
@@ -327,8 +327,13 @@ public:
 
     MergeTreeIndices getMany(const std::vector<IndexDescription> & indices) const;
 
+    /// Every substream an index of this type could have written, `.idx` unless registered. Builds no index,
+    /// so it is safe during part destruction, which may happen after the global context shutdown.
+    MergeTreeIndexSubstreams getPotentialSubstreams(const std::string & index_type) const;
+
     void registerCreator(const std::string & index_type, Creator creator);
     void registerValidator(const std::string & index_type, Validator validator);
+    void registerPotentialSubstreams(const std::string & index_type, MergeTreeIndexSubstreams substreams);
 
     std::vector<String> getAllRegisteredNames() const;
 
@@ -338,12 +343,15 @@ protected:
 private:
     using Creators = std::unordered_map<std::string, Creator>;
     using Validators = std::unordered_map<std::string, Validator>;
+    using PotentialSubstreams = std::unordered_map<std::string, MergeTreeIndexSubstreams>;
     Creators creators;
     Validators validators;
+    PotentialSubstreams potential_substreams;
 };
 
 MergeTreeIndexPtr minmaxIndexCreator(const IndexDescription & index);
 void minmaxIndexValidator(const IndexDescription & index, bool attach);
+MergeTreeIndexSubstreams minmaxIndexPotentialSubstreams();
 
 MergeTreeIndexPtr setIndexCreator(const IndexDescription & index);
 void setIndexValidator(const IndexDescription & index, bool attach);
@@ -369,6 +377,7 @@ void ginIndexValidator(const IndexDescription & index, bool attach);
 
 MergeTreeIndexPtr textIndexCreator(const IndexDescription & index);
 void textIndexValidator(const IndexDescription & index, bool attach);
+MergeTreeIndexSubstreams textIndexPotentialSubstreams();
 
 String getIndexFileName(const String & index_name, bool escape_filename);
 

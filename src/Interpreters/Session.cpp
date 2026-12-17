@@ -11,6 +11,7 @@
 #include <Common/ThreadPool.h>
 #include <Common/setThreadName.h>
 #include <Common/SipHash.h>
+#include <Common/scope_guard_safe.h>
 #include <IO/WriteHelpers.h>
 #include <Core/Settings.h>
 #include <Core/UUID.h>
@@ -601,6 +602,12 @@ ContextMutablePtr Session::makeSessionContext(const String & session_name_, std:
     std::tie(new_named_session, new_named_session_created)
         = NamedSessionsStorage::instance().acquireSession(global_context, *user_id, session_name_, timeout_, session_check_);
 
+    /// `acquireSession` unschedules the expiry of the session and only `release` schedules it again.
+    SCOPE_EXIT_SAFE({
+        if (!named_session)
+            new_named_session->release();
+    });
+
     auto new_session_context = new_named_session->context;
     new_session_context->makeSessionContext();
 
@@ -613,9 +620,12 @@ ContextMutablePtr Session::makeSessionContext(const String & session_name_, std:
     auto access = new_session_context->getAccess();
     UInt64 max_sessions_for_user = 0;
     /// Set user information for the new context: current profiles, roles, access rights.
+    /// A reused context keeps its own user, which `EXECUTE AS` may have switched.
     if (!access->tryGetUser())
     {
-        new_session_context->setUser(*user_id, external_roles);
+        const UUID session_user_id = new_session_context->getUserID().value_or(*user_id);
+        /// External roles belong to the credential, so the user switched to by `EXECUTE AS` does not get them.
+        new_session_context->setUser(session_user_id, session_user_id == *user_id ? external_roles : std::vector<UUID>{});
         max_sessions_for_user = new_session_context->getSettingsRef()[Setting::max_sessions_for_user];
     }
     else
@@ -702,11 +712,20 @@ ContextMutablePtr Session::makeQueryContextImpl(const ClientInfo * client_info_t
         query_context->setCurrentAddress(*prepared_client_info->current_address);
     }
 
+    /// The client info names the authenticated user, while `EXECUTE AS` may have switched the session context's user.
+    if (const auto session_user_id = session_context ? session_context->getUserID() : std::nullopt;
+        session_user_id && session_user_id != user_id)
+        query_context->setCurrentUserName(global_context->getAccessControl().read<User>(*session_user_id)->getName());
+
     /// Set parameters of initial query.
     if (query_context->getClientInfo().query_kind == ClientInfo::QueryKind::NO_QUERY)
         query_context->setQueryKind(ClientInfo::QueryKind::INITIAL_QUERY);
 
-    if (query_context->getClientInfo().query_kind == ClientInfo::QueryKind::INITIAL_QUERY)
+    if (query_context->getClientInfo().query_kind == ClientInfo::QueryKind::INITIAL_QUERY ||
+        /// Some places can send SECONDARY_QUERY with initial_user empty (e.g. dictionaries), and this is OK,
+        /// it should not block subsequent queries over TCP_INTERSERVER in this session
+        /// (Connection::sendQuery() forbids forwarding if initial_user != current_user)
+        (query_context->getClientInfo().initial_user.empty() && !query_context->getClientInfo().current_user.empty()))
     {
         query_context->setInitialUserName(query_context->getClientInfo().current_user);
         query_context->setInitialAddress(*query_context->getClientInfo().current_address);
@@ -714,7 +733,11 @@ ContextMutablePtr Session::makeQueryContextImpl(const ClientInfo * client_info_t
 
     /// Set user information for the new context: current profiles, roles, access rights.
     if (user_id && !query_context->getAccess()->tryGetUser())
-        query_context->setUser(*user_id, external_roles);
+    {
+        const UUID context_user_id = session_context ? session_context->getUserID().value_or(*user_id) : *user_id;
+        /// External roles belong to the credential, so the user switched to by `EXECUTE AS` does not get them.
+        query_context->setUser(context_user_id, context_user_id == *user_id ? external_roles : std::vector<UUID>{});
+    }
 
     /// Query context is ready.
     query_context_created = true;

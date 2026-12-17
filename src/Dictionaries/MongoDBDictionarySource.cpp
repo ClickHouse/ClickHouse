@@ -213,7 +213,7 @@ std::string MongoDBDictionarySource::toString() const
 {
     /// Shown in `system.dictionaries` and in the logs.
     String uri = configuration->uri->to_string();
-    maskURIPassword(&uri);
+    maskMongoDBConnectionString(uri);
     return fmt::format("MongoDB: {}", uri);
 }
 #endif

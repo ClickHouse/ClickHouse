@@ -22,6 +22,7 @@
 #include <DataTypes/DataTypeFactory.h>
 
 #include <Interpreters/Context.h>
+#include <Interpreters/castColumn.h>
 
 #include <Storages/StorageFactory.h>
 #include <Storages/StorageStripeLog.h>
@@ -76,26 +77,11 @@ namespace FailPoints
 class StripeLogSource final : public ISource
 {
 public:
-    static Block getHeader(
-        const StorageSnapshotPtr & storage_snapshot,
-        const Names & column_names,
-        IndexForNativeFormat::Blocks::const_iterator index_begin,
-        IndexForNativeFormat::Blocks::const_iterator index_end)
+    /// The header has the types of the table. The types of the blocks in the data file can be different:
+    /// the files can be restored from a backup of a table with another definition (`allow_different_table_def`).
+    static Block getHeader(const StorageSnapshotPtr & storage_snapshot, const Names & column_names)
     {
-        if (index_begin == index_end)
-            return storage_snapshot->getSampleBlockForColumns(column_names);
-
-        /// TODO: check if possible to always return storage.getSampleBlock()
-
-        Block header;
-
-        for (const auto & column : index_begin->columns)
-        {
-            auto type = DataTypeFactory::instance().get(column.type);
-            header.insert(ColumnWithTypeAndName{ type, column.name });
-        }
-
-        return header;
+        return storage_snapshot->getSampleBlockForColumns(column_names);
     }
 
     StripeLogSource(
@@ -107,7 +93,7 @@ public:
         IndexForNativeFormat::Blocks::const_iterator index_begin_,
         IndexForNativeFormat::Blocks::const_iterator index_end_,
         size_t file_size_)
-        : ISource(std::make_shared<const Block>(getHeader(storage_snapshot_, column_names, index_begin_, index_end_)))
+        : ISource(std::make_shared<const Block>(getHeader(storage_snapshot_, column_names)))
         , storage(std::move(storage_))
         , storage_snapshot(storage_snapshot_)
         , read_settings(std::move(read_settings_))
@@ -123,23 +109,32 @@ public:
 protected:
     Chunk generate() override
     {
-        Block res;
         start();
 
-        if (block_in)
-        {
-            res = block_in->read();
+        if (!block_in)
+            return {};
 
-            /// Freeing memory before destroying the object.
-            if (res.empty())
-            {
-                block_in.reset();
-                data_in.reset();
-                indices.reset();
-            }
+        Block res = block_in->read();
+
+        /// Freeing memory before destroying the object.
+        if (res.empty())
+        {
+            block_in.reset();
+            data_in.reset();
+            indices.reset();
+            return {};
         }
 
-        return Chunk(res.getColumns(), res.rows());
+        /// The types of the columns of a block are written in the data file, and they are not always the types of the table:
+        /// the files can be restored from a backup of a table with another definition (`allow_different_table_def`).
+        /// The header of this source has the types of the table, so convert the columns to them.
+        const auto & output_header = getPort().getHeader();
+        Columns columns;
+        columns.reserve(output_header.columns());
+        for (const auto & col : output_header)
+            columns.emplace_back(castColumn(res.getByName(col.name), col.type));
+
+        return Chunk(std::move(columns), res.rows());
     }
 
 private:

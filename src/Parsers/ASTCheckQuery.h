@@ -26,6 +26,9 @@ struct ASTCheckTableQuery : public ASTQueryWithTableAndOutput
 
     QueryKind getQueryKind() const override { return QueryKind::Check; }
 
+    /// `partition` is not in `children`, so it is checked here.
+    bool hasSecretParts() const override { return (partition && partition->hasSecretParts()) || childrenHaveSecretParts(); }
+
     std::variant<std::monostate, ASTPtr, String> getPartitionOrPartitionID() const
     {
         if (partition)

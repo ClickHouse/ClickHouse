@@ -1,0 +1,21 @@
+## The local shard of a Distributed destination
+dropped, not written:       0
+written once allowed:       ['dist']
+## The table of a local shard that the user may write only in the columns the Distributed sends
+written:                    [('cols','x')]
+## The local shard of a Distributed destination naming its table without a database
+flush fails:                OK
+retained:                   1
+not in the user's database: 0
+## A materialized view on the destination writes with the rights of its definer
+written by the view:        ['mv']
+direct insert denied:       OK
+denied by the definer:      0
+direct insert skips view:   ['direct']
+flush denied, dropped:      0
+view target untouched:      0
+## A privilege lost before the flush
+flush succeeds:             OK
+error logged:               OK
+not written:                0
+dropped:                    0

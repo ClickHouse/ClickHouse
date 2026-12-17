@@ -2,6 +2,7 @@
 
 #include <cmath>
 #include <limits>
+#include <utility>
 #include <base/types.h>
 
 #include <IO/ReadBuffer.h>
@@ -33,8 +34,7 @@ public:
 
         gamma = (1 + relative_accuracy) / (1 - relative_accuracy);
         multiplier = 1 / std::log(gamma);
-        min_possible = std::numeric_limits<Float64>::min() * gamma;
-        max_possible = std::numeric_limits<Float64>::max() / gamma;
+        updateBounds();
     }
 
     ~DDSketchLogarithmicMapping() = default;
@@ -45,10 +45,33 @@ public:
         {
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Value {} is out of range [{}, {}]", value, min_possible, max_possible);
         }
-        return static_cast<int>(logGamma(value) + offset);
+        /// floor, not truncation: bin `k` is [γ^k, γ^(k+1)) for negative `k` too, else values below 1 land one bin
+        /// too high, and `changeMapping` drops counts
+        /// Values of the partial bin below `min_key` go one bin up: `validKeyRange` excludes that bin, and newer
+        /// versions reject it on deserialization, so they must be able to read the states we write. That bin is
+        /// outside the relative accuracy guarantee
+        return static_cast<int>(std::max(std::floor(logGamma(value) + offset), min_key));
     }
 
     Float64 value(int key) const { return lowerBound(key) * (1 + relative_accuracy); }
+
+    /// The [min, max] bin keys that `key` yields for the smallest and largest representable values,
+    /// capped to what the store can index without overflowing
+    /// Returns an empty range when nothing is valid (a corrupted offset pushes every producible key outside the cap)
+    std::pair<Int64, Int64> validKeyRange() const
+    {
+        static constexpr Int64 key_bound = Int64(1) << 30;
+        const Float64 bound = static_cast<Float64>(key_bound);
+        const Float64 min_value_key = logGamma(min_possible) + offset;
+        const Float64 max_value_key = logGamma(max_possible) + offset;
+
+        /// Empty value interval, no overlap with [-bound, bound], or NaN: nothing is valid.
+        if (!(min_value_key <= max_value_key) || !(max_value_key >= -bound) || !(min_value_key <= bound))
+            return {1, 0};
+
+        return {min_value_key <= -bound ? -key_bound : static_cast<Int64>(min_value_key),
+                max_value_key >= bound ? key_bound : static_cast<Int64>(max_value_key)};
+    }
 
     Float64 logGamma(Float64 value) const { return std::log(value) * multiplier; }
 
@@ -60,7 +83,7 @@ public:
 
     Float64 getMinPossible() const { return min_possible; }
 
-    [[maybe_unused]] Float64 getMaxPossible() const { return max_possible; }
+    Float64 getMaxPossible() const { return max_possible; }
 
     bool operator==(const DDSketchLogarithmicMapping & other) const
     {
@@ -98,15 +121,25 @@ public:
         {
             throw Exception(ErrorCodes::INCORRECT_DATA, "Invalid multiplier derived from gamma: {}", gamma);
         }
-        min_possible = std::numeric_limits<Float64>::min() * gamma;
-        max_possible = std::numeric_limits<Float64>::max() / gamma;
+        updateBounds();
     }
 
 protected:
+    void updateBounds()
+    {
+        min_possible = std::numeric_limits<Float64>::min() * gamma;
+        max_possible = std::numeric_limits<Float64>::max() / gamma;
+        /// the same truncation as in `validKeyRange`
+        min_key = std::trunc(logGamma(min_possible) + offset);
+    }
+
     Float64 relative_accuracy;
     Float64 gamma;
-    Float64 min_possible;
-    Float64 max_possible;
+    /// These three are set by `updateBounds`
+    Float64 min_possible = 0;
+    Float64 max_possible = 0;
+    /// The lowest key `key` returns
+    Float64 min_key = 0;
     Float64 multiplier;
     Float64 offset;
 };

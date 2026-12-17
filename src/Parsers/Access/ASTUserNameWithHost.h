@@ -21,6 +21,7 @@ public:
 
     String getHostPattern() const;
     String toString() const;
+    String getBaseName() const;
 
     String getID(char) const override { return "UserNameWithHost"; }
     ASTPtr clone() const override;
@@ -31,7 +32,6 @@ protected:
 
 private:
     String getStringFromAST(const ASTPtr & ast) const;
-    String getBaseName() const;
 
     ASTPtr username;
     ASTPtr host_pattern;

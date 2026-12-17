@@ -58,7 +58,7 @@ void ASTPair::formatImpl(WriteBuffer & ostr, const FormatSettings & settings, Fo
         FormatState tmp_state;
         second->format(temp_buf, tmp_settings, tmp_state, frame);
 
-        maskURIPassword(&temp_buf.str());
+        maskURICredentials(temp_buf.str());
         ostr << temp_buf.str();
     }
     else
@@ -79,7 +79,7 @@ bool ASTPair::hasSecretParts() const
     if (first == "uri")
     {
         String uri = second->formatWithSecretsOneLine();
-        if (maskURIPassword(&uri))
+        if (maskURICredentials(uri))
             return true;
     }
     return second->hasSecretParts();

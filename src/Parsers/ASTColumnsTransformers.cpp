@@ -29,6 +29,13 @@ void ASTColumnsTransformerList::formatImpl(WriteBuffer & ostr, const FormatSetti
     }
 }
 
+bool ASTColumnsApplyTransformer::hasSecretParts() const
+{
+    return (parameters && parameters->hasSecretParts())
+        || (lambda && lambda->hasSecretParts())
+        || childrenHaveSecretParts();
+}
+
 void IASTColumnsTransformer::transform(const ASTPtr & transformer, ASTs & nodes)
 {
     if (const auto * apply = transformer->as<ASTColumnsApplyTransformer>())

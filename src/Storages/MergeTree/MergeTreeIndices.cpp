@@ -86,6 +86,21 @@ void MergeTreeIndexFactory::registerValidator(const std::string & index_type, Va
         throw Exception(ErrorCodes::LOGICAL_ERROR, "MergeTreeIndexFactory: the Index validator name '{}' is not unique", index_type);
 }
 
+void MergeTreeIndexFactory::registerPotentialSubstreams(const std::string & index_type, MergeTreeIndexSubstreams substreams)
+{
+    if (!potential_substreams.emplace(index_type, std::move(substreams)).second)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "MergeTreeIndexFactory: the potential substreams of Index '{}' are not unique", index_type);
+}
+
+MergeTreeIndexSubstreams MergeTreeIndexFactory::getPotentialSubstreams(const std::string & index_type) const
+{
+    auto it = potential_substreams.find(index_type);
+    if (it != potential_substreams.end())
+        return it->second;
+
+    return {{MergeTreeIndexSubstream::Type::Regular, "", ".idx"}};
+}
+
 std::vector<String> MergeTreeIndexFactory::getAllRegisteredNames() const
 {
     std::vector<String> result;
@@ -180,6 +195,7 @@ MergeTreeIndexFactory::MergeTreeIndexFactory()
 {
     registerCreator("minmax", minmaxIndexCreator);
     registerValidator("minmax", minmaxIndexValidator);
+    registerPotentialSubstreams("minmax", minmaxIndexPotentialSubstreams());
 
     registerCreator("set", setIndexCreator);
     registerValidator("set", setIndexValidator);
@@ -203,6 +219,7 @@ MergeTreeIndexFactory::MergeTreeIndexFactory()
 
     registerCreator("text", textIndexCreator);
     registerValidator("text", textIndexValidator);
+    registerPotentialSubstreams("text", textIndexPotentialSubstreams());
 
     /// Index type 'hypothesis' is no longer supported.
     /// To allow loading tables with old indexes, register a dummy index which allows attach but
