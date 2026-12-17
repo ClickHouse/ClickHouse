@@ -349,6 +349,16 @@ CREATE FUNCTION linear_equation AS (x, k, b) -> k*x + b;
 DROP FUNCTION linear_equation;
 ```
 
+## DROP TYPE {#drop-type}
+
+Removes a definition created with [CREATE TYPE](/reference/statements/create/type) from the current server.
+Existing tables keep their base types and constraints. The operation requires the global `DROP TYPE` privilege.
+Use `IF EXISTS` to ignore a missing definition.
+
+```sql
+DROP TYPE [IF EXISTS] name
+```
+
 ## DROP NAMED COLLECTION {#drop-named-collection}
 
 Deletes a named collection.
@@ -449,6 +459,7 @@ DROP MASKING POLICY [IF EXISTS] name ON [database.]table [ON CLUSTER cluster_nam
 DROP QUOTA [IF EXISTS] name [,...] [ON CLUSTER cluster_name] [FROM access_storage_type]
 DROP [SETTINGS] PROFILE [IF EXISTS] name [,...] [ON CLUSTER cluster_name] [FROM access_storage_type]
 DROP FUNCTION [IF EXISTS] function_name [ON CLUSTER cluster]
+DROP TYPE [IF EXISTS] name
 DROP NAMED COLLECTION [IF EXISTS] name [ON CLUSTER cluster]
 DROP HANDLER [IF EXISTS] name [ON CLUSTER cluster]
 DROP INDEX [IF EXISTS] name ON [db.]table [ON CLUSTER cluster]

@@ -1,0 +1,13 @@
+1	0
+2	7
+1
+Int64	-8
+Int64	3
+String	replacement
+UInt64	18446744073709551615
+upper_value	Int64
+lower_value	UInt64
+dollar_value	String
+variant_value	String
+legacy_value	UInt64
+legacy_variant_value	Int64

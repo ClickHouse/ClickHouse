@@ -2168,6 +2168,12 @@ If necessary, primary key can be specified, with one or more key expressions.
 
 Comments can be added for columns and for the table.
 
+#### User-defined column types {#named-column-type}
+
+Use a name declared with [CREATE TYPE](/reference/statements/create/type) as the entire type of a column.
+ClickHouse stores the base type and copies each check into a separate table constraint.
+For `CREATE TABLE ... ON CLUSTER`, the initiator expands the definition before distributing the table schema.
+
 ### Create a table with an existing tables schema {#with-a-schema-similar-to-other-table}
 
 ```sql

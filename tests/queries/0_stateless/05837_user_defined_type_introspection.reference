@@ -1,0 +1,13 @@
+InspectCase	Int64	CREATE TYPE InspectCase AS Int64 CHECK VALUE > 0 CHECK VALUE < 100
+Legacy$Inspect	UInt64	CREATE TYPE `Legacy$Inspect` AS UInt64
+inspectcase	String	CREATE TYPE inspectcase AS String CHECK notEmpty(VALUE)
+InspectCase	UInt64	CREATE TYPE InspectCase AS UInt64 CHECK VALUE > 10
+after_replace	UInt64
+before_replace	Int64
+after_replace	udt_x_check_1	CHECK	x > 10
+before_replace	udt_x_check_1	CHECK	x > 0
+before_replace	udt_x_check_2	CHECK	x < 100
+inspectcase
+11
+Int64
+Int64	1

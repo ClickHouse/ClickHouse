@@ -1,0 +1,8 @@
+Sample
+sample
+2
+Sample
+CREATE TYPE Sample AS UInt64 CHECK VALUE > 0
+0
+UInt64	Sample
+String	sample

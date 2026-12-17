@@ -55,6 +55,8 @@ void registerInterpreterCreateWorkloadQuery(InterpreterFactory & factory);
 void registerInterpreterDropWorkloadQuery(InterpreterFactory & factory);
 void registerInterpreterCreateResourceQuery(InterpreterFactory & factory);
 void registerInterpreterDropResourceQuery(InterpreterFactory & factory);
+void registerInterpreterCreateTypeQuery(InterpreterFactory & factory);
+void registerInterpreterDropTypeQuery(InterpreterFactory & factory);
 void registerInterpreterCreateIndexQuery(InterpreterFactory & factory);
 void registerInterpreterCreateNamedCollectionQuery(InterpreterFactory & factory);
 void registerInterpreterCreateHandlerQuery(InterpreterFactory & factory);
@@ -124,6 +126,8 @@ void registerInterpreters()
     registerInterpreterDropWorkloadQuery(factory);
     registerInterpreterCreateResourceQuery(factory);
     registerInterpreterDropResourceQuery(factory);
+    registerInterpreterCreateTypeQuery(factory);
+    registerInterpreterDropTypeQuery(factory);
     registerInterpreterCreateIndexQuery(factory);
     registerInterpreterCreateNamedCollectionQuery(factory);
     registerInterpreterCreateHandlerQuery(factory);

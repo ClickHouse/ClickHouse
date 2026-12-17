@@ -35,6 +35,7 @@
 #include <Storages/System/StorageSystemFormats.h>
 #include <Storages/System/StorageSystemFunctions.h>
 #include <Storages/System/StorageSystemUserDefinedFunctions.h>
+#include <Storages/System/StorageSystemUserDefinedTypes.h>
 #include <Storages/System/StorageSystemWorkloads.h>
 #include <Storages/System/StorageSystemResources.h>
 #include <Storages/System/StorageSystemGraphite.h>
@@ -1355,6 +1356,16 @@ SELECT name, case_insensitive, alias_to FROM system.data_type_families WHERE ali
 
 .see_also
 - [Syntax](/reference/syntax) — Information about supported syntax.
+)DOCS_MD");
+    attach<StorageSystemUserDefinedTypes>(context, system_database, "user_defined_types", R"DOCS_MD(
+.description
+Lists the current server-wide column type definitions created with [CREATE TYPE](/reference/statements/create/type). Reading this table requires the global `SHOW TYPES` privilege.
+To inspect the base type and checks already applied to a table, use `SHOW CREATE TABLE` or query `system.columns` and `system.constraints`.
+
+.examples
+```sql
+SELECT name, base_type, create_query FROM system.user_defined_types ORDER BY name;
+```
 )DOCS_MD");
     attach<StorageSystemDictionaryLayouts>(context, system_database, "dictionary_layouts", R"DOCS_MD(
 .description

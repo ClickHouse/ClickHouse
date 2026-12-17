@@ -28,6 +28,9 @@
 #include <Common/PoolId.h>
 #include <Common/SipHash.h>
 #include <Common/StringUtils.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/atomicRename.h>
 #include <Common/filesystemHelpers.h>
@@ -46,8 +49,11 @@
 #include <Parsers/ASTAsterisk.h>
 #include <Parsers/ASTCodecDeclaration.h>
 #include <Parsers/ASTColumnDeclaration.h>
+#include <Parsers/ASTConstraintDeclaration.h>
 #include <Parsers/ASTColumnsMatcher.h>
 #include <Parsers/ASTCreateQuery.h>
+#include <Parsers/ASTCreateTypeQuery.h>
+#include <Parsers/ASTDataType.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTFunctionWithKeyValueArguments.h>
 #include <Parsers/ASTIdentifier.h>
@@ -78,6 +84,7 @@
 
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
+#include <Interpreters/ExpandedASTBudget.h>
 #include <Interpreters/ExternalDictionariesLoader.h>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Interpreters/ProcessList.h>
@@ -88,6 +95,8 @@
 #include <Interpreters/DDLTask.h>
 #include <Interpreters/InterpreterFactory.h>
 #include <Interpreters/InterpreterCreateQuery.h>
+#include <Interpreters/UserDefinedTypeCatalog.h>
+#include <Interpreters/validateUserDefinedTypeChecks.h>
 #include <Interpreters/replaceLegacyToTime.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
 #include <Interpreters/InterpreterInsertQuery.h>
@@ -221,6 +230,7 @@ namespace ErrorCodes
     extern const int INCORRECT_QUERY;
     extern const int UNKNOWN_DATABASE_ENGINE;
     extern const int DUPLICATE_COLUMN;
+    extern const int AMBIGUOUS_COLUMN_NAME;
     extern const int DATABASE_ALREADY_EXISTS;
     extern const int BAD_ARGUMENTS;
     extern const int BAD_DATABASE_FOR_TEMPORARY_TABLE;
@@ -273,6 +283,78 @@ size_t getNumberOfTablesToCreate(const ASTCreateQuery & create, LoadingStrictnes
     }
 
     return result;
+}
+
+VectorWithMemoryTracking<String> expandUserDefinedColumnTypes(ASTCreateQuery & create, const ContextPtr & context)
+{
+    if (!create.columns_list->columns || create.isView() || create.is_dictionary)
+        return {};
+
+    ExpandedASTBudget budget(context->getSettingsRef()[Setting::max_expanded_ast_elements], create, "user-defined type checks");
+
+    /// Repeated uses of a name in this schema must agree even during a concurrent `CREATE OR REPLACE TYPE`.
+    UnorderedMapWithMemoryTracking<String, ASTPtr> resolved_types;
+    UnorderedSetWithMemoryTracking<String> constraint_names;
+    VectorWithMemoryTracking<String> result_names;
+    const auto & factory = DataTypeFactory::instance();
+    for (const auto & ast : create.columns_list->columns->children)
+    {
+        auto & column = ast->as<ASTColumnDeclaration &>();
+        auto type_ast = column.getType();
+        const auto * type = type_ast ? type_ast->as<ASTDataType>() : nullptr;
+        if (!type || type->getArguments() || factory.hasNameOrAlias(type->name) || factory.isCaseInsensitive(type->name))
+            continue;
+
+        auto [it, inserted] = resolved_types.try_emplace(type->name);
+        if (inserted)
+            it->second = context->getUserDefinedTypeCatalog().tryGetDefinition(type->name);
+        if (!it->second)
+            continue;
+
+        if (column.null_modifier.value_or(false))
+            throw Exception(ErrorCodes::ILLEGAL_SYNTAX_FOR_DATA_TYPE, "Cannot use NULL with user-defined type {}", type->name);
+
+        const auto & definition = it->second->as<const ASTCreateTypeQuery &>();
+        column.setType(makeASTDataType(definition.base_type));
+        column.null_modifier = false;
+        /// The parser embeds the original type name in the implicit `EPHEMERAL` default.
+        if (column.ephemeral_default)
+            column.setDefaultExpression(makeASTFunction("defaultValueOfTypeName", make_intrusive<ASTLiteral>(definition.base_type)));
+
+        if (definition.checks().empty())
+            continue;
+
+        if (column.default_specifier == ColumnDefaultSpecifier::Alias || column.default_specifier == ColumnDefaultSpecifier::Ephemeral)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "A user-defined type with CHECK requires a physical column: {}", backQuote(column.name));
+
+        auto & columns = *create.columns_list;
+        if (!columns.constraints)
+        {
+            budget.addNode();
+            columns.set(columns.constraints, make_intrusive<ASTExpressionList>());
+        }
+        else if (constraint_names.empty())
+            for (const auto & constraint : columns.constraints->children)
+                constraint_names.insert(constraint->as<const ASTConstraintDeclaration &>().name);
+
+        size_t ordinal = 0;
+        for (const auto & check : definition.checks())
+        {
+            /// One catalog entry can supply the same expression to many columns.
+            budget.addNode();
+            budget.add(*check);
+            auto constraint = make_intrusive<ASTConstraintDeclaration>();
+            do
+            {
+                constraint->name = fmt::format("udt_{}_check_{}", column.name, ++ordinal);
+            } while (!constraint_names.insert(constraint->name).second);
+            constraint->type = ASTConstraintDeclaration::Type::CHECK;
+            constraint->set(constraint->expr, bindUserDefinedTypeCheck(*check, column.name));
+            result_names.push_back(constraint->expr->getColumnName());
+            columns.constraints->children.push_back(std::move(constraint));
+        }
+    }
+    return result_names;
 }
 
 }
@@ -1466,6 +1548,21 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
 
     if (create.columns_list)
     {
+        VectorWithMemoryTracking<String> type_check_results;
+        if (is_fresh_definition && !create.attach && !is_restore_from_backup && !internal && !getContext()->isDDLOrOnClusterInternal())
+            type_check_results = expandUserDefinedColumnTypes(create, getContext());
+
+        if (!type_check_results.empty())
+        {
+            /// Some engines discard constraints or forward inserts around the local constraint transform.
+            if (create.as_table_function || !create.storage || !create.storage->engine)
+                throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Cannot apply a user-defined type with CHECK to a table function");
+            const auto & engine = create.storage->engine->name;
+            if (!engine.ends_with("MergeTree") && engine != "Memory" && engine != "Log"
+                && engine != "TinyLog" && engine != "StripeLog" && engine != "Null")
+                throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Engine {} does not support user-defined types with CHECK", engine);
+        }
+
         if (create.as_table_function && (create.columns_list->indices || create.columns_list->constraints))
             throw Exception(ErrorCodes::INCORRECT_QUERY, "Indexes and constraints are not supported for table functions");
 
@@ -1481,6 +1578,12 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
                 = !(create.is_ordinary_view || create.is_materialized_view_with_external_target());
             properties.columns = getColumnsDescription(
                 *create.columns_list, getContext(), mode, is_restore_from_backup, check_defaults_over_virtual_columns);
+
+            /// A native `CHECK` adds its result to the insert block under the expression's column name.
+            for (const auto & name : type_check_results)
+                if (properties.columns.hasPhysical(name))
+                    throw Exception(ErrorCodes::AMBIGUOUS_COLUMN_NAME,
+                        "Physical column {} has the same name as a user-defined type CHECK result", backQuote(name));
         }
         else if (create.columns_list->codec_declarations)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Codec declarations require a list of columns");
