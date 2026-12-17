@@ -351,4 +351,5 @@ from multiple workers. See Apache Spark's documentation on
   type support.
 - To let Spark create the table when it writes a DataFrame, pass the ClickHouse engine and sorting key with the
   `createTableOptions` option, for example `.option("createTableOptions", "ENGINE = MergeTree ORDER BY id")`. Without
-  it, the `CREATE TABLE` fails with `ORDER BY or PRIMARY KEY clause is missing`.
+  it, ClickHouse 25.10 and earlier fail the `CREATE TABLE` with `ORDER BY or PRIMARY KEY clause is missing`, and
+  25.11 and later create the table with `ORDER BY tuple()`, that is, without a sorting key.

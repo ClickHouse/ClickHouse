@@ -749,8 +749,10 @@ behave the same way. Dynamic partition overwrite (`writeTo(...).overwritePartiti
 
 <Warning>
 **Don't use `saveAsTable` with `overwrite` mode on a ClickHouse table.** `df.write.mode("overwrite").saveAsTable(...)`
-drops the existing table and then fails to create it again, because it can't pass an `ORDER BY`. The table and its
-data are lost. Tracked in [#649](https://github.com/ClickHouse/spark-clickhouse-connector/issues/649).
+drops the existing table and creates it again without your table definition, because it can't pass an `ORDER BY`. On
+ClickHouse 25.10 and earlier the `CREATE TABLE` fails (`ORDER BY or PRIMARY KEY clause is missing`), so the table and
+its data are lost. On 25.11 and later the table is re-created as a plain `MergeTree` with `ORDER BY tuple()`, so it
+loses its engine, sorting key, partitioning and settings. Tracked in [#649](https://github.com/ClickHouse/spark-clickhouse-connector/issues/649).
 </Warning>
 
 <Tabs>
