@@ -848,13 +848,19 @@ ContextMutablePtr Session::makeQueryContextImpl(const ClientInfo * client_info_t
                 "Not all of the initiator's current roles are known on this node: [{}]", fmt::join(role_names, ", "));
     }
 
-    /// A secret interserver query carries the initiator's `EXECUTE AS ... SETTINGS` values; `setUser` checks them here.
+    /// A secret interserver query carries the initiator's `EXECUTE AS ... SETTINGS` values, and a detached query takes
+    /// those of the session context; `setUser` checks them here.
     std::optional<SettingsChanges> execute_as_settings;
     if (getClientInfo().interface == ClientInfo::Interface::TCP_INTERSERVER && query_context->getClientInfo().execute_as_settings)
     {
         execute_as_settings.emplace();
         for (const auto & [name, value] : *query_context->getClientInfo().execute_as_settings)
             execute_as_settings->emplace_back(name, Field::restoreFromDump(value));
+    }
+    else if (detached && session_context)
+    {
+        if (auto session_execute_as_settings = session_context->getExecuteAsSettings(); !session_execute_as_settings.empty())
+            execute_as_settings = std::move(session_execute_as_settings);
     }
 
     /// Set user information for the new context: current profiles, roles, access rights.

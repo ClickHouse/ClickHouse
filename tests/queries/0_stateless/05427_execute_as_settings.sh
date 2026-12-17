@@ -7,6 +7,8 @@ CLICKHOUSE_CLIENT_SERVER_LOGS_LEVEL=none
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
+# shellcheck source=./04666_run_query_in_background.lib
+. "$CUR_DIR"/04666_run_query_in_background.lib
 
 S=${CLICKHOUSE_DATABASE}
 GW="gw_${S}"; QU="qu_${S}"; QV="qv_${S}"; QW="qw_${S}"; QRO="qro_${S}"; QRO2="qro2_${S}"
@@ -33,6 +35,7 @@ INSERT INTO t VALUES ('acme', 1), ('acme', 2), ('other', 3);
 CREATE TABLE d_sec AS t ENGINE = Distributed(test_cluster_interserver_secret, ${S}, t);
 CREATE TABLE d_sec2 AS t ENGINE = Distributed(test_cluster_interserver_secret, ${S}, d_sec);
 CREATE TABLE d_nosec AS t ENGINE = Distributed(test_cluster_two_shards, ${S}, t);
+CREATE TABLE out (via String, vs Array(UInt8)) ENGINE = MergeTree ORDER BY via;
 
 CREATE SETTINGS PROFILE ${P_LOCK} SETTINGS SQL_tenant CONST;
 CREATE SETTINGS PROFILE ${P_OTHER} SETTINGS SQL_tenant = 'other';
@@ -69,6 +72,7 @@ GRANT IMPERSONATE ON ${QTWO} TO ${GW};
 GRANT IMPERSONATE ON ${QMT} TO ${GW};
 GRANT IMPERSONATE ON default TO ${GW};
 GRANT SELECT ON ${S}.* TO ${READERS};
+GRANT INSERT ON ${S}.out TO ${QU};
 CREATE ROW POLICY rp ON t USING tenant = getSetting('SQL_tenant') TO ${READERS};
 "
 
@@ -162,6 +166,15 @@ run "$GW" -q "EXECUTE AS ${QU} SETTINGS SQL_tenant = 'acme'; SELECT arraySort(gr
 run "$GW" -q "EXECUTE AS ${QU} SETTINGS SQL_tenant = 'acme' SELECT arraySort(groupArray(v)) FROM (SELECT * FROM d_sec SETTINGS SQL_tenant = 'other')"
 run "$GW" -q "EXECUTE AS ${QU} SETTINGS SQL_tenant = 'acme' SELECT count(), countIf(v = 3) FROM d_sec2"
 run "$GW" -q "EXECUTE AS ${QU} SETTINGS SQL_tenant = 'acme' SELECT arraySort(groupArray(v)) FROM d_nosec"
+
+echo "-- background queries of the session"
+run "$GW" --async_insert 0 -q "
+EXECUTE AS ${QU} SETTINGS SQL_tenant = 'acme';
+INSERT INTO out SETTINGS run_query_in_background = 1, log_comment = 'bg_${S}' SELECT 'local', arraySort(groupArray(v)) FROM t;
+INSERT INTO out SETTINGS run_query_in_background = 1, log_comment = 'bg_${S}' SELECT 'distributed', arraySort(groupArray(v)) FROM d_sec;
+"
+wait_for_query_log "count() = 2 FROM system.query_log WHERE current_database = currentDatabase() AND log_comment = 'bg_${S}' AND is_initial_query AND type IN ('QueryFinish', 'ExceptionWhileProcessing')"
+$CLICKHOUSE_CLIENT -q "SELECT via, vs FROM out ORDER BY via"
 
 echo "-- NULL where the setting may be changed"
 run "$GW" -q "SELECT * FROM (SELECT isNull(getSetting('SQL_gwmark')) SETTINGS SQL_gwmark = NULL)"

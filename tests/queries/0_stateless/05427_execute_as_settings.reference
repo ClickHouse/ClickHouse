@@ -66,5 +66,8 @@ SETTING_CONSTRAINT_VIOLATION
 [1,1,2,2]
 8	0
 [1,1,2,2]
+-- background queries of the session
+distributed	[1,1,2,2]
+local	[1,2]
 -- NULL where the setting may be changed
 1
