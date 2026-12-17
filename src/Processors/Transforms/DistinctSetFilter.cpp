@@ -280,6 +280,8 @@ namespace
 /// Returns the number of input rows processed: all of them, or the prefix before the observed cancellation.
 /// On cancellation the unprocessed tail of `filter` is left uninitialized: the only caller that passes a
 /// cancellation flag (`filterImpl`) discards the filter together with the rest of the chunk.
+/// The hashing state is built per polled batch, so whole-chunk key preparation (e.g. packing composite
+/// fixed-width keys) is bounded by the same number of rows as the row loop.
 template <typename Method>
 size_t buildDistinctFilter(
     Method & method,
@@ -291,8 +293,6 @@ size_t buildDistinctFilter(
     const IColumn::Filter * mask,
     const std::atomic<bool> * cancellation_flag)
 {
-    typename Method::State state(key_columns, key_sizes, /*context=*/ nullptr, {.skips_rows = mask != nullptr});
-
     if (mask)
     {
         for (size_t begin = 0; begin < rows; begin += CANCELLATION_POLL_ROWS)
@@ -304,6 +304,9 @@ size_t buildDistinctFilter(
                 return begin;
 
             const size_t end = std::min(begin + CANCELLATION_POLL_ROWS, rows);
+            ColumnsHashing::SubRangeState<typename Method::State> state(
+                key_columns, key_sizes, /*context=*/ nullptr,
+                ColumnsHashing::RowRange{.begin = begin, .end = end, .skips_rows = true});
             for (size_t i = begin; i < end; ++i)
             {
                 if (!(*mask)[i])
@@ -329,6 +332,8 @@ size_t buildDistinctFilter(
                 return begin;
 
             const size_t end = std::min(begin + CANCELLATION_POLL_ROWS, rows);
+            ColumnsHashing::SubRangeState<typename Method::State> state(
+                key_columns, key_sizes, /*context=*/ nullptr, ColumnsHashing::RowRange{.begin = begin, .end = end});
             for (size_t i = begin; i < end; ++i)
             {
                 auto emplace_result = state.emplaceKey(method.data, i, variants.string_pool);
@@ -672,9 +677,15 @@ DistinctSetFilter::FilterResult DistinctSetFilter::filterImpl(Chunk chunk, const
         /// `LowCardinality(Nullable)` keys are not unwrapped by `extractNestedColumnsAndNullMap`: their
         /// `NULL` rows are the rows referencing the dictionary's `NULL` entry.
         for (const auto * column : column_ptrs)
-            if (const auto * low_cardinality = typeid_cast<const ColumnLowCardinality *>(column);
-                low_cardinality && low_cardinality->nestedIsNullable())
-                markLowCardinalityNullRows(*low_cardinality, keep, num_rows, cancellation_flag);
+        {
+            const auto * low_cardinality = typeid_cast<const ColumnLowCardinality *>(column);
+            if (!low_cardinality || !low_cardinality->nestedIsNullable())
+                continue;
+
+            markLowCardinalityNullRows(*low_cardinality, keep, num_rows, cancellation_flag);
+            if (isCancelled(cancellation_flag))
+                return {{}, 0};
+        }
     }
 
     std::optional<IColumn::Filter> lc_mask;
@@ -682,6 +693,8 @@ DistinctSetFilter::FilterResult DistinctSetFilter::filterImpl(Chunk chunk, const
     if (!can_insert && key_columns_pos.size() == 1)
     {
         lc_mask = lc_filter.buildMaskIfApplicable(*column_ptrs[0], num_rows, cancellation_flag);
+        if (isCancelled(cancellation_flag))
+            return {{}, 0};
 
         /// An empty mask means that this chunk contains no candidate rows.
         if (lc_mask && lc_mask->empty())
@@ -693,8 +706,18 @@ DistinctSetFilter::FilterResult DistinctSetFilter::filterImpl(Chunk chunk, const
     const IColumn::Filter * mask = nullptr;
     if (lc_mask && !keep.empty())
     {
-        for (size_t i = 0; i < num_rows; ++i)
-            (*lc_mask)[i] &= keep[i];
+        for (size_t begin = 0; begin < num_rows; begin += CANCELLATION_POLL_ROWS)
+        {
+            if (pollCancellation(
+                    cancellation_flag,
+                    begin ? FailPoints::distinct_transform_pause : nullptr,
+                    "Cancelled while intersecting the LowCardinality mask"))
+                return {{}, 0};
+
+            const size_t end = std::min(begin + CANCELLATION_POLL_ROWS, static_cast<size_t>(num_rows));
+            for (size_t i = begin; i < end; ++i)
+                (*lc_mask)[i] &= keep[i];
+        }
         mask = &*lc_mask;
     }
     else if (lc_mask)

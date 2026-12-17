@@ -74,7 +74,8 @@ public:
     /// whole chunk can be skipped. Returns `std::nullopt` when the fast path does not apply (not a
     /// `LowCardinality` column, or the optimization has disabled itself).
     /// `cancellation_flag` is polled while scanning the dictionary indexes; when it flips, the partially
-    /// built mask is returned as-is, whose unset tail marks the unscanned rows as not-new.
+    /// built mask is returned as-is, whose unset tail marks the unscanned rows as not-new. Callers that
+    /// pass a flag must drop the chunk if the flag is set after this call instead of using the mask.
     std::optional<IColumn::Filter> buildMaskIfApplicable(
         const IColumn & column, size_t num_rows, const std::atomic<bool> * cancellation_flag = nullptr);
 

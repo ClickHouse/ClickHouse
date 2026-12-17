@@ -155,16 +155,6 @@ void DistinctTransform::deduplicate(Chunk & chunk)
     if (unlikely(!chunk.hasRows()))
         return;
 
-    /// A cancelled query must not start deduplicating another chunk: drop the chunk and stop the
-    /// input, letting the pipeline report the cancellation (this transform never throws for it).
-    if (isCancelled())
-    {
-        LOG_TEST(getLogger("DistinctTransform"), "Cancelled before processing a chunk");
-        chunk.clear();
-        stopReading();
-        return;
-    }
-
     /// Releasing the filter permanently switches subsequent chunks to pass-through.
     if (!distinct_set)
         return;
