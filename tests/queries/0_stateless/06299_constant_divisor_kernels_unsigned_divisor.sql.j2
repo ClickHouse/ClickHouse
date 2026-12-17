@@ -25,15 +25,15 @@ FROM (SELECT materialize(toInt64(arrayJoin([-9223372036854775808, -9223372036854
 -- A Nullable constant divisor.
 SELECT countIf(x32 % toNullable(7) != x32 % materialize(7)), countIf(isNull(x64 % CAST(NULL, 'Nullable(UInt8)'))) = count() FROM t_constant_divisor;
 
--- An array argument passes all its elements in one call, so 10000 elements cover several chunks of the `positiveModulo` loop.
+-- A non-constant array passes all its elements in one call, so 10000 elements cover several chunks of the `positiveModulo` loop.
 SELECT toTypeName(a), toTypeName(b),
     positiveModulo(a, 7) = arrayMap(x -> positiveModulo(x, materialize(7)), a),
     positiveModulo(a, 2147483648) = arrayMap(x -> positiveModulo(x, materialize(2147483648)), a),
     positiveModulo(b, 1000000000000) = arrayMap(x -> positiveModulo(x, materialize(1000000000000)), b),
     positiveModulo(b, 9223372036854775808) = arrayMap(x -> positiveModulo(x, materialize(9223372036854775808)), b)
 FROM (SELECT
-    arrayMap(x -> toInt32(bitShiftRight(reinterpretAsInt64(cityHash64(x)), x % 64)), range(10000)) AS a,
-    arrayMap(x -> bitShiftRight(reinterpretAsInt64(cityHash64(x)), x % 64), range(10000)) AS b);
+    materialize(arrayMap(x -> toInt32(bitShiftRight(reinterpretAsInt64(cityHash64(x)), x % 64)), range(10000))) AS a,
+    materialize(arrayMap(x -> bitShiftRight(reinterpretAsInt64(cityHash64(x)), x % 64), range(10000))) AS b);
 
 -- Division by zero is an error for a row, but not for an empty column, as in the loop over two columns.
 SELECT x32 % 0, x64 % toUInt64(0), intDiv(x32, 0), intDiv(x64, toUInt32(0)), positiveModulo(x64, 0), positiveModulo(u32, toUInt64(0)) FROM t_constant_divisor WHERE 0;
