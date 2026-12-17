@@ -478,6 +478,99 @@ TEST(PackedPartOffsetsTest, RepeatedValuesSpanningConsecutiveRange)
         EXPECT_EQ(offsets[i], values[i]) << "offset " << i;
 }
 
+static std::vector<UInt64> generateArithmeticValues(size_t count, UInt64 first, UInt64 step)
+{
+    std::vector<UInt64> values(count);
+    for (size_t i = 0; i < count; ++i)
+        values[i] = first + i * step;
+    return values;
+}
+
+// Inserts the values, finalizes the map and checks every value
+static void insertAndCheck(PackedPartOffsets & offsets, const std::vector<UInt64> & values)
+{
+    for (const auto & val : values)
+        offsets.insert(val);
+    offsets.flush();
+    offsets.clearTemporaryStorage();
+
+    for (size_t i = 0; i < values.size(); ++i)
+        ASSERT_EQ(offsets[i], values[i]) << "offset " << i;
+}
+
+// Memory of a map of consecutive values. Run pages allocate nothing besides the array of pages,
+// so a map takes exactly this memory if and only if all its pages are runs.
+static size_t getRunsMemory(size_t count)
+{
+    PackedPartOffsets offsets;
+    insertAndCheck(offsets, generateArithmeticValues(count, 0, 1));
+    return offsets.totalAllocatedMemory();
+}
+
+// Surviving rows of a part that no other part interleaves, in the mapping with dropped rows
+TEST(PackedPartOffsetsTest, StepTwoRun)
+{
+    PackedPartOffsets offsets;
+    offsets.allowRepeatedValues();
+
+    const size_t count = (3 * TEST_PAGE_SIZE) + 7;
+    insertAndCheck(offsets, generateArithmeticValues(count, 101, 2));
+    EXPECT_EQ(offsets.totalAllocatedMemory(), getRunsMemory(count));
+}
+
+// Dropped rows of a part in the mapping with dropped rows
+TEST(PackedPartOffsetsTest, StepZeroRun)
+{
+    PackedPartOffsets offsets;
+    offsets.allowRepeatedValues();
+
+    const size_t count = (2 * TEST_PAGE_SIZE) + 100;
+    insertAndCheck(offsets, std::vector<UInt64>(count, 42));
+    EXPECT_EQ(offsets.totalAllocatedMemory(), getRunsMemory(count));
+}
+
+// Rows of 16 parts merged row by row
+TEST(PackedPartOffsetsTest, StepKRun)
+{
+    PackedPartOffsets offsets;
+
+    const size_t count = (2 * TEST_PAGE_SIZE) + 3;
+    insertAndCheck(offsets, generateArithmeticValues(count, 3, 16));
+    EXPECT_EQ(offsets.totalAllocatedMemory(), getRunsMemory(count));
+}
+
+// A step-2 run with one value moved inside the page: the ends and the range are those of a run, the page is not
+TEST(PackedPartOffsetsTest, RunWithOneDeviatingValue)
+{
+    PackedPartOffsets offsets;
+
+    const size_t count = 2 * TEST_PAGE_SIZE;
+    auto values = generateArithmeticValues(count, 1, 2);
+    values[TEST_PAGE_SIZE + 500] += 1;
+
+    insertAndCheck(offsets, values);
+    EXPECT_GT(offsets.totalAllocatedMemory(), getRunsMemory(count));
+}
+
+// Pages whose values do not step by a constant are packed
+TEST(PackedPartOffsetsTest, NonArithmeticPagesArePacked)
+{
+    const std::vector<std::vector<UInt64>> cases = {
+        {0, 2, 5},          // range is not divisible by size() - 1
+        {2, 2, 2, 5},       // range is divisible, the values repeat
+        {2, 2, 4, 4, 6},    // range is divisible by the step of the repeats
+        {7, 7, 7, 8},       // a run of dropped rows followed by a surviving row
+    };
+
+    for (const auto & values : cases)
+    {
+        PackedPartOffsets offsets;
+        offsets.allowRepeatedValues();
+        insertAndCheck(offsets, values);
+        EXPECT_GT(offsets.totalAllocatedMemory(), getRunsMemory(values.size()));
+    }
+}
+
 // Inserts the values of one part's offset map and finalizes it
 static void insertAll(PackedPartOffsets & offsets, const std::vector<UInt64> & values)
 {
@@ -520,7 +613,7 @@ static std::vector<UInt32> stridedOffsets(size_t begin, size_t stride, size_t co
 }
 
 // The offset maps a merge builds for one part: consecutive runs, runs broken at a page boundary,
-// packed pages, and mixtures of them
+// runs with a larger step, packed pages, and mixtures of them
 static std::vector<std::pair<std::string, std::vector<UInt64>>> offsetMapLayouts()
 {
     auto consecutive = [](UInt64 first, size_t count)
@@ -568,6 +661,22 @@ static std::vector<std::pair<std::string, std::vector<UInt64>>> offsetMapLayouts
         std::vector<UInt64> values((3 * TEST_PAGE_SIZE) + 13);
         for (size_t i = 0; i < values.size(); ++i)
             values[i] = 2 + (i * 6);
+        layouts.emplace_back("every page a run with step 6", values);
+    }
+
+    // A single page that is a run, but not of consecutive values
+    {
+        std::vector<UInt64> values(700);
+        for (size_t i = 0; i < values.size(); ++i)
+            values[i] = 4 + (i * 3);
+        layouts.emplace_back("one partial page, a run with step 3", values);
+    }
+
+    // The part takes rows of the merged data at varying distances
+    {
+        std::vector<UInt64> values((3 * TEST_PAGE_SIZE) + 13);
+        for (size_t i = 0; i < values.size(); ++i)
+            values[i] = 2 + (i * 6) + (i % 3);
         layouts.emplace_back("every page packed", values);
     }
 
@@ -992,6 +1101,60 @@ TEST(MergedPartOffsetsWithDropsTest, ManyValues)
         for (UInt64 offset = 0; offset < rows_per_part; ++offset)
             if (is_dropped(part, offset))
                 EXPECT_EQ(merged_offsets.tryGetNewOffset(part, offset), std::nullopt);
+}
+
+TEST(MergedPartOffsetsWithDropsTest, RunPagesAcrossPageBoundaries)
+{
+    // Part 0 is merged before part 1, so no other part interleaves its rows. Its pages are:
+    // a run of survivors, survivors then dropped rows, a run of dropped rows, dropped then mixed rows, mixed rows.
+    constexpr UInt64 first_dropped = TEST_PAGE_SIZE + 300;
+    constexpr UInt64 first_mixed = first_dropped + (2 * TEST_PAGE_SIZE);
+    constexpr UInt64 part_0_rows = (4 * TEST_PAGE_SIZE) + 500;
+    constexpr UInt64 part_1_rows = 1000;
+    const auto is_dropped = [](UInt64 offset)
+    {
+        return offset >= first_dropped && (offset < first_mixed || offset % 2 == 0);
+    };
+
+    MergedPartOffsetsWithDrops merged_offsets(std::vector<UInt64>{part_0_rows, part_1_rows});
+
+    std::vector<UInt64> part_indices;
+    std::vector<UInt64> part_offsets;
+    for (UInt64 offset = 0; offset < part_0_rows; ++offset)
+    {
+        if (!is_dropped(offset))
+        {
+            part_indices.push_back(0);
+            part_offsets.push_back(offset);
+        }
+    }
+    for (UInt64 offset = 0; offset < part_1_rows; ++offset)
+    {
+        part_indices.push_back(1);
+        part_offsets.push_back(offset);
+    }
+
+    merged_offsets.insert(part_indices.data(), part_indices.data() + part_indices.size(), part_offsets.data());
+    merged_offsets.flush();
+
+    EXPECT_TRUE(merged_offsets.hasDroppedRows());
+    EXPECT_EQ(merged_offsets.size(), part_indices.size());
+
+    for (size_t i = 0; i < part_indices.size(); ++i)
+        EXPECT_EQ(merged_offsets.tryGetNewOffset(part_indices[i], part_offsets[i]), i);
+
+    for (UInt64 offset = 0; offset < part_0_rows; ++offset)
+        if (is_dropped(offset))
+            EXPECT_EQ(merged_offsets.tryGetNewOffset(0, offset), std::nullopt) << "offset " << offset;
+
+    EXPECT_FALSE(merged_offsets.areRowsDropped(0, 0, TEST_PAGE_SIZE - 1));
+    EXPECT_FALSE(merged_offsets.areRowsDropped(0, first_dropped - 1, first_dropped));
+    EXPECT_TRUE(merged_offsets.areRowsDropped(0, first_dropped, first_mixed - 1));
+    EXPECT_TRUE(merged_offsets.areRowsDropped(0, 2 * TEST_PAGE_SIZE, (3 * TEST_PAGE_SIZE) - 1));
+    // The first mixed row is dropped and the second survives
+    EXPECT_TRUE(merged_offsets.areRowsDropped(0, first_dropped, first_mixed));
+    EXPECT_FALSE(merged_offsets.areRowsDropped(0, first_dropped, first_mixed + 1));
+    EXPECT_FALSE(merged_offsets.areRowsDropped(1, 0, part_1_rows - 1));
 }
 
 TEST(MergedPartOffsetsWithDropsTest, BatchBoundaries)

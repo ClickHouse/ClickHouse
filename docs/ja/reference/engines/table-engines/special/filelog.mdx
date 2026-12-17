@@ -49,6 +49,7 @@ CREATE TABLE [IF NOT EXISTS] [db.]table_name [ON CLUSTER cluster]
 * `poll_directory_watch_events_backoff_max` - テーブルのストリーミングタスクの最大スリープ値。macOS では、ディレクトリを監視するスレッドの最大スリープ値でもあります。デフォルト: `32000`。
 * `poll_directory_watch_events_backoff_factor` - バックオフの進み方。デフォルトは指数関数的です。デフォルト: `2`。
 * `handle_error_mode` — FileLog エンジン のエラー処理方法。設定可能な値: default (レコードのパースに失敗した場合、直接の `SELECT` では例外がスローされます。テーブルが materialized view にストリーミングしている間は、そのレコードはスキップされ、エラーはサーバーログに書き込まれます) 、stream (例外メッセージと生のレコードが仮想カラム `_error` および `_raw_record` に保存されます) 。
+* `format_csv_delimiter` などのフォーマット設定も、`SETTINGS` 句で指定できます。
 
 ## 説明 {#description}
 

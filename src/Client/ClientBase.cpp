@@ -3,6 +3,7 @@
 #include "config.h"
 
 #include <Client/ClientBase.h>
+#include <Client/Autocomplete.h>
 #include <Client/ClientBaseHelpers.h>
 #include <Client/ClientSlashCommands.h>
 #include <Client/InternalTextLogs.h>
@@ -56,6 +57,7 @@
 #include <Parsers/Lexer.h>
 #include <Parsers/parseQuery.h>
 #include <Parsers/ParserQuery.h>
+#include <Parsers/hideSecretsInUnparsedQuery.h>
 #include <Parsers/ASTFromJSON.h>
 #include <Parsers/IAST.h>
 #include <Parsers/ASTInsertQuery.h>
@@ -1442,6 +1444,7 @@ try
         {
             format_settings.pretty.squash_consecutive_ms = 0;
             format_settings.pretty.squash_max_wait_ms = 0;
+            format_settings.pretty.max_rows = std::numeric_limits<UInt64>::max();
         }
 
         if (!non_empty_appended_file.empty()
@@ -3937,6 +3940,27 @@ void ClientBase::processParsedSingleQuery(
     if (is_interactive && ai_query_context && !have_error)
         ai_query_context->finishQuery(progress_indication.elapsedSeconds(), cancelled);
 #endif
+
+    /// The predictive autocomplete model learns the queries of the session one by one as they
+    /// finish, the way the next session will find them in `system.user_query_log`: only what ran
+    /// as a query (not the commands of the client), every query of a multi-statement input
+    /// separately, and not the queries that the AI agent ran. Only ClickHouse SQL is learned: the
+    /// model tokenizes the queries with the ClickHouse SQL `Lexer`, which does not recognize the
+    /// tokens of other dialects (e.g. it takes a double-quoted string of `kusto` for a quoted
+    /// identifier), so the model would predict what is not ClickHouse SQL. A query with a secret
+    /// (a password, a key of a storage) is not learned: the model predicts the literals with their
+    /// values, and a secret must not be drawn on the screen as a hint.
+    bool learn_query = autocomplete && !have_error && !cancelled
+        && client_context->getSettingsRef()[Setting::dialect] == Dialect::clickhouse
+        && !parsed_query->hasSecretParts();
+#if USE_CLIENT_AI
+    learn_query = learn_query && !ai_running_query;
+#endif
+    if (learn_query)
+    {
+        /// Without the data of an `INSERT` that follows the query text: it is not SQL.
+        autocomplete->addQuery(String(Autocomplete::withoutInsertData(query_, *parsed_query)));
+    }
 }
 
 
@@ -6637,13 +6661,13 @@ void ClientBase::sanitizeErrorOfUnconfirmedAIQuery()
 namespace
 {
 
-/// Hide the secret parts of a query that was not parsed, for the context of the AI agent. They
-/// cannot be found the way `formatForLogging` finds them (the credentials of an external engine or
-/// of a user, a presigned URL), but they are written as string literals, so every string literal is
-/// hidden, and everything after a literal that is not closed. The structure of the query, where
-/// the syntax error is, survives.
+/// The secret parts of a query that was not parsed are hidden for the context of the AI agent by
+/// `hideSecretsInUnparsedQuery`. They cannot be found the way `formatForLogging` finds them (the
+/// credentials of an external engine or of a user, a presigned URL), but they are written as string
+/// literals, so every string literal is hidden. The structure of the query, where the syntax error
+/// is, survives.
 ///
-/// What is not a string literal is kept, and this is a deliberate limit rather than a guarantee:
+/// What is not a string literal is mostly kept, and this is a deliberate limit rather than a guarantee:
 /// a few engines (`MySQL`, ...) also accept a credential written as a name, bare or quoted, and
 /// such a name stays in the text. Without a parsed query a name cannot be told from a mistyped
 /// keyword (`ELECT`), so hiding every name hides the syntax error as well - the very thing the
@@ -6651,38 +6675,7 @@ namespace
 ///
 /// Other dialects quote their string literals with double quotes
 /// (KQL, PromQL, the JSON of `clickhouse_json`) or with backticks (LogsQL), which are names in SQL,
-/// so `hide_quoted_identifiers` hides those as well - see `dialectCanQuoteStringsAsNames`.
-String hideStringLiteralsOfUnparsedQuery(std::string_view query, bool hide_quoted_identifiers, bool & hidden_parts)
-{
-    hidden_parts = false;
-    String masked_query;
-    Lexer lexer(query.data(), query.data() + query.size());
-    for (Token token = lexer.nextToken(); !token.isEnd(); token = lexer.nextToken())
-    {
-        if (token.isError())
-        {
-            masked_query += "[HIDDEN]";
-            hidden_parts = true;
-            break;
-        }
-
-        if (token.type == TokenType::StringLiteral || token.type == TokenType::HereDoc)
-        {
-            masked_query += "'[HIDDEN]'";
-            hidden_parts = true;
-        }
-        else if (hide_quoted_identifiers && token.type == TokenType::QuotedIdentifier)
-        {
-            masked_query += *token.begin;
-            masked_query += "[HIDDEN]";
-            masked_query += *token.begin;
-            hidden_parts = true;
-        }
-        else
-            masked_query.append(token.begin, token.end);
-    }
-    return masked_query;
-}
+/// so those are hidden as well for them.
 
 /// Whether a token that the SQL lexer takes for a quoted name can be a string literal in the
 /// dialect. Only the SQL dialects - `clickhouse` and `trino` - quote names and only names with
@@ -6703,7 +6696,7 @@ void ClientBase::recordParseErrorForAIContext(std::string_view query, const Stri
     /// The query is in the dialect of the session, which is not necessarily SQL.
     const bool hide_quoted_identifiers = dialectCanQuoteStringsAsNames(client_context->getSettingsRef()[Setting::dialect]);
     bool hidden_parts = false;
-    const String masked_query = hideStringLiteralsOfUnparsedQuery(query, hide_quoted_identifiers, hidden_parts);
+    const String masked_query = hideSecretsInUnparsedQuery(query, hide_quoted_identifiers, &hidden_parts);
 
     /// The message of a parse error quotes the text around the position of the error, literals
     /// included, so it is not recorded when any were hidden. Otherwise it is formatted for the
@@ -6729,7 +6722,7 @@ void ClientBase::recordUnparsedErrorForAIContext(std::string_view input, const E
     /// double quotes.
     const bool hide_quoted_identifiers = dialectCanQuoteStringsAsNames(client_context->getSettingsRef()[Setting::dialect]);
     bool hidden_parts = false;
-    const String masked_input = hideStringLiteralsOfUnparsedQuery(input, hide_quoted_identifiers, hidden_parts);
+    const String masked_input = hideSecretsInUnparsedQuery(input, hide_quoted_identifiers, &hidden_parts);
 
     /// The message of the error can quote the input (a parse error quotes the text around its
     /// position), so it is not recorded when anything was hidden: the model gets the code of the
@@ -7795,6 +7788,7 @@ void ClientBase::addCommonOptions(OptionsDescription & options_description)
 
         ("highlight,hilite", po::value<bool>()->default_value(true), "Toggle syntax highlighting of the command prompt and the echoed queries (can also use --hilite)")
         ("hints", po::value<bool>()->default_value(true), "Show as-you-type autocompletion hints (ghost text) in interactive mode; navigate with Up/Down or Ctrl-Up/Ctrl-Down. Accept the inline hint with Tab or Right; Enter accepts a hint only after one is explicitly selected, otherwise it runs the query. Requires --highlight (hints need color). The suggestion hints also need the suggestions, so --disable_suggestion turns those off, while the client's /-commands are a static list and stay hinted. Disable with --hints 0.")
+        ("autocomplete_model", po::value<bool>()->default_value(true), "Predict the next tokens (words, punctuation, literals with their values) from a Markov model seeded from your recent query history (from system.user_query_log, which requires no grants) and updated with the queries you enter this session. The queries with secrets are not learned. The predictions are offered as higher-priority completions, and as inline hints when --hints and --highlight are enabled. It is a part of the suggestions, so --disable_suggestion turns it off as well. Disable with --autocomplete_model 0.")
 
         ("ignore-error", "Do not stop processing after an error occurred")
         ("stacktrace", "Print stack traces of exceptions")
@@ -7962,6 +7956,8 @@ void ClientBase::addOptionsToTheClientConfiguration(const CommandLineOptions & o
         getClientConfiguration().setBool("highlight", options["highlight"].as<bool>());
     if (options.contains("hints") && !options["hints"].defaulted())
         getClientConfiguration().setBool("hints", options["hints"].as<bool>());
+    if (options.contains("autocomplete_model") && !options["autocomplete_model"].defaulted())
+        getClientConfiguration().setBool("autocomplete_model", options["autocomplete_model"].as<bool>());
     if (options.contains("history_file"))
     {
         if (isEmbeeddedClient())
@@ -8179,6 +8175,14 @@ void ClientBase::runInteractive()
     LineReader::Patterns query_delimiters = {";", "\\G", "\\G;"};
     char word_break_characters[] = " \t\v\f\a\b\r\n`~!@#$%^&*()-=+[{]}\\|;:'\",<.>/?";
 
+    /// The predictive autocomplete model (see below) does not outlive the interactive session. Its
+    /// background loader runs a query, in `clickhouse-local` in the context of the application
+    /// itself, and the application shuts that context down when the session is over: a loader that
+    /// is still running then would use databases that are being destroyed (the suggestions are
+    /// destroyed before that as well, see `LocalServer::cleanup`). The guard is declared before the
+    /// line reader, which holds a pointer to the model, so the model is destroyed after it.
+    SCOPE_EXIT({ autocomplete.reset(); });
+
     std::unique_ptr<LineReader> lr;
 
     LineReader::Highlighter highlight_callback{};
@@ -8228,6 +8232,50 @@ void ClientBase::runInteractive()
         actual_history_file_path = pathToGenericString(history_file);
     }
 
+    /// Set up the predictive autocomplete model. It is on by default and is turned off with
+    /// `--autocomplete_model 0`; it is constructed only when enabled, so the disabled paths pay no
+    /// cost. It feeds the completion machinery, so `--disable_suggestion` turns it off too; it does
+    /// not need color: without highlighting the predictions still enrich Tab completion, only the
+    /// ghost-text hints (gated by `enable_hints` below) are unavailable.
+    autocomplete.reset();
+    if (getClientConfiguration().getBool("autocomplete_model", true)
+        && !getClientConfiguration().getBool("disable_suggestion", false))
+    {
+        autocomplete = std::make_unique<Autocomplete>();
+        /// Seed the model from the user's own records of the query log (`system.user_query_log`).
+        if (isEmbeeddedClient())
+        {
+            /// Like the suggestions above: the session of the embedded client was authenticated
+            /// externally, and a `LocalConnection` created from a bare context would read the
+            /// history of the `default` user instead of the history of this one. So the history is
+            /// read through the main connection, synchronously - it is idle at this point - and
+            /// with the same resynchronization discipline, because `load` reports failures rather
+            /// than propagating them.
+            if (connection_needs_resynchronization)
+                resynchronizeConnectionAfterError();
+            connection_needs_resynchronization = true;
+            autocomplete->load(*connection, connection_parameters.timeouts, client_context->getClientInfo(), client_context->getSettingsRef(), error_stream);
+            if (autocomplete->lastExchangeEndedInSync())
+                connection_needs_resynchronization = false;
+        }
+        else if (client_context->getApplicationType() == Context::ApplicationType::CLIENT)
+        {
+            /// A server that is older than `system.user_query_log` is not asked for the history:
+            /// the model starts empty and learns from this session.
+            if (server_revision >= Autocomplete::MIN_SERVER_REVISION)
+                autocomplete->load<Connection>(client_context, connection_parameters);
+            else
+                autocomplete->startWithoutHistory();
+        }
+        /// `clickhouse-local` reads its own context: usually there is no query log there and the
+        /// seeding quietly yields an empty model that then learns from this session, but a
+        /// `clickhouse-local` with a persisted path and a configured query log genuinely seeds
+        /// from it.
+        else if (client_context->getApplicationType() == Context::ApplicationType::LOCAL
+            || client_context->getApplicationType() == Context::ApplicationType::SERVER)
+            autocomplete->load<LocalConnection>(client_context, connection_parameters);
+    }
+
     /// The command that chooses the AI provider is suggested where none was chosen for the client
     /// yet: neither in its configuration nor with `? login` of an earlier session. A credential
     /// of the environment is not such a choice - it is there for every program.
@@ -8244,6 +8292,7 @@ void ClientBase::runInteractive()
     auto options = LineReader::Options
     {
         .suggest = *suggest,
+        .autocomplete = autocomplete.get(),
         .history_file_path = actual_history_file_path,
         .history_max_entries = history_max_entries,
         .multiline = getClientConfiguration().has("multiline"),
@@ -8478,6 +8527,20 @@ void ClientBase::runInteractive()
             connection_needs_resynchronization = true;
             suggest->load(*connection, connection_parameters.timeouts, getClientConfiguration().getInt("suggestion_limit", 10000), client_context->getClientInfo(), client_context->getSettingsRef(), error_stream);
             if (suggest->lastExchangeEndedInSync())
+                connection_needs_resynchronization = false;
+        }
+
+        if (autocomplete && autocomplete->getLastError() == ErrorCodes::USER_SESSION_LIMIT_EXCEEDED)
+        {
+            /// Likewise for the predictive autocomplete model: if its separate connection failed to
+            /// open a new session, seed it from the query history through the main session. It is
+            /// the same kind of exchange on the shared connection as the one of the suggestions
+            /// above, so it follows the same resynchronization discipline.
+            if (connection_needs_resynchronization)
+                resynchronizeConnectionAfterError();
+            connection_needs_resynchronization = true;
+            autocomplete->load(*connection, connection_parameters.timeouts, client_context->getClientInfo(), client_context->getSettingsRef(), error_stream);
+            if (autocomplete->lastExchangeEndedInSync())
                 connection_needs_resynchronization = false;
         }
 

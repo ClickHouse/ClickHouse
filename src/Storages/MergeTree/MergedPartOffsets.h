@@ -47,15 +47,17 @@ class PackedPartOffsets
 {
 private:
     /// Represents a compressed page of monotonically increasing _part_offset values.
-    /// Uses Frame-of-Reference encoding: stores the minimum value and differences from it.
-    /// Each difference is stored using a fixed number of bits determined by the range of values.
+    /// A run page holds min_val + i * step and packs nothing. Other pages use Frame-of-Reference encoding:
+    /// they store the minimum value and the differences from it, each in a fixed number of bits
+    /// determined by the range of values.
     struct Page
     {
     public:
-        /// Page of consecutive values: min_val and num_vals describe it fully, nothing is packed
-        Page(UInt64 min_val_, size_t num_vals_)
+        /// Run page: min_val, step and num_vals describe it fully, nothing is packed
+        Page(UInt64 min_val_, UInt64 step_, size_t num_vals_)
             : num_vals(num_vals_)
             , min_val(min_val_)
+            , step(step_)
             , bits_per_val(0)
             , compressed_data(nullptr)
         {
@@ -67,6 +69,7 @@ private:
         Page(const PODArray<UInt64> & vals, size_t bits_per_val_, UInt64 * compressed_data_)
             : num_vals(vals.size())
             , min_val(vals.front())
+            , step(0)
             , bits_per_val(bits_per_val_)
             , compressed_data(compressed_data_)
         {
@@ -107,9 +110,9 @@ private:
         {
             chassert(i < num_vals);
 
-            // Nothing is packed for a run of consecutive values, and min_val is also the first value of a packed page
+            // Nothing is packed for a run page, and min_val is also the first value of a packed page, whose step is 0
             if (bits_per_val == 0 || i == 0)
-                return min_val + i;
+                return min_val + i * step;
 
             // Calculate bit position and decode compressed value
             size_t bits = (i - 1) * bits_per_val;
@@ -127,6 +130,7 @@ private:
 
         size_t num_vals;
         UInt64 min_val;
+        UInt64 step;
         size_t bits_per_val;
         UInt64 * compressed_data;
     };
@@ -168,31 +172,43 @@ public:
         if (current_page_values.empty())
             return;
 
-        UInt64 range = current_page_values.back() - current_page_values.front();
+        const size_t num_page_values = current_page_values.size();
+        const UInt64 first_value = current_page_values.front();
+        const UInt64 range = current_page_values.back() - first_value;
 
-        /// A merge that does not interleave this part's rows - parts covering disjoint ranges of the sorting
-        /// key, or a table without one - inserts consecutive runs, which span exactly size() - 1.
-        /// With repeated values such a span is a consecutive run only if no value repeats.
-        if (range == current_page_values.size() - 1
-            && (!allow_repeated_values
-                || std::adjacent_find(current_page_values.begin(), current_page_values.end()) == current_page_values.end()))
+        /// A merge that does not interleave this part's rows - parts covering disjoint ranges of the sorting key,
+        /// or a table without one - inserts runs with step 1. Its surviving and dropped rows in
+        /// MergedPartOffsetsWithDrops give steps 2 and 0, and parts merged row by row give the number of parts.
+        if (num_page_values == 1 || range % (num_page_values - 1) == 0)
         {
-            /// Only the last page can be incomplete, so pages.size() * PACKED_PAGE_SIZE values precede this one.
-            if (!pages.empty() && current_page_values.front() != pages.front().min_val + (pages.size() * PACKED_PAGE_SIZE))
-                is_contiguous = false;
+            const UInt64 step = num_page_values == 1 ? 0 : range / (num_page_values - 1);
+            UInt64 expected_value = first_value;
+            bool is_run = true;
+            for (UInt64 value : current_page_values)
+            {
+                is_run &= value == expected_value;
+                expected_value += step;
+            }
 
-            pages.emplace_back(current_page_values.front(), current_page_values.size());
-            current_page_values.clear();
-            return;
+            if (is_run)
+            {
+                /// Only the last page can be incomplete, so pages.size() * PACKED_PAGE_SIZE values precede this one.
+                if ((step != 1 && num_page_values != 1)
+                    || (!pages.empty() && first_value != pages.front().min_val + (pages.size() * PACKED_PAGE_SIZE)))
+                    is_contiguous = false;
+
+                pages.emplace_back(first_value, step, num_page_values);
+                current_page_values.clear();
+                return;
+            }
         }
 
         is_contiguous = false;
 
-        /// A page that repeats a single value is packed with one (zero) bit per value,
-        /// because a page with no bits per value is a run of consecutive values.
-        size_t bits_per_val = range == 0 ? 1 : 64 - getLeadingZeroBits(range);
-        chassert(bits_per_val >= 1);
-        size_t num_uint64 = (((current_page_values.size() - 1) * bits_per_val) + 63) / 64;
+        /// A page that repeats a single value is a run with step 0, so the range of a packed page is not 0.
+        chassert(range > 0);
+        size_t bits_per_val = 64 - getLeadingZeroBits(range);
+        size_t num_uint64 = (((num_page_values - 1) * bits_per_val) + 63) / 64;
         chassert(num_uint64 >= 1);
 
         pages.emplace_back(
@@ -246,7 +262,7 @@ public:
             const UInt32 page_begin = static_cast<UInt32>(page_pos << PACKED_PAGE_SIZE_DEGREE);
 
             /// An offset below the page wraps around and ends the run like an offset beyond it.
-            if (page.bits_per_val == 0)
+            if (page.bits_per_val == 0 && page.step == 1)
             {
                 const UInt32 delta = common::subIgnoreOverflow(static_cast<UInt32>(page.min_val), page_begin);
                 for (; i < offsets.size() && common::subIgnoreOverflow(offsets[i], page_begin) < PACKED_PAGE_SIZE; ++i)
@@ -406,6 +422,8 @@ public:
 ///   dropped row                     -> (m + 1) << 1, where m is the new offset of the part's
 ///                                      previous surviving row (or -1 if there is none yet)
 /// Values stay non-decreasing per part, which keeps the frame-of-reference pages compact.
+/// A page of a part's surviving rows that no other part interleaves is a run with step 2,
+/// and a page of dropped rows is a run with step 0, so neither is packed.
 class MergedPartOffsetsWithDrops final : public IMergedPartOffsets
 {
 public:
