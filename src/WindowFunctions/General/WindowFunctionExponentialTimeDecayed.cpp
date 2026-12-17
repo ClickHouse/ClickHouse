@@ -32,6 +32,7 @@ struct DecayedSumState
     Int64 covered_end = 0;
     Float64 previous_sum = 0;
     Float64 previous_time = 0;
+    Int64 previous_nonzero = 0;
 };
 
 struct DecayedAvgState
@@ -123,23 +124,41 @@ public:
                 if (incremental)
                 {
                     previous_decay = std::exp((state.previous_time - back_time) / decay_length);
-                    /// A previous total of 0 can be a nonzero total rounded to 0, so an infinite decay cannot rescale it.
-                    incremental = state.previous_sum != 0 || !std::isinf(previous_decay);
+                    /// A previous total of 0 over a nonzero value can be a nonzero total rounded to 0, so an infinite decay cannot rescale it.
+                    incremental = state.previous_sum != 0 || state.previous_nonzero == 0 || !std::isinf(previous_decay);
                 }
+                Int64 nonzero = 0;
                 if (incremental)
                 {
+                    nonzero = state.previous_nonzero;
                     for (Int64 row = state.covered_start; row < start; ++row)
-                        sum -= applyDecay(argumentAt(arguments, ARGUMENT_VALUE, row), std::exp((argumentAt(arguments, ARGUMENT_TIME, row) - back_time) / decay_length));
+                    {
+                        const Float64 value = argumentAt(arguments, ARGUMENT_VALUE, row);
+                        if (value != 0)
+                            --nonzero;
+                        sum -= applyDecay(value, std::exp((argumentAt(arguments, ARGUMENT_TIME, row) - back_time) / decay_length));
+                    }
                     sum += applyDecay(state.previous_sum, previous_decay);
                     for (Int64 row = state.covered_end; row < end; ++row)
-                        sum += applyDecay(argumentAt(arguments, ARGUMENT_VALUE, row), std::exp((argumentAt(arguments, ARGUMENT_TIME, row) - back_time) / decay_length));
+                    {
+                        const Float64 value = argumentAt(arguments, ARGUMENT_VALUE, row);
+                        if (value != 0)
+                            ++nonzero;
+                        sum += applyDecay(value, std::exp((argumentAt(arguments, ARGUMENT_TIME, row) - back_time) / decay_length));
+                    }
                 }
                 else
                 {
                     for (Int64 row = start; row < end; ++row)
-                        sum += applyDecay(argumentAt(arguments, ARGUMENT_VALUE, row), std::exp((argumentAt(arguments, ARGUMENT_TIME, row) - back_time) / decay_length));
+                    {
+                        const Float64 value = argumentAt(arguments, ARGUMENT_VALUE, row);
+                        if (value != 0)
+                            ++nonzero;
+                        sum += applyDecay(value, std::exp((argumentAt(arguments, ARGUMENT_TIME, row) - back_time) / decay_length));
+                    }
                 }
                 state.previous_sum = sum;
+                state.previous_nonzero = nonzero;
                 state.previous_time = back_time;
             }
             state.covered_start = start;

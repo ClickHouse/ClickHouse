@@ -47,3 +47,14 @@ ORDER BY t;
 SELECT id, t, v, exponentialTimeDecayedSum(10)(v, t) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) AS s
 FROM VALUES('id UInt32, t Float64, v Float64', (1, 10000, 0), (2, 10000, 0), (3, 0, 2))
 ORDER BY id;
+
+-- A sliding frame with a nonzero total: row 3 subtracts the zero value of row 1 with the weight exp(999.9).
+SELECT id, round(exponentialTimeDecayedSum(10)(v, t) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND CURRENT ROW), 6) AS s
+FROM VALUES('id UInt32, t Float64, v Float64', (1, 10000, 0), (2, 0, 5), (3, 1, 2))
+ORDER BY id;
+
+-- Several rows enter the frame at once: row id 5 adds ids 5 and 6, and id 5 has the weight exp(1000).
+SELECT id, exponentialTimeDecayedSum(10)(v, t) OVER w AS s, exponentialTimeDecayedAvg(10)(v, t) OVER w AS a
+FROM VALUES('id UInt32, t Float64, v Float64', (1, 0, 1), (5, 10000, 0), (6, 0, 3))
+WINDOW w AS (ORDER BY id RANGE BETWEEN UNBOUNDED PRECEDING AND 2 FOLLOWING)
+ORDER BY id;
