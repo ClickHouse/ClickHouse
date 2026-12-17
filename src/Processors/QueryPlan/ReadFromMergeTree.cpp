@@ -425,6 +425,7 @@ namespace DB
 namespace Setting
 {
     extern const SettingsBool allow_asynchronous_read_from_io_pool_for_merge_tree;
+    extern const SettingsBool parallel_replicas_plan_based;
     extern const SettingsUInt64 read_in_order_max_bytes_to_prefetch;
     extern const SettingsBool read_in_order_use_buffering;
     extern const SettingsBool allow_calculating_subcolumns_sizes_for_merge_tree_reading;
@@ -4091,6 +4092,13 @@ void ReadFromMergeTree::buildOffsetAndSkipIndexConditions(
     indexes.skip_indexes = std::move(skip_indexes);
 }
 
+/// The filters of the read build their `IN (subquery)` sets in place, which consumes the plan of the subquery, so a
+/// plan-based parallel replicas fragment can ship such a set only as its values (see `FutureSetFromSubquery::markShippedAsValues`).
+static bool keepSetElementsForParallelReplicas(const ContextPtr & context)
+{
+    return context->getSettingsRef()[Setting::parallel_replicas_plan_based] && context->canUseParallelReplicasOnInitiator();
+}
+
 void ReadFromMergeTree::buildIndexes(
     std::optional<ReadFromMergeTree::Indexes> & indexes,
     const ActionsDAG * filter_actions_dag_,
@@ -4113,7 +4121,8 @@ void ReadFromMergeTree::buildIndexes(
     buildPartitionPruningIndexes(*indexes, filter.dag, data, query_context, metadata_snapshot, skip_partition_pruning_);
 
     indexes->part_values
-        = MergeTreeDataSelectExecutor::filterPartsByVirtualColumns(metadata_snapshot, data, parts, filter.dag->predicate, query_context);
+        = MergeTreeDataSelectExecutor::filterPartsByVirtualColumns(
+            metadata_snapshot, data, parts, filter.dag->predicate, query_context, keepSetElementsForParallelReplicas(query_context));
 
     buildOffsetAndSkipIndexConditions(
         *indexes, filter, metadata_snapshot, *data.getSettings(), vector_search_parameters, top_k_filter_info, query_context,
@@ -4360,9 +4369,9 @@ void ReadFromMergeTree::applyFilters(ActionDAGNodes added_filter_nodes)
         /// the set-building pipeline before the set is ready.
         /// Building sets synchronously here eliminates this race condition entirely.
         if (query_info.prewhere_info)
-            VirtualColumnUtils::buildSetsForDAG(query_info.prewhere_info->prewhere_actions, context, /*keep_values_for_parallel_replicas=*/ true);
+            VirtualColumnUtils::buildSetsForDAG(query_info.prewhere_info->prewhere_actions, context, keepSetElementsForParallelReplicas(context));
         if (query_info.row_level_filter)
-            VirtualColumnUtils::buildSetsForDAG(query_info.row_level_filter->actions, context, /*keep_values_for_parallel_replicas=*/ true);
+            VirtualColumnUtils::buildSetsForDAG(query_info.row_level_filter->actions, context, keepSetElementsForParallelReplicas(context));
     }
 }
 

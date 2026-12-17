@@ -887,7 +887,8 @@ std::optional<std::unordered_set<String>> MergeTreeDataSelectExecutor::filterPar
     const MergeTreeData & data,
     const RangesInDataParts & parts,
     const ActionsDAG::Node * predicate,
-    ContextPtr context)
+    ContextPtr context,
+    bool keep_set_elements)
 {
     if (!predicate)
         return {};
@@ -936,7 +937,7 @@ std::optional<std::unordered_set<String>> MergeTreeDataSelectExecutor::filterPar
         return {};
 
     VirtualColumnUtils::filterBlockWithExpression(
-        VirtualColumnUtils::buildFilterExpression(std::move(*dag), context, /*keep_values_for_parallel_replicas=*/ true), virtual_columns_block);
+        VirtualColumnUtils::buildFilterExpression(std::move(*dag), context, keep_set_elements), virtual_columns_block);
     auto result = VirtualColumnUtils::extractSingleValueFromBlock<String>(virtual_columns_block, "_part");
 
     auto elapsed_us = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start_time).count();

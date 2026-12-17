@@ -248,12 +248,14 @@ public:
     /// If possible, filter using expression on virtual columns.
     /// Example: SELECT count() FROM table WHERE _part = 'part_name'
     /// If expression found, return a set with allowed part names (std::nullopt otherwise).
+    /// `keep_set_elements`: a set from a subquery in the predicate keeps its elements, see `VirtualColumnUtils::buildSetsForDAG`.
     static std::optional<std::unordered_set<String>> filterPartsByVirtualColumns(
         const StorageMetadataPtr & metadata_snapshot,
         const MergeTreeData & data,
         const RangesInDataParts & parts,
         const ActionsDAG::Node * predicate,
-        ContextPtr context);
+        ContextPtr context,
+        bool keep_set_elements = false);
 
     /// Loading statistics costs a few reads per data part, so they pay off only for a read of at least
     /// `min_marks_per_part` marks for each part whose statistics are not in memory yet.

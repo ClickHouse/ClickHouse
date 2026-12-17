@@ -233,9 +233,8 @@ public:
     /// it. The following `build` call must skip the cache: a cached set has no values.
     void prepareForDistributedPlan(const ContextPtr & context);
 
-    /// `keep_values_for_parallel_replicas`: the set filters a `MergeTree` read, which plan-based parallel replicas can ship
-    /// with the set as its values only, as this build consumes the plan of the subquery.
-    void buildSetInplace(const ContextPtr & context, bool keep_values_for_parallel_replicas = false);
+    /// `keep_elements`: the caller needs the values of the set after it is built, see `Set::fillSetElements`.
+    void buildSetInplace(const ContextPtr & context, bool keep_elements = false);
 
     [[nodiscard]] const QueryTreeNodePtr & getQueryTree() const { return query_tree; }
     QueryTreeNodePtr detachQueryTree() { return std::move(query_tree); }

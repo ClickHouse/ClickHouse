@@ -69,7 +69,6 @@ namespace Setting
     extern const SettingsUInt64 max_bytes_to_transfer;
     extern const SettingsUInt64 interactive_delay;
     extern const SettingsBool make_distributed_plan;
-    extern const SettingsBool parallel_replicas_plan_based;
     extern const SettingsUInt64 max_rows_to_transfer;
     extern const SettingsOverflowMode transfer_overflow_mode;
     extern const SettingsBool use_index_for_in_with_subqueries;
@@ -445,7 +444,7 @@ void FutureSetFromSubquery::prepareForDistributedPlan(const ContextPtr & context
         convertSetSourceForDistributedPlan(*source, context);
 }
 
-void FutureSetFromSubquery::buildSetInplace(const ContextPtr & context, bool keep_values_for_parallel_replicas)
+void FutureSetFromSubquery::buildSetInplace(const ContextPtr & context, bool keep_elements)
 {
     if (external_table_set)
         external_table_set->buildSetInplace(context);
@@ -464,13 +463,10 @@ void FutureSetFromSubquery::buildSetInplace(const ContextPtr & context, bool kee
         prepareForDistributedPlan(context);
         prepared_sets_cache = nullptr;
     }
-    else if (keep_values_for_parallel_replicas && settings[Setting::parallel_replicas_plan_based]
-             && context->canUseParallelReplicasOnInitiator() && !set_and_key->set->isCreated()
-             && !set_and_key->set->hasExplicitSetElements())
+    else if (keep_elements && !set_and_key->set->isCreated() && !set_and_key->set->hasExplicitSetElements())
     {
-        /// This build consumes the plan of the subquery, so a plan-based parallel replicas fragment can ship the set only
-        /// as its values (see `FutureSetFromSubquery::markShippedAsValues`): keep them. A cached set has no values.
-        /// Unlike `prepareForDistributedPlan`, spilling stays allowed: a spilled set drops its values, and the read stays local.
+        /// A cached set has no elements. Unlike `prepareForDistributedPlan`, spilling stays allowed: a spilled set drops its
+        /// elements, and the caller has to do without them.
         set_and_key->set->fillSetElements();
         prepared_sets_cache = nullptr;
     }

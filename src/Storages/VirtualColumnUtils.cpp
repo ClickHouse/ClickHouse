@@ -71,7 +71,7 @@ namespace ErrorCodes
 namespace VirtualColumnUtils
 {
 
-static bool buildSetsForDagImpl(const ActionsDAG & dag, const ContextPtr & context, bool ordered, bool keep_values_for_parallel_replicas = false)
+static bool buildSetsForDagImpl(const ActionsDAG & dag, const ContextPtr & context, bool ordered, bool keep_set_elements = false)
 {
     bool all_sets_are_ready = true;
 
@@ -90,7 +90,7 @@ static bool buildSetsForDagImpl(const ActionsDAG & dag, const ContextPtr & conte
                         if (ordered)
                             set_from_subquery->buildOrderedSetInplace(context);
                         else
-                            set_from_subquery->buildSetInplace(context, keep_values_for_parallel_replicas);
+                            set_from_subquery->buildSetInplace(context, keep_set_elements);
                     }
 
                     /// The set can stay unbuilt: an in-place build is a no-op once the subquery plan has been
@@ -106,9 +106,9 @@ static bool buildSetsForDagImpl(const ActionsDAG & dag, const ContextPtr & conte
     return all_sets_are_ready;
 }
 
-bool buildSetsForDAG(const ActionsDAG & dag, const ContextPtr & context, bool keep_values_for_parallel_replicas)
+bool buildSetsForDAG(const ActionsDAG & dag, const ContextPtr & context, bool keep_set_elements)
 {
-    return buildSetsForDagImpl(dag, context, /* ordered = */ false, keep_values_for_parallel_replicas);
+    return buildSetsForDagImpl(dag, context, /* ordered = */ false, keep_set_elements);
 }
 
 void buildSetsForDAGExcludingGlobalIn(const ActionsDAG & dag, const ContextPtr & context)
@@ -172,9 +172,9 @@ void buildSetsForDAGKeepingElements(const ActionsDAG & dag, const ContextPtr & c
     buildSetsForDagImpl(dag, context, /* ordered = */ false);
 }
 
-ExpressionActionsPtr buildFilterExpression(ActionsDAG dag, ContextPtr context, bool keep_values_for_parallel_replicas)
+ExpressionActionsPtr buildFilterExpression(ActionsDAG dag, ContextPtr context, bool keep_set_elements)
 {
-    buildSetsForDAG(dag, context, keep_values_for_parallel_replicas);
+    buildSetsForDAG(dag, context, keep_set_elements);
     return std::make_shared<ExpressionActions>(std::move(dag), ExpressionActionsSettings(context));
 }
 
