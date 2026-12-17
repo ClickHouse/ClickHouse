@@ -79,3 +79,23 @@ ORDER BY log_comment;
 
 DROP TABLE t_memory_qcc_read_rows_most;
 DROP TABLE t_memory_qcc_read_rows_half;
+
+-- The granules skipped by the entry of the filter of the query are not evaluated by PREWHERE, so they are not
+-- recorded for it: the read with PREWHERE and WHERE scans only the second half, and PREWHERE alone counts every row.
+DROP TABLE IF EXISTS t_memory_qcc_read_rows_mixed;
+CREATE TABLE t_memory_qcc_read_rows_mixed (a UInt8, b UInt8) ENGINE = Memory;
+INSERT INTO t_memory_qcc_read_rows_mixed SELECT number % 2, number >= 8192 FROM numbers(16384) SETTINGS max_block_size = 16384, max_insert_threads = 1;
+
+SYSTEM DROP QUERY CONDITION CACHE;
+
+SELECT count() FROM t_memory_qcc_read_rows_mixed WHERE a = 1 AND b = 1 SETTINGS optimize_move_to_prewhere = 0, query_plan_split_filter = 0, query_plan_merge_filters = 0;
+SELECT count() FROM t_memory_qcc_read_rows_mixed PREWHERE a = 1 WHERE b = 1 SETTINGS optimize_move_to_prewhere = 0, log_comment = '05366_mixed_2';
+SELECT count() FROM t_memory_qcc_read_rows_mixed PREWHERE a = 1 SETTINGS optimize_move_to_prewhere = 0;
+SELECT count() FROM t_memory_qcc_read_rows_mixed PREWHERE a = 1 SETTINGS use_query_condition_cache = 0;
+
+SYSTEM FLUSH LOGS query_log;
+SELECT log_comment, read_rows, ProfileEvents['QueryConditionCacheHits'] > 0
+FROM system.query_log
+WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = '05366_mixed_2' AND event_date >= yesterday();
+
+DROP TABLE t_memory_qcc_read_rows_mixed;
