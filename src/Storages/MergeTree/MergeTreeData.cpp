@@ -6568,18 +6568,12 @@ Names expressionSourceColumns(const ASTPtr & ast, const ColumnsDescription & col
 
 NameSet MergeTreeData::getKeyStorageColumns(const StorageInMemoryMetadata & metadata) const
 {
-    Names key_columns = metadata.getColumnsRequiredForPartitionKey();
-    std::ranges::copy(metadata.getColumnsRequiredForSortingKey(), std::back_inserter(key_columns));
-    if (!merging_params.sign_column.empty())
-        key_columns.push_back(merging_params.sign_column);
-    if (!merging_params.version_column.empty())
-        key_columns.push_back(merging_params.version_column);
-
-    NameSet key_storage_columns;
-    const auto & columns = metadata.getColumns();
-    for (const auto & name : key_columns)
+    NameSet key_storage_columns = metadata.getStorageColumnsRequiredForKeys();
+    for (const auto & name : {merging_params.sign_column, merging_params.version_column})
     {
-        auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, name);
+        if (name.empty())
+            continue;
+        auto column = metadata.getColumns().tryGetColumnOrSubcolumn(GetColumnsOptions::All, name);
         key_storage_columns.insert(column ? column->getNameInStorage() : name);
     }
     return key_storage_columns;
@@ -6997,10 +6991,12 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
     }
 
     /// A mutation must not change a key column of an existing part, so CLEAR must not recalculate a MATERIALIZED one.
-    const bool has_clear = std::ranges::any_of(commands, [](const AlterCommand & command)
-        { return command.type == AlterCommand::DROP_COLUMN && command.clear && !command.ignore; });
+    const auto is_clear_column_command = [](const AlterCommand & command)
+    {
+        return command.type == AlterCommand::DROP_COLUMN && command.clear && !command.ignore;
+    };
 
-    if (has_clear && is_initial_alter)
+    if (is_initial_alter && std::ranges::any_of(commands, is_clear_column_command))
     {
         const auto & new_columns = new_metadata.getColumns();
         const NameSet key_columns = getKeyStorageColumns(new_metadata);
@@ -7008,7 +7004,7 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
 
         for (const AlterCommand & command : commands)
         {
-            if (command.type != AlterCommand::DROP_COLUMN || !command.clear || command.ignore)
+            if (!is_clear_column_command(command))
                 continue;
 
             NameSet cleared_columns;
