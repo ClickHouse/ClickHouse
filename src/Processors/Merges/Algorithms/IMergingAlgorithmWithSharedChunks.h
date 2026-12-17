@@ -93,9 +93,10 @@ protected:
             && sources_origin_merge_tree_part_level[impl.order] > 0)
             return true;
 
-        const size_t num_columns = lhs.sort_columns->size();
+        const auto & lhs_values = lhs.owned_chunk->sort_value_columns;
+        const size_t num_columns = lhs_values.size();
         const size_t first_non_equal = detail::RowRef::checkEqualsFirstNonEqual(
-            num_columns, prev_unequal_column, lhs.sort_columns->data(), lhs.row_num, impl.sort_columns.data(), impl.getRow());
+            num_columns, prev_unequal_column, lhs_values.data(), lhs.row_num, impl.sort_value_columns.data(), impl.getRow());
 
         if (first_non_equal < num_columns)
         {

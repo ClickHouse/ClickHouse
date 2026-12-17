@@ -4,6 +4,7 @@
 #include <DataTypes/Serializations/SerializationVariantElement.h>
 #include <DataTypes/Serializations/SerializationVariantElementNullMap.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -135,6 +136,8 @@ public:
     void deserializeBinary(IColumn & column, ReadBuffer & istr, const FormatSettings & settings) const override;
 
     void serializeForHashCalculation(const IColumn & column, size_t row_num, WriteBuffer & ostr) const override;
+    size_t serializeRangeForHashCalculation(
+        const IColumn & column, size_t begin, size_t end, WriteBuffer & ostr, size_t max_bytes, PaddedPODArray<UInt64> & row_ends) const override;
 
     void serializeTextEscaped(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings) const override;
     void deserializeTextEscaped(IColumn & column, ReadBuffer & istr, const FormatSettings & settings) const override;
@@ -167,7 +170,7 @@ public:
     /// In some cases the text representation of a value can be deserialized
     /// into several types (for example, almost all text values can be deserialized
     /// into String type), so we uses some heuristics to determine the more optimal order.
-    static std::vector<size_t> getVariantsDeserializeTextOrder(const DataTypes & variant_types);
+    static VectorWithMemoryTracking<size_t> getVariantsDeserializeTextOrder(const DataTypes & variant_types);
 
 private:
     friend SerializationVariantElement;
@@ -270,7 +273,7 @@ private:
     VariantTypes variant_types;
     VariantSerializations variant_serializations;
     std::vector<String> variant_names;
-    std::vector<size_t> deserialize_text_order;
+    VectorWithMemoryTracking<size_t> deserialize_text_order;
     /// Name of Variant data type for better exception messages.
     String variant_name;
 };

@@ -100,7 +100,7 @@ FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish'
     AND log_comment IN ('05873_expr_key_no_final', '05873_expr_key', '05873_expr_key_lazy', '05873_expr_key_same_expr',
         '05873_plain_key_expr', '05873_plain_key_cast', '05873_non_pk_key', '05873_non_pk_key_no_skip_index')
-    AND event_date >= yesterday() AND event_time > now() - INTERVAL 1 HOUR
+    AND event_date >= yesterday() AND event_time > now() - INTERVAL 10 MINUTE
 ORDER BY log_comment;
 
 DROP TABLE rf_final_expr_key;

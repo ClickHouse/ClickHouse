@@ -6,7 +6,7 @@ NOT (k IN (1, NULL))
 Query: SELECT `k` FROM `tn` WHERE NOT (`k` IN (1))
 (s IN ('7', NULL)) = 0
 2
-Query: SELECT `k`, `s` FROM `tn` WHERE NOT (`s` IN ('7'))
+Query: SELECT `k`, `s` FROM `tn` WHERE (`s` IN ('7')) = 0
 isNotNull(s IN ('7', NULL))
 1,2
 Query: SELECT `k`, `s` FROM `tn` WHERE (`s` IN ('7')) IS NOT NULL

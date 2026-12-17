@@ -58,6 +58,11 @@ size_t RowRef::checkEqualsFirstNonEqual(size_t size, size_t offset, const IColum
     return size;
 }
 
+bool RowRef::sortValuesEqualGeneric(const SortValueColumn & lhs, size_t lhs_row, const SortValueColumn & rhs, size_t rhs_row)
+{
+    return SortCursorImpl::sortValuesEqual(lhs, lhs_row, rhs, rhs_row);
+}
+
 SharedChunkPtr SharedChunkAllocator::alloc(Chunk & chunk)
 {
     if (free_chunks.empty())

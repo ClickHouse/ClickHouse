@@ -691,7 +691,11 @@ SELECT sumMapFiltered([1, 4, 8])(statusMap.status, statusMap.requests) as summap
 
 イベントチェーンに一致する次のイベントの値を返します。
 
-*実験的な関数です。使用するには `SET allow_experimental_funnel_functions = 1` を設定します。*
+*実験的な関数です。使用するには `SET enable_funnel_functions = 1` を設定します。*
+
+<Note>
+  バージョン 21.7 から 26.8 では、`SET allow_experimental_funnel_functions = 1;` で `sequenceNextNode` を有効化します。
+</Note>
 
 **構文**
 
