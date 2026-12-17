@@ -14,6 +14,7 @@
 #include <IO/WriteBufferFromVector.h>
 
 #include <pcg_random.hpp>
+#include <base/sanitizer_defs.h>
 
 namespace DB
 {
@@ -182,6 +183,7 @@ namespace
             writeChar(')', buf);
     }
 
+    NO_SANITIZE_UNSIGNED_OVERFLOW
     void writeEnumValues(const String & column_name, pcg64 & rng, WriteBuffer & buf, ssize_t max_value)
     {
         /// Don't generate big enums, because it will lead to really big result
@@ -374,7 +376,7 @@ ColumnPtr FunctionGenerateRandomStructure::executeImpl(const ColumnsWithTypeAndN
 
     if (!arguments.empty() && !arguments[0].column->onlyNull())
     {
-        number_of_columns = arguments[0].column->getUInt(0);
+        number_of_columns = clampUnsignedIntegerColumnToUInt64(arguments[0].column)->getUInt(0);
         if (number_of_columns > MAX_NUMBER_OF_COLUMNS)
             throw Exception(
                 ErrorCodes::BAD_ARGUMENTS,

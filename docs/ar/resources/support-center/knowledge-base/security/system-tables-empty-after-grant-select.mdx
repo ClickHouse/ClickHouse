@@ -1,0 +1,119 @@
+---
+title: 'لماذا يكون `system.parts` فارغًا لمستخدم يمتلك امتياز `SELECT` عليه؟'
+sidebarTitle: 'جداول النظام فارغة بعد GRANT SELECT'
+slug: /resources/support-center/knowledge-base/security/system-tables-empty-after-grant-select
+description: 'تُصفّى صفوف system.parts وsystem.tables وغيرها من جداول النظام وفقًا لامتيازات SHOW، ولذلك فإن أذونات SELECT على جدول النظام وحده تُرجع نتيجة فارغة.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Security and Authentication', 'System Tables', 'Troubleshooting']
+keywords: ['system.parts', 'GRANT SELECT', 'SHOW TABLES', 'نتيجة فارغة', 'التحكم في الوصول']
+---
+
+يتيح `GRANT SELECT ON system.parts` للمستخدم الاستعلام عن الجدول، غير أن الجدول لا يُرجع إلا الصفوف التي تصف الجداول المسموح للمستخدم برؤيتها. أما المستخدم الذي لا يمتلك امتياز `SHOW TABLES` على تلك الجداول، فيحصل على نتيجة فارغة دون أي error. لحل ذلك، امنح أذونات `SHOW TABLES` (أو أي امتياز آخر) على الجداول التي يحتاج المستخدم إلى رؤية أجزاء بياناتها.
+
+## مثال {#example}
+
+بصفتك مسؤولًا، أنشئ جدولًا ومستخدمًا يمتلك صلاحية قراءة `system.parts`:
+
+```sql
+CREATE DATABASE db1;
+
+CREATE TABLE db1.events
+(
+    id UInt64,
+    message String
+)
+ENGINE = MergeTree
+ORDER BY id;
+
+INSERT INTO db1.events SELECT number, 'event' FROM numbers(1000);
+
+CREATE USER monitoring IDENTIFIED WITH sha256_password BY '<password>';
+
+GRANT SELECT ON system.parts TO monitoring;
+```
+
+اتصل بصفتك المستخدم `monitoring` ونفّذ ما يلي:
+
+```sql
+SELECT database, table, name, rows
+FROM system.parts
+WHERE active;
+```
+
+ينجح الاستعلام دون أن يُعيد أي صفوف. والآن، بصفتك المسؤول، أضف الامتياز المفقود:
+
+```sql
+GRANT SHOW TABLES ON db1.* TO monitoring;
+```
+
+أصبح الاستعلام نفسه، عند تنفيذه بصفة المستخدم `monitoring`، يُعيد جزء البيانات:
+
+```text
+   ┌─database─┬─table──┬─name──────┬─rows─┐
+1. │ db1      │ events │ all_1_1_0 │ 1000 │
+   └──────────┴────────┴───────────┴──────┘
+```
+
+لا يكشف `SHOW TABLES` سوى البيانات الوصفية. أما قراءة الجدول `db1.events` نفسه فستظل مرفوضة بالخطأ `ACCESS_DENIED` إلى أن تمنح أذونات `SELECT` عليه.
+
+## سبب حدوث ذلك {#why-this-happens}
+
+يكشف `system.parts` عن أسماء قواعد البيانات والجداول، ولذلك لا يعرض جزء بيانات إلا إذا كان المستخدم الحالي يمتلك امتياز `SHOW TABLES` على الجدول الذي ينتمي إليه جزء البيانات هذا. ويُجرى هذا التحقق على كل جدول على حدة، لذا قد يرى المستخدم أجزاء بيانات بعض الجداول دون غيرها.
+
+يمكنك منح `SHOW TABLES` على جدول واحد، أو على قاعدة بيانات، أو على كل الكائنات:
+
+```sql
+GRANT SHOW TABLES ON db1.events TO monitoring;
+GRANT SHOW TABLES ON db1.* TO monitoring;
+GRANT SHOW TABLES ON *.* TO monitoring;
+```
+
+يمتلك المستخدم أيضًا امتيازات `SHOW` على أي كائن ضمنيًا متى كان لديه أي امتياز آخر عليه. على سبيل المثال، يستطيع المستخدم الذي يملك امتياز `SELECT` على `db1.events` رؤية أجزاء البيانات الخاصة بـ `db1.events` دون الحاجة إلى منحه أذونات `SHOW TABLES` بشكل منفصل.
+
+## جداول النظام الأخرى التي تُخفي الصفوف {#other-system-tables-that-hide-rows}
+
+تنطبق التصفية نفسها على جداول النظام الأخرى التي تصف قواعد البيانات والجداول والأعمدة والقواميس:
+
+| جداول النظام                                                                                                                                                 | الامتياز الذي يجعل الصف مرئيًا      |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------- |
+| `system.databases`                                                                                                                                           | `SHOW DATABASES` على قاعدة البيانات |
+| `system.tables`, `system.detached_tables`                                                                                                                    | `SHOW TABLES` على الجدول            |
+| `system.columns`                                                                                                                                             | `SHOW COLUMNS` على العمود           |
+| `system.dictionaries`                                                                                                                                        | `SHOW DICTIONARIES` على القاموس     |
+| `system.parts`, `system.parts_columns`, `system.projection_parts`, `system.projection_parts_columns`, `system.detached_parts`, `system.dropped_tables_parts` | `SHOW TABLES` على الجدول            |
+| `system.merges`, `system.moves`, `system.mutations`, `system.replicas`, `system.replication_queue`, `system.replicated_fetches`, `system.distribution_queue` | `SHOW TABLES` على الجدول            |
+| `system.data_skipping_indices`, `system.projections`                                                                                                         | `SHOW TABLES` على الجدول            |
+
+يتضمّن `SHOW COLUMNS` ضمنيًا `SHOW TABLES`، كما يتضمّن كلٌّ من `SHOW TABLES` و`SHOW DICTIONARIES` ضمنيًا `SHOW DATABASES`. ولإتاحة جميع البيانات الوصفية لمستخدم المراقبة، امنحه المجموعة كاملةً:
+
+```sql
+GRANT SHOW ON *.* TO monitoring;
+```
+
+يمكن لأي مستخدم قراءة `system.databases` و`system.tables` و`system.columns` دون الحاجة إلى أذونات `SELECT`، وتُطبَّق التصفية على هذه الجداول بالطريقة نفسها.
+
+## كيفية التمييز بين غياب أذونات `SELECT` والصفوف المخفية {#how-to-tell-a-missing-select-grant-from-hidden-rows}
+
+عند ترك الإعداد [`select_from_system_db_requires_grant`](/ar/reference/settings/server-settings/settings/access-control#access_control_improvements) على قيمته الافتراضية، يؤدي غياب أذونات `SELECT` على أحد جداول النظام إلى ظهور error، لا إلى نتيجة فارغة:
+
+```text
+Code: 497. DB::Exception: monitoring: Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON system.merges. (ACCESS_DENIED)
+```
+
+إذا نجح الاستعلام لكنّ بعض الصفوف مفقودة، فتحقّق من امتيازات `SHOW` الممنوحة للمستخدم:
+
+```sql
+SHOW GRANTS FOR monitoring;
+```
+
+```text
+GRANT SHOW TABLES ON db1.* TO monitoring
+GRANT SELECT ON system.parts TO monitoring
+```
+
+## الوثائق ذات الصلة {#related-documentation}
+
+* [`GRANT`: امتيازات `SHOW`](/ar/reference/statements/grant#show)
+* [`system.parts`](/ar/reference/system-tables/parts)
+* [التحكم في الوصول وإدارة الحسابات](/ar/concepts/features/security/access-rights)
