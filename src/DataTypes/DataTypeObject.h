@@ -135,15 +135,16 @@ public:
     /// Shared data has type Array(Tuple(String, String)).
     static const DataTypePtr & getTypeOfSharedData();
 
-    /// The path that the subcolumn `subcolumn_name` is read from, resolved as `getDynamicSubcolumnInfo` resolves it: a typed path
-    /// (`is_typed`) with `rest`, its subcolumn, or else a dynamic path, the name without the type hint.
+    /// The path that the subcolumn `subcolumn_name` is read from, resolved as `getDynamicSubcolumnInfo` resolves it at `array_level`
+    /// (the number of arrays around the object): a typed path (`is_typed`) with `rest`, its subcolumn, or else a dynamic path, the
+    /// name without the type hint.
     struct SubcolumnPath
     {
         String path;
         bool is_typed = false;
         String rest;
     };
-    SubcolumnPath getSubcolumnPath(std::string_view subcolumn_name) const;
+    SubcolumnPath getSubcolumnPath(std::string_view subcolumn_name, size_t array_level) const;
 
 private:
     DataTypePtr doCloneWithChildren(const DataTypes & new_children) const override;

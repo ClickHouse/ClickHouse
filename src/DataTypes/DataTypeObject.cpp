@@ -746,7 +746,7 @@ DataTypeObject::TypedPathsMap::const_iterator DataTypeObject::findTypedPathPrefi
     return typed_paths.end();
 }
 
-DataTypeObject::SubcolumnPath DataTypeObject::getSubcolumnPath(std::string_view subcolumn_name) const
+DataTypeObject::SubcolumnPath DataTypeObject::getSubcolumnPath(std::string_view subcolumn_name, size_t array_level) const
 {
     auto split = splitPathAndDynamicTypeSubcolumn(subcolumn_name, getTypeOfNestedObjects()->getName());
     if (auto it = typed_paths.find(split.path); it != typed_paths.end())
@@ -760,7 +760,8 @@ DataTypeObject::SubcolumnPath DataTypeObject::getSubcolumnPath(std::string_view 
     String rest;
     auto candidate = findTypedPathPrefix(split.path, subcolumn_name, [&](const TypedPathsMap::value_type & typed_path, String candidate_subcolumn)
     {
-        if (!typed_path.second->tryGetSubcolumnType(candidate_subcolumn))
+        auto typed_path_data = SubstreamData(typed_path.second->getDefaultSerialization()).withType(typed_path.second);
+        if (!IDataType::getSubcolumnInfo(candidate_subcolumn, typed_path_data, array_level, /*throw_if_null=*/ false))
             return false;
         rest = std::move(candidate_subcolumn);
         return true;

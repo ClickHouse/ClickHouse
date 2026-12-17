@@ -1,7 +1,8 @@
 -- A subcolumn of a part whose type cannot be converted to the table's fails as the whole column does (it was read from the
 -- streams of another type), an `ALTER` that changes the values of a key subcolumn is rejected, and a `Memory` table reads a
 -- subcolumn of a block of the old type as the whole column converted. A typed `JSON` path named as a combined subcolumn or a
--- sub-object of another path is read as that typed path.
+-- sub-object of another path is read as that typed path, and a typed path of a `JSON` inside arrays has the size subcolumns
+-- named after the arrays around it.
 
 SET enable_analyzer = 1, optimize_functions_to_subcolumns = 1, mutations_sync = 0, alter_sync = 0, enable_lightweight_update = 1;
 SET allow_experimental_nullable_tuple_type = 1;
@@ -17,6 +18,9 @@ DROP TABLE IF EXISTS t_tuple_memory;
 DROP TABLE IF EXISTS t_json_memory;
 DROP TABLE IF EXISTS t_json_wide;
 DROP TABLE IF EXISTS t_json_compact;
+DROP TABLE IF EXISTS t_json_array_memory;
+DROP TABLE IF EXISTS t_json_array_wide;
+DROP TABLE IF EXISTS t_json_array_compact;
 
 CREATE TABLE t_wide (id UInt8, k UInt8 DEFAULT 0, v Variant(UInt64)) ENGINE = MergeTree ORDER BY id
 SETTINGS min_bytes_for_wide_part = 0, enable_block_number_column = 1, enable_block_offset_column = 1;
@@ -112,6 +116,44 @@ SELECT 'json compact', id, j.`@\`a\``, j.`^\`a\`` FROM t_json_compact ORDER BY i
 SELECT 'json wide prewhere', id, j.`^\`a\`` FROM t_json_wide PREWHERE j.`@\`a\`` = 4;
 SELECT 'json compact prewhere', id, j.`^\`a\`` FROM t_json_compact PREWHERE j.`@\`a\`` = 4;
 
+-- Under one array the sizes of the typed path `a` are `a.size1`, and `a.size0` is a dynamic path.
+CREATE TABLE t_json_array_memory (
+    id UInt8,
+    v Array(JSON(a Array(UInt32))),
+    w Array(Tuple(j JSON(a Array(UInt32)))),
+    m Map(String, JSON(a Array(UInt32))),
+    d Array(Array(JSON(a Array(UInt32)))))
+ENGINE = Memory;
+CREATE TABLE t_json_array_wide AS t_json_array_memory ENGINE = MergeTree ORDER BY id SETTINGS min_bytes_for_wide_part = 0;
+CREATE TABLE t_json_array_compact AS t_json_array_memory ENGINE = MergeTree ORDER BY id
+SETTINGS min_bytes_for_wide_part = '100G', min_rows_for_wide_part = 1000000000;
+SYSTEM STOP MERGES t_json_array_wide;
+SYSTEM STOP MERGES t_json_array_compact;
+INSERT INTO t_json_array_memory SELECT
+    1,
+    [CAST('{"a": [7, 8]}', 'JSON(a Array(UInt32))'), CAST('{"a": [1]}', 'JSON(a Array(UInt32))')],
+    [tuple(CAST('{"a": [7, 8]}', 'JSON(a Array(UInt32))'))],
+    map('k', CAST('{"a": [7, 8]}', 'JSON(a Array(UInt32))')),
+    [[CAST('{"a": [7, 8]}', 'JSON(a Array(UInt32))')], [CAST('{"a": [1]}', 'JSON(a Array(UInt32))')]];
+INSERT INTO t_json_array_wide SELECT * FROM t_json_array_memory;
+INSERT INTO t_json_array_compact SELECT * FROM t_json_array_memory;
+ALTER TABLE t_json_array_memory MODIFY COLUMN v Array(JSON(a Array(UInt64))), MODIFY COLUMN w Array(Tuple(j JSON(a Array(UInt64)))),
+    MODIFY COLUMN m Map(String, JSON(a Array(UInt64))), MODIFY COLUMN d Array(Array(JSON(a Array(UInt64))));
+ALTER TABLE t_json_array_wide MODIFY COLUMN v Array(JSON(a Array(UInt64))), MODIFY COLUMN w Array(Tuple(j JSON(a Array(UInt64)))),
+    MODIFY COLUMN m Map(String, JSON(a Array(UInt64))), MODIFY COLUMN d Array(Array(JSON(a Array(UInt64))));
+ALTER TABLE t_json_array_compact MODIFY COLUMN v Array(JSON(a Array(UInt64))), MODIFY COLUMN w Array(Tuple(j JSON(a Array(UInt64)))),
+    MODIFY COLUMN m Map(String, JSON(a Array(UInt64))), MODIFY COLUMN d Array(Array(JSON(a Array(UInt64))));
+SELECT 'json array parts', table, column, type FROM system.parts_columns
+WHERE database = currentDatabase() AND table IN ('t_json_array_wide', 't_json_array_compact') AND active AND column = 'v' ORDER BY table;
+SELECT 'json array memory', v.a.size0, v.a.size1, w.j.a.size0, w.j.a.size1, m.values.a.size0, m.values.a.size1, d.a.size1, d.a.size2
+FROM t_json_array_memory;
+SELECT 'json array wide', v.a.size0, v.a.size1, w.j.a.size0, w.j.a.size1, m.values.a.size0, m.values.a.size1, d.a.size1, d.a.size2
+FROM t_json_array_wide;
+SELECT 'json array compact', v.a.size0, v.a.size1, w.j.a.size0, w.j.a.size1, m.values.a.size0, m.values.a.size1, d.a.size1, d.a.size2
+FROM t_json_array_compact;
+SELECT 'json array wide prewhere', v.a.size0, w.j.a.size0 FROM t_json_array_wide PREWHERE v.a.size1[1] = 2;
+SELECT 'json array compact prewhere', v.a.size0, w.j.a.size0 FROM t_json_array_compact PREWHERE v.a.size1[1] = 2;
+
 DROP TABLE t_wide;
 DROP TABLE t_compact;
 DROP TABLE t_omitted;
@@ -123,3 +165,6 @@ DROP TABLE t_tuple_memory;
 DROP TABLE t_json_memory;
 DROP TABLE t_json_wide;
 DROP TABLE t_json_compact;
+DROP TABLE t_json_array_memory;
+DROP TABLE t_json_array_wide;
+DROP TABLE t_json_array_compact;

@@ -22,3 +22,10 @@ json compact	1	2	3
 json compact	2	4	5
 json wide prewhere	2	5
 json compact prewhere	2	5
+json array parts	t_json_array_compact	v	Array(JSON(a Array(UInt32)))
+json array parts	t_json_array_wide	v	Array(JSON(a Array(UInt32)))
+json array memory	[NULL,NULL]	[2,1]	[NULL]	[2]	[NULL]	[2]	[[NULL],[NULL]]	[[2],[1]]
+json array wide	[NULL,NULL]	[2,1]	[NULL]	[2]	[NULL]	[2]	[[NULL],[NULL]]	[[2],[1]]
+json array compact	[NULL,NULL]	[2,1]	[NULL]	[2]	[NULL]	[2]	[[NULL],[NULL]]	[[2],[1]]
+json array wide prewhere	[NULL,NULL]	[NULL]
+json array compact prewhere	[NULL,NULL]	[NULL]

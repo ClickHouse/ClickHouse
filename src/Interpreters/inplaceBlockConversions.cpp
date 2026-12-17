@@ -862,6 +862,8 @@ ConvertibleSubcolumnPrefix getConvertibleSubcolumnPrefix(
     DataTypePtr part = type_in_part;
     DataTypePtr table = type_in_table;
     size_t array_level = 0;
+    /// The arrays around the current types since the start of the name: an object names the subcolumns of its typed paths after them.
+    size_t object_array_level = 0;
 
     auto rest_of_name = [&](size_t size)
     {
@@ -917,6 +919,7 @@ ConvertibleSubcolumnPrefix getConvertibleSubcolumnPrefix(
             part = part_array->getNestedType();
             table = table_array->getNestedType();
             ++array_level;
+            ++object_array_level;
             continue;
         }
 
@@ -1006,13 +1009,13 @@ ConvertibleSubcolumnPrefix getConvertibleSubcolumnPrefix(
                 break;
 
             /// A typed path takes the place of a sub-object or a combined subcolumn whose prefixed name coincides with it.
-            auto path = table_object->getSubcolumnPath(rest);
+            auto path = table_object->getSubcolumnPath(rest, object_array_level);
             auto sub_object = DataTypeObject::tryGetPrefixedSubcolumn(rest, DataTypeObject::SUB_OBJECT_SUBCOLUMN_PREFIX);
             auto combined = DataTypeObject::tryGetPrefixedSubcolumn(rest, DataTypeObject::COMBINED_SUBCOLUMN_PREFIX);
             const bool prefixed = sub_object || combined;
             if (prefixed && !path.is_typed)
             {
-                if (!part_object->getSubcolumnPath(rest).is_typed && table_object->getPathRegexpsToSkip().empty()
+                if (!part_object->getSubcolumnPath(rest, object_array_level).is_typed && table_object->getPathRegexpsToSkip().empty()
                     && haveSameTypedPathsUnder(*part_object, *table_object, sub_object ? *sub_object : *combined, combined.has_value()))
                     accepted = current;
                 break;
