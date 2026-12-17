@@ -1599,6 +1599,7 @@ const char * auto_contributors[] {
     "Yanghong Zhong",
     "Yangkuan Liu",
     "Yarik Briukhovetskyi",
+    "Yaroslav Briukhovetskyi",
     "Yash",
     "Yatian Xu",
     "Yatsishin Ilya",
