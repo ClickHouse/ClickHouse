@@ -340,6 +340,12 @@ endif ()
 
 add_library(clickhouse_common_io ${clickhouse_common_io_headers} ${clickhouse_common_io_sources})
 
+# `FiberLocal.h` reaches `FiberLocalStorageThreadStorage` only from inline asm, which the linker does not see, so a binary
+# that links only `clickhouse_common_io` would not take `FiberLocal.cpp` from the archive.
+if (OS_LINUX OR OS_FREEBSD)
+    target_link_options(clickhouse_common_io INTERFACE "LINKER:-u,FiberLocalStorageThreadStorage")
+endif ()
+
 if (ENABLE_CLICKHOUSE_DISTRIBUTED_CACHE)
     target_compile_definitions(clickhouse_common_io PUBLIC ENABLE_DISTRIBUTED_CACHE=1)
 else()
@@ -982,10 +988,6 @@ target_link_libraries(dbms PUBLIC boost::context)
 
 if (TARGET ch_contrib::stemmer)
     target_link_libraries(dbms PUBLIC ch_contrib::stemmer)
-endif()
-
-if (TARGET ch_contrib::ulid)
-    target_link_libraries(dbms PUBLIC ch_contrib::ulid)
 endif()
 
 if (TARGET ch_contrib::bzip2)
