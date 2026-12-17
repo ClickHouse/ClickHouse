@@ -522,7 +522,7 @@ size_t MergeTreeReaderTextIndex::readRows(
                 throw Exception(ErrorCodes::LOGICAL_ERROR,
                     "Fallback reader of text index '{}' returned no data for column '{}' of part '{}'",
                     index_read_task.index.index->index.name, col_name_type.name, data_part_info_for_read->getPartName());
-            fallback_block.insert({std::move(col), col_name_type.type, col_name_type.name});
+            fallback_block.insert({col, col_name_type.type, col_name_type.name});
             ++col_idx;
         }
     }
