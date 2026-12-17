@@ -25,3 +25,7 @@ $CLICKHOUSE_CLIENT -q "BACKUP TABLE ${CLICKHOUSE_DATABASE}.t ON CLUSTER test_sha
 $CLICKHOUSE_CLIENT -q "SYSTEM DISABLE FAILPOINT backup_coordination_fail_reading_file_infos"
 
 echo "files left: $(find "${backups_disk_path}${backup_name}" -type f 2>/dev/null | wc -l)"
+
+# The files of a backup are counted where it writes them: with the failpoint disabled, this backup succeeds.
+$CLICKHOUSE_CLIENT -q "BACKUP TABLE ${CLICKHOUSE_DATABASE}.t ON CLUSTER test_shard_localhost TO Disk('backups', '$backup_name')" | grep -o -m1 "BACKUP_CREATED"
+echo "files after a successful backup: $([ "$(find "${backups_disk_path}${backup_name}" -type f | wc -l)" -gt 0 ] && echo yes || echo no)"
