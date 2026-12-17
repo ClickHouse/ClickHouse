@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Tags: no-fasttest
+# no-fasttest: Too slow for fast test (~10s), covered by regular stateless runs.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -84,11 +86,14 @@ echo "-- periodic updates use the new role"
 wait_for_updates 3 c
 
 # A failed invalidate query does not leave stale data (the dictionary is then reloaded anyway), so check it in the log.
+# Only the queries of the source itself: with parallel replicas over a cluster with a `secret`, the secondary queries run
+# as the same user, and the initiator cancels those it no longer needs once it has read everything.
 echo "-- no failed source or invalidate queries"
 ${CLICKHOUSE_CLIENT} --query "SYSTEM FLUSH LOGS query_log"
 ${CLICKHOUSE_CLIENT} --query "
     SELECT count() FROM system.query_log
     WHERE event_date >= yesterday() AND current_database = currentDatabase() AND user = '${user}' AND exception_code != 0
+        AND is_initial_query
 "
 
 ${CLICKHOUSE_CLIENT} --query "DROP DICTIONARY ${db}.d_hashed"

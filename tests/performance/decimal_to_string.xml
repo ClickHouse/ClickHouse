@@ -1,4 +1,15 @@
 <test>
+    <create_query>CREATE TABLE decimal_to_string (value Decimal256(76)) ENGINE = Memory</create_query>
+    <create_query>CREATE TABLE decimal_to_string_tsv (x Decimal64(9)) ENGINE = File(TSV, '/dev/null')</create_query>
+    <fill_query>
+        INSERT INTO decimal_to_string
+        SELECT reinterpret(toInt256('1234567890123456789012345678901234567890123456789012345678901234567890123456') + number, 'Decimal256(76)')
+        FROM numbers(262144)
+        SETTINGS max_threads = 1
+    </fill_query>
+    <drop_query>DROP TABLE IF EXISTS decimal_to_string</drop_query>
+    <drop_query>DROP TABLE IF EXISTS decimal_to_string_tsv</drop_query>
+
     <!-- Formatting of the fractional part of a Decimal: a field of a known width, which is
          written in blocks of digits rather than one division per digit.
          `reinterpret` is used to get a random underlying representation, so that the fractional
@@ -24,6 +35,12 @@
     <query>SELECT count() FROM zeros(10000000) WHERE NOT ignore(toDecimalString(reinterpret(rand64(), 'Decimal64(18)'), 18)) SETTINGS max_threads = 1</query>
     <query>SELECT count() FROM zeros(50000) WHERE NOT ignore(toDecimalString(reinterpret(reinterpretAsUInt256(randomString(32)), 'Decimal256(40)'), 40)) SETTINGS max_threads = 1</query>
 
-    <!-- Through an output format rather than through toString -->
-    <query>SELECT count() FROM zeros(10000000) WHERE NOT ignore(formatRow('TSV', reinterpret(rand64(), 'Decimal64(9)'))) SETTINGS max_threads = 1</query>
+    <!-- `formatRow` runs the whole output format once per row, so this measured that more than the conversion -->
+    <query disabled="1">SELECT count() FROM zeros(10000000) WHERE NOT ignore(formatRow('TSV', reinterpret(rand64(), 'Decimal64(9)'))) SETTINGS max_threads = 1</query>
+
+    <!-- Materialized fractions keep input construction outside the timed query. -->
+    <query>SELECT sum(cityHash64(toString(value))) FROM decimal_to_string SETTINGS max_threads = 1</query>
+
+    <!-- Through an output format rather than through toString, into `/dev/null` in one thread -->
+    <query>INSERT INTO decimal_to_string_tsv SELECT reinterpret(rand64(), 'Decimal64(9)') FROM zeros(10000000) SETTINGS max_threads = 1, output_format_parallel_formatting = 0</query>
 </test>
