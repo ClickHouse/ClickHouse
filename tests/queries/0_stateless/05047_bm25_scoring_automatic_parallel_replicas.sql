@@ -52,7 +52,7 @@ SELECT
     ProfileEvents['RuntimeDataflowStatisticsInputBytes'] > 0,
     ProfileEvents['RuntimeDataflowStatisticsOutputBytes'] > 0
 FROM system.query_log
-WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 15 MINUTE
+WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 10 MINUTE
     AND current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment IN ('query_bm25', 'query_supported')
 ORDER BY log_comment;
 
