@@ -2743,8 +2743,7 @@ public:
 
 protected:
     /// The value of a constant divisor is not used here, so `intDiv` and `modulo` are
-    /// described as not throwing only if the caller knows that the constant divisor is safe: it is not zero
-    /// and, for a signed dividend, it does not become negative after the cast to a signed type.
+    /// described as not throwing only if the caller knows that the constant divisor is not zero.
     [[nodiscard]] bool canThrowImpl(const DataTypesWithConstInfo & arguments, bool divisor_is_known_safe) const
     {
         if (arguments.size() != 2 || isSuitableForShortCircuitArgumentsExecution(arguments))

@@ -80,10 +80,10 @@ DROP TABLE t_intdiv_mono;
 -- Signed dividend with an unsigned constant divisor whose high bit is set: monotonic increasing.
 CREATE TABLE t_intdiv_mono (a Int8) ENGINE = MergeTree ORDER BY a SETTINGS index_granularity = 1;
 INSERT INTO t_intdiv_mono SELECT number - 127 FROM numbers(255);
-SELECT (SELECT count() FROM t_intdiv_mono WHERE intDiv(a, toUInt8(200)) IN (1, 2))
-     = (SELECT countIf(intDiv(a, toUInt8(200)) IN (1, 2)) FROM t_intdiv_mono);
-SELECT (SELECT count() FROM t_intdiv_mono WHERE intDiv(a, toUInt8(200)) NOT IN (0))
-     = (SELECT countIf(intDiv(a, toUInt8(200)) NOT IN (0)) FROM t_intdiv_mono);
+SELECT (SELECT count() FROM t_intdiv_mono WHERE intDiv(a, toUInt8(200)) IN (0))
+     = (SELECT countIf(intDiv(a, toUInt8(200)) IN (0)) FROM t_intdiv_mono);
+SELECT (SELECT count() FROM t_intdiv_mono WHERE intDiv(a, toUInt8(200)) NOT IN (1))
+     = (SELECT countIf(intDiv(a, toUInt8(200)) NOT IN (1)) FROM t_intdiv_mono);
 -- Read-in-order keeps intDiv in the prefix sort under DESC (exactly one Prefix sort description line).
 SELECT count()
        FROM (EXPLAIN actions = 1 SELECT a FROM t_intdiv_mono ORDER BY intDiv(a, toUInt8(200)) DESC

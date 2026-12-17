@@ -55,7 +55,7 @@ INSERT INTO t_cv_span VALUES (-20), (-10), (10), (20);
 INSERT INTO m_cv_span VALUES (-20), (-10), (10), (20);
 
 -- (i) IP as the CONSTANT, numeric key.
-SELECT 'c9i ipv4 const neg', (SELECT count() FROM t_cv_neg WHERE intDiv(toIPv4('192.168.0.1'), a) = 106273177) = (SELECT count() FROM m_cv_neg WHERE intDiv(toIPv4('192.168.0.1'), a) = 106273177);
+SELECT 'c9i ipv4 const neg', (SELECT count() FROM t_cv_neg WHERE intDiv(toIPv4('192.168.0.1'), a) = -323223552) = (SELECT count() FROM m_cv_neg WHERE intDiv(toIPv4('192.168.0.1'), a) = -323223552);
 SELECT 'c9i ipv4 const span', (SELECT count() FROM t_cv_span WHERE intDiv(toIPv4('192.168.0.1'), a) = 0) = (SELECT count() FROM m_cv_span WHERE intDiv(toIPv4('192.168.0.1'), a) = 0);
 SELECT 'c9i ipv6 const neg', (SELECT count() FROM t_cv_neg WHERE intDiv(toIPv6('::ffff:c0a8:1'), a) = 0) = (SELECT count() FROM m_cv_neg WHERE intDiv(toIPv6('::ffff:c0a8:1'), a) = 0);
 SELECT 'c9i ipv4 divide neg', (SELECT count() FROM t_cv_neg WHERE divide(toIPv4('192.168.0.1'), a) = 0) = (SELECT count() FROM m_cv_neg WHERE divide(toIPv4('192.168.0.1'), a) = 0);
@@ -106,8 +106,8 @@ CREATE TABLE t_cv_ipwrap6 (b UInt8, a IPv6) ENGINE = MergeTree ORDER BY (b, a) S
 CREATE TABLE m_cv_ipwrap6 (b UInt8, a IPv6) ENGINE = Memory;
 INSERT INTO t_cv_ipwrap6 VALUES (1, '7fff:ffff:ffff:ffff:ffff:ffff:ffff:fffe'), (1, '7fff:ffff:ffff:ffff:ffff:ffff:ffff:ffff'), (1, '8000::'), (1, '8000::1'), (2, 'ffff::');
 INSERT INTO m_cv_ipwrap6 VALUES (1, '7fff:ffff:ffff:ffff:ffff:ffff:ffff:fffe'), (1, '7fff:ffff:ffff:ffff:ffff:ffff:ffff:ffff'), (1, '8000::'), (1, '8000::1'), (2, 'ffff::');
-SELECT 'c9iv ipv4 signed divisor wrap', (SELECT count() FROM t_cv_ipwrap4 WHERE b = 1 AND intDiv(a, toInt8(-2)) >= 100) = (SELECT count() FROM m_cv_ipwrap4 WHERE b = 1 AND intDiv(a, toInt8(-2)) >= 100);
-SELECT 'c9iv ipv6 signed divisor wrap', (SELECT count() FROM t_cv_ipwrap6 WHERE b = 1 AND intDiv(a, toInt8(-2)) >= 100) = (SELECT count() FROM m_cv_ipwrap6 WHERE b = 1 AND intDiv(a, toInt8(-2)) >= 100);
+SELECT 'c9iv ipv4 signed divisor wrap', (SELECT count() FROM t_cv_ipwrap4 WHERE b = 1 AND intDiv(a, toInt8(-2)) >= -1073741824) = (SELECT count() FROM m_cv_ipwrap4 WHERE b = 1 AND intDiv(a, toInt8(-2)) >= -1073741824);
+SELECT 'c9iv ipv6 signed divisor wrap', (SELECT count() FROM t_cv_ipwrap6 WHERE b = 1 AND intDiv(a, toInt8(-2)) >= toInt128('-85070591730234615865843651857942052864')) = (SELECT count() FROM m_cv_ipwrap6 WHERE b = 1 AND intDiv(a, toInt8(-2)) >= toInt128('-85070591730234615865843651857942052864'));
 -- A one-sided predicate reaches the null-endpoint monotonicity path, which must not prune them either.
 SELECT 'c9iv ipv4 signed divisor unbounded', (SELECT count() FROM t_cv_ipwrap4 WHERE b = 1 AND intDiv(a, toInt8(-2)) < 100) = (SELECT count() FROM m_cv_ipwrap4 WHERE b = 1 AND intDiv(a, toInt8(-2)) < 100);
 SELECT 'c9iv ipv6 signed divisor unbounded', (SELECT count() FROM t_cv_ipwrap6 WHERE b = 1 AND intDiv(a, toInt8(-2)) < 100) = (SELECT count() FROM m_cv_ipwrap6 WHERE b = 1 AND intDiv(a, toInt8(-2)) < 100);

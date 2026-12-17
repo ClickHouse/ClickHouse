@@ -13,19 +13,19 @@ c6 both unsigned hi le	1
 c6 float divisor	1
 c6 float divisor ge	1
 c6 float divisor le	1
-c6 wrap eq 1	1
-c6 wrap eq 100	1
+c6 wrap eq -2	1
+c6 wrap eq -50	1
 c6 wrap eq -100	1
-c6 wrap ge 50	1
+c6 wrap ge -2	1
 c6 wrap le -50	1
 c6 wrap eq 0	1
 c6 wrap pos eq 1	1
-c6 wrap pos le -1	1
-c6 wrap g2 ge 50	1
-c6 wrap g2 eq 1	1
+c6 wrap pos le 0	1
+c6 wrap g2 ge -2	1
+c6 wrap g2 eq -2	1
 c6 wrap g2 le -50	1
-c8 live wrap ge	0
-c8 live wrap eq	0
+c8 live wrap ge -1	1
+c8 live wrap eq -50	1
 c8 live wrap le	1
 c8 live wrap ge none	1
 c8 live wrap eq none	1

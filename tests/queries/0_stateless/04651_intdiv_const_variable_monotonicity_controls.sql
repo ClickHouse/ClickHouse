@@ -92,21 +92,21 @@ SELECT 'c6 float divisor', (SELECT count() FROM t_cv_f64p WHERE intDiv(toUInt64(
 SELECT 'c6 float divisor ge', (SELECT count() FROM t_cv_f64p WHERE intDiv(toUInt64('9223372036854775808'), a) >= 300000000000000000) = (SELECT count() FROM m_cv_f64p WHERE intDiv(toUInt64('9223372036854775808'), a) >= 300000000000000000);
 SELECT 'c6 float divisor le', (SELECT count() FROM t_cv_f64p WHERE intDiv(toUInt64('9223372036854775808'), a) <= 300000000000000000) = (SELECT count() FROM m_cv_f64p WHERE intDiv(toUInt64('9223372036854775808'), a) <= 300000000000000000);
 
--- An unsigned key range crossing the divisor's own `2^(8W-1)`: the VALUES jump but the ORDER is
--- preserved (non-strict monotonicity), so these must keep pruning and must not be rejected.
+-- An unsigned key range crossing the divisor's own `2^(8W-1)`: a signed constant divided by it stays
+-- monotonic there, so these must keep pruning and must not be rejected.
 CREATE TABLE t_cv_u8 (a UInt8) ENGINE = MergeTree ORDER BY a SETTINGS index_granularity = 8, add_minmax_index_for_numeric_columns = 0;
 CREATE TABLE m_cv_u8 (a UInt8) ENGINE = Memory;
 INSERT INTO t_cv_u8 VALUES (1), (2), (50), (127), (128), (200), (254), (255);
 INSERT INTO m_cv_u8 VALUES (1), (2), (50), (127), (128), (200), (254), (255);
 
-SELECT 'c6 wrap eq 1', (SELECT count() FROM t_cv_u8 WHERE intDiv(toInt8(-100), a) = 1) = (SELECT count() FROM m_cv_u8 WHERE intDiv(toInt8(-100), a) = 1);
-SELECT 'c6 wrap eq 100', (SELECT count() FROM t_cv_u8 WHERE intDiv(toInt8(-100), a) = 100) = (SELECT count() FROM m_cv_u8 WHERE intDiv(toInt8(-100), a) = 100);
+SELECT 'c6 wrap eq -2', (SELECT count() FROM t_cv_u8 WHERE intDiv(toInt8(-100), a) = -2) = (SELECT count() FROM m_cv_u8 WHERE intDiv(toInt8(-100), a) = -2);
+SELECT 'c6 wrap eq -50', (SELECT count() FROM t_cv_u8 WHERE intDiv(toInt8(-100), a) = -50) = (SELECT count() FROM m_cv_u8 WHERE intDiv(toInt8(-100), a) = -50);
 SELECT 'c6 wrap eq -100', (SELECT count() FROM t_cv_u8 WHERE intDiv(toInt8(-100), a) = -100) = (SELECT count() FROM m_cv_u8 WHERE intDiv(toInt8(-100), a) = -100);
-SELECT 'c6 wrap ge 50', (SELECT count() FROM t_cv_u8 WHERE intDiv(toInt8(-100), a) >= 50) = (SELECT count() FROM m_cv_u8 WHERE intDiv(toInt8(-100), a) >= 50);
+SELECT 'c6 wrap ge -2', (SELECT count() FROM t_cv_u8 WHERE intDiv(toInt8(-100), a) >= -2) = (SELECT count() FROM m_cv_u8 WHERE intDiv(toInt8(-100), a) >= -2);
 SELECT 'c6 wrap le -50', (SELECT count() FROM t_cv_u8 WHERE intDiv(toInt8(-100), a) <= -50) = (SELECT count() FROM m_cv_u8 WHERE intDiv(toInt8(-100), a) <= -50);
 SELECT 'c6 wrap eq 0', (SELECT count() FROM t_cv_u8 WHERE intDiv(toInt8(-100), a) = 0) = (SELECT count() FROM m_cv_u8 WHERE intDiv(toInt8(-100), a) = 0);
 SELECT 'c6 wrap pos eq 1', (SELECT count() FROM t_cv_u8 WHERE intDiv(toInt8(127), a) = 1) = (SELECT count() FROM m_cv_u8 WHERE intDiv(toInt8(127), a) = 1);
-SELECT 'c6 wrap pos le -1', (SELECT count() FROM t_cv_u8 WHERE intDiv(toInt8(127), a) <= -1) = (SELECT count() FROM m_cv_u8 WHERE intDiv(toInt8(127), a) <= -1);
+SELECT 'c6 wrap pos le 0', (SELECT count() FROM t_cv_u8 WHERE intDiv(toInt8(127), a) <= 0) = (SELECT count() FROM m_cv_u8 WHERE intDiv(toInt8(127), a) <= 0);
 
 -- Same data at granularity 2 (4 granules), so that "these still prune" is observable rather than
 -- implied: with a single granule any pruning decision reads as `Granules: 1/1`.
@@ -115,8 +115,8 @@ CREATE TABLE m_cv_u8g (a UInt8) ENGINE = Memory;
 INSERT INTO t_cv_u8g VALUES (1), (2), (50), (127), (128), (200), (254), (255);
 INSERT INTO m_cv_u8g VALUES (1), (2), (50), (127), (128), (200), (254), (255);
 
-SELECT 'c6 wrap g2 ge 50', (SELECT count() FROM t_cv_u8g WHERE intDiv(toInt8(-100), a) >= 50) = (SELECT count() FROM m_cv_u8g WHERE intDiv(toInt8(-100), a) >= 50);
-SELECT 'c6 wrap g2 eq 1', (SELECT count() FROM t_cv_u8g WHERE intDiv(toInt8(-100), a) = 1) = (SELECT count() FROM m_cv_u8g WHERE intDiv(toInt8(-100), a) = 1);
+SELECT 'c6 wrap g2 ge -2', (SELECT count() FROM t_cv_u8g WHERE intDiv(toInt8(-100), a) >= -2) = (SELECT count() FROM m_cv_u8g WHERE intDiv(toInt8(-100), a) >= -2);
+SELECT 'c6 wrap g2 eq -2', (SELECT count() FROM t_cv_u8g WHERE intDiv(toInt8(-100), a) = -2) = (SELECT count() FROM m_cv_u8g WHERE intDiv(toInt8(-100), a) = -2);
 SELECT 'c6 wrap g2 le -50', (SELECT count() FROM t_cv_u8g WHERE intDiv(toInt8(-100), a) <= -50) = (SELECT count() FROM m_cv_u8g WHERE intDiv(toInt8(-100), a) <= -50);
 
 -- ---------------------------------------------------------------------------------------------
@@ -125,8 +125,8 @@ SELECT 'c6 wrap g2 le -50', (SELECT count() FROM t_cv_u8g WHERE intDiv(toInt8(-1
 -- ---------------------------------------------------------------------------------------------
 SET explain_query_plan_default = 'legacy';
 
-SELECT 'c8 live wrap ge', count() > 0 FROM (EXPLAIN indexes = 1 SELECT count() FROM t_cv_u8g WHERE intDiv(toInt8(-100), a) >= 50) WHERE explain ILIKE '%Granules: 2/4%';
-SELECT 'c8 live wrap eq', count() > 0 FROM (EXPLAIN indexes = 1 SELECT count() FROM t_cv_u8g WHERE intDiv(toInt8(-100), a) = 1) WHERE explain ILIKE '%Granules: 1/4%';
+SELECT 'c8 live wrap ge -1', count() > 0 FROM (EXPLAIN indexes = 1 SELECT count() FROM t_cv_u8g WHERE intDiv(toInt8(-100), a) >= -1) WHERE explain ILIKE '%Granules: 3/4%';
+SELECT 'c8 live wrap eq -50', count() > 0 FROM (EXPLAIN indexes = 1 SELECT count() FROM t_cv_u8g WHERE intDiv(toInt8(-100), a) = -50) WHERE explain ILIKE '%Granules: 1/4%';
 SELECT 'c8 live wrap le', count() > 0 FROM (EXPLAIN indexes = 1 SELECT count() FROM t_cv_u8g WHERE intDiv(toInt8(-100), a) <= -50) WHERE explain ILIKE '%Granules: 1/4%';
 SELECT 'c8 live wrap ge none', count() > 0 FROM (EXPLAIN indexes = 1 SELECT count() FROM t_cv_u8g WHERE intDiv(toInt8(-100), a) >= 50) WHERE explain ILIKE '%Granules: 0/4%';
 SELECT 'c8 live wrap eq none', count() > 0 FROM (EXPLAIN indexes = 1 SELECT count() FROM t_cv_u8g WHERE intDiv(toInt8(-100), a) = 1) WHERE explain ILIKE '%Granules: 0/4%';

@@ -80,14 +80,14 @@ CREATE TABLE m_cv_i8n (a Int8) ENGINE = Memory;
 INSERT INTO t_cv_i8n VALUES (-40), (-30), (-20), (-10);
 INSERT INTO m_cv_i8n VALUES (-40), (-30), (-20), (-10);
 
-SELECT 'c3 u8 pos eq', (SELECT count() FROM t_cv_i8p WHERE intDiv(toUInt8(200), a) = -5) = (SELECT count() FROM m_cv_i8p WHERE intDiv(toUInt8(200), a) = -5);
+SELECT 'c3 u8 pos eq', (SELECT count() FROM t_cv_i8p WHERE intDiv(toUInt8(200), a) = 20) = (SELECT count() FROM m_cv_i8p WHERE intDiv(toUInt8(200), a) = 20);
 SELECT 'c3 u8 pos ge', (SELECT count() FROM t_cv_i8p WHERE intDiv(toUInt8(200), a) >= -2) = (SELECT count() FROM m_cv_i8p WHERE intDiv(toUInt8(200), a) >= -2);
-SELECT 'c3 u8 pos le', (SELECT count() FROM t_cv_i8p WHERE intDiv(toUInt8(200), a) <= -2) = (SELECT count() FROM m_cv_i8p WHERE intDiv(toUInt8(200), a) <= -2);
-SELECT 'c3 lit pos eq', (SELECT count() FROM t_cv_i8p WHERE intDiv(200, a) = -5) = (SELECT count() FROM m_cv_i8p WHERE intDiv(200, a) = -5);
-SELECT 'c3 lit pos le', (SELECT count() FROM t_cv_i8p WHERE intDiv(200, a) <= -2) = (SELECT count() FROM m_cv_i8p WHERE intDiv(200, a) <= -2);
-SELECT 'c3 u8 neg eq', (SELECT count() FROM t_cv_i8n WHERE intDiv(toUInt8(200), a) = 5) = (SELECT count() FROM m_cv_i8n WHERE intDiv(toUInt8(200), a) = 5);
-SELECT 'c3 u8 neg ge', (SELECT count() FROM t_cv_i8n WHERE intDiv(toUInt8(200), a) >= 2) = (SELECT count() FROM m_cv_i8n WHERE intDiv(toUInt8(200), a) >= 2);
-SELECT 'c3 lit neg eq', (SELECT count() FROM t_cv_i8n WHERE intDiv(200, a) = 5) = (SELECT count() FROM m_cv_i8n WHERE intDiv(200, a) = 5);
+SELECT 'c3 u8 pos le', (SELECT count() FROM t_cv_i8p WHERE intDiv(toUInt8(200), a) <= 6) = (SELECT count() FROM m_cv_i8p WHERE intDiv(toUInt8(200), a) <= 6);
+SELECT 'c3 lit pos eq', (SELECT count() FROM t_cv_i8p WHERE intDiv(200, a) = 20) = (SELECT count() FROM m_cv_i8p WHERE intDiv(200, a) = 20);
+SELECT 'c3 lit pos le', (SELECT count() FROM t_cv_i8p WHERE intDiv(200, a) <= 6) = (SELECT count() FROM m_cv_i8p WHERE intDiv(200, a) <= 6);
+SELECT 'c3 u8 neg eq', (SELECT count() FROM t_cv_i8n WHERE intDiv(toUInt8(200), a) = -20) = (SELECT count() FROM m_cv_i8n WHERE intDiv(toUInt8(200), a) = -20);
+SELECT 'c3 u8 neg ge', (SELECT count() FROM t_cv_i8n WHERE intDiv(toUInt8(200), a) >= -6) = (SELECT count() FROM m_cv_i8n WHERE intDiv(toUInt8(200), a) >= -6);
+SELECT 'c3 lit neg eq', (SELECT count() FROM t_cv_i8n WHERE intDiv(200, a) = -20) = (SELECT count() FROM m_cv_i8n WHERE intDiv(200, a) = -20);
 -- `divide` never reinterprets its dividend, so the same shape must keep the raw constant sign.
 SELECT 'c3 divide pos eq', (SELECT count() FROM t_cv_i8p WHERE divide(toUInt8(200), a) = 20) = (SELECT count() FROM m_cv_i8p WHERE divide(toUInt8(200), a) = 20);
 
@@ -105,7 +105,7 @@ INSERT INTO t_cv_i64p VALUES (10), (20), (30), (40);
 INSERT INTO m_cv_i64p VALUES (10), (20), (30), (40);
 
 SELECT 'c4 u64 hi pos', (SELECT count() FROM t_cv_i64p WHERE intDiv(toUInt64('9223372036854775808'), a) >= -461168601842738790) = (SELECT count() FROM m_cv_i64p WHERE intDiv(toUInt64('9223372036854775808'), a) >= -461168601842738790);
-SELECT 'c4 u64 hi neg', (SELECT count() FROM t_cv_i64n WHERE intDiv(toUInt64('9223372036854775808'), a) >= 461168601842738790) = (SELECT count() FROM m_cv_i64n WHERE intDiv(toUInt64('9223372036854775808'), a) >= 461168601842738790);
+SELECT 'c4 u64 hi neg', (SELECT count() FROM t_cv_i64n WHERE intDiv(toUInt64('9223372036854775808'), a) >= -307445734561825860) = (SELECT count() FROM m_cv_i64n WHERE intDiv(toUInt64('9223372036854775808'), a) >= -307445734561825860);
 SELECT 'c4 u64 lo pos', (SELECT count() FROM t_cv_i64p WHERE intDiv(toUInt64('9223372036854775807'), a) >= 461168601842738790) = (SELECT count() FROM m_cv_i64p WHERE intDiv(toUInt64('9223372036854775807'), a) >= 461168601842738790);
 SELECT 'c4 u64 lo neg', (SELECT count() FROM t_cv_i64n WHERE intDiv(toUInt64('9223372036854775807'), a) >= -461168601842738790) = (SELECT count() FROM m_cv_i64n WHERE intDiv(toUInt64('9223372036854775807'), a) >= -461168601842738790);
 
@@ -119,7 +119,7 @@ SELECT 'c8 live neg eq', count() > 0 FROM (EXPLAIN indexes = 1 SELECT count() FR
 SELECT 'c8 live neg ge', count() > 0 FROM (EXPLAIN indexes = 1 SELECT count() FROM t_cv_neg WHERE intDiv(toInt32(-1000), a) >= 50) WHERE explain ILIKE '%Granules: 3/4%';
 SELECT 'c8 live pos eq', count() > 0 FROM (EXPLAIN indexes = 1 SELECT count() FROM t_cv_pos WHERE intDiv(toInt32(1000), a) = 25) WHERE explain ILIKE '%Granules: 2/4%';
 SELECT 'c8 live pos ge', count() > 0 FROM (EXPLAIN indexes = 1 SELECT count() FROM t_cv_pos WHERE intDiv(toInt32(1000), a) >= 50) WHERE explain ILIKE '%Granules: 2/4%';
-SELECT 'c8 live u8 le -2', count() > 0 FROM (EXPLAIN indexes = 1 SELECT count() FROM t_cv_i8p WHERE intDiv(toUInt8(200), a) <= -2) WHERE explain ILIKE '%Granules: 2/4%';
+SELECT 'c8 live u8 le 5', count() > 0 FROM (EXPLAIN indexes = 1 SELECT count() FROM t_cv_i8p WHERE intDiv(toUInt8(200), a) <= 5) WHERE explain ILIKE '%Granules: 2/4%';
 SELECT 'c8 live u8 ge 6', count() > 0 FROM (EXPLAIN indexes = 1 SELECT count() FROM t_cv_i8p WHERE intDiv(toUInt8(200), a) >= 6) WHERE explain ILIKE '%Granules: 3/4%';
 
 DROP TABLE t_cv_neg;
