@@ -86,6 +86,8 @@ struct QueryState
     /// With `DataEncoding::Formatted`, the values the client sent for the settings whose automatic value depends on
     /// whether the output is a terminal.
     SettingsChanges terminal_dependent_output_settings;
+    /// With `DataEncoding::Formatted`, the format of the result that the client resolved, if it sent one.
+    String client_output_format;
 
     /// A queue with internal logs that will be passed to client. It must be
     /// destroyed after input/output blocks, because they may contain other

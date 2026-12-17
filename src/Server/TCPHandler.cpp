@@ -251,6 +251,7 @@ namespace
 /// `output_format_pretty_grid_charset` has no automatic value: the client sets it for a terminal without UTF-8 unless it is changed.
 /// Neither have `output_format_pretty_max_rows` and `output_format_pretty_max_value_width`: unless they are changed, the client
 /// lifts these limits for the output that does not go to a terminal or goes to a pager (see `ClientBase::adjustSettings`).
+/// Besides these settings, the list may hold `output_format`: the format of the result that the client resolved.
 using IsAutoSettingValue = bool (*)(const Settings &);
 
 constexpr std::array<std::pair<std::string_view, IsAutoSettingValue>, 9> terminal_dependent_output_setting_checks
@@ -1991,7 +1992,13 @@ void TCPHandler::processOrdinaryQuery(QueryState & state)
         }
 
         /// The result is encoded in the same format as with the HTTP interface. Nothing is written with `discard_query_data`.
-        const String format_name = discard_query_data ? "Null" : getOutputFormatNameOfQueryResult(state.query_context, state.parsed_query);
+        String format_name;
+        if (discard_query_data)
+            format_name = "Null";
+        else if (!state.client_output_format.empty())
+            format_name = state.client_output_format;
+        else
+            format_name = getOutputFormatNameOfQueryResult(state.query_context, state.parsed_query);
         FormatSettings format_settings = getFormatSettings(state.query_context);
         const String content_type = FormatFactory::instance().getContentType(format_name, format_settings);
         if (client_chart_text_height)
@@ -3176,6 +3183,14 @@ void TCPHandler::processQuery(std::shared_ptr<QueryState> & state)
             terminal_output_settings.read(*in);
             for (const auto & change : terminal_output_settings.changes())
             {
+                /// The format of the result that the client resolved (from the `FORMAT` clause, the file of `INTO OUTFILE`,
+                /// its own default and the `output_format` setting). It replaces the format resolved on the server.
+                if (change.name == "output_format")
+                {
+                    state->client_output_format = change.value.safeGet<String>();
+                    continue;
+                }
+
                 const auto check = std::ranges::find_if(terminal_dependent_output_setting_checks,
                     [&](const auto & item) { return item.first == change.name; });
                 if (check == terminal_dependent_output_setting_checks.end())

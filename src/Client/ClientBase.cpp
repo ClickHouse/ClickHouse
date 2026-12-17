@@ -2487,24 +2487,16 @@ void ClientBase::processOrdinaryQuery(String query, ASTPtr parsed_query)
     const Settings * settings_to_send = settings_without_compat ? &*settings_without_compat : &settings;
 
     auto data_encoding = Protocol::DataEncoding::Native;
-    std::optional<Settings> settings_with_output_format;
     std::optional<Settings> terminal_output_settings;
-    NameSet settings_always_sent = settings_pinned_for_running_query;
     if (useServerSideFormatting())
     {
-        /// The server encodes the result in the same format as the client would, e.g. the one of the file of `INTO OUTFILE`.
         data_encoding = Protocol::DataEncoding::Formatted;
-        settings_with_output_format.emplace(*settings_to_send);
-        settings_with_output_format->set("output_format", getOutputFormatName(parsed_query));
         /// Sent in their own list, not as the settings of the query: the query sees the same settings as with `Native`.
         terminal_output_settings = resolveTerminalDependentOutputSettings(*settings_to_send, parsed_query);
-
-        /// The output format is sent whatever it is: `Connection::sendQuery` omits a value equal to the one the server
-        /// reported in the handshake, but the session may hold another one by now (e.g. after `SET profile`), and the server
-        /// would format the result differently from the client.
-        settings_always_sent.insert("output_format");
-
-        settings_to_send = &*settings_with_output_format;
+        /// The server encodes the result in the same format as the client would, e.g. the one of the file of `INTO OUTFILE`.
+        /// It is not a setting of the query either: the query must not see the format that the client resolved
+        /// (e.g. in `getSetting('output_format')`).
+        terminal_output_settings->set("output_format", getOutputFormatName(parsed_query));
     }
 
     int retries_left = 10;
@@ -2540,7 +2532,7 @@ void ClientBase::processOrdinaryQuery(String query, ASTPtr parsed_query)
                         true,
                         {},
                         [&](const Progress & progress) { onProgress(progress); });
-                }, settings_always_sent);
+                }, settings_pinned_for_running_query);
 
                 if (send_external_tables)
                     sendExternalTables(parsed_query);

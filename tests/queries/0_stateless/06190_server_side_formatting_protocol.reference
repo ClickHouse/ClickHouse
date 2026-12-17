@@ -87,6 +87,10 @@ SELECT number FROM numbers(3) FORMAT PrettyCompactMonoBlock
   ResultFormat PrettyCompactMonoBlock (text/plain; charset=UTF-8)
   data:    +-number-+\n1. |      0 |\n   - - - - - \n3. |      2 |\n   +--------+\nShowed 2 out of 3 rows.\n
   EndOfStream
+SELECT empty(getSetting('output_format')) AS e FORMAT CSV
+  ResultFormat JSONEachRow (application/x-ndjson; charset=UTF-8)
+  data: {"e":1}\n
+  EndOfStream
 --- the violations of the protocol close the connection
 unknown data encoding
   error 117

@@ -392,6 +392,9 @@ def main():
     # They replace only an automatic value.
     query(s, "SELECT number FROM numbers(3) FORMAT PrettyCompactMonoBlock",
         settings={"output_format_pretty_max_rows": "2"}, terminal_settings=terminal)
+    # The format that the client resolved replaces the one of the query, and the query does not see it.
+    query(s, "SELECT empty(getSetting('output_format')) AS e FORMAT CSV",
+        settings={"readonly": "1"}, terminal_settings={"output_format": "JSONEachRow"})
     s.close()
 
     print("--- the violations of the protocol close the connection")
