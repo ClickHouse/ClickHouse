@@ -1459,8 +1459,6 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
 
         if (create.columns_list->projections)
         {
-            /// A bare `joinGet` table is otherwise looked up in the current database of each evaluation: insert, merge,
-            /// mutation, the reading query.
             const String current_database = getContext()->getCurrentDatabase();
             const bool qualify_join_get = mode == LoadingStrictnessLevel::CREATE && is_fresh_definition && !current_database.empty();
             for (const auto & projection_ast : create.columns_list->projections->children)

@@ -787,7 +787,7 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
         InterpreterCreateQuery::processSQLSecurityOption(getContext(), sql_security);
     }
 
-    /// As on `CREATE`, before the query is sent to the hosts of `ON CLUSTER` or to the replicas, which replay it as written.
+    /// Qualified before the query is sent to the hosts of `ON CLUSTER` or to the replicas: they replay it as written.
     if (const String current_database = getContext()->getCurrentDatabase();
         !current_database.empty() && !isSecondaryDDLReplay(getContext()))
     {
