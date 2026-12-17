@@ -91,6 +91,16 @@ std::optional<Chunk> ReadFromDistributedPlanSource::tryGenerate()
     return Chunk();
 }
 
+void ReadFromDistributedPlanSource::onPipelineFinished()
+{
+    /// The pipeline can finish without this source reaching `cleanupLocked`: it stops reading once the result is complete,
+    /// e.g. with `result_overflow_mode = 'break'`. End the spans now, before the `query` span. Not the cleanup: it can wait
+    /// for the tasks to be torn down, and this runs before the output format writes its end.
+    std::lock_guard lock(executor_mutex);
+    if (distributed_query_executor)
+        distributed_query_executor->finishSpans();
+}
+
 IProcessor::Status ReadFromDistributedPlanSource::prepare()
 {
     auto status = ISource::prepare();

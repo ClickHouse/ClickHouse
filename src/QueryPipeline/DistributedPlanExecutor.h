@@ -185,6 +185,11 @@ public:
     /// outcome of the query (see `DistributedPlanSpans`).
     void stop();
 
+    /// Ends the spans as `stop` does, without the cleanup. For a query whose pipeline finished before the last stage ended,
+    /// e.g. with `result_overflow_mode = 'break'`: the cleanup is left to the destructor, so the result does not wait for the
+    /// tasks to be torn down.
+    void finishSpans() noexcept;
+
 private:
     void startStageWithDependencies(const String & stage_name, UnorderedSetWithMemoryTracking<String> & executed_stages);
 

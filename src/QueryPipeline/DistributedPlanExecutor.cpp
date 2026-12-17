@@ -1759,6 +1759,12 @@ void DistributedQueryPlanExecutor::stop()
     cleanup();
 }
 
+void DistributedQueryPlanExecutor::finishSpans() noexcept
+{
+    spans->finishSucceededStages();
+    spans->finish();
+}
+
 void DistributedQueryPlanExecutor::checkCancelled() const
 {
     if (query_status)

@@ -37,6 +37,7 @@ public:
     String getName() const override { return "ReadFromDistributedPlanSource"; }
 
     Status prepare() override;
+    void onPipelineFinished() override;
 
 #if defined(OS_LINUX) || defined(OS_DARWIN)
     std::tuple<int, uint32_t, Int64> scheduleForEvent() override;

@@ -23,3 +23,4 @@ failing last stage: stage_0: OK
 failing last stage: spans ending after the query span: 0
 failing last stage, local execution: stage_0: OK
 failing last stage, local execution: spans ending after the query span: 0
+result overflow break, local execution: spans ending after the query span: 0

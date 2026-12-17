@@ -306,4 +306,35 @@ function check_stage_finished_before_failure
 check_stage_finished_before_failure 0 "failing last stage"
 check_stage_finished_before_failure 1 "failing last stage, local execution"
 
+# The result is complete after its first block, so the pipeline finishes while the tasks still run and the
+# source of the plan has not reached the end of the execution, and the executor is destroyed only with the
+# pipeline: the spans must still end before the `query` span. The table is large enough for the tasks to
+# outlive the first block.
+# $1 - execute_locally, $2 - label for the output.
+function check_result_overflow_break
+{
+    local _execute_locally="$1"
+    local _label="$2"
+    local _query_id="$CLICKHOUSE_TEST_UNIQUE_NAME-${_label// /_}"
+    local _trace_id
+    _trace_id=$(${CLICKHOUSE_CLIENT} -q "select lower(hex(generateUUIDv4()))")
+    run_traced_query "$_execute_locally" "$_query_id" "$_trace_id" "select x from t_dp_otel_break format Null" \
+        --max_block_size 100 --max_result_rows 1 --result_overflow_mode break
+
+    local _late=""
+    for _retry in {1..30}; do
+        ${CLICKHOUSE_CLIENT} -q "system flush logs opentelemetry_span_log"
+        _late=$(spans_ending_after_query_span "$_trace_id" "$_query_id")
+        [[ "$_late" != "-1" && "$(execution_span_ids "$_trace_id")" != "0" ]] && break
+        sleep 1
+    done
+    echo "$_label: spans ending after the query span: $_late"
+}
+
+${CLICKHOUSE_CLIENT} -q "drop table if exists t_dp_otel_break"
+${CLICKHOUSE_CLIENT} -q "create table t_dp_otel_break (x UInt64) engine = MergeTree order by tuple()"
+${CLICKHOUSE_CLIENT} -q "insert into t_dp_otel_break select number from numbers(1000000)"
+check_result_overflow_break 1 "result overflow break, local execution"
+${CLICKHOUSE_CLIENT} -q "drop table t_dp_otel_break"
+
 ${CLICKHOUSE_CLIENT} -q "drop table t_dp_otel_dag"
