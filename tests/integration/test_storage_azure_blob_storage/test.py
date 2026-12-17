@@ -33,8 +33,6 @@ def cluster():
                 "configs/named_collections.xml",
                 "configs/schema_cache.xml",
                 "configs/blob_log.xml",
-                "configs/dynamic_disk_include.xml",
-                "configs/dynamic_disk_include_source.xml",
                 "configs/system_table_disks.xml",
             ],
             user_configs=["configs/disable_profilers.xml", "configs/users.xml", "configs/sync_inserts.xml"],
@@ -2103,7 +2101,6 @@ def test_server_credentials_on_reload(cluster):
 
     node.query("DROP TABLE IF EXISTS test_server_credentials_reload SYNC")
     node.query("DROP TABLE IF EXISTS test_server_credentials_disk_reload SYNC")
-    node.query("DROP TABLE IF EXISTS test_server_credentials_include_disk_reload SYNC")
     node.query("DROP TABLE IF EXISTS system.test_server_credentials_system_disk_reload SYNC")
     node.query("DROP NAMED COLLECTION IF EXISTS azure_server_credentials_reload")
     node.query(
@@ -2132,17 +2129,6 @@ def test_server_credentials_on_reload(cluster):
         "SHOW CREATE TABLE test_server_credentials_disk_reload"
     )
 
-    # The same when the endpoint comes from `include`, which is resolved after the marker is written.
-    node.query(
-        "CREATE TABLE test_server_credentials_include_disk_reload (x UInt8) ENGINE = MergeTree ORDER BY tuple()"
-        " SETTINGS disk = disk(type = azure_blob_storage, include = 'azure_server_identity', container_name = 'cont',"
-        " readonly = 1, container_already_exists = 1, skip_access_check = 1)",
-        settings={"s3_allow_server_credentials_in_user_queries": 1, "dynamic_disk_allow_include": 1},
-    )
-    assert "_azure_server_credentials_allowed" in node.query(
-        "SHOW CREATE TABLE test_server_credentials_include_disk_reload"
-    )
-
     # A `system` table disk needs no opt-in with `s3_allow_server_credentials_for_system_table_disks`, and the same
     # definition outside `system` is still refused, although the disk is already created.
     system_disk = (
@@ -2167,13 +2153,11 @@ def test_server_credentials_on_reload(cluster):
     )
 
     assert node.query("EXISTS TABLE test_server_credentials_disk_reload").strip() == "1"
-    assert node.query("EXISTS TABLE test_server_credentials_include_disk_reload").strip() == "1"
     assert node.query("EXISTS TABLE system.test_server_credentials_system_disk_reload").strip() == "1"
     assert not node.contains_in_log("Loading the dynamic Azure disk")
 
     node.query("DROP TABLE test_server_credentials_reload SYNC")
     node.query("DROP TABLE test_server_credentials_disk_reload SYNC")
-    node.query("DROP TABLE test_server_credentials_include_disk_reload SYNC")
     node.query("DROP TABLE system.test_server_credentials_system_disk_reload SYNC")
     node.query("DROP NAMED COLLECTION azure_server_credentials_reload")
 
@@ -2224,3 +2208,83 @@ def test_read_blob_version(cluster):
     assert "cannot be used with a path with globs" in azure_query(
         node, f"SELECT * FROM {blob(old_version, path='*.csv')}", expect_error=True
     )
+
+
+def get_azure_blob_metadata(filename, port):
+    connection_string = (
+        f"DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;"
+        f"AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;"
+        f"BlobEndpoint=http://127.0.0.1:{port}/devstoreaccount1;"
+    )
+    blob_service_client = BlobServiceClient.from_connection_string(connection_string)
+    blob_client = blob_service_client.get_container_client("cont").get_blob_client(filename)
+    return dict(blob_client.get_blob_properties().metadata)
+
+
+def test_write_named_collection_metadata(cluster):
+    node = cluster.instances["node"]
+    port = cluster.env_variables["AZURITE_PORT"]
+    expected = {"cluster_name": "test_cluster", "shard_id": "1"}
+
+    azure_query(
+        node,
+        f"CREATE TABLE test_write_named_collection_metadata (key UInt64, data String) "
+        f"Engine = AzureBlobStorage(azure_conf_metadata, "
+        f"connection_string = '{cluster.env_variables['AZURITE_CONNECTION_STRING']}')",
+    )
+
+    azure_query(
+        node,
+        "INSERT INTO test_write_named_collection_metadata VALUES (1, 'a')",
+        settings={"azure_truncate_on_insert": 1},
+    )
+    assert get_azure_file_content("test_write_metadata.csv", port) == '1,"a"\n'
+    assert get_azure_blob_metadata("test_write_metadata.csv", port) == expected
+
+    azure_query(
+        node,
+        "INSERT INTO test_write_named_collection_metadata SELECT number, randomString(100) FROM numbers(10000)",
+        settings={"azure_truncate_on_insert": 1, "azure_max_single_part_upload_size": 100},
+    )
+    assert get_azure_blob_metadata("test_write_metadata.csv", port) == expected
+
+    azure_query(node, "DROP TABLE test_write_named_collection_metadata")
+
+    azure_query(
+        node,
+        f"INSERT INTO TABLE FUNCTION azureBlobStorage(azure_conf_container, "
+        f"connection_string = '{cluster.env_variables['AZURITE_CONNECTION_STRING']}', "
+        f"blob_path = 'test_write_metadata_sql.csv', "
+        f"structure = 'key UInt64', `metadata.shard_id` = '7', `metadata.Env` = 'prod') VALUES (1)",
+        settings={"azure_truncate_on_insert": 1},
+    )
+    assert get_azure_blob_metadata("test_write_metadata_sql.csv", port) == {
+        "shard_id": "7",
+        "env": "prod",
+    }
+
+
+def test_named_collection_invalid_metadata_name(cluster):
+    node = cluster.instances["node"]
+    error = azure_query(
+        node,
+        f"CREATE TABLE test_invalid_metadata_name (key UInt64) "
+        f"Engine = AzureBlobStorage(azure_conf_bad_metadata, "
+        f"connection_string = '{cluster.env_variables['AZURITE_CONNECTION_STRING']}')",
+        expect_error=True,
+    )
+    assert "Invalid Azure blob metadata name" in error, error
+
+    for override, message in [
+        ("`metadata.tier` = 'v\\r\\nx-ms-access-tier: Archive'", "Invalid value of Azure blob metadata"),
+        ("`metadata.tier` = ''", "Invalid value of Azure blob metadata"),
+        ("`metadata.tier` = 'a', `metadata.Tier` = 'b'", "Duplicate Azure blob metadata name"),
+    ]:
+        error = azure_query(
+            node,
+            f"INSERT INTO TABLE FUNCTION azureBlobStorage(azure_conf_container, "
+            f"connection_string = '{cluster.env_variables['AZURITE_CONNECTION_STRING']}', "
+            f"blob_path = 'test_bad_metadata.csv', structure = 'key UInt64', {override}) VALUES (1)",
+            expect_error=True,
+        )
+        assert message in error and "BAD_ARGUMENTS" in error, error

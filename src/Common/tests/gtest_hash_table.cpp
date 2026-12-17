@@ -7,6 +7,7 @@
 
 #include <Interpreters/AggregationCommon.h>
 
+#include <base/arithmeticOverflow.h>
 #include <Common/HashTable/HashMap.h>
 #include <Common/HashTable/HashSet.h>
 #include <Common/HashTable/StringHashMap.h>
@@ -575,7 +576,7 @@ struct GrowthTrackingAllocator : HashTableAllocator
     {
         peak_bytes = std::max(peak_bytes, allocated_bytes + new_bytes);
         void * result = HashTableAllocator::realloc(buffer, old_bytes, new_bytes);
-        allocated_bytes += new_bytes - old_bytes;
+        allocated_bytes = allocated_bytes + new_bytes - old_bytes;
         return result;
     }
 
@@ -674,10 +675,11 @@ struct HashTableWithInvariantsCheck : Base
             /// The element is reachable from its optimal position.
             size_t distance = this->distanceFromOptimalPosition(this->buf[i], i);
             for (size_t j = 1; j <= distance; ++j)
-                ASSERT_FALSE(this->buf[grower.place(i - j)].isZero(*this)) << "element at " << i << " is unreachable";
+                ASSERT_FALSE(this->buf[grower.place(i + grower.bufSize() - j)].isZero(*this)) << "element at " << i << " is unreachable";
 
             /// The elements are ordered by their optimal positions.
-            size_t prev = grower.place(i - 1);
+            /// The buffer size is added to avoid an unsigned wraparound when going back from position zero.
+            size_t prev = grower.place(i + grower.bufSize() - 1);
             if (this->isRobinHood() && !this->buf[prev].isZero(*this))
                 ASSERT_GE(this->distanceFromOptimalPosition(this->buf[prev], prev) + 1, distance) << "elements at " << prev << " and " << i << " are out of order";
         }
@@ -688,7 +690,7 @@ struct HashTableWithInvariantsCheck : Base
 /// Many keys share the optimal position, and the chains wrap around the end of the buffer.
 struct CollidingHash
 {
-    size_t operator()(UInt64 key) const { return (key / 8) * 0x9E3779B97F4A7C15ULL; }
+    size_t operator()(UInt64 key) const { return common::mulIgnoreOverflow(key / 8, 0x9E3779B97F4A7C15ULL); }
 };
 
 template <typename Map>
@@ -872,4 +874,211 @@ TEST(HashTableRobinHood, ReserveSerializationAndTwoLevel)
         ASSERT_TRUE(deserialized.erase(i * 3));
     ASSERT_TRUE(deserialized.empty());
     deserialized.checkInvariants();
+}
+
+namespace
+{
+
+/// Says yes once it is asked about a bucket of at least `latch_at_cells` cells, and to every question after that.
+struct LatchingBudget final : HashTableGrowthBudget
+{
+    explicit LatchingBudget(size_t latch_at_cells_)
+        : latch_at_cells(latch_at_cells_)
+    {
+    }
+
+    bool preferSmallerTable(size_t /*growth_cells*/, size_t bucket_cells) override
+    {
+        ++asked;
+        latched = latched || bucket_cells >= latch_at_cells;
+        return latched;
+    }
+
+    size_t latch_at_cells;
+    size_t asked = 0;
+    bool latched = false;
+};
+
+}
+
+TEST(HashTableRobinHood, GrowerOnMemoryPressure)
+{
+    using Grower = HashTableGrowerWithPrecalculationAndRobinHood<4, 23, 8>;
+
+    LatchingBudget budget(64);
+    Grower grower;
+    grower.setRobinHoodMode(RobinHoodMode::OnMemoryPressure, &budget);
+
+    /// The budget is asked at every size, also below the size at which the mode `Always` switches. The first answer is no.
+    grower.increaseSize();
+    ASSERT_EQ(budget.asked, 1);
+    ASSERT_EQ(grower.bufSize(), 64);
+    ASSERT_FALSE(grower.isRobinHood());
+
+    /// The second one is yes: the bucket switches in place, to the higher load factor.
+    grower.increaseSize();
+    ASSERT_EQ(budget.asked, 2);
+    ASSERT_EQ(grower.bufSize(), 64);
+    ASSERT_TRUE(grower.isRobinHood());
+    ASSERT_FALSE(grower.overflow(57));
+    ASSERT_TRUE(grower.overflow(58));
+
+    /// A bucket in the Robin Hood mode only doubles, and nobody is asked.
+    grower.increaseSize();
+    ASSERT_EQ(budget.asked, 2);
+    ASSERT_EQ(grower.bufSize(), 128);
+    ASSERT_TRUE(grower.isRobinHood());
+
+    /// Sizing for a number of elements asks about the plain size, and takes the smallest Robin Hood size on a yes.
+    LatchingBudget no(size_t(1) << 40);
+    LatchingBudget yes(1);
+    Grower plain_sized;
+    plain_sized.setRobinHoodMode(RobinHoodMode::OnMemoryPressure, &no);
+    plain_sized.set(600);
+    ASSERT_EQ(no.asked, 1);
+    ASSERT_EQ(plain_sized.bufSize(), 2048);
+    ASSERT_FALSE(plain_sized.isRobinHood());
+
+    Grower robin_hood_sized;
+    robin_hood_sized.setRobinHoodMode(RobinHoodMode::OnMemoryPressure, &yes);
+    robin_hood_sized.set(600);
+    ASSERT_EQ(yes.asked, 1);
+    ASSERT_EQ(robin_hood_sized.bufSize(), 1024);
+    ASSERT_TRUE(robin_hood_sized.isRobinHood());
+    ASSERT_FALSE(robin_hood_sized.overflow(600));
+
+    /// 1000 elements need 2048 cells in both modes, so the plain mode is kept without asking.
+    Grower same_size;
+    same_size.setRobinHoodMode(RobinHoodMode::OnMemoryPressure, &yes);
+    same_size.set(1000);
+    ASSERT_EQ(yes.asked, 1);
+    ASSERT_EQ(same_size.bufSize(), 2048);
+    ASSERT_FALSE(same_size.isRobinHood());
+
+    /// The mode `Never` needs no budget, and stays out of the Robin Hood mode past the size at which `Always` switches.
+    Grower never;
+    never.setRobinHoodMode(RobinHoodMode::Never, nullptr);
+    for (size_t i = 0; i < 10; ++i)
+        never.increaseSize();
+    ASSERT_FALSE(never.isRobinHood());
+
+    Grower never_sized;
+    never_sized.setRobinHoodMode(RobinHoodMode::Never, nullptr);
+    never_sized.set(600);
+    ASSERT_EQ(never_sized.bufSize(), 2048);
+    ASSERT_FALSE(never_sized.isRobinHood());
+}
+
+TEST(HashTableRobinHood, HalveInRobinHoodMode)
+{
+    struct Map : HashTableWithInvariantsCheck<HashMap<UInt64, UInt64, CollidingHash, RobinHoodTestGrower>>
+    {
+        void setMode(RobinHoodMode mode, HashTableGrowthBudget * budget) { this->grower.setRobinHoodMode(mode, budget); }
+    };
+    constexpr size_t cell_bytes = sizeof(Map::cell_type);
+    LatchingBudget never_latches(size_t(1) << 40);
+
+    /// 300 keys grow the hash table to 1024 cells. Half the cells hold up to 460 keys in the Robin Hood mode.
+    Map map;
+    map.setMode(RobinHoodMode::OnMemoryPressure, &never_latches);
+    for (UInt64 key = 0; key < 300; ++key)
+        map[key] = key * 10;
+    ASSERT_EQ(map.getBufferSizeInBytes(), 1024 * cell_bytes);
+    ASSERT_FALSE(map.isRobinHoodMode());
+
+    ASSERT_EQ(map.bytesFreedByHalving(), 512 * cell_bytes);
+    ASSERT_EQ(map.halveInRobinHoodMode(), 512 * cell_bytes);
+    map.checkInvariants();
+    ASSERT_TRUE(map.isRobinHoodMode());
+    ASSERT_EQ(map.getBufferSizeInBytes(), 512 * cell_bytes);
+    ASSERT_EQ(map.size(), 300);
+    for (UInt64 key = 0; key < 300; ++key)
+    {
+        auto * it = map.find(key);
+        ASSERT_TRUE(it);
+        ASSERT_EQ(it->getMapped(), key * 10);
+    }
+
+    /// A hash table in the Robin Hood mode is not halved again, and grows by doubling.
+    ASSERT_EQ(map.bytesFreedByHalving(), 0);
+    ASSERT_EQ(map.halveInRobinHoodMode(), 0);
+    for (UInt64 key = 300; key < 2000; ++key)
+        map[key] = key * 10;
+    map.checkInvariants();
+    ASSERT_TRUE(map.isRobinHoodMode());
+    for (UInt64 key = 0; key < 2000; ++key)
+        ASSERT_TRUE(map.find(key));
+
+    /// 470 keys do not fit half the cells, so nothing changes.
+    Map full;
+    full.setMode(RobinHoodMode::OnMemoryPressure, &never_latches);
+    for (UInt64 key = 0; key < 470; ++key)
+        full[key] = key;
+    ASSERT_EQ(full.getBufferSizeInBytes(), 1024 * cell_bytes);
+    ASSERT_EQ(full.bytesFreedByHalving(), 0);
+    ASSERT_EQ(full.halveInRobinHoodMode(), 0);
+    ASSERT_FALSE(full.isRobinHoodMode());
+    full.checkInvariants();
+}
+
+TEST(HashTableRobinHood, OnMemoryPressureLeavesACellForUndoingAnInsert)
+{
+    /// In the Robin Hood mode, an insert that overflows the hash table takes a cell before `resize`, and undoing it when
+    /// `resize` throws needs an empty cell. The budget says yes at every size, so the hash table switches at the first size
+    /// where that mode holds more elements, 8 cells.
+    using Grower = HashTableGrowerWithPrecalculationAndRobinHood<1, 1>;
+    LatchingBudget yes(1);
+    Grower grower;
+    grower.setRobinHoodMode(RobinHoodMode::OnMemoryPressure, &yes);
+    while (grower.bufSize() < 1024)
+    {
+        if (grower.isRobinHood())
+        {
+            size_t overflowing = 0;
+            while (!grower.overflow(overflowing))
+                ++overflowing;
+            ASSERT_LT(overflowing, grower.bufSize());
+        }
+        else
+            ASSERT_LE(grower.bufSize(), 8);
+        grower.increaseSize();
+    }
+    ASSERT_TRUE(grower.isRobinHood());
+}
+
+TEST(HashTableRobinHood, OnMemoryPressureMovesCellsThatOwnMemory)
+{
+    /// The cells of an `ASOF` map own their lookup vectors.
+    struct Map : HashTableWithInvariantsCheck<HashMap<UInt64, std::unique_ptr<UInt64>, CollidingHash, RobinHoodTestGrower>>
+    {
+        void setMode(RobinHoodMode mode, HashTableGrowthBudget * budget) { this->grower.setRobinHoodMode(mode, budget); }
+    };
+    const auto check = [](const Map & map, UInt64 keys)
+    {
+        map.checkInvariants();
+        ASSERT_EQ(map.size(), keys);
+        for (UInt64 key = 0; key < keys; ++key)
+        {
+            const auto * it = map.find(key);
+            ASSERT_TRUE(it);
+            ASSERT_EQ(*it->getMapped(), key * 10);
+        }
+    };
+
+    LatchingBudget latches_at_64(64);
+    Map switched;
+    switched.setMode(RobinHoodMode::OnMemoryPressure, &latches_at_64);
+    for (UInt64 key = 0; key < 1000; ++key)
+        switched[key] = std::make_unique<UInt64>(key * 10);
+    ASSERT_TRUE(switched.isRobinHoodMode());
+    check(switched, 1000);
+
+    LatchingBudget never_latches(size_t(1) << 40);
+    Map halved;
+    halved.setMode(RobinHoodMode::OnMemoryPressure, &never_latches);
+    for (UInt64 key = 0; key < 300; ++key)
+        halved[key] = std::make_unique<UInt64>(key * 10);
+    ASSERT_GT(halved.halveInRobinHoodMode(), 0);
+    ASSERT_TRUE(halved.isRobinHoodMode());
+    check(halved, 300);
 }

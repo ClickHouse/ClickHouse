@@ -1,6 +1,9 @@
 #include <gtest/gtest.h>
 
 #include <Common/PODArray.h>
+#include <Common/PaddedSpan.h>
+
+#include <type_traits>
 
 using namespace DB;
 
@@ -612,5 +615,122 @@ TEST(Common, PODErase)
         expected = {1,2,3,4,5,6,7,8,9};
         actual.erase(actual.begin());
         EXPECT_EQ(actual, expected);
+    }
+}
+
+namespace
+{
+
+UInt64 sumOfSizes(PaddedSpan<const UInt64> offsets)
+{
+    UInt64 res = 0;
+    for (ssize_t i = 0; i < static_cast<ssize_t>(offsets.size()); ++i)
+        res += offsets[i] - offsets[i - 1];
+    return res;
+}
+
+template <typename T>
+size_t sizeOfDeducedElement(PaddedSpan<const T>)
+{
+    return sizeof(T);
+}
+
+/// A span of mutable elements cannot be created from a constant array, and a span cannot be created from an array without padding.
+static_assert(std::is_convertible_v<const PaddedPODArray<UInt64> &, PaddedSpan<const UInt64>>);
+static_assert(std::is_convertible_v<PaddedPODArray<UInt64> &, PaddedSpan<const UInt64>>);
+static_assert(std::is_convertible_v<PaddedPODArray<UInt64> &, PaddedSpan<UInt64>>);
+static_assert(std::is_convertible_v<PaddedSpan<UInt64>, PaddedSpan<const UInt64>>);
+static_assert(!std::is_convertible_v<const PaddedPODArray<UInt64> &, PaddedSpan<UInt64>>);
+static_assert(!std::is_convertible_v<PaddedSpan<const UInt64>, PaddedSpan<UInt64>>);
+static_assert(!std::is_convertible_v<const PODArray<UInt64> &, PaddedSpan<const UInt64>>);
+static_assert(!std::is_convertible_v<const PaddedPODArray<UInt32> &, PaddedSpan<const UInt64>>);
+
+/// It is passed in two registers.
+static_assert(std::is_trivially_copyable_v<PaddedSpan<const UInt64>>);
+static_assert(sizeof(PaddedSpan<const UInt64>) == 2 * sizeof(void *));
+
+}
+
+TEST(Common, PaddedSpan)
+{
+    {
+        /// An empty array has the padding as well: the -1th element can be read, and it is zero.
+        PaddedPODArray<UInt64> arr;
+        PaddedSpan<const UInt64> span = arr;
+
+        EXPECT_TRUE(span.empty());
+        EXPECT_EQ(span.size(), 0);
+        EXPECT_EQ(span.data(), arr.data());
+        EXPECT_EQ(span.begin(), span.end());
+        EXPECT_EQ(span[-1], 0);
+        /// Same as in the array, `back` of an empty span is the -1th element.
+        EXPECT_EQ(arr.back(), 0);
+        EXPECT_EQ(&span.back(), &arr.back());
+        EXPECT_EQ(sumOfSizes(arr), 0);
+    }
+
+    {
+        PaddedPODArray<UInt64> arr{3, 5, 10};
+        const PaddedPODArray<UInt64> & const_arr = arr;
+
+        PaddedSpan<const UInt64> span = const_arr;
+
+        EXPECT_FALSE(span.empty());
+        EXPECT_EQ(span.size(), 3);
+        EXPECT_EQ(span.data(), arr.data());
+        EXPECT_EQ(span.begin(), arr.begin());
+        EXPECT_EQ(span.end(), arr.end());
+        EXPECT_EQ(span.cbegin(), arr.cbegin());
+        EXPECT_EQ(span.cend(), arr.cend());
+        EXPECT_EQ(span.front(), 3);
+        EXPECT_EQ(span.back(), 10);
+        EXPECT_EQ(span[-1], 0);
+        EXPECT_EQ(span[1], 5);
+        EXPECT_EQ(&span[3], arr.end());
+
+        UInt64 sum = 0;
+        for (auto x : span)
+            sum += x;
+        EXPECT_EQ(sum, 18);
+
+        /// An array is passed where a span is expected.
+        EXPECT_EQ(sumOfSizes(arr), 10);
+        EXPECT_EQ(sumOfSizes(const_arr), 10);
+        EXPECT_EQ(sumOfSizes(span), 10);
+
+        /// The type of elements is deduced from a span, and `PaddedSpan(array)` is a span of constant elements.
+        EXPECT_EQ(sizeOfDeducedElement(span), sizeof(UInt64));
+        EXPECT_EQ(sizeOfDeducedElement(PaddedSpan(arr)), sizeof(UInt64));
+        EXPECT_EQ(sizeOfDeducedElement(PaddedSpan(const_arr)), sizeof(UInt64));
+        static_assert(std::is_same_v<decltype(PaddedSpan(arr)), PaddedSpan<const UInt64>>);
+        static_assert(std::is_same_v<decltype(PaddedSpan(span)), PaddedSpan<const UInt64>>);
+
+        /// The data can be copied from a span into an array.
+        PaddedPODArray<UInt64> copy;
+        copy.insert(span.begin(), span.end());
+        EXPECT_EQ(copy, arr);
+    }
+
+    {
+        /// A span of mutable elements allows changing the elements, but not the size of the array.
+        PaddedPODArray<UInt8> arr{1, 2, 3};
+        PaddedSpan<UInt8> span = arr;
+
+        span[0] = 10;
+        span.back() = 30;
+        for (auto & x : span)
+            ++x;
+
+        EXPECT_EQ(arr, (PaddedPODArray<UInt8>{11, 3, 31}));
+
+        PaddedSpan<const UInt8> const_span = span;
+        EXPECT_EQ(const_span.data(), arr.data());
+        EXPECT_EQ(const_span.size(), 3);
+    }
+
+    {
+        /// The allocator and the initial size of the array do not matter.
+        PaddedPODArray<UInt64, 64, Allocator<true>> arr{1, 3};
+        EXPECT_EQ(sumOfSizes(arr), 3);
     }
 }

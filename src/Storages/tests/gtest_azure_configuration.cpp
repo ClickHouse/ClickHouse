@@ -47,6 +47,11 @@ namespace ErrorCodes
 class NamedCollectionFactoryFriend : public NamedCollectionFactory
 {
 public:
+    using NamedCollectionFactory::get;
+    using NamedCollectionFactory::tryGet;
+    using NamedCollectionFactory::exists;
+    using NamedCollectionFactory::getAll;
+
     static NamedCollectionFactoryFriend & instance()
     {
         static NamedCollectionFactoryFriend instance;

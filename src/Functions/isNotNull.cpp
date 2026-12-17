@@ -66,6 +66,7 @@ public:
     [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
     [[nodiscard]] bool useDefaultImplementationForLowCardinalityColumns() const override { return false; }
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
+    [[nodiscard]] bool isBooleanValued() const override { return true; }
     [[nodiscard]] ColumnNumbers getArgumentsThatDontImplyNullableReturnType(size_t /*number_of_arguments*/) const override { return {0}; }
 
     [[nodiscard]] String getSignatureString() const override
@@ -93,19 +94,29 @@ public:
         {
             const auto & low_cardinality_column = checkAndGetColumn<ColumnLowCardinality>(*elem.column);
             const size_t null_index = low_cardinality_column.getDictionary().getNullValueIndex();
-            auto res = DataTypeUInt8().createColumn();
-            auto & data = typeid_cast<ColumnUInt8 &>(*res).getData();
-            data.resize(low_cardinality_column.size());
-            for (size_t i = 0; i != low_cardinality_column.size(); ++i)
-                data[i] = (low_cardinality_column.getIndexAt(i) != null_index);
-            return res;
+            const IColumn & indexes = low_cardinality_column.getIndexes();
+            auto res_column = ColumnUInt8::create(indexes.size());
+            auto & res_data = res_column->getData();
+            switch (low_cardinality_column.getSizeOfIndexType())
+            {
+                case sizeof(UInt8): vectorIndexNotEquals(assert_cast<const ColumnUInt8 &>(indexes).getData(), null_index, res_data); break;
+                case sizeof(UInt16): vectorIndexNotEquals(assert_cast<const ColumnUInt16 &>(indexes).getData(), null_index, res_data); break;
+                case sizeof(UInt32): vectorIndexNotEquals(assert_cast<const ColumnUInt32 &>(indexes).getData(), null_index, res_data); break;
+                case sizeof(UInt64): vectorIndexNotEquals(assert_cast<const ColumnUInt64 &>(indexes).getData(), null_index, res_data); break;
+                default: throwUnexpectedLowCardinalityIndexType(low_cardinality_column.getSizeOfIndexType());
+            }
+            return res_column;
         }
 
         if (const auto * nullable = checkAndGetColumn<ColumnNullable>(&*elem.column))
         {
+            /// A column without a null map has no NULLs.
+            if (!nullable->hasNullMap())
+                return ColumnUInt8::create(input_rows_count, static_cast<UInt8>(1));
+
             /// Return the negated null map.
             auto res_column = ColumnUInt8::create(input_rows_count);
-            const auto & src_data = nullable->getNullMapData();
+            NullMapView src_data = *nullable->tryGetNullMapData();
             auto & res_data = assert_cast<ColumnUInt8 &>(*res_column).getData();
             vector(src_data, res_data);
             return res_column;
@@ -133,11 +144,22 @@ public:
 #endif
 
 private:
-    static void vector(const PaddedPODArray<UInt8> & null_map, PaddedPODArray<UInt8> & res)
+    static void vector(PaddedSpan<const UInt8> null_map, PaddedPODArray<UInt8> & res)
     {
         size_t size = null_map.size();
         for (size_t i = 0; i < size; ++i)
             res[i] = !null_map[i];
+    }
+
+    template <typename IndexType>
+    static void vectorIndexNotEquals(PaddedSpan<const IndexType> indexes, size_t null_index, PaddedPODArray<UInt8> & res)
+    {
+        const IndexType null_position = static_cast<IndexType>(null_index);
+        const IndexType * __restrict src = indexes.data();
+        UInt8 * __restrict dst = res.data();
+        const size_t size = indexes.size();
+        for (size_t i = 0; i < size; ++i)
+            dst[i] = src[i] != null_position;
     }
 
 };

@@ -8,6 +8,7 @@
 #include <Common/Exception.h>
 #include <Common/BlobStorageLogWriter.h>
 #include <Common/Stopwatch.h>
+#include <Common/StringUtils.h>
 
 #if USE_AZURE_BLOB_STORAGE
 
@@ -155,8 +156,7 @@ AzureObjectStorage::AzureObjectStorage(
     : name(name_)
     , client(std::move(client_))
     , settings(std::move(settings_))
-    , object_namespace(object_namespace_)
-    , description(description_)
+    , objects_location(std::make_unique<ObjectsLocation>(ObjectsLocation{.objects_namespace = object_namespace_, .description = description_}))
     , common_key_prefix(common_key_prefix_)
     , blob_version_id(blob_version_id_)
     , connection_params(std::make_unique<AzureBlobStorage::ConnectionParams>(connection_params_))
@@ -164,21 +164,42 @@ AzureObjectStorage::AzureObjectStorage(
 {
 }
 
+AzureObjectStorage::ObjectsLocation AzureObjectStorage::getObjectsLocation(const AzureBlobStorage::ConnectionParams & params)
+{
+    const auto & endpoint = params.endpoint;
+    return ObjectsLocation{
+        .objects_namespace = endpoint.prefix.empty() ? endpoint.container_name : endpoint.container_name + "/" + endpoint.prefix,
+        /// As for the `AzureBlobStorage` table engine, a connection string is described by its blob service URL.
+        .description = std::holds_alternative<AzureBlobStorage::ConnectionString>(params.auth_method)
+            ? params.getConnectionURLWithoutQuery()
+            : String(stripQueryAndFragment(endpoint.getServiceEndpoint())),
+    };
+}
+
+AzureObjectStorage::ClientAndNamespace AzureObjectStorage::getClientAndNamespace() const
+{
+    std::lock_guard lock(client_inputs_mutex);
+    return {.client = client.get(), .objects_namespace = objects_location.get()->objects_namespace};
+}
+
 ObjectStoragePtr AzureObjectStorage::cloneImpl() const
 {
+    /// Taken before reading the client and where it points, which `applyNewSettings` replaces together under it.
+    std::lock_guard lock(client_inputs_mutex);
+
     /// `ContainerClient` is a thin copyable wrapper around the Azure SDK client, so the copy
     /// can later replace its client without affecting this storage.
+    const auto location = objects_location.get();
     auto copy = std::make_shared<AzureObjectStorage>(
         name,
         std::make_unique<AzureBlobStorage::ContainerClient>(*client.get()),
         std::make_unique<AzureBlobStorage::RequestSettings>(*settings.get()),
         *connection_params.get(),
-        object_namespace,
-        description,
+        location->objects_namespace,
+        location->description,
         common_key_prefix,
         blob_version_id);
 
-    std::lock_guard lock(client_inputs_mutex);
     /// The copy is not shared with anyone yet; its mutex is taken to satisfy the thread safety analysis.
     std::lock_guard copy_lock(copy->client_inputs_mutex);
     copy->client_inputs = client_inputs;
@@ -408,7 +429,7 @@ AzureObjectStorage::buildDataLakeFileClient(const String & blob_path) const
 std::unique_ptr<WriteBufferFromFileBase> AzureObjectStorage::writeObject( /// NOLINT
     const StoredObject & object,
     WriteMode mode,
-    std::optional<ObjectAttributes>,
+    std::optional<ObjectAttributes> attributes,
     size_t buf_size,
     const WriteSettings & write_settings)
 {
@@ -426,6 +447,14 @@ std::unique_ptr<WriteBufferFromFileBase> AzureObjectStorage::writeObject( /// NO
         scheduler = threadPoolCallbackRunnerUnsafe<void>(getThreadPoolWriter(), ThreadName::REMOTE_FS_WRITE_THREAD_POOL);
 
     auto params = connection_params.get();
+
+    Azure::Storage::Metadata metadata(params->blob_metadata.begin(), params->blob_metadata.end());
+    if (attributes)
+    {
+        for (const auto & [key, value] : *attributes)
+            metadata[key] = value;
+    }
+
     if (isAdlsGen2Endpoint(params->endpoint))
     {
         return std::make_unique<WriteBufferFromAzureDataLakeStorage>(
@@ -441,7 +470,8 @@ std::unique_ptr<WriteBufferFromFileBase> AzureObjectStorage::writeObject( /// NO
             patchSettings(write_settings),
             settings.get(),
             params->getContainer(),
-            std::move(blob_storage_log));
+            std::move(blob_storage_log),
+            std::move(metadata));
     }
 
     return std::make_unique<WriteBufferFromAzureBlobStorage>(
@@ -452,7 +482,8 @@ std::unique_ptr<WriteBufferFromFileBase> AzureObjectStorage::writeObject( /// NO
         settings.get(),
         params->getContainer(),
         std::move(blob_storage_log),
-        std::move(scheduler));
+        std::move(scheduler),
+        std::move(metadata));
 }
 
 void AzureObjectStorage::removeObjectImpl(
@@ -883,8 +914,10 @@ void AzureObjectStorage::applyNewSettings(
     params->client_options = AzureBlobStorage::getClientOptions(context, context->getSettingsRef(), *settings.get(), is_client_for_disk);
     /// Endpoint and credentials come from the server configuration here, not from user SQL.
     params->forbid_implicit_credentials = false;
+    params->blob_metadata = connection_params.get()->blob_metadata;
 
     auto new_client = AzureBlobStorage::getContainerClient(*params, /*readonly=*/ true);
+    objects_location.set(std::make_unique<ObjectsLocation>(getObjectsLocation(*params)));
     client.set(std::move(new_client));
     /// Publish the parameters the new client was built from: the ADLS write/delete paths and
     /// `buildDataLakeFileClient` construct their clients from `connection_params` per request,

@@ -271,12 +271,14 @@ void addColumn(
 {
     if (const auto * nullable = typeid_cast<const ColumnNullable *>(&column))
     {
-        const UInt8 * null_map = nullable->getNullMapData().data() + offset;
-        if (!outer_null_map)
+        auto nullable_map = nullable->tryGetNullMapData();
+        if (!nullable_map || !outer_null_map)
         {
+            const UInt8 * null_map = nullable_map ? nullable_map->data() + offset : outer_null_map;
             writer.add(nullable->getNestedColumn(), null_map, offset, num_values, parent_null_map);
             return;
         }
+        const UInt8 * null_map = nullable_map->data() + offset;
         PaddedPODArray<UInt8> merged(num_values);
         for (size_t i = 0; i < num_values; ++i)
             merged[i] = null_map[i] | outer_null_map[i];
@@ -470,7 +472,8 @@ public:
         ColumnWriter::add(column, null_map, offset, num_values, parent_null_map);
 
         UInt64 element_offset = offsets[static_cast<ssize_t>(offset) - 1];
-        UInt64 total_elements = offsets[offset + num_values - 1] - element_offset;
+        /// Both ends are indexed signed: the range of a child is empty for an empty parent array.
+        UInt64 total_elements = offsets[static_cast<ssize_t>(offset + num_values) - 1] - element_offset;
 
         if constexpr (is_map)
         {
@@ -879,7 +882,7 @@ public:
                 if (null_map && null_map[i])
                     continue;
                 size_t row = offset + i;
-                add_value(std::string_view(chars + offsets[row - 1], offsets[row] - offsets[row - 1]));
+                add_value(std::string_view(chars + offsets[static_cast<ssize_t>(row) - 1], offsets[row] - offsets[static_cast<ssize_t>(row) - 1]));
             }
         }
         else
@@ -1517,7 +1520,7 @@ ColumnPtr replaceTimestampsStoredAsEpoch(const ColumnPtr & column)
         auto nested = replaceTimestampsStoredAsEpoch(nullable->getNestedColumnPtr());
         if (nested == nullable->getNestedColumnPtr())
             return column;
-        return ColumnNullable::create(nested, nullable->getNullMapColumnPtr());
+        return ColumnNullable::create(nested, nullable->tryGetNullMapColumnPtr());
     }
     const auto * timestamps = checkAndGetColumn<ColumnDateTime64>(column.get());
     if (!timestamps)
