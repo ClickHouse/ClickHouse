@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, no-encrypted-storage
+# Tags: no-fasttest, no-encrypted-storage, no-shared-merge-tree
 # A backup of an altered ReplicatedMergeTree table stores the table's metadata version in a file next to its
 # definition. The `Backup` database engine must still be able to open such a backup.
+# `no-shared-merge-tree`: the test is about `ReplicatedMergeTree` metadata versions, and a backup of a `SharedMergeTree` table cannot be opened in place by the `Backup` database engine.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
