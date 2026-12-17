@@ -394,13 +394,27 @@ void IMergeTreeReader::fillMissingColumns(
                 frozen_column_names.insert(frozen.name_in_storage);
 
             const bool share_nested = (*storage_settings)[MergeTreeSetting::share_nested_offsets];
+            if (share_nested)
+            {
+                /// A subcolumn extracted from its source is not read, so its type in the table must not become the type of a
+                /// `Nested` member that the other columns hold in its type in the part.
+                NamesAndTypesList read_columns;
+                for (size_t i = 0; i < columns_to_read.size(); ++i)
+                    if (!isExtractedFromSource(i))
+                        read_columns.push_back(columns_to_read[i]);
+
+                auto converted_read_columns = Nested::convertToSubcolumns(read_columns);
+                auto converted_column = converted_read_columns.begin();
+                available_columns.clear();
+                for (size_t i = 0; i < columns_to_read.size(); ++i)
+                    available_columns.push_back(isExtractedFromSource(i) ? columns_to_read[i] : *converted_column++);
+            }
+
             DB::fillMissingColumns(
                 res_columns,
                 num_rows,
                 converted_requested_columns,
-                share_nested
-                ? Nested::convertToSubcolumns(available_columns)
-                : available_columns,
+                available_columns,
                 partially_read_columns,
                 storage_snapshot,
                 frozen_column_names,

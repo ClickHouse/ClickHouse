@@ -66,7 +66,7 @@ struct ConvertibleSubcolumnPrefix
     /// The subcolumn of the prefix. Empty: the prefix is the requested subcolumn.
     String rest;
 
-    bool isWholeSubcolumn(std::string_view subcolumn_name) const { return in_table == subcolumn_name; }
+    [[nodiscard]] bool isWholeSubcolumn(std::string_view subcolumn_name) const { return in_table == subcolumn_name; }
 };
 
 /// `max_prefix_size` limits the prefix to one not longer than it, to read the subcolumn of all parts from the same prefix.
