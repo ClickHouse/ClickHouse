@@ -152,10 +152,10 @@ def test_named_collection_destination_requires_the_whole_source_grant(started_cl
         node.query(f"DROP NAMED COLLECTION IF EXISTS {collection}")
 
 
-def azure(path):
+def azure(path, container=None):
     return (
         f"AzureBlobStorage('{cluster.env_variables['AZURITE_CONNECTION_STRING']}', "
-        f"'{cluster.azurite_container}', '{path}')"
+        f"'{container or cluster.azurite_container}', '{path}')"
     )
 
 
@@ -190,17 +190,26 @@ def test_azure_destination_requires_the_matching_direction(started_cluster):
     node.query("DROP TABLE d67785.r9 SYNC")
 
 
-def test_azure_filtered_grant_matches_the_blob_path(started_cluster):
+def test_azure_filtered_grant_matches_the_blob_url(started_cluster):
     # The whole-source case above would still pass if the hook returned an empty URI, which is what
     # a filtered grant distinguishes: an empty URI can only be satisfied whole-source. It also pins
-    # WHICH string the filter is matched against - the blob path inside the container, the same one
-    # the `azureBlobStorage` table function authorizes, not a URL carrying account and container.
-    node.query(f"GRANT WRITE ON AZURE('backups/.*') TO {USER}")
+    # WHICH string the filter is matched against - the URL of the blob, the same one the
+    # `azureBlobStorage` table function authorizes, so the account and the container are part of it.
+    connection_string = cluster.env_variables["AZURITE_CONNECTION_STRING"]
+    blob_endpoint = re.search(r"BlobEndpoint=([^;]+)", connection_string).group(1).removesuffix("/")
+    container_url = re.escape(f"{blob_endpoint}/{cluster.azurite_container}").replace("\\", "\\\\")
+    node.query(f"GRANT WRITE ON AZURE('{container_url}/backups/.*') TO {USER}")
 
     node.query(f"BACKUP TABLE d67785.secrets TO {azure('backups/az_ok')} FORMAT Null", user=USER)
 
     error = node.query_and_get_error(
         f"BACKUP TABLE d67785.secrets TO {azure('other/az_denied')}", user=USER
+    )
+    assert "ACCESS_DENIED" in error, error
+    assert "WRITE ON AZURE" in error, error
+
+    error = node.query_and_get_error(
+        f"BACKUP TABLE d67785.secrets TO {azure('backups/az_other', 'other-container')}", user=USER
     )
     assert "ACCESS_DENIED" in error, error
     assert "WRITE ON AZURE" in error, error
@@ -260,9 +269,10 @@ def test_restore_on_cluster_authorizes_an_embedded_definition_over_an_existing_d
     # The outer locator is File and IS granted, so a denial naming READ ON S3 can only come from the
     # embedded S3 locator, which is why the manifest is rewritten to hold one - the
     # attacker-controlled-manifest shape this authorization exists for.
-    # Every locator here is credential-free (File locally, a 1-argument S3 URL in the manifest): the
-    # later definition-mismatch error logs both definitions, and a masked credential in that line
-    # trips the tests-only `throw_on_match` masking rule and aborts the server.
+    # The embedded S3 locator carries explicit credentials: the preflight opens the backup with the
+    # context of the user, which refuses the credentials of the server. The backup does not exist, so the
+    # restore fails on opening it and never logs the definitions, where a masked credential would trip
+    # the tests-only `throw_on_match` masking rule.
     node.query("DROP DATABASE IF EXISTS dbembedded SYNC")
     node.query("BACKUP DATABASE d67785 TO File('inner10') FORMAT Null")
     node.query("CREATE DATABASE dbembedded ENGINE = Backup('d67785', File('inner10'))")
@@ -272,7 +282,7 @@ def test_restore_on_cluster_authorizes_an_embedded_definition_over_an_existing_d
             "bash",
             "-c",
             "printf \"CREATE DATABASE dbembedded ENGINE = Backup('d67785', "
-            "S3('http://minio1:9001/root/data/denied/b10'))\\n\" "
+            f"{s3(DENIED + '/b10')})\\n\" "
             "> /var/lib/clickhouse/backups/outer10/metadata/dbembedded.sql",
         ],
         user="root",
@@ -289,14 +299,13 @@ def test_restore_on_cluster_authorizes_an_embedded_definition_over_an_existing_d
     # Not the outer File locator, and not some other missing privilege.
     assert "READ ON S3" in error, error
 
-    # With the grant, authorization passes: the restore proceeds past CHECKING_ACCESS_RIGHTS and
-    # fails later on the mismatch between the pre-existing definition and the rewritten one instead.
+    # With the grant, authorization passes: the restore fails on opening the missing embedded backup,
+    # not on a missing privilege (code 497).
     node.query(f"GRANT READ ON S3 TO {USER}")
     error = node.query_and_get_error(
         "RESTORE DATABASE dbembedded ON CLUSTER one_shard FROM File('outer10')", user=USER
     )
-    assert "ACCESS_DENIED" not in error, error
-    assert "CANNOT_RESTORE_DATABASE" in error, error
+    assert "Code: 497" not in error, error
 
     node.query("DROP DATABASE dbembedded SYNC")
 

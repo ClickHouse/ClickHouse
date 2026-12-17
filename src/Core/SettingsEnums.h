@@ -28,6 +28,7 @@
 #include <QueryPipeline/SizeLimits.h>
 #include <Common/ShellCommandSettings.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 
 namespace DB
@@ -35,6 +36,26 @@ namespace DB
 
 template <typename Type>
 constexpr auto getEnumValues();
+
+/// The names of the values of an enum setting, for `IMPLEMENT_SETTING_ENUM`. The values are kept as `UInt64`, so that
+/// the settings of all enum types share one implementation.
+class SettingFieldEnumNames
+{
+public:
+    SettingFieldEnumNames(
+        const char * setting_name_, int error_code_, const VectorWithMemoryTracking<std::pair<std::string_view, UInt64>> & names_and_values);
+
+    /// The name of `value`, null if it has none.
+    [[nodiscard]] const String * findName(UInt64 value) const;
+    /// The value named `name`; throws if there is none.
+    [[nodiscard]] UInt64 getValue(std::string_view name) const;
+
+private:
+    const char * setting_name;
+    int error_code;
+    UnorderedMapWithMemoryTracking<UInt64, String> names;
+    UnorderedMapWithMemoryTracking<std::string_view, UInt64> values;
+};
 
 /// NOLINTNEXTLINE
 #define DECLARE_SETTING_ENUM(ENUM_TYPE) \
@@ -46,6 +67,7 @@ constexpr auto getEnumValues();
     { \
         using EnumType = ENUM_TYPE; \
         using EnumValuePairs = std::pair<const char *, EnumType>[]; \
+        static const SettingFieldEnumNames & names(); \
         static const String & toString(EnumType value); \
         static EnumType fromString(std::string_view str); \
     }; \
@@ -62,41 +84,29 @@ constexpr auto getEnumValues();
 
 /// NOLINTNEXTLINE
 #define IMPLEMENT_SETTING_ENUM_IMPL(NEW_NAME, ERROR_CODE_FOR_UNEXPECTED_NAME, PAIRS_TYPE, ...) \
+    const SettingFieldEnumNames & SettingField##NEW_NAME##Traits::names() \
+    { \
+        static const SettingFieldEnumNames enum_names = [] \
+        { \
+            VectorWithMemoryTracking<std::pair<std::string_view, UInt64>> res; \
+            for (const auto & [name, val] : PAIRS_TYPE __VA_ARGS__) \
+                res.emplace_back(name, static_cast<UInt64>(val)); \
+            return SettingFieldEnumNames(#NEW_NAME, ERROR_CODE_FOR_UNEXPECTED_NAME, res); \
+        }(); \
+        return enum_names; \
+    } \
+    \
     const String & SettingField##NEW_NAME##Traits::toString(typename SettingField##NEW_NAME::EnumType value) \
     { \
-        static const UnorderedMapWithMemoryTracking<EnumType, String> map = [] { \
-            UnorderedMapWithMemoryTracking<EnumType, String> res; \
-            for (const auto & [name, val] : PAIRS_TYPE __VA_ARGS__) \
-                res.emplace(val, name); \
-            return res; \
-        }(); \
-        auto it = map.find(value); \
-        if (it != map.end()) \
-            return it->second; \
+        if (const auto * name = names().findName(static_cast<UInt64>(value))) \
+            return *name; \
         throw Exception(ERROR_CODE_FOR_UNEXPECTED_NAME, \
             "Unexpected value of " #NEW_NAME ":{}", std::to_string(std::underlying_type_t<EnumType>(value))); \
     } \
     \
     typename SettingField##NEW_NAME::EnumType SettingField##NEW_NAME##Traits::fromString(std::string_view str) \
     { \
-        static const UnorderedMapWithMemoryTracking<std::string_view, EnumType> map = [] { \
-            UnorderedMapWithMemoryTracking<std::string_view, EnumType> res; \
-            for (const auto & [name, val] : PAIRS_TYPE __VA_ARGS__) \
-                res.emplace(name, val); \
-            return res; \
-        }(); \
-        auto it = map.find(str); \
-        if (it != map.end()) \
-            return it->second; \
-        String msg; \
-        bool need_comma = false; \
-        for (auto & name : map | boost::adaptors::map_keys) \
-        { \
-            if (std::exchange(need_comma, true)) \
-                msg += ", "; \
-            msg += "'" + String{name} + "'"; \
-        } \
-        throw Exception(ERROR_CODE_FOR_UNEXPECTED_NAME, "Unexpected value of " #NEW_NAME ": '{}'. Must be one of [{}]", String{str}, msg); \
+        return static_cast<EnumType>(names().getValue(str)); \
     }
 
 /// NOLINTNEXTLINE
@@ -109,6 +119,7 @@ constexpr auto getEnumValues();
     { \
         using EnumType = ENUM_TYPE; \
         using EnumValuePairs = std::pair<const char *, EnumType>[]; \
+        static const SettingFieldEnumNames & names(); \
         static size_t getEnumSize(); \
         static const String & toString(EnumType value); \
         static EnumType fromString(std::string_view str); \
@@ -146,6 +157,7 @@ DECLARE_SETTING_MULTI_ENUM_WITH_RENAME(JoinAlgorithm, QueryPlanJoinAlgorithm)
 DECLARE_SETTING_MULTI_ENUM(JoinOrderAlgorithm)
 DECLARE_SETTING_ENUM(JoinOrderConflictDetector)
 DECLARE_SETTING_ENUM(HashJoinLayout)
+DECLARE_SETTING_ENUM(HashJoinAmacMode)
 
 /// Which rows should be included in TOTALS.
 enum class TotalsMode : uint8_t
@@ -347,6 +359,10 @@ DECLARE_SETTING_ENUM_WITH_RENAME(ArrowCompression, FormatSettingsEnums::ArrowCom
 
 DECLARE_SETTING_ENUM_WITH_RENAME(ArrowUnsupportedTypes, FormatSettingsEnums::ArrowUnsupportedTypes)
 
+DECLARE_SETTING_ENUM_WITH_RENAME(ChartType, FormatSettingsEnums::ChartType)
+
+DECLARE_SETTING_ENUM_WITH_RENAME(ChartOutput, FormatSettingsEnums::ChartOutput)
+
 DECLARE_SETTING_ENUM_WITH_RENAME(ORCCompression, FormatSettingsEnums::ORCCompression)
 
 DECLARE_SETTING_ENUM_WITH_RENAME(VortexCompression, FormatSettingsEnums::VortexCompression)
@@ -513,6 +529,7 @@ enum class DatabaseDataLakeCatalogType : uint8_t
     S3_TABLES,
     ICEBERG_DELTA_SHARING,
     ICEBERG_HORIZON,
+    ICEBERG_CLICKHOUSE,
 };
 
 DECLARE_SETTING_ENUM(DatabaseDataLakeCatalogType)

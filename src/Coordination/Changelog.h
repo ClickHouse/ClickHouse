@@ -640,6 +640,8 @@ public:
 
     std::shared_ptr<bool> flushAsync();
 
+    void shutdownWriteThreads();
+    void shutdownAppendCompletionThread();
     void shutdown();
 
     uint64_t size() const;
@@ -648,6 +650,14 @@ public:
     {
         std::lock_guard lock{durable_idx_mutex};
         return last_durable_idx;
+    }
+
+    /// Wait until all appended logs are durable. Does not request a flush: a flush must be
+    /// already requested (`flushAsync`), else it waits forever.
+    void waitAllLogsDurable()
+    {
+        std::unique_lock lock{durable_idx_mutex};
+        durable_idx_cv.wait(lock, [&] { return last_durable_idx == max_log_id.load(std::memory_order_relaxed); });
     }
 
     void setRaftServer(const nuraft::ptr<nuraft::raft_server> & raft_server_);

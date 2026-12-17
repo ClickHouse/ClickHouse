@@ -225,17 +225,19 @@ nuraft::ptr<nuraft::log_entry> KeeperLogStore::getLatestConfigChange() const
     return changelog.getLatestConfigChange();
 }
 
-void KeeperLogStore::shutdownChangelog()
-{
-    ProfiledExclusiveLock lock(changelog_lock, ProfileEvents::KeeperChangelogLockWaitMicroseconds);
-    changelog.shutdown();
-}
-
 bool KeeperLogStore::flushChangelogAndShutdown()
 {
+    {
+        ProfiledExclusiveLock lock(changelog_lock, ProfileEvents::KeeperChangelogLockWaitMicroseconds);
+        if (changelog.isInitialized())
+            changelog.flush();
+        changelog.shutdownWriteThreads();
+    }
+
+    /// The append completion thread calls into NuRaft, which reads this log store, so it is joined without `changelog_lock`.
+    TSA_SUPPRESS_WARNING_FOR_WRITE(changelog).shutdownAppendCompletionThread();
+
     ProfiledExclusiveLock lock(changelog_lock, ProfileEvents::KeeperChangelogLockWaitMicroseconds);
-    if (changelog.isInitialized())
-        changelog.flush();
     changelog.shutdown();
     return true;
 }
@@ -244,6 +246,13 @@ uint64_t KeeperLogStore::last_durable_index()
 {
     ProfiledSharedLock lock(changelog_lock, ProfileEvents::KeeperChangelogLockWaitMicroseconds);
     return changelog.lastDurableIndex();
+}
+
+void KeeperLogStore::waitAllLogsDurable()
+{
+    /// Uses only the durability state of `Changelog`, which has its own mutex. Without `changelog_lock`,
+    /// other threads can append and request the flush during the wait.
+    TSA_SUPPRESS_WARNING_FOR_WRITE(changelog).waitAllLogsDurable();
 }
 
 void KeeperLogStore::setRaftServer(const nuraft::ptr<nuraft::raft_server> & raft_server)
