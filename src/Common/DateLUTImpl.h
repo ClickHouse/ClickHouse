@@ -359,20 +359,15 @@ private:
     static_assert(min_representable_day_index + day_of_week_bias >= 0, "the bias must make every day non-negative");
     static_assert(max_representable_day_index + day_of_week_bias <= day_of_week_biased_max);
 
-    /// The product is meant to wrap around modulo 2^32, so the function is excluded from the unsigned overflow check.
-    NO_SANITIZE_UNSIGNED_OVERFLOW
+    /// The day index must be inside the representable calendar: a `LUTIndex`, or the result of `outOfRangeDayIndex`,
+    /// which clamps to it. The product is computed in 64 bits and its low 32 bits are taken explicitly, so that
+    /// nothing wraps around.
     static UInt8 dayOfWeekFromDayIndex(Int64 day_index)
     {
         const UInt32 biased = static_cast<UInt32>(day_index + day_of_week_bias);
         chassert(biased <= day_of_week_biased_max);
-        return static_cast<UInt8>((biased * day_of_week_reciprocal + day_of_week_addend) >> 29);
-    }
-
-    /// Same, for the escape paths: a day index beyond the representable calendar is reported as its boundary
-    /// day, as in `valuesForOutOfRangeDayIndex`.
-    static UInt8 dayOfWeekOfOutOfRangeDayIndex(Int64 day_index)
-    {
-        return dayOfWeekFromDayIndex(std::clamp(day_index, min_representable_day_index, max_representable_day_index));
+        const UInt32 fraction = static_cast<UInt32>(UInt64{biased} * day_of_week_reciprocal + day_of_week_addend);
+        return static_cast<UInt8>(fraction >> 29);
     }
 
     /// Day number (ExtendedDayNum, counted from the Unix epoch) corresponding to a day index (counted from DATE_LUT_MIN_YEAR).
@@ -723,7 +718,7 @@ public:
             if (unlikely(isOutOfLUTRange(v)))
             {
                 const Int64 day_index = outOfRangeDayIndex(v);
-                return dateOfDayIndex(day_index - (dayOfWeekOfOutOfRangeDayIndex(day_index) - 1));
+                return dateOfDayIndex(day_index - (dayOfWeekFromDayIndex(day_index) - 1));
             }
 
         const LUTIndex i = toLUTIndex(v);
@@ -740,7 +735,7 @@ public:
             if (unlikely(isOutOfLUTRange(v)))
             {
                 const Int64 day_index = outOfRangeDayIndex(v);
-                return dayNumOfDayIndex(day_index - (dayOfWeekOfOutOfRangeDayIndex(day_index) - 1));
+                return dayNumOfDayIndex(day_index - (dayOfWeekFromDayIndex(day_index) - 1));
             }
 
         const LUTIndex i = toLUTIndex(v);
@@ -758,7 +753,7 @@ public:
             if (unlikely(isOutOfLUTRange(v)))
             {
                 const Int64 day_index = outOfRangeDayIndex(v);
-                return dateOfDayIndex(day_index + (7 - dayOfWeekOfOutOfRangeDayIndex(day_index)));
+                return dateOfDayIndex(day_index + (7 - dayOfWeekFromDayIndex(day_index)));
             }
 
         const LUTIndex i = toLUTIndex(v);
@@ -775,7 +770,7 @@ public:
             if (unlikely(isOutOfLUTRange(v)))
             {
                 const Int64 day_index = outOfRangeDayIndex(v);
-                return dayNumOfDayIndex(day_index + (7 - dayOfWeekOfOutOfRangeDayIndex(day_index)));
+                return dayNumOfDayIndex(day_index + (7 - dayOfWeekFromDayIndex(day_index)));
             }
 
         const LUTIndex i = toLUTIndex(v);
@@ -1238,7 +1233,7 @@ public:
         if constexpr (may_be_out_of_lut_range<DateOrTime>)
         {
             if (unlikely(isOutOfLUTRange(v)))
-                return dayOfWeekOfOutOfRangeDayIndex(outOfRangeDayIndex(v));
+                return dayOfWeekFromDayIndex(outOfRangeDayIndex(v));
             /// Already gated: skip the redundant bound clamp that `findIndex` would repeat.
             if constexpr (std::is_same_v<DateOrTime, Time>)
                 return dayOfWeekFromDayIndex(findIndexInRange(v).toUnderType());
@@ -1298,7 +1293,7 @@ public:
                 /// Mirror the in-range formula in day-number space (toDayNum(i + (8 - dow)) / 7), using floor
                 /// division so a pre-epoch week number rounds towards -inf; otherwise dateDiff('week', ...) undercounts.
                 const Int64 day_index = outOfRangeDayIndex(v);
-                const UInt8 day_of_week = dayOfWeekOfOutOfRangeDayIndex(day_index);
+                const UInt8 day_of_week = dayOfWeekFromDayIndex(day_index);
                 const Int64 shifted = day_index + (8 - day_of_week) - daynum_offset_epoch;
                 return static_cast<Int32>(shifted >= 0 ? shifted / 7 : -((-shifted + 6) / 7));
             }
@@ -1597,7 +1592,7 @@ public:
             if (unlikely(isOutOfLUTRange(v)))
             {
                 const Int64 day_index = outOfRangeDayIndex(v);
-                return dayNumOfDayIndex(day_index - (dayOfWeekOfOutOfRangeDayIndex(day_index) % 7));
+                return dayNumOfDayIndex(day_index - (dayOfWeekFromDayIndex(day_index) % 7));
             }
 
         const auto day_of_week = toDayOfWeek(v);
@@ -1623,7 +1618,7 @@ public:
             if (unlikely(isOutOfLUTRange(v)))
             {
                 const Int64 day_index = outOfRangeDayIndex(v);
-                return dayNumOfDayIndex(day_index + 6 - (dayOfWeekOfOutOfRangeDayIndex(day_index) % 7));
+                return dayNumOfDayIndex(day_index + 6 - (dayOfWeekFromDayIndex(day_index) % 7));
             }
 
         const auto day_of_week = toDayOfWeek(v);
