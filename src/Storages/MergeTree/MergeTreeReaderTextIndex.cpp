@@ -517,10 +517,12 @@ size_t MergeTreeReaderTextIndex::readRows(
         size_t col_idx = 0;
         for (const auto & col_name_type : fallback_columns_list)
         {
-            if (fallback_cols[col_idx])
-                fallback_block.insert({std::move(fallback_cols[col_idx]), col_name_type.type, col_name_type.name});
-            else
-                fallback_block.insert({fallback_shared_cols[col_idx], col_name_type.type, col_name_type.name});
+            ColumnPtr col = fallback_cols[col_idx] ? std::move(fallback_cols[col_idx]) : fallback_shared_cols[col_idx];
+            if (!col)
+                throw Exception(ErrorCodes::LOGICAL_ERROR,
+                    "Fallback reader of text index '{}' returned no data for column '{}' of part '{}'",
+                    index_read_task.index.index->index.name, col_name_type.name, data_part_info_for_read->getPartName());
+            fallback_block.insert({std::move(col), col_name_type.type, col_name_type.name});
             ++col_idx;
         }
     }

@@ -339,6 +339,8 @@ Block getBlockWithSortingKey(const Block & block, const Block & key_columns, con
     /// Key comparisons require the same column class on all sides.
     for (auto & column : result)
     {
+        if (!column.column)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Column '{}' required to apply patch parts by sorting key has no data", column.name);
         column.column = recursiveRemoveLowCardinality(removeSpecialRepresentations(column.column->convertToFullColumnIfConst()));
         column.type = recursiveRemoveLowCardinality(column.type);
     }
