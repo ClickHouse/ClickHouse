@@ -422,13 +422,13 @@ FunctionStability getStabilityOfConversion(const DataTypePtr & from_type, const 
     /// `CAST` of a `Variant` to a `Dynamic` keeps every value in its type as well (see `FunctionCast::createVariantToDynamicWrapper`).
     /// A text is either kept as it is or parsed with the inference of its type, depending on `cast_string_to_dynamic_use_inference`
     /// and on the settings of the inference (see `FunctionCast::createColumnToDynamicWrapper`). The inference can give
-    /// a `DateTime` without a time zone, which is parsed in the default time zone.
+    /// a `DateTime` without a time zone, which is parsed in the default time zone. A value of any other type, including
+    /// a `Dynamic` with another limit of types, is kept in its type as well (see `FunctionCast::createDynamicToDynamicWrapper`).
     if (isDynamic(to))
     {
-        if (from_variant)
-            return FunctionStability::Stable;
         if (isStringOrFixedString(from))
             return FunctionStability::DependsOnConfiguration | getStabilityOfTimeZonesInTypeTree(*to);
+        return FunctionStability::Stable;
     }
 
     /// A value of a `Variant` is converted by the conversion for its alternative.
