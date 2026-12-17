@@ -2,6 +2,8 @@
 100
 91
 91
+100
+100
 50
 100
 70
@@ -24,7 +26,9 @@ low_cardinality	1	1
 multiple_keys	1	1
 non_comparable	1	1
 non_comparable_plan	0	0
+nullable_nothing	1	1
 nullable_number	1	1
 nullable_string	1	1
 string	1	1
 tuple	1	1
+tuple_nothing	1	1
