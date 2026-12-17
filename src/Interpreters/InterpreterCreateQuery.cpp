@@ -3422,7 +3422,7 @@ try
     validateVirtualColumns(storage, create, mode, context);
     checkForUnsupportedColumns(storage, create, mode, context, is_temporary);
     /// A policy can be created before its table, and then nobody was told that a merge undoes it
-    if (isFreshTableDefinition(mode, create.attach_short_syntax))
+    if (isFreshDefinition(mode))
         checkNoRowPolicyForBlendingEngine(storage, storage.getStorageID(), /*include_database_policies=*/ true, context);
 }
 catch (...)
