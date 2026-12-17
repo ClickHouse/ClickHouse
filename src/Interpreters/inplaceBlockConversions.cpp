@@ -812,6 +812,43 @@ bool hasTypedPathOverlapping(const DataTypeObject & type, std::string_view path)
     });
 }
 
+/// Whether a value of `from` can have a NULL where `to` has no NULL. A `Variant` or a `Dynamic` counts as one when the types differ.
+bool castCanDropNull(const DataTypePtr & from, const DataTypePtr & to)
+{
+    if (!hasTypeThatCanContainNulls(from) || from->equals(*to))
+        return false;
+    if (canContainNull(*from) && !canContainNull(*to))
+        return true;
+
+    auto from_nested = removeLowCardinalityAndNullable(from);
+    auto to_nested = removeLowCardinalityAndNullable(to);
+
+    const auto * from_array = typeid_cast<const DataTypeArray *>(from_nested.get());
+    const auto * to_array = typeid_cast<const DataTypeArray *>(to_nested.get());
+    if (from_array && to_array)
+        return castCanDropNull(from_array->getNestedType(), to_array->getNestedType());
+
+    const auto * from_map = typeid_cast<const DataTypeMap *>(from_nested.get());
+    const auto * to_map = typeid_cast<const DataTypeMap *>(to_nested.get());
+    if (from_map && to_map)
+        return castCanDropNull(from_map->getNestedType(), to_map->getNestedType());
+
+    const auto * from_tuple = typeid_cast<const DataTypeTuple *>(from_nested.get());
+    const auto * to_tuple = typeid_cast<const DataTypeTuple *>(to_nested.get());
+    if (from_tuple && to_tuple)
+    {
+        auto positions = tryGetTupleCastElementPositions(*from_tuple, *to_tuple);
+        if (!positions)
+            return true;
+        for (size_t i = 0; i < positions->size(); ++i)
+            if ((*positions)[i] && castCanDropNull(from_tuple->getElement(*(*positions)[i]), to_tuple->getElement(i)))
+                return true;
+        return false;
+    }
+
+    return isVariant(*from_nested) || isDynamic(*from_nested);
+}
+
 /// Whether a `SKIP REGEXP` of `type` removes `path` under any match mode: `CAST` tests the root path and every ancestor of the path.
 bool canBeSkippedByRegexp(const DataTypeObject & type, std::string_view path)
 {
@@ -1047,7 +1084,7 @@ ConvertibleSubcolumnPrefix getConvertibleSubcolumnPrefix(
                 }
                 /// The conversion of an object turns a NULL that the new type of a typed path cannot hold into a default,
                 /// while a CAST throws on it.
-                if (hasTypeThatCanContainNulls(part_path->second))
+                if (castCanDropNull(part_path->second, type_in_table_of_path))
                     break;
                 consume(path.path.size(), path.path, part_path->second, type_in_table_of_path, path.rest);
                 break;
