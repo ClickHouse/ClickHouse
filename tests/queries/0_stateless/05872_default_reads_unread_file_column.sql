@@ -57,3 +57,8 @@ INSERT INTO FUNCTION file(currentDatabase() || '/nested2.parquet', Parquet, 'k U
 SELECT k, n.y, d FROM file(currentDatabase() || '/nested2.parquet', Parquet, 'k UInt64, n Nested(x UInt32, y UInt32), d String DEFAULT toJSONString(n)') ORDER BY k DESC LIMIT 1 SETTINGS query_plan_optimize_lazy_materialization = 1, query_plan_optimize_lazy_materialization_for_file = 1, query_plan_max_limit_for_lazy_materialization = 0;
 INSERT INTO FUNCTION file(currentDatabase() || '/nested_y.jsonl', LineAsString, 's String') SETTINGS engine_file_truncate_on_insert = 1 VALUES ('{"n.y":[20]}');
 SELECT d, n.y FROM file(currentDatabase() || '/nested_y.jsonl', JSONEachRow, '`n.x` Array(UInt32) DEFAULT [1], `n.y` Array(UInt32), d String DEFAULT toJSONString(n)');
+-- A scalar `n.meta` is not a part of the `Nested` `n`: it is not read for `d`, and `d` does not depend on it.
+INSERT INTO FUNCTION file(currentDatabase() || '/nested_meta.jsonl', LineAsString, 's String') SETTINGS engine_file_truncate_on_insert = 1 VALUES ('{"n.x":[10],"n.meta":"bad"}'), ('{"n.x":[20],"n.meta":7}');
+SELECT n.x, d FROM file(currentDatabase() || '/nested_meta.jsonl', JSONEachRow, '`n.x` Array(UInt32), `n.meta` UInt32, d String DEFAULT toJSONString(n)') ORDER BY n.x SETTINGS input_format_allow_errors_num = 1;
+INSERT INTO FUNCTION file(currentDatabase() || '/nested_dep.jsonl', LineAsString, 's String') SETTINGS engine_file_truncate_on_insert = 1 VALUES ('{"n.x":[10],"d":"provided"}'), ('{"n.x":[20],"n.meta":5}');
+SELECT n.x, n.meta, d FROM file(currentDatabase() || '/nested_dep.jsonl', JSONEachRow, '`n.x` Array(UInt32), `n.meta` UInt32 DEFAULT length(d), d String DEFAULT toJSONString(n)') ORDER BY n.x;

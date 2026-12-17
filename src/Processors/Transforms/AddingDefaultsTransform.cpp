@@ -178,12 +178,12 @@ static NameSet getColumnsReadByDefault(
         for (const auto & required : data.requiredColumns())
         {
             Names names{getColumnOfSubcolumn(columns, available_columns, required)};
-            /// A flattened `Nested` `n` is read as its columns `n.x` and `n.y`.
+            /// A flattened `Nested` `n` is read as its `Array` columns `n.x` and `n.y`.
             if (!columns.has(names.front()) && !available_columns.has(names.front()))
             {
                 const String prefix = required + ".";
                 for (const auto & column : columns)
-                    if (column.name.starts_with(prefix))
+                    if (column.name.starts_with(prefix) && isArray(column.type))
                         names.push_back(column.name);
             }
             for (const auto & name : names)

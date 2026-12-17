@@ -65,7 +65,7 @@ NameSet getDefaultInputs(const ASTPtr & default_expression)
     return columns_context.requiredColumns();
 }
 
-/// An input of a default is a column, a subcolumn, or a flattened `Nested` (`n` for the columns `n.x` and `n.y`).
+/// An input of a default is a column, a subcolumn, or a flattened `Nested` `n`: the `Array` columns `n.*`, not a scalar `n.s`.
 NamesAndTypesList getColumnsOfDefaultInput(const ColumnsDescription & columns, const String & input)
 {
     if (auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, input))
@@ -73,7 +73,7 @@ NamesAndTypesList getColumnsOfDefaultInput(const ColumnsDescription & columns, c
     const String prefix = input + ".";
     NamesAndTypesList nested_columns;
     for (const auto & column : columns)
-        if (column.name.starts_with(prefix))
+        if (column.name.starts_with(prefix) && isArray(column.type))
             nested_columns.emplace_back(column.name, column.type);
     return nested_columns;
 }
