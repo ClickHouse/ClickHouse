@@ -42,6 +42,8 @@
 #include <Formats/EscapingRuleUtils.h>
 #include <Formats/checkEnumValue.h>
 
+#include <optional>
+
 namespace DB
 {
 
@@ -567,7 +569,7 @@ bool MsgPackRowInputFormat::readObject(Parser & msgpack_parser)
     if (buf->eof())
         return false;
 
-    PeekableReadBufferCheckpoint checkpoint{*buf};
+    std::optional<PeekableReadBufferCheckpoint> checkpoint;
     size_t offset = 0;
     /// execute() returns parse_return, not bool: both error statuses are negative and so are
     /// indistinguishable from success under a boolean test.
@@ -578,6 +580,8 @@ bool MsgPackRowInputFormat::readObject(Parser & msgpack_parser)
             break;
         if (status != msgpack::PARSE_CONTINUE)
             throw Exception(ErrorCodes::INCORRECT_DATA, "Error occurred while parsing msgpack data.");
+        if (!checkpoint)
+            checkpoint.emplace(*buf);
         buf->position() = buf->buffer().end();
         if (buf->eof())
             throw Exception(ErrorCodes::INCORRECT_DATA, "Unexpected end of file while parsing msgpack object.");

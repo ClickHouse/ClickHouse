@@ -928,6 +928,24 @@ void SerializationVariant::serializeForHashCalculation(const IColumn & column, s
         variant_serializations[global_discr]->serializeForHashCalculation(col.getVariantByGlobalDiscriminator(global_discr), col.offsetAt(row_num), ostr);
 }
 
+size_t SerializationVariant::serializeRangeForHashCalculation(
+    const IColumn & column, size_t begin, size_t end, WriteBuffer & ostr, size_t max_bytes, PaddedPODArray<UInt64> & row_ends) const
+{
+    const ColumnVariant & col = assert_cast<const ColumnVariant &>(column);
+    const auto local_discriminators = col.getLocalDiscriminators();
+    const auto offsets = col.getOffsets();
+    size_t row = begin;
+    for (; row < end && ostr.count() < max_bytes; ++row)
+    {
+        auto global_discr = col.globalDiscriminatorByLocal(local_discriminators[row]);
+        writeBinaryLittleEndian(global_discr, ostr);
+        if (global_discr != ColumnVariant::NULL_DISCRIMINATOR)
+            variant_serializations[global_discr]->serializeForHashCalculation(col.getVariantByGlobalDiscriminator(global_discr), offsets[row], ostr);
+        row_ends.push_back(ostr.count());
+    }
+    return row;
+}
+
 namespace
 {
 
