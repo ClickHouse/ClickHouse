@@ -221,7 +221,7 @@ def _mac_runner_pool(
         # Underscore forms, distinct from the dashed pool/queue name.
         runner_type=["pr-macos-m2"],
         key_name="awswork",
-        user_data_file="./ci/infra/scripts/user_data_macos.txt",
+        user_data_file="./ci/infrastructure/scripts/user_data_macos.txt",
         root_volume_size_gb=150,
         root_volume_type="gp3",
         root_volume_encrypted=True,

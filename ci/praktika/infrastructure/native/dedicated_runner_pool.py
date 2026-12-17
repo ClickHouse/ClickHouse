@@ -66,7 +66,7 @@ class DedicatedRunnerPool:
             image_id="ami-...",
             subnet_id="subnet-...",
             security_group_ids=["sg-..."],
-            user_data_file="./ci/infra/scripts/user_data_macos.txt",
+            user_data_file="./ci/infrastructure/scripts/user_data_macos.txt",
         )
     """
 
