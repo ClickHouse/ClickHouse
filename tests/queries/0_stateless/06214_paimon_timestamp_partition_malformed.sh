@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tags: no-fasttest
-# Tag no-fasttest: paimonLocal and the Avro format are not built in fasttest
+# Tag no-fasttest: paimonLocal and the Avro and Parquet formats are not built in fasttest
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -27,7 +27,12 @@ create_table()
     mkdir -p "${dir}/schema" "${dir}/snapshot" "${dir}/manifest"
     if [ -n "${3:-}" ]; then
         mkdir -p "${dir}/$3/bucket-0"
-        printf '2024-01-15 11:30:00.000456\tINSIDE\n' > "${dir}/$3/bucket-0/data.tsv"
+        ${CLICKHOUSE_CLIENT} -q "
+            INSERT INTO FUNCTION file('${dir}/$3/bucket-0/data.parquet', 'Parquet', 'p DateTime64(6, \\'UTC\\'), data String')
+            VALUES (toDateTime64('2024-01-15 11:30:00.000456', 6, 'UTC'), 'INSIDE')"
+        size=$(wc -c < "${dir}/$3/bucket-0/data.parquet")
+    else
+        size=1
     fi
     echo '{"version":3,"id":0,"highestFieldId":1,"partitionKeys":["p"],"primaryKeys":[],"options":{},"timeMillis":0,"fields":[{"id":0,"name":"p","type":"TIMESTAMP(6) NOT NULL"},{"id":1,"name":"data","type":"STRING NOT NULL"}]}' > "${dir}/schema/schema-0"
     echo -n '1' > "${dir}/snapshot/LATEST"
@@ -49,14 +54,14 @@ create_table()
                  _EXTRA_FILES Array(String), _CREATION_TIME Nullable(DateTime64(6)), _DELETE_ROW_COUNT Nullable(Int64),
                  _EMBEDDED_FILE_INDEX Nullable(String), _FILE_SOURCE Nullable(Int8), _VALUE_STATS_COLS Array(Int64))')
         VALUES (0, unhex('$2'), 0, 1,
-            ('data.tsv', 34, 1, '', '', ('', '', [0]), ('', '', [0]), 0, 0, 0, 0, [], NULL, NULL, NULL, NULL, []))"
+            ('data.parquet', ${size}, 1, '', '', ('', '', [0]), ('', '', [0]), 0, 0, 0, 0, [], NULL, NULL, NULL, NULL, []))"
 }
 
 # The row that the table holds, or the error code name of the read.
 read_table()
 {
     echo -n "$1 "
-    ${CLICKHOUSE_CLIENT} -q "SELECT data FROM paimonLocal('${BASE_DIR}/$1', 'TSV')" 2>&1 \
+    ${CLICKHOUSE_CLIENT} -q "SELECT data FROM paimonLocal('${BASE_DIR}/$1', 'Parquet')" 2>&1 \
         | grep -o -m1 -E 'INSIDE|BAD_ARGUMENTS'
 }
 
@@ -70,9 +75,9 @@ read_table valid
 # from a bound one microsecond away. Both counts stay the same when the pruning is off, because the
 # data file holds `p` as well. `p` is DateTime64(6, 'UTC'), so the bounds name their time zone and
 # the counts do not depend on the session one.
-${CLICKHOUSE_CLIENT} -q "SELECT count() FROM paimonLocal('${BASE_DIR}/valid', 'TSV')
+${CLICKHOUSE_CLIENT} -q "SELECT count() FROM paimonLocal('${BASE_DIR}/valid', 'Parquet')
     WHERE p = toDateTime64('2024-01-15 11:30:00.000456', 6, 'UTC') SETTINGS use_paimon_partition_pruning = 1"
-${CLICKHOUSE_CLIENT} -q "SELECT count() FROM paimonLocal('${BASE_DIR}/valid', 'TSV')
+${CLICKHOUSE_CLIENT} -q "SELECT count() FROM paimonLocal('${BASE_DIR}/valid', 'Parquet')
     WHERE p = toDateTime64('2024-01-15 11:30:00.000457', 6, 'UTC') SETTINGS use_paimon_partition_pruning = 1"
 
 # nanoOfMillisecond -1 and 1000000, one below and one above the range Paimon allows.
