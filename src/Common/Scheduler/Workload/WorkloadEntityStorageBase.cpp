@@ -988,7 +988,7 @@ std::vector<WorkloadEntityStorageBase::Event> WorkloadEntityStorageBase::orderEn
 
 String WorkloadEntityStorageBase::serializeOwnEntities(std::optional<Event> change)
 {
-    auto ordered_entities = orderEntities(own_entities, std::move(change));
+    auto ordered_entities = orderEntities(own_entities, change);
     WriteBufferFromOwnString buf;
     IAST::FormatSettings settings(/*one_line=*/true);
     for (const auto & event : ordered_entities)

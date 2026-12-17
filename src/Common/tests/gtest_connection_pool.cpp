@@ -605,10 +605,10 @@ TEST_F(ConnectionPoolTest, CanReconnectAndReuse)
 /// The code that logs a blob storage request (S3, Azure) opens an `HTTPConnectionInfoScope` around
 /// issuing the request and writing the row that describes it; nothing is published outside of one.
 /// This is that pattern in miniature: request, then take, inside one scope.
-static DB::HTTPConnectionInfo echoRequestAndTakeConnectionInfo(String data, HTTPSession & session)
+static DB::HTTPConnectionInfo echoRequestAndTakeConnectionInfo(const String & data, HTTPSession & session)
 {
     DB::HTTPConnectionInfoScope scope(true);
-    echoRequest(std::move(data), session);
+    echoRequest(data, session);
     return DB::takeCurrentHTTPConnectionInfo();
 }
 

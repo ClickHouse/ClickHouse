@@ -1200,7 +1200,7 @@ static bool writeMetadataFiles(
     try
     {
         write_manifest_entries(delete_files, Iceberg::FileContentType::POSITION_DELETE, delete_sample_block);
-        write_manifest_entries(data_files, Iceberg::FileContentType::DATA, std::move(data_sample_block));
+        write_manifest_entries(data_files, Iceberg::FileContentType::DATA, data_sample_block);
 
         if (deletion_vectors)
             writeDeletionVectorManifests(

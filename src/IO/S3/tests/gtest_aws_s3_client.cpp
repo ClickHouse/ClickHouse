@@ -262,7 +262,7 @@ static std::shared_ptr<DB::S3::Client> makeTestClient(
         access_key_id,
         secret_access_key,
         server_side_encryption_customer_key_base64,
-        std::move(sse_kms_config),
+        sse_kms_config,
         headers,
         DB::S3::CredentialsConfiguration
         {
