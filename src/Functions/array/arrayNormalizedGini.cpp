@@ -10,9 +10,12 @@
 #include <Functions/IFunction.h>
 #include <Functions/castTypeToEither.h>
 #include <Interpreters/Context_fwd.h>
+#include <Common/NaNUtils.h>
 
+#include <algorithm>
 #include <numeric>
 #include <pdqsort.h>
+#include <Common/iota.h>
 
 namespace DB
 {
@@ -136,21 +139,39 @@ private:
         PaddedSpan<const T1> array1, size_t offset,
         PODArrayWithStackMemory<T2, 1024> & array2, size_t array_size)
     {
-        auto sort_idx = sortIndexes(array1, offset, array_size);
+        static constexpr Float64 nan = std::numeric_limits<Float64>::quiet_NaN();
 
-        PODArrayWithStackMemory<T2, 1024> sorted_array2(array_size);
+        /// NaN has no place in the sort orders below.
+        if (std::any_of(array2.begin(), array2.end(), [](T2 x) { return isNaN(x); }))
+            return {nan, nan, nan};
+
+        bool has_nan_prediction = false;
         for (size_t i = 0; i < array_size; ++i)
-            sorted_array2[i] = array2[sort_idx[i]];
+            has_nan_prediction |= isNaN(array1[offset + i]);
 
         Float64 total_sum = std::accumulate(array2.begin(), array2.end(), 0.0);
+        Float64 random_gain_cumsum_ratio = 0.5 * static_cast<Float64>(array_size + 1);
 
-        PODArrayWithStackMemory<Float64, 1024> pred_cumsum_ratio(array_size);
-
-        Float64 pred_cumsum = 0;
-        for (size_t i = 0; i < array_size; ++i)
+        Float64 pred_gini = nan;
+        if (!has_nan_prediction)
         {
-            pred_cumsum += static_cast<Float64>(sorted_array2[i]) / total_sum;
-            pred_cumsum_ratio[i] = pred_cumsum;
+            auto sort_idx = sortIndexes(array1, offset, array_size);
+
+            PODArrayWithStackMemory<T2, 1024> sorted_array2(array_size);
+            for (size_t i = 0; i < array_size; ++i)
+                sorted_array2[i] = array2[sort_idx[i]];
+
+            PODArrayWithStackMemory<Float64, 1024> pred_cumsum_ratio(array_size);
+
+            Float64 pred_cumsum = 0;
+            for (size_t i = 0; i < array_size; ++i)
+            {
+                pred_cumsum += static_cast<Float64>(sorted_array2[i]) / total_sum;
+                pred_cumsum_ratio[i] = pred_cumsum;
+            }
+
+            Float64 accumulate_pred_ratio = std::accumulate(pred_cumsum_ratio.begin(), pred_cumsum_ratio.end(), 0.0);
+            pred_gini = (random_gain_cumsum_ratio - accumulate_pred_ratio) / static_cast<Float64>(array_size);
         }
 
         pdqsort(array2.begin(), array2.end());
@@ -163,11 +184,7 @@ private:
             ltv_cumsum_ratio[i] = ltv_cumsum;
         }
 
-        Float64 random_gain_cumsum_ratio = 0.5 * static_cast<Float64>(array_size + 1);
-        Float64 accumulate_pred_ratio = std::accumulate(pred_cumsum_ratio.begin(), pred_cumsum_ratio.end(), 0.0);
         Float64 accumulate_ltv_ratio = std::accumulate(ltv_cumsum_ratio.begin(), ltv_cumsum_ratio.end(), 0.0);
-
-        Float64 pred_gini = (random_gain_cumsum_ratio - accumulate_pred_ratio) / static_cast<Float64>(array_size);
         Float64 gini_labels = (random_gain_cumsum_ratio - accumulate_ltv_ratio) / static_cast<Float64>(array_size);
 
         return std::make_tuple(pred_gini, gini_labels, pred_gini / gini_labels);
@@ -177,7 +194,7 @@ private:
     static PODArrayWithStackMemory<size_t, 1024> sortIndexes(PaddedSpan<const T> array, size_t offset, size_t array_size)
     {
         PODArrayWithStackMemory<size_t, 1024> idx(array_size);
-        std::iota(idx.begin(), idx.end(), 0);
+        iota(idx.data(), idx.size(), size_t{0});
         pdqsort(idx.begin(), idx.end(), [&array, offset](size_t i1, size_t i2) { return array[i1 + offset] < array[i2 + offset]; });
         return idx;
     }
@@ -225,8 +242,8 @@ public:
                 getName(),
                 arguments[1]->getName());
 
-        return std::make_shared<DataTypeTuple>(
-            DataTypes{std::make_shared<DataTypeFloat64>(), std::make_shared<DataTypeFloat64>(), std::make_shared<DataTypeFloat64>()});
+        return make_intrusive<DataTypeTuple>(
+            DataTypes{make_intrusive<DataTypeFloat64>(), make_intrusive<DataTypeFloat64>(), make_intrusive<DataTypeFloat64>()});
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
@@ -403,7 +420,7 @@ private:
 
 REGISTER_FUNCTION(NormalizedGini)
 {
-    FunctionDocumentation::Description doc_description = "Calculates the normalized Gini coefficient.";
+    FunctionDocumentation::Description doc_description = "Calculates the normalized Gini coefficient.\n\nIf a predicted value is `NaN`, the first and the third element of the result are `NaN`. If a label is `NaN`, all three are `NaN`.";
     FunctionDocumentation::Syntax doc_syntax = "arrayNormalizedGini(predicted, label)";
     FunctionDocumentation::Arguments doc_arguments = {
         {"predicted", "The predicted value.", {"Array(T)"}},

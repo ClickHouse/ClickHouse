@@ -6,6 +6,7 @@
 #include <Common/FailPoint.h>
 #include <Common/ProfileEvents.h>
 #include <Common/ThreadStatus.h>
+#include <Common/iota.h>
 #include <Common/typeid_cast.h>
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
 #include <Storages/MergeTree/MergeTreeData.h>
@@ -28,7 +29,6 @@
 #include <deque>
 #include <limits>
 #include <memory>
-#include <numeric>
 #include <optional>
 #include <utility>
 
@@ -491,7 +491,7 @@ void MergeTextIndexesTask::PositionsMerge::append(size_t source_idx, size_t coun
         {
             const size_t block_idx = reader.next_rank / block_size;
             block_ranks.resize(reader.directory.docsInBlock(block_idx));
-            std::iota(block_ranks.begin(), block_ranks.end(), UInt32{0});
+            iota(block_ranks.data(), block_ranks.size(), UInt32{0});
 
             reader.offsets.resize(1);
             reader.offsets[0] = 0;
@@ -643,7 +643,7 @@ MergeTextIndexesTask::~MergeTextIndexesTask() noexcept
 
 Block MergeTextIndexesTask::getHeader() const
 {
-    return Block{ColumnWithTypeAndName{ColumnString::create(), std::make_shared<DataTypeString>(), "token"}};
+    return Block{ColumnWithTypeAndName{ColumnString::create(), make_intrusive<DataTypeString>(), "token"}};
 }
 
 void MergeTextIndexesTask::initializeTokensQueue()
@@ -1460,7 +1460,11 @@ size_t estimatePostingListBufferSize(const TokenPostingsInfo & token_info)
     constexpr size_t min_buffer_size = 16 * 1024;
     size_t largest_segment_bytes = 0;
 
-    if (num_segments == 1)
+    if (num_segments == 1 && token_info.postings_end != 0)
+    {
+        largest_segment_bytes = token_info.postings_end - token_info.offsets.front();
+    }
+    else if (num_segments == 1)
     {
         /// A single segment holds the whole list.
         /// Its row-id deltas are bit-packed to the bit width of the gaps:
@@ -1601,6 +1605,37 @@ std::unique_ptr<MergeTreeReaderStream> makeTextIndexInputStream(
         extension,
         data_part_storage->getFileSize(*actual_stream_name + extension),
         makeTextIndexReaderSettings(reader_settings, substream.type, expected_buffer_size, use_page_cache_lookahead));
+}
+
+std::unique_ptr<MergeTreeReaderStream> makeTextIndexPostingsStream(
+    const IMergeTreeDataPartInfoForReader & data_part_info,
+    const String & index_file_name,
+    const MergeTreeIndexSubstream & substream,
+    const MergeTreeReaderSettings & reader_settings,
+    const TokenPostingsInfo & token_info)
+{
+    /// use_page_cache_lookahead: the seeks can skip segments.
+    auto stream = makeTextIndexInputStream(
+        data_part_info,
+        index_file_name,
+        substream,
+        reader_settings,
+        estimatePostingListBufferSize(token_info),
+        /*use_page_cache_lookahead=*/ false);
+
+    if (token_info.postings_end == 0)
+        return stream;
+
+    if (token_info.postings_end > stream->getFileSize())
+    {
+        throw Exception(ErrorCodes::CORRUPTED_DATA,
+            "Corrupted data in text index: posting list at offset {} is followed by one at offset {} outside the {}-byte file",
+            token_info.offsets.front(), token_info.postings_end, stream->getFileSize());
+    }
+
+    /// A remote read requests only the posting list, so its connection is reused.
+    stream->getDataBuffer()->setReadUntilPosition(token_info.postings_end);
+    return stream;
 }
 
 }

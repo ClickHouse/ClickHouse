@@ -99,18 +99,8 @@ SQLQueryPiece applyFunctionDoubleExponentialSmoothing(
     res.end_time = node_range.end_time;
     res.step = node_range.step;
 
-    /// `double_exponential_smoothing` always drops the metric name (PromQL: function outputs have no `__name__`). A scalar has no metric name.
-    if (from_scalar)
-    {
-        res.metric_name_dropped = true;
-        res.single_metric_name = false;
-    }
-    else
-    {
-        res = dropMetricName(std::move(res), context);
-    }
-
-    return res;
+    /// `double_exponential_smoothing` always drops the metric name (PromQL: function outputs have no `__name__`).
+    return dropMetricName(std::move(res), context);
 }
 
 }

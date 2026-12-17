@@ -8,6 +8,7 @@
 #include <Core/Field.h>
 #include <Core/IResolvedFunction.h>
 #include <Core/ValuesWithType.h>
+#include <DataTypes/DataTypePtr_fwd.h>
 #include <Interpreters/Context_fwd.h>
 #include <base/defines.h>
 #include <base/types.h>
@@ -40,7 +41,6 @@ class WriteBuffer;
 class IColumn;
 class IDataType;
 
-using DataTypePtr = std::shared_ptr<const IDataType>;
 using DataTypes = VectorWithMemoryTracking<DataTypePtr>;
 
 struct AggregateFunctionProperties;
@@ -504,6 +504,7 @@ public:
 
     /** Row `i` of [row_begin, row_end) goes to the state at `place + (i - row_begin) * place_stride`.
       * Used by -ForEach, whose nested states for one array are consecutive.
+      * With `place_stride` 0, all the rows go to one state, in order (used by `arrayReduceInRanges`).
       */
     virtual void addBatchConsecutivePlaces(
         size_t row_begin,

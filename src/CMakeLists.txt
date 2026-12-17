@@ -118,6 +118,7 @@ if (ENABLE_GPU)
     add_subdirectory (GPU)
 
     add_headers_and_sources(dbms GPU)
+    add_headers_and_sources(dbms GPU/QueryPlan)
 endif ()
 
 if (ENABLE_EXAMPLES)
@@ -413,6 +414,7 @@ endif()
 add_subdirectory(Access/Common)
 add_subdirectory(Common/ZooKeeper)
 add_subdirectory(Common/Config)
+add_subdirectory(Common/XML)
 
 macro(add_object_library name common_path)
     add_headers_and_sources(dbms ${common_path})
@@ -428,6 +430,7 @@ add_object_library(clickhouse_core Core)
 list (APPEND dbms_sources Common/ExceptionExt.cpp)
 
 add_object_library(clickhouse_core_mysql Core/MySQL)
+add_object_library(clickhouse_core_time_series Core/TimeSeries)
 add_object_library(clickhouse_querypipeline QueryPipeline)
 add_object_library(clickhouse_datatypes DataTypes)
 add_object_library(clickhouse_datatypes_serializations DataTypes/Serializations)
@@ -439,6 +442,7 @@ add_object_library(clickhouse_analyzer Analyzer)
 add_object_library(clickhouse_analyzer_passes Analyzer/Passes)
 add_object_library(clickhouse_analyzer_passes Analyzer/Resolve)
 add_object_library(clickhouse_planner Planner)
+add_object_library(clickhouse_planner_streaming Planner/Streaming)
 add_object_library(clickhouse_interpreters Interpreters)
 add_object_library(clickhouse_interpreters_cache Interpreters/Cache)
 add_object_library(clickhouse_interpreters_filecache Interpreters/FileCache)
@@ -563,6 +567,7 @@ add_object_library(clickhouse_processors_merges Processors/Merges)
 add_object_library(clickhouse_processors_ttl Processors/TTL)
 add_object_library(clickhouse_processors_merges_algorithms Processors/Merges/Algorithms)
 add_object_library(clickhouse_processors_streaming Processors/Streaming)
+add_object_library(clickhouse_processors_streaming_watermarks Processors/Streaming/Watermarks)
 add_object_library(clickhouse_processors_queryplan Processors/QueryPlan)
 add_object_library(clickhouse_processors_queryplan_fragments Processors/QueryPlan/Fragments)
 add_object_library(clickhouse_processors_queryplan_optimizations Processors/QueryPlan/Optimizations)
@@ -575,6 +580,9 @@ add_object_library(clickhouse_processors_queryplan_profiling_capture Processors/
 add_object_library(clickhouse_processors_queryplan_streaming Processors/QueryPlan/Streaming)
 add_object_library(clickhouse_processors_queryplan_optimizations_cascades Processors/QueryPlan/Optimizations/Cascades)
 add_object_library(clickhouse_processors_queryplan_optimizations_cascades_rules Processors/QueryPlan/Optimizations/Cascades/Rules)
+if (TARGET ch_contrib::substrait)
+    add_object_library(clickhouse_processors_queryplan_substrait Processors/QueryPlan/Substrait)
+endif()
 
 # Work around LLVM x86 backend bug https://github.com/llvm/llvm-project/issues/191800
 # At -Og with AVX2+ targets, the compiler miscompiles functions that combine
@@ -810,12 +818,10 @@ target_link_libraries(
         boost::iostreams)
 
 target_link_libraries(clickhouse_common_io PUBLIC
-    ch_contrib::miniselect
     ch_contrib::pdqsort
     ch_contrib::ipnsort
     ch_contrib::driftsort)
 target_link_libraries(dbms PUBLIC
-    ch_contrib::miniselect
     ch_contrib::pdqsort
     ch_contrib::ipnsort
     ch_contrib::driftsort)
@@ -845,10 +851,6 @@ endif ()
 
 if (TARGET ch_contrib::mecab)
     target_link_libraries(dbms PRIVATE ch_contrib::mecab)
-endif ()
-
-if (TARGET ch_contrib::capnp)
-    target_link_libraries(dbms PRIVATE ch_contrib::capnp)
 endif ()
 
 if (TARGET ch_contrib::parquet_format)
@@ -894,6 +896,10 @@ if (TARGET ch_contrib::protobuf)
     target_link_libraries(dbms PRIVATE ch_contrib::protobuf)
     target_link_libraries (clickhouse_common_io PUBLIC ch_contrib::protobuf)
 endif ()
+
+if (TARGET ch_contrib::substrait)
+    target_link_libraries(dbms PRIVATE ch_contrib::substrait)
+endif()
 
 if (TARGET clickhouse_grpc_protos)
     target_link_libraries(dbms PUBLIC clickhouse_grpc_protos)
@@ -986,10 +992,6 @@ if (TARGET ch_contrib::bzip2)
     target_link_libraries (clickhouse_common_io PRIVATE ch_contrib::bzip2)
 endif()
 
-if (TARGET ch_contrib::simdutf)
-    target_link_libraries (clickhouse_common_io PUBLIC ch_contrib::simdutf)
-endif()
-
 if (TARGET ch_contrib::libarchive)
     target_link_libraries (clickhouse_common_io PUBLIC ch_contrib::libarchive)
 endif()
@@ -1064,6 +1066,7 @@ if (ENABLE_TESTS)
 
     # attach all dbms gtest sources
     grep_gtest_sources("${ClickHouse_SOURCE_DIR}/src" dbms_gtest_sources)
+    list(FILTER dbms_gtest_sources EXCLUDE REGEX "(^|/)gtest_wyrd[^/]*\\.cpp$")
     clickhouse_add_executable(unit_tests_dbms ${dbms_gtest_sources})
     add_dependencies (unit_tests_dbms clickhouse-microbenchmarks-objects)
 
@@ -1088,7 +1091,6 @@ if (ENABLE_TESTS)
         clickhouse_aggregate_functions
         clickhouse_parsers
         clickhouse_storages_system
-        clickhouse_wyrd
         dbms
         clickhouse_common_zookeeper_base
         clickhouse_common_config
@@ -1153,15 +1155,9 @@ if (ENABLE_TESTS)
 endif ()
 
 if (ENABLE_TESTS)
-    # attach all wyrd gtest sources. They are a subset of `dbms_gtest_sources`, so it saves another recursive glob
-    # over `src`, here and in the check of globs that runs at every build.
-    set(wyrd_gtest_sources ${dbms_gtest_sources})
-    list(FILTER wyrd_gtest_sources INCLUDE REGEX "(^|/)gtest_wyrd[^/]*\\.cpp$")
-    clickhouse_add_executable(unit_tests_wyrd ${wyrd_gtest_sources})
+    get_property(wyrd_tests_sources GLOBAL PROPERTY CLICKHOUSE_WYRD_TESTS_SOURCES)
+    clickhouse_add_executable(unit_tests_wyrd ${wyrd_tests_sources})
 
-    # `dbms` references symbols defined in `clickhouse_functions` and `clickhouse_storages_system`
-    # (e.g. `StorageSystemNumbers`, `clearPointInPolygonCache`). Builds without function and data
-    # sections (the coverage build) cannot drop these references, so the libraries must be linked.
     target_link_libraries(unit_tests_wyrd PRIVATE
         clickhouse_wyrd_enabled
         clickhouse_functions

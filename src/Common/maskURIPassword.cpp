@@ -2,6 +2,7 @@
 #include <Common/maskSensitiveQueryParameters.h>
 #include <Common/CurrentThread.h>
 #include <Common/ThreadStatus.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/maskURIPassword.h>
 #include <Common/StringUtils.h>
 
@@ -535,26 +536,20 @@ std::optional<String> maskAzureSecretsInText(std::string_view text)
     return result;
 }
 
-/// The values of the query of the current thread (`ThreadStatus::getQuerySecrets`) in `text`, where they are not
-/// part of a longer word, or nothing when there are none.
-std::optional<String> maskQuerySecretsInText(std::string_view text)
-{
-    if (!CurrentThread::isInitialized())
-        return std::nullopt;
-    const auto & secrets = CurrentThread::get().getQuerySecrets();
-    if (!secrets)
-        return std::nullopt;
+using SecretRange = std::pair<size_t, size_t>;
 
-    /// Not `VectorWithMemoryTracking`: this runs while an exception is constructed, which must not throw another one.
-    std::vector<std::pair<size_t, size_t>> ranges;
-    for (const auto & secret : *secrets)
+template <typename Ranges, typename Secrets>
+std::optional<String> maskSecretValues(std::string_view text, const Secrets & secrets, bool whole_words, size_t limit)
+{
+    Ranges ranges;
+    for (std::string_view secret : secrets)
     {
         if (secret.empty())
             continue;
-        for (size_t position = text.find(secret); position != std::string_view::npos; position = text.find(secret, position + 1))
+        for (size_t position = text.find(secret); position < limit; position = text.find(secret, position + 1))
         {
             const size_t end = position + secret.size();
-            if ((position > 0 && isWordCharASCII(text[position - 1])) || (end < text.size() && isWordCharASCII(text[end])))
+            if (whole_words && ((position > 0 && isWordCharASCII(text[position - 1])) || (end < text.size() && isWordCharASCII(text[end]))))
                 continue;
             ranges.emplace_back(position, end);
         }
@@ -576,10 +571,31 @@ std::optional<String> maskQuerySecretsInText(std::string_view text)
         }
         copied = end;
     }
-    result.append(text, copied);
+    if (copied < limit)
+        result.append(text, copied, limit - copied);
+    result.resize(std::min(result.size(), limit));
     return result;
 }
 
+/// The values of the query of the current thread (`ThreadStatus::getQuerySecrets`) in `text`, where they are not
+/// part of a longer word, or nothing when there are none.
+std::optional<String> maskQuerySecretsInText(std::string_view text)
+{
+    if (!CurrentThread::isInitialized())
+        return std::nullopt;
+    const auto & secrets = CurrentThread::get().getQuerySecrets();
+    if (!secrets)
+        return std::nullopt;
+
+    /// Not `VectorWithMemoryTracking`: this runs while an exception is constructed, which must not throw another one.
+    return maskSecretValues<std::vector<SecretRange>>(text, *secrets, true, std::string_view::npos);
+}
+
+}
+
+std::optional<String> maskSecretValuesInText(std::string_view text, std::span<const std::string_view> secrets, size_t limit)
+{
+    return maskSecretValues<VectorWithMemoryTracking<SecretRange>>(text, secrets, false, limit);
 }
 
 std::optional<String> maskCredentialsInText(std::string_view text)
