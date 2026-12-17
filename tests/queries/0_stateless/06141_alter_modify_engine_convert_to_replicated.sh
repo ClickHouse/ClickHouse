@@ -28,7 +28,7 @@ function wait_for_writable()
 }
 
 $CLICKHOUSE_CLIENT --query "
-    SET allow_experimental_alter_modify_engine = 1;
+    SET allow_alter_modify_engine = 1;
     -- A block that is merged on insert gets a non-zero level, and the test shows the levels.
     SET optimize_on_insert = 0;
 

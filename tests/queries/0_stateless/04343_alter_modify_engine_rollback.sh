@@ -22,7 +22,7 @@ $CLICKHOUSE_CLIENT --query="
 
 set +e
 alter_error=$($CLICKHOUSE_CLIENT --query="
-    SET allow_experimental_alter_modify_engine = 1;
+    SET allow_alter_modify_engine = 1;
     ALTER TABLE t_modify_engine_rollback ADD COLUMN w UInt32, MODIFY ENGINE = ReplacingMergeTree(v);
 " 2>&1)
 alter_status=$?

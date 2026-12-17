@@ -6,7 +6,7 @@
 -- and a server that does not know the setting refuses to load the table instead of trusting these levels.
 -- So no other command can change the setting or remove it.
 
-SET allow_experimental_alter_modify_engine = 1;
+SET allow_alter_modify_engine = 1;
 SET async_insert = 0;
 SET optimize_on_insert = 1;
 SET optimize_throw_if_noop = 0;

@@ -299,7 +299,7 @@ namespace Setting
     extern const SettingsBool allow_drop_detached;
     extern const SettingsBool enable_full_text_index;
     extern const SettingsBool allow_non_metadata_alters;
-    extern const SettingsBool allow_experimental_alter_modify_engine;
+    extern const SettingsBool allow_alter_modify_engine;
     extern const SettingsBool allow_suspicious_indexes;
     extern const SettingsBool allow_suspicious_ttl_expressions;
     extern const SettingsBool allow_minmax_index_for_json;
@@ -7046,9 +7046,9 @@ void MergeTreeData::checkAlterIsPossible(const AlterCommands & commands, Context
 
         has_modify_engine_command = true;
 
-        if (!local_context->getSettingsRef()[Setting::allow_experimental_alter_modify_engine])
+        if (!local_context->getSettingsRef()[Setting::allow_alter_modify_engine])
             throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-                "ALTER TABLE ... MODIFY ENGINE is experimental. Set `allow_experimental_alter_modify_engine = 1` to enable it.");
+                "ALTER TABLE ... MODIFY ENGINE is experimental. Set `allow_alter_modify_engine = 1` to enable it.");
 
         /// The coordinated cross-replica engine switch (writing the new merge mode through the
         /// replicated metadata log) is not implemented yet; only non-replicated MergeTree is supported

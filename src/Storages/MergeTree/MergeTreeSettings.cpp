@@ -2391,7 +2391,7 @@ the levels of these parts, and `SELECT ... FINAL` and merges would leave the row
 
 The setting cannot be changed with `ALTER TABLE ... MODIFY SETTING` or `RESET SETTING`.
 )", EXPERIMENTAL, \
-        {"26.12", false, false, "New setting"}) \
+        {"27.1", false, false, "New setting"}) \
     DECLARE(Bool, compatibility_allow_sampling_expression_not_in_primary_key, false, R"(
 Allow to create a table with sampling expression not in primary key. This is
 needed only to temporarily allow to run the server with wrong tables for

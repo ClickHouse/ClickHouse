@@ -2534,7 +2534,7 @@ Because existing data is not rewritten, some targets that `CREATE TABLE` accepts
 `SummingMergeTree`, `AggregatingMergeTree` and `GraphiteMergeTree` do not support lightweight updates. So `MODIFY ENGINE` to one of them is refused while the table has patch parts that are not applied yet. Apply them first, for example with `ALTER TABLE ... APPLY PATCHES`.
 
 <Note>
-This feature is experimental. Enable it with the `allow_experimental_alter_modify_engine` [session setting](/reference/settings/session-settings/allow-experimental).
+This feature is experimental. Enable it with the [`allow_alter_modify_engine`](/reference/settings/session-settings/allow#allow_alter_modify_engine) session setting.
 
 It is only supported for non-replicated [MergeTree](/reference/engines/table-engines/mergetree-family/mergetree)-family tables. The engine family is fixed: a non-replicated table cannot be turned into a `Replicated*MergeTree` (or vice versa) with this command.
 

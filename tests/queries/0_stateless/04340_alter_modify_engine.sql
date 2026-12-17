@@ -6,7 +6,7 @@
 -- is persisted into the CREATE query and takes effect when the storage is next loaded, so the test
 -- DETACHes and ATTACHes the table to observe the new engine's behavior.
 
-SET allow_experimental_alter_modify_engine = 0;
+SET allow_alter_modify_engine = 0;
 
 DROP TABLE IF EXISTS t_engine;
 CREATE TABLE t_engine (a UInt32, b UInt32) ENGINE = MergeTree ORDER BY a;
@@ -14,7 +14,7 @@ CREATE TABLE t_engine (a UInt32, b UInt32) ENGINE = MergeTree ORDER BY a;
 -- Gated behind the experimental setting.
 ALTER TABLE t_engine MODIFY ENGINE = ReplacingMergeTree; -- { serverError SUPPORT_IS_DISABLED }
 
-SET allow_experimental_alter_modify_engine = 1;
+SET allow_alter_modify_engine = 1;
 -- Every arm below inserts a handful of rows and then asserts what the next merge produces, so each
 -- INSERT must be a part before the following statement runs.
 SET async_insert = 0;

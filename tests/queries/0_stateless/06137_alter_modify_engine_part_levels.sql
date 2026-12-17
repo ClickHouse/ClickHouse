@@ -6,7 +6,7 @@
 -- ALTER TABLE ... MODIFY ENGINE takes effect were merged by another engine, so their levels must not
 -- be taken for such a proof, while the parts that the new engine merges must be.
 
-SET allow_experimental_alter_modify_engine = 1;
+SET allow_alter_modify_engine = 1;
 SET async_insert = 0;
 SET optimize_on_insert = 1;
 SET optimize_throw_if_noop = 0;

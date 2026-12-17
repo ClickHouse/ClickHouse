@@ -4,7 +4,7 @@
 -- Graphite (and the remaining special-mode target engines) half of the ALTER TABLE ... MODIFY ENGINE
 -- coverage. The non-Graphite arms live in 04340_alter_modify_engine.
 
-SET allow_experimental_alter_modify_engine = 1;
+SET allow_alter_modify_engine = 1;
 -- Every arm below inserts a handful of rows and then asserts what the next merge produces, so each
 -- INSERT must be a part before the following statement runs.
 SET async_insert = 0;

@@ -40,7 +40,7 @@ $CLICKHOUSE_CLIENT --query "
 "
 
 # The ALTER persists the new definition of the table and pauses before it is in the in-memory metadata.
-$CLICKHOUSE_CLIENT --allow_experimental_alter_modify_engine 1 --query "ALTER TABLE $TABLE MODIFY ENGINE = ReplacingMergeTree(v)" &
+$CLICKHOUSE_CLIENT --allow_alter_modify_engine 1 --query "ALTER TABLE $TABLE MODIFY ENGINE = ReplacingMergeTree(v)" &
 
 $CLICKHOUSE_CLIENT --query "SYSTEM WAIT FAILPOINT $FAILPOINT PAUSE"
 

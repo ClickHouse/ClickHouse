@@ -44,8 +44,8 @@ $CLICKHOUSE_CLIENT --enable_lightweight_update 1 --query "UPDATE $TABLE SET sign
 $CLICKHOUSE_CLIENT --query "SYSTEM WAIT FAILPOINT $FAILPOINT PAUSE"
 
 echo "the engine change while the update is running:"
-$CLICKHOUSE_CLIENT --allow_experimental_alter_modify_engine 1 --query "ALTER TABLE $TABLE MODIFY ENGINE = CollapsingMergeTree(sign)" 2>&1 | grep -o -m1 "UNFINISHED"
-$CLICKHOUSE_CLIENT --allow_experimental_alter_modify_engine 1 --query "ALTER TABLE $TABLE MODIFY ENGINE = SummingMergeTree" 2>&1 | grep -o -m1 "UNFINISHED"
+$CLICKHOUSE_CLIENT --allow_alter_modify_engine 1 --query "ALTER TABLE $TABLE MODIFY ENGINE = CollapsingMergeTree(sign)" 2>&1 | grep -o -m1 "UNFINISHED"
+$CLICKHOUSE_CLIENT --allow_alter_modify_engine 1 --query "ALTER TABLE $TABLE MODIFY ENGINE = SummingMergeTree" 2>&1 | grep -o -m1 "UNFINISHED"
 
 $CLICKHOUSE_CLIENT --query "
     SELECT 'the definition is not changed', engine, countSubstrings(create_table_query, 'engine_was_modified')
@@ -59,7 +59,7 @@ wait
 $CLICKHOUSE_CLIENT --query "SELECT 'the update is applied', count() FROM $TABLE WHERE sign = -1"
 
 # The update is finished, so the engine can be changed, and the next update is refused.
-$CLICKHOUSE_CLIENT --allow_experimental_alter_modify_engine 1 --query "ALTER TABLE $TABLE MODIFY ENGINE = CollapsingMergeTree(sign)"
+$CLICKHOUSE_CLIENT --allow_alter_modify_engine 1 --query "ALTER TABLE $TABLE MODIFY ENGINE = CollapsingMergeTree(sign)"
 
 echo "the update after the engine change:"
 $CLICKHOUSE_CLIENT --enable_lightweight_update 1 --query "UPDATE $TABLE SET sign = 1 WHERE id < 10" 2>&1 | grep -o -m1 "SUPPORT_IS_DISABLED"

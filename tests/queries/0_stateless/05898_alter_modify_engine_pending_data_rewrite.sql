@@ -6,7 +6,7 @@
 -- Commands that rewrite data are refused meanwhile, otherwise they could rewrite the sign or version
 -- column and the new engine would then collapse the wrong rows.
 
-SET allow_experimental_alter_modify_engine = 1;
+SET allow_alter_modify_engine = 1;
 SET async_insert = 0;
 SET mutations_sync = 2;
 SET enable_lightweight_update = 1;

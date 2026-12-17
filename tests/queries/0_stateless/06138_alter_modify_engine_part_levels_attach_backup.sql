@@ -6,7 +6,7 @@
 -- level when it leaves the table and comes back, or goes to another table: through `detached`,
 -- through a backup, and through ATTACH PARTITION FROM. The level must not become trusted on the way.
 
-SET allow_experimental_alter_modify_engine = 1;
+SET allow_alter_modify_engine = 1;
 SET async_insert = 0;
 SET optimize_on_insert = 1;
 SET optimize_throw_if_noop = 0;

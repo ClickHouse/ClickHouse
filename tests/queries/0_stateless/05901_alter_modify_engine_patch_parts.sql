@@ -5,7 +5,7 @@
 -- refuse DETACH PARTITION with unapplied patches. MODIFY ENGINE to them is refused while such patches exist,
 -- otherwise detaching and attaching a partition after the reload would silently revert the updates.
 
-SET allow_experimental_alter_modify_engine = 1;
+SET allow_alter_modify_engine = 1;
 SET enable_lightweight_update = 1;
 SET async_insert = 0;
 

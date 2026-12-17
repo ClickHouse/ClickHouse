@@ -6,7 +6,7 @@
 -- MODIFY ENGINE refuses the targets that CREATE TABLE refuses for a UNIQUE KEY or a vector similarity index.
 -- The next load does not check them, so it would otherwise install the combination.
 
-SET allow_experimental_alter_modify_engine = 1;
+SET allow_alter_modify_engine = 1;
 SET enable_unique_key = 1;
 
 DROP TABLE IF EXISTS t_modify_engine_uk;

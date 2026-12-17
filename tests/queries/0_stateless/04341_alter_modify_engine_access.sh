@@ -15,7 +15,7 @@ user="user_${CLICKHOUSE_DATABASE}"
 trap '${CLICKHOUSE_CLIENT} -q "DROP USER IF EXISTS ${user}"' EXIT
 
 ${CLICKHOUSE_CLIENT} -q "DROP USER IF EXISTS ${user}"
-${CLICKHOUSE_CLIENT} -q "CREATE USER ${user} NOT IDENTIFIED SETTINGS allow_experimental_alter_modify_engine = 1"
+${CLICKHOUSE_CLIENT} -q "CREATE USER ${user} NOT IDENTIFIED SETTINGS allow_alter_modify_engine = 1"
 ${CLICKHOUSE_CLIENT} -q "DROP TABLE IF EXISTS t_engine_access"
 ${CLICKHOUSE_CLIENT} -q "CREATE TABLE t_engine_access (a UInt32, b UInt32) ENGINE = MergeTree ORDER BY a"
 # Structural privilege only: enough for the alter itself, but not for installing a restricted engine.

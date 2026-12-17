@@ -10,7 +10,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 trap '$CLICKHOUSE_CLIENT -q "SYSTEM DISABLE FAILPOINT mt_pause_before_register_mutation"' EXIT
 
-CLIENT="$CLICKHOUSE_CLIENT --allow_experimental_alter_modify_engine 1"
+CLIENT="$CLICKHOUSE_CLIENT --allow_alter_modify_engine 1"
 
 $CLIENT -q "DROP TABLE IF EXISTS t"
 $CLIENT -q "CREATE TABLE t (k UInt32, v UInt32, sign Int8) ENGINE = MergeTree ORDER BY k"

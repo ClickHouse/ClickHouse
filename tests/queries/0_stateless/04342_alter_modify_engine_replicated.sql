@@ -7,7 +7,7 @@
 -- tables are rejected until that is implemented. The main test (04340_alter_modify_engine) only uses
 -- non-replicated tables and so cannot reach either guard.
 
-SET allow_experimental_alter_modify_engine = 1;
+SET allow_alter_modify_engine = 1;
 
 DROP TABLE IF EXISTS t_replicated SYNC;
 CREATE TABLE t_replicated (a UInt32, v UInt32)
