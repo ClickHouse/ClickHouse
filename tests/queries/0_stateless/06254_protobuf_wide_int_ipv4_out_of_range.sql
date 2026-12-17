@@ -14,8 +14,19 @@ SELECT * FROM format(ProtobufSingle, 'x Int128', '\x08\xff\xff\xff\xff\xff\xff\x
 SELECT * FROM format(ProtobufSingle, 'x Nullable(UInt128)', '\x08\xff\xff\xff\xff\xff\xff\xff\xff\xff\x01'); -- { serverError PROTOBUF_BAD_CAST }
 SELECT * FROM format(ProtobufSingle, 'x IPv4', '\x08\xff\xff\xff\xff\x0f');
 SELECT * FROM format(ProtobufSingle, 'x IPv4', '\x08\x80\x80\x80\x80\x10'); -- { serverError PROTOBUF_BAD_CAST }
-SELECT * FROM format(ProtobufSingle, 'x IPv4', '\x08\xff\xff\xff\xff\xff\xff\xff\xff\xff\x01'); -- { serverError PROTOBUF_BAD_CAST }
+SELECT * FROM format(ProtobufSingle, 'x IPv4', '\x08\xff\xff\xff\xff\xf7\xff\xff\xff\xff\x01'); -- { serverError PROTOBUF_BAD_CAST }
 SELECT * FROM format(ProtobufSingle, 'x UInt32', '\x08\xff\xff\xff\xff\xff\xff\xff\xff\xff\x01'); -- { serverError PROTOBUF_BAD_CAST }
+
+-- `IPv4` accepts `[-2^31, 2^32)`: signed 32-bit fields hold the addresses from `128.0.0.0` up as negative numbers.
+SET format_schema = 'syntax = "proto3"; message M { int32 x = 1; }';
+SELECT * FROM format(ProtobufSingle, 'x IPv4', '\x08\xff\xff\xff\xff\x0f');
+SELECT * FROM format(ProtobufSingle, 'x IPv4', '\x08\xff\xff\xff\xff\xff\xff\xff\xff\xff\x01');
+SELECT * FROM format(ProtobufSingle, 'x IPv4', '\x08\x80\x80\x80\x80\xf8\xff\xff\xff\xff\x01');
+SELECT * FROM format(Protobuf, 'x IPv4', (SELECT formatRow('Protobuf', toInt32(-2) AS x)));
+SET format_schema = 'syntax = "proto3"; message M { sint32 x = 1; }';
+SELECT * FROM format(Protobuf, 'x IPv4', (SELECT formatRow('Protobuf', toInt32(-2) AS x)));
+SET format_schema = 'syntax = "proto3"; message M { sfixed32 x = 1; }';
+SELECT * FROM format(Protobuf, 'x IPv4', (SELECT formatRow('Protobuf', toInt32(-2) AS x)));
 
 SET format_schema = 'syntax = "proto3"; message M { double x = 1; }';
 SELECT * FROM format(ProtobufSingle, 'x Int128', '\x09\x00\x00\x00\x00\x00\x00\xf0\x7f'); -- { serverError PROTOBUF_BAD_CAST }

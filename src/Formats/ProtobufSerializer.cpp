@@ -510,6 +510,14 @@ namespace
                 /// TODO: use accurate::convertNumeric() maybe?
                 if constexpr (std::is_same_v<SrcType, IPv4>)
                     result = boost::numeric_cast<DestType>(value.toUnderType());
+                else if constexpr (std::is_same_v<DestType, IPv4> && std::is_integral_v<SrcType> && std::is_signed_v<SrcType>)
+                {
+                    /// Signed 32-bit fields hold the addresses from `128.0.0.0` up as negative numbers.
+                    if (value < 0)
+                        result = IPv4(static_cast<IPv4::UnderlyingType>(boost::numeric_cast<Int32>(value)));
+                    else
+                        result = IPv4(boost::numeric_cast<IPv4::UnderlyingType>(value));
+                }
                 else if constexpr (std::is_same_v<DestType, IPv4>)
                     result = IPv4(boost::numeric_cast<IPv4::UnderlyingType>(value));
                 else
