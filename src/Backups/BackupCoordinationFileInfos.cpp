@@ -162,10 +162,6 @@ void BackupCoordinationFileInfos::prepare() const
             return true;
         };
 
-        /// `try_resolve_reference` appends to the copies of the target, so the copies left by a failed `prepare` are removed first.
-        for (auto * info : file_infos_for_all_hosts)
-            info->data_file_copies.clear();
-
         /// For plain backup all file infos are stored as is, without checking for duplicates or skipping empty files.
         for (size_t i = 0; i != file_infos_for_all_hosts.size(); ++i)
         {
@@ -176,6 +172,7 @@ void BackupCoordinationFileInfos::prepare() const
             info.data_file_index = i;
             info.base_size = 0; /// Base backup must not be used while creating a plain backup.
             info.base_checksum = 0;
+            info.data_file_copies.clear(); /// `try_resolve_reference` fills it only after this iteration of the target.
 
             if (info.reference_target.empty())
             {
