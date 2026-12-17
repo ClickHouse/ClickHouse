@@ -282,7 +282,9 @@ private:
     /// Whether the column at `pos` is not produced by reading the part but synthesized by
     /// `fillMissingColumns` afterwards: it is absent from the part altogether (added by an
     /// `ALTER` after the part was written), or only some of its streams are there (a `Nested`
-    /// member whose offsets come from a sibling). Such a column never gets a cache entry, so a
+    /// member whose offsets come from a sibling), or it is not read at all (see `isColumnSkipped`:
+    /// a column dropped by a pending mutation is filled by its default expression, which may read
+    /// the other columns of all rows). Such a column never gets a cache entry, so a
     /// lookup must not require one - otherwise a table holding one could never be served from
     /// the cache - and it is never accumulated for a write.
     bool isColumnFilledAfterReading(size_t pos) const;

@@ -400,7 +400,7 @@ void MergeTreeReaderWide::setRowsKeptByFilter(const PaddedPODArray<UInt64> * row
 
 bool MergeTreeReaderWide::isColumnFilledAfterReading(size_t pos) const
 {
-    return column_kinds[pos].absent_from_part || column_kinds[pos].read_only_from_part;
+    return column_kinds[pos].absent_from_part || column_kinds[pos].read_only_from_part || column_kinds[pos].skipped;
 }
 
 bool MergeTreeReaderWide::isColumnReadOnlyFromPart(size_t pos) const
