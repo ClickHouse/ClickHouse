@@ -60,6 +60,9 @@
 #include <Storages/MergeTree/StatisticsSerialization.h>
 #include <Storages/MergeTree/StorageFromMergeTreeDataPart.h>
 #include <Storages/MergeTree/TextIndexUtils.h>
+#include <Storages/MergeTree/UniqueKey/DeleteBitmapFileOps.h>
+#include <Storages/MergeTree/UniqueKey/SSTIndexWriter.h>
+#include <Storages/MergeTree/UniqueKey/UniqueKeyDenseIndexOps.h>
 #include <Storages/MutationCommands.h>
 #include <Storages/Statistics/Statistics.h>
 #include <boost/algorithm/string/replace.hpp>
@@ -2272,17 +2275,65 @@ static std::unordered_map<String, size_t> getStreamCounts(
     return stream_counts;
 }
 
-/// Files, that we don't need to remove and don't need to hardlink, for example columns.txt and checksums.txt.
-/// Because we will generate new versions of them after we perform mutation.
-static NameSet collectFilesToSkip(
+/// Files of the columns that a mutation rewrites: they are not hardlinked from the source part.
+static NameSet collectFilesOfRewrittenColumns(
     const MergeTreeDataPartPtr & source_part,
     const MergeTreeDataPartPtr & new_part,
     const Block & updated_header,
+    const NameSet & updated_columns_in_patches,
+    const String & mrk_extension)
+{
+    NameSet files;
+    if (!isWidePart(source_part))
+        return files;
+
+    auto new_stream_counts = getStreamCounts(new_part, source_part->checksums, new_part->getColumns().getNames());
+    auto source_updated_stream_counts = getStreamCounts(source_part, source_part->checksums, updated_header.getNames());
+    auto new_updated_stream_counts = getStreamCounts(new_part, source_part->checksums, updated_header.getNames());
+
+    /// Columns updated in patches should be rewritten by mutation.
+    for (const auto & stream_name : updated_columns_in_patches)
+    {
+        files.insert(stream_name + ".bin");
+        files.insert(stream_name + mrk_extension);
+    }
+
+    /// Skip all modified files in new part.
+    for (const auto & [stream_name, _] : new_updated_stream_counts)
+    {
+        files.insert(stream_name + ".bin");
+        files.insert(stream_name + mrk_extension);
+    }
+
+    /// Skip files that we read from source part and do not write in new part.
+    /// E.g. ALTER MODIFY from LowCardinality(String) to String.
+    for (const auto & [stream_name, _] : source_updated_stream_counts)
+    {
+        /// If we read shared stream and do not write it
+        /// (e.g. while ALTER MODIFY COLUMN from array of Nested type to String),
+        /// we need to hardlink its files, because they will be lost otherwise.
+        bool need_hardlink = new_updated_stream_counts[stream_name] == 0 && new_stream_counts[stream_name] != 0;
+
+        if (!need_hardlink)
+        {
+            files.insert(stream_name + ".bin");
+            files.insert(stream_name + mrk_extension);
+        }
+    }
+
+    return files;
+}
+
+/// Files, that we don't need to remove and don't need to hardlink, for example columns.txt and checksums.txt.
+/// Because we will generate new versions of them after we perform mutation.
+/// The files of the rewritten columns are collected separately by `collectFilesOfRewrittenColumns`.
+static NameSet collectFilesToSkip(
+    const MergeTreeDataPartPtr & source_part,
+    const MergeTreeDataPartPtr & new_part,
     const std::set<MergeTreeIndexPtr> & indices_to_recalc,
     const std::set<MergeTreeIndexPtr> & indices_to_drop,
     const String & mrk_extension,
     const std::vector<ProjectionDescriptionRawPtr> & projections_to_skip,
-    const NameSet & updated_columns_in_patches,
     bool packed_skip_index_archive_dirty)
 {
     NameSet files_to_skip = source_part->getFileNamesWithoutChecksums();
@@ -2341,43 +2392,6 @@ static NameSet collectFilesToSkip(
 
     for (const auto & projection : projections_to_skip)
         files_to_skip.insert(projection->getDirectoryName());
-
-    if (isWidePart(source_part))
-    {
-        auto new_stream_counts = getStreamCounts(new_part, source_part->checksums, new_part->getColumns().getNames());
-        auto source_updated_stream_counts = getStreamCounts(source_part, source_part->checksums, updated_header.getNames());
-        auto new_updated_stream_counts = getStreamCounts(new_part, source_part->checksums, updated_header.getNames());
-
-        /// Columns updated in patches should be rewritten by mutation.
-        for (const auto & stream_name : updated_columns_in_patches)
-        {
-            files_to_skip.insert(stream_name + ".bin");
-            files_to_skip.insert(stream_name + mrk_extension);
-        }
-
-        /// Skip all modified files in new part.
-        for (const auto & [stream_name, _] : new_updated_stream_counts)
-        {
-            files_to_skip.insert(stream_name + ".bin");
-            files_to_skip.insert(stream_name + mrk_extension);
-        }
-
-        /// Skip files that we read from source part and do not write in new part.
-        /// E.g. ALTER MODIFY from LowCardinality(String) to String.
-        for (const auto & [stream_name, _] : source_updated_stream_counts)
-        {
-            /// If we read shared stream and do not write it
-            /// (e.g. while ALTER MODIFY COLUMN from array of Nested type to String),
-            /// we need to hardlink its files, because they will be lost otherwise.
-            bool need_hardlink = new_updated_stream_counts[stream_name] == 0 && new_stream_counts[stream_name] != 0;
-
-            if (!need_hardlink)
-            {
-                files_to_skip.insert(stream_name + ".bin");
-                files_to_skip.insert(stream_name + mrk_extension);
-            }
-        }
-    }
 
     return files_to_skip;
 }
@@ -2551,7 +2565,7 @@ static NameToNameVector collectFilesForRenames(
     /// Ownership must come from each surviving index's own `getSubstreams`, and only for the
     /// extension that substream declares: claiming a substream or extension the type does not write
     /// would protect, and so leak, a file of the index being dropped.
-    static const std::array<String, 4> owned_substream_suffixes = {"", ".dct", ".pst", ".pos"};
+    static const std::array<String, 5> owned_substream_suffixes = {"", ".dct", ".pst", ".pos", ".dl"};
     static const std::array<String, 2> owned_index_extensions = {".idx2", ".idx"};
 
     NameSet surviving_index_owned_files;
@@ -3377,6 +3391,8 @@ struct MutationContext
     ColumnsStatistics statistics_to_build;
     std::set<ProjectionDescriptionRawPtr> projections_to_recalc;
     NameSet files_to_skip;
+    /// The subset of `files_to_skip` that belongs to the columns the mutation rewrites.
+    NameSet files_of_rewritten_columns;
     NameToNameVector files_to_rename;
 
     bool need_sync{};
@@ -3847,6 +3863,7 @@ void PartMergerWriter::finalizeTempProjectionsAndIndexes()
             auto merge_task = std::make_unique<MergeTextIndexesTask>(
                 std::move(segments),
                 ctx->new_data_part,
+                ctx->out->getIndexGranularity(),
                 (*ctx->mutate_entry)->rows_written,
                 index,
                 /*merged_part_offsets=*/ nullptr,
@@ -4215,6 +4232,19 @@ private:
                     carry(stream_name, ctx->mrk_extension);
                 }
             }
+        }
+
+        /// Rows and key are unchanged, so the source's dense index fits the new part.
+        /// A hardlink cannot cross storage types or packed storage.
+        if (const auto sst = ctx->source_part->checksums.files.find(SSTIndexWriter::FILE_NAME); sst != ctx->source_part->checksums.files.end())
+        {
+            const auto & source_storage = ctx->source_part->getDataPartStorage();
+            auto & new_storage = ctx->new_data_part->getDataPartStorage();
+            if (!isPackedPartStorage(source_storage) && source_storage.getType() == new_storage.getType())
+                entries_to_hardlink.insert(SSTIndexWriter::FILE_NAME);
+            else
+                UniqueKeyDenseIndexOps::copyDenseIndex(source_storage, new_storage, ctx->need_sync);
+            ctx->all_gathered_data.checksums.addFile(SSTIndexWriter::FILE_NAME, sst->second);
         }
 
         bool lightweight_delete_mode = ctx->updated_header.has(RowExistsColumn::name);
@@ -4638,6 +4668,11 @@ private:
         ctx->new_data_part->checksums = ctx->source_part->checksums;
         ctx->new_data_part->invalidated_system_columns = ctx->source_part->invalidated_system_columns;
 
+        /// The inherited checksums describe only the hardlinked files: the writer adds the files of the
+        /// rewritten columns, whose streams may differ from the source part's (e.g. a `JSON` column).
+        for (const auto & file_name : ctx->files_of_rewritten_columns)
+            ctx->new_data_part->checksums.remove(file_name);
+
         /// Re-compress the data streams of RECOMPRESS COLUMN columns with their current codec,
         /// without deserializing the values. This must happen after the source checksums are copied
         /// above (so the recompressed files' checksums replace the stale ones) and after the
@@ -4658,8 +4693,8 @@ private:
         /// leave them to the output stream, matching a fresh write of the part (which also writes a
         /// shared offsets stream exactly once).
         ///
-        /// Resolve the streams via `getStreamCounts` -- the same computation `collectFilesToSkip` uses
-        /// to decide which files the output stream produces -- over the columns the interpreter writes,
+        /// Resolve the streams via `getStreamCounts` -- the same computation `collectFilesOfRewrittenColumns`
+        /// uses to decide which files the output stream produces -- over the columns the interpreter writes,
         /// resolved against the source part's checksums. This also covers an updated column that is not
         /// present in the source part yet, e.g. a `Nested` sibling `n.c` being materialized in the same
         /// mutation as a RECOMPRESS COLUMN of another sibling (created by `ADD COLUMN n.c ...` so old
@@ -5527,7 +5562,7 @@ void updateIndicesToRecalculateAndDrop(std::shared_ptr<MutationContext> & ctx)
         /// all skip-index types. This both detects archive_dirty for drop-only mutations and yields
         /// the exact in-archive filenames the filter must remove (avoiding a prefix collision when
         /// two indices share a getIndexFileName prefix, e.g. `a` and `a.b` with `escape_index_filenames` = 0).
-        static const std::array<String, 4> known_substream_suffixes = {"", ".dct", ".pst", ".pos"};
+        static const std::array<String, 5> known_substream_suffixes = {"", ".dct", ".pst", ".pos", ".dl"};
         static const std::array<String, 2> known_index_extensions = {".idx2", ".idx"};
         const bool escape_filenames = ctx->metadata_snapshot->escape_index_filenames;
 
@@ -5824,6 +5859,10 @@ bool MutateTask::prepare()
         if (copy_checksumns)
             files_to_copy_instead_of_hardlinks.insert(IMergeTreeDataPart::FILE_FOR_REFERENCES_CHECK);
 
+        /// The UNIQUE KEY commit rewrites it in place.
+        if (ctx->metadata_snapshot->hasUniqueKey())
+            files_to_copy_instead_of_hardlinks.insert("checksums.txt");
+
         LOG_TRACE(ctx->log, "Part {} doesn't change up to mutation version {}", ctx->source_part->name, ctx->future_part->part_info.mutation);
 
         IDataPartStorage::ClonePartParams clone_params
@@ -5846,6 +5885,11 @@ bool MutateTask::prepare()
                 part->getDataPartStorage().setTemporaryDataForTransaction(ctx->context->getTempDataOnDisk(), max_bytes_to_buffer);
             ctx->temporary_directory_lock = std::move(lock);
         }
+
+        /// No longer shared with the source, so zero-copy replication must not keep their blobs for it.
+        if (ctx->metadata_snapshot->hasUniqueKey())
+            for (const auto & file : DeleteBitmapFileOps::removeClonedBitmaps(*part))
+                ctx->hardlinked_files.hardlinks_from_source_part.erase(file.fileName());
 
         ProfileEvents::increment(ProfileEvents::MutationUntouchedParts);
         setResultPart(std::move(part));
@@ -6277,13 +6321,19 @@ bool MutateTask::prepare()
         ctx->files_to_skip = MutationHelpers::collectFilesToSkip(
             ctx->source_part,
             ctx->new_data_part,
-            ctx->updated_header,
             all_indices_to_recalc,
             ctx->indices_to_drop,
             ctx->mrk_extension,
             projections_to_skip,
-            updated_columns_in_patches,
             ctx->packed_skip_index_archive_dirty);
+
+        ctx->files_of_rewritten_columns = MutationHelpers::collectFilesOfRewrittenColumns(
+            ctx->source_part,
+            ctx->new_data_part,
+            ctx->updated_header,
+            updated_columns_in_patches,
+            ctx->mrk_extension);
+        ctx->files_to_skip.insert(ctx->files_of_rewritten_columns.begin(), ctx->files_of_rewritten_columns.end());
 
         /// Skip the corrupted-part orphan files (see `MutationContext::orphan_skip_index_files`);
         /// `collectFilesToSkip` cannot reach them since they are absent from `checksums.txt`.
@@ -6346,6 +6396,11 @@ bool MutateTask::prepare()
             ctx->updated_header,
             ctx->files_to_skip,
             ctx->files_to_rename);
+
+        /// The UNIQUE KEY commit writes the result's bitmaps.
+        if (ctx->metadata_snapshot->hasUniqueKey())
+            for (const auto & file : DeleteBitmapFileOps::enumerateFiles(ctx->source_part->getDataPartStorage()))
+                ctx->files_to_rename.emplace_back(file.fileName(), "");
 
         /// In case of replicated merge tree with zero copy replication
         /// Here ClickHouse has to follow the common procedure when deleting new part in temporary state
