@@ -5697,10 +5697,23 @@ bool MutateTask::prepare()
         /// result than the rewrite. Rewriting `ttl.txt` and `checksums.txt` in place
         /// is only possible when every file of the part is stored separately; a packed part cannot be
         /// modified after it is written, so it takes the regular rewrite below as well.
+        /// The clone only hardlinks the projections the source part already has, while the regular
+        /// path (re)builds a projection the part lacks or has broken - for example a deferred
+        /// commit-order projection (see `MutationHelpers::mustRebuildProjection`). Such a part takes
+        /// the regular rewrite as well, so that the projection becomes readable.
+        const bool part_misses_projection = std::ranges::any_of(
+            ctx->metadata_snapshot->getProjections(),
+            [&](const ProjectionDescription & projection)
+            {
+                return !ctx->source_part->hasProjection(projection.name)
+                    || ctx->source_part->hasBrokenProjection(projection.name);
+            });
+
         if (delta
             && (recalculate_only
                 || (shifted_min > ctx->time_of_mutation
                     && source_ttl_infos.table_ttl.max > ctx->time_of_mutation))
+            && !part_misses_projection
             && isFullPartStorage(ctx->source_part->getDataPartStorage()))
         {
             LOG_TRACE(ctx->log, "Part {} is not expired after MATERIALIZE TTL, cloning and shifting TTL by {} seconds to mutation version {}",
