@@ -1,0 +1,23 @@
+<!-- A merge that applies the expired column TTLs of a table with 1000 columns that have a `DEFAULT`: the merge resets each of
+     them to its default, which it analyzes once per column. -->
+<test>
+    <fill_query>INSERT INTO FUNCTION url(concat('http://127.0.0.1:', toString(getServerPort('http_port')), '/'), 'RawBLOB', 'q String')
+        SELECT concat('CREATE TABLE ttl_reset_many_defaults_src (k UInt64, d Date, ',
+            arrayStringConcat(arrayMap(i -> concat('c', toString(i), ' UInt64 DEFAULT ', toString(i), ' TTL d + INTERVAL 1 DAY'), range(1000)), ', '),
+            ') ENGINE = MergeTree ORDER BY k SETTINGS merge_with_ttl_timeout = 0, max_number_of_merges_with_ttl_in_pool = 0, min_bytes_for_wide_part = 0')</fill_query>
+    <fill_query>CREATE TABLE ttl_reset_many_defaults AS ttl_reset_many_defaults_src</fill_query>
+    <fill_query>SYSTEM STOP MERGES ttl_reset_many_defaults_src</fill_query>
+    <fill_query>INSERT INTO ttl_reset_many_defaults_src (k, d) SELECT number, today() - 10 FROM numbers(20)</fill_query>
+
+    <query type="shell"><![CDATA[
+        ${CLICKHOUSE_CLIENT} --query "
+            TRUNCATE TABLE ttl_reset_many_defaults;
+            ALTER TABLE ttl_reset_many_defaults ATTACH PARTITION tuple() FROM ttl_reset_many_defaults_src;
+            OPTIMIZE TABLE ttl_reset_many_defaults FINAL;
+        "
+    ]]></query>
+
+    <drop_query>DROP TABLE IF EXISTS ttl_reset_many_defaults</drop_query>
+    <drop_query>SYSTEM START MERGES ttl_reset_many_defaults_src</drop_query>
+    <drop_query>DROP TABLE IF EXISTS ttl_reset_many_defaults_src</drop_query>
+</test>
