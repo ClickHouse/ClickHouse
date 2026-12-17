@@ -176,8 +176,7 @@ void MergeTreeBoundedStream::work()
 
 std::tuple<int, uint32_t, Int64> MergeTreeBoundedStream::scheduleForEvent()
 {
-    const Int64 no_timeout_ms = -1;
-    return {subscription->fd(), EPOLLIN | EPOLLERR, no_timeout_ms};
+    return {subscription->fd(), EPOLLIN | EPOLLERR, /*check_interval_ms=*/1000};
 }
 
 void MergeTreeBoundedStream::updatePipeline(PipelineUpdate & update)
