@@ -92,7 +92,6 @@
 #include <Analyzer/QueryTreeBuilder.h>
 #include <Analyzer/AggregationUtils.h>
 #include <Analyzer/WindowFunctionsUtils.h>
-#include <Analyzer/traverseQueryTree.h>
 
 #include <Planner/CollectColumnIdentifiers.h>
 #include <Planner/CollectMaterializedCTE.h>
@@ -384,24 +383,6 @@ static bool runsSubquery(const QueryTreeNodePtr & query_tree, PlannerContext & p
     return process_list_element && process_list_element->hasExecutedNonExemptScalarSubquery();
 }
 
-/// The contexts of the queries with their own `SETTINGS` clause nested in a cached query. Each context holds the
-/// effective settings of its query, with profiles resolved. The query's own clause is already in its context.
-static std::vector<ContextPtr> collectNestedQueryContexts(const QueryTreeNodePtr & query_tree)
-{
-    std::vector<ContextPtr> result;
-    traverseQueryTree(query_tree, [](const QueryTreeNodePtr &, const QueryTreeNodePtr &) { return true; },
-        [&](const QueryTreeNodePtr & node)
-        {
-            if (node == query_tree)
-                return;
-            if (const auto * query_node = node->as<QueryNode>(); query_node && query_node->hasSettingsChanges())
-                result.push_back(query_node->getContext());
-            else if (const auto * union_node = node->as<UnionNode>(); union_node && union_node->hasSettingsChanges())
-                result.push_back(union_node->getContext());
-        });
-    return result;
-}
-
 void Planner::buildQueryPlanIfNeeded()
 {
     if (query_plan.isInitialized())
@@ -423,16 +404,6 @@ void Planner::buildQueryPlanIfNeeded()
         "Query to stage {}{}",
         QueryProcessingStage::toString(select_query_options.to_stage),
         select_query_options.only_analyze ? " only analyze" : "");
-
-    /// `executeQuery` checks the settings of a query that writes to the top-level cache, but a nested query can still
-    /// stop at its own limit. Such a limit can count the progress of other parts of the query, e.g. an input that is read
-    /// from the cache on a later run, so the stored result would not match a later execution.
-    if (!select_query_options.is_subquery && planner_context->getQueryContext()->getCanUseQueryResultCache())
-    {
-        const auto & query_context = planner_context->getQueryContext();
-        checkQueryResultCacheOverflowModes(
-            query_context, QueryResultCacheOnDisk::getFromSettings(query_context->getSettingsRef()), {}, collectNestedQueryContexts(query_tree));
-    }
 
     if (query_tree->getNodeType() == QueryTreeNodeType::UNION)
         buildPlanForUnionNode();
@@ -568,6 +539,27 @@ static bool shouldUseQueryCacheForSubquery(
         return true;
 
     return false;
+}
+
+/// A limit in a nested query can count progress outside the cached subquery, e.g. the other input
+/// of a join. Check each plan with its effective settings, including views planned by `StorageView`
+/// whose bodies are absent from the enclosing query tree. Only the writer needs a writable backend.
+static QueryResultCacheOnDiskPtr prepareQueryResultCache(
+    const ContextPtr & query_context, bool should_cache, SelectQueryOptions & options, const StorageLimitsList & storage_limits)
+{
+    const auto & settings = query_context->getSettingsRef();
+    QueryResultCacheOnDiskPtr on_disk_cache;
+    if (should_cache)
+    {
+        on_disk_cache = QueryResultCacheOnDisk::getFromSettings(settings);
+        if (hasQueryResultCacheWriteBackend(query_context, on_disk_cache))
+            options.query_result_cache_write = true;
+    }
+
+    if (options.query_result_cache_write)
+        checkQueryResultCacheOverflowModes(settings, storage_limits);
+
+    return on_disk_cache;
 }
 
 /// Probes the Planner-level (`is_subquery = true`) query result cache and, on a hit, replaces the
@@ -809,7 +801,8 @@ void Planner::buildPlanForUnionNode()
         for (const auto & recursive_cte_table_column : recursive_cte_table.columns)
             recursive_cte_columns.emplace_back(recursive_cte_table_column.type, recursive_cte_table_column.name);
 
-        auto read_from_recursive_cte_step = std::make_unique<ReadFromRecursiveCTEStep>(std::make_shared<const Block>(Block(std::move(recursive_cte_columns))), query_tree);
+        auto read_from_recursive_cte_step = std::make_unique<ReadFromRecursiveCTEStep>(
+            std::make_shared<const Block>(Block(std::move(recursive_cte_columns))), query_tree, select_query_options.query_result_cache_write);
         read_from_recursive_cte_step->setStepDescription(query_tree->toAST()->formatForErrorMessage(), select_query_options.max_step_description_length);
         query_plan.addStep(std::move(read_from_recursive_cte_step));
         return;
@@ -843,15 +836,11 @@ void Planner::buildPlanForUnionNode()
     /// the read and the write use different keys. Take a copy for both, as `buildPlanForQueryNode` does.
     ASTPtr ast;
     std::optional<Settings> settings_copy;
-    QueryResultCacheOnDiskPtr query_result_cache_on_disk;
+    auto query_result_cache_on_disk = prepareQueryResultCache(query_context, should_cache, select_query_options, storage_limits);
     if (should_cache)
     {
         ast = query_tree->toAST({.qualify_indentifiers_with_database = false});
         settings_copy = settings;
-
-        /// The query result cache on disk (backed by a preconfigured filesystem cache), see setting `query_cache_on_disk_cache_name`.
-        query_result_cache_on_disk = QueryResultCacheOnDisk::getFromSettings(settings);
-        checkQueryResultCacheOverflowModes(query_context, query_result_cache_on_disk, storage_limits, collectNestedQueryContexts(query_tree));
 
         if (shouldReadFromQueryCacheForSubquery(settings, select_query_options, query_context)
             && tryAddReadFromQueryResultCacheStep(query_plan, ast, query_context, settings, *settings_copy, query_result_cache, query_result_cache_on_disk))
@@ -1062,13 +1051,8 @@ void Planner::buildPlanForQueryNode()
     if (local_can_use_cache)
         settings_copy = settings;
 
-    /// The query result cache on disk (backed by a preconfigured filesystem cache), see setting `query_cache_on_disk_cache_name`.
-    QueryResultCacheOnDiskPtr query_result_cache_on_disk;
-    if (should_cache)
-    {
-        query_result_cache_on_disk = QueryResultCacheOnDisk::getFromSettings(settings);
-        checkQueryResultCacheOverflowModes(query_context, query_result_cache_on_disk, storage_limits, collectNestedQueryContexts(query_tree));
-    }
+    auto query_result_cache_on_disk = prepareQueryResultCache(query_context, should_cache, select_query_options, storage_limits);
+    select_query_info.query_result_cache_write = select_query_options.query_result_cache_write;
 
     /// If it is a non-internal SELECT, and passive (read) use of the query cache is enabled, and the cache knows the query, then add a ReadFromQueryResultCacheStep instead of building the rest of the plan.
     if (should_cache && shouldReadFromQueryCacheForSubquery(settings, select_query_options, query_context)

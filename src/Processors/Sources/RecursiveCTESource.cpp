@@ -118,10 +118,12 @@ void disablePreparedSetsCache(IQueryTreeNode * root)
 class RecursiveCTEChunkGenerator
 {
 public:
-    RecursiveCTEChunkGenerator(SharedHeader header_, QueryTreeNodePtr recursive_cte_union_node_, String repeated_build_scope_name_)
+    RecursiveCTEChunkGenerator(
+        SharedHeader header_, QueryTreeNodePtr recursive_cte_union_node_, String repeated_build_scope_name_, bool query_result_cache_write_)
         : header(std::move(header_))
         , recursive_cte_union_node(std::move(recursive_cte_union_node_))
         , repeated_build_scope_name(std::move(repeated_build_scope_name_))
+        , query_result_cache_write(query_result_cache_write_)
     {
         auto & recursive_cte_union_node_typed = recursive_cte_union_node->as<UnionNode &>();
         chassert(recursive_cte_union_node_typed.hasRecursiveCTETable());
@@ -269,7 +271,9 @@ private:
         auto & query_to_execute = is_recursive_member ? recursive_query : non_recursive_query;
         ++recursive_step;
 
+        /// Each iteration builds a new plan, but its rows still feed the enclosing cache writer.
         SelectQueryOptions select_query_options;
+        select_query_options.query_result_cache_write = query_result_cache_write;
 
         const auto & recursive_table_name = recursive_cte_union_node->as<UnionNode &>().getCTEName();
         recursive_query_context->addOrUpdateExternalTable(recursive_table_name, working_temporary_table_holder);
@@ -704,6 +708,7 @@ private:
     QueryTreeNodePtr non_recursive_query;
     QueryTreeNodePtr recursive_query;
     String repeated_build_scope_name;
+    bool query_result_cache_write;
 
     ContextMutablePtr recursive_query_context;
 
@@ -743,10 +748,10 @@ private:
 };
 
 RecursiveCTESource::RecursiveCTESource(
-    SharedHeader header, QueryTreeNodePtr recursive_cte_union_node_, String repeated_build_scope_name_)
+    SharedHeader header, QueryTreeNodePtr recursive_cte_union_node_, String repeated_build_scope_name_, bool query_result_cache_write_)
     : ISource(header)
     , generator(std::make_unique<RecursiveCTEChunkGenerator>(
-          std::move(header), std::move(recursive_cte_union_node_), std::move(repeated_build_scope_name_)))
+          std::move(header), std::move(recursive_cte_union_node_), std::move(repeated_build_scope_name_), query_result_cache_write_))
 {}
 
 RecursiveCTESource::~RecursiveCTESource() = default;

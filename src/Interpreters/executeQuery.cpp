@@ -3710,8 +3710,9 @@ static BlockIO executeQueryImpl(
         if (can_use_query_result_cache)
             query_result_cache_on_disk = QueryResultCacheOnDisk::getFromSettings(settings);
 
-        if (settings[Setting::use_query_cache])
-            checkQueryResultCacheOverflowModes(context, query_result_cache_on_disk);
+        const bool has_cache_writer = settings[Setting::use_query_cache] && hasQueryResultCacheWriteBackend(context, query_result_cache_on_disk);
+        if (has_cache_writer)
+            checkQueryResultCacheOverflowModes(settings);
 
         /// If the query runs with "use_query_cache = 1", we first probe if the query result cache already contains the query result (if
         /// yes: return result from cache). If doesn't, we execute the query normally and write the result into the query result cache. Both
@@ -3858,6 +3859,7 @@ static BlockIO executeQueryImpl(
                         context,
                         SelectQueryOptions(stage)
                             .setInternal(internal)
+                            .queryResultCacheWrite(can_use_query_result_cache && has_cache_writer)
                             .positionalArgumentsAlreadyResolved(!internal && is_secondary_query)
                             .secondaryQueryRoot(!internal && is_secondary_query));
 

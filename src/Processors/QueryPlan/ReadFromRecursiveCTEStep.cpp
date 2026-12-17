@@ -9,9 +9,11 @@
 namespace DB
 {
 
-ReadFromRecursiveCTEStep::ReadFromRecursiveCTEStep(SharedHeader output_header_, QueryTreeNodePtr recursive_cte_union_node_)
+ReadFromRecursiveCTEStep::ReadFromRecursiveCTEStep(
+    SharedHeader output_header_, QueryTreeNodePtr recursive_cte_union_node_, bool query_result_cache_write_)
     : ISourceStep(std::move(output_header_))
     , recursive_cte_union_node(std::move(recursive_cte_union_node_))
+    , query_result_cache_write(query_result_cache_write_)
 {
 }
 
@@ -21,7 +23,7 @@ void ReadFromRecursiveCTEStep::initializePipeline(QueryPipelineBuilder & pipelin
     /// source: it has to be the same name every time this pipeline is assembled again, which a name
     /// derived from the source object could not be.
     pipeline.init(Pipe(std::make_shared<RecursiveCTESource>(
-        getOutputHeader(), recursive_cte_union_node, QueryExecutionCounters::makeScopeForPipelineBuiltLater("recursive_cte"))));
+        getOutputHeader(), recursive_cte_union_node, QueryExecutionCounters::makeScopeForPipelineBuiltLater("recursive_cte"), query_result_cache_write)));
 
     /// A recursive CTE is produced by a single stateful source: every iteration reads the result of the
     /// previous one, so the source cannot be parallelized internally and the pipeline starts with a single

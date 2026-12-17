@@ -211,6 +211,8 @@ struct SelectQueryInfo
 
     [[nodiscard]] ClusterPtr getCluster() const { return !optimized_cluster ? cluster : optimized_cluster; }
 
+    /// Propagate the enclosing plan's overflow checks into separately planned view bodies.
+    bool query_result_cache_write = false;
     bool settings_limit_offset_done = false;
     bool is_internal = false;
     bool is_secondary_query_root = false;
