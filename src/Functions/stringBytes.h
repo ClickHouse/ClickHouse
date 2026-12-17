@@ -54,8 +54,8 @@ public:
         auto & vec_res = col_res->getData();
         vec_res.resize(input_rows_count);
 
-        ColumnString::CharsView data = col_str->getChars();
-        ColumnString::OffsetsView offsets = col_str->getOffsets();
+        const ColumnString::Chars & data = col_str->getChars();
+        const ColumnString::Offsets & offsets = col_str->getOffsets();
 
         Impl impl;
         size_t prev_offset = 0;

@@ -48,9 +48,6 @@ public:
 
     [[nodiscard]] const HardlinkedFiles & getHardlinkedFiles() const;
 
-    /// Get the number of affected rows by each delete and update command.
-    [[nodiscard]] AffectedRowsByMutationCommandsMap getAffectedRows() const;
-
 private:
 
     bool prepare();

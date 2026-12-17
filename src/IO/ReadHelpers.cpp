@@ -229,7 +229,7 @@ void assertStringCaseInsensitive(const char * s, ReadBuffer & buf)
 }
 
 
-bool checkStringByFirstCharacterAndAssertTheRestSlow(const char * s, ReadBuffer & buf)
+bool checkStringByFirstCharacterAndAssertTheRest(const char * s, ReadBuffer & buf)
 {
     if (buf.eof() || *buf.position() != *s)
         return false;
@@ -238,7 +238,7 @@ bool checkStringByFirstCharacterAndAssertTheRestSlow(const char * s, ReadBuffer 
     return true;
 }
 
-bool checkStringByFirstCharacterAndAssertTheRestCaseInsensitiveSlow(const char * s, ReadBuffer & buf)
+bool checkStringByFirstCharacterAndAssertTheRestCaseInsensitive(const char * s, ReadBuffer & buf)
 {
     if (buf.eof())
         return false;
@@ -475,7 +475,7 @@ template void readStringUntilEOFInto<PaddedPODArray<UInt8>>(PaddedPODArray<UInt8
   * It is assumed that the cursor is located on the `\` symbol
   */
 template <typename Vector, typename ReturnType = void>
-static ALWAYS_INLINE ReturnType parseComplexEscapeSequence(Vector & s, ReadBuffer & buf)
+static ReturnType parseComplexEscapeSequence(Vector & s, ReadBuffer & buf)
 {
     static constexpr bool throw_exception = std::is_same_v<ReturnType, void>;
 
@@ -2243,29 +2243,6 @@ void skipToCarriageReturnOrEOF(ReadBuffer & buf)
 }
 
 
-void skipBOMIfExists(ReadBuffer & buf)
-{
-    static constexpr std::string_view bom = "\xEF\xBB\xBF";
-
-    if (buf.eof())
-        return;
-
-    if (buf.available() >= bom.size())
-    {
-        if (std::string_view(buf.position(), bom.size()) == bom)
-            buf.position() += bom.size();
-        return;
-    }
-
-    if (auto * peekable_buf = dynamic_cast<PeekableReadBuffer *>(&buf))
-    {
-        PeekableReadBufferCheckpoint checkpoint(*peekable_buf);
-        if (!checkString(bom.data(), *peekable_buf)) // NOLINT(bugprone-suspicious-stringview-data-usage)
-            peekable_buf->rollbackToCheckpoint();
-    }
-}
-
-
 void skipToNextLineOrEOF(ReadBuffer & buf)
 {
     while (!buf.eof())
@@ -2394,8 +2371,13 @@ void saveUpToPosition(ReadBuffer & in, Memory<> & memory, char * current)
     in.position() = current;
 }
 
-bool loadAtPositionSlow(ReadBuffer & in, Memory<> & memory, char * & current)
+bool loadAtPosition(ReadBuffer & in, Memory<> & memory, char * & current)
 {
+    chassert(current <= in.buffer().end());
+
+    if (current < in.buffer().end())
+        return true;
+
     saveUpToPosition(in, memory, current);
 
     bool loaded_more = !in.eof();
@@ -2857,13 +2839,5 @@ void readDateTime64AsNumber(DateTime64 & x, UInt32 scale, ReadBuffer & buf) { re
 bool tryReadDateTime64AsNumber(DateTime64 & x, UInt32 scale, ReadBuffer & buf) { return readDateTime64AsNumberImpl<bool>(x, scale, buf); }
 void readDateTime64AsRawValue(DateTime64 & x, ReadBuffer & buf) { readDateTime64AsRawValueImpl<void>(x, buf); }
 bool tryReadDateTime64AsRawValue(DateTime64 & x, ReadBuffer & buf) { return readDateTime64AsRawValueImpl<bool>(x, buf); }
-
-bool isDateTimeText(std::string_view text)
-{
-    ReadBufferFromMemory buf(text);
-    DateTime64 value;
-    /// The scale does not change which text is accepted: extra fractional digits are skipped.
-    return tryReadDateTime64Text(value, /* scale */ 0, buf, DateLUT::instance("UTC")) && buf.eof();
-}
 
 }

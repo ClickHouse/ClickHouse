@@ -18,7 +18,7 @@ namespace DB
 
 ColumnsDescription StorageSystemZooKeeperWatches::getColumnsDescription()
 {
-    auto watch_type = make_intrusive<DataTypeEnum8>(DataTypeEnum8::Values{
+    auto watch_type = std::make_shared<DataTypeEnum8>(DataTypeEnum8::Values{
         {"Children", static_cast<Int8>(1)},
         {"Exists", static_cast<Int8>(2)},
         {"Data", static_cast<Int8>(3)},
@@ -27,15 +27,15 @@ ColumnsDescription StorageSystemZooKeeperWatches::getColumnsDescription()
 
     return ColumnsDescription{
         {"zookeeper_name",
-         make_intrusive<DataTypeString>(),
+         std::make_shared<DataTypeString>(),
          "Name of the ZooKeeper connection (\"default\" for the main connection, or the auxiliary name)."},
-        {"create_time", make_intrusive<DataTypeDateTime>(), "Time when the watch was created."},
+        {"create_time", std::make_shared<DataTypeDateTime>(), "Time when the watch was created."},
         {"create_time_microseconds",
-         make_intrusive<DataTypeDateTime64>(6),
+         std::make_shared<DataTypeDateTime64>(6),
          "Time when the watch was created with microsecond precision."},
-        {"path", make_intrusive<DataTypeString>(), "ZooKeeper path being watched."},
-        {"session_id", make_intrusive<DataTypeInt64>(), "Session ID of the connection that registered the watch."},
-        {"request_xid", make_intrusive<DataTypeInt64>(), "XID of the request that created the watch."},
+        {"path", std::make_shared<DataTypeString>(), "ZooKeeper path being watched."},
+        {"session_id", std::make_shared<DataTypeInt64>(), "Session ID of the connection that registered the watch."},
+        {"request_xid", std::make_shared<DataTypeInt64>(), "XID of the request that created the watch."},
         {"op_num", Coordination::SystemTablesDataTypes::operationEnum(), "Operation that created the watch."},
         {"watch_type", std::move(watch_type), "Watch type: Children (list), Exists, or Data (get)."},
     };
