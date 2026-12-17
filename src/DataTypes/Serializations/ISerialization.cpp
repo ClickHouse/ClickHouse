@@ -386,50 +386,63 @@ struct NameRenderingSettings
     bool namespaced = false;
 };
 
-/// Component this substream contributes to the name, empty when it is only a descent into a
-/// container. `array_level` and `nullable_depth` include this substream.
-String getComponentForSubstream(
-    const ISerialization::Substream & substream, const NameRenderingSettings & settings, size_t array_level, size_t nullable_depth)
+/// Appends the component this substream contributes to the name, nothing when it is only a descent into a
+/// container. `array_level` and `nullable_depth` include this substream. Appended in place: this runs for
+/// every substream of every granule read, and a temporary per element was most of its cost.
+void appendComponentForSubstream(
+    String & stream_name, const ISerialization::Substream & substream, const NameRenderingSettings & settings, size_t array_level, size_t nullable_depth)
 {
     using Substream = ISerialization::Substream;
 
     const auto type = substream.type;
 
     if (type == Substream::NullMap || type == Substream::SparseNullMap || type == Substream::NamedNullMap)
-        return nullable_depth == 0 ? ".null" : ".null" + toString(nullable_depth);
-
-    if (type == Substream::ArraySizes || type == Substream::NamedOffsets)
     {
+        stream_name += ".null";
+        if (nullable_depth != 0)
+            stream_name += toString(nullable_depth);
+    }
+    else if (type == Substream::ArraySizes || type == Substream::NamedOffsets)
+    {
+        stream_name += ".size";
         /// `ArrayElements` opens a new namespace right away, so at most one `ArraySizes` occurs per
         /// namespace and the level number is redundant.
-        return settings.namespaced ? ".size" : ".size" + toString(array_level);
+        if (!settings.namespaced)
+            stream_name += toString(array_level);
     }
-
-    if (type == Substream::ArrayElements)
-        return settings.namespaced ? ".arr_elems" : "";
-
-    if (type == Substream::NullableElements)
-        return settings.namespaced ? ".null_elems" : "";
-
-    if (type == Substream::ObjectPaths)
-        return settings.namespaced ? ".object_paths" : "";
-
-    if (type == Substream::StringSizes || type == Substream::InlinedStringSizes)
-        return ".size";
-    if (type == Substream::DictionaryKeys)
-        return ".dict";
-    if (type == Substream::DictionaryKeysPrefix)
-        return ".dict_prefix";
-    if (type == Substream::SparseElements)
-        return settings.encode_for_cache_key ? ".sparse" : "";
-    if (type == Substream::SparseOffsets)
-        return ".sparse.idx";
-    if (type == Substream::ReplicatedElements)
-        return ".repl";
-    if (type == Substream::ReplicatedIndexes)
-        return ".repl.idx";
-
-    if (Substream::isNamedType(type))
+    else if (type == Substream::ArrayElements)
+    {
+        if (settings.namespaced)
+            stream_name += ".arr_elems";
+    }
+    else if (type == Substream::NullableElements)
+    {
+        if (settings.namespaced)
+            stream_name += ".null_elems";
+    }
+    else if (type == Substream::ObjectPaths)
+    {
+        if (settings.namespaced)
+            stream_name += ".object_paths";
+    }
+    else if (type == Substream::StringSizes || type == Substream::InlinedStringSizes)
+        stream_name += ".size";
+    else if (type == Substream::DictionaryKeys)
+        stream_name += ".dict";
+    else if (type == Substream::DictionaryKeysPrefix)
+        stream_name += ".dict_prefix";
+    else if (type == Substream::SparseElements)
+    {
+        if (settings.encode_for_cache_key)
+            stream_name += ".sparse";
+    }
+    else if (type == Substream::SparseOffsets)
+        stream_name += ".sparse.idx";
+    else if (type == Substream::ReplicatedElements)
+        stream_name += ".repl";
+    else if (type == Substream::ReplicatedIndexes)
+        stream_name += ".repl.idx";
+    else if (Substream::isNamedType(type))
     {
         /// For compatibility reasons, we use %2E (escaped dot) instead of dot.
         /// Because nested data may be represented not by Array of Tuple,
@@ -438,80 +451,97 @@ String getComponentForSubstream(
         /// NAMESPACED uses a uniform separator, which makes the component sequence decodable.
         if (type == Substream::TupleElement && settings.escape_for_file_name)
         {
-            if (settings.namespaced)
-                return "." + escapeForFileName(substream.name_of_substream);
-            return escapeForFileName("." + substream.name_of_substream);
+            stream_name += settings.namespaced ? "." : "%2E";
+            stream_name += escapeForFileName(substream.name_of_substream);
         }
-        return "." + substream.name_of_substream;
+        else
+        {
+            stream_name += '.';
+            stream_name += substream.name_of_substream;
+        }
     }
-
-    if (type == Substream::VariantDiscriminators)
-        return ".variant_discr";
-    if (type == Substream::VariantDiscriminatorsPrefix)
-        return ".variant_discr_prefix";
-    if (type == Substream::VariantOffsets)
-        return ".variant_offsets";
-    if (type == Substream::VariantElement || type == Substream::VariantElementNullMap)
+    else if (type == Substream::VariantDiscriminators)
+        stream_name += ".variant_discr";
+    else if (type == Substream::VariantDiscriminatorsPrefix)
+        stream_name += ".variant_discr_prefix";
+    else if (type == Substream::VariantOffsets)
+        stream_name += ".variant_offsets";
+    else if (type == Substream::VariantElement || type == Substream::VariantElementNullMap)
     {
-        auto name = settings.escape_for_file_name && settings.escape_variant_substreams
-            ? "." + escapeForFileName(substream.variant_element_name)
-            : "." + substream.variant_element_name;
-        return type == Substream::VariantElementNullMap ? name + ".null" : name;
+        stream_name += '.';
+        if (settings.escape_for_file_name && settings.escape_variant_substreams)
+            stream_name += escapeForFileName(substream.variant_element_name);
+        else
+            stream_name += substream.variant_element_name;
+        if (type == Substream::VariantElementNullMap)
+            stream_name += ".null";
     }
-
-    if (type == SubstreamType::DynamicStructure)
-        return ".dynamic_structure";
-    if (type == SubstreamType::ObjectStructure)
-        return ".object_structure";
-    if (type == SubstreamType::ObjectSharedData)
-        return ".object_shared_data";
-    if (type == SubstreamType::Bucket)
-        return "." + std::to_string(substream.bucket);
-    if (type == SubstreamType::MapBucketsInfo)
-        return ".buckets_info";
-    if (type == SubstreamType::MapBucketIndexes)
-        return ".bucket_indexes";
-    if (type == SubstreamType::ObjectSharedDataStructure)
-        return ".structure";
-    if (type == SubstreamType::ObjectSharedDataStructurePrefix)
-        return ".structure_prefix";
-    if (type == SubstreamType::ObjectSharedDataStructureSuffix)
-        return ".structure_suffix";
-    if (type == SubstreamType::ObjectSharedDataSubstreams)
-        return ".substreams";
-    if (type == SubstreamType::ObjectSharedDataPathsMarks)
-        return ".paths_marks";
-    if (type == SubstreamType::ObjectSharedDataSubstreamsMarks)
-        return ".substreams_marks";
-    if (type == SubstreamType::ObjectSharedDataPathsSubstreamsMetadata)
-        return ".paths_substreams_metadata";
-    if (type == SubstreamType::ObjectSharedDataPathsInfos)
-        return ".paths_infos";
-    if (type == SubstreamType::ObjectSharedDataData)
-        return ".data";
-    if (type == SubstreamType::ObjectSharedDataCopy)
-        return ".copy";
-    if (type == SubstreamType::ObjectSharedDataCopySizes)
-        return ".sizes";
-    if (type == SubstreamType::ObjectSharedDataCopyPathsIndexes)
-        return ".paths_indexes";
-    if (type == SubstreamType::ObjectSharedDataCopyValues)
-        return ".values";
-    if (type == SubstreamType::ObjectTypedSharedData)
-        return ".object_typed_shared_data";
-    if (type == SubstreamType::ObjectTypedSharedDataHeader)
-        return ".header";
-    if (type == SubstreamType::ObjectTypedSharedDataPathsData)
-        return ".paths_data";
-    if (type == SubstreamType::ObjectTypedSharedDataPathsMarks)
-        return ".paths_marks";
+    else if (type == SubstreamType::DynamicStructure)
+        stream_name += ".dynamic_structure";
+    else if (type == SubstreamType::ObjectStructure)
+        stream_name += ".object_structure";
+    else if (type == SubstreamType::ObjectSharedData)
+        stream_name += ".object_shared_data";
+    else if (type == SubstreamType::Bucket)
+    {
+        stream_name += '.';
+        stream_name += std::to_string(substream.bucket);
+    }
+    else if (type == SubstreamType::MapBucketsInfo)
+        stream_name += ".buckets_info";
+    else if (type == SubstreamType::MapBucketIndexes)
+        stream_name += ".bucket_indexes";
+    else if (type == SubstreamType::ObjectSharedDataStructure)
+        stream_name += ".structure";
+    else if (type == SubstreamType::ObjectSharedDataStructurePrefix)
+        stream_name += ".structure_prefix";
+    else if (type == SubstreamType::ObjectSharedDataStructureSuffix)
+        stream_name += ".structure_suffix";
+    else if (type == SubstreamType::ObjectSharedDataSubstreams)
+        stream_name += ".substreams";
+    else if (type == SubstreamType::ObjectSharedDataPathsMarks)
+        stream_name += ".paths_marks";
+    else if (type == SubstreamType::ObjectSharedDataSubstreamsMarks)
+        stream_name += ".substreams_marks";
+    else if (type == SubstreamType::ObjectSharedDataPathsSubstreamsMetadata)
+        stream_name += ".paths_substreams_metadata";
+    else if (type == SubstreamType::ObjectSharedDataPathsInfos)
+        stream_name += ".paths_infos";
+    else if (type == SubstreamType::ObjectSharedDataData)
+        stream_name += ".data";
+    else if (type == SubstreamType::ObjectSharedDataCopy)
+        stream_name += ".copy";
+    else if (type == SubstreamType::ObjectSharedDataCopySizes)
+        stream_name += ".sizes";
+    else if (type == SubstreamType::ObjectSharedDataCopyPathsIndexes)
+        stream_name += ".paths_indexes";
+    else if (type == SubstreamType::ObjectSharedDataCopyValues)
+        stream_name += ".values";
+    else if (type == SubstreamType::ObjectTypedSharedData)
+        stream_name += ".object_typed_shared_data";
+    else if (type == SubstreamType::ObjectTypedSharedDataHeader)
+        stream_name += ".header";
+    else if (type == SubstreamType::ObjectTypedSharedDataPathsData)
+        stream_name += ".paths_data";
+    else if (type == SubstreamType::ObjectTypedSharedDataPathsMarks)
+        stream_name += ".paths_marks";
     /// The path shares its files with every other SHARED path, so the element exists in cache keys only.
-    if (type == SubstreamType::ObjectTypedSharedDataPath)
-        return settings.encode_for_cache_key ? ".shared_paths." + escapeForFileName(substream.object_path_name) : "";
-    if (type == SubstreamType::ObjectTypedPath || type == SubstreamType::ObjectDynamicPath)
-        return "." + (settings.escape_for_file_name ? escapeForFileName(substream.object_path_name) : substream.object_path_name);
-
-    return "";
+    else if (type == SubstreamType::ObjectTypedSharedDataPath)
+    {
+        if (settings.encode_for_cache_key)
+        {
+            stream_name += ".shared_paths.";
+            stream_name += escapeForFileName(substream.object_path_name);
+        }
+    }
+    else if (type == SubstreamType::ObjectTypedPath || type == SubstreamType::ObjectDynamicPath)
+    {
+        stream_name += '.';
+        if (settings.escape_for_file_name)
+            stream_name += escapeForFileName(substream.object_path_name);
+        else
+            stream_name += substream.object_path_name;
+    }
 }
 
 String getNameForSubstreamPath(
@@ -535,11 +565,10 @@ String getNameForSubstreamPath(
         else if (it->type == Substream::NullableElements)
             ++nullable_depth;
 
-        auto component = getComponentForSubstream(*it, settings, array_level, nullable_depth);
-        if (!component.empty())
+        const size_t prev_size = stream_name.size();
+        appendComponentForSubstream(stream_name, *it, settings, array_level, nullable_depth);
+        if (stream_name.size() != prev_size)
             nullable_depth = 0;
-
-        stream_name += component;
     }
 
     return stream_name;
