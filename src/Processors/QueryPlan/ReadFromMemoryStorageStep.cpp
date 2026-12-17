@@ -490,9 +490,8 @@ private:
                         if ((*matching_granules)[granule])
                             num_granule_rows += std::min(granule_rows, num_src_rows - granule * granule_rows);
 
-                    /// Cutting copies the kept rows of every column read, which costs more than the steps on the rows it
-                    /// saves unless only a small part of the block remains. The skipped granules have no matches, so the
-                    /// steps or the filter of the query remove their rows.
+                    /// Cutting copies every column read, which pays only when a small part of the block remains; otherwise
+                    /// the steps or the filter of the query remove the rows of the skipped granules, which have no matches.
                     if (num_granule_rows * 4 < num_src_rows * 3)
                     {
                         /// Start with the rows of the granules that may have matches, as if a step had filtered the others out.
