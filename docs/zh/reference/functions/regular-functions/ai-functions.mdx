@@ -24,13 +24,35 @@ AI 函数是 ClickHouse 中的内置函数，可用于调用 AI 或生成嵌入�
   输入文本会被发送到模型，并可能引导其输出 (提示词注入) 。来自外部、未经验证或未经清理的来源的文本可能包含指令，使模型返回受攻击者控制的内容、忽略所请求的格式或输出恶意载荷。请将 AI 函数输出视为不可信：在将其用于构建 SQL、shell 命令、后续查询或访问控制决策等下游步骤之前，先对其进行验证或清理。
 </Warning>
 
-所有函数共用一套通用基础设施，提供：
+所有 AI 函数共用一套通用基础设施，提供：
 
 * **配额限制**：每次查询的标记数限制 ([`ai_function_max_input_tokens_per_query`](/zh/reference/settings/session-settings/ai-function#ai_function_max_input_tokens_per_query)、[`ai_function_max_output_tokens_per_query`](/zh/reference/settings/session-settings/ai-function#ai_function_max_output_tokens_per_query)) 以及 API 调用次数限制 ([`ai_function_max_api_calls_per_query`](/zh/reference/settings/session-settings/ai-function#ai_function_max_api_calls_per_query)) 。
 * **退避重试**：遇到临时性故障时会自动重试 ([`ai_function_max_retries`](/zh/reference/settings/session-settings/ai-function#ai_function_max_retries)) ，并采用指数退避 ([`ai_function_retry_initial_delay_ms`](/zh/reference/settings/session-settings/ai-function#ai_function_retry_initial_delay_ms)) 。
 * **并发请求**：请求通过服务器级线程池发出，可多个请求同时进行 (由 [`ai_function_max_concurrent_requests_per_thread`](/zh/reference/settings/session-settings/ai-function#ai_function_max_concurrent_requests_per_thread) 控制) 。
 * **空白字符裁剪**：`aiClassify`、`aiExtract` 和 `aiFilter` 会请求结构化输出，并去除模型回复中的前导和尾随空白字符，因此像 `\n\nbug` 这样的回复会变为 `bug`。
 * **结果缓存**：服务器已发送过的请求不会再次发送，而是直接复用此前收到的响应 (参见 [AI 调用结果缓存](#ai-call-result-cache)) 。
+
+## 后台操作 {#background-operations}
+
+AI 函数仅在用户运行的查询中执行。在后台操作中，AI 函数会抛出异常：合并与变更会被重试，而 `Buffer` 刷写会丢弃已缓冲的行。`DEFAULT` 和 `MATERIALIZED` 列在插入时求值，因此可以在其中使用 AI 函数。请勿：
+
+* 在变更 (`ALTER TABLE ... UPDATE`、`ALTER TABLE ... DELETE`) 或表的键、生存时间 (TTL)、跳过索引和投影中使用 AI 函数。这些用法会被拒绝。
+* 通过 `Buffer` 表向满足以下任一条件的表插入数据：`MATERIALIZED` 列中包含 AI 函数；`Buffer` 表所没有的 `DEFAULT` 列中包含 AI 函数；materialized view 中包含 AI 函数。已插入的行将会丢失。
+* 添加缺少某列的 parts，而该列的 `DEFAULT` 或 `MATERIALIZED` 表达式中包含 AI 函数：包括 `ALTER TABLE ... ADD COLUMN` (表达式通过 `ALIAS` 或 `EPHEMERAL` 列调用 AI 函数时同样适用) ，以及 `ATTACH PARTITION ... FROM`、`REPLACE PARTITION`、`MOVE PARTITION ... TO TABLE`、`ATTACH PART`。
+
+如需为现有行填充某一列，请使用轻量级 [`UPDATE`](/zh/reference/statements/update)。它由查询执行，且只写入被更新的列：
+
+```sql
+UPDATE t SET y = aiEmbed(x, 'model') WHERE empty(y) SETTINGS enable_lightweight_update = 1;
+```
+
+如果表不满足[轻量级更新要求](/zh/reference/statements/update#lightweight-update-requirements)，请改用 `INSERT ... SELECT`，例如每次处理一个分区：
+
+```sql
+CREATE TABLE t_tmp AS t;
+INSERT INTO t_tmp SELECT x, aiEmbed(x, 'model') AS y FROM t WHERE _partition_id = '202610';
+ALTER TABLE t REPLACE PARTITION ID '202610' FROM t_tmp;
+```
 
 ## 配置 {#configuration}
 
@@ -71,22 +93,6 @@ GRANT NAMED COLLECTION ON ai_text_credentials TO ai_user_role, ai_analyst_role;
 
 ```sql
 CREATE SETTINGS PROFILE no_ai SETTINGS allow_ai_functions = 0 CONST TO ai_restricted_role;
-```
-
-AI 函数仅在用户运行的查询中执行。变更 (`ALTER TABLE ... UPDATE`、`ALTER TABLE ... DELETE`) 以及表的键、生存时间 (TTL)、跳过索引和投影均在后台执行，因此会拒绝 AI 函数；此外，`Buffer` 在刷写过程中若需对 AI 函数求值，会抛出异常。`DEFAULT` 和 `MATERIALIZED` 列在插入时求值；如果通过 `ALTER TABLE` 添加此类列，现有 parts 会在后台计算该列，而后台不会执行 AI 函数。
-
-如需为现有行填充某一列，请使用轻量级 [`UPDATE`](/zh/reference/statements/update)。它由查询执行，且只写入被更新的列：
-
-```sql
-UPDATE t SET y = aiEmbed(x, 'model') WHERE empty(y) SETTINGS enable_lightweight_update = 1;
-```
-
-如果表不满足[轻量级更新要求](/zh/reference/statements/update#lightweight-update-requirements)，请改用 `INSERT ... SELECT`，例如每次处理一个分区：
-
-```sql
-CREATE TABLE t_tmp AS t;
-INSERT INTO t_tmp SELECT x, aiEmbed(x, 'model') AS y FROM t WHERE _partition_id = '202610';
-ALTER TABLE t REPLACE PARTITION ID '202610' FROM t_tmp;
 ```
 
 ### 命名集合参数 {#named-collection-parameters}

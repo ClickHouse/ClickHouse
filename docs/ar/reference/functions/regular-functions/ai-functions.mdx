@@ -24,13 +24,35 @@ doc_type: 'reference'
   يُرسل النص المُدخل إلى النموذج ويمكنه توجيه مخرجاته (حقن الموجّه). قد يحتوي النص الوارد من مصادر خارجية أو غير متحقق منها أو غير مُنقّاة على تعليمات تجعل النموذج يُرجع محتوى يتحكم فيه المهاجم، أو يتجاهل التنسيق المطلوب، أو يُصدر حمولات ضارة. تعامل مع مخرجات دالة الذكاء الاصطناعي بوصفها غير موثوقة: تحقّق منها أو نقّها قبل استخدامها في خطوات لاحقة، مثل إنشاء SQL أو أوامر الصدفة أو استعلامات إضافية أو قرارات التحكم في الوصول.
 </Warning>
 
-تشترك جميع الدوال في بنية تحتية موحّدة توفّر ما يلي:
+تشترك جميع دوال الذكاء الاصطناعي في بنية تحتية موحّدة توفّر ما يلي:
 
 * **فرض الحصص**: حدود لكل استعلام على الرموز ([`ai_function_max_input_tokens_per_query`](/ar/reference/settings/session-settings/ai-function#ai_function_max_input_tokens_per_query), [`ai_function_max_output_tokens_per_query`](/ar/reference/settings/session-settings/ai-function#ai_function_max_output_tokens_per_query)) واستدعاءات واجهة برمجة التطبيقات ([`ai_function_max_api_calls_per_query`](/ar/reference/settings/session-settings/ai-function#ai_function_max_api_calls_per_query)).
 * **إعادة المحاولة مع زيادة تدريجية في التأخير**: تتم إعادة محاولة الإخفاقات العابرة ([`ai_function_max_retries`](/ar/reference/settings/session-settings/ai-function#ai_function_max_retries)) باستخدام تأخير أُسّي متزايد ([`ai_function_retry_initial_delay_ms`](/ar/reference/settings/session-settings/ai-function#ai_function_retry_initial_delay_ms)).
 * **الطلبات المتزامنة**: تُرسَل الطلبات من مجمّع خيوط مشترك على مستوى الخادم، عدة طلبات في آنٍ واحد (ويُتحكَّم في ذلك عبر الإعداد [`ai_function_max_concurrent_requests_per_thread`](/ar/reference/settings/session-settings/ai-function#ai_function_max_concurrent_requests_per_thread)).
 * **إزالة المسافات البيضاء**: تطلب الدوال `aiClassify` و`aiExtract` و`aiFilter` مخرجات مهيكلة، وتزيل المسافات البيضاء البادئة واللاحقة من رد النموذج، بحيث يتحوّل ردٌّ مثل `\n\nbug` إلى `bug`.
 * **ذاكرة التخزين المؤقت للنتائج**: إذا سبق للخادم أن أرسل الطلب نفسه، فإنه يعيد استخدام الاستجابة التي تلقّاها له بدلًا من إرساله مرة أخرى (راجع [ذاكرة التخزين المؤقت لنتائج استدعاءات الذكاء الاصطناعي](#ai-call-result-cache)).
+
+## عمليات الخلفية {#background-operations}
+
+لا تُنفَّذ دوال الذكاء الاصطناعي إلا في الاستعلامات التي يشغّلها المستخدم. أما في عمليات الخلفية فإنها ترفع استثناءً: إذ تُعاد محاولة عمليات الدمج والتعديل، وتؤدي عملية تفريغ `Buffer` إلى تجاهل الصفوف المخزَّنة مؤقتًا. تُقيَّم أعمدة `DEFAULT` و`MATERIALIZED` أثناء عملية الإدراج، ولذا يمكن استخدام دوال الذكاء الاصطناعي فيها. تجنّب ما يلي:
+
+* استخدام دوال الذكاء الاصطناعي في عمليات التعديل (`ALTER TABLE ... UPDATE`، و`ALTER TABLE ... DELETE`) أو في مفاتيح الجدول وTTL وفهارس تخطي البيانات والإسقاطات الخاصة به، إذ تُرفض هذه الاستخدامات.
+* الإدراج عبر جدول `Buffer` في جدول يحتوي على دالة ذكاء اصطناعي في عمود `MATERIALIZED`، أو في عمود `DEFAULT` غير موجود في جدول `Buffer`، أو في عرض مُجسَّد، إذ تُفقد الصفوف المُدرَجة.
+* إضافة أجزاء بيانات تفتقر إلى عمود يحتوي على دالة ذكاء اصطناعي في تعبير `DEFAULT` أو `MATERIALIZED` الخاص به: `ALTER TABLE ... ADD COLUMN`، بما في ذلك عندما يستدعي التعبير دالة الذكاء الاصطناعي عبر عمود `ALIAS` أو `EPHEMERAL`، و`ATTACH PARTITION ... FROM`، و`REPLACE PARTITION`، و`MOVE PARTITION ... TO TABLE`، و`ATTACH PART`.
+
+لملء عمود في الصفوف الموجودة، استخدم عملية [`UPDATE`](/ar/reference/statements/update) الخفيفة، التي يُنفّذها الاستعلام نفسه ولا تكتب سوى العمود المُحدَّث:
+
+```sql
+UPDATE t SET y = aiEmbed(x, 'model') WHERE empty(y) SETTINGS enable_lightweight_update = 1;
+```
+
+أما الجداول التي لا تستوفي [متطلبات التحديث خفيف الوزن](/ar/reference/statements/update#lightweight-update-requirements)، فاستخدم معها `INSERT ... SELECT`، على سبيل المثال بمعالجة تقسيم واحد في كل مرة:
+
+```sql
+CREATE TABLE t_tmp AS t;
+INSERT INTO t_tmp SELECT x, aiEmbed(x, 'model') AS y FROM t WHERE _partition_id = '202610';
+ALTER TABLE t REPLACE PARTITION ID '202610' FROM t_tmp;
+```
 
 ## الإعدادات {#configuration}
 
@@ -71,22 +93,6 @@ GRANT NAMED COLLECTION ON ai_text_credentials TO ai_user_role, ai_analyst_role;
 
 ```sql
 CREATE SETTINGS PROFILE no_ai SETTINGS allow_ai_functions = 0 CONST TO ai_restricted_role;
-```
-
-لا تُنفَّذ دوال الذكاء الاصطناعي إلا في الاستعلامات التي يشغّلها المستخدم. فهي مرفوضة في عمليات التعديل (`ALTER TABLE ... UPDATE`، و`ALTER TABLE ... DELETE`)، وفي مفاتيح الجدول وTTL وفهارس تخطي البيانات والإسقاطات الخاصة به، إذ تُنفَّذ جميعها في الخلفية. كما ترفع عمليات تفريغ `Buffer` استثناءً عند تقييمها لدالة ذكاء اصطناعي. تُقيَّم أعمدة `DEFAULT` و`MATERIALIZED` أثناء عملية الإدراج؛ أما عند إضافة عمود من هذا النوع باستخدام `ALTER TABLE`، فتحسبه أجزاء البيانات الموجودة في الخلفية، حيث لا تُنفَّذ دوال الذكاء الاصطناعي.
-
-لملء عمود في الصفوف الموجودة، استخدم عملية [`UPDATE`](/ar/reference/statements/update) الخفيفة، التي يُنفّذها الاستعلام نفسه ولا تكتب سوى العمود المُحدَّث:
-
-```sql
-UPDATE t SET y = aiEmbed(x, 'model') WHERE empty(y) SETTINGS enable_lightweight_update = 1;
-```
-
-أما الجداول التي لا تستوفي [متطلبات التحديث خفيف الوزن](/ar/reference/statements/update#lightweight-update-requirements)، فاستخدم معها `INSERT ... SELECT`، على سبيل المثال بمعالجة تقسيم واحد في كل مرة:
-
-```sql
-CREATE TABLE t_tmp AS t;
-INSERT INTO t_tmp SELECT x, aiEmbed(x, 'model') AS y FROM t WHERE _partition_id = '202610';
-ALTER TABLE t REPLACE PARTITION ID '202610' FROM t_tmp;
 ```
 
 ### معلمات المجموعة المسماة {#named-collection-parameters}

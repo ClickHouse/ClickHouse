@@ -24,13 +24,35 @@ Las funciones de IA son funciones integradas de ClickHouse que puedes usar para 
   El texto de entrada se envía al modelo y puede orientar su salida (inyección de prompts). El texto procedente de fuentes externas, no verificadas o no depuradas puede contener instrucciones que hagan que el modelo devuelva contenido controlado por un atacante, ignore el formato solicitado o emita payloads maliciosos. Trata la salida de las funciones de IA como no confiable: valídala o depúrala antes de usarla en pasos posteriores, como la creación de SQL, comandos de shell, consultas adicionales o decisiones de control de acceso.
 </Warning>
 
-Todas las funciones comparten una infraestructura común que proporciona:
+Todas las funciones de IA comparten una infraestructura común que proporciona:
 
 * **Aplicación de cuotas**: Límites por consulta de tokens ([`ai_function_max_input_tokens_per_query`](/es/reference/settings/session-settings/ai-function#ai_function_max_input_tokens_per_query), [`ai_function_max_output_tokens_per_query`](/es/reference/settings/session-settings/ai-function#ai_function_max_output_tokens_per_query)) y llamadas a la API ([`ai_function_max_api_calls_per_query`](/es/reference/settings/session-settings/ai-function#ai_function_max_api_calls_per_query)).
 * **Reintentos con backoff**: Los fallos transitorios se reintentan ([`ai_function_max_retries`](/es/reference/settings/session-settings/ai-function#ai_function_max_retries)) con backoff exponencial ([`ai_function_retry_initial_delay_ms`](/es/reference/settings/session-settings/ai-function#ai_function_retry_initial_delay_ms)).
 * **Solicitudes concurrentes**: Las solicitudes se envían desde un pool de hilos compartido por todo el servidor, varias a la vez (controladas mediante [`ai_function_max_concurrent_requests_per_thread`](/es/reference/settings/session-settings/ai-function#ai_function_max_concurrent_requests_per_thread)).
 * **Eliminación de espacios en blanco**: `aiClassify`, `aiExtract` y `aiFilter` solicitan una salida estructurada y eliminan los espacios en blanco iniciales y finales de la respuesta del modelo, de modo que una respuesta como `\n\nbug` se convierte en `bug`.
-* **Caché de resultados**: Si el servidor ya envió una solicitud, se reutiliza la respuesta recibida en lugar de volver a enviarla (consulta [Caché de resultados de llamadas de IA](#ai-call-result-cache)).
+* **Caché de resultados**: Si el servidor ya envió una solicitud, se reutiliza la respuesta recibida en lugar de volver a enviarla (consulta [caché de resultados de llamadas a IA](#ai-call-result-cache)).
+
+## Operaciones en segundo plano {#background-operations}
+
+Las funciones de IA solo se ejecutan en consultas lanzadas por un usuario. En las operaciones en segundo plano generan una excepción: las fusiones y mutaciones se reintentan, y un vaciado de `Buffer` descarta las filas almacenadas temporalmente en el búfer. Las columnas `DEFAULT` y `MATERIALIZED` se evalúan durante la inserción, por lo que se pueden usar funciones de IA en ellas. No haga lo siguiente:
+
+* Usar funciones de IA en mutaciones (`ALTER TABLE ... UPDATE`, `ALTER TABLE ... DELETE`) ni en las claves, el TTL, los índices de omisión y las proyecciones de una tabla. Estos usos se rechazan.
+* Insertar a través de una tabla `Buffer` en una tabla con una función de IA en una columna `MATERIALIZED`, en una columna `DEFAULT` que la tabla `Buffer` no tenga o en una vista materializada. Las filas insertadas se pierden.
+* Añadir partes que no contengan una columna con una función de IA en su expresión `DEFAULT` o `MATERIALIZED`: `ALTER TABLE ... ADD COLUMN`, también cuando la expresión llama a la función de IA a través de una columna `ALIAS` o `EPHEMERAL`, y `ATTACH PARTITION ... FROM`, `REPLACE PARTITION`, `MOVE PARTITION ... TO TABLE`, `ATTACH PART`.
+
+Para rellenar una columna en filas existentes, utilice un [`UPDATE`](/es/reference/statements/update) ligero, que se ejecuta como parte de la consulta y escribe solo la columna actualizada:
+
+```sql
+UPDATE t SET y = aiEmbed(x, 'model') WHERE empty(y) SETTINGS enable_lightweight_update = 1;
+```
+
+Para una tabla que no cumpla los [requisitos de la actualización ligera](/es/reference/statements/update#lightweight-update-requirements), utilice `INSERT ... SELECT`, por ejemplo, partición por partición:
+
+```sql
+CREATE TABLE t_tmp AS t;
+INSERT INTO t_tmp SELECT x, aiEmbed(x, 'model') AS y FROM t WHERE _partition_id = '202610';
+ALTER TABLE t REPLACE PARTITION ID '202610' FROM t_tmp;
+```
 
 ## Configuración {#configuration}
 
@@ -71,22 +93,6 @@ El parámetro de configuración [`allow_ai_functions`](/es/reference/settings/se
 
 ```sql
 CREATE SETTINGS PROFILE no_ai SETTINGS allow_ai_functions = 0 CONST TO ai_restricted_role;
-```
-
-Las funciones de IA solo se ejecutan en consultas lanzadas por un usuario. Se rechazan en las mutaciones (`ALTER TABLE ... UPDATE`, `ALTER TABLE ... DELETE`) y en las claves, el TTL, los índices de omisión y las proyecciones de una tabla, que se ejecutan en segundo plano; además, los vaciados de `Buffer` lanzan una excepción cuando evalúan una función de IA. Las columnas `DEFAULT` y `MATERIALIZED` se evalúan durante la inserción; cuando se añade una columna de este tipo con `ALTER TABLE`, las partes existentes la calculan en segundo plano, donde las funciones de IA no se ejecutan.
-
-Para rellenar una columna en filas existentes, utilice un [`UPDATE`](/es/reference/statements/update) ligero, que se ejecuta como parte de la consulta y escribe solo la columna actualizada:
-
-```sql
-UPDATE t SET y = aiEmbed(x, 'model') WHERE empty(y) SETTINGS enable_lightweight_update = 1;
-```
-
-Para una tabla que no cumpla los [requisitos de la actualización ligera](/es/reference/statements/update#lightweight-update-requirements), utilice `INSERT ... SELECT`, por ejemplo, partición por partición:
-
-```sql
-CREATE TABLE t_tmp AS t;
-INSERT INTO t_tmp SELECT x, aiEmbed(x, 'model') AS y FROM t WHERE _partition_id = '202610';
-ALTER TABLE t REPLACE PARTITION ID '202610' FROM t_tmp;
 ```
 
 ### Parámetros de la colección con nombre {#named-collection-parameters}

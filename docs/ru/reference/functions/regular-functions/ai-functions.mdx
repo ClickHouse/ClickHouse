@@ -24,13 +24,35 @@ doc_type: 'reference'
   Входной текст отправляется модели и может влиять на её вывод (внедрение промпта). Текст из внешних, непроверенных или неочищенных источников может содержать инструкции, из-за которых модель вернёт содержимое, контролируемое злоумышленником, проигнорирует требуемый формат или создаст вредоносную полезную нагрузку. Считайте вывод функции ИИ недоверенным: проверяйте или очищайте его перед использованием на последующих этапах, таких как построение SQL, команд оболочки, дальнейших запросов или принятие решений по управлению доступом.
 </Warning>
 
-Все функции используют общую инфраструктуру, которая обеспечивает:
+Все функции ИИ используют общую инфраструктуру, которая обеспечивает:
 
 * **Контроль квот**: лимиты на количество токенов в рамках одного запроса ([`ai_function_max_input_tokens_per_query`](/ru/reference/settings/session-settings/ai-function#ai_function_max_input_tokens_per_query), [`ai_function_max_output_tokens_per_query`](/ru/reference/settings/session-settings/ai-function#ai_function_max_output_tokens_per_query)) и вызовов API ([`ai_function_max_api_calls_per_query`](/ru/reference/settings/session-settings/ai-function#ai_function_max_api_calls_per_query)).
 * **Повторные попытки с задержкой**: при временных сбоях выполняются повторные попытки ([`ai_function_max_retries`](/ru/reference/settings/session-settings/ai-function#ai_function_max_retries)) с экспоненциально растущей задержкой ([`ai_function_retry_initial_delay_ms`](/ru/reference/settings/session-settings/ai-function#ai_function_retry_initial_delay_ms)).
 * **Параллельные запросы**: запросы отправляются по несколько одновременно из общего пула потоков сервера (управляется настройкой [`ai_function_max_concurrent_requests_per_thread`](/ru/reference/settings/session-settings/ai-function#ai_function_max_concurrent_requests_per_thread)).
 * **Удаление пробельных символов**: `aiClassify`, `aiExtract` и `aiFilter` запрашивают структурированный вывод и удаляют начальные и концевые пробельные символы из ответа модели, поэтому ответ вида `\n\nbug` превращается в `bug`.
 * **Кэш результатов**: если сервер уже отправлял такой запрос, повторно используется полученный на него ответ, а сам запрос заново не отправляется (см. [Кэш результатов вызовов ИИ](#ai-call-result-cache)).
+
+## Фоновые операции {#background-operations}
+
+Функции ИИ выполняются только в запросах, запущенных пользователем. В фоновых операциях они генерируют исключение: слияния и мутации выполняются повторно, а при сбросе на диск таблицы `Buffer` буферизованные строки отбрасываются. Столбцы `DEFAULT` и `MATERIALIZED` вычисляются при вставке, поэтому в них можно использовать функции ИИ. Не следует:
+
+* Использовать функции ИИ в мутациях (`ALTER TABLE ... UPDATE`, `ALTER TABLE ... DELETE`), а также в ключах, TTL, индексах пропуска данных и проекциях таблицы. Такие операции отклоняются.
+* Выполнять вставку через таблицу `Buffer` в таблицу, где функция ИИ используется в столбце `MATERIALIZED`, в столбце `DEFAULT`, отсутствующем в таблице `Buffer`, или в materialized view. Вставленные строки будут потеряны.
+* Добавлять части, в которых отсутствует столбец с функцией ИИ в выражении `DEFAULT` или `MATERIALIZED`: `ALTER TABLE ... ADD COLUMN` (в том числе когда выражение вызывает функцию ИИ через столбец `ALIAS` или `EPHEMERAL`), а также `ATTACH PARTITION ... FROM`, `REPLACE PARTITION`, `MOVE PARTITION ... TO TABLE`, `ATTACH PART`.
+
+Чтобы заполнить столбец в существующих строках, используйте легковесный [`UPDATE`](/ru/reference/statements/update): он выполняется в рамках запроса и записывает только обновлённый столбец:
+
+```sql
+UPDATE t SET y = aiEmbed(x, 'model') WHERE empty(y) SETTINGS enable_lightweight_update = 1;
+```
+
+Если таблица не удовлетворяет [требованиям к легковесному обновлению](/ru/reference/statements/update#lightweight-update-requirements), используйте `INSERT ... SELECT`, например, обрабатывая по одной партиции за раз:
+
+```sql
+CREATE TABLE t_tmp AS t;
+INSERT INTO t_tmp SELECT x, aiEmbed(x, 'model') AS y FROM t WHERE _partition_id = '202610';
+ALTER TABLE t REPLACE PARTITION ID '202610' FROM t_tmp;
+```
 
 ## Конфигурация {#configuration}
 
@@ -71,22 +93,6 @@ GRANT NAMED COLLECTION ON ai_text_credentials TO ai_user_role, ai_analyst_role;
 
 ```sql
 CREATE SETTINGS PROFILE no_ai SETTINGS allow_ai_functions = 0 CONST TO ai_restricted_role;
-```
-
-Функции ИИ выполняются только в запросах, запущенных пользователем. Они отклоняются в мутациях (`ALTER TABLE ... UPDATE`, `ALTER TABLE ... DELETE`), а также в ключах, TTL, индексах пропуска данных и проекциях таблицы, поскольку те выполняются в фоновом режиме; при сбросе на диск таблиц `Buffer`, в ходе которого вычисляется функция ИИ, генерируется исключение. Столбцы `DEFAULT` и `MATERIALIZED` вычисляются при вставке; если такой столбец добавляется с помощью `ALTER TABLE`, для существующих частей он вычисляется в фоновом режиме, где функции ИИ не выполняются.
-
-Чтобы заполнить столбец в существующих строках, используйте легковесный [`UPDATE`](/ru/reference/statements/update): он выполняется в рамках запроса и записывает только обновлённый столбец:
-
-```sql
-UPDATE t SET y = aiEmbed(x, 'model') WHERE empty(y) SETTINGS enable_lightweight_update = 1;
-```
-
-Если таблица не удовлетворяет [требованиям к легковесному обновлению](/ru/reference/statements/update#lightweight-update-requirements), используйте `INSERT ... SELECT`, например, обрабатывая по одной партиции за раз:
-
-```sql
-CREATE TABLE t_tmp AS t;
-INSERT INTO t_tmp SELECT x, aiEmbed(x, 'model') AS y FROM t WHERE _partition_id = '202610';
-ALTER TABLE t REPLACE PARTITION ID '202610' FROM t_tmp;
 ```
 
 ### Параметры именованной коллекции {#named-collection-parameters}

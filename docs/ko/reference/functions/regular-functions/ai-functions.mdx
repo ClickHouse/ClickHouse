@@ -24,13 +24,35 @@ AI 함수는 ClickHouse에 내장된 함수로, AI를 호출하거나 임베딩�
   입력 텍스트는 모델로 전송되며 모델의 출력을 유도할 수 있습니다(프롬프트 인젝션). 외부의 검증되지 않았거나 정제되지 않은 출처의 텍스트에는 모델이 공격자가 제어하는 콘텐츠를 반환하게 하거나, 요청된 형식을 무시하거나, 악성 페이로드를 출력하게 하는 지침이 포함될 수 있습니다. AI 함수 출력은 신뢰할 수 없는 것으로 간주하십시오. SQL 작성, 셸 명령, 추가 쿼리 또는 액세스 제어 결정과 같은 후속 단계에서 사용하기 전에 이를 검증하거나 정제하십시오.
 </Warning>
 
-모든 함수는 다음을 제공하는 공통 인프라를 기반으로 합니다:
+모든 AI 함수는 다음을 제공하는 공통 인프라를 기반으로 합니다:
 
 * **QUOTA 적용**: 토큰에 대한 쿼리별 제한([`ai_function_max_input_tokens_per_query`](/ko/reference/settings/session-settings/ai-function#ai_function_max_input_tokens_per_query), [`ai_function_max_output_tokens_per_query`](/ko/reference/settings/session-settings/ai-function#ai_function_max_output_tokens_per_query)) 및 API 호출 제한([`ai_function_max_api_calls_per_query`](/ko/reference/settings/session-settings/ai-function#ai_function_max_api_calls_per_query)).
 * **백오프를 사용하는 재시도**: 일시적인 실패는 지수형 백오프([`ai_function_retry_initial_delay_ms`](/ko/reference/settings/session-settings/ai-function#ai_function_retry_initial_delay_ms))를 적용하여 재시도됩니다([`ai_function_max_retries`](/ko/reference/settings/session-settings/ai-function#ai_function_max_retries)).
 * **동시 요청**: 요청은 서버 전역 스레드 풀에서 한 번에 여러 개씩 동시에 전송됩니다([`ai_function_max_concurrent_requests_per_thread`](/ko/reference/settings/session-settings/ai-function#ai_function_max_concurrent_requests_per_thread)로 제어).
 * **공백 문자 제거**: `aiClassify`, `aiExtract`, `aiFilter`는 구조화된 출력을 요청하고 모델 응답의 앞뒤 공백 문자를 제거합니다. 따라서 `\n\nbug`와 같은 응답은 `bug`가 됩니다.
 * **결과 캐시**: 서버가 이미 전송한 요청은 다시 전송하지 않고, 해당 요청에 대해 받은 응답을 재사용합니다([AI 호출 결과 캐시](#ai-call-result-cache) 참조).
+
+## 백그라운드 작업 {#background-operations}
+
+AI 함수는 사용자가 실행한 쿼리에서만 실행됩니다. 백그라운드 작업에서는 예외가 발생합니다. 병합 및 뮤테이션(merges and mutations)은 재시도되며, `Buffer` 플러시는 버퍼에 저장된 행(rows)을 버립니다. `DEFAULT` 및 `MATERIALIZED` 컬럼은 삽입 시 평가되므로 이러한 컬럼에서는 AI 함수를 사용할 수 있습니다. 다음 작업은 수행하지 마십시오.
+
+* 뮤테이션(`ALTER TABLE ... UPDATE`, `ALTER TABLE ... DELETE`)이나 테이블의 키, TTL, 스킵 인덱스, 프로젝션에서 AI 함수를 사용하는 작업. 이러한 사용은 거부됩니다.
+* `MATERIALIZED` 컬럼, `Buffer` 테이블에 없는 `DEFAULT` 컬럼 또는 materialized view에 AI 함수가 있는 테이블에 `Buffer` 테이블을 통해 삽입하는 작업. 삽입된 행(rows)이 유실됩니다.
+* `DEFAULT` 또는 `MATERIALIZED` 표현식에 AI 함수가 있는 컬럼이 없는 파트를 추가하는 작업. 여기에는 `ALTER TABLE ... ADD COLUMN`(표현식이 `ALIAS` 또는 `EPHEMERAL` 컬럼을 통해 AI 함수를 호출하는 경우 포함)과 `ATTACH PARTITION ... FROM`, `REPLACE PARTITION`, `MOVE PARTITION ... TO TABLE`, `ATTACH PART`가 해당됩니다.
+
+기존 행(rows)의 컬럼 값을 채우려면 경량 [`UPDATE`](/ko/reference/statements/update)를 사용하십시오. 경량 `UPDATE`는 쿼리에서 실행되며 업데이트된 컬럼만 기록합니다.
+
+```sql
+UPDATE t SET y = aiEmbed(x, 'model') WHERE empty(y) SETTINGS enable_lightweight_update = 1;
+```
+
+[경량 업데이트 요구 사항](/ko/reference/statements/update#lightweight-update-requirements)을 충족하지 않는 테이블에서는 `INSERT ... SELECT`를 사용하십시오. 예를 들어 다음과 같이 파티션 단위로 하나씩 처리할 수 있습니다:
+
+```sql
+CREATE TABLE t_tmp AS t;
+INSERT INTO t_tmp SELECT x, aiEmbed(x, 'model') AS y FROM t WHERE _partition_id = '202610';
+ALTER TABLE t REPLACE PARTITION ID '202610' FROM t_tmp;
+```
 
 ## 구성 {#configuration}
 
@@ -67,26 +89,10 @@ GRANT aiGenerate, aiClassify ON *.* TO ai_analyst_role;
 GRANT NAMED COLLECTION ON ai_text_credentials TO ai_user_role, ai_analyst_role;
 ```
 
-[`allow_ai_functions`](/ko/reference/settings/session-settings/allow#allow_ai_functions) 설정(기본값: 활성화됨)을 `0`으로 지정하면 AI 함수가 비활성화됩니다. 이 값은 설정 프로파일(Settings Profile)이나 제약 조건(constraint) 등으로 지정할 수 있습니다. `CONST`를 사용하면 해당 프로필의 사용자가 AI 함수를 활성화할 수 없습니다.
+[`allow_ai_functions`](/ko/reference/settings/session-settings/allow#allow_ai_functions) 설정(기본값: 활성화됨)을 `0`으로 지정하면 AI 함수가 비활성화됩니다. 이 값은 설정 프로필(Settings Profile)이나 제약 조건(constraint) 등으로 지정할 수 있습니다. `CONST`를 사용하면 해당 프로필의 사용자가 AI 함수를 활성화할 수 없습니다.
 
 ```sql
 CREATE SETTINGS PROFILE no_ai SETTINGS allow_ai_functions = 0 CONST TO ai_restricted_role;
-```
-
-AI 함수는 사용자가 실행한 쿼리에서만 실행됩니다. 백그라운드에서 실행되는 뮤테이션(`ALTER TABLE ... UPDATE`, `ALTER TABLE ... DELETE`)과 테이블의 키, TTL, 스킵 인덱스, 프로젝션에서는 AI 함수가 거부되며, `Buffer` 플러시(flushes)에서 AI 함수를 평가하면 예외가 발생합니다. `DEFAULT` 및 `MATERIALIZED` 컬럼은 삽입 시 평가됩니다. 이러한 컬럼을 `ALTER TABLE`로 추가하면 기존 파트에서는 해당 컬럼을 백그라운드에서 계산하며, 백그라운드에서는 AI 함수가 실행되지 않습니다.
-
-기존 행(rows)의 컬럼 값을 채우려면 경량 [`UPDATE`](/ko/reference/statements/update)를 사용하십시오. 경량 `UPDATE`는 쿼리에서 실행되며 업데이트된 컬럼만 기록합니다.
-
-```sql
-UPDATE t SET y = aiEmbed(x, 'model') WHERE empty(y) SETTINGS enable_lightweight_update = 1;
-```
-
-[경량 업데이트 요구 사항](/ko/reference/statements/update#lightweight-update-requirements)을 충족하지 않는 테이블에서는 `INSERT ... SELECT`를 사용하십시오. 예를 들어 다음과 같이 파티션 단위로 하나씩 처리할 수 있습니다:
-
-```sql
-CREATE TABLE t_tmp AS t;
-INSERT INTO t_tmp SELECT x, aiEmbed(x, 'model') AS y FROM t WHERE _partition_id = '202610';
-ALTER TABLE t REPLACE PARTITION ID '202610' FROM t_tmp;
 ```
 
 ### 명명된 컬렉션 매개변수 {#named-collection-parameters}
