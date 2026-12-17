@@ -480,6 +480,13 @@ public:
     AnalysisResultPtr getAnalyzedResultForEstimation() const { return analyzed_result_for_estimation_ptr; }
     void setAnalyzedResult(AnalysisResultPtr analyzed_result_ptr_) { analyzed_result_ptr = std::move(analyzed_result_ptr_); }
 
+    /// About how many tasks the read of the given parts by `replicas` replicas with `streams` streams each has.
+    /// A task is the fewest marks a stream takes at a time, and a replica asks the coordinator for a task per stream
+    /// at once. Out of order every mark is in a task. In order a request to a pool takes marks of every part of the
+    /// pool at once (see `InOrderCoordinator::handleRequest`), so parts read together do not add to the number of
+    /// tasks: a pool has them for as long as a part lasts. The parts of such a read are taken as equal.
+    size_t getTasksForParallelReplicas(const RangesInDataParts & parts_with_ranges, size_t streams, size_t replicas) const;
+
     /// Adopt from another read of the same table, for the same query, everything that
     /// `optimizePrimaryKeyConditionAndLimit` and `applyFilters` would have produced. A plan optimized
     /// without that pass has none of it, and a read handed an analysis result never builds it later
@@ -725,6 +732,10 @@ public:
     bool isTopKPrewhereQueryConditionCacheAllowed() const { return allow_top_k_prewhere_query_condition_cache; }
     bool isQueryConditionCacheAllowed() const { return allow_query_condition_cache; }
 
+    /// Whether a read of `parts` may record granules without matches in the query condition cache: the gates
+    /// `initializePipeline` applies. A read shipped to stateless workers takes the same decision on the coordinator.
+    bool canRecordInQueryConditionCache(const RangesInDataParts & parts, bool use_sampling) const;
+
     bool hasPendingTopKDynamicFilter() const
     {
         return top_k_filter_info.has_value() && top_k_filter_info->dynamic_filter_pending;
@@ -861,6 +872,9 @@ private:
 
     /// `ClusterProxy::getReplicasCountForParallelReplicas`, cached: it may read Keeper.
     size_t getReplicasCountForParallelReading();
+
+    /// Whether the conditions of this read may be estimated from the statistics of its parts.
+    bool canEstimateFromStatistics() const;
 
     /// What removing the columns at `unneeded_output_positions` comes to, worked out without changing anything.
     struct ColumnPruning
