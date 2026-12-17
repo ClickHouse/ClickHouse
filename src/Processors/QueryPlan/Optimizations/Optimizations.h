@@ -358,10 +358,13 @@ void optimizePrimaryKeyConditionAndLimit(const Stack & stack);
 /// Register the applied `__applyFilter` conjuncts on the reading step at the top of the stack.
 void collectAppliedJoinRuntimeFilters(const Stack & stack);
 void collectDeliveredJoinRuntimeFilters(QueryPlan::Node & root, const NameSet & delivered_filter_ids);
+/// `rewrite_read_filters`: whether the read's PREWHERE and the filters and expressions right above it are rewritten (the text
+/// index injection and the direct read). The steps above them are rewritten either way.
 void processAndOptimizeTextIndexFunctions(
     const Stack & stack,
     QueryPlan::Nodes & nodes,
     bool direct_read_from_text_index,
+    bool rewrite_read_filters,
     const FindSingleNodeRead & find_single_node_read,
     const Optimization::ExtraSettings & settings);
 void optimizeReadInOrder(QueryPlan::Node & node, QueryPlan::Nodes & nodes, const QueryPlanOptimizationSettings & optimization_settings);
@@ -372,7 +375,8 @@ void disableSpreadingSmallReadUnderFullSorting(QueryPlan::Node & node);
 void disableCompilationOverAtMostOneRow(QueryPlan::Node & root);
 /// `find_single_node_read` is set only while the probe plan of automatic parallel replicas is optimized: its reads have no
 /// index analysis of their own and take the one of the single-node read they stand for.
-void optimizePrewhere(
+/// true if it left a filter above a final read, which trySplitFilter can make smaller
+bool optimizePrewhere(
     QueryPlan::Node & parent_node,
     bool remove_unused_columns,
     bool suppress_for_vector_search = true,
@@ -492,8 +496,8 @@ void skipDeduplicationAfterSetOperationJoin(QueryPlan::Node & node);
 /// Convert an OUTER join whose null-extended rows cannot survive above it, when the proof comes from
 /// arbitrarily higher in the plan (a filter, or the conditions of an enclosing INNER/SEMI join).
 /// This pass is complementary to `tryConvertOuterJoinToInnerJoin`, which only sees the filter directly
-/// above but handles all filter shapes where this one matches a subset.
-void convertOuterJoinToInnerJoinTransitively(const QueryPlanOptimizationSettings & optimization_settings, QueryPlan::Node & root);
+/// above but handles all filter shapes where this one matches a subset. Returns whether it converted a join.
+bool convertOuterJoinToInnerJoinTransitively(const QueryPlanOptimizationSettings & optimization_settings, QueryPlan::Node & root);
 
 /// A separate tree traverse to apply sorting properties after *InOrder optimizations.
 void applyOrder(const QueryPlanOptimizationSettings & optimization_settings, QueryPlan::Node & root);
