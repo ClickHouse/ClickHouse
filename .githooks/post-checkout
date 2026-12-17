@@ -1,0 +1,3 @@
+#!/bin/bash
+# Install: git config core.hooksPath .githooks
+exec python3 "$(git rev-parse --show-toplevel)/ci/jobs/scripts/regenerate_versions.py"
