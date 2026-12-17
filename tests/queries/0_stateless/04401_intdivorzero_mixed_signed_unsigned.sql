@@ -1,6 +1,5 @@
--- intDivOrZero must return 0 (not raise ILLEGAL_DIVISION) when the actual integer division
--- would lead to an FPE, including mixed signed/unsigned operands where the divisor is cast to -1
--- (e.g. Int8(-128) / UInt8(255) is evaluated as Int8(-128) / Int8(-1)).
+-- intDivOrZero must return 0 (not raise ILLEGAL_DIVISION) when the integer division would lead to an FPE.
+-- Mixed signed/unsigned operands divide exactly: Int8(-128) / UInt8(255) is 0.
 
 SELECT 'mixed signed/unsigned where divisor casts to -1 (would FPE -> 0)';
 SELECT intDivOrZero(toInt8(-128), toUInt8(255));

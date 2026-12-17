@@ -120,6 +120,7 @@ SELECT 'c8 live neg ge', count() > 0 FROM (EXPLAIN indexes = 1 SELECT count() FR
 SELECT 'c8 live pos eq', count() > 0 FROM (EXPLAIN indexes = 1 SELECT count() FROM t_cv_pos WHERE intDiv(toInt32(1000), a) = 25) WHERE explain ILIKE '%Granules: 2/4%';
 SELECT 'c8 live pos ge', count() > 0 FROM (EXPLAIN indexes = 1 SELECT count() FROM t_cv_pos WHERE intDiv(toInt32(1000), a) >= 50) WHERE explain ILIKE '%Granules: 2/4%';
 SELECT 'c8 live u8 flip', count() > 0 FROM (EXPLAIN indexes = 1 SELECT count() FROM t_cv_i8p WHERE intDiv(toUInt8(200), a) <= -2) WHERE explain ILIKE '%Granules: 2/4%';
+SELECT 'c8 live u8 ge 6', count() > 0 FROM (EXPLAIN indexes = 1 SELECT count() FROM t_cv_i8p WHERE intDiv(toUInt8(200), a) >= 6) WHERE explain ILIKE '%Granules: 3/4%';
 
 DROP TABLE t_cv_neg;
 DROP TABLE m_cv_neg;
@@ -149,10 +150,10 @@ INSERT INTO m_cv_u8cn SELECT -10 + number FROM numbers(10);
 
 SELECT 'c3b pos eq 100', (SELECT count() FROM t_cv_u8cp WHERE intDiv(toUInt8(200), a) = 100) = (SELECT count() FROM m_cv_u8cp WHERE intDiv(toUInt8(200), a) = 100);
 SELECT 'c3b pos eq -56', (SELECT count() FROM t_cv_u8cp WHERE intDiv(toUInt8(200), a) = -56) = (SELECT count() FROM m_cv_u8cp WHERE intDiv(toUInt8(200), a) = -56);
-SELECT 'c3b pos not in', (SELECT count() FROM t_cv_u8cp WHERE intDiv(toUInt8(200), a) NOT IN (20, 22)) = (SELECT count() FROM m_cv_u8cp WHERE intDiv(toUInt8(200), a) NOT IN (20, 22));
+SELECT 'c3b pos not in', (SELECT count() FROM t_cv_u8cp WHERE intDiv(toUInt8(200), a) NOT IN (100)) = (SELECT count() FROM m_cv_u8cp WHERE intDiv(toUInt8(200), a) NOT IN (100));
 SELECT 'c3b neg eq 56', (SELECT count() FROM t_cv_u8cn WHERE intDiv(toUInt8(200), a) = 56) = (SELECT count() FROM m_cv_u8cn WHERE intDiv(toUInt8(200), a) = 56);
 SELECT 'c3b neg eq -100', (SELECT count() FROM t_cv_u8cn WHERE intDiv(toUInt8(200), a) = -100) = (SELECT count() FROM m_cv_u8cn WHERE intDiv(toUInt8(200), a) = -100);
-SELECT 'c3b neg not in', (SELECT count() FROM t_cv_u8cn WHERE intDiv(toUInt8(200), a) NOT IN (-20, -22)) = (SELECT count() FROM m_cv_u8cn WHERE intDiv(toUInt8(200), a) NOT IN (-20, -22));
+SELECT 'c3b neg not in', (SELECT count() FROM t_cv_u8cn WHERE intDiv(toUInt8(200), a) NOT IN (-100)) = (SELECT count() FROM m_cv_u8cn WHERE intDiv(toUInt8(200), a) NOT IN (-100));
 
 DROP TABLE t_cv_u8cp;
 DROP TABLE m_cv_u8cp;

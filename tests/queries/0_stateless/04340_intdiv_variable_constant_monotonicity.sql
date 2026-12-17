@@ -289,10 +289,9 @@ CREATE TABLE m_intdiv_mono (a UInt8) ENGINE = Memory;
 INSERT INTO t_intdiv_mono SELECT number + 126 FROM numbers(6);
 INSERT INTO m_intdiv_mono SELECT number + 126 FROM numbers(6);
 SELECT (SELECT count() FROM t_intdiv_mono WHERE intDiv(a, -1) = -128) = (SELECT count() FROM m_intdiv_mono WHERE intDiv(a, -1) = -128);
-SELECT (SELECT count() FROM t_intdiv_mono WHERE intDiv(a, -1) = 127) = (SELECT count() FROM m_intdiv_mono WHERE intDiv(a, -1) = 127);
 SELECT (SELECT count() FROM t_intdiv_mono WHERE intDiv(a, -1) NOT IN (-127, -126)) = (SELECT count() FROM m_intdiv_mono WHERE intDiv(a, -1) NOT IN (-127, -126));
-SELECT (SELECT count() FROM t_intdiv_mono WHERE intDiv(a, 1) = -128) = (SELECT count() FROM m_intdiv_mono WHERE intDiv(a, 1) = -128);
-SELECT (SELECT count() FROM t_intdiv_mono WHERE intDiv(a, 1) = 127) = (SELECT count() FROM m_intdiv_mono WHERE intDiv(a, 1) = 127);
+SELECT (SELECT count() FROM t_intdiv_mono WHERE intDiv(a, toInt8(1)) = 127) = (SELECT count() FROM m_intdiv_mono WHERE intDiv(a, toInt8(1)) = 127);
+SELECT (SELECT count() FROM t_intdiv_mono WHERE intDiv(a, toInt8(1)) NOT IN (126, -127)) = (SELECT count() FROM m_intdiv_mono WHERE intDiv(a, toInt8(1)) NOT IN (126, -127));
 DROP TABLE t_intdiv_mono;
 DROP TABLE m_intdiv_mono;
 
@@ -301,8 +300,7 @@ CREATE TABLE m_intdiv_mono (a UInt64) ENGINE = Memory;
 INSERT INTO t_intdiv_mono SELECT number + 9223372036854775806 FROM numbers(6);
 INSERT INTO m_intdiv_mono SELECT number + 9223372036854775806 FROM numbers(6);
 SELECT (SELECT count() FROM t_intdiv_mono WHERE intDiv(a, toInt64(-1)) = -9223372036854775808) = (SELECT count() FROM m_intdiv_mono WHERE intDiv(a, toInt64(-1)) = -9223372036854775808);
-SELECT (SELECT count() FROM t_intdiv_mono WHERE intDiv(a, toInt64(-1)) = 9223372036854775807) = (SELECT count() FROM m_intdiv_mono WHERE intDiv(a, toInt64(-1)) = 9223372036854775807);
-SELECT (SELECT count() FROM t_intdiv_mono WHERE intDiv(a, toInt64(1)) = -9223372036854775808) = (SELECT count() FROM m_intdiv_mono WHERE intDiv(a, toInt64(1)) = -9223372036854775808);
+SELECT (SELECT count() FROM t_intdiv_mono WHERE intDiv(a, toInt64(1)) = 9223372036854775807) = (SELECT count() FROM m_intdiv_mono WHERE intDiv(a, toInt64(1)) = 9223372036854775807);
 DROP TABLE t_intdiv_mono;
 DROP TABLE m_intdiv_mono;
 

@@ -7,13 +7,18 @@ Tuple(Int64, Int64) / 10	2	2
 Array(Array(Int64)) / 10	2	2
 Nullable(Tuple(Int64, Int64)) / 10	2	2
 Array(Int128) / 10	2	2
-Array(UInt64) / 1e18 signed wrap	1	1
+Array(UInt64) / 1e18 signed wrap	0	0
+Array(UInt64) / 1e18	1	1
 Array(UInt64) / 1 still wraps	1	1
-Tuple(UInt64, UInt64) / 1e18 signed wrap	1	1
-Array(Int8) / toUInt8(200) direction flip	1	1
-Array(Int8) / toUInt8(200), IN	2	2
-Tuple(Int8, Int8) / toUInt8(200)	1	1
-Tuple(Int8, Int64) / toUInt8(200)	1	1
+Tuple(UInt64, UInt64) / 1e18 signed wrap	0	0
+Tuple(UInt64, UInt64) / 1e18	1	1
+Array(Int8) / toUInt8(200) direction flip	0	0
+Array(Int8) / toUInt8(200), IN	0	0
+Array(Int8) / toUInt8(200) = 0	5	5
+Tuple(Int8, Int8) / toUInt8(200)	0	0
+Tuple(Int8, Int8) / toUInt8(200) = 0	5	5
+Tuple(Int8, Int64) / toUInt8(200)	0	0
+Tuple(Int8, Int64) / toUInt8(200) = (0, -2)	1	1
 divide(Array(Int64), 1) above 2^53	1	1
 ORDER BY divide(Array(Int64), 1) above 2^53	[[9007199254740992,1],[9007199254740992,5]]	[[9007199254740992,1],[9007199254740992,5]]
 divide(Array(Int32), 5e-324) saturates	3	3

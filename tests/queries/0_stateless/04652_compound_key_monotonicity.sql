@@ -68,9 +68,8 @@ INSERT INTO t_key_arr128_04652 VALUES ([10,100]),([11,5]),([12,0]),([20,0]);
 INSERT INTO t_mem_arr128_04652 VALUES ([10,100]),([11,5]),([12,0]),([20,0]);
 SELECT 'Array(Int128) / 10', (SELECT count() FROM t_key_arr128_04652 WHERE intDiv(a, toInt128(10)) = [toInt128(1), toInt128(0)]) AS keyed, (SELECT count() FROM t_mem_arr128_04652 WHERE intDiv(a, toInt128(10)) = [toInt128(1), toInt128(0)]) AS oracle;
 
--- An unsigned element divided by a signed constant reinterprets through a signed cast, so the
--- element map itself is a step function. The existing scalar guard for this cannot see it, because
--- `isUInt` is false for `Array(UInt64)`.
+-- An unsigned element divided by a signed constant. The scalar guard for the wrap at a divisor of 1
+-- cannot see it, because `isUInt` is false for `Array(UInt64)`.
 DROP TABLE IF EXISTS t_key_arru64_04652 SETTINGS ignore_drop_queries_probability = 0;
 DROP TABLE IF EXISTS t_mem_arru64_04652 SETTINGS ignore_drop_queries_probability = 0;
 CREATE TABLE t_key_arru64_04652 (a Array(UInt64)) ENGINE = MergeTree ORDER BY a SETTINGS index_granularity = 1;
@@ -78,7 +77,8 @@ CREATE TABLE t_mem_arru64_04652 (a Array(UInt64)) ENGINE = Memory;
 INSERT INTO t_key_arru64_04652 VALUES ([1000000000000000000]),([9223372036854775808]),([18000000000000000000]);
 INSERT INTO t_mem_arru64_04652 VALUES ([1000000000000000000]),([9223372036854775808]),([18000000000000000000]);
 SELECT 'Array(UInt64) / 1e18 signed wrap', (SELECT count() FROM t_key_arru64_04652 WHERE intDiv(a, toInt64(1000000000000000000)) = [toInt64(-9)]) AS keyed, (SELECT count() FROM t_mem_arru64_04652 WHERE intDiv(a, toInt64(1000000000000000000)) = [toInt64(-9)]) AS oracle;
--- A magnitude-1 divisor does not make the element map safe: the signed reinterpretation still jumps.
+SELECT 'Array(UInt64) / 1e18', (SELECT count() FROM t_key_arru64_04652 WHERE intDiv(a, toInt64(1000000000000000000)) = [toInt64(9)]) AS keyed, (SELECT count() FROM t_mem_arru64_04652 WHERE intDiv(a, toInt64(1000000000000000000)) = [toInt64(9)]) AS oracle;
+-- A divisor of 1 wraps the quotient of 2^63 to the minimal `Int64`.
 SELECT 'Array(UInt64) / 1 still wraps', (SELECT count() FROM t_key_arru64_04652 WHERE intDiv(a, toInt64(1)) = [toInt64(-9223372036854775808)]) AS keyed, (SELECT count() FROM t_mem_arru64_04652 WHERE intDiv(a, toInt64(1)) = [toInt64(-9223372036854775808)]) AS oracle;
 
 DROP TABLE IF EXISTS t_key_tupu64_04652 SETTINGS ignore_drop_queries_probability = 0;
@@ -88,9 +88,9 @@ CREATE TABLE t_mem_tupu64_04652 (a Tuple(UInt64, UInt64)) ENGINE = Memory;
 INSERT INTO t_key_tupu64_04652 VALUES ((1000000000000000000, 1)),((9223372036854775808, 1)),((18000000000000000000, 1));
 INSERT INTO t_mem_tupu64_04652 VALUES ((1000000000000000000, 1)),((9223372036854775808, 1)),((18000000000000000000, 1));
 SELECT 'Tuple(UInt64, UInt64) / 1e18 signed wrap', (SELECT count() FROM t_key_tupu64_04652 WHERE intDiv(a, toInt64(1000000000000000000)) = (toInt64(-9), toInt64(0))) AS keyed, (SELECT count() FROM t_mem_tupu64_04652 WHERE intDiv(a, toInt64(1000000000000000000)) = (toInt64(-9), toInt64(0))) AS oracle;
+SELECT 'Tuple(UInt64, UInt64) / 1e18', (SELECT count() FROM t_key_tupu64_04652 WHERE intDiv(a, toInt64(1000000000000000000)) = (toInt64(9), toInt64(0))) AS keyed, (SELECT count() FROM t_mem_tupu64_04652 WHERE intDiv(a, toInt64(1000000000000000000)) = (toInt64(9), toInt64(0))) AS oracle;
 
--- Mirror case: a signed element with an unsigned constant divisor whose high bit is set divides by
--- an effectively negative value, so the element map is decreasing.
+-- A signed element with an unsigned constant divisor whose high bit is set: every `Int8` quotient is 0.
 DROP TABLE IF EXISTS t_key_arri8_04652 SETTINGS ignore_drop_queries_probability = 0;
 DROP TABLE IF EXISTS t_mem_arri8_04652 SETTINGS ignore_drop_queries_probability = 0;
 CREATE TABLE t_key_arri8_04652 (a Array(Int8)) ENGINE = MergeTree ORDER BY a SETTINGS index_granularity = 1;
@@ -101,6 +101,7 @@ SELECT 'Array(Int8) / toUInt8(200) direction flip', (SELECT count() FROM t_key_a
 -- The same shape in the `IN` spelling used to violate the `MergeTreeSetIndex` binary-search
 -- invariant and abort a debug build instead of merely over-pruning.
 SELECT 'Array(Int8) / toUInt8(200), IN', (SELECT count() FROM t_key_arri8_04652 WHERE intDiv(a, toUInt8(200)) IN ([toInt8(1)], [toInt8(2)])) AS keyed, (SELECT count() FROM t_mem_arri8_04652 WHERE intDiv(a, toUInt8(200)) IN ([toInt8(1)], [toInt8(2)])) AS oracle;
+SELECT 'Array(Int8) / toUInt8(200) = 0', (SELECT count() FROM t_key_arri8_04652 WHERE intDiv(a, toUInt8(200)) = [toInt8(0)]) AS keyed, (SELECT count() FROM t_mem_arri8_04652 WHERE intDiv(a, toUInt8(200)) = [toInt8(0)]) AS oracle;
 
 DROP TABLE IF EXISTS t_key_tupi8_04652 SETTINGS ignore_drop_queries_probability = 0;
 DROP TABLE IF EXISTS t_mem_tupi8_04652 SETTINGS ignore_drop_queries_probability = 0;
@@ -109,9 +110,9 @@ CREATE TABLE t_mem_tupi8_04652 (a Tuple(Int8, Int8)) ENGINE = Memory;
 INSERT INTO t_key_tupi8_04652 VALUES ((-112,1)),((-56,1)),((0,1)),((56,1)),((112,1));
 INSERT INTO t_mem_tupi8_04652 VALUES ((-112,1)),((-56,1)),((0,1)),((56,1)),((112,1));
 SELECT 'Tuple(Int8, Int8) / toUInt8(200)', (SELECT count() FROM t_key_tupi8_04652 WHERE intDiv(a, toUInt8(200)) = (toInt8(1), toInt8(0))) AS keyed, (SELECT count() FROM t_mem_tupi8_04652 WHERE intDiv(a, toUInt8(200)) = (toInt8(1), toInt8(0))) AS oracle;
+SELECT 'Tuple(Int8, Int8) / toUInt8(200) = 0', (SELECT count() FROM t_key_tupi8_04652 WHERE intDiv(a, toUInt8(200)) = (toInt8(0), toInt8(0))) AS keyed, (SELECT count() FROM t_mem_tupi8_04652 WHERE intDiv(a, toUInt8(200)) = (toInt8(0), toInt8(0))) AS oracle;
 
--- A mixed tuple diverges per element (the `Int8` element flips, the `Int64` element widens and
--- stays positive), so a single verdict cannot describe it at all.
+-- A mixed tuple of an `Int8` and an `Int64` element.
 DROP TABLE IF EXISTS t_key_tupmix_04652 SETTINGS ignore_drop_queries_probability = 0;
 DROP TABLE IF EXISTS t_mem_tupmix_04652 SETTINGS ignore_drop_queries_probability = 0;
 CREATE TABLE t_key_tupmix_04652 (a Tuple(Int8, Int64)) ENGINE = MergeTree ORDER BY a SETTINGS index_granularity = 1;
@@ -119,6 +120,7 @@ CREATE TABLE t_mem_tupmix_04652 (a Tuple(Int8, Int64)) ENGINE = Memory;
 INSERT INTO t_key_tupmix_04652 VALUES ((-112,-1000)),((-56,-400)),((0,0)),((56,400)),((112,1000));
 INSERT INTO t_mem_tupmix_04652 VALUES ((-112,-1000)),((-56,-400)),((0,0)),((56,400)),((112,1000));
 SELECT 'Tuple(Int8, Int64) / toUInt8(200)', (SELECT count() FROM t_key_tupmix_04652 WHERE intDiv(a, toUInt8(200)) = (toInt8(1), toInt64(-2))) AS keyed, (SELECT count() FROM t_mem_tupmix_04652 WHERE intDiv(a, toUInt8(200)) = (toInt8(1), toInt64(-2))) AS oracle;
+SELECT 'Tuple(Int8, Int64) / toUInt8(200) = (0, -2)', (SELECT count() FROM t_key_tupmix_04652 WHERE intDiv(a, toUInt8(200)) = (toInt8(0), toInt64(-2))) AS keyed, (SELECT count() FROM t_mem_tupmix_04652 WHERE intDiv(a, toUInt8(200)) = (toInt8(0), toInt64(-2))) AS oracle;
 
 -- `divide` is affected too: `Float64` cannot separate consecutive `Int64` values above 2^53, so its
 -- element map collapses them even though the function reports itself strictly monotonic.
