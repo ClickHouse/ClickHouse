@@ -1,4 +1,5 @@
 #include <Processors/IInflatingTransform.h>
+#include <Processors/Streaming/Markers.h>
 #include <Processors/Port.h>
 #include <Processors/QueryResultPreview.h>
 
@@ -106,6 +107,14 @@ void IInflatingTransform::work()
     {
         if (!has_input)
             throw Exception(ErrorCodes::LOGICAL_ERROR, "IInflatingTransform cannot consume chunk because it wasn't read");
+
+        if (isMarker(current_chunk) && passesMarkers())
+        {
+            current_chunk.setColumns(output.getHeader().cloneEmptyColumns(), 0);
+            has_input = false;
+            generated = true;
+            return;
+        }
 
         consume(std::move(current_chunk));
         has_input = false;

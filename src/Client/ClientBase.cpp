@@ -136,6 +136,7 @@
 
 #include <Common/config_version.h>
 #include <Common/XDGBaseDirectories.h>
+#include <Common/DateLUTImpl.h>
 #include <base/find_symbols.h>
 
 #if defined(OS_WINDOWS)
@@ -1694,6 +1695,11 @@ void ClientBase::initClientContext(ContextMutablePtr context)
     client_context->setQueryKindInitial();
     client_context->setQueryKind(query_kind);
     client_context->setQueryParameters(query_parameters);
+}
+
+void ClientBase::resetClientContextAfterQuery(const Settings & settings_before_query)
+{
+    client_context->setSettings(settings_before_query);
 }
 
 bool ClientBase::isFileDescriptorSuitableForInput(int fd)
@@ -3733,7 +3739,7 @@ void ClientBase::processParsedSingleQuery(
                     have_error = true;
                 }
             }
-            client_context->setSettings(old_settings);
+            resetClientContextAfterQuery(old_settings);
             connection->setFormatSettings(getNativeWireFormatSettings(client_context));
         });
         /// Capture the dialect this query was parsed with, and whether it is a SQL `SET` escape, *before*
