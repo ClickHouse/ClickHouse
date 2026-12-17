@@ -2067,6 +2067,7 @@ public:
             /// After an overflow, a member must not replace a value it cannot read with a default, as in `-42` read as `UInt8`.
             lenient_settings.insert_default_on_invalid_elements_in_complex_types
                 = insert_settings.insert_default_on_invalid_elements_in_complex_types && !any_narrow_float_overflow;
+            lenient_settings.skip_invalid_typed_paths = insert_settings.skip_invalid_typed_paths && !any_narrow_float_overflow;
             if (variant_nodes[i]->insertResultToColumn(variant, element, lenient_settings, format_settings, error))
             {
                 if (narrow_float_overflow)

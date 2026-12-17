@@ -85,3 +85,4 @@ SELECT JSONExtract('[1e100,-42,1]', 'Variant(Tuple(Float32, Int64, UInt8), Tuple
 SELECT '1e400'::Variant(Float32); -- { serverError INCORRECT_DATA }
 SELECT v FROM format(CSV, 'v Variant(Float32)', '1e400'); -- { serverError INCORRECT_DATA }
 SELECT JSONExtract('"1e400"', 'Variant(Float32)');
+SELECT j.v, variantType(j.v) FROM format(JSONEachRow, 'j JSON(v Variant(JSON(a Float32, b Int64, c UInt8), JSON(a Float64, b Int16, c UInt8), JSON(a Float64, b Int64, c Bool)))', '{"j":{"v":{"a":1e100,"b":-40000,"c":1}}}') SETTINGS type_json_skip_invalid_typed_paths = 1;

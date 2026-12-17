@@ -59,3 +59,4 @@ inf	Float32
 ('1e100','42')	Tuple(a String, b String)
 (1e100,-42,true)	Tuple(Float64, Int64, Bool)
 inf
+{"a":1e100,"b":-40000,"c":true}	JSON(a Float64, b Int64, c Bool)
