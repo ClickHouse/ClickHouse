@@ -12,8 +12,8 @@
 #include <unordered_set>
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeLowCardinality.h>
-#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesNumber.h>
+#include <DataTypes/IDataType.h>
 #include <Functions/FunctionsLogical.h>
 #include <Functions/IFunction.h>
 #include <Functions/logical.h>
@@ -429,6 +429,12 @@ static std::optional<ActionsAndName> trySplitSingleAndFilter(ActionsDAG & dag, c
     return splitSingleAndFilter(dag, atoms.front());
 }
 
+/// A separate filter discards `NULL`, but `and` must keep evaluating after `NULL` in case a later argument is false.
+static bool canGroupAndArguments(const ActionsDAG::NodeRawConstPtrs & arguments)
+{
+    return std::ranges::all_of(arguments, [](const auto * argument) { return isNativeNumber(argument->result_type); });
+}
+
 /// Can the node be evaluated on rows that an earlier filter would discard?
 /// For example, `number % 17` is safe on zero, but `intDiv(10, number)` needs a filter that excludes zero.
 static bool canEvaluateOnDiscardedRows(const ActionsDAG::Node & node)
@@ -444,13 +450,13 @@ static bool canEvaluateOnDiscardedRows(const ActionsDAG::Node & node)
     if (function.isStateful() || function.hasObservableSideEffects() || !function.isDeterministicInScopeOfQuery())
         return false;
 
-    if (function.getName() == FunctionAnd::name)
-    {
-        for (const auto * child : node.children)
-            if (!isNativeNumber(removeNullable(child->result_type)))
-                return false;
-        return true;
-    }
+    const auto function_name = function.getName();
+    /// With default short-circuit evaluation, `arrayElement` scans the `Map` even on rows an earlier condition rejects.
+    if (function_name == "arrayElement" && node.children.size() == 2 && isMap(node.children.front()->result_type))
+        return false;
+
+    if (function_name == FunctionAnd::name)
+        return canGroupAndArguments(node.children);
 
     DataTypesWithConstInfo arguments;
     arguments.reserve(node.children.size());
@@ -470,14 +476,10 @@ static bool canCombineRemainingAndFilters(const ActionsDAG & dag)
     return true;
 }
 
-/// Can the atoms be evaluated together by one filter? Its `and` accepts only numbers.
 static bool canEvaluateAndAtomsTogether(const ActionsDAG::NodeRawConstPtrs & atoms)
 {
-    for (const auto * atom : atoms)
-        if (!isNativeNumber(removeNullable(atom->result_type)))
-            return false;
-
-    return allReachableNodes(atoms, [](const ActionsDAG::Node * node) { return canEvaluateOnDiscardedRows(*node); });
+    return canGroupAndArguments(atoms)
+        && allReachableNodes(atoms, [](const ActionsDAG::Node * node) { return canEvaluateOnDiscardedRows(*node); });
 }
 
 /// Split on the conjunction so its arguments can stay lazy unless another output needs them.
