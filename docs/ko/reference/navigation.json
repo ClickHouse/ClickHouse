@@ -415,6 +415,7 @@
                 "ko/reference/engines/table-engines/special/merge",
                 "ko/reference/engines/table-engines/special/null",
                 "ko/reference/engines/table-engines/special/query-runner",
+                "ko/reference/engines/table-engines/special/remote",
                 "ko/reference/engines/table-engines/special/set",
                 "ko/reference/engines/table-engines/special/url",
                 "ko/reference/engines/table-engines/special/view"

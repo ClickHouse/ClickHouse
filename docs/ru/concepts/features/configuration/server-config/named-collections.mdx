@@ -492,8 +492,7 @@ host = 'remote_host',
 port = 9000,
 database = 'system',
 user = 'foo',
-password = 'secret',
-secure = 1
+password = 'secret'
 ```
 
 ```xml
@@ -505,13 +504,12 @@ secure = 1
             <database>system</database>
             <user>foo</user>
             <password>secret</password>
-            <secure>1</secure>
         </remote1>
     </named_collections>
 </clickhouse>
 ```
 
-`secure` не нужен для подключения, так как используется `remoteSecure`, но его можно использовать для словарей.
+Функции `remote`/`remoteSecure` и движки `Remote`/`RemoteSecure` не принимают ключ `secure` в коллекции (`Unexpected key secure in named collection`); чтобы включить TLS, используйте вместо этого защищённый вариант (`remoteSecure` / `RemoteSecure`). Ключ `secure` поддерживается только источником для словаря ClickHouse.
 
 ### Пример использования именованных коллекций в функциях `remote`/`remoteSecure` {#example-of-using-named-collections-with-the-remoteremotesecure-functions}
 
@@ -533,6 +531,40 @@ SELECT * FROM remote(remote1, database = default, table = test);
 │ 1 │ a │
 └───┴───┘
 ```
+
+### Пример использования именованных коллекций с движками таблиц `Remote`/`RemoteSecure` {#example-of-using-named-collections-with-the-remoteremotesecure-table-engines}
+
+Движки таблиц [`Remote` и `RemoteSecure`](/ru/reference/engines/table-engines/special/remote) создают постоянную таблицу поверх одного или нескольких удалённых серверов ClickHouse. Храните в коллекции ключи для соединения и базы данных, а `table` укажите в определении движка. Коллекция не должна содержать ключ `secure` — движки его отклоняют (`Unexpected key secure in named collection`), — поэтому для включения TLS используйте движок `RemoteSecure`.
+
+```sql
+CREATE NAMED COLLECTION app_remote AS
+    host = '<remote-host>',
+    port = 9440,
+    database = 'analytics',
+    user = 'app_reader' NOT OVERRIDABLE,
+    password = '<remote-password>' NOT OVERRIDABLE;
+
+CREATE TABLE app_events
+ENGINE = RemoteSecure(app_remote, table = 'events');
+```
+
+Чтобы распределить таблицу по шардам и репликам, укажите топологию в параметре `host` (или `addresses_expr`) коллекции, используя [шаблоны адресов](/ru/reference/functions/table-functions/remote#globs-in-addresses) табличной функции `remote`: `,`, `{a,b,c}` и `{N..M}` — для **шардов** (серверов с разными данными, чтение с которых выполняется параллельно), `{a|b}` — для **реплик** шарда. Ключ `sharding_key`, по которому распределяются вставляемые строки, передаётся в определении движка, а не хранится в коллекции. Единственный ключ `port` дописывается только к последнему адресу в списке через запятую, поэтому используйте шаблоны с фигурными скобками (суффикс порта копируется в каждый вариант раскрытия) или указывайте `host:port` для каждого адреса в выражении.
+
+```sql
+CREATE NAMED COLLECTION events_cluster AS
+    host = 'shard-{01,02}-{a|b}.clickhouse.example.com',
+    port = 9440,
+    database = 'analytics',
+    user = 'app_reader' NOT OVERRIDABLE,
+    password = '<remote-password>' NOT OVERRIDABLE;
+
+CREATE TABLE app_events_sharded
+ENGINE = RemoteSecure(events_cluster, table = 'events', sharding_key = cityHash64(user_id));
+```
+
+Указанный выше `host` описывает два шарда (`shard-01`, `shard-02`) по две реплики в каждом (`-a`, `-b`): `{01,02}` раскрывается в шарды, а `{a|b}` — в реплики каждого шарда.
+
+Любую из этих коллекций можно также использовать с [движками баз данных `Remote` и `RemoteSecure`](/ru/reference/engines/database-engines/remote) в виде `ENGINE = RemoteSecure(app_remote)`, поскольку `table` и `sharding_key` задаются в определении движка таблицы, а не в коллекции (синтаксический анализатор коллекций движка баз данных отклоняет эти ключи, относящиеся только к таблицам).
 
 ### Пример использования именованных коллекций со словарём на основе ClickHouse {#example-of-using-named-collections-with-a-dictionary-with-source-clickhouse}
 

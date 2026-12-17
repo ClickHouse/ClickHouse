@@ -30,7 +30,7 @@ import CloudUnsupportedFeatures from '/snippets/ar/_cloud_unsupported_features.m
 
 ### محركات قواعد البيانات والجداول {#database-and-table-engines}
 
-تُعد ClickHouse Cloud خدمة عالية التوافر ومُكرَّرة افتراضيًا، ومبنية على [SharedMergeTree](/ar/products/cloud/features/infrastructure/shared-merge-tree) عائلة محركات الجداول. عند إنشاء جدول باستخدام محرك قياسي من عائلة MergeTree، يستبدل Cloud تلقائيًا محرك `Shared*` المقابل. لا تُضِف بنفسك البادئة `Shared` أو `Replicated`.
+تُعد ClickHouse Cloud خدمة عالية التوافر ومُكرَّرة افتراضيًا، ومبنية على [SharedMergeTree](/ar/products/cloud/features/infrastructure/shared-merge-tree) عائلة محركات الجداول. عند إنشاء جدول باستخدام محرك قياسي من عائلة MergeTree، يستبدل Cloud تلقائيًا محرك `Shared*` المقابل. لا تُضِف بنفسك البادئة `Shared` أو `Replicated`.
 
 | ما تحدده                       | ما يستخدمه Cloud                     |
 | ------------------------------ | ------------------------------------ |
@@ -42,7 +42,7 @@ import CloudUnsupportedFeatures from '/snippets/ar/_cloud_unsupported_features.m
 | `VersionedCollapsingMergeTree` | `SharedVersionedCollapsingMergeTree` |
 | `GraphiteMergeTree`            | `SharedGraphiteMergeTree`            |
 
-تُحوَّل محركات `Replicated*` إلى مكافئات `Shared*` نفسها. ويظهر هذا الاستبدال في `SHOW CREATE TABLE`، إذ يعرض محرك `Shared*` رغم أن التعليمة التي حددتها استخدمت النسخة العادية.
+تُحوَّل محركات `Replicated*` إلى مكافئات `Shared*` نفسها. ويظهر هذا الاستبدال في `SHOW CREATE TABLE`، إذ يعرض محرك `Shared*` رغم أن العبارة التي حددتها استخدمت النسخة العادية.
 
 محركات الجداول التالية مدعومة أيضًا وتُستخدم كما هي مكتوبة. يختلف محرك الجداول `MySQL` المدعوم عن محرك قواعد البيانات `MySQL` غير المدعوم:
 
@@ -53,6 +53,7 @@ import CloudUnsupportedFeatures from '/snippets/ar/_cloud_unsupported_features.m
 * Null
 * Buffer
 * Memory
+* [RemoteSecure](/ar/reference/engines/table-engines/special/remote)
 * محركا الجداول `IcebergS3` و`IcebergAzure`
 * Deltalake
 * Hudi
@@ -64,7 +65,7 @@ import CloudUnsupportedFeatures from '/snippets/ar/_cloud_unsupported_features.m
 * S3
 * Kafka
 
-يمكن تمكين محركَي الجداول التجريبيين `PaimonS3` و`PaimonAzure` في خدمات ClickHouse Cloud محددة. اتصل بفريق Support لتأكيد التوافر.
+يمكن تمكين محركَي الجداول التجريبيين `PaimonS3` و`PaimonAzure` في خدمات ClickHouse Cloud محددة. اتصل بفريق الدعم لتأكيد التوافر.
 
 ### الواجهات {#interfaces}
 
@@ -80,8 +81,9 @@ import CloudUnsupportedFeatures from '/snippets/ar/_cloud_unsupported_features.m
 
 ندعم استعلامات ClickHouse الاتحادية للاتصال بين العناقيد في السحابة، وللاتصال بعناقيد ClickHouse الخارجية المُدارة ذاتيًا. يدعم ClickHouse Cloud حاليًا الاستعلامات الاتحادية باستخدام محركات التكامل التالية:
 
+* محرك الجدول [`RemoteSecure`](/ar/reference/engines/table-engines/special/remote)، للاستعلام عن خدمات ClickHouse البعيدة أو العناقيد المقسّمة إلى مقاطع
 * `IcebergS3` و`IcebergAzure`
-* `PaimonS3` و`PaimonAzure` (تجريبي؛ تواصل مع Support لمعرفة التوافر)
+* `PaimonS3` و`PaimonAzure` (تجريبي؛ تواصل مع الدعم لمعرفة التوافر)
 * Deltalake
 * Hudi
 * MySQL

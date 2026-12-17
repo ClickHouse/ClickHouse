@@ -53,6 +53,7 @@ ClickHouse Cloud は、[SharedMergeTree](/ja/products/cloud/features/infrastruct
 * Null
 * Buffer
 * Memory
+* [RemoteSecure](/ja/reference/engines/table-engines/special/remote)
 * `IcebergS3` および `IcebergAzure`
 * Deltalake
 * Hudi
@@ -80,6 +81,7 @@ ClickHouse テーブルからデータを読み取る Dictionary を作成する
 
 クラウド内でのクラスター間通信、および外部のセルフマネージド ClickHouse クラスターとの通信向けに、フェデレーテッド ClickHouse クエリをサポートしています。現在、ClickHouse Cloud では、以下のインテグレーションエンジンを使用したフェデレーテッドクエリをサポートしています。
 
+* [`RemoteSecure`](/ja/reference/engines/table-engines/special/remote) テーブルエンジン (分片を持つリモートの ClickHouse サービスまたはクラスターへのクエリ用)
 * `IcebergS3` および `IcebergAzure`
 * `PaimonS3` および `PaimonAzure` (実験的。利用可否についてはサポートにお問い合わせください)
 * Deltalake

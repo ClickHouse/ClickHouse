@@ -492,8 +492,7 @@ host = 'remote_host',
 port = 9000,
 database = 'system',
 user = 'foo',
-password = 'secret',
-secure = 1
+password = 'secret'
 ```
 
 ```xml
@@ -505,13 +504,12 @@ secure = 1
             <database>system</database>
             <user>foo</user>
             <password>secret</password>
-            <secure>1</secure>
         </remote1>
     </named_collections>
 </clickhouse>
 ```
 
-`secure` no es necesario para la conexión con `remoteSecure`, pero puede usarse para diccionarios.
+Las funciones `remote`/`remoteSecure` y los motores `Remote`/`RemoteSecure` rechazan la clave `secure` en la colección (`Unexpected key secure in named collection`); para usar TLS, utilice en su lugar la variante segura (`remoteSecure` / `RemoteSecure`). Solo el origen del diccionario de ClickHouse acepta la clave `secure`.
 
 ### Ejemplo de uso de colecciones con nombre con las funciones `remote`/`remoteSecure` {#example-of-using-named-collections-with-the-remoteremotesecure-functions}
 
@@ -533,6 +531,40 @@ SELECT * FROM remote(remote1, database = default, table = test);
 │ 1 │ a │
 └───┴───┘
 ```
+
+### Ejemplo de uso de colecciones con nombre con los motores de tablas `Remote`/`RemoteSecure` {#example-of-using-named-collections-with-the-remoteremotesecure-table-engines}
+
+Los motores de tablas [`Remote` y `RemoteSecure`](/es/reference/engines/table-engines/special/remote) crean una tabla persistente sobre uno o varios servidores ClickHouse remotos. Almacene en la colección las claves de conexión y de base de datos, e indique `table` en la definición del motor. La colección no debe contener la clave `secure` (los motores la rechazan con el error `Unexpected key secure in named collection`), así que, para usar TLS, elija en su lugar el nombre de motor `RemoteSecure`.
+
+```sql
+CREATE NAMED COLLECTION app_remote AS
+    host = '<remote-host>',
+    port = 9440,
+    database = 'analytics',
+    user = 'app_reader' NOT OVERRIDABLE,
+    password = '<remote-password>' NOT OVERRIDABLE;
+
+CREATE TABLE app_events
+ENGINE = RemoteSecure(app_remote, table = 'events');
+```
+
+Para distribuir la tabla entre fragmentos y réplicas, indique la topología en el `host` (o `addresses_expr`) de la colección mediante los [patrones de direcciones](/es/reference/functions/table-functions/remote#globs-in-addresses) de la función de tabla `remote`: `,`, `{a,b,c}` y `{N..M}` para los **fragmentos** (servidores que contienen datos distintos y se leen en paralelo), y `{a|b}` para las **réplicas** de un fragmento. La `sharding_key` que distribuye las filas insertadas se pasa en la definición del motor; no se almacena en la colección. Una única clave `port` solo se añade al final de la última dirección de una lista separada por comas, así que utilice patrones con llaves (el sufijo del puerto se copia en cada expansión) o escriba cada `host:port` en la expresión.
+
+```sql
+CREATE NAMED COLLECTION events_cluster AS
+    host = 'shard-{01,02}-{a|b}.clickhouse.example.com',
+    port = 9440,
+    database = 'analytics',
+    user = 'app_reader' NOT OVERRIDABLE,
+    password = '<remote-password>' NOT OVERRIDABLE;
+
+CREATE TABLE app_events_sharded
+ENGINE = RemoteSecure(events_cluster, table = 'events', sharding_key = cityHash64(user_id));
+```
+
+El `host` anterior describe dos fragmentos (`shard-01`, `shard-02`) con dos réplicas cada uno (`-a`, `-b`): `{01,02}` se expande en fragmentos y `{a|b}` en las réplicas de cada fragmento.
+
+Cualquiera de las dos colecciones puede compartirse con los [motores de base de datos `Remote` y `RemoteSecure`](/es/reference/engines/database-engines/remote) como `ENGINE = RemoteSecure(app_remote)`, ya que `table` y `sharding_key` forman parte de la definición del motor de tabla y no de la colección (el analizador de colecciones del motor de base de datos rechaza esas claves específicas de tabla).
 
 ### Ejemplo de uso de colecciones con nombre en un diccionario con fuente en ClickHouse {#example-of-using-named-collections-with-a-dictionary-with-source-clickhouse}
 

@@ -484,8 +484,7 @@ host = 'remote_host',
 port = 9000,
 database = 'system',
 user = 'foo',
-password = 'secret',
-secure = 1
+password = 'secret'
 ```
 
 ```xml
@@ -497,13 +496,12 @@ secure = 1
             <database>system</database>
             <user>foo</user>
             <password>secret</password>
-            <secure>1</secure>
         </remote1>
     </named_collections>
 </clickhouse>
 ```
 
-`secure` は、接続には `remoteSecure` があるため必要ありませんが、辞書では使用できます。
+`remote`/`remoteSecure` 関数および `Remote`/`RemoteSecure` エンジンでは、コレクション内に `secure` キーを指定するとエラーになります (`Unexpected key secure in named collection`) 。TLS を使用する場合は、代わりに secure バリアント (`remoteSecure` / `RemoteSecure`) を使用してください。`secure` キーを受け付けるのは、ClickHouse の 辞書 ソースのみです。
 
 ### `remote`/`remoteSecure` 関数で named collections を使う例 {#example-of-using-named-collections-with-the-remoteremotesecure-functions}
 
@@ -525,6 +523,40 @@ SELECT * FROM remote(remote1, database = default, table = test);
 │ 1 │ a │
 └───┴───┘
 ```
+
+### `Remote`/`RemoteSecure` テーブルエンジンで名前付きコレクションを使用する例 {#example-of-using-named-collections-with-the-remoteremotesecure-table-engines}
+
+[`Remote` および `RemoteSecure`](/ja/reference/engines/table-engines/special/remote) テーブルエンジンは、1 つ以上のリモートClickHouseサーバー上に永続テーブルを作成します。接続およびデータベース関連のキーはコレクションに格納し、`table` はエンジン定義で指定します。コレクションに `secure` キーを含めることはできません (含めるとエンジンによって `Unexpected key secure in named collection` として拒否されます) 。TLS を使用する場合は、代わりにエンジン名に `RemoteSecure` を指定してください。
+
+```sql
+CREATE NAMED COLLECTION app_remote AS
+    host = '<remote-host>',
+    port = 9440,
+    database = 'analytics',
+    user = 'app_reader' NOT OVERRIDABLE,
+    password = '<remote-password>' NOT OVERRIDABLE;
+
+CREATE TABLE app_events
+ENGINE = RemoteSecure(app_remote, table = 'events');
+```
+
+テーブルを分片とレプリカに分散させるには、`remote` テーブル関数の[アドレスパターン](/ja/reference/functions/table-functions/remote#globs-in-addresses)を使用して、コレクションの `host` (または `addresses_expr`) にトポロジーを記述します。**分片** (異なるデータを保持し、並列に読み取られるサーバー) には `,`、`{a,b,c}`、`{N..M}` を、分片の**レプリカ**には `{a|b}` を使用します。挿入された行を分散させる `sharding_key` はエンジン定義で指定するもので、コレクションには保存されません。単一の `port` キーはカンマ区切りリストの最後のアドレスにしか付加されないため、波括弧パターンを使用する (ポートの接尾辞は展開後のすべてのアドレスにコピーされます) か、expression 内に各 `host:port` を記述してください。
+
+```sql
+CREATE NAMED COLLECTION events_cluster AS
+    host = 'shard-{01,02}-{a|b}.clickhouse.example.com',
+    port = 9440,
+    database = 'analytics',
+    user = 'app_reader' NOT OVERRIDABLE,
+    password = '<remote-password>' NOT OVERRIDABLE;
+
+CREATE TABLE app_events_sharded
+ENGINE = RemoteSecure(events_cluster, table = 'events', sharding_key = cityHash64(user_id));
+```
+
+上記の `host` は、それぞれ 2 つのレプリカ (`-a`、`-b`) を持つ 2 つの分片 (`shard-01`、`shard-02`) を表しています。`{01,02}` は分片に、`{a|b}` は各分片のレプリカに展開されます。
+
+どちらのコレクションも、[`Remote` および `RemoteSecure` データベースエンジン](/ja/reference/engines/database-engines/remote)で `ENGINE = RemoteSecure(app_remote)` として共用できます。これは、`table` と `sharding_key` がコレクションではなくテーブルエンジンの定義側に記述されているためです (データベースエンジンのコレクションパーサーは、こうしたテーブル固有のキーを受け付けません) 。
 
 ### ソースが ClickHouse の 辞書 での 名前付きコレクション の使用例 {#example-of-using-named-collections-with-a-dictionary-with-source-clickhouse}
 

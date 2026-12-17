@@ -492,8 +492,7 @@ host = 'remote_host',
 port = 9000,
 database = 'system',
 user = 'foo',
-password = 'secret',
-secure = 1
+password = 'secret'
 ```
 
 ```xml
@@ -505,13 +504,12 @@ secure = 1
             <database>system</database>
             <user>foo</user>
             <password>secret</password>
-            <secure>1</secure>
         </remote1>
     </named_collections>
 </clickhouse>
 ```
 
-由于使用的是 `remoteSecure`，因此连接无需 `secure`，但它可用于字典。
+`remote`/`remoteSecure` 函数以及 `Remote`/`RemoteSecure` 引擎不接受命名集合中的 `secure` 键 (`Unexpected key secure in named collection`) ；如需启用 TLS，请改用安全变体 (`remoteSecure` / `RemoteSecure`) 。只有 ClickHouse 字典源接受 `secure` 键。
 
 ### 结合命名集合使用 `remote`/`remoteSecure` 函数的示例 {#example-of-using-named-collections-with-the-remoteremotesecure-functions}
 
@@ -533,6 +531,40 @@ SELECT * FROM remote(remote1, database = default, table = test);
 │ 1 │ a │
 └───┴───┘
 ```
+
+### 在 `Remote`/`RemoteSecure` 表引擎中使用命名集合的示例 {#example-of-using-named-collections-with-the-remoteremotesecure-table-engines}
+
+[`Remote` 和 `RemoteSecure`](/zh/reference/engines/table-engines/special/remote) 表引擎会基于一个或多个远程 ClickHouse 服务器创建持久化表。请将连接和数据库相关的键存储在命名集合中，并在引擎定义中指定 `table`。命名集合中不得包含 `secure` 键，否则这些引擎会报错 (`Unexpected key secure in named collection`) 。如需启用 TLS，请改用 `RemoteSecure` 引擎名称。
+
+```sql
+CREATE NAMED COLLECTION app_remote AS
+    host = '<remote-host>',
+    port = 9440,
+    database = 'analytics',
+    user = 'app_reader' NOT OVERRIDABLE,
+    password = '<remote-password>' NOT OVERRIDABLE;
+
+CREATE TABLE app_events
+ENGINE = RemoteSecure(app_remote, table = 'events');
+```
+
+要将表分布到多个分片和副本上，请使用 `remote` 表函数的[地址模式](/zh/reference/functions/table-functions/remote#globs-in-addresses)，将拓扑写入命名集合的 `host` (或 `addresses_expr`) 中：`,`、`{a,b,c}` 和 `{N..M}` 表示**分片** (存储不同数据、并行读取的服务器) ，`{a|b}` 表示某个分片的**副本**。用于分发插入行的 `sharding_key` 在引擎定义中传入，而不是存储在命名集合中。单个 `port` 键只会追加到逗号分隔列表中的最后一个地址，因此请使用花括号模式 (端口后缀会复制到每个展开结果中) ，或在表达式中为每个地址分别写明 `host:port`。
+
+```sql
+CREATE NAMED COLLECTION events_cluster AS
+    host = 'shard-{01,02}-{a|b}.clickhouse.example.com',
+    port = 9440,
+    database = 'analytics',
+    user = 'app_reader' NOT OVERRIDABLE,
+    password = '<remote-password>' NOT OVERRIDABLE;
+
+CREATE TABLE app_events_sharded
+ENGINE = RemoteSecure(events_cluster, table = 'events', sharding_key = cityHash64(user_id));
+```
+
+上面的 `host` 描述了两个分片 (`shard-01`、`shard-02`) ，每个分片各有两个副本 (`-a`、`-b`) ：`{01,02}` 展开为各个分片，`{a|b}` 展开为每个分片的副本。
+
+上述任一命名集合都可以通过 `ENGINE = RemoteSecure(app_remote)` 与 [`Remote` 和 `RemoteSecure` 数据库引擎](/zh/reference/engines/database-engines/remote)共用，因为 `table` 和 `sharding_key` 定义在表引擎中，而不在命名集合中 (数据库引擎的命名集合解析器会拒绝这些表专用的键) 。
 
 ### 使用源为 ClickHouse 的字典和命名集合的示例 {#example-of-using-named-collections-with-a-dictionary-with-source-clickhouse}
 

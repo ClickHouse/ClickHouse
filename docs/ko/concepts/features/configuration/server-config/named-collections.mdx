@@ -488,8 +488,7 @@ host = 'remote_host',
 port = 9000,
 database = 'system',
 user = 'foo',
-password = 'secret',
-secure = 1
+password = 'secret'
 ```
 
 ```xml
@@ -501,13 +500,12 @@ secure = 1
             <database>system</database>
             <user>foo</user>
             <password>secret</password>
-            <secure>1</secure>
         </remote1>
     </named_collections>
 </clickhouse>
 ```
 
-`remoteSecure`를 사용하므로 연결에는 `secure`가 필요하지 않지만, 딕셔너리에는 사용할 수 있습니다.
+`remote`/`remoteSecure` 함수와 `Remote`/`RemoteSecure` 엔진은 컬렉션에 `secure` 키가 있으면 이를 거부합니다(`Unexpected key secure in named collection`). TLS를 사용하려면 대신 secure 변형(`remoteSecure` / `RemoteSecure`)을 선택하십시오. `secure` 키는 ClickHouse 딕셔너리 소스에서만 허용됩니다.
 
 ### `remote`/`remoteSecure` 함수에서 이름이 지정된 컬렉션을 사용하는 예시 {#example-of-using-named-collections-with-the-remoteremotesecure-functions}
 
@@ -529,6 +527,40 @@ SELECT * FROM remote(remote1, database = default, table = test);
 │ 1 │ a │
 └───┴───┘
 ```
+
+### `Remote`/`RemoteSecure` 테이블 엔진에서 이름이 지정된 컬렉션을 사용하는 예시 {#example-of-using-named-collections-with-the-remoteremotesecure-table-engines}
+
+[`Remote` 및 `RemoteSecure`](/ko/reference/engines/table-engines/special/remote) 테이블 엔진은 하나 이상의 원격 ClickHouse 서버를 기반으로 영속 테이블을 생성합니다. 연결 및 데이터베이스 관련 키는 컬렉션에 저장하고, `table`은 엔진 정의에서 지정하십시오. 컬렉션에 `secure` 키를 포함하면 엔진이 이를 거부하므로(`Unexpected key secure in named collection`) 이 키를 넣어서는 안 됩니다. TLS를 사용하려면 `RemoteSecure` 엔진 이름을 사용하십시오.
+
+```sql
+CREATE NAMED COLLECTION app_remote AS
+    host = '<remote-host>',
+    port = 9440,
+    database = 'analytics',
+    user = 'app_reader' NOT OVERRIDABLE,
+    password = '<remote-password>' NOT OVERRIDABLE;
+
+CREATE TABLE app_events
+ENGINE = RemoteSecure(app_remote, table = 'events');
+```
+
+테이블을 세그먼트와 레플리카에 분산하려면 `remote` 테이블 함수의 [주소 패턴](/ko/reference/functions/table-functions/remote#globs-in-addresses)을 사용하여 컬렉션의 `host`(또는 `addresses_expr`)에 토폴로지를 작성하십시오. **세그먼트**(서로 다른 데이터를 보유하며 병렬로 읽히는 서버)에는 `,`, `{a,b,c}`, `{N..M}`을 사용하고, 세그먼트의 **레플리카**에는 `{a|b}`를 사용합니다. 삽입된 행을 분산하는 `sharding_key`는 컬렉션에 저장되지 않으며 엔진 정의에서 전달합니다. 단일 `port` 키는 쉼표로 구분된 목록의 마지막 주소에만 추가되므로, 중괄호 패턴을 사용하거나(포트 접미사가 확장된 모든 주소에 복사됨) 표현식에 각 `host:port`를 직접 작성하십시오.
+
+```sql
+CREATE NAMED COLLECTION events_cluster AS
+    host = 'shard-{01,02}-{a|b}.clickhouse.example.com',
+    port = 9440,
+    database = 'analytics',
+    user = 'app_reader' NOT OVERRIDABLE,
+    password = '<remote-password>' NOT OVERRIDABLE;
+
+CREATE TABLE app_events_sharded
+ENGINE = RemoteSecure(events_cluster, table = 'events', sharding_key = cityHash64(user_id));
+```
+
+위의 `host`는 각각 2개의 레플리카(`-a`, `-b`)로 구성된 2개의 세그먼트(`shard-01`, `shard-02`)를 나타냅니다. `{01,02}`는 세그먼트로, `{a|b}`는 각 세그먼트의 레플리카로 확장됩니다.
+
+`table`과 `sharding_key`는 컬렉션이 아니라 테이블 엔진 정의에 지정되므로, 두 컬렉션 모두 `ENGINE = RemoteSecure(app_remote)` 형태로 [`Remote` 및 `RemoteSecure` 데이터베이스 엔진](/ko/reference/engines/database-engines/remote)에서도 공유하여 사용할 수 있습니다(데이터베이스 엔진의 컬렉션 파서는 이러한 테이블 전용 키를 허용하지 않습니다).
 
 ### 소스로 ClickHouse를 사용하는 딕셔너리에서 이름이 지정된 컬렉션을 사용하는 예시 {#example-of-using-named-collections-with-a-dictionary-with-source-clickhouse}
 

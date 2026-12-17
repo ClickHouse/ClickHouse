@@ -612,7 +612,7 @@ ORDER BY tuple();
 | [like](/ko/reference/functions/regular-functions/string-search-functions#like)                                                                                                                                                                                                                                                                                                                                                                                                                                                    | 예¹                           | `splitByNonAlpha`, `ngrams`, `sparseGrams`, `asciiCJK`¹                           | 예¹      |
 | [match](/ko/reference/functions/regular-functions/string-search-functions#match)                                                                                                                                                                                                                                                                                                                                                                                                                                                  | 예¹                           | `splitByNonAlpha`, `ngrams`, `sparseGrams`, `asciiCJK`¹                           | 예¹      |
 | [ilike](/ko/reference/functions/regular-functions/string-search-functions#like)                                                                                                                                                                                                                                                                                                                                                                                                                                                   | 예² (`lower`/`upper`만)        | `splitByNonAlpha`, `array`²                                                       | 아니요²    |
-| [position](/ko/reference/functions/regular-functions/string-search-functions#position), [positionUTF8](/ko/reference/functions/regular-functions/string-search-functions#positionUTF8), [countSubstrings](/ko/reference/functions/regular-functions/string-search-functions#countSubstrings) (`> 0`, [아래](#functions-example-position) 참조)                                                                                                                                                                                              | `lower`/`upper`만             | `splitByNonAlpha`, `array`                                                        | 예¹      |
+| [position](/ko/reference/functions/regular-functions/string-search-functions#position), [positionUTF8](/ko/reference/functions/regular-functions/string-search-functions#positionUTF8), [countSubstrings](/ko/reference/functions/regular-functions/string-search-functions#countSubstrings) (`> 0`, [아래](#functions-example-position) 참조)                                                                                                                                                                                              | `lower`/`upper`만             | `splitByNonAlpha`, `ngrams`, `sparseGrams`, `asciiCJK`, `array`¹                  | 예¹      |
 | [positionCaseInsensitive](/ko/reference/functions/regular-functions/string-search-functions#positionCaseInsensitive), [positionCaseInsensitiveUTF8](/ko/reference/functions/regular-functions/string-search-functions#positionCaseInsensitiveUTF8), [countSubstringsCaseInsensitive](/ko/reference/functions/regular-functions/string-search-functions#countSubstringsCaseInsensitive), [countSubstringsCaseInsensitiveUTF8](/ko/reference/functions/regular-functions/string-search-functions#countSubstringsCaseInsensitiveUTF8) (`> 0`) | `lower`/`upper`만²            | `splitByNonAlpha`, `array`²                                                       | 아니요²    |
 | [mapContainsKey](/ko/reference/functions/regular-functions/tuple-map-functions#mapContainsKey)                                                                                                                                                                                                                                                                                                                                                                                                                                    | 예                            | 모두                                                                                | 예       |
 | [mapContainsValue](/ko/reference/functions/regular-functions/tuple-map-functions#mapContainsValue)                                                                                                                                                                                                                                                                                                                                                                                                                                | 예                            | 모두                                                                                | 예       |
@@ -624,7 +624,7 @@ ORDER BY tuple();
 
 ¹ `LIKE`와 `match`는 나열된 토크나이저에 대해 직접 읽기를 힌트로 사용하며, 그 외에는 전수 스캔(brute-force scan)으로 대체됩니다.
 `LIKE`는 전처리기나 후처리기가 없는 `splitByNonAlpha` 및 `array` 토크나이저에 대해 딕셔너리 스캔(`use_text_index_like_evaluation_by_dictionary_scan`으로 활성화)을 통한 평가도 추가로 지원합니다. 아래 [LIKE/ILIKE 쿼리](#like-ilike-queries-perf) 섹션을 참조하십시오.
-[`position` 비교](#functions-example-position)는 `LIKE '%needle%'`로 평가되므로, 이 딕셔너리 스캔은 `array` 토크나이저를 사용하는 경우를 포함하여 이러한 비교에도 적용됩니다.
+딕셔너리 스캔은 `array` 토크나이저를 사용하는 경우를 포함하여 [`position` 및 `countSubstrings` 검사](#functions-example-position)도 `LIKE '%needle%'`로 처리합니다.
 
 ² `ILIKE`는 딕셔너리 스캔을 통한 평가(`use_text_index_like_evaluation_by_dictionary_scan = 1`, `splitByNonAlpha` 또는 `array` 토크나이저)로만 지원됩니다.
 딕셔너리 스캔이 지원하지 않는 패턴에 대해 인덱스를 힌트로 사용하는 대체 방식은 없습니다. 설정이 비활성화되어 있거나 토크나이저가 지원 대상에 포함되지 않으면 `ILIKE`에는 인덱스가 사용되지 않습니다.
@@ -911,19 +911,18 @@ SELECT count() FROM table WHERE endsWith(comment, ' olap engine');
 
 #### `position` 및 `countSubstrings` {#functions-example-position}
 
-`position(col, 'value') > 0` ([position](/ko/reference/functions/regular-functions/string-search-functions#position))은 `col LIKE '%value%'`가 참일 때에만 정확히 참이 되므로, `use_text_index_for_substring_search` 설정을 사용하면 해당 `LIKE` 쿼리와 동일한 방식으로 텍스트 인덱스를 사용합니다. 자세한 내용은 [LIKE/ILIKE 쿼리](#like-ilike-queries-perf)를 참고하십시오.
-이 설정은 기본적으로 비활성화되어 있습니다. 고유 ID처럼 대부분의 행이 각자 고유한 토큰을 가지는 경우에는 딕셔너리(dictionary)를 스캔하는 것이 컬럼을 직접 검색하는 것보다 느리기 때문입니다.
-`!= 0`, `>= 1`, 그리고 `0 < position(col, 'value')`처럼 좌우가 뒤바뀐 비교에도 동일하게 적용되며, [positionUTF8](/ko/reference/functions/regular-functions/string-search-functions#positionUTF8) 및 [countSubstrings](/ko/reference/functions/regular-functions/string-search-functions#countSubstrings)에도 마찬가지입니다.
+`position(col, 'value') > 0` ([position](/ko/reference/functions/regular-functions/string-search-functions#position))은 `col LIKE '%value%'`가 참일 때에만 정확히 참이 되므로, 딕셔너리 스캔(dictionary scan)을 통한 평가를 포함하여 해당 `LIKE` 쿼리와 동일한 방식으로 텍스트 인덱스를 사용합니다. 자세한 내용은 [LIKE/ILIKE 쿼리](#like-ilike-queries-perf)를 참고하십시오.
+`!= 0`, `>= 1`, 그리고 0은 제외하고 1 이상의 모든 값은 허용하는 기타 상수와의 비교, `0 < position(col, 'value')`처럼 좌우가 뒤바뀐 비교에도 동일하게 적용되며, [positionUTF8](/ko/reference/functions/regular-functions/string-search-functions#positionUTF8) 및 [countSubstrings](/ko/reference/functions/regular-functions/string-search-functions#countSubstrings)에도 마찬가지입니다.
+`position(col, 'value') = 5` 또는 조건으로 직접 사용된 `position(col, 'value')`처럼 검색 패턴이 발견된다는 사실만 함축하는 조건은 검색 패턴 내부의 토큰을 기준으로 그래뉼을 건너뛰는 용도로만 인덱스를 사용합니다.
 [positionCaseInsensitive](/ko/reference/functions/regular-functions/string-search-functions#positionCaseInsensitive)(별칭 `instr`), [positionCaseInsensitiveUTF8](/ko/reference/functions/regular-functions/string-search-functions#positionCaseInsensitiveUTF8), [countSubstringsCaseInsensitive](/ko/reference/functions/regular-functions/string-search-functions#countSubstringsCaseInsensitive), [countSubstringsCaseInsensitiveUTF8](/ko/reference/functions/regular-functions/string-search-functions#countSubstringsCaseInsensitiveUTF8)는 `col ILIKE '%value%'`와 같은 방식으로 인덱스를 사용합니다.
-`positionCaseInsensitive`와 `countSubstringsCaseInsensitive`는 ASCII 문자에 대해서만 대소문자를 접기 처리하므로, `ILIKE`와 달리 비ASCII 문자가 포함된 검색 패턴에서도 `array` 토크나이저를 사용하는 인덱스를 활용합니다.
+`positionCaseInsensitive`와 `countSubstringsCaseInsensitive`는 ASCII 문자에 대해서만 대소문자를 접기 처리하므로, `ILIKE`와 달리 `k` 또는 `s`가 포함된 검색 패턴에서도 인덱스를 사용하며, 비ASCII 문자가 포함된 검색 패턴에서도 `array` 토크나이저를 사용하는 인덱스를 활용합니다.
 
-시작 위치 인수를 받는 형식, 유효한 UTF-8이 아닌 검색 패턴, `Nullable` 컬럼에는 인덱스가 사용되지 않으며, 인덱스에 `lower` 또는 `upper` 이외의 전처리기가 있거나 토크나이저가 `splitByNonAlpha` 또는 `array`가 아닌 경우에도 사용되지 않습니다.
-이러한 함수는 바이트 단위로 검색하는 반면, 다른 토크나이저는 UTF-8을 디코딩하므로 유효한 UTF-8이 아닌 값에서 일치 항목을 놓칠 수 있기 때문입니다.
+시작 위치 인수를 받는 형식이나 빈 검색 패턴에는 인덱스가 사용되지 않으며, 인덱스에 `lower` 또는 `upper` 이외의 전처리기가 있는 경우에도 사용되지 않습니다.
 
 예시:
 
 ```sql
-SELECT count() FROM table WHERE position(comment, 'clickhouse') > 0 SETTINGS use_text_index_for_substring_search = 1;
+SELECT count() FROM table WHERE position(comment, 'clickhouse') > 0;
 ```
 
 #### `hasToken` {#functions-example-hastoken}
@@ -1623,7 +1622,7 @@ Prewhere filter column: and(__text_index_idx_col_like_d306f7c9c95238594618ac23eb
 
 ### LIKE/ILIKE 쿼리 {#like-ilike-queries-perf}
 
-LIKE/ILIKE 쿼리 패턴이 `%<alpha-numeric-characters-without-spaces>%`, `<alpha-numeric-characters-without-spaces>%` 또는 `%<alpha-numeric-characters-without-spaces>` 형태이고 텍스트 인덱스 토크나이저가 `splitByNonAlpha` 또는 `array`이면, ClickHouse는 inverted index를 활용해 LIKE/ILIKE 쿼리를 크게 가속합니다. 이때 ClickHouse는 full-table scan 대신 inverted index 딕셔너리를 스캔하여 일치하는 패턴을 찾습니다.
+LIKE/ILIKE 쿼리 패턴이 `%<alpha-numeric-characters-without-spaces>%`, `<alpha-numeric-characters-without-spaces>%` 또는 `%<alpha-numeric-characters-without-spaces>` 형태이고 텍스트 인덱스 토크나이저가 `splitByNonAlpha` 또는 `array`이면, ClickHouse는 inverted index를 활용해 LIKE/ILIKE 쿼리를 크게 가속합니다. 이때 ClickHouse는 전체 테이블 스캔(Full-Table Scan) 대신 inverted index 딕셔너리를 스캔하여 일치하는 패턴을 찾습니다.
 
 딕셔너리 scan의 결과를 어떻게 활용하는지는 검색 패턴이 어디에 고정되는지에 따라 달라집니다:
 
@@ -1636,7 +1635,7 @@ LIKE/ILIKE 쿼리 패턴이 `%<alpha-numeric-characters-without-spaces>%`, `<alp
 
 특수한 경우로, 인덱스 토크나이저가 `array`이면 *모든* 패턴이 이 최적화 대상이 됩니다. 앵커, 구두점, `_` wildcard, `%`로 구분된 여러 검색 패턴, escaped metacharacter가 모두 포함됩니다.
 
-이 최적화를 활성화하면 LIKE/ILIKE 쿼리가 full-table scan보다 훨씬 빨라집니다. 다만 패턴이 딕셔너리 토큰 대부분과 일치하는 경우에는 오히려 full-table scan보다 성능이 떨어질 수 있습니다. 다행히 이를 방지하는 폴백 메커니즘이 마련되어 있습니다.
+이 최적화를 활성화하면 LIKE/ILIKE 쿼리가 전체 테이블 스캔(Full-Table Scan)보다 훨씬 빨라집니다. 다만 패턴이 딕셔너리 토큰 대부분과 일치하는 경우에는 오히려 전체 테이블 스캔(Full-Table Scan)보다 성능이 떨어질 수 있습니다. 다행히 이를 방지하는 폴백 메커니즘이 마련되어 있습니다.
 
 `value%` 또는 `%value` 패턴의 속도 향상은 그래뉼 스키핑에서 비롯되므로, 일치하는 행이 어떻게 분포되어 있는지에 따라 효과가 달라집니다. 모든 그래뉼에서 행이 일치하는 검색 패턴은 아무것도 프루닝하지 못하며, 결국 어차피 수행해야 할 full scan 비용에 딕셔너리 scan 비용까지 추가로 부담하게 됩니다. 이러한 workload에서는 [use&#95;text&#95;index&#95;like&#95;evaluation&#95;by&#95;dictionary&#95;scan](/ko/reference/settings/session-settings/use-text#use_text_index_like_evaluation_by_dictionary_scan)을 비활성화하십시오.
 
@@ -1649,10 +1648,10 @@ LIKE/ILIKE 쿼리 패턴이 `%<alpha-numeric-characters-without-spaces>%`, `<alp
 * [text&#95;index&#95;like&#95;min&#95;pattern&#95;length](/ko/reference/settings/session-settings/text-index#text_index_like_min_pattern_length)
 * [text&#95;index&#95;like&#95;max&#95;postings&#95;to&#95;read](/ko/reference/settings/session-settings/text-index#text_index_like_max_postings_to_read)
 
-이 최적화는 `like`, `ilike`, `startsWith`, `endsWith` 함수, `like` 또는 `ilike`로 평가되는 [`position` 비교](#functions-example-position), 그리고 검색 패턴이 하나인 `multiSearchAny`, `multiSearchAnyUTF8`, `multiSearchAnyCaseInsensitive`, `multiSearchAnyCaseInsensitiveUTF8` 함수만 지원합니다.
+이 최적화는 `like`, `ilike`, `startsWith`, `endsWith` 함수, [`position` 및 `countSubstrings` 검사](#functions-example-position), 그리고 검색 패턴이 하나인 `multiSearchAny`, `multiSearchAnyUTF8`, `multiSearchAnyCaseInsensitive`, `multiSearchAnyCaseInsensitiveUTF8` 함수만 지원합니다.
 또한 일반적으로 전처리기나 후처리기가 없는 인덱스가 필요합니다(`ilike`의 경우 전처리기 함수로 `lower` 또는 `upper`도 허용됩니다).
 
-`ilike`의 경우, `splitByNonAlpha`와 `array` 토크나이저 모두에서 다음 한 가지 특수한 상황에서는 검색이 full-table scan으로 폴백됩니다:
+`ilike`의 경우, `splitByNonAlpha`와 `array` 토크나이저 모두에서 다음 한 가지 특수한 상황에서는 검색이 전체 테이블 스캔(Full-Table Scan)으로 폴백됩니다:
 
 * 인덱스 전처리기 표현식에 `lowerUTF8` 또는 `upperUTF8`이 포함된 경우. 이들은 비ASCII 문자를 ASCII 문자로 변환하므로(`ß`를 `SS`로, `ſ`를 `S`로), 인덱스가 `ilike`와 일치하지 않는 행을 보고하게 됩니다.
 

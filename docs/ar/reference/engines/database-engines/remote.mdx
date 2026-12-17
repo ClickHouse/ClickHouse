@@ -1,5 +1,5 @@
 ---
-description: 'يوفّر وصولًا فوريًا إلى جداول قاعدة بيانات على خادم ClickHouse بعيد، ويوجّه إليه استعلامات `SELECT` و`INSERT`.'
+description: 'يوفّر محرك قاعدة البيانات Remote (ونسخته البديلة RemoteSecure التي تستخدم TLS) وصولًا فوريًا إلى جداول قاعدة بيانات على خادم ClickHouse بعيد، ويوجّه إليه استعلامات القراءة (`SELECT`) والكتابة (`INSERT`).'
 sidebarTitle: 'Remote'
 slug: /engines/database-engines/remote
 title: 'Remote'
@@ -10,7 +10,7 @@ doc_type: 'reference'
 
 يوفّر محرّكا قواعد البيانات `Remote` و`RemoteSecure` وصولًا فوريًا إلى جداول قاعدة بيانات على خادم ClickHouse بعيد عبر بروتوكول TCP الأصلي. وهما نظيرا ClickHouse إلى ClickHouse لمحرّكي قواعد البيانات [`MySQL`](/ar/reference/engines/database-engines/mysql) و[`PostgreSQL`](/ar/reference/engines/database-engines/postgresql).
 
-تُجلب قائمة الجداول وبنيتها من الخادم البعيد عند الطلب (باستخدام `SHOW TABLES` و`DESCRIBE TABLE` داخليًا)، لذا تعكس قاعدة البيانات دائمًا الحالة الحالية للخادم البعيد. يُتاح كل جدول كوحدة تخزين [`Distributed`](/ar/reference/engines/table-engines/special/distributed) عبر عنقود مخصّص يُنشأ من العناوين المقدَّمة، ويوجّه استعلامات `SELECT` و`INSERT` إلى الخادم البعيد.
+تُجلب قائمة الجداول وبنيتها من الخادم البعيد عند الطلب (باستخدام `SHOW TABLES` و`DESCRIBE TABLE` داخليًا)، لذا تعكس قاعدة البيانات دائمًا الحالة الحالية للخادم البعيد. يُتاح كل جدول كوحدة تخزين [`Distributed`](/ar/reference/engines/table-engines/special/distributed) عبر عنقود مخصّص يُنشأ من العناوين المقدَّمة، ويوجّه استعلامات `SELECT` و`INSERT` إلى الخادم البعيد.
 
 يفيد ذلك في ربط عدة عناقيد ClickHouse معًا أو في توصيل عنقود ClickHouse أكبر بـ `clickhouse-local` أو بعنقود أصغر.
 

@@ -100,7 +100,28 @@ Crie o banco de dados:
 create database db1;
 ```
 
-Crie as tabelas remotas com remoteSecure() para se conectar aos outros clusters.
+Crie tabelas remotas persistentes no Cluster C para se conectar aos outros clusters. A forma recomendada de fornecer as credenciais é uma [coleção nomeada](/pt-BR/concepts/features/configuration/server-config/named-collections): a senha é mascarada em `SHOW CREATE TABLE` de qualquer maneira, mas uma coleção nomeada também a mantém fora do arquivo de metadados `.sql` em disco da tabela e permite rotacioná-la em um único lugar (uma tabela existente passa a usar a senha rotacionada após um `DETACH TABLE` / `ATTACH TABLE` ou um restart do servidor; `ALTER NAMED COLLECTION`, por si só, não afeta tabelas já criadas).
+
+No ClickHouse Cloud, entre em contato com o Suporte para habilitar coleções nomeadas no Cluster C antes de continuar; consulte [Compatibilidade do Cloud](/pt-BR/products/cloud/guides/cloud-compatibility#named-collections).
+
+```
+CREATE NAMED COLLECTION cluster_a AS
+    host = 'clusterA.us-west-2.aws.clickhouse.cloud',
+    port = 9440,
+    database = 'db1',
+    user = 'default' NOT OVERRIDABLE,
+    password = 'Password123!' NOT OVERRIDABLE;
+
+CREATE NAMED COLLECTION cluster_b AS
+    host = 'clusterB.us-east-2.aws.clickhouse.cloud',
+    port = 9440,
+    database = 'db1',
+    user = 'default' NOT OVERRIDABLE,
+    password = 'Password123!' NOT OVERRIDABLE;
+```
+
+Crie as tabelas remotas com o motor de tabela [`RemoteSecure`](/pt-BR/reference/engines/table-engines/special/remote), que se conecta via TLS e mantém uma definição persistente.
+
 Definição para a tabela do cluster remoto A:
 
 ```
@@ -109,7 +130,8 @@ CREATE TABLE db1.table1_remote1_main
     `id` UInt32,
     `timestamp_column` DateTime,
     `string_column` String
-) AS remoteSecure('clusterA.us-west-2.aws.clickhouse.cloud:9440', 'db1.table1_remote1', 'default', 'Password123!');
+)
+ENGINE = RemoteSecure(cluster_a, table = 'table1_remote1');
 ```
 
 Definição para a tabela do cluster remoto B:
@@ -120,8 +142,11 @@ CREATE TABLE db1.table1_remote2_main
     `id` UInt32,
     `timestamp_column` DateTime,
     `string_column` String
-) AS remoteSecure('clusterB.us-east-2.aws.clickhouse.cloud:9440', 'db1.table1_remote2', 'default', 'Password123!')
+)
+ENGINE = RemoteSecure(cluster_b, table = 'table1_remote2');
 ```
+
+Para uma consulta ad hoc pontual, você pode usar a função de tabela `remoteSecure` em vez de criar uma tabela persistente, por exemplo, `remoteSecure('clusterA.us-west-2.aws.clickhouse.cloud:9440', 'db1.table1_remote1', 'default', 'Password123!')`. Quando a tabela for consultada repetidamente, prefira o motor persistente `RemoteSecure` com uma coleção nomeada.
 
 Crie a tabela de merge a ser usada para agregar os resultados:
 
@@ -159,7 +184,51 @@ Query id: 46b6e741-bbd1-47ed-b40e-69ddb6e0c364
 6 rows in set. Elapsed: 0.275 sec. 
 ```
 
+## Referenciando shards e réplicas {#referencing-shards-and-replicas}
+
+Os exemplos acima apontam cada tabela para um único host. Uma tabela `RemoteSecure` também pode abranger shards e réplicas: a expressão de endereço usa `,`, `{a,b,c}` e `{N..M}` para **shards** (servidores que armazenam dados diferentes, lidos em paralelo) e `{a|b}` para as **réplicas** de um shard, de modo que `shard-{01,02}-{a|b}.clickhouse.example.com` corresponde a dois shards com duas réplicas cada. (Com o `load_balancing` padrão, uma réplica por shard atende a cada consulta e as demais ficam para failover.) Consulte os [padrões de endereço](/pt-BR/reference/functions/table-functions/remote#globs-in-addresses) da função de tabela `remote` para ver as regras completas.
+
+Esta é a mesma topologia que, de outra forma, você declararia para uma tabela [`Distributed`](/pt-BR/reference/engines/table-engines/special/distributed) na seção `<remote_servers>` da configuração do servidor. As duas abordagens são equivalentes: um cluster definido na configuração e o mesmo layout gravado em uma coleção nomeada:
+
+```xml
+<!-- Distributed: two shards of two replicas, in the server configuration file -->
+<remote_servers>
+    <events>
+        <shard>
+            <replica><host>shard-01-a.clickhouse.example.com</host><port>9440</port><secure>1</secure></replica>
+            <replica><host>shard-01-b.clickhouse.example.com</host><port>9440</port><secure>1</secure></replica>
+        </shard>
+        <shard>
+            <replica><host>shard-02-a.clickhouse.example.com</host><port>9440</port><secure>1</secure></replica>
+            <replica><host>shard-02-b.clickhouse.example.com</host><port>9440</port><secure>1</secure></replica>
+        </shard>
+    </events>
+</remote_servers>
+```
+
+```sql
+-- RemoteSecure: the same two shards of two replicas, in a named collection
+CREATE NAMED COLLECTION events_cluster AS
+    host = 'shard-{01,02}-{a|b}.clickhouse.example.com',
+    port = 9440,
+    database = 'db1',
+    user = 'default' NOT OVERRIDABLE,
+    password = 'Password123!' NOT OVERRIDABLE;
+
+CREATE TABLE db1.events_remote
+(
+    id UInt32,
+    timestamp_column DateTime,
+    string_column String
+)
+ENGINE = RemoteSecure(events_cluster, table = 'events', sharding_key = cityHash64(id));
+```
+
+Com a tabela `Distributed`, você referencia o cluster pelo nome (`Distributed(events, db1, events, cityHash64(id))`); com `RemoteSecure`, o mesmo layout de shards e réplicas fica definido na expressão de endereço da coleção nomeada, o que dispensa qualquer alteração na configuração do servidor.
+
 Para mais informações:
 
-* [Função de tabela remote](/pt-BR/reference/functions/table-functions/remote)
-* [Motor de tabela Merge](/pt-BR/reference/engines/table-engines/special/merge)
+* [Motores de tabela Remote e RemoteSecure](/pt-BR/reference/engines/table-engines/special/remote)
+* [Função de tabela Remote](/pt-BR/reference/functions/table-functions/remote)
+* [Coleções nomeadas](/pt-BR/concepts/features/configuration/server-config/named-collections)
+* [Mecanismo de tabela Merge](/pt-BR/reference/engines/table-engines/special/merge)

@@ -53,9 +53,8 @@ Los siguientes motores de tabla también son compatibles y se usan tal cual. El 
 * Null
 * Buffer
 * Memory
-
-- `IcebergS3` y `IcebergAzure`
-
+* [RemoteSecure](/es/reference/engines/table-engines/special/remote)
+* `IcebergS3` y `IcebergAzure`
 * Deltalake
 * Hudi
 * MySQL
@@ -66,7 +65,7 @@ Los siguientes motores de tabla también son compatibles y se usan tal cual. El 
 * S3
 * Kafka
 
-Los motores de tabla experimentales `PaimonS3` y `PaimonAzure` pueden habilitarse en determinados servicios de ClickHouse Cloud. Ponte en contacto con Support para confirmar la disponibilidad.
+Los motores de tabla experimentales `PaimonS3` y `PaimonAzure` pueden habilitarse en determinados servicios de ClickHouse Cloud. Ponte en contacto con Soporte para confirmar la disponibilidad.
 
 ### Interfaces {#interfaces}
 
@@ -82,8 +81,9 @@ Al crear un diccionario que lea de una tabla de ClickHouse, incluya en la cláus
 
 Ofrecemos compatibilidad con consultas federadas de ClickHouse para la comunicación entre clústeres en la nube y con clústeres externos autogestionados de ClickHouse. Actualmente, ClickHouse Cloud admite consultas federadas mediante los siguientes motores de integración:
 
+* Motor de tabla [`RemoteSecure`](/es/reference/engines/table-engines/special/remote), para consultar servicios o clústeres remotos de ClickHouse con fragmentos
 * `IcebergS3` y `IcebergAzure`
-* `PaimonS3` y `PaimonAzure` (experimental; contacte con Support para conocer la disponibilidad)
+* `PaimonS3` y `PaimonAzure` (experimental; contacte con Soporte para conocer la disponibilidad)
 * Deltalake
 * Hudi
 * MySQL

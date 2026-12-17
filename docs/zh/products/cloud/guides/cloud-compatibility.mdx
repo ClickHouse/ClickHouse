@@ -53,6 +53,7 @@ ClickHouse Cloud 默认是一项高可用且具备副本能力的服务，构建
 * Null
 * Buffer
 * Memory
+* [RemoteSecure](/zh/reference/engines/table-engines/special/remote)
 * `IcebergS3` 和 `IcebergAzure`
 * Deltalake
 * Hudi
@@ -64,7 +65,7 @@ ClickHouse Cloud 默认是一项高可用且具备副本能力的服务，构建
 * S3
 * Kafka
 
-可在部分 ClickHouse Cloud 服务上启用 Experimental `PaimonS3` 和 `PaimonAzure` 表引擎。请联系 Support 确认可用性。
+可在部分 ClickHouse Cloud 服务上启用 Experimental `PaimonS3` 和 `PaimonAzure` 表引擎。请联系 技术支持 确认可用性。
 
 ### 接口 {#interfaces}
 
@@ -80,8 +81,9 @@ ClickHouse Cloud 支持 HTTPS、原生接口以及 [MySQL wire 协议](/zh/conce
 
 我们支持在云环境中通过联邦 ClickHouse 查询实现跨集群通信，也支持与外部自管理 ClickHouse 集群进行通信。ClickHouse Cloud 目前支持使用以下集成引擎的联邦查询：
 
+* [`RemoteSecure`](/zh/reference/engines/table-engines/special/remote) 表引擎，用于查询远程 ClickHouse 服务或包含分片的集群
 * `IcebergS3` 和 `IcebergAzure`
-* `PaimonS3` 和 `PaimonAzure` (实验性；请联系 Support 了解可用性)
+* `PaimonS3` 和 `PaimonAzure` (实验性；请联系 技术支持 了解可用性)
 * Deltalake
 * Hudi
 * MySQL

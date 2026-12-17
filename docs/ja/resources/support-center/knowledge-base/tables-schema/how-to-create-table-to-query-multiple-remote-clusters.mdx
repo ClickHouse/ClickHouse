@@ -100,7 +100,28 @@ values
 create database db1;
 ```
 
-remoteSecure() を使用してリモートテーブルを作成し、他のクラスターに接続します。
+クラスターCに永続的なリモートテーブルを作成し、他のクラスターに接続します。認証情報は[名前付きコレクション](/ja/concepts/features/configuration/server-config/named-collections)で指定することを推奨します。どちらの方法でも `SHOW CREATE TABLE` ではパスワードがマスキングされますが、名前付きコレクションを使用すると、テーブルのon-diskの `.sql` メタデータファイルにもパスワードが保存されず、パスワードのローテーションも1か所で行えます (既存のテーブルにローテーション後のパスワードが反映されるのは、`DETACH TABLE` / `ATTACH TABLE` の実行後またはサーバーの再起動後です。`ALTER NAMED COLLECTION` だけでは、作成済みのテーブルには反映されません) 。
+
+ClickHouse Cloudをご利用の場合は、先に進む前にサポートに問い合わせて、クラスターCで名前付きコレクションを有効化してください。詳しくは[Cloudの互換性](/ja/products/cloud/guides/cloud-compatibility#named-collections)を参照してください。
+
+```
+CREATE NAMED COLLECTION cluster_a AS
+    host = 'clusterA.us-west-2.aws.clickhouse.cloud',
+    port = 9440,
+    database = 'db1',
+    user = 'default' NOT OVERRIDABLE,
+    password = 'Password123!' NOT OVERRIDABLE;
+
+CREATE NAMED COLLECTION cluster_b AS
+    host = 'clusterB.us-east-2.aws.clickhouse.cloud',
+    port = 9440,
+    database = 'db1',
+    user = 'default' NOT OVERRIDABLE,
+    password = 'Password123!' NOT OVERRIDABLE;
+```
+
+[`RemoteSecure`](/ja/reference/engines/table-engines/special/remote) テーブルエンジンを使用してリモートテーブルを作成します。このエンジンは TLS 経由で接続し、テーブル定義を永続的に保持します。
+
 リモートクラスター A のテーブル定義：
 
 ```
@@ -109,7 +130,8 @@ CREATE TABLE db1.table1_remote1_main
     `id` UInt32,
     `timestamp_column` DateTime,
     `string_column` String
-) AS remoteSecure('clusterA.us-west-2.aws.clickhouse.cloud:9440', 'db1.table1_remote1', 'default', 'Password123!');
+)
+ENGINE = RemoteSecure(cluster_a, table = 'table1_remote1');
 ```
 
 リモートクラスター B のテーブルの定義：
@@ -120,8 +142,11 @@ CREATE TABLE db1.table1_remote2_main
     `id` UInt32,
     `timestamp_column` DateTime,
     `string_column` String
-) AS remoteSecure('clusterB.us-east-2.aws.clickhouse.cloud:9440', 'db1.table1_remote2', 'default', 'Password123!')
+)
+ENGINE = RemoteSecure(cluster_b, table = 'table1_remote2');
 ```
+
+一度限りのアドホッククエリであれば、永続テーブルを作成する代わりに `remoteSecure` テーブル関数を使用できます。例: `remoteSecure('clusterA.us-west-2.aws.clickhouse.cloud:9440', 'db1.table1_remote1', 'default', 'Password123!')`。テーブルを繰り返しクエリする場合は、名前付きコレクションと組み合わせて永続的な `RemoteSecure` エンジンを使用することを推奨します。
 
 結果を集約するために使用するmergeテーブルを作成します：
 
@@ -159,7 +184,51 @@ Query id: 46b6e741-bbd1-47ed-b40e-69ddb6e0c364
 6 rows in set. Elapsed: 0.275 sec. 
 ```
 
-詳しくは：
+## 分片とレプリカの参照 {#referencing-shards-and-replicas}
 
-* [Remote table function](/ja/reference/functions/table-functions/remote)
-* [Merge テーブルエンジン](/ja/reference/engines/table-engines/special/merge)
+上記の例では、各テーブルが単一のホストを参照しています。`RemoteSecure` テーブルは、複数の分片やレプリカにまたがることもできます。アドレス式では、**分片** (異なるデータを保持し、並列に読み取られるサーバー) には `,`、`{a,b,c}`、`{N..M}` を、ある分片の**レプリカ**には `{a|b}` を使用します。たとえば `shard-{01,02}-{a|b}.clickhouse.example.com` は、それぞれ 2 つのレプリカを持つ 2 つの分片を表します。 (デフォルトの `load_balancing` では、各クエリを分片ごとに 1 つのレプリカが処理し、残りはフェイルオーバー用となります。) ルールの詳細については、`remote` テーブル関数の[アドレスパターン](/ja/reference/functions/table-functions/remote#globs-in-addresses)を参照してください。
+
+これは、通常であればサーバー構成の `<remote_servers>` セクションで [`Distributed`](/ja/reference/engines/table-engines/special/distributed) テーブル用に宣言するのと同じトポロジーです。両者は同等であり、設定でクラスターを定義するか、同じレイアウトを名前付きコレクションに記述するかの違いにすぎません：
+
+```xml
+<!-- Distributed: two shards of two replicas, in the server configuration file -->
+<remote_servers>
+    <events>
+        <shard>
+            <replica><host>shard-01-a.clickhouse.example.com</host><port>9440</port><secure>1</secure></replica>
+            <replica><host>shard-01-b.clickhouse.example.com</host><port>9440</port><secure>1</secure></replica>
+        </shard>
+        <shard>
+            <replica><host>shard-02-a.clickhouse.example.com</host><port>9440</port><secure>1</secure></replica>
+            <replica><host>shard-02-b.clickhouse.example.com</host><port>9440</port><secure>1</secure></replica>
+        </shard>
+    </events>
+</remote_servers>
+```
+
+```sql
+-- RemoteSecure: the same two shards of two replicas, in a named collection
+CREATE NAMED COLLECTION events_cluster AS
+    host = 'shard-{01,02}-{a|b}.clickhouse.example.com',
+    port = 9440,
+    database = 'db1',
+    user = 'default' NOT OVERRIDABLE,
+    password = 'Password123!' NOT OVERRIDABLE;
+
+CREATE TABLE db1.events_remote
+(
+    id UInt32,
+    timestamp_column DateTime,
+    string_column String
+)
+ENGINE = RemoteSecure(events_cluster, table = 'events', sharding_key = cityHash64(id));
+```
+
+`Distributed`テーブルでは、クラスターを名前で参照します (`Distributed(events, db1, events, cityHash64(id))`) 。一方、`RemoteSecure` では、同じ分片とレプリカのレイアウトを名前付きコレクションのアドレス 式 内で定義するため、サーバー設定を変更する必要はありません。
+
+詳細については、以下を参照してください。
+
+* [Remote および RemoteSecure テーブルエンジン](/ja/reference/engines/table-engines/special/remote)
+* [Remote テーブル関数](/ja/reference/functions/table-functions/remote)
+* [名前付きコレクション](/ja/concepts/features/configuration/server-config/named-collections)
+* [Mergeテーブルエンジン](/ja/reference/engines/table-engines/special/merge)

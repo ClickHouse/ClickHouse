@@ -492,8 +492,7 @@ host = 'remote_host',
 port = 9000,
 database = 'system',
 user = 'foo',
-password = 'secret',
-secure = 1
+password = 'secret'
 ```
 
 ```xml
@@ -505,13 +504,12 @@ secure = 1
             <database>system</database>
             <user>foo</user>
             <password>secret</password>
-            <secure>1</secure>
         </remote1>
     </named_collections>
 </clickhouse>
 ```
 
-`secure` غير ضروري للاتصال بسبب `remoteSecure`، لكن يمكن استخدامه مع القواميس.
+ترفض الدالتان `remote`/`remoteSecure` والمحركان `Remote`/`RemoteSecure` وجود المفتاح `secure` في المجموعة (`Unexpected key secure in named collection`)؛ لذا لتفعيل TLS استخدم النسخة الآمنة (`remoteSecure` / `RemoteSecure`) بدلاً من ذلك. ولا يقبل المفتاحَ `secure` سوى مصدرِ القاموس من نوع ClickHouse.
 
 ### مثال على استخدام المجموعات المُسمّاة مع الدالتين `remote`/`remoteSecure` {#example-of-using-named-collections-with-the-remoteremotesecure-functions}
 
@@ -533,6 +531,40 @@ SELECT * FROM remote(remote1, database = default, table = test);
 │ 1 │ a │
 └───┴───┘
 ```
+
+### مثال على استخدام المجموعات المسمّاة مع محركَي الجداول `Remote`/`RemoteSecure` {#example-of-using-named-collections-with-the-remoteremotesecure-table-engines}
+
+يُنشئ محركا الجداول [`Remote` و`RemoteSecure`](/ar/reference/engines/table-engines/special/remote) جدولًا دائمًا يعمل على خادم ClickHouse بعيد واحد أو أكثر. خزّن مفاتيح الاتصال وقاعدة البيانات في المجموعة، وحدّد `table` في تعريف المحرك. يجب ألا تحتوي المجموعة على المفتاح `secure`، إذ يرفضه المحركان (`Unexpected key secure in named collection`)؛ لذا، لاستخدام TLS، اختر اسم المحرك `RemoteSecure` بدلًا من ذلك.
+
+```sql
+CREATE NAMED COLLECTION app_remote AS
+    host = '<remote-host>',
+    port = 9440,
+    database = 'analytics',
+    user = 'app_reader' NOT OVERRIDABLE,
+    password = '<remote-password>' NOT OVERRIDABLE;
+
+CREATE TABLE app_events
+ENGINE = RemoteSecure(app_remote, table = 'events');
+```
+
+لتوزيع الجدول على المقاطع والنسخ المتماثلة، اكتب الطوبولوجيا في الحقل `host` (أو `addresses_expr`) ضمن المجموعة، مستخدمًا [أنماط العناوين](/ar/reference/functions/table-functions/remote#globs-in-addresses) الخاصة بدالة الجدول `remote`: `,` و`{a,b,c}` و`{N..M}` لـ**المقاطع** (خوادم تحتوي على بيانات مختلفة وتُقرأ بالتوازي)، و`{a|b}` لـ**النسخ المتماثلة** للمقطع الواحد. أما `sharding_key` الذي يوزّع الصفوف المُدرَجة، فيُمرَّر في تعريف المحرك ولا يُخزَّن في المجموعة. ولا يُضاف مفتاح `port` المفرد إلا إلى العنوان الأخير في القائمة المفصولة بفواصل، لذا استخدم أنماط الأقواس المعقوفة (إذ تُنسخ لاحقة المنفذ إلى كل توسيع) أو اكتب كل `host:port` صراحةً في التعبير.
+
+```sql
+CREATE NAMED COLLECTION events_cluster AS
+    host = 'shard-{01,02}-{a|b}.clickhouse.example.com',
+    port = 9440,
+    database = 'analytics',
+    user = 'app_reader' NOT OVERRIDABLE,
+    password = '<remote-password>' NOT OVERRIDABLE;
+
+CREATE TABLE app_events_sharded
+ENGINE = RemoteSecure(events_cluster, table = 'events', sharding_key = cityHash64(user_id));
+```
+
+يصف `host` أعلاه مقطعين (`shard-01`، `shard-02`) يضم كلٌّ منهما نسختين متماثلتين (`-a`، `-b`): إذ يتوسّع `{01,02}` إلى المقاطع، ويتوسّع `{a|b}` إلى النسخ المتماثلة لكل مقطع.
+
+يمكن استخدام أيٍّ من المجموعتين أيضًا مع [محركَي قاعدة البيانات `Remote` و`RemoteSecure`](/ar/reference/engines/database-engines/remote) بالصيغة `ENGINE = RemoteSecure(app_remote)`، لأن `table` و`sharding_key` موجودان في تعريف محرك الجدول لا في المجموعة (إذ يرفض المحلل النحوي للمجموعات في محرك قاعدة البيانات هذه المفاتيح الخاصة بالجداول).
 
 ### مثال على استخدام المجموعات المسماة مع قاموس مصدره ClickHouse {#example-of-using-named-collections-with-a-dictionary-with-source-clickhouse}
 

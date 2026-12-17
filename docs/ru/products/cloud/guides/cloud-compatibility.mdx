@@ -53,6 +53,7 @@ ClickHouse Cloud по умолчанию — это высокодоступны
 * Null
 * Buffer
 * Memory
+* [RemoteSecure](/ru/reference/engines/table-engines/special/remote)
 * `IcebergS3` и `IcebergAzure`
 * Deltalake
 * Hudi
@@ -64,7 +65,7 @@ ClickHouse Cloud по умолчанию — это высокодоступны
 * S3
 * Kafka
 
-Экспериментальные движки таблиц `PaimonS3` и `PaimonAzure` могут быть включены на некоторых сервисах ClickHouse Cloud. Обратитесь в службу поддержки, чтобы подтвердить доступность.
+Экспериментальные движки таблиц `PaimonS3` и `PaimonAzure` могут быть включены на некоторых сервисах ClickHouse Cloud. Обратитесь в Службу поддержки, чтобы подтвердить доступность.
 
 ### Интерфейсы {#interfaces}
 
@@ -80,8 +81,9 @@ ClickHouse Cloud поддерживает HTTPS, нативные интерфе
 
 Мы поддерживаем федеративные запросы ClickHouse для межкластерного взаимодействия в облаке, а также для взаимодействия с внешними самоуправляемыми кластерами ClickHouse. В настоящее время ClickHouse Cloud поддерживает федеративные запросы с использованием следующих интеграционных движков:
 
+* Движок таблицы [`RemoteSecure`](/ru/reference/engines/table-engines/special/remote) для выполнения запросов к удалённым сервисам ClickHouse или кластерам с шардами
 * `IcebergS3` и `IcebergAzure`
-* `PaimonS3` и `PaimonAzure` (экспериментальные; для получения доступа обратитесь в службу поддержки)
+* `PaimonS3` и `PaimonAzure` (экспериментальные; для получения доступа обратитесь в Службу поддержки)
 * Deltalake
 * Hudi
 * MySQL

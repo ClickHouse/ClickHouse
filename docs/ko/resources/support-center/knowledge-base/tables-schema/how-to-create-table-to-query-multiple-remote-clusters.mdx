@@ -100,7 +100,28 @@ values
 create database db1;
 ```
 
-remoteSecure()를 사용하여 다른 클러스터에 연결하는 원격 테이블을 생성하십시오.
+클러스터 C에서 다른 클러스터에 연결할 영구 원격 테이블을 생성하십시오. 자격 증명은 [명명된 컬렉션](/ko/concepts/features/configuration/server-config/named-collections)으로 제공하는 것을 권장합니다. 어느 방법을 사용하든 `SHOW CREATE TABLE`에서는 비밀번호가 마스킹되지만, 명명된 컬렉션을 사용하면 비밀번호가 테이블의 on-disk `.sql` 메타데이터 파일에도 저장되지 않으며 한 곳에서 비밀번호를 교체할 수 있습니다(기존 테이블은 `DETACH TABLE` / `ATTACH TABLE` 또는 서버 재시작 후에 교체된 비밀번호를 반영합니다. `ALTER NAMED COLLECTION`만으로는 이미 생성된 테이블에 반영되지 않습니다).
+
+ClickHouse Cloud에서는 계속 진행하기 전에 지원팀에 문의하여 클러스터 C에서 명명된 컬렉션을 활성화하십시오. 자세한 내용은 [Cloud 호환성](/ko/products/cloud/guides/cloud-compatibility#named-collections)을 참조하십시오.
+
+```
+CREATE NAMED COLLECTION cluster_a AS
+    host = 'clusterA.us-west-2.aws.clickhouse.cloud',
+    port = 9440,
+    database = 'db1',
+    user = 'default' NOT OVERRIDABLE,
+    password = 'Password123!' NOT OVERRIDABLE;
+
+CREATE NAMED COLLECTION cluster_b AS
+    host = 'clusterB.us-east-2.aws.clickhouse.cloud',
+    port = 9440,
+    database = 'db1',
+    user = 'default' NOT OVERRIDABLE,
+    password = 'Password123!' NOT OVERRIDABLE;
+```
+
+TLS로 연결하며 정의가 영구적으로 유지되는 [`RemoteSecure`](/ko/reference/engines/table-engines/special/remote) 테이블 엔진을 사용하여 원격 테이블을 생성하십시오.
+
 원격 클러스터 A 테이블 정의:
 
 ```
@@ -109,7 +130,8 @@ CREATE TABLE db1.table1_remote1_main
     `id` UInt32,
     `timestamp_column` DateTime,
     `string_column` String
-) AS remoteSecure('clusterA.us-west-2.aws.clickhouse.cloud:9440', 'db1.table1_remote1', 'default', 'Password123!');
+)
+ENGINE = RemoteSecure(cluster_a, table = 'table1_remote1');
 ```
 
 원격 클러스터 B 테이블 정의:
@@ -120,8 +142,11 @@ CREATE TABLE db1.table1_remote2_main
     `id` UInt32,
     `timestamp_column` DateTime,
     `string_column` String
-) AS remoteSecure('clusterB.us-east-2.aws.clickhouse.cloud:9440', 'db1.table1_remote2', 'default', 'Password123!')
+)
+ENGINE = RemoteSecure(cluster_b, table = 'table1_remote2');
 ```
+
+일회성 애드혹 쿼리에는 영구 테이블을 생성하는 대신 `remoteSecure` 테이블 함수를 사용할 수 있습니다. 예를 들면 `remoteSecure('clusterA.us-west-2.aws.clickhouse.cloud:9440', 'db1.table1_remote1', 'default', 'Password123!')`와 같습니다. 테이블을 반복적으로 쿼리한다면 명명된 컬렉션과 함께 영구적인 `RemoteSecure` 엔진을 사용하는 것이 좋습니다.
 
 결과를 수집하는 데 사용할 머지 테이블을 생성합니다:
 
@@ -159,7 +184,51 @@ Query id: 46b6e741-bbd1-47ed-b40e-69ddb6e0c364
 6 rows in set. Elapsed: 0.275 sec. 
 ```
 
-자세한 내용은 다음을 참조하십시오:
+## 세그먼트와 레플리카 참조하기 {#referencing-shards-and-replicas}
 
-* [원격 테이블 함수](/ko/reference/functions/table-functions/remote)
-* [Merge 테이블 엔진](/ko/reference/engines/table-engines/special/merge)
+위 예시에서는 각 테이블이 단일 호스트를 가리킵니다. `RemoteSecure` 테이블은 여러 세그먼트와 레플리카에 걸쳐 구성할 수도 있습니다. 주소 표현식에서 `,`, `{a,b,c}`, `{N..M}`은 **세그먼트**(서로 다른 데이터를 보유하며 병렬로 읽히는 서버)를 나타내고, `{a|b}`는 한 세그먼트의 **레플리카**를 나타냅니다. 따라서 `shard-{01,02}-{a|b}.clickhouse.example.com`은 레플리카 2개씩으로 구성된 세그먼트 2개를 의미합니다. (기본 `load_balancing` 설정에서는 세그먼트마다 레플리카 하나가 각 쿼리를 처리하고, 나머지 레플리카는 장애 조치(failover)에 사용됩니다.) 전체 규칙은 `remote` 테이블 함수의 [주소 패턴](/ko/reference/functions/table-functions/remote#globs-in-addresses)을 참고하십시오.
+
+이는 [`Distributed`](/ko/reference/engines/table-engines/special/distributed) 테이블을 사용할 때 서버 구성의 `<remote_servers>` 섹션에 선언하는 것과 동일한 토폴로지입니다. 구성에 정의한 클러스터와 같은 레이아웃(layout)을 명명된 컬렉션에 기록한 것은 서로 동등합니다.
+
+```xml
+<!-- Distributed: two shards of two replicas, in the server configuration file -->
+<remote_servers>
+    <events>
+        <shard>
+            <replica><host>shard-01-a.clickhouse.example.com</host><port>9440</port><secure>1</secure></replica>
+            <replica><host>shard-01-b.clickhouse.example.com</host><port>9440</port><secure>1</secure></replica>
+        </shard>
+        <shard>
+            <replica><host>shard-02-a.clickhouse.example.com</host><port>9440</port><secure>1</secure></replica>
+            <replica><host>shard-02-b.clickhouse.example.com</host><port>9440</port><secure>1</secure></replica>
+        </shard>
+    </events>
+</remote_servers>
+```
+
+```sql
+-- RemoteSecure: the same two shards of two replicas, in a named collection
+CREATE NAMED COLLECTION events_cluster AS
+    host = 'shard-{01,02}-{a|b}.clickhouse.example.com',
+    port = 9440,
+    database = 'db1',
+    user = 'default' NOT OVERRIDABLE,
+    password = 'Password123!' NOT OVERRIDABLE;
+
+CREATE TABLE db1.events_remote
+(
+    id UInt32,
+    timestamp_column DateTime,
+    string_column String
+)
+ENGINE = RemoteSecure(events_cluster, table = 'events', sharding_key = cityHash64(id));
+```
+
+`Distributed` 테이블에서는 클러스터를 이름으로 참조합니다(`Distributed(events, db1, events, cityHash64(id))`). 반면 `RemoteSecure`에서는 동일한 세그먼트 및 레플리카 레이아웃(layout)이 명명된 컬렉션의 주소 표현식에 정의되므로 서버 구성을 변경할 필요가 없습니다.
+
+자세한 내용은 다음을 참고하십시오.
+
+* [Remote 및 RemoteSecure 테이블 엔진](/ko/reference/engines/table-engines/special/remote)
+* [Remote 테이블 함수](/ko/reference/functions/table-functions/remote)
+* [이름이 지정된 컬렉션](/ko/concepts/features/configuration/server-config/named-collections)
+* [Merge 테이블 엔진(Merge table engine)](/ko/reference/engines/table-engines/special/merge)

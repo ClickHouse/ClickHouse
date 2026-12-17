@@ -53,6 +53,7 @@ Os motores de tabela a seguir também têm suporte e são usados exatamente como
 * Null
 * Buffer
 * Memory
+* [RemoteSecure](/pt-BR/reference/engines/table-engines/special/remote)
 * `IcebergS3` e `IcebergAzure`
 * Deltalake
 * Hudi
@@ -80,6 +81,7 @@ Ao criar um dicionário que lê dados de uma tabela do ClickHouse, inclua o nome
 
 Oferecemos suporte a consultas federadas do ClickHouse para comunicação entre clusters na nuvem e com clusters ClickHouse autogerenciados externos. No momento, o ClickHouse Cloud oferece suporte a consultas federadas com os seguintes motores de integração:
 
+* Motor de tabela [`RemoteSecure`](/pt-BR/reference/engines/table-engines/special/remote), para consultar serviços ClickHouse ou clusters remotos com shards
 * `IcebergS3` e `IcebergAzure`
 * `PaimonS3` e `PaimonAzure` (experimental; entre em contato com o Suporte para verificar a disponibilidade)
 * Deltalake

@@ -415,6 +415,7 @@
                 "zh/reference/engines/table-engines/special/merge",
                 "zh/reference/engines/table-engines/special/null",
                 "zh/reference/engines/table-engines/special/query-runner",
+                "zh/reference/engines/table-engines/special/remote",
                 "zh/reference/engines/table-engines/special/set",
                 "zh/reference/engines/table-engines/special/url",
                 "zh/reference/engines/table-engines/special/view"

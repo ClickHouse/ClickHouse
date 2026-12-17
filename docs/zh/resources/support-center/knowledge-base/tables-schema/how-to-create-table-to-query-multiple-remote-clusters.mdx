@@ -100,7 +100,28 @@ values
 create database db1;
 ```
 
-使用 remoteSecure() 创建远程表以连接到其他集群。
+在集群 C 上创建持久化的远程表，以连接到其他集群。推荐通过[命名集合](/zh/concepts/features/configuration/server-config/named-collections)提供凭证：无论采用哪种方式，密码在 `SHOW CREATE TABLE` 中都会被脱敏，但命名集合还能确保密码不会写入表在磁盘上的 `.sql` 元数据文件，并支持在同一处集中轮换密码 (现有表需在执行 `DETACH TABLE` / `ATTACH TABLE` 或重启服务器后才会使用轮换后的密码；仅执行 `ALTER NAMED COLLECTION` 不会对已创建的表生效) 。
+
+如果使用 ClickHouse Cloud，请在继续操作前联系技术支持，为集群 C 启用命名集合；参见 [Cloud 兼容性](/zh/products/cloud/guides/cloud-compatibility#named-collections)。
+
+```
+CREATE NAMED COLLECTION cluster_a AS
+    host = 'clusterA.us-west-2.aws.clickhouse.cloud',
+    port = 9440,
+    database = 'db1',
+    user = 'default' NOT OVERRIDABLE,
+    password = 'Password123!' NOT OVERRIDABLE;
+
+CREATE NAMED COLLECTION cluster_b AS
+    host = 'clusterB.us-east-2.aws.clickhouse.cloud',
+    port = 9440,
+    database = 'db1',
+    user = 'default' NOT OVERRIDABLE,
+    password = 'Password123!' NOT OVERRIDABLE;
+```
+
+使用 [`RemoteSecure`](/zh/reference/engines/table-engines/special/remote) 表引擎创建远程表。该引擎通过 TLS 连接，且表定义会持久化保留。
+
 远程集群 A 的表定义：
 
 ```
@@ -109,7 +130,8 @@ CREATE TABLE db1.table1_remote1_main
     `id` UInt32,
     `timestamp_column` DateTime,
     `string_column` String
-) AS remoteSecure('clusterA.us-west-2.aws.clickhouse.cloud:9440', 'db1.table1_remote1', 'default', 'Password123!');
+)
+ENGINE = RemoteSecure(cluster_a, table = 'table1_remote1');
 ```
 
 远程集群 B 表的定义：
@@ -120,8 +142,11 @@ CREATE TABLE db1.table1_remote2_main
     `id` UInt32,
     `timestamp_column` DateTime,
     `string_column` String
-) AS remoteSecure('clusterB.us-east-2.aws.clickhouse.cloud:9440', 'db1.table1_remote2', 'default', 'Password123!')
+)
+ENGINE = RemoteSecure(cluster_b, table = 'table1_remote2');
 ```
+
+对于一次性的临时查询，可以使用 `remoteSecure` 表函数，而无需创建持久化表，例如 `remoteSecure('clusterA.us-west-2.aws.clickhouse.cloud:9440', 'db1.table1_remote1', 'default', 'Password123!')`。如果需要反复查询该表，建议使用结合命名集合的持久化 `RemoteSecure` 引擎。
 
 创建用于汇总结果的 Merge 表：
 
@@ -159,7 +184,51 @@ Query id: 46b6e741-bbd1-47ed-b40e-69ddb6e0c364
 6 rows in set. Elapsed: 0.275 sec. 
 ```
 
+## 引用分片和副本 {#referencing-shards-and-replicas}
+
+上面的示例都将每个表指向单个主机。`RemoteSecure` 表也可以跨多个分片和副本：地址表达式使用 `,`、`{a,b,c}` 和 `{N..M}` 表示**分片** (保存不同数据、并行读取的服务器) ，使用 `{a|b}` 表示某个分片的**副本**。因此，`shard-{01,02}-{a|b}.clickhouse.example.com` 表示两个分片，每个分片各有两个副本。 (在默认的 `load_balancing` 设置下，每个查询由每个分片中的一个副本处理，其余副本用于故障转移。) 完整规则请参阅 `remote` 表函数的[地址模式](/zh/reference/functions/table-functions/remote#globs-in-addresses)。
+
+这与在服务器配置的 `<remote_servers>` 节中为 [`Distributed`](/zh/reference/engines/table-engines/special/distributed) 表声明的拓扑相同。两者是等价的：前者是在配置中定义的集群，后者则是将相同的拓扑结构写入命名集合：
+
+```xml
+<!-- Distributed: two shards of two replicas, in the server configuration file -->
+<remote_servers>
+    <events>
+        <shard>
+            <replica><host>shard-01-a.clickhouse.example.com</host><port>9440</port><secure>1</secure></replica>
+            <replica><host>shard-01-b.clickhouse.example.com</host><port>9440</port><secure>1</secure></replica>
+        </shard>
+        <shard>
+            <replica><host>shard-02-a.clickhouse.example.com</host><port>9440</port><secure>1</secure></replica>
+            <replica><host>shard-02-b.clickhouse.example.com</host><port>9440</port><secure>1</secure></replica>
+        </shard>
+    </events>
+</remote_servers>
+```
+
+```sql
+-- RemoteSecure: the same two shards of two replicas, in a named collection
+CREATE NAMED COLLECTION events_cluster AS
+    host = 'shard-{01,02}-{a|b}.clickhouse.example.com',
+    port = 9440,
+    database = 'db1',
+    user = 'default' NOT OVERRIDABLE,
+    password = 'Password123!' NOT OVERRIDABLE;
+
+CREATE TABLE db1.events_remote
+(
+    id UInt32,
+    timestamp_column DateTime,
+    string_column String
+)
+ENGINE = RemoteSecure(events_cluster, table = 'events', sharding_key = cityHash64(id));
+```
+
+使用 `Distributed` 表时，需要通过名称引用集群 (`Distributed(events, db1, events, cityHash64(id))`) ；而使用 `RemoteSecure` 时，同样的分片与副本布局直接定义在命名集合的地址表达式中，因此无需修改服务器配置。
+
 更多信息：
 
-* [remote 表函数](/zh/reference/functions/table-functions/remote)
+* [Remote 和 RemoteSecure 表引擎](/zh/reference/engines/table-engines/special/remote)
+* [Remote 表函数](/zh/reference/functions/table-functions/remote)
+* [命名集合](/zh/concepts/features/configuration/server-config/named-collections)
 * [Merge 表引擎](/zh/reference/engines/table-engines/special/merge)

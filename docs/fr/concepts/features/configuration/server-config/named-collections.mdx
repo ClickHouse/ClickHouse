@@ -484,7 +484,7 @@ SELECT dictGet('dict', 'b', 2);
 
 Pour la description des paramètres, consultez [remote](/fr/reference/functions/table-functions/remote#parameters).
 
-Exemple de configuration :
+Exemple de configuration :
 
 ```sql
 CREATE NAMED COLLECTION remote1 AS
@@ -492,8 +492,7 @@ host = 'remote_host',
 port = 9000,
 database = 'system',
 user = 'foo',
-password = 'secret',
-secure = 1
+password = 'secret'
 ```
 
 ```xml
@@ -505,13 +504,12 @@ secure = 1
             <database>system</database>
             <user>foo</user>
             <password>secret</password>
-            <secure>1</secure>
         </remote1>
     </named_collections>
 </clickhouse>
 ```
 
-`secure` n&#39;est pas nécessaire pour la connexion grâce à `remoteSecure`, mais peut être utilisé pour les dictionnaires.
+Les fonctions `remote`/`remoteSecure` et les moteurs `Remote`/`RemoteSecure` rejettent une clé `secure` dans la collection (`Unexpected key secure in named collection`) ; pour activer TLS, utilisez plutôt la variante sécurisée (`remoteSecure` / `RemoteSecure`). Seule la source de dictionnaire ClickHouse accepte une clé `secure`.
 
 ### Exemple d’utilisation des collections nommées avec les fonctions `remote`/`remoteSecure` {#example-of-using-named-collections-with-the-remoteremotesecure-functions}
 
@@ -533,6 +531,40 @@ SELECT * FROM remote(remote1, database = default, table = test);
 │ 1 │ a │
 └───┴───┘
 ```
+
+### Exemple d&#39;utilisation des collections nommées avec les table engines `Remote`/`RemoteSecure` {#example-of-using-named-collections-with-the-remoteremotesecure-table-engines}
+
+Les table engines [`Remote` et `RemoteSecure`](/fr/reference/engines/table-engines/special/remote) créent une table persistante s&#39;appuyant sur un ou plusieurs serveurs ClickHouse distants. Stockez les clés de connexion et de base de données dans la collection, et indiquez `table` dans la définition du moteur. La collection ne doit pas contenir de clé `secure`, car les moteurs la rejettent (`Unexpected key secure in named collection`) : pour activer TLS, utilisez plutôt le nom de moteur `RemoteSecure`.
+
+```sql
+CREATE NAMED COLLECTION app_remote AS
+    host = '<remote-host>',
+    port = 9440,
+    database = 'analytics',
+    user = 'app_reader' NOT OVERRIDABLE,
+    password = '<remote-password>' NOT OVERRIDABLE;
+
+CREATE TABLE app_events
+ENGINE = RemoteSecure(app_remote, table = 'events');
+```
+
+Pour répartir la table entre partitionnés et répliques, indiquez la topologie dans le champ `host` (ou `addresses_expr`) de la collection à l&#39;aide des [motifs d&#39;adresse](/fr/reference/functions/table-functions/remote#globs-in-addresses) de la fonction de table `remote` : `,`, `{a,b,c}` et `{N..M}` pour les **partitionnés** (serveurs contenant des données différentes, lues en parallèle), `{a|b}` pour les **répliques** d&#39;un partitionné. La `sharding_key`, qui répartit les lignes insérées, est transmise dans la définition du moteur et n&#39;est pas stockée dans la collection. Une clé `port` unique n&#39;est ajoutée qu&#39;à la dernière adresse d&#39;une liste séparée par des virgules : utilisez donc des motifs entre accolades (le suffixe de port est alors copié dans chaque expansion) ou écrivez chaque `host:port` dans l&#39;expression.
+
+```sql
+CREATE NAMED COLLECTION events_cluster AS
+    host = 'shard-{01,02}-{a|b}.clickhouse.example.com',
+    port = 9440,
+    database = 'analytics',
+    user = 'app_reader' NOT OVERRIDABLE,
+    password = '<remote-password>' NOT OVERRIDABLE;
+
+CREATE TABLE app_events_sharded
+ENGINE = RemoteSecure(events_cluster, table = 'events', sharding_key = cityHash64(user_id));
+```
+
+Le `host` ci-dessus décrit deux partitionnés (`shard-01`, `shard-02`) comportant chacun deux répliques (`-a`, `-b`) : `{01,02}` se développe en partitionnés et `{a|b}` en répliques de chaque partitionné.
+
+Chacune des deux collections peut être partagée avec les [moteurs de base de données `Remote` et `RemoteSecure`](/fr/reference/engines/database-engines/remote) sous la forme `ENGINE = RemoteSecure(app_remote)`, car `table` et `sharding_key` sont définis dans la définition du table engine et non dans la collection (le parseur de collection du moteur de base de données rejette ces clés propres aux tables).
 
 ### Exemple d’utilisation de collections nommées avec un dictionnaire dont la source est ClickHouse {#example-of-using-named-collections-with-a-dictionary-with-source-clickhouse}
 

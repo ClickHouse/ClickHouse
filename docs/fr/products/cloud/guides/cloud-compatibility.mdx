@@ -28,9 +28,9 @@ Ces avantages découlent des choix architecturaux à la base de ClickHouse Cloud
 
 ClickHouse Cloud donne accès à un ensemble sélectionné de fonctionnalités de la version open source de ClickHouse. Les tableaux ci-dessous décrivent certaines fonctionnalités actuellement désactivées dans ClickHouse Cloud.
 
-### Moteurs de base de données et moteurs de table {#database-and-table-engines}
+### Moteurs de base de données et table engines {#database-and-table-engines}
 
-ClickHouse Cloud est, par défaut, un service à haute disponibilité et répliqué, basé sur la famille de moteurs de table [SharedMergeTree](/fr/products/cloud/features/infrastructure/shared-merge-tree). Lorsque vous créez une table avec un moteur standard de la famille MergeTree, Cloud le remplace automatiquement par le moteur `Shared*` correspondant. Vous n’avez pas à ajouter vous-même le préfixe `Shared` ou `Replicated`.
+ClickHouse Cloud est, par défaut, un service à haute disponibilité et répliqué, basé sur la famille de table engines [SharedMergeTree](/fr/products/cloud/features/infrastructure/shared-merge-tree). Lorsque vous créez une table avec un moteur standard de la famille MergeTree, Cloud le remplace automatiquement par le moteur `Shared*` correspondant. Vous n’avez pas à ajouter vous-même le préfixe `Shared` ou `Replicated`.
 
 | Vous indiquez                  | Cloud utilise                        |
 | ------------------------------ | ------------------------------------ |
@@ -44,7 +44,7 @@ ClickHouse Cloud est, par défaut, un service à haute disponibilité et répliq
 
 Les moteurs `Replicated*` sont convertis en leurs équivalents `Shared*`. Cette substitution est visible dans `SHOW CREATE TABLE`, qui affiche le moteur `Shared*` même si votre instruction spécifiait la variante non préfixée.
 
-Les moteurs de table suivants sont également pris en charge et utilisés tels quels. Le moteur de table `MySQL` pris en charge est distinct du moteur de base de données `MySQL` non pris en charge :
+Les table engines suivants sont également pris en charge et utilisés tels quels. Le table engine `MySQL` pris en charge est distinct du moteur de base de données `MySQL` non pris en charge :
 
 * URL
 * View
@@ -53,6 +53,7 @@ Les moteurs de table suivants sont également pris en charge et utilisés tels q
 * Null
 * Buffer
 * Memory
+* [RemoteSecure](/fr/reference/engines/table-engines/special/remote)
 * `IcebergS3` et `IcebergAzure`
 * Deltalake
 * Hudi
@@ -64,7 +65,7 @@ Les moteurs de table suivants sont également pris en charge et utilisés tels q
 * S3
 * Kafka
 
-Les moteurs de table expérimentaux `PaimonS3` et `PaimonAzure` peuvent être activés sur certains services ClickHouse Cloud. Contactez le Support pour confirmer leur disponibilité.
+Les table engines expérimentaux `PaimonS3` et `PaimonAzure` peuvent être activés sur certains services ClickHouse Cloud. Contactez l’Assistance pour confirmer leur disponibilité.
 
 ### Interfaces {#interfaces}
 
@@ -78,10 +79,11 @@ Lorsque vous créez un dictionnaire qui lit les données d’une table ClickHous
 
 ### Requêtes fédérées {#federated-queries}
 
-Nous prenons en charge les requêtes fédérées ClickHouse pour la communication entre clusters dans le cloud, ainsi que pour la communication avec des clusters ClickHouse externes autogérés. ClickHouse Cloud prend actuellement en charge les requêtes fédérées à l’aide des moteurs d’intégration suivants :
+Nous prenons en charge les requêtes fédérées ClickHouse pour la communication entre clusters dans le cloud, ainsi que pour la communication avec des clusters ClickHouse externes autogérés. ClickHouse Cloud prend actuellement en charge les requêtes fédérées à l’aide des moteurs d’intégration suivants :
 
+* Le table engine [`RemoteSecure`](/fr/reference/engines/table-engines/special/remote), pour interroger des services ClickHouse ou des clusters partitionnés distants
 * `IcebergS3` et `IcebergAzure`
-* `PaimonS3` et `PaimonAzure` (expérimental ; contactez le Support pour connaître la disponibilité)
+* `PaimonS3` et `PaimonAzure` (expérimental ; contactez l’Assistance pour connaître la disponibilité)
 * Deltalake
 * Hudi
 * MySQL
@@ -91,7 +93,7 @@ Nous prenons en charge les requêtes fédérées ClickHouse pour la communicatio
 * PostgreSQL
 * S3
 
-Les requêtes fédérées avec certains moteurs de base de données et moteurs de table externes, comme SQLite, ODBC, JDBC, Redis, HDFS et Hive, ne sont pas encore prises en charge.
+Les requêtes fédérées avec certains moteurs de base de données et table engines externes, comme SQLite, ODBC, JDBC, Redis, HDFS et Hive, ne sont pas encore prises en charge.
 
 ### Fonctions définies par l’utilisateur {#user-defined-functions}
 
