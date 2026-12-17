@@ -22,3 +22,7 @@ DESCRIBE TABLE format(Protobuf, '') SETTINGS input_format_protobuf_skip_fields_w
 SELECT value FROM format(ProtobufSingle, '\x08\x80\x80\xfe\xff\xff\xff\xff\xff\xff\x01') SETTINGS format_schema = 'syntax = "proto2"; message Message { enum E { zero = 0; minimum = -32768; } optional E value = 1; }';
 -- The same schema without the field (only field 2 is set) gives the default, so the line above reads the payload.
 SELECT value FROM format(ProtobufSingle, '\x10\x00') SETTINGS format_schema = 'syntax = "proto2"; message Message { enum E { zero = 0; minimum = -32768; } optional E value = 1; }';
+-- Aliases (allow_alias) keep the first declared name of each number.
+DESCRIBE TABLE format(Protobuf, '') SETTINGS format_schema = 'syntax = "proto2"; message Message { enum E { option allow_alias = true; zero = 0; also_zero = 0; minimum = -32768; } optional E value = 1; }';
+SELECT x FROM format(ProtobufSingle, '\x10\x2a') SETTINGS input_format_protobuf_skip_fields_with_unsupported_types_in_schema_inference = 1, format_schema = 'syntax = "proto3"; message Message { enum E { option allow_alias = true; ZERO = 0; MINIMUM = -32768; LEGACY_MINIMUM = -32768; } E value = 1; int32 x = 2; }';
+SELECT value, x FROM format(ProtobufSingle, '\x08\x80\x80\xfe\xff\xff\xff\xff\xff\xff\x01\x10\x2a') SETTINGS format_schema = 'syntax = "proto3"; message Message { enum E { option allow_alias = true; ZERO = 0; MINIMUM = -32768; LEGACY_MINIMUM = -32768; } E value = 1; int32 x = 2; }';

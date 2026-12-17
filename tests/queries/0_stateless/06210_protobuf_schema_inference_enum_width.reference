@@ -7,3 +7,6 @@ value	Enum16(\'minimum\' = -32768)
 x	Int32
 minimum
 zero
+value	Enum16(\'minimum\' = -32768, \'zero\' = 0)
+42
+MINIMUM	42

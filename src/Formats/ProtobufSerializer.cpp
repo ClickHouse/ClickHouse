@@ -4559,6 +4559,9 @@ namespace
         for (int i = 0; i != enum_descriptor->value_count(); ++i)
         {
             const auto * enum_value_descriptor = enum_descriptor->value(i);
+            /// With `allow_alias` several names share a number: keep the first one, as `FindValueByNumber` does.
+            if (enum_descriptor->FindValueByNumber(enum_value_descriptor->number()) != enum_value_descriptor)
+                continue;
             values.emplace_back(enum_value_descriptor->name(), enum_value_descriptor->number());
         }
         return make_intrusive<DataTypeEnum<Type>>(std::move(values));
