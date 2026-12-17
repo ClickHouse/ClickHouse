@@ -123,16 +123,17 @@ static String describeProjectionRejections(const UnorderedMapWithMemoryTracking<
     return fmt::format("{}", fmt::join(formatted_reasons, "; "));
 }
 
-void optimizeTreeFirstPass(
+bool optimizeTreeFirstPass(
     const QueryPlanOptimizationSettings & optimization_settings,
     QueryPlan::Node & root,
     QueryPlan::Nodes & nodes,
-    const QueryPlan & query_plan)
+    const QueryPlan & query_plan,
+    size_t applied_optimizations)
 {
     lowerArrayJoinFunctions(root, nodes, makeExtraSettings(optimization_settings, query_plan));
 
     if (!optimization_settings.optimize_plan)
-        return;
+        return false;
 
     struct Frame
     {
@@ -147,15 +148,25 @@ void optimizeTreeFirstPass(
     };
 
     const size_t max_optimizations_to_apply = optimization_settings.max_optimizations_to_apply;
-    size_t total_applied_optimizations = 0;
+    size_t total_applied_optimizations = applied_optimizations;
 
 
     const Optimization::ExtraSettings extra_settings = makeExtraSettings(optimization_settings, query_plan);
 
+    /// Whether `stop_at_optimizations_limit` stopped it at the limit.
+    bool stopped_at_limit = false;
+
     /// Whether the limit of optimizations is reached, checked before each optimization. EXPLAIN stops there and shows
-    /// the plan as it is; a query throws.
+    /// the plan as it is; a query throws. It is reached only after one more optimization, as the next try may change nothing
+    /// and a query may need exactly the limit. With `stop_at_optimizations_limit`, EXPLAIN stops before that one.
     const auto limit_reached = [&]() -> bool
     {
+        if (optimization_settings.stop_at_optimizations_limit)
+        {
+            stopped_at_limit = total_applied_optimizations >= max_optimizations_to_apply;
+            return stopped_at_limit;
+        }
+
         if (!max_optimizations_to_apply || max_optimizations_to_apply >= total_applied_optimizations)
             return false;
 
@@ -262,27 +273,28 @@ void optimizeTreeFirstPass(
     };
 
     if (!apply_local_optimizations(/*remove_unused_columns_locally=*/false))
-        return;
+        return stopped_at_limit;
 
     /// a pass over the whole plan, so the local optimizations run again after it
     if (optimization_settings.remove_unused_subcolumns && !limit_reached() && removeUnusedSubcolumns(root))
     {
         ++total_applied_optimizations;
         if (!apply_local_optimizations(/*remove_unused_columns_locally=*/false))
-            return;
+            return stopped_at_limit;
     }
 
     if (!optimization_settings.remove_unused_columns)
-        return;
+        return stopped_at_limit;
 
     /// Removing unused columns looks at the whole plan at once, so it runs after the local optimizations. Fewer columns
     /// can let more of them apply, so they run again, and the local mode of removing unused columns with them: a change
     /// of a step can leave columns below it unread. It counts as one optimization, under the same limit.
     if (limit_reached() || !removeUnusedColumns(root, RemoveUnusedColumnsMode::Global))
-        return;
+        return stopped_at_limit;
 
     ++total_applied_optimizations;
     apply_local_optimizations(/*remove_unused_columns_locally=*/true);
+    return stopped_at_limit;
 }
 
 void tryMakeDistributedJoin(QueryPlan::Node & node, QueryPlan::Nodes & nodes, const QueryPlanOptimizationSettings & optimization_settings);

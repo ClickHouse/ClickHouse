@@ -1,0 +1,40 @@
+-- 0 shows the same plan as optimize = 0
+1
+-- 1 merges one pair of expressions
+Expression (Project names)
+  Expression (Projection)
+    Filter (WHERE)
+      Expression (Change column names to column identifiers)
+        Expression (Project names)
+          Expression (Projection)
+            Aggregating
+              Expression ((Before GROUP BY + Change column names to column identifiers))
+                ReadFromSystemNumbers
+-- more than needed shows the fully optimized plan
+1
+-- the join needs 5: at 5 it stays logical, at 6 the later passes make it physical
+1
+1
+-- the removal of redundant sortings counts as one optimization
+1	0	1
+1
+-- the setting alone keeps the later passes, which make the join physical
+0
+-- the option overrides the setting
+1
+-- at the limit, the sets of IN are not built yet
+1
+0
+-- the option does not reach the plans optimized with the settings of the context
+1	1
+2	1
+3	1
+4	1
+5	1
+1	1
+2	1
+3	1
+4	1
+5	1
+-- other options are allowed
+1

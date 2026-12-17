@@ -469,6 +469,7 @@ QueryPlanOptimizationSettings::QueryPlanOptimizationSettings(
     /// These settings comes from EXPLAIN settings not query settings and outside of the scope of this class
     keep_logical_steps = false;
     is_explain = false;
+    stop_at_optimizations_limit = false;
 
     max_entries_for_hash_table_stats = max_entries_for_hash_table_stats_;
     max_size_to_preallocate_for_joins = from[Setting::max_size_to_preallocate_for_joins];

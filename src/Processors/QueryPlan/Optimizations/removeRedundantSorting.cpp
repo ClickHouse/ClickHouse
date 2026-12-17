@@ -38,8 +38,12 @@ class RemoveRedundantSorting : public QueryPlanVisitor<RemoveRedundantSorting>
     /// as soon as all children for the node on top of stack are traversed, the node is removed from stack
     VectorWithMemoryTracking<QueryPlan::Node *> nodes_affect_order;
 
+    bool removed_any_sorting = false;
+
 public:
     explicit RemoveRedundantSorting(QueryPlan::Node * root_) : QueryPlanVisitor<RemoveRedundantSorting>(root_) { }
+
+    bool removedAnySorting() const { return removed_any_sorting; }
 
     bool visitTopDownImpl(QueryPlan::Node * current_node, QueryPlan::Node * parent_node)
     {
@@ -51,6 +55,8 @@ public:
         {
             if (tryRemoveSorting(current_node, parent_node))
             {
+                removed_any_sorting = true;
+
                 auto & frame = stack.back();
                 /// mark removed node as visited
                 frame.next_child = frame.node->children.size();
@@ -282,9 +288,11 @@ private:
     }
 };
 
-void tryRemoveRedundantSorting(QueryPlan::Node * root)
+bool tryRemoveRedundantSorting(QueryPlan::Node * root)
 {
-    RemoveRedundantSorting(root).visit();
+    RemoveRedundantSorting visitor(root);
+    visitor.visit();
+    return visitor.removedAnySorting();
 }
 
 }

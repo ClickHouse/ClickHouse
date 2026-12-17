@@ -356,6 +356,10 @@ struct QueryPlanOptimizationSettings
 
     bool is_explain;
 
+    /// `EXPLAIN PLAN optimizations = N`: apply exactly `max_optimizations_to_apply` optimizations and nothing after them.
+    /// Such a plan can't be executed.
+    bool stop_at_optimizations_limit;
+
     /// Assigns a unique id to each join cluster during reordering so EXPLAIN ANALYZE scopes actual cost
     /// per cluster like the optimizer scopes the estimated cost
     mutable UInt64 join_reorder_next_cluster_id = 0;

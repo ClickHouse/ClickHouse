@@ -1075,13 +1075,22 @@ void QueryPlan::optimize(const QueryPlanOptimizationSettings & optimization_sett
     if (effective_settings.make_distributed_plan)
         disableProjectionsForDistributedPlan(effective_settings);
 
+    size_t applied_optimizations = 0;
+
     /// optimization need to be applied before "mergeExpressions" optimization
     /// it removes redundant sorting steps, but keep underlying expressions,
     /// so "mergeExpressions" optimization handles them afterwards
-    if (effective_settings.remove_redundant_sorting)
-        QueryPlanOptimizations::tryRemoveRedundantSorting(root);
+    /// It counts as one optimization towards `max_optimizations_to_apply`, always within the limit as the first one.
+    if (effective_settings.remove_redundant_sorting && QueryPlanOptimizations::tryRemoveRedundantSorting(root))
+        ++applied_optimizations;
 
-    QueryPlanOptimizations::optimizeTreeFirstPass(effective_settings, *root, nodes, *this);
+    const bool stopped_at_limit
+        = QueryPlanOptimizations::optimizeTreeFirstPass(effective_settings, *root, nodes, *this, applied_optimizations);
+
+    /// `EXPLAIN PLAN optimizations = N` shows the plan after exactly N optimizations, which the passes below would change.
+    if (stopped_at_limit)
+        return;
+
     QueryPlanOptimizations::optimizeTreeSecondPass(effective_settings, *root, nodes, *this);
 
     /// Defer set/CTE expansion: a distributed plan builds the sets on the initiator and ships

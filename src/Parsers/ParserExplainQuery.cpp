@@ -383,6 +383,7 @@ Dump query plan steps.
 Settings:
 
 - `optimize` — Controls whether query plan optimizations are applied before displaying the plan. Default: 1.
+- `optimizations` — Applies only the first N query plan optimizations and displays the plan as they left it, without the later passes of the plan optimization, so the plan may contain steps that can't be executed, such as `JoinLogical`. `0` displays the same plan as `optimize = 0`. Overrides the setting [query_plan_max_optimizations_to_apply](/reference/settings/session-settings/query-plan#query_plan_max_optimizations_to_apply). Requires `optimize = 1`. Not supported together with `fragments`, `tree` or `distributed`. Default: not set, all optimizations are applied.
 - `header` — Prints output header for step. Default: 0.
 - `description` — Prints step description. Default: 1.
 - `indexes` — Shows used indexes, the number of filtered parts and the number of filtered granules for every index applied. Default: 0. Supported for [MergeTree](/reference/engines/table-engines/mergetree-family/mergetree) tables. Starting from ClickHouse >= v25.9, this statement only shows reasonable output when used with `SETTINGS use_query_condition_cache = 0, use_skip_indexes_on_data_read = 0`.
