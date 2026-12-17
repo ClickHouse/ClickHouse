@@ -8,9 +8,9 @@
 #include <Core/Block.h>
 #include <Core/Names.h>
 #include <Columns/IColumn.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Storages/MergeTree/MergeTreeDataPartChecksum.h>
 
-#include <functional>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -58,10 +58,6 @@ public:
     /// before the caller records `checksums.txt`, like every other part file.
     /// Empty input records nothing and produces no `.sst` (returns 0).
 
-    /// Given the part offsets of a key the input repeats, leaves the rows that keep an entry, possibly none. Without it,
-    /// a repeated key throws CORRUPTED_DATA, as does a key left with more than one row.
-    using ResolveRepeatedKey = std::function<void(std::vector<UInt32> & part_offsets)>;
-
     /// Dense-index entry point. Empty `uk_names` → 0. Otherwise
     /// dispatches to `writeFromBlock` when the block is already sorted by UK
     /// (UK is a non-Nullable ascending prefix of ORDER BY), else
@@ -76,10 +72,33 @@ public:
         UInt64 max_encoded_size,
         MergeTreeDataPartChecksums & out_checksums,
         bool fsync,
-        ContextPtr context,
-        const ResolveRepeatedKey & resolve_repeated_key = {});
+        ContextPtr context);
 
-    /// INSERT-path wrapper: validates storage type, then delegates to `write`.
+    /// The encoded unique keys in ascending order, with the part offset of each.
+    struct SortedKeys
+    {
+        VectorWithMemoryTracking<String> encoded;
+        std::vector<UInt32> part_offsets;
+    };
+
+    /// `write` in two steps, so that a caller can drop rows of a repeated key in between: `sortKeys` encodes and
+    /// orders the keys, `writeSortedKeys` adds one entry per key and throws CORRUPTED_DATA on a repeated one.
+    static SortedKeys sortKeys(
+        const Block & block,
+        const Names & uk_names,
+        const Names & sort_names,
+        const std::vector<bool> & sort_reverse_flags,
+        const IColumn::Permutation * permutation,
+        UInt64 max_encoded_size);
+
+    static UInt64 writeSortedKeys(
+        IDataPartStorage & part_storage,
+        const SortedKeys & keys,
+        MergeTreeDataPartChecksums & out_checksums,
+        bool fsync,
+        ContextPtr context);
+
+    /// INSERT-path wrapper: validates storage type, then writes as `write` does.
     /// The caller (`MergeTreeDataWriter`) must check `hasUniqueKey()` before calling.
     /// A key the block repeats keeps one row by `action`; the part offsets of the others go to `shadowed_rows`.
     static UInt64 writeDenseIndexOnInsert(
@@ -105,8 +124,7 @@ public:
         size_t max_encoded_size,
         MergeTreeDataPartChecksums & out_checksums,
         bool fsync,
-        ContextPtr context,
-        const ResolveRepeatedKey & resolve_repeated_key = {});
+        ContextPtr context);
 
     /// Non-prefix UK path: sort source rows by UK columns via
     /// `stableGetPermutation`, batch-encode in UK order via
@@ -120,8 +138,7 @@ public:
         size_t max_encoded_size,
         MergeTreeDataPartChecksums & out_checksums,
         bool fsync,
-        ContextPtr context,
-        const ResolveRepeatedKey & resolve_repeated_key = {});
+        ContextPtr context);
 
     /// Streaming shape of the same contract: `addEncoded` rows, then `finish`.
     /// Dropping the writer without `finish` (error path) cancels the

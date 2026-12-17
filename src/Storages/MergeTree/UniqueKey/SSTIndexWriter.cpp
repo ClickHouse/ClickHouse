@@ -41,6 +41,8 @@ namespace ProfileEvents
 #include <algorithm>
 #include <cstring>
 #include <limits>
+#include <numeric>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -275,47 +277,6 @@ struct SSTIndexWriter::Impl
 #endif
 
 
-#if USE_ROCKSDB
-namespace
-{
-
-/// Feed the ascending `encoded` keys to `writer`, entry `i` being part offset `part_offset(i)`. The part offsets of a
-/// run of equal keys go to `resolve_repeated_key` first.
-template <typename PartOffset>
-void addEntries(
-    SSTIndexWriter & writer,
-    const VectorWithMemoryTracking<String> & encoded,
-    const SSTIndexWriter::ResolveRepeatedKey & resolve_repeated_key,
-    PartOffset part_offset)
-{
-    std::vector<UInt32> part_offsets;
-    for (size_t begin = 0; begin < encoded.size();)
-    {
-        size_t end = begin + 1;
-        if (resolve_repeated_key)
-            while (end < encoded.size() && encoded[end] == encoded[begin])
-                ++end;
-
-        if (end - begin == 1)
-        {
-            writer.addEncoded(encoded[begin], part_offset(begin));
-        }
-        else
-        {
-            part_offsets.clear();
-            for (size_t i = begin; i < end; ++i)
-                part_offsets.push_back(part_offset(i));
-            resolve_repeated_key(part_offsets);
-            for (UInt32 offset : part_offsets)
-                writer.addEncoded(encoded[begin], offset);
-        }
-        begin = end;
-    }
-}
-
-}
-#endif
-
 SSTIndexWriter::SSTIndexWriter(IDataPartStorage & part_storage_, ContextPtr context)
     : impl(std::make_unique<Impl>())
     , part_storage(part_storage_)
@@ -492,23 +453,103 @@ UInt64 SSTIndexWriter::write(
     UInt64 max_encoded_size,
     MergeTreeDataPartChecksums & out_checksums,
     bool fsync,
-    ContextPtr context,
-    const ResolveRepeatedKey & resolve_repeated_key)
+    ContextPtr context)
+{
+    const auto keys = sortKeys(block, uk_names, sort_names, sort_reverse_flags, permutation, max_encoded_size);
+    return writeSortedKeys(part_storage, keys, out_checksums, fsync, context);
+}
+
+
+namespace
+{
+
+/// The steps of `writeFromBlock` and `writeFromBlockUnsorted` before `writeSortedKeys`.
+SSTIndexWriter::SortedKeys sortKeysFromBlock(
+    const Block & block, const Names & unique_key_column_names, const IColumn::Permutation * permutation, size_t max_encoded_size);
+SSTIndexWriter::SortedKeys sortKeysFromBlockUnsorted(
+    const Block & block, const Names & unique_key_column_names, const IColumn::Permutation * permutation, size_t max_encoded_size);
+
+/// A key the block repeats keeps one row: `overwrite` the last in block order, `ignore` the first; `abort` refuses
+/// the block. The part offsets of the other rows go to `shadowed_rows`.
+void keepOneRowPerKey(
+    SSTIndexWriter::SortedKeys & keys,
+    const IColumn::Permutation * permutation,
+    UniqueKeyConflictAction action,
+    std::vector<UInt64> & shadowed_rows)
+{
+    auto & [encoded, part_offsets] = keys;
+    const auto block_row = [&](UInt32 part_offset) { return permutation ? (*permutation)[part_offset] : part_offset; };
+    size_t kept_entries = 0;
+    for (size_t begin = 0, end = 0; begin < encoded.size(); begin = end)
+    {
+        end = begin + 1;
+        while (end < encoded.size() && encoded[end] == encoded[begin])
+            ++end;
+
+        UInt32 kept = part_offsets[begin];
+        if (end - begin > 1)
+        {
+            if (action == UniqueKeyConflictAction::Abort)
+                throw Exception(ErrorCodes::VIOLATED_CONSTRAINT,
+                    "UNIQUE KEY constraint violated: the INSERT block repeats a key (block rows {} and {})",
+                    block_row(part_offsets[begin]), block_row(part_offsets[begin + 1]));
+
+            const auto run = std::span(part_offsets).subspan(begin, end - begin);
+            kept = action == UniqueKeyConflictAction::Overwrite
+                ? std::ranges::max(run, {}, block_row) : std::ranges::min(run, {}, block_row);
+            for (UInt32 offset : run)
+                if (offset != kept)
+                    shadowed_rows.push_back(offset);
+        }
+
+        if (kept_entries != begin)
+            encoded[kept_entries] = std::move(encoded[begin]);
+        part_offsets[kept_entries] = kept;
+        ++kept_entries;
+    }
+    encoded.resize(kept_entries);
+    part_offsets.resize(kept_entries);
+}
+
+}
+
+
+SSTIndexWriter::SortedKeys SSTIndexWriter::sortKeys(
+    const Block & block,
+    const Names & uk_names,
+    const Names & sort_names,
+    const std::vector<bool> & sort_reverse_flags,
+    const IColumn::Permutation * permutation,
+    UInt64 max_encoded_size)
 {
     if (uk_names.empty())
-        return 0;
+        return {};
 
 #if USE_ROCKSDB
     if (isBlockSortedByUniqueKey(uk_names, sort_names, sort_reverse_flags, block))
-        return writeFromBlock(
-            part_storage, block, uk_names, permutation, max_encoded_size, out_checksums, fsync, context, resolve_repeated_key);
-    return writeFromBlockUnsorted(
-        part_storage, block, uk_names, permutation, max_encoded_size, out_checksums, fsync, context, resolve_repeated_key);
+        return sortKeysFromBlock(block, uk_names, permutation, max_encoded_size);
+    return sortKeysFromBlockUnsorted(block, uk_names, permutation, max_encoded_size);
 #else
     (void)sort_names; (void)sort_reverse_flags;
-    return writeFromBlock(
-        part_storage, block, uk_names, permutation, max_encoded_size, out_checksums, fsync, context, resolve_repeated_key);
+    return sortKeysFromBlock(block, uk_names, permutation, max_encoded_size);
 #endif
+}
+
+
+UInt64 SSTIndexWriter::writeSortedKeys(
+    IDataPartStorage & part_storage,
+    const SortedKeys & keys,
+    MergeTreeDataPartChecksums & out_checksums,
+    bool fsync,
+    ContextPtr context)
+{
+    if (keys.encoded.empty())
+        return 0;
+
+    auto writer = std::make_unique<SSTIndexWriter>(part_storage, context);
+    for (size_t i = 0; i < keys.encoded.size(); ++i)
+        writer->addEncoded(keys.encoded[i], keys.part_offsets[i]);
+    return writer->finish(out_checksums, fsync);
 }
 
 
@@ -538,36 +579,15 @@ UInt64 SSTIndexWriter::writeDenseIndexOnInsert(
         throw Exception(ErrorCodes::LOGICAL_ERROR,
             "UNIQUE KEY dense index requires full part storage, got part storage type {}",
             storage.getType().toString());
-
-    /// A key the block repeats keeps one row: `overwrite` the last in block order, `ignore` the first; `abort` refuses
-    /// the block. The other rows are shadowed.
-    const auto keep_one_row_by_block_order = [&](std::vector<UInt32> & part_offsets)
-    {
-        const auto block_row = [&](UInt32 part_offset) { return permutation ? (*permutation)[part_offset] : part_offset; };
-        if (action == UniqueKeyConflictAction::Abort)
-            throw Exception(ErrorCodes::VIOLATED_CONSTRAINT,
-                "UNIQUE KEY constraint violated: the INSERT block repeats a key (block rows {} and {})",
-                block_row(part_offsets[0]), block_row(part_offsets[1]));
-
-        const UInt32 kept = action == UniqueKeyConflictAction::Overwrite
-            ? std::ranges::max(part_offsets, {}, block_row) : std::ranges::min(part_offsets, {}, block_row);
-        for (UInt32 offset : part_offsets)
-            if (offset != kept)
-                shadowed_rows.push_back(offset);
-        part_offsets = {kept};
-    };
-    return write(
-        storage,
+    auto keys = sortKeys(
         block,
         metadata_snapshot->getUniqueKeyColumns(),
         metadata_snapshot->getSortingKeyColumns(),
         metadata_snapshot->getSortingKeyReverseFlags(),
         permutation,
-        max_encoded_size,
-        out_checksums,
-        fsync,
-        context,
-        keep_one_row_by_block_order);
+        max_encoded_size);
+    keepOneRowPerKey(keys, permutation, action, shadowed_rows);
+    return writeSortedKeys(storage, keys, out_checksums, fsync, context);
 }
 
 
@@ -579,18 +599,31 @@ UInt64 SSTIndexWriter::writeFromBlock(
     size_t max_encoded_size,
     MergeTreeDataPartChecksums & out_checksums,
     bool fsync,
-    ContextPtr context,
-    const ResolveRepeatedKey & resolve_repeated_key)
+    ContextPtr context)
+{
+    const auto keys = sortKeysFromBlock(block, unique_key_column_names, permutation, max_encoded_size);
+    return writeSortedKeys(part_storage, keys, out_checksums, fsync, context);
+}
+
+
+namespace
+{
+
+SSTIndexWriter::SortedKeys sortKeysFromBlock(
+    const Block & block,
+    const Names & unique_key_column_names,
+    const IColumn::Permutation * permutation,
+    size_t max_encoded_size)
 {
 #if USE_ROCKSDB
     if (unique_key_column_names.empty())
-        return 0;
+        return {};
 
     /// Reject malformed blocks before the empty-block fast path —
     /// `block.rows()` reports only the first column's size.
     block.checkNumberOfRows();
     if (block.rows() == 0)
-        return 0;
+        return {};
 
     Columns uk_columns;
     uk_columns.reserve(unique_key_column_names.size());
@@ -607,18 +640,18 @@ UInt64 SSTIndexWriter::writeFromBlock(
             "SSTIndexWriter::writeFromBlock: part has {} rows, exceeds UInt32 row-number capacity",
             num_rows);
 
-    VectorWithMemoryTracking<String> encoded;
-    UniqueKeyEncoding::encodeBlock(uk_columns, permutation, max_encoded_size, encoded);
-
-    auto writer = std::make_unique<SSTIndexWriter>(part_storage, context);
-    addEntries(*writer, encoded, resolve_repeated_key, [](size_t i) { return static_cast<UInt32>(i); });
-    return writer->finish(out_checksums, fsync);
+    SSTIndexWriter::SortedKeys keys;
+    UniqueKeyEncoding::encodeBlock(uk_columns, permutation, max_encoded_size, keys.encoded);
+    keys.part_offsets.resize(num_rows);
+    std::iota(keys.part_offsets.begin(), keys.part_offsets.end(), UInt32{0});
+    return keys;
 #else
-    (void)part_storage; (void)block; (void)unique_key_column_names;
-    (void)permutation; (void)max_encoded_size; (void)out_checksums; (void)fsync; (void)context; (void)resolve_repeated_key;
+    (void)block; (void)unique_key_column_names; (void)permutation; (void)max_encoded_size;
     throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
         "SSTIndexWriter::writeFromBlock requires RocksDB support (USE_ROCKSDB=1)");
 #endif
+}
+
 }
 
 
@@ -630,17 +663,30 @@ UInt64 SSTIndexWriter::writeFromBlockUnsorted(
     size_t max_encoded_size,
     MergeTreeDataPartChecksums & out_checksums,
     bool fsync,
-    ContextPtr context,
-    const ResolveRepeatedKey & resolve_repeated_key)
+    ContextPtr context)
+{
+    const auto keys = sortKeysFromBlockUnsorted(block, unique_key_column_names, permutation, max_encoded_size);
+    return writeSortedKeys(part_storage, keys, out_checksums, fsync, context);
+}
+
+
+namespace
+{
+
+SSTIndexWriter::SortedKeys sortKeysFromBlockUnsorted(
+    const Block & block,
+    const Names & unique_key_column_names,
+    const IColumn::Permutation * permutation,
+    size_t max_encoded_size)
 {
 #if USE_ROCKSDB
     if (unique_key_column_names.empty())
-        return 0;
+        return {};
 
     /// See writeFromBlock — same ordering rationale.
     block.checkNumberOfRows();
     if (block.rows() == 0)
-        return 0;
+        return {};
 
     const size_t num_rows = block.rows();
     if (permutation && permutation->size() != num_rows)
@@ -677,8 +723,8 @@ UInt64 SSTIndexWriter::writeFromBlockUnsorted(
             uk_perm[i] = i;
     }
 
-    VectorWithMemoryTracking<String> encoded;
-    UniqueKeyEncoding::encodeBlock(uk_columns, &uk_perm, max_encoded_size, encoded);
+    SSTIndexWriter::SortedKeys keys;
+    UniqueKeyEncoding::encodeBlock(uk_columns, &uk_perm, max_encoded_size, keys.encoded);
 
     /// Caller's `permutation` maps part_offset → source_row; invert once
     /// so we can look up part_offset by source row.
@@ -690,15 +736,17 @@ UInt64 SSTIndexWriter::writeFromBlockUnsorted(
         for (size_t i = 0; i < num_rows; ++i)
             source_to_part_offset[i] = static_cast<UInt32>(i);
 
-    auto writer = std::make_unique<SSTIndexWriter>(part_storage, context);
-    addEntries(*writer, encoded, resolve_repeated_key, [&](size_t i) { return source_to_part_offset[uk_perm[i]]; });
-    return writer->finish(out_checksums, fsync);
+    keys.part_offsets.resize(num_rows);
+    for (size_t i = 0; i < num_rows; ++i)
+        keys.part_offsets[i] = source_to_part_offset[uk_perm[i]];
+    return keys;
 #else
-    (void)part_storage; (void)block; (void)unique_key_column_names;
-    (void)permutation; (void)max_encoded_size; (void)out_checksums; (void)fsync; (void)context; (void)resolve_repeated_key;
+    (void)block; (void)unique_key_column_names; (void)permutation; (void)max_encoded_size;
     throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
         "SSTIndexWriter::writeFromBlockUnsorted requires RocksDB support (USE_ROCKSDB=1)");
 #endif
+}
+
 }
 
 }

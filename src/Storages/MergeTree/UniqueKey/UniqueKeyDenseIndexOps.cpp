@@ -77,6 +77,31 @@ DeleteBitmapPtr readOwnKills(const IMergeTreeDataPart & part)
     return own_kills;
 }
 
+/// A key the part repeats keeps the rows outside its own kills, which hold every row its INSERT shadowed.
+void dropOwnKilledRowsOfRepeatedKeys(SSTIndexWriter::SortedKeys & keys, const DeleteBitmap & own_kills)
+{
+    auto & [encoded, part_offsets] = keys;
+    size_t kept_entries = 0;
+    for (size_t begin = 0, end = 0; begin < encoded.size(); begin = end)
+    {
+        end = begin + 1;
+        while (end < encoded.size() && encoded[end] == encoded[begin])
+            ++end;
+
+        for (size_t i = begin; i < end; ++i)
+        {
+            if (end - begin > 1 && own_kills.contains(part_offsets[i]))
+                continue;
+            if (kept_entries != i)
+                encoded[kept_entries] = std::move(encoded[i]);
+            part_offsets[kept_entries] = part_offsets[i];
+            ++kept_entries;
+        }
+    }
+    encoded.resize(kept_entries);
+    part_offsets.resize(kept_entries);
+}
+
 /// Outcome of validating an existing `unique_key_index.sst`.
 enum class DenseIndexSSTStatus
 {
@@ -271,28 +296,21 @@ void UniqueKeyDenseIndexOps::ensureValidDenseIndex(MutableDataPartPtr & part, bo
         /// check-only bound in `encodeBlock`); the rebuild re-encodes rows the
         /// server already accepted at INSERT, so no cap applies here.
         ///
-        /// `SSTIndexWriter::write` commits in one step: it records the file in
+        /// `SSTIndexWriter::writeSortedKeys` commits in one step: it records the file in
         /// `part->checksums` (overwriting the stale entry of the removed corrupt
         /// SST) and finalizes + fsyncs it inline before `writeChecksums` below -
         /// the SST must be durable before its checksum is, or a crash would
         /// reintroduce the missing-SST inconsistency the rebuild fixes.
-        SSTIndexWriter::write(
-            storage,
+        auto keys = SSTIndexWriter::sortKeys(
             accumulated,
             uk_names,
             metadata_snapshot->getSortingKeyColumns(),
             metadata_snapshot->getSortingKeyReverseFlags(),
             /*permutation=*/nullptr,
-            /*max_encoded_size=*/std::numeric_limits<UInt64>::max(),
-            part->checksums,
-            /*fsync=*/true,
-            data.getContext(),
-            /// A key the part repeats keeps the rows outside its own kills, which hold every row its INSERT shadowed
-            [&](std::vector<UInt32> & part_offsets)
-            {
-                if (own_kills)
-                    std::erase_if(part_offsets, [&](UInt32 offset) { return own_kills->contains(offset); });
-            });
+            /*max_encoded_size=*/std::numeric_limits<UInt64>::max());
+        if (own_kills)
+            dropOwnKilledRowsOfRepeatedKeys(keys, *own_kills);
+        SSTIndexWriter::writeSortedKeys(storage, keys, part->checksums, /*fsync=*/true, data.getContext());
 
         part->writeChecksums(part->checksums, data.getContext()->getWriteSettings());
         part->setBytesOnDisk(part->checksums.getTotalSizeOnDisk());
