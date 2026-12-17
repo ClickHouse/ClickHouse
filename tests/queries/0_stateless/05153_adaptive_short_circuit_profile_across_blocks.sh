@@ -33,12 +33,13 @@ function check_profile_is_preserved()
     static_result=$(${CLICKHOUSE_CLIENT} --query "$query SETTINGS short_circuit_function_evaluation = 'force_enable', enable_adaptive_short_circuit_lazy_execution = 0, max_block_size = 8192, max_threads = 1, enable_parallel_replicas = 0, input_format_parquet_max_block_size = 8192")
 
     # The decision is based on wall-clock measurements, so on a heavily loaded machine (e.g. in the flaky
-    # check) an unlucky run can keep every action lazy. Retry a few times: if the profile of the earlier
-    # blocks is lost, no action is ever switched to eager execution, so the check still catches that.
+    # check, or a sanitizer job close to its timeout) an unlucky run can keep every action lazy. Retry: if the
+    # profile of the earlier blocks is lost, no action is ever switched to eager execution, so the check still
+    # catches that, and a successful attempt stops the loop, so the retries cost nothing in a normal run.
     local adaptive_result
     local results_match=1
     local switched=0
-    for attempt in {1..5}
+    for attempt in {1..10}
     do
         local query_id="${CLICKHOUSE_DATABASE}_${name}_${attempt}"
         adaptive_result=$(${CLICKHOUSE_CLIENT} --query_id "$query_id" --query "$query $SETTINGS")
