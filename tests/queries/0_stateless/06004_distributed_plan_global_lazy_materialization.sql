@@ -273,12 +273,12 @@ FROM (SELECT id, p FROM t_dp_glm_forced WHERE d = '2026-01-02' ORDER BY k LIMIT 
 -- A non-deterministic virtual column can have another value for the same row on the node of the second read, as the disk
 -- of a part does with tiered storage.
 SELECT countIf(explain LIKE '%Rows of the global lazy materialization%')
-FROM (EXPLAIN SELECT id, p FROM t_dp_glm_forced WHERE _disk_name = 'default' ORDER BY k LIMIT 5 SETTINGS make_distributed_plan = 1);
+FROM (EXPLAIN SELECT id, p FROM t_dp_glm_forced WHERE _disk_name != '' ORDER BY k LIMIT 5 SETTINGS make_distributed_plan = 1);
 SELECT countIf(explain LIKE '%Rows of the global lazy materialization%')
 FROM (EXPLAIN SELECT id, p, _disk_name FROM t_dp_glm_forced ORDER BY k LIMIT 5 SETTINGS make_distributed_plan = 1);
-SELECT 'local', count(), sum(cityHash64(id, p)) FROM (SELECT id, p FROM t_dp_glm_forced WHERE _disk_name = 'default' ORDER BY k LIMIT 5);
+SELECT 'local', count(), sum(cityHash64(id, p)) FROM (SELECT id, p FROM t_dp_glm_forced WHERE _disk_name != '' ORDER BY k LIMIT 5);
 SELECT 'distributed _disk_name', count(), sum(cityHash64(id, p))
-FROM (SELECT id, p FROM t_dp_glm_forced WHERE _disk_name = 'default' ORDER BY k LIMIT 5) SETTINGS make_distributed_plan = 1;
+FROM (SELECT id, p FROM t_dp_glm_forced WHERE _disk_name != '' ORDER BY k LIMIT 5) SETTINGS make_distributed_plan = 1;
 
 SELECT '-- part starting offsets';
 -- Every task numbers the rows like the initiator, in a bucketed read and in a read that is not split into buckets: the
