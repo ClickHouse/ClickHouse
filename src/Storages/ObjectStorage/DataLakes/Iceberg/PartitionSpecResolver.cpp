@@ -3,11 +3,14 @@
 #if USE_AVRO
 
 #include <Core/Block.h>
+#include <DataTypes/DataTypeNullable.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/ChunkPartitioner.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/Constant.h>
+#include <Storages/ObjectStorage/DataLakes/Iceberg/Utils.h>
 #include <Common/Exception.h>
 
 #include <Poco/JSON/Array.h>
+#include <Poco/String.h>
 
 namespace DB::ErrorCodes
 {
@@ -110,8 +113,19 @@ const PartitionSpecResolver::ResolvedPartitionSpec & PartitionSpecResolver::reso
 
     auto schema_for_spec = schema_processor->getIcebergTableSchemaById(schema_id_for_spec);
     auto shared_sample_block = std::make_shared<const Block>(std::move(*spec_sample_block));
-    resolved.partition_types
-        = ChunkPartitioner(spec_fields, schema_for_spec->getArray(f_fields), context, shared_sample_block).getResultTypes();
+    ChunkPartitioner partitioner(spec_fields, schema_for_spec->getArray(f_fields), context, shared_sample_block);
+    resolved.partition_types = partitioner.getResultTypes();
+
+    /// `truncate` of a column promoted from `int` to `long` is a `long`, the type in the current schema.
+    /// Its keys recorded by older ClickHouse versions may not fit an `int`.
+    for (UInt32 i = 0; i < spec_fields->size(); ++i)
+    {
+        const auto transform = parseTransformAndArgument(Poco::toLower(spec_fields->getObject(i)->getValue<String>(f_partition_transform)));
+        const auto current_source = schema_processor->tryGetFieldCharacteristics(current_schema_id, source_ids[i]);
+        if (transform && transform->transform_name == "icebergTruncate" && current_source
+            && WhichDataType(removeNullable(current_source->type)).isInt64())
+            resolved.partition_types[i] = partitioner.getTransformResultTypes()[i];
+    }
 
     return resolved_specs.emplace(std::make_pair(spec_id, files_schema_id), std::move(resolved)).first->second;
 }

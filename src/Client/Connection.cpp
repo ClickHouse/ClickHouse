@@ -23,6 +23,8 @@
 #include <Formats/FormatSettings.h>
 #include <Client/ConnectionParameters.h>
 #include <Client/sanitizeUntrustedServerString.h>
+#include <Common/Socket.h>
+#include <Common/AsyncTaskExecutor.h>
 #include <Common/logger_useful.h>
 #include <Common/ClickHouseRevision.h>
 #include <Common/Exception.h>
@@ -36,11 +38,13 @@
 #include <Common/formatReadable.h>
 #include <Common/randomSeed.h>
 #include <Core/Block.h>
+#include <Core/InterserverSecretHash.h>
 #include <Core/ProtocolDefines.h>
 #include <Core/QueryProcessingStage.h>
 #include <Interpreters/ClientInfo.h>
 #include <Interpreters/OpenTelemetrySpanLog.h>
 #include <Interpreters/ClusterFunctionReadTask.h>
+#include <Interpreters/ProfileEventsExt.h>
 #include <QueryPipeline/Pipe.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <Processors/ISink.h>
@@ -76,6 +80,11 @@ namespace ProfileEvents
 
 namespace DB
 {
+namespace Setting
+{
+    extern const SettingsBool allow_experimental_codecs_in_received_data;
+}
+
 namespace FailPoints
 {
     extern const char receive_timeout_on_table_status_response[];
@@ -84,6 +93,7 @@ namespace FailPoints
 
 namespace ErrorCodes
 {
+    extern const int ACCESS_DENIED;
     extern const int AUTHENTICATION_FAILED;
     extern const int NETWORK_ERROR;
     extern const int SOCKET_TIMEOUT;
@@ -264,7 +274,7 @@ void Connection::connectToAnyAddress(const ConnectionTimeouts & timeouts)
                 socket->connectNB(*it);
                 while (!socket->poll(0, Poco::Net::Socket::SELECT_READ | Poco::Net::Socket::SELECT_WRITE | Poco::Net::Socket::SELECT_ERROR))
                 {
-                    async_callback(socket->impl()->sockfd(), connection_timeout, AsyncEventTimeoutType::CONNECT, description, AsyncTaskExecutor::READ | AsyncTaskExecutor::WRITE | AsyncTaskExecutor::ERROR);
+                    async_callback(Socket(socket->impl()->sockfd()).toDescriptor(), connection_timeout, AsyncEventTimeoutType::CONNECT, description, AsyncEvent::READ | AsyncEvent::WRITE | AsyncEvent::ERROR);
                     if (address_connect_timeout_expired)
                         throw Poco::TimeoutException("Connection timeout expired for address: " + it->toString());
                 }
@@ -386,6 +396,7 @@ void Connection::connect(const ConnectionTimeouts & timeouts)
             out->setAsyncCallback(async_callback);
         }
         connected = true;
+        ++number_of_established_connections;
         setDescription();
 
         sendHello();
@@ -631,6 +642,14 @@ void Connection::sendAddendum()
     if (server_revision >= DBMS_MIN_REVISION_WITH_VERSIONED_PARALLEL_REPLICAS_PROTOCOL)
         writeVarUInt(DBMS_PARALLEL_REPLICAS_PROTOCOL_VERSION, *out);
 
+    if (server_revision >= DBMS_MIN_REVISION_WITH_QUERY_PLAN_SERIALIZATION_RANGE)
+    {
+        const QueryPlanSerializationCapabilities own;
+        writeVarUInt(own.min_version, *out);
+        writeVarUInt(own.max_version, *out);
+        writeVarUInt(own.formats, *out);
+    }
+
     out->next();
 }
 
@@ -762,15 +781,23 @@ void Connection::receiveHello()
             settings_from_server = settings.changes();
         }
 
+        server_query_plan_serialization_capabilities = QueryPlanSerializationCapabilities::legacyPeer(0);
         if (server_revision >= DBMS_MIN_REVISION_WITH_QUERY_PLAN_SERIALIZATION)
         {
-            readVarUInt(server_query_plan_serialization_version, *in);
+            readVarUInt(server_query_plan_serialization_capabilities.max_version, *in);
         }
 
         worker_cluster_function_protocol_version = DBMS_CLUSTER_INITIAL_PROCESSING_PROTOCOL_VERSION;
         if (server_revision >= DBMS_MIN_REVISION_WITH_VERSIONED_CLUSTER_FUNCTION_PROTOCOL)
         {
             readVarUInt(worker_cluster_function_protocol_version, *in);
+        }
+
+        /// The maximum version is read above.
+        if (server_revision >= DBMS_MIN_REVISION_WITH_QUERY_PLAN_SERIALIZATION_RANGE)
+        {
+            readVarUInt(server_query_plan_serialization_capabilities.min_version, *in);
+            readVarUInt(server_query_plan_serialization_capabilities.formats, *in);
         }
     }
     else if (packet_type == Protocol::Server::Exception)
@@ -912,7 +939,7 @@ void Connection::sendClusterNameAndSalt()
     pcg64_fast rng(randomSeed());
     UInt64 rand = rng();
 
-    salt = encodeSHA256(&rand, sizeof(rand));
+    salt = String(INTERSERVER_SALT_MARKER_V3) + encodeSHA256(&rand, sizeof(rand)).substr(0, 32 - INTERSERVER_SALT_MARKER_V3.size());
 
     writeStringBinary(cluster, *out);
     writeStringBinary(salt, *out);
@@ -1025,6 +1052,54 @@ TablesStatusResponse Connection::getTablesStatus(const ConnectionTimeouts & time
 }
 
 
+void Connection::reconnectIfNeeded(const ConnectionTimeouts & timeouts)
+{
+    reconnectIfNeededImpl(timeouts, /*reconnect_allowed=*/ true);
+}
+
+void Connection::reconnectIfNeededImpl(const ConnectionTimeouts & timeouts, bool reconnect_allowed)
+{
+#if USE_JWT_CPP && USE_SSL
+    if (jwt_provider && !jwt.empty())
+    {
+        if (JWTProvider::getJwtExpiry(jwt) < (Poco::Timestamp() + Poco::Timespan(30, 0)))
+        {
+            String new_jwt = jwt_provider->getJWT();
+            if (!new_jwt.empty())
+            {
+                jwt = new_jwt;
+                // We have a new token, so we need to reconnect.
+                // The current connection is still using the old token.
+                disconnect();
+            }
+        }
+    }
+#endif
+
+    if (connected)
+        return;
+
+    /// The caller checked the query against the session of the connection that is gone now (it was
+    /// closed, or the renewed token above closed it), and a new connection is another session,
+    /// possibly on another server. It stays closed, for the owner to connect again and to see it.
+    if (!reconnect_allowed)
+        throw Exception(
+            ErrorCodes::NETWORK_ERROR,
+            "The connection to {} has to be established again before the query can be sent, "
+            "and the query was to be sent only on the connection that already existed",
+            getDescription());
+
+    connect(timeouts);
+}
+
+void Connection::checkCanSendOverClusterSecret(const ClientInfo & client_info)
+{
+    if (client_info.is_restricted_replay && client_info.initial_user.empty())
+        throw Exception(ErrorCodes::ACCESS_DENIED,
+            "A query replayed without its user (`ON CLUSTER`, a `Replicated` database, `BACKUP` or `RESTORE` `ON CLUSTER`) "
+            "cannot be sent over the interserver secret of a cluster: it would run with full access on the receiving server");
+}
+
 void Connection::sendQuery(
     const ConnectionTimeouts & timeouts,
     const String & query,
@@ -1058,25 +1133,7 @@ void Connection::sendQuery(
         client_info = &new_client_info;
     }
 
-#if USE_JWT_CPP && USE_SSL
-    if (jwt_provider && !jwt.empty())
-    {
-        if (JWTProvider::getJwtExpiry(jwt) < (Poco::Timestamp() + Poco::Timespan(30, 0)))
-        {
-            String new_jwt = jwt_provider->getJWT();
-            if (!new_jwt.empty())
-            {
-                jwt = new_jwt;
-                // We have a new token, so we need to reconnect.
-                // The current connection is still using the old token.
-                disconnect();
-            }
-        }
-    }
-#endif
-
-    if (!connected)
-        connect(timeouts);
+    reconnectIfNeededImpl(timeouts, reconnect_in_send_query_allowed);
 
     /// Query is not executed within sendQuery() function.
     ///
@@ -1086,6 +1143,7 @@ void Connection::sendQuery(
     socket->setSendTimeout(timeouts.send_timeout);
 
     compression_codec = chooseNetworkCompressionCodec(settings);
+    allow_gated_codecs_in_received_data = settings && (*settings)[Setting::allow_experimental_codecs_in_received_data];
 
     /// An older node cannot receive the values `EXECUTE AS ... SETTINGS` gave, and would run the query without them.
     if (client_info && client_info->execute_as_settings.has_value() && !cluster_secret.empty()
@@ -1120,6 +1178,9 @@ void Connection::sendQuery(
             client_info->initial_user, client_info->current_user);
     }
 
+    if (!cluster_secret.empty() && client_info)
+        checkCanSendOverClusterSecret(*client_info);
+
     writeVarUInt(Protocol::Client::Query, *out);
     writeStringBinary(query_id, *out);
 
@@ -1143,6 +1204,11 @@ void Connection::sendQuery(
             modified_settings.emplace(*settings);
             for (const SettingChange & change : settings_from_server)
             {
+                /// The caller relies on this value being in force for the query, and the session
+                /// may hold another one by now - see `setSettingsAlwaysSent`.
+                if (settings_always_sent.contains(change.name))
+                    continue;
+
                 Field value;
                 if (settings->tryGet(change.name, value) && value == change.value)
                 {
@@ -1199,16 +1265,9 @@ void Connection::sendQuery(
                     "Server {} with protocol revision {} is too old for interserver secret, the minimum is {}",
                     getDescription(), server_revision, DBMS_MIN_REVISION_WITH_INTERSERVER_SECRET_V2);
 
-            std::string data(salt);
-            data += std::to_string(nonce.value());
-            data += cluster_secret;
-            data += query;
-            data += query_id;
-            data += client_info->initial_user;
-            data += client_info->serializeRolesAndSettingsForInterserverHash(server_revision, external_roles_str);
-            /// TODO: add source/target host/ip-address
-
-            std::string hash = encodeSHA256(data);
+            std::string hash = calculateInterserverQueryHash(
+                server_revision, salt, nonce.value(), cluster_secret, query, query_id,
+                client_info->initial_user, external_roles_str, client_info->current_roles, client_info->execute_as_settings);
             writeStringBinary(hash, *out);
 #else
             throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
@@ -1272,18 +1331,27 @@ void Connection::releaseQueryBuffers() noexcept
 
 void Connection::sendQueryPlan(const QueryPlan & query_plan)
 {
-    writeVarUInt(Protocol::Client::QueryPlan, *out);
-
+    /// Check before anything is written, so that an error does not leave a part of a packet in the buffer.
     if (query_plan.isSerialized())
     {
-        // Use cached serialization
+        /// The parallel replicas that cannot read the cached data are excluded before the query is sent (see
+        /// `RemoteQueryExecutor`), so this is for any other path that sends a cached plan.
+        const auto choice = query_plan.getSerializedChoice();
+        if (!server_query_plan_serialization_capabilities.supports(choice))
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "The query plan is serialized with version {} and format {}, but the server {} supports {}",
+                choice.version, static_cast<UInt64>(choice.format), getDescription(),
+                server_query_plan_serialization_capabilities.toString());
+
+        writeVarUInt(Protocol::Client::QueryPlan, *out);
         auto serialized_data = query_plan.getSerializedData();
         out->write(serialized_data.data(), serialized_data.size());
     }
     else
     {
-        // Fallback: serialize on-the-fly
-        query_plan.serialize(*out, server_query_plan_serialization_version);
+        const auto choice = chooseQueryPlanSerialization(server_query_plan_serialization_capabilities);
+        writeVarUInt(Protocol::Client::QueryPlan, *out);
+        query_plan.serialize(*out, choice);
     }
 }
 
@@ -1296,6 +1364,23 @@ void Connection::sendCancel()
     writeVarUInt(Protocol::Client::Cancel, *out);
     out->finishChunk();
     out->next();
+}
+
+void Connection::sendCancelNoWait()
+{
+    if (!out || !socket)
+        return;
+
+    if (!socket->poll(0, Poco::Net::Socket::SELECT_WRITE))
+    {
+        LOG_DEBUG(log_wrapper.get(), "Did not send Cancel to {}: the socket is not writable", getDescription());
+        return;
+    }
+
+    /// A few bytes written to a writable socket do not wait.
+    out->setAsyncCallback({});
+    SCOPE_EXIT(out->setAsyncCallback(async_callback));
+    sendCancel();
 }
 
 
@@ -1753,7 +1838,16 @@ Block Connection::receiveDataImpl(NativeReader & reader)
 Block Connection::receiveProfileEvents()
 {
     initBlockProfileEventsInput();
-    return receiveDataImpl(*block_profile_events_in);
+    Block block = receiveDataImpl(*block_profile_events_in);
+
+    /// The servers before this revision report the counters in another form (total values instead of
+    /// increments, in a block of another structure), which nothing reads: what they have sent is skipped.
+    if (server_revision < DBMS_MIN_PROTOCOL_VERSION_WITH_INCREMENTAL_PROFILE_EVENTS)
+        return ProfileEvents::getSampleBlock();
+
+    /// The structure of the block is chosen by the server, and the consumers of the packet rely on it.
+    ProfileEvents::checkBlockStructure(block);
+    return block;
 }
 
 
@@ -1767,8 +1861,14 @@ void Connection::initMaybeCompressedInput()
     if (!maybe_compressed_in)
     {
         if (compression == Protocol::Compression::Enable)
+        {
             // Different codecs in this case are the default (e.g. LZ4) and codec NONE to skip compression in case of ColumnBLOB.
-            maybe_compressed_in = std::make_shared<CompressedReadBuffer>(*in, /*allow_different_codec=*/true);
+            auto compressed_in = std::make_shared<CompressedReadBuffer>(*in, /*allow_different_codec=*/true);
+            /// A server sends only generally available codecs, see `chooseNetworkCompressionCodec`.
+            if (!allow_gated_codecs_in_received_data)
+                compressed_in->refuseGatedCodecs();
+            maybe_compressed_in = std::move(compressed_in);
+        }
         else
             maybe_compressed_in = in;
     }

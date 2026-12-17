@@ -107,6 +107,10 @@ public:
     /// The connection was accepted on the introspection port.
     bool is_from_introspection_port = false;
     String certificate;
+    /// The server name that the client asked for in the Server Name Indication (SNI) extension of the TLS
+    /// handshake, on the connection that the initial query came through. Empty if that connection is not
+    /// secure or the client sent no SNI. It tells under which of its host names the server was addressed.
+    String tls_sni;
 
     /// For tcp
     String os_user;
@@ -140,6 +144,9 @@ public:
 
     /// For http
     HTTPMethod http_method = HTTPMethod::UNKNOWN;
+    /// The `Host` header of the HTTP request, as the client sent it (it can include a port).
+    /// Like `tls_sni`, it tells under which of its host names the server was addressed.
+    String http_host;
     String http_user_agent;
     String http_referer;
     std::map<String, String, HTTPFieldLess> http_headers;
@@ -161,9 +168,6 @@ public:
 
     /// Initiator's `EXECUTE AS ... SETTINGS` values as (name, `Field::dump`) pairs for secondary queries; nullopt = not sent.
     std::optional<std::vector<std::pair<String, String>>> execute_as_settings;
-    /// The part of the interserver secret hash input that follows `initial_user`: the serialized external roles sent
-    /// with the query, `current_roles` and `execute_as_settings`.
-    String serializeRolesAndSettingsForInterserverHash(UInt64 protocol_revision, const String & external_roles) const;
 
     /// Comma separated list of forwarded IP addresses (from X-Forwarded-For for HTTP interface).
     /// It's expected that proxy appends the forwarded address to the end of the list.
@@ -184,6 +188,9 @@ public:
     /// Server-internal query (not user-issued), propagated to remote queries.
     /// Independent of `query_kind == SECONDARY_QUERY`: either can hold without the other.
     bool is_internal = false;
+    /// Not sent. A replay (`Context::setReplayNamedCollectionRights`) forwards an empty `initial_user`, which runs with full
+    /// access on the next server over an interserver secret, so `Connection::sendQuery` refuses that.
+    bool is_restricted_replay = false;
 
     /// For parallel processing on replicas
     bool collaborate_with_initiator{false};
@@ -197,10 +204,11 @@ public:
       * Revisions are passed to use format that server will understand or client was used.
       */
     /// `with_trailing_fields` controls whether the fields added after the async `Distributed` insert header layout
-    /// was frozen — `client_agent`, `is_internal`, `current_roles`, `execute_as_settings`, `http_handler_name` and `http_request_url` —
-    /// are (de)serialized as part of `ClientInfo`. It must be `false` for the embedded `ClientInfo` of the
-    /// persisted async `Distributed` insert header, where these are stored as trailing header fields instead, so
-    /// that older binaries draining newer queue files can read the header without misinterpreting it.
+    /// was frozen — `client_agent`, `is_internal`, `current_roles`, `http_handler_name`, `http_request_url`,
+    /// `http_host`, `tls_sni` and `execute_as_settings` — are (de)serialized as part of `ClientInfo`. It must be `false` for the embedded
+    /// `ClientInfo` of the persisted async `Distributed` insert header, where these are stored as trailing header
+    /// fields instead, so that older binaries draining newer queue files can read the header without
+    /// misinterpreting it.
     void write(WriteBuffer & out, UInt64 server_protocol_revision, bool with_trailing_fields = true) const;
     void read(ReadBuffer & in, UInt64 client_protocol_revision, bool with_trailing_fields = true);
 
@@ -223,8 +231,6 @@ public:
 
     /// Initialize parameters related to HTTP request.
     void setFromHTTPRequest(const Poco::Net::HTTPRequest & request);
-
-    bool clientVersionEquals(const ClientInfo & other, bool compare_patch) const;
 
     String getVersionStr() const;
 

@@ -13,6 +13,8 @@
 #include <Compression/CompressionFactory.h>
 #include <Compression/chooseNetworkCompressionCodec.h>
 #include <Core/Block.h>
+#include <Core/InterserverSecretHash.h>
+#include <Core/NativeProtocolHandshake.h>
 #include <Core/ProtocolDefines.h>
 #include <Core/ServerSettings.h>
 #include <Core/Settings.h>
@@ -105,9 +107,11 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsBool allow_experimental_codecs_in_received_data;
     extern const SettingsBool async_insert;
     extern const SettingsUInt64 async_insert_max_data_size;
     extern const SettingsBool calculate_text_stack_trace;
+    extern const SettingsString cluster_for_parallel_replicas;
     extern const SettingsBool discard_query_data;
     extern const SettingsUInt64 idle_connection_timeout;
     extern const SettingsBool input_format_defaults_for_omitted_fields;
@@ -136,7 +140,6 @@ namespace Setting
 namespace ServerSetting
 {
     extern const ServerSettingsString default_session_user;
-    extern const ServerSettingsBool validate_tcp_client_information;
     extern const ServerSettingsBool interserver_tables_status_require_auth;
     extern const ServerSettingsBool process_query_plan_packet;
     extern const ServerSettingsUInt64 tcp_close_connection_after_queries_num;
@@ -181,7 +184,6 @@ namespace DB::ErrorCodes
     extern const int AUTHENTICATION_FAILED;
     extern const int BAD_ARGUMENTS;
     extern const int CLIENT_HAS_CONNECTED_TO_WRONG_PORT;
-    extern const int CLIENT_INFO_DOES_NOT_MATCH;
     extern const int LOGICAL_ERROR;
     extern const int NETWORK_ERROR;
     extern const int NOT_IMPLEMENTED;
@@ -211,68 +213,6 @@ namespace DB::ErrorCodes
 
 namespace
 {
-// This function corrects the wrong client_name from the old client.
-// Old clients 28.7 and some intermediate versions of 28.7 were sending different ClientInfo.client_name
-// "ClickHouse client" was sent with the hello message.
-// "ClickHouse" or "ClickHouse " was sent with the query message.
-void correctQueryClientInfo(const ClientInfo & session_client_info, ClientInfo & client_info)
-{
-    if (VersionNumber(client_info.client_version_major, client_info.client_version_minor, client_info.client_version_patch)
-            <= VersionNumber(23, 8, 1)
-        && session_client_info.client_name == "ClickHouse client"
-        && (client_info.client_name == "ClickHouse" || client_info.client_name == "ClickHouse "))
-    {
-        client_info.client_name = "ClickHouse client";
-    }
-}
-
-void validateClientInfo(const ClientInfo & session_client_info, const ClientInfo & client_info)
-{
-    // Secondary query may contain different client_info.
-    // In the case of select from distributed table or 'select * from remote' from non-tcp handler. Server sends the initial client_info data.
-    //
-    // Example 1: curl -q -s --max-time 60 -sS "http://127.0.0.1:8123/?" -d "SELECT 1 FROM remote('127.0.0.1', system.one)"
-    // HTTP handler initiates TCP connection with remote 127.0.0.1 (session on remote 127.0.0.1 use TCP interface)
-    // HTTP handler sends client_info with HTTP interface and HTTP data by TCP protocol in Protocol::Client::Query message.
-    //
-    // Example 2: select * from <distributed_table>  --host shard_1 // distributed table has 2 shards: shard_1, shard_2
-    // shard_1 receives a message with 'ClickHouse client' client_name
-    // shard_1 initiates TCP connection with shard_2 with 'ClickHouse server' client_name.
-    // shard_1 sends 'ClickHouse client' client_name in Protocol::Client::Query message to shard_2.
-    if (client_info.query_kind == ClientInfo::QueryKind::SECONDARY_QUERY
-        || session_client_info.interface == ClientInfo::Interface::TCP_INTERSERVER)
-        return;
-
-    if (session_client_info.interface != client_info.interface)
-    {
-        throw Exception(
-            DB::ErrorCodes::CLIENT_INFO_DOES_NOT_MATCH,
-            "Client info's interface does not match: {} not equal to {}",
-            toString(session_client_info.interface),
-            toString(client_info.interface));
-    }
-
-    if (session_client_info.interface == ClientInfo::Interface::TCP)
-    {
-        if (session_client_info.client_name != client_info.client_name)
-            throw Exception(
-                DB::ErrorCodes::CLIENT_INFO_DOES_NOT_MATCH,
-                "Client info's client_name does not match: {} not equal to {}",
-                session_client_info.client_name,
-                client_info.client_name);
-
-        // TCP handler got patch version 0 always for backward compatibility.
-        if (!session_client_info.clientVersionEquals(client_info, false))
-            throw Exception(
-                DB::ErrorCodes::CLIENT_INFO_DOES_NOT_MATCH,
-                "Client info's version does not match: {} not equal to {}",
-                session_client_info.getVersionStr(),
-                client_info.getVersionStr());
-
-        // os_user, quota_key, client_trace_context can be different.
-    }
-}
-
 /// Reject a packet that cannot appear at this point of the protocol without reading its payload.
 /// `UNEXPECTED_PACKET_FROM_CLIENT` closes the connection, so the payload is never needed - and
 /// deserializing it would expose a large amount of code (data types, serializations and aggregate
@@ -739,10 +679,24 @@ void TCPHandler::runImpl()
 
             if (query_state->stage == QueryProcessingStage::QueryPlan)
             {
-                if (!session->globalContext()->getServerSettings()[ServerSetting::process_query_plan_packet])
+                /// A plan from another server of a cluster, which has proven that it knows the cluster secret, is always
+                /// accepted. A plan from a client is accepted only with `process_query_plan_packet`.
+                if (!is_interserver_authenticated
+                    && !session->globalContext()->getServerSettings()[ServerSetting::process_query_plan_packet])
+                {
+                    /// The cluster is the one the initiator used: a `Distributed` table or the `cluster` table function
+                    /// puts its own cluster into `cluster_for_parallel_replicas` of the query it sends.
+                    if (query_state->query_context->getClientInfo().collaborate_with_initiator)
+                        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+                            "A plan fragment of parallel replicas is accepted only from a server of a cluster with a `secret`. "
+                            "Configure the same `secret` for the cluster `{}` on all its servers, "
+                            "or enable process_query_plan_packet in server config.",
+                            query_state->query_context->getSettingsRef()[Setting::cluster_for_parallel_replicas].value);
                     throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-                        "Reading of QueryPlan packet is disabled. "
-                        "Enable process_query_plan_packet in server config or disable serialize_query_plan setting.");
+                        "Reading of QueryPlan packet from a client is disabled. "
+                        "Enable process_query_plan_packet in server config, configure a `secret` for the cluster "
+                        "or disable serialize_query_plan setting.");
+                }
 
                 query_state->query_context->setQueryPlanDeserializationCallback([&query_state]()
                 {
@@ -1119,9 +1073,11 @@ void TCPHandler::runImpl()
                 sendLogs(*query_state);
                 sendEndOfStream(*query_state);
 
-                if (query_state->run_query_in_background && !query_state->read_all_data)
+                /// A detached query or an early-finished `input` (for example at `LIMIT`) leaves client `Data` packets unread.
+                if (!query_state->read_all_data
+                    && (query_state->run_query_in_background || query_state->need_receive_data_for_input))
                 {
-                    /// This is an early flush specifically for the detached-query path.
+                    /// This is an early flush specifically for the paths that drain the input.
                     /// `skipData` can block while waiting for the trailing client `Data` packet,
                     /// so `EndOfStream` must reach the client before entering it.
                     ///
@@ -1140,7 +1096,7 @@ void TCPHandler::runImpl()
                     catch (...)
                     {
                         query_state->cancelOut(out);
-                        tryLogCurrentException(log, "Can't skip excessive input packets after the end of a detached query. Close connection.");
+                        tryLogCurrentException(log, "Can't skip excessive input packets after the end of the query. Close connection.");
                         return;
                     }
                 }
@@ -1879,7 +1835,9 @@ void TCPHandler::processOrdinaryQuery(QueryState & state)
 
         std::lock_guard lock(*callback_mutex);
 
-        receivePacketsExpectCancel(state);
+        /// An early-finished `input` leaves `Data` packets, which are not `Cancel`. `runImpl` reads them after `EndOfStream`.
+        if (!state.need_receive_data_for_input || state.received_all_data_for_input)
+            receivePacketsExpectCancel(state);
 
         if (!discard_query_data)
         {
@@ -1940,7 +1898,7 @@ void TCPHandler::processTablesStatusRequest()
 
             /// Mirrors the per-query secret hash, reusing the salt/nonce from the Hello, and
             /// binds the requested tables so a relayed hash cannot be reused for another set.
-            /// `StringWithMemoryTracking` (as in `processQuery`) routes the digest/hash duplicate of
+            /// `StringWithMemoryTracking` routes the digest/hash duplicate of
             /// the potentially large request through the throwing memory-tracker path.
             StringWithMemoryTracking data(salt);
             data += std::to_string(nonce.value());
@@ -2000,7 +1958,9 @@ void TCPHandler::processTablesStatusRequest()
 
         TableStatus status;
         /// The initiator asks about this table by name, so a lazily loaded replica is loaded to report its delay.
-        if (auto * replicated_table = castStorage<StorageReplicatedMergeTree>(table, DeferredTable::Load).get())
+        /// A table function is not executed for that: it can take as long as its remote source answers,
+        /// and the initiator asks while it connects, before every query to the table.
+        if (auto * replicated_table = castStorage<StorageReplicatedMergeTree>(resolveStorageProxyLoading(table), DeferredTable::Skip).get())
         {
             status.is_replicated = true;
             status.absolute_delay = static_cast<UInt32>(replicated_table->getAbsoluteDelay());
@@ -2314,6 +2274,12 @@ std::unique_ptr<Session> TCPHandler::makeSession()
     res->setConnectionClientVersion(client_version_major, client_version_minor, client_version_patch, client_tcp_protocol_version);
     res->setClientInterface(interface);
 
+#if USE_SSL
+    /// A session is made after the first packet of the connection is read, so the TLS handshake has been done.
+    if (const auto * secure_socket = dynamic_cast<const Poco::Net::SecureStreamSocketImpl *>(socket().impl()))
+        res->setTLSServerNameIndication(secure_socket->getServerNameIndication());
+#endif
+
     return res;
 }
 
@@ -2321,7 +2287,7 @@ std::unique_ptr<Session> TCPHandler::makeSession()
 /// Maximum size of a string field during the Hello handshake.
 /// Applied before authentication to prevent unauthenticated clients
 /// from consuming excessive memory. See #52501.
-static constexpr size_t MAX_HELLO_STRING_SIZE = 64 * 1024;
+static constexpr size_t MAX_HELLO_STRING_SIZE = NativeProtocolHandshake::MAX_STRING_SIZE;
 
 /** The externally granted roles are a serialized list of role names. Both the size of the list and
   * the number of names in it come from the peer, and in interserver mode they are read before the
@@ -2339,7 +2305,6 @@ void TCPHandler::receiveHello()
     UInt64 packet_type = 0;
     String user;
     String password;
-    String default_db;
 
     readVarUInt(packet_type, *in);
 
@@ -2359,16 +2324,8 @@ void TCPHandler::receiveHello()
                                "Unexpected packet from client (expected Hello, got {})", packet_type);
     }
 
-    readStringBinary(client_name, *in, MAX_HELLO_STRING_SIZE);
-    readVarUInt(client_version_major, *in);
-    readVarUInt(client_version_minor, *in);
-    // NOTE For backward compatibility of the protocol, client cannot send its version_patch.
-    readVarUInt(client_tcp_protocol_version, *in);
-    readStringBinary(default_db, *in, MAX_HELLO_STRING_SIZE);
-    if (!default_db.empty())
-        default_database = default_db;
-    readStringBinary(user, *in, MAX_HELLO_STRING_SIZE);
-    readStringBinary(password, *in, MAX_HELLO_STRING_SIZE);
+    NativeProtocolHandshake::readClientHello(
+        *in, client_name, client_version_major, client_version_minor, client_tcp_protocol_version, default_database, user, password);
 
     /// An empty user name means the default session user: the `default_session_user`
     /// server setting, possibly overridden for this listener in the `protocols` section.
@@ -2451,6 +2408,11 @@ void TCPHandler::receiveHello()
             if (cluster_secret.empty())
                 throw Exception(ErrorCodes::AUTHENTICATION_FAILED,
                     "Interserver authentication failed: cluster '{}' is not configured with a secret", cluster);
+
+            if (client_tcp_protocol_version < DBMS_MIN_REVISION_WITH_INTERSERVER_SECRET_V3 && salt.starts_with(INTERSERVER_SALT_MARKER_V3))
+                throw Exception(ErrorCodes::AUTHENTICATION_FAILED,
+                    "Interserver authentication failed: the initiator uses the secret hash of protocol revision {}, but declares revision {}",
+                    DBMS_MIN_REVISION_WITH_INTERSERVER_SECRET_V3, client_tcp_protocol_version);
         }
         catch (const Exception & e)
         {
@@ -2553,20 +2515,18 @@ void TCPHandler::receiveHello()
 
 void TCPHandler::receiveAddendum()
 {
-    if (client_tcp_protocol_version >= DBMS_MIN_PROTOCOL_VERSION_WITH_QUOTA_KEY)
-        readStringBinary(quota_key, *in, MAX_HELLO_STRING_SIZE);
+    NativeProtocolHandshake::readClientAddendumQuotaKey(*in, client_tcp_protocol_version, quota_key);
 
     if (!is_interserver_mode)
         session->setQuotaClientKey(quota_key);
 
-    if (client_tcp_protocol_version >= DBMS_MIN_PROTOCOL_VERSION_WITH_CHUNKED_PACKETS)
-    {
-        readStringBinary(proto_send_chunked_cl, *in, MAX_HELLO_STRING_SIZE);
-        readStringBinary(proto_recv_chunked_cl, *in, MAX_HELLO_STRING_SIZE);
-    }
-
-    if (client_tcp_protocol_version >= DBMS_MIN_REVISION_WITH_VERSIONED_PARALLEL_REPLICAS_PROTOCOL)
-        readVarUInt(client_parallel_replicas_protocol_version, *in);
+    NativeProtocolHandshake::readClientAddendumAfterQuotaKey(
+        *in,
+        client_tcp_protocol_version,
+        proto_send_chunked_cl,
+        proto_recv_chunked_cl,
+        client_parallel_replicas_protocol_version,
+        client_query_plan_serialization_capabilities);
 }
 
 
@@ -2666,6 +2626,14 @@ void TCPHandler::sendHello()
         writeVarUInt(DBMS_CLUSTER_PROCESSING_PROTOCOL_VERSION, *out);
     }
 
+    /// The maximum version is already sent above.
+    if (client_tcp_protocol_version >= DBMS_MIN_REVISION_WITH_QUERY_PLAN_SERIALIZATION_RANGE)
+    {
+        const QueryPlanSerializationCapabilities own;
+        writeVarUInt(own.min_version, *out);
+        writeVarUInt(own.formats, *out);
+    }
+
     out->sync();
 }
 
@@ -2686,7 +2654,7 @@ ClusterFunctionReadTaskResponsePtr TCPHandler::receiveClusterFunctionReadTaskRes
         case Protocol::Client::ReadTaskResponse:
         {
             auto task = std::make_shared<ClusterFunctionReadTaskResponse>();
-            task->deserialize(*in);
+            task->deserialize(*in, state.query_context);
             state.at_packet_boundary = true;
             return task;
         }
@@ -2758,8 +2726,7 @@ InitialAllRangesAnnouncementResponse TCPHandler::receiveAllRangesAnnouncementRes
 
 void TCPHandler::processClusterNameAndSalt()
 {
-    readStringBinary(cluster, *in, MAX_HELLO_STRING_SIZE);
-    readStringBinary(salt, *in, 32);
+    NativeProtocolHandshake::readInterserverClusterNameAndSalt(*in, cluster, salt);
 }
 
 
@@ -2800,17 +2767,28 @@ void TCPHandler::processQuery(std::shared_ptr<QueryState> & state)
                 "Unexpected query kind in Query packet: {}",
                 static_cast<int>(client_info.query_kind));
 
-        correctQueryClientInfo(session->getClientInfo(), client_info);
-        const auto & config_ref = Context::getGlobalContextInstance()->getServerSettings();
-        if (config_ref[ServerSetting::validate_tcp_client_information])
-            validateClientInfo(session->getClientInfo(), client_info);
-
         /// An older peer can forward a server-initiated query whose context was never filled with
         /// a version, so `client_info.read` above overwrote the session seed with 0.0.0. Take the
         /// peer's version from the connection hello instead: otherwise the version-gated
         /// compatibility decisions below would wrongly downgrade, and a second distributed hop
         /// would trip the zero-version check in `RemoteQueryExecutor` during a rolling upgrade.
         client_info.setClientVersionFromConnectionIfUnknown();
+
+        /// `http_host` and `tls_sni` tell under which host name the initial query addressed the cluster.
+        if (client_info.query_kind == ClientInfo::QueryKind::INITIAL_QUERY)
+        {
+            /// This server is the one that received the initial query, so it knows them itself,
+            /// and what the client reported is not used.
+            const auto & session_client_info = session->getClientInfo();
+            client_info.http_host = session_client_info.http_host;
+            client_info.tls_sni = session_client_info.tls_sni;
+        }
+        else if (client_tcp_protocol_version < DBMS_MIN_REVISION_WITH_HTTP_HOST_AND_TLS_SNI_IN_CLIENT_INFO)
+        {
+            /// The initiator is too old to forward them. The SNI of this connection is the one
+            /// of the initiator, not of the client of the initial query.
+            client_info.tls_sni.clear();
+        }
     }
 
     /// Per query settings are also passed via TCP.
@@ -2908,20 +2886,9 @@ void TCPHandler::processQuery(std::shared_ptr<QueryState> & state)
             throw exception; /// NOLINT
         }
 
-        /// `StringWithMemoryTracking` so the duplicate of the (potentially
-        /// large) query body that the hash needs goes through the throwing
-        /// memory-tracker path. With a plain `std::string` the append below
-        /// would allocate through `allocNoThrow` and could push the server
-        /// past `max_server_memory_usage` without throwing.
-        StringWithMemoryTracking data(salt);
-        data += std::to_string(nonce.value());
-        data += cluster_secret;
-        data += state->query;
-        data += state->query_id;
-        data += client_info.initial_user;
-        data += client_info.serializeRolesAndSettingsForInterserverHash(client_tcp_protocol_version, received_extra_roles);
-
-        std::string calculated_hash = encodeSHA256(data);
+        std::string calculated_hash = calculateInterserverQueryHash(
+            client_tcp_protocol_version, salt, nonce.value(), cluster_secret, state->query, state->query_id,
+            client_info.initial_user, received_extra_roles, client_info.current_roles, client_info.execute_as_settings);
         chassert(calculated_hash.size() == 32);
 
         /// TODO maybe also check that peer address actually belongs to the cluster?
@@ -3137,7 +3104,7 @@ bool TCPHandler::receiveQueryPlan(QueryState & state)
     /// Query plans can be sent by a client here, so guard type decoding with the effective input limit.
     auto plan_and_sets = QueryPlan::deserialize(*in, context, getBinaryTypeDecodingComplexityLimit(context));
     state.at_packet_boundary = true;
-    LOG_TRACE(log, "Received query plan");
+    LOG_TRACE(log, "Received query plan from a client that supports {}", client_query_plan_serialization_capabilities.toString());
 
     state.plan_and_sets = std::make_shared<QueryPlanAndSets>(std::move(plan_and_sets));
     return true;
@@ -3232,7 +3199,13 @@ bool TCPHandler::skipDataPacket(QueryState & state)
 
     std::shared_ptr<ReadBuffer> maybe_compressed_in;
     if (state.compression == Protocol::Compression::Enable)
-        maybe_compressed_in = std::make_shared<CompressedReadBuffer>(*in, /* allow_different_codecs */ true, /* external_data */ query_kind != ClientInfo::QueryKind::SECONDARY_QUERY);
+    {
+        auto compressed_in = std::make_shared<CompressedReadBuffer>(*in, /* allow_different_codecs */ true, /* external_data */ query_kind != ClientInfo::QueryKind::SECONDARY_QUERY);
+        /// For every query kind: `query_kind` is declared by the client.
+        if (!state.query_context->getSettingsRef()[Setting::allow_experimental_codecs_in_received_data])
+            compressed_in->refuseGatedCodecs();
+        maybe_compressed_in = std::move(compressed_in);
+    }
     else
         maybe_compressed_in = in;
 
@@ -3257,7 +3230,13 @@ void TCPHandler::initBlockInput(QueryState & state)
         /// with another codec that the rest of the data. Example: data sent by Distributed tables.
 
         if (state.compression == Protocol::Compression::Enable)
-            state.maybe_compressed_in = std::make_shared<CompressedReadBuffer>(*in, /* allow_different_codecs */ true, /* external_data */ query_kind != ClientInfo::QueryKind::SECONDARY_QUERY);
+        {
+            auto compressed_in = std::make_shared<CompressedReadBuffer>(*in, /* allow_different_codecs */ true, /* external_data */ query_kind != ClientInfo::QueryKind::SECONDARY_QUERY);
+            /// For every query kind: `query_kind` is declared by the client. Other servers send only generally available codecs.
+            if (!state.query_context->getSettingsRef()[Setting::allow_experimental_codecs_in_received_data])
+                compressed_in->refuseGatedCodecs();
+            state.maybe_compressed_in = std::move(compressed_in);
+        }
         else
             state.maybe_compressed_in = in;
 

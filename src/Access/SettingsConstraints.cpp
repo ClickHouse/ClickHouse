@@ -26,9 +26,6 @@ namespace DB
 namespace Setting
 {
     extern const SettingsBool allow_ddl;
-    extern const SettingsBool dynamic_disk_allow_from_env;
-    extern const SettingsBool dynamic_disk_allow_include;
-    extern const SettingsBool dynamic_disk_allow_from_zk;
     extern const SettingsUInt64 readonly;
 }
 
@@ -136,7 +133,7 @@ void SettingsConstraints::clear()
     settings_alias_cache.clear();
 }
 
-void SettingsConstraints::set(const String & full_name, const Field & min_value, const Field & max_value, const std::vector<Field> & disallowed_values, SettingConstraintWritability writability)
+void SettingsConstraints::set(const String & full_name, const Field & min_value, const Field & max_value, const VectorWithMemoryTracking<Field> & disallowed_values, SettingConstraintWritability writability)
 {
     std::string resolved_name{resolveSettingName(full_name)};
 
@@ -157,7 +154,7 @@ void SettingsConstraints::set(const String & full_name, const Field & min_value,
     constraint.writability = writability;
 }
 
-void SettingsConstraints::get(const Settings & current_settings, std::string_view short_name, Field & min_value, Field & max_value, std::vector<Field> & disallowed_values, SettingConstraintWritability & writability) const
+void SettingsConstraints::get(const Settings & current_settings, std::string_view short_name, Field & min_value, Field & max_value, VectorWithMemoryTracking<Field> & disallowed_values, SettingConstraintWritability & writability) const
 {
     // NOTE: for `Settings` short name is equal to full name
     auto checker = getChecker(current_settings, short_name);
@@ -167,7 +164,7 @@ void SettingsConstraints::get(const Settings & current_settings, std::string_vie
     writability = checker.constraint.writability;
 }
 
-void SettingsConstraints::get(const MergeTreeSettings &, std::string_view short_name, Field & min_value, Field & max_value, std::vector<Field> & disallowed_values, SettingConstraintWritability & writability) const
+void SettingsConstraints::get(const MergeTreeSettings &, std::string_view short_name, Field & min_value, Field & max_value, VectorWithMemoryTracking<Field> & disallowed_values, SettingConstraintWritability & writability) const
 {
     auto checker = getMergeTreeChecker(short_name);
     min_value = checker.constraint.min_value;

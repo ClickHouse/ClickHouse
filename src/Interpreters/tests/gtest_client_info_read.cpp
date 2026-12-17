@@ -84,7 +84,9 @@ String makeFullClientInfoWire(
     writeBinary(String(""), buf);                              /// client_agent (>= 54485)
     writeBinary(false, buf);                                   /// is_internal (>= 54486)
     writeBinary(static_cast<UInt8>(0), buf);                   /// have_current_roles = no (>= 54488)
-    writeBinary(static_cast<UInt8>(0), buf);                   /// have_execute_as_settings = no (>= 54499)
+    writeBinary(String(""), buf);                              /// http_host (>= 54499)
+    writeBinary(String(""), buf);                              /// tls_sni (>= 54499)
+    writeBinary(static_cast<UInt8>(0), buf);                   /// have_execute_as_settings = no (>= 54504)
     buf.finalize();
     return buf.str();
 }
@@ -113,8 +115,8 @@ private:
 
 }
 
-/// A non-numeric port arriving over the wire must NOT reach Poco's getservbyname()
-/// (which is trapped to SIGILL in debug/sanitizer builds). For a SECONDARY_QUERY (where the wire
+/// A non-numeric port arriving over the wire must NOT reach the lookup of a service by name
+/// in Poco (`SocketAddress::resolveService`). For a SECONDARY_QUERY (where the wire
 /// initial_address is consumed verbatim) it must be a catchable error instead.
 TEST(ClientInfoRead, MalformedAddressNonNumericPortThrows)
 {
@@ -388,14 +390,53 @@ TEST(ClientInfoRead, CurrentRolesRoundTripsTriState)
     EXPECT_EQ(*some, (std::vector<String>{"role_a", "role_b"}));
 }
 
+/// `http_host` and `tls_sni` are forwarded from revision 54499: an older peer is not sent them and sends none.
+/// They do not depend on the interface: the interface of a query that came over HTTP changes on the way
+/// (to `TCP_INTERSERVER` on a server that got it through a cluster with a secret, to `LOCAL` in the web terminal).
+TEST(ClientInfoRead, HTTPHostAndTLSSNIAreGatedByRevision)
+{
+    for (auto interface : {ClientInfo::Interface::HTTP, ClientInfo::Interface::TCP, ClientInfo::Interface::TCP_INTERSERVER, ClientInfo::Interface::LOCAL})
+    {
+        ClientInfo out;
+        out.query_kind = ClientInfo::QueryKind::SECONDARY_QUERY;
+        out.initial_user = "default";
+        out.initial_query_id = "query-id";
+        out.initial_address = std::make_optional<Poco::Net::SocketAddress>("127.0.0.1:9000");
+        out.interface = interface;
+        out.http_host = "some.host:8443";
+        out.tls_sni = "some.host";
+
+        auto round_trip = [&](UInt64 revision)
+        {
+            WriteBufferFromOwnString buf;
+            out.write(buf, revision);
+            buf.finalize();
+
+            ClientInfo in_info;
+            ReadBufferFromString in(buf.str());
+            in_info.read(in, revision);
+            EXPECT_TRUE(in.eof()) << "revision: " << revision << ", interface: " << static_cast<int>(interface);
+            return in_info;
+        };
+
+        const auto current = round_trip(DBMS_MIN_REVISION_WITH_HTTP_HOST_AND_TLS_SNI_IN_CLIENT_INFO);
+        EXPECT_EQ(current.http_host, "some.host:8443") << "interface: " << static_cast<int>(interface);
+        EXPECT_EQ(current.tls_sni, "some.host") << "interface: " << static_cast<int>(interface);
+
+        const auto older = round_trip(DBMS_MIN_REVISION_WITH_HTTP_HOST_AND_TLS_SNI_IN_CLIENT_INFO - 1);
+        EXPECT_TRUE(older.http_host.empty()) << "interface: " << static_cast<int>(interface);
+        EXPECT_TRUE(older.tls_sni.empty()) << "interface: " << static_cast<int>(interface);
+    }
+}
+
 /// A full `ClientInfo` wire payload whose `current_roles` declares `declared_roles` names, the first of
 /// which declares `declared_name_size` bytes, with no role bytes following: the declared sizes come
 /// from the peer, and in interserver mode they are read before the secret hash of the query is checked.
 static String makeClientInfoWireWithOversizedRoles(UInt64 declared_roles, UInt64 declared_name_size)
 {
     String wire = makeFullClientInfoWire(ClientInfo::QueryKind::SECONDARY_QUERY, "127.0.0.1:9000");
-    /// Drop the trailing `have_current_roles = no` and `have_execute_as_settings = no`.
-    wire.resize(wire.size() - 2);
+    /// Drop the trailing `have_current_roles = no` and the fields that follow it.
+    wire.resize(wire.size() - 4);
 
     WriteBufferFromString buf(wire, AppendModeTag{});
     writeBinary(static_cast<UInt8>(1), buf);
@@ -406,7 +447,7 @@ static String makeClientInfoWireWithOversizedRoles(UInt64 declared_roles, UInt64
     return wire;
 }
 
-/// The same for `execute_as_settings`, the field after `current_roles`.
+/// The same for `execute_as_settings`, the last field.
 static String makeClientInfoWireWithOversizedExecuteAsSettings(UInt64 declared_settings, UInt64 declared_name_size)
 {
     String wire = makeFullClientInfoWire(ClientInfo::QueryKind::SECONDARY_QUERY, "127.0.0.1:9000");
@@ -483,54 +524,6 @@ TEST(ClientInfoRead, ExecuteAsSettingNameSizeIsBounded)
     {
         EXPECT_EQ(e.code(), ErrorCodes::TOO_LARGE_STRING_SIZE) << e.displayText();
     }
-}
-
-/// A relay on an unencrypted `<secret>` connection must not be able to move bytes between the hashed role and setting
-/// fields: e.g. turning `current_roles = []` (SET ROLE NONE) into an absent list would restore the default roles.
-TEST(ClientInfoInterserverHash, FieldsCannotBeShifted)
-{
-    using ExecuteAsSettings = std::vector<std::pair<String, String>>;
-    auto hash_input = [](const String & external_roles, std::optional<std::vector<String>> roles, std::optional<ExecuteAsSettings> settings)
-    {
-        ClientInfo info;
-        info.current_roles = std::move(roles);
-        info.execute_as_settings = std::move(settings);
-        return info.serializeRolesAndSettingsForInterserverHash(DBMS_TCP_PROTOCOL_VERSION, external_roles);
-    };
-
-    /// `external_roles` is the serialized list as sent; the receiver parses only the declared vector out of it.
-    const String no_external_roles(1, '\0');
-    const String inputs[] = {
-        hash_input(no_external_roles, std::nullopt, std::nullopt),
-        hash_input(no_external_roles, std::vector<String>{}, std::nullopt),
-        hash_input(no_external_roles, std::nullopt, ExecuteAsSettings{}),
-        hash_input(no_external_roles, std::vector<String>{}, ExecuteAsSettings{}),
-        hash_input(no_external_roles, std::vector<String>{"a"}, ExecuteAsSettings{}),
-        hash_input(no_external_roles, std::nullopt, ExecuteAsSettings{{"a", ""}}),
-        hash_input(no_external_roles + '\x01', std::nullopt, std::nullopt),
-        hash_input(no_external_roles + String("\x01\x00", 2), std::nullopt, std::nullopt),
-    };
-    for (size_t i = 0; i < std::size(inputs); ++i)
-        for (size_t j = i + 1; j < std::size(inputs); ++j)
-            EXPECT_NE(inputs[i], inputs[j]) << "cases " << i << " and " << j << " hash the same";
-}
-
-/// A peer below `EXECUTE_AS_SETTINGS` hashes the external roles and a present `current_roles` list as they are.
-TEST(ClientInfoInterserverHash, OlderRevisionsAreUnchanged)
-{
-    constexpr UInt64 before_execute_as_settings = DBMS_MIN_PROTOCOL_VERSION_WITH_EXECUTE_AS_SETTINGS - 1;
-    const String external_roles = "\x01\x01x";
-    ClientInfo info;
-    EXPECT_EQ(info.serializeRolesAndSettingsForInterserverHash(before_execute_as_settings, external_roles), external_roles);
-
-    info.current_roles = std::vector<String>{"role_a"};
-    WriteBufferFromOwnString current_roles;
-    writeVectorBinary(*info.current_roles, current_roles);
-    current_roles.finalize();
-    EXPECT_EQ(info.serializeRolesAndSettingsForInterserverHash(before_execute_as_settings, external_roles), external_roles + current_roles.str());
-    EXPECT_EQ(
-        info.serializeRolesAndSettingsForInterserverHash(DBMS_MIN_PROTOCOL_VERSION_WITH_INTERSERVER_CURRENT_ROLES - 1, external_roles),
-        external_roles);
 }
 
 /// An older peer can forward a server-initiated query whose context was never filled with a

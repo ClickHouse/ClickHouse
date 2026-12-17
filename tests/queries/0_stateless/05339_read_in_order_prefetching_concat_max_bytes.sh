@@ -2,7 +2,8 @@
 # Tags: no-random-settings, no-random-merge-tree-settings
 # The read-ahead budget of `PrefetchingConcatProcessor` (`read_in_order_max_bytes_to_prefetch`)
 # must not affect the order or the content of the result, whether the budget is exhausted
-# immediately (0, 1 byte), partway, or never.
+# immediately (1 byte), partway, or never. With 0 the streams are merged instead, so the results
+# are also compared with the `MergingSortedTransform` plan.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -10,7 +11,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 SETTINGS="read_in_order_two_level_merge_threshold = 100,
     merge_tree_read_split_ranges_into_intersecting_and_non_intersecting_injection_probability = 0,
-    optimize_aggregation_in_order = 0, optimize_move_to_prewhere = 1, query_plan_optimize_prewhere = 1,
+    optimize_aggregation_in_order = 0, optimize_move_to_prewhere = 1,
     enable_parallel_replicas = 0, max_threads = 8, max_block_size = 1000, optimize_read_in_order = 1"
 
 $CLICKHOUSE_CLIENT -q "
