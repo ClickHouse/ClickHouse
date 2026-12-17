@@ -73,6 +73,13 @@ SELECT count() FROM t_06253 WHERE _partition_id IN (SELECT toString(number) FROM
 SELECT countIf(explain LIKE '%ReadFromParallelReplicas%') > 0 FROM (EXPLAIN optimize = 1, description = 0
     SELECT count() FROM t_06253 WHERE _partition_id IN (SELECT toString(number) FROM numbers(2)));
 
+SELECT 'as big as max_rows_to_transfer';
+SELECT count() FROM t_06253 WHERE k IN (SELECT number * 10 FROM numbers(1000) WHERE number IN (SELECT number FROM numbers(100)))
+SETTINGS max_rows_to_transfer = 100;
+SELECT countIf(explain LIKE '%ReadFromParallelReplicas%') > 0 FROM (EXPLAIN optimize = 1, description = 0
+    SELECT count() FROM t_06253 WHERE k IN (SELECT number * 10 FROM numbers(1000) WHERE number IN (SELECT number FROM numbers(100)))
+    SETTINGS max_rows_to_transfer = 100);
+
 SELECT 'bigger than max_rows_to_transfer';
 SELECT count() FROM t_06253 WHERE k IN (SELECT number * 10 FROM numbers(1000) WHERE number IN (SELECT number FROM numbers(100)))
 SETTINGS max_rows_to_transfer = 10;

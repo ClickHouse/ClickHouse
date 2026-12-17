@@ -249,7 +249,10 @@ static bool setCanBeShippedAsValues(const FutureSetFromSubquery & future_set, co
     UInt64 num_bytes = 0;
     for (const auto & column : columns)
         num_bytes += column->byteSize();
-    return transfer_limits.softCheck(num_rows, num_bytes);
+    /// A complete set at a limit is within it, as for the sets that `make_distributed_plan` ships. `SizeLimits::softCheck`
+    /// tells a stream to stop at the limit instead.
+    return (!transfer_limits.max_rows || num_rows <= transfer_limits.max_rows)
+        && (!transfer_limits.max_bytes || num_bytes <= transfer_limits.max_bytes);
 }
 
 /// True if the DAG references an `IN`/`NOT IN` subquery set which cannot be shipped. A set that is already built with
