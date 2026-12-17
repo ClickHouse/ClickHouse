@@ -2696,7 +2696,6 @@ bool fillHTTPResponseHeaders(const Map & additional_http_headers, QueryResultDet
 
     static const std::set<std::string_view, HTTPFieldLess> framing_or_connection_headers
         = {"Content-Length", "Transfer-Encoding", "TE", "Trailer", "Connection", "Keep-Alive", "Proxy-Connection", "Upgrade"};
-    std::set<String, HTTPFieldLess> names;
 
     for (const auto & key_value : additional_http_headers)
     {
@@ -2724,9 +2723,8 @@ bool fillHTTPResponseHeaders(const Map & additional_http_headers, QueryResultDet
         if (std::any_of(value.begin(), value.end(), isControlOrDeleteASCII))
             return error("The values of the `http_response_headers` setting cannot contain ASCII control characters");
 
-        if (!names.insert(key).second)
+        if (!result_details.additional_headers.emplace(key, value).second)
             return error("There are duplicate entries in the `http_response_headers` setting");
-        result_details.additional_headers.emplace(key, value);
     }
     return true;
 }

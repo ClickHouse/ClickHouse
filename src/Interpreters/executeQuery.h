@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Common/HTTPFieldLess.h>
 #include <Common/OpenTelemetryTraceContext.h>
 #include <Core/QueryProcessingStage.h>
 #include <Core/ResultColumnOrigin.h>
@@ -10,6 +11,7 @@
 #include <QueryPipeline/BlockIO.h>
 
 #include <future>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -36,7 +38,7 @@ struct QueryResultDetails
     std::optional<String> timezone = {};
     std::optional<std::chrono::time_point<std::chrono::system_clock>> query_cache_entry_created_at = {};
     std::optional<std::chrono::time_point<std::chrono::system_clock>> query_cache_entry_expires_at = {};
-    std::unordered_map<String, String> additional_headers = {};
+    std::map<String, String, HTTPFieldLess> additional_headers = {};
     /// The file name of the query's `INTO OUTFILE` clause when the result is sent as that file (HTTP only).
     std::optional<String> out_file = {};
     /// Whether the response is a stream of packets produced by a framing format (see
