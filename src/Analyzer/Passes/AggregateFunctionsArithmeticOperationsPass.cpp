@@ -169,10 +169,20 @@ public:
             return;
 
         /// `avg` returns `Float64`, and only a division has a result for a `Float64` and an integer wider than 64 bits.
-        const auto constant_type = removeNullable(removeLowCardinality(constant_node->getResultType()));
-        if (lower_aggregate_function_name == "avg" && arithmetic_function_name != "divide" && arithmetic_function_name != "divideExact"
-            && isInteger(constant_type) && !isNativeInteger(constant_type))
-            return;
+        /// `avg` sums such an integer in its own type, which can overflow, and rounds the mean to `Float64`.
+        if (lower_aggregate_function_name == "avg")
+        {
+            auto is_wide_integer = [](const DataTypePtr & type)
+            {
+                const auto stripped_type = removeNullable(removeLowCardinality(type));
+                return isInteger(stripped_type) && !isNativeInteger(stripped_type);
+            };
+            const auto & averaged_argument = arithmetic_function_arguments_nodes[right_argument_constant_node ? 0 : 1];
+            if (is_wide_integer(averaged_argument->getResultType())
+                || (arithmetic_function_name != "divide" && arithmetic_function_name != "divideExact"
+                    && is_wide_integer(constant_node->getResultType())))
+                return;
+        }
 
         /** Need reverse max <-> min for:
           *
