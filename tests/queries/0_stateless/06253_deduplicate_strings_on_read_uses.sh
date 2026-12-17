@@ -26,6 +26,9 @@ $CLICKHOUSE_CLIENT --query "
     INSERT INTO t SELECT number, 'value_' || toString(number % 37), 'unique_' || toString(number) FROM numbers(100000);
 "
 
+# All queries go to the server in one session: a session takes a second in the builds with sanitizers.
+QUERIES=""
+
 # name, the setting `deduplicate_strings_on_read_unconditionally`, query
 function run()
 {
@@ -35,10 +38,10 @@ function run()
 
     for deduplicate in 0 1
     do
-        $CLICKHOUSE_CLIENT --query "
+        QUERIES+="
             $query
             SETTINGS deduplicate_strings_on_read = $deduplicate, deduplicate_strings_on_read_unconditionally = $unconditionally,
-                $SETTINGS, log_comment = '$name $deduplicate'"
+                $SETTINGS, log_comment = '$name $deduplicate';"
     done
 }
 
@@ -58,6 +61,8 @@ run function_of_two_columns 0 "SELECT count() FROM t WHERE match(concat(repeated
 run no_use 0 "SELECT repeated FROM t FORMAT Null"
 run no_use_unconditionally 1 "SELECT repeated FROM t FORMAT Null"
 run costly_function_after_prewhere 0 "SELECT count() FROM t PREWHERE id % 100 = 3 WHERE match(repeated, '^value_3\\\\d?\$')"
+
+$CLICKHOUSE_CLIENT --query "$QUERIES"
 
 $CLICKHOUSE_CLIENT --query "
     SYSTEM FLUSH LOGS query_log;
