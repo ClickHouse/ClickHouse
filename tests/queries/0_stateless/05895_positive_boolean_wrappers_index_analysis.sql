@@ -15,6 +15,8 @@ DROP TABLE IF EXISTS e_and;
 DROP TABLE IF EXISTS e_mod;
 DROP TABLE IF EXISTS e_tz;
 DROP TABLE IF EXISTS e_tz_mm;
+DROP TABLE IF EXISTS e_xor;
+DROP TABLE IF EXISTS e_dyn;
 
 CREATE TABLE t
 (
@@ -174,6 +176,48 @@ SELECT 'with fill', a, b FROM (SELECT startsWith(toString(number), '1') AS a, st
 SELECT 'with fill = 1', a, b FROM (SELECT number = 5 AS a, (number = 5) = 1 AS b FROM numbers(1) ORDER BY a WITH FILL FROM 0 TO 2 STEP 1) ORDER BY ALL;
 SELECT 'with fill where alias', a, b FROM (SELECT startsWith(toString(number), '1') AS a, startsWith(toString(number), '1') IS TRUE AS b FROM numbers(3) WHERE b OR number = 0 ORDER BY a WITH FILL FROM 0 TO 3 STEP 1) ORDER BY ALL;
 
+-- A Nullable `f` keeps `= 1` and `= 0`: direct read from a text index answers `NOT f` with the NULL rows.
+SELECT 'nullable comparison = 1', count() FROM (EXPLAIN QUERY TREE SELECT k FROM t WHERE (ns = 'w4') = 1) WHERE explain LIKE '%function_name: equals%';
+SELECT 'nullable = 0 direct read', count() FROM t WHERE hasToken(ns, 'w4') = 0
+    SETTINGS query_plan_direct_read_from_text_index = 1, optimize_move_to_prewhere = 0, query_plan_optimize_count_from_text_index = 0;
+-- A `UInt8` result is not enough: `countDigits` returns values above 1.
+SELECT 'non-boolean UInt8', count() FROM numbers(1000) WHERE countDigits(number) = 1;
+-- Every function whose values are 0 or 1 loses the wrapper, also `xor`, `notMatch`, `hasSubstr` and `arrayExists`.
+SELECT 'xor = true', count() FROM (EXPLAIN QUERY TREE SELECT xor(number % 2 = 0, number % 3 = 0) = true FROM numbers(1)) WHERE explain LIKE '%function_name: equals%';
+SELECT 'extra values', groupArray(xor(number % 2 = 0, number % 3 = 0) = true) = groupArray(xor(number % 2 = 0, number % 3 = 0)),
+    groupArray(notMatch(toString(number), '1') = 1) = groupArray(notMatch(toString(number), '1')),
+    groupArray(hasSubstr([1, 2, 3], [number]) = true) = groupArray(hasSubstr([1, 2, 3], [number])),
+    groupArray(arrayExists(x -> x = number, [1, 2]) = 1) = groupArray(arrayExists(x -> x = number, [1, 2])) FROM numbers(5);
+SELECT 'all names', count() FROM (EXPLAIN QUERY TREE SELECT
+    (k != 'k01') = true, (k < 'k05') = true, (k > 'k05') = true, (k <= 'k05') = true, (k >= 'k05') = true,
+    (k IN ('k01')) = true, (k NOT IN ('k01')) = true, (k GLOBAL IN ('k01')) = true, (k GLOBAL NOT IN ('k01')) = true,
+    (k <=> 'k01') = true, (k IS DISTINCT FROM 'k01') = true, isNull(ns) = true, isNotNull(ns) = true,
+    (k LIKE 'k_1') = true, (k NOT LIKE 'k_1') = true, (k ILIKE 'K_1') = true, (k NOT ILIKE 'K_1') = true,
+    match(k, '^k0') = true, fullMatch(k, 'k0.') = true, multiMatchAny(k, ['^k0']) = true, multiSearchAny(k, ['k0']) = true,
+    multiSearchAnyUTF8(k, ['k0']) = true, multiSearchAnyCaseInsensitive(k, ['K0']) = true, multiSearchAnyCaseInsensitiveUTF8(k, ['K0']) = true,
+    startsWith(k, 'k0') = true, startsWithUTF8(k, 'k0') = true, endsWith(k, '1') = true, endsWithUTF8(k, '1') = true,
+    hasToken(s, 'w1') = true, hasTokenCaseInsensitive(s, 'W1') = true, hasAnyTokens(s, ['w1']) = true, hasAllTokens(s, ['w1']) = true,
+    hasPhrase(s, 'w1') = true, has(arr, 'f1') = true, hasAny(arr, ['f1']) = true, hasAll(arr, ['f1']) = true, notHas(arr, 'f1') = true,
+    empty(k) = true, notEmpty(k) = true, (NOT startsWith(k, 'k0')) = true, (startsWith(k, 'k0') AND endsWith(k, '1')) = true,
+    (startsWith(k, 'k0') OR endsWith(k, '1')) = true, mapContains(map(k, 1), 'k01') = true, mapContainsKey(map(k, 1), 'k01') = true,
+    mapContainsValue(map(k, length(s)), 2) = true, mapContainsKeyLike(map(k, 1), 'k0%') = true, mapContainsValueLike(map(k, s), 'w1%') = true,
+    mapContainsKeyValue(map(k, 1), 'k01', 1) = true, pointInPolygon((toFloat64(length(k)), 0.), [(0., 0.), (10., 0.), (10., 10.)]) = true
+FROM t) WHERE explain LIKE '%function_name: equals%';
+SELECT 'all names null_in', count() FROM (EXPLAIN QUERY TREE SELECT
+    (k IN ('k01')) = true, (k NOT IN ('k01')) = true, (k GLOBAL IN ('k01')) = true, (k GLOBAL NOT IN ('k01')) = true FROM t SETTINGS transform_null_in = 1)
+    WHERE explain LIKE '%function_name: equals%';
+-- A key or `bloom_filter` index expression whose values are 0 or 1 is used by the bare predicate, also through the `Dynamic` adaptor.
+CREATE TABLE e_xor (a UInt8, b UInt8) ENGINE = MergeTree ORDER BY xor(a, b)
+SETTINGS index_granularity = 1, index_granularity_bytes = 10485760;
+INSERT INTO e_xor SELECT number < 4, number < 2 FROM numbers(16);
+SELECT 'xor key bare', trimBoth(replaceAll(explain, '│', '')) FROM (EXPLAIN indexes = 1 SELECT a FROM e_xor WHERE xor(a, b)) WHERE explain LIKE '%Parts: % | Granules: %';
+SELECT 'xor key values', (SELECT count() FROM e_xor WHERE xor(a, b)), (SELECT count() FROM e_xor WHERE NOT xor(a, b));
+CREATE TABLE e_dyn (d Dynamic, INDEX i_d (d = 'x') TYPE bloom_filter GRANULARITY 1) ENGINE = MergeTree ORDER BY tuple()
+SETTINGS index_granularity = 1, index_granularity_bytes = 10485760;
+INSERT INTO e_dyn SELECT if(number < 4, 'x', toString(number)) FROM numbers(16);
+SELECT 'dynamic bloom_filter expr bare', trimBoth(replaceAll(explain, '│', '')) FROM (EXPLAIN indexes = 1 SELECT d FROM e_dyn WHERE d = 'x') WHERE explain LIKE '%Parts: % | Granules: %';
+SELECT 'dynamic bloom_filter expr values', count() FROM e_dyn WHERE d = 'x';
+
 DROP TABLE t;
 DROP TABLE m;
 DROP TABLE e_pk;
@@ -185,3 +229,5 @@ DROP TABLE e_and;
 DROP TABLE e_mod;
 DROP TABLE e_tz;
 DROP TABLE e_tz_mm;
+DROP TABLE e_xor;
+DROP TABLE e_dyn;

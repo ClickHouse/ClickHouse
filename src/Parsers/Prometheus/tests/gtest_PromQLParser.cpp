@@ -2195,6 +2195,29 @@ PrometheusQueryTree(INSTANT_VECTOR):
         Scalar(0.1)
 )");
 
+    EXPECT_EQ(parse("integral(up[5m])"), R"(
+integral(up[5m])
+
+PrometheusQueryTree(INSTANT_VECTOR):
+    Function(integral):
+        RangeSelector:
+            range: 300
+            InstantSelector:
+                __name__ EQ 'up'
+)");
+
+    EXPECT_EQ(parse("integral(up[5m], 1)"), R"(
+integral(up[5m], 1)
+
+PrometheusQueryTree(INSTANT_VECTOR):
+    Function(integral):
+        RangeSelector:
+            range: 300
+            InstantSelector:
+                __name__ EQ 'up'
+        Scalar(1)
+)");
+
     EXPECT_EQ(parse("limit_ratio(0.5, up)"), R"(
 limit_ratio(0.5, up)
 
@@ -2236,5 +2259,60 @@ TEST(PromQLParser, InvalidStandaloneStepRangeFunctions)
         size_t error_pos = 0;
         EXPECT_FALSE(tree.tryParse(query, 3, &error_message, &error_pos)) << query;
         EXPECT_FALSE(error_message.empty()) << query;
+    }
+}
+
+
+TEST(PromQLParser, HistogramFunctionNames)
+{
+    /// The parser knows these functions, so a call fails later as a function that isn't implemented,
+    /// not here as a syntax error.
+    for (const auto * const function_name : {"histogram_avg", "histogram_stddev", "histogram_stdvar"})
+    {
+        EXPECT_EQ(parse(fmt::format("{}(up)", function_name)), fmt::format(R"(
+{0}(up)
+
+PrometheusQueryTree(INSTANT_VECTOR):
+    Function({0}):
+        InstantSelector:
+            __name__ EQ 'up'
+)", function_name));
+    }
+
+    EXPECT_EQ(parse(R"(histogram_quantiles(up, "q", 0.5, 0.9))"), R"(
+histogram_quantiles(up, "q", 0.5, 0.9)
+
+PrometheusQueryTree(INSTANT_VECTOR):
+    Function(histogram_quantiles):
+        InstantSelector:
+            __name__ EQ 'up'
+        StringLiteral('q')
+        Scalar(0.5)
+        Scalar(0.9)
+)");
+
+    /// `histogram_quantile` is a prefix of `histogram_quantiles`, and both stay separate functions.
+    EXPECT_EQ(parse("histogram_quantile(0.5, up)"), R"(
+histogram_quantile(0.5, up)
+
+PrometheusQueryTree(INSTANT_VECTOR):
+    Function(histogram_quantile):
+        Scalar(0.5)
+        InstantSelector:
+            __name__ EQ 'up'
+)");
+
+    /// A function name without a call is still a metric name.
+    for (const auto * const function_name : {"histogram_avg", "histogram_stddev", "histogram_stdvar", "histogram_quantiles"})
+    {
+        EXPECT_EQ(parse(function_name), fmt::format(R"(
+{0}
+
+PrometheusQueryTree(INSTANT_VECTOR):
+    InstantSelector:
+        __name__ EQ '{0}'
+)", function_name));
+
+        expectRoundTrip(fmt::format(R"({}{{job="x"}})", function_name), fmt::format(R"({}{{job="x"}})", function_name));
     }
 }
