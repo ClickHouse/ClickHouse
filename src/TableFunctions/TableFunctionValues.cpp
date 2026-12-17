@@ -97,6 +97,17 @@ DataTypes getTypesFromArgument(const ASTPtr & arg, ContextPtr context)
     return {value_type};
 }
 
+Block evaluateRows(const ColumnsDescription & structure, const ASTs & args, size_t start, ContextPtr context)
+{
+    Block sample_block;
+    for (const auto & name_type : structure.getOrdinary())
+        sample_block.insert({ name_type.type->createColumn(), name_type.type, name_type.name });
+
+    MutableColumns res_columns = sample_block.cloneEmptyColumns();
+    parseAndInsertValues(res_columns, args, sample_block, start, context);
+    return sample_block.cloneWithColumns(std::move(res_columns));
+}
+
 /* values(structure, values...) - creates a temporary storage filling columns with values
  * values is case-insensitive table function.
  *
@@ -124,7 +135,7 @@ private:
     void parseArguments(const ASTPtr & ast_function, ContextPtr context) override;
 
     ColumnsDescription structure;
-    bool has_structure_in_arguments = false;
+    Block data;
 };
 
 template <bool interpret_first_argument_as_structure>
@@ -151,12 +162,11 @@ void TableFunctionValues<interpret_first_argument_as_structure>::parseArguments(
         String error;
         if (args.size() > 1 && literal && literal->value.tryGet(value) && tryParseColumnsListFromString(value, structure, types_context, error))
         {
-            has_structure_in_arguments = true;
+            data = evaluateRows(structure, args, 1, types_context);
             return;
         }
     }
 
-    has_structure_in_arguments = false;
     DataTypes data_types = getTypesFromArgument(args[0], types_context);
     for (size_t i = 1; i < args.size(); ++i)
     {
@@ -174,6 +184,7 @@ void TableFunctionValues<interpret_first_argument_as_structure>::parseArguments(
     for (size_t i = 0; i != data_types.size(); ++i)
         names_and_types.emplace_back("c" + std::to_string(i + 1), data_types[i]);
     structure = ColumnsDescription(names_and_types);
+    data = evaluateRows(structure, args, 0, types_context);
 }
 
 template <bool interpret_first_argument_as_structure>
@@ -183,24 +194,9 @@ ColumnsDescription TableFunctionValues<interpret_first_argument_as_structure>::g
 }
 
 template <bool interpret_first_argument_as_structure>
-StoragePtr TableFunctionValues<interpret_first_argument_as_structure>::executeImpl(const ASTPtr & ast_function, ContextPtr context, const std::string & table_name, ColumnsDescription /*cached_columns*/, bool is_insert_query) const
+StoragePtr TableFunctionValues<interpret_first_argument_as_structure>::executeImpl(const ASTPtr & /*ast_function*/, ContextPtr /*context*/, const std::string & table_name, ColumnsDescription /*cached_columns*/, bool /*is_insert_query*/) const
 {
-    auto columns = getActualTableStructure(context, is_insert_query);
-
-    Block sample_block;
-    for (const auto & name_type : columns.getOrdinary())
-        sample_block.insert({ name_type.type->createColumn(), name_type.type, name_type.name });
-
-    MutableColumns res_columns = sample_block.cloneEmptyColumns();
-
-    ASTs & args = ast_function->children.at(0)->children;
-
-    /// Parsing other arguments as values and inserting them into columns
-    parseAndInsertValues(res_columns, args, sample_block, has_structure_in_arguments ? 1 : 0, context);
-
-    Block res_block = sample_block.cloneWithColumns(std::move(res_columns));
-
-    auto res = std::make_shared<StorageValues>(StorageID(getDatabaseName(), table_name), columns, res_block);
+    auto res = std::make_shared<StorageValues>(StorageID(getDatabaseName(), table_name), structure, data);
     res->startup();
     return res;
 }

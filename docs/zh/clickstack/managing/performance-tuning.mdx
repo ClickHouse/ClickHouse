@@ -832,9 +832,7 @@ server 版本达到或高于下方相应阈值时才会生成重写后的形式�
   如果已配置生存时间 (TTL) 策略 (这也是推荐做法) ，那些使用旧主键且不再接收写入的表会随着数据过期而逐渐清空。应监控这些表，并在其中不再包含数据后定期清理。目前，此清理过程仍需手动完成。
 </Info>
 
-<div id="row-lookup-block-columns">
-  ### 利用块列加速行查找 {#row-lookup-block-columns}
-</div>
+### 利用块列加速行查找 {#row-lookup-block-columns}
 
 默认的 ClickStack 日志 schema 启用了两个 MergeTree settings，它们虽然不会直接影响查询性能，
 但能显著加快 ClickStack UI 中行详情的查找速度：
@@ -856,15 +854,11 @@ ClickStack 会从表的 `CREATE` 语句中识别这一设置，并在这两列�
 自动生成更精简的 `WHERE` 子句。无需修改任何
 应用配置。
 
-要在现有的日志或链路追踪表上启用这一优化：
-
-```sql
-ALTER TABLE otel_logs
-MODIFY SETTING enable_block_number_column = 1, enable_block_offset_column = 1
-```
-
-这些设置仅适用于 `ALTER` 之后写入的数据。现有的分片仍会继续
-使用原先的逐行查找方式，直到在合并过程中被重写。
+这两个设置只能在建表时指定，无法通过 `ALTER TABLE ... MODIFY SETTING`
+在现有表上修改：现有的 parts 会保留写入时所带的列，因此其中的
+`(_block_number, _block_offset)` 对将无法保证唯一。若要为现有的日志或链路追踪表启用
+这一优化，请新建一个同时启用这两个设置的表，并通过 `INSERT ... SELECT` 将数据复制过去。
+对于现有表，唯一允许的更改是同时禁用这两个设置。
 
 <div id="exploiting-materialized-views">
   ## 优化 5. 利用 Materialized Views {#exploiting-materialized-views}

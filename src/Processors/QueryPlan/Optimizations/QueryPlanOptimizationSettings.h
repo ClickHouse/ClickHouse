@@ -29,6 +29,7 @@ class QueryPlan;
 class ReadFromMergeTree;
 
 struct DistributedPlanLocalObject;
+class QueryFoldedConstantsCache;
 
 struct TableOccurrences;
 
@@ -181,6 +182,8 @@ struct QueryPlanOptimizationSettings
     bool limit_by_in_order;
     bool optimize_sorting_by_input_stream_properties;
     bool aggregation_in_order;
+    /// `allow_experimental_gpu_aggregation`: an aggregation over a `MergeTree` table is read and computed on the device.
+    bool gpu_aggregation = false;
     bool optimize_projection;
     bool use_query_condition_cache;
     bool use_query_condition_cache_for_top_k;
@@ -242,6 +245,8 @@ struct QueryPlanOptimizationSettings
     bool force_use_projection;
     /// `EXPLAIN WHATIF` plans cannot see the projections that it weighs, so a forced projection must not fail them
     bool skip_forced_projection_check = false;
+    /// The plan is hidden from the user, so an exception must not name its projections.
+    bool hide_projection_reject_reasons = false;
     String force_projection_name;
 
     /// Bounds the cost of content-hashing IN-clause sets in projection matchers (today: aggregate
@@ -327,11 +332,12 @@ struct QueryPlanOptimizationSettings
 
     size_t max_parallel_replicas = 1;
     size_t automatic_parallel_replicas_mode;
-    size_t min_bytes_per_task_for_reading;
-    /// Testing only: ignore the cap on how many threads a read can usefully occupy, which otherwise
-    /// decides a small read before the cost model is consulted. It does not touch
-    /// `automatic_parallel_replicas_min_bytes_per_replica`, which still applies on its own.
+    /// Testing only: ignore what otherwise decides a small read before the cost model is consulted, the requirement
+    /// of a read task for every thread of every replica and the automatic
+    /// `automatic_parallel_replicas_min_bytes_per_replica`. A threshold set explicitly still applies.
     bool automatic_parallel_replicas_ignore_thresholds;
+    /// The threshold in force, 0 if there is none. The automatic one is
+    /// `automatic_parallel_replicas_min_bytes_per_replica_thread` for each of `max_threads`.
     size_t automatic_parallel_replicas_min_bytes_per_replica;
     float automatic_parallel_replicas_max_duplicated_read_ratio;
     size_t automatic_parallel_replicas_max_counted_ranges;
@@ -341,6 +347,9 @@ struct QueryPlanOptimizationSettings
     /// Folded into the key under which automatic parallel replicas remembers the boundary of the single-replica
     /// plan; see `parallelReplicasBoundarySettingsHash`.
     UInt64 parallel_replicas_boundary_settings_hash = 0;
+    /// What the query folded its non-deterministic constants from, for the keys of the statistics automatic
+    /// parallel replicas collect (see `QueryFoldedConstantsCache::recordSource`). Null unless they consider the query.
+    std::shared_ptr<const QueryFoldedConstantsCache> query_folded_constants;
 
     bool query_plan_optimize_primary_key = true;
 
