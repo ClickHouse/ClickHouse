@@ -30,7 +30,6 @@ REVISION = 54482
 # Plan serialization version gates for header fields (see Core/ProtocolDefines.h).
 WITH_EXECUTION_LIMITS = 11  # max_threads + concurrency_control
 WITH_STEP_VERSIONS = 19     # per-step version
-WITH_FORMAT = 23            # plan format after the version
 
 
 def writeVarUInt(x, ba):
@@ -179,11 +178,7 @@ def sendQuery(s, query, stage):
     writeVarUInt(1, ba)  # Query
     writeStringBinary(query_id, ba)
     serializeClientInfo(ba, query_id)
-    # The test reads only the first packet; without this, the server sends ProfileEvents while it waits for the plan.
-    writeStringBinary("send_profile_events", ba)
-    writeVarUInt(1, ba)  # is_important
-    writeStringBinary("0", ba)
-    writeStringBinary("", ba)  # end of per-query settings
+    writeStringBinary("", ba)  # empty per-query settings
     writeStringBinary("", ba)  # interserver externally granted roles
     writeStringBinary("", ba)  # interserver secret
     writeVarUInt(stage, ba)  # query processing stage
@@ -218,8 +213,6 @@ def buildTree(plan_version, tree):
 def buildQueryPlanPacket(plan_version, step_name, payload, num_children, children):
     body = bytearray()
     writeVarUInt(plan_version, body)
-    if plan_version >= WITH_FORMAT:
-        writeVarUInt(0, body)      # format: Binary
     if plan_version >= WITH_EXECUTION_LIMITS:
         writeVarUInt(0, body)      # max_threads
         body.append(0)             # concurrency_control
@@ -264,7 +257,7 @@ def sendPlan(step_name, payload, num_children=0, children=None):
 
 def main():
     # 117 == INCORRECT_DATA
-    for step_name, payload in [("Extremes", b""), ("Limit", b"\x00\x01\x00"), ("Union", b"\x00"), ("BlocksMarshalling", b"")]:
+    for step_name, payload in [("Extremes", b""), ("Limit", b"\x00\x01\x00"), ("Union", b"\x00")]:
         print(step_name, sendPlan(step_name, payload))
     # A step with more children than it has inputs.
     print("Extremes with two children", sendPlan("Extremes", b"", num_children=2))

@@ -5,7 +5,7 @@
 # states) now check the types against the input header. The steps merging the states read the keys and then the
 # states by position, so their input must have them in the order of the plan, without duplicates.
 # The well-formed plans are accepted, so the refusals are specific.
-# The raw protocol client is the one of 05575_filling_step_plan_deserialization.sh.
+# The raw protocol client is the one of 05790_filling_step_repeated_interpolate_output.sh.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -21,7 +21,7 @@ USER, PASSWORD = E("CLICKHOUSE_USER", "default"), E("CLICKHOUSE_PASSWORD", "")
 DATABASE = E("CLICKHOUSE_DATABASE", "default")
 CLIENT = "aggregating step argument types"
 REVISION = 54482   # pinned, so the revision-gated fields of the handshake are fixed
-VERSION = 21       # DBMS_QUERY_PLAN_SERIALIZATION_VERSION, pinned so the byte layout is fixed too
+VERSION = 19       # DBMS_QUERY_PLAN_SERIALIZATION_VERSION, pinned so the byte layout is fixed too
 U64, STR = b"\x04", b"\x15"   # BinaryTypeIndex
 NUL = b"\x00"   # a zero flags byte
 
@@ -61,16 +61,16 @@ def skip_hello(f):
 def header(columns):
     return vu(len(columns)) + b"".join(sb(n) + t for n, t in columns)
 
-STEP_VERSIONS = {"Aggregating": 1}   # the other steps of this test have only the version 0
-
 def node(step, payload, out_columns, children=(), version=VERSION, settings=()):
     # The children are read before their parent: the number of children, the children, then the step.
     out = vu(len(children)) + b"".join(children)
-    out += sb(step) + vu(STEP_VERSIONS.get(step, 0))   # step name, per-step version
+    out += sb(step) + (vu(0) if version >= 19 else b"")   # step name, per-step version
     out += sb("") + header(out_columns)   # description, header
-    for name, value in settings:   # name, flags, value; an empty name terminates
-        out += sb(name) + vu(0) + sb(value)
-    return out + vu(0) + payload
+    # In this branch the step settings are in the binary format: their number, then name, flags and value of each.
+    out += vu(len(settings))
+    for name, value in settings:
+        out += sb(name) + vu(0) + value
+    return out + payload
 
 def read_nothing(columns):
     return node("ReadNothing", b"", columns)
@@ -128,17 +128,15 @@ AF = b"\x25"   # BinaryTypeIndex::AggregateFunction
 def state(function, argument_type):   # AggregateFunction(function, argument_type), version 0
     return AF + vu(0) + sb(function) + vu(0) + vu(1) + argument_type
 
-def aggregating(flags, argument_type=None, keys=(), aggregates=None, top_k=True):
-    # Flags, keys, then the aggregates: name, arguments with their types, function, parameters. With `top_k`, the payload
-    # of an `Aggregating` step: step version 1 then writes that there is no `GROUP BY` top-K. The other steps reuse the
-    # parts of the payload without it. The final `vu(0)` is the number of sets of the plan. By default one aggregate
-    # `a` = any(x).
+def aggregating(flags, argument_type=None, keys=(), aggregates=None):
+    # Flags, keys, then the aggregates: name, arguments with their types, function, parameters.
+    # The final `vu(0)` is the number of sets of the plan. By default one aggregate `a` = any(x).
     if aggregates is None:
         aggregates = [("a", "x", argument_type, "any")]
     out = bytes([flags]) + vu(len(keys)) + b"".join(sb(k) for k in keys) + vu(len(aggregates))
     for name, argument, a_type, function, *parameters in aggregates:
         out += sb(name) + vu(1) + sb(argument) + a_type + sb(function) + vu(len(parameters)) + b"".join(parameters)
-    return out + (NUL if top_k else b"") + vu(0)
+    return out + vu(0)
 
 X = [("x", U64)]
 A = [("a", U64)]
@@ -165,7 +163,7 @@ def merging_grouping_sets(keys, sets, aggregates):   # flags, keys, the used key
     out = bytes([FINAL | GROUPING_SETS]) + vu(len(keys)) + b"".join(sb(k) for k in keys) + vu(len(sets))
     for used_keys in sets:
         out += vu(len(used_keys)) + b"".join(sb(k) for k in used_keys)
-    return out + aggregating(FINAL, aggregates=aggregates, top_k=False)[2:-1] + vu(0) + vu(0)   # sort description, sets of the plan
+    return out + aggregating(FINAL, aggregates=aggregates)[2:-1] + vu(0) + vu(0)   # sort description, sets of the plan
 
 GS = merging_grouping_sets(["k"], [["k"], []], ANY_SUM[:1])
 K_STATE = [("k", U64), STATES[0]]
@@ -179,24 +177,24 @@ forge("memory-efficient grouping sets merge", GS, [[("__grouping_set", U64)] + K
       [("__grouping_set", U64)] + K_A, "MergingAggregated")
 # The output header and the reconstruction of the missing keys take every key from the input by name.
 forge("grouping set key is repeated after the states", GS, [[("__grouping_set", U64)] + K_STATE + [("k", U64)]], VERSION,
-      [("__grouping_set", U64)] + K_A, "MergingAggregated", [("distributed_aggregation_memory_efficient", "false")])
+      [("__grouping_set", U64)] + K_A, "MergingAggregated", [("distributed_aggregation_memory_efficient", vu(0))])
 # The memory-bound merge (with a non-empty sort description) does not support grouping sets either.
 MEMORY_BOUND = 32
 GS_SORTED = bytes([GS[0] | MEMORY_BOUND]) + GS[1:-2] + vu(1) + sb("k") + b"\x03" + vu(0)
 forge("memory-bound grouping sets merge", GS_SORTED, [[("__grouping_set", U64)] + K_STATE], VERSION,
-      [("__grouping_set", U64)] + K_A, "MergingAggregated", [("distributed_aggregation_memory_efficient", "false")])
+      [("__grouping_set", U64)] + K_A, "MergingAggregated", [("distributed_aggregation_memory_efficient", vu(0))])
 forge("well-formed grouping sets merge", GS, [[("__grouping_set", U64)] + K_STATE], VERSION,
-      [("__grouping_set", U64)] + K_A, "MergingAggregated", [("distributed_aggregation_memory_efficient", "false")])
+      [("__grouping_set", U64)] + K_A, "MergingAggregated", [("distributed_aggregation_memory_efficient", vu(0))])
 
 # Without grouping sets, the merge does not produce `__grouping_set`, so the input must not have it.
-MERGING = bytes([FINAL]) + vu(1) + sb("k") + aggregating(FINAL, aggregates=ANY_SUM[:1], top_k=False)[2:-1] + vu(0) + vu(0)
+MERGING = bytes([FINAL]) + vu(1) + sb("k") + aggregating(FINAL, aggregates=ANY_SUM[:1])[2:-1] + vu(0) + vu(0)
 forge("grouping set column without grouping sets", MERGING, [K_STATE + [("__grouping_set", U64)]], VERSION,
       [("__grouping_set", U64)] + K_A, "MergingAggregated")
 forge("well-formed merge without grouping sets", MERGING, [K_STATE], VERSION, K_A, "MergingAggregated")
 
 # `TotalsHaving` finalizes the states it finds in the input by the names of its aggregates.
 def totals_having(aggregates):   # flags (final), then the aggregates as for `Aggregating`, without the keys
-    return bytes([FINAL]) + aggregating(FINAL, aggregates=aggregates, top_k=False)[2:]
+    return bytes([FINAL]) + aggregating(FINAL, aggregates=aggregates)[2:]
 
 forge("finalized column is not a state", totals_having(ANY_SUM[:1]), [A], VERSION, A, "TotalsHaving")
 forge("finalized state is not in the input", totals_having(ANY_SUM[:1]), [[("b", state("any", U64))]], VERSION, [("b", U64)], "TotalsHaving")

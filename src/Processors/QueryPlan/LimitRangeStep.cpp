@@ -1,6 +1,4 @@
 #include <Processors/QueryPlan/LimitRangeStep.h>
-#include <Formats/FormatSettings.h>
-#include <Interpreters/SetSerialization.h>
 #include <Processors/QueryPlan/QueryPlanFormat.h>
 #include <Processors/QueryPlan/QueryPlanStepRegistry.h>
 #include <Processors/QueryPlan/Serialization.h>
@@ -9,7 +7,6 @@
 #include <Interpreters/ExpressionActions.h>
 #include <Core/ProtocolDefines.h>
 #include <IO/Operators.h>
-#include <IO/ReadHelpers.h>
 #include <Common/JSONBuilder.h>
 
 namespace DB
@@ -20,6 +17,7 @@ namespace ErrorCodes
     extern const int CORRUPTED_DATA;
     extern const int ILLEGAL_TYPE_OF_COLUMN_FOR_FILTER;
     extern const int INCORRECT_DATA;
+    extern const int SUPPORT_IS_DISABLED;
 }
 
 static ITransformingStep::Traits getTraits()
@@ -139,6 +137,13 @@ void LimitRangeStep::describeActions(JSONBuilder::JSONMap & map) const
 
 void LimitRangeStep::serialize(Serialization & ctx) const
 {
+    /// A peer below this version does not know the `LimitRange` step and would fail on its name, so fail
+    /// closed here rather than write bytes it cannot understand.
+    if (ctx.version < DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_LIMIT_RANGE_STEP)
+        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+            "Serializing a LimitRangeStep requires query plan serialization version >= {}; all nodes must run the same version",
+            DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_LIMIT_RANGE_STEP);
+
     UInt8 flags = 0;
     if (start_column_name)
         flags |= 1;
@@ -156,35 +161,22 @@ void LimitRangeStep::serialize(Serialization & ctx) const
     if (limit)
         writeVarUInt(*limit, ctx.out);
 
-    /// The boundary columns are outputs of `conditions`, and their names are composed by the planner, so a
-    /// cache key refers to them by what they compute rather than by how this build named them - the same
-    /// choice `FilterStep` makes for its filter column.
     if (start_column_name)
-    {
-        if (ctx.for_cache_key)
-            writeIntBinary(
-                conditions.getOutputIdentity(
-                    *start_column_name, ctx.input_header, ctx.registry.for_autopr_plan_matching, ctx.registry.folded_constants),
-                ctx.out);
-        else
-            writeStringBinary(*start_column_name, ctx.out);
-    }
+        writeStringBinary(*start_column_name, ctx.out);
     if (end_column_name)
-    {
-        if (ctx.for_cache_key)
-            writeIntBinary(
-                conditions.getOutputIdentity(
-                    *end_column_name, ctx.input_header, ctx.registry.for_autopr_plan_matching, ctx.registry.folded_constants),
-                ctx.out);
-        else
-            writeStringBinary(*end_column_name, ctx.out);
-    }
+        writeStringBinary(*end_column_name, ctx.out);
 
-    conditions.serialize(ctx.out, ctx.actions_dag_version, ctx.registry, ctx.input_header);
+    conditions.serialize(ctx.out, ctx.registry);
 }
 
 QueryPlanStepPtr LimitRangeStep::deserialize(Deserialization & ctx)
 {
+    /// Mirrors the guard in `serialize`: a peer that old cannot have written this step.
+    if (ctx.version < DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_LIMIT_RANGE_STEP)
+        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+            "Deserializing a LimitRangeStep requires query plan serialization version >= {}; all nodes must run the same version",
+            DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_LIMIT_RANGE_STEP);
+
     if (ctx.input_headers.size() != 1)
         throw Exception(ErrorCodes::INCORRECT_DATA, "LimitRangeStep must have one input stream");
 
@@ -222,7 +214,7 @@ QueryPlanStepPtr LimitRangeStep::deserialize(Deserialization & ctx)
     auto start_column_name = read_column_name(flags & 1);
     auto end_column_name = read_column_name(flags & 2);
 
-    auto conditions = ActionsDAG::deserialize(ctx.in, ctx.actions_dag_version, ctx.registry, ctx.context, ctx.max_type_complexity);
+    auto conditions = ActionsDAG::deserialize(ctx.in, ctx.registry, ctx.context, ctx.max_type_complexity);
 
     /// The plan may come from a client (`process_query_plan_packet`), so the conditions are checked the
     /// way the planner checks them for a query: boolean result columns, and no `ARRAY JOIN`, which would

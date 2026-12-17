@@ -3,7 +3,8 @@
 #include <Parsers/ExpressionElementParsers.h>
 #include <Parsers/CommonParsers.h>
 #include <Parsers/ASTUseQuery.h>
-#include <Common/MapWithMemoryTracking.h>
+#include <Parsers/StatementFactory.h>
+#include <Parsers/registerStatements.h>
 
 
 namespace DB
@@ -51,11 +52,14 @@ bool ParserUseQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
     return true;
 }
 
-MapWithMemoryTracking<String, Documentation> ParserUseQuery::getDocumentation() const
-{
-    MapWithMemoryTracking<String, Documentation> documentation;
+}
 
-    documentation["USE"] =
+namespace DB
+{
+
+void registerStatementUse(StatementFactory & factory)
+{
+    factory.registerStatement("USE",
     {
         .description = R"DOCS_MD(
 ```sql
@@ -72,9 +76,7 @@ This query can't be made when using the HTTP protocol, since there is no concept
 USE [DATABASE] db
 )",
         .related = {"CREATE DATABASE", "SHOW", "SET"},
-    };
-
-    return documentation;
+    });
 }
 
 }

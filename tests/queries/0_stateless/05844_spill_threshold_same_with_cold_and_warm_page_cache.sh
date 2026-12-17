@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest
+# Tags: no-fasttest, use_jemalloc
 # no-fasttest: writes and reads a 160 MB table twice
+# use_jemalloc: with `--memory_worker_use_cgroup=0` the memory worker reads the memory usage only from jemalloc, and
+# only the memory worker grows the page cache above `page_cache_min_size`
 
 CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
