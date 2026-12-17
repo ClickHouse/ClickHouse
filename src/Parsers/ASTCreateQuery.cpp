@@ -1,4 +1,5 @@
 #include <Parsers/ASTCreateQuery.h>
+#include <Parsers/ASTCodecDeclaration.h>
 #include <Parsers/ASTColumnDeclaration.h>
 #include <Parsers/ASTConstraintDeclaration.h>
 #include <Parsers/ASTDictionaryAttributeDeclaration.h>
@@ -67,6 +68,7 @@ void ASTColumns::writeJSON(WriteBuffer & out) const
 {
     JSONObjectWriter w(out, "Columns definition");
     w.writeChild("columns", columns);
+    w.writeChild("codec_declarations", codec_declarations);
     w.writeChild("indices", indices);
     w.writeChild("constraints", constraints);
     w.writeChild("projections", projections);
@@ -113,6 +115,7 @@ void ASTColumns::readJSON(const Poco::JSON::Object & json)
                 throw Exception(ErrorCodes::BAD_ARGUMENTS,
                     "A column-level 'primary_key_specifier' is not allowed in `Columns` during AST JSON deserialization");
 
+    readDeclarationList.operator()<ASTCodecDeclaration>("codec_declarations", codec_declarations);
     readDeclarationList.operator()<ASTIndexDeclaration>("indices", indices);
     readDeclarationList.operator()<ASTConstraintDeclaration>("constraints", constraints);
     readDeclarationList.operator()<ASTProjectionDeclaration>("projections", projections);
@@ -337,6 +340,8 @@ ASTPtr ASTColumns::clone() const
 
     if (columns)
         res->set(res->columns, columns->clone());
+    if (codec_declarations)
+        res->set(res->codec_declarations, codec_declarations->clone());
     if (indices)
         res->set(res->indices, indices->clone());
     if (constraints)
@@ -362,6 +367,16 @@ void ASTColumns::formatImpl(WriteBuffer & ostr, const FormatSettings & s, Format
             auto elem = make_intrusive<ASTColumnsElement>();
             elem->prefix = "";
             elem->set(elem->elem, column->clone());
+            list.children.push_back(elem);
+        }
+    }
+    if (codec_declarations)
+    {
+        for (const auto & declaration : codec_declarations->children)
+        {
+            auto elem = make_intrusive<ASTColumnsElement>();
+            elem->prefix = "CODEC";
+            elem->set(elem->elem, declaration->clone());
             list.children.push_back(elem);
         }
     }
@@ -422,6 +437,8 @@ ASTPtr ASTCreateQuery::clone() const
             res->set(res->dictionary_attributes_list, dictionary_attributes_list->clone());
         if (dictionary)
             res->set(res->dictionary, dictionary->clone());
+        if (sql_security)
+            res->set(res->sql_security, sql_security->clone());
         if (comment)
             res->set(res->comment, comment->clone());
     }
@@ -578,7 +595,7 @@ void ASTCreateQuery::writeJSON(WriteBuffer & out) const
     {
         std::optional<UInt64> time_series_version;
         if (is_time_series_table)
-            time_series_version = getTimeSeriesVersion(*this);
+            time_series_version = getTimeSeriesVersionForFormatting(*this);
         w.writeKey("targets");
         targets->writeJSON(out, time_series_version);
     }
@@ -730,7 +747,10 @@ void ASTCreateQuery::readJSON(const Poco::JSON::Object & json)
     /// `InterpreterCreateQuery::setEngine` does `as_table_function->as<ASTFunction>()->name`.
     child = r.readScreenedChildOfType<ASTFunction>("as_table_function");
     if (child)
+    {
+        child->as<ASTFunction &>().setKind(ASTFunction::Kind::TABLE_FUNCTION);
         set(as_table_function, child);
+    }
 
     /// A table created from a table function has no storage definition of its own, so the grammar
     /// accepts only one of the two and formatting prints them in an order it cannot read back.
@@ -760,13 +780,14 @@ void ASTCreateQuery::readJSON(const Poco::JSON::Object & json)
     child = r.readChildOfType<ASTSQLSecurity>("sql_security");
     if (child)
     {
-        /// `formatImpl` emits `sql_security` only for view shapes (`supportSQLSecurity()`), but
-        /// `InterpreterCreateQuery::createTable` runs `processSQLSecurityOption` for any non-null
-        /// `sql_security`. Reject it on non-view shapes (e.g. a plain `CREATE TABLE`) so the formatted
-        /// SQL cannot hide a definer clause that execution still enforces.
-        if (!supportSQLSecurity())
+        /// Accepted where the SQL parser accepts it: views, table definitions without `AS table`
+        /// or `AS table_function`, and dictionaries. Whether the engine supports it is checked at execution, as for SQL text.
+        /// `ParserCreateDictionaryQuery` reads it together with the definition, so not for `ATTACH DICTIONARY`.
+        const bool is_table_definition = table && !is_dictionary && as_table.empty() && !as_table_function;
+        const bool is_dictionary_definition = is_dictionary && !attach;
+        if (!supportSQLSecurity() && !is_table_definition && !is_dictionary_definition)
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                "`sql_security` is only valid for VIEW / MATERIALIZED VIEW during AST JSON deserialization");
+                "`sql_security` is only valid for a view, a table definition without `AS` or a dictionary during AST JSON deserialization");
         set(sql_security, child);
     }
 
@@ -838,6 +859,10 @@ void ASTCreateQuery::readJSON(const Poco::JSON::Object & json)
     if (refresh_strategy && !is_materialized_view)
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
             "`CreateQuery` has 'refresh_strategy' set but is not a materialized view during AST JSON deserialization");
+    /// The parser sets `is_time_series_table` exactly for the `TimeSeries` engine, and the checks of such a table rely on it.
+    if (is_time_series_table != (storage && storage->engine && storage->engine->name == "TimeSeries"))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "`CreateQuery` has 'is_time_series_table' that does not match its engine during AST JSON deserialization");
     if (targets && !is_materialized_view && !is_time_series_table)
     {
         /// The only non-view / non-`TimeSeries` form that carries `targets` is a plain table with a
@@ -1201,7 +1226,7 @@ void ASTCreateQuery::formatQueryImpl(WriteBuffer & ostr, const FormatSettings & 
     {
         std::optional<UInt64> time_series_version;
         if (is_time_series_table)
-            time_series_version = getTimeSeriesVersion(*this);
+            time_series_version = getTimeSeriesVersionForFormatting(*this);
         for (const auto & target : targets->targets)
         {
             /// `To` and `Inner` are formatted separately above (for materialized views).

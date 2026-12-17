@@ -1,0 +1,1113 @@
+---
+description: 'ClickHouse 命令行客户端接口文档'
+sidebarTitle: 'ClickHouse 客户端'
+slug: /concepts/features/connect-to-clickhouse/native-tools/clickhouse-client
+title: 'ClickHouse 客户端'
+doc_type: 'reference'
+---
+
+ClickHouse 提供了一个原生命令行客户端，可直接在 ClickHouse 服务器上执行 SQL 查询。
+它同时支持交互模式 (用于实时执行查询) 和批次模式 (用于脚本和自动化) 。
+查询结果既可以显示在终端中，也可以导出到文件，并支持所有 ClickHouse 输出[格式](/zh/reference/formats/index)，例如 Pretty、CSV、JSON 等。
+
+在查询执行过程中，该客户端会通过进度条实时反馈执行情况，并显示读取的行数、处理的字节数以及查询执行时间。
+它同时支持[命令行选项](#command-line-options)和[配置文件](#configuration_files)。
+
+## 安装 {#install}
+
+运行以下命令下载 ClickHouse：
+
+```bash
+curl https://clickhouse.com/ | sh
+```
+
+如需一并安装，请运行：
+
+```bash
+sudo ./clickhouse install
+```
+
+更多安装选项，请参阅[安装 ClickHouse](/zh/get-started/setup/install)。
+
+不同版本的客户端与服务器可以相互兼容，但较旧版本的客户端可能无法使用某些功能。建议客户端和服务器使用相同的版本。
+
+## 运行 {#run}
+
+<Note>
+  如果你只下载了 ClickHouse 而没有安装，请使用 `./clickhouse client` 代替 `clickhouse-client`。
+</Note>
+
+要连接到 ClickHouse 服务器，请运行：
+
+```bash
+$ clickhouse-client --host server
+
+ClickHouse client version 24.12.2.29 (official build).
+Connecting to server:9000 as user default.
+Connected to ClickHouse server version 24.12.2.
+
+:)
+```
+
+根据需要指定其他连接详情：
+
+| 选项                               | 描述                                                                                                                                                                                      |
+| -------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--port <port>`                  | ClickHouse 服务器接受连接的端口。默认端口为 9440 (TLS) 和 9000 (无 TLS) 。如果既未指定 `--port` 也未指定 `--secure`，则会并发尝试这两个默认端口，并使用最先响应的端口；因此，若服务器仅监听其中一个端口，无需等到另一个端口连接超时即可连上。请注意，ClickHouse 客户端使用原生协议，而非 HTTP(S)。 |
+| `-s [ --secure ]`                | 是否使用 TLS (通常会自动检测) 。                                                                                                                                                                    |
+| `-u [ --user ] <username>`       | 用于连接的数据库用户。默认以 `default` 用户身份连接。                                                                                                                                                        |
+| `--password <password>`          | 数据库用户的密码。也可以在配置文件中为连接指定密码。如果未指定密码，客户端会提示输入。                                                                                                                                             |
+| `-c [ --config ] <path-to-file>` | ClickHouse 客户端配置文件的位置 (当该文件不在任一默认位置时使用) 。请参阅[配置文件](#configuration_files)。                                                                                                               |
+| `--connection <name>`            | [配置文件](#connection-credentials)中预先配置的连接详情的名称。                                                                                                                                           |
+
+有关命令行选项的完整列表，请参阅[命令行选项](#command-line-options)。
+
+### 连接到 ClickHouse Cloud {#connecting-cloud}
+
+您可以在 ClickHouse Cloud 控制台中查看 ClickHouse Cloud 服务的详细信息。选择要连接的服务，然后点击 **Connect**：
+
+<div className="ch-image-md">
+  <Frame>
+    ![ClickHouse Cloud 服务的 Connect 按钮](/images/_snippets/cloud-connect-button.webp)
+  </Frame>
+</div>
+
+<br />
+
+<br />
+
+选择 **Native**，页面将显示连接详情以及一个 `clickhouse-client` 命令示例：
+
+<div className="ch-image-md">
+  <Frame>
+    ![ClickHouse Cloud 原生 TCP 连接详情](/images/_snippets/connection-details-native.webp)
+  </Frame>
+</div>
+
+### 在配置文件中保存连接 {#connection-credentials}
+
+你可以将一个或多个 ClickHouse 服务器的连接详情保存在[配置文件](#configuration_files)中。
+
+格式如下：
+
+```xml
+<config>
+    <connections_credentials>
+        <connection>
+            <name>default</name>
+            <hostname>hostname</hostname>
+            <port>9440</port>
+            <secure>1</secure>
+            <user>default</user>
+            <password>password</password>
+            <!-- <history_file></history_file> -->
+            <!-- <history_max_entries></history_max_entries> -->
+            <!-- <accept-invalid-certificate>false</accept-invalid-certificate> -->
+            <!-- <prompt></prompt> -->
+        </connection>
+    </connections_credentials>
+</config>
+```
+
+更多信息请参阅[配置文件一节](#configuration_files)。
+
+<Note>
+  为了专注于查询语法，后续示例均省略了连接详情 (`--host`、`--port` 等) 。实际使用这些命令时，请记得加上这些参数。
+</Note>
+
+## 交互模式 {#interactive-mode}
+
+### 使用交互模式 {#using-interactive-mode}
+
+要以交互模式运行 ClickHouse，只需执行：
+
+```bash
+clickhouse-client
+```
+
+这将打开读取-求值-输出循环 (REPL) ，您可以在其中交互式地输入 SQL 查询。
+连接成功后，您将看到一个提示词，可在此输入查询：
+
+```bash
+ClickHouse client version 25.x.x.x
+Connecting to localhost:9000 as user default.
+Connected to ClickHouse server version 25.x.x.x
+
+hostname :)
+```
+
+在交互模式下，默认输出格式为 `PrettyCompact`。
+您可以通过查询中的 `FORMAT` 子句或 `--format` 命令行选项更改格式。
+要使用 Vertical 格式，可以使用 `--vertical`，或在查询末尾指定 `\G`。
+在此格式中，每个值单独输出一行，便于查看宽表。
+
+在交互模式下，默认按下 `Enter` 即可执行已输入的内容。
+查询末尾不需要分号。
+
+您可以使用 `-m, --multiline` 参数启动客户端。
+要输入多行查询，请在换行符前输入反斜杠 `\`。
+按下 `Enter` 后，系统会提示您输入查询的下一行。
+要执行查询，请在查询末尾加上分号，然后按下 `Enter`。
+
+ClickHouse 客户端基于 `replxx` (类似于 `readline`) ，因此支持常用的键盘快捷键，并保留历史记录。
+历史记录默认写入 `~/.clickhouse-client-history`。
+
+要退出客户端，请按 `Ctrl+D`，或在查询输入处输入以下任一命令：
+
+* `exit` 或 `exit;`
+* `quit` 或 `quit;`
+* `q`、`Q` 或 `:q`
+* `logout` 或 `logout;`
+
+### 获取帮助 {#getting-help}
+
+无需离开客户端，即可查阅系统中任意函数、表引擎、数据类型、格式、设置及其他组成部分的文档。输入 `help` 并后跟名称即可 (也可使用等价形式 `/help`、`man` 和 `/man`) ：
+
+```text
+help domainWithoutWWW
+```
+
+查找不区分大小写，会查询 [`system.documentation`](/zh/reference/system-tables/documentation) 表。匹配到的文档会在终端中以 Markdown 渲染显示，支持粗体/斜体文本、表格以及语法高亮的代码块。如果多个组件同名 (例如 `file`，它既是函数也是表引擎) ，则会全部显示。
+
+如果没有完全匹配的结果，客户端会列出相近的名称 (可容忍拼写错误) ，以及文档中提及该词的组件：
+
+```text
+help maxx_threads
+```
+
+单独输入 `help` 会输出简短的用法说明。
+
+### 命令 {#slash-commands}
+
+有少数以 `/` 为前缀的命令由客户端自行执行，而不会发送到服务器：
+
+| 命令                                                    | 描述                                                          |
+| ----------------------------------------------------- | ----------------------------------------------------------- |
+| `/help <name>`, `/man <name>`                         | 显示 `<name>` 的文档，与上文的 `help` 相同                              |
+| `/clear`                                              | 清空终端                                                        |
+| `/dialect <name>`, `/lang <name>`, `/language <name>` | 切换 SQL 方言；不带参数时则打印当前方言 (参见[下文](#switching-the-sql-dialect)) |
+
+在输入开头键入 `/` 时，会以[提示](#command-line-options-formatting)的形式列出这些命令，继续输入名称可进一步缩小列表范围；按 `Tab` 可补全正在输入的命令，提示被禁用时同样通过这种方式补全。这些命令在 [AI 助手](#ai-sql-generation)模式下同样可用：此时它们会作为命令执行，而不会发送给助手；拼写错误的命令也会按下文所述进行报告，而不会作为问题发送给助手。单独提交的 `/` 不是命令：与 Oracle SQL*Plus 一样，它会重复执行上一次的输入。命令名称拼写错误时，客户端会报告该错误并列出可能想输入的命令，而不会将其当作查询执行：
+
+```text
+:) /hepl
+
+Exception on client:
+Code: 36. DB::Exception: Unknown command `/hepl`. Maybe you meant: ['/help']. Type `/` at the beginning of the line to see all the commands. (BAD_ARGUMENTS)
+```
+
+### 切换 SQL 方言 {#switching-the-sql-dialect}
+
+客户端支持以多种方言解析查询 (参见 [`dialect`](/zh/reference/settings/session-settings/other#dialect) 设置) 。输入 `/dialect` 后跟方言名称即可切换 (也可使用等价形式 `/language` 和 `/lang`) ：
+
+```text
+/dialect polyglot
+```
+
+该命令与 `SET dialect = 'polyglot'` 等价，但与 `SET` 查询不同，它无需按当前方言进行解析，因此即使当前方言无法表达此类查询 (例如 PromQL 中没有 `SET` 语句) ，该命令依然可用。当启用非默认方言时，该方言会显示在提示词中服务器显示名称之后：
+
+```text
+clickhouse-cloud (polyglot) :)
+```
+
+自定义提示词 (参见 `--prompt` 选项) 不必包含 `{display_name}` 占位符——如果不包含，方言会追加到提示词末尾。
+
+单独输入 `/dialect` 会输出当前方言。
+
+该命令仅在交互模式下才能识别：非交互式脚本会从头到尾按 SQL 解析，其方言需通过 `--dialect` 选项或 `SET dialect = ...` 语句指定。如果 `clickhouse-local` 的整个查询文本就是该命令 (例如 `clickhouse-local -q '/dialect kusto'`) ，该命令会被拒绝，并返回一条消息，说明该命令仅在交互模式下可用。在较长的脚本中，该命令根本不会被识别，而是与其他文本一样，作为脚本的一部分进行解析。
+
+### 查询处理信息 {#processing-info}
+
+在处理查询时，客户端会显示：
+
+1. 进度，默认每秒最多更新 10 次。
+   对于执行很快的查询，进度可能来不及显示。
+2. 经解析后格式化的查询，用于调试。
+3. 以指定格式输出的结果。
+4. 结果的行数、耗时以及查询处理的平均速度。
+   所有数据量均按未压缩数据计算。
+
+您可以按 `Ctrl+C` 取消长时间运行的查询。
+不过，您仍需稍等片刻，待服务器中止该请求。
+查询在某些阶段无法取消。
+如果不等待而再次按下 `Ctrl+C`，客户端将直接退出。
+
+ClickHouse 客户端支持传入外部数据 (外部临时表) 用于查询。
+更多信息，请参阅[用于查询处理的外部数据](/zh/reference/engines/table-engines/special/external-data)一节。
+
+### 别名 {#cli_aliases}
+
+在 REPL 中可以使用以下别名：
+
+* `\l` - `SHOW DATABASES`
+* `\d` - `SHOW TABLES`
+* `\d <TABLE>` - `DESCRIBE TABLE <TABLE>`
+* `\c <DATABASE>` - `USE <DATABASE>`
+* `.` - 重复上一条查询
+
+如果 `\d` 的参数不是表名，而是 `SHOW TABLES` 查询的后续部分 (例如 `\d FROM system` 或 `\d LIKE 'hits%'`) ，则仍会列出表。如果表名恰好与这些子句之一相同，则必须用引号括起：`` \d `format` ``。
+
+### 键盘快捷键 {#keyboard_shortcuts}
+
+* `Alt (Option) + Shift + e` - 在编辑器中打开当前查询。可通过环境变量 `EDITOR` 指定所用的编辑器，默认使用 `vim`。
+* `Alt (Option) + #` - 注释当前行。
+* `Ctrl + r` - 模糊搜索历史记录。
+
+所有可用键盘快捷键的完整列表请参见 [replxx](https://github.com/AmokHuginnsson/replxx/blob/1f149bf/src/replxx_impl.cxx#L262)。
+
+<Tip>
+  要在 MacOS 上让 meta 键 (Option) 正常工作，请按如下方式配置：
+
+  iTerm2：依次进入 Preferences -&gt; Profile -&gt; Keys -&gt; Left Option key，然后点击 Esc+
+</Tip>
+
+### Vim 模式 {#vim-mode}
+
+使用 `--vim` 参数启动客户端，即可使用类似 `vim` 的按键编辑查询。
+输入初始处于插入模式；按 `Esc` 切换到普通模式，在该模式下可使用移动命令 (`h`、`j`、`k`、`l`、`w`、`b`、`e`、`0`、`$`、`f`、`t`、`%`、`gg`、`G` 等) 、支持计数的运算符 (`d`、`c`) 和文本对象 (`iw`、`aw`、`i(`、`a(` 等) ，以及 `x`、`r`、`s`、`o`、`A`、`I`、`D`、`C` 等命令。
+在 vim 模式下，`Enter` 在插入模式中会插入新行，在普通模式中则移动到下一行；按 `Ctrl + j` 提交查询。
+在普通模式下，按 `v` 会在编辑器中打开当前查询 (嵌入式客户端不支持此功能) 。
+历史记录搜索快捷键 (`Ctrl + r`、`Ctrl + s`、`Ctrl + t`、`Alt + r`) 以及 `Alt + #` 在普通模式下同样可用。
+
+## 批次模式 {#batch-mode}
+
+### 使用批次模式 {#using-batch-mode}
+
+除了以交互式方式使用 ClickHouse 客户端，您还可以在批次模式下运行它。
+在批次模式下，ClickHouse 只执行单个查询，然后立即退出——不会出现交互式提示词，也不会循环等待输入。
+
+您可以按如下方式指定单个查询：
+
+```bash
+$ clickhouse-client "SELECT sum(number) FROM numbers(10)"
+45
+```
+
+也可以使用 `--query` 命令行选项：
+
+```bash
+$ clickhouse-client --query "SELECT uniq(number) FROM numbers(10)"
+10
+```
+
+您可以通过 `stdin` 传入查询：
+
+```bash
+$ echo "SELECT avg(number) FROM numbers(10)" | clickhouse-client
+4.5
+```
+
+假设已存在表 `messages`，您还可以通过命令行插入数据：
+
+```bash
+$ echo "Hello\nGoodbye" | clickhouse-client --query "INSERT INTO messages FORMAT CSV"
+```
+
+指定 `--query` 时，所有输入都会在换行符之后追加到请求末尾。
+
+### 将 CSV 文件插入远程 ClickHouse 服务 {#cloud-example}
+
+本示例将样本数据集 CSV 文件 `cell_towers.csv` 插入到 `default` 数据库中现有的 `cell_towers` 表中：
+
+```bash
+clickhouse-client --host HOSTNAME.clickhouse.cloud \
+  --port 9440 \
+  --user default \
+  --password PASSWORD \
+  --query "INSERT INTO cell_towers FORMAT CSVWithNames" \
+  < cell_towers.csv
+```
+
+### 从命令行插入数据的示例 {#more-examples}
+
+从命令行插入数据的方式有多种。
+以下示例使用批次模式，将两行 CSV 数据插入 ClickHouse 表：
+
+```bash
+echo -ne "1, 'some text', '2016-08-14 00:00:00'\n2, 'some more text', '2016-08-14 00:00:01'" | \
+  clickhouse-client --database=test --query="INSERT INTO test FORMAT CSV";
+```
+
+在下面的示例中，`cat <<_EOF` 会启动一个 Here 文档，读取其后的所有内容，直到再次遇到 `_EOF` 为止，然后将这些内容输出：
+
+```bash
+cat <<_EOF | clickhouse-client --database=test --query="INSERT INTO test FORMAT CSV";
+3, 'some text', '2016-08-14 00:00:00'
+4, 'some more text', '2016-08-14 00:00:01'
+_EOF
+```
+
+在下面的示例中，使用 `cat` 将 file.csv 的内容输出到 stdout，再通过管道将其作为输入传给 `clickhouse-client`：
+
+```bash
+cat file.csv | clickhouse-client --database=test --query="INSERT INTO test FORMAT CSV";
+```
+
+在批次模式下，默认的数据[格式](/zh/reference/formats/index)为 `TabSeparated`。
+如上例所示，您可以在查询的 `FORMAT` 子句中设置格式。
+
+## 带参数的查询 {#cli-queries-with-parameters}
+
+您可以在查询中指定参数，并通过命令行选项为其传入值。
+这样就无需在客户端用具体的动态值来格式化查询。
+示例：
+
+```bash
+$ clickhouse-client --param_parName="[1, 2]" --query "SELECT {parName: Array(UInt16)}"
+[1,2]
+```
+
+也可以在[交互式会话](#interactive-mode)中设置参数：
+
+```text highlight={4,14}
+$ clickhouse-client
+ClickHouse client version 25.X.X.XXX (official build).
+
+:) SET param_parName='[1, 2]';
+
+SET param_parName = '[1, 2]'
+
+Query id: 7ac1f84e-e89a-4eeb-a4bb-d24b8f9fd977
+
+Ok.
+
+0 rows in set. Elapsed: 0.000 sec.
+
+:) SELECT {parName:Array(UInt16)}
+
+SELECT {parName:Array(UInt16)}
+
+Query id: 0358a729-7bbe-4191-bb48-29b063c548a7
+
+   ┌─_CAST([1, 2]⋯y(UInt16)')─┐
+1. │ [1,2]                    │
+   └──────────────────────────┘
+
+1 row in set. Elapsed: 0.006 sec.
+```
+
+### 查询语法 {#cli-queries-with-parameters-syntax}
+
+在查询中，将需要通过命令行参数填充的值放在花括号中，格式如下：
+
+```sql
+{<name>:<data type>}
+```
+
+| 参数          | 描述                                                                                                                                                                                                                                                        |
+| ----------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `name`      | 占位符标识符。对应的命令行选项为 `--param_<name> = value`。                                                                                                                                                                                                                |
+| `data type` | 参数的[数据类型](/zh/reference/data-types/index)。<br /><br />例如，`(integer, ('string', integer))` 这样的数据结构可以使用 `Tuple(UInt8, Tuple(String, UInt8))` 数据类型 (也可以使用其他[整数](/zh/reference/data-types/int-uint)类型) 。<br /><br />表名、数据库名称和列名也可以作为参数传递，此时需要将数据类型指定为 `Identifier`。 |
+
+### 示例 {#cli-queries-with-parameters-examples}
+
+```bash
+$ clickhouse-client --param_tuple_in_tuple="(10, ('dt', 10))" \
+    --query "SELECT * FROM table WHERE val = {tuple_in_tuple:Tuple(UInt8, Tuple(String, UInt8))}"
+
+$ clickhouse-client --param_tbl="numbers" --param_db="system" --param_col="number" --param_alias="top_ten" \
+    --query "SELECT {col:Identifier} as {alias:Identifier} FROM {db:Identifier}.{tbl:Identifier} LIMIT 10"
+```
+
+## AI 助手 {#ai-sql-generation}
+
+ClickHouse 客户端和 `clickhouse-local` 内置了 AI 助手，可直接在交互式提示词下帮助您探索数据、编写和运行 SQL，以及排查错误。只需在问题前加上 `?` 前缀即可提问：
+
+```bash
+:) ? how many orders did we get per day last week?
+```
+
+该助手具备智能体能力：它可以检查 schema、查阅内嵌文档、查看您最近的查询，并通过您的连接运行查询来回答问题。安全的只读查询由它自主运行，其他任何操作则会先征求您的确认。它运行的查询会在您的终端中显示并执行，与您亲自输入的效果完全相同，因此每一个结果您都能看到并保留。
+
+在同一会话中，对话会在多个问题之间保留上下文，因此您可以逐步细化问题或继续追问。输入 `? clear` 即可开始新的对话。
+
+一个对话只对应与服务器之间的一个连接。当客户端重新连接时 (例如发生网络错误后、服务器关闭了空闲连接后，或需要使用续期后的访问令牌时) ，会话即为新会话，且可能位于同一地址后的另一台服务器上，助手从之前会话中获得的信息不再适用。如需重新连接，会在助手开始回答问题之前完成。如果在助手回答过程中发生重新连接，回答将被中止：不再运行任何查询，也不会再次调用模型，助手的查询也不会通过新连接发送。下一个问题将开启新的对话。
+
+### 修复失败的查询 {#ai-sql-generation-fix}
+
+当你在 SQL 提示词下输入的查询执行失败时，无论是语法错误、服务器错误还是客户端错误，客户端都会在错误信息之后追加一行关于 AI 助手的提示：
+
+```text
+:) SELECT nmae FROM users
+
+Received exception from server (version 26.1.1):
+Code: 47. DB::Exception: Received from localhost:9000. DB::Exception: Unknown expression identifier `nmae` in scope SELECT nmae FROM users. Maybe you meant: ['name']. (UNKNOWN_IDENTIFIER)
+
+Type ? fix to have the AI agent fix the error.
+```
+
+输入 `? fix` 即可。助手会收到失败的查询及其错误信息，以及它此前看到过的你的所有查询。它会找出原因，告诉你问题出在哪里，并运行修正后的查询：如果是安全的只读查询，会直接运行；否则会在你确认后再运行 (参见[助手能做什么](#ai-sql-generation-usage)) 。如果查询本身没有问题，而错误由其他原因导致，例如缺少特权或触及某项限制，助手会告诉你应当如何处理。
+
+如果助手尚无可用的提供商，该行会首先提示 `? login`：
+
+```text
+Type ? login to set up the AI agent, and ? fix to have it fix the error.
+```
+
+满足以下任一条件时，提供商即视为已完成设置：已在客户端配置文件中设置、已通过 `? login` 选定、其凭证存在于环境变量中，或在本会话中已被助手使用 (参见[提供商](#ai-sql-generation-providers)) 。当错误输出到终端时，需要输入的命令会以醒目颜色显示；否则，或在 `highlight` 选项关闭时，这些命令会用反引号括起来显示。
+
+`? fix` 针对的是您最后输入且执行失败的查询。如果该查询并未失败，或客户端此后已重新连接到服务器，则 `fix` 会作为普通问题传递给助手。
+
+### 助手能做什么 {#ai-sql-generation-usage}
+
+为了回答问题，助手会使用一组工具：
+
+* **最近的查询** —— 助手会获取你在本会话中最近运行的查询，其结果会被截断为仅保留首行和末行，并附带所有错误消息；它还可以从 [`system.user_query_log`](/zh/reference/system-tables/user_query_log) 表中读取更早的记录。因此当你说“我的查询”或“那个错误”时，它能明白你指的是什么。
+* **schema 探索** —— 它会列出数据库和表，并读取 `CREATE TABLE` 语句，而不是猜测列名。在助手看到的内容中，外部引擎表的凭证始终会被掩码处理：它运行的每个查询 (无论是否经过确认) 都会强制设置 [`format_display_secrets_in_show_and_select = 0`](/zh/reference/settings/formats/format#format_display_secrets_in_show_and_select)，即使会话启用了该设置也不例外；如果该设置无法随查询一起传递 (例如显示机密信息的 `readonly = 1` 会话，或不支持该设置的服务器) ，这些工具会拒绝执行，而不会显示未掩码的定义。如果助手发出的查询自行更改 `format_display_secrets_in_show_and_select` (在 `SETTINGS` 子句中，或通过紧邻其作用语句的 `SET`) ，同样会被拒绝，因为这会撤销对助手所见结果的掩码处理；如需查看凭证，请自行运行此类查询。这是唯一一个可能离开本服务器的未确认步骤，且仅涉及元数据：读取由外部系统 (`MySQL`、`PostgreSQL`、数据湖目录) 支持的数据库的 `CREATE TABLE` 语句时，会像任何查询一样解析该表，因此定义会从该系统获取。列出操作则不会——此类数据库的表是在设置了 [`show_remote_databases_in_system_tables = 0`](/zh/reference/settings/session-settings/show#show_remote_databases_in_system_tables) 和 [`show_data_lake_catalogs_in_system_tables = 0`](/zh/reference/settings/session-settings/show#show_data_lake_catalogs_in_system_tables) 的情况下从 `system.tables` 中读取的，因此会显示为空，也不会连接任何外部系统；除非这些设置无法随查询一起传递 (例如不接受任何设置更改的 `readonly = 1` 会话，或不支持这些设置的服务器) ，此时将沿用会话本身的可见性。将 `enable_schema_access` 设置为 `false` 可同时禁用这两个工具。
+* **文档** —— 它会在内嵌文档 ([`system.documentation`](/zh/operations/system-tables/documentation) 表) 中查找实体，其来源与 `help` 命令相同。
+* **无需确认的只读查询** —— 它会在沙箱中运行 `SELECT`、`SHOW`、`DESCRIBE`、`EXPLAIN` 和 `EXISTS` 语句：`readonly = 1`、30 秒时间限制以及 10 GiB 内存限制。它可以读取你的普通表，无论是否使用限定名——查询中引用的每个表的引擎都会先与 `system.tables` 进行核对，只有当每个表都只是存储本服务器的数据时，查询才会在未经确认的情况下运行。而任何可能触及更大范围的操作都需要确认，包括：引擎会执行已存储的定义或重定向到其他位置的表 (`View`、`MaterializedView`、`Dictionary`、`Merge`、`Buffer`、`Distributed`) ，或位于外部系统中的表 (`S3`、`URL`、`MySQL`、`Kafka` 等) ；由外部目录支持的数据库；`file`、`url`、`s3`、`remote` 和 `executable` 等表函数；调用外部提供商的 AI 函数；字典查找；有关字典的语句 (`EXISTS DICTIONARY`、`SHOW CREATE DICTIONARY`) ；读取时会访问 Keeper 或对象存储的少数 `system` 表 (`system.zookeeper`、`system.replicas`、`system.iceberg_history` 等) ；以及传递给 `values`、`generateRandom` 或 `format` 且使用表达式 (`DEFAULT`、`MATERIALIZED`、`ALIAS`、`EPHEMERAL`、`TTL`) 声明列的结构。无需确认的查询会在你的连接上直接显示并执行，不会征询你的意见。其结果看起来与你自己输入的查询结果相同，带有 `Pretty` 系列格式和 `Vertical` 格式的颜色与高亮，只是数据中的所有控制字符都会转为可见形式 (例如 `ESC` 显示为 `␛`) ，值和列名中均是如此，以确保数据无法向你的终端发送控制序列。其他格式没有颜色，其输出在打印时同样会将所有控制字符转为可见形式。
+* **任意查询，需确认** —— 对于写入、DDL、`SET` 或开销较大的读取查询，它会在运行前请求你确认。在你做出决定之前，查询会显示在提示词处。
+
+当会话允许客户端设置 `log_comment` 时，助手自主运行的查询 (包括 schema 探索、文档查找及其只读查询) 会在查询日志中以 `log_comment = 'clickhouse-ai-agent'` 进行标记，便于您将其与自己输入的查询区分开来。助手在读取查询日志时也会排除这些查询；在无法设置该标记的会话中，查询日志工具不可用。经您确认的查询将完全按照您亲自输入的方式执行，且不带该标签。
+
+### 示例 {#ai-sql-generation-example}
+
+```bash
+:) ? which product category made the most revenue last month?
+
+⚙ list_tables (database: sales_db)
+  ✓ orders, products, categories
+⚙ show_create_table (database: sales_db, table: orders)
+  ✓ CREATE TABLE orders (order_id UInt64, product_id UInt64, amount Decimal(10, 2), created_at DateTime, ...)
+Let me total the revenue per category for last month.
+
+:) SELECT c.name AS category, sum(o.amount) AS revenue
+   FROM sales_db.orders o
+   JOIN sales_db.products p ON o.product_id = p.product_id
+   JOIN sales_db.categories c ON p.category_id = c.category_id
+   WHERE o.created_at >= date_trunc('month', now() - INTERVAL 1 MONTH)
+     AND o.created_at <  date_trunc('month', now())
+   GROUP BY category ORDER BY revenue DESC
+
+Run this query? [Y/n] y
+
+   ┌─category────┬───revenue─┐
+   │ Electronics │ 184320.50 │
+   │ Home        │  93110.00 │
+   └─────────────┴───────────┘
+
+Electronics led last month with $184,320.50 in revenue, about twice the Home category.
+```
+
+### 提供商 {#ai-sql-generation-providers}
+
+AI 助手需要一个模型后端，并按以下顺序进行选择：
+
+1. 客户端配置文件中配置的 AI 服务提供商 (见下文) 。
+2. 通过 `? login` 选择的提供商 (参见[以交互方式选择提供商](#ai-sql-generation-login)) 。
+3. `OPENAI_API_KEY`、`ANTHROPIC_API_KEY`、`ANTHROPIC_AUTH_TOKEN`、`GOOGLE_API_KEY`、`GEMINI_API_KEY` 或 `AWS_BEARER_TOKEN_BEDROCK` 环境变量。
+4. 当前所连接服务器 (或 `clickhouse-local`) 的 [`aiGenerate`](/zh/sql-reference/functions/ai-functions) 函数。当客户端没有可用的提供商，且服务器已为 AI 函数配置了默认凭证 (`ai_function_text_default_credentials` 设置) 并且未禁用 AI 函数 (`allow_ai_functions` 设置，默认启用) 时，将采用此方式。这样一来，只要服务器管理员已设置好 AI 函数，AI 助手无需任何客户端配置即可使用。
+
+如果以上方式均不可用，会话中的第一个问题会引导您设置提供商，效果与 `? login` 相同。
+
+在一个会话中首次通过 `?` 键切换到 AI 助手时，提示词会以提示形式建议使用 `login` 命令，除非客户端配置文件中已设置提供商，或之前已通过 `? login` 保存过提供商。按 `Tab` 或 `Right` 键即可接受该提示；直接输入问题，提示则会自动消失。
+
+当凭证来自环境变量时，客户端会在每个会话中首次连接提供商之前请求确认 (每个会话仅一次) 。确认信息会注明所用的变量；如果设置了基准 URL，还会注明请求的发送地址。如果使用 Amazon Bedrock，还会注明 AWS 区域。
+
+### 以交互方式选择提供商 {#ai-sql-generation-login}
+
+输入 `? login` 即可选择 AI 助手的提供商，无需编辑配置文件：
+
+```text
+:) ? login
+Choose the AI provider of the `?` command.
+The agent sends your questions, your recent queries with their results and errors, and what it
+looks up in the schema to the provider you choose.
+
+❯ Anthropic: the sign-in of the `ant` command-line tool
+  Ollama at http://127.0.0.1:11434
+  Anthropic: an API key
+  OpenAI: an API key
+  Google: an API key
+  Amazon Bedrock: the credentials of AWS
+
+A Claude Console account, billed as API usage. The tool is /usr/local/bin/ant
+
+↑/↓ to move, Enter to choose, Esc to cancel
+```
+
+这是一个菜单：使用 `Up` 和 `Down` 键移动选中项，按 `Enter` 确认所选项，按 `Esc` 或 `Ctrl+C` 取消。菜单下方的一行文字会进一步说明当前选中项。菜单中先列出客户端在你的机器上检测到的选项，随后是只需提供密钥即可使用的方式，最后是 Amazon Bedrock。在你做出选择之前，任何一项都不会被使用：
+
+* **Anthropic 的 `ant` 命令行工具** (如已安装) 。它会在浏览器中登录 Claude 控制台账户，用量计入该账户，计费方式与使用 API key 相同。如果尚未登录，客户端会提议替你运行 `ant auth login`。客户端只保存用于输出短期访问令牌的命令 (`ant auth print-credentials --access-token`) ，从不保存令牌本身：每当需要令牌时，它都会运行该命令。
+* **你自己的模型服务器**：[Ollama](https://ollama.com) (地址取自 `OLLAMA_HOST` 环境变量，默认为 `127.0.0.1:11434`) 或 [LM Studio](https://lmstudio.ai) (`127.0.0.1:1234`) 。本机上的服务器只有在响应时才会列出。如果 `OLLAMA_HOST` 指向另一台机器，则会直接列出该机器上的 Ollama，而不会向其发送请求，只有在你选中它时客户端才会访问它。客户端会列出该服务器上的模型供你选择。Assistant 需要支持工具调用的模型。
+* Anthropic、OpenAI 或 Google Gemini API 的 **API key**，由你输入或粘贴。密钥不会明文显示：每输入一个字符，都会回显一个圆点。
+* **Amazon Bedrock**，使用你机器上的 AWS 凭证 (参见 [Amazon Bedrock](#ai-sql-generation-bedrock)) 。客户端会询问 AWS 区域，列出 Bedrock 在该区域提供的模型和推断配置档，供你选择其一。客户端只保存区域和模型，从不保存凭证。
+
+随后，客户端会询问是否在以后的会话中保留此选择。如果同意，该选择会写入客户端配置目录 (`~/.config/clickhouse/` 或 `$XDG_CONFIG_HOME/clickhouse/`) 中的 `ai.xml`，该文件仅你本人可读。文件中包含一个 `ai` 分组，其设置与客户端配置文件中的相同。旁边的空文件 `ai.xml.lock` 用作锁：多个客户端可能同时运行，每个客户端在修改 `ai.xml` 时都会持有该锁。如果拒绝，该选择仅在本次客户端运行期间有效。
+
+输入 `? logout` 可清除该选择：该命令会删除此文件，通过 `? model` 选择的模型也会一并清除。
+
+如果任何地方都未配置提供商，会话中的第一个问题也会弹出同样的菜单。客户端配置文件中设置的提供商具有更高优先级，因此在这种情况下，`? login` 不会提供选择。
+
+<Note>
+  客户端不会读取其他工具保存的凭证，例如 Claude Code 或 Codex 中基于 Claude 或 ChatGPT 订阅的登录信息。Claude 控制台账户 (通过 `ant` 工具) 和 API 密钥均按 API 用量计费，Amazon Bedrock 则计入 AWS 账户。
+</Note>
+
+### 选择模型 {#ai-sql-generation-model}
+
+如果未选择模型，助手将使用提供商的默认模型。输入 `? model` 可查看提供商为您的凭证开放的模型并从中选择：
+
+```text
+:) ? model
+The AI agent uses openai (gpt-6.2-sol). The models to choose from:
+
+❯ gpt-6.2-sol (in use)
+  gpt-6.2-astra
+  gpt-6.1-terra
+  gpt-6-luna
+  ↓ 48 more
+
+↑/↓ to move, Enter to choose, Esc to cancel, type to search
+```
+
+菜单打开时会定位到当前使用的模型。菜单每次显示十个模型，并随选中项滚动；也可以使用 `Page Up`、`Page Down`、`Home` 和 `End` 键。输入文本后，菜单只显示名称中包含该文本的模型，按 `Esc` 可清空已输入的内容。
+
+`? model <name>` 可直接设置模型而无需打开菜单，且只需输入名称的一部分：`? model luna` 会设置名称中包含 `luna` 的唯一模型；如有多个匹配，则列出名称中包含该文本的所有模型供您选择。对话将使用新模型继续进行。
+
+如果提供商返回该模型对您的凭证不可用 (例如，您的项目未启用默认模型) ，助手会立即显示同一菜单，并使用您选择的模型重新提问。
+
+模型的保存位置取决于提供商的来源：
+
+* 对于通过 `? login` 选择并保存的提供商，模型会写入同一个 `ai.xml` 文件。
+* 对于来自环境变量的凭证，客户端会询问是否记住该模型。如果您同意，`ai.xml` 中会记录提供商和模型的名称 (对于 Amazon Bedrock，还会记录 AWS 区域) ，但绝不会记录凭证，凭证仍保留在环境变量中。
+* 对于客户端配置文件中定义的提供商以及服务端 `aiGenerate` 函数，所选模型仅在客户端退出前有效。如需保留，请在配置文件的 `ai` 分组中设置 `model`。
+
+如果提供商不提供模型列表，`? model <name>` 会按您输入的名称原样设置模型。服务端 `aiGenerate` 函数同样没有模型列表：该名称会作为函数的 `model` 参数传入。
+
+### 配置 {#ai-sql-generation-configuration}
+
+如需控制提供商、模型和生成参数，请配置 ClickHouse 客户端配置文件中的 `ai` 分组，该文件位于：
+
+* `$XDG_CONFIG_HOME/clickhouse/config.xml` (若未设置 `XDG_CONFIG_HOME`，则为 `~/.config/clickhouse/config.xml`)  (XML 格式)
+* `$XDG_CONFIG_HOME/clickhouse/config.yaml` (若未设置 `XDG_CONFIG_HOME`，则为 `~/.config/clickhouse/config.yaml`)  (YAML 格式)
+* `~/.clickhouse-client/config.xml` (XML 格式，旧版位置)
+* `~/.clickhouse-client/config.yaml` (YAML 格式，旧版位置)
+* 或使用 `--config-file` 指定自定义位置
+
+#### 基于环境变量的回退 {#ai-sql-generation-fallback}
+
+如果配置文件中未指定 AI 服务提供商，且未通过 `? login` 选择提供商，ClickHouse 客户端会自动尝试使用环境变量：
+
+1. 首先检查 `OPENAI_API_KEY` 环境变量。
+2. 若未找到，则检查 `ANTHROPIC_API_KEY` 环境变量。
+3. 若仍未找到，则检查 `ANTHROPIC_AUTH_TOKEN` 环境变量：该变量是用于 Anthropic API 或其前置 gateway 的 Bearer 令牌，以 `Authorization: Bearer` 形式发送，而不像 API key 那样通过 `x-api-key` 请求头发送。
+4. 若仍未找到，则依次检查 `GOOGLE_API_KEY` 和 `GEMINI_API_KEY` 环境变量：二者均为 Google Gemini API 的密钥。如果两者均已设置，则使用 `GOOGLE_API_KEY`，这与 Google 的 SDK 的行为一致。
+5. 若仍未找到，则检查 `AWS_BEARER_TOKEN_BEDROCK` 环境变量：该变量是 Amazon Bedrock 的 API key。AWS 区域取自 `AWS_REGION` 或 `AWS_DEFAULT_REGION` 环境变量，或取自 AWS 共享配置文件中 profile 的 `region`；若未提供区域则会报错，因为 Bedrock 没有默认区域。AWS 的其他凭证 (访问密钥、profile、角色) 不会单独触发选用 Amazon Bedrock：请将 `provider` 设置为 `bedrock`，或通过 `? login` 选择它。
+6. 若均未找到，则尝试使用服务端的 `aiGenerate` 函数 (前提是服务器已设置 `ai_function_text_default_credentials` 并启用了 `allow_ai_functions`，后者默认启用) 。
+
+这样无需配置文件即可快速完成设置：
+
+```bash
+# Using OpenAI
+export OPENAI_API_KEY=your-openai-key
+clickhouse-client
+
+# Using Anthropic
+export ANTHROPIC_API_KEY=your-anthropic-key
+clickhouse-client
+
+# Using the Gemini API of Google
+export GEMINI_API_KEY=your-gemini-key
+clickhouse-client
+```
+
+如果设置了多个提供商的凭证，则使用上述顺序中的第一个，客户端在请求确认时会列出其他提供商。若要改用其他提供商，请在配置文件中设置 `provider`。
+
+当凭证来自环境变量时，请求的发送地址由 `OPENAI_BASE_URL` 或 `ANTHROPIC_BASE_URL` 环境变量指定，这与这些提供商的 SDK 的行为一致：
+
+```bash
+# An LLM gateway in front of the Anthropic API
+export ANTHROPIC_BASE_URL=https://llm-gateway.example.com
+export ANTHROPIC_AUTH_TOKEN=your-gateway-token
+clickhouse-client
+```
+
+`google` 提供商没有此类环境变量：Gemini API 前置 gateway 的地址需通过配置文件中的 `base_url` 设置。`bedrock` 提供商使用 AWS 的端点环境变量 (参见 [Amazon Bedrock](#ai-sql-generation-bedrock)) 。
+
+#### 配置文件 {#ai-sql-generation-configuration-file}
+
+<Tabs>
+  <TabItem value="xml" label="XML" default>
+    ```xml
+    <config>
+        <ai>
+            <!-- 您的 API key（也可以通过环境变量设置） -->
+            <api_key>your-api-key-here</api_key>
+
+            <!-- 或者使用一个输出该 key 的命令，以便将其保存在密码管理器中 -->
+            <!-- <api_key_command>op read "op://Private/Anthropic/credential"</api_key_command> -->
+
+            <!-- 提供商类型（openai、anthropic、google、bedrock） -->
+            <provider>anthropic</provider>
+
+            <!-- 要使用的模型（默认值因提供商而异） -->
+            <model>claude-sonnet-5-5</model>
+
+            <!-- 可选：自定义 API 端点——可以是兼容 OpenAI 的服务，也可以是部署在 Anthropic API 或 Gemini API 前面的 gateway -->
+            <!-- <base_url>https://openrouter.ai/api/v1</base_url> -->
+
+            <!-- 允许助手使用 schema 工具，并执行无需确认的 schema 元数据查询（默认值：true） -->
+            <enable_schema_access>true</enable_schema_access>
+
+            <!-- 生成参数 -->
+            <!-- 可选：仅当在此处设置时，才会将 temperature 发送给模型。
+                 默认不发送该参数，因为部分模型不接受此参数。 -->
+            <!-- <temperature>0.0</temperature> -->
+            <max_tokens>4096</max_tokens>
+
+            <!-- 每个问题的最大模型步骤数（工具调用轮数） -->
+            <max_steps>24</max_steps>
+
+            <!-- 可选：自定义系统提示 -->
+            <!-- <system_prompt>You are an expert ClickHouse assistant...</system_prompt> -->
+        </ai>
+    </config>
+    ```
+  </TabItem>
+
+  <TabItem value="yaml" label="YAML">
+    ```yaml
+    ai:
+      # 您的 API key（也可以通过环境变量设置）
+      api_key: your-api-key-here
+
+      # 或者使用一个输出该 key 的命令，以便将其保存在密码管理器中
+      # api_key_command: op read "op://Private/Anthropic/credential"
+
+      # 提供商类型（openai、anthropic、google、bedrock）
+      provider: anthropic
+
+      # 要使用的模型
+      model: claude-sonnet-5-5
+
+      # 可选：自定义 API 端点——可以是兼容 OpenAI 的服务，也可以是部署在 Anthropic API 或 Gemini API 前面的 gateway
+      # base_url: https://openrouter.ai/api/v1
+
+      # 允许助手使用 schema 工具，并执行无需确认的 schema 元数据查询
+      enable_schema_access: true
+
+      # 生成参数
+      # 仅当在此处设置时，才会将 temperature 发送给模型；默认不发送，
+      # 因为部分模型不接受此参数。
+      # temperature: 0.0    # 控制随机性（0.0 = 确定性输出）
+      max_tokens: 4096      # 每次模型调用的最大响应长度
+      max_steps: 24         # 每个问题的最大模型步骤数（工具调用轮数）
+
+      # 可选：自定义系统提示
+      # system_prompt: |
+      #   You are an expert ClickHouse assistant.
+    ```
+  </TabItem>
+</Tabs>
+
+<br />
+
+**使用兼容 OpenAI 的 API (例如 OpenRouter) ：**
+
+```yaml
+ai:
+  provider: openai  # Use 'openai' for compatibility
+  api_key: your-openrouter-api-key
+  base_url: https://openrouter.ai/api/v1
+  model: anthropic/claude-3.5-sonnet  # Use OpenRouter model naming
+```
+
+**使用自有模型服务器 (例如 Ollama) ：**
+
+```yaml
+ai:
+  provider: openai  # The server speaks the OpenAI-compatible API
+  base_url: http://127.0.0.1:11434/v1
+  api_key: not-needed  # The server takes no key, but one has to be set
+  model: qwen3  # A model that supports tool calling
+```
+
+**使用 Claude 控制台账户 (而非 API key) 登录 (`ant` 命令行工具) ：**
+
+```yaml
+ai:
+  provider: anthropic
+  # Prints a short-lived access token; run `ant auth login` once to sign in
+  auth_token_command: ant auth print-credentials --access-token
+```
+
+**最简配置示例：**
+
+```yaml
+# Minimal config - uses an environment variable for the API key
+ai:
+  provider: openai  # Will use OPENAI_API_KEY env var
+
+# No config at all - automatic fallback
+# (Empty or no ai section: uses the provider chosen with `? login`, then tries
+#  OPENAI_API_KEY, ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN, GOOGLE_API_KEY,
+#  GEMINI_API_KEY and AWS_BEARER_TOKEN_BEDROCK, then the server-side aiGenerate function)
+
+# Only override the model - uses env var for the API key
+ai:
+  provider: openai
+  model: gpt-6-luna
+```
+
+### Amazon Bedrock {#ai-sql-generation-bedrock}
+
+使用 `bedrock` 提供商时，AI 助手会通过 Amazon Bedrock 的 Converse API 调用 [Amazon Bedrock](https://aws.amazon.com/bedrock/) 上的模型：
+
+```yaml
+ai:
+  provider: bedrock
+  aws_region: us-east-1
+  # A model ID, or the ID of an inference profile
+  model: global.anthropic.claude-sonnet-5-5
+```
+
+该客户端没有用于设置凭证的选项。请求使用本机上找到的 AWS 凭证进行签名，查找方式与 ClickHouse 为其他 AWS 服务查找凭证的方式相同。查找顺序如下：Web 身份令牌 (`AWS_WEB_IDENTITY_TOKEN_FILE`) 、`AWS_ACCESS_KEY_ID` 和 `AWS_SECRET_ACCESS_KEY` 环境变量、IAM Identity Center 登录、容器或实例的角色，以及 AWS 共享凭证文件 (`~/.aws/credentials`，由 `AWS_PROFILE` 指定 profile 名称) 中该 profile 的密钥。如果均未找到，客户端会给出提示，且不发送任何请求。如果设置了 `AWS_BEARER_TOKEN_BEDROCK` 环境变量，则会改为发送其中的 Amazon Bedrock API key 而不进行签名，并且仅发送到 `https` 端点。该身份需要具有调用模型的权限 (`bedrock:InvokeModel`) ；若要获取模型列表，还需要具有列出基础模型和推断配置档的权限 (`bedrock:ListFoundationModels`、`bedrock:ListInferenceProfiles`) 。
+
+区域由 `aws_region` 设置指定。未设置时，依次使用 `AWS_REGION` 或 `AWS_DEFAULT_REGION` 环境变量，再不然则使用 AWS 共享配置文件 (`~/.aws/config`) 中该 profile 的 `region`。可用的模型因区域和账户而异，因此 `? login` 和 `? model` 会显示 Bedrock 在该区域列出的模型：先列出推断配置档，再列出可直接通过自身 ID 调用的模型。列表中没有的模型 (例如应用程序推断配置档) 可将 `model` 设置为其 ARN 来指定。
+
+`base_url` 用于设置 Bedrock 运行时的端点，即问题的发送目标：可以是 VPC 端点，也可以是其前置的 gateway。模型列表则从另一个端点获取，即该区域的 Amazon Bedrock 端点，该端点不受 `base_url` 影响。`AWS_ENDPOINT_URL_BEDROCK` 或 `AWS_ENDPOINT_URL` 环境变量，或 profile 中的 `endpoint_url`，会同时替换这两个端点；对于运行时端点，`base_url` 的优先级高于它们。客户端不会跟随任一端点的重定向，因此请求及其凭证不会被发往其他任何地方：遇到重定向时会报错。
+
+### 参数 {#ai-sql-generation-parameters}
+
+<Accordion title="提供商与模型">
+  * `provider` - AI 服务提供商：`openai`、`anthropic`、`google` (Google 的 Gemini API) 或 `bedrock` ([Amazon Bedrock](#ai-sql-generation-bedrock)) 。如果省略，则优先使用通过 `? login` 选择的提供商；其次根据可用的环境变量自动回退；最后使用服务端的 `aiGenerate` 函数。
+  * `api_key` - AI 服务的 API key。如果已通过环境变量 (`OPENAI_API_KEY`、`ANTHROPIC_API_KEY`，或用于 `google` 提供商的 `GOOGLE_API_KEY` 和 `GEMINI_API_KEY`) 设置，则可以省略；配置文件的优先级高于环境变量。`bedrock` 提供商不从配置中读取 key，而是使用 AWS 凭证。
+  * `auth_token` - 用于 `anthropic` 提供商的 bearer 令牌，用来代替 API key，并以 `Authorization: Bearer` 形式发送：可以是 Anthropic API 的 OAuth 访问令牌，也可以是 LLM gateway 的令牌。如果已通过 `ANTHROPIC_AUTH_TOKEN` 环境变量设置，则可以省略；在环境变量中，API key 的优先级高于令牌。`openai` 提供商没有此设置，因为其 API key 本身就是以 bearer 令牌形式发送的；`google` 提供商也没有此设置，因为它使用的是 API key；`bedrock` 提供商同样没有此设置。
+  * `api_key_command`、`auth_token_command` - 用于输出 API key 或 bearer 令牌的 shell 命令，适用于保存在密码管理器中 (`op read ...`、`pass show ...`) 或短期有效 (`ant auth print-credentials --access-token`) 的凭证。客户端会在助手首次需要该凭证时运行此命令，并在提供商拒绝该凭证时再次运行，以便续期已过期的令牌。`api_key`、`auth_token`、`api_key_command` 和 `auth_token_command` 只能设置其中之一，且使用命令时必须设置 `provider`。
+  * `aws_region` - `bedrock` 提供商使用的 AWS 区域，例如 `us-east-1`。如果省略，则使用 `AWS_REGION` 或 `AWS_DEFAULT_REGION` 环境变量；若均未设置，则使用 AWS 共享配置文件中对应 profile 下的 `region`。仅适用于 `bedrock` 提供商。
+  * `model` - 要使用的模型。`? model` 会列出提供商的可用模型，并可直接选定模型而无需编辑文件 (参见[选择模型](#ai-sql-generation-model)) 。如果省略，则使用提供商的默认模型：
+    * OpenAI：`gpt-6.2-sol`。其他模型：`gpt-6.2-astra`、`gpt-6.1-terra`、`gpt-6-luna` 等。
+    * Anthropic：`claude-sonnet-5-5`。其他模型：`claude-opus-5-5`、`claude-haiku-5-5` 等。
+    * Google：`gemini-4-hydrogen`。`? model` 会列出该 key 可使用的其他模型。
+    * Amazon Bedrock：`global.anthropic.claude-sonnet-5-5`，这是一个推理配置文件 (inference profile) 。`? model` 会列出该区域的推理配置文件和模型。
+    * 兼容 OpenAI 的服务有各自的模型，因此需要显式设置模型：例如按 OpenRouter 的命名方式设为 `anthropic/claude-3.5-sonnet`，或在自建模型服务器上设为 `qwen3`。
+  * `base_url` - 自定义 API 端点 (可选) ：配合 `openai` 提供商时指向兼容 OpenAI 的服务，配合 `anthropic` 提供商时指向部署在 Anthropic API 前面的 gateway，配合 `google` 提供商时指向部署在 Gemini API 前面的 gateway，配合 `bedrock` 提供商时指向 Bedrock 运行时的端点。必须同时设置 `provider`。末尾的 `/v1` 可有可无：`https://openrouter.ai/api` 和 `https://openrouter.ai/api/v1` 是同一个端点。对于 `google` 提供商，末尾的 `/v1beta` 同样可有可无，因为其 API 位于该路径下。当凭证来自环境变量且未设置 `base_url` 时，将使用 `OPENAI_BASE_URL` 或 `ANTHROPIC_BASE_URL` 环境变量。
+  * `api` - 指定 `openai` 提供商使用哪种 API：`responses` (Responses API，`/v1/responses`) 或 `chat_completions` (Chat Completions API，`/v1/chat/completions`) 。默认情况下，直连 OpenAI 时使用 Responses API，因为 OpenAI 当前的模型在该 API 中支持工具调用；使用自定义 `base_url` 时则使用 Chat Completions，因为兼容 OpenAI 的服务实现的正是该 API。如果 OpenAI 前面的 gateway 提供 Responses API，或希望在 OpenAI 上继续使用 Chat Completions，请设置此项。必须将 `provider` 设置为 `openai`。无论使用哪种 API，每个请求都会携带完整对话，因此助手不会在提供商处保留对话。此外，助手还会要求 OpenAI 不存储请求和回答 (`store: false`) 。对于自定义 `base_url` 上的服务，通过 Responses API 时也会提出同样的要求；而通过 Chat Completions 时则不会附带任何存储相关的指示，因为兼容服务可能不接受该参数：请求是否会被保留由该服务自行决定。
+</Accordion>
+
+<Accordion title="行为">
+  * `enable_schema_access` - 允许助手无需确认即可探索数据库 schema。禁用后，schema 工具以及无需确认的 schema 元数据查询将不可用：仅保留 `SELECT` 和 `EXPLAIN`——所有 `SHOW` 语句 (包括 `SHOW PROCESSLIST`、`SHOW GRANTS` 和 `SHOW CREATE USER`) 、`DESCRIBE` 和 `EXISTS` 都会被拒绝，读取服务器自有的数据库也同样会被拒绝，即 `system` 以及两种拼写形式的 `information_schema` (后者是基于 `system` 的视图)  (默认值：`true`) 。
+  * `max_steps` - 每个问题允许的最大模型步骤数 (即工具调用轮数)  (默认值：`24`) 。
+  * `temperature` - 控制输出的随机性，0.0 = 确定性输出，1.0 = 更具创造性。默认不设置，仅在显式指定时才会发送给模型，因为部分模型不支持此参数。
+  * `max_tokens` - 每次模型调用的最大响应长度，以 token 计 (默认值：`4096`) 。
+  * `system_prompt` - 为助手提供的自定义指令 (可选) 。
+</Accordion>
+
+### 安全 {#ai-sql-generation-security}
+
+* API 密钥永远不会发送到 ClickHouse 服务器；客户端会从自身配置或环境变量中读取这些密钥。
+* 使用 `? login` 输入的密钥在输入时不会显示 (每输入一个字符会回显一个圆点) ，并且仅在您同意的情况下才会保存到只有您可以读取的文件中 (客户端配置目录中的 `ai.xml`) 。`? logout` 会删除该文件。对于 `ant` 工具的登录，该文件保存的是用于输出令牌的命令，而不保存令牌本身。
+* `api_key_command` 和 `auth_token_command` 中的命令通过 `/bin/sh` 运行，与 `pager` 设置中的命令相同：客户端运行哪些命令，由受信任的客户端配置文件决定。
+* 助手通过您的连接运行，因此其权限与您的权限完全一致，无法执行任何您自己无权执行的操作。
+* 只读查询在 `readonly = 1` 下运行，受 30 秒时长和 10 GiB 的限制，且不得使用读取外部文件或服务器的表函数 (`file`、`url`、`s3`、`remote`、`executable` 等) ，也不得使用调用外部提供方的 AI 函数 (`aiGenerate` 等) ；其他所有查询都需要您明确确认，并会在您做出决定前显示该查询。如果无法将会话约束在这些限制内 (例如某个 `readonly` 设置 profile 禁止更改这些设置) ，或者所连接的服务器不支持那些将未经确认的查询限定在该服务器内部的设置 (`show_remote_databases_in_system_tables`、`show_data_lake_catalogs_in_system_tables`、`format_display_secrets_in_show_and_select`) ，从而会忽略这些设置，则未经确认的查询会直接失败，而不会在缺乏隔离的情况下运行。
+* 未经确认的查询必须在其自身文本中完整体现它执行的所有操作。查询参数 (`{t:Identifier}`、`{x:UInt8}`) 、服务器在检查之后会转换为查询一部分的设置 (`select`、`filter`、`order`、`sort`、`additional_table_filters`、`additional_result_filter`、`implicit_table_at_top_level`、`database`) ，以及通过字符串解析表名的函数 (`hasColumnInTable`、`joinGet`) 都需要您确认。`APPLY` 列转换器 (`SELECT * APPLY(f)`) 同样需要确认，因为它所调用的函数在查询中并未以调用形式出现；拼写与服务器注册名称不同的表函数 (例如用 `NUMBERS` 代替 `numbers`) 也需要确认：服务器不会将此类名称解析为该函数，而是解析为同名的参数化视图。出于同样的原因，未经确认的查询中的每个表函数都会先在所连接的服务器上查找：如果服务器不具备该函数 (例如较旧版本的服务器) ，就会读取同名的参数化视图，因此该查询在这类服务器上需要您确认。如果会话本身设置了 `additional_table_filters` 或 `additional_result_filter`，则任何只读查询也都需要确认；会话中的其他同类设置会在执行只读查询和助手内部查询时被重置，因此绝不会在您不知情的情况下被求值。
+* 普通表可在未经确认的情况下读取，且客户端会对此进行验证，而不是仅凭表名就予以信任：在运行未经确认的查询之前，客户端会向 `system.tables` 查询该查询所涉及的每个表的引擎 (未限定名称、临时表和当前数据库均在服务器上解析) ，只有当每个引擎都仅保存本服务器的数据时 (MergeTree 和 Log 系列、`Memory`、`Null`、`Set`、`Join`、`EmbeddedRocksDB`) 才会继续执行。服务器在 `system` 中定义的表则按名称放行，但上面列出的表除外。同样被排除的还有：包含查询文本和错误文本的表 (`system.processes`、`*_log` 表) 、访问实体 (`system.users`、`system.grants`) 、包含引擎参数的数据库定义 (`system.databases`；数据库名称可通过 `SHOW DATABASES` 获取) 、服务器级对象的存储定义 (`system.functions`、`system.named_collections`、`system.dashboards` 中的查询) 、服务器配置中的宏 (`system.macros`、`getMacro`) ，以及会暴露代码地址的服务器进程内省信息 (`system.stack_trace`、`system.symbols`、jemalloc 的堆 profile) 。描述服务器存储的表仍然可读 (`system.parts`、`system.disks`、`system.storage_policies`) ，`DESCRIBE CACHE` 也同样可用：助手正是借助它们来回答有关大小、parts 和可用空间的问题。这些表会显示服务器的目录，但其中不含凭据，因此不被视为机密信息。`information_schema` 的视图则不然：用户可以使用 `CREATE OR REPLACE VIEW` 以预定义名称替换其中某个视图，因此这些视图会像其他视图一样被拒绝，必须通过经确认的查询来读取。该检查同样涵盖数据库：由外部目录支持的数据库 (`S3`、`Iceberg`、`MySQL` 等) 会被直接拒绝，因为此类数据库可能解析出 `system.tables` 从未列出的名称。
+* 同一项检查也适用于服务器在读取表时自行求值、而非由查询本身写出的内容：查询中引用的每个表，其列的默认表达式以及行策略的过滤条件，本身都必须满足未经确认的查询所需遵循的规则。不带 `FROM` 的 `SELECT` 不引用任何表，但服务器会从 `system.one` 读取它；`SHOW` 语句则从 `system` 中的某个表读取 (`SHOW ENGINES` 读取 `system.table_engines`，`SHOW SETTINGS` 读取 `system.settings`) ，因此对于此类查询，同样会检查这些表的行策略。查找行策略需要 `SHOW ROW POLICIES` 权限；若没有该权限，检查将失败，查询必须经过确认。即使会话启用了查询结果缓存，这些查找也绝不会从缓存中获取结果，因为缓存的结果描述的可能是表被替换之前的状态。
+* 读取 schema 是该边界的明文例外：两个 schema 工具无需确认；对于由外部系统支持的数据库 (`MySQL`、`PostgreSQL`、数据湖目录) ，`SHOW CREATE TABLE` 会从该外部系统获取定义，因为该表是在服务器的目录中解析的，而不是通过 `system.tables`。它能呈现的只是表定义，且凭证已被掩码；不会读取任何数据。同一对工具中负责列举的那一个仍在本服务器上执行，除非使其保持在本地的设置无法随查询一并传递 (例如 `readonly = 1` 会话，或不支持这些设置的服务器) 。当 `enable_schema_access` 为 `false` 时，这两个工具均不可用。
+* 表的定义属于 schema，Assistant 无需确认即可读取，包括：列及其类型和默认、别名与 materialized 表达式、编解码器、TTL、键、约束、数据跳过索引以及投影。它通过 schema 工具中的 `SHOW CREATE TABLE` 获取这些内容，而只读查询也可以从 `DESCRIBE`、`SHOW COLUMNS`、`SHOW INDEXES`、`system.columns`、`system.constraints`、`system.data_skipping_indices` 和 `system.projections` 中读取相同的表达式。服务器会对这些表达式中被其归类为机密信息的部分进行掩码，例如加密函数的密钥；表定义中写入的其他字面量则会原样显示，正如表中的数据会原样显示给只读查询一样。未经您确认不会读取的是存储查询的文本：视图或物化视图的查询、用户定义函数的函数体，以及命名集合。
+* 脱敏保障仅涵盖助手发出的查询。**您**自己输入的查询属于助手可见的会话上下文 (最近的查询及其截断后的结果，以及在 `read_query_log` 工具可用时的查询日志) ，因此在显示机密信息的会话中，您自己运行的 `SHOW CREATE TABLE` 会按照向您显示时的原样与提供商共享。
+* 解析失败的查询是该上下文中的一种特殊情况。服务器是在查询的解析形式中找出其中的机密部分 (external engine 或用户的凭证、预签名 URL) 的，而此时并不存在解析形式，因此客户端会改为隐藏此类查询中的所有字符串字面量；并且只要隐藏了任何内容，就会同时隐去语法错误的文本，因为该错误会引用查询内容。其余内容均照常显示，以便助手判断查询的问题所在。需要特别注意的是，少数引擎 (例如 `MySQL`) 允许将凭证写成标识符而非带引号的字符串，当语句无法解析时，这类凭证不会被隐藏。
+* 剩余风险在于此检查无法察觉的部分。该检查在客户端运行，且发生在查询执行之前，因此它并不绑定服务器执行查询时解析出的元数据：如果在检查与读取之间，表被另一个会话替换 (`EXCHANGE TABLES`、`CREATE OR REPLACE`) ，或者存储的表达式或行策略在这段时间内被修改，检查都无法发现；而无法解析到任何对象的名称会被放行，理由是服务器自然会拒绝它。此检查还信任服务器目录所提供的信息。直接设置在 `system.tables`、`system.columns`、`system.databases` 或 `system.row_policies` 上的行策略可以对检查隐藏某个对象，并且其过滤条件会作用于检查自身的查询，正如它会作用于读取这些表的任何其他查询一样，例如您自己输入的 `SHOW TABLES`。这两种情况都要求另一方本身已经能够修改您数据库中的对象或管理服务器上的访问权限；助手无法自行造成这些情况，因为 DDL 语句和访问管理语句都需要经过您的确认。但确认也无法堵住这些漏洞：它显示的只是查询文本，而不是查询执行时其中各名称实际解析到的对象。`Alias` 表是第三种情况：每当目录表描述某个别名时，服务器都会打开该别名的目标，而 `system.tables` 和 `system.columns` 正会这样做，检查自身的查找也不例外。如果别名指向由外部系统支持的数据库，服务器会向该系统请求表定义，而用于阻止 `system.tables` 枚举远程数据库的设置，对位于本地数据库中的别名并不适用。这种方式不会读取任何数据，返回的也只有表定义，与上文的 schema 工具相同。此检查旨在防范模型决定执行的操作，而不是用于隔离服务器其他用户的安全边界。此外，助手以您自己的权限运行，无法读取您本人无权读取的任何内容，并且它执行的每个查询都会在您的终端中回显。
+* 使用服务端 `aiGenerate` 函数时，模型只返回文本，因此它通过在回答中写入一个块来调用工具。此类块的标签带有该对话的随机标记，该标记随指令一同提供给模型，不会出现在其他任何文本中。不带该标记的 `<tool_call>` 块只会作为文本显示，绝不会被执行，例如语法示例，或模型从您的消息或查询结果中复述的块。位于 Markdown 代码 (行内代码、围栏代码块、缩进行) 中的块同样不算调用。模型被告知仅在调用工具时才写入该标记。如果它出于其他原因写入了带标记的块，例如在代码之外复述自己先前的某次调用，该块仍会被视为调用。通过这种方式能够执行的，仅限于助手本来就可以自行执行的操作：schema 工具以及受上述限制约束的只读查询；其他所有操作仍需经过您的确认。
+* 对于嵌入式客户端 (SSH 和 WebSocket 协议) ，客户端 AI 提供商会被禁用，因为它们会从服务器进程的环境变量中读取 API 密钥；此时仅使用服务端 `aiGenerate` 后端。
+
+## 连接字符串 {#connection_string}
+
+### 用法 {#connection-string-usage}
+
+ClickHouse 客户端还支持通过连接字符串连接到 ClickHouse 服务器，其用法与 [MongoDB](https://www.mongodb.com/docs/manual/reference/connection-string/)、[PostgreSQL](https://www.postgresql.org/docs/current/libpq-connect.html#LIBPQ-CONNSTRING) 和 [MySQL](https://dev.mysql.com/doc/refman/8.0/en/connecting-using-uri-or-key-value-pairs.html#connecting-using-uri) 类似。连接字符串的语法如下：
+
+```text
+clickhouse:[//[user[:password]@][hosts_and_ports]][/database][?query_parameters]
+```
+
+| 组成部分 (均为可选)        | 描述                                                                      | 默认值              |
+| ------------------ | ----------------------------------------------------------------------- | ---------------- |
+| `user`             | 数据库用户名。                                                                 | `default`        |
+| `password`         | 数据库用户密码。如果指定了 `:` 且密码为空，客户端将提示输入该用户的密码。                                 | -                |
+| `hosts_and_ports`  | 主机及可选端口列表，格式为 `host[:port] [, host:[port]], ...`。                       | `localhost:9000` |
+| `database`         | 数据库名称。                                                                  | `default`        |
+| `query_parameters` | 键值对列表，格式为 `param1=value1[,&param2=value2], ...`。某些参数无需提供值。参数名称和值均区分大小写。 | -                |
+
+### 说明 {#connection-string-notes}
+
+如果已在连接字符串中指定了用户名、密码或数据库，则不能再通过 `--user`、`--password` 或 `--database` 指定相应的值 (反之亦然) 。
+
+主机部分可以是主机名、IPv4 地址或 IPv6 地址。
+IPv6 地址应使用 `[]` 括起来：
+
+```text
+clickhouse://[2001:db8::1234]
+```
+
+连接字符串可以包含多个主机。
+ClickHouse 客户端会按从左到右的顺序尝试连接这些主机。
+一旦连接成功，就不再尝试连接其余主机。
+
+连接字符串必须作为 `clickhouse-client` 的第一个参数。
+连接字符串可以与任意数量的其他[命令行选项](#command-line-options)组合使用，但 `--host` 和 `--port` 除外。
+
+`query_parameters` 允许使用以下键：
+
+| 键                 | 描述                                                                             |
+| ----------------- | ------------------------------------------------------------------------------ |
+| `secure` (或 `s`)  | 如果指定此项，客户端将通过安全连接 (TLS) 连接到服务器。请参阅[命令行选项](#command-line-options)中的 `--secure`。 |
+
+**百分号编码**
+
+以下参数中的非 US-ASCII 字符、空格和特殊字符必须进行[百分号编码](https://en.wikipedia.org/wiki/URL_encoding)：
+
+* `user`
+* `password`
+* `hosts`
+* `database`
+* `query parameters`
+
+### 示例 {#connection_string_examples}
+
+连接到 `localhost` 的 9000 端口，并执行查询 `SELECT 1`。
+
+```bash
+clickhouse-client clickhouse://localhost:9000 --query "SELECT 1"
+```
+
+以用户 `john` 连接到 `localhost`，密码为 `secret`，主机为 `127.0.0.1`，端口为 `9000`
+
+```bash
+clickhouse-client clickhouse://john:secret@127.0.0.1:9000
+```
+
+以 `default` 用户身份连接到 `localhost`，主机的 IPv6 地址为 `[::1]`，端口为 `9000`。
+
+```bash
+clickhouse-client clickhouse://[::1]:9000
+```
+
+以多行模式连接到 `localhost` 的 9000 端口。
+
+```bash
+clickhouse-client clickhouse://localhost:9000 '-m'
+```
+
+使用 `default` 用户通过端口 9000 连接到 `localhost`。
+
+```bash
+clickhouse-client clickhouse://default@localhost:9000
+
+# equivalent to:
+clickhouse-client clickhouse://localhost:9000 --user default
+```
+
+连接到 `localhost` 的 9000 端口，并默认使用 `my_database` 数据库。
+
+```bash
+clickhouse-client clickhouse://localhost:9000/my_database
+
+# equivalent to:
+clickhouse-client clickhouse://localhost:9000 --database my_database
+```
+
+连接到 `localhost` 的 9000 端口，默认使用连接字符串中指定的 `my_database` 数据库，并通过简写参数 `s` 启用安全连接。
+
+```bash
+clickhouse-client clickhouse://localhost/my_database?s
+
+# equivalent to:
+clickhouse-client clickhouse://localhost/my_database -s
+```
+
+使用默认端口、default 用户和默认数据库连接到默认主机。
+
+```bash
+clickhouse-client clickhouse:
+```
+
+使用默认端口，以用户 `my_user` 的身份连接到默认主机，无需密码。
+
+```bash
+clickhouse-client clickhouse://my_user@
+
+# Using a blank password between : and @ means to asking the user to enter the password before starting the connection.
+clickhouse-client clickhouse://my_user:@
+```
+
+使用电子邮件地址作为用户名连接到 `localhost`。`@` 符号经百分号编码后为 `%40`。
+
+```bash
+clickhouse-client clickhouse://some_user%40some_mail.com@localhost:9000
+```
+
+连接到以下两台主机之一：`192.168.1.15`、`192.168.1.25`。
+
+```bash
+clickhouse-client clickhouse://192.168.1.15,192.168.1.25
+```
+
+## 查询 ID 格式 {#query-id-format}
+
+在交互模式下，ClickHouse 客户端会显示每个查询的查询 ID。默认情况下，ID 的格式如下：
+
+```sql
+Query id: 927f137d-00f1-4175-8914-0dd066365e96
+```
+
+可以在配置文件的 `query_id_formats` 标签内指定自定义格式。格式字符串中的 `{query_id}` 占位符会被替换为查询 ID。该标签内可包含多个格式字符串。
+此功能可用于生成 URL，方便对查询进行性能分析。
+
+**示例**
+
+```xml
+<config>
+  <query_id_formats>
+    <speedscope>http://speedscope-host/#profileURL=qp%3Fid%3D{query_id}</speedscope>
+  </query_id_formats>
+</config>
+```
+
+使用上述配置时，查询 ID 将以以下格式显示：
+
+```response
+speedscope:http://speedscope-host/#profileURL=qp%3Fid%3Dc8ecc783-e753-4b38-97f1-42cddfb98b7d
+```
+
+## 配置文件 {#configuration_files}
+
+ClickHouse 客户端按以下顺序查找配置文件，并使用找到的第一个文件：
+
+* 通过 `-c [ -C, --config, --config-file ]` 参数指定的文件。
+* `./clickhouse-client.[xml|yaml|yml]`
+* `$XDG_CONFIG_HOME/clickhouse/config.[xml|yaml|yml]` (如果未设置 `XDG_CONFIG_HOME`，则为 `~/.config/clickhouse/config.[xml|yaml|yml]`)
+* `~/.clickhouse-client/config.[xml|yaml|yml]`
+* `/etc/clickhouse-client/config.[xml|yaml|yml]`
+
+请参阅 ClickHouse 代码仓库中的示例配置文件：[`clickhouse-client.xml`](https://github.com/ClickHouse/ClickHouse/blob/master/programs/client/clickhouse-client.xml)
+
+<Tabs>
+  <Tab title="XML">
+    ```xml
+    <config>
+        <user>username</user>
+        <password>password</password>
+        <secure>true</secure>
+        <openSSL>
+          <client>
+            <caConfig>/etc/ssl/cert.pem</caConfig>
+          </client>
+        </openSSL>
+    </config>
+    ```
+  </Tab>
+
+  <Tab title="YAML">
+    ```yaml
+    user: username
+    password: 'password'
+    secure: true
+    openSSL:
+      client:
+        caConfig: '/etc/ssl/cert.pem'
+    ```
+  </Tab>
+</Tabs>
+
+## 环境变量选项 {#environment-variable-options}
+
+可以通过环境变量 `CLICKHOUSE_USER`、`CLICKHOUSE_PASSWORD` 和 `CLICKHOUSE_HOST` 设置用户名、密码和主机。
+如果指定了命令行参数 `--user`、`--password` 或 `--host`，或[连接字符串](#connection_string)，则这些设置的优先级高于环境变量。
+
+## 命令行选项 {#command-line-options}
+
+所有命令行选项都可以直接在命令行中指定，也可以在[配置文件](#configuration_files)中设置默认值。
+
+### 常规选项 {#command-line-options-general}
+
+| 选项                                                  | 描述                                                        | 默认值                 |
+| --------------------------------------------------- | --------------------------------------------------------- | ------------------- |
+| `-c [ -C, --config, --config-file ] <path-to-file>` | 客户端配置文件不在默认位置时，用此选项指定其路径。请参阅[配置文件](#configuration_files)。 | -                   |
+| `--help`                                            | 打印用法摘要并退出。与 `--verbose` 配合使用可显示所有可用选项，包括查询设置。             | -                   |
+| `--history_file <path-to-file>`                     | 保存命令历史记录的文件路径。                                            | -                   |
+| `--history_max_entries`                             | 历史记录文件中可保存的最大条目数。                                         | `1000000` (1 百万)    |
+| `--prompt <prompt>`                                 | 指定自定义提示符。                                                 | 服务器的 `display_name` |
+| `--verbose`                                         | 输出更详细的信息。                                                 | -                   |
+| `--vim`                                             | 在交互模式下模拟 `vim` 的编辑模式。请参阅 [Vim 模式](#vim-mode)。             | -                   |
+| `-V [ --version ]`                                  | 打印版本信息并退出。                                                | -                   |
+
+### 连接选项 {#command-line-options-connection}
+
+| 选项                                   | 描述                                                                                                                                                                                                                                                                                                                                                                                                                                                               | 默认值                                                                                                                                                     |
+| ------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--connection <name>`                | 配置文件中预先配置的连接详情名称。请参阅[连接凭证](#connection-credentials)。                                                                                                                                                                                                                                                                                                                                                                                                             | *                                                                                                                                                       |
+| `-d [ --database ] <database>`       | 选择此连接的默认数据库。                                                                                                                                                                                                                                                                                                                                                                                                                                                     | 服务器设置中指定的当前数据库 (默认为 `default`)                                                                                                                          |
+| `-h [ --host ] <host>`               | 要连接的 ClickHouse 服务器的主机名，可以是主机名、IPv4 地址或 IPv6 地址。可通过多个参数指定多个主机。                                                                                                                                                                                                                                                                                                                                                                                                   | `localhost`                                                                                                                                             |
+| `--jwt <value>`                      | 使用 JSON Web Token (JWT) 进行身份验证。 <br /><br />服务端 JWT 授权仅在 ClickHouse Cloud 中可用。                                                                                                                                                                                                                                                                                                                                                                                   | -                                                                                                                                                       |
+| `--login`                            | 调用 OAuth 2.0 设备授权流程，通过身份提供商 (IdP) 进行身份验证。<br /><br />对于 ClickHouse Cloud 主机，若未传入任何 `--oauth-*` 选项，则会自动推断 OAuth 设置。其他情况下 (包括使用您自己的 IdP 进行 JWT 身份验证的 Cloud 主机) ，请提供 `--oauth-url` (OIDC 签发方) 和 `--oauth-client-id`，或提供 `--oauth-client-id` 并显式指定 `--oauth-device-uri` / `--oauth-token-uri`。可选：`--oauth-audience`、`--oauth-scope`。                                                                                                                                 | *                                                                                                                                                       |
+| `--oauth-url`                        | OAuth / OIDC 签发方的基准 URL。客户端通过 `/.well-known/openid-configuration` (及相关元数据 URL) 自动发现 `device_authorization_endpoint` 和 `token_endpoint`。自动发现失败时会报错；元数据不可用时，请使用 `--oauth-device-uri` 和 `--oauth-token-uri`。                                                                                                                                                                                                                                                        | -                                                                                                                                                       |
+| `--oauth-client-id`                  | 用于设备授权流程的 OAuth 2.0 客户端 ID。                                                                                                                                                                                                                                                                                                                                                                                                                                      | *                                                                                                                                                       |
+| `--oauth-client-secret`              | 用于机密客户端的客户端密钥，可选。                                                                                                                                                                                                                                                                                                                                                                                                                                                | -                                                                                                                                                       |
+| `--oauth-client-auth`                | 机密客户端的身份验证方法：`basic` (HTTP Basic，设置客户端密钥时的默认方式) 或 `post` (在表单请求正文中传递 `client_secret`) 。                                                                                                                                                                                                                                                                                                                                                                          | 设置了客户端密钥时为 `basic`                                                                                                                                      |
+| `--oauth-audience`                   | 可选的 `audience` 表单参数 (Auth0 风格) 。                                                                                                                                                                                                                                                                                                                                                                                                                                 | *                                                                                                                                                       |
+| `--oauth-scope`                      | OAuth 授权范围字符串。默认值为 `openid profile email offline_access`。                                                                                                                                                                                                                                                                                                                                                                                                        | -                                                                                                                                                       |
+| `--oauth-device-uri`                 | 显式指定的设备授权端点。必须同时设置此选项和 `--oauth-token-uri` 才能跳过自动发现。                                                                                                                                                                                                                                                                                                                                                                                                             | *                                                                                                                                                       |
+| `--oauth-token-uri`                  | 显式指定的令牌端点。必须同时设置 `--oauth-device-uri` 才能跳过自动发现。                                                                                                                                                                                                                                                                                                                                                                                                                  | -                                                                                                                                                       |
+| `--no-warnings`                      | 禁用警告显示，使客户端连接到服务器时不显示来自 `system.warnings` 的警告。                                                                                                                                                                                                                                                                                                                                                                                                                   | *                                                                                                                                                       |
+| `--no-server-client-version-message` | 客户端连接服务器时，不显示服务器与客户端版本不匹配的提示消息。                                                                                                                                                                                                                                                                                                                                                                                                                                  | -                                                                                                                                                       |
+| `--password <password>`              | 数据库用户的密码。您也可以在配置文件中指定连接所用的密码。如果未指定密码，客户端将提示您输入。                                                                                                                                                                                                                                                                                                                                                                                                                  | *                                                                                                                                                       |
+| `--port <port>`                      | 服务器用于接受连接的端口。默认端口为 9440 (使用 TLS) 和 9000 (不使用 TLS) 。 <br /><br />注意：客户端使用原生协议，而非 HTTP(S)。                                                                                                                                                                                                                                                                                                                                                                         | 如果指定了 `--secure`，则为 `9440`，否则为 `9000`。如果主机名以 `.clickhouse.cloud` 结尾，则始终默认为 `9440`。如果既未指定 `--port`，也未指定 `--secure`，则会并发地探测端口 `9000` 和 `9440`，并使用最先响应的端口。 |
+| `-s [ --secure ]`                    | 是否使用 TLS。<br /><br />连接到端口 9440 (默认安全端口) 或 ClickHouse Cloud 时会自动启用；如果既未指定 `--port`，也未指定 `--secure`，且安全端口最先响应探测，也会自动启用。对于仅在安全端口上响应的服务器 (例如 `play.clickhouse.com`，其明文端口被防火墙屏蔽) ，总是如此；对于同时监听这两个端口的服务器，也可能如此。由于这种情况下并未明确要求使用 TLS，因此即使安全端口无法使用 (例如证书不受信任) ，也不会报错：客户端会回退到明文端口，也就是不进行自动选择时原本会连接的端口。如需强制使用 TLS，请指定 `--secure`。<br /><br />您可能需要在[配置文件](#configuration_files)中配置 CA 证书。可用的配置项与[服务端 TLS 配置](/zh/reference/settings/server-settings/settings/other#openssl)相同。 | 连接到 9440 端口或 ClickHouse Cloud 时自动启用                                                                                                                     |
+| `--ssh-key-file [path-to-file]`      | 包含用于向服务器进行身份验证的 SSH 私钥的文件。<br /><br />文件名可以省略：客户端会先尝试 `~/.ssh/config` 中为此主机配置的第一个可用身份文件，再尝试默认身份文件，例如 `~/.ssh/id_ed25519`。对于每个身份，都会优先使用 `ssh-agent` 中保存的副本，因为这样无需输入密码短语；使用哪个代理由匹配的 `IdentityAgent` 设置决定，未配置该设置时则由 `SSH_AUTH_SOCK` 决定。                                                                                                                                                                                                                             | -                                                                                                                                                       |
+| `--ssh-key-passphrase <value>`       | 通过 `--ssh-key-file` 指定的 SSH 私钥的密码短语。<br /><br />如果未指定此选项且私钥文件已加密，则会以交互方式提示输入密码短语。                                                                                                                                                                                                                                                                                                                                                                                | *                                                                                                                                                       |
+| `--tls-sni-override <server name>`   | 使用 TLS 时，在握手过程中传递的服务器名称 (SNI) 。                                                                                                                                                                                                                                                                                                                                                                                                                                  | 通过 `-h` 或 `--host` 指定的主机。                                                                                                                               |
+| `-u [ --user ] <username>`           | 连接时使用的数据库用户。                                                                                                                                                                                                                                                                                                                                                                                                                                                     | `default`                                                                                                                                               |
+
+<Note>
+  客户端也支持使用[连接字符串](#connection_string)来代替 `--host`、`--port`、`--user` 和 `--password` 选项。
+</Note>
+
+### 查询选项 {#command-line-options-query}
+
+| 选项                              | 描述                                                                                                                                                                                                                                                                                                                                   |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `--param_<name>=<value>`        | [参数化查询](#cli-queries-with-parameters)中参数的替换值。                                                                                                                                                                                                                                                                                        |
+| `-q [ --query ] <query>`        | 在批次模式下执行的查询。可以多次指定 (`--query "SELECT 1" --query "SELECT 2"`) ，也可以只指定一次，包含多个以分号分隔的查询 (`--query "SELECT 1; SELECT 2;"`) 。在后一种情况下，使用 `VALUES` 以外格式的 `INSERT` 查询必须用空行分隔。<br /><br />也可以不带参数直接指定单个查询：`clickhouse-client "SELECT 1"` <br /><br />不能与 `--queries-file` 同时使用。                                                                |
+| `--queries-file <path-to-file>` | 存放查询的文件路径。可以多次指定 `--queries-file`，例如 `--queries-file queries1.sql --queries-file queries2.sql`。<br /><br />不能与 `--query` 同时使用。                                                                                                                                                                                                       |
+| `-m [ --multiline ]`            | 指定此选项后，允许输入多行查询 (按 Enter 键不会发送查询) 。查询仅在以分号结尾时才会发送。                                                                                                                                                                                                                                                                                   |
+| `--ignore-error`                | 查询失败时不中止执行：将错误输出到 `stderr`，然后继续执行下一条查询。由于忽略了错误，即使部分查询失败，进程也会以表示成功的退出码退出。仅适用于批次模式。                                                                                                                                                                                                                                                    |
+| `--inline-insert-data`          | 原样发送查询文本中的 `INSERT ... VALUES` (及其他内联格式) ，而不是将数据转换为 Native 格式的块。服务器自行解析内联数据，省去向客户端返回表结构和列默认值的往返通信。这可以提高通过原生协议执行大量小批量插入操作时的性能。自动将 [`send_table_structure_on_insert_with_inline_data`](/zh/reference/settings/session-settings/send#send_table_structure_on_insert_with_inline_data) 设置为 `0`。使用此选项时，不能混用内联数据和外部数据 (来自 stdin 或 `INFILE`) 。 |
+
+### 查询设置 {#command-line-options-query-settings}
+
+可以通过客户端的命令行选项指定查询设置，例如：
+
+```bash
+$ clickhouse-client --max_threads 1
+```
+
+设置列表请参阅[设置](/zh/reference/settings/session-settings)。
+
+### 格式化选项 {#command-line-options-formatting}
+
+| 选项                                | 描述                                                                                                                                                                                                                                                                                                                                              | 默认值                                   |
+| --------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------- |
+| `-f [ --format ] <format>`        | 使用指定格式输出结果。<br /><br />支持的格式列表请参阅[输入和输出数据格式](/zh/reference/formats/index)。                                                                                                                                                                                                                                                                         | `TabSeparated`                        |
+| `--pager <command>`               | 将所有输出通过管道传递给此命令。通常使用 `less` (例如，使用 `less -S` 显示较宽的结果集) 或类似命令。                                                                                                                                                                                                                                                                                   | -                                     |
+| `-E [ --vertical ]`               | 使用 [Vertical 格式](/zh/reference/formats/Vertical)输出结果，等同于 `–-format Vertical`。此格式将每个值单独打印在一行，便于显示宽表。                                                                                                                                                                                                                                                | -                                     |
+| `--echo [ <bool> ]`               | 在执行前打印每条查询。接受可选的布尔值。                                                                                                                                                                                                                                                                                                                            | 交互模式下为 `true`，非交互式 (批次) 模式下为 `false` |
+| `--echo-formatted [ <bool> ]`     | 对回显的查询进行格式化。接受可选的布尔值。                                                                                                                                                                                                                                                                                                                           | 交互模式下为 `true`，非交互式 (批次) 模式下为 `false` |
+| `--echo-query-id [ <bool> ]`      | 在执行前打印查询 ID。接受可选的布尔值。                                                                                                                                                                                                                                                                                                                           | 交互模式下为 `true`，非交互式 (批次) 模式下为 `false` |
+| `--echo-query-separator <string>` | 在格式化后的查询回显前打印此分隔符 (需要启用 `--echo-formatted`) ，以便区分输入的查询与重新格式化后的回显。                                                                                                                                                                                                                                                                               | 空 (已禁用)                               |
+| `--highlight [ --hilite ] <bool>` | 开启或关闭命令提示符和回显查询的语法高亮。                                                                                                                                                                                                                                                                                                                           | `true`                                |
+| `--hints <bool>`                  | 当光标位于输入末尾时，随输入实时显示最匹配的自动补全提示 (内联“幽灵”文本) 。使用上/下方向键 (或 Ctrl+上/Ctrl+下方向键) 浏览提示；使用 Tab 或右方向键接受内联提示；只有明确选中某条提示后，`Enter` 才会接受该提示，否则会执行查询；`Tab` 还会打开传统的补全列表。需要启用 `--highlight` (提示需要用颜色显示) 。这些补全提示还依赖补全建议机制，因此 `--disable_suggestion` 会将其关闭；客户端的 [`/` 命令](#slash-commands)列表是固定的，只要启用了 `--hints` 和 `--highlight`，仍会显示这些命令的提示。即使关闭提示，`Tab` 仍可补全 `/` 命令。 | `true`                                |
+
+### 执行详情 {#command-line-options-execution-details}
+
+| 选项                               | 描述                                                                                                                                                                                                               | 默认值                               |
+| -------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------- |
+| `--chime [N]`                    | 查询运行至少 `N` 秒后结束时 (无论成功还是出错) ，向 `stderr` 写入 `BEL` 控制字符。仅当 `stderr` 连接到终端 (TTY) 时才会输出；重定向 `stderr` (例如 `2>err.log`) 会阻止此输出，而重定向 `stdout` (例如 `> result.tsv`) 则不会。使用 `--chime` 而不指定值时，采用默认阈值。设置 `--chime 0` 可禁用此功能。 | `5` 秒                             |
+| `--enable-progress-table-toggle` | 启用通过控制键 (空格键) 切换进度表显示状态的功能。仅适用于已启用进度表输出的交互模式。                                                                                                                                                                    | `enabled`                         |
+| `--hardware-utilization`         | 在进度条中显示硬件利用率信息。                                                                                                                                                                                                  | -                                 |
+| `--memory-usage`                 | 指定此选项后，在非交互式模式下将内存使用量输出到 `stderr`。<br /><br />可选值：<br />• `none` - 不输出内存使用量 <br />• `default` - 输出字节数 <br />• `readable` - 以人类可读的格式输出内存使用量                                                                        | -                                 |
+| `--print-profile-events`         | 输出 `ProfileEvents` 数据包。                                                                                                                                                                                          | -                                 |
+| `--progress`                     | 输出查询执行进度。<br /><br />可选值：<br />• `tty\|on\|1\|true\|yes` - 在交互模式下输出到终端 <br />• `err` - 在非交互式模式下输出到 `stderr` <br />• `off\|0\|false\|no` - 禁用进度输出                                                                  | 交互模式下为 `tty`，非交互式 (批次) 模式下为 `off` |
+| `--progress-table`               | 在查询执行期间输出进度表，显示不断变化的指标。<br /><br />可选值：<br />• `tty\|on\|1\|true\|yes` - 在交互模式下输出到终端 <br />• `err` - 在非交互式模式下输出到 `stderr` <br />• `off\|0\|false\|no` - 禁用进度表                                                     | 交互模式下为 `tty`，非交互式 (批次) 模式下为 `off` |
+| `--stacktrace`                   | 输出异常的堆栈跟踪。                                                                                                                                                                                                       | -                                 |
+| `-t [ --time ]`                  | 在非交互式模式下将查询执行时间输出到 `stderr` (用于基准测试) 。                                                                                                                                                                            | -                                 |

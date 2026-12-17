@@ -20,7 +20,7 @@ namespace Poco {
 
 
 ErrorHandler* ErrorHandler::_pHandler = ErrorHandler::defaultHandler();
-FastMutex ErrorHandler::_mutex;
+[[clang::no_destroy]] FastMutex ErrorHandler::_mutex;
 
 
 ErrorHandler::ErrorHandler()
@@ -33,21 +33,18 @@ ErrorHandler::~ErrorHandler()
 }
 
 
-void ErrorHandler::exception(const Exception& exc)
+void ErrorHandler::exception(const Exception& /*exc*/)
 {
-    poco_debugger_msg(exc.what());
 }
 
     
-void ErrorHandler::exception(const std::exception& exc)
+void ErrorHandler::exception(const std::exception& /*exc*/)
 {
-    poco_debugger_msg(exc.what());
 }
 
 
 void ErrorHandler::exception()
 {
-    poco_debugger_msg("unknown exception");
 }
 
 

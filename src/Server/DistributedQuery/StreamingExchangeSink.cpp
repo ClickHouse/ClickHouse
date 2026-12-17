@@ -6,7 +6,8 @@
 
 #include <Server/DistributedQuery/StreamingExchangeSink.h>
 #include <Server/DistributedQuery/StreamingExchangeProtocol.h>
-#include <Columns/IColumn.h>
+#include <Columns/ColumnString.h>
+#include <Common/assert_cast.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/WriteBufferFromPocoSocket.h>
 #include <Common/Epoll.h>
@@ -22,6 +23,7 @@ namespace ProfileEvents
 {
     extern const Event RuntimeFilterDeliveriesAbandoned;
     extern const Event StreamingExchangeSendBytes;
+    extern const Event StreamingExchangeSendCalls;
     extern const Event StreamingExchangePacketsSent;
     extern const Event StreamingExchangeSendQueueFullMicroseconds;
     extern const Event StreamingExchangeConnectionWaitMicroseconds;
@@ -63,7 +65,7 @@ void StreamingExchangeSink::extractSocket()
 
     /// Set socket to non-blocking mode after handshake is finished.
     socket->setBlocking(false);
-    socket->setSendBufferSize(1 * 1024 * 1024);
+    StreamingExchangeProtocol::applySocketBufferSizes(*socket);
 
     /// Register the socket so the sink hears an inbound `NoMoreDataNeeded` while it waits.
     updateSocketWaitEvents();
@@ -142,6 +144,7 @@ void StreamingExchangeSink::sendToSocket()
             send_queue_bytes -= sent;
             total_bytes_sent += sent;
             ProfileEvents::increment(ProfileEvents::StreamingExchangeSendBytes, sent);
+            ProfileEvents::increment(ProfileEvents::StreamingExchangeSendCalls);
             if (send_position == buffer.size())
             {
                 ProfileEvents::increment(ProfileEvents::StreamingExchangePacketsSent, send_queue.front().packets);
@@ -193,7 +196,11 @@ void StreamingExchangeSink::enqueueBuffer(SendBuffer buffer)
 std::string_view StreamingExchangeSink::SendBuffer::bytes() const
 {
     if (const auto * column = std::get_if<ColumnPtr>(&data))
-        return (*column)->getDataAt(0);
+    {
+        /// The rows of the column are whole packets one after another, so its bytes are sent as they are.
+        const auto & chars = assert_cast<const ColumnString &>(**column).getChars();
+        return {reinterpret_cast<const char *>(chars.data()), chars.size()};
+    }
     return std::get<String>(data);
 }
 
@@ -375,14 +382,14 @@ void StreamingExchangeSink::consume(Chunk chunk)
 
     ++chunks_written;
 
-    /// A packet is sent from its own column, which the sinks of the other destinations of a
+    /// The packets are sent from their own column, which the sinks of the other destinations of a
     /// broadcast share.
-    if (chunk.getNumRows() != 1)
+    if (chunk.getNumColumns() != 1)
         throw Exception(ErrorCodes::LOGICAL_ERROR,
-            "Exchange stream {} expects one packet per chunk, got a chunk with {} rows", stream_name, chunk.getNumRows());
+            "Exchange stream {} expects one column of packets, got a chunk with {} columns", stream_name, chunk.getNumColumns());
 
-    LOG_TEST(log, "Writing a packet of {} bytes to exchange stream {}", chunk.getColumns().front()->getDataAt(0).size(), stream_name);
-    enqueueBuffer(SendBuffer{.data = chunk.getColumns().front(), .packets = 1});
+    LOG_TEST(log, "Writing {} packets to exchange stream {}", chunk.getNumRows(), stream_name);
+    enqueueBuffer(SendBuffer{.data = chunk.getColumns().front(), .packets = chunk.getNumRows()});
     sendToSocket();
 }
 
@@ -409,7 +416,7 @@ bool StreamingExchangeSink::tryReadFromSocketNonBlocking(char * buffer, size_t b
 
 void StreamingExchangeSink::abandonDelivery(const String & reason)
 {
-    LOG_DEBUG(log, "Abandoning delivery to exchange stream {}: {}", stream_name, reason);
+    LOG_TRACE(log, "Abandoning delivery to exchange stream {}: {}", stream_name, reason);
     ProfileEvents::increment(ProfileEvents::RuntimeFilterDeliveriesAbandoned);
     markNoMoreDataNeeded();
 }
@@ -465,10 +472,19 @@ void StreamingExchangeSink::receiveControlPacket()
         /// Normal end of the stream: after the sink sent the end-of-stream packet, the source reads it
         /// and closes without sending NoMoreDataNeeded. EOF is fine only with nothing left to send.
         if (!end_of_stream_added || send_queue_bytes > 0)
+        {
+            /// The receiver of an advisory stream may close it when it no longer needs the data. This is
+            /// expected, so no exception is made.
+            if (advisory)
+            {
+                abandonDelivery("the peer closed the stream");
+                return;
+            }
             throw Exception(ErrorCodes::EXCHANGE_PEER_DISCONNECTED,
                 "Peer half-closed exchange stream {} without sending NoMoreDataNeeded "
                 "(end_of_stream_added={}, unsent={})",
                 stream_name, end_of_stream_added, send_queue_bytes);
+        }
 
         LOG_TRACE(log, "Peer closed exchange stream {} after reading the end-of-stream packet", stream_name);
         markNoMoreDataNeeded();
