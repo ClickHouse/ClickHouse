@@ -186,7 +186,8 @@ public:
                     else
                     {
                         auto col_to = numericColumnCreateHelper<ToType>(to_data_type);
-                        col_to->getData().assign(col_from.getData());
+                        const auto & from = col_from.getData();
+                        col_to->getData().assign(from.begin(), from.end());
                         result = std::move(col_to);
                     }
                 }
@@ -293,7 +294,7 @@ public:
 
                     auto column_to = numericColumnCreateHelper<ToType>(static_cast<const ToType&>(*result_type.get()));
 
-                    auto & from = column_from->getData();
+                    const auto & from = column_from->getData();
                     auto & to = column_to->getData();
 
                     to.resize_fill(input_rows_count);
@@ -567,13 +568,13 @@ public:
                     type->getName());
 
             size_t type_value_size_in_memory = type->getSizeOfValueInMemory();
-            data_type = std::make_shared<DataTypeFixedString>(type_value_size_in_memory);
+            data_type = make_intrusive<DataTypeFixedString>(type_value_size_in_memory);
         }
         else
-            data_type = std::make_shared<ToDataType>();
+            data_type = make_intrusive<ToDataType>();
 
         ColumnPtr type_name_column = DataTypeString().createColumnConst(1, data_type->getName());
-        ColumnWithTypeAndName type_column(type_name_column, std::make_shared<DataTypeString>(), "");
+        ColumnWithTypeAndName type_column(type_name_column, make_intrusive<DataTypeString>(), "");
 
         ColumnsWithTypeAndName arguments_with_type
         {
@@ -1307,7 +1308,8 @@ SELECT hex(reinterpretAsString([toUInt8(1), toUInt8(2), toUInt8(255)]::Array(UIn
 
     FunctionDocumentation::Description description_reinterpretAsFixedString = R"(
 Reinterprets the input value as a fixed string (assuming little endian order).
-    Null bytes at the end are ignored, for example, the function returns for UInt32 value 255 a string with a single character.
+The result has as many bytes as the type of the input value, and null bytes at the end are kept, for example, the function returns for `UInt32` value 255 a `FixedString(4)` with the bytes `FF 00 00 00`.
+Use [`reinterpretAsString`](#reinterpretAsString) to get a string without the null bytes at the end.
     )";
     FunctionDocumentation::Syntax syntax_reinterpretAsFixedString = "reinterpretAsFixedString(x)";
     FunctionDocumentation::Arguments arguments_reinterpretAsFixedString = {

@@ -89,13 +89,13 @@ public:
         metric_name_type = metadata.columns.get(TimeSeriesColumnNames::MetricName).type;
         metric_name_column = metric_name_type->createColumn();
 
-        tags_type = typeid_cast<std::shared_ptr<const DataTypeMap>>(metadata.columns.get(TimeSeriesColumnNames::Tags).type);
+        tags_type = typeid_cast<boost::intrusive_ptr<const DataTypeMap>>(metadata.columns.get(TimeSeriesColumnNames::Tags).type);
         if (!tags_type)
             throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Column `{}` must have a Map type", TimeSeriesColumnNames::Tags);
         tags_names = tags_type->getKeyType()->createColumn();
         tags_values = tags_type->getValueType()->createColumn();
 
-        time_series_type = typeid_cast<std::shared_ptr<const DataTypeArray>>(metadata.columns.get(samples_column_name).type);
+        time_series_type = typeid_cast<boost::intrusive_ptr<const DataTypeArray>>(metadata.columns.get(samples_column_name).type);
         if (!time_series_type)
             throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Column `{}` must have an Array type", samples_column_name);
         auto [timestamp_type, value_type] = splitTimeSeriesType(time_series_type);
@@ -172,11 +172,11 @@ private:
     const String samples_column_name;
     DataTypePtr metric_name_type;
     MutableColumnPtr metric_name_column;
-    std::shared_ptr<const DataTypeMap> tags_type;
+    boost::intrusive_ptr<const DataTypeMap> tags_type;
     MutableColumnPtr tags_names;
     MutableColumnPtr tags_values;
     ColumnArray::ColumnOffsets::MutablePtr tags_offsets = ColumnArray::ColumnOffsets::create();
-    std::shared_ptr<const DataTypeArray> time_series_type;
+    boost::intrusive_ptr<const DataTypeArray> time_series_type;
     MutableColumnPtr timestamps;
     MutableColumnPtr values;
     ColumnArray::ColumnOffsets::MutablePtr time_series_offsets = ColumnArray::ColumnOffsets::create();
