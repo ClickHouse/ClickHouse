@@ -15,7 +15,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
-#include <vector>
+#include <memory>
 
 namespace misa77
 {
@@ -108,7 +108,7 @@ namespace misa77
         uint64_t miss_run = 0;
 
         // Single-slot table (insertion stays per-byte unlike probes)
-        std::vector<uint16_t> hashtab(hash_siz);
+        auto hashtab = std::make_unique<uint16_t[]>(hash_siz);
 
         // Last remembered match
         uint64_t cand_pos = 0, cand_len = 0, cand_lst = 0;
