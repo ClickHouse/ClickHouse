@@ -99,39 +99,38 @@ SELECT x FROM t_negate_rows ORDER BY -x LIMIT 1 SETTINGS optimize_read_in_order 
 SELECT x FROM t_negate_rows WHERE x >= 0 ORDER BY -x LIMIT 1 FORMAT Null SETTINGS optimize_read_in_order = 1, enable_parallel_replicas = 0, automatic_parallel_replicas_mode = 0, log_comment = '06192_index_analysis_rounds';
 SYSTEM FLUSH LOGS query_log;
 SELECT ProfileEvents['IndexAnalysisRounds'] FROM system.query_log WHERE event_date >= yesterday() AND current_database = currentDatabase() AND log_comment = '06192_index_analysis_rounds' AND type = 'QueryFinish';
--- The primary key condition excludes the minimum, so the read with it stays in reverse order (without the statistics, which
--- prune that part too). The other one is not read in order.
+-- A part that starts at the minimum keeps the read out of order, even with a filter that excludes the minimum (the statistics
+-- would prune that part).
 INSERT INTO t_negate_rows VALUES (-9223372036854775808);
-SELECT count() > 0 FROM (EXPLAIN actions = 1 SELECT x FROM t_negate_rows WHERE x >= 0 ORDER BY -x LIMIT 1 SETTINGS optimize_read_in_order = 1, enable_parallel_replicas = 0, use_statistics_for_part_pruning = 0) WHERE explain ILIKE '%Read type: InReverseOrder%';
+SELECT count() FROM (EXPLAIN actions = 1 SELECT x FROM t_negate_rows WHERE x >= 0 ORDER BY -x LIMIT 1 SETTINGS optimize_read_in_order = 1, enable_parallel_replicas = 0, use_statistics_for_part_pruning = 0) WHERE explain ILIKE '%Read type: In%Order%';
 SELECT x FROM t_negate_rows WHERE x >= 0 ORDER BY -x LIMIT 1 SETTINGS optimize_read_in_order = 1;
 SELECT x FROM t_negate_rows ORDER BY -x LIMIT 1 SETTINGS optimize_read_in_order = 1, max_rows_to_read = 100000, max_threads = 1, enable_parallel_replicas = 0; -- { serverError TOO_MANY_ROWS }
 SELECT x FROM t_negate_rows ORDER BY -x LIMIT 1 SETTINGS optimize_read_in_order = 1;
 
 SELECT 'minimum excluded by the filter';
--- The filter excludes the minimum, but the first granule of its part still starts at it. The read stays in order without
--- virtual rows, which are taken from the index.
+-- The filter excludes the minimum, but its part starts at it, so the read is not in order and has no virtual rows.
 CREATE TABLE t_negate_vrow (x Int64) ENGINE = MergeTree ORDER BY x;
 SYSTEM STOP MERGES t_negate_vrow;
 INSERT INTO t_negate_vrow VALUES (2), (3);
 SELECT count() > 0 FROM (EXPLAIN PIPELINE SELECT x FROM t_negate_vrow WHERE x >= 0 ORDER BY -x DESC LIMIT 1 SETTINGS optimize_read_in_order = 1, read_in_order_use_virtual_row = 1, enable_parallel_replicas = 0) WHERE explain LIKE '%VirtualRowTransform%';
 INSERT INTO t_negate_vrow VALUES (-9223372036854775808), (1), (100);
 SELECT count() FROM (EXPLAIN PIPELINE SELECT x FROM t_negate_vrow WHERE x >= 0 ORDER BY -x DESC LIMIT 1 SETTINGS optimize_read_in_order = 1, read_in_order_use_virtual_row = 1, enable_parallel_replicas = 0, use_statistics_for_part_pruning = 0) WHERE explain LIKE '%VirtualRowTransform%';
-SELECT count() > 0 FROM (EXPLAIN actions = 1 SELECT x FROM t_negate_vrow WHERE x >= 0 ORDER BY -x DESC LIMIT 1 SETTINGS optimize_read_in_order = 1, enable_parallel_replicas = 0, use_statistics_for_part_pruning = 0) WHERE explain ILIKE '%Read type: InOrder%';
+SELECT count() FROM (EXPLAIN actions = 1 SELECT x FROM t_negate_vrow WHERE x >= 0 ORDER BY -x DESC LIMIT 1 SETTINGS optimize_read_in_order = 1, enable_parallel_replicas = 0, use_statistics_for_part_pruning = 0) WHERE explain ILIKE '%Read type: In%Order%';
 SELECT x FROM t_negate_vrow WHERE x >= 0 ORDER BY -x DESC LIMIT 1 SETTINGS optimize_read_in_order = 1, read_in_order_use_virtual_row = 1, use_statistics_for_part_pruning = 0;
 SELECT groupArray(x) FROM (SELECT x FROM t_negate_vrow WHERE x >= 0 ORDER BY -x DESC SETTINGS optimize_read_in_order = 1, read_in_order_use_virtual_row = 1, use_statistics_for_part_pruning = 0);
 
 SELECT 'minimum kept by indexHint';
--- `indexHint` selects whole granules and filters no rows, so it does not prove that the minimum is excluded. An implied hint
--- (`x > 0`, derived from `x > y AND y >= 0`) follows from conditions applied to the rows.
+-- The part starts at the minimum, so the read is not in order, with `indexHint` (which filters no rows) or with a filter that
+-- excludes the minimum.
 CREATE TABLE t_negate_hint (x Int64, y Int64) ENGINE = MergeTree ORDER BY x;
 INSERT INTO t_negate_hint VALUES (-9223372036854775808, 0), (1, 0), (2, 1), (3, 1), (9223372036854775807, 5);
 SELECT count() FROM (EXPLAIN actions = 1 SELECT x FROM t_negate_hint WHERE indexHint(x >= 0) ORDER BY -x LIMIT 1 SETTINGS optimize_read_in_order = 1, enable_parallel_replicas = 0) WHERE explain ILIKE '%Read type: In%Order%';
 SELECT x FROM t_negate_hint WHERE indexHint(x >= 0) ORDER BY -x LIMIT 1 SETTINGS optimize_read_in_order = 1;
 SELECT count() FROM (EXPLAIN PIPELINE SELECT intDiv(-x, 3) AS k, count() FROM t_negate_hint WHERE indexHint(x >= 0) GROUP BY k SETTINGS optimize_aggregation_in_order = 1, enable_parallel_replicas = 0) WHERE explain LIKE '%AggregatingInOrderTransform%';
 SELECT intDiv(-x, 3) AS k, count() FROM t_negate_hint WHERE indexHint(x >= 0) GROUP BY k ORDER BY k SETTINGS optimize_aggregation_in_order = 1;
-SELECT count() > 0 FROM (EXPLAIN actions = 1 SELECT x FROM t_negate_hint WHERE x >= 0 ORDER BY -x LIMIT 1 SETTINGS optimize_read_in_order = 1, enable_parallel_replicas = 0, use_statistics_for_part_pruning = 0) WHERE explain ILIKE '%Read type: InReverseOrder%';
+SELECT count() FROM (EXPLAIN actions = 1 SELECT x FROM t_negate_hint WHERE x >= 0 ORDER BY -x LIMIT 1 SETTINGS optimize_read_in_order = 1, enable_parallel_replicas = 0, use_statistics_for_part_pruning = 0) WHERE explain ILIKE '%Read type: In%Order%';
 SELECT x FROM t_negate_hint WHERE x >= 0 ORDER BY -x LIMIT 1 SETTINGS optimize_read_in_order = 1;
-SELECT count() > 0 FROM (EXPLAIN actions = 1 SELECT x FROM t_negate_hint WHERE x > y AND y >= 0 ORDER BY -x LIMIT 1 SETTINGS optimize_read_in_order = 1, enable_parallel_replicas = 0, use_statistics_for_part_pruning = 0, optimize_and_compare_chain = 1) WHERE explain ILIKE '%Read type: InReverseOrder%';
+SELECT count() FROM (EXPLAIN actions = 1 SELECT x FROM t_negate_hint WHERE x > y AND y >= 0 ORDER BY -x LIMIT 1 SETTINGS optimize_read_in_order = 1, enable_parallel_replicas = 0, use_statistics_for_part_pruning = 0, optimize_and_compare_chain = 1) WHERE explain ILIKE '%Read type: In%Order%';
 SELECT x FROM t_negate_hint WHERE x > y AND y >= 0 ORDER BY -x LIMIT 1 SETTINGS optimize_read_in_order = 1;
 
 DROP TABLE t_negate_i64;

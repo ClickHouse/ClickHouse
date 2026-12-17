@@ -8,7 +8,6 @@
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/getLeastSupertype.h>
-#include <Functions/indexHint.h>
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ExpressionActions.h>
@@ -686,8 +685,7 @@ struct SortingInputOrder
 /// Whether a match that requires the key above the minimum of its type (`negate` maps the minimum to itself) can be wrong for
 /// `reading`. It is proven only for an ascending first key column: there the first index value of every part is its smallest value.
 /// Parallel replicas plan with their own snapshots of the parts.
-bool canWrapAtTypeMinimum(
-    const MatchedTrees::Match & match, size_t key_position, int reverse_indicator, const ReadFromMergeTree * reading, bool * virtual_rows)
+bool canWrapAtTypeMinimum(const MatchedTrees::Match & match, size_t key_position, int reverse_indicator, const ReadFromMergeTree * reading)
 {
     const bool requires_check = match.monotonicity && match.monotonicity->requires_key_above_type_minimum;
     if (!requires_check || key_position != 0 || reverse_indicator != 1 || !reading || reading->isParallelReadingFromReplicas())
@@ -697,30 +695,11 @@ bool canWrapAtTypeMinimum(
     if (size > sizeof(Int64))
         return true;
     /// The parts after partition pruning, without an index analysis: the read analyzes them once its order is known.
-    const auto & indexes = reading->getIndexes();
-    /// `indexHint` takes part in the key condition but does not filter the rows. An implied hint follows from conditions that do.
-    const auto & filter = reading->getQueryInfo().filter_actions_dag;
-    const bool rows_filtered_by_key = indexes && indexes->key_condition
-        && (!filter || std::ranges::none_of(filter->getNodes(), [](const ActionsDAG::Node & node)
-        {
-            const auto * hint = node.type == ActionsDAG::ActionType::FUNCTION ? FunctionIndexHint::tryGet(node.function_base) : nullptr;
-            return hint && !hint->isImplied();
-        }));
     return std::ranges::any_of(reading->getPartsForPrewhere(/*selectivity_estimator_columns=*/nullptr).parts, [&](const auto & part)
     {
         const auto index = part.data_part->getIndex();
-        if (index->empty() || index->front()->empty() || index->front()->isNullAt(0))
-            return true;
-        if (index->front()->getInt(0) != (std::numeric_limits<Int64>::min() >> (64 - 8 * size)))
-            return false;
-        /// No row with the minimum passes the filter if the primary key condition excludes it,
-        /// but a virtual row is taken from the index and can still hold the minimum.
-        if (virtual_rows)
-            *virtual_rows = false;
-        const FieldRef first = (*index->front())[0];
-        return !rows_filtered_by_key
-            || indexes->key_condition->generateForPart(part.data_part).mayBeTrueInRange(
-                1, &first, &first, reading->getStorageMetadata()->getPrimaryKey().data_types);
+        return index->empty() || index->front()->empty() || index->front()->isNullAt(0)
+            || index->front()->getInt(0) == (std::numeric_limits<Int64>::min() >> (64 - 8 * size));
     });
 }
 
@@ -860,7 +839,7 @@ SortingInputOrder buildInputOrderFromSortDescription(
             //std::cerr << "====== Finding match for " << sort_column_node->result_name << ' ' << static_cast<const void *>(sort_column_node) << std::endl;
 
             if (match.node && match.node == sort_column_node
-                && !canWrapAtTypeMinimum(match, next_sort_key, reverse_indicator, reading, &can_optimize_virtual_row))
+                && !canWrapAtTypeMinimum(match, next_sort_key, reverse_indicator, reading))
             {
                 //std::cerr << "====== Found direct match" << std::endl;
 
@@ -1196,7 +1175,7 @@ InputOrder buildInputOrderFromUnorderedKeys(
                 group_by_key_it = not_matched_keys.find(group_by_key_node->result_name);
 
             if (match && match->node && group_by_key_it != not_matched_keys.end()
-                && !canWrapAtTypeMinimum(*match, next_sort_key, reverse_indicator, reading, /*virtual_rows=*/nullptr))
+                && !canWrapAtTypeMinimum(*match, next_sort_key, reverse_indicator, reading))
             {
                 //std::cerr << "====== Found direct match" << std::endl;
 

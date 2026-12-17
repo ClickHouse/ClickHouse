@@ -61,13 +61,13 @@ minimum in an excluded partition
 row limit
 999999
 1
-1
+0
 999999
 -9223372036854775808
 minimum excluded by the filter
 1
 0
-1
+0
 1
 [1,2,3,100]
 minimum kept by indexHint
@@ -77,7 +77,7 @@ minimum kept by indexHint
 -3074457345618258602	2
 -1	1
 0	2
-1
+0
 9223372036854775807
-1
+0
 9223372036854775807
