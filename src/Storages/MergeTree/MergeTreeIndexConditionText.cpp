@@ -1228,12 +1228,14 @@ static bool castToStringMatchesIndexText(const IDataType & path_type, const Cont
     return format_settings.hasDefaultValueOutputSettings() && !format_settings.json.json_type_escape_dots_in_keys;
 }
 
+static bool isSubstringSearchFunction(std::string_view function_name);
+
 /// With a string needle, these functions accept only a string haystack.
 static bool searchesOnlyStrings(const String & function_name)
 {
     return function_name == "hasToken" || function_name == "hasTokenOrNull"
         || function_name == "like" || function_name == "ilike" || function_name == "match" || function_name == "fullMatch"
-        || function_name == "startsWith" || function_name == "endsWith";
+        || function_name == "startsWith" || function_name == "endsWith" || isSubstringSearchFunction(function_name);
 }
 
 bool MergeTreeIndexConditionText::equalValuesContainTokens(const IDataType & path_type, const String & needle) const
@@ -1264,6 +1266,11 @@ bool MergeTreeIndexConditionText::equalValuesContainTokens(const IDataType & pat
         const Field value = tryConvertFieldToType(Field(needle), *type, &string_type, format_settings);
         if (value.isNull())
             continue;
+
+        /// A `FixedString` value equals a longer constant if the rest of the constant is zero bytes.
+        if (const auto * fixed_string_type = typeid_cast<const DataTypeFixedString *>(type.get());
+            fixed_string_type && value.getType() == Field::Types::String && value.safeGet<String>().size() > fixed_string_type->getN())
+            return false;
 
         std::vector<Field> equal_values{value};
         if (value.getType() == Field::Types::Float64 && value.safeGet<Float64>() == 0)

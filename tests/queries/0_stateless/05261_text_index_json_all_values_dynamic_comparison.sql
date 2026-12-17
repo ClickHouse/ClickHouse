@@ -9,6 +9,7 @@ DROP TABLE IF EXISTS t_tokens;
 DROP TABLE IF EXISTS t_string;
 DROP TABLE IF EXISTS t_zero;
 DROP TABLE IF EXISTS t_object;
+DROP TABLE IF EXISTS t_fixed;
 
 CREATE TABLE t_dynamic (id UInt64, j JSON, INDEX idx JSONAllValues(j) TYPE text(tokenizer = 'splitByNonAlpha'))
 ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 1;
@@ -46,7 +47,8 @@ SELECT count() FROM t_dynamic WHERE hasTokenOrNull(j.s, 'two') SETTINGS dynamic_
 SELECT count() FROM t_dynamic WHERE match(j.s, 'one two three') SETTINGS dynamic_throw_on_type_mismatch = 0, force_data_skipping_indices = 'idx';
 SELECT count() FROM t_dynamic WHERE fullMatch(j.s, 'one two three') SETTINGS dynamic_throw_on_type_mismatch = 0, force_data_skipping_indices = 'idx';
 SELECT count() FROM t_dynamic WHERE j.s ILIKE '%THREE%' SETTINGS use_text_index_like_evaluation_by_dictionary_scan = 1, dynamic_throw_on_type_mismatch = 0, force_data_skipping_indices = 'idx';
-SELECT count() FROM t_dynamic WHERE position(j.s, 'three') > 0 SETTINGS use_text_index_for_substring_search = 1, use_text_index_like_evaluation_by_dictionary_scan = 1, dynamic_throw_on_type_mismatch = 0, force_data_skipping_indices = 'idx';
+SELECT count() FROM t_dynamic WHERE position(j.s, 'three') > 0 SETTINGS use_text_index_like_evaluation_by_dictionary_scan = 1, dynamic_throw_on_type_mismatch = 0, force_data_skipping_indices = 'idx';
+SELECT count() FROM t_dynamic WHERE countSubstrings(j.s, 'three') > 0 SETTINGS use_text_index_like_evaluation_by_dictionary_scan = 1, dynamic_throw_on_type_mismatch = 0, force_data_skipping_indices = 'idx';
 SELECT count() FROM t_dynamic WHERE j.s.:String = 'hello' SETTINGS force_data_skipping_indices = 'idx';
 SELECT count() FROM t_dynamic WHERE j.s.:String IN ('hello', 'zzz') SETTINGS force_data_skipping_indices = 'idx';
 
@@ -135,6 +137,22 @@ INSERT INTO t_zero VALUES (4, '{"a": ["O\'Brien"]}');
 SELECT count() FROM t_zero WHERE j.a::String = '[''O''''Brien'']' SETTINGS output_format_values_escape_quote_with_quote = 1;
 SELECT count() FROM t_zero WHERE j.a::String = '[''O''''Brien'']' SETTINGS output_format_values_escape_quote_with_quote = 1, use_skip_indexes = 0;
 
+-- A constant longer than a `FixedString` alternative: it equals a padded value if the rest of it is zero bytes.
+INSERT INTO t_zero VALUES (5, '{"w": 12345}');
+SELECT count() FROM t_zero WHERE j.w = '12345';
+SELECT count() FROM t_zero WHERE j.w = '12345' SETTINGS use_skip_indexes = 0;
+
+SET allow_suspicious_variant_types = 1;
+CREATE TABLE t_fixed (id UInt64, j JSON(w Variant(FixedString(4), String)), INDEX idx JSONAllValues(j) TYPE text(tokenizer = 'array'))
+ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 1;
+
+INSERT INTO t_fixed SELECT 1, CAST(tuple(toFixedString('ab', 4)), 'Tuple(w Variant(FixedString(4), String))');
+INSERT INTO t_fixed VALUES (2, '{"w": "abcde"}');
+SELECT count() FROM t_fixed WHERE j.w = 'ab\0\0\0';
+SELECT count() FROM t_fixed WHERE j.w = 'ab\0\0\0' SETTINGS use_skip_indexes = 0;
+SELECT count() FROM t_fixed WHERE j.w = 'abcde';
+SELECT count() FROM t_fixed WHERE j.w = 'abcde' SETTINGS use_skip_indexes = 0;
+
 CREATE TABLE t_object (id UInt64, j JSON(o Variant(JSON(a Float64), Int64)), INDEX idx JSONAllValues(j) TYPE text(tokenizer = 'array'))
 ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 1;
 
@@ -163,4 +181,5 @@ DROP TABLE t_typed;
 DROP TABLE t_tokens;
 DROP TABLE t_string;
 DROP TABLE t_zero;
+DROP TABLE t_fixed;
 DROP TABLE t_object;
