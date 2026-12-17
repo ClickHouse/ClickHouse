@@ -282,18 +282,7 @@ def test_valid_for_replicated_mixed_timezone(started_cluster):
         node3.query("SYSTEM RELOAD CONFIG")
 
 
-@pytest.fixture
-def restore_zookeeper(started_cluster):
-    yield
-    # This also runs if the test fails halfway: otherwise the tests after it are left
-    # without ZooKeeper and fail as well.
-    cluster.start_zookeeper_nodes(["zoo1", "zoo2", "zoo3"])
-    cluster.wait_zookeeper_nodes_to_start(["zoo1", "zoo2", "zoo3"])
-    reset_zookeeper_config((node1, node2), default_zk_config)
-    node1.query("DROP USER IF EXISTS u1, u2, u3")
-
-
-def test_reload_zookeeper(started_cluster, restore_zookeeper):
+def test_reload_zookeeper(started_cluster):
     node1.query("CREATE USER u1")
     assert_eq_with_retry(
         node2, "SELECT name FROM system.users WHERE name ='u1'", "u1\n"
@@ -371,7 +360,11 @@ def test_reload_zookeeper(started_cluster, restore_zookeeper):
         len(active_zk_connections) == 1
     ), "Total connections to ZooKeeper not equal to 1, {}".format(active_zk_connections)
 
-    # The test state is restored by the `restore_zookeeper` fixture.
+    # Restore the test state
+    node1.query("DROP USER u1, u2, u3")
+    cluster.start_zookeeper_nodes(["zoo1", "zoo2", "zoo3"])
+    cluster.wait_zookeeper_nodes_to_start(["zoo1", "zoo2", "zoo3"])
+    reset_zookeeper_config((node1, node2), default_zk_config)
 
 
 # Stress parameters for the UNKNOWN_ROLE race regression test below.
@@ -555,34 +548,3 @@ def test_create_role_then_reference_it_no_unknown_role(started_cluster):
         assert "NO_RACE" in result, result
     finally:
         _race_cleanup(node)
-
-
-# A table with a user-chosen Keeper path can create nodes next to the access entities.
-# The name of the second node is another spelling of the id of the user.
-def test_foreign_nodes_among_entities(started_cluster):
-    node1.query("CREATE USER u_foreign")
-    user_id = node1.query("SELECT id FROM system.users WHERE name = 'u_foreign'").strip()
-    count_users = "SELECT count() FROM system.users WHERE name = 'u_foreign'"
-    try:
-        for table, name in (("q1", "evil"), ("q2", user_id.replace("-", ""))):
-            node1.query(
-                f"CREATE TABLE {table} (x UInt64) ENGINE = S3Queue('http://localhost:1/bucket/*', NOSIGN, 'CSV') "
-                f"SETTINGS mode = 'unordered', keeper_path = '/clickhouse/access/uuid/{name}'"
-            )
-
-        # The change of the list of nodes is delivered to `node2` by a watch.
-        node1.query("CREATE ROLE r_foreign")
-        assert_eq_with_retry(
-            node2, "SELECT count() FROM system.roles WHERE name = 'r_foreign'", "1\n"
-        )
-
-        node1.query("SYSTEM RELOAD USERS")
-        assert node1.query(count_users) == "1\n"
-
-        node1.restart_clickhouse()
-        assert node1.query(count_users) == "1\n"
-    finally:
-        node1.query("DROP TABLE IF EXISTS q1 SYNC")
-        node1.query("DROP TABLE IF EXISTS q2 SYNC")
-        node1.query("DROP ROLE IF EXISTS r_foreign")
-        node1.query("DROP USER IF EXISTS u_foreign")

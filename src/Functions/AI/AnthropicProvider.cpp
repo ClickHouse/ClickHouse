@@ -1,7 +1,5 @@
 #include <Functions/AI/AnthropicProvider.h>
 #include <IO/HTTPCommon.h>
-#include <IO/ReadHelpers.h>
-#include <IO/WriteHelpers.h>
 #include <Common/Exception.h>
 
 #include <Poco/Net/HTTPRequest.h>
@@ -21,10 +19,8 @@ namespace ErrorCodes
 
 static constexpr auto DEFAULT_ANTHROPIC_API_VERSION = "2023-06-01";
 
-AnthropicProvider::AnthropicProvider(
-    const String & endpoint_, std::string_view api_key_, const String & api_version_, HTTPHeaderEntries custom_headers_)
-    : IAIProvider(std::move(custom_headers_))
-    , endpoint(endpoint_)
+AnthropicProvider::AnthropicProvider(const String & endpoint_, const String & api_key_, const String & api_version_)
+    : endpoint(endpoint_)
     , api_key(api_key_)
     , api_version(api_version_.empty() ? DEFAULT_ANTHROPIC_API_VERSION : api_version_)
     , uri(endpoint_)
@@ -41,7 +37,7 @@ HTTPHeaderEntries AnthropicProvider::getHeaders() const
     if (!api_key.empty()) /// not all providers need API key
         headers.emplace_back("x-api-key", api_key);
     headers.emplace_back("anthropic-version", api_version);
-    return addCustomHeaders(std::move(headers));
+    return headers;
 }
 
 void AnthropicProvider::call(const AIChatRequest & ai_request, const ConnectionTimeouts & timeouts, AIResponse & response)
@@ -96,18 +92,21 @@ void AnthropicProvider::call(const AIChatRequest & ai_request, const ConnectionT
     Poco::Net::HTTPRequest http_request(Poco::Net::HTTPRequest::HTTP_POST, uri.getPathAndQuery(), Poco::Net::HTTPMessage::HTTP_1_1);
     http_request.setContentType("application/json");
     for (const auto & header : getHeaders())
-        http_request.set(header.name, String(header.value));
+        http_request.set(header.name, header.value);
     http_request.setContentLength(body.size());
 
-    auto request_body = sendHTTPRequest(*session, http_request);
-    writeString(body, *request_body);
-    request_body->finalize();
+    auto & out_stream = session->sendRequest(http_request);
+    out_stream << body;
 
     Poco::Net::HTTPResponse http_response;
-    auto response_stream = receiveHTTPResponse(*session, http_response);
+    auto & in_stream = session->receiveResponse(http_response);
 
     String response_body;
-    readStringUntilEOF(response_body, *response_stream);
+    {
+        std::ostringstream ss; /// STYLE_CHECK_ALLOW_STD_STRING_STREAM
+        ss << in_stream.rdbuf();
+        response_body = std::move(ss).str();
+    }
 
     auto status = http_response.getStatus();
     if (status != Poco::Net::HTTPResponse::HTTP_OK)

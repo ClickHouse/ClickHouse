@@ -73,9 +73,9 @@ static inline DataTypePtr toNativeDataType()
         std::is_same_v<ToType, Int128> || std::is_same_v<ToType, UInt128> ||
         std::is_same_v<ToType, Int256> || std::is_same_v<ToType, UInt256> ||
         std::is_same_v<ToType, Float32> || std::is_same_v<ToType, Float64>)
-        return make_intrusive<DataTypeNumber<ToType>>();
+        return std::make_shared<DataTypeNumber<ToType>>();
     else if constexpr (std::is_same_v<ToType, DateTime64>)
-        return make_intrusive<DataTypeDateTime64>(0);
+        return std::make_shared<DataTypeDateTime64>(0);
     else if constexpr (std::is_same_v<ToType, Decimal32>)
         return createDecimalMaxPrecision<Decimal32>(0);
     else if constexpr (std::is_same_v<ToType, Decimal64>)
@@ -119,9 +119,6 @@ static inline llvm::Value * nativeCast(llvm::IRBuilderBase & b, llvm::Value * va
 /// `Decimal` storage as a raw integer accumulator.
 llvm::Value * nativeCastWithDecimalScale(llvm::IRBuilderBase & b, const DataTypePtr & from_type, llvm::Value * value, const DataTypePtr & to_type);
 llvm::Value * nativeCastWithDecimalScale(llvm::IRBuilderBase & b, const ValueWithType & value, const DataTypePtr & to_type);
-
-/// Returns i8 1, -1 or 0 if lhs is greater than, less than or equal to rhs.
-llvm::Value * compileIntegerComparator(llvm::IRBuilderBase & b, llvm::Value * lhs, llvm::Value * rhs, bool is_signed);
 
 /// Get column value for specified index as LLVM constant
 llvm::Constant * getColumnNativeValue(llvm::IRBuilderBase & builder, const DataTypePtr & column_type, const IColumn & column, size_t index);

@@ -19,7 +19,6 @@ namespace DB
 
 class AccessFlags;
 class Context;
-struct StorageID;
 
 /** Interface for table functions.
   *
@@ -54,10 +53,6 @@ public:
     virtual bool hasStaticStructure() const { return false; }
     /// Returns false if storage returned by table function supports type conversion (e.g. StorageDistributed)
     virtual bool needStructureConversion() const { return true; }
-    /// Returns true if the storage created by this table function can store its own unreplicated data on disk.
-    /// Used to classify `CREATE TABLE ... AS table_function(...)` without executing the table function,
-    /// see `IStorage::hasUnreplicatedTableDataOnDisk`.
-    virtual bool hasUnreplicatedTableDataOnDisk() const { return false; }
 
     /** Return array of table function arguments indexes for which query tree analysis must be skipped.
       * It is important for table functions that take subqueries, because otherwise analyzer will resolve them.
@@ -67,31 +62,6 @@ public:
     /// Evaluates the arguments, with the context of the query that names the function. `executeImpl` may get the
     /// global context instead, which has no user (`CREATE TABLE ... AS f(...)`, see `execute`).
     virtual void parseArguments(const ASTPtr & /*ast_function*/, ContextPtr /*context*/) {}
-
-    /// Set before `parseArguments` when the arguments come from a table definition the server stored
-    /// itself (`CREATE TABLE ... AS f(...)` loaded back from metadata), see `isReplayedTableDefinition`.
-    /// Such a definition has to load even if a newer version validates the arguments more strictly.
-    void setReplayedDefinition(bool value) { arguments_from_stored_definition = value; }
-
-    /// Set when the call builds a table (`CREATE TABLE ... AS f(...)`, also loaded back): its query argument is a stored definition.
-    void setCreatesTable(bool value) { creates_table = value; }
-
-    /** The identity of the source this call reads, if a parallel-replicas read can be coordinated over it.
-      * Each replica resolves the call itself, so the call must denote the same logical source on every
-      * replica, and evaluating it must have no effect beyond looking that source up. The identity names the
-      * read to the coordinator, so every replica must compute the same one: it must not depend on anything
-      * local to a server, such as the UUID of a hidden inner table, nor on the alias the call was written
-      * with, and calls that read different sources must get different ones. `timeSeriesSamples(db, ts)`
-      * reads the samples table of `db.ts`, and is identified as `timeSeriesSamples(db.ts)`.
-      *
-      * No value, the default, means the call cannot be the coordinated read: one that produces a storage of
-      * its own (`s3`, `numbers`, `view`, `merge`) is not the same table on any two replicas, even when that
-      * storage is a `MergeTree`. A value does not make the read eligible by itself - the storage it resolves
-      * to is checked as for a table. The identity is used only when the replicas are sent the query: a plan
-      * fragment names the storage the call resolved to on the initiator, and the read is coordinated under
-      * that storage's name.
-      */
-    virtual std::optional<String> getParallelReplicasReadID() const { return std::nullopt; }
 
     /// Returns actual table structure probably requested from remote server, may fail
     virtual ColumnsDescription getActualTableStructure(ContextPtr /*context*/, bool is_insert_query) const = 0;
@@ -116,23 +86,12 @@ public:
 
     virtual bool canBeUsedToCreateTable() const { return true; }
 
-    /// Like `canBeUsedToCreateTable`, for a table function that may be used to create a table only under some settings of
-    /// the query. Throws if it may not. Called with the arguments parsed, see `setReplayedDefinition`.
-    virtual void checkCanBeUsedToCreateTable(const ContextPtr & /* context */) const {}
-
     /// Whether the storage this table function returns is chosen by the current user's grants
     /// (e.g. `viewIfPermitted`). Such a function cannot appear anywhere in a persisted table
     /// definition, not even nested in an argument of another table function such as `remote`:
     /// the persisted definition is later resolved with no user or under the connection's
     /// credentials, so the branch that must depend on the reader's grants cannot be decided.
     virtual bool dependsOnCurrentUserGrants() const { return false; }
-
-    /// Whether two reads of the returned storage within one query may produce different rows
-    /// (e.g. `generateRandom`). Counterpart of `IFunction::isDeterministicInScopeOfQuery`.
-    virtual bool isDeterministicInScopeOfQuery() const { return true; }
-
-    /// Whether this is a `*Cluster` table function (e.g. `s3Cluster`, `urlCluster`). Overridden by `ITableFunctionCluster`.
-    [[nodiscard]] virtual bool isClusterFunction() const { return false; }
 
     /// The name of the named collection the table function arguments were resolved from, or an empty
     /// string. When a permanent table is created from the table function (`CREATE TABLE ... AS f(...)`),
@@ -159,7 +118,7 @@ public:
     execute(const ASTPtr & ast_function, ContextPtr context, const std::string & table_name, ColumnsDescription cached_columns_ = {}, bool use_global_context = false, bool is_insert_query = false, bool check_create_temporary_table = true, bool check_source_access = true) const;
 
     /// Returns actual table structure after enforcing the same access checks as `execute`: source, engine,
-    /// source object, and `CREATE TEMPORARY TABLE` (for table functions not allowed in readonly mode).
+    /// and `CREATE TEMPORARY TABLE` (for table functions not allowed in readonly mode).
     /// Use this instead of `getActualTableStructure` from outside `execute`.
     ColumnsDescription getActualTableStructureWithAccess(ContextPtr context, bool is_insert_query) const;
 
@@ -172,18 +131,13 @@ public:
     /// Whether `checkSourceAccess` passes, without throwing.
     bool isSourceAccessGranted(ContextPtr context, bool is_insert_query) const;
 
-    /// Check the access needed to read the metadata of the objects this function derives from, as
-    /// opposed to its source kind, which `checkSourceAccess` covers. Called from both base-class
-    /// seams: resolving a structure is a `DESCRIBE` and needs `SHOW COLUMNS`, naming needs `SHOW TABLES`.
-    virtual void checkSourceObjectAccess(const ContextPtr & /*context*/, bool /*for_structure*/) const {}
-
     /// Check the `CREATE TEMPORARY TABLE` grant, required to use a table function unless it is allowed
     /// in readonly mode and the query is not an insert.
     void checkCreateTemporaryTableAccess(ContextPtr context, bool is_insert_query) const;
 
     /// The URI of the function for permission checking. Can be an empty string if not applicable.
     /// For example, for url('https://foo.bar') the URI would be 'https://foo.bar'.
-    virtual std::string_view getFunctionURI() const { return {}; }
+    virtual String getFunctionURI() const { return {}; }
 
     /// Check the `TABLE ENGINE` grant, for engines that opt in via `requiresTableEngineGrant`.
     void checkEngineAccess(ContextPtr context) const;
@@ -195,31 +149,23 @@ public:
     /// `uri` normalized by Poco; an unparsable URI becomes empty.
     static String normalizeURIForAccessCheck(const String & uri);
 
+    /// The subject of an `AZURE` filter: `container_url`, from which the caller removed the query, and the blob path.
+    /// Empty when it may not be the accessed location, e.g. when `container_url` still has a query.
+    static String getAzureURIForAccessCheck(const String & container_url, const String & blob_path);
+
     /// Checks the source grant for `uri`; a location that no filter would see as accessed needs the whole-source grant.
     static void checkSourceAccessForURI(
         const ContextPtr & context, const AccessFlags & flags, AccessTypeObjects::Source source, const String & uri);
 
+    /// Whether this is a `*Cluster` table function (e.g. `s3Cluster`, `urlCluster`). Overridden by `ITableFunctionCluster`.
+    virtual bool isClusterFunction() const { return false; }
+
     virtual ~ITableFunction() = default;
 
 protected:
-    /// `cached_columns` come from the metadata of a table created `AS` this function, so `executeImpl` receives
-    /// them only for such a table definition, including its replay, and never for a call in a query.
-    static bool isTableDefinition(const ColumnsDescription & cached_columns) { return !cached_columns.empty(); }
-
-    /// Appends to `result` the indexes of the named arguments, whose keys name parameters of the table function
-    /// (e.g. the overrides of a named collection) and so must not resolve to a column or alias: the trailing run of
-    /// `key = value` arguments, and the `wrapper_names` arguments, such as `headers(...)`, at any position. A
-    /// wrapper is removed by the storage parser, so it does not end the run. An `identifier = value` followed by
-    /// a positional argument is an ordinary comparison and is still analyzed.
-    static void appendNamedArgumentIndexes(
-        const QueryTreeNodePtr & query_node_table_function, VectorWithMemoryTracking<size_t> & result, const Strings & wrapper_names = {});
-
     /// Set only for `INSERT INTO FUNCTION ... PARTITION BY`. Each partition's destination then comes from the data,
     /// so it needs its own write access check.
     ASTPtr partition_by;
-
-    /// Check `access_type` on the name the function was given, before that name is resolved.
-    void checkSourceTableAccess(const ContextPtr & context, const StorageID & table_id, AccessType access_type) const;
 
 private:
     virtual StoragePtr executeImpl(
@@ -238,10 +184,6 @@ private:
     /// For example for s3Cluster the database storage name is S3Cluster, and we need to check
     /// privileges as if it was S3.
     virtual const char * getNonClusteredStorageEngineName() const;
-
-protected:
-    bool arguments_from_stored_definition = false;
-    bool creates_table = false;
 };
 
 /// Properties of table function that are independent of argument types and parameters.
@@ -257,9 +199,6 @@ struct TableFunctionProperties
       * In those cases, the table function should not be allowed in readonly mode.
       */
     bool allow_readonly = false;
-    /// The position among the arguments of the name of a named collection, if the function takes one as an identifier.
-    /// The hosts of a replay may use the collection named this way, see `getNamedCollectionsOfQuery`.
-    std::optional<size_t> named_collection_argument = std::nullopt;
 };
 
 

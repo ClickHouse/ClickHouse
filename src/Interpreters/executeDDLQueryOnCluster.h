@@ -6,8 +6,6 @@
 #include <Parsers/IAST_fwd.h>
 #include <Common/ZooKeeper/ZooKeeperRetries.h>
 
-#include <functional>
-
 
 namespace zkutil
 {
@@ -27,7 +25,7 @@ bool isSupportedAlterTypeForOnClusterDDLQuery(int type);
 struct DDLQueryOnClusterParams
 {
     /// A cluster to execute a distributed query.
-    /// If not set, `executeDDLQueryOnCluster` will use `query->cluster` to determine a cluster to execute the query.
+    /// If not set, executeDDLQueryOnCluster() will use `query->cluster` to determine a cluster to execute the query.
     ClusterPtr cluster;
 
     /// 1-bases index of a shard to execute a query on, 0 means all shards.
@@ -58,5 +56,9 @@ BlockIO executeDDLQueryOnCluster(const ASTPtr & query_ptr, ContextPtr context, c
 BlockIO getDDLOnClusterStatus(const String & node_path, const String & replicas_path, const DDLLogEntry & entry, ContextPtr context);
 
 bool maybeRemoveOnCluster(const ASTPtr & query_ptr, ContextPtr context);
+
+/// Whether the hosts of an `ON CLUSTER` query submitted with `context` run it as the initiating user and roles:
+/// the server setting `distributed_ddl_use_initial_user_and_roles` is on and the entry format carries the user.
+bool distributedDDLWorkersUseInitiatorUser(ContextPtr context);
 
 }
