@@ -622,11 +622,11 @@ bool canSeeViewPlan(const StorageID & view_id, const StorageInMemoryMetadata & m
 
 }
 
-VirtualColumnsDescription StorageView::createVirtuals()
+VirtualColumnsDescription StorageView::createVirtuals(VirtualsMaterializationPlace place)
 {
     VirtualColumnsDescription desc;
-    desc.addEphemeral("_table", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
-    desc.addEphemeral("_database", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_table", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", place);
+    desc.addEphemeral("_database", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", place);
     return desc;
 }
 
@@ -635,8 +635,10 @@ StorageView::StorageView(
     const ASTCreateQuery & query,
     const ColumnsDescription & columns_,
     const String & comment,
-    bool is_parameterized_view_)
+    bool is_parameterized_view_,
+    bool converts_query_result_to_columns_)
     : StorageWithCommonVirtualColumns(table_id_)
+    , converts_query_result_to_columns(converts_query_result_to_columns_)
 {
     StorageInMemoryMetadata storage_metadata;
     if (!is_parameterized_view_)
@@ -673,7 +675,8 @@ StorageView::StorageView(
 
     is_parameterized_view = is_parameterized_view_ || query.isParameterizedView();
     storage_metadata.setSelectQuery(description);
-    storage_metadata.setVirtuals(createVirtuals());
+    storage_metadata.setVirtuals(createVirtuals(
+        converts_query_result_to_columns ? VirtualsMaterializationPlace::Reader : VirtualsMaterializationPlace::Plan));
     setInMemoryMetadata(storage_metadata);
 }
 
@@ -906,11 +909,24 @@ void StorageView::readImpl(
 
     const bool sealed = isSealed(*storage_snapshot->metadata, context) && !isReadByDefiner(*storage_snapshot->metadata, context);
     auto view_context = getViewContext(context, storage_snapshot, this, current_inner_query);
+
+    /// `_table` and `_database` are the columns of the query of these names if it has them, and otherwise the names of the
+    /// table and of its database, which are added below (see `converts_query_result_to_columns`).
+    Names query_column_names = column_names;
+    if (converts_query_result_to_columns
+        && std::ranges::any_of(column_names, [](const String & name) { return name == "_table" || name == "_database"; }))
+    {
+        const auto query_header = InterpreterSelectQueryAnalyzer::getSampleBlock(current_inner_query, view_context, options);
+        std::erase_if(
+            query_column_names,
+            [&](const String & name) { return (name == "_table" || name == "_database") && !query_header->has(name); });
+    }
+
     {
         /// The outer filter is used only to analyze the indexes of the inner tables,
         /// but for a sealed view it would skip data by the values of the rows the view hides.
         InterpreterSelectQueryAnalyzer interpreter(
-            current_inner_query, view_context, options, column_names, sealed ? nullptr : query_info.filter_actions_dag.get());
+            current_inner_query, view_context, options, query_column_names, sealed ? nullptr : query_info.filter_actions_dag.get());
         interpreter.addStorageLimits(*query_info.storage_limits);
         query_plan = std::move(interpreter).extractQueryPlan();
         /// The plan owns the body's query context: its steps hold it only weakly, and the optimizer records projections into it.
@@ -931,10 +947,38 @@ void StorageView::readImpl(
 
     /// And also convert to expected structure.
     const auto & expected_header = storage_snapshot->getSampleBlockForColumns(column_names);
+
+    /// A virtual column, or a declared column of its name, that the query does not return is the name of the table or of its
+    /// database (see `converts_query_result_to_columns`).
+    if (converts_query_result_to_columns)
+    {
+        const auto & result_header = *query_plan.getCurrentHeader();
+        ActionsDAG add_names(result_header.getColumnsWithTypeAndName());
+        bool added = false;
+        const auto table_id = getStorageID();
+        for (const auto & [column_name, value] : {std::pair<String, String>{"_table", table_id.table_name}, {"_database", table_id.database_name}})
+        {
+            if (!expected_header.has(column_name) || result_header.has(column_name))
+            {
+                continue;
+            }
+            auto type = std::make_shared<DataTypeString>();
+            const auto & node = add_names.addColumn(type->createColumnConst(0, value), type, column_name);
+            add_names.getOutputs().push_back(&node);
+            added = true;
+        }
+        if (added)
+        {
+            auto step = std::make_unique<ExpressionStep>(query_plan.getCurrentHeader(), std::move(add_names));
+            step->setStepDescription("Add the names of the table and of its database that the query of the view does not return");
+            query_plan.addStep(std::move(step));
+        }
+    }
     const auto & header = query_plan.getCurrentHeader();
 
     const auto * select_with_union = current_inner_query->as<ASTSelectWithUnionQuery>();
-    if (select_with_union && hasJoin(*select_with_union) && changedNullabilityOneWay(*header, expected_header))
+    if (!converts_query_result_to_columns && select_with_union && hasJoin(*select_with_union)
+        && changedNullabilityOneWay(*header, expected_header))
     {
         throw DB::Exception(ErrorCodes::INCORRECT_QUERY,
                             "Query from view {} returned Nullable column having not Nullable type in structure. "
