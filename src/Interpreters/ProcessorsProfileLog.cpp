@@ -18,7 +18,10 @@
 #include <Common/config_version.h>
 #include <Common/ClickHouseRevision.h>
 #include <Common/DateLUTImpl.h>
+#include <Common/SensitiveDataMasker.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/logger_useful.h>
+#include <Common/maskURIPassword.h>
 
 namespace DB
 {
@@ -139,6 +142,12 @@ void logProcessorProfile(
             processor_elem.exception_code = exception_code;
             processor_elem.exception = exception;
 
+            /// A step can describe itself with the values of the query, like the query sent to the replicas, so the descriptions
+            /// are stored under the rules of `system.query_log.query_plan`: none for a query that hides values, else masked.
+            const bool hide_descriptions = context->areStepDescriptionsHiddenInProcessorsProfileLog();
+            const auto masker = SensitiveDataMasker::getInstance();
+            UnorderedMapWithMemoryTracking<std::string_view, String> masked_descriptions;
+
             for (const auto & info : profile_infos)
             {
                 processor_elem.id = info.id;
@@ -147,7 +156,19 @@ void logProcessorProfile(
                 /// One plus the step index, so that 0 means no step.
                 processor_elem.plan_step = info.plan_step_index == PlanStepIndex::NONE ? 0 : info.plan_step_index + 1;
                 processor_elem.plan_step_name = info.plan_step_name;
-                processor_elem.plan_step_description = info.plan_step_description;
+                if (hide_descriptions)
+                    processor_elem.plan_step_description.clear();
+                else
+                {
+                    auto [it, inserted] = masked_descriptions.try_emplace(info.plan_step_description, info.plan_step_description);
+                    if (inserted)
+                    {
+                        if (masker)
+                            masker->wipeSensitiveData(it->second);
+                        maskCredentialsInText(it->second);
+                    }
+                    processor_elem.plan_step_description = it->second;
+                }
                 processor_elem.plan_group = info.plan_group;
                 processor_elem.processor_uniq_id = info.processor_uniq_id;
                 processor_elem.step_uniq_id = info.step_uniq_id;

@@ -849,6 +849,7 @@ protected:
 
     ResetOnCopy<QueryMetadataCacheWeakPtr> query_metadata_cache;
     ResetOnCopy<QueryPlanLogCapturePtr> query_plan_log_capture;
+    bool hide_step_descriptions_in_processors_profile_log = false;
 
     NameToNameMap query_parameters;   /// Dictionary with query parameters for prepared statements.
                                                      /// (key=name, value)
@@ -1030,6 +1031,10 @@ public:
     /// Captures the plan of this query for `system.query_log`, collecting what `collected` asks for.
     void enablePlanLogCapture(const CollectedStatistics & collected);
     QueryPlanLogCapturePtr getPlanLogCapture() const;
+
+    /// Leaves the step descriptions of this query out of `system.processors_profile_log`.
+    void hideStepDescriptionsInProcessorsProfileLog();
+    bool areStepDescriptionsHiddenInProcessorsProfileLog() const;
 
     /// With `fallback_policy_name`, the temporary data that the cache has no space for is written to the volume of that policy.
     void setTemporaryStorageInCache(const String & cache_disk_name, size_t max_size, const String & fallback_policy_name = {});
