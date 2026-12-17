@@ -77,6 +77,8 @@ SELECT v, variantType(v) FROM values('v Variant(Array(Nullable(Tuple(Map(Float32
 -- After an overflow, a shorter tuple member must not drop the second number.
 SELECT JSONExtract('[1e100,42]', 'Variant(Tuple(Float32, UInt64), Tuple(Float64), Tuple(String, String))') AS v, variantType(v);
 SELECT JSONExtract('{"a":1e100,"b":42}', 'Variant(Tuple(Float32, UInt64), Tuple(Float64), Tuple(String, String))') AS v, variantType(v);
+SELECT JSONExtract('{"a":1e100,"b":42}', 'Variant(Tuple(a Float32, b UInt64), Tuple(a Float64), Tuple(a String, b String))') AS v, variantType(v);
+SELECT JSONExtract('[1e100,-42,1]', 'Variant(Tuple(Float32, Int64, UInt8), Tuple(Float64, UInt8, UInt8), Tuple(Float64, Int64, Bool))') AS v, variantType(v);
 
 -- `1e400` overflows Float64 as well. Text input still sees that the number is not spelled as infinity and rejects it
 -- without a wider alternative; `JSONExtract` checks the value as Float64, where it is already infinity, and keeps it.

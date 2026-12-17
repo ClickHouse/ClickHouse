@@ -1863,7 +1863,13 @@ public:
                     {
                         auto it = name_to_index_map.find(key);
                         if (it == name_to_index_map.end())
-                            continue;
+                        {
+                            if (!insert_settings.reject_partial_tuples)
+                                continue;
+                            set_size(old_size);
+                            error = fmt::format("cannot read Tuple from a JSON object with the key \"{}\" that is not in the Tuple", key);
+                            return false;
+                        }
                         index = it->second;
                     }
                     expected_index = index + 1;
@@ -2050,6 +2056,9 @@ public:
             size_t prev_size = variant.size();
             narrow_float_overflow = false;
             lenient_settings.reject_partial_tuples = insert_settings.reject_partial_tuples || any_narrow_float_overflow;
+            /// After an overflow, a member must not replace a value it cannot read with a default, as in `-42` read as `UInt8`.
+            lenient_settings.insert_default_on_invalid_elements_in_complex_types
+                = insert_settings.insert_default_on_invalid_elements_in_complex_types && !any_narrow_float_overflow;
             if (variant_nodes[i]->insertResultToColumn(variant, element, lenient_settings, format_settings, error))
             {
                 if (narrow_float_overflow)

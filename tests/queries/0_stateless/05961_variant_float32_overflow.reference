@@ -56,4 +56,6 @@ inf	Float32
 [({1e100:42},43)]	Array(Nullable(Tuple(Map(Float64, UInt64), UInt64)))
 ('1e100','42')	Tuple(String, String)
 ('1e100','42')	Tuple(String, String)
+('1e100','42')	Tuple(a String, b String)
+(1e100,-42,true)	Tuple(Float64, Int64, Bool)
 inf
