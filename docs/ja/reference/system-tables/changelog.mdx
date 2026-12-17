@@ -21,6 +21,7 @@ ClickHouse の厳選された変更ログ (リポジトリ内の `CHANGELOG.md`)
 * `description` ([String](/ja/reference/data-types/string)) — 変更履歴エントリの本文。
 * `pull_requests` ([Array(UInt32)](/ja/reference/data-types/array)) — エントリが参照するプルリクエストの番号。
 * `authors` ([Array(String)](/ja/reference/data-types/array)) — 参照されているプルリクエストの著者。
+* `merged_by` ([Array(String)](/ja/reference/data-types/array)) — 参照されているプルリクエストのうち、AIエージェントが作成したものをマージした人物。具体的には、そのプルリクエストを承認した ClickHouse 組織のメンバー、または承認者がいない場合はマージを実行した人物です。それ以外のエントリでは空になります。
 
 ## 例 {#example}
 

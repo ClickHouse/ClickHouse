@@ -109,6 +109,15 @@ private:
     Status mergeBatchImpl(TSortingQueue & queue);
 
     void updateExtraBytesPerRow(size_t source_num);
+
+    void initializeDefaultQueue();
+    void pushToDefaultQueue(size_t source_num);
+    [[nodiscard]] Status mergeDefault();
+
+    void initializeBatchQueue();
+    void pushToBatchQueue(size_t source_num);
+    [[nodiscard]] Status mergeBatch();
+
     /// Issue read-ahead for the next deferred sources up to the window size.
     void topUpPrefetch();
     /// Mark a deferred source as no longer reading ahead (its real data arrived or it

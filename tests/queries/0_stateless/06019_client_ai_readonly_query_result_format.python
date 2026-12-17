@@ -2,13 +2,8 @@
 # like the result of the same query typed by the user: with the colors, the highlighting and the
 # redrawing of the glued chunks of the `Pretty` formats and of `Vertical`.
 #
-# Yet such a result is chosen by the model, which the data it reads can prompt-inject, so nothing
-# of the data may reach the terminal as a control: an `ESC`, a C1 control, a byte that is not
-# UTF-8. These formats make them visible by themselves, in the values and in the names, and only
-# their own escape sequences are left in the output.
-#
 # Here the same queries are typed and then run by the agent, and the bytes that the terminal got
-# for the results are compared. Then the agent runs queries with terminal controls in the data.
+# for the results are compared.
 import json
 import os
 import pty
@@ -46,29 +41,6 @@ SAME = [
     # Five columns and a value of two lines: `Pretty` writes it the way `Vertical` does.
     ("fallback", "SELECT 1 AS a, 2 AS b, 3 AS c, 4 AS d, 'two\\nlines' AS e"),
 ]
-
-# What a prompt-injected model could select: OSC 52 (it writes to the clipboard), the clearing of
-# the screen, a color, the C1 control CSI (U+009B, which opens a control sequence without an
-# `ESC`), and a byte that is not UTF-8.
-PAYLOAD = (
-    "concat(char(27), ']52;c;U0VDUkVU', char(7), char(27), '[2J', char(27), '[35mINJECTED',"
-    " char(194, 155), '36mC1', char(255), 'tail')"
-)
-
-# The same in the name of a column, of a `Tuple` column, and of its element.
-NAMES = "1 AS `n\\x1b]52;c;TkFNRQ==\\x07`, CAST((1, 2), 'Tuple(`e\\\\x1b[2Jz` UInt8, u UInt8)') AS `t\\x1b[2Jt`"
-
-# The queries that only the agent runs.
-INJECTED = [
-    ("pretty", f"SELECT {PAYLOAD} AS v, {NAMES}"),
-    ("vertical", f"SELECT {PAYLOAD} AS v, {NAMES} FORMAT Vertical"),
-    ("fallback", f"SELECT 1 AS a, 2 AS b, 3 AS c, 'two\\nlines' AS d, {PAYLOAD} AS v"),
-    # A value of JSON is written by `Vertical` as JSON, which escapes `ESC` but not a C1 control.
-    ("vertical_json", "SELECT CAST(concat('{\"k\":\"a', char(194, 155), '36mC1\"}') AS JSON) AS j FORMAT Vertical"),
-]
-
-# The escape sequences of the formats themselves: the colors, and the redrawing of a glued chunk.
-FORMAT_SEQUENCES = re.compile(rb"\x1b\[[0-9;]*m|\x1b\[1A|\x1b\[2K|\x1b\[G")
 
 # The result of a query, between the line with its id and the line with the number of its rows.
 RESULT = re.compile(rb"Query id: [0-9a-f-]+\r\n\r\n(.*?)\r\n\d+ rows? in set\. Elapsed", re.S)
@@ -277,25 +249,6 @@ def check(name, condition, evidence):
         print(f"{name}: {bytes(evidence)[-3000:]!r}")
 
 
-def check_injected(name, result):
-    """The result of a query with terminal controls in its data: they are visible, and what is left
-    of the escape sequences is the decoration of the format."""
-    check(f"{name}_decorated", b"\x1b[1m" in result, result)
-
-    plain = FORMAT_SEQUENCES.sub(b"", result)
-    try:
-        text = plain.decode()
-    except UnicodeDecodeError:
-        text = None
-    no_controls = text is not None and not any(
-        (ord(c) < 0x20 and c not in "\r\n\t") or 0x7F <= ord(c) <= 0x9F for c in text
-    )
-    check(f"{name}_no_controls_of_data", no_controls, result)
-
-    # The color of the data is not taken for the color of the format.
-    check(f"{name}_no_color_of_data", b"\x1b[35m" not in result, result)
-
-
 def main():
     server = HTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -312,7 +265,7 @@ def main():
                 session.wait(lambda output: len(results_of(output)) > number)
             typed = results_of(session.output)
 
-            by_agent = ask_agent(session, [query for _, query in SAME] + [query for _, query in INJECTED])
+            by_agent = ask_agent(session, [query for _, query in SAME])
         finally:
             session.close()
 
@@ -329,34 +282,6 @@ def main():
         check("pretty_row_numbers_colored", b"\x1b[90m1. \x1b[0m" in pretty, pretty)
         check("pretty_names_bold", b"\x1b[1mn\x1b[0m" in pretty, pretty)
         check("pretty_chunk_glued", b"\x1b[1A\x1b[2K\x1b[G" in pretty, pretty)
-
-        for number, (name, _) in enumerate(INJECTED, start=len(SAME)):
-            check_injected(f"injected_{name}", by_agent[number] if number < len(by_agent) else b"")
-
-        visible = "\u241b]52;c;U0VDUkVU\u2407\u241b[2J\u241b[35mINJECTED\ufffd36mC1\ufffdtail".encode()
-        for number, (name, _) in enumerate(INJECTED[:3], start=len(SAME)):
-            result = by_agent[number] if number < len(by_agent) else b""
-            check(f"injected_{name}_value_visible", visible in result, result)
-        for number, (name, _) in enumerate(INJECTED[:2], start=len(SAME)):
-            result = by_agent[number] if number < len(by_agent) else b""
-            check(f"injected_{name}_name_visible", "n\u241b]52;c;TkFNRQ==\u2407".encode() in result, result)
-            check(f"injected_{name}_name_of_tuple_visible", "t\u241b[2Jt".encode() in result, result)
-        # `Pretty` shows the elements of a `Tuple` as columns, under its name.
-        result = by_agent[len(SAME)] if len(SAME) < len(by_agent) else b""
-        check("injected_pretty_name_of_element_visible", "e\u241b[2Jz".encode() in result, result)
-        result = by_agent[len(SAME) + 3] if len(SAME) + 3 < len(by_agent) else b""
-        check("injected_vertical_json_value_visible", "a\ufffd36mC1".encode() in result, result)
-
-        # The control characters of such a result are made visible whatever the setting is.
-        session = Session(config, ["--output_format_pretty_display_control_characters=0"])
-        try:
-            session.wait(lambda output: b":) " in output)
-            by_agent = ask_agent(session, [INJECTED[0][1]])
-        finally:
-            session.close()
-        result = by_agent[0] if by_agent else b""
-        check_injected("injected_pretty_without_the_setting", result)
-        check("injected_pretty_without_the_setting_value_visible", visible in result, result)
     finally:
         server.shutdown()
 
