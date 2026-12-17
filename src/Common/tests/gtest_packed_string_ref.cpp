@@ -70,12 +70,7 @@ TEST(PackedStringRef, EmptyIsAllZeros)
 
 TEST(PackedStringRef, SmallLayout)
 {
-    uint32_t hash{0};
-    if constexpr (std::endian::native == std::endian::little)
-        hash = 0xAABBCCDD;
-    else
-        hash = 0xDDCCBBAA;
-
+    const uint32_t hash = 0xAABBCCDD;
     for (size_t len = 1; len <= PackedStringRef::MAX_SMALL_LEN; ++len)
     {
         const std::string s = std::string("abcdefghijk").substr(0, len);
