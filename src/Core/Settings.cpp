@@ -11344,7 +11344,7 @@ the `clickhouse.tableStatistics` domain of the `domainMetadata` in the same comm
 protocol has no `domainMetadata` writer feature, or the table has rows but no statistics of its latest version, for example
 after a commit by another writer.
 )", 0, \
-        {"26.12", false, false, "New setting."}) \
+        {"27.1", false, false, "New setting."}) \
     DECLARE(Bool, iceberg_insert_merge_manifests, true, R"(
 An `INSERT` into an Iceberg table of format version 2 merges its new manifest files with the small manifest files of the
 previous snapshot, the way `MergeAppend` of Iceberg Java does, instead of only adding new manifest files. This bounds the

@@ -1,0 +1,12 @@
+two inserts union their sketches
+version 2: d:ok id:ok n:ok s:ok
+1
+apache-datasketches-hll-v1	4	4
+no statistics without the domainMetadata writer feature
+1000
+no statistics
+an insert with the setting off leaves the statistics of an older version, and the next insert writes none
+1
+a partitioned table
+version 2: d:ok id:ok n:ok s:ok
+30
