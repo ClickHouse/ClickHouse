@@ -2,10 +2,12 @@
 #include <Functions/FunctionVariantAdaptor.h>
 
 #include <Columns/ColumnConst.h>
+#include <Columns/ColumnFixedString.h>
 #include <Columns/ColumnLowCardinality.h>
 #include <Columns/ColumnNothing.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnSparse.h>
+#include <Columns/ColumnString.h>
 #include <Columns/ColumnReplicated.h>
 #include <Columns/ColumnsCommon.h>
 #include <Core/Block.h>
@@ -162,6 +164,21 @@ ColumnPtr replaceLowCardinalityColumnByNestedAndGetDictionaryIndexes(
     return indexes;
 }
 
+/// Whether the first LowCardinality argument holds String or FixedString values and its dictionary is at most
+/// half the block: the bound under which Aggregator keeps a LowCardinality argument of an aggregate function.
+bool repeatsStringValues(const ColumnsWithTypeAndName & args, size_t input_rows_count)
+{
+    for (const auto & arg : args)
+    {
+        if (const auto * low_cardinality = checkAndGetColumn<ColumnLowCardinality>(arg.column.get()))
+        {
+            const IColumn * values = low_cardinality->getDictionary().getNestedNotNullableColumn().get();
+            return (typeid_cast<const ColumnString *>(values) || typeid_cast<const ColumnFixedString *>(values))
+                && low_cardinality->getDictionary().size() * 2 <= input_rows_count;
+        }
+    }
+    return false;
+}
 
 }
 
@@ -673,6 +690,21 @@ ColumnPtr IExecutableFunction::executeWithoutSparseColumns(
                 return executeWithoutLowCardinalityColumns(arguments, result_type, input_rows_count, dry_run);
 
             ColumnsWithTypeAndName columns_without_low_cardinality = arguments;
+
+            /// A result that cannot be LowCardinality is computed once per value the rows use and copied to the rows, when that pays off.
+            if (!result_type->canBeInsideLowCardinality() && !isArray(result_type)
+                && isCallDeterministicInScopeOfQuery(arguments) && repeatsStringValues(arguments, input_rows_count))
+            {
+                if (ColumnPtr indexes = replaceLowCardinalityColumnByNestedAndGetDictionaryIndexes(
+                        columns_without_low_cardinality, /*can_be_executed_on_default_arguments=*/ false))
+                {
+                    size_t num_values = columns_without_low_cardinality.front().column->size();
+                    checkFunctionArgumentSizes(columns_without_low_cardinality, num_values);
+                    return executeWithoutLowCardinalityColumns(columns_without_low_cardinality, result_type, num_values, dry_run)
+                        ->index(*indexes, 0);
+                }
+            }
+
             convertLowCardinalityColumnsToFull(columns_without_low_cardinality);
             result = executeWithoutLowCardinalityColumns(columns_without_low_cardinality, result_type, input_rows_count, dry_run);
         }
