@@ -1,5 +1,5 @@
-#include <Storages/MergeTree/Streaming/PartitionsClassification.h>
-#include <Storages/MergeTree/Streaming/ReadState.h>
+#include <Storages/MergeTree/Streaming/ReadRound/PartitionsClassification.h>
+#include <Storages/MergeTree/Streaming/ReadRound/ReadState.h>
 
 namespace DB
 {
