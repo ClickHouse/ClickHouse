@@ -426,7 +426,7 @@ static std::pair<size_t, size_t> getLengthsOfSortedRuns(const T * data, size_t s
 }
 
 /// Puts the `limit` best rows to `perm[0, limit)` in the order of `compare` and returns true, if the block is one sorted run
-/// in either order or begins with one of at least a half of it. Otherwise returns false and leaves `perm` (the identity) as is.
+/// in either order or begins with one of at least `2 * limit` rows. Otherwise returns false and leaves `perm` (the identity) as is.
 template <bool ascending, typename T, typename Compare>
 static bool getPermutationOfSortedRuns(const T * data, size_t size, size_t limit, size_t * perm, Compare compare)
 {
@@ -440,7 +440,17 @@ static bool getPermutationOfSortedRuns(const T * data, size_t size, size_t limit
     }
     const size_t run = std::max(in_order, reversed);
     if (size - run > size / 2)
-        return false;
+    {
+        /// The rows of the run after its best `limit` ones are not in the result: select from the other rows only.
+        if (run < 2 * limit)
+            return false;
+        size_t * candidates = perm + (run - limit);
+        if (in_order > reversed)
+            std::swap_ranges(perm, perm + limit, candidates);
+        ::partial_sort(candidates, candidates + limit, perm + size, compare);
+        std::swap_ranges(perm, perm + limit, candidates);
+        return true;
+    }
 
     /// The best rows of a run in order are its first ones; of a run in the opposite order, its last ones, reversed.
     if (reversed >= in_order)

@@ -15,4 +15,7 @@
 
     <!-- The run covers less than half of the block. -->
     <query>SELECT if(number % 65409 = 30000, number + 10, number) AS k FROM numbers(50000000) ORDER BY k DESC LIMIT 3000 FORMAT Null</query>
+
+    <!-- The run is shorter than twice the limit. -->
+    <query>SELECT if(number % 65409 = 5000, number + 10, number) AS k FROM numbers(50000000) ORDER BY k DESC LIMIT 3000 FORMAT Null</query>
 </test>

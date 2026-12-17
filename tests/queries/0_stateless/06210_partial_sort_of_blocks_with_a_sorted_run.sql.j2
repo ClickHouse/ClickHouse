@@ -1,6 +1,7 @@
 -- `ORDER BY ... LIMIT` sorts a part of every block. If less than a quarter of a block of numbers is requested and the
 -- block is one sorted run, in the requested order or in the opposite one, or starts with such a run of at least half
 -- of the block, the result is taken from the run and from the rows after it, without a selection over the whole block.
+-- A shorter run of at least twice the limit leaves only its best rows for the selection, with the rows after it.
 -- The test has blocks of this kind and blocks that are close to it.
 -- Every result must be the beginning of the fully sorted array, which `arraySort` calculates.
 -- Rows with equal keys are in an unspecified order, so only the keys are compared.
@@ -28,10 +29,15 @@
     ('reversed, a large value near the end', 'if(number = 9990, 20000, toInt64(10000 - number))'),
     ('sorted with ties, then random', 'if(number < 8000, toInt64(intDiv(number, 100)), toInt64(intHash64(number) % 100))'),
     ('sorted, a larger value at 6000', 'if(number = 6000, toInt64(number) + 10, toInt64(number))'),
+    ('a sorted third, then random', 'if(number < 3500, toInt64(number), toInt64(intHash64(number) % 10000))'),
+    ('a reversed third, then random', 'if(number < 3500, toInt64(10000 - number), toInt64(intHash64(number) % 10000))'),
+    ('sorted, a larger value at 3500', 'if(number = 3500, toInt64(number) + 10, toInt64(number))'),
+    ('a sorted third with ties, then random', 'if(number < 3500, toInt64(intDiv(number, 100)), toInt64(intHash64(number) % 100))'),
+    ('a short sorted run, then random', 'if(number < 100, toInt64(number), toInt64(intHash64(number) % 10000))'),
 ] -%}
 
 -- The patterns that the other types of keys are checked with: for them only the comparison differs.
-{% set few_patterns = ['sorted', 'reversed', 'organ pipe', 'sorted, then random', 'two sorted runs, the first is longer', 'sorted, a larger value at 6000'] -%}
+{% set few_patterns = ['sorted', 'reversed', 'organ pipe', 'sorted, then random', 'two sorted runs, the first is longer', 'sorted, a larger value at 6000', 'a sorted third, then random', 'sorted, a larger value at 3500'] -%}
 {% set few_limits = [10, 1500, 2499] -%}
 
 -- name, key, the limits, whether all patterns are checked, the element of the compared arrays
