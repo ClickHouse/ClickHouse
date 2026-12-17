@@ -6,6 +6,10 @@
 #include <Backups/IBackupCoordination.h>
 #include <Backups/BackupInfo.h>
 #include <Common/Logger_fwd.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
+#include <Common/callOnce.h>
 #include <atomic>
 #include <map>
 #include <memory>
@@ -20,6 +24,8 @@ class IBackupWriter;
 class SeekableReadBuffer;
 class IArchiveReader;
 class IArchiveWriter;
+class TemporaryDataRawFile;
+class TemporaryDataOnDiskScope;
 #if CLICKHOUSE_CLOUD && USE_SSL
 class BackupEncryptionSidecar;
 #endif
@@ -103,11 +109,12 @@ public:
     size_t copyFileToDisk(const String & file_name, DiskPtr destination_disk, const String & destination_path, WriteMode write_mode, bool sync) const override;
     size_t copyFileToDisk(const SizeAndChecksum & size_and_checksum, DiskPtr destination_disk, const String & destination_path, WriteMode write_mode, bool sync) const override;
     void writeFile(const BackupFileInfo & info, BackupEntryPtr entry) override;
+    void writeFilePack(size_t pack_id, const PackMembers & members) override;
 #if CLICKHOUSE_CLOUD && USE_SSL
     /// See `getBackupEncryptionKeyInfos`, which is how the rest of the code reaches it.
     BackupEncryptionSidecar & getEncryptionSidecar() const { return *encryption_sidecar; }
 #endif
-    bool supportsWritingInMultipleThreads() const override { return !use_archive; }
+    bool supportsWritingInMultipleThreads() const override { return !isArchive(); }
     void finalizeWriting() override;
     bool setIsCorrupted() noexcept override;
     bool tryRemoveAllFiles() noexcept override;
@@ -158,13 +165,78 @@ private:
     /// Calculates and sets `compressed_size`.
     void setCompressedSize();
 
+    /// Throws if the destination is case-insensitive and two data files of the backup differ only in case.
+    void checkDataFileNamesDoNotCollideIgnoringCase();
+
     std::unique_ptr<ReadBufferFromFileBase>
     readFileImpl(const String & file_name, const SizeAndChecksum & size_and_checksum, bool read_encrypted) const;
+
+    /// Where a packed data file's bytes are inside its pack object.
+    struct MemberLocation
+    {
+        size_t pack_id = 0;
+        UInt64 offset = 0;
+        UInt64 size = 0;
+    };
+
+    /// A pack object downloaded whole on its first read, kept until its last expected read.
+    struct PackDownload
+    {
+        UInt64 size = 0; /// Of the pack object, set when the pack indexes are loaded.
+        std::mutex mutex;
+        std::shared_ptr<const TemporaryDataRawFile> file TSA_GUARDED_BY(mutex); /// Null until a download succeeds.
+        bool failed TSA_GUARDED_BY(mutex) = false; /// The pack didn't fit the temporary data: its members are read from the backup.
+        size_t reads_left TSA_GUARDED_BY(mutex) = 0; /// Reads expected before `file` is released.
+        bool released TSA_GUARDED_BY(mutex) = false; /// `file` was released: later reads go to the backup.
+    };
+
+    /// Pack objects of a packed backup. Empty for other layouts.
+    struct Packs
+    {
+        /// data_file_name -> its location inside a pack. Built once at restore start (see loadPackIndexes).
+        UnorderedMapWithMemoryTracking<String, MemberLocation> member_locations;
+        /// Number of pack objects: from the manifest on read, counted as they are written on write.
+        size_t count = 0;
+    };
+
+    /// Not guarded by `mutex`: set up at open, before the backup is shared, and never resized after, so a slot is
+    /// reached without `mutex` and locks itself.
+    struct PackDownloads
+    {
+        /// A scope in the query's temporary data, where the downloads are kept so that its limits apply. Null if nothing is downloaded.
+        std::shared_ptr<TemporaryDataOnDiskScope> temporary_data;
+        /// By pack id; empty unless restoring a packed backup from object storage with downloads on.
+        mutable VectorWithMemoryTracking<PackDownload> slots;
+    };
+
+    /// Reads each pack's front index (packs_0000 .. packs_{packs.count-1}), checks that every member fits in its pack,
+    /// and fills `packs.member_locations`.
+    void loadPackIndexes() TSA_REQUIRES(mutex);
+    /// Fails closed unless the pack indexes and the manifest agree on which data files are packed and on each
+    /// member's size.
+    void checkPacksMatchManifest(const UnorderedSetWithMemoryTracking<String> & declared_packed_files) const TSA_REQUIRES(mutex);
+    /// `pack_download` is the member's pack slot in `pack_downloads.slots`, or null to read the member from the backup directly.
+    std::unique_ptr<ReadBufferFromFileBase> readPackedMember(const MemberLocation & member, PackDownload * pack_download) const;
+    /// Null if the pack doesn't fit the temporary data limit or the free space.
+    std::unique_ptr<TemporaryDataRawFile> downloadPack(const String & pack_object, PackDownload & pack_download) const
+        TSA_REQUIRES(pack_download.mutex);
+
+    /// How the backup's objects are laid out, set at construction. Packed is set only on write, from the setting;
+    /// a read finds packed members via `packs.member_locations`.
+    enum class BackupLayout : uint8_t
+    {
+        PerFile, /// One object per backed-up file.
+        Archive,
+        Packed,
+    };
+
+    bool isArchive() const { return layout == BackupLayout::Archive; }
+    bool isPacked() const { return layout == BackupLayout::Packed; }
 
     const BackupFactory::CreateParams params;
     BackupInfo backup_info;
     const String backup_name_for_logging;
-    const bool use_archive;
+    const BackupLayout layout;
     const ArchiveParams archive_params;
     const OpenMode open_mode;
     /// Used to write data to destinated object storage.
@@ -187,6 +259,8 @@ private:
     /// Instead of `file_infos` when the backup is opened only for lookups (`CreateParams::for_file_lookups_only`): the sizes
     /// and checksums of its files, sorted and without duplicates. Without empty files.
     std::vector<SizeAndChecksum> sizes_and_checksums TSA_GUARDED_BY(mutex);
+    Packs packs TSA_GUARDED_BY(mutex);
+    PackDownloads pack_downloads;
     /// object_key -> file name, only used by lightweight snapshot
     std::unordered_map<String, String> file_object_keys TSA_GUARDED_BY(mutex);
     std::unordered_map<String, BackupFileInfo> lightweight_snapshot_file_infos TSA_GUARDED_BY(mutex);
@@ -200,8 +274,10 @@ private:
     UInt64 size_of_entries = 0;
     UInt64 uncompressed_size = 0;
     UInt64 compressed_size = 0;
-    mutable size_t num_read_files = 0;
-    mutable UInt64 num_read_bytes = 0;
+    /// Progress totals for `system.backups` and `system.backup_log`. Atomic rather than guarded by `mutex`:
+    /// they are independent counters read only for reporting, so bumping them doesn't need the lock.
+    mutable std::atomic<size_t> num_read_files = 0;
+    mutable std::atomic<UInt64> num_read_bytes = 0;
     int version{};
     mutable std::optional<BackupInfo> base_backup_info;
     mutable std::shared_ptr<const IBackup> base_backup;
@@ -218,6 +294,7 @@ private:
 #endif
     String lock_file_contents;
     std::atomic<bool> lock_file_before_first_file_checked = false;
+    OnceFlag data_file_names_check_once;
 
     bool writing_finalized = false;
     bool started_writing_metadata = false;

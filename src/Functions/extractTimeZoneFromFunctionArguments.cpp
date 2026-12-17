@@ -115,9 +115,9 @@ std::optional<DataTypePtr> getDateTimeTypeWithTimeZoneArgument(
         type_ptr = static_cast<const DataTypeNullable &>(*type_ptr).getNestedType().get();
 
     if (typeid_cast<const DataTypeDateTime *>(type_ptr))
-        return std::make_shared<DataTypeDateTime>(time_zone);
+        return make_intrusive<DataTypeDateTime>(time_zone);
     if (const auto * dt64 = typeid_cast<const DataTypeDateTime64 *>(type_ptr))
-        return std::make_shared<DataTypeDateTime64>(dt64->getScale(), time_zone);
+        return make_intrusive<DataTypeDateTime64>(dt64->getScale(), time_zone);
     return DataTypePtr{};
 }
 

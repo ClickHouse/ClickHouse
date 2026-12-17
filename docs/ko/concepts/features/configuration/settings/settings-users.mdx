@@ -82,7 +82,7 @@ doc_type: 'reference'
 
 ### user_name/password {#user-namepassword}
 
-비밀번호는 평문(plaintext) 또는 SHA256(16진수 포맷)으로 지정할 수 있습니다.
+비밀번호는 평문(plaintext) 또는 SHA256, SCRAM-SHA-256, 이중 SHA1, bcrypt 해시로 지정할 수 있습니다.
 
 * 평문으로 비밀번호를 지정하려면(**권장되지 않음**) `password` 요소에 입력하십시오.
 
@@ -104,7 +104,7 @@ doc_type: 'reference'
 
 <a id="password_double_sha1_hex" />
 
-* MySQL 클라이언트와의 호환성을 위해 비밀번호를 double SHA1 해시로 지정할 수 있습니다. `password_double_sha1_hex` 요소에 입력하십시오.
+* MySQL 클라이언트와의 호환성을 위해 비밀번호를 이중 SHA1 해시로 지정할 수 있습니다. `password_double_sha1_hex` 요소에 입력하십시오.
 
   예를 들면 `<password_double_sha1_hex>08b4a0f1de6ad37da17359e592c8d74788a83eb0</password_double_sha1_hex>`입니다.
 
@@ -114,7 +114,21 @@ doc_type: 'reference'
   PASSWORD=$(base64 < /dev/urandom | head -c8); echo "$PASSWORD"; echo -n "$PASSWORD" | sha1sum | tr -d '-' | xxd -r -p | sha1sum | tr -d '-'
   ```
 
-  결과의 첫 번째 줄은 비밀번호이고, 두 번째 줄은 해당 double SHA1 해시입니다.
+  결과의 첫 번째 줄은 비밀번호이고, 두 번째 줄은 해당 이중 SHA1 해시입니다.
+
+<a id="password_bcrypt_hash" />
+
+* bcrypt 해시를 사용해 비밀번호를 지정하려면 `password_bcrypt_hash` 요소에 입력하십시오.
+
+  예를 들면 `<password_bcrypt_hash>$2a$12$rz5iy2LhuwBezsM88ZzWiemOVUeJ94xHTzwAlLMDhTzwUxOHaY64q</password_bcrypt_hash>`입니다.
+
+  셸에서 비밀번호를 생성하는 예시는 다음과 같습니다(Python `bcrypt` 패키지가 필요합니다).
+
+  ```bash
+  PASSWORD=$(base64 < /dev/urandom | head -c8); echo "$PASSWORD"; python3 -c 'import bcrypt, sys; print(bcrypt.hashpw(sys.argv[1].encode(), bcrypt.gensalt()).decode())' "$PASSWORD"
+  ```
+
+  결과의 첫 번째 줄은 비밀번호이고, 두 번째 줄은 해당 bcrypt 해시입니다.
 
 ### TOTP 인증 구성 {#totp-authentication-configuration}
 
@@ -229,7 +243,7 @@ ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDNf0r6vRl24Ix3tv2IgPmNPO2ATa2krvt80DdcTatLj
 </users>
 ```
 
-**예시: 혼합 인증 방식**
+**예시: 혼합 인증 유형**
 
 ```xml
 <users>
@@ -253,10 +267,11 @@ ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDNf0r6vRl24Ix3tv2IgPmNPO2ATa2krvt80DdcTatLj
 
 다음 인증 유형을 `<auth_methods>` 내에서 지원합니다:
 
-* **`password`** — plaintext 비밀번호
+* **`password`** — 평문 비밀번호
 * **`password_sha256_hex`** — SHA256 비밀번호 해시
 * **`password_scram_sha256_hex`** — SCRAM-SHA-256 비밀번호 해시
-* **`password_double_sha1_hex`** — double SHA1 비밀번호 해시
+* **`password_double_sha1_hex`** — 이중 SHA1 비밀번호 해시
+* **`password_bcrypt_hash`** - bcrypt 비밀번호 해시
 * **`ldap`** — LDAP 서버 인증
 * **`kerberos`** — Kerberos 인증
 * **`ssl_certificates`** — SSL 인증서 인증
@@ -265,8 +280,8 @@ ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDNf0r6vRl24Ix3tv2IgPmNPO2ATa2krvt80DdcTatLj
 
 **규칙 및 제한 사항:**
 
-* `<auth_methods>`는 사용자 수준에서 지정한 인증 방식과 **함께 사용할 수 없습니다**. 둘 중 한 가지 방식만 사용하십시오.
-* `<auth_methods>`에는 최소 1개의 인증 방식이 포함되어야 합니다.
+* `<auth_methods>`는 사용자 수준에서 지정한 인증 방법과 **함께 사용할 수 없습니다**. 둘 중 한 가지 방식만 사용하십시오.
+* `<auth_methods>`에는 최소 1개의 인증 방법이 포함되어야 합니다.
 * `<auth_methods>` 내의 각 래퍼 요소에는 정확히 하나의 인증 유형만 포함되어야 합니다(하위 호환성을 위해 여러 개를 포함할 수 있는 `<ssh_keys>`는 예외).
 * TOTP (`<time_based_one_time_password>`)는 사용자 수준(`<auth_methods>` 외부)에서 지정되며, 목록의 모든 비밀번호 기반 메서드에 적용됩니다. TOTP가 활성화된 경우 비밀번호 기반 메서드가 최소 1개 필요합니다.
 

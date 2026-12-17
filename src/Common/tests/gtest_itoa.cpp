@@ -34,7 +34,7 @@ template <typename T>
 std::string callItoa(T value)
 {
     /// Deliberately more room than needed: `itoa` is allowed to write a few bytes past the end.
-    char buf[128];
+    char buf[192];
     memset(buf, '#', sizeof(buf));
     char * end = itoa(value, buf);
     return std::string(buf, static_cast<size_t>(end - buf));
@@ -43,7 +43,7 @@ std::string callItoa(T value)
 template <typename T>
 std::string callWriteFixedDigits(T value, UInt32 width)
 {
-    char buf[128];
+    char buf[192];
     memset(buf, '#', sizeof(buf));
     char * end = writeFixedDigits(value, width, buf + 8);
 
@@ -282,6 +282,100 @@ TEST(Itoa, WriteFixedDigitsWideIntegers)
             ASSERT_EQ(callWriteFixedDigits(huge, width), referenceFixedDigits(huge, width)) << implementation << ", width " << width;
             ASSERT_EQ(callWriteFixedDigits(std::numeric_limits<UInt256>::max(), width),
                       referenceFixedDigits(std::numeric_limits<UInt256>::max(), width)) << implementation << ", width " << width;
+        }
+    });
+}
+
+namespace
+{
+
+/// Values of every length up to 512 bits, on both sides of every power of ten.
+std::vector<UInt512> interestingUInt512Values()
+{
+    std::vector<UInt512> values{0, 1, 9, 10};
+
+    UInt512 power = 1;
+    for (int i = 0; i < 154; ++i)
+    {
+        values.push_back(power - 1);
+        values.push_back(power);
+        values.push_back(power + 1);
+        power *= 10;
+    }
+    values.push_back(power);
+    values.push_back(std::numeric_limits<UInt512>::max());
+    values.push_back(UInt512(1) << 511);
+    values.push_back((UInt512(1) << 511) - 1);
+    values.push_back(UInt512(std::numeric_limits<UInt256>::max()));
+    values.push_back(UInt512(std::numeric_limits<UInt256>::max()) + 1);
+    values.push_back(UInt512(std::numeric_limits<UInt128>::max()));
+    values.push_back(UInt512(std::numeric_limits<UInt64>::max()));
+
+    /// The reference implementation divides a wide integer digit by digit, which is slow, so the sample is small.
+    UInt64 state = 0x452821E638D01377ULL;
+    for (int i = 0; i < 1024; ++i)
+    {
+        UInt512 value = 0;
+        for (int limb = 0; limb < 8; ++limb)
+            value = (value << 64) + UInt512(lcgNext(state));
+        /// Truncate to a random length so that every digit count is covered.
+        values.push_back(value >> (i % 512));
+    }
+    return values;
+}
+
+}
+
+TEST(Itoa, WideIntegers512)
+{
+    ASSERT_EQ(callItoa(UInt512{0}), "0");
+    ASSERT_EQ(callItoa(std::numeric_limits<UInt512>::max()),
+              "13407807929942597099574024998205846127479365820592393377723561443721764030073546976801874298166903427690031858186486050853753882811946569946433649006084095");
+    ASSERT_EQ(callItoa(std::numeric_limits<Int512>::max()),
+              "6703903964971298549787012499102923063739682910296196688861780721860882015036773488400937149083451713845015929093243025426876941405973284973216824503042047");
+    ASSERT_EQ(callItoa(std::numeric_limits<Int512>::min()),
+              "-6703903964971298549787012499102923063739682910296196688861780721860882015036773488400937149083451713845015929093243025426876941405973284973216824503042048");
+
+    /// The value just above the point where the implementation switches from the 256-bit one.
+    ASSERT_EQ(callItoa(UInt512(std::numeric_limits<UInt256>::max()) + 1),
+              "115792089237316195423570985008687907853269984665640564039457584007913129639936");
+
+    /// A value whose 18-digit blocks are all zeros, which must not be dropped.
+    UInt512 power = 1;
+    for (int i = 0; i < 150; ++i)
+        power *= 10;
+    ASSERT_EQ(callItoa(power), "1" + std::string(150, '0'));
+    ASSERT_EQ(callItoa(-Int512(power)), "-1" + std::string(150, '0'));
+}
+
+TEST(Itoa, WideIntegers512MatchReference)
+{
+    const auto values = interestingUInt512Values();
+    forBothImplementations([&](const char * implementation)
+    {
+        for (const UInt512 & value : values)
+        {
+            ASSERT_EQ(callItoa(value), referenceItoa(value)) << implementation;
+            ASSERT_EQ(callItoa(Int512(value)), referenceItoa(Int512(value))) << implementation;
+        }
+    });
+}
+
+TEST(Itoa, WriteFixedDigitsUInt512)
+{
+    const auto values = interestingUInt512Values();
+    forBothImplementations([&](const char * implementation)
+    {
+        /// The width of a `Decimal512` fraction is up to 153 digits, and the digits come in blocks of 18.
+        for (UInt32 width : {0u, 1u, 17u, 18u, 19u, 36u, 37u, 76u, 77u, 78u, 90u, 108u, 126u, 144u, 145u, 153u, 154u})
+        {
+            /// Every third value: together with the 17 widths this is still thousands of combinations.
+            for (size_t i = width % 3; i < values.size(); i += 3)
+            {
+                const UInt512 & value = values[i];
+                ASSERT_EQ(callWriteFixedDigits(value, width), referenceFixedDigits(value, width))
+                    << implementation << ", width " << width << ", value " << referenceItoa(value);
+            }
         }
     });
 }
