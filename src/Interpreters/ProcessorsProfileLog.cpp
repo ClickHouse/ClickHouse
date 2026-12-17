@@ -142,8 +142,7 @@ void logProcessorProfile(
             processor_elem.exception_code = exception_code;
             processor_elem.exception = exception;
 
-            /// A step can describe itself with the values of the query, like the query sent to the replicas, so the descriptions
-            /// are stored under the rules of `system.query_log.query_plan`: none for a query that hides values, else masked.
+            /// A step description can contain values of the query, so it is hidden or masked like `system.query_log.query_plan`.
             const bool hide_descriptions = context->areStepDescriptionsHiddenInProcessorsProfileLog();
             const auto masker = SensitiveDataMasker::getInstance();
             UnorderedMapWithMemoryTracking<std::string_view, String> masked_descriptions;

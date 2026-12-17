@@ -1032,7 +1032,6 @@ public:
     void enablePlanLogCapture(const CollectedStatistics & collected);
     QueryPlanLogCapturePtr getPlanLogCapture() const;
 
-    /// Leaves the step descriptions of this query out of `system.processors_profile_log`.
     void hideStepDescriptionsInProcessorsProfileLog();
     bool areStepDescriptionsHiddenInProcessorsProfileLog() const;
 
