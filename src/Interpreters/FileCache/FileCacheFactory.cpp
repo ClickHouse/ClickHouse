@@ -91,22 +91,35 @@ FileCachePtr FileCacheFactory::getOrCreate(
         return cache_by_name.second->getSettings()[FileCacheSetting::path].value == file_cache_settings[FileCacheSetting::path].value;
     });
 
+    /// The name of a custom disk is recorded in `names_of_custom_disks` before it is published in `caches_by_name`,
+    /// and unrecorded if publishing it throws: a published name that is not recorded would never be removed
+    /// (see `removeNameOfReleasedDisk`), so a later disk with this name and another path could not be created.
+    auto publish_name = [&](const FileCacheDataPtr & cache_data)
+    {
+        if (is_custom_disk)
+            names_of_custom_disks.insert(cache_name);
+        try
+        {
+            return caches_by_name.emplace(cache_name, cache_data).first;
+        }
+        catch (...)
+        {
+            if (is_custom_disk)
+                names_of_custom_disks.erase(cache_name);
+            throw;
+        }
+    };
+
     if (it == caches_by_name.end())
     {
-        auto cache = std::make_shared<FileCache>(cache_name, file_cache_settings);
-
-        bool inserted = false;
-        std::tie(it, inserted) = caches_by_name.emplace(
-            cache_name, std::make_unique<FileCacheData>(cache, file_cache_settings, config_path));
-
-        if (!inserted)
+        if (caches_by_name.contains(cache_name))
         {
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                             "Cache with name {} exists, but it has a different path", cache_name);
         }
 
-        if (is_custom_disk)
-            names_of_custom_disks.insert(cache_name);
+        auto cache = std::make_shared<FileCache>(cache_name, file_cache_settings);
+        it = publish_name(std::make_shared<FileCacheData>(cache, file_cache_settings, config_path));
     }
     else if (it->second->getSettings() != file_cache_settings)
     {
@@ -117,8 +130,8 @@ FileCachePtr FileCacheFactory::getOrCreate(
     }
     else if (it->first != cache_name)
     {
-        if (caches_by_name.emplace(cache_name, it->second).second && is_custom_disk)
-            names_of_custom_disks.insert(cache_name);
+        if (!caches_by_name.contains(cache_name))
+            publish_name(it->second);
     }
 
     /// The name of a released disk is used again, so it is not removed anymore.
