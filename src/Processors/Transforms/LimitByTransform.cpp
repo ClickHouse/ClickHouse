@@ -108,8 +108,7 @@ void LimitBySortedStreamTransform::rememberLastGroupingKey(const Columns & chunk
     for (size_t key_idx = 0; key_idx < chunk_columns.size(); ++key_idx)
     {
         auto & previous_chunk_last_grouping_key_column = previous_chunk_last_grouping_key_columns[key_idx];
-        if (!previous_chunk_last_grouping_key_column->empty())
-            previous_chunk_last_grouping_key_column->popBack(1);
+        previous_chunk_last_grouping_key_column = previous_chunk_last_grouping_key_column->cloneEmpty();
         previous_chunk_last_grouping_key_column->insertFrom(*chunk_columns[key_idx], row_idx);
     }
 }
