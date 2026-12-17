@@ -2986,16 +2986,25 @@ std::optional<ColumnWithSubcolumnPath> tryGetColumnWithSubcolumnPath(
             return tryGetColumnWithSubcolumnPath(alias_expression, table_expression_data, table_expression_node);
         }
 
+        /// The columns of a table expression include the subcolumns that the storage reads, under the names of the subcolumns.
         const auto & column_name = column_node->getColumnName();
-        if (table_expression_data.getColumnNodeMap().contains(column_name))
+        if (!table_expression_data.subcolumn_names.contains(column_name))
             return ColumnWithSubcolumnPath{column_name, column_node->getColumnType(), {}};
 
+        /// The column that the subcolumn is found in can be a subcolumn with a shorter name itself.
         auto subcolumn_info = table_expression_data.tryGetSubcolumnInfo(column_name);
-        if (!subcolumn_info || subcolumn_info->column_node->hasExpression())
+        if (!subcolumn_info || subcolumn_info->column_node->hasExpression() || subcolumn_info->column_node->getColumnName().size() >= column_name.size())
             return {};
 
-        return ColumnWithSubcolumnPath{
-            subcolumn_info->column_node->getColumnName(), subcolumn_info->column_node->getColumnType(), String(subcolumn_info->subcolumn_name)};
+        auto column_with_subcolumn_path = tryGetColumnWithSubcolumnPath(subcolumn_info->column_node.get(), table_expression_data, table_expression_node);
+        if (!column_with_subcolumn_path)
+            return {};
+
+        if (!column_with_subcolumn_path->subcolumn_path.empty())
+            column_with_subcolumn_path->subcolumn_path += '.';
+        column_with_subcolumn_path->subcolumn_path += subcolumn_info->subcolumn_name;
+
+        return column_with_subcolumn_path;
     }
 
     const auto * function_node = expression->as<FunctionNode>();
