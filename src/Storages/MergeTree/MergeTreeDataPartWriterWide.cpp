@@ -654,6 +654,9 @@ ISerialization::SerializeBinaryBulkSettings MergeTreeDataPartWriterWide::getSeri
     serialize_settings.serialization_spill_max_temporary_data_size = settings.serialization_spill_max_temporary_data_size;
     serialize_settings.serialization_spill_to_part_disk_only = settings.serialization_spill_to_part_disk_only;
     serialize_settings.serialization_spill_error_mode = settings.serialization_spill_error_mode;
+    /// For the typed shared data nested in values, which is laid out like in Compact parts.
+    serialize_settings.max_shared_typed_paths_to_store_separately_in_compact_parts
+        = settings.max_shared_typed_paths_to_store_separately_in_compact_parts;
     serialize_settings.max_buckets_in_map = settings.max_buckets_in_map;
     serialize_settings.map_buckets_strategy = settings.map_buckets_strategy;
     serialize_settings.map_buckets_coefficient = settings.map_buckets_coefficient;

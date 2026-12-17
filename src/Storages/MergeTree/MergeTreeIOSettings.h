@@ -221,6 +221,7 @@ struct MergeTreeWriterSettings
     /// Creates a scope of temporary data on the part's disk, outside the part's directory; not set when the write
     /// cannot place temporary data there.
     std::function<TemporaryDataOnDiskScopePtr(const TemporaryDataOnDiskSettings &)> create_part_disk_temporary_data_scope;
+    size_t max_shared_typed_paths_to_store_separately_in_compact_parts = 0;
     size_t max_buckets_in_map = 1;
     MergeTreeMapBucketsStrategy map_buckets_strategy = MergeTreeMapBucketsStrategy::SQRT;
     double map_buckets_coefficient = 1.0;

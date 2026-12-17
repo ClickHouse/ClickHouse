@@ -7,11 +7,13 @@ namespace DB
 {
 
 /// Serialization of one SHARED typed path of Object, or of a subcolumn of it, read from the typed shared data of a
-/// part. The prefix registers the path in the state shared by the readers of the column. Over the regions of a v2 part
-/// the path or the subcolumn is read like a column of a Wide part, by its own serialization over the regions of its
-/// substreams; otherwise the data call takes the call's rows of the path from the substreams cache or, as the first
-/// reader of the plain layout in the call, decodes every path read from it
+/// part. The prefix registers the path in the structure state shared by the readers of the column. Over the regions of
+/// a part with the layout REGIONS the path or the subcolumn is read like a column of a Wide part, by its own
+/// serialization over the regions of its substreams; otherwise the data call takes the call's rows of the path from the
+/// substreams cache or, as the first reader of the plain layout in the call, decodes every path read from it
 /// (SerializationObjectTypedSharedData::deserializePlainLayoutPaths), and a subcolumn is extracted from the decoded path.
+/// In a part with the layout SEPARATE the nested serialization reads the path, or its subcolumn, from the path's own
+/// streams.
 class SerializationObjectTypedSharedDataPath final : public SerializationWrapper
 {
 private:

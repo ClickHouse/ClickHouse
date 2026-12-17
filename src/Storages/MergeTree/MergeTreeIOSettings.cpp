@@ -71,6 +71,7 @@ namespace MergeTreeSetting
     extern const MergeTreeSettingsUInt64 serialization_spill_max_temporary_data_size;
     extern const MergeTreeSettingsMergeTreeSerializationSpillErrorMode serialization_spill_error_mode;
     extern const MergeTreeSettingsBool serialization_spill_to_part_disk_only;
+    extern const MergeTreeSettingsUInt64 max_shared_typed_paths_to_store_separately_in_compact_parts;
     extern const MergeTreeSettingsMergeTreeDynamicSerializationVersion dynamic_serialization_version;
     extern const MergeTreeSettingsNonZeroUInt64 max_buckets_in_map;
     extern const MergeTreeSettingsMergeTreeMapBucketsStrategy map_buckets_strategy;
@@ -140,6 +141,7 @@ MergeTreeWriterSettings::MergeTreeWriterSettings(
     , serialization_spill_max_temporary_data_size((*storage_settings)[MergeTreeSetting::serialization_spill_max_temporary_data_size])
     , serialization_spill_error_mode((*storage_settings)[MergeTreeSetting::serialization_spill_error_mode])
     , serialization_spill_to_part_disk_only((*storage_settings)[MergeTreeSetting::serialization_spill_to_part_disk_only])
+    , max_shared_typed_paths_to_store_separately_in_compact_parts((*storage_settings)[MergeTreeSetting::max_shared_typed_paths_to_store_separately_in_compact_parts])
     , max_buckets_in_map((*storage_settings)[MergeTreeSetting::max_buckets_in_map])
     , map_buckets_strategy((*storage_settings)[MergeTreeSetting::map_buckets_strategy])
     , map_buckets_coefficient(static_cast<double>((*storage_settings)[MergeTreeSetting::map_buckets_coefficient]))

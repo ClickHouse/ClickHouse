@@ -40,6 +40,37 @@ namespace ErrorCodes
 namespace
 {
 
+struct DeserializeBinaryBulkStateObjectTypedSharedData : public ISerialization::DeserializeBinaryBulkState
+{
+    /// Shared by the readers of the column.
+    ISerialization::DeserializeBinaryBulkStatePtr structure_state;
+    /// The layout SEPARATE: the states of the paths' ordinary typed path serializations, in path order.
+    std::vector<ISerialization::DeserializeBinaryBulkStatePtr> path_states;
+
+    ISerialization::DeserializeBinaryBulkStatePtr cloneImpl(ISerialization::DeserializeBinaryBulkStateCloneContext & context) const override
+    {
+        auto new_state = std::make_shared<DeserializeBinaryBulkStateObjectTypedSharedData>(*this);
+        new_state->structure_state = structure_state ? structure_state->clone(context) : nullptr;
+        for (auto & path_state : new_state->path_states)
+            path_state = path_state ? path_state->clone(context) : nullptr;
+        return new_state;
+    }
+};
+
+/// Compact parts and nested typed shared data never have the regions, so the header names the layout actually written.
+SerializationObjectTypedSharedData::Layout chooseLayout(
+    MergeTreeDataPartType data_part_type,
+    size_t max_separate_paths,
+    MergeTreeObjectTypedSharedDataSerializationVersion version,
+    size_t num_paths)
+{
+    if (data_part_type == MergeTreeDataPartType::Compact && num_paths <= max_separate_paths)
+        return SerializationObjectTypedSharedData::Layout::SEPARATE;
+    if (data_part_type != MergeTreeDataPartType::Compact && version == MergeTreeObjectTypedSharedDataSerializationVersion::V2)
+        return SerializationObjectTypedSharedData::Layout::REGIONS;
+    return SerializationObjectTypedSharedData::Layout::PLAIN;
+}
+
 /// One granule's entry of .paths_marks: its rows and the marks of its paths in .paths_data.
 struct GranuleEntry
 {
@@ -929,6 +960,9 @@ struct SerializeBinaryBulkStateObjectTypedSharedData : public ISerialization::Se
     PendingGranule granule;
     /// Set in a part with regions.
     std::optional<PathsBuffer> paths_buffer;
+
+    /// The layout SEPARATE: the states of the paths' ordinary typed path serializations, in path order.
+    std::vector<ISerialization::SerializeBinaryBulkStatePtr> path_states;
 };
 
 /// Writes the granule into .paths_data, each path's granule with a fresh state, and returns where each path's data
@@ -1030,21 +1064,22 @@ constexpr size_t MAX_SUBSTREAMS_PER_PATH = 1000000;
 
 SerializationObjectTypedSharedData::HeaderPtr readHeader(ReadBuffer & stream, size_t num_paths, bool wide)
 {
-    using Version = MergeTreeObjectTypedSharedDataSerializationVersion;
+    using Layout = SerializationObjectTypedSharedData::Layout;
     auto header = std::make_shared<SerializationObjectTypedSharedData::Header>();
-    UInt64 version = 0;
-    readVarUInt(version, stream);
-    if (version != static_cast<UInt64>(Version::V1) && version != static_cast<UInt64>(Version::V2))
-        throw Exception(ErrorCodes::INCORRECT_DATA, "Invalid version for the typed shared data of Object: {}", version);
-    header->serialization_version = static_cast<Version>(version);
+    UInt64 layout = 0;
+    readVarUInt(layout, stream);
+    if (layout != static_cast<UInt64>(Layout::PLAIN) && layout != static_cast<UInt64>(Layout::SEPARATE)
+        && layout != static_cast<UInt64>(Layout::REGIONS))
+        throw Exception(ErrorCodes::INCORRECT_DATA, "Invalid layout of the typed shared data of Object: {}", layout);
+    header->layout = static_cast<Layout>(layout);
 
-    /// Compact parts write no record; Wide parts append it in the suffix.
-    if (!wide)
+    /// Compact parts and the layout SEPARATE write no record; Wide parts append it in the suffix.
+    if (!wide || header->layout == Layout::SEPARATE)
         return header;
 
-    /// v2 prefixes the record with a flag, since the regions may be absent (a part with the plain layout alone); v1 has
-    /// sizes only.
-    if (header->serialization_version == Version::V2)
+    /// REGIONS prefixes the record with a flag, since the regions may be absent (a part with the plain layout alone);
+    /// PLAIN has sizes only.
+    if (header->layout == Layout::REGIONS)
     {
         UInt64 has_regions = 0;
         readVarUInt(has_regions, stream);
@@ -1109,28 +1144,22 @@ SerializationObjectTypedSharedData::HeaderPtr readHeader(ReadBuffer & stream, si
 
 void writeHeaderPrefix(const SerializationObjectTypedSharedData::Header & header, ISerialization::SerializeBinaryBulkSettings & settings)
 {
-    using Version = MergeTreeObjectTypedSharedDataSerializationVersion;
     auto * stream = getStream(ISerialization::Substream::ObjectTypedSharedDataHeader, settings);
-    if (header.serialization_version != Version::V1 && header.serialization_version != Version::V2)
-        throw Exception(
-            ErrorCodes::LOGICAL_ERROR,
-            "Unsupported version {} for the typed shared data of Object",
-            static_cast<UInt64>(header.serialization_version));
-    writeVarUInt(static_cast<UInt64>(header.serialization_version), *stream);
+    writeVarUInt(static_cast<UInt64>(header.layout), *stream);
 }
 
-/// The record a Wide part's suffix appends to the header stream. With regions it is exact per substream; otherwise (v1,
-/// or a v2 part with the plain layout alone) the sizes are apportioned per path, since paths share the plain layout's
-/// compressed blocks.
+/// The record a Wide part's suffix appends to the header stream. With regions it is exact per substream; otherwise
+/// (PLAIN, or REGIONS with the plain layout alone) the sizes are apportioned per path, since paths share the plain
+/// layout's compressed blocks.
 void writeHeaderSuffix(
     const SerializationObjectTypedSharedData::SharedTypedPaths & paths,
     const SerializeBinaryBulkStateObjectTypedSharedData & state,
     ISerialization::SerializeBinaryBulkSettings & settings)
 {
-    using Version = MergeTreeObjectTypedSharedDataSerializationVersion;
+    using Layout = SerializationObjectTypedSharedData::Layout;
     auto * stream = getStream(ISerialization::Substream::ObjectTypedSharedDataHeader, settings);
 
-    if (state.header.serialization_version == Version::V2)
+    if (state.header.layout == Layout::REGIONS)
         writeVarUInt(state.header.has_regions ? 1 : 0, *stream);
 
     if (state.header.has_regions)
@@ -1265,7 +1294,7 @@ makeRegionViews(const SerializationObjectTypedSharedData::Header & header, size_
 
 }
 
-void SerializationObjectTypedSharedData::DeserializeBinaryBulkStateObjectTypedSharedData::requestPath(
+void SerializationObjectTypedSharedData::DeserializeBinaryBulkStateObjectTypedSharedDataStructure::requestPath(
     size_t path_index, const SharedTypedPath & path, bool from_plain_layout)
 {
     auto [it, inserted] = requested_paths.try_emplace(path_index, PathState{path.name, path.type, path.serialization});
@@ -1294,7 +1323,7 @@ std::optional<ISerialization::Substream::SizeHint> SerializationObjectTypedShare
 {
     if (!shared_state)
         return std::nullopt;
-    const auto * state = typeid_cast<const DeserializeBinaryBulkStateObjectTypedSharedData *>(shared_state.get());
+    const auto * state = typeid_cast<const DeserializeBinaryBulkStateObjectTypedSharedDataStructure *>(shared_state.get());
     if (!state)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Invalid shared state of the typed shared data of Object");
     const auto & path_records = state->header->path_records;
@@ -1334,26 +1363,98 @@ void SerializationObjectTypedSharedData::enumerateTypedSharedDataStreams(
 }
 
 void SerializationObjectTypedSharedData::enumerateStreams(
-    EnumerateStreamsSettings & settings, const StreamCallback & callback, const SubstreamData &) const
+    EnumerateStreamsSettings & settings, const StreamCallback & callback, const SubstreamData & data) const
 {
-    /// The caller has pushed ObjectData and ObjectTypedSharedData. A v2 Wide part has the two region streams, listed
-    /// only for an enumeration that sets the part type and the version, which is the writer's: it opens them from here.
-    /// A reader's enumeration sets neither, so it lists the plain layout's streams; the regions are read through views.
-    bool with_regions = settings.data_part_type == MergeTreeDataPartType::Wide
-        && settings.object_typed_shared_data_serialization_version == MergeTreeObjectTypedSharedDataSerializationVersion::V2;
-    enumerateTypedSharedDataStreams(settings, callback, std::nullopt, with_regions);
+    /// The caller has pushed ObjectData and ObjectTypedSharedData.
+    const auto * deserialize_state = data.deserialize_state ? checkAndGetState<DeserializeBinaryBulkStateObjectTypedSharedData>(data.deserialize_state) : nullptr;
+
+    /// A reader's state tells the layout of its part, a writer of the column chooses it. Without either the layout
+    /// is not known, only the header.
+    Layout layout = Layout::PLAIN;
+    if (deserialize_state)
+    {
+        layout = checkAndGetState<DeserializeBinaryBulkStateObjectTypedSharedDataStructure>(deserialize_state->structure_state)->header->layout;
+    }
+    else if (data.column)
+    {
+        layout = chooseLayout(
+            settings.data_part_type,
+            settings.max_shared_typed_paths_to_store_separately_in_compact_parts,
+            settings.object_typed_shared_data_serialization_version,
+            paths.size());
+    }
+    else
+    {
+        settings.path.push_back(Substream::ObjectTypedSharedDataHeader);
+        callback(settings.path);
+        settings.path.pop_back();
+        return;
+    }
+
+    /// The writer opens the two region streams from here; a reader of the whole column reads the plain layout's streams,
+    /// and the regions are read through views.
+    if (layout == Layout::PLAIN || layout == Layout::REGIONS)
+    {
+        enumerateTypedSharedDataStreams(settings, callback, std::nullopt, !deserialize_state && layout == Layout::REGIONS);
+        return;
+    }
+
+    settings.path.push_back(Substream::ObjectTypedSharedDataHeader);
+    callback(settings.path);
+    settings.path.pop_back();
+
+    /// Like any typed path, a path is a dynamic subcolumn of the type.
+    if (!settings.enumerate_dynamic_streams)
+        return;
+
+    const auto * column_object = data.column ? &assert_cast<const ColumnObject &>(*data.column) : nullptr;
+    settings.path.push_back(Substream::ObjectTypedSharedDataPaths);
+    for (size_t path_index = 0; path_index != paths.size(); ++path_index)
+    {
+        const auto & path = paths[path_index];
+        settings.path.push_back(Substream::ObjectTypedPath);
+        settings.path.back().object_path_name = path.name;
+        auto path_data = SubstreamData(path.serialization)
+                             .withType(path.type)
+                             .withColumn(column_object ? column_object->getTypedPaths().at(path.name) : nullptr)
+                             .withSerializationInfo(data.serialization_info)
+                             .withDeserializeState(deserialize_state ? deserialize_state->path_states[path_index] : nullptr);
+        settings.path.back().data = path_data;
+        path.serialization->enumerateStreams(settings, callback, path_data);
+        settings.path.pop_back();
+    }
+    settings.path.pop_back();
 }
 
 void SerializationObjectTypedSharedData::serializeBinaryBulkStatePrefix(
-    const IColumn &, SerializeBinaryBulkSettings & settings, SerializeBinaryBulkStatePtr & state) const
+    const IColumn & column, SerializeBinaryBulkSettings & settings, SerializeBinaryBulkStatePtr & state) const
 {
-    /// Compact parts and nested typed shared data keep the v1 layout, so the header names the layout actually written.
-    auto version = settings.data_part_type == MergeTreeDataPartType::Compact ? MergeTreeObjectTypedSharedDataSerializationVersion::V1
-                                                                             : settings.object_typed_shared_data_serialization_version;
-    bool with_regions = version == MergeTreeObjectTypedSharedDataSerializationVersion::V2;
-    auto typed_shared_data_state = std::make_shared<SerializeBinaryBulkStateObjectTypedSharedData>(paths, with_regions, settings);
-    typed_shared_data_state->header.serialization_version = version;
+    auto layout = chooseLayout(
+        settings.data_part_type,
+        settings.max_shared_typed_paths_to_store_separately_in_compact_parts,
+        settings.object_typed_shared_data_serialization_version,
+        paths.size());
+    auto typed_shared_data_state = std::make_shared<SerializeBinaryBulkStateObjectTypedSharedData>(paths, layout == Layout::REGIONS, settings);
+    typed_shared_data_state->header.layout = layout;
     writeHeaderPrefix(typed_shared_data_state->header, settings);
+
+    if (typed_shared_data_state->header.layout == Layout::SEPARATE)
+    {
+        const auto & typed_paths = assert_cast<const ColumnObject &>(column).getTypedPaths();
+        auto & path_states = typed_shared_data_state->path_states;
+        path_states.resize(paths.size());
+        settings.path.push_back(Substream::ObjectTypedSharedDataPaths);
+        for (size_t path_index = 0; path_index != paths.size(); ++path_index)
+        {
+            const auto & path = paths[path_index];
+            settings.path.push_back(Substream::ObjectTypedPath);
+            settings.path.back().object_path_name = path.name;
+            path.serialization->serializeBinaryBulkStatePrefix(*typed_paths.at(path.name), settings, path_states[path_index]);
+            settings.path.pop_back();
+        }
+        settings.path.pop_back();
+    }
+
     state = std::move(typed_shared_data_state);
 }
 
@@ -1361,6 +1462,23 @@ void SerializationObjectTypedSharedData::serializeBinaryBulkWithMultipleStreams(
     const IColumn & column, size_t offset, size_t limit, SerializeBinaryBulkSettings & settings, SerializeBinaryBulkStatePtr & state) const
 {
     auto * typed_shared_data_state = checkAndGetState<SerializeBinaryBulkStateObjectTypedSharedData>(state);
+    if (typed_shared_data_state->header.layout == Layout::SEPARATE)
+    {
+        const auto & typed_paths = assert_cast<const ColumnObject &>(column).getTypedPaths();
+        auto & path_states = typed_shared_data_state->path_states;
+        settings.path.push_back(Substream::ObjectTypedSharedDataPaths);
+        for (size_t path_index = 0; path_index != paths.size(); ++path_index)
+        {
+            const auto & path = paths[path_index];
+            settings.path.push_back(Substream::ObjectTypedPath);
+            settings.path.back().object_path_name = path.name;
+            path.serialization->serializeBinaryBulkWithMultipleStreams(*typed_paths.at(path.name), offset, limit, settings, path_states[path_index]);
+            settings.path.pop_back();
+        }
+        settings.path.pop_back();
+        return;
+    }
+
     auto & granule = typed_shared_data_state->granule;
 
     /// In Compact parts every call is a complete granule.
@@ -1377,6 +1495,22 @@ void SerializationObjectTypedSharedData::serializeBinaryBulkStateSuffix(
     SerializeBinaryBulkSettings & settings, SerializeBinaryBulkStatePtr & state) const
 {
     auto * typed_shared_data_state = checkAndGetState<SerializeBinaryBulkStateObjectTypedSharedData>(state);
+    if (typed_shared_data_state->header.layout == Layout::SEPARATE)
+    {
+        auto & path_states = typed_shared_data_state->path_states;
+        settings.path.push_back(Substream::ObjectTypedSharedDataPaths);
+        for (size_t path_index = 0; path_index != paths.size(); ++path_index)
+        {
+            const auto & path = paths[path_index];
+            settings.path.push_back(Substream::ObjectTypedPath);
+            settings.path.back().object_path_name = path.name;
+            path.serialization->serializeBinaryBulkStateSuffix(settings, path_states[path_index]);
+            settings.path.pop_back();
+        }
+        settings.path.pop_back();
+        return;
+    }
+
     /// Slices left over belong to the part's last granule, which the writer completes without a data call.
     if (!typed_shared_data_state->granule.empty())
         completeGranule(paths, *typed_shared_data_state, settings);
@@ -1393,7 +1527,7 @@ void SerializationObjectTypedSharedData::serializeBinaryBulkStateSuffix(
     writeHeaderSuffix(paths, *typed_shared_data_state, settings);
 }
 
-ISerialization::DeserializeBinaryBulkStatePtr SerializationObjectTypedSharedData::deserializeSharedState(
+ISerialization::DeserializeBinaryBulkStatePtr SerializationObjectTypedSharedData::deserializeStructureStatePrefix(
     DeserializeBinaryBulkSettings & settings, SubstreamsDeserializeStatesCache * cache, size_t num_paths)
 {
     settings.path.push_back(Substream::ObjectTypedSharedDataHeader);
@@ -1405,7 +1539,7 @@ ISerialization::DeserializeBinaryBulkStatePtr SerializationObjectTypedSharedData
     if (!stream)
         return nullptr;
 
-    auto shared_state = std::make_shared<DeserializeBinaryBulkStateObjectTypedSharedData>();
+    auto shared_state = std::make_shared<DeserializeBinaryBulkStateObjectTypedSharedDataStructure>();
     shared_state->header = readHeader(*stream, num_paths, settings.data_part_type != MergeTreeDataPartType::Compact);
     shared_state->num_paths = num_paths;
     addToSubstreamsDeserializeStatesCache(cache, settings.path, shared_state);
@@ -1415,15 +1549,36 @@ ISerialization::DeserializeBinaryBulkStatePtr SerializationObjectTypedSharedData
 void SerializationObjectTypedSharedData::deserializeBinaryBulkStatePrefix(
     DeserializeBinaryBulkSettings & settings, DeserializeBinaryBulkStatePtr & state, SubstreamsDeserializeStatesCache * cache) const
 {
-    auto shared_state = deserializeSharedState(settings, cache, paths.size());
-    if (!shared_state)
+    auto structure_state = deserializeStructureStatePrefix(settings, cache, paths.size());
+    if (!structure_state)
         return;
 
-    /// The whole column reads every path, from the plain layout; its state is the column's shared state.
-    auto * typed_shared_data_state = checkAndGetState<DeserializeBinaryBulkStateObjectTypedSharedData>(shared_state);
-    for (size_t path_index = 0; path_index != paths.size(); ++path_index)
-        typed_shared_data_state->requestPath(path_index, paths[path_index], /*from_plain_layout=*/ true);
-    state = std::move(shared_state);
+    auto typed_shared_data_state = std::make_shared<DeserializeBinaryBulkStateObjectTypedSharedData>();
+    typed_shared_data_state->structure_state = structure_state;
+    auto * structure = checkAndGetState<DeserializeBinaryBulkStateObjectTypedSharedDataStructure>(structure_state);
+    if (structure->header->layout == Layout::SEPARATE)
+    {
+        auto & path_states = typed_shared_data_state->path_states;
+        path_states.resize(paths.size());
+        settings.path.push_back(Substream::ObjectTypedSharedDataPaths);
+        for (size_t path_index = 0; path_index != paths.size(); ++path_index)
+        {
+            const auto & path = paths[path_index];
+            settings.path.push_back(Substream::ObjectTypedPath);
+            settings.path.back().object_path_name = path.name;
+            path.serialization->deserializeBinaryBulkStatePrefix(settings, path_states[path_index], cache);
+            settings.path.pop_back();
+        }
+        settings.path.pop_back();
+    }
+    else
+    {
+        /// The whole column reads every path, from the plain layout.
+        for (size_t path_index = 0; path_index != paths.size(); ++path_index)
+            structure->requestPath(path_index, paths[path_index], /*from_plain_layout=*/ true);
+    }
+
+    state = std::move(typed_shared_data_state);
 }
 
 namespace
@@ -1589,7 +1744,7 @@ std::optional<ISerialization::SubstreamPath> getRegionPath(
 /// path gets the path of its region. settings.path ends with the path's identity element.
 ISerialization::DeserializeBinaryBulkSettings getPathRegionsDeserializeSettings(
     const ISerialization::DeserializeBinaryBulkSettings & settings,
-    const SerializationObjectTypedSharedData::DeserializeBinaryBulkStateObjectTypedSharedData & shared_state,
+    const SerializationObjectTypedSharedData::DeserializeBinaryBulkStateObjectTypedSharedDataStructure & shared_state,
     size_t path_index)
 {
     using SubstreamPath = ISerialization::SubstreamPath;
@@ -1697,7 +1852,7 @@ bool SerializationObjectTypedSharedData::insertPathFromCache(
 void SerializationObjectTypedSharedData::deserializePlainLayoutPaths(
     size_t limit,
     DeserializeBinaryBulkSettings & settings,
-    DeserializeBinaryBulkStateObjectTypedSharedData & state,
+    DeserializeBinaryBulkStateObjectTypedSharedDataStructure & state,
     SubstreamsCache * cache,
     const std::function<IColumn *(size_t path_index)> & own_destination)
 {
@@ -1852,7 +2007,7 @@ void SerializationObjectTypedSharedData::deserializePlainLayoutPaths(
 
 void SerializationObjectTypedSharedData::deserializePathRegionsPrefix(
     DeserializeBinaryBulkSettings & settings,
-    const DeserializeBinaryBulkStateObjectTypedSharedData & shared_state,
+    const DeserializeBinaryBulkStateObjectTypedSharedDataStructure & shared_state,
     size_t path_index,
     const ISerialization & path_serialization,
     DeserializeBinaryBulkStatePtr & path_state,
@@ -1865,7 +2020,7 @@ void SerializationObjectTypedSharedData::deserializePathRegionsPrefix(
 void SerializationObjectTypedSharedData::enumeratePathRegionsStreams(
     EnumerateStreamsSettings & settings,
     const StreamCallback & callback,
-    const DeserializeBinaryBulkStateObjectTypedSharedData & shared_state,
+    const DeserializeBinaryBulkStateObjectTypedSharedDataStructure & shared_state,
     size_t path_index,
     const SubstreamData & path_data)
 {
@@ -1885,7 +2040,7 @@ void SerializationObjectTypedSharedData::deserializePathRegions(
     IColumn & column,
     size_t limit,
     DeserializeBinaryBulkSettings & settings,
-    const DeserializeBinaryBulkStateObjectTypedSharedData & shared_state,
+    const DeserializeBinaryBulkStateObjectTypedSharedDataStructure & shared_state,
     size_t path_index,
     const ISerialization & path_serialization,
     DeserializeBinaryBulkStatePtr & path_state,
@@ -1903,8 +2058,24 @@ void SerializationObjectTypedSharedData::deserializeBinaryBulkWithMultipleStream
     if (!state)
         return;
 
-    auto * shared_state = checkAndGetState<DeserializeBinaryBulkStateObjectTypedSharedData>(state);
+    auto * typed_shared_data_state = checkAndGetState<DeserializeBinaryBulkStateObjectTypedSharedData>(state);
+    auto * structure = checkAndGetState<DeserializeBinaryBulkStateObjectTypedSharedDataStructure>(typed_shared_data_state->structure_state);
     auto & typed_paths = assert_cast<ColumnObject &>(column).getTypedPaths();
+    if (structure->header->layout == Layout::SEPARATE)
+    {
+        auto & path_states = typed_shared_data_state->path_states;
+        settings.path.push_back(Substream::ObjectTypedSharedDataPaths);
+        for (size_t path_index = 0; path_index != paths.size(); ++path_index)
+        {
+            const auto & path = paths[path_index];
+            settings.path.push_back(Substream::ObjectTypedPath);
+            settings.path.back().object_path_name = path.name;
+            path.serialization->deserializeBinaryBulkWithMultipleStreams(*typed_paths.at(path.name), limit, settings, path_states[path_index], cache);
+            settings.path.pop_back();
+        }
+        settings.path.pop_back();
+        return;
+    }
 
     /// The caller has pushed ObjectData and ObjectTypedSharedData. Every path is read from the plain layout, whose first
     /// reader in a call decodes all of them, so either every path is in the cache or none is.
@@ -1919,7 +2090,7 @@ void SerializationObjectTypedSharedData::deserializeBinaryBulkWithMultipleStream
     }
 
     deserializePlainLayoutPaths(
-        limit, settings, *shared_state, cache, [&](size_t path_index) -> IColumn * { return typed_paths.at(paths[path_index].name).get(); });
+        limit, settings, *structure, cache, [&](size_t path_index) -> IColumn * { return typed_paths.at(paths[path_index].name).get(); });
 }
 
 }

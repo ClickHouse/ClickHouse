@@ -32,6 +32,25 @@ SerializationObjectTypedSharedDataPath::SerializationObjectTypedSharedDataPath(
 {
 }
 
+struct DeserializeBinaryBulkStateObjectTypedSharedDataPath : public ISerialization::DeserializeBinaryBulkState
+{
+    /// Shared by the readers of the column.
+    ISerialization::DeserializeBinaryBulkStatePtr structure_state;
+    /// The layout SEPARATE: the state of the nested serialization.
+    ISerialization::DeserializeBinaryBulkStatePtr nested_state;
+    /// The layout REGIONS: the state of the read serialization over the regions.
+    ISerialization::DeserializeBinaryBulkStatePtr region_state;
+
+    ISerialization::DeserializeBinaryBulkStatePtr cloneImpl(ISerialization::DeserializeBinaryBulkStateCloneContext & context) const override
+    {
+        auto new_state = std::make_shared<DeserializeBinaryBulkStateObjectTypedSharedDataPath>(*this);
+        new_state->structure_state = structure_state ? structure_state->clone(context) : nullptr;
+        new_state->nested_state = nested_state ? nested_state->clone(context) : nullptr;
+        new_state->region_state = region_state ? region_state->clone(context) : nullptr;
+        return new_state;
+    }
+};
+
 UInt128 SerializationObjectTypedSharedDataPath::getHash(
     const SerializationPtr & nested_,
     const SerializationObjectTypedSharedData::SharedTypedPath & path_,
@@ -83,20 +102,15 @@ void SerializationObjectTypedSharedDataPath::enumerateStreams(
 {
     settings.path.push_back(Substream::ObjectData);
     settings.path.push_back(Substream::ObjectTypedSharedData);
-    /// The identity element keys the path's cache entries.
-    settings.path.push_back(SerializationObjectTypedSharedData::getPathElement(path.name));
     SCOPE_EXIT({
-        settings.path.pop_back();
         settings.path.pop_back();
         settings.path.pop_back();
     });
 
-    const auto * reader_state = data.deserialize_state
-        ? checkAndGetState<SerializationObjectTypedSharedData::DeserializeBinaryBulkStatePathsReader>(data.deserialize_state)
-        : nullptr;
+    const auto * deserialize_state = data.deserialize_state ? checkAndGetState<DeserializeBinaryBulkStateObjectTypedSharedDataPath>(data.deserialize_state) : nullptr;
 
-    /// Only the prefixes tell the layout the path is read from: without them only the header, which they read, is sure.
-    if (!reader_state)
+    /// Without a reader's state the layout of the part is not known, only the header.
+    if (!deserialize_state)
     {
         settings.path.push_back(Substream::ObjectTypedSharedDataHeader);
         callback(settings.path);
@@ -104,25 +118,48 @@ void SerializationObjectTypedSharedDataPath::enumerateStreams(
         return;
     }
 
-    auto * shared_state = checkAndGetState<SerializationObjectTypedSharedData::DeserializeBinaryBulkStateObjectTypedSharedData>(
-        reader_state->shared_state);
-
-    /// A v2 Wide part reads the path over the regions of its substreams, unless another reader of the path needs the
-    /// plain layout, whose decode then serves the path too and a region prefetch would be wasted.
-    if (shared_state->readsFromRegions(path_index))
+    const auto * structure = checkAndGetState<SerializationObjectTypedSharedData::DeserializeBinaryBulkStateObjectTypedSharedDataStructure>(deserialize_state->structure_state);
+    if (structure->header->layout == SerializationObjectTypedSharedData::Layout::SEPARATE)
     {
         settings.path.push_back(Substream::ObjectTypedSharedDataHeader);
         callback(settings.path);
         settings.path.pop_back();
 
-        auto path_data = SubstreamData(read_serialization).withType(read_type).withDeserializeState(reader_state->path_states.front());
-        SerializationObjectTypedSharedData::enumeratePathRegionsStreams(settings, callback, *shared_state, path_index, path_data);
+        settings.path.push_back(Substream::ObjectTypedSharedDataPaths);
+        settings.path.push_back(Substream::ObjectTypedPath);
+        settings.path.back().object_path_name = path.name;
+        auto path_data = SubstreamData(nested_serialization)
+                             .withType(data.type)
+                             .withColumn(data.column)
+                             .withSerializationInfo(data.serialization_info)
+                             .withDeserializeState(deserialize_state->nested_state);
+        settings.path.back().data = path_data;
+        nested_serialization->enumerateStreams(settings, callback, path_data);
+        settings.path.pop_back();
+        settings.path.pop_back();
         return;
     }
 
-    /// With a reader's state at hand, the path's bytes of the shared data stream, for the part's subcolumn sizes.
+    /// The identity element keys the path's cache entries.
+    settings.path.push_back(SerializationObjectTypedSharedData::getPathElement(path.name));
+    SCOPE_EXIT(settings.path.pop_back());
+
+    /// A Wide part with regions reads the path over the regions of its substreams, unless another reader of the path
+    /// needs the plain layout, whose decode then serves the path too and a region prefetch would be wasted.
+    if (structure->readsFromRegions(path_index))
+    {
+        settings.path.push_back(Substream::ObjectTypedSharedDataHeader);
+        callback(settings.path);
+        settings.path.pop_back();
+
+        auto path_data = SubstreamData(read_serialization).withType(read_type).withDeserializeState(deserialize_state->region_state);
+        SerializationObjectTypedSharedData::enumeratePathRegionsStreams(settings, callback, *structure, path_index, path_data);
+        return;
+    }
+
+    /// The path's bytes of the shared data stream, for the part's subcolumn sizes.
     SerializationObjectTypedSharedData::enumerateTypedSharedDataStreams(
-        settings, callback, SerializationObjectTypedSharedData::pathsSizeHint(reader_state->shared_state, path_index, 1));
+        settings, callback, SerializationObjectTypedSharedData::pathsSizeHint(deserialize_state->structure_state, path_index, 1));
 }
 
 void SerializationObjectTypedSharedDataPath::serializeBinaryBulkStatePrefix(
@@ -160,25 +197,38 @@ void SerializationObjectTypedSharedDataPath::deserializeBinaryBulkStatePrefix(
         settings.path.pop_back();
     });
 
-    auto shared_state = SerializationObjectTypedSharedData::deserializeSharedState(settings, cache, num_paths);
-    if (!shared_state)
+    auto structure_state = SerializationObjectTypedSharedData::deserializeStructureStatePrefix(settings, cache, num_paths);
+    if (!structure_state)
         return;
 
-    auto * typed_shared_data_state
-        = checkAndGetState<SerializationObjectTypedSharedData::DeserializeBinaryBulkStateObjectTypedSharedData>(shared_state);
-    typed_shared_data_state->requestPath(path_index, path, /*from_plain_layout=*/ false);
-
-    auto reader_state = std::make_shared<SerializationObjectTypedSharedData::DeserializeBinaryBulkStatePathsReader>();
-    reader_state->path_states.resize(1);
-    if (typed_shared_data_state->readsFromRegions(path_index))
+    auto path_state = std::make_shared<DeserializeBinaryBulkStateObjectTypedSharedDataPath>();
+    path_state->structure_state = std::move(structure_state);
+    auto * structure
+        = checkAndGetState<SerializationObjectTypedSharedData::DeserializeBinaryBulkStateObjectTypedSharedDataStructure>(path_state->structure_state);
+    /// The path, or its subcolumn, is read like that of an ordinary typed path.
+    if (structure->header->layout == SerializationObjectTypedSharedData::Layout::SEPARATE)
     {
-        settings.path.push_back(SerializationObjectTypedSharedData::getPathElement(path.name));
-        SCOPE_EXIT(settings.path.pop_back());
-        SerializationObjectTypedSharedData::deserializePathRegionsPrefix(
-            settings, *typed_shared_data_state, path_index, *read_serialization, reader_state->path_states.front(), cache);
+        settings.path.push_back(Substream::ObjectTypedSharedDataPaths);
+        settings.path.push_back(Substream::ObjectTypedPath);
+        settings.path.back().object_path_name = path.name;
+        nested_serialization->deserializeBinaryBulkStatePrefix(settings, path_state->nested_state, cache);
+        settings.path.pop_back();
+        settings.path.pop_back();
     }
-    reader_state->shared_state = std::move(shared_state);
-    state = std::move(reader_state);
+    else
+    {
+        /// A subcolumn reader registers the whole path too: it is extracted from the decoded path.
+        structure->requestPath(path_index, path, /*from_plain_layout=*/ false);
+        if (structure->readsFromRegions(path_index))
+        {
+            settings.path.push_back(SerializationObjectTypedSharedData::getPathElement(path.name));
+            SCOPE_EXIT(settings.path.pop_back());
+            SerializationObjectTypedSharedData::deserializePathRegionsPrefix(
+                settings, *structure, path_index, *read_serialization, path_state->region_state, cache);
+        }
+    }
+
+    state = std::move(path_state);
 }
 
 void SerializationObjectTypedSharedDataPath::deserializeBinaryBulkWithMultipleStreams(
@@ -192,10 +242,6 @@ void SerializationObjectTypedSharedDataPath::deserializeBinaryBulkWithMultipleSt
     if (!state)
         return;
 
-    auto * reader_state = checkAndGetState<SerializationObjectTypedSharedData::DeserializeBinaryBulkStatePathsReader>(state);
-    auto * shared_state = checkAndGetState<SerializationObjectTypedSharedData::DeserializeBinaryBulkStateObjectTypedSharedData>(
-        reader_state->shared_state);
-
     settings.path.push_back(Substream::ObjectData);
     settings.path.push_back(Substream::ObjectTypedSharedData);
     SCOPE_EXIT({
@@ -203,14 +249,27 @@ void SerializationObjectTypedSharedDataPath::deserializeBinaryBulkWithMultipleSt
         settings.path.pop_back();
     });
 
-    /// A v2 Wide part reads the path, or the subcolumn, over the regions of its substreams like a column of a Wide part,
-    /// unless another reader of the path needs the plain layout, whose one decode then serves every path read from it.
-    if (shared_state->readsFromRegions(path_index))
+    auto * path_state = checkAndGetState<DeserializeBinaryBulkStateObjectTypedSharedDataPath>(state);
+    auto * structure = checkAndGetState<SerializationObjectTypedSharedData::DeserializeBinaryBulkStateObjectTypedSharedDataStructure>(path_state->structure_state);
+    if (structure->header->layout == SerializationObjectTypedSharedData::Layout::SEPARATE)
+    {
+        settings.path.push_back(Substream::ObjectTypedSharedDataPaths);
+        settings.path.push_back(Substream::ObjectTypedPath);
+        settings.path.back().object_path_name = path.name;
+        nested_serialization->deserializeBinaryBulkWithMultipleStreams(column, limit, settings, path_state->nested_state, cache);
+        settings.path.pop_back();
+        settings.path.pop_back();
+        return;
+    }
+
+    /// A Wide part with regions reads the path, or the subcolumn, over the regions of its substreams like a column of a
+    /// Wide part, unless another reader of the path needs the plain layout, whose one decode then serves every path read from it.
+    if (structure->readsFromRegions(path_index))
     {
         settings.path.push_back(SerializationObjectTypedSharedData::getPathElement(path.name));
         SCOPE_EXIT(settings.path.pop_back());
         SerializationObjectTypedSharedData::deserializePathRegions(
-            column, limit, settings, *shared_state, path_index, *read_serialization, reader_state->path_states.front(), cache);
+            column, limit, settings, *structure, path_index, *read_serialization, path_state->region_state, cache);
         return;
     }
 
@@ -219,7 +278,7 @@ void SerializationObjectTypedSharedDataPath::deserializeBinaryBulkWithMultipleSt
         if (SerializationObjectTypedSharedData::insertPathFromCache(column, path.name, settings, cache))
             return;
         SerializationObjectTypedSharedData::deserializePlainLayoutPaths(
-            limit, settings, *shared_state, cache, [&](size_t index) -> IColumn * { return index == path_index ? &column : nullptr; });
+            limit, settings, *structure, cache, [&](size_t index) -> IColumn * { return index == path_index ? &column : nullptr; });
         return;
     }
 
@@ -229,7 +288,7 @@ void SerializationObjectTypedSharedDataPath::deserializeBinaryBulkWithMultipleSt
     settings.path.pop_back();
     if (!cached)
     {
-        SerializationObjectTypedSharedData::deserializePlainLayoutPaths(limit, settings, *shared_state, cache, [](size_t) -> IColumn * { return nullptr; });
+        SerializationObjectTypedSharedData::deserializePlainLayoutPaths(limit, settings, *structure, cache, [](size_t) -> IColumn * { return nullptr; });
         settings.path.push_back(SerializationObjectTypedSharedData::getPathElement(path.name));
         cached = getColumnWithNumReadRowsFromSubstreamsCache(cache, settings.path);
         settings.path.pop_back();

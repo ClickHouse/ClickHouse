@@ -161,9 +161,11 @@ struct SerializationSubstream
         ObjectTypedSharedDataHeader,
         ObjectTypedSharedDataPathsData,
         ObjectTypedSharedDataPathsMarks,
-        /// The regions of the paths' substreams and their marks slices (v2 layout), read through views.
+        /// The regions of the paths' substreams and their marks slices (layout REGIONS), read through views.
         ObjectTypedSharedDataPathsRegionData,
         ObjectTypedSharedDataPathsRegionMarks,
+        /// The SHARED typed paths of Object stored in the streams of ordinary typed paths, each behind ObjectTypedPath.
+        ObjectTypedSharedDataPaths,
         /// A SHARED typed path of Object: the identity element of the resolved path, with no file of its own.
         ObjectTypedSharedDataPath,
         ObjectStructure,
