@@ -20,9 +20,12 @@ using DatabasePtr = std::shared_ptr<IDatabase>;
 /// Non-empty `lazy_settings` means that the on-disk representation changes without an immediate
 /// mutation: old parts are converted on read and rewritten by later merges. Such conversions
 /// require additional safety checks for metadata persisted in existing parts.
+/// `unconverted_type_change` means that the type of a stored column changes while the column becomes
+/// ALIAS or EPHEMERAL: there is no mutation, so existing parts keep the data of the old type.
 struct MutationStageDecision
 {
     bool requires_mutation = false;
+    bool unconverted_type_change = false;
     std::set<std::string_view> lazy_settings;
 };
 

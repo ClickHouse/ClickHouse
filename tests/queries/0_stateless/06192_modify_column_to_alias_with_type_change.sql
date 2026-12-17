@@ -1,4 +1,5 @@
--- MODIFY COLUMN that turns a stored column into ALIAS or EPHEMERAL of another type changes metadata only.
+-- MODIFY COLUMN that turns a stored column into ALIAS of another type changes metadata only.
+-- It is refused when the old data would still be read: EPHEMERAL, or a skip index or projection on the column.
 
 SET mutations_sync = 2;
 
@@ -6,6 +7,9 @@ DROP TABLE IF EXISTS t_alias_type;
 DROP TABLE IF EXISTS t_ephemeral_type;
 DROP TABLE IF EXISTS t_lc_alias_type;
 DROP TABLE IF EXISTS t_alias_and_conversion;
+DROP TABLE IF EXISTS t_alias_projection;
+DROP TABLE IF EXISTS t_alias_index;
+DROP TABLE IF EXISTS t_alias_implicit_index;
 
 CREATE TABLE t_alias_type (a Int32, b Int32) ENGINE = MergeTree ORDER BY a;
 INSERT INTO t_alias_type VALUES (1, 10);
@@ -17,12 +21,14 @@ DETACH TABLE t_alias_type;
 ATTACH TABLE t_alias_type;
 SELECT a, b, toTypeName(b) FROM t_alias_type;
 
-CREATE TABLE t_ephemeral_type (a Int32, b Int32) ENGINE = MergeTree ORDER BY a;
-INSERT INTO t_ephemeral_type VALUES (1, 10);
-ALTER TABLE t_ephemeral_type MODIFY COLUMN b Int64 EPHEMERAL;
-INSERT INTO t_ephemeral_type (a, b) VALUES (2, 5);
-SELECT a FROM t_ephemeral_type ORDER BY a;
-SELECT type, default_kind FROM system.columns WHERE database = currentDatabase() AND table = 't_ephemeral_type' AND name = 'b';
+CREATE TABLE t_ephemeral_type (a Int32, b Int32, c Int32) ENGINE = MergeTree ORDER BY a;
+INSERT INTO t_ephemeral_type VALUES (1, 10, 20);
+ALTER TABLE t_ephemeral_type MODIFY COLUMN b Int64 EPHEMERAL; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t_ephemeral_type MODIFY COLUMN b Int64 EPHEMERAL, MODIFY COLUMN c Int64; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t_ephemeral_type MODIFY COLUMN c Int64, MODIFY COLUMN b Int64 EPHEMERAL; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+SELECT name, type, default_kind FROM system.columns WHERE database = currentDatabase() AND table = 't_ephemeral_type' ORDER BY position;
+SELECT count() FROM system.mutations WHERE database = currentDatabase() AND table = 't_ephemeral_type';
+SELECT * FROM t_ephemeral_type;
 
 CREATE TABLE t_lc_alias_type (a Int32, b LowCardinality(String)) ENGINE = MergeTree ORDER BY a;
 INSERT INTO t_lc_alias_type VALUES (1, 'x');
@@ -34,7 +40,31 @@ INSERT INTO t_alias_and_conversion VALUES (1, 10, 20);
 ALTER TABLE t_alias_and_conversion MODIFY COLUMN b Int64 ALIAS a + 100, MODIFY COLUMN c Int64;
 SELECT a, b, c, toTypeName(c) FROM t_alias_and_conversion;
 
+CREATE TABLE t_alias_projection (a Int32, b Int32, PROJECTION p (SELECT a, b ORDER BY b)) ENGINE = MergeTree ORDER BY a SETTINGS index_granularity = 1;
+INSERT INTO t_alias_projection SELECT number, 100000 - number FROM numbers(10);
+ALTER TABLE t_alias_projection MODIFY COLUMN b Int64 ALIAS a + 100; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+SELECT type, default_kind FROM system.columns WHERE database = currentDatabase() AND table = 't_alias_projection' AND name = 'b';
+ALTER TABLE t_alias_projection MODIFY COLUMN b Int64 ALIAS a + 100, DROP PROJECTION p;
+SELECT a, b FROM t_alias_projection WHERE b = 101;
+
+CREATE TABLE t_alias_index (a Int32, b Int32, INDEX ix b TYPE minmax GRANULARITY 1) ENGINE = MergeTree ORDER BY a SETTINGS alter_column_secondary_index_mode = 'throw';
+INSERT INTO t_alias_index VALUES (1, 10);
+ALTER TABLE t_alias_index MODIFY COLUMN b Int64 ALIAS a + 100; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t_alias_index MODIFY SETTING alter_column_secondary_index_mode = 'rebuild';
+ALTER TABLE t_alias_index MODIFY COLUMN b Int64 ALIAS a + 100; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+SELECT type, default_kind FROM system.columns WHERE database = currentDatabase() AND table = 't_alias_index' AND name = 'b';
+ALTER TABLE t_alias_index MODIFY COLUMN b Int64 ALIAS a + 100, DROP INDEX ix;
+SELECT a, b FROM t_alias_index WHERE b = 101;
+
+CREATE TABLE t_alias_implicit_index (a Int32, b Int32) ENGINE = MergeTree ORDER BY a SETTINGS add_minmax_index_for_numeric_columns = 1;
+INSERT INTO t_alias_implicit_index VALUES (1, 10);
+ALTER TABLE t_alias_implicit_index MODIFY COLUMN b Int64 ALIAS a + 100; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+SELECT a, b FROM t_alias_implicit_index WHERE b = 10;
+
 DROP TABLE t_alias_type;
 DROP TABLE t_ephemeral_type;
 DROP TABLE t_lc_alias_type;
 DROP TABLE t_alias_and_conversion;
+DROP TABLE t_alias_projection;
+DROP TABLE t_alias_index;
+DROP TABLE t_alias_implicit_index;

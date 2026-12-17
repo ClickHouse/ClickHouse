@@ -1758,10 +1758,6 @@ MutationStageDecision AlterCommand::getMutationStageDecision(
     if (type != MODIFY_COLUMN || data_type == nullptr)
         return decision;
 
-    /// A column turned into ALIAS or EPHEMERAL is not stored, so there is no data to convert.
-    if (default_expression && (default_kind == ColumnDefaultKind::Alias || default_kind == ColumnDefaultKind::Ephemeral))
-        return decision;
-
     for (const auto & column : metadata.columns.getAllPhysical())
     {
         if (column.name != column_name)
@@ -1771,7 +1767,14 @@ MutationStageDecision AlterCommand::getMutationStageDecision(
             return decision;
 
         decision.lazy_settings = getLazyMetadataConversionSettings(column.type.get(), data_type.get(), context);
-        decision.requires_mutation = decision.lazy_settings.empty();
+        if (!decision.lazy_settings.empty())
+            return decision;
+
+        /// A column turned into ALIAS or EPHEMERAL is not stored, so there is no data to convert.
+        if (default_expression && (default_kind == ColumnDefaultKind::Alias || default_kind == ColumnDefaultKind::Ephemeral))
+            decision.unconverted_type_change = true;
+        else
+            decision.requires_mutation = true;
         return decision;
     }
     return decision;

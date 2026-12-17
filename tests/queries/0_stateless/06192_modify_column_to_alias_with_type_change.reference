@@ -2,8 +2,15 @@
 Int64	ALIAS	a + 100
 0
 1	101	Int64
-1
-2
-Int64	EPHEMERAL
+a	Int32	
+b	Int32	
+c	Int32	
+0
+1	10	20
 1	101
 1	101	20	Int64
+Int32	
+1	101
+Int32	
+1	101
+1	10

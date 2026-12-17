@@ -7932,6 +7932,47 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
                 }
             }
         }
+        else if (mutation_stage.unconverted_type_change)
+        {
+            if (command.default_kind == ColumnDefaultKind::Ephemeral)
+                throw Exception(
+                    ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN,
+                    "ALTER of column {} that changes its type and makes it EPHEMERAL is forbidden, because its data in existing parts "
+                    "is not converted",
+                    backQuoteIfNeed(command.column_name));
+
+            auto reads_column = [&](const Names & required_columns)
+            {
+                return std::ranges::any_of(required_columns, [&](const String & required)
+                {
+                    auto column = old_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, required);
+                    return column && column->getNameInStorage() == command.column_name;
+                });
+            };
+
+            for (const auto & index : old_metadata.getSecondaryIndices())
+            {
+                if (new_metadata.getSecondaryIndices().has(index.name) && reads_column(index.expression->getRequiredColumns()))
+                    throw Exception(
+                        ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN,
+                        "ALTER of column {} that changes its type and makes it ALIAS is forbidden, because it does not rebuild "
+                        "the skip index '{}'{}",
+                        backQuoteIfNeed(command.column_name),
+                        index.name,
+                        index.isImplicitlyCreated() ? "" : ". Drop the index first");
+            }
+
+            for (const auto & projection : old_metadata.getProjections())
+            {
+                if (new_metadata.getProjections().has(projection.name) && reads_column(projection.getRequiredColumns()))
+                    throw Exception(
+                        ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN,
+                        "ALTER of column {} that changes its type and makes it ALIAS is forbidden, because it does not rebuild "
+                        "the projection '{}'. Drop the projection first",
+                        backQuoteIfNeed(command.column_name),
+                        projection.name);
+            }
+        }
         else if (command.type == AlterCommand::MODIFY_COLUMN && command.data_type
             && old_metadata.getColumns().hasPhysical(command.column_name)
             && new_metadata.getColumns().hasPhysical(command.column_name)
