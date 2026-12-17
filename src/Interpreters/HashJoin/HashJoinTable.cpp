@@ -368,14 +368,17 @@ ColumnPtr probeFixedHashMap(
                     return (idx < range_size && ht.has(idx)) ? 1 : 0;
                 };
 
+                /// The loops run over every row of the probe side, and their bodies span several cache lines.
+                /// The default alignment of loops (32 bytes) leaves it to the surrounding code whether a loop starts
+                /// at the beginning of a 64-byte line, and that alone changed the time of a join by a third on x86-64.
                 if (null_map)
                 {
-                    for (size_t i = 0; i < n; ++i)
+                    [[clang::code_align(64)]] for (size_t i = 0; i < n; ++i)
                         result[i] = probe_one(i) & static_cast<UInt8>(!null_map[i]);
                 }
                 else
                 {
-                    for (size_t i = 0; i < n; ++i)
+                    [[clang::code_align(64)]] for (size_t i = 0; i < n; ++i)
                         result[i] = probe_one(i);
                 }
                 return true;
