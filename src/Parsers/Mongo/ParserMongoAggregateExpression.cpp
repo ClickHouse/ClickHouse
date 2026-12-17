@@ -1711,6 +1711,28 @@ ASTPtr makeMongoDynamicResult(const ASTPtr & value)
   * to: it is taken by a constant index from a tuple of both forms, which the analyzer folds. Any other
   * expression is converted to the type `converts` chooses, so it is evaluated only once.
   */
+/** The type name of the leaf `value` of a conditional, see `makeMongoConditionalResults`. An expression
+  * other than a literal or a field is given an alias, unless it has one, and the type name refers to
+  * the alias instead of copying the expression: the conditional refers to the type of each of its leaves
+  * from each of them, and a copy would make a leaf with a conditional inside it - `$arrayElemAt` of an
+  * array holding one, say - grow exponentially with the nesting. The alias is named by the hash of the
+  * expression, so that identical leaves get identical definitions, which ClickHouse allows, and the
+  * translation does not depend on what was translated before it.
+  */
+ASTPtr makeMongoConditionalLeafTypeName(const ASTPtr & value)
+{
+    if (value->as<ASTLiteral>() || value->as<ASTIdentifier>())
+        return makeASTFunction("toTypeName", value->clone());
+    auto alias = value->tryGetAlias();
+    if (alias.empty())
+    {
+        const auto hash = value->getTreeHash(/*ignore_aliases=*/ false);
+        alias = std::string(reserved_name_prefix) + "conditional_leaf_" + toString(hash.low64) + "_" + toString(hash.high64);
+        value->setAlias(alias);
+    }
+    return makeASTFunction("toTypeName", make_intrusive<ASTIdentifier>(alias));
+}
+
 ASTPtr makeMongoConditionalLeaf(const ASTPtr & value, const ASTPtr & converts)
 {
     if (const auto * literal = converts->as<ASTLiteral>(); literal && literal->value == Field(true))
@@ -1720,10 +1742,9 @@ ASTPtr makeMongoConditionalLeaf(const ASTPtr & value, const ASTPtr & converts)
         auto index = makeASTFunction("if", converts->clone(), makeLiteral(Field(UInt64(1))), makeLiteral(Field(UInt64(2))));
         return makeASTFunction("tupleElement", makeASTFunction("tuple", makeMongoDynamicResult(value), value->clone()), std::move(index));
     }
+    auto type_name = makeMongoConditionalLeafTypeName(value);
     return makeASTFunction(
-        "CAST",
-        value->clone(),
-        makeASTFunction("if", converts->clone(), makeLiteral(Field(String("Dynamic"))), makeASTFunction("toTypeName", value->clone())));
+        "CAST", value->clone(), makeASTFunction("if", converts->clone(), makeLiteral(Field(String("Dynamic"))), std::move(type_name)));
 }
 
 /** The translated results of a `$cond`, `$switch` or `$ifNull`, whose JSON are `results`. When one of
@@ -1741,8 +1762,9 @@ ASTPtr makeMongoConditionalLeaf(const ASTPtr & value, const ASTPtr & converts)
   * is only told from a number by its type, so the categories of the types of the leaves (see
   * `makeMongoTypeCategory`) are compared, in a constant that the analyzer folds, and the leaves are
   * converted when they mix a boolean with something else. A `NULL` and a string literal have no
-  * category and do not count. Each leaf is referred to a constant number of times, so the size of
-  * the query grows linearly with the nesting.
+  * category and do not count. Each leaf is present in the query once, and other expressions refer to its
+  * type through an alias, see `makeMongoConditionalLeafTypeName`, so the size of the query grows linearly
+  * with the nesting, also through operators between the conditionals.
   */
 ASTs makeMongoConditionalResults(const VectorWithMemoryTracking<const rapidjson::Value *> & results)
 {
@@ -1798,7 +1820,7 @@ ASTs makeMongoConditionalResults(const VectorWithMemoryTracking<const rapidjson:
                 if (type == Field::Types::Null || type == Field::Types::String)
                     continue;
             }
-            categories->arguments->children.push_back(makeMongoTypeCategory(makeASTFunction("toTypeName", value->clone())));
+            categories->arguments->children.push_back(makeMongoTypeCategory(makeMongoConditionalLeafTypeName(value)));
         }
         if (categories->arguments->children.size() >= 2)
             converts = makeASTFunction(
@@ -2785,9 +2807,13 @@ ASTPtr parseOperator(std::string_view name, const rapidjson::Value & argument)
     {
         auto input = parseMongoAggregateExpression(requireMember(argument, "input", name));
         auto variable = parseVariableName(argument, "this");
-        auto body = parseMongoAggregateExpression(requireMember(argument, name == "$map" ? "in" : "cond", name));
-        if (name == "$filter")
-            body = makeTruthValue(std::move(body));
+        /// The body of `$map` is the value of each element, so a comparison in it answers a boolean rather
+        /// than the `UInt8` of a ClickHouse comparison, see `parseMarkingBoolean`.
+        ASTPtr body;
+        if (name == "$map")
+            body = parseMarkingBoolean(requireMember(argument, "in", name));
+        else
+            body = makeTruthValue(parseMongoAggregateExpression(requireMember(argument, "cond", name)));
         auto mapped = makeASTFunction(
             name == "$map" ? "arrayMap" : "arrayFilter", makeLambda(variable, std::move(body)), std::move(input));
         if (auto limit_it = argument.FindMember("limit"); limit_it != argument.MemberEnd() && name == "$filter")

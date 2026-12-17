@@ -118,11 +118,12 @@ findField(const rapidjson::Value & value, const std::string & key, rapidjson::Do
   */
 ASTPtr makeMongoSortKey(ASTPtr key);
 
-/** What a Mongo sort compares before `makeMongoSortKey` of a `Dynamic` key: a tuple of the place
+/** What a Mongo sort compares before `makeMongoSortKey` of a `Dynamic` or `Variant` key: a tuple of the place
   * of the type of its value in the BSON order and of its number, if it holds one. A `Dynamic`
   * compares values of different types by the names of the types, so `Float64` `100` would come
   * before `Int64` `1`, while Mongo compares numbers by value and orders the types of the other
-  * values in a fixed way. For a key of any other type the prefix is a constant.
+  * values in a fixed way. A `Variant` compares values of different types by the order of the types
+  * in it. For a key of any other type the prefix is a constant.
   */
 ASTPtr makeMongoSortPrefix(const ASTPtr & key);
 

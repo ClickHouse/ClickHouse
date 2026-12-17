@@ -926,7 +926,8 @@ def test_insert_datetime(started_cluster):
 def test_insert_date_that_its_column_does_not_hold_is_an_error(started_cluster):
     """The `JSONEachRow` reader truncates a date to the precision of its column, so a date with
     milliseconds is rejected for a `DateTime` column - also as an element of an array, or of a
-    nested array - rather than stored changed."""
+    nested array - rather than stored changed. So is a date outside the range of a `DateTime`
+    column, which the reader would otherwise saturate to the epoch."""
     import datetime
 
     node = cluster.instances["node"]
@@ -945,6 +946,10 @@ def test_insert_date_that_its_column_does_not_hold_is_an_error(started_cluster):
         collection.insert_one({"id": 2, "y": [datetime.datetime(1970, 1, 1, 0, 0, 3, 10000)]})
     with pytest.raises(pymongo.errors.PyMongoError):
         collection.insert_one({"id": 4, "z": [[datetime.datetime(1970, 1, 1, 0, 0, 1, 501000)]]})
+    with pytest.raises(pymongo.errors.PyMongoError):
+        collection.insert_one({"id": 6, "x": datetime.datetime(1960, 1, 1)})
+    with pytest.raises(pymongo.errors.PyMongoError):
+        collection.insert_one({"id": 7, "y": [datetime.datetime(2200, 1, 1)]})
     collection.insert_one({"id": 3, "x": datetime.datetime(1970, 1, 1, 0, 0, 2), "y": [datetime.datetime(1970, 1, 1, 0, 0, 3)]})
     collection.insert_one({"id": 5, "z": [[datetime.datetime(1970, 1, 1, 0, 0, 1, 500000)]]})
     assert (

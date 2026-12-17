@@ -109,6 +109,8 @@ bool ParserMongoSelectQuery::parseImpl(ASTPtr & node)
     auto settings = make_intrusive<ASTSetQuery>();
     settings->is_standalone = false;
     settings->changes.emplace_back("prefer_column_name_to_alias", Field(UInt64(1)));
+    /// A sort on a `JSON`, `Dynamic` or `Variant` field is a sort on a suspicious type, as in an aggregation.
+    settings->changes.emplace_back("allow_suspicious_types_in_order_by", Field(UInt64(1)));
     select_query->setExpression(ASTSelectQuery::Expression::SETTINGS, std::move(settings));
 
     /// Traverse data tree for WHERE operator

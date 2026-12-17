@@ -543,10 +543,16 @@ ASTPtr makeMongoSortPrefix(const ASTPtr & key)
             makeASTFunction("toFloat64", makeASTFunction("toUnixTimestamp64Micro", cast_or_null("DateTime64(6, 'UTC')"))),
             make_intrusive<ASTLiteral>(Field(Float64(0)))),
         make_intrusive<ASTLiteral>(Field(Float64(0))));
-    /// The condition is a constant, so the prefix folds to a constant for any other type.
+    /// A `Variant` compares the values of its alternatives by the order of their types in it - `String`
+    /// before `UInt64` - so it is ordered as a `Dynamic` is. The condition is a constant, so the prefix
+    /// folds to a constant for any other type.
+    auto holds_several_types = makeASTFunction(
+        "or",
+        makeIsDynamicType(key),
+        makeASTFunction("startsWith", makeASTFunction("toTypeName", key->clone()), make_intrusive<ASTLiteral>(Field(String("Variant(")))));
     return makeASTFunction(
         "if",
-        makeIsDynamicType(key),
+        std::move(holds_several_types),
         makeASTFunction("tuple", std::move(rank), std::move(number)),
         makeASTFunction("tuple", make_intrusive<ASTLiteral>(Field(UInt64(0))), make_intrusive<ASTLiteral>(Field(Float64(0)))));
 }

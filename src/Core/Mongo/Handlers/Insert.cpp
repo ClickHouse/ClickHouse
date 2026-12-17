@@ -1187,6 +1187,9 @@ std::vector<Document> InsertHandler::handle(const std::vector<OpMessageSection> 
     /// `convertMongoExtendedJSONWrapper`), which only this reader understands. The basic one would
     /// reject it, and the text without the suffix would be read in the time zone of the column.
     insert_settings.setSetting("date_time_input_format", Field(String("best_effort")));
+    /// A date outside the range of its `DateTime` column - before 1970, say - would be saturated to
+    /// its bound and acknowledged as written; it is rejected instead.
+    insert_settings.setSetting("date_time_overflow_behavior", Field(String("throw")));
 
     /// The data is `JSONEachRow` whatever the profile says: its `input_format` or `format` would
     /// otherwise win over the `FORMAT` of the query, which `QueryExecutor::execute` prevents.
