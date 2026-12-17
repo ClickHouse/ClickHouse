@@ -53,9 +53,12 @@ SELECT 'distinct paths', distinctJSONPaths(j) FROM t_cc_subcolumn
 SELECT 'cached entries of t_cc_subcolumn', count() FROM system.columns_cache
     WHERE database = currentDatabase() AND table = 't_cc_subcolumn';
 
+-- `add_minmax_index_for_numeric_columns = 0`: an implicit minmax index on `id` would skip the
+-- granule before the first selected row, which the primary key alone keeps, and change the ranges below.
 CREATE TABLE t_cc_tail (id UInt64, v UInt64) ENGINE = MergeTree ORDER BY id
 SETTINGS index_granularity = 10, index_granularity_bytes = 10485760, min_bytes_for_wide_part = 1073741824,
-    min_rows_for_wide_part = 1073741824, ratio_of_defaults_for_sparse_serialization = 1.0;
+    min_rows_for_wide_part = 1073741824, ratio_of_defaults_for_sparse_serialization = 1.0,
+    add_minmax_index_for_numeric_columns = 0;
 
 INSERT INTO t_cc_tail SELECT number, number * 2 FROM numbers(100);
 
