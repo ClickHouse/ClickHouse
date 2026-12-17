@@ -2,6 +2,7 @@
 #include <Core/Block.h>
 
 #include <IO/WriteHelpers.h>
+#include <IO/WriteBufferFromString.h>
 #include <IO/VarInt.h>
 #include <Compression/CompressedWriteBuffer.h>
 #include <DataTypes/Serializations/SerializationInfo.h>
@@ -9,6 +10,7 @@
 #include <Formats/IndexForNativeFormat.h>
 #include <Formats/MarkInCompressedFile.h>
 #include <Formats/NativeWriter.h>
+#include <Formats/FormatSettings.h>
 
 #include <Common/typeid_cast.h>
 #include <Columns/ColumnSparse.h>
@@ -18,14 +20,31 @@
 #include <DataTypes/DataTypesBinaryEncoding.h>
 #include <Common/logger_useful.h>
 
+#include <algorithm>
+
 namespace DB
 {
 
 namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
+    extern const int NOT_IMPLEMENTED;
 }
 
+
+/// The newest revision check that writes through a type cache skip: those of `getSerializationAndColumn` and of the
+/// `DateTime` time zone. A new check there goes into this list.
+static constexpr UInt64 min_revision_with_type_cache = std::max<UInt64>({
+    DBMS_MIN_REVISION_WITH_TIME_ZONE_PARAMETER_IN_DATETIME_DATA_TYPE,
+    DBMS_MIN_REVISION_WITH_CUSTOM_SERIALIZATION,
+    DBMS_MIN_REVISION_WITH_SPARSE_SERIALIZATION,
+    DBMS_MIN_REVISION_WITH_REPLICATED_SERIALIZATION,
+    DBMS_MIN_REVISION_WITH_NULLABLE_SPARSE_SERIALIZATION});
+
+NativeWriter::NativeWriter(WriteBuffer & ostr_, UInt64 client_revision_, SharedHeader header_)
+    : NativeWriter(ostr_, client_revision_, std::move(header_), std::nullopt)
+{
+}
 
 NativeWriter::NativeWriter(
     WriteBuffer & ostr_,
@@ -34,15 +53,30 @@ NativeWriter::NativeWriter(
     std::optional<FormatSettings> format_settings_,
     bool remove_low_cardinality_,
     IndexForNativeFormat * index_,
-    size_t initial_size_of_file_)
+    size_t initial_size_of_file_,
+    NativeWriterTypeCache * type_cache_)
     : ostr(ostr_)
     , client_revision(client_revision_)
     , header(header_)
     , index(index_)
     , initial_size_of_file(initial_size_of_file_)
     , remove_low_cardinality(remove_low_cardinality_)
-    , format_settings(std::move(format_settings_))
+    , format_settings(format_settings_ ? std::make_shared<const FormatSettings>(std::move(*format_settings_)) : nullptr)
+    , type_cache(type_cache_)
 {
+    /// The map keeps what one revision writes. These settings change the type name or the serialization.
+    if (type_cache)
+    {
+        if (remove_low_cardinality || client_revision < min_revision_with_type_cache
+            || (format_settings && format_settings->native.encode_types_in_binary_format)
+            || (type_cache->revision != 0 && type_cache->revision != client_revision))
+            throw Exception(ErrorCodes::LOGICAL_ERROR,
+                "NativeWriter got a type cache with revision {} or with settings that change the types it writes (the map was made at "
+                "revision {})",
+                client_revision, type_cache->revision);
+        type_cache->revision = client_revision;
+    }
+
     if (index)
     {
         ostr_concrete = typeid_cast<CompressedWriteBuffer *>(&ostr);
@@ -61,7 +95,7 @@ void NativeWriter::flush()
     const ISerialization & serialization,
     const ColumnPtr & column,
     WriteBuffer & ostr,
-    const std::optional<FormatSettings> & format_settings,
+    const FormatSettings * format_settings,
     UInt64 offset,
     UInt64 limit,
     UInt64 client_revision)
@@ -77,7 +111,7 @@ void NativeWriter::flush()
     settings.position_independent_encoding = false;
     settings.low_cardinality_max_dictionary_size = 0;
     settings.native_format = true;
-    settings.format_settings = format_settings ? &*format_settings : nullptr;
+    settings.format_settings = format_settings;
     if (client_revision < DBMS_MIN_REVISION_WITH_V2_DYNAMIC_AND_JSON_SERIALIZATION)
     {
         settings.dynamic_serialization_version = MergeTreeDynamicSerializationVersion::V1;
@@ -110,15 +144,49 @@ std::tuple<SerializationPtr, SerializationInfoPtr, ColumnPtr> NativeWriter::getS
                 result_column = recursiveRemoveSparse(result_column);
         }
 
-        /// The size-stream String layout follows the peer revision and needs no per-column wire marker.
-        auto info = column.type->getSerializationInfo(
-            *result_column,
-            SerializationInfoSettings::enableAllSupportedSerializations(
-                client_revision >= DBMS_MIN_REVISION_WITH_STRING_WITH_SIZE_STREAM_SERIALIZATION));
+        auto info = column.type->getSerializationInfo(*result_column, getSerializationInfoSettings(client_revision));
         return {column.type->getSerialization(*info), info, result_column};
     }
 
-    return {column.type->getDefaultSerialization(), nullptr, recursiveRemoveSparse(column.column->convertToFullColumnIfReplicated())};
+    return {column.type->getDefaultSerialization(), nullptr, removeSpecialRepresentations(column.column)};
+}
+
+SerializationInfoSettings NativeWriter::getSerializationInfoSettings(UInt64 client_revision)
+{
+    /// The size-stream String layout follows the peer revision and needs no per-column wire marker.
+    return SerializationInfoSettings::enableAllSupportedSerializations(
+        client_revision >= DBMS_MIN_REVISION_WITH_STRING_WITH_SIZE_STREAM_SERIALIZATION);
+}
+
+NativeWriterTypeCache::Entry & NativeWriter::getCachedType(const DataTypePtr & type)
+{
+    if (auto it = type_cache->entries.find(type.get()); it != type_cache->entries.end())
+        return it->second;
+    NativeWriterTypeCache::Entry entry;
+    entry.source = type;
+    entry.type = type;
+    setAggregateFunctionStateVersions(entry.type, client_revision);
+    entry.name = entry.type->getName();
+    return type_cache->entries.emplace(type.get(), std::move(entry)).first->second;
+}
+
+SerializationPtr NativeWriter::getCachedSerialization(NativeWriterTypeCache::Entry & entry, const SerializationInfo & info)
+{
+    WriteBufferFromOwnString kinds;
+    info.serialializeKindStackBinary(kinds);
+    for (const auto & cached : entry.serializations)
+        if (cached.kinds == kinds.str())
+            return cached.serialization;
+    SerializationPtr serialization = entry.type->getSerialization(info);
+    if (entry.serializations.size() < NativeWriterTypeCache::max_serializations_per_type)
+        entry.serializations.push_back({.kinds = kinds.str(), .serialization = serialization});
+    return serialization;
+}
+
+void NativeWriter::setAggregateFunctionStateVersions(DataTypePtr & type, UInt64 client_revision)
+{
+    bool include_version = client_revision >= DBMS_MIN_REVISION_WITH_AGGREGATE_FUNCTIONS_VERSIONING;
+    setVersionToAggregateFunctions(type, /* if_empty= */ client_revision == 0, include_version ? std::optional<size_t>(client_revision) : std::nullopt);
 }
 
 size_t NativeWriter::write(const Block & block)
@@ -134,6 +202,16 @@ size_t NativeWriter::write(const Block & block)
     /// Dimensions
     size_t columns = block.columns();
     size_t rows = block.rows();
+
+    /// A block with no columns can still carry rows. A receiver below the revision rejects such a block,
+    /// and sending zero rows instead would lose them.
+    if (columns == 0 && rows > 0 && client_revision < DBMS_MIN_REVISION_WITH_COLUMN_LESS_BLOCK_ROW_COUNT)
+        throw Exception(
+            ErrorCodes::NOT_IMPLEMENTED,
+            "Cannot write {} rows that carry no columns at protocol revision {}: it requires revision {}",
+            rows,
+            client_revision,
+            DBMS_MIN_REVISION_WITH_COLUMN_LESS_BLOCK_ROW_COUNT);
 
     writeVarUInt(columns, ostr);
     writeVarUInt(rows, ostr);
@@ -191,13 +269,20 @@ size_t NativeWriter::write(const Block & block)
         /// nothing from a revision and trusts the type name in the stream, so a version pinned on a
         /// stored column (`pinCurrentStateVersionToAggregateFunctions`) has to survive, or the state
         /// would silently degrade to version 0 on every round trip through local persistence.
-        bool include_version = client_revision >= DBMS_MIN_REVISION_WITH_AGGREGATE_FUNCTIONS_VERSIONING;
-        setVersionToAggregateFunctions(column.type, /* if_empty= */ client_revision == 0, include_version ? std::optional<size_t>(client_revision) : std::nullopt);
+        NativeWriterTypeCache::Entry * cached_type = type_cache ? &getCachedType(column.type) : nullptr;
+        if (cached_type)
+            column.type = cached_type->type;
+        else
+            setAggregateFunctionStateVersions(column.type, client_revision);
 
         /// Type
         if (format_settings && format_settings->native.encode_types_in_binary_format)
         {
             encodeDataType(column.type, ostr);
+        }
+        else if (cached_type)
+        {
+            writeStringBinary(cached_type->name, ostr);
         }
         else
         {
@@ -216,7 +301,15 @@ size_t NativeWriter::write(const Block & block)
         SerializationPtr serialization;
         {
             SerializationInfoPtr info;
-            std::tie(serialization, info, column.column) = getSerializationAndColumn(client_revision, column);
+            if (cached_type)
+            {
+                info = column.type->getSerializationInfo(*column.column, getSerializationInfoSettings(client_revision));
+                serialization = getCachedSerialization(*cached_type, *info);
+            }
+            else
+            {
+                std::tie(serialization, info, column.column) = getSerializationAndColumn(client_revision, column);
+            }
             if (info)
             {
                 writeBinary(static_cast<UInt8>(info->hasCustomSerialization()), ostr);
@@ -227,7 +320,7 @@ size_t NativeWriter::write(const Block & block)
 
         /// Data
         if (rows)    /// Zero items of data is always represented as zero number of bytes.
-            writeData(*serialization, column.column, ostr, format_settings, 0, 0, client_revision);
+            writeData(*serialization, column.column, ostr, format_settings.get(), 0, 0, client_revision);
 
         if (index)
         {

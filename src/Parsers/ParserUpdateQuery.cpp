@@ -6,8 +6,7 @@
 #include <Parsers/ParserSetQuery.h>
 #include <Parsers/CommonParsers.h>
 #include <Parsers/ParserPartition.h>
-#include <Parsers/StatementFactory.h>
-#include <Parsers/registerStatements.h>
+#include <Common/MapWithMemoryTracking.h>
 
 namespace DB
 {
@@ -107,14 +106,11 @@ bool ParserUpdateQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
     return true;
 }
 
-}
-
-namespace DB
+MapWithMemoryTracking<String, Documentation> ParserUpdateQuery::getDocumentation() const
 {
+    MapWithMemoryTracking<String, Documentation> documentation;
 
-void registerStatementUpdate(StatementFactory & factory)
-{
-    factory.registerStatement("UPDATE",
+    documentation["UPDATE"] =
     {
         .description = R"DOCS_MD(
 import { BetaBadge } from "/snippets/components/BetaBadge/BetaBadge.jsx";
@@ -135,7 +131,7 @@ UPDATE [db.]table [ON CLUSTER cluster] SET column1 = expr1 [, ...] [IN PARTITION
 ```
 
 The `filter_expr` must be of type `UInt8`. This query updates values of the specified columns to the values of the corresponding expressions in rows for which the `filter_expr` takes a non-zero value.
-Values are cast to the column type using the `CAST` operator. Updating columns used in the calculation of the primary or partition keys is not supported.
+Values are cast to the column type using the `CAST` operator. Updating columns used in the calculation of the primary or partition keys, or in a `TTL` expression, is not supported.
 
 The `IN PARTITION` clause limits the update to the listed partitions. Without it, on tables of the `ReplicatedMergeTree` family, when the [optimize_mutations_with_partition_pruning](/reference/settings/session-settings/optimize) setting is enabled (the default), ClickHouse automatically detects partition key conditions in `filter_expr` and only updates the affected partitions. On non-replicated `MergeTree` tables, use an explicit `IN PARTITION` clause to limit an update to specific partitions.
 
@@ -243,7 +239,9 @@ The join mode is slower and requires more memory than the merge mode, but it is 
 UPDATE [db.]table [ON CLUSTER cluster] SET column1 = expr1 [, ...] [IN PARTITION partition_expr1 [, partition_expr2 ...]] WHERE filter_expr
 )",
         .related = {"ALTER TABLE ... UPDATE", "ALTER TABLE ... APPLY PATCHES", "DELETE", "INSERT INTO"},
-    });
+    };
+
+    return documentation;
 }
 
 }

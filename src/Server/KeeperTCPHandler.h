@@ -77,6 +77,8 @@ private:
     Poco::Timespan max_session_timeout;
     Poco::Timespan session_timeout;
     int64_t session_id{-1};
+    /// Session the client asked to continue in its handshake, 0 for a new session.
+    int64_t previous_session_id{0};
     Stopwatch session_stopwatch;
     SocketInterruptablePollWrapperPtr poll_wrapper;
     Poco::Timespan send_timeout;
@@ -84,9 +86,14 @@ private:
 
     ThreadSafeResponseQueuePtr responses;
 
+    /// Request that did not fit into the request queue of the dispatcher.
+    Coordination::ZooKeeperRequestPtr pending_request;
+    Stopwatch pending_request_stopwatch;
+
     Coordination::XID close_xid = Coordination::CLOSE_XID;
     bool use_xid_64 = false;
     bool expect_opentelemetry_tracing_context = false;
+    bool pipelined_requests = false;
 
     /// Streams for reading/writing from/to client connection socket.
     std::optional<ReadBufferFromPocoSocket> in;
@@ -100,18 +107,35 @@ private:
     void runImpl();
 
     WriteBuffer & getWriteBuffer();
+    /// Finishes the current compressed block (if the session is compressed), without flushing the socket.
+    /// A client polls the raw socket buffer, not the decompressed one, so a response that shares a block with the
+    /// previous responses would wait for the next packet. Each response must be its own block.
+    void endCompressedBlock();
     void flushWriteBuffer();
     void finalizeWriteBuffer();
     void cancelWriteBuffer() noexcept;
     ReadBuffer & getReadBuffer();
+    /// Whether the read buffers already hold the next request whole, without reading from the socket (for a compressed
+    /// session: a whole compressed block, see `isCompressedBlockReady`).
+    bool isNextRequestReady();
 
-    void sendHandshake(bool has_leader, bool & use_compression);
+    enum class HandshakeResult
+    {
+        Accepted,
+        Rejected,
+        SessionExpired,
+    };
+    void sendHandshake(HandshakeResult result, bool & use_compression);
     Poco::Timespan receiveHandshake(int32_t handshake_length, bool & use_compression);
 
     static bool isHandShake(int32_t handshake_length);
     bool tryExecuteFourLetterWordCmd(int32_t command, ReadBuffer & in);
 
     std::pair<Coordination::OpNum, Coordination::XID> receiveRequest();
+    void putRequest(const Coordination::ZooKeeperRequestPtr & request, bool is_retry);
+
+    /// Also switches the connection to pipelined requests, if no request is in flight.
+    void writeEnablePipelinedRequestsResponse(Coordination::XID xid);
 
     void packageSent();
     void packageReceived();

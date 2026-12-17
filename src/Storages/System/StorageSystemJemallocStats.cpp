@@ -17,7 +17,7 @@ ColumnsDescription StorageSystemJemallocStats::getColumnsDescription()
 {
     return ColumnsDescription
     {
-        {"stats", std::make_shared<DataTypeString>(), "JEMalloc statistics output from malloc_stats_print."},
+        {"stats", make_intrusive<DataTypeString>(), "JEMalloc statistics output from malloc_stats_print."},
     };
 }
 

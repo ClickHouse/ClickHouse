@@ -1,8 +1,13 @@
 #include <DataTypes/subcolumnResolution.h>
+#include <DataTypes/DataTypeVariant.h>
+#include <DataTypes/Serializations/ISerialization.h>
 #include <Common/Exception.h>
+#include <Common/typeid_cast.h>
 
+#include <algorithm>
 #include <optional>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace DB
@@ -26,6 +31,8 @@ struct Subcolumn
 {
     SubstreamPath path;
     String name;
+    /// Set for a name resolved from the type, whose data the path alone does not rebuild.
+    std::optional<SubstreamData> data;
 };
 
 SubstreamPath copyPathPrefix(const SubstreamPath & path, size_t prefix_len)
@@ -50,7 +57,11 @@ std::optional<size_t> findDeclaredParent(const SubstreamPath & path, size_t pref
 /// Visits every substream that is offered as a subcolumn, with the name it gets. Each one is a
 /// candidate: another substream may claim the same name.
 template <typename Visitor>
-void forEachSubcolumnCandidate(const SubstreamData & data, size_t initial_array_level, Visitor && visit, bool enumerate_dynamic_streams)
+void forEachSubcolumnCandidate(
+    const SubstreamData & data,
+    size_t initial_array_level,
+    Visitor && visit,
+    bool enumerate_dynamic_streams)
 {
     ISerialization::StreamCallback callback = [&](const auto & path)
     {
@@ -67,7 +78,6 @@ void forEachSubcolumnCandidate(const SubstreamData & data, size_t initial_array_
     settings.position_independent_encoding = false;
     settings.enumerate_dynamic_streams = enumerate_dynamic_streams;
     settings.enumerate_virtual_streams = true;
-    settings.array_level = initial_array_level;
     data.serialization->enumerateStreams(settings, callback, data);
 }
 
@@ -78,6 +88,16 @@ void forEachSubcolumnCandidate(const SubstreamData & data, size_t initial_array_
 /// path `a`, so it means the array sizes of `a`.
 bool isHiddenByDynamicSubcolumn(const SubstreamPath & path, size_t prefix_len, const String & name, const SubstreamData & data, size_t initial_array_level)
 {
+    /// The null map of a variant is not a substream of the variant, it follows the variants and belongs to the one of its name.
+    if (path[prefix_len - 1].type == ISerialization::Substream::VariantElementNullMap)
+    {
+        const auto * variant_type = prefix_len > 1 ? typeid_cast<const DataTypeVariant *>(path[prefix_len - 2].data.type.get()) : nullptr;
+        if (!variant_type)
+            return false;
+        auto discriminator = variant_type->tryGetVariantDiscriminator(path[prefix_len - 1].variant_element_name);
+        return discriminator && variant_type->getVariant(*discriminator)->canResolveDynamicSubcolumn("null");
+    }
+
     auto declared_parent = findDeclaredParent(path, prefix_len);
     const auto & parent_data = declared_parent ? path[*declared_parent].data : data;
     if (!parent_data.type)
@@ -97,8 +117,8 @@ std::unique_ptr<IDataType::SubcolumnInfo> makeSubcolumnInfo(
     const SubstreamPath & path, size_t prefix_len, const IDataType::SubcolumnInfo * dynamic_subcolumn)
 {
     auto result = std::make_unique<IDataType::SubcolumnInfo>();
-    /// The selected leaf is the end of the whole path: when the rest of the name was resolved dynamically
-    /// it lives in `dynamic_subcolumn`, while `path[prefix_len - 1]` is only the prefix the dynamic type matched.
+    /// The selected leaf ends the whole path: when the rest of the name was resolved from the data it
+    /// lives in `dynamic_subcolumn`, while `path[prefix_len - 1]` is only the prefix that matched.
     const ISerialization::Substream * selected_terminal
         = dynamic_subcolumn && !dynamic_subcolumn->substreams_path.empty() ? &dynamic_subcolumn->substreams_path.back() : nullptr;
     result->data = ISerialization::createFromPath(path, prefix_len, selected_terminal);
@@ -110,58 +130,67 @@ std::unique_ptr<IDataType::SubcolumnInfo> makeSubcolumnInfo(
     return result;
 }
 
-/// Resolves the requested name as a dynamic subcolumn of the last substream in dynamic_parent_path.
+/// Completes a dynamic subcolumn of the last substream in dynamic_parent_path to a subcolumn of the whole type.
 /// That substream's creator wraps the result.
-std::unique_ptr<IDataType::SubcolumnInfo> resolveDynamicSubcolumn(
-    const SubstreamPath & dynamic_parent_path, std::string_view dynamic_subcolumn_name, size_t initial_array_level)
+std::unique_ptr<IDataType::SubcolumnInfo> wrapDynamicSubcolumn(
+    const SubstreamPath & dynamic_parent_path, std::unique_ptr<IDataType::SubcolumnInfo> dynamic_subcolumn)
 {
-    size_t parent = dynamic_parent_path.size() - 1;
-    auto dynamic_subcolumn = dynamic_parent_path[parent].data.type->getDynamicSubcolumnInfo(
-        dynamic_subcolumn_name,
-        dynamic_parent_path[parent].data,
-        initial_array_level + ISerialization::getArrayLevel(dynamic_parent_path, dynamic_parent_path.size()),
-        /*throw_if_null=*/ false);
-
     if (!dynamic_subcolumn)
         return nullptr;
 
+    size_t parent = dynamic_parent_path.size() - 1;
     auto resolved_path = dynamic_parent_path;
     if (auto creator = resolved_path[parent].creator)
     {
-        /// Offer the creator the leaf that was really selected, which lives at the end
-        /// of the dynamically resolved path, not at the end of `dynamic_parent_path`.
+        /// Offer the creator the leaf that was really selected, which ends the resolved path rather
+        /// than this one.
         if (!dynamic_subcolumn->substreams_path.empty())
         {
             if (auto specialized = creator->specializeForSelectedSubcolumn(dynamic_subcolumn->substreams_path.back()))
                 creator = std::move(specialized);
         }
 
-        /// Build the serialization before the type is wrapped, so that a creator
-        /// inspecting its prev_type argument sees the type the serialization
-        /// actually serializes. Same order as in ISerialization::createFromPath.
+        /// Build the serialization and the column before the type is wrapped, so that a creator inspecting
+        /// its prev_type argument sees the type the serialization actually serializes. Same order as in
+        /// ISerialization::createFromPath.
         dynamic_subcolumn->data.serialization = creator->create(dynamic_subcolumn->data.serialization, dynamic_subcolumn->data.type);
+        dynamic_subcolumn->data.column = creator->create(dynamic_subcolumn->data.column, dynamic_subcolumn->data.type);
         dynamic_subcolumn->data.type = creator->create(dynamic_subcolumn->data.type);
-        dynamic_subcolumn->data.column = creator->create(dynamic_subcolumn->data.column);
     }
 
     resolved_path[parent].data = dynamic_subcolumn->data;
     return makeSubcolumnInfo(resolved_path, resolved_path.size(), dynamic_subcolumn.get());
 }
 
+/// Resolves the name as a dynamic subcolumn of the last substream in dynamic_parent_path.
+std::unique_ptr<IDataType::SubcolumnInfo> resolveDynamicSubcolumn(
+    const SubstreamPath & dynamic_parent_path, std::string_view dynamic_subcolumn_name, size_t initial_array_level)
+{
+    const auto & parent_data = dynamic_parent_path.back().data;
+    size_t array_level = initial_array_level + ISerialization::getArrayLevel(dynamic_parent_path, dynamic_parent_path.size());
+    return wrapDynamicSubcolumn(
+        dynamic_parent_path, parent_data.type->getDynamicSubcolumnInfo(dynamic_subcolumn_name, parent_data, array_level, /*throw_if_null=*/ false));
 }
 
-void forEachSubcolumn(const SubstreamData & data, const IDataType::SubcolumnCallback & callback)
+/// Resolves the name as a subcolumn the type of the last substream in dynamic_parent_path knows.
+std::unique_ptr<IDataType::SubcolumnInfo> resolveKnownDynamicSubcolumn(
+    const SubstreamPath & dynamic_parent_path, std::string_view dynamic_subcolumn_name, size_t initial_array_level)
+{
+    const auto & parent_data = dynamic_parent_path.back().data;
+    size_t array_level = initial_array_level + ISerialization::getArrayLevel(dynamic_parent_path, dynamic_parent_path.size());
+    return wrapDynamicSubcolumn(
+        dynamic_parent_path, parent_data.type->getKnownDynamicSubcolumnInfo(dynamic_subcolumn_name, parent_data, array_level));
+}
+
+/// One entry per name: a declared name replaces one already found, so nothing can be emitted before
+/// the walk ends.
+std::vector<Subcolumn> collectSubcolumns(const SubstreamData & data, size_t initial_array_level)
 {
     std::vector<Subcolumn> subcolumns;
     std::unordered_map<String, size_t> position_by_name;
 
-    auto collect = [&](const SubstreamPath & path, size_t prefix_len, String name)
+    auto add = [&](Subcolumn subcolumn)
     {
-        bool is_declared = ISerialization::isDeclaredSubstream(path, prefix_len);
-        if (!is_declared && isHiddenByDynamicSubcolumn(path, prefix_len, name, data, 0))
-            return;
-
-        Subcolumn subcolumn{copyPathPrefix(path, prefix_len), std::move(name)};
         auto [it, inserted] = position_by_name.emplace(subcolumn.name, subcolumns.size());
 
         if (inserted)
@@ -172,66 +201,153 @@ void forEachSubcolumn(const SubstreamData & data, const IDataType::SubcolumnCall
 
         /// A declared name takes the place of a generated one. Two declared names keep the first.
         auto & existing = subcolumns[it->second];
-        if (is_declared && !ISerialization::isDeclaredSubstream(existing.path, existing.path.size()))
+        if (ISerialization::isDeclaredSubstream(subcolumn.path, subcolumn.path.size())
+            && !ISerialization::isDeclaredSubstream(existing.path, existing.path.size()))
             existing = std::move(subcolumn);
     };
 
-    forEachSubcolumnCandidate(data, 0, collect, /*enumerate_dynamic_streams=*/ true);
-
-    for (const auto & subcolumn : subcolumns)
-        callback(subcolumn.path, subcolumn.name, ISerialization::createFromPath(subcolumn.path, subcolumn.path.size()));
-}
-
-std::unique_ptr<IDataType::SubcolumnInfo> findSubcolumn(
-    std::string_view subcolumn_name, const SubstreamData & data, size_t initial_array_level, bool throw_if_null)
-{
-    std::optional<SubstreamPath> found_path;
-    /// A substream that owns a prefix of the requested name and whose type can resolve the rest as a
-    /// dynamic subcolumn, e.g. `a` of JSON(`a` JSON) for a.some.path.
-    std::optional<SubstreamPath> dynamic_parent_path;
-    std::string_view dynamic_subcolumn_name;
-
-    auto collect = [&](const SubstreamPath & path, size_t prefix_len, const String & name)
+    auto collect = [&](const SubstreamPath & path, size_t prefix_len, String name)
     {
-        /// A declared name is the answer, nothing can replace it.
-        if (found_path && ISerialization::isDeclaredSubstream(*found_path, found_path->size()))
+        bool is_declared = ISerialization::isDeclaredSubstream(path, prefix_len);
+        if (!is_declared && isHiddenByDynamicSubcolumn(path, prefix_len, name, data, initial_array_level))
             return;
 
-        if (name == subcolumn_name)
-        {
-            /// A generated name loses to the one already found and to a dynamic subcolumn of that name.
-            if (!ISerialization::isDeclaredSubstream(path, prefix_len) && (found_path || isHiddenByDynamicSubcolumn(path, prefix_len, name, data, initial_array_level)))
-                return;
+        auto prefix = copyPathPrefix(path, prefix_len);
+        add({prefix, name, {}});
 
-            found_path = copyPathPrefix(path, prefix_len);
-        }
-        /// On a prefix match the rest of the name may be a dynamic subcolumn of this substream.
-        else if (!dynamic_parent_path && subcolumn_name.starts_with(name + ".") && path[prefix_len - 1].data.type)
+        /// The names this element's type declares but resolves from the data, which no substream carries:
+        /// the typed paths of a JSON and the names under them. Declared, so they outrank a generated name.
+        /// They follow the element, since a listing is read in the order the names are offered in.
+        if (const auto & element_data = path[prefix_len - 1].data; element_data.type)
         {
-            auto name_in_parent = subcolumn_name.substr(name.size() + 1);
-            if (path[prefix_len - 1].data.type->canResolveDynamicSubcolumn(name_in_parent))
+            element_data.type->forEachKnownDynamicSubcolumnName([&](const String & known_name)
             {
-                dynamic_parent_path = copyPathPrefix(path, prefix_len);
-                dynamic_subcolumn_name = name_in_parent;
-            }
+                if (auto resolved = resolveKnownDynamicSubcolumn(prefix, known_name, initial_array_level))
+                    add({resolved->substreams_path, name + "." + known_name, resolved->data});
+            }, initial_array_level + ISerialization::getArrayLevel(path, prefix_len));
         }
     };
 
     forEachSubcolumnCandidate(data, initial_array_level, collect, /*enumerate_dynamic_streams=*/ false);
 
-    if (found_path)
-        return makeSubcolumnInfo(*found_path, found_path->size(), nullptr);
-
-    if (dynamic_parent_path)
+    /// The same for the type itself, which has no substream to hang the names off.
+    if (data.type)
     {
-        if (auto res = resolveDynamicSubcolumn(*dynamic_parent_path, dynamic_subcolumn_name, initial_array_level))
-            return res;
+        data.type->forEachKnownDynamicSubcolumnName([&](const String & known_name)
+        {
+            if (auto info = data.type->getKnownDynamicSubcolumnInfo(known_name, data, initial_array_level))
+                add({info->substreams_path, known_name, info->data});
+        }, initial_array_level);
     }
 
-    if (data.type->canResolveDynamicSubcolumn(subcolumn_name))
+    return subcolumns;
+}
+
+}
+
+void forEachSubcolumn(const SubstreamData & data, const SubcolumnPathCallback & callback, size_t initial_array_level)
+{
+    for (const auto & subcolumn : collectSubcolumns(data, initial_array_level))
+        callback(subcolumn.path, subcolumn.name);
+}
+
+void forEachSubcolumn(const SubstreamData & data, const IDataType::SubcolumnCallback & callback, size_t initial_array_level)
+{
+    for (const auto & subcolumn : collectSubcolumns(data, initial_array_level))
+        callback(
+            subcolumn.path,
+            subcolumn.name,
+            subcolumn.data ? *subcolumn.data : ISerialization::createFromPath(subcolumn.path, subcolumn.path.size()));
+}
+
+std::unique_ptr<IDataType::SubcolumnInfo> findSubcolumn(
+    std::string_view subcolumn_name, const SubstreamData & data, size_t initial_array_level, bool throw_if_null, bool allow_dynamic_subcolumns)
+{
+    /// The subcolumns the type knows are candidates in the order the listing offers them, and the listing's rule
+    /// picks one: a declared subcolumn takes the place of a generated one, and of two declared ones the first is kept.
+    std::unique_ptr<IDataType::SubcolumnInfo> found;
+    auto is_declared = [](const IDataType::SubcolumnInfo & info)
     {
-        if (auto res = data.type->getDynamicSubcolumnInfo(subcolumn_name, data, initial_array_level, throw_if_null))
-            return res;
+        return ISerialization::isDeclaredSubstream(info.substreams_path, info.substreams_path.size());
+    };
+    auto take = [&](std::unique_ptr<IDataType::SubcolumnInfo> candidate)
+    {
+        if (!found || (is_declared(*candidate) && !is_declared(*found)))
+            found = std::move(candidate);
+    };
+
+    /// Substreams owning a prefix of the requested name whose type may resolve the rest as a dynamic
+    /// subcolumn, e.g. `a` of JSON(`a` JSON) for a.some.path. The predicate is coarse - for `Dynamic` it
+    /// only checks the leading type name - so a prefix may qualify yet fail to resolve, and the rest it
+    /// leaves is kept to retry a shorter one.
+    std::vector<std::pair<SubstreamPath, std::string_view>> dynamic_parents;
+
+    auto collect = [&](const SubstreamPath & path, size_t prefix_len, const String & name)
+    {
+        if (found && is_declared(*found))
+            return;
+
+        if (name == subcolumn_name)
+        {
+            /// A generated name loses to the one already found and to a dynamic subcolumn of that name.
+            if (!ISerialization::isDeclaredSubstream(path, prefix_len) && (found || isHiddenByDynamicSubcolumn(path, prefix_len, name, data, initial_array_level)))
+                return;
+
+            take(makeSubcolumnInfo(path, prefix_len, nullptr));
+        }
+        else if (subcolumn_name.starts_with(name + ".") && path[prefix_len - 1].data.type)
+        {
+            const auto & element_type = path[prefix_len - 1].data.type;
+            auto prefix = copyPathPrefix(path, prefix_len);
+            auto name_in_parent = subcolumn_name.substr(name.size() + 1);
+
+            /// A subcolumn the element's type knows is a candidate here, at the element, as in the listing.
+            if (element_type->hasDynamicSubcolumnsData())
+            {
+                if (auto known = resolveKnownDynamicSubcolumn(prefix, name_in_parent, initial_array_level))
+                {
+                    take(std::move(known));
+                    return;
+                }
+            }
+
+            if (allow_dynamic_subcolumns && element_type->canResolveDynamicSubcolumn(name_in_parent))
+                dynamic_parents.emplace_back(std::move(prefix), name_in_parent);
+        }
+    };
+
+    forEachSubcolumnCandidate(data, initial_array_level, collect, /*enumerate_dynamic_streams=*/ false);
+
+    /// The subcolumns the type itself knows, which the listing offers after the walk.
+    if ((!found || !is_declared(*found)) && data.type->hasDynamicSubcolumnsData())
+    {
+        if (auto known = data.type->getKnownDynamicSubcolumnInfo(subcolumn_name, data, initial_array_level))
+            take(std::move(known));
+    }
+
+    if (found)
+        return found;
+
+    if (allow_dynamic_subcolumns)
+    {
+        /// The most specific prefix leaves the shortest rest; of several, the one that actually resolves
+        /// wins: for `a.b.some.path` of Tuple(`a` JSON, `a.b` JSON) the declared `a.b` answers, not `a`.
+        std::stable_sort(
+            dynamic_parents.begin(),
+            dynamic_parents.end(),
+            [](const auto & lhs, const auto & rhs) { return lhs.second.size() < rhs.second.size(); });
+
+        for (const auto & [parent_path, name_in_parent] : dynamic_parents)
+        {
+            if (auto res = resolveDynamicSubcolumn(parent_path, name_in_parent, initial_array_level))
+                return res;
+        }
+
+        if (data.type->canResolveDynamicSubcolumn(subcolumn_name))
+        {
+            if (auto res = data.type->getDynamicSubcolumnInfo(subcolumn_name, data, initial_array_level, throw_if_null))
+                return res;
+        }
     }
 
     if (throw_if_null)
