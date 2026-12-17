@@ -808,8 +808,7 @@ IMergeTreeReader::ColumnAndSerializationInPart IMergeTreeReader::getColumnAndSer
         DataTypePtr type_in_part = required_column.getTypeInStorage();
         DataTypePtr requested_type_in_part = required_column.type;
 
-        /// A leaf renamed by a pending mutation that the part does not store is read as the only leaf of `n` under its old
-        /// name, so that the sizes it shares with the other leaves of `n` are read once.
+        /// A missing leaf renamed by a pending mutation stays a subcolumn of `n` under its part name: shared sizes are read once.
         if (requested_as_nested && nested_leaf_in_part && name_pair.second != required_column.getSubcolumnName())
         {
             const auto & subcolumn_name = required_column.getSubcolumnName();
