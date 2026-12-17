@@ -541,11 +541,12 @@ bool StorageAlias::optimize(
 StoragePtr StorageAlias::getTargetTableForPartitionCommands(const PartitionCommands & commands, const ContextPtr & local_context) const
 {
     /// `InterpreterAlterQuery` checks the commands' grants on the alias. On the target, `ALTER` covers them, except
-    /// `INSERT` for the commands that add parts.
+    /// `INSERT` for the commands that add or fetch parts.
     auto target_storage = getTargetTable(TargetAccess{local_context, AccessType::ALTER});
     const bool adds_parts = std::ranges::any_of(commands, [](const PartitionCommand & command)
     {
-        return command.type == PartitionCommand::ATTACH_PARTITION || command.type == PartitionCommand::REPLACE_PARTITION;
+        return command.type == PartitionCommand::ATTACH_PARTITION || command.type == PartitionCommand::REPLACE_PARTITION
+            || command.type == PartitionCommand::FETCH_PARTITION;
     });
     if (adds_parts)
         local_context->checkAccess(AccessType::INSERT, target_database, target_table);
