@@ -1,6 +1,7 @@
 #include <Interpreters/qualifyJoinGetTableNames.h>
 
 #include <Core/QualifiedTableName.h>
+#include <Interpreters/RequiredSourceColumnsVisitor.h>
 #include <Interpreters/misc.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
@@ -41,7 +42,8 @@ void qualifyJoinGetTableNames(
 {
     if (ast.as<ASTSelectQuery>())
     {
-        std::unordered_set<String> aliases;
+        /// The aliases of an enclosing query stay visible, `enable_global_with_statement` passes its `WITH` down.
+        auto aliases = scope_aliases;
         collectScopeAliases(ast, aliases);
         for (const auto & child : ast.children)
             if (child)
@@ -49,9 +51,23 @@ void qualifyJoinGetTableNames(
         return;
     }
 
+    if (const auto * lambda = ast.as<ASTFunction>(); lambda && lambda->name == "lambda")
+    {
+        /// A parameter of a lambda hides a table name in its body, as an alias does.
+        auto names = scope_aliases;
+        names.insert_range(RequiredSourceColumnsMatcher::extractNamesFromLambda(*lambda));
+        qualifyJoinGetTableNames(*lambda->arguments->children[1], database, names, refuse_expressions, where);
+        return;
+    }
+
     if (auto * function = ast.as<ASTFunction>(); function && function->arguments && functionIsJoinGet(function->name)
         && !function->arguments->children.empty())
     {
+        /// A lambda alias of that name hides the function.
+        if (scope_aliases.contains(function->name))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "The function {} in {} has the name of an alias, rename the alias", function->name, where);
+
         auto & table_argument = function->arguments->children[0];
         auto throw_not_a_table_name = [&]
         {
@@ -62,7 +78,7 @@ void qualifyJoinGetTableNames(
         auto throw_alias = [&](const String & alias)
         {
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                "The table argument of {} in {} cannot be the alias `{}`, write the table name instead",
+                "The table argument of {} in {} cannot be the alias or lambda parameter `{}`, write the table name instead",
                 function->name, where, alias);
         };
 
@@ -76,6 +92,11 @@ void qualifyJoinGetTableNames(
                 /// current database of the evaluation, which is not known here.
                 if (scope_aliases.contains(identifier->name()))
                     throw_alias(identifier->name());
+                /// The qualified name would be read as an element of an alias named like the database.
+                if (scope_aliases.contains(database))
+                    throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                        "The table argument of {} in {} cannot be qualified with the current database `{}`, an alias or lambda parameter "
+                        "of that name hides it, rename it", function->name, where, database);
                 table_argument = make_intrusive<ASTIdentifier>(std::vector<String>{database, identifier->name()});
             }
             else if (refuse_expressions && identifier->isParam())
