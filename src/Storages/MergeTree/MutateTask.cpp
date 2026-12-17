@@ -5558,10 +5558,14 @@ bool MutateTask::prepare()
         /// timestamps by the proven constant. That is only sound when those timestamps were computed under
         /// the same column semantics: a part can legitimately lag metadata-only alters (its
         /// `metadata_version` is older than the table's), so with any outstanding on-the-fly conversion -
-        /// a rename, an on-the-fly mutation, or a patch part - the data the TTL reads is not what is
-        /// physically stored, and the fast path must not be attempted.
+        /// a rename, an on-the-fly mutation, a patch part, or a pending `DROP COLUMN` - the data the TTL
+        /// reads is not what is physically stored, and the fast path must not be attempted. A pending drop
+        /// is not covered by `hasMutations` or `getRenameMap`: the reader ignores the values stored under
+        /// the dropped name and fills a column added again under that name from its DEFAULT, while the
+        /// checks below still see the old physical column. `getValueUpdatedColumns` includes such names.
         const bool part_lags_conversions = !alter_conversions->getRenameMap().empty()
-            || alter_conversions->hasMutations() || alter_conversions->hasPatches();
+            || alter_conversions->hasMutations() || alter_conversions->hasPatches()
+            || !alter_conversions->getValueUpdatedColumns().empty();
 
         /// The unconditional rows TTL (`TTL <expr>`) must also be the one and only TTL of the table right
         /// now. The shift only ever touches the part's rows-TTL info, while `MATERIALIZE TTL` is expected
