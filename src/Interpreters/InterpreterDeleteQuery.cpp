@@ -113,7 +113,7 @@ BlockIO InterpreterDeleteQuery::execute()
     if (delete_query.cluster.empty())
         checkNoRowPolicyForSetOperands(query_ptr, table_id.database_name, getContext());
 
-    DatabasePtr database = DatabaseCatalog::instance().getDatabase(table_id.database_name);
+    DatabasePtr database = DatabaseCatalog::instance().getDatabaseOfTable(table_id);
     if (database->shouldReplicateQuery(getContext(), query_ptr))
     {
         /// TODO(unique-key): support DELETE in a Replicated database.

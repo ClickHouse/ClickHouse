@@ -18,15 +18,18 @@ mutations	0
 0
 0
 0
+0
 The owner works with its temporary tables
 tmp_memory	
 tmp_merge_tree	
+tmp_memory	
 10	5	0
 CREATE TEMPORARY TABLE tmp_memory
 (
     `x` UInt64,
     `s` String,
-    `y` UInt8
+    `y` UInt8,
+    CONSTRAINT x_is_positive CHECK x > 0
 )
 ENGINE = Memory
 k	UInt64

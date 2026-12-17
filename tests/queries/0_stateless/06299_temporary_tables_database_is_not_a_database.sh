@@ -24,7 +24,7 @@ function other()
         | sed -E 's/^Code: [0-9]+\..*\(([A-Z_]+)\) \(version [^)]*\)$/\1/'
 }
 
-owner "CREATE TEMPORARY TABLE tmp_memory (x UInt64, s String) ENGINE = Memory"
+owner "CREATE TEMPORARY TABLE tmp_memory (x UInt64, s String, CONSTRAINT x_is_positive CHECK x > 0) ENGINE = Memory"
 owner "CREATE TEMPORARY TABLE tmp_merge_tree (k UInt64, v String) ENGINE = MergeTree ORDER BY k"
 owner "INSERT INTO tmp_memory VALUES (1, 'a'), (2, 'b')" "&async_insert=0"
 owner "INSERT INTO tmp_merge_tree SELECT number, toString(number) FROM numbers(10)"
@@ -51,6 +51,7 @@ do
     other "SELECT '${table}', count() FROM system.${table} WHERE table = '${internal_table}'"
 done
 other "SELECT count() FROM system.tables WHERE uuid = '${uuid}'"
+other "SELECT count() FROM system.constraints WHERE name = 'x_is_positive'"
 # A hint for a table name that does not exist is taken from the tables of all databases:
 # the full error message must not name the temporary table, also for a name that is close to its internal name.
 ${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}" --data-binary "SELECT * FROM \`${internal_table}\`" | grep -c -F '_temporary_and_external_tables'
@@ -58,6 +59,7 @@ ${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}" --data-binary "SELECT * FROM \`${inte
 
 echo "The owner works with its temporary tables"
 owner "SELECT name, database FROM system.tables WHERE is_temporary ORDER BY name"
+owner "SELECT table, database FROM system.constraints WHERE name = 'x_is_positive'"
 owner "ALTER TABLE tmp_memory ADD COLUMN y UInt8"
 owner "ALTER TABLE tmp_merge_tree ADD COLUMN z UInt8"
 owner "OPTIMIZE TABLE tmp_merge_tree FINAL"
