@@ -28,6 +28,7 @@
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <AggregateFunctions/TimeSeries/AggregateFunctionTimeSeriesResultWriter.h>
 #include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesSamples.h>
+#include <Common/CurrentThread.h>
 #include <Common/HashTable/HashMap.h>
 #include <Common/TargetSpecific.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -112,6 +113,8 @@ public:
     {
         /// Maps bucket index to the set of all timestamps and values
         TimeSeriesBucketsMap<Bucket> buckets;
+
+        Bucket & storageForBucket(size_t index) { return buckets[index]; }
     };
 
     struct RawSamplesState
@@ -150,6 +153,7 @@ public:
         , grid_size(gridSize(grid_start_, grid_end_, grid_step))
         , grid_start(grid_start_)
         , grid_end(alignedGridEnd(grid_start_, grid_size, grid_step))
+        , column_timestamp_scale(column_timestamp_scale_)
         , column_ticks_per_second(DecimalUtils::scaleMultiplier<Int64>(column_timestamp_scale_))
         , grid_ticks_per_second(DecimalUtils::scaleMultiplier<Int64>(grid_scale_))
         , column_to_grid_multiplier(columnToGridMultiplier(column_timestamp_scale_, grid_scale_))
@@ -474,6 +478,65 @@ public:
     }
 
 protected:
+    /// The spans in a `Bucket` borrow the sorted chunks. Consume them before modifying the samples.
+    template <typename Visitor>
+    void forEachSampleBucket(std::span<const typename Samples::ChunkPtr> sorted_chunks, Visitor && visit) const requires raw_samples
+    {
+        typename Samples::BucketSplitter splitter{sorted_chunks};
+        while (!splitter.isFinished())
+        {
+            const SampleClass sample_class = classifySample(splitter.getNextTimestamp());
+            const Bucket bucket = splitter.nextBucket(static_cast<Int64>(sample_class.time_range.end_time));
+            if (sample_class.bucket_index != NO_BUCKET)
+                visit(sample_class.bucket_index, bucket);
+        }
+    }
+
+    /// Both the sorted raw chunks and the ordered executor's compact summaries arrive in bucket order.
+    template <bool streaming = false, typename Aggregator, typename ForEachBucket>
+    void writeOrderedBuckets(
+        Aggregator & aggregator, ConstAggregateDataPtr place, ResultWriter & writer, ForEachBucket && for_each_bucket) const requires raw_samples
+    {
+        size_t grid_index = 0;
+        size_t window_end = buckets_per_first_window;
+
+        /// A long first window can contain many buckets, and a long empty grid can contain none.
+        size_t work = 0;
+        auto check_cancelled = [&]
+        {
+            if constexpr (streaming)
+            {
+                if (++work % 4096 == 0)
+                    CurrentThread::checkIfNotCancelled();
+            }
+        };
+
+        /// Drop buckets leaving the window before adding any that enter it. Otherwise `unmerge`
+        /// might not be able to undo exactly the merge of buckets that never shared a window.
+        auto store_result_and_move_to_next_grid_point = [&]
+        {
+            chassert(grid_index < grid_size);
+            writer.store(grid_index, derived().getGridPointResult(aggregator, place, grid_index));
+            ++grid_index;
+            check_cancelled();
+            if (grid_index < grid_size)
+                removeOutOfWindow(aggregator, grid_index);
+        };
+
+        for_each_bucket([&](size_t bucket_index, const auto & bucket)
+        {
+            while (bucket_index >= window_end)
+            {
+                store_result_and_move_to_next_grid_point();
+                window_end += buckets_per_step;
+            }
+            aggregator.add(bucket, bucketEnd(bucket_index));
+            check_cancelled();
+        });
+        while (grid_index < grid_size)
+            store_result_and_move_to_next_grid_point();
+    }
+
     /// Constructs the result array for one grid (one aggregate state). For each grid point the window's value is
     /// computed by a per-function sliding `Aggregator` (built by `createAggregator` in the derived class): as the
     /// grid advances, buckets leaving the window are dropped by `removeBefore`, then buckets entering it are fed to
@@ -493,50 +556,10 @@ protected:
             /// range of them is fed to the aggregator.
             const auto sorted_chunks = data(place)->samples.getSortedChunks();
             auto aggregator = derived().createAggregator(getStackSizeForTwoStacksForRawSamples(sorted_chunks));
-
-            /// The grid point whose window takes the buckets now.
-            size_t grid_index = 0;
-
-            /// The first bucket which is after the window of the grid point `grid_index`: the window of grid point #0 ends at
-            /// `buckets_per_first_window`, and every next window ends `buckets_per_step` buckets later.
-            size_t window_end = buckets_per_first_window;
-
-            /// Stores the result of the grid point `grid_index` and moves to the next grid point. The buckets that left the window of
-            /// the next grid point are dropped right after the result is stored, before any bucket enters that window, as in the bucket
-            /// map path: a bucket that left a window is never merged with one that entered it, which `unmerge` could not undo exactly.
-            auto store_result_and_move_to_next_grid_point = [&]
+            writeOrderedBuckets(aggregator, place, writer, [&](auto && visit)
             {
-                chassert(grid_index < grid_size);
-                writer.store(grid_index, derived().getGridPointResult(aggregator, place, grid_index));
-                ++grid_index;
-                if (grid_index < grid_size)
-                    removeOutOfWindow(aggregator, grid_index);
-            };
-
-            /// The samples come in runs, one bucket's samples or one range of rejected timestamps (`NO_BUCKET`) in a row:
-            /// the first sample of a run is classified, and the run goes on to the end of its time range.
-            typename Samples::BucketSplitter splitter{sorted_chunks};
-            while (!splitter.isFinished())
-            {
-                const SampleClass sample_class = classifySample(splitter.getNextTimestamp());
-                const size_t bucket_index = sample_class.bucket_index;
-                const Bucket bucket = splitter.nextBucket(static_cast<Int64>(sample_class.time_range.end_time));
-
-                if (bucket_index != NO_BUCKET)
-                {
-                    /// While the bucket is after the window of the current grid point, the aggregator already holds every sample
-                    /// that grid point can see: its result is stored first, and the bucket is added after.
-                    /// The buckets come in ascending order, so the bucket is only compared with the end of the current window.
-                    while (bucket_index >= window_end)
-                    {
-                        store_result_and_move_to_next_grid_point();
-                        window_end += buckets_per_step;
-                    }
-                    aggregator.add(bucket, bucketEnd(bucket_index));
-                }
-            }
-            while (grid_index < grid_size)
-                store_result_and_move_to_next_grid_point();
+                forEachSampleBucket(sorted_chunks, visit);
+            });
         }
         else
         {
@@ -588,6 +611,24 @@ protected:
         }
     }
 
+    template <typename BucketStore>
+    void addSamplesToBuckets(
+        BucketStore & state,
+        const TimestampType * __restrict timestamps,
+        const ValueType * __restrict values,
+        size_t row_begin,
+        size_t row_end) const
+    {
+#if USE_X86_64_MULTITARGET_CODE
+        if (isArchSupported(TargetArch::x86_64_v4))
+        {
+            addSamplesToBucketsImpl_x86_64_v4(&state, timestamps, values, row_begin, row_end);
+            return;
+        }
+#endif
+        addSamplesToBucketsImpl(&state, timestamps, values, row_begin, row_end);
+    }
+
     /// Closed range `[start_time, end_time]` of timestamps with the scale of the input columns.
     struct BucketTimeRange
     {
@@ -613,6 +654,7 @@ protected:
     const size_t grid_size{};                        /// Number of grid points: (end - start) / step + 1
     const GridScaleTimestampType grid_start{};       /// First timestamp in the grid
     const GridScaleTimestampType grid_end{};         /// Last timestamp in the grid. NOTE: It is aligned down by step relative to grid_start
+    const UInt32 column_timestamp_scale{};           /// Scale of timestamps in the input columns (0 for UInt32/DateTime).
     const Int64 column_ticks_per_second{};           /// 10^column_timestamp_scale: converts a difference of two timestamps of the input columns to seconds.
     const Int64 grid_ticks_per_second{};             /// 10^grid_scale: converts intervals of the grid to seconds, e.g. to calculate rate per second
                                                      /// (it is 1000 for milliseconds or 1e6 for microseconds)
@@ -1369,29 +1411,32 @@ private:
     }
 
     MULTITARGET_FUNCTION_X86_V4(
-    MULTITARGET_FUNCTION_HEADER(void NO_INLINE),
+    MULTITARGET_FUNCTION_HEADER(template <typename BucketStore> void NO_INLINE),
     addSamplesToBucketsImpl,
-    MULTITARGET_FUNCTION_BODY((State * __restrict state,
+    MULTITARGET_FUNCTION_BODY((BucketStore * __restrict state,
         const TimestampType * __restrict timestamps,
         const ValueType * __restrict values,
         size_t row_begin,
         size_t row_end) const /// NOLINT
     {
+        /// Only the plain raw state can coalesce runs across bucket boundaries. A streaming
+        /// store enforcing a distinct-bucket limit needs each accepted index before insertion.
+        constexpr bool acceptance_only = std::is_same_v<BucketStore, RawSamplesState>;
         size_t i = row_begin;
         while (i < row_end)
         {
-            const auto sample_class = classifySample<std::conditional_t<raw_samples, SampleAcceptance, SampleClass>>(timestamps[i]);
+            const auto sample_class = classifySample<std::conditional_t<acceptance_only, SampleAcceptance, SampleClass>>(timestamps[i]);
             const size_t run = scanSamplesInRange(timestamps + i, row_end - i, sample_class.time_range);
             /// The classified sample is inside its own range, so `run >= 1`; `max` only guards
             /// against an infinite loop.
             const size_t count = std::max<size_t>(run, static_cast<size_t>(1));
-            if constexpr (raw_samples)
+            if constexpr (acceptance_only)
             {
                 if (sample_class.accepted)
                     state->samples.addMany(timestamps + i, values + i, count);
             }
             else if (sample_class.bucket_index != NO_BUCKET)
-                state->buckets[sample_class.bucket_index].addMany(timestamps + i, values + i, count);
+                state->storageForBucket(sample_class.bucket_index).addMany(timestamps + i, values + i, count);
             i += count;
         }
     })
@@ -1416,16 +1461,7 @@ private:
             return;
         }
 
-        State * state = data(place);
-
-#if USE_X86_64_MULTITARGET_CODE
-        if (isArchSupported(TargetArch::x86_64_v4))
-        {
-            addSamplesToBucketsImpl_x86_64_v4(state, timestamps, values, row_begin, row_end);
-            return;
-        }
-#endif
-        addSamplesToBucketsImpl(state, timestamps, values, row_begin, row_end);
+        addSamplesToBuckets(*data(place), timestamps, values, row_begin, row_end);
     }
 
     void addMany(AggregateDataPtr __restrict place, const TimestampType * __restrict timestamp_ptr, const ValueType * __restrict value_ptr, size_t start, size_t end) const

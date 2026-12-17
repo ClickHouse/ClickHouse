@@ -1,8 +1,8 @@
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
 #include <cstring>
-
 
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnNullable.h>
@@ -12,11 +12,24 @@
 #include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesBase.h>
 #include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesSamples.h>
 #include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesSlidingSum.h>
+#include <AggregateFunctions/TimeSeries/ITimeSeriesRateToGridStreaming.h>
+#include <Common/HashTable/HashSet.h>
+#include <Common/VectorWithMemoryTracking.h>
+#include <DataTypes/TimeSeries/PrometheusStaleMarker.h>
 
 #include <optional>
+#include <type_traits>
+#include <utility>
 
 namespace DB
 {
+
+namespace ErrorCodes
+{
+    extern const int INCORRECT_DATA;
+    extern const int LIMIT_EXCEEDED;
+    extern const int LOGICAL_ERROR;
+}
 
 /// `is_rate` divides the accumulated value by the window;
 /// `check_resets` counts resets and clamps extrapolation at zero.
@@ -57,6 +70,29 @@ struct AggregateFunctionTimeseriesExtrapolatedValueTraits
         ValueType last_value = 0;
         UInt64 count = 0;
         Float64 resets = 0;
+
+        void addBucket(const Bucket & bucket)
+        {
+            bucket.forEachChunk([this](std::span<const Sample> samples)
+            {
+                for (const auto & [timestamp, value] : samples)
+                {
+                    if (count == 0)
+                    {
+                        first_timestamp = timestamp;
+                        first_value = value;
+                    }
+                    else if constexpr (check_resets)
+                    {
+                        if (last_value > value)
+                            resets += static_cast<Float64>(last_value);
+                    }
+                    last_timestamp = timestamp;
+                    last_value = value;
+                    ++count;
+                }
+            });
+        }
 
         void merge(const Summary & added)
         {
@@ -118,25 +154,7 @@ struct AggregateFunctionTimeseriesExtrapolatedValueTraits
         void add(const Bucket & bucket, GridScaleTimestampType bucket_end_timestamp)
         {
             Summary summary;
-            bucket.forEachChunk([&summary](std::span<const Sample> samples)
-            {
-                for (const auto & [timestamp, value] : samples)
-                {
-                    if (summary.count == 0)
-                    {
-                        summary.first_timestamp = timestamp;
-                        summary.first_value = value;
-                    }
-                    else if constexpr (check_resets)
-                    {
-                        if (summary.last_value > value)
-                            summary.resets += static_cast<Float64>(summary.last_value);
-                    }
-                    summary.last_timestamp = timestamp;
-                    summary.last_value = value;
-                    ++summary.count;
-                }
-            });
+            summary.addBucket(bucket);
             add(std::move(summary), bucket_end_timestamp);
         }
 
@@ -237,15 +255,18 @@ template <typename TimestampType_, typename ValueType_, bool is_rate_, bool chec
 class AggregateFunctionTimeseriesExtrapolatedValue final :
     public AggregateFunctionTimeseriesBase<
         AggregateFunctionTimeseriesExtrapolatedValue<TimestampType_, ValueType_, is_rate_, check_resets_>,
-        AggregateFunctionTimeseriesExtrapolatedValueTraits<TimestampType_, ValueType_, is_rate_, check_resets_>>
+        AggregateFunctionTimeseriesExtrapolatedValueTraits<TimestampType_, ValueType_, is_rate_, check_resets_>>,
+    public ITimeSeriesRateToGridStreaming
 {
 public:
     using Traits = AggregateFunctionTimeseriesExtrapolatedValueTraits<TimestampType_, ValueType_, is_rate_, check_resets_>;
 
     static constexpr bool is_rate = Traits::is_rate;
     static constexpr bool check_resets = Traits::check_resets;
+    using TimestampType = typename Traits::TimestampType;
     using GridScaleTimestampType = typename Traits::GridScaleTimestampType;
     using ValueType = typename Traits::ValueType;
+    using Summary = typename Traits::Summary;
     using Aggregator = typename Traits::Aggregator;
 
     using Base = AggregateFunctionTimeseriesBase<AggregateFunctionTimeseriesExtrapolatedValue, Traits>;
@@ -254,6 +275,261 @@ public:
     Aggregator createAggregator(size_t /* stack_size_for_two_stacks */) const
     {
         return Aggregator{Base::window, Base::grid_ticks_per_second, Base::column_to_grid_multiplier};
+    }
+
+    StatePtr createStreamingState(Limits limits) const override
+    {
+        auto owner = this->weak_from_this().lock();
+        if (!owner)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Streaming {} requires a shared aggregate function", Traits::getName());
+        return std::make_unique<StreamingState>(std::move(owner), limits);
+    }
+
+    void resetStreamingState(ITimeSeriesRateToGridStreaming::StreamingStateBase & state) const override
+    {
+        auto & streaming = checkedStreamingState(state);
+        streaming.pending.reset();
+        /// Do not retain a large series' high-water allocation for subsequent small series.
+        constexpr size_t max_retained_bytes = 64 * 1024;
+        if (streaming.summaries.capacity() > max_retained_bytes / sizeof(IndexedSummary))
+            streaming.summaries = VectorWithMemoryTracking<IndexedSummary>{};
+        else
+            streaming.summaries.clear();
+        streaming.raw_samples = 0;
+        streaming.phase = Phase::Ready;
+    }
+
+    void addRawSamples(
+        ITimeSeriesRateToGridStreaming::StreamingStateBase & state,
+        const IColumn & timestamp_column,
+        const IColumn & value_column,
+        size_t row_begin,
+        size_t row_end,
+        bool filter_stale_markers) const override
+    {
+        auto & streaming = checkedStreamingState(state);
+        const auto previous_phase = streaming.beginUpdate();
+        const auto * typed_timestamps = typeid_cast<const typename Base::TimestampColumnType *>(&timestamp_column);
+        const auto * typed_values = typeid_cast<const typename Base::ValueColumnType *>(&value_column);
+        if (!typed_timestamps || !typed_values)
+            throw Exception(
+                ErrorCodes::LOGICAL_ERROR,
+                "Unexpected column types ({}, {}) for streaming {}",
+                timestamp_column.getName(),
+                value_column.getName(),
+                Traits::getName());
+
+        if constexpr (std::is_same_v<TimestampType, DateTime64>)
+        {
+            if (typed_timestamps->getScale() != Base::column_timestamp_scale)
+                throw Exception(
+                    ErrorCodes::LOGICAL_ERROR,
+                    "Unexpected timestamp scale {} (expected {}) for streaming {}",
+                    typed_timestamps->getScale(),
+                    Base::column_timestamp_scale,
+                    Traits::getName());
+        }
+
+        const auto & timestamps = typed_timestamps->getData();
+        const auto & values = typed_values->getData();
+        if (row_begin > row_end || row_end > timestamps.size() || row_end > values.size())
+            throw Exception(
+                ErrorCodes::LOGICAL_ERROR,
+                "Invalid raw sample range [{}, {}) for streaming {} (sizes: {}, {})",
+                row_begin,
+                row_end,
+                Traits::getName(),
+                timestamps.size(),
+                values.size());
+
+        if (row_begin == row_end)
+        {
+            streaming.phase = previous_phase;
+            return;
+        }
+
+        const size_t count = row_end - row_begin;
+        if (count > streaming.limits.max_raw_samples - streaming.raw_samples)
+            throw Exception(
+                ErrorCodes::LIMIT_EXCEEDED,
+                "Streaming {} exceeded the limit of {} raw samples per series",
+                Traits::getName(), streaming.limits.max_raw_samples);
+        streaming.raw_samples += count;
+        if (!streaming.pending)
+            streaming.pending.emplace();
+
+        auto add_run = [&](size_t begin, size_t end)
+        {
+            /// Each accepted sample populates at most one bucket. When the bucket limit
+            /// cannot bind, keep the raw classifier's ability to coalesce adjacent buckets.
+            if (streaming.limits.max_grid_buckets >= std::min(Base::bucket_count, streaming.limits.max_raw_samples))
+                Base::addSamplesToBuckets(streaming.pending->raw, timestamps.data(), values.data(), begin, end);
+            else
+                Base::addSamplesToBuckets(streaming, timestamps.data(), values.data(), begin, end);
+        };
+
+        /// Filter Prometheus stale markers BEFORE samples enter `AggregateFunctionTimeseriesSamples`
+        /// deduplication, matching the SQL selector path (`fromSelector.cpp`). `compareFloats` orders
+        /// NaNs by bit pattern, so deduplicating first would let stale marker `0x7ff0000000000002`
+        /// beat `0x7ff0000000000001` and drop the point.
+        size_t run_begin = row_begin;
+        if constexpr (std::is_same_v<ValueType, Float64>)
+        {
+            if (filter_stale_markers)
+            {
+                for (size_t i = row_begin; i < row_end; ++i)
+                {
+                    if (isPrometheusStaleMarker(values[i])) [[unlikely]]
+                    {
+                        if (run_begin < i)
+                            add_run(run_begin, i);
+                        run_begin = i + 1;
+                    }
+                }
+            }
+        }
+
+        if (run_begin < row_end)
+            add_run(run_begin, row_end);
+        streaming.phase = Phase::Pending;
+    }
+
+    void finishExternalBucket(ITimeSeriesRateToGridStreaming::StreamingStateBase & state) const override
+    {
+        auto & streaming = checkedStreamingState(state);
+        streaming.beginUpdate();
+        if (streaming.pending)
+        {
+            auto & summaries = streaming.summaries;
+            const auto chunks = streaming.pending->raw.samples.getSortedChunks();
+            Base::forEachSampleBucket(chunks, [&](size_t index, const typename Traits::Bucket & bucket)
+            {
+                const auto first_timestamp = bucket.first_chunk_samples.front().first;
+                if (!summaries.empty() && summaries.back().second.last_timestamp >= first_timestamp)
+                    throw Exception(
+                        ErrorCodes::INCORRECT_DATA,
+                        "Ordered raw PromQL rate buckets overlap at timestamps {} and {}; exact compaction is unavailable",
+                        static_cast<Int64>(summaries.back().second.last_timestamp),
+                        static_cast<Int64>(first_timestamp));
+
+                /// Only the last summary can continue in the next external bucket. Append
+                /// individual samples to it: regrouping reset additions changes `Float64` rounding.
+                if (summaries.empty() || summaries.back().first != index)
+                    summaries.emplace_back(index, Summary{});
+                summaries.back().second.addBucket(bucket);
+            });
+            streaming.pending.reset();
+        }
+        streaming.phase = Phase::Ready;
+    }
+
+    void insertStreamingResultInto(const ITimeSeriesRateToGridStreaming::StreamingStateBase & state, IColumn & to) const override
+    {
+        const auto & streaming = checkedStreamingState(state);
+        if (streaming.phase != Phase::Ready)
+            throw Exception(
+                ErrorCodes::LOGICAL_ERROR,
+                "Cannot emit streaming {} with an unfinished external bucket or failed update",
+                Traits::getName());
+
+        auto & nullable = typeid_cast<ColumnNullable &>(typeid_cast<ColumnArray &>(to).getData());
+        const bool had_null_map = nullable.hasNullMap();
+        const auto checkpoint = to.getCheckpoint();
+        try
+        {
+            typename Base::ResultWriter writer(to, Base::grid_size);
+            writer.addRow();
+            auto aggregator = createAggregator(0);
+            Base::template writeOrderedBuckets</* streaming = */ true>(aggregator, nullptr, writer, [&](auto && visit)
+            {
+                for (const auto & [index, summary] : streaming.summaries)
+                    visit(index, summary);
+            });
+        }
+        catch (...)
+        {
+            /// The writer grows offsets, values and nulls separately. A checkpoint restores
+            /// all three sizes, but not the absence of a lazily materialized null map.
+            to.rollback(*checkpoint);
+            if (!had_null_map)
+                nullable.dropNullMapIfNoNulls();
+            throw;
+        }
+    }
+
+private:
+    using IndexedSummary = std::pair<size_t, Summary>;
+
+    struct PendingBucket
+    {
+        typename Base::RawSamplesState raw;
+        HashSetWithStackMemory<UInt64, DefaultHash<UInt64>, 4> new_indices;
+    };
+
+    enum class Phase : UInt8
+    {
+        Ready,
+        Pending,
+        Failed,
+    };
+
+    struct StreamingState final : ITimeSeriesRateToGridStreaming::StreamingStateBase
+    {
+        StreamingState(AggregateFunctionPtr owner_, Limits limits_)
+            : owner(std::move(owner_)), limits(limits_)
+        {
+        }
+
+        /// A failed allocation, limit check or overlap may leave partial data. Only a
+        /// successful update can make the state usable again; otherwise reset is required.
+        Phase beginUpdate()
+        {
+            if (phase == Phase::Failed)
+                throw Exception(ErrorCodes::LOGICAL_ERROR, "Reset streaming {} after a failed update", Traits::getName());
+            return std::exchange(phase, Phase::Failed);
+        }
+
+        typename Base::Samples & storageForBucket(size_t index)
+        {
+            /// Unmerged parts can revisit an index in any order. Charge it once, before
+            /// buffering its samples. Older indices cannot extend an ordered series and
+            /// will be rejected by `finishExternalBucket` after sorting.
+            if (summaries.empty() || index > summaries.back().first)
+            {
+                auto & indices = pending->new_indices;
+                if (indices.size() < limits.max_grid_buckets - summaries.size())
+                    indices.insert(index);
+                else if (!indices.has(index))
+                    throw Exception(
+                        ErrorCodes::LIMIT_EXCEEDED,
+                        "Streaming {} exceeded the limit of {} grid buckets per series",
+                        Traits::getName(), limits.max_grid_buckets);
+            }
+            return pending->raw.samples;
+        }
+
+        const AggregateFunctionPtr owner;
+        const Limits limits;
+        std::optional<PendingBucket> pending;
+        VectorWithMemoryTracking<IndexedSummary> summaries;
+        size_t raw_samples = 0;
+        Phase phase = Phase::Ready;
+    };
+
+    StreamingState & checkedStreamingState(ITimeSeriesRateToGridStreaming::StreamingStateBase & state) const
+    {
+        auto * streaming = dynamic_cast<StreamingState *>(&state);
+        if (!streaming || streaming->owner.get() != this)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected streaming state for {}", Traits::getName());
+        return *streaming;
+    }
+
+    const StreamingState & checkedStreamingState(const ITimeSeriesRateToGridStreaming::StreamingStateBase & state) const
+    {
+        const auto * streaming = dynamic_cast<const StreamingState *>(&state);
+        if (!streaming || streaming->owner.get() != this)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected streaming state for {}", Traits::getName());
+        return *streaming;
     }
 };
 
