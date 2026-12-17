@@ -273,6 +273,8 @@ struct TokenPostingsInfo
     absl::InlinedVector<UInt64, 1> offsets;
     absl::InlinedVector<RowsRange, 1> ranges;
     absl::InlinedVector<UInt32, MAX_CARDINALITY_FOR_EMBEDDED_POSTINGS> embedded_postings;
+    /// The posting list ends no later than this offset in the .pst file, where the next one of its block starts; zero if unknown.
+    UInt64 postings_end = 0;
 
     /// Position data offset in the .pos file
     UInt64 position_offset = 0;
@@ -380,8 +382,8 @@ struct TextIndexSerialization
     static void checkPositionIncrementGap(const TextIndexHeader & header, const MergeTreeIndexTextParams & params);
     /// If `with_postings` is false, embedded postings are skipped.
     static TokenPostingsInfo deserializeTokenInfo(ReadBuffer & istr, bool with_postings);
-    /// Skips a token info without full deserialization and filling the fields.
-    static void skipTokenInfo(ReadBuffer & istr);
+    /// Skips a token info without full deserialization; returns the offset of its posting list in the .pst file, if it has one.
+    static std::optional<UInt64> skipTokenInfo(ReadBuffer & istr);
 
     /// Deserializes `TokenPostingsInfo` only for tokens at the given sorted indices,
     /// skipping postings for others. Returns a vector parallel to `matched_indices`.
@@ -666,7 +668,6 @@ public:
     [[nodiscard]] bool isTextIndex() const override { return true; }
 
     [[nodiscard]] MergeTreeIndexSubstreams getSubstreams() const override;
-    [[nodiscard]] MergeTreeIndexSubstreams getPotentialSubstreams() const override;
     using IMergeTreeIndex::getPhysicalFormat;
     [[nodiscard]] MergeTreeIndexFormat getPhysicalFormat(
         const MergeTreeDataPartChecksums & checksums,
