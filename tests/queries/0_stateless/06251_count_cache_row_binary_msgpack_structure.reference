@@ -40,13 +40,13 @@
 2
 2
 4
--- RowBinary_other_names, from the cache
+-- RowBinary_same_structure, from the cache
 4
 1
 -- RowBinaryWithNames_same_structure, from the cache
 1
 1
--- MsgPack_other_types, from the cache
+-- MsgPack_same_structure, from the cache
 4
 1
 -- with_names_use_header

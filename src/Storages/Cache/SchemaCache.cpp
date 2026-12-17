@@ -36,13 +36,13 @@ void SchemaCache::addManyColumns(const Keys & keys, const ColumnsDescription & c
         addUnlocked(key, columns, std::nullopt);
 }
 
-void SchemaCache::addNumRows(const DB::SchemaCache::Key & key, size_t num_rows, std::optional<UInt128> num_rows_header_hash)
+void SchemaCache::addNumRows(const DB::SchemaCache::Key & key, size_t num_rows, std::optional<UInt128> num_rows_column_names_hash)
 {
     std::lock_guard lock(mutex);
-    addUnlocked(key, std::nullopt, num_rows, num_rows_header_hash);
+    addUnlocked(key, std::nullopt, num_rows, num_rows_column_names_hash);
 }
 
-void SchemaCache::addUnlocked(const Key & key, const std::optional<ColumnsDescription> & columns, std::optional<size_t> num_rows, std::optional<UInt128> num_rows_header_hash)
+void SchemaCache::addUnlocked(const Key & key, const std::optional<ColumnsDescription> & columns, std::optional<size_t> num_rows, std::optional<UInt128> num_rows_column_names_hash)
 {
     /// Update columns/num_rows with new values if this key is already in cache.
     if (auto it = data.find(key); it != data.end())
@@ -52,14 +52,14 @@ void SchemaCache::addUnlocked(const Key & key, const std::optional<ColumnsDescri
         if (num_rows)
         {
             it->second.schema_info.num_rows = num_rows;
-            it->second.schema_info.num_rows_header_hash = num_rows_header_hash;
+            it->second.schema_info.num_rows_column_names_hash = num_rows_column_names_hash;
         }
         return;
     }
 
     time_t now = std::time(nullptr);
     auto it = queue.insert(queue.end(), key);
-    data[key] = {SchemaInfo{columns, num_rows, now, num_rows_header_hash}, it};
+    data[key] = {SchemaInfo{columns, num_rows, now, num_rows_column_names_hash}, it};
     checkOverflow();
 }
 
@@ -125,13 +125,13 @@ std::optional<ColumnsDescription> SchemaCache::tryGetColumns(const DB::SchemaCac
 }
 
 std::optional<size_t> SchemaCache::tryGetNumRows(
-    const DB::SchemaCache::Key & key, DB::SchemaCache::LastModificationTimeGetter get_last_mod_time, std::optional<UInt128> num_rows_header_hash)
+    const DB::SchemaCache::Key & key, DB::SchemaCache::LastModificationTimeGetter get_last_mod_time, std::optional<UInt128> num_rows_column_names_hash)
 {
     auto schema_info = tryGetImpl(key, get_last_mod_time);
     if (!schema_info)
         return std::nullopt;
 
-    if (!schema_info->num_rows || schema_info->num_rows_header_hash != num_rows_header_hash)
+    if (!schema_info->num_rows || schema_info->num_rows_column_names_hash != num_rows_column_names_hash)
     {
         ProfileEvents::increment(ProfileEvents::SchemaInferenceCacheNumRowsMisses);
         return std::nullopt;

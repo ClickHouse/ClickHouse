@@ -871,10 +871,7 @@ void registerCustomSeparatedSchemaReader(FormatFactory & factory)
                         settings.custom.result_after_delimiter);
             });
             if (!with_names && !with_types)
-                factory.registerNumRowsDependencyChecker(format_name, [](const FormatSettings & settings)
-                {
-                    return settings.custom.try_detect_header ? FormatFactory::NumRowsDependency::ColumnNames : FormatFactory::NumRowsDependency::None;
-                });
+                factory.registerNumRowsDependOnColumnNamesChecker(format_name, [](const FormatSettings & settings) { return settings.custom.try_detect_header; });
         };
 
         registerWithNamesAndTypes(ignore_spaces ? "CustomSeparatedIgnoreSpaces" : "CustomSeparated", register_func);

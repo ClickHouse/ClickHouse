@@ -77,10 +77,10 @@ check MsgPack MsgPack '\x01\x02\x03\x04' 'a UInt8' '' 'a UInt8, b UInt8' ''
 # A header without columns is not checked against the read: the rows are read with the types of the read.
 check RowBinaryWithNamesAndTypes_no_columns_in_header RowBinaryWithNamesAndTypes '\x00\x01\x02\x03\x04' 'a UInt8' '' 'a UInt16' ''
 
-# The parts of the structure that do not split the rows differently keep the count in the cache.
-hit RowBinary_other_names RowBinary '\x01\x02\x03\x04' 'a UInt8' 'b UInt8'
+# A read with the same structure takes the count from the cache.
+hit RowBinary_same_structure RowBinary '\x01\x02\x03\x04' 'a UInt8' 'a UInt8'
 hit RowBinaryWithNames_same_structure RowBinaryWithNames "${ROW_BINARY_WITH_NAMES}" 'x String, y UInt8' 'x String, y UInt8'
-hit MsgPack_other_types MsgPack '\x01\x02\x03\x04' 'a UInt8' 'b UInt16'
+hit MsgPack_same_structure MsgPack '\x01\x02\x03\x04' 'a UInt8' 'a UInt8'
 
 # Settings that change how the same structure splits the rows.
 check with_names_use_header RowBinaryWithNames "${ROW_BINARY_WITH_NAMES}" \
