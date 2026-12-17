@@ -336,6 +336,10 @@ public:
 
     String getName() const override { return "MemoryStreamingSource"; }
 
+    /// An unbounded read waits for new blocks forever, so the pipeline must not choose transforms that emit
+    /// their result only at the end of the input, such as `ExternalDistinctTransform` and `ExternalLimitByTransform`.
+    bool isUnboundedSource() const override { return !bounded; }
+
     Status prepare() override
     {
         if (isCancelled())
