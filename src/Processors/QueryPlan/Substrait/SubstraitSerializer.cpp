@@ -2,10 +2,10 @@
 
 #if USE_SUBSTRAIT
 
+#include <array>
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <Core/Block.h>
 #include <Core/Joins.h>
-#include <Core/Names.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <Interpreters/ActionsDAG.h>
@@ -24,15 +24,16 @@
 #include <Processors/QueryPlan/LimitStep.h>
 #include <Processors/QueryPlan/OffsetStep.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
+#include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <Processors/QueryPlan/SortingStep.h>
 #include <Processors/QueryPlan/Substrait/SubstraitExpressions.h>
-#include <Processors/QueryPlan/Substrait/SubstraitTypes.h>
 #include <Processors/QueryPlan/UnionStep.h>
 #include <Storages/StorageFile.h>
 #include <fmt/format.h>
 #include <fmt/ranges.h>
 #include <google/protobuf/util/json_util.h>
+#include <substrait/plan.pb.h>
 #include <substrait/version_vendored.h>
 #include <Poco/URI.h>
 #include <Common/Exception.h>
@@ -46,6 +47,7 @@ namespace Setting
 extern const SettingsBool apply_mutations_on_fly;
 extern const SettingsBool apply_patch_parts;
 extern const SettingsBool engine_file_skip_empty_files;
+extern const SettingsUInt64 max_expanded_ast_elements;
 }
 
 namespace ErrorCodes
@@ -57,12 +59,14 @@ extern const int NOT_IMPLEMENTED;
 namespace
 {
 
-std::expected<SubstraitSchema, SubstraitBlockingReason> convertHeaderToSchema(const Block & header, SubstraitPlanExtensions & extensions)
+using Kind = SubstraitType::Kind;
+
+SubstraitResult<SubstraitSchema> convertHeaderToSchema(const Block & header)
 {
     SubstraitSchema schema;
     for (const auto & column : header)
     {
-        auto type = convertTypeToSubstrait(column.type, extensions);
+        auto type = convertTypeToSubstrait(column.type);
         if (!type)
             return blocked(fmt::format("column {}: {}", column.name, type.error().text));
         schema.append(column.name, std::move(*type));
@@ -95,24 +99,24 @@ struct ResolvedAggregate
 {
     std::string_view urn;
     String signature;
-    substrait::Type output_type;
+    SubstraitType output_type;
     substrait::AggregateFunction::AggregationInvocation invocation = substrait::AggregateFunction::AGGREGATION_INVOCATION_ALL;
     FunctionOptions options;
 };
 
 /// Substrait function to emit and the result type its definition fixes.
-/// Substrait defines each function together with its result type, nullable or not, and the type we write must repeat that definition.
+/// Substrait defines each function together with its result type, nullable or not and the type we write must repeat that definition.
 struct AggregateEmission
 {
     std::string_view name;
-    std::string_view return_type; /// Short name.
+    Kind return_type;
     bool return_nullable;
 };
 
-/// One argument list the aggregate accepts, and what to emit for a call with it.
+/// One argument list the aggregate accepts and what to emit for a call with it.
 struct AggregateOverload
 {
-    VectorWithMemoryTracking<std::string_view> arg_types;
+    SubstraitDeclaredArguments arg_types;
     std::string_view urn;
 
     /// Over empty input ClickHouse returns a default (sum of nothing is 0) where most Substrait functions return NULL.
@@ -136,10 +140,13 @@ UnorderedMapWithMemoryTracking<std::string_view, MappedAggregate> buildAggregate
     const FunctionOptions overflow_silent = {{"overflow", "SILENT"}};
     UnorderedMapWithMemoryTracking<std::string_view, MappedAggregate> table;
 
+    /// An argument of any type.
+    const auto any = std::nullopt;
+
     /// count of nothing is zero on both sides, so keyless count is the same function.
     /// count takes one argument of any type or none. With none its compound signature is "count:".
-    const AggregateEmission count_emission{.name = "count", .return_type = "i64", .return_nullable = false};
-    const auto count_overload = [&](VectorWithMemoryTracking<std::string_view> arg_types)
+    const AggregateEmission count_emission{.name = "count", .return_type = Kind::I64, .return_nullable = false};
+    const auto count_overload = [&](SubstraitDeclaredArguments arg_types)
     {
         return AggregateOverload{
             .arg_types = std::move(arg_types),
@@ -149,31 +156,31 @@ UnorderedMapWithMemoryTracking<std::string_view, MappedAggregate> buildAggregate
             .options = overflow_silent};
     };
     table["count"] = {
-        .invocation = substrait::AggregateFunction::AGGREGATION_INVOCATION_ALL, .overloads = {count_overload({"any"}), count_overload({})}};
+        .invocation = substrait::AggregateFunction::AGGREGATION_INVOCATION_ALL, .overloads = {count_overload({any}), count_overload({})}};
     table["uniqExact"]
-        = {.invocation = substrait::AggregateFunction::AGGREGATION_INVOCATION_DISTINCT, .overloads = {count_overload({"any"})}};
+        = {.invocation = substrait::AggregateFunction::AGGREGATION_INVOCATION_DISTINCT, .overloads = {count_overload({any})}};
 
     MappedAggregate sum{.invocation = substrait::AggregateFunction::AGGREGATION_INVOCATION_ALL, .overloads = {}};
-    for (std::string_view t : {"i8", "i16", "i32", "i64"})
+    for (const auto t : SubstraitType::signed_integer_kinds)
         sum.overloads.push_back(
             {.arg_types = {t},
              .urn = SubstraitExtensionURN::arithmetic,
-             .keyed = {.name = "sum", .return_type = "i64", .return_nullable = true},
-             .keyless = AggregateEmission{.name = "sum0", .return_type = "i64", .return_nullable = false},
+             .keyed = {.name = "sum", .return_type = Kind::I64, .return_nullable = true},
+             .keyless = AggregateEmission{.name = "sum0", .return_type = Kind::I64, .return_nullable = false},
              .options = overflow_silent});
-    for (std::string_view t : {"fp32", "fp64"})
+    for (const auto t : SubstraitType::float_kinds)
         sum.overloads.push_back(
             {.arg_types = {t},
              .urn = SubstraitExtensionURN::arithmetic,
-             .keyed = {.name = "sum", .return_type = "fp64", .return_nullable = true},
-             .keyless = AggregateEmission{.name = "sum0", .return_type = "fp64", .return_nullable = false},
+             .keyed = {.name = "sum", .return_type = Kind::Fp64, .return_nullable = true},
+             .keyless = AggregateEmission{.name = "sum0", .return_type = Kind::Fp64, .return_nullable = false},
              .options = overflow_silent});
     /// The unsigned extension declares no sum0.
-    for (std::string_view t : {"u!u8", "u!u16", "u!u32", "u!u64"})
+    for (const auto t : SubstraitType::unsigned_integer_kinds)
         sum.overloads.push_back(
             {.arg_types = {t},
              .urn = SubstraitExtensionURN::unsigned_integers,
-             .keyed = {.name = "sum", .return_type = "u!u64", .return_nullable = true},
+             .keyed = {.name = "sum", .return_type = Kind::U64, .return_nullable = true},
              .keyless = std::nullopt,
              .options = overflow_silent});
     table["sum"] = std::move(sum);
@@ -181,14 +188,14 @@ UnorderedMapWithMemoryTracking<std::string_view, MappedAggregate> buildAggregate
     for (std::string_view name : {"min", "max"})
     {
         MappedAggregate entry{.invocation = substrait::AggregateFunction::AGGREGATION_INVOCATION_ALL, .overloads = {}};
-        for (std::string_view t : {"i8", "i16", "i32", "i64", "fp32", "fp64"})
+        for (const auto t : {Kind::I8, Kind::I16, Kind::I32, Kind::I64, Kind::Fp32, Kind::Fp64})
             entry.overloads.push_back(
                 {.arg_types = {t},
                  .urn = SubstraitExtensionURN::arithmetic,
                  .keyed = {.name = name, .return_type = t, .return_nullable = true},
                  .keyless = std::nullopt,
                  .options = {}});
-        for (std::string_view t : {"u!u8", "u!u16", "u!u32", "u!u64"})
+        for (const auto t : SubstraitType::unsigned_integer_kinds)
             entry.overloads.push_back(
                 {.arg_types = {t},
                  .urn = SubstraitExtensionURN::unsigned_integers,
@@ -201,9 +208,9 @@ UnorderedMapWithMemoryTracking<std::string_view, MappedAggregate> buildAggregate
     table["avg"]
         = {.invocation = substrait::AggregateFunction::AGGREGATION_INVOCATION_ALL,
            .overloads
-           = {{.arg_types = {"fp64"},
+           = {{.arg_types = {Kind::Fp64},
                .urn = SubstraitExtensionURN::arithmetic,
-               .keyed = {.name = "avg", .return_type = "fp64", .return_nullable = true},
+               .keyed = {.name = "avg", .return_type = Kind::Fp64, .return_nullable = true},
                .keyless = std::nullopt,
                .options = overflow_silent}}};
 
@@ -216,18 +223,8 @@ const UnorderedMapWithMemoryTracking<std::string_view, MappedAggregate> & aggreg
     return table;
 }
 
-substrait::Type makeAggregateOutputType(std::string_view output_short, bool nullable, SubstraitPlanExtensions & extensions)
-{
-    if (const auto type_name = tryParseUserDefinedShortName(output_short); !type_name.empty())
-        return substraitUnsignedType(type_name, nullable, extensions);
-    return makeSimpleSubstraitType(output_short, nullable);
-}
-
-std::expected<ResolvedAggregate, SubstraitBlockingReason> mapAggregateFunction(
-    const AggregateDescription & description,
-    const VectorWithMemoryTracking<substrait::Type> & argument_types,
-    bool has_grouping_keys,
-    SubstraitPlanExtensions & extensions)
+SubstraitResult<ResolvedAggregate> mapAggregateFunction(
+    const AggregateDescription & description, const VectorWithMemoryTracking<SubstraitType> & argument_types, bool has_grouping_keys)
 {
     const String & name = description.function->getName();
 
@@ -240,15 +237,19 @@ std::expected<ResolvedAggregate, SubstraitBlockingReason> mapAggregateFunction(
         return blocked(fmt::format("aggregate function {} is not mapped to Substrait", name));
     const MappedAggregate & mapping = it->second;
 
-    VectorWithMemoryTracking<String> arg_shorts;
-    for (const auto & type : argument_types)
-        arg_shorts.push_back(substraitTypeShortName(type, extensions));
+    /// ClickHouse counts 0 and -0 as two distinct values.
+    const bool is_distinct = mapping.invocation == substrait::AggregateFunction::AGGREGATION_INVOCATION_DISTINCT;
+    if (is_distinct && std::ranges::any_of(argument_types, &SubstraitType::containsFloat))
+        return blocked(fmt::format("aggregate function {} does not count distinct floats the same in every engine", name));
 
-    const auto accepts = [](std::string_view declared, std::string_view actual) { return declared == "any" || declared == actual; };
-    const auto matches = [&](const AggregateOverload & overload) { return std::ranges::equal(overload.arg_types, arg_shorts, accepts); };
+    const auto matches
+        = [&](const AggregateOverload & overload) { return std::ranges::equal(overload.arg_types, argument_types, substraitArgumentFits); };
     const auto overload_it = std::ranges::find_if(mapping.overloads, matches);
     if (overload_it == mapping.overloads.end())
-        return blocked(fmt::format("aggregate function {} has no Substrait overload for {}", name, fmt::join(arg_shorts, ", ")));
+    {
+        const auto arg_names = argument_types | std::views::transform([](const auto & type) { return type.signatureName(); });
+        return blocked(fmt::format("aggregate function {} has no Substrait overload for {}", name, fmt::join(arg_names, ", ")));
+    }
     const AggregateOverload & overload = *overload_it;
 
     /// A ClickHouse aggregate returns NULL over empty input when its result type is Nullable.
@@ -257,14 +258,14 @@ std::expected<ResolvedAggregate, SubstraitBlockingReason> mapAggregateFunction(
         return blocked(
             fmt::format(
                 "aggregate function {} returns a default value over empty input in ClickHouse "
-                "but NULL in Substrait, so it cannot be offloaded without grouping keys",
+                "but NULL in Substrait, so it is not supported without grouping keys",
                 name));
     const AggregateEmission & emission = empty_input_agrees ? overload.keyed : *overload.keyless;
 
     return ResolvedAggregate{
         .urn = overload.urn,
-        .signature = fmt::format("{}:{}", emission.name, fmt::join(overload.arg_types, "_")),
-        .output_type = makeAggregateOutputType(emission.return_type, emission.return_nullable, extensions),
+        .signature = substraitFunctionSignature(emission.name, overload.arg_types),
+        .output_type = SubstraitType(emission.return_type, emission.return_nullable),
         .invocation = mapping.invocation,
         .options = overload.options,
     };
@@ -282,8 +283,13 @@ bool hasFloatKey(const ActionsDAG::Node & node)
     return std::ranges::any_of(node.children, [](const auto * child) { return hasFloatKey(*child); });
 }
 
+VectorWithMemoryTracking<const ActionsDAG::Node *> nodesOf(const VectorWithMemoryTracking<JoinActionRef> & conjuncts)
+{
+    return std::ranges::to<VectorWithMemoryTracking<const ActionsDAG::Node *>>(conjuncts | std::views::transform(&JoinActionRef::getNode));
+}
+
 /// True when rows leave the step in an order a sort below established.
-/// A sorting step starts it, the steps that destroy row order end it, and every other step is assumed to keep it.
+/// A sorting step starts it, the steps that destroy row order end it and every other step is assumed to keep it.
 bool sortReachesOutput(const IQueryPlanStep & step, bool any_child_sorted)
 {
     if (typeid_cast<const SortingStep *>(&step))
@@ -297,121 +303,131 @@ bool sortReachesOutput(const IQueryPlanStep & step, bool any_child_sorted)
 void checkSchemaMirrorsHeader(const SubstraitSchema & schema, const IQueryPlanStep & step)
 {
     const auto & header = *step.getOutputHeader();
-    if (!std::ranges::equal(schema.columns, header, {}, &SubstraitColumn::name, &ColumnWithTypeAndName::name))
+    if (!std::ranges::equal(schema, header, {}, &SubstraitColumn::name, &ColumnWithTypeAndName::name))
         throw Exception(
             ErrorCodes::LOGICAL_ERROR,
             "Step {} converted to Substrait with columns {}, but its header has {}",
             step.getName(),
-            fmt::join(schema.columns | std::views::transform(&SubstraitColumn::name), ", "),
+            fmt::join(schema | std::views::transform(&SubstraitColumn::name), ", "),
             header.dumpNames());
 
     for (size_t i = 0; i < schema.size(); ++i)
-        if (isNullableOrLowCardinalityNullable(header.getByPosition(i).type) && !isSubstraitTypeNullable(schema.columns[i].type))
+        if (isNullableOrLowCardinalityNullable(header.getByPosition(i).type) && !schema[i].type.isNullable())
             throw Exception(
                 ErrorCodes::LOGICAL_ERROR,
                 "Step {} converted to Substrait with a required column {}, but it is Nullable in ClickHouse",
                 step.getName(),
-                schema.columns[i].name);
+                schema[i].name);
 }
 
-}
-
-const SubstraitPlanSerializer::Verdict & SubstraitPlanSerializer::visit(const QueryPlan::Node & root)
+/// A step that has no Substrait representation and why.
+struct SubstraitBlockingStep
 {
+    const QueryPlan::Node * node;
+    SubstraitBlockingReason reason;
+};
+
+using SubstraitBlockingSteps = VectorWithMemoryTracking<SubstraitBlockingStep>;
+
+/// Converts a QueryPlan subtree to a Substrait plan, bottom-up. A step is attempted only after all its children converted.
+/// A converter returns a blocking reason instead of throwing. "No Substrait representation" is an expected answer, not an error.
+class SubstraitPlanSerializer
+{
+public:
+    explicit SubstraitPlanSerializer(size_t max_expression_nodes)
+        : expression_nodes_left(max_expression_nodes)
+    {
+    }
+
+    /// The plan of the subtree under `root`, or the lowest blocking step of each branch.
+    std::expected<substrait::Plan, SubstraitBlockingSteps> convert(const QueryPlan::Node & root);
+
+private:
+    SubstraitResult<ConvertedRelation>
+    convertStep(const QueryPlan::Node & node, VectorWithMemoryTracking<ConvertedRelation> children, bool any_child_sorted);
+    SubstraitResult<ConvertedRelation> convertRead(const SourceStepWithFilter & read);
+    SubstraitResult<ConvertedRelation> convertReadFromMergeTree(const ReadFromMergeTree & read);
+    SubstraitResult<ConvertedRelation> convertReadFromFile(const ReadFromFile & read);
+    SubstraitResult<ConvertedRelation> convertExpression(const ExpressionStep & expression, ConvertedRelation child);
+    SubstraitResult<ConvertedRelation> convertFilter(const FilterStep & filter, ConvertedRelation child);
+    SubstraitResult<ConvertedRelation> convertAggregation(const AggregatingStep & aggregating, ConvertedRelation child);
+    SubstraitResult<ConvertedRelation> convertSorting(const SortingStep & sorting, ConvertedRelation child);
+    SubstraitResult<ConvertedRelation> convertLimit(const LimitStep & limit, ConvertedRelation child);
+    SubstraitResult<ConvertedRelation> convertOffset(const OffsetStep & offset, ConvertedRelation child);
+    SubstraitResult<ConvertedRelation> convertUnion(VectorWithMemoryTracking<ConvertedRelation> children);
+    SubstraitResult<ConvertedRelation> convertDistinct(const DistinctStep & distinct, ConvertedRelation child, bool input_is_sorted);
+    SubstraitResult<ConvertedRelation> convertJoin(const JoinStepLogical & join, ConvertedRelation left, ConvertedRelation right);
+
+    SubstraitPlanExtensions extensions;
+    size_t expression_nodes_left;
+};
+
+std::expected<substrait::Plan, SubstraitBlockingSteps> SubstraitPlanSerializer::convert(const QueryPlan::Node & root)
+{
+    /// A step and its children converted so far.
     struct Frame
     {
         const QueryPlan::Node * node;
         size_t next_child = 0;
+        VectorWithMemoryTracking<ConvertedRelation> children = {};
+        bool any_child_sorted = false; /// Some ClickHouse steps preserve input order while the Substrait equivalents may not.
     };
+
+    std::optional<ConvertedRelation> root_relation;
+    SubstraitBlockingSteps blocking_steps;
 
     VectorWithMemoryTracking<Frame> stack;
     stack.push_back({.node = &root});
 
     while (!stack.empty())
     {
-        auto & frame = stack.back();
-
-        /// Already converted in an earlier visit.
-        if (states.contains(frame.node))
+        if (auto & top = stack.back(); top.next_child < top.node->children.size())
         {
-            stack.pop_back();
-            continue;
-        }
-
-        if (frame.next_child < frame.node->children.size())
-        {
-            const auto * child = frame.node->children[frame.next_child++];
+            const auto * child = top.node->children[top.next_child++];
             stack.push_back({.node = child});
             continue;
         }
 
+        auto frame = std::move(stack.back());
+        stack.pop_back();
         const auto & node = *frame.node;
-        auto & state = states[&node];
-        stack.pop_back();
 
-        VectorWithMemoryTracking<NodeState *> children;
-        children.reserve(node.children.size());
-        bool children_eligible = true;
-        bool any_child_sorted = false;
-        for (const auto * child : node.children)
-        {
-            auto & child_state = states.at(child);
-            children_eligible &= child_state.verdict.subtree_eligible;
-            any_child_sorted |= child_state.sort_reaches_output;
-            children.push_back(&child_state);
-        }
-
-        if (!children_eligible)
+        /// A step above a blocked one is not attempted.
+        if (frame.children.size() != node.children.size())
             continue;
 
-        auto converted = convertStep(node, std::move(children));
-        if (converted)
+        auto relation = convertStep(node, std::move(frame.children), frame.any_child_sorted);
+        if (!relation)
         {
-            checkSchemaMirrorsHeader(converted->schema, *node.step);
-            state = std::move(*converted);
-            state.verdict.subtree_eligible = true;
-            state.sort_reaches_output = sortReachesOutput(*node.step, any_child_sorted);
+            blocking_steps.push_back({.node = &node, .reason = std::move(relation.error())});
+            continue;
         }
-        else
-            state.verdict.blocking_reason = std::move(converted.error());
+
+        checkSchemaMirrorsHeader(relation->schema, *node.step);
+
+        if (stack.empty())
+        {
+            root_relation = std::move(*relation);
+            break;
+        }
+        auto & parent = stack.back();
+        const auto & parent_step = *parent.node->step;
+        const auto & input_header = *parent_step.getInputHeaders().at(parent.next_child - 1);
+        if (!std::ranges::equal(relation->schema, input_header, {}, &SubstraitColumn::name, &ColumnWithTypeAndName::name))
+            throw Exception(
+                ErrorCodes::LOGICAL_ERROR,
+                "Step {} returns columns {}, but step {} above it reads {}",
+                node.step->getName(),
+                fmt::join(relation->schema | std::views::transform(&SubstraitColumn::name), ", "),
+                parent_step.getName(),
+                input_header.dumpNames());
+        parent.children.push_back(std::move(*relation));
+        parent.any_child_sorted |= sortReachesOutput(*node.step, frame.any_child_sorted);
     }
 
-    return states.at(&root).verdict;
-}
-
-VectorWithMemoryTracking<std::pair<const QueryPlan::Node *, SubstraitBlockingReason>>
-SubstraitPlanSerializer::blockingSteps(const QueryPlan::Node & root) const
-{
-    VectorWithMemoryTracking<std::pair<const QueryPlan::Node *, SubstraitBlockingReason>> result;
-    VectorWithMemoryTracking<const QueryPlan::Node *> stack{&root};
-    while (!stack.empty())
-    {
-        const auto * node = stack.back();
-        stack.pop_back();
-
-        const auto & verdict = states.at(node).verdict;
-        if (verdict.subtree_eligible)
-            continue;
-
-        if (verdict.blocking_reason)
-        {
-            result.emplace_back(node, *verdict.blocking_reason);
-            continue;
-        }
-
-        /// No reason means the step was never attempted because of a blocked child. Descend to find it, left child first.
-        stack.insert(stack.end(), node->children.rbegin(), node->children.rend());
-    }
-    return result;
-}
-
-substrait::Plan SubstraitPlanSerializer::takePlan(const QueryPlan::Node & root)
-{
-    auto & state = states.at(&root);
-    if (!state.verdict.subtree_eligible)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Requested a Substrait plan for an ineligible subtree");
-    if (state.rel.rel_type_case() == substrait::Rel::REL_TYPE_NOT_SET)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Requested a Substrait plan for a node whose relation was already consumed");
+    if (!root_relation)
+        return std::unexpected(std::move(blocking_steps));
+    auto & [rel, schema] = *root_relation;
 
     substrait::Plan plan;
     auto * version = plan.mutable_version();
@@ -422,18 +438,17 @@ substrait::Plan SubstraitPlanSerializer::takePlan(const QueryPlan::Node & root)
     version->set_producer("ClickHouse");
 
     auto * root_rel = plan.add_relations()->mutable_root();
-    root_rel->mutable_input()->Swap(&state.rel);
-    for (const auto & column : state.schema.columns)
+    root_rel->mutable_input()->Swap(&rel);
+    for (const auto & column : schema)
         root_rel->add_names(column.name);
 
-    extensions.declareUsedIn(plan);
+    extensions.declareIn(plan);
 
     return plan;
 }
 
-/// A converter builds its relation by moving parts out of its children's states.
-std::expected<SubstraitPlanSerializer::NodeState, SubstraitBlockingReason>
-SubstraitPlanSerializer::convertStep(const QueryPlan::Node & node, VectorWithMemoryTracking<NodeState *> children)
+SubstraitResult<ConvertedRelation> SubstraitPlanSerializer::convertStep(
+    const QueryPlan::Node & node, VectorWithMemoryTracking<ConvertedRelation> children, bool any_child_sorted)
 {
     const IQueryPlanStep * step = node.step.get();
 
@@ -442,41 +457,39 @@ SubstraitPlanSerializer::convertStep(const QueryPlan::Node & node, VectorWithMem
     if (const auto * read = typeid_cast<const ReadFromFile *>(step))
         return convertReadFromFile(*read);
 
-    /// FilterStep and ExpressionStep share everything but the FilterRel wrapper.
     if (const auto * filter = typeid_cast<const FilterStep *>(step))
-        return convertFilterOrExpression(
-            filter->getExpression(), *filter->getOutputHeader(), filter->getFilterColumnName(), *children.at(0));
+        return convertFilter(*filter, std::move(children.at(0)));
+
     if (const auto * expression = typeid_cast<const ExpressionStep *>(step))
-        return convertFilterOrExpression(expression->getExpression(), *expression->getOutputHeader(), std::nullopt, *children.at(0));
+        return convertExpression(*expression, std::move(children.at(0)));
 
     if (const auto * aggregating = typeid_cast<const AggregatingStep *>(step))
-        return convertAggregation(*aggregating, *children.at(0));
+        return convertAggregation(*aggregating, std::move(children.at(0)));
 
     if (const auto * sorting = typeid_cast<const SortingStep *>(step))
-        return convertSorting(*sorting, *children.at(0));
+        return convertSorting(*sorting, std::move(children.at(0)));
 
     if (const auto * limit = typeid_cast<const LimitStep *>(step))
-        return convertLimit(*limit, *children.at(0));
+        return convertLimit(*limit, std::move(children.at(0)));
 
     if (const auto * offset = typeid_cast<const OffsetStep *>(step))
-        return convertOffset(*offset, *children.at(0));
+        return convertOffset(*offset, std::move(children.at(0)));
 
     if (typeid_cast<const UnionStep *>(step))
-        return convertUnion(children);
+        return convertUnion(std::move(children));
 
     if (const auto * distinct = typeid_cast<const DistinctStep *>(step))
-        return convertDistinct(*distinct, *children.at(0));
+        return convertDistinct(*distinct, std::move(children.at(0)), any_child_sorted);
 
     if (const auto * join = typeid_cast<const JoinStepLogical *>(step))
-        return convertJoin(*join, *children.at(0), *children.at(1));
+        return convertJoin(*join, std::move(children.at(0)), std::move(children.at(1)));
 
     return blocked("the step has no Substrait representation");
 }
 
-std::expected<SubstraitPlanSerializer::NodeState, SubstraitBlockingReason>
-SubstraitPlanSerializer::convertRead(const SourceStepWithFilter & read)
+SubstraitResult<ConvertedRelation> SubstraitPlanSerializer::convertRead(const SourceStepWithFilter & read)
 {
-    NodeState out;
+    ConvertedRelation out;
 
     if (read.getPrewhereInfo())
         return blocked("PREWHERE is not supported yet");
@@ -503,7 +516,7 @@ SubstraitPlanSerializer::convertRead(const SourceStepWithFilter & read)
         if (!table_columns.hasPhysical(column.name))
             return blocked(fmt::format("column {} is not a physical column of the table", column.name));
 
-    auto schema = convertHeaderToSchema(header, extensions);
+    auto schema = convertHeaderToSchema(header);
     if (!schema)
         return std::unexpected(std::move(schema.error()));
     out.schema = std::move(*schema);
@@ -513,18 +526,17 @@ SubstraitPlanSerializer::convertRead(const SourceStepWithFilter & read)
 
     auto * base_schema = read_rel->mutable_base_schema();
     auto * struct_type = base_schema->mutable_struct_();
-    struct_type->set_nullability(substraitNullabilityOf(false));
-    for (const auto & column : out.schema.columns)
+    struct_type->set_nullability(substrait::Type_Nullability_NULLABILITY_REQUIRED);
+    for (const auto & column : out.schema)
     {
         base_schema->add_names(column.name);
-        *struct_type->add_types() = column.type;
+        *struct_type->add_types() = column.type.toProto(extensions);
     }
 
     return out;
 }
 
-std::expected<SubstraitPlanSerializer::NodeState, SubstraitBlockingReason>
-SubstraitPlanSerializer::convertReadFromMergeTree(const ReadFromMergeTree & read)
+SubstraitResult<ConvertedRelation> SubstraitPlanSerializer::convertReadFromMergeTree(const ReadFromMergeTree & read)
 {
     if (&read.getStorageSnapshot()->storage != &read.getMergeTreeData())
         return blocked("reading from a projection is not supported");
@@ -557,8 +569,7 @@ SubstraitPlanSerializer::convertReadFromMergeTree(const ReadFromMergeTree & read
     return out;
 }
 
-std::expected<SubstraitPlanSerializer::NodeState, SubstraitBlockingReason>
-SubstraitPlanSerializer::convertReadFromFile(const ReadFromFile & read)
+SubstraitResult<ConvertedRelation> SubstraitPlanSerializer::convertReadFromFile(const ReadFromFile & read)
 {
     const auto & format = typeid_cast<const StorageFile &>(read.getStorageSnapshot()->storage).getFormatName();
     if (!equalsCaseInsensitive(format, "Parquet"))
@@ -597,52 +608,54 @@ SubstraitPlanSerializer::convertReadFromFile(const ReadFromFile & read)
     return out;
 }
 
-std::expected<SubstraitPlanSerializer::NodeState, SubstraitBlockingReason> SubstraitPlanSerializer::convertFilterOrExpression(
-    const ActionsDAG & dag, const Block & output_header, const std::optional<String> & filter_column_name, NodeState & child)
+SubstraitResult<ConvertedRelation> SubstraitPlanSerializer::convertExpression(const ExpressionStep & expression, ConvertedRelation child)
 {
-    NodeState out;
+    const auto & dag = expression.getExpression();
+    if (dag.hasArrayJoin())
+        return blocked("ARRAY JOIN has no Substrait representation");
 
-    SubstraitExpressionConverter converter(child.schema, extensions);
-
-    substrait::Expression condition;
-    if (filter_column_name)
-    {
-        const auto * condition_node = dag.tryFindInOutputs(*filter_column_name);
-        if (!condition_node)
-            return blocked(fmt::format("filter column {} is not among the expression outputs", *filter_column_name));
-
-        auto converted = converter.convertCondition(*condition_node);
-        if (!converted)
-            return std::unexpected(std::move(converted.error()));
-        condition = std::move(converted->expression);
-    }
-
-    /// The child nests into a FilterRel when there is a condition, and the projection wraps the result.
-    substrait::Rel rel;
-    rel.Swap(&child.rel);
-    if (filter_column_name)
-    {
-        substrait::Rel filter_rel;
-        auto * filter_body = filter_rel.mutable_filter();
-        filter_body->mutable_common()->mutable_direct();
-        *filter_body->mutable_condition() = std::move(condition);
-        *filter_body->mutable_input() = std::move(rel);
-        rel = std::move(filter_rel);
-    }
-    auto converted = converter.convertProjection(dag, output_header, std::move(rel));
-    if (!converted)
-        return std::unexpected(std::move(converted.error()));
-    out.rel = std::move(converted->rel);
-    out.schema = std::move(converted->schema);
-    return out;
+    /// The step returns the DAG outputs and then the input columns that no input reads.
+    SubstraitExpressionConverter converter(child.schema, extensions, expression_nodes_left);
+    const auto passing_by = converter.bindInputs(dag.getInputs(), *expression.getInputHeaders().front());
+    return converter.convertProjection(dag.getOutputs(), passing_by, std::move(child.rel));
 }
 
-std::expected<SubstraitPlanSerializer::NodeState, SubstraitBlockingReason>
-SubstraitPlanSerializer::convertAggregation(const AggregatingStep & aggregating, NodeState & child)
+SubstraitResult<ConvertedRelation> SubstraitPlanSerializer::convertFilter(const FilterStep & filter, ConvertedRelation child)
 {
-    NodeState out;
+    const auto & dag = filter.getExpression();
+    if (dag.hasArrayJoin())
+        return blocked("ARRAY JOIN has no Substrait representation");
+
+    SubstraitExpressionConverter converter(child.schema, extensions, expression_nodes_left);
+    const auto passing_by = converter.bindInputs(dag.getInputs(), *filter.getInputHeaders().front());
+
+    const auto * condition_node = dag.tryFindInOutputs(filter.getFilterColumnName());
+    if (!condition_node)
+        return blocked(fmt::format("filter column {} is not among the expression outputs", filter.getFilterColumnName()));
+
+    auto condition = converter.convertConjunction({condition_node});
+    if (!condition)
+        return std::unexpected(std::move(condition.error()));
+
+    /// The child nests into a FilterRel and the projection wraps the result.
+    substrait::Rel filter_rel;
+    auto * filter_body = filter_rel.mutable_filter();
+    filter_body->mutable_common()->mutable_direct();
+    *filter_body->mutable_condition() = std::move(*condition);
+    filter_body->mutable_input()->Swap(&child.rel);
+
+    auto outputs = dag.getOutputs();
+    if (filter.removesFilterColumn())
+        outputs.erase(std::ranges::find(outputs, condition_node));
+    return converter.convertProjection(outputs, passing_by, std::move(filter_rel));
+}
+
+SubstraitResult<ConvertedRelation> SubstraitPlanSerializer::convertAggregation(const AggregatingStep & aggregating, ConvertedRelation child)
+{
+    ConvertedRelation out;
 
     const auto & params = aggregating.getParams();
+    const auto & input_header = *aggregating.getInputHeaders().front();
 
     if (!aggregating.isFinal())
         return blocked("partial aggregation states have no Substrait representation");
@@ -665,28 +678,28 @@ SubstraitPlanSerializer::convertAggregation(const AggregatingStep & aggregating,
     auto * grouping = aggregate->add_groupings();
     for (size_t i = 0; i < params.keys.size(); ++i)
     {
-        const auto position = child.schema.positionByName(params.keys[i]);
+        const auto position = input_header.findPositionByName(params.keys[i]);
         if (!position)
             return blocked(fmt::format("grouping key {} is not present in the child schema", params.keys[i]));
         *aggregate->add_grouping_expressions() = makeColumnReference(*position);
         grouping->add_expression_references(static_cast<UInt32>(i));
-        out.schema.append(params.keys[i], child.schema.columns[*position].type);
+        out.schema.append(params.keys[i], child.schema[*position].type);
     }
 
     for (const auto & description : params.aggregates)
     {
         VectorWithMemoryTracking<size_t> argument_positions;
-        VectorWithMemoryTracking<substrait::Type> argument_types;
+        VectorWithMemoryTracking<SubstraitType> argument_types;
         for (const auto & argument : description.argument_names)
         {
-            const auto position = child.schema.positionByName(argument);
+            const auto position = input_header.findPositionByName(argument);
             if (!position)
                 return blocked(fmt::format("aggregate argument {} is not present in the child schema", argument));
             argument_positions.push_back(*position);
-            argument_types.push_back(child.schema.columns[*position].type);
+            argument_types.push_back(child.schema[*position].type);
         }
 
-        auto mapping = mapAggregateFunction(description, argument_types, !params.keys.empty(), extensions);
+        auto mapping = mapAggregateFunction(description, argument_types, !params.keys.empty());
         if (!mapping)
         {
             mapping.error().expression = description.column_name;
@@ -700,7 +713,7 @@ SubstraitPlanSerializer::convertAggregation(const AggregatingStep & aggregating,
         addFunctionOptions(mapping->options, *measure);
         measure->set_phase(substrait::AGGREGATION_PHASE_INITIAL_TO_RESULT);
         measure->set_invocation(mapping->invocation);
-        *measure->mutable_output_type() = mapping->output_type;
+        *measure->mutable_output_type() = mapping->output_type.toProto(extensions);
         out.schema.append(description.column_name, std::move(mapping->output_type));
     }
 
@@ -710,11 +723,8 @@ SubstraitPlanSerializer::convertAggregation(const AggregatingStep & aggregating,
     return out;
 }
 
-std::expected<SubstraitPlanSerializer::NodeState, SubstraitBlockingReason>
-SubstraitPlanSerializer::convertSorting(const SortingStep & sorting, NodeState & child)
+SubstraitResult<ConvertedRelation> SubstraitPlanSerializer::convertSorting(const SortingStep & sorting, ConvertedRelation child)
 {
-    NodeState out;
-
     /// Full, FinishSorting and MergingSorted produce the same fully sorted output and differ only in algorithm.
     /// PartitionedFinishSorting sorts each partition separately and never merges.
     /// SortRel describes the result, not the algorithm, so first three serialize, while the latter does not.
@@ -729,6 +739,7 @@ SubstraitPlanSerializer::convertSorting(const SortingStep & sorting, NodeState &
     auto * sort = sort_rel.mutable_sort();
     sort->mutable_common()->mutable_direct();
 
+    const auto & input_header = *sorting.getInputHeaders().front();
     for (const auto & column : sorting.getSortDescription())
     {
         if (column.collator)
@@ -736,15 +747,18 @@ SubstraitPlanSerializer::convertSorting(const SortingStep & sorting, NodeState &
         if (column.with_fill)
             return blocked("WITH FILL is not supported");
 
-        const auto position = child.schema.positionByName(column.column_name);
+        const auto position = input_header.findPositionByName(column.column_name);
         if (!position)
             return blocked(fmt::format("sort column {} is not present in the child schema", column.column_name));
+
+        const auto & key_type = child.schema[*position].type;
+        if (!key_type.hasPortableOrder())
+            return blocked(fmt::format("the order of sort column {} is not the same in every engine", column.column_name));
 
         const bool nulls_last = column.nulls_direction == column.direction;
 
         /// Substrait leaves NaN placement to the consumer. A leading `is_nan` key puts it between the values and NULL, as in ClickHouse.
-        const auto & key_type = child.schema.columns[*position].type;
-        if (isSubstraitFloatShort(substraitTypeShortName(key_type, extensions)))
+        if (key_type.isFloat())
         {
             auto * nan_field = sort->add_sorts();
             *nan_field->mutable_expr() = makeIsNan(*position, key_type, extensions);
@@ -769,86 +783,79 @@ SubstraitPlanSerializer::convertSorting(const SortingStep & sorting, NodeState &
 
     /// A sort with a limit produces at most `limit` rows, which SortRel cannot express. An explicit FetchRel on top represents this.
     if (sorting.getLimit() > 0)
-        out.rel = makeFetchRel(std::move(sort_rel), static_cast<Int64>(sorting.getLimit()), 0);
+        child.rel = makeFetchRel(std::move(sort_rel), static_cast<Int64>(sorting.getLimit()), 0);
     else
-        out.rel = std::move(sort_rel);
-
-    out.schema = std::move(child.schema);
-    return out;
+        child.rel = std::move(sort_rel);
+    return child;
 }
 
-std::expected<SubstraitPlanSerializer::NodeState, SubstraitBlockingReason>
-SubstraitPlanSerializer::convertLimit(const LimitStep & limit, NodeState & child)
+SubstraitResult<ConvertedRelation> SubstraitPlanSerializer::convertLimit(const LimitStep & limit, ConvertedRelation child)
 {
-    NodeState out;
-
     if (limit.withTies())
         return blocked("LIMIT WITH TIES is not supported");
     if (!std::in_range<Int64>(limit.getLimit()) || !std::in_range<Int64>(limit.getOffset()))
         return blocked("LIMIT or OFFSET does not fit a Substrait i64");
 
-    out.rel = makeFetchRel(std::move(child.rel), static_cast<Int64>(limit.getLimit()), static_cast<Int64>(limit.getOffset()));
-    out.schema = std::move(child.schema);
-    return out;
+    child.rel = makeFetchRel(std::move(child.rel), static_cast<Int64>(limit.getLimit()), static_cast<Int64>(limit.getOffset()));
+    return child;
 }
 
-std::expected<SubstraitPlanSerializer::NodeState, SubstraitBlockingReason>
-SubstraitPlanSerializer::convertOffset(const OffsetStep & offset, NodeState & child)
+SubstraitResult<ConvertedRelation> SubstraitPlanSerializer::convertOffset(const OffsetStep & offset, ConvertedRelation child)
 {
-    NodeState out;
-
     if (!std::in_range<Int64>(offset.getOffset()))
         return blocked("LIMIT or OFFSET does not fit a Substrait i64");
 
-    out.rel = makeFetchRel(std::move(child.rel), {}, static_cast<Int64>(offset.getOffset()));
-    out.schema = std::move(child.schema);
-    return out;
+    child.rel = makeFetchRel(std::move(child.rel), {}, static_cast<Int64>(offset.getOffset()));
+    return child;
 }
 
-std::expected<SubstraitPlanSerializer::NodeState, SubstraitBlockingReason>
-SubstraitPlanSerializer::convertUnion(const VectorWithMemoryTracking<NodeState *> & children)
+SubstraitResult<ConvertedRelation> SubstraitPlanSerializer::convertUnion(VectorWithMemoryTracking<ConvertedRelation> children)
 {
-    NodeState out;
+    ConvertedRelation out;
 
-    const auto & first_schema = children.at(0)->schema;
+    const auto & first_schema = children.at(0).schema;
     for (size_t i = 1; i < children.size(); ++i)
     {
-        const auto & schema = children[i]->schema;
+        const auto & schema = children[i].schema;
         if (schema.size() != first_schema.size())
             return blocked("UNION inputs have different widths");
         for (size_t j = 0; j < schema.size(); ++j)
-            if (!substraitTypesIdentical(schema.columns[j].type, first_schema.columns[j].type))
-                return blocked(fmt::format("UNION input types differ in column {}", first_schema.columns[j].name));
+            if (schema[j].type != first_schema[j].type)
+                return blocked(fmt::format("UNION input types differ in column {}", first_schema[j].name));
     }
 
     auto * set = out.rel.mutable_set();
     set->mutable_common()->mutable_direct();
     set->set_op(substrait::SetRel_SetOp_SET_OP_UNION_ALL);
-    for (auto * child : children)
-        set->add_inputs()->Swap(&child->rel);
+    for (auto & child : children)
+        set->add_inputs()->Swap(&child.rel);
 
-    out.schema = std::move(children.at(0)->schema);
+    out.schema = std::move(children.at(0).schema);
     return out;
 }
 
-std::expected<SubstraitPlanSerializer::NodeState, SubstraitBlockingReason>
-SubstraitPlanSerializer::convertDistinct(const DistinctStep & distinct, NodeState & child)
+SubstraitResult<ConvertedRelation>
+SubstraitPlanSerializer::convertDistinct(const DistinctStep & distinct, ConvertedRelation child, bool input_is_sorted)
 {
-    NodeState out;
+    ConvertedRelation out;
 
     if (truncatesResult(distinct.getSettings().set_size_limits))
         return blocked("max_rows_in_distinct or max_bytes_in_distinct with distinct_overflow_mode = 'break' is not supported");
 
     /// TODO: ClickHouse DISTINCT preserves the input order but Substrait AggregateRel does not.
-    if (child.sort_reaches_output)
+    if (input_is_sorted)
         return blocked("DISTINCT over sorted input preserves the order in ClickHouse, which AggregateRel cannot express");
 
     /// DISTINCT over a subset of columns keeps arbitrary values of the others, which has no Substrait equivalent.
     /// TODO: come up with semantically honest translation.
-    NameSet distinct_columns(distinct.getColumnNames().begin(), distinct.getColumnNames().end());
-    for (const auto & column : child.schema.columns)
-        if (!distinct_columns.contains(column.name))
-            return blocked(fmt::format("DISTINCT does not cover column {}", column.name));
+    VectorWithMemoryTracking<bool> is_covered(child.schema.size(), false);
+    const auto & input_header = *distinct.getInputHeaders().front();
+    for (const auto & name : distinct.getColumnNames())
+        if (const auto position = input_header.findPositionByName(name))
+            is_covered[*position] = true;
+    for (size_t i = 0; i < child.schema.size(); ++i)
+        if (!is_covered[i])
+            return blocked(fmt::format("DISTINCT does not cover column {}", child.schema[i].name));
 
     /// ClickHouse may split DISTINCT in two, a preliminary step deduplicating each stream and a final one above it finishing the job.
     /// Our AggregateRel fully deduplicates even as the preliminary step. Harmless as the final step then just finds nothing left to remove.
@@ -866,11 +873,9 @@ SubstraitPlanSerializer::convertDistinct(const DistinctStep & distinct, NodeStat
     return out;
 }
 
-std::expected<SubstraitPlanSerializer::NodeState, SubstraitBlockingReason>
-SubstraitPlanSerializer::convertJoin(const JoinStepLogical & join, NodeState & left, NodeState & right)
+SubstraitResult<ConvertedRelation>
+SubstraitPlanSerializer::convertJoin(const JoinStepLogical & join, ConvertedRelation left, ConvertedRelation right)
 {
-    NodeState out;
-
     const auto & join_operator = join.getJoinOperator();
 
     if (join_operator.locality == JoinLocality::Global)
@@ -928,22 +933,21 @@ SubstraitPlanSerializer::convertJoin(const JoinStepLogical & join, NodeState & l
             return blocked(fmt::format("{} JOIN is not supported", toString(join_operator.strictness)));
     }
 
-    SubstraitExpressionConverter converter(combined, extensions);
+    const auto & dag = join.getActionsDAG();
+    if (dag.hasArrayJoin())
+        return blocked("ARRAY JOIN has no Substrait representation");
 
-    /// Combines condition conjuncts into one boolean expression.
-    const auto combine_conjuncts
-        = [&](const VectorWithMemoryTracking<JoinActionRef> & conjuncts) -> std::expected<substrait::Expression, SubstraitBlockingReason>
+    std::array<ActionsDAG::NodeRawConstPtrs, 2> side_inputs;
+    for (const auto & input : join.getInputActions())
     {
-        VectorWithMemoryTracking<SubstraitExpressionConverter::ConvertedExpression> converted_conjuncts;
-        for (const auto & conjunct : conjuncts)
-        {
-            auto converted = converter.convertCondition(*conjunct.getNode());
-            if (!converted)
-                return std::unexpected(std::move(converted.error()));
-            converted_conjuncts.push_back(std::move(*converted));
-        }
-        return makeConjunction(std::move(converted_conjuncts), extensions);
-    };
+        if (!input.fromLeft() && !input.fromRight())
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Join input {} belongs to no side", input.getNode()->result_name);
+        side_inputs[input.fromLeft() ? 0 : 1].push_back(input.getNode());
+    }
+
+    SubstraitExpressionConverter converter(combined, extensions, expression_nodes_left);
+    converter.bindInputs(side_inputs[0], *join.getInputHeaders().at(0));
+    converter.bindInputs(side_inputs[1], *join.getInputHeaders().at(1), left.schema.size());
 
     substrait::Rel join_rel;
     if (!join_type)
@@ -964,7 +968,7 @@ SubstraitPlanSerializer::convertJoin(const JoinStepLogical & join, NodeState & l
         auto * join_body = join_rel.mutable_join();
         join_body->mutable_common()->mutable_direct();
         join_body->set_type(*join_type);
-        auto condition = combine_conjuncts(join_operator.expression);
+        auto condition = converter.convertConjunction(nodesOf(join_operator.expression));
         if (!condition)
             return std::unexpected(std::move(condition.error()));
         *join_body->mutable_expression() = std::move(*condition);
@@ -972,7 +976,7 @@ SubstraitPlanSerializer::convertJoin(const JoinStepLogical & join, NodeState & l
         {
             if (post_join_schema != &combined)
                 return blocked(fmt::format("{} JOIN with a post-join filter is not supported", toString(join_operator.strictness)));
-            auto residual = combine_conjuncts(join_operator.residual_filter);
+            auto residual = converter.convertConjunction(nodesOf(join_operator.residual_filter));
             if (!residual)
                 return std::unexpected(std::move(residual.error()));
             *join_body->mutable_post_join_filter() = std::move(*residual);
@@ -981,24 +985,20 @@ SubstraitPlanSerializer::convertJoin(const JoinStepLogical & join, NodeState & l
         join_body->mutable_right()->Swap(&right.rel);
     }
 
-    /// A SEMI/ANTI join outputs only the kept side, so the projection on top resolves names against that side's schema alone.
-    /// A name from the dropped side then fails to resolve. ClickHouse SEMI joins may project the dropped side but Substrait ones cannot.
+    /// A SEMI/ANTI join outputs only the kept side, so the projection on top resolves inputs against that side's schema alone.
+    /// An input of the dropped side then fails to resolve. ClickHouse SEMI joins may project the dropped side but Substrait ones cannot.
     /// For INNER/CROSS the output is both sides, the schema the condition converter already works over, so it is reused.
     std::optional<SubstraitExpressionConverter> side_converter;
     if (post_join_schema != &combined)
-        side_converter.emplace(*post_join_schema, extensions);
+    {
+        const size_t kept_side = post_join_schema == &left.schema ? 0 : 1;
+        side_converter.emplace(*post_join_schema, extensions, expression_nodes_left);
+        side_converter->bindInputs(side_inputs[kept_side], *join.getInputHeaders().at(kept_side));
+    }
     auto & output_converter = side_converter ? *side_converter : converter;
 
-    auto converted = output_converter.convertProjection(join.getActionsDAG(), *join.getOutputHeader(), std::move(join_rel));
-    if (!converted)
-        return std::unexpected(std::move(converted.error()));
-    out.rel = std::move(converted->rel);
-    out.schema = std::move(converted->schema);
-    return out;
+    return output_converter.convertProjection(dag.getOutputs(), {}, std::move(join_rel));
 }
-
-namespace
-{
 
 /// The optimizations whose plans the serializer can express.
 
@@ -1060,6 +1060,7 @@ void disableSubstraitIncompatiblePlanning(const ContextMutablePtr & context)
     context->setSetting("optimize_trivial_count_query", false); /// I don't see how to serialize this right now.
     context->setSetting("correlated_subqueries_use_in_memory_buffer", false); /// No Substrait form for this.
     context->setSetting("optimize_trivial_group_by_limit_query", false); /// Should be possible in future.
+    context->setSetting("enable_parallel_replicas", Field(0)); /// A read split among replicas has no Substrait form.
 }
 
 QueryPlanOptimizationSettings makeSubstraitCompatibleOptimizationSettings(const ContextPtr & context)
@@ -1081,17 +1082,18 @@ QueryPlanOptimizationSettings makeSubstraitCompatibleOptimizationSettings(const 
     return settings;
 }
 
-substrait::Plan serializeQueryPlanToSubstrait(const QueryPlan & plan)
+String serializeQueryPlanToSubstraitJSON(const QueryPlan & plan, const ContextPtr & context)
 {
     const auto * root = plan.getRootNode();
     if (!root)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot serialize an uninitialized query plan");
 
-    SubstraitPlanSerializer serializer;
-    if (!serializer.visit(*root).subtree_eligible)
+    /// The analyzer limits an expanded expression by the same setting, but subqueries merged into one step get around it.
+    const auto substrait_plan = SubstraitPlanSerializer(context->getSettingsRef()[Setting::max_expanded_ast_elements]).convert(*root);
+    if (!substrait_plan)
     {
         String blocking_steps;
-        for (const auto & [node, reason] : serializer.blockingSteps(*root))
+        for (const auto & [node, reason] : substrait_plan.error())
         {
             blocking_steps += fmt::format("\n  {}", node->step->getName());
             if (const auto description = node->step->getStepDescription(); !description.empty())
@@ -1103,17 +1105,10 @@ substrait::Plan serializeQueryPlanToSubstrait(const QueryPlan & plan)
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The query plan cannot be serialized to Substrait. Blocking steps:{}", blocking_steps);
     }
 
-    return serializer.takePlan(*root);
-}
-
-String serializeQueryPlanToSubstraitJSON(const QueryPlan & plan)
-{
-    const auto substrait_plan = serializeQueryPlanToSubstrait(plan);
-
     String json;
     google::protobuf::util::JsonPrintOptions print_options;
     print_options.add_whitespace = true;
-    const auto status = google::protobuf::util::MessageToJsonString(substrait_plan, &json, print_options);
+    const auto status = google::protobuf::util::MessageToJsonString(*substrait_plan, &json, print_options);
     if (!status.ok())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot render a Substrait plan as JSON: {}", status.ToString());
     return json;

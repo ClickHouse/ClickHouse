@@ -845,7 +845,11 @@ def test_background_dictionary_reconnect(started_cluster):
     postgres_conn.cursor().execute("INSERT INTO dict VALUES (1, 'Value_1')")
 
     port_forward = PortForward()
-    port = port_forward.start((started_cluster.postgres_ip, started_cluster.postgres_port))
+    # A pool port is outside the ephemeral range: no other socket takes it while the forwarder is stopped.
+    port = port_forward.start(
+        (started_cluster.postgres_ip, started_cluster.postgres_port),
+        started_cluster.port_pool.get_port(),
+    )
 
     @contextmanager
     def port_forward_manager():

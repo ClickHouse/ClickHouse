@@ -1,3 +1,4 @@
+#include <base/pathToString.h>
 #include <Interpreters/MaterializedColumnDependencies.h>
 #include <Interpreters/TreeRewriter.h>
 
@@ -29,6 +30,7 @@
 #include <IO/ReadHelpers.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ExpressionAnalyzer.h>
+#include <Planner/AnalyzeExpression.h>
 #include <Interpreters/MergeTreeTransaction.h>
 #include <Interpreters/MergeTreeTransaction/VersionMetadata.h>
 #include <Interpreters/MutationsInterpreter.h>
@@ -55,12 +57,16 @@
 #include <Storages/MergeTree/StatisticsSerialization.h>
 #include <Storages/MergeTree/StorageFromMergeTreeDataPart.h>
 #include <Storages/MergeTree/TextIndexUtils.h>
+#include <Storages/MergeTree/UniqueKey/DeleteBitmapFileOps.h>
+#include <Storages/MergeTree/UniqueKey/SSTIndexWriter.h>
+#include <Storages/MergeTree/UniqueKey/UniqueKeyDenseIndexOps.h>
 #include <Storages/MutationCommands.h>
 #include <Storages/Statistics/Statistics.h>
 #include <boost/algorithm/string/replace.hpp>
 #include <Common/FailPoint.h>
 #include <Common/Jemalloc.h>
 #include <Common/ThreadStatus.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/thread_local_rng.h>
 #include <base/sleep.h>
 #include <Common/JemallocMergeTreeArena.h>
@@ -114,6 +120,7 @@ namespace MergeTreeSetting
     extern const MergeTreeSettingsLightweightMutationProjectionMode lightweight_mutation_projection_mode;
     extern const MergeTreeSettingsUInt64 packed_skip_index_max_bytes;
     extern const MergeTreeSettingsBool materialize_ttl_recalculate_only;
+    extern const MergeTreeSettingsBool persist_ttl_merge_times;
     extern const MergeTreeSettingsBool compute_exact_num_defaults_for_sparse_columns;
     extern const MergeTreeSettingsFloat ratio_of_defaults_for_sparse_serialization;
     extern const MergeTreeSettingsBool ttl_only_drop_parts;
@@ -393,6 +400,8 @@ static MutationCommands coalesceSingletonRowMaskUpdates(
         }
         else
         {
+            /// The combined command keeps the identifier of the first command, so the rows affected by all
+            /// the coalesced commands are counted for the first one, and zero for the others.
             auto combined = commands[i];
             auto alter = combined.mutateAst();
             auto * predicate = alter->predicate->as<ASTFunction>();
@@ -465,13 +474,17 @@ static MutationCommands coalesceSingletonRowMaskUpdates(
 /// column whose name collides with this sentinel).
 static const String NOT_YET_WRITTEN_COLUMN_SUBSTREAM_PLACEHOLDER = "dummy";
 
-static bool haveMutationsOfDynamicColumns(const MergeTreeData::DataPartPtr & data_part, const MutationCommands & commands)
+/// The names are names of columns of the table, so they are looked up in the part with the identity that the
+/// table gives them (see `IMergeTreeDataPart::tryGetColumnForTable`): a column `a.x` that the part does not
+/// hold is not the path `x` of a `JSON` column `a`.
+static bool haveMutationsOfDynamicColumns(
+    const MergeTreeData::DataPartPtr & data_part, const MutationCommands & commands, const ColumnsDescription & table_columns)
 {
     for (const auto & command : commands)
     {
         if (!command.column_name.empty())
         {
-            auto column = data_part->tryGetColumn(command.column_name);
+            auto column = data_part->tryGetColumnForTable(command.column_name, table_columns);
             if (column && column->type->hasDynamicSubcolumns())
                 return true;
         }
@@ -482,7 +495,7 @@ static bool haveMutationsOfDynamicColumns(const MergeTreeData::DataPartPtr & dat
         for (const auto & child : alter->update_assignments->children)
         {
             const auto & column_name = child->as<ASTAssignment &>().column_name;
-            auto column = data_part->tryGetColumn(column_name);
+            auto column = data_part->tryGetColumnForTable(column_name, table_columns);
             if (column && column->type->hasDynamicSubcolumns())
                 return true;
         }
@@ -530,10 +543,11 @@ static bool hasDynamicColumnsWithoutRecordedSubstreams(const MergeTreeData::Data
 static bool rewritesAllPartColumns(
     const MergeTreeData::DataPartPtr & source_part,
     const MutationCommands & commands_for_part,
+    const ColumnsDescription & table_columns,
     const MutationsInterpreter * interpreter,
     MergeTreeDataPartStorageType future_storage_type)
 {
-    return haveMutationsOfDynamicColumns(source_part, commands_for_part)
+    return haveMutationsOfDynamicColumns(source_part, commands_for_part, table_columns)
         || hasDynamicColumnsWithoutRecordedSubstreams(source_part)
         || !isWidePart(source_part)
         || !isPerFilePartStorage(source_part->getDataPartStorage())
@@ -709,7 +723,7 @@ static NameSet collectIndicesRebuiltByMutation(
         if (command.type == MutationCommand::Type::READ_COLUMN)
         {
             DataTypePtr old_type;
-            if (auto part_column = part->tryGetColumn(command.column_name))
+            if (auto part_column = part->tryGetColumnForTable(command.column_name, metadata_snapshot->getColumns()))
                 old_type = part_column->type;
             else if (const auto * missing = serialization_infos.getMissingColumnInfo(markerName(command.column_name));
                      missing && !missing->type_name.empty())
@@ -862,6 +876,47 @@ static NameSet collectIndicesRebuiltByMutation(
     return rebuilt;
 }
 
+/// `CLEAR COLUMN` of `_block_number` / `_block_offset` (see `isClearOfBlockColumns`) removes both columns from the
+/// part, so that the reader returns `min_block` and `_part_offset` instead, as for a part that never stored them.
+/// The skip indices and projections built from the stored values are removed too: the next merge builds them again.
+static bool hasClearOfBlockColumns(const MutationCommands & commands, const StorageInMemoryMetadata & metadata)
+{
+    return std::ranges::any_of(commands, [&](const MutationCommand & command) { return command.isClearOfBlockColumns(metadata); });
+}
+
+static bool isBlockColumn(const String & column_name)
+{
+    return column_name == BlockNumberColumn::name || column_name == BlockOffsetColumn::name;
+}
+
+static bool storesBlockColumns(const IMergeTreeDataPart & part)
+{
+    return part.getColumns().contains(BlockNumberColumn::name) || part.getColumns().contains(BlockOffsetColumn::name);
+}
+
+static bool usesBlockColumns(const IndexDescription & index)
+{
+    return std::ranges::any_of(index.expression->getRequiredColumns(), isBlockColumn);
+}
+
+static bool usesBlockColumns(const ProjectionDescription & projection)
+{
+    return projection.with_block_number || projection.with_block_offset || std::ranges::any_of(projection.required_columns, isBlockColumn);
+}
+
+/// The `minmax_*.idx` files of the block columns in the part. They keep the ranges of the stored values.
+static NameSet getMinMaxFilesOfBlockColumns(const IMergeTreeDataPart & part)
+{
+    NameSet files;
+    for (const auto & column_name : {BlockNumberColumn::name, BlockOffsetColumn::name})
+    {
+        String file_name = "minmax_" + MergeTreePartMinMaxIndex::getFileColumnName(column_name, part.checksums) + ".idx";
+        if (part.checksums.files.contains(file_name))
+            files.insert(std::move(file_name));
+    }
+    return files;
+}
+
 /** Split mutation commands into two parts:
 *   First part should be executed by mutations interpreter.
 *   Other is just simple drop/renames, so they can be executed without interpreter.
@@ -882,6 +937,7 @@ static void splitAndModifyMutationCommands(
 {
     auto part_columns = part->getColumnsDescription();
     const auto & table_columns = metadata_snapshot->getColumns();
+    const bool clears_block_columns = hasClearOfBlockColumns(commands, *metadata_snapshot);
     auto nameInPart = [&](String name)
     {
         if (alter_conversions->isColumnRenamed(name))
@@ -897,7 +953,7 @@ static void splitAndModifyMutationCommands(
         return std::nullopt;
     };
 
-    if (haveMutationsOfDynamicColumns(part, commands) || hasDynamicColumnsWithoutRecordedSubstreams(part)
+    if (haveMutationsOfDynamicColumns(part, commands, table_columns) || hasDynamicColumnsWithoutRecordedSubstreams(part)
         || !isWidePart(part) || !isPerFilePartStorage(part->getDataPartStorage())
         || part->getDataPartStorage().getType() != future_storage_type)
     {
@@ -905,8 +961,24 @@ static void splitAndModifyMutationCommands(
         NameSet dropped_columns;
         NameSet extra_columns_for_indices_and_projections;
 
+        if (clears_block_columns)
+        {
+            for (const auto & column_name : {BlockNumberColumn::name, BlockOffsetColumn::name})
+            {
+                if (part_columns.has(column_name))
+                {
+                    mutated_columns.insert(column_name);
+                    dropped_columns.insert(column_name);
+                }
+            }
+        }
+
         for (const auto & command : commands)
         {
+            /// Handled below, for both kinds of mutation.
+            if (command.isClearOfBlockColumns(*metadata_snapshot))
+                continue;
+
             if (command.type == MutationCommand::Type::MATERIALIZE_COLUMN)
             {
                 auto marker_name = nameInPart(command.column_name);
@@ -923,7 +995,7 @@ static void splitAndModifyMutationCommands(
                 else
                 {
                     auto column_ordinary = table_columns.getOrdinary().tryGetByName(command.column_name);
-                    if (!column_ordinary || !part->tryGetColumn(command.column_name) || !part->hasColumnFiles(*column_ordinary))
+                    if (!column_ordinary || !part->tryGetColumnForTable(command.column_name, table_columns) || !part->hasColumnFiles(*column_ordinary))
                     {
                         for_interpreter.push_back(command);
                         mutated_columns.emplace(command.column_name);
@@ -1241,6 +1313,10 @@ static void splitAndModifyMutationCommands(
 
         for (const auto & command : commands)
         {
+            /// Handled below, for both kinds of mutation.
+            if (command.isClearOfBlockColumns(*metadata_snapshot))
+                continue;
+
             if (command.type == MutationCommand::Type::MATERIALIZE_COLUMN)
             {
                 auto marker_name = nameInPart(command.column_name);
@@ -1256,7 +1332,7 @@ static void splitAndModifyMutationCommands(
                 else
                 {
                     auto column_ordinary = table_columns.getOrdinary().tryGetByName(command.column_name);
-                    if (!column_ordinary || !part->tryGetColumn(command.column_name) || !part->hasColumnFiles(*column_ordinary))
+                    if (!column_ordinary || !part->tryGetColumnForTable(command.column_name, table_columns) || !part->hasColumnFiles(*column_ordinary))
                     {
                         for_interpreter.push_back(command);
                         mutated_columns.emplace(command.column_name);
@@ -1423,8 +1499,35 @@ static void splitAndModifyMutationCommands(
         }
     }
 
+    if (clears_block_columns)
+    {
+        /// A rewrite of the whole part does not read the columns (see `dropped_columns` above).
+        if (isWidePart(part) && isPerFilePartStorage(part->getDataPartStorage()))
+        {
+            for (const auto & column_name : {BlockNumberColumn::name, BlockOffsetColumn::name})
+                if (part_columns.has(column_name))
+                    for_file_renames.push_back({.type = MutationCommand::Type::DROP_COLUMN, .column_name = column_name});
+        }
+
+        for (const auto & index : metadata_snapshot->getSecondaryIndices())
+            if (usesBlockColumns(index))
+                for_file_renames.push_back({.type = MutationCommand::Type::DROP_INDEX, .column_name = index.name});
+
+        for (const auto & projection : metadata_snapshot->getProjections())
+            if (usesBlockColumns(projection))
+                for_file_renames.push_back({.type = MutationCommand::Type::DROP_PROJECTION, .column_name = projection.name});
+
+        /// So that the interpreter does not write the stored values of the columns into a rewritten part.
+        if (!for_interpreter.empty())
+        {
+            auto it = std::ranges::find_if(commands, [&](const MutationCommand & command) { return command.isClearOfBlockColumns(*metadata_snapshot); });
+            for_interpreter.push_back(*it);
+        }
+    }
+
     /// Any mutation that processes data through the interpreter also materializes `_block_number` and `_block_offset` columns when they are enabled.
-    if (!for_interpreter.empty())
+    /// Not when it clears them, so that the new part stores neither of them.
+    if (!for_interpreter.empty() && !clears_block_columns)
     {
         const auto data_settings = part->storage.getSettings();
 
@@ -1449,6 +1552,15 @@ static void addRenamedColumnToColumnsSubstreams(
         new_columns_substreams.addSubstreamToLastColumn(ISerialization::getFileNameForRenamedColumnStream(old_name, new_name, substream));
 }
 
+/// A mutation computes a column as `_CAST(..., '<type name>')`, which loses a custom serialization
+/// that is not part of the type name (the `Quantized` codec's), so the same type in storage is kept.
+static DataTypePtr getTypeForNewDataPart(const DataTypePtr & header_type, const DataTypePtr & storage_type)
+{
+    if (header_type == storage_type || (header_type->equals(*storage_type) && header_type->getName() == storage_type->getName()))
+        return storage_type;
+    return header_type;
+}
+
 /// Get the columns list of the resulting part in the same order as storage_columns.
 static std::tuple<NamesAndTypesList, SerializationInfoByName, ColumnsSubstreams>
 getColumnsForNewDataPart(
@@ -1459,12 +1571,14 @@ getColumnsForNewDataPart(
     const SerializationInfoByName & serialization_infos,
     const MutationCommands & commands_for_interpreter,
     const MutationCommands & commands_for_removes,
+    size_t num_removes_from_commands,
     bool rewrites_all_columns,
     bool changes_storage_type)
 {
     MutationCommands all_commands;
     all_commands.insert(all_commands.end(), commands_for_interpreter.begin(), commands_for_interpreter.end());
     all_commands.insert(all_commands.end(), commands_for_removes.begin(), commands_for_removes.end());
+    const size_t rename_map_begin = commands_for_interpreter.size() + num_removes_from_commands;
 
     NameSet removed_columns;
     NameToNameMap renamed_columns_to_from;
@@ -1478,8 +1592,9 @@ getColumnsForNewDataPart(
     for (const auto & [name, _] : storage_columns)
         storage_columns_set.insert(name);
 
-    for (const auto & command : all_commands)
+    for (size_t command_index = 0; command_index < all_commands.size(); ++command_index)
     {
+        const auto & command = all_commands[command_index];
         affects_all_columns |= command.affectsAllColumns();
 
         /// If we don't have this column in source part, than we don't need to materialize it
@@ -1491,7 +1606,8 @@ getColumnsForNewDataPart(
             if (command.type == MutationCommand::RENAME_COLUMN)
             {
                 auto it = renamed_columns_to_from.find(command.column_name);
-                if (it != renamed_columns_to_from.end())
+                /// A rename-map entry names a column of the source part, so it never continues an earlier rename.
+                if (it != renamed_columns_to_from.end() && command_index < rename_map_begin)
                 {
                     auto original_name = it->second;
                     renamed_columns_to_from.erase(it);
@@ -1592,6 +1708,16 @@ getColumnsForNewDataPart(
             MergeTreeSerializationInfoVersion::WITH_MISSING_COLUMNS);
     }
 
+    const bool rechoose_kinds = commands_for_interpreter.hasRewritePartsCommand()
+        && std::ranges::all_of(commands_for_interpreter, [](const MutationCommand & command)
+        {
+            /// Column reads alone keep the values of the source part, so its counts still describe them.
+            return command.type == MutationCommand::REWRITE_PARTS
+                || (command.type == MutationCommand::READ_COLUMN && !command.read_for_patch);
+        });
+    SerializationInfo::Settings rechoose_settings = settings;
+    rechoose_settings.choose_kind = true;
+
     SerializationInfoByName new_serialization_infos(settings);
     for (const auto & [name, old_info] : serialization_infos)
     {
@@ -1652,6 +1778,14 @@ getColumnsForNewDataPart(
             continue;
         }
 
+        if (rechoose_kinds && old_type->equals(*new_type))
+        {
+            new_info = new_type->createSerializationInfo(rechoose_settings);
+            new_info->add(*old_info);
+            new_serialization_infos.emplace(new_name, std::move(new_info));
+            continue;
+        }
+
         new_info = old_info->createWithType(*old_type, *new_type, settings);
         new_serialization_infos.emplace(new_name, std::move(new_info));
     }
@@ -1698,7 +1832,20 @@ getColumnsForNewDataPart(
 
     /// In compact parts we read all columns, because they all stored in a single file
     if (!isWidePart(source_part) || !isPerFilePartStorage(source_part->getDataPartStorage()))
-        return {updated_header.getNamesAndTypesList(), new_serialization_infos, {}};
+    {
+        UnorderedMapWithMemoryTracking<String, DataTypePtr> storage_types;
+        for (const auto & column : storage_columns)
+            storage_types.emplace(column.name, column.type);
+
+        auto new_columns = updated_header.getNamesAndTypesList();
+        for (auto & column : new_columns)
+        {
+            auto storage_type = storage_types.find(column.name);
+            if (storage_type != storage_types.end())
+                column = NameAndTypePair{column.name, getTypeForNewDataPart(column.type, storage_type->second)};
+        }
+        return {new_columns, new_serialization_infos, {}};
+    }
 
     const auto & source_columns = source_part->getColumns();
     std::unordered_map<String, DataTypePtr> source_columns_name_to_type;
@@ -1724,7 +1871,7 @@ getColumnsForNewDataPart(
             }
 
             /// `NameAndTypePair` holds the type in storage in a separate field that assigning `type` does not update.
-            auto updated_type = updated_header.getByName(it->name).type;
+            auto updated_type = getTypeForNewDataPart(updated_header.getByName(it->name).type, it->type);
             if (updated_type != it->type)
                 *it = NameAndTypePair{it->name, updated_type};
 
@@ -2183,7 +2330,14 @@ static NameToNameVector collectFilesForRenames(
         /// Delete files if they are no longer shared with another column.
         auto remove_stream = [&](const std::optional<String> & stream_name)
         {
-            if (stream_name && --stream_counts[*stream_name] == 0)
+            /// `operator[]` would insert a 0 for a stream that is not in the map and wrap it
+            /// to `SIZE_MAX`, so look the stream up and keep the decrement out of the condition.
+            auto stream_it = stream_name ? stream_counts.find(*stream_name) : stream_counts.end();
+            if (stream_it == stream_counts.end() || stream_it->second == 0)
+                return;
+
+            --stream_it->second;
+            if (stream_it->second == 0)
             {
                 add_rename(*stream_name + ".bin", "");
                 add_rename(*stream_name + mrk_extension, "");
@@ -2391,7 +2545,18 @@ static NameToNameVector collectFilesForRenames(
 
                 for (const auto & [old_stream, _] : old_streams)
                 {
-                    if (!new_streams.contains(old_stream) && --stream_counts[old_stream] == 0)
+                    if (new_streams.contains(old_stream))
+                        continue;
+
+                    /// Every such command walks all streams of the source part, so with several of them
+                    /// the count of a stream can already have reached zero (and the stream been removed)
+                    /// on behalf of an earlier command. Do not decrement it below zero.
+                    auto stream_it = stream_counts.find(old_stream);
+                    if (stream_it == stream_counts.end() || stream_it->second == 0)
+                        continue;
+
+                    --stream_it->second;
+                    if (stream_it->second == 0)
                     {
                         add_rename(old_stream + ".bin", "");
                         add_rename(old_stream + mrk_extension, "");
@@ -2693,6 +2858,7 @@ static void finalizeMutatedPart(
     const CompressionCodecPtr & codec,
     ContextPtr context,
     StorageMetadataPtr metadata_snapshot,
+    bool clears_block_columns,
     bool sync)
 {
     std::vector<std::unique_ptr<WriteBufferFromFileBase>> written_files;
@@ -2751,13 +2917,13 @@ static void finalizeMutatedPart(
     {
         if (isFullPartStorage(new_data_part->getDataPartStorage()))
         {
-            auto out = serializeStatisticsPacked(new_data_part->getDataPartStorage(), new_data_part->checksums, statistics, codec, context->getWriteSettings());
+            auto out = serializeStatisticsPacked(new_data_part->getDataPartStorage(), new_data_part->checksums, statistics, codec, context->getWriteSettings(), getStatisticsFileVersion(*new_data_part->storage.getSettings()));
             written_files.push_back(std::move(out));
         }
         /// Write statistics as separate compressed files in packed parts to avoid double buffering.
         else
         {
-            auto files = serializeStatisticsWide(new_data_part->getDataPartStorage(), new_data_part->checksums, statistics, codec, context->getWriteSettings());
+            auto files = serializeStatisticsWide(new_data_part->getDataPartStorage(), new_data_part->checksums, statistics, codec, context->getWriteSettings(), getStatisticsFileVersion(*new_data_part->storage.getSettings()));
             std::move(files.begin(), files.end(), std::back_inserter(written_files));
         }
     }
@@ -2783,11 +2949,17 @@ static void finalizeMutatedPart(
             /// source part re-derives exactly the ranges the new part's own name would give.
             minmax_index->repairInheritedBlockColumns(*source_part, metadata_snapshot);
 
+            /// The ranges of the removed values can be narrower than the ones of the values the reader returns
+            /// instead, and would skip the part wrongly. A mutation that hardlinks columns keeps the rows of the part.
+            if (clears_block_columns)
+                minmax_index->setComputedBlockColumns(*source_part, source_part->rows_count, metadata_snapshot);
+
             auto files = minmax_index->store(
                 metadata_snapshot,
                 new_data_part->getDataPartStorage(),
                 new_data_part->checksums,
-                new_data_part->storage.getSettings());
+                new_data_part->storage.getSettings(),
+                context->getWriteSettings());
 
             for (auto & file : files)
             {
@@ -2874,7 +3046,7 @@ static void finalizeMutatedPart(
 
     /// It's important to set index after index granularity.
     if (!new_data_part->storage.getPrimaryIndexCache())
-        new_data_part->setIndex(*source_part->getIndex());
+        new_data_part->setIndex(*source_part->getIndex(), /* server_owned */ true);
 
     /// Load rest projections which are hardlinked
     bool noop = false;
@@ -2945,6 +3117,8 @@ struct MutationContext
     Block updated_header;
 
     std::unique_ptr<MutationsInterpreter> interpreter;
+    /// The rows deleted by each command, if the part is replaced by an empty one without the interpreter.
+    AffectedRowsByMutationCommandsMap affected_rows_of_empty_part;
     UInt64 watch_prev_elapsed = 0;
     std::unique_ptr<MergeStageProgress> stage_progress;
 
@@ -3018,6 +3192,8 @@ struct MutationContext
     bool changes_storage_type{};
     ExecuteTTLType execute_ttl_type{ExecuteTTLType::NONE};
     bool recalculate_ttl_only = false;
+    /// The mutation removes `_block_number` and `_block_offset` from the source part, see `hasClearOfBlockColumns`.
+    bool clears_block_columns = false;
 
     MergeTreeTransactionPtr txn;
 
@@ -3066,8 +3242,8 @@ using MutationContextPtr = std::shared_ptr<MutationContext>;
 class PartMergerWriter
 {
 public:
-    explicit PartMergerWriter(MutationContextPtr ctx_)
-        : ctx(ctx_), projections(ctx->metadata_snapshot->projections)
+    PartMergerWriter(MutationContextPtr ctx_, MergeTreeDataPartChecksums & subtask_checksums_)
+        : ctx(ctx_), subtask_checksums(subtask_checksums_), projections(ctx->metadata_snapshot->projections)
     {
     }
 
@@ -3135,6 +3311,7 @@ private:
 
     State state{State::NEED_PREPARE};
     MutationContextPtr ctx;
+    MergeTreeDataPartChecksums & subtask_checksums;
 
     size_t projection_block_num = 0;
     std::vector<std::unique_ptr<MergeProjectionsIndexesTask>> merge_subtasks;
@@ -3194,12 +3371,12 @@ void PartMergerWriter::prepare()
                 pre_calculate_required_columns.insert(name);
     }
 
-    for (size_t i = 0; i < ctx->projections_to_build.size(); ++i)
+    for (const auto * projection : ctx->projections_to_build)
     {
         /// Post-calculate squash: accumulates calculated projection blocks before
         /// writing temporary projection parts.
         projection_squashes.emplace_back(
-            std::make_shared<const Block>(ctx->updated_header),
+            std::make_shared<const Block>(projection->sample_block.cloneEmpty()),
             settings[Setting::min_insert_block_size_rows],
             settings[Setting::min_insert_block_size_bytes]);
     }
@@ -3242,7 +3419,7 @@ bool PartMergerWriter::mutateOriginalPartAndPrepareProjections()
         ctx->out->write(cur_block);
 
         if (ctx->minmax_idx)
-            ctx->minmax_idx->update(cur_block, ctx->minmax_idx_columns);
+            ctx->minmax_idx->update(cur_block, ctx->minmax_idx_columns, ctx->metadata_snapshot->getColumns());
 
         if (!ctx->statistics_to_build.empty())
             ctx->statistics_to_build.buildIfExists(cur_block);
@@ -3322,7 +3499,7 @@ void PartMergerWriter::createBuildTextIndexesTask()
         ctx->out->getWriterSettings(),
         ctx->compression_codec,
         ctx->mrk_extension,
-        *ctx->data->getSettings());
+        ctx->data->getSettings());
 }
 
 void PartMergerWriter::calculateProjection(size_t projection_idx, const Block & block, UInt64 starting_offset)
@@ -3358,7 +3535,7 @@ void PartMergerWriter::calculateProjection(size_t projection_idx, const Block & 
     Chunk squashed_chunk;
     {
         ProfileEventTimeIncrement<Microseconds> projection_watch(ProfileEvents::MutateTaskProjectionsCalculationMicroseconds);
-        Block block_to_squash = projection.calculate(projection_input, starting_offset, ctx->context);
+        Block block_to_squash = projection.calculate(projection_input, starting_offset, *ctx->metadata_snapshot, ctx->context);
 
         /// Everything is deleted by lightweight delete
         if (block_to_squash.rows() == 0)
@@ -3422,6 +3599,11 @@ void PartMergerWriter::finalizeTempProjectionsAndIndexes()
         auto squashed_chunk = Squashing::squash(
             projection_squashes[i].flush(),
             projection_squashes[i].getHeader());
+
+        /// No row passed the projection's filter: write an empty projection part, so the mutated part keeps the projection.
+        if (!squashed_chunk && !projection_parts.contains(ctx->projections_to_build[i]->name))
+            squashed_chunk = Chunk(projection_squashes[i].getHeader()->cloneEmptyColumns(), 0);
+
         if (squashed_chunk)
             writeTempProjectionPart(i, std::move(squashed_chunk));
     }
@@ -3513,7 +3695,7 @@ bool PartMergerWriter::iterateThroughAllMergeSubtasks()
     if (task->executeStep())
         return true;
 
-    task->addToChecksums(ctx->new_data_part->checksums);
+    task->addToChecksums(subtask_checksums);
     merge_subtasks.pop_back();
 
     if (!projection_name.empty())
@@ -3646,9 +3828,7 @@ static void addIndicesRecalculationTransform(QueryPipelineBuilder & builder, con
     if (!ctx->indices_recalc_expr_list)
         return;
 
-    auto syntax_result
-        = TreeRewriter(ctx->context).analyze(ctx->indices_recalc_expr_list, builder.getHeader().getNamesAndTypesList());
-    auto expression = ExpressionAnalyzer(ctx->indices_recalc_expr_list, syntax_result, ctx->context).getActions(false);
+    auto expression = analyzeExpressionToActions(ctx->indices_recalc_expr_list, builder.getHeader().getNamesAndTypesList(), ctx->context);
 
     builder.addTransform(std::make_shared<ExpressionTransform>(builder.getSharedHeader(), expression));
     builder.addTransform(std::make_shared<MaterializingTransform>(builder.getSharedHeader()));
@@ -3809,7 +3989,10 @@ private:
 
             if (need_recalculate)
             {
-                skip_indices.push_back(std::move(index_ptr));
+                if (dynamic_cast<const MergeTreeIndexText *>(index_ptr.get()))
+                    ctx->text_indices_to_recalc.insert(std::move(index_ptr));
+                else
+                    skip_indices.push_back(std::move(index_ptr));
             }
             else
             {
@@ -3841,6 +4024,19 @@ private:
                     carry(stream_name, ctx->mrk_extension);
                 }
             }
+        }
+
+        /// Rows and key are unchanged, so the source's dense index fits the new part.
+        /// A hardlink cannot cross storage types or packed storage.
+        if (const auto sst = ctx->source_part->checksums.files.find(SSTIndexWriter::FILE_NAME); sst != ctx->source_part->checksums.files.end())
+        {
+            const auto & source_storage = ctx->source_part->getDataPartStorage();
+            auto & new_storage = ctx->new_data_part->getDataPartStorage();
+            if (!isPackedPartStorage(source_storage) && source_storage.getType() == new_storage.getType())
+                entries_to_hardlink.insert(SSTIndexWriter::FILE_NAME);
+            else
+                UniqueKeyDenseIndexOps::copyDenseIndex(source_storage, new_storage, ctx->need_sync);
+            ctx->all_gathered_data.checksums.addFile(SSTIndexWriter::FILE_NAME, sst->second);
         }
 
         bool lightweight_delete_mode = ctx->updated_header.has(RowExistsColumn::name);
@@ -3899,7 +4095,7 @@ private:
                         *projection_data_part_storage_src, p_it->name(), p_it->name());
 
                     auto file_name_with_projection_prefix = fs::path(projection_data_part_storage_src->getPartDirectory()) / p_it->name();
-                    hardlinked_files.insert(file_name_with_projection_prefix);
+                    hardlinked_files.insert(pathToGenericString(file_name_with_projection_prefix));
                 }
 
                 ctx->new_data_part->getDataPartStorage().checkpointTransaction();
@@ -3930,7 +4126,8 @@ private:
                 ctx->new_data_part,
                 NamesAndTypesList{} /*expired_columns*/,
                 ctx->time_of_mutation,
-                true);
+                true /*apply_ttl*/,
+                true /*force*/);
             subqueries = transform->getSubqueries();
             builder->addTransform(std::move(transform));
         }
@@ -3951,8 +4148,12 @@ private:
         /// describing the data of the source part instead of the data of the new part.
         if (ctx->metadata_snapshot->hasPrimaryKey() || ctx->metadata_snapshot->hasSecondaryIndices())
         {
-            auto indices_expression_dag = ctx->data->getPrimaryKeyAndSkipIndicesExpression(ctx->metadata_snapshot, skip_indices)->getActionsDAG().clone();
-            auto extracting_subcolumns_dag = createSubcolumnsExtractionActions(builder->getHeader(), indices_expression_dag.getRequiredColumnsNames(), ctx->context);
+            MergeTreeIndices indices_to_calculate = skip_indices;
+            indices_to_calculate.insert(indices_to_calculate.end(), ctx->text_indices_to_recalc.begin(), ctx->text_indices_to_recalc.end());
+
+            auto indices_expression_dag = ctx->data->getPrimaryKeyAndSkipIndicesExpression(ctx->metadata_snapshot, indices_to_calculate)->getActionsDAG().clone();
+            auto extracting_subcolumns_dag = createSubcolumnsExtractionActions(
+                builder->getHeader(), indices_expression_dag.getRequiredColumnsNames(), ctx->context, &ctx->metadata_snapshot->getColumns());
             if (!extracting_subcolumns_dag.getNodes().empty())
                 indices_expression_dag = ActionsDAG::merge(std::move(extracting_subcolumns_dag), std::move(indices_expression_dag));
 
@@ -4036,7 +4237,8 @@ private:
         ctx->mutating_pipeline.disableProfileEventUpdate();
         ctx->mutating_executor = std::make_unique<PullingPipelineExecutor>(ctx->mutating_pipeline);
 
-        part_merger_writer_task = std::make_unique<PartMergerWriter>(ctx);
+        /// `finalizePart` replaces the checksums of the part with `all_gathered_data`.
+        part_merger_writer_task = std::make_unique<PartMergerWriter>(ctx, ctx->all_gathered_data.checksums);
     }
 
     void finalize()
@@ -4238,7 +4440,7 @@ private:
                         projection_data_part_storage_dst->createHardLinkFrom(
                             *projection_data_part_storage_src, p_it->name(), p_it->name());
 
-                        hardlinked_files.insert(file_name_with_projection_prefix);
+                        hardlinked_files.insert(pathToGenericString(file_name_with_projection_prefix));
                     }
                 }
 
@@ -4253,10 +4455,17 @@ private:
         ctx->hardlinked_files.source_part_name = ctx->source_part->name;
         ctx->hardlinked_files.hardlinks_from_source_part = std::move(hardlinked_files);
         (*ctx->mutate_entry)->columns_written = ctx->recalculate_ttl_only
-            ? 0 : ctx->storage_columns.size() - ctx->updated_header.columns();
+            ? 0 : ctx->storage_columns.size() - std::min(ctx->storage_columns.size(), ctx->updated_header.columns());
 
         ctx->new_data_part->checksums = ctx->source_part->checksums;
         ctx->new_data_part->invalidated_system_columns = ctx->source_part->invalidated_system_columns;
+
+        /// `finalizeMutatedPart` writes them again with the ranges of the values the new part reads.
+        if (ctx->clears_block_columns)
+        {
+            for (const auto & file_name : MutationHelpers::getMinMaxFilesOfBlockColumns(*ctx->source_part))
+                ctx->new_data_part->checksums.remove(file_name);
+        }
 
         /// When the archive will not be hardlinked from source (packed_skip_index_archive_dirty),
         /// the inherited skp_idx.packed entry must not survive untouched into the new part's
@@ -4382,7 +4591,8 @@ private:
                     ctx->new_data_part,
                     NamesAndTypesList{} /*expired_columns*/,
                     ctx->time_of_mutation,
-                    true);
+                    true /*apply_ttl*/,
+                    true /*force*/);
                 subqueries = transform->getSubqueries();
                 builder->addTransform(std::move(transform));
             }
@@ -4407,12 +4617,12 @@ private:
             /// the new part.
             NamesAndTypesList columns_for_writer;
             {
-                NameSet new_part_columns_set;
+                UnorderedMapWithMemoryTracking<String, NameAndTypePair> new_part_columns;
                 for (const auto & col : ctx->new_data_part->getColumns())
-                    new_part_columns_set.insert(col.name);
+                    new_part_columns.emplace(col.name, col);
                 for (const auto & col : ctx->updated_header.getNamesAndTypesList())
-                    if (new_part_columns_set.contains(col.name))
-                        columns_for_writer.push_back(col);
+                    if (auto it = new_part_columns.find(col.name); it != new_part_columns.end())
+                        columns_for_writer.push_back(it->second);
             }
 
             if (!ctx->recalculate_ttl_only)
@@ -4454,7 +4664,7 @@ private:
 
             ctx->projections_to_build = std::vector<ProjectionDescriptionRawPtr>{ctx->projections_to_recalc.begin(), ctx->projections_to_recalc.end()};
 
-            part_merger_writer_task = std::make_unique<PartMergerWriter>(ctx);
+            part_merger_writer_task = std::make_unique<PartMergerWriter>(ctx, ctx->new_data_part->checksums);
         }
     }
 
@@ -4501,7 +4711,7 @@ private:
             /// is marked broken on the next consistency-checking load (server startup or `ATTACH`).
             /// An inherited entry is an orphan when both hold:
             ///   1. the directory was not hardlinked into the new part, and
-            ///   2. the rebuild produced no projection part (zero-row rebuild, or drop/throw mode).
+            ///   2. the rebuild produced no projection part (drop/throw mode).
             /// A projection that was rebuilt above is in `getProjectionParts()`, so this loop and the
             /// one above operate on disjoint sets and never fight over the same checksum entry.
             for (const auto & projection : ctx->metadata_snapshot->getProjections())
@@ -4585,6 +4795,7 @@ private:
             ctx->compression_codec,
             ctx->context,
             ctx->metadata_snapshot,
+            ctx->clears_block_columns,
             ctx->need_sync);
     }
 
@@ -4826,7 +5037,9 @@ static bool canSkipConversionToNullable(const MergeTreeDataPartPtr & part, const
     if (command.type != MutationCommand::READ_COLUMN)
         return false;
 
-    auto part_column = part->tryGetColumn(command.column_name);
+    /// A column that the table declares in its own right (e.g. `a.size0` next to an `Array` column `a`)
+    /// is matched only by the column stored under that name, never by a same-named subcolumn.
+    auto part_column = part->tryGetColumnForTable(command.column_name, metadata_snapshot->getColumns());
     if (!part_column)
         return false;
 
@@ -4855,12 +5068,12 @@ static bool canSkipConversionToNullable(const MergeTreeDataPartPtr & part, const
     return true;
 }
 
-static bool canSkipConversionToVariant(const MergeTreeDataPartPtr & part, const MutationCommand & command)
+static bool canSkipConversionToVariant(const MergeTreeDataPartPtr & part, const StorageMetadataPtr & metadata_snapshot, const MutationCommand & command)
 {
     if (command.type != MutationCommand::READ_COLUMN)
         return false;
 
-    auto part_column = part->tryGetColumn(command.column_name);
+    auto part_column = part->tryGetColumnForTable(command.column_name, metadata_snapshot->getColumns());
     if (!part_column)
         return false;
 
@@ -4871,30 +5084,47 @@ static bool canSkipConversionToVariant(const MergeTreeDataPartPtr & part, const 
 
 static bool canSkipMutationCommandForPart(const MergeTreeDataPartPtr & part, const StorageMetadataPtr & metadata_snapshot, const MutationCommand & command, const ContextPtr & context)
 {
-    if (auto alter = command.ast(); alter && alter->partition)
+    /// The partition ids of a command scoped with `IN PARTITION` are resolved once, when the mutation
+    /// entry is created or loaded (`MergeTreeData::resolvePartitionIdsOfScopedCommands`), and they are
+    /// the source of truth here. A partition expression is arbitrary user SQL and may evaluate to a
+    /// different partition later - re-evaluating it per part would let the set of parts the mutation
+    /// rewrites diverge from the one the pending on-the-fly reads have already been answering from.
+    /// The expression is re-evaluated below only for an entry whose ids are not resolved.
+    if (command.has_partition && command.partition_ids)
     {
-        auto command_partition_id = part->storage.getPartitionIDFromQuery(ASTPtr(alter->partition), context);
-        if (part->info.getPartitionId() != command_partition_id)
+        if (!command.partition_ids->contains(part->info.getPartitionId()))
             return true;
     }
-    else if (alter && alter->partitions)
+    else if (auto alter = command.ast())
     {
-        bool part_in_partitions = false;
-        for (const auto & partition_ast : alter->partitions->children)
+        if (alter->partition)
         {
-            auto command_partition_id = part->storage.getPartitionIDFromQuery(partition_ast, context);
-            if (part->info.getPartitionId() == command_partition_id)
-            {
-                part_in_partitions = true;
-                break;
-            }
+            auto command_partition_id = part->storage.getPartitionIDFromQuery(ASTPtr(alter->partition), context);
+            if (part->info.getPartitionId() != command_partition_id)
+                return true;
         }
-        if (!part_in_partitions)
-            return true;
+        else if (alter->partitions)
+        {
+            bool part_in_partitions = false;
+            for (const auto & partition_ast : alter->partitions->children)
+            {
+                auto command_partition_id = part->storage.getPartitionIDFromQuery(partition_ast, context);
+                if (part->info.getPartitionId() == command_partition_id)
+                {
+                    part_in_partitions = true;
+                    break;
+                }
+            }
+            if (!part_in_partitions)
+                return true;
+        }
     }
 
     /// APPLY PATCHES command is handled separately.
     if (command.type == MutationCommand::APPLY_PATCHES)
+        return true;
+
+    if (command.isClearOfBlockColumns(*metadata_snapshot) && !MutationHelpers::storesBlockColumns(*part))
         return true;
 
     if (command.type == MutationCommand::APPLY_DELETED_MASK && !part->hasLightweightDelete())
@@ -4903,7 +5133,7 @@ static bool canSkipMutationCommandForPart(const MergeTreeDataPartPtr & part, con
     if (canSkipConversionToNullable(part, metadata_snapshot, command))
         return true;
 
-    if (canSkipConversionToVariant(part, command))
+    if (canSkipConversionToVariant(part, metadata_snapshot, command))
         return true;
 
     return false;
@@ -4934,6 +5164,16 @@ void updateIndicesToRecalculateAndDrop(std::shared_ptr<MutationContext> & ctx)
     {
         if (cmd.type == MutationCommand::Type::DROP_INDEX)
             ctx->indices_to_drop_names.insert(cmd.column_name);
+    }
+
+    /// The indices over `_block_number` and `_block_offset`, which `CLEAR COLUMN` of these columns removes.
+    if (ctx->clears_block_columns)
+    {
+        for (const auto & cmd : ctx->for_file_renames)
+        {
+            if (cmd.type == MutationCommand::Type::DROP_INDEX)
+                ctx->indices_to_drop_names.insert(cmd.column_name);
+        }
     }
 
     for (const auto & index : indices)
@@ -5218,12 +5458,16 @@ bool MutateTask::prepare()
     context_for_reading->setSetting("use_concurrency_control", false);
     /// disable parallel replicas for mutations
     context_for_reading->setSetting("enable_parallel_replicas", false);
+    /// A mutation reads its source part; a distributed plan would rebuild the read over every part of the table.
+    context_for_reading->setSetting("make_distributed_plan", false);
 
     for (const auto & command : *ctx->commands)
     {
         if (!canSkipMutationCommandForPart(ctx->source_part, ctx->metadata_snapshot, command, context_for_reading))
             ctx->commands_for_part.emplace_back(command);
     }
+
+    ctx->clears_block_columns = MutationHelpers::hasClearOfBlockColumns(ctx->commands_for_part, *ctx->metadata_snapshot);
 
     auto updated_columns_in_patches = alter_conversions->getColumnsUpdatedInPatches();
 
@@ -5260,7 +5504,7 @@ bool MutateTask::prepare()
         && isWidePart(ctx->source_part)
         && isFullPartStorage(ctx->source_part->getDataPartStorage())
         && !MutationHelpers::hasDynamicColumnsWithoutRecordedSubstreams(ctx->source_part)
-        && !MutationHelpers::haveMutationsOfDynamicColumns(ctx->source_part, ctx->commands_for_part)
+        && !MutationHelpers::haveMutationsOfDynamicColumns(ctx->source_part, ctx->commands_for_part, ctx->metadata_snapshot->getColumns())
         && !context_for_reading->getSettingsRef()[Setting::max_bytes_in_set];
     if (can_coalesce_row_mask_updates)
     {
@@ -5291,14 +5535,17 @@ bool MutateTask::prepare()
         }
     }
 
+    const auto check_operation_is_not_cancelled = [&my_ctx = *ctx](const Progress &) { my_ctx.checkOperationIsNotCanceled(); };
+    const auto cancel_mutate_entry = [&my_ctx = *ctx] { (*my_ctx.mutate_entry)->is_cancelled.store(true, std::memory_order_relaxed); };
+
     auto is_storage_touched = isStorageTouchedByMutations(
         ctx->source_part,
         mutations_snapshot,
         ctx->metadata_snapshot,
         *commands_for_execution,
         context_for_reading,
-        [&my_ctx = *ctx](const Progress &) { my_ctx.checkOperationIsNotCanceled(); },
-        [&my_ctx = *ctx] { (*my_ctx.mutate_entry)->is_cancelled.store(true, std::memory_order_relaxed); }
+        check_operation_is_not_cancelled,
+        cancel_mutate_entry
     );
 
     ctx->changes_storage_type = ctx->source_part->getDataPartStorage().getType() != ctx->future_part->part_format.storage_type;
@@ -5323,6 +5570,10 @@ bool MutateTask::prepare()
         if (copy_checksumns)
             files_to_copy_instead_of_hardlinks.insert(IMergeTreeDataPart::FILE_FOR_REFERENCES_CHECK);
 
+        /// The UNIQUE KEY commit rewrites it in place.
+        if (ctx->metadata_snapshot->hasUniqueKey())
+            files_to_copy_instead_of_hardlinks.insert("checksums.txt");
+
         LOG_TRACE(ctx->log, "Part {} doesn't change up to mutation version {}", ctx->source_part->name, ctx->future_part->part_info.mutation);
 
         IDataPartStorage::ClonePartParams clone_params
@@ -5346,6 +5597,11 @@ bool MutateTask::prepare()
             ctx->temporary_directory_lock = std::move(lock);
         }
 
+        /// No longer shared with the source, so zero-copy replication must not keep their blobs for it.
+        if (ctx->metadata_snapshot->hasUniqueKey())
+            for (const auto & file : DeleteBitmapFileOps::removeClonedBitmaps(*part))
+                ctx->hardlinked_files.hardlinks_from_source_part.erase(file.fileName());
+
         ProfileEvents::increment(ProfileEvents::MutationUntouchedParts);
         setResultPart(std::move(part));
         return false;
@@ -5358,8 +5614,25 @@ bool MutateTask::prepare()
             return command.type == MutationCommand::DELETE;
         });
 
+        /// The part is replaced by an empty one without an interpreter call, so the rows deleted by each command are counted here.
+        /// The counts are best effort: if the rows cannot be counted, the part is replaced all the same, and the commands report 0.
+        const bool count_affected_rows = has_only_delete_commands
+            && std::ranges::all_of(*commands_for_execution, [](const auto & command) { return command.command_identifier.has_value(); });
+
+        std::optional<VectorWithMemoryTracking<UInt64>> deleted_rows_by_command;
+        if (count_affected_rows)
+            deleted_rows_by_command = tryCountDeletedRowsOfFullyDeletedPart(
+                ctx->source_part, mutations_snapshot, *alter_conversions, *commands_for_execution, context_for_reading, check_operation_is_not_cancelled);
+
         if (has_only_delete_commands)
         {
+            if (deleted_rows_by_command)
+            {
+                for (size_t i = 0; i < deleted_rows_by_command->size(); ++i)
+                    addAffectedRows(
+                        ctx->affected_rows_of_empty_part, *(*commands_for_execution)[i].command_identifier, (*deleted_rows_by_command)[i]);
+            }
+
             LOG_TRACE(ctx->log,
                 "Part {} is fully deleted, creating empty part with mutation version {}",
                 ctx->source_part->name, ctx->future_part->part_info.mutation);
@@ -5524,6 +5797,10 @@ bool MutateTask::prepare()
     builder.withPartInfo(ctx->future_part->part_info);
 
     ctx->new_data_part = std::move(builder).build();
+    ctx->new_data_part->object_shared_data_serialization_version = ctx->data->chooseObjectSharedDataSerializationVersion(
+        ctx->source_part->getTotalColumnsSize().data_uncompressed,
+        /*is_insert =*/false,
+        /*projection =*/nullptr);
     ctx->new_data_part->getDataPartStorage().beginTransaction();
     if (auto max_bytes_to_buffer = (*ctx->data->getSettings())[MergeTreeSetting::max_bytes_to_buffer_for_packed_part])
         ctx->new_data_part->getDataPartStorage().setTemporaryDataForTransaction(ctx->context->getTempDataOnDisk(), max_bytes_to_buffer);
@@ -5544,13 +5821,14 @@ bool MutateTask::prepare()
     /// Decided once here and reused for the task selection below, so that the column list of the new
     /// part cannot disagree with the task that fills it.
     const bool rewrites_all_columns = !ctx->recalculate_ttl_only && MutationHelpers::rewritesAllPartColumns(
-        ctx->source_part, ctx->commands_for_part, ctx->interpreter.get(), ctx->future_part->part_format.storage_type);
+        ctx->source_part, ctx->commands_for_part, ctx->metadata_snapshot->getColumns(), ctx->interpreter.get(), ctx->future_part->part_format.storage_type);
 
     auto [new_columns, new_infos, new_columns_substreams] = ctx->recalculate_ttl_only
         ? std::make_tuple(ctx->source_part->getColumns(), ctx->source_part->getSerializationInfos(), ctx->source_part->getColumnsSubstreams())
         : MutationHelpers::getColumnsForNewDataPart(
             ctx->source_part, ctx->updated_header, ctx->storage_columns, ctx->metadata_snapshot->virtuals.getSampleBlock(VirtualsKind::Persistent, VirtualsMaterializationPlace::Reader).getNamesAndTypesList(),
-            ctx->source_part->getSerializationInfos(), ctx->for_interpreter, ctx->for_file_renames, rewrites_all_columns, ctx->changes_storage_type);
+            ctx->source_part->getSerializationInfos(), ctx->for_interpreter, ctx->for_file_renames,
+            ctx->num_for_file_renames_from_commands, rewrites_all_columns, ctx->changes_storage_type);
 
     /// A part cannot be left with no columns: it could not be loaded or read.
     if (new_columns.empty())
@@ -5579,6 +5857,15 @@ bool MutateTask::prepare()
 
     if (ctx->mutating_pipeline_builder.initialized())
         ctx->execute_ttl_type = MutationHelpers::shouldExecuteTTL(ctx->metadata_snapshot, ctx->interpreter->getColumnDependencies());
+
+    /// As a merge does, drop the stored TTL applied times without the setting, but only if `ttl.txt` is written again.
+    /// A hardlinked `ttl.txt` keeps them, so the part in memory must keep them too.
+    if (!(*data_settings)[MergeTreeSetting::persist_ttl_merge_times] && (rewrites_all_columns || ctx->execute_ttl_type != ExecuteTTLType::NONE))
+    {
+        ctx->new_data_part->ttl_infos.delete_ttl_applied_at = 0;
+        ctx->new_data_part->ttl_infos.group_by_ttl_applied_at = 0;
+        ctx->new_data_part->ttl_infos.recompression_ttl_applied_at = 0;
+    }
 
     if ((*ctx->data->getSettings())[MergeTreeSetting::exclude_deleted_rows_for_part_size_in_merge] && lightweight_delete_mode)
     {
@@ -5633,6 +5920,10 @@ bool MutateTask::prepare()
                 ctx->metadata_snapshot,
                 ctx->materialized_projections);
 
+            /// It would be built from the stored values of the block columns, which the mutation removes with the projection.
+            if (ctx->clears_block_columns)
+                std::erase_if(ctx->projections_to_recalc, [](const auto * projection) { return MutationHelpers::usesBlockColumns(*projection); });
+
             projections_to_skip.assign(ctx->projections_to_recalc.begin(), ctx->projections_to_recalc.end());
         }
         else
@@ -5682,6 +5973,10 @@ bool MutateTask::prepare()
         /// `collectFilesToSkip` cannot reach them since they are absent from `checksums.txt`.
         ctx->files_to_skip.insert(ctx->orphan_skip_index_files.begin(), ctx->orphan_skip_index_files.end());
 
+        /// `finalizeMutatedPart` writes them again: writing through a hardlink would change the source part.
+        if (ctx->clears_block_columns)
+            ctx->files_to_skip.merge(MutationHelpers::getMinMaxFilesOfBlockColumns(*ctx->source_part));
+
         /// A declaration that could not be analyzed has no `ProjectionDescription`, so nothing above can decide
         /// whether its data still matches the rows this mutation rewrites. Leave it out of the new part when a
         /// writer runs; without one no row changes. `MutateSomePartColumnsTask::finalize` drops its stale entry.
@@ -5708,6 +6003,11 @@ bool MutateTask::prepare()
             ctx->files_to_skip,
             ctx->files_to_rename);
 
+        /// The UNIQUE KEY commit writes the result's bitmaps.
+        if (ctx->metadata_snapshot->hasUniqueKey())
+            for (const auto & file : DeleteBitmapFileOps::enumerateFiles(ctx->source_part->getDataPartStorage()))
+                ctx->files_to_rename.emplace_back(file.fileName(), "");
+
         /// In case of replicated merge tree with zero copy replication
         /// Here ClickHouse has to follow the common procedure when deleting new part in temporary state
         /// Some of the files within the blobs are shared with source part, some belongs only to the part
@@ -5733,4 +6033,19 @@ const HardlinkedFiles & MutateTask::getHardlinkedFiles() const
     return ctx->hardlinked_files;
 }
 
+AffectedRowsByMutationCommandsMap MutateTask::getAffectedRows() const
+{
+    /// The rows affected by each command in cases where the mutation is executed with/without the mutation interpreter
+    ///
+    ///   How the part is mutated                 | `interpreter` | `affected_rows_of_empty_part`       | Result
+    ///   ----------------------------------------+---------------+-------------------------------------+------------------------------
+    ///   No rows affected, the part is cloned    | null          | empty                               | empty
+    ///   All rows deleted by `DELETE` commands,  | null          | counted in `prepare`                | `affected_rows_of_empty_part`
+    ///   the part is replaced by an empty one    |               |                                     |
+    ///   Only metadata or files are changed      | null          | empty                               | empty
+    ///   Otherwise                               | set           | empty                               | counted by `interpreter`
+    if (ctx->interpreter)
+        return ctx->interpreter->getAffectedRows();
+    return ctx->affected_rows_of_empty_part;
+}
 }

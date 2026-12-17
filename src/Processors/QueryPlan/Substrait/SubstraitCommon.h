@@ -5,13 +5,10 @@
 #if USE_SUBSTRAIT
 
 #include <expected>
-#include <optional>
 #include <string_view>
 #include <base/types.h>
 #include <substrait/plan.pb.h>
-#include <substrait/type.pb.h>
 #include <Common/MapWithMemoryTracking.h>
-#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 
 /// Objects shared by all layers of the Substrait serializer, and the Substrait vocabulary they are built on.
@@ -47,6 +44,10 @@ inline std::unexpected<SubstraitBlockingReason> blocked(String text)
     return std::unexpected(SubstraitBlockingReason{.text = std::move(text), .expression = {}});
 }
 
+/// The value or why it has no Substrait representation.
+template <typename T>
+using SubstraitResult = std::expected<T, SubstraitBlockingReason>;
+
 namespace SubstraitExtensionURN
 {
 static constexpr std::string_view arithmetic = "extension:io.substrait:functions_arithmetic";
@@ -61,7 +62,7 @@ static constexpr std::string_view unsigned_integers = "extension:io.substrait:un
 
 /// The extension functions and types of one plan, accumulated while the plan converts. Starts empty.
 /// Interning a function or type assigns its anchor, so call sites can embed the number.
-/// A converter may intern more than the plan ends up referencing. One instance per plan, shared by all converters.
+/// Whatever is interned is declared in the plan, so intern only what the plan uses. One instance per plan, shared by all converters.
 class SubstraitPlanExtensions
 {
 public:
@@ -71,55 +72,13 @@ public:
     /// `type_name` as declared in the extension YAML, for example "u64".
     UInt32 internType(std::string_view urn, std::string_view type_name);
 
-    /// Gives back the `type_name` that internType registered. An unknown anchor is our bug and throws.
-    [[nodiscard]] const String & typeNameByAnchor(UInt32 anchor) const;
-
-    /// Writes the header declarations of the functions, types that `plan` references and of their URNs.
-    void declareUsedIn(substrait::Plan & plan) const;
+    /// Declares the interned functions, types and their URNs in the header of `plan`.
+    void declareIn(substrait::Plan & plan) const;
 
 private:
     /// Keyed by (URN, name). Ordered so the same query always produces identical plan.
     MapWithMemoryTracking<std::pair<String, String>, UInt32> functions;
     MapWithMemoryTracking<std::pair<String, String>, UInt32> types;
-};
-
-struct SubstraitColumn
-{
-    String name;
-    substrait::Type type;
-};
-
-/// The columns a converted subtree produces, in order. The Substrait-side mirror of the step's output header.
-/// Parents use it to resolve names into positions. ClickHouse references columns by name, Substrait by position.
-/// A type here is what the conversion emitted, which is not always derivable from the ClickHouse type.
-struct SubstraitSchema
-{
-    VectorWithMemoryTracking<SubstraitColumn> columns;
-
-    /// On duplicate names, gives the first position.
-    [[nodiscard]] std::optional<size_t> positionByName(const String & name) const
-    {
-        if (const auto it = positions.find(name); it != positions.end())
-            return it->second;
-        return {};
-    }
-
-    [[nodiscard]] size_t size() const { return columns.size(); }
-
-    void append(String name, substrait::Type type)
-    {
-        positions.try_emplace(name, columns.size());
-        columns.push_back({std::move(name), std::move(type)});
-    }
-
-    void appendAll(const SubstraitSchema & other)
-    {
-        for (const auto & column : other.columns)
-            append(column.name, column.type);
-    }
-
-private:
-    UnorderedMapWithMemoryTracking<String, size_t> positions;
 };
 
 }

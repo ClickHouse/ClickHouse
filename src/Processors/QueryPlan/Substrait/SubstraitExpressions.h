@@ -4,10 +4,10 @@
 
 #if USE_SUBSTRAIT
 
-#include <expected>
 #include <Interpreters/ActionsDAG.h>
-#include <Processors/QueryPlan/Substrait/SubstraitCommon.h>
+#include <Processors/QueryPlan/Substrait/SubstraitTypes.h>
 #include <substrait/algebra.pb.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 
 /// How Substrait vocabulary maps to ClickHouse.
 /// * Expression. The counterpart of an ActionsDAG node, computed once per row.
@@ -37,50 +37,70 @@ struct ConvertedRelation
 class SubstraitExpressionConverter
 {
 public:
-    SubstraitExpressionConverter(const SubstraitSchema & input_schema_, SubstraitPlanExtensions & extensions_)
+    SubstraitExpressionConverter(
+        const SubstraitSchema & input_schema_, SubstraitPlanExtensions & extensions_, size_t & expression_nodes_left_)
         : input_schema(input_schema_)
         , extensions(extensions_)
+        , expression_nodes_left(expression_nodes_left_)
     {
     }
 
+    /// Pairs the `inputs` of a DAG with the columns they read and returns the positions of the columns that no input reads.
+    /// `first_position` is where the first column of `header` sits among the input columns. It is 0, except for the right side of a join.
+    VectorWithMemoryTracking<size_t>
+    bindInputs(const ActionsDAG::NodeRawConstPtrs & inputs, const Block & header, size_t first_position = 0);
+
+    /// Puts a projection on top of `child` that returns the computed `outputs` first, then the untouched `child` columns at `passing_by`.
+    /// If nothing would change, as with a rename, it makes no projection and returns `child` as is.
+    SubstraitResult<ConvertedRelation> convertProjection(
+        const ActionsDAG::NodeRawConstPtrs & outputs, const VectorWithMemoryTracking<size_t> & passing_by, substrait::Rel child);
+
+    /// Converts boolean conditions and combines them with `and`.
+    SubstraitResult<substrait::Expression> convertConjunction(const VectorWithMemoryTracking<const ActionsDAG::Node *> & nodes);
+
+private:
     /// One converted expression, the type it emitted, and the DAG node it came from.
     struct ConvertedExpression
     {
         substrait::Expression expression;
-        substrait::Type type;
+        SubstraitType type;
         const ActionsDAG::Node * node = nullptr;
     };
 
-    /// Converts the DAG into a ProjectRel that computes `output_header`. The already converted subtree `child` nests inside it as the input.
-    /// A DAG that changes nothing, for example a rename, needs no relation, and `child` comes back unchanged.
-    std::expected<ConvertedRelation, SubstraitBlockingReason>
-    convertProjection(const ActionsDAG & dag, const Block & output_header, substrait::Rel child);
-    std::expected<ConvertedExpression, SubstraitBlockingReason> convertCondition(const ActionsDAG::Node & node);
+    SubstraitResult<ConvertedExpression> convert(const ActionsDAG::Node & node);
+    SubstraitResult<ConvertedExpression> convertNodeImpl(const ActionsDAG::Node & node);
+    SubstraitResult<ConvertedExpression> convertFunction(const ActionsDAG::Node & node);
 
-private:
-    std::expected<ConvertedExpression, SubstraitBlockingReason> convert(const ActionsDAG::Node & node);
-    std::expected<ConvertedExpression, SubstraitBlockingReason> convertNodeImpl(const ActionsDAG::Node & node);
-    std::expected<ConvertedExpression, SubstraitBlockingReason> convertFunction(const ActionsDAG::Node & node);
+    /// Converts a function argument. A constant gets only its type here, its literal comes from `encodeConstantArgument`.
+    SubstraitResult<ConvertedExpression> convertArgument(const ActionsDAG::Node & node);
 
-    /// Brings `arg` to the type named `desired_short_name`. A constant re-encodes as a literal of the target type when its value fits there.
-    /// A non-constant gets a Cast, allowed only when lossless (signed int or float widening).
-    std::expected<void, SubstraitBlockingReason> coerceArgument(ConvertedExpression & arg, std::string_view desired_short_name);
+    /// Writes the literal of a constant argument once, in the kind `desired` if given.
+    SubstraitResult<void> encodeConstantArgument(ConvertedExpression & arg, std::optional<SubstraitType::Kind> desired);
+
+    /// Casts a non-constant `arg` to the kind `desired`. Only lossless casts are allowed (signed int or float widening).
+    SubstraitResult<void> coerceArgument(ConvertedExpression & arg, SubstraitType::Kind desired);
+
+    /// Raises a signed result type to the widest argument as Substrait arithmetic is same-type (`Int64 % UInt8` is Int16 in ClickHouse).
+    static SubstraitType::Kind
+    raiseToWidestArgument(SubstraitType::Kind result, const VectorWithMemoryTracking<ConvertedExpression> & args);
+
+    /// The widest type among the non-constant arguments. Substrait compares only equal types, so every argument is brought to it.
+    static SubstraitType::Kind pickCommonType(const VectorWithMemoryTracking<ConvertedExpression> & args);
 
     const SubstraitSchema & input_schema;
 
     /// The per-plan registry. Conversion adds declarations to it, the plan serializer owns it.
     SubstraitPlanExtensions & extensions;
 
-    /// Without memoization a shared node re-converts once per path.
-    UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, ConvertedExpression> converted_nodes;
+    /// The column that each INPUT node reads. Two columns can have the same name, so the key is the node.
+    UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, size_t> input_positions;
+
+    /// How many more expression nodes the plan can hold.
+    size_t & expression_nodes_left;
 };
 
-/// Combines converted boolean conditions with `and` into one. A single condition passes through.
-substrait::Expression makeConjunction(
-    VectorWithMemoryTracking<SubstraitExpressionConverter::ConvertedExpression> conjuncts, SubstraitPlanExtensions & extensions);
-
 /// `is_nan` over input column `position`, which has the float `type`.
-substrait::Expression makeIsNan(size_t position, const substrait::Type & type, SubstraitPlanExtensions & extensions);
+substrait::Expression makeIsNan(size_t position, const SubstraitType & type, SubstraitPlanExtensions & extensions);
 
 }
 
