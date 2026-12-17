@@ -27,4 +27,13 @@ http_handlers:
         handler:
             type: redirect
             location: "/?query=SELECT+'Pepyaka'"
+    rule_configured_content_length:
+        url: '/upyachka_content_length'
+        methods: 'GET,HEAD'
+        handler:
+            type: static
+            status: 200
+            response_content: 'hi'
+            http_response_headers:
+                Content-Length: '0'
     defaults:

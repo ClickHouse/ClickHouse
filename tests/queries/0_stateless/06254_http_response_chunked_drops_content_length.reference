@@ -1,0 +1,7 @@
+static handler
+transfer-encoding: chunked
+hi
+http_response_headers setting
+transfer-encoding: chunked
+hi
+transfer-encoding: chunked
