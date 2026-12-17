@@ -13,5 +13,9 @@ t	Map(String, Nullable(Int32))
 --- a FixedString key with a zero byte before other bytes keeps all its bytes
 TOO_LARGE_STRING_SIZE
 {'a\\u0000b\\u0000\\u0000\\u0000\\u0000\\u0000':1,'a\\u0000b':2}
+--- a FixedString key that the name escaping could change or produce keeps its padding
+['C3A90000']
+TOO_LARGE_STRING_SIZE
+TOO_LARGE_STRING_SIZE
 --- a FixedString inside a Tuple key keeps its padding
 ['FixedString(12)','Date']

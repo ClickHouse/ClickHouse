@@ -4,6 +4,7 @@
 #include <Formats/BSONTypes.h>
 
 #include <Common/StringUtils.h>
+#include <Common/isValidUTF8.h>
 
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnNullable.h>
@@ -65,7 +66,8 @@ static String toValidUTF8String(const String & name)
 }
 
 /// The text of a `Map` key, which becomes a BSON element name. A `FixedString` key is written without its zero
-/// padding, which the input format restores; a key with a zero byte before other bytes is written in full.
+/// padding, which the input format restores, only if the rest is a name that `toValidUTF8String` keeps as is and
+/// never makes from other bytes: valid UTF-8 without `\u0000` and U+FFFD. Any other key is written in full.
 static void serializeMapKeyText(
     const IColumn & key_column, const DataTypePtr & key_type, size_t row_num, WriteBuffer & buf, const FormatSettings & settings)
 {
@@ -75,8 +77,13 @@ static void serializeMapKeyText(
         size_t first_zero = key.find('\0');
         if (first_zero != std::string_view::npos && key.find_first_not_of('\0', first_zero) == std::string_view::npos)
         {
-            writeString(key.substr(0, first_zero), buf);
-            return;
+            std::string_view name = key.substr(0, first_zero);
+            if (UTF8::isValidUTF8(reinterpret_cast<const UInt8 *>(name.data()), name.size()) && !name.contains("\\u0000")
+                && !name.contains("\xEF\xBF\xBD"))
+            {
+                writeString(name, buf);
+                return;
+            }
         }
     }
     key_type->getDefaultSerialization()->serializeText(key_column, row_num, buf, settings);

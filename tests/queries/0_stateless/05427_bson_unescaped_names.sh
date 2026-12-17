@@ -40,6 +40,19 @@ ${CLICKHOUSE_LOCAL} --query "SELECT m FROM file('${DATA_FILE}.nul.bson', BSONEac
     | grep -o -m1 'TOO_LARGE_STRING_SIZE'
 ${CLICKHOUSE_LOCAL} --query "SELECT m FROM file('${DATA_FILE}.nul.bson', BSONEachRow)" < /dev/null
 
+echo "--- a FixedString key that the name escaping could change or produce keeps its padding"
+${CLICKHOUSE_LOCAL} --output_format_trim_fixed_string=0 --query "
+    SELECT map(toFixedString(unhex('C3A9'), 4), 1) AS m INTO OUTFILE '${DATA_FILE}.utf8.bson' TRUNCATE FORMAT BSONEachRow" < /dev/null
+${CLICKHOUSE_LOCAL} --query "
+    SELECT arrayMap(k -> hex(k), mapKeys(m)) FROM file('${DATA_FILE}.utf8.bson', BSONEachRow, 'm Map(FixedString(4), Int32)')" < /dev/null
+for keys in "unhex('FF'), 1, unhex('EFBFBD'), 2" "unhex('FFFFFFFFFFFFFFFFFF'), 1, unhex('EFBFBD5C7530303030'), 2"; do
+    ${CLICKHOUSE_LOCAL} --output_format_trim_fixed_string=0 --query "
+        SELECT CAST(map(${keys}), 'Map(FixedString(10), Int32)') AS m
+        INTO OUTFILE '${DATA_FILE}.invalid.bson' TRUNCATE FORMAT BSONEachRow" < /dev/null
+    ${CLICKHOUSE_LOCAL} --query "SELECT m FROM file('${DATA_FILE}.invalid.bson', BSONEachRow, 'm Map(FixedString(10), Int32)')" < /dev/null 2>&1 \
+        | grep -o -m1 'TOO_LARGE_STRING_SIZE'
+done
+
 echo "--- a FixedString inside a Tuple key keeps its padding"
 ${CLICKHOUSE_LOCAL} --output_format_trim_fixed_string=0 --query "
     SELECT map(tuple(CAST(toFixedString('2023-02-01', 12) AS Variant(FixedString(12), Date))), 1,
