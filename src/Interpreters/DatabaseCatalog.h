@@ -155,13 +155,25 @@ public:
     void assertDatabaseDoesntExist(const String & database_name) const;
 
     /// The database of temporary tables holds the temporary tables of all sessions, and every privilege on it
-    /// is granted to everyone (see `ContextAccess`). A query names a temporary table without a database,
-    /// so a query that names this database (as the database of a table, as a source of a database engine,
-    /// as the database of a view target) is refused.
+    /// is granted to everyone (see `ContextAccess`). So it is not a database of the catalog: it is not registered
+    /// under its name, and the methods below that take the name of a database do not find it and do not list it.
+    /// A query names a temporary table without a database, and `Context::resolveStorageID` resolves the name
+    /// to the table of the session.
+    ///
+    /// The name `TEMPORARY_DATABASE` is reserved: it is the database name in the `StorageID` of a temporary table,
+    /// and the name that `ContextAccess` grants. A method that takes the name of a database and throws when
+    /// the database does not exist throws for this name with this method.
     static void assertNotTemporaryDatabase(std::string_view database_name);
 
+    /// The only way to the database of temporary tables, for the code that creates, lists or drops the temporary
+    /// tables of a session. The code that works with a table it already has uses `getDatabaseOfTable`.
     DatabasePtr getDatabaseForTemporaryTables() const;
     DatabasePtr getSystemDatabase() const;
+
+    /// The database that holds the table: for the code that works with a table it already has
+    /// (`table_id` is the ID of an existing table or of a table that is being created, not a name from a query).
+    /// Unlike `getDatabase` with the name of the database, it finds the database of a temporary table.
+    DatabasePtr getDatabaseOfTable(const StorageID & table_id) const;
 
     void attachDatabase(const String & database_name, const DatabasePtr & database);
     DatabasePtr detachDatabase(ContextPtr local_context, const String & database_name, bool drop = false, bool check_empty = true);
@@ -183,6 +195,10 @@ public:
     /// Note: `system.databases` always passes both flags as true because listing a database name
     /// is purely local metadata and never requires calls to an external service.
     Databases getDatabases(GetDatabasesOptions options) const;
+
+    /// The same and the database of temporary tables: for the work of the server itself on all of its tables
+    /// (metrics, reloading of disks). Never on behalf of a query: it must not see the temporary tables of other sessions.
+    Databases getDatabasesWithTemporaryTables(GetDatabasesOptions options) const;
 
     /// Same as getDatabase(const String & database_name), but if database_name is empty, current database of local_context is used
     DatabasePtr getDatabase(const String & database_name, ContextPtr local_context) const;
@@ -318,6 +334,10 @@ private:
     /// Attaches even during shutdown, so `detachDatabase` can put back a database it failed to detach.
     void attachDatabaseUnlocked(const String & database_name, const DatabasePtr & database) TSA_REQUIRES(databases_mutex);
     void assertDatabaseDoesntExistUnlocked(const String & database_name) const TSA_REQUIRES(databases_mutex);
+
+    /// The database that a DDL guard with this database name protects. A guard for a temporary table
+    /// is taken under the name of the database of temporary tables.
+    DatabasePtr tryGetGuardedDatabase(const String & database) const;
     void checkDatabaseCanBeRenamedWithNoCyclicDependenciesUnlocked(
         const String & old_database_name, const String & new_database_name, const Strings & tables_in_database) const TSA_REQUIRES(databases_mutex);
 
@@ -360,6 +380,8 @@ private:
     mutable std::mutex databases_mutex;
 
     Databases databases TSA_GUARDED_BY(databases_mutex);
+    /// The database of temporary tables is kept apart from `databases`, see `assertNotTemporaryDatabase`.
+    DatabasePtr temporary_database TSA_GUARDED_BY(databases_mutex);
     Databases databases_without_datalake_catalogs TSA_GUARDED_BY(databases_mutex);
     Databases databases_without_remote TSA_GUARDED_BY(databases_mutex);
     UUIDToStorageMap uuid_map;

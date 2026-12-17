@@ -1,0 +1,39 @@
+The reserved name is not a database
+0
+0
+DATABASE_ACCESS_DENIED
+DATABASE_ACCESS_DENIED
+DATABASE_ACCESS_DENIED
+DATABASE_ACCESS_DENIED
+DATABASE_ACCESS_DENIED
+DATABASE_ACCESS_DENIED
+1
+0
+Nothing lists the temporary tables of another session
+tables	0
+columns	0
+parts	0
+parts_columns	0
+mutations	0
+0
+0
+The owner works with its temporary tables
+tmp_memory	
+tmp_merge_tree	
+10	5	0
+CREATE TEMPORARY TABLE tmp_memory
+(
+    `x` UInt64,
+    `s` String,
+    `y` UInt8
+)
+ENGINE = Memory
+k	UInt64
+v	String
+z	UInt8
+1
+An asynchronous insert is flushed outside of the session
+3	6
+Backup and restore
+3	6
+0

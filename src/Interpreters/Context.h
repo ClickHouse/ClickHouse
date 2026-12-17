@@ -1271,6 +1271,9 @@ public:
     void updateExternalTable(const String & table_name, std::shared_ptr<TemporaryTableHolder> temporary_table);
     void addOrUpdateExternalTable(const String & table_name, std::shared_ptr<TemporaryTableHolder> temporary_table);
     std::shared_ptr<TemporaryTableHolder> findExternalTable(const String & table_name) const;
+    /// The temporary table with this UUID if it belongs to this context: to the context itself, to its query
+    /// or to its session. These are the temporary tables that `resolveStorageID` finds by their names.
+    std::shared_ptr<TemporaryTableHolder> findExternalTableByUUID(const UUID & uuid) const;
     std::shared_ptr<TemporaryTableHolder> removeExternalTable(const String & table_name);
 
     /// Per-session history of query ids for `system.session_query_ids`.

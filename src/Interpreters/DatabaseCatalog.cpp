@@ -137,9 +137,6 @@ public:
             if (need_to_check_access_for_databases && !access->isGranted(AccessType::SHOW_DATABASES, database_name))
                 continue;
 
-            if (database_name == DatabaseCatalog::TEMPORARY_DATABASE)
-                continue;
-
             result.emplace_back(database_name);
         }
         return result;
@@ -265,7 +262,9 @@ StoragePtr TemporaryTableHolder::getTable() const
 void DatabaseCatalog::initializeAndLoadTemporaryDatabase()
 {
     auto db_for_temporary_and_external_tables = std::make_shared<DatabaseMemory>(TEMPORARY_DATABASE, getContext());
-    attachDatabase(TEMPORARY_DATABASE, db_for_temporary_and_external_tables);
+    std::lock_guard lock{databases_mutex};
+    chassert(!temporary_database);
+    temporary_database = std::move(db_for_temporary_and_external_tables);
 }
 
 void DatabaseCatalog::createBackgroundTasks()
@@ -304,6 +303,9 @@ void DatabaseCatalog::shutdownImpl(std::function<void()> shutdown_system_logs)
     {
         std::lock_guard lock(databases_mutex);
         current_databases = databases;
+        /// The database of temporary tables is not among them, but it is shut down like the other predefined databases.
+        if (temporary_database)
+            current_databases.emplace(TEMPORARY_DATABASE, temporary_database);
     }
 
     /// We still hold "databases" (instead of std::move) for Buffer tables to flush data correctly.
@@ -603,6 +605,7 @@ void DatabaseCatalog::shutdownImpl(std::function<void()> shutdown_system_logs)
     databases.clear();
     databases_without_datalake_catalogs.clear();
     databases_without_remote.clear();
+    temporary_database.reset();
 
     referential_dependencies.clear();
     loading_dependencies.clear();
@@ -681,6 +684,17 @@ DatabaseAndTable DatabaseCatalog::getTableImpl(
                     exception->emplace(Exception(ErrorCodes::TABLE_UUID_MISMATCH, "Table {} does not match {}", table_id.getNameForLogs(), table_storage_id.getNameForLogs()));
                 return {};
             }
+        }
+
+        /// A temporary table belongs to a session or to a query, and it is found only from the contexts of its owner:
+        /// these are the contexts that resolve its name. The UUID of a temporary table is not a secret
+        /// (it is in the internal name of the table, which gets into logs), and a query can name a table with a UUID.
+        /// `ContextAccess` grants every privilege on temporary tables because of this check.
+        if (table_id.database_name == TEMPORARY_DATABASE && !context_->findExternalTableByUUID(table_id.uuid))
+        {
+            if (exception)
+                exception->emplace(Exception(ErrorCodes::DATABASE_ACCESS_DENIED, "Direct access to `{}` database is not allowed", TEMPORARY_DATABASE));
+            return {};
         }
 
         /// Wait for table to be started because we are going to return StoragePtr
@@ -829,6 +843,8 @@ void DatabaseCatalog::assertDatabaseExists(const String & database_name) const
     if (database_name.empty())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Database name cannot be empty");
 
+    assertNotTemporaryDatabase(database_name);
+
     DatabasePtr db;
     {
         std::lock_guard lock{databases_mutex};
@@ -885,6 +901,8 @@ void DatabaseCatalog::assertDatabaseDoesntExist(const String & database_name) co
 void DatabaseCatalog::assertDatabaseDoesntExistUnlocked(const String & database_name) const
 {
     chassert(!database_name.empty());
+    /// The name is reserved: a database with this name would get every privilege granted to everyone.
+    assertNotTemporaryDatabase(database_name);
     if (databases.contains(database_name))
         throw Exception(ErrorCodes::DATABASE_ALREADY_EXISTS, "Database {} already exists", backQuoteIfNeed(database_name));
 }
@@ -1108,6 +1126,8 @@ void DatabaseCatalog::updateMetadataFile(const String & database_name, const AST
 DatabasePtr DatabaseCatalog::getDatabase(std::string_view database_name) const
 {
     chassert(!database_name.empty());
+    assertNotTemporaryDatabase(database_name);
+
     DatabasePtr db;
     {
         std::lock_guard lock{databases_mutex};
@@ -1188,6 +1208,15 @@ Databases DatabaseCatalog::getDatabases(GetDatabasesOptions options) const
     return res;
 }
 
+Databases DatabaseCatalog::getDatabasesWithTemporaryTables(GetDatabasesOptions options) const
+{
+    auto res = getDatabases(options);
+    std::lock_guard lock{databases_mutex};
+    if (temporary_database)
+        res.emplace(TEMPORARY_DATABASE, temporary_database);
+    return res;
+}
+
 void DatabaseCatalog::assertNotTemporaryDatabase(std::string_view database_name)
 {
     if (database_name == TEMPORARY_DATABASE)
@@ -1198,11 +1227,6 @@ bool DatabaseCatalog::isTableExist(const DB::StorageID & table_id, ContextPtr co
 {
     if (table_id.hasUUID())
         return tryGetByUUID(table_id.uuid).second != nullptr;
-
-    /// A name in the database of temporary tables is not resolved, the same way as in `getTableImpl`:
-    /// it is the name of a temporary table of some session, not necessarily of this one.
-    if (table_id.database_name == TEMPORARY_DATABASE)
-        return false;
 
     DatabasePtr db;
     {
@@ -1222,7 +1246,18 @@ void DatabaseCatalog::assertTableDoesntExist(const StorageID & table_id, Context
 
 DatabasePtr DatabaseCatalog::getDatabaseForTemporaryTables() const
 {
-    return getDatabase(TEMPORARY_DATABASE);
+    std::lock_guard lock{databases_mutex};
+    if (!temporary_database)
+        throw Exception(ErrorCodes::UNKNOWN_DATABASE, "The database of temporary tables does not exist: the server is starting up or shutting down");
+    return temporary_database;
+}
+
+DatabasePtr DatabaseCatalog::getDatabaseOfTable(const StorageID & table_id) const
+{
+    /// A temporary table always has a UUID, and a name inside the database of temporary tables alone is not a table.
+    if (table_id.database_name == TEMPORARY_DATABASE && table_id.hasUUID())
+        return getDatabaseForTemporaryTables();
+    return getDatabase(table_id.database_name);
 }
 
 DatabasePtr DatabaseCatalog::getSystemDatabase() const
@@ -1449,6 +1484,15 @@ std::vector<StorageID> DatabaseCatalog::getReadyDependentViews(const StorageID &
     return view_ids;
 }
 
+DatabasePtr DatabaseCatalog::tryGetGuardedDatabase(const String & database) const
+{
+    std::lock_guard lock{databases_mutex};
+    if (database == TEMPORARY_DATABASE)
+        return temporary_database;
+    auto it = databases.find(database);
+    return it == databases.end() ? nullptr : it->second;
+}
+
 DDLGuardPtr DatabaseCatalog::getDDLGuard(const String & database, const String & table, const IDatabase * expected_database)
 {
     if (database.empty())
@@ -1463,7 +1507,7 @@ DDLGuardPtr DatabaseCatalog::getDDLGuard(const String & database, const String &
         guard = std::make_unique<DDLGuard>(db_guard.table_guards, db_guard.database_ddl_mutex, std::move(lock), table, database);
     }
 
-    if (expected_database && expected_database != tryGetDatabase(database).get())
+    if (expected_database && expected_database != tryGetGuardedDatabase(database).get())
         throw Exception(ErrorCodes::UNFINISHED, "The database {} was dropped or renamed concurrently", database);
 
     return guard;
@@ -1486,7 +1530,7 @@ DDLGuardPtr DatabaseCatalog::tryGetDDLGuard(
     if (!guard->ownsTableLock())
         return guard;
 
-    if (expected_database && expected_database != tryGetDatabase(database).get())
+    if (expected_database && expected_database != tryGetGuardedDatabase(database).get())
         throw Exception(ErrorCodes::UNFINISHED, "The database {} was dropped or renamed concurrently", database);
 
     return guard;
@@ -2502,7 +2546,7 @@ void DatabaseCatalog::reloadDisksTask()
         disks.swap(disks_to_reload);
     }
 
-    for (auto & database : getDatabases(GetDatabasesOptions{.with_datalake_catalogs = false}))
+    for (auto & database : getDatabasesWithTemporaryTables(GetDatabasesOptions{.with_datalake_catalogs = false}))
     {
         // WARNING: In case of `async_load_databases = true` getTablesIterator() call wait for all table in the database to be loaded.
         // WARNING: It means that no database will be able to update configuration until all databases are fully loaded.

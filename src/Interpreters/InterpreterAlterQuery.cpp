@@ -580,7 +580,7 @@ BlockIO runCommandSegments(CommandSegments & segments, const StoragePtr & table,
             continue;
 
         alter_commands->validate(table, context);
-        if (DatabaseCatalog::instance().getDatabase(table->getStorageID().database_name)->getEngineName() != "Shared")
+        if (DatabaseCatalog::instance().getDatabaseOfTable(table->getStorageID())->getEngineName() != "Shared")
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "`ON LOCAL GROUP` is only supported for tables in `Shared` databases");
 #if CLICKHOUSE_CLOUD
         /// Without a group, the overrides would apply to every replica that has none, like a hidden definition change.
@@ -859,7 +859,7 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
     if (!table_id)
         throw Exception(ErrorCodes::UNKNOWN_DATABASE, "Database {} does not exist", backQuoteIfNeed(alter.getDatabase()));
 
-    DatabasePtr database = DatabaseCatalog::instance().getDatabase(table_id.database_name);
+    DatabasePtr database = DatabaseCatalog::instance().getDatabaseOfTable(table_id);
     bool run_as_submitting_user = false;
     for (const auto & child : alter.command_list->children)
     {

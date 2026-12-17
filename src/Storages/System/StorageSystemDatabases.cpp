@@ -100,9 +100,6 @@ static ColumnPtr getFilteredDatabases(const Databases & databases, const Actions
 
     for (const auto & [database_name, database] : databases)
     {
-        if (database_name == DatabaseCatalog::TEMPORARY_DATABASE)
-            continue; /// We don't want to show the internal database for temporary tables in system.tables
-
         name_column->insert(database_name);
         engine_column->insert(database->getEngineName());
         uuid_column->insert(database->getUUID());
@@ -135,9 +132,6 @@ void StorageSystemDatabases::fillData(MutableColumns & res_columns, ContextPtr c
 
         if (need_to_check_access_for_databases && !access->isGranted(AccessType::SHOW_DATABASES, database_name))
             continue;
-
-        if (database_name == DatabaseCatalog::TEMPORARY_DATABASE)
-            continue; /// filter out the internal database for temporary tables in system.databases, asynchronous metric "NumberOfDatabases" behaves the same way
 
         auto database_it = databases.find(database_name);
         if (database_it == databases.end())

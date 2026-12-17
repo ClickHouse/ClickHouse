@@ -738,7 +738,7 @@ void StorageMergeTree::alter(
             });
 
             /// Safe because the early max_query_size check already passed.
-            DatabaseCatalog::instance().getDatabase(table_id.database_name)->alterTable(local_context, table_id, new_metadata, /*validate_new_create_query=*/true);
+            DatabaseCatalog::instance().getDatabaseOfTable(table_id)->alterTable(local_context, table_id, new_metadata, /*validate_new_create_query=*/true);
         }
         catch (...)
         {
@@ -784,7 +784,7 @@ void StorageMergeTree::alter(
         try
         {
             /// Safe because the early max_query_size check already passed.
-            DatabaseCatalog::instance().getDatabase(table_id.database_name)->alterTable(local_context, table_id, new_metadata, /*validate_new_create_query=*/true);
+            DatabaseCatalog::instance().getDatabaseOfTable(table_id)->alterTable(local_context, table_id, new_metadata, /*validate_new_create_query=*/true);
         }
         catch (...)
         {
@@ -806,7 +806,7 @@ void StorageMergeTree::alter(
         /// validation under the lock below would invert the order and deadlock.
         /// Mirrors the pattern in `StorageReplicatedMergeTree::alter`.
         {
-            auto create_ast = DatabaseCatalog::instance().getDatabase(table_id.database_name)->getCreateTableQuery(table_id.table_name, local_context);
+            auto create_ast = DatabaseCatalog::instance().getDatabaseOfTable(table_id)->getCreateTableQuery(table_id.table_name, local_context);
             applyMetadataChangesToCreateQuery(create_ast, new_metadata, local_context);
         }
 
@@ -891,7 +891,7 @@ void StorageMergeTree::alter(
                 /// Not under `currently_processing_in_background_mutex`: `alterTable` takes
                 /// `DatabaseAtomic::mutex`, which would invert lock order with the
                 /// scheduler/`RENAME`/`DROP` paths. Validation already ran above. See #80648.
-                DatabaseCatalog::instance().getDatabase(table_id.database_name)->alterTable(local_context, table_id, new_metadata, /*validate_new_create_query=*/false);
+                DatabaseCatalog::instance().getDatabaseOfTable(table_id)->alterTable(local_context, table_id, new_metadata, /*validate_new_create_query=*/false);
             }
             catch (...)
             {
@@ -940,7 +940,7 @@ void StorageMergeTree::alter(
             {
                 LOG_ERROR(log, "In-memory metadata commit failed, rolling back");
 
-                auto database = DatabaseCatalog::instance().getDatabase(table_id.database_name);
+                auto database = DatabaseCatalog::instance().getDatabaseOfTable(table_id);
 
                 if (database->hasReplicationThread())
                 {

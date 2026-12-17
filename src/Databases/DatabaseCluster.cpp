@@ -218,7 +218,7 @@ void registerDatabaseCluster(DatabaseFactory & factory)
         if (!is_metadata_replay)
             args.context->getCluster(args.context->getMacros()->expand(cluster_name));
 
-        /// The same holds for the database of temporary tables, see `DatabaseRemote::tryGetLocalDatabase`.
+        /// The same holds for the database of temporary tables: a database that refers to it finds nothing.
         if (!is_metadata_replay)
             DatabaseCatalog::assertNotTemporaryDatabase(remote_database);
 

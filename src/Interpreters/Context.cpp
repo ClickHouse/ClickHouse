@@ -525,7 +525,6 @@ namespace FailPoints
 namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
-    extern const int DATABASE_ACCESS_DENIED;
 #if USE_GPU
     extern const int GPU_ERROR;
 #endif
@@ -3329,6 +3328,38 @@ std::shared_ptr<TemporaryTableHolder> Context::findExternalTable(const String & 
         holder = iter->second;
     }
     return holder;
+}
+
+std::shared_ptr<TemporaryTableHolder> Context::findExternalTableByUUID(const UUID & uuid) const
+{
+    /// The global context has no temporary tables.
+    if (isGlobalContext())
+        return {};
+
+    auto find = [&](const Context & context) -> std::shared_ptr<TemporaryTableHolder>
+    {
+        SharedLockGuard lock(context.mutex);
+        for (const auto & [_, holder] : context.external_tables_mapping)
+            if (holder->id == uuid)
+                return holder;
+        return {};
+    };
+
+    if (auto holder = find(*this))
+        return holder;
+
+    /// The same contexts as in `resolveStorageIDImpl`.
+    auto query_context_ptr = query_context.lock();
+    if (query_context_ptr && query_context_ptr.get() != this)
+        if (auto holder = find(*query_context_ptr))
+            return holder;
+
+    auto session_context_ptr = session_context.lock();
+    if (session_context_ptr && session_context_ptr.get() != this && session_context_ptr != query_context_ptr)
+        if (auto holder = find(*session_context_ptr))
+            return holder;
+
+    return {};
 }
 
 std::shared_ptr<TemporaryTableHolder> Context::removeExternalTable(const String & table_name)
@@ -9935,7 +9966,9 @@ StorageID Context::resolveStorageID(StorageID storage_id, StorageNamespace where
     }
     if (exc)
         throw Exception(*exc);
-    if (!resolved.hasUUID() && resolved.database_name != DatabaseCatalog::TEMPORARY_DATABASE)
+    /// A temporary table has got its UUID above. So this is a name with a database as it was written in a query,
+    /// and it is not found if it is the name of the database of temporary tables.
+    if (!resolved.hasUUID())
         resolved.uuid = DatabaseCatalog::instance().getDatabase(resolved.database_name)->tryGetTableUUID(resolved.table_name);
     return resolved;
 }
@@ -9950,7 +9983,7 @@ StorageID Context::tryResolveStorageID(StorageID storage_id, StorageNamespace wh
         SharedLockGuard lock(mutex);
         resolved = resolveStorageIDImpl(std::move(storage_id), where, nullptr);
     }
-    if (resolved && !resolved.hasUUID() && resolved.database_name != DatabaseCatalog::TEMPORARY_DATABASE)
+    if (resolved && !resolved.hasUUID())
     {
         auto db = DatabaseCatalog::instance().tryGetDatabase(resolved.database_name);
         if (db)
@@ -9981,18 +10014,6 @@ StorageID Context::resolveStorageIDImpl(StorageID storage_id, StorageNamespace w
 
     if (!storage_id.database_name.empty())
     {
-        /// A temporary table is resolved below, by its name alone, to the table of this session, and it gets its UUID there.
-        /// So this is a name as it was written in a query, and the database of temporary tables holds the tables
-        /// of all sessions: nothing is resolved inside it. `DatabaseCatalog::getTableImpl` refuses such a name as well,
-        /// but not every caller goes there (some ask the database object directly).
-        if (storage_id.database_name == DatabaseCatalog::TEMPORARY_DATABASE)
-        {
-            if (exception)
-                exception->emplace(Exception(ErrorCodes::DATABASE_ACCESS_DENIED,
-                    "Direct access to `{}` database is not allowed", DatabaseCatalog::TEMPORARY_DATABASE));
-            return StorageID::createEmpty();
-        }
-
         if (in_specified_database)
             return storage_id;     /// NOTE There is no guarantees that table actually exists in database.
         if (exception)

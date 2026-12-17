@@ -287,6 +287,9 @@ BlockIO InterpreterCreateQuery::createDatabase(ASTCreateQuery & create)
     auto component_guard = Coordination::setCurrentComponent("InterpreterCreateQuery::createDatabase");
     String database_name = create.getDatabase();
 
+    /// The name is reserved. The catalog refuses it when a database is attached, but that is after its metadata is written.
+    DatabaseCatalog::assertNotTemporaryDatabase(database_name);
+
     auto guard = DatabaseCatalog::instance().getDDLGuard(database_name, "", nullptr);
 
     /// Database can be created before or it can be created concurrently in another thread, while we were waiting in DDLGuard
@@ -303,7 +306,6 @@ BlockIO InterpreterCreateQuery::createDatabase(ASTCreateQuery & create)
         size_t db_count = DatabaseCatalog::instance().getDatabases(GetDatabasesOptions{.with_datalake_catalogs = true, .with_remote_databases = true}).size();
         std::initializer_list<std::string_view> system_databases =
         {
-            DatabaseCatalog::TEMPORARY_DATABASE,
             DatabaseCatalog::SYSTEM_DATABASE,
             DatabaseCatalog::INFORMATION_SCHEMA,
             DatabaseCatalog::INFORMATION_SCHEMA_UPPERCASE,
@@ -3452,7 +3454,7 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
 
         checkTemporaryTablesLimit(getContext(), create.getTable());
 
-        DatabasePtr database = DatabaseCatalog::instance().getDatabase(DatabaseCatalog::TEMPORARY_DATABASE);
+        DatabasePtr database = DatabaseCatalog::instance().getDatabaseForTemporaryTables();
 
         String temporary_table_name = create.getTable();
         auto creator = [&](const StorageID & table_id)
@@ -4263,7 +4265,7 @@ BlockIO InterpreterCreateQuery::doCreateOrReplaceTemporaryTable(ASTCreateQuery &
     if (create.create_or_replace)
         checkTemporaryTablesLimit(getContext(), create.getTable());
 
-    DatabasePtr database = DatabaseCatalog::instance().getDatabase(DatabaseCatalog::TEMPORARY_DATABASE);
+    DatabasePtr database = DatabaseCatalog::instance().getDatabaseForTemporaryTables();
 
     String temporary_table_name = create.getTable();
 

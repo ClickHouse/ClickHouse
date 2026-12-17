@@ -487,7 +487,9 @@ void ServerAsynchronousMetrics::updateImpl(TimePoint update_time, TimePoint curr
     }
 
     {
-        auto databases = DatabaseCatalog::instance().getDatabases(GetDatabasesOptions{.with_datalake_catalogs = false});
+        /// The temporary tables are counted as well, but not their database: it is not a database of the catalog.
+        auto databases = DatabaseCatalog::instance().getDatabasesWithTemporaryTables(GetDatabasesOptions{.with_datalake_catalogs = false});
+        const size_t number_of_databases = databases.size() - (databases.contains(DatabaseCatalog::TEMPORARY_DATABASE) ? 1 : 0);
 
         size_t max_queue_size = 0;
         size_t max_inserts_in_queue = 0;
@@ -501,11 +503,6 @@ void ServerAsynchronousMetrics::updateImpl(TimePoint update_time, TimePoint curr
         size_t max_relative_delay = 0;
 
         size_t max_part_count_for_partition = 0;
-
-        size_t number_of_databases = 0;
-        for (const auto & [db_name, _] : databases)
-            if (db_name != DatabaseCatalog::TEMPORARY_DATABASE)
-                ++number_of_databases; /// filter out the internal database for temporary tables, system table "system.databases" behaves the same way
 
         size_t total_number_of_tables = 0;
 
@@ -745,7 +742,7 @@ void ServerAsynchronousMetrics::updateMutationAndDetachedPartsStats()
     DetachedPartsStats current_values{};
     MutationStats current_mutation_stats{};
 
-    for (const auto & db : DatabaseCatalog::instance().getDatabases(GetDatabasesOptions{.with_datalake_catalogs = false}))
+    for (const auto & db : DatabaseCatalog::instance().getDatabasesWithTemporaryTables(GetDatabasesOptions{.with_datalake_catalogs = false}))
     {
         if (db.second->isExternal())
             continue;

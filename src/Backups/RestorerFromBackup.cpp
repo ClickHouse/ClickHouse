@@ -118,6 +118,15 @@ namespace
             || (table_name.table == "row_policies") || (table_name.table == "quotas");
     }
 
+    /// A temporary table is kept in a backup under the name of the database of temporary tables,
+    /// which is not a database of the catalog.
+    DatabasePtr getDatabaseOfTableInBackup(const QualifiedTableName & table_name)
+    {
+        if (table_name.database == DatabaseCatalog::TEMPORARY_DATABASE)
+            return DatabaseCatalog::instance().getDatabaseForTemporaryTables();
+        return DatabaseCatalog::instance().getDatabase(table_name.database);
+    }
+
     /// Whether a specified name corresponds one of the tables backuping ACL.
     bool isSystemFunctionsTableName(const QualifiedTableName & table_name)
     {
@@ -1427,7 +1436,7 @@ void RestorerFromBackup::createTable(const QualifiedTableName & table_name)
         {
             /// The database containing this table is expected to exist already
             /// (either because it was created by the same RESTORE or because it existed before this RESTORE).
-            database = DatabaseCatalog::instance().getDatabase(table_name.database);
+            database = getDatabaseOfTableInBackup(table_name);
             std::lock_guard lock{mutex};
             auto & table_info = table_infos.at(table_name);
             if (!table_info.database)
@@ -1484,7 +1493,7 @@ void RestorerFromBackup::checkTable(const QualifiedTableName & table_name)
         }
 
         if (!database)
-            database = DatabaseCatalog::instance().getDatabase(table_name.database);
+            database = getDatabaseOfTableInBackup(table_name);
 
         /// We must be able to find the database now (either because it has been just created or because it existed before this RESTORE).
         StoragePtr storage = database->getTable(resolved_id.table_name, context);

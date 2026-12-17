@@ -515,8 +515,6 @@ void ReadFromSystemColumns::initializePipeline(QueryPipelineBuilder & pipeline, 
             .with_remote_databases = settings[Setting::show_remote_databases_in_system_tables]});
         for (const auto & [database_name, database] : databases)
         {
-            if (database_name == DatabaseCatalog::TEMPORARY_DATABASE)
-                continue; /// We don't want to show the internal database for temporary tables in system.columns
             if (database_name_filter && !database_name_filter(database_name))
                 continue;
             database_column_mut->insert(database_name);

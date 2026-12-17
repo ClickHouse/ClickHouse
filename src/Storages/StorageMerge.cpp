@@ -3152,12 +3152,6 @@ StorageMerge::StorageListWithLocks ReadFromMerge::getSelectedTables(
 
 DatabaseTablesIteratorPtr StorageMerge::DatabaseNameOrRegexp::getDatabaseIterator(const String & database_name, ContextPtr local_context) const
 {
-    /// The internal database of temporary tables holds the temporary tables of all sessions and all users,
-    /// and it is not covered by access control, so direct access to it is denied, see `DatabaseCatalog::tryGetDatabaseAndTable`.
-    if (database_name == DatabaseCatalog::TEMPORARY_DATABASE)
-        throw Exception(
-            ErrorCodes::DATABASE_ACCESS_DENIED, "Direct access to `{}` database is not allowed", DatabaseCatalog::TEMPORARY_DATABASE);
-
     auto database = DatabaseCatalog::instance().getDatabase(database_name);
 
     auto table_name_match = [this, database_name](const String & table_name_) -> bool
@@ -3200,10 +3194,6 @@ StorageMerge::DatabaseTablesIterators StorageMerge::DatabaseNameOrRegexp::getDat
 
         for (const auto & db : databases)
         {
-            /// A regexp is not an explicit request for the internal database of temporary tables, so it is skipped silently.
-            if (db.first == DatabaseCatalog::TEMPORARY_DATABASE)
-                continue;
-
             if (source_database_regexp->match(db.first))
                 database_table_iterators.emplace_back(getDatabaseIterator(db.first, local_context));
         }

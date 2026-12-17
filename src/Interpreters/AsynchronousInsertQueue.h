@@ -27,6 +27,7 @@ class ThreadGroup;
 using ThreadGroupPtr = std::shared_ptr<ThreadGroup>;
 
 class AccessRightsElements;
+struct TemporaryTableHolder;
 
 struct Settings;
 
@@ -171,6 +172,12 @@ public:
         InsertQuery & operator=(const InsertQuery & other);
         bool operator==(const InsertQuery & other) const;
         [[nodiscard]] StorageID getStorageID() const;
+
+        /// Set when the insert is into a temporary table. A temporary table is found only from the contexts
+        /// of the session that owns it (see `DatabaseCatalog::getTableImpl`), and the flush runs outside of that session,
+        /// so the session gives the table to the flush. It also keeps the table until the data is flushed.
+        /// It is not a part of the batching key: the query has the UUID of the table.
+        std::shared_ptr<TemporaryTableHolder> temporary_table;
 
     private:
         /// `authentication_grants` is compared by content in `operator==` (a shared_ptr would compare

@@ -868,8 +868,10 @@ bool ContextAccess::checkAccessImplHelper(QueryPrivilegesInfo & privileges_info,
         /// Access to temporary tables is controlled in an unusual way, not like normal tables.
         /// Creating of temporary tables is controlled by AccessType::CREATE_TEMPORARY_TABLES grant,
         /// and other grants are considered as always given.
-        /// The DatabaseCatalog class won't resolve StorageID for temporary tables
-        /// which shouldn't be accessed.
+        /// It is safe because `DatabaseCatalog` does not give out a temporary table that should not be accessed:
+        /// the database of temporary tables is not a database of the catalog (it is not found by its name
+        /// and it is not listed), and a temporary table is found only from the contexts of the session
+        /// or of the query that owns it (see `DatabaseCatalog::getTableImpl`).
         if (getDatabase(args...) == DatabaseCatalog::TEMPORARY_DATABASE)
             return access_granted();
     }
