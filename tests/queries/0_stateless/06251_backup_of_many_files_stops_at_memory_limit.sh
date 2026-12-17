@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Tags: no-asan, no-tsan, no-msan
+# Tags: long, no-asan, no-tsan, no-msan
+# long: the test writes about 30 thousand files and backs up 21 thousand of them to a disk, which takes minutes under
+# the thread fuzzer of the flaky check with several copies of the test at once, and seconds elsewhere.
 # no-asan, no-tsan, no-msan: the memory tracker does not count `operator new` under these sanitizers, as in
 # 00877_memory_limit_for_new_delete.
 
@@ -58,10 +60,9 @@ $CLICKHOUSE_CLIENT --max_memory_usage 5M -q "BACKUP TABLE t TO Null SETTINGS id 
 $CLICKHOUSE_CLIENT -q "SELECT status, error LIKE '%MEMORY_LIMIT_EXCEEDED%' FROM system.backups WHERE id = '$backup_id'"
 
 # An incremental backup of a small table, whose base backup has all those files: the state of the base backup does not
-# fit in the limit either, and the backup fails before it writes anything. The base backup is written without an fsync
-# of each of its files, which takes minutes on a slow disk.
+# fit in the limit either, and the backup fails before it writes anything.
 base_backup="Disk('backups', '${CLICKHOUSE_TEST_UNIQUE_NAME}_base')"
-$CLICKHOUSE_CLIENT -q "BACKUP TABLE t TO $base_backup SETTINGS fsync_backup_files = 0 FORMAT Null"
+$CLICKHOUSE_CLIENT -q "BACKUP TABLE t TO $base_backup FORMAT Null"
 
 $CLICKHOUSE_CLIENT -q "
     CREATE TABLE s (x UInt64) ENGINE = MergeTree ORDER BY x SETTINGS storage_policy = 'default';
