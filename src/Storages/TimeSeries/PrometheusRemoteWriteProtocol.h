@@ -6,7 +6,7 @@
 #include <Common/Logger_fwd.h>
 #include <Interpreters/Context_fwd.h>
 #include <Storages/IStorage_fwd.h>
-#include <prompb/remote.pb.h>
+#include <google/protobuf/io/zero_copy_stream.h>
 
 
 namespace DB
@@ -22,7 +22,8 @@ public:
     PrometheusRemoteWriteProtocol(StoragePtr time_series_storage_, const ContextMutablePtr & context_);
     ~PrometheusRemoteWriteProtocol();
 
-    /// Reads a `WriteRequest` from `body`. Returns false where `ParsePartialFromZeroCopyStream` would.
+    /// Reads a `WriteRequest` from `body`. Returns false where `ParsePartialFromZeroCopyStream` would, except on varints
+    /// of tags and lengths longer than 5 bytes or 32 bits, which no encoder writes.
     bool parse(google::protobuf::io::ZeroCopyInputStream & body);
 
     /// Writes what was read.

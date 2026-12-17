@@ -32,9 +32,12 @@
 
 #include <google/protobuf/io/coded_stream.h>
 #include <google/protobuf/wire_format_lite.h>
+#include <prompb/remote.pb.h>
 
+#include <algorithm>
 #include <chrono>
 #include <exception>
+#include <limits>
 #include <optional>
 
 
@@ -81,8 +84,8 @@ std::string_view metricTypeToString(prometheus::MetricMetadata::MetricType metri
     return "";
 }
 
-/// Builds the outer columns `metric_name`, `tags` and the samples of a TimeSeries table from the time series of a request
-/// selected for writing, read one by one: one row per time series, then the rows of the metadata (see `finish`).
+/// Builds the outer columns `metric_name`, `tags` and the samples of a TimeSeries table as a request is read: one row per
+/// time series to write (see `isTimeSeriesToWrite`), then the rows of the metadata (see `finish`).
 class TimeSeriesBlockBuilder
 {
 public:
@@ -270,12 +273,6 @@ constexpr UInt32 makeLengthDelimitedTag(int field_number)
     return WireFormatLite::MakeTag(field_number, WireFormatLite::WIRETYPE_LENGTH_DELIMITED);
 }
 
-/// Other fields are skipped as unknown ones, field number 0 and an end-group tag are errors.
-bool skipUnknownField(CodedInputStream & input, UInt32 tag)
-{
-    return WireFormatLite::GetTagFieldNumber(tag) && WireFormatLite::SkipField(&input, tag);
-}
-
 /// Reads an element of a repeated message field with `read_fields`, which reads the fields up to the end of the element,
 /// as the generated parser does.
 template <typename ReadFields>
@@ -284,10 +281,13 @@ bool readElement(CodedInputStream & input, ReadFields && read_fields)
     int length = 0;
     if (!input.ReadVarintSizeAsInt(&length))
         return false;
+    /// Reading the fields also stops at the end of the body, and at the end of the enclosing element if this one claims
+    /// to be longer (`PushLimit` keeps the outer limit then), so the element must end exactly at its own end.
+    const Int64 end = static_cast<Int64>(input.CurrentPosition()) + length;
     const auto [limit, recursion_budget] = input.IncrementRecursionDepthAndPushLimit(length);
-    if (recursion_budget < 0 || !read_fields())
+    if (recursion_budget < 0 || !read_fields() || input.CurrentPosition() != end)
         return false;
-    /// False if the element ended on a zero or an end-group tag.
+    /// False if the element ended on a zero tag.
     return input.DecrementRecursionDepthAndPopLimit(limit);
 }
 
@@ -295,11 +295,7 @@ bool readElement(CodedInputStream & input, ReadFields && read_fields)
 bool parseElement(CodedInputStream & input, google::protobuf::MessageLite & message)
 {
     message.Clear();
-    return readElement(input, [&]
-    {
-        /// The end of the element stops `MergePartialFromCodedStream` at a field boundary too, so the bytes left are checked.
-        return message.MergePartialFromCodedStream(&input) && input.BytesUntilLimit() == 0;
-    });
+    return readElement(input, [&] { return message.MergePartialFromCodedStream(&input); });
 }
 
 /// Reads a string field of a message held in memory as a view of its bytes, checking UTF-8 as the generated parser does.
@@ -314,7 +310,9 @@ bool readStringField(CodedInputStream & input, std::string_view & value, const c
     if (length > size)
         return false;
     value = {static_cast<const char *>(data), static_cast<size_t>(length)};
-    return input.Skip(length) && WireFormatLite::VerifyUtf8String(value.data(), length, WireFormatLite::PARSE, field_name);
+    if (!input.Skip(length))
+        return false;
+    return WireFormatLite::VerifyUtf8String(value.data(), static_cast<int>(value.size()), WireFormatLite::PARSE, field_name);
 }
 
 /// Reads an element of the field `labels` of a time series. `name` and `value` point into the buffer of `input`,
@@ -330,10 +328,21 @@ bool readLabel(CodedInputStream & input, String & buffer, std::string_view & nam
     /// `Skip` within the buffer doesn't read further, so `element` stays valid.
     if (input.GetDirectBufferPointer(&data, &size) && size >= length && input.Skip(length))
         element = {static_cast<const char *>(data), static_cast<size_t>(length)};
-    else if (input.ReadString(&buffer, length))
-        element = buffer;
     else
-        return false;
+    {
+        /// Copied as it arrives: `ReadString` would reserve the length the sender declares.
+        buffer.clear();
+        while (static_cast<int>(buffer.size()) < length)
+        {
+            if (!input.GetDirectBufferPointer(&data, &size))
+                return false;
+            const int count = std::min(size, length - static_cast<int>(buffer.size()));
+            buffer.append(static_cast<const char *>(data), count);
+            if (!input.Skip(count))
+                return false;
+        }
+        element = buffer;
+    }
 
     CodedInputStream label_input{reinterpret_cast<const uint8_t *>(element.data()), length};
     name = {};
@@ -350,7 +359,7 @@ bool readLabel(CodedInputStream & input, String & buffer, std::string_view & nam
             if (!readStringField(label_input, value, "prometheus.Label.value"))
                 return false;
         }
-        else if (!skipUnknownField(label_input, tag))
+        else if (!WireFormatLite::SkipField(&label_input, tag))
             return false;
     }
     return label_input.ConsumedEntireMessage();
@@ -364,7 +373,8 @@ bool readSample(CodedInputStream & input, Int64 & timestamp_ms, Float64 & value)
     return readElement(input, [&]
     {
         constexpr UInt32 value_tag = WireFormatLite::MakeTag(prometheus::Sample::kValueFieldNumber, WireFormatLite::WIRETYPE_FIXED64);
-        constexpr UInt32 timestamp_tag = WireFormatLite::MakeTag(prometheus::Sample::kTimestampFieldNumber, WireFormatLite::WIRETYPE_VARINT);
+        constexpr UInt32 timestamp_tag
+            = WireFormatLite::MakeTag(prometheus::Sample::kTimestampFieldNumber, WireFormatLite::WIRETYPE_VARINT);
         while (const UInt32 tag = input.ReadTag())
         {
             if (tag == value_tag)
@@ -377,7 +387,7 @@ bool readSample(CodedInputStream & input, Int64 & timestamp_ms, Float64 & value)
                 if (!WireFormatLite::ReadPrimitive<int64_t, WireFormatLite::TYPE_INT64>(&input, &timestamp_ms))
                     return false;
             }
-            else if (!skipUnknownField(input, tag))
+            else if (!WireFormatLite::SkipField(&input, tag))
                 return false;
         }
         return true;
@@ -474,29 +484,29 @@ struct PrometheusRemoteWriteProtocol::Request
         series_histograms.Clear();
         const bool parsed = readElement(input, [&]
         {
-            std::string_view name;
-            std::string_view value;
-            Int64 timestamp_ms = 0;
-            Float64 sample_value = 0;
             while (const UInt32 tag = input.ReadTag())
             {
                 if (tag == makeLengthDelimitedTag(prometheus::TimeSeries::kLabelsFieldNumber))
                 {
+                    std::string_view name;
+                    std::string_view value;
                     if (!readLabel(input, label_buffer, name, value))
                         return false;
                     tryAdd([&] { time_series.addLabel(name, value); });
                 }
                 else if (tag == makeLengthDelimitedTag(prometheus::TimeSeries::kSamplesFieldNumber))
                 {
-                    if (!readSample(input, timestamp_ms, sample_value))
+                    Int64 timestamp_ms = 0;
+                    Float64 value = 0;
+                    if (!readSample(input, timestamp_ms, value))
                         return false;
                     ++num_samples;
-                    tryAdd([&] { time_series.addSample(timestamp_ms, sample_value); });
+                    tryAdd([&] { time_series.addSample(timestamp_ms, value); });
                 }
                 else if (tag == makeLengthDelimitedTag(prometheus::TimeSeries::kExemplarsFieldNumber))
                 {
-                    /// Exemplars are dropped from every series of the request: Prometheus sends each one in a series of its own
-                    /// without samples, which is not among the selected ones.
+                    /// Parsed only to fail where the generated parser would, then dropped: Prometheus sends each exemplar
+                    /// in a series of its own without samples, which gets no row (see `isTimeSeriesToWrite`).
                     if (!parseElement(input, exemplar))
                         return false;
                     ++num_exemplars;
@@ -506,7 +516,7 @@ struct PrometheusRemoteWriteProtocol::Request
                     if (!parseElement(input, *series_histograms.Add()))
                         return false;
                 }
-                else if (!skipUnknownField(input, tag))
+                else if (!WireFormatLite::SkipField(&input, tag))
                     return false;
             }
             return true;
@@ -608,11 +618,13 @@ bool PrometheusRemoteWriteProtocol::parse(google::protobuf::io::ZeroCopyInputStr
             if (!parseElement(input, *request->metrics_metadata.Add()))
                 return false;
         }
-        else if (!skipUnknownField(input, tag))
+        /// Other fields are skipped as unknown ones, `SkipField` fails on field number 0 and an end-group tag.
+        else if (!WireFormatLite::SkipField(&input, tag))
             return false;
     }
-    /// `ReadTag` also returns 0 on a zero tag and a malformed one, which aren't the end of the body.
-    return input.ConsumedEntireMessage();
+    /// `ReadTag` also returns 0 on a zero tag and a malformed one, which aren't the end of the body,
+    /// and at 2 GiB, where `CodedInputStream` stops as if the body ended: the generated parser rejects a body that long.
+    return input.ConsumedEntireMessage() && input.CurrentPosition() < std::numeric_limits<int>::max();
 }
 
 
