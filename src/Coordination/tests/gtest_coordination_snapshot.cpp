@@ -2386,6 +2386,63 @@ TEST_P(CoordinationTest, CoveredStaleApplySkipsWithoutDivergence)
     EXPECT_EQ(state_machine->last_snapshot()->get_last_log_idx(), 5);
 }
 
+/// NuRaft does not apply a received snapshot that its commit index already covers (a follower that
+/// dropped the transfer on a new term commits the new leader's log), so local commits that reach the
+/// pending install release its retention pin. A pending install above the commits stays applicable.
+TEST_P(CoordinationTest, PendingInstallCoveredByLocalCommitsIsReleased)
+{
+    ChangelogDirTest snapshots("./snapshots");
+
+    auto ctx = makeContextForSnapshotApply(GetParam(), "./snapshots");
+    DB::SnapshotsQueue snapshots_queue{1};
+    auto state_machine = std::make_shared<DB::KeeperStateMachine>(nullptr, snapshots_queue, ctx, nullptr);
+    state_machine->init();
+
+    const auto commit_create = [&](uint64_t idx)
+    {
+        auto entry = makeCreateEntry(*state_machine, fmt::format("/n{}", idx), "v");
+        state_machine->pre_commit(idx, entry->get_buf());
+        state_machine->commit(idx, entry->get_buf());
+    };
+
+    for (uint64_t idx = 1; idx <= 2; ++idx)
+        commit_create(idx);
+
+    /// Pending 3, then commits 3-6 cover it, with local creates at 4, 5, 6 -> {3,4,5,6} before
+    /// retention; the received 3 is neither the mark (6) nor pending anymore, so it is pruned.
+    saveInstallSnapshot(*state_machine, ctx, 3, "/from_snap3");
+    EXPECT_EQ(snapshotFilesForIdx("./snapshots", 3).size(), 1u);
+    for (uint64_t idx = 3; idx <= 6; ++idx)
+    {
+        commit_create(idx);
+        if (idx >= 4)
+        {
+            nuraft::snapshot s(idx, 0, std::make_shared<nuraft::cluster_config>());
+            auto info = executeCreateSnapshotTask(*state_machine, snapshots_queue, s);
+            ASSERT_NE(info, nullptr);
+        }
+    }
+    EXPECT_TRUE(snapshotFilesForIdx("./snapshots", 3).empty());
+    EXPECT_EQ(snapshotFilesForIdx("./snapshots", 4).size(), 1u);
+    EXPECT_EQ(snapshotFilesForIdx("./snapshots", 6).size(), 1u);
+    EXPECT_TRUE(committedNodeExists(state_machine->getStorageUnsafe(), "/n6"));
+    EXPECT_FALSE(committedNodeExists(state_machine->getStorageUnsafe(), "/from_snap3"));
+    EXPECT_EQ(state_machine->last_commit_index(), 6);
+    ASSERT_NE(state_machine->last_snapshot(), nullptr);
+    EXPECT_EQ(state_machine->last_snapshot()->get_last_log_idx(), 6);
+
+    /// Pending 10 with commits 7-9 below it is not released and applies.
+    saveInstallSnapshot(*state_machine, ctx, 10, "/from_snap10");
+    for (uint64_t idx = 7; idx <= 9; ++idx)
+        commit_create(idx);
+    nuraft::snapshot s10(10, 0, std::make_shared<nuraft::cluster_config>());
+    EXPECT_TRUE(state_machine->apply_snapshot(s10));
+    EXPECT_TRUE(committedNodeExists(state_machine->getStorageUnsafe(), "/from_snap10"));
+    EXPECT_EQ(state_machine->last_commit_index(), 10);
+    ASSERT_NE(state_machine->last_snapshot(), nullptr);
+    EXPECT_EQ(state_machine->last_snapshot()->get_last_log_idx(), 10);
+}
+
 /// A queued same-index create that drains after a state-equivalent install at the same index was
 /// saved (but not applied) writes a fresh unique file, then publish adopts the registered install
 /// entry and retires+unlinks the loser. The armed disk (failing any write whose path matches the

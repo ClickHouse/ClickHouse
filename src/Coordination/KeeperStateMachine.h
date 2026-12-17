@@ -282,6 +282,10 @@ private:
     /// different term) and re-point retention protection at its backing snapshot file.
     void advanceLatestSnapshotMeta(const SnapshotMetadataPtr & candidate) TSA_REQUIRES(snapshots_lock);
 
+    /// NuRaft never applies a received snapshot that is already covered by its commit index,
+    /// so a pending install covered by local commits up to `log_idx` is dropped with its retention pin.
+    void releasePendingSnapshotCoveredByCommits(uint64_t log_idx);
+
     KeeperResponseForSession processReconfiguration(const KeeperRequestForSession & request_for_session);
 
     CommitCallback commit_callback;
@@ -298,6 +302,8 @@ private:
     /// after leadership churn is valid. A lingering value is harmless; the next stamp
     /// overwrites it.
     SnapshotMetadataPtr pending_snapshot_to_apply TSA_GUARDED_BY(snapshots_lock) = nullptr;
+    /// Last log index of `pending_snapshot_to_apply`, 0 if none; read by `commit` without `snapshots_lock`.
+    std::atomic<uint64_t> pending_snapshot_to_apply_log_idx{0};
 
     /// Follower snapshot receive context.
     /// Kept for the duration of snapshot transfer, reset on completion/error.

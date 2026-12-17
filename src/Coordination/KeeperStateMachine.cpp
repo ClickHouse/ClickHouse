@@ -1560,6 +1560,7 @@ nuraft::ptr<nuraft::buffer> KeeperStateMachine::commitImpl(uint64_t log_idx, nur
     }
 
     keeper_context->setLastCommitIndex(log_idx);
+    releasePendingSnapshotCoveredByCommits(log_idx);
 
     return nullptr;
 }
@@ -1586,6 +1587,7 @@ bool KeeperStateMachine::apply_snapshot(nuraft::snapshot & s)
             if (pending_snapshot_to_apply && sameSnapshotIdentity(*pending_snapshot_to_apply, s))
             {
                 pending_snapshot_to_apply.reset();
+                pending_snapshot_to_apply_log_idx.store(0, std::memory_order_relaxed);
                 /// Release the pending-install retention protection; on a successful apply the
                 /// mark already advanced to this index and protects it as the mark instead.
                 snapshot_manager.setProtectedPendingSnapshotIndex(0);
@@ -1798,10 +1800,33 @@ bool KeeperStateMachine::apply_snapshot(nuraft::snapshot & s)
 
 void KeeperStateMachine::commit_config(const uint64_t log_idx, nuraft::ptr<nuraft::cluster_config> & new_conf)
 {
-    std::lock_guard lock(cluster_config_lock);
-    auto tmp = new_conf->serialize();
-    cluster_config = ClusterConfig::deserialize(*tmp);
-    keeper_context->setLastCommitIndex(log_idx);
+    {
+        std::lock_guard lock(cluster_config_lock);
+        auto tmp = new_conf->serialize();
+        cluster_config = ClusterConfig::deserialize(*tmp);
+        keeper_context->setLastCommitIndex(log_idx);
+    }
+    releasePendingSnapshotCoveredByCommits(log_idx);
+}
+
+void KeeperStateMachine::releasePendingSnapshotCoveredByCommits(uint64_t log_idx)
+{
+    const uint64_t pending_log_idx = pending_snapshot_to_apply_log_idx.load(std::memory_order_relaxed);
+    if (pending_log_idx == 0 || log_idx < pending_log_idx)
+        return;
+
+    std::lock_guard lock(snapshots_lock);
+    if (!pending_snapshot_to_apply || log_idx < pending_snapshot_to_apply->get_last_log_idx())
+        return;
+
+    LOG_INFO(
+        log,
+        "Local commits up to log index {} cover the received snapshot {}, it will not be applied",
+        log_idx,
+        pending_snapshot_to_apply->get_last_log_idx());
+    pending_snapshot_to_apply.reset();
+    pending_snapshot_to_apply_log_idx.store(0, std::memory_order_relaxed);
+    snapshot_manager.setProtectedPendingSnapshotIndex(0);
 }
 
 void KeeperStateMachine::rollback(uint64_t log_idx, nuraft::buffer & data)
@@ -2230,6 +2255,7 @@ void KeeperStateMachine::save_logical_snp_obj(
         {
             /// NOT `latest_snapshot_meta`: an install may target an index below it.
             pending_snapshot_to_apply = cloneSnapshotMeta(s);
+            pending_snapshot_to_apply_log_idx.store(s.get_last_log_idx(), std::memory_order_relaxed);
             /// Protect its file from retention until the matching apply consumes it: the pending
             /// index is not the mark, and a concurrent local create can otherwise advance the
             /// mark and prune this file before apply reads it.
