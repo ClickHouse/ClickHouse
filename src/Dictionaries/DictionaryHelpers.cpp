@@ -1,6 +1,7 @@
 #include <Dictionaries/DictionaryHelpers.h>
 
 #include <Common/assert_cast.h>
+#include <Common/memcpySmall.h>
 #include <base/unaligned.h>
 
 namespace DB
@@ -89,7 +90,12 @@ void DictionaryDefaultValues::setConstant(const IColumn & result_column, const F
 
         /// The type of the value is checked here, and not when it is inserted for a key that is not found.
         if (typeid_cast<const ColumnString *>(&result_column))
-            constant_string = constant.safeGet<String>();
+        {
+            /// A copy with the padding of `PODArray`, so that it can be read past its end, see `getString`.
+            const String & string = constant.safeGet<String>();
+            constant_string_chars.assign(string.data(), string.data() + string.size());
+            constant_string = {constant_string_chars.data(), constant_string_chars.size()};
+        }
         else if (typeid_cast<const ColumnArray *>(&result_column))
             std::ignore = constant.safeGet<Array>();
         else if (typeid_cast<const ColumnMap *>(&result_column))
@@ -298,34 +304,68 @@ void convertDictionaryLookupStatesToDefaultMask(UInt8 * default_mask, UInt8 * nu
     }
 }
 
+namespace
+{
+
+/// Copies a value to the characters of a `String` result, see `insertDictionaryStringValues`.
+ALWAYS_INLINE void copyStringValue(UInt8 * __restrict to, const char * __restrict from, size_t size)
+{
+    /// A short value is copied by one 16-byte load and store. `memcpy` is faster than that for the longer ones.
+    if (size <= 16)
+        memcpySmallAllowReadWriteOverflow15(to, from, size);
+    else
+        memcpy(to, from, size);
+}
+
+}
+
 void insertDictionaryStringValues(
     ColumnString & out,
-    const std::string_view * values,
+    std::string_view * values,
     const UInt8 * states,
     size_t size,
     const DictionaryDefaultValues * default_values)
 {
-    size_t found_bytes = 0;
+    /// The keys that have no value get their values here, so that the loops below do not look at the states.
+    UInt8 any_key_without_value = 0;
     for (size_t i = 0; i < size; ++i)
-        if (states[i] == DictionaryLookupState::found)
-            found_bytes += values[i].size();
+        any_key_without_value |= states[i];
 
-    out.getOffsets().reserve(size);
-    out.getChars().reserve(found_bytes);
+    if (any_key_without_value)
+    {
+        for (size_t i = 0; i < size; ++i)
+            if (states[i] != DictionaryLookupState::found)
+                values[i] = default_values ? default_values->getString(i) : std::string_view{};
+    }
 
+    auto & chars = out.getChars();
+    auto & offsets = out.getOffsets();
+
+    /// The offsets first: then the characters are allocated once, and the loop that copies them checks nothing.
+    /// Inserting the values one by one costs more than the lookups when the values are short.
+    const size_t old_rows = offsets.size();
+    offsets.resize(old_rows + size);
+    IColumn::Offset * __restrict res_offsets = offsets.data() + old_rows;
+
+    const IColumn::Offset old_bytes = chars.size();
+    IColumn::Offset end = old_bytes;
     for (size_t i = 0; i < size; ++i)
     {
-        if (states[i] == DictionaryLookupState::found)
-        {
-            out.insertData(values[i].data(), values[i].size());
-        }
-        else if (default_values)
-        {
-            std::string_view value = default_values->getString(i);
-            out.insertData(value.data(), value.size());
-        }
-        else
-            out.insertDefault();
+        end += values[i].size();
+        res_offsets[i] = end;
+    }
+
+    chars.resize(end);
+    UInt8 * __restrict res_chars = chars.data();
+
+    /// The values can be read past their ends: the layouts keep them in `Arena`, which has the padding, and so do
+    /// the default values (`DictionaryDefaultValues::getString`). The characters of the result can be written past
+    /// their end (`PaddedPODArray`), and a copy writes over what the copy of the previous value left after it.
+    IColumn::Offset begin = old_bytes;
+    for (size_t i = 0; i < size; ++i)
+    {
+        copyStringValue(res_chars + begin, values[i].data(), values[i].size());
+        begin = res_offsets[i];
     }
 }
 
