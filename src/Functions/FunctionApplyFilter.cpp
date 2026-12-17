@@ -70,7 +70,7 @@ public:
 
     [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {
-        return std::make_shared<DataTypeUInt8>();
+        return make_intrusive<DataTypeUInt8>();
     }
 
     [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
@@ -108,6 +108,7 @@ public:
         if (!filter->isReady())
         {
             ProfileEvents::increment(ProfileEvents::RuntimeFilterLookupsBeforeBuildFinished);
+            filter->recordLookupBeforeReady(input_rows_count);
             return DataTypeUInt8().createColumnConst(input_rows_count, true);
         }
 

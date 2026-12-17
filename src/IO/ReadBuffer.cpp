@@ -31,9 +31,9 @@ namespace
     {
     public:
         ReadBufferWrapper(ReadBuffer & in_, CustomData && custom_data_)
-            : ReadBuffer(in_.buffer().begin(), in_.buffer().size(), in_.offset()), in(in_), custom_data(std::move(custom_data_))
+            : ReadBuffer(in_.position(), in_.available(), 0), in(in_), custom_data(std::move(custom_data_))
         {
-            setWorkingBuffer(in.buffer(), in.offset());
+            setWorkingBuffer(in.buffer().subrange(in.position(), in.buffer().end()), 0);
         }
 
         [[nodiscard]] const ReadBuffer & getWrappedReadBuffer() const override { return in; }
@@ -59,13 +59,13 @@ namespace
                 set(in.position(), 0);
                 return false;
             }
-            setWorkingBuffer(in.buffer(), in.offset());
+            setWorkingBuffer(in.buffer().subrange(in.position(), in.buffer().end()), 0);
             return true;
         }
     };
 }
 
-void ReadBuffer::readStrict(char * to, size_t n)
+void ReadBufferFastPath::readStrict(char * to, size_t n)
 {
     size_t read_bytes = read(to, n);
     if (n != read_bytes)
@@ -78,10 +78,15 @@ void ReadBuffer::readBigStrict(char * to, size_t n, size_t padding)
     size_t read_bytes = readBigWithPadding(to, n, padding);
     if (n != read_bytes)
         throw Exception(ErrorCodes::CANNOT_READ_ALL_DATA,
-                        "Cannot read all data with readBig. Bytes read: {}. Bytes expected: {}.", read_bytes, std::to_string(n));
+                        "Cannot read all data. Bytes read: {}. Bytes expected: {}.", read_bytes, std::to_string(n));
 }
 
-void ReadBuffer::throwReadAfterEOF()
+NO_INLINE bool ReadBufferFastPath::refill()
+{
+    return static_cast<ReadBuffer &>(*this).next();
+}
+
+void ReadBufferFastPath::throwReadAfterEOF()
 {
     throw Exception(ErrorCodes::ATTEMPT_TO_READ_AFTER_EOF, "Attempt to read after eof");
 }

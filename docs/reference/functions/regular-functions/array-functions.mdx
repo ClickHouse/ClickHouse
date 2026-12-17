@@ -19,9 +19,8 @@ Introduced in: v1.1.0
 
 Creates an array from the function arguments.
 
-The arguments should be constants and have types that share a common supertype.
-At least one argument must be passed, because otherwise it isn't clear which type of array to create.
-This means that you can't use this function to create an empty array. To do so, use the `emptyArray*` function.
+The arguments can be constants or columns. If their types have no common supertype, the result is an array of `Variant` when `use_variant_as_common_type` is enabled (the default), and an exception is thrown otherwise.
+Without arguments it returns an empty array of type `Array(Nothing)`. To create an empty array of another type, use the `emptyArray*` functions.
 
 Use the `[ ]` operator for the same functionality.
     
@@ -29,12 +28,12 @@ Use the `[ ]` operator for the same functionality.
 **Syntax**
 
 ```sql
-array(x1 [, x2, ..., xN])
+array([x1, x2, ..., xN])
 ```
 
 **Arguments**
 
-- `x1` — Constant value of any type T. If only this argument is provided, the array will be of type T. - `[, x2, ..., xN]` — Additional N constant values sharing a common supertype with `x1` 
+- `x1` — Value of any type T. If only this argument is provided, the array will be of type `Array(T)`. - `[, x2, ..., xN]` — Additional N values sharing a common supertype with `x1` 
 
 **Returned value**
 
@@ -54,7 +53,7 @@ SELECT array(toInt32(1), toUInt16(2), toInt8(3)) AS a, toTypeName(a)
 └─────────┴───────────────┘
 ```
 
-**Invalid usage**
+**Arguments without a common supertype**
 
 ```sql title=Query
 SELECT array(toInt32(5), toDateTime('1998-06-16'), toInt8(5)) AS a, toTypeName(a)
@@ -772,7 +771,7 @@ The first argument may also be:
 
 - a [`Map`](/reference/data-types/map): `m['key']` returns the value stored for `key`, or the default value of the value type when the key is absent.
 - a [`QBit`](/reference/data-types/qbit): `q[n]` reconstructs the n-th vector element at the full precision of the QBit element type, reading only the bit planes of the stride group that contains it.
-- a [`JSON`](/reference/data-types/newjson) or a `Nullable(JSON)`: `json['key']` returns the value stored at the path `key`, which must be a constant string, exactly as the dot syntax `json.key` does. For a `Nullable(JSON)` the result follows the same nullability rules as `json.key`: a path that can represent `NULL` (`Dynamic`, or a typed path that can be wrapped into `Nullable`) gives `NULL` for the outer `NULL` rows, while a non-nullable typed path such as `Array` or `Map` keeps its default value there. The key may also be a constant `Nullable(String)`; a `NULL` key gives `NULL`. Nested access can be chained: `json['a']['b']`.
+- a [`JSON`](/reference/data-types/newjson) or a `Nullable(JSON)`: `json['key']` returns the value of the [combined sub-column](/reference/data-types/newjson#reading-json-combined-sub-columns) `json.@key`, not of the literal sub-column `json.key`. For example, for `{"a" : {"b" : 1}}`, `json['a']` returns `{"b":1}`, while `json.a` returns `NULL`. The key must be a constant string. For a `Nullable(JSON)` the result follows the same nullability rules as `json.key`. A path that can represent `NULL` (`Dynamic`, or a typed path that can be wrapped into `Nullable`) gives `NULL` for the outer `NULL` rows. A non-nullable typed path such as `Array` or `Map` keeps its default value there. The key may also be a constant `Nullable(String)`; a `NULL` key gives `NULL`. Nested access can be chained: `json['a']['b']`.
     
 
 **Syntax**
@@ -787,7 +786,7 @@ arrayElement(arr, n)
 
 **Returned value**
 
-When `n` is a scalar, returns the element of type `T`. When `n` is an array, returns `Array(Nullable(T))` if the index elements are nullable and `T` can be wrapped in `Nullable`, otherwise `Array(T)`. For a `Map` returns the value of type `V`, for a `JSON` the value stored at the path. [`Any`](/reference/data-types/index) or [`Array(T)`](/reference/data-types/array) or [`Array(Nullable(T))`](/reference/data-types/array)
+When `n` is a scalar, returns the element of type `T`. When `n` is an array, returns `Array(Nullable(T))` if the index elements are nullable and `T` can be wrapped in `Nullable`, otherwise `Array(T)`. For a `Map` returns the value of type `V`, for a `JSON` the value of the combined sub-column of the path. [`Any`](/reference/data-types/index) or [`Array(T)`](/reference/data-types/array) or [`Array(Nullable(T))`](/reference/data-types/array)
 
 **Examples**
 
@@ -1235,8 +1234,8 @@ SELECT arrayEnumerateUniqRanked(1, [1, 2, 1], 1);
 **Example 2**
 
 ```sql title=Query
--- with clear_depth=1 and max_array_depth=1, the result of arrayEnumerateUniqRanked
--- is identical to that which arrayEnumerateUniqwould give for the same array.
+-- With clear_depth=1 and max_array_depth=2, the elements of a two-dimensional array
+-- are enumerated together, across all of its rows.
 
 SELECT arrayEnumerateUniqRanked(1, [[1, 2, 3], [2, 2, 1], [3]], 2);
 ```
@@ -1252,7 +1251,7 @@ SELECT arrayEnumerateUniqRanked(1, [[1, 2, 3], [2, 2, 1], [3]], 2);
 -- for each element of the multidimensional array, what its position is among elements
 -- of the same value. For the first row of the passed array, [1, 2, 3], the corresponding
 -- result is [1, 1, 1], indicating that this is the first time 1, 2 and 3 are encountered.
--- For the second row of the provided array, [2, 2, 1], the corresponding result is [2, 3, 3],
+-- For the second row of the provided array, [2, 2, 1], the corresponding result is [2, 3, 2],
 -- indicating that 2 is encountered for a second and third time, and 1 is encountered
 -- for the second time. Likewise, for the third row of the provided array [3] the
 -- corresponding result is [2] indicating that 3 is encountered for the second time.
@@ -2126,7 +2125,7 @@ c
 **No match**
 
 ```sql title=Query
-SELECT arrayFirst(x, y -> x=y, [0, 1, 2], [3, 3, 3]) AS res, toTypeName(res)
+SELECT arrayLast(x, y -> x=y, [0, 1, 2], [3, 3, 3]) AS res, toTypeName(res)
 ```
 
 ```response title=Response
@@ -2543,6 +2542,8 @@ SELECT arrayMinIndex(x, y -> x/y, [4, 8, 12, 16], [1, 2, 1, 2]);
 Introduced in: v25.1.0
 
 Calculates the normalized Gini coefficient.
+
+If a predicted value is `NaN`, the first and the third element of the result are `NaN`. If a label is `NaN`, all three are `NaN`.
 
 **Syntax**
 
@@ -3513,7 +3514,8 @@ Introduced in: v20.4.0
 Applies an aggregate function to array elements in the given ranges and returns an array containing the result corresponding to each range.
 The function will return the same result as multiple `arrayReduce(agg_func, arraySlice(arr1, index, length), ...)`.
 The only difference is that the length is unsigned: a length greater than the maximum `Int64` value selects the rest of the array,
-while `arraySlice` interprets such a value as a negative length.
+while `arraySlice` interprets such a value as a negative length. Likewise, a `UInt64` index greater than the maximum `Int64` value
+is after the end of the array.
 
 **Syntax**
 
@@ -3796,8 +3798,8 @@ the arguments of `func` will correspond to.
 
 If the array to sort contains `-Inf`, `NULL`, `NaN`, or `Inf` they will be sorted in the following order:
 
-1. `-Inf`
-2. `Inf`
+1. `Inf`
+2. `-Inf`
 3. `NaN`
 4. `NULL`
 

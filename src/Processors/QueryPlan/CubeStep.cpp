@@ -66,6 +66,11 @@ CubeStep::CubeStep(const SharedHeader & input_header_, Aggregator::Params params
     , final(final_)
     , use_nulls(use_nulls_)
 {
+    /// The adaptive aggregation still runs in the `AggregatingStep` before this step, which aggregates the
+    /// rows. This step only merges the resulting states into the `CUBE` levels (see
+    /// `GroupByModifierTransform::merge`), and its aggregates carry no argument names, which the adaptive
+    /// setup in the `Aggregator` constructor needs. So the switch is off for this step's own aggregator only.
+    params.enable_adaptive_aggregator = false;
 }
 
 ProcessorPtr addGroupingSetForTotals(SharedHeader header, const Names & keys, bool use_nulls, const BuildQueryPipelineSettings & settings, UInt64 grouping_set_number);
@@ -90,7 +95,7 @@ ProcessorPtr addGroupingSetForTotals(SharedHeader header, const Names & keys, bo
 
     ColumnConst::Ptr grouping_col = ColumnConst::create(ColumnUInt64::create(1, grouping_set_number), 0);
     const auto * grouping_node = &dag.addColumn(
-        std::move(grouping_col), std::make_shared<DataTypeUInt64>(), "__grouping_set");
+        std::move(grouping_col), make_intrusive<DataTypeUInt64>(), "__grouping_set");
 
     grouping_node = &dag.materializeNode(*grouping_node);
     outputs.insert(outputs.begin(), grouping_node);
@@ -134,7 +139,8 @@ void CubeStep::serializeSettings(QueryPlanSerializationSettings & settings, UInt
     /// `Aggregator::Params` from them, like `MergingAggregatedStep` does.
     settings[QueryPlanSerializationSetting::max_block_size] = params.max_block_size;
     settings[QueryPlanSerializationSetting::min_hit_rate_to_use_consecutive_keys_optimization] = params.min_hit_rate_to_use_consecutive_keys_optimization;
-    settings[QueryPlanSerializationSetting::serialize_string_in_memory_with_zero_byte] = params.serialize_string_with_zero_byte;
+    /// Always `false`, for every peer: see `AggregatingStep::serializeSettings`.
+    settings[QueryPlanSerializationSetting::serialize_string_in_memory_with_zero_byte] = false;
     /// Every version that can read a `Cube` step also knows this setting name (see the gate in
     /// `serialize`), so unlike `AggregatingStep` no old-peer narrowing applies.
     settings[QueryPlanSerializationSetting::enable_packed_string_keys_in_aggregation] = params.enable_packed_string_keys;
@@ -175,7 +181,7 @@ void CubeStep::serialize(Serialization & ctx) const
     /// The planner builds the cube aggregates without argument names (the transform only merges
     /// states, so the argument columns do not exist in its input), which the generic
     /// `serializeAggregateDescriptions` rejects.
-    serializeAggregateDescriptionsWithoutArguments(params.aggregates, ctx.out, ctx.for_cache_key, ctx.input_header);
+    serializeAggregateDescriptionsWithoutArguments(params.aggregates, ctx.out, ctx.data_type_encoding_version, ctx.for_cache_key, ctx.input_header);
 }
 
 QueryPlanStepPtr CubeStep::deserialize(Deserialization & ctx)
@@ -205,6 +211,7 @@ QueryPlanStepPtr CubeStep::deserialize(Deserialization & ctx)
 
     AggregateDescriptions aggregates;
     deserializeAggregateDescriptionsWithoutArguments(aggregates, ctx.in, ctx.max_type_complexity);
+    checkDeserializedGroupByModifierInput(keys, aggregates, final, *ctx.input_headers.front());
 
     const auto & query_settings = ctx.context->getSettingsRef();
 
@@ -215,7 +222,6 @@ QueryPlanStepPtr CubeStep::deserialize(Deserialization & ctx)
         query_settings[Setting::max_threads],
         ctx.settings[QueryPlanSerializationSetting::max_block_size],
         ctx.settings[QueryPlanSerializationSetting::min_hit_rate_to_use_consecutive_keys_optimization],
-        ctx.settings[QueryPlanSerializationSetting::serialize_string_in_memory_with_zero_byte],
         ctx.settings[QueryPlanSerializationSetting::enable_packed_string_keys_in_aggregation],
         ctx.settings[QueryPlanSerializationSetting::enable_fixed_and_packed_string_keys_in_aggregation]);
 
