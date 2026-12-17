@@ -1,4 +1,4 @@
-#include <Storages/MergeTree/Streaming/ReadBudget.h>
+#include <Storages/MergeTree/Streaming/ReadRound/ReadBudget.h>
 
 #include <Interpreters/Context.h>
 #include <Interpreters/ProcessList.h>

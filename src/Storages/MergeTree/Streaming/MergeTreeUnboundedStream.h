@@ -1,9 +1,9 @@
 #pragma once
 
 #include <Storages/MergeTree/Streaming/Subscription/MergeTreeBoundsSubscription.h>
-#include <Storages/MergeTree/Streaming/PartitionsClassification.h>
-#include <Storages/MergeTree/Streaming/ReadManager.h>
-#include <Storages/MergeTree/Streaming/ReadState.h>
+#include <Storages/MergeTree/Streaming/ReadRound/PartitionsClassification.h>
+#include <Storages/MergeTree/Streaming/ReadRound/ReadManager.h>
+#include <Storages/MergeTree/Streaming/ReadRound/ReadState.h>
 #include <Storages/SelectQueryInfo.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 
@@ -21,23 +21,20 @@ namespace DB
 
 #if defined(OS_LINUX) || defined(OS_DARWIN)
 
-/// Read-round loop streaming source.
-class MergeTreeCommitOrderSource final : public IProcessor
+/// Read-round loop source of an unbounded stream read.
+class MergeTreeUnboundedStream final : public IProcessor
 {
     Status handleRunningPipeline();
     Status handleShutdown();
     Status handleReconfiguration(const ClassifiedPartitions & partitions);
-    Status handleBoundedReconfiguration(const ClassifiedPartitions & partitions, bool subscription_updated);
-    Status handleUnboundedReconfiguration(const ClassifiedPartitions & partitions);
     void startRound();
     void finishRound();
-    void surfaceFinalCursor();
 
     bool needToEmitGlobalIdle(const ClassifiedPartitions & partitions, bool subscription_updated);
     Status handleEmitGlobalIdle();
 
 public:
-    MergeTreeCommitOrderSource(
+    MergeTreeUnboundedStream(
         SharedHeader header_,
         const MergeTreeData & storage_,
         const SelectQueryInfo & query_info_,
@@ -47,10 +44,8 @@ public:
         UInt64 max_block_size_,
         MergeTreeBoundsSubscriptionPtr subscription_);
 
-    String getName() const override { return "MergeTreeCommitOrderSource"; }
-
-    /// A subscription for updates keeps waiting for new data, so it never ends by itself.
-    bool isUnboundedSource() const override { return stream_settings.subscribe_for_updates; }
+    String getName() const override { return "MergeTreeUnboundedStream"; }
+    bool isUnboundedSource() const override { return true; }
 
     Status prepare() override;
     void work() override;
@@ -81,7 +76,7 @@ private:
 
 #endif
 
-ProcessorPtr makeMergeTreeCommitOrderSource(
+ProcessorPtr makeMergeTreeUnboundedStream(
     SharedHeader header,
     const MergeTreeData & storage,
     const SelectQueryInfo & query_info,

@@ -1,8 +1,8 @@
-#include <Storages/MergeTree/Streaming/MergeTreeCommitOrderSource.h>
-#include <Storages/MergeTree/Streaming/PartitionsClassification.h>
-#include <Storages/MergeTree/Streaming/ReadingPlan/ReadRoundContext.h>
-#include <Storages/MergeTree/Streaming/ReadingPlan/StampPartitionCursors.h>
-#include <Storages/MergeTree/Streaming/ReadingPlan/AlignStreams.h>
+#include <Storages/MergeTree/Streaming/MergeTreeUnboundedStream.h>
+#include <Storages/MergeTree/Streaming/ReadRound/PartitionsClassification.h>
+#include <Storages/MergeTree/Streaming/ReadRound/Plan/ReadRoundContext.h>
+#include <Storages/MergeTree/Streaming/ReadRound/Plan/StampPartitionCursors.h>
+#include <Storages/MergeTree/Streaming/ReadRound/Plan/AlignStreams.h>
 
 #include <Storages/MergeTree/MergeTreeData.h>
 
@@ -22,7 +22,6 @@
 #include <Core/UUID.h>
 #include <Core/Block.h>
 #include <Core/Streaming/Settings.h>
-#include <Core/Streaming/CursorTree.h>
 
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/DelayWithJitter.h>
@@ -65,7 +64,7 @@ std::string explainPipeline(const Pipe & pipe)
 
 }
 
-MergeTreeCommitOrderSource::MergeTreeCommitOrderSource(
+MergeTreeUnboundedStream::MergeTreeUnboundedStream(
     SharedHeader header_,
     const MergeTreeData & storage_,
     const SelectQueryInfo & query_info_,
@@ -79,14 +78,14 @@ MergeTreeCommitOrderSource::MergeTreeCommitOrderSource(
     , subscription(std::move(subscription_))
     , stream_settings(*query_info_.table_expression_modifiers->getStreamSettings())
     , reading_context(makeReadRoundContext(storage_, query_info_, std::move(context_), std::move(user_requested_columns_), requested_num_streams_, max_block_size_, header))
-    , log(getLogger(fmt::format("MergeTreeCommitOrderSource::{}", UUIDHelpers::generateV4())))
+    , log(getLogger(fmt::format("MergeTreeUnboundedStream::{}", UUIDHelpers::generateV4())))
     , read_state(stream_settings)
     , read_budget(reading_context.context, query_info_.storage_limits)
     , read_manager(reading_context, read_budget)
 {
 }
 
-IProcessor::Status MergeTreeCommitOrderSource::handleRunningPipeline()
+IProcessor::Status MergeTreeUnboundedStream::handleRunningPipeline()
 {
     auto & output = outputs.front();
     auto & input = inputs.front();
@@ -117,20 +116,11 @@ IProcessor::Status MergeTreeCommitOrderSource::handleRunningPipeline()
     if (auto partition_marker = chunk.getChunkInfos().extract<PartitionWatermarkInfo>())
         read_state.updatePartitionWatermark(partition_marker->partition_id, std::move(partition_marker->watermark));
 
-    if (chunk.getNumRows() == 0 && chunk.getChunkInfos().empty())
-    {
-        /// The dropped chunk was the last one - the sub-pipeline is exhausted.
-        if (input.isFinished())
-            return Status::Finished;
-
-        return Status::NeedData;
-    }
-
     output.push(std::move(chunk));
     return Status::PortFull;
 }
 
-IProcessor::Status MergeTreeCommitOrderSource::handleShutdown()
+IProcessor::Status MergeTreeUnboundedStream::handleShutdown()
 {
     auto & output = outputs.front();
     chassert(output.isFinished());
@@ -144,7 +134,7 @@ IProcessor::Status MergeTreeCommitOrderSource::handleShutdown()
     return Status::Finished;
 }
 
-IProcessor::Status MergeTreeCommitOrderSource::handleReconfiguration(const ClassifiedPartitions & partitions)
+IProcessor::Status MergeTreeUnboundedStream::handleReconfiguration(const ClassifiedPartitions & partitions)
 {
     auto & output = outputs.front();
 
@@ -154,7 +144,8 @@ IProcessor::Status MergeTreeCommitOrderSource::handleReconfiguration(const Class
     if (pending_round.has_value())
         return Status::UpdatePipeline;
 
-    if (subscription->isDisabled())
+    const bool is_read_over = read_budget.isExhausted() || subscription->isDisabled();
+    if (is_read_over)
     {
         output.finish();
         return Status::Finished;
@@ -169,40 +160,13 @@ IProcessor::Status MergeTreeCommitOrderSource::handleReconfiguration(const Class
     return Status::Async;
 }
 
-IProcessor::Status MergeTreeCommitOrderSource::handleBoundedReconfiguration(const ClassifiedPartitions & partitions, bool subscription_updated)
-{
-    const auto result = handleReconfiguration(partitions);
-
-    const bool is_read_finished = subscription_updated && (finished_rounds > 0 || result == Status::Async);
-    if (is_read_finished)
-    {
-        surfaceFinalCursor();
-        outputs.front().finish();
-        return Status::Finished;
-    }
-
-    return result;
-}
-
-IProcessor::Status MergeTreeCommitOrderSource::handleUnboundedReconfiguration(const ClassifiedPartitions & partitions)
-{
-    const bool is_read_exhausted = !pending_round.has_value() && read_budget.isExhausted();
-    if (is_read_exhausted)
-    {
-        outputs.front().finish();
-        return Status::Finished;
-    }
-
-    return handleReconfiguration(partitions);
-}
-
-void MergeTreeCommitOrderSource::startRound()
+void MergeTreeUnboundedStream::startRound()
 {
     current_round = std::exchange(pending_round, std::nullopt);
     read_state.startReadRound(current_round->partitions);
 }
 
-void MergeTreeCommitOrderSource::finishRound()
+void MergeTreeUnboundedStream::finishRound()
 {
     read_state.finishReadRound(current_round->partitions, current_round->end_block_numbers);
     finished_rounds += 1;
@@ -215,18 +179,7 @@ void MergeTreeCommitOrderSource::finishRound()
         current_round.reset();
 }
 
-void MergeTreeCommitOrderSource::surfaceFinalCursor()
-{
-    auto cursor = reading_context.context->getStreamingCursor();
-    if (!cursor)
-        return;
-
-    auto local = mergeTreeCursorToCursorTree(read_state.getPartitionCursors());
-    std::lock_guard lock(cursor->mutex);
-    mergeCursors(cursor->tree, local);
-}
-
-bool MergeTreeCommitOrderSource::needToEmitGlobalIdle(const ClassifiedPartitions & partitions, bool subscription_updated)
+bool MergeTreeUnboundedStream::needToEmitGlobalIdle(const ClassifiedPartitions & partitions, bool subscription_updated)
 {
     if (!stream_settings.watermark)
         return false;
@@ -243,7 +196,7 @@ bool MergeTreeCommitOrderSource::needToEmitGlobalIdle(const ClassifiedPartitions
     return !read_state.isSourceMarkedIdle() && all_non_idle_empty;
 }
 
-IProcessor::Status MergeTreeCommitOrderSource::handleEmitGlobalIdle()
+IProcessor::Status MergeTreeUnboundedStream::handleEmitGlobalIdle()
 {
     auto & output = outputs.front();
 
@@ -256,7 +209,7 @@ IProcessor::Status MergeTreeCommitOrderSource::handleEmitGlobalIdle()
     return Status::PortFull;
 }
 
-IProcessor::Status MergeTreeCommitOrderSource::prepare()
+IProcessor::Status MergeTreeUnboundedStream::prepare()
 {
     subscription->drain();
 
@@ -282,16 +235,12 @@ IProcessor::Status MergeTreeCommitOrderSource::prepare()
     if (need_mark_source_idle)
         return handleEmitGlobalIdle();
 
-    const bool is_bounded_subscription = !stream_settings.subscribe_for_updates;
-    if (is_bounded_subscription)
-        return handleBoundedReconfiguration(classification, subscription_updated);
-
-    return handleUnboundedReconfiguration(classification);
+    return handleReconfiguration(classification);
 }
 
-void MergeTreeCommitOrderSource::work()
+void MergeTreeUnboundedStream::work()
 {
-    auto component_guard = Coordination::setCurrentComponent("MergeTreeCommitOrderSource::work");
+    auto component_guard = Coordination::setCurrentComponent("MergeTreeUnboundedStream::work");
 
     chassert(!pending_round.has_value());
     chassert(!current_round.has_value());
@@ -316,7 +265,7 @@ void MergeTreeCommitOrderSource::work()
     }
 }
 
-std::tuple<int, uint32_t, Int64> MergeTreeCommitOrderSource::scheduleForEvent()
+std::tuple<int, uint32_t, Int64> MergeTreeUnboundedStream::scheduleForEvent()
 {
     Int64 timeout_ms = read_state.calculateTimeToNextIdle(stream_settings);
 
@@ -331,7 +280,7 @@ std::tuple<int, uint32_t, Int64> MergeTreeCommitOrderSource::scheduleForEvent()
     return {subscription->fd(), EPOLLIN | EPOLLERR, timeout_ms};
 }
 
-void MergeTreeCommitOrderSource::updatePipeline(PipelineUpdate & update)
+void MergeTreeUnboundedStream::updatePipeline(PipelineUpdate & update)
 {
     chassert(finished_round.has_value() || pending_round.has_value());
     chassert(!current_round.has_value());
@@ -375,16 +324,14 @@ void MergeTreeCommitOrderSource::updatePipeline(PipelineUpdate & update)
     }
 }
 
-void MergeTreeCommitOrderSource::onUpdatePorts()
+void MergeTreeUnboundedStream::onUpdatePorts()
 {
     if (outputs.front().isFinished())
         subscription->disable();
 }
 
-void MergeTreeCommitOrderSource::onCancel() noexcept
+void MergeTreeUnboundedStream::onCancel() noexcept
 {
-    /// disable() notifies through the wakeup pipe and may throw (e.g. on fd corruption);
-    /// propagating from noexcept would terminate the server.
     try
     {
         subscription->disable();
@@ -395,7 +342,7 @@ void MergeTreeCommitOrderSource::onCancel() noexcept
     }
 }
 
-ProcessorPtr makeMergeTreeCommitOrderSource(
+ProcessorPtr makeMergeTreeUnboundedStream(
     SharedHeader header,
     const MergeTreeData & storage,
     const SelectQueryInfo & query_info,
@@ -405,7 +352,7 @@ ProcessorPtr makeMergeTreeCommitOrderSource(
     UInt64 max_block_size,
     MergeTreeBoundsSubscriptionPtr subscription)
 {
-    return std::make_shared<MergeTreeCommitOrderSource>(
+    return std::make_shared<MergeTreeUnboundedStream>(
         std::move(header),
         storage,
         query_info,
@@ -418,7 +365,7 @@ ProcessorPtr makeMergeTreeCommitOrderSource(
 
 #else
 
-ProcessorPtr makeMergeTreeCommitOrderSource(SharedHeader, const MergeTreeData &, const SelectQueryInfo &, ContextPtr, Names, size_t, UInt64, MergeTreeBoundsSubscriptionPtr)
+ProcessorPtr makeMergeTreeUnboundedStream(SharedHeader, const MergeTreeData &, const SelectQueryInfo &, ContextPtr, Names, size_t, UInt64, MergeTreeBoundsSubscriptionPtr)
 {
     throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Streaming queries are supported only on Linux and macOS");
 }

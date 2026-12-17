@@ -1,6 +1,7 @@
 #include <Common/ProfileEvents.h>
 #include <Common/ProfileEventsStorage.h>
 #include <Common/CacheLine.h>
+#include <Common/PackedStrings.h>
 #include <Common/PerCPU.h>
 
 #include <array>
@@ -216,7 +217,7 @@
     M(TextIndexFilledFromFoldedPostings, "Number of times a text index virtual column was filled for all rows of a read directly from the posting lists folded during the index analysis, instead of from posting lists built for each granule.", ValueType::Number) \
     M(TextIndexDictionaryDFABuilds, "Number of times a DFA was built from a LIKE pattern to skip dictionary blocks of a text index. Reusing an already built DFA is not counted.", ValueType::Number) \
     M(TextIndexDiscardPatternScan, "Number of times pattern-based dictionary scan in a text index was discarded because the number of posting lists to read exceeded the threshold.", ValueType::Number) \
-    M(TextIndexPatternScanSkippedByCost, "Number of times a text index pattern dictionary scan of a part was skipped because the dictionary blocks to scan take more bytes than the rows still readable after the primary key and prior skip indexes take in the indexed columns.", ValueType::Number) \
+    M(TextIndexPatternScanSkippedByCost, "Number of times a text index pattern dictionary scan of a part was skipped, or stopped once the decoded tokens exceeded the budget, because matching the tokens of the dictionary blocks to scan costs more than filtering the rows of the indexed columns still readable after the primary key and prior skip indexes.", ValueType::Number) \
     M(TextIndexPatternBypassCacheHits, "Number of times a text index pattern dictionary scan was skipped because an earlier scan of the same part exceeded the posting-list threshold.", ValueType::Number) \
     M(TextIndexGenericExclusionSearchAlgorithm, "Number of times the generic exclusion search algorithm is used over the text index.", ValueType::Number) \
     M(TextIndexGenericExclusionSearchStepLimitReached, "Number of times the generic exclusion search over the text index reached merge_tree_generic_exclusion_search_max_steps and accepted the remaining mark ranges without further splitting.", ValueType::Number) \
@@ -2243,26 +2244,41 @@ extern const size_t per_cpu_stride_bytes = per_cpu_stride * sizeof(Count);
 static_assert(std::is_trivially_default_constructible_v<Count>);
 alignas(DB::CH_CACHE_LINE_SIZE) Count global_counters_storage[PerCPU::MAX_CPUS * per_cpu_stride];
 
-static const std::array<std::string_view, END> names =
-{
-#define M(NAME, DOCUMENTATION, VALUE_TYPE) #NAME,
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Woverlength-strings"
+
+static constexpr char names_data[] =
+#define M(NAME, DOCUMENTATION, VALUE_TYPE) #NAME "\0"
     APPLY_FOR_EVENTS(M)
 #undef M
-};
+    "";
 
-const std::string_view & getName(Event event)
+static constexpr PackedStrings<END> names{names_data, {
+#define M(NAME, DOCUMENTATION, VALUE_TYPE) sizeof(#NAME),
+    APPLY_FOR_EVENTS(M)
+#undef M
+}};
+
+static constexpr char docs_data[] =
+#define M(NAME, DOCUMENTATION, VALUE_TYPE) DOCUMENTATION "\0"
+    APPLY_FOR_EVENTS(M)
+#undef M
+    "";
+
+static constexpr PackedStrings<END> docs{docs_data, {
+#define M(NAME, DOCUMENTATION, VALUE_TYPE) sizeof(DOCUMENTATION),
+    APPLY_FOR_EVENTS(M)
+#undef M
+}};
+
+#pragma clang diagnostic pop
+
+std::string_view getName(Event event)
 {
     return names[event];
 }
 
-static const std::array<std::string_view, END> docs =
-{
-#define M(NAME, DOCUMENTATION, VALUE_TYPE) DOCUMENTATION,
-    APPLY_FOR_EVENTS(M)
-#undef M
-};
-
-const std::string_view & getDocumentation(Event event)
+std::string_view getDocumentation(Event event)
 {
     return docs[event];
 }
