@@ -21,6 +21,19 @@ SELECT id, ts, clicks,
 FROM VALUES('id UInt32, ts DateTime, clicks UInt32', (1, '2026-01-01 13:00:00', 0), (2, '2026-01-01 00:00:00', 3))
 ORDER BY id;
 
+-- A previous total of 0 that is a rounded nonzero total, rescaled by an overflowing weight: the time goes forward, then back.
+SELECT id, ts, clicks,
+    exponentialTimeDecayedSum(60)(clicks, ts) OVER (ORDER BY id) AS s,
+    exponentialTimeDecayedAvg(60)(clicks, ts) OVER (ORDER BY id) AS a,
+    exponentialTimeDecayedMax(60)(clicks, ts) OVER (ORDER BY id) AS m
+FROM VALUES('id UInt32, ts DateTime, clicks UInt32', (1, '2026-01-01 00:00:00', 5), (2, '2026-01-01 13:00:00', 0), (3, '2026-01-01 00:00:00', 3))
+ORDER BY id;
+
+-- Max on base: a nan from 0 * inf is replaced by a later term, dropping the earlier maximum.
+SELECT id, round(exponentialTimeDecayedMax(10)(v, t) OVER (ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW), 6) AS m
+FROM VALUES('id UInt32, t Float64, v Float64', (1, 0, 5), (2, 10000, 0), (3, 1, 1), (4, 0, 0))
+ORDER BY id;
+
 -- The whole partition in every frame.
 SELECT t, v,
     exponentialTimeDecayedSum(10)(v, t) OVER w AS s,

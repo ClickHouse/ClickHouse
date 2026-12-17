@@ -118,11 +118,19 @@ public:
             if (start < end)
             {
                 const Float64 back_time = argumentAt(arguments, ARGUMENT_TIME, end - 1);
-                if (framesOverlap(state.covered_start, state.covered_end, start, end))
+                bool incremental = framesOverlap(state.covered_start, state.covered_end, start, end);
+                Float64 previous_decay = 0;
+                if (incremental)
+                {
+                    previous_decay = std::exp((state.previous_time - back_time) / decay_length);
+                    /// A previous total of 0 can be a nonzero total rounded to 0, so an infinite decay cannot rescale it.
+                    incremental = state.previous_sum != 0 || !std::isinf(previous_decay);
+                }
+                if (incremental)
                 {
                     for (Int64 row = state.covered_start; row < start; ++row)
                         sum -= applyDecay(argumentAt(arguments, ARGUMENT_VALUE, row), std::exp((argumentAt(arguments, ARGUMENT_TIME, row) - back_time) / decay_length));
-                    sum += applyDecay(state.previous_sum, std::exp((state.previous_time - back_time) / decay_length));
+                    sum += applyDecay(state.previous_sum, previous_decay);
                     for (Int64 row = state.covered_end; row < end; ++row)
                         sum += applyDecay(argumentAt(arguments, ARGUMENT_VALUE, row), std::exp((argumentAt(arguments, ARGUMENT_TIME, row) - back_time) / decay_length));
                 }
