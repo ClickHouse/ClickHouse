@@ -13,7 +13,7 @@ set history_file $CLICKHOUSE_TMP/$basename.history
 log_user 0
 set timeout 60
 set uuid ""
-match_max 100000
+match_max -d 100000
 expect_after {
     # Do not ignore eof from read.
     -i $any_spawn_id eof { exp_continue }

@@ -424,7 +424,8 @@ public:
         /// steady-clock timestamp of the idle-client TTL). Empty if there was no access yet.
         std::optional<time_t> last_access_time;
     };
-    virtual std::unordered_map<std::string, UsageStat> getUsageStatPerClient();
+    virtual std::unordered_map<UserID, UsageStat> getUsageStatPerClient();
+    virtual std::optional<UsageStat> tryGetUsageStat(const UserID & user_id);
 
     class HoldSpace;
     using HoldSpacePtr = std::unique_ptr<HoldSpace>;

@@ -112,6 +112,8 @@ private:
         struct UnpackedArray
         {
             bool is_const = false;
+            bool is_nullable = false;
+            /// Empty if the elements are not `Nullable` or have no NULLs.
             std::optional<NullMapView> null_map;
             std::optional<NullMapView> overflow_mask;
             std::optional<ColumnArray::ColumnOffsets::ContainerView> offsets;
@@ -262,7 +264,7 @@ ColumnPtr FunctionArrayIntersect::castRemoveNullable(const ColumnPtr & column, c
         if (nullable_type)
         {
             auto cast_column = castRemoveNullable(nested, nullable_type->getNestedType());
-            return ColumnNullable::create(cast_column, column_nullable->getNullMapColumnPtr());
+            return ColumnNullable::create(cast_column, column_nullable->tryGetNullMapColumnPtr());
         }
         return castRemoveNullable(nested, data_type);
     }
@@ -431,11 +433,11 @@ static ColumnPtr getOverflowMask(
         IColumn::Filter not_null(cast.size(), 1);
         for (const auto * nullable : {cast_nullable, initial_nullable})
         {
-            if (!nullable)
+            const auto null_map = nullable ? nullable->tryGetNullMapData() : std::nullopt;
+            if (!null_map)
                 continue;
-            const auto & null_map = nullable->getNullMapData();
             for (size_t i = 0; i < not_null.size(); ++i)
-                if (null_map[i])
+                if ((*null_map)[i])
                     not_null[i] = 0;
         }
         const size_t rows_without_nulls = countBytesInFilter(not_null);
@@ -544,7 +546,8 @@ FunctionArrayIntersect::UnpackedArrays FunctionArrayIntersect::prepareArrays(
 
             if (const auto * column_nullable = typeid_cast<const ColumnNullable *>(arg.nested_column))
             {
-                arg.null_map = column_nullable->getNullMapData();
+                arg.is_nullable = true;
+                arg.null_map = column_nullable->tryGetNullMapData();
                 arg.nested_column = &column_nullable->getNestedColumn();
             }
 
@@ -756,7 +759,7 @@ ColumnPtr FunctionArrayIntersect::execute(const UnpackedArrays & arrays, Mutable
         if (!columns.back())
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected array type for function arrayIntersect");
 
-        if (arg.null_map)
+        if (arg.is_nullable)
             has_nullable = true;
     }
 

@@ -343,7 +343,8 @@ The representation is set by `chart_output`:
   The format is also chosen by the `.svg` extension of the output file, so the `FORMAT` clause can be omitted.
 
 The Web UI (`/play`) shows the image of a query with `FORMAT Chart` in the whole width of the result,
-and the image is resized along with the window. With `chart_output = 'unicode'` it shows the text.
+and the image is resized along with the window. The image is a part of the page there,
+so it shows the values under the mouse pointer as well. With `chart_output = 'unicode'` it shows the text.
 
 The size of the text is set by `chart_text_width` and `chart_text_height`, in characters and lines,
 and the size of the image by `chart_image_width` and `chart_image_height`, in pixels.

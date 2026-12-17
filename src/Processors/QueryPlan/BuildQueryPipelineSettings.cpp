@@ -43,6 +43,8 @@ BuildQueryPipelineSettings::BuildQueryPipelineSettings(ContextPtr from)
     enable_multiple_filters_transforms_for_and_chain = settings[Setting::query_plan_merge_filters];
 
     block_marshalling_callback = from->getBlockMarshallingCallback();
+
+    query_condition_cache_sink = from->getQueryConditionCacheSink();
 }
 
 bool BuildQueryPipelineSettings::isSchedulerSpillingEnabled() const
