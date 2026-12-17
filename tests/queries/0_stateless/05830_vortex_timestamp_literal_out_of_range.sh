@@ -6,8 +6,9 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
-# A pushed-down timestamp literal that Vortex cannot represent used to panic in the Rust library
-# and abort the process. The panic is an exception now. Without pushdown the query gives the answer.
+# A pushed-down timestamp literal out of the range of the Vortex timestamp types used to panic in the
+# Rust library and abort the process. Vortex compares such a literal now, and the query gives the same
+# answer with and without pushdown.
 DATA_FILE=$CUR_DIR/test_$CLICKHOUSE_TEST_UNIQUE_NAME.vortex
 
 $CLICKHOUSE_LOCAL -q "
@@ -24,7 +25,7 @@ for condition in \
 do
     $CLICKHOUSE_LOCAL -q "
         SELECT count() FROM file('$DATA_FILE', 'Vortex') WHERE $condition
-        SETTINGS input_format_vortex_filter_push_down = 1" 2>&1 | grep -o -m1 'INCORRECT_DATA'
+        SETTINGS input_format_vortex_filter_push_down = 1"
     $CLICKHOUSE_LOCAL -q "
         SELECT count() FROM file('$DATA_FILE', 'Vortex') WHERE $condition
         SETTINGS input_format_vortex_filter_push_down = 0"

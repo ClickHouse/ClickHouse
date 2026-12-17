@@ -5,6 +5,7 @@
 #include <Columns/IColumn.h>
 #include <Compression/CompressionFactory.h>
 #include <Common/Exception.h>
+#include <Common/PODArray.h>
 #include <DataTypes/IDataType.h>
 #include <DataTypes/NestedUtils.h>
 #include <DataTypes/Serializations/ISerialization.h>
@@ -16,6 +17,7 @@
 #include <IO/WriteHelpers.h>
 #include <IO/ReadHelpers.h>
 #include <absl/strings/str_split.h>
+#include <bit>
 #include <base/EnumReflection.h>
 #include <base/demangle.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
@@ -219,25 +221,9 @@ void ISerialization::checkKindStack(const KindStack & kind_stack, KindSet allowe
                 kindToString(*it));
 }
 
-[[clang::no_destroy]] const std::set<SubstreamType> ISerialization::Substream::named_types
-{
-    StringSizes,
-    InlinedStringSizes,
-    TupleElement,
-    NamedOffsets,
-    NamedNullMap,
-    NamedVariantDiscriminators,
-    QuantizedCodes,
-    ProductQuantizationCodebook,
-    MapKeyValue,
-    ObjectDistinctPaths,
-    ObjectSubObject,
-    ObjectCombinedPath,
-};
-
 String ISerialization::Substream::toString() const
 {
-    if (named_types.contains(type))
+    if (isNamedType(type))
         return fmt::format("{}({})", type, name_of_substream);
 
     if (type == VariantElement)
@@ -371,7 +357,7 @@ String getNameForSubstreamPath(
     size_t array_level = initial_array_level;
     for (auto it = begin; it != end; ++it)
     {
-        if (it->type == Substream::NullMap || it->type == Substream::SparseNullMap || it->type == Substream::NullMapHidden)
+        if (it->type == Substream::NullMap || it->type == Substream::SparseNullMap)
             stream_name += ".null";
         else if (it->type == Substream::ArraySizes)
         {
@@ -380,6 +366,13 @@ String getNameForSubstreamPath(
         }
         else if (it->type == Substream::ArrayElements)
             ++array_level;
+        /// The array sizes read alone are named like the `ArraySizes` they are written as: by the level of the
+        /// array in the path, which holds wherever the serialization is read from.
+        else if (it->type == Substream::NamedOffsets)
+        {
+            stream_name += ".size";
+            stream_name += toString(array_level);
+        }
         else if (it->type == Substream::StringSizes || it->type == Substream::InlinedStringSizes)
             stream_name += ".size";
         else if (it->type == Substream::DictionaryKeys)
@@ -394,7 +387,7 @@ String getNameForSubstreamPath(
             stream_name += ".repl";
         else if (it->type == Substream::ReplicatedIndexes)
             stream_name += ".repl.idx";
-        else if (Substream::named_types.contains(it->type))
+        else if (Substream::isNamedType(it->type))
         {
             /// For compatibility reasons, we use %2E (escaped dot) instead of dot.
             /// Because nested data may be represented not by Array of Tuple,
@@ -514,11 +507,10 @@ static bool isPossibleOffsetsOfNested(const ISerialization::SubstreamPath & path
         && path[0].type == ISerialization::Substream::ArraySizes)
         return true;
 
-    /// Array offsets as a separate subcolumn.
+    /// Array offsets as a separate subcolumn: with no array before them they are at level 0.
     if (path.size() == 2
         && path[0].type == ISerialization::Substream::NamedOffsets
-        && path[1].type == ISerialization::Substream::Regular
-        && path[0].name_of_substream == "size0")
+        && path[1].type == ISerialization::Substream::Regular)
         return true;
 
     return false;
@@ -541,6 +533,30 @@ String ISerialization::getFileNameForStream(const String & name_in_storage, cons
     }
 
     return getNameForSubstreamPath(std::move(stream_name), path.begin(), path.end(), true, false, settings.escape_variant_substreams);
+}
+
+ISerialization::StreamFileNamePrefix ISerialization::getStreamFileNamePrefix(const String & name_in_storage, const StreamFileNameSettings & settings)
+{
+    StreamFileNamePrefix prefix;
+    prefix.escaped_name = escapeForFileName(name_in_storage);
+    if (settings.share_nested_offsets)
+    {
+        auto nested_storage_name = Nested::extractTableName(name_in_storage);
+        if (name_in_storage != nested_storage_name)
+            prefix.escaped_nested_name = escapeForFileName(nested_storage_name);
+    }
+    return prefix;
+}
+
+void ISerialization::getFileNameForStream(const StreamFileNamePrefix & prefix, const SubstreamPath & path, const StreamFileNameSettings & settings, String & file_name)
+{
+    /// The same choice as in `getFileNameForStream(name_in_storage, path, settings)`.
+    if (prefix.escaped_nested_name && isPossibleOffsetsOfNested(path))
+        file_name = *prefix.escaped_nested_name;
+    else
+        file_name = prefix.escaped_name;
+
+    file_name = getNameForSubstreamPath(std::move(file_name), path.begin(), path.end(), true, false, settings.escape_variant_substreams);
 }
 
 String ISerialization::getFileNameForRenamedColumnStream(const String & name_from, const String & name_to, const String & file_name)
@@ -674,7 +690,6 @@ bool ISerialization::isSpecialCompressionAllowed(const SubstreamPath & path)
         /// (compact parts). They hold only the serialization version or mode, have no data type, and are structural,
         /// like the other streams here.
         if (elem.type == Substream::NullMap
-            || elem.type == Substream::NullMapHidden
             || elem.type == Substream::ArraySizes
             || elem.type == Substream::StringSizes
             || elem.type == Substream::DictionaryIndexes
@@ -710,9 +725,48 @@ bool tryDeserializeText(const F deserialize, DB::IColumn & column)
 
 }
 
+void ISerialization::serializeBinaryRange(const IColumn & column, size_t begin, size_t end, WriteBuffer & ostr, const FormatSettings & settings) const
+{
+    for (size_t row = begin; row < end; ++row)
+        serializeBinary(column, row, ostr, settings);
+}
+
+bool ISerialization::hasFastSerializeBinaryRange() const
+{
+    return false;
+}
+
 void ISerialization::serializeForHashCalculation(const IColumn & column, size_t row_num, WriteBuffer & ostr) const
 {
     serializeBinary(column, row_num, ostr, getDefaultFormatSettings());
+}
+
+void ISerialization::alignRowForHashCalculation(WriteBuffer & ostr, size_t row_alignment)
+{
+    static constexpr char padding[8] = {};
+    chassert(row_alignment >= 1 && row_alignment <= sizeof(padding) && std::has_single_bit(row_alignment));
+    if (const size_t misalignment = ostr.count() & (row_alignment - 1))
+        ostr.write(padding, row_alignment - misalignment);
+}
+
+size_t ISerialization::serializeRangeForHashCalculation(
+    const IColumn & column,
+    size_t begin,
+    size_t end,
+    WriteBuffer & ostr,
+    size_t max_bytes,
+    size_t row_alignment,
+    PaddedPODArray<UInt64> & row_ends) const
+{
+    size_t row = begin;
+    for (; row < end && ostr.count() < max_bytes; ++row)
+    {
+        if (row_alignment != 1)
+            alignRowForHashCalculation(ostr, row_alignment);
+        serializeForHashCalculation(column, row, ostr);
+        row_ends.push_back(ostr.count());
+    }
+    return row;
 }
 
 void ISerialization::serializeTextHive(const IColumn & /*column*/, size_t /*row_num*/, WriteBuffer & /*ostr*/, const FormatSettings & /*settings*/) const
@@ -821,6 +875,17 @@ bool ISerialization::hasSubcolumnForPath(const SubstreamPath & path, size_t pref
             || path[last_elem].type == Substream::VariantElementNullMap
             || path[last_elem].type == Substream::QuantizedCodes
             || path[last_elem].type == Substream::ProductQuantizationCodebook;
+}
+
+bool ISerialization::isDeclaredSubstream(const SubstreamPath & path, size_t prefix_len)
+{
+    if (prefix_len == 0 || prefix_len > path.size())
+        return false;
+
+    auto type = path[prefix_len - 1].type;
+    /// A shared typed path is declared like any other, only its data lives elsewhere.
+    return type == Substream::TupleElement || type == Substream::VariantElement || type == Substream::ObjectTypedPath
+        || type == Substream::ObjectTypedSharedDataPath;
 }
 
 bool ISerialization::isEphemeralSubcolumn(const DB::ISerialization::SubstreamPath & path, size_t prefix_len)

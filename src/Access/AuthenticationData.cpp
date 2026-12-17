@@ -11,23 +11,23 @@
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/Access/ASTPublicSSHKey.h>
 #include <Storages/checkAndGetLiteralArgument.h>
-#include <Poco/LRUCache.h>
 
 #include <fmt/format.h>
 
 #include <algorithm>
 
 #include <boost/algorithm/hex.hpp>
-#include <Poco/SHA1Engine.h>
 
 #include "config.h"
+
+#include <Common/OpenSSLHelpers.h>
+#include <openssl/sha.h>
 
 #if USE_SSL
 #    include <openssl/rand.h>
 #    include <openssl/err.h>
 #    include <Common/Crypto/Bcrypt.h>
 #    include <Common/Crypto/X509Certificate.h>
-#    include <Common/OpenSSLHelpers.h>
 #endif
 
 namespace CurrentMetrics
@@ -79,10 +79,9 @@ AuthenticationData::Digest AuthenticationData::Util::encodeScramSHA256(std::stri
 
 AuthenticationData::Digest AuthenticationData::Util::encodeSHA1(std::string_view text)
 {
-    Poco::SHA1Engine engine;
-    engine.update(text.data(), text.size());
-    const auto & digest = engine.digest();
-    return Digest(digest.begin(), digest.end());
+    Digest digest(SHA_DIGEST_LENGTH);
+    DB::encodeSHA1(text.data(), text.size(), digest.data());
+    return digest;
 }
 
 AuthenticationData::Digest AuthenticationData::Util::encodeBcrypt(std::string_view text [[maybe_unused]], int workfactor [[maybe_unused]])
@@ -92,6 +91,10 @@ AuthenticationData::Digest AuthenticationData::Util::encodeBcrypt(std::string_vi
         throw Exception(
             ErrorCodes::BAD_ARGUMENTS,
             "bcrypt does not support passwords with a length of more than 72 bytes");
+
+    /// `Bcrypt::hashPassword` ends a password at its first zero byte, so it would hash only the bytes before it.
+    if (text.contains('\0'))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "bcrypt does not support passwords containing a zero byte");
 
     const auto bcrypt_hash = Bcrypt::hashPassword(text, workfactor);
 
@@ -669,7 +672,9 @@ AuthenticationData AuthenticationData::fromASTImpl(const ASTAuthenticationData &
 
         if (query.type == AuthenticationType::BCRYPT_PASSWORD)
         {
-            int workfactor = context->getAccessControl().getBcryptWorkfactor();
+            const auto & access_control = context->getAccessControl();
+            int workfactor = access_control.getBcryptWorkfactor();
+            access_control.checkBcryptWorkfactor(workfactor);
             auth_data.setPasswordBcrypt(value, workfactor, /* second_factor */ {}, validate);
             return auth_data;
         }
@@ -744,6 +749,18 @@ AuthenticationData AuthenticationData::fromASTImpl(const ASTAuthenticationData &
         if (query.type == AuthenticationType::BCRYPT_PASSWORD)
         {
             auth_data.setPasswordHashBinary(AuthenticationData::Util::stringToDigest(value), /* second_factor */ {}, validate);
+#if USE_SSL
+            /// Only new definitions are checked: users stored with a greater work factor (`validate` is false) still load.
+            if (validate)
+            {
+                if (!context)
+                    throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot get the maximum bcrypt work factor without context");
+                const auto workfactor = Bcrypt::getWorkFactor(value);
+                if (!workfactor)
+                    throw Exception(ErrorCodes::LOGICAL_ERROR, "Could not get the work factor of a validated bcrypt hash");
+                context->getAccessControl().checkBcryptWorkfactor(*workfactor);
+            }
+#endif
             return auth_data;
         }
 
