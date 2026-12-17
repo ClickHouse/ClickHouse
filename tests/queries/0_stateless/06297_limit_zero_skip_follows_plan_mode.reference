@@ -1,0 +1,7 @@
+-- { echoOn }
+
+SELECT k FROM (SELECT k FROM t WHERE flag LIMIT 0 SETTINGS make_distributed_plan = 1) SETTINGS max_rows_to_read = 10;
+SELECT count(), sum(parts), sum(rows), sum(marks) FROM (EXPLAIN ESTIMATE SELECT k FROM (SELECT k FROM t WHERE flag LIMIT 0 SETTINGS make_distributed_plan = 1));
+1	0	0	0
+SELECT k FROM t WHERE flag LIMIT 0 SETTINGS make_distributed_plan = 1, distributed_plan_fallback_to_local_execution = 0, max_rows_to_read = 10; -- { serverError TOO_MANY_ROWS }
+SELECT k FROM (SELECT k FROM t WHERE flag LIMIT 0 SETTINGS make_distributed_plan = 0) SETTINGS make_distributed_plan = 1, distributed_plan_fallback_to_local_execution = 0, max_rows_to_read = 10; -- { serverError TOO_MANY_ROWS }
