@@ -1,6 +1,3 @@
--- Tags: no-replicated-database
--- no-replicated-database: a partition value that is not a literal is refused in a `Replicated` database.
-
 -- Mutation expressions are persisted in mutation entries and resolved by the background executor
 -- with the server default settings, so a legacy `toTime` spelling must be canonicalized in them:
 -- the same expression cannot give one value in SELECT and another in UPDATE within one session.

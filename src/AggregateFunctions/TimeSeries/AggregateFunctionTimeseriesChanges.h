@@ -20,14 +20,15 @@
 namespace DB
 {
 
-template <typename TimestampType_, typename ValueType_, bool is_resets_>
+template <typename TimestampType_, typename IntervalType_, typename ValueType_, bool is_resets_>
 struct AggregateFunctionTimeseriesChangesTraits
 {
     static constexpr bool is_resets = is_resets_;
-    using GridScaleTimestampType = DateTime64;
-    using ValueType = ValueType_;
+
     using TimestampType = TimestampType_;
-    using ResultType = UInt64;
+    using IntervalType = IntervalType_;
+    using ValueType = ValueType_;
+    using ResultType = ValueType_;
 
     static String getName()
     {
@@ -35,10 +36,6 @@ struct AggregateFunctionTimeseriesChangesTraits
     }
 
     using Samples = AggregateFunctionTimeseriesSamples<TimestampType, ValueType>;
-
-    /// The state keeps raw samples; the aggregator's `add` gets the samples of a bucket and preaggregates them into a `Summary`.
-    using Bucket = typename Samples::Bucket;
-    using Sample = typename Samples::Sample;
 
     /// Per-bucket summary for changes/resets and, once combined over a window, the window summary too: the first
     /// and last value, the sample count, and the transition count. `merge` adds a summary at the back of the window
@@ -94,65 +91,64 @@ struct AggregateFunctionTimeseriesChangesTraits
     /// running sum in O(1) per bucket.
     struct Aggregator
     {
-        AggregateFunctionTimeseriesSlidingSum<Summary> sliding_sum;
+        AggregateFunctionTimeseriesSlidingSum<TimestampType, Summary> sliding_sum;
 
         /// `Summary::merge` is order-dependent (not commutative), so it must take the invertible running-sum path,
         /// not the two-stacks path which combines values out of time order.
         static_assert(decltype(sliding_sum)::is_invertible);
 
-        void add(const Bucket & bucket, GridScaleTimestampType bucket_end_timestamp)
+        void add(const Samples & samples, TimestampType bucket_end_timestamp)
         {
-            /// Preaggregate the bucket's samples (`forEachChunk` visits them in ascending timestamp order) into a per-bucket summary.
+            /// Preaggregate the bucket's samples (`forEachSample` visits them in ascending timestamp order) into a per-bucket summary.
             Summary summary;
-            bucket.forEachChunk([&summary](std::span<const Sample> samples)
+            samples.forEachSample([&summary](TimestampType, ValueType value)
             {
-                for (const auto & sample : samples)
-                {
-                    const ValueType value = sample.second;
-                    if (summary.count == 0)
-                        summary.first_value = value;
-                    else if (Summary::isCounted(summary.last_value, value))
-                        ++summary.changes;
-                    summary.last_value = value;
-                    ++summary.count;
-                }
+                if (summary.count == 0)
+                    summary.first_value = value;
+                else if (Summary::isCounted(summary.last_value, value))
+                    ++summary.changes;
+                summary.last_value = value;
+                ++summary.count;
             });
             add(std::move(summary), bucket_end_timestamp);
         }
 
-        void add(Summary summary, GridScaleTimestampType bucket_end_timestamp)
+        void add(Summary summary, TimestampType bucket_end_timestamp)
         {
             if (summary.count == 0)
                 return;
             sliding_sum.add(std::move(summary), bucket_end_timestamp);
         }
 
-        void removeBefore(GridScaleTimestampType cut_off)
+        void removeBefore(TimestampType cut_off)
         {
             sliding_sum.removeBefore(cut_off);
         }
 
-        [[nodiscard]] std::optional<ResultType> getResult(GridScaleTimestampType /*grid_timestamp*/) const
+        std::optional<ValueType> getResult(TimestampType /*grid_timestamp*/) const
         {
             const Summary combined = sliding_sum.getCurrentSum();
             if (combined.count == 0)
                 return std::nullopt;
-            return combined.changes;
+            return static_cast<ValueType>(combined.changes);
         }
     };
 
-    static constexpr UInt16 FORMAT_VERSION = 5;
+    /// The bucket stores raw samples; the aggregator's `add(const Samples &)` preaggregates them into a `Summary`.
+    using Bucket = Samples;
+
+    static constexpr UInt16 FORMAT_VERSION = 3;
 };
 
 
-template <typename TimestampType_, typename ValueType_, bool is_resets_>
+template <typename TimestampType_, typename IntervalType_, typename ValueType_, bool is_resets_>
 class AggregateFunctionTimeseriesChanges final :
     public AggregateFunctionTimeseriesBase<
-        AggregateFunctionTimeseriesChanges<TimestampType_, ValueType_, is_resets_>,
-        AggregateFunctionTimeseriesChangesTraits<TimestampType_, ValueType_, is_resets_>>
+        AggregateFunctionTimeseriesChanges<TimestampType_, IntervalType_, ValueType_, is_resets_>,
+        AggregateFunctionTimeseriesChangesTraits<TimestampType_, IntervalType_, ValueType_, is_resets_>>
 {
 public:
-    using Traits = AggregateFunctionTimeseriesChangesTraits<TimestampType_, ValueType_, is_resets_>;
+    using Traits = AggregateFunctionTimeseriesChangesTraits<TimestampType_, IntervalType_, ValueType_, is_resets_>;
 
     static constexpr bool is_resets = Traits::is_resets;
 
@@ -167,12 +163,12 @@ public:
     }
 };
 
-/// Each SQL function as a template with its is_resets variant baked in, so registration names the
+/// Each SQL function as a 3-argument template with its is_resets variant baked in, so registration names the
 /// function directly.
-template <typename TimestampType, typename ValueType>
-using AggregateFunctionTimeseriesChangesToGrid = AggregateFunctionTimeseriesChanges<TimestampType, ValueType, false>;
+template <typename TimestampType, typename IntervalType, typename ValueType>
+using AggregateFunctionTimeseriesChangesToGrid = AggregateFunctionTimeseriesChanges<TimestampType, IntervalType, ValueType, false>;
 
-template <typename TimestampType, typename ValueType>
-using AggregateFunctionTimeseriesResetsToGrid = AggregateFunctionTimeseriesChanges<TimestampType, ValueType, true>;
+template <typename TimestampType, typename IntervalType, typename ValueType>
+using AggregateFunctionTimeseriesResetsToGrid = AggregateFunctionTimeseriesChanges<TimestampType, IntervalType, ValueType, true>;
 
 }
