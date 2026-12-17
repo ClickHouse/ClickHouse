@@ -24,8 +24,7 @@ class WriteBuffer;
 
 class AvroSerializerTraits;
 class ConfluentSchemaRegistry;
-/// A span handed to the encoder is counted in `out` only once the encoder filled it or returned its unused tail,
-/// so an exception in the middle of a row leaves no unwritten byte counted as written.
+/// `out` never counts a byte the encoder has not written, even when encoding throws in the middle of a row.
 class OutputStreamWriteBufferAdapter : public avro::OutputStream
 {
 public:
