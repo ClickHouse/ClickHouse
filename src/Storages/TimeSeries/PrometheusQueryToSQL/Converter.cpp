@@ -5,6 +5,7 @@
 #include <Storages/TimeSeries/PrometheusQueryToSQL/SQLQueryPiece.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyAggregationOperator.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyBinaryOperator.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/applyBinaryOperatorOr.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyFunction.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyFusedAggregationBinaryOperator.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyOffset.h>
@@ -100,6 +101,16 @@ namespace
                         = static_cast<const PrometheusQueryTree::AggregationOperator *>(binary_operator->getLeftArgument());
                     SQLQueryPiece argument = visitNode(aggregation->getArguments().at(0), context);
                     return applyFusedAggregationBinaryOperator(binary_operator, std::move(argument), context);
+                }
+
+                if (isBinaryOperatorOr(binary_operator->operator_name))
+                {
+                    /// Chained operators `or` are applied together.
+                    auto chain = getBinaryOperatorOrChain(binary_operator, context);
+                    std::vector<SQLQueryPiece> arguments;
+                    for (const auto * argument_node : chain.argument_nodes)
+                        arguments.push_back(visitNode(argument_node, context));
+                    return applyBinaryOperatorOr(chain.operator_nodes, std::move(arguments), context);
                 }
 
                 SQLQueryPiece left_argument = visitNode(binary_operator->getLeftArgument(), context);
