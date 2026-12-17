@@ -307,24 +307,17 @@ void MemoryReservation::syncAndSpillBeforeSeal(ISpillable * spillable, const Mem
         queue.event_queue.enqueue(
             [q = &queue, &done]()
             {
-                try
+                if (auto * root = q->parent)
                 {
-                    if (auto * root = q->parent)
-                    {
-                        while (root->parent)
-                            root = root->parent;
-                        auto * space_root = static_cast<ISpaceSharedNode *>(root);
-                        /// The decreases go first: `AllocationLimit::checkSoftLimit` asks for no spill while one is pending,
-                        /// and the scheduler thread would approve them only after this event.
-                        while (space_root->decrease)
-                            space_root->approveDecrease();
-                    }
-                    done.set_value();
+                    while (root->parent)
+                        root = root->parent;
+                    auto * space_root = static_cast<ISpaceSharedNode *>(root);
+                    /// The decreases go first: `AllocationLimit::checkSoftLimit` asks for no spill while one is pending,
+                    /// and the scheduler thread would approve them only after this event.
+                    while (space_root->decrease)
+                        space_root->approveDecrease();
                 }
-                catch (...)
-                {
-                    done.set_exception(std::current_exception());
-                }
+                done.set_value();
             });
         future.get();
     }
