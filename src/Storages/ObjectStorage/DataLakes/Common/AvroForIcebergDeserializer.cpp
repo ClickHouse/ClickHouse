@@ -1,3 +1,5 @@
+#include <algorithm>
+#include <functional>
 #include <memory>
 #include <sstream>
 #include <Core/ColumnWithTypeAndName.h>
@@ -23,6 +25,8 @@
 #include <Processors/Formats/Impl/JSONObjectEachRowRowOutputFormat.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/PositionDeleteTransform.h>
 #include <base/find_symbols.h>
+#include <Common/MapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/assert_cast.h>
 #include <Common/logger_useful.h>
 #include <Common/typeid_cast.h>
@@ -88,6 +92,75 @@ std::optional<FieldIdMapColumn<ValueColumn>> tryGetFieldIdMapColumn(const IColum
         return std::nullopt;
     return FieldIdMapColumn<ValueColumn>{array, keys, values};
 }
+
+/// Collects the values of several maps keyed by field id (`value_counts`, `column_sizes`, ...) into a FieldIdMap. Writers
+/// usually list the ids of every map in the same order, ascending or descending, mostly the same ids in every map, so this
+/// takes one step per value; any other order switches to a std::map.
+template <typename T>
+class FieldIdMapBuilder
+{
+public:
+    /// Starts the next map, which has `size` values.
+    void startMap(size_t size)
+    {
+        position = 0;
+        if (!use_ordered)
+            values.reserve(std::max(values.size(), size));
+    }
+
+    T & operator[](Int32 field_id)
+    {
+        if (!use_ordered)
+        {
+            /// The id that follows in the previous map, a new last id, or one of the collected ids.
+            if (position < values.size() && values[position].first == field_id)
+                return values[position++].second;
+            /// The second id decides whether `values` is kept ascending or descending.
+            if (values.size() == 1)
+                descending = field_id < values.front().first;
+            if (values.empty() || (descending ? field_id < values.back().first : values.back().first < field_id))
+            {
+                values.emplace_back(field_id, T{});
+                position = values.size();
+                return values.back().second;
+            }
+            auto it = descending ? std::ranges::lower_bound(values, field_id, std::greater{}, &std::pair<Int32, T>::first)
+                                 : std::ranges::lower_bound(values, field_id, std::less{}, &std::pair<Int32, T>::first);
+            if (it->first == field_id)
+            {
+                position = static_cast<size_t>(it - values.begin()) + 1;
+                return it->second;
+            }
+            use_ordered = true;
+            for (auto & [id, value] : values)
+                ordered.emplace(id, std::move(value));
+            values.clear();
+        }
+        return ordered[field_id];
+    }
+
+    FieldIdMap<T> build() &&
+    {
+        if (use_ordered)
+        {
+            for (auto & [id, value] : ordered)
+                values.emplace_back(id, std::move(value));
+        }
+        else if (descending)
+        {
+            std::ranges::reverse(values);
+        }
+        values.shrink_to_fit();
+        return FieldIdMap<T>(std::move(values));
+    }
+
+private:
+    VectorWithMemoryTracking<std::pair<Int32, T>> values;
+    MapWithMemoryTracking<Int32, T> ordered;
+    size_t position = 0;
+    bool descending = false;
+    bool use_ordered = false;
+};
 
 }
 
@@ -293,7 +366,7 @@ ParsedManifestFileEntryPtr AvroForIcebergDeserializer::createParsedManifestFileE
     for (const auto & value : tuple)
         partition_key_value.emplace_back(value);
 
-    std::unordered_map<Int32, ColumnInfo> columns_infos;
+    FieldIdMapBuilder<ColumnInfo> columns_infos_builder;
 
     for (const auto & [path, count_of_column] :
          {std::pair{c_data_file_value_counts, &ColumnInfo::rows_count},
@@ -309,14 +382,17 @@ ParsedManifestFileEntryPtr AvroForIcebergDeserializer::createParsedManifestFileE
         {
             const size_t begin = map->array->getOffset(row_index);
             const size_t end = begin + map->array->getSize(row_index);
+            columns_infos_builder.startMap(end - begin);
             const auto & counts = map->values->getData();
             for (size_t i = begin; i < end; ++i)
-                columns_infos[map->keys->getElement(i)].*count_of_column = counts[i];
+                columns_infos_builder[map->keys->getElement(i)].*count_of_column = counts[i];
             continue;
         }
 
         Field values_count = getValueFromRowByName(row_index, path);
-        for (const auto & column_stats : values_count.safeGet<Array>())
+        const auto & values_count_array = values_count.safeGet<Array>();
+        columns_infos_builder.startMap(values_count_array.size());
+        for (const auto & column_stats : values_count_array)
         {
             const auto & column_number_and_count = column_stats.safeGet<Tuple>();
             if (column_number_and_count.size() != 2)
@@ -325,11 +401,12 @@ ParsedManifestFileEntryPtr AvroForIcebergDeserializer::createParsedManifestFileE
                     "Expected a key-value pair of 2 elements in {} in manifest file '{}', got {} elements",
                     path, manifest_file_path, column_number_and_count.size());
             Int32 number = static_cast<Int32>(column_number_and_count[0].safeGet<Int32>());
-            columns_infos[number].*count_of_column = column_number_and_count[1].safeGet<Int64>();
+            columns_infos_builder[number].*count_of_column = column_number_and_count[1].safeGet<Int64>();
         }
     }
+    ColumnInfos columns_infos = std::move(columns_infos_builder).build();
 
-    std::unordered_map<Int32, std::pair<Field, Field>> value_for_bounds;
+    FieldIdMapBuilder<std::pair<Field, Field>> bounds_builder;
     for (const auto * path : {c_data_file_lower_bounds, c_data_file_upper_bounds})
     {
         const auto & subcolumn = extractSubcolumnWithType(path);
@@ -341,16 +418,19 @@ ParsedManifestFileEntryPtr AvroForIcebergDeserializer::createParsedManifestFileE
         {
             const size_t begin = map->array->getOffset(row_index);
             const size_t end = begin + map->array->getSize(row_index);
+            bounds_builder.startMap(end - begin);
             for (size_t i = begin; i < end; ++i)
             {
-                auto & bounds = value_for_bounds[map->keys->getElement(i)];
+                auto & bounds = bounds_builder[map->keys->getElement(i)];
                 (is_lower_bound ? bounds.first : bounds.second) = Field(map->values->getDataAt(i));
             }
             continue;
         }
 
         Field bounds_value = getValueFromRowByName(row_index, path);
-        for (const auto & column_stats : bounds_value.safeGet<Array>())
+        const auto & bounds_array = bounds_value.safeGet<Array>();
+        bounds_builder.startMap(bounds_array.size());
+        for (const auto & column_stats : bounds_array)
         {
             const auto & column_number_and_bound = column_stats.safeGet<Tuple>();
             if (column_number_and_bound.size() != 2)
@@ -359,10 +439,11 @@ ParsedManifestFileEntryPtr AvroForIcebergDeserializer::createParsedManifestFileE
                     "Expected a key-value pair of 2 elements in {} in manifest file '{}', got {} elements",
                     path, manifest_file_path, column_number_and_bound.size());
             Int32 number = static_cast<Int32>(column_number_and_bound[0].safeGet<Int32>());
-            auto & bounds = value_for_bounds[number];
+            auto & bounds = bounds_builder[number];
             (is_lower_bound ? bounds.first : bounds.second) = column_number_and_bound[1];
         }
     }
+    ColumnValueBounds value_for_bounds = std::move(bounds_builder).build();
 
 
     String file_format = getValueFromRowByName(row_index, c_data_file_file_format, TypeIndex::String).safeGet<String>();
@@ -459,7 +540,7 @@ ParsedManifestFileEntryPtr AvroForIcebergDeserializer::createParsedManifestFileE
                 if (auto it = value_for_bounds.find(IcebergPositionDeleteTransform::data_file_path_column_field_id);
                     it != value_for_bounds.end())
                 {
-                    auto & [lower, upper] = it->second;
+                    const auto & [lower, upper] = it->second;
                     if (!lower.isNull())
                         lower_reference_data_file_path.emplace(Iceberg::IcebergPathFromMetadata::deserialize(lower.safeGet<String>()));
                     if (!upper.isNull())
