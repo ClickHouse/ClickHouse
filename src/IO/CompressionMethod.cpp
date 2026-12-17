@@ -8,7 +8,8 @@
 #include <IO/WriteBuffer.h>
 #include <IO/ZlibDeflatingWriteBuffer.h>
 #include <IO/ZlibInflatingReadBuffer.h>
-#include <IO/ParallelGzipDeflatingWriteBuffer.h>
+#include <IO/LibdeflateDeflatingWriteBuffer.h>
+#include <IO/LibdeflateInflatingReadBuffer.h>
 #include <IO/ZstdDeflatingWriteBuffer.h>
 #include <IO/ZstdInflatingReadBuffer.h>
 #include <IO/Lz4DeflatingWriteBuffer.h>
@@ -313,11 +314,14 @@ std::pair<uint64_t, uint64_t> getCompressionLevelRange(const CompressionMethod &
             return {1, 22};
         case CompressionMethod::Lz4:
             return {1, 12};
+#if USE_LIBDEFLATE
         case CompressionMethod::Gzip:
         case CompressionMethod::Zlib:
-            /// The same range as in the writer in `createWriteCompressedWrapper` and for the settings
-            /// `output_format_compression_level` and `http_zlib_compression_level`.
+            /// libdeflate compresses up to level 12; keep the `INTO OUTFILE ... COMPRESSION ... LEVEL`
+            /// validation in line with the writer in `createWriteCompressedWrapper` and with the
+            /// `output_format_compression_level` / `http_zlib_compression_level` paths.
             return {1, 12};
+#endif
         default:
             return {1, 9};
     }
@@ -327,7 +331,14 @@ static std::unique_ptr<CompressedReadBufferWrapper> createCompressedWrapper(
     std::unique_ptr<ReadBuffer> nested, CompressionMethod method, size_t buf_size, char * existing_memory, size_t alignment, int zstd_window_log_max, [[maybe_unused]] SnappyMode snappy_mode)
 {
     if (method == CompressionMethod::Gzip || method == CompressionMethod::Zlib)
+    {
+#if USE_LIBDEFLATE
+        /// libdeflate is faster than zlib for decompression.
+        return std::make_unique<LibdeflateInflatingReadBuffer>(std::move(nested), method, buf_size, existing_memory, alignment);
+#else
         return std::make_unique<ZlibInflatingReadBuffer>(std::move(nested), method, buf_size, existing_memory, alignment);
+#endif
+    }
 #if USE_BROTLI
     if (method == CompressionMethod::Brotli)
         return std::make_unique<BrotliReadBuffer>(std::move(nested), buf_size, existing_memory, alignment);
@@ -365,22 +376,17 @@ std::unique_ptr<ReadBuffer> wrapReadBufferWithCompressionMethod(
 
 template<typename WriteBufferT>
 std::unique_ptr<WriteBuffer> createWriteCompressedWrapper(
-    WriteBufferT && nested, CompressionMethod method, int level, int zstd_window_log, [[maybe_unused]] SnappyMode snappy_mode, size_t buf_size, char * existing_memory, size_t alignment, bool compress_empty, size_t compression_threads)
+    WriteBufferT && nested, CompressionMethod method, int level, int zstd_window_log, [[maybe_unused]] SnappyMode snappy_mode, size_t buf_size, char * existing_memory, size_t alignment, bool compress_empty)
 {
     if (method == DB::CompressionMethod::Gzip || method == CompressionMethod::Zlib)
     {
-        /// Gzip output can be produced in parallel; the result is an ordinary gzip stream.
-        /// The parallel deflater writes the gzip wrapper lazily, so it honours compress_empty=false the
-        /// same way the serial buffers do and can be used on every path, including HTTP responses.
-        /// Its levels are the ones of zlib, up to 9; the levels from 10 to 12 stay on the serial writer below,
-        /// so enabling the setting never rejects a level that `getCompressionLevelRange` allows.
-        /// The parallel deflater stages input in its own memory (about `compression_threads` blocks) and
-        /// ignores `buf_size` / `existing_memory`. Callers that hand over an external working buffer and
-        /// expect the returned buffer to expose exactly that memory (e.g. the Parquet page compressor,
-        /// which advances `position()` over an already filled page) must keep the serial writers.
-        if (method == CompressionMethod::Gzip && compression_threads > 1 && level <= 9 && existing_memory == nullptr)
-            return std::make_unique<ParallelGzipDeflatingWriteBuffer>(
-                std::forward<WriteBufferT>(nested), level, compression_threads, compress_empty);
+#if USE_LIBDEFLATE
+        /// libdeflate is faster and compresses better; it produces a single valid gzip/zlib member.
+        /// Levels outside libdeflate's [1, 12] range (e.g. 0 = store) keep using zlib.
+        if (level >= 1 && level <= 12)
+            return std::make_unique<LibdeflateDeflatingWriteBuffer>(
+                std::forward<WriteBufferT>(nested), method, level, buf_size, existing_memory, alignment, compress_empty);
+#endif
         return std::make_unique<ZlibDeflatingWriteBuffer>(std::forward<WriteBufferT>(nested), method, level, buf_size, existing_memory, alignment, compress_empty);
     }
 
@@ -409,6 +415,7 @@ std::unique_ptr<WriteBuffer> createWriteCompressedWrapper(
         return std::make_unique<HadoopSnappyWriteBuffer>(std::forward<WriteBufferT>(nested), buf_size, existing_memory, alignment, compress_empty);
     }
 #endif
+
     throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Unsupported compression method");
 }
 
@@ -422,12 +429,11 @@ std::unique_ptr<WriteBuffer> wrapWriteBufferWithCompressionMethod(
     size_t buf_size,
     char * existing_memory,
     size_t alignment,
-    bool compress_empty,
-    size_t compression_threads)
+    bool compress_empty)
 {
     if (method == CompressionMethod::None)
         return nested;
-    return createWriteCompressedWrapper(nested, method, level, zstd_window_log, snappy_mode, buf_size, existing_memory, alignment, compress_empty, compression_threads);
+    return createWriteCompressedWrapper(nested, method, level, zstd_window_log, snappy_mode, buf_size, existing_memory, alignment, compress_empty);
 }
 
 
@@ -440,11 +446,10 @@ std::unique_ptr<WriteBuffer> wrapWriteBufferWithCompressionMethod(
     size_t buf_size,
     char * existing_memory,
     size_t alignment,
-    bool compress_empty,
-    size_t compression_threads)
+    bool compress_empty)
 {
     chassert(method != CompressionMethod::None);
-    return createWriteCompressedWrapper(nested, method, level, zstd_window_log, snappy_mode, buf_size, existing_memory, alignment, compress_empty, compression_threads);
+    return createWriteCompressedWrapper(nested, method, level, zstd_window_log, snappy_mode, buf_size, existing_memory, alignment, compress_empty);
 }
 
 }

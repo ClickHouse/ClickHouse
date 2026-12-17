@@ -9,7 +9,6 @@
 #include <Interpreters/InDepthNodeVisitor.h>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Interpreters/getClusterName.h>
-#include <Storages/Distributed/parseRemoteFunctionArguments.h>
 #include <Storages/StorageMaterializedView.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTFunction.h>
@@ -64,7 +63,7 @@ namespace
             return mv_from_dependency;
         }
 
-        [[nodiscard]] bool needChildVisit(const ASTPtr & child) const { return !skip_asts.contains(child.get()); }
+        bool needChildVisit(const ASTPtr & child) const { return !skip_asts.contains(child.get()); }
 
         void visit(const ASTPtr & ast)
         {
@@ -389,14 +388,10 @@ namespace
 
             if (has_local_replicas && !table_function)
             {
-                /// Read the argument as the engine does: an identifier is its full name, parsed like a string. A name
-                /// without a dot is a database, not a table of the current database: the table is the next argument.
-                auto argument = tryGetStringFromArgument(function, 1);
-                if (!argument)
-                    return;
-                const auto * literal = args[1]->as<ASTLiteral>();
-                const bool is_string_literal = literal && literal->value.getType() == Field::Types::String && !argument->empty();
-                auto maybe_qualified_name = tryParseRemoteDatabaseArgument(*argument, is_string_literal);
+                /// We set `apply_current_database=false` here because if this argument is an identifier without dot,
+                /// then it's not the name of a table within the current database, it's the name of a database, and
+                /// the name of a table will be in the following argument.
+                auto maybe_qualified_name = tryGetQualifiedNameFromArgument(function, 1, /* evaluate= */ true, /* apply_current_database= */ false);
                 if (!maybe_qualified_name)
                     return;
                 auto & qualified_name = *maybe_qualified_name;
@@ -419,7 +414,7 @@ namespace
         }
 
         /// Gets an argument as a string, evaluates constants if necessary.
-        [[nodiscard]] std::optional<String> tryGetStringFromArgument(const ASTFunction & function, size_t arg_idx, bool evaluate = true) const
+        std::optional<String> tryGetStringFromArgument(const ASTFunction & function, size_t arg_idx, bool evaluate = true) const
         {
             if (!function.arguments)
                 return {};
@@ -464,7 +459,7 @@ namespace
         /// Gets an argument as a qualified table name.
         /// Accepts forms db_name.table_name (as an identifier) and 'db_name.table_name' (as a string).
         /// The function doesn't replace an empty database name with the current_database (the caller must do that).
-        [[nodiscard]] std::optional<QualifiedTableName> tryGetQualifiedNameFromArgument(
+        std::optional<QualifiedTableName> tryGetQualifiedNameFromArgument(
             const ASTFunction & function, size_t arg_idx, bool evaluate = true, bool apply_current_database = true) const
         {
             if (!function.arguments)
@@ -528,7 +523,7 @@ namespace
         }
 
         /// Returns a database name and a table name extracted from two separate arguments.
-        [[nodiscard]] std::optional<QualifiedTableName> tryGetDatabaseAndTableNameFromArguments(
+        std::optional<QualifiedTableName> tryGetDatabaseAndTableNameFromArguments(
             const ASTFunction & function, size_t database_arg_idx, size_t table_arg_idx, bool apply_current_database = true) const
         {
             auto database = tryGetStringFromArgument(function, database_arg_idx);
@@ -556,7 +551,7 @@ namespace
                 dependencies.emplace(std::move(qualified_name).value());
         }
 
-        [[nodiscard]] std::optional<String> tryGetClusterNameFromArgument(const ASTFunction & function, size_t arg_idx) const
+        std::optional<String> tryGetClusterNameFromArgument(const ASTFunction & function, size_t arg_idx) const
         {
             if (!function.arguments)
                 return {};

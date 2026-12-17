@@ -35,13 +35,24 @@ opentelemetry-bootstrap -a install
 
 После этого настройте в вашей оболочке следующие переменные окружения, чтобы отправлять телеметрию в ClickStack через OpenTelemetry Collector:
 
-```shell
-export HYPERDX_API_KEY='<YOUR_INGESTION_API_KEY>' \
-OTEL_SERVICE_NAME='<YOUR_SERVICE_NAME>' \
-OTEL_EXPORTER_OTLP_ENDPOINT=<YOUR_OTEL_COLLECTOR_HTTP_ENDPOINT>
-```
+<Tabs>
+  <Tab title="Управляемый ClickStack">
+    ```shell
+    OTEL_SERVICE_NAME='<YOUR_SERVICE_NAME>' \
+    OTEL_EXPORTER_OTLP_ENDPOINT=<YOUR_OTEL_COLLECTOR_HTTP_ENDPOINT> 
+    ```
+  </Tab>
 
-*Переменная окружения `OTEL_SERVICE_NAME` используется для идентификации вашего сервиса в интерфейсе ClickStack; ей можно присвоить любое имя.*
+  <Tab title="ClickStack с открытым исходным кодом">
+    ```shell
+    export HYPERDX_API_KEY='<YOUR_INGESTION_API_KEY>' \
+    OTEL_SERVICE_NAME='<YOUR_SERVICE_NAME>' \
+    OTEL_EXPORTER_OTLP_ENDPOINT=<YOUR_OTEL_COLLECTOR_HTTP_ENDPOINT> 
+    ```
+  </Tab>
+</Tabs>
+
+*Переменная окружения `OTEL_SERVICE_NAME` используется для идентификации вашего сервиса в приложении HyperDX; ей можно присвоить любое имя.*
 
 ### Запустите приложение с агентом OpenTelemetry Python {#run-the-application-with-otel-python-agent}
 
@@ -116,7 +127,7 @@ logger.setLevel(logging.DEBUG)
 
 Python SDK OpenTelemetry обычно выводит ошибки в консоль при их
 возникновении. Однако если ошибок нет, но вы замечаете, что данные
-не появляются в интерфейсе ClickStack, как ожидается, можно включить режим отладки.
+не появляются в HyperDX, как ожидается, можно включить режим отладки.
 Когда режим отладки включён, все телеметрические данные будут выводиться в консоль,
 что позволит проверить, правильно ли инструментировано ваше приложение и передаёт ли оно
 ожидаемые данные.

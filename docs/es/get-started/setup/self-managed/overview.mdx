@@ -3,26 +3,24 @@ title: 'Instalación autogestionada'
 sidebarTitle: 'Resumen'
 description: 'Instala ClickHouse en tu propia infraestructura.'
 doc_type: 'landing-page'
-keywords: ['instalar', 'autogestionado', 'linux', 'macos', 'windows', 'docker', 'kubernetes']
+keywords: ['instalar', 'autogestionado', 'linux', 'macos', 'windows', 'docker']
 ---
 
 Instala ClickHouse en la plataforma que administras.
 
-<Note>
-  Los binarios de Linux para `amd64` y `aarch64` están enlazados estáticamente con la biblioteca de C `musl`. Los nombres de host se resuelven únicamente a partir de `/etc/hosts` y de los servidores DNS indicados en `/etc/resolv.conf`: no se utiliza el Name Service Switch (`/etc/nsswitch.conf`), por lo que no es posible resolver los nombres de host que solo proporcionan módulos de NSS como `sss`, `mdns` o `ldap`.
-</Note>
-
-## Desarrollo local {#local-development}
+<div id="local-development">
+  ## Desarrollo local
+</div>
 
 Ejecuta ClickHouse en tu propia máquina para compilar, probar y experimentar.
 
 <CardGroup cols={2}>
   <Card title="Instalación rápida" href="/es/get-started/setup/self-managed/quick-install" icon="bolt">
-    Script de `curl` de una sola línea que descarga un único binario de ClickHouse e instala `clickhousectl`.
+    Script de `curl` de una sola línea que descarga un único binario de ClickHouse.
   </Card>
 
   <Card title="clickhousectl (CLI)" href="/es/get-started/setup/self-managed/clickhousectl" icon="terminal">
-    Instala versiones de ClickHouse y ejecuta servidores locales de ClickHouse y Postgres con la CLI de ClickHouse.
+    Instala y administra versiones y servidores locales de ClickHouse con ClickHouse CLI.
   </Card>
 
   <Card title="Docker" href="/es/get-started/setup/self-managed/docker" icon="docker">
@@ -34,7 +32,9 @@ Ejecuta ClickHouse en tu propia máquina para compilar, probar y experimentar.
   </Card>
 </CardGroup>
 
-## Servidor de producción {#production-server}
+<div id="production-server">
+  ## Servidor de producción
+</div>
 
 Instale el servidor de ClickHouse desde paquetes o binarios para un despliegue de larga duración.
 
@@ -53,27 +53,5 @@ Instale el servidor de ClickHouse desde paquetes o binarios para un despliegue d
 
   <Card title="Otras distribuciones Linux" href="/es/get-started/setup/self-managed/other-linux" icon="linux">
     Instalación genérica para distribuciones Linux mediante tarball.
-  </Card>
-</CardGroup>
-
-## Kubernetes {#kubernetes}
-
-Ejecute clústeres de ClickHouse y ClickHouse Keeper en Kubernetes con el ClickHouse Operator oficial.
-
-<CardGroup cols={2}>
-  <Card title="ClickHouse Operator" href="/es/products/kubernetes-operator/overview" icon="/images/kubernetes-logo.svg">
-    Qué hace el operador y cómo gestiona los recursos `ClickHouseCluster` y `KeeperCluster`.
-  </Card>
-
-  <Card title="Helm" href="/es/products/kubernetes-operator/install/helm" icon="box-archive">
-    Instale el operador con el gráfico de Helm oficial.
-  </Card>
-
-  <Card title="kubectl" href="/es/products/kubernetes-operator/install/kubectl" icon="terminal">
-    Instale el operador con los manifiestos publicados en cada versión.
-  </Card>
-
-  <Card title="OLM" href="/es/products/kubernetes-operator/install/olm" icon="layer-group">
-    Instale el operador con Operator Lifecycle Manager.
   </Card>
 </CardGroup>

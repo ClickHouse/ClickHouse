@@ -59,8 +59,6 @@ SELECT seriesDecomposeSTL([10.1, 20.45, 40.34, 10.1, 20.45, 40.34, 10.1, 20.45, 
 Introduced in: v24.2.0
 
 Detects outliers in series data using [Tukey Fences](https://en.wikipedia.org/wiki/Outlier#Tukey%27s_fences).
-
-`NaN` values are ignored when the quartiles are computed, and their score is `NaN`. The series needs at least four elements. If it has fewer than four non-`NaN` values, every score is `NaN`.
     
 
 **Syntax**
@@ -157,11 +155,9 @@ SELECT seriesPeriodDetectFFT(arrayMap(x -> abs((x % 6) - 3), range(1000))) AS pr
 
 Introduced in: v26.1.0
 
-Copies a specified tag from one set of tags (`src_tags`) to another (`dest_tags`).
-The function replaces any previous value of the copied tag in `dest_tags`.
-If the copied tag is not present in `src_tags`, then the function will remove it from `dest_tags` as well.
-The tags can also be passed as groups of tags (see [timeSeriesTagsToGroup](/reference/functions/regular-functions/time-series-functions#timeSeriesTagsToGroup)), then the function returns a group too.
-Both `dest_tags` and `src_tags` must be passed the same way: either both as tags or both as groups.
+Copies a specified tag from one group of tags (`src_group`) to another (`dest_group`).
+The function replaces any previous values of the copied tag in `dest_group`.
+If the copied tag is not present in `src_group`, then the function will remove it from `dest_group` as well.
 The function mimics the copying logic of the prometheus
 [group left/group right](https://prometheus.io/docs/prometheus/latest/querying/operators/#group-modifiers) modifiers.
     
@@ -173,36 +169,22 @@ This function is non-deterministic: it can return different results for the same
 **Syntax**
 
 ```sql
-timeSeriesCopyTag(dest_tags, src_tags, tag_to_copy)
+timeSeriesCopyTag(dest_group, src_group, tag_to_copy)
 ```
 
 **Arguments**
 
-- `dest_tags` — The destination set of tags: a map of tag names to tag values or an array of pairs (tag_name, tag_value). A group of tags is also accepted. [`Map(String, String)`](/reference/data-types/map) or [`Array(Tuple(String, String))`](/reference/data-types/array) or [`UInt64`](/reference/data-types/int-uint)
-- `src_tags` — The source set of tags, passed the same way as `dest_tags`. [`Map(String, String)`](/reference/data-types/map) or [`Array(Tuple(String, String))`](/reference/data-types/array) or [`UInt64`](/reference/data-types/int-uint)
+- `dest_group` — The destination group of tags. [`UInt64`](/reference/data-types/int-uint)
+- `src_group` — The source group of tags. [`UInt64`](/reference/data-types/int-uint)
 - `tag_to_copy` — The name of a tag to copy. [`String`](/reference/data-types/string)
 
 **Returned value**
 
-The tags from `dest_tags` along with the tag copied from `src_tags`. If groups were passed then a group is returned. [`Map(String, String)`](/reference/data-types/map) or [`UInt64`](/reference/data-types/int-uint)
+Returns a group of tags containing the tags from `dest_group` along with the copied tags from `src_group`. [`UInt64`](/reference/data-types/int-uint)
 
 **Examples**
 
 **Example**
-
-```sql title=Query
-SELECT timeSeriesCopyTag(map('__name__', 'http_requests_count', 'env', 'dev'),
-                         map('__name__', 'http_codes', 'code', '404'),
-                         '__name__') AS tags
-```
-
-```response title=Response
-┌─tags──────────────────────────────────┐
-│ {'__name__':'http_codes','env':'dev'} │
-└───────────────────────────────────────┘
-```
-
-**Tags passed as a group**
 
 ```sql title=Query
 SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'http_requests_count') AS dest_group,
@@ -212,20 +194,18 @@ SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'ht
 ```
 
 ```response title=Response
-┌─dest_group─┬─src_group─┬─result_group─┬─timeSeriesGroupToTags(result_group)─────────────────┐
-│          1 │         2 │            3 │ {'__name__':'http_codes','env':'dev','region':'eu'} │
-└────────────┴───────────┴──────────────┴─────────────────────────────────────────────────────┘
+┌─dest_group─┬─src_group─┬─result_group─┬─timeSeriesGroupToTags(result_group)───────────────────────┐
+│          1 │         2 │            3 │ [('__name__','http_codes'),('env','dev'),('region','eu')] │
+└────────────┴───────────┴──────────────┴───────────────────────────────────────────────────────────┘
 ```
 
 ## timeSeriesCopyTags {#timeSeriesCopyTags}
 
 Introduced in: v26.1.0
 
-Copies specified tags from one set of tags (`src_tags`) to another (`dest_tags`).
-The function replaces any previous values of the copied tags in `dest_tags`.
-If some of the copied tags are not present in `src_tags` then the function will remove them from `dest_tags` as well.
-The tags can also be passed as groups of tags (see [timeSeriesTagsToGroup](/reference/functions/regular-functions/time-series-functions#timeSeriesTagsToGroup)), then the function returns a group too.
-Both `dest_tags` and `src_tags` must be passed the same way: either both as tags or both as groups.
+Copies specified tags from one group of tags (`src_group`) to another (`dest_group`).
+The function replaces any previous values of the copied tags in `dest_group`.
+If some of the copied tags don't present in `src_group` then the function will remove them in `dest_group` as well.
 The function mimics the copying logic of the prometheus
 [group left/group right](https://prometheus.io/docs/prometheus/latest/querying/operators/#group-modifiers) modifiers.
     
@@ -237,36 +217,22 @@ This function is non-deterministic: it can return different results for the same
 **Syntax**
 
 ```sql
-timeSeriesCopyTags(dest_tags, src_tags, tags_to_copy)
+timeSeriesCopyTags(dest_group, src_group, tags_to_copy)
 ```
 
 **Arguments**
 
-- `dest_tags` — The destination set of tags: a map of tag names to tag values or an array of pairs (tag_name, tag_value). A group of tags is also accepted. [`Map(String, String)`](/reference/data-types/map) or [`Array(Tuple(String, String))`](/reference/data-types/array) or [`UInt64`](/reference/data-types/int-uint)
-- `src_tags` — The source set of tags, passed the same way as `dest_tags`. [`Map(String, String)`](/reference/data-types/map) or [`Array(Tuple(String, String))`](/reference/data-types/array) or [`UInt64`](/reference/data-types/int-uint)
+- `dest_group` — The destination group of tags. [`UInt64`](/reference/data-types/int-uint)
+- `src_group` — The source group of tags. [`UInt64`](/reference/data-types/int-uint)
 - `tags_to_copy` — The names of tags to copy. [`Array(String)`](/reference/data-types/array)
 
 **Returned value**
 
-The tags from `dest_tags` along with the tags copied from `src_tags`. If groups were passed then a group is returned. [`Map(String, String)`](/reference/data-types/map) or [`UInt64`](/reference/data-types/int-uint)
+Returns a group of tags containing the tags from `dest_group` along with the copied tags from `src_group`. [`UInt64`](/reference/data-types/int-uint)
 
 **Examples**
 
 **Example**
-
-```sql title=Query
-SELECT timeSeriesCopyTags(map('__name__', 'http_requests_count', 'env', 'dev', 'region', 'eu'),
-                          map('__name__', 'http_codes', 'code', '404'),
-                          ['__name__', 'code', 'env']) AS tags
-```
-
-```response title=Response
-┌─tags─────────────────────────────────────────────────┐
-│ {'__name__':'http_codes','code':'404','region':'eu'} │
-└──────────────────────────────────────────────────────┘
-```
-
-**Tags passed as a group**
 
 ```sql title=Query
 SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'http_requests_count') AS dest_group,
@@ -276,58 +242,16 @@ SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'ht
 ```
 
 ```response title=Response
-┌─dest_group─┬─src_group─┬─result_group─┬─timeSeriesGroupToTags(result_group)──────────────────┐
-│          1 │         2 │            3 │ {'__name__':'http_codes','code':'404','region':'eu'} │
-└────────────┴───────────┴──────────────┴──────────────────────────────────────────────────────┘
-```
-
-## timeSeriesDownsampleSortedArray {#timeSeriesDownsampleSortedArray}
-
-Introduced in: v26.12.0
-
-Keeps the last sample of each interval `(k * interval, (k + 1) * interval]` counted from the Unix epoch and removes the other samples.
-
-The samples are tuples sorted by timestamp whose first element is the timestamp. For the tuples of the `histograms` column
-of a `TimeSeries` table, the counter reset hint of a sample whose preceding sample is removed is detected again.
-
-The `TTL` rules generated for the `samples_downsampling_periods` setting of a `TimeSeries` table use this function.
-    
-
-**Syntax**
-
-```sql
-timeSeriesDownsampleSortedArray(sorted_samples, interval)
-```
-
-**Arguments**
-
-- `sorted_samples` — Samples sorted by timestamp, tuples whose first element is the timestamp. [`Array(Tuple(DateTime64, ...))`](/reference/data-types/array) or [`Array(Tuple(DateTime, ...))`](/reference/data-types/array) or [`Array(Tuple(UInt32, ...))`](/reference/data-types/array)
-- `interval` — Length of the intervals in seconds, a positive constant. [`(U)Int8/16/32/64`](/reference/data-types/int-uint)
-
-**Returned value**
-
-The last sample of each interval, with the type of `sorted_samples`. [`Array(Tuple(T1, ...))`](/reference/data-types/array)
-
-**Examples**
-
-**Usage example**
-
-```sql title=Query
-SELECT timeSeriesDownsampleSortedArray([(1501, 66.), (1502, 67.), (1508, 68.), (1512, 69.)]::Array(Tuple(UInt32, Float64)), 6) AS result
-```
-
-```response title=Response
-┌─result────────────────┐
-│ [(1502,67),(1512,69)] │
-└───────────────────────┘
+┌─dest_group─┬─src_group─┬─result_group─┬─timeSeriesGroupToTags(result_group)────────────────────────┐
+│          1 │         2 │            3 │ [('__name__','http_codes'),('code','404'),('region','eu')] │
+└────────────┴───────────┴──────────────┴────────────────────────────────────────────────────────────┘
 ```
 
 ## timeSeriesExtractTag {#timeSeriesExtractTag}
 
 Introduced in: v26.1.0
 
-Extracts the value of a specified tag from a set of tags. Returns NULL if not found.
-The tags can also be passed as a group of tags (see [timeSeriesTagsToGroup](/reference/functions/regular-functions/time-series-functions#timeSeriesTagsToGroup)).
+Extracts the value of a specified tag from the group. Returns NULL if not found.
 See also function [timeSeriesGroupToTags()](/reference/functions/regular-functions/time-series-functions#timeSeriesGroupToTags).
     
 
@@ -338,13 +262,13 @@ This function is non-deterministic: it can return different results for the same
 **Syntax**
 
 ```sql
-timeSeriesExtractTag(tags, tag_to_extract)
+timeSeriesExtractTag(group)
 ```
 
 **Arguments**
 
-- `tags` — A set of tags: a map of tag names to tag values or an array of pairs (tag_name, tag_value). A group of tags is also accepted. [`Map(String, String)`](/reference/data-types/map) or [`Array(Tuple(String, String))`](/reference/data-types/array) or [`UInt64`](/reference/data-types/int-uint)
-- `tag_to_extract` — The name of a tag to extract. [`String`](/reference/data-types/string)
+- `group` — A group of tags. [`UInt64`](/reference/data-types/int-uint)
+- `tag_to_extract` — The name of a tag to extract from the group [`String`](/reference/data-types/string)
 
 **Returned value**
 
@@ -353,20 +277,6 @@ Returns the value of a specified tag. [`Nullable(String)`](/reference/data-types
 **Examples**
 
 **Example**
-
-```sql title=Query
-SELECT map('__name__', 'http_requests_count', 'env', 'dev') AS tags,
-       timeSeriesExtractTag(tags, 'env') AS env,
-       timeSeriesExtractTag(tags, 'instance') AS instance
-```
-
-```response title=Response
-┌─tags───────────────────────────────────────────┬─env─┬─instance─┐
-│ {'__name__':'http_requests_count','env':'dev'} │ dev │ ᴺᵁᴸᴸ     │
-└────────────────────────────────────────────────┴─────┴──────────┘
-```
-
-**Tags passed as a group**
 
 ```sql title=Query
 SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'http_requests_count') AS group,
@@ -430,12 +340,10 @@ SELECT timeSeriesFromGrid('2025-06-01 00:00:00'::DateTime64(3), '2025-06-01 00:0
 
 Introduced in: v26.4.0
 
-Returns a stable `UInt64` sampling key derived from a set of tags.
+Returns a stable `UInt64` sampling key derived from the tags of a specified group.
 
 The value is deterministic: identical input tags always produce the same key.
 It's intended as a sort key for sampling operators like `limitk` and `limit_ratio`.
-
-The tags can also be passed as a group of tags (see [timeSeriesTagsToGroup](/reference/functions/regular-functions/time-series-functions#timeSeriesTagsToGroup)), the sampling key is the same.
     
 
 <Note>
@@ -445,32 +353,20 @@ This function is non-deterministic: it can return different results for the same
 **Syntax**
 
 ```sql
-timeSeriesGroupToSamplingKey(tags)
+timeSeriesGroupToSamplingKey(group)
 ```
 
 **Arguments**
 
-- `tags` — A set of tags: a map of tag names to tag values or an array of pairs (tag_name, tag_value). A group of tags is also accepted. [`Map(String, String)`](/reference/data-types/map) or [`Array(Tuple(String, String))`](/reference/data-types/array) or [`UInt64`](/reference/data-types/int-uint)
+- `group` — A group of tags. [`UInt64`](/reference/data-types/int-uint)
 
 **Returned value**
 
-A stable `UInt64` hash derived from the tags. [`UInt64`](/reference/data-types/int-uint)
+A stable `UInt64` hash derived from the tags associated with the group. [`UInt64`](/reference/data-types/int-uint)
 
 **Examples**
 
 **Example**
-
-```sql title=Query
-SELECT timeSeriesGroupToSamplingKey(map('__name__', 'http_requests_count', 'env', 'dev', 'region', 'eu')) AS sampling_key
-```
-
-```response title=Response
-┌─────────sampling_key─┐
-│ 15511321834549144507 │
-└──────────────────────┘
-```
-
-**Tags passed as a group**
 
 ```sql title=Query
 SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'http_requests_count') AS group,
@@ -509,9 +405,9 @@ timeSeriesGroupToTags(group)
 
 **Returned value**
 
-Returns a map of tag names to tag values.
-The returned map is always sorted by tag name and never contains the same tag name more than once.
-         [`Map(String, String)`](/reference/data-types/map)
+Returns an array of pairs `(tag_name, tag_value)`.
+The returned array is always sorted by `tag_name` and never contains the same `tag_name` more than once.
+         [`Array(Tuple(String, String))`](/reference/data-types/array)
 
 **Examples**
 
@@ -525,9 +421,9 @@ SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'ht
 ```
 
 ```response title=Response
-┌─group─┬─sorted_tags──────────────────────────────────────────────────┬─same_group─┬─throwIf(notEquals(same_group, group))─┐
-│     1 │ {'__name__':'http_requests_count','env':'dev','region':'eu'} │          1 │                                     0 │
-└───────┴──────────────────────────────────────────────────────────────┴────────────┴───────────────────────────────────────┘
+┌─group─┬─sorted_tags────────────────────────────────────────────────────────┬─same_group─┬─throwIf(notEquals(same_group, group))─┐
+│     1 │ [('__name__','http_requests_count'),('env','dev'),('region','eu')] │          1 │                                     0 │
+└───────┴────────────────────────────────────────────────────────────────────┴────────────┴───────────────────────────────────────┘
 ```
 
 ## timeSeriesIdToGroup {#timeSeriesIdToGroup}
@@ -571,9 +467,9 @@ SELECT 8374283493092 AS id,
 ```
 
 ```response title=Response
-┌────────────id─┬───────same_id─┬─throwIf(notEquals(same_id, id))─┬─group─┬─timeSeriesGroupToTags(group)─────────────────────────────────┐
-│ 8374283493092 │ 8374283493092 │                               0 │     1 │ {'__name__':'http_requests_count','env':'dev','region':'eu'} │
-└───────────────┴───────────────┴─────────────────────────────────┴───────┴──────────────────────────────────────────────────────────────┘
+┌────────────id─┬───────same_id─┬─throwIf(notEquals(same_id, id))─┬─group─┬─timeSeriesGroupToTags(group)───────────────────────────────────────┐
+│ 8374283493092 │ 8374283493092 │                               0 │     1 │ [('__name__','http_requests_count'),('env','dev'),('region','eu')] │
+└───────────────┴───────────────┴─────────────────────────────────┴───────┴────────────────────────────────────────────────────────────────────┘
 ```
 
 ## timeSeriesIdToTags {#timeSeriesIdToTags}
@@ -600,9 +496,9 @@ timeSeriesIdToTags(id)
 
 **Returned value**
 
-Returns a map of tag names to tag values.
-The returned map is always sorted by tag name and never contains the same tag name more than once.
-         [`Map(String, String)`](/reference/data-types/map)
+Returns an array of pairs `(tag_name, tag_value)`.
+The returned array is always sorted by `tag_name` and never contains the same `tag_name` more than once.
+         [`Array(Tuple(String, String))`](/reference/data-types/array)
 
 **Examples**
 
@@ -616,19 +512,18 @@ SELECT 8374283493092 AS id,
 ```
 
 ```response title=Response
-┌────────────id─┬───────same_id─┬─throwIf(notEquals(same_id, id))─┬─timeSeriesIdToTags(same_id)──────────────────────────────────┐
-│ 8374283493092 │ 8374283493092 │                               0 │ {'__name__':'http_requests_count','env':'dev','region':'eu'} │
-└───────────────┴───────────────┴─────────────────────────────────┴──────────────────────────────────────────────────────────────┘
+┌────────────id─┬───────same_id─┬─throwIf(notEquals(same_id, id))─┬─timeSeriesIdToTags(same_id)────────────────────────────────────────┐
+│ 8374283493092 │ 8374283493092 │                               0 │ [('__name__','http_requests_count'),('env','dev'),('region','eu')] │
+└───────────────┴───────────────┴─────────────────────────────────┴────────────────────────────────────────────────────────────────────┘
 ```
 
 ## timeSeriesJoinTags {#timeSeriesJoinTags}
 
 Introduced in: v26.1.0
 
-Joins the values of specified tags from a set of tags.
-The function inserts a separator between joined values and returns the tags
+Joins the values of specified tags extracted from a group of tags.
+The function inserts a separator between joined values and returns a new group of tags
 with the tag `dest_tag` set to the joined value.
-The tags can also be passed as a group of tags (see [timeSeriesTagsToGroup](/reference/functions/regular-functions/time-series-functions#timeSeriesTagsToGroup)), then the function returns a group too.
 This function mimics the logic of the prometheus function
 [label_join()](https://prometheus.io/docs/prometheus/latest/querying/functions/#label_join).
 
@@ -639,35 +534,23 @@ This function is non-deterministic: it can return different results for the same
 **Syntax**
 
 ```sql
-timeSeriesJoinTags(tags, dest_tag, separator, src_tags)
+timeSeriesJoinTags(group, dest_tag, separator, src_tags)
 ```
 
 **Arguments**
 
-- `tags` — A set of tags: a map of tag names to tag values or an array of pairs (tag_name, tag_value). A group of tags is also accepted. [`Map(String, String)`](/reference/data-types/map) or [`Array(Tuple(String, String))`](/reference/data-types/array) or [`UInt64`](/reference/data-types/int-uint)
-- `dest_tag` — The name of a tag which will be set to the joined result. [`String`](/reference/data-types/string)
+- `group` — A group of tags. [`UInt64`](/reference/data-types/int-uint)
+- `dest_tag` — The name of a tag with the joined result which will be added to the `group`. [`String`](/reference/data-types/string)
 - `separator` — A separator to insert between joined values. [`String`](/reference/data-types/string)
 - `src_tags` — The names of source tags with values which will be joined. [`Array(String)`](/reference/data-types/array)
 
 **Returned value**
 
-The tags with the `dest_tag` tag set to the joined result. If a group was passed then a group is returned. [`Map(String, String)`](/reference/data-types/map) or [`UInt64`](/reference/data-types/int-uint)
+Returns a new group of tags with the `dest_tag` tag set to the joined result. [`UInt64`](/reference/data-types/int-uint)
 
 **Examples**
 
 **Example**
-
-```sql title=Query
-SELECT timeSeriesJoinTags(map('__name__', 'up', 'src1', 'a', 'src2', 'b'), 'foo', ',', ['src1', 'src2']) AS tags
-```
-
-```response title=Response
-┌─tags────────────────────────────────────────────────┐
-│ {'__name__':'up','foo':'a,b','src1':'a','src2':'b'} │
-└─────────────────────────────────────────────────────┘
-```
-
-**Tags passed as a group**
 
 ```sql title=Query
 SELECT timeSeriesTagsToGroup([('__name__', 'up'), ('job', 'api-server'), ('src1', 'a'), ('src2', 'b'), ('src3', 'c')]) AS group,
@@ -676,9 +559,9 @@ SELECT timeSeriesTagsToGroup([('__name__', 'up'), ('job', 'api-server'), ('src1'
 ```
 
 ```response title=Response
-┌─group─┬─result_group─┬─timeSeriesGroupToTags(result_group)─────────────────────────────────────────────────┐
-│     1 │            2 │ {'__name__':'up','foo':'a,b,c','job':'api-server','src1':'a','src2':'b','src3':'c'} │
-└───────┴──────────────┴─────────────────────────────────────────────────────────────────────────────────────┘
+┌─group─┬─result_group─┬─timeSeriesGroupToTags(result_group)─────────────────────────────────────────────────────────────┐
+│     1 │            2 │ [('__name__','up'),('foo','a,b,c'),('job','api-server'),('src1','a'),('src2','b'),('src3','c')] │
+└───────┴──────────────┴─────────────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
 ## timeSeriesMetricTypeToSuffixes {#timeSeriesMetricTypeToSuffixes}
@@ -686,7 +569,6 @@ SELECT timeSeriesTagsToGroup([('__name__', 'up'), ('job', 'api-server'), ('src1'
 Introduced in: v26.8.0
 
 Returns the metric-name suffixes for a metric family of the given Prometheus type.
-The empty suffix of the types `histogram` and `gaugehistogram` is a native histogram, which is one series named like its family.
 
 **Syntax**
 
@@ -711,9 +593,9 @@ SELECT timeSeriesMetricTypeToSuffixes('histogram') AS suffixes;
 ```
 
 ```response title=Response
-┌─suffixes───────────────────────┐
-│ ['','_bucket','_count','_sum'] │
-└────────────────────────────────┘
+┌─suffixes────────────────────┐
+│ ['_bucket','_count','_sum'] │
+└─────────────────────────────┘
 ```
 
 ## timeSeriesPrometheusValueToString {#timeSeriesPrometheusValueToString}
@@ -798,8 +680,7 @@ SELECT timeSeriesRange('2025-06-01 00:00:00'::DateTime64(3), '2025-06-01 00:01:0
 
 Introduced in: v26.1.0
 
-Removes all tags except specified ones from a set of tags.
-The tags can also be passed as a group of tags (see [timeSeriesTagsToGroup](/reference/functions/regular-functions/time-series-functions#timeSeriesTagsToGroup)), then the function returns a group too.
+Removes all tags except specified ones from a group of tags.
 See also function [timeSeriesRemoveTag()](/reference/functions/regular-functions/time-series-functions#timeSeriesRemoveTag),
 [timeSeriesRemoveTags()](/reference/functions/regular-functions/time-series-functions#timeSeriesRemoveTags).
 
@@ -810,33 +691,21 @@ This function is non-deterministic: it can return different results for the same
 **Syntax**
 
 ```sql
-timeSeriesRemoveAllTagsExcept(tags, tags_to_keep)
+timeSeriesRemoveAllTagsExcept(group, tags_to_keep)
 ```
 
 **Arguments**
 
-- `tags` — A set of tags: a map of tag names to tag values or an array of pairs (tag_name, tag_value). A group of tags is also accepted. [`Map(String, String)`](/reference/data-types/map) or [`Array(Tuple(String, String))`](/reference/data-types/array) or [`UInt64`](/reference/data-types/int-uint)
-- `tags_to_keep` — The names of tags to keep. [`Array(String)`](/reference/data-types/array)
+- `group` — A group of tags. [`UInt64`](/reference/data-types/int-uint)
+- `tags_to_keep` — The names of tags to keep in the group. [`Array(String)`](/reference/data-types/array)
 
 **Returned value**
 
-The tags with only the specified tags kept. If a group was passed then a group is returned. [`Map(String, String)`](/reference/data-types/map) or [`UInt64`](/reference/data-types/int-uint)
+A new group of tags with only the specified tags kept. [`UInt64`](/reference/data-types/int-uint)
 
 **Examples**
 
 **Example**
-
-```sql title=Query
-SELECT timeSeriesRemoveAllTagsExcept(map('__name__', 'http_requests_count', 'env', 'dev', 'region', 'eu'), ['env']) AS tags
-```
-
-```response title=Response
-┌─tags──────────┐
-│ {'env':'dev'} │
-└───────────────┘
-```
-
-**Tags passed as a group**
 
 ```sql title=Query
 SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'http_requests_count') AS group,
@@ -846,7 +715,7 @@ SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'ht
 
 ```response title=Response
 ┌─group─┬─result_group─┬─timeSeriesGroupToTags(result_group)─┐
-│     1 │            2 │ {'env':'dev'}                       │
+│     1 │            2 │ [('env','dev')]                     │
 └───────┴──────────────┴─────────────────────────────────────┘
 ```
 
@@ -854,9 +723,8 @@ SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'ht
 
 Introduced in: v26.1.0
 
-Removes a specified tag from a set of tags.
-If there is no such tag then the tags are returned unchanged.
-The tags can also be passed as a group of tags (see [timeSeriesTagsToGroup](/reference/functions/regular-functions/time-series-functions#timeSeriesTagsToGroup)), then the function returns a group too.
+Removes a specified tag from a group of tags.
+If there is no such tag in the group then the group is returned unchanged.
 See also function [timeSeriesRemoveTags()](/reference/functions/regular-functions/time-series-functions#timeSeriesRemoveTags),
 [timeSeriesRemoveAllTagsExcept()](/reference/functions/regular-functions/time-series-functions#timeSeriesRemoveAllTagsExcept).
 
@@ -867,33 +735,21 @@ This function is non-deterministic: it can return different results for the same
 **Syntax**
 
 ```sql
-timeSeriesRemoveTag(tags, tag_to_remove)
+timeSeriesRemoveTag(group, tag_to_remove)
 ```
 
 **Arguments**
 
-- `tags` — A set of tags: a map of tag names to tag values or an array of pairs (tag_name, tag_value). A group of tags is also accepted. [`Map(String, String)`](/reference/data-types/map) or [`Array(Tuple(String, String))`](/reference/data-types/array) or [`UInt64`](/reference/data-types/int-uint)
-- `tag_to_remove` — The name of a tag to remove. [`String`](/reference/data-types/string)
+- `group` — A group of tags. [`UInt64`](/reference/data-types/int-uint)
+- `tag_to_remove` — The name of a tag to remove from the group. [`String`](/reference/data-types/string)
 
 **Returned value**
 
-The tags without the specified tag. If a group was passed then a group is returned. [`Map(String, String)`](/reference/data-types/map) or [`UInt64`](/reference/data-types/int-uint)
+A new group of tags without the specified tag. [`UInt64`](/reference/data-types/int-uint)
 
 **Examples**
 
 **Example**
-
-```sql title=Query
-SELECT timeSeriesRemoveTag(map('__name__', 'http_requests_count', 'env', 'dev', 'region', 'eu'), 'env') AS tags
-```
-
-```response title=Response
-┌─tags─────────────────────────────────────────────┐
-│ {'__name__':'http_requests_count','region':'eu'} │
-└──────────────────────────────────────────────────┘
-```
-
-**Tags passed as a group**
 
 ```sql title=Query
 SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'http_requests_count') AS group_of_3,
@@ -907,7 +763,7 @@ SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'ht
 
 ```response title=Response
 ┌─group_of_3─┬─group_of_2─┬─timeSeriesGroupToTags(group_of_2)─┬─group_of_1─┬─timeSeriesGroupToTags(group_of_1)─┬─empty_group─┬─timeSeriesGroupToTags(empty_group)─┐
-│          1 │          2 │ {'env':'dev','region':'eu'}       │          3 │ {'region':'eu'}                   │           0 │ {}                                 │
+│          1 │          2 │ [('env','dev'),('region','eu')]   │          3 │ [('region','eu')]                 │           0 │ []                                 │
 └────────────┴────────────┴───────────────────────────────────┴────────────┴───────────────────────────────────┴─────────────┴────────────────────────────────────┘
 ```
 
@@ -915,9 +771,8 @@ SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'ht
 
 Introduced in: v26.1.0
 
-Removes specified tags from a set of tags.
-If some of the specified tags are not in the set of tags the function ignores them.
-The tags can also be passed as a group of tags (see [timeSeriesTagsToGroup](/reference/functions/regular-functions/time-series-functions#timeSeriesTagsToGroup)), then the function returns a group too.
+Removes specified tags from a group of tags.
+If some of the specified tags are not in the group of tags the function ignores them.
 See also function [timeSeriesRemoveTag()](/reference/functions/regular-functions/time-series-functions#timeSeriesRemoveTag),
 [timeSeriesRemoveAllTagsExcept()](/reference/functions/regular-functions/time-series-functions#timeSeriesRemoveAllTagsExcept).
     
@@ -929,33 +784,21 @@ This function is non-deterministic: it can return different results for the same
 **Syntax**
 
 ```sql
-timeSeriesRemoveTags(tags, tags_to_remove)
+timeSeriesRemoveTags(group, tags_to_remove)
 ```
 
 **Arguments**
 
-- `tags` — A set of tags: a map of tag names to tag values or an array of pairs (tag_name, tag_value). A group of tags is also accepted. [`Map(String, String)`](/reference/data-types/map) or [`Array(Tuple(String, String))`](/reference/data-types/array) or [`UInt64`](/reference/data-types/int-uint)
-- `tags_to_remove` — The names of tags to remove. [`Array(String)`](/reference/data-types/array)
+- `group` — A group of tags. [`UInt64`](/reference/data-types/int-uint)
+- `tags_to_remove` — The names of tags to remove from the group. [`Array(String)`](/reference/data-types/array)
 
 **Returned value**
 
-The tags without the specified tags. If a group was passed then a group is returned. [`Map(String, String)`](/reference/data-types/map) or [`UInt64`](/reference/data-types/int-uint)
+A new group of tags without the specified tags. [`UInt64`](/reference/data-types/int-uint)
 
 **Examples**
 
 **Example**
-
-```sql title=Query
-SELECT timeSeriesRemoveTags(map('__name__', 'http_requests_count', 'env', 'dev', 'region', 'eu'), ['env', 'region']) AS tags
-```
-
-```response title=Response
-┌─tags───────────────────────────────┐
-│ {'__name__':'http_requests_count'} │
-└────────────────────────────────────┘
-```
-
-**Tags passed as a group**
 
 ```sql title=Query
 SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'http_requests_count') AS group_of_3,
@@ -966,9 +809,9 @@ SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'ht
 ```
 
 ```response title=Response
-┌─group_of_3─┬─group_of_1─┬─timeSeriesGroupToTags(group_of_1)──┬─empty_group─┬─timeSeriesGroupToTags(empty_group)─┐
-│          1 │          2 │ {'__name__':'http_requests_count'} │           0 │ {}                                 │
-└────────────┴────────────┴────────────────────────────────────┴─────────────┴────────────────────────────────────┘
+┌─group_of_3─┬─group_of_1─┬─timeSeriesGroupToTags(group_of_1)────┬─empty_group─┬─timeSeriesGroupToTags(empty_group)─┐
+│          1 │          2 │ [('__name__','http_requests_count')] │           0 │ []                                 │
+└────────────┴────────────┴──────────────────────────────────────┴─────────────┴────────────────────────────────────┘
 ```
 
 ## timeSeriesReplaceTag {#timeSeriesReplaceTag}
@@ -976,9 +819,8 @@ SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'ht
 Introduced in: v26.1.0
 
 Matches the regular expression `regex` against the value of the tag `src_tag`.
-If it matches, the value of the tag `dest_tag` in the returned tags will be the expansion of `replacement`,
+If it matches, the value of the tag `dest_tag` in the returned group will be the expansion of `replacement`,
 together with the original tags in the input.
-The tags can also be passed as a group of tags (see [timeSeriesTagsToGroup](/reference/functions/regular-functions/time-series-functions#timeSeriesTagsToGroup)), then the function returns a group too.
 This function mimics the logic of the prometheus function
 [label_replace()](https://prometheus.io/docs/prometheus/latest/querying/functions/#label_replace).
     
@@ -990,36 +832,24 @@ This function is non-deterministic: it can return different results for the same
 **Syntax**
 
 ```sql
-timeSeriesReplaceTag(tags, dest_tag, replacement, src_tag, regex)
+timeSeriesReplaceTag(group, dest_tag, replacement, src_tag, regex)
 ```
 
 **Arguments**
 
-- `tags` — A set of tags: a map of tag names to tag values or an array of pairs (tag_name, tag_value). A group of tags is also accepted. [`Map(String, String)`](/reference/data-types/map) or [`Array(Tuple(String, String))`](/reference/data-types/array) or [`UInt64`](/reference/data-types/int-uint)
-- `dest_tag` — The name of a destination tag. [`String`](/reference/data-types/string)
+- `group` — A group of tags. [`UInt64`](/reference/data-types/int-uint)
+- `dest_tag` — The name of a destination tag to get the result group. [`String`](/reference/data-types/string)
 - `replacement` — A replacement pattern, can contain $1, $2 or $name to refer capturing groups in the regular expression 'regex'. [`String`](/reference/data-types/string)
 - `src_tag` — The name of a tag which value is used to match the regular expression 'regex'. [`String`](/reference/data-types/string)
 - `regex` — A regular expression. [`String`](/reference/data-types/string)
 
 **Returned value**
 
-The tags with maybe `dest_tag` added. If a group was passed then a group is returned. [`Map(String, String)`](/reference/data-types/map) or [`UInt64`](/reference/data-types/int-uint)
+A new group of tags with maybe `dest_tag` added. [`UInt64`](/reference/data-types/int-uint)
 
 **Examples**
 
 **Example**
-
-```sql title=Query
-SELECT timeSeriesReplaceTag(map('__name__', 'up', 'service', 'a:c'), 'foo', '$1', 'service', '(.*):.*') AS tags
-```
-
-```response title=Response
-┌─tags────────────────────────────────────────┐
-│ {'__name__':'up','foo':'a','service':'a:c'} │
-└─────────────────────────────────────────────┘
-```
-
-**Tags passed as a group**
 
 ```sql title=Query
 SELECT timeSeriesTagsToGroup([('__name__', 'up'), ('job', 'api-server'), ('service', 'a:c')]) AS group,
@@ -1028,74 +858,9 @@ SELECT timeSeriesTagsToGroup([('__name__', 'up'), ('job', 'api-server'), ('servi
 ```
 
 ```response title=Response
-┌─group─┬─result_group─┬─timeSeriesGroupToTags(result_group)────────────────────────────┐
-│     1 │            2 │ {'__name__':'up','foo':'a','job':'api-server','service':'a:c'} │
-└───────┴──────────────┴────────────────────────────────────────────────────────────────┘
-```
-
-## timeSeriesSliceSortedArray {#timeSeriesSliceSortedArray}
-
-Introduced in: v26.11.0
-
-Returns the samples of a time series with timestamps in the interval `[min_time, max_time]`.
-
-The samples are passed as an array of tuples sorted by timestamp whose first element is the timestamp: for example the `(timestamp, value)`
-pairs of the `samples` column of the samples table of a `TimeSeries` table or a result of the aggregate function `timeSeriesGroupArray`,
-or the histogram tuples of the `histograms` column of the samples table. The function finds the requested interval in the array
-with a binary search on the timestamps, so the array must be sorted by timestamp.
-
-If the array is not sorted, the result is not specified: the function returns some part of the array, which can
-include samples outside of the interval and miss samples inside of it. The function doesn't check that the array is sorted.
-
-The function returns an array of the same type as `sorted_samples`. If `min_time` is greater than `max_time`, the function returns an empty array.
-
-<Note>
-This function is in private preview, enable it by setting `enable_time_series_table = 1`.
-</Note>
-    
-
-**Syntax**
-
-```sql
-timeSeriesSliceSortedArray(sorted_samples, min_time, max_time)
-```
-
-**Arguments**
-
-- `sorted_samples` — Samples of a time series sorted by timestamp: tuples whose first element is the timestamp, e.g. `(timestamp, value)` pairs or histogram tuples. The result is not specified if the array is not sorted. [`Array(Tuple(DateTime64, ...))`](/reference/data-types/array) or [`Array(Tuple(DateTime, ...))`](/reference/data-types/array) or [`Array(Tuple(UInt32, ...))`](/reference/data-types/array)
-- `min_time` — Start of the interval, inclusive. It is converted to the type of the timestamps. [`DateTime64`](/reference/data-types/datetime64) or [`DateTime`](/reference/data-types/datetime) or [`UInt32`](/reference/data-types/int-uint) or [`(U)Int*`](/reference/data-types/int-uint) or [`Float*`](/reference/data-types/float) or [`Decimal*`](/reference/data-types/decimal)
-- `max_time` — End of the interval, inclusive. It is converted to the type of the timestamps. [`DateTime64`](/reference/data-types/datetime64) or [`DateTime`](/reference/data-types/datetime) or [`UInt32`](/reference/data-types/int-uint) or [`(U)Int*`](/reference/data-types/int-uint) or [`Float*`](/reference/data-types/float) or [`Decimal*`](/reference/data-types/decimal)
-
-**Returned value**
-
-Returns the samples with timestamps in the interval `[min_time, max_time]`, in the same order and with the same array type as `sorted_samples`. [`Array(Tuple(T1, ...))`](/reference/data-types/array)
-
-**Examples**
-
-**Usage example**
-
-```sql title=Query
-SELECT timeSeriesSliceSortedArray([(100, 1.), (110, 2.), (120, 3.), (130, 4.)]::Array(Tuple(UInt32, Float64)), 105, 120) AS result
-```
-
-```response title=Response
-┌─result────────────┐
-│ [(110,2),(120,3)] │
-└───────────────────┘
-```
-
-**Slicing samples with DateTime64 timestamps**
-
-```sql title=Query
-SELECT timeSeriesSliceSortedArray(
-    [('2025-06-01 00:00:00'::DateTime64(3), 1.), ('2025-06-01 00:00:30'::DateTime64(3), 2.), ('2025-06-01 00:01:00'::DateTime64(3), 3.)],
-    '2025-06-01 00:00:15'::DateTime64(3), '2025-06-01 00:01:00'::DateTime64(3)) AS result
-```
-
-```response title=Response
-┌─result────────────────────────────────────────────────────────┐
-│ [('2025-06-01 00:00:30.000',2),('2025-06-01 00:01:00.000',3)] │
-└───────────────────────────────────────────────────────────────┘
+┌─group─┬─result_group─┬─timeSeriesGroupToTags(result_group)────────────────────────────────────┐
+│     1 │            2 │ [('__name__','up'),('foo','a'),('job','api-server'),('service','a:c')] │
+└───────┴──────────────┴────────────────────────────────────────────────────────────────────────┘
 ```
 
 ## timeSeriesStoreTags {#timeSeriesStoreTags}
@@ -1117,7 +882,7 @@ timeSeriesStoreTags(id, tags_array, separate_tag_name_1, separate_tag_value_1, .
 **Arguments**
 
 - `id` — Identifier of a time series. Can be of any comparable type. Rows with NULL identifiers are skipped. [`Any`](/reference/data-types/index)
-- `tags_array` — Array of pairs (tag_name, tag_value) or a map of tag names to tag values. [`Array(Tuple(String, String))`](/reference/data-types/array) or [`Map(String, String)`](/reference/data-types/map) or [`NULL`](/reference/syntax#null)
+- `tags_array` — Array of pairs (tag_name, tag_value). [`Array(Tuple(String, String))`](/reference/data-types/array) or [`NULL`](/reference/syntax#null)
 - `separate_tag_name_i` — The name of a tag. [`String`](/reference/data-types/string) or [`FixedString`](/reference/data-types/fixedstring)
 - `separate_tag_value_i` — The value of a tag. [`String`](/reference/data-types/string) or [`FixedString`](/reference/data-types/fixedstring) or [`Nullable(String)`](/reference/data-types/nullable)
 
@@ -1138,9 +903,9 @@ SELECT 8374283493092 AS id,
 ```
 
 ```response title=Response
-┌────────────id─┬───────same_id─┬─throwIf(notEquals(same_id, id))─┬─timeSeriesIdToTags(same_id)──────────────────────────────────┬─timeSeriesGroupToTags(timeSeriesIdToGroup(same_id))──────────┐
-│ 8374283493092 │ 8374283493092 │                               0 │ {'__name__':'http_requests_count','env':'dev','region':'eu'} │ {'__name__':'http_requests_count','env':'dev','region':'eu'} │
-└───────────────┴───────────────┴─────────────────────────────────┴──────────────────────────────────────────────────────────────┴──────────────────────────────────────────────────────────────┘
+┌────────────id─┬───────same_id─┬─throwIf(notEquals(same_id, id))─┬─timeSeriesIdToTags(same_id)────────────────────────────────────────┬─timeSeriesGroupToTags(timeSeriesIdToGroup(same_id))────────────────┐
+│ 8374283493092 │ 8374283493092 │                               0 │ [('__name__','http_requests_count'),('env','dev'),('region','eu')] │ [('__name__','http_requests_count'),('env','dev'),('region','eu')] │
+└───────────────┴───────────────┴─────────────────────────────────┴────────────────────────────────────────────────────────────────────┴────────────────────────────────────────────────────────────────────┘
 ```
 
 ## timeSeriesTagsToGroup {#timeSeriesTagsToGroup}
@@ -1165,7 +930,7 @@ timeSeriesTagsToGroup(tags_array, tag_name_1, tag_value_1, tag_name2, tag_value2
 
 **Arguments**
 
-- `tags_array` — Array of pairs (tag_name, tag_value) or a map of tag names to tag values. [`Array(Tuple(String, String))`](/reference/data-types/array) or [`Map(String, String)`](/reference/data-types/map) or [`NULL`](/reference/syntax#null)
+- `tags_array` — Array of pairs (tag_name, tag_value). [`Array(Tuple(String, String))`](/reference/data-types/array) or [`NULL`](/reference/syntax#null)
 - `tag_name_i` — The name of a tag. [`String`](/reference/data-types/string) or [`FixedString`](/reference/data-types/fixedstring)
 - `tag_value_i` — The value of a tag. [`String`](/reference/data-types/string) or [`FixedString`](/reference/data-types/fixedstring) or [`Nullable(String)`](/reference/data-types/nullable)
 
@@ -1187,9 +952,9 @@ SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'ht
 ```
 
 ```response title=Response
-┌─group1─┬─group2─┬─empty_group─┬─same_group2─┬─throwIf(notEquals(same_group2, group2))─┬─timeSeriesGroupToTags(group2)─┐
-│      1 │      2 │           0 │           2 │                                       0 │ {'__name__':'http_failures'}  │
-└────────┴────────┴─────────────┴─────────────┴─────────────────────────────────────────┴───────────────────────────────┘
+┌─group1─┬─group2─┬─empty_group─┬─same_group2─┬─throwIf(notEquals(same_group2, group2))─┬─timeSeriesGroupToTags(group2)──┐
+│      1 │      2 │           0 │           2 │                                       0 │ [('__name__','http_failures')] │
+└────────┴────────┴─────────────┴─────────────┴─────────────────────────────────────────┴────────────────────────────────┘
 ```
 
 ## timeSeriesTagsToMap {#timeSeriesTagsToMap}
@@ -1240,7 +1005,6 @@ Checks the `condition` and if it's true throws an exception with the following m
 If the `condition` is false the function returns `0`.
 This function is similar to [throwIf()](/reference/functions/regular-functions/other-functions#throwIf),
 but uses a different error code and formats the error message differently.
-The tags can also be passed as a group of tags (see [timeSeriesTagsToGroup](/reference/functions/regular-functions/time-series-functions#timeSeriesTagsToGroup)).
     
 
 <Note>
@@ -1250,13 +1014,13 @@ This function is non-deterministic: it can return different results for the same
 **Syntax**
 
 ```sql
-timeSeriesThrowDuplicateSeriesIf(condition, tags)
+timeSeriesThrowDuplicateSeriesIf(condition, group)
 ```
 
 **Arguments**
 
 - `condition` — Condition to check, usually contains function [count()](/reference/functions/aggregate-functions/count#count) [`UInt8`](/reference/data-types/int-uint)
-- `tags` — A set of tags: a map of tag names to tag values or an array of pairs (tag_name, tag_value). A group of tags is also accepted. [`Map(String, String)`](/reference/data-types/map) or [`Array(Tuple(String, String))`](/reference/data-types/array) or [`UInt64`](/reference/data-types/int-uint)
+- `group` — Group of tags. [`UInt64`](/reference/data-types/int-uint)
 
 **Returned value**
 
@@ -1264,16 +1028,16 @@ Returns `0`. [`UInt8`](/reference/data-types/int-uint)
 
 **Examples**
 
-**One series per set of tags**
+**One series per group**
 
 ```sql title=Query
 CREATE TABLE test(tags Array(Tuple(String, String))) engine=Memory;
 
 INSERT INTO test VALUES ([('__name__', 'up')]);
 
-SELECT timeSeriesThrowDuplicateSeriesIf(count() > 1, tags)
+SELECT timeSeriesThrowDuplicateSeriesIf(count() > 1, timeSeriesTagsToGroup(tags))
 FROM test
-GROUP BY tags;
+GROUP BY timeSeriesTagsToGroup(tags);
 ```
 
 ```response title=Response
@@ -1285,9 +1049,9 @@ GROUP BY tags;
 ```sql title=Query
 INSERT INTO test VALUES ([('__name__', 'up')]);
 
-SELECT timeSeriesThrowDuplicateSeriesIf(count() > 1, tags)
+SELECT timeSeriesThrowDuplicateSeriesIf(count() > 1, timeSeriesTagsToGroup(tags))
 FROM test
-GROUP BY tags;
+GROUP BY timeSeriesTagsToGroup(tags);
 ```
 
 ```response title=Response
