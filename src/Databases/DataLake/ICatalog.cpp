@@ -351,7 +351,7 @@ std::optional<StorageType> TableMetadata::tryGetStorageType() const
 {
     if (!storage_type_str.empty())
         return tryParseStorageTypeFromString(storage_type_str);
-    if (location_without_path.find("://") == std::string::npos)
+    if (!location_without_path.contains("://"))
         return {};
     return tryParseStorageTypeFromString(location_without_path);
 }
