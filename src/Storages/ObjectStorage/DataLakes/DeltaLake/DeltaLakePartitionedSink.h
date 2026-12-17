@@ -92,6 +92,8 @@ private:
     const ObjectStoragePtr object_storage;
     const std::optional<FormatSettings> format_settings;
     const FormatFilterInfoPtr format_filter_info;
+    /// One for all the partitions, so that their files share the encoding threads.
+    const FormatEncodingRunnerPtr encoding_runner;
     const size_t data_file_max_rows;
     const size_t data_file_max_bytes;
     const bool accurate_write_cast;

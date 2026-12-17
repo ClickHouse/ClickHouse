@@ -22,6 +22,7 @@
 #include <Storages/ObjectStorage/DataLakes/DataLakeRefreshCursorStore.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/StoredObject.h>
+#include <Formats/FormatEncodingRunner.h>
 #include <Formats/FormatFactory.h>
 #include <Functions/CastOverloadResolver.h>
 #include <Functions/DateTimeTransforms.h>
@@ -315,6 +316,7 @@ IcebergWriteSession::IcebergWriteSession(
     , path_resolver(std::make_shared<const Iceberg::IcebergPathResolver>(persistent_table_components_.path_resolver))
     , data_lake_settings(configuration_->getDataLakeSettings())
     , write_format(configuration_->format)
+    , encoding_runner(std::make_shared<FormatEncodingRunner>(context_->getSettingsRef()))
 {
     /// Once per insert, whatever the number of its sinks is.
     readLatestMetadata();
@@ -497,7 +499,8 @@ IcebergWriteSession::PartitionWriter & IcebergWriteSession::addWriter(const Chun
         context,
         format_settings,
         write_format,
-        sample_block);
+        sample_block,
+        encoding_runner);
 
     std::lock_guard lock(sinks_mutex);
     return partition_writers.emplace_back(partition_key, std::move(writer));

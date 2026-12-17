@@ -1,6 +1,7 @@
 300000	44999850000
 Parquet	0
 Vortex	0
+Iceberg_many	1
 Parquet_many	1
 Parquet_one	1
 Vortex_many	1

@@ -16,6 +16,9 @@ namespace DB
 class IOutputFormat;
 using OutputFormatPtr = std::shared_ptr<IOutputFormat>;
 
+class FormatEncodingRunner;
+using FormatEncodingRunnerPtr = std::shared_ptr<FormatEncodingRunner>;
+
 /// Buffers of the finished data files of one INSERT stream after `preFinalize`, oldest first.
 class DataFileUploads
 {
@@ -48,7 +51,8 @@ public:
         ContextPtr context_,
         const std::optional<FormatSettings> & format_settings_,
         const String & write_format_,
-        SharedHeader sample_block_);
+        SharedHeader sample_block_,
+        FormatEncodingRunnerPtr encoding_runner_);
 
     void consume(const Chunk & chunk);
     void startNewFile();
@@ -108,6 +112,7 @@ private:
     std::optional<FormatSettings> format_settings;
     const String& write_format;
     SharedHeader sample_block;
+    FormatEncodingRunnerPtr encoding_runner;
     UInt64 total_bytes = 0;
     bool cancelled = false;
 };

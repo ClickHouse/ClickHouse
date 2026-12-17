@@ -17,6 +17,7 @@
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesDecimal.h>
 
+#include <Formats/FormatEncodingRunner.h>
 #include <Formats/FormatFactory.h>
 #include <Processors/Formats/IOutputFormat.h>
 #include <Interpreters/Context.h>
@@ -174,6 +175,7 @@ DeltaLakePartitionedSink::DeltaLakePartitionedSink(
     , object_storage(object_storage_)
     , format_settings(format_settings_)
     , format_filter_info(std::move(format_filter_info_))
+    , encoding_runner(std::make_shared<FormatEncodingRunner>(context_->getSettingsRef()))
     , data_file_max_rows(context_->getSettingsRef()[Setting::delta_lake_insert_max_rows_in_data_file])
     , data_file_max_bytes(context_->getSettingsRef()[Setting::delta_lake_insert_max_bytes_in_data_file])
     , accurate_write_cast(context_->getSettingsRef()[Setting::delta_lake_accurate_write_cast])
@@ -441,7 +443,9 @@ DeltaLakePartitionedSink::createSinkForPartition(std::string_view partition_key)
         getContext(),
         write_format,
         write_compression_method,
-        format_filter_info);
+        format_filter_info,
+        /* fail_if_exists */ false,
+        encoding_runner);
 }
 
 void DeltaLakePartitionedSink::onFinish()

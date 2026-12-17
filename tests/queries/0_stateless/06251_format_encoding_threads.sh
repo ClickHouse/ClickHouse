@@ -29,7 +29,7 @@ for format in Parquet Vortex; do
         SELECT '${format}', sum(value) FROM system.events WHERE event = 'LocalThreadPoolJobs'"
 done
 
-# A query has at most `max_threads` threads of the pipeline and `max_threads` threads of the formats.
+# A query has at most `max_threads` threads of the pipeline, `max_threads` threads of the formats and the two threads that start it.
 for format in Parquet Vortex; do
     ${CLICKHOUSE_CLIENT} --query_id "${U}_${format}_many" -q "
         INSERT INTO FUNCTION file('${U}/${format}/{_partition_id}', ${format}) PARTITION BY number % 100
@@ -41,9 +41,17 @@ for format in Parquet Vortex; do
             SETTINGS max_threads = 4, max_insert_threads = 1"
 done
 
+# The files of an insert into an Iceberg table share the threads as well.
+${CLICKHOUSE_CLIENT} -q "
+    CREATE TABLE iceberg (p Int32, x Int64, s String) ENGINE = IcebergLocal('${DIR}/iceberg/', 'Parquet') PARTITION BY p
+        SETTINGS output_format_parquet_row_group_size = 1000"
+${CLICKHOUSE_CLIENT} --query_id "${U}_Iceberg_many" -q "
+    INSERT INTO iceberg SELECT toInt32(number % 32), toInt64(number), toString(number) FROM numbers(1000000)
+        SETTINGS allow_insert_into_iceberg = 1, max_threads = 4, max_insert_threads = 1"
+
 ${CLICKHOUSE_CLIENT} -q "
     SYSTEM FLUSH LOGS query_log;
-    SELECT replaceOne(query_id, '${U}_', ''), peak_threads_usage <= 8
+    SELECT replaceOne(query_id, '${U}_', ''), peak_threads_usage <= 10
     FROM system.query_log
     WHERE current_database = currentDatabase() AND event_date >= yesterday() AND type = 'QueryFinish' AND startsWith(query_id, '${U}_')
     ORDER BY query_id"
