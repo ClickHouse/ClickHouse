@@ -32,13 +32,7 @@ bool ParserTableExpression::parseImpl(Pos & pos, ASTPtr & node, Expected & expec
 
     if (!ParserWithOptionalAlias(std::make_unique<ParserSubquery>(), allow_alias_without_as_keyword).parse(pos, res->subquery, expected)
         && !ParserWithOptionalAlias(std::make_unique<ParserFunction>(false, true), allow_alias_without_as_keyword).parse(pos, res->table_function, expected)
-        /// A table is referred to by its name, without a `UUID` clause: the clause belongs to the definition of a table.
-        /// A reference is formatted without it, so a query with the clause did not survive formatting and parsing back,
-        /// and a table found by the UUID alone is not necessarily a table that the name would resolve to
-        /// (a temporary table of another session).
-        && !ParserWithOptionalAlias(
-                std::make_unique<ParserCompoundIdentifier>(ParserCompoundIdentifier::Options{.table_name = true, .allow_query_parameter = true}),
-                allow_alias_without_as_keyword)
+        && !ParserWithOptionalAlias(std::make_unique<ParserCompoundIdentifier>(true, true), allow_alias_without_as_keyword)
                 .parse(pos, res->database_and_table_name, expected)
         && !ParserWithOptionalAlias(std::make_unique<ParserTableAsStringLiteralIdentifier>(), allow_alias_without_as_keyword)
                 .parse(pos, res->database_and_table_name, expected))
