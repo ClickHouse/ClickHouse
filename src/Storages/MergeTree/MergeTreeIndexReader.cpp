@@ -53,7 +53,7 @@ static std::unique_ptr<MergeTreeReaderStream> makeIndexReaderStream(
             marks_count,
             /// The reader's own ranges repeat the single mark once per selected data range.
             MarkRanges{{0, marks_count}},
-            std::move(settings),
+            settings,
             uncompressed_cache,
             file_size,
             /*marks_loader=*/ nullptr,

@@ -38,7 +38,7 @@ namespace
 void executeCommandsAndThrowIfError(const std::vector<std::function<void()>> & commands)
 {
     ExecutionStatus result(0);
-    for (auto & command : commands)
+    for (const auto & command : commands)
     {
         try
         {
