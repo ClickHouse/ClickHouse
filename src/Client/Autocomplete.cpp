@@ -399,6 +399,7 @@ bool Autocomplete::fetch(
         "" /* query_id */,
         QueryProcessingStage::Complete,
         Protocol::DataEncoding::Native,
+        /* terminal_output_settings */ nullptr,
         &helper_query_settings,
         &client_info,
         false,

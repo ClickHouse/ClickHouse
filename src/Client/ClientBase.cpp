@@ -1485,8 +1485,12 @@ bool ClientBase::useServerSideFormatting() const
 }
 
 
-void ClientBase::resolveTerminalDependentOutputSettings(Settings & settings, const ASTPtr & parsed_query) const
+Settings ClientBase::resolveTerminalDependentOutputSettings(const Settings & settings, const ASTPtr & parsed_query) const
 {
+    /// Only the values resolved here are changed in the result. The explicit values stay in `settings`: they are sent as
+    /// the settings of the query, which the query sees (e.g. `getSetting`) and the settings constraints check.
+    Settings resolved;
+
     const auto * query_with_output = dynamic_cast<const ASTQueryWithOutput *>(parsed_query.get());
     const bool into_file = query_with_output && query_with_output->out_file;
     const bool only_into_file = into_file && !query_with_output->isIntoOutfileWithStdout();
@@ -1495,25 +1499,29 @@ void ClientBase::resolveTerminalDependentOutputSettings(Settings & settings, con
     if (stdout_is_a_tty && !into_file)
     {
         if (settings[Setting::output_format_pretty_color].is_auto)
-            settings.set("output_format_pretty_color", 1);
+            resolved.set("output_format_pretty_color", 1);
         if (settings[Setting::output_format_pretty_glue_chunks].is_auto)
-            settings.set("output_format_pretty_glue_chunks", 1);
+            resolved.set("output_format_pretty_glue_chunks", 1);
         if (settings[Setting::chart_output].value == FormatSettings::ChartOutput::Auto)
-            settings.set("chart_output", "unicode");
+            resolved.set("chart_output", "unicode");
         const auto [tty_width, tty_height] = getTerminalSize();
-        if (settings[Setting::chart_text_width] == 0)
-            settings.set("chart_text_width", ChartOutputFormat::getAutoTextWidth(tty_width));
+        UInt64 chart_text_width = settings[Setting::chart_text_width];
+        if (chart_text_width == 0)
+        {
+            chart_text_width = ChartOutputFormat::getAutoTextWidth(tty_width);
+            resolved.set("chart_text_width", chart_text_width);
+        }
         if (settings[Setting::chart_text_height] == 0)
-            settings.set("chart_text_height", ChartOutputFormat::getAutoTextHeight(settings[Setting::chart_text_width], tty_height));
+            resolved.set("chart_text_height", ChartOutputFormat::getAutoTextHeight(chart_text_width, tty_height));
         /// The capabilities of the terminal are detected from the environment of the client.
         if (boost::iequals(settings[Setting::output_format_image_terminal_mode].value, "auto"))
         {
             switch (parseImageTerminalMode("auto", /* is_writing_to_terminal */ true))
             {
-                case ImageTerminalMode::None: settings.set("output_format_image_terminal_mode", ""); break;
-                case ImageTerminalMode::ITerm: settings.set("output_format_image_terminal_mode", "iterm"); break;
-                case ImageTerminalMode::Kitty: settings.set("output_format_image_terminal_mode", "kitty"); break;
-                case ImageTerminalMode::Sixel: settings.set("output_format_image_terminal_mode", "sixel"); break;
+                case ImageTerminalMode::None: resolved.set("output_format_image_terminal_mode", ""); break;
+                case ImageTerminalMode::ITerm: resolved.set("output_format_image_terminal_mode", "iterm"); break;
+                case ImageTerminalMode::Kitty: resolved.set("output_format_image_terminal_mode", "kitty"); break;
+                case ImageTerminalMode::Sixel: resolved.set("output_format_image_terminal_mode", "sixel"); break;
             }
         }
     }
@@ -1522,7 +1530,7 @@ void ClientBase::resolveTerminalDependentOutputSettings(Settings & settings, con
         && !only_into_file
         && !settings[Setting::output_format_pretty_grid_charset].changed
         && !terminalSupportsUTF8())
-        settings.set("output_format_pretty_grid_charset", "ASCII");
+        resolved.set("output_format_pretty_grid_charset", "ASCII");
 
     /// `adjustSettings` lifts the limits of the `Pretty` formats for the output that does not go to a terminal or goes to
     /// a pager, without marking them as changed, so they are not sent with the other settings. Send the values that
@@ -1531,10 +1539,11 @@ void ClientBase::resolveTerminalDependentOutputSettings(Settings & settings, con
     for (const auto & setting : {Setting::output_format_pretty_max_rows, Setting::output_format_pretty_max_value_width})
     {
         if (!settings[setting].changed && settings[setting].value != defaults[setting].value)
-            settings[setting] = settings[setting].value;
+            resolved[setting] = settings[setting].value;
     }
 
     /// The server disables squashing for a streaming query by itself.
+    return resolved;
 }
 
 
@@ -2479,6 +2488,7 @@ void ClientBase::processOrdinaryQuery(String query, ASTPtr parsed_query)
 
     auto data_encoding = Protocol::DataEncoding::Native;
     std::optional<Settings> settings_with_output_format;
+    std::optional<Settings> terminal_output_settings;
     NameSet settings_always_sent = settings_pinned_for_running_query;
     if (useServerSideFormatting())
     {
@@ -2486,15 +2496,13 @@ void ClientBase::processOrdinaryQuery(String query, ASTPtr parsed_query)
         data_encoding = Protocol::DataEncoding::Formatted;
         settings_with_output_format.emplace(*settings_to_send);
         settings_with_output_format->set("output_format", getOutputFormatName(parsed_query));
-        resolveTerminalDependentOutputSettings(*settings_with_output_format, parsed_query);
+        /// Sent in their own list, not as the settings of the query: the query sees the same settings as with `Native`.
+        terminal_output_settings = resolveTerminalDependentOutputSettings(*settings_to_send, parsed_query);
 
-        /// The values resolved here are sent whatever they are: `Connection::sendQuery` omits a value equal to the one
-        /// the server reported in the handshake, but the session may hold another one by now (e.g. after `SET profile`),
-        /// and the server would format the result differently from the client.
+        /// The output format is sent whatever it is: `Connection::sendQuery` omits a value equal to the one the server
+        /// reported in the handshake, but the session may hold another one by now (e.g. after `SET profile`), and the server
+        /// would format the result differently from the client.
         settings_always_sent.insert("output_format");
-        for (const auto & change : settings_with_output_format->changes())
-            if (!settings_to_send->isChanged(change.name) || settings_to_send->get(change.name) != change.value)
-                settings_always_sent.insert(change.name);
 
         settings_to_send = &*settings_with_output_format;
     }
@@ -2526,6 +2534,7 @@ void ClientBase::processOrdinaryQuery(String query, ASTPtr parsed_query)
                         client_context->getCurrentQueryId(),
                         query_processing_stage,
                         data_encoding,
+                        terminal_output_settings ? &*terminal_output_settings : nullptr,
                         settings_to_send,
                         &client_context->getClientInfo(),
                         true,
@@ -3344,6 +3353,7 @@ void ClientBase::processInsertQuery(String query, ASTPtr parsed_query)
             client_context->getCurrentQueryId(),
             query_processing_stage,
             Protocol::DataEncoding::Native,
+            /* terminal_output_settings */ nullptr,
             settings_to_send,
             &client_context->getClientInfo(),
             true,
@@ -7566,6 +7576,7 @@ Block ClientBase::fetchInternalQueryResult(
             internal_query_id,
             QueryProcessingStage::Complete,
             Protocol::DataEncoding::Native,
+            /* terminal_output_settings */ nullptr,
             settings_to_send ? &*settings_to_send : nullptr,
             &client_context->getClientInfo(), /// a valid client info (with a query kind) is required by the TCP server
             false, /// with_pending_data

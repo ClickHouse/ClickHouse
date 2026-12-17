@@ -109,6 +109,10 @@ public:
         /// With `Formatted`, the result comes in `ResultFormat` and `FormattedData` packets instead of `Data` packets.
         /// Throws if the server does not support it.
         Protocol::DataEncoding data_encoding,
+        /// With `Formatted`: the values that the client resolved for the settings whose automatic value depends on whether
+        /// the output is a terminal. The server uses them only in place of an automatic value, to encode the result.
+        /// They are not settings of the query. Must be null with `Native`.
+        const Settings * terminal_output_settings,
         const Settings * settings,
         const ClientInfo * client_info,
         bool with_pending_data,

@@ -541,9 +541,10 @@ private:
     void initOutputFormat(const Block & block, ASTPtr parsed_query);
     /// The output format the client encodes the result of the query in.
     String getOutputFormatName(const ASTPtr & parsed_query) const;
-    /// With `server_side_formatting` the server encodes the result without knowing the terminal of the client. Sets the
-    /// settings whose `auto` value depends on the terminal (colors, `Chart`, ...) to the values the client would use.
-    void resolveTerminalDependentOutputSettings(Settings & settings, const ASTPtr & parsed_query) const;
+    /// With `server_side_formatting` the server encodes the result without knowing the terminal of the client. Returns the
+    /// values the client would use for the settings whose `auto` value depends on the terminal (colors, `Chart`, ...) and
+    /// still have it in `settings`; only they are changed in the result.
+    Settings resolveTerminalDependentOutputSettings(const Settings & settings, const ASTPtr & parsed_query) const;
 
     /// Whether the current query uses `server_side_formatting`. The queries of the AI agent do not: their results are
     /// passed to the model from the blocks.

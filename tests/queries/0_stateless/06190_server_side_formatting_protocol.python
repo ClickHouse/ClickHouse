@@ -171,7 +171,15 @@ def serializeClientInfo(ba, query_id):
     writeStringBinary("", ba)  # tls_sni
 
 
-def sendQuery(s, query, data_encoding=FORMATTED, stage=2, settings=None, end_of_input=True):
+def writeSettings(settings, ba):
+    for name, value in settings.items():
+        writeStringBinary(name, ba)
+        writeVarUInt(0, ba)  # flags
+        writeStringBinary(value, ba)
+    writeStringBinary("", ba)  # end of settings
+
+
+def sendQuery(s, query, data_encoding=FORMATTED, stage=2, settings=None, end_of_input=True, terminal_settings=None):
     settings = dict(settings or {})
     settings.setdefault("send_profile_events", "0")
     settings.setdefault("send_logs_level", "none")
@@ -181,16 +189,14 @@ def sendQuery(s, query, data_encoding=FORMATTED, stage=2, settings=None, end_of_
     writeVarUInt(CLIENT_QUERY, ba)
     writeStringBinary(query_id, ba)
     serializeClientInfo(ba, query_id)
-    for name, value in settings.items():
-        writeStringBinary(name, ba)
-        writeVarUInt(0, ba)  # flags
-        writeStringBinary(value, ba)
-    writeStringBinary("", ba)  # end of settings
+    writeSettings(settings, ba)
     writeStringBinary(b"\x00", ba)  # external roles: an empty list
     writeStringBinary("", ba)  # no interserver secret
     writeVarUInt(stage, ba)
     writeVarUInt(0, ba)  # no compression
     writeVarUInt(data_encoding, ba)
+    if data_encoding == FORMATTED:
+        writeSettings(terminal_settings or {}, ba)  # the output settings for the terminal of the client
     writeStringBinary(query, ba)
     writeStringBinary("", ba)  # no parameters
     s.sendall(ba)
@@ -376,12 +382,28 @@ def main():
             receiveResponse(s)
     query(s, "SELECT 'the connection is usable' FORMAT CSV")
     query(s, "DROP TABLE {}".format(table))
+
+    print("--- the output settings for the terminal of the client")
+    # They are not settings of the query: the query does not see them, and they are accepted in the `readonly` mode.
+    terminal = {"output_format_pretty_grid_charset": "ASCII", "output_format_pretty_max_rows": "1"}
+    query(s, "SELECT getSetting('output_format_pretty_grid_charset'), getSetting('output_format_pretty_max_rows') FORMAT CSV",
+        settings={"readonly": "1"}, terminal_settings=terminal)
+    query(s, "SELECT number FROM numbers(3) FORMAT PrettyCompactMonoBlock", settings={"readonly": "1"}, terminal_settings=terminal)
+    # They replace only an automatic value.
+    query(s, "SELECT number FROM numbers(3) FORMAT PrettyCompactMonoBlock",
+        settings={"output_format_pretty_max_rows": "2"}, terminal_settings=terminal)
     s.close()
 
     print("--- the violations of the protocol close the connection")
     print("unknown data encoding")
     s = connect()
     sendQuery(s, "SELECT 1", data_encoding=2)
+    receiveResponse(s)
+    expectClosed(s)
+
+    print("an output setting that does not depend on the terminal")
+    s = connect()
+    sendQuery(s, "SELECT 1", terminal_settings={"max_threads": "1"})
     receiveResponse(s)
     expectClosed(s)
 

@@ -209,6 +209,7 @@ std::vector<String> Client::loadWarningMessages()
                           "" /* query_id */,
                           QueryProcessingStage::Complete,
                           Protocol::DataEncoding::Native,
+                          /* terminal_output_settings */ nullptr,
                           &probe_settings,
                           &client_context->getClientInfo(), false, {}, {});
     while (true)

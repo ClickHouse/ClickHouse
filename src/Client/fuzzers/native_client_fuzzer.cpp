@@ -153,7 +153,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size)
         const auto timeouts = fuzzerTimeouts();
         connection.forceConnected(timeouts);
         connection.sendQuery(
-            timeouts, "SELECT 1", /* query_parameters= */ {}, /* query_id_= */ "", stage, Protocol::DataEncoding::Native,
+            timeouts, "SELECT 1", /* query_parameters= */ {}, /* query_id_= */ "", stage, Protocol::DataEncoding::Native, /* terminal_output_settings= */ nullptr,
             /* settings= */ nullptr, /* client_info= */ nullptr, /* with_pending_data= */ false,
             /* external_roles= */ {}, /* process_progress_callback= */ {});
 

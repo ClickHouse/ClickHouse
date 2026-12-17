@@ -1107,6 +1107,7 @@ void Connection::sendQuery(
     const String & query_id_,
     UInt64 stage,
     Protocol::DataEncoding data_encoding_,
+    const Settings * terminal_output_settings,
     const Settings * settings,
     const ClientInfo * client_info,
     bool with_pending_data,
@@ -1142,6 +1143,8 @@ void Connection::sendQuery(
             ErrorCodes::SUPPORT_IS_DISABLED,
             "Server {} with protocol revision {} does not support the formatted data encoding (the minimum revision is {})",
             getDescription(), server_revision, DBMS_MIN_PROTOCOL_VERSION_WITH_FORMATTED_DATA);
+    if (terminal_output_settings && data_encoding_ != Protocol::DataEncoding::Formatted)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "The terminal output settings are sent only with the formatted data encoding");
     data_encoding = data_encoding_;
 
     /// Query is not executed within sendQuery() function.
@@ -1282,7 +1285,17 @@ void Connection::sendQuery(
     writeVarUInt(static_cast<bool>(compression), *out);
 
     if (server_revision >= DBMS_MIN_PROTOCOL_VERSION_WITH_FORMATTED_DATA)
+    {
         writeVarUInt(static_cast<UInt64>(data_encoding), *out);
+        /// The list is present only with the `Formatted` encoding, in the same encoding as the settings of the query.
+        if (data_encoding == Protocol::DataEncoding::Formatted)
+        {
+            if (terminal_output_settings)
+                terminal_output_settings->write(*out);
+            else
+                Settings::writeEmpty(*out);
+        }
+    }
 
     writeStringBinary(query, *out);
 

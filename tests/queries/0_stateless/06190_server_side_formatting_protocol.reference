@@ -74,8 +74,24 @@ SELECT 'the connection is usable' FORMAT CSV
   EndOfStream
 DROP TABLE t_formatted
   EndOfStream
+--- the output settings for the terminal of the client
+SELECT getSetting('output_format_pretty_grid_charset'), getSetting('output_format_pretty_max_rows') FORMAT CSV
+  ResultFormat CSV (text/csv; charset=UTF-8; header=absent)
+  data: "UTF-8",1000\n
+  EndOfStream
+SELECT number FROM numbers(3) FORMAT PrettyCompactMonoBlock
+  ResultFormat PrettyCompactMonoBlock (text/plain; charset=UTF-8)
+  data:    +-number-+\n1. |      0 |\n   +--------+\nShowed 1 out of 3 rows.\n
+  EndOfStream
+SELECT number FROM numbers(3) FORMAT PrettyCompactMonoBlock
+  ResultFormat PrettyCompactMonoBlock (text/plain; charset=UTF-8)
+  data:    +-number-+\n1. |      0 |\n   - - - - - \n3. |      2 |\n   +--------+\nShowed 2 out of 3 rows.\n
+  EndOfStream
 --- the violations of the protocol close the connection
 unknown data encoding
+  error 117
+  the connection is closed
+an output setting that does not depend on the terminal
   error 117
   the connection is closed
 FormattedData before FormattedDataRequest

@@ -264,6 +264,7 @@ void LocalConnection::sendQuery(
     const String & query_id,
     UInt64 stage,
     Protocol::DataEncoding data_encoding,
+    const Settings * /* terminal_output_settings */,
     const Settings * query_settings,
     const ClientInfo * client_info,
     bool,

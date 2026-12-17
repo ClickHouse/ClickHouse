@@ -244,9 +244,10 @@ namespace
 
 /// The settings whose automatic value depends on whether the output is a terminal (`FormatSettings::is_writing_to_terminal`),
 /// and whether `settings` hold that automatic value. With `Protocol::DataEncoding::Formatted` the server does not see where
-/// the client writes the result, so the client resolves these settings and sends the values in the `Query` packet.
-/// They describe the display of the client, which formats the result itself without `Formatted`, so they are not checked
-/// against the settings constraints (e.g. `readonly`) and only replace a value that is still automatic.
+/// the client writes the result, so the client resolves these settings and sends the values in their own list of the `Query`
+/// packet, apart from the settings of the query. They describe the display of the client, which formats the result itself
+/// without `Formatted`, so they are not checked against the settings constraints (e.g. `readonly`), the query does not see
+/// them, and they only replace a value that is still automatic.
 /// `output_format_pretty_grid_charset` has no automatic value: the client sets it for a terminal without UTF-8 unless it is changed.
 /// Neither have `output_format_pretty_max_rows` and `output_format_pretty_max_value_width`: unless they are changed, the client
 /// lifts these limits for the output that does not go to a terminal or goes to a pager (see `ClientBase::adjustSettings`).
@@ -3164,6 +3165,27 @@ void TCPHandler::processQuery(std::shared_ptr<QueryState> & state)
         if (data_encoding > static_cast<UInt64>(Protocol::DataEncoding::Formatted))
             throw Exception(ErrorCodes::INCORRECT_DATA, "Unknown data encoding: {}", data_encoding);
         state->data_encoding = static_cast<Protocol::DataEncoding>(data_encoding);
+
+        /// The values of the client for the settings that depend on its terminal. They are applied when the result is
+        /// formatted, only in place of an automatic value, see `processOrdinaryQuery`. They are not settings of the query,
+        /// so neither the query sees them nor the settings constraints restrict them: with the `Native` encoding the client
+        /// formats the result itself.
+        if (state->data_encoding == Protocol::DataEncoding::Formatted)
+        {
+            Settings terminal_output_settings;
+            terminal_output_settings.read(*in);
+            for (const auto & change : terminal_output_settings.changes())
+            {
+                const auto check = std::ranges::find_if(terminal_dependent_output_setting_checks,
+                    [&](const auto & item) { return item.first == change.name; });
+                if (check == terminal_dependent_output_setting_checks.end())
+                    throw Exception(ErrorCodes::INCORRECT_DATA,
+                        "The setting {} does not depend on the terminal of the client and cannot be passed as its output setting",
+                        change.name);
+                if (!check->second(terminal_output_settings))
+                    state->terminal_dependent_output_settings.push_back(change);
+            }
+        }
     }
 
     readStringBinary(state->query, *in);
@@ -3333,23 +3355,6 @@ void TCPHandler::processQuery(std::shared_ptr<QueryState> & state)
         passed_settings.set("optimize_const_name_size", -1);
 
     auto settings_changes = passed_settings.changes();
-
-    /// The values of the client for the settings that depend on its terminal. They are applied when the result is
-    /// formatted, only in place of an automatic value, see `processOrdinaryQuery`. They are not settings of the query
-    /// that the constraints restrict: the client formats the result itself with the `Native` encoding.
-    if (state->data_encoding == Protocol::DataEncoding::Formatted)
-    {
-        for (const auto & [name, is_auto] : terminal_dependent_output_setting_checks)
-        {
-            if (passed_settings.isChanged(name) && !is_auto(passed_settings))
-                state->terminal_dependent_output_settings.emplace_back(String(name), passed_settings.get(name));
-        }
-
-        std::erase_if(settings_changes, [](const SettingChange & change)
-        {
-            return std::ranges::any_of(terminal_dependent_output_setting_checks, [&](const auto & check) { return check.first == change.name; });
-        });
-    }
 
     if (query_kind == ClientInfo::QueryKind::INITIAL_QUERY)
     {

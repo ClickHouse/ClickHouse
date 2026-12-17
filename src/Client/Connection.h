@@ -151,6 +151,7 @@ public:
         const String & query_id_/* = "" */,
         UInt64 stage/* = QueryProcessingStage::Complete */,
         Protocol::DataEncoding data_encoding,
+        const Settings * terminal_output_settings,
         const Settings * settings/* = nullptr */,
         const ClientInfo * client_info/* = nullptr */,
         bool with_pending_data/* = false */,
