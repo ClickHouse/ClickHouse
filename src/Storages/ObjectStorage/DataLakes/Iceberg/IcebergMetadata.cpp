@@ -1400,12 +1400,8 @@ Pipe IcebergMetadata::executeCommand(
                 "so it can follow new metadata versions");
 
         checkTableRootIsQueriedPath(command_name);
-        if (command_name == "create_snapshot_ref")
-            return Iceberg::executeCreateSnapshotRef(
-                args, context, object_storage_, *data_lake_settings, persistent_components,
-                write_format, catalog_, storage_id.getTableName());
-        return Iceberg::executeDropSnapshotRef(
-            args, context, object_storage_, *data_lake_settings, persistent_components,
+        return Iceberg::executeSnapshotRef(
+            command_name, args, context, object_storage_, *data_lake_settings, persistent_components,
             write_format, catalog_, storage_id.getTableName());
     }
     else

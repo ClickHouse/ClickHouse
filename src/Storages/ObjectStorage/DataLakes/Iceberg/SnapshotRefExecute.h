@@ -14,17 +14,8 @@
 namespace DB::Iceberg
 {
 
-Pipe executeCreateSnapshotRef(
-    const ASTPtr & args,
-    ContextPtr context,
-    ObjectStoragePtr object_storage,
-    const DataLakeStorageSettings & data_lake_settings,
-    const PersistentTableComponents & persistent_components,
-    const String & write_format,
-    std::shared_ptr<DataLake::ICatalog> catalog,
-    const String & table_name);
-
-Pipe executeDropSnapshotRef(
+Pipe executeSnapshotRef(
+    const String & command,
     const ASTPtr & args,
     ContextPtr context,
     ObjectStoragePtr object_storage,

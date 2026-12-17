@@ -64,10 +64,7 @@ public:
         throw Exception(ErrorCodes::LOGICAL_ERROR, "The stub must throw");
     }
 
-    bool exists(const StoredObject & object) const override
-    {
-        return !object.remote_path.ends_with("version-hint.text") && exists_answer(exists_calls++);
-    }
+    bool exists(const StoredObject &) const override { return exists_answer(exists_calls++); }
 
     std::string getName() const override { return "ThrowingObjectStorage"; }
     ObjectStorageType getType() const override { return ObjectStorageType::None; }
@@ -143,14 +140,12 @@ bool commitWithFailingWrite(
         .compression_method = CompressionMethod::None,
     };
 
-    return Iceberg::writeMetadataFileAndVersionHint(
+    return Iceberg::writeMetadataFile(
         resolver,
         metadata_file_info,
         ATTEMPTED_METADATA,
-        Iceberg::IcebergPathFromMetadata::deserialize("/table/metadata/version-hint.text"),
         std::make_shared<ThrowingObjectStorage>(std::move(throw_write_error), std::move(exists_answer), stored_metadata),
         getContext().context,
-        /*try_write_version_hint=*/ false,
         verify_write_on_error);
 }
 

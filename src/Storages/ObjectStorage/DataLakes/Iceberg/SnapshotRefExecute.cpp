@@ -92,44 +92,18 @@ String normalizeRefType(const String & type, std::string_view command)
     return lowered;
 }
 
-bool snapshotIdExists(const Poco::JSON::Object::Ptr & metadata, Int64 snapshot_id)
-{
-    if (!metadata->has(f_snapshots) || metadata->isNull(f_snapshots))
-        return false;
-
-    auto snapshots = metadata->getArray(f_snapshots);
-    for (UInt32 i = 0; i < snapshots->size(); ++i)
-    {
-        auto snapshot = snapshots->getObject(i);
-        if (snapshot && snapshot->has(f_metadata_snapshot_id)
-            && snapshot->getValue<Int64>(f_metadata_snapshot_id) == snapshot_id)
-            return true;
-    }
-    return false;
-}
-
 Int64 currentSnapshotIdOrThrow(const Poco::JSON::Object::Ptr & metadata, std::string_view command)
 {
-    if (!metadata->has(f_current_snapshot_id) || metadata->isNull(f_current_snapshot_id))
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "{} requires a current snapshot; the table has none", command);
-
-    Int64 snapshot_id = metadata->getValue<Int64>(f_current_snapshot_id);
+    const Int64 snapshot_id = metadata->isNull(f_current_snapshot_id) ? -1 : metadata->getValue<Int64>(f_current_snapshot_id);
     if (snapshot_id < 0)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "{} requires a current snapshot; the table has none", command);
     return snapshot_id;
 }
 
-Poco::JSON::Object::Ptr refsObject(const Poco::JSON::Object::Ptr & metadata)
-{
-    if (!metadata->has(f_refs) || metadata->isNull(f_refs))
-        return nullptr;
-    return metadata->getObject(f_refs);
-}
-
 /// An explicit `refs` map must include the implicit `main` branch.
 Poco::JSON::Object::Ptr writableRefs(Poco::JSON::Object::Ptr metadata)
 {
-    auto refs = refsObject(metadata);
+    auto refs = metadata->getObject(f_refs);
     if (!refs)
     {
         refs = new Poco::JSON::Object;
@@ -170,23 +144,18 @@ Pipe resultPipe(const String & name, const String & type, Int64 snapshot_id, boo
 }
 
 bool commitFileMetadata(
+    const MetadataFileWithInfo & base,
     Poco::JSON::Object::Ptr metadata,
-    ContextPtr context,
-    ObjectStoragePtr object_storage,
-    const DataLakeStorageSettings & data_lake_settings,
-    const PersistentTableComponents & persistent_table_components,
+    const IcebergPathResolver & resolver,
     const String & write_format,
-    std::shared_ptr<DataLake::ICatalog> catalog,
+    const std::shared_ptr<DataLake::ICatalog> & catalog,
     const String & table_name,
-    Int32 last_version,
-    CompressionMethod compression_method,
-    const String & metadata_path,
-    const String & base_catalog_metadata_location,
-    LoggerPtr log)
+    bool create_version_hint,
+    const ObjectStoragePtr & object_storage,
+    const ContextPtr & context)
 {
-    FileNamesGenerator filename_generator(
-        persistent_table_components.path_resolver.getTableLocation(), catalog != nullptr, compression_method, write_format);
-    filename_generator.setBaseMetadata(last_version, metadata_path);
+    FileNamesGenerator filename_generator(resolver.getTableLocation(), catalog != nullptr, base.compression_method, write_format);
+    filename_generator.setBaseMetadata(base.version, base.path);
     const auto metadata_info = filename_generator.generateMetadataPathWithInfo();
     const auto base_timestamp = metadata->getValue<Int64>(f_last_updated_ms);
     if (base_timestamp == std::numeric_limits<Int64>::max())
@@ -199,314 +168,211 @@ bool commitFileMetadata(
 
     /// Other writers may only log previous versions. ClickHouse also logs the current file.
     const auto max_entries = context->getSettingsRef()[Setting::iceberg_metadata_previous_versions_max].value;
-    const auto base_file = persistent_table_components.path_resolver.reverseResolve(metadata_path).serialize();
+    const auto base_file = resolver.reverseResolve(base.path).serialize();
     const auto history = metadata->getArray(f_metadata_log);
     if (!history || history->size() == 0
         || history->getObject(static_cast<UInt32>(history->size() - 1))->getValue<String>(f_metadata_file) != base_file)
         appendToMetadataLog(metadata, base_file, base_timestamp, max_entries);
     appendToMetadataLog(metadata, metadata_info.path.serialize(), commit_timestamp, max_entries);
-    std::string json_representation = stringifyJSON(metadata, 4);
-    auto hint_path = filename_generator.generateVersionHint();
-    if (!writeMetadataFileAndVersionHint(
-            persistent_table_components.path_resolver,
-            metadata_info,
-            json_representation,
-            hint_path,
-            object_storage,
-            context,
-            data_lake_settings[DataLakeStorageSetting::iceberg_use_version_hint],
-            /* verify_write_on_error */ true))
-    {
-        LOG_WARNING(log, "Metadata commit conflict while updating snapshot references, retrying");
+
+    if (!writeMetadataFile(resolver, metadata_info, stringifyJSON(metadata, 4), object_storage, context, /* verify_write_on_error */ true))
         return false;
-    }
 
     if (catalog)
     {
-        auto catalog_filename = persistent_table_components.path_resolver.resolveForCatalog(metadata_info.path);
         const auto & [namespace_name, parsed_table_name] = DataLake::parseTableName(table_name);
-        bool committed = false;
+        bool committed;
         try
         {
             committed = catalog->updateMetadata(
-                namespace_name, parsed_table_name, catalog_filename, base_catalog_metadata_location, nullptr, metadata);
+                namespace_name,
+                parsed_table_name,
+                resolver.resolveForCatalog(metadata_info.path),
+                base.catalog_metadata_location,
+                nullptr,
+                metadata);
         }
-        catch (...)
+        catch (const Exception & e)
         {
-            if (getCurrentExceptionCode() == ErrorCodes::ICEBERG_COMMIT_REJECTED)
-                removeRejectedMetadataFile(persistent_table_components.path_resolver, metadata_info, object_storage);
+            if (e.code() == ErrorCodes::ICEBERG_COMMIT_REJECTED)
+                removeRejectedMetadataFile(resolver, metadata_info, object_storage);
             throw;
         }
         if (!committed)
         {
-            removeRejectedMetadataFile(persistent_table_components.path_resolver, metadata_info, object_storage);
-            LOG_WARNING(log, "Catalog commit conflict while updating snapshot references, retrying");
+            removeRejectedMetadataFile(resolver, metadata_info, object_storage);
             return false;
         }
     }
+
+    /// Only a committed file may become visible through `version-hint.text`.
+    if (!tryWriteVersionHintFile(
+            resolver,
+            metadata_info,
+            filename_generator.generateVersionHint(),
+            object_storage,
+            context,
+            create_version_hint,
+            /* assert_version_exactly */ false))
+        LOG_WARNING(getLogger("IcebergSnapshotRef"), "Committed {}, but could not advance `version-hint.text`", metadata_info.path);
     return true;
 }
 
-struct CreateOptions
+struct SnapshotRefOptions
 {
     String name;
     String type;
     std::optional<Int64> snapshot_id;
-    bool if_not_exists = false;
+    bool create = false;
+    bool skip_if_unchanged = false;
 };
 
-CreateOptions parseCreateOptions(const ASTPtr & args)
+SnapshotRefOptions parseOptions(const String & command, const ASTPtr & args)
 {
-    static constexpr std::string_view cmd = "create_snapshot_ref";
-    ExecuteCommandArgs schema{String(cmd)};
+    SnapshotRefOptions options;
+    options.create = command == "create_snapshot_ref";
+    if (!options.create && command != "drop_snapshot_ref")
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unknown Iceberg snapshot reference command '{}'", command);
+
+    ExecuteCommandArgs schema(command);
     schema.addPositional("name", Field::Types::String);
-    schema.addNamed("type", Field::Types::String);
-    schema.addNamed("snapshot_id");
-    schema.addNamed("if_not_exists");
-    schema.addDefault("type", Field(String(f_branch)));
-    schema.addDefault("if_not_exists", Field(UInt64(0)));
+    if (options.create)
+    {
+        schema.addNamed("type", Field::Types::String);
+        schema.addNamed("snapshot_id");
+        schema.addDefault("type", Field(String(f_branch)));
+    }
+    const String skip_option = options.create ? "if_not_exists" : "if_exists";
+    schema.addNamed(skip_option);
+    schema.addDefault(skip_option, Field(UInt64(0)));
 
-    auto parsed = schema.parse(args);
-    CreateOptions options;
+    const auto parsed = schema.parse(args);
     options.name = parsed.getAs<String>("name");
-    validateRefName(options.name, cmd);
-    options.type = normalizeRefType(parsed.getAs<String>("type"), cmd);
-    if (parsed.has("snapshot_id") && !parsed.get("snapshot_id").isNull())
-        options.snapshot_id = fieldToInt64(parsed.get("snapshot_id"), cmd, "snapshot_id");
-    options.if_not_exists = fieldToBool(parsed.get("if_not_exists"), cmd, "if_not_exists");
-    return options;
-}
-
-struct DropOptions
-{
-    String name;
-    bool if_exists = false;
-};
-
-DropOptions parseDropOptions(const ASTPtr & args)
-{
-    static constexpr std::string_view cmd = "drop_snapshot_ref";
-    ExecuteCommandArgs schema{String(cmd)};
-    schema.addPositional("name", Field::Types::String);
-    schema.addNamed("if_exists");
-    schema.addDefault("if_exists", Field(UInt64(0)));
-
-    auto parsed = schema.parse(args);
-    DropOptions options;
-    options.name = parsed.getAs<String>("name");
-    validateRefName(options.name, cmd);
-    options.if_exists = fieldToBool(parsed.get("if_exists"), cmd, "if_exists");
+    validateRefName(options.name, command);
+    if (options.create)
+    {
+        options.type = normalizeRefType(parsed.getAs<String>("type"), command);
+        if (parsed.has("snapshot_id") && !parsed.get("snapshot_id").isNull())
+            options.snapshot_id = fieldToInt64(parsed.get("snapshot_id"), command, "snapshot_id");
+    }
+    options.skip_if_unchanged = fieldToBool(parsed.get(skip_option), command, skip_option);
     return options;
 }
 
 }
 
-Pipe executeCreateSnapshotRef(
+Pipe executeSnapshotRef(
+    const String & command,
     const ASTPtr & args,
     ContextPtr context,
     ObjectStoragePtr object_storage,
     const DataLakeStorageSettings & data_lake_settings,
-    const PersistentTableComponents & persistent_table_components,
+    const PersistentTableComponents & table,
     const String & write_format,
     std::shared_ptr<DataLake::ICatalog> catalog,
     const String & table_name)
 {
-    auto options = parseCreateOptions(args);
-    throwIfCatalogCannotCommitRefs(catalog, "create_snapshot_ref");
-    const bool catalog_commits_metadata = catalog && catalog->isTransactional();
+    const auto options = parseOptions(command, args);
+    throwIfCatalogCannotCommitRefs(catalog, command);
     auto log = getLogger("IcebergSnapshotRef");
 
-    int max_retries = MAX_TRANSACTION_RETRIES;
-    while (--max_retries > 0)
+    for (int attempt = 0; attempt < MAX_TRANSACTION_RETRIES; ++attempt)
     {
-        auto [last_version, metadata_path, compression_method, base_catalog_metadata_location] = getLatestMetadataFileAndVersionWithCatalog(
+        const auto base = getLatestMetadataFileAndVersionWithCatalog(
             object_storage,
             catalog,
             table_name,
-            persistent_table_components.table_path,
+            table.table_path,
             data_lake_settings,
-            persistent_table_components.metadata_cache,
+            table.metadata_cache,
             context,
             log.get(),
-            persistent_table_components.table_uuid,
-            persistent_table_components.metadata_compression_method,
+            table.table_uuid,
+            table.metadata_compression_method,
             /* ignore_metadata_pointer_overrides */ true,
-            [&](const String & path) { persistent_table_components.path_resolver.checkAccess(path); });
+            [&](const String & path) { table.path_resolver.checkAccess(path); });
 
-        persistent_table_components.path_resolver.checkAccess(metadata_path);
-        auto metadata = deepCopy(getMetadataJSONObject(
-            metadata_path,
-            object_storage,
-            persistent_table_components.metadata_cache,
-            context,
-            log,
-            compression_method,
-            persistent_table_components.table_uuid));
+        table.path_resolver.checkAccess(base.path);
+        const auto metadata = getMetadataJSONObject(
+            base.path, object_storage, table.metadata_cache, context, log, base.compression_method, table.table_uuid);
+        const auto refs = metadata->getObject(f_refs);
+        const auto existing = refs ? refs->getObject(options.name) : Poco::JSON::Object::Ptr{};
 
-        auto refs = refsObject(metadata);
-        if (refs && refs->has(options.name))
+        String type;
+        Int64 snapshot_id;
+        if (existing)
         {
-            auto existing = refs->getObject(options.name);
-            Int64 existing_id = existing->getValue<Int64>(f_metadata_snapshot_id);
-            String existing_type = existing->has(f_type) ? existing->getValue<String>(f_type) : String();
-            if (options.if_not_exists)
-                return resultPipe(options.name, existing_type.empty() ? options.type : existing_type, existing_id, true);
-
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Iceberg snapshot reference '{}' already exists", options.name);
-        }
-
-        const bool snapshot_id_is_current = !options.snapshot_id.has_value();
-        const Int64 snapshot_id = snapshot_id_is_current
-            ? currentSnapshotIdOrThrow(metadata, "create_snapshot_ref")
-            : *options.snapshot_id;
-        if (!snapshotIdExists(metadata, snapshot_id))
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "create_snapshot_ref snapshot id {} does not exist", snapshot_id);
-
-        if (catalog_commits_metadata)
-        {
-            const auto & [namespace_name, parsed_table_name] = DataLake::parseTableName(table_name);
-            const std::optional<Int64> expected_main_snapshot_id = snapshot_id_is_current
-                ? std::optional<Int64>(snapshot_id)
-                : std::nullopt;
-            auto committed = catalog->setSnapshotRef(
-                namespace_name,
-                parsed_table_name,
-                metadata,
-                options.name,
-                options.type,
-                snapshot_id,
-                expected_main_snapshot_id);
-            if (!committed)
+            snapshot_id = existing->getValue<Int64>(f_metadata_snapshot_id);
+            type = existing->getValue<String>(f_type);
+            if (options.create)
             {
-                LOG_WARNING(log, "Catalog commit conflict during create_snapshot_ref, retrying ({} retries left)", max_retries);
-                continue;
+                if (options.skip_if_unchanged)
+                    return resultPipe(options.name, type, snapshot_id, true);
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Iceberg snapshot reference '{}' already exists", options.name);
             }
         }
         else
         {
-            Poco::JSON::Object::Ptr branch = new Poco::JSON::Object;
-            branch->set(f_metadata_snapshot_id, snapshot_id);
-            branch->set(f_type, options.type);
-            writableRefs(metadata)->set(options.name, branch);
-
-            if (!commitFileMetadata(
-                    metadata,
-                    context,
-                    object_storage,
-                    data_lake_settings,
-                    persistent_table_components,
-                    write_format,
-                    catalog,
-                    table_name,
-                    last_version,
-                    compression_method,
-                    metadata_path,
-                    base_catalog_metadata_location,
-                    log))
+            if (!options.create)
             {
-                continue;
+                if (options.skip_if_unchanged)
+                    return resultPipe(options.name, "", 0, true);
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Iceberg snapshot reference '{}' does not exist", options.name);
             }
+            type = options.type;
+            snapshot_id = options.snapshot_id ? *options.snapshot_id : currentSnapshotIdOrThrow(metadata, command);
+            if (!hasSnapshot(metadata, snapshot_id))
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "create_snapshot_ref snapshot id {} does not exist", snapshot_id);
         }
 
-        persistent_table_components.invalidateMetadataCache();
-        return resultPipe(options.name, options.type, snapshot_id, false);
-    }
-
-    throw Exception(ErrorCodes::LIMIT_EXCEEDED, "Too many unsuccessful retries to create Iceberg snapshot reference '{}'", options.name);
-}
-
-Pipe executeDropSnapshotRef(
-    const ASTPtr & args,
-    ContextPtr context,
-    ObjectStoragePtr object_storage,
-    const DataLakeStorageSettings & data_lake_settings,
-    const PersistentTableComponents & persistent_table_components,
-    const String & write_format,
-    std::shared_ptr<DataLake::ICatalog> catalog,
-    const String & table_name)
-{
-    auto options = parseDropOptions(args);
-    throwIfCatalogCannotCommitRefs(catalog, "drop_snapshot_ref");
-    const bool catalog_commits_metadata = catalog && catalog->isTransactional();
-    auto log = getLogger("IcebergSnapshotRef");
-
-    int max_retries = MAX_TRANSACTION_RETRIES;
-    while (--max_retries > 0)
-    {
-        auto [last_version, metadata_path, compression_method, base_catalog_metadata_location] = getLatestMetadataFileAndVersionWithCatalog(
-            object_storage,
-            catalog,
-            table_name,
-            persistent_table_components.table_path,
-            data_lake_settings,
-            persistent_table_components.metadata_cache,
-            context,
-            log.get(),
-            persistent_table_components.table_uuid,
-            persistent_table_components.metadata_compression_method,
-            /* ignore_metadata_pointer_overrides */ true,
-            [&](const String & path) { persistent_table_components.path_resolver.checkAccess(path); });
-
-        persistent_table_components.path_resolver.checkAccess(metadata_path);
-        auto metadata = deepCopy(getMetadataJSONObject(
-            metadata_path,
-            object_storage,
-            persistent_table_components.metadata_cache,
-            context,
-            log,
-            compression_method,
-            persistent_table_components.table_uuid));
-
-        auto refs = refsObject(metadata);
-        if (!refs || !refs->has(options.name))
-        {
-            if (options.if_exists)
-                return resultPipe(options.name, "", 0, true);
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Iceberg snapshot reference '{}' does not exist", options.name);
-        }
-
-        auto existing = refs->getObject(options.name);
-        Int64 snapshot_id = existing->getValue<Int64>(f_metadata_snapshot_id);
-        String type = existing->has(f_type) ? existing->getValue<String>(f_type) : String();
-
-        if (catalog_commits_metadata)
+        bool committed;
+        if (catalog && catalog->isTransactional())
         {
             const auto & [namespace_name, parsed_table_name] = DataLake::parseTableName(table_name);
-            auto committed = catalog->removeSnapshotRef(namespace_name, parsed_table_name, metadata, options.name);
-            if (!committed)
+            if (options.create)
             {
-                LOG_WARNING(log, "Catalog commit conflict during drop_snapshot_ref, retrying ({} retries left)", max_retries);
-                continue;
+                const std::optional<Int64> expected_main = options.snapshot_id ? std::nullopt : std::optional<Int64>(snapshot_id);
+                committed = !catalog->setSnapshotRef(
+                    namespace_name, parsed_table_name, metadata, options.name, type, snapshot_id, expected_main).isNull();
             }
+            else
+                committed = !catalog->removeSnapshotRef(namespace_name, parsed_table_name, metadata, options.name).isNull();
         }
         else
         {
-            writableRefs(metadata)->remove(options.name);
-
-            if (!commitFileMetadata(
-                    metadata,
-                    context,
-                    object_storage,
-                    data_lake_settings,
-                    persistent_table_components,
-                    write_format,
-                    catalog,
-                    table_name,
-                    last_version,
-                    compression_method,
-                    metadata_path,
-                    base_catalog_metadata_location,
-                    log))
+            auto updated = deepCopy(metadata);
+            auto updated_refs = writableRefs(updated);
+            if (options.create)
             {
-                continue;
+                Poco::JSON::Object::Ptr ref = new Poco::JSON::Object;
+                ref->set(f_metadata_snapshot_id, snapshot_id);
+                ref->set(f_type, type);
+                updated_refs->set(options.name, ref);
             }
+            else
+                updated_refs->remove(options.name);
+
+            committed = commitFileMetadata(
+                base,
+                updated,
+                table.path_resolver,
+                write_format,
+                catalog,
+                table_name,
+                data_lake_settings[DataLakeStorageSetting::iceberg_use_version_hint],
+                object_storage,
+                context);
         }
 
-        persistent_table_components.invalidateMetadataCache();
-        return resultPipe(options.name, type, snapshot_id, false);
+        if (committed)
+        {
+            table.invalidateMetadataCache();
+            return resultPipe(options.name, type, snapshot_id, false);
+        }
+        LOG_DEBUG(log, "Commit conflict during {} for reference '{}', retrying", command, options.name);
     }
 
-    throw Exception(ErrorCodes::LIMIT_EXCEEDED, "Too many unsuccessful retries to drop Iceberg snapshot reference '{}'", options.name);
+    throw Exception(ErrorCodes::LIMIT_EXCEEDED, "Too many unsuccessful retries of {} for Iceberg snapshot reference '{}'", command, options.name);
 }
 
 }

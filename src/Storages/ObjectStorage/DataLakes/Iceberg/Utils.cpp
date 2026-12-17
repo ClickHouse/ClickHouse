@@ -617,10 +617,9 @@ bool writeMetadataFileAndVersionHint(
     const IcebergPathFromMetadata & version_hint_path,
     ObjectStoragePtr object_storage,
     ContextPtr context,
-    bool try_write_version_hint,
-    bool verify_write_on_error)
+    bool try_write_version_hint)
 {
-    if (!writeMetadataFile(resolver, metadata_file_info, metadata_file_content, object_storage, context, verify_write_on_error))
+    if (!writeMetadataFile(resolver, metadata_file_info, metadata_file_content, object_storage, context))
         return false;
 
     (void)tryWriteVersionHintFile(
@@ -644,7 +643,7 @@ void removeRejectedMetadataFile(
 
 bool hasSnapshot(const Poco::JSON::Object::Ptr & metadata, Int64 snapshot_id)
 {
-    if (!metadata->has(f_snapshots))
+    if (metadata->isNull(f_snapshots))
         return false;
     auto snapshots = metadata->getArray(f_snapshots);
     for (UInt32 i = 0; i < snapshots->size(); ++i)

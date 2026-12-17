@@ -88,8 +88,7 @@ bool writeMetadataFileAndVersionHint(
     const IcebergPathFromMetadata & version_hint_path,
     DB::ObjectStoragePtr object_storage,
     DB::ContextPtr context,
-    bool try_write_version_hint,
-    bool verify_write_on_error = false);
+    bool try_write_version_hint);
 
 /// Removes the metadata file written by `writeMetadataFileAndVersionHint` after the catalog definitively rejected
 /// the commit pointing to it, so that the next attempt, which takes the version from the catalog, can reuse its name.
