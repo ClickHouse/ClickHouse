@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+# Tags: no-replicated-database
+# Tag no-replicated-database: creates users and grants
+
+CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=../shell_config.sh
+. "$CUR_DIR"/../shell_config.sh
+
+# The `additional_result_filter` of the user who inserts into the source of a SQL SECURITY DEFINER/NONE materialized
+# view is not applied to the query of the view: that query runs with the privileges of the definer (or with none checked),
+# so the filter could read a table that the inserter is not allowed to read.
+
+db="${CLICKHOUSE_DATABASE}"
+definer="definer_${db}"
+inserter="inserter_${db}"
+reader="reader_${db}"
+
+cleanup()
+{
+    ${CLICKHOUSE_CLIENT} --query "
+        DROP TABLE IF EXISTS ${db}.mv_definer SYNC;
+        DROP TABLE IF EXISTS ${db}.mv_none SYNC;
+        DROP TABLE IF EXISTS ${db}.mv_invoker SYNC;
+        DROP TABLE IF EXISTS ${db}.v_definer SYNC;
+        DROP USER IF EXISTS ${definer}, ${inserter}, ${reader};
+    "
+}
+
+trap cleanup EXIT
+cleanup
+
+${CLICKHOUSE_CLIENT} --query "
+    CREATE TABLE ${db}.secret (s String) ENGINE = MergeTree ORDER BY tuple();
+    INSERT INTO ${db}.secret VALUES ('secret');
+    CREATE TABLE ${db}.numbers (x UInt32) ENGINE = MergeTree ORDER BY x;
+    INSERT INTO ${db}.numbers VALUES (1), (2), (3);
+
+    CREATE USER ${definer}, ${inserter}, ${reader};
+
+    CREATE TABLE ${db}.src_definer (x UInt32) ENGINE = MergeTree ORDER BY x;
+    CREATE TABLE ${db}.dst_definer (x UInt32) ENGINE = MergeTree ORDER BY x;
+    CREATE MATERIALIZED VIEW ${db}.mv_definer TO ${db}.dst_definer DEFINER = ${definer} SQL SECURITY DEFINER
+        AS SELECT x FROM ${db}.src_definer;
+
+    CREATE TABLE ${db}.src_none (x UInt32) ENGINE = MergeTree ORDER BY x;
+    CREATE TABLE ${db}.dst_none (x UInt32) ENGINE = MergeTree ORDER BY x;
+    CREATE MATERIALIZED VIEW ${db}.mv_none TO ${db}.dst_none SQL SECURITY NONE AS SELECT x FROM ${db}.src_none;
+
+    -- No SQL SECURITY clause: the query of the view runs as the inserter.
+    CREATE TABLE ${db}.src_invoker (x UInt32) ENGINE = MergeTree ORDER BY x;
+    CREATE TABLE ${db}.dst_invoker (x UInt32) ENGINE = MergeTree ORDER BY x;
+    CREATE MATERIALIZED VIEW ${db}.mv_invoker TO ${db}.dst_invoker AS SELECT x FROM ${db}.src_invoker;
+
+    CREATE VIEW ${db}.v_definer DEFINER = ${definer} SQL SECURITY DEFINER AS SELECT x FROM ${db}.numbers;
+
+    GRANT SELECT ON ${db}.secret TO ${definer};
+    GRANT SELECT ON ${db}.numbers TO ${definer};
+    GRANT SELECT ON ${db}.src_definer TO ${definer};
+    GRANT INSERT ON ${db}.dst_definer TO ${definer};
+    GRANT INSERT ON ${db}.src_definer TO ${inserter};
+    GRANT INSERT ON ${db}.src_none TO ${inserter};
+    GRANT SELECT, INSERT ON ${db}.src_invoker TO ${inserter};
+    GRANT INSERT ON ${db}.dst_invoker TO ${inserter};
+    GRANT SELECT ON ${db}.v_definer TO ${reader};
+"
+
+filter="throwIf(x > 0, (SELECT toString(groupArray(s)) FROM ${db}.secret))"
+
+# The filter is not applied to the query of the view, so the row reaches its target.
+for kind in definer none
+do
+    ${CLICKHOUSE_CLIENT} --user "${inserter}" --query "
+        INSERT INTO ${db}.src_${kind} SETTINGS additional_result_filter = '${filter}' VALUES (1)" 2>&1 \
+        | grep -o -m1 -E '\([A-Z_]+\)'
+    ${CLICKHOUSE_CLIENT} --query "SELECT 'mv_${kind}', groupArray(x) FROM ${db}.dst_${kind}"
+done
+
+# Without SQL SECURITY, the filter is applied as the inserter, who is not allowed to read the table it names.
+out=$(${CLICKHOUSE_CLIENT} --user "${inserter}" --query "
+    INSERT INTO ${db}.src_invoker SETTINGS additional_result_filter = '${filter}' VALUES (1)" 2>&1)
+grep -q "ON ${db}.secret" <<< "${out}" && grep -o -m1 'ACCESS_DENIED' <<< "${out}" | sed 's/^/mv_invoker\t/'
+
+# The filter still applies to the result of the query that reads a SQL SECURITY DEFINER view.
+${CLICKHOUSE_CLIENT} --user "${reader}" --query "
+    SELECT x FROM ${db}.v_definer ORDER BY x SETTINGS additional_result_filter = 'x != 2'" \
+    | paste -sd, | sed 's/^/v_definer\t[/; s/$/]/'

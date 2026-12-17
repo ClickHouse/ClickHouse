@@ -3,3 +3,8 @@ d_definer	[1]
 d_current_user	[1]
 d_none	[1]
 d_restricted	SETTING_CONSTRAINT_VIOLATION
+r_plain	[1]
+r_definer	[1]
+r_current_user	[1]
+r_none	[1]
+r_restricted	SETTING_CONSTRAINT_VIOLATION
