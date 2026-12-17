@@ -1,0 +1,10 @@
+x	Int32
+choice	Enum8(\'omitted\' = 0, \'x\' = 127)
+x	Int32
+choice	Enum16(\'omitted\' = 0, \'x\' = 128)
+x	Int32
+choice	Enum16(\'omitted\' = 0, \'x\' = 256)
+x	Int32
+choice	Enum16(\'omitted\' = 0, \'x\' = 32767)
+x	Int32
+1	x

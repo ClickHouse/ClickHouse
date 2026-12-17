@@ -4572,6 +4572,21 @@ namespace
         return make_intrusive<DataTypeEnum<Type>>(std::move(values));
     }
 
+    template <typename Type>
+    DataTypePtr getOneofPresenceDataType(const OneofDescriptor * oneof_descriptor)
+    {
+        typename EnumValues<Type>::Values values;
+        values.emplace_back("omitted", 0);
+
+        for (int fnum = 0; fnum < oneof_descriptor->field_count(); ++fnum)
+        {
+            /// collect set of values with their tags
+            const FieldDescriptor * field_descriptor = oneof_descriptor->field(fnum);
+            values.emplace_back(field_descriptor->name(), field_descriptor->number());
+        }
+        return make_intrusive<DataTypeEnum<Type>>(std::move(values));
+    }
+
     std::optional<NameAndTypePair> getNameAndDataTypeFromField(
         const google::protobuf::FieldDescriptor * field_descriptor, bool skip_unsupported_fields, bool allow_repeat);
 
@@ -4793,16 +4808,19 @@ NamesAndTypesList protobufSchemaToCHSchema(const google::protobuf::Descriptor * 
         if (known_oneofs.contains(oneof_descriptor->name()))
             return;
 
-        EnumValues<Int8>::Values values;
-        values.emplace_back("omitted", 0);
-
+        int max_number = 0;
         for (int fnum = 0; fnum < oneof_descriptor->field_count(); ++fnum)
-        {
-            /// collect set of values with their tags
-            const FieldDescriptor * field_descriptor = oneof_descriptor->field(fnum);
-            values.emplace_back(field_descriptor->name(), field_descriptor->number());
-        }
-        oneofs.push_back({String(oneof_descriptor->name()), make_intrusive<DataTypeEnum<Int8>>(std::move(values))});
+            max_number = std::max(oneof_descriptor->field(fnum)->number(), max_number);
+
+        if (max_number <= std::numeric_limits<Int8>::max())
+            oneofs.push_back({String(oneof_descriptor->name()), getOneofPresenceDataType<Int8>(oneof_descriptor)});
+        else if (max_number <= std::numeric_limits<Int16>::max())
+            oneofs.push_back({String(oneof_descriptor->name()), getOneofPresenceDataType<Int16>(oneof_descriptor)});
+        else if (!skip_unsupported_fields)
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS,
+                "Cannot infer the presence column of oneof '{}': field tag {} does not fit in Enum16",
+                oneof_descriptor->name(), max_number);
         known_oneofs.insert(oneof_descriptor->name());
     };
 
