@@ -7,6 +7,7 @@
 #include <Columns/ColumnMap.h>
 #include <Columns/ColumnTuple.h>
 #include <Common/ProfileEvents.h>
+#include <Common/StringWithMemoryTracking.h>
 #include <Common/logger_useful.h>
 #include <Common/saturatedDuration.h>
 #include <Core/Settings.h>
@@ -317,7 +318,7 @@ bool readStringField(CodedInputStream & input, std::string_view & value, const c
 
 /// Reads an element of the field `labels` of a time series. `name` and `value` point into the buffer of `input`,
 /// or into `buffer` if the element doesn't fit in the buffer, and stay valid until `input` is read further.
-bool readLabel(CodedInputStream & input, String & buffer, std::string_view & name, std::string_view & value)
+bool readLabel(CodedInputStream & input, StringWithMemoryTracking & buffer, std::string_view & name, std::string_view & value)
 {
     int length = 0;
     if (!input.ReadVarintSizeAsInt(&length))
@@ -576,7 +577,7 @@ struct PrometheusRemoteWriteProtocol::Request
     google::protobuf::RepeatedPtrField<prometheus::MetricMetadata> metrics_metadata;
 
     /// Reused for each time series.
-    String label_buffer;
+    StringWithMemoryTracking label_buffer;
     prometheus::Exemplar exemplar;
     google::protobuf::RepeatedPtrField<prometheus::Histogram> series_histograms;
 
