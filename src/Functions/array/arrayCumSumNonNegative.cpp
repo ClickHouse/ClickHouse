@@ -162,7 +162,7 @@ REGISTER_FUNCTION(ArrayCumSumNonNegative)
         {"arr1", "The source array of numeric values.", {"Array(T)"}},
         {"[arr2, ..., arrN]", "Optional. Additional arrays of the same size, passed as arguments to the lambda function if specified.", {"Array(T)"}}
     };
-    FunctionDocumentation::ReturnedValue returned_value = {"Returns an array of the partial sums of the elements in the source array, with any negative running sum replaced by zero. The element type is widened to fit the running total: native unsigned integers become `UInt64`, native signed integers become `Int64`, floats become `Float64`, and decimals keep their scale `S` with the largest precision of their type, at least `Decimal(38, S)`. Wider integers keep their type.", {"Array(UInt64)", "Array(Int64)", "Array(Float64)", "Array(Decimal)"}};
+    FunctionDocumentation::ReturnedValue returned_value = {"Returns an array of the partial sums of the elements in the source array, with any negative running sum replaced by zero. The element type is widened: `(U)Int8` to `(U)Int64` become `(U)Int64`, floats become `Float64` and `Decimal32` to `Decimal128` become `Decimal(38, S)`. Wider integers keep their type, and wider decimals get the largest precision of their type.", {"Array((U)Int*)", "Array(Float64)", "Array(Decimal*)"}};
     FunctionDocumentation::Examples examples = {
         {"Basic usage", "SELECT arrayCumSumNonNegative([1, 1, -4, 1]) AS res", "[1,2,0,1]"},
         {"With lambda", "SELECT arrayCumSumNonNegative(x -> x * 2, [1, -2, 3]) AS res", "[2,0,6]"}
