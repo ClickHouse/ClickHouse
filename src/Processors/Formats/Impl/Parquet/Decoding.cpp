@@ -2639,15 +2639,57 @@ void BigEndianHelper<T>::fixupValue(T & x) const
         x |= sign_extension_mask;
 }
 
+/// Arithmetic shift right by `bytes` bytes, `bytes < sizeof(T)`. Faster than the shift of `wide::integer`.
+template <typename T>
+T shiftRightBytes(T x, size_t bytes)
+{
+    if constexpr (sizeof(T) <= 8)
+    {
+        return x >> (8 * bytes);
+    }
+    else if constexpr (sizeof(T) == 16)
+    {
+        __int128 y;
+        memcpy(&y, &x, sizeof(T));
+        y >>= 8 * bytes;
+        memcpy(&x, &y, sizeof(T));
+        return x;
+    }
+    else
+    {
+        /// On 64-bit limbs, from the least significant one. The extra limb holds the sign.
+        constexpr size_t num_limbs = sizeof(T) / 8;
+        auto limb = [](size_t i) { return std::endian::native == std::endian::little ? i : num_limbs - 1 - i; };
+
+        UInt64 from[num_limbs + 1];
+        for (size_t i = 0; i < num_limbs; ++i)
+            from[i] = x.items[limb(i)];
+        from[num_limbs] = static_cast<UInt64>(static_cast<Int64>(from[num_limbs - 1]) >> 63);
+
+        size_t limb_shift = bytes / 8;
+        size_t bit_shift = bytes % 8 * 8;
+        for (size_t i = 0; i < num_limbs; ++i)
+        {
+            size_t low = std::min(i + limb_shift, num_limbs);
+            size_t high = std::min(low + 1, num_limbs);
+            unsigned __int128 pair = (static_cast<unsigned __int128>(from[high]) << 64) | from[low];
+            x.items[limb(i)] = static_cast<UInt64>(pair >> bit_shift);
+        }
+        return x;
+    }
+}
+
 template <typename T>
 T BigEndianHelper<T>::convertPaddedValue(const char * data) const
 {
     /// We take advantage of input padding and do fixed-size memcpy of size sizeof(T) instead
     /// of variable-size memcpy of size input_size. Variable-size memcpy is slow.
-    T x{};
-    memcpy(&x, data - value_offset, sizeof(T));
-    fixupValue(x);
-    return x;
+    /// The extra bytes are read after the value, from the right padding: the left padding is only for the element -1.
+    T x;
+    memcpy(&x, data, sizeof(T));
+    x = byteswap(x);
+    /// The value is in the high bytes now: shift out the extra bytes, which also sign-extends it.
+    return shiftRightBytes(x, value_offset);
 }
 
 template <typename T>
