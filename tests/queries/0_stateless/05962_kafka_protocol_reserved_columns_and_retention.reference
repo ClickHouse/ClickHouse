@@ -5,5 +5,5 @@ bad_headers: 17
 bad_header_values: 17
 retention: 0
 retention of 1 ms: 0
-retention	toIntervalSecond(9223372036854776)
-retention_1	toIntervalSecond(1)
+retention	
+retention_1	TTL toDateTime64(intDiv((toUnixTimestamp64Milli(if(toUnixTimestamp64Milli(timestamp) < 0, append_time, timestamp)) + 1) + 999, 1000), 0) SETTINGS

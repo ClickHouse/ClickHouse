@@ -2,7 +2,8 @@
 
 # The Kafka-compatible interface (`kafka_port`):
 # - a table where the columns `key`, `timestamp` or `headers` have other types than those of a record is not a topic;
-# - the config `retention.ms` of a created topic does not overflow when it is rounded up to seconds.
+# - the config `retention.ms` of a created topic keeps its milliseconds (the expiry time is rounded up to a second),
+#   and a retention that would overflow (`Long.MAX_VALUE`) never expires the records, so the table has no `TTL`.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -43,5 +44,5 @@ with Client(host, port) as client:
 PYEOF
 
 $CLICKHOUSE_CLIENT -q "
-    SELECT name, extract(create_table_query, 'toIntervalSecond\\(\\d+\\)') FROM system.tables WHERE database = currentDatabase() AND name LIKE 'retention%' ORDER BY name;
+    SELECT name, extract(create_table_query, 'TTL .* SETTINGS') FROM system.tables WHERE database = currentDatabase() AND name LIKE 'retention%' ORDER BY name;
 "
