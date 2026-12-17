@@ -1,11 +1,14 @@
--- An `IN (subquery)` set which is shipped as its subquery plan is rebuilt by every replica, so the subquery has
--- to be deterministic: otherwise each replica compares its rows against a different set, which is wrong
--- rows rather than an exception. `rand()` reaches the replicas as a live function - unlike `now()` it is not
--- constant-folded, because folding needs a `ColumnConst` result - so such a fragment has to stay local.
--- `rand() >= 0` is always true, which keeps the result stable while leaving a `rand` node in the DAG. The subqueries read
--- `numbers`, so a `ReadFromParallelReplicas` in the plan is the read of the table, not of the subquery of a set.
--- A set which is already built on the initiator, e.g. for the analysis of the primary key, is shipped as its values
--- instead, so every replica uses that one set, and the fragment is distributed whatever the subquery.
+-- An `IN (subquery)` set reaches the replicas in one of two ways:
+-- - as its values, when the initiator has already built it (here: for the analysis of the primary key). Every replica
+--   then uses that one set, whatever the subquery;
+-- - otherwise as the plan of the subquery, which every replica runs to build its own set. The subquery must then be
+--   deterministic: with `rand()`, each replica would build a different set and return wrong rows, so the read stays
+--   local. `now()` is fine: the initiator folds it to a constant, and every replica gets the same value.
+-- `rand() >= 0` is always true, so the result is stable while the plan keeps a `rand` function.
+-- The test looks for `ReadFromParallelReplicas` in `EXPLAIN` to see whether the read of `t_nondet_in` is distributed.
+-- `EXPLAIN` also shows the subqueries of the sets, and a subquery that reads a `MergeTree` table could be distributed
+-- too. So the subqueries read `numbers`, which is never distributed: a `ReadFromParallelReplicas` is then always the read
+-- of `t_nondet_in`.
 
 DROP TABLE IF EXISTS t_nondet_in;
 
