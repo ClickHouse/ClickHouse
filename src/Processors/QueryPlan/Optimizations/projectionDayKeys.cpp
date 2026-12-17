@@ -1,6 +1,8 @@
 #include <Processors/QueryPlan/Optimizations/projectionDayKeys.h>
 
 #include <Columns/ColumnConst.h>
+#include <Core/Settings.h>
+#include <Interpreters/Context.h>
 #include <Common/DateLUT.h>
 #include <Common/DateLUTImpl.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
@@ -24,6 +26,11 @@
 
 namespace DB
 {
+
+namespace Setting
+{
+    extern const SettingsTimezone session_timezone;
+}
 
 namespace ErrorCodes
 {
@@ -89,6 +96,9 @@ struct FunctionOfDayCall
     /// The number of the arguments up to the time zone: the moment and the constants after it, such as the week mode.
     size_t arguments_before_time_zone = 1;
     bool is_cast = false;
+    /// Whether the expression names the time zone, in an argument or in a type. Otherwise it is the time zone of the session
+    /// that computes the expression.
+    bool time_zone_is_explicit = false;
 };
 
 std::optional<FunctionOfDayCall> tryGetFunctionOfDayCall(const ActionsDAG::Node & node)
@@ -105,7 +115,8 @@ std::optional<FunctionOfDayCall> tryGetFunctionOfDayCall(const ActionsDAG::Node 
         return {};
 
     FunctionOfDayCall call{.node = &node, .moment = moment};
-    const auto & moment_time_zone = assert_cast<const DataTypeDateTime &>(*moment->result_type).getTimeZone();
+    const auto & moment_type = assert_cast<const DataTypeDateTime &>(*moment->result_type);
+    const auto & moment_time_zone = moment_type.getTimeZone();
     const auto name = node.function_base->getName();
 
     if (name == "CAST" || name == "_CAST")
@@ -115,6 +126,7 @@ std::optional<FunctionOfDayCall> tryGetFunctionOfDayCall(const ActionsDAG::Node 
             return {};
 
         call.time_zone = &moment_time_zone;
+        call.time_zone_is_explicit = moment_type.hasExplicitTimeZone();
         call.is_cast = true;
         return call;
     }
@@ -136,15 +148,22 @@ std::optional<FunctionOfDayCall> tryGetFunctionOfDayCall(const ActionsDAG::Node 
             return {};
 
         call.time_zone = &DateLUT::instance(time_zone_name);
+        call.time_zone_is_explicit = true;
     }
     else
+    {
         call.time_zone = &moment_time_zone;
+        call.time_zone_is_explicit = moment_type.hasExplicitTimeZone();
+    }
 
     /// A function that returns a `DateTime`, such as `toStartOfDay`, takes the day in the time zone of its result. Without an
     /// argument with the time zone, it is the time zone of the session when the type of the moment does not name one, and it
     /// can differ from the time zone bound to the moment, in which `toDate` takes the day.
     if (const auto * date_time = typeid_cast<const DataTypeDateTime *>(node.result_type.get()))
+    {
         call.time_zone = &date_time->getTimeZone();
+        call.time_zone_is_explicit = date_time->hasExplicitTimeZone();
+    }
 
     return call;
 }
@@ -441,6 +460,11 @@ FunctionsOfDayFromKeys computeFunctionsOfDayFromKeys(
 {
     FunctionsOfDayFromKeys res;
 
+    /// The projection is analyzed in the time zone of the query, and it was computed in the time zone of the session of the
+    /// `INSERT`. If the query sets the time zone of its session, it is likely not that one: a key that takes the day in the
+    /// time zone of the session would be the day in a time zone other than the query thinks.
+    const bool query_sets_time_zone = !context->getSettingsRef()[Setting::session_timezone].value.empty();
+
     VectorWithMemoryTracking<DayKey> day_keys;
     UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> key_nodes;
     for (const auto * key : keys)
@@ -448,7 +472,8 @@ FunctionsOfDayFromKeys computeFunctionsOfDayFromKeys(
         const auto * key_node = skipAliases(key);
         key_nodes.insert(key_node);
 
-        if (auto call = tryGetFunctionOfDayCall(*key_node); call && isDayKey(*call))
+        if (auto call = tryGetFunctionOfDayCall(*key_node);
+            call && isDayKey(*call) && (call->time_zone_is_explicit || !query_sets_time_zone))
             day_keys.push_back({.key = key, .call = *call});
     }
 
