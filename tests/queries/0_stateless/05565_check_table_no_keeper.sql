@@ -1,11 +1,8 @@
 -- Tags: zookeeper, no-parallel, no-shared-merge-tree, no-fasttest
--- Regression test for CHECK TABLE on a ReplicatedMergeTree replica that attached without ever
--- reaching Keeper (e.g. restart during Keeper outage). `current_zookeeper` stays null
--- (StorageReplicatedMergeTree.cpp:535), so `findLocalPart` throws NO_ZOOKEEPER from getZooKeeper()
--- (StorageReplicatedMergeTree.cpp:366). That error is not retryable, so checkDataNext turned it into
--- a failed per-part result and CHECK TABLE ... check_query_single_value_result = 1 returned 0 (false
--- corruption alarm) instead of failing. The fix makes checkDataNext throw ABORTED when
--- tryGetZooKeeper() is null, like the shutdown guard.
+-- Regression test for CHECK TABLE on a ReplicatedMergeTree replica that starts while Keeper
+-- is unavailable. Before the fix, CHECK TABLE on such a replica returned 0 (indicating data
+-- corruption) instead of failing the query. Now it fails with ABORTED so the caller can retry
+-- once Keeper is back.
 -- Related: https://github.com/ClickHouse/ClickHouse/issues/124457
 -- The failpoint is server-global, hence no-parallel. It lives in StorageReplicatedMergeTree::checkDataNext,
 -- hence no-shared-merge-tree.
@@ -30,12 +27,13 @@ SYSTEM ENABLE FAILPOINT check_table_inject_no_keeper;
 CHECK TABLE t_05565; -- { serverError ABORTED }
 SYSTEM DISABLE FAILPOINT check_table_inject_no_keeper;
 
--- Healthy again after the failpoint is consumed (ONCE).
+-- The failpoint is ONCE, so it is already consumed; the check succeeds again.
 CHECK TABLE t_05565;
 
 DROP TABLE t_05565 SYNC;
 
--- Empty table: no part to check, so the final "no part left" call must not fail even with the failpoint.
+-- Empty table: there are no parts to validate, so CHECK TABLE should still succeed even when
+-- the failpoint is active. This verifies the guard only applies when there is a part to check.
 DROP TABLE IF EXISTS t_05565_empty SYNC;
 
 CREATE TABLE t_05565_empty (a UInt64)

@@ -11463,13 +11463,11 @@ std::optional<CheckResult> StorageReplicatedMergeTree::checkDataNext(DataValidat
         if (aborted_by_shutdown)
             throw Exception(ErrorCodes::ABORTED, "Table shutdown was called");
 
-        /// A replica that attached without ever reaching Keeper (e.g. restart during Keeper outage)
-        /// has no Keeper session: `current_zookeeper` stays null (see StorageReplicatedMergeTree.cpp:535).
-        /// `findLocalPart` would then throw `NO_ZOOKEEPER` from `getZooKeeper()` (StorageReplicatedMergeTree.cpp:366),
-        /// which is not retryable, so the catch below would turn it into a failed per-part result and
-        /// `CHECK TABLE ... check_query_single_value_result = 1` would return 0 (false corruption alarm).
-        /// Treat it like shutdown: throw `ABORTED` (retryable) so the query fails instead.
-        /// See https://github.com/ClickHouse/ClickHouse/issues/124457
+        /// A replica that started while Keeper was unavailable has no Keeper session. Without this
+        /// guard, part validation would fail with a non-retryable error that gets recorded as a
+        /// per-part check failure, causing `CHECK TABLE` to return 0 (false corruption alarm)
+        /// instead of failing the query. Throw `ABORTED` so the query fails and can be retried
+        /// once Keeper is back.
         bool no_keeper = !tryGetZooKeeper();
         fiu_do_on(FailPoints::check_table_inject_no_keeper, { no_keeper = true; });
         if (no_keeper)
