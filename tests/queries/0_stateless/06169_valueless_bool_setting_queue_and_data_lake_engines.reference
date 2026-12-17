@@ -7,4 +7,6 @@ true	1
 2
 3
 SETTINGS iceberg_use_version_hint
+1
+SETTINGS iceberg_use_version_hint
 SETTINGS iceberg_use_version_hint

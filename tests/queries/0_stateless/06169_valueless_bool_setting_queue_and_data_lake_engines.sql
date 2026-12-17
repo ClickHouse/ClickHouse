@@ -48,8 +48,17 @@ SETTINGS mode = 'unordered', keeper_path = '/clickhouse/{database}/06169_d', pro
 -- The data lake engines, also `DeltaLakeLocal`, whose factory entry declares the settings of the plain object storage.
 CREATE TABLE iceberg_e (x Int32) ENGINE = IcebergLocal(currentDatabase() || '/06169/iceberg/') SETTINGS iceberg_use_version_hint;
 SELECT extract(engine_full, 'SETTINGS.*') FROM system.tables WHERE database = currentDatabase() AND name = 'iceberg_e';
+-- The setting takes effect: CREATE writes the version hint file.
+SELECT count() FROM file(currentDatabase() || '/06169/iceberg/metadata/version-hint.text', 'RawBLOB');
 CREATE TABLE delta_lake_e (x Int32) ENGINE = DeltaLakeLocal(currentDatabase() || '/06169/delta_lake/') SETTINGS iceberg_use_version_hint;
 SELECT extract(engine_full, 'SETTINGS.*') FROM system.tables WHERE database = currentDatabase() AND name = 'delta_lake_e';
+
+-- ALTER stores the valueless form of a data lake setting, and the table loads again.
+CREATE TABLE iceberg_f (x Int32) ENGINE = IcebergLocal(currentDatabase() || '/06169/iceberg_f/');
+ALTER TABLE iceberg_f MODIFY SETTING iceberg_use_version_hint;
+DETACH TABLE iceberg_f;
+ATTACH TABLE iceberg_f;
+SELECT extract(engine_full, 'SETTINGS.*') FROM system.tables WHERE database = currentDatabase() AND name = 'iceberg_f';
 
 DROP TABLE queue_a SYNC;
 DROP TABLE queue_az SYNC;
@@ -57,3 +66,4 @@ DROP TABLE queue_b SYNC;
 DROP TABLE queue_c SYNC;
 DROP TABLE iceberg_e SYNC;
 DROP TABLE delta_lake_e SYNC;
+DROP TABLE iceberg_f SYNC;
