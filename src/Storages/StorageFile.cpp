@@ -4282,7 +4282,8 @@ public:
         const std::optional<FormatSettings> & format_settings_,
         const String format_name_,
         const ContextPtr & context_,
-        int flags_)
+        int flags_,
+        FormatEncodingRunnerPtr encoding_runner_ = nullptr)
         : SinkToStorage(std::make_shared<const Block>(metadata_snapshot_->getSampleBlock())), WithContext(context_)
         , metadata_snapshot(metadata_snapshot_)
         , table_name_for_log(table_name_for_log_)
@@ -4293,6 +4294,7 @@ public:
         , compression_method(compression_method_)
         , format_name(format_name_)
         , format_settings(format_settings_)
+        , encoding_runner(std::move(encoding_runner_))
         , flags(flags_)
     {
         initialize();
@@ -4369,8 +4371,8 @@ public:
             DBMS_DEFAULT_BUFFER_SIZE, /* existing_memory */ nullptr, /* alignment */ 0, /* compress_empty */ true,
             settings[Setting::max_generic_compression_threads]);
 
-        writer = FormatFactory::instance().getOutputFormatParallelIfPossible(format_name,
-                                                                             *write_buf, metadata_snapshot->getSampleBlock(), getContext(), format_settings);
+        writer = FormatFactory::instance().getOutputFormatParallelIfPossible(
+            format_name, *write_buf, metadata_snapshot->getSampleBlock(), getContext(), format_settings, /* format_filter_info */ nullptr, encoding_runner);
 
         if (do_not_write_prefix)
             writer->doNotWritePrefix();
@@ -4451,6 +4453,7 @@ private:
     CompressionMethod compression_method;
     std::string format_name;
     std::optional<FormatSettings> format_settings;
+    FormatEncodingRunnerPtr encoding_runner;
 
     int flags;
     RWLockImpl::LockHolder lock;
@@ -4506,7 +4509,8 @@ public:
             format_settings,
             format_name,
             context,
-            flags);
+            flags,
+            encoding_runner);
     }
 
     void onPipelineFinished() override

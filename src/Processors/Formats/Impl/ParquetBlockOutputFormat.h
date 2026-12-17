@@ -10,19 +10,28 @@
 #include <Processors/Formats/Impl/Parquet/Write.h>
 #include <Formats/FormatSettings.h>
 #include <Formats/FormatFilterInfo.h>
-#include <Common/ThreadPool.h>
 #include <base/sanitizer_defs.h>
+
+#include <atomic>
+#include <condition_variable>
+#include <mutex>
 
 namespace DB
 {
 
-class ThreadGroup;
-using ThreadGroupPtr = std::shared_ptr<ThreadGroup>;
+class FormatEncodingRunner;
+using FormatEncodingRunnerPtr = std::shared_ptr<FormatEncodingRunner>;
+class ShutdownHelper;
 
 class ParquetBlockOutputFormat final : public IOutputFormat
 {
 public:
-    ParquetBlockOutputFormat(WriteBuffer & out_, SharedHeader header_, const FormatSettings & format_settings_, FormatFilterInfoPtr format_filter_info_);
+    ParquetBlockOutputFormat(
+        WriteBuffer & out_,
+        SharedHeader header_,
+        const FormatSettings & format_settings_,
+        FormatFilterInfoPtr format_filter_info_,
+        FormatEncodingRunnerPtr encoding_runner_);
     ~ParquetBlockOutputFormat() override;
 
     String getName() const override { return "ParquetBlockOutputFormat"; }
@@ -113,7 +122,10 @@ private:
     void writeRowGroupInOneThread(Chunk chunk);
     void writeRowGroupInParallel(Chunks chunks);
 
-    void threadFunction(ThreadGroupPtr & thread_group);
+    void threadFunction();
+    void runTask(Task task, std::unique_lock<std::mutex> & lock);
+    /// The thread that writes takes a task instead of waiting. Returns false if there is none.
+    bool runTaskInThisThread(std::unique_lock<std::mutex> & lock);
     void startMoreThreadsIfNeeded(const std::unique_lock<std::mutex> & lock);
     void stopThreads();
 
@@ -137,15 +149,17 @@ private:
     size_t base_offset = 0; // initial out.count(), just for assert
 
     std::mutex mutex;
-    std::condition_variable condvar; // wakes up consume() and stopThreads()
-    /// Shared by all Parquet writers of the process (`getParquetEncoderThreadPool`).
-    ThreadPool * pool = nullptr;
+    std::condition_variable condvar; // wakes up consume() and finalizeImpl()
+    FormatEncodingRunnerPtr encoding_runner;
+    /// Whether the threads of `encoding_runner` encode.
+    bool parallel = false;
+    /// Lets a scheduled `threadFunction` see that this object is destroyed or reset.
+    std::shared_ptr<ShutdownHelper> tasks_shutdown;
 
     std::atomic_bool is_stopped{false};
     std::exception_ptr background_exception = nullptr;
 
-    /// Invariant: if there's at least one task then there's at least one thread.
-    /// Counts the jobs scheduled on `pool` until they exit, queued ones included.
+    /// Threads inside `threadFunction`, the scheduled ones included.
     size_t threads_running = 0;
     std::atomic<size_t> bytes_in_flight{0};
 

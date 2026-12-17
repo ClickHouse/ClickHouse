@@ -65,7 +65,8 @@ StorageObjectStorageSink::StorageObjectStorageSink(
     const String & format,
     const String & compression_method,
     FormatFilterInfoPtr format_filter_info,
-    bool fail_if_exists)
+    bool fail_if_exists,
+    FormatEncodingRunnerPtr encoding_runner)
     : SinkToStorage(sample_block_)
     , path(path_)
     , sample_block(sample_block_)
@@ -94,7 +95,7 @@ StorageObjectStorageSink::StorageObjectStorageSink(
         settings[Setting::max_generic_compression_threads]);
 
     writer = FormatFactory::instance().getOutputFormatParallelIfPossible(
-        format, *write_buf, *sample_block, context, format_settings_, std::move(format_filter_info));
+        format, *write_buf, *sample_block, context, format_settings_, std::move(format_filter_info), std::move(encoding_runner));
 }
 
 void StorageObjectStorageSink::consume(Chunk & chunk)
@@ -222,7 +223,8 @@ SinkPtr PartitionedStorageObjectStorageSink::createSinkForPartition(const String
         configuration->format,
         configuration->compression_method,
         /* format_filter_info */ nullptr,
-        /* fail_if_exists */ query_settings.create_new_file_on_insert && !query_settings.truncate_on_insert);
+        /* fail_if_exists */ query_settings.create_new_file_on_insert && !query_settings.truncate_on_insert,
+        encoding_runner);
 }
 
 }

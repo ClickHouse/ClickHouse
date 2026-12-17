@@ -318,6 +318,9 @@
     M(FormatParsingThreads, "Number of threads in the thread pool used for parsing input.") \
     M(FormatParsingThreadsActive, "Number of threads in the thread pool used for parsing input running a task.") \
     M(FormatParsingThreadsScheduled, "Number of queued or active jobs in the thread pool used for parsing input.") \
+    M(FormatEncodingThreads, "Number of threads in the thread pool used for encoding output.") \
+    M(FormatEncodingThreadsActive, "Number of threads in the thread pool used for encoding output running a task.") \
+    M(FormatEncodingThreadsScheduled, "Number of queued or active jobs in the thread pool used for encoding output.") \
     M(OutdatedPartsLoadingThreads, "Number of threads in the threadpool for loading Outdated data parts.") \
     M(OutdatedPartsLoadingThreadsActive, "Number of active threads in the threadpool for loading Outdated data parts.") \
     M(OutdatedPartsLoadingThreadsScheduled, "Number of queued or active jobs in the threadpool for loading Outdated data parts.") \

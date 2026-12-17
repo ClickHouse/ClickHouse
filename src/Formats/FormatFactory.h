@@ -57,6 +57,9 @@ using FormatParserSharedResourcesPtr = std::shared_ptr<FormatParserSharedResourc
 struct FormatFilterInfo;
 using FormatFilterInfoPtr = std::shared_ptr<FormatFilterInfo>;
 
+class FormatEncodingRunner;
+using FormatEncodingRunnerPtr = std::shared_ptr<FormatEncodingRunner>;
+
 struct FileBucketInfo;
 using FileBucketInfoPtr = std::shared_ptr<FileBucketInfo>;
 
@@ -157,6 +160,14 @@ private:
         const FormatSettings & settings,
         FormatFilterInfoPtr format_filter_info)>;
 
+    /// For the formats that encode in several threads.
+    using OutputCreatorWithEncodingRunner = std::function<OutputFormatPtr(
+        WriteBuffer & buf,
+        const Block & sample,
+        const FormatSettings & settings,
+        FormatFilterInfoPtr format_filter_info,
+        FormatEncodingRunnerPtr encoding_runner)>;
+
     /// Some input formats can have non trivial readPrefix() and readSuffix(),
     /// so in some cases there is no possibility to use parallel parsing.
     /// The checker should return true if parallel parsing should be disabled.
@@ -209,6 +220,7 @@ private:
         RandomAccessInputCreator random_access_input_creator;
         RandomAccessInputCreatorWithMetadata random_access_input_creator_with_metadata;
         OutputCreator output_creator;
+        OutputCreatorWithEncodingRunner output_creator_with_encoding_runner;
         FileSegmentationEngineCreator file_segmentation_engine_creator;
         SchemaReaderCreator schema_reader_creator;
         ExternalSchemaReaderCreator external_schema_reader_creator;
@@ -308,15 +320,18 @@ public:
         const Block & sample,
         const ContextPtr & context,
         const std::optional<FormatSettings> & format_settings = std::nullopt,
-        FormatFilterInfoPtr format_filter_info = nullptr) const;
+        FormatFilterInfoPtr format_filter_info = nullptr,
+        FormatEncodingRunnerPtr encoding_runner = nullptr) const;
 
+    /// Pass one `encoding_runner` to all the formats that write the files of a query. It is created here if null.
     OutputFormatPtr getOutputFormat(
         const String & name,
         WriteBuffer & buf,
         const Block & sample,
         const ContextPtr & context,
         const std::optional<FormatSettings> & _format_settings = std::nullopt,
-        FormatFilterInfoPtr format_filter_info = nullptr) const;
+        FormatFilterInfoPtr format_filter_info = nullptr,
+        FormatEncodingRunnerPtr encoding_runner = nullptr) const;
 
     /// Creates a standalone JSONEachRow output format for debugging or testing.
     OutputFormatPtr getDefaultJSONEachRowOutputFormat(WriteBuffer & buf, const Block & sample) const;
@@ -364,6 +379,7 @@ public:
     void registerRandomAccessInputFormat(const String & name, RandomAccessInputCreator input_creator, bool supports_reset_parser = false);
     void registerRandomAccessInputFormatWithMetadata(const String & name, RandomAccessInputCreatorWithMetadata input_creator_with_metadata);
     void registerOutputFormat(const String & name, OutputCreator output_creator);
+    void registerOutputFormatWithEncodingRunner(const String & name, OutputCreatorWithEncodingRunner output_creator);
 
     /// Attach embedded documentation to a format by its name.
     void setDocumentation(const String & name, Documentation documentation);

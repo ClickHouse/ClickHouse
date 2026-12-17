@@ -22,7 +22,8 @@ public:
         const String & format,
         const String & compression_method,
         FormatFilterInfoPtr format_filter_info = nullptr,
-        bool fail_if_exists = false);
+        bool fail_if_exists = false,
+        FormatEncodingRunnerPtr encoding_runner = nullptr);
 
     ~StorageObjectStorageSink() override;
 

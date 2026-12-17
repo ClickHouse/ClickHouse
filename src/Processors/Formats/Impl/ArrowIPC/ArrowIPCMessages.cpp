@@ -241,7 +241,8 @@ EncodedStream encodeStream(const Block & header, const Chunks & chunks, const Fo
     String data;
     {
         WriteBufferFromString out(data);
-        ArrowIPCBlockOutputFormat output(out, std::make_shared<const Block>(header), /* stream_ */ true, settings);
+        ArrowIPCBlockOutputFormat output(
+            out, std::make_shared<const Block>(header), /* stream_ */ true, settings, /* encoding_runner_ */ nullptr);
         for (const auto & chunk : chunks)
         {
             /// The writer expects full columns, as a pipeline gives it after `MaterializingTransform`. These

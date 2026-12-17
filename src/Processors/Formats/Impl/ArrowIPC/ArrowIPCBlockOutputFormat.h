@@ -25,6 +25,9 @@
 namespace DB
 {
 
+class FormatEncodingRunner;
+using FormatEncodingRunnerPtr = std::shared_ptr<FormatEncodingRunner>;
+
 /// Native ClickHouse writer for the `Arrow` (file) and `ArrowStream` (stream) IPC formats.
 ///
 /// Encodes ClickHouse columns directly into Arrow IPC record-batch buffers and builds the FlatBuffers
@@ -36,7 +39,12 @@ namespace DB
 class ArrowIPCBlockOutputFormat final : public IOutputFormat
 {
 public:
-    ArrowIPCBlockOutputFormat(WriteBuffer & out_, SharedHeader header_, bool stream_, const FormatSettings & format_settings_);
+    ArrowIPCBlockOutputFormat(
+        WriteBuffer & out_,
+        SharedHeader header_,
+        bool stream_,
+        const FormatSettings & format_settings_,
+        FormatEncodingRunnerPtr encoding_runner_);
 
     String getName() const override { return "ArrowIPCBlockOutputFormat"; }
 

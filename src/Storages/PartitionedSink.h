@@ -13,6 +13,9 @@
 namespace DB
 {
 
+class FormatEncodingRunner;
+using FormatEncodingRunnerPtr = std::shared_ptr<FormatEncodingRunner>;
+
 class PartitionedSink : public SinkToStorage
 {
 public:
@@ -41,6 +44,8 @@ public:
 
 protected:
     std::shared_ptr<IPartitionStrategy> partition_strategy;
+    /// One for all the partitions, so that their files share the threads.
+    FormatEncodingRunnerPtr encoding_runner;
 
 private:
     ContextPtr context;

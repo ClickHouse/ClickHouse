@@ -73,6 +73,7 @@ private:
     M(MergeTreePrefixesDeserialization, "MergeTreePrefixesDeserializationThreadPool", MergeTreeSubcolumnsReader) \
     M(DropDistributedCache, "DropDistributedCacheThreadPool", DropDistributedCache) \
     M(FormatParsing, "FormatParsingThreadPool", FormatParsing) \
+    M(FormatEncoding, "FormatEncodingThreadPool", FormatEncoding) \
     M(ParquetEncoder, "ParquetEncoderThreadPool", ParquetEncoder) \
     M(AIRequest, "AIRequestThreadPool", AIRequest)
 
