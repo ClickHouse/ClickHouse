@@ -532,6 +532,36 @@ StorageMergeTree::StorageMergeTree(
                     " invisible to its peers. Use a disk with `metadata_type = plain_rewritable`.",
                     disk->getName());
             }
+
+            /// An `encrypted` disk takes a path that starts with its own path for a path that is already inside it
+            /// (see `MetadataStorageWithPathWrapperTransaction::wrappedPath`). The directory of such a table is then
+            /// not the path of the table inside the root of the disk, where the lease of the table is kept (see
+            /// `chooseLeaseLocation`). A table that reaches the same directory in another way, e.g. with `table_disk`
+            /// on a disk whose root is that directory, would keep its lease in another place, and the nodes of both
+            /// tables would write to the directory.
+            String path_in_layer = relative_data_path_for_lease;
+            for (DiskPtr layer = disk; layer;)
+            {
+                DiskPtr delegate = layer->getDelegateDiskIfExists();
+                if (!delegate)
+                    break;
+
+                const String & layer_path = layer->getPath();
+                const String & delegate_path = delegate->getPath();
+                String path_of_layer = layer_path.starts_with(delegate_path) ? layer_path.substr(delegate_path.size()) : String();
+                if (!path_of_layer.empty() && path_in_layer.starts_with(path_of_layer))
+                {
+                    throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                        "The `leader_election` setting cannot be used on disk '{}': the path '{}' of the table starts with"
+                        " the path '{}' that the disk adds to the disk under it, so the disk takes it for a path that"
+                        " is already inside it, and the directory of the table is not where its lease is kept."
+                        " Give the disk a path that the paths of the tables do not start with.",
+                        disk->getName(), path_in_layer, path_of_layer);
+                }
+
+                path_in_layer = path_of_layer + path_in_layer;
+                layer = std::move(delegate);
+            }
         }
 
         /// The lease coordinates what the nodes do with the table, but not what a disk keeps only in the memory of one
