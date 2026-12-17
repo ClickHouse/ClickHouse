@@ -1,4 +1,5 @@
 #include <gtest/gtest.h>
+#include <base/clickhouseGetEnv.h>
 
 #include <atomic>
 #include <chrono>
@@ -60,14 +61,14 @@ class ReadBufferFromS3Test : public ::testing::Test
 public:
     static void setupLogs(const std::string & level)
     {
-        Poco::AutoPtr<Poco::ConsoleChannel> channel(new Poco::ConsoleChannel(std::cerr));
+        Poco::AutoPtr<Poco::ConsoleChannel> channel(new Poco::ConsoleChannel);
         Poco::Logger::root().setChannel(channel);
         Poco::Logger::root().setLevel(level);
     }
 
     void SetUp() override
     {
-        if (const char * test_log_level = std::getenv("TEST_LOG_LEVEL")) // NOLINT(concurrency-mt-unsafe)
+        if (const char * test_log_level = clickhouseGetEnv("TEST_LOG_LEVEL"))
             setupLogs(test_log_level);
         else
             setupLogs(TEST_LOG_LEVEL);

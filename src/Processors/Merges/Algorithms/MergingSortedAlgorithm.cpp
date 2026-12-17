@@ -19,24 +19,6 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
 }
 
-static bool anyChunkColumnReplicated(const Chunk & chunk)
-{
-    if (!chunk)
-        return false;
-    for (const auto & column : chunk.getColumns())
-        if (column->isReplicated())
-            return true;
-    return false;
-}
-
-static bool anyInputColumnReplicated(const IMergingAlgorithm::Inputs & inputs)
-{
-    for (const auto & input : inputs)
-        if (anyChunkColumnReplicated(input.chunk))
-            return true;
-    return false;
-}
-
 static void rememberVirtualRowBoundary(const SortCursorImpl & cursor, Columns & virtual_row_boundary)
 {
     virtual_row_boundary.clear();
@@ -172,7 +154,7 @@ void MergingSortedAlgorithm::initialize(Inputs inputs)
     /// columns can still be replicated (for example from a JOIN with lazy replication). If none
     /// are, the per-row wrapping check in `insertRow` / `insertRows` is pure overhead. This is
     /// only ever raised back to `true` in `consume` (before those rows can reach `insertRow`).
-    merged_data.setMayHaveReplicatedColumns(anyInputColumnReplicated(inputs));
+    merged_data.setMayHaveReplicatedColumns(MergedData::hasReplicatedColumns(inputs));
 
     current_inputs = std::move(inputs);
     virtual_row_boundary.assign(current_inputs.size(), {});
@@ -308,6 +290,9 @@ void MergingSortedAlgorithm::onSourceExhausted(size_t source_num)
 
 void MergingSortedAlgorithm::consume(Input & input, size_t source_num)
 {
+    /// The deferred rows of the merged data can refer to the chunk that is replaced.
+    merged_data.flushRows();
+
     bool is_virtual_row = isVirtualRow(input.chunk);
     if (is_virtual_row)
     {
@@ -323,7 +308,7 @@ void MergingSortedAlgorithm::consume(Input & input, size_t source_num)
     /// A late-arriving chunk may bring non-sort `ColumnReplicated` columns even if the initial
     /// inputs had none. Raise the hint monotonically (never lower it) so `MergedData` restores the
     /// wrapping check before these rows are inserted. See `initialize`.
-    if (!merged_data.mayHaveReplicatedColumns() && anyChunkColumnReplicated(input.chunk))
+    if (!merged_data.mayHaveReplicatedColumns() && MergedData::hasReplicatedColumns(input.chunk))
         merged_data.setMayHaveReplicatedColumns(true);
 
     current_inputs[source_num].swap(input);
@@ -414,7 +399,7 @@ IMergingAlgorithm::Status MergingSortedAlgorithm::merge()
 
 void MergingSortedAlgorithm::insertRow(const SortCursorImpl & current)
 {
-    merged_data.insertRow(current.all_columns, current.getRow(), current.rows);
+    merged_data.insertRowsDeferred(current.all_columns, current.getRow(), 1, current.rows);
 
     if (out_row_sources_buf)
     {
@@ -425,7 +410,7 @@ void MergingSortedAlgorithm::insertRow(const SortCursorImpl & current)
 
 void MergingSortedAlgorithm::insertRows(const SortCursorImpl & current, size_t num_rows)
 {
-    merged_data.insertRows(current.all_columns, current.getRow(), num_rows, current.rows);
+    merged_data.insertRowsDeferred(current.all_columns, current.getRow(), num_rows, current.rows);
 
     if (out_row_sources_buf)
     {
