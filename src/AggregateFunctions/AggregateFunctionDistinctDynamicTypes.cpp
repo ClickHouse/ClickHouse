@@ -81,7 +81,7 @@ class AggregateFunctionDistinctDynamicTypes final : public IAggregateFunctionDat
 {
 public:
     explicit AggregateFunctionDistinctDynamicTypes(const DataTypes & argument_types_)
-        : IAggregateFunctionDataHelper<AggregateFunctionDistinctDynamicTypesData, AggregateFunctionDistinctDynamicTypes>(argument_types_, {}, make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()))
+        : IAggregateFunctionDataHelper<AggregateFunctionDistinctDynamicTypesData, AggregateFunctionDistinctDynamicTypes>(argument_types_, {}, std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()))
     {
     }
 
@@ -180,9 +180,9 @@ INSERT INTO test_dynamic VALUES (42), (NULL), ('Hello'), ([1, 2, 3]), ('2020-01-
 SELECT distinctDynamicTypes(d) FROM test_dynamic;
         )",
         R"(
-┌─distinctDynamicTypes(d)──────────────────────────────────────┐
-│ ['Array(Int64)','Date','Int64','Map(UInt8, UInt8)','String'] │
-└──────────────────────────────────────────────────────────────┘
+┌─distinctDynamicTypes(d)──────────────────────────────────────────┐
+│ ['Array(Int64)', 'Date', 'Int64', 'Map(UInt8, UInt8)', 'String'] │
+└──────────────────────────────────────────────────────────────────┘
         )"
     }
     };
