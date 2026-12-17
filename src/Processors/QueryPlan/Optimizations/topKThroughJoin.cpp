@@ -51,6 +51,9 @@ std::optional<JoinSemantics> getJoinSemanticsFromStep(IQueryPlanStep * step)
     if (auto * logical = typeid_cast<JoinStepLogical *>(step))
     {
         const auto & op = logical->getJoinOperator();
+        /// a filter after the join drops rows of the preserved side
+        if (!op.residual_filter.empty())
+            return {};
         return JoinSemantics{op.kind, op.strictness};
     }
     return {};
