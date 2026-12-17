@@ -643,7 +643,7 @@ void SerializationObject::deserializeBinaryBulkStatePrefix(
         for (const auto & path : *structure_state_concrete->sorted_dynamic_paths)
             object_state->dynamic_path_states[path] = nullptr;
 
-        size_t task_size = std::max(structure_state_concrete->sorted_dynamic_paths->size() / num_tasks, 1ul);
+        size_t task_size = std::max(structure_state_concrete->sorted_dynamic_paths->size() / num_tasks, 1uz);
 
         /// Ensure all already-scheduled tasks are drained on any exit path (including exceptions),
         /// so pool threads do not dereference dangling references to stack locals.
@@ -1159,6 +1159,7 @@ void SerializationObject::deserializeBinaryBulkWithMultipleStreams(
         column_object.setMaxDynamicPaths(structure_state->sorted_dynamic_paths->size());
         column_object.setDynamicPaths(*structure_state->sorted_dynamic_paths);
         column_object.setStatistics(structure_state->statistics);
+        column_object.fixDynamicStructure();
     }
 
     auto & dynamic_paths = column_object.getDynamicPaths();
