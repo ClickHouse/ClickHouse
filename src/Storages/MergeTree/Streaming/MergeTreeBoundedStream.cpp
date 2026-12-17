@@ -165,7 +165,10 @@ void MergeTreeBoundedStream::work()
     if (subscription->isDisabled())
         return;
 
-    const auto safe_block_numbers = subscription->snapshot().safe_block_numbers;
+    const auto [safe_block_numbers, is_subscription_updated] = subscription->snapshot();
+    if (!is_subscription_updated)
+        return;
+
     const auto partitions = classifyPartitions(read_state, safe_block_numbers, stream_settings);
     read_state.updatePartitionSet(partitions);
 
