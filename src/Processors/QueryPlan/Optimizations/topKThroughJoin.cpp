@@ -54,7 +54,7 @@ std::optional<JoinSemantics> getJoinSemanticsFromStep(IQueryPlanStep * step)
         /// a filter after the join drops rows of the preserved side
         if (!op.residual_filter.empty())
             return {};
-        /// the join computes its keys above a moved sort, so a stateful key would see other rows
+        /// a stateful join key would see other rows above a moved sort
         if (isSensitiveToEvaluationCount(logical->getActionsDAG()))
             return {};
         return JoinSemantics{op.kind, op.strictness};
@@ -205,7 +205,7 @@ bool joinDefeatsReadInOrderThroughJoin(const IQueryPlanStep & step)
 /// the preserved side based on match/non-match against the other side, so truncating
 /// to top-n by K may drop rows that actually survive the join.
 ///
-/// a limit that reads till the end (with totals, exact_rows_before_limit) is skipped, it needs every row
+/// a limit that reads till the end, e.g. with totals, is skipped: it needs every row
 ///
 /// Pattern matched: `LimitStep -> SortingStep -> [ExpressionStep] -> JoinStep`.
 /// The optional ExpressionStep is allowed only when every sort key column passes
@@ -303,7 +303,7 @@ size_t tryTopKThroughJoin(QueryPlan::Node * parent_node, QueryPlan::Nodes & node
         const auto & preserved_input_header = join_node->step->getInputHeaders().at(preserved_idx);
         const auto & other_input_header = join_node->step->getInputHeaders().at(1 - preserved_idx);
 
-        /// the leading sort columns that only the preserved side has and the join passes through unchanged
+        /// leading sort columns only the preserved side has, passed through the join unchanged
         const auto * logical_join = typeid_cast<const JoinStepLogical *>(join_node->step.get());
         const auto prefix_end = std::ranges::find_if(description, [&](const auto & sort_col)
         {
@@ -393,7 +393,7 @@ size_t tryTopKThroughJoin(QueryPlan::Node * parent_node, QueryPlan::Nodes & node
     /// `FullSortingMergeJoin` whose physicalization inserts a `Sort ... before JOIN` on the
     /// preserved input (`addSortingForMergeJoin`), which `findReadingStep` will not descend
     /// through. In either case deferring would silently disable both optimizations.
-    /// a unique prefix may sit below other joins that the probe does not check, so it is never deferred
+    /// only a whole key at the first join is deferred, the probe below checks nothing else
     const bool second_pass_can_apply
         = !requires_unique_prefix
         && settings.read_in_order
