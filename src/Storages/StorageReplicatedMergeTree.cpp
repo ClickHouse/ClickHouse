@@ -893,9 +893,9 @@ void StorageReplicatedMergeTree::waitMutationToFinishOnReplicas(
                 LOG_TRACE(log, "Failed to wait for mutation '{}', will recheck", mutation_id);
             }
 
-            /// Check if the query was cancelled while we were waiting.
+            /// Throws on `max_execution_time` with `timeout_overflow_mode = 'break'` too: the wait has no partial result.
             if (process_list_element)
-                process_list_element->checkTimeLimit();
+                process_list_element->checkTimeLimit(OverflowMode::THROW);
 
             /// If mutation status is empty, than local replica may just not loaded it into memory.
             if (mutation_status && !mutation_status->latest_fail_reason.empty())
@@ -2330,6 +2330,10 @@ bool StorageReplicatedMergeTree::checkPartsImpl(bool skip_sanity_checks)
     /// detached all unexpected data parts after sanity check.
     for (auto & part_state : unexpected_data_parts)
     {
+        /// Detached as `broken-on-start` when it was loaded.
+        if (part_state.is_broken)
+            continue;
+
         if (!parts_already_detached.contains(part_state.part.get()))
         {
             part_state.part->renameToDetached("ignored", /* ignore_error= */ true);
