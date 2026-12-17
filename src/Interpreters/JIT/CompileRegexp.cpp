@@ -18,6 +18,7 @@
 #include <Common/RegexpJIT/BitstreamProgram.h>
 #include <Common/RegexpJIT/RegexpProgram.h>
 #include <Common/SipHash.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/logger_useful.h>
 #include <base/types.h>
 
@@ -63,6 +64,8 @@ namespace
     std::mutex regexp_seen_counter_mutex;
     [[clang::no_destroy]] std::unordered_map<UInt128, UInt64, UInt128Hash> regexp_seen_counter;
     constexpr size_t MAX_SEEN_COUNTER_ENTRIES = 10000;
+    /// Keys of the patterns rejected for bit streams, so they are not parsed for every block; bounded and reset like the counter.
+    [[clang::no_destroy]] UnorderedSetWithMemoryTracking<UInt128, UInt128Hash> regexp_bitstream_rejected;
 
     /// Members of a set listed individually are only used when the set (or its complement) is small.
     constexpr size_t SIMD_MEMBERS_MAX = 8;
@@ -88,6 +91,7 @@ void resetRegexpJITInstance()
     {
         std::lock_guard lock(regexp_seen_counter_mutex);
         regexp_seen_counter.clear();
+        regexp_bitstream_rejected.clear();
     }
 }
 
@@ -1246,6 +1250,20 @@ bool isSeenEnough(const UInt128 & key, size_t min_count_to_compile)
     return regexp_seen_counter[key]++ >= min_count_to_compile;
 }
 
+bool isBitstreamRejected(const UInt128 & key)
+{
+    std::lock_guard lock(regexp_seen_counter_mutex);
+    return regexp_bitstream_rejected.contains(key);
+}
+
+void rejectBitstream(const UInt128 & key)
+{
+    std::lock_guard lock(regexp_seen_counter_mutex);
+    if (regexp_bitstream_rejected.size() >= MAX_SEEN_COUNTER_ENTRIES)
+        regexp_bitstream_rejected.clear();
+    regexp_bitstream_rejected.insert(key);
+}
+
 std::shared_ptr<CompiledRegexpBitstreamHolder> compileBitstreamMatcher(const BitstreamProgram & program, std::string required_substring)
 {
     auto jit = getRegexpJITInstancePtr();
@@ -1400,13 +1418,18 @@ RegexpBitstreamMatcher getRegexpBitstreamMatcher(
         return result;
     };
 
-    /// The matcher is called for every block, so a compiled pattern is not parsed again.
+    /// The matcher is called for every block, so a compiled or rejected pattern is not parsed again.
     if (auto entry = compiled_expression_cache->get(key))
         return make_result(std::static_pointer_cast<CompiledRegexpBitstreamHolder>(entry));
+    if (isBitstreamRejected(key))
+        return {};
 
     auto program = tryCompileToBitstreamProgram(pattern, case_insensitive, dot_all);
     if (!program)
+    {
+        rejectBitstream(key);
         return {};
+    }
     if (!isSeenEnough(key, min_count_to_compile))
         return {};
 
