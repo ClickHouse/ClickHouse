@@ -339,7 +339,7 @@ Through `FORMAT Native` (revision `0`), the same result block has no `BlockInfo`
 01                      Column[0].data: one UInt8 byte = 1
 ```
 
-(A zero-row result, such as a header-only block, produces no bytes at all over `FORMAT Native`: the output format does not emit empty blocks.)
+(A result without rows produces one block with the names and types of the columns and `num_rows = 0` over `FORMAT Native`, so a reader still learns the structure of the result: `SELECT 1 AS x WHERE 0 FORMAT Native` is 10 bytes, `01 00 01 78 05 55 49 6e 74 38`. With `output_format_native_write_header_for_empty_result = 0`, or with `compatibility` set to `26.12` or older, it produces no bytes at all.)
 
 ### `NativeWithDefaults` column layout {#native-with-defaults}
 
