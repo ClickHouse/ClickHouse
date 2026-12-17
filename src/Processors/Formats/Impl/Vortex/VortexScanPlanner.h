@@ -27,21 +27,24 @@ namespace DB::Vortex
 /// before `FFI_VortexScanOptions` is filled from it.
 ///
 /// Future pushdowns plug in as new fields: a row range (`FFI_VortexScanOptions` already has one)
-/// for buckets and LIMIT, a row selection for lazy materialization
-/// (`FormatFilterInfo::rows_to_read`), and PREWHERE steps evaluated on the scan's output.
+/// for LIMIT, and PREWHERE steps evaluated on the scan's output.
 struct VortexScanPlan
 {
     /// The top-level file fields to read, in header order. Empty means no column of the file is
     /// needed and only the row count matters.
     VectorWithMemoryTracking<std::string> column_names;
 
-    /// The translated part of the WHERE condition, or null. The scan drops the rows it rules out
+    /// The translated part of the WHERE condition and the threshold of `ORDER BY ... LIMIT`, or
+    /// null. The scan drops the rows it rules out
     /// and skips the statistics zones it excludes; ClickHouse reapplies the full condition to the
     /// result, so this may keep more rows than the condition - never fewer.
     VortexExpressionPtr filter;
 
     // Row selection to read. If present, set to FilterInfo's rows_to_read.
     const PaddedPODArray<UInt64, 4096>* rows_to_read = nullptr;
+
+    /// The filter compares the rows with the threshold of `ORDER BY ... LIMIT`.
+    bool has_top_k_threshold = false;
 
     /// How much of the WHERE condition the filter carries, for logs and `ProfileEvents`.
     size_t filter_conjuncts_total = 0;
