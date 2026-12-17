@@ -667,7 +667,13 @@ void addSourcesOfSubcolumnsForPatches(
         {
             auto patch_alter_conversions = patch.part->getAlterConversions();
             auto prefix = getSubcolumnPrefixInPart(*patch.part, patch_alter_conversions, column_in_storage, share_nested, prefix_size);
-            if (!prefix || prefix->in_table.size() >= prefix_size)
+            if (!prefix)
+                continue;
+
+            /// Patches are applied by the name in the table, which a `Tuple` element matched by position does not have in the patch.
+            if (prefix->in_part != prefix->in_table)
+                prefix = ConvertibleSubcolumnPrefix{};
+            else if (prefix->in_table.size() >= prefix_size)
                 continue;
 
             source = getSubcolumnSourceName(storage_snapshot, options, column_in_storage, *prefix);
@@ -694,6 +700,19 @@ void addSourcesOfSubcolumnsForPatches(
         }
         if (!read_before && !step_columns->contains(*source))
             step_columns->push_back(storage_snapshot->getColumn(options, *source));
+
+        if (!read_before && step_columns != &result.columns)
+        {
+            auto is_source = [&](const NameAndTypePair & column) { return column.name == *source; };
+            bool later = false;
+            for (auto & pre_columns : result.pre_columns)
+            {
+                if (later)
+                    pre_columns.remove_if(is_source);
+                later = later || &pre_columns == step_columns;
+            }
+            result.columns.remove_if(is_source);
+        }
 
         if (columns_to_read_set.insert(*source).second)
             columns_to_read.push_back(*source);

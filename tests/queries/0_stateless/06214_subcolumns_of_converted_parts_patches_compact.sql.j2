@@ -1,7 +1,8 @@
 -- Tags: long
 -- long: many statements, over the time limit of the flaky check under sanitizers.
 
--- The same as 06210_subcolumns_of_converted_parts with a patch part (of another column, and of the column itself) in Compact parts.
+-- The same as 06210_subcolumns_of_converted_parts with a patch part (of another column, of the column itself, and of the column
+-- written before the `ALTER`) in Compact parts.
 
 SET enable_analyzer = 1, optimize_functions_to_subcolumns = 1, mutations_sync = 0, alter_sync = 0;
 SET allow_experimental_nullable_tuple_type = 1, allow_suspicious_low_cardinality_types = 1, enable_lightweight_update = 1;
@@ -45,6 +46,7 @@ SETTINGS {{ kind_settings }}, enable_block_number_column = 1, enable_block_offse
 {% if side == 'before' %}SYSTEM STOP MERGES {{ t }};{% endif %}
 {% if variant == 'omit' %}INSERT INTO {{ t }} (id) VALUES (11), (12);{% endif %}
 INSERT INTO {{ t }} (id{% for c in columns %}, x_{{ c[0] }}{% endfor %}) VALUES {% for i in range(3) %}{% if i %}, {% endif %}({{ i + 1 }}{% for c in columns %}, {{ c[3][i] }}{% endfor %}){% endfor %};
+{% if variant == 'oldpatch' %}UPDATE {{ t }} SET {% for c in columns %}{% if not loop.first %}, {% endif %}x_{{ c[0] }} = {{ 'map()' if c[3][0] == '{}' else c[3][0] }}{% endfor %} WHERE id = 2;{% endif %}
 ALTER TABLE {{ t }} {% for c in columns %}{% if not loop.first %}, {% endif %}MODIFY COLUMN x_{{ c[0] }} {{ c[2] }}{% endfor %} SETTINGS mutations_sync = {{ 2 if side == 'after' else 0 }};
 {% if variant == 'patch' %}UPDATE {{ t }} SET k = 1 WHERE id = 1;{% endif %}
 {% if variant == 'patchx' %}UPDATE {{ t }} SET {% for c in columns %}{% if not loop.first %}, {% endif %}x_{{ c[0] }} = x_{{ c[0] }}{% endfor %} WHERE id = 2;{% endif %}
@@ -71,7 +73,7 @@ WHERE p.database = currentDatabase() AND p.active AND p.table IN ('{{ before }}'
 
 {% for kind, kind_settings in kinds %}
 {#- Patch parts are applied with one pending `MODIFY COLUMN` only: a table per column. -#}
-{% for variant in ['patch', 'patchx'] %}
+{% for variant in ['patch', 'patchx', 'oldpatch'] %}
 {% set label = kind ~ ' ' ~ variant %}
 {% for c in cases %}
 {{ setup('t_before', kind_settings, variant, 'before', [c]) }}
