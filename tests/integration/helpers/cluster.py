@@ -2147,6 +2147,8 @@ class ClickHouseCluster:
         env_variables["MINIO_CERTS_DIR"] = cert_d
         env_variables["MINIO_DATA_DIR"] = self.minio_data_dir
         env_variables["MINIO_PORT"] = str(self.minio_port)
+        env_variables["MINIO_UID"] = str(os.getuid())
+        env_variables["MINIO_GID"] = str(os.getgid())
         env_variables["SSL_CERT_FILE"] = p.join(self.base_dir, cert_d, "public.crt")
         env_variables["RESOLVER_LOGS"] = self.resolver_logs_dir
         env_variables["RESOLVER_LOGS_FS"] = "bind"
@@ -3746,8 +3748,11 @@ class ClickHouseCluster:
     def wait_zookeeper_nodes_to_start(
         self,
         nodes: List[str],
-        timeout: float = 60,
+        timeout: float = 180,
     ) -> None:
+        # The timeout covers the leader election too: a Keeper node does not listen for clients before it,
+        # and after a restart of a part of the ensemble it can take many rounds, each one as long as
+        # the election timeout.
         start = time.time()
         err = Exception("")
         while time.time() - start < timeout:
@@ -4505,12 +4510,15 @@ class ClickHouseCluster:
                                         f"{indentation}{feature_flag}: {get_feature_flag_value(feature_flag)}\n"
                                     )
 
+                                indentation = 4 * " "
+                                ff_config.write(
+                                    f"{indentation}coordination_settings:\n"
+                                )
+                                indentation *= 2
+                                ff_config.write(
+                                    f"{indentation}changelog_prefill_next_file: 1\n"
+                                )
                                 if self.keeper_randomize_feature_flags:
-                                    indentation = 4 * " "
-                                    ff_config.write(
-                                        f"{indentation}coordination_settings:\n"
-                                    )
-                                    indentation *= 2
                                     ff_config.write(
                                         f"{indentation}nuraft_streaming_mode: {nuraft_streaming_mode}\n"
                                     )

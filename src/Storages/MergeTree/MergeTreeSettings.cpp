@@ -1011,6 +1011,11 @@ which stores token positions to support exact phrase matching.
 )", BETA, allow_experimental_text_index_phrase_search, \
         {"26.12", false, true, "Make phrase search Beta and enable it by default. Added an alias for setting `allow_experimental_text_index_phrase_search`."}, \
         {"26.7", false, false, "New setting"}) \
+    DECLARE(Bool, allow_experimental_text_index_scoring, false, R"(
+Allow creating text indexes with the experimental `scoring` argument
+which stores the per-row weights of the tokens (term frequencies) and document lengths to support BM25 relevance scoring.
+)", EXPERIMENTAL, \
+        {"27.1", false, false, "New setting to gate the experimental `scoring` text index argument that stores BM25 scoring data in the `v3_with_scoring` text index format."}) \
     DECLARE(MergeTreeTextIndexSerializationVersion, text_index_serialization_version, MergeTreeTextIndexSerializationVersion::V2_WithPositions, R"(
 The preferred on-disk serialization format version for writing text indexes.
 
@@ -1026,6 +1031,7 @@ Possible values:
 - `v0_initial` — The original format. Does not persist the posting list codec type.
 - `v1_with_codec` — Persists the posting list codec type in the text index header.
 - `v2_with_positions` — Persists token positions for indexes with `support_phrase_search`.
+- `v3_with_scoring` — Persists the per-row weights of the tokens (term frequencies) and document lengths for indexes with `scoring = 'bm25'`.
 )", 0, \
         {"26.8", "v1_with_codec", "v2_with_positions", "Allow the 'v2_with_positions' text index format that persists token positions for phrase search. Reverts to 'v1_with_codec' under older compatibility so that newer servers keep writing the format that older servers can read during a rolling upgrade."}, \
         {"26.6", "v0_initial", "v1_with_codec", "New setting. Controls the on-disk format version of text indexes. Reverts to 'v0_initial' under older compatibility so that newer servers keep writing the previous format that older servers can read during a rolling upgrade."}) \
@@ -2064,27 +2070,27 @@ For testing. Do not change it.
     DECLARE(String, geo_replication_control_region, "", R"(
     Which region the replica belongs to, value defined by users.
     )", 0, \
-        {"26.12", "", "", "New setting for geo-location-aware fetching: the region this replica belongs to. Empty (the default) disables geo replication control, so the previous behavior is preserved."}) \
+        {"27.1", "", "", "New setting for geo-location-aware fetching: the region this replica belongs to. Empty (the default) disables geo replication control, so the previous behavior is preserved."}) \
     DECLARE(UInt64, geo_replication_control_leader_election_period_ms, 10 * 1000, R"(
     If there is no region leader, how frequently this replica should trigger a leader election.
     )", 0, \
-        {"26.12", 10000, 10000, "New setting for geo-location-aware fetching: how often a replica triggers a region leader election when there is no leader. Has no effect unless `geo_replication_control_region` is set."}) \
+        {"27.1", 10000, 10000, "New setting for geo-location-aware fetching: how often a replica triggers a region leader election when there is no leader. Has no effect unless `geo_replication_control_region` is set."}) \
     DECLARE(Seconds, geo_replication_control_leader_wait, 5, R"(
     When the target part is not yet on any node in the region, how long a follower should wait before trying to execute the log entry again.
     )", 0, \
-        {"26.12", 5, 5, "New setting for geo-location-aware fetching: how long a follower waits before retrying a log entry when the target part is not yet available within the region. Has no effect unless `geo_replication_control_region` is set."}) \
+        {"27.1", 5, 5, "New setting for geo-location-aware fetching: how long a follower waits before retrying a log entry when the target part is not yet available within the region. Has no effect unless `geo_replication_control_region` is set."}) \
     DECLARE(Seconds, geo_replication_control_leader_wait_timeout, 300, R"(
     Maximum time a follower should wait to fetch within the region; on timeout the follower will fetch from any replica.
     )", 0, \
-        {"26.12", 300, 300, "New setting for geo-location-aware fetching: the maximum time a follower waits to fetch within the region before falling back to fetching from any replica. Has no effect unless `geo_replication_control_region` is set."}) \
+        {"27.1", 300, 300, "New setting for geo-location-aware fetching: the maximum time a follower waits to fetch within the region before falling back to fetching from any replica. Has no effect unless `geo_replication_control_region` is set."}) \
     DECLARE(Bool, fetch_merged_part_within_region_only, true, R"(
     If true, always fetch merged parts from the same region only, unless the local merge results in an inconsistent part and we need to fetch from somewhere to bring all replicas to a consistent state. While no replica in the region has the merged part, the log entry is postponed by `geo_replication_control_leader_wait` per attempt; after `geo_replication_control_leader_wait_timeout` the part may be fetched from any replica.
     )", 0, \
-        {"26.12", true, true, "New setting for geo-location-aware fetching: fetch merged parts from the same region only unless a consistent part must be fetched from elsewhere. Has no effect unless `geo_replication_control_region` is set."}) \
+        {"27.1", true, true, "New setting for geo-location-aware fetching: fetch merged parts from the same region only unless a consistent part must be fetched from elsewhere. Has no effect unless `geo_replication_control_region` is set."}) \
     DECLARE(Bool, fetch_covered_part_within_region_only, true, R"(
     If true, when fetching a part, only look for a covered part within the same region, unless the exact part cannot be found on any replica and we need to fetch a covered part from somewhere to bring all replicas to a consistent state.
     )", 0, \
-        {"26.12", true, true, "New setting for geo-location-aware fetching: look for a covered part only within the same region unless the exact part cannot be found on any replica. Has no effect unless `geo_replication_control_region` is set."}) \
+        {"27.1", true, true, "New setting for geo-location-aware fetching: look for a covered part only within the same region unless the exact part cannot be found on any replica. Has no effect unless `geo_replication_control_region` is set."}) \
     DECLARE(Bool, shared_merge_tree_disable_merges_and_mutations_assignment, false, R"(
 Stop merges assignment for shared merge tree. Only available in ClickHouse
 Cloud

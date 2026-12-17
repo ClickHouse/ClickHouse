@@ -26,6 +26,7 @@
 #include <Storages/StatisticsDescription.h>
 
 #include <Parsers/ASTCreateQuery.h>
+#include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTIndexDeclaration.h>
@@ -409,6 +410,112 @@ std::optional<String> extractZooKeeperPathFromReplicatedTableDef(const ASTCreate
     }
 }
 
+namespace
+{
+
+struct StoredExpressions
+{
+    ASTPtr partition_by;
+    ASTPtr order_by;
+    ASTPtr primary_key;
+    ASTPtr sample_by;
+    ASTPtr unique_key;
+    ASTPtr table_ttl;
+    ASTs indices;
+    ASTs projections;
+    ASTs column_ttls;
+    ASTs column_ttl_defaults;
+};
+
+std::optional<StoredExpressions> collectStoredExpressions(
+    const StorageFactory::Arguments & args, const ColumnsDescription & columns, bool is_extended_storage_def, size_t arg_num, size_t arg_cnt)
+{
+    StoredExpressions result;
+
+    if (is_extended_storage_def)
+    {
+        const auto & storage_def = *args.storage_def;
+
+        auto * order_by = storage_def.order_by ? storage_def.order_by : storage_def.primary_key;
+        result.order_by = order_by ? order_by->ptr() : nullptr;
+
+        if (storage_def.partition_by)
+            result.partition_by = storage_def.partition_by->ptr();
+        if (storage_def.primary_key)
+            result.primary_key = storage_def.primary_key->ptr();
+        if (storage_def.sample_by)
+            result.sample_by = storage_def.sample_by->ptr();
+        if (storage_def.unique_key)
+            result.unique_key = storage_def.unique_key->ptr();
+        if (storage_def.ttl_table)
+            result.table_ttl = storage_def.ttl_table->ptr();
+        if (args.query.columns_list && args.query.columns_list->indices)
+            result.indices = args.query.columns_list->indices->children;
+        if (args.query.columns_list && args.query.columns_list->projections)
+            result.projections = args.query.columns_list->projections->children;
+    }
+    else
+    {
+        String date_column_name;
+        if (!tryGetIdentifierNameInto(args.engine_args[arg_num++], date_column_name))
+            return {};
+
+        result.partition_by = makeASTFunction("toYYYYMM", make_intrusive<ASTIdentifier>(date_column_name));
+
+        if (arg_cnt - arg_num == 3)
+            result.sample_by = args.engine_args[arg_num++];
+
+        result.order_by = args.engine_args[arg_num];
+    }
+
+    for (const auto & [name, ttl] : columns.getColumnTTLs())
+    {
+        result.column_ttls.push_back(ttl);
+        const auto & default_desc = columns.get(name).default_desc;
+        if (default_desc.expression && (default_desc.kind == ColumnDefaultKind::Default || default_desc.kind == ColumnDefaultKind::Materialized))
+            result.column_ttl_defaults.push_back(setAlias(default_desc.expression->clone(), name + "_tmp_ttl_default"));
+    }
+
+    return result;
+}
+
+void checkStoredExpressions(const StorageFactory::Arguments & args, const ColumnsDescription & columns, bool is_extended_storage_def, size_t arg_num, size_t arg_cnt)
+{
+    const auto expressions = collectStoredExpressions(args, columns, is_extended_storage_def, arg_num, arg_cnt);
+    if (!expressions)
+        return;
+
+    auto context = Context::createCopy(args.getLocalContext());
+    context->setAnalyzingBackgroundExpressions(true);
+
+    const auto partition_key = KeyDescription::getKeyFromAST(expressions->partition_by, columns, MergeTreeData::createVirtuals(nullptr), context);
+    const auto virtuals = MergeTreeData::createVirtuals(&partition_key);
+    const auto sorting_key = KeyDescription::getKeyFromAST(expressions->order_by, columns, virtuals, context);
+    const auto primary_key = expressions->primary_key ? KeyDescription::getPrimaryKeyFromAST(expressions->primary_key, sorting_key, columns, virtuals, context) : sorting_key;
+    KeyDescription::getKeyFromAST(expressions->sample_by, columns, virtuals, context);
+    KeyDescription::getKeyFromAST(expressions->unique_key, columns, virtuals, context);
+
+    for (const auto & index : expressions->indices)
+        IndexDescription::getIndexFromAST(
+            index, columns, /* is_implicitly_created */ false, /* escape_filenames */ true, context, /* validate_expressions = */ false);
+    for (const auto & projection : expressions->projections)
+        ProjectionDescription::getProjectionFromAST(projection, columns, &partition_key, context);
+    for (const auto & column_ttl : expressions->column_ttls)
+        TTLDescription::getTTLFromAST(column_ttl, columns, context, primary_key, TTLValidationMode::SkipValidation);
+
+    /// Not on `RESTORE`, like typed defaults: a default may read a dictionary that is restored after the table.
+    if (args.mode != LoadingStrictnessLevel::RESTORE)
+    {
+        auto column_ttl_defaults = make_intrusive<ASTExpressionList>();
+        column_ttl_defaults->children = expressions->column_ttl_defaults;
+        validateColumnsDefaultsAndGetSampleBlock(column_ttl_defaults, columns.getAll(), context);
+    }
+
+    TTLTableDescription::getTTLForTableFromAST(expressions->table_ttl, columns, context, primary_key, TTLValidationMode::SkipValidation);
+}
+
+}
+
 static StoragePtr create(const StorageFactory::Arguments & args)
 {
     /** [Replicated][|Summing|VersionedCollapsing|Collapsing|Aggregating|Replacing|Graphite]MergeTree (2 * 7 combinations) engines
@@ -745,6 +852,9 @@ static StoragePtr create(const StorageFactory::Arguments & args)
 #endif
 
     const bool check_aliases = !isReplayedTableDefinition(args.mode, args.query, args.getLocalContext());
+
+    if (is_fresh_definition && !is_ddl_replay && !is_stored_definition)
+        checkStoredExpressions(args, metadata.columns, is_extended_storage_def, arg_num, arg_cnt);
 
     if (is_extended_storage_def)
     {
@@ -1264,10 +1374,6 @@ static StoragePtr create(const StorageFactory::Arguments & args)
     if (is_fresh_definition && args.mode != LoadingStrictnessLevel::RESTORE && !is_ddl_replay && !is_stored_definition && !args.columns.empty()
         && !local_settings[Setting::allow_suspicious_ttl_expressions])
         MergeTreeData::checkTTLExpressionNamesForCollision(metadata, nullptr);
-
-    if (is_fresh_definition && !is_ddl_replay && !is_stored_definition)
-        MergeTreeData::checkStoredExpressions(
-            metadata, args.getLocalContext(), /*analyze_ttl_defaults=*/args.mode != LoadingStrictnessLevel::RESTORE);
 
     DataTypes data_types = metadata.partition_key.data_types;
     if (is_fresh_definition && !(*storage_settings)[MergeTreeSetting::allow_floating_point_partition_key])
