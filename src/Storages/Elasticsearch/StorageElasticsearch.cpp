@@ -251,7 +251,9 @@ void ReadFromElasticsearch::initializePipeline(QueryPipelineBuilder & pipeline, 
 
     String json_column_name = storage_snapshot->metadata->getColumns().getOrdinary().front().name;
 
-    auto client = std::make_shared<ElasticsearchClient>(source_filter, es_config, context, es_settings);
+    auto transport = std::make_shared<const ElasticsearchTransport>(es_config, context);
+    auto client = std::make_shared<ElasticsearchClient>(
+        std::move(transport), es_config.index, es_config.query, source_filter, es_settings, getFormatSettings(context));
     auto source = std::make_shared<ElasticsearchSource>(std::move(client), source_header, json_column_name);
 
     source->setStorageLimits(query_info.storage_limits);
