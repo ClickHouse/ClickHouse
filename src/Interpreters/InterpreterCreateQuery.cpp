@@ -2645,11 +2645,11 @@ void releaseQueryStorageSnapshots(const ContextPtr & context)
     }
 }
 
-/// The definer of an object that is not `SQL SECURITY DEFINER`, which does not register it.
-std::optional<String> getUntrackedDefiner(const ASTCreateQuery & create)
+/// The definer of an object that does not register it: one that is not `SQL SECURITY DEFINER`, or one without a UUID.
+std::optional<String> getUntrackedDefiner(const ASTCreateQuery & create, bool has_uuid = true)
 {
     const auto * sql_security = create.sql_security ? create.sql_security->as<ASTSQLSecurity>() : nullptr;
-    if (!sql_security || sql_security->type == SQLSecurityType::DEFINER || !sql_security->definer)
+    if (!sql_security || !sql_security->definer || (sql_security->type == SQLSecurityType::DEFINER && has_uuid))
         return {};
     return sql_security->definer->toString();
 }
@@ -3590,7 +3590,8 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
 
     StoragePtr res;
     /// Computed before the table is stored, so that nothing can fail between storing it and keeping the clone it names.
-    const auto untracked_definer = creates_temporary_replace_table ? std::nullopt : getUntrackedDefiner(create);
+    const bool has_uuid = create.uuid != UUIDHelpers::Nil;
+    const auto untracked_definer = creates_temporary_replace_table ? std::nullopt : getUntrackedDefiner(create, has_uuid);
 
     /// Until it is attached, a new storage that fails leaves no object behind, so the dependency on its definer is removed.
     /// An attached one keeps the clone that it names.
@@ -3731,9 +3732,12 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
     if (has_explicit_uuid && !create.attach_short_syntax && !internal && !getContext()->isDDLOrOnClusterInternal())
         getContext()->clearCaches();
 
+    /// Without a UUID, a table that fails to be stored cannot be told from a stored one, so the clone is kept before.
+    if (untracked_definer && !has_uuid)
+        DefinerDependencies::instance().addUntrackedDependency(*untracked_definer);
     database->createTable(getContext(), create.getTable(), res, query_ptr);
     cancel_definer_dependency.release();
-    if (untracked_definer)
+    if (untracked_definer && has_uuid)
         DefinerDependencies::instance().addUntrackedDependency(*untracked_definer);
 
     /// Move table data to the proper place. Wo do not move data earlier to avoid situations

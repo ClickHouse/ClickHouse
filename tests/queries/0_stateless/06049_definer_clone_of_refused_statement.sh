@@ -12,7 +12,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 db=${CLICKHOUSE_DATABASE}
 memory_db="${CLICKHOUSE_DATABASE}_memory"
 p="u_${CLICKHOUSE_TEST_UNIQUE_NAME}"
-users="engine missing_source mv rmv rmv_grants mv_inner attach attach_validate attach_detached exists if_not_exists invoker_exists invoker_failed invoker_replace alter_engine alter_missing alter_invoker_missing twice rmv_untracked view alter refreshable superseded final untracked untracked_alter partial partial_invoker on_cluster alter_on_cluster handler invoker invoker_replaced invoker_temporary alter_invoker"
+users="engine missing_source mv rmv rmv_grants mv_inner attach attach_validate attach_detached exists if_not_exists invoker_exists invoker_failed invoker_replace alter_engine alter_missing alter_invoker_missing twice rmv_untracked memory_attach memory_validate view alter refreshable superseded final untracked untracked_alter partial partial_invoker on_cluster alter_on_cluster handler invoker invoker_replaced invoker_temporary alter_invoker"
 
 clones()
 {
@@ -69,6 +69,8 @@ error "ALTER TABLE $db.missing MODIFY SQL SECURITY DEFINER DEFINER = ${p}_alter_
 error "ALTER TABLE $db.missing MODIFY SQL SECURITY INVOKER DEFINER = ${p}_alter_invoker_missing"
 error "ALTER TABLE $db.t MODIFY SQL SECURITY DEFINER DEFINER = ${p}_twice, MODIFY SQL SECURITY DEFINER DEFINER = ${p}_twice"
 error "CREATE MATERIALIZED VIEW $memory_db.rmv REFRESH EVERY 1 YEAR ENGINE = Memory EMPTY DEFINER = ${p}_rmv_untracked SQL SECURITY DEFINER AS SELECT 1 AS x"
+error "ATTACH MATERIALIZED VIEW $memory_db.mv_attach TO $db.t_log (x JSON) DEFINER = ${p}_memory_attach SQL SECURITY DEFINER AS SELECT '{}'::JSON AS x"
+error "CREATE MATERIALIZED VIEW $memory_db.mv_validate TO $db.t_log (x JSON) DEFINER = ${p}_memory_validate SQL SECURITY DEFINER AS SELECT '{}'::JSON AS x"
 clones
 
 echo "-- created and altered objects"

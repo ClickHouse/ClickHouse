@@ -30,10 +30,7 @@ void DefinerDependencies::addDependency(const String & definer, const StorageID 
 {
     /// Objects without a UUID are not tracked.
     if (object_id.uuid == UUIDHelpers::Nil)
-    {
-        addUntrackedDependency(definer);
         return;
-    }
 
     LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Global);
     std::lock_guard lock(mutex);
