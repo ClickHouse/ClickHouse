@@ -469,6 +469,7 @@ void FutureSetFromSubquery::buildSetInplace(const ContextPtr & context)
     {
         /// This build consumes the plan of the subquery, so a plan-based parallel replicas fragment can ship the set only
         /// as its values (see `FutureSetFromSubquery::markShippedAsValues`): keep them. A cached set has no values.
+        /// Unlike `prepareForDistributedPlan`, spilling stays allowed: a spilled set drops its values, and the read stays local.
         set_and_key->set->fillSetElements();
         prepared_sets_cache = nullptr;
     }
