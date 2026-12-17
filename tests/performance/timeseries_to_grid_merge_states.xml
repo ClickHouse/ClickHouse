@@ -1,0 +1,18 @@
+<test>
+    <settings>
+        <allow_experimental_time_series_aggregate_functions>1</allow_experimental_time_series_aggregate_functions>
+        <max_threads>1</max_threads>
+    </settings>
+
+    <!--
+        Benchmarks merging many partial states of `timeSeriesRateToGrid` into one, the path of `-Merge`, a parallel
+        GROUP BY, `AggregatingMergeTree` and distributed queries. Every state holds one sample, and the order of the
+        states decides how the merged samples are stored: ascending states make chunks which are already in order,
+        descending and shuffled states make overlapping chunks, which are merged when the result is read.
+        The merge must stay about linear in the number of states.
+    -->
+
+    <query>SELECT timeSeriesRateToGridMerge(0, 300000, 60, 300)(s) FROM (SELECT initializeAggregation('timeSeriesRateToGridState(0, 300000, 60, 300)', toUInt32(number), toFloat64(number % 1000)) AS s FROM numbers(300000)) FORMAT Null</query>
+    <query>SELECT timeSeriesRateToGridMerge(0, 300000, 60, 300)(s) FROM (SELECT initializeAggregation('timeSeriesRateToGridState(0, 300000, 60, 300)', toUInt32(300000 - number), toFloat64(number % 1000)) AS s FROM numbers(300000)) FORMAT Null</query>
+    <query>SELECT timeSeriesRateToGridMerge(0, 300000, 60, 300)(s) FROM (SELECT initializeAggregation('timeSeriesRateToGridState(0, 300000, 60, 300)', toUInt32(cityHash64(number) % 300000), toFloat64(number % 1000)) AS s FROM numbers(300000)) FORMAT Null</query>
+</test>
