@@ -15,6 +15,8 @@
 #include <Interpreters/ClientInfo.h>
 #include <Interpreters/Session.h>
 
+#include <Poco/Base64.h>
+#include <Poco/Exception.h>
 #include <Poco/Net/HTTPBasicCredentials.h>
 #include <Poco/String.h>
 
@@ -156,8 +158,8 @@ bool authenticateUserByHTTP(
     bool has_aws_signature_v4 = allow_aws_signature_v4 && isAWSSignatureV4Request(request);
     std::optional<AWSSignatureV4Request> aws_signature_v4;
 
-    std::string spnego_challenge;
 #if USE_SSL
+    std::string spnego_token;
     X509Certificate::Subjects certificate_subjects;
 
     /// Capture the TLS client certificate (if the client presented one) regardless of the selected
@@ -286,9 +288,18 @@ bool authenticateUserByHTTP(
 
         if (Poco::icompare(scheme, "Basic") == 0)
         {
-            Poco::Net::HTTPBasicCredentials credentials(auth_info);
-            user = credentials.getUsername();
-            password = credentials.getPassword();
+            try
+            {
+                Poco::Net::HTTPBasicCredentials credentials(auth_info);
+                user = credentials.getUsername();
+                password = credentials.getPassword();
+            }
+            catch (const Poco::DataFormatException &)
+            {
+                throw Exception(
+                    ErrorCodes::BAD_ARGUMENTS,
+                    "Malformed credentials in the `Authorization` HTTP header for the `Basic` scheme");
+            }
             /// An empty user name in Basic credentials means the default session user.
             if (user.empty())
                 user = default_session_user;
@@ -296,10 +307,19 @@ bool authenticateUserByHTTP(
         }
         else if (Poco::icompare(scheme, "Negotiate") == 0)
         {
-            spnego_challenge = auth_info;
-
-            if (spnego_challenge.empty())
+#if USE_SSL
+            if (auth_info.empty())
                 throw Exception(ErrorCodes::AUTHENTICATION_FAILED, "Invalid authentication: SPNEGO challenge is empty");
+
+            auto decoded = Poco::tryBase64Decode(auth_info, Poco::BASE64_STRICT);
+            if (!decoded)
+                throw Exception(
+                    ErrorCodes::BAD_ARGUMENTS,
+                    "Malformed token in the `Authorization` HTTP header for the `Negotiate` scheme");
+            spnego_token = std::move(*decoded);
+#else
+            throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "HTTP `Negotiate` authentication is disabled because ClickHouse was built without SSL library");
+#endif
         }
         else
         {
@@ -358,7 +378,7 @@ bool authenticateUserByHTTP(
         if (!certificate_credentials)
             throw Exception(ErrorCodes::AUTHENTICATION_FAILED, "Invalid authentication: expected SSL certificate authorization scheme");
     }
-    else if (!spnego_challenge.empty())
+    else if (!spnego_token.empty())
     {
         if (!current_credentials)
             current_credentials = global_context->makeGSSAcceptorContext();
@@ -369,7 +389,7 @@ bool authenticateUserByHTTP(
 
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wunreachable-code"
-        const auto spnego_response = base64Encode(gss_acceptor_context->processToken(base64Decode(spnego_challenge), log));
+        const auto spnego_response = base64Encode(gss_acceptor_context->processToken(spnego_token, log));
 #pragma clang diagnostic pop
         if (!spnego_response.empty())
             response.set("WWW-Authenticate", "Negotiate " + spnego_response);

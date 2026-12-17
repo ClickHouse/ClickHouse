@@ -21,7 +21,6 @@
 #include <fmt/core.h>
 #include <cstddef>
 #include <iterator>
-#include <sstream>
 #include <string>
 #include <string_view>
 
@@ -44,10 +43,9 @@ void WriteBufferFromHTTPServerResponse::startSendHeaders()
 
     headers_started_sending = true;
 
-    std::stringstream header; //STYLE_CHECK_ALLOW_STD_STRING_STREAM
+    WriteBufferFromOwnString header;
     response.writeStatus(header);
-    auto header_str = header.str();
-    socketSendBytes(header_str.data(), header_str.size());
+    socketSendStr(header.str());
 }
 
 void WriteBufferFromHTTPServerResponse::writeHeaderProgressImpl(const char * header_name, Progress::DisplayMode mode)
@@ -115,10 +113,9 @@ void WriteBufferFromHTTPServerResponse::finishSendHeaders()
     writeHeaderSummary();
     writeExceptionCode();
 
-    std::stringstream header; //STYLE_CHECK_ALLOW_STD_STRING_STREAM
+    WriteBufferFromOwnString header;
     response.writeHeaders(header);
-    auto header_str = header.str();
-    socketSendBytes(header_str.data(), header_str.size());
+    socketSendStr(header.str());
 
     headers_finished_sending = true;
 }
