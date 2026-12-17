@@ -86,6 +86,7 @@ ClickHouse Keeper のメイン設定タグは `<keeper_server>` で、以下の�
 | `fresh_log_gap`                                        | ノードが fresh と見なされるしきい値。                                                                                                                                                                                                                                                                                                                                                                                      | `200`            |
 | `max_requests_batch_size`                              | RAFT に送信する前の、リクエスト数ベースの Batch の最大サイズ。                                                                                                                                                                                                                                                                                                                                                                       | `100`            |
 | `force_sync`                                           | 協調ログへの書き込みごとに `fsync` を呼び出します。                                                                                                                                                                                                                                                                                                                                                                              | `true`           |
+| `changelog_prefill_next_file`                          | ライターが必要とする前に、バックグラウンドスレッドが次の changelog ファイルにゼロを書き込みます。これにより、changelog の `fsync` がファイルシステムのジャーナルのコミットを待たずに済みます。ネットワークブロックストレージ (EBS) など、`fsync` が遅い環境で `force_sync` を使用する場合に効果があります。Linux 上で、最新ログのディスクがローカルにあり、`max_log_file_size` が 0 以外で、changelog が非圧縮の場合に動作します。コストとダウングレード前の手順については、表の下の注記を参照してください。                                                                                                     | `false`          |
 | `quorum_reads`                                         | 読み取りリクエストを、同程度の速度で RAFT コンセンサス全体を通る書き込みとして実行します。                                                                                                                                                                                                                                                                                                                                                            | `false`          |
 | `raft_logs_level`                                      | 協調に関するテキストログのログレベル (trace、debug など) 。                                                                                                                                                                                                                                                                                                                                                                       | `system default` |
 | `auto_forwarding`                                      | フォロワーからリーダーへの書き込みリクエストの転送を許可します。                                                                                                                                                                                                                                                                                                                                                                            | `true`           |
@@ -111,6 +112,25 @@ ClickHouse Keeper のメイン設定タグは `<keeper_server>` で、以下の�
 | `experimental_use_rocksdb`                             | バックエンドストレージとして rocksdb を使用します                                                                                                                                                                                                                                                                                                                                                                               | `0`              |
 | `slow_member_backpressure_no_progress_timeout_ms`      | [`bpon`](#four-letter-word-commands) でバックプレッシャーが有効になっている間、まったく progress のないレプリカを見限るまでにリーダーが待機し続ける時間。progress とは受理された応答 (log entries が取り込まれた、またはスナップショット object が保存された) を指すため、単に遅いだけのレプリカはこの値を reset し続け、完全に停止しているレプリカだけが待機対象から外れます。デフォルトは 5 分で、これは意図的に大きな値です。大きなスナップショットを適用中のレプリカは数分間応答がないことがありますが、まさにそれこそ待つ価値のあるレプリカだからです。リーダーがまったく到達できないレプリカは、この時間を待たずに直ちに除外されます。`0` は、到達可能なレプリカに対してリーダーが待機をやめないことを意味します。 | `300000`         |
 | `slow_member_backpressure_max_uncommitted_log_entries` | [`bpon`](#four-letter-word-commands) で slow member バックプレッシャーが有効になっている間に `nuraft_max_uncommitted_log_entries` が取る値。commit インデックスを抑えてもリーダーの append は止まらないため、より厳しい上限がなければログはさらに先行し、レプリカは追いつくどころかさらに遅れます。これを厳しくすると、レプリカが差を埋めるまでリーダーは再試行可能なエラーで新しいリクエストを拒否します。`0` の場合は上限を変更しません。                                                                                                                                 | `0`              |
+
+<Note>
+  `changelog_prefill_next_file` には次のコストがあります。
+
+  * changelog ディスクに書き込まれるバイト数がおよそ 2 倍になります (ゼロの書き込みと、その上へのレコードの書き込み) 。
+  * changelog ファイル 1 つ分 (最大 `max_log_file_size + log_file_overallocate_size`) のディスク容量が追加で予約されます。
+  * 起動時に最初の事前補完ファイルを最大 10 秒待つことがあり、また起動時には新しい changelog ファイルが開始されます (最後のファイルには追記されません) 。
+
+  クラッシュすると最後の changelog の最終レコードの後にゼロが残りますが、このバージョンでは次回起動時にそれらが切り詰められます。ログ内の欠落箇所より前にゼロがある場合、起動は `CORRUPTED_DATA` で停止します。
+
+  `changelog_prefill_next_file` をサポートしないバージョンへ Keeper をダウングレードする前に、クラスター内の各 Keeper に対して 1 台ずつ次の手順を実行してください。
+
+  1. `changelog_prefill_next_file` を `false` に設定します。
+  2. Keeper を再起動し、起動が完了するまで待ちます。
+  3. ログに `Cannot truncate the zero` で始まるメッセージがないことを確認します。存在する場合は、Keeper をもう一度再起動します。それでもメッセージが残る場合は、ダウングレードしないでください。
+  4. この設定を削除します。
+
+  古いバージョンは、changelog の最終レコードの後にあるゼロを破損したレコードとして読み取ります。そのため、そのようなファイルのゼロの後ろにレコードを追記することがあり、それらは次回起動時に読み込まれないため失われます。
+</Note>
 
 クォーラムの設定は `<keeper_server>.<raft_configuration>` セクションにあり、サーバーの定義が含まれます。
 

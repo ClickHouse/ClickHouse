@@ -80,6 +80,7 @@ ClickHouse Keeper 既可作为 ZooKeeper 的独立替代方案使用，也可作
 | `fresh_log_gap`                                        | 节点变为最新状态时的阈值。                                                                                                                                                                                                                                                                 | `200`            |
 | `max_requests_batch_size`                              | 请求发送到 RAFT 前，按请求数计算的批次最大大小。                                                                                                                                                                                                                                                   | `100`            |
 | `force_sync`                                           | 每次写入协调日志时都调用 `fsync`。                                                                                                                                                                                                                                                         | `true`           |
+| `changelog_prefill_next_file`                          | 后台线程会在写入器需要之前，预先向下一个更新日志文件写入零，从而使更新日志的 `fsync` 无需等待文件系统日志提交。在 `fsync` 较慢的情况下 (例如网络块存储 (EBS)) ，这对 `force_sync` 有帮助。适用于 Linux，且要求最新日志磁盘为本地磁盘、`max_log_file_size` 为非零值，并且更新日志未压缩。有关开销以及降级前需要执行的步骤，请参阅表格下方的说明。                                                                    | `false`          |
 | `quorum_reads`                                         | 通过整个 RAFT 共识流程执行读取请求，将其按写入方式处理，速度相近。                                                                                                                                                                                                                                          | `false`          |
 | `raft_logs_level`                                      | 协调相关的文本日志级别 (trace、debug 等) 。                                                                                                                                                                                                                                                 | `system default` |
 | `auto_forwarding`                                      | 允许将写入请求从跟随者转发给 leader。                                                                                                                                                                                                                                                        | `true`           |
@@ -105,6 +106,25 @@ ClickHouse Keeper 既可作为 ZooKeeper 的独立替代方案使用，也可作
 | `experimental_use_rocksdb`                             | 使用 RocksDB 作为后端存储。                                                                                                                                                                                                                                                            | `0`              |
 | `slow_member_backpressure_no_progress_timeout_ms`      | 当通过 [`bpon`](#four-letter-word-commands) 开启背压后，leader 在放弃某个完全没有任何进展的副本之前，会等待多长时间。进展指的是收到已接受的响应——即取走了日志条目，或保存了快照对象——因此仅仅是速度较慢的副本会不断重置该计时，只有真正卡住的副本才会不再被等待。默认值为五分钟，而且它有意设置得这么大：正在应用大快照的副本可能会沉默数分钟，而这恰恰是值得等待的副本。对于 leader 完全无法访问的副本，会立即被丢弃，而不会等待该超时。`0` 表示 leader 对可访问的副本永不停止等待。 | `300000`         |
 | `slow_member_backpressure_max_uncommitted_log_entries` | 通过 [`bpon`](#four-letter-word-commands) 开启慢成员背压时，`nuraft_max_uncommitted_log_entries` 所采用的值。压住提交索引并不会阻止 leader 继续追加，因此若没有更严格的限制，日志会越跑越前，副本也会越落越远，而不是追赶上来。收紧该限制会让 leader 以可重试的错误拒绝新请求，直到副本缩小差距。`0` 表示保持限制不变。                                                                   | `0`              |
+
+<Note>
+  `changelog_prefill_next_file` 会带来以下开销：
+
+  * 写入更新日志磁盘的字节数约为原来的两倍：先写入零，再在其上写入记录。
+  * 会额外预留一个更新日志文件的磁盘空间 (最多 `max_log_file_size + log_file_overallocate_size`) 。
+  * 启动时可能需要等待第一个预填充文件最多 10 秒，并且每次启动都会新建一个更新日志文件 (不会继续写入最后一个文件) 。
+
+  发生崩溃时，最后一个更新日志的最后一条记录之后会残留零，此版本下次启动时会将其截断。如果日志中某个空缺之前出现零，启动将因 `CORRUPTED_DATA` 而中止。
+
+  在将 Keeper 降级到不支持 `changelog_prefill_next_file` 的版本之前，请对集群中的每个 Keeper 逐一执行以下步骤：
+
+  1. 将 `changelog_prefill_next_file` 设为 `false`。
+  2. 重启 Keeper 并等待其启动完成。
+  3. 确认其日志中没有以 `Cannot truncate the zero` 开头的消息。如果有，请再次重启 Keeper。如果该消息仍然存在，请不要降级。
+  4. 移除该设置。
+
+  旧版本会将更新日志最后一条记录之后的零视为已损坏的记录。随后它可能会在这些零之后向该文件追加记录，而下次启动时不会读取这些记录，因此这些记录会丢失。
+</Note>
 
 quorum 的配置位于 `<keeper_server>.<raft_configuration>` 部分，其中包含服务端描述。
 
