@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 
-# A read of Parquet files with `file()` reports the rows of the row groups left after pruning as the total number of rows
-# to read, so that the progress of the query is known. With several files and no filter, the files not opened yet are
+# A read of Parquet files with `file()` or `url()` reports the rows of the row groups left after pruning as the total number
+# of rows to read, so that the progress of the query is known. With several files and no filter, the files not opened yet are
 # estimated from their size, while the files opened so far agree on their rows per byte. A total can't be lowered, so an
 # estimate that is too high would stay: with a filter, which may prune some files and not others, the total waits for the
-# last file. Whatever the order the files are opened in, the total ends equal to the rows read.
+# last file, and so it does for URLs, whose sizes are known only once they are opened. Whatever the order the files are
+# opened in, the total ends equal to the rows read.
 # https://github.com/ClickHouse/ClickHouse/issues/132584
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -68,5 +69,16 @@ rows "SELECT sum(x) FROM file('${PATH_IN_USER_FILES}/ranges/*.parquet') WHERE x 
 rows "SELECT sum(x) FROM file('${PATH_IN_USER_FILES}/ranges/*.parquet') WHERE x >= 10000" ", max_threads = 1"
 echo "an empty file"
 rows "SELECT sum(x) FROM file('${PATH_IN_USER_FILES}/with_empty/*.parquet')" ", engine_file_skip_empty_files = 1"
+# `url()` reads Parquet that the server writes for a query. `{0,10000,20000}` makes three URLs, with `x` from 0, 10000 and
+# 20000, so that a filter on `x` can prune any of them.
+QUERY_URL="http://127.0.0.1:${CLICKHOUSE_PORT_HTTP}/?query=SELECT+number+AS+x+FROM+numbers(10000)+FORMAT+Parquet"
+QUERY_URLS="http://127.0.0.1:${CLICKHOUSE_PORT_HTTP}/?query=SELECT+number+%2B+{0,10000,20000}+AS+x+FROM+numbers(10000)+FORMAT+Parquet"
+echo "url(): one URL, row groups pruned by statistics"
+rows "SELECT sum(x) FROM url('${QUERY_URL}&output_format_parquet_row_group_size=1000&max_block_size=1000', Parquet, 'x UInt64')
+    WHERE x < 3000" ", max_threads = 1"
+echo "url(): several URLs"
+rows "SELECT sum(x) FROM url('${QUERY_URLS}', Parquet, 'x UInt64')"
+rows "SELECT sum(x) FROM url('${QUERY_URLS}', Parquet, 'x UInt64') WHERE x < 10000"
+rows "SELECT sum(x) FROM url('${QUERY_URLS}', Parquet, 'x UInt64') WHERE x >= 10000" ", max_threads = 1"
 echo "a format that doesn't know its rows: no total"
 rows "SELECT sum(x) FROM file('${PATH_IN_USER_FILES}/csv/*.csv', CSV, 'x UInt64')"

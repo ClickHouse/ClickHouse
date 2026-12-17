@@ -16,5 +16,11 @@ a filter that prunes one file
 "read_rows":"50000" "total_rows_to_read":"50000"
 an empty file
 "read_rows":"30000" "total_rows_to_read":"30000"
+url(): one URL, row groups pruned by statistics
+"read_rows":"3000" "total_rows_to_read":"3000"
+url(): several URLs
+"read_rows":"30000" "total_rows_to_read":"30000"
+"read_rows":"10000" "total_rows_to_read":"10000"
+"read_rows":"20000" "total_rows_to_read":"20000"
 a format that doesn't know its rows: no total
 "read_rows":"20000" "total_rows_to_read":"0"
