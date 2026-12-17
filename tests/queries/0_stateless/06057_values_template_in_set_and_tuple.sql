@@ -9,13 +9,6 @@ INSERT INTO t_values_in VALUES (1, 1 IN (1.0, 2.5)), (2, 2 IN (1.0, 2.5)), (3, 3
 SELECT id, x FROM t_values_in ORDER BY id;
 TRUNCATE TABLE t_values_in;
 
-SELECT 'only with templates';
-SET input_format_values_interpret_expressions = 0;
-INSERT INTO t_values_in VALUES (1, 1 IN (1.0, 2.5)), (2, 2 IN (1.0, 2.5)), (3, 3 IN (1.0, 2.5)), (4, 2.5 IN (1.0, 2.5));
-SELECT id, x FROM t_values_in ORDER BY id;
-TRUNCATE TABLE t_values_in;
-SET input_format_values_interpret_expressions = 1;
-
 SELECT 'without templates';
 SET input_format_values_deduce_templates_of_expressions = 0;
 INSERT INTO t_values_in VALUES (1, 1 IN (1.0, 2.5)), (2, 2 IN (1.0, 2.5)), (3, 3 IN (1.0, 2.5)), (4, 2.5 IN (1.0, 2.5));

@@ -265,8 +265,7 @@ private:
             if (std::find(dont_visit_children.begin(), dont_visit_children.end(), i) != dont_visit_children.end())
                 continue;
 
-            /// The set of `IN` is a constant: `x IN (1, 2)` has another meaning than `x IN (column)`.
-            /// So the literals of the set stay in the template as they are, and the rows are compared with them as with other tokens.
+            /// The set of `IN` is a constant: `x IN (1, 2)` has another meaning than `x IN (column)`, so its literals are not replaced.
             bool was_inside_set_of_in = std::exchange(inside_set_of_in, inside_set_of_in || (is_in && i == 1));
             visit(ast->children[i], force_nullable[i]);
             inside_set_of_in = was_inside_set_of_in;
@@ -317,8 +316,12 @@ private:
         if (field_type == Field::Types::Null || field_type == Field::Types::Bool)
             return true;
 
+        /// A template is not made, as before the analyzer was used for it, and the rows are calculated one by one.
+        /// Keeping the literals of the set in the template would change the result of the expression: the other
+        /// literals become placeholders of wider types (`bitNot(0)` is `UInt64` there, and `UInt8` otherwise).
         if (inside_set_of_in)
-            return true;
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                            "The set of IN is not supported in a template of a constant expression, the rows are calculated one by one");
 
         if (token_info.has_value())
         {

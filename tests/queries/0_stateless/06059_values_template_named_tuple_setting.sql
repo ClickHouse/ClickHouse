@@ -46,7 +46,7 @@ SELECT id, x FROM t_values_tuple ORDER BY id;
 TRUNCATE TABLE t_values_tuple;
 
 SELECT 'only with templates';
-INSERT INTO t_values_tuple SETTINGS input_format_values_interpret_expressions = 0 VALUES (1, tuple(toUInt8(1 IN tuple(1, 2)) AS q, toUInt8(2) AS p)), (2, tuple(toUInt8(5 IN tuple(1, 2)) AS q, toUInt8(4) AS p));
+INSERT INTO t_values_tuple SETTINGS input_format_values_interpret_expressions = 0 VALUES (1, tuple(toUInt8(1) AS q, toUInt8(2) AS p)), (2, tuple(toUInt8(0) AS q, toUInt8(4) AS p));
 SELECT id, x FROM t_values_tuple ORDER BY id;
 
 DROP TABLE t_values_tuple;

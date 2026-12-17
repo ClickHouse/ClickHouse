@@ -5,6 +5,7 @@
 #include <Parsers/ASTHelpers.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Interpreters/OptimizeIfWithConstantConditionVisitor.h>
+#include <Functions/FunctionFactory.h>
 #include <IO/WriteHelpers.h>
 
 
@@ -64,7 +65,8 @@ static bool tryExtractConstValueFromCondition(const ASTPtr & condition, Int64 & 
                 }
             }
         }
-        else if (function->name == "toUInt8" || function->name == "toInt8" || function->name == "identity" || function->name == "__scalarSubqueryResult")
+        else if (const auto & name = FunctionFactory::instance().getCanonicalNameIfAny(function->name);
+                 name == "toUInt8" || name == "toInt8" || name == "identity" || name == "__scalarSubqueryResult")
         {
             if (const auto * expr_list = function->arguments->as<ASTExpressionList>())
             {
@@ -74,7 +76,7 @@ static bool tryExtractConstValueFromCondition(const ASTPtr & condition, Int64 & 
                 if (!tryExtractConstValueFromCondition(expr_list->children.at(0), value))
                     return false;
 
-                if (function->name == "toUInt8" || function->name == "toInt8")
+                if (name == "toUInt8" || name == "toInt8")
                     value = static_cast<UInt8>(value);
                 return true;
             }
@@ -99,7 +101,8 @@ void OptimizeIfWithConstantConditionVisitorData::visit(ASTFunction & function_no
 {
     checkStackSize();
 
-    if (function_node.name != "if")
+    /// The names of functions may be not normalized yet: `IF` is `if` too.
+    if (FunctionFactory::instance().getCanonicalNameIfAny(function_node.name) != "if")
         return;
 
     if (!function_node.arguments)
