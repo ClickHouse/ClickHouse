@@ -10993,7 +10993,7 @@ or Unity catalog throws.
 )", EXPERIMENTAL, \
         {"26.12", false, false, "New setting."}) \
     DECLARE(Bool, delta_lake_write_table_statistics_ndv, false, R"(
-An `INSERT` into a Delta Lake table records the number of distinct values of each column: the theta sketches of the inserted values,
+An `INSERT` into a Delta Lake table records the number of distinct values of each column: the HLL sketches of the inserted values,
 unioned with those of the previous version, go to a Puffin file under `_clickhouse_statistics/` of the table, referenced by
 the `clickhouse.tableStatistics` domain of the `domainMetadata` in the same commit. Nothing is recorded if the table
 protocol has no `domainMetadata` writer feature, or the table has rows but no statistics of its latest version, for example

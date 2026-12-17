@@ -8,6 +8,7 @@
 #include <Databases/DataLake/ICatalog.h>
 #include <IO/SharedThreadPools.h>
 #include <Interpreters/Context.h>
+#include <Processors/Formats/Impl/Puffin/PuffinHllSketch.h>
 #include <Processors/Formats/Impl/Puffin/PuffinThetaSketch.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/Constant.h>
 #include <Common/Exception.h>
@@ -26,6 +27,7 @@
 #include <string_view>
 #include <unordered_map>
 #include <unordered_set>
+#include <variant>
 
 namespace DB
 {
@@ -44,7 +46,7 @@ struct DataLakeColumnSketches::ColumnSketch
 {
     size_t position;
     Int32 field_id;
-    PuffinColumnThetaSketch sketch;
+    std::variant<PuffinColumnThetaSketch, PuffinColumnHllSketch> sketch;
 };
 
 DataLakeColumnSketches::DataLakeColumnSketches(const Block & header, const Poco::JSON::Array::Ptr & schema_fields)
@@ -73,9 +75,9 @@ DataLakeColumnSketches::DataLakeColumnSketches(const Block & header)
     for (size_t position = 0; position < header.columns(); ++position)
     {
         const auto & column = header.getByPosition(position);
-        if (!PuffinColumnThetaSketch::isSupportedType(column.type))
+        if (!PuffinColumnHllSketch::isSupportedType(column.type))
             continue;
-        sketches.push_back({position, static_cast<Int32>(position), PuffinColumnThetaSketch(column.type)});
+        sketches.push_back({position, static_cast<Int32>(position), PuffinColumnHllSketch(column.type)});
     }
 }
 
@@ -96,7 +98,7 @@ void DataLakeColumnSketches::update(const Columns & columns)
         {
             runner.enqueueAndKeepTrack([&column_sketch, column = columns[column_sketch.position]]
             {
-                column_sketch.sketch.update(*column);
+                std::visit([&](auto & sketch) { sketch.update(*column); }, column_sketch.sketch);
             });
         }
     }
@@ -115,7 +117,7 @@ DataLakeColumnSketches::Finished DataLakeColumnSketches::finish()
         return {};
     std::map<Int32, String> result;
     for (const auto & column : sketches)
-        result.emplace(column.field_id, column.sketch.serialize().bytes);
+        result.emplace(column.field_id, std::visit([](const auto & sketch) { return sketch.serialize().bytes; }, column.sketch));
     return result;
 }
 

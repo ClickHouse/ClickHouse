@@ -11,7 +11,7 @@
 #include <Interpreters/Context.h>
 #include <Processors/Formats/Impl/Puffin/PuffinCommon.h>
 #include <Processors/Formats/Impl/Puffin/PuffinReader.h>
-#include <Processors/Formats/Impl/Puffin/PuffinThetaSketch.h>
+#include <Processors/Formats/Impl/Puffin/PuffinHllSketch.h>
 #include <Processors/Formats/Impl/Puffin/PuffinWriter.h>
 #include <Storages/ObjectStorage/DataLakes/DataLakeStatisticsNdv.h>
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/TableSnapshot.h>
@@ -211,7 +211,7 @@ std::map<String, String> TableStatisticsNdvWriter::readParentSketches() const
     std::map<String, String> result;
     for (const auto & blob : reader.getBlobs())
     {
-        if (blob.type != DB::PUFFIN_DATASKETCHES_THETA_BLOB_TYPE || blob.fields.size() != 1
+        if (blob.type != DB::PUFFIN_DATASKETCHES_HLL_BLOB_TYPE || blob.fields.size() != 1
             || blob.snapshot_id != static_cast<Int64>(snapshot_version))
             continue;
         const auto name = name_by_field_id.find(blob.fields[0]);
@@ -236,14 +236,14 @@ std::optional<String> TableStatisticsNdvWriter::write()
         if (parent.has_rows)
             parent_sketches = readParentSketches();
 
-        std::map<String, DB::PuffinColumnThetaSketch::Serialized> column_sketches;
+        std::map<String, DB::PuffinColumnHllSketch::Serialized> column_sketches;
         for (const auto & [position, bytes] : *new_sketches)
         {
             const auto & name = header.getByPosition(position).name;
             if (!parent.has_rows)
-                column_sketches.emplace(name, DB::unionThetaSketches({bytes}));
+                column_sketches.emplace(name, DB::unionHllSketches({bytes}));
             else if (const auto parent_sketch = parent_sketches.find(name); parent_sketch != parent_sketches.end())
-                column_sketches.emplace(name, DB::unionThetaSketches({parent_sketch->second, bytes}));
+                column_sketches.emplace(name, DB::unionHllSketches({parent_sketch->second, bytes}));
         }
         if (column_sketches.empty())
         {
@@ -261,7 +261,7 @@ std::optional<String> TableStatisticsNdvWriter::write()
         for (const auto & [name, sketch] : column_sketches)
         {
             writer.addBlob(
-                DB::makeThetaSketchBlobMetadata(field_id, static_cast<Int64>(commit_version), static_cast<Int64>(commit_version), sketch.ndv),
+                DB::makeHllSketchBlobMetadata(field_id, static_cast<Int64>(commit_version), static_cast<Int64>(commit_version), sketch.ndv),
                 sketch.bytes);
             statistics.columns.emplace(name, TableStatisticsNdv::Column{field_id, sketch.ndv});
             ++field_id;

@@ -27,14 +27,15 @@ namespace DB
 
 class FileNamesGenerator;
 
-/// Theta sketches of the distinct values of the written columns, published as the `apache-datasketches-theta-v1` blobs
-/// of a Puffin statistics file of an Iceberg snapshot or a Delta Lake version.
+/// Sketches of the distinct values of the written columns, published in a Puffin statistics file: the
+/// `apache-datasketches-theta-v1` blobs of an Iceberg snapshot, or the `apache-datasketches-hll-v1` blobs of a Delta Lake version.
 class DataLakeColumnSketches
 {
 public:
-    /// Sketches the columns of `header` whose type has an Iceberg single-value serialization.
+    /// Theta sketches of the columns of `header` whose type has an Iceberg single-value serialization.
     DataLakeColumnSketches(const Block & header, const Poco::JSON::Array::Ptr & schema_fields);
 
+    /// HLL sketches of the columns of `header`, by position.
     explicit DataLakeColumnSketches(const Block & header);
 
     ~DataLakeColumnSketches();
