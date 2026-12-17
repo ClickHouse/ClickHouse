@@ -3082,9 +3082,10 @@ StorageMerge::StorageListWithLocks ReadFromMerge::getSelectedTables(
             /// carry those tables' names, not the child's own name, so pruning the child by its
             /// name could incorrectly discard the rows the predicate selects. Such children are
             /// always read, and the predicate is applied to the rows.
+            /// The query's condition must not run on the name of a table the user cannot see: it could throw and print the name.
             if (storage.get() != storage_merge.get())
-                if (!table_filter || storage->readsFromOtherTables() || table_filter(iterator->databaseName(), iterator->name()))
-                    if (granted_show_on_all_tables || access->isGranted(AccessType::SHOW_TABLES, iterator->databaseName(), iterator->name()))
+                if (granted_show_on_all_tables || access->isGranted(AccessType::SHOW_TABLES, iterator->databaseName(), iterator->name()))
+                    if (!table_filter || storage->readsFromOtherTables() || table_filter(iterator->databaseName(), iterator->name()))
                     {
                         StorageMetadataPtr child_metadata_snapshot;
                         if (!granted_select_on_all_tables)
