@@ -185,7 +185,7 @@ private:
     /// Returns false if a position of the source is less than one read before it.
     bool fetchNewChunkFromSource(size_t position_delete_file_index);
 
-    std::vector<ColumnPtr> pending_positions;
+    std::vector<Chunk> latest_chunks;
     std::vector<size_t> iterator_at_latest_chunks;
     std::vector<size_t> last_positions;
     std::set<std::pair<size_t, size_t>> latest_positions;

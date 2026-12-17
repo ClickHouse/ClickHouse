@@ -57,10 +57,6 @@ public:
     /// Empty for backups written before this field existed.
     virtual const String & getBackupId() const = 0;
 
-    /// The SHA-256 of the metadata (`.backup`) of a backup opened for reading, in lowercase hex. The metadata holds
-    /// the UUIDs, the base backup and every file, so a backup with other contents has another digest even with the same UUID.
-    virtual const String & getMetadataSHA256() const = 0;
-
     /// Returns the base backup or null if there is no base backup.
     virtual std::shared_ptr<const IBackup> getBaseBackup() const = 0;
 
@@ -162,16 +158,6 @@ public:
     /// Used for lightweight snapshot backups.
     /// object_key is the remote storage path (e.g., S3 key) where the file is located.
     virtual std::unique_ptr<ReadBufferFromFileBase> readRemoteFile(const String & object_key) const;
-
-    /// Reads a file of the backup, resolving the reference when the backup only references its data: a
-    /// lightweight snapshot leaves its objects where they were. `destination_disk` is where they already
-    /// are when the snapshot was taken on this service, which a caller cannot tell apart on its own.
-    virtual std::unique_ptr<ReadBufferFromFileBase>
-    readFileResolvingReference(const String & file_name, const DiskPtr & destination_disk) const;
-
-    /// Whether any part of this backup is carried as its `blobs.list` rather than as the files held
-    /// inside it. A backup that cannot carry one answers `false`.
-    [[nodiscard]] virtual bool carriesBlobsListContainers() const { return false; }
 #endif
 
     /// Copies a file from the backup to a specified destination disk. Returns the number of bytes written.

@@ -11,7 +11,6 @@
 #include <Common/SettingsChanges.h>
 #include <Client/IServerConnection.h>
 #include <Core/Defines.h>
-#include <Core/QueryPlanSerializationCapabilities.h>
 
 #include <IO/ReadBufferFromPocoSocketChunked.h>
 #include <IO/WriteBufferFromPocoSocketChunked.h>
@@ -233,11 +232,7 @@ public:
     void setFormatSettings(const FormatSettings & settings) override;
 
     UInt64 getParallelReplicasProtocolVersion() const { return server_parallel_replicas_protocol_version; }
-    UInt64 getQueryPlanSerializationVersion() const { return server_query_plan_serialization_capabilities.max_version; }
-    const QueryPlanSerializationCapabilities & getQueryPlanSerializationCapabilities() const
-    {
-        return server_query_plan_serialization_capabilities;
-    }
+    UInt64 getQueryPlanSerializationVersion() const { return server_query_plan_serialization_version; }
     UInt64 getWorkerClusterFunctionProtocolVersion() const { return worker_cluster_function_protocol_version; }
 
     /// Frees the buffers of the last query, so that the query that allocated them frees them, not the next one.
@@ -301,8 +296,7 @@ private:
     UInt64 server_revision = 0;
     UInt64 server_parallel_replicas_protocol_version = 0;
     UInt64 worker_cluster_function_protocol_version = 0;
-    /// A server below `DBMS_MIN_REVISION_WITH_QUERY_PLAN_SERIALIZATION` sends nothing, so its maximum version is 0.
-    QueryPlanSerializationCapabilities server_query_plan_serialization_capabilities = QueryPlanSerializationCapabilities::legacyPeer(0);
+    UInt64 server_query_plan_serialization_version = 0;
     String server_timezone;
     String server_display_name;
     SettingsChanges settings_from_server;
@@ -323,8 +317,6 @@ private:
 
     /// What compression settings to use while sending data for INSERT queries and external tables.
     CompressionCodecPtr compression_codec;
-    /// The `allow_experimental_codecs_in_received_data` setting of the last query, for the data received from the server.
-    bool allow_gated_codecs_in_received_data = false;
 
     /** If not nullptr, used to limit network traffic.
       * Only traffic for transferring blocks is accounted. Other packets don't.

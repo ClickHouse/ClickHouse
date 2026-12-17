@@ -359,8 +359,7 @@ public:
             current_file_description = std::move(file_description);
             directory_sync_pending = log_file_settings.force_sync;
 
-            /// Readers pick the decoder from the file name, so an existing file keeps its encoding.
-            if (current_file_description->is_compressed)
+            if (log_file_settings.compress_logs)
                 compressed_buffer = std::make_unique<ZstdDeflatingAppendableWriteBuffer>(
                     std::move(file_buf),
                     /* compression level = */ 3,

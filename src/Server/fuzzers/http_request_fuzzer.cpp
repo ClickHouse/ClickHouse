@@ -19,8 +19,7 @@
 
 /** Feeds arbitrary bytes to the code that parses an HTTP request before the user is authenticated,
   * in the order the server runs it: the request line and the header fields (`readHTTPRequestHead`, with the RFC 2047
-  * decoding of the values in `Poco::Net::MessageHeader::decodeWord`), the check of the fields that frame the body
-  * (`checkBodyFraming`), the form of the URI query (`Poco::URI` and
+  * decoding of the values in `Poco::Net::MessageHeader::decodeWord`), the form of the URI query (`Poco::URI` and
   * `HTMLForm`), the client info taken from the headers (`X-Forwarded-For`), the credentials of the `Authorization`
   * header (`Poco::Net::HTTPBasicCredentials`), the parameters of `Content-Type`, and the framing of the body
   * (`HTTPChunkedReadBuffer` or `Content-Length`), which is read to the end.
@@ -70,7 +69,6 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size)
     {
         Poco::Net::HTTPRequest request;
         readHTTPRequestHead(*in, request, limits);
-        checkBodyFraming(request);
 
         /// `HTTPHandler::handleRequest`: the form of the URI query.
         HTMLForm params(settings, request);

@@ -16,7 +16,6 @@
 #include <Common/MapWithMemoryTracking.h>
 #include <Common/OptimizedRegularExpression.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
-#include <Common/checkStackSize.h>
 #include <Common/logger_useful.h>
 
 #include <Functions/Regexps.h>
@@ -46,8 +45,6 @@ namespace DB
 namespace Setting
 {
     extern const SettingsBool dictionary_use_async_executor;
-    extern const SettingsUInt64 max_hyperscan_regexp_length;
-    extern const SettingsUInt64 max_hyperscan_regexp_total_length;
     extern const SettingsBool regexp_dict_allow_hyperscan;
     extern const SettingsBool regexp_dict_flag_case_insensitive;
     extern const SettingsBool regexp_dict_flag_dotall;
@@ -313,7 +310,6 @@ void RegExpTreeDictionary::initGraph()
 
 void RegExpTreeDictionary::initTopologyOrder(UInt64 node_idx, SetWithMemoryTracking<UInt64> & visited, UInt64 & topology_id)
 {
-    checkStackSize();
     visited.insert(node_idx);
     for (UInt64 child_idx : regex_nodes[node_idx]->children)
         /// there is a cycle when dfs the graph.
@@ -365,12 +361,6 @@ void RegExpTreeDictionary::loadData()
         unsigned int flag_bits = HS_FLAG_SINGLEMATCH;
         if (flag_case_insensitive)
             flag_bits |= HS_FLAG_CASELESS;
-
-        {
-            /// The patterns come from the dictionary source, so they are bounded by the same limits as the patterns of `multiMatchAny`.
-            VectorWithMemoryTracking<std::string_view> regexps(simple_regexps.begin(), simple_regexps.end());
-            checkHyperscanRegexp(regexps, configuration.max_hyperscan_regexp_length, configuration.max_hyperscan_regexp_total_length);
-        }
 
         for (const std::string & simple_regexp : simple_regexps)
         {
@@ -549,7 +539,6 @@ bool RegExpTreeDictionary::setAttributes(
     const UnorderedMapWithMemoryTracking<String, ColumnPtr> & defaults,
     size_t key_index) const
 {
-    checkStackSize();
 
     if (visited_nodes.contains(id))
         return attributes_to_set.attributesFull() == attributes.size();
@@ -599,7 +588,6 @@ bool RegExpTreeDictionary::setAttributesShortCircuit(
     const UnorderedMapWithMemoryTracking<String, const DictionaryAttribute &> & attributes,
     UnorderedSetWithMemoryTracking<String> * defaults) const
 {
-    checkStackSize();
     if (visited_nodes.contains(id))
         return attributes_to_set.attributesFull() == attributes.size();
     visited_nodes.emplace(id);
@@ -1028,8 +1016,6 @@ void registerDictionaryRegExpTree(DictionaryFactory & factory)
             .require_nonempty = config.getBool(config_prefix + ".require_nonempty", false),
             .lifetime = dict_lifetime,
             .use_async_executor = use_async_executor,
-            .max_hyperscan_regexp_length = context->getSettingsRef()[Setting::max_hyperscan_regexp_length],
-            .max_hyperscan_regexp_total_length = context->getSettingsRef()[Setting::max_hyperscan_regexp_total_length],
         };
 
         return std::make_unique<RegExpTreeDictionary>(

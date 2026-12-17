@@ -118,9 +118,6 @@ protected:
     /// Whether a `NULL` is read as the default value of the type (`input_format_null_as_default` for a column that is not
     /// `Nullable` and not a tuple read from separate columns), for every column of the header.
     VectorWithMemoryTracking<UInt8> null_as_default_for_field;
-
-    /// Whether `IDataType::insertDefaultInto` of the column type only calls `IColumn::insertDefault`, for every column of the header.
-    VectorWithMemoryTracking<UInt8> default_insert_trivial_for_field;
 };
 
 class CSVSchemaReader final : public FormatWithNamesAndTypesSchemaReader

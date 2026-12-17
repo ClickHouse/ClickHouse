@@ -56,7 +56,7 @@ String serializeStep(const LimitByStep & step, UInt64 version, UInt64 step_versi
     WriteBufferFromOwnString out;
     SerializedSetsRegistry serialized_sets;
     serialized_sets.for_cache_key = for_cache_key;
-    IQueryPlanStep::Serialization serialization(out, serialized_sets, QueryPlanSerializationVersion(version), step_version, for_cache_key);
+    IQueryPlanStep::Serialization serialization{out, serialized_sets, for_cache_key, version, step_version};
     step.serialize(serialization);
     return out.str();
 }
@@ -83,9 +83,9 @@ std::unique_ptr<LimitByStep> deserializeStep(
     ReadBufferFromString in(bytes);
     DeserializedSetsRegistry deserialized_sets;
     const SharedHeaders input_headers{header};
-    IQueryPlanStep::Deserialization deserialization(
-        in, deserialized_sets, getContext().context, input_headers, header, settings, QueryPlanSerializationVersion(version),
-        step_version);
+    IQueryPlanStep::Deserialization deserialization{
+        in, deserialized_sets, {}, getContext().context, input_headers, header, settings,
+        /*max_type_complexity=*/ 0, version, step_version, /*skipping=*/ false};
     QueryPlanStepRegistry registry;
     registerLimitByStep(registry);
     registry.checkVersionReadable("LimitBy", step_version);

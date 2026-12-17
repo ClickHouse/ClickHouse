@@ -72,8 +72,7 @@ struct Endpoint
     std::optional<bool> container_already_exists;
     std::optional<bool> add_account_name_to_url;
 
-    /// Without `sas_auth` and `additional_params`.
-    [[nodiscard]] String getContainerEndpointWithoutQuery() const
+    [[nodiscard]] String getContainerEndpoint() const
     {
         String url = storage_account_url;
         if (url.ends_with('/'))
@@ -84,13 +83,6 @@ struct Endpoint
 
         if (!container_name.empty())
             url += "/" + container_name;
-
-        return url;
-    }
-
-    [[nodiscard]] String getContainerEndpoint() const
-    {
-        String url = getContainerEndpointWithoutQuery();
 
         if (!sas_auth.empty())
             url += "?" + sas_auth;
@@ -164,7 +156,6 @@ struct ConnectionParams
     Endpoint endpoint;
     AuthMethod auth_method;
     BlobClientOptions client_options;
-    std::map<String, String> blob_metadata;
 
     /// When true, the client must not authenticate with the AKS workload identity or the machine's managed identity.
     bool forbid_implicit_credentials = true;
@@ -186,9 +177,6 @@ struct ConnectionParams
     [[nodiscard]] String getConnectionURL() const;
     /// Without the query, which can be a SAS, for where the url only names the endpoint (logs, errors, cache keys).
     [[nodiscard]] String getConnectionURLWithoutQuery() const;
-    /// The URL of the container that `createForContainer` builds the client from, without the query, which can be a SAS.
-    /// Empty for a OneLake connection string whose DFS endpoint, where writes go, is not the one of its blob endpoint.
-    [[nodiscard]] String getContainerURLWithoutSAS() const;
 
     [[nodiscard]] std::unique_ptr<ServiceClient> createForService() const;
     [[nodiscard]] std::unique_ptr<ContainerClient> createForContainer() const;

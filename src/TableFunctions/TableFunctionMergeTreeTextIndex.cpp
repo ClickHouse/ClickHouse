@@ -2,7 +2,6 @@
 #include <TableFunctions/ITableFunction.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
-#include <Storages/StorageAlias.h>
 #include <Storages/StorageProxy.h>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Storages/checkAndGetLiteralArgument.h>
@@ -120,7 +119,7 @@ TableFunctionMergeTreeTextIndex::ResolvedIndex TableFunctionMergeTreeTextIndex::
     StorageID source_table_id{source_database, source_table};
     auto source_table_ptr = resolveStorageProxyLoading(DatabaseCatalog::instance().getTable(source_table_id, context));
     /// The metadata of an `Alias` is its target's, so the index below is the target's index.
-    StorageAlias::checkTargetGrantedIfAlias(source_table_ptr, context, AccessType::SHOW_COLUMNS, source_table_id);
+    checkSourceStorageAccess(context, source_table_ptr, source_table_id, AccessType::SHOW_COLUMNS);
     const auto metadata_handle = source_table_ptr->getInMemoryMetadataPtr(context, false);
     StorageMetadataPtr metadata_snapshot = metadata_handle;
     const auto & index_desc = metadata_snapshot->getSecondaryIndices().getByName(source_index_name);

@@ -2,7 +2,7 @@
 
 /// Keys of the plan document stored in `system.query_log.query_plan`, shared by the code that writes
 /// it (`FlatJSONPlanRenderer`, `indexStatsToJSON`, `projectionStatsToJSON`) and the code that reads
-/// it (`planToString`), so that a key cannot be renamed on one side only. The keys of metric groups and
+/// it (`planToASCII`), so that a key cannot be renamed on one side only. The keys of metric groups and
 /// metrics come from `jsonKey`. The index and projection keys are also those of `EXPLAIN json = 1`.
 namespace DB::PlanJSONKeys
 {

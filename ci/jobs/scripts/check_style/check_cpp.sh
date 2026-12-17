@@ -53,9 +53,8 @@ rg $@ -n --glob '*.h' --glob '*.cpp' \
     --glob '!**/StorageSystemDashboards.cpp' \
     --glob '!**/wasm-parser/shim/**' \
     --glob '!**/Prometheus/grammar/generated/**' \
-    '(((?-u:\b)(class|struct|namespace|enum|if|for|while|else|throw|switch)(?-u:\b).*|\)(\s*const)?(\s*noexcept)?(\s*override)?\s*))\{$|^ {1,3}[^\* ]\S|^\s*(?-u:\b)(if|else if|if constexpr|else if constexpr|for|while|catch|switch)(?-u:\b)\(|\( [^\s\\]|\S \)' \
+    '((\b(class|struct|namespace|enum|if|for|while|else|throw|switch)\b.*|\)(\s*const)?(\s*noexcept)?(\s*override)?\s*))\{$|^ {1,3}[^\* ]\S|^\s*\b(if|else if|if constexpr|else if constexpr|for|while|catch|switch)\b\(|\( [^\s\\]|\S \)' \
     $ROOT_PATH/{src,base,programs,utils} |
-# ASCII word boundaries: a Unicode `\b` makes ripgrep fall back to a ten times slower engine for this pattern.
 # a curly brace not in a new line, but not for the case of C++11 init or agg. initialization | number of ws not a multiple of 4, but not in the case of comment continuation | missing whitespace after for/if/while... before opening brace | whitespaces inside braces
     rg -v '//|\s+\*|\$\(\(| \)"' | $FILTER_DOCS && echo "^ style error on this line"
 # single-line comment | continuation of a multiline comment | a typical piece of embedded shell code | something like ending of raw string literal
@@ -450,7 +449,7 @@ join -v1 <(grep '\.h$' "$STYLE_TMPDIR/nobase_all" | grep -v 'utils/wasm-parser/s
 # 14: Abbreviation checks and error message style
 {
 # Wrong spelling of abbreviations, e.g. SQL is right, Sql is wrong. XMLHttpRequest is very wrong.
-xargs < "$STYLE_TMPDIR/all_excluded" rg -H -n 'Sql|Html|Xml|Cpu|Tcp|Udp|Http|Db|Json|Yaml' | grep -v -E 'RabbitMQ|Azure|Aws|aws|Avro|IO/S3|ai::JsonValue|IcebergWrites|compileJsonSchemaFromString|arrow::flight|google::protobuf::util|SqlInfo|CommandGetSqlInfo|ModifySqlSecurity|CommandGetDbSchemas|commandGetDbSchemas|ArrowFlightSql|FlightSql.html|FlightSql.pb.h|FlightSql.proto|TcpExtListenOverflows|WhenToUseJson|makeTcpConnectionFactory|TcpConnectionOptions' | $FILTER_DOCS &&
+xargs < "$STYLE_TMPDIR/all_excluded" rg -H -n 'Sql|Html|Xml|Cpu|Tcp|Udp|Http|Db|Json|Yaml' | grep -v -E 'RabbitMQ|Azure|Aws|aws|Avro|IO/S3|ai::JsonValue|IcebergWrites|compileJsonSchemaFromString|arrow::flight|SqlInfo|CommandGetSqlInfo|ModifySqlSecurity|CommandGetDbSchemas|commandGetDbSchemas|ArrowFlightSql|FlightSql.html|FlightSql.pb.h|FlightSql.proto|TcpExtListenOverflows|WhenToUseJson|makeTcpConnectionFactory|TcpConnectionOptions' | $FILTER_DOCS &&
     echo "^ Abbreviations such as SQL, XML, HTTP, should be in all caps. For example, SQL is right, Sql is wrong. XMLHttpRequest is very wrong."
 
 xargs < "$STYLE_TMPDIR/all_excluded" grep -F -i 'ErrorCodes::LOGICAL_ERROR, "Logical error:' &&
@@ -563,8 +562,7 @@ find $ROOT_PATH/src/Parsers $ROOT_PATH/src/Access $ROOT_PATH/base/poco \( -name 
 # functional and brace forms: (IntervalKind::Kind)x, IntervalKind::Kind(x), IntervalKind::Kind{x}.
 # Naming an enumerator, declaring a variable or parameter of that type, and magic_enum::enum_cast are fine.
 {
-# Every alternative contains `IntervalKind::Kind`: the fixed-string prefilter spares `grep -P` from reading every file.
-result=$(xargs < "$STYLE_TMPDIR/all_excluded" rg -l -F 'IntervalKind::Kind' | xargs -r grep -P -Hn '\b(static_cast|bit_cast|reinterpret_cast)\s*<\s*(DB::)?IntervalKind::Kind\s*>|\(\s*(DB::)?IntervalKind::Kind\s*\)\s*(?!(const|override|noexcept|final)\b)[\w(]|(^|[^\w])(DB::)?IntervalKind::Kind\s*(\(|\{[^}])' 2>/dev/null)
+result=$(xargs < "$STYLE_TMPDIR/all_excluded" grep -P -Hn '\b(static_cast|bit_cast|reinterpret_cast)\s*<\s*(DB::)?IntervalKind::Kind\s*>|\(\s*(DB::)?IntervalKind::Kind\s*\)\s*(?!(const|override|noexcept|final)\b)[\w(]|(^|[^\w])(DB::)?IntervalKind::Kind\s*(\(|\{[^}])' 2>/dev/null)
 if [ -n "$result" ]; then
     echo "$result"
     echo "^ Do not cast integers to IntervalKind::Kind: name the enumerator, or use IntervalKind::fromBinary for a byte read from the wire"
@@ -579,9 +577,6 @@ xargs < "$STYLE_TMPDIR/all_excluded" rg -Hn '#[[:space:]]*include[[:space:]]*[<"
     grep . &&
     echo "Do not include Boost.Geometry: use the geometry kernel in src/Common/Geometry (namespace DB::Geo). See check 22 in ci/jobs/scripts/check_style/check_cpp.sh"
 } > "$O.22" 2>&1 &
-
-# 23: Casts to a storage engine whose table can be deferred behind `StorageTableProxy` must use `castStorage`.
-(cd "$ROOT_PATH" && python3 ci/jobs/scripts/check_style/check_storage_casts.py) > "$O.23" 2>&1 &
 
 # Wait for all parallel checks to complete, then output results in order
 

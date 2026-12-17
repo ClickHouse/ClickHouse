@@ -20,8 +20,7 @@ namespace DB
 class AnthropicProvider : public IAIProvider
 {
 public:
-    AnthropicProvider(
-        const String & endpoint_, std::string_view api_key_, const String & api_version_, HTTPHeaderEntries custom_headers_ = {});
+    AnthropicProvider(const String & endpoint_, std::string_view api_key_, const String & api_version_);
 
     void call(const AIChatRequest & request, const ConnectionTimeouts & timeouts, AIResponse & response) override;
     [[nodiscard]] HTTPHeaderEntries getHeaders() const override;

@@ -407,9 +407,9 @@ void registerStorageElasticsearch(StorageFactory & factory)
         "Elasticsearch",
         [](const StorageFactory::Arguments & args)
         {
-            if (isFreshDefinition(args.mode) && !args.getLocalContext()->getSettingsRef()[Setting::enable_elasticsearch])
+            if (!isLoadingFromExistingMetadata(args.mode) && !args.getLocalContext()->getSettingsRef()[Setting::enable_elasticsearch])
                 throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-                    "The Elasticsearch table engine is disabled. Set `enable_elasticsearch` setting to enable it");
+                    "The Elasticsearch table engine is experimental. Set `enable_elasticsearch` setting to enable it");
 
             StorageElasticsearch::checkColumns(args.columns);
 
@@ -430,7 +430,7 @@ void registerStorageElasticsearch(StorageFactory & factory)
         },
         Documentation{
             .description = R"DOCS_MD(
-<BetaBadge/>
+<ExperimentalBadge/>
 
 The `Elasticsearch` engine allows reading documents from an index in [Elasticsearch](https://www.elastic.co/elasticsearch). Each document is returned as one row: its `_source` is exposed as a single column of the [JSON](/reference/data-types/newjson) type, and the document id and index name are available as virtual columns.
 
@@ -450,7 +450,7 @@ ENGINE = Elasticsearch('url', 'index'[, 'user', 'password'][, query('...')][, ke
 ```
 
 <Note>
-The Elasticsearch integration is in  Beta. Enable it with the [`enable_elasticsearch`](/reference/settings/session-settings/enable#enable_elasticsearch) setting:
+The Elasticsearch integration is experimental. Enable it with the [`enable_elasticsearch`](/reference/settings/session-settings/enable#enable_elasticsearch) setting:
 
 ```sql
 SET enable_elasticsearch = 1;

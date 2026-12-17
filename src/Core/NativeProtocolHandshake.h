@@ -1,6 +1,5 @@
 #pragma once
 
-#include <Core/QueryPlanSerializationCapabilities.h>
 #include <base/types.h>
 
 
@@ -47,8 +46,7 @@ void readClientAddendumAfterQuotaKey(
     UInt32 client_tcp_protocol_version,
     String & proto_send_chunked,
     String & proto_recv_chunked,
-    UInt32 & parallel_replicas_protocol_version,
-    QueryPlanSerializationCapabilities & query_plan_serialization_capabilities);
+    UInt32 & parallel_replicas_protocol_version);
 
 }
 

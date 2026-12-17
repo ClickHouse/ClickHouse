@@ -4,7 +4,6 @@
 #include <DataTypes/DataTypeString.h>
 
 #include <algorithm>
-#include <array>
 #include <atomic>
 #include <deque>
 #include <tuple>
@@ -48,7 +47,6 @@
 #include <Parsers/ASTRenameQuery.h>
 #include <Parsers/ASTUpdateQuery.h>
 #include <Parsers/ParserCreateQuery.h>
-#include <Parsers/Prometheus/CreateQueryTimeSeriesSettings.h>
 #include <Parsers/parseQuery.h>
 #include <Processors/Sinks/EmptySink.h>
 #include <Storages/AlterCommands.h>
@@ -62,7 +60,6 @@
 #include <Common/QueryScope.h>
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
-#include <Common/Hex.h>
 #include <Common/Macros.h>
 #include <Common/OpenTelemetryTraceContext.h>
 #include <Common/NamedCollections/NamedCollectionsFactory.h>
@@ -74,11 +71,9 @@
 #include <Common/ZooKeeper/ZooKeeper.h>
 #include <Common/ZooKeeper/ZooKeeperPathUtils.h>
 #include <Common/scope_guard_safe.h>
-#include <Common/SecretString.h>
 #include <Common/threadPoolCallbackRunner.h>
 #include <Common/thread_local_rng.h>
 #include <base/arithmeticOverflow.h>
-#include <Poco/RandomStream.h>
 
 
 namespace DB
@@ -224,7 +219,6 @@ DatabaseReplicated::DatabaseReplicated(
     const String & shard_name_,
     const String & replica_name_,
     DatabaseReplicatedSettings db_settings_,
-    bool loading_from_existing_metadata,
     ContextPtr context_)
     : DatabaseAtomic(name_, metadata_path_, uuid, "DatabaseReplicated (" + name_ + ")", context_)
     , zookeeper_name(zookeeper_name_)
@@ -245,7 +239,7 @@ DatabaseReplicated::DatabaseReplicated(
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Shard and replica names should not contain '|'");
 
     if (!db_settings[DatabaseReplicatedSetting::collection_name].value.empty())
-        fillClusterAuthInfo(db_settings[DatabaseReplicatedSetting::collection_name].value, context_, loading_from_existing_metadata);
+        fillClusterAuthInfo(db_settings[DatabaseReplicatedSetting::collection_name].value, context_);
 
     replica_group_name = context_->getConfigRef().getString("replica_group_name", "");
 
@@ -775,51 +769,15 @@ std::vector<ReplicasInfo> DatabaseReplicated::tryGetReplicasInfoBatch(std::span<
     return result;
 }
 
-/// Makes a secret that no other server knows.
-static SecretString generateRandomClusterSecret()
-{
-    static constexpr size_t num_random_bytes = 32;
-
-    /// Gets bytes from operating system generator.
-    Poco::RandomInputStream random;
-    std::array<char, num_random_bytes * 2> hex{};
-    for (size_t i = 0; i < num_random_bytes; ++i)
-        writeHexByteLowercase(static_cast<UInt8>(random.get()), &hex[i * 2]);
-    return SecretString(std::string_view(hex.data(), hex.size()));
-}
-
-void DatabaseReplicated::fillClusterAuthInfo(const String & collection_name, const ContextPtr & local_context, bool loading_from_existing_metadata)
+void DatabaseReplicated::fillClusterAuthInfo(const String & collection_name, const ContextPtr & local_context)
 {
     /// The administrator chooses the default of the server configuration, so it is read with the global context, not with the grants of the user.
     const bool is_server_default = collection_name == local_context->getDatabaseReplicatedSettings()[DatabaseReplicatedSetting::collection_name].value;
     auto collection = NamedCollectionFactory::instance().get(collection_name, is_server_default ? local_context->getGlobalContext() : local_context);
 
-    /// A peer that knows `cluster_secret` can run a query as any user without a password.
-    /// So only the server config can set it. A user must not set it with `CREATE NAMED COLLECTION`.
-    /// Read the secret once, so the check and the stored value agree.
-    auto cluster_secret = collection->getOrDefault<SecretString>("cluster_secret");
-    if (!cluster_secret.empty() && collection->getSourceId() != NamedCollection::SourceId::CONFIG)
-    {
-        if (!loading_from_existing_metadata)
-            throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                "Named collection `{}` sets `cluster_secret`, but it is not defined in the server config. "
-                "A `Replicated` database accepts `cluster_secret` only from a named collection defined in the server config",
-                collection_name);
-
-        /// Stored metadata must still load.
-        /// A random secret keeps interserver mode, so a remote query never runs as `cluster_username`.
-        /// Other replicas do not know this secret, so they reject queries of this cluster.
-        LOG_WARNING(log,
-            "Named collection `{}` sets `cluster_secret`, but it is not defined in the server config. "
-            "The database ignores this `cluster_secret`, and queries to other replicas of the cluster `{}` will fail with an authentication error. "
-            "To fix it, drop this named collection, define it with the same name in the server config, and restart the server",
-            collection_name, getDatabaseName());
-        cluster_secret = generateRandomClusterSecret();
-    }
-
     cluster_auth_info.cluster_username = collection->getOrDefault<String>("cluster_username", "");
     cluster_auth_info.cluster_password = collection->getOrDefault<SecretString>("cluster_password");
-    cluster_auth_info.cluster_secret = std::move(cluster_secret);
+    cluster_auth_info.cluster_secret = collection->getOrDefault<SecretString>("cluster_secret");
     cluster_auth_info.cluster_secure_connection = collection->getOrDefault<bool>("cluster_secure_connection", false);
 }
 
@@ -1374,11 +1332,7 @@ ASTPtr DatabaseReplicated::tryGetCreateOrAttachTableQuery(const String & name, C
     if (create.is_materialized_view_with_inner_table())
         create.attach = true;
     if (create.storage && create.storage->engine && (create.storage->engine->name == "TimeSeries"))
-    {
-        /// The stored form.
         create.attach = true;
-        removeTimeSeriesVersionIfZero(create);
-    }
     return res;
 }
 
@@ -1682,44 +1636,10 @@ void DatabaseReplicated::checkQueryValid(const ASTPtr & query, ContextPtr query_
 
     if (const auto * query_alter = query->as<ASTAlterQuery>())
     {
-        /// The other table of a partition command must be in this database. A table of another database is a different table
-        /// on each replica, and an empty database, which the access check resolves with the current database of the query,
-        /// would be resolved with the name of this database on the replicas. The name of this database is removed, because it
-        /// may be different on the other replicas.
-        auto remove_name_of_this_database = [&](String & database)
+        for (const auto & command : query_alter->command_list->children)
         {
-            const String & resolved = database.empty() ? query_context->getCurrentDatabase() : database;
-            if (resolved != getDatabaseName())
-            {
-                throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-                    "A partition command with a table of another database ({}) is not supported for Replicated engine", resolved);
-            }
-            database.clear();
-        };
-
-        for (const auto & command_ast : query_alter->command_list->children)
-        {
-            auto & command = command_ast->as<ASTAlterCommand &>();
-            if (!isSupportedAlterTypeForOnClusterDDLQuery(command.type))
-            {
+            if (!isSupportedAlterTypeForOnClusterDDLQuery(command->as<ASTAlterCommand&>().type))
                 throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Unsupported type of ALTER query");
-            }
-
-            if (command.type == ASTAlterCommand::MOVE_PARTITION && command.move_destination_type == DataDestinationType::TABLE)
-            {
-                remove_name_of_this_database(command.to_database);
-            }
-
-            if (command.type == ASTAlterCommand::REPLACE_PARTITION)
-            {
-                if (command.from_database.empty()
-                    && query_context->tryResolveStorageID(StorageID{command.from_database, command.from_table}, Context::ResolveExternal))
-                {
-                    throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-                        "A temporary table cannot be the source of a partition in a query replicated by a Replicated database");
-                }
-                remove_name_of_this_database(command.from_database);
-            }
         }
     }
 
@@ -3404,17 +3324,17 @@ void registerDatabaseReplicated(DatabaseFactory & factory)
 
         const auto & initial_storage_settings = args.context->getDatabaseReplicatedSettings();
         DatabaseReplicatedSettings database_replicated_settings{initial_storage_settings};
-
-        /// Whether the definition is replayed from stored metadata (startup, short-syntax ATTACH, RESTORE)
-        /// rather than supplied by the user now. A full-syntax ATTACH is user input, validated like CREATE.
-        /// Not `args.internal`: wrappers such as `PARALLEL WITH` run fresh user statements as internal queries.
-        const bool loading_from_existing_metadata = args.is_metadata_replay
-            || args.create_query.attach_short_syntax
-            || args.is_restore_from_backup
-            || isLoadingFromExistingMetadata(args.mode);
-
         if (engine_define->settings)
+        {
+            /// Whether the definition is replayed from stored metadata (startup, short-syntax ATTACH, RESTORE)
+            /// rather than supplied by the user now. A full-syntax ATTACH is user input, validated like CREATE.
+            /// Not `args.internal`: wrappers such as `PARALLEL WITH` run fresh user statements as internal queries.
+            const bool loading_from_existing_metadata = args.is_metadata_replay
+                || args.create_query.attach_short_syntax
+                || args.is_restore_from_backup
+                || isLoadingFromExistingMetadata(args.mode);
             database_replicated_settings.loadFromQuery(*engine_define, loading_from_existing_metadata);
+        }
 
         return std::make_shared<DatabaseReplicated>(
             args.database_name,
@@ -3424,7 +3344,7 @@ void registerDatabaseReplicated(DatabaseFactory & factory)
             zookeeper_path,
             shard_name,
             replica_name,
-            std::move(database_replicated_settings), loading_from_existing_metadata, args.context);
+            std::move(database_replicated_settings), args.context);
     };
     factory.registerDatabase("Replicated", create_fn, SecretArgumentsSpec{}, {.supports_arguments = true, .supports_settings = true, .has_builtin_setting_fn = DatabaseReplicatedSettings::hasBuiltin}, Documentation{
         .description = R"DOCS_MD(
@@ -3468,8 +3388,6 @@ The [system.clusters](/reference/system-tables/clusters) system table contains a
 When creating a new replica of the database, this replica creates tables by itself. If the replica has been unavailable for a long time and has lagged behind the replication log — it checks its local metadata with the current metadata in ZooKeeper, moves the extra tables with data to a separate non-replicated database (so as not to accidentally delete anything superfluous), creates the missing tables, updates the table names if they have been renamed. The data is replicated at the `ReplicatedMergeTree` level, i.e. if the table is not replicated, the data will not be replicated (the database is responsible only for metadata).
 
 [`ALTER TABLE FREEZE|ATTACH|FETCH|DROP|DROP DETACHED|DETACH PARTITION|PART`](/reference/statements/alter/partition) queries are allowed but not replicated. The database engine will only add/fetch/remove the partition/part to the current replica. However, if the table itself uses a Replicated table engine, then the data will be replicated after using `ATTACH`.
-
-The other table of [`MOVE PARTITION ... TO TABLE`](/reference/statements/alter/partition#move-partition-to-table) and [`REPLACE PARTITION ... FROM`](/reference/statements/alter/partition#replace-partition) must be in the same database when the query is replicated: a table of another database is a different table on each replica, so such a query is refused.
 
 In case you need only configure a cluster without maintaining table replication, refer to [Cluster Discovery](/guides/oss/deployment-and-scaling/cluster-discovery) feature.
 

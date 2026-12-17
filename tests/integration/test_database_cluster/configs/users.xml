@@ -1,0 +1,7 @@
+<clickhouse>
+    <profiles>
+        <default>
+            <enable_database_cluster>1</enable_database_cluster>
+        </default>
+    </profiles>
+</clickhouse>

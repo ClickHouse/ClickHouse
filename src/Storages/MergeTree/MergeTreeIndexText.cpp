@@ -1690,7 +1690,7 @@ TokenPostingsInfo TextIndexSerialization::deserializeTokenInfo(ReadBuffer & istr
     return info;
 }
 
-std::optional<UInt64> TextIndexSerialization::skipTokenInfo(ReadBuffer & istr)
+void TextIndexSerialization::skipTokenInfo(ReadBuffer & istr)
 {
     using enum PostingsSerialization::Flags;
 
@@ -1717,26 +1717,21 @@ std::optional<UInt64> TextIndexSerialization::skipTokenInfo(ReadBuffer & istr)
     {
         chassert(header & RawPostings);
         skipVarUInts(istr, cardinality);
-        return std::nullopt;
     }
-
-    UInt64 num_postings_blocks = 1;
-
-    if (!(header & SingleBlock))
-        readVarUInt(num_postings_blocks, istr);
-
-    std::optional<UInt64> offset;
-    for (size_t j = 0; j < num_postings_blocks; ++j)
+    else
     {
-        if (j == 0)
-            readVarUInt(offset.emplace(), istr);
-        else
-            ignoreVarUInt(istr);
+        UInt64 num_postings_blocks = 1;
 
-        ignoreVarUInt(istr);
-        ignoreVarUInt(istr);
+        if (!(header & SingleBlock))
+            readVarUInt(num_postings_blocks, istr);
+
+        for (size_t j = 0; j < num_postings_blocks; ++j)
+        {
+            ignoreVarUInt(istr);
+            ignoreVarUInt(istr);
+            ignoreVarUInt(istr);
+        }
     }
-    return offset;
 }
 
 std::pair<ColumnPtr, UInt64> TextIndexSerialization::deserializeTokens(ReadBuffer & istr)
@@ -1769,30 +1764,16 @@ std::vector<TokenPostingsInfoPtr> TextIndexSerialization::deserializeTokenInfos(
     chassert(matched_indices.back() < num_tokens);
     chassert(std::is_sorted(matched_indices.begin(), matched_indices.end()));
 
-    /// Each posting list is contiguous in the .pst file, so a later one starts no earlier than the end of an earlier one.
-    TokenPostingsInfo * unbounded = nullptr;
-    auto bound = [&](UInt64 next_offset)
+    for (size_t i = 0, j = 0; i < num_tokens && j < matched_indices.size(); ++i)
     {
-        if (unbounded && next_offset > unbounded->offsets.back())
-            unbounded->postings_end = next_offset;
-        unbounded = nullptr;
-    };
-
-    for (size_t i = 0, j = 0; i < num_tokens && (j < matched_indices.size() || unbounded); ++i)
-    {
-        if (j == matched_indices.size() || matched_indices[j] != i)
+        if (matched_indices[j] != i)
         {
-            if (auto offset = skipTokenInfo(istr))
-                bound(*offset);
+            skipTokenInfo(istr);
             continue;
         }
 
-        auto & info = *result.emplace_back(std::make_shared<TokenPostingsInfo>(deserializeTokenInfo(istr, /*with_postings=*/ true)));
-        if (!(info.header & PostingsSerialization::Flags::EmbeddedPostings) && !info.offsets.empty())
-        {
-            bound(info.offsets.front());
-            unbounded = &info;
-        }
+        auto info = deserializeTokenInfo(istr, /*with_postings=*/ true);
+        result.emplace_back(std::make_shared<TokenPostingsInfo>(std::move(info)));
         ++j;
     }
 

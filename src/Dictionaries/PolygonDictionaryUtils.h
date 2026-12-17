@@ -4,7 +4,6 @@
 #include <Common/Exception.h>
 #include <Common/iota.h>
 #include <Common/ThreadPool.h>
-#include <Common/checkStackSize.h>
 #include <Common/threadPoolCallbackRunner.h>
 #include <Common/setThreadName.h>
 #include <Poco/Logger.h>
@@ -358,7 +357,6 @@ private:
 
     std::unique_ptr<ICell<ReturnCell>> makeCell(Coord current_min_x, Coord current_min_y, Coord current_max_x, Coord current_max_y, VectorWithMemoryTracking<size_t> possible_ids, size_t depth, ThreadPool & pool, const std::function<void()> & check_cancellation)
     {
-        checkStackSize();
         if (check_cancellation)
             check_cancellation();
         auto current_box = Box(Point(current_min_x, current_min_y), Point(current_max_x, current_max_y));

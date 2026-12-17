@@ -4,7 +4,6 @@
 #include <Common/UnorderedMapWithMemoryTracking.h>
 
 #include <Columns/ColumnConst.h>
-#include <Common/FieldAccurateComparison.h>
 #include <Common/assert_cast.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
@@ -17,8 +16,6 @@
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
-#include <DataTypes/DataTypesNumber.h>
-#include <DataTypes/FieldToDataType.h>
 #include <Functions/IFunctionAdaptors.h>
 #include <Functions/FunctionsLogical.h>
 #include <Interpreters/ClusterProxy/executeQuery.h>
@@ -26,7 +23,6 @@
 #include <Storages/StorageReplicatedMergeTree.h>
 
 #include <algorithm>
-#include <cmath>
 #include <functional>
 
 namespace DB
@@ -110,11 +106,6 @@ std::expected<void, std::string> canUseProjectionForReadingStep(ReadFromMergeTre
     return {};
 }
 
-bool projectionBeatsParent(size_t projection_marks, size_t parent_marks, bool wins_tie)
-{
-    return projection_marks < parent_marks || (projection_marks == parent_marks && (parent_marks == 0 || wins_tie));
-}
-
 void rejectProjections(
     UnorderedMapWithMemoryTracking<String, String> & reject_reasons,
     const VectorWithMemoryTracking<const ProjectionDescription *> & projections,
@@ -146,33 +137,6 @@ PartitionIdToMaxBlockPtr getMaxAddedBlocks(ReadFromMergeTree * reading)
     }
 
     return {};
-}
-
-bool isConstantOfLiteral(const ActionsDAG::Node & node, const Field & literal)
-{
-    if (node.type != ActionsDAG::ActionType::COLUMN || !node.column)
-        return false;
-    const auto * const_col = typeid_cast<const ColumnConst *>(node.column.get());
-    if (!const_col)
-        return false;
-
-    /// The same value of another type is another argument: `a + 1.0` is not `a + 1`.
-    /// `IDataType::equals` does not tell `Bool` from `UInt8`, the names do.
-    const auto literal_type = applyVisitor(FieldToDataType<LeastSupertypeOnError::Variant>(), literal);
-    if (literal_type->getName() != node.result_type->getName())
-        return false;
-    /// Nor does the name tell a `UInt64` literal that fits `Int64` from a `UInt64` cast:
-    /// `if(c, a, 5607475129431807682)` is `Int64` only for the literal.
-    if (isUInt64ThatCanBeInt64(literal_type) != isUInt64ThatCanBeInt64(node.result_type))
-        return false;
-
-    const Field value = const_col->getField();
-    /// `-0.` equals `0.`, but `divide` tells them apart.
-    if (value.getType() == Field::Types::Float64 && literal.getType() == Field::Types::Float64
-        && std::signbit(value.safeGet<Float64>()) != std::signbit(literal.safeGet<Float64>()))
-        return false;
-
-    return accurateEquals(value, literal);
 }
 
 void QueryDAG::appendExpression(const ActionsDAG & expression)
@@ -414,7 +378,7 @@ static bool projectionPartHasRequiredColumns(
     for (const auto & name : required_column_names)
     {
         /// (1) Stored by the projection part.
-        if (projection_part.tryGetColumnForTable(name, parent_table_columns))
+        if (projection_part.tryGetColumn(name))
             continue;
 
         /// (2) Virtual column, provided by the reading step.
@@ -423,7 +387,7 @@ static bool projectionPartHasRequiredColumns(
 
         /// (3) Drift: the parent part still stores the column, or it is not a stored table column,
         /// so the projection part is stale for it and must not be read.
-        if (parent_part.tryGetColumnForTable(name, parent_table_columns)
+        if (parent_part.tryGetColumn(name)
             || !parent_table_columns.hasColumnOrSubcolumn(GetColumnsOptions::AllPhysical, name))
             return false;
 
