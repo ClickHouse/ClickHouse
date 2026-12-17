@@ -1,5 +1,6 @@
 #pragma once
 #include <memory>
+#include <optional>
 #include <IO/BufferWithOwnMemory.h>
 #include <IO/ReadBuffer.h>
 #include <IO/ReadBufferWrapperBase.h>
@@ -36,6 +37,15 @@ public:
     [[nodiscard]] bool isPassthroughUTF8() const;
 
     [[nodiscard]] Encoding getEncoding() const { return encoding; }
+
+    /// When the input is converted from UTF-16 or UTF-32, returns the offset in the source (as reported by
+    /// `getDataOffsetMaybeCompressed` of the wrapped buffer) that corresponds to the current position.
+    /// One working buffer is converted from a whole range of the source at once, so the position of the wrapped
+    /// buffer runs ahead of the data that was actually consumed. The offset is interpolated linearly inside
+    /// the source range of the current working buffer, so the differences of the offsets add up to the number
+    /// of source bytes and every consumer of the data is charged for its share of them.
+    /// Returns `std::nullopt` when the input is not converted.
+    [[nodiscard]] std::optional<size_t> getConvertedSourceOffset() const;
 
     bool poll(size_t timeout_microseconds) override;
 
@@ -82,6 +92,10 @@ private:
 
     /// Track if we've reached EOF on the underlying buffer
     bool eof_reached = false;
+
+    /// The range of the source offsets that the current working buffer was converted from (only for UTF-16/UTF-32).
+    size_t converted_source_begin = 0;
+    size_t converted_source_end = 0;
 };
 
 }

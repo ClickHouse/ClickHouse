@@ -1,6 +1,8 @@
+#include <algorithm>
 #include <IO/ParallelReadBuffer.h>
 #include <IO/PeekableReadBuffer.h>
 #include <IO/UTFConvertingReadBuffer.h>
+#include <IO/WithFileSize.h>
 #include <Common/Exception.h>
 
 namespace DB
@@ -650,6 +652,8 @@ bool UTFConvertingReadBuffer::nextImpl()
 
     if (!bom_detected)
     {
+        /// The byte order mark is charged to the first converted buffer.
+        converted_source_end = getDataOffsetMaybeCompressed(*impl);
         detectBOM();
         bom_detected = true;
     }
@@ -684,7 +688,10 @@ bool UTFConvertingReadBuffer::nextImpl()
 
     if (encoding == Encoding::UTF16_LE || encoding == Encoding::UTF16_BE)
     {
-        if (convertFromUTF16())
+        converted_source_begin = converted_source_end;
+        const bool converted = convertFromUTF16();
+        converted_source_end = getDataOffsetMaybeCompressed(*impl);
+        if (converted)
         {
             return true;
         }
@@ -695,7 +702,10 @@ bool UTFConvertingReadBuffer::nextImpl()
 
     if (encoding == Encoding::UTF32_LE || encoding == Encoding::UTF32_BE)
     {
-        if (convertFromUTF32())
+        converted_source_begin = converted_source_end;
+        const bool converted = convertFromUTF32();
+        converted_source_end = getDataOffsetMaybeCompressed(*impl);
+        if (converted)
         {
             return true;
         }
@@ -706,6 +716,24 @@ bool UTFConvertingReadBuffer::nextImpl()
 
     eof_reached = true;
     return false;
+}
+
+std::optional<size_t> UTFConvertingReadBuffer::getConvertedSourceOffset() const
+{
+    if (!bom_detected || encoding == Encoding::UTF8)
+    {
+        return std::nullopt;
+    }
+
+    const size_t buffer_size = working_buffer.size();
+    if (buffer_size == 0 || converted_source_end <= converted_source_begin)
+    {
+        return converted_source_end;
+    }
+
+    /// The product fits into 64 bits: both factors are bounded by the sizes of the buffers.
+    const size_t consumed = std::min(offset(), buffer_size);
+    return converted_source_begin + (converted_source_end - converted_source_begin) * consumed / buffer_size;
 }
 
 bool UTFConvertingReadBuffer::isPassthroughUTF8() const

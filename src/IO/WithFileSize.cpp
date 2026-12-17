@@ -121,6 +121,11 @@ std::pair<size_t, bool> getDataOffsetAndRawnessMaybeCompressed(const ReadBuffer 
     }
     if (const auto * utf_converting = dynamic_cast<const UTFConvertingReadBuffer *>(&in))
     {
+        if (auto converted_offset = utf_converting->getConvertedSourceOffset())
+        {
+            return {*converted_offset, false};
+        }
+
         const auto & wrapped = utf_converting->getWrappedReadBuffer();
         auto [offset, is_raw] = getDataOffsetAndRawnessMaybeCompressed(wrapped);
         if (!is_raw || !utf_converting->isPassthroughUTF8())
