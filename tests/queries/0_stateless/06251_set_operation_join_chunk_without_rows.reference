@@ -16,4 +16,5 @@
 -- the non-joined rows of RIGHT and FULL joins after a chunk without rows from the left side
 5	0	10
 5	3	10
+-- the result of a swapped EXCEPT DISTINCT after a chunk without rows from the left side
 5	10
