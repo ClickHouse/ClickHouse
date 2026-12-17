@@ -45,6 +45,12 @@ private:
 
     bool hasLocalShard() const;
 
+    /// Throws if the target is a table on a local shard and a row policy of the user of `context` filters it.
+    void throwIfRowPolicyFiltersLocalTarget(const ContextPtr & context) const;
+
+    /// Calls `throwIfRowPolicyFiltersLocalTarget` for each function of the `remote` family in `ast`.
+    static void throwIfRowPolicyFiltersLocalTargetOfNestedFunctions(const ASTPtr & ast, const ContextPtr & context);
+
     std::string name;
     bool is_cluster_function;
     PreformattedMessage help_message;

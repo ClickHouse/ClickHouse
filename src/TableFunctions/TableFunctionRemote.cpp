@@ -17,6 +17,7 @@
 #include <Access/Common/AccessFlags.h>
 #include <Access/EnabledRowPolicies.h>
 #include <Common/quoteString.h>
+#include <Common/typeid_cast.h>
 #include <Common/logger_useful.h>
 
 #include <algorithm>
@@ -121,8 +122,16 @@ void TableFunctionRemote::checkCanBeUsedToCreateTable(const ContextPtr & context
     context->checkAccess(AccessType::SELECT, remote_table_id);
     context->checkAccess(AccessType::INSERT, remote_table_id);
 
+    throwIfRowPolicyFiltersLocalTarget(context);
+}
+
+void TableFunctionRemote::throwIfRowPolicyFiltersLocalTarget(const ContextPtr & context) const
+{
     /// A query that comes back to this server with the credentials of the function is not filtered by the row policies
     /// of the user. So the grants are not enough when a row policy hides rows of the target from the user.
+    if (remote_table_function_ptr || !hasLocalShard())
+        return;
+
     const String & database = remote_table_id.database_name.empty() ? context->getCurrentDatabase() : remote_table_id.database_name;
     auto row_policy_filter = context->getRowPolicyFilter(database, remote_table_id.table_name, RowPolicyFilterType::SELECT_FILTER);
     if (row_policy_filter && !row_policy_filter->isAlwaysTrue())
@@ -163,6 +172,29 @@ void TableFunctionRemote::checkAccessToTargetFunction(const ASTPtr & target_func
     select_with_union_query->children.push_back(select_with_union_query->list_of_selects);
 
     InterpreterSelectQueryAnalyzer::getSampleBlock(select_with_union_query, context, SelectQueryOptions().analyze());
+
+    /// The analysis checks the grants, but not the row policies of the user on the table that a nested `remote` reads
+    /// on a local shard: a query to it can come back to this server with the credentials of that `remote`, which no
+    /// row policy of the user filters. So such a table is checked as the direct target of the function is.
+    throwIfRowPolicyFiltersLocalTargetOfNestedFunctions(target_function, context);
+}
+
+void TableFunctionRemote::throwIfRowPolicyFiltersLocalTargetOfNestedFunctions(const ASTPtr & ast, const ContextPtr & context)
+{
+    /// The functions of the `remote` family are found anywhere in the definition: as the target of another `remote`,
+    /// as an argument of another function (`loop`), and in a subquery (`view`).
+    if (const auto * function = ast->as<ASTFunction>())
+    {
+        if (auto table_function = TableFunctionFactory::instance().tryGet(function->name, context);
+            table_function && typeid_cast<const TableFunctionRemote *>(table_function.get()))
+        {
+            auto parsed = TableFunctionFactory::instance().get(ast->clone(), context);
+            typeid_cast<const TableFunctionRemote &>(*parsed).throwIfRowPolicyFiltersLocalTarget(context);
+        }
+    }
+
+    for (const auto & child : ast->children)
+        throwIfRowPolicyFiltersLocalTargetOfNestedFunctions(child, context);
 }
 
 StoragePtr TableFunctionRemote::executeImpl(const ASTPtr & /*ast_function*/, ContextPtr context, const std::string & table_name, ColumnsDescription cached_columns, bool is_insert_query) const

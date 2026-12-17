@@ -70,6 +70,10 @@ echo "--- a row policy hides rows of the target from the user, which a query wit
 as_user "SELECT * FROM ${secret_database}.policied"
 as_user "CREATE TABLE leak_16 (s String) AS remote('127.0.0.1', ${secret_database}.policied, 'default')"
 as_user "CREATE TABLE leak_17 AS remote('127.0.0.1', ${secret_database}.policied)"
+# Also when the target is read by a nested `remote`, which the analysis of the outer target does not filter by the policy.
+as_user "CREATE TABLE leak_18 (s String) AS remote('127.0.0.1', remote('127.0.0.1', ${secret_database}.policied, 'default'))"
+as_user "CREATE TABLE leak_19 AS remote('127.0.0.1', loop(remote('127.0.0.1', ${secret_database}.policied)))"
+as_user "CREATE TABLE leak_20 (s String) AS remote('127.0.0.1', view(SELECT * FROM cluster('test_shard_localhost', ${secret_database}.policied)))"
 
 echo "--- a table function as the target is analyzed as the user, also when the columns are given"
 # `merge` finds no table that the user may see.

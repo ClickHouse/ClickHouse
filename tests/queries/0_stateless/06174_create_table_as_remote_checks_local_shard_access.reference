@@ -10,6 +10,9 @@ ACCESS_DENIED
 visible
 ACCESS_DENIED
 ACCESS_DENIED
+ACCESS_DENIED
+ACCESS_DENIED
+ACCESS_DENIED
 --- a table function as the target is analyzed as the user, also when the columns are given
 BAD_ARGUMENTS
 ACCESS_DENIED
