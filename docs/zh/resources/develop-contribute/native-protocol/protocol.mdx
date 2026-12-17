@@ -555,15 +555,15 @@ sequenceDiagram
 
 客户端 → 服务器，受 `ADDENDUM` (v54458) 控制。在握手交换完成后立即发送。它并不是一种独立的数据包类型——这些字段以原始形式直接线上传输，前面不带数据包类型字节前缀。
 
-| # | 字段                                                   | 类型      | 角色 | 条件                                                        | 描述                                                                                           |
-| - | ---------------------------------------------------- | ------- | -- | --------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| # | 字段                                                   | 类型      | 角色        | 条件                                                        | 描述                                                                                           |
+| - | ---------------------------------------------------- | ------- | --------- | --------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
 | 1 | quota&#95;key                                        | String  | universal | 始终                                                        | 用于服务器端键控配额的资源配额键。不使用键控配额的客户端发送空字符串。                                                          |
 | 2 | proto&#95;send&#95;chunked                           | String  | universal | CHUNKED&#95;PROTOCOL (v54470)                             | 客户端协商确定的出站分块方式：`"chunked"` 或 `"notchunked"`。根据 ServerHello 中的 `proto_recv_chunked_srv` 计算得出。 |
 | 3 | proto&#95;recv&#95;chunked                           | String  | universal | CHUNKED&#95;PROTOCOL (v54470)                             | 客户端协商确定的入站分块方式。根据 `proto_send_chunked_srv` 计算得出。                                             |
 | 4 | parallel&#95;replicas&#95;protocol&#95;version       | VarUInt | universal | VERSIONED&#95;PARALLEL&#95;REPLICAS&#95;PROTOCOL (v54471) | 客户端支持的并行副本协调协议版本。不参与分布式查询的外部客户端仍应 (SHOULD) 发送有效版本 (当前为 `8`) ，以确保服务器的兼容性检查能够通过。               |
-| 5 | query&#95;plan&#95;serialization&#95;min&#95;version | VarUInt | universal | QUERY&#95;PLAN&#95;SERIALIZATION&#95;RANGE (v54502)       | 客户端可读写的最旧查询计划序列化版本。当前为 `21`。                                                               |
-| 6 | query&#95;plan&#95;serialization&#95;max&#95;version | VarUInt | universal | QUERY&#95;PLAN&#95;SERIALIZATION&#95;RANGE (v54502)       | 客户端可读写的最新查询计划序列化版本。当前为 `23`。                                                               |
-| 7 | query&#95;plan&#95;serialization&#95;formats         | VarUInt | universal | QUERY&#95;PLAN&#95;SERIALIZATION&#95;RANGE (v54502)       | 客户端可读写的执行计划格式 bitmap，格式同 ServerHello 的字段 16。从不发送 `QueryPlan` 数据包的客户端可将字段 5 至 7 均设为 `0`。      |
+| 5 | query&#95;plan&#95;serialization&#95;min&#95;version | VarUInt | universal | QUERY&#95;PLAN&#95;SERIALIZATION&#95;RANGE (v54502)       | 客户端可读写的最旧查询计划序列化版本。当前为 `21`。                                                                 |
+| 6 | query&#95;plan&#95;serialization&#95;max&#95;version | VarUInt | universal | QUERY&#95;PLAN&#95;SERIALIZATION&#95;RANGE (v54502)       | 客户端可读写的最新查询计划序列化版本。当前为 `24`。                                                                 |
+| 7 | query&#95;plan&#95;serialization&#95;formats         | VarUInt | universal | QUERY&#95;PLAN&#95;SERIALIZATION&#95;RANGE (v54502)       | 客户端可读写的计划格式 bitmap，格式同 ServerHello 的字段 16。从不发送 `QueryPlan` 数据包的客户端可将字段 5 至 7 均设为 `0`。      |
 
 分块成帧的切换在此附加数据刷写*之后*才生效——附加数据本身不带帧信息。
 
