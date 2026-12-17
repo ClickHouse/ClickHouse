@@ -187,11 +187,9 @@ void closeOtherDescriptors(std::initializer_list<int> keep)
                 to_close.push_back(kernel_fd);
         }
     }
+    /// Not owned here: a thread of a sanitizer runtime can close its own descriptor in the meantime.
     for (const int kernel_fd : to_close)
-    {
         [[maybe_unused]] const int err = closeKernelFileDescriptor(kernel_fd);
-        chassert(!err || errno == EINTR);
-    }
 }
 
 /// The messages of the server to the supervisor: the notifications for systemd, of which only `READY=1` is relayed (a
