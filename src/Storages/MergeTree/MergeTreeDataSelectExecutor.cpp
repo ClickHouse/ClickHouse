@@ -1659,7 +1659,9 @@ bool MergeTreeDataSelectExecutor::analyzeSinglePart(
             /// drops the deleted candidates in the same way. A pending `ALTER DELETE` is applied regardless.
             const bool has_deleted_rows = (params.query_hides_lightweight_deleted_rows
                     && (part.hasLightweightDelete() || alter_conversions->hasLightweightDelete()))
-                || alter_conversions->hasDeleteMutation();
+                || alter_conversions->hasDeleteMutation()
+                /// TODO(unique-key): check the part's delete bitmap, not the table.
+                || metadata_snapshot->hasUniqueKey();
             if (index->isVectorSimilarityIndex() && has_deleted_rows)
             {
                 return std::unexpected(PreformattedMessage::create(
@@ -1849,8 +1851,10 @@ RangesInDataParts MergeTreeDataSelectExecutor::filterPartsByPrimaryKeyAndSkipInd
 
     /// Perform top-K optimization during index analysis itself? Not with sampling: its filter runs after the read and
     /// can discard every row of the granules selected here.
-    const bool perform_top_k_optimization = top_k_filter_info && skip_indexes.skip_index_for_top_k_filtering
+    bool perform_top_k_optimization = top_k_filter_info && skip_indexes.skip_index_for_top_k_filtering
         && !top_k_filter_info->where_clause && !result.sampling.use_sampling;
+    /// TODO(unique-key): support top-k filtering by skip index.
+    perform_top_k_optimization &= !metadata_snapshot->hasUniqueKey();
     const bool top_k_handle_ties = perform_top_k_optimization && (top_k_filter_info->num_sort_columns > 1 || skip_indexes.skip_index_for_top_k_filtering->index.granularity > 1);
 
     size_t num_threads = std::min<size_t>(num_streams, parts_with_ranges.size());
