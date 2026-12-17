@@ -98,6 +98,8 @@ struct MergeTreeIndexTextParams
     size_t posting_list_block_size = 1024 * 1024;
     bool enable_positions = false;
     UInt8 positions_codec = static_cast<UInt8>(TextIndexPositionCodec::Encoding::BlockedPfor);
+    /// Free positions between the elements of an `Array` row; 0 for other columns.
+    UInt8 position_increment_gap = 0;
     ASTPtr preprocessor;
     ASTPtr postprocessor;
     MergeTreeTextIndexSerializationVersion serialization_version = MergeTreeTextIndexSerializationVersion::V0_Initial;
@@ -271,6 +273,8 @@ struct TokenPostingsInfo
     absl::InlinedVector<UInt64, 1> offsets;
     absl::InlinedVector<RowsRange, 1> ranges;
     absl::InlinedVector<UInt32, MAX_CARDINALITY_FOR_EMBEDDED_POSTINGS> embedded_postings;
+    /// The posting list ends no later than this offset in the .pst file, where the next one of its block starts; zero if unknown.
+    UInt64 postings_end = 0;
 
     /// Position data offset in the .pos file
     UInt64 position_offset = 0;
@@ -338,9 +342,11 @@ struct TextIndexHeader
 {
     MergeTreeTextIndexSerializationVersion version = MergeTreeTextIndexSerializationVersion::V0_Initial;
     IPostingListCodec::Type codec_type = IPostingListCodec::Type::None;
-    /// has_positions and positions_codec are persisted for version >= V2_WithPositions.
+    /// The positions fields are persisted for version >= V2_WithPositions.
     bool has_positions = false;
     UInt8 positions_codec = 0;
+    UInt8 position_increment_gap = 0;
+    UInt64 positions_block_size = TextIndexBlockedPositionsCodec::BLOCK_SIZE;
     DictionarySparseIndex sparse_index;
 };
 
@@ -372,10 +378,12 @@ struct TextIndexSerialization
     /// Reads only the version and posting list codec from the start of the header, without the
     /// (potentially large) sparse index. The returned header has an empty `sparse_index`.
     static TextIndexHeader deserializeHeaderPrefix(ReadBuffer & istr);
+    /// Throws if the positions of a part were built with another gap than the index definition sets.
+    static void checkPositionIncrementGap(const TextIndexHeader & header, const MergeTreeIndexTextParams & params);
     /// If `with_postings` is false, embedded postings are skipped.
     static TokenPostingsInfo deserializeTokenInfo(ReadBuffer & istr, bool with_postings);
-    /// Skips a token info without full deserialization and filling the fields.
-    static void skipTokenInfo(ReadBuffer & istr);
+    /// Skips a token info without full deserialization; returns the offset of its posting list in the .pst file, if it has one.
+    static std::optional<UInt64> skipTokenInfo(ReadBuffer & istr);
 
     /// Deserializes `TokenPostingsInfo` only for tokens at the given sorted indices,
     /// skipping postings for others. Returns a vector parallel to `matched_indices`.
@@ -551,12 +559,17 @@ struct MergeTreeIndexTextGranuleBuilder
     /// Extracts tokens from the document and adds them to the granule.
     void addDocument(std::string_view document, const PostingListBuildContext & context);
     // Adds a document to the granule. The document is inserted directly as a single token.
-    void addToken(std::string_view token, UInt32 token_position, const PostingListBuildContext & context);
+    void addToken(std::string_view token, const PostingListBuildContext & context);
+    /// Starts the next element of an `Array` row, `position_increment_gap` positions after the previous token.
+    void startElement();
     /// Adds the rows from a column or array of `LowCardinality`, tokenizing each dictionary value once.
     void addDocumentsFromLowCardinality(ColumnPtr column, size_t start_row, size_t rows_read, const PostingListBuildContext & context);
 
     void incrementCurrentRow();
-    void setCurrentRow(size_t row) { current_row = row; }
+    void setCurrentRow(size_t row);
+
+    /// Takes `count` consecutive positions after the pending gap and returns the first.
+    UInt32 takeTokenPositions(UInt32 count);
 
     std::unique_ptr<MergeTreeIndexGranuleTextWritable> build();
     [[nodiscard]] bool empty() const { return is_empty; }
@@ -570,6 +583,10 @@ struct MergeTreeIndexTextGranuleBuilder
 
     bool is_empty = true;
     UInt64 current_row = 0;
+    /// Position of the next token within the current row.
+    UInt32 current_token_position = 0;
+    /// Free positions to skip before the next token, set by `startElement`.
+    UInt32 pending_position_gap = 0;
     UInt64 num_processed_tokens = 0;
     /// Posting list builders for each token. When positions are enabled,
     /// the builders also accumulate the positions of the tokens.
@@ -610,8 +627,14 @@ struct MergeTreeIndexAggregatorText final : IMergeTreeIndexAggregator
 
 private:
     /// Iterates over a ColumnArray(String) slice and calls addDocument<tokenize> on each element.
+    /// For already tokenized rows, `element_token_offsets` mark where the `Array` elements end, to place the gap there.
     template <bool tokenize>
-    void addDocumentsFromArray(ColumnPtr column, size_t start_row, size_t rows_read, const PostingListBuildContext & context);
+    void addDocumentsFromArray(
+        ColumnPtr column,
+        size_t start_row,
+        size_t rows_read,
+        const PostingListBuildContext & context,
+        const IColumn::Offsets * element_token_offsets = nullptr);
 
     /// One token per `(key, value)` pair of a ColumnMap slice. `keyValuePairs` only.
     void addDocumentsFromMap(ColumnPtr column, size_t start_row, size_t rows_read, const PostingListBuildContext & context);
@@ -645,7 +668,6 @@ public:
     [[nodiscard]] bool isTextIndex() const override { return true; }
 
     [[nodiscard]] MergeTreeIndexSubstreams getSubstreams() const override;
-    [[nodiscard]] MergeTreeIndexSubstreams getPotentialSubstreams() const override;
     using IMergeTreeIndex::getPhysicalFormat;
     [[nodiscard]] MergeTreeIndexFormat getPhysicalFormat(
         const MergeTreeDataPartChecksums & checksums,

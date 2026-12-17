@@ -153,43 +153,9 @@ public:
         return nested_func->getName() + "ForEach";
     }
 
-    bool canMergeStateFromDifferentVariant(const IAggregateFunction & rhs) const override
-    {
-        if (!this->haveSameDefinition(rhs))
-            return false;
-
-        auto rhs_nested = rhs.getNestedFunction();
-        chassert(rhs_nested != nullptr);
-
-        return nested_func->canMergeStateFromDifferentVariant(*rhs_nested);
-    }
-
-    void mergeStateFromDifferentVariant(
-        AggregateDataPtr __restrict place, const IAggregateFunction & rhs, ConstAggregateDataPtr rhs_place, Arena * arena) const override
-    {
-        auto rhs_nested = rhs.getNestedFunction();
-        chassert(rhs_nested != nullptr);
-
-        const AggregateFunctionForEachData & rhs_state = data(rhs_place);
-        AggregateFunctionForEachData & state = ensureAggregateData(place, rhs_state.dynamic_array_size, *arena);
-
-        const size_t rhs_nested_size_of_data = ::Memory::alignUp(rhs_nested->sizeOfData(), rhs_nested->alignOfData());
-
-        const char * rhs_nested_state = rhs_state.array_of_aggregate_datas;
-        char * nested_state = state.array_of_aggregate_datas;
-
-        for (size_t i = 0; i < state.dynamic_array_size && i < rhs_state.dynamic_array_size; ++i)
-        {
-            nested_func->mergeStateFromDifferentVariant(nested_state, *rhs_nested, rhs_nested_state, arena);
-
-            rhs_nested_state += rhs_nested_size_of_data;
-            nested_state += nested_size_of_data;
-        }
-    }
-
     static DataTypePtr createResultType(AggregateFunctionPtr nested_)
     {
-        return std::make_shared<DataTypeArray>(nested_->getResultType());
+        return make_intrusive<DataTypeArray>(nested_->getResultType());
     }
 
     bool isVersioned() const override
@@ -252,7 +218,7 @@ public:
             nested[i] = &assert_cast<const ColumnArray &>(*columns[i]).getData();
 
         const ColumnArray & first_array_column = assert_cast<const ColumnArray &>(*columns[0]);
-        const IColumn::Offsets & offsets = first_array_column.getOffsets();
+        IColumn::OffsetsView offsets = first_array_column.getOffsets();
 
         size_t begin = offsets[static_cast<ssize_t>(row_num) - 1];
         size_t end = offsets[row_num];
@@ -261,7 +227,7 @@ public:
         for (size_t i = 1; i < num_arguments; ++i)
         {
             const ColumnArray & ith_column = assert_cast<const ColumnArray &>(*columns[i]);
-            const IColumn::Offsets & ith_offsets = ith_column.getOffsets();
+            IColumn::OffsetsView ith_offsets = ith_column.getOffsets();
 
             if (ith_offsets[row_num] != end || (row_num != 0 && ith_offsets[static_cast<ssize_t>(row_num) - 1] != begin))
                 throw Exception(ErrorCodes::SIZES_OF_ARRAYS_DONT_MATCH, "Arrays passed to {} aggregate function have different sizes", getName());
@@ -281,22 +247,22 @@ public:
 
     /// The row-at-a-time `add` rejects a row whose array arguments do not share boundaries. The
     /// batch paths take the boundaries from the first argument alone, so they make the same check.
-    absl::InlinedVector<const IColumn::Offsets *, 5> collectTrailingOffsets(const IColumn ** columns) const
+    absl::InlinedVector<IColumn::OffsetsView, 5> collectTrailingOffsets(const IColumn ** columns) const
     {
-        absl::InlinedVector<const IColumn::Offsets *, 5> trailing_offsets;
+        absl::InlinedVector<IColumn::OffsetsView, 5> trailing_offsets;
         for (size_t i = 1; i < num_arguments; ++i)
-            trailing_offsets.push_back(&assert_cast<const ColumnArray &>(*columns[i]).getOffsets());
+            trailing_offsets.push_back(assert_cast<const ColumnArray &>(*columns[i]).getOffsets());
         return trailing_offsets;
     }
 
     void assertArraySizesMatch(
-        const absl::InlinedVector<const IColumn::Offsets *, 5> & trailing_offsets,
+        const absl::InlinedVector<IColumn::OffsetsView, 5> & trailing_offsets,
         size_t row,
         size_t begin,
         size_t end) const
     {
-        for (const auto * offsets : trailing_offsets)
-            if ((*offsets)[row] != end || (row != 0 && (*offsets)[static_cast<ssize_t>(row) - 1] != begin))
+        for (auto offsets : trailing_offsets)
+            if (offsets[row] != end || (row != 0 && offsets[static_cast<ssize_t>(row) - 1] != begin))
                 throw Exception(
                     ErrorCodes::SIZES_OF_ARRAYS_DONT_MATCH,
                     "Arrays passed to {} aggregate function have different sizes", getName());
@@ -306,8 +272,8 @@ public:
     void addRowToPlace(
         AggregateDataPtr __restrict place,
         const IColumn ** nested,
-        const IColumn::Offsets & offsets,
-        const absl::InlinedVector<const IColumn::Offsets *, 5> & trailing_offsets,
+        IColumn::OffsetsView offsets,
+        const absl::InlinedVector<IColumn::OffsetsView, 5> & trailing_offsets,
         size_t row,
         Arena * arena) const
     {
@@ -340,7 +306,7 @@ public:
             nested[i] = &assert_cast<const ColumnArray &>(*columns[i]).getData();
 
         const ColumnArray & first_array_column = assert_cast<const ColumnArray &>(*columns[0]);
-        const IColumn::Offsets & offsets = first_array_column.getOffsets();
+        IColumn::OffsetsView offsets = first_array_column.getOffsets();
         const auto trailing_offsets = collectTrailingOffsets(columns);
 
         /// Two loops rather than one with a flag test inside, so the unfiltered path stays
@@ -375,7 +341,7 @@ public:
             nested[i] = &assert_cast<const ColumnArray &>(*columns[i]).getData();
 
         const ColumnArray & first_array_column = assert_cast<const ColumnArray &>(*columns[0]);
-        const IColumn::Offsets & offsets = first_array_column.getOffsets();
+        IColumn::OffsetsView offsets = first_array_column.getOffsets();
         const auto trailing_offsets = collectTrailingOffsets(columns);
 
         if (if_argument_pos >= 0)
@@ -408,7 +374,7 @@ public:
             nested[i] = &assert_cast<const ColumnArray &>(*columns[i]).getData();
 
         const ColumnArray & first_array_column = assert_cast<const ColumnArray &>(*columns[0]);
-        const IColumn::Offsets & offsets = first_array_column.getOffsets();
+        IColumn::OffsetsView offsets = first_array_column.getOffsets();
         const auto trailing_offsets = collectTrailingOffsets(columns);
 
         if (if_argument_pos >= 0)
@@ -491,16 +457,15 @@ public:
 
     void parallelizeMergePrepare(AggregateDataPtrs & places, ThreadPool & thread_pool, std::atomic<bool> & is_cancelled) const override
     {
-        if (nested_size_of_data == 0)
+        if (nested_size_of_data == 0 || places.empty())
             return;
 
-        size_t max_size = 0;
-        for (auto * place : places)
-            max_size = std::max(max_size, data(place).dynamic_array_size);
+        /// The nested prepare takes the first place as the destination, so only the elements the destination has are prepared.
+        const size_t size = data(places[0]).dynamic_array_size;
 
         AggregateDataPtrs nested_places;
         nested_places.reserve(places.size());
-        for (size_t i = 0; i < max_size; ++i)
+        for (size_t i = 0; i < size; ++i)
         {
             nested_places.clear();
             for (auto * place : places)
