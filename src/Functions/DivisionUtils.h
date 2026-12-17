@@ -141,7 +141,14 @@ struct DivideIntegralImpl
                 return negative ? static_cast<CommonUnsigned>(common::negateIgnoreOverflow(unsigned_value)) : unsigned_value;
             };
 
-            const auto quotient = static_cast<CommonUnsigned>(magnitude(CastA(a), a_negative) / magnitude(CastB(b), b_negative));
+            CommonUnsigned numerator = magnitude(CastA(a), a_negative);
+            const CommonUnsigned divisor = magnitude(CastB(b), b_negative);
+            CommonUnsigned quotient;
+            /// The unsigned wide-integer operator `/` does not inline `divide`, unlike the signed one (see `operator_slash`).
+            if constexpr (is_big_int_v<CommonUnsigned>)
+                [[clang::always_inline]] quotient = CommonUnsigned::_impl::divide(numerator, divisor);
+            else
+                quotient = static_cast<CommonUnsigned>(numerator / divisor);
             return static_cast<Result>(
                 a_negative != b_negative ? static_cast<CommonUnsigned>(common::negateIgnoreOverflow(quotient)) : quotient);
         }

@@ -713,7 +713,7 @@ void numericKernel(const void * __restrict a, const void * __restrict b, void * 
 ColumnPtr executeNumericKernels(
     const NumericKernels & kernels, const IColumn & left, const IColumn & right, std::optional<NullMapView> right_nullmap, NullMap * result_nullmap);
 
-/// Converts both arguments to the type of the arguments of the kernels (it is the same for both of them),
+/// Converts the arguments to the types of the arguments of the kernels,
 /// runs the kernels and converts the result to the `result` type if the kernels return another one.
 ColumnPtr executeNumericKernelsViaCommonType(
     const NumericKernels & kernels, TypeIndex result, const ColumnsWithTypeAndName & arguments, std::optional<NullMapView> right_nullmap, NullMap * result_nullmap);
@@ -3595,16 +3595,18 @@ template <typename LeftColumnType, typename A, typename B>
         TypeIndex result = TypeIndex::Nothing;
     };
 
-    template <typename CommonDataType, typename ResultDataType>
+    /// The right argument is converted to `RightCommonDataType` if it is given.
+    template <typename CommonDataType, typename ResultDataType, typename RightCommonDataType = CommonDataType>
     static constexpr NumericPairPlan getNumericPairPlanViaCommonType()
     {
         using CommonType = typename CommonDataType::FieldType;
+        using RightCommonType = typename RightCommonDataType::FieldType;
 
         /// The result type of the same-type kernel can be wider than the declared result
         /// type (e.g. `modulo(UInt256, UInt8)` is `UInt8` while `modulo(UInt256, UInt256)`
         /// is `UInt256`). Narrowing is exact: the fused kernel casts its result to the
         /// declared type in the same way.
-        using CommonResultDataType = typename BinaryOperationTraits<Op, CommonDataType, CommonDataType>::ResultDataType;
+        using CommonResultDataType = typename BinaryOperationTraits<Op, CommonDataType, RightCommonDataType>::ResultDataType;
 
         if constexpr (std::is_same_v<CommonResultDataType, InvalidType>)
             return {};
@@ -3612,7 +3614,7 @@ template <typename LeftColumnType, typename A, typename B>
             return
             {
                 .kind = NumericPairPlan::Kind::KernelsOverCommonType,
-                .kernels = &getNumericKernels<CommonType, CommonType, typename CommonResultDataType::FieldType>(),
+                .kernels = &getNumericKernels<CommonType, RightCommonType, typename CommonResultDataType::FieldType>(),
                 .result = TypeToTypeIndex<typename ResultDataType::FieldType>,
             };
     }
@@ -3688,14 +3690,12 @@ template <typename LeftColumnType, typename A, typename B>
             /// the conversion does not slow them down measurably.
             constexpr bool op_computes_in_result_type = IsOperation<Op>::div_floating || is_div_floating_or_null;
 
-            /// Pre-converting both operands to the common type below keeps integer division exact: the wider type for
-            /// two operands of one sign (a narrower dividend only when both are unsigned, else the minimal-signed-number
-            /// check would move to the wider type), a signed type holding both for a mixed-sign pair (none holds `UInt512`).
-            constexpr bool int_div_unsigned_operand_too_wide_to_prune = is_signed_v<T0> != is_signed_v<T1>
-                && ((is_unsigned_v<T0> && sizeof(T0) == sizeof(UInt512)) || (is_unsigned_v<T1> && sizeof(T1) == sizeof(UInt512)));
+            /// Pre-converting the operands below keeps integer division exact: to the wider type for two operands of one
+            /// sign (a narrower dividend only when both are unsigned, else the minimal-signed-number check would move to
+            /// the wider type), and to the width of the dividend for a mixed-sign pair: signed if it holds both operands,
+            /// else each with its own sign.
             constexpr bool op_is_prunable_int_div = (is_int_div || is_int_div_or_zero || is_int_div_or_null)
                 && is_integer<T0> && is_integer<T1>
-                && !int_div_unsigned_operand_too_wide_to_prune
                 && (sizeof(T0) >= sizeof(T1) || (is_unsigned_v<T0> && is_unsigned_v<T1>));
 
             /// Modulo is computed in the signed type of the wider operand when either operand is
@@ -3769,11 +3769,18 @@ template <typename LeftColumnType, typename A, typename B>
                 }
                 else if constexpr (op_is_prunable_int_div)
                 {
-                    constexpr bool mixed_sign = is_signed_v<T0> != is_signed_v<T1>;
-                    using SafeT0 = std::conditional_t<mixed_sign && is_unsigned_v<T0>, typename NumberTraits::Construct<true, false, 2 * sizeof(T0)>::Type, T0>;
-                    using SafeT1 = std::conditional_t<mixed_sign && is_unsigned_v<T1>, typename NumberTraits::Construct<true, false, 2 * sizeof(T1)>::Type, T1>;
-                    using CommonType = std::conditional_t<(sizeof(SafeT0) >= sizeof(SafeT1)), SafeT0, SafeT1>;
-                    return getNumericPairPlanViaCommonType<DataTypeNumber<CommonType>, ResultDataType>();
+                    if constexpr (is_signed_v<T0> != is_signed_v<T1> && (is_unsigned_v<T0> || sizeof(T1) == sizeof(T0)))
+                    {
+                        /// No signed type of the width of the dividend holds an unsigned operand of that width.
+                        using DivisorType = typename NumberTraits::Construct<is_signed_v<T1>, false, sizeof(T0)>::Type;
+                        return getNumericPairPlanViaCommonType<DataTypeNumber<T0>, ResultDataType, DataTypeNumber<DivisorType>>();
+                    }
+                    else
+                    {
+                        using WiderType = std::conditional_t<(sizeof(T0) >= sizeof(T1)), T0, T1>;
+                        using CommonType = std::conditional_t<is_signed_v<T0> || is_signed_v<T1>, make_signed_t<WiderType>, WiderType>;
+                        return getNumericPairPlanViaCommonType<DataTypeNumber<CommonType>, ResultDataType>();
+                    }
                 }
                 else if constexpr (op_is_prunable_positive_modulo)
                 {
