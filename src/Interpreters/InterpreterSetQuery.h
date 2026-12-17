@@ -30,9 +30,6 @@ public:
     /// To apply SETTINGS clauses from query as early as possible
     static void applySettingsFromQuery(const ASTPtr & ast, ContextMutablePtr context_);
 
-    /// Whether the `SET` can change `http_response_headers`. Over HTTP, `execute` then validates the new value.
-    static bool changesHTTPResponseHeaders(const ASTSetQuery & ast);
-
 private:
     ASTPtr query_ptr;
 };

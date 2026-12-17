@@ -5,7 +5,6 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <Functions/GatherUtils/Sources.h>
 #include <Functions/GatherUtils/Sinks.h>
-#include <Interpreters/CancellationBudget.h>
 
 namespace DB
 {
@@ -83,39 +82,32 @@ private:
         SourceNeedle && needles,
         PaddedPODArray<UInt8> & res_data) const
     {
-        const std::function<void()> check_cancellation = makeCancellationCheck(name);
-        CancellationBudget budget(check_cancellation);
-
         while (!haystacks.isEnd())
         {
             auto haystack_slice = haystacks.getWhole();
             auto needle_slice = needles.getWhole();
             size_t row_num = haystacks.rowNum();
 
-            size_t scanned = 0;
             if constexpr (!Impl::is_utf8)
-                res_data[row_num] = hasSubsequence(haystack_slice.data, haystack_slice.size, needle_slice.data, needle_slice.size, scanned);
+                res_data[row_num] = hasSubsequence(haystack_slice.data, haystack_slice.size, needle_slice.data, needle_slice.size);
             else
-                res_data[row_num] = hasSubsequenceUTF8(haystack_slice.data, haystack_slice.size, needle_slice.data, needle_slice.size, scanned);
-            budget.charge(scanned);
+                res_data[row_num] = hasSubsequenceUTF8(haystack_slice.data, haystack_slice.size, needle_slice.data, needle_slice.size);
 
             haystacks.next();
             needles.next();
         }
     }
 
-    static UInt8 hasSubsequence(const UInt8 * haystack, size_t haystack_size, const UInt8 * needle, size_t needle_size, size_t & scanned)
+    static UInt8 hasSubsequence(const UInt8 * haystack, size_t haystack_size, const UInt8 * needle, size_t needle_size)
     {
-        size_t i = 0;
         size_t j = 0;
-        for (; (i < haystack_size) && (j < needle_size); i++)
+        for (size_t i = 0; (i < haystack_size) && (j < needle_size); i++)
             if (Impl::toLowerIfNeed(needle[j]) == Impl::toLowerIfNeed(haystack[i]))
                 ++j;
-        scanned = i;
         return j == needle_size;
     }
 
-    static UInt8 hasSubsequenceUTF8(const UInt8 * haystack, size_t haystack_size, const UInt8 * needle, size_t needle_size, size_t & scanned)
+    static UInt8 hasSubsequenceUTF8(const UInt8 * haystack, size_t haystack_size, const UInt8 * needle, size_t needle_size)
     {
         const auto * haystack_pos = haystack;
         const auto * needle_pos = needle;
@@ -146,7 +138,6 @@ private:
                 break;
             haystack_code_point = UTF8::convertUTF8ToCodePoint(reinterpret_cast<const char *>(haystack_pos), haystack_end - haystack_pos);
         }
-        scanned = static_cast<size_t>(haystack_pos - haystack);
         return needle_pos == needle_end;
     }
 };

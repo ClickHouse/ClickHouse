@@ -107,7 +107,7 @@ inline ALWAYS_INLINE BaseWidthChoice chooseBaseWidthWithHistogram(unsigned cnt, 
     });
 }
 
-/// PowerPC uses the histogram: the SIMD exception count is not tested there.
+/// The SIMD exception count compares vectors, which AltiVec types as a deprecated `vector bool`, so PowerPC uses the histogram.
 #if PFOR_HAS_VERTICAL && !defined(__ALTIVEC__)
 #    define PFOR_HAS_SIMD_EXCEPTION_COUNT 1
 #else
@@ -119,19 +119,18 @@ inline ALWAYS_INLINE BaseWidthChoice chooseBaseWidthWithHistogram(unsigned cnt, 
 /// zero-padded to `padded_cnt`: a zero width is never an exception.
 inline ALWAYS_INLINE BaseWidthChoice chooseBaseWidthWithSimd(const uint8_t * widths, unsigned cnt, unsigned padded_cnt, unsigned max_width) noexcept
 {
+    using v16u8 = uint8_t __attribute__((vector_size(16)));
     return chooseBaseWidth(cnt, max_width, [&](unsigned width)
     {
-        const UInt8x16 width_vector = UInt8x16{} + static_cast<uint8_t>(width);
-        // A mask has -1 in every true lane, so subtracting it counts. A lane counts at most BLOCK / 16.
-        // `char` lanes, as a comparison gives, keep the extension of the lane sum below as it was on every target.
-        VectorType<char, 16> counts{};
+        const auto w = static_cast<uint8_t>(width);
+        const v16u8 width_vector = {w, w, w, w, w, w, w, w, w, w, w, w, w, w, w, w};
+        // A comparison yields -1 in every true lane, so subtracting it counts. A lane counts at most BLOCK / 16.
+        decltype(width_vector > width_vector) counts = {};
         for (unsigned i = 0; i < padded_cnt; i += 16)
         {
-            UInt8x16 chunk;
-            SIMD::load(chunk, widths + i);
-            VectorType<char, 16> exceptions;
-            SIMD::maskToLanes(SIMD::less(width_vector, chunk), exceptions);
-            counts -= exceptions;
+            v16u8 chunk;
+            std::memcpy(&chunk, widths + i, 16);
+            counts -= chunk > width_vector;
         }
         unsigned total = 0;
         for (unsigned lane = 0; lane < 16; ++lane)

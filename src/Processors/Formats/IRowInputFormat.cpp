@@ -152,18 +152,13 @@ Chunk IRowInputFormat::read()
             {
                 info.read_columns.clear();
                 continue_reading = readRow(columns, info);
-                size_t column_size = 0;
                 for (size_t column_idx = 0; column_idx < info.read_columns.size(); ++column_idx)
                 {
                     if (!info.read_columns[column_idx])
                     {
+                        size_t column_size = columns[column_idx]->size();
                         if (column_size == 0)
-                        {
-                            column_size = columns[column_idx]->size();
-                            if (column_size == 0)
-                                throw Exception(ErrorCodes::INCORRECT_NUMBER_OF_COLUMNS, "Unexpected empty column");
-                        }
-                        chassert(columns[column_idx]->size() == column_size);
+                            throw Exception(ErrorCodes::INCORRECT_NUMBER_OF_COLUMNS, "Unexpected empty column");
                         block_missing_values.setBit(column_idx, column_size - 1);
                     }
                 }
@@ -246,11 +241,11 @@ Chunk IRowInputFormat::read()
         {
             got_connection_exception  = true;
 
-            /// The interrupted row may be partially appended (an array offset without its elements); `popBack` cannot undo that.
-            for (auto & column : columns)
+            for (size_t column_idx = 0; column_idx < num_columns; ++column_idx)
             {
+                auto & column = columns[column_idx];
                 if (column->size() > num_rows)
-                    column = IColumn::mutate(column->cut(0, num_rows));
+                    column->popBack(column->size() - num_rows);
             }
         }
         else

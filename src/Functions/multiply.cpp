@@ -6,24 +6,12 @@
 namespace DB
 {
 
-#if USE_EMBEDDED_COMPILER
-/// The code of the JIT of `MultiplyImpl`. It is not in the method of the struct, which is a function for every pair of types
-/// of the arguments: the code does not depend on them, and the linker does not fold the copies of such a function.
-static NO_INLINE llvm::Value * compileMultiply(llvm::IRBuilder<> & b, llvm::Value * left, llvm::Value * right, bool /*is_signed*/)
-{
-    return left->getType()->isIntegerTy() ? b.CreateMul(left, right) : b.CreateFMul(left, right);
-}
-#endif
-
 template <typename A, typename B>
 struct MultiplyImpl
 {
     using ResultType = typename NumberTraits::ResultOfAdditionMultiplication<A, B>::Type;
     static const constexpr bool allow_fixed_string = false;
     static const constexpr bool allow_string_integer = false;
-    /// A constant argument is frequent, so there are loops for it: see `NumericKernels`.
-    static constexpr bool has_left_constant_loop = true;
-    static constexpr bool has_right_constant_loop = true;
 
     /// Documentation-only — see `PlusImpl::signature_documentation`.
     static constexpr auto signature_documentation = "(Any, Any) -> Any";
@@ -58,9 +46,9 @@ struct MultiplyImpl
 #if USE_EMBEDDED_COMPILER
     static constexpr bool compilable = true;
 
-    static llvm::Value * compile(llvm::IRBuilder<> & b, llvm::Value * left, llvm::Value * right, bool is_signed)
+    static llvm::Value * compile(llvm::IRBuilder<> & b, llvm::Value * left, llvm::Value * right, bool)
     {
-        return compileMultiply(b, left, right, is_signed);
+        return left->getType()->isIntegerTy() ? b.CreateMul(left, right) : b.CreateFMul(left, right);
     }
 #endif
 };

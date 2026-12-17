@@ -33,10 +33,6 @@ public:
     /// query-plan packet serialized at it.
     [[nodiscard]] virtual bool supportsQueryPlanSerializationVersion(UInt64 version) const = 0;
 
-    /// The protocol revision of the replica that sent the last packet returned by `receivePacket`.
-    /// Before the first packet, it is the maximum value.
-    [[nodiscard]] virtual UInt64 getServerRevisionOfLastPacket() const = 0;
-
     virtual void sendClusterFunctionReadTaskResponse(const ClusterFunctionReadTaskResponse &) = 0;
     virtual void sendMergeTreeReadTaskResponse(const ParallelReadResponse & response) = 0;
     virtual void sendMergeTreeAllRangesAnnouncementResponse(const InitialAllRangesAnnouncementResponse & response) = 0;
@@ -52,8 +48,8 @@ public:
     /// Break all active connections.
     virtual void disconnect() = 0;
 
-    /// Send a request to replicas to cancel the request. With `no_wait`, see `Connection::sendCancelNoWait`.
-    virtual void sendCancel(bool no_wait) = 0;
+    /// Send a request to replicas to cancel the request
+    virtual void sendCancel() = 0;
 
     /** On each replica, read and skip all packets to EndOfStream or Exception.
       * Returns EndOfStream if no exception has been received. Otherwise

@@ -111,7 +111,7 @@ public:
         if (!isStringOrFixedString(arguments[0]) && !isIPv6(arguments[0])) [[unlikely]]
             throw Exception(
                 ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Illegal type {} of argument of function {}", arguments[0]->getName(), getName());
-        return make_intrusive<DataTypeFixedString>(SHA1_DIGEST_LEN);
+        return std::make_shared<DataTypeFixedString>(SHA1_DIGEST_LEN);
     }
 };
 
@@ -367,8 +367,8 @@ DECLARE_X86_64_MULTITARGET_CODE(
     /// Batch process ColumnString data using multi-buffer SHA-1.
     template <typename Ops>
     static void sha1BatchColumnString(
-        ColumnString::CharsView data,
-        ColumnString::OffsetsView offsets,
+        const ColumnString::Chars & data,
+        const ColumnString::Offsets & offsets,
         ColumnFixedString::Chars & chars_to,
         size_t input_rows_count)
     {
