@@ -3655,6 +3655,9 @@ static BlockIO executeQueryImpl(
             {
                 quota_checked = true;
                 chargeQueryStartAgainstQuota(*quota, normalized_query_hash, QuotaType::QUERY_INSERTS);
+                /// `InterpreterInsertQuery` checks these only when the queue preprocesses the query, after the callback.
+                quota->checkExceededForQuery(normalized_query_hash, QuotaType::WRITTEN_ROWS);
+                quota->checkExceededForQuery(normalized_query_hash, QuotaType::WRITTEN_BYTES);
             }
 
             /// Invoke HTTP 100-Continue callback after async insert quota checks are completed
@@ -3702,7 +3705,8 @@ static BlockIO executeQueryImpl(
             }
         }
 
-        if (!async_insert && async_insert_enabled)
+        /// Without a queue, an insert of inlined data calls it after the quota checks below, as with `async_insert = 0`.
+        if (!async_insert && async_insert_enabled && (queue || !insert_query || insert_query->select || insert_query->returning))
         {
             /// Invoke HTTP 100-Continue callback if it was not invoked yet
             if (http_continue_callback && !internal)
