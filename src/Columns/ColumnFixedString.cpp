@@ -347,6 +347,29 @@ void ColumnFixedString::doInsertRangeFrom(const IColumn & src, size_t start, siz
     memcpy(chars.data() + old_size, &src_concrete.chars[start * n], length * n);
 }
 
+void ColumnFixedString::insertRangesFrom(std::span<const SourceRange> ranges)
+{
+    size_t num_rows = 0;
+    for (const auto & range : ranges)
+        num_rows += range.length;
+
+    const size_t old_size = chars.size();
+    chars.resize(old_size + num_rows * n);
+    UInt8 * dst = chars.data() + old_size;
+    for (const auto & range : ranges)
+    {
+        const ColumnFixedString & src = assert_cast<const ColumnFixedString &>(*range.column);
+        chassert(src.n == n && range.start + range.length <= src.size());
+
+        const UInt8 * src_data = src.chars.data() + range.start * n;
+        if (range.length == 1)
+            memcpySmallAllowReadWriteOverflow15(dst, src_data, n);
+        else
+            memcpy(dst, src_data, range.length * n);
+        dst += range.length * n;
+    }
+}
+
 void ColumnFixedString::insertFromEither(
     const IColumn & src_true_, bool src_true_is_const, const IColumn & src_false_, bool src_false_is_const, IColumn::FilterView condition)
 {
