@@ -11,6 +11,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include <Common/CurrentMetrics.h>
 #include <Common/Exception.h>
 #include <Common/OptimizedRegularExpression.h>
 #include <Common/PODArray.h>
@@ -33,6 +34,12 @@
 #include <llvm/IR/Intrinsics.h>
 #include <llvm/IR/Module.h>
 #include <llvm/IR/Verifier.h>
+
+namespace CurrentMetrics
+{
+    extern const Metric CompiledExpressionCacheBytes;
+    extern const Metric CompiledExpressionCacheCount;
+}
 
 namespace ProfileEvents
 {
@@ -64,12 +71,6 @@ namespace
     [[clang::no_destroy]] std::unordered_map<UInt128, UInt64, UInt128Hash> regexp_seen_counter;
     constexpr size_t MAX_SEEN_COUNTER_ENTRIES = 10000;
 
-    /// The token matchers of a process without a compiled-expression cache (tools, unit tests), which would otherwise
-    /// compile them again for every tokenizer. Cleared wholesale once full, and by `resetRegexpJITInstance`.
-    std::mutex token_matchers_mutex;
-    [[clang::no_destroy]] std::unordered_map<UInt128, RegexpJITTokenMatcher, UInt128Hash> token_matchers;
-    constexpr size_t MAX_TOKEN_MATCHERS = 1000;
-
     /// Members of a set listed individually are only used when the set (or its complement) is small.
     constexpr size_t SIMD_MEMBERS_MAX = 8;
     /// A quantifier with at most this many repetitions scans few bytes anyway, see `emitKnownRunEnd`.
@@ -94,10 +95,6 @@ void resetRegexpJITInstance()
     {
         std::lock_guard lock(regexp_seen_counter_mutex);
         regexp_seen_counter.clear();
-    }
-    {
-        std::lock_guard lock(token_matchers_mutex);
-        token_matchers.clear();
     }
 }
 
@@ -1479,6 +1476,20 @@ RegexpJITMatcher getRegexpJITMatcher(
     return result;
 }
 
+/// A tokenizer needs its matchers in a process without a compiled-expression cache too (tools, unit tests), where they
+/// are kept in a cache of their own, so that every tokenizer does not compile them again.
+static CompiledExpressionCache & getTokenMatcherCache()
+{
+    if (auto * cache = CompiledExpressionCacheFactory::instance().tryGetCache())
+        return *cache;
+
+    constexpr size_t max_size_in_bytes = 64 << 20;
+    constexpr size_t max_count = 1000;
+    [[clang::no_destroy]] static CompiledExpressionCache process_cache(
+        CurrentMetrics::CompiledExpressionCacheBytes, CurrentMetrics::CompiledExpressionCacheCount, max_size_in_bytes, max_count);
+    return process_cache;
+}
+
 RegexpJITTokenMatcher getRegexpJITTokenMatcher(const std::string & pattern, bool case_insensitive, bool latin1, const CharSet & separators)
 {
     ParseFlags flags;
@@ -1498,48 +1509,21 @@ RegexpJITTokenMatcher getRegexpJITTokenMatcher(const std::string & pattern, bool
         hash.update(word);
     const UInt128 key = hash.get128();
 
-    auto * compiled_expression_cache = CompiledExpressionCacheFactory::instance().tryGetCache();
-    if (!compiled_expression_cache)
-    {
-        std::lock_guard lock(token_matchers_mutex);
-        if (auto it = token_matchers.find(key); it != token_matchers.end())
-            return it->second;
-    }
-
-    std::shared_ptr<CompiledRegexpHolder> holder;
     bool compiled_here = false;
-
-    if (compiled_expression_cache)
+    auto [entry, _] = getTokenMatcherCache().getOrSet(key, [&]() -> std::shared_ptr<CompiledExpressionCacheEntry>
     {
-        auto [entry, _] = compiled_expression_cache->getOrSet(key, [&]() -> std::shared_ptr<CompiledExpressionCacheEntry>
-        {
-            auto compiled = compileMatcher(*program);
-            compiled_here = true;
-            return compiled;
-        });
-        holder = std::static_pointer_cast<CompiledRegexpHolder>(entry);
-    }
-    else
-    {
-        holder = compileMatcher(*program);
+        auto compiled = compileMatcher(*program);
         compiled_here = true;
-    }
+        return compiled;
+    });
 
     if (compiled_here)
         ProfileEvents::increment(ProfileEvents::CompileRegexpFunction);
 
+    auto holder = std::static_pointer_cast<CompiledRegexpHolder>(entry);
     RegexpJITTokenMatcher result;
     result.func = holder->token_func;
     result.keep_alive = std::move(holder);
-
-    if (!compiled_expression_cache)
-    {
-        std::lock_guard lock(token_matchers_mutex);
-        if (token_matchers.size() >= MAX_TOKEN_MATCHERS)
-            token_matchers.clear();
-        token_matchers.emplace(key, result);
-    }
-
     return result;
 }
 

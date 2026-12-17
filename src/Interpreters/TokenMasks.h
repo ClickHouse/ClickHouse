@@ -90,10 +90,10 @@ public:
         const char * const data;
         const size_t length;
 
-        /// For each pattern, the position before which it is known not to match: a failed match can show that every
-        /// later start up to some position fails the same way, as for the starts within the segments of a would-be path.
+        /// For each pattern, the offset before which it is known not to match: a failed match can show that every
+        /// later start up to some offset fails the same way, as for the starts within the segments of a would-be path.
         /// Skipping them keeps a scan linear.
-        const char * no_match_until[MAX_PATTERNS] = {};
+        size_t no_match_until[MAX_PATTERNS] = {};
 
         /// The chunk `[chunk_begin, chunk_end)` of the input for which `may_match` is computed.
         size_t chunk_begin = 0;
