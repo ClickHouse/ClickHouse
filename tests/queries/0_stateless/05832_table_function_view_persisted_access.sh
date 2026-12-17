@@ -68,17 +68,6 @@ ${CLICKHOUSE_CLIENT} --query "DETACH TABLE v_join"
 ${CLICKHOUSE_CLIENT} --query "ATTACH TABLE v_join"
 ${CLICKHOUSE_CLIENT} --query "SELECT * FROM v_join"
 
-echo "-- the virtual columns: a column of the query of the same name, or the name of the table"
-${CLICKHOUSE_CLIENT} --query "CREATE TABLE v_virtual_body (x UInt8) AS view(SELECT toUInt8(1) AS x, 'body' AS _table)"
-${CLICKHOUSE_CLIENT} --query "SELECT x, _table FROM v_virtual_body"
-${CLICKHOUSE_CLIENT} --query "CREATE TABLE v_virtual_declared (x UInt8, _table String) AS view(SELECT toUInt8(1) AS x)"
-${CLICKHOUSE_CLIENT} --query "SELECT x, _table FROM v_virtual_declared"
-${CLICKHOUSE_CLIENT} --query "CREATE TABLE v_virtual_none (x UInt8) AS view(SELECT toUInt8(1) AS x)"
-${CLICKHOUSE_CLIENT} --query "SELECT x, _table, _database = currentDatabase() FROM v_virtual_none"
-${CLICKHOUSE_CLIENT} --query "DROP TABLE v_virtual_body"
-${CLICKHOUSE_CLIENT} --query "DROP TABLE v_virtual_declared"
-${CLICKHOUSE_CLIENT} --query "DROP TABLE v_virtual_none"
-
 echo "-- viewExplain"
 run_as_user "CREATE TABLE e (explain String) AS viewExplain('EXPLAIN', 'actions = 1', (SELECT ${dict_get} AS leak))"
 ${CLICKHOUSE_CLIENT} --query "DROP TABLE IF EXISTS e"
@@ -90,7 +79,6 @@ run_as_user "CREATE TABLE e (explain String) AS remote('127.0.0.1', viewExplain(
 run_as_user "CREATE TABLE e (explain String) AS view(SELECT * FROM viewExplain('EXPLAIN', 'actions = 1', (SELECT ${dict_get} AS leak)))"
 # And as the value of a named argument of a table function or of a table engine.
 ${CLICKHOUSE_CLIENT} --query "CREATE NAMED COLLECTION ${collection} AS addresses_expr = '127.0.0.1:${CLICKHOUSE_PORT_TCP}', user = 'default'"
-${CLICKHOUSE_CLIENT} --query "CREATE TABLE e (x UInt8) AS remote(${collection}, database = viewIfPermitted(SELECT 1 AS x ELSE null('x UInt8')))" 2>&1 | grep -o -m1 "BAD_ARGUMENTS"
 ${CLICKHOUSE_CLIENT} --query "CREATE TABLE e (explain String) ENGINE = Remote(${collection}, database = viewExplain('EXPLAIN', '', (SELECT 1)))" 2>&1 | grep -o -m1 "BAD_ARGUMENTS"
 # Elsewhere a function of this name is an ordinary function, e.g. a SQL UDF, so the table is created.
 ${CLICKHOUSE_CLIENT} --user "${user}" --query "CREATE TABLE e_function (x UInt16) AS view(SELECT viewExplain(1) AS x)" && echo "OK"

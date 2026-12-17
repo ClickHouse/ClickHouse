@@ -25,7 +25,7 @@ namespace ErrorCodes
     extern const int TOO_MANY_ROWS;
 }
 
-static PaddedSpan<const UInt64> getColumnUInt64Data(const Block & block, const String & column_name)
+static const PaddedPODArray<UInt64> & getColumnUInt64Data(const Block & block, const String & column_name)
 {
     return assert_cast<const ColumnUInt64 &>(*block.getByName(column_name).column).getData();
 }

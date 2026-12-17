@@ -30,7 +30,8 @@ function search_loop()
     local end=$((SECONDS + DURATION))
     while [ $SECONDS -lt $end ]; do
         # The row with id=3000 has distance 0. Every search must return it (though it's actually probabilistic).
-        $CLICKHOUSE_CLIENT --use_query_cache 0 --query_plan_try_use_vector_search 1 \
+        # On 26.3 the search without rescoring is wrong for parts with several index granules (#105591 is not backported).
+        $CLICKHOUSE_CLIENT --use_query_cache 0 --query_plan_try_use_vector_search 1 --vector_search_with_rescoring 1 \
                            --query "SELECT id FROM tab ORDER BY L2Distance(vec, [3000., 0]) LIMIT 1"
     done
 }
