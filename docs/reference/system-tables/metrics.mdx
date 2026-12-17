@@ -2336,15 +2336,15 @@ Number of connections to TCP server (clients with native interface), also includ
 
 ### TCPServerThreads {#tcpserverthreads}
 
-Number of threads in the thread pool that serves the connections of the TCP-based listeners: native, HTTP, MySQL, PostgreSQL, interserver, Keeper and the other servers built on `TCPServer`.
+Number of threads in the thread pool that serves the connections of the TCP-based listeners: native, HTTP, MySQL, PostgreSQL, interserver, Keeper and the other servers built on `TCPServer`, and the calls of the gRPC server.
 
 ### TCPServerThreadsActive {#tcpserverthreadsactive}
 
-Number of threads in the thread pool of the TCP-based listeners serving a connection.
+Number of threads in the thread pool of the TCP-based listeners serving a connection or a gRPC call.
 
 ### TCPServerThreadsScheduled {#tcpserverthreadsscheduled}
 
-Number of queued or active jobs in the thread pool of the TCP-based listeners. A job serves one connection, or ends at once if its listener stopped before it started.
+Number of queued or active jobs in the thread pool of the TCP-based listeners. A job serves one connection or one gRPC call, or ends at once if its listener stopped before it started.
 
 ### TemporaryFilesForAggregation {#temporaryfilesforaggregation}
 
