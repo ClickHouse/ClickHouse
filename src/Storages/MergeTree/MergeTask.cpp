@@ -3007,7 +3007,8 @@ bool MergeTask::MergeProjectionsStage::prepareProjections() const
         auto projection_future_part = std::make_shared<FutureMergedMutatedPart>();
         /// The merged projection part inherits the codec of its parent part, see `prepare`.
         projection_future_part->assign(
-            std::move(projection_parts), /*patch_parts_=*/ {}, projection, global_ctx->new_data_part->default_codec);
+            std::move(projection_parts), /*patch_parts_=*/ {}, projection, global_ctx->new_data_part->default_codec,
+            global_ctx->new_data_part->info.level);
         projection_future_part->name = projection->name;
         projection_future_part->path = global_ctx->future_part->path + "/" + projection->name + ".proj/";
         projection_future_part->part_info = MergeListElement::FAKE_RESULT_PART_FOR_PROJECTION;

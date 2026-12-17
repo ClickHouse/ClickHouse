@@ -85,7 +85,8 @@ bool MergeProjectionPartsTask::executeStep()
         /// the codec independently from the settings, the `<compression>` config and `RECOMPRESS` TTLs, which are all
         /// accounted for by `MergeTreeData::canUseParquetPartFormat` when no codec is inherited.
         const CompressionCodecPtr inherited_codec = new_data_part->default_codec_is_approximate ? nullptr : new_data_part->default_codec;
-        projection_future_part->assign(std::move(const_selected_parts), /*patch_parts_=*/ {}, &projection, inherited_codec);
+        projection_future_part->assign(
+            std::move(const_selected_parts), /*patch_parts_=*/ {}, &projection, inherited_codec, new_data_part->info.level);
         projection_future_part->name = fmt::format("{}_{}", projection.name, ++block_num);
         projection_future_part->part_info = {"all", 0, 0, 0};
 

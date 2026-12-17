@@ -13,8 +13,12 @@ namespace ErrorCodes
 MergeTreeDataPartFormat FutureMergedMutatedPart::chooseFormatOfMergedPart(
     const MergeTreeData::DataPartsVector & parts_,
     ProjectionDescriptionRawPtr projection,
-    const CompressionCodecPtr & inherited_codec)
+    const CompressionCodecPtr & inherited_codec,
+    std::optional<UInt32> parent_part_level)
 {
+    if (projection && !parent_part_level)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "The level of the parent part is required to choose the format of a merged projection part");
+
     size_t sum_rows = 0;
     size_t sum_bytes_uncompressed = 0;
     MergeTreeDataPartType future_part_type;
@@ -30,7 +34,10 @@ MergeTreeDataPartFormat FutureMergedMutatedPart::chooseFormatOfMergedPart(
         max_level = std::max(max_level, part->info.level);
     }
 
-    auto chosen_format = parts_.front()->storage.choosePartFormat(sum_bytes_uncompressed, sum_rows, max_level + 1, projection, inherited_codec);
+    /// Projection parts are always of level zero (`MergeListElement::FAKE_RESULT_PART_FOR_PROJECTION`), so the level
+    /// of a merged projection part is the level of its parent part.
+    const UInt32 result_level = projection ? *parent_part_level : max_level + 1;
+    auto chosen_format = parts_.front()->storage.choosePartFormat(sum_bytes_uncompressed, sum_rows, result_level, projection, inherited_codec);
     if (chosen_format.part_type == MergeTreeDataPartType::Parquet)
         future_part_type = chosen_format.part_type;
     else
@@ -46,12 +53,13 @@ void FutureMergedMutatedPart::assign(
     MergeTreeData::DataPartsVector parts_,
     MergeTreeData::DataPartsVector patch_parts_,
     ProjectionDescriptionRawPtr projection,
-    const CompressionCodecPtr & inherited_codec)
+    const CompressionCodecPtr & inherited_codec,
+    std::optional<UInt32> parent_part_level)
 {
     if (parts_.empty())
         return;
 
-    auto future_part_format = chooseFormatOfMergedPart(parts_, projection, inherited_codec);
+    auto future_part_format = chooseFormatOfMergedPart(parts_, projection, inherited_codec, parent_part_level);
     assign(std::move(parts_), std::move(patch_parts_), future_part_format);
 }
 

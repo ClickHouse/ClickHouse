@@ -33,18 +33,24 @@ struct FutureMergedMutatedPart
 
     /// `inherited_codec` is the codec that the result is written with if it does not come from the current settings
     /// of the table, see `MergeTreeData::choosePartFormat`.
+    /// `parent_part_level` is the level of the parent part of the result and is required when `projection` is set:
+    /// projection parts are always of level zero, so the level of the result (used by `min_level_for_parquet_part`)
+    /// is the level of the parent part, as when a projection is materialized, see `MergeTreeDataWriter::writeProjectionPart`.
     void assign(
         MergeTreeData::DataPartsVector parts_,
         MergeTreeData::DataPartsVector patch_parts_,
         ProjectionDescriptionRawPtr projection,
-        const CompressionCodecPtr & inherited_codec = nullptr);
+        const CompressionCodecPtr & inherited_codec = nullptr,
+        std::optional<UInt32> parent_part_level = {});
     void assign(MergeTreeData::DataPartsVector parts_, MergeTreeData::DataPartsVector patch_parts_, MergeTreeDataPartFormat future_part_format);
 
-    /// The format of the result of a merge of `parts_`, which must not be empty. `projection` and `inherited_codec` are as in `assign`.
+    /// The format of the result of a merge of `parts_`, which must not be empty.
+    /// `projection`, `inherited_codec` and `parent_part_level` are as in `assign`.
     [[nodiscard]] static MergeTreeDataPartFormat chooseFormatOfMergedPart(
         const MergeTreeData::DataPartsVector & parts_,
         ProjectionDescriptionRawPtr projection,
-        const CompressionCodecPtr & inherited_codec = nullptr);
+        const CompressionCodecPtr & inherited_codec = nullptr,
+        std::optional<UInt32> parent_part_level = {});
 
     /// Raise the mutation version of the result part above what `assign` derived from the sources.
     /// Used to record mutations that the operation materializes by itself, so that they are not
