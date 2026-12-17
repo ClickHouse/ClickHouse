@@ -1343,7 +1343,8 @@ TEST(IOTestAwsS3Client, AssumeRoleWithSessionPolicy)
     const std::string policy
         = R"({"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:GetObject","Resource":"arn:aws:s3:::bucket/table/*"}]})";
 
-    auto outcome = client->assumeRole(DB::S3::AssumeRoleRequest(role_arn, role_session_name, "", policy));
+    auto outcome = client->assumeRole(
+        DB::S3::AssumeRoleRequest(role_arn, role_session_name, /*external_id*/ "", policy, /*web_identity_token*/ std::nullopt));
     ASSERT_TRUE(outcome.has_value()) << outcome.error().message;
 
     ASSERT_TRUE(sts_http.hasLastRequest());

@@ -3,6 +3,7 @@
 #include "config.h"
 #include <base/types.h>
 #include <IO/S3/getAvailabilityZone.h>
+#include <optional>
 
 #if USE_AWS_S3
 
@@ -145,6 +146,22 @@ private:
     LoggerPtr logger;
     Silk::FiberMutex get_aws_credentials_mutex;
 };
+
+struct ResolvedWebIdentitySettings
+{
+    /// `AWS_ROLE_ARN`
+    String role_arn;
+    /// `AWS_WEB_IDENTITY_TOKEN_FILE`
+    String token_file;
+    /// `AWS_ROLE_SESSION_NAME`
+    String session_name;
+    /// `AWS_DEFAULT_REGION`
+    String tmp_region;
+};
+
+/// Web identity of the server, from the environment. A value that is not there comes from the AWS profile.
+/// A `role_arn_` that is not empty replaces `AWS_ROLE_ARN`.
+ResolvedWebIdentitySettings resolveWebIdentitySettingsFromEnvironmentAndProfile(std::string_view role_arn_);
 
 /// Assumes a role with a web identity token, which is in a file that the platform keeps up to date:
 /// this is how a pod of Kubernetes gets the role of its service account (IRSA).
@@ -313,6 +330,10 @@ struct CredentialsConfiguration
     /// rather than aborting startup); never for user-issued queries, which must still be rejected.
     bool anonymous_fallback_for_server_credentials = false;
 
+    /// Web identity of the server is `AWS_ROLE_ARN` and `AWS_WEB_IDENTITY_TOKEN_FILE`.
+    /// All other credential sources are ignored. Overrides `forbid_implicit_credentials`.
+    bool use_server_web_identity = false;
+
     /// The region of the S3 client: its `region` setting, or the region from its endpoint. Only `ClientFactory::create`
     /// sets it. If neither `AWS_DEFAULT_REGION` nor the AWS profile sets a region, the web identity credentials
     /// provider calls STS in this region instead of `us-east-1`.
@@ -389,10 +410,16 @@ private:
     AWS::CredentialsProviderPtr cached_provider;
 };
 
+/// STS `AssumeRole` or `AssumeRoleWithWebIdentity`.
 class AssumeRoleRequest
 {
 public:
-    AssumeRoleRequest(String role_arn_, String role_session_name_, String external_id_, String policy_);
+    AssumeRoleRequest(String role_arn_, String role_session_name_, String external_id_, String policy_, std::optional<String> web_identity_token_);
+
+    [[nodiscard]] const char * getServiceRequestName() const { return usesWebIdentity() ? "AssumeRoleWithWebIdentity" : "AssumeRole"; }
+
+    /// The token authenticates the request, so the request is sent unsigned.
+    [[nodiscard]] bool usesWebIdentity() const { return web_identity_token.has_value(); }
 
     /// The parameters go into a form-encoded POST body. A session policy is too long for a URL.
     [[nodiscard]] String serializePayload() const;
@@ -402,13 +429,14 @@ private:
     String role_session_name;
     String external_id;
     String policy;
+    std::optional<String> web_identity_token;
 };
 
 class AssumeRoleResult
 {
 public:
-    /// Parses the XML document of a response.
-    explicit AssumeRoleResult(const String & response_body);
+    /// Parses the XML document of a response. `result_node_name` is the request name plus `Result`.
+    AssumeRoleResult(const String & response_body, const String & result_node_name);
 
     [[nodiscard]] const String & getAccessKeyID() const { return credentials.access_key_id; }
 
@@ -448,7 +476,10 @@ public:
 
 private:
     String endpoint;
+    /// Signs `AssumeRole` with the credentials of the caller.
     std::unique_ptr<AWS::ServiceClient> client;
+    /// Sends `AssumeRoleWithWebIdentity` unsigned: the token authenticates it.
+    std::unique_ptr<AWS::ServiceClient> unsigned_client;
 };
 
 class AwsAuthSTSAssumeRoleCredentialsProvider : public AWS::ICredentialsProvider

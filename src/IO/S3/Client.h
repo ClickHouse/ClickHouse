@@ -235,6 +235,8 @@ public:
 
     const PocoHTTPClientConfiguration & getClientConfiguration() const { return client_configuration; }
 
+    AWS::CredentialsProviderPtr getCredentialsProvider() const { return credentials_provider; }
+
     /// For testing purposes only
     ClientCache * getRawCache() const { return cache.get(); }
 
