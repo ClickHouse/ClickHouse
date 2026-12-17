@@ -65,11 +65,8 @@ class EC2Instance:
         host_id: str = ""
         host_resource_group_name: str = ""
 
-        # Instance metadata (IMDS) options, passed through verbatim to
-        # RunInstances and also enforced on already-running instances via
-        # ModifyInstanceMetadataOptions. Keys are the EC2 API names, e.g.
-        # {"HttpTokens": "required", "HttpEndpoint": "enabled",
-        #  "InstanceMetadataTags": "enabled"} to expose instance tags through IMDS.
+        # IMDS options (EC2 MetadataOptions keys), applied to new instances via
+        # RunInstances and enforced on existing ones via ModifyInstanceMetadataOptions.
         metadata_options: Dict[str, Any] = field(default_factory=dict)
 
         # Desired behavior
@@ -295,11 +292,8 @@ class EC2Instance:
                         f"EC2Instance '{self.name}': ensured {len(merged_tags)} tag(s) on {len(instance_ids)} existing instance(s)"
                     )
 
-                    # Enforce metadata options on already-running instances:
-                    # RunInstances below only covers new instances, so without
-                    # this a change such as enabling InstanceMetadataTags would
-                    # never reach the existing fleet (e.g. the long-lived macOS
-                    # Dedicated Hosts).
+                    # RunInstances below only covers new instances, so enforce
+                    # metadata options on the existing (long-lived) fleet too.
                     if self.metadata_options:
                         for iid in instance_ids:
                             ec2.modify_instance_metadata_options(

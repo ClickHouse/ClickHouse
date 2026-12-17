@@ -20,11 +20,8 @@ from . import iam_scope
 # do allow writing SSM inventory/compliance/association status metadata and
 # reading SSM documents. For public/untrusted jobs, prefer a dedicated runner
 # pool with the minimum required role surface and no sensitive SSM documents.
-# Minimal permissions for the CloudWatch agent, replacing the AWS managed
-# CloudWatchAgentServerPolicy. That managed policy also allows ec2:DescribeTags
-# and ec2:DescribeVolumes on "*" (account-wide instance enumeration), which the
-# agent does not need: its config is logs-only and read from a local file (not
-# SSM), so it needs only log delivery plus PutMetricData.
+# Minimal CloudWatch-agent permissions: the agent config is logs-only (read from
+# a local file), so it needs only log delivery plus PutMetricData.
 _CLOUDWATCH_AGENT_STATEMENT = {
     "Sid": "CloudWatchAgentPublish",
     "Effect": "Allow",

@@ -378,14 +378,12 @@ class DedicatedRunnerPool:
                         praktika_resource_tag="runner",
                         runner_type=runner_type,
                         tags=dict(runtime_tags),
-                        # Expose instance tags (e.g. github:runner-type) through
-                        # IMDS so the runner can read them without
-                        # ec2:DescribeInstances/ec2:DescribeTags. Mirrors the
-                        # LaunchTemplate-based RunnerPool, which sets the same
-                        # option (see launch_template.py).
+                        # Expose instance tags through IMDS for runner-init.
+                        # Hop limit 1 keeps IMDS off the Tart job guests.
                         metadata_options={
-                            "HttpTokens": "required",
                             "HttpEndpoint": "enabled",
+                            "HttpTokens": "optional",
+                            "HttpPutResponseHopLimit": 1,
                             "InstanceMetadataTags": "enabled",
                         },
                     )
