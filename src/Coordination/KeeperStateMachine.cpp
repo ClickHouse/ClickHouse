@@ -2389,7 +2389,7 @@ struct LocalSnapshotLoader : private boost::noncopyable, public ISnapshotLoader
         }
 
         LOG_INFO(log_, "Opening snapshot file {} for chunked transfer", full_path);
-        fd = ::open(full_path.string().c_str(), O_RDONLY);
+        fd = ::open(full_path.string().c_str(), O_RDONLY | O_CLOEXEC);
         if (fd < 0)
         {
             LOG_WARNING(log_, "Error opening {}, error: {}, errno: {}", full_path, errnoToString(), errno);
