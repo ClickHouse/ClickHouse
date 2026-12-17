@@ -87,6 +87,7 @@ public:
     time_t getTimestamp() const override { return timestamp; }
     UUID getUUID() const override { return *uuid; }
     const String & getBackupId() const override { return backup_id; }
+    const String & getMetadataSHA256() const override { return metadata_sha256; }
     BackupPtr getBaseBackup() const override;
     size_t getNumFiles() const override;
     UInt64 getTotalSize() const override;
@@ -267,6 +268,7 @@ private:
 
     std::optional<UUID> uuid;
     String backup_id; /// Set from params on write, from the manifest on read; empty for legacy backups without the field.
+    String metadata_sha256; /// Set on read.
     time_t timestamp = 0;
     size_t num_files = 0;
     UInt64 total_size = 0;
