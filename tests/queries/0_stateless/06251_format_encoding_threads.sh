@@ -5,6 +5,8 @@
 # The output formats that encode in several threads take the threads from one runner of the query.
 # The number of threads does not grow with the number of files and stays within `max_threads`.
 # https://github.com/ClickHouse/ClickHouse/issues/140261
+# The insert from the issue fails only with thousands of files, which is too slow for the sanitizer builds.
+# The test checks its cause instead, the number of threads of a query.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -16,28 +18,22 @@ rm -rf "${DIR}"
 mkdir -p "${DIR}"
 trap 'rm -rf "${DIR}"' EXIT
 
-# Many files of one INSERT.
-${CLICKHOUSE_LOCAL} --max_threads 64 -q "
-    INSERT INTO FUNCTION file('${DIR}/many/{_partition_id}.vortex', Vortex) PARTITION BY number % 3000
-        SELECT number FROM numbers(300000);
-    SELECT count(), sum(number) FROM file('${DIR}/many/*.vortex', Vortex)"
-
 # With one thread nothing goes to a thread pool.
 for format in Parquet Vortex; do
     ${CLICKHOUSE_LOCAL} --max_threads 1 -q "
-        SELECT number, toString(number) FROM numbers(1000000) INTO OUTFILE '${DIR}/one_thread.${format}' FORMAT ${format};
+        SELECT number, toString(number) FROM numbers(100000) INTO OUTFILE '${DIR}/one_thread.${format}' FORMAT ${format};
         SELECT '${format}', sum(value) FROM system.events WHERE event = 'LocalThreadPoolJobs'"
 done
 
 # A query has at most `max_threads` threads of the pipeline, `max_threads` threads of the formats and the two threads that start it.
 for format in Parquet Vortex; do
     ${CLICKHOUSE_CLIENT} --query_id "${U}_${format}_many" -q "
-        INSERT INTO FUNCTION file('${U}/${format}/{_partition_id}', ${format}) PARTITION BY number % 100
-            SELECT number, toString(number) AS s FROM numbers(1000000)
+        INSERT INTO FUNCTION file('${U}/${format}/{_partition_id}', ${format}) PARTITION BY number % 30
+            SELECT number, toString(number) AS s FROM numbers(100000)
             SETTINGS max_threads = 4, max_insert_threads = 1"
     ${CLICKHOUSE_CLIENT} --query_id "${U}_${format}_one" -q "
         INSERT INTO FUNCTION file('${U}/${format}.one', ${format})
-            SELECT number, toString(number) AS s FROM numbers(3000000)
+            SELECT number, toString(number) AS s FROM numbers(300000)
             SETTINGS max_threads = 4, max_insert_threads = 1"
 done
 
@@ -46,7 +42,7 @@ ${CLICKHOUSE_CLIENT} -q "
     CREATE TABLE iceberg (p Int32, x Int64, s String) ENGINE = IcebergLocal('${DIR}/iceberg/', 'Parquet') PARTITION BY p
         SETTINGS output_format_parquet_row_group_size = 1000"
 ${CLICKHOUSE_CLIENT} --query_id "${U}_Iceberg_many" -q "
-    INSERT INTO iceberg SELECT toInt32(number % 32), toInt64(number), toString(number) FROM numbers(1000000)
+    INSERT INTO iceberg SELECT toInt32(number % 32), toInt64(number), toString(number) FROM numbers(300000)
         SETTINGS allow_insert_into_iceberg = 1, max_threads = 4, max_insert_threads = 1"
 
 ${CLICKHOUSE_CLIENT} -q "
