@@ -2,6 +2,8 @@
 
 #include <Core/Defines.h>
 #include <base/types.h>
+#include <base/sanitizer_defs.h>
+#include <base/arithmeticOverflow.h>
 #include <Common/Exception.h>
 
 #include <IO/ReadBuffer.h>
@@ -12,6 +14,7 @@
 
 #include <Common/CacheLine.h>
 #include <Common/HashTable/HashTableAllocator.h>
+#include <Common/HashTable/HashTableGrowthBudget.h>
 #include <Common/HashTable/HashTableKeyHolder.h>
 #include <Common/HashTable/Prefetching.h>
 
@@ -168,17 +171,17 @@ struct HashTableCell
     HashTableCell(const Key & key_, const State &) : key(key_) {}
 
     /// Get the key (externally).
-    const Key & getKey() const { return key; }
-    VoidMapped getMapped() const { return {}; }
-    const value_type & getValue() const { return key; }
+    [[nodiscard]] const Key & getKey() const { return key; }
+    [[nodiscard]] VoidMapped getMapped() const { return {}; }
+    [[nodiscard]] const value_type & getValue() const { return key; }
 
     /// Get the key (internally).
     static const Key & getKey(const value_type & value) { return value; }  /// NOLINT(bugprone-return-const-ref-from-parameter)
 
     /// Are the keys at the cells equal?
-    bool ALWAYS_INLINE keyEquals(const Key & key_) const { return bitEquals(key, key_); }
-    bool ALWAYS_INLINE keyEquals(const Key & key_, size_t /*hash_*/) const { return bitEquals(key, key_); }
-    bool ALWAYS_INLINE keyEquals(const Key & key_, size_t /*hash_*/, const State & /*state*/) const { return bitEquals(key, key_); }
+    [[nodiscard]] bool ALWAYS_INLINE keyEquals(const Key & key_) const { return bitEquals(key, key_); }
+    [[nodiscard]] bool ALWAYS_INLINE keyEquals(const Key & key_, size_t /*hash_*/) const { return bitEquals(key, key_); }
+    [[nodiscard]] bool ALWAYS_INLINE keyEquals(const Key & key_, size_t /*hash_*/, const State & /*state*/) const { return bitEquals(key, key_); }
 
     /// If the cell can remember the value of the hash function, then remember it.
     void setHash(size_t /*hash_value*/) {}
@@ -186,12 +189,12 @@ struct HashTableCell
     /// If the cell can store the hash value in itself, then return the stored value.
     /// It must be at least once calculated before.
     /// If storing the hash value is not provided, then just compute the hash.
-    size_t getHash(const Hash & hash) const { return hash(key); }
+    [[nodiscard]] size_t getHash(const Hash & hash) const { return hash(key); }
 
     /// Whether the key is zero. In the main buffer, cells with a zero key are considered empty.
     /// If zero keys can be inserted into the table, then the cell for the zero key is stored separately, not in the main buffer.
     /// Zero keys must be such that the zeroed-down piece of memory is a zero key.
-    bool isZero(const State & state) const { return isZero(key, state); }
+    [[nodiscard]] bool isZero(const State & state) const { return isZero(key, state); }
     static bool isZero(const Key & key, const State & /*state*/) { return ZeroTraits::check(key); }
 
     /// Set the key value to zero.
@@ -230,19 +233,19 @@ struct HashTableGrower
     static constexpr size_t max_size_degree = 23;
 
     /// The size of the hash table in the cells.
-    size_t bufSize() const               { return 1ULL << size_degree; }
+    [[nodiscard]] size_t bufSize() const               { return 1ULL << size_degree; }
 
-    size_t maxFill() const               { return 1ULL << (size_degree - 1); }
-    size_t mask() const                  { return bufSize() - 1; }
+    [[nodiscard]] size_t maxFill() const               { return 1ULL << (size_degree - 1); }
+    [[nodiscard]] size_t mask() const                  { return bufSize() - 1; }
 
     /// From the hash value, get the cell number in the hash table.
-    size_t place(size_t x) const         { return x & mask(); }
+    [[nodiscard]] size_t place(size_t x) const         { return x & mask(); }
 
     /// The next cell in the collision resolution chain.
-    size_t next(size_t pos) const        { ++pos; return pos & mask(); }
+    [[nodiscard]] size_t next(size_t pos) const        { ++pos; return pos & mask(); }
 
     /// Whether the hash table is sufficiently full. You need to increase the size of the hash table, or remove something unnecessary from it.
-    bool overflow(size_t elems) const    { return elems > maxFill(); }
+    [[nodiscard]] bool overflow(size_t elems) const    { return elems > maxFill(); }
 
     /// Increase the size of the hash table.
     void increaseSize()
@@ -283,7 +286,7 @@ class alignas(DB::CH_CACHE_LINE_SIZE) HashTableGrowerWithPrecalculation
     static constexpr size_t max_size_degree = 23;
 
 public:
-    UInt8 sizeDegree() const { return size_degree; }
+    [[nodiscard]] UInt8 sizeDegree() const { return size_degree; }
 
     void increaseSizeDegree(UInt8 delta)
     {
@@ -298,16 +301,16 @@ public:
     static constexpr auto performs_linear_probing_with_single_step = true;
 
     /// The size of the hash table in the cells.
-    size_t bufSize() const { return 1ULL << size_degree; }
+    [[nodiscard]] size_t bufSize() const { return 1ULL << size_degree; }
 
     /// From the hash value, get the cell number in the hash table.
-    size_t place(size_t x) const { return x & precalculated_mask; }
+    [[nodiscard]] size_t place(size_t x) const { return x & precalculated_mask; }
 
     /// The next cell in the collision resolution chain.
-    size_t next(size_t pos) const { return (pos + 1) & precalculated_mask; }
+    [[nodiscard]] size_t next(size_t pos) const { return (pos + 1) & precalculated_mask; }
 
     /// Whether the hash table is sufficiently full. You need to increase the size of the hash table, or remove something unnecessary from it.
-    bool overflow(size_t elems) const { return elems > precalculated_max_fill; }
+    [[nodiscard]] bool overflow(size_t elems) const { return elems > precalculated_max_fill; }
 
     /// Increase the size of the hash table.
     void increaseSize() { increaseSizeDegree(size_degree >= max_size_degree ? 1 : 2); }
@@ -337,10 +340,14 @@ static_assert(sizeof(HashTableGrowerWithPrecalculation<>) == DB::CH_CACHE_LINE_S
   *
   * For large hash tables, random memory access is the main bottleneck, not the computations.
   * When the buffer reaches 2^robin_hood_size_degree cells, the grower switches the hash table to the Robin Hood mode
-  * (unless it is disabled with `setRobinHoodAllowed`):
+  * (with `RobinHoodMode::Always`):
   * the max load factor is increased from 0.5 to robin_hood_max_load_factor_percent / 100 (the hash table becomes up to two times smaller),
   * and the elements inside collision resolution chains are ordered by their optimal positions,
   * so a lookup of a missing key can stop early instead of walking to the end of the chain.
+  *
+  * With `RobinHoodMode::OnMemoryPressure` the hash table stays out of the Robin Hood mode until a `HashTableGrowthBudget`
+  * says that the next growth would cost too much memory. Then it switches in place, at any size where the Robin Hood mode
+  * holds more elements. `halveInRobinHoodMode` also moves it into the Robin Hood mode.
   *
   * The memory layout is the same in both modes, and switching happens in place, without growing the buffer.
   * Hash tables check the mode only if the grower has the `isRobinHood` method (see `GrowerWithRobinHood`),
@@ -358,36 +365,68 @@ class alignas(DB::CH_CACHE_LINE_SIZE) HashTableGrowerWithPrecalculationAndRobinH
 
     UInt8 size_degree = initial_size_degree;
     bool robin_hood = false;
-    bool robin_hood_allowed = true;
+    RobinHoodMode robin_hood_mode = RobinHoodMode::Always;
     size_t precalculated_mask = (1ULL << initial_size_degree) - 1;
     size_t precalculated_max_fill = 1ULL << (initial_size_degree - 1);
+    HashTableGrowthBudget * budget = nullptr;
+
+    /// An insert takes a cell before `resize`, and undoing it when `resize` throws needs an empty cell. So in the Robin Hood mode
+    /// the hash table holds at most all cells but two, and an insert that overflows it leaves a cell empty.
+    static constexpr size_t maxFill(UInt8 size_degree_, bool robin_hood_)
+    {
+        const size_t cells = 1ULL << size_degree_;
+        if (!robin_hood_)
+            return cells / 2;
+        return std::min(
+            cells - 2, cells / 100 * robin_hood_max_load_factor_percent + cells % 100 * robin_hood_max_load_factor_percent / 100);
+    }
 
     void setSizeDegree(UInt8 size_degree_, bool robin_hood_)
     {
         size_degree = size_degree_;
         robin_hood = robin_hood_;
         precalculated_mask = (1ULL << size_degree) - 1;
-        precalculated_max_fill = robin_hood
-            ? (1ULL << size_degree) / 100 * robin_hood_max_load_factor_percent
-                + (1ULL << size_degree) % 100 * robin_hood_max_load_factor_percent / 100
-            : 1ULL << (size_degree - 1);
+        precalculated_max_fill = maxFill(size_degree, robin_hood);
+    }
+
+    /// The smallest size that holds `num_elems` elements in the Robin Hood mode.
+    static UInt8 sizeDegreeInRobinHoodMode(size_t num_elems)
+    {
+        UInt8 result = initial_size_degree;
+        while (maxFill(result, true) < num_elems)
+            ++result;
+        return result;
     }
 
 public:
-    UInt8 sizeDegree() const { return size_degree; }
-    bool isRobinHood() const { return robin_hood; }
+    [[nodiscard]] UInt8 sizeDegree() const { return size_degree; }
+    [[nodiscard]] bool isRobinHood() const { return robin_hood; }
 
-    /// Whether the hash table may switch to the Robin Hood mode. Can be disabled only before the switch.
-    void setRobinHoodAllowed(bool allowed)
+    /// The mode `OnMemoryPressure` needs a `budget`, which must outlive every growth of the hash table.
+    void setRobinHoodMode(RobinHoodMode mode, HashTableGrowthBudget * budget_)
     {
-        chassert(allowed || !robin_hood);
-        robin_hood_allowed = allowed;
+        chassert(mode != RobinHoodMode::OnMemoryPressure || budget_);
+        robin_hood_mode = mode;
+        budget = budget_;
+    }
+
+    /// Makes the grower describe half the cells in the Robin Hood mode. Returns false and changes nothing outside the mode
+    /// `OnMemoryPressure`, in the Robin Hood mode, at the initial size, or if `num_elems` do not fit half the cells.
+    bool halveInRobinHoodMode(size_t num_elems)
+    {
+        if (robin_hood_mode != RobinHoodMode::OnMemoryPressure || robin_hood || size_degree <= initial_size_degree)
+            return false;
+        const UInt8 half_size_degree = static_cast<UInt8>(size_degree - 1);
+        if (num_elems > maxFill(half_size_degree, true))
+            return false;
+        setSizeDegree(half_size_degree, true);
+        return true;
     }
 
     void increaseSizeDegree(UInt8 delta)
     {
         UInt8 new_size_degree = size_degree + delta;
-        setSizeDegree(new_size_degree, robin_hood || (robin_hood_allowed && new_size_degree > robin_hood_size_degree));
+        setSizeDegree(new_size_degree, robin_hood || (robin_hood_mode == RobinHoodMode::Always && new_size_degree > robin_hood_size_degree));
     }
 
     static constexpr auto initial_count = 1ULL << initial_size_degree;
@@ -396,50 +435,72 @@ public:
     static constexpr auto performs_linear_probing_with_single_step = true;
 
     /// The size of the hash table in the cells.
-    size_t bufSize() const { return 1ULL << size_degree; }
+    [[nodiscard]] size_t bufSize() const { return 1ULL << size_degree; }
 
     /// From the hash value, get the cell number in the hash table.
-    size_t place(size_t x) const { return x & precalculated_mask; }
+    [[nodiscard]] size_t place(size_t x) const { return x & precalculated_mask; }
 
     /// The next cell in the collision resolution chain.
-    size_t next(size_t pos) const { return (pos + 1) & precalculated_mask; }
+    [[nodiscard]] size_t next(size_t pos) const { return (pos + 1) & precalculated_mask; }
 
     /// Whether the hash table is sufficiently full. You need to increase the size of the hash table, or remove something unnecessary from it.
-    bool overflow(size_t elems) const { return elems > precalculated_max_fill; }
+    [[nodiscard]] bool overflow(size_t elems) const { return elems > precalculated_max_fill; }
 
     /// Increase the size of the hash table, or switch it to the Robin Hood mode without changing the size.
+    /// In the mode `OnMemoryPressure` it asks the budget, which records the answer, so call it only when the hash table grows.
     void increaseSize()
     {
-        if (robin_hood_allowed && !robin_hood && size_degree >= robin_hood_size_degree)
+        const UInt8 step = (robin_hood || size_degree >= max_size_degree_quadratic) ? 1 : 2;
+
+        bool in_place = false;
+        if (!robin_hood)
+        {
+            if (robin_hood_mode == RobinHoodMode::Always)
+                in_place = size_degree >= robin_hood_size_degree;
+            else if (robin_hood_mode == RobinHoodMode::OnMemoryPressure && maxFill(size_degree, true) > maxFill(size_degree, false))
+                in_place = budget->preferSmallerTable(bufSize() * ((1ULL << step) - 1), bufSize());
+        }
+
+        if (in_place)
             setSizeDegree(size_degree, true);
         else
-            increaseSizeDegree(robin_hood || size_degree >= max_size_degree_quadratic ? 1 : 2);
+            increaseSizeDegree(step);
     }
 
-    /// Set the buffer size by the number of elements in the hash table. Used when deserializing a hash table.
+    /// Set the buffer size by the number of elements in the hash table. Used when deserializing a hash table
+    /// and to size it up front. Like `increaseSize`, it may ask the budget.
     void set(size_t num_elems)
     {
-        size_t new_size_degree = initial_size_degree;
+        size_t plain_size_degree = initial_size_degree;
         if (num_elems > 1)
-            new_size_degree = std::max(new_size_degree, static_cast<size_t>(log2(num_elems - 1)) + 2);
+            plain_size_degree = std::max(plain_size_degree, static_cast<size_t>(log2(num_elems - 1)) + 2);
 
-        if (!robin_hood_allowed || new_size_degree <= robin_hood_size_degree)
+        bool robin_hood_size = false;
+        if (robin_hood_mode == RobinHoodMode::Always)
         {
-            setSizeDegree(static_cast<UInt8>(new_size_degree), false);
+            robin_hood_size = plain_size_degree > robin_hood_size_degree;
+        }
+        /// Lookups are slower in the Robin Hood mode, so it is taken only when it needs fewer cells.
+        else if (
+            robin_hood_mode == RobinHoodMode::OnMemoryPressure && (1ULL << plain_size_degree) > bufSize()
+            && sizeDegreeInRobinHoodMode(num_elems) < plain_size_degree)
+        {
+            robin_hood_size = budget->preferSmallerTable((1ULL << plain_size_degree) - bufSize(), bufSize());
+        }
+
+        if (!robin_hood_size)
+        {
+            setSizeDegree(static_cast<UInt8>(plain_size_degree), false);
             return;
         }
 
-        /// Take the smallest size that fits the elements with the higher load factor.
-        new_size_degree = robin_hood_size_degree;
-        setSizeDegree(static_cast<UInt8>(new_size_degree), true);
-        while (overflow(num_elems))
-            setSizeDegree(static_cast<UInt8>(++new_size_degree), true);
+        setSizeDegree(sizeDegreeInRobinHoodMode(num_elems), true);
     }
 
     void setBufSize(size_t buf_size_)
     {
         UInt8 new_size_degree = static_cast<UInt8>(log2(buf_size_ - 1) + 1);
-        setSizeDegree(new_size_degree, robin_hood_allowed && new_size_degree > robin_hood_size_degree);
+        setSizeDegree(new_size_degree, robin_hood_mode == RobinHoodMode::Always && new_size_degree > robin_hood_size_degree);
     }
 };
 
@@ -464,11 +525,11 @@ struct HashTableFixedGrower
 
     static constexpr auto performs_linear_probing_with_single_step = true;
 
-    size_t bufSize() const               { return 1ULL << key_bits; }
-    size_t place(size_t x) const         { return x; }
+    [[nodiscard]] size_t bufSize() const               { return 1ULL << key_bits; }
+    [[nodiscard]] size_t place(size_t x) const         { return x; }
     /// You could write UNREACHABLE(), but the compiler does not optimize everything, and it turns out less efficiently.
-    size_t next(size_t pos) const        { return pos + 1; }
-    bool overflow(size_t /*elems*/) const { return false; }
+    [[nodiscard]] size_t next(size_t pos) const        { return pos + 1; }
+    [[nodiscard]] bool overflow(size_t /*elems*/) const { return false; }
 
     void increaseSize() { UNREACHABLE(); }
     void set(size_t /*num_elems*/) {}
@@ -488,7 +549,7 @@ private:
     alignas(Cell) std::byte zero_value_storage[sizeof(Cell)];
 
 public:
-    bool hasZero() const { return has_zero; }
+    [[nodiscard]] bool hasZero() const { return has_zero; }
 
     void setHasZero()
     {
@@ -508,19 +569,19 @@ public:
     }
 
     Cell * zeroValue()             { return std::launder(reinterpret_cast<Cell*>(&zero_value_storage)); }
-    const Cell * zeroValue() const { return std::launder(reinterpret_cast<const Cell*>(&zero_value_storage)); }
+    [[nodiscard]] const Cell * zeroValue() const { return std::launder(reinterpret_cast<const Cell*>(&zero_value_storage)); }
 };
 
 template <typename Cell>
 struct ZeroValueStorage<false, Cell>
 {
-    bool hasZero() const { return false; }
+    [[nodiscard]] bool hasZero() const { return false; }
     void setHasZero() { throw DB::Exception(DB::ErrorCodes::LOGICAL_ERROR, "HashTable: logical error"); }
     void clearHasZero() {}
     void clearHasZeroFlag() {}
 
     Cell * zeroValue()             { return nullptr; }
-    const Cell * zeroValue() const { return nullptr; }
+    [[nodiscard]] const Cell * zeroValue() const { return nullptr; }
 };
 
 // The HashTable
@@ -565,7 +626,7 @@ protected:
 #endif
 
     /// Find a cell with the same key or an empty cell, starting from the specified position and further along the collision resolution chain.
-    size_t ALWAYS_INLINE findCell(const Key & x, size_t hash_value, size_t place_value) const
+    [[nodiscard]] size_t ALWAYS_INLINE findCell(const Key & x, size_t hash_value, size_t place_value) const
     {
         while (!buf[place_value].isZero(*this) && !buf[place_value].keyEquals(x, hash_value, *this))
         {
@@ -580,7 +641,7 @@ protected:
 
 
     /// Find an empty cell, starting with the specified position and further along the collision resolution chain.
-    size_t ALWAYS_INLINE findEmptyCell(size_t place_value) const
+    [[nodiscard]] size_t ALWAYS_INLINE findEmptyCell(size_t place_value) const
     {
         while (!buf[place_value].isZero(*this))
         {
@@ -594,7 +655,7 @@ protected:
     }
 
     /// Whether the hash table is in the Robin Hood mode, see `HashTableGrowerWithPrecalculationAndRobinHood`.
-    bool ALWAYS_INLINE isRobinHood() const
+    [[nodiscard]] bool ALWAYS_INLINE isRobinHood() const
     {
         if constexpr (GrowerWithRobinHood<Grower>)
             return grower.isRobinHood();
@@ -603,7 +664,8 @@ protected:
     }
 
     /// The distance of the element in the cell at place_value from its optimal position.
-    size_t ALWAYS_INLINE distanceFromOptimalPosition(const Cell & cell, size_t place_value) const
+    /// Positions are modulo the buffer size, so the subtraction wraps around for chains that cross the end of the buffer.
+    [[nodiscard]] size_t ALWAYS_INLINE NO_SANITIZE_UNSIGNED_OVERFLOW distanceFromOptimalPosition(const Cell & cell, size_t place_value) const
     {
         return grower.place(place_value - grower.place(cell.getHash(*this)));
     }
@@ -642,7 +704,7 @@ protected:
     }
 
     /// Same as `findCellRobinHood`, but for a key that is known to be absent.
-    size_t ALWAYS_INLINE findInsertionPlaceRobinHood(size_t place_value) const
+    [[nodiscard]] size_t ALWAYS_INLINE findInsertionPlaceRobinHood(size_t place_value) const
     {
         for (size_t distance = 0;; ++distance)
         {
@@ -654,7 +716,7 @@ protected:
     }
 
     /// Find the cell with the key (it must not be zero). Return nullptr if the key is not found.
-    Cell * ALWAYS_INLINE findNonZeroCell(const Key & x, size_t hash_value) const
+    [[nodiscard]] Cell * ALWAYS_INLINE findNonZeroCell(const Key & x, size_t hash_value) const
     {
         size_t place_value = grower.place(hash_value);
         if (isRobinHood())
@@ -690,8 +752,9 @@ protected:
     /** Reorder the elements in every collision resolution chain by their optimal positions, as required in the Robin Hood mode.
       * Used after the elements were placed by the ordinary linear probing: on resize, or when switching to the Robin Hood mode.
       * It is an insertion sort, which is fast for the chains that are already almost ordered.
+      * Positions are modulo the buffer size, so going back from position zero wraps around.
       */
-    void orderCollisionResolutionChains()
+    void NO_SANITIZE_UNSIGNED_OVERFLOW orderCollisionResolutionChains()
     {
         if (empty())
             return;
@@ -708,7 +771,7 @@ protected:
         /// compiler assumes that moving a cell can change them, and would reload them for every cell.
         Cell * const cells = buf;
         const Grower local_grower = grower;
-        auto distance_from_optimal = [&](size_t pos) { return local_grower.place(pos - local_grower.place(cells[pos].getHash(*this))); };
+        auto distance_from_optimal = [&](size_t pos) { return local_grower.place(common::subIgnoreOverflow(pos, local_grower.place(cells[pos].getHash(*this)))); };
 
         for (size_t i = 1; i < buf_size; ++i)
         {
@@ -1111,10 +1174,11 @@ protected:
         auto & operator* () const { return *ptr; }
         auto * operator->() const { return ptr; }
 
-        auto getPtr() const { return ptr; }
-        size_t getHash() const { return ptr->getHash(*container); }
+        [[nodiscard]] auto getPtr() const { return ptr; }
+        [[nodiscard]] size_t getHash() const { return ptr->getHash(*container); }
 
-        size_t getCollisionChainLength() const
+        /// Positions are modulo the buffer size, so the subtraction wraps around for chains that cross the end of the buffer.
+        [[nodiscard]] size_t NO_SANITIZE_UNSIGNED_OVERFLOW getCollisionChainLength() const
         {
             return container->grower.place((ptr - container->buf) - container->grower.place(getHash()));
         }
@@ -1148,7 +1212,7 @@ public:
     using LookupResult = Cell *;
     using ConstLookupResult = const Cell *;
 
-    size_t hash(const Key & x) const { return Hash::operator()(x); }
+    [[nodiscard]] size_t hash(const Key & x) const { return Hash::operator()(x); }
 
 
     HashTable()
@@ -1261,7 +1325,7 @@ public:
             return true;
         }
 
-        const value_type & get() const
+        [[nodiscard]] const value_type & get() const
         {
             if (!is_initialized || is_eof)
                 throw DB::Exception(DB::ErrorCodes::NO_AVAILABLE_DATA, "No available data");
@@ -1292,7 +1356,7 @@ public:
 
 
     template <bool prefetch = false>
-    auto begin() const
+    [[nodiscard]] auto begin() const
     {
         using ConstIterator = std::conditional_t<prefetch && CouldPrefetchKey<cell_type>, const_prefetching_iterator, const_iterator>;
         if (!buf)
@@ -1331,7 +1395,7 @@ public:
     }
 
     template <bool prefetch = false>
-    auto end() const
+    [[nodiscard]] auto end() const
     {
         using ConstIterator = std::conditional_t<prefetch && CouldPrefetchKey<cell_type>, const_prefetching_iterator, const_iterator>;
         /// Avoid UBSan warning about adding zero to nullptr. It is valid in C++20 (and earlier) but not valid in C.
@@ -1355,7 +1419,7 @@ public:
 protected:
     const_iterator iteratorTo(const Cell * ptr) const { return const_iterator(this, ptr); }
     iterator iteratorTo(Cell * ptr)                   { return iterator(this, ptr); }
-    const_iterator iteratorToZero() const             { return iteratorTo(this->zeroValue()); }
+    [[nodiscard]] const_iterator iteratorToZero() const             { return iteratorTo(this->zeroValue()); }
     iterator iteratorToZero()                         { return iteratorTo(this->zeroValue()); }
 
 
@@ -1505,10 +1569,10 @@ public:
     void ALWAYS_INLINE prefetchByHash(size_t hash_key) const
     {
         const auto place = grower.place(hash_key);
-        __builtin_prefetch(&buf[place]);
+        DB::prefetchAddress(&buf[place]);
     }
 
-    bool ALWAYS_INLINE isEmptyCell(size_t hash_key) const
+    [[nodiscard]] bool ALWAYS_INLINE isEmptyCell(size_t hash_key) const
     {
         const auto place = grower.place(hash_key);
         return buf[place].isZero(*this);
@@ -1636,7 +1700,7 @@ public:
         return findNonZeroCell(x, hash(x));
     }
 
-    ConstLookupResult ALWAYS_INLINE find(const Key & x) const
+    [[nodiscard]] ConstLookupResult ALWAYS_INLINE find(const Key & x) const
     {
         return const_cast<std::decay_t<decltype(*this)> *>(this)->find(x);
     }
@@ -1649,7 +1713,7 @@ public:
         return findNonZeroCell(x, hash_value);
     }
 
-    ConstLookupResult ALWAYS_INLINE find(const Key & x, size_t hash_value) const
+    [[nodiscard]] ConstLookupResult ALWAYS_INLINE find(const Key & x, size_t hash_value) const
     {
         return const_cast<std::decay_t<decltype(*this)> *>(this)->find(x, hash_value);
     }
@@ -1695,7 +1759,7 @@ public:
         return true;
     }
 
-    bool ALWAYS_INLINE has(const Key & x) const
+    [[nodiscard]] bool ALWAYS_INLINE has(const Key & x) const
     {
         if (Cell::isZero(x, *this))
             return this->hasZero();
@@ -1704,7 +1768,7 @@ public:
     }
 
 
-    bool ALWAYS_INLINE has(const Key & x, size_t hash_value) const
+    [[nodiscard]] bool ALWAYS_INLINE has(const Key & x, size_t hash_value) const
     {
         if (Cell::isZero(x, *this))
             return this->hasZero();
@@ -1712,7 +1776,7 @@ public:
         return findNonZeroCell(x, hash_value) != nullptr;
     }
 
-    bool ALWAYS_INLINE contains(const Key & x) const
+    [[nodiscard]] bool ALWAYS_INLINE contains(const Key & x) const
     {
         return has(x);
     }
@@ -1807,12 +1871,12 @@ public:
     }
 
 
-    size_t size() const
+    [[nodiscard]] size_t size() const
     {
         return m_size;
     }
 
-    bool empty() const
+    [[nodiscard]] bool empty() const
     {
         return 0 == m_size;
     }
@@ -1834,16 +1898,54 @@ public:
         free();
     }
 
-    size_t getBufferSizeInBytes() const
+    [[nodiscard]] size_t getBufferSizeInBytes() const
     {
         return grower.bufSize() * sizeof(Cell);
+    }
+
+    /// The bytes that `halveInRobinHoodMode` would free now, 0 if it would not change the hash table.
+    [[nodiscard]] size_t bytesFreedByHalving() const
+    requires GrowerWithRobinHood<Grower>
+    {
+        Grower half = grower;
+        return half.halveInRobinHoodMode(m_size) ? getBufferSizeInBytes() - half.bufSize() * sizeof(Cell) : 0;
+    }
+
+    /// Rebuilds the hash table in the Robin Hood mode in half the cells, if its elements fit there, and returns the bytes freed.
+    /// The new buffer is allocated before the old one is touched, so an exception leaves the hash table as it was.
+    size_t halveInRobinHoodMode()
+    requires GrowerWithRobinHood<Grower>
+    {
+        Grower half = grower;
+        if (!half.halveInRobinHoodMode(m_size))
+            return 0;
+
+        Cell * const old_buf = buf;
+        const size_t old_cells = grower.bufSize();
+        const size_t old_bytes = getBufferSizeInBytes();
+        Cell * const new_buf = reinterpret_cast<Cell *>(Allocator::alloc(allocCheckOverflow(half.bufSize())));
+        for (size_t i = 0; i < old_cells; ++i)
+        {
+            if (old_buf[i].isZero(*this))
+                continue;
+            size_t place_value = half.place(old_buf[i].getHash(*this));
+            while (!new_buf[place_value].isZero(*this))
+                place_value = half.next(place_value);
+            memcpy(static_cast<void *>(&new_buf[place_value]), static_cast<const void *>(&old_buf[i]), sizeof(Cell));
+        }
+
+        Allocator::free(old_buf, old_bytes);
+        buf = new_buf;
+        grower = half;
+        orderCollisionResolutionChains();
+        return old_bytes - getBufferSizeInBytes();
     }
 
     /// Estimates the additional memory charged while inserting this many new keys. Each resize charges
     /// its replacement before releasing the old buffer's accounting, even when allocation grows in place.
     /// Capacity gained by preceding resizes remains charged throughout subsequent resizes.
     /// Saturates at the maximum of `size_t` when the projected capacity or memory is not representable.
-    size_t estimateGrowthMemory(size_t additional_keys) const noexcept
+    [[nodiscard]] size_t estimateGrowthMemory(size_t additional_keys) const noexcept
     {
         auto projected_grower = grower;
         const size_t initial_bytes = getBufferSizeInBytes();
@@ -1874,7 +1976,7 @@ public:
         return peak_extra_bytes;
     }
 
-    size_t getBufferSizeInCells() const
+    [[nodiscard]] size_t getBufferSizeInCells() const
     {
         return grower.bufSize();
     }
@@ -1888,6 +1990,24 @@ public:
         if (ptr->isZero(*this))
             return 0;
         return ptr - buf + 1;
+    }
+
+    /// Calls `func(cell)` for each occupied cell whose `offsetInternal` is in `[begin, end)`, in iteration order.
+    template <typename Func>
+    void forEachCellInOffsetRange(size_t begin, size_t end, Func && func) const
+    {
+        if (!buf || begin >= end)
+            return;
+        if (begin == 0)
+        {
+            if (this->hasZero())
+                func(*this->zeroValue());
+            begin = 1;
+        }
+        end = std::min(end, grower.bufSize() + 1);
+        for (size_t offset = begin; offset < end; ++offset)
+            if (!buf[offset - 1].isZero(*this))
+                func(buf[offset - 1]);
     }
 
 #ifdef DBMS_HASH_MAP_COUNT_COLLISIONS

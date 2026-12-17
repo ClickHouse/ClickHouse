@@ -20,6 +20,7 @@
     <create_query>
         CREATE TABLE test_full_{ratio} (id UInt64, u8 UInt8, u64 UInt64, str String)
         ENGINE = MergeTree ORDER BY id
+        SETTINGS ratio_of_defaults_for_sparse_serialization = 1
     </create_query>
 
     <create_query>
@@ -50,6 +51,10 @@
     <query>SELECT id FROM test_{serialization}_{ratio} ORDER BY str DESC LIMIT 100 FORMAT Null</query>
     <query>SELECT id FROM test_{serialization}_{ratio} ORDER BY u8, u64 DESC LIMIT 100 FORMAT Null</query>
     <query>SELECT * FROM test_{serialization}_{ratio} ORDER BY u8, u64 DESC LIMIT 100 FORMAT Null</query>
+
+    <!-- With a larger limit the sorting keeps a threshold row and filters every next block by it (`PartialSortingTransform`). -->
+    <query>SELECT id FROM test_{serialization}_{ratio} ORDER BY str LIMIT 5000 FORMAT Null</query>
+    <query>SELECT id FROM test_{serialization}_{ratio} ORDER BY str DESC LIMIT 5000 FORMAT Null</query>
 
     <query>SELECT sum(u64) FROM test_{serialization}_{ratio} GROUP BY id % 11 FORMAT Null</query>
     <query>SELECT uniq(str) FROM test_{serialization}_{ratio} GROUP BY id % 11 FORMAT Null</query>

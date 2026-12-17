@@ -50,9 +50,9 @@ public:
         , use_variant_as_common_type(context_->getSettingsRef()[Setting::use_variant_as_common_type])
     {
     }
-    bool isVariadic() const override { return true; }
-    bool useDefaultImplementationForConstants() const override { return false; }
-    bool useDefaultImplementationForNulls() const override { return false; }
+    [[nodiscard]] bool isVariadic() const override { return true; }
+    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return false; }
+    [[nodiscard]] bool useDefaultImplementationForNulls() const override { return false; }
     bool isShortCircuit(ShortCircuitSettings & settings, size_t number_of_arguments) const override
     {
         /// The expression and every WHEN value are needed to choose a branch. THEN values and
@@ -64,11 +64,11 @@ public:
         settings.force_enable_lazy_execution = false;
         return true;
     }
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
-    size_t getNumberOfArguments() const override { return 0; }
-    String getName() const override { return name; }
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
+    [[nodiscard]] size_t getNumberOfArguments() const override { return 0; }
+    [[nodiscard]] String getName() const override { return name; }
 
-    String getSignatureString() const override
+    [[nodiscard]] String getSignatureString() const override
     {
         /// Arguments: expr, when1, then1, when2, then2, ..., else.
         /// The fixed group matches (expr, when1, then1), the ellipsis repeats (when, then),
@@ -83,13 +83,13 @@ public:
     /// Before the declarative signature, an empty call was `TOO_FEW_ARGUMENTS_FOR_FUNCTION` and any
     /// other unusable arity - fewer than four arguments, or an odd number of them - was
     /// `BAD_ARGUMENTS`. Both codes are pinned by the tests of the `CASE` construction.
-    int getWrongNumberOfArgumentsErrorCode(size_t number_of_arguments) const override
+    [[nodiscard]] int getWrongNumberOfArgumentsErrorCode(size_t number_of_arguments) const override
     {
         return number_of_arguments == 0 ? ErrorCodes::TOO_FEW_ARGUMENTS_FOR_FUNCTION : ErrorCodes::BAD_ARGUMENTS;
     }
 
     /// Helper function to implement CASE WHEN equality semantics where NULL = NULL is true
-    ColumnPtr caseWhenEquals(const ColumnWithTypeAndName & expr, const ColumnWithTypeAndName & when_value, size_t input_rows_count) const
+    [[nodiscard]] ColumnPtr caseWhenEquals(const ColumnWithTypeAndName & expr, const ColumnWithTypeAndName & when_value, size_t input_rows_count) const
     {
         // for CASE WHEN semantics, NULL should match NULL
         // we need: if (isNull(expr)) then (isNull(when)) else if (isNull(when)) then 0 else (expr = when)
@@ -101,12 +101,12 @@ public:
         // isNull(expr)
         ColumnsWithTypeAndName is_null_expr_args{expr};
         auto is_null_expr = is_null_func->build(is_null_expr_args)
-            ->execute(is_null_expr_args, std::make_shared<DataTypeUInt8>(), input_rows_count, false);
+            ->execute(is_null_expr_args, make_intrusive<DataTypeUInt8>(), input_rows_count, false);
 
         // isNull(when)
         ColumnsWithTypeAndName is_null_when_args{when_value};
         auto is_null_when = is_null_func->build(is_null_when_args)
-            ->execute(is_null_when_args, std::make_shared<DataTypeUInt8>(), input_rows_count, false);
+            ->execute(is_null_when_args, make_intrusive<DataTypeUInt8>(), input_rows_count, false);
 
         // expr = when
         ColumnsWithTypeAndName equals_args{expr, when_value};
@@ -123,35 +123,35 @@ public:
             ColumnsWithTypeAndName if_null_args
             {
                 {equals_result, equals_return_type, ""},
-                {zero_const, std::make_shared<DataTypeUInt8>(), ""}
+                {zero_const, make_intrusive<DataTypeUInt8>(), ""}
             };
             equals_result = if_null_func->build(if_null_args)
-                ->execute(if_null_args, std::make_shared<DataTypeUInt8>(), input_rows_count, false);
+                ->execute(if_null_args, make_intrusive<DataTypeUInt8>(), input_rows_count, false);
         }
 
         // if (isNull(when)) then 0 else (expr = when)
         ColumnPtr zero_const = DataTypeUInt8().createColumnConst(input_rows_count, 0u);
         ColumnsWithTypeAndName inner_if_args
         {
-            {is_null_when, std::make_shared<DataTypeUInt8>(), ""},
-            {zero_const, std::make_shared<DataTypeUInt8>(), ""},
-            {equals_result, std::make_shared<DataTypeUInt8>(), ""}
+            {is_null_when, make_intrusive<DataTypeUInt8>(), ""},
+            {zero_const, make_intrusive<DataTypeUInt8>(), ""},
+            {equals_result, make_intrusive<DataTypeUInt8>(), ""}
         };
         auto inner_if_result = if_func->build(inner_if_args)
-            ->execute(inner_if_args, std::make_shared<DataTypeUInt8>(), input_rows_count, false);
+            ->execute(inner_if_args, make_intrusive<DataTypeUInt8>(), input_rows_count, false);
 
         // if (isNull(expr)) then (isNull(when)) else inner_if_result
         ColumnsWithTypeAndName outer_if_args
         {
-            {is_null_expr, std::make_shared<DataTypeUInt8>(), ""},
-            {is_null_when, std::make_shared<DataTypeUInt8>(), ""},
-            {inner_if_result, std::make_shared<DataTypeUInt8>(), ""}
+            {is_null_expr, make_intrusive<DataTypeUInt8>(), ""},
+            {is_null_when, make_intrusive<DataTypeUInt8>(), ""},
+            {inner_if_result, make_intrusive<DataTypeUInt8>(), ""}
         };
         return if_func->build(outer_if_args)
-            ->execute(outer_if_args, std::make_shared<DataTypeUInt8>(), input_rows_count, false);
+            ->execute(outer_if_args, make_intrusive<DataTypeUInt8>(), input_rows_count, false);
     }
 
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & args, const DataTypePtr & result_type, size_t input_rows_count) const override
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & args, const DataTypePtr & result_type, size_t input_rows_count) const override
     {
         if (args.empty())
             throw Exception(ErrorCodes::TOO_FEW_ARGUMENTS_FOR_FUNCTION, "Function {} expects at least 1 argument", getName());
@@ -229,8 +229,8 @@ public:
 
             if (can_use_transform)
             {
-                DataTypePtr src_array_type = std::make_shared<DataTypeArray>(src_supertype);
-                DataTypePtr dst_array_type = std::make_shared<DataTypeArray>(dst_supertype);
+                DataTypePtr src_array_type = make_intrusive<DataTypeArray>(src_supertype);
+                DataTypePtr dst_array_type = make_intrusive<DataTypeArray>(dst_supertype);
 
                 ColumnWithTypeAndName src_array_col{nullptr, src_array_type, ""};
                 ColumnWithTypeAndName dst_array_col{nullptr, dst_array_type, ""};
@@ -258,7 +258,7 @@ public:
                 {
                     if (checkAndGetShortCircuitArgument(transform_args.back().column))
                     {
-                        auto mask_type = std::make_shared<DataTypeUInt8>();
+                        auto mask_type = make_intrusive<DataTypeUInt8>();
                         ColumnsWithTypeAndName mask_array_elems;
                         mask_array_elems.reserve(src_array_elems.size());
                         for (size_t i = 0; i < src_array_elems.size(); ++i)
@@ -267,7 +267,7 @@ public:
                                 {mask_type->createColumnConst(input_rows_count, 1u), mask_type, ""});
                         }
 
-                        auto mask_array_type = std::make_shared<DataTypeArray>(mask_type);
+                        auto mask_array_type = make_intrusive<DataTypeArray>(mask_type);
                         ColumnWithTypeAndName mask_array_col{nullptr, mask_array_type, ""};
                         mask_array_col.column = fun_array->build(mask_array_elems)
                             ->execute(mask_array_elems, mask_array_type, input_rows_count, /* dry_run = */ false);
@@ -295,7 +295,7 @@ public:
             // use CASE WHEN equality semantics (NULL = NULL is true)
             auto condition = caseWhenEquals(args.front(), args[i], input_rows_count);
 
-            multi_if_args.push_back({condition, std::make_shared<DataTypeUInt8>(), ""});
+            multi_if_args.push_back({condition, make_intrusive<DataTypeUInt8>(), ""});
             multi_if_args.push_back(args[i + 1]); // Then value
         }
 
