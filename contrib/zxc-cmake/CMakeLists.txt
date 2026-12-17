@@ -107,7 +107,7 @@ elseif (ARCH_AMD64)
     # compiler would be free to emit FMA instructions into a variant that runs
     # on any AVX2 CPU.
     zxc_add_variant(_avx2   -mavx2 -mbmi -mbmi2 -mlzcnt)
-    zxc_add_variant(_avx512 -mavx512f -mavx512bw -mavx512vbmi -mavx512vbmi2 -mbmi -mbmi2 -mlzcnt)
+    zxc_add_variant(_avx512 -mavx512f -mavx512bw -mavx512vl -mavx512vbmi -mavx512vbmi2 -mbmi -mbmi2 -mlzcnt)
 endif ()
 
 add_library(_zxc ${ZXC_CORE_SOURCES} ${ZXC_VARIANT_OBJECTS})
