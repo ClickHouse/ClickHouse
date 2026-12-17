@@ -68,15 +68,11 @@ static std::pair<ExpressionActionsPtr, String> buildDefaultExpression(
         return name;
     };
 
-    Block header;
-    columns_read_by_defaults.addColumnsReadByDefault(header, column_name);
-
-    /// The analyzer resolves the expression against a table of the header's columns, which cannot be empty.
-    if (header.columns() == 0)
-        header.insert({ColumnUInt8::create(), make_intrusive<DataTypeUInt8>(), name_outside_columns("_dummy")});
-
     auto context = Context::createCopy(storage_context);
     enableAllExperimentalSettings(context);
+
+    Block header;
+    columns_read_by_defaults.addColumnsReadByDefault(header, column_name, context);
 
     auto dag = evaluateMissingDefaults(header, {{column_name, columns.get(column_name).type}}, columns, context);
     if (!dag)

@@ -24,6 +24,7 @@
 #include <Columns/ColumnLowCardinality.h>
 #include <Columns/ColumnMap.h>
 #include <Columns/ColumnNullable.h>
+#include <Columns/ColumnsNumber.h>
 #include <Columns/ColumnObject.h>
 #include <Columns/ColumnQBit.h>
 #include <Columns/ColumnReplicated.h>
@@ -785,15 +786,25 @@ std::optional<ActionsDAG> evaluateMissingDefaults(
     return createExpressionsAnalyzer(header, expr_list, save_unneeded_columns, context);
 }
 
-static bool usesFunctionNotBuiltIn(const IAST & ast)
+static bool usesFunctionNotBuiltIn(const IAST & ast, const ContextPtr & context)
 {
-    if (const auto * function = ast.as<ASTFunction>(); function && !isASTLambdaFunction(*function)
-        && (!FunctionFactory::instance().hasNameOrAlias(function->name) || UserDefinedSQLFunctionFactory::instance().has(function->name)))
-        return true;
-    /// A higher-order function can take a SQL UDF by its bare name: `arrayMap(f, arr)`.
-    if (const auto * identifier = ast.as<ASTIdentifier>(); identifier && UserDefinedSQLFunctionFactory::instance().has(identifier->name()))
-        return true;
-    return std::ranges::any_of(ast.children, [](const ASTPtr & child) { return usesFunctionNotBuiltIn(*child); });
+    if (const auto * function = ast.as<ASTFunction>(); function && !isASTLambdaFunction(*function))
+    {
+        if (!FunctionFactory::instance().hasNameOrAlias(function->name) || UserDefinedSQLFunctionFactory::instance().has(function->name))
+            return true;
+        /// A higher-order function takes a SQL UDF by its bare name as the first of at least two arguments: `arrayMap(f, arr)`.
+        if (function->arguments && function->arguments->children.size() >= 2)
+        {
+            const auto * identifier = function->arguments->children[0]->as<ASTIdentifier>();
+            if (identifier && !identifier->compound() && UserDefinedSQLFunctionFactory::instance().has(identifier->name()))
+            {
+                auto resolver = FunctionFactory::instance().tryGet(function->name, context);
+                if (resolver && resolver->isHigherOrderFunction())
+                    return true;
+            }
+        }
+    }
+    return std::ranges::any_of(ast.children, [&](const ASTPtr & child) { return usesFunctionNotBuiltIn(*child, context); });
 }
 
 static bool isPhysical(const ColumnDescription & column)
@@ -808,7 +819,7 @@ ColumnsReadByDefaults::ColumnsReadByDefaults(const ColumnsDescription & columns_
         columns_by_first_part[Identifier(column.name).at(0)].push_back(&column);
 }
 
-void ColumnsReadByDefaults::addColumnsReadByDefault(Block & header, const String & column_name) const
+void ColumnsReadByDefaults::addColumnsReadByDefault(Block & header, const String & column_name, const ContextPtr & context) const
 {
     auto add = [&](const ColumnDescription & column)
     {
@@ -827,12 +838,12 @@ void ColumnsReadByDefaults::addColumnsReadByDefault(Block & header, const String
         expressions.pop_back();
 
         /// A SQL UDF is inlined only by the analyzer here, and its body can read columns no identifier names.
-        if (usesFunctionNotBuiltIn(expression))
+        if (usesFunctionNotBuiltIn(expression, context))
         {
             for (const auto & column : columns)
                 if (isPhysical(column))
                     add(column);
-            return;
+            break;
         }
 
         IdentifierNameSet identifiers;
@@ -858,9 +869,14 @@ void ColumnsReadByDefaults::addColumnsReadByDefault(Block & header, const String
         }
     }
 
-    for (auto it = columns.begin(); !header.columns() && it != columns.end(); ++it)
-        if (isPhysical(*it))
-            add(*it);
+    /// The analyzer needs a non-empty block. The placeholder is named so that it does not hide a column.
+    if (!header.columns())
+    {
+        String placeholder = "_dummy";
+        while (columns.has(placeholder))
+            placeholder = "_" + placeholder;
+        header.insert({ColumnUInt8::create(), make_intrusive<DataTypeUInt8>(), placeholder});
+    }
 }
 
 /// Checks that a type-directed `enumerateStreams` walk over `column` cannot meet a column class
