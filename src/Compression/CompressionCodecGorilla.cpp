@@ -345,7 +345,15 @@ UInt32 decompressDataForType(const char * source, UInt32 source_size, char * des
             xored_data <<= curr_xored_info.trailing_zero_bits;
             curr_value = prev_value ^ xored_data;
         }
-        // else: 0b0 prefix - use prev_value
+        else if (items_count - items_read >= 9 && reader.remaining() >= 8 && reader.peekByte() == 0)
+        {
+            /// After the first zero, a zero byte repeats the same value eight more times.
+            reader.skipBufferedBits(8);
+            for (size_t i = 0; i < 8; ++i)
+                unalignedStoreLittleEndian<T>(dest + i * sizeof(T), prev_value);
+            dest += 8 * sizeof(T);
+            items_read += 8;
+        }
 
         unalignedStoreLittleEndian<T>(dest, curr_value);
         dest += sizeof(curr_value);
