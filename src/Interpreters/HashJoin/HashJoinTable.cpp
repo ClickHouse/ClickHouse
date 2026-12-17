@@ -359,26 +359,28 @@ ColumnPtr probeFixedHashMap(
                 constexpr T t_hi = static_cast<T>(std::numeric_limits<BuildKey>::max());
                 const T * src = typed_col.getData().data();
 
+                /// Without branches: a key outside of the range looks up the first cell, and the result is masked.
+                /// The loops run over every row of the probe side. With a branch per row, the compiler unrolls them
+                /// into several blocks that span several cache lines, and whether the hot loop started at the beginning
+                /// of a 64-byte line (which depended only on the code before it) changed the time of a join by a third
+                /// on x86-64. `code_align` on the loops did not help: after the unrolling, the alignment applied to the remainder loop.
+                /// The table always has its buffer, so the first cell can be read.
                 auto probe_one = [&](size_t i) NO_SANITIZE_UNSIGNED_OVERFLOW -> UInt8
                 {
                     const T v = src[i];
-                    if (v < t_lo || v > t_hi)
-                        return 0;
                     const UnsignedBK idx = static_cast<UnsignedBK>(static_cast<BuildKey>(v)) - min_key;
-                    return (idx < range_size && ht.has(idx)) ? 1 : 0;
+                    const bool in_range = (v >= t_lo) & (v <= t_hi) & (idx < range_size);
+                    return static_cast<UInt8>(in_range & ht.has(in_range ? idx : 0));
                 };
 
-                /// The loops run over every row of the probe side, and their bodies span several cache lines.
-                /// The default alignment of loops (32 bytes) leaves it to the surrounding code whether a loop starts
-                /// at the beginning of a 64-byte line, and that alone changed the time of a join by a third on x86-64.
                 if (null_map)
                 {
-                    [[clang::code_align(64)]] for (size_t i = 0; i < n; ++i)
+                    for (size_t i = 0; i < n; ++i)
                         result[i] = probe_one(i) & static_cast<UInt8>(!null_map[i]);
                 }
                 else
                 {
-                    [[clang::code_align(64)]] for (size_t i = 0; i < n; ++i)
+                    for (size_t i = 0; i < n; ++i)
                         result[i] = probe_one(i);
                 }
                 return true;
