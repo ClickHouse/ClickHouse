@@ -1,0 +1,38 @@
+unique prefix	2
+b	2	10
+b	2	11
+b	3	12
+right join	2
+a	1	13
+b	2	10
+b	2	11
+not unique	1
+a	13
+b	10
+with ties	2
+a	1	13
+b	2	10
+b	2	11
+with ties not unique	1
+chain
+  Limit (preliminary LIMIT)
+    Sorting (Sorting for ORDER BY)
+      Expression (((Before ORDER BY + Projection) + Post Join Actions))
+        Join (JOIN FillRightFirst)
+          Expression ((Left Pre Join Actions + Post Join Actions))
+            Join (JOIN FillRightFirst)
+              Expression (Left Pre Join Actions)
+                Limit
+                  Sorting
+                      Distinct (DISTINCT)
+                        Distinct (Preliminary DISTINCT)
+                            ReadFromMergeTree (default.a)
+              Expression ((Right Pre Join Actions + Change column names to column identifiers))
+                ReadFromMergeTree (default.b)
+          Expression ((Right Pre Join Actions + Change column names to column identifiers))
+            ReadFromMergeTree (default.c)
+1	20	1
+float	1
+nan	1
+float then unique id	2
+nan	1	5
