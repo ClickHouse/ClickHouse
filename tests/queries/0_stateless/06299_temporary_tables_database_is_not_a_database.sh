@@ -30,7 +30,7 @@ owner "INSERT INTO tmp_memory VALUES (1, 'a'), (2, 'b')" "&async_insert=0"
 owner "INSERT INTO tmp_merge_tree SELECT number, toString(number) FROM numbers(10)"
 owner "ALTER TABLE tmp_merge_tree UPDATE v = 'x' WHERE k < 5 SETTINGS mutations_sync = 2"
 
-uuid=$(owner "SELECT uuid FROM system.tables WHERE is_temporary AND name = 'tmp_merge_tree'")
+uuid=$(owner "SELECT uuid FROM system.tables WHERE is_temporary AND database = '' AND name = 'tmp_merge_tree'")
 internal_table="_tmp_${uuid}"
 
 echo "The reserved name is not a database"
