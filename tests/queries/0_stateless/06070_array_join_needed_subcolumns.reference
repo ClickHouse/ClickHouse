@@ -1,4 +1,3 @@
-4
 5
 4
 15	150	['u','v','x','y','z']
@@ -6,10 +5,5 @@
 4	6
 (30,'c')
 (10,'a')
+Output: id, arr.size0, arr2, tup.a
 2
--- the columns that the plan reads
-['arr.size0']
-['arr.size0']
-['arr.size0','arr2','tup.a']
-['arr']
-['arr','arr2.size0']
