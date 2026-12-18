@@ -105,6 +105,7 @@ namespace FailPoints
     extern const char file_cache_pause_before_do_eviction[];
     extern const char file_cache_simulate_evicting_segment[];
     extern const char file_cache_background_eviction_push_fail[];
+    extern const char file_cache_background_eviction_pause_after_push[];
 }
 
 namespace FileCacheSetting
@@ -1949,6 +1950,8 @@ size_t FileCache::freeSpaceRatioImpl(size_t & reschedule_ms)
             ProfileEvents::increment(ProfileEvents::FilesystemCacheFreeSpaceKeepingThreadCollectedBatches);
             in_flight_size += batch_bytes;
             in_flight_elements += batch_size;
+
+            FailPointInjection::pauseFailPoint(FailPoints::file_cache_background_eviction_pause_after_push);
         }
     }
     catch (...)
@@ -2850,10 +2853,16 @@ IFileCachePriority::Type FileCache::getEvictionPolicyType()
     return main_priority->getType();
 }
 
-std::unordered_map<std::string, FileCache::UsageStat> FileCache::getUsageStatPerClient()
+std::unordered_map<FileCache::UserID, FileCache::UsageStat> FileCache::getUsageStatPerClient()
 {
     assertInitialized();
     return main_priority->getUsageStatPerClient();
+}
+
+std::optional<FileCache::UsageStat> FileCache::tryGetUsageStat(const UserID & user_id)
+{
+    assertInitialized();
+    return main_priority->tryGetUsageStat(user_id);
 }
 
 std::vector<String> FileCache::tryGetCachePaths(const Key & key)

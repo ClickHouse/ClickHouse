@@ -1,8 +1,8 @@
 #include <Client/MarkovModel.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
-#include <iostream>
 #include <queue>
 #include <set>
 #include <span>

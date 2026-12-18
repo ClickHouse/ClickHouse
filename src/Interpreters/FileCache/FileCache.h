@@ -263,7 +263,8 @@ public:
     IFileCachePriority::Type getEvictionPolicyType();
 
     using UsageStat = IFileCachePriority::UsageStat;
-    std::unordered_map<std::string, UsageStat> getUsageStatPerClient();
+    std::unordered_map<UserID, UsageStat> getUsageStatPerClient();
+    std::optional<UsageStat> tryGetUsageStat(const UserID & user_id);
 
     void deactivateBackgroundOperations();
 
