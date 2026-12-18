@@ -117,7 +117,7 @@ DataTypePtr createNumberType(TypeIndex type)
     {
 #define DISPATCH(TYPE) \
         case TypeIndex::TYPE: \
-            return std::make_shared<DataType##TYPE>();
+            return make_intrusive<DataType##TYPE>();
         FOR_NUMERIC_TYPES(DISPATCH)
 #undef DISPATCH
         default:

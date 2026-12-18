@@ -1,3 +1,4 @@
+#include <base/clickhouseGetEnv.h>
 #include <base/pathToString.h>
 #include <Server.h>
 #include <Common/CurrentThread.h>
@@ -62,6 +63,8 @@
 #include <Common/ThreadStatus.h>
 #include <Common/Silk/FiberScheduler.h>
 #include <Common/getMappedArea.h>
+#include <Common/setThreadName.h>
+#include <Common/ThreadPool.h>
 #include <Common/SignalHandlers.h>
 #include <Common/remapExecutable.h>
 #include <Common/FilesystemIsolation.h>
@@ -125,6 +128,7 @@
 #include <Functions/registerFunctions.h>
 #include <Parsers/registerParsers.h>
 #include <TableFunctions/registerTableFunctions.h>
+#include <Formats/FormatSchemaInfo.h>
 #include <Formats/registerFormats.h>
 #include <Storages/registerStorages.h>
 #include <Databases/registerDatabases.h>
@@ -150,7 +154,6 @@
 #include <Server/CloudPlacementInfo.h>
 #include <Server/DistributedQuery/ExchangeConnections.h>
 #include <Server/DistributedQuery/ExchangeServer.h>
-#include <QueryPipeline/DistributedPlanExecutor.h>
 #include <QueryPipeline/DistributedQueryTemporaryFilesRemover.h>
 #include <Server/HTTP/HTTPServer.h>
 #include <Server/HTTP/HTTPServerConnectionFactory.h>
@@ -275,6 +278,7 @@ namespace ServerSetting
     extern const ServerSettingsString default_session_user;
     extern const ServerSettingsString insert_deduplication_version;
     extern const ServerSettingsBool disable_internal_dns_cache;
+    extern const ServerSettingsString public_macros;
     extern const ServerSettingsBool s3queue_disable_streaming;
     extern const ServerSettingsUInt64 stream_kafka_locks_refresh_polls;
     extern const ServerSettingsBool enable_read_through_distributed_cache;
@@ -426,6 +430,7 @@ namespace ServerSetting
     extern const ServerSettingsUInt64 min_allocation_size_to_log_stack_trace;
     extern const ServerSettingsUInt64 min_allocation_size_to_throw_on_memory_limit;
     extern const ServerSettingsUInt64 mmap_cache_size;
+    extern const ServerSettingsUInt64 format_schema_cache_max_entries;
     extern const ServerSettingsString mutation_workload;
     extern const ServerSettingsString query_condition_cache_policy;
     extern const ServerSettingsUInt64 query_condition_cache_size;
@@ -459,7 +464,6 @@ namespace ServerSetting
     extern const ServerSettingsBool workloads_respect_server_memory_limit;
     extern const ServerSettingsDouble workloads_server_memory_to_spill_ratio;
     extern const ServerSettingsBool implicit_default_workload;
-    extern const ServerSettingsBool cpu_slot_preemption;
     extern const ServerSettingsUInt64 cpu_slot_quantum_ns;
     extern const ServerSettingsUInt64 cpu_slot_preemption_timeout_ms;
     extern const ServerSettingsBool cpu_slot_parking;
@@ -614,8 +618,6 @@ namespace ProfileEvents
     extern const Event InterfacePostgreSQLReceiveBytes;
 }
 
-namespace fs = std::filesystem;
-
 int mainEntryClickHouseServer(int argc, char ** argv);
 int mainEntryClickHouseServer(int argc, char ** argv)
 {
@@ -626,7 +628,7 @@ int mainEntryClickHouseServer(int argc, char ** argv)
     /// Can be overridden by environment variable (cannot use server config at this moment).
     if (argc > 0)
     {
-        const char * env_watchdog = getenv("CLICKHOUSE_WATCHDOG_ENABLE"); // NOLINT(concurrency-mt-unsafe)
+        const char * env_watchdog = clickhouseGetEnv("CLICKHOUSE_WATCHDOG_ENABLE");
         if (env_watchdog)
         {
             if (0 == strcmp(env_watchdog, "1"))
@@ -2240,8 +2242,11 @@ try
     DateLUT::serverTimezoneInstance();
     LOG_TRACE(log, "Initialized DateLUT with time zone '{}'.", getDateLUTTimeZone(DateLUT::serverTimezoneInstance()));
 
-    if (config().has("macros"))
-        global_context->setMacros(std::make_unique<Macros>(config(), "macros", log));
+    {
+        auto macros = std::make_unique<Macros>(config(), "macros", log);
+        macros->setPublicMacros(server_settings[ServerSetting::public_macros]);
+        global_context->setMacros(std::move(macros));
+    }
 
     /** Directory with 'flags': files indicating temporary settings for the server set by system administrator.
       * Flags may be cleared automatically after being applied by the server.
@@ -2999,7 +3004,11 @@ try
             /// File-only, so `remote_servers` ignores the command line: `Cluster` takes the server's own `tcp_port` from this configuration
             /// to find its local replicas, and with `-- --tcp_port` the replicas on the file's port would become remote.
             global_context->setClustersConfig(loaded_config, has_zookeeper);
-            global_context->setMacros(std::make_unique<Macros>(config(), "macros", log));
+            {
+                auto macros = std::make_unique<Macros>(config(), "macros", log);
+                macros->setPublicMacros(new_server_settings[ServerSetting::public_macros]);
+                global_context->setMacros(std::move(macros));
+            }
             global_context->setExternalAuthenticatorsConfig(config());
 
             global_context->setDashboardsConfig(config());
@@ -3186,7 +3195,6 @@ try
             global_context->setMutationWorkload(new_server_settings[ServerSetting::mutation_workload]);
             global_context->setThrowOnUnknownWorkload(new_server_settings[ServerSetting::throw_on_unknown_workload]);
             global_context->setCPUSlotPreemption(
-                new_server_settings[ServerSetting::cpu_slot_preemption],
                 new_server_settings[ServerSetting::cpu_slot_quantum_ns],
                 new_server_settings[ServerSetting::cpu_slot_preemption_timeout_ms]);
             global_context->setCPUSlotParking(new_server_settings[ServerSetting::cpu_slot_parking]);
@@ -3262,7 +3270,8 @@ try
             }
 
             global_context->updateStorageConfiguration(config());
-            resetObjectStorageForTemporaryFiles();
+            /// The object storage for the temporary files of distributed queries is created again from the new config.
+            global_context->resetDistributedQueryTemporaryFilesStorage();
             global_context->updateInterserverCredentials(config());
 
             {
@@ -3760,6 +3769,7 @@ try
         ? fs::path(getCanonicalPath(String(format_schema_path_setting.value), path_str)) : path / "format_schemas/");
     global_context->setFormatSchemaPath(pathToGenericString(format_schema_path));
     fs::create_directories(format_schema_path);
+    FormatSchemaInfo::setCacheMaxEntries(server_settings[ServerSetting::format_schema_cache_max_entries]);
 
     /// Set the path for google proto files
     if (server_settings[ServerSetting::google_protos_path].changed)
@@ -4318,6 +4328,47 @@ try
             global_context->setServerCompletelyStarted();
             LOG_INFO(log, "Ready for connections.");
         }
+
+#if defined(OS_LINUX)
+        /// With `quick_startup` nothing reads the code at startup (the `mlock` and the integrity check are skipped), so the
+        /// first queries fault it in a little at a time, one disk read per fault, and wait for every read in turn.
+        /// So ask the kernel to read all the code into the page cache in the background. It sends many reads at once.
+        /// One `MADV_WILLNEED` reads at most the readahead window of the device (`force_page_cache_ra` in
+        /// https://github.com/torvalds/linux/blob/master/mm/readahead.c), so ask in steps not larger than the default window.
+        /// The calls block while the queue of the device is full, so they run in their own thread.
+        std::atomic<bool> stop_code_readahead = false;
+        std::optional<ThreadFromGlobalPool> code_readahead;
+        SCOPE_EXIT({
+            stop_code_readahead = true;
+            if (code_readahead)
+                code_readahead->join();
+        });
+        if (quick_startup)
+        {
+            code_readahead.emplace([&stop_code_readahead, log]
+            {
+                DB::setThreadName(ThreadName::CODE_READAHEAD);
+                try
+                {
+                    auto [addr, len] = getMappedArea(reinterpret_cast<void *>(mainEntryClickHouseServer));
+                    constexpr size_t step = 128 * 1024;
+                    for (size_t offset = 0; offset < len && !stop_code_readahead; offset += step)
+                    {
+                        if (0 != madvise(static_cast<char *>(addr) + offset, std::min(step, len - offset), MADV_WILLNEED))
+                        {
+                            LOG_WARNING(log, "Cannot read the code into the page cache: {}", errnoToString());
+                            return;
+                        }
+                    }
+                    LOG_DEBUG(log, "Asked to read the code ({}) into the page cache", ReadableSize(len));
+                }
+                catch (...)
+                {
+                    tryLogCurrentException(log, "Cannot read the code into the page cache");
+                }
+            });
+        }
+#endif
 
         startup_watch.stop();
         ProfileEvents::increment(ProfileEvents::ServerStartupMilliseconds, startup_watch.elapsedMilliseconds());
@@ -5075,7 +5126,7 @@ void Server::createServers(
                     port_name,
                     ServerType::Type::GRPC,
                     "gRPC protocol: " + server_address.toString(),
-                    std::make_unique<GRPCServer>(*this, server_address));
+                    std::make_unique<GRPCServer>(*this, server_address, server_pool));
             });
         }
 #endif

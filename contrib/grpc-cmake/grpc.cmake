@@ -196,9 +196,6 @@ add_library(grpc
   ${_gRPC_SOURCE_DIR}/src/core/channelz/channelz.cc
   ${_gRPC_SOURCE_DIR}/src/core/channelz/channelz_registry.cc
   ${_gRPC_SOURCE_DIR}/src/core/channelz/text_encode.cc
-  ${_gRPC_SOURCE_DIR}/src/core/channelz/v2tov1/convert.cc
-  ${_gRPC_SOURCE_DIR}/src/core/channelz/v2tov1/legacy_api.cc
-  ${_gRPC_SOURCE_DIR}/src/core/channelz/v2tov1/property_list.cc
   ${_gRPC_SOURCE_DIR}/src/core/client_channel/backup_poller.cc
   ${_gRPC_SOURCE_DIR}/src/core/client_channel/buffered_call.cc
   ${_gRPC_SOURCE_DIR}/src/core/client_channel/client_channel.cc
@@ -224,7 +221,6 @@ add_library(grpc
   ${_gRPC_SOURCE_DIR}/src/core/client_channel/subchannel_stream_limiter.cc
   ${_gRPC_SOURCE_DIR}/src/core/config/core_configuration.cc
   ${_gRPC_SOURCE_DIR}/src/core/config/experiment_env_var.cc
-  ${_gRPC_SOURCE_DIR}/src/core/credentials/call/call_creds_registry_init.cc
   ${_gRPC_SOURCE_DIR}/src/core/credentials/call/call_creds_util.cc
   ${_gRPC_SOURCE_DIR}/src/core/credentials/call/composite/composite_call_credentials.cc
   ${_gRPC_SOURCE_DIR}/src/core/credentials/call/external/aws_external_account_credentials.cc
@@ -232,15 +228,11 @@ add_library(grpc
   ${_gRPC_SOURCE_DIR}/src/core/credentials/call/external/external_account_credentials.cc
   ${_gRPC_SOURCE_DIR}/src/core/credentials/call/external/file_external_account_credentials.cc
   ${_gRPC_SOURCE_DIR}/src/core/credentials/call/external/url_external_account_credentials.cc
-  ${_gRPC_SOURCE_DIR}/src/core/credentials/call/gcp_service_account_identity/gcp_service_account_identity_credentials.cc
   ${_gRPC_SOURCE_DIR}/src/core/credentials/call/gdch_service_account/gdch_service_account_credentials.cc
   ${_gRPC_SOURCE_DIR}/src/core/credentials/call/iam/iam_credentials.cc
   ${_gRPC_SOURCE_DIR}/src/core/credentials/call/json_util.cc
   ${_gRPC_SOURCE_DIR}/src/core/credentials/call/jwt/json_token.cc
   ${_gRPC_SOURCE_DIR}/src/core/credentials/call/jwt/jwt_credentials.cc
-  ${_gRPC_SOURCE_DIR}/src/core/credentials/call/jwt/jwt_verifier.cc
-  ${_gRPC_SOURCE_DIR}/src/core/credentials/call/jwt_token_file/jwt_token_file_call_credentials.cc
-  ${_gRPC_SOURCE_DIR}/src/core/credentials/call/jwt_util.cc
   ${_gRPC_SOURCE_DIR}/src/core/credentials/call/oauth2/oauth2_credentials.cc
   ${_gRPC_SOURCE_DIR}/src/core/credentials/call/plugin/plugin_credentials.cc
   ${_gRPC_SOURCE_DIR}/src/core/credentials/call/regional_access_boundary_fetcher.cc
@@ -254,10 +246,7 @@ add_library(grpc
   ${_gRPC_SOURCE_DIR}/src/core/credentials/transport/alts/grpc_alts_credentials_client_options.cc
   ${_gRPC_SOURCE_DIR}/src/core/credentials/transport/alts/grpc_alts_credentials_options.cc
   ${_gRPC_SOURCE_DIR}/src/core/credentials/transport/alts/grpc_alts_credentials_server_options.cc
-  ${_gRPC_SOURCE_DIR}/src/core/credentials/transport/channel_creds_registry_init.cc
   ${_gRPC_SOURCE_DIR}/src/core/credentials/transport/composite/composite_channel_credentials.cc
-  ${_gRPC_SOURCE_DIR}/src/core/credentials/transport/fake/fake_credentials.cc
-  ${_gRPC_SOURCE_DIR}/src/core/credentials/transport/fake/fake_security_connector.cc
   ${_gRPC_SOURCE_DIR}/src/core/credentials/transport/google_default/credentials_generic.cc
   ${_gRPC_SOURCE_DIR}/src/core/credentials/transport/google_default/google_default_credentials.cc
   ${_gRPC_SOURCE_DIR}/src/core/credentials/transport/insecure/insecure_credentials.cc
@@ -269,12 +258,9 @@ add_library(grpc
   ${_gRPC_SOURCE_DIR}/src/core/credentials/transport/ssl/ssl_security_connector.cc
   ${_gRPC_SOURCE_DIR}/src/core/credentials/transport/tls/certificate_provider_registry.cc
   ${_gRPC_SOURCE_DIR}/src/core/credentials/transport/tls/grpc_tls_certificate_distributor.cc
-  ${_gRPC_SOURCE_DIR}/src/core/credentials/transport/tls/grpc_tls_certificate_match.cc
-  ${_gRPC_SOURCE_DIR}/src/core/credentials/transport/tls/grpc_tls_certificate_provider.cc
   ${_gRPC_SOURCE_DIR}/src/core/credentials/transport/tls/grpc_tls_certificate_selector.cc
   ${_gRPC_SOURCE_DIR}/src/core/credentials/transport/tls/grpc_tls_certificate_verifier.cc
   ${_gRPC_SOURCE_DIR}/src/core/credentials/transport/tls/grpc_tls_credentials_options.cc
-  ${_gRPC_SOURCE_DIR}/src/core/credentials/transport/tls/grpc_tls_crl_provider.cc
   ${_gRPC_SOURCE_DIR}/src/core/credentials/transport/tls/load_system_roots_fallback.cc
   ${_gRPC_SOURCE_DIR}/src/core/credentials/transport/tls/load_system_roots_supported.cc
   ${_gRPC_SOURCE_DIR}/src/core/credentials/transport/tls/load_system_roots_windows.cc
@@ -284,22 +270,16 @@ add_library(grpc
   ${_gRPC_SOURCE_DIR}/src/core/credentials/transport/tls/tls_security_connector.cc
   ${_gRPC_SOURCE_DIR}/src/core/credentials/transport/tls/tls_utils.cc
   ${_gRPC_SOURCE_DIR}/src/core/credentials/transport/transport_credentials.cc
-  ${_gRPC_SOURCE_DIR}/src/core/credentials/transport/xds/xds_credentials.cc
   ${_gRPC_SOURCE_DIR}/src/core/ext/filters/backend_metrics/backend_metric_filter.cc
   ${_gRPC_SOURCE_DIR}/src/core/ext/filters/census/grpc_context.cc
   ${_gRPC_SOURCE_DIR}/src/core/ext/filters/channel_idle/idle_filter_state.cc
   ${_gRPC_SOURCE_DIR}/src/core/ext/filters/channel_idle/legacy_channel_idle_filter.cc
-  ${_gRPC_SOURCE_DIR}/src/core/ext/filters/fault_injection/fault_injection_filter.cc
-  ${_gRPC_SOURCE_DIR}/src/core/ext/filters/gcp_authentication/gcp_authentication_filter.cc
   ${_gRPC_SOURCE_DIR}/src/core/ext/filters/http/client/http_client_filter.cc
   ${_gRPC_SOURCE_DIR}/src/core/ext/filters/http/client_authority_filter.cc
   ${_gRPC_SOURCE_DIR}/src/core/ext/filters/http/http_filters_plugin.cc
   ${_gRPC_SOURCE_DIR}/src/core/ext/filters/http/message_compress/compression_filter.cc
   ${_gRPC_SOURCE_DIR}/src/core/ext/filters/http/server/http_server_filter.cc
   ${_gRPC_SOURCE_DIR}/src/core/ext/filters/message_size/message_size_filter.cc
-  ${_gRPC_SOURCE_DIR}/src/core/ext/filters/rbac/rbac_filter.cc
-  ${_gRPC_SOURCE_DIR}/src/core/ext/filters/rbac/rbac_service_config_parser.cc
-  ${_gRPC_SOURCE_DIR}/src/core/ext/filters/stateful_session/stateful_session_filter.cc
   ${_gRPC_SOURCE_DIR}/src/core/ext/transport/chttp2/alpn/alpn.cc
   ${_gRPC_SOURCE_DIR}/src/core/ext/transport/chttp2/chttp2_plugin.cc
   ${_gRPC_SOURCE_DIR}/src/core/ext/transport/chttp2/client/chttp2_connector.cc
@@ -336,7 +316,6 @@ add_library(grpc
   ${_gRPC_SOURCE_DIR}/src/core/ext/transport/chttp2/transport/ping_callbacks.cc
   ${_gRPC_SOURCE_DIR}/src/core/ext/transport/chttp2/transport/ping_promise.cc
   ${_gRPC_SOURCE_DIR}/src/core/ext/transport/chttp2/transport/ping_rate_policy.cc
-  ${_gRPC_SOURCE_DIR}/src/core/ext/transport/chttp2/transport/reclaimer.cc
   ${_gRPC_SOURCE_DIR}/src/core/ext/transport/chttp2/transport/stream_lists.cc
   ${_gRPC_SOURCE_DIR}/src/core/ext/transport/chttp2/transport/transport_common.cc
   ${_gRPC_SOURCE_DIR}/src/core/ext/transport/chttp2/transport/varint.cc
@@ -345,363 +324,32 @@ add_library(grpc
   ${_gRPC_SOURCE_DIR}/src/core/ext/transport/chttp2/transport/writing.cc
   ${_gRPC_SOURCE_DIR}/src/core/ext/transport/inproc/inproc_transport.cc
   ${_gRPC_SOURCE_DIR}/src/core/ext/transport/inproc/legacy_inproc_transport.cc
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/cel/expr/checked.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/cel/expr/syntax.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/config/common/mutation_rules/v3/mutation_rules.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/config/core/v3/cel.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/extensions/filters/http/ext_proc/v3/ext_proc.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/extensions/filters/http/ext_proc/v3/processing_mode.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/extensions/grpc_service/call_credentials/access_token/v3/access_token_credentials.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/extensions/grpc_service/channel_credentials/tls/v3/tls_credentials.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/extensions/grpc_service/channel_credentials/xds/v3/xds_credentials.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/service/ext_proc/v3/external_processor.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/grpc/channelz/v1/channelz.upb_minitable.c
   ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/grpc/gcp/altscontext.upb_minitable.c
   ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/grpc/gcp/handshaker.upb_minitable.c
   ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/grpc/gcp/transport_security_common.upb_minitable.c
   ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/grpc/health/v1/health.upb_minitable.c
   ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/grpc/lb/v1/load_balancer.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/grpc/lookup/v1/rls.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/grpc/lookup/v1/rls_config.upb_minitable.c
   ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/src/proto/grpc/channelz/v2/channelz.upb_minitable.c
   ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/src/proto/grpc/channelz/v2/service.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/cel/expr/checked.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/cel/expr/syntax.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/config/common/mutation_rules/v3/mutation_rules.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/config/core/v3/cel.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/extensions/common/matching/v3/extension_matcher.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/extensions/filters/common/matcher/action/v3/skip_action.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/extensions/filters/http/composite/v3/composite.upbdefs.c
   ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/src/proto/grpc/channelz/v2/property_list.upb_minitable.c
   ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/src/proto/grpc/channelz/v2/promise.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/extensions/filters/http/composite/v3/composite.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/extensions/filters/common/matcher/action/v3/skip_action.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/extensions/common/matching/v3/extension_matcher.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/admin/v3/certs.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/admin/v3/clusters.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/admin/v3/config_dump.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/admin/v3/config_dump_shared.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/admin/v3/init_dump.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/admin/v3/listeners.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/admin/v3/memory.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/admin/v3/metrics.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/admin/v3/mutex_stats.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/admin/v3/server_info.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/admin/v3/tap.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/annotations/deprecation.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/annotations/resource.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/config/accesslog/v3/accesslog.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/config/bootstrap/v3/bootstrap.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/config/cluster/v3/circuit_breaker.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/config/cluster/v3/cluster.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/config/cluster/v3/filter.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/config/cluster/v3/outlier_detection.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/config/common/matcher/v3/matcher.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/config/core/v3/address.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/config/core/v3/backoff.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/config/core/v3/base.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/config/core/v3/config_source.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/config/core/v3/event_service_config.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/config/core/v3/extension.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/config/core/v3/grpc_method_list.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/config/core/v3/grpc_service.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/config/core/v3/health_check.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/config/core/v3/http_service.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/config/core/v3/http_uri.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/config/core/v3/protocol.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/config/core/v3/proxy_protocol.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/config/core/v3/resolver.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/config/core/v3/socket_cmsg_headers.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/config/core/v3/socket_option.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/config/core/v3/substitution_format_string.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/config/core/v3/udp_socket_config.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/config/endpoint/v3/endpoint.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/config/endpoint/v3/endpoint_components.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/config/endpoint/v3/load_report.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/config/listener/v3/api_listener.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/config/listener/v3/listener.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/config/listener/v3/listener_components.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/config/listener/v3/quic_config.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/config/listener/v3/udp_listener_config.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/config/metrics/v3/metrics_service.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/config/metrics/v3/stats.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/config/overload/v3/overload.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/config/rbac/v3/rbac.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/config/route/v3/route.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/config/route/v3/route_components.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/config/route/v3/scoped_route.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/config/tap/v3/common.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/config/trace/v3/datadog.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/config/trace/v3/dynamic_ot.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/config/trace/v3/http_tracer.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/config/trace/v3/lightstep.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/config/trace/v3/opentelemetry.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/config/trace/v3/service.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/config/trace/v3/skywalking.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/config/trace/v3/trace.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/config/trace/v3/xray.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/config/trace/v3/zipkin.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/data/accesslog/v3/accesslog.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/extensions/clusters/aggregate/v3/cluster.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/extensions/filters/common/fault/v3/fault.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/extensions/filters/http/fault/v3/fault.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/extensions/filters/http/gcp_authn/v3/gcp_authn.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/extensions/filters/http/rbac/v3/rbac.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/extensions/filters/http/router/v3/router.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/extensions/filters/http/stateful_session/v3/stateful_session.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/extensions/filters/network/http_connection_manager/v3/http_connection_manager.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/extensions/http/stateful_session/cookie/v3/cookie.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/extensions/load_balancing_policies/client_side_weighted_round_robin/v3/client_side_weighted_round_robin.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/extensions/load_balancing_policies/common/v3/common.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/extensions/load_balancing_policies/pick_first/v3/pick_first.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/extensions/load_balancing_policies/ring_hash/v3/ring_hash.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/extensions/load_balancing_policies/wrr_locality/v3/wrr_locality.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/extensions/transport_sockets/http_11_proxy/v3/upstream_http_11_connect.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/extensions/transport_sockets/tls/v3/cert.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/extensions/transport_sockets/tls/v3/common.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/extensions/transport_sockets/tls/v3/secret.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/extensions/transport_sockets/tls/v3/tls.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/extensions/transport_sockets/tls/v3/tls_spiffe_validator_config.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/extensions/upstreams/http/v3/http_protocol_options.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/service/discovery/v3/ads.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/service/discovery/v3/discovery.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/service/load_stats/v3/lrs.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/service/status/v3/csds.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/type/http/v3/cookie.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/type/http/v3/path_transformation.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/type/matcher/v3/address.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/type/matcher/v3/filter_state.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/type/matcher/v3/http_inputs.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/type/matcher/v3/metadata.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/type/matcher/v3/node.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/type/matcher/v3/number.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/type/matcher/v3/path.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/type/matcher/v3/regex.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/type/matcher/v3/status_code_input.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/type/matcher/v3/string.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/type/matcher/v3/struct.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/type/matcher/v3/value.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/type/metadata/v3/metadata.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/type/tracing/v3/custom_tag.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/type/v3/hash_policy.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/type/v3/http.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/type/v3/http_status.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/type/v3/percent.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/type/v3/range.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/type/v3/ratelimit_strategy.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/type/v3/ratelimit_unit.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/type/v3/semantic_version.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/envoy/type/v3/token_bucket.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/google/api/annotations.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/google/api/expr/v1alpha1/checked.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/google/api/expr/v1alpha1/syntax.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/google/api/http.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/google/api/httpbody.upb_minitable.c
   ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/google/protobuf/any.upb_minitable.c
   ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/google/protobuf/duration.upb_minitable.c
   ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/google/protobuf/empty.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/google/protobuf/struct.upb_minitable.c
   ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/google/protobuf/timestamp.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/google/protobuf/wrappers.upb_minitable.c
   ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/google/rpc/status.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/udpa/annotations/migrate.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/udpa/annotations/security.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/udpa/annotations/sensitive.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/udpa/annotations/status.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/udpa/annotations/versioning.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/validate/validate.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/xds/annotations/v3/migrate.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/xds/annotations/v3/security.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/xds/annotations/v3/sensitive.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/xds/annotations/v3/status.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/xds/annotations/v3/versioning.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/xds/core/v3/authority.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/xds/core/v3/cidr.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/xds/core/v3/collection_entry.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/xds/core/v3/context_params.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/xds/core/v3/extension.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/xds/core/v3/resource.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/xds/core/v3/resource_locator.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/xds/core/v3/resource_name.upb_minitable.c
   ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/xds/data/orca/v3/orca_load_report.upb_minitable.c
   ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/xds/service/orca/v3/orca.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/xds/type/matcher/v3/cel.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/xds/type/matcher/v3/domain.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/xds/type/matcher/v3/http_inputs.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/xds/type/matcher/v3/ip.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/xds/type/matcher/v3/matcher.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/xds/type/matcher/v3/range.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/xds/type/matcher/v3/regex.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/xds/type/matcher/v3/string.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/xds/type/v3/cel.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/xds/type/v3/range.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upb-gen/xds/type/v3/typed_struct.upb_minitable.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/admin/v3/certs.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/admin/v3/clusters.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/admin/v3/config_dump.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/admin/v3/config_dump_shared.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/admin/v3/init_dump.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/admin/v3/listeners.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/admin/v3/memory.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/admin/v3/metrics.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/admin/v3/mutex_stats.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/admin/v3/server_info.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/admin/v3/tap.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/annotations/deprecation.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/annotations/resource.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/config/accesslog/v3/accesslog.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/config/bootstrap/v3/bootstrap.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/config/cluster/v3/circuit_breaker.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/config/cluster/v3/cluster.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/config/cluster/v3/filter.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/config/cluster/v3/outlier_detection.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/config/common/matcher/v3/matcher.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/config/core/v3/address.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/config/core/v3/backoff.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/config/core/v3/base.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/config/core/v3/config_source.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/config/core/v3/event_service_config.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/config/core/v3/extension.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/config/core/v3/grpc_method_list.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/config/core/v3/grpc_service.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/config/core/v3/health_check.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/config/core/v3/http_service.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/config/core/v3/http_uri.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/config/core/v3/protocol.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/config/core/v3/proxy_protocol.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/config/core/v3/resolver.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/config/core/v3/socket_cmsg_headers.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/config/core/v3/socket_option.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/config/core/v3/substitution_format_string.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/config/core/v3/udp_socket_config.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/config/endpoint/v3/endpoint.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/config/endpoint/v3/endpoint_components.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/config/endpoint/v3/load_report.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/config/listener/v3/api_listener.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/config/listener/v3/listener.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/config/listener/v3/listener_components.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/config/listener/v3/quic_config.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/config/listener/v3/udp_listener_config.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/config/metrics/v3/metrics_service.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/config/metrics/v3/stats.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/config/overload/v3/overload.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/config/rbac/v3/rbac.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/config/route/v3/route.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/config/route/v3/route_components.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/config/route/v3/scoped_route.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/config/tap/v3/common.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/config/trace/v3/datadog.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/config/trace/v3/dynamic_ot.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/config/trace/v3/http_tracer.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/config/trace/v3/lightstep.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/config/trace/v3/opentelemetry.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/config/trace/v3/service.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/config/trace/v3/skywalking.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/config/trace/v3/trace.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/config/trace/v3/xray.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/config/trace/v3/zipkin.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/data/accesslog/v3/accesslog.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/extensions/clusters/aggregate/v3/cluster.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/extensions/filters/common/fault/v3/fault.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/extensions/filters/http/ext_proc/v3/ext_proc.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/extensions/filters/http/ext_proc/v3/processing_mode.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/extensions/filters/http/fault/v3/fault.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/extensions/filters/http/gcp_authn/v3/gcp_authn.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/extensions/filters/http/rbac/v3/rbac.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/extensions/filters/http/router/v3/router.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/extensions/filters/http/stateful_session/v3/stateful_session.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/extensions/filters/network/http_connection_manager/v3/http_connection_manager.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/extensions/http/stateful_session/cookie/v3/cookie.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/extensions/transport_sockets/http_11_proxy/v3/upstream_http_11_connect.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/extensions/transport_sockets/tls/v3/cert.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/extensions/transport_sockets/tls/v3/common.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/extensions/transport_sockets/tls/v3/secret.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/extensions/transport_sockets/tls/v3/tls.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/extensions/transport_sockets/tls/v3/tls_spiffe_validator_config.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/extensions/upstreams/http/v3/http_protocol_options.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/service/discovery/v3/ads.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/service/discovery/v3/discovery.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/service/load_stats/v3/lrs.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/service/status/v3/csds.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/type/http/v3/cookie.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/type/http/v3/path_transformation.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/type/matcher/v3/address.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/type/matcher/v3/filter_state.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/type/matcher/v3/http_inputs.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/type/matcher/v3/metadata.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/type/matcher/v3/node.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/type/matcher/v3/number.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/type/matcher/v3/path.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/type/matcher/v3/regex.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/type/matcher/v3/status_code_input.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/type/matcher/v3/string.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/type/matcher/v3/struct.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/type/matcher/v3/value.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/type/metadata/v3/metadata.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/type/tracing/v3/custom_tag.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/type/v3/hash_policy.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/type/v3/http.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/type/v3/http_status.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/type/v3/percent.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/type/v3/range.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/type/v3/ratelimit_strategy.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/type/v3/ratelimit_unit.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/type/v3/semantic_version.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/envoy/type/v3/token_bucket.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/google/api/annotations.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/google/api/expr/v1alpha1/checked.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/google/api/expr/v1alpha1/syntax.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/google/api/http.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/google/api/httpbody.upbdefs.c
   ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/google/protobuf/any.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/google/protobuf/descriptor.upbdefs.c
   ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/google/protobuf/duration.upbdefs.c
   ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/google/protobuf/empty.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/google/protobuf/struct.upbdefs.c
   ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/google/protobuf/timestamp.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/google/protobuf/wrappers.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/google/rpc/status.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/grpc/channelz/v1/channelz.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/grpc/lookup/v1/rls_config.upbdefs.c
   ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/src/proto/grpc/channelz/v2/channelz.upbdefs.c
   ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/src/proto/grpc/channelz/v2/promise.upbdefs.c
   ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/src/proto/grpc/channelz/v2/property_list.upbdefs.c
   ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/src/proto/grpc/channelz/v2/service.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/udpa/annotations/migrate.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/udpa/annotations/security.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/udpa/annotations/sensitive.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/udpa/annotations/status.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/udpa/annotations/versioning.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/validate/validate.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/xds/annotations/v3/migrate.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/xds/annotations/v3/security.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/xds/annotations/v3/sensitive.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/xds/annotations/v3/status.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/xds/annotations/v3/versioning.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/xds/core/v3/authority.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/xds/core/v3/cidr.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/xds/core/v3/collection_entry.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/xds/core/v3/context_params.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/xds/core/v3/extension.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/xds/core/v3/resource.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/xds/core/v3/resource_locator.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/xds/core/v3/resource_name.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/xds/type/matcher/v3/cel.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/xds/type/matcher/v3/domain.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/xds/type/matcher/v3/http_inputs.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/xds/type/matcher/v3/ip.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/xds/type/matcher/v3/matcher.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/xds/type/matcher/v3/range.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/xds/type/matcher/v3/regex.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/xds/type/matcher/v3/string.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/xds/type/v3/cel.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/xds/type/v3/range.upbdefs.c
-  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/xds/type/v3/typed_struct.upbdefs.c
   ${_gRPC_SOURCE_DIR}/src/core/filter/auth/client_auth_filter.cc
   ${_gRPC_SOURCE_DIR}/src/core/filter/auth/server_auth_filter.cc
-  ${_gRPC_SOURCE_DIR}/src/core/filter/composite/composite_filter.cc
-  ${_gRPC_SOURCE_DIR}/src/core/filter/ext_proc/ext_proc_filter.cc
-  ${_gRPC_SOURCE_DIR}/src/core/filter/ext_proc/ext_proc_messages.cc
   ${_gRPC_SOURCE_DIR}/src/core/filter/fused_filters.cc
   ${_gRPC_SOURCE_DIR}/src/core/handshaker/http_connect/http_connect_client_handshaker.cc
   ${_gRPC_SOURCE_DIR}/src/core/handshaker/security/pipelined_secure_endpoint.cc
@@ -721,7 +369,6 @@ add_library(grpc
   ${_gRPC_SOURCE_DIR}/src/core/net/socket_mutator.cc
   ${_gRPC_SOURCE_DIR}/src/core/resolver/dns/dns_resolver.cc
   ${_gRPC_SOURCE_DIR}/src/core/resolver/dns/service_config_helper.cc
-  ${_gRPC_SOURCE_DIR}/src/core/server/xds_server_config_fetcher_legacy.cc
   ${_gRPC_SOURCE_DIR}/src/core/telemetry/context_list_entry.cc
   ${_gRPC_SOURCE_DIR}/src/core/telemetry/instrument.cc
   ${_gRPC_SOURCE_DIR}/src/core/transport/message_size_service_config.cc
@@ -729,15 +376,11 @@ add_library(grpc
   ${_gRPC_SOURCE_DIR}/src/core/tsi/ssl_telemetry_utils.cc
   ${_gRPC_SOURCE_DIR}/src/core/tsi/tls_telemetry.cc
   ${_gRPC_SOURCE_DIR}/src/core/util/address_sorting_init.cc
-  ${_gRPC_SOURCE_DIR}/src/core/util/grpc_check.cc
-  ${_gRPC_SOURCE_DIR}/src/core/util/postmortem_emit.cc
   ${_gRPC_SOURCE_DIR}/src/core/util/wait_for_single_owner.cc
-  ${_gRPC_SOURCE_DIR}/src/core/xds/grpc/blackboard.cc
   ${_gRPC_SOURCE_DIR}/src/core/handshaker/endpoint_info/endpoint_info_handshaker.cc
   ${_gRPC_SOURCE_DIR}/src/core/handshaker/handshaker.cc
   ${_gRPC_SOURCE_DIR}/src/core/handshaker/handshaker_registry.cc
   ${_gRPC_SOURCE_DIR}/src/core/handshaker/http_connect/http_connect_client_handshaker.cc  ${_gRPC_SOURCE_DIR}/src/core/handshaker/http_connect/http_proxy_mapper.cc
-  ${_gRPC_SOURCE_DIR}/src/core/handshaker/http_connect/xds_http_proxy_mapper.cc
   ${_gRPC_SOURCE_DIR}/src/core/handshaker/proxy_mapper_registry.cc
   ${_gRPC_SOURCE_DIR}/src/core/handshaker/security/pipelined_secure_endpoint.cc  ${_gRPC_SOURCE_DIR}/src/core/handshaker/security/secure_endpoint.cc
   ${_gRPC_SOURCE_DIR}/src/core/handshaker/security/security_handshaker.cc
@@ -779,7 +422,6 @@ add_library(grpc
   ${_gRPC_SOURCE_DIR}/src/core/lib/event_engine/posix_engine/timer.cc
   ${_gRPC_SOURCE_DIR}/src/core/lib/event_engine/posix_engine/timer_heap.cc
   ${_gRPC_SOURCE_DIR}/src/core/lib/event_engine/posix_engine/timer_manager.cc
-  ${_gRPC_SOURCE_DIR}/src/core/lib/event_engine/posix_engine/traced_buffer_list.cc
   ${_gRPC_SOURCE_DIR}/src/core/lib/event_engine/posix_engine/wakeup_fd_eventfd.cc
   ${_gRPC_SOURCE_DIR}/src/core/lib/event_engine/posix_engine/wakeup_fd_pipe.cc
   ${_gRPC_SOURCE_DIR}/src/core/lib/event_engine/posix_engine/wakeup_fd_posix_default.cc
@@ -791,7 +433,6 @@ add_library(grpc
   ${_gRPC_SOURCE_DIR}/src/core/lib/event_engine/thread_pool/thread_count.cc
   ${_gRPC_SOURCE_DIR}/src/core/lib/event_engine/thread_pool/thread_pool_factory.cc
   ${_gRPC_SOURCE_DIR}/src/core/lib/event_engine/thread_pool/work_stealing_thread_pool.cc
-  ${_gRPC_SOURCE_DIR}/src/core/lib/event_engine/thready_event_engine/thready_event_engine.cc
   ${_gRPC_SOURCE_DIR}/src/core/lib/event_engine/time_util.cc
   ${_gRPC_SOURCE_DIR}/src/core/lib/event_engine/utils.cc
   ${_gRPC_SOURCE_DIR}/src/core/lib/event_engine/windows/grpc_polled_fd_windows.cc
@@ -804,15 +445,12 @@ add_library(grpc
   ${_gRPC_SOURCE_DIR}/src/core/lib/event_engine/work_queue/basic_work_queue.cc
   ${_gRPC_SOURCE_DIR}/src/core/lib/experiments/config.cc
   ${_gRPC_SOURCE_DIR}/src/core/lib/experiments/experiments.cc
-  ${_gRPC_SOURCE_DIR}/src/core/lib/iomgr/buffer_list.cc
   ${_gRPC_SOURCE_DIR}/src/core/lib/iomgr/call_combiner.cc
-  ${_gRPC_SOURCE_DIR}/src/core/lib/iomgr/cfstream_handle.cc
   ${_gRPC_SOURCE_DIR}/src/core/lib/iomgr/closure.cc
   ${_gRPC_SOURCE_DIR}/src/core/lib/iomgr/combiner.cc
   ${_gRPC_SOURCE_DIR}/src/core/lib/iomgr/dualstack_socket_posix.cc
   ${_gRPC_SOURCE_DIR}/src/core/lib/iomgr/endpoint.cc
   ${_gRPC_SOURCE_DIR}/src/core/lib/iomgr/endpoint_cfstream.cc
-  ${_gRPC_SOURCE_DIR}/src/core/lib/iomgr/endpoint_pair_posix.cc
   ${_gRPC_SOURCE_DIR}/src/core/lib/iomgr/endpoint_pair_windows.cc
   ${_gRPC_SOURCE_DIR}/src/core/lib/iomgr/error.cc
   ${_gRPC_SOURCE_DIR}/src/core/lib/iomgr/error_cfstream.cc
@@ -881,13 +519,8 @@ add_library(grpc
   ${_gRPC_SOURCE_DIR}/src/core/lib/resource_quota/periodic_update.cc
   ${_gRPC_SOURCE_DIR}/src/core/lib/resource_quota/resource_quota.cc
   ${_gRPC_SOURCE_DIR}/src/core/lib/resource_quota/thread_quota.cc
-  ${_gRPC_SOURCE_DIR}/src/core/lib/security/authorization/audit_logging.cc
   ${_gRPC_SOURCE_DIR}/src/core/lib/security/authorization/authorization_policy_provider_vtable.cc
-  ${_gRPC_SOURCE_DIR}/src/core/lib/security/authorization/grpc_authorization_engine.cc
   ${_gRPC_SOURCE_DIR}/src/core/lib/security/authorization/grpc_server_authz_filter.cc
-  ${_gRPC_SOURCE_DIR}/src/core/lib/security/authorization/matchers.cc
-  ${_gRPC_SOURCE_DIR}/src/core/lib/security/authorization/rbac_policy.cc
-  ${_gRPC_SOURCE_DIR}/src/core/lib/security/authorization/stdout_logger.cc
   ${_gRPC_SOURCE_DIR}/src/core/lib/slice/percent_encoding.cc
   ${_gRPC_SOURCE_DIR}/src/core/lib/slice/slice.cc
   ${_gRPC_SOURCE_DIR}/src/core/lib/slice/slice_buffer.cc
@@ -939,44 +572,29 @@ add_library(grpc
   ${_gRPC_SOURCE_DIR}/src/core/load_balancing/pick_first/pick_first.cc
   ${_gRPC_SOURCE_DIR}/src/core/load_balancing/priority/priority.cc
   ${_gRPC_SOURCE_DIR}/src/core/load_balancing/ring_hash/ring_hash.cc
-  ${_gRPC_SOURCE_DIR}/src/core/load_balancing/rls/rls.cc
   ${_gRPC_SOURCE_DIR}/src/core/load_balancing/round_robin/round_robin.cc
   ${_gRPC_SOURCE_DIR}/src/core/load_balancing/weighted_round_robin/static_stride_scheduler.cc
   ${_gRPC_SOURCE_DIR}/src/core/load_balancing/weighted_round_robin/weighted_round_robin.cc
   ${_gRPC_SOURCE_DIR}/src/core/load_balancing/weighted_target/weighted_target.cc
-  ${_gRPC_SOURCE_DIR}/src/core/load_balancing/xds/cds.cc
-  ${_gRPC_SOURCE_DIR}/src/core/load_balancing/xds/xds_cluster_impl.cc
-  ${_gRPC_SOURCE_DIR}/src/core/load_balancing/xds/xds_cluster_manager.cc
-  ${_gRPC_SOURCE_DIR}/src/core/load_balancing/xds/xds_override_host.cc
-  ${_gRPC_SOURCE_DIR}/src/core/load_balancing/xds/xds_wrr_locality.cc
   ${_gRPC_SOURCE_DIR}/src/core/plugin_registry/grpc_plugin_registry.cc
   ${_gRPC_SOURCE_DIR}/src/core/plugin_registry/grpc_plugin_registry_extra.cc
   ${_gRPC_SOURCE_DIR}/src/core/resolver/endpoint_addresses.cc
   ${_gRPC_SOURCE_DIR}/src/core/resolver/fake/fake_resolver.cc
-  ${_gRPC_SOURCE_DIR}/src/core/resolver/google_c2p/google_c2p_resolver.cc
   ${_gRPC_SOURCE_DIR}/src/core/resolver/polling_resolver.cc
   ${_gRPC_SOURCE_DIR}/src/core/resolver/resolver.cc
   ${_gRPC_SOURCE_DIR}/src/core/resolver/resolver_registry.cc
   ${_gRPC_SOURCE_DIR}/src/core/resolver/sockaddr/sockaddr_resolver.cc
-  ${_gRPC_SOURCE_DIR}/src/core/resolver/xds/xds_config.cc
-  ${_gRPC_SOURCE_DIR}/src/core/resolver/xds/xds_dependency_manager.cc
-  ${_gRPC_SOURCE_DIR}/src/core/resolver/xds/xds_resolver.cc
   ${_gRPC_SOURCE_DIR}/src/core/server/add_port.cc
   ${_gRPC_SOURCE_DIR}/src/core/server/server.cc
   ${_gRPC_SOURCE_DIR}/src/core/server/server_call_tracer_filter.cc
   ${_gRPC_SOURCE_DIR}/src/core/server/server_config_selector_filter.cc
-  ${_gRPC_SOURCE_DIR}/src/core/server/xds_channel_stack_modifier.cc
-  ${_gRPC_SOURCE_DIR}/src/core/server/xds_server_config_fetcher.cc
   ${_gRPC_SOURCE_DIR}/src/core/service_config/service_config_channel_arg_filter.cc
   ${_gRPC_SOURCE_DIR}/src/core/service_config/service_config_impl.cc
   ${_gRPC_SOURCE_DIR}/src/core/service_config/service_config_parser.cc
   ${_gRPC_SOURCE_DIR}/src/core/telemetry/call_tracer.cc
   ${_gRPC_SOURCE_DIR}/src/core/telemetry/default_tcp_tracer.cc
-  ${_gRPC_SOURCE_DIR}/src/core/telemetry/histogram_view.cc
   ${_gRPC_SOURCE_DIR}/src/core/telemetry/metrics.cc
-  ${_gRPC_SOURCE_DIR}/src/core/telemetry/stats.cc
   ${_gRPC_SOURCE_DIR}/src/core/telemetry/stats_data.cc
-  ${_gRPC_SOURCE_DIR}/src/core/telemetry/tcp_tracer.cc
   ${_gRPC_SOURCE_DIR}/src/core/transport/auth_context.cc
   ${_gRPC_SOURCE_DIR}/src/core/transport/endpoint_transport_client_channel_factory.cc
   ${_gRPC_SOURCE_DIR}/src/core/tsi/alts/crypt/aes_gcm.cc
@@ -998,7 +616,6 @@ add_library(grpc
   ${_gRPC_SOURCE_DIR}/src/core/tsi/alts/zero_copy_frame_protector/alts_grpc_record_protocol_common.cc
   ${_gRPC_SOURCE_DIR}/src/core/tsi/alts/zero_copy_frame_protector/alts_iovec_record_protocol.cc
   ${_gRPC_SOURCE_DIR}/src/core/tsi/alts/zero_copy_frame_protector/alts_zero_copy_grpc_protector.cc
-  ${_gRPC_SOURCE_DIR}/src/core/tsi/fake_transport_security.cc
   ${_gRPC_SOURCE_DIR}/src/core/tsi/local_transport_security.cc
   ${_gRPC_SOURCE_DIR}/src/core/tsi/ssl/key_logging/ssl_key_logging.cc
   ${_gRPC_SOURCE_DIR}/src/core/tsi/ssl/session_cache/ssl_session_boringssl.cc
@@ -1011,7 +628,6 @@ add_library(grpc
   ${_gRPC_SOURCE_DIR}/src/core/util/backoff.cc
   ${_gRPC_SOURCE_DIR}/src/core/util/dump_args.cc
   ${_gRPC_SOURCE_DIR}/src/core/util/event_log.cc
-  ${_gRPC_SOURCE_DIR}/src/core/util/gcp_metadata_query.cc
   ${_gRPC_SOURCE_DIR}/src/core/util/gethostname_fallback.cc
   ${_gRPC_SOURCE_DIR}/src/core/util/gethostname_host_name_max.cc
   ${_gRPC_SOURCE_DIR}/src/core/util/gethostname_sysconf.cc
@@ -1027,7 +643,6 @@ add_library(grpc
   ${_gRPC_SOURCE_DIR}/src/core/util/json/json_writer.cc
   ${_gRPC_SOURCE_DIR}/src/core/util/latent_see.cc
   ${_gRPC_SOURCE_DIR}/src/core/util/load_file.cc
-  ${_gRPC_SOURCE_DIR}/src/core/util/matchers.cc
   ${_gRPC_SOURCE_DIR}/src/core/util/per_cpu.cc
   ${_gRPC_SOURCE_DIR}/src/core/util/posix/directory_reader.cc
   ${_gRPC_SOURCE_DIR}/src/core/util/random_early_detection.cc
@@ -1037,57 +652,9 @@ add_library(grpc
   ${_gRPC_SOURCE_DIR}/src/core/util/time.cc
   ${_gRPC_SOURCE_DIR}/src/core/util/time_averaged_stats.cc
   ${_gRPC_SOURCE_DIR}/src/core/util/uri.cc
-  ${_gRPC_SOURCE_DIR}/src/core/util/uuid_v4.cc
   ${_gRPC_SOURCE_DIR}/src/core/util/validation_errors.cc
   ${_gRPC_SOURCE_DIR}/src/core/util/windows/directory_reader.cc
   ${_gRPC_SOURCE_DIR}/src/core/util/work_serializer.cc
-  ${_gRPC_SOURCE_DIR}/src/core/xds/grpc/certificate_provider_store.cc
-  ${_gRPC_SOURCE_DIR}/src/core/xds/grpc/file_watcher_certificate_provider_factory.cc
-  ${_gRPC_SOURCE_DIR}/src/core/xds/grpc/streaming_call_promise_wrapper.cc
-  ${_gRPC_SOURCE_DIR}/src/core/xds/grpc/xds_audit_logger_registry.cc
-  ${_gRPC_SOURCE_DIR}/src/core/xds/grpc/xds_bootstrap_grpc.cc
-  ${_gRPC_SOURCE_DIR}/src/core/xds/grpc/xds_bootstrap_grpc_builder.cc
-  ${_gRPC_SOURCE_DIR}/src/core/xds/grpc/xds_certificate_provider.cc
-  ${_gRPC_SOURCE_DIR}/src/core/xds/grpc/xds_client_grpc.cc
-  ${_gRPC_SOURCE_DIR}/src/core/xds/grpc/xds_cluster.cc
-  ${_gRPC_SOURCE_DIR}/src/core/xds/grpc/xds_cluster_parser.cc
-  ${_gRPC_SOURCE_DIR}/src/core/xds/grpc/xds_cluster_specifier_plugin.cc
-  ${_gRPC_SOURCE_DIR}/src/core/xds/grpc/xds_common_types.cc
-  ${_gRPC_SOURCE_DIR}/src/core/xds/grpc/xds_common_types_parser.cc
-  ${_gRPC_SOURCE_DIR}/src/core/xds/grpc/xds_endpoint.cc
-  ${_gRPC_SOURCE_DIR}/src/core/xds/grpc/xds_endpoint_parser.cc
-  ${_gRPC_SOURCE_DIR}/src/core/xds/grpc/xds_grpc_service_parser.cc
-  ${_gRPC_SOURCE_DIR}/src/core/xds/grpc/xds_health_status.cc
-  ${_gRPC_SOURCE_DIR}/src/core/xds/grpc/xds_http_composite_filter.cc
-  ${_gRPC_SOURCE_DIR}/src/core/xds/grpc/xds_http_ext_proc_filter.cc
-  ${_gRPC_SOURCE_DIR}/src/core/xds/grpc/xds_http_fault_filter.cc
-  ${_gRPC_SOURCE_DIR}/src/core/xds/grpc/xds_http_filter.cc
-  ${_gRPC_SOURCE_DIR}/src/core/xds/grpc/xds_http_filter_registry.cc
-  ${_gRPC_SOURCE_DIR}/src/core/xds/grpc/xds_http_gcp_authn_filter.cc
-  ${_gRPC_SOURCE_DIR}/src/core/xds/grpc/xds_http_rbac_filter.cc
-  ${_gRPC_SOURCE_DIR}/src/core/xds/grpc/xds_http_stateful_session_filter.cc
-  ${_gRPC_SOURCE_DIR}/src/core/xds/grpc/xds_lb_policy_registry.cc
-  ${_gRPC_SOURCE_DIR}/src/core/xds/grpc/xds_listener.cc
-  ${_gRPC_SOURCE_DIR}/src/core/xds/grpc/xds_listener_parser.cc
-  ${_gRPC_SOURCE_DIR}/src/core/xds/grpc/xds_matcher.cc
-  ${_gRPC_SOURCE_DIR}/src/core/xds/grpc/xds_matcher_action.cc
-  ${_gRPC_SOURCE_DIR}/src/core/xds/grpc/xds_matcher_context.cc
-  ${_gRPC_SOURCE_DIR}/src/core/xds/grpc/xds_matcher_input.cc
-  ${_gRPC_SOURCE_DIR}/src/core/xds/grpc/xds_matcher_parse.cc
-  ${_gRPC_SOURCE_DIR}/src/core/xds/grpc/xds_metadata.cc
-  ${_gRPC_SOURCE_DIR}/src/core/xds/grpc/xds_metadata_parser.cc
-  ${_gRPC_SOURCE_DIR}/src/core/xds/grpc/xds_route_config.cc
-  ${_gRPC_SOURCE_DIR}/src/core/xds/grpc/xds_route_config_parser.cc
-  ${_gRPC_SOURCE_DIR}/src/core/xds/grpc/xds_routing.cc
-  ${_gRPC_SOURCE_DIR}/src/core/xds/grpc/xds_server_grpc.cc
-  ${_gRPC_SOURCE_DIR}/src/core/xds/grpc/xds_tls_context.cc
-  ${_gRPC_SOURCE_DIR}/src/core/xds/grpc/xds_tls_context_parser.cc
-  ${_gRPC_SOURCE_DIR}/src/core/xds/grpc/xds_transport_grpc.cc
-  ${_gRPC_SOURCE_DIR}/src/core/xds/xds_client/lrs_client.cc
-  ${_gRPC_SOURCE_DIR}/src/core/xds/xds_client/xds_api.cc
-  ${_gRPC_SOURCE_DIR}/src/core/xds/xds_client/xds_backend_metric_propagation.cc
-  ${_gRPC_SOURCE_DIR}/src/core/xds/xds_client/xds_bootstrap.cc
-  ${_gRPC_SOURCE_DIR}/src/core/xds/xds_client/xds_client.cc
 )
 
 target_compile_features(grpc PUBLIC cxx_std_17)
@@ -1957,38 +1524,28 @@ add_library(grpc++
   ${_gRPC_SOURCE_DIR}/src/cpp/client/call_credentials.cc
   ${_gRPC_SOURCE_DIR}/src/cpp/client/channel_cc.cc
   ${_gRPC_SOURCE_DIR}/src/cpp/client/channel_credentials.cc
-  ${_gRPC_SOURCE_DIR}/src/cpp/client/client_callback.cc
   ${_gRPC_SOURCE_DIR}/src/cpp/client/client_context.cc
   ${_gRPC_SOURCE_DIR}/src/cpp/client/client_interceptor.cc
   ${_gRPC_SOURCE_DIR}/src/cpp/client/client_stats_interceptor.cc
   ${_gRPC_SOURCE_DIR}/src/cpp/client/create_channel.cc
   ${_gRPC_SOURCE_DIR}/src/cpp/client/create_channel_internal.cc
-  ${_gRPC_SOURCE_DIR}/src/cpp/client/create_channel_posix.cc
   ${_gRPC_SOURCE_DIR}/src/cpp/client/global_callback_hook.cc
   ${_gRPC_SOURCE_DIR}/src/cpp/client/insecure_credentials.cc
   ${_gRPC_SOURCE_DIR}/src/cpp/client/secure_credentials.cc
-  ${_gRPC_SOURCE_DIR}/src/cpp/client/xds_credentials.cc
   ${_gRPC_SOURCE_DIR}/src/cpp/common/alarm.cc
   ${_gRPC_SOURCE_DIR}/src/cpp/common/auth_property_iterator.cc
   ${_gRPC_SOURCE_DIR}/src/cpp/common/channel_arguments.cc
   ${_gRPC_SOURCE_DIR}/src/cpp/common/completion_queue_cc.cc
-  ${_gRPC_SOURCE_DIR}/src/cpp/common/resource_quota_cc.cc
   ${_gRPC_SOURCE_DIR}/src/cpp/common/rpc_method.cc
   ${_gRPC_SOURCE_DIR}/src/cpp/common/secure_auth_context.cc
-  ${_gRPC_SOURCE_DIR}/src/cpp/common/secure_create_auth_context.cc
-  ${_gRPC_SOURCE_DIR}/src/cpp/common/tls_certificate_provider.cc
-  ${_gRPC_SOURCE_DIR}/src/cpp/common/tls_certificate_verifier.cc
   ${_gRPC_SOURCE_DIR}/src/cpp/common/tls_credentials_options.cc
-  ${_gRPC_SOURCE_DIR}/src/cpp/common/validate_service_config.cc
   ${_gRPC_SOURCE_DIR}/src/cpp/common/version_cc.cc
-  ${_gRPC_SOURCE_DIR}/src/cpp/server/async_generic_service.cc
   ${_gRPC_SOURCE_DIR}/src/cpp/server/backend_metric_recorder.cc
   ${_gRPC_SOURCE_DIR}/src/cpp/server/channel_argument_option.cc
   ${_gRPC_SOURCE_DIR}/src/cpp/server/create_default_thread_pool.cc
   ${_gRPC_SOURCE_DIR}/src/cpp/server/external_connection_acceptor_impl.cc
   ${_gRPC_SOURCE_DIR}/src/cpp/server/health/default_health_check_service.cc
   ${_gRPC_SOURCE_DIR}/src/cpp/server/health/health_check_service.cc
-  ${_gRPC_SOURCE_DIR}/src/cpp/server/health/health_check_service_server_builder_option.cc
   ${_gRPC_SOURCE_DIR}/src/cpp/server/insecure_server_credentials.cc
   ${_gRPC_SOURCE_DIR}/src/cpp/server/secure_server_credentials.cc
   ${_gRPC_SOURCE_DIR}/src/cpp/server/server_builder.cc
@@ -1996,13 +1553,9 @@ add_library(grpc++
   ${_gRPC_SOURCE_DIR}/src/cpp/server/server_cc.cc
   ${_gRPC_SOURCE_DIR}/src/cpp/server/server_context.cc
   ${_gRPC_SOURCE_DIR}/src/cpp/server/server_credentials.cc
-  ${_gRPC_SOURCE_DIR}/src/cpp/server/server_posix.cc
-  ${_gRPC_SOURCE_DIR}/src/cpp/server/xds_server_builder.cc
-  ${_gRPC_SOURCE_DIR}/src/cpp/server/xds_server_credentials.cc
   ${_gRPC_SOURCE_DIR}/src/cpp/thread_manager/thread_manager.cc
   ${_gRPC_SOURCE_DIR}/src/cpp/util/byte_buffer_cc.cc
   ${_gRPC_SOURCE_DIR}/src/cpp/util/status.cc
-  ${_gRPC_SOURCE_DIR}/src/cpp/util/string_ref.cc
   ${_gRPC_SOURCE_DIR}/src/cpp/util/time_cc.cc
   ${gRPC_UPB_GEN_DUPL_SRC}
 )

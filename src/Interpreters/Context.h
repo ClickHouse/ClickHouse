@@ -4,6 +4,7 @@
 #include <Common/CopyPolicy.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Access/QueryPrivilegesInfo.h>
+#include <Access/Common/SQLSecurityDefs.h>
 #include <Core/BackgroundSchedulePoolTaskHolder.h>
 #include <Core/Block_fwd.h>
 #include <Core/Joins.h>
@@ -146,6 +147,7 @@ class TextIndexTokensCache;
 class TextIndexHeaderCache;
 class TextIndexPostingsCache;
 class ProcessList;
+class QueryFoldedConstantsCache;
 class QueryStatus;
 using QueryStatusPtr = std::shared_ptr<QueryStatus>;
 class Macros;
@@ -154,6 +156,8 @@ struct FileProgress;
 class Clusters;
 class QueryResultCache;
 class QueryConditionCache;
+class IQueryConditionCacheSink;
+using QueryConditionCacheSinkPtr = std::shared_ptr<IQueryConditionCacheSink>;
 class AICallResultCache;
 class EncryptionHeaderCache;
 class ISystemLog;
@@ -232,6 +236,8 @@ using StoragePolicyPtr = std::shared_ptr<const IStoragePolicy>;
 using StoragePoliciesMap = std::map<String, StoragePolicyPtr>;
 class StoragePolicySelector;
 using StoragePolicySelectorPtr = std::shared_ptr<const StoragePolicySelector>;
+class IObjectStorage;
+using ObjectStoragePtr = std::shared_ptr<IObjectStorage>;
 class ServerType;
 template <class Queue>
 class MergeTreeBackgroundExecutor;
@@ -504,6 +510,9 @@ protected:
     std::optional<MergeTreeAllRangesCallback> merge_tree_all_ranges_callback;
     UUID parallel_replicas_group_uuid{UUIDHelpers::Nil};
 
+    /// On a stateless worker, collects query condition cache entries to send back to the coordinator.
+    QueryConditionCacheSinkPtr query_condition_cache_sink;
+
     BlockMarshallingCallback block_marshalling_callback;
 
     bool is_under_restore = false;
@@ -641,6 +650,9 @@ protected:
     mutable QueryFactoriesInfo query_factories_info;
     /// Created by `makeQueryContext` and shared by every context copied from the query context.
     DistributedPlanLocalObjectPtr distributed_plan_local_object;
+    /// Set by the interpreter of a query that automatic parallel replicas consider, and shared by every context copied
+    /// from its context.
+    std::shared_ptr<QueryFoldedConstantsCache> query_folded_constants_cache;
     QueryPrivilegesInfoPtr query_privileges_info;
     /// Query metrics for reading data asynchronously with IAsynchronousReader.
     mutable std::shared_ptr<AsyncReadCounters> async_read_counters;
@@ -712,6 +724,11 @@ protected:
     /// replicas (including the replicas of a `Distributed` shard) or a `-Cluster` storage: a replica cannot run them with its
     /// privileges. Plan-based local reads stay allowed.
     bool is_sql_security_overridden_body = false;
+    /// The value of `sql_security_view_isolation` that decides how the body of a `SQL SECURITY DEFINER` / `NONE` view is read:
+    /// the one of its definer (or of the profile of a `NONE` view). It is kept apart from the settings on purpose: the settings
+    /// of the body take the invoker's `compatibility`, which would change the value, and they are sent to other servers,
+    /// which may not know every value.
+    std::optional<SQLSecurityViewIsolation> sql_security_view_isolation_of_body;
     /// Which join statistics EXPLAIN ANALYZE needs. It is a context field rather than a setting on
     /// purpose: only Interpreter may turn it on, but it must reach every join of the
     /// query, including joins in nested plans, which EXPLAIN also prints.
@@ -720,6 +737,8 @@ protected:
     /// single-node plan. It is a context field rather than a setting, because it must reach every planning of that
     /// plan, including views analyzed later by their own interpreters, and no `SETTINGS` clause there may undo it.
     bool is_automatic_parallel_replicas_probe = false;
+    /// Set for the query that `EXPLAIN` describes: its plan is shown to the user, see `StorageView::readImpl`.
+    bool is_explain = false;
     /// Set for the context `system.tables` reads table totals with: a storage that would have to read remote
     /// storage (e.g. data lake metadata) to compute `totalRows`/`totalBytes` returns nullopt instead.
     bool totals_without_storage_access = false;
@@ -899,6 +918,7 @@ private:
     mutable std::mutex stateless_worker_allocation_mutex;
     mutable StatelessWorkerAllocationPtr stateless_worker_allocation;
     mutable StatelessWorkersProviderPtr stateless_worker_provider;
+    mutable String stateless_worker_cluster_log_name;
 
     Context();
     Context(const Context &);
@@ -1024,6 +1044,16 @@ public:
     [[noreturn]]
 #endif
     void setTemporaryStorageInDistributedCache(size_t max_size);
+    /// Spilling to disk throws `NOT_IMPLEMENTED` with `reason`, for a process that has no temporary storage.
+    void setTemporaryStorageDisabled(const String & reason);
+
+    /// The object storage for the temporary files of distributed queries, one for all queries. `creator` makes it
+    /// on the first call and on the first call after a reset.
+    /// The context owns the storage, so it is destroyed together with the context and not by the destructor of
+    /// a global variable at exit: the storage can be S3, and its client must not outlive the AWS SDK.
+    ObjectStoragePtr getOrCreateDistributedQueryTemporaryFilesStorage(const std::function<ObjectStoragePtr()> & creator) const;
+    /// Makes the next `getOrCreateDistributedQueryTemporaryFilesStorage` create the storage again, from the current config.
+    void resetDistributedQueryTemporaryFilesStorage() const;
 
     using ConfigurationPtr = Poco::AutoPtr<Poco::Util::AbstractConfiguration>;
 
@@ -1146,10 +1176,9 @@ public:
     void setMutationWorkload(const String & value);
     bool getThrowOnUnknownWorkload() const;
     void setThrowOnUnknownWorkload(bool value);
-    bool getCPUSlotPreemption() const;
     UInt64 getCPUSlotQuantum() const;
     UInt64 getCPUSlotPreemptionTimeout() const;
-    void setCPUSlotPreemption(bool cpu_slot_preemption, UInt64 cpu_slot_quantum_ns, UInt64 cpu_slot_preemption_timeout_ms);
+    void setCPUSlotPreemption(UInt64 cpu_slot_quantum_ns, UInt64 cpu_slot_preemption_timeout_ms);
     bool getCPUSlotParking() const;
     void setCPUSlotParking(bool value);
     UInt64 getConcurrentThreadsSoftLimitNum() const;
@@ -1332,6 +1361,11 @@ public:
     void addDistributedPlanLocalObject(DistributedPlanLocalObject::Kind kind, const String & name) const;
     std::shared_ptr<const DistributedPlanLocalObject> getDistributedPlanLocalObject() const;
 
+    /// What the analyses of this query folded its non-deterministic constants to (see `QueryFoldedConstantsCache`).
+    /// Null unless automatic parallel replicas consider the query.
+    const std::shared_ptr<QueryFoldedConstantsCache> & getQueryFoldedConstantsCache() const { return query_folded_constants_cache; }
+    void setQueryFoldedConstantsCache(std::shared_ptr<QueryFoldedConstantsCache> cache) { query_folded_constants_cache = std::move(cache); }
+
     /// RAII scope that suppresses calls to addQueryFactoriesInfo() on the current thread.
     /// Use it in introspection paths (e.g. reading system.functions) where instantiating
     /// every function — and the helper functions they construct internally — must not
@@ -1394,7 +1428,8 @@ public:
     void setCurrentDatabase(const String & name);
     /// Set current_database without validating that database exists.
     /// Use during bootstrap/restore scenarios where database may not be loaded yet.
-    void setCurrentDatabaseUnchecked(const String & name);
+    /// With `allow_empty`, an empty name leaves the context without a current database.
+    void setCurrentDatabaseUnchecked(const String & name, bool allow_empty = false);
     /// Set current_database for global context. We don't validate that database
     /// exists because it should be set before databases loading.
     void setCurrentDatabaseNameInGlobalContext(const String & name);
@@ -1696,6 +1731,7 @@ public:
     {
         return is_background_operation;
     }
+    void setBackgroundOperation() { is_background_operation = true; }
     ContextMutablePtr getBackgroundContext() const;
 
     ContextMutablePtr getBufferContext() const;
@@ -1797,6 +1833,8 @@ public:
     StatelessWorkersProviderPtr getStatelessWorkersProvider() const;
     /// The query's allocation, shared by all of its distributed plans.
     StatelessWorkerAllocationPtr getOrCreateStatelessWorkerAllocation() const;
+    /// The name `system.query_log` shows for the cluster the query allocated workers from, empty if it allocated none.
+    String getStatelessWorkerClusterForQueryLog() const;
 
     /// Set auxiliary zookeepers configuration at server starting or configuration reloading.
     void reloadAuxiliaryZooKeepersConfigIfChanged(const ConfigurationPtr & config);
@@ -1966,6 +2004,10 @@ public:
     void updateAICallResultCacheConfiguration(const Poco::Util::AbstractConfiguration & config, size_t max_cache_size);
     std::shared_ptr<AICallResultCache> getAICallResultCache() const;
     void clearAICallResultCache() const;
+
+    /// Where a stateless worker task records query condition cache entries for the coordinator (nullptr elsewhere).
+    void setQueryConditionCacheSink(QueryConditionCacheSinkPtr sink);
+    QueryConditionCacheSinkPtr getQueryConditionCacheSink() const;
 
     void setEncryptionHeaderCache(const String & cache_policy, size_t max_size_in_bytes, double size_ratio);
     void updateEncryptionHeaderCacheConfiguration(const Poco::Util::AbstractConfiguration & config, size_t max_cache_size);
@@ -2153,6 +2195,9 @@ public:
 
     using StoragePolicyCreator = std::function<StoragePolicyPtr(const StoragePoliciesMap & storage_policies_map)>;
     StoragePolicyPtr getOrCreateStoragePolicy(const String & name, StoragePolicyCreator creator) const;
+    /// Installs the policy, replacing any policy already cached under its name. The name must be temporary
+    /// (`StoragePolicySelector::TMP_STORAGE_POLICY_PREFIX`), otherwise this throws.
+    void addOrReplaceTemporaryStoragePolicy(StoragePolicyPtr storage_policy) const;
 
     /// Get the server uptime in seconds.
     double getUptimeSeconds() const;
@@ -2213,6 +2258,8 @@ public:
 
     bool isSQLSecurityOverriddenBody() const { return is_sql_security_overridden_body; }
     void setSQLSecurityOverriddenBody(bool value) { is_sql_security_overridden_body = value; }
+    std::optional<SQLSecurityViewIsolation> getSQLSecurityViewIsolationOfBody() const { return sql_security_view_isolation_of_body; }
+    void setSQLSecurityViewIsolationOfBody(SQLSecurityViewIsolation value) { sql_security_view_isolation_of_body = value; }
     /// Turns off in the body of a `SQL SECURITY DEFINER` / `NONE` view the parallel replicas modes that would hand its reads
     /// to other replicas. Called once the settings of the body are applied, and again after each `SETTINGS` clause inside it.
     void restrictParallelReplicasInSQLSecurityOverriddenBody();
@@ -2225,6 +2272,9 @@ public:
 
     bool isAutomaticParallelReplicasProbe() const { return is_automatic_parallel_replicas_probe; }
     void setIsAutomaticParallelReplicasProbe(bool value) { is_automatic_parallel_replicas_probe = value; }
+
+    [[nodiscard]] bool isExplain() const { return is_explain; }
+    void setIsExplain(bool value) { is_explain = value; }
 
     [[nodiscard]] bool totalsWithoutStorageAccess() const { return totals_without_storage_access; }
     void setTotalsWithoutStorageAccess(bool value) { totals_without_storage_access = value; }
@@ -2303,10 +2353,14 @@ public:
     void initZooKeeperMetadataTransaction(ZooKeeperMetadataTransactionPtr txn, bool attach_existing = false);
     /// Returns context of current distributed DDL query or nullptr.
     ZooKeeperMetadataTransactionPtr getZooKeeperMetadataTransaction() const;
+    /// Detaches a copy of a query context from the transaction of that query.
+    /// The transaction can be committed only once, so a nested query that must not commit it runs without it.
+    void resetZooKeeperMetadataTransaction();
 
     /// Tells DatabaseReplicated to make this query conditional: it'll only succeed if table with the given UUID exists.
     /// Used by refreshable materialized views to prevent creating inner tables after the MV is dropped.
     /// A CREATE with a parent table re-creates the view's inner table from its stored definition.
+    /// A RENAME moves only a table created with the same parent.
     void setParentTable(UUID uuid);
     std::optional<UUID> getParentTable() const;
     /// Allows cancelling DDL query in DatabaseReplicated. Usage:
@@ -2334,6 +2388,9 @@ public:
     void initCurrentTransaction(MergeTreeTransactionPtr txn);
     void setCurrentTransaction(MergeTreeTransactionPtr txn);
     MergeTreeTransactionPtr getCurrentTransaction() const;
+    /// Detaches a copy of a query context from the transaction of that query: a nested query runs outside of it.
+    /// The transaction itself is owned by the session or query context and is not affected.
+    void resetCurrentTransactionOfCopy();
 
     bool isServerCompletelyStarted() const;
     void setServerCompletelyStarted();
@@ -2402,6 +2459,8 @@ public:
     /// variant over `cluster_for_parallel_replicas`, which ships the query text to the replicas.
     bool canReplaceClusterEngineWithClusterVariant() const;
     bool canUseParallelReplicasOnInitiator() const;
+    /// Whether the initiator would use parallel replicas if the query were not inside a transaction.
+    bool canUseParallelReplicasOnInitiatorIgnoringTransaction() const;
     bool canUseParallelReplicasOnFollower() const;
     bool canUseParallelReplicasCustomKey() const;
     bool canUseParallelReplicasCustomKeyForCluster(const Cluster & cluster) const;
@@ -2453,7 +2512,8 @@ private:
     /// `ignore_automatic_parallel_replicas` is for cluster engines (`s3`, `url`, a table of a data lake catalog, ...):
     /// `automatic_parallel_replicas_mode` only decides for `MergeTree` reads, so they use parallel replicas whenever
     /// they are enabled. It is also set for a follower, which reads the way the initiator decided.
-    bool canUseTaskBasedParallelReplicasImpl(bool ignore_automatic_parallel_replicas) const;
+    bool canUseTaskBasedParallelReplicasImpl(bool ignore_automatic_parallel_replicas, bool ignore_transaction = false) const;
+    bool canUseParallelReplicasOnInitiatorImpl(bool ignore_transaction) const;
 
     std::shared_ptr<const SettingsConstraintsAndProfileIDs> getSettingsConstraintsAndCurrentProfilesWithLock() const;
 

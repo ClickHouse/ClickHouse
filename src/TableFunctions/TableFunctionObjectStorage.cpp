@@ -1,10 +1,13 @@
 #include <string_view>
+#include <base/pathToString.h>
 #include <Databases/DataLake/DataLakeConstants.h>
 #include "config.h"
 
 #include <Core/Settings.h>
 #include <Core/SettingsEnums.h>
 
+#include <Access/Common/AccessType.h>
+#include <Access/ContextAccess.h>
 #include <Analyzer/FunctionNode.h>
 #include <Analyzer/TableFunctionNode.h>
 #include <Interpreters/Context.h>
@@ -18,6 +21,9 @@
 #include <TableFunctions/registerTableFunctions.h>
 
 #include <Interpreters/parseColumnsListForTableFunction.h>
+
+#include <Common/FullyQualifiedObjectPath.h>
+#include <Poco/URI.h>
 
 #include <Storages/ObjectStorage/Utils.h>
 #include <Storages/NamedCollectionsHelpers.h>
@@ -50,6 +56,7 @@ namespace Setting
 
 namespace ErrorCodes
 {
+    extern const int ACCESS_DENIED;
     extern const int BAD_ARGUMENTS;
     extern const int LOGICAL_ERROR;
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
@@ -173,6 +180,91 @@ StorageObjectStorageConfigurationPtr TableFunctionObjectStorage<Definition, Conf
 }
 
 template <typename Definition, typename Configuration, bool is_data_lake>
+void TableFunctionObjectStorage<Definition, Configuration, is_data_lake>::checkPathsIfSourceGrantFiltered(
+    const ContextPtr & context, bool is_insert_query) const
+{
+    if constexpr (is_data_lake)
+    {
+        /// An HDFS grant filters the authority only, which no path of the metadata can leave.
+        const auto source = getSourceAccessObject();
+        if (!source || *source == AccessTypeObjects::Source::HDFS
+            || !(configuration->isIcebergConfiguration() || configuration->isDeltaLakeConfiguration()))
+            return;
+
+        /// A copy of the query context, e.g. of `viewIfPermitted` or a `JOIN`, can be gone before the files are read. It has the user
+        /// of the query context, and the body of a `DEFINER` view has a query context of its own.
+        const auto access_context = context->hasQueryContext() ? ContextPtr(context->getQueryContext()) : context;
+
+        /// An insert reads the files of the current snapshot and writes new ones.
+        const auto access = access_context->getAccess();
+        const bool check_read = !access->isGranted(AccessType::READ, toStringSource(*source));
+        const bool check_write = is_insert_query && !access->isGranted(AccessType::WRITE, toStringSource(*source));
+
+        /// Decided once, before the metadata is built. Resolving the structure decides for a read, so an insert that resolved
+        /// it first, through `viewIfPermitted`, cannot check WRITE.
+        if (paths_checked_for_insert)
+        {
+            if (check_write && !*paths_checked_for_insert)
+                throw Exception(
+                    ErrorCodes::ACCESS_DENIED,
+                    "Not enough privileges. To execute this query, it's necessary to have the grant WRITE ON {} without a filter, "
+                    "or to pass the structure of the table, which was resolved for a read before the insert",
+                    toStringSource(*source));
+            return;
+        }
+        paths_checked_for_insert = is_insert_query;
+        if (!check_read && !check_write)
+            return;
+
+        /// The server lists the files of a relative local path by their absolute paths in `user_files_path`.
+        String user_files_path;
+        if (configuration->getType() == ObjectStorageType::Local && access_context->getApplicationType() == Context::ApplicationType::SERVER
+            && pathFromString(configuration->getRawPath().path).is_relative())
+            user_files_path = pathToGenericString((pathFromString(access_context->getUserFilesPath()) / "").lexically_normal());
+
+        /// The context can hold the storage of this function, which holds the configuration.
+        configuration->setSourceAccessCheck(
+            [weak_context = ContextWeakPtr(access_context),
+             weak_configuration = StorageObjectStorageConfigurationWeakPtr(configuration),
+             checked_source = *source,
+             check_read,
+             check_write,
+             user_files_path](const String & path, bool is_uri)
+            {
+                const auto checked_context = weak_context.lock();
+                const auto checked_configuration = weak_configuration.lock();
+                if (!checked_context || !checked_configuration)
+                    throw Exception(ErrorCodes::ACCESS_DENIED, "Cannot check the source grant for '{}' after the query finished", path);
+                String uri;
+                if (!is_uri)
+                {
+                    const bool in_user_files = !user_files_path.empty() && path.starts_with(user_files_path);
+                    uri = checked_configuration->getURIForAccessCheck(in_user_files ? path.substr(user_files_path.size()) : path);
+                }
+                else if (const auto qualified = trySplitFullyQualifiedObjectPath(path))
+                {
+                    /// The storage reads the key in another bucket as written, and the check decodes the path of the URI.
+                    String encoded_key;
+                    Poco::URI::encode(qualified->key, "", encoded_key);
+                    uri = fmt::format("{}://{}/{}", qualified->scheme, qualified->object_namespace, encoded_key);
+                }
+                try
+                {
+                    if (check_read)
+                        checkSourceAccessForURI(checked_context, AccessType::READ, checked_source, uri);
+                    if (check_write)
+                        checkSourceAccessForURI(checked_context, AccessType::WRITE, checked_source, uri);
+                }
+                catch (Exception & e)
+                {
+                    e.addMessage("while checking the source grant for the file '{}' of the table", path);
+                    throw;
+                }
+            });
+    }
+}
+
+template <typename Definition, typename Configuration, bool is_data_lake>
 VectorWithMemoryTracking<size_t> TableFunctionObjectStorage<Definition, Configuration, is_data_lake>::skipAnalysisForArguments(
     const QueryTreeNodePtr & query_node_table_function, ContextPtr) const
 {
@@ -229,6 +321,10 @@ ColumnsDescription TableFunctionObjectStorage<
 {
     if (configuration->structure == "auto")
     {
+        /// The metadata is initialized here, so the check is set before. Resolving the structure only reads: `DESCRIBE` passes
+        /// is_insert_query = true too. A table created from the function is not checked, as in `executeImpl`.
+        if (!creates_table)
+            checkPathsIfSourceGrantFiltered(context, /*is_insert_query*/ false);
         configuration->check(context);
         auto storage = getObjectStorage(context, /*create_readonly=*/ true);
         configuration->lazyInitializeIfNeeded(object_storage, context);
@@ -266,6 +362,8 @@ StoragePtr TableFunctionObjectStorage<Definition, Configuration, is_data_lake>::
     bool is_insert_query) const
 {
     chassert(configuration);
+    if (!isTableDefinition(cached_columns))
+        checkPathsIfSourceGrantFiltered(context, is_insert_query);
     ColumnsDescription columns;
 
     if (configuration->structure != "auto")
@@ -296,7 +394,8 @@ StoragePtr TableFunctionObjectStorage<Definition, Configuration, is_data_lake>::
     /// Stored columns accompany a table definition rather than an ad-hoc query, so creation and
     /// replay must resolve to the same storage.
     if (can_use_parallel_replicas && !is_secondary_query && !is_insert_query && cached_columns.empty()
-        && !context->isSQLSecurityOverriddenBody())
+        && !context->isSQLSecurityOverriddenBody()
+        && StorageObjectStorageCluster::canSendToNodes(*configuration, context, parallel_replicas_cluster_name))
     {
         storage = std::make_shared<StorageObjectStorageCluster>(
             parallel_replicas_cluster_name,
@@ -1528,7 +1627,7 @@ SELECT * FROM HDFS('hdfs://hdfs1:9000/data/path/date=*/country=*/code=*/*.parque
 
 - [Virtual columns](/reference/engines/table-engines/index#table_engines-virtual_columns)
 )DOCS_MD", .category = FunctionDocumentation::Category::TableFunction},
-        SecretArgumentsSpec{},
+        hdfsSecretArguments(),
         {.allow_readonly = false, .named_collection_argument = 0}
     );
 #endif
@@ -2370,7 +2469,7 @@ The command returns a table with `metric_name` and `metric_value` columns showin
          {.description = R"(The table function can be used to read the Iceberg table stored on HDFS virtual filesystem.)",
             .syntax = "icebergHDFS(url)",
             .category = FunctionDocumentation::Category::TableFunction},
-         DataLake::withSecretSettings(SecretArgumentsSpec{}),
+         DataLake::withSecretSettings(hdfsSecretArguments()),
          {.allow_readonly = false, .named_collection_argument = 0});
 #endif
     factory.registerFunction<TableFunctionIcebergLocal>(
@@ -2491,10 +2590,10 @@ Table function `paimon` is an alias to `paimonS3` now.
 |DOUBLE     |Float64      |
 |STRING,VARCHAR,BYTES,VARBINARY     |String      |
 |DATE     |Date32      |
-|TIME(p),TIME     |Time('UTC')      |
-|TIMESTAMP(p) WITH LOCAL TIME ZONE     |DateTime64      |
-|TIMESTAMP(p)     |DateTime64('UTC')      |
-|CHAR     |FixedString(1)      |
+|TIME(p),TIME     |Int64      |
+|TIMESTAMP(p) WITH LOCAL TIME ZONE     |DateTime64(p)      |
+|TIMESTAMP(p)     |DateTime64(p, 'UTC')      |
+|CHAR(n)     |FixedString(n)      |
 |BINARY(n)     |FixedString(n)      |
 |DECIMAL(P,S)     |Decimal(P,S)      |
 |ARRAY     |Array      |
@@ -2545,7 +2644,7 @@ Data types supported in Paimon partition keys:
          {.description = R"(The table function can be used to read the Paimon table stored on HDFS virtual filesystem.)",
             .syntax = "paimonHDFS(url)",
             .category = FunctionDocumentation::Category::TableFunction},
-         DataLake::withSecretSettings(SecretArgumentsSpec{}),
+         DataLake::withSecretSettings(hdfsSecretArguments()),
          {.allow_readonly = false, .named_collection_argument = 0});
 #endif
     factory.registerFunction<TableFunctionPaimonLocal>(

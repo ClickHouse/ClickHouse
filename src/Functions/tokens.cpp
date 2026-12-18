@@ -97,6 +97,15 @@ std::unique_ptr<ITokenizer> createTokenizer(const ColumnsWithTypeAndName & argum
     return TokenizerFactory::instance().get(tokenizer_str, params);
 }
 
+/// Appends a token for which the chars of the result have to grow first.
+NO_INLINE void appendTokenAfterGrowing(ColumnString::Chars & chars, ColumnString::Offsets & offsets, const char * token_start, size_t token_len)
+{
+    const size_t new_size = chars.size() + token_len;
+    chars.resize(new_size);
+    memcpy(chars.data() + new_size - token_len, token_start, token_len);
+    offsets.push_back(new_size);
+}
+
 template <typename TokensTraits>
 class ExecutableFunctionTokens final : public IExecutableFunction
 {
@@ -159,9 +168,12 @@ private:
         auto & offsets_data = column_offsets_input.getData();
         offsets_data.resize(input_rows_count);
 
+        auto & result_chars = column_result.getChars();
+        auto & result_offsets = column_result.getOffsets();
+
         /// Tokens that are disjoint substrings of the rows fit into the input chars; n-grams may need more.
         if constexpr (TokensTraits::mode == TokensMode::Plain && std::is_same_v<StringColumnType, ColumnString>)
-            column_result.getChars().reserve_exact(column_input.getChars().size());
+            result_chars.reserve_exact(column_input.getChars().size());
 
         for (size_t i = 0; i < input_rows_count; ++i)
         {
@@ -181,25 +193,31 @@ private:
             }
             else
             {
-                forEachToken(tokenizer_, input.data(), input.size(), [&](const char * token_start, size_t token_len)
+                forEachToken(tokenizer_, input.data(), input.size(), [&](const char * token_start, size_t token_len) ALWAYS_INLINE
                 {
-                    if (token_len <= 16)
+                    /// The chars of the result end at its last offset (`offsets[-1]` is 0 before the first token).
+                    const size_t new_size = result_offsets.back() + token_len;
+                    if (token_len <= 16) [[likely]]
                     {
                         /// Plain tokens are slices of the input column, which has 15 bytes of right padding.
-                        auto & chars = column_result.getChars();
-                        const size_t new_size = chars.size() + token_len;
-                        chars.resize(new_size);
+                        result_chars.resize(new_size);
                         if (token_len)
-                            memcpySmallAllowReadWriteOverflow15(chars.data() + new_size - token_len, token_start, token_len);
-                        column_result.getOffsets().push_back(new_size);
+                            memcpySmallAllowReadWriteOverflow15(result_chars.data() + new_size - token_len, token_start, token_len);
+                        result_offsets.push_back(new_size);
                     }
+                    else if (new_size > result_chars.capacity()) [[unlikely]]
+                        appendTokenAfterGrowing(result_chars, result_offsets, token_start, token_len);
                     else
-                        column_result.insertData(token_start, token_len);
+                    {
+                        result_chars.resize_assume_reserved(new_size);
+                        memcpy(result_chars.data() + new_size - token_len, token_start, token_len);
+                        result_offsets.push_back(new_size);
+                    }
                     return false;
                 });
             }
 
-            offsets_data[i] = column_result.size();
+            offsets_data[i] = result_offsets.size();
         }
     }
 
@@ -314,7 +332,7 @@ public:
         }
 
         validateFunctionArguments(name, arguments, mandatory_args, optional_args);
-        return std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>());
+        return make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>());
     }
 
     FunctionBasePtr buildImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & return_type) const override
