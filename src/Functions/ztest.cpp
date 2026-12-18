@@ -167,9 +167,7 @@ public:
             }
 
             // pvalue
-            Float64 pvalue = 0;
-            Float64 one_side = 1 - boost::math::cdf(nd, std::abs(zstat));
-            pvalue = one_side * 2;
+            const Float64 pvalue = 2 * boost::math::cdf(nd, -std::abs(zstat));
 
             // Confidence intervals
             Float64 d = props_x - props_y;
