@@ -399,6 +399,9 @@ public:
         auto result_keys = keys_data_left.cloneEmpty();
         auto result_values = values_data_left.cloneEmpty();
 
+        const auto * string_keys_left = typeid_cast<const ColumnString *>(&keys_data_left);
+        const auto * string_keys_right = typeid_cast<const ColumnString *>(&keys_data_right);
+
         const bool insert_key_ranges = hasPlainInsertRangeFrom(keys_data_left);
         const bool insert_value_ranges = hasPlainInsertRangeFrom(values_data_left);
 
@@ -443,12 +446,12 @@ public:
                 current_offset += to - from;
             };
 
-            auto execute_row = [&](const auto & set)
+            auto execute_row_with_keys = [&](const auto & set, const auto & keys_left)
             {
                 size_t range_begin = left_from;
                 for (size_t i = left_from; i < left_to; ++i)
                 {
-                    if (set.find(keys_data_left.getDataAt(i)))
+                    if (set.find(keys_left.getDataAt(i)))
                     {
                         if (i > range_begin)
                             insert_left_range(range_begin, i);
@@ -459,6 +462,14 @@ public:
                     insert_left_range(range_begin, left_to);
             };
 
+            auto execute_row = [&](const auto & set)
+            {
+                if (string_keys_left)
+                    execute_row_with_keys(set, *string_keys_left);
+                else
+                    execute_row_with_keys(set, keys_data_left);
+            };
+
             if (is_right_const)
             {
                 execute_row(right_keys_const);
@@ -466,8 +477,15 @@ public:
             else
             {
                 Set right_keys;
-                for (size_t i = right_from; i < right_to; ++i)
-                    right_keys.insert(keys_data_right.getDataAt(i));
+                auto insert_right_keys = [&](const auto & keys_right)
+                {
+                    for (size_t i = right_from; i < right_to; ++i)
+                        right_keys.insert(keys_right.getDataAt(i));
+                };
+                if (string_keys_right)
+                    insert_right_keys(*string_keys_right);
+                else
+                    insert_right_keys(keys_data_right);
 
                 execute_row(right_keys);
             }
