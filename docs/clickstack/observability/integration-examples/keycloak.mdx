@@ -1,0 +1,124 @@
+---
+slug: /clickstack/observability/integration-examples/keycloak
+title: 'Monitoring Keycloak with ClickHouse Observability'
+sidebarTitle: 'Keycloak'
+description: 'Send traces from Keycloak to ClickHouse Observability with its built-in OpenTelemetry support.'
+doc_type: 'guide'
+keywords: ['Keycloak', 'identity and access management', 'IAM', 'Keycloak Operator', 'OTLP', 'traces', 'OpenTelemetry', 'ClickHouse Observability']
+---
+
+import { BetaBadge } from "/snippets/components/BetaBadge/BetaBadge.jsx";
+
+import { ClickStackIntegrates } from '/snippets/components/ClickStackIntegrates/ClickStackIntegrates.jsx'
+
+<ClickStackIntegrates signals={['traces']} />
+
+Keycloak exports traces over OTLP through its built-in OpenTelemetry support, so ClickHouse Observability receives a span for each request Keycloak handles without a collector. Keycloak can also export logs and metrics, which are still a preview and an experimental feature; they're covered in [Logs and metrics](#logs-metrics).
+
+## Prerequisites {#prerequisites}
+
+- **License:** Open source under the Apache License 2.0.
+- **Status:** Traces are fully supported. Logs are a preview feature and metrics are experimental; Keycloak doesn't recommend experimental features for production.
+- **Version:** Keycloak 26.6 or later. On Keycloak 26.5, use `tracing-header-Authorization` in place of `telemetry-header-Authorization`.
+- **Tested with:** Keycloak 26.6.4, December 2026 (traces).
+- Access to Keycloak's options, through the command line, `KC_*` environment variables, or the Keycloak custom resource if you use the Keycloak Operator.
+
+## Connection details {#connection-details}
+
+<Tabs>
+<Tab title="Fully managed">
+
+<BetaBadge label="Beta offering" />
+
+Open ClickHouse Observability and go to **Team Settings → Data → Managed Telemetry**. Copy your OTLP HTTP endpoint and API key.
+
+</Tab>
+<Tab title="Self-managed" id="self-managed">
+
+Use your collector's OTLP HTTP endpoint, for example `http://YOUR_COLLECTOR_HOST:4318`, in the examples below. If your collector doesn't require authentication, leave out the `Authorization` header. If you secured the ClickStack collector with `OTLP_AUTH_TOKEN`, send that token without the `Bearer` prefix.
+
+</Tab>
+</Tabs>
+
+## Configure Keycloak {#configure-keycloak}
+
+Keycloak uses gRPC by default, so set `telemetry-protocol` to `http/protobuf`. Set `telemetry-endpoint` to the base URL, because Keycloak adds `/v1/traces` itself. Add these options to the ones you already run Keycloak with.
+
+<Tabs>
+<Tab title="Command line">
+
+```shell
+bin/kc.sh start \
+  --tracing-enabled=true \
+  --telemetry-endpoint=https://YOUR_OTEL_ENDPOINT:4318 \
+  --telemetry-protocol=http/protobuf \
+  --telemetry-header-Authorization='Bearer YOUR_API_KEY'
+```
+
+</Tab>
+<Tab title="Environment variables">
+
+```shell
+export KC_TRACING_ENABLED=true
+export KC_TELEMETRY_ENDPOINT=https://YOUR_OTEL_ENDPOINT:4318
+export KC_TELEMETRY_PROTOCOL=http/protobuf
+export KC_TELEMETRY_HEADER_AUTHORIZATION="Bearer YOUR_API_KEY"
+```
+
+</Tab>
+<Tab title="Keycloak Operator">
+
+Add these fields to the `spec` of your Keycloak resource, which uses `apiVersion: k8s.keycloak.org/v2beta1`:
+
+```yaml
+spec:
+  telemetry:
+    endpoint: https://YOUR_OTEL_ENDPOINT:4318
+    protocol: http/protobuf
+  tracing:
+    enabled: true
+  additionalOptions:
+    - name: telemetry-header-Authorization
+      value: Bearer YOUR_API_KEY
+```
+
+To read the header from a Kubernetes Secret, replace `value` with `secret`, giving the Secret's `name` and `key`.
+
+</Tab>
+</Tabs>
+
+`tracing-enabled` is a build option. If you start an optimized image with `start --optimized`, set it when you run `kc.sh build`, and pass the endpoint, protocol, and header options at startup. See [Optimize the Keycloak startup](https://www.keycloak.org/server/configuration#_optimize_the_keycloak_startup).
+
+Keycloak traces every request by default. On busy servers, lower `tracing-sampler-ratio`, for example to `0.1`.
+
+## Logs and metrics {#logs-metrics}
+
+OpenTelemetry logs are a preview feature and metrics are experimental, so each needs its own feature flag and option on top of the configuration above. The `telemetry-*` endpoint, protocol, and header options apply to them too.
+
+```shell
+bin/kc.sh start \
+  --features=opentelemetry-logs,opentelemetry-metrics \
+  --tracing-enabled=true \
+  --telemetry-logs-enabled=true \
+  --metrics-enabled=true \
+  --telemetry-metrics-enabled=true \
+  --telemetry-endpoint=https://YOUR_OTEL_ENDPOINT:4318 \
+  --telemetry-protocol=http/protobuf \
+  --telemetry-header-Authorization='Bearer YOUR_API_KEY'
+```
+
+If you already enable other features, add these two to your `features` list. With environment variables, set `KC_FEATURES`, `KC_TELEMETRY_LOGS_ENABLED`, `KC_METRICS_ENABLED`, and `KC_TELEMETRY_METRICS_ENABLED` the same way. `features`, `telemetry-logs-enabled`, `metrics-enabled`, and `telemetry-metrics-enabled` are build options, like `tracing-enabled`.
+
+- `telemetry-logs-level` sets the most verbose level that Keycloak exports, `all` by default. It filters logs that Keycloak already writes, so `log-level` still decides what Keycloak logs.
+- `metrics-enabled` also serves Prometheus metrics on Keycloak's `/metrics` endpoint.
+- Metrics go out every 60 seconds by default. Change the interval with `telemetry-metrics-interval`.
+
+## Verify {#verify}
+
+Sign in to a realm or request a token, then open **Search** and select your traces source. Keycloak sets `service.name` to `keycloak`, which you can change with `telemetry-service-name`. Spans cover incoming HTTP requests, database calls, LDAP requests, and outgoing HTTP requests, and carry attributes such as `kc.realmName` and `kc.clientId`.
+
+## Troubleshooting {#troubleshooting}
+
+- **Keycloak doesn't start and reports a disabled option.** The telemetry options need at least one signal turned on. `telemetry-logs-enabled` needs the `opentelemetry-logs` feature, and `telemetry-metrics-enabled` needs `metrics-enabled` set to `true` and the `opentelemetry-metrics` feature.
+- **No data arrives.** Check that `telemetry-protocol` is `http/protobuf` and that `telemetry-endpoint` has no `/v1/traces` path, because Keycloak adds the path itself. Also check that the header reads `Authorization: Bearer` followed by your API key.
+- **An optimized image ignores the change.** Rebuild the image with the build options, as described in [Configure Keycloak](#configure-keycloak).
