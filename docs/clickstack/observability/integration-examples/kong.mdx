@@ -1,0 +1,133 @@
+---
+slug: /clickstack/observability/integration-examples/kong
+title: 'Monitoring Kong Gateway with ClickHouse Observability'
+sidebarTitle: 'Kong Gateway'
+description: 'Send traces, logs, and metrics from Kong Gateway to ClickHouse Observability with the bundled OpenTelemetry plugin.'
+doc_type: 'guide'
+keywords: ['Kong', 'Kong Gateway', 'API gateway', 'OpenTelemetry plugin', 'traces', 'logs', 'metrics', 'OpenTelemetry', 'ClickHouse Observability']
+---
+
+import { BetaBadge } from "/snippets/components/BetaBadge/BetaBadge.jsx";
+
+import { ClickStackIntegrates } from '/snippets/components/ClickStackIntegrates/ClickStackIntegrates.jsx'
+
+<ClickStackIntegrates signals={['logs', 'traces', 'metrics']} />
+
+Kong Gateway bundles an OpenTelemetry plugin that exports traces, logs, and metrics over OTLP/HTTP with protobuf payloads. You turn on tracing in Kong's configuration and enable the plugin once for all services, so ClickHouse Observability receives Kong's telemetry without a collector.
+
+## Prerequisites {#prerequisites}
+
+- **Version:** Kong Gateway 3.8 or later for traces and logs, and 3.13 or later for metrics and access logs. Kong's open-source releases stop at 3.9, so 3.13 and later come from the `kong/kong-gateway` image.
+- **Tested with:** Kong Gateway 3.16.0.5, December 2026.
+- Access to the configuration of your Kong nodes, through `kong.conf` or `KONG_*` environment variables, and to the Admin API or decK.
+
+## Connection details {#connection-details}
+
+<Tabs>
+<Tab title="Fully managed">
+
+<BetaBadge label="Beta offering" />
+
+Open ClickHouse Observability and go to **Team Settings → Data → Managed Telemetry**. Copy your OTLP HTTP endpoint and API key.
+
+</Tab>
+<Tab title="Self-managed" id="self-managed">
+
+Use your collector's OTLP HTTP endpoint, for example `http://YOUR_COLLECTOR_HOST:4318`, in the examples below. If your collector doesn't require authentication, leave out the `Authorization` header.
+
+</Tab>
+</Tabs>
+
+## Turn on tracing {#turn-on-tracing}
+
+Kong creates spans only when tracing instrumentation is on, and by default it traces 1% of requests. Set both values as environment variables on every Kong node that proxies traffic:
+
+```shell
+export KONG_TRACING_INSTRUMENTATIONS=all
+export KONG_TRACING_SAMPLING_RATE=1.0
+```
+
+In `kong.conf`, the same settings are `tracing_instrumentations = all` and `tracing_sampling_rate = 1.0`. With the Kong Helm chart, add them under `env` without the `KONG_` prefix. Restart Kong to apply them. Lower the sampling rate once you don't need every request traced.
+
+## Enable the OpenTelemetry plugin {#enable-plugin}
+
+Enable the plugin globally so it covers every service and route. Each signal has its own endpoint field, and Kong adds `headers` to every export request.
+
+<Tabs>
+<Tab title="decK">
+
+```yaml
+_format_version: "3.0"
+plugins:
+  - name: opentelemetry
+    config:
+      traces_endpoint: https://YOUR_OTEL_ENDPOINT:4318/v1/traces
+      logs_endpoint: https://YOUR_OTEL_ENDPOINT:4318/v1/logs
+      access_logs:
+        endpoint: https://YOUR_OTEL_ENDPOINT:4318/v1/logs
+      metrics:
+        endpoint: https://YOUR_OTEL_ENDPOINT:4318/v1/metrics
+        enable_request_metrics: true
+        enable_latency_metrics: true
+      headers:
+        Authorization: Bearer YOUR_API_KEY
+```
+
+If you manage Kong with decK, add the plugin to your state file and sync it as usual. Otherwise, save the snippet as `otel.yaml` and run `deck gateway apply otel.yaml`. Unlike `deck gateway sync`, `apply` doesn't delete entities that the file leaves out. In DB-less mode, add the same `plugins` entry to your declarative configuration file.
+
+</Tab>
+<Tab title="Admin API">
+
+```shell
+curl -X POST http://localhost:8001/plugins \
+  --header 'Content-Type: application/json' \
+  --data '{
+    "name": "opentelemetry",
+    "config": {
+      "traces_endpoint": "https://YOUR_OTEL_ENDPOINT:4318/v1/traces",
+      "logs_endpoint": "https://YOUR_OTEL_ENDPOINT:4318/v1/logs",
+      "access_logs": {
+        "endpoint": "https://YOUR_OTEL_ENDPOINT:4318/v1/logs"
+      },
+      "metrics": {
+        "endpoint": "https://YOUR_OTEL_ENDPOINT:4318/v1/metrics",
+        "enable_request_metrics": true,
+        "enable_latency_metrics": true
+      },
+      "headers": {
+        "Authorization": "Bearer YOUR_API_KEY"
+      }
+    }
+  }'
+```
+
+`localhost:8001` is the default Admin API address. In DB-less mode, the Admin API can't create plugins, so use the declarative configuration file instead.
+
+</Tab>
+</Tabs>
+
+For Kong Ingress Controller, Konnect, or Terraform, the [OpenTelemetry plugin page](https://developer.konghq.com/plugins/opentelemetry/) shows the same configuration in those formats.
+
+On older versions, adjust the configuration:
+
+- **Kong Gateway 3.13:** use the `access_logs_endpoint` field instead of the `access_logs` block.
+- **Kong Gateway 3.8 to 3.12, including open-source 3.8 and 3.9:** remove `access_logs` and `metrics`.
+- **Kong Gateway 3.4 to 3.7:** the plugin exports traces only. Rename `traces_endpoint` to `endpoint` and keep only that field and `headers`.
+
+## What the plugin sends {#what-the-plugin-sends}
+
+- `access_logs` sends one log record per request, with request, route, service, and latency details.
+- `logs_endpoint` receives Kong's runtime and error logs at or above Kong's log level. Logs that Kong writes while handling a request carry that request's trace ID.
+- `metrics` pushes every 60 seconds by default. `enable_request_metrics` and `enable_latency_metrics` add request counts and latency histograms per service and route. `enable_bandwidth_metrics` and `enable_upstream_health_metrics` add request and response sizes and upstream target health. All four flags are off by default.
+
+Kong treats `headers` values as referenceable, so you can store the API key in a [Kong vault](https://developer.konghq.com/gateway/entities/vault/) instead of the plugin configuration.
+
+## Verify {#verify}
+
+Send a few requests through Kong, then open **Search** and select your traces source. The plugin sets `service.name` to `kong`. To change it, add `service.name` under `resource_attributes` in the plugin configuration. Each traced request has a root span with attributes such as `http.method` and `http.url`, and request metrics carry `kong.service.name` and `kong.route.name`.
+
+## Troubleshooting {#troubleshooting}
+
+- **Kong rejects the plugin with an unknown field error.** Your version doesn't support a field in the snippet. Adjust the configuration as described in [Enable the OpenTelemetry plugin](#enable-plugin).
+- **Logs arrive but traces don't.** Check that `tracing_instrumentations` is set on every Kong node that proxies traffic and that you restarted Kong. At the default `tracing_sampling_rate` of `0.01`, Kong traces 1% of requests.
+- **Nothing arrives.** Check Kong's error log for failed exports from the plugin. Each endpoint must be the full URL including its `/v1/traces`, `/v1/logs`, or `/v1/metrics` path, and the header must read `Authorization: Bearer` followed by your API key.
