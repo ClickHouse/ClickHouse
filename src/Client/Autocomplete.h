@@ -86,7 +86,8 @@ public:
 
     /// Predict the token that follows `prefix` (the text up to the cursor, without the word that
     /// is being typed), most likely first. Returns an empty list until the model is loaded or when
-    /// there is nothing to predict.
+    /// there is nothing to predict. The text is all that is typed of the input: with the lines
+    /// that were entered before the one with the cursor, if it is typed in several lines.
     ///
     /// `typed_word` is what is typed of that token already, if anything: only the tokens that begin
     /// with it are predicted (the comparison ignores the case if it has no upper case letters, like
@@ -106,7 +107,8 @@ public:
     /// end of the text, for the lack of what comes next. A token that the parser stops at, or before,
     /// is a syntax error whatever is typed after it, so it is not predicted. In particular, nothing
     /// is predicted after a syntax error, and inside the data of an `INSERT`, which the parser
-    /// does not read.
+    /// does not read. A token that can continue the query is never rejected this way, while a few
+    /// that cannot do pass: the ones that a parser has looked at ahead without reading them.
     std::vector<std::string> predictNextTokens(const String & prefix, std::string_view typed_word = {});
 
     /// Let the model learn a query that has finished in this session.

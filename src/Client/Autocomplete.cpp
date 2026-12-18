@@ -84,10 +84,10 @@ constexpr double NEXT_TOKEN_MIN_PROBABILITY = 0.02;
 /// so this is also the most runs of the parser that a keystroke costs.
 constexpr size_t PREDICTION_CANDIDATES = 2 * TYPED_TOKEN_PREDICTIONS;
 
-/// The parser checks the candidates at every keystroke, so nothing is predicted in a query that
+/// The parser checks the candidates at every keystroke, so nothing is predicted in a text that
 /// is longer than this. The same limit as for the highlighting (see `highlight`), which is not done
-/// for such a query either.
-constexpr size_t MAX_QUERY_SIZE_TO_PREDICT_IN = 10000;
+/// for such a text either.
+constexpr size_t MAX_TEXT_SIZE_TO_PREDICT_IN = 10000;
 
 /// How often the background loader of the history looks whether the client is leaving, while it
 /// waits for the server.
@@ -208,42 +208,87 @@ std::optional<String> textOfHistoryQueryToLearn(const String & query)
     return String(Autocomplete::withoutInsertData(query, *parsed_query));
 }
 
-/// Whether the parser gets to the end of `text`: it is a query, or the beginning of one, which
-/// the parser fails on only at the end of the text, for the lack of what comes next.
+/// The `INSERT` whose data is written in the text right after the query, also when it is under
+/// `EXPLAIN`: the same queries as in `ClientBase::analyzeMultiQueryText`, which finds where the
+/// data ends.
+const ASTInsertQuery * getInsertWithInlineData(const IAST & parsed_query)
+{
+    const auto * insert = parsed_query.as<ASTInsertQuery>();
+    if (const auto * explain = parsed_query.as<ASTExplainQuery>(); !insert && explain && explain->getExplainedQuery())
+        insert = explain->getExplainedQuery()->as<ASTInsertQuery>();
+    return insert && insert->data ? insert : nullptr;
+}
+
+/// Whether the parser gets to the end of `text`: the client reads it as queries, one after another,
+/// and the last of them is a query, or the beginning of one, which the parser fails on only at the
+/// end of the text, for the lack of what comes next.
 ///
 /// Otherwise the parser stops at a token of the text, and it does so whatever follows that token,
 /// because it has not looked at anything after it: no continuation of the text is a query. And
 /// the other way round, the parser looks at the end of every text that can be continued to
-/// a query, because up to there it reads that query the same way. So the check rejects only what
-/// is a syntax error for sure, and what it compares is the position that a syntax error is
+/// a query, because up to there it reads that query the same way. So the check never rejects
+/// a token that can continue the query. What it compares is the position that a syntax error is
 /// reported at: the rightmost token that the parser has looked at (see `tryParseQuery`).
 ///
-/// The only text that the parser accepts without reading is the data of an `INSERT`. It is not
-/// SQL, and the model does not learn it (see `Autocomplete::withoutInsertData`): a text that ends
+/// The check is one-sided. Where a parser looks ahead of a token to choose how to read what is
+/// before it (the comma that may be the last one of a `SELECT` list, the `COMMENT` that may belong
+/// to a view), the tokens that it has looked at count as well, although nothing has read them, so
+/// a few tokens that cannot continue the query pass. `Expected::max_parsed_pos` does not count
+/// such looks, but it cannot be asked instead: the parsers of expressions and of data types do
+/// not record what they expect at the end of the text, so it would reject the beginnings of many
+/// valid queries, inside every expression.
+///
+/// The text is read the way the client reads it (see `ClientBase::analyzeMultiQueryText`): the
+/// queries are separated by semicolons, and the data of an `INSERT` goes on to where the client
+/// finds its end, also over the semicolons inside it. The parser does not read the data: it is not
+/// SQL, and the model does not learn it (see `Autocomplete::withoutInsertData`). A text that ends
 /// inside the data is rejected, so nothing is predicted there.
 ///
 /// The text is parsed in ClickHouse SQL, which is all that the model learns, with the settings
 /// that the queries of the session are parsed with (see `ClientBase::parseQuery`).
 bool isQueryOrItsBeginning(const String & text, const Settings & settings)
 {
+    const char * pos = text.data();
     const char * end = text.data() + text.size();
-    Tokens tokens(text.data(), end);
-    IParser::Pos pos(
-        tokens,
-        static_cast<uint32_t>(settings[Setting::max_parser_depth]),
-        static_cast<uint32_t>(settings[Setting::max_parser_backtracks]));
-    ParserQuery parser(end, settings[Setting::allow_settings_after_format_in_insert], settings[Setting::implicit_select]);
-    Expected expected;
-    ASTPtr query;
 
     try
     {
-        if (parser.parse(pos, query, expected))
+        while (true)
         {
-            /// The parser leaves the semicolons that end a query where they are. With nothing
-            /// after them, the text is a query.
-            while (pos->type == TokenType::Semicolon)
-                ++pos;
+            Tokens tokens(pos, end);
+            IParser::Pos token(
+                tokens,
+                static_cast<uint32_t>(settings[Setting::max_parser_depth]),
+                static_cast<uint32_t>(settings[Setting::max_parser_backtracks]));
+
+            /// The semicolons between the queries. With nothing after them, the text is queries.
+            while (token->type == TokenType::Semicolon)
+                ++token;
+            if (token->isEnd())
+                return true;
+
+            ParserQuery parser(end, settings[Setting::allow_settings_after_format_in_insert], settings[Setting::implicit_select]);
+            Expected expected;
+            ASTPtr query;
+            if (parser.parse(token, query, expected))
+            {
+                if (const ASTInsertQuery * insert = getInsertWithInlineData(*query))
+                {
+                    pos = findEndOfInlineInsertData(*insert, end);
+                    if (pos == end)
+                        return false;
+                    continue;
+                }
+
+                if (token->type == TokenType::Semicolon)
+                {
+                    pos = token->begin;
+                    continue;
+                }
+            }
+
+            /// The last query of the text: it is complete, or the parser has stopped inside it.
+            return tokens.max().isEnd();
         }
     }
     catch (const Exception &)
@@ -251,8 +296,6 @@ bool isQueryOrItsBeginning(const String & text, const Settings & settings)
         /// The parser refuses the text with an exception: e.g. it is nested too deep.
         return false;
     }
-
-    return tokens.max().isEnd();
 }
 
 /// The history is unavailable for a reason that needs no message: the model stays empty and still
@@ -278,6 +321,9 @@ bool isQuietSeedingFailure(int code)
 std::vector<std::string> Autocomplete::predictNextTokens(const String & prefix, std::string_view typed_word)
 {
     if (!loading_finished)
+        return {};
+
+    if (prefix.size() > MAX_TEXT_SIZE_TO_PREDICT_IN)
         return {};
 
     /// A quoted identifier or a string literal that is not closed yet is a part of the token that is
@@ -328,9 +374,6 @@ std::vector<std::string> Autocomplete::predictNextTokens(const String & prefix, 
     if (unasked && context_is_empty)
         return {};
 
-    if (static_cast<size_t>(context_end - context_begin) > MAX_QUERY_SIZE_TO_PREDICT_IN)
-        return {};
-
     std::vector<AutocompleteModel::Prediction> candidates;
     {
         Lexer lexer(context_begin, context_end);
@@ -372,18 +415,20 @@ std::vector<std::string> Autocomplete::predictNextTokens(const String & prefix, 
     /// The model predicts what has followed the last few tokens of the context before, and where it
     /// has not seen all of them, what has followed fewer of them, in another place of a query. So
     /// some of its candidates do not belong where the cursor is: `FROM` after `ORDER BY a, b`, from
-    /// `SELECT a, b FROM`. A candidate is given only if the parser reads it: the query is typed up
-    /// to it, with it in place of what is typed of it, and the parser has to get to the end.
+    /// `SELECT a, b FROM`. A candidate is given only if the parser reads it: the text is typed up
+    /// to it, with it in place of what is typed of it, and the parser has to get to the end. It is
+    /// the whole text and not only its last query: the client decides where the queries begin, e.g.
+    /// a semicolon inside the data of an `INSERT` does not begin one.
     const Settings & settings = get_settings();
-    String query(context_begin, context_end);
-    const size_t context_size = query.size();
+    String text(prefix.data(), context_end);
+    const size_t text_size = text.size();
     auto is_read_by_parser = [&](const AutocompleteModel::Prediction & candidate)
     {
-        query.resize(context_size);
+        text.resize(text_size);
         if (right_after_token && candidate.after_space)
-            query += ' ';
-        query += candidate.word;
-        return isQueryOrItsBeginning(query, settings);
+            text += ' ';
+        text += candidate.word;
+        return isQueryOrItsBeginning(text, settings);
     };
 
     std::vector<std::string> result;
@@ -420,12 +465,8 @@ std::vector<std::string> Autocomplete::predictNextTokens(const String & prefix, 
 
 std::string_view Autocomplete::withoutInsertData(std::string_view query, const IAST & parsed_query)
 {
-    /// The same queries as in `ClientBase::analyzeMultiQueryText`, which finds where the data ends.
-    const auto * insert = parsed_query.as<ASTInsertQuery>();
-    if (const auto * explain = parsed_query.as<ASTExplainQuery>(); !insert && explain && explain->getExplainedQuery())
-        insert = explain->getExplainedQuery()->as<ASTInsertQuery>();
-
-    if (insert && insert->data && insert->data >= query.data() && insert->data <= query.data() + query.size())
+    const auto * insert = getInsertWithInlineData(parsed_query);
+    if (insert && insert->data >= query.data() && insert->data <= query.data() + query.size())
         return query.substr(0, insert->data - query.data());
     return query;
 }

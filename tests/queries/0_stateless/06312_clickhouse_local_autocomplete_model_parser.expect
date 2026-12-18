@@ -32,6 +32,9 @@ expect_after {
 
 set RIGHT "\033\[C"
 
+# The width of the prompt of the line that is being typed: of the first line of a query, or of the next ones.
+set prompt_width 3
+
 # Runs what is typed (with `text` added to it) as a query and waits for a line of its result and for the next
 # prompt: the model learns a query when it has finished.
 proc run_query {text result} {
@@ -44,20 +47,21 @@ proc run_query {text result} {
 
 # Drops what is typed.
 proc cancel_line {} {
-    global line
+    global line prompt_width
     send -- "\003"
     expect ":) "
     set line ""
+    set prompt_width 3
 }
 
 # Waits until the line is drawn with a single hint (in gray, right after the cursor) that is exactly the given text.
-# `line` is the text of the line: the cursor is put into the column after it, counting from one, after the three
+# `line` is the text of the line: the cursor is put into the column after it, counting from one, after the
 # characters of the prompt. The hints are found when the line is drawn, so a key that acts on a hint is sent only
 # after the hint of this very text is seen.
 proc expect_hint {hint} {
-    global line
+    global line prompt_width
     regsub -all {[][\\.*+?^$(){}|]} $hint {\\&} quoted
-    set column [expr {[string length $line] + 4}]
+    set column [expr {[string length $line] + $prompt_width + 1}]
     expect -re "\\e\\\[0;90m${quoted}\\e\\\[0m\\e\\\[0m\\e\\\[${column}G"
 }
 
@@ -72,10 +76,10 @@ proc type_and_expect_hint {text hint} {
 # Types a text and waits until the line is drawn with no hint at all: nothing is drawn between the end of the
 # line, where the rest of the screen is erased, and the cursor that is put after the line (see `expect_hint`).
 proc type_and_expect_no_hint {text} {
-    global line
+    global line prompt_width
     append line $text
     send -- $text
-    set column [expr {[string length $line] + 4}]
+    set column [expr {[string length $line] + $prompt_width + 1}]
     expect -re "\\e\\\[J\\e\\\[0m\\e\\\[${column}G"
 }
 
@@ -143,6 +147,13 @@ cancel_line
 type_and_expect_no_hint "INSERT INTO FUNCTION null('s String') VALUES ("
 cancel_line
 
+# The text is read as the client reads it. A semicolon inside the data does not begin a query, so what is after it
+# is the data as well. The rows of `VALUES` do end at a semicolon, and the query after it gets its hint.
+type_and_expect_no_hint "INSERT INTO FUNCTION null('s String') FORMAT CSV a; SELECT upper("
+cancel_line
+type_and_expect_hint "INSERT INTO FUNCTION null('s String') VALUES ('a'); SELECT upper(" "'xyzzy value'"
+cancel_line
+
 # It is the parser of the queries of the session, with its settings as they are when the token is predicted.
 # `clickhouse-local` reads a query without `SELECT` (the `implicit_select` setting), so `FROM` is predicted in it.
 # Without the setting, such a text is not the beginning of a query, and nothing is predicted in it.
@@ -152,6 +163,14 @@ run_query "SET implicit_select = 0" {Ok\.}
 type_and_expect_no_hint "number, 1 "
 cancel_line
 type_and_expect_hint "SELECT number, 1 " "FROM"
+cancel_line
+
+# A query can be typed in several lines, with a backslash at the end of a line. The parser reads all of them: the
+# second line is not the beginning of a query by itself, as it was just shown, and after the first line it is.
+send -- "SELECT \\\r"
+expect ":-\] "
+set prompt_width 4
+type_and_expect_hint "number, 1 " "FROM"
 cancel_line
 
 send -- "\004"
