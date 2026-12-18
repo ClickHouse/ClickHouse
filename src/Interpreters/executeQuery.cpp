@@ -617,6 +617,14 @@ static String formatASTForQueryLog(const IAST & ast, size_t max_length = 0)
     return wipeSensitiveDataAndCutToLength(std::move(text), max_length, false);
 }
 
+/// `formatASTForQueryLog` of an AST already formatted by `formatHidingSecretsOnly`.
+static String formattedASTForQueryLog(String text, size_t max_length)
+{
+    text = wipeSensitiveDataAndCutToLength(std::move(text), 0, true);
+    maskCredentialsInText(text);
+    return wipeSensitiveDataAndCutToLength(std::move(text), max_length, false);
+}
+
 String formatQueryForLogging(const String & query, const Settings & settings)
 {
     const char * pos = query.data();
@@ -3222,9 +3230,10 @@ static BlockIO executeQueryImpl(
             /// An error can quote a value the query text hides, like a setting value it rejects: the messages of
             /// the query hide these values too. Compared without `query_masking_rules`, whose replacements would
             /// stop the comparison.
-            CurrentThread::attachQuerySecrets(collectHiddenValues(out_ast->formatWithSecretsOneLine(), formatHidingSecretsOnly(*out_ast)));
+            String hiding_secrets = formatHidingSecretsOnly(*out_ast);
+            CurrentThread::attachQuerySecrets(collectHiddenValues(out_ast->formatWithSecretsOneLine(), hiding_secrets));
 
-            query_for_logging = formatASTForQueryLog(*out_ast, log_queries_cut_to_length);
+            query_for_logging = formattedASTForQueryLog(std::move(hiding_secrets), log_queries_cut_to_length);
         }
         else
         {
