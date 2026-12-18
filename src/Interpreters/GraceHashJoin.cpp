@@ -383,8 +383,6 @@ GraceHashJoin::GraceHashJoin(
             const auto * column = right_sample_block->findByName(name);
             return column && !isNullableOrLowCardinalityNullable(column->type);
         });
-    rows_without_keys_share_scatter_hash
-        = right_key_names.size() == 1 && table_join->getOnlyClause().condColumnNames().second.empty();
 
     /// In legacy mode the size limits still drive spilling, so there is nothing to require here.
     if (external_join_threshold == 0 && !table_join->legacyJoinSizeLimitsTriggerSpilling())
@@ -1157,8 +1155,6 @@ void GraceHashJoin::noteRightRowsWithoutKeys(const Block & block)
         return;
     if (!hash_join_has_rows_without_keys && hasRightRowsWithoutKeys(block))
         hash_join_has_rows_without_keys = true;
-    if (rows_without_keys_share_scatter_hash)
-        return;
 
     UInt64 state = bucket_scatter_hash.load(std::memory_order_relaxed);
     if (state == mixed_scatter_hashes)
@@ -1215,8 +1211,6 @@ bool GraceHashJoin::inMemoryRowsCanSplit() const
     const size_t keys = hash_join->getKeyCountEstimate();
     if (keys > 1 || !hash_join_has_rows_without_keys)
         return keys > 1;
-    if (rows_without_keys_share_scatter_hash)
-        return keys == 1;
     return bucket_scatter_hash.load(std::memory_order_relaxed) == mixed_scatter_hashes;
 }
 

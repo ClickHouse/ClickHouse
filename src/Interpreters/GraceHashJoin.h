@@ -272,9 +272,6 @@ private:
     Names right_key_names;
     /// Every right row is in the hash table: no right key part is `Nullable` and the right side has no `ON` filter.
     bool all_right_rows_have_keys = false;
-    /// One key column and no `ON` filter on the right side: the rows without a key are the rows with a NULL key, and they all
-    /// have the scatter hash of NULL. A split can move them apart from a key, but not from each other.
-    bool rows_without_keys_share_scatter_hash = false;
 
     TemporaryDataOnDiskScopePtr tmp_data;
 
@@ -303,8 +300,8 @@ private:
     /// value only delays a split.
     std::atomic<bool> hash_join_has_rows_without_keys = false;
     /// The scatter hash that every row of `hash_join` has: `no_scatter_hash` while it is empty, `mixed_scatter_hashes` once it
-    /// holds rows of two hashes. Kept only if a right row can lack a key and `rows_without_keys_share_scatter_hash` is false:
-    /// such rows can share one hash with each other and with a key. Atomic for the same reason as the flag above.
+    /// holds rows of two hashes. Kept only if a right row can lack a key: such rows can share one hash with each other and
+    /// with a key, as NULL and some keys do. Atomic for the same reason as the flag above.
     static constexpr UInt64 no_scatter_hash = std::numeric_limits<UInt64>::max();
     static constexpr UInt64 mixed_scatter_hashes = no_scatter_hash - 1;
     std::atomic<UInt64> bucket_scatter_hash{no_scatter_hash};

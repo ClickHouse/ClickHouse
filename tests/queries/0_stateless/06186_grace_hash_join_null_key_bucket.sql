@@ -1,7 +1,7 @@
 -- With one key column, the right rows with a NULL key all go to the same bucket, so no split can separate them. A bucket
--- of only such rows is not split, also when several streams load it from disk at once. A bucket of NULL keys and one key can
--- still be split: the key moves apart from the NULL rows. A split that cannot separate the rows would repeat on every block up
--- to `grace_hash_join_max_buckets`.
+-- of only such rows is not split, also when several streams load it from disk at once. A bucket of NULL keys and one key of
+-- another scatter hash can still be split: the key moves apart from the NULL rows. A split that cannot separate the rows
+-- would repeat on every block up to `grace_hash_join_max_buckets`.
 
 SET query_plan_join_swap_table = 0, max_block_size = 65409, join_algorithm = 'grace_hash',
     grace_hash_join_max_buckets = 1024, max_bytes_in_join = 0, max_bytes_ratio_before_external_join = 0,
@@ -50,6 +50,22 @@ SELECT 'one key and NULL keys, split', toFloat64(extract(explain, 'rehashes ([0-
 )
 WHERE explain LIKE '%rehashes%'
 SETTINGS max_threads = 1, grace_hash_join_initial_buckets = 1;
+
+-- `UInt64` 3753373677 has the scatter hash of NULL, so no split moves it apart from the NULL rows.
+SELECT 'a key with the scatter hash of NULL, and NULL keys', count(), sum(r.v)
+FROM (SELECT toNullable(toUInt64(3753373677)) AS k) AS l
+FULL JOIN (SELECT if(number % 2, NULL, toNullable(toUInt64(3753373677))) AS k, number AS v FROM numbers(4000000)) AS r USING (k)
+SETTINGS max_threads = 1, grace_hash_join_initial_buckets = 1, grace_hash_join_max_buckets = 64;
+
+SELECT 'a key with the scatter hash of NULL, and NULL keys, rehashes', toFloat64(extract(explain, 'rehashes ([0-9.]+)')) FROM
+(
+    EXPLAIN ANALYZE
+    SELECT count() FROM (SELECT toNullable(toUInt64(3753373677)) AS k) AS l
+    FULL JOIN (SELECT if(number % 2, NULL, toNullable(toUInt64(3753373677))) AS k, number AS v FROM numbers(4000000)) AS r
+    USING (k)
+)
+WHERE explain LIKE '%rehashes%'
+SETTINGS max_threads = 1, grace_hash_join_initial_buckets = 1, grace_hash_join_max_buckets = 64;
 
 -- With two key columns, or rows that the `ON` filter rejects, the rows without a key can share one scatter hash with each
 -- other and with a key. Such a bucket is not split, while rows without a key that differ in another key part still split.
