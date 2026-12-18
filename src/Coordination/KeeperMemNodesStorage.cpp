@@ -330,7 +330,6 @@ bool KeeperMemNodesStorage::getUncommittedNodeSimple(std::string_view path, Keep
 void KeeperMemNodesStorage::prefetchCommittedNodes()
 {
     /// `uncommitted_nodes` is used only by the preprocessing thread, this one, so it is read without a lock.
-    /// Duplicates are dropped first, so that each path is copied at most once.
     std::sort(prefetch_paths.begin(), prefetch_paths.end());
     prefetch_paths.erase(std::unique(prefetch_paths.begin(), prefetch_paths.end()), prefetch_paths.end());
     std::erase_if(prefetch_paths, [&](std::string_view path) { return uncommitted_nodes.contains(path); });

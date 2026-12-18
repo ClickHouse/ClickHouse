@@ -1907,10 +1907,8 @@ static std::pair<KeeperResponsesForSessions, Int64> processWatches(
 
 /// ========== End of request implementations ==========
 
-/// Appends the paths whose nodes the `preprocess` of `request` looks up, in the same order, so that
-/// KeeperMemNodesStorage::prefetchCommittedNodes() can look them up in one go. Paths that `preprocess` computes
-/// (the name of a sequential node) and requests that look up many nodes (RemoveRecursive) are left out; they are
-/// looked up one by one as before.
+/// Appends the paths whose nodes the `preprocess` of `request` looks up. Paths that `preprocess` computes (the name of
+/// a sequential node) and requests that look up many nodes (RemoveRecursive) are left out; `preprocess` looks them up.
 static void collectPrefetchPaths(const Coordination::ZooKeeperRequest & request, std::vector<std::string_view> & out)
 {
     switch (request.getOpNum())
@@ -2142,7 +2140,6 @@ bool KeeperStorageImpl<NS>::preprocessOneRequest(
         return true;
     }
 
-    /// Look up the committed nodes of the request in one go: see KeeperMemNodesStorage::prefetchCommittedNodes.
     SCOPE_EXIT({
         if constexpr (std::is_same_v<NS, KeeperMemNodesStorage>)
             nodes.clearPrefetched();
