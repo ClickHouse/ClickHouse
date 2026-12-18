@@ -4818,9 +4818,8 @@ BlockIO InterpreterCreateQuery::execute()
 
     bool is_create_database = create.database && !create.table;
 
-    /// A user query can re-attach a detached table, but cannot attach a table from a definition it states.
-    /// `clickhouse-local` has no server state to protect. Checked here because ON CLUSTER can send the query
-    /// to other hosts before `createTable` runs.
+    /// Outside `clickhouse-local`, a user query can re-attach a detached table, but cannot attach a table from a definition.
+    /// Checked here because ON CLUSTER can send the query to other hosts before `createTable` runs.
     if (!is_create_database && create.attach && !isStubAttach(create)
         && !internal && !getContext()->isDDLOrOnClusterInternal()
         && getContext()->getApplicationType() != Context::ApplicationType::LOCAL)
