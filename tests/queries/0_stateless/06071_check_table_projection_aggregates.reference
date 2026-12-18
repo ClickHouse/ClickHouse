@@ -20,3 +20,6 @@ p_sum	1
 aggregate functions which cannot finalize a group
 1
 p	0
+limit of groups in the calculations
+all_1_1_0_2	1	
+p	1	0

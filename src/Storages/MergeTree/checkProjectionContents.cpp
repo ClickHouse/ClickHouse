@@ -126,14 +126,19 @@ bool isExactResult(const DataTypeAggregateFunction & state_type)
 class ProjectionDigest
 {
 public:
-    ProjectionDigest(const ProjectionDescription & projection_, Names column_names_)
-        : projection(projection_), column_names(std::move(column_names_))
+    /// `max_groups_` limits the groups of an aggregate projection kept in memory, 0 means no limit, see `isOverGroupLimit`.
+    ProjectionDigest(const ProjectionDescription & projection_, Names column_names_, UInt64 max_groups_ = 0)
+        : projection(projection_), column_names(std::move(column_names_)), max_groups(max_groups_)
     {
     }
 
+    /// Whether an aggregate projection has more groups than the limit. Then its states are released and nothing more is added,
+    /// so the digest is not calculated.
+    [[nodiscard]] bool isOverGroupLimit() const { return over_group_limit; }
+
     void add(Block block)
     {
-        if (block.rows() == 0)
+        if (block.rows() == 0 || over_group_limit)
             return;
 
         if (projection.type != ProjectionDescription::Type::Aggregate)
@@ -240,6 +245,12 @@ private:
         merging_params.mode = MergeTreeData::MergingParams::Aggregating;
         merged = MergeTreeDataWriter::mergeBlock(
             std::move(block), projection.metadata, std::move(sort_description), permutation_ptr, merging_params);
+
+        if (max_groups != 0 && merged.rows() > max_groups)
+        {
+            over_group_limit = true;
+            merged = {};
+        }
     }
 
     static Block mergeIntoOneRow(const Block & block)
@@ -266,6 +277,8 @@ private:
 
     const ProjectionDescription & projection;
     Names column_names;
+    const UInt64 max_groups;
+    bool over_group_limit = false;
     RowsDigest digest;
 
     Blocks pending;
@@ -519,6 +532,9 @@ ProjectionContentsCheckResult checkProjectionContents(const MergeTreeData::DataP
         bool all_rows_failed = false;
     };
 
+    /// The check keeps every group of an aggregate projection in memory, for the projection part and for both calculations.
+    const UInt64 max_aggregate_groups = context->getSettingsRef()[Setting::check_query_verify_projection_max_aggregate_groups];
+
     std::vector<ProjectionToCheck> projections;
     NameSet columns_to_read{RowExistsColumn::name};
     for (const auto & projection : metadata_snapshot->getProjections())
@@ -551,7 +567,6 @@ ProjectionContentsCheckResult checkProjectionContents(const MergeTreeData::DataP
 
         /// The check keeps every group of an aggregate projection in memory. The rows of an aggregate projection part are its
         /// groups, because the part is merged by its key.
-        const UInt64 max_aggregate_groups = context->getSettingsRef()[Setting::check_query_verify_projection_max_aggregate_groups];
         if (projection.type == ProjectionDescription::Type::Aggregate && max_aggregate_groups != 0
             && it->second->rows_count > max_aggregate_groups)
         {
@@ -576,8 +591,8 @@ ProjectionContentsCheckResult checkProjectionContents(const MergeTreeData::DataP
             &projection,
             it->second,
             *columns_to_compare,
-            ProjectionDigest(projection, *columns_to_compare),
-            ProjectionDigest(projection, *columns_to_compare)});
+            ProjectionDigest(projection, *columns_to_compare, max_aggregate_groups),
+            ProjectionDigest(projection, *columns_to_compare, max_aggregate_groups)});
         /// The columns which the parent part does not store are not read: the reader would evaluate their defaults on the deleted
         /// rows too, where they can fail (for example, a division by zero). See `addColumnsNotStoredInPart`.
         for (const auto & column : projection.required_columns)
@@ -662,6 +677,21 @@ ProjectionContentsCheckResult checkProjectionContents(const MergeTreeData::DataP
 
         const auto & description = *projection.description;
 
+        /// The projection part has at most `max_aggregate_groups` groups, see above. More groups in the calculation from the
+        /// existing rows mean that it does not match it, but not why, because the calculation from all rows has even more.
+        if (projection.with_existing_rows.isOverGroupLimit())
+        {
+            appendLine(result.note, fmt::format(
+                "Projection {} of part {} could not be verified: its calculation from the existing rows of the part has more than "
+                "`check_query_verify_projection_max_aggregate_groups` ({}) groups",
+                description.name, part->name, max_aggregate_groups));
+            continue;
+        }
+
+        /// A projection part which holds the lightweight-deleted rows has as many groups as the calculation from all rows, so if
+        /// that calculation has more groups than the projection part may have, the projection part does not hold them.
+        const bool all_rows_unavailable = projection.all_rows_failed || projection.with_all_rows.isOverGroupLimit();
+
         ProjectionDigest stored(description, projection.columns_to_compare);
         {
             auto pipeline = readPart(storage, description.metadata, projection.projection_part, projection.columns_to_compare, context);
@@ -698,7 +728,7 @@ ProjectionContentsCheckResult checkProjectionContents(const MergeTreeData::DataP
         /// The digests do not include the results which depend on the order of the rows, so a projection part is found to hold
         /// lightweight-deleted rows only by values which another order cannot change: keys, counts, and so on.
 
-        if (!projection.all_rows_failed && stored_digest == with_all_rows)
+        if (!all_rows_unavailable && stored_digest == with_all_rows)
         {
             String reason = fmt::format(
                 "Projection {} of part {} holds lightweight-deleted rows: it matches the projection calculated from all {} rows "

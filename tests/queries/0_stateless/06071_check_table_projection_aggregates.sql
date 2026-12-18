@@ -136,3 +136,19 @@ DELETE FROM t_check_proj_finalize WHERE k = 3;
 CHECK TABLE t_check_proj_finalize SETTINGS check_query_single_value_result = 1, check_query_verify_projection_deleted_rows = 1;
 SELECT name, is_broken FROM system.projection_parts WHERE database = currentDatabase() AND table = 't_check_proj_finalize' AND active;
 DROP TABLE t_check_proj_finalize;
+
+-- The limit of groups applies to the calculations too: the calculation from all rows has a group for every key of the deleted
+-- rows. A calculation from all rows with more groups than the projection part may have shows that the projection part does
+-- not hold the deleted rows, so it is compared only with the calculation from the existing rows.
+SELECT 'limit of groups in the calculations';
+
+DROP TABLE IF EXISTS t_check_proj_groups_calculation;
+CREATE TABLE t_check_proj_groups_calculation (k UInt64, v UInt64, PROJECTION p (SELECT k, count() GROUP BY k))
+ENGINE = MergeTree ORDER BY k
+SETTINGS min_bytes_for_wide_part = 0, lightweight_mutation_projection_mode = 'rebuild';
+INSERT INTO t_check_proj_groups_calculation SELECT number, number FROM numbers(100);
+DELETE FROM t_check_proj_groups_calculation WHERE k != 0;
+CHECK TABLE t_check_proj_groups_calculation
+    SETTINGS check_query_verify_projection_deleted_rows = 1, check_query_verify_projection_max_aggregate_groups = 1;
+SELECT name, rows, is_broken FROM system.projection_parts WHERE database = currentDatabase() AND table = 't_check_proj_groups_calculation' AND active;
+DROP TABLE t_check_proj_groups_calculation;
