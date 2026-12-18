@@ -1,0 +1,9 @@
+admin	['secret + toIntervalYear(3)']	['secret + toIntervalYear(1)']	['secret + toIntervalYear(2)']	['secret + toIntervalYear(4)']	[2619302400,2619302400,2556144000,2556144000,2587680000,2587680000,2650838400,2650838400]	2682374400	2682374400
+SELECT(id)	['']	['']	['']	['']	[0,0,0,0,0,0,0,0]	0	0
+SHOW COLUMNS	['secret + toIntervalYear(3)']	['secret + toIntervalYear(1)']	['secret + toIntervalYear(2)']	['secret + toIntervalYear(4)']	[0,0,0,0,0,0,0,0]	0	0
+SELECT	['secret + toIntervalYear(3)']	['secret + toIntervalYear(1)']	['secret + toIntervalYear(2)']	['secret + toIntervalYear(4)']	[2619302400,2619302400,2556144000,2556144000,2587680000,2587680000,2650838400,2650838400]	2682374400	2682374400
+SELECT on each column	['']	['']	['']	['']	[0,0,0,0,0,0,0,0]	0	0
+1
+1
+dropped, admin	['secret + toIntervalYear(3)']	['secret + toIntervalYear(1)']	['secret + toIntervalYear(2)']	['secret + toIntervalYear(4)']	[2619302400,2619302400,2556144000,2556144000,2587680000,2587680000,2650838400,2650838400]	2682374400	2682374400
+dropped, SELECT(id)	['']	['']	['']	['']	[0,0,0,0,0,0,0,0]	0	0
