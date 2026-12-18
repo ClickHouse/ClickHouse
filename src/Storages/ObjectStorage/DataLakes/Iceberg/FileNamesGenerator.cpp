@@ -1,7 +1,5 @@
 #include <Storages/ObjectStorage/DataLakes/Iceberg/FileNamesGenerator.h>
 
-#include <Common/Exception.h>
-
 #include <boost/algorithm/string/case_conv.hpp>
 #include <fmt/format.h>
 
@@ -72,12 +70,6 @@ Iceberg::IcebergPathFromMetadata FileNamesGenerator::generateManifestEntryName()
     return Iceberg::IcebergPathFromMetadata(fmt::format("{}metadata/{}.avro", table_location, uuid_str));
 }
 
-Iceberg::IcebergPathFromMetadata FileNamesGenerator::generateStatisticsFileName(Int64 snapshot_id)
-{
-    auto uuid_str = uuid_generator.createRandom().toString();
-    return Iceberg::IcebergPathFromMetadata(fmt::format("{}metadata/{}-{}.stats", table_location, snapshot_id, uuid_str));
-}
-
 Iceberg::IcebergPathFromMetadata FileNamesGenerator::generateManifestListName(Int64 snapshot_id, Int32 format_version)
 {
     auto uuid_str = uuid_generator.createRandom().toString();
@@ -103,7 +95,7 @@ GeneratedMetadataFileWithInfo FileNamesGenerator::generateMetadataPathWithInfo()
         auto uuid_str = uuid_generator.createRandom().toString();
         return GeneratedMetadataFileWithInfo{
             .path = Iceberg::IcebergPathFromMetadata(
-                fmt::format("{}metadata/{:05d}-{}{}.metadata.json", table_location, used_version, uuid_str, compression_suffix)),
+                fmt::format("{}metadata/v{}-{}{}.metadata.json", table_location, used_version, uuid_str, compression_suffix)),
             .version = used_version,
             .compression_method = compression_method};
     }
@@ -120,14 +112,6 @@ Iceberg::IcebergPathFromMetadata FileNamesGenerator::generatePositionDeleteFile(
     if (!data_location.empty())
         return Iceberg::IcebergPathFromMetadata(fmt::format("{}/{}-deletes.{}", data_location, uuid_str, format_name));
     return Iceberg::IcebergPathFromMetadata(fmt::format("{}data/{}-deletes.{}", table_location, uuid_str, format_name));
-}
-
-Iceberg::IcebergPathFromMetadata FileNamesGenerator::generateDeletionVectorFile()
-{
-    auto uuid_str = uuid_generator.createRandom().toString();
-    if (!data_location.empty())
-        return Iceberg::IcebergPathFromMetadata(fmt::format("{}/{}-deletes.puffin", data_location, uuid_str));
-    return Iceberg::IcebergPathFromMetadata(fmt::format("{}data/{}-deletes.puffin", table_location, uuid_str));
 }
 
 }
