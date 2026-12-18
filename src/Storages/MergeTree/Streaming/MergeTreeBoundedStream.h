@@ -9,7 +9,9 @@
 #include <Core/Streaming/Settings.h>
 
 #include <Processors/IProcessor.h>
+#include <Interpreters/StreamingCursor.h>
 
+#include <atomic>
 #include <optional>
 
 namespace DB
@@ -20,7 +22,11 @@ namespace DB
 /// Source of a bounded stream read: reads one round and reports where the read ended.
 class MergeTreeBoundedStream final : public IProcessor
 {
+    Status prepareImpl();
     Status handleRunningPipeline();
+    Status handleShutdown();
+    void surfaceFinalCursor();
+    bool needsFinalCursor() const;
 
 public:
     MergeTreeBoundedStream(
@@ -55,6 +61,11 @@ private:
     ReadState read_state;
     ReadBudget read_budget;
     ReadManager read_manager;
+    /// Whether the cursor of the read was reported to the query, see `surfaceFinalCursor`.
+    /// It is read by `onUpdatePorts`, which is called from another thread.
+    std::atomic<bool> final_cursor_surfaced = false;
+    /// A read for an incremental refresh is pending until it reports its cursor or finishes.
+    StreamingCursor::PendingReport pending_report;
 
     /// Reconfiguration
     std::optional<ReadRound> round;
