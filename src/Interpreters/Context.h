@@ -2161,6 +2161,8 @@ public:
 
     /// Lets you select the compression codec according to the conditions described in the configuration file.
     std::shared_ptr<ICompressionCodec> chooseCompressionCodec(size_t part_size, double part_size_ratio) const;
+    /// Every codec that `chooseCompressionCodec` can return.
+    std::vector<std::shared_ptr<ICompressionCodec>> getAllCompressionCodecs() const;
 
 
     /// Provides storage disks

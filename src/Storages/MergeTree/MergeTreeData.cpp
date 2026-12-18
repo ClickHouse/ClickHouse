@@ -140,7 +140,6 @@
 #include <Processors/Transforms/SquashingTransform.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <Storages/AlterCommands.h>
-#include <Storages/CompressionCodecSelector.h>
 #include <Storages/Freeze.h>
 #include <Storages/MergeTree/ActiveDataPartSet.h>
 #include <Storages/MergeTree/Compaction/CompactionStatistics.h>
@@ -14302,10 +14301,7 @@ std::vector<CompressionCodecPtr> MergeTreeData::getPossibleCompressionCodecsForP
         return codecs;
     }
 
-    /// The selector of `Context::chooseCompressionCodec`, for parts of any size.
-    const auto & config = getContext()->getConfigRef();
-    const auto selector = config.has("compression") ? CompressionCodecSelector(config, "compression") : CompressionCodecSelector();
-    std::ranges::move(selector.getAllCodecs(), std::back_inserter(codecs));
+    std::ranges::move(getContext()->getAllCompressionCodecs(), std::back_inserter(codecs));
     return codecs;
 }
 
