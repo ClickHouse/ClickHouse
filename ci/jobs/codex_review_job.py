@@ -16,8 +16,9 @@ submits an `APPROVE` review on the reviewed commit, so the approval is recorded
 on GitHub (needed for compliance); any other verdict dismisses the app's earlier
 approvals of the PR.
 
-The review always runs with the daybreak cyber-access program, so it can reach
-memory-safety findings instead of being stopped as a cybersecurity risk.
+When a review session is stopped as a cybersecurity risk, the review is re-run with the
+daybreak cyber-access program, which reaches the finding, and the PR is labeled
+`cybersecurity-review` for visibility.
 
 The agent occasionally hits transient GitHub authorization errors mid-run
 ("Authorization error, you may need to run /login"). The whole attempt is
@@ -36,6 +37,7 @@ import time
 import traceback
 import urllib.parse
 
+from ci.jobs.scripts.workflow_hooks.pr_labels_and_category import Labels
 from ci.jobs.scripts.workflow_hooks.review_threads import (
     REVIEW_COMMENT_TAG,
     REVIEW_STATE_BLOCKED,
@@ -76,8 +78,11 @@ MODEL = "gpt-6.1-sol"
 FALLBACK_MODEL = "gpt-5.4"
 MODEL_AT_CAPACITY = "Selected model is at capacity"
 
-# The review always runs with this cyber-access program, so it can reach memory-safety
-# findings instead of being stopped as a cybersecurity risk.
+# `gpt-6.1-sol` stops some reviews with "This content was flagged for possible
+# cybersecurity risk" at a security finding. The remaining attempts then re-run the same
+# model with the `daybreak_blue` cyber-access program, which reaches the finding instead
+# of losing it, and the PR is labeled `cybersecurity-review` for visibility.
+CYBER_RISK_FLAG = "flagged for possible cybersecurity risk"
 DAYBREAK_CYBER_ACCESS_PROGRAM = "daybreak_blue"
 REVIEW_HEADER = "#### AI Review"
 STATUS_PREFIX = "Status:"
@@ -427,7 +432,7 @@ def _drop_stale_review_file():
             print(f"WARNING: Failed to remove stale {REVIEW_FILE}: {e}")
 
 
-def _run_codex_once(prompt, model):
+def _run_codex_once(prompt, model, daybreak):
     """Run a single attempt of `codex login` + `codex exec`.
 
     Codex stores credentials in `$CODEX_HOME/auth.json` and does NOT consult
@@ -453,11 +458,13 @@ def _run_codex_once(prompt, model):
             env={**os.environ, "CODEX_HOME": codex_home},
         )
 
+        # On a cybersecurity-risk stop, `daybreak` re-runs with the cyber-access
+        # program so the review reaches the finding instead of losing it.
+        cyber_access = ""
+        if daybreak:
+            cyber_access = f"--cyber-access-program {DAYBREAK_CYBER_ACCESS_PROGRAM} "
         return Result.from_commands_run(
             name="codex review",
-            # --cyber-access-program: the daybreak cyber-access program, so the review
-            #   can reach memory-safety findings instead of being stopped as a
-            #   cybersecurity risk.
             # -m: the review model.
             # -s workspace-write: writable workspace + /tmp + CODEX_HOME,
             #   read-only elsewhere; sufficient for the review output.
@@ -470,7 +477,7 @@ def _run_codex_once(prompt, model):
             # --color never: no ANSI codes in the job log.
             command=f"CODEX_HOME={shlex.quote(codex_home)} "
                     f"codex exec "
-                    f"--cyber-access-program {DAYBREAK_CYBER_ACCESS_PROGRAM} "
+                    f"{cyber_access}"
                     f"-m {model} -c 'model_reasoning_effort=xhigh' "
                     f"-s workspace-write "
                     f"-c sandbox_workspace_write.network_access=true "
@@ -499,15 +506,18 @@ def _restore_job_state(path, saved):
         f.write(saved)
 
 
-def _run(prompt):
+def _run(prompt, cyber_risk):
     """Run the Codex agent with retries, then post the review comment.
 
     Each attempt re-fetches secrets and re-runs the agent. The attempt counts
     as success only if the subprocess exits 0 AND `REVIEW_FILE` was written
-    with non-empty content.
+    with non-empty content. A session stopped as a cybersecurity risk switches the
+    remaining attempts to the daybreak cyber-access program and is recorded in
+    `cyber_risk`, so the caller labels the PR even if the run then fails.
     """
     last_error = None
     model = MODEL
+    daybreak = False
     # Make sure that the environment of this job is on disk before the agent can touch it.
     _Environment.get()
     environment_file = _Environment.file_name_static()
@@ -516,13 +526,21 @@ def _run(prompt):
     for attempt in range(1, MAX_ATTEMPTS + 1):
         try:
             try:
-                result = _run_codex_once(prompt, model)
+                result = _run_codex_once(prompt, model, daybreak)
             finally:
                 _restore_job_state(environment_file, environment)
-            if model != FALLBACK_MODEL and attempt == MAX_ATTEMPTS - 1 and MODEL_AT_CAPACITY in result.info:
+            if not daybreak and CYBER_RISK_FLAG in result.info:
+                # Reached a security finding; the remaining attempts use daybreak,
+                # which reaches it instead of being stopped.
+                cyber_risk.append(attempt)
+                daybreak = True
+                last_error = f"{model} was stopped as a cybersecurity risk, retrying with daybreak"
+                print(f"WARNING: Codex attempt {attempt}/{MAX_ATTEMPTS}: {last_error}")
+            elif model != FALLBACK_MODEL and attempt == MAX_ATTEMPTS - 1 and MODEL_AT_CAPACITY in result.info:
                 print(f"WARNING: {model} is at capacity, the last attempt uses {FALLBACK_MODEL}")
                 model = FALLBACK_MODEL
-            if not result.is_ok():
+                last_error = f"{model} was at capacity"
+            elif not result.is_ok():
                 last_error = (
                     f"Codex subprocess exited with non-OK status [{result.status}]"
                 )
@@ -579,6 +597,23 @@ def _review_threads_gate(info, bypass):
     return True, f"{count} unresolved review thread(s)", verdict
 
 
+def _flag_for_cybersecurity_review(info):
+    """Label the PR `cybersecurity-review` for visibility after a review session was
+    stopped as a cybersecurity risk and re-run with daybreak. Best-effort: the finding
+    is in the review itself, so a labeling failure only warns."""
+    repo = _pr_repository(info)
+    try:
+        GH.api(
+            f"/repos/{repo}/issues/{info.pr_number}/labels",
+            method="POST",
+            payload={"labels": [Labels.CYBERSECURITY_REVIEW]},
+            strict=True,
+        )
+        print(f"Added the `{Labels.CYBERSECURITY_REVIEW}` label")
+    except Exception as e:  # noqa: BLE001 - labeling is best-effort, the finding is the signal
+        print(f"WARNING: could not add the label: {e}")
+
+
 def review(info, skip_model):
     """Review the current change, unless `skip_model` - its change was already
     reviewed (same `Info.change_diff_hash`), so the model pass is skipped and only the
@@ -589,7 +624,17 @@ def review(info, skip_model):
         print("This change was already reviewed - skipping the codex pass, evaluating the review threads only")
         return
     prompt = _pre_review_prompt(info)
-    _run(prompt)
+    cyber_risk = []
+    try:
+        _run(prompt, cyber_risk)
+    except Exception:
+        # A session stopped as a cybersecurity risk must still label the PR, even when
+        # the daybreak retries then fail.
+        if cyber_risk:
+            _flag_for_cybersecurity_review(info)
+        raise
+    if cyber_risk:
+        _flag_for_cybersecurity_review(info)
     _update_approval(info)
 
 
