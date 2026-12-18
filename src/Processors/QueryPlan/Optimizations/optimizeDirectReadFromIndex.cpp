@@ -1575,8 +1575,10 @@ void processAndOptimizeIndexFunctions(
     TextIndexReadInfos text_index_infos;
     collectTextIndexReadInfos(read_from_merge_tree_step, find_single_node_read, text_index_infos);
 
-    /// A text index usable for direct read wins over a `bloom_sliced` hint on the same column.
-    /// The hint for the other columns is independent: both are conjunctive pre-filters of the same read.
+    /// A text index usable for direct read wins over a `bloom_sliced` hint on the same column, but only
+    /// when it is materialized in every part: otherwise (e.g. after `ALTER ADD INDEX`) the parts without
+    /// it keep the `bloom_sliced` hint. The hint for the other columns is independent: both are
+    /// conjunctive pre-filters of the same read.
     BloomSlicedIndexReadInfos bloom_sliced_index_read_infos;
     if (direct_read_from_bloom_sliced_index)
     {
@@ -1586,7 +1588,8 @@ void processAndOptimizeIndexFunctions(
         {
             NameSet text_index_columns;
             for (const auto & [_, info] : text_index_infos)
-                text_index_columns.insert(info.index->index->index.column_names.begin(), info.index->index->index.column_names.end());
+                if (info.is_fully_materialized)
+                    text_index_columns.insert(info.index->index->index.column_names.begin(), info.index->index->index.column_names.end());
 
             absl::erase_if(bloom_sliced_index_read_infos, [&](const auto & entry)
             {
