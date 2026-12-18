@@ -561,6 +561,30 @@ static String getAWSMetadataEndpoint()
     return ec2_metadata_service_endpoint;
 }
 
+/// Whether requests can be sent to the endpoint of the instance metadata service. A bad value of
+/// `AWS_EC2_METADATA_SERVICE_ENDPOINT` or `AWS_EC2_METADATA_SERVICE_ENDPOINT_MODE` gives an endpoint without a host,
+/// and then the provider is not added to the chain, so that the providers after it are asked.
+static bool isUsableAWSMetadataEndpoint(const String & endpoint)
+{
+    if (endpoint.empty())
+        return false;
+
+    try
+    {
+        AWS::HTTPRequest request;
+        request.setEndpoint(endpoint);
+        return true;
+    }
+    catch (const Poco::Exception & e)
+    {
+        /// Both ours and the one of `Poco::URI` for a malformed URL.
+        LOG_ERROR(getLogger("AWSEC2InstanceProfileConfigLoader"),
+            "The endpoint of the EC2 instance metadata service is unusable (check AWS_EC2_METADATA_SERVICE_ENDPOINT "
+            "and AWS_EC2_METADATA_SERVICE_ENDPOINT_MODE): {}", e.displayText());
+        return false;
+    }
+}
+
 std::shared_ptr<AWSEC2MetadataClient> createEC2MetadataClient(const PocoHTTPClientConfiguration & client_configuration)
 {
     auto endpoint = getAWSMetadataEndpoint();
@@ -1212,7 +1236,10 @@ bool SSOCredentialsProvider::writeSessionTokenFile(const String & session_name, 
             [[maybe_unused]] int err = ::close(fd);
         /// Not to leave the secrets in a file that nobody reads.
         ::unlink(temporary_path.c_str());
-        throw;
+        /// As when the file cannot be created or replaced: the caller keeps using the token it has.
+        /// The message is about the file and does not contain the token.
+        LOG_INFO(logger, "Unable to write the temporary token file {}: {}", temporary_path, getCurrentExceptionMessage(false));
+        return false;
     }
 
     if (0 != ::rename(temporary_path.c_str(), path.c_str()))
@@ -1881,7 +1908,15 @@ S3CredentialsProviderChain::S3CredentialsProviderChain(
             LOG_INFO(logger, "Added ECS credentials provider with URI: [{}] to the provider chain with a{} authorization token.",
                     absolute_uri, token.empty() ? "n empty" : " non-empty");
         }
-        else if (Poco::toLower(ec2_metadata_disabled) != "true")
+        else if (Poco::toLower(ec2_metadata_disabled) == "true")
+        {
+            LOG_DEBUG(logger, "The EC2 metadata service credentials provider is disabled by {}", AWS_EC2_METADATA_DISABLED);
+        }
+        else if (!isUsableAWSMetadataEndpoint(getAWSMetadataEndpoint()))
+        {
+            LOG_INFO(logger, "The EC2 metadata service credentials provider is not added to the provider chain, because its endpoint is unusable.");
+        }
+        else
         {
             DB::S3::PocoHTTPClientConfiguration aws_client_configuration = DB::S3::ClientFactory::instance().createClientConfiguration(
                 configuration.region,
