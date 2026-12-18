@@ -3,6 +3,7 @@
 #include <Core/FormatFactorySettings.h>
 #include <Core/BaseSettings.h>
 #include <Core/Settings.h>
+#include <Core/SettingsQuirks.h>
 #include <Core/UUID.h>
 #include <Common/Macros.h>
 #include <Interpreters/DatabaseCatalog.h>
@@ -115,6 +116,7 @@ StoragePtr createQueueStorage(const StorageFactory::Arguments & args)
     // the SETTINGS clause of the create query. Settings from current
     // session and user are ignored.
     std::optional<FormatSettings> format_settings;
+    SettingsChanges format_settings_changes;
 
     /// A stored definition is not validated again.
     const bool is_attach = !isFreshDefinition(args.mode);
@@ -171,13 +173,27 @@ StoragePtr createQueueStorage(const StorageFactory::Arguments & args)
     {
         queue_settings->loadFromQuery(*args.storage_def, is_attach, args.table_id);
 
+        /// `Settings` cannot check the valueless form of a queue setting it does not have.
+        /// The name is checked without the legacy prefix, so a format setting is never left out.
+        SettingsChanges format_changes = args.storage_def->settings->changes;
+        std::erase_if(format_changes, [](const SettingChange & change)
+        {
+            constexpr std::string_view legacy_prefix = "s3queue_";
+            std::string_view name = change.name;
+            if (name.starts_with(legacy_prefix))
+                name.remove_prefix(legacy_prefix.size());
+            return ObjectStorageQueueSettings::hasBuiltin(name) && !Settings::hasBuiltin(name);
+        });
         Settings settings = args.getContext()->getSettingsCopy();
-        settings.applyChanges(args.storage_def->settings->changes);
+        settings.applyChanges(format_changes);
+        doSettingsSanityCheckClamp(settings, getLogger("SettingsSanity"));
         format_settings = getFormatSettings(args.getContext(), settings);
+        format_settings_changes = ObjectStorageQueueSettings::getFormatSettingsChanges(settings);
     }
     else
     {
         format_settings = getFormatSettings(args.getContext());
+        format_settings_changes = ObjectStorageQueueSettings::getFormatSettingsChanges(args.getContext()->getSettingsRef());
     }
 
     if ((*queue_settings)[ObjectStorageQueueSetting::use_hive_partitioning])
@@ -259,6 +275,7 @@ StoragePtr createQueueStorage(const StorageFactory::Arguments & args)
         args.getContext(),
         allow_server_credentials_in_user_queries,
         format_settings,
+        std::move(format_settings_changes),
         args.storage_def,
         args.mode,
         std::move(source),

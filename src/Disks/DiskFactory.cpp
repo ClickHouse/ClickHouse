@@ -252,7 +252,7 @@ void DiskFactory::checkForUnknownKeys(
     if (unknown_keys.empty())
         return;
 
-    if (context->getConfigRef().getBool("skip_check_for_incorrect_settings", false))
+    if (context->getConfigRefSlow().getBool("skip_check_for_incorrect_settings", false))
         return;
 
     throw Exception(

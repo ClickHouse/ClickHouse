@@ -177,30 +177,14 @@ void validateHTTPPathUpload(const HTTPPathInfo & path_info)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "HTTP PUT table uploads do not support filters in the URL path");
 }
 
-void addHTTPOptionHeadersFromConfig(HTTPServerResponse & response, const Poco::Util::LayeredConfiguration & config)
+void addHTTPOptionHeadersFromConfig(HTTPServerResponse & response, const Context::ServerConnectionConfig & config)
 {
-    if (!config.has("http_options_response"))
-        return;
-
-    Strings config_keys;
-    config.keys("http_options_response", config_keys);
-    for (const std::string & config_key : config_keys)
-    {
-        if (config_key == "header" || config_key.starts_with("header["))
-        {
-            /// If there is empty header name, it will not be processed and message about it will be in logs
-            if (config.getString("http_options_response." + config_key + ".name", "").empty())
-                LOG_WARNING(getLogger("processOptionsRequest"), "Empty header was found in config. It will not be processed.");
-            else
-                response.add(config.getString("http_options_response." + config_key + ".name", ""),
-                             config.getString("http_options_response." + config_key + ".value", ""));
-
-        }
-    }
+    for (const auto & [name, value] : config.http_options_response_headers)
+        response.add(name, value);
 }
 
 /// Process options request. Useful for CORS.
-void processOptionsRequest(HTTPServerResponse & response, const Poco::Util::LayeredConfiguration & config)
+void processOptionsRequest(HTTPServerResponse & response, const Context::ServerConnectionConfig & config)
 {
     /// Add extra response headers (e.g. for CORS) when an `http_options_response` section is configured.
     addHTTPOptionHeadersFromConfig(response, config);
@@ -235,14 +219,14 @@ private:
 }
 
 static std::chrono::steady_clock::duration parseSessionTimeout(
-    const Poco::Util::AbstractConfiguration & config,
+    const Context::ServerConnectionConfig & config,
     const HTMLForm & params)
 {
-    unsigned session_timeout = config.getInt("default_session_timeout", 60);
+    unsigned session_timeout = config.default_session_timeout;
 
     if (params.has("session_timeout"))
     {
-        unsigned max_session_timeout = config.getUInt("max_session_timeout", 3600);
+        unsigned max_session_timeout = config.max_session_timeout;
         std::string session_timeout_str = params.get("session_timeout");
 
         ReadBufferFromString buf(session_timeout_str);
@@ -295,7 +279,7 @@ HTTPHandler::HTTPHandler(IServer & server_, const HTTPHandlerConnectionConfig & 
     , path_hints(std::move(path_hints_))
     , connection_config(connection_config_)
 {
-    server_display_name = server.config().getString("display_name", getFQDNOrHostName());
+    server_display_name = server.context()->getServerConnectionConfig()->display_name;
 }
 
 
@@ -340,8 +324,6 @@ void HTTPHandler::processQuery(
     String session_id;
     std::chrono::steady_clock::duration session_timeout;
     bool session_is_set = params.has("session_id");
-    const auto & config = server.config();
-
     /// Close http session (if any) after processing the request
     bool close_session = false;
     if (params.getParsed<bool>("close_session", false) && server.config().getBool("enable_http_close_session", true))
@@ -352,7 +334,7 @@ void HTTPHandler::processQuery(
         session_id = params.get("session_id");
         if (session_id.empty())
             throw Exception(ErrorCodes::SESSION_ID_EMPTY, "Session id query parameter was provided, but it was empty");
-        session_timeout = parseSessionTimeout(config, params);
+        session_timeout = parseSessionTimeout(*server.context()->getServerConnectionConfig(), params);
         std::string session_check = params.get("session_check", "");
         session->makeSessionContext(session_id, session_timeout, session_check == "1");
     }
@@ -624,6 +606,8 @@ void HTTPHandler::processQuery(
             connection_registration->handle.setIdle();
     });
 
+    /// Read before `checkSettingsConstraints`, which drops a change equal to the current value.
+    const bool http_response_headers_from_request = settings_changes.tryGet("http_response_headers") != nullptr;
     context->checkSettingsConstraints(settings_changes, SettingSource::QUERY);
     context->applySettingsChanges(settings_changes);
 
@@ -1252,7 +1236,8 @@ void HTTPHandler::processQuery(
     /// Add CORS header if 'add_http_cors_header' setting is turned on send * in Access-Control-Allow-Origin
     /// Note that whether the header is added is determined by the settings, and we can only get the user settings after authentication.
     /// Once the authentication fails, the header can't be added.
-    if (settings[Setting::add_http_cors_header] && !request.get("Origin", "").empty() && !config.has("http_options_response"))
+    if (settings[Setting::add_http_cors_header] && !request.get("Origin", "").empty()
+        && !server.context()->getServerConnectionConfig()->has_http_options_response)
         used_output.out_holder->addHeaderCORS(true);
 
     auto append_callback = [my_context = context] (ProgressCallback callback)
@@ -1499,7 +1484,7 @@ void HTTPHandler::processQuery(
         }
 
         for (const auto & [name, value] : details.additional_headers)
-            response.set(name, value);
+            setConfiguredHTTPResponseHeader(response, name, value);
     };
 
     auto handle_exception_in_output_format = [&, session_id, close_session](IOutputFormat & current_output_format,
@@ -1687,6 +1672,7 @@ void HTTPHandler::processQuery(
     if (body_contract_known && feeds_request_body_to_query)
         query_flags.parse_query_from_initial_buffer = true;
     query_flags.parse_server_owned_query_without_limits = has_server_owned_query;
+    query_flags.http_response_headers_from_request = http_response_headers_from_request;
 
     executeQuery(
         std::move(in),
@@ -1891,7 +1877,7 @@ void HTTPHandler::handleRequest(HTTPServerRequest & request, HTTPServerResponse 
     {
         if (request.getMethod() == HTTPServerRequest::HTTP_OPTIONS)
         {
-            processOptionsRequest(response, server.config());
+            processOptionsRequest(response, *server.context()->getServerConnectionConfig());
             return;
         }
 
@@ -1926,7 +1912,7 @@ void HTTPHandler::handleRequest(HTTPServerRequest & request, HTTPServerResponse 
         response.set("X-ClickHouse-Server-Display-Name", server_display_name);
 
         if (!request.get("Origin", "").empty())
-            addHTTPOptionHeadersFromConfig(response, server.config());
+            addHTTPOptionHeadersFromConfig(response, *server.context()->getServerConnectionConfig());
 
         /// For keep-alive to work.
         if (request.getVersion() == HTTPServerRequest::HTTP_1_1)

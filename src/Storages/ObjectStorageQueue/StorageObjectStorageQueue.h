@@ -4,6 +4,7 @@
 #include <chrono>
 #include <optional>
 #include <Common/Macros.h>
+#include <Common/SettingsChanges.h>
 #include <Common/SharedMutex.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/ZooKeeper/ZooKeeper.h>
@@ -40,6 +41,7 @@ public:
         ContextPtr context_,
         bool allow_server_credentials_in_user_queries_,
         std::optional<FormatSettings> format_settings_,
+        SettingsChanges format_settings_changes_,
         ASTStorage * engine_args,
         LoadingStrictnessLevel mode,
         ObjectStorageQueueTableMetadata::Source source,
@@ -186,6 +188,8 @@ private:
     ObjectStoragePtr object_storage;
 
     const std::optional<FormatSettings> format_settings;
+    /// The settings `format_settings` is built from, where they differ from the defaults.
+    const SettingsChanges format_settings_changes;
 
 
     std::atomic<bool> startup_finished = false;
