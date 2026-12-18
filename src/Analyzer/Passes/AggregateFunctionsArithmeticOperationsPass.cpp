@@ -186,12 +186,19 @@ public:
             && !isFiniteNonZero(constant_node->getValue()))
             return;
 
+        /// `sum(x / c)` and `avg(x / c)` add up the quotients as floats, but `sum(x)` and `avg(x)` add up an integer `x`
+        /// in an integer type, which can overflow: `sum(x / 1e10)` for large `UInt64` values.
+        const auto & moved_argument = arithmetic_function_arguments_nodes[right_argument_constant_node ? 0 : 1];
+        if ((lower_aggregate_function_name == "sum" || lower_aggregate_function_name == "avg")
+            && (arithmetic_function_name == "divide" || arithmetic_function_name == "divideExact")
+            && isInteger(removeNullable(removeLowCardinality(moved_argument->getResultType()))))
+            return;
+
         /// `avg` returns `Float64`, and only a division has a result for a `Float64` and an integer wider than 64 bits.
         /// `avg` sums such an integer in its own type, which can overflow, and rounds the mean to `Float64`.
         if (lower_aggregate_function_name == "avg")
         {
-            const auto & averaged_argument = arithmetic_function_arguments_nodes[right_argument_constant_node ? 0 : 1];
-            if (hasWideIntegerSubexpression(averaged_argument)
+            if (hasWideIntegerSubexpression(moved_argument)
                 || (arithmetic_function_name != "divide" && arithmetic_function_name != "divideExact"
                     && isWideInteger(constant_node->getResultType())))
                 return;

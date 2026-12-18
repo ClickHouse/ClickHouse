@@ -25,7 +25,15 @@ WITH 9007199254740992 AS c SELECT avg((number * 4 + toUInt256(2 * c)) / 2 - c) F
 WITH 9007199254740992 AS c SELECT avg((number * 4 + toInt512(2 * c)) / 2 - c) FROM numbers(2);
 SELECT count() FROM (EXPLAIN SYNTAX run_query_tree_passes = 1 SELECT avg(toInt256(number) * 2) FROM numbers(5)) WHERE explain ILIKE 'SELECT avg(multiply(%';
 
+-- Nor a division of an integer out of `sum` or `avg`: they would add up the integer, which can overflow.
+SELECT avg(number / toInt256(2)) FROM numbers(9223372036854775808, 2);
+SELECT avg(number / toInt256(2)) FROM numbers(9223372036854775808, 2) SETTINGS optimize_arithmetic_operations_in_aggregate_functions = 0;
+SELECT sum(x / 1e10) FROM (SELECT toUInt64(-1) AS x FROM numbers(5));
+SELECT sum(x / 1e10) FROM (SELECT toUInt64(-1) AS x FROM numbers(5)) SETTINGS optimize_arithmetic_operations_in_aggregate_functions = 0;
+SELECT avg(x / 2), sum(toNullable(x) / 2), sum(x / toUInt256(2)) FROM (SELECT toUInt64(-1) AS x FROM numbers(5));
+SELECT avg(x / 2), sum(toNullable(x) / 2), sum(x / toUInt256(2)) FROM (SELECT toUInt64(-1) AS x FROM numbers(5)) SETTINGS optimize_arithmetic_operations_in_aggregate_functions = 0;
+
 -- The rewrite is kept where the hoisted operation has a result.
-SELECT count() FROM (EXPLAIN SYNTAX run_query_tree_passes = 1 SELECT avg(number / toInt256(2)) FROM numbers(5)) WHERE explain ILIKE 'SELECT divide(avg(%';
+SELECT count() FROM (EXPLAIN SYNTAX run_query_tree_passes = 1 SELECT sum(toFloat64(number) / 2) FROM numbers(5)) WHERE explain ILIKE 'SELECT divide(sum(%';
 SELECT count() FROM (EXPLAIN SYNTAX run_query_tree_passes = 1 SELECT sum(toInt256(number) * 2) FROM numbers(5)) WHERE explain ILIKE 'SELECT multiply(sum(%';
 SELECT count() FROM (EXPLAIN SYNTAX run_query_tree_passes = 1 SELECT avg(number * toInt256(2)) FROM numbers(5)) WHERE explain ILIKE 'SELECT avg(multiply(%';
