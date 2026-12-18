@@ -505,11 +505,8 @@ void PocoHTTPClient::makeRequestInternalImpl(AWS::HTTPRequest & request, AWS::HT
     LoggerPtr log = getLogger("AWSClient");
     constexpr UInt64 simulated_network_latency_ms = 50;
 
-    if (!isRequestProcessingEnabled())
-    {
-        response.client_error = AWS::Error(AWS::ErrorType::USER_CANCELLED, "", "The processing of requests is disabled", false);
-        return;
-    }
+    /// Disabled request processing (see `S3ObjectStorage::shutdown`) does not refuse new requests:
+    /// it only stops retries and wakes the sleep before a retry, as in the AWS SDK.
 
     /// The scheme and the authority of the request, and after a redirect, of its location.
     String uri = request.getURL();
