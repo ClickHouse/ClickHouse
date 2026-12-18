@@ -73,11 +73,6 @@ Compact
 Wide
 1	[0,0]	[3,4]	[1,1]	1
 1	[0,0]	[3,4]	[1,1]	1
--- 10. the sibling is resized by an UPDATE in the same ALTER
-Compact
-Wide
-1	[0,0,0]	[4,5,6]	[1,1,1]	1
-1	[0,0,0]	[4,5,6]	[1,1,1]	1
 -- 11. a scalar MATERIALIZED column with the prefix of the nested table
 Compact
 Wide
@@ -103,11 +98,6 @@ Compact
 Wide
 1	[0,0]	[3,4]	[1,1]	1
 1	[0,0]	[3,4]	[1,1]	1
--- 16. a whole-part rewrite applied with the CLEAR writes a sibling the source part does not store
-Compact
-Wide
-1	[0,0]	[0,0]	[1,1]	1
-1	[0,0]	[0,0]	[1,1]	1
 -- 17. the name of the sizes subcolumn of the sibling is taken by a tuple element or a JSON path
 Compact
 Wide

@@ -1,5 +1,6 @@
 -- CLEAR COLUMN of a Nested member: the member then reads defaults sized by the shared offsets of a stored sibling,
 -- and the MATERIALIZED columns and projections rebuilt by the mutation must see the same value.
+-- Cases 10 and 16 put a mutation and CLEAR COLUMN into one ALTER, which a Replicated database refuses: they are in 05908.
 
 SET mutations_sync = 2;
 
@@ -23,8 +24,6 @@ DROP TABLE IF EXISTS t8_compact;
 DROP TABLE IF EXISTS t8_wide;
 DROP TABLE IF EXISTS t9_compact;
 DROP TABLE IF EXISTS t9_wide;
-DROP TABLE IF EXISTS t10_compact;
-DROP TABLE IF EXISTS t10_wide;
 DROP TABLE IF EXISTS t11_compact;
 DROP TABLE IF EXISTS t11_wide;
 DROP TABLE IF EXISTS t12_compact;
@@ -35,8 +34,6 @@ DROP TABLE IF EXISTS t14_compact;
 DROP TABLE IF EXISTS t14_wide;
 DROP TABLE IF EXISTS t15_compact;
 DROP TABLE IF EXISTS t15_wide;
-DROP TABLE IF EXISTS t16_compact;
-DROP TABLE IF EXISTS t16_wide;
 
 SELECT '-- 1. MATERIALIZED column over the cleared member';
 
@@ -268,25 +265,6 @@ ALTER TABLE t9_wide CLEAR COLUMN n.a;
 SELECT k, n.a, n.b, m, m = arrayMap(x -> x + 1, n.a) FROM t9_compact;
 SELECT k, n.a, n.b, m, m = arrayMap(x -> x + 1, n.a) FROM t9_wide;
 
-SELECT '-- 10. the sibling is resized by an UPDATE in the same ALTER';
-
-CREATE TABLE t10_compact (k UInt32, n Nested(a UInt32, b UInt32), m Array(UInt32) MATERIALIZED arrayMap(x -> x + 1, n.a))
-ENGINE = MergeTree ORDER BY k
-SETTINGS share_nested_offsets = 1, min_bytes_for_wide_part = 1000000000, min_rows_for_wide_part = 1000000000;
-CREATE TABLE t10_wide (k UInt32, n Nested(a UInt32, b UInt32), m Array(UInt32) MATERIALIZED arrayMap(x -> x + 1, n.a))
-ENGINE = MergeTree ORDER BY k
-SETTINGS share_nested_offsets = 1, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
-
-INSERT INTO t10_compact (k, n.a, n.b) VALUES (1, [1, 2], [3, 4]);
-INSERT INTO t10_wide (k, n.a, n.b) VALUES (1, [1, 2], [3, 4]);
-SELECT DISTINCT part_type FROM system.parts WHERE database = currentDatabase() AND table = 't10_compact' AND active;
-SELECT DISTINCT part_type FROM system.parts WHERE database = currentDatabase() AND table = 't10_wide' AND active;
-
-ALTER TABLE t10_compact UPDATE `n.a` = [7, 8, 9], `n.b` = [4, 5, 6] WHERE 1, CLEAR COLUMN n.a;
-ALTER TABLE t10_wide UPDATE `n.a` = [7, 8, 9], `n.b` = [4, 5, 6] WHERE 1, CLEAR COLUMN n.a;
-SELECT k, n.a, n.b, m, m = arrayMap(x -> x + 1, n.a) FROM t10_compact;
-SELECT k, n.a, n.b, m, m = arrayMap(x -> x + 1, n.a) FROM t10_wide;
-
 SELECT '-- 11. a scalar MATERIALIZED column with the prefix of the nested table';
 
 CREATE TABLE t11_compact (k UInt32, n Nested(a UInt32, b UInt32), `n.c` UInt64 MATERIALIZED length(n.a), m Array(UInt32) MATERIALIZED arrayMap(x -> x + 1, n.a))
@@ -382,35 +360,6 @@ ALTER TABLE t15_wide CLEAR COLUMN `n.a`;
 SELECT k, `n.a`, `n.b`, m, m = arrayMap(x -> x + 1, `n.a`) FROM t15_compact;
 SELECT k, `n.a`, `n.b`, m, m = arrayMap(x -> x + 1, `n.a`) FROM t15_wide;
 
-SELECT '-- 16. a whole-part rewrite applied with the CLEAR writes a sibling the source part does not store';
-
-CREATE TABLE t16_compact (k UInt32, z UInt8, `n.a` Array(UInt32), m Array(UInt32) MATERIALIZED arrayMap(x -> x + 1, `n.a`))
-ENGINE = MergeTree ORDER BY k
-SETTINGS share_nested_offsets = 1, min_bytes_for_wide_part = 1000000000, min_rows_for_wide_part = 1000000000;
-CREATE TABLE t16_wide (k UInt32, z UInt8, `n.a` Array(UInt32), m Array(UInt32) MATERIALIZED arrayMap(x -> x + 1, `n.a`))
-ENGINE = MergeTree ORDER BY k
-SETTINGS share_nested_offsets = 1, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
-
-INSERT INTO t16_compact (k, `n.a`) VALUES (1, [1, 2]), (2, [3]);
-INSERT INTO t16_wide (k, `n.a`) VALUES (1, [1, 2]), (2, [3]);
-SELECT DISTINCT part_type FROM system.parts WHERE database = currentDatabase() AND table = 't16_compact' AND active;
-SELECT DISTINCT part_type FROM system.parts WHERE database = currentDatabase() AND table = 't16_wide' AND active;
-
-ALTER TABLE t16_compact ADD COLUMN `n.b` Array(UInt32);
-ALTER TABLE t16_wide ADD COLUMN `n.b` Array(UInt32);
-
--- With merges stopped both mutations of the ALTER are queued, so one task applies the DELETE and the CLEAR together.
-SYSTEM STOP MERGES t16_compact;
-SYSTEM STOP MERGES t16_wide;
-ALTER TABLE t16_compact DELETE WHERE k = 2, CLEAR COLUMN `n.a` SETTINGS mutations_sync = 0, alter_sync = 0;
-ALTER TABLE t16_wide DELETE WHERE k = 2, CLEAR COLUMN `n.a` SETTINGS mutations_sync = 0, alter_sync = 0;
-SYSTEM START MERGES t16_compact;
-SYSTEM START MERGES t16_wide;
-ALTER TABLE t16_compact UPDATE z = z WHERE 0;
-ALTER TABLE t16_wide UPDATE z = z WHERE 0;
-SELECT k, `n.a`, `n.b`, m, m = arrayMap(x -> x + 1, `n.a`) FROM t16_compact;
-SELECT k, `n.a`, `n.b`, m, m = arrayMap(x -> x + 1, `n.a`) FROM t16_wide;
-
 SELECT '-- 17. the name of the sizes subcolumn of the sibling is taken by a tuple element or a JSON path';
 
 CREATE TABLE t17_tuple_compact (k UInt32, `n.a` Array(UInt32), `n.b` Array(Tuple(size0 UInt32)), m Array(UInt32) MATERIALIZED arrayMap(x -> x + 1, `n.a`))
@@ -497,8 +446,6 @@ DROP TABLE t8_compact;
 DROP TABLE t8_wide;
 DROP TABLE t9_compact;
 DROP TABLE t9_wide;
-DROP TABLE t10_compact;
-DROP TABLE t10_wide;
 DROP TABLE t11_compact;
 DROP TABLE t11_wide;
 DROP TABLE t12_compact;
@@ -509,8 +456,6 @@ DROP TABLE t14_compact;
 DROP TABLE t14_wide;
 DROP TABLE t15_compact;
 DROP TABLE t15_wide;
-DROP TABLE t16_compact;
-DROP TABLE t16_wide;
 DROP TABLE t17_tuple_compact;
 DROP TABLE t17_tuple_wide;
 DROP TABLE t17_json_compact;
