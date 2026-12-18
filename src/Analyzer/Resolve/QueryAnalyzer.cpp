@@ -6572,7 +6572,7 @@ struct TableFunctionColumnsReadCheck
     /// Queries without either can reuse the result from their parent.
     [[nodiscard]] static const NestedScope * scopeForAlias(const NestedScope * local, const NestedScope * owner)
     {
-        for (auto * current = local; current != owner; current = current->parent)
+        for (const auto * current = local; current != owner; current = current->parent)
         {
             const auto & aliases = current->aliases;
             if (current->query
@@ -6592,7 +6592,7 @@ struct TableFunctionColumnsReadCheck
     {
         local = scopeForAlias(local, owner);
         /// The same name can denote a lambda argument directly and a file column through an outer alias.
-        auto * arguments = local;
+        const auto * arguments = local;
         while (arguments && (!arguments->lambda || arguments->hidden_arguments))
             arguments = arguments->parent;
         auto & cache = local ? local->reads_by_argument_scope[arguments] : alias_reads;
@@ -6607,13 +6607,13 @@ struct TableFunctionColumnsReadCheck
 
             /// A lambda between the query and the alias definition must not hide a file column.
             const auto * previous = owner ? std::exchange(owner->active_alias, alias.get()) : nullptr;
-            for (auto * current = local; current != owner; current = current->parent)
+            for (const auto * current = local; current != owner; current = current->parent)
                 ++current->hidden_arguments;
 
             /// A query alias captured by a SQL UDF can itself call a UDF. Only calls defined inside a UDF are nested.
             reads = mayRead(alias, local, !owner || owner->expand_calls);
 
-            for (auto * current = local; current != owner; current = current->parent)
+            for (const auto * current = local; current != owner; current = current->parent)
                 --current->hidden_arguments;
             if (owner)
                 owner->active_alias = previous;
@@ -6733,7 +6733,7 @@ struct TableFunctionColumnsReadCheck
             /// Unlike a matcher, it never falls back to the table alias.
             const auto & identifier = identifier_node->getIdentifier();
             bool allow_aliases = true;
-            for (auto * current = local; current; current = current->parent)
+            for (const auto * current = local; current; current = current->parent)
             {
                 if (current->hasArgument(identifier.front()))
                     return false;
@@ -6842,7 +6842,7 @@ struct TableFunctionColumnsReadCheck
 
         /// In `WITH a -> a + y AS f, f AS g`, the identifier defining `g` must be looked up as a function, not an expression.
         QueryTreeNodePtr lambda;
-        auto * current = local;
+        const auto * current = local;
         const auto * name = &function_name;
         UnorderedSetWithMemoryTracking<const IQueryTreeNode *> visited;
         while (true)
