@@ -7985,6 +7985,7 @@ For example, `avg(if(cond, col, null))` can be rewritten to `avgOrNullIf(cond, c
     DECLARE(Bool, optimize_rewrite_aggregate_function_or_null, true, R"(
 Rewrite the aggregate functions `sumOrNull`, `avgOrNull`, `minOrNull` and `maxOrNull` into the plain function and a check that there was a row to aggregate.
 For example, `sumOrNull(x)` is calculated as `if(count() = 0, NULL, sum(x))`.
+`avgOrNull` of an argument that is not `Nullable` is not rewritten if `avg` returns a floating-point number, because `avg` of no rows returns `nan`.
 
 The plain functions are then answered from projections and from the statistics of data parts instead of reading the table.
 An aggregate projection has to calculate `count` to be used for these functions.
