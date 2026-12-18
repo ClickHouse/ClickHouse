@@ -84,6 +84,15 @@ void HiddenSecretsCollector::add(const Field & hidden)
     addMembers(hidden);
 }
 
+void HiddenSecretsCollector::addIdentifier(const ASTIdentifier & identifier)
+{
+    addEscaped(identifier.name(), backQuote);
+    /// A message can show the identifier as it is written in the query, like `` `db`.`my table` ``.
+    WriteBufferFromOwnString text;
+    identifier.format(text, IAST::FormatSettings(/*one_line=*/ true));
+    addValue(text.str());
+}
+
 void HiddenSecretsCollector::add(const IAST & hidden)
 {
     if (const auto * literal = hidden.as<ASTLiteral>())
@@ -93,7 +102,7 @@ void HiddenSecretsCollector::add(const IAST & hidden)
     }
     if (const auto * identifier = hidden.as<ASTIdentifier>())
     {
-        addEscaped(identifier->name(), backQuote);
+        addIdentifier(*identifier);
         return;
     }
 
@@ -108,6 +117,8 @@ void HiddenSecretsCollector::add(const IAST & hidden)
         nodes.pop_back();
         if (const auto * literal = node->as<ASTLiteral>())
             add(literal->value);
+        else if (const auto * identifier = node->as<ASTIdentifier>())
+            addIdentifier(*identifier);
         for (const auto & child : node->children)
             nodes.push_back(child.get());
     }

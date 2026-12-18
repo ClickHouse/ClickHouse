@@ -7,6 +7,7 @@
 namespace DB
 {
 
+class ASTIdentifier;
 class IAST;
 class Field;
 
@@ -30,6 +31,7 @@ private:
     void addValue(std::string_view value);
     void addEscaped(const String & value, String (*quote)(std::string_view));
     void addScalar(const Field & scalar);
+    void addIdentifier(const ASTIdentifier & identifier);
     void addMembers(const Field & composite);
 
     Strings values;
