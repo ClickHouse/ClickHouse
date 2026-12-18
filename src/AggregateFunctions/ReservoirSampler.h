@@ -289,8 +289,7 @@ public:
             if (__builtin_add_overflow(total_values, b.total_values, &total_values))
                 total_values = std::numeric_limits<size_t>::max();
 
-            /// Each sample is replaced by `b`'s sample in the same slot with probability `p`, independently;
-            /// geometric skips visit only the replaced slots.
+            /// Each slot takes `b`'s sample with probability `p`, independently; geometric skips visit only the replaced slots.
             const double p = static_cast<double>(b.total_values) / static_cast<double>(total_values);
             double u = 1.0 - genUniform();
             /// (1 - p)^sample_count >= 1 - p * sample_count, so no slot is replaced.
