@@ -382,6 +382,12 @@ SELECT k, count() FROM t_pk_count_long_runs GROUP BY k ORDER BY k DESC LIMIT 3 S
 SELECT k, count() FROM t_pk_count_long_runs GROUP BY k ORDER BY k DESC LIMIT 3 SETTINGS use_primary_key_for_group_by_count = 0;
 SELECT k, c FROM (SELECT k, count() AS c FROM t_pk_count_long_runs GROUP BY k LIMIT 10) ORDER BY k SETTINGS use_primary_key_for_group_by_count = 1;
 SELECT k, c FROM (SELECT k, count() AS c FROM t_pk_count_long_runs GROUP BY k LIMIT 10) ORDER BY k SETTINGS use_primary_key_for_group_by_count = 0;
+-- Read in order, `GROUP BY k ORDER BY k LIMIT n` stops after the first groups, so it is not counted from the index.
+SELECT countIf(explain LIKE '%_primary_key_count_projection%')
+FROM (EXPLAIN SELECT k, count() FROM t_pk_count_long_runs GROUP BY k ORDER BY k LIMIT 3 SETTINGS optimize_aggregation_in_order = 1, optimize_aggregation_in_order_limit = 1);
+SELECT countIf(explain LIKE '%_primary_key_count_projection%')
+FROM (EXPLAIN SELECT k, count() FROM t_pk_count_long_runs GROUP BY k ORDER BY count(), k LIMIT 3 SETTINGS optimize_aggregation_in_order = 1, optimize_aggregation_in_order_limit = 1);
+SELECT k, count() FROM t_pk_count_long_runs GROUP BY k ORDER BY k LIMIT 3 SETTINGS optimize_aggregation_in_order = 1, optimize_aggregation_in_order_limit = 1;
 
 SELECT '-- index not in memory';
 SYSTEM UNLOAD PRIMARY KEY t_pk_count_long_runs;

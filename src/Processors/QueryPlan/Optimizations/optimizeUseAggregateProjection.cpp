@@ -905,6 +905,7 @@ static AggregateProjectionCandidates getAggregateProjectionCandidates(
     ReadFromMergeTree & reading,
     const PartitionIdToMaxBlockPtr & max_added_blocks,
     bool allow_implicit_projections,
+    bool allow_primary_key_count,
     size_t max_set_size_for_match,
     VectorWithMemoryTracking<const ProjectionDescription *> agg_projections)
 {
@@ -922,7 +923,7 @@ static AggregateProjectionCandidates getAggregateProjectionCandidates(
         && !reading.getMutationsSnapshot()->hasLightweightDeletedMask()
         && canMinMaxCountProjectionMatchAggregates(aggregates);
     bool can_use_statistics = allow_implicit_projections && keys.empty();
-    bool can_use_primary_key_count = allow_implicit_projections
+    bool can_use_primary_key_count = allow_implicit_projections && allow_primary_key_count
         && context->getSettingsRef()[Setting::use_primary_key_for_group_by_count]
         && !keys.empty()
         && metadata->hasPrimaryKey()
@@ -1663,15 +1664,17 @@ static QueryPlan::Node * findReadingStep(QueryPlan::Node & node)
 }
 
 /// Whether `LIMIT` is over the aggregation at the top of the stack, through expressions and a sort,
-/// so that `tryOptimizeGroupByTopK` may make its read a top-K read later.
-static bool isUnderLimit(const Stack & stack)
+/// so that `tryOptimizeGroupByTopK` may make its read a top-K read later. If so, `sorting` is the sort, if any.
+static bool isUnderLimit(const Stack & stack, const SortingStep *& sorting)
 {
     for (size_t i = stack.size() - 1; i > 0; --i)
     {
         const auto * step = stack[i - 1].node->step.get();
         if (typeid_cast<const LimitStep *>(step))
             return true;
-        if (!typeid_cast<const ExpressionStep *>(step) && !typeid_cast<const SortingStep *>(step))
+        if (const auto * sorting_step = typeid_cast<const SortingStep *>(step))
+            sorting = sorting_step;
+        else if (!typeid_cast<const ExpressionStep *>(step))
             return false;
     }
     return false;
@@ -1755,6 +1758,16 @@ UseProjectionsResult optimizeUseAggregateProjections(
 
     PartitionIdToMaxBlockPtr max_added_blocks = getMaxAddedBlocks(reading);
 
+    const SortingStep * sorting = nullptr;
+    const bool is_under_limit = isUnderLimit(stack, sorting);
+    /// Read in order, an aggregation under `LIMIT` with `ORDER BY` its keys stops after the first groups
+    /// (see `optimizeLimitForAggregationInOrder`), which is faster than counting the other granules from the primary index.
+    const bool stops_after_first_groups = aggregating && is_under_limit && sorting && optimization_settings.aggregation_in_order
+        && optimization_settings.optimize_aggregation_in_order_limit
+        && std::ranges::all_of(
+            sorting->getSortDescription(),
+            [&](const auto & column) { return std::ranges::contains(aggregating->getParams().keys, column.column_name); });
+
     const size_t max_set_size_for_match = optimization_settings.max_set_size_for_projection_match;
     auto candidates
         = (distinct ? getAggregateProjectionCandidates(node, *distinct, *reading, max_set_size_for_match, agg_projections)
@@ -1764,6 +1777,7 @@ UseProjectionsResult optimizeUseAggregateProjections(
                           *reading,
                           max_added_blocks,
                           optimization_settings.optimize_use_implicit_projections,
+                          !stops_after_first_groups,
                           max_set_size_for_match,
                           agg_projections));
 
@@ -2038,7 +2052,7 @@ UseProjectionsResult optimizeUseAggregateProjections(
             /// A top-K read analyzes its ranges with the top-K filter, so it must not get the analysis made here.
             /// On a shard the top-K is already set on the aggregation, with no `LIMIT` above it.
             if (candidates.primary_key_count && optimization_settings.enable_group_by_top_k_optimization
-                && (isUnderLimit(stack) || (aggregating && aggregating->getParams().top_k)))
+                && (is_under_limit || (aggregating && aggregating->getParams().top_k)))
                 reading->setAnalyzedResult(std::move(analyzed_result_before));
             if (hypothetical)
                 recordHypotheticalOutcome(*hypothetical, result, findCandidate(candidates.real, hypothetical_projection), false);
