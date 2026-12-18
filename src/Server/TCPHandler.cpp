@@ -461,8 +461,9 @@ void TCPHandler::runImpl()
                 return chunked_srv;
             };
 
-            bool out_chunked = is_chunked(server.config().getString("proto_caps.send", "notchunked"), proto_recv_chunked_cl, "send");
-            bool in_chunked = is_chunked(server.config().getString("proto_caps.recv", "notchunked"), proto_send_chunked_cl, "recv");
+            const auto connection_config = server.context()->getServerConnectionConfig();
+            bool out_chunked = is_chunked(connection_config->proto_caps_send, proto_recv_chunked_cl, "send");
+            bool in_chunked = is_chunked(connection_config->proto_caps_recv, proto_send_chunked_cl, "recv");
 
             if (out_chunked)
                 out->enableChunked();
@@ -2279,7 +2280,10 @@ std::unique_ptr<Session> TCPHandler::makeSession()
 #if USE_SSL
     /// A session is made after the first packet of the connection is read, so the TLS handshake has been done.
     if (const auto * secure_socket = dynamic_cast<const Poco::Net::SecureStreamSocketImpl *>(socket().impl()))
+    {
         res->setTLSServerNameIndication(secure_socket->getServerNameIndication());
+        res->setTLSConnectionParameters(getTLSConnectionParameters(secure_socket->ssl()));
+    }
 #endif
 
     return res;
@@ -2565,8 +2569,9 @@ void TCPHandler::sendHello()
         writeVarUInt(VERSION_PATCH, *out);
     if (client_tcp_protocol_version >= DBMS_MIN_PROTOCOL_VERSION_WITH_CHUNKED_PACKETS)
     {
-        const auto proto_send = server.config().getString("proto_caps.send", "notchunked");
-        const auto proto_recv = server.config().getString("proto_caps.recv", "notchunked");
+        const auto connection_config = server.context()->getServerConnectionConfig();
+        const auto & proto_send = connection_config->proto_caps_send;
+        const auto & proto_recv = connection_config->proto_caps_recv;
         check_hello_field_size(proto_send, "proto_caps.send");
         check_hello_field_size(proto_recv, "proto_caps.recv");
         writeStringBinary(proto_send, *out);
@@ -3775,7 +3780,7 @@ bool TCPHandler::connectionLimitReached()
 
 Poco::Net::SocketAddress TCPHandler::getClientAddress(const ClientInfo & client_info)
 {
-    const bool use_forwarded_address = server.config().getBool("auth_use_forwarded_address", false);
+    const bool use_forwarded_address = server.context()->getAuthUseForwardedAddress();
     if (!use_forwarded_address || client_info.forwarded_for.empty())
         return socket().peerAddress();
 
@@ -3794,7 +3799,7 @@ Poco::Net::SocketAddress TCPHandler::getClientAddress(const ClientInfo & client_
 
 Poco::Net::SocketAddress TCPHandler::getClientAddressNoThrow()
 {
-    if (server.config().getBool("auth_use_forwarded_address", false))
+    if (server.context()->getAuthUseForwardedAddress())
     {
         if (auto forwarded_address = session->getClientInfo().getLastForwardedFor())
             return *forwarded_address;

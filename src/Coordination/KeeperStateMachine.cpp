@@ -1851,13 +1851,7 @@ SnapshotFileInfoPtr KeeperStateMachine::writeSnapshotToDisk(const KeeperStorageS
 {
     Stopwatch watch;
     SCOPE_EXIT({ ProfileEvents::increment(ProfileEvents::KeeperSnapshotWriteMicroseconds, watch.elapsedMicroseconds()); });
-
-    /// Streaming serialization for local disks; buffer-then-write for remote disks.
-    if (isLocalDisk(*keeper_context->getLatestSnapshotDisk()))
-        return snapshot_manager.writeSnapshotFile(snapshot);
-
-    auto snapshot_buf = snapshot_manager.serializeSnapshotToBuffer(snapshot);
-    return snapshot_manager.writeSnapshotBufferToFile(*snapshot_buf, snapshot.snapshot_meta->get_last_log_idx());
+    return snapshot_manager.writeSnapshotFile(snapshot);
 }
 
 typename KeeperStateMachine::LocalSnapshotPublishOutcome KeeperStateMachine::publishWrittenSnapshot(
