@@ -6,6 +6,7 @@
 #include <Formats/FormatSettings.h>
 #include <Columns/ColumnStringHelpers.h>
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <Functions/FunctionFactory.h>
@@ -311,11 +312,12 @@ public:
             return map_concat->build(arguments);
         if (!arguments.empty() && std::ranges::all_of(arguments, [](const auto & elem) { return isTuple(elem.type); }))
             return tuple_concat->build(arguments);
-        if (appends_elements && arguments.size() >= 2)
+        if (appends_elements && arguments.size() >= 2
+            && std::ranges::none_of(arguments, [](const auto & elem) { return isNothing(elem.type); }))
         {
             if (isArray(arguments[0].type))
                 return buildWithElements(arguments, /* into_array = */ true);
-            if (isTuple(arguments[0].type))
+            if (isTuple(removeNullable(arguments[0].type)))
                 return buildWithElements(arguments, /* into_array = */ false);
         }
         return std::make_unique<FunctionToFunctionBaseAdaptor>(
@@ -344,7 +346,7 @@ private:
         for (size_t i = 0; i < arguments.size(); ++i)
         {
             const auto & arg = arguments[i];
-            is_element[i] = into_array ? !isArray(arg.type) : !isTuple(arg.type);
+            is_element[i] = into_array ? !isArray(arg.type) : !isTuple(removeNullable(arg.type));
             if (!is_element[i])
                 wrapped.push_back(arg);
             else if (arg.column && isColumnConst(*arg.column))
@@ -411,7 +413,7 @@ With the setting [`function_concat_appends_elements_to_arrays_and_tuples`](/refe
         {"s1, s2, ...", "Any number of values of arbitrary type.", {"Any"}}
     };
     FunctionDocumentation::ReturnedValue returned_value = {
-        "Returns the String created by concatenating the arguments. If any of arguments is `NULL`, the function returns `NULL`. If there are no arguments, it returns an empty string. Returns an array, a map or a tuple in the cases described above.",
+        "Returns the String created by concatenating the arguments. If any of arguments is `NULL`, the function returns `NULL`. If there are no arguments, it returns an empty string. Returns an array, a map or a tuple in the cases described above, where a `NULL` that is added as an element does not make the result `NULL`.",
         {"Nullable(String)", "Array(T)", "Map(K, V)", "Tuple(T1, T2, ...)"}
     };
     FunctionDocumentation::Examples examples = {

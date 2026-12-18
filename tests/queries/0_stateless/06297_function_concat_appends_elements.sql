@@ -25,6 +25,14 @@ SELECT CAST((1, 2), 'Tuple(a UInt8, b UInt8)') || 3 AS x, toTypeName(x);
 SELECT tuple() || 1 AS x, toTypeName(x);
 SELECT (1, 2) || NULL AS x, toTypeName(x);
 
+-- A Nullable tuple is a tuple: the same results as tupleConcat.
+SELECT CAST((1, 2), 'Nullable(Tuple(UInt8, UInt8))') || 3 AS x, toTypeName(x);
+SELECT (1, 2) || CAST((3, 4), 'Nullable(Tuple(UInt8, UInt8))') AS x, toTypeName(x);
+SELECT CAST(NULL, 'Nullable(Tuple(UInt8, UInt8))') || 3 AS x, toTypeName(x);
+SELECT materialize(CAST((1, 2), 'Nullable(Tuple(UInt8, UInt8))')) || number AS x, toTypeName(x) FROM numbers(2);
+SELECT (CAST((1, 2), 'Nullable(Tuple(UInt8, UInt8))') || 3) = tupleConcat(CAST((1, 2), 'Nullable(Tuple(UInt8, UInt8))'), tuple(3)),
+       ((1, 2) || CAST((3, 4), 'Nullable(Tuple(UInt8, UInt8))')) = tupleConcat((1, 2), CAST((3, 4), 'Nullable(Tuple(UInt8, UInt8))'));
+
 -- A chain is one call, and it returns what the left-grouped calls return.
 SELECT (([1] || 2) || 3) = ([1] || 2 || 3);
 SELECT (((1, 2) || [3]) || 4) = ((1, 2) || [3] || 4);
@@ -52,6 +60,12 @@ SELECT [1, 2] || CAST(3 AS Dynamic) AS x, toTypeName(x);
 SELECT CAST([1, 2] AS Dynamic) || 3 AS x, toTypeName(x);
 SELECT (1, 2) || CAST(3 AS Dynamic) AS x, toTypeName(x);
 SELECT [1, 2] || CAST(3 AS Variant(UInt8, String)) AS x, toTypeName(x);
+
+-- An argument of type Nothing gives the result type Nothing, as with the setting disabled.
+SELECT [1] || arrayJoin([]); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
+SELECT (1, 2) || arrayJoin([]); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
+SELECT [[1] || arrayJoin([])];
+SELECT [(1, 2) || arrayJoin([])];
 
 -- The setting and the compatibility setting restore the conversion to strings.
 SELECT [1, 2] || 3, (1, 2) || 3 SETTINGS function_concat_appends_elements_to_arrays_and_tuples = 0;

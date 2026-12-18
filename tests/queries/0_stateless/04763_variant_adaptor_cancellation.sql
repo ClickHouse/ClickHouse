@@ -1,3 +1,6 @@
+-- The test uses the conversion of the arguments of concat to a string.
+SET function_concat_appends_elements_to_arrays_and_tuples = 0;
+
 -- Resolving a function over a Variant argument re-enters the Variant adaptor once per alternative, so
 -- with several Variant arguments the work is exponential. The loops must observe query cancellation.
 
