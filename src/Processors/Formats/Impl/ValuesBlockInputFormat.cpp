@@ -562,16 +562,6 @@ namespace
             return result_type;
 
         const auto value_type = removeNullable(removeLowCardinality(result_type));
-
-        /// The active alternative of each value is unknown, so a value could not be converted correctly: only the NULLs are replaced.
-        if (WhichDataType(value_type).isDynamic() || WhichDataType(value_type).isVariant())
-        {
-            for (Field * value : values)
-                if (value->isNull())
-                    *value = destination_type->getDefault();
-            return result_type;
-        }
-
         for (Field * value : values)
             *value = value->isNull()
                 ? destination_type->getDefault()
