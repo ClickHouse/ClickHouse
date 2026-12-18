@@ -11,6 +11,7 @@
 #include <Formats/registerWithNamesAndTypes.h>
 #include <Formats/verbosePrintString.h>
 #include <Formats/EscapingRuleUtils.h>
+#include <Processors/Formats/DelimitedTextBatchReader.h>
 #include <Processors/Formats/Impl/TabSeparatedRowInputFormat.h>
 #include <Formats/FormatSettings.h>
 
@@ -123,13 +124,13 @@ String TabSeparatedFormatReader::readFieldIntoString()
     return field;
 }
 
-void TabSeparatedFormatReader::skipField()
+void TabSeparatedFormatReader::skipFieldFrom(ReadBuffer & istr)
 {
     NullOutput out;
     if (is_raw)
-        readStringInto(out, *buf);
+        readStringInto(out, istr);
     else
-        format_settings.tsv.crlf_end_of_line_input ? readEscapedStringInto<NullOutput,true>(out, *buf) : readEscapedStringInto<NullOutput,false>(out, *buf);
+        format_settings.tsv.crlf_end_of_line_input ? readEscapedStringInto<NullOutput,true>(out, istr) : readEscapedStringInto<NullOutput,false>(out, istr);
 }
 
 void TabSeparatedFormatReader::skipHeaderRow()
@@ -164,13 +165,14 @@ void TabSeparatedFormatReader::setDataTypes(const DataTypes & types)
         null_as_default_for_field[i] = format_settings.null_as_default && !isNullableOrLowCardinalityNullable(types[i]);
 }
 
-bool TabSeparatedFormatReader::readField(IColumn & column, const DataTypePtr & type,
-    const SerializationPtr & serialization, bool /*is_last_file_column*/, const String & /*column_name*/, size_t column_index)
+template <typename Buffer>
+ALWAYS_INLINE bool TabSeparatedFormatReader::readFieldFrom(
+    Buffer & istr, IColumn & column, const DataTypePtr & type, const SerializationPtr & serialization, size_t column_index)
 {
     /// A field is empty if it is followed by the field delimiter or the end of the row.
     /// The row can end before the last file column with `input_format_tsv_allow_variable_number_of_columns`.
-    const bool is_empty_field = buf->eof() || *buf->position() == '\t' || *buf->position() == '\n'
-        || (format_settings.tsv.crlf_end_of_line_input && *buf->position() == '\r' && isCRAtEndOfRow(*buf));
+    const bool is_empty_field = istr.eof() || *istr.position() == '\t' || *istr.position() == '\n'
+        || (format_settings.tsv.crlf_end_of_line_input && *istr.position() == '\r' && isCRAtEndOfRow(istr));
 
     if (format_settings.tsv.empty_as_default && is_empty_field)
     {
@@ -184,18 +186,100 @@ bool TabSeparatedFormatReader::readField(IColumn & column, const DataTypePtr & t
     if (is_raw)
     {
         if (as_nullable)
-            return SerializationNullable::deserializeNullAsDefaultOrNestedTextRaw(column, *buf, format_settings, serialization, type.get());
+            return SerializationNullable::deserializeNullAsDefaultOrNestedTextRaw(column, istr, format_settings, serialization, type.get());
 
-        serialization->deserializeTextRaw(column, *buf, format_settings);
+        serialization->deserializeTextRaw(column, istr, format_settings);
         return true;
     }
 
 
     if (as_nullable)
-        return SerializationNullable::deserializeNullAsDefaultOrNestedTextEscaped(column, *buf, format_settings, serialization, type.get());
+        return SerializationNullable::deserializeNullAsDefaultOrNestedTextEscaped(column, istr, format_settings, serialization, type.get());
 
-    serialization->deserializeTextEscaped(column, *buf, format_settings);
+    serialization->deserializeTextEscaped(column, istr, format_settings);
     return true;
+}
+
+bool TabSeparatedFormatReader::readField(IColumn & column, const DataTypePtr & type,
+    const SerializationPtr & serialization, bool /*is_last_file_column*/, const String & /*column_name*/, size_t column_index)
+{
+    return readFieldFrom(*buf, column, type, serialization, column_index);
+}
+
+namespace
+{
+
+class TabSeparatedBatchFieldReader final : public DelimitedTextBatchReader::FieldReader
+{
+public:
+    TabSeparatedBatchFieldReader(TabSeparatedFormatReader & reader_, const DataTypes & data_types_, const Serializations & serializations_)
+        : reader(reader_), data_types(data_types_), serializations(serializations_)
+    {
+    }
+
+    bool readField(ReadBuffer & istr, IColumn & column, size_t column_index) override
+    {
+        return reader.readFieldFrom(istr, column, data_types[column_index], serializations[column_index], column_index);
+    }
+
+    void skipField(ReadBuffer & istr) override
+    {
+        reader.skipFieldFrom(istr);
+    }
+
+private:
+    TabSeparatedFormatReader & reader;
+    const DataTypes & data_types;
+    const Serializations & serializations;
+};
+
+}
+
+bool TabSeparatedFormatReader::canReadRowsInBatches() const
+{
+    const auto & tsv = format_settings.tsv;
+
+    /// With these settings a row does not end with a single line feed, or a line feed does not end a row.
+    if (tsv.crlf_end_of_line_input || tsv.skip_trailing_empty_lines)
+        return false;
+
+    /// The boundaries of the fields are found before it is known which of them are NULL.
+    const String & null_representation = tsv.null_representation;
+    if (null_representation.contains('\t') || null_representation.contains('\n'))
+        return false;
+
+    /// The readers of fields compare the text with the representation of NULL as with a C string, up to its first zero byte
+    /// (see `checkString`), and the batches compare it as a whole.
+    if (null_representation.contains('\0'))
+        return false;
+
+    return is_raw || null_representation == "\\N" || !null_representation.contains('\\');
+}
+
+std::unique_ptr<DelimitedTextBatchReader> TabSeparatedFormatReader::createBatchReader(
+    const DataTypes & data_types, const Serializations & serializations, const ColumnMapping & column_mapping)
+{
+    const auto & tsv = format_settings.tsv;
+
+    DelimitedTextBatchReader::Settings settings;
+    settings.format = is_raw ? DelimitedTextBatchReader::Format::TSVRaw : DelimitedTextBatchReader::Format::TSV;
+    settings.empty_as_default = tsv.empty_as_default;
+    settings.check_integer_overflow = format_settings.check_integer_text_overflow;
+    settings.saturate_date_time_overflow = !format_settings.throwOnDateTimeOverflow();
+    settings.date_time_best_effort = format_settings.date_time_input_format != FormatSettings::DateTimeInputFormat::Basic;
+    settings.null_representation = tsv.null_representation;
+
+    VectorWithMemoryTracking<DelimitedTextBatchReader::ColumnSettings> column_settings(data_types.size());
+    for (size_t i = 0; i < column_settings.size(); ++i)
+        column_settings[i].null_as_default = null_as_default_for_field[i];
+
+    return std::make_unique<DelimitedTextBatchReader>(
+        settings,
+        std::make_unique<TabSeparatedBatchFieldReader>(*this, data_types, serializations),
+        data_types,
+        serializations,
+        column_mapping,
+        column_settings);
 }
 
 bool TabSeparatedFormatReader::parseFieldDelimiterWithDiagnosticInfo(WriteBuffer & out)

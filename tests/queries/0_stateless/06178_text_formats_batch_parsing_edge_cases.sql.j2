@@ -1,0 +1,346 @@
+-- The rows of `CSV` and `TabSeparated` are parsed in batches of rows, column by column
+-- (the setting `input_format_text_batch_parsing`), and the result is the same as when they are parsed row by row.
+-- A batch has only the rows that are entirely inside the buffer, far enough from its end,
+-- so every input ends with rows of filler (their `id` is 0), and the first row of TSV is never in a batch.
+
+SET input_format_parallel_parsing = 0;
+SET session_timezone = 'UTC';
+SET date_time_input_format = 'basic';
+
+INSERT INTO FUNCTION file(currentDatabase() || '_06178.tsv', TSV, 'a UInt32, s String') SELECT number, repeat('s', number % 7) FROM numbers(1000) SETTINGS engine_file_truncate_on_insert = 1;
+
+{% for batch in [0, 1] -%}
+
+SELECT '--- input_format_text_batch_parsing = {{ batch }}';
+SET input_format_text_batch_parsing = {{ batch }};
+
+SELECT 'TSV: integers';
+SELECT * FROM format(TSV, 'id UInt32, a Int8, b UInt8, c Int64, d UInt64', concat(
+    '1\t1\t2\t3\t4\n',
+    '2\t-128\t255\t-9223372036854775808\t18446744073709551615\n',
+    '3\t127\t0\t9223372036854775807\t0\n',
+    '4\t300\t256\t99999999999999999999\t18446744073709551616\n',
+    '5\t007\t+5\t-0\t00000000000000000000001\n',
+    '6\t-1\t1\t-12345678\t123456789\n',
+    '7\t-12\t12\t-1234567890123456\t12345678901234567\n',
+    repeat('0\t0\t0\t0\t0\n', 60))) WHERE id != 0;
+
+SELECT 'TSV: integers with errors';
+SELECT * FROM format(TSV, 'id UInt32, a Int32', concat('1\t1\n', '2\t12a\n', repeat('0\t0\n', 60))) WHERE id != 0; -- { serverError CANNOT_PARSE_INPUT_ASSERTION_FAILED }
+SELECT * FROM format(TSV, 'id UInt32, a UInt32', concat('1\t1\n', '2\t-1\n', repeat('0\t0\n', 60))) WHERE id != 0; -- { serverError CANNOT_PARSE_INPUT_ASSERTION_FAILED }
+SELECT * FROM format(TSV, 'id UInt32, a Int32', concat('1\t1\n', '2\t+\n', repeat('0\t0\n', 60))) WHERE id != 0; -- { serverError CANNOT_PARSE_NUMBER }
+SELECT 'an empty field and a minus without digits are zeros';
+SELECT * FROM format(TSV, 'id UInt32, a Int32, b UInt8', concat('1\t1\t1\n', '2\t\t\n', '3\t-\t3\n', repeat('0\t0\t0\n', 60))) WHERE id != 0;
+SELECT * FROM format(TSV, 'id UInt32, a Int32', concat('1\t1\n', '2\t1.5\n', repeat('0\t0\n', 60))) WHERE id != 0; -- { serverError CANNOT_PARSE_INPUT_ASSERTION_FAILED }
+SELECT * FROM format(TSV, 'id UInt32, a Int32', concat('1\t1\n', '2\t1\t3\n', repeat('0\t0\n', 60))) WHERE id != 0; -- { serverError CANNOT_PARSE_INPUT_ASSERTION_FAILED }
+SELECT * FROM format(TSV, 'id UInt32, a Int32, b Int32', concat('1\t1\t1\n', '2\t1\n', repeat('0\t0\t0\n', 60))) WHERE id != 0; -- { serverError CANNOT_PARSE_INPUT_ASSERTION_FAILED }
+
+SELECT 'TSV: rows with errors are skipped';
+SELECT * FROM format(TSV, 'id UInt32, a Int32, s String', concat(
+    '1\t1\ta\n', '2\tx\tb\n', '3\t3\tc\n', '4\t4\n', '5\t5\te\textra\n', '6\t6\tf\n', '\n', '8\t8\th\n', '9\t\ti\n', '10\t-\tj\n', '11\t+\tk\n', '12\t12\tl\n',
+    repeat('0\t0\t\n', 60))) WHERE id != 0
+SETTINGS input_format_allow_errors_num = 10;
+
+SELECT 'TSV: strings';
+SELECT id, s, length(s), hex(s) FROM format(TSV, 'id UInt32, s String, t String', concat(
+    '1\tfirst\tx\n',
+    '2\t\t\n',
+    '3\thello world\tabc\n',
+    '4\ttab\\there\tline\\nfeed\n',
+    '5\tback\\\\slash\t\\\\\n',
+    '6\tquotes \'single\' "double"\t\\\'\n',
+    '7\tescaped tab \\\there\tescaped line feed \\\nhere\n',
+    '8\thex \\x41\\x7a\tzero \\0 byte\n',
+    '9\tunknown \\q escape\tcarriage return \r here\n',
+    '10\t\\N\tnot \\N null\n',
+    '11\tПривет, 世界\t🙂\n',
+    '12\t', repeat('long ', 30), '\t', repeat('x', 300), '\n',
+    '13\ta\\\tb\tc\n',
+    repeat('0\tfiller\tfiller\n', 60))) WHERE id != 0;
+
+SELECT 'TSV: the escape sequence \\x takes the two characters after it';
+SELECT id, hex(s), t FROM format(TSV, 'id UInt32, s String, t String', concat(
+    '1\ta\tb\n', '2\ta\\x\t1\tb\n', '3\tc\td\n', repeat('0\tfiller\tfiller\n', 60))) WHERE id != 0;
+SELECT id, hex(s) FROM format(TSV, 'id UInt32, s String', concat(
+    '1\ta\n', '2\ta\\x\t1\n', '3\tc\n', repeat('0\tfiller\n', 60))) WHERE id != 0;
+SELECT 'the same in a column that is not read';
+SELECT id, t FROM format(TSVWithNames, 'id UInt32, t String', concat(
+    'id\ts\tt\n', '1\ta\tb\n', '2\ta\\x\t1\tb\n', '3\tc\td\n', repeat('0\tfiller\tfiller\n', 60))) WHERE id != 0
+SETTINGS input_format_skip_unknown_fields = 1;
+SELECT id, t FROM format(TSVWithNames, 'id UInt32, t String', concat(
+    'id\ts\tt\n', '1\ta\tb\n', '2\ta\\x\t1\n', '3\tc\\td\td\n', repeat('0\tfiller\tfiller\n', 60))) WHERE id != 0
+SETTINGS input_format_skip_unknown_fields = 1; -- { serverError CANNOT_PARSE_INPUT_ASSERTION_FAILED }
+
+SELECT 'TSV: Nullable and NULL as default';
+SELECT * FROM format(TSV, 'id UInt32, a Nullable(Int32), s Nullable(String), b Int32, t String', concat(
+    '1\t1\ta\t1\ta\n',
+    '2\t\\N\t\\N\t\\N\t\\N\n',
+    '3\t3\t\\Nx\t3\t\\N\\N\n',
+    '4\t\t\t\t\n',
+    '5\t-5\tNULL\t5\tNULL\n',
+    repeat('0\t0\t\t0\t\n', 60))) WHERE id != 0
+SETTINGS input_format_null_as_default = 1;
+SELECT * FROM format(TSV, 'id UInt32, a Nullable(Int32), s Nullable(String)', concat(
+    '1\t1\ta\n', '2\tNULL\tNULL\n', '3\t\\N\t\\N\n', '4\t4\tNULLx\n', '5\t\t\n',
+    repeat('0\t0\t\n', 60))) WHERE id != 0
+SETTINGS format_tsv_null_representation = 'NULL', input_format_allow_errors_num = 10;
+SELECT * FROM format(TSV, 'id UInt32, a Nullable(Int32), s Nullable(String)', concat(
+    '1\t1\ta\n', '2\t\t\n', '3\t3\tc\n',
+    repeat('0\t0\tx\n', 60))) WHERE id != 0
+SETTINGS format_tsv_null_representation = '';
+SELECT * FROM format(TSV, 'id UInt32, a Nullable(Int32)', concat(
+    '1\t1\n', '2\t-1\n', '3\t3\n', '4\t-12\n',
+    repeat('0\t0\n', 60))) WHERE id != 0
+SETTINGS format_tsv_null_representation = '-1';
+
+SELECT 'TSV: other types';
+SELECT * FROM format(TSV, 'id UInt32, d Date, t DateTime, f Float64, l LowCardinality(String), a Array(Int32), e Enum8(\'x\' = 1, \'y\' = 2), u Nullable(Date)', concat(
+    '1\t2020-01-02\t2020-01-02 03:04:05\t1.5\tabc\t[1,2]\tx\t2020-01-02\n',
+    '2\t1970-01-01\t1970-01-01 00:00:00\t-0\t\t[]\ty\t\\N\n',
+    '3\t2149-06-06\t2106-02-07 06:28:15\tinf\ta\\tb\t[-1]\t2\t2000-2-3\n',
+    '4\t20200102\t1600000000\t1e-3\t\\N\t[ 1 , 2 ]\t1\t1999-12-31\n',
+    repeat('0\t2000-01-01\t2000-01-01 00:00:00\t0\tfiller\t[]\tx\t\\N\n', 60))) WHERE id != 0;
+
+SELECT 'TSV: dates';
+SELECT * FROM format(TSV, 'id UInt32, d Date, t DateTime, z DateTime(\'Asia/Tokyo\'), n Nullable(DateTime)', concat(
+    '1\t2020-01-02\t2020-01-02 03:04:05\t2020-01-02 03:04:05\t2020-01-02 03:04:05\n',
+    '2\t1970-01-01\t1970-01-01 00:00:00\t1970-01-01 09:00:00\t\\N\n',
+    '3\t2149-06-06\t2106-02-07 06:28:15\t2106-02-07 15:28:15\t2106-02-07 06:28:15\n',
+    '4\t2149-06-07\t2106-02-07 06:28:16\t2106-02-07 15:28:16\t2106-02-07 06:28:16\n',
+    '5\t1969-12-31\t1969-12-31 23:59:59\t1970-01-01 08:59:59\t1969-12-31 23:59:59\n',
+    '6\t1900-01-01\t1900-01-01 00:00:00\t2299-12-31 23:59:59\t9999-12-31 23:59:59\n',
+    '7\t0000-00-00\t0000-00-00 00:00:00\t0000-01-01 00:00:00\t2020-00-00 00:00:00\n',
+    '8\t2020-02-30\t2020-02-30 03:04:05\t2021-02-29 03:04:05\t2020-04-31 03:04:05\n',
+    '9\t2020-13-01\t2020-13-01 03:04:05\t2020-01-32 03:04:05\t2020-01-02 25:61:61\n',
+    '10\t2020-1-2\t2020-01-02T03:04:05\t2020-01-02\t1600000000\n',
+    '11\t2020/01/02\t2020/01/02 03.04.05\t2020-01-02 03:04:05\t2020-01-02 03:04:05\n',
+    '12\t20200102\t2020-01-02 03:04:05\t2020-01-02 03:04:05\t\\N\n',
+    repeat('0\t2000-01-01\t2000-01-01 00:00:00\t2000-01-01 00:00:00\t\\N\n', 60))) WHERE id != 0
+SETTINGS input_format_allow_errors_num = 20;
+SELECT 'the best effort parser';
+SELECT * FROM format(TSV, 'id UInt32, t DateTime, z DateTime(\'Asia/Tokyo\'), n Nullable(DateTime)', concat(
+    '1\t2020-01-02 03:04:05\t2020-01-02 03:04:05\t2020-01-02 03:04:05\n',
+    '2\t1970-01-01 00:00:00\t1970-01-01 09:00:00\t\\N\n',
+    '3\t2106-02-07 06:28:16\t2106-02-07 15:28:16\t1969-12-31 23:59:59\n',
+    '4\t2020-02-29 03:04:05\t2000-02-29 03:04:05\t2020-12-31 23:59:59\n',
+    '5\t2020-02-30 03:04:05\t2020-01-02 03:04:05\t2020-01-02 03:04:05\n',
+    '6\t2020-01-02 03:04:05\t2021-02-29 03:04:05\t2020-01-02 03:04:05\n',
+    '7\t2020-01-02 03:04:05\t2020-01-02 03:04:05\t1900-02-29 03:04:05\n',
+    '8\t2020-01-02 03:04:05\t2020-01-02 03:04:05\t2020-04-31 03:04:05\n',
+    '9\t2020-01-02 03:04:05\t2020-01-02 03:04:05\t2020-13-01 03:04:05\n',
+    '10\t2020-01-02T03:04:05\t2020-01-02 03:04:05Z\t2020-01-02 03:04:05.678\n',
+    '11\t2020-01-02 03:04:05 +03:00\tJan 2 2020 03:04:05\t20200102030405\n',
+    '12\t2020-01-02 03:04:05\t2020-01-02 03:04:05\t2020-01-02 25:61:61\n',
+    repeat('0\t2000-01-01 00:00:00\t2000-01-01 00:00:00\t\\N\n', 60))) WHERE id != 0
+SETTINGS input_format_allow_errors_num = 20, date_time_input_format = 'best_effort';
+SELECT 'the dates out of range are errors';
+SELECT * FROM format(TSV, 'id UInt32, d Date, t DateTime', concat(
+    '1\t2020-01-02\t2020-01-02 03:04:05\n',
+    '2\t2149-06-06\t2106-02-07 06:28:15\n',
+    '3\t1970-01-01\t1970-01-01 00:00:00\n',
+    repeat('0\t2000-01-01\t2000-01-01 00:00:00\n', 60))) WHERE id != 0
+SETTINGS date_time_overflow_behavior = 'throw';
+SELECT * FROM format(TSV, 'id UInt32, d Date', concat('1\t2020-01-02\n', '2\t2149-06-07\n', repeat('0\t2000-01-01\n', 60))) WHERE id != 0
+SETTINGS date_time_overflow_behavior = 'throw'; -- { serverError VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
+SELECT * FROM format(TSV, 'id UInt32, d Date', concat('1\t2020-01-02\n', '2\t1969-12-31\n', repeat('0\t2000-01-01\n', 60))) WHERE id != 0
+SETTINGS date_time_overflow_behavior = 'throw'; -- { serverError VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
+SELECT * FROM format(TSV, 'id UInt32, t DateTime', concat('1\t2020-01-02 03:04:05\n', '2\t2106-02-07 06:28:16\n', repeat('0\t2000-01-01 00:00:00\n', 60))) WHERE id != 0
+SETTINGS date_time_overflow_behavior = 'throw'; -- { serverError VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
+SELECT * FROM format(TSV, 'id UInt32, t DateTime', concat('1\t2020-01-02 03:04:05\n', '2\t1969-12-31 23:59:59\n', repeat('0\t2000-01-01 00:00:00\n', 60))) WHERE id != 0
+SETTINGS date_time_overflow_behavior = 'throw'; -- { serverError VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
+SELECT 'another time zone';
+SELECT * FROM format(TSV, 'id UInt32, d Date, t DateTime, z DateTime(\'UTC\')', concat(
+    '1\t2020-01-02\t2020-01-02 03:04:05\t2020-01-02 03:04:05\n',
+    '2\t2020-03-29\t2020-03-29 02:30:00\t2020-03-29 02:30:00\n',
+    '3\t2020-10-25\t2020-10-25 02:30:00\t2020-10-25 02:30:00\n',
+    '4\t1970-01-01\t1970-01-01 00:00:00\t1970-01-01 00:00:00\n',
+    repeat('0\t2000-01-01\t2000-01-01 00:00:00\t2000-01-01 00:00:00\n', 60))) WHERE id != 0
+SETTINGS session_timezone = 'Europe/Amsterdam';
+
+SELECT 'TSVRaw';
+SELECT id, s, hex(s), a FROM format(TSVRaw, 'id UInt32, s String, a Int32', concat(
+    '1\tfirst\t1\n', '2\tback\\slash\t2\n', '3\t\\t\\n\\\\\t3\n', '4\t\t-4\n', '5\t"q"\t5\n',
+    repeat('0\tfiller\t0\n', 60))) WHERE id != 0;
+
+SELECT 'TSV: empty fields as defaults';
+DROP TABLE IF EXISTS t_batch_defaults;
+CREATE TABLE t_batch_defaults (id UInt32, a Int32 DEFAULT 42, s String DEFAULT 'default', n Nullable(Int32) DEFAULT 7, x Int32 DEFAULT id + 1000) ENGINE = Memory;
+INSERT INTO t_batch_defaults (id, a, s, n) SELECT * FROM format(TSV, 'id UInt32, a Int32, s String, n Nullable(Int32)', concat(
+    '1\t1\ta\t1\n', '2\t\t\t\n', '3\t3\t\t\\N\n', '4\t\tb\t4\n', '5\t\\N\t\\N\t\\N\n',
+    repeat('0\t0\t\t0\n', 60)))
+SETTINGS input_format_tsv_empty_as_default = 1, input_format_null_as_default = 1;
+SELECT * FROM t_batch_defaults WHERE id != 0 ORDER BY id;
+TRUNCATE TABLE t_batch_defaults;
+INSERT INTO t_batch_defaults (id, s) SELECT * FROM format(TSVWithNames, 'id UInt32, s String', concat(
+    'id\tunknown\ts\n', '1\tu\ta\n', '2\tu\t\n', '3\tu\tc\n',
+    repeat('0\tu\t\n', 60)))
+SETTINGS input_format_skip_unknown_fields = 1;
+SELECT * FROM t_batch_defaults WHERE id != 0 ORDER BY id;
+DROP TABLE t_batch_defaults;
+
+SELECT 'TSV: the sizes of blocks';
+SELECT blockSize() AS size, count(), min(a), max(a) FROM file(currentDatabase() || '_06178.tsv', TSV, 'a UInt32, s String') GROUP BY size ORDER BY size
+SETTINGS max_block_size = 300, input_format_max_block_size_bytes = 0, max_threads = 1;
+SELECT blockSize() AS size, count(), min(a), max(a) FROM file(currentDatabase() || '_06178.tsv', TSV, 'a UInt32, s String') GROUP BY size ORDER BY size
+SETTINGS max_block_size = 1000, input_format_max_block_size_bytes = 2000, max_threads = 1;
+SELECT blockSize() AS size, count(), min(a), max(a) FROM file(currentDatabase() || '_06178.tsv', TSV, 'a UInt32, s String') GROUP BY size ORDER BY size
+SETTINGS max_block_size = 7, input_format_max_block_size_bytes = 0, max_threads = 1;
+
+SELECT 'CSV: integers';
+SELECT * FROM format(CSV, 'id UInt32, a Int8, b UInt8, c Int64, d UInt64', concat(
+    '1,1,2,3,4\n',
+    '2,-128,255,-9223372036854775808,18446744073709551615\n',
+    '3,127,0,9223372036854775807,0\n',
+    '4,"1","2","-3","4"\n',
+    '5, 1 , 2 ,\t3\t, 4 \n',
+    '6,007,+5,-0,00000000000000000000001\n',
+    '7,-12,12,-1234567890123456,12345678901234567\r\n',
+    '8,1,2,3,4,\n',
+    repeat('0,0,0,0,0\n', 60))) WHERE id != 0;
+
+SELECT 'CSV: integers with errors';
+SELECT * FROM format(CSV, 'id UInt32, a Int32', concat('1,1\n', '2,12a\n', repeat('0,0\n', 60))) WHERE id != 0; -- { serverError INCORRECT_DATA }
+SELECT * FROM format(CSV, 'id UInt32, a Int32', concat('1,1\n', '2,1,3\n', repeat('0,0\n', 60))) WHERE id != 0; -- { serverError INCORRECT_DATA }
+SELECT * FROM format(CSV, 'id UInt32, a Int32, b Int32', concat('1,1,1\n', '2,1\n', repeat('0,0,0\n', 60))) WHERE id != 0; -- { serverError CANNOT_PARSE_INPUT_ASSERTION_FAILED }
+
+SELECT 'CSV: strings';
+SELECT id, s, hex(s), t FROM format(CSV, 'id UInt32, s String, t String', concat(
+    '1,first,x\n',
+    '2,,""\n',
+    '3,hello world,"quoted"\n',
+    '4,"comma, inside","line\nfeed"\n',
+    '5,"doubled ""quote""",""""\n',
+    '6,quote in the "middle",it\'s\n',
+    '7,  spaces around  ,"  spaces inside  "\n',
+    '8,  "spaces before a quote",\t"and a tab"\n',
+    '9,"spaces after a quote"  ,"x"\t\n',
+    '10,back\\slash,"\\N"\n',
+    '11,Привет,"世界, 🙂"\n',
+    '12,"carriage\r\nreturn",end\r\n',
+    '13,', repeat('long ', 30), ',"', repeat('x', 300), '"\n',
+    '14,trailing,delimiter,\n',
+    '15,\'single\',\\N\n',
+    repeat('0,filler,"filler"\n', 60))) WHERE id != 0;
+
+SELECT 'CSV: unusual quotes';
+SELECT id, s, hex(s) FROM format(CSV, 'id UInt32, s String', concat(
+    '1,a\n', '2,"a"b\n', '3,c\n', repeat('0,filler\n', 60))) WHERE id != 0; -- { serverError INCORRECT_DATA }
+SELECT id, s, hex(s) FROM format(CSV, 'id UInt32, s String', concat(
+    '1,a\n', '2,a"b\n', '3,a"b"c\n', '4,a""b\n', '5,"a\rb"\n', '6,c\n', repeat('0,filler\n', 60))) WHERE id != 0;
+
+SELECT 'CSV: Nullable and NULL as default';
+SELECT * FROM format(CSV, 'id UInt32, a Nullable(Int32), s Nullable(String), b Int32, t String', concat(
+    '1,1,a,1,a\n',
+    '2,\\N,\\N,\\N,\\N\n',
+    '3,3,"\\N",3,\\Nx\n',
+    '4,,,,\n',
+    '5,-5,NULL,5,NULL\n',
+    '6,"6","","6",""\n',
+    repeat('0,0,,0,\n', 60))) WHERE id != 0
+SETTINGS input_format_null_as_default = 1;
+SELECT * FROM format(CSV, 'id UInt32, a Nullable(Int32), s Nullable(String)', concat(
+    '1,1,a\n', '2,NULL,NULL\n', '3,3,"NULL"\n', '4,4,NULLx\n', '5,,\n',
+    repeat('0,0,\n', 60))) WHERE id != 0
+SETTINGS format_csv_null_representation = 'NULL';
+SELECT * FROM format(CSV, 'id UInt32, a Nullable(Int32), s Nullable(String)', concat(
+    '1;1;a\n', '2;;\n', '3;3;""\n',
+    repeat('0;0;x\n', 60))) WHERE id != 0
+SETTINGS format_csv_null_representation = '', format_csv_delimiter = ';';
+
+SELECT 'CSV: other types';
+SELECT * FROM format(CSV, 'id UInt32, d Date, t DateTime, f Float64, l LowCardinality(String), a Array(Int32), e Enum8(\'x\' = 1, \'y\' = 2), u Nullable(Date)', concat(
+    '1,2020-01-02,2020-01-02 03:04:05,1.5,abc,"[1,2]",x,2020-01-02\n',
+    '2,"1970-01-01","1970-01-01 00:00:00",-0,"","[]","y",\\N\n',
+    '3,2149-06-06,2106-02-07 06:28:15,inf,"a,b","[-1]",2,2000-2-3\n',
+    '4,20200102,1600000000,1e-3,\\N,"[ 1 , 2 ]",1,1999-12-31\r\n',
+    repeat('0,2000-01-01,2000-01-01 00:00:00,0,filler,"[]",x,\\N\n', 60))) WHERE id != 0;
+
+SELECT 'CSV: dates';
+SELECT * FROM format(CSV, 'id UInt32, d Date, t DateTime, z DateTime(\'Asia/Tokyo\'), n Nullable(DateTime)', concat(
+    '1,2020-01-02,2020-01-02 03:04:05,2020-01-02 03:04:05,2020-01-02 03:04:05\n',
+    '2,"2020-01-02","2020-01-02 03:04:05","2020-01-02 03:04:05","2020-01-02 03:04:05"\n',
+    '3,\'2020-01-02\',\'2020-01-02 03:04:05\',"1970-01-01 09:00:00",\\N\n',
+    '4,"2149-06-07","2106-02-07 06:28:16",2106-02-07 15:28:16,"1969-12-31 23:59:59"\n',
+    '5, 2020-01-02 , 2020-01-02 03:04:05 ,"2020-01-02 03:04:05" , "2020-01-02 03:04:05"\n',
+    '6,"0000-00-00","0000-00-00 00:00:00","2020-02-30 03:04:05","2020-01-02 25:61:61"\n',
+    '7,"2020-1-2","2020-01-02T03:04:05","2020-01-02","1600000000"\n',
+    '8,"2020-01-02" ,"2020-01-02 03:04:05x","2020-01-02 03:04:05","2020-01-02 03:04:05"\n',
+    '9,"2020-01-02x","2020-01-02 03:04:05","2020-01-02 03:04:05","2020-01-02 03:04:05"\n',
+    '10,"2020-01-02,"2020-01-02 03:04:05","2020-01-02 03:04:05","2020-01-02 03:04:05"\n',
+    '11,2020-01-02,2020-01-02 03:04:05,2020-01-02 03:04:05,""\n',
+    '12,2020-01-02,2020-01-02 03:04:05,2020-01-02 03:04:05,\r\n',
+    repeat('0,2000-01-01,"2000-01-01 00:00:00",2000-01-01 00:00:00,\\N\n', 60))) WHERE id != 0
+SETTINGS input_format_allow_errors_num = 20;
+SELECT 'the best effort parser';
+SELECT * FROM format(CSV, 'id UInt32, t DateTime, z DateTime(\'Asia/Tokyo\'), n Nullable(DateTime)', concat(
+    '1,2020-01-02 03:04:05,"2020-01-02 03:04:05",2020-01-02 03:04:05\n',
+    '2,"1970-01-01 00:00:00",1970-01-01 09:00:00,\\N\n',
+    '3,2106-02-07 06:28:16,"2106-02-07 15:28:16","1969-12-31 23:59:59"\n',
+    '4,2020-02-29 03:04:05,"2000-02-29 03:04:05",2020-12-31 23:59:59\n',
+    '5,2020-02-30 03:04:05,2020-01-02 03:04:05,2020-01-02 03:04:05\n',
+    '6,2020-01-02 03:04:05,"2021-02-29 03:04:05",2020-01-02 03:04:05\n',
+    '7,"2020-01-02 03:04:05",2020-01-02 03:04:05,"2020-01-02 25:61:61"\n',
+    '8,"2020-01-02T03:04:05","2020-01-02 03:04:05Z",2020-01-02 03:04:05.678\n',
+    '9,"Jan 2, 2020 03:04:05",02.01.2020 03:04:05,20200102030405\n',
+    '10, 2020-01-02 03:04:05 ,"2020-01-02 03:04:05" , "2020-01-02 03:04:05"\n',
+    repeat('0,2000-01-01 00:00:00,"2000-01-01 00:00:00",\\N\n', 60))) WHERE id != 0
+SETTINGS input_format_allow_errors_num = 20, date_time_input_format = 'best_effort';
+SELECT 'another delimiter';
+SELECT * FROM format(CSV, 'id UInt32, d Date, t DateTime', concat(
+    '1;2020-01-02;2020-01-02 03:04:05\n',
+    '2;"2020-01-02";"2020-01-02 03:04:05"\n',
+    '3;2020-01-02;02.01.2020, 03:04:05\n',
+    repeat('0;2000-01-01;"2000-01-01 00:00:00"\n', 60))) WHERE id != 0
+SETTINGS format_csv_delimiter = ';', date_time_input_format = 'best_effort';
+
+SELECT 'CSV: empty fields as defaults';
+DROP TABLE IF EXISTS t_batch_defaults;
+CREATE TABLE t_batch_defaults (id UInt32, a Int32 DEFAULT 42, s String DEFAULT 'default', n Nullable(Int32) DEFAULT 7, x Int32 DEFAULT id + 1000) ENGINE = Memory;
+INSERT INTO t_batch_defaults (id, a, s, n) SELECT * FROM format(CSV, 'id UInt32, a Int32, s String, n Nullable(Int32)', concat(
+    '1,1,a,1\n', '2,,,\n', '3,3,"",\\N\n', '4,,b,4\n', '5,\\N,\\N,\\N\n',
+    repeat('0,0,,0\n', 60)))
+SETTINGS input_format_csv_empty_as_default = 1, input_format_null_as_default = 1;
+SELECT * FROM t_batch_defaults WHERE id != 0 ORDER BY id;
+DROP TABLE t_batch_defaults;
+
+SELECT 'CSV: rows with errors are skipped';
+SELECT * FROM format(CSV, 'id UInt32, a Int32, s String', concat(
+    '1,1,a\n', '2,x,b\n', '3,3,c\n', '4,4\n', '5,5,e,extra\n', '6,6,"f"\n', '\n', '8,8,h\n',
+    repeat('0,0,\n', 60))) WHERE id != 0
+SETTINGS input_format_allow_errors_num = 10;
+
+SELECT 'CSV: ends of rows';
+-- `\n\r` is the end of a row too, also if its line feed is the last character that the batch has looked at.
+{% for size in [61, 62, 63, 64, 65, 127] -%}
+SELECT {{ size }}, length(s), hex(substring(s, 1, 4)) FROM format(CSV, 's String', concat(
+    repeat('x', {{ size }}), '\n\r', 'abc\n\r', 'def\n\r', repeat('y', 60), '\n\r'));
+{% endfor -%}
+SELECT id, s, hex(s) FROM format(CSV, 'id UInt32, s String', concat(
+    '1,a\r\n', '2,"b"\r\n', '3,\r\n', '4,c d \r\n', '5,"e\r\nf"\r\n', '6,g\n', '7,h\rh\r\n', repeat('0,filler\r\n', 60))) WHERE id != 0;
+-- `\r\n` after a value of a type that has no loop of its own in a batch.
+SELECT id, l, hex(l) FROM format(CSV, 'id UInt32, l LowCardinality(String)', concat(
+    '1,a\r\n', '2,"b"\r\n', '3,\r\n', '4,c d \r\n', '5,"e\r\nf"\r\n', '6,g\n', repeat('0,filler\r\n', 60))) WHERE id != 0;
+SELECT id, f, hex(f) FROM format(CSV, 'id UInt32, f FixedString(3)', concat(
+    '1,abc\r\n', '2,"de"\r\n', '3,\r\n', '4,g\n', repeat('0,fff\r\n', 60))) WHERE id != 0;
+
+SELECT 'TSV and CSV: memory for rows with short and long strings';
+-- A column of short strings does not reserve memory for the text of the other columns of the rows.
+SELECT sum(cityHash64(*)) FROM format(TSV,
+    arrayStringConcat(arrayMap(i -> concat('s', toString(i), ' String'), range(201)), ', '),
+    repeat(concat(repeat('x\t', 200), repeat('y', 100000), '\n'), 40))
+SETTINGS max_memory_usage = '100Mi';
+SELECT sum(cityHash64(*)) FROM format(CSV,
+    arrayStringConcat(arrayMap(i -> concat('s', toString(i), ' Nullable(String)'), range(201)), ', '),
+    repeat(concat(repeat('x,', 200), '"', repeat('y', 100000), '"\n'), 40))
+SETTINGS max_memory_usage = '100Mi';
+
+SELECT 'TSV and CSV: inputs of a few rows';
+-- The reader of batches is created only for an input that has several rows after the current one.
+{% for rows in [1, 2, 3, 4, 5, 8] -%}
+SELECT {{ rows }}, count(), sum(id), sum(length(s)) FROM format(TSV, 'id UInt32, s String',
+    arrayStringConcat(arrayMap(i -> concat(toString(i + 1), '\t', repeat('x', 100 + i), '\n'), range({{ rows }}))));
+SELECT {{ rows }}, count(), sum(id), sum(length(s)) FROM format(CSV, 'id UInt32, s String',
+    arrayStringConcat(arrayMap(i -> concat(toString(i + 1), ',"', repeat('x', 100 + i), '"\n'), range({{ rows }}))));
+{% endfor -%}
+
+{% endfor -%}
