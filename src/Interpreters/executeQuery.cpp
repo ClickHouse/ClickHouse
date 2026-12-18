@@ -4511,8 +4511,8 @@ static void executeASTFuzzerQueries(const ASTPtr & ast, const ContextMutablePtr 
             /// one pipeline task before read_overflow_mode = break cancels further reads. The cancel
             /// callback only runs between tasks, so it cannot interrupt that block. Pin both block-forming
             /// settings small so the first emitted chunk is bounded too.
-            fuzz_context->setSetting("max_block_size", Field(UInt64(65409)));
-            fuzz_context->setSetting("min_insert_block_size_rows", Field(UInt64(65409)));
+            fuzz_context->setSetting("max_block_size", Field(UInt64(DEFAULT_BLOCK_SIZE)));
+            fuzz_context->setSetting("min_insert_block_size_rows", Field(UInt64(DEFAULT_BLOCK_SIZE)));
 
             fuzz_context->setCurrentQueryId("");
             if (!fuzzed_query_params.empty())
