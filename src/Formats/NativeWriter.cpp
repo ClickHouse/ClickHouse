@@ -60,7 +60,7 @@ ColumnPtr recursiveRemoveNullableSparse(const ColumnPtr & column)
         auto nested = recursiveRemoveNullableSparse(column_replicated->getNestedColumn());
         if (nested.get() == column_replicated->getNestedColumn().get())
             return column;
-        return ColumnReplicated::create(std::move(nested), column_replicated->getIndexesColumn());
+        return ColumnReplicated::create(nested, column_replicated->getIndexesColumn());
     }
 
     if (const auto * column_tuple = typeid_cast<const ColumnTuple *>(column.get()))
@@ -86,7 +86,7 @@ ColumnPtr recursiveRemoveNullableSparse(const ColumnPtr & column)
         auto nested = recursiveRemoveNullableSparse(column_nullable->getNestedColumnPtr());
         if (nested.get() == column_nullable->getNestedColumnPtr().get())
             return column;
-        return ColumnNullable::create(std::move(nested), column_nullable->tryGetNullMapColumnPtr());
+        return ColumnNullable::create(nested, column_nullable->tryGetNullMapColumnPtr());
     }
 
     if (const auto * column_sparse = typeid_cast<const ColumnSparse *>(column.get()))

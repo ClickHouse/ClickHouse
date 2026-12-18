@@ -165,10 +165,13 @@ TEST(NativeWriterNullableSparse, StripsInsideReplicatedTupleAndTopLevelNullable)
     ColumnWithTypeAndName col(rep_col, tuple_type, "rep_t");
     auto [ser, info, res_col] = NativeWriter::getSerializationAndColumn(DBMS_MIN_REVISION_WITH_NULLABLE_SPARSE_SERIALIZATION - 1, col);
     ASSERT_TRUE(info != nullptr);
-    EXPECT_FALSE(info->hasCustomSerialization());
+    /// The outer `Replicated` wrapper is still supported at this revision (54482), so the tuple
+    /// serialization info remains custom even after stripping sparse encoding from element `a`.
+    EXPECT_TRUE(info->hasCustomSerialization());
     const auto & out_rep = assert_cast<const ColumnReplicated &>(*res_col);
     const auto & out_tuple = assert_cast<const ColumnTuple &>(*out_rep.getNestedColumn());
     EXPECT_FALSE(out_tuple.getColumnPtr(0)->isSparse());
+    EXPECT_EQ(info->getKindStack().back(), ISerialization::Kind::REPLICATED);
 
     ColumnWithTypeAndName top_nullable(makeSparseNullableInt64(rows, 7, 7), nullable_int_type, "n");
     auto [ser_n, info_n, res_n] = NativeWriter::getSerializationAndColumn(DBMS_MIN_REVISION_WITH_NULLABLE_SPARSE_SERIALIZATION - 1, top_nullable);
