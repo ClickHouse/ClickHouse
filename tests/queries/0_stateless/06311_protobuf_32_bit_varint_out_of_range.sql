@@ -23,6 +23,12 @@ SELECT hex(formatRow('Protobuf', toInt64(-2147483648) AS x));
 SELECT hex(formatRow('Protobuf', toInt64(2147483648) AS x)); -- { serverError PROTOBUF_BAD_CAST }
 SELECT hex(formatRow('Protobuf', toInt64(-2147483649) AS x)); -- { serverError PROTOBUF_BAD_CAST }
 
+-- The minimum is exact in `Float32`.
+SET format_schema = 'syntax = "proto3"; message M { int32 x = 1; }';
+SELECT hex(formatRow('Protobuf', toFloat32(-2147483648) AS x));
+SET format_schema = 'syntax = "proto3"; message M { sint32 x = 1; }';
+SELECT hex(formatRow('Protobuf', toFloat32(-2147483648) AS x));
+
 -- 64-bit fields still take these values.
 SET format_schema = 'syntax = "proto3"; message M { uint64 u = 1; int64 i = 2; sint64 s = 3; }';
 SELECT hex(formatRow('Protobuf', toUInt64(4294967297) AS u, toInt64(-2147483649) AS i, toInt64(2147483648) AS s));
