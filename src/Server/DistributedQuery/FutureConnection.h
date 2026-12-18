@@ -5,6 +5,7 @@
 #include <Poco/Net/StreamSocket.h>
 #include <Common/EventFD.h>
 #include <Common/Logger.h>
+#include <base/types.h>
 #include <atomic>
 #include <future>
 
@@ -31,9 +32,12 @@ public:
     /// Could be called multiple times after connection is ready and will return the same socket.
     Poco::Net::Socket getSocket();
 
+    /// The streaming exchange protocol version the consumer asked for in `SourceHello`. Called like `getSocket`.
+    UInt64 getProtocolVersion();
+
     /// Set the socket value (called when connection is established)
     /// Should be called only once, subsequent calls will throw an exception.
-    void setSocket(Poco::Net::Socket socket);
+    void setSocket(Poco::Net::Socket socket, UInt64 protocol_version);
 
     /// Wake the waiter with an exception. Used to cancel a still-pending
     /// connection (e.g. when the owning query is being torn down).
@@ -44,8 +48,16 @@ private:
     /// Wake the poller via the notification fd after the promise is completed.
     void notifyWaiter() const;
 
-    std::promise<Poco::Net::Socket> promise;
-    std::shared_future<Poco::Net::Socket> future;
+    struct Connection
+    {
+        Poco::Net::Socket socket;
+        UInt64 protocol_version = 0;
+    };
+
+    const Connection & getConnection();
+
+    std::promise<Connection> promise;
+    std::shared_future<Connection> future;
     /// Guards the single allowed promise completion: setSocket and cancel race (the peer connecting
     /// vs. query teardown), and the loser must be a no-op rather than throw "promise already set".
     std::atomic<bool> satisfied{false};

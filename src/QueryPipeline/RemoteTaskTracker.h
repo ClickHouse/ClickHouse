@@ -33,8 +33,9 @@ public:
         String task_id;
     };
 
-    /// One poll thread for each of the query's `workers`; the query is open on them with a lease of `query_lease_ms_`.
-    RemoteTaskTracker(String unique_query_id_, size_t workers, UInt64 query_lease_ms_, ContextPtr context_,
+    /// One poll thread for each of the query's `workers`; the query is open on them with a lease of `query_lease_ms_`. The replies are
+    /// read in what `formats_version_` reads.
+    RemoteTaskTracker(String unique_query_id_, size_t workers, UInt64 query_lease_ms_, UInt64 formats_version_, ContextPtr context_,
         DistributedQueryCancellationPtr cancellation_, StageWakeupPtr stage_wakeup_, LoggerPtr logger_);
     /// Ends the polls of workers the query was not cleaned up on.
     ~RemoteTaskTracker();
@@ -118,6 +119,7 @@ private:
 
     const String unique_query_id;
     const UInt64 query_lease_ms;
+    const UInt64 formats_version;
     ContextPtr context;
     QueryStatusPtr query_status;
 
