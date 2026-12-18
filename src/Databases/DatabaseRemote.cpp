@@ -71,14 +71,14 @@ DatabaseRemote::DatabaseRemote(
     const String & database_name_,
     const String & remote_database_,
     const String & username_,
-    std::string_view password_,
+    const String & password_,
     ClusterPtr cluster_,
     ClusterPtr remote_only_cluster_,
     bool secure_,
     UUID uuid)
     : DatabaseWithAltersOnDiskBase(database_name_)
     , WithContext(context_->getGlobalContext())
-    , database_engine_define(database_engine_define_->formatWithSecretsOneLine<SecretString>())
+    , database_engine_define(database_engine_define_->clone())
     , remote_database(remote_database_)
     , log(getLogger("DatabaseRemote(" + database_name_ + ")"))
     , metadata_path(metadata_path_)
@@ -237,12 +237,12 @@ void DatabaseRemote::throwIfLocalChainRefersBack() const
 }
 
 
-Strings DatabaseRemote::fetchTablesList(ContextPtr local_context, const String * only_table, bool ignore_visibility, bool wait_for_local_tables) const
+Strings DatabaseRemote::fetchTablesList(ContextPtr local_context, const String * only_table, bool ignore_visibility) const
 {
     const ProxyClusters clusters = getProxyClusters();
 
     auto sample_block = std::make_shared<const Block>(Block{
-        {ColumnString::create(), make_intrusive<DataTypeString>(), "name"},
+        {ColumnString::create(), std::make_shared<DataTypeString>(), "name"},
     });
 
     String query = fmt::format("SELECT name FROM system.tables WHERE database = {}", quoteString(remote_database));
@@ -408,16 +408,7 @@ Strings DatabaseRemote::fetchTablesList(ContextPtr local_context, const String *
                         && !access->isGranted(AccessType::SHOW_TABLES, remote_database);
                     Strings tables;
                     NameSet local_names;
-                    std::vector<LightWeightTableDetails> local_tables;
-                    if (wait_for_local_tables)
-                        local_tables = local_database->getLightweightTablesIterator(query_context);
-                    else
-                    {
-                        /// Name hints can run inside the load job of a table, so do not wait for tables to load here.
-                        for (auto & table_name : local_database->getAllTableNames(query_context))
-                            local_tables.emplace_back(LightWeightTableDetails{std::move(table_name)});
-                    }
-                    for (const auto & table : local_tables)
+                    for (const auto & table : local_database->getLightweightTablesIterator(query_context))
                     {
                         local_names.insert(table.name);
                         if (check_access_for_tables && !access->isGranted(AccessType::SHOW_TABLES, remote_database, table.name))
@@ -787,7 +778,7 @@ StoragePtr DatabaseRemote::fetchTable(
         /* is_fresh_definition = */ false,
         table_cluster,
         /* remote_table_function_ptr_ = */ nullptr,
-        /* is_remote_function_ = */ hasOwnCredentials(),
+        /* is_remote_function_ = */ true,
         /* is_remote_database_proxy_ = */ true);
 }
 
@@ -901,11 +892,7 @@ VectorWithMemoryTracking<String> DatabaseRemote::getAllTableNames(ContextPtr loc
     /// Do not allow to throw here for the same reason as in `getTablesIterator`.
     try
     {
-        for (auto & table_name : fetchTablesList(
-                 local_context ? local_context : getContext(),
-                 /* only_table = */ nullptr,
-                 /* ignore_visibility = */ false,
-                 /* wait_for_local_tables = */ false))
+        for (auto & table_name : fetchTablesList(local_context ? local_context : getContext()))
             result.emplace_back(std::move(table_name));
     }
     catch (...)
@@ -954,7 +941,7 @@ ASTPtr DatabaseRemote::getCreateDatabaseQueryImpl() const
 {
     const auto & create_query = make_intrusive<ASTCreateQuery>();
     create_query->setDatabase(database_name);
-    create_query->set(create_query->storage, parseDatabaseEngineDefinition(database_engine_define));
+    create_query->set(create_query->storage, database_engine_define->clone());
     create_query->uuid = db_uuid;
 
     if (!comment.empty())
@@ -1012,7 +999,7 @@ ASTPtr DatabaseRemote::getCreateTableQueryImpl(const String & table_name, Contex
     /// counterpart of the `remote`/`remoteSecure` table functions. Turn the database engine
     /// definition (`Remote('addresses', 'remote_db'[, 'user'[, 'password']])`) into a table engine by
     /// inserting the remote table name right after the remote database name.
-    auto table_storage_define = parseDatabaseEngineDefinition(database_engine_define);
+    auto table_storage_define = database_engine_define->clone();
     {
         ASTStorage * ast_storage = table_storage_define->as<ASTStorage>();
         ast_storage->engine->setKind(ASTFunction::Kind::TABLE_ENGINE);
@@ -1139,31 +1126,19 @@ struct DatabaseRemoteClusters
 /// self-connection; this matches the well-tested behavior of the `remote` table function and the
 /// `Remote` storage engine and, as for them, means the stored credentials are honored only for
 /// genuinely remote shards.
-/// `limit_total_addresses` is unset when the server loads a definition it stored itself: it has to load
-/// even if it was accepted by an older version, see `parseRemoteDescriptionWithFailover`.
-static DatabaseRemoteClusters buildClusters(
-    const String & cluster_description,
-    const String & username,
-    std::string_view password,
-    bool secure,
-    bool limit_total_addresses,
-    ContextPtr context)
+static DatabaseRemoteClusters buildClusters(const String & cluster_description, const String & username, const String & password, bool secure, ContextPtr context)
 {
     size_t max_addresses = context->getSettingsRef()[Setting::table_function_remote_max_addresses];
-    const RemoteDescriptionCaller caller{
-        secure ? "Database engine 'RemoteSecure'" : "Database engine 'Remote'",
-        TABLE_FUNCTION_REMOTE_MAX_ADDRESSES_SETTING,
-        /*listing_alternative=*/ {}};
-    /// The limit applies to the total number of addresses, over both the shards and their replicas.
-    auto shards = parseRemoteDescriptionWithFailover(cluster_description, max_addresses, caller, limit_total_addresses);
+    Strings shards = parseRemoteDescription(cluster_description, 0, cluster_description.size(), ',', max_addresses);
 
     HostsByShard names;
     names.reserve(shards.size());
-    for (auto & shard : shards)
+    for (const auto & shard : shards)
     {
-        if (shard.replicas.empty())
+        auto replicas = parseRemoteDescription(shard, 0, shard.size(), '|', max_addresses);
+        if (replicas.empty())
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Shard contains zero number of replicas");
-        names.push_back(std::move(shard.replicas));
+        names.push_back(std::move(replicas));
     }
 
     if (names.empty())
@@ -1232,7 +1207,7 @@ void registerDatabaseRemote(DatabaseFactory & factory)
         String addresses_expr;
         String remote_database;
         String username = "default";
-        SecretString password;
+        String password;
 
         if (auto named_collection = tryGetNamedCollectionWithOverrides(engine_args, args.context, mysqlPostgreSQLSecretArguments(3)))
         {
@@ -1254,7 +1229,7 @@ void registerDatabaseRemote(DatabaseFactory & factory)
             }
             remote_database = named_collection->getAnyOrDefault<String>({"database", "db"}, "default");
             username = named_collection->getAnyOrDefault<String>({"username", "user"}, "default");
-            password = named_collection->getOrDefault<SecretString>("password");
+            password = named_collection->getOrDefault<String>("password", "");
         }
         else
         {
@@ -1275,10 +1250,7 @@ void registerDatabaseRemote(DatabaseFactory & factory)
                 password = safeGetLiteralValue<String>(engine_args[3], engine_name);
         }
 
-        /// A short `ATTACH DATABASE` reads the definition the server stored itself, like loading on startup.
-        const bool is_stored_definition = args.isLoadingFromExistingMetadata() || args.create_query.attach_short_syntax;
-        auto clusters = buildClusters(
-            addresses_expr, username, password, secure, /* limit_total_addresses = */ !is_stored_definition, args.context);
+        auto clusters = buildClusters(addresses_expr, username, password, secure, args.context);
 
         auto database = std::make_shared<DatabaseRemote>(
             args.context,
@@ -1299,7 +1271,7 @@ void registerDatabaseRemote(DatabaseFactory & factory)
         /// is validated like `CREATE DATABASE`, so the invariant cannot be bypassed by attaching. The loader
         /// flag, not `internal`, is the discriminator: wrappers such as `PARALLEL WITH` run user statements
         /// as internal ones.
-        if (!(args.is_metadata_replay && expectsExistingState(args.mode)))
+        if (!(args.is_metadata_replay && args.mode >= LoadingStrictnessLevel::ATTACH))
             database->throwIfLocalChainRefersBack();
 
         return database;
@@ -1310,21 +1282,16 @@ void registerDatabaseRemote(DatabaseFactory & factory)
         .supports_settings = false,
         .is_external = true,
         .source_access_type = AccessTypeObjects::Source::REMOTE,
-        .named_collection_argument = true,
     };
 
     const String common_description = R"DOCS_MD(
 The `Remote` and `RemoteSecure` database engines provide real-time access to the tables of a database on a remote ClickHouse server over the native TCP protocol. They are the ClickHouse-to-ClickHouse counterparts of the [`MySQL`](/reference/engines/database-engines/mysql) and [`PostgreSQL`](/reference/engines/database-engines/postgresql) database engines.
 
-The list of tables and their structure are fetched from the remote server on demand (using `SHOW TABLES` and `DESCRIBE TABLE` under the hood), so the database always reflects the current state of the remote server. Each table is exposed as a [`Distributed`](/reference/engines/table-engines/special/distributed) storage over an ad-hoc cluster built from the supplied addresses, which forwards read (`SELECT`) and write (`INSERT`) queries to the remote server.
-
-A single `CREATE DATABASE ... ENGINE = Remote(...)` (or `RemoteSecure(...)`) statement exposes the tables of a whole remote database on demand, without a `CREATE TABLE` per table. To expose a single remote table as a persistent local table instead, use the [`Remote` and `RemoteSecure` table engines](/reference/engines/table-engines/special/remote).
+The list of tables and their structure are fetched from the remote server on demand (using `SHOW TABLES` and `DESCRIBE TABLE` under the hood), so the database always reflects the current state of the remote server. Each table is exposed as a [`Distributed`](/reference/engines/table-engines/special/distributed) storage over an ad-hoc cluster built from the supplied addresses, which forwards `SELECT` and `INSERT` queries to the remote server.
 
 This is handy for federating several ClickHouse clusters or for plugging a larger ClickHouse cluster into `clickhouse-local` or a smaller cluster.
 
-The `Remote` and `RemoteSecure` database engines are available from ClickHouse 26.8. In ClickHouse Cloud, use `RemoteSecure` to reach another service over its secure native endpoint; the plaintext `Remote` engine is not usable against a ClickHouse Cloud service, which exposes only a secure native endpoint.
-
-To access a cluster defined in the server configuration by its name instead of by explicit addresses, use the [`Cluster`](/reference/engines/database-engines/cluster) database engine.
+To access a cluster defined in the server configuration by its name instead of by explicit addresses, use the [`Cluster`](/engines/database-engines/cluster) database engine.
 
 ## Creating a database {#creating-a-database}
 
@@ -1362,23 +1329,21 @@ The addresses and credentials are stored in the database definition, so the pass
 
 When the address expression describes several shards, each proxy table reads from all of them, but the metadata — the list of the tables and their structure — is taken from an arbitrary shard (a local one is preferred), just like the [`remote`](/reference/functions/table-functions/remote) table function does, so that a listing costs a single query instead of one per shard. The shards of a cluster are therefore expected to serve the same set of tables; a table that only some of them have is served by a proxy whose queries then fail on the shards that do not have it. An `INSERT` into a table of a multi-shard database sends each row to a random shard (the proxy `Distributed` tables carry an implicit `rand()` sharding key); to pin the shard for a query, set [`insert_shard_id`](/reference/settings/session-settings/insert#insert_shard_id). The implicit key only distributes the inserted rows: for reading, the table behaves like a `Distributed` table without a sharding key (in particular, [`optimize_skip_unused_shards`](/reference/settings/session-settings/optimize-skip#optimize_skip_unused_shards) and [`force_optimize_skip_unused_shards`](/reference/settings/session-settings/force-optimize#force_optimize_skip_unused_shards) do not treat it as a shard-pruning key). `SHOW CREATE TABLE` includes the key in the emitted `Remote(...)` table definition, so a table recreated from it accepts multi-shard `INSERT` queries as well.
 
-Named collections are the recommended way to supply the connection parameters. The collection holds `host`, `port`, `database`, `user` and `password`:
+Named collections are supported as well:
 
 ```sql
 CREATE DATABASE remote_db
 ENGINE = Remote(my_named_collection, database = 'default');
 ```
 
-The collection parser rejects table-specific keys such as `table` and `sharding_key`, so the same collection can be shared with the [`Remote` and `RemoteSecure` table engines](/reference/engines/table-engines/special/remote), which take `table` (and an optional `sharding_key`) in the engine definition — see [Example of using named collections with the Remote/RemoteSecure table engines](/concepts/features/configuration/server-config/named-collections#example-of-using-named-collections-with-the-remoteremotesecure-table-engines).
-
 ## Notes {#notes}
 
-- The engine is a read-through view of the remote server: like a `Distributed` table, it forwards only `SELECT` and `INSERT`. Data mutations (`ALTER ... UPDATE`/`DELETE`, lightweight `DELETE`) and DDL (`CREATE TABLE`, `DROP TABLE`, `ALTER`, and similar) against the `Remote` database are not supported. Manage the schema and run mutations on the remote server directly.
+- The engine is a read-through view of the remote server: `CREATE TABLE`, `DROP TABLE`, `ALTER` and similar DDL statements against the `Remote` database are not supported. Manage the schema on the remote server directly.
 - Access rights are enforced on the remote server for the configured remote user, and locally by the usual privileges on the database and its tables.
 - A table of a local shard that the user is not allowed to see is reported as missing rather than as forbidden, so a `Remote` database cannot be used to probe the table names of a local database the user has no privileges on. This applies to listing (`SHOW TABLES`, `EXISTS TABLE`) as well as to resolution (`DESCRIBE TABLE`, `SHOW CREATE TABLE`, `SELECT`), and such a table is not served through the remote replicas of its shard either: the fallback described above engages only when the local replica genuinely does not have the table.
 - Listing the tables of a database that exists on the local replica of a shard also includes the tables that only the remote replicas of that shard have, so that `SHOW TABLES` and `system.tables` agree with `EXISTS TABLE`, `DESCRIBE TABLE` and `SELECT`, which fall back to those replicas. When none of the remote replicas answers, the list of the local replica is returned as it is, because it is already the answer of an available replica.
 - If the remote server is unavailable, listing its tables (`SHOW TABLES`, `system.tables`) reports the connection error instead of an empty list of tables, as `EXISTS TABLE` and `SELECT` on the same database do. Note that a `SELECT` from `system.tables` covering all databases fails as well while such a database is unreachable.
-- A `Remote` database may point to another `Remote` database on the same server. Listing and describing the tables of such a chain needs no privileges on the intermediate database — it holds neither data nor metadata of its own, and every hop already checks the caller's rights on the objects that it proxies in turn. Reading and writing the data, in contrast, needs `SELECT` / `INSERT` on every hop of the chain, because the query is really executed against the table of the intermediate database, exactly like for a `Distributed` table over another `Distributed` table. The visibility rule described above survives the chain: a table that the intermediate database hides from the caller is not served through the remote replicas of the outer database either. If the intermediate database on the local replica cannot reach its own target, the local replica of the outer shard cannot answer at all — exactly as if the replica itself were down — and the outer database falls back to the remote replicas of the shard. A chain on the same server that refers back to itself (including a database that points to itself) is rejected with the `INFINITE_LOOP` error when the database completing it is created; a cycle that nevertheless comes into existence later (e.g. a configuration reload turns a shard of a [`Cluster`](/reference/engines/database-engines/cluster) database into a local one) does not affect other databases — whole-server listings such as `system.tables` skip the cyclic chain, which lists no tables, and resolving a table against it reports `INFINITE_LOOP`.
+- A `Remote` database may point to another `Remote` database on the same server. Listing and describing the tables of such a chain needs no privileges on the intermediate database — it holds neither data nor metadata of its own, and every hop already checks the caller's rights on the objects that it proxies in turn. Reading and writing the data, in contrast, needs `SELECT` / `INSERT` on every hop of the chain, because the query is really executed against the table of the intermediate database, exactly like for a `Distributed` table over another `Distributed` table. The visibility rule described above survives the chain: a table that the intermediate database hides from the caller is not served through the remote replicas of the outer database either. If the intermediate database on the local replica cannot reach its own target, the local replica of the outer shard cannot answer at all — exactly as if the replica itself were down — and the outer database falls back to the remote replicas of the shard. A chain on the same server that refers back to itself (including a database that points to itself) is rejected with the `INFINITE_LOOP` error when the database completing it is created; a cycle that nevertheless comes into existence later (e.g. a configuration reload turns a shard of a [`Cluster`](/engines/database-engines/cluster) database into a local one) does not affect other databases — whole-server listings such as `system.tables` skip the cyclic chain, which lists no tables, and resolving a table against it reports `INFINITE_LOOP`.
 
 ## Example {#example}
 

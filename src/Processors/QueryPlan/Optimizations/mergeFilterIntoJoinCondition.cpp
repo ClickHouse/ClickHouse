@@ -1,8 +1,4 @@
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
-#include <Common/VectorWithMemoryTracking.h>
-#include <Common/UnorderedSetWithMemoryTracking.h>
-#include <Common/UnorderedMapWithMemoryTracking.h>
-#include <Common/ListWithMemoryTracking.h>
 
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnFunction.h>
@@ -48,9 +44,9 @@ namespace
 
 auto getInputNodes(const ActionsDAG & filter_dag, const Names & allowed_inputs_names)
 {
-    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> allowed_nodes;
+    std::unordered_set<const ActionsDAG::Node *> allowed_nodes;
 
-    UnorderedMapWithMemoryTracking<std::string_view, ListWithMemoryTracking<const ActionsDAG::Node *>> inputs_map;
+    std::unordered_map<std::string_view, std::list<const ActionsDAG::Node *>> inputs_map;
     for (const auto & input_node : filter_dag.getInputs())
         inputs_map[input_node->result_name].emplace_back(input_node);
 
@@ -74,11 +70,11 @@ enum class ExpressionSide : uint8_t
     RIGHT,
 };
 
-UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> getExpressionInputs(const ActionsDAG::Node * expr)
+std::unordered_set<const ActionsDAG::Node *> getExpressionInputs(const ActionsDAG::Node * expr)
 {
-    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> result;
+    std::unordered_set<const ActionsDAG::Node *> result;
 
-    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> visited;
+    std::unordered_set<const ActionsDAG::Node *> visited;
     ActionsDAG::NodeRawConstPtrs nodes_to_process = { expr };
     while (!nodes_to_process.empty())
     {
@@ -105,8 +101,8 @@ UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> getExpressionInputs(con
 
 ExpressionSide getExpressionSide(
     const ActionsDAG::Node * expr,
-    const UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> & left_allowed_inputs,
-    const UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> & right_allowed_inputs
+    const std::unordered_set<const ActionsDAG::Node *> & left_allowed_inputs,
+    const std::unordered_set<const ActionsDAG::Node *> & right_allowed_inputs
 )
 {
     auto inputs = getExpressionInputs(expr);
@@ -136,7 +132,7 @@ ExpressionSide getExpressionSide(
     return ExpressionSide::UNKNOWN;
 }
 
-using JoinConditionParts = VectorWithMemoryTracking<ActionsDAG>;
+using JoinConditionParts = std::vector<ActionsDAG>;
 
 /// A conjunct left alone once the others moved into the JOIN loses the boolean conversion the
 /// enclosing `and` gave it, so it has to be converted explicitly.
@@ -183,13 +179,13 @@ const ColumnFunction * tryGetColumnFunction(const IColumn & column)
 /// reason.
 bool subtreeContainsNonDeterministicFunction(const ActionsDAG::Node * node)
 {
-    VectorWithMemoryTracking<const ActionsDAG::Node *> nodes{node};
-    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> visited_nodes;
+    std::vector<const ActionsDAG::Node *> nodes{node};
+    std::unordered_set<const ActionsDAG::Node *> visited_nodes;
 
     /// The columns captured by a folded lambda are not nodes of any `ActionsDAG`, so they need a
     /// worklist of their own.
-    VectorWithMemoryTracking<const IColumn *> columns;
-    UnorderedSetWithMemoryTracking<const IColumn *> visited_columns;
+    std::vector<const IColumn *> columns;
+    std::unordered_set<const IColumn *> visited_columns;
 
     /// Whether `function` itself is non-deterministic; the nodes of its lambda body, if it has one,
     /// are queued for the walk.
@@ -258,12 +254,11 @@ bool subtreeContainsNonDeterministicFunction(const ActionsDAG::Node * node)
     return false;
 }
 
-/// Unlike `getConjunctsList`, a shared conjunct is reported on each occurrence; a shared `and` is expanded once.
+/// Unlike `getConjunctsList`, shared nodes are not de-duplicated: each occurrence is reported.
 ActionsDAG::NodeRawConstPtrs getConjunctsInWrittenOrder(const ActionsDAG::Node * predicate)
 {
     ActionsDAG::NodeRawConstPtrs conjuncts;
-    VectorWithMemoryTracking<const ActionsDAG::Node *> stack{predicate};
-    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> expanded;
+    std::vector<const ActionsDAG::Node *> stack{predicate};
     while (!stack.empty())
     {
         const auto * node = stack.back();
@@ -271,8 +266,6 @@ ActionsDAG::NodeRawConstPtrs getConjunctsInWrittenOrder(const ActionsDAG::Node *
 
         if (node->type == ActionsDAG::ActionType::FUNCTION && node->function_base->getName() == "and")
         {
-            if (!expanded.insert(node).second)
-                continue;
             for (const auto * child : node->children | std::ranges::views::reverse)
                 stack.push_back(child);
         }
@@ -312,7 +305,7 @@ std::pair<JoinConditionParts, bool> extractActionsForJoinCondition(
     auto conjuncts_list = getConjunctsList(predicate);
 
     JoinConditionParts result;
-    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> conjuncts_to_replace;
+    std::unordered_set<const ActionsDAG::Node *> conjuncts_to_replace;
     ActionsDAG::NodeRawConstPtrs rejected_conjuncts;
     rejected_conjuncts.reserve(conjuncts_list.size());
 
@@ -352,25 +345,16 @@ std::pair<JoinConditionParts, bool> extractActionsForJoinCondition(
             if ((lhs_side == ExpressionSide::LEFT && rhs_side == ExpressionSide::RIGHT)
              || (lhs_side == ExpressionSide::RIGHT && rhs_side == ExpressionSide::LEFT))
             {
-                auto condition = ActionsDAG::cloneSubDAG({ conjunct }, true);
-
-                /// the filter keeps its array join, so a copy in the join keys expands the rows twice
-                if (condition.hasArrayJoin())
-                {
-                    rejected_conjuncts.push_back(conjunct);
-                    continue;
-                }
-
                 /// Such a key matches pairs `equals` rejects, so the condition also stays in the filter.
                 if (JoinCommon::keyMatchesValuesEqualsRejects(lhs->result_type) || JoinCommon::keyMatchesValuesEqualsRejects(rhs->result_type))
                 {
                     if (join_condition_names.insert(conjunct->result_name).second)
-                        result.emplace_back(std::move(condition));
+                        result.emplace_back(ActionsDAG::cloneSubDAG({ conjunct }, true));
                     rejected_conjuncts.push_back(conjunct);
                     continue;
                 }
 
-                result.emplace_back(std::move(condition));
+                result.emplace_back(ActionsDAG::cloneSubDAG({ conjunct }, true));
                 conjuncts_to_replace.insert(conjunct);
                 continue;
             }
@@ -401,7 +385,7 @@ std::pair<JoinConditionParts, bool> extractActionsForJoinCondition(
         {
             /// `and` is evaluated left to right, so a guard stays ahead of the conjunct it guards.
             /// `getConjunctsList` de-duplicates shared nodes and can report one twice through its ALIAS branch.
-            UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, size_t> remaining_occurrences;
+            std::unordered_map<const ActionsDAG::Node *, size_t> remaining_occurrences;
             for (const auto * conjunct : rejected_conjuncts)
                 ++remaining_occurrences[conjunct];
 

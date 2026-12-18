@@ -24,14 +24,12 @@ import { DeprecatedBadge } from "/snippets/fr/components/DeprecatedBadge/Depreca
 
 ## FQDN {#FQDN}
 
-Introduit dans : v20.1.0
+Introduit dans : v20.1.0
 
 Renvoie le nom de domaine pleinement qualifié du serveur ClickHouse.
-Si la fonction s&#39;exécute dans le contexte d&#39;une table distribuée, elle génère une colonne normale contenant les valeurs propres à chaque shard.
-Sinon, elle produit une valeur constante.
 
 <Note>
-  Cette fonction est non déterministe : elle peut renvoyer des résultats différents pour les mêmes arguments.
+  Cette fonction est non déterministe : elle peut renvoyer des résultats différents pour les mêmes arguments.
 </Note>
 
 **Syntaxe**
@@ -40,7 +38,7 @@ Sinon, elle produit une valeur constante.
 FQDN()
 ```
 
-**Alias** : `fullHostName`
+**Alias** : `fullHostName`
 
 **Arguments**
 
@@ -844,7 +842,7 @@ SELECT countDigits(toDecimal32(1, 9)), countDigits(toDecimal32(-1, 9)),
 
 ## currentDatabase {#currentDatabase}
 
-Introduit dans : v1.1.0
+Introduit dans : v1.1.0
 
 Renvoie le nom de la base de données courante.
 Utile dans les paramètres de moteur de table des requêtes `CREATE TABLE`, lorsque vous devez spécifier la base de données.
@@ -852,7 +850,7 @@ Utile dans les paramètres de moteur de table des requêtes `CREATE TABLE`, lors
 Voir aussi l’[instruction `SET`](/fr/reference/statements/use).
 
 <Note>
-  Cette fonction est non déterministe : elle peut renvoyer des résultats différents pour les mêmes arguments.
+  Cette fonction est non déterministe : elle peut renvoyer des résultats différents pour les mêmes arguments.
 </Note>
 
 **Syntaxe**
@@ -861,7 +859,7 @@ Voir aussi l’[instruction `SET`](/fr/reference/statements/use).
 currentDatabase()
 ```
 
-**Alias** : `current_schema`, `current_database`, `DATABASE`, `SCHEMA`
+**Alias** : `current_database`, `DATABASE`, `SCHEMA`
 
 **Arguments**
 
@@ -899,7 +897,7 @@ SELECT CURRENT_DATABASE
 
 ## currentHandler {#currentHandler}
 
-Introduite dans : v26.8.0
+Introduite dans : v26.6.0
 
 Renvoie le nom du gestionnaire HTTP défini en SQL (créé avec `CREATE HANDLER`) qui a appelé la requête.
 Renvoie une chaîne vide si la requête n’a pas été appelée par un tel gestionnaire.
@@ -907,7 +905,7 @@ Renvoie une chaîne vide si la requête n’a pas été appelée par un tel gest
 Permet de personnaliser le comportement d’une requête selon le gestionnaire qui l’a appelée.
 
 <Note>
-  Cette fonction est non déterministe : elle peut renvoyer des résultats différents pour les mêmes arguments.
+  Cette fonction est non déterministe : elle peut renvoyer des résultats différents pour les mêmes arguments.
 </Note>
 
 **Syntaxe**
@@ -1010,7 +1008,7 @@ SELECT currentQueryID();
 
 ## currentRequestURL {#currentRequestURL}
 
-Introduite dans : v26.8.0
+Introduite dans : v26.6.0
 
 Renvoie l’URL de la requête HTTP (chemin et chaîne de requête) ayant déclenché la requête.
 Renvoie une chaîne vide si la requête n’a pas été effectuée via HTTP.
@@ -1019,7 +1017,7 @@ Utile, en combinaison avec les gestionnaires HTTP définis en SQL (`CREATE HANDL
 intégrés au chemin de la requête.
 
 <Note>
-  Cette fonction est non déterministe : elle peut renvoyer des résultats différents pour les mêmes arguments.
+  Cette fonction est non déterministe : elle peut renvoyer des résultats différents pour les mêmes arguments.
 </Note>
 
 **Syntaxe**
@@ -1181,43 +1179,6 @@ SELECT CURRENT_USER
 ┌─CURRENT_USER─┐
 │ default      │
 └──────────────┘
-```
-
-## current_setting {#current_setting}
-
-Introduit dans : v26.8.0
-
-Fonction de compatibilité PostgreSQL. Renvoie la valeur d&#39;un paramètre de configuration d&#39;exécution. Seul un petit ensemble de paramètres en lecture seule, utilisés pour l&#39;introspection par les clients, est émulé.
-
-<Note>
-  Cette fonction est non déterministe : elle peut renvoyer des résultats différents pour les mêmes arguments.
-</Note>
-
-**Syntaxe**
-
-```sql
-current_setting(name [, missing_ok])
-```
-
-**Arguments**
-
-* `name` — Le nom du paramètre de configuration. [`String`](/fr/reference/data-types/string)
-* `missing_ok` — Renvoie `NULL` au lieu de lever une exception si le paramètre est inconnu. [`UInt8`](/fr/reference/data-types/int-uint)
-
-**Valeur renvoyée**
-
-La valeur du paramètre de configuration, ou `NULL` si le paramètre est inconnu et que `missing_ok` vaut true. [`Nullable(String)`](/fr/reference/data-types/nullable)
-
-**Exemples**
-
-**Exemple**
-
-```sql title=Query
-SELECT current_setting('server_version_num')
-```
-
-```response title=Response
-120000
 ```
 
 ## defaultProfiles {#defaultProfiles}
@@ -2389,39 +2350,6 @@ SELECT formatReadableTimeDelta(INTERVAL 12345 SECOND) AS time_delta
 └────────────────────────────────────┘
 ```
 
-## format_type {#format_type}
-
-Introduit dans : v26.8.0
-
-Fonction de compatibilité PostgreSQL. Renvoie le nom SQL d&#39;un type à partir de son OID. Pour `numeric`, le modificateur de type est décodé en precision et scale (`numeric(p, s)`) ; pour tous les autres types, le modificateur est ignoré. Un modificateur de type `NULL` signifie, comme `-1`, qu&#39;aucun modificateur n&#39;est connu, et un OID de type `NULL` renvoie `NULL`.
-
-**Syntaxe**
-
-```sql
-format_type(type_oid, typemod)
-```
-
-**Arguments**
-
-* `type_oid` — L&#39;OID du type. [`(U)Int*`](/fr/reference/data-types/int-uint)
-* `typemod` — Le modificateur de type, ou `NULL`. [`(U)Int*`](/fr/reference/data-types/int-uint) ou [`NULL`](/fr/reference/syntax#null)
-
-**Valeur renvoyée**
-
-Le nom SQL du type. [`String`](/fr/reference/data-types/string)
-
-**Exemples**
-
-**Exemple**
-
-```sql title=Query
-SELECT format_type(23, -1)
-```
-
-```response title=Response
-integer
-```
-
 ## fuzzQuery {#fuzzQuery}
 
 Introduite dans : v26.2.0
@@ -2661,10 +2589,9 @@ Introduit dans : v20.1.0
 
 Renvoie la valeur d’une macro du fichier de configuration du serveur.
 Les macros sont définies dans la section [`<macros>`](/fr/reference/settings/server-settings/settings/other#macros) du fichier de configuration et peuvent être utilisées pour distinguer les serveurs à l’aide de noms explicites, même si leurs noms d’hôte sont complexes.
-Si la fonction est exécutée dans le contexte d’une table distribuée, elle génère une colonne normale avec des valeurs correspondant à chaque fragment partitionné.
+Si la fonction est exécutée dans le contexte d’une table distribuée, elle génère une colonne normale avec des valeurs correspondant à chaque fragment.
 
 Nécessite le privilège `SELECT` sur `system.macros`, tout comme la lecture de cette table.
-Nécessite soit l’absence de politique de ligne sur `system.macros`, soit une politique dont la condition est la constante `1` (`true`) ; dans le cas contraire, une erreur `ACCESS_DENIED` est renvoyée.
 
 <Note>
   Cette fonction est non déterministe : elle peut renvoyer des résultats différents pour les mêmes arguments.
@@ -2739,7 +2666,6 @@ Introduit dans : v25.6.0
 Renvoie la valeur actuelle d’un paramètre MergeTree.
 
 Nécessite le privilège `SELECT` sur `system.merge_tree_settings`, tout comme la lecture de cette table.
-Nécessite soit l’absence de politique de ligne sur `system.merge_tree_settings`, soit une politique dont la condition est la constante `1` (`true`) ; à défaut, une erreur `ACCESS_DENIED` est renvoyée.
 
 <Note>
   Cette fonction est non déterministe : elle peut renvoyer des résultats différents pour les mêmes arguments.
@@ -2853,10 +2779,9 @@ SELECT getServerPort('tcp_port');
 
 Introduit dans : v25.6.0
 
-Renvoie la valeur actuellement définie pour le paramètre du serveur indiqué.
+Renvoie la valeur actuellement définie pour le paramètre serveur indiqué.
 
 Nécessite le privilège `SELECT` sur `system.server_settings`, tout comme la lecture de cette table.
-Nécessite soit l&#39;absence de politique de ligne sur `system.server_settings`, soit une politique dont la condition est la constante `1` (`true`) ; sinon, une erreur `ACCESS_DENIED` est renvoyée.
 
 <Note>
   Cette fonction est non déterministe : elle peut renvoyer des résultats différents pour les mêmes arguments.
@@ -3780,73 +3705,6 @@ SELECT finalizeAggregation(state), toTypeName(state) FROM (SELECT initializeAggr
 └────────────────────────────┴───────────────────────────────┘
 ```
 
-## intersectAggregations {#intersectAggregations}
-
-Introduit dans : v26.12.0
-
-Prend plusieurs états d’une même fonction d’agrégation et renvoie l’état qu’aurait la fonction
-si seules les valeurs présentes dans chacun d’eux avaient été agrégées, c’est-à-dire l’intersection des ensembles de valeurs agrégées.
-
-Elle généralise [`bitmapAnd`](/fr/reference/functions/regular-functions/bitmap-functions#bitmapAnd)
-et [`uniqThetaIntersect`](/fr/reference/functions/regular-functions/uniqtheta-functions#uniqthetaintersect)
-à toutes les fonctions d’agrégation qui prennent en charge l’intersection d’états :
-
-* [`uniqExact`](/fr/reference/functions/aggregate-functions/uniqExact), [`groupUniqArray`](/fr/reference/functions/aggregate-functions/groupUniqArray) (sans le paramètre `max_size`) et [`groupBitmap`](/fr/reference/functions/aggregate-functions/groupBitmap) conservent l’ensemble exact des valeurs : le résultat est donc exact ;
-* [`uniq`](/fr/reference/functions/aggregate-functions/uniq) conserve un échantillon déterministe des valeurs de hachage des valeurs, et l’intersection porte sur les valeurs de hachage, et non sur les valeurs elles-mêmes. Le résultat est calculé avec l’échantillonnage le plus grossier des deux états ; il peut donc être moins précis qu’un état agrégé directement à partir de l’intersection. Des valeurs différentes ayant la même valeur de hachage sur 32 bits sont également considérées comme communes, si bien que le résultat peut indiquer un léger chevauchement entre des ensembles sans aucune valeur commune : deux ensembles disjoints de 60 mille valeurs chacun donnent environ une fausse correspondance, et deux ensembles disjoints d’un million de valeurs chacun en donnent quelques centaines. L’estimation n’est pas fiable lorsque l’intersection est petite par rapport aux entrées : dans ce cas, utilisez plutôt `uniqExact` ou `uniqTheta` ;
-* [`uniqTheta`](/fr/reference/functions/aggregate-functions/uniqthetasketch) applique l’intersection des sketches Theta.
-
-Les états peuvent être produits avec des combinateurs qui conservent l’état de la fonction imbriquée, comme `-If` ou `-Array`,
-ou avec des arguments `Nullable`. Les états de [`uniqCombined`](/fr/reference/functions/aggregate-functions/uniqCombined)
-et de [`uniqHLL12`](/fr/reference/functions/aggregate-functions/uniqHLL12) ne peuvent pas faire l’objet d’une intersection :
-une esquisse HyperLogLog ne permet pas de savoir quelles valeurs elle contient.
-
-**Syntaxe**
-
-```sql
-intersectAggregations(state1[, state2, ...])
-```
-
-**Arguments**
-
-* `state1[, state2, ...]` — États d’une même fonction d’agrégation, ou de fonctions partageant la même représentation d’état, par exemple `uniqState` et `uniqIfState` appliquées aux mêmes types. [`AggregateFunction`](/fr/reference/data-types/aggregatefunction)
-
-**Valeur renvoyée**
-
-Renvoie l’état de l’intersection, du même type que le premier argument. [`AggregateFunction`](/fr/reference/data-types/aggregatefunction)
-
-**Exemples**
-
-**Intersection exacte**
-
-```sql title=Query
-SELECT finalizeAggregation(intersectAggregations(
-    uniqExactStateIf(number, number % 2 = 0),
-    uniqExactStateIf(number, number % 3 = 0),
-    uniqExactStateIf(number, number % 5 = 0))) AS divisible_by_30
-FROM numbers(1000);
-```
-
-```response title=Response
-┌─divisible_by_30─┐
-│              34 │
-└─────────────────┘
-```
-
-**Intersection des ensembles de valeurs**
-
-```sql title=Query
-SELECT arraySort(finalizeAggregation(intersectAggregations(
-    groupUniqArrayStateIf(number % 10, number < 50),
-    groupUniqArrayStateIf(number % 10, number % 4 = 0)))) AS res
-FROM numbers(100);
-```
-
-```response title=Response
-┌─res─────────┐
-│ [0,2,4,6,8] │
-└─────────────┘
-```
-
 ## isConstant {#isConstant}
 
 Introduit dans : v20.3.0
@@ -4300,7 +4158,7 @@ SELECT minSampleSizeContinuous(112.25, 21.1, 0.03, 0.80, 0.05) AS sample_size
 
 ## minSampleSizeConversion {#minSampleSizeConversion}
 
-Introduit dans : v22.6.0
+Introduit dans : v22.6.0
 
 Calcule la taille d’échantillon minimale requise pour un test A/B comparant les conversions (proportions) entre deux échantillons.
 
@@ -4321,7 +4179,7 @@ minSampleSizeConversion(baseline, mde, power, alpha)
 
 **Valeur renvoyée**
 
-Renvoie un Tuple nommé avec 3 éléments : `minimum_sample_size`, `detect_range_lower`, `detect_range_upper`. Il s’agit, respectivement, de la taille d’échantillon requise, de la borne inférieure de la plage de valeurs non détectables avec la taille d’échantillon requise renvoyée, calculée comme `baseline - mde`, et de la borne supérieure de la plage de valeurs non détectables avec la taille d’échantillon requise renvoyée, calculée comme `baseline + mde`. [`Tuple(Float64, Float64, Float64)`](/fr/reference/data-types/tuple)
+Renvoie un Tuple nommé avec 3 éléments : `minimum_sample_size`, `detect_range_lower`, `detect_range_upper`. Il s’agit, respectivement, de la taille d’échantillon requise, de la borne inférieure de la plage de valeurs non détectables avec la taille d’échantillon requise renvoyée, calculée comme `baseline - mde`, et de la borne supérieure de la plage de valeurs non détectables avec la taille d’échantillon requise renvoyée, calculée comme `baseline + mde`. [`Tuple(Float64, Float64, Float64)`](/fr/reference/data-types/tuple)
 
 **Exemples**
 
@@ -4332,7 +4190,7 @@ SELECT minSampleSizeConversion(0.25, 0.03, 0.80, 0.05) AS sample_size
 ```
 
 ```response title=Response
-(3396.077603219162,0.22,0.28)
+(3396.077603219163,0.22,0.28)
 ```
 
 ## neighbor {#neighbor}
@@ -5139,12 +4997,11 @@ SELECT pg_get_userbyid(10)
 
 ## pgTableIsVisible {#pgTableIsVisible}
 
-Introduite dans : v26.8.0
+Introduite dans : v26.8.0
 
-Fonction de compatibilité avec le protocole réseau PostgreSQL, équivalente à `pg_catalog.pg_table_is_visible`.
+Fonction de compatibilité avec le protocole filaire PostgreSQL, équivalente à `pg_catalog.pg_table_is_visible`.
 Les clients PostgreSQL (par exemple, la commande `\d` dans `psql`) l’utilisent pour filtrer les tables visibles dans le chemin de recherche.
-En dehors d’une session utilisant le protocole réseau PostgreSQL, il n’existe aucun catalogue émulé permettant de résoudre l’oid : la fonction renvoie donc `1`.
-Au sein d’une telle session, le handler PostgreSQL réécrit l’appel sous la forme d’une vérification du chemin de recherche dans le catalogue émulé, car celui-ci expose chaque base de données en tant que schéma.
+Comme la vue `pg_class` émulée par ClickHouse n’expose que les tables de la base de données courante, qui sont toutes visibles, la fonction renvoie toujours `1`.
 
 **Syntaxe**
 
@@ -5152,7 +5009,7 @@ Au sein d’une telle session, le handler PostgreSQL réécrit l’appel sous la
 pgTableIsVisible(oid)
 ```
 
-**Alias** : `pg_table_is_visible`
+**Alias** : `pg_table_is_visible`
 
 **Arguments**
 
@@ -5174,73 +5031,6 @@ SELECT pg_table_is_visible(0)
 ┌─pg_table_is_visible(0)─┐
 │                      1 │
 └────────────────────────┘
-```
-
-## planToASCII {#planToASCII}
-
-Introduit dans : v26.12.0
-
-Génère un plan de requête, tel qu&#39;il est écrit dans la colonne `query_plan` de [`system.query_log`](/fr/reference/system-tables/query_log) lorsque le paramètre [`log_query_plans`](/fr/reference/settings/session-settings/log-query#log_query_plans) est activé, sous la forme de l&#39;arborescence textuelle qu&#39;affiche `EXPLAIN ANALYZE`.
-
-Le rendu est fourni au mieux : il présente les étapes, leurs détails, les index, les projections et les statistiques par étape que contient le plan. Les projections sont toujours affichées, comme avec `EXPLAIN ANALYZE projections = 1`. Le résumé de la requête qu&#39;`EXPLAIN ANALYZE` affiche au-dessus de l&#39;arborescence n&#39;apparaît pas, car le temps de planification, les lignes et octets lus ainsi que le pic d’utilisation de la mémoire ne font pas partie du plan. Ces informations figurent dans d&#39;autres colonnes de `system.query_log`.
-
-Un plan vide, comme celui d&#39;une ligne `QueryStart`, génère une chaîne vide. Un plan qui n&#39;a pas pu être journalisé génère `Error: ` suivi de la raison, tout comme un plan dont la version ne peut pas être lue par ce serveur. Ainsi, une seule ligne de ce type ne fait pas échouer une requête portant sur de nombreuses lignes.
-
-**Syntaxe**
-
-```sql
-planToASCII(query_plan)
-```
-
-**Arguments**
-
-* `query_plan` — Le plan de requête au format JSON, tel que stocké dans la colonne `query_plan` de `system.query_log`. [`JSON`](/fr/reference/data-types/newjson) ou [`String`](/fr/reference/data-types/string)
-
-**Valeur renvoyée**
-
-Le plan de requête sous forme d&#39;arborescence textuelle. [`String`](/fr/reference/data-types/string)
-
-**Exemples**
-
-**Afficher le plan de la dernière requête pour laquelle un plan a été journalisé**
-
-```sql title=Query
-SELECT count() FROM numbers(1000) WHERE number % 3 = 0 SETTINGS log_query_plans = 1 FORMAT Null;
-SYSTEM FLUSH LOGS query_log;
-
-SELECT planToASCII(query_plan)
-FROM system.query_log
-WHERE type = 'QueryFinish' AND query_plan::String != '{}'
-ORDER BY event_time_microseconds DESC
-LIMIT 1
-FORMAT TSVRaw
-```
-
-```response title=Response
-Output: count()
-
-Expression ((Project names + Projection))
-│  I/O: rows 1 → 1 · 8 B → 8 B
-│    time 1.15 us (0.27%) · parallelism 0.95/1
-└──Aggregating
-   │  Keys:
-   │  Aggregates: count()
-   │  Skip merging: 0
-   │  Memory: bytes 4.10 KB
-   │  I/O: rows 334 → 1 (0.30%) · 0 B → 8 B
-   │    Stage (partial aggregation): time 48.86 us (11.48%) · parallelism 1.00/1
-   │    Stage (final aggregation): time 6.38 us (1.50%) · parallelism 0.98/1
-   └──Expression (Before GROUP BY)
-      │  I/O: rows 334 → 334
-      │    time 1.09 us (0.26%) · parallelism 0.95/1
-      └──Filter ((WHERE + Change column names to column identifiers))
-         │  Filter column: number MOD 3 = 0
-         │  I/O: rows 1.00 thousand → 334 (33.40%) · 8.00 KB → 0 B
-         │    time 13.05 us (3.07%) · parallelism 0.99/1
-         └──ReadFromSystemNumbers
-               Output: number
-               I/O: rows 0 → 1.00 thousand · 0 B → 8.00 KB
-                 time 17.52 us (4.12%) · parallelism 0.99/1
 ```
 
 ## queryID {#queryID}
@@ -6110,67 +5900,6 @@ Received exception:
 Code: 395. DB::Exception: Too many. (FUNCTION_THROW_IF_VALUE_IS_NON_ZERO)
 ```
 
-## timeAttribute {#timeAttribute}
-
-Introduit dans : v26.12.0
-
-Renvoie l’attribut temporel de la ligne en cours d’un flux, c’est-à-dire son temps de l’événement.
-
-Pour une ligne d’une table lue avec `STREAM ... WATERMARK FOR column AS expression`, il s’agit de la valeur de cette colonne.
-Cette valeur n’est pas une colonne de table : la fonction ne peut donc pas être utilisée dans `PREWHERE`.
-
-<Note>
-  Cette fonction est non déterministe : elle peut renvoyer des résultats différents pour les mêmes arguments.
-</Note>
-
-**Syntaxe**
-
-```sql
-timeAttribute()
-```
-
-**Alias** : `rowTime`
-
-**Arguments**
-
-* Aucun.
-
-**Valeur renvoyée**
-
-Renvoie l&#39;attribut temporel de la ligne en cours, du même type que la colonne `WATERMARK FOR`. [`Date`](/fr/reference/data-types/date) ou [`Date32`](/fr/reference/data-types/date32) ou [`DateTime`](/fr/reference/data-types/datetime) ou [`DateTime64`](/fr/reference/data-types/datetime64)
-
-**Exemples**
-
-**Heure de chaque ligne d&#39;un flux**
-
-```sql title=Query
-SET enable_streaming_queries = 1;
-
-CREATE TABLE events
-(
-    ts DateTime,
-    x UInt64
-)
-ENGINE = MergeTree
-ORDER BY ts
-SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1;
-
-INSERT INTO events VALUES
-    ('2025-01-01 00:00:10', 1),
-    ('2025-01-01 00:00:20', 2);
-
-SELECT x, timeAttribute()
-FROM events STREAM BOUNDED WATERMARK FOR ts AS ts - INTERVAL 5 SECOND
-ORDER BY x;
-```
-
-```response title=Response
-┌─x─┬─────timeAttribute()─┐
-│ 1 │ 2025-01-01 00:00:10 │
-│ 2 │ 2025-01-01 00:00:20 │
-└───┴─────────────────────┘
-```
-
 ## toColumnTypeName {#toColumnTypeName}
 
 Introduit dans : v1.1.0
@@ -6343,7 +6072,7 @@ ROLLBACK;
 
 ## transactionLatestSnapshot {#transactionLatestSnapshot}
 
-Introduit dans : v22.6.0
+Introduit dans : v22.6.0
 
 <ExperimentalBadge />
 
@@ -6352,7 +6081,7 @@ Introduit dans : v22.6.0
 Renvoie l’instantané le plus récent (Commit Sequence Number) d’une [transaction](/fr/concepts/features/operations/insert/transactions#transactions-commit-and-rollback) disponible en lecture.
 
 <Note>
-  Cette fonction fait partie d’un ensemble de fonctionnalités expérimentales. Activez la prise en charge expérimentale des transactions en ajoutant ce paramètre à votre configuration :
+  Cette fonction fait partie d’un ensemble de fonctionnalités expérimentales. Activez la prise en charge expérimentale des transactions en ajoutant ce paramètre à votre configuration :
 
   ```xml
   <clickhouse>
@@ -6361,10 +6090,6 @@ Renvoie l’instantané le plus récent (Commit Sequence Number) d’une [transa
   ```
 
   Pour plus d’informations, consultez la page [Prise en charge des transactions (ACID)](/fr/concepts/features/operations/insert/transactions#transactions-commit-and-rollback).
-</Note>
-
-<Note>
-  Cette fonction est non déterministe : elle peut renvoyer des résultats différents pour les mêmes arguments.
 </Note>
 
 **Syntaxe**
@@ -6399,7 +6124,7 @@ ROLLBACK;
 
 ## transactionOldestSnapshot {#transactionOldestSnapshot}
 
-Introduit dans : v22.6.0
+Introduit dans : v22.6.0
 
 <ExperimentalBadge />
 
@@ -6408,7 +6133,7 @@ Introduit dans : v22.6.0
 Renvoie l’instantané le plus ancien (Commit Sequence Number) visible pour une [transaction](/fr/concepts/features/operations/insert/transactions#transactions-commit-and-rollback) en cours.
 
 <Note>
-  Cette fonction fait partie d’un ensemble de fonctionnalités expérimentales. Activez la prise en charge expérimentale des transactions en ajoutant ce paramètre à votre configuration :
+  Cette fonction fait partie d’un ensemble de fonctionnalités expérimentales. Activez la prise en charge expérimentale des transactions en ajoutant ce paramètre à votre configuration :
 
   ```xml
   <clickhouse>
@@ -6417,10 +6142,6 @@ Renvoie l’instantané le plus ancien (Commit Sequence Number) visible pour une
   ```
 
   Pour plus d’informations, consultez la page [Prise en charge des transactions (ACID)](/fr/concepts/features/operations/insert/transactions#transactions-commit-and-rollback).
-</Note>
-
-<Note>
-  Cette fonction est non déterministe : elle peut renvoyer des résultats différents pour les mêmes arguments.
 </Note>
 
 **Syntaxe**
@@ -6549,7 +6270,7 @@ LIMIT 10
 
 ## uniqThetaIntersect {#uniqThetaIntersect}
 
-Introduit dans : v22.9.0
+Introduit dans : v22.9.0
 
 Deux objets uniqThetaSketch permettent d&#39;effectuer un calcul d&#39;intersection (opération ensembliste ∩) ; le résultat est un nouvel objet uniqThetaSketch.
 
@@ -6561,11 +6282,11 @@ uniqThetaIntersect(uniqThetaSketch,uniqThetaSketch)
 
 **Arguments**
 
-* `uniqThetaSketch` — objet uniqThetaSketch. [`AggregateFunction(uniqTheta, T)`](/fr/reference/data-types/aggregatefunction). [`AggregateFunction(uniqTheta, T)`](/fr/reference/data-types/aggregatefunction)
+* `uniqThetaSketch` — objet uniqThetaSketch. [`Tuple`](/fr/reference/data-types/tuple) ou [`Array`](/fr/reference/data-types/array) ou [`Date`](/fr/reference/data-types/date) ou [`DateTime`](/fr/reference/data-types/datetime) ou [`String`](/fr/reference/data-types/string) ou [`(U)Int*`](/fr/reference/data-types/int-uint) ou [`Float*`](/fr/reference/data-types/float) ou [`Decimal`](/fr/reference/data-types/decimal)
 
-**Valeur renvoyée**
+**Valeur de retour**
 
-Un nouvel objet uniqThetaSketch contenant le résultat de l’intersection. [`AggregateFunction(uniqTheta, T)`](/fr/reference/data-types/aggregatefunction)
+Un nouvel objet uniqThetaSketch contenant le résultat de l’intersection. [`UInt64`](/fr/reference/data-types/int-uint)
 
 **Exemples**
 
@@ -6585,9 +6306,9 @@ FROM
 
 ## uniqThetaNot {#uniqThetaNot}
 
-Introduit dans : v22.9.0
+Introduit dans : v22.9.0
 
-Deux objets uniqThetaSketch permettant d’effectuer un calcul a&#95;not&#95;b (opération ensembliste ×) ; le résultat est un nouvel objet uniqThetaSketch.
+Deux objets uniqThetaSketch permettant d’effectuer un calcul a&#95;not&#95;b (opération ensembliste ×) ; le résultat est un nouvel objet uniqThetaSketch.
 
 **Syntaxe**
 
@@ -6597,11 +6318,11 @@ uniqThetaNot(uniqThetaSketch,uniqThetaSketch)
 
 **Arguments**
 
-* `uniqThetaSketch` — objet uniqThetaSketch. [`AggregateFunction(uniqTheta, T)`](/fr/reference/data-types/aggregatefunction). [`AggregateFunction(uniqTheta, T)`](/fr/reference/data-types/aggregatefunction)
+* `uniqThetaSketch` — objet uniqThetaSketch. [`Tuple`](/fr/reference/data-types/tuple) ou [`Array`](/fr/reference/data-types/array) ou [`Date`](/fr/reference/data-types/date) ou [`DateTime`](/fr/reference/data-types/datetime) ou [`String`](/fr/reference/data-types/string) ou [`(U)Int*`](/fr/reference/data-types/int-uint) ou [`Float*`](/fr/reference/data-types/float) ou [`Decimal`](/fr/reference/data-types/decimal)
 
 **Valeur renvoyée**
 
-Renvoie un nouvel objet uniqThetaSketch contenant le résultat de a&#95;not&#95;b. [`AggregateFunction(uniqTheta, T)`](/fr/reference/data-types/aggregatefunction)
+Renvoie un nouvel objet uniqThetaSketch contenant le résultat de a&#95;not&#95;b. [`UInt64`](/fr/reference/data-types/int-uint)
 
 **Exemples**
 
@@ -6621,9 +6342,9 @@ FROM
 
 ## uniqThetaUnion {#uniqThetaUnion}
 
-Introduit dans : v22.9.0
+Introduit dans : v22.9.0
 
-Prend deux objets uniqThetaSketch pour effectuer une union (opération ensembliste ∪) ; le résultat est un nouvel objet uniqThetaSketch.
+Prend deux objets uniqThetaSketch pour effectuer une union (opération ensembliste ∪) ; le résultat est un nouvel objet uniqThetaSketch.
 
 **Syntaxe**
 
@@ -6633,11 +6354,11 @@ uniqThetaUnion(uniqThetaSketch,uniqThetaSketch)
 
 **Arguments**
 
-* `uniqThetaSketch` — objet uniqThetaSketch. [`AggregateFunction(uniqTheta, T)`](/fr/reference/data-types/aggregatefunction). [`AggregateFunction(uniqTheta, T)`](/fr/reference/data-types/aggregatefunction)
+* `uniqThetaSketch` — objet uniqThetaSketch. [`Tuple`](/fr/reference/data-types/tuple) ou [`Array`](/fr/reference/data-types/array) ou [`Date`](/fr/reference/data-types/date) ou [`DateTime`](/fr/reference/data-types/datetime) ou [`String`](/fr/reference/data-types/string) ou [`(U)Int*`](/fr/reference/data-types/int-uint) ou [`Float*`](/fr/reference/data-types/float) ou [`Decimal`](/fr/reference/data-types/decimal)
 
 **Valeur renvoyée**
 
-Renvoie un nouvel objet uniqThetaSketch contenant le résultat de l&#39;union. [`AggregateFunction(uniqTheta, T)`](/fr/reference/data-types/aggregatefunction)
+Renvoie un nouvel objet uniqThetaSketch contenant le résultat de l&#39;union. [`UInt64`](/fr/reference/data-types/int-uint)
 
 **Exemples**
 

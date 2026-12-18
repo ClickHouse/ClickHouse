@@ -187,11 +187,6 @@ AccessRights ContextAccess::addImplicitAccessRights(
         if ((res & alter_delete) && (res & select) && level <= 2)
             res |= move_partition;
 
-        /// READ, WRITE ON * => the deprecated source privileges, which a stored grant list does not keep.
-        static const AccessFlags read_write = AccessType::READ | AccessType::WRITE;
-        if ((level == 0) && res.contains(read_write))
-            res |= AccessFlags::allDeprecatedSourceFlags();
-
         max_flags |= res;
 
         return res;
@@ -228,14 +223,6 @@ AccessRights ContextAccess::addImplicitAccessRights(
             "completions",
 
             "functions", /// Can contain user-defined functions
-
-            /// The settings and limits of the server, which hold no secrets.
-            "server_settings",
-            "merge_tree_settings",
-            "replicated_merge_tree_settings",
-
-            /// Shows only the macros of the server setting `public_macros` to a user without the grant on it.
-            "macros",
 
             /// The following tables hide some rows if the current user doesn't have corresponding SHOW privileges.
             "databases",
@@ -369,27 +356,13 @@ ContextAccess::ContextAccess(const AccessControl & access_control_, const Params
 ContextAccess::~ContextAccess() = default;
 
 
-namespace
-{
-    /// The rights that a replay has only as `ContextAccessParams::replay_named_collection_rights` list them.
-    const AccessFlags replay_named_collection_flags
-        = AccessFlags{AccessType::NAMED_COLLECTION} | AccessType::SHOW_NAMED_COLLECTIONS | AccessType::SHOW_NAMED_COLLECTIONS_SECRETS;
-}
-
-
 void ContextAccess::initialize()
 {
     std::lock_guard lock{mutex};
 
     if (params.full_access)
     {
-        auto rights = AccessRights::getFullAccess();
-        if (params.replay_named_collection_rights)
-        {
-            rights.revoke(replay_named_collection_flags);
-            rights.grant(*params.replay_named_collection_rights);
-        }
-        access = std::make_shared<AccessRights>(std::move(rights));
+        access = std::make_shared<AccessRights>(AccessRights::getFullAccess());
         access_with_implicit = access;
         return;
     }
@@ -801,14 +774,6 @@ std::shared_ptr<const AccessRights> ContextAccess::getAccessRights() const
 }
 
 
-AccessRights ContextAccess::getGrantableRights() const
-{
-    if (params.full_access)
-        return AccessRights::getFullAccess();
-    return getAccessRights()->getGrantableRights();
-}
-
-
 std::shared_ptr<const AccessRights> ContextAccess::getAccessRightsWithImplicit() const
 {
     std::lock_guard lock{mutex};
@@ -822,7 +787,7 @@ std::shared_ptr<const AccessRights> ContextAccess::getAccessRightsWithImplicit()
 
 
 template <bool throw_if_denied, bool grant_option, bool wildcard, typename... Args>
-bool ContextAccess::checkAccessImplHelper(QueryPrivilegesInfo & privileges_info, AccessFlags flags, const Args &... args) const
+bool ContextAccess::checkAccessImplHelper(const ContextPtr & context, AccessFlags flags, const Args &... args) const
 {
     if (user_was_dropped)
     {
@@ -833,14 +798,7 @@ bool ContextAccess::checkAccessImplHelper(QueryPrivilegesInfo & privileges_info,
     }
 
     if (params.full_access)
-    {
-        /// The other rights of a replay are not checked, as for any full access: the settings that restrict a user
-        /// (`readonly`, `allow_introspection_functions`) do not apply. Nor is the grant option: the initiator checks the
-        /// grants it gives (`GRANT ... ON CLUSTER`).
-        if (!params.replay_named_collection_rights || grant_option || !(flags & replay_named_collection_flags))
-            return true;
-        flags &= replay_named_collection_flags;
-    }
+        return true;
 
     auto access_granted = [&]
     {
@@ -848,7 +806,7 @@ bool ContextAccess::checkAccessImplHelper(QueryPrivilegesInfo & privileges_info,
         /// (`checkAccess` / `checkGrantOption`) or the non-throwing one (`isGranted`, used internally by
         /// `checkAccessWithFilter`). Without this, an `isGranted`-driven success leaves no trace in
         /// system.query_log.used_privileges even though the privilege was effectively required by the query.
-        privileges_info.add(AccessRightsElement{flags, args...}.toStringWithoutOptions(), true);
+        context->addQueryPrivilegesInfo(AccessRightsElement{flags, args...}.toStringWithoutOptions(), true);
         return true;
     };
 
@@ -858,7 +816,7 @@ bool ContextAccess::checkAccessImplHelper(QueryPrivilegesInfo & privileges_info,
     {
         if constexpr (throw_if_denied)
         {
-            privileges_info.add(AccessRightsElement{flags, args...}.toStringWithoutOptions(), false);
+            context->addQueryPrivilegesInfo(AccessRightsElement{flags, args...}.toStringWithoutOptions(), false);
             throw Exception(error_code, std::move(fmt_string), getUserName(), std::forward<FmtArgs>(fmt_args)...);
         }
         return false;
@@ -954,8 +912,8 @@ bool ContextAccess::checkAccessImplHelper(QueryPrivilegesInfo & privileges_info,
     struct PrecalculatedFlags
     {
         const AccessFlags table_ddl = AccessType::CREATE_DATABASE | AccessType::CREATE_TABLE | AccessType::CREATE_VIEW
-            | AccessType::ALTER_TABLE | AccessType::ALTER_VIEW | AccessType::ALTER_DATABASE | AccessType::DROP_DATABASE | AccessType::DROP_TABLE
-            | AccessType::DROP_VIEW | AccessType::TRUNCATE | AccessType::UNDROP_TABLE;
+            | AccessType::ALTER_TABLE | AccessType::ALTER_VIEW | AccessType::DROP_DATABASE | AccessType::DROP_TABLE | AccessType::DROP_VIEW
+            | AccessType::TRUNCATE;
 
         const AccessFlags dictionary_ddl = AccessType::CREATE_DICTIONARY | AccessType::DROP_DICTIONARY;
         const AccessFlags function_ddl = AccessType::CREATE_FUNCTION | AccessType::DROP_FUNCTION;
@@ -963,20 +921,15 @@ bool ContextAccess::checkAccessImplHelper(QueryPrivilegesInfo & privileges_info,
         const AccessFlags resource_ddl = AccessType::CREATE_RESOURCE | AccessType::DROP_RESOURCE;
         const AccessFlags named_collection_ddl = AccessType::CREATE_NAMED_COLLECTION | AccessType::DROP_NAMED_COLLECTION | AccessType::ALTER_NAMED_COLLECTION;
         const AccessFlags handler_ddl = AccessType::CREATE_HANDLER | AccessType::ALTER_HANDLER | AccessType::DROP_HANDLER;
-        const AccessFlags iceberg_warehouse_ddl = AccessType::CREATE_ICEBERG_WAREHOUSE | AccessType::ALTER_ICEBERG_WAREHOUSE | AccessType::DROP_ICEBERG_WAREHOUSE;
         const AccessFlags table_and_dictionary_ddl = table_ddl | dictionary_ddl;
         const AccessFlags table_and_dictionary_and_function_ddl = table_ddl | dictionary_ddl | function_ddl;
         const AccessFlags write_table_access = AccessType::INSERT | AccessType::OPTIMIZE;
-        /// `IMPERSONATE` is not a part of `ACCESS MANAGEMENT`, and it is not for `readonly` as well:
-        /// a query that is executed as another user gets the settings of that user.
-        const AccessFlags write_dcl_access = (AccessType::ACCESS_MANAGEMENT - AccessType::SHOW_ACCESS) | AccessType::IMPERSONATE;
-        /// A temporary table with an engine other than `Memory`, without the child `CREATE_TEMPORARY_TABLE` that `readonly = 2` allows.
-        const AccessFlags arbitrary_temporary_table = AccessType::CREATE_ARBITRARY_TEMPORARY_TABLE - AccessType::CREATE_TEMPORARY_TABLE;
+        const AccessFlags write_dcl_access = AccessType::ACCESS_MANAGEMENT - AccessType::SHOW_ACCESS;
 
-        const AccessFlags not_readonly_flags = write_table_access | table_and_dictionary_and_function_ddl | workload_ddl | resource_ddl | named_collection_ddl | handler_ddl | iceberg_warehouse_ddl | write_dcl_access | AccessType::SYSTEM | AccessType::KILL_QUERY | AccessType::KILL_TRANSACTION | arbitrary_temporary_table;
-        const AccessFlags not_readonly_1_flags = AccessType::CREATE_TEMPORARY_TABLE | AccessType::CREATE_TEMPORARY_VIEW;
+        const AccessFlags not_readonly_flags = write_table_access | table_and_dictionary_and_function_ddl | workload_ddl | resource_ddl | named_collection_ddl | handler_ddl | write_dcl_access | AccessType::SYSTEM | AccessType::KILL_QUERY;
+        const AccessFlags not_readonly_1_flags = AccessType::CREATE_TEMPORARY_TABLE;
 
-        const AccessFlags ddl_flags = table_ddl | dictionary_ddl | function_ddl | workload_ddl | resource_ddl | named_collection_ddl | handler_ddl | iceberg_warehouse_ddl;
+        const AccessFlags ddl_flags = table_ddl | dictionary_ddl | function_ddl | workload_ddl | resource_ddl | named_collection_ddl | handler_ddl;
         const AccessFlags introspection_flags = AccessType::INTROSPECTION;
 
         const AccessFlags role_management_flags
@@ -1034,110 +987,101 @@ bool ContextAccess::checkAccessImplHelper(QueryPrivilegesInfo & privileges_info,
 }
 
 template <bool throw_if_denied, bool grant_option, bool wildcard>
-bool ContextAccess::checkAccessImpl(QueryPrivilegesInfo & privileges_info, const AccessFlags & flags) const
+bool ContextAccess::checkAccessImpl(const ContextPtr & context, const AccessFlags & flags) const
 {
-    return checkAccessImplHelper<throw_if_denied, grant_option, wildcard>(privileges_info, flags);
+    return checkAccessImplHelper<throw_if_denied, grant_option, wildcard>(context, flags);
 }
 
 template <bool throw_if_denied, bool grant_option, bool wildcard, typename... Args>
-bool ContextAccess::checkAccessImpl(QueryPrivilegesInfo & privileges_info, const AccessFlags & flags, std::string_view database, const Args &... args) const
+bool ContextAccess::checkAccessImpl(const ContextPtr & context, const AccessFlags & flags, std::string_view database, const Args &... args) const
 {
-    return checkAccessImplHelper<throw_if_denied, grant_option, wildcard>(privileges_info, flags, database.empty() ? params.current_database : database, args...);
+    return checkAccessImplHelper<throw_if_denied, grant_option, wildcard>(context, flags, database.empty() ? params.current_database : database, args...);
 }
 
 template <bool throw_if_denied, bool grant_option, bool wildcard>
-bool ContextAccess::checkAccessImplHelper(QueryPrivilegesInfo & privileges_info, const AccessRightsElement & element) const
+bool ContextAccess::checkAccessImplHelper(const ContextPtr & context, const AccessRightsElement & element) const
 {
     chassert(!element.grant_option || grant_option);
     if (element.isGlobalWithParameter())
     {
         if (element.anyParameter())
-            return checkAccessImpl<throw_if_denied, grant_option, wildcard>(privileges_info, element.access_flags);
+            return checkAccessImpl<throw_if_denied, grant_option, wildcard>(context, element.access_flags);
 
-        return checkAccessImpl<throw_if_denied, grant_option, wildcard>(privileges_info, element.access_flags, element.parameter);
+        return checkAccessImpl<throw_if_denied, grant_option, wildcard>(context, element.access_flags, element.parameter);
     }
     if (element.anyDatabase())
-        return checkAccessImpl<throw_if_denied, grant_option, wildcard>(privileges_info, element.access_flags);
+        return checkAccessImpl<throw_if_denied, grant_option, wildcard>(context, element.access_flags);
     if (element.anyTable())
-        return checkAccessImpl<throw_if_denied, grant_option, wildcard>(privileges_info, element.access_flags, element.database);
+        return checkAccessImpl<throw_if_denied, grant_option, wildcard>(context, element.access_flags, element.database);
     if (element.anyColumn())
-        return checkAccessImpl<throw_if_denied, grant_option, wildcard>(privileges_info, element.access_flags, element.database, element.table);
+        return checkAccessImpl<throw_if_denied, grant_option, wildcard>(context, element.access_flags, element.database, element.table);
 
-    return checkAccessImpl<throw_if_denied, grant_option, wildcard>(privileges_info, element.access_flags, element.database, element.table, element.columns);
+    return checkAccessImpl<throw_if_denied, grant_option, wildcard>(context, element.access_flags, element.database, element.table, element.columns);
 }
 
 template <bool throw_if_denied, bool grant_option, bool wildcard>
-bool ContextAccess::checkAccessImpl(QueryPrivilegesInfo & privileges_info, const AccessRightsElement & element) const
+bool ContextAccess::checkAccessImpl(const ContextPtr & context, const AccessRightsElement & element) const
 {
     if (element.wildcard)
     {
         if (element.grant_option)
-            return checkAccessImplHelper<throw_if_denied, true, true>(privileges_info, element);
+            return checkAccessImplHelper<throw_if_denied, true, true>(context, element);
 
-        return checkAccessImplHelper<throw_if_denied, grant_option, true>(privileges_info, element);
+        return checkAccessImplHelper<throw_if_denied, grant_option, true>(context, element);
     }
 
     if (element.grant_option)
-        return checkAccessImplHelper<throw_if_denied, true, wildcard>(privileges_info, element);
+        return checkAccessImplHelper<throw_if_denied, true, wildcard>(context, element);
 
-    return checkAccessImplHelper<throw_if_denied, grant_option, wildcard>(privileges_info, element);
+    return checkAccessImplHelper<throw_if_denied, grant_option, wildcard>(context, element);
 }
 
 template <bool throw_if_denied, bool grant_option, bool wildcard>
-bool ContextAccess::checkAccessImpl(QueryPrivilegesInfo & privileges_info, const AccessRightsElements & elements) const
+bool ContextAccess::checkAccessImpl(const ContextPtr & context, const AccessRightsElements & elements) const
 {
     for (const auto & element : elements)
     {
-        if (!checkAccessImpl<throw_if_denied, grant_option, wildcard>(privileges_info, element))
+        if (!checkAccessImpl<throw_if_denied, grant_option, wildcard>(context, element))
             return false;
     }
     return true;
 }
 
-bool ContextAccess::isGranted(const ContextPtr & context, const AccessFlags & flags) const { return checkAccessImpl<false, false, false>(*context->getQueryPrivilegesInfoPtr(), flags); }
-bool ContextAccess::isGranted(const ContextPtr & context, const AccessFlags & flags, std::string_view database) const { return checkAccessImpl<false, false, false>(*context->getQueryPrivilegesInfoPtr(), flags, database); }
-bool ContextAccess::isGranted(const ContextPtr & context, const AccessFlags & flags, std::string_view database, std::string_view table) const { return checkAccessImpl<false, false, false>(*context->getQueryPrivilegesInfoPtr(), flags, database, table); }
-bool ContextAccess::isGranted(const ContextPtr & context, const AccessFlags & flags, std::string_view database, std::string_view table, std::string_view column) const { return checkAccessImpl<false, false, false>(*context->getQueryPrivilegesInfoPtr(), flags, database, table, column); }
-bool ContextAccess::isGranted(const ContextPtr & context, const AccessFlags & flags, std::string_view database, std::string_view table, const std::vector<std::string_view> & columns) const { return checkAccessImpl<false, false, false>(*context->getQueryPrivilegesInfoPtr(), flags, database, table, columns); }
-bool ContextAccess::isGranted(const ContextPtr & context, const AccessFlags & flags, std::string_view database, std::string_view table, const Strings & columns) const { return checkAccessImpl<false, false, false>(*context->getQueryPrivilegesInfoPtr(), flags, database, table, columns); }
-bool ContextAccess::isGranted(const ContextPtr & context, const AccessRightsElement & element) const { return checkAccessImpl<false, false, false>(*context->getQueryPrivilegesInfoPtr(), element); }
-bool ContextAccess::isGranted(const ContextPtr & context, const AccessRightsElements & elements) const { return checkAccessImpl<false, false, false>(*context->getQueryPrivilegesInfoPtr(), elements); }
+bool ContextAccess::isGranted(const ContextPtr & context, const AccessFlags & flags) const { return checkAccessImpl<false, false, false>(context, flags); }
+bool ContextAccess::isGranted(const ContextPtr & context, const AccessFlags & flags, std::string_view database) const { return checkAccessImpl<false, false, false>(context, flags, database); }
+bool ContextAccess::isGranted(const ContextPtr & context, const AccessFlags & flags, std::string_view database, std::string_view table) const { return checkAccessImpl<false, false, false>(context, flags, database, table); }
+bool ContextAccess::isGranted(const ContextPtr & context, const AccessFlags & flags, std::string_view database, std::string_view table, std::string_view column) const { return checkAccessImpl<false, false, false>(context, flags, database, table, column); }
+bool ContextAccess::isGranted(const ContextPtr & context, const AccessFlags & flags, std::string_view database, std::string_view table, const std::vector<std::string_view> & columns) const { return checkAccessImpl<false, false, false>(context, flags, database, table, columns); }
+bool ContextAccess::isGranted(const ContextPtr & context, const AccessFlags & flags, std::string_view database, std::string_view table, const Strings & columns) const { return checkAccessImpl<false, false, false>(context, flags, database, table, columns); }
+bool ContextAccess::isGranted(const ContextPtr & context, const AccessRightsElement & element) const { return checkAccessImpl<false, false, false>(context, element); }
+bool ContextAccess::isGranted(const ContextPtr & context, const AccessRightsElements & elements) const { return checkAccessImpl<false, false, false>(context, elements); }
 
-bool ContextAccess::hasGrantOption(const ContextPtr & context, const AccessFlags & flags) const { return checkAccessImpl<false, true, false>(*context->getQueryPrivilegesInfoPtr(), flags); }
-bool ContextAccess::hasGrantOption(const ContextPtr & context, const AccessFlags & flags, std::string_view database) const { return checkAccessImpl<false, true, false>(*context->getQueryPrivilegesInfoPtr(), flags, database); }
-bool ContextAccess::hasGrantOption(const ContextPtr & context, const AccessFlags & flags, std::string_view database, std::string_view table) const { return checkAccessImpl<false, true, false>(*context->getQueryPrivilegesInfoPtr(), flags, database, table); }
-bool ContextAccess::hasGrantOption(const ContextPtr & context, const AccessFlags & flags, std::string_view database, std::string_view table, std::string_view column) const { return checkAccessImpl<false, true, false>(*context->getQueryPrivilegesInfoPtr(), flags, database, table, column); }
-bool ContextAccess::hasGrantOption(const ContextPtr & context, const AccessFlags & flags, std::string_view database, std::string_view table, const std::vector<std::string_view> & columns) const { return checkAccessImpl<false, true, false>(*context->getQueryPrivilegesInfoPtr(), flags, database, table, columns); }
-bool ContextAccess::hasGrantOption(const ContextPtr & context, const AccessFlags & flags, std::string_view database, std::string_view table, const Strings & columns) const { return checkAccessImpl<false, true, false>(*context->getQueryPrivilegesInfoPtr(), flags, database, table, columns); }
-bool ContextAccess::hasGrantOption(const ContextPtr & context, const AccessRightsElement & element) const { return checkAccessImpl<false, true, false>(*context->getQueryPrivilegesInfoPtr(), element); }
-bool ContextAccess::hasGrantOption(const ContextPtr & context, const AccessRightsElements & elements) const { return checkAccessImpl<false, true, false>(*context->getQueryPrivilegesInfoPtr(), elements); }
+bool ContextAccess::hasGrantOption(const ContextPtr & context, const AccessFlags & flags) const { return checkAccessImpl<false, true, false>(context, flags); }
+bool ContextAccess::hasGrantOption(const ContextPtr & context, const AccessFlags & flags, std::string_view database) const { return checkAccessImpl<false, true, false>(context, flags, database); }
+bool ContextAccess::hasGrantOption(const ContextPtr & context, const AccessFlags & flags, std::string_view database, std::string_view table) const { return checkAccessImpl<false, true, false>(context, flags, database, table); }
+bool ContextAccess::hasGrantOption(const ContextPtr & context, const AccessFlags & flags, std::string_view database, std::string_view table, std::string_view column) const { return checkAccessImpl<false, true, false>(context, flags, database, table, column); }
+bool ContextAccess::hasGrantOption(const ContextPtr & context, const AccessFlags & flags, std::string_view database, std::string_view table, const std::vector<std::string_view> & columns) const { return checkAccessImpl<false, true, false>(context, flags, database, table, columns); }
+bool ContextAccess::hasGrantOption(const ContextPtr & context, const AccessFlags & flags, std::string_view database, std::string_view table, const Strings & columns) const { return checkAccessImpl<false, true, false>(context, flags, database, table, columns); }
+bool ContextAccess::hasGrantOption(const ContextPtr & context, const AccessRightsElement & element) const { return checkAccessImpl<false, true, false>(context, element); }
+bool ContextAccess::hasGrantOption(const ContextPtr & context, const AccessRightsElements & elements) const { return checkAccessImpl<false, true, false>(context, elements); }
 
-void ContextAccess::checkAccess(const ContextPtr & context, const AccessFlags & flags) const { checkAccessImpl<true, false, false>(*context->getQueryPrivilegesInfoPtr(), flags); }
-void ContextAccess::checkAccess(const ContextPtr & context, const AccessFlags & flags, std::string_view database) const { checkAccessImpl<true, false, false>(*context->getQueryPrivilegesInfoPtr(), flags, database); }
-void ContextAccess::checkAccess(const ContextPtr & context, const AccessFlags & flags, std::string_view database, std::string_view table) const { checkAccessImpl<true, false, false>(*context->getQueryPrivilegesInfoPtr(), flags, database, table); }
-void ContextAccess::checkAccess(const ContextPtr & context, const AccessFlags & flags, std::string_view database, std::string_view table, std::string_view column) const { checkAccessImpl<true, false, false>(*context->getQueryPrivilegesInfoPtr(), flags, database, table, column); }
-void ContextAccess::checkAccess(const ContextPtr & context, const AccessFlags & flags, std::string_view database, std::string_view table, const std::vector<std::string_view> & columns) const { checkAccessImpl<true, false, false>(*context->getQueryPrivilegesInfoPtr(), flags, database, table, columns); }
-void ContextAccess::checkAccess(const ContextPtr & context, const AccessFlags & flags, std::string_view database, std::string_view table, const Strings & columns) const { checkAccessImpl<true, false, false>(*context->getQueryPrivilegesInfoPtr(), flags, database, table, columns); }
-void ContextAccess::checkAccess(const ContextPtr & context, const AccessRightsElement & element) const { checkAccessImpl<true, false, false>(*context->getQueryPrivilegesInfoPtr(), element); }
-void ContextAccess::checkAccess(const ContextPtr & context, const AccessRightsElements & elements) const { checkAccessImpl<true, false, false>(*context->getQueryPrivilegesInfoPtr(), elements); }
+void ContextAccess::checkAccess(const ContextPtr & context, const AccessFlags & flags) const { checkAccessImpl<true, false, false>(context, flags); }
+void ContextAccess::checkAccess(const ContextPtr & context, const AccessFlags & flags, std::string_view database) const { checkAccessImpl<true, false, false>(context, flags, database); }
+void ContextAccess::checkAccess(const ContextPtr & context, const AccessFlags & flags, std::string_view database, std::string_view table) const { checkAccessImpl<true, false, false>(context, flags, database, table); }
+void ContextAccess::checkAccess(const ContextPtr & context, const AccessFlags & flags, std::string_view database, std::string_view table, std::string_view column) const { checkAccessImpl<true, false, false>(context, flags, database, table, column); }
+void ContextAccess::checkAccess(const ContextPtr & context, const AccessFlags & flags, std::string_view database, std::string_view table, const std::vector<std::string_view> & columns) const { checkAccessImpl<true, false, false>(context, flags, database, table, columns); }
+void ContextAccess::checkAccess(const ContextPtr & context, const AccessFlags & flags, std::string_view database, std::string_view table, const Strings & columns) const { checkAccessImpl<true, false, false>(context, flags, database, table, columns); }
+void ContextAccess::checkAccess(const ContextPtr & context, const AccessRightsElement & element) const { checkAccessImpl<true, false, false>(context, element); }
+void ContextAccess::checkAccess(const ContextPtr & context, const AccessRightsElements & elements) const { checkAccessImpl<true, false, false>(context, elements); }
 
-void ContextAccess::checkAccess(QueryPrivilegesInfo & privileges_info, const AccessFlags & flags) const { checkAccessImpl<true, false, false>(privileges_info, flags); }
-void ContextAccess::checkAccess(QueryPrivilegesInfo & privileges_info, const AccessFlags & flags, std::string_view database) const { checkAccessImpl<true, false, false>(privileges_info, flags, database); }
-void ContextAccess::checkAccess(QueryPrivilegesInfo & privileges_info, const AccessFlags & flags, std::string_view database, std::string_view table) const { checkAccessImpl<true, false, false>(privileges_info, flags, database, table); }
-void ContextAccess::checkAccess(QueryPrivilegesInfo & privileges_info, const AccessFlags & flags, std::string_view database, std::string_view table, std::string_view column) const { checkAccessImpl<true, false, false>(privileges_info, flags, database, table, column); }
-void ContextAccess::checkAccess(QueryPrivilegesInfo & privileges_info, const AccessFlags & flags, std::string_view database, std::string_view table, const std::vector<std::string_view> & columns) const { checkAccessImpl<true, false, false>(privileges_info, flags, database, table, columns); }
-void ContextAccess::checkAccess(QueryPrivilegesInfo & privileges_info, const AccessFlags & flags, std::string_view database, std::string_view table, const Strings & columns) const { checkAccessImpl<true, false, false>(privileges_info, flags, database, table, columns); }
-void ContextAccess::checkAccess(QueryPrivilegesInfo & privileges_info, const AccessRightsElement & element) const { checkAccessImpl<true, false, false>(privileges_info, element); }
-void ContextAccess::checkAccess(QueryPrivilegesInfo & privileges_info, const AccessRightsElements & elements) const { checkAccessImpl<true, false, false>(privileges_info, elements); }
-
-void ContextAccess::checkGrantOption(const ContextPtr & context, const AccessFlags & flags) const { checkAccessImpl<true, true, false>(*context->getQueryPrivilegesInfoPtr(), flags); }
-void ContextAccess::checkGrantOption(const ContextPtr & context, const AccessFlags & flags, std::string_view database) const { checkAccessImpl<true, true, false>(*context->getQueryPrivilegesInfoPtr(), flags, database); }
-void ContextAccess::checkGrantOption(const ContextPtr & context, const AccessFlags & flags, std::string_view database, std::string_view table) const { checkAccessImpl<true, true, false>(*context->getQueryPrivilegesInfoPtr(), flags, database, table); }
-void ContextAccess::checkGrantOption(const ContextPtr & context, const AccessFlags & flags, std::string_view database, std::string_view table, std::string_view column) const { checkAccessImpl<true, true, false>(*context->getQueryPrivilegesInfoPtr(), flags, database, table, column); }
-void ContextAccess::checkGrantOption(const ContextPtr & context, const AccessFlags & flags, std::string_view database, std::string_view table, const std::vector<std::string_view> & columns) const { checkAccessImpl<true, true, false>(*context->getQueryPrivilegesInfoPtr(), flags, database, table, columns); }
-void ContextAccess::checkGrantOption(const ContextPtr & context, const AccessFlags & flags, std::string_view database, std::string_view table, const Strings & columns) const { checkAccessImpl<true, true, false>(*context->getQueryPrivilegesInfoPtr(), flags, database, table, columns); }
-void ContextAccess::checkGrantOption(const ContextPtr & context, const AccessRightsElement & element) const { checkAccessImpl<true, true, false>(*context->getQueryPrivilegesInfoPtr(), element); }
-void ContextAccess::checkGrantOption(const ContextPtr & context, const AccessRightsElements & elements) const { checkAccessImpl<true, true, false>(*context->getQueryPrivilegesInfoPtr(), elements); }
+void ContextAccess::checkGrantOption(const ContextPtr & context, const AccessFlags & flags) const { checkAccessImpl<true, true, false>(context, flags); }
+void ContextAccess::checkGrantOption(const ContextPtr & context, const AccessFlags & flags, std::string_view database) const { checkAccessImpl<true, true, false>(context, flags, database); }
+void ContextAccess::checkGrantOption(const ContextPtr & context, const AccessFlags & flags, std::string_view database, std::string_view table) const { checkAccessImpl<true, true, false>(context, flags, database, table); }
+void ContextAccess::checkGrantOption(const ContextPtr & context, const AccessFlags & flags, std::string_view database, std::string_view table, std::string_view column) const { checkAccessImpl<true, true, false>(context, flags, database, table, column); }
+void ContextAccess::checkGrantOption(const ContextPtr & context, const AccessFlags & flags, std::string_view database, std::string_view table, const std::vector<std::string_view> & columns) const { checkAccessImpl<true, true, false>(context, flags, database, table, columns); }
+void ContextAccess::checkGrantOption(const ContextPtr & context, const AccessFlags & flags, std::string_view database, std::string_view table, const Strings & columns) const { checkAccessImpl<true, true, false>(context, flags, database, table, columns); }
+void ContextAccess::checkGrantOption(const ContextPtr & context, const AccessRightsElement & element) const { checkAccessImpl<true, true, false>(context, element); }
+void ContextAccess::checkGrantOption(const ContextPtr & context, const AccessRightsElements & elements) const { checkAccessImpl<true, true, false>(context, elements); }
 
 
 template <bool throw_if_denied, typename Container, typename GetNameFunction>
@@ -1173,12 +1117,6 @@ bool ContextAccess::checkAdminOptionImplHelper(const ContextPtr & context, const
                    "Not enough privileges. "
                    "The current session is authenticated with a method which limits the access rights with the GRANTS clause, "
                    "and such sessions cannot administer roles");
-        return false;
-    }
-
-    if (params.readonly)
-    {
-        show_error(ErrorCodes::READONLY, "{}: Cannot change grants in readonly mode.", getUserName());
         return false;
     }
 
@@ -1309,27 +1247,6 @@ void ContextAccess::checkCanAdministerDefaultRoles() const
             "The current session is authenticated with a method which limits the access rights with the GRANTS clause, "
             "and such sessions cannot administer roles");
 }
-
-void ContextAccess::checkCanChangeGrants() const
-{
-    if (params.full_access)
-        return;
-    if (params.readonly)
-        throw Exception(ErrorCodes::READONLY, "{}: Cannot change grants in readonly mode.", getUserName());
-}
-
-bool ContextAccess::isSelectGrantedWithoutPublicSystemTables(std::string_view table, const Strings & columns) const
-{
-    if (params.full_access)
-        return true;
-
-    /// Then `addImplicitAccessRights` grants the whole `system` database, not only `always_accessible_tables`.
-    if (!access_control->doesSelectFromSystemDatabaseRequireGrant() && !params.authentication_grants)
-        return true;
-
-    return getAccessRights()->isGranted(AccessType::SELECT, DatabaseCatalog::SYSTEM_DATABASE, table, columns);
-}
-
 
 bool ContextAccess::isGrantedWithFilter(const ContextPtr & context, const AccessFlags & flags, std::string_view parameter, std::string_view to_check_by_filter) const
 {

@@ -541,7 +541,7 @@ void ReplicatedMergeTreeCleanupThread::getBlocksSortedByTime(
         auto status = exists_results[i];
         if (status.error != Coordination::Error::ZNONODE)
         {
-            auto node_name = zkutil::zooKeeperNodeName(exists_paths[i]);
+            auto node_name = fs::path(exists_paths[i]).filename();
             cached_block_stats.emplace(node_name, NodeCacheEntry{status.stat.ctime, status.stat.czxid, status.stat.version, status.stat.numChildren});
             timed_blocks.emplace_back(node_name, status.stat.ctime, status.stat.czxid, status.stat.version, status.stat.numChildren);
         }
@@ -554,6 +554,9 @@ void ReplicatedMergeTreeCleanupThread::getBlocksSortedByTime(
 size_t ReplicatedMergeTreeCleanupThread::clearOldMutations()
 {
     auto storage_settings = storage.getSettings();
+    if (!(*storage_settings)[MergeTreeSetting::finished_mutations_to_keep])
+        return 0;
+
     if (storage.queue.countFinishedMutations() <= (*storage_settings)[MergeTreeSetting::finished_mutations_to_keep])
     {
         /// Not strictly necessary, but helps to avoid unnecessary ZooKeeper requests.

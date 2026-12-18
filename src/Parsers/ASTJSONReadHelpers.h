@@ -11,7 +11,6 @@
 #include <Poco/JSON/Array.h>
 
 #include <algorithm>
-#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -172,7 +171,7 @@ public:
     ASTPtr readExpressionChild(const char * key) const;
 
     /// `readExpressionChild`'s screen applied to every element of the "children" array.
-    [[nodiscard]] ASTs readExpressionChildren() const;
+    ASTs readExpressionChildren() const;
 
     /// `readChildOfType<ASTFunction>` with that screen applied to the restored function's ARGUMENTS and not to the function
     /// node itself, for a slot whose function is legitimately argument-less while its arguments are expressions.
@@ -207,7 +206,7 @@ public:
     ASTPtr readPartitionListChild(const char * key) const;
 
     /// Read the "children" array.
-    [[nodiscard]] ASTs readChildren() const
+    ASTs readChildren() const
     {
         ASTs result;
         if (!obj.has("children"))
@@ -236,7 +235,7 @@ public:
     /// malformed `clickhouse_json` must be rejected here instead of reaching a
     /// `typeid_cast`/internal-exception path (or being silently dropped) later.
     template <typename T>
-    [[nodiscard]] ASTs readChildrenOfType(std::string_view node_name) const
+    ASTs readChildrenOfType(std::string_view node_name) const
     {
         ASTs result = readChildren();
         for (const auto & child : result)
@@ -265,9 +264,6 @@ public:
     void readAlias(ASTWithAlias & node) const
     {
         String alias = getString("alias");
-        if (!alias.empty() && has("parametrised_alias"))
-            throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                "Only one of 'alias' and 'parametrised_alias' may be specified during AST JSON deserialization");
         if (!alias.empty())
             node.setAlias(alias);
         if (getBool("prefer_alias_to_column_name"))
@@ -291,9 +287,9 @@ public:
     /// valid AST. Each element must be a JSON string; otherwise a `BAD_ARGUMENTS`
     /// exception is thrown (Poco's `getElement<String>` would otherwise silently
     /// stringify numbers, bools, etc.).
-    Strings readStringArray(const char * key) const
+    std::vector<String> readStringArray(const char * key) const
     {
-        Strings result;
+        std::vector<String> result;
         if (!obj.has(key))
             return result;
         auto arr = obj.getArray(key);
@@ -315,7 +311,7 @@ public:
     }
 
     /// Get the underlying Poco JSON object.
-    [[nodiscard]] const Poco::JSON::Object & getObject() const { return obj; }
+    const Poco::JSON::Object & getObject() const { return obj; }
 
     /// Get a nested JSON array.
     /// Returns nullptr when the key is absent.
