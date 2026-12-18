@@ -1,0 +1,120 @@
+---
+title: 'PostgreSQL에 표시되는 ClickHouse 연결 수가 postgresql_connection_pool_size보다 많은 이유는 무엇입니까?'
+sidebarTitle: '풀 크기를 초과하는 PostgreSQL 연결'
+slug: /resources/support-center/knowledge-base/integrations/postgresql-more-connections-than-pool-size
+description: '풀 크기 16은 풀 하나에 적용되며, PostgreSQL 테이블(PostgreSQL table), 데이터베이스, 딕셔너리와 ClickHouse 레플리카마다 각각 별도의 풀이 있습니다. 풀 개수를 세는 방법과 연결 수를 줄이는 방법을 설명합니다.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Data Sources', 'Settings', 'Troubleshooting']
+keywords: ['PostgreSQL', 'postgresql_connection_pool_size', 'connection pool', 'too many connections', 'pg_stat_activity']
+---
+
+[`postgresql_connection_pool_size`](/ko/reference/settings/session-settings/postgresql-connection#postgresql_connection_pool_size)(기본값 `16`)는 ClickHouse 서버 전체가 아니라 풀 하나의 연결 수를 제한합니다.
+ClickHouse는 PostgreSQL을 가리키는 테이블, 데이터베이스, 딕셔너리마다 별도의 풀을 생성하며, 각 ClickHouse 서버도 자체 풀 집합을 갖습니다.
+PostgreSQL에는 이 모든 풀의 연결 수를 합한 값이 표시됩니다.
+
+## 자체 풀을 갖는 객체 {#what-has-its-own-pool}
+
+| ClickHouse 객체                        | 풀                                 |
+| ------------------------------------ | --------------------------------- |
+| `ENGINE = PostgreSQL`을 사용하는 테이블      | 테이블당 1개                           |
+| `ENGINE = PostgreSQL`을 사용하는 데이터베이스   | 데이터베이스당 1개(해당 데이터베이스의 모든 테이블(tables)이 공유) |
+| `SOURCE(POSTGRESQL(...))`를 사용하는 딕셔너리 | 딕셔너리당 1개                          |
+| `postgresql` 테이블 함수                  | 호출할 때마다 새로 1개                     |
+
+여기에 다음 두 가지 요인이 곱해져 풀의 수가 늘어납니다.
+
+* **PostgreSQL 주소.** 객체에 여러 PostgreSQL 호스트가 지정된 경우(주소의 `host1|host2` 또는 딕셔너리 소스의 여러 `replica` 엔트리), 주소마다 `postgresql_connection_pool_size`개의 연결로 구성된 풀을 유지합니다.
+* **ClickHouse 레플리카.** 각 ClickHouse 서버는 자체 풀을 유지합니다. 클러스터 환경이나 레플리카가 여러 개인 ClickHouse Cloud 서비스에서는 PostgreSQL에 쿼리를 실행하는 모든 레플리카가 각자 연결을 엽니다.
+
+따라서 상한은 `pool size x pools x PostgreSQL addresses x ClickHouse replicas`입니다.
+예를 들어, 레플리카 3개에서 기본 풀 크기를 사용하는 `PostgreSQL` 테이블(tables) 5개는 최대 5 x 16 x 3 = 240개의 연결을 유지할 수 있습니다.
+
+## 풀이 연결을 열고 유지하는 방식 {#how-a-pool-opens-and-keeps-connections}
+
+* 풀은 비어 있는 상태로 시작합니다. 쿼리는 읽거나 삽입하는 PostgreSQL 테이블(PostgreSQL table)마다 연결을 하나씩 사용합니다. 새 연결은 풀의 모든 연결이 사용 중일 때만 열립니다.
+* 쿼리가 완료되면 연결은 풀로 반환되며, 다음 쿼리를 위해 열린 상태로 유지됩니다. 풀은 유휴 상태의 연결을 닫지 않으므로, 풀이 보유하는 연결 수는 해당 풀을 동시에 사용한 쿼리 수의 최댓값과 같으며 풀 크기를 넘지 않습니다. 이러한 연결은 PostgreSQL에서 유휴 상태의 세션(Sessions)으로 표시됩니다.
+* 풀의 모든 연결이 사용 중이면 쿼리는 사용 가능한 연결이 생길 때까지 기다립니다. 시도마다 [`postgresql_connection_pool_wait_timeout`](/ko/reference/settings/session-settings/postgresql-connection#postgresql_connection_pool_wait_timeout)밀리초(기본값 `5000`) 동안 대기하며, [`postgresql_connection_pool_retries`](/ko/reference/settings/session-settings/postgresql-connection#postgresql_connection_pool_retries)회(기본값 `2`) 시도한 후에도 연결을 얻지 못하면 실패합니다.
+* ClickHouse는 풀링된 연결(Pooled Connection)이 닫혀 있거나 끊어진 것을 발견하면 그 자리에 새 연결을 엽니다. 기존 연결이 PostgreSQL에 알리지 않은 채 네트워크상에서 끊어진 경우, PostgreSQL 자체의 keepalive 또는 세션 시간 초과로 정리될 때까지 PostgreSQL에 기존 세션이 계속 표시될 수 있습니다.
+
+## 풀과 연결 수 확인하기 {#count-the-pools-and-the-connections}
+
+다음 쿼리는 이 쿼리를 실행하는 서버에서 풀을 보유한 테이블(tables)과 딕셔너리를 나열합니다.
+이 예시에서는 서버에 `PostgreSQL` 테이블(tables) 2개와 PostgreSQL 소스를 사용하는 딕셔너리 1개가 있습니다.
+
+```sql
+SELECT
+    database,
+    name,
+    engine
+FROM system.tables
+WHERE (engine = 'PostgreSQL'
+        AND database NOT IN (SELECT name FROM system.databases WHERE engine = 'PostgreSQL'))
+    OR (engine = 'Dictionary' AND create_table_query ILIKE '%SOURCE(POSTGRESQL(%')
+ORDER BY database, name;
+```
+
+```text
+   ┌─database─┬─name─────────────┬─engine─────┐
+1. │ default  │ pg_customers     │ PostgreSQL │
+2. │ default  │ pg_orders        │ PostgreSQL │
+3. │ default  │ pg_products_dict │ Dictionary │
+   └──────────┴──────────────────┴────────────┘
+```
+
+서브쿼리는 `PostgreSQL` 엔진을 사용하는 데이터베이스의 테이블(tables)을 제외합니다. 이러한 테이블(tables)도 `PostgreSQL` 테이블 엔진으로 표시되지만, 소속 데이터베이스의 풀 하나를 함께 사용합니다. 따라서 이러한 데이터베이스는 각각 한 번만 집계하십시오. 해당 데이터베이스 목록은 `SELECT name FROM system.databases WHERE engine = 'PostgreSQL'`로 확인할 수 있습니다.
+
+PostgreSQL 측에서는 ClickHouse가 접속할 때 사용하는 사용자의 세션(Sessions)을 클라이언트 주소 및 상태별로 집계하십시오:
+
+```sql
+SELECT client_addr, state, count(*) AS connections
+FROM pg_stat_activity
+WHERE usename = 'pg_user'
+GROUP BY client_addr, state
+ORDER BY connections DESC;
+```
+
+## 연결 수 줄이기 {#reduce-the-number-of-connections}
+
+**테이블의 풀 크기를 줄이십시오.** ClickHouse 26.7부터 `PostgreSQL` 테이블 엔진은 `SETTINGS` 절에서 풀 설정을 지정할 수 있습니다. 이 엔진은 `ALTER TABLE ... MODIFY SETTING`을 지원하지 않으므로 기존 테이블을 다시 생성하십시오.
+
+```sql
+CREATE OR REPLACE TABLE pg_orders
+(
+    id Int32,
+    amount Float64
+)
+ENGINE = PostgreSQL('postgres-host:5432', 'shop', 'orders', 'pg_user', 'pg_password')
+SETTINGS
+    postgresql_connection_pool_size = 4,
+    postgresql_connection_pool_auto_close_connection = 1;
+
+SHOW CREATE TABLE pg_orders;
+```
+
+```text
+CREATE TABLE default.pg_orders
+(
+    `id` Int32,
+    `amount` Float64
+)
+ENGINE = PostgreSQL('postgres-host:5432', 'shop', 'orders', 'pg_user', '[HIDDEN]')
+SETTINGS postgresql_connection_pool_size = 4, postgresql_connection_pool_auto_close_connection = 1
+```
+
+`postgresql` 테이블 함수는 마지막 인수로 동일한 설정을 받습니다(예: `SETTINGS postgresql_connection_pool_size = 2`).
+이 절 없이 생성된 테이블은 생성 시점에 적용되어 있는 쿼리 수준 `postgresql_connection_pool_*` 설정을 사용합니다.
+
+`PostgreSQL` 데이터베이스와 딕셔너리는 정의에 풀 설정을 저장하지 않습니다. 서버는 재시작 후 이들을 로드할 때 기본 설정 프로파일(Settings Profile)의 쿼리 수준 설정을 사용하므로, 풀 크기는 해당 프로파일에서 변경하십시오. [명명된 컬렉션](/ko/concepts/features/configuration/server-config/named-collections#named-collections-for-accessing-postgresql-database)으로 생성한 테이블이나 데이터베이스는 컬렉션에 풀 설정을 함께 지정할 수도 있습니다.
+
+**유휴 상태 연결 닫기.** [`postgresql_connection_pool_auto_close_connection`](/ko/reference/settings/session-settings/postgresql-connection#postgresql_connection_pool_auto_close_connection)을 `1`로 설정하면 쿼리가 연결을 풀에 반환할 때 해당 연결이 닫히므로, PostgreSQL에 유휴 상태 세션(Sessions)이 열린 채로 남지 않습니다. 대신 쿼리마다 PostgreSQL에 새 연결을 맺어야 하는 비용이 발생합니다.
+
+**풀 수 줄이기.** [`PostgreSQL` 데이터베이스](/ko/reference/engines/database-engines/postgresql)의 모든 테이블(tables)은 해당 데이터베이스의 풀을 공유합니다. 따라서 개별 `PostgreSQL` 테이블(tables)을 여러 개 두는 대신 데이터베이스 하나를 사용하면 풀도 하나만 있으면 됩니다.
+
+풀이 작을수록 같은 객체에 대한 동시 쿼리가 서로를 기다리게 되므로, PostgreSQL에서 동시에 데이터를 읽는 쿼리 수에 맞춰 풀 크기를 정하십시오.
+
+## 관련 페이지 {#related-pages}
+
+* [`PostgreSQL` 테이블 엔진](/ko/reference/engines/table-engines/integrations/postgresql#settings): 풀 설정 및 기본값
+* [`postgresql` 테이블 함수](/ko/reference/functions/table-functions/postgresql)
+* [PostgreSQL 딕셔너리 소스](/ko/reference/statements/create/dictionary/sources/postgresql)

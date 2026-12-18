@@ -15,6 +15,10 @@ import { CloudNotSupportedBadge } from "/snippets/ja/components/CloudNotSupporte
 
 権限を取り消すには、[REVOKE](/ja/reference/statements/revoke)ステートメントを使用します。付与されている権限は、[SHOW GRANTS](/ja/reference/statements/show#show-grants)ステートメントで確認できます。
 
+<Note>
+  ClickHouse Cloud では `GRANT ALL` および `GRANT TABLE ENGINE` はサポートされていません。サービスやデータベースに対して広範なアクセス権を付与する別の方法については、[ClickHouse Cloud における GRANT](#grant-in-clickhouse-cloud) を参照してください。
+</Note>
+
 ## 権限付与の構文 {#granting-privilege-syntax}
 
 ```sql
@@ -55,7 +59,7 @@ GRANT CURRENT GRANTS{(privilege[(column_name [,...])] [,...] ON {db.table|db.*|*
 
 ## 使用方法 {#usage}
 
-`GRANT` を使用するには、アカウントに `GRANT OPTION` 権限が必要です。権限を付与できるのは、自身のアカウントに与えられている権限の範囲内に限られます。
+`GRANT` を使用するには、アカウントに `GRANT OPTION` 権限が必要です。権限を付与できるのは、自身のアカウントに与えられている権限のスコープ内に限られます。
 
 たとえば、管理者は次のクエリで `john` アカウントに権限を付与しています。
 
@@ -76,11 +80,23 @@ GRANT SELECT(x,y) ON db.table TO john WITH GRANT OPTION
 `system` データベースへのアクセスは常に許可されます (このデータベースはクエリの処理に使用されるためです) 。
 
 <Note>
-  新規ユーザーがデフォルトでアクセスできるシステムテーブルは多数ありますが、権限が付与されていない場合、すべてのシステムテーブルにデフォルトでアクセスできるわけではありません。
-  さらに、`system.zookeeper` など一部のシステムテーブルへのアクセスは、セキュリティ上の理由により Cloud ユーザーには制限されています。
+  新規ユーザーがデフォルトでアクセスできるシステムテーブルは多数ありますが、権限が付与されていない場合、すべてのシステムテーブルにデフォルトでアクセスできるわけではありません。ClickHouse Cloud では一部のシステムテーブルへのアクセスが制限されています。詳しくは [ClickHouse Cloud における GRANT](#grant-in-clickhouse-cloud) を参照してください。
 </Note>
 
 1 つのクエリで、複数のアカウントに複数の権限を付与できます。クエリ `GRANT SELECT, INSERT ON *.* TO john, robin` を使用すると、アカウント `john` と `robin` は、サーバー上のすべてのデータベース内のすべてのテーブルに対して `INSERT` クエリと `SELECT` クエリを実行できます。
+
+## ClickHouse Cloud における GRANT {#grant-in-clickhouse-cloud}
+
+このページのその他の内容は、ClickHouse Cloud と自己管理型 ClickHouse の両方に適用されます。`GRANT` に関係する [ClickHouse Cloud との相違点](/ja/products/cloud/guides/cloud-compatibility) は次のとおりです。
+
+* [`ALL`](#all) および [`TABLE ENGINE`](#table-engine) 権限はサポートされていません。`GRANT ALL` と `GRANT TABLE ENGINE` は、`default` を含むすべてのユーザーで失敗します。
+* `system.zookeeper` など一部のシステムテーブルへのアクセスは、セキュリティ上の理由から制限されています。
+
+`GRANT ALL` の代わりに、次の方法を使用してください。
+
+* ユーザーにサービスへの完全な管理アクセスを付与するには、`default_role` を付与します。詳しくは [データベースユーザーの管理](/ja/products/cloud/guides/security/cloud-access-management/manage-database-users#database-permissions) を参照してください。
+* 1 つのデータベースに対して付与可能なすべての権限をロールに付与するには、`GRANT CURRENT GRANTS ON db.* TO role` を使用します。このステートメントは、実行時点で自身が保持している権限をコピーします。詳しくは [ClickHouse Cloud で単一データベースへの完全なアクセス権を持つユーザーとロールを作成する方法](/ja/resources/support-center/knowledge-base/security/cloud-user-and-role-with-full-access-to-one-database) を参照してください。
+* アクセス範囲をより限定する場合は、[`CREATE ROLE`](/ja/reference/statements/create/role) でロールを作成し、必要な [権限](#privileges) のみを付与します。Cloud コンソールでは、[カスタムロール](/ja/products/cloud/guides/security/cloud-access-management/manage-custom-roles#manage-database-roles) を使用してデータベースアクセスを管理することもできます。
 
 ## ワイルドカードを使った権限付与 {#wildcard-grants}
 
@@ -281,9 +297,11 @@ ClickHouse における権限の階層は以下のとおりです。
     * `JDBC`
     * `KAFKA`
     * `MONGO`
+    * `MSSQL`
     * `MYSQL`
     * `NATS`
     * `ODBC`
+    * `ORACLE`
     * `POSTGRES`
     * `RABBITMQ`
     * `REDIS`
@@ -629,7 +647,7 @@ Not enough privileges. To execute this query, it's necessary to have the grant C
   * `SYSTEM RESTART REPLICA`。レベル: `TABLE`。別名: `RESTART REPLICA`
   * `SYSTEM BACKGROUND`。レベル: `GROUP`
     * `SYSTEM STREAMING ENGINES`。レベル: `TABLE`
-    * `SYSTEM VIEWS`。レベル: `VIEW`。別名: `SYSTEM REFRESH VIEW`, `SYSTEM START VIEWS`, `SYSTEM STOP VIEWS`, `SYSTEM START VIEW`, `SYSTEM STOP VIEW`, `SYSTEM PAUSE VIEWS`, `SYSTEM PAUSE VIEW`, `SYSTEM CANCEL VIEW`, `REFRESH VIEW`, `START VIEWS`, `STOP VIEWS`, `START VIEW`, `STOP VIEW`, `PAUSE VIEWS`, `PAUSE VIEW`, `CANCEL VIEW`
+    * `SYSTEM VIEWS`。レベル: `VIEW`。別名: `SYSTEM REFRESH VIEW`, `SYSTEM START VIEWS`, `SYSTEM STOP VIEWS`, `SYSTEM START VIEW`, `SYSTEM STOP VIEW`, `SYSTEM PAUSE VIEWS`, `SYSTEM PAUSE VIEW`, `SYSTEM CANCEL VIEW`, `SYSTEM WAIT VIEW`, `SYSTEM START REPLICATED VIEW`, `SYSTEM STOP REPLICATED VIEW`, `SYSTEM TEST VIEW`, `REFRESH VIEW`, `START VIEWS`, `STOP VIEWS`, `START VIEW`, `STOP VIEW`, `PAUSE VIEWS`, `PAUSE VIEW`, `CANCEL VIEW`, `WAIT VIEW`, `START REPLICATED VIEW`, `STOP REPLICATED VIEW`, `TEST VIEW`
   * `SYSTEM FLUSH`。レベル: `GROUP`
     * `SYSTEM FLUSH DISTRIBUTED`。レベル: `TABLE`。別名: `FLUSH DISTRIBUTED`
     * `SYSTEM FLUSH LOGS`。レベル: `GLOBAL`。別名: `FLUSH LOGS`
@@ -675,7 +693,7 @@ Not enough privileges. To execute this query, it's necessary to have the grant C
 * `READ`. レベル: `GLOBAL_WITH_PARAMETER`
 * `WRITE`. レベル: `GLOBAL_WITH_PARAMETER`
 
-指定可能なパラメーター:
+指定可能なパラメータ:
 
 * `AZURE`
 * `BIGQUERY`
@@ -687,9 +705,11 @@ Not enough privileges. To execute this query, it's necessary to have the grant C
 * `JDBC`
 * `KAFKA`
 * `MONGO`
+* `MSSQL`
 * `MYSQL`
 * `NATS`
 * `ODBC`
+* `ORACLE`
 * `POSTGRES`
 * `RABBITMQ`
 * `REDIS`
@@ -836,6 +856,8 @@ named collection の名前が abc であるとすると、ユーザー john に 
 
 <CloudNotSupportedBadge />
 
+`GRANT TABLE ENGINE` は ClickHouse Cloud ではサポートされていません。Cloud におけるその他の相違点については、[ClickHouse Cloud における GRANT](#grant-in-clickhouse-cloud) を参照してください。
+
 テーブル作成時に、指定したテーブルエンジンを使用できるようにします。[テーブルエンジン](/ja/reference/engines/table-engines/index) に適用されます。
 
 **例**
@@ -862,8 +884,7 @@ named collection の名前が abc であるとすると、ユーザー john に 
 規制対象エンティティに対するすべての権限を、ユーザーアカウントまたはロールに付与します。
 
 <Note>
-  権限 `ALL` は ClickHouse Cloud ではサポートされておらず、`default` ユーザーに付与される権限は制限されています。ユーザーに最大限の権限を付与するには、`default_role` を付与します。詳細は[こちら](/ja/products/cloud/guides/security/cloud-access-management/manage-cloud-users)を参照してください。
-  また、`default` ユーザーとして `GRANT CURRENT GRANTS` を使用することで、`ALL` と同様の効果を得ることもできます。
+  `GRANT ALL` は ClickHouse Cloud ではサポートされていません。代替手段については、[ClickHouse Cloud における GRANT](#grant-in-clickhouse-cloud) を参照してください。
 </Note>
 
 ### NONE {#none}

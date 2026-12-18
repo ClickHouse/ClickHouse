@@ -84,6 +84,8 @@ ConsumerImpl::~ConsumerImpl()
 
 size_t ConsumerImpl::windowFor(size_t total_sub_consumers) const
 {
+    /// A consumer has at least one topic (`Client::subscribe` checks it), and a topic has at least one sub-consumer.
+    chassert(total_sub_consumers > 0);
     return std::max<size_t>(1, std::min(configuration.receiver_queue_size, MAX_TOTAL_RECEIVER_QUEUE_SIZE / total_sub_consumers));
 }
 

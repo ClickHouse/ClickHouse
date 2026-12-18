@@ -9,6 +9,8 @@
 #elif defined(OS_SUNOS) || defined(OS_WASM)
 #elif defined(OS_FREEBSD)
 #include <pthread_np.h>
+#elif defined(OS_WINDOWS)
+#include <Poco/UnWindows.h>
 #else
 #include <sys/prctl.h>
 #endif
@@ -80,7 +82,7 @@ static ThreadName parseThreadName(const std::string_view & name)
 /// Cache thread_name to avoid prctl(PR_GET_NAME) for query_log/text_log
 static thread_local ThreadName thread_name = ThreadName::UNKNOWN;
 
-#if !defined(OS_DARWIN) && !defined(OS_SUNOS) && !defined(OS_FREEBSD) && !defined(OS_WASM)
+#if !defined(OS_DARWIN) && !defined(OS_SUNOS) && !defined(OS_FREEBSD) && !defined(OS_WINDOWS) && !defined(OS_WASM)
 /// `PR_SET_VMA_ANON_NAME` was introduced in Linux 5.17. On older kernels
 /// `prctl` returns EINVAL and the `MemoryThreadStacks*` async metrics will
 /// not populate. We only record the unsupported state silently here;
@@ -138,7 +140,35 @@ static void nameCurrentThreadStackVMA() noexcept
 /// parses to: UNKNOWN for a comm absent from the enum, which keeps getThreadName re-reading the OS.
 static void setThreadNameImpl(ThreadName name, const std::string & name_str [[maybe_unused]])
 {
-#if defined(OS_FREEBSD)
+#if defined(OS_WINDOWS)
+    /// `SetThreadDescription` takes UTF-16. Thread names here are ASCII and at most 15 bytes, but
+    /// convert properly rather than assume.
+    ///
+    /// It is looked up at run time rather than imported: on Windows 10 1607 (Server 2016), our
+    /// baseline, it is exported only by `KernelBase.dll`, and a static import from `Kernel32.dll`
+    /// would make the loader refuse to start the executable at all. Without it the OS-level name
+    /// is not set, which only debuggers and tracing tools see; the name kept here still works.
+    using SetThreadDescriptionFunc = HRESULT (WINAPI *)(HANDLE, PCWSTR);
+    static const auto set_thread_description = []() -> SetThreadDescriptionFunc
+    {
+        for (const wchar_t * module_name : {L"kernel32.dll", L"KernelBase.dll"})
+            if (HMODULE module = GetModuleHandleW(module_name))
+                if (FARPROC proc = GetProcAddress(module, "SetThreadDescription"))
+                    return reinterpret_cast<SetThreadDescriptionFunc>(reinterpret_cast<void *>(proc));
+        return nullptr;
+    }();
+
+    if (set_thread_description)
+    {
+        wchar_t wide_name[THREAD_NAME_SIZE + 1] = {};
+        MultiByteToWideChar(
+            CP_UTF8, 0, name_str.data(), static_cast<int>(name_str.size()), wide_name, THREAD_NAME_SIZE);
+        if (FAILED(set_thread_description(GetCurrentThread(), wide_name)))
+            throw DB::Exception(
+                DB::ErrorCodes::PTHREAD_ERROR, "Cannot set thread name with SetThreadDescription, error code: {}", GetLastError());
+    }
+    if ((false))
+#elif defined(OS_FREEBSD)
     pthread_set_name_np(pthread_self(), name_str.data());
     if ((false))
 #elif defined(OS_DARWIN)
@@ -166,7 +196,7 @@ static void setThreadNameImpl(ThreadName name, const std::string & name_str [[ma
 
 void setThreadName(ThreadName name)
 {
-#if !defined(OS_DARWIN) && !defined(OS_SUNOS) && !defined(OS_FREEBSD) && !defined(OS_WASM)
+#if !defined(OS_DARWIN) && !defined(OS_SUNOS) && !defined(OS_FREEBSD) && !defined(OS_WINDOWS) && !defined(OS_WASM)
     /// First-call hook per thread: tag the stack VMA so `AsynchronousMetrics`
     /// can recognize it in `/proc/self/smaps`. Subsequent calls are skipped
     /// via TLS flag to avoid repeating a no-op syscall.
@@ -209,6 +239,11 @@ static bool readThreadComm([[maybe_unused]] char (&comm)[THREAD_COMM_SIZE])
     return true;
 #elif defined(OS_SUNOS)
     // Skip os-level thread name lookup on illumos, since we skip thread renames in setThreadName.
+    return false;
+#elif defined(OS_WINDOWS)
+    // `GetThreadDescription` exists, but the name we would read back is the one `setThreadName`
+    // just wrote, and it is already cached. A thread that was never named has no name to
+    // report either way.
     return false;
 #elif defined(OS_WASM)
     // Emscripten has no `pthread_getname_np`; the cached thread-local name is all there is.
@@ -268,7 +303,7 @@ ThreadName getThreadName()
 
 bool isThreadStackVMANamingUnsupported() noexcept
 {
-#if !defined(OS_DARWIN) && !defined(OS_SUNOS) && !defined(OS_FREEBSD) && !defined(OS_WASM)
+#if !defined(OS_DARWIN) && !defined(OS_SUNOS) && !defined(OS_FREEBSD) && !defined(OS_WINDOWS) && !defined(OS_WASM)
     return g_stack_vma_naming_unsupported.load(std::memory_order_relaxed);
 #else
     /// This warning is specific to the Linux `PR_SET_VMA_ANON_NAME` path.

@@ -3,6 +3,7 @@
 #include <Core/Types.h>
 #include <Common/ThreadPool_fwd.h>
 #include <Common/Logger.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -47,6 +48,11 @@ struct BackupFileInfo
     /// a reference, or in a plain backup of the file itself. Every host of `BACKUP ON CLUSTER` computes it on its own, and
     /// it is the key of `IBackupCoordination::startWritingFile`, so all hosts must number the data files the same way.
     size_t data_file_index = static_cast<size_t>(-1);
+
+    /// Index of the pack object holding this data file's bytes when `backup_use_packed_format` is on;
+    /// -1 means the data file is its own object (the default and the only value in non-packed backups).
+    /// Set during coordination to route writing; the id itself never reaches the manifest.
+    Int64 pack_id = -1;
 
     /// Whether this file is encrypted by an encrypted disk.
     bool encrypted_by_disk = false;
@@ -108,5 +114,10 @@ BackupFileInfo buildFileInfoForBackupEntry(String file_name, const BackupEntryPt
 
 /// Builds the file infos for the entries. Consumes `backup_entries`.
 BackupFileInfosAndEntries buildFileInfosForBackupEntries(BackupEntries && backup_entries, const BackupPtr & base_backup, const ReadSettings & read_settings, ThreadPool & thread_pool, QueryStatusPtr process_list_element);
+
+/// Selects the members of each PackedFilesIO ".packed" object from this host's `file_infos`, index-aligned with its
+/// backup entries. The outer index is pack_id; the inner values are indices into `file_infos`, one per data file: its
+/// first entry in `file_infos`, whose bytes the pack stores.
+VectorWithMemoryTracking<VectorWithMemoryTracking<size_t>> selectPackMembers(const BackupFileInfos & file_infos);
 
 }
