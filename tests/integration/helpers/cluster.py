@@ -289,6 +289,13 @@ CLICKHOUSE_CI_PRE_ARRAY_COUNT_UINT64_VERSION = "26.7"
 
 ZOOKEEPER_CONTAINERS = ("zoo1", "zoo2", "zoo3")
 
+# The default image tags of `docker_compose_kafka.yml` have no ARM build.
+KAFKA_ARM_IMAGE_TAGS = {
+    "KAFKA_IMAGE_TAG": "7.9.0",
+    "KAFKA_SCHEMA_REGISTRY_IMAGE_TAG": "7.9.0",
+    "KAFKA_ZOOKEEPER_IMAGE_TAG": "3.8",
+}
+
 NET_LOCK_PATH = "/tmp/docker_net.lock"
 try:
     os.remove(NET_LOCK_PATH)
@@ -1898,9 +1905,7 @@ class ClickHouseCluster:
             self.schema_registry_auth_port
         )
         if is_arm():
-            env_variables["KAFKA_IMAGE_TAG"] = "7.9.0"
-            env_variables["KAFKA_SCHEMA_REGISTRY_IMAGE_TAG"] = "7.9.0"
-            env_variables["KAFKA_ZOOKEEPER_IMAGE_TAG"] = "3.8"
+            env_variables.update(KAFKA_ARM_IMAGE_TAGS)
             # The `zookeeper:3.4.9` image put `clientPort=2181` into zoo.cfg itself,
             # but starting from 3.5 the only way to set it is the `;<port>` suffix in
             # ZOO_SERVERS. Without it the client port is not bound and Kafka cannot
@@ -3745,8 +3750,11 @@ class ClickHouseCluster:
     def wait_zookeeper_nodes_to_start(
         self,
         nodes: List[str],
-        timeout: float = 60,
+        timeout: float = 180,
     ) -> None:
+        # The timeout covers the leader election too: a Keeper node does not listen for clients before it,
+        # and after a restart of a part of the ensemble it can take many rounds, each one as long as
+        # the election timeout.
         start = time.time()
         err = Exception("")
         while time.time() - start < timeout:
@@ -4504,12 +4512,15 @@ class ClickHouseCluster:
                                         f"{indentation}{feature_flag}: {get_feature_flag_value(feature_flag)}\n"
                                     )
 
+                                indentation = 4 * " "
+                                ff_config.write(
+                                    f"{indentation}coordination_settings:\n"
+                                )
+                                indentation *= 2
+                                ff_config.write(
+                                    f"{indentation}changelog_prefill_next_file: 1\n"
+                                )
                                 if self.keeper_randomize_feature_flags:
-                                    indentation = 4 * " "
-                                    ff_config.write(
-                                        f"{indentation}coordination_settings:\n"
-                                    )
-                                    indentation *= 2
                                     ff_config.write(
                                         f"{indentation}nuraft_streaming_mode: {nuraft_streaming_mode}\n"
                                     )

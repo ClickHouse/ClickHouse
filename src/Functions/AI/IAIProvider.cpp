@@ -3,12 +3,16 @@
 #include <Functions/AI/AnthropicProvider.h>
 #include <Common/Exception.h>
 #include <Common/HTTPHeaderFilter.h>
-#include <Common/HiddenSecret.h>
-#include <Common/StringUtils.h>
+#include <Common/VectorWithMemoryTracking.h>
+#include <Common/maskURIPassword.h>
 #include <Interpreters/Context.h>
 
 #include <Poco/JSON/Parser.h>
 #include <Poco/JSON/Object.h>
+#include <Poco/String.h>
+
+#include <algorithm>
+#include <utility>
 
 namespace DB
 {
@@ -31,12 +35,41 @@ String sanitize(std::string_view input)
 
 /// Prefers the structured `error.message`/`error.type` fields, falling back to the first 256
 /// bytes of the body. Every part is drawn from the (external) response, so control characters are
-/// replaced with spaces to stop the endpoint from forging log lines or corrupting a terminal. The API key
-/// is hidden.
-String formatProviderError(int status_code, String response_body, std::string_view api_key)
+/// replaced with spaces to stop the endpoint from forging log lines or corrupting a terminal.
+String IAIProvider::formatProviderError(int status_code, const String & response_body, std::string_view api_key) const
 {
-    /// An endpoint can quote the key it rejected.
-    replaceAll(response_body, api_key, HIDDEN_SECRET);
+    auto trim_http_whitespace = [](std::string_view value)
+    {
+        const auto begin = value.find_first_not_of(" \t");
+        if (begin == std::string_view::npos)
+            return std::string_view{};
+        return value.substr(begin, value.find_last_not_of(" \t") - begin + 1);
+    };
+
+    VectorWithMemoryTracking<std::string_view> secrets;
+    const auto remember_secret = [&](std::string_view value)
+    {
+        if (value.find_first_not_of(" \t") != std::string_view::npos && std::find(secrets.begin(), secrets.end(), value) == secrets.end())
+            secrets.push_back(value);
+    };
+    remember_secret(trim_http_whitespace(api_key));
+    for (const auto & header : custom_headers)
+    {
+        const auto value = trim_http_whitespace(header.value);
+        remember_secret(value);
+        if (Poco::icompare(header.name, "Authorization") != 0)
+            continue;
+        const auto scheme_end = value.find_first_of(" \t");
+        if (scheme_end != std::string_view::npos)
+            remember_secret(trim_http_whitespace(value.substr(scheme_end)));
+    }
+
+    auto safe_text = [&](std::string_view text, size_t limit = std::string_view::npos)
+    {
+        if (auto masked = maskSecretValuesInText(text, secrets, limit))
+            return sanitize(*masked);
+        return sanitize(text.substr(0, limit));
+    };
 
     try
     {
@@ -50,11 +83,8 @@ String formatProviderError(int status_code, String response_body, std::string_vi
             {
                 String msg = err->optValue<String>("message", "");
                 String type = err->optValue<String>("type", "");
-                /// Decoded, the fields can show the key that a JSON escape hid from the replacement above.
-                replaceAll(msg, api_key, HIDDEN_SECRET);
-                replaceAll(type, api_key, HIDDEN_SECRET);
                 if (!msg.empty())
-                    return fmt::format("HTTP {} [{}]: {}", status_code, sanitize(type), sanitize(msg));
+                    return fmt::format("HTTP {} [{}]: {}", status_code, safe_text(type), safe_text(msg));
             }
         }
     }
@@ -63,8 +93,7 @@ String formatProviderError(int status_code, String response_body, std::string_vi
     }
 
     constexpr size_t max_len = 256;
-    const std::string_view snippet = std::string_view(response_body).substr(0, max_len);
-    return fmt::format("HTTP {}: {}", status_code, sanitize(snippet));
+    return fmt::format("HTTP {}: {}", status_code, safe_text(response_body, max_len));
 }
 
 AIProviderHTTPException::AIProviderHTTPException(Poco::Net::HTTPResponse::HTTPStatus http_status_, PreformattedMessage msg)
@@ -79,14 +108,38 @@ void IAIProvider::embed(
     throw Exception(ErrorCodes::NOT_IMPLEMENTED, "This AI provider does not support embeddings");
 }
 
-AIProviderPtr createAIProvider(
-    const ContextPtr & context, const String & provider_name, const String & endpoint, std::string_view api_key, const String & api_version)
+HTTPHeaderEntries IAIProvider::addCustomHeaders(HTTPHeaderEntries headers) const
 {
+    for (const auto & custom_header : custom_headers)
+    {
+        const auto same_name = [&](const HTTPHeaderEntry & header) { return Poco::icompare(header.name, custom_header.name) == 0; };
+        if (std::any_of(headers.begin(), headers.end(), same_name))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Duplicate AI HTTP header '{}'", custom_header.name);
+        headers.push_back(custom_header);
+    }
+    return headers;
+}
+
+AIProviderPtr createAIProvider(
+    const ContextPtr & context,
+    const String & provider_name,
+    const String & endpoint,
+    std::string_view api_key,
+    const String & api_version,
+    HTTPHeaderEntries custom_headers)
+{
+    /// Validate custom names/values before producing any diagnostics about duplicate names.
+    context->getHTTPHeaderFilter().checkHeaders(custom_headers);
+    for (const auto & header : custom_headers)
+    {
+        if (Poco::icompare(header.name, "Content-Length") == 0 || Poco::icompare(header.name, "Transfer-Encoding") == 0)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "AI functions HTTP header '{}' cannot be set manually", header.name);
+    }
     AIProviderPtr provider;
     if (provider_name == "openai")
-        provider = std::make_unique<OpenAIProvider>(endpoint, api_key);
+        provider = std::make_unique<OpenAIProvider>(endpoint, api_key, std::move(custom_headers));
     else if (provider_name == "anthropic")
-        provider = std::make_unique<AnthropicProvider>(endpoint, api_key, api_version);
+        provider = std::make_unique<AnthropicProvider>(endpoint, api_key, api_version, std::move(custom_headers));
     else
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unknown AI provider. Supported: 'openai', 'anthropic'");
 
