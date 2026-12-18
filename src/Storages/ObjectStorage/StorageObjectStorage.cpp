@@ -240,10 +240,10 @@ StorageObjectStorage::StorageObjectStorage(
     const bool creating_new_storage = !is_table_function && !is_datalake_query && mode == LoadingStrictnessLevel::CREATE
         && (!columns_in_table_or_function_definition.empty() || columnless_catalog_create);
 
-    /// Detecting the format needs a request, so a stored definition with a header forbidden now loads with the format
-    /// unresolved, and its reads and writes fail with the header error.
-    if ((configuration->is_replayed_definition || configuration->arguments_from_stored_definition) && configuration->format == "auto"
-        && !columns_in_table_or_function_definition.empty())
+    /// Detecting the format and listing the sample path need a request, so a stored definition with a header forbidden now
+    /// loads without them, and its reads and writes fail with the header error.
+    bool headers_forbidden = false;
+    if (configuration->is_replayed_definition || configuration->arguments_from_stored_definition)
     {
         try
         {
@@ -251,10 +251,11 @@ StorageObjectStorage::StorageObjectStorage(
         }
         catch (const Exception &)
         {
-            tryLogCurrentException(log, "The format is not detected", LogsLevel::warning);
-            format_unresolved = true;
+            tryLogCurrentException(log, "A header of the stored definition is forbidden", LogsLevel::warning);
+            headers_forbidden = true;
         }
     }
+    format_unresolved = headers_forbidden && configuration->format == "auto" && !columns_in_table_or_function_definition.empty();
 
     const bool need_resolve_columns_or_format
         = !format_unresolved && (columns_in_table_or_function_definition.empty() || (configuration->format == "auto"));
@@ -342,7 +343,8 @@ StorageObjectStorage::StorageObjectStorage(
 
     /// Resolving the sample path requires listing the object storage. Defer it to the first use
     /// of the table, so that CREATE, ATTACH and server startup do not depend on the endpoint.
-    hive_partitioning_sample_path_deferred = !is_table_function && need_resolve_sample_path && !need_resolve_columns_or_format;
+    hive_partitioning_sample_path_deferred
+        = (!is_table_function || headers_forbidden) && need_resolve_sample_path && !need_resolve_columns_or_format;
 
     if (updated_configuration && sample_path.empty() && need_resolve_sample_path
         && !hive_partitioning_sample_path_deferred && !configuration->partition_strategy)

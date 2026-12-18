@@ -1461,3 +1461,49 @@ def test_stored_s3_table_headers_forbidden_on_restart(table_name, definition, re
         assert node1.query(f"SELECT * FROM {table_name} ORDER BY ALL") == "1\n2\n"
     finally:
         node1.query(f"DROP TABLE IF EXISTS {table_name}")
+
+
+@pytest.mark.parametrize(
+    "keys, path, format_name",
+    [
+        pytest.param(["part1.tsv", "part2.tsv"], "*.tsv", "TSV", id="format"),
+        pytest.param(["part1", "part2"], "*", "auto", id="auto"),
+    ],
+)
+def test_stored_s3_glob_table_headers_forbidden_on_restart(keys, path, format_name):
+    # A stored `AS s3` table with a glob loads after a ban of its header, without listing the glob.
+    def assert_forbidden(error):
+        assert 'http header "x-glob-probe" is forbidden' in error.lower(), error
+
+    table_name = f"s3_headers_glob_{format_name.lower()}"
+    minio_url = f"http://{cluster.minio_host}:{cluster.minio_port}/{cluster.minio_bucket}/s3_headers_glob_{uuid.uuid4().hex}"
+    credentials = f"'minio', '{cluster.minio_secret_key}'"
+    for x, key in enumerate(keys, start=1):
+        node1.query(f"INSERT INTO FUNCTION s3('{minio_url}/{key}', {credentials}, 'TSV', 'x UInt64') VALUES ({x})")
+
+    node1.query(f"DROP TABLE IF EXISTS {table_name}")
+    node1.query(
+        f"CREATE TABLE {table_name} AS s3('{minio_url}/{path}', {credentials}, '{format_name}', 'x UInt64', headers('X-Glob-Probe'='1'))"
+    )
+    try:
+        assert node1.query(f"SELECT * FROM {table_name} ORDER BY ALL") == "1\n2\n"
+
+        with forbidden_header("X-Glob-Probe"):
+            node1.restart_clickhouse()
+            for attach_again in [False, True]:
+                if attach_again:
+                    node1.query(f"DETACH TABLE {table_name}")
+                    node1.query("SYSTEM DROP SCHEMA CACHE FOR S3")
+                    node1.query(f"ATTACH TABLE {table_name}")
+                assert node1.query(f"SELECT name FROM system.tables WHERE database = 'default' AND name = '{table_name}'") == f"{table_name}\n"
+                assert_forbidden(node1.query_and_get_error(f"SELECT * FROM {table_name}"))
+                assert_forbidden(node1.query_and_get_error(f"INSERT INTO {table_name} VALUES (3)"))
+
+        # After the ban is lifted, the glob is listed by the first read, and the format of the `auto` table is detected
+        # when it is attached again.
+        if format_name == "auto":
+            node1.query(f"DETACH TABLE {table_name}")
+            node1.query(f"ATTACH TABLE {table_name}")
+        assert node1.query(f"SELECT * FROM {table_name} ORDER BY ALL") == "1\n2\n"
+    finally:
+        node1.query(f"DROP TABLE IF EXISTS {table_name}")
