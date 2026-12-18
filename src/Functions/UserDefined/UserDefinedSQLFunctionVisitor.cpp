@@ -101,7 +101,7 @@ bool UserDefinedSQLFunctionVisitor::visit(ASTPtr & ast, ContextPtr context_, Exp
     if (keep_root)
         return has_replacement;
 
-    if (const auto * function = ast->template as<ASTFunction>())
+    if (const auto * function = ast->template as<ASTFunction>(); function && canBeUserDefinedSQLFunctionCall(*function))
     {
         UnorderedSetWithMemoryTracking<std::string> udf_in_replace_process;
         auto replace_result = tryToReplaceFunction(*function, udf_in_replace_process, context_, budget);
@@ -204,7 +204,7 @@ void collectNames(const IAST & tree, NamesInTree & names)
             if (!identifier->name_parts.empty() && !identifier->name_parts.front().empty())
                 names.identifiers.insert(identifier->name_parts.front());
         }
-        else if (const auto * function = node->as<ASTFunction>())
+        else if (const auto * function = node->as<ASTFunction>(); function && canBeUserDefinedSQLFunctionCall(*function))
         {
             names.functions.insert(function->name);
         }
@@ -941,7 +941,7 @@ void UserDefinedSQLFunctionVisitor::replaceInChildren(
             auto lambda_arguments_inside = getLambdaArgumentsInside(*child, lambda_arguments, scope.substitution);
 
             if (const auto * inner_function = child->as<ASTFunction>();
-                inner_function && UserDefinedSQLFunctionFactory::instance().has(inner_function->name))
+                inner_function && canBeUserDefinedSQLFunctionCall(*inner_function) && UserDefinedSQLFunctionFactory::instance().has(inner_function->name))
             {
                 /// A call of another SQL function: its body is put instead of the call, with the arguments
                 /// of the call, which are a part of this body, replaced before that.

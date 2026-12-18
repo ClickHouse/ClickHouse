@@ -17,11 +17,12 @@ namespace
 
 bool expressionContainsArrayJoinImpl(const IAST & ast, UnorderedSetWithMemoryTracking<String> & visited_udfs)
 {
-    if (const auto * function = ast.as<ASTFunction>())
-    {
-        if (getFunctionCanonicalNameIfAny(function->name) == "arrayJoin")
-            return true;
+    const auto * function = ast.as<ASTFunction>();
+    if (function && getFunctionCanonicalNameIfAny(function->name) == "arrayJoin")
+        return true;
 
+    if (function && canBeUserDefinedSQLFunctionCall(*function))
+    {
         /// Each body is walked at most once, so that a cycle among them cannot make this recurse forever.
         auto udf_body = UserDefinedSQLFunctionFactory::instance().tryGet(function->name);
         if (udf_body && visited_udfs.insert(function->name).second

@@ -92,6 +92,12 @@ namespace
     {
         for (const auto & child : node.children)
         {
+            if (const auto * function = child->as<ASTFunction>(); function && !canBeUserDefinedSQLFunctionCall(*function))
+            {
+                validateSQLFunctionRecursiveness(*child, function_to_create);
+                continue;
+            }
+
             auto function_name_opt = tryGetFunctionName(child);
             if (function_name_opt && function_name_opt.value() == function_to_create)
                 throw Exception(ErrorCodes::CANNOT_CREATE_RECURSIVE_FUNCTION, "You cannot create recursive function");
@@ -166,6 +172,11 @@ ASTPtr normalizeCreateFunctionQuery(const IAST & create_function_query, const Co
     }
 
     return ptr;
+}
+
+bool canBeUserDefinedSQLFunctionCall(const ASTFunction & function)
+{
+    return !function.isOperator();
 }
 
 UserDefinedSQLFunctionFactory & UserDefinedSQLFunctionFactory::instance()

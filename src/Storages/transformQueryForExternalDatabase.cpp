@@ -1181,7 +1181,7 @@ bool isRowPreservingExpressionImpl(const IAST & node, UnorderedSetWithMemoryTrac
         /// to the number of rows, the query does as well. The verdict must not depend on whether
         /// the inlining has already happened for the AST at hand, so the body is inspected here.
         /// Each body is walked at most once, so that a cycle among them cannot recurse forever.
-        auto udf_body = UserDefinedSQLFunctionFactory::instance().tryGet(function->name);
+        auto udf_body = canBeUserDefinedSQLFunctionCall(*function) ? UserDefinedSQLFunctionFactory::instance().tryGet(function->name) : nullptr;
         if (udf_body && visited_udfs.insert(function->name).second
             && !isRowPreservingExpressionImpl(*udf_body, visited_udfs))
             return false;

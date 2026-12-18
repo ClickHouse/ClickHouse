@@ -28,7 +28,8 @@ const IAST * findColumnMatcherInExpressionImpl(const IAST & ast, UnorderedSetWit
     if (isColumnMatcher(ast))
         return &ast;
 
-    if (const auto * function = ast.as<ASTFunction>())
+    const auto * function = ast.as<ASTFunction>();
+    if (function && canBeUserDefinedSQLFunctionCall(*function))
     {
         /// Each body is walked at most once, so that a cycle among them cannot make this recurse forever.
         auto udf_body = UserDefinedSQLFunctionFactory::instance().tryGet(function->name);
