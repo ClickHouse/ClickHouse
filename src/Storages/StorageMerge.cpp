@@ -192,6 +192,12 @@ StoragePtr tableForRead(const DatabasePtr & database, const String & table_name,
     return database->getTableForRead(table_name, table, local_context);
 }
 
+NameAndTypePair getSmallestColumnToRead(const StorageSnapshotPtr & snapshot, const ContextPtr & context)
+{
+    return ExpressionActions::getSmallestColumn(
+        snapshot->storage.removeUnreadableColumns(snapshot->metadata->getColumns().getAllPhysical(), context));
+}
+
 /// The planner bounds-checks only `max_streams * max_streams_to_max_threads_ratio`, so the product
 /// of the requested number of streams and the (clamped) `max_streams_multiplier_for_merge_tables`
 /// can still exceed the range of `size_t`, and casting such a `Float64` to `size_t` is undefined
@@ -1830,7 +1836,7 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
                         cast_drifted_columns,
                         child_dependency_names);
 
-                if (can_cache)
+                if (can_cache && !is_smallest_column_requested)
                 {
                     /// Store a deep clone of the AST in the cache so that subsequent in-place
                     /// mutation by `createPlanForTable` (e.g. `modified_select.setFinal`) on
@@ -2415,7 +2421,7 @@ SelectQueryInfo ReadFromMerge::getModifiedQueryInfo(const ContextMutablePtr & mo
             column_names_as_aliases = filter_actions_dag->getRequiredColumnsNames();
             if (column_names_as_aliases.empty())
             {
-                column_names_as_aliases.push_back(ExpressionActions::getSmallestColumn(storage_snapshot_->metadata->getColumns().getAllPhysical()).name);
+                column_names_as_aliases.push_back(getSmallestColumnToRead(storage_snapshot_, modified_context).name);
                 is_smallest_column_requested = true;
             }
         }
@@ -2605,7 +2611,7 @@ ReadFromMerge::ChildPlan ReadFromMerge::createPlanForTable(
         Names real_column_names = real_column_names_read_from_the_source_table;
         if (real_column_names.empty())
         {
-            real_column_names.push_back(ExpressionActions::getSmallestColumn(storage_snapshot_->metadata->getColumns().getAllPhysical()).name);
+            real_column_names.push_back(getSmallestColumnToRead(storage_snapshot_, modified_context).name);
             is_smallest_column_requested = true;
         }
 
@@ -3473,7 +3479,9 @@ void ReadFromMerge::convertAndFilterSourceStream(
         return expected;
     };
 
-    String smallest_column_name = ExpressionActions::getSmallestColumn(snapshot->metadata->getColumns().getAllPhysical()).name;
+    String smallest_column_name;
+    if (is_smallest_column_requested)
+        smallest_column_name = getSmallestColumnToRead(snapshot, local_context).name;
 
     /// A column the child reads only for itself (its row policy or ALIAS columns) makes this a by-name read.
     const NameSet column_names_read_set(column_names_read.begin(), column_names_read.end());
@@ -3925,7 +3933,7 @@ NameSet StorageMerge::getUnreadableColumns(const ContextPtr & query_context) con
 {
     NameSet unreadable;
 
-    traverseTablesUntilImpl(query_context, this, database_name_or_regexp, [&](const StoragePtr & table)
+    traverseVisibleTablesUntil(query_context, [&](const StoragePtr & table)
     {
         auto table_unreadable = table->getUnreadableColumns(query_context);
         unreadable.insert(table_unreadable.begin(), table_unreadable.end());

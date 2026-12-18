@@ -15,6 +15,7 @@ from helpers.postgres_utility import (
     create_replication_slot,
     drop_replication_slot,
     get_postgres_conn,
+    postgres_table_template_2,
     queries,
 )
 
@@ -610,6 +611,14 @@ def test_merge_table_over_materialized_postgresql_database(started_cluster):
     instance.query(
         f"INSERT INTO postgres_database.{table_name} SELECT number, number FROM numbers(3)"
     )
+    # A table without the `value` column.
+    other_table_name = "postgresql_replica_final_db_other"
+    pg_manager.create_postgres_table(
+        other_table_name, template=postgres_table_template_2
+    )
+    instance.query(
+        f"INSERT INTO postgres_database.{other_table_name} SELECT number, number, number, number FROM numbers(3)"
+    )
 
     pg_manager.create_materialized_db(
         ip=started_cluster.postgres_ip, port=started_cluster.postgres_port
@@ -618,7 +627,9 @@ def test_merge_table_over_materialized_postgresql_database(started_cluster):
 
     pg_manager.execute(f"UPDATE {table_name} SET value = 42 WHERE key = 1")
     pg_manager.execute(f"DELETE FROM {table_name} WHERE key = 2")
+    pg_manager.execute(f"DELETE FROM {other_table_name} WHERE key = 2")
     check_tables_are_synchronized(instance, table_name)
+    check_tables_are_synchronized(instance, other_table_name)
 
     expected = "0\t0\n1\t42\n"
     direct_query = (
@@ -644,6 +655,14 @@ def test_merge_table_over_materialized_postgresql_database(started_cluster):
     assert instance.query(alias_query) == expected
     assert instance.query("SELECT count() FROM alias_over_matpg") == "2\n"
     instance.query("DROP TABLE alias_over_matpg")
+
+    # The `Merge` table chooses the column to read from a table that has none of the columns it reads.
+    instance.query("DROP TABLE IF EXISTS merge_over_matpg")
+    instance.query(
+        f"CREATE TABLE merge_over_matpg (value Nullable(Int32)) ENGINE = Merge('test_database', '^{table_name}')"
+    )
+    assert instance.query("SELECT count() FROM merge_over_matpg") == "4\n"
+    instance.query("DROP TABLE merge_over_matpg")
 
 
 def test_reads_during_startup_window_use_final(started_cluster):
