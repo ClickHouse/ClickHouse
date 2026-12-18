@@ -195,6 +195,7 @@ public:
     ColumnTTLs getColumnTTLs() const;
     /// Drops every column TTL, leaving the rest of each column as it is.
     void clearColumnTTLs();
+    void clearSubcolumnCodecs();
     /// Drops every column TTL and puts each column back through the checks that `add` runs.
     void resetColumnTTLs();
 
