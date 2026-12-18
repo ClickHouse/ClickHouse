@@ -365,7 +365,8 @@ static void addMatchedRowPositions(const Block & block, std::map<String, roaring
     auto positions = block.getByName(block_row_number).column;
     if (const auto * nullable = typeid_cast<const ColumnNullable *>(positions.get()))
     {
-        if (std::ranges::any_of(nullable->getNullMapData(), [](UInt8 is_null) { return is_null != 0; }))
+        auto null_map = nullable->tryGetNullMapData();
+        if (null_map && std::ranges::any_of(*null_map, [](UInt8 is_null) { return is_null != 0; }))
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected null _row_number");
         positions = nullable->getNestedColumnPtr();
     }
@@ -598,8 +599,8 @@ static std::optional<DataFileWriteResultWithStats> writePositionDeleteFiles(
             ColumnPtr row_numbers = partition_chunk.getColumns()[col_position_index];
             if (const ColumnNullable * nullable = typeid_cast<const ColumnNullable *>(row_numbers.get()))
             {
-                const auto & null_map = nullable->getNullMapData();
-                if (std::any_of(null_map.begin(), null_map.end(), [](UInt8 x) { return x != 0; }))
+                auto null_map = nullable->tryGetNullMapData();
+                if (null_map && std::any_of(null_map->begin(), null_map->end(), [](UInt8 x) { return x != 0; }))
                     throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected null _row_number");
                 row_numbers = nullable->getNestedColumnPtr();
             }
@@ -1441,7 +1442,6 @@ void mutate(
     if (!common_path.starts_with('/'))
         common_path = "/" + common_path;
 
-    const bool write_statistics = shouldWriteIcebergTableStatisticsNdv(context, catalog);
     int max_retries = MAX_TRANSACTION_RETRIES;
     while (--max_retries > 0)
     {
@@ -1468,6 +1468,8 @@ void mutate(
         filename_generator.setCompressionMethod(compression_method);
 
         auto metadata = deepCopy(getMetadataJSONObject(metadata_path, object_storage, persistent_table_components.metadata_cache, context, log, compression_method, persistent_table_components.table_uuid));
+        const bool write_statistics
+            = shouldWriteIcebergTableStatisticsNdv(context, catalog) && canWriteIcebergTableStatisticsNdvOnCurrentSnapshot(metadata);
 
         const auto format_version = metadata->getValue<Int32>(f_format_version);
         if (format_version < 2)

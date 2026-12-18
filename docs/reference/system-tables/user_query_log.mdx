@@ -50,7 +50,7 @@ If a table named `system.user_query_log` was created before upgrading to a Click
 - `result_bytes` ([UInt64](/reference/data-types/int-uint)) — RAM volume in bytes used to store a query result.
 - `memory_usage` ([UInt64](/reference/data-types/int-uint)) — Memory consumption by the query.
 - `current_database` ([String](/reference/data-types/string)) — Name of the current database.
-- `query` ([String](/reference/data-types/string)) — Query string.
+- `query` ([String](/reference/data-types/string)) — Query string. The secrets of the query, such as passwords and the credentials in the arguments of table functions and table engines, are replaced with `[HIDDEN]`. In a query with a syntax error this is best effort and must not be relied on.
 - `formatted_query` ([String](/reference/data-types/string)) — Formatted query string.
 - `normalized_query_hash` ([UInt64](/reference/data-types/int-uint)) — A numeric hash value, such as it is identical for queries differ only by values of literals.
 - `query_kind` ([String](/reference/data-types/string)) — Type of the query.
@@ -60,7 +60,6 @@ If a table named `system.user_query_log` was created before upgrading to a Click
 - `partitions` ([Array(String)](/reference/data-types/array)) — Names of the partitions present in the query.
 - `projections` ([Array(String)](/reference/data-types/array)) — Names of the projections used during the query execution.
 - `used_data_skipping_indices` ([Array(String)](/reference/data-types/array)) — Names of the data skipping indexes that excluded granules from the read, in the form `database.table.index`.
-- `data_skipping_indices_stats` ([Map(String, Tuple(parts UInt64, granules_before UInt64, granules_after UInt64, elapsed_us UInt64))](/reference/data-types/map)) — The work and the result of each data skipping index in the index analysis, by the name in the form `database.table.index`. `parts` is the number of parts the index was applied to, once for each condition that the index checked in a part, such as the `WHERE` condition, a JOIN runtime filter or the `ORDER BY ... LIMIT` optimization. `granules_before` and `granules_after` are the numbers of granules that came to the index and that it kept, `elapsed_us` is the time to read and check the index in microseconds. An index that comes after another one gets only the granules that the other one kept. With `use_skip_indexes_for_disjunctions` a granule that several indexes exclude together under `OR` counts for each of them that found its part of the condition false in it. A text index that answers `count()` itself (`query_plan_optimize_count_from_text_index`) keeps no granule. The granules skipped while reading by the running threshold of `ORDER BY ... LIMIT` are not counted.
 - `views` ([Array(String)](/reference/data-types/array)) — Names of the (materialized or live) views present in the query.
 - `exception_code` ([Int32](/reference/data-types/int-uint)) — Code of an exception.
 - `exception` ([String](/reference/data-types/string)) — Exception message.
@@ -131,6 +130,7 @@ If a table named `system.user_query_log` was created before upgrading to a Click
 - `asynchronous_read_counters` ([Map(String, UInt64)](/reference/data-types/map)) — Metrics for asynchronous reading.
 - `is_internal` ([UInt8](/reference/data-types/int-uint)) — Indicates whether it is an auxiliary query executed internally.
 - `query_plan` (`JSON`) — The query plan of the query this row describes, serialized as JSON, with per-step runtime statistics. Only filled when the `log_query_plans` setting is enabled, and empty for `QueryStart` rows, because no plan exists yet at that point. On a row for a query that threw, the plan is the one the query had built when it threw, and it carries no statistics: a query that failed while running had its plan executed in part, and one that failed before running never executed it at all. The plan is masked with `query_masking_rules`; a query in which a rule matches, or one with secret arguments, stores no plan.
+- `stateless_worker_cluster` ([String](/reference/data-types/string)) — The Stateless Workers cluster that the query allocated workers from for its distributed plans: the cluster's alias if it has one, otherwise its name. The cluster is selected by the `distributed_plan_worker_cluster` setting. The name is resolved from the server configuration when the query selects its cluster, so a later configuration reload does not change it. Empty in `QueryStart` rows, for a query that allocated no Stateless Workers, and for the default cluster when it has neither an alias nor a `default_cluster_name`.
 
 **Aliases:**
 
