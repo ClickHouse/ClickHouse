@@ -974,6 +974,7 @@ std::optional<Connection::Method> Connection::processFrame(Frame frame)
 
     if (method.class_id == Class::CHANNEL && method.method_id == ChannelMethod::CLOSE)
     {
+        channel_close_code = Reader(args).readShort();
         channel_close_reason = formatReply(args);
         sendMethod(CHANNEL, Class::CHANNEL, ChannelMethod::CLOSE_OK, {});
         flushOutput();
