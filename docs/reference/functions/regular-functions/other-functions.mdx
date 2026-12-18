@@ -1020,9 +1020,8 @@ SELECT currentQueryID();
 
 Introduced in: v26.8.0
 
-Returns the HTTP request URL (path and query string) that invoked the query, as the client sent it.
+Returns the HTTP request URL (path and query string) that invoked the query.
 Returns an empty string if the query was not invoked through HTTP.
-Credentials passed in the URL, such as the `password` parameter, are returned as well.
 
 Useful, in combination with SQL-defined HTTP handlers (`CREATE HANDLER`), to extract parameters
 embedded in the request path.
@@ -5219,7 +5218,7 @@ SELECT pg_table_is_visible(0)
 └────────────────────────┘
 ```
 
-## planToString {#planToString}
+## planToASCII {#planToASCII}
 
 Introduced in: v26.12.0
 
@@ -5233,7 +5232,7 @@ An empty plan, such as the one of a `QueryStart` row, renders as an empty string
 **Syntax**
 
 ```sql
-planToString(query_plan)
+planToASCII(query_plan)
 ```
 
 **Arguments**
@@ -5252,7 +5251,7 @@ The query plan as a text tree. [`String`](/reference/data-types/string)
 SELECT count() FROM numbers(1000) WHERE number % 3 = 0 SETTINGS log_query_plans = 1 FORMAT Null;
 SYSTEM FLUSH LOGS query_log;
 
-SELECT planToString(query_plan)
+SELECT planToASCII(query_plan)
 FROM system.query_log
 WHERE type = 'QueryFinish' AND query_plan::String != '{}'
 ORDER BY event_time_microseconds DESC

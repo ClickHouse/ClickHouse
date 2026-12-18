@@ -3745,11 +3745,8 @@ class ClickHouseCluster:
     def wait_zookeeper_nodes_to_start(
         self,
         nodes: List[str],
-        timeout: float = 180,
+        timeout: float = 60,
     ) -> None:
-        # The timeout covers the leader election too: a Keeper node does not listen for clients before it,
-        # and after a restart of a part of the ensemble it can take many rounds, each one as long as
-        # the election timeout.
         start = time.time()
         err = Exception("")
         while time.time() - start < timeout:
@@ -4507,15 +4504,12 @@ class ClickHouseCluster:
                                         f"{indentation}{feature_flag}: {get_feature_flag_value(feature_flag)}\n"
                                     )
 
-                                indentation = 4 * " "
-                                ff_config.write(
-                                    f"{indentation}coordination_settings:\n"
-                                )
-                                indentation *= 2
-                                ff_config.write(
-                                    f"{indentation}changelog_prefill_next_file: 1\n"
-                                )
                                 if self.keeper_randomize_feature_flags:
+                                    indentation = 4 * " "
+                                    ff_config.write(
+                                        f"{indentation}coordination_settings:\n"
+                                    )
+                                    indentation *= 2
                                     ff_config.write(
                                         f"{indentation}nuraft_streaming_mode: {nuraft_streaming_mode}\n"
                                     )

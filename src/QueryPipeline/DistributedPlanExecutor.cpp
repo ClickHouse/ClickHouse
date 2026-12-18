@@ -52,6 +52,7 @@
 #include <IO/WriteBufferFromFileBase.h>
 #include <IO/ReadBufferFromString.h>
 #include <Server/DistributedQuery/StreamingExchangeLookup.h>
+#include <Server/DistributedQuery/StreamingExchangeProtocol.h>
 #include <Processors/Transforms/MergeRuntimeFiltersTransform.h>
 #include <Interpreters/Cluster.h>
 #include <Access/ContextAccess.h>
@@ -85,9 +86,11 @@ namespace ProfileEvents
 namespace DB
 {
 
+/// The comment at `MAX_TRANSPORTED_RUNTIME_FILTER_STATE_BYTES` explains why the two limits are equal.
+static_assert(MAX_TRANSPORTED_RUNTIME_FILTER_STATE_BYTES == StreamingExchangeProtocol::MAX_DATA_PACKET_BODY_BYTES);
+
 namespace Setting
 {
-    extern const SettingsNonZeroUInt64 distributed_plan_exchange_max_packet_bytes;
     extern const SettingsBool distributed_plan_execute_locally;
     extern const SettingsBool enable_join_runtime_filters_index_analysis;
     extern const SettingsUInt64 distributed_plan_workers_num;
@@ -595,9 +598,9 @@ public:
             .createSource(std::move(output_header), exchange_stream_id, output_is_serialized, advisory);
     }
 
-    std::shared_ptr<IProcessor> createSerializer(SharedHeader input_header, const String & exchange_id, bool advisory) override
+    std::shared_ptr<IProcessor> createSerializer(SharedHeader input_header, const String & exchange_id) override
     {
-        return lookupFor(exchange_id).createSerializer(std::move(input_header), exchange_id, advisory);
+        return lookupFor(exchange_id).createSerializer(std::move(input_header), exchange_id);
     }
 
     std::shared_ptr<IProcessor> createDeserializer(SharedHeader output_header, const String & exchange_id) override
@@ -768,7 +771,6 @@ ExchangeLookupPtr createExchangeLookup(
     auto streaming_exchanges = createStreamingExchangeLookup(
         query_id, ExchangeConnections::instance(), sources_with_ports, std::move(cancellation), /*auth_token=*/ String{},
         streamingExchangeCompressionCodec(context->getSettingsRef()),
-        streamingExchangeMaxPacketBytes(context->getSettingsRef()),
         context->getSettingsRef()[Setting::distributed_plan_exchange_max_held_state_packet_bytes]);
     return std::make_shared<AllKindsExchangeLookup>(exchanges_, persisted_exchanges, streaming_exchanges);
 #else
@@ -919,8 +921,7 @@ void doExecuteTask(const DistributedQueryTaskDescription & task_description, Obj
     auto logger = Poco::Logger::getShared("executeDistributedQuery");
 
     /// Disable the query condition cache: its per-worker state could make workers read inconsistent
-    /// data for the same fragment. Skippable marks are instead collected into the query condition cache
-    /// delta installed on the context by the task executor, and shipped back to the coordinator.
+    /// data for the same fragment.
     context->setSetting("use_query_condition_cache", false);
 
     Strings input_exchange_streams;
@@ -1152,12 +1153,6 @@ static SettingsChanges getTaskSettingsChanges(const ContextPtr & context)
 
     if (!user_capped_max_threads)
         std::erase_if(changes, [](const SettingChange & change) { return change.name == "max_threads"; });
-
-    /// The sender and the receiver of a packet must use the same limit, also when a worker's profile
-    /// has another default.
-    std::erase_if(changes, [](const SettingChange & change) { return change.name == "distributed_plan_exchange_max_packet_bytes"; });
-    changes.emplace_back("distributed_plan_exchange_max_packet_bytes",
-        context->getSettingsRef()[Setting::distributed_plan_exchange_max_packet_bytes].value);
 
     /// A newer worker resets the defaults changed after this release, so it runs the task with this server's defaults. A
     /// `compatibility` of the user that is empty or newer than this release resets nothing there, so this release replaces it.

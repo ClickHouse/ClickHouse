@@ -1,5 +1,4 @@
 #include <Common/CurrentMetrics.h>
-#include <Common/PackedStrings.h>
 
 
 // clang-format off
@@ -94,10 +93,8 @@
     M(ZooKeeperRequest, "Number of requests to ZooKeeper in fly.") \
     M(DelayedInserts, "Number of INSERT queries that are throttled due to high number of active data parts for partition in a MergeTree table.") \
     M(TransactionsRunning, "Number of running transactions started on this replica") \
-    M(TransactionLatestSnapshot, "Latest CSN loaded from the transaction log; the `start_csn` of a new transaction's TID") \
-    M(TransactionWatermark, "Global watermark; the snapshot a new transaction reads") \
     M(TransactionWatermarkLag, "Latest transaction snapshot minus the global watermark; new transactions read this many CSNs behind") \
-    M(TransactionLogEntries, "Number of commit entries of the transaction log (`/log`) loaded by this replica") \
+    M(TransactionLogEntries, "Number of entries in the transaction log (`/log`) at its last listing") \
     M(ContextLockWait, "Number of threads waiting for lock in Context. This is global lock.") \
     M(StorageBufferRows, "Number of rows in buffers of Buffer tables") \
     M(StorageBufferBytes, "Number of bytes in buffers of Buffer tables") \
@@ -694,41 +691,26 @@ namespace CurrentMetrics
     /// +1 to allow using END as a placeholder
     std::atomic<Value> values[END + 1] {};    /// Global variable, initialized by zeros.
 
-    #pragma clang diagnostic push
-    #pragma clang diagnostic ignored "-Woverlength-strings"
-
-    static constexpr char names_data[] =
-    #define M(NAME, DOCUMENTATION) #NAME "\0"
+    static const std::array<std::string_view, END> names =
+    {
+    #define M(NAME, DOCUMENTATION) #NAME,
         APPLY_FOR_METRICS(M)
     #undef M
-        "";
+    };
 
-    static constexpr PackedStrings<END> names{names_data, {
-    #define M(NAME, DOCUMENTATION) sizeof(#NAME),
-        APPLY_FOR_METRICS(M)
-    #undef M
-    }};
-
-    static constexpr char docs_data[] =
-    #define M(NAME, DOCUMENTATION) DOCUMENTATION "\0"
-        APPLY_FOR_METRICS(M)
-    #undef M
-        "";
-
-    static constexpr PackedStrings<END> docs{docs_data, {
-    #define M(NAME, DOCUMENTATION) sizeof(DOCUMENTATION),
-        APPLY_FOR_METRICS(M)
-    #undef M
-    }};
-
-    #pragma clang diagnostic pop
-
-    std::string_view getName(Metric event)
+    const std::string_view & getName(Metric event)
     {
         return names[event];
     }
 
-    std::string_view getDocumentation(Metric event)
+    static const std::array<std::string_view, END> docs =
+    {
+    #define M(NAME, DOCUMENTATION) DOCUMENTATION,
+        APPLY_FOR_METRICS(M)
+    #undef M
+    };
+
+    const std::string_view & getDocumentation(Metric event)
     {
         return docs[event];
     }

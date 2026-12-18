@@ -1115,8 +1115,6 @@ void registerTSVSchemaReader(FormatFactory & factory)
                         settings.tsv.try_detect_header);
                 return result;
             });
-            if (!with_names && !with_types)
-                factory.registerNumRowsDependOnColumnNamesChecker(format_name, [](const FormatSettings & settings) { return settings.tsv.try_detect_header; });
         };
 
         registerWithNamesAndTypes(is_raw ? "TabSeparatedRaw" : "TabSeparated", register_func);

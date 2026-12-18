@@ -108,10 +108,10 @@
 #include <Planner/PlannerQueryProcessingInfo.h>
 #include <Planner/PlannerSorting.h>
 #include <Planner/PlannerSteps.h>
+#include <Planner/PlannerStreaming.h>
 #include <Planner/PlannerUncorrelatedSubqueries.h>
 #include <Planner/PlannerWindowFunctions.h>
 #include <Planner/QueryAnalysisResult.h>
-#include <Planner/Streaming/PlannerStreamingQuery.h>
 #include <Planner/Utils.h>
 #include <base/types.h>
 #include <Common/VectorWithMemoryTracking.h>

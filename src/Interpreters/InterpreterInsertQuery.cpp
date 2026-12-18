@@ -30,7 +30,6 @@
 #include <Interpreters/QueryNormalizer.h>
 #include <Interpreters/TranslateQualifiedNamesVisitor.h>
 #include <Interpreters/processColumnTransformers.h>
-#include <Interpreters/readInOrderForInsertSelect.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/ClusterProxy/executeQuery.h>
@@ -93,7 +92,6 @@ namespace Setting
     extern const SettingsBool async_insert_select_as_async_insert;
     extern const SettingsBool distributed_foreground_insert;
     extern const SettingsBool insert_null_as_default;
-    extern const SettingsBool optimize_insert_select_in_order;
     extern const SettingsBool optimize_trivial_insert_select;
     extern const SettingsBool parallel_view_processing;
     extern const SettingsDeduplicateInsertSelectMode deduplicate_insert_select;
@@ -908,28 +906,7 @@ QueryPipeline InterpreterInsertQuery::buildInsertSelectPipeline(
         auto select_query_options = SelectQueryOptions(QueryProcessingStage::Complete, 1)
             .positionalArgumentsAlreadyResolved(positional_arguments_already_resolved);
         InterpreterSelectQueryAnalyzer interpreter_select_analyzer(query.select, select_context, select_query_options);
-
-        /// The rows of a single stream are written by a single thread in their order, so if they can be read in the order
-        /// of the table without sorting, its blocks are already sorted and form parts that do not overlap by the sorting key.
-        /// With several insert threads the streams are not merged: the merge takes one thread, while the streams are read,
-        /// sorted and written in parallel, which is faster even though the parts overlap.
-        /// Parallel replicas have to agree on the order of reading, which is decided before this point.
-        InterpreterSelectQueryAnalyzer::QueryPlanCallback read_in_order;
-        if (select_context->getSettingsRef()[Setting::optimize_insert_select_in_order]
-            && max_insert_threads == 1
-            && !no_destination
-            && !select_context->canUseTaskBasedParallelReplicas())
-        {
-            read_in_order = [&](QueryPlan & select_plan, const QueryPlanOptimizationSettings & optimization_settings)
-            {
-                auto metadata_snapshot = table->getInMemoryMetadataPtr(getContext(), false);
-                const auto insert_header = getSampleBlock(query, table, metadata_snapshot, getContext(), no_destination, allow_materialized);
-                if (tryReadInOrderForInsertSelect(select_plan, optimization_settings, insert_header, table, metadata_snapshot, select_context))
-                    LOG_DEBUG(logger, "The rows of INSERT ... SELECT are read in the order of the sorting key of the table");
-            };
-        }
-
-        auto select_pipeline = interpreter_select_analyzer.buildQueryPipeline(read_in_order);
+        auto select_pipeline = interpreter_select_analyzer.buildQueryPipeline();
         select_ignores_quota = interpreter_select_analyzer.ignoreQuota();
         return select_pipeline;
     }();
