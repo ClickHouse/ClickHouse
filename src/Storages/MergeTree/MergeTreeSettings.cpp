@@ -760,7 +760,6 @@ still be constrained by other settings).
 Coalesce adjacent singleton `UPDATE _row_exists = 0` commands while mutating a
 Wide part with Full storage. The persisted mutation commands and their
 versions are unchanged.
-Commands with per-command affected-row counting remain separate.
 Set to false to execute each command separately.
 )", 0, \
         {"26.10", true, true, "The change was backported to 26.8 and is recorded there."}, \
@@ -770,10 +769,11 @@ Unite compatible in-memory fixed-width `Set`s across contiguous windows of
 `UPDATE _row_exists = 0` commands with positive `IN` predicates while mutating
 a Wide part with per-file storage (without transactions or patch parts).
 Supports literal and subquery `Set`s, optional discrete constant equality guards,
-and per-command affected-row counting (skipping unchanged chunks and running
-original per-stage attribution on chunks with matches). Spilled `Set`s and
-copies exceeding finite `Set`, spill, temporary-column, or memory headroom limits
-fall back to original execution.
+and per-command affected-row counting. Unchanged blocks skip counting. When
+the inputs have supported fixed-width types and the filtered copy is small
+enough, the original commands count only newly deleted rows. Otherwise they
+count the whole block. Spilled `Set`s and copies exceeding finite `Set`, spill,
+temporary-column, or memory headroom limits fall back to original execution.
 )", EXPERIMENTAL, \
         {"27.1", false, false, "New setting"}) \
     DECLARE(UInt64, max_row_mask_typed_set_union_source_rows, 4096, R"(

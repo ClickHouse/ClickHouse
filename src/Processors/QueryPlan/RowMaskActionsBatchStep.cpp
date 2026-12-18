@@ -9,6 +9,7 @@
 #include <Common/typeid_cast.h>
 #include <Functions/IFunction.h>
 #include <IO/Operators.h>
+#include <Interpreters/Set.h>
 #include <Interpreters/SetSpillable.h>
 #include <Processors/ISimpleTransform.h>
 #include <Processors/QueryPlan/QueryPlanFormat.h>
@@ -23,6 +24,7 @@ namespace ProfileEvents
     extern const Event RowMaskReadySubquerySetUnionBatches;
     extern const Event RowMaskReadySubquerySetUnionSkippedBlocks;
     extern const Event RowMaskReadySubquerySetUnionFallbackBlocks;
+    extern const Event RowMaskReadySubquerySetUnionReplayRows;
 }
 
 namespace DB
@@ -65,28 +67,42 @@ bool sameExactHeader(const Block & lhs, const Block & rhs)
     return true;
 }
 
-bool constDiffersFromMask(const ColumnConst * const_col, const ColumnPtr & other, size_t num_rows)
+/// The union keeps the output columns alive while the original actions run on a filtered copy.
+/// Account for the mask and columns needed by later stages. Zero disables filtered replay.
+size_t getRetainedRowBytes(const Block & input, const Block & output)
 {
-    const auto full = other->convertToFullIfWrapped();
-    const auto & data = assert_cast<const ColumnUInt8 &>(*full).getData();
-    return const_col->getUInt(0) != 0 ? countBytesInFilter(data) != num_rows : countBytesInFilter(data) != 0;
+    size_t bytes = 0;
+    for (const auto & column : input)
+    {
+        if (!Set::isDiscreteFixedWidthKeyType(column.type))
+            return 0;
+        if (output.has(column.name))
+            bytes += column.type->getSizeOfValueInMemory();
+    }
+    return bytes;
 }
 
-bool hasMaskChanged(const ColumnPtr & old_col, const ColumnPtr & new_col, size_t num_rows)
+IColumn::Filter getNewlyDeletedRows(const ColumnPtr & old_mask, const ColumnPtr & new_mask, size_t num_rows)
 {
-    if (num_rows == 0)
-        return false;
-    const auto * old_const = typeid_cast<const ColumnConst *>(old_col.get());
-    const auto * new_const = typeid_cast<const ColumnConst *>(new_col.get());
-    if (old_const && new_const)
-        return (old_const->getUInt(0) != 0) != (new_const->getUInt(0) != 0);
-    if (old_const)
-        return constDiffersFromMask(old_const, new_col, num_rows);
-    if (new_const)
-        return constDiffersFromMask(new_const, old_col, num_rows);
-    const auto full_old = old_col->convertToFullIfWrapped();
-    const auto full_new = new_col->convertToFullIfWrapped();
-    return std::memcmp(assert_cast<const ColumnUInt8 &>(*full_old).getData().data(), assert_cast<const ColumnUInt8 &>(*full_new).getData().data(), num_rows) != 0;
+    const auto before = old_mask->convertToFullIfWrapped();
+    const auto after = new_mask->convertToFullIfWrapped();
+    const auto & old_data = assert_cast<const ColumnUInt8 &>(*before).getData();
+    const auto & new_data = assert_cast<const ColumnUInt8 &>(*after).getData();
+    if (old_data.size() != num_rows || new_data.size() != num_rows)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected row count in row-mask union");
+    if (std::memcmp(old_data.data(), new_data.data(), num_rows) == 0)
+        return {};
+
+    IColumn::Filter deleted(num_rows);
+    UInt8 invalid = 0;
+    for (size_t i = 0; i < num_rows; ++i)
+    {
+        deleted[i] = old_data[i] != new_data[i];
+        invalid |= deleted[i] && new_data[i] != 0;
+    }
+    if (invalid)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Row-mask union can only clear rows");
+    return deleted;
 }
 
 void addCommandIndexCounts(const ColumnPtr & column, size_t num_rows, VectorWithMemoryTracking<UInt64> & totals)
@@ -169,6 +185,7 @@ protected:
                     if (sameExactHeader(sample_header, output.getHeader()))
                     {
                         union_stage.emplace(std::move(prepared_union));
+                        retained_row_bytes = getRetainedRowBytes(input.getHeader(), output.getHeader());
                         ProfileEvents::increment(ProfileEvents::RowMaskReadySubquerySetUnionBatches);
                     }
                 }
@@ -178,6 +195,8 @@ protected:
 
         size_t num_rows = chunk.getNumRows();
         Columns columns = chunk.detachColumns();
+        Columns full_result;
+        const size_t original_rows = num_rows;
         if (union_stage)
         {
             if (counter_specs.empty() || num_rows == 0)
@@ -194,7 +213,11 @@ protected:
             size_t union_rows = num_rows;
             if (!runStage(*union_stage, union_columns, union_rows, chunk))
                 return;
-            if (!hasMaskChanged(columns[input_mask_position], union_columns[output_mask_position], union_rows))
+            if (union_rows != num_rows)
+                throw Exception(ErrorCodes::LOGICAL_ERROR, "Row-mask union changed the number of rows");
+
+            const auto deleted = getNewlyDeletedRows(columns[input_mask_position], union_columns[output_mask_position], num_rows);
+            if (deleted.empty())
             {
                 for (auto & totals : counter_totals)
                     totals[0] += union_rows;
@@ -202,7 +225,21 @@ protected:
                 chunk.setColumns(std::move(union_columns), union_rows);
                 return;
             }
+            /// Only a live-to-deleted transition can contribute to a command's affected rows.
+            /// Replay the original predicates in order so the first matching command gets the row.
+            const size_t replay_rows = countBytesInFilter(deleted);
+            /// Keep the extra column payload within the space saved in one command-index column.
+            if (retained_row_bytes && replay_rows <= (num_rows - replay_rows) * sizeof(UInt32) / retained_row_bytes)
+            {
+                for (auto & column : columns)
+                    column = column->filter(deleted, static_cast<ssize_t>(replay_rows));
+                for (auto & totals : counter_totals)
+                    totals[0] += num_rows - replay_rows;
+                num_rows = replay_rows;
+                full_result = std::move(union_columns);
+            }
             ProfileEvents::increment(ProfileEvents::RowMaskReadySubquerySetUnionFallbackBlocks);
+            ProfileEvents::increment(ProfileEvents::RowMaskReadySubquerySetUnionReplayRows, num_rows);
         }
 
         size_t counter_idx = 0;
@@ -216,7 +253,17 @@ protected:
                 ++counter_idx;
             }
         }
-        chunk.setColumns(std::move(columns), num_rows);
+        if (full_result.empty())
+        {
+            chunk.setColumns(std::move(columns), num_rows);
+            return;
+        }
+
+        /// The filtered columns are only for counting. Persist the full mask in physical row order.
+        const auto replay_mask = columns[output_mask_position]->convertToFullIfWrapped();
+        if (countBytesInFilter(assert_cast<const ColumnUInt8 &>(*replay_mask).getData()) != 0)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Row-mask union and original commands disagree on deleted rows");
+        chunk.setColumns(std::move(full_result), original_rows);
     }
 
 private:
@@ -229,6 +276,7 @@ private:
     ExpressionActionsSettings actions_settings;
     RowMaskActionsBatchStep::MakeUnionCallback make_union;
     bool checked_union = false;
+    size_t retained_row_bytes = 0;
 };
 
 }

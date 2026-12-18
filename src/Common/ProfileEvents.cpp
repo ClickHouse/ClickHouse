@@ -731,7 +731,8 @@
     M(MutationSomePartColumns, "Number of times when task to mutate some columns in part was created", ValueType::Number) \
     M(RowMaskReadySubquerySetUnionBatches, "Number of background row-mask mutation windows that united ready fixed-width Sets during part rewrite.", ValueType::Number) \
     M(RowMaskReadySubquerySetUnionSkippedBlocks, "Number of non-empty blocks where a united row-mask stage skipped per-stage execution.", ValueType::Number) \
-    M(RowMaskReadySubquerySetUnionFallbackBlocks, "Number of non-empty blocks where a united row-mask stage changed at least one row mask under affected-row counting and fell back to per-stage execution.", ValueType::Number) \
+    M(RowMaskReadySubquerySetUnionFallbackBlocks, "Number of blocks where a row-mask union replayed the original commands to count affected rows.", ValueType::Number) \
+    M(RowMaskReadySubquerySetUnionReplayRows, "Number of input rows replayed to count affected rows after a row-mask union, counted once per window.", ValueType::Number) \
     M(MutateTaskProjectionsCalculationMicroseconds, "Time spent calculating projections in mutations", ValueType::Microseconds) \
     \
     M(MergeTreeDataWriterRows, "Number of rows INSERTed to MergeTree tables.", ValueType::Number) \
