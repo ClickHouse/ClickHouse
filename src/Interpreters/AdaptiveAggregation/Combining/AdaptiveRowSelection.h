@@ -15,6 +15,7 @@
 namespace DB
 {
 
+class ColumnIndex;
 class IColumn;
 
 /// When every aggregate function selects one row of its group by the same ordering column, the misses of a
@@ -51,10 +52,12 @@ std::unique_ptr<const AdaptiveRowSelection> adaptiveRowSelectionOf(const Aggrega
 /// values get equal ranks, so the best of several rows is their first row of the largest rank. For example,
 /// the values 5, 9, 9 of `max` rank as 5, 9, 9, so the best row is the second; of `min`, as -6, -10, -10, so
 /// the best row is the first. The column may be `Sparse`, because an aggregate of one argument, such as
-/// `max(ts)`, keeps a sparse argument as it is.
+/// `max(ts)`, keeps a sparse argument as it is. For indexed arguments, `value_indexes` maps each row to its
+/// ordering value independently of how the group key is stored.
 /// The caller guarantees that `ranks` has `row_end` elements or more.
 void fillRowSelectionRanks(
-    const AdaptiveRowSelection & selection, const IColumn & column, size_t row_begin, size_t row_end, PaddedPODArray<Int64> & ranks);
+    const AdaptiveRowSelection & selection, const IColumn & column, const ColumnIndex * value_indexes,
+    size_t row_begin, size_t row_end, PaddedPODArray<Int64> & ranks);
 
 /// The ranks of a block's rows under a row selection, filled as far as a kernel asks for them: a block
 /// whose misses neither look the tails of their partitions up nor repeat the previous miss compares no
@@ -63,12 +66,14 @@ void fillRowSelectionRanks(
 class AdaptiveRowSelectionRanks
 {
 public:
-    /// Starts a block: the ranks are those of the rows from `row_begin_` to `row_end_` of `column_`, the
-    /// ordering argument of `selection_`. The caller guarantees that both outlive the block.
-    void startBlock(const AdaptiveRowSelection & selection_, const IColumn & column_, size_t row_begin_, size_t row_end_)
+    /// The selection, its ordering values and any indexes into them must outlive the block.
+    void startBlock(
+        const AdaptiveRowSelection & selection_, const IColumn & column_, const ColumnIndex * value_indexes_,
+        size_t row_begin_, size_t row_end_)
     {
         selection = &selection_;
         column = &column_;
+        value_indexes = value_indexes_;
         filled_end = row_begin_;
         row_end = row_end_;
         /// The ranks take their final place now, so that the pointer to them stays valid through the block.
@@ -80,7 +85,7 @@ public:
     {
         if (filled_end < end)
         {
-            fillRowSelectionRanks(*selection, *column, filled_end, end, ranks);
+            fillRowSelectionRanks(*selection, *column, value_indexes, filled_end, end, ranks);
             filled_end = end;
         }
     }
@@ -95,6 +100,7 @@ public:
 private:
     const AdaptiveRowSelection * selection = nullptr;
     const IColumn * column = nullptr;
+    const ColumnIndex * value_indexes = nullptr;
     size_t filled_end = 0;
     size_t row_end = 0;
     PaddedPODArray<Int64> ranks;

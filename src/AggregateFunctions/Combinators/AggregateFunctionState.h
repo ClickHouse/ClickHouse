@@ -131,6 +131,8 @@ public:
     }
     bool canOptimizeEqualKeysRanges() const override { return nested_func->canOptimizeEqualKeysRanges(); }
 
+    bool ignoresRepeatedValues() const override { return nested_func->ignoresRepeatedValues(); }
+
     void parallelizeMergePrepare(AggregateDataPtrs & places, ThreadPool & thread_pool, std::atomic<bool> & is_cancelled) const override
     {
         nested_func->parallelizeMergePrepare(places, thread_pool, is_cancelled);

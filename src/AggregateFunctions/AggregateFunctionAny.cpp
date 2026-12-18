@@ -166,6 +166,9 @@ public:
 
     [[nodiscard]] bool allocatesMemoryInArena() const override { return Data::allocatesMemoryInArena(); }
 
+    /// Once the state has a value, seeing that value again cannot change the result.
+    [[nodiscard]] bool ignoresRepeatedValues() const override { return true; }
+
     void insertResultInto(AggregateDataPtr __restrict place, IColumn & to, Arena *) const override
     {
         this->data(place).insertResultInto(to, this->result_type);

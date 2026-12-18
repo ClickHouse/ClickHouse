@@ -1119,8 +1119,7 @@ void Aggregator::executeStagedArguments(
         aggregate_columns[i].resize(aggregates_positions[i].size());
         for (size_t j = 0; j < aggregate_columns[i].size(); ++j)
             aggregate_columns[i][j] = arguments[aggregates_positions[i][j]].get();
-        buildAggregateFunctionInstruction(
-            i, /*has_sparse_arguments=*/false, aggregate_columns, instructions, nested_columns_holder);
+        bindAggregateFunction(i, aggregate_columns[i], instructions[i], nested_columns_holder);
     }
     instructions[params.aggregates_size].that = nullptr;
 

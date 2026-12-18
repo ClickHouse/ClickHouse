@@ -5,6 +5,7 @@
 
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <Columns/ColumnDecimal.h>
+#include <Columns/ColumnIndex.h>
 #include <Columns/ColumnSparse.h>
 #include <Columns/ColumnsNumber.h>
 #include <Common/PODArray.h>
@@ -133,7 +134,8 @@ std::unique_ptr<const AdaptiveRowSelection> adaptiveRowSelectionOf(const Aggrega
 }
 
 void fillRowSelectionRanks(
-    const AdaptiveRowSelection & selection, const IColumn & column, size_t row_begin, size_t row_end, PaddedPODArray<Int64> & ranks)
+    const AdaptiveRowSelection & selection, const IColumn & column, const ColumnIndex * value_indexes,
+    size_t row_begin, size_t row_end, PaddedPODArray<Int64> & ranks)
 {
     chassert(ranks.size() >= row_end);
     /// The complement, `x ^ -1`, reverses the order of the images exactly, so the best row has the largest
@@ -144,6 +146,7 @@ void fillRowSelectionRanks(
         using OrderingColumn = ColumnVectorOrDecimal<T>;
         if (const auto * sparse = typeid_cast<const ColumnSparse *>(&column))
         {
+            chassert(!value_indexes);
             /// The values of a sparse column start with the default, which `getValueIndex` gives the rows
             /// without a value.
             const auto & values = assert_cast<const OrderingColumn &>(sparse->getValuesColumn()).getData();
@@ -153,6 +156,15 @@ void fillRowSelectionRanks(
             return;
         }
         const auto & data = assert_cast<const OrderingColumn &>(column).getData();
+        if (value_indexes)
+        {
+            value_indexes->visitIndexes([&](const auto & indexes)
+            {
+                for (size_t i = row_begin; i < row_end; ++i)
+                    ranks[i] = orderedImage(data[indexes[i]]) ^ complement;
+            });
+            return;
+        }
         for (size_t i = row_begin; i < row_end; ++i)
             ranks[i] = orderedImage(data[i]) ^ complement;
     });

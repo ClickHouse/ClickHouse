@@ -11,6 +11,7 @@
 #include <Common/formatReadable.h>
 #include <Common/MemoryTracker.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/PreparedAggregateInputs.h>
 #include <Interpreters/sortBlock.h>
 
 namespace DB
@@ -111,6 +112,9 @@ static Int64 getCurrentMemoryUsage()
 
 void AggregatingInOrderTransform::consume(Chunk chunk)
 {
+    /// The keys and the arguments are read in their full form. The conversion runs here, in `work`, because `prepare`
+    /// must not do work that grows with the data.
+    removeSpecialColumnRepresentations(chunk);
     const Columns & columns = chunk.getColumns();
     Int64 initial_memory_usage = getCurrentMemoryUsage();
 
@@ -127,15 +131,15 @@ void AggregatingInOrderTransform::consume(Chunk chunk)
     src_rows += rows;
     src_bytes += chunk.bytes();
 
+    Aggregator::PreparedAggregateInputs prepared(params->aggregator, columns, key_columns_raw);
     Columns materialized_columns;
     Columns key_columns(params->params.keys_size);
     for (size_t i = 0; i < params->params.keys_size; ++i)
     {
         const auto pos = inputs.front().getHeader().getPositionByName(params->params.keys[i]);
-        materialized_columns.push_back(chunk.getColumns().at(pos)->convertToFullColumnIfConst());
-        key_columns[i] = materialized_columns.back();
+        key_columns[i] = columns.at(pos)->convertToFullColumnIfConst();
         if (group_by_key)
-            key_columns_raw[i] = materialized_columns.back().get();
+            key_columns_raw[i] = key_columns[i].get();
     }
 
     /// Hash tables compare floating point keys bitwise, but `-0.` is equal to `0.`.
@@ -143,13 +147,8 @@ void AggregatingInOrderTransform::consume(Chunk chunk)
     if (group_by_key)
         replaceNegativeZeros(key_columns_raw, materialized_columns);
 
-    Aggregator::NestedColumnsHolder nested_columns_holder;
-    Aggregator::AggregateFunctionInstructions aggregate_function_instructions;
     if (!params->params.only_merge)
-    {
-        params->aggregator.prepareAggregateInstructions(
-            columns, aggregate_columns, materialized_columns, aggregate_function_instructions, nested_columns_holder);
-    }
+        prepared.prepareArguments(aggregate_columns);
 
     size_t key_end = 0;
     size_t key_begin = 0;
@@ -255,9 +254,9 @@ void AggregatingInOrderTransform::consume(Chunk chunk)
             else
             {
                 if (group_by_key)
-                    params->aggregator.executeOnBlockSmall(variants, key_begin, key_end, key_columns_raw, aggregate_function_instructions.data());
+                    params->aggregator.executeOnBlockSmall(variants, key_begin, key_end, prepared);
                 else
-                    params->aggregator.executeOnIntervalWithoutKey(variants, key_begin, key_end, aggregate_function_instructions.data());
+                    params->aggregator.executeOnIntervalWithoutKey(variants, key_begin, key_end, prepared.instructions());
             }
         }
 
@@ -414,7 +413,6 @@ IProcessor::Status AggregatingInOrderTransform::prepare()
 
     chassert(!is_consume_finished);
     current_chunk = input.pull(true /* set_not_needed */);
-    removeSpecialColumnRepresentations(current_chunk);
     return Status::Ready;
 }
 
