@@ -64,7 +64,6 @@ namespace DB
 
 namespace ErrorCodes
 {
-    extern const int ACCESS_DENIED;
     extern const int BAD_ARGUMENTS;
     extern const int LOGICAL_ERROR;
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
@@ -237,9 +236,7 @@ void checkTagsTargetAccess(
     if (time_series_storage.isInnerTable(ViewTarget::Tags))
         return;
     context->checkAccess(access_type, tags_target->getStorageID());
-    if (const auto * alias = tags_target->as<StorageAlias>(); alias && !alias->isTargetTableGranted(context, access_type, {}))
-        throw Exception(ErrorCodes::ACCESS_DENIED, "Not enough privileges to access the table that {} points to",
-                        tags_target->getStorageID().getNameForLogs());
+    StorageAlias::checkTargetGrantedIfAlias(tags_target, context, access_type, tags_target->getStorageID());
 }
 
 /// Returns the step in seconds of the buckets of the "tags" table,

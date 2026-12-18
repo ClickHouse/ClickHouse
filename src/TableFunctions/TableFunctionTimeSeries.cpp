@@ -7,6 +7,7 @@
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
+#include <Storages/StorageAlias.h>
 #include <Storages/StorageTimeSeries.h>
 #include <Storages/TimeSeries/resolvePrometheusQueryTarget.h>
 #include <Storages/checkAndGetLiteralArgument.h>
@@ -102,7 +103,7 @@ StoragePtr TableFunctionTimeSeriesTarget<target_kind>::getTargetTableWithAccess(
     if (!time_series_storage->isInnerTable(target_kind))
     {
         context->checkAccess(access_type, target_table->getStorageID());
-        checkSourceStorageAccess(context, target_table, target_table->getStorageID(), access_type);
+        StorageAlias::checkTargetGrantedIfAlias(target_table, context, access_type, target_table->getStorageID());
     }
     return target_table;
 }
