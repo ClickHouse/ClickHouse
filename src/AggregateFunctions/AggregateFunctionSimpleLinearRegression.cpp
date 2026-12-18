@@ -9,6 +9,7 @@
 #include <DataTypes/DataTypeTuple.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
+#include <base/arithmeticOverflow.h>
 #include <limits>
 
 
@@ -19,6 +20,7 @@ struct Settings;
 
 namespace ErrorCodes
 {
+    extern const int ARGUMENT_OUT_OF_BOUND;
     extern const int ILLEGAL_TYPE_OF_ARGUMENT;
 }
 
@@ -44,7 +46,15 @@ struct AggregateFunctionSimpleLinearRegressionData final
 
     void merge(const AggregateFunctionSimpleLinearRegressionData & other)
     {
-        count += other.count;
+        size_t merged_count = 0;
+        if (common::addOverflow(count, other.count, merged_count))
+            throw Exception(
+                ErrorCodes::ARGUMENT_OUT_OF_BOUND,
+                "Cannot merge states of aggregate function simpleLinearRegression: the number of rows ({} + {}) does not fit into UInt64",
+                count,
+                other.count);
+
+        count = merged_count;
         sum_x += other.sum_x;
         sum_y += other.sum_y;
         sum_xx += other.sum_xx;
