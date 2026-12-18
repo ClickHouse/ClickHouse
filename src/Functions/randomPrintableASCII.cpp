@@ -5,6 +5,7 @@
 #include <DataTypes/DataTypeString.h>
 #include <pcg_random.hpp>
 #include <Common/randomSeed.h>
+#include <base/simd.h>
 
 #include <cstring>
 
@@ -60,20 +61,15 @@ public:
 
         pcg64_fast rng(randomSeed());
 
-        using Words = UInt16 __attribute__((vector_size(16)));
-        using Wide = UInt32 __attribute__((vector_size(32)));
-        using Bytes = UInt8 __attribute__((vector_size(8)));
-
         auto generate = [](UInt8 * out, UInt64 rand0, UInt64 rand1)
         {
             const UInt64 rand[2] = {rand0, rand1};
-            Words words;
-            memcpy(&words, rand, sizeof(words));
+            UInt16x8 words;
+            SIMD::load(words, rand);
             /// Printable characters are from range [32; 126].
             /// https://lemire.me/blog/2016/06/27/a-fast-alternative-to-the-modulo-reduction/
-            const Words scaled = __builtin_convertvector((__builtin_convertvector(words, Wide) * 95u) >> 16, Words) + 32;
-            const Bytes bytes = __builtin_convertvector(scaled, Bytes);
-            memcpy(out, &bytes, sizeof(bytes));
+            const UInt16x8 scaled = __builtin_convertvector((__builtin_convertvector(words, UInt32x8) * 95u) >> 16, UInt16x8) + 32;
+            SIMD::store(out, __builtin_convertvector(scaled, UInt8x8));
         };
 
         const IColumn & length_column = *arguments[0].column;
