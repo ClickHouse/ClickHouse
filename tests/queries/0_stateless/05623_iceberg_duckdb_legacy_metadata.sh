@@ -66,7 +66,8 @@ done
 # Only some fields of a partition spec have a field id, so the missing ones can't be assigned by position.
 # The v1 manifest has no `partition-spec-id`, and its own `partition-spec` (bucket[4]) does not match the
 # partition spec of the table (identity).
-# Bug https://github.com/ClickHouse/ClickHouse/issues/139686: both are read instead of being refused.
+# Bug https://github.com/ClickHouse/ClickHouse/issues/139686: both are read instead of being refused
+# (the fix is https://github.com/ClickHouse/ClickHouse/pull/140220).
 for f in some-partition-field-ids no-matching-partition-spec
 do
     echo "legacy_v1 $f $(rejected "SELECT * FROM icebergLocal('$LEGACY', SETTINGS iceberg_metadata_file_path = 'metadata/$f.metadata.json')")"

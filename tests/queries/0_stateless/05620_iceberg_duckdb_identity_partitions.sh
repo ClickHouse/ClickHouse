@@ -76,7 +76,7 @@ SELECT count() FROM icebergLocal('data/persistent/partition_values_missing_from_
 "
 
 # The identity source is a field of a struct, and the struct in the data files does not have it.
-# Bug nested-identity-source: the field is read as NULL instead of the partition value.
+# Bug nested-identity-source (https://github.com/ClickHouse/ClickHouse/pull/117122): the field is read as NULL instead of the partition value.
 $CLICKHOUSE_LOCAL -q "
 SELECT 'partition_values_missing_from_files/nested_source';
 SELECT id, address FROM icebergLocal('data/persistent/partition_values_missing_from_files/warehouse/default/nested_source') ORDER BY id;
@@ -87,7 +87,9 @@ SELECT count() FROM icebergLocal('data/persistent/partition_values_missing_from_
 # and `initial-default` values for fields that are not partition sources.
 # Bugs metadata-file-names (`final.metadata.json`), nested-identity-source and initial-default.
 # The data file of the row 10 has no field ids and is read with `schema.name-mapping.default` (`legacy_id` for `id`).
-# Bug https://github.com/ClickHouse/ClickHouse/issues/130019: the name mapping is ignored, the row is read with all columns NULL.
+# The name mapping is applied since https://github.com/ClickHouse/ClickHouse/issues/130019 was fixed.
+# Bug nested-identity-source (https://github.com/ClickHouse/ClickHouse/pull/117122): `address.country` is read as NULL.
+# Bug initial-default: the rows 7 and 8 read NULL instead of the `initial-default` values.
 # A NULL struct is read as a tuple of NULLs in ClickHouse.
 MIXED="icebergLocal('data/persistent/partition_values_missing_edge_cases/default/mixed', SETTINGS iceberg_metadata_file_path = 'metadata/final.metadata.json')"
 $CLICKHOUSE_LOCAL -q "
