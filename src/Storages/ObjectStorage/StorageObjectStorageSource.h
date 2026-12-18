@@ -3,6 +3,7 @@
 #include <future>
 #include <mutex>
 #include <optional>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/re2.h>
 #include <Common/threadPoolCallbackRunner.h>
 #include <Interpreters/Context_fwd.h>
@@ -71,6 +72,9 @@ public:
         iterator->setEmitProfileEvents(value);
     }
 
+    /// No `requestScanTotals`: this iterator is put over one that was already asked (or not).
+    [[nodiscard]] std::optional<ObjectIteratorScanTotals> takeScanTotals() override { return iterator->takeScanTotals(); }
+
     /// With more objects, the key is not made, so as not to keep all of them in memory.
     static constexpr size_t MAX_OBJECTS = 100000;
 
@@ -113,8 +117,12 @@ public:
         FormatParserSharedResourcesPtr parser_shared_resources_,
         FormatFilterInfoPtr format_filter_info_,
         bool need_only_count_,
+        bool count_in_one_chunk_ = false,
         LazyObjectStorageFileRegistryPtr lazy_row_index_registry_ = nullptr,
-        ObjectStorageTopKQueryConditionCacheKeyPtr top_k_query_condition_cache_key_ = nullptr);
+        ObjectStorageTopKQueryConditionCacheKeyPtr top_k_query_condition_cache_key_ = nullptr,
+        /// When set, the reader pool is shared with the other sources of this read instead of
+        /// private to this one. A shared pool must outlive every source using it.
+        std::shared_ptr<ThreadPool> shared_create_reader_pool_ = nullptr);
 
     ~StorageObjectStorageSource() override;
 
@@ -139,7 +147,8 @@ public:
         std::function<void(FileProgress)> file_progress_callback = {},
         bool ignore_archive_globs = false,
         bool skip_object_metadata = false,
-        bool with_tags = false);
+        bool with_tags = false,
+        const std::optional<FormatSettings> & format_settings = std::nullopt);
 
     /// For a data lake configuration, returns the metadata with `datalake_table_state` set: the given
     /// one if it already has the state, otherwise a copy with the current snapshot of the table.
@@ -171,6 +180,7 @@ protected:
     const std::optional<FormatSettings> format_settings;
     const UInt64 max_block_size;
     const bool need_only_count;
+    const bool count_in_one_chunk;
     FormatParserSharedResourcesPtr parser_shared_resources;
     FormatFilterInfoPtr format_filter_info;
     /// The `table_id` of the query condition cache entries (see `QueryConditionCache::getTableIdForFileEntries`).
@@ -184,14 +194,16 @@ protected:
     {
         String cache_file_key;
         size_t total_row_groups = 0;
-        std::vector<size_t> matched_row_groups;
+        RowGroupIndices matched_row_groups;
         /// The best value of the sort column in each matched row group, see `IInputFormat::getTopKBestValuesOfBuckets`.
-        std::vector<std::pair<size_t, Field>> best_values;
+        VectorWithMemoryTracking<std::pair<size_t, Field>> best_values;
     };
     std::vector<PendingTopKQueryConditionCacheEntry> pending_top_k_query_condition_cache_entries;
 
     ReadFromFormatInfo read_from_format_info;
     const std::shared_ptr<ThreadPool> create_reader_pool;
+    /// A shared pool is owned elsewhere, so this source must not wait on it in its destructor.
+    const bool owns_create_reader_pool;
 
     std::shared_ptr<IObjectIterator> file_iterator;
     SchemaCache & schema_cache;
@@ -209,16 +221,18 @@ protected:
             std::shared_ptr<ISource> source_,
             std::unique_ptr<QueryPipeline> pipeline_,
             std::unique_ptr<PullingPipelineExecutor> reader_);
+        /// Reads `input_format` directly, without a pipeline.
+        ReaderHolder(ObjectInfoPtr object_info_, InputFormatPtr input_format_, NamesAndTypesList columns_to_extract_);
 
         ReaderHolder() = default;
         ReaderHolder(ReaderHolder && other) noexcept { *this = std::move(other); }
         ReaderHolder & operator=(ReaderHolder && other) noexcept;
 
-        explicit operator bool() const { return reader != nullptr; }
-        PullingPipelineExecutor * operator->() { return reader.get(); }
-        const PullingPipelineExecutor * operator->() const { return reader.get(); }
+        explicit operator bool() const { return reader != nullptr || source != nullptr; }
+        bool pull(Chunk & chunk);
+        void cancel();
 
-        ObjectInfoPtr getObjectInfo() const { return object_info; }
+        [[nodiscard]] ObjectInfoPtr getObjectInfo() const { return object_info; }
 
         /// Whether the file is read as a whole (not as a bucket the iterator split it into), so it may
         /// consult and populate `top_k_query_condition_cache_key`.
@@ -226,8 +240,8 @@ protected:
         /// Whether the entries under `top_k_query_condition_cache_key` made the file skip row groups that
         /// the entries of the predicate alone did not.
         bool skipped_row_groups_by_top_k_entry = false;
-        const IInputFormat * getInputFormat() const { return dynamic_cast<const IInputFormat *>(source.get()); }
-        ReadBuffer * readBuffer() const { return read_buf.get(); }
+        [[nodiscard]] const IInputFormat * getInputFormat() const { return dynamic_cast<const IInputFormat *>(source.get()); }
+        [[nodiscard]] ReadBuffer * readBuffer() const { return read_buf.get(); }
 
     private:
         ObjectInfoPtr object_info;
@@ -235,6 +249,7 @@ protected:
         std::shared_ptr<ISource> source;
         std::unique_ptr<QueryPipeline> pipeline;
         std::unique_ptr<PullingPipelineExecutor> reader;
+        NamesAndTypesList columns_to_extract;
     };
 
     ReaderHolder reader;
@@ -265,6 +280,7 @@ protected:
         FormatParserSharedResourcesPtr parser_shared_resources,
         FormatFilterInfoPtr format_filter_info,
         bool need_only_count,
+        bool count_in_one_chunk = false,
         ObjectStorageTopKQueryConditionCacheKeyPtr top_k_query_condition_cache_key = nullptr,
         bool prefetch_input_format = false);
 
@@ -279,6 +295,13 @@ protected:
     /// Add the number of rows of the object recorded in the table metadata (e.g. `record_count` of an
     /// Iceberg data file) to the total number of rows to read, so that the progress of the query is known.
     void addTotalRowsApproxFromMetadata(const ObjectInfo & object_info);
+    /// Add the totals of the whole scan to the totals of the query when `file_iterator` gets to know them
+    /// (see `IObjectIterator::requestScanTotals`). The sources of a read share the iterator, and only one of
+    /// them gets the totals.
+    void addScanTotalsFromIterator();
+    /// Count the size of an object the source is done with (read to the end, or skipped without reading)
+    /// in `ObjectStorageFinishedObjectsBytes`, the counterpart of the total number of bytes to read.
+    static void addFinishedObjectBytes(const ObjectInfo & object_info);
     void lazyInitialize();
 };
 
@@ -326,9 +349,12 @@ public:
         ContextPtr context_,
         ObjectInfos * read_keys_,
         size_t list_object_keys_size,
+        size_t list_object_parallelism,
         bool throw_on_zero_files_match_,
+        bool skip_hidden_files_,
         bool with_tags,
-        std::function<void(FileProgress)> file_progress_callback_ = {});
+        std::function<void(FileProgress)> file_progress_callback_ = {},
+        const std::optional<FormatSettings> & format_settings_ = std::nullopt);
 
     ~GlobIterator() override = default;
 
@@ -345,7 +371,15 @@ private:
     const StorageObjectStorageConfigurationPtr configuration;
     const NamesAndTypesList virtual_columns;
     const NamesAndTypesList hive_columns;
+    const std::optional<FormatSettings> format_settings;
     const bool throw_on_zero_files_match;
+    /// Skip objects with a path segment starting with '_' or '.' (and not containing '=') below
+    /// the non-glob prefix, the way every other reader of Hive-layout data does (Hive, Spark, Trino):
+    /// such segments hold in-progress staging output and marker objects, not table data. Enabled by
+    /// the per-engine skip_hidden_files settings and unconditionally for hive partition strategy.
+    const bool skip_hidden_files;
+    /// Size of the literal (glob-free) prefix of the glob path: only segments starting past it are checked.
+    size_t hidden_check_prefix_size = 0;
     const LoggerPtr log;
 
     size_t index = 0;
@@ -370,6 +404,7 @@ private:
 
     size_t total_listed = 0;
     size_t total_glob_filtered = 0;
+    size_t total_hidden_filtered = 0;
     size_t total_predicate_filtered = 0;
 };
 
@@ -389,7 +424,8 @@ public:
         NamesAndTypesList hive_columns_ = {},
         String object_namespace_ = {},
         ContextPtr context_ = {},
-        String archive_member_path_ = {});
+        String archive_member_path_ = {},
+        std::optional<FormatSettings> format_settings_ = std::nullopt);
 
     ~KeysIterator() override = default;
 
@@ -412,6 +448,7 @@ private:
     /// already runs and the set is ready, before the object metadata is fetched.
     const ExpressionActionsPtr deferred_filter_actions;
     const NamesAndTypesList hive_columns;
+    const std::optional<FormatSettings> format_settings;
     const String object_namespace;
     const ContextPtr context;
     /// A known archive member is part of the user-visible `_path` / `_file` value, although the
@@ -460,28 +497,28 @@ public:
             IArchiveReader::FileInfo && file_info_,
             std::optional<size_t> archive_entry_index_);
 
-        std::unique_ptr<ReadBufferFromFileBase> readFile() const;
+        [[nodiscard]] std::unique_ptr<ReadBufferFromFileBase> readFile() const;
 
-        std::string getFileName() const override
+        [[nodiscard]] std::string getFileName() const override
         {
             return path_in_archive;
         }
 
-        std::string getPath() const override
+        [[nodiscard]] std::string getPath() const override
         {
             return archive_object->getPath() + "::" + path_in_archive;
         }
 
-        std::string getPathToArchive() const override
+        [[nodiscard]] std::string getPathToArchive() const override
         {
             return archive_object->getPath();
         }
 
-        bool isArchive() const override { return true; }
+        [[nodiscard]] bool isArchive() const override { return true; }
 
-        size_t fileSizeInArchive() const override { return file_info.uncompressed_size; }
+        [[nodiscard]] size_t fileSizeInArchive() const override { return file_info.uncompressed_size; }
 
-        std::shared_ptr<ObjectInfo> clone() const override { return std::make_shared<ObjectInfoInArchive>(*this); }
+        [[nodiscard]] std::shared_ptr<ObjectInfo> clone() const override { return std::make_shared<ObjectInfoInArchive>(*this); }
 
         const ObjectInfoPtr archive_object;
         const std::string path_in_archive;

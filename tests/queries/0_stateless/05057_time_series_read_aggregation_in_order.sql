@@ -20,9 +20,9 @@ CREATE TABLE ts_read_in_order ENGINE = TimeSeries SETTINGS recent_samples_ttl_se
 -- Insert each series in several batches so the samples table has multiple parts. A plain hash
 -- aggregation over `GROUP BY id, bucket` would then interleave each series' rows across parts and buffer
 -- them all; an in-order aggregation streams one series at a time in (id, bucket) order.
-INSERT INTO ts_read_in_order (metric_name, tags, samples) VALUES ('m', map('n', 'a'), [(toDateTime64('2024-01-01 00:00:00', 3), 1.)]), ('m', map('n', 'b'), [(toDateTime64('2024-01-01 00:00:00', 3), 10.)]);
-INSERT INTO ts_read_in_order (metric_name, tags, samples) VALUES ('m', map('n', 'a'), [(toDateTime64('2024-01-01 00:00:15', 3), 2.)]), ('m', map('n', 'b'), [(toDateTime64('2024-01-01 00:00:15', 3), 20.)]);
-INSERT INTO ts_read_in_order (metric_name, tags, samples) VALUES ('m', map('n', 'a'), [(toDateTime64('2024-01-01 00:00:30', 3), 3.)]), ('m', map('n', 'b'), [(toDateTime64('2024-01-01 00:00:30', 3), 30.)]);
+INSERT INTO ts_read_in_order (metric_name, tags, samples) VALUES ('m', map('n', 'a'), [(toDateTime64('2024-01-01 00:00:15', 3), 1.)]), ('m', map('n', 'b'), [(toDateTime64('2024-01-01 00:00:15', 3), 10.)]);
+INSERT INTO ts_read_in_order (metric_name, tags, samples) VALUES ('m', map('n', 'a'), [(toDateTime64('2024-01-01 00:00:30', 3), 2.)]), ('m', map('n', 'b'), [(toDateTime64('2024-01-01 00:00:30', 3), 20.)]);
+INSERT INTO ts_read_in_order (metric_name, tags, samples) VALUES ('m', map('n', 'a'), [(toDateTime64('2024-01-01 00:00:45', 3), 3.)]), ('m', map('n', 'b'), [(toDateTime64('2024-01-01 00:00:45', 3), 30.)]);
 
 SELECT '-- the samples GROUP BY id, bucket is read in order even though the caller did not set optimize_aggregation_in_order';
 SELECT countSubstrings(pipeline, 'AggregatingInOrderTransform') > 0 AS reads_samples_in_order
