@@ -47,6 +47,12 @@ public:
     /// Returns `std::nullopt` when the input is not converted.
     [[nodiscard]] std::optional<size_t> getConvertedSourceOffset() const;
 
+    /// The same for a reader on top of this buffer (such as `PeekableReadBuffer`) that has its own cursor:
+    /// its position is `rewind` bytes of converted data before the position `consumed` of the current working buffer.
+    /// When the rewind reaches beyond the current working buffer, the rest of it is scaled by the ratio of the
+    /// current working buffer.
+    [[nodiscard]] std::optional<size_t> getConvertedSourceOffset(size_t consumed, size_t rewind) const;
+
     bool poll(size_t timeout_microseconds) override;
 
 private:

@@ -720,6 +720,11 @@ bool UTFConvertingReadBuffer::nextImpl()
 
 std::optional<size_t> UTFConvertingReadBuffer::getConvertedSourceOffset() const
 {
+    return getConvertedSourceOffset(offset(), 0);
+}
+
+std::optional<size_t> UTFConvertingReadBuffer::getConvertedSourceOffset(size_t consumed, size_t rewind) const
+{
     if (!bom_detected || encoding == Encoding::UTF8)
     {
         return std::nullopt;
@@ -731,9 +736,16 @@ std::optional<size_t> UTFConvertingReadBuffer::getConvertedSourceOffset() const
         return converted_source_end;
     }
 
-    /// The product fits into 64 bits: both factors are bounded by the sizes of the buffers.
-    const size_t consumed = std::min(offset(), buffer_size);
-    return converted_source_begin + (converted_source_end - converted_source_begin) * consumed / buffer_size;
+    /// The products fit into 64 bits: all factors are bounded by the sizes of the buffers.
+    const size_t source_size = converted_source_end - converted_source_begin;
+    consumed = std::min(consumed, buffer_size);
+    if (consumed >= rewind)
+    {
+        return converted_source_begin + source_size * (consumed - rewind) / buffer_size;
+    }
+
+    const size_t source_rewind = source_size * (rewind - consumed) / buffer_size;
+    return converted_source_begin >= source_rewind ? converted_source_begin - source_rewind : 0;
 }
 
 bool UTFConvertingReadBuffer::isPassthroughUTF8() const

@@ -138,6 +138,21 @@ std::pair<size_t, bool> getDataOffsetAndRawnessMaybeCompressed(const ReadBuffer 
     if (const auto * peekable = dynamic_cast<const PeekableReadBuffer *>(&in))
     {
         const auto & sub_buf = peekable->getSubBuffer();
+        if (const auto * utf_converting = dynamic_cast<const UTFConvertingReadBuffer *>(&sub_buf))
+        {
+            /// The cursor of the converting buffer is not advanced by reads from the peekable buffer,
+            /// so interpolate at the position of the peekable buffer instead.
+            /// When reading from the sub-buffer, both buffers share the same working buffer.
+            /// When reading from own memory, the unread data was copied from the sub-buffer before its position.
+            const auto converted_offset = peekable->isReadingFromOwnMemory()
+                ? utf_converting->getConvertedSourceOffset(utf_converting->offset(), peekable->available())
+                : utf_converting->getConvertedSourceOffset(peekable->offset(), 0);
+            if (converted_offset)
+            {
+                return {*converted_offset, false};
+            }
+        }
+
         auto [offset, is_raw] = getDataOffsetAndRawnessMaybeCompressed(sub_buf);
         if (!is_raw)
         {
