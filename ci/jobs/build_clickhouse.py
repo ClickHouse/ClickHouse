@@ -46,7 +46,7 @@ BUILD_TYPE_TO_CMAKE = {
     BuildTypes.ARM_TIDY: f"     cmake --debug-trycompile -DCMAKE_VERBOSE_MAKEFILE=1 -LA -DCMAKE_BUILD_TYPE=Debug -DENABLE_THINLTO=0 -DSANITIZE=          -DENABLE_CHECK_HEAVY_BUILDS=1 -DBUILD_STRIPPED_BINARY=1 -DENABLE_CLICKHOUSE_SELF_EXTRACTING=1 -DCMAKE_C_COMPILER={ToolSet.COMPILER_C} -DCMAKE_CXX_COMPILER={ToolSet.COMPILER_CPP} -DCOMPILER_CACHE={ToolSet.COMPILER_CACHE_LEGACY} -DCMAKE_TOOLCHAIN_FILE={repo_path_normalized}/cmake/linux/toolchain-aarch64.cmake -DENABLE_BUILD_PROFILING=0 -DENABLE_TESTS=1 -DENABLE_LEXER_TEST=1 -DENABLE_UTILS=1 -DCMAKE_FIND_PACKAGE_NO_PACKAGE_REGISTRY=ON -DENABLE_CLANG_TIDY=1 -DENABLE_EXAMPLES=1 -DENABLE_BUZZHOUSE=1",
     BuildTypes.AMD_DARWIN: f"   cmake --debug-trycompile -DCMAKE_VERBOSE_MAKEFILE=1 -LA -DCMAKE_BUILD_TYPE=None  -DENABLE_THINLTO=0 -DSANITIZE=          -DENABLE_CHECK_HEAVY_BUILDS=1 -DBUILD_STRIPPED_BINARY=1 -DENABLE_CLICKHOUSE_SELF_EXTRACTING=1 -DCMAKE_C_COMPILER={ToolSet.COMPILER_C} -DCMAKE_CXX_COMPILER={ToolSet.COMPILER_CPP} -DCOMPILER_CACHE={ToolSet.COMPILER_CACHE_LEGACY} -DCMAKE_TOOLCHAIN_FILE={repo_path_normalized}/cmake/darwin/toolchain-x86_64.cmake -DENABLE_BUILD_PROFILING=0 -DENABLE_TESTS=0 -DENABLE_LEXER_TEST=0 -DENABLE_UTILS=0 -DCMAKE_FIND_PACKAGE_NO_PACKAGE_REGISTRY=ON -DCMAKE_AR:FILEPATH=/cctools/bin/x86_64-apple-darwin-ar -DCMAKE_INSTALL_NAME_TOOL=/cctools/bin/x86_64-apple-darwin-install_name_tool -DCMAKE_RANLIB:FILEPATH=/cctools/bin/x86_64-apple-darwin-ranlib -DLINKER_NAME=/cctools/bin/x86_64-apple-darwin-ld",
     BuildTypes.ARM_DARWIN: f"   cmake --debug-trycompile -DCMAKE_VERBOSE_MAKEFILE=1 -LA -DCMAKE_BUILD_TYPE=None  -DENABLE_THINLTO=0 -DSANITIZE=          -DENABLE_CHECK_HEAVY_BUILDS=1 -DBUILD_STRIPPED_BINARY=1 -DENABLE_CLICKHOUSE_SELF_EXTRACTING=1 -DCMAKE_C_COMPILER={ToolSet.COMPILER_C} -DCMAKE_CXX_COMPILER={ToolSet.COMPILER_CPP} -DCOMPILER_CACHE={ToolSet.COMPILER_CACHE_LEGACY} -DCMAKE_TOOLCHAIN_FILE={repo_path_normalized}/cmake/darwin/toolchain-aarch64.cmake -DENABLE_BUILD_PROFILING=0 -DENABLE_TESTS=1 -DENABLE_LEXER_TEST=0 -DENABLE_UTILS=0 -DCMAKE_FIND_PACKAGE_NO_PACKAGE_REGISTRY=ON -DCMAKE_AR:FILEPATH=/cctools/bin/aarch64-apple-darwin-ar -DCMAKE_INSTALL_NAME_TOOL=/cctools/bin/aarch64-apple-darwin-install_name_tool -DCMAKE_RANLIB:FILEPATH=/cctools/bin/aarch64-apple-darwin-ranlib -DLINKER_NAME=/cctools/bin/aarch64-apple-darwin-ld",
-    BuildTypes.AMD_WINDOWS: f"  cmake --debug-trycompile -DCMAKE_VERBOSE_MAKEFILE=1 -LA -DCMAKE_BUILD_TYPE=None  -DENABLE_THINLTO=0 -DSANITIZE=          -DENABLE_CHECK_HEAVY_BUILDS=1 -DBUILD_STRIPPED_BINARY=1 -DENABLE_CLICKHOUSE_SELF_EXTRACTING=1 -DCMAKE_C_COMPILER={ToolSet.COMPILER_C} -DCMAKE_CXX_COMPILER={ToolSet.COMPILER_CPP} -DCOMPILER_CACHE={ToolSet.COMPILER_CACHE_LEGACY} -DCMAKE_TOOLCHAIN_FILE={repo_path_normalized}/cmake/windows/toolchain-x86_64.cmake -DENABLE_BUILD_PROFILING=0 -DENABLE_LIBRARIES=OFF -DENABLE_PARQUET=ON -DENABLE_AVRO=ON -DENABLE_BROTLI=ON -DENABLE_BZIP2=ON -DENABLE_RUST=ON -DENABLE_VORTEX=ON -DENABLE_TESTS=0 -DENABLE_LEXER_TEST=0 -DENABLE_UTILS=0 -DENABLE_CLICKHOUSE_ALL=0 -DCMAKE_FIND_PACKAGE_NO_PACKAGE_REGISTRY=ON",
+    BuildTypes.AMD_WINDOWS: f"  cmake --debug-trycompile -DCMAKE_VERBOSE_MAKEFILE=1 -LA -DCMAKE_BUILD_TYPE=None  -DENABLE_THINLTO=0 -DSANITIZE=          -DENABLE_CHECK_HEAVY_BUILDS=1 -DBUILD_STRIPPED_BINARY=1 -DENABLE_CLICKHOUSE_SELF_EXTRACTING=1 -DCMAKE_C_COMPILER={ToolSet.COMPILER_C} -DCMAKE_CXX_COMPILER={ToolSet.COMPILER_CPP} -DCOMPILER_CACHE={ToolSet.COMPILER_CACHE_LEGACY} -DCMAKE_TOOLCHAIN_FILE={repo_path_normalized}/cmake/windows/toolchain-x86_64.cmake -DENABLE_BUILD_PROFILING=0 -DENABLE_LIBRARIES=OFF -DENABLE_TESTS=0 -DENABLE_LEXER_TEST=0 -DENABLE_UTILS=0 -DENABLE_CLICKHOUSE_ALL=0 -DCMAKE_FIND_PACKAGE_NO_PACKAGE_REGISTRY=ON",
     BuildTypes.ARM_V80COMPAT: f"cmake --debug-trycompile -DCMAKE_VERBOSE_MAKEFILE=1 -LA -DCMAKE_BUILD_TYPE=None  -DENABLE_THINLTO=0 -DSANITIZE=          -DENABLE_CHECK_HEAVY_BUILDS=1 -DBUILD_STRIPPED_BINARY=1 -DENABLE_CLICKHOUSE_SELF_EXTRACTING=1 -DCMAKE_C_COMPILER={ToolSet.COMPILER_C} -DCMAKE_CXX_COMPILER={ToolSet.COMPILER_CPP} -DCOMPILER_CACHE={ToolSet.COMPILER_CACHE}        -DCMAKE_TOOLCHAIN_FILE={repo_path_normalized}/cmake/linux/toolchain-aarch64.cmake -DNO_ARMV81_OR_HIGHER=1 -DENABLE_BUILD_PROFILING=0 -DENABLE_TESTS=0 -DENABLE_LEXER_TEST=0 -DENABLE_UTILS=0 -DCMAKE_FIND_PACKAGE_NO_PACKAGE_REGISTRY=ON",
     BuildTypes.AMD_FREEBSD: f"  cmake --debug-trycompile -DCMAKE_VERBOSE_MAKEFILE=1 -LA -DCMAKE_BUILD_TYPE=None  -DENABLE_THINLTO=0 -DSANITIZE=          -DENABLE_CHECK_HEAVY_BUILDS=1 -DBUILD_STRIPPED_BINARY=1 -DENABLE_CLICKHOUSE_SELF_EXTRACTING=1 -DCMAKE_C_COMPILER={ToolSet.COMPILER_C} -DCMAKE_CXX_COMPILER={ToolSet.COMPILER_CPP} -DCOMPILER_CACHE={ToolSet.COMPILER_CACHE_LEGACY} -DCMAKE_TOOLCHAIN_FILE={repo_path_normalized}/cmake/freebsd/toolchain-x86_64.cmake -DENABLE_BUILD_PROFILING=0 -DENABLE_TESTS=0 -DENABLE_LEXER_TEST=0 -DENABLE_UTILS=0 -DCMAKE_FIND_PACKAGE_NO_PACKAGE_REGISTRY=ON",
     BuildTypes.AMD_ILLUMOS: f"  cmake --debug-trycompile -DCMAKE_VERBOSE_MAKEFILE=1 -LA -DCMAKE_BUILD_TYPE=None  -DENABLE_THINLTO=0 -DSANITIZE=          -DENABLE_CHECK_HEAVY_BUILDS=1 -DBUILD_STRIPPED_BINARY=1 -DSPLIT_DEBUG_SYMBOLS=ON -DENABLE_CLICKHOUSE_SELF_EXTRACTING=1 -DCMAKE_C_COMPILER={ToolSet.COMPILER_C} -DCMAKE_CXX_COMPILER={ToolSet.COMPILER_CPP} -DCOMPILER_CACHE={ToolSet.COMPILER_CACHE_LEGACY} -DCMAKE_TOOLCHAIN_FILE={repo_path_normalized}/cmake/sunos/toolchain-x86_64.cmake -DENABLE_BUILD_PROFILING=0 -DENABLE_TESTS=0 -DENABLE_LEXER_TEST=0 -DENABLE_UTILS=0 -DCMAKE_FIND_PACKAGE_NO_PACKAGE_REGISTRY=ON",
@@ -914,21 +914,6 @@ def main():
                 )
             wine_prefix = f"{Utils.cwd()}/ci/tmp/wineprefix"
             wine_env = "WINEDEBUG=-all WINEPREFIX=" + wine_prefix
-            formats_dir = f"{Utils.cwd()}/ci/tmp/windows-formats"
-            # The rows that the checks of the file formats write and read back, their structure, and a checksum of them.
-            # The files are read with the structure given, because a format may return a wider type than was written:
-            # `Date32` for `Date`, for example.
-            format_rows = (
-                "SELECT number AS n, toString(number) AS s, [number, number + 1] AS a,"
-                " toDate('2020-01-01') + number % 1000 AS d, if(number % 3 = 0, NULL, number % 7) AS x FROM numbers(100000)"
-            )
-            format_structure = "n UInt64, s String, a Array(UInt64), d Date, x Nullable(UInt64)"
-            format_checksum = "count(), sum(cityHash64(n, s, a, d, ifNull(x, 100)))"
-            # `alltypes_plain` of the test data: the same eight rows in Parquet and in Avro, written by other implementations.
-            alltypes_structure = (
-                "id Int32, bool_col Bool, tinyint_col Int32, smallint_col Int32, int_col Int32,"
-                " bigint_col Int64, date_string_col String, string_col String"
-            )
             backup_dir = f"{Utils.cwd()}/ci/tmp/windows-backup-non-ascii"
             template_dir = f"{Utils.cwd()}/ci/tmp/windows-template"
             disks_dir = f"{Utils.cwd()}/ci/tmp/windows-disks"
@@ -1103,57 +1088,6 @@ def main():
                     f" INSERT INTO t SELECT number FROM numbers(1000);"
                     f" INSERT INTO t SELECT number FROM numbers(1000);"
                     f" SELECT count() FROM t\")\" && test \"$out\" = 2000",
-                ),
-                # The file formats that come from third-party code: the definitions of Parquet and Arrow
-                # (Thrift and FlatBuffers), the library of Avro, and the Rust crates of Vortex, which are
-                # the only Rust code in this build. ORC needs none, and is here because nothing else reads
-                # or writes it. Every format writes the rows to a file and reads them back; the comparison
-                # of the checksums prints 1.
-                (
-                    "Parquet, ORC, Arrow, ArrowStream, Avro and Vortex: write and read back",
-                    f"rm -rf {formats_dir} && mkdir -p {formats_dir}"
-                    f" && for format in Parquet ORC Arrow ArrowStream Avro Vortex; do"
-                    f" out=\"$({wine_env} wine {build_dir}/programs/clickhouse.exe local --query \""
-                    f"INSERT INTO FUNCTION file('Z:{formats_dir}/data.$format', $format) {format_rows};"
-                    f" SELECT (SELECT {format_checksum} FROM file('Z:{formats_dir}/data.$format', $format, '{format_structure}'))"
-                    f" = (SELECT {format_checksum} FROM ({format_rows}))\")\""
-                    f" && echo \"$format: $out\" && test \"$out\" = 1 || exit 1; done",
-                ),
-                # The same with every compression method of Parquet and every codec of Avro: Snappy, Brotli,
-                # bzip2 and the others are separate libraries, and `ENABLE_LIBRARIES` is off in this build.
-                (
-                    "Parquet and Avro: every compression method",
-                    f"mkdir -p {formats_dir}"
-                    f" && for case in"
-                    f" Parquet:output_format_parquet_compression_method:none"
-                    f" Parquet:output_format_parquet_compression_method:snappy"
-                    f" Parquet:output_format_parquet_compression_method:lz4"
-                    f" Parquet:output_format_parquet_compression_method:brotli"
-                    f" Parquet:output_format_parquet_compression_method:zstd"
-                    f" Parquet:output_format_parquet_compression_method:gzip"
-                    f" Avro:output_format_avro_codec:null"
-                    f" Avro:output_format_avro_codec:deflate"
-                    f" Avro:output_format_avro_codec:snappy"
-                    f" Avro:output_format_avro_codec:zstd"
-                    f" Avro:output_format_avro_codec:bzip2"
-                    f" Avro:output_format_avro_codec:xz;"
-                    f" do IFS=: read -r format setting method <<< \"$case\";"
-                    f" out=\"$({wine_env} wine {build_dir}/programs/clickhouse.exe local --query \""
-                    f"INSERT INTO FUNCTION file('Z:{formats_dir}/$method.$format', $format) {format_rows}"
-                    f" SETTINGS $setting = '$method';"
-                    f" SELECT (SELECT {format_checksum} FROM file('Z:{formats_dir}/$method.$format', $format, '{format_structure}'))"
-                    f" = (SELECT {format_checksum} FROM ({format_rows}))\")\""
-                    f" && echo \"$format, $method: $out\" && test \"$out\" = 1 || exit 1; done",
-                ),
-                # Files that other implementations wrote, from the data of the functional tests.
-                (
-                    "Parquet and Avro: files written by other implementations",
-                    f"for file in data_parquet/alltypes_plain.parquet data_avro/alltypes_plain.avro"
-                    f" data_avro/alltypes_plain.bzip2.avro data_avro/alltypes_plain.xz.avro; do"
-                    f" out=\"$({wine_env} wine {build_dir}/programs/clickhouse.exe local --query \""
-                    f"SELECT (count(), sum(cityHash64(*))) = (8, 13076586113287089442)"
-                    f" FROM file('Z:{Utils.cwd()}/tests/queries/0_stateless/$file', auto, '{alltypes_structure}')\")\""
-                    f" && echo \"$file: $out\" && test \"$out\" = 1 || exit 1; done",
                 ),
                 # `FREEZE` makes the source files read-only before hard-linking them. On
                 # Windows that attribute forbids deletion and is shared by the hard links, so
