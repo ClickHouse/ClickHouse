@@ -720,14 +720,14 @@ SELECT intExp2(3);
 
 أُضيف في: v26.5.0
 
-يعيد `1` إذا كان المُعامل عددًا أوليًا، وإلا فيعيد `0`.
+يعيد `1` إذا كانت الوسيطة عددًا أوليًا، وإلا فيعيد `0`. الأعداد السالبة ليست أعدادًا أولية.
 
 يستخدم bitmap بحثٍ دقيق للقيم الصغيرة واختبار [Miller-Rabin](https://en.wikipedia.org/wiki/Miller-Rabin_primality_test) حتميًا
 للقيم الأكبر. تكون النتيجة دقيقة مع كل نوع إدخال مدعوم.
 
-بالنسبة إلى أنواع الأعداد الصحيحة غير الموقعة الأوسع (`UInt128`, `UInt256`)، استخدم [`isProbablePrime`](/ar/reference/functions/regular-functions/math-functions#isProbablePrime) بدلًا من ذلك.
+بالنسبة إلى أنواع الأعداد الصحيحة الأوسع (`Int128`, `UInt128`, `Int256`, `UInt256`)، استخدم [`isProbablePrime`](/ar/reference/functions/regular-functions/math-functions#isProbablePrime) بدلًا من ذلك.
 
-**الصياغة**
+**الصيغة**
 
 ```sql
 isPrime(n)
@@ -735,7 +735,7 @@ isPrime(n)
 
 **الوسائط**
 
-* `n` — عدد صحيح غير موقّع لاختبار ما إذا كان عددًا أوليًا. [`UInt8`](/ar/reference/data-types/int-uint) أو [`UInt16`](/ar/reference/data-types/int-uint) أو [`UInt32`](/ar/reference/data-types/int-uint) أو [`UInt64`](/ar/reference/data-types/int-uint)
+* `n` — عدد صحيح لاختبار ما إذا كان عددًا أوليًا. [`Int8`](/ar/reference/data-types/int-uint) أو [`Int16`](/ar/reference/data-types/int-uint) أو [`Int32`](/ar/reference/data-types/int-uint) أو [`Int64`](/ar/reference/data-types/int-uint) أو [`UInt8`](/ar/reference/data-types/int-uint) أو [`UInt16`](/ar/reference/data-types/int-uint) أو [`UInt32`](/ar/reference/data-types/int-uint) أو [`UInt64`](/ar/reference/data-types/int-uint)
 
 **القيمة المُعادة**
 
@@ -783,16 +783,36 @@ SELECT isPrime(18446744073709551615)
 0
 ```
 
+**عدد سالب**
+
+```sql title=Query
+SELECT isPrime(-7)
+```
+
+```response title=Response
+0
+```
+
+**ناتج عملية طرح (`Int64`)**
+
+```sql title=Query
+SELECT isPrime(toUInt64(10) - toUInt64(3))
+```
+
+```response title=Response
+1
+```
+
 ## isProbablePrime {#isProbablePrime}
 
 أُضيف في: v26.5.0
 
-تعيد `1` إذا كانت الوسيطة على الأرجح عددًا أوليًا، و`0` إذا كان عددًا مركبًا على نحوٍ مؤكد.
+تعيد `1` إذا كانت الوسيطة على الأرجح عددًا أوليًا، و`0` إذا كان عددًا مركبًا على نحوٍ مؤكد. والأعداد السالبة ليست أعدادًا أولية.
 
-بالنسبة إلى `UInt8` و`UInt16` و`UInt32` و`UInt64`، تكون النتيجة دقيقة وتتطابق مع
+بالنسبة إلى الأعداد الصحيحة بطول 8 إلى 64 بت، تكون النتيجة دقيقة وتتطابق مع
 [`isPrime`](/ar/reference/functions/regular-functions/math-functions#isPrime). ويتم تجاهل وسيطة `rounds`.
 
-بالنسبة إلى `UInt128` و`UInt256`، تكون القيمة المعادة `1` احتمالية. وتتحكم وسيطة `rounds` الاختيارية
+بالنسبة إلى الأعداد الصحيحة بطول 128 و256 بت، تكون القيمة المعادة `1` احتمالية. وتتحكم وسيطة `rounds` الاختيارية
 في عدد جولات [Miller-Rabin](https://en.wikipedia.org/wiki/Miller-Rabin_primality_test) المستخدمة:
 فكلما زاد عدد الجولات، انخفض احتمال الإيجابيات الكاذبة وازداد وقت التنفيذ. ومع شواهد عشوائية موزعة بانتظام،
 يكون معدل الإيجابيات الكاذبة لعدد مركب ثابت محدودًا بـ `4^(-rounds)`؛ وتُبقي القيمة الافتراضية `25`
@@ -809,10 +829,10 @@ SELECT isPrime(18446744073709551615)
 isProbablePrime(n[, rounds])
 ```
 
-**المعاملات**
+**الوسائط**
 
-* `n` — عدد صحيح غير موقّع لاختبار ما إذا كان أوليًا. [`UInt8`](/ar/reference/data-types/int-uint) أو [`UInt16`](/ar/reference/data-types/int-uint) أو [`UInt32`](/ar/reference/data-types/int-uint) أو [`UInt64`](/ar/reference/data-types/int-uint) أو [`UInt128`](/ar/reference/data-types/int-uint) أو [`UInt256`](/ar/reference/data-types/int-uint)
-* `rounds` — ثابت اختياري لعدد صحيح موجب ضمن `[1, 256]`. عدد جولات Miller-Rabin لـ `UInt128`/`UInt256` (ويُتجاهل للأنواع الأضيق). القيمة الافتراضية `25`. [`UInt8`](/ar/reference/data-types/int-uint) أو [`UInt16`](/ar/reference/data-types/int-uint) أو [`UInt32`](/ar/reference/data-types/int-uint) أو [`UInt64`](/ar/reference/data-types/int-uint)
+* `n` — عدد صحيح لاختبار ما إذا كان أوليًا. [`Int8`](/ar/reference/data-types/int-uint) أو [`Int16`](/ar/reference/data-types/int-uint) أو [`Int32`](/ar/reference/data-types/int-uint) أو [`Int64`](/ar/reference/data-types/int-uint) أو [`Int128`](/ar/reference/data-types/int-uint) أو [`Int256`](/ar/reference/data-types/int-uint) أو [`UInt8`](/ar/reference/data-types/int-uint) أو [`UInt16`](/ar/reference/data-types/int-uint) أو [`UInt32`](/ar/reference/data-types/int-uint) أو [`UInt64`](/ar/reference/data-types/int-uint) أو [`UInt128`](/ar/reference/data-types/int-uint) أو [`UInt256`](/ar/reference/data-types/int-uint)
+* `rounds` — ثابت اختياري لعدد صحيح موجب ضمن `[1, 256]`. عدد جولات Miller-Rabin للأعداد الصحيحة ذات 128 و256 بت (ويُتجاهل للأنواع الأضيق). القيمة الافتراضية `25`. [`UInt8`](/ar/reference/data-types/int-uint) أو [`UInt16`](/ar/reference/data-types/int-uint) أو [`UInt32`](/ar/reference/data-types/int-uint) أو [`UInt64`](/ar/reference/data-types/int-uint)
 
 **القيمة المُعادة**
 
@@ -878,6 +898,16 @@ SELECT isProbablePrime(toUInt256('5789604461865809771178549250434395392663499233
 
 ```response title=Response
 1
+```
+
+**عدد سالب**
+
+```sql title=Query
+SELECT isProbablePrime(-7)
+```
+
+```response title=Response
+0
 ```
 
 ## lgamma {#lgamma}

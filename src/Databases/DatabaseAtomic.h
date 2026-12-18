@@ -59,6 +59,7 @@ public:
         const String & table_name,
         bool sync,
         const StoragePtr & detached_table,
+        scope_guard reservation,
         const std::function<void()> & dependency_cleanup);
 
     void attachTable(ContextPtr context, const String & name, const StoragePtr & table, const String & relative_table_path) override;
@@ -94,7 +95,8 @@ public:
 protected:
     void commitAlterTable(const StorageID & table_id, const String & table_metadata_tmp_path, const String & table_metadata_path, const String & statement, ContextPtr query_context) override;
     void commitCreateTable(const ASTCreateQuery & query, const StoragePtr & table,
-                           const String & table_metadata_tmp_path, const String & table_metadata_path, ContextPtr query_context) override;
+                           const String & table_metadata_tmp_path, const String & table_metadata_path,
+                           const String & statement, ContextPtr query_context) override;
 
     void assertDetachedTableNotInUse(const UUID & uuid) TSA_REQUIRES(mutex);
     using DetachedTables = std::unordered_map<UUID, StoragePtr>;
@@ -108,7 +110,8 @@ protected:
         scope_guard uuid_reservation;
     };
 
-    DropDetachedTableInfo prepareDropDetachedTable(ContextPtr local_context, const String & table_name);
+    DropDetachedTableInfo prepareDropDetachedTable(
+        ContextPtr local_context, const String & table_name, scope_guard reservation);
     void commitDropDetachedTableMetadata(ContextPtr local_context, const String & table_name, DropDetachedTableInfo & drop_info);
     void finishDropDetachedTable(
         const String & table_name,

@@ -38,6 +38,24 @@
                 <secret_access_key>ClickHouse_Minio_P@ssw0rd</secret_access_key>
                 <metadata_snapshot_enabled>0</metadata_snapshot_enabled>
             </disk_no_snapshot>
+            <disk_move_1>
+                <type>object_storage</type>
+                <object_storage_type>s3</object_storage_type>
+                <metadata_type>plain_rewritable</metadata_type>
+                <endpoint>http://minio1:9001/root/data/move_1/</endpoint>
+                <access_key_id>minio</access_key_id>
+                <secret_access_key>ClickHouse_Minio_P@ssw0rd</secret_access_key>
+                <metadata_snapshot_write_delay_ms>0</metadata_snapshot_write_delay_ms>
+            </disk_move_1>
+            <disk_move_2>
+                <type>object_storage</type>
+                <object_storage_type>s3</object_storage_type>
+                <metadata_type>plain_rewritable</metadata_type>
+                <endpoint>http://minio1:9001/root/data/move_2/</endpoint>
+                <access_key_id>minio</access_key_id>
+                <secret_access_key>ClickHouse_Minio_P@ssw0rd</secret_access_key>
+                <metadata_snapshot_write_delay_ms>0</metadata_snapshot_write_delay_ms>
+            </disk_move_2>
         </disks>
         <policies>
             <snapshot>
@@ -68,6 +86,16 @@
                     </main>
                 </volumes>
             </no_snapshot>
+            <two_disks>
+                <volumes>
+                    <first>
+                        <disk>disk_move_1</disk>
+                    </first>
+                    <second>
+                        <disk>disk_move_2</disk>
+                    </second>
+                </volumes>
+            </two_disks>
         </policies>
     </storage_configuration>
 </clickhouse>

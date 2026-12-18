@@ -1,7 +1,9 @@
 #include <cstddef>
+#include <tuple>
 #include <vector>
 #include <memory>
 #include <mutex>
+#include <unistd.h>
 #include <boost/core/noncopyable.hpp>
 #include <gtest/gtest.h>
 #include <Common/CurrentThread.h>
@@ -31,7 +33,9 @@
 #include <IO/ReadBufferFromString.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/WriteBufferFromFile.h>
+#include <IO/WriteBufferFromFileDescriptor.h>
 #include <IO/WriteHelpers.h>
+#include <IO/ReadHelpers.h>
 #include <Interpreters/JoinOperator.h>
 #include <Interpreters/Session.h>
 #include <Processors/Chunk.h>
@@ -49,6 +53,7 @@
 #include <Processors/QueryPlan/Serialization.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <QueryPipeline/DistributedPlanExecutor.h>
+#include <base/clickhouseGetEnv.h>
 #include <base/defines.h>
 
 #include <Processors/Executors/Runtime/V1/PipelineExecutor.h>
@@ -72,6 +77,8 @@
 #include <Common/Config/ConfigProcessor.h>
 #include <Common/Config/ConfigHelper.h>
 #include <Core/ServerUUID.h>
+#include <Common/VectorWithMemoryTracking.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 
 
 namespace DB
@@ -87,7 +94,7 @@ public:
     {
     }
 
-    String getName() const override { return "ReadFromFile"; }
+    [[nodiscard]] String getName() const override { return "ReadFromFile"; }
 
     void initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & /*settings*/) override
     {
@@ -122,7 +129,7 @@ class PrintTSVSink : public ISink
 public:
     explicit PrintTSVSink(SharedHeader header_)
         : ISink(std::move(header_))
-        , out("/dev/stdout")
+        , out(STDOUT_FILENO) /// Not a file "/dev/stdout": opening it truncates the log when the output of the tests is redirected to a file.
         , output_format(std::make_shared<TabSeparatedRowOutputFormat>(out, input.getSharedHeader(), false, false, false, DB::FormatSettings{}))
     {}
 
@@ -142,7 +149,7 @@ protected:
     }
 
 private:
-    WriteBufferFromFile out;
+    WriteBufferFromFileDescriptor out;
     OutputFormatPtr output_format;
 };
 
@@ -155,9 +162,9 @@ public:
         updateInputHeaders({input_header_});
     }
 
-    String getName() const override { return "PrintTSV"; }
+    [[nodiscard]] String getName() const override { return "PrintTSV"; }
 
-    bool hasOutputStream() const { return false; }
+    [[nodiscard]] bool hasOutputStream() const { return false; }
 
     QueryPipelineBuilderPtr updatePipeline(QueryPipelineBuilders pipelines, const BuildQueryPipelineSettings & /*settings*/) override
     {
@@ -241,8 +248,6 @@ static QueryPlan createHashJoinQueryPlan(const String & data_a, const String & d
 {
     const String file_name_a = "/tmp/file_a";
     const String file_name_b = "/tmp/file_b";
-//    const size_t num_shards_a = 3;
-//    const size_t num_shards_b = 2;
     const size_t replicate_input_count = 2; // Replicate the same data many times just for testing
 
     SharedHeader header_a = prepareSourceFileInNativeFormat(file_name_a, data_a, replicate_input_count);
@@ -304,14 +309,14 @@ static QueryPlan createHashJoinQueryPlan(const String & data_a, const String & d
             std::move(join_info),
             std::move(join_expression_actions),
             std::move(required_output_columns),
-            std::unordered_map<String, const ActionsDAG::Node *>{},
+            UnorderedMapWithMemoryTracking<String, const ActionsDAG::Node *>{},
             false,
             join_settings,
             SortingStep::Settings(query_context->getSettingsRef()));
 
         join_step->setStepDescription("Join");
 
-        std::vector<QueryPlanPtr> plans;
+        QueryPlanPtrs plans;
         plans.emplace_back(std::make_unique<QueryPlan>(std::move(left_plan)));
         plans.emplace_back(std::make_unique<QueryPlan>(std::move(right_plan)));
 
@@ -422,11 +427,11 @@ public:
 
     void SetUp() override
     {
-        Poco::AutoPtr<Poco::ConsoleChannel> console_channel(new Poco::ConsoleChannel(std::cerr));
+        Poco::AutoPtr<Poco::ConsoleChannel> console_channel(new Poco::ConsoleChannel);
         Poco::AutoPtr<Poco::PatternFormatter> formatter(new Poco::PatternFormatter("%Y-%m-%d %H:%M:%S.%i [ %I ] %T <%p> (%s) %t"));
         Poco::AutoPtr<Poco::FormattingChannel> channel(new Poco::FormattingChannel(formatter, console_channel));
         Poco::Logger::root().setChannel(channel);
-        if (const char * test_log_level = std::getenv("TEST_LOG_LEVEL")) // NOLINT(concurrency-mt-unsafe)
+        if (const char * test_log_level = clickhouseGetEnv("TEST_LOG_LEVEL"))
             Poco::Logger::root().setLevel(test_log_level);
         else
             Poco::Logger::root().setLevel("none");
@@ -510,7 +515,7 @@ try
 {
     DistributedQueryPlan distributed_query_plan;
 
-    const char * env_val = std::getenv("DISTRIBUTED_PLAN_SINGLE_STAGE"); // NOLINT(concurrency-mt-unsafe)
+    const char * env_val = clickhouseGetEnv("DISTRIBUTED_PLAN_SINGLE_STAGE");
     bool distributed_plan_single_stage = env_val && std::string(env_val) != "0";
 
     ThreadStatus thread_status;
@@ -716,20 +721,20 @@ TEST_F(DistributedQueryTest, StatelessWorkerClusterPlanSizing)
     EXPECT_EQ(plan_nodes("", 5), 0u);
     expect_rejected("stat", DB::ErrorCodes::SUPPORT_IS_DISABLED);
 
-    /// A `default_cluster_name` that also names a cluster under `clusters` is an ambiguous collision:
-    /// reject it (otherwise the named cluster is unreachable and the query silently uses the default).
+    /// A `default_cluster_name` that also names a cluster under `clusters` selects the default
+    /// cluster (one node here), not the named one (two nodes).
     apply_config(R"(
     <stateless_worker_client>
         <enabled>1</enabled>
         <default_cluster_name>blue</default_cluster_name>
         <host>default-host</host>
         <clusters>
-            <blue><host>blue-host</host></blue>
+            <blue><cluster>two</cluster></blue>
         </clusters>
     </stateless_worker_client>
 )");
-    expect_rejected("blue", DB::ErrorCodes::INVALID_CONFIG_PARAMETER);
-    expect_rejected("", DB::ErrorCodes::INVALID_CONFIG_PARAMETER);
+    EXPECT_EQ(plan_nodes("", 5), 1u);
+    EXPECT_EQ(plan_nodes("blue", 5), 1u);
 
     /// A cluster must name exactly one worker source; multiple sources are an ambiguous config and are
     /// rejected rather than silently resolved by precedence.
@@ -819,15 +824,17 @@ RuntimeFilterReceiveDescriptor makeDescriptor(const String & key, const DataType
     return descriptor;
 }
 
-String serializeTaskWithDescriptors(std::vector<RuntimeFilterReceiveDescriptor> descriptors)
+/// A batch of one task with these descriptors.
+String serializeTaskWithDescriptors(VectorWithMemoryTracking<RuntimeFilterReceiveDescriptor> descriptors)
 {
-    DistributedQueryTaskDescription description;
-    description.serialization_version = DBMS_MIN_DISTRIBUTED_TASK_SERIALIZATION_VERSION_WITH_RUNTIME_FILTERS;
-    description.initial_query_id = "q1";
-    description.task.task_id = "t0";
-    description.task.runtime_filter_descriptors = std::move(descriptors);
+    DistributedQueryTaskBatch batch;
+    batch.initial_query_id = "q1";
+    DistributedQueryTaskBatch::Task batch_task;
+    batch_task.task.task_id = "t0";
+    batch_task.task.runtime_filter_descriptors = std::move(descriptors);
+    batch.stages.push_back({"stage_1", std::make_shared<const String>(), {std::move(batch_task)}});
     WriteBufferFromOwnString out;
-    serializeTask(description, out);
+    serializeTaskBatch(batch, out);
     return out.str();
 }
 
@@ -836,29 +843,30 @@ String serializeTaskWithDescriptors(std::vector<RuntimeFilterReceiveDescriptor> 
 /// The restored task serializes to the same bytes, so no field of a descriptor is lost on the way.
 TEST(DistributedTaskSerialization, RuntimeFilterDescriptorsRoundTrip)
 {
-    auto first = makeDescriptor("key_a", std::make_shared<DataTypeUInt64>(), ExchangeStreamId("ex1", "1", "0"));
-    auto second = makeDescriptor("key_b", std::make_shared<DataTypeString>(), ExchangeStreamId("ex2", "0", "1"));
+    auto first = makeDescriptor("key_a", make_intrusive<DataTypeUInt64>(), ExchangeStreamId("ex1", "1", "0"));
+    auto second = makeDescriptor("key_b", make_intrusive<DataTypeString>(), ExchangeStreamId("ex2", "0", "1"));
     second.geometry.pass_ratio_threshold_for_disabling = 0.25;
     second.geometry.max_ratio_of_set_bits_in_bloom_filter = 0.15;
     const String bytes = serializeTaskWithDescriptors({first, second});
 
     ReadBufferFromString in(bytes);
-    DistributedQueryTaskDescription restored;
-    deserializeTask(restored, in);
+    DistributedQueryTaskBatch restored;
+    deserializeTaskBatch(restored, in);
 
-    ASSERT_EQ(restored.task.runtime_filter_descriptors.size(), 2u);
-    EXPECT_EQ(restored.task.runtime_filter_descriptors[1].filter_key, "key_b");
-    EXPECT_EQ(serializeTaskWithDescriptors(restored.task.runtime_filter_descriptors), bytes);
+    const auto & restored_descriptors = restored.stages.at(0).tasks.at(0).task.runtime_filter_descriptors;
+    ASSERT_EQ(restored_descriptors.size(), 2u);
+    EXPECT_EQ(restored_descriptors[1].filter_key, "key_b");
+    EXPECT_EQ(serializeTaskWithDescriptors(restored_descriptors), bytes);
 }
 
-/// `deserializeTask` rejects descriptors that a correct initiator never sends.
+/// `deserializeTaskBatch` rejects descriptors that a correct initiator never sends.
 TEST(DistributedTaskSerialization, InvalidRuntimeFilterDescriptorsAreRejected)
 {
-    auto valid = makeDescriptor("key_a", std::make_shared<DataTypeUInt64>(), ExchangeStreamId("ex", "0", "0"));
+    auto valid = makeDescriptor("key_a", make_intrusive<DataTypeUInt64>(), ExchangeStreamId("ex", "0", "0"));
     auto without_key = valid;
     without_key.filter_key.clear();
 
-    const std::vector<std::pair<const char *, std::vector<RuntimeFilterReceiveDescriptor>>> cases = {
+    const std::vector<std::pair<const char *, VectorWithMemoryTracking<RuntimeFilterReceiveDescriptor>>> cases = {
         {"an empty filter key", {without_key}},
         {"a duplicate filter key", {valid, valid}},
     };
@@ -866,10 +874,10 @@ TEST(DistributedTaskSerialization, InvalidRuntimeFilterDescriptorsAreRejected)
     {
         const String bytes = serializeTaskWithDescriptors(descriptors);
         ReadBufferFromString in(bytes);
-        DistributedQueryTaskDescription restored;
+        DistributedQueryTaskBatch restored;
         try
         {
-            deserializeTask(restored, in);
+            deserializeTaskBatch(restored, in);
             ADD_FAILURE() << what << " was accepted";
         }
         catch (const Exception & e)
@@ -877,4 +885,68 @@ TEST(DistributedTaskSerialization, InvalidRuntimeFilterDescriptorsAreRejected)
             EXPECT_EQ(e.code(), ErrorCodes::INCORRECT_DATA) << what;
         }
     }
+}
+
+namespace
+{
+
+DistributedQueryTaskBatch::Task makeBatchTask(const String & task_id, const String & input_exchange)
+{
+    DistributedQueryTaskBatch::Task batch_task;
+    batch_task.task.task_id = task_id;
+    batch_task.task.parameters.parameters["bucket"] = Field(UInt64(1));
+    batch_task.task.input_exchange_streams = {ExchangeStreamId(input_exchange, "0", "0")};
+    batch_task.task.output_exchange_streams = {ExchangeStreamId("exchange_9", "0", "0")};
+    batch_task.exchange_stream_sources.stream_hosts[input_exchange + "_0_0"] = StreamSourceAddress{.host = "host-a", .port = 9001};
+    return batch_task;
+}
+
+/// Two stages: `stage_1` with two tasks, `main` with one.
+DistributedQueryTaskBatch makeBatch()
+{
+    DistributedQueryTaskBatch batch;
+    batch.initial_query_id = "q1";
+    ExchangeDescription exchange;
+    exchange.name = "exchange_0";
+    exchange.kind = ExchangeDescription::Kind::Streaming;
+    batch.exchanges[exchange.name] = exchange;
+    batch.settings_changes.emplace_back("max_threads", Field(UInt64(4)));
+    batch.stages.push_back({"stage_1", std::make_shared<const String>("plan of stage_1"),
+        {makeBatchTask("stage_1_0", "exchange_0"), makeBatchTask("stage_1_1", "exchange_0")}});
+    batch.stages.push_back({"main", std::make_shared<const String>("plan of main"), {makeBatchTask("main", "exchange_1")}});
+    return batch;
+}
+
+String serializeBatch(const DistributedQueryTaskBatch & batch)
+{
+    WriteBufferFromOwnString out;
+    serializeTaskBatch(batch, out);
+    return out.str();
+}
+
+}
+
+/// Each stage's plan is written once, and every field of every task comes back.
+TEST(DistributedTaskSerialization, TaskBatchRoundTrip)
+{
+    const String bytes = serializeBatch(makeBatch());
+
+    ReadBufferFromString in(bytes);
+    DistributedQueryTaskBatch restored;
+    deserializeTaskBatch(restored, in);
+    EXPECT_TRUE(in.eof());
+    ASSERT_EQ(restored.stages.size(), 2u);
+    EXPECT_EQ(restored.stages[0].name, "stage_1");
+    EXPECT_EQ(*restored.stages[0].serialized_query_plan, "plan of stage_1");
+    ASSERT_EQ(restored.stages[0].tasks.size(), 2u);
+    EXPECT_EQ(restored.stages[0].tasks[1].task.task_id, "stage_1_1");
+    EXPECT_EQ(restored.stages[1].tasks[0].exchange_stream_sources.stream_hosts.at("exchange_1_0_0").port, 9001);
+    EXPECT_EQ(restored.exchanges.at("exchange_0").name, "exchange_0");
+    EXPECT_EQ(serializeBatch(restored), bytes);
+
+    /// The plan of `stage_1` appears once although the stage has two tasks.
+    size_t plan_occurrences = 0;
+    for (size_t pos = bytes.find("plan of stage_1"); pos != String::npos; pos = bytes.find("plan of stage_1", pos + 1))
+        ++plan_occurrences;
+    EXPECT_EQ(plan_occurrences, 1u);
 }

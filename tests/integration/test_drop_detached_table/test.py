@@ -1,12 +1,12 @@
 # Tag no-fasttest: requires S3
 
 import logging
-import os
 import time
 
 import pytest
 
 from helpers.cluster import ClickHouseCluster
+from helpers.database_disk import get_database_disk_name
 from helpers.test_tools import assert_eq_with_retry
 
 cluster = ClickHouseCluster(__file__)
@@ -15,7 +15,8 @@ replica1 = cluster.add_instance(
     "replica1",
     with_zookeeper=True,
     stay_alive=True,
-    main_configs=["configs/remote_servers.xml"],
+    with_minio=True,
+    main_configs=["configs/remote_servers.xml", "configs/table_disk.xml"],
     macros={"replica": "replica1"},
 )
 replica2 = cluster.add_instance(
@@ -228,13 +229,18 @@ def test_drop_detached_table_moves_metadata_to_dropped_queue(start_cluster):
     assert metadata_dropped_path.startswith("metadata_dropped/")
 
 
-def test_drop_detached_cancel_keeps_detached_table_attachable(start_cluster):
+@pytest.mark.parametrize("table_disk", [False, True])
+def test_drop_detached_cancel_keeps_detached_table_attachable(start_cluster, table_disk):
     table_name = "test_drop_detached_cancel_keeps_detached_table_attachable"
     select_query_id = f"{table_name}_select"
     drop_query_id = f"{table_name}_drop"
 
-    create_detached_table(replica1, table_name, rows=10)
-    replica1.query(f"ATTACH TABLE {table_name}")
+    # A writable table disk has a single owner until the last reader releases it.
+    settings = " SETTINGS table_disk=1, disk='drop_table_disk'" if table_disk else ""
+    replica1.query(
+        f"CREATE TABLE {table_name} (key UInt64) ENGINE=MergeTree ORDER BY key{settings}"
+    )
+    replica1.query(f"INSERT INTO {table_name} SELECT number FROM numbers(10)")
 
     select_query = replica1.get_query_request(
         f"""
@@ -680,6 +686,31 @@ def test_drop_detached_access_control(start_cluster):
     replica1.query("DROP USER IF EXISTS test_user")
 
 
+def test_drop_detached_table_function_with_only_drop_grant(start_cluster):
+    table = "drop_detached_file"
+    user = "drop_detached_user"
+    replica1.query(f"CREATE USER {user}")
+    try:
+        replica1.query(
+            f"CREATE TABLE default.{table} AS file('drop_detached.tsv', 'TSV', 'x UInt64')"
+        )
+        replica1.query(f"GRANT DROP TABLE ON default.{table} TO {user}")
+        replica1.query(f"DETACH TABLE default.{table} PERMANENTLY")
+        replica1.query(
+            f"DROP DETACHED TABLE default.{table} SYNC",
+            user=user,
+            settings={"allow_experimental_drop_detached_table": 1},
+        )
+        assert_detached_table_count(replica1, table, "0")
+    finally:
+        replica1.query(f"DROP USER {user}")
+        replica1.query(f"DROP TABLE IF EXISTS default.{table} SYNC")
+        replica1.query(
+            f"DROP DETACHED TABLE IF EXISTS default.{table} SYNC",
+            settings={"allow_experimental_drop_detached_table": 1},
+        )
+
+
 @pytest.mark.parametrize("permanently_detached", [False, True])
 def test_dropped_metadata_rejects_uuid_collision(start_cluster, permanently_detached):
     table = f"drop_detached_uuid_collision_{int(permanently_detached)}"
@@ -689,7 +720,22 @@ def test_dropped_metadata_rejects_uuid_collision(start_cluster, permanently_deta
         "SELECT uuid, metadata_path FROM system.tables "
         f"WHERE database = 'system' AND name = '{table}'"
     ).strip().split("\t")
-    dropped_path = f"/var/lib/clickhouse/metadata_dropped/system.{table}.{uuid}.sql"
+    dropped_path = f"metadata_dropped/system.{table}.{uuid}.sql"
+
+    def run_disks(query):
+        replica1.exec_in_container(
+            [
+                "/usr/bin/clickhouse",
+                "disks",
+                "-C",
+                "/etc/clickhouse-server/config.xml",
+                "--disk",
+                get_database_disk_name(replica1),
+                "--save-logs",
+                "--query",
+                query,
+            ]
+        )
 
     if permanently_detached:
         replica1.query(f"DETACH TABLE system.{table} PERMANENTLY")
@@ -697,10 +743,8 @@ def test_dropped_metadata_rejects_uuid_collision(start_cluster, permanently_deta
     try:
         # System metadata loads before dropped metadata. Recovery must reject a UUID
         # owned by another metadata file instead of queuing its data for deletion.
-        replica1.exec_in_container(["mkdir", "-p", "/var/lib/clickhouse/metadata_dropped"])
-        replica1.exec_in_container(
-            ["cp", os.path.join("/var/lib/clickhouse", metadata_path), dropped_path]
-        )
+        run_disks("mkdir --parents metadata_dropped")
+        run_disks(f"copy {metadata_path} {dropped_path}")
         replica1.start_clickhouse(
             start_wait_sec=10, retry_start=False, expected_to_fail=True
         )
@@ -710,8 +754,10 @@ def test_dropped_metadata_rejects_uuid_collision(start_cluster, permanently_deta
     finally:
         if replica1.get_process_pid("clickhouse") is not None:
             replica1.stop_clickhouse(kill=True)
-        replica1.exec_in_container(["rm", "-f", dropped_path])
-        replica1.start_clickhouse()
+        try:
+            run_disks(f"remove {dropped_path}")
+        finally:
+            replica1.start_clickhouse()
 
     try:
         if permanently_detached:
