@@ -135,10 +135,7 @@ private:
         }
 
         UInt64 tmp_buffer = 0;
-        if (bytes_to_read == sizeof(tmp_buffer)) [[likely]]
-            memcpy(&tmp_buffer, source_current, sizeof(tmp_buffer));
-        else
-            memcpy(&tmp_buffer, source_current, bytes_to_read);
+        memcpy(&tmp_buffer, source_current, bytes_to_read);
         source_current += bytes_to_read;
 
         if constexpr (std::endian::native == std::endian::little)
