@@ -137,7 +137,8 @@
         "group": "Warehouse",
         "pages": [
           "products/cloud/api-reference/warehouse/warehouse-get-list",
-          "products/cloud/api-reference/warehouse/warehouse-get"
+          "products/cloud/api-reference/warehouse/warehouse-get",
+          "products/cloud/api-reference/warehouse/warehouse-update"
         ]
       },
       {
@@ -326,6 +327,11 @@
       "products/cloud/api-reference/postgres/postgres-data-api-post",
       "products/cloud/api-reference/postgres/postgres-data-api-patch",
       "products/cloud/api-reference/postgres/postgres-data-api-delete",
+      "products/cloud/api-reference/postgres/postgres-jwt-provider-get-list",
+      "products/cloud/api-reference/postgres/postgres-jwt-provider-post",
+      "products/cloud/api-reference/postgres/postgres-jwt-provider-get",
+      "products/cloud/api-reference/postgres/postgres-jwt-provider-patch",
+      "products/cloud/api-reference/postgres/postgres-jwt-provider-delete",
       "GET /v1/organizations/{organizationId}/postgres/{postgresId}/backups",
       "GET /v1/organizations/{organizationId}/postgres/{postgresId}/slowQueryPatterns",
       "GET /v1/organizations/{organizationId}/postgres/{postgresId}/slowQueryPatterns/{queryId}",
