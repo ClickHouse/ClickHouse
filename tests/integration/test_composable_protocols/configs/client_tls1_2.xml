@@ -1,0 +1,12 @@
+<clickhouse>
+    <openSSL>
+        <client>
+            <cipherList>DEFAULT@SECLEVEL=0</cipherList>
+            <requireTLSv1_2>true</requireTLSv1_2>
+            <verificationMode>none</verificationMode>
+            <invalidCertificateHandler>
+                <name>AcceptCertificateHandler</name>
+            </invalidCertificateHandler>
+        </client>
+    </openSSL>
+</clickhouse>
