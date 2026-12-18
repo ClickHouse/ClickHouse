@@ -1,6 +1,5 @@
 #include <base/defines.h>
 #include <Common/iota.h>
-#include <base/sanitizer_defs.h>
 
 namespace DB
 {
@@ -15,7 +14,7 @@ namespace DB
 /// default. It is already 4 at the default `x86-64-v3` baseline and on Darwin AArch64.
 
 template <iota_supported_types T>
-void NO_INLINE NO_SANITIZE_UNSIGNED_OVERFLOW iota(T * begin, size_t count, T first_value)
+void NO_INLINE iota(T * begin, size_t count, T first_value)
 {
     T value = first_value;
 #if defined(__aarch64__) && !defined(OS_DARWIN)
@@ -29,7 +28,7 @@ void NO_INLINE NO_SANITIZE_UNSIGNED_OVERFLOW iota(T * begin, size_t count, T fir
 }
 
 template <iota_supported_types T>
-void NO_INLINE NO_SANITIZE_UNSIGNED_OVERFLOW iotaWithStep(T * begin, size_t count, T first_value, T step)
+void NO_INLINE iotaWithStep(T * begin, size_t count, T first_value, T step)
 {
     T value = first_value;
 #if defined(__aarch64__) && !defined(OS_DARWIN)
@@ -43,7 +42,6 @@ void NO_INLINE NO_SANITIZE_UNSIGNED_OVERFLOW iotaWithStep(T * begin, size_t coun
 }
 
 template void iota(UInt8 * begin, size_t count, UInt8 first_value);
-template void iota(UInt16 * begin, size_t count, UInt16 first_value);
 template void iota(UInt32 * begin, size_t count, UInt32 first_value);
 template void iota(UInt64 * begin, size_t count, UInt64 first_value);
 #if defined(SIZE_T_IS_A_DISTINCT_TYPE)
@@ -51,7 +49,6 @@ template void iota(size_t * begin, size_t count, size_t first_value);
 #endif
 
 template void iotaWithStep(UInt8 * begin, size_t count, UInt8 first_value, UInt8 step);
-template void iotaWithStep(UInt16 * begin, size_t count, UInt16 first_value, UInt16 step);
 template void iotaWithStep(UInt32 * begin, size_t count, UInt32 first_value, UInt32 step);
 template void iotaWithStep(UInt64 * begin, size_t count, UInt64 first_value, UInt64 step);
 #if defined(SIZE_T_IS_A_DISTINCT_TYPE)

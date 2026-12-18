@@ -37,8 +37,6 @@ The codec, its packaging, and its dependency set are experimental. Direct buffer
 
 Arrays of Time/Time64, including nested arrays and nullable leaves, and LowCardinality(Time), including nullable values, also use direct buffers. Their nesting, duration units, and null representations stay unchanged. LowCardinality(Time64) remains unsupported by the Rust core.
 
-Numeric and Bool LowCardinality columns, including `LowCardinality(Nullable(T))` and their SimpleAggregateFunction wrappers, use direct buffers too. `query_np`, `query_df`, and their streams return the same dtypes and cell types as the Python codec for these columns. Extended Pandas output for nullable integers uses the nullable integer dtypes.
-
 For direct nullable date and datetime columns and their single SimpleAggregateFunction wrappers, `query_df` and `query_df_stream` match the Python codec's dtypes. Extended output keeps declared timezones across all-NULL blocks. With extended output, Date and Date32 use second units, while DateTime and DateTime64 retain their declared precision, including all nine fractional digits for DateTime64(9). Non-extended output follows each Pandas version's dtype inference, including object dtype for all-NULL blocks. If a named timezone would put a nanosecond value outside Pandas' range, that column keeps its previous object conversion and range behavior. Nested SimpleAggregateFunction wrappers retain their existing dtype behavior.
 
 For these columns, `query_np` and `query_np_stream` object fields contain `numpy.datetime64` cells instead of Python `date` or `datetime` cells, with `None` for SQL NULL. Date and Date32 use day units. DateTime and DateTime64 retain their declared precision. Named-zone values use UTC ticks without timezone metadata, matching the Python codec. This preserves nanoseconds without requiring Pandas. Use `query_df` if you need timezone-aware timestamps. Date32 values in year 0000 also work in NumPy and Pandas output. LowCardinality columns and nullable dates or datetimes nested inside containers retain their existing conversion paths.
@@ -106,8 +104,6 @@ pip install --upgrade clickhouse-connect-core
 Fixes and performance improvements in the compiled codec ship as `clickhouse-connect-core` releases and can be picked up with a compatible core wheel upgrade. Changes to the driver's Rust integration require a `clickhouse-connect` upgrade.
 
 Rust support for Python row and column queries in non-UTC ambient timezones requires `clickhouse-connect>=1.11.0` and `clickhouse-connect-core>=0.2.3`. Upgrade both packages to enable it. Older compatible cores retain the existing Python fallback in `rust` mode and rejection in `rust_strict` mode.
-
-Rust support for NumPy `datetime64` scalars in `DateTime` and `DateTime64` row inserts requires `clickhouse-connect>=1.14.0` and `clickhouse-connect-core>=0.2.4`. Upgrade both packages to enable it. With an older core, these inserts raise an error in `rust` and `rust_strict` mode. The Python codec accepts them with any core.
 
 ## Known behavior differences {#known-behavior-differences}
 

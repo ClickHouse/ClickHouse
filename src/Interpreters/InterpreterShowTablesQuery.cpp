@@ -137,8 +137,7 @@ String InterpreterShowTablesQuery::getRewrittenQuery()
                 round(progress * 100, 2) AS progress,
                 is_mutation,
                 formatReadableSize(total_size_bytes_compressed) AS size_compressed,
-                formatReadableSize(memory_usage) AS memory_usage,
-                state
+                formatReadableSize(memory_usage) AS memory_usage
             FROM system.merges
             )";
 
@@ -220,7 +219,7 @@ BlockIO InterpreterShowTablesQuery::execute()
     {
         getContext()->checkAccess(AccessType::SHOW_FILESYSTEM_CACHES);
 
-        Block sample_block{ColumnWithTypeAndName(make_intrusive<DataTypeString>(), "Caches")};
+        Block sample_block{ColumnWithTypeAndName(std::make_shared<DataTypeString>(), "Caches")};
         MutableColumns res_columns = sample_block.cloneEmptyColumns();
         auto caches = FileCacheFactory::instance().getAll();
         for (const auto & [name, _] : caches)

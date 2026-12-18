@@ -6,10 +6,6 @@
 
 DROP TABLE IF EXISTS ts6;
 
--- With plan-based parallel replicas, `timeSeriesIdToGroup` on a replica sometimes cannot find the tags collected by
--- `timeSeriesStoreTags` (https://github.com/ClickHouse/ClickHouse/issues/131138), so the test uses query-based parallel
--- replicas instead. Remove this setting after https://github.com/ClickHouse/ClickHouse/pull/132565 is merged.
-SET parallel_replicas_plan_based = 0;
 SET session_timezone = 'UTC';
 SET allow_experimental_time_series_table = 1;
 
