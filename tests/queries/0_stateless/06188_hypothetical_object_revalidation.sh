@@ -84,6 +84,28 @@ $CLICKHOUSE_CLIENT -n -q "
     $(status b);
 " 2>&1 | grep -oE 'UNKNOWN_IDENTIFIER|hypothetical projection `p_c`|status: +applicable' | LC_ALL=C sort -u
 
+echo "--- a temporary table: the error names the table as the session knows it, and its advice drops the object ---"
+tmp_url="${CLICKHOUSE_URL}&session_id=sess_06188_tmp_${CLICKHOUSE_DATABASE}&session_timeout=60&enable_parallel_replicas=0"
+tmp_query()
+{
+    ${CLICKHOUSE_CURL} -sS "${tmp_url}" --data-binary "$1"
+}
+tmp_query "CREATE TEMPORARY TABLE tmp (a UInt64, b UInt64, c UInt64) ENGINE = MergeTree ORDER BY a SETTINGS ${table_settings}"
+tmp_query "INSERT INTO tmp SELECT number, number, number FROM numbers(1000)"
+tmp_query "CREATE HYPOTHETICAL INDEX i_c ON tmp (c) TYPE minmax"
+tmp_query "CREATE HYPOTHETICAL PROJECTION p_c ON tmp (SELECT a, b, c ORDER BY b)"
+tmp_query "ALTER TABLE tmp DROP COLUMN c SETTINGS mutations_sync = 2"
+# the index is validated first, so the first error is the index's and the second the projection's
+for _ in 1 2; do
+    error=$(tmp_query "EXPLAIN WHATIF SELECT a FROM tmp WHERE b = 42")
+    grep -oE 'of table [^ ]+' <<< "${error}"
+    advice=$(grep -oE 'DROP HYPOTHETICAL [A-Z]+ `[^`]+` ON [^ ]+' <<< "${error}" | sed 's/\.$//')
+    echo "${advice}"
+    tmp_query "${advice}"
+done
+tmp_query "SELECT (SELECT count() FROM system.hypothetical_indexes), (SELECT count() FROM system.hypothetical_projections)"
+tmp_query "DROP TEMPORARY TABLE tmp"
+
 echo "--- a column that EXCEPT STRICT or REPLACE STRICT names becomes MATERIALIZED or ALIAS: the error of ADD PROJECTION ---"
 for select in "* EXCEPT STRICT b" "* REPLACE STRICT (a + 1 AS b)"; do
     for kind in MATERIALIZED ALIAS; do

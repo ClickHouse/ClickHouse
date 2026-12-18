@@ -8,6 +8,7 @@
 #include <Analyzer/Utils.h>
 #include <Analyzer/traverseQueryTree.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/WhatIf/HypotheticalObjectStore.h>
 #include <Interpreters/WhatIf/InterpreterHypotheticalObjectQuery.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
@@ -175,10 +176,23 @@ struct HypotheticalObjects
     std::vector<HypotheticalObjectStore::ProjectionEntry> projections;
 };
 
+/// A query cannot name `_temporary_and_external_tables`, so a temporary table is named as its session knows it.
+String getTableNameForUser(const StorageID & table_id, const ContextPtr & context)
+{
+    if (table_id.getDatabaseName() == DatabaseCatalog::TEMPORARY_DATABASE && context->hasSessionContext())
+    {
+        for (const auto & [name, table] : context->getSessionContext()->getExternalTables())
+            if (table->getStorageID().uuid == table_id.uuid)
+                return backQuoteIfNeed(name);
+    }
+    return table_id.getFullTableName();
+}
+
 HypotheticalObjects validateHypotheticalObjects(
     const HypotheticalObjectStore & store, const MergeTreeData & data, const StorageMetadataPtr & metadata, const ContextPtr & context)
 {
     const auto table_id = data.getStorageID();
+    const String table_name = getTableNameForUser(table_id, context);
     HypotheticalObjects objects{store.getForTable(table_id), store.getProjectionsForTable(table_id)};
     if (!objects.indexes.empty())
         checkHypotheticalObjectTableAccess(/* is_projection = */ false, table_id.getDatabaseName(), table_id.getTableName(), context);
@@ -199,7 +213,7 @@ HypotheticalObjects validateHypotheticalObjects(
                 e.addMessage(
                     "While validating hypothetical index {} of table {} against the table as it is now. "
                     "Drop it with DROP HYPOTHETICAL INDEX {} ON {}",
-                    backQuote(entry.name()), table_id.getFullTableName(), backQuote(entry.name()), table_id.getFullTableName());
+                    backQuote(entry.name()), table_name, backQuote(entry.name()), table_name);
                 throw;
             }
         };
@@ -219,7 +233,7 @@ HypotheticalObjects validateHypotheticalObjects(
             e.addMessage(
                 "While validating hypothetical projection {} of table {} against the table as it is now. "
                 "Drop it with DROP HYPOTHETICAL PROJECTION {} ON {}",
-                backQuote(entry.name()), table_id.getFullTableName(), backQuote(entry.name()), table_id.getFullTableName());
+                backQuote(entry.name()), table_name, backQuote(entry.name()), table_name);
             throw;
         }
         /// the estimate reads the projection's columns

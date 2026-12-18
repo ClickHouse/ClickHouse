@@ -27,6 +27,12 @@ hypothetical index `i_c`
 --- a dropped column that the projection reads: the error names the projection ---
 UNKNOWN_IDENTIFIER
 hypothetical projection `p_c`
+--- a temporary table: the error names the table as the session knows it, and its advice drops the object ---
+of table tmp
+DROP HYPOTHETICAL INDEX `i_c` ON tmp
+of table tmp
+DROP HYPOTHETICAL PROJECTION `p_c` ON tmp
+0	0
 --- a column that EXCEPT STRICT or REPLACE STRICT names becomes MATERIALIZED or ALIAS: the error of ADD PROJECTION ---
 * EXCEPT STRICT b, MATERIALIZED: (BAD_ARGUMENTS), twin: (BAD_ARGUMENTS)
 * EXCEPT STRICT b, ALIAS: (BAD_ARGUMENTS), twin: (BAD_ARGUMENTS)
