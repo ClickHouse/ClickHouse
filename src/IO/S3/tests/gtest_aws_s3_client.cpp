@@ -2228,7 +2228,7 @@ public:
 
         if (left > 0)
         {
-            const std::string error_body = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Error><Code>" + error_code
+            const std::string error_body = R"(<?xml version="1.0" encoding="UTF-8"?><Error><Code>)" + error_code
                 + "</Code><Message>scripted failure</Message></Error>";
             response.setContentType("application/xml");
             response.setStatus(error_status);
