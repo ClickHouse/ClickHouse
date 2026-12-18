@@ -393,7 +393,7 @@ void DatabasePostgreSQL::createTable(ContextPtr local_context, const String & ta
 {
     const auto & create = create_query->as<ASTCreateQuery>();
 
-    if (!create->attach)
+    if (!create->attach) // STYLE_CHECK_ALLOW_ATTACH_FLAG
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "PostgreSQL database engine does not support create table");
 
     attachTable(local_context, table_name, storage, {});
@@ -729,12 +729,12 @@ void registerDatabasePostgreSQL(DatabaseFactory & factory)
         PostgreSQLSettings postgresql_settings;
         postgresql_settings.loadFromQueryContext(*args.context);
 
-        if (auto named_collection = tryGetNamedCollectionWithOverrides(engine_args, args.context))
+        if (auto named_collection = tryGetNamedCollectionWithOverrides(engine_args, args.context, mysqlPostgreSQLSecretArguments(3)))
         {
             configuration = StoragePostgreSQL::processNamedCollectionResult(
                 *named_collection, &postgresql_settings, args.context,
                 globCaller(fmt::format("Database engine '{}'", engine_name)), /*require_table=*/ false);
-            use_table_cache = named_collection->getOrDefault<UInt64>("use_table_cache", 0);
+            use_table_cache = named_collection->getOrDefault<bool>("use_table_cache", false);
         }
         else
         {
@@ -792,7 +792,7 @@ void registerDatabasePostgreSQL(DatabaseFactory & factory)
         /// that cannot boot. The loader flag, not `internal`, is the discriminator: wrappers such as
         /// `PARALLEL WITH` run user statements as internal ones, and a user-issued `ATTACH DATABASE`
         /// is not a replay and stays fail-closed, otherwise it would be a direct bypass of the policy.
-        const bool is_internal_metadata_replay = args.is_metadata_replay && args.mode >= LoadingStrictnessLevel::ATTACH;
+        const bool is_internal_metadata_replay = args.is_metadata_replay && expectsExistingState(args.mode);
         if (!is_internal_metadata_replay)
         {
             for (const auto & address : configuration.addresses)
@@ -824,6 +824,7 @@ void registerDatabasePostgreSQL(DatabaseFactory & factory)
         .supports_arguments = true,
         .is_external = true,
         .source_access_type = AccessTypeObjects::Source::POSTGRES,
+        .named_collection_argument = true,
     }, Documentation{
         .description = R"DOCS_MD(
 Allows to connect to databases on a remote [PostgreSQL](https://www.postgresql.org) server. Supports read and write operations (`SELECT` and `INSERT` queries) to exchange data between ClickHouse and PostgreSQL.

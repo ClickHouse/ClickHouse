@@ -911,13 +911,13 @@ String ColumnStatistics::getNameForLogs() const
     return ret;
 }
 
-ColumnsStatistics::ColumnsStatistics(const ColumnsDescription & columns)
+ColumnsStatistics::ColumnsStatistics(const ColumnsDescription & columns, const NameSet & exclude_columns)
 {
     const auto & factory = MergeTreeStatisticsFactory::instance();
 
     for (const auto & column : columns)
     {
-        if (!column.statistics.empty())
+        if (!column.statistics.empty() && !exclude_columns.contains(column.name))
             emplace(column.name, factory.get(column));
     }
 }
@@ -1225,7 +1225,10 @@ bool canStatisticsTrackMinMax(const DataTypePtr & data_type)
 bool canStatisticsTrackSum(const DataTypePtr & data_type)
 {
     /// `Nullable` is summed over the non-NULL values; `LowCardinality` is not supported.
-    return WhichDataType(removeNullable(data_type)).isIntegerOrDecimal();
+    /// The 512-bit types are left out: the state of their sum does not fit in `StatisticsBasicSumStateSize`,
+    /// and making it larger would grow the statistics of every other column.
+    WhichDataType which(removeNullable(data_type));
+    return which.isIntegerOrDecimal() && !which.isInt512() && !which.isUInt512() && !which.isDecimal512();
 }
 
 }

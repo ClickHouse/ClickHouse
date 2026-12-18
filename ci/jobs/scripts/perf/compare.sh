@@ -490,20 +490,10 @@ function run_tests
         fi
     fi
 
-    # For PRs w/o changes in test definitions, test only a subset of queries,
-    # and run them less times. If the corresponding environment variables are
-    # already set, keep those values.
+    # The same limit applies to PRs and to the master branch. If CHPC_MAX_QUERIES
+    # is already set, keep its value.
     #
     # NOTE: too high CHPC_RUNS/CHPC_MAX_QUERIES may hit internal CI timeout.
-    # NOTE: Currently we disabled complete run even for master branch
-    #if [ "$PR_TO_TEST" -ne 0 ] && [ "$(wc -l < changed-test-definitions.txt)" -eq 0 ]
-    #then
-    #    CHPC_RUNS=${CHPC_RUNS:-7}
-    #    CHPC_MAX_QUERIES=${CHPC_MAX_QUERIES:-10}
-    #else
-    #    CHPC_RUNS=${CHPC_RUNS:-13}
-    #    CHPC_MAX_QUERIES=${CHPC_MAX_QUERIES:-0}
-    #fi
 
     # CHPC_RUNS has no default any more: it is forwarded to perf.py --runs
     # ("at least N runs per query") only when the caller set it; otherwise the
@@ -551,14 +541,6 @@ function run_tests
         profile_seconds=$(awk "BEGIN { print ($profile_seconds_left > 0 ? 10 : 0) }")
 
         max_queries=0
-# TODO: remove?
-#        if rg --quiet "$(basename $test)" changed-test-definitions.txt
-#        then
-#          # Run all queries from changed test files to ensure that all new queries will be tested.
-#          max_queries=0
-#        else
-#          max_queries=$CHPC_MAX_QUERIES
-#        fi
 
         (
             set +x
@@ -637,21 +619,19 @@ function get_profiles
     # smaller.
     local query_log_columns="type, event_time, query_id, query_duration_ms, memory_usage, read_rows, read_bytes, written_rows, written_bytes, result_rows, result_bytes, query, exception_code, exception, ProfileEvents, Settings"
 
-    # The only consumer of the trace_log dump is the 'stacks' table below, which
-    # reads exactly these four columns. The dropped ones include the per-frame
-    # 'symbols' and 'lines' arrays - by far the largest fields, and unused because
-    # symbols are resolved through *-addresses.tsv instead. A full dump reaches
-    # tens of GBs and can exhaust the runner disk.
-    local trace_log_columns="query_id, trace, trace_type, size"
+    # The only consumer is the 'stacks' table below, which sums the samples of
+    # each stack, so dump them already summed. Deallocation samples are dropped:
+    # their stack is the free site, not the allocation site.
+    local trace_log_query="select query_id, trace, trace_type, count() samples, sum(size) bytes from system.trace_log where size >= 0 group by query_id, trace_type, trace"
 
     clickhouse-client --port $LEFT_SERVER_PORT --query "select $query_log_columns from system.query_log where type in ('QueryFinish', 'ExceptionWhileProcessing') format TSVWithNamesAndTypes" > left-query-log.tsv ||: &
-    clickhouse-client --port $LEFT_SERVER_PORT --query "select $trace_log_columns from system.trace_log format TSVWithNamesAndTypes" > left-trace-log.tsv ||: &
+    clickhouse-client --port $LEFT_SERVER_PORT --query "$trace_log_query format TSVWithNamesAndTypes" > left-trace-log.tsv ||: &
     clickhouse-client --port $LEFT_SERVER_PORT --query "select arrayJoin(trace) addr, concat(splitByChar('/', addressToLine(addr))[-1], '#', demangle(addressToSymbol(addr)) ) name from system.trace_log group by addr format TSVWithNamesAndTypes" > left-addresses.tsv ||: &
     clickhouse-client --port $LEFT_SERVER_PORT --query "select * from system.metric_log format TSVWithNamesAndTypes" > left-metric-log.tsv ||: &
     clickhouse-client --port $LEFT_SERVER_PORT --query "select * from system.asynchronous_metric_log format TSVWithNamesAndTypes" > left-async-metric-log.tsv ||: &
 
     clickhouse-client --port $RIGHT_SERVER_PORT --query "select $query_log_columns from system.query_log where type in ('QueryFinish', 'ExceptionWhileProcessing') format TSVWithNamesAndTypes" > right-query-log.tsv ||: &
-    clickhouse-client --port $RIGHT_SERVER_PORT --query "select $trace_log_columns from system.trace_log format TSVWithNamesAndTypes" > right-trace-log.tsv ||: &
+    clickhouse-client --port $RIGHT_SERVER_PORT --query "$trace_log_query format TSVWithNamesAndTypes" > right-trace-log.tsv ||: &
     clickhouse-client --port $RIGHT_SERVER_PORT --query "select arrayJoin(trace) addr, concat(splitByChar('/', addressToLine(addr))[-1], '#', demangle(addressToSymbol(addr)) ) name from system.trace_log group by addr format TSVWithNamesAndTypes" > right-addresses.tsv ||: &
     clickhouse-client --port $RIGHT_SERVER_PORT --query "select * from system.metric_log format TSVWithNamesAndTypes" > right-metric-log.tsv ||: &
     clickhouse-client --port $RIGHT_SERVER_PORT --query "select * from system.asynchronous_metric_log format TSVWithNamesAndTypes" > right-async-metric-log.tsv ||: &
@@ -1113,6 +1093,7 @@ do
             ${CHPC_RUNS:+--runs "$CHPC_RUNS"} ${PR_TO_TEST:+--pr-number "$PR_TO_TEST"} \
             --max-queries 0 --profile-seconds 0 --stop-merges \
             ${CHPC_TABLE_ENGINE:+--table-engine "$CHPC_TABLE_ENGINE"} \
+            ${CHPC_CODE_PLACEMENT_RUNS:+--code-placement-runs "$CHPC_CODE_PLACEMENT_RUNS"} \
             --queries-to-run $confirm_indexes \
             > "${confirm_dir}/$confirm_test-raw-$placement.tsv.tmp" \
             2> "${confirm_dir}/$confirm_test-err-$placement.log"
@@ -1123,6 +1104,15 @@ do
             rm -f "${confirm_dir}/$confirm_test-raw-$placement.tsv.tmp" ||:
         fi
     done
+
+    # The counters and the CPU samples of the runs for the code placement check (step 6) are in the
+    # system tables of the servers: read them while the servers are up. Without them there is no check.
+    if [ -n "${CHPC_CODE_PLACEMENT_RUNS:-}" ]
+    then
+        python3 "$script_dir/code_placement.py" collect --confirm-dir "$confirm_dir" \
+            --stack-placement "$placement" --port "$LEFT_SERVER_PORT" "$RIGHT_SERVER_PORT" \
+            || echo "confirm_changes: WARNING: cannot read the code placement runs at stack placement $placement"
+    fi
 done
 
 # Stop the servers again: the subsequent report stages run memory-heavy
@@ -1313,6 +1303,17 @@ then
 fi
 
 echo "confirm_changes: $(wc -l < ${confirm_dir}/unconfirmed-queries.tsv) of $flagged_count flagged queries did not reproduce after restart"
+
+# 6. A slowdown that did reproduce can still be not a property of the change: the same machine code that does
+# the same work, slower because the linker put it at other addresses. code_placement.py tells that from the
+# runs that the reruns made with --code-placement-runs and from the two executables, and writes its verdicts
+# to code-placement.tsv. A query without a row there, as after any failure here, keeps the verdict of the rerun.
+if [ -n "${CHPC_CODE_PLACEMENT_RUNS:-}" ]
+then
+    timeout --foreground -k 10 180 python3 "$script_dir/code_placement.py" verdict --confirm-dir "$confirm_dir" \
+        --binary left/clickhouse right/clickhouse \
+        || echo "confirm_changes: WARNING: the code placement check failed, the reproduced slowdowns keep their verdict"
+fi
 }
 
 # Analyze results
@@ -1893,12 +1894,9 @@ create table stacks engine File(TSV, 'report/stacks.$version.tsv') as
             ';'
         ) readable_trace,
         -- Allocation samples are weighted by bytes; CPU/Real samples by count.
-        multiIf(trace_type in ('MemorySample', 'JemallocSample'), toUInt64(sum(size)), count()) c
+        multiIf(trace_type in ('MemorySample', 'JemallocSample'), toUInt64(sum(bytes)), sum(samples)) c
     from trace_log
     join unstable_query_runs using query_id
-    -- Drop deallocation samples: their stack is the free site, not the
-    -- allocation site, so they cannot be folded with the matching allocation.
-    where size >= 0
     group by test, query_index, trace_type, trace
     order by test, query_index, trace_type, trace
     ;

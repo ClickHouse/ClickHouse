@@ -2,7 +2,7 @@
 # Tags: no-fasttest
 # The container of the fast test is not privileged, so it does not allow the namespaces of the isolation.
 
-# A server with `filesystem_isolation` and a relative `hdfs.libhdfs3_conf` keeps visible the file that `Server::main`
+# A server with `filesystem_isolation` and a relative `hdfs.libhdfs3_conf` keeps visible the file that the HDFS client
 # uses: the one in the working directory, and the one next to the main configuration only if there is none in the
 # working directory. The keytabs of Kerberos for HDFS, also for a user of HDFS, and the directory of its cache of the
 # tickets stay visible as well.

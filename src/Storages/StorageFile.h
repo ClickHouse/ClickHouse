@@ -171,8 +171,9 @@ public:
 
     static SchemaCache & getSchemaCache(const ContextPtr & context);
 
-    /// Renaming the files read (`rename_files_after_processing`) is a write to the source.
-    static void checkAccessForRenamingFiles(const ContextPtr & context);
+    /// A write to the source other than an insert into it (renaming the files read, recording the rows an
+    /// input format skipped): needs `WRITE ON FILE` and is refused in readonly mode.
+    static void checkAccessForWritingFiles(const ContextPtr & context);
 
     bool supportsTrivialCountOptimization(const StorageSnapshotPtr &, ContextPtr) const override { return true; }
 
@@ -388,6 +389,7 @@ private:
         FilesIteratorPtr files_iterator_,
         std::unique_ptr<ReadBuffer> read_buf_,
         bool need_only_count_,
+        bool count_in_one_chunk_,
         FormatParserSharedResourcesPtr parser_shared_resources_,
         FormatFilterInfoPtr format_filter_info_,
         LazyFileRegistryPtr lazy_row_index_registry_ = nullptr,
@@ -497,6 +499,8 @@ private:
     NamesAndTypesList requested_columns;
     NamesAndTypesList requested_virtual_columns;
     Block block_for_format;
+    /// See `getColumnNamesHashForNumRowsCache`, computed once since the header and the format do not change between files.
+    std::optional<UInt128> num_rows_cache_header_hash;
     SerializationInfoByName serialization_hints;
     NameSet map_columns_read_by_keys;
     NameSet map_columns_read_by_values;
@@ -507,6 +511,7 @@ private:
 
     bool finished_generate = false;
     bool need_only_count = false;
+    const bool count_in_one_chunk = false;
     size_t total_rows_in_file = 0;
 
     /// Lazy materialization: when set, a `__global_row_index` column is appended to every chunk

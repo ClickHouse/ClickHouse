@@ -7,6 +7,7 @@
 #include <Interpreters/ReplicatedDatabaseQueryStatusSource.h>
 #include <Interpreters/Context.h>
 #include <Common/FailPoint.h>
+#include <Common/ZooKeeper/ZooKeeperPathUtils.h>
 
 namespace DB
 {
@@ -51,7 +52,7 @@ ExecutionStatus ReplicatedDatabaseQueryStatusSource::checkStatus([[maybe_unused]
     /// A present finished/<host_id> for a Replicated database always holds status 0; an absent one is the benign
     /// cleaner/retry race, not a remote error. This is a debug/sanitizer-only cross-check.
 #ifdef DEBUG_OR_SANITIZER_BUILD
-    fs::path status_path = fs::path(node_path) / "finished" / host_id;
+    const String status_path = zkutil::joinZooKeeperPath(node_path, "finished", host_id);
     bool node_exists = true;
     ExecutionStatus status(-1, "Cannot obtain error message");
     if (finished_node_data_available)
@@ -75,7 +76,7 @@ ExecutionStatus ReplicatedDatabaseQueryStatusSource::checkStatus([[maybe_unused]
         fiu_do_on(FailPoints::replicated_database_status_finished_node_fallback_get_fault,
         {
             throw Exception(ErrorCodes::FAULT_INJECTED,
-                "Injected fault in the per-host finished-node get fallback for {}", status_path.string());
+                "Injected fault in the per-host finished-node get fallback for {}", status_path);
         });
         status = getExecutionStatus(status_path, &node_exists);
     }
@@ -90,12 +91,12 @@ ExecutionStatus ReplicatedDatabaseQueryStatusSource::checkStatus([[maybe_unused]
     /// (tryDeserializeText is atomic, so the sentinel survives) which the cross-check must still surface.
     if (!node_exists)
     {
-        LOG_DEBUG(log, "finished node {} is absent (benign cleaner/retry race), reporting success", status_path.string());
+        LOG_DEBUG(log, "finished node {} is absent (benign cleaner/retry race), reporting success", status_path);
         return ExecutionStatus{0};
     }
     if (status.code < 0)
         LOG_WARNING(log, "finished node {} is present but its status payload could not be deserialized, "
-                    "surfacing it via the cross-check", status_path.string());
+                    "surfacing it via the cross-check", status_path);
     return status;
 #else
     return ExecutionStatus{0};
@@ -137,7 +138,7 @@ Strings ReplicatedDatabaseQueryStatusSource::getNodesToWait()
         node_to_wait = "synced";
     }
 
-    return {String(fs::path(node_path) / node_to_wait), String(fs::path(node_path) / "active")};
+    return {zkutil::joinZooKeeperPath(node_path, node_to_wait), zkutil::joinZooKeeperPath(node_path, "active")};
 }
 
 bool ReplicatedDatabaseQueryStatusSource::wantsFinishedNodeData() const
@@ -229,11 +230,11 @@ void ReplicatedDatabaseQueryStatusSource::fillHostStatus(const String & host_id,
 Block ReplicatedDatabaseQueryStatusSource::getSampleBlock()
 {
     return Block{
-        {std::make_shared<DataTypeString>(), "shard"},
-        {std::make_shared<DataTypeString>(), "replica"},
+        {make_intrusive<DataTypeString>(), "shard"},
+        {make_intrusive<DataTypeString>(), "replica"},
         {getStatusEnum(), "status"},
-        {std::make_shared<DataTypeUInt64>(), "num_hosts_remaining"},
-        {std::make_shared<DataTypeUInt64>(), "num_hosts_active"},
+        {make_intrusive<DataTypeUInt64>(), "num_hosts_remaining"},
+        {make_intrusive<DataTypeUInt64>(), "num_hosts_active"},
     };
 }
 }
