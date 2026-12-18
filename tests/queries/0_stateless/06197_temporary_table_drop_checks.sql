@@ -12,8 +12,8 @@ SELECT count() FROM t_06197;
 
 TRUNCATE TEMPORARY TABLE t_06197;
 DROP TEMPORARY TABLE IF EMPTY t_06197;
-SELECT count() FROM system.tables WHERE is_temporary AND name = 't_06197';
+SELECT count() FROM system.tables WHERE database = '' AND is_temporary AND name = 't_06197';
 
 CREATE TEMPORARY VIEW v_06197 AS SELECT 1;
 DROP TEMPORARY VIEW v_06197;
-SELECT count() FROM system.tables WHERE is_temporary AND name = 'v_06197';
+SELECT count() FROM system.tables WHERE database = '' AND is_temporary AND name = 'v_06197';
