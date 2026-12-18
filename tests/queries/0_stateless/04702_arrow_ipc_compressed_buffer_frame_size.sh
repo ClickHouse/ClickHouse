@@ -103,6 +103,13 @@ def set_frame_content_size(d, prefix_off, value):
 
 
 ch_offs = prefix_offsets(ch_lz4)
+
+# The writer declares 256 KiB blocks, but `big` below needs a block that can produce more. Every block of these
+# frames also fits the 4 MiB maximum, so declare that.
+for off in ch_offs:
+    ch_lz4[off + 13] = 0x70
+    hc_off = off + 14 + (8 if ch_lz4[off + 12] & 0x08 else 0) + (4 if ch_lz4[off + 12] & 0x01 else 0)
+    ch_lz4[hc_off] = (xxh32(bytes(ch_lz4[off + 12:hc_off])) >> 8) & 0xFF
 arrow_offs = prefix_offsets(arrow_lz4)
 zstd_offs = prefix_offsets(ch_zstd, ZSTD_MAGIC)
 assert len(arrow_offs) >= 2, f"expected >= 2 compressed buffers, got {len(arrow_offs)}"
