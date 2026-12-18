@@ -1,5 +1,4 @@
 #include <Core/SortDescription.h>
-#include <Functions/FunctionFactory.h>
 #include <Processors/QueryPlan/ArrayJoinStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/LimitStep.h>
@@ -52,15 +51,7 @@ bool shouldSkipTopKAboveMergeTreeInput(
 void addArrayJoinEmptinessFilter(const ArrayJoinStep & array_join, QueryPlan::Node *& input_node, QueryPlan::Nodes & nodes)
 {
     ActionsDAG dag(input_node->step->getOutputHeader()->getColumnsWithTypeAndName());
-    auto not_empty_function = FunctionFactory::instance().get("notEmpty", nullptr);
-
-    ActionsDAG::NodeRawConstPtrs not_empty;
-    for (const auto & name : array_join.getColumns())
-        not_empty.push_back(&dag.addFunction(not_empty_function, {&dag.findInOutputs(name)}, {}));
-
-    const auto * condition = not_empty.front();
-    if (not_empty.size() > 1)
-        condition = &dag.addFunction(FunctionFactory::instance().get("or", nullptr), std::move(not_empty), {});
+    const auto * condition = &array_join.addNonEmptyCondition(dag);
 
     if (condition->column)
         return;

@@ -15,7 +15,7 @@ using ArrayJoinActionPtr = std::shared_ptr<ArrayJoinAction>;
 class ArrayJoinStep : public ITransformingStep
 {
 public:
-    ArrayJoinStep(const SharedHeader & input_header_, ArrayJoin array_join_, bool is_unaligned_, size_t max_block_size_, bool enable_lazy_columns_replication_);
+    ArrayJoinStep(const SharedHeader & input_header_, ArrayJoin array_join_, bool is_unaligned_, size_t max_block_size_, bool enable_lazy_columns_replication_, NameSet only_sizes_columns_ = {});
 
     ArrayJoinStep(const ArrayJoinStep & other)
         : ITransformingStep(other)
@@ -27,6 +27,7 @@ public:
         , element_filter_column_name(other.element_filter_column_name)
         , remove_element_filter_column(other.remove_element_filter_column)
         , has_relaxed_filter_below(other.has_relaxed_filter_below)
+        , only_sizes_columns(other.only_sizes_columns)
     {}
 
     [[nodiscard]] String getName() const override { return "ArrayJoin"; }
@@ -42,6 +43,12 @@ public:
 
     /// the step as arrayJoin(col), or arrayJoin(emptyArrayToSingle(col)) for LEFT, empty if it has no such form
     [[nodiscard]] std::optional<ActionsDAG> toActionsDAG() const;
+
+    /// a filter of the elements can move into the step
+    [[nodiscard]] bool canFuseElementFilter() const { return !element_filter && only_sizes_columns.empty(); }
+
+    /// adds to a dag over the input the condition that an inner join keeps the row
+    [[nodiscard]] const ActionsDAG::Node & addNonEmptyCondition(ActionsDAG & dag) const;
 
     /// Attach an element-space filter (the fuse-filter pass sets this); the DAG references only joined columns
     void setElementFilter(ActionsDAG filter_dag, String filter_column_name, bool remove_filter_column);
@@ -61,18 +68,22 @@ public:
 
     [[nodiscard]] QueryPlanStepPtr clone() const override;
 
-    /// Every column of the input is a column of the output at the same position, an array joined column with the type of
-    /// its elements. The step cannot drop a column, and the ones it reads are always needed: the array joined ones decide
-    /// how many rows there are, and the filter of the elements reads row columns as well.
+    /// the step drops only an array joined column that nothing reads the elements of
     [[nodiscard]] bool canRemoveUnusedColumns() const override;
     [[nodiscard]] UnneededInputPositions getUnneededColumns(const VectorWithMemoryTracking<size_t> & unneeded_output_positions) const override;
     RemoveUnusedColumnsResult removeUnusedColumns(const VectorWithMemoryTracking<size_t> & unneeded_output_positions, const VectorWithMemoryTracking<PrunedInput> & inputs) override;
+
+    /// a column the step does not read passes as subcolumns, a sizes-only array as size0
+    [[nodiscard]] VectorWithMemoryTracking<ColumnsToSubcolumns> getNeededSubcolumns(const ColumnsToSubcolumns & needed) const override;
+    ReplacedColumns replaceColumnsWithSubcolumns(const ColumnsToSubcolumns & needed, const VectorWithMemoryTracking<ReplacedColumns> & replaced) override;
 
 private:
     void updateOutputHeader() override;
 
     /// The columns of the input the step reads: the array joined ones, and the ones the filter of the elements reads.
     [[nodiscard]] NameSet getReadColumns() const;
+
+    [[nodiscard]] VectorWithMemoryTracking<size_t> getInputPositionsOfOutputs() const;
 
     ArrayJoin array_join;
     bool is_unaligned = false;
@@ -83,6 +94,7 @@ private:
     String element_filter_column_name;
     bool remove_element_filter_column = false;
     bool has_relaxed_filter_below = false;
+    NameSet only_sizes_columns;
 };
 
 }
