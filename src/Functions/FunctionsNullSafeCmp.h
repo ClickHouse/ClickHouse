@@ -10,6 +10,7 @@
 #include <Columns/ColumnDynamic.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnTuple.h>
+#include <Columns/ColumnsCommon.h>
 #include <DataTypes/getLeastSupertype.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeLowCardinality.h>
@@ -417,16 +418,46 @@ public:
             return res;
         }
 
+        /// Like `ColumnTuple::compareAt`, an element is compared only in the rows that the previous elements left undecided:
+        /// the rows where a previous element is distinct, or where a tuple is NULL, are not compared any more.
         std::fill(res_data.begin(), res_data.end(), 1);
+        IColumn::Filter undecided(input_rows_count);
+        for (size_t i = 0; i < input_rows_count; ++i)
+        {
+            const bool left_is_null = left_tuple.null_map && (*left_tuple.null_map)[left_tuple.is_const ? 0 : i];
+            const bool right_is_null = right_tuple.null_map && (*right_tuple.null_map)[right_tuple.is_const ? 0 : i];
+            undecided[i] = !left_is_null && !right_is_null;
+        }
+
         for (size_t element = 0; element < left_tuple.tuple->tupleSize(); ++element)
         {
+            const size_t undecided_rows = countBytesInFilter(undecided);
+            if (undecided_rows == 0)
+                break;
+
+            ColumnPtr left_element = get_element(left_tuple, element);
+            ColumnPtr right_element = get_element(right_tuple, element);
+            if (undecided_rows != input_rows_count)
+            {
+                left_element = left_element->filter(undecided, undecided_rows);
+                right_element = right_element->filter(undecided, undecided_rows);
+            }
+
             ColumnPtr element_res = executeNotDistinctWithFixedString(
-                {get_element(left_tuple, element), left_tuple_type->getElement(element), ""},
-                {get_element(right_tuple, element), right_tuple_type->getElement(element), ""},
-                input_rows_count);
+                {left_element, left_tuple_type->getElement(element), ""},
+                {right_element, right_tuple_type->getElement(element), ""},
+                undecided_rows);
             const auto & element_data = assert_cast<const ColumnUInt8 &>(*element_res).getData();
-            for (size_t i = 0; i < input_rows_count; ++i)
-                res_data[i] &= element_data[i];
+            for (size_t i = 0, j = 0; i < input_rows_count; ++i)
+            {
+                if (!undecided[i])
+                    continue;
+                if (!element_data[j++])
+                {
+                    res_data[i] = 0;
+                    undecided[i] = 0;
+                }
+            }
         }
 
         apply_nulls();
