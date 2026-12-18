@@ -9,6 +9,7 @@
 #include <Poco/UUID.h>
 #include <Poco/Util/AbstractConfiguration.h>
 #include <Poco/Util/Application.h>
+#include <Common/OpenSSLHelpers.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/CurrentThread.h>
 #include <Common/quoteString.h>
@@ -25,6 +26,7 @@
 #include <Common/FailPoint.h>
 #include <Common/getNumberOfCPUCoresToUse.h>
 #include <Processors/QueryPlan/Profiling/Capture/QueryPlanLogCapture.h>
+#include <base/getFQDNOrHostName.h>
 #include <base/getMemoryAmount.h>
 #include <Common/Stopwatch.h>
 #include <Common/formatReadable.h>
@@ -50,6 +52,7 @@
 #include <Coordination/KeeperDispatcher.h>
 #include <Core/BackgroundSchedulePool.h>
 #include <Core/Settings.h>
+#include <Formats/FormatEncodingRunner.h>
 #include <Formats/FormatFactory.h>
 #include <Databases/DatabaseReplicatedSettings.h>
 #include <Databases/IDatabase.h>
@@ -988,6 +991,9 @@ struct ContextSharedPart : boost::noncopyable
     std::shared_ptr<AsynchronousInsertQueue> async_insert_queue;
 
     std::atomic_bool is_distributed_cache_server = false;
+    std::atomic<UInt16> streaming_exchange_listener_port = 0;
+    std::atomic_bool auth_use_forwarded_address = false;
+    MultiVersion<Context::ServerConnectionConfig> server_connection_config{std::make_unique<const Context::ServerConnectionConfig>()};
 
     /// Server listener port registry. Reads come from concurrent SQL contexts
     /// (the `getServerPort` SQL function); writes happen during server startup
@@ -1171,7 +1177,7 @@ struct ContextSharedPart : boost::noncopyable
         return config ? *config : Poco::Util::Application::instance().config();
     }
 
-    const Poco::Util::AbstractConfiguration & getConfigRef() const
+    const Poco::Util::AbstractConfiguration & getConfigRefSlow() const
     {
         SharedLockGuard lock(mutex);
         return config ? *config : Poco::Util::Application::instance().config();
@@ -1830,7 +1836,7 @@ std::shared_ptr<IDisk> Context::getDatabaseDisk() const
     // It is not necessary to introduce a mutex here.
     auto target_db_disk = [&]() -> std::shared_ptr<IDisk>
     {
-        const auto & config = shared->getConfigRef();
+        const auto & config = shared->getConfigRefSlow();
         const auto & disk_map = getDisksMap();
         auto disk_name = config.getString("database_disk.disk", DiskSelector::DEFAULT_DISK_NAME);
 
@@ -2433,9 +2439,9 @@ void Context::setConfig(const ConfigurationPtr & config)
     shared->setConfig(config);
 }
 
-const Poco::Util::AbstractConfiguration & Context::getConfigRef() const
+const Poco::Util::AbstractConfiguration & Context::getConfigRefSlow() const
 {
-    return shared->getConfigRef();
+    return shared->getConfigRefSlow();
 }
 
 AccessControl & Context::getAccessControl()
@@ -5037,7 +5043,7 @@ void Context::addDictionariesConfigRepository(const Poco::Util::AbstractConfigur
     }
 
     auto app_path = getPath();
-    auto config_path = getConfigRef().getString("config-file", "config.xml");
+    auto config_path = getConfigRefSlow().getString("config-file", "config.xml");
     auto repository = std::make_unique<ExternalLoaderXMLConfigRepository>(app_path, config_path, patterns);
     shared->external_dictionaries_config_repository = repository.get();
     shared->dictionaries_xmls = external_dictionaries_loader.addConfigRepository(std::move(repository));
@@ -5079,7 +5085,7 @@ void Context::loadOrReloadUserDefinedExecutableFunctions(const Poco::Util::Abstr
     else
     {
         auto app_path = getPath();
-        auto config_path = getConfigRef().getString("config-file", "config.xml");
+        auto config_path = getConfigRefSlow().getString("config-file", "config.xml");
         auto repository = std::make_unique<ExternalLoaderXMLConfigRepository>(app_path, config_path, patterns);
         shared->user_defined_executable_functions_config_repository = repository.get();
         shared->user_defined_executable_functions_xmls = external_user_defined_executable_functions_loader.addConfigRepository(std::move(repository));
@@ -5135,7 +5141,7 @@ void Context::loadUserDefinedExecutableFunctionDrivers(const Poco::Util::Abstrac
     auto patterns_values = getMultipleValuesFromConfig(config, "", "user_defined_executable_function_drivers_config");
 
     auto app_path = getPath();
-    auto config_path = getConfigRef().getString("config-file", "config.xml");
+    auto config_path = getConfigRefSlow().getString("config-file", "config.xml");
     auto config_dir = std::filesystem::path(config_path).parent_path();
 
     std::vector<UserDefinedExecutableFunctionDriverRegistry::ConfigWithPath> driver_configs;
@@ -5270,7 +5276,7 @@ WasmModuleManager & Context::getWasmModuleManager() const
 Lemmatizers & Context::getLemmatizers() const
 {
     callOnce(shared->lemmatizers_initialized, [&] {
-        shared->lemmatizers.emplace(getConfigRef());
+        shared->lemmatizers.emplace(getConfigRefSlow());
     });
 
     return *shared->lemmatizers;
@@ -5280,7 +5286,7 @@ Lemmatizers & Context::getLemmatizers() const
 BackupsWorker & Context::getBackupsWorker() const
 {
     callOnce(shared->backups_worker_initialized, [&] {
-        const auto & config = getConfigRef();
+        const auto & config = getConfigRefSlow();
         Poco::UInt64 max_threads_max_value = 256 * getNumberOfCPUCoresToUse(); /// Limit to something unreasonable
         size_t backup_threads = std::min(max_threads_max_value, std::max(Poco::UInt64{1}, config.getUInt64("backup_threads", 16)));
         size_t restore_threads = std::min(max_threads_max_value, std::max(Poco::UInt64{1}, config.getUInt64("restore_threads", 16)));
@@ -6805,7 +6811,7 @@ BackgroundTaskSchedulingSettings Context::getBackgroundProcessingTaskSchedulingS
 {
     BackgroundTaskSchedulingSettings task_settings;
 
-    const auto & config = getConfigRef();
+    const auto & config = getConfigRefSlow();
     task_settings.thread_sleep_seconds = config.getDouble("background_processing_pool_thread_sleep_seconds", 10);
     task_settings.thread_sleep_seconds_random_part = config.getDouble("background_processing_pool_thread_sleep_seconds_random_part", 1.0);
     task_settings.thread_sleep_seconds_if_nothing_to_do = config.getDouble("background_processing_pool_thread_sleep_seconds_if_nothing_to_do", 0.1);
@@ -6820,7 +6826,7 @@ BackgroundTaskSchedulingSettings Context::getBackgroundMoveTaskSchedulingSetting
 {
     BackgroundTaskSchedulingSettings task_settings;
 
-    const auto & config = getConfigRef();
+    const auto & config = getConfigRefSlow();
     task_settings.thread_sleep_seconds = config.getDouble("background_move_processing_pool_thread_sleep_seconds", 10);
     task_settings.thread_sleep_seconds_random_part = config.getDouble("background_move_processing_pool_thread_sleep_seconds_random_part", 1.0);
     task_settings.thread_sleep_seconds_if_nothing_to_do = config.getDouble("background_move_processing_pool_thread_sleep_seconds_if_nothing_to_do", 0.1);
@@ -6836,7 +6842,7 @@ BackgroundTaskSchedulingSettings Context::getBackgroundStreamingTaskSchedulingSe
 {
     BackgroundTaskSchedulingSettings task_settings;
 
-    const auto & config = getConfigRef();
+    const auto & config = getConfigRefSlow();
     task_settings.thread_sleep_seconds = config.getDouble("background_streaming_processing_pool_thread_sleep_seconds", 10);
     task_settings.thread_sleep_seconds_random_part = config.getDouble("background_streaming_processing_pool_thread_sleep_seconds_random_part", 1.0);
     task_settings.thread_sleep_seconds_if_nothing_to_do = config.getDouble("background_streaming_processing_pool_thread_sleep_seconds_if_nothing_to_do", 0.1);
@@ -7282,7 +7288,7 @@ void Context::reloadDistributedCacheThrottlerConfig(size_t read_bandwidth, size_
 
 bool Context::hasDistributedDDL() const
 {
-    return getConfigRef().has("distributed_ddl");
+    return getConfigRefSlow().has("distributed_ddl");
 }
 
 void Context::setDDLWorker(std::unique_ptr<DDLWorker> ddl_worker, const LoadTaskPtrs & startup_after)
@@ -7440,7 +7446,7 @@ zkutil::ZooKeeperPtr Context::getZooKeeper() const
                 expired_zookeeper = shared->zookeeper;
                 if (!expired_zookeeper)
                 {
-                    const auto & config = shared->zookeeper_config ? *shared->zookeeper_config : getConfigRef();
+                    const auto & config = shared->zookeeper_config ? *shared->zookeeper_config : getConfigRefSlow();
                     args.emplace(config, zkutil::getZooKeeperConfigName(config));
                     args->send_receive_os_threads_nice_value = getServerSettings()[ServerSetting::os_threads_nice_value_zookeeper_client_send_receive];
                     args->enforce_component_tracking = getServerSettings()[ServerSetting::enforce_keeper_component_tracking];
@@ -7573,9 +7579,9 @@ bool Context::tryCheckClientConnectionToMyKeeperCluster() const
 {
     try
     {
-        const auto config_name = zkutil::getZooKeeperConfigName(getConfigRef());
+        const auto config_name = zkutil::getZooKeeperConfigName(getConfigRefSlow());
         /// If our server is part of main Keeper cluster
-        if (config_name == "keeper_server" || checkZooKeeperConfigIsLocal(getConfigRef(), config_name))
+        if (config_name == "keeper_server" || checkZooKeeperConfigIsLocal(getConfigRefSlow(), config_name))
         {
             LOG_DEBUG(shared->log, "Keeper server is participant of the main zookeeper cluster, will try to connect to it");
             getZooKeeper();
@@ -7584,12 +7590,12 @@ bool Context::tryCheckClientConnectionToMyKeeperCluster() const
         }
 
         Poco::Util::AbstractConfiguration::Keys keys;
-        getConfigRef().keys("auxiliary_zookeepers", keys);
+        getConfigRefSlow().keys("auxiliary_zookeepers", keys);
 
         /// If our server is part of some auxiliary_zookeeper
         for (const auto & aux_zk_name : keys)
         {
-            if (checkZooKeeperConfigIsLocal(getConfigRef(), "auxiliary_zookeepers." + aux_zk_name))
+            if (checkZooKeeperConfigIsLocal(getConfigRefSlow(), "auxiliary_zookeepers." + aux_zk_name))
             {
                 LOG_DEBUG(shared->log, "Our Keeper server is participant of the auxiliary zookeeper cluster ({}), will try to connect to it", aux_zk_name);
                 getAuxiliaryZooKeeper(aux_zk_name);
@@ -7668,7 +7674,7 @@ void Context::initializeKeeperDispatcher([[maybe_unused]] bool start_async) cons
     if (std::atomic_load_explicit(&shared->keeper_dispatcher, std::memory_order_relaxed))
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Trying to initialize Keeper multiple times");
 
-    const auto & config = getConfigRef();
+    const auto & config = getConfigRefSlow();
     if (config.has("keeper_server"))
     {
         bool is_standalone_app = config.getBool("keeper_server.standalone_keeper", getApplicationType() == ApplicationType::KEEPER);
@@ -7774,7 +7780,7 @@ zkutil::ZooKeeperPtr Context::getAuxiliaryZooKeeper(const String & name) const
                 attempt = it->second;
             else
             {
-                const auto & config = shared->auxiliary_zookeepers_config ? *shared->auxiliary_zookeepers_config : getConfigRef();
+                const auto & config = shared->auxiliary_zookeepers_config ? *shared->auxiliary_zookeepers_config : getConfigRefSlow();
                 if (zookeeper == shared->auxiliary_zookeepers.end())
                 {
                     if (name.contains(':') || name.contains('/'))
@@ -8041,12 +8047,12 @@ void Context::reloadAuxiliaryZooKeepersConfigIfChanged(const ConfigurationPtr & 
 
 bool Context::hasZooKeeper() const
 {
-    return zkutil::hasZooKeeperConfig(getConfigRef());
+    return zkutil::hasZooKeeperConfig(getConfigRefSlow());
 }
 
 bool Context::hasAuxiliaryZooKeeper(const String & name) const
 {
-    return getConfigRef().has("auxiliary_zookeepers." + name);
+    return getConfigRefSlow().has("auxiliary_zookeepers." + name);
 }
 
 void Context::reloadQueryMaskingRulesIfChanged(const ConfigurationPtr & config) const
@@ -8118,13 +8124,13 @@ const HTTPHeaderFilter & Context::getHTTPHeaderFilter() const
 
 UInt16 Context::getTCPPort() const
 {
-    const auto & config = getConfigRef();
+    const auto & config = getConfigRefSlow();
     return static_cast<UInt16>(config.getInt("tcp_port", DBMS_DEFAULT_PORT));
 }
 
 std::optional<UInt16> Context::getTCPPortSecure() const
 {
-    const auto & config = getConfigRef();
+    const auto & config = getConfigRefSlow();
     if (config.has("tcp_port_secure"))
         return config.getInt("tcp_port_secure");
     return {};
@@ -8357,7 +8363,7 @@ std::shared_ptr<Cluster> Context::getCluster(const std::string & cluster_name, b
     {
         std::lock_guard lock(shared->clusters_mutex);
 
-        const auto & config = shared->clusters_config ? *shared->clusters_config : getConfigRef();
+        const auto & config = shared->clusters_config ? *shared->clusters_config : getConfigRefSlow();
         const String config_prefix = "remote_servers." + cluster_name;
         if (config.has(config_prefix))
             return std::make_shared<Cluster>(config, *settings, "remote_servers", cluster_name, treat_local_port_as_remote);
@@ -8408,7 +8414,7 @@ void Context::reloadClusterConfig() const
             cluster_config = shared->clusters_config;
         }
 
-        const auto & config = cluster_config ? *cluster_config : getConfigRef();
+        const auto & config = cluster_config ? *cluster_config : getConfigRefSlow();
         auto new_clusters = std::make_shared<Clusters>(config, *settings, getMacros());
 
         {
@@ -8427,6 +8433,64 @@ void Context::reloadClusterConfig() const
 bool Context::isDistributedCacheServer() const
 {
     return shared->is_distributed_cache_server.load(std::memory_order_relaxed);
+}
+
+UInt16 Context::getStreamingExchangeListenerPort() const
+{
+    return shared->streaming_exchange_listener_port.load(std::memory_order_relaxed);
+}
+
+void Context::setStreamingExchangeListenerPort(UInt16 port)
+{
+    shared->streaming_exchange_listener_port.store(port);
+}
+
+bool Context::getAuthUseForwardedAddress() const
+{
+    return shared->auth_use_forwarded_address.load(std::memory_order_relaxed);
+}
+
+std::unique_ptr<const Context::ServerConnectionConfig> Context::parseServerConnectionConfig(const Poco::Util::AbstractConfiguration & config)
+{
+    auto connection_config = std::make_unique<ServerConnectionConfig>();
+    connection_config->display_name = config.getString("display_name", getFQDNOrHostName());
+    connection_config->proto_caps_send = config.getString("proto_caps.send", connection_config->proto_caps_send);
+    connection_config->proto_caps_recv = config.getString("proto_caps.recv", connection_config->proto_caps_recv);
+    connection_config->default_session_timeout = config.getInt("default_session_timeout", connection_config->default_session_timeout);
+    connection_config->max_session_timeout = config.getUInt("max_session_timeout", connection_config->max_session_timeout);
+    connection_config->enable_verbose_replicas_status = config.getBool("enable_verbose_replicas_status", true);
+    /// `allow_experimental_webterminal` is the former name of `enable_webterminal`.
+    connection_config->enable_webterminal = config.getBool("enable_webterminal", config.getBool("allow_experimental_webterminal", true));
+    connection_config->webterminal_allowed_origins = config.getString("webterminal_allowed_origins", "");
+    connection_config->auth_use_forwarded_address = config.getBool("auth_use_forwarded_address", false);
+
+    connection_config->has_http_options_response = config.has("http_options_response");
+    Strings option_keys;
+    config.keys("http_options_response", option_keys);
+    for (const auto & option_key : option_keys)
+    {
+        if (option_key != "header" && !option_key.starts_with("header["))
+            continue;
+
+        auto name = config.getString("http_options_response." + option_key + ".name", "");
+        if (name.empty())
+            LOG_WARNING(getLogger("Context"), "Empty header was found in `http_options_response`. It will not be processed.");
+        else
+            connection_config->http_options_response_headers.emplace_back(name, config.getString("http_options_response." + option_key + ".value", ""));
+    }
+
+    return connection_config;
+}
+
+void Context::setServerConnectionConfig(std::unique_ptr<const ServerConnectionConfig> connection_config)
+{
+    shared->auth_use_forwarded_address.store(connection_config->auth_use_forwarded_address);
+    shared->server_connection_config.set(std::move(connection_config));
+}
+
+std::shared_ptr<const Context::ServerConnectionConfig> Context::getServerConnectionConfig() const
+{
+    return shared->server_connection_config.get();
 }
 
 void Context::setDistributedCacheServer()
@@ -8454,7 +8518,7 @@ std::shared_ptr<Clusters> Context::getClustersImpl(std::lock_guard<std::mutex> &
 {
     if (!shared->clusters)
     {
-        const auto & config = shared->clusters_config ? *shared->clusters_config : getConfigRef();
+        const auto & config = shared->clusters_config ? *shared->clusters_config : getConfigRefSlow();
         shared->clusters = std::make_shared<Clusters>(config, *settings, getMacros());
     }
 
@@ -8483,7 +8547,7 @@ void Context::setClustersConfig(const ConfigurationPtr & config, bool enable_dis
         /// Do not update clusters if this part of config wasn't changed.
         /// Note: clusters_config must be checked for null separately from clusters, because
         /// reloadClusterConfig() (called e.g. from DNSCacheUpdater on startup) can populate
-        /// shared->clusters using the fallback getConfigRef() without setting shared->clusters_config.
+        /// shared->clusters using the fallback getConfigRefSlow() without setting shared->clusters_config.
         /// If setClustersConfig() then runs before the config reloader stores its ConfigurationPtr,
         /// dereferencing shared->clusters_config would throw Poco::NullPointerException.
         if (shared->clusters && shared->clusters_config && isSameConfiguration(*config, *shared->clusters_config, config_name))
@@ -8531,7 +8595,7 @@ void Context::initializeSystemLogs()
     /// for example, system.filesystem_cache_log will be triggered by parts loading
     /// of any other table if it is stored on a disk with cache.
     callOnce(shared->system_logs_initialized, [&] {
-        auto system_logs = std::make_unique<SystemLogs>(getGlobalContext(), getConfigRef());
+        auto system_logs = std::make_unique<SystemLogs>(getGlobalContext(), getConfigRefSlow());
         std::lock_guard lock(shared->mutex);
         shared->system_logs = std::move(system_logs);
     });
@@ -9095,7 +9159,7 @@ DiskSelectorPtr Context::getDiskSelector(std::lock_guard<std::mutex> & /* lock *
     if (!shared->merge_tree_disk_selector)
     {
         constexpr auto config_name = "storage_configuration.disks";
-        const auto & config = getConfigRef();
+        const auto & config = getConfigRefSlow();
         auto disk_selector = std::make_shared<DiskSelector>();
         disk_selector->initialize(config, config_name, shared_from_this());
         shared->merge_tree_disk_selector = disk_selector;
@@ -9109,7 +9173,7 @@ StoragePolicySelectorPtr Context::getStoragePolicySelector(std::lock_guard<std::
     if (!shared->merge_tree_storage_policy_selector)
     {
         constexpr auto config_name = "storage_configuration.policies";
-        const auto & config = getConfigRef();
+        const auto & config = getConfigRefSlow();
         shared->merge_tree_storage_policy_selector = std::make_shared<StoragePolicySelector>(config, config_name, getDiskSelector(lock));
     }
 
@@ -9498,7 +9562,7 @@ void Context::setApplicationType(ApplicationType type)
     {
         /// Use the context's own config when it has been set (e.g. keeper-bench, which runs
         /// without a Poco::Util::Application), falling back to the global application config.
-        shared->server_settings.loadSettingsFromConfig(getConfigRef());
+        shared->server_settings.loadSettingsFromConfig(getConfigRefSlow());
 
         /// Initialize the max_* mirrors from server_settings
         /// This ensures limits are enforced even when ConfigReloader is not running (e.g., clickhouse-local)
@@ -9829,6 +9893,13 @@ void Context::setTLSServerNameIndication(const String & tls_sni)
     client_info.tls_sni = tls_sni;
 }
 
+void Context::setTLSConnectionParameters(const TLSConnectionParameters & tls)
+{
+    client_info.tls_version = tls.version;
+    client_info.tls_cipher = tls.cipher;
+    client_info.tls_group = tls.group;
+}
+
 void Context::setForwardedFor(const String & forwarded_for)
 {
     client_info.forwarded_for = forwarded_for;
@@ -10109,7 +10180,7 @@ void Context::onQueryExecutionStarted() const
 
 void Context::checkTransactionsAreAllowed(bool explicit_tcl_query /* = false */) const
 {
-    if (getConfigRef().getInt("allow_experimental_transactions", 0))
+    if (getConfigRefSlow().getInt("allow_experimental_transactions", 0))
         return;
 
     if (explicit_tcl_query)
@@ -10427,7 +10498,7 @@ StatelessWorkersProviderPtr Context::getStatelessWorkersProvider() const
     {
         auto provider = query_context_ptr->getStatelessWorkersProvider(
             query_context_ptr->getSettingsRef()[Setting::distributed_plan_worker_cluster]);
-        String log_name = StatelessWorkersProviderRegistry::getClusterLogName(getConfigRef(), provider->getClusterName());
+        String log_name = StatelessWorkersProviderRegistry::getClusterLogName(getConfigRefSlow(), provider->getClusterName());
         /// Taken one time, so that the planning and the allocation of the query see the same workers.
         if (auto query_snapshot = provider->tryGetQuerySnapshot())
             provider = std::move(query_snapshot);
@@ -10956,6 +11027,20 @@ ReverseLookupCache & Context::getReverseLookupCache() const
             ReverseLookupCache::DEFAULT_SIZE_RATIO);
     }
     return *query_context->reverse_lookup_cache;
+}
+
+FormatEncodingRunnerPtr Context::getFormatEncodingRunner() const
+{
+    auto query_context = getQueryContext();
+
+    std::lock_guard<ContextSharedMutex> lock(query_context->mutex);
+    auto runner = query_context->format_encoding_runner.lock();
+    if (!runner)
+    {
+        runner = std::make_shared<FormatEncodingRunner>(query_context->getSettingsRef());
+        query_context->format_encoding_runner = runner;
+    }
+    return runner;
 }
 
 AIQuotaTrackerPtr Context::getAIQuotaTracker() const
