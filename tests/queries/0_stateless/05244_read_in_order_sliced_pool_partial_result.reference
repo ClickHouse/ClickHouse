@@ -1,0 +1,4 @@
+filter: reading 1
+filter: client exit code 0
+prewhere: reading 1
+prewhere: client exit code 0

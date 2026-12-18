@@ -106,7 +106,8 @@ SELECT k, v FROM t_lbol_final FINAL ORDER BY k DESC LIMIT 1 BY k LIMIT 4 OFFSET 
 -- groups and stops within two granules after them: the read in order can read one chunk ahead. As many threads as parts of
 -- the same size, so that every part is read by one stream: with more threads a part can be split into several streams.
 -- Parallel replicas are disabled: with them the rows are read on the replicas and `read_rows` varies from run to run.
-SET max_threads = 4;
+-- The sliced pool is disabled: it reads slices of a part ahead of the merge, so `read_rows` varies from run to run too.
+SET max_threads = 4, read_in_order_use_sliced_pool = 0;
 SELECT k, v FROM t_lbol_rows ORDER BY k DESC, v DESC LIMIT 1 OFFSET 0 BY k LIMIT 7 OFFSET 0 SETTINGS enable_parallel_replicas = 0, log_comment = '05839_rows|desc, n = 1, m = 0, offset = 0|1|7|0|4' FORMAT Null;
 SELECT k, v FROM t_lbol_rows ORDER BY k DESC, v DESC LIMIT 1 OFFSET 0 BY k LIMIT 7 OFFSET 5 SETTINGS enable_parallel_replicas = 0, log_comment = '05839_rows|desc, n = 1, m = 0, offset = 5|1|7|5|4' FORMAT Null;
 SELECT k, v FROM t_lbol_rows ORDER BY k DESC, v DESC LIMIT 1 OFFSET 2 BY k LIMIT 7 OFFSET 0 SETTINGS enable_parallel_replicas = 0, log_comment = '05839_rows|desc, n = 1, m = 2, offset = 0|1|7|0|4' FORMAT Null;
