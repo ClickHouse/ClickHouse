@@ -7934,7 +7934,6 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
         }
         else if (mutation_stage.unconverted_type_change)
         {
-            /// Another command of the same ALTER may change the kind of the column again.
             const auto * new_column = new_metadata.getColumns().tryGet(command.column_name);
             if (!new_column || new_column->default_desc.kind != ColumnDefaultKind::Alias)
                 throw Exception(

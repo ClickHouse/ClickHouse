@@ -21,5 +21,12 @@ a	Int32
 b	Int32	
 c	Int32	
 0
-Int64
-1	10
+b	Int64	DEFAULT
+c	Int64	MATERIALIZED
+b	Int64
+c	Int64
+1	10	20
+b	Int64	ALIAS	x
+c	Int64	ALIAS	y
+0
+1	101	201

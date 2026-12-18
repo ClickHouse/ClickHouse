@@ -1770,8 +1770,9 @@ MutationStageDecision AlterCommand::getMutationStageDecision(
         if (!decision.lazy_settings.empty())
             return decision;
 
-        /// A column turned into ALIAS or EPHEMERAL is not stored, so there is no data to convert.
-        if (default_expression && (default_kind == ColumnDefaultKind::Alias || default_kind == ColumnDefaultKind::Ephemeral))
+        /// A column that the ALTER leaves ALIAS or EPHEMERAL is not stored, so there is no data to convert.
+        if (default_expression && (default_kind == ColumnDefaultKind::Alias || default_kind == ColumnDefaultKind::Ephemeral)
+            && !column_changed_later)
             decision.unconverted_type_change = true;
         else
             decision.requires_mutation = true;
@@ -2314,6 +2315,17 @@ void AlterCommands::prepare(const StorageInMemoryMetadata & metadata, bool share
             if (ast_to_str(command.order_by) == ast_to_str(metadata.sorting_key.definition_ast))
                 command.ignore = true;
         }
+    }
+
+    for (auto it = begin(); it != end(); ++it)
+    {
+        if (it->type != AlterCommand::MODIFY_COLUMN)
+            continue;
+
+        it->column_changed_later = std::any_of(std::next(it), end(), [&](const AlterCommand & later)
+        {
+            return !later.ignore && later.column_name == it->column_name && !later.isCommentAlter();
+        });
     }
 
     prepared = true;

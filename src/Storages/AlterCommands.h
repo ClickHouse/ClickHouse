@@ -158,6 +158,9 @@ struct AlterCommand
     /// indicates that this command should not be applied, for example in case of if_exists=true and column doesn't exist.
     bool ignore = false;
 
+    /// For MODIFY_COLUMN: a later command of the same ALTER changes, renames or drops the column. Set by `prepare`.
+    bool column_changed_later = false;
+
     /// Clear columns or index (don't drop from metadata)
     bool clear = false;
 
