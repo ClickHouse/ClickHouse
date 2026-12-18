@@ -1,0 +1,20 @@
+-- float to integer
+\N	\N	\N	\N
+-- to a date and a time
+\N	\N	\N
+\N	\N
+-- to a decimal
+\N
+\N
+\N	\N
+\N	\N
+-- from a decimal and a DateTime64
+\N	\N
+-- the rows that are not NULL
+\N	\N
+1	1.5
+\N	\N
+3	4.5
+-- a value under a NULL in a table
+444	444
+\N	\N

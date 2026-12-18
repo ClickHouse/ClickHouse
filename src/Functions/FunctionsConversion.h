@@ -1230,6 +1230,13 @@ ColumnUInt8::MutablePtr copyNullMap(ColumnPtr col);
 /// Creates the `Nullable` result of a conversion. The null map is not kept if it has no NULLs.
 ColumnPtr createNullableResult(IColumn::MutablePtr col_to, ColumnUInt8::MutablePtr null_map);
 
+/// Whether the conversion of a value of `from` to `to` can throw, like `CAST` of `nan` to an integer.
+/// The value under a NULL is converted too, and `if` or `nullIf` can leave such a value there.
+bool conversionCanRejectValue(const IDataType & from, const IDataType & to, FormatSettings::DateTimeOverflowBehavior date_time_overflow_behavior);
+
+/// Copies a column of numbers with zero, the default value of its type, in the rows that `null_map` marks.
+ColumnPtr copyWithZeroInNullRows(const IColumn & column, const UInt8 * null_map);
+
 
 /// Generic conversion of any type to String or FixedString via serialization to text.
 template <typename StringColumnType>
@@ -2170,7 +2177,7 @@ static void NO_SANITIZE_UNDEFINED convertToUnixTimestampFromDate(ColVecToData & 
 }
 
 template <typename Additions, typename FromDataType, typename ToDataType, typename ColTo, typename ColFrom>
-static ColumnPtr NO_SANITIZE_UNDEFINED convertDecimal(ColTo && col_to, ColFrom & col_from, size_t input_rows_count)
+static ColumnPtr NO_SANITIZE_UNDEFINED convertDecimal(ColTo && col_to, ColFrom & col_from, size_t input_rows_count, const UInt8 * source_null_map)
 {
     const auto & vec_from = col_from->getData();
     auto & vec_to = col_to->getData();
@@ -2221,7 +2228,7 @@ static ColumnPtr NO_SANITIZE_UNDEFINED convertDecimal(ColTo && col_to, ColFrom &
             convertToDecimalBatch<FromDataType, ToDataType, void>(
                 vec_from.data(), vec_to.data(), input_rows_count,
                 col_to->getScale(),
-                nullptr);
+                nullptr, source_null_map);
             return std::forward<ColTo>(col_to);
         }
     }
@@ -2309,7 +2316,8 @@ static ColumnPtr NO_SANITIZE_UNDEFINED convertNumericGeneral(
     ColVecFromData & vec_from,
     size_t input_rows_count,
     const ColumnWithTypeAndName & named_from,
-    const DataTypePtr & result_type)
+    const DataTypePtr & result_type,
+    const UInt8 * source_null_map)
 {
     ColumnUInt8::MutablePtr col_null_map_to;
     ColumnUInt8::Container * vec_null_map_to = nullptr;
@@ -2349,7 +2357,24 @@ static ColumnPtr NO_SANITIZE_UNDEFINED convertNumericGeneral(
             all_finite &= isFinite(vec_from[i]);
 
         if (!all_finite)
-            throw Exception(ErrorCodes::CANNOT_CONVERT_TYPE, "Unexpected inf or nan to integer conversion");
+        {
+            /// The value under a NULL of the source is any value: only the other rows must be finite.
+            if (!source_null_map)
+                throw Exception(ErrorCodes::CANNOT_CONVERT_TYPE, "Unexpected inf or nan to integer conversion");
+
+            for (size_t i = 0; i < input_rows_count; ++i)
+            {
+                if (!source_null_map[i] && !isFinite(vec_from[i]))
+                    throw Exception(ErrorCodes::CANNOT_CONVERT_TYPE, "Unexpected inf or nan to integer conversion");
+            }
+
+            /// The same conversion as the scalar loop below, with the default value under the NULLs.
+            #pragma clang loop vectorize(disable)
+            for (size_t i = 0; i < input_rows_count; ++i)
+                vec_to[i] = source_null_map[i] ? ToFieldType{} : static_cast<ToFieldType>(vec_from[i]);
+
+            return std::move(col_to);
+        }
 
         if constexpr (!std::is_same_v<Additions, AccurateConvertStrategyAdditions>)
         {
@@ -2390,7 +2415,15 @@ static ColumnPtr NO_SANITIZE_UNDEFINED convertNumericGeneral(
                     continue;
                 }
                 else
+                {
+                    /// The value under a NULL of the source is any value.
+                    if (source_null_map && source_null_map[i])
+                    {
+                        vec_to[i] = 0;
+                        continue;
+                    }
                     throw Exception(ErrorCodes::CANNOT_CONVERT_TYPE, "Unexpected inf or nan to integer conversion");
+                }
             }
         }
 
@@ -2535,9 +2568,22 @@ struct ConvertTypesImpl
     static ColumnPtr NO_SANITIZE_UNDEFINED execute(
         const char * function_name [[maybe_unused]],
         const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type [[maybe_unused]], size_t input_rows_count,
-        BehaviourOnErrorFromString from_string_tag [[maybe_unused]], const FunctionConvertSettings & settings, Additions additions = Additions())
+        BehaviourOnErrorFromString from_string_tag [[maybe_unused]], const FunctionConvertSettings & settings, Additions additions = Additions(),
+        const UInt8 * source_null_map [[maybe_unused]] = nullptr)
     {
         const ColumnWithTypeAndName & named_from = arguments[0];
+
+        /// The conversions from numbers skip the NULL rows of `source_null_map` where they would throw.
+        /// The others convert a copy with the default value in those rows.
+        if constexpr (!IsDataTypeNumber<FromDataType>)
+        {
+            if (source_null_map)
+            {
+                ColumnsWithTypeAndName masked_arguments = arguments;
+                masked_arguments[0].column = copyWithZeroInNullRows(*named_from.column, source_null_map);
+                return execute<Additions>(function_name, masked_arguments, result_type, input_rows_count, from_string_tag, settings, additions);
+            }
+        }
 
         if constexpr ((std::is_same_v<FromDataType, ToDataType> && !FromDataType::is_parametric)
             || (std::is_same_v<FromDataType, DataTypeEnum8> && std::is_same_v<ToDataType, DataTypeInt8>)
@@ -2606,8 +2652,8 @@ struct ConvertTypesImpl
             || std::is_same_v<FromDataType, DataTypeEnum16>
             ) && std::is_same_v<ToDataType, DataTypeDate>)
         {
-            return DateTimeTransformImpl<FromDataType, ToDataType, ToDateTransformFromSecondsOrDays<typename FromDataType::FieldType, date_time_overflow_behavior>, false>::template execute<Additions>(
-                arguments, result_type, input_rows_count);
+            return DateTimeTransformImpl<FromDataType, ToDataType, ToDateTransformFromSecondsOrDays<typename FromDataType::FieldType, date_time_overflow_behavior>, false>::template execute<Additions, true>(
+                arguments, result_type, input_rows_count, {}, source_null_map);
         }
         else if constexpr ((
             std::is_same_v<FromDataType, DataTypeUInt16>
@@ -2627,13 +2673,13 @@ struct ConvertTypesImpl
             || std::is_same_v<FromDataType, DataTypeBFloat16>
             ) && std::is_same_v<ToDataType, DataTypeDate32>)
         {
-            return DateTimeTransformImpl<FromDataType, ToDataType, ToDate32TransformFromSecondsOrDays<typename FromDataType::FieldType, date_time_overflow_behavior>, false>::template execute<Additions>(
-                arguments, result_type, input_rows_count);
+            return DateTimeTransformImpl<FromDataType, ToDataType, ToDate32TransformFromSecondsOrDays<typename FromDataType::FieldType, date_time_overflow_behavior>, false>::template execute<Additions, true>(
+                arguments, result_type, input_rows_count, {}, source_null_map);
         }
         else if constexpr (std::is_same_v<FromDataType, DataTypeDateTime> && std::is_same_v<ToDataType, DataTypeTime>)
         {
-            return DateTimeTransformImpl<FromDataType, ToDataType, ToTimeTransformFromDateTime<typename FromDataType::FieldType, Int32, date_time_overflow_behavior>, false>::template execute<Additions>(
-                    arguments, result_type, input_rows_count);
+            return DateTimeTransformImpl<FromDataType, ToDataType, ToTimeTransformFromDateTime<typename FromDataType::FieldType, Int32, date_time_overflow_behavior>, false>::template execute<Additions, true>(
+                    arguments, result_type, input_rows_count, {}, source_null_map);
         }
         /// Conversion of any number to Time. `Time` is a signed count of seconds of a clock reading, capped to
         /// `[-MAX_TIME_TIMESTAMP, MAX_TIME_TIMESTAMP]`, so every numeric source has to go through the saturating
@@ -2642,11 +2688,11 @@ struct ConvertTypesImpl
         else if constexpr (IsDataTypeNumber<FromDataType> && std::is_same_v<ToDataType, DataTypeTime>)
         {
             if constexpr (is_signed_v<typename FromDataType::FieldType> || is_floating_point<typename FromDataType::FieldType>)
-                return DateTimeTransformImpl<FromDataType, ToDataType, ToTimeTransform64Signed<typename FromDataType::FieldType, Int32, date_time_overflow_behavior>, false>::template execute<Additions>(
-                    arguments, result_type, input_rows_count);
+                return DateTimeTransformImpl<FromDataType, ToDataType, ToTimeTransform64Signed<typename FromDataType::FieldType, Int32, date_time_overflow_behavior>, false>::template execute<Additions, true>(
+                    arguments, result_type, input_rows_count, {}, source_null_map);
             else
-                return DateTimeTransformImpl<FromDataType, ToDataType, ToTimeTransform64<typename FromDataType::FieldType, Int32, date_time_overflow_behavior>, false>::template execute<Additions>(
-                    arguments, result_type, input_rows_count);
+                return DateTimeTransformImpl<FromDataType, ToDataType, ToTimeTransform64<typename FromDataType::FieldType, Int32, date_time_overflow_behavior>, false>::template execute<Additions, true>(
+                    arguments, result_type, input_rows_count, {}, source_null_map);
         }
         /// Special case of converting Int8, Int16, Int32, (U)Int64, (U)Int128 or (U)Int256 (and also, for
         /// convenience, Float32, Float64, BFloat16) to DateTime. Without the wide integers here the
@@ -2661,8 +2707,8 @@ struct ConvertTypesImpl
                 || std::is_same_v<FromDataType, DataTypeEnum16>)
             && std::is_same_v<ToDataType, DataTypeDateTime>)
         {
-            return DateTimeTransformImpl<FromDataType, ToDataType, ToDateTimeTransformSigned<typename FromDataType::FieldType, UInt32, date_time_overflow_behavior>, false>::template execute<Additions>(
-                arguments, result_type, input_rows_count);
+            return DateTimeTransformImpl<FromDataType, ToDataType, ToDateTimeTransformSigned<typename FromDataType::FieldType, UInt32, date_time_overflow_behavior>, false>::template execute<Additions, true>(
+                arguments, result_type, input_rows_count, {}, source_null_map);
         }
         else if constexpr ((
                 std::is_same_v<FromDataType, DataTypeUInt64>
@@ -2671,8 +2717,8 @@ struct ConvertTypesImpl
                 || std::is_same_v<FromDataType, DataTypeUInt512>)
             && std::is_same_v<ToDataType, DataTypeDateTime>)
         {
-            return DateTimeTransformImpl<FromDataType, ToDataType, ToDateTimeTransform64<typename FromDataType::FieldType, UInt32, date_time_overflow_behavior>, false>::template execute<Additions>(
-                arguments, result_type, input_rows_count);
+            return DateTimeTransformImpl<FromDataType, ToDataType, ToDateTimeTransform64<typename FromDataType::FieldType, UInt32, date_time_overflow_behavior>, false>::template execute<Additions, true>(
+                arguments, result_type, input_rows_count, {}, source_null_map);
         }
         else if constexpr ((
                 std::is_same_v<FromDataType, DataTypeInt64>
@@ -2684,8 +2730,8 @@ struct ConvertTypesImpl
                 || std::is_same_v<FromDataType, DataTypeBFloat16>)
             && std::is_same_v<ToDataType, DataTypeDateTime>)
         {
-            return DateTimeTransformImpl<FromDataType, ToDataType, ToDateTimeTransform64Signed<typename FromDataType::FieldType, UInt32, date_time_overflow_behavior>, false>::template execute<Additions>(
-                arguments, result_type, input_rows_count);
+            return DateTimeTransformImpl<FromDataType, ToDataType, ToDateTimeTransform64Signed<typename FromDataType::FieldType, UInt32, date_time_overflow_behavior>, false>::template execute<Additions, true>(
+                arguments, result_type, input_rows_count, {}, source_null_map);
         }
         else if constexpr ((
                 std::is_same_v<FromDataType, DataTypeInt8>
@@ -2698,11 +2744,11 @@ struct ConvertTypesImpl
             && (std::is_same_v<ToDataType, DataTypeDateTime64> || std::is_same_v<ToDataType, DataTypeTime64>))
         {
             if constexpr (std::is_same_v<ToDataType, DataTypeDateTime64>)
-                return DateTimeTransformImpl<FromDataType, ToDataType, ToDateTime64TransformSigned<typename FromDataType::FieldType, date_time_overflow_behavior>, false>::template execute<Additions>(
-                    arguments, result_type, input_rows_count, targetScale(additions));
+                return DateTimeTransformImpl<FromDataType, ToDataType, ToDateTime64TransformSigned<typename FromDataType::FieldType, date_time_overflow_behavior>, false>::template execute<Additions, true>(
+                    arguments, result_type, input_rows_count, targetScale(additions), source_null_map);
             else
-                return DateTimeTransformImpl<FromDataType, ToDataType, ToTime64TransformSigned<typename FromDataType::FieldType, date_time_overflow_behavior>, false>::template execute<Additions>(
-                    arguments, result_type, input_rows_count, targetScale(additions));
+                return DateTimeTransformImpl<FromDataType, ToDataType, ToTime64TransformSigned<typename FromDataType::FieldType, date_time_overflow_behavior>, false>::template execute<Additions, true>(
+                    arguments, result_type, input_rows_count, targetScale(additions), source_null_map);
         }
         /// Every unsigned carrier goes through the saturating transforms, not only the wide ones: without this
         /// `UInt32` skips them for `Time64` and stores an out-of-range value raw, and the narrow types would
@@ -2718,11 +2764,11 @@ struct ConvertTypesImpl
             && (std::is_same_v<ToDataType, DataTypeDateTime64> || std::is_same_v<ToDataType, DataTypeTime64>))
         {
             if constexpr (std::is_same_v<ToDataType, DataTypeDateTime64>)
-                return DateTimeTransformImpl<FromDataType, ToDataType, ToDateTime64TransformUnsigned<typename FromDataType::FieldType, date_time_overflow_behavior>, false>::template execute<Additions>(
-                    arguments, result_type, input_rows_count, targetScale(additions));
+                return DateTimeTransformImpl<FromDataType, ToDataType, ToDateTime64TransformUnsigned<typename FromDataType::FieldType, date_time_overflow_behavior>, false>::template execute<Additions, true>(
+                    arguments, result_type, input_rows_count, targetScale(additions), source_null_map);
             else
-                return DateTimeTransformImpl<FromDataType, ToDataType, ToTime64TransformUnsigned<typename FromDataType::FieldType, date_time_overflow_behavior>, false>::template execute<Additions>(
-                    arguments, result_type, input_rows_count, targetScale(additions));
+                return DateTimeTransformImpl<FromDataType, ToDataType, ToTime64TransformUnsigned<typename FromDataType::FieldType, date_time_overflow_behavior>, false>::template execute<Additions, true>(
+                    arguments, result_type, input_rows_count, targetScale(additions), source_null_map);
         }
         else if constexpr ((
                 std::is_same_v<FromDataType, DataTypeBFloat16>
@@ -2736,11 +2782,11 @@ struct ConvertTypesImpl
             using FloatCarrierDataType = std::conditional_t<std::is_same_v<FromDataType, DataTypeBFloat16>, DataTypeFloat32, FromDataType>;
             using FloatCarrierType = typename FloatCarrierDataType::FieldType;
             if constexpr (std::is_same_v<ToDataType, DataTypeDateTime64>)
-                return DateTimeTransformImpl<FromDataType, ToDataType, ToDateTime64TransformFloat<FloatCarrierDataType, FloatCarrierType, date_time_overflow_behavior>, false>::template execute<Additions>(
-                    arguments, result_type, input_rows_count, targetScale(additions));
+                return DateTimeTransformImpl<FromDataType, ToDataType, ToDateTime64TransformFloat<FloatCarrierDataType, FloatCarrierType, date_time_overflow_behavior>, false>::template execute<Additions, true>(
+                    arguments, result_type, input_rows_count, targetScale(additions), source_null_map);
             else
-                return DateTimeTransformImpl<FromDataType, ToDataType, ToTime64TransformFloat<FloatCarrierDataType, FloatCarrierType, date_time_overflow_behavior>, false>::template execute<Additions>(
-                    arguments, result_type, input_rows_count, targetScale(additions));
+                return DateTimeTransformImpl<FromDataType, ToDataType, ToTime64TransformFloat<FloatCarrierDataType, FloatCarrierType, date_time_overflow_behavior>, false>::template execute<Additions, true>(
+                    arguments, result_type, input_rows_count, targetScale(additions), source_null_map);
         }
         /// Conversion of DateTime64 to Date or DateTime: discards fractional part.
         else if constexpr (std::is_same_v<FromDataType, DataTypeDateTime64>
@@ -3736,11 +3782,11 @@ struct ConvertTypesImpl
             /// All decimal conversions (decimal-to-decimal, number-to-decimal, decimal-to-number)
             /// Batch path for eligible types is handled inside convertDecimal.
             else if constexpr (IsDataTypeDecimal<FromDataType> || IsDataTypeDecimal<ToDataType>)
-                return convertDecimal<Additions, FromDataType, ToDataType>(std::move(col_to), col_from, input_rows_count);
+                return convertDecimal<Additions, FromDataType, ToDataType>(std::move(col_to), col_from, input_rows_count, source_null_map);
 
             /// General numeric conversion
             else
-                return convertNumericGeneral<Additions, FromFieldType, ToFieldType>(std::move(col_to), vec_to, vec_from, input_rows_count, named_from, result_type);
+                return convertNumericGeneral<Additions, FromFieldType, ToFieldType>(std::move(col_to), vec_to, vec_from, input_rows_count, named_from, result_type, source_null_map);
 
 #undef RETURN_NULLABLE_IF_NEEDED
         }
@@ -3764,10 +3810,11 @@ struct ConvertImpl
     template <typename Additions = void *>
     ALWAYS_INLINE static ColumnPtr execute(
         const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count,
-        BehaviourOnErrorFromString from_string_tag, const FunctionConvertSettings & settings, Additions additions = Additions())
+        BehaviourOnErrorFromString from_string_tag, const FunctionConvertSettings & settings, Additions additions = Additions(),
+        const UInt8 * source_null_map = nullptr)
     {
         return Impl::template execute<Additions>(
-            Name::name, arguments, result_type, input_rows_count, from_string_tag, settings, additions);
+            Name::name, arguments, result_type, input_rows_count, from_string_tag, settings, additions, source_null_map);
     }
 };
 
@@ -4123,6 +4170,13 @@ public:
         return std::make_shared<FunctionConvert>(settings);
     }
 
+    /// For `CAST`, which removes the `Nullable` of the argument itself: converts the nested column of a `Nullable` source.
+    [[nodiscard]] ColumnPtr executeNestedOfNullable(
+        const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count, const UInt8 * source_null_map) const
+    {
+        return executeInternal(arguments, result_type, input_rows_count, /*to_nullable=*/ false, source_null_map);
+    }
+
     FunctionConvert(ContextPtr context, FormatSettings::DateTimeOverflowBehavior date_time_overflow_behavior)
         : settings(context, date_time_overflow_behavior)
     {
@@ -4423,7 +4477,13 @@ public:
                     }
                 }
 
-                ColumnPtr res = executeInternal(temporary_columns, temporary_result_type, input_rows_count, /*to_nullable=*/ true);
+                /// The value of a NULL row is converted too, and it must not throw.
+                const UInt8 * source_null_map = nullptr;
+                if (result_null_map && !isColumnConst(*temporary_columns[0].column)
+                    && conversionCanRejectValue(*temporary_columns[0].type, *temporary_result_type, settings.date_time_overflow_behavior))
+                    source_null_map = assert_cast<const ColumnUInt8 &>(*result_null_map).getData().data();
+
+                ColumnPtr res = executeInternal(temporary_columns, temporary_result_type, input_rows_count, /*to_nullable=*/ true, source_null_map);
                 return wrapInNullable(res, std::move(result_null_map));
             }
             else
@@ -4499,7 +4559,9 @@ public:
 private:
     const FunctionConvertSettings settings;
 
-    [[nodiscard]] ColumnPtr executeInternal(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count, bool to_nullable) const
+    [[nodiscard]] ColumnPtr executeInternal(
+        const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count, bool to_nullable,
+        const UInt8 * source_null_map = nullptr) const
     {
         if (arguments.empty())
             throw Exception(ErrorCodes::TOO_FEW_ARGUMENTS_FOR_FUNCTION, "Function {} expects at least 1 argument", getName());
@@ -4562,13 +4624,13 @@ private:
                 switch (settings.date_time_overflow_behavior)
                 {
                     case FormatSettings::DateTimeOverflowBehavior::Throw:
-                        result_column = ConvertImpl<LeftDataType, RightDataType, Name, FormatSettings::DateTimeOverflowBehavior::Throw>::execute(arguments, result_type, input_rows_count, from_string_tag, settings, scale);
+                        result_column = ConvertImpl<LeftDataType, RightDataType, Name, FormatSettings::DateTimeOverflowBehavior::Throw>::execute(arguments, result_type, input_rows_count, from_string_tag, settings, scale, source_null_map);
                         break;
                     case FormatSettings::DateTimeOverflowBehavior::Ignore:
-                        result_column = ConvertImpl<LeftDataType, RightDataType, Name, FormatSettings::DateTimeOverflowBehavior::Ignore>::execute(arguments, result_type, input_rows_count, from_string_tag, settings, scale);
+                        result_column = ConvertImpl<LeftDataType, RightDataType, Name, FormatSettings::DateTimeOverflowBehavior::Ignore>::execute(arguments, result_type, input_rows_count, from_string_tag, settings, scale, source_null_map);
                         break;
                     case FormatSettings::DateTimeOverflowBehavior::Saturate:
-                        result_column = ConvertImpl<LeftDataType, RightDataType, Name, FormatSettings::DateTimeOverflowBehavior::Saturate>::execute(arguments, result_type, input_rows_count, from_string_tag, settings, scale);
+                        result_column = ConvertImpl<LeftDataType, RightDataType, Name, FormatSettings::DateTimeOverflowBehavior::Saturate>::execute(arguments, result_type, input_rows_count, from_string_tag, settings, scale, source_null_map);
                         break;
                 }
             }
@@ -4578,13 +4640,13 @@ private:
                 switch (settings.date_time_overflow_behavior)
                 {
                     case FormatSettings::DateTimeOverflowBehavior::Throw:
-                        result_column = ConvertImpl<LeftDataType, RightDataType, Name, FormatSettings::DateTimeOverflowBehavior::Throw>::execute(arguments, result_type, input_rows_count, from_string_tag, settings, dt64->getScale());
+                        result_column = ConvertImpl<LeftDataType, RightDataType, Name, FormatSettings::DateTimeOverflowBehavior::Throw>::execute(arguments, result_type, input_rows_count, from_string_tag, settings, dt64->getScale(), source_null_map);
                         break;
                     case FormatSettings::DateTimeOverflowBehavior::Ignore:
-                        result_column = ConvertImpl<LeftDataType, RightDataType, Name, FormatSettings::DateTimeOverflowBehavior::Ignore>::execute(arguments, result_type, input_rows_count, from_string_tag, settings, dt64->getScale());
+                        result_column = ConvertImpl<LeftDataType, RightDataType, Name, FormatSettings::DateTimeOverflowBehavior::Ignore>::execute(arguments, result_type, input_rows_count, from_string_tag, settings, dt64->getScale(), source_null_map);
                         break;
                     case FormatSettings::DateTimeOverflowBehavior::Saturate:
-                        result_column = ConvertImpl<LeftDataType, RightDataType, Name, FormatSettings::DateTimeOverflowBehavior::Saturate>::execute(arguments, result_type, input_rows_count, from_string_tag, settings, dt64->getScale());
+                        result_column = ConvertImpl<LeftDataType, RightDataType, Name, FormatSettings::DateTimeOverflowBehavior::Saturate>::execute(arguments, result_type, input_rows_count, from_string_tag, settings, dt64->getScale(), source_null_map);
                         break;
                 }
             }
@@ -4597,8 +4659,8 @@ private:
             {
 #define GENERATE_OVERFLOW_MODE_CASE(OVERFLOW_MODE) \
     case FormatSettings::DateTimeOverflowBehavior::OVERFLOW_MODE: \
-        result_column = ConvertImpl<LeftDataType, RightDataType, Name, FormatSettings::DateTimeOverflowBehavior::OVERFLOW_MODE>::execute( \
-            arguments, result_type, input_rows_count, from_string_tag, settings); \
+        result_column = ConvertImpl<LeftDataType, RightDataType, Name, FormatSettings::DateTimeOverflowBehavior::OVERFLOW_MODE>::template execute<void *>( \
+            arguments, result_type, input_rows_count, from_string_tag, settings, nullptr, source_null_map); \
         break;
                 switch (settings.date_time_overflow_behavior)
                 {
@@ -4627,12 +4689,13 @@ private:
                 }
                 else
                 {
-                    result_column = ConvertImpl<LeftDataType, RightDataType, Name>::execute(
-                        arguments, result_type, input_rows_count, from_string_tag, settings);
+                    result_column = ConvertImpl<LeftDataType, RightDataType, Name>::template execute<void *>(
+                        arguments, result_type, input_rows_count, from_string_tag, settings, nullptr, source_null_map);
                 }
             }
             else
-                result_column = ConvertImpl<LeftDataType, RightDataType, Name>::execute(arguments, result_type, input_rows_count, from_string_tag, settings);
+                result_column = ConvertImpl<LeftDataType, RightDataType, Name>::template execute<void *>(
+                    arguments, result_type, input_rows_count, from_string_tag, settings, nullptr, source_null_map);
 
             return true;
         };

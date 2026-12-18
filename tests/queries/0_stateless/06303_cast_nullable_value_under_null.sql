@@ -1,0 +1,31 @@
+-- A conversion of a NULL row returns NULL, whatever value `if` or `nullIf` leaves under the NULL.
+
+SELECT '-- float to integer';
+SELECT CAST(if(number = 0, NULL, nan) AS Nullable(Int32)), toInt64(if(number = 0, NULL, inf)), toInt16(if(number = 0, NULL, nan)), toUInt8(if(number = 0, NULL, -inf)) FROM numbers(1);
+SELECT CAST(if(number = 0, NULL, nan) AS Nullable(Int32)) FROM numbers(2); -- { serverError CANNOT_CONVERT_TYPE }
+
+SELECT '-- to a date and a time';
+SELECT toDate(if(number = 0, NULL, nan)), toDateTime(if(number = 0, NULL, nan)), CAST(if(number = 0, NULL, nan) AS Nullable(DateTime64(3))) FROM numbers(1);
+SELECT CAST(if(number = 0, NULL, 1e100) AS Nullable(Date)), toDateTime(if(number = 0, NULL, toInt64(9223372036854775807))) FROM numbers(1) SETTINGS date_time_overflow_behavior = 'throw';
+SELECT CAST(if(number = 0, NULL, 1e100) AS Nullable(Date)) FROM numbers(2) SETTINGS date_time_overflow_behavior = 'throw'; -- { serverError VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
+
+SELECT '-- to a decimal';
+SELECT CAST(nullIf(toInt64(2147483648), 2147483648) AS Nullable(Decimal32(0)));
+SELECT CAST(nullIf(materialize(toInt64(2147483648)), 2147483648) AS Nullable(Decimal32(0)));
+SELECT CAST(if(number = 0, NULL, 1e100) AS Nullable(Decimal32(2))), toDecimal64(if(number = 0, NULL, nan), 2) FROM numbers(1);
+SELECT CAST(if(number = 0, NULL, toDecimal128('99999999999999999999', 2)) AS Nullable(Decimal32(2))), CAST(if(number = 0, NULL, toInt256(1e70)) AS Nullable(Decimal256(2))) FROM numbers(1);
+SELECT CAST(if(number = 0, NULL, 1e100) AS Nullable(Decimal32(2))) FROM numbers(2); -- { serverError DECIMAL_OVERFLOW }
+
+SELECT '-- from a decimal and a DateTime64';
+SELECT CAST(if(number = 0, NULL, toDecimal128('99999999999999999999', 2)) AS Nullable(Int32)), toInt8(if(number = 0, NULL, toDateTime64('2200-01-01 00:00:00', 3, 'UTC'))) FROM numbers(1);
+
+SELECT '-- the rows that are not NULL';
+SELECT CAST(if(number % 2 = 0, NULL, number + 0.5) AS Nullable(Int32)), toDecimal32(if(number % 2 = 0, NULL, number * 1.5), 1) FROM numbers(4);
+
+SELECT '-- a value under a NULL in a table';
+DROP TABLE IF EXISTS t_nan_under_null;
+CREATE TABLE t_nan_under_null (a Nullable(Float64)) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_nan_under_null VALUES (nan), (444);
+ALTER TABLE t_nan_under_null UPDATE a = NULL WHERE isNaN(a) SETTINGS mutations_sync = 2;
+SELECT CAST(a AS Nullable(Int64)), toInt64(a) FROM t_nan_under_null ORDER BY a;
+DROP TABLE t_nan_under_null;

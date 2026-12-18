@@ -86,6 +86,57 @@ ColumnPtr createNullableResult(IColumn::MutablePtr col_to, ColumnUInt8::MutableP
     return ColumnNullable::create(std::move(col_to), std::move(null_map));
 }
 
+bool conversionCanRejectValue(const IDataType & from, const IDataType & to, FormatSettings::DateTimeOverflowBehavior date_time_overflow_behavior)
+{
+    /// `copyWithZeroInNullRows` installs the default of these types.
+    if (!from.isValueRepresentedByNumber() || !from.isDefaultInsertTrivial() || from.equals(to))
+        return false;
+
+    const WhichDataType which_from(from);
+    const WhichDataType which_to(to);
+    if (which_to.isFloat())
+        return false;
+
+    return which_from.isFloat() || which_from.isDecimal() || which_from.isDateTime64() || which_from.isTime64() || which_to.isDecimal()
+        || (date_time_overflow_behavior == FormatSettings::DateTimeOverflowBehavior::Throw
+            && which_to.isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64());
+}
+
+template <typename Word, size_t words_per_value>
+static ColumnPtr copyWithZeroInNullRowsImpl(const IColumn & column, const UInt8 * __restrict null_map)
+{
+    constexpr size_t value_size = sizeof(Word) * words_per_value;
+    const size_t rows = column.size();
+    auto res = column.cloneEmpty();
+    const auto * __restrict from
+        = reinterpret_cast<const Word *>(static_cast<const ColumnFixedSizeHelper &>(column).getRawDataBegin<value_size>());
+    auto * __restrict to = reinterpret_cast<Word *>(static_cast<ColumnFixedSizeHelper &>(*res).resizeRawData<value_size>(rows));
+
+    for (size_t row = 0; row < rows; ++row)
+    {
+        const Word mask = null_map[row] ? 0 : ~Word(0);
+        for (size_t word = 0; word < words_per_value; ++word)
+            to[row * words_per_value + word] = from[row * words_per_value + word] & mask;
+    }
+    return res;
+}
+
+ColumnPtr copyWithZeroInNullRows(const IColumn & column, const UInt8 * null_map)
+{
+    switch (column.sizeOfValueIfFixed())
+    {
+        case 1: return copyWithZeroInNullRowsImpl<UInt8, 1>(column, null_map);
+        case 2: return copyWithZeroInNullRowsImpl<UInt16, 1>(column, null_map);
+        case 4: return copyWithZeroInNullRowsImpl<UInt32, 1>(column, null_map);
+        case 8: return copyWithZeroInNullRowsImpl<UInt64, 1>(column, null_map);
+        case 16: return copyWithZeroInNullRowsImpl<UInt64, 2>(column, null_map);
+        case 32: return copyWithZeroInNullRowsImpl<UInt64, 4>(column, null_map);
+        case 64: return copyWithZeroInNullRowsImpl<UInt64, 8>(column, null_map);
+        default:
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected column {} of a number", column.getName());
+    }
+}
+
 }
 
 namespace detail
@@ -507,16 +558,22 @@ FunctionCast::WrapperType FunctionCast::createWrapper(const DataTypePtr & from_t
     }
     else if (!can_apply_accurate_cast)
     {
-        if constexpr (std::is_same_v<ToDataType, DataTypeDateTime>)
+        using Function = typename FunctionTo<ToDataType>::Type;
+        auto function = std::make_shared<Function>(settings);
+        auto adaptor = createFunctionAdaptor(function, from_type);
+        if (!conversionCanRejectValue(*from_type, *to_type, settings.date_time_overflow_behavior))
+            return adaptor;
+
+        /// The function skips the values under the NULLs of the source, where its conversion can throw.
+        return [adaptor, function](ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, const ColumnNullable * nullable_source, size_t input_rows_count) -> ColumnPtr
         {
-            FunctionPtr function = FunctionTo<DataTypeDateTime>::Type::createFromSettings(settings);
-            return createFunctionAdaptor(function, from_type);
-        }
-        else
-        {
-            FunctionPtr function = FunctionTo<ToDataType>::Type::createFromSettings(settings);
-            return createFunctionAdaptor(function, from_type);
-        }
+            if (nullable_source)
+            {
+                if (auto null_map = nullable_source->tryGetNullMapData())
+                    return function->executeNestedOfNullable(arguments, result_type, input_rows_count, null_map->data());
+            }
+            return adaptor(arguments, result_type, nullable_source, input_rows_count);
+        };
     }
 
     /// Only a conversion asked for a nullable result reports a failure as NULL, see prepareUnpackDictionaries.
@@ -781,9 +838,19 @@ FunctionCast::WrapperType FunctionCast::createDecimalWrapper(const DataTypePtr &
                 from_type->getName(), to_type->getName());
     }
 
-    return [this, type_index, scale, to_type, requested_result_is_nullable, reports_failures]
+    const bool skips_source_nulls = conversionCanRejectValue(*from_type, *to_type, settings.date_time_overflow_behavior);
+
+    return [this, type_index, scale, to_type, requested_result_is_nullable, reports_failures, skips_source_nulls]
         (ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, const ColumnNullable *column_nullable, size_t input_rows_count)
     {
+        /// The conversion skips the values under the NULLs of the source, where it can throw.
+        const UInt8 * source_null_map = nullptr;
+        if (skips_source_nulls && column_nullable)
+        {
+            if (auto null_map = column_nullable->tryGetNullMapData())
+                source_null_map = null_map->data();
+        }
+
         ColumnPtr result_column;
         auto res = callOnIndexAndDataType<ToDataType>(type_index, [&](const auto & types) -> bool
         {
@@ -874,7 +941,7 @@ FunctionCast::WrapperType FunctionCast::createDecimalWrapper(const DataTypePtr &
 #define GENERATE_OVERFLOW_MODE_CASE(OVERFLOW_MODE) \
     case FormatSettings::DateTimeOverflowBehavior::OVERFLOW_MODE: \
         result_column = ConvertImpl<LeftDataType, RightDataType, FunctionCastName, FormatSettings::DateTimeOverflowBehavior::OVERFLOW_MODE>::execute( \
-            arguments, result_type, input_rows_count, BehaviourOnErrorFromString::ConvertDefaultBehaviorTag, settings, scale); \
+            arguments, result_type, input_rows_count, BehaviourOnErrorFromString::ConvertDefaultBehaviorTag, settings, scale, source_null_map); \
         break;
                     switch (settings.date_time_overflow_behavior)
                     {
@@ -904,7 +971,8 @@ FunctionCast::WrapperType FunctionCast::createDecimalWrapper(const DataTypePtr &
                 }
             }
 
-            result_column = ConvertImpl<LeftDataType, RightDataType, FunctionCastName>::execute(arguments, result_type, input_rows_count, BehaviourOnErrorFromString::ConvertDefaultBehaviorTag, settings, scale);
+            result_column = ConvertImpl<LeftDataType, RightDataType, FunctionCastName>::execute(
+                arguments, result_type, input_rows_count, BehaviourOnErrorFromString::ConvertDefaultBehaviorTag, settings, scale, source_null_map);
 
             return true;
         });
