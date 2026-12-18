@@ -1,4 +1,5 @@
 #include <Server/ClientEmbedded/ClientEmbedded.h>
+#include <Client/ClientBaseHelpers.h>
 
 #include <base/getFQDNOrHostName.h>
 #include <Interpreters/Session.h>
@@ -8,14 +9,13 @@
 #include <Common/Exception.h>
 #include <Core/Settings.h>
 
-#include <iomanip>
-
 
 namespace DB
 {
 
 namespace ErrorCodes
 {
+    extern const int BAD_ARGUMENTS;
     extern const int LOGICAL_ERROR;
 }
 
@@ -30,11 +30,8 @@ ClientEmbedded::ClientEmbedded(
     std::unique_ptr<Session> && session_,
     int in_fd_,
     int out_fd_,
-    int err_fd_,
-    std::istream & input_stream_,
-    std::ostream & output_stream_,
-    std::ostream & error_stream_)
-    : ClientBase(in_fd_, out_fd_, err_fd_, input_stream_, output_stream_, error_stream_), session(std::move(session_))
+    int err_fd_)
+    : ClientBase(in_fd_, out_fd_, err_fd_), session(std::move(session_))
 {
     /// The caller may have already created the session context, e.g. to check the session limits
     /// and to read the user's settings before starting the client.
@@ -48,18 +45,18 @@ ClientEmbedded::ClientEmbedded(
 
 void ClientEmbedded::printHelpMessage(const OptionsDescription & options_description)
 {
-    output_stream << "Welcome to the ClickHouse embedded client!" << "\n";
-    output_stream << "This client runs on the server side inside the ClickHouse's main process." << "\n";
+    output_stream << "Welcome to the ClickHouse embedded client!\n";
+    output_stream << "This client runs on the server side inside the ClickHouse's main process.\n";
 
     if (options_description.main_description.has_value())
-        output_stream << options_description.main_description.value() << "\n";
+        output_stream << formatOptionsDescription(options_description.main_description.value()) << "\n";
     if (options_description.external_description.has_value())
-        output_stream << options_description.external_description.value() << "\n";
+        output_stream << formatOptionsDescription(options_description.external_description.value()) << "\n";
     if (options_description.hosts_and_ports_description.has_value())
-        output_stream << options_description.hosts_and_ports_description.value() << "\n";
+        output_stream << formatOptionsDescription(options_description.hosts_and_ports_description.value()) << "\n";
 
     output_stream << "All settings are documented at https://clickhouse.com/docs/reference/settings/session-settings.\n\n";
-    output_stream << "See also: https://clickhouse.com/docs/concepts/features/interfaces/client\n";
+    output_stream << "See also: https://clickhouse.com/docs/concepts/features/interfaces/client\n" << flush;
 }
 
 
@@ -83,9 +80,15 @@ void ClientEmbedded::processError(std::string_view query) const
         /// the session's terminal may be exactly what stopped draining, and a plain blocking write
         /// would hang the session right after the cancellation was handled.
         if (is_interactive)
+<<<<<<< refs/tmp-t0335b/head
             printErrorReport(fmt::format("Received exception\n{}\n\n", message));
         else
             printErrorReport(fmt::format("Received exception\n{}\n(query: {})\n", message, query));
+=======
+            error_stream << fmt::format("Received exception\n{}\n\n", message) << flush;
+        else
+            error_stream << fmt::format("Received exception\n{}\n(query: {})\n", message, query) << flush;
+>>>>>>> refs/tmp-t0335b/master
     }
     else
     {
@@ -138,13 +141,29 @@ bool ClientEmbedded::isEmbeeddedClient() const
 }
 
 
+void ClientEmbedded::resetClientContextAfterQuery(const Settings & settings_before_query)
+{
+    /// The query may have changed the session (`SET`, `SET profile`, `SET ROLE`, `USE`, `EXECUTE AS`), so take its state from there:
+    /// the client context also evaluates the expressions in the data of an `INSERT`.
+    if (const auto user_id = global_context->getUserID(); user_id && user_id != client_context->getUserID())
+        client_context->setUser(*user_id, /* external_roles_= */ {}, global_context->getAuthenticationGrants(), global_context->getAuthenticationValidUntil());
+    client_context->setCurrentUserName(global_context->getClientInfo().current_user);
+    client_context->setInitialUserName(global_context->getClientInfo().initial_user);
+    client_context->setCurrentRoles(global_context->getCurrentRoles(), /* check_grants= */ false);
+    client_context->setSettingsConstraintsAndCurrentProfiles(global_context->getSettingsConstraintsAndCurrentProfiles());
+    client_context->setSettings(global_context->getSettingsRef());
+    /// The session does not have the settings that the AI agent pins for all statements of its query.
+    for (const auto & name : settings_pinned_for_running_query)
+        client_context->setSetting(name, settings_before_query.get(name));
+    if (const String database = global_context->getCurrentDatabase(); database != client_context->getCurrentDatabase())
+        client_context->setCurrentDatabase(database);
+}
+
+
 int ClientEmbedded::run(const NameToNameMap & envVars, const String & first_query)
 try
 {
     DB::setThreadName(ThreadName::LOCAL_SERVER_PTY);
-
-    output_stream << std::fixed << std::setprecision(3);
-    error_stream << std::fixed << std::setprecision(3);
 
     /**
     * To pass the environment variables through the SSH protocol you need to follow
@@ -227,14 +246,15 @@ try
         toProgressOption(getClientConfiguration().getString("progress-table", "default")));
     initKeystrokeInterceptor();
 
-    initClientContext(session->sessionContext());
+    /// A copy, so that the settings the client applies for a single query do not reach the session.
+    initClientContext(Context::createCopy(global_context));
     /// Note, QueryScope will be initialized in the LocalConnection
 
     if (is_interactive)
     {
         clearTerminal();
         showClientVersion();
-        error_stream << std::endl;
+        error_stream << "\n" << flush;
     }
 
     connect();
@@ -259,15 +279,25 @@ catch (const DB::Exception & e)
 {
     cleanup();
 
-    error_stream << getExceptionMessage(e, print_stack_trace, true) << std::endl;
+    error_stream << getExceptionMessage(e, print_stack_trace, true) << "\n" << flush;
     auto code = DB::getCurrentExceptionCode();
     return static_cast<UInt8>(code) ? code : 1;
+}
+catch (const po::error & e)
+{
+    /// A wrong value of an option that is passed in the environment of the SSH session is a mistake of the user,
+    /// and is reported as `clickhouse-client` does. It is a `std::logic_error`, so it must not reach
+    /// `getCurrentExceptionMessage`, which takes it for a logical error of the server.
+    cleanup();
+
+    error_stream << "Bad arguments: " << e.what() << "\n" << flush;
+    return ErrorCodes::BAD_ARGUMENTS;
 }
 catch (...)
 {
     cleanup();
 
-    error_stream << getCurrentExceptionMessage(false) << std::endl;
+    error_stream << getCurrentExceptionMessage(false) << "\n" << flush;
     auto code = DB::getCurrentExceptionCode();
     return static_cast<UInt8>(code) ? code : 1;
 }

@@ -54,8 +54,10 @@ public:
     void writeProgress(WriteBufferFromFileDescriptor & message, std::unique_lock<std::mutex> & message_lock);
     void clearProgressOutput(WriteBufferFromFileDescriptor & message, std::unique_lock<std::mutex> & message_lock);
 
-    /// Write summary to a buffer - e.g. an in-memory one whose contents are then flushed through a
-    /// bounded, non-blocking path so it cannot hang the client on a stuck terminal.
+    /// Write summary: the rest of a line and, if the peak memory usage is known, the beginning of the next one.
+    /// The line that is finished here is flushed, and the caller finishes and flushes the last one.
+    /// The buffer may be an in-memory one whose contents are then written through a bounded, non-blocking path,
+    /// so that it cannot hang the client on a stuck terminal.
     void writeFinalProgress(WriteBuffer & out);
 
     /// Reset progress values.

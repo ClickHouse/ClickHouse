@@ -13,13 +13,89 @@
 namespace DB
 {
 
+/// The inline fast paths of `WriteBuffer`, in a class without virtual functions. It exists only as the base of a `WriteBuffer`.
+class WriteBufferFastPath : public BufferBase
+{
+public:
+    WriteBufferFastPath(const WriteBufferFastPath &) = delete;
+    WriteBufferFastPath & operator=(const WriteBufferFastPath &) = delete;
+
+    void nextIfAtEnd()
+    {
+        if (!hasPendingData())
+            nextOutOfLine();
+    }
+
+    /// The common case, where the data fits into the working buffer of a buffer that is neither finalized nor
+    /// canceled, is inlined: delimiters, numbers and short strings are written a few bytes at a time, and a call
+    /// would cost more than the copy. Everything else, including the exceptions, is in `writeSlow`.
+    void write(const char * from, size_t n)
+    {
+        /// `closed` is checked first: after `finalize` some buffers reset their storage to null (`set(nullptr, 0)`),
+        /// and the pointer arithmetic in `available` must not be evaluated then.
+        /// The comparison is unsigned as in `available`: for a constant `n` it is a single `cmp`.
+        if (!closed && n <= available()) [[likely]]
+        {
+            copyBytes(pos, from, n);
+            pos += n;
+            return;
+        }
+        writeSlow(from, n);
+    }
+
+    void write(char x)
+    {
+        if (!closed && hasPendingData()) [[likely]]
+        {
+            *pos = x;
+            ++pos;
+            return;
+        }
+        writeSlow(x);
+    }
+
+protected:
+    /// `finalized || canceled`, in one flag for the inlined `write`. Set and reset together with them.
+    bool closed = false;
+
+private:
+    friend class WriteBuffer;
+
+    WriteBufferFastPath(Position ptr, size_t size) : BufferBase(ptr, size, 0) {}
+    ~WriteBufferFastPath() = default;
+
+    /// Calls `WriteBuffer::next`.
+    NO_INLINE void nextOutOfLine();
+
+    /// Out of line, like `ReadBufferFastPath::throwReadAfterEOF`: an inlined `throw` would put a
+    /// `-fstack-protector-strong` canary on `write`, which runs per byte. `NO_INLINE` because they sit
+    /// in the same translation unit as `writeSlow`.
+    [[noreturn]] NO_INLINE static void throwWriteToFinalizedBuffer();
+    [[noreturn]] NO_INLINE static void throwWriteToCanceledBuffer(int code);
+
+    /// Flushes the buffer as many times as needed, and throws for a finalized or canceled buffer.
+    void writeSlow(const char * from, size_t n);
+    void writeSlow(char x);
+
+    /// A size known at compile time becomes plain moves. A run-time size is copied with `memcpy`, which keeps
+    /// the inlined code small: a larger fast path changes how its callers are optimized (inlining, loop unswitching).
+    /// Zero bytes, which is common for empty strings and empty delimiters, does not call `memcpy` at all.
+    ALWAYS_INLINE static void copyBytes(char * __restrict to, const char * __restrict from, size_t n)
+    {
+        if (__builtin_constant_p(n))
+            __builtin_memcpy(to, from, n);
+        else if (n != 0)
+            memcpy(to, from, n);
+    }
+};
+
 /** A simple abstract class for buffered data writing (char sequences) somewhere.
   * Unlike std::ostream, it provides access to the internal buffer,
   *  and also allows you to manually manage the position inside the buffer.
   *
   * Derived classes must implement the nextImpl() method.
   */
-class WriteBuffer : public BufferBase
+class WriteBuffer : public WriteBufferFastPath
 {
 public:
     /// Special exception to throw when the current MemoryWriteBuffer cannot receive data
@@ -86,40 +162,6 @@ public:
     /// Calling finalize() in the destructor of derived classes is a bad practice.
     virtual ~WriteBuffer();
 
-    void nextIfAtEnd()
-    {
-        if (!hasPendingData())
-            next();
-    }
-
-    /// The common case, where the data fits into the working buffer of a buffer that is neither finalized nor
-    /// canceled, is inlined: delimiters, numbers and short strings are written a few bytes at a time, and a call
-    /// would cost more than the copy. Everything else, including the exceptions, is in `writeSlow`.
-    void write(const char * from, size_t n)
-    {
-        /// `closed` is checked first: after `finalize` some buffers reset their storage to null (`set(nullptr, 0)`),
-        /// and the pointer arithmetic in `available` must not be evaluated then.
-        /// The comparison is unsigned as in `available`: for a constant `n` it is a single `cmp`.
-        if (!closed && n <= available()) [[likely]]
-        {
-            copyBytes(pos, from, n);
-            pos += n;
-            return;
-        }
-        writeSlow(from, n);
-    }
-
-    void write(char x)
-    {
-        if (!closed && hasPendingData()) [[likely]]
-        {
-            *pos = x;
-            ++pos;
-            return;
-        }
-        writeSlow(x);
-    }
-
     /// This method may be called before finalize() to tell there would not be any more data written.
     /// Used does not have to call it, implementation should check it itself if needed.
     ///
@@ -156,7 +198,7 @@ public:
     }
 
 protected:
-    WriteBuffer(Position ptr, size_t size) : BufferBase(ptr, size, 0) {}
+    WriteBuffer(Position ptr, size_t size) : WriteBufferFastPath(ptr, size) {}
 
     template <PaddedBufferStorage Storage>
     void setPaddedStorage(const Storage & storage, size_t storage_offset, size_t size)
@@ -168,8 +210,6 @@ protected:
     virtual void cancelImpl() noexcept { }
 
     bool finalized = false;
-    /// `finalized || canceled`, in one flag for the inlined `write`. Set and reset together with them.
-    bool closed = false;
 
     /// The number of bytes to preserve from the initial position of `working_buffer`
     /// buffer. Apparently this is an additional out-parameter for nextImpl(),
@@ -193,26 +233,7 @@ private:
         return exception_level < std::uncaught_exceptions();
     }
 
-    /// Out of line, like `ReadBuffer::throwReadAfterEOF`: an inlined `throw` would put a
-    /// `-fstack-protector-strong` canary on `write`, which runs per byte. `NO_INLINE` because they sit
-    /// in the same translation unit as `writeSlow`.
-    [[noreturn]] NO_INLINE static void throwWriteToFinalizedBuffer();
-    [[noreturn]] NO_INLINE static void throwWriteToCanceledBuffer(int code);
-
-    /// Flushes the buffer as many times as needed, and throws for a finalized or canceled buffer.
-    void writeSlow(const char * from, size_t n);
-    void writeSlow(char x);
-
-    /// A size known at compile time becomes plain moves. A run-time size is copied with `memcpy`, which keeps
-    /// the inlined code small: a larger fast path changes how its callers are optimized (inlining, loop unswitching).
-    /// Zero bytes, which is common for empty strings and empty delimiters, does not call `memcpy` at all.
-    ALWAYS_INLINE static void copyBytes(char * __restrict to, const char * __restrict from, size_t n)
-    {
-        if (__builtin_constant_p(n))
-            __builtin_memcpy(to, from, n);
-        else if (n != 0)
-            memcpy(to, from, n);
-    }
+    friend class WriteBufferFastPath;
 
     int exception_level = std::uncaught_exceptions();
 

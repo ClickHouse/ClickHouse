@@ -150,7 +150,12 @@ void ProgressIndication::writeFinalProgress(WriteBuffer & out)
 
     auto peak_memory_usage = getMemoryUsage().peak;
     if (peak_memory_usage >= 0)
-        out << "\nPeak memory usage: " << formatReadableSizeWithBinarySuffix(peak_memory_usage) << ".";
+    {
+        /// The line is complete: it is flushed, like every line of a message. It was so with `std::cout` on a terminal,
+        /// and what the caller draws before it finishes the next line (the progress table) is below this one.
+        out << "\n" << flush;
+        out << "Peak memory usage: " << formatReadableSizeWithBinarySuffix(peak_memory_usage) << ".";
+    }
 }
 
 void ProgressIndication::writeProgress(WriteBufferFromFileDescriptor & message, std::unique_lock<std::mutex> &)
