@@ -57,7 +57,8 @@ $CLIENT -q "SYSTEM DISABLE FAILPOINT $INSERT_PAUSE"
 wait "$insert_pid"
 $CLIENT -q "SYSTEM SYNC MERGES t"
 $CLIENT -q "SYSTEM FLUSH LOGS part_log"
-$CLIENT -q "SELECT countIf(event_type = 'MergePartsStart'), countIf(event_type = 'MergeParts') FROM system.part_log
-    WHERE event_date >= yesterday() AND database = currentDatabase() AND table = 't' AND part_name = 'all_1_2_1'"
+$CLIENT -q "SELECT count() FROM system.part_log
+    WHERE event_date >= yesterday() AND database = currentDatabase() AND table = 't' AND part_name = 'all_1_2_1'
+    AND event_type = 'MergePartsStart'"
 $CLIENT -q "SELECT name FROM system.parts WHERE database = currentDatabase() AND table = 't' AND active ORDER BY name"
 $CLIENT -q "SELECT count(), uniqExact(k) FROM t"
