@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Common/PODArray.h>
+#include <Storages/MergeTree/MergeTreeIndicesSerialization.h>
 #include <Storages/MergeTree/TextIndexBlockedPositionsCodec.h>
 #include <Storages/MergeTree/TextIndexPostingsRankCursor.h>
 
@@ -33,7 +34,7 @@ struct TextIndexPhraseSearch
         const std::vector<PaddedPODArray<UInt64>> & per_token_bounds,
         const std::vector<PaddedPODArray<UInt32>> & per_token_lanes,
         const std::vector<size_t> & term_to_unique,
-        PaddedPODArray<UInt32> & matching);
+        PODArray<UInt32> & matching);
 };
 
 /// Counters of one phrase search, added to the profile events in the destructor.
@@ -54,16 +55,24 @@ struct TextIndexPhraseSearchStats
     UInt64 bytes_read = 0;
 };
 
+/// The positions of one token of a phrase in a part.
+struct TextIndexTokenPositions
+{
+    TextIndexBlockedPositionsCodec::Directory directory;
+    /// Reads the token's positions forward, from its directory up to their end. Null if they are embedded in the dictionary.
+    std::unique_ptr<MergeTreeReaderStream> stream;
+};
+
 /// Decodes a chunk of candidates' positions per unique token, then runs the phrase adjacency match.
-/// Ranks ascend within a chunk, so blocks decode in ascending order and reseek only on a block gap.
+/// Ranks ascend within a chunk and from one chunk to the next, so each token's blocks decode in ascending order
+/// on its own stream, which reseeks only forward on a block gap.
 /// The candidates' positions are copied into a lane per token as stored in the blocks, and matching reads them there.
 /// Each token's last parsed block is kept, as the next chunk or window may need it again.
 class TextIndexPhraseChunkMatcher
 {
 public:
     TextIndexPhraseChunkMatcher(
-        MergeTreeReaderStream & stream_,
-        const std::vector<TextIndexBlockedPositionsCodec::Directory> & dirs_,
+        std::vector<TextIndexTokenPositions> & tokens_,
         const std::vector<size_t> & term_to_unique_,
         TextIndexPhraseSearchStats & stats_);
 
@@ -71,18 +80,17 @@ public:
     void match(
         std::span<const UInt32> candidates,
         const std::vector<std::span<const UInt64>> & ranks,
-        PaddedPODArray<UInt32> & matching);
+        PODArray<UInt32> & matching);
 
-    static constexpr size_t CHUNK = 1 << 16;
+    /// Candidates matched per batch, independent of the cache chunk: the batch's positions and bounds stay in L2.
+    static constexpr size_t CHUNK = 1 << 14;
     /// Rows per cached phrase result.
-    static constexpr size_t PHRASE_CACHE_CHUNK_ROWS = 1 << 14;
+    static constexpr size_t PHRASE_CACHE_CHUNK_ROWS = 1 << 16;
 
 private:
     void decodeToken(size_t u, std::span<const UInt64> ranks);
 
-    MergeTreeReaderStream & stream;
-    ReadBuffer & data_buffer;
-    const std::vector<TextIndexBlockedPositionsCodec::Directory> & dirs;
+    std::vector<TextIndexTokenPositions> & tokens;
     const std::vector<size_t> & term_to_unique;
     TextIndexPhraseSearchStats & stats;
 
@@ -108,6 +116,34 @@ struct TextIndexPhraseTokens
 /// The postings streams of the tokens of one part, opened on first use.
 using TextIndexPostingsStreams = absl::flat_hash_map<std::string_view, std::unique_ptr<MergeTreeReaderStream>>;
 
+/// The positions file of a part's text index, of which the phrase search opens a stream for each token with positions of its own.
+class TextIndexPositionsFile
+{
+public:
+    /// Empty if the part has no positions. `index`, `part_info` and `settings` must outlive the result.
+    static std::optional<TextIndexPositionsFile> find(
+        const IMergeTreeIndex & index,
+        const MergeTreeIndexFormat & index_format,
+        const IMergeTreeDataPartInfoForReader & part_info,
+        const MergeTreeReaderSettings & settings);
+
+    /// Opens a stream for the positions of one token, which are read forward: the page cache looks ahead within them.
+    /// Its read buffer is sized by the token's `position_bytes`.
+    [[nodiscard]] std::unique_ptr<MergeTreeReaderStream> openStream(const TokenPostingsInfo & token_info) const;
+
+private:
+    TextIndexPositionsFile(
+        const IMergeTreeIndex & index_,
+        const IMergeTreeDataPartInfoForReader & part_info_,
+        const MergeTreeReaderSettings & settings_,
+        MergeTreeIndexSubstream substream_);
+
+    const IMergeTreeIndex * index;
+    const IMergeTreeDataPartInfoForReader * part_info;
+    const MergeTreeReaderSettings * settings;
+    MergeTreeIndexSubstream substream;
+};
+
 /// What the phrase search reads in one part.
 struct TextIndexPhraseSources
 {
@@ -116,7 +152,7 @@ struct TextIndexPhraseSources
     std::function<std::unique_ptr<MergeTreeReaderStream>(const TokenPostingsInfo &)> make_postings_stream;
     PostingsSerialization & postings_serialization;
     TextIndexPostingsCache * postings_cache;
-    MergeTreeReaderStream & positions_stream;
+    const TextIndexPositionsFile & positions_file;
 };
 
 /// The phrase search of one query in one part, kept across windows like the lazy cursors: each window intersects
@@ -130,7 +166,7 @@ struct TextIndexPhraseStream
     std::vector<TextIndexPostingsRankCursor> cursors;
     /// The same cursors, sorted for the leapfrog.
     std::vector<PostingListCursor *> leapfrog_cursors;
-    std::vector<TextIndexBlockedPositionsCodec::Directory> directories;
+    std::vector<TextIndexTokenPositions> positions;
     TextIndexPhraseSearchStats stats;
     std::optional<TextIndexPhraseChunkMatcher> matcher;
 
@@ -144,26 +180,20 @@ struct TextIndexPhraseStream
     void matchToken(UInt8 * out, size_t row_offset, size_t num_rows);
 
     /// Appends the rows of [begin, end) holding the phrase to `matching`, in ascending order.
-    void match(size_t begin, size_t end, PaddedPODArray<UInt32> & matching);
+    void match(size_t begin, size_t end, PODArray<UInt32> & matching);
 
 private:
-    void matchCandidates(PaddedPODArray<UInt32> & matching);
+    void matchCandidates(PODArray<UInt32> & matching);
 };
 
 /// Returns the rows holding the phrase in the aligned chunk of `PHRASE_CACHE_CHUNK_ROWS` rows from `chunk_begin`.
 /// The result is cached in the postings cache, and on a miss the stream from `get_stream` matches the chunk.
-PaddedPODArrayPtr getTextIndexPhraseChunk(
+/// All chunks without matches share `TextIndexPostingsCache::emptyPhraseEntry`.
+PODArrayPtr getTextIndexPhraseChunk(
     TextIndexPostingsCache & postings_cache,
     const String & index_id_for_caches,
     const TextSearchQuery & search_query,
     size_t chunk_begin,
     const std::function<TextIndexPhraseStream &()> & get_stream);
-
-/// Opens the positions stream of a part's text index, or returns nullptr if the part has no positions.
-std::unique_ptr<MergeTreeReaderStream> makeTextIndexPositionsStream(
-    const IMergeTreeIndex & index,
-    const MergeTreeIndexFormat & index_format,
-    const IMergeTreeDataPartInfoForReader & part_info,
-    const MergeTreeReaderSettings & settings);
 
 }
