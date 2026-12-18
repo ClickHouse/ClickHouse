@@ -2,6 +2,7 @@
 # Tags: no-replicated-database
 # Tag no-replicated-database: a DDL entry is executed with the `dialect` of the session, so `clickhouse_json` fails to parse the SQL text, https://github.com/ClickHouse/ClickHouse/issues/123323
 # An index type with an empty list of parameters is rejected, because its metadata `TYPE minmax()()` would not parse.
+# The same for an index marked as the index of a standalone `CREATE INDEX`.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -21,6 +22,11 @@ ${CLICKHOUSE_CLIENT} -q "EXISTS TABLE t_06267"
 JSON_ARGS=$(${CLICKHOUSE_CLIENT} -q "SELECT parseQueryToJSON('CREATE TABLE t_06267 (x UInt8, INDEX i x TYPE bloom_filter(0.01) GRANULARITY 1) ENGINE = MergeTree ORDER BY x') FORMAT TSVRaw")
 JSON_ARGS_BAD=${JSON_ARGS/'"name":"bloom_filter"'/'"name":"bloom_filter","parameters":{"type":"ExpressionList","children":[]}'}
 ${CLICKHOUSE_CURL} -sS "$URL" --data-binary "$JSON_ARGS_BAD" 2>&1 | grep -o -m1 'INCORRECT_QUERY'
+${CLICKHOUSE_CLIENT} -q "EXISTS TABLE t_06267"
+
+# An index of `CREATE TABLE` marked as the index of a standalone `CREATE INDEX` would be stored without its name: `INDEX x TYPE minmax`.
+JSON_CREATE_INDEX=${JSON/'"type":"IndexDeclaration"'/'"type":"IndexDeclaration","part_of_create_index_query":true'}
+${CLICKHOUSE_CURL} -sS "$URL" --data-binary "$JSON_CREATE_INDEX" 2>&1 | grep -o -m1 'BAD_ARGUMENTS'
 ${CLICKHOUSE_CLIENT} -q "EXISTS TABLE t_06267"
 
 ${CLICKHOUSE_CURL} -sS "$URL" --data-binary "$JSON"
