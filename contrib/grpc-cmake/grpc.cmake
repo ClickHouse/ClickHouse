@@ -419,6 +419,7 @@ add_library(grpc
   ${_gRPC_SOURCE_DIR}/src/core/lib/event_engine/posix_engine/posix_engine_listener_utils.cc
   ${_gRPC_SOURCE_DIR}/src/core/lib/event_engine/posix_engine/set_socket_dualstack.cc
   ${_gRPC_SOURCE_DIR}/src/core/lib/event_engine/posix_engine/tcp_socket_utils.cc
+  ${_gRPC_SOURCE_DIR}/src/core/lib/event_engine/posix_engine/traced_buffer_list.cc
   ${_gRPC_SOURCE_DIR}/src/core/lib/event_engine/posix_engine/timer.cc
   ${_gRPC_SOURCE_DIR}/src/core/lib/event_engine/posix_engine/timer_heap.cc
   ${_gRPC_SOURCE_DIR}/src/core/lib/event_engine/posix_engine/timer_manager.cc
@@ -445,6 +446,7 @@ add_library(grpc
   ${_gRPC_SOURCE_DIR}/src/core/lib/event_engine/work_queue/basic_work_queue.cc
   ${_gRPC_SOURCE_DIR}/src/core/lib/experiments/config.cc
   ${_gRPC_SOURCE_DIR}/src/core/lib/experiments/experiments.cc
+  ${_gRPC_SOURCE_DIR}/src/core/lib/iomgr/buffer_list.cc
   ${_gRPC_SOURCE_DIR}/src/core/lib/iomgr/call_combiner.cc
   ${_gRPC_SOURCE_DIR}/src/core/lib/iomgr/closure.cc
   ${_gRPC_SOURCE_DIR}/src/core/lib/iomgr/combiner.cc
