@@ -1,12 +1,11 @@
 #include <IO/ReadBufferFromPocoSocketChunked.h>
-#include <Common/NetException.h>
 #include <Common/logger_useful.h>
 #include <IO/NetUtils.h>
 
 
 namespace DB::ErrorCodes
 {
-    extern const int NETWORK_ERROR;
+    extern const int LOGICAL_ERROR;
 }
 
 namespace DB
@@ -43,7 +42,7 @@ bool ReadBufferFromPocoSocketChunked::hasBufferedData() const
     return chunked && (static_cast<size_t>(data_end - working_buffer.end()) > sizeof(next_chunk));
 }
 
-bool ReadBufferFromPocoSocketChunked::poll(size_t timeout_microseconds)
+bool ReadBufferFromPocoSocketChunked::poll(size_t timeout_microseconds) const
 {
     if (chunked)
         if (available() || static_cast<size_t>(data_end - working_buffer.end()) > sizeof(next_chunk))
@@ -123,8 +122,7 @@ bool ReadBufferFromPocoSocketChunked::nextImpl()
             next_chunk = 0;
 
             if (chunk_left == 0)
-                throw NetException(ErrorCodes::NETWORK_ERROR, "Native protocol: empty chunk received (peer: {}, local: {})",
-                    peerAddress().toString(), ourAddress().toString());
+                throw Exception(ErrorCodes::LOGICAL_ERROR, "Native protocol: empty chunk received");
 
             c_pos += sizeof(next_chunk);
 
