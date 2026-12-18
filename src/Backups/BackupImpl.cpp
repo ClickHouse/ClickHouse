@@ -34,7 +34,7 @@
 #include <IO/ReadBufferFromFileDecorator.h>
 #include <IO/ReadBufferFromMemory.h>
 #include <IO/ReadHelpers.h>
-#include <IO/StdStreamFromReadBuffer.h>
+#include <IO/XMLInputFromReadBuffer.h>
 #include <IO/ReadBufferFromFileBase.h>
 #include <IO/WriteBufferFromFileBase.h>
 #include <IO/WriteHelpers.h>
@@ -45,6 +45,7 @@
 #if CLICKHOUSE_CLOUD && USE_SSL
 #include <Backups/BackupEncryptionSidecar.h>
 #endif
+#include <Common/OpenSSLHelpers.h>
 #include <Poco/SAX/InputSource.h>
 #include <Poco/SAX/SAXParser.h>
 #include <Poco/SAX/XMLReader.h>
@@ -151,6 +152,33 @@ namespace
     {
         return hexChecksum(size_and_checksum.second) + std::to_string(size_and_checksum.first);
     }
+
+    /// Passes the metadata to the parser and computes its SHA-256 from the same bytes, so the digest describes exactly
+    /// what was parsed.
+    class XMLInputWithSHA256 final : public XML::IInput
+    {
+    public:
+        explicit XMLInputWithSHA256(XML::IInput & in_) : in(in_), digest(EVP_sha256()) {}
+
+        size_t read(char * to, size_t size) override
+        {
+            size_t bytes_read = in.read(to, size);
+            digest.update(to, bytes_read);
+            return bytes_read;
+        }
+
+        /// Lowercase hex. A successful parse reads the input to its end (see `XML::Parser::parseEpilog`), so then it
+        /// covers the whole metadata.
+        String finalize()
+        {
+            const String raw = digest.finalize();
+            return hexString(raw.data(), raw.size());
+        }
+
+    private:
+        XML::IInput & in;
+        MessageDigest digest;
+    };
 
     /// We store entries' file names in the backup without leading slashes.
     String removeLeadingSlash(const String & path)
@@ -1129,12 +1157,10 @@ void BackupImpl::readBackupMetadata()
     /// The metadata is parsed while it is read, in chunks, instead of being read into one string first: it has
     /// a record per file and can take gigabytes for a backup of many files.
     ReadBuffer & metadata_in = *in;
-    /// The parser reads the stream from start to end and never seeks, so the stream doesn't need the size.
-    StdIStreamFromReadBuffer metadata_stream(std::move(in), /*size=*/ 0);
-    /// `std::istream` swallows an exception thrown by the buffer and only sets `badbit`, which the parser takes
-    /// for the end of the data. Rethrow it instead, so a read error isn't reported as a malformed manifest.
-    metadata_stream.exceptions(std::ios::badbit);
-    Poco::XML::InputSource metadata_source(metadata_stream);
+    /// An exception thrown by the buffer passes through the parser, so a read error isn't reported as a malformed manifest.
+    XMLInputFromReadBuffer metadata_input(metadata_in);
+    XMLInputWithSHA256 hashed_metadata_input(metadata_input);
+    Poco::XML::InputSource metadata_source(hashed_metadata_input);
     try
     {
         xml_parser.parse(&metadata_source);
@@ -1151,6 +1177,8 @@ void BackupImpl::readBackupMetadata()
     /// Callbacks do not throw through the parser; a captured exception is rethrown here.
     if (handler.saved_exception)
         std::rethrow_exception(handler.saved_exception);
+
+    metadata_sha256 = hashed_metadata_input.finalize();
 
     /// A well-formed but incomplete manifest (no <contents>) leaves the header unapplied - version/uuid
     /// unset - and must be rejected instead of being treated as an empty backup.

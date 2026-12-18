@@ -14,6 +14,10 @@
     <fill_query>INSERT INTO rf_bloom_fact SELECT number, intHash64(number) FROM numbers(100000000)</fill_query>
     <fill_query>INSERT INTO rf_bloom_build_1m SELECT number * 2, toString(number * 2) FROM numbers(1048576)</fill_query>
     <fill_query>INSERT INTO rf_bloom_build_4m SELECT number * 2 FROM numbers(4194304)</fill_query>
+    <!-- Background merges of the inserted parts would compete with the measured queries. -->
+    <fill_query>OPTIMIZE TABLE rf_bloom_fact FINAL</fill_query>
+    <fill_query>OPTIMIZE TABLE rf_bloom_build_1m FINAL</fill_query>
+    <fill_query>OPTIMIZE TABLE rf_bloom_build_4m FINAL</fill_query>
 
     <!-- UInt64 keys, 1M build keys, 0%, 1% and 50% of the probe rows match -->
     <query>SELECT count() FROM (SELECT (r % 1048576) * 2 + 1 AS k FROM rf_bloom_fact) AS f INNER JOIN rf_bloom_build_1m AS b ON f.k = b.k</query>

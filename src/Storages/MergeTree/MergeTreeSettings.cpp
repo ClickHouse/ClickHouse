@@ -249,7 +249,10 @@ bytes) replace it to SipHash128
     DECLARE(Bool, escape_index_filenames, true, R"(
 Prior to 26.1 we didn't escape special symbols in filenames created for secondary indices, which could lead to issues with some
 characters in index names producing broken parts. This is added purely for compatibility reasons. It should not be changed unless you
-are reading old parts with indices using non-ascii characters in their names.
+are reading old parts with indices whose names contain characters other than ASCII letters, digits and underscores.
+
+Since version 26.12, the setting is read-only: `ALTER TABLE ... MODIFY SETTING` and `ALTER TABLE ... RESET SETTING` cannot change it.
+To use such an old index again, rebuild it with `ALTER TABLE ... MATERIALIZE INDEX`.
 )", 0, \
         {"26.1", false, true, "Escape non-ascii characters in filenames created for indices"}) \
     DECLARE(UInt64, max_file_name_length, 127, R"(
@@ -494,10 +497,18 @@ Smaller values reduce peak memory during merges of JSON columns with many unique
     DECLARE(MergeTreeObjectTypedSharedDataSerializationVersion, object_typed_shared_data_serialization_version, "v1", R"(
 Serialization version of the typed shared data inside JSON data type: the structure that stores the typed paths declared `SHARED` in a part together, in a constant number of files, instead of a separate set of files per path.
 
+Applies to Wide parts, and to Compact parts that do not store their `SHARED` paths separately (see `max_shared_typed_paths_to_store_separately_in_compact_parts`).
+
 Possible values:
 - `v1` - for each granule the data of every `SHARED` path in path order, with the start of every path's data recorded in a marks stream, so that a read of some paths decodes only them.
 )", 0, \
         {"26.11", "v1", "v1", "New setting"}) \
+    DECLARE(UInt64, max_shared_typed_paths_to_store_separately_in_compact_parts, 256, R"(
+In Compact parts, the typed paths declared `SHARED` in a JSON type are stored like ordinary typed paths, each in substreams of its own, if the type has at most this many of them; otherwise they are stored together as in Wide parts. A Compact part has a single data file, so separate substreams cost no files, but every substream adds marks and an entry to the list of the part's substreams. A narrow read then decompresses only its paths.
+
+`0` - the `SHARED` paths are always stored together. Parts that store them separately cannot be read by versions before 26.12.
+)", 0, \
+        {"27.1", 0, 256, "New setting. Compact parts store up to 256 SHARED typed paths of JSON separately; 0 keeps the previous layout, which older versions read"}) \
     DECLARE(MergeTreeDynamicSerializationVersion, dynamic_serialization_version, "v3", R"(
 Serialization version for Dynamic data type. Required for compatibility.
 
@@ -1008,6 +1019,11 @@ which stores token positions to support exact phrase matching.
 )", BETA, allow_experimental_text_index_phrase_search, \
         {"26.12", false, true, "Make phrase search Beta and enable it by default. Added an alias for setting `allow_experimental_text_index_phrase_search`."}, \
         {"26.7", false, false, "New setting"}) \
+    DECLARE(Bool, allow_experimental_text_index_scoring, false, R"(
+Allow creating text indexes with the experimental `scoring` argument
+which stores the per-row weights of the tokens (term frequencies) and document lengths to support BM25 relevance scoring.
+)", EXPERIMENTAL, \
+        {"27.1", false, false, "New setting to gate the experimental `scoring` text index argument that stores BM25 scoring data in the `v3_with_scoring` text index format."}) \
     DECLARE(MergeTreeTextIndexSerializationVersion, text_index_serialization_version, MergeTreeTextIndexSerializationVersion::V2_WithPositions, R"(
 The preferred on-disk serialization format version for writing text indexes.
 
@@ -1023,6 +1039,7 @@ Possible values:
 - `v0_initial` — The original format. Does not persist the posting list codec type.
 - `v1_with_codec` — Persists the posting list codec type in the text index header.
 - `v2_with_positions` — Persists token positions for indexes with `support_phrase_search`.
+- `v3_with_scoring` — Persists the per-row weights of the tokens (term frequencies) and document lengths for indexes with `scoring = 'bm25'`.
 )", 0, \
         {"26.8", "v1_with_codec", "v2_with_positions", "Allow the 'v2_with_positions' text index format that persists token positions for phrase search. Reverts to 'v1_with_codec' under older compatibility so that newer servers keep writing the format that older servers can read during a rolling upgrade."}, \
         {"26.6", "v0_initial", "v1_with_codec", "New setting. Controls the on-disk format version of text indexes. Reverts to 'v0_initial' under older compatibility so that newer servers keep writing the previous format that older servers can read during a rolling upgrade."}) \
@@ -3978,6 +3995,7 @@ bool MergeTreeSettings::isReadonlySetting(const String & name)
         || name == "table_disk"
         || name == "allow_tuple_element_aggregation"
         || name == "share_nested_offsets"
+        || name == "escape_index_filenames"
     ;
 }
 

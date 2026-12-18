@@ -905,10 +905,10 @@ QueryPlanStepPtr SortingStep::deserialize(Deserialization & ctx)
             "all nodes must run the same version", DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_PARTITIONED_SORTING);
 
     SortDescription result_description;
-    deserializeSortDescription(result_description, ctx.in, ctx.version, ctx.max_type_complexity);
+    deserializeSortDescription(result_description, ctx.in, ctx.max_type_complexity);
 
     SortDescription partition_by_description;
-    deserializeSortDescription(partition_by_description, ctx.in, ctx.version, ctx.max_type_complexity);
+    deserializeSortDescription(partition_by_description, ctx.in, ctx.max_type_complexity);
 
     UInt8 flags = 0;
     readIntBinary(flags, ctx.in);
@@ -919,7 +919,7 @@ QueryPlanStepPtr SortingStep::deserialize(Deserialization & ctx)
 
     SortDescription prefix_description;
     if (finish_sorting)
-        deserializeSortDescription(prefix_description, ctx.in, ctx.version, ctx.max_type_complexity);
+        deserializeSortDescription(prefix_description, ctx.in, ctx.max_type_complexity);
 
     /// A stream older than version 7 has no limit field (see serialize).
     UInt64 limit = 0;
