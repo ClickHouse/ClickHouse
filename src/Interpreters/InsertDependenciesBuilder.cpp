@@ -2138,6 +2138,14 @@ Chain InsertDependenciesBuilder::createSinkImpl(StorageIDMaybeEmpty view_id) con
     }
     else
     {
+        if (inner_storage->locksTableUntilSinkFinishes() && !tables_with_locking_sink.emplace(inner_table_id).second)
+            throw Exception(
+                ErrorCodes::NOT_IMPLEMENTED,
+                "Table {} with engine {} allows one writer at a time, so one INSERT cannot write into it from two places, "
+                "for example from two materialized views",
+                inner_table_id.getNameForLogs(),
+                inner_storage->getName());
+
         auto sink = getWriteSession(view_id)->createSink();
         sink->setRuntimeData(thread_groups.at(view_id));
         sink->setHasDependentMaterializedViews(has_dependent_materialized_views);

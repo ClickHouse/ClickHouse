@@ -210,6 +210,10 @@ public:
     /// Different INSERT queries may write in parallel regardless of this value.
     virtual bool supportsParallelInsert() const { return false; }
 
+    /// Returns true if a sink created by `write` keeps the table locked for writing until it finishes,
+    /// so one INSERT query cannot create a second sink for this table.
+    virtual bool locksTableUntilSinkFinishes() const { return false; }
+
     /// Whether splitting a single input stream among parallel sinks can change the result.
     virtual bool isInsertOrderSensitive() const { return false; }
 
