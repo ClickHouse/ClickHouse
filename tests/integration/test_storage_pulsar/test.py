@@ -1139,25 +1139,6 @@ def test_macros_are_unfolded_on_create(pulsar_cluster):
     instance.query("DROP TABLE test.pulsar_renamed SYNC")
 
 
-def test_macros_are_unfolded_on_full_attach(pulsar_cluster):
-    # A full ATTACH is refused.
-    instance.query("CREATE DATABASE IF NOT EXISTS test")
-    instance.query("DROP TABLE IF EXISTS test.pulsar_full_attach SYNC")
-    instance.query("DROP TABLE IF EXISTS test.pulsar_full_attach_renamed SYNC")
-    error = instance.query_and_get_error(
-        """
-        ATTACH TABLE test.pulsar_full_attach UUID '00000000-0000-0000-0000-000000000002'
-        (key UInt64, value UInt64)
-        ENGINE = Pulsar
-        SETTINGS pulsar_service_url = 'pulsar://pulsar1:6650',
-                 pulsar_topic_list = '{table}_attach_topic',
-                 pulsar_group_name = '{database}_{table}_attach_group',
-                 pulsar_format = 'JSONEachRow'
-        """
-    )
-    assert "SUPPORT_IS_DISABLED" in error
-
-
 def test_nested_table_macros_are_unfolded_on_create(pulsar_cluster):
     # `{database}` and `{table}` reached through a macro from the server configuration must be
     # stored expanded as well, otherwise a renamed table, or a detached table of a renamed

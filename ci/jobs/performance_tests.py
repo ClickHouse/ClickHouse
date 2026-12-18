@@ -3430,7 +3430,7 @@ def create_iceberg_databases(port, server_path, with_s3_read_dataset):
 
 
 def attach_datasets(port, server_db):
-    """Attach the staged datasets of one server, see DATASETS_STAGING_DIR. Re-entrant: a table whose staged data was moved is skipped.
+    """Attach the staged datasets of one server, see DATASETS_STAGING_DIR. Re-entrant: a run stopped between the steps below is resumed.
 
     The staged definition of a table is removed once it is attached, so a retry never attaches it again:
     populate_data may have consumed the table since (datasets.hits_v1 is rebuilt into test.hits and dropped),
@@ -3447,28 +3447,37 @@ def attach_datasets(port, server_db):
             table = table_metadata.stem
             staged_data = database_dir / table
             create_query_file = table_metadata.with_suffix(".create")
-            if Shell.get_output(f'{client} --query "EXISTS TABLE {database}.{table}"').strip() == "1":
-                # A previous run that stopped before the staged data was moved: fail rather than test with an empty table.
-                if staged_data.exists():
-                    raise RuntimeError(f"attach_datasets: {database}.{table} exists but its staged data {staged_data} was not moved into it")
-                print(f"attach_datasets: {database}.{table} is already attached, skipping")
+            exists = Shell.get_output(f'{client} --query "EXISTS TABLE {database}.{table}"', strict=True).strip() == "1"
+            detached = Shell.get_output(
+                f"{client} --query \"SELECT count() FROM system.detached_tables WHERE database = '{database}' AND table = '{table}'\"",
+                strict=True,
+            ).strip() == "1"
+            if not staged_data.exists():
+                if exists:
+                    print(f"attach_datasets: {database}.{table} is already attached, skipping")
+                elif detached:
+                    # A previous run stopped after moving the data into the detached table.
+                    Shell.check(f'{client} --query "ATTACH TABLE {database}.{table}"', strict=True, verbose=True)
+                else:
+                    # `CREATE TABLE` makes an empty table: fail rather than test with it.
+                    raise RuntimeError(f"attach_datasets: no data directory {staged_data} for {table_metadata}")
                 table_metadata.unlink()
                 create_query_file.unlink(missing_ok=True)
                 continue
-            # `CREATE TABLE` makes an empty table: fail rather than test with it.
-            if not staged_data.is_dir():
-                raise RuntimeError(f"attach_datasets: no data directory {staged_data} for {table_metadata}")
-            # Create the table from its `Ordinary` definition, move the staged data into it and attach it again.
-            query, count = re.subn(
-                r"^ATTACH TABLE\s+(`[^`]+`|\w+)",
-                lambda m: f"CREATE TABLE {database}.{m.group(1)}",
-                table_metadata.read_text(),
-                count=1,
-            )
-            if count != 1:
-                raise RuntimeError(f"attach_datasets: unexpected table definition in {table_metadata}")
-            create_query_file.write_text(query)
-            Shell.check(f"{client} --queries-file {quote(str(create_query_file))}", strict=True, verbose=True)
+            # The data is still staged, so a table left by a previous run holds only what `CREATE TABLE` wrote.
+            if detached:
+                Shell.check(f'{client} --query "ATTACH TABLE {database}.{table}"', strict=True, verbose=True)
+            elif not exists:
+                query, count = re.subn(
+                    r"^ATTACH TABLE\s+(`[^`]+`|\w+)",
+                    lambda m: f"CREATE TABLE {database}.{m.group(1)}",
+                    table_metadata.read_text(),
+                    count=1,
+                )
+                if count != 1:
+                    raise RuntimeError(f"attach_datasets: unexpected table definition in {table_metadata}")
+                create_query_file.write_text(query)
+                Shell.check(f"{client} --queries-file {quote(str(create_query_file))}", strict=True, verbose=True)
             data_path_str = Shell.get_output(
                 f"{client} --query \"SELECT data_paths[1] FROM system.tables WHERE database = '{database}' AND name = '{table}'\""
             ).strip()
@@ -3482,7 +3491,7 @@ def attach_datasets(port, server_db):
             staged_data.rename(data_path)
             Shell.check(f'{client} --query "ATTACH TABLE {database}.{table}"', strict=True, verbose=True)
             table_metadata.unlink()
-            create_query_file.unlink()
+            create_query_file.unlink(missing_ok=True)
 
 
 def populate_data(port):
