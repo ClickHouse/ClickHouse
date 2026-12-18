@@ -2359,7 +2359,7 @@ Other things to know:
 - An unqualified table name is bound to the current database when the rule is defined.
 - Defining the rule, also by `RESTORE`, needs the grants of `MOVE PARTITION ... TO TABLE`: `ALTER MOVE PARTITION` on the table and `INSERT` on the destination. It is refused for a table that a `SELECT` row policy applies to.
 - The rule does not wait for the other TTL rules of the table. A part whose expired rows are not deleted or aggregated yet is moved as it is. Give such rules time before the `TO TABLE` rule, or define them on the destination.
-- As for `ttl_only_drop_parts` and `TO DISK`, a part whose TTL values for the rule are all before 1970 is not treated as expired, so its partition is not moved.
+- As with `ttl_only_drop_parts` and `TO DISK`, a part whose TTL values for the rule are all before 1970 is not treated as expired, so its partition is not moved.
 - The moved parts keep the TTL information computed in the source. The TTL rules of the destination apply to them after a merge in the destination, or after `ALTER TABLE ... MATERIALIZE TTL`.
 - Rows inserted later into a moved partition are moved when they expire.
 - A partition with patch parts of lightweight updates is moved after they are applied, by a merge or `ALTER TABLE ... APPLY PATCHES`.

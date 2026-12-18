@@ -278,6 +278,7 @@ namespace FailPoints
     extern const char rmt_merge_selecting_task_max_part_size[];
     extern const char rmt_delay_execute_drop_range[];
     extern const char rmt_move_partition_to_table_throw_before_drop_range[];
+    extern const char rmt_move_partition_pause_before_commit[];
     extern const char replicated_table_remove_zk_before_get_children[];
     extern const char replicated_table_remove_zk_before_final_multi[];
     extern const char rmt_restore_replica_pause_before_metadata_version_raise[];
@@ -10793,10 +10794,8 @@ void StorageReplicatedMergeTree::movePartitionToTableImpl(
             src_patch_parts = src_data.getPatchPartsVectorForPartition(partition_id, parts_lock);
         }
 
-        /// Rows may have been inserted into the partition, or moves stopped, since the move was scheduled. Nothing is changed yet.
-        if (ttl_move
-            && (parts_mover.moves_blocker.isCancelled()
-                || !areAllRowsExpiredForTTLToTable(src_all_parts, *metadata_snapshot, time(nullptr))))
+        /// Rows may have been inserted into the partition since the move was scheduled. Nothing is changed yet.
+        if (ttl_move && !areAllRowsExpiredForTTLToTable(src_all_parts, *metadata_snapshot, time(nullptr)))
             return;
 
         assertNoPatchesForParts(src_all_parts, src_patch_parts, "MOVE PARTITION " + partition_id);
@@ -10908,6 +10907,12 @@ void StorageReplicatedMergeTree::movePartitionToTableImpl(
             block_id_paths.emplace_back(std::move(block_id_path));
             part_checksums.emplace_back(hash_hex);
         }
+
+        FailPointInjection::pauseFailPoint(FailPoints::rmt_move_partition_pause_before_commit);
+
+        /// Moves may have been stopped since the move was scheduled.
+        if (ttl_move && parts_mover.moves_blocker.isCancelled())
+            return;
 
         ReplicatedMergeTreeLogEntryData entry_delete;
         {

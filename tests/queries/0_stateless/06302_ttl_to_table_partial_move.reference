@@ -1,9 +1,10 @@
-a move queued before SYSTEM STOP MOVES does not run after it (MergeTree)
-after STOP MOVES	1	0
-after START MOVES	0	1
-a move queued before SYSTEM STOP MOVES does not run after it (ReplicatedMergeTree)
-after STOP MOVES	1	0	0
-after START MOVES	0	1	1
+a move stopped before its commit does not commit (MergeTree)
+stopped before commit	2	0
+after START MOVES	0	2
+only the executor moves, and a move stopped before its commit does not commit (ReplicatedMergeTree)
+while the executor waits	0	0
+stopped before commit	2	0	0
+after START MOVES	0	2	2
 MergeTree
 src	[1]
 dst	[1,2]
