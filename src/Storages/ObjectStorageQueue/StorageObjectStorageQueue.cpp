@@ -756,7 +756,7 @@ void StorageObjectStorageQueue::rebuildObjectStorageClient(ContextPtr rebuild_co
     /// task keeps using the storage and picks up the new client on its next operation.
     IObjectStorage::ApplyNewSettingsOptions options{.allow_client_change = true, .force_client_rebuild = true};
     object_storage->applyNewSettings(
-        rebuild_context->getConfigRef(), configuration->getTypeName() + ".", rebuild_context, options);
+        rebuild_context->getConfigRefSlow(), configuration->getTypeName() + ".", rebuild_context, options);
 }
 
 void StorageObjectStorageQueue::renameInMemory(const StorageID & new_table_id)
