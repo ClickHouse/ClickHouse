@@ -60,8 +60,12 @@ MarkRanges cutMarks(MarkRanges & from, size_t max_marks, bool from_back)
 size_t countMarksUpTo(const MarkRanges & ranges, size_t limit)
 {
     size_t marks = 0;
-    for (auto it = ranges.begin(); it != ranges.end() && marks < limit; ++it)
-        marks += it->end - it->begin;
+    for (const auto & range : ranges)
+    {
+        if (marks >= limit)
+            break;
+        marks += range.end - range.begin;
+    }
     return std::min(marks, limit);
 }
 
