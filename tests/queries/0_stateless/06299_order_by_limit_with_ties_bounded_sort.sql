@@ -14,6 +14,7 @@ SELECT 'plan, exact rows before limit', countIf(explain LIKE '%with ties%') FROM
 SELECT 'one key', count(), max(a) FROM (SELECT a FROM t ORDER BY a LIMIT 5 WITH TIES);
 SELECT 'two keys', count(), min(a), count(b) FROM (SELECT a, b FROM t ORDER BY a DESC, b NULLS FIRST LIMIT 3 WITH TIES);
 SELECT 'nullable key', count(), count(b) FROM (SELECT b FROM t ORDER BY b DESC NULLS FIRST LIMIT 3 WITH TIES);
+SELECT 'nullable key, nulls last', count(), max(b) FROM (SELECT b FROM t ORDER BY b LIMIT 3 WITH TIES);
 SELECT 'all rows tie', count() FROM (SELECT c FROM t ORDER BY c LIMIT 3 WITH TIES);
 SELECT 'offset', count(), min(a), max(a) FROM (SELECT a FROM t ORDER BY a LIMIT 10 OFFSET 250 WITH TIES);
 
