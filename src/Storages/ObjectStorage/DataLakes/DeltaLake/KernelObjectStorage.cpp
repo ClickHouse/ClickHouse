@@ -258,7 +258,7 @@ void runCallback(void * context, ::EngineExecResult<T> * out, F && f)
         out->tag = ::EngineExecResult<T>::Tag::Success;
         out->success._0 = result;
     }
-    catch (...)
+    catch (...) // Ok: the exception is returned to the kernel
     {
         setCurrentExceptionAsFailure(context, out);
     }
