@@ -2015,6 +2015,8 @@ bool MergeJoin::leftJoin(MergeJoinCursor & left_cursor, const Block & left_block
         right_block_info.skip = 0;
     }
 
+    MixedConditionBatch mixed_batch{*this, left_block, right_block_info, r_columns_to_add, left_columns, right_columns, left_row_matched, matched_rows, {}};
+
     while (!left_cursor.atEnd() && !right_cursor.atEnd())
     {
         /// Not zero left_key_tail means there were equality for the last left key in previous leftJoin() call.
@@ -2040,16 +2042,14 @@ bool MergeJoin::leftJoin(MergeJoinCursor & left_cursor, const Block & left_block
 
         if constexpr (is_all)
         {
-            size_t max_rows = maxRangeRows(left_columns[0]->size(), max_joined_block_rows);
-
             bool range_is_complete = true;
             if (mixed_join_expression)
             {
-                range_is_complete = joinEqualsWithMixedCondition(
-                    left_block, right_block_info, r_columns_to_add, left_columns, right_columns, range, max_rows, left_row_matched, matched_rows);
+                range_is_complete = joinEqualsWithMixedCondition(mixed_batch, range);
             }
             else
             {
+                size_t max_rows = maxRangeRows(left_columns[0]->size(), max_joined_block_rows);
                 right_block_info.setUsed(range.right_start, range.right_length);
                 range_is_complete = joinEquals<true>(left_block, r_columns_to_add, left_columns, right_columns, range, max_rows);
             }
@@ -2065,9 +2065,7 @@ bool MergeJoin::leftJoin(MergeJoinCursor & left_cursor, const Block & left_block
         else
         {
             if (mixed_join_expression)
-                joinAnyWithMixedCondition(
-                    left_block, right_block, r_columns_to_add, left_columns, right_columns, range, *left_row_matched, matched_rows,
-                    /*any_inner_claim=*/nullptr);
+                joinAnyWithMixedCondition(mixed_batch, range, /*any_inner_claim=*/nullptr);
             else
                 joinEqualsAnyLeft(r_columns_to_add, right_columns, range);
         }
@@ -2096,6 +2094,7 @@ bool MergeJoin::leftJoin(MergeJoinCursor & left_cursor, const Block & left_block
         left_cursor.nextN(range.left_length);
     }
 
+    mixed_batch.flush();
     return true;
 }
 
@@ -2113,6 +2112,8 @@ bool MergeJoin::allInnerJoin(MergeJoinCursor & left_cursor, const Block & left_b
     right_cursor.nextN(right_block_info.skip);
     right_block_info.skip = 0;
 
+    MixedConditionBatch mixed_batch{*this, left_block, right_block_info, r_columns_to_add, left_columns, right_columns, left_row_matched, matched_rows, {}};
+
     while (!left_cursor.atEnd() && !right_cursor.atEnd())
     {
         size_t starting_position = left_cursor.position() + left_key_tail;
@@ -2127,16 +2128,14 @@ bool MergeJoin::allInnerJoin(MergeJoinCursor & left_cursor, const Block & left_b
         if (!mixed_join_expression && starting_position <= range.left_start)
             matched_rows += range.left_length;
 
-        size_t max_rows = maxRangeRows(left_columns[0]->size(), max_joined_block_rows);
-
         bool range_is_complete = true;
         if (mixed_join_expression)
         {
-            range_is_complete = joinEqualsWithMixedCondition(
-                left_block, right_block_info, r_columns_to_add, left_columns, right_columns, range, max_rows, left_row_matched, matched_rows);
+            range_is_complete = joinEqualsWithMixedCondition(mixed_batch, range);
         }
         else
         {
+            size_t max_rows = maxRangeRows(left_columns[0]->size(), max_joined_block_rows);
             right_block_info.setUsed(range.right_start, range.right_length);
             range_is_complete = joinEquals<true>(left_block, r_columns_to_add, left_columns, right_columns, range, max_rows);
         }
@@ -2160,6 +2159,7 @@ bool MergeJoin::allInnerJoin(MergeJoinCursor & left_cursor, const Block & left_b
         left_cursor.nextN(range.left_length);
     }
 
+    mixed_batch.flush();
     return true;
 }
 
@@ -2173,6 +2173,8 @@ bool MergeJoin::semiLeftJoin(MergeJoinCursor & left_cursor, const Block & left_b
     left_cursor.setCompareNullability(right_cursor);
 
     auto r_columns_to_add = extractColumnsByNames(right_block, right_columns_to_add);
+
+    MixedConditionBatch mixed_batch{*this, left_block, right_block_info, r_columns_to_add, left_columns, right_columns, left_row_matched, matched_rows, {}};
 
     while (!left_cursor.atEnd() && !right_cursor.atEnd())
     {
@@ -2192,9 +2194,7 @@ bool MergeJoin::semiLeftJoin(MergeJoinCursor & left_cursor, const Block & left_b
             /// The helper counts one matched row for each left row that gets its first passing
             /// pair here. Counting the range length would count the same rows again when the
             /// equal-key run continues in the next right block.
-            joinAnyWithMixedCondition(
-                left_block, right_block, r_columns_to_add, left_columns, right_columns, range, *left_row_matched, matched_rows,
-                inner_any_used_flags ? &any_inner_claim : nullptr);
+            joinAnyWithMixedCondition(mixed_batch, range, inner_any_used_flags ? &any_inner_claim : nullptr);
         }
         else if (inner_any_used_flags)
         {
@@ -2227,6 +2227,7 @@ bool MergeJoin::semiLeftJoin(MergeJoinCursor & left_cursor, const Block & left_b
         left_cursor.nextN(range.left_length);
     }
 
+    mixed_batch.flush();
     return true;
 }
 
@@ -2291,15 +2292,15 @@ void MergeJoin::validateMixedJoinExpression()
     }
 }
 
-ColumnPtr MergeJoin::evaluateMixedJoinExpression(const Block & left_block, size_t left_start, size_t left_length,
-                                                 const Block & right_block, size_t right_start, size_t right_length) const
+ColumnPtr MergeJoin::evaluateMixedJoinExpression(const Block & left_block, const Block & right_block,
+                                                 const VectorWithMemoryTracking<MixedConditionRange> & ranges, size_t rows) const
 {
-    size_t result_rows = left_length * right_length;
-    if (!result_rows)
+    if (!rows)
         return ColumnUInt8::create();
 
-    /// The input columns hold the cross product of the ranges in [right][left] order:
-    /// the left range repeated for every right row, against that right row's value.
+    /// The input columns hold the cross products of the ranges, one range after another, each
+    /// in [right][left] order: the left range repeated for every right row, against that right
+    /// row's value.
     ColumnsWithTypeAndName inputs;
     inputs.reserve(mixed_condition_columns.size());
     for (const auto & required : mixed_condition_columns)
@@ -2309,9 +2310,15 @@ ColumnPtr MergeJoin::evaluateMixedJoinExpression(const Block & left_block, size_
             /// Right column exists, ensured in ctor based on right sample blocks
             const auto & src = right_block.getByName(required.name).column;
             auto column = src->cloneEmpty();
-            column->reserve(result_rows);
-            for (size_t right_row = 0; right_row < right_length; ++right_row)
-                column->insertManyFrom(*src, right_start + right_row, left_length);
+            column->reserve(rows);
+            for (const auto & range : ranges)
+            {
+                if (range.left_length == 1)
+                    column->insertRangeFrom(*src, range.right_start, range.right_length);
+                else
+                    for (size_t right_row = 0; right_row < range.right_length; ++right_row)
+                        column->insertManyFrom(*src, range.right_start + right_row, range.left_length);
+            }
             inputs.emplace_back(std::move(column), required.type, required.name);
         }
         else
@@ -2323,14 +2330,20 @@ ColumnPtr MergeJoin::evaluateMixedJoinExpression(const Block & left_block, size_
                     required.name, left_block.dumpNames());
 
             auto column = src->column->cloneEmpty();
-            column->reserve(result_rows);
-            for (size_t right_row = 0; right_row < right_length; ++right_row)
-                column->insertRangeFrom(*src->column, left_start, left_length);
+            column->reserve(rows);
+            for (const auto & range : ranges)
+            {
+                if (range.left_length == 1)
+                    column->insertManyFrom(*src->column, range.left_start, range.right_length);
+                else
+                    for (size_t right_row = 0; right_row < range.right_length; ++right_row)
+                        column->insertRangeFrom(*src->column, range.left_start, range.left_length);
+            }
             inputs.emplace_back(std::move(column), src->type, required.name);
         }
     }
 
-    return executeMixedJoinExpression(std::move(inputs), result_rows);
+    return executeMixedJoinExpression(std::move(inputs), rows);
 }
 
 ColumnPtr MergeJoin::executeMixedJoinExpression(ColumnsWithTypeAndName && inputs, size_t result_rows) const
@@ -2381,17 +2394,49 @@ ColumnPtr MergeJoin::executeMixedJoinExpression(ColumnsWithTypeAndName && inputs
     return result_column;
 }
 
-bool MergeJoin::joinEqualsWithMixedCondition(const Block & left_block, RightBlockInfo & right_block_info,
-                                             const Columns & right_columns_to_add_, MutableColumns & left_columns,
-                                             MutableColumns & right_columns, MergeJoinEqualRange & range, size_t max_rows,
-                                             MergeJoin::LeftMatchedBitmap * left_row_matched, size_t & matched_rows)
+void MergeJoin::MixedConditionBatch::add(const MixedConditionRange & range)
 {
+    ranges.push_back(range);
+    rows += range.rows();
+}
+
+void MergeJoin::MixedConditionBatch::flush()
+{
+    if (ranges.empty())
+        return;
+
+    auto mask_column = join.evaluateMixedJoinExpression(left_block, *right_block_info.block, ranges, rows);
+    const UInt8 * mask = assert_cast<const ColumnUInt8 &>(*mask_column).getData().data();
+
+    for (const auto & range : ranges)
+    {
+        if (join.is_all_join)
+            join.emitEqualsWithMask(*this, range, mask);
+        else
+            join.emitAnyWithMask(*this, range, mask);
+        mask += range.rows();
+    }
+
+    ranges.clear();
+    rows = 0;
+}
+
+bool MergeJoin::joinEqualsWithMixedCondition(MixedConditionBatch & batch, MergeJoinEqualRange & range) const
+{
+    /// The pairs of the batch are not emitted yet: count them all as output rows. This is the
+    /// upper bound. If the range does not fit in it, emit the batch to get the real number.
+    size_t max_rows = maxRangeRows(batch.left_columns[0]->size() + batch.rows, max_joined_block_rows);
+    if (range.left_length * range.right_length > max_rows && batch.rows)
+    {
+        batch.flush();
+        max_rows = maxRangeRows(batch.left_columns[0]->size(), max_joined_block_rows);
+    }
+
     bool one_more = true;
 
     /// Cap the candidate batch the same way joinEquals caps the emitted cross product:
     /// at least one right row per call to guarantee progress.
-    size_t range_rows = range.left_length * range.right_length;
-    if (range_rows > max_rows)
+    if (range.left_length * range.right_length > max_rows)
     {
         range.right_length = max_rows / range.left_length;
         if (!range.right_length)
@@ -2399,15 +2444,21 @@ bool MergeJoin::joinEqualsWithMixedCondition(const Block & left_block, RightBloc
         one_more = false;
     }
 
-    const Block & right_block = *right_block_info.block;
-    auto mask_column = evaluateMixedJoinExpression(
-        left_block, range.left_start, range.left_length, right_block, range.right_start, range.right_length);
-    const auto & mask = assert_cast<const ColumnUInt8 &>(*mask_column).getData();
+    batch.add({range.left_start, range.left_length, range.right_start, range.right_length});
 
+    /// Without `max_joined_block_size_rows` the output has no limit, but the batch has one.
+    if (!one_more || batch.rows >= (max_joined_block_rows ? max_joined_block_rows : DEFAULT_BLOCK_SIZE))
+        batch.flush();
+
+    return one_more;
+}
+
+void MergeJoin::emitEqualsWithMask(MixedConditionBatch & batch, const MixedConditionRange & range, const UInt8 * mask)
+{
     size_t left_length = range.left_length;
     for (size_t right_row = 0; right_row < range.right_length; ++right_row)
     {
-        const UInt8 * stripe = mask.data() + right_row * left_length;
+        const UInt8 * stripe = mask + right_row * left_length;
         size_t rows_added = 0;
 
         size_t i = 0;
@@ -2423,72 +2474,97 @@ bool MergeJoin::joinEqualsWithMixedCondition(const Block & left_block, RightBloc
             while (i < left_length && stripe[i])
                 ++i;
 
-            copyLeftRange(left_block, left_columns, range.left_start + run_start, i - run_start);
-            if (left_row_matched)
+            copyLeftRange(batch.left_block, batch.left_columns, range.left_start + run_start, i - run_start);
+            if (batch.left_row_matched)
             {
                 for (size_t j = run_start; j < i; ++j)
-                    matched_rows += left_row_matched->setOnce(range.left_start + j);
+                    batch.matched_rows += batch.left_row_matched->setOnce(range.left_start + j);
             }
             rows_added += i - run_start;
         }
 
         if (rows_added)
         {
-            copyRightRange(right_columns_to_add_, right_columns, range.right_start + right_row, rows_added);
-            right_block_info.setUsed(range.right_start + right_row, 1);
+            copyRightRange(batch.right_columns_to_add, batch.right_columns, range.right_start + right_row, rows_added);
+            batch.right_block_info.setUsed(range.right_start + right_row, 1);
         }
     }
-
-    return one_more;
 }
 
-void MergeJoin::joinAnyWithMixedCondition(const Block & left_block, const Block & right_block,
-                                          const Columns & right_columns_to_add_, MutableColumns & left_columns,
-                                          MutableColumns & right_columns, const MergeJoinEqualRange & range,
-                                          MergeJoin::LeftMatchedBitmap & left_row_matched, size_t & matched_rows,
+void MergeJoin::joinAnyWithMixedCondition(MixedConditionBatch & batch, const MergeJoinEqualRange & range,
                                           const AnyInnerClaim * any_inner_claim) const
 {
-    size_t left_length = range.left_length;
+    const auto & left_row_matched = *batch.left_row_matched;
+    const auto has_unmatched_rows = [&]
+    {
+        for (size_t i = 0; i < range.left_length; ++i)
+            if (!left_row_matched.test(range.left_start + i))
+                return true;
+        return false;
+    };
+
+    /// All the rows of the range can have a pair already, from the previous right block.
+    if (!has_unmatched_rows())
+        return;
+
+    MixedConditionRange batch_range{range.left_start, range.left_length, range.right_start, range.right_length};
+    if (any_inner_claim)
+    {
+        batch_range.has_claim = true;
+        batch_range.claim_block = any_inner_claim->right_block;
+        batch_range.claim_row = any_inner_claim->right_row;
+    }
 
     /// The output is at most one row per left row, but the mask is evaluated on candidate pairs.
-    /// Process the right rows of the range in chunks to bound the candidate batch.
     size_t batch_cap = max_joined_block_rows ? max_joined_block_rows : DEFAULT_BLOCK_SIZE;
-    size_t right_chunk_size = std::max<size_t>(1, batch_cap / left_length);
+    if (batch_range.rows() <= batch_cap)
+    {
+        batch.add(batch_range);
+        if (batch.rows >= batch_cap)
+            batch.flush();
+        return;
+    }
 
+    /// A range with more candidate pairs than a batch: process its right rows in chunks, and
+    /// stop when every left row has a pair.
+    batch.flush();
+    size_t right_chunk_size = std::max<size_t>(1, batch_cap / range.left_length);
     for (size_t chunk_start = 0; chunk_start < range.right_length; chunk_start += right_chunk_size)
     {
-        bool any_unmatched = false;
-        for (size_t i = 0; i < left_length && !any_unmatched; ++i)
-            any_unmatched = !left_row_matched.test(range.left_start + i);
-        if (!any_unmatched)
+        if (chunk_start && !has_unmatched_rows())
             return;
 
-        size_t chunk_length = std::min(right_chunk_size, range.right_length - chunk_start);
-        auto mask_column = evaluateMixedJoinExpression(
-            left_block, range.left_start, left_length, right_block, range.right_start + chunk_start, chunk_length);
-        const auto & mask = assert_cast<const ColumnUInt8 &>(*mask_column).getData();
+        batch_range.right_start = range.right_start + chunk_start;
+        batch_range.right_length = std::min(right_chunk_size, range.right_length - chunk_start);
+        batch.add(batch_range);
+        batch.flush();
+    }
+}
 
-        for (size_t i = 0; i < left_length; ++i)
+void MergeJoin::emitAnyWithMask(MixedConditionBatch & batch, const MixedConditionRange & range, const UInt8 * mask)
+{
+    auto & left_row_matched = *batch.left_row_matched;
+    size_t left_length = range.left_length;
+
+    for (size_t i = 0; i < left_length; ++i)
+    {
+        if (left_row_matched.test(range.left_start + i))
+            continue;
+
+        for (size_t right_row = 0; right_row < range.right_length; ++right_row)
         {
-            if (left_row_matched.test(range.left_start + i))
-                continue;
-
-            for (size_t right_row = 0; right_row < chunk_length; ++right_row)
+            if (mask[right_row * left_length + i])
             {
-                if (mask[right_row * left_length + i])
+                /// INNER ANY emits one row per key, like `HashJoin`, which claims the key after
+                /// the condition passes. The left row is MATCHED for the statistics anyway.
+                if (!range.has_claim || inner_any_used_flags->setUsedOnce</*use_flags=*/true>(range.claim_block, range.claim_row))
                 {
-                    /// INNER ANY emits one row per key, like `HashJoin`, which claims the key after
-                    /// the condition passes. The left row is MATCHED for the statistics anyway.
-                    if (!any_inner_claim
-                        || inner_any_used_flags->setUsedOnce</*use_flags=*/true>(any_inner_claim->right_block, any_inner_claim->right_row))
-                    {
-                        copyLeftRange(left_block, left_columns, range.left_start + i, 1);
-                        copyRightRange(right_columns_to_add_, right_columns, range.right_start + chunk_start + right_row, 1);
-                    }
-                    left_row_matched.set(range.left_start + i);
-                    ++matched_rows;
-                    break;
+                    copyLeftRange(batch.left_block, batch.left_columns, range.left_start + i, 1);
+                    copyRightRange(batch.right_columns_to_add, batch.right_columns, range.right_start + right_row, 1);
                 }
+                left_row_matched.set(range.left_start + i);
+                ++batch.matched_rows;
+                break;
             }
         }
     }

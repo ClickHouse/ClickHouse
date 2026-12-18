@@ -379,36 +379,78 @@ private:
 
     void validateMixedJoinExpression();
 
-    /// Evaluates the condition on the cross product of left rows [left_start, left_start + left_length)
-    /// and right rows [right_start, right_start + right_length). Returns a full UInt8 column of
-    /// left_length * right_length rows in [right][left] order: NULL results become 0.
-    ColumnPtr evaluateMixedJoinExpression(const Block & left_block, size_t left_start, size_t left_length,
-                                          const Block & right_block, size_t right_start, size_t right_length) const;
+    /// Candidate pairs of the classic probe: the left rows [left_start, left_start + left_length)
+    /// of the sorted left block with the right rows [right_start, right_start + right_length) of
+    /// one right block. The rows are equal by the keys.
+    struct MixedConditionRange
+    {
+        size_t left_start;
+        size_t left_length;
+        size_t right_start;
+        size_t right_length;
+        /// INNER ANY: the claim-once flag of the key of the range (see `AnyInnerClaim`).
+        bool has_claim = false;
+        UInt32 claim_block = 0;
+        size_t claim_row = 0;
+
+        [[nodiscard]] size_t rows() const { return left_length * right_length; }
+    };
+
+    /// The ranges of one right block whose candidate pairs wait for the evaluation of the
+    /// condition. The condition is executed once for the whole batch, not once for each range:
+    /// an execution has a fixed cost, and a range often has only a few pairs.
+    struct MixedConditionBatch
+    {
+        MergeJoin & join;
+        const Block & left_block;
+        RightBlockInfo & right_block_info;
+        const Columns & right_columns_to_add;
+        MutableColumns & left_columns;
+        MutableColumns & right_columns;
+        LeftMatchedBitmap * left_row_matched;
+        size_t & matched_rows;
+
+        VectorWithMemoryTracking<MixedConditionRange> ranges;
+        /// The number of candidate pairs in `ranges`.
+        size_t rows = 0;
+
+        void add(const MixedConditionRange & range);
+        /// Evaluates the condition on the batch and emits the pairs that pass.
+        void flush();
+    };
+
+    /// Evaluates the condition on the candidate pairs of the ranges. Returns a full UInt8 column
+    /// of `rows` values: the pairs of the ranges one after another, each range in [right][left]
+    /// order. NULL results become 0.
+    ColumnPtr evaluateMixedJoinExpression(const Block & left_block, const Block & right_block,
+                                          const VectorWithMemoryTracking<MixedConditionRange> & ranges, size_t rows) const;
 
     /// Executes the condition on its input columns, which hold `result_rows` candidate pairs.
     /// Returns a full UInt8 column: NULL results become 0.
     ColumnPtr executeMixedJoinExpression(ColumnsWithTypeAndName && inputs, size_t result_rows) const;
 
-    /// ALL-strictness analog of joinEquals: emits only candidate pairs that pass the condition.
-    /// Marks used right rows per row and sets bits of joined left rows in `left_row_matched`
-    /// (if not null). `matched_rows` counts the left rows whose bit changes to 1 here: like the
-    /// hash join, a left row counts as matched only when a pair passes the condition, and the
-    /// bit transition removes double counting when an equal-key run spans right blocks.
-    /// Returns false when the range was cut by `max_rows` (same contract as joinEquals).
-    bool joinEqualsWithMixedCondition(const Block & left_block, RightBlockInfo & right_block_info,
-                                      const Columns & right_columns_to_add_, MutableColumns & left_columns,
-                                      MutableColumns & right_columns, MergeJoinEqualRange & range, size_t max_rows,
-                                      LeftMatchedBitmap * left_row_matched, size_t & matched_rows);
+    /// ALL-strictness analog of joinEquals: adds the range to the batch, and so only its
+    /// candidate pairs that pass the condition are emitted. The emission marks used right rows
+    /// per row and sets bits of joined left rows in `left_row_matched` (if not null).
+    /// `matched_rows` counts the left rows whose bit changes to 1: like the hash join, a left
+    /// row counts as matched only when a pair passes the condition, and the bit transition
+    /// removes double counting when an equal-key run spans right blocks.
+    /// Returns false when the range was cut by `max_joined_block_size_rows` (same contract as
+    /// joinEquals); the batch is flushed then.
+    bool joinEqualsWithMixedCondition(MixedConditionBatch & batch, MergeJoinEqualRange & range) const;
 
-    /// ANY/SEMI analog: finds the first passing pair for each left row of the range that has no
-    /// passing pair yet (per `left_row_matched`), emits it, and marks the row. `matched_rows`
-    /// counts the marked rows (each one is a bit transition). With `any_inner_claim` (INNER ANY)
-    /// a pair is emitted only if it claims the key: one output row per key.
-    void joinAnyWithMixedCondition(const Block & left_block, const Block & right_block,
-                                   const Columns & right_columns_to_add_, MutableColumns & left_columns,
-                                   MutableColumns & right_columns, const MergeJoinEqualRange & range,
-                                   LeftMatchedBitmap & left_row_matched, size_t & matched_rows,
+    /// ANY/SEMI analog: adds the range to the batch. The emission finds the first passing pair
+    /// for each left row of the range that has no passing pair yet (per `left_row_matched`),
+    /// emits it, and marks the row. `matched_rows` counts the marked rows (each one is a bit
+    /// transition). With `any_inner_claim` (INNER ANY) a pair is emitted only if it claims the
+    /// key: one output row per key.
+    void joinAnyWithMixedCondition(MixedConditionBatch & batch, const MergeJoinEqualRange & range,
                                    const AnyInnerClaim * any_inner_claim) const;
+
+    /// The emission of one range of a batch. `mask` holds the results of the condition for
+    /// the candidate pairs of the range, in [right][left] order.
+    void emitEqualsWithMask(MixedConditionBatch & batch, const MixedConditionRange & range, const UInt8 * mask);
+    void emitAnyWithMask(MixedConditionBatch & batch, const MixedConditionRange & range, const UInt8 * mask);
 
     Block modifyRightBlock(const Block & src_block) const;
     bool saveRightBlock(Block && block);
