@@ -2,6 +2,7 @@
 
 #include <Core/Types.h>
 #include <Interpreters/Cluster.h>
+#include <Parsers/IAST_fwd.h>
 #include <Common/OpenTelemetryTracingContext.h>
 #include <Common/SettingsChanges.h>
 #include <Common/ZooKeeper/Types.h>
@@ -78,10 +79,11 @@ struct DDLLogEntry
     static constexpr const UInt64 BACKUP_RESTORE_FLAG_IN_ZK_VERSION = 6;
     static constexpr const UInt64 PARENT_TABLE_UUID_VERSION = 7;
     static constexpr const UInt64 INITIATOR_USER_VERSION = 8;
+    static constexpr const UInt64 ENABLE_UUIDS_FOR_COLUMNS_VERSION = 9;
     /// Add new version here
 
     /// Remember to update the value below once new version is added
-    static constexpr const UInt64 DDL_ENTRY_FORMAT_MAX_VERSION = 8;
+    static constexpr const UInt64 DDL_ENTRY_FORMAT_MAX_VERSION = 9;
 
     /// Servers that wrote version 3 as 2 reject version 3 in a mixed-version cluster.
     UInt64 version = OPENTELEMETRY_ENABLED_VERSION;
@@ -98,8 +100,10 @@ struct DDLLogEntry
 
     String initiator_user;
     Strings initiator_user_roles;
+    /// Whether the initiator had `enable_uuids_for_columns` enabled for a `CREATE` query.
+    bool enable_uuids_for_columns = false;
 
-    void setSettingsIfRequired(ContextPtr context);
+    void setSettingsIfRequired(ContextPtr context, const ASTPtr & query_ast = nullptr);
     [[nodiscard]] String toString() const;
     void parse(const String & data);
     void assertVersion() const;

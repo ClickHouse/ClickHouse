@@ -3295,11 +3295,23 @@ void normalizeTimeSeriesDefinitionImpl(ASTCreateQuery & create_query, const Norm
     /// as IO interface. They store no data, in fact the data is stored in target or inner columns.
     /// The version is pinned at this point (see above), so the columns are generated the way that version does it.
     {
-        auto new_columns_ast = make_intrusive<ASTColumns>();
-        new_columns_ast->set(new_columns_ast->columns,
-            InterpreterCreateQuery::formatColumns(generateOuterColumns(
-                resolved_types.timestamp_type, resolved_types.value_type, getTimeSeriesVersion(create_query))));
+        auto generated_columns = generateOuterColumns(
+            resolved_types.timestamp_type, resolved_types.value_type, getTimeSeriesVersion(create_query));
         const auto * old_columns = create_query.columns_list;
+        if (old_columns && old_columns->columns)
+        {
+            /// Regenerating the outer columns must not discard the identities they already have: the
+            /// definition is normalized again when `StorageTimeSeries` is constructed and on reload.
+            for (const auto & child : old_columns->columns->children)
+            {
+                const auto & column_declaration = child->as<ASTColumnDeclaration &>();
+                if (column_declaration.getUUID() != UUIDHelpers::Nil && generated_columns.has(column_declaration.name))
+                    generated_columns.setUUID(column_declaration.name, column_declaration.getUUID());
+            }
+        }
+
+        auto new_columns_ast = make_intrusive<ASTColumns>();
+        new_columns_ast->set(new_columns_ast->columns, InterpreterCreateQuery::formatColumns(generated_columns));
         if (!old_columns
             || !old_columns->columns
             || old_columns->formatWithSecretsOneLine() != new_columns_ast->formatWithSecretsOneLine())

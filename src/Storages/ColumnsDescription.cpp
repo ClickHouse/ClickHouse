@@ -6,9 +6,9 @@
 #include <Compression/CompressionFactory.h>
 #include <algorithm>
 #include <functional>
+#include <map>
 #include <unordered_map>
 #include <Core/Defines.h>
-#include <Core/Settings.h>
 #include <Core/Names.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeCustom.h>
@@ -73,10 +73,6 @@
 namespace DB
 {
 
-namespace Setting
-{
-}
-
 namespace ErrorCodes
 {
     extern const int NO_SUCH_COLUMN_IN_TABLE;
@@ -87,6 +83,7 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
     extern const int UNKNOWN_IDENTIFIER;
     extern const int CYCLIC_ALIASES;
+    extern const int BAD_ARGUMENTS;
 }
 
 ColumnDescription::ColumnDescription(String name_, DataTypePtr type_)
@@ -173,7 +170,7 @@ static String formatASTStateAware(IAST & ast, IAST::FormatState & state)
     return buf.str();
 }
 
-void ColumnDescription::writeText(WriteBuffer & buf, IAST::FormatState & state, bool include_comment, bool include_codec) const
+void ColumnDescription::writeText(WriteBuffer & buf, IAST::FormatState & state, bool include_comment, bool include_codec, bool include_column_uuid, UUID column_uuid) const
 {
     /// NOTE: Serialization format is insane.
 
@@ -228,14 +225,26 @@ void ColumnDescription::writeText(WriteBuffer & buf, IAST::FormatState & state, 
         DB::writeText(")", buf);
     }
 
+    /// The identity is written only where it has to survive a round trip: the replicated `ALTER_METADATA`
+    /// entry. The generic text forms (ZooKeeper `/columns` nodes created by `CREATE`, `KeeperMap` and
+    /// `S3Queue` metadata) deliberately stay UUID-free, so that replicas created by separate queries -
+    /// and therefore with their own UUIDs - remain compatible with each other.
+    if (include_column_uuid && column_uuid != UUIDHelpers::Nil)
+    {
+        writeChar('\t', buf);
+        DB::writeText("COLUMN_UUID ", buf);
+        writeEscapedString(quoteString(toString(column_uuid)), buf);
+    }
+
     writeChar('\n', buf);
 }
 
-void ColumnDescription::readText(ReadBuffer & buf)
+UUID ColumnDescription::readText(ReadBuffer & buf)
 {
     readBackQuotedString(name, buf);
     assertChar(' ', buf);
 
+    UUID column_uuid = UUIDHelpers::Nil;
     String type_string;
     readEscapedString(type_string, buf);
     type = DataTypeFactory::instance().get(type_string);
@@ -271,10 +280,63 @@ void ColumnDescription::readText(ReadBuffer & buf)
 
             if (auto col_statistics_desc = col_ast->getStatisticsDesc())
                 statistics = ColumnStatisticsDescription::fromStatisticsDescriptionAST(col_statistics_desc, name, type);
+
+            column_uuid = col_ast->getUUID();
         }
         else
             throw Exception(ErrorCodes::CANNOT_PARSE_TEXT, "Cannot parse column description");
     }
+
+    return column_uuid;
+}
+
+UUID ColumnsDescription::getUUID(const String & column_name) const
+{
+    if (!column_uuids)
+        return UUIDHelpers::Nil;
+
+    if (auto it = column_uuids->find(column_name); it != column_uuids->end())
+        return it->second;
+    return UUIDHelpers::Nil;
+}
+
+void ColumnsDescription::setUUID(const String & column_name, UUID uuid)
+{
+    if (uuid == UUIDHelpers::Nil)
+    {
+        if (column_uuids)
+            column_uuids->erase(column_name);
+        return;
+    }
+
+    if (!column_uuids)
+        column_uuids = std::make_unique<ColumnUUIDs>();
+    (*column_uuids)[column_name] = uuid;
+}
+
+void ColumnsDescription::validateColumnUUIDsUnique() const
+{
+    if (!column_uuids)
+        return;
+
+    std::map<UUID, String> columns_by_uuid;
+    for (const auto & column : columns)
+    {
+        auto it = column_uuids->find(column.name);
+        if (it == column_uuids->end())
+            continue;
+
+        if (auto [owner_it, inserted] = columns_by_uuid.try_emplace(it->second, column.name); !inserted)
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS,
+                "Column UUID {} is used by both columns {} and {}: a column UUID has to be unique inside a table",
+                DB::toString(it->second), backQuote(owner_it->second), backQuote(column.name));
+    }
+}
+
+void ColumnsDescription::resetColumnUUIDs()
+{
+    column_uuids.reset();
 }
 
 ColumnsDescription & ColumnsDescription::operator=(const ColumnsDescription & other)
@@ -283,6 +345,7 @@ ColumnsDescription & ColumnsDescription::operator=(const ColumnsDescription & ot
     {
         columns = other.columns;
         subcolumns = other.subcolumns;
+        column_uuids = other.column_uuids ? std::make_unique<ColumnUUIDs>(*other.column_uuids) : nullptr;
         invalidateGetCache();
     }
     return *this;
@@ -294,6 +357,7 @@ ColumnsDescription & ColumnsDescription::operator=(ColumnsDescription && other) 
     {
         columns = std::move(other.columns);
         subcolumns = std::move(other.subcolumns);
+        column_uuids = std::move(other.column_uuids);
         /// Steal the cache from `other`: it is consistent with the columns we just moved.
         /// Lock `*this` only; `other` is moved-from and has no concurrent users by contract.
         std::lock_guard lock(get_cache_mutex);
@@ -318,6 +382,12 @@ void ColumnsDescription::invalidateGetCache() const
 }
 
 ColumnsDescription::ColumnsDescription(std::initializer_list<ColumnDescription> ordinary)
+{
+    for (auto && elem : ordinary)
+        add(elem);
+}
+
+ColumnsDescription::ColumnsDescription(const std::vector<ColumnDescription> & ordinary)
 {
     for (auto && elem : ordinary)
         add(elem);
@@ -489,6 +559,8 @@ void ColumnsDescription::remove(const String & column_name)
     for (auto list_it = range.first; list_it != range.second;)
     {
         removeSubcolumns(list_it->name);
+        if (column_uuids)
+            column_uuids->erase(list_it->name);
         list_it = columns.get<0>().erase(list_it);
     }
     invalidateGetCache();
@@ -511,6 +583,17 @@ void ColumnsDescription::rename(const String & column_from, const String & colum
     {
         old_name = column_to;
     });
+
+    if (renamed && column_uuids)
+    {
+        if (auto uuid_it = column_uuids->find(column_from); uuid_it != column_uuids->end())
+        {
+            /// Inserting `column_to` can rehash the map and invalidate `uuid_it`, so save the value first.
+            const UUID uuid = uuid_it->second;
+            column_uuids->erase(uuid_it);
+            (*column_uuids)[column_to] = uuid;
+        }
+    }
 
     if (renamed && has_subcolumns)
         addSubcolumns(column_to, it->type);
@@ -584,7 +667,13 @@ void ColumnsDescription::flattenNested()
         }
 
         ColumnDescription column = *it;
+        /// The elements are distinct physical columns and must not share the identity of the `Nested`
+        /// declaration, but the identity the user gave it still identifies them: derive one per element
+        /// with the same mapping `ALTER ... ADD COLUMN` uses, so both paths agree on the same input.
+        const UUID parent_uuid = getUUID(column.name);
         removeSubcolumns(column.name);
+        if (column_uuids)
+            column_uuids->erase(column.name);
         it = columns.get<0>().erase(it);
 
         const DataTypes & elements = type_tuple->getElements();
@@ -605,6 +694,9 @@ void ColumnsDescription::flattenNested()
             /// storage validation in `MergeTreeStatisticsFactory::validate`.
             if (!nested_column.statistics.empty())
                 nested_column.statistics.data_type = nested_column.type;
+
+            if (parent_uuid != UUIDHelpers::Nil)
+                setUUID(nested_column.name, UUIDHelpers::makeUUIDv4FromHash(DB::toString(parent_uuid) + "." + nested_column.name));
 
             addSubcolumns(nested_column.name, nested_column.type);
             columns.get<0>().insert(it, std::move(nested_column));
@@ -1205,16 +1297,20 @@ void ColumnsDescription::resetColumnTTLs()
         old_columns.emplace_back(col);
 
     columns.clear();
+    /// The columns themselves stay, only their TTLs are dropped, so their identities stay too.
+    auto saved_uuids = std::move(column_uuids);
 
     for (auto & col : old_columns)
     {
         col.ttl.reset();
         add(col);
     }
+
+    column_uuids = std::move(saved_uuids);
 }
 
 
-String ColumnsDescription::toString(bool include_comments, bool include_codecs) const
+String ColumnsDescription::toString(bool include_comments, bool include_codecs, bool include_column_uuids) const
 {
     WriteBufferFromOwnString buf;
     IAST::FormatState ast_format_state;
@@ -1224,7 +1320,8 @@ String ColumnsDescription::toString(bool include_comments, bool include_codecs) 
     writeCString(" columns:\n", buf);
 
     for (const ColumnDescription & column : columns)
-        column.writeText(buf, ast_format_state, include_comments, include_codecs);
+        column.writeText(buf, ast_format_state, include_comments, include_codecs, include_column_uuids,
+                         include_column_uuids ? getUUID(column.name) : UUIDHelpers::Nil);
 
     if (!include_codecs)
         return buf.str();
@@ -1257,9 +1354,10 @@ ColumnsDescription ColumnsDescription::parse(const String & str)
     for (size_t i = 0; i < count; ++i)
     {
         ColumnDescription column;
-        column.readText(buf);
+        UUID column_uuid = column.readText(buf);
         buf.ignore(1); /// ignore new line
         result.add(column);
+        result.setUUID(column.name, column_uuid);
     }
 
     while (!buf.eof())

@@ -12,6 +12,7 @@
 #include <Common/typeid_cast.h>
 #include <Core/Settings.h>
 #include <Core/ServerSettings.h>
+#include <Core/UUID.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/dataTypeToAST.h>
@@ -96,6 +97,7 @@ namespace Setting
 namespace ServerSetting
 {
     extern const ServerSettingsBool disable_insertion_and_mutation;
+    extern const ServerSettingsBool enable_uuids_for_columns;
 }
 
 namespace ErrorCodes
@@ -796,6 +798,70 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
         /// Resolve once here so every branch below validates against the real structure instead of
         /// the columns-only metadata a lazily loaded table reports.
         table = resolveStorageProxyLoading(DatabaseCatalog::instance().tryGetTable(table_id, getContext()));
+    }
+
+    if (table_id && alter.command_list)
+    {
+        const bool enable_column_uuids = getContext()->getServerSettings()[ServerSetting::enable_uuids_for_columns];
+        /// On a `Replicated` database the statement is applied by the initiator only, and `ON CLUSTER`
+        /// sends this very query to every host, so the UUID has to be chosen here to be identical everywhere.
+        const bool is_initiator = !alter.cluster.empty();
+        DatabasePtr database = DatabaseCatalog::instance().tryGetDatabase(table_id.database_name);
+        /// An unknown database is the normal case for `ON CLUSTER` when the submitting host does not have it.
+        /// The hosts may support UUIDs, so only a database that exists here and reports no UUID drops them.
+        const bool database_is_known = database != nullptr;
+        const bool database_supports_uuids = database_is_known && database->getUUID() != UUIDHelpers::Nil;
+
+        std::map<UUID, String> declared_add_uuids;
+        for (auto & child : alter.command_list->children)
+        {
+            auto * command_ast = child->as<ASTAlterCommand>();
+            if (!command_ast || command_ast->type != ASTAlterCommand::ADD_COLUMN || !command_ast->col_decl)
+                continue;
+
+            auto & col_decl = command_ast->col_decl->as<ASTColumnDeclaration &>();
+
+            /// An explicit `COLUMN_UUID` while the feature is off is a user mistake, but the internal form of
+            /// the query (a DDL replay from a host where the feature is on) is accepted and applied as is.
+            if (col_decl.hasUUID() && !enable_column_uuids && !getContext()->isDDLOrOnClusterInternal())
+                throw Exception(
+                    ErrorCodes::BAD_ARGUMENTS,
+                    "Column UUIDs are disabled on this server by the `enable_uuids_for_columns` setting");
+
+            if (col_decl.hasUUID() && col_decl.getUUID() == UUIDHelpers::Nil && !getContext()->isDDLOrOnClusterInternal())
+                throw Exception(
+                    ErrorCodes::BAD_ARGUMENTS,
+                    "COLUMN_UUID cannot be the nil UUID for column {}",
+                    backQuote(col_decl.name));
+
+            /// Mint the identity only on the submitting host: a replay of a logged ALTER must keep the
+            /// UUID the query carries (or none, if the initiator had the feature off), otherwise every
+            /// replay host would invent its own UUID for the same column.
+            if (col_decl.getUUID() == UUIDHelpers::Nil
+                && enable_column_uuids
+                && !getContext()->isDDLOrOnClusterInternal()
+                && (is_initiator || database_supports_uuids))
+                col_decl.setUUID(UUIDHelpers::generateV4());
+
+            /// Only a database this host owns the table in can drop the identity: an `ON CLUSTER` initiator
+            /// merely dispatches the statement, and its own database engine need not match the engines of
+            /// the hosts that actually own the table.
+            if (!is_initiator && database_is_known && !database_supports_uuids)
+                col_decl.resetUUID();
+
+            /// A `Nested` declaration's identity is not stored itself once flattened, so check duplicate
+            /// declarations here as well, consistently with `CREATE`.
+            if (!getContext()->isDDLOrOnClusterInternal())
+            {
+                const UUID column_uuid = col_decl.getUUID();
+                if (column_uuid != UUIDHelpers::Nil
+                    && !declared_add_uuids.try_emplace(column_uuid, col_decl.name).second)
+                    throw Exception(
+                        ErrorCodes::BAD_ARGUMENTS,
+                        "Column UUID {} is used by both columns {} and {}: a column UUID has to be unique inside a table",
+                        toString(column_uuid), backQuote(declared_add_uuids[column_uuid]), backQuote(col_decl.name));
+            }
+        }
     }
 
     /// A streaming table refuses the clause before `processSQLSecurityOption` checks the grants of `NONE` and stores

@@ -189,6 +189,28 @@ std::vector<StorageTimeSeries::Target> StorageTimeSeries::buildTargets(
     /// Inner target tables are created only for a new table, ATTACH expects them to exist already.
     if (!expectsExistingState(mode))
     {
+        /// Validate all inner declarations before creating any hidden table: `Nested` flattening can
+        /// make two distinct raw declarations collide on the final physical identities, and a failure
+        /// in a later target must not leave earlier hidden tables behind.
+        for (const auto & target : targets)
+        {
+            if (!target.is_inner_table)
+                continue;
+
+            auto * inner_columns = create_query.getTargetInnerColumns(target.kind);
+            if (!inner_columns)
+                throw Exception(ErrorCodes::LOGICAL_ERROR, "The {} target of table {} has no inner columns",
+                    magic_enum::enum_name(target.kind), table_id.getNameForLogs());
+
+            auto validation_context = Context::createCopy(local_context);
+            if ((target.kind == ViewTarget::Samples) || (target.kind == ViewTarget::RecentSamples))
+                validation_context->setSetting("enable_subcolumn_codecs", true);
+
+            ColumnsDescription validated_columns = InterpreterCreateQuery::getColumnsDescription(
+                *inner_columns, validation_context, mode, is_restore_from_backup);
+            validated_columns.validateColumnUUIDsUnique();
+        }
+
         for (const auto & target : targets)
         {
             if (!target.is_inner_table)

@@ -4,6 +4,7 @@
 #include <Core/Names.h>
 #include <Core/NamesAndAliases.h>
 #include <Core/NamesAndTypes.h>
+#include <Core/UUID.h>
 #include <Interpreters/Context_fwd.h>
 #include <Storages/ColumnDefault.h>
 #include <Storages/StatisticsDescription.h>
@@ -125,8 +126,9 @@ struct ColumnDescription
     bool operator==(const ColumnDescription & other) const;
     bool operator!=(const ColumnDescription & other) const { return !(*this == other); }
 
-    void writeText(WriteBuffer & buf, IAST::FormatState & state, bool include_comment, bool include_codec) const;
-    void readText(ReadBuffer & buf);
+    void writeText(WriteBuffer & buf, IAST::FormatState & state, bool include_comment, bool include_codec, bool include_column_uuid = false, UUID column_uuid = UUIDHelpers::Nil) const;
+    /// Reads one column description; returns the `COLUMN_UUID` it carries (or `Nil`).
+    UUID readText(ReadBuffer & buf);
 };
 
 
@@ -139,10 +141,13 @@ public:
     /// Mutable cache members (`get_cache_mutex`, `get_cache`) are non-copyable; define
     /// explicit copy / move. Copy discards the cache (it's reproducible); move steals it,
     /// because the cache content is consistent with the columns being transferred.
-    ColumnsDescription(const ColumnsDescription & other) : IHints<>(other), columns(other.columns), subcolumns(other.subcolumns) {}
+    ColumnsDescription(const ColumnsDescription & other)
+        : IHints<>(other), columns(other.columns), subcolumns(other.subcolumns)
+        , column_uuids(other.column_uuids ? std::make_unique<ColumnUUIDs>(*other.column_uuids) : nullptr) {}
     /// Not noexcept: moving a `boost::multi_index_container` allocates the header of the new container, which can throw.
     ColumnsDescription(ColumnsDescription && other) /// NOLINT(hicpp-noexcept-move,performance-noexcept-move-constructor)
-        : columns(std::move(other.columns)), subcolumns(std::move(other.subcolumns)), get_cache(std::move(other.get_cache)) {}
+        : columns(std::move(other.columns)), subcolumns(std::move(other.subcolumns))
+        , column_uuids(std::move(other.column_uuids)), get_cache(std::move(other.get_cache)) {}
     ColumnsDescription & operator=(const ColumnsDescription & other);
     ColumnsDescription & operator=(ColumnsDescription && other) noexcept;
 
@@ -151,6 +156,8 @@ public:
     explicit ColumnsDescription(NamesAndTypesList ordinary, bool with_subcolumns = true);
 
     ColumnsDescription(std::initializer_list<ColumnDescription> ordinary);
+
+    explicit ColumnsDescription(const std::vector<ColumnDescription> & ordinary);
 
     explicit ColumnsDescription(NamesAndTypesList ordinary, NamesAndAliases aliases);
 
@@ -203,6 +210,17 @@ public:
     bool hasSubcolumn(GetColumnsOptions::Kind kind, const String & column_name) const;
     const ColumnDescription & get(const String & column_name) const;
     const ColumnDescription * tryGet(const String & column_name) const;
+
+    /// The identity (`COLUMN_UUID`) of a column, preserved across `RENAME COLUMN`. Stored next to the
+    /// descriptions, not inside them: the map is allocated only when a table actually uses identities, so a
+    /// table without them pays nothing per column. `Nil` when the column has no identity.
+    UUID getUUID(const String & column_name) const;
+    void setUUID(const String & column_name, UUID uuid);
+    void resetColumnUUIDs();
+
+    /// Every nonzero column UUID has to identify exactly one column of the table. The check is not done
+    /// in `setUUID`/`parse`, so stored metadata stays loadable and setting an identity stays O(1).
+    void validateColumnUUIDsUnique() const;
 
     template <typename F>
     void modify(const String & column_name, F && f)
@@ -300,7 +318,7 @@ public:
 
     /// Subcolumn codecs are written as `CODEC name (...)` lines after the columns.
     /// `include_codecs = false` is for readers that need only names, types and defaults, such as older clients.
-    String toString(bool include_comments, bool include_codecs = true) const;
+    String toString(bool include_comments, bool include_codecs = true, bool include_column_uuids = false) const;
     static ColumnsDescription parse(const String & str);
 
     size_t size() const
@@ -314,6 +332,9 @@ public:
     }
 
     VectorWithMemoryTracking<String> getAllRegisteredNames() const override;
+
+    /// Column identities (`COLUMN_UUID`), keyed by name. Allocated only when a table uses identities.
+    using ColumnUUIDs = std::unordered_map<String, UUID>;
 
     /// Keep the sequence of columns and allow to lookup by name.
     using ColumnsContainer = boost::multi_index_container<
@@ -339,6 +360,9 @@ private:
     ///
     /// While nested columns have form like foo.bar
     SubcolumnsContainter subcolumns;
+
+    /// Lazy: null for every table that does not carry column identities.
+    std::unique_ptr<ColumnUUIDs> column_uuids;
 
     void modifyColumnOrder(const String & column_name, const String & after_column, bool first);
     void addSubcolumnsToList(NamesAndTypesList & source_list, const GetColumnsOptions & options) const;

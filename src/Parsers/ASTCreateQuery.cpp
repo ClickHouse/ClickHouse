@@ -1308,8 +1308,42 @@ void ASTCreateQuery::generateRandomUUIDs()
 void ASTCreateQuery::resetUUIDs()
 {
     CreateQueryUUIDs{}.copyToQuery(*this);
+    resetColumnUUIDs();
 }
 
+void ASTCreateQuery::resetColumnUUIDs() const
+{
+    auto reset_columns = [](const ASTColumns * columns_ast)
+    {
+        if (!columns_ast || !columns_ast->columns)
+            return;
+
+        for (auto & ast : columns_ast->columns->children)
+        {
+            auto & col_decl = ast->as<ASTColumnDeclaration &>();
+            col_decl.resetUUID();
+        }
+    };
+
+    reset_columns(columns_list);
+    if (targets)
+        for (const auto & target : targets->targets)
+            if (target.inner_columns)
+                reset_columns(target.inner_columns->as<const ASTColumns>());
+}
+
+void ASTCreateQuery::generateColumnRandomUUIDs() const
+{
+    if (columns_list && columns_list->columns)
+    {
+        for (auto & ast : columns_list->columns->children)
+        {
+            auto & col_decl = ast->as<ASTColumnDeclaration &>();
+            if (!col_decl.hasUUID())
+                col_decl.setUUID(UUIDHelpers::generateV4());
+        }
+    }
+}
 
 StorageID ASTCreateQuery::getTargetTableID(ViewTarget::Kind target_kind) const
 {

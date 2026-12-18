@@ -1,5 +1,6 @@
 #include <Parsers/ASTColumnDeclaration.h>
 #include <Common/SipHash.h>
+#include <Common/quoteString.h>
 #include <Parsers/ASTCollation.h>
 #include <Parsers/ASTDataType.h>
 #include <Parsers/ASTFunction.h>
@@ -7,6 +8,7 @@
 #include <Parsers/ASTSetQuery.h>
 #include <Parsers/ASTWithAlias.h>
 #include <IO/Operators.h>
+#include <IO/ReadHelpers.h>
 #include <Parsers/ASTJSONHelpers.h>
 #include <Parsers/ASTJSONReadHelpers.h>
 
@@ -86,6 +88,88 @@ void ASTColumnDeclaration::resetChild(IndexSlot slot)
     }
 }
 
+namespace
+{
+/// The `COLUMN_UUID` literal of a column declaration, if any. The UUID is a distinct `Field` type that no
+/// other child of a column declaration can produce, so the child does not need an index slot. A UUID literal
+/// can still appear as the value of a typed slot (e.g. `DEFAULT` in `clickhouse_json`), so only a child that
+/// is not referenced by any slot can be the `COLUMN_UUID` clause.
+std::optional<size_t> findUUIDLiteralIndex(const ASTs & children, UInt32 packed_indices)
+{
+    auto is_slot_child = [&](size_t index)
+    {
+        for (unsigned shift = 0; shift < 32; shift += 4)
+        {
+            const UInt8 slot_index = (packed_indices >> shift) & 0xF;
+            if (slot_index != 0xF && slot_index == index)
+                return true;
+        }
+        return false;
+    };
+
+    for (size_t i = 0; i < children.size(); ++i)
+    {
+        if (is_slot_child(i))
+            continue;
+        if (const auto * literal = children[i]->as<ASTLiteral>(); literal && literal->value.getType() == Field::Types::UUID)
+            return i;
+    }
+    return std::nullopt;
+}
+}
+
+UUID ASTColumnDeclaration::getUUID() const
+{
+    if (auto index = findUUIDLiteralIndex(children, packed_indices))
+        return children[*index]->as<ASTLiteral &>().value.safeGet<UUID>();
+    return UUIDHelpers::Nil;
+}
+
+bool ASTColumnDeclaration::hasUUID() const
+{
+    return findUUIDLiteralIndex(children, packed_indices).has_value();
+}
+
+void ASTColumnDeclaration::setUUID(UUID uuid)
+{
+    if (uuid == UUIDHelpers::Nil)
+    {
+        resetUUID();
+        return;
+    }
+
+    setUUIDClause(uuid);
+}
+
+void ASTColumnDeclaration::setUUIDClause(UUID uuid)
+{
+    if (auto index = findUUIDLiteralIndex(children, packed_indices))
+    {
+        children[*index]->as<ASTLiteral &>().value = Field(uuid);
+        return;
+    }
+
+    /// Appended last, which is also where `formatImpl` prints it, so equivalent ASTs have the same child
+    /// order and therefore the same tree hash.
+    children.push_back(make_intrusive<ASTLiteral>(Field(uuid)));
+}
+
+void ASTColumnDeclaration::resetUUID()
+{
+    const auto index = findUUIDLiteralIndex(children, packed_indices);
+    if (!index)
+        return;
+
+    children.erase(children.begin() + static_cast<ptrdiff_t>(*index));
+    /// Erasing a child shifts the indices of all slots after it.
+    for (IndexSlot slot : magic_enum::enum_values<IndexSlot>())
+    {
+        UInt8 slot_index = getIndex(slot);
+        if (slot_index != kNotSet && slot_index > *index)
+            setIndex(slot, slot_index - 1);
+    }
+}
+
 ASTPtr ASTColumnDeclaration::clone() const
 {
     const auto res = make_intrusive<ASTColumnDeclaration>(*this);
@@ -111,6 +195,8 @@ ASTPtr ASTColumnDeclaration::clone() const
         res->setTTL(node->clone());
     if (auto node = getCollation())
         res->setCollation(node->clone());
+    if (hasUUID())
+        res->setUUIDClause(getUUID());
 
     return res;
 }
@@ -216,6 +302,11 @@ void ASTColumnDeclaration::formatImpl(WriteBuffer & ostr, const FormatSettings &
         settings->format(ostr, format_settings, state, frame);
         ostr << ')';
     }
+
+    if (hasUUID())
+    {
+        ostr << ' '  << "COLUMN_UUID"  << ' ' << quoteString(toString(getUUID()));
+    }
 }
 
 void ASTColumnDeclaration::writeJSON(WriteBuffer & out) const
@@ -231,6 +322,9 @@ void ASTColumnDeclaration::writeJSON(WriteBuffer & out) const
 
     w.writeBool("ephemeral_default", ephemeral_default);
     w.writeBool("primary_key_specifier", primary_key_specifier);
+
+    if (hasUUID())
+        w.writeString("uuid", toString(getUUID()));
 
     w.writeChild("data_type", getType());
     w.writeChild("default_expression", getDefaultExpression());
@@ -310,6 +404,9 @@ void ASTColumnDeclaration::readJSON(const Poco::JSON::Object & json)
     setStatisticsDesc(r.readSpecialFunctionChild("statistics_desc", "STATISTICS"));
     setTTL(r.readExpressionChild("ttl"));
     setCollation(r.readChildOfType<ASTCollation>("collation"));
+
+    if (r.has("uuid"))
+        setUUIDClause(parseFromString<UUID>(r.getString("uuid")));
 }
 
 void ASTColumnDeclaration::forEachPointerToChild(std::function<void(IAST **, boost::intrusive_ptr<IAST> *)> f)
@@ -328,5 +425,7 @@ void ASTColumnDeclaration::forEachPointerToChild(std::function<void(IAST **, boo
     callIfSet(TTL);
     callIfSet(COLLATION);
     callIfSet(SETTINGS);
+    if (auto index = findUUIDLiteralIndex(children, packed_indices))
+        f(nullptr, &children[*index]);
 }
 }

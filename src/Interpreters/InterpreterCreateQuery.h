@@ -2,6 +2,7 @@
 #include "config.h"
 
 #include <Core/NamesAndAliases.h>
+#include <optional>
 #include <Core/QualifiedTableName.h>
 #include <Access/Common/AccessRightsElement.h>
 #include <Databases/LoadingStrictnessLevel.h>
@@ -82,6 +83,12 @@ public:
         is_restore_from_backup = is_restore_from_backup_;
     }
 
+    /// For a query replayed from a distributed DDL entry: whether its initiator had `enable_uuids_for_columns`.
+    void setInitiatorEnableColumnUUIDs(std::optional<bool> value)
+    {
+        initiator_enable_uuids_for_columns = value;
+    }
+
     void setIsSystemLogTable(bool is_system_log_table_)
     {
         is_system_log_table = is_system_log_table_;
@@ -96,6 +103,10 @@ public:
     /// (ordinary views and external-target materialized views).
     /// The codecs declared with `CODEC name (...)` in the list are applied to the columns. `columns_list.columns` must not be null.
     static ColumnsDescription getColumnsDescription(const ASTColumns & columns_list, ContextPtr context, LoadingStrictnessLevel mode, bool is_restore_from_backup = false, bool check_defaults_over_virtual_columns = true);
+
+    /// A table function may rebuild its columns from its arguments and replace the identities that the
+    /// definition carries; publish them onto the storage, so that `system.columns` agrees with the metadata.
+    static void publishColumnUUIDs(IStorage & storage, const ColumnsDescription & definition, ContextPtr query_context);
     static ConstraintsDescription
     getConstraintsDescription(
         const ASTExpressionList * constraints,
@@ -158,9 +169,13 @@ private:
     BlockIO createDatabase(ASTCreateQuery & create);
     BlockIO createTable(ASTCreateQuery & create);
     [[nodiscard]] LoadingStrictnessLevel getTableLoadingStrictnessLevel(const ASTCreateQuery & create) const;
+    /// Column UUIDs enabled according to the initiator of a replayed DDL entry, or the local setting.
+    [[nodiscard]] bool isColumnUUIDsEnabled() const;
 
     /// Calculate list of columns, constraints, indices, etc... of table. Rewrite query in canonical way.
-    TableProperties getTablePropertiesAndNormalizeCreateQuery(ASTCreateQuery & create, LoadingStrictnessLevel mode);
+    /// `generate_column_uuids` mints a fresh UUID for every column that has none (see `generateColumnRandomUUIDs`),
+    /// including the columns that the normalization infers (`CREATE ... AS SELECT`) or copies (`CREATE ... AS table`).
+    TableProperties getTablePropertiesAndNormalizeCreateQuery(ASTCreateQuery & create, LoadingStrictnessLevel mode, bool generate_column_uuids, bool reset_column_uuids);
     /// Writes `enable_block_number_column` and `enable_block_offset_column` to the definition of a new `MergeTree` table
     /// if the server configuration enables them.
     void materializeBlockColumnSettings(ASTCreateQuery & create) const;
@@ -182,8 +197,14 @@ private:
     void checkDictionaryEngineAccess(ASTCreateQuery & create) const;
 
     /// Create IStorage and add it to database. If table already exists and IF NOT EXISTS specified, do nothing and return false.
-    bool doCreateTable(ASTCreateQuery & create, const TableProperties & properties, DDLGuardPtr & ddl_guard, LoadingStrictnessLevel mode);
-    BlockIO doCreateOrReplaceTable(ASTCreateQuery & create, const InterpreterCreateQuery::TableProperties & properties, LoadingStrictnessLevel mode);
+    bool doCreateTable(ASTCreateQuery & create, const TableProperties & properties, DDLGuardPtr & ddl_guard, LoadingStrictnessLevel mode, bool generate_column_uuids, bool reset_column_uuids);
+    BlockIO doCreateOrReplaceTable(ASTCreateQuery & create, const InterpreterCreateQuery::TableProperties & properties, LoadingStrictnessLevel mode, bool generate_column_uuids, bool reset_column_uuids);
+    /// The engine may infer its columns while it is constructed (`File`, `URL`, `Distributed`) or copy them
+    /// from another table (`Merge`), so a new table's column UUID policy is applied to the final list here,
+    /// and the stored definition (the create query) is updated to match.
+    void applyColumnUUIDPolicyToInferredColumns(
+        IStorage & storage, ASTCreateQuery & create, bool generate_column_uuids, bool reset_column_uuids,
+        bool deterministic_uuids = false) const;
     BlockIO doCreateOrReplaceTemporaryTable(ASTCreateQuery & create, const InterpreterCreateQuery::TableProperties & properties, LoadingStrictnessLevel mode);
 #if CLICKHOUSE_CLOUD
     /// Converts the "*MergeTree" table engine to "Replicated*MergeTree" or "Shared*MergeTree" if the corresponding settings are enabled.
@@ -275,5 +296,6 @@ private:
 
     String as_database_saved;
     String as_table_saved;
+    std::optional<bool> initiator_enable_uuids_for_columns;
 };
 }

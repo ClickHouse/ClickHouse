@@ -290,6 +290,15 @@ std::optional<AlterCommand> AlterCommand::parse(const ASTAlterCommand * command_
             command.comment = ast_comment.value.safeGet<String>();
         }
 
+        if (ast_col_decl.hasUUID() && ast_col_decl.getUUID() == UUIDHelpers::Nil)
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS,
+                "COLUMN_UUID cannot be the nil UUID for column {}",
+                backQuote(ast_col_decl.name));
+
+        if (UUID column_uuid = ast_col_decl.getUUID(); column_uuid != UUIDHelpers::Nil)
+            command.uuid = column_uuid;
+
         if (ast_col_decl.getCodec())
         {
             if (ast_col_decl.default_specifier == ColumnDefaultSpecifier::Alias)
@@ -335,6 +344,13 @@ std::optional<AlterCommand> AlterCommand::parse(const ASTAlterCommand * command_
 
         const auto & ast_col_decl = command_ast->col_decl->as<ASTColumnDeclaration &>();
         checkColumnDeclarationIsSupportedByAlter(ast_col_decl, "MODIFY COLUMN");
+
+        if (ast_col_decl.hasUUID())
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS,
+                "Cannot change the UUID of a column: `COLUMN_UUID` is only accepted in `ALTER TABLE ... ADD COLUMN`, "
+                "the UUID of column {} is preserved by MODIFY COLUMN",
+                backQuote(ast_col_decl.name));
 
         command.column_name = ast_col_decl.name;
         command.to_remove = removePropertyFromString(command_ast->remove_property);
@@ -763,8 +779,8 @@ static std::vector<ColumnDescription> columnsAddedByAlter(
         temporary_metadata.columns.add(column, /*after_column*/ "", /*first*/ true);
         temporary_metadata.columns.flattenNested();
 
-        for (const auto & col : temporary_metadata.columns.getAll())
-            columns_to_add.push_back(temporary_metadata.columns.get(col.name));
+        for (const auto & element : temporary_metadata.columns)
+            columns_to_add.push_back(element);
     }
     else
     {
@@ -861,6 +877,50 @@ void AlterCommand::apply(
         if (columns_to_add.empty())
             return;
 
+        /// Compute the identities of the physical columns before changing the metadata: a `Nested`
+        /// declaration is flattened into several columns, and each derived identity competes with the
+        /// existing columns and with the other added columns just like the declared one.
+        std::vector<std::pair<String, UUID>> added_column_uuids;
+        if (uuid != UUIDHelpers::Nil)
+        {
+            std::map<UUID, String> existing_by_uuid;
+            for (const auto & existing : metadata.columns)
+            {
+                const UUID existing_uuid = metadata.columns.getUUID(existing.name);
+                if (existing_uuid != UUIDHelpers::Nil)
+                    existing_by_uuid.try_emplace(existing_uuid, existing.name);
+            }
+
+            if (auto it = existing_by_uuid.find(uuid); it != existing_by_uuid.end())
+                throw Exception(
+                    ErrorCodes::BAD_ARGUMENTS,
+                    "Column UUID {} is already used by column {}, cannot use it for column {}",
+                    toString(uuid), backQuote(it->second), backQuote(column_name));
+
+            std::map<UUID, String> added_by_uuid;
+            added_column_uuids.reserve(columns_to_add.size());
+            for (const auto & col : columns_to_add)
+            {
+                const UUID column_uuid = col.name == column_name
+                    ? uuid
+                    : UUIDHelpers::makeUUIDv4FromHash(toString(uuid) + "." + col.name);
+
+                if (auto it = existing_by_uuid.find(column_uuid); it != existing_by_uuid.end())
+                    throw Exception(
+                        ErrorCodes::BAD_ARGUMENTS,
+                        "Column UUID {} is already used by column {}, cannot use it for column {}",
+                        toString(column_uuid), backQuote(it->second), backQuote(col.name));
+
+                if (auto [it, inserted] = added_by_uuid.try_emplace(column_uuid, col.name); !inserted)
+                    throw Exception(
+                        ErrorCodes::BAD_ARGUMENTS,
+                        "Column UUID {} is used by both added columns {} and {}: a column UUID has to be unique inside a table",
+                        toString(column_uuid), backQuote(it->second), backQuote(col.name));
+
+                added_column_uuids.emplace_back(col.name, column_uuid);
+            }
+        }
+
         if (!after_column.empty() || first)
         {
             for (const auto & col : columns_to_add | std::views::reverse)
@@ -871,6 +931,9 @@ void AlterCommand::apply(
             for (const auto & col : columns_to_add)
                 metadata.columns.add(col, after_column, first);
         }
+
+        for (const auto & [name, column_uuid] : added_column_uuids)
+            metadata.columns.setUUID(name, column_uuid);
 
         metadata.addImplicitIndicesForColumn(column, context);
     }
@@ -1321,12 +1384,26 @@ void AlterCommand::apply(
             select->clone(), context, SelectQueryOptions().allowCompoundTableIdentifierQualification(false));
 
         /// A comment, unlike the other column attributes, stays valid for any type the new query gives the column.
+        /// The identity identifies the output column across ALTERs, so it is kept for a column that survives the
+        /// query change too. A genuinely new output column has no previous identity: derive one from the query
+        /// text and the name, so that every host applying the same `MODIFY QUERY` computes the same UUID. The
+        /// derivation is skipped while the view has no identities at all (the feature is disabled, or the
+        /// database cannot keep them).
+        const bool identities_are_used = std::any_of(metadata.columns.begin(), metadata.columns.end(),
+            [&](const ColumnDescription & column) { return metadata.columns.getUUID(column.name) != UUIDHelpers::Nil; });
+
         ColumnsDescription new_columns;
         for (const auto & column : as_select_sample->getNamesAndTypesList())
         {
             const auto * previous_column = metadata.columns.tryGet(column.name);
             new_columns.add(ColumnDescription(column.name, column.type, previous_column ? previous_column->comment : String{}));
+
+            UUID column_uuid = previous_column ? metadata.columns.getUUID(column.name) : UUIDHelpers::Nil;
+            if (previous_column == nullptr && identities_are_used)
+                column_uuid = UUIDHelpers::makeUUIDv4FromHash(select->formatForLogging() + "." + column.name);
+            new_columns.setUUID(column.name, column_uuid);
         }
+        new_columns.validateColumnUUIDsUnique();
         metadata.columns = std::move(new_columns);
     }
     else if (type == MODIFY_REFRESH)

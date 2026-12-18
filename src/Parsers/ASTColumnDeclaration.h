@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Core/UUID.h>
 #include <Parsers/IAST.h>
 #include <Storages/ColumnDefault.h>
 
@@ -104,6 +105,18 @@ public:
     void setTTL(ASTPtr && node) { setChild(TTL, std::move(node)); }
     void setCollation(ASTPtr && node) { setChild(COLLATION, std::move(node)); }
     void setSettings(ASTPtr && node) { setChild(SETTINGS, std::move(node)); }
+
+    /// The identity of the column, preserved across `RENAME COLUMN`. It is kept out of the fixed members as
+    /// a `COLUMN_UUID` literal child, so a declaration without an identity keeps the size - and the parser
+    /// memory footprint - of the versions that predate the feature. `getUUID` returns `Nil` when absent.
+    UUID getUUID() const;
+    /// Whether a `COLUMN_UUID` clause is present. Unlike `getUUID() != UUIDHelpers::Nil`, this also
+    /// distinguishes an explicitly written nil UUID from an absent clause.
+    bool hasUUID() const;
+    void setUUID(UUID uuid);
+    /// Stores the clause even when the value is the nil UUID, preserving the caller's declaration.
+    void setUUIDClause(UUID uuid);
+    void resetUUID();
 
     String getID(char delim) const override { return "ColumnDeclaration" + (delim + name); }
 

@@ -206,6 +206,10 @@ QueryPipeline InterpreterShowCreateQuery::executeImpl()
             create.targets->resetInnerUUIDs();
     }
 
+    /// Column UUIDs are an internal detail of the stored metadata (they exist to track a column across
+    /// renames), so they are never displayed, unlike the table UUID controlled by the setting above.
+    create_query->as<ASTCreateQuery &>().resetColumnUUIDs();
+
     MutableColumnPtr column = ColumnString::create();
     column->insert(format(
     {
