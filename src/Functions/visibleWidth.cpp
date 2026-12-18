@@ -6,6 +6,7 @@
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnsNumber.h>
 #include <IO/WriteBufferFromString.h>
+#include <DataTypes/Serializations/ISerialization.h>
 #include <Common/UTF8Helpers.h>
 #include <Common/assert_cast.h>
 #include <Common/typeid_cast.h>
@@ -91,27 +92,27 @@ public:
 
         /// For simplicity reasons, the function is implemented by serializing into temporary buffer.
 
-        String tmp;
+        WriteBufferFromOwnString out;
         FormatSettings format_settings;
         for (size_t i = 0; i < input_rows_count; ++i)
         {
-            {
-                WriteBufferFromString out(tmp);
-                serialization->serializeText(*src.column, i, out, format_settings);
-            }
+            out.restart();
+            serialization->serializeText(*src.column, i, out, format_settings);
+            const std::string_view text = out.stringView();
 
             switch (behavior)
             {
                 case 0:
-                    res_data[i] = UTF8::countCodePoints(reinterpret_cast<const UInt8 *>(tmp.data()), tmp.size());
+                    res_data[i] = UTF8::countCodePoints(reinterpret_cast<const UInt8 *>(text.data()), text.size());
                     break;
                 case 1:
-                    res_data[i] = UTF8::computeWidth(reinterpret_cast<const UInt8 *>(tmp.data()), tmp.size());
+                    res_data[i] = UTF8::computeWidth(reinterpret_cast<const UInt8 *>(text.data()), text.size());
                     break;
                 default:
                     throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unsupported value {} of the `function_visible_width_behavior` setting", behavior);
             }
         }
+        out.finalize();
 
         return res_col;
     }

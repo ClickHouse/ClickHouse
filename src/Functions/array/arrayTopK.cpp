@@ -113,13 +113,13 @@ ColumnPtr applyComparator(
     /// Raw pointers rather than `std::optional<NullMapView>`: the compiler keeps an `std::optional` in memory
     /// and reloads its flag for every element.
     const auto * mapped_nullable = checkAndGetColumn<ColumnNullable>(&mapped);
-    const UInt8 * mapped_null_map = mapped_nullable ? mapped_nullable->getNullMapData().data() : nullptr;
+    const UInt8 * mapped_null_map = mapped_nullable && mapped_nullable->hasNullMap() ? mapped_nullable->tryGetNullMapData()->data() : nullptr;
 
     /// Same peel for the source data column; the non-null nested column is what we use to build
     /// the result (matches the declared return type).
     const auto * source_nullable = checkAndGetColumn<ColumnNullable>(&source.getData());
     const IColumn & source_data = source_nullable ? source_nullable->getNestedColumn() : source.getData();
-    const UInt8 * source_null_map = source_nullable ? source_nullable->getNullMapData().data() : nullptr;
+    const UInt8 * source_null_map = source_nullable && source_nullable->hasNullMap() ? source_nullable->tryGetNullMapData()->data() : nullptr;
 
     auto indexes_column = ColumnUInt64::create();
     auto & indexes = indexes_column->getData();

@@ -147,7 +147,7 @@ public:
     ~MergeTreeIndexConditionVectorSimilarity() override = default;
 
     [[nodiscard]] bool alwaysUnknownOrTrue() const override;
-    [[nodiscard]] bool mayBeTrueOnGranule(MergeTreeIndexGranulePtr granule, const UpdatePartialDisjunctionResultFn & update_partial_disjunction_result_fn) const override;
+    [[nodiscard]] bool mayBeTrueOnGranule(const MergeTreeIndexGranulePtr granule, const UpdatePartialDisjunctionResultFn & update_partial_disjunction_result_fn) const override;
     /// Allows MergeTree index analysis to keep using the vector index even after scalar indexes have
     /// narrowed the readable marks, provided those restrictions can be passed as row filters.
     bool supportsInTraversalVectorFilter() const override;

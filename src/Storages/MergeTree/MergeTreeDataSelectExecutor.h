@@ -302,7 +302,8 @@ public:
     /// Parts whose statistics are in memory are always pruned. Loading statistics costs a few reads per part,
     /// so the other parts are not pruned if `key_condition` leaves fewer than `min_marks_per_part_to_load_statistics`
     /// marks to read in them per part (see `getMinMarksToLoadStatistics` and `hasFewerMarksToReadThan`).
-    /// If `deferred_parts` is not nullptr, the parts left unpruned for that reason are written to it.
+    /// If `deferred_parts` is not nullptr, the parts left unpruned for that reason are written to it,
+    /// and the columns whose statistics pruning them would load to `deferred_statistics_columns`.
     static RangesInDataParts filterPartsByStatistics(
         const RangesInDataParts & parts,
         const StorageMetadataPtr & metadata_snapshot,
@@ -313,7 +314,8 @@ public:
         const ContextPtr & context,
         LoggerPtr log,
         ReadFromMergeTree::IndexStats & index_stats,
-        RangesInDataParts * deferred_parts = nullptr);
+        RangesInDataParts * deferred_parts = nullptr,
+        NameSet * deferred_statistics_columns = nullptr);
 
     struct IndexAnalysisContext
     {
@@ -352,7 +354,7 @@ public:
     struct IndexAnalysisStats
     {
         IndexAnalysisStats(size_t num_skip_index_stats, size_t num_skip_indexes)
-            : skip_indexes(num_skip_index_stats), used_skip_indexes(num_skip_indexes), applied_skip_indexes(num_skip_indexes)
+            : skip_indexes(num_skip_index_stats), used_skip_indexes(num_skip_indexes)
         {
         }
 
@@ -364,9 +366,6 @@ public:
         std::atomic<size_t> marks_after_disjunctions = 0;
         /// By position in `UsefulSkipIndexes::useful_indices`: the index excluded granules in a part.
         std::vector<std::atomic<bool>> used_skip_indexes;
-        /// By position in `UsefulSkipIndexes::useful_indices`: the parts and granules of the analysis that applied the index,
-        /// for `system.query_log`. The order of the indexes can differ between parts, so `skip_indexes` cannot give it.
-        std::vector<IndexAnalysisStat> applied_skip_indexes;
     };
 
     /// Query-level inputs of `analyzeSinglePart`, shared by all parts and threads.
@@ -493,16 +492,6 @@ public:
         const PartialDisjunctionResult & partial_eval_results,
         MergeTreeReaderSettings reader_settings,
         LoggerPtr log);
-
-    /// For each index that takes part in `mergePartialResultsForDisjunctions`, the number of granules that the merge excludes
-    /// and in which the index found its part of the condition false. `false_partial_results` are the bits of `partial_eval_results`
-    /// that each index changed from true to false.
-    static std::vector<size_t> countGranulesExcludedTogether(
-        const MarkRanges & ranges_before_merge,
-        const MarkRanges & ranges_after_merge,
-        const PartialDisjunctionResult & partial_eval_results,
-        const std::vector<PartialDisjunctionResult> & false_partial_results,
-        size_t rpn_size);
 
     /// Orders the useful indices for one part: vector similarity first, then minmax, then coarser granularity, then smaller index files.
     /// `index_sizes_scratch` is a buffer the caller reuses across parts.

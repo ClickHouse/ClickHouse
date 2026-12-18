@@ -1,0 +1,11 @@
+--- the tokenizer is registered, and fails closed while no dictionary is configured
+1
+NO_ELEMENTS_IN_CONFIG
+--- <dictionary_location> and <dictionary_sha> are both required
+NO_ELEMENTS_IN_CONFIG
+NO_ELEMENTS_IN_CONFIG
+--- <dictionary_sha> must be 64 hex characters: one below 0 and one above f are both rejected
+BAD_ARGUMENTS
+--- the archive type comes from the location, with a query string removed
+BAD_ARGUMENTS
+FILE_DOESNT_EXIST

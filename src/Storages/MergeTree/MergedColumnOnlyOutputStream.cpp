@@ -87,9 +87,6 @@ MergeTreeData::DataPart::Checksums MergedColumnOnlyOutputStream::fillChecksums(M
     NameSet checksums_to_remove;
     writer->fillChecksums(checksums, checksums_to_remove);
 
-    for (const auto & [index_name, stats] : writer->getSkipIndexWriteStats())
-        new_part->addSkipIndexWriteStats(index_name, stats);
-
     for (const auto & filename : checksums_to_remove)
         all_checksums.files.erase(filename);
 
@@ -103,7 +100,7 @@ MergeTreeData::DataPart::Checksums MergedColumnOnlyOutputStream::fillChecksums(M
         if (new_part->expired_columns.contains(column.name))
             empty_columns.emplace(column.name);
     }
-    auto removed_files = removeEmptyColumnsFromPart(new_part, columns, empty_columns, serialization_infos, checksums);
+    auto removed_files = removeEmptyColumnsFromPart(new_part, columns, writer->getColumnsSubstreams(), empty_columns, serialization_infos, checksums);
 
     for (const String & removed_file : removed_files)
     {

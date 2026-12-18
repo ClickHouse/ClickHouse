@@ -6,7 +6,6 @@
 #include <Processors/QueryPlan/Optimizations/projectionsCommon.h>
 #include <Storages/MergeTree/WhatIf/HypotheticalProjection.h>
 #include <Columns/ColumnConst.h>
-#include <Common/FieldAccurateComparison.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionsLogical.h>
 #include <Functions/IFunctionAdaptors.h>
@@ -144,14 +143,7 @@ static bool matchDAGNodeToAST(const ActionsDAG::Node * node, const ASTPtr & ast)
     }
 
     if (const auto * literal = ast->as<ASTLiteral>())
-    {
-        if (node->type != ActionsDAG::ActionType::COLUMN || !node->column)
-            return false;
-        const auto * const_col = typeid_cast<const ColumnConst *>(node->column.get());
-        if (!const_col)
-            return false;
-        return accurateEquals(const_col->getField(), literal->value);
-    }
+        return isConstantOfLiteral(*node, literal->value);
 
     return false;
 }
@@ -1146,7 +1138,8 @@ static Block makeBlockFromStatistics(
             /// after `KILL MUTATION`). A conversion that keeps the representation (e.g. an extended
             /// `Enum`) leaves the values, and so the statistics, valid. A part without the column
             /// (added after the part was written) is read, so that its `DEFAULT` is evaluated.
-            auto part_column = part->tryGetColumn(stats_aggregate.column_name);
+            /// A column that the part does not hold is not taken for a subcolumn of another column named like it.
+            auto part_column = part->tryGetColumnForTable(stats_aggregate.column_name, metadata->getColumns());
             const auto * metadata_column = metadata->getColumns().tryGet(stats_aggregate.column_name);
             if (!part_column || !metadata_column
                 || !isRepresentationPreservingConversion(part_column->type.get(), metadata_column->type.get()))
@@ -1640,10 +1633,11 @@ UseProjectionsResult optimizeUseAggregateProjections(
                 size_t parent_reading_marks = parent_reading_select_result->selected_marks;
                 if (candidate.projection == hypothetical_projection)
                 {
-                    hypothetical->outcome.forced = relax_projection_checks && candidate.sum_marks > parent_reading_marks;
+                    hypothetical->outcome.forced
+                        = relax_projection_checks && !projectionBeatsParent(candidate.sum_marks, parent_reading_marks, true);
                     hypothetical->outcome.parent_marks = parent_reading_marks;
                 }
-                if (!relax_projection_checks && candidate.sum_marks > parent_reading_marks)
+                if (!relax_projection_checks && !projectionBeatsParent(candidate.sum_marks, parent_reading_marks, true))
                 {
                     auto message = PreformattedMessage::create(
                         "Projection {} is usable but requires reading {} marks, which is not better than the original table with {} marks",
