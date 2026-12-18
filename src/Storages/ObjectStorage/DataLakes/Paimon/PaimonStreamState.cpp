@@ -11,6 +11,11 @@
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
+#include <Poco/JSON/Object.h>
+#include <Poco/JSON/Parser.h>
+#include <Poco/JSON/Stringifier.h>
+
+#include <sstream>
 
 namespace DB
 {
@@ -18,6 +23,7 @@ namespace DB
 namespace ErrorCodes
 {
 extern const int LOGICAL_ERROR;
+extern const int INCORRECT_DATA;
 extern const int INVALID_STATE;
 extern const int REPLICA_IS_ALREADY_ACTIVE;
 }
@@ -26,9 +32,36 @@ namespace FailPoints
 extern const char paimon_incremental_read_pause_before_is_active_remove[];
 }
 
+String PaimonSnapshotIdentity::toJSON() const
+{
+    Poco::JSON::Object object;
+    object.set("timeMillis", time_millis);
+    object.set("baseManifestList", base_manifest_list);
+    object.set("deltaManifestList", delta_manifest_list);
+    std::ostringstream oss; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
+    oss.exceptions(std::ios::failbit);
+    Poco::JSON::Stringifier::stringify(object, oss);
+    return oss.str();
+}
+
+PaimonSnapshotIdentity PaimonSnapshotIdentity::fromJSON(const String & json)
+{
+    Poco::JSON::Parser parser;
+    const auto object = parser.parse(json).extract<Poco::JSON::Object::Ptr>();
+    const auto time_millis = object->get("timeMillis");
+    const auto base_manifest_list = object->get("baseManifestList");
+    const auto delta_manifest_list = object->get("deltaManifestList");
+    if (object->size() != 3 || !time_millis.isInteger() || time_millis.isBoolean() || !base_manifest_list.isString()
+        || !delta_manifest_list.isString())
+        throw Exception(ErrorCodes::INCORRECT_DATA,
+            "Expected an object with exactly the fields timeMillis, baseManifestList and deltaManifestList");
+
+    return {time_millis.convert<Int64>(), base_manifest_list.extract<String>(), delta_manifest_list.extract<String>()};
+}
+
 PaimonProcessingLock::PaimonProcessingLock(
     zkutil::ZooKeeperPtr keeper_,
-    std::filesystem::path path_,
+    String path_,
     String token_,
     Int64 session_id_,
     Int32 version_)
@@ -53,15 +86,15 @@ PaimonProcessingLock::~PaimonProcessingLock()
             /// any other session would delete whoever holds the lock now. Keeper drops the
             /// node itself once it expires the session server-side.
             LOG_DEBUG(log, "Not releasing the processing lock at {}: the session that acquired it has expired, "
-                "Keeper will drop the node when that session times out", path.string());
+                "Keeper will drop the node when that session times out", path);
             return;
         }
 
         Coordination::Stat stat;
         String current_token;
-        if (!keeper->tryGet(path.string(), current_token, &stat))
+        if (!keeper->tryGet(path, current_token, &stat))
         {
-            LOG_WARNING(log, "Processing lock at {} is already gone, nothing to release", path.string());
+            LOG_WARNING(log, "Processing lock at {} is already gone, nothing to release", path);
             return;
         }
 
@@ -71,19 +104,19 @@ PaimonProcessingLock::~PaimonProcessingLock()
         {
             LOG_WARNING(log, "Refusing to release the processing lock at {}: it is held by another consumer "
                 "(expected token '{}' owned by session {}, found token '{}' owned by session {})",
-                path.string(), token, session_id, current_token, stat.ephemeralOwner);
+                path, token, session_id, current_token, stat.ephemeralOwner);
             return;
         }
 
-        auto code = keeper->tryRemove(path.string(), stat.version);
+        auto code = keeper->tryRemove(path, stat.version);
         if (code != Coordination::Error::ZOK)
-            LOG_WARNING(log, "Failed to release the processing lock at {}: {}", path.string(), code);
+            LOG_WARNING(log, "Failed to release the processing lock at {}: {}", path, code);
         else
-            LOG_DEBUG(log, "Released processing lock at {}", path.string());
+            LOG_DEBUG(log, "Released processing lock at {}", path);
     }
     catch (...)
     {
-        tryLogCurrentException(log, "Failed to release the Paimon processing lock at " + path.string());
+        tryLogCurrentException(log, "Failed to release the Paimon processing lock at " + path);
     }
 }
 
@@ -95,7 +128,7 @@ void PaimonProcessingLock::addFenceOps(Coordination::Requests & ops) const
     /// commit. The node-version check is additional fail-closed validation for a missing or
     /// unexpectedly modified node; it is not an epoch. Externally deleting or recreating
     /// `processing_lock` while its owning session is alive is unsupported.
-    ops.emplace_back(zkutil::makeCheckRequest(path.string(), version));
+    ops.emplace_back(zkutil::makeCheckRequest(path, version));
 }
 
 PaimonStreamState::PaimonStreamState(
@@ -106,7 +139,6 @@ PaimonStreamState::PaimonStreamState(
     : keeper(std::move(keeper_))
     , keeper_path(keeper_path_)
     , replica_name(replica_name_)
-    , fs_keeper_path(keeper_path_)
     , log(log_)
     , active_node_identifier(Field(ServerUUID::get()).dump())
 {
@@ -139,13 +171,40 @@ PaimonCommittedSnapshot PaimonStreamState::readCommittedSnapshot(const PaimonPro
 {
     auto component_guard = Coordination::setCurrentComponent("PaimonStreamState::readCommittedSnapshot");
 
-    PaimonCommittedSnapshot result;
-    Coordination::Stat stat;
-    String value;
-    if (processing_lock.getKeeper().tryGet(fs_keeper_path / COMMITTED_SNAPSHOT_NODE, value, &stat))
+    const String committed_path = zkutil::joinZooKeeperPath(keeper_path, COMMITTED_SNAPSHOT_NODE);
+    const String identity_path = zkutil::joinZooKeeperPath(keeper_path, COMMITTED_SNAPSHOT_IDENTITY_NODE);
+    auto responses = processing_lock.getKeeper().tryGet(std::vector<std::string>{committed_path, identity_path});
+    auto node_exists = [&](size_t index, const String & path)
     {
-        result.snapshot_id = parse<Int64>(value);
-        result.version = stat.version;
+        const auto error = responses[index].error;
+        if (error != Coordination::Error::ZOK && error != Coordination::Error::ZNONODE)
+            throw zkutil::KeeperException::fromPath(error, path);
+        return error == Coordination::Error::ZOK;
+    };
+
+    PaimonCommittedSnapshot result;
+    result.identity_node_exists = node_exists(1, identity_path);
+    if (!node_exists(0, committed_path))
+        return result;
+
+    const auto & committed = responses[0];
+    result.snapshot_id = parse<Int64>(committed.data);
+    result.version = committed.stat.version;
+
+    if (result.identity_node_exists && responses[1].stat.mzxid == committed.stat.mzxid)
+    {
+        try
+        {
+            result.snapshot_identity = PaimonSnapshotIdentity::fromJSON(responses[1].data);
+        }
+        catch (...)
+        {
+            throw Exception(
+                ErrorCodes::INVALID_STATE,
+                "Cannot parse the Paimon incremental read state at {}: {}. No data was read and the cursor was not "
+                "modified. Setting {} to its current value makes the next read ignore this node.",
+                identity_path, getCurrentExceptionMessage(/*with_stacktrace=*/false), committed_path);
+        }
     }
     return result;
 }
@@ -155,7 +214,7 @@ PaimonProcessingLockPtr PaimonStreamState::acquireProcessingLock()
     auto component_guard = Coordination::setCurrentComponent("PaimonStreamState::acquireProcessingLock");
     std::lock_guard lock(mutex);
 
-    const auto processing_lock_path = fs_keeper_path / PROCESSING_LOCK_NODE;
+    const String processing_lock_path = zkutil::joinZooKeeperPath(keeper_path, PROCESSING_LOCK_NODE);
     /// Pin the session we are acquiring with: the `keeper` member may be replaced by
     /// a concurrent query, and the lock must stay tied to the session that owns it.
     auto lock_keeper = keeper;
@@ -176,14 +235,14 @@ PaimonProcessingLockPtr PaimonStreamState::acquireProcessingLock()
         throw Exception(
             ErrorCodes::REPLICA_IS_ALREADY_ACTIVE,
             "Another incremental read is in progress (processing lock exists at {})",
-            processing_lock_path.string());
+            processing_lock_path);
     if (code != Coordination::Error::ZOK)
         zkutil::KeeperMultiException::check(code, ops, responses);
 
     const Int32 version = dynamic_cast<const Coordination::SetResponse &>(*responses[1]).stat.version;
 
     LOG_DEBUG(log, "Acquired processing lock at {} with token '{}' (version {})",
-        processing_lock_path.string(), token, version);
+        processing_lock_path, token, version);
 
     return std::make_unique<PaimonProcessingLock>(
         std::move(lock_keeper), processing_lock_path, token, session_id, version);
@@ -205,12 +264,12 @@ void PaimonStreamState::initializeKeeperNodes()
         ops.emplace_back(zkutil::makeCreateRequest(keeper_path, "", zkutil::CreateMode::Persistent));
 
     // Create replicas directory
-    auto replicas_path = fs_keeper_path / REPLICAS_NODE;
+    const String replicas_path = zkutil::joinZooKeeperPath(keeper_path, REPLICAS_NODE);
     if (!keeper->exists(replicas_path))
         ops.emplace_back(zkutil::makeCreateRequest(replicas_path, "", zkutil::CreateMode::Persistent));
 
     // Create this replica's directory
-    auto replica_path = replicas_path / replica_name;
+    const String replica_path = zkutil::joinZooKeeperPath(replicas_path, replica_name);
     if (!keeper->exists(replica_path))
         ops.emplace_back(zkutil::makeCreateRequest(replica_path, "", zkutil::CreateMode::Persistent));
 
@@ -238,8 +297,8 @@ bool PaimonStreamState::activate()
         return true;
     }
 
-    auto replica_path = fs_keeper_path / REPLICAS_NODE / replica_name;
-    auto is_active_path = replica_path / IS_ACTIVE_NODE;
+    const String replica_path = zkutil::joinZooKeeperPath(keeper_path, REPLICAS_NODE, replica_name);
+    const String is_active_path = zkutil::joinZooKeeperPath(replica_path, IS_ACTIVE_NODE);
 
     try
     {
@@ -263,11 +322,11 @@ bool PaimonStreamState::activate()
                 if (remove_code != Coordination::Error::ZOK && remove_code != Coordination::Error::ZNONODE)
                 {
                     LOG_WARNING(log, "Failed to remove stale is_active node at {} (code: {}). "
-                        "Will retry on next attempt.", is_active_path.string(), remove_code);
+                        "Will retry on next attempt.", is_active_path, remove_code);
                     return false;
                 }
                 LOG_INFO(log, "Cleared stale is_active node from previous session at {} ({})",
-                    is_active_path.string(), remove_code);
+                    is_active_path, remove_code);
             }
             else
             {
@@ -310,7 +369,10 @@ void PaimonStreamState::deactivate()
 }
 
 void PaimonStreamState::setCommittedSnapshot(
-    const PaimonProcessingLock & processing_lock, const PaimonCommittedSnapshot & observed, Int64 snapshot_id)
+    const PaimonProcessingLock & processing_lock,
+    const PaimonCommittedSnapshot & observed,
+    Int64 snapshot_id,
+    const std::optional<PaimonSnapshotIdentity> & snapshot_identity)
 {
     auto component_guard = Coordination::setCurrentComponent("PaimonStreamState::setCommittedSnapshot");
     std::lock_guard lock(mutex);
@@ -321,14 +383,14 @@ void PaimonStreamState::setCommittedSnapshot(
     /// here would let a read whose session died borrow a session established later
     /// by a concurrent query and commit over another consumer's progress.
     auto & lock_keeper = processing_lock.getKeeper();
-    const auto committed_path = fs_keeper_path / COMMITTED_SNAPSHOT_NODE;
+    const String committed_path = zkutil::joinZooKeeperPath(keeper_path, COMMITTED_SNAPSHOT_NODE);
 
     /// The batch was computed from `observed`, so anything else is a bug in the caller.
     if (observed.snapshot_id && snapshot_id <= *observed.snapshot_id)
         throw Exception(
             ErrorCodes::LOGICAL_ERROR,
             "Attempted to move the Paimon committed snapshot at {} from {} to {}, which is not forward",
-            committed_path.string(), *observed.snapshot_id, snapshot_id);
+            committed_path, *observed.snapshot_id, snapshot_id);
 
     Coordination::Requests ops;
     processing_lock.addFenceOps(ops);
@@ -343,6 +405,15 @@ void PaimonStreamState::setCommittedSnapshot(
     else
         ops.emplace_back(zkutil::makeCreateRequest(committed_path, toString(snapshot_id), zkutil::CreateMode::Persistent));
 
+    if (snapshot_identity)
+    {
+        const String identity_path = zkutil::joinZooKeeperPath(keeper_path, COMMITTED_SNAPSHOT_IDENTITY_NODE);
+        if (observed.identity_node_exists)
+            ops.emplace_back(zkutil::makeSetRequest(identity_path, snapshot_identity->toJSON(), -1));
+        else
+            ops.emplace_back(zkutil::makeCreateRequest(identity_path, snapshot_identity->toJSON(), zkutil::CreateMode::Persistent));
+    }
+
     Coordination::Responses responses;
     auto code = lock_keeper.tryMulti(ops, responses, /*check_session_valid=*/true);
     if (code != Coordination::Error::ZOK)
@@ -352,7 +423,7 @@ void PaimonStreamState::setCommittedSnapshot(
                 ErrorCodes::INVALID_STATE,
                 "Refusing to advance the Paimon committed snapshot to {}: the Keeper session that acquired the "
                 "processing lock at {} is no longer the current one, so this read no longer holds the lock.",
-                snapshot_id, processing_lock.getPath().string());
+                snapshot_id, processing_lock.getPath());
 
         if (Coordination::isUserError(code) && !responses.empty())
         {
@@ -362,7 +433,7 @@ void PaimonStreamState::setCommittedSnapshot(
                     ErrorCodes::INVALID_STATE,
                     "Refusing to advance the Paimon committed snapshot to {}: the processing lock at {} is no longer "
                     "held by this read (it was removed or taken over by another consumer).",
-                    snapshot_id, processing_lock.getPath().string());
+                    snapshot_id, processing_lock.getPath());
 
             if (failed_op == watermark_op)
                 throw Exception(
@@ -371,7 +442,7 @@ void PaimonStreamState::setCommittedSnapshot(
                     "externally while this read was in progress (it was {} when the read started), "
                     "for example reset by an operator. Nothing was delivered and the watermark was left as set, "
                     "so the next read resumes from it.",
-                    snapshot_id, committed_path.string(),
+                    snapshot_id, committed_path,
                     observed.snapshot_id ? toString(*observed.snapshot_id) : "absent");
         }
 

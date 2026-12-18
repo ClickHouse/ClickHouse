@@ -31,6 +31,7 @@
 #include <Storages/ObjectStorage/DataLakes/Paimon/PaimonTableSchema.h>
 #include <Storages/ObjectStorage/StorageObjectStorageSettings.h>
 #include <base/types.h>
+#include <base/pathToString.h>
 #include <Common/Exception.h>
 #include <Common/assert_cast.h>
 
@@ -144,19 +145,27 @@ ReadSettings PaimonTableClient::getPaimonMetadataReadSettings(bool disable_files
 std::pair<Int32, String> PaimonTableClient::getLatestTableSchemaInfo()
 {
     /// list all schema files
-    const auto schema_files = listFiles(
+    const auto listing = listPrefixNonRecursive(
         *object_storage,
         table_location,
         PAIMON_SCHEMA_DIR,
+        "",
         [](const RelativePathWithMetadata & path_with_metadata)
         {
             String relative_path = path_with_metadata.relative_path;
             String file_name(relative_path.begin() + relative_path.find_last_of('/') + 1, relative_path.end());
             return file_name.starts_with(PAIMON_SCHEMA_PREFIX);
         });
+    const auto & schema_files = listing.matched;
     if (schema_files.empty())
     {
-        throw Exception(ErrorCodes::FILE_DOESNT_EXIST, "The metadata file for Paimon table with path {} doesn't exist", table_location);
+        throw Exception(
+            ErrorCodes::FILE_DOESNT_EXIST,
+            "The metadata file for Paimon table with path {} doesn't exist. No schema file was found under {}, "
+            "which held {}",
+            table_location,
+            listing.listed_prefix,
+            describeListedObjects(listing.entries, listing.listed_prefix, MAX_REPORTED_LISTING_ENTRIES));
     }
     /// find max schema version
     std::vector<std::pair<UInt32, String>> schema_files_with_versions;
@@ -185,7 +194,7 @@ std::pair<Int32, String> PaimonTableClient::getTableSchemaInfoById(Int32 schema_
 {
     std::filesystem::path schema_path
         = std::filesystem::path(table_location) / PAIMON_SCHEMA_DIR / fmt::format("{}{}", PAIMON_SCHEMA_PREFIX, schema_id);
-    return {schema_id, schema_path};
+    return {schema_id, pathToGenericString(schema_path)};
 }
 
 /// schema
@@ -211,7 +220,7 @@ std::optional<std::pair<Int64, String>> PaimonTableClient::getLatestTableSnapsho
     /// try to read latest hint
     Int64 snapshot_version{-1};
     String latest_snapshot_path;
-    String latest_hint_path = std::filesystem::path(table_location) / PAIMON_SNAPSHOT_DIR / PAIMON_SNAPSHOT_LATEST_HINT;
+    String latest_hint_path = pathToGenericString(std::filesystem::path(table_location) / PAIMON_SNAPSHOT_DIR / PAIMON_SNAPSHOT_LATEST_HINT);
     StoredObject latest_hint_object(latest_hint_path);
     try
     {
@@ -236,7 +245,7 @@ std::optional<std::pair<Int64, String>> PaimonTableClient::getLatestTableSnapsho
                 }
             }
             latest_snapshot_path
-                = std::filesystem::path(table_location) / PAIMON_SNAPSHOT_DIR / (PAIMON_SNAPSHOT_PREFIX + std::to_string(snapshot_version));
+                = pathToGenericString(std::filesystem::path(table_location) / PAIMON_SNAPSHOT_DIR / (PAIMON_SNAPSHOT_PREFIX + std::to_string(snapshot_version)));
         }
     }
     catch (...)
@@ -253,8 +262,8 @@ std::optional<std::pair<Int64, String>> PaimonTableClient::getLatestTableSnapsho
         Int64 next_snapshot_version = snapshot_version + 1;
         StoredObject snapshot_object(latest_snapshot_path);
         StoredObject next_snapshot_object(
-            std::filesystem::path(table_location) / PAIMON_SNAPSHOT_DIR
-            / (PAIMON_SNAPSHOT_PREFIX + std::to_string(next_snapshot_version)));
+            pathToGenericString(std::filesystem::path(table_location) / PAIMON_SNAPSHOT_DIR
+            / (PAIMON_SNAPSHOT_PREFIX + std::to_string(next_snapshot_version))));
         if (object_storage->exists(snapshot_object) && !object_storage->exists(next_snapshot_object))
         {
             return std::make_pair(snapshot_version, latest_snapshot_path);
@@ -262,7 +271,7 @@ std::optional<std::pair<Int64, String>> PaimonTableClient::getLatestTableSnapsho
     }
 
     // find real latest snapshot
-    auto snapshot_files = listFiles(
+    auto snapshot_files = listFilesNonRecursive(
         *object_storage,
         table_location,
         PAIMON_SNAPSHOT_DIR,
@@ -293,7 +302,7 @@ std::optional<Int64> PaimonTableClient::getEarliestSnapshotId()
     /// existing snapshot whose predecessor is already gone. nullopt if the hint is missing or stale.
     auto read_verified_earliest_hint = [&]() -> std::optional<Int64>
     {
-        StoredObject earliest_hint_object(snapshot_dir / PAIMON_SNAPSHOT_EARLIEST_HINT);
+        StoredObject earliest_hint_object(pathToGenericString(snapshot_dir / PAIMON_SNAPSHOT_EARLIEST_HINT));
         if (!object_storage->exists(earliest_hint_object))
             return std::nullopt;
 
@@ -314,8 +323,8 @@ std::optional<Int64> PaimonTableClient::getEarliestSnapshotId()
                 ErrorCodes::CANNOT_PARSE_NUMBER, "The Paimon snapshot hint file content: {} is invalid.", hint_version_string);
         }
 
-        StoredObject hinted_object(snapshot_dir / (PAIMON_SNAPSHOT_PREFIX + std::to_string(hinted_version)));
-        StoredObject previous_object(snapshot_dir / (PAIMON_SNAPSHOT_PREFIX + std::to_string(hinted_version - 1)));
+        StoredObject hinted_object(pathToGenericString(snapshot_dir / (PAIMON_SNAPSHOT_PREFIX + std::to_string(hinted_version))));
+        StoredObject previous_object(pathToGenericString(snapshot_dir / (PAIMON_SNAPSHOT_PREFIX + std::to_string(hinted_version - 1))));
         if (object_storage->exists(hinted_object) && !object_storage->exists(previous_object))
             return hinted_version;
         return std::nullopt;
@@ -344,7 +353,7 @@ std::optional<Int64> PaimonTableClient::getEarliestSnapshotId()
     }
 
     /// The hint is missing, unusable or stale - the snapshot directory is the source of truth.
-    auto snapshot_files = listFiles(
+    auto snapshot_files = listFilesNonRecursive(
         *object_storage,
         table_location,
         PAIMON_SNAPSHOT_DIR,
@@ -386,7 +395,7 @@ std::pair<std::vector<PaimonManifestFileMeta>, size_t> PaimonTableClient::getMan
     /// read manifest list file
     Paimon::checkPathIsRelativeToTable(manifest_list_path, "manifest list");
     auto context = getContext();
-    RelativePathWithMetadata relative_path(std::filesystem::path(table_location) / PAIMON_MANIFEST_DIR / manifest_list_path);
+    RelativePathWithMetadata relative_path(pathToGenericString(std::filesystem::path(table_location) / PAIMON_MANIFEST_DIR / manifest_list_path));
     auto read_settings = getPaimonMetadataReadSettings(disable_filesystem_cache);
     auto manifest_list_buf = createReadBuffer(relative_path, object_storage, context, log, read_settings);
     /// createReadBuffer fills relative_path.metadata->size_bytes via a HEAD request.
@@ -413,7 +422,7 @@ PaimonTableClient::getDataManifest(String manifest_path, const PaimonTableSchema
         return {};
 
     auto context = getContext();
-    RelativePathWithMetadata object_info(std::filesystem::path(table_location) / PAIMON_MANIFEST_DIR / manifest_path);
+    RelativePathWithMetadata object_info(pathToGenericString(std::filesystem::path(table_location) / PAIMON_MANIFEST_DIR / manifest_path));
     auto read_settings = getPaimonMetadataReadSettings(disable_filesystem_cache);
     auto manifest_buf = createReadBuffer(object_info, object_storage, context, log, read_settings);
     /// createReadBuffer fills object_info.metadata->size_bytes via a HEAD request.
@@ -428,6 +437,27 @@ PaimonTableClient::getDataManifest(String manifest_path, const PaimonTableSchema
         paimon_manifest.entries.emplace_back(manifest_deserializer, "", i, table_schema, partition_default_name);
     }
     return paimon_manifest;
+}
+
+PaimonIndexManifest PaimonTableClient::getIndexManifest(const String & index_manifest_path, bool disable_filesystem_cache)
+{
+    Paimon::checkPathIsRelativeToTable(index_manifest_path, "index manifest");
+    auto context = getContext();
+    RelativePathWithMetadata object_info(pathToGenericString(std::filesystem::path(table_location) / PAIMON_MANIFEST_DIR / index_manifest_path));
+    auto read_settings = getPaimonMetadataReadSettings(disable_filesystem_cache);
+    auto index_manifest_buf = createReadBuffer(object_info, object_storage, context, log, read_settings);
+    Iceberg::AvroForIcebergDeserializer index_manifest_deserializer(
+        std::move(index_manifest_buf), Iceberg::IcebergPathFromMetadata::deserialize(index_manifest_path), getFormatSettings(context));
+
+    for (size_t i = 0; i < index_manifest_deserializer.rows(); ++i)
+    {
+        /// When compaction removes the last deletion vector of a bucket, Paimon writes an empty index file for it.
+        if (index_manifest_deserializer.getValueFromRowByName(i, COLUMN_PAIMON_INDEX_MANIFEST_INDEX_TYPE, TypeIndex::String).safeGet<String>()
+                == PAIMON_DELETION_VECTORS_INDEX
+            && index_manifest_deserializer.getValueFromRowByName(i, COLUMN_PAIMON_INDEX_MANIFEST_ROW_COUNT, TypeIndex::Int64).safeGet<Int64>() > 0)
+            return {.has_deletion_vectors = true};
+    }
+    return {};
 }
 
 }

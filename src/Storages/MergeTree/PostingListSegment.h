@@ -28,10 +28,14 @@ struct PostingListSegment
     size_t block_count = 0;
     /// Element count of the tail block (< `IPostingListBlockCodec::BLOCK_SIZE`), 0 if the segment is block-aligned.
     size_t tail_size = 0;
+    /// Per-segment block-max UB input for BM25 scoring.
+    UInt8 min_dl_byte = 0xFF;
+    /// Max saturating `(weight - 1)` across the segment (`255` is the "max weight >= 256" sentinel).
+    UInt8 max_weight_minus_one = 0;
     /// Block codec used to compress this segment's packed blocks.
     IPostingListCodec::Type codec_type = IPostingListCodec::Type::Bitpacking;
 
-    size_t bytesAllocated() const
+    [[nodiscard]] size_t bytesAllocated() const
     {
         return sizeof(*this)
             + payload_buffer.allocated_bytes()
@@ -41,7 +45,5 @@ struct PostingListSegment
 };
 
 using PostingListSegmentPtr = std::shared_ptr<const PostingListSegment>;
-/// A flattened, sorted array of posting list row ids.
-using FlatPostingsPtr = std::shared_ptr<const PaddedPODArray<UInt32>>;
 
 }
