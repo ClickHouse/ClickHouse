@@ -739,8 +739,26 @@ If the second PR adds nothing worth describing separately, append just
 its bare link after the first entry's author link:
 
 ```
-* Added the aggregate function `gini`, ... [#112280](...) (Amirreza Akhondi). [#114643](...) (Groene AI).
+* Added the aggregate function `gini`, ... [#112280](...) (Amirreza Akhondi). [#114643](...) (Groene AI, merged by Matheus Nerone).
 ```
+
+**The citation travels with its link.** The parentheses after a PR link
+belong to that PR. For a pull request of an AI agent (`groeneai`,
+`clickgapai`, ...) the generator also names the people who approved or
+merged it:
+
+```
+[#114643](https://github.com/ClickHouse/ClickHouse/pull/114643) ([Groene AI](https://github.com/groeneai), merged by [Matheus Nerone](https://github.com/Manerone)).
+```
+
+Copy the whole citation character by character when you move, rewrite or
+merge the entry, or append its link to another bullet. Don't shorten it to
+`([Groene AI](...))`, don't move `merged by` into the prose, and don't
+fold the citations of two PRs into one — `merged by` says who answers for
+*that* PR. The `NightlyChangelog` job rejects an edit that changes it.
+If an entry of an agent's PR has no `merged by` (written before the rule,
+or lost), `ci/tools/changelog.py --add-merged-by CHANGELOG.md` adds it;
+the nightly job runs that on its branch before every generation.
 
 When in doubt, leave them as separate bullets — over-merging makes
 attribution confusing.
@@ -837,7 +855,9 @@ to the user; none may survive into the finalized release section.
   Alexey's own PRs come through clean. Don't paraphrase for paraphrasing's
   sake.
 - The `[#NNN](https://github.com/ClickHouse/ClickHouse/pull/NNN)
-  ([Author](https://github.com/login)).` link format.
+  ([Author](https://github.com/login)).` link format, including the
+  `, merged by [Name](https://github.com/login)` that follows the author
+  of an AI agent's pull request (§7).
 
 ## How to use the surveyed past releases
 

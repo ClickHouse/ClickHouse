@@ -811,6 +811,12 @@
       "/clickstack/observability/integration-partners/telflo"
     ]
   ],
+  "/clickstack/managed-onboarding/generating-a-dashboard-with-ai-serverless": [
+    [
+      "ClickHouse Observability",
+      "/clickstack/managed-onboarding/generating-a-dashboard-with-ai-serverless"
+    ]
+  ],
   "/clickstack/managed-onboarding/instrument-application": [
     [
       "ClickHouse Observability",
@@ -875,6 +881,12 @@
     [
       "ClickHouse Observability",
       "/clickstack/managed-onboarding/tuning-clickstack-schema"
+    ]
+  ],
+  "/clickstack/managed-onboarding/using-the-mcp-server-serverless": [
+    [
+      "ClickHouse Observability",
+      "/clickstack/managed-onboarding/using-the-mcp-server-serverless"
     ]
   ],
   "/clickstack/managing/config": [
@@ -1201,6 +1213,18 @@
     [
       "ClickHouse Observability",
       "/clickstack/observability/features/anomaly-detection"
+    ]
+  ],
+  "/clickstack/observability/features/apps/overview": [
+    [
+      "ClickHouse Observability",
+      "/clickstack/observability/features/apps/overview"
+    ]
+  ],
+  "/clickstack/observability/features/apps/sdk": [
+    [
+      "ClickHouse Observability",
+      "/clickstack/observability/features/apps/sdk"
     ]
   ],
   "/clickstack/observability/features/dashboards/dashboard-templates": [
