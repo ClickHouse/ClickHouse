@@ -1,3 +1,4 @@
+#include <Core/Block.h>
 #include <Core/Defines.h>
 #include <Core/Settings.h>
 #include <Formats/FormatFactory.h>
@@ -8,9 +9,11 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/parseColumnsListForTableFunction.h>
+#include <Processors/Formats/AggregateFunctionStatesFromValuesInputFormat.h>
 #include <Processors/Formats/ISchemaReader.h>
 #include <Processors/Port.h>
 #include <Storages/IStorage.h>
+#include <Common/SipHash.h>
 #include <Common/assert_cast.h>
 #include <Common/logger_useful.h>
 #include <base/scope_guard.h>
@@ -703,6 +706,35 @@ SchemaCache::Keys getKeysForSchemaCache(
         std::back_inserter(cache_keys),
         [&](const auto & source) { return makeSchemaCacheKey(source, format, additional_format_info, schema_inference_mode); });
     return cache_keys;
+}
+
+std::optional<UInt128> getColumnNamesHashForNumRowsCache(
+    const String & format, const std::optional<FormatSettings> & format_settings, const Block & header, const ContextPtr & context)
+{
+    if (!FormatFactory::instance().checkIfFormatNumRowsDependOnColumnNames(format, context, format_settings))
+        return std::nullopt;
+
+    std::optional<FormatSettings> settings_from_context;
+    const FormatSettings & settings = format_settings ? *format_settings : settings_from_context.emplace(getFormatSettings(context));
+
+    SipHash hash;
+    hash.update(header.columns());
+    /// Whether and how the names in the data are matched with the columns.
+    hash.update(settings.with_names_use_header);
+    hash.update(static_cast<UInt8>(settings.input_format_column_matching_case_sensitivity));
+
+    /// The types are hashed as the format parses them (see `FormatFactory::getInput`).
+    const auto header_to_parse = AggregateFunctionStatesFromValuesInputFormat::getHeaderToParse(header, settings.aggregate_function_input_format);
+    for (const auto & column : header_to_parse ? *header_to_parse : header)
+    {
+        hash.update(column.name.size());
+        hash.update(column.name);
+        /// The canonical name spells out every parameter of the type, `IDataType::updateHash` does not (e.g. for `QBit`).
+        const auto type_name = column.type->getName();
+        hash.update(type_name.size());
+        hash.update(type_name);
+    }
+    return hash.get128();
 }
 
 bool canUseNumRowsFromSchemaCache(const std::optional<FormatSettings> & format_settings, const ContextPtr & context)
