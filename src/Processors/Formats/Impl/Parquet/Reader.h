@@ -693,8 +693,9 @@ struct Reader
 
     void init(const ReadOptions & options_, const Block & sample_block_, FormatFilterInfoPtr format_filter_info_);
 
-    /// `footer_read_size` overrides the initial footer read size; 0 reads 64 KiB of a local file or cached tail, else sizes it to the file.
-    static std::shared_ptr<const FileFooter> readFileFooter(Prefetcher & prefetcher, size_t footer_read_size);
+    /// `footer_read_size` overrides the initial footer read size; 0 reads 64 KiB of a local file or cached tail, else sizes it to the file,
+    /// up to `max_adaptive_read_size` if it is not 0.
+    static std::shared_ptr<const FileFooter> readFileFooter(Prefetcher & prefetcher, size_t footer_read_size, size_t max_adaptive_read_size = 0);
     /// Works around writer bugs in column chunk metadata.
     static void fixUpColumnChunk(parq::ColumnChunk & column, bool written_by_old_duckdb);
     /// `cached_column_chunks`, by Parquet column index (nullptr = absent), were parsed from `footer`.

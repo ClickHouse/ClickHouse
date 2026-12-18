@@ -389,7 +389,7 @@ void Reader::init(const ReadOptions & options_, const Block & sample_block_, For
 
 const parq::FileMetaData Reader::empty_file_metadata{};
 
-std::shared_ptr<const FileFooter> Reader::readFileFooter(Prefetcher & prefetcher, size_t footer_read_size)
+std::shared_ptr<const FileFooter> Reader::readFileFooter(Prefetcher & prefetcher, size_t footer_read_size, size_t max_adaptive_read_size)
 {
     ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::ParquetFooterReadMicroseconds);
 
@@ -405,7 +405,9 @@ std::shared_ptr<const FileFooter> Reader::readFileFooter(Prefetcher & prefetcher
     /// A second read of a local file or a locally cached tail is cheap; elsewhere one adaptive-size read usually covers the footer.
     if (footer_read_size == 0)
     {
-        const size_t adaptive_read_size = std::min(file_size, std::clamp<size_t>(file_size / 100, 128ul << 10, 2ul << 20));
+        size_t adaptive_read_size = std::min(file_size, std::clamp<size_t>(file_size / 100, 128ul << 10, 2ul << 20));
+        if (max_adaptive_read_size)
+            adaptive_read_size = std::min(adaptive_read_size, max_adaptive_read_size);
         const bool second_read_is_cheap = prefetcher.isLocalFile()
             || prefetcher.isRangeCachedLocally(file_size - adaptive_read_size, adaptive_read_size);
         footer_read_size = second_read_is_cheap ? 64ul << 10 : adaptive_read_size;

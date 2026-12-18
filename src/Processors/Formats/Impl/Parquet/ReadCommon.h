@@ -5,6 +5,8 @@
 #include <Common/threadPoolCallbackRunner.h>
 #include <Formats/FormatSettings.h>
 
+#include <atomic>
+
 namespace DB
 {
 struct FormatParserSharedResources;
@@ -92,6 +94,10 @@ struct SharedResourcesExt
 {
     size_t total_memory_low_watermark = 0;
     size_t total_memory_high_watermark = 0;
+
+    /// The longest footer read so far, with its 8-byte trailer. The row counts read ahead read a tail at most this long,
+    /// since the files of one table usually have similar footers.
+    std::atomic<size_t> max_footer_bytes{0};
 
     struct Limits
     {

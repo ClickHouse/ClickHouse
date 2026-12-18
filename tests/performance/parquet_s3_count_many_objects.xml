@@ -1,0 +1,26 @@
+<test requires_s3="1">
+    <!-- count() over 1000 small Parquet objects reads only the footer of each one, so it measures how many footer reads are in flight. -->
+    <!-- A compressed file has no random access, so its count reads the whole file and the source keeps one reader ahead. -->
+    <settings>
+        <use_cache_for_count_from_files>0</use_cache_for_count_from_files>
+        <use_parquet_metadata_cache>0</use_parquet_metadata_cache>
+    </settings>
+
+    <substitutions>
+        <substitution>
+            <name>threads</name>
+            <values>
+                <value>1</value>
+                <value>4</value>
+            </values>
+        </substitution>
+    </substitutions>
+
+    <fill_query>INSERT INTO FUNCTION s3(perf_s3, filename = 'parquet_s3_count_many_objects/{{_partition_id}}.parquet', format = Parquet) PARTITION BY x % 1000 SELECT number AS x, toString(number) AS s FROM numbers(1000000) SETTINGS s3_truncate_on_insert = 1, max_insert_threads = 1</fill_query>
+    <fill_query>SELECT throwIf(count() != 1000 OR sum(num_rows) != 1000000) FROM s3(perf_s3, filename = 'parquet_s3_count_many_objects/*.parquet', format = ParquetMetadata)</fill_query>
+    <fill_query>INSERT INTO FUNCTION s3(perf_s3, filename = 'parquet_s3_count_many_objects_zst/{{_partition_id}}.parquet.zst', format = Parquet) PARTITION BY x % 8 SELECT number AS x, toString(number) AS s FROM numbers(16000000) SETTINGS s3_truncate_on_insert = 1, max_insert_threads = 1</fill_query>
+    <fill_query>SELECT throwIf(count() != 8 OR sum(num_rows) != 16000000) FROM s3(perf_s3, filename = 'parquet_s3_count_many_objects_zst/*.parquet.zst', format = ParquetMetadata)</fill_query>
+
+    <query>SELECT count() FROM s3(perf_s3, filename = 'parquet_s3_count_many_objects/*.parquet', format = Parquet) SETTINGS max_threads = {threads}</query>
+    <query>SELECT count() FROM s3(perf_s3, filename = 'parquet_s3_count_many_objects_zst/*.parquet.zst', format = Parquet) SETTINGS max_threads = 4</query>
+</test>
