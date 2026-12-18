@@ -1,6 +1,9 @@
 -- An unrequested 'geometry' member is validated for well-formedness but not materialized, so the
 -- throw/NULL representation policy for an unsupported geometry type applies only when the geometry
--- column is actually selected.
+-- column is actually selected. A geometry type is unsupported when the type of the column cannot hold it:
+-- here it is a GeometryCollection and a Variant without the GeometryCollection alternative.
+
+SET allow_suspicious_variant_types = 1;
 
 -- Selecting only 'id' over a feature with a valid GeometryCollection succeeds under the default
 -- 'throw' handling, because no geometry value is written.
@@ -13,4 +16,4 @@ FROM format('GeoJSON', 'id String', '{"type":"FeatureCollection","features":[{"t
 
 -- Selecting the geometry column still throws for an unsupported type under the default handling.
 SELECT geometry
-FROM format('GeoJSON', '{"type":"FeatureCollection","features":[{"type":"Feature","geometry":{"type":"GeometryCollection","geometries":[{"type":"Point","coordinates":[1,1]}]},"properties":{}}]}'); -- { serverError INCORRECT_DATA }
+FROM format('GeoJSON', 'geometry Variant(LineString, MultiLineString, MultiPoint, MultiPolygon, Point, Polygon, Ring)', '{"type":"FeatureCollection","features":[{"type":"Feature","geometry":{"type":"GeometryCollection","geometries":[{"type":"Point","coordinates":[1,1]}]},"properties":{}}]}'); -- { serverError INCORRECT_DATA }

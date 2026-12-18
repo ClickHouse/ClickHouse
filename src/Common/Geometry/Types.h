@@ -5,6 +5,7 @@
 
 #include <span>
 #include <type_traits>
+#include <variant>
 
 /** Geometry types and algorithms for the geometry functions, polygon dictionaries and geo formats.
   *
@@ -96,6 +97,21 @@ struct MultiPolygon : Vector<Polygon>
 {
     using Vector<Polygon>::Vector;
 };
+
+/// A member of a geometry collection: every geometry but a ring and another collection.
+/// The index of an alternative is the discriminator of the member in the element type of the `GeometryCollection` data type.
+using GeometryCollectionMember = std::variant<LineString, MultiLineString, MultiPoint, MultiPolygon, Point, Polygon>;
+
+/// A heterogeneous collection of geometries, in the order of the input.
+/// Collections do not nest: the readers put the members of a nested collection in its place.
+struct GeometryCollection : Vector<GeometryCollectionMember>
+{
+    using Vector<GeometryCollectionMember>::Vector;
+};
+
+/// How deep geometry collections can be nested in the input (WKB, WKT, GeoJSON), the outermost collection included.
+/// The input can be untrusted, and the nesting is bounded by nothing else.
+inline constexpr size_t MAX_GEOMETRY_COLLECTION_NESTING_DEPTH = 128;
 
 /// Polygons in three arrays, the same way as the columns of the `MultiPolygon` data type store them:
 /// the points of all rings, the cumulative numbers of points at the end of every ring,
