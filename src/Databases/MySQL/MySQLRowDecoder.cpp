@@ -576,7 +576,10 @@ void ValueConverter::insertTemporalFromText(IColumn & column, std::string_view t
             }
             else
             {
-                /// The "zero" value of `TIMESTAMP` is the zero number of seconds.
+                /// The "zero" value of `TIMESTAMP` is the zero number of seconds: this is how MySQL itself keeps it
+                /// (the binary log has it as `0`, and `UNIX_TIMESTAMP` returns `0` for it). It is not ambiguous,
+                /// because the range of `TIMESTAMP` begins at `1970-01-01 00:00:01` UTC: no other value of MySQL
+                /// is the second `0`. ClickHouse shows it as `1970-01-01 00:00:00`, its own zero value of `DateTime`.
                 const Int64 seconds = value.year == 0
                     ? 0
                     : getDayNumber(value) * seconds_in_day + value.hour * 3600 + value.minute * 60 + value.second;
@@ -925,6 +928,7 @@ void ValueConverter::insertFromBinary(IColumn & column, PayloadReader & in, Colu
         }
         case Kind::Timestamp:
         {
+            /// The "zero" value is written as the second `0`, the same as a query reads it (`insertTemporalFromText`).
             if (binlog_type == ColumnType::Timestamp2)
             {
                 const Int64 seconds = static_cast<Int64>(in.readUIntBigEndian(4));
