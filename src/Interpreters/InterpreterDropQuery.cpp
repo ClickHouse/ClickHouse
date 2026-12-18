@@ -553,6 +553,7 @@ BlockIO InterpreterDropQuery::executeToDetachedTable(const ContextPtr & context_
     bool check_ref_deps = getContext()->getSettingsRef()[Setting::check_referential_table_dependencies];
     bool check_loading_deps = !check_ref_deps && getContext()->getSettingsRef()[Setting::check_table_dependencies];
     DatabaseCatalog::instance().checkTableCanBeRemovedOrRenamed(detached_table_id, check_ref_deps, check_loading_deps, false);
+    StorageMaterializedView::checkTableIsNotIncrementalRefreshSource(detached_table_id, context_, /*is_drop_database*/ false);
 
     if (should_replicate_query)
     {
