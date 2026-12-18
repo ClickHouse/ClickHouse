@@ -535,10 +535,13 @@ FieldNamesById collectCurrentFieldNames(const Poco::JSON::Array::Ptr & schema_fi
         }
         else if (kind == "list")
         {
+            result[type_obj->getValue<Int64>(Iceberg::f_element_id)].push_back("element");
             collect_type(type_obj->get(Iceberg::f_element));
         }
         else if (kind == "map")
         {
+            result[type_obj->getValue<Int64>(Iceberg::f_key_id)].push_back("key");
+            result[type_obj->getValue<Int64>(Iceberg::f_value_id)].push_back("value");
             collect_type(type_obj->get(Iceberg::f_key));
             collect_type(type_obj->get(Iceberg::f_value));
         }
@@ -1007,6 +1010,21 @@ void checkPrimitiveIsNotGroup(const ParquetSchemaNode & node, const String & pat
             path, registration_path, primitive_type);
 }
 
+/// The element, key or value of a list or a map is found by position, but a reader finds it by its field id, or by the
+/// name mapping if it has none: so without an id it must be bound by the mapping, or readers fail or read NULL.
+void checkCollectionChildIsMapped(const ParquetSchemaNode & child, Int64 field_id, const String & path, const NestedTypeCheckContext & check)
+{
+    if (child.field_id)
+        return;
+    const auto names_it = check.field_names.find(field_id);
+    if (check.file_has_field_ids || names_it == check.field_names.end()
+        || std::find(names_it->second.begin(), names_it->second.end(), child.name) == names_it->second.end())
+        throw Exception(ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
+            "add_files: '{}' of file {} has no field id that matches the table field id {}, and the `{}` property of the table "
+            "does not map its name '{}' to it, so readers cannot find it",
+            path, check.registration_path, field_id, name_mapping_property, child.name);
+}
+
 /// Check that the parquet node has the shape and the leaf types of the Iceberg type, including the descendants of lists
 /// and maps, which the checks by column path do not see: their parquet paths have the extra repeated level. The
 /// statistics of such descendants are not used, but a reader would misread or fail on a wrong type.
@@ -1115,12 +1133,15 @@ void checkNestedParquetType(
 
     if (is_list)
     {
+        checkCollectionChildIsMapped(repeated.children[0], type_obj->getValue<Int64>(Iceberg::f_element_id), path + ".element", check);
         checkNestedParquetType(
             type_obj->get(Iceberg::f_element), type_obj->getValue<Int64>(Iceberg::f_element_id),
             type_obj->has(Iceberg::f_element_required) && type_obj->getValue<bool>(Iceberg::f_element_required),
             repeated.children[0], path + ".element", /* inside_collection */ true, check);
         return;
     }
+    checkCollectionChildIsMapped(repeated.children[0], type_obj->getValue<Int64>(Iceberg::f_key_id), path + ".key", check);
+    checkCollectionChildIsMapped(repeated.children[1], type_obj->getValue<Int64>(Iceberg::f_value_id), path + ".value", check);
     checkNestedParquetType(
         type_obj->get(Iceberg::f_key), type_obj->getValue<Int64>(Iceberg::f_key_id), /* required */ true,
         repeated.children[0], path + ".key", /* inside_collection */ true, check);
