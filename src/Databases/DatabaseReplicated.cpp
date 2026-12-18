@@ -1,7 +1,6 @@
 #include <Core/UUID.h>
 #include <Access/Common/AccessRightsElement.h>
 #include <Common/CurrentThread.h>
-#include <Common/ZooKeeper/ZooKeeperPathUtils.h>
 #include <Common/quoteString.h>
 #include <DataTypes/DataTypeString.h>
 
