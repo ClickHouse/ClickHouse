@@ -34,9 +34,27 @@ void HiddenSecretsCollector::addString(const String & value)
 void HiddenSecretsCollector::add(const Field & hidden)
 {
     if (hidden.getType() == Field::Types::String)
+    {
         addString(hidden.safeGet<String>());
-    else
-        addValue(applyVisitor(FieldVisitorToString(), hidden));
+        return;
+    }
+    addValue(applyVisitor(FieldVisitorToString(), hidden));
+    /// A message can show any member of a composite literal, like `['key']`, on its own.
+    if (hidden.getType() == Field::Types::Array)
+    {
+        for (const auto & member : hidden.safeGet<Array>())
+            add(member);
+    }
+    else if (hidden.getType() == Field::Types::Tuple)
+    {
+        for (const auto & member : hidden.safeGet<Tuple>())
+            add(member);
+    }
+    else if (hidden.getType() == Field::Types::Map)
+    {
+        for (const auto & member : hidden.safeGet<Map>())
+            add(member);
+    }
 }
 
 void HiddenSecretsCollector::add(const IAST & hidden)
@@ -61,11 +79,19 @@ void HiddenSecretsCollector::add(const IAST & hidden)
     {
         const IAST * node = nodes.back();
         nodes.pop_back();
-        if (const auto * literal = node->as<ASTLiteral>(); literal && literal->value.getType() == Field::Types::String)
-            addString(literal->value.safeGet<String>());
+        if (const auto * literal = node->as<ASTLiteral>())
+            add(literal->value);
         for (const auto & child : node->children)
             nodes.push_back(child.get());
     }
+}
+
+Strings HiddenSecretsCollector::extractValues() &&
+{
+    /// A statement can repeat a value many times, like one password per authentication method.
+    std::ranges::sort(values);
+    values.erase(std::unique(values.begin(), values.end()), values.end());
+    return std::move(values);
 }
 
 void HiddenSecretsCollector::add(std::string_view original, std::string_view masked)

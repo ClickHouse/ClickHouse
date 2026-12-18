@@ -9,6 +9,9 @@
 SELECT encrypt('aes-128-ecb', '[HIDDEN]', 'K06302_MARKER_01'), throwIf(1, 'echo K06302_MARKER_01'); -- { serverError FUNCTION_THROW_IF_VALUE_IS_NON_ZERO }
 -- A hidden value with a tab, which the message shows as it is.
 SELECT encrypt('aes-128-ecb', 'K06302\tTAB_02', '0123456789abcdef'), throwIf(1, concat('echo ', 'K06302\tTAB_02')); -- { serverError FUNCTION_THROW_IF_VALUE_IS_NON_ZERO }
+-- A hidden value inside an array and a tuple literal.
+SELECT encrypt('aes-128-ecb', arrayStringConcat(['K06302_ARRAY_03']), '0123456789abcdef'), throwIf(1, concat('echo ', 'K06302_ARRAY_03')); -- { serverError FUNCTION_THROW_IF_VALUE_IS_NON_ZERO }
+SELECT encrypt('aes-128-ecb', tupleElement(('K06302_TUPLE_04', 'other'), 1), '0123456789abcdef'), throwIf(1, concat('echo ', 'K06302_TUPLE_04')); -- { serverError FUNCTION_THROW_IF_VALUE_IS_NON_ZERO }
 
 SYSTEM FLUSH LOGS query_log;
 

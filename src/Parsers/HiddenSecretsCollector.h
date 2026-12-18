@@ -22,7 +22,7 @@ public:
     /// A text of the query that is shown as `masked`, where parts of it are `[HIDDEN]`.
     void add(std::string_view original, std::string_view masked);
 
-    Strings extractValues() && { return std::move(values); }
+    Strings extractValues() &&;
 
 private:
     void addValue(std::string_view value);
