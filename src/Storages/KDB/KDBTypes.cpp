@@ -594,13 +594,72 @@ int compareValues(UInt8 type, const char * left, const char * right)
     }
 }
 
-bool areValuesSorted(UInt8 type, const char * data, size_t count)
+bool areValuesSorted(UInt8 type, const char * data, size_t count, bool strictly)
 {
     size_t size = valueSize(type);
     for (size_t i = 1; i < count; ++i)
-        if (compareValues(type, data + (i - 1) * size, data + i * size) > 0)
+    {
+        int order = compareValues(type, data + (i - 1) * size, data + i * size);
+        if (order > 0 || (strictly && order == 0))
             return false;
+    }
     return true;
+}
+
+namespace
+{
+
+template <typename Raw, typename Column, typename DataType>
+ColumnWithTypeAndName makeNumbers(const char * data, size_t count)
+{
+    auto column = Column::create(count);
+    auto & numbers = column->getData();
+    for (size_t i = 0; i < count; ++i)
+        numbers[i] = unalignedLoadLittleEndian<Raw>(data + i * sizeof(Raw));
+    return {std::move(column), make_intrusive<DataType>(), String()};
+}
+
+template <typename Bits, typename Raw, typename Column, typename DataType>
+ColumnWithTypeAndName makeFloats(const char * data, size_t count)
+{
+    auto column = Column::create(count);
+    auto & numbers = column->getData();
+    for (size_t i = 0; i < count; ++i)
+        numbers[i] = std::bit_cast<Raw>(unalignedLoadLittleEndian<Bits>(data + i * sizeof(Bits)));
+    return {std::move(column), make_intrusive<DataType>(), String()};
+}
+
+}
+
+ColumnWithTypeAndName getValuesAsNumbers(UInt8 type, const char * data, size_t count)
+{
+    /// The same types as in `compareValues`.
+    switch (type)
+    {
+        case TypeCode::Boolean:
+        case TypeCode::Byte:
+            return makeNumbers<UInt8, ColumnUInt8, DataTypeUInt8>(data, count);
+        case TypeCode::Short:
+            return makeNumbers<Int16, ColumnInt16, DataTypeInt16>(data, count);
+        case TypeCode::Int:
+        case TypeCode::Month:
+        case TypeCode::Date:
+        case TypeCode::Minute:
+        case TypeCode::Second:
+        case TypeCode::Time:
+            return makeNumbers<Int32, ColumnInt32, DataTypeInt32>(data, count);
+        case TypeCode::Long:
+        case TypeCode::Timestamp:
+        case TypeCode::Timespan:
+            return makeNumbers<Int64, ColumnInt64, DataTypeInt64>(data, count);
+        case TypeCode::Real:
+            return makeFloats<UInt32, Float32, ColumnFloat32, DataTypeFloat32>(data, count);
+        case TypeCode::Float:
+        case TypeCode::DateTime:
+            return makeFloats<UInt64, Float64, ColumnFloat64, DataTypeFloat64>(data, count);
+        default:
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "The order of the values of the kdb+ type {} is not known", typeName(type));
+    }
 }
 
 void serializeValues(UInt8 type, const IColumn & column, const UInt8 * null_map, size_t offset, size_t count, PODArray<char> & out)

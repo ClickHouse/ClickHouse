@@ -314,13 +314,15 @@ $CLICKHOUSE_CLIENT --enable_kdb 1 --max_threads 1 -q "
     SELECT count(), min(id), max(id) FROM kdb('$DIR/db', 'old') WHERE sym = 'AAA';
 "
 
-echo "--- An INSERT keeps s# on the columns whose new values are after the last one"
+echo "--- An INSERT keeps s# on the columns whose new values are greater than the last one and than the ones before them"
 attribute_of sorted/sym 4083
 attribute_of sorted/k 3
 attribute_of sorted/f 3
 attribute_of sorted/d 3
 $CLICKHOUSE_CLIENT --enable_kdb 1 --max_threads 1 -q "
-    INSERT INTO FUNCTION kdb('$DIR/db', 'sorted') VALUES ('ZZZ', 1000000, 1e9, '2030-01-01', -1), ('ZZZ', 1000000, 2e9, '2030-01-01', -2);
+    -- The table function does not know a key. Rows with equal values of a column could be out of the order of a key of several
+    -- columns, which the attribute certifies to a table with such a key: see the test 06214_kdb_key_order_kept_by_every_insert.
+    INSERT INTO FUNCTION kdb('$DIR/db', 'sorted') VALUES ('ZZZA', 1000000, 1e9, '2030-01-01', -1), ('ZZZB', 1000001, 2e9, '2030-01-02', -2);
     SELECT count(), min(id), max(id) FROM kdb('$DIR/db', 'sorted') WHERE k >= 176997 SETTINGS max_rows_to_read = 8192;
     -- The first rows are read as well: the nulls of the column are there, and they are NaN for the query.
     SELECT count(), min(id), max(id) FROM kdb('$DIR/db', 'sorted') WHERE f > 1e8 SETTINGS max_rows_to_read = 16384;
