@@ -3424,11 +3424,15 @@ static BlockIO executeQueryImpl(
                         QueryProcessingStage::toString(stage));
 
                 const auto * insert_query = out_ast->as<ASTInsertQuery>();
+                if (flags.reject_insert_returning && insert_query && insert_query->returning)
+                    throw Exception(ErrorCodes::NOT_IMPLEMENTED, "INSERT ... RETURNING is not supported with the formatted data encoding");
+
                 ASTPtr input_function;
                 if (insert_query)
                     insert_query->tryFindInputFunction(input_function);
-                if ((istr && !istr->eof())
-                    || (insert_query && !insert_query->hasInlinedData() && (!insert_query->select || input_function)))
+                const bool data_may_stream = insert_query && (!insert_query->select || input_function)
+                    && (!insert_query->hasInlinedData() || flags.data_may_follow_query_text);
+                if ((istr && !istr->eof()) || data_may_stream)
                     throw Exception(ErrorCodes::BAD_ARGUMENTS,
                         "A query whose data streams over the connection cannot be run in the background");
 
@@ -3497,7 +3501,11 @@ static BlockIO executeQueryImpl(
             }
 
             if (auto * insert_query = out_ast->as<ASTInsertQuery>())
+            {
+                if (flags.reject_insert_returning && insert_query->returning)
+                    throw Exception(ErrorCodes::NOT_IMPLEMENTED, "INSERT ... RETURNING is not supported with the formatted data encoding");
                 insert_query->tail = std::move(istr);
+            }
 
             if (const auto * query_with_table_output = dynamic_cast<const ASTQueryWithTableAndOutput *>(out_ast.get()))
             {
@@ -3599,10 +3607,20 @@ static BlockIO executeQueryImpl(
                     auto & input_storage = dynamic_cast<StorageInput &>(*storage);
                     auto input_metadata_snapshot = input_storage.getInMemoryMetadataPtr(context, false);
 
-                    auto pipe = getSourceFromASTInsertQuery(
-                        out_ast, true, input_metadata_snapshot->getSampleBlock(), context, input_function);
-
-                    input_storage.setPipe(std::move(pipe));
+                    /// The input format is created when the pipeline is built, after `InterpreterInsertQuery` checked the
+                    /// target table and the access rights: creating a format can read the data (e.g. to decide whether
+                    /// parallel parsing is possible), and the client must not be asked for the data of a rejected query.
+                    /// The copy of the query owns the buffer with the data, so it does not depend on `insert_query->tail`.
+                    auto input_ast = out_ast->clone();
+                    input_ast->as<ASTInsertQuery &>().tail = std::move(insert_query->tail);
+                    input_storage.setPipeFactory(
+                        [input_ast, input_function, header = input_metadata_snapshot->getSampleBlock(), weak_context = ContextWeakPtr(context)]
+                        {
+                            auto query_context = weak_context.lock();
+                            if (!query_context)
+                                throw Exception(ErrorCodes::LOGICAL_ERROR, "The context of the query is destroyed before its input is read");
+                            return getSourceFromASTInsertQuery(input_ast, true, header, query_context, input_function);
+                        });
                 }
             }
 
@@ -4265,6 +4283,17 @@ static String resolveOutputFormatName(const ContextPtr & context, const ASTQuery
     return context->getDefaultFormat();
 }
 
+String getOutputFormatNameOfQueryResult(const ContextPtr & context, const ASTPtr & ast)
+{
+    String format_name = resolveOutputFormatName(context, dynamic_cast<const ASTQueryWithOutput *>(ast.get()));
+
+    const bool ignore_null_for_explain = context->getSettingsRef()[Setting::ignore_format_null_for_explain];
+    if (boost::iequals(format_name, "Null") && ast->as<ASTExplainQuery>() && ignore_null_for_explain)
+        return context->getDefaultFormat();
+
+    return format_name;
+}
+
 static bool isReadOnlyQuery(const ASTPtr & ast)
 {
     auto kind = ast->getQueryKind();
@@ -4671,7 +4700,8 @@ std::pair<ASTPtr, BlockIO> executeQuery(
     ContextMutablePtr context,
     QueryFlags flags,
     QueryProcessingStage::Enum stage,
-    QueryResultDetails * result_details)
+    QueryResultDetails * result_details,
+    ReadBufferUniquePtr input_data)
 {
     if (isCrashed())
         throw Exception(ErrorCodes::ABORTED, "The server is shutting down due to a fatal error");
@@ -4684,11 +4714,10 @@ std::pair<ASTPtr, BlockIO> executeQuery(
     ASTPtr ast;
     BlockIO res;
     auto implicit_tcl_executor = std::make_shared<ImplicitTransactionControlExecutor>();
-    ReadBufferUniquePtr no_input_buffer;
     QueryResultDetails local_result_details;
     if (!result_details)
         result_details = &local_result_details;
-    res = executeQueryImpl(query.data(), query.data() + query.size(), context, flags, stage, no_input_buffer, ast, implicit_tcl_executor, {}, *result_details);
+    res = executeQueryImpl(query.data(), query.data() + query.size(), context, flags, stage, input_data, ast, implicit_tcl_executor, {}, *result_details);
     if (const auto * ast_query_with_output = dynamic_cast<const ASTQueryWithOutput *>(ast.get()))
     {
         String format_name = resolveOutputFormatName(context, ast_query_with_output);
@@ -5420,11 +5449,7 @@ void executeQuery(
         else if (pipeline.pulling())
         {
             const ASTQueryWithOutput * ast_query_with_output = dynamic_cast<const ASTQueryWithOutput *>(ast.get());
-            format_name = resolveOutputFormatName(context, ast_query_with_output);
-
-            const bool ignore_null_for_explain = context->getSettingsRef()[Setting::ignore_format_null_for_explain];
-            if (boost::iequals(format_name, "Null") && ast->as<ASTExplainQuery>() && ignore_null_for_explain)
-                format_name = context->getDefaultFormat();
+            format_name = getOutputFormatNameOfQueryResult(context, ast);
 
             WriteBuffer * out_buf = &ostr;
             if (ast_query_with_output && ast_query_with_output->out_file)

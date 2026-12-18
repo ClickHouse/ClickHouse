@@ -133,6 +133,8 @@ struct FormatSettings : FormatSettingsEnums
     bool check_integer_text_overflow = false;
     bool trim_fixed_string = false;
     bool defaults_for_omitted_fields = true;
+    /// With `clickhouse-client --server-side-formatting` the server encodes the result for the terminal of the client, so
+    /// the client resolves the settings whose `auto` value depends on this in `ClientBase::resolveTerminalDependentOutputSettings`.
     bool is_writing_to_terminal = false;
     bool try_infer_variant = false;
 
@@ -627,6 +629,10 @@ struct FormatSettings : FormatSettingsEnums
         /// In characters and lines, for the text.
         UInt64 text_width = 0;
         UInt64 text_height = 0;
+        /// The height of a text chart whose `text_height` is automatic (0), if it is not derived from the terminal the format
+        /// writes into. Set by the server for the terminal of the client with `Protocol::DataEncoding::Formatted`. The height
+        /// stays automatic for the layout: unlike an explicit `text_height`, the bars and stripes keep their natural thickness.
+        UInt64 auto_text_height = 0;
         /// In pixels, for the image.
         UInt64 image_width = 0;
         UInt64 image_height = 0;

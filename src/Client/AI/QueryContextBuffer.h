@@ -44,6 +44,10 @@ public:
     /// Sample a result block of the current query. Blocks with zero rows contribute the header only.
     void addBlock(const Block & block);
 
+    /// Count the rows of a result of the current query whose blocks did not pass through the client
+    /// (the server encoded it, see `--server-side-formatting`). They are not sampled.
+    void addRowsWithoutSample(size_t rows);
+
     /// Attach an error message to the open entry. When there is no open entry (e.g. the query
     /// failed to parse and was never started), a standalone finished entry is created from
     /// `fallback_query`, marked with `from_ai` (whether the failed query was initiated by the
