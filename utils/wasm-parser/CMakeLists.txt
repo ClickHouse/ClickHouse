@@ -221,7 +221,6 @@ target_include_directories (parser SYSTEM PRIVATE
     "${CH}/contrib/pdqsort"
     "${CH}/contrib/ipnsort"
     "${CH}/contrib/driftsort"
-    "${CH}/contrib/wyhash"
     "${CH}/contrib/xxHash"
     "${CH}/contrib/double-conversion"
     "${CH}/contrib/fast_float/include"

@@ -801,7 +801,7 @@ void IcebergWriteSession::commitWriters(
         {
             readLatestMetadata();
 
-            /// A concurrent refresh committed the same cursor, and this one has nothing else to commit.
+            /// A concurrent commit has already committed the cursor, and this session has nothing else to commit.
             if (writers.empty() && !hasNewRefreshCursor(metadata, context))
                 return;
         }
@@ -846,7 +846,7 @@ void IcebergWriteSession::commitWriters(
 
                 readLatestMetadata();
 
-                /// A concurrent refresh committed the same cursor, and this one has nothing else to commit.
+                /// A concurrent commit has already committed the cursor, and this session has nothing else to commit.
                 if (writers_to_commit.empty() && !hasNewRefreshCursor(metadata, context))
                     return;
             }
@@ -1237,7 +1237,7 @@ bool IcebergWriteSession::initializeMetadata(const VectorWithMemoryTracking<Iceb
                 writers_per_partition[partition_writer->partition_key].push_back(&partition_writer->writer);
 
             /// Either one manifest for every partition the insert touched, or one manifest per partition.
-            /// A snapshot of an incremental refresh that appends nothing has no data files and no manifests, see `hasNewRefreshCursor`.
+            /// A snapshot of an incremental refresh that appends nothing has no data files, see `hasNewRefreshCursor`.
             if (context->getSettingsRef()[Setting::iceberg_insert_single_manifest_for_all_partitions] && !writers_to_commit.empty())
             {
                 auto manifest = createManifest();
