@@ -114,8 +114,8 @@ struct CanonicalDateTime
     /// The caller has checked that at least ten bytes are available for `YYYY-MM-DD`.
     bool readDate(const char * s)
     {
-        UInt8 century;
-        UInt8 short_year;
+        UInt8 century = 0;
+        UInt8 short_year = 0;
         if (s[4] != '-' || s[7] != '-' || !readDigitPair(s, century) || !readDigitPair(s + 2, short_year)
             || !readDigitPair(s + 5, month) || !readDigitPair(s + 8, day))
             return false;
@@ -181,8 +181,8 @@ ALWAYS_INLINE bool tryFinishCanonicalDateTime(
     }
     else if (length < available && (s[length] == '+' || s[length] == '-'))
     {
-        UInt8 hours;
-        UInt8 minutes;
+        UInt8 hours = 0;
+        UInt8 minutes = 0;
         if (available - length < 6 || s[length + 3] != ':'
             || !readDigitPair(s + length + 1, hours) || !readDigitPair(s + length + 4, minutes))
             return false;
