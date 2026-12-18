@@ -91,6 +91,22 @@ public:
         ContextPtr context,
         bool async_insert) override;
 
+    StorageWriteSessionPtr beginWrite(
+        const ASTPtr & query,
+        const StorageMetadataPtr & metadata_snapshot,
+        ContextPtr context,
+        bool async_insert) override;
+
+    /// nullptr if the sinks from `createSink` finish their part of the insert themselves.
+    static StorageWriteSessionPtr createWriteSession(
+        const StorageObjectStorageConfigurationPtr & configuration,
+        const ObjectStoragePtr & object_storage,
+        const StorageID & storage_id,
+        const std::optional<FormatSettings> & format_settings,
+        const std::shared_ptr<DataLake::ICatalog> & catalog,
+        const StorageMetadataPtr & metadata_snapshot,
+        const ContextPtr & local_context);
+
     static SinkToStoragePtr createSink(
         const StorageObjectStorageConfigurationPtr & configuration,
         const ObjectStoragePtr & object_storage,
@@ -98,7 +114,8 @@ public:
         const std::optional<FormatSettings> & format_settings,
         const std::shared_ptr<DataLake::ICatalog> & catalog,
         const StorageMetadataPtr & metadata_snapshot,
-        const ContextPtr & context);
+        const ContextPtr & context,
+        const PartitionedWriteAccessCheck & write_access_check);
 
     void truncate(
         const ASTPtr & query,
@@ -122,6 +139,7 @@ public:
     /// Unlike `.null`/`.size0`, a tuple element is a real leaf in the file, so the format can serve
     /// `t.x` on its own and prune on it.
     bool supportsOptimizationToTupleElementSubcolumns() const override { return true; }
+    bool supportsOptimizationToMapKeysAndValuesSubcolumns() const override { return true; }
 
     bool supportsColumnsWithDynamicStructure() const override { return true; }
 
@@ -186,6 +204,9 @@ public:
         const std::shared_ptr<DataLake::ICatalog> & catalog,
         const StorageID & storage_id);
 
+    /// `OPTIMIZE` of an object storage table compacts the whole table and removes no rows, so the modifiers that ask otherwise are refused.
+    static void checkOptimizeModifiers(const ASTPtr & partition, bool deduplicate, bool cleanup, const String & engine_name);
+
     /// True when the target commits the refresh cursor atomically with the data (Iceberg on a CAS catalog),
     /// so the refresh reads/persists the cursor here instead of in the Keeper znode.
     bool isTransactionalRefreshTarget();
@@ -194,6 +215,8 @@ public:
     std::optional<UInt64> totalRows(ContextPtr query_context) const override;
     std::optional<UInt64> totalRowsInSnapshot(const StorageSnapshotPtr & storage_snapshot, ContextPtr query_context) const override;
     std::optional<UInt64> totalBytes(ContextPtr query_context) const override;
+    std::optional<MinMaxCountStatistics>
+    getMinMaxCountStatistics(const MinMaxCountColumns & columns, const StorageSnapshotPtr & storage_snapshot, ContextPtr query_context) const override;
 
     bool optimize(
         const ASTPtr & /*query*/,
@@ -206,6 +229,8 @@ public:
         ContextPtr context) override;
 
     bool supportsDelete() const override;
+
+    bool supportsTruncate() const override;
 
     bool supportsParallelInsert() const override;
 
@@ -291,6 +316,13 @@ protected:
     bool supports_tuple_elements = false;
     bool is_table_function = false;
     bool has_cluster_variant = false;
+
+    /// `PARTITION BY` and `ORDER BY` of a data lake table as in its stored definition. The partitioning and the sorting
+    /// of a data lake are in its own metadata, which refers to the columns by id, so they are not in the in-memory
+    /// metadata of the table, but the stored definition names the columns and has to follow their renames.
+    /// Accessed under the alter lock.
+    ASTPtr data_lake_partition_by;
+    ASTPtr data_lake_order_by;
 
     struct HivePartitioningColumns
     {
