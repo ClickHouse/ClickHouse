@@ -927,14 +927,15 @@ statistics for all columns.
 See also [exclude_materialize_statistics_on_merge](#exclude_materialize_statistics_on_merge) for more fine-grained control.
 )", 0, \
         {"26.1", true, true, "New setting"}) \
-    DECLARE(ColumnNameList, exclude_materialize_statistics_on_merge, "", R"(
+    DECLARE(String, exclude_materialize_statistics_on_merge, "", R"(
 Excludes the listed columns from having their statistics built and stored during merges.
 
 The setting applies to explicitly declared statistics (`STATISTICS` clause) and implicitly created statistics (via setting
 [auto_statistics_types](#auto_statistics_types)).
 
 The value is a comma-separated list of column names. Spaces around the commas are optional: `'a,b'` and `'a, b'` are the same list.
-Write a column name that contains special characters, such as a comma or a space, in backquotes or as a string literal.
+Write a column name containing a dot, comma, space, or other special character in backquotes or as a string literal.
+Unknown column names are ignored. The list is parsed only when the merge builds statistics.
 
 Example:
 

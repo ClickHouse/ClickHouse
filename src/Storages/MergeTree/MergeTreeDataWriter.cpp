@@ -44,7 +44,6 @@
 #include <Common/quoteString.h>
 
 #include <Interpreters/parseIdentifiersOrStringLiteralsWithSettings.h>
-#include <Parsers/parseIdentifierOrStringLiteral.h>
 #include <Parsers/ASTSetQuery.h>
 #include <Processors/TTL/ITTLAlgorithm.h>
 #include <Processors/Merges/Algorithms/ReplacingSortedAlgorithm.h>
@@ -88,7 +87,7 @@ namespace Setting
     extern const SettingsBool materialize_skip_indexes_on_insert;
     extern const SettingsString exclude_materialize_skip_indexes_on_insert;
     extern const SettingsBool materialize_statistics_on_insert;
-    extern const SettingsColumnNameList exclude_materialize_statistics_on_insert;
+    extern const SettingsString exclude_materialize_statistics_on_insert;
     extern const SettingsUInt64 materialize_statistics_on_insert_max_table_size;
     extern const SettingsBool optimize_on_insert;
     extern const SettingsBool throw_on_max_partitions_per_insert_block;
@@ -998,9 +997,13 @@ MergeTreeTemporaryPartPtr MergeTreeDataWriter::writeTempPartImpl(
         if (max_table_size == 0 || data.getTotalActiveSizeInBytes() + block.bytes() <= max_table_size)
         {
             ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::MergeTreeDataWriterStatisticsCalculationMicroseconds);
+            NameSet exclude_column_names;
+            const auto & exclude_columns_string = global_settings[Setting::exclude_materialize_statistics_on_insert].value;
+            if (!exclude_columns_string.empty())
+                exclude_column_names = parseIdentifiersOrStringLiteralsToSet(exclude_columns_string, global_settings);
+
             const auto & all_columns = metadata_snapshot->getColumns();
-            statistics = ColumnsStatistics(
-                all_columns, parseColumnNameList(global_settings[Setting::exclude_materialize_statistics_on_insert].value));
+            statistics = ColumnsStatistics(all_columns, exclude_column_names);
             /// A non-physical column is never present in a written block, so `build` below would
             /// reject it. Every other absence stays an error.
             std::erase_if(statistics, [&](const auto & entry) { return !all_columns.hasPhysical(entry.first); });

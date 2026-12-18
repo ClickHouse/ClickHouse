@@ -1,4 +1,3 @@
-The table setting is unchanged after the rejected ALTERs	1
 After INSERT with materialize_statistics_on_insert=0, no part has statistics yet
 a	0
 b	0

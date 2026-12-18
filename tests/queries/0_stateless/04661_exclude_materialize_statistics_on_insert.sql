@@ -1,6 +1,7 @@
 -- Analogous to 02346_exclude_materialize_skip_indexes_on_insert, but for column statistics.
 SET allow_statistics = 1;
 SET materialize_statistics_on_insert = 1;
+SET materialize_statistics_on_insert_max_table_size = 0;
 SET mutations_sync = 2;
 
 DROP TABLE IF EXISTS tab;
@@ -18,24 +19,22 @@ SETTINGS
     enable_block_offset_column = 0,
     auto_statistics_types = 'basic';
 
--- An invalid list is rejected when it is set: the client checks the SETTINGS clause of a query before it sends the
--- query, and the server checks SET.
+-- The list is parsed by the server only when the INSERT builds statistics.
 INSERT INTO tab SELECT number, number, toString(number) FROM numbers(100)
-SETTINGS exclude_materialize_statistics_on_insert = '!@#$^#$&#$$%$,,.,3.45,45.'; -- { clientError CANNOT_PARSE_TEXT }
-INSERT INTO tab SELECT number, number, toString(number) FROM numbers(100)
-SETTINGS exclude_materialize_statistics_on_insert = 'b c'; -- { clientError CANNOT_PARSE_TEXT }
-SET exclude_materialize_statistics_on_insert = 'b c'; -- { serverError CANNOT_PARSE_TEXT }
--- Also when the INSERT would not build statistics, because the table is too large or it is disabled.
-INSERT INTO tab SELECT number, number, toString(number) FROM numbers(100)
-SETTINGS exclude_materialize_statistics_on_insert = 'b c', materialize_statistics_on_insert_max_table_size = 1; -- { clientError CANNOT_PARSE_TEXT }
-INSERT INTO tab SELECT number, number, toString(number) FROM numbers(100)
-SETTINGS exclude_materialize_statistics_on_insert = 'b c', materialize_statistics_on_insert = 0; -- { clientError CANNOT_PARSE_TEXT }
-SELECT 'Rows inserted with an invalid list', count() FROM tab;
+SETTINGS exclude_materialize_statistics_on_insert = '!'; -- { serverError CANNOT_PARSE_TEXT }
+SELECT 'Rows inserted when parsing fails', count() FROM tab;
 
--- And when the table has no statistics, so that it would not use the list.
+SET exclude_materialize_statistics_on_insert = '!';
+INSERT INTO tab SELECT number, number, toString(number) FROM numbers(100)
+SETTINGS materialize_statistics_on_insert_max_table_size = 1;
+INSERT INTO tab SELECT number, number, toString(number) FROM numbers(100, 100)
+SETTINGS materialize_statistics_on_insert = 0;
+SELECT 'Rows inserted when statistics are not built', count() FROM tab;
+TRUNCATE TABLE tab;
+
 DROP TABLE IF EXISTS tab_no_stats;
 CREATE TABLE tab_no_stats (a UInt64, b UInt64) ENGINE = MergeTree ORDER BY a SETTINGS auto_statistics_types = '';
-INSERT INTO tab_no_stats SELECT number, number FROM numbers(10) SETTINGS exclude_materialize_statistics_on_insert = 'b c'; -- { clientError CANNOT_PARSE_TEXT }
+INSERT INTO tab_no_stats SELECT number, number FROM numbers(10);
 SELECT 'Rows inserted into a table without statistics', count() FROM tab_no_stats;
 DROP TABLE tab_no_stats;
 

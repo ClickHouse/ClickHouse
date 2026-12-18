@@ -2678,7 +2678,7 @@ See also [exclude_materialize_statistics_on_insert](#exclude_materialize_statist
 Only build and store column statistics for newly inserted parts (see `materialize_statistics_on_insert`) for tables whose current size plus the block being written, does not exceed this value. `0` means no size limit.
 )", 0, \
         {"26.8", 0, 26843545600, "New setting."}) \
-    DECLARE(ColumnNameList, exclude_materialize_statistics_on_insert, "", R"(
+    DECLARE(String, exclude_materialize_statistics_on_insert, "", R"(
 Excludes specified columns from having statistics built and stored during INSERTs. The excluded columns' statistics will still be built and stored [during merges](/reference/settings/merge-tree-settings/materialize#materialize_statistics_on_merge) or by an explicit
 [MATERIALIZE STATISTICS](/reference/statements/alter/statistics) query.
 
@@ -2686,7 +2686,8 @@ The setting applies to explicitly declared statistics (`STATISTICS` clause) and 
 [auto_statistics_types](/reference/settings/merge-tree-settings/other#auto_statistics_types)).
 
 The value is a comma-separated list of column names. Spaces around the commas are optional: `'a,b'` and `'a, b'` are the same list.
-Write a column name that contains special characters, such as a comma or a space, in backquotes or as a string literal.
+Write a column name containing a dot, comma, space, or other special character in backquotes or as a string literal.
+Unknown column names are ignored. The list is parsed only when the INSERT builds statistics.
 
 Example:
 

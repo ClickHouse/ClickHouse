@@ -1,5 +1,6 @@
-Rows inserted with an invalid list	0
-Rows inserted into a table without statistics	0
+Rows inserted when parsing fails	0
+Rows inserted when statistics are not built	200
+Rows inserted into a table without statistics	10
 Column b is excluded on INSERT, so only a and `c,ol` have statistics
 a	1
 b	0

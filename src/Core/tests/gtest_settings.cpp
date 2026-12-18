@@ -6,7 +6,6 @@
 #include <Common/MemoryTracker.h>
 #include <Common/ThreadStatus.h>
 #include <Core/BaseSettings.h>
-#include <Core/SettingFieldColumnNameList.h>
 #include <Core/Settings.h>
 #include <Core/SettingsFields.h>
 #include <Core/SettingsEnums.h>
@@ -31,7 +30,6 @@ namespace DB::ErrorCodes
     extern const int ARGUMENT_OUT_OF_BOUND;
     extern const int CANNOT_PARSE_BOOL;
     extern const int UNKNOWN_LOAD_BALANCING;
-    extern const int CANNOT_PARSE_TEXT;
 }
 
 namespace
@@ -536,57 +534,6 @@ GTEST_TEST(SettingFieldUInt64ZeroOrAtLeastTwo, RejectsOne)
     writeVarUInt(1, out);
     ReadBufferFromString in(out.str());
     ASSERT_THROW(setting.readBinary(in), DB::Exception);
-}
-
-GTEST_TEST(SettingFieldColumnNameList, RejectsInvalidListOnEveryAssignment)
-{
-    auto expect_cannot_parse = [](auto && assign)
-    {
-        try
-        {
-            assign();
-            FAIL() << "an invalid list of column names was accepted";
-        }
-        catch (const Exception & e)
-        {
-            ASSERT_EQ(e.code(), ErrorCodes::CANNOT_PARSE_TEXT);
-        }
-    };
-
-    /// The empty default is valid, and a valid list is kept exactly as written, not normalized.
-    ASSERT_EQ(SettingFieldColumnNameList{}.value, "");
-    ASSERT_EQ(SettingFieldColumnNameList("").value, "");
-    ASSERT_EQ(SettingFieldColumnNameList("  b,`c,ol` ").value, "  b,`c,ol` ");
-    ASSERT_EQ(SettingFieldColumnNameList(Field("n.x, 'd'")).value, "n.x, 'd'");
-
-    /// Every way of setting the value rejects an invalid list: construction, assignment, a string and the binary form.
-    expect_cannot_parse([] { SettingFieldColumnNameList setting("a b"); });
-    expect_cannot_parse([] { SettingFieldColumnNameList setting(String("a,")); });
-    expect_cannot_parse([] { SettingFieldColumnNameList setting(std::string_view("n.1")); });
-    expect_cannot_parse([] { SettingFieldColumnNameList setting(Field("''")); });
-
-    SettingFieldColumnNameList setting("b");
-    expect_cannot_parse([&] { setting = "a b"; });
-    expect_cannot_parse([&] { setting = String("a b"); });
-    expect_cannot_parse([&] { setting = std::string_view("a b"); });
-    expect_cannot_parse([&] { setting = Field("a b"); });
-    expect_cannot_parse([&] { setting.parseFromString("a b"); });
-
-    SettingFieldColumnNameList invalid_written;
-    invalid_written.value = "a b"; /// Bypasses the check, like a peer that does not validate the value.
-    WriteBufferFromOwnString out;
-    invalid_written.writeBinary(out);
-    const String bytes = out.str();
-    ReadBufferFromString in(bytes);
-    expect_cannot_parse([&] { setting.readBinary(in); });
-
-    /// A rejected assignment keeps the previous value and does not mark the setting changed.
-    ASSERT_EQ(setting.value, "b");
-    ASSERT_FALSE(setting.isChanged());
-
-    setting = "`c,ol`";
-    ASSERT_EQ(setting.value, "`c,ol`");
-    ASSERT_TRUE(setting.isChanged());
 }
 
 GTEST_TEST(SettingFieldNumber, ReadBinaryRejectsOutOfRange)
