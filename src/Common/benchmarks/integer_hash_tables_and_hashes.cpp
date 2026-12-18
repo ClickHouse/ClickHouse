@@ -9,7 +9,7 @@
 //#define DBMS_HASH_MAP_DEBUG_RESIZES
 
 #include <farmhash.h>
-#include <wyhash.h>
+#include <Common/wyhash.h>
 #include <base/types.h>
 #include <Common/HashTable/HashMap.h>
 #include <Common/SipHash.h>
@@ -297,7 +297,7 @@ namespace Hashes
 
     struct WyHash
     {
-        size_t operator()(Key x) const { return wyhash(reinterpret_cast<const char *>(&x), sizeof(x), 0, _wyp); }
+        size_t operator()(Key x) const { return DB::wyhash(reinterpret_cast<const char *>(&x), sizeof(x), 0); }
     };
 
     struct XXH3Hash
