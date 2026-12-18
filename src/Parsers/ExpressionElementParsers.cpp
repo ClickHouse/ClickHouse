@@ -1,6 +1,7 @@
 #include <cerrno>
 #include <cmath>
 #include <cstdlib>
+#include <span>
 #include <limits>
 #include <unordered_map>
 #include <unordered_set>
@@ -520,7 +521,7 @@ protected:
     bool parseImpl(Pos & pos, ASTPtr & /*node*/, Expected & expected) override
     {
         last_array_level = 0;
-        ParserTokenSequence brackets_parser(VectorWithMemoryTracking<TokenType>{TokenType::OpeningSquareBracket, TokenType::ClosingSquareBracket});
+        ParserTokenSequence brackets_parser(TokenType::OpeningSquareBracket, TokenType::ClosingSquareBracket);
         if (!brackets_parser.check(pos, expected))
             return false;
         ++last_array_level;
@@ -537,16 +538,20 @@ private:
 
 bool ParserCompoundIdentifier::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
 {
-    auto element_parser = std::make_unique<ParserIdentifier>(options.allow_query_parameter, options.highlight);
-    VectorWithMemoryTracking<std::pair<ParserPtr, SpecialDelimiter>> delimiter_parsers;
+    ParserIdentifier element_parser(options.allow_query_parameter, options.highlight);
+    ParserTokenSequence json_dynamic_type_delimiter(TokenType::Dot, TokenType::Colon);
+    ParserTokenSequence json_prefix_delimiter(TokenType::Dot, TokenType::Caret);
+    ParserTokenSequence json_combined_delimiter(TokenType::Dot, TokenType::At);
+    ParserToken dot_delimiter(TokenType::Dot);
+    const std::array<std::pair<IParser *, SpecialDelimiter>, 4> all_delimiter_parsers{{
+        {&json_dynamic_type_delimiter, SpecialDelimiter::JSON_PATH_DYNAMIC_TYPE},
+        {&json_prefix_delimiter, SpecialDelimiter::JSON_PATH_PREFIX},
+        {&json_combined_delimiter, SpecialDelimiter::JSON_PATH_COMBINED},
+        {&dot_delimiter, SpecialDelimiter::NONE},
+    }};
     /// `allow_json_subcolumns` enables the `.:Type`, `.^path` and `.@path` delimiters; otherwise they stay unconsumed
-    if (options.allow_json_subcolumns)
-    {
-        delimiter_parsers.emplace_back(std::make_unique<ParserTokenSequence>(VectorWithMemoryTracking<TokenType>{TokenType::Dot, TokenType::Colon}), SpecialDelimiter::JSON_PATH_DYNAMIC_TYPE);
-        delimiter_parsers.emplace_back(std::make_unique<ParserTokenSequence>(VectorWithMemoryTracking<TokenType>{TokenType::Dot, TokenType::Caret}), SpecialDelimiter::JSON_PATH_PREFIX);
-        delimiter_parsers.emplace_back(std::make_unique<ParserTokenSequence>(VectorWithMemoryTracking<TokenType>{TokenType::Dot, TokenType::At}), SpecialDelimiter::JSON_PATH_COMBINED);
-    }
-    delimiter_parsers.emplace_back(std::make_unique<ParserToken>(TokenType::Dot), SpecialDelimiter::NONE);
+    const std::span<const std::pair<IParser *, SpecialDelimiter>> delimiter_parsers
+        = options.allow_json_subcolumns ? std::span(all_delimiter_parsers) : std::span(all_delimiter_parsers).last(1);
     ParserArrayOfJSONIdentifierAddition array_of_json_identifier_addition;
 
     Strings parts;
@@ -558,7 +563,7 @@ bool ParserCompoundIdentifier::parseImpl(Pos & pos, ASTPtr & node, Expected & ex
     while (true)
     {
         ASTPtr element;
-        if (!element_parser->parse(pos, element, expected)
+        if (!element_parser.parse(pos, element, expected)
             || (last_special_delimiter != SpecialDelimiter::NONE && element->as<ASTIdentifier>()->isParam()))
         {
             if (is_first)
