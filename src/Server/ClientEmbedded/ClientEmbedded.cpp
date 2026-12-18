@@ -80,15 +80,9 @@ void ClientEmbedded::processError(std::string_view query) const
         /// the session's terminal may be exactly what stopped draining, and a plain blocking write
         /// would hang the session right after the cancellation was handled.
         if (is_interactive)
-<<<<<<< refs/tmp-t0335b/head
             printErrorReport(fmt::format("Received exception\n{}\n\n", message));
         else
             printErrorReport(fmt::format("Received exception\n{}\n(query: {})\n", message, query));
-=======
-            error_stream << fmt::format("Received exception\n{}\n\n", message) << flush;
-        else
-            error_stream << fmt::format("Received exception\n{}\n(query: {})\n", message, query) << flush;
->>>>>>> refs/tmp-t0335b/master
     }
     else
     {
