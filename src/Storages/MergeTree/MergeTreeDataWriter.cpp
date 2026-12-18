@@ -992,12 +992,13 @@ MergeTreeTemporaryPartPtr MergeTreeDataWriter::writeTempPartImpl(
     if (metadata_snapshot->hasUniqueKey())
     {
         const size_t rows = block.rows();
+        temp_part->unique_key_conflict_action = (*data_settings)[MergeTreeSetting::unique_key_conflict_action];
         unique_keys = SSTIndexWriter::sortKeysOnInsert(
             block,
             perm_ptr,
             metadata_snapshot,
             global_settings[Setting::unique_key_max_encoded_size],
-            (*data_settings)[MergeTreeSetting::unique_key_conflict_action]);
+            temp_part->unique_key_conflict_action);
         /// As after the merge above, the min/max index may hold values of a removed row.
         if (block.rows() != rows)
         {

@@ -9,7 +9,6 @@
 #include <Storages/MergeTree/MergeTreeCommittingBlock.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/MergeTreePartition.h>
-#include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/MergeTree/MergedPartOffsets.h>
 #include <Storages/MergeTree/UniqueKey/BlockAllocation.h>
 #include <Storages/MergeTree/UniqueKey/DeleteBitmap.h>
@@ -64,11 +63,6 @@ namespace Setting
 {
 extern const SettingsUInt64 unique_key_max_encoded_size;
 extern const SettingsUniqueKeyProbeImplementation unique_key_probe_implementation;
-}
-
-namespace MergeTreeSetting
-{
-extern const MergeTreeSettingsUniqueKeyConflictAction unique_key_conflict_action;
 }
 
 /// Base implementation of a single write, inherited by INSERT/DELETE/MERGE.
@@ -419,7 +413,7 @@ bool UniqueKeyTxnCommit::InsertCommit::resolveConflicts()
 
     if (!conflict_rows.empty())
     {
-        const auto conflict_action = (*storage.getSettings())[MergeTreeSetting::unique_key_conflict_action].value;
+        const auto conflict_action = temp_part.unique_key_conflict_action;
 
         LOG_DEBUG(log, "UNIQUE KEY INSERT (partition {}): {} of {} row(s) conflict, applying {}",
             partitionId(), conflict_rows.size(), results.size(), conflict_action);
