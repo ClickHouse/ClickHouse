@@ -555,7 +555,7 @@ private:
                 String name = column_node->getColumnName();
                 if (auto it = renamed_arguments.find(name); it != renamed_arguments.end())
                     name = it->second;
-                node = std::make_shared<ColumnNode>(NameAndTypePair{std::move(name), column_node->getColumnType()}, TableExpressionNodeWeakPtr(new_arguments));
+                node = std::make_shared<ColumnNode>(NameAndTypePair{name, column_node->getColumnType()}, TableExpressionNodeWeakPtr(new_arguments));
             }
             return;
         }
