@@ -97,3 +97,10 @@ SELECT arrayNormalizedGini([0.9, 0.3, 0.8, 0.7], [6, 1, 0, 2]::Array(UInt256));
 SELECT arrayNormalizedGini(materialize([0.9, 0.3, 0.8, 0.7]::Array(BFloat16)), [6, 1, 0, 2]::Array(Int256));
 SELECT arrayNormalizedGini([0.9, 0.3, 0.8, 0.7]::Array(Decimal64(3)), materialize([6, 1, 0, 2]::Array(UInt128)));
 SELECT arrayNormalizedGini(materialize([0.9, 0.3, 0.8, 0.7]::Array(Decimal128(5))), materialize([6, 1, 0, 2]::Array(BFloat16)));
+
+-- Predictions that differ only beyond Float64 precision keep their order.
+SELECT arrayNormalizedGini([9007199254740993, 9007199254740992]::Array(Int64), [1, 0]);
+SELECT arrayNormalizedGini([9007199254740993, 9007199254740992]::Array(Int128), [1, 0]);
+SELECT arrayNormalizedGini(materialize([9007199254740993, 9007199254740992]::Array(UInt256)), [1, 0]);
+SELECT arrayNormalizedGini(['0.100000000000000001', '0.100000000000000000']::Array(Decimal64(18)), [1, 0]);
+SELECT arrayNormalizedGini([9007199254740993, 9007199254740992]::Array(Int128), materialize([1, 0]));
