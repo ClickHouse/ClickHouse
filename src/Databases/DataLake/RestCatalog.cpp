@@ -61,7 +61,6 @@
 #include <Common/ProfileEvents.h>
 #include <Common/Stopwatch.h>
 #include <base/scope_guard.h>
-#include <base/pathToString.h>
 #include <fmt/ranges.h>
 
 
@@ -181,7 +180,7 @@ std::string correctAPIURI(const std::string & uri)
 {
     if (uri.ends_with("v1"))
         return uri;
-    return pathToGenericString(std::filesystem::path(uri) / "v1");
+    return std::filesystem::path(uri) / "v1";
 }
 
 /// Percent-encodes every byte of a level outside the RFC 3986 unreserved set and joins the levels with `%1F`.
@@ -931,7 +930,7 @@ AccessToken RestCatalog::retrieveAccessToken(const std::string & client_id, std:
 
     if (oauth_server_uri.empty() && !oauth_server_use_request_body)
     {
-        url = DB::parseURI(pathToGenericString(base_url / oauth_tokens_endpoint));
+        url = DB::parseURI(base_url / oauth_tokens_endpoint);
 
         Poco::URI::QueryParameters params = {
             {"grant_type", "client_credentials"},
@@ -961,7 +960,7 @@ AccessToken RestCatalog::retrieveAccessToken(const std::string & client_id, std:
         }
 
         if (oauth_server_uri.empty())
-            url = DB::parseURI(pathToGenericString(base_url / oauth_tokens_endpoint));
+            url = DB::parseURI(base_url / oauth_tokens_endpoint);
         else
             url = DB::parseURI(oauth_server_uri);
     }
@@ -1327,7 +1326,7 @@ std::unique_ptr<DB::ReadBuffer> RestCatalog::createReadBuffer(
     const auto & context = getContext();
 
     /// enable_url_encoding=false to allow using tables with encoded sequences in names like 'foo%2Fbar'
-    Poco::URI url = DB::parseURI(pathToGenericString(getBaseURL(catalog_state) / endpoint), /* enable_url_encoding */ false);
+    Poco::URI url = DB::parseURI(getBaseURL(catalog_state) / endpoint, /* enable_url_encoding */ false);
     if (!params.empty())
         url.setQueryParameters(params);
 
@@ -1530,7 +1529,7 @@ RestCatalog::Namespaces RestCatalog::listChildNamespaces(const std::string & bas
                 params.push_back({"pageToken", page_token});
 
             auto buf = createReadBuffer(
-                *state_snapshot, pathToGenericString(state_snapshot->config.prefix / NAMESPACES_ENDPOINT), params, /* headers */ {}, /* auth_headers */ std::nullopt);
+                *state_snapshot, state_snapshot->config.prefix / NAMESPACES_ENDPOINT, params, /* headers */ {}, /* auth_headers */ std::nullopt);
             String next_page_token;
             auto page_namespaces = parseNamespaces(*buf, base_namespace, next_page_token);
             LOG_DEBUG(
@@ -1706,7 +1705,7 @@ DB::Names RestCatalog::listTablesInNamespace(const std::string & base_namespace,
     const auto state_snapshot = state.get();
 
     auto encoded_namespace = encodeNamespaceForURI(base_namespace);
-    const std::string endpoint = pathToGenericString(std::filesystem::path(NAMESPACES_ENDPOINT) / encoded_namespace / "tables");
+    const std::string endpoint = std::filesystem::path(NAMESPACES_ENDPOINT) / encoded_namespace / "tables";
 
     DB::Names tables;
     String page_token;
@@ -1729,7 +1728,7 @@ DB::Names RestCatalog::listTablesInNamespace(const std::string & base_namespace,
                 params.push_back({"pageToken", page_token});
 
             auto buf = createReadBuffer(
-                *state_snapshot, pathToGenericString(state_snapshot->config.prefix / endpoint), params, /* headers */ {}, /* auth_headers */ std::nullopt);
+                *state_snapshot, state_snapshot->config.prefix / endpoint, params, /* headers */ {}, /* auth_headers */ std::nullopt);
 
             /// Pass through the remaining limit so that single-page short-circuiting still works
             /// when the caller is in `empty()` (limit=1) and the first page already contains a row.
@@ -1885,8 +1884,8 @@ bool RestCatalog::getTableMetadataImpl(
     }
 
     const auto state_snapshot = state.get();
-    const std::string endpoint = pathToGenericString(std::filesystem::path(NAMESPACES_ENDPOINT) / encodeNamespaceForURI(namespace_name) / "tables" / table_name);
-    auto buf = createReadBuffer(*state_snapshot, pathToGenericString(state_snapshot->config.prefix / endpoint), getLoadTableParams(state_snapshot->config), headers, /* auth_headers */ std::nullopt);
+    const std::string endpoint = std::filesystem::path(NAMESPACES_ENDPOINT) / encodeNamespaceForURI(namespace_name) / "tables" / table_name;
+    auto buf = createReadBuffer(*state_snapshot, state_snapshot->config.prefix / endpoint, getLoadTableParams(state_snapshot->config), headers, /* auth_headers */ std::nullopt);
 
     if (buf->eof())
     {
@@ -2059,13 +2058,13 @@ void RestCatalog::createNamespaceIfNotExists(const String & namespace_name) cons
 std::optional<std::string> RestCatalog::getNamespaceLocation(const std::string & namespace_name) const
 {
     const auto state_snapshot = state.get();
-    const std::string endpoint = pathToGenericString(std::filesystem::path(NAMESPACES_ENDPOINT) / encodeNamespaceForURI(namespace_name));
+    const std::string endpoint = std::filesystem::path(NAMESPACES_ENDPOINT) / encodeNamespaceForURI(namespace_name);
 
     String json_str;
     try
     {
         auto buf = createReadBuffer(
-            *state_snapshot, pathToGenericString(state_snapshot->config.prefix / endpoint), /* params */ {}, /* headers */ {}, /* auth_headers */ std::nullopt);
+            *state_snapshot, state_snapshot->config.prefix / endpoint, /* params */ {}, /* headers */ {}, /* auth_headers */ std::nullopt);
         readJSONObjectPossiblyInvalid(json_str, *buf);
     }
     catch (const DB::HTTPException & ex)
@@ -2097,7 +2096,7 @@ std::optional<std::string> RestCatalog::getDefaultTableLocation(
     if (!namespace_location)
         return std::nullopt;
 
-    return pathToGenericString(std::filesystem::path(*namespace_location) / table_name);
+    return std::string(std::filesystem::path(*namespace_location) / table_name);
 }
 
 std::string RestCatalog::getCreateTableEndpoint(const CatalogState & catalog_state, const String & namespace_name) const
@@ -2669,8 +2668,8 @@ ICatalog::CredentialsRefreshCallback RestCatalog::getCredentialsConfigurationCal
         const auto state_snapshot = state.get();
         const auto & table = storage_id.getTableName();
         auto [namespace_name, table_name] = DataLake::parseTableName(table);
-        const std::string endpoint = pathToGenericString(std::filesystem::path(NAMESPACES_ENDPOINT) / encodeNamespaceForURI(namespace_name) / "tables" / table_name);
-        auto buf = createReadBuffer(*state_snapshot, pathToGenericString(state_snapshot->config.prefix / endpoint), getLoadTableParams(state_snapshot->config), headers, /* auth_headers */ std::nullopt);
+        const std::string endpoint = std::filesystem::path(NAMESPACES_ENDPOINT) / encodeNamespaceForURI(namespace_name) / "tables" / table_name;
+        auto buf = createReadBuffer(*state_snapshot, state_snapshot->config.prefix / endpoint, getLoadTableParams(state_snapshot->config), headers, /* auth_headers */ std::nullopt);
 
         if (buf->eof())
         {
