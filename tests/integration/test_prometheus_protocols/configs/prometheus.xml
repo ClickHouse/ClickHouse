@@ -168,6 +168,33 @@
                     <table>default.prometheus_datetime</table>
                 </handler>
             </my_rule_17>
+
+            <!-- Table storing a tag in a column named like the alias used by the label endpoints. -->
+            <my_rule_21>
+                <url_prefix>/alias</url_prefix>
+                <handler>
+                    <type>query</type>
+                    <table>default.prometheus_alias</table>
+                </handler>
+            </my_rule_21>
+
+            <!-- Table with rows written directly to its tags table. -->
+            <my_rule_22>
+                <url_prefix>/direct</url_prefix>
+                <handler>
+                    <type>query</type>
+                    <table>default.prometheus_direct</table>
+                </handler>
+            </my_rule_22>
+
+            <!-- A table of an earlier version storing time ranges in the time ranges target table. -->
+            <my_rule_23>
+                <url_prefix>/v12</url_prefix>
+                <handler>
+                    <type>query</type>
+                    <table>default.prometheus_v12</table>
+                </handler>
+            </my_rule_23>
         </handlers>
     </prometheus>
 </clickhouse>
