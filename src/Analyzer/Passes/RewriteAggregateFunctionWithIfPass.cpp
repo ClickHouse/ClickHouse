@@ -2,6 +2,7 @@
 
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeAggregateFunction.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypesNumber.h>
 
 #include <AggregateFunctions/AggregateFunctionFactory.h>
@@ -208,9 +209,13 @@ public:
                     /// wrapping in _CAST. This avoids column name mismatches in distributed
                     /// queries where the _CAST FunctionNode (on initiator) vs folded
                     /// ConstantNode (on remote) produce different type annotations.
-                    if (if_arguments_nodes[1]->as<ConstantNode>())
+                    if (const auto * constant = if_arguments_nodes[1]->as<ConstantNode>())
                     {
                         auto converted = if_arguments_nodes[1]->clone();
+                        /// `if` gives a `SimpleAggregateFunction` its storage type, which has the same column.
+                        if (auto storage_type = removeSimpleAggregateFunction(constant->getResultType()); storage_type != constant->getResultType())
+                            converted = std::make_shared<ConstantNode>(
+                                ConstantValue(constant->getColumn(), storage_type), constant->getSourceExpression(), constant->isDeterministic());
                         converted->as<ConstantNode &>().convertToNullable();
                         new_arguments[0] = std::move(converted);
                     }

@@ -24,6 +24,7 @@
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/FieldToDataType.h>
 #include <DataTypes/DataTypesDecimal.h>
@@ -325,16 +326,18 @@ ASTPtr makeArrayForNonConstantInRightOperand(
     bool include_right_operand_tuple_value,
     const DataTypePtr & right_operand_type,
     bool left_operand_is_tuple,
-    const DataTypePtr & cast_elements_to)
+    const DataTypes & cast_elements_to)
 {
     if (right_operand_is_array)
         return right_operand->clone();
 
+    /// `cast_elements_to` is empty or has a target type for each element, in order.
+    size_t element_index = 0;
     auto make_element = [&](ASTPtr element) -> ASTPtr
     {
-        if (cast_elements_to)
-            return makeASTFunction("CAST", std::move(element), make_intrusive<ASTLiteral>(cast_elements_to->getName()));
-        return element;
+        if (cast_elements_to.empty())
+            return element;
+        return makeASTFunction("CAST", std::move(element), make_intrusive<ASTLiteral>(cast_elements_to.at(element_index++)->getName()));
     };
 
     if (const auto * function = right_operand->as<ASTFunction>())
@@ -412,7 +415,7 @@ ASTPtr makeNonConstantInReplacement(
     bool left_operand_is_tuple,
     size_t left_operand_key_column_count,
     bool left_operand_is_always_null,
-    const DataTypePtr & cast_elements_to)
+    const DataTypes & cast_elements_to)
 {
     const auto & arguments = node.arguments->children;
     const auto & left_operand = arguments.at(0);
@@ -1211,7 +1214,7 @@ void ActionsMatcher::visit(const ASTFunction & node, const ASTPtr & ast, Data & 
                     /// to the left-hand side type (a failed `CAST` to a `Nullable` target produces
                     /// `NULL`, mirroring how the constant `Set` path skips unrepresentable elements).
                     /// Mirror that fallback here to keep both analyzers in agreement.
-                    DataTypePtr cast_elements_to;
+                    DataTypes cast_elements_to;
                     if (!right_argument_is_array && left_argument_type && !left_argument_type->onlyNull())
                     {
                         DataTypes element_types;
@@ -1272,15 +1275,18 @@ void ActionsMatcher::visit(const ASTFunction & node, const ASTPtr & ast, Data & 
                             supertype_candidates.insert(supertype_candidates.end(), element_types.begin(), element_types.end());
                             if (!tryGetLeastSupertype(supertype_candidates))
                             {
-                                cast_elements_to = left_argument_type;
                                 /// The `Nullable` target is used when the right-hand side can contain `NULL`
                                 /// values or when `NULL` values must not match - a property of the resolved
                                 /// function (`nullIn` compares `NULL`s, `in` does not), not of the
                                 /// `transform_null_in` setting, which only renames `in` to `nullIn` before
-                                /// this rewrite.
-                                if ((rhs_has_null_element || !inFunctionComparesNulls(node.name))
-                                    && !isTupleType(cast_elements_to))
-                                    cast_elements_to = makeNullableOrLowCardinalityNullableSafe(cast_elements_to);
+                                /// this rewrite. A `SimpleAggregateFunction` is replaced with its storage type
+                                /// for the element it converts, which has the same column.
+                                const bool make_nullable = (rhs_has_null_element || !inFunctionComparesNulls(node.name))
+                                    && !isTupleType(left_argument_type) && !isNullableOrLowCardinalityNullable(left_argument_type);
+                                for (const auto & element_type : element_types)
+                                    cast_elements_to.push_back(make_nullable
+                                        ? makeNullableOrLowCardinalityNullableSafe(removeSimpleAggregateFunction(left_argument_type, element_type))
+                                        : left_argument_type);
                             }
                         }
                     }
