@@ -324,7 +324,8 @@ bool listObjectsImpl(
             const auto & metadata = object->metadata.has_value()
                 ? *object->metadata
                 : storage.object_storage->getObjectMetadata(object->relative_path, /* with_tags */ false);
-            storage.remember(object->relative_path, metadata);
+            if (!storage.cache)
+                storage.remember(object->relative_path, metadata);
             paths.push_back(storage.toPath(object->relative_path));
             objects.push_back(::ExternalObject{
                 .path = KernelUtils::toDeltaString(paths.back()),

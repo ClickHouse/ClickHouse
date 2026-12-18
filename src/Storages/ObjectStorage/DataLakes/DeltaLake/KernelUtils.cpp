@@ -15,7 +15,7 @@
 #include <IO/WriteHelpers.h>
 
 #include <Poco/String.h>
-#include <charconv>
+#include <random>
 #include <fmt/ranges.h>
 #include <filesystem>
 
@@ -132,7 +132,8 @@ bool isKernelErrorAllocation(uintptr_t error)
     return allocated_errors.contains(error);
 }
 
-constexpr std::string_view callback_exception_marker = "(ClickHouse exception #";
+constexpr std::string_view callback_exception_marker = "(ClickHouse exception ";
+constexpr size_t callback_exception_token_size = 32;
 
 struct CallbackException
 {
@@ -141,8 +142,17 @@ struct CallbackException
 };
 
 std::mutex callback_exceptions_mutex;
-[[clang::no_destroy]] std::unordered_map<UInt64, CallbackException> callback_exceptions;
-UInt64 next_callback_exception_id = 0;
+[[clang::no_destroy]] std::unordered_map<std::string, CallbackException> callback_exceptions;
+
+std::string generateCallbackExceptionToken()
+{
+    std::random_device device;
+    std::string token;
+    token.reserve(callback_exception_token_size);
+    while (token.size() < callback_exception_token_size)
+        token += fmt::format("{:08x}", static_cast<UInt32>(device()));
+    return token;
+}
 
 std::exception_ptr takeCallbackException(std::string_view message)
 {
@@ -150,13 +160,11 @@ std::exception_ptr takeCallbackException(std::string_view message)
     for (size_t pos = message.find(callback_exception_marker); pos != std::string_view::npos;
          pos = message.find(callback_exception_marker, pos + 1))
     {
-        UInt64 id = 0;
-        const char * begin = message.data() + pos + callback_exception_marker.size();
-        const char * end = message.data() + message.size();
-        const auto [ptr, ec] = std::from_chars(begin, end, id);
-        if (ec != std::errc{} || ptr == begin || ptr == end || *ptr != ')')
+        const auto token = message.substr(pos + callback_exception_marker.size());
+        if (token.size() <= callback_exception_token_size || token[callback_exception_token_size] != ')')
             continue;
-        if (auto it = callback_exceptions.find(id); it != callback_exceptions.end())
+        if (auto it = callback_exceptions.find(std::string(token.substr(0, callback_exception_token_size)));
+            it != callback_exceptions.end())
         {
             auto exception = std::move(it->second.exception);
             callback_exceptions.erase(it);
@@ -170,10 +178,12 @@ std::exception_ptr takeCallbackException(std::string_view message)
 
 std::string KernelUtils::rememberCallbackException(const void * owner, std::exception_ptr exception)
 {
+    auto token = generateCallbackExceptionToken();
     std::lock_guard guard(callback_exceptions_mutex);
-    const auto id = next_callback_exception_id++;
-    callback_exceptions.emplace(id, CallbackException{.owner = owner, .exception = std::move(exception)});
-    return fmt::format("{}{})", callback_exception_marker, id);
+    while (callback_exceptions.contains(token))
+        token = generateCallbackExceptionToken();
+    callback_exceptions.emplace(token, CallbackException{.owner = owner, .exception = std::move(exception)});
+    return fmt::format("{}{})", callback_exception_marker, token);
 }
 
 void KernelUtils::forgetCallbackExceptions(const void * owner)
