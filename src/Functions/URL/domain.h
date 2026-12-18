@@ -1,10 +1,12 @@
 #pragma once
 
+#include <Common/ByteSetLookup.h>
 #include <Common/StringUtils.h>
 #include <Common/formatIPv6.h>
 #include <Functions/URL/protocol.h>
 #include <base/find_symbols.h>
 
+#include <bit>
 #include <cstring>
 
 namespace DB
@@ -244,97 +246,84 @@ done:
     return checkAndReturnHost(pos, dot_pos, start_of_host);
 }
 
-/// Extracts host from given url.
-///
-/// @return empty string view if the host is not valid (i.e. it does not have dot, or there no symbol after dot).
+/// Extract the host for the non-RFC URL functions.
 inline std::string_view getURLHost(const char * data, size_t size)
 {
-    Pos pos = data;
-    Pos end = data + size;
-
-    if (size >= 2 && *pos == '/' && *(pos + 1) == '/')
+    static constexpr auto is_terminator = [](char c)
     {
+        return c == ':' || c == '/' || c == '?' || c == '#';
+    };
+    static constexpr auto special = ByteSetLookup::fromPredicate([](char c)
+    {
+        return is_terminator(c) || c == '@' || std::string_view(" \t<>%{}|\\^~[];=&").contains(c);
+    });
+
+    if (size < 3)
+        return {};
+
+    Pos pos = data;
+    const Pos end = data + size;
+    const std::string_view url(data, size);
+    if (url.starts_with("http://"))
+        pos += 7;
+    else if (url.starts_with("https://"))
+        pos += 8;
+    else if (url.starts_with("//"))
         pos += 2;
-    }
     else
     {
-        Pos scheme_end = data + std::min(size, 16uz);
-        for (++pos; pos < scheme_end; ++pos)
+        /// Only skip a scheme if its entire `://` fits in the first 16 bytes.
+        /// Otherwise the host scan below checks the same bytes for restricted characters.
+        const Pos scheme_end = data + std::min(size, 16uz);
+        for (Pos p = data + 1; p < scheme_end; ++p)
         {
-            if (!isAlphaNumericASCII(*pos))
-            {
-                switch (*pos)
-                {
-                case '.':
-                case '-':
-                case '+':
-                    break;
-                case ' ': /// restricted symbols
-                case '\t':
-                case '<':
-                case '>':
-                case '%':
-                case '{':
-                case '}':
-                case '|':
-                case '\\':
-                case '^':
-                case '~':
-                case '[':
-                case ']':
-                case ';':
-                case '=':
-                case '&':
-                    return std::string_view{};
-                default:
-                    goto exloop;
-                }
-            }
+            if (isAlphaNumericASCII(*p) || *p == '.' || *p == '-' || *p == '+')
+                continue;
+            if (scheme_end - p >= 3 && p[0] == ':' && p[1] == '/' && p[2] == '/')
+                pos = p + 3;
+            break;
         }
-exloop: if ((scheme_end - pos) > 2 && *pos == ':' && *(pos + 1) == '/' && *(pos + 2) == '/')
-            pos += 3;
-        else
-            pos = data;
     }
 
-    Pos dot_pos = nullptr;
-    const auto * start_of_host = pos;
+    Pos start_of_host = pos;
+    bool has_dot = false;
+
+#if CH_SIMD_ARM || defined(__SSSE3__)
+    /// Scan the first block for both dots and the end of the host. A dot in the path or query
+    /// must not count. Leave the first special character and any remaining bytes to the scalar loop.
+    constexpr size_t width = ByteSetLookup::BLOCK_SIZE;
+    if (static_cast<size_t>(end - pos) >= width)
+    {
+        const UInt32 stops = special.matchBlock(pos);
+        const auto length = std::countr_zero(stops | (1u << width));
+
+        UInt8x16 bytes;
+        UInt8x16 dots;
+        SIMD::load(bytes, pos);
+        SIMD::equal(bytes, UInt8x16{} + '.', dots);
+        const UInt32 dot_mask = SIMD::bitMask16(dots);
+        has_dot = (dot_mask & ((1u << length) - 1)) != 0;
+        pos += length;
+    }
+#endif
+
     for (; pos < end; ++pos)
     {
-        switch (*pos) /// NOLINT(bugprone-switch-missing-default-case)
+        if (special.contains(*pos))
         {
-        case '.':
-            dot_pos = pos;
-            break;
-        case ':': /// end symbols
-        case '/':
-        case '?':
-        case '#':
-            return checkAndReturnHost(pos, dot_pos, start_of_host);
-        case '@': /// myemail@gmail.com
+            if (is_terminator(*pos))
+                break;
+            if (*pos != '@')
+                return {};
             start_of_host = pos + 1;
-            break;
-        case ' ': /// restricted symbols in whole URL
-        case '\t':
-        case '<':
-        case '>':
-        case '%':
-        case '{':
-        case '}':
-        case '|':
-        case '\\':
-        case '^':
-        case '~':
-        case '[':
-        case ']':
-        case ';':
-        case '=':
-        case '&':
-            return std::string_view{};
         }
+        has_dot |= *pos == '.';
     }
 
-    return checkAndReturnHost(pos, dot_pos, start_of_host);
+    if (!has_dot || pos == start_of_host || *start_of_host == '.' || pos[-1] == '.')
+        return {};
+
+    return std::string_view(start_of_host, pos - start_of_host);
 }
 
 template <bool without_www, bool conform_rfc>
