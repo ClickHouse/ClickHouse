@@ -57,7 +57,11 @@ public:
     ALWAYS_INLINE UInt64 readBits(UInt8 bits_to_read)
     {
         if (bits_to_read > bits_count)
+        {
             fillBitBuffer();
+            if (bits_to_read > bits_count) [[unlikely]]
+                throw Exception(ErrorCodes::ATTEMPT_TO_READ_AFTER_EOF, "Cannot read {} bits, only {} bits left", bits_to_read, bits_count);
+        }
 
         return getBitsFromBitBuffer<CONSUME>(bits_to_read);
     }
