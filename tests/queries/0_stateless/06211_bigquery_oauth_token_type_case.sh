@@ -66,11 +66,11 @@ read -r -t 60 PORT < "$PORT_PIPE"
 ENDPOINT="base_url = 'http://127.0.0.1:${PORT}'"
 
 ${CLICKHOUSE_CLIENT} -m <<EOS
--- `Bearer`, the form the Google token endpoint returns: works before and after the fix.
+-- 'Bearer', the form the Google token endpoint returns: works before and after the fix.
 SELECT * FROM bigquery('p', 'd', 't', client_id = 'id', client_secret = 'secret', refresh_token = 'rt',
     ${ENDPOINT}, token_url = 'http://127.0.0.1:${PORT}/token/mixed');
 
--- `bearer` and `BEARER` are the same type per RFC 6749 and must be accepted too.
+-- 'bearer' and 'BEARER' are the same type per RFC 6749 and must be accepted too.
 SELECT * FROM bigquery('p', 'd', 't', client_id = 'id', client_secret = 'secret', refresh_token = 'rt',
     ${ENDPOINT}, token_url = 'http://127.0.0.1:${PORT}/token/lower');
 SELECT * FROM bigquery('p', 'd', 't', client_id = 'id', client_secret = 'secret', refresh_token = 'rt',
