@@ -67,10 +67,7 @@ SerializationPtr DataTypeDateTime64::doGetSerialization(const SerializationInfoS
     {
         const auto & effective_tz = DateLUT::instance();
         if (&effective_tz != &time_zone)
-        {
-            TimezoneMixin overridden(effective_tz.getTimeZone());
-            return SerializationDateTime64::create(scale, overridden);
-        }
+            return SerializationDateTime64::create(scale, TimezoneMixin(effective_tz));
     }
     return SerializationDateTime64::create(scale, *this);
 }

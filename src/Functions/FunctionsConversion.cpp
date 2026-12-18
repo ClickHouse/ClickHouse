@@ -4361,8 +4361,8 @@ FunctionCast::WrapperType FunctionCast::createDynamicToColumnWrapper(const DataT
             if (args[0].column->empty())
                 return nullptr;
             /// Both regular and shared variants expose their actual source type only here.
-            if (settings.initiator_time_zone)
-                args[0].type = withInitiatorTimeZone(args[0].type, *settings.initiator_time_zone);
+            if (settings.format_settings.initiator_time_zone)
+                args[0].type = withInitiatorTimeZone(args[0].type, *settings.format_settings.initiator_time_zone);
             wrapper = prepareUnpackDictionaries(args[0].type, result_type);
         }
 
@@ -5471,8 +5471,8 @@ FunctionCast::WrapperType FunctionCast::prepareImpl(const DataTypePtr & from_typ
 ColumnPtr castColumnWithInitiatorTimeZone(ColumnWithTypeAndName source, const DataTypePtr & result_type, std::string_view time_zone)
 {
     auto settings = std::make_shared<FunctionConvertSettings>(nullptr, FormatSettings::DateTimeOverflowBehavior::Saturate);
-    settings->initiator_time_zone = &DateLUT::instance(time_zone);
-    source.type = detail::withInitiatorTimeZone(source.type, *settings->initiator_time_zone);
+    settings->format_settings.initiator_time_zone = &DateLUT::instance(time_zone);
+    source.type = detail::withInitiatorTimeZone(source.type, *settings->format_settings.initiator_time_zone);
     return detail::castColumnWithSettings(source, result_type, settings, CastType::nonAccurate);
 }
 
