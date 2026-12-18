@@ -1,5 +1,6 @@
 #pragma once
 
+#include <iostream> /// The commands of this program write to `std::cout`.
 #include <unordered_map>
 #include <vector>
 #include <Client/LineReader.h>
