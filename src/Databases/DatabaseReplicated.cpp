@@ -1958,9 +1958,16 @@ void DatabaseReplicated::recoverLostReplica(const ZooKeeperPtr & current_zookeep
             LOG_DEBUG(log, "Will DROP TABLE {}, because it does not store data on disk and can be safely dropped", backQuoteIfNeed(table_name));
             dropped_tables.push_back(tryGetTableUUID(table_name));
             dropped_dictionaries += table->isDictionary();
+            /// Remove view dependencies before shutting down and dropping the view,
+            /// since `StorageMaterializedView::shutdown(true)` skips dependency cleanup
+            /// to avoid deleting a recreated view with the same name during deferred drop.
+            const bool is_mv = table->getName() == "MaterializedView";
+            if (is_mv)
+                DatabaseCatalog::instance().removeDependencies(
+                    table->getStorageID(), /*check_referential_dependencies=*/false, /*check_loading_dependencies=*/false, /*is_drop_database=*/true, /*is_mv=*/true);
             table->flushAndShutdown(/*is_drop=*/true);
 
-            if (table->getName() == "MaterializedView" || table->getName() == "TimeSeries")
+            if (is_mv || table->getName() == "TimeSeries")
             {
                 /// These storages own inner tables. Drop them here, while the recovery metadata transaction is
                 /// available: the deferred drop runs without one, so the inner DROP would be re-routed into the
