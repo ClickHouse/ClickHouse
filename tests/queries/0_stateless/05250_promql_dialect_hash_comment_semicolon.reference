@@ -27,6 +27,10 @@ done
 {'__name__':'up','instance':'host1'}	30
 -- multiple leading PromQL #comments, with semicolons inside
 {'__name__':'up','instance':'host2'}	10
+-- a CR-terminated PromQL #! comment does not swallow the query
+{'__name__':'up','instance':'host1'}	30
+-- a CR-terminated PromQL # comment does not swallow the query
+{'__name__':'up','instance':'host2'}	10
 -- a PromQL #comment between statements
 {'__name__':'up','instance':'host1'}	30
 {'__name__':'up','instance':'host2'}	10

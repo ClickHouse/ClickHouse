@@ -4055,7 +4055,9 @@ MultiQueryProcessingStage ClientBase::analyzeMultiQueryText(
                     break;
                 pos = find_first_symbols<'\r', '\n'>(pos, all_queries_end);
             }
-            only_comments_left = token_iterator->isEnd() || pos == all_queries_end;
+            /// The SQL lexer can consume the query after a CR-terminated '#!' or '# ' comment.
+            /// Rely on the PromQL scan, which recognizes both CR and LF as comment terminators.
+            only_comments_left = pos == all_queries_end;
         }
         if (only_comments_left)
             return MultiQueryProcessingStage::QUERIES_END;

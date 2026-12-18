@@ -70,6 +70,12 @@ promql_client -q $'#comment\nup{instance="host1"}' | cut -f1,3
 echo "-- multiple leading PromQL #comments, with semicolons inside"
 promql_client -q $'  #first; ignored\n\t#second\nup{instance="host2"}' | cut -f1,3
 
+echo "-- a CR-terminated PromQL #! comment does not swallow the query"
+promql_client -q $'#!comment\rup{instance="host1"}' | cut -f1,3
+
+echo "-- a CR-terminated PromQL # comment does not swallow the query"
+promql_client -q $'# comment\rup{instance="host2"}' | cut -f1,3
+
 echo "-- a PromQL #comment between statements"
 promql_client -m -q $'up{instance="host1"};\n#between; ignored\nup{instance="host2"}' | cut -f1,3
 
