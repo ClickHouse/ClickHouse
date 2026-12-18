@@ -41,6 +41,12 @@ note	String
 2024-01-05	20000	1399990000	7
 80000	3199960000	799990000	388890
 80000	3199960000	799990000	388890
+--- A database with two segments in the storage
+2024-01-02	20000	199990000	7
+2024-01-03	20000	599990000	7
+2024-01-04	20000	999990000	7
+2024-01-05	20000	1399990000	7
+40000	2399980000
 --- The partitions of the storage are only read
 60000
 --- The schemes of the URL of a segment
@@ -64,4 +70,7 @@ necessary to have the grant READ ON S3
 necessary to have the grant READ ON S3
 60000
 60000
+80000
+necessary to have the grant READ ON S3
+20000
 80000

@@ -70,15 +70,19 @@ do
 done
 mkdir -p "$DIR/local_segment"
 cp -r "$DIR/src/2024.01.05" "$DIR/local_segment/"
+# The fourth partition is also in another segment of the bucket.
+put_directory "$DIR/src/2024.01.05" "$PREFIX/db2/2024.01.05"
 # A partition of the bucket that does not have the table `trade`, before the other partitions, and one after them.
 put_directory "$DIR/src/2024.01.02/sorted" "$PREFIX/db/2023.12.31/other"
 put_directory "$DIR/src/2024.01.02/sorted" "$PREFIX/db/2024.01.09/other"
 
-mkdir -p "$DIR/hdb" "$DIR/mixed"
+mkdir -p "$DIR/hdb" "$DIR/mixed" "$DIR/two"
 cp "$DIR/src/sym" "$DIR/hdb/"
 cp "$DIR/src/sym" "$DIR/mixed/"
+cp "$DIR/src/sym" "$DIR/two/"
 echo "$SEGMENT" > "$DIR/hdb/par.txt"
 printf '%s\n%s\n' "$SEGMENT" "$DIR/local_segment" > "$DIR/mixed/par.txt"
+printf '%s\n%s\n' "$SEGMENT" "$BUCKET/$PREFIX/db2" > "$DIR/two/par.txt"
 
 $CLICKHOUSE_CLIENT --enable_kdb 1 -q "
     SELECT '--- A table whose partitions are in an object storage';
@@ -119,6 +123,10 @@ $CLICKHOUSE_CLIENT --enable_kdb 1 -q "
     SELECT date, count(), sum(id), uniqExact(sym) FROM kdb('$DIR/mixed', 'trade') GROUP BY date ORDER BY date;
     SELECT count(), sum(id), sum(price), sum(length(note)) FROM kdb('$DIR/mixed', 'trade');
     SELECT count(), sum(id), sum(price), sum(length(note)) FROM kdb('$DIR/src', 'trade');
+
+    SELECT '--- A database with two segments in the storage';
+    SELECT date, count(), sum(id), uniqExact(sym) FROM kdb('$DIR/two', 'trade') GROUP BY date ORDER BY date;
+    SELECT count(), sum(id) FROM kdb('$DIR/two', 'trade') WHERE date >= '2024-01-04';
 
     SELECT '--- The partitions of the storage are only read';
     INSERT INTO trade VALUES ('2024-01-02', 'S0', 1, 1, 'x'); -- { serverError NOT_IMPLEMENTED }
@@ -176,10 +184,16 @@ as_user "SELECT count() FROM ${CLICKHOUSE_DATABASE}.trade"
 as_user "SELECT count() FROM kdb('$DIR/src', 'trade')"
 $CLICKHOUSE_CLIENT -q "GRANT READ ON S3('$BUCKET/another_${PREFIX}/.*') TO $USER"
 as_user "SELECT count() FROM kdb('$DIR/hdb', 'trade')"
-$CLICKHOUSE_CLIENT -q "GRANT READ ON S3('$BUCKET/${PREFIX}/.*') TO $USER"
+$CLICKHOUSE_CLIENT -q "GRANT READ ON S3('$BUCKET/${PREFIX}/db/.*') TO $USER"
 as_user "SELECT count() FROM kdb('$DIR/hdb', 'trade')"
 as_user "SELECT count() FROM ${CLICKHOUSE_DATABASE}.trade"
 as_user "SELECT count() FROM kdb('$DIR/mixed', 'trade')"
+# A query needs the grant for every segment in the storage, also when the partitions that it reads are in one of them:
+# the partitions of a table are found by listing all segments.
+as_user "SELECT count() FROM kdb('$DIR/two', 'trade') WHERE date = '2024-01-02'"
+$CLICKHOUSE_CLIENT -q "GRANT READ ON S3('$BUCKET/${PREFIX}/db2/.*') TO $USER"
+as_user "SELECT count() FROM kdb('$DIR/two', 'trade') WHERE date = '2024-01-02'"
+as_user "SELECT count() FROM kdb('$DIR/two', 'trade')"
 
 $CLICKHOUSE_CLIENT -q "DROP USER $USER"
 for object in "${OBJECTS[@]}"
