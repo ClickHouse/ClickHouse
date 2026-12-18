@@ -6011,7 +6011,15 @@ void QueryAnalyzer::resolveTableFunction(QueryTreeNodePtr & table_function_node,
                     {
                         const auto * target = it->second->as<IdentifierNode>();
                         if (!target || target->getIdentifier() != identifier)
+                        {
+                            /// If the file lacks this column, including it in the hint would mask the alias with a default value.
+                            if (scope.context->getSettingsRef()[Setting::prefer_column_name_to_alias])
+                            {
+                                use_columns_from_insert_query = false;
+                                break;
+                            }
                             expressions_to_check.push_back(it->second);
+                        }
                     }
                 }
 

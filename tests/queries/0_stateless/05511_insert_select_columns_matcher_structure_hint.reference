@@ -52,13 +52,15 @@ alias of a constant keeps the structure of the insertion table
 alias chains and constant aliases inside expressions keep the structure of the insertion table
 0123	0123
 0123	0123
-0123	1
 0123	subquery
 0123	tag
 0123	1
 0123	2
 alias chain that reads another column
 1	2
+1	2
+prefer_column_name_to_alias with a present and a missing source column
+1	1
 1	2
 scalar subquery keeps the structure of the insertion table
 0123	2
