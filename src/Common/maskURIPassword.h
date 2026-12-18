@@ -109,11 +109,12 @@ public:
     void find(std::string_view text, std::vector<std::pair<size_t, size_t>> & ranges) const;
 
 private:
-    static constexpr size_t MAX_VALUES_TO_FIND_ONE_BY_ONE = 16;
+    /// Looking for the values one by one takes the size of the message times their total size.
+    static constexpr size_t MAX_TOTAL_SIZE_TO_FIND_ONE_BY_ONE = 256;
 
     /// Sorted, without duplicates.
     Strings values;
-    /// The Aho-Corasick automaton of `values`, when there are more than `MAX_VALUES_TO_FIND_ONE_BY_ONE`.
+    /// The Aho-Corasick automaton of `values`, when they are larger than `MAX_TOTAL_SIZE_TO_FIND_ONE_BY_ONE`.
     struct Automaton;
     std::unique_ptr<const Automaton> automaton;
 };

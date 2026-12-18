@@ -1,3 +1,4 @@
+#include <Common/Exception.h>
 #include <Common/HiddenSecret.h>
 #include <Common/maskSensitiveQueryParameters.h>
 #include <Common/CurrentThread.h>
@@ -9,9 +10,15 @@
 
 #include <algorithm>
 #include <array>
+#include <limits>
 
 namespace DB
 {
+
+namespace ErrorCodes
+{
+    extern const int TOO_LARGE_STRING_SIZE;
+}
 
 /// Whether `authority` is `host [ ":" port ]` of RFC 3986, sections 3.2.2 and 3.2.3.
 static constexpr bool isURIHostAndPort(std::string_view authority)
@@ -729,9 +736,16 @@ QuerySecrets::QuerySecrets(Strings values_)
 {
     std::ranges::sort(values);
     values.erase(std::unique(values.begin(), values.end()), values.end());
-    /// A few values are looked for one by one, without the memory of the automaton.
-    if (values.size() > MAX_VALUES_TO_FIND_ONE_BY_ONE)
-        automaton = std::make_unique<const Automaton>(values);
+    size_t total_size = 0;
+    for (const auto & value : values)
+        total_size += value.size();
+    /// Small values are looked for one by one, without the memory of the automaton.
+    if (total_size <= MAX_TOTAL_SIZE_TO_FIND_ONE_BY_ONE)
+        return;
+    /// A node for every byte, and its number in `UInt32`.
+    if (total_size >= std::numeric_limits<UInt32>::max())
+        throw Exception(ErrorCodes::TOO_LARGE_STRING_SIZE, "The values that the query hides are too large: {} bytes", total_size);
+    automaton = std::make_unique<const Automaton>(values);
 }
 
 QuerySecrets::~QuerySecrets() = default;
