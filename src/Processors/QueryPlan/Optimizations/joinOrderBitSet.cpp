@@ -101,10 +101,52 @@ SelectivityEstimate computeSelectivity(
     const PlanMemo & dp_table,
     SelectivityCache & expression_selectivity,
     const VectorWithMemoryTracking<JoinActionRef *> & edges,
-    const BitSet & left,
-    const BitSet & right)
+    const DPJoinEntryPtr & left_entry,
+    const DPJoinEntryPtr & right_entry)
 {
-    auto estimate = DB::computeSelectivity(query_graph, dp_table, expression_selectivity, edges);
+    const BitSet & left = left_entry->relations;
+    const BitSet & right = right_entry->relations;
+
+    const std::array<std::optional<UInt64>, 2> input_rows{left_entry->estimated_rows, right_entry->estimated_rows};
+
+    /// The side of the join that has all of `relations`: 0 for the left input, 1 for the right one.
+    auto side_of = [&](const BitSet & relations) -> std::optional<size_t>
+    {
+        if (!relations.count())
+            return {};
+        if (isSubsetOf(relations, left))
+            return 0;
+        if (isSubsetOf(relations, right))
+            return 1;
+        return {};
+    };
+
+    SelectivityEstimate estimate;
+    for (const auto * edge : edges)
+    {
+        auto [it, inserted] = expression_selectivity.try_emplace(*edge);
+        if (inserted)
+            it->second = getEquiConditionKeys(query_graph, dp_table, *edge);
+        const auto & keys = it->second;
+        if (!keys.is_equality)
+            continue;
+
+        const auto lhs_side = side_of(keys.lhs_relations);
+        const auto rhs_side = side_of(keys.rhs_relations);
+        if (!lhs_side || !rhs_side || *lhs_side == *rhs_side)
+        {
+            applyEquiKeyDistinctValues(
+                estimate,
+                std::max(keys.lhs.ndv.value_or(0), keys.rhs.ndv.value_or(0)),
+                std::max(keys.lhs.upper_bound, keys.rhs.upper_bound));
+            continue;
+        }
+        applyEquiKeyColumns(estimate, input_rows, [&](auto && add)
+        {
+            add(*lhs_side, keys.lhs);
+            add(*rhs_side, keys.rhs);
+        });
+    }
 
     /// Also account for transitively-equivalent columns spanning both sides.
     using ConstClassPtr = EquivalenceClasses<JoinActionRef>::ConstClassPtr;
@@ -120,31 +162,21 @@ SelectivityEstimate computeSelectivity(
         if (!equiv_class || !visited.insert(equiv_class).second)
             continue;
 
-        /// Find the maximum NDV across all members of this class that belong
-        /// to either side of the join. This is equivalent to evaluating all
-        /// (left_member, right_member) pairs and taking the minimum selectivity,
-        /// since min(1/max(l,r)) = 1/max(all l's and r's).
-        UInt64 max_ndv = 0;
-        UInt64 max_ndv_upper_bound = 0;
-        bool has_left = false;
-        bool has_right = false;
-        for (const auto & equiv_member : *equiv_class)
+        /// The largest distinct count of all columns of the class on both sides gives the smallest selectivity
+        /// of all pairs of a column of the left input and a column of the right input.
+        applyEquiKeyColumns(estimate, input_rows, [&](auto && add)
         {
-            auto relation = equiv_member.getSourceRelations().getSingleBit();
-            if (!relation)
-                continue;
-            if (left.test(*relation))
-                has_left = true;
-            else if (right.test(*relation))
-                has_right = true;
-            else
-                continue;
-            auto ndv = getColumnStats(query_graph, dp_table, equiv_member.getSourceRelations(), equiv_member.getColumnName());
-            max_ndv = std::max(max_ndv, ndv.ndv.value_or(0));
-            max_ndv_upper_bound = std::max(max_ndv_upper_bound, ndv.upper_bound);
-        }
-        if (has_left && has_right)
-            applyEquiKeyDistinctValues(estimate, max_ndv, max_ndv_upper_bound);
+            for (const auto & equiv_member : *equiv_class)
+            {
+                auto relation = equiv_member.getSourceRelations().getSingleBit();
+                if (!relation)
+                    continue;
+                if (left.test(*relation))
+                    add(0, getKeyColumnStats(query_graph, dp_table, equiv_member));
+                else if (right.test(*relation))
+                    add(1, getKeyColumnStats(query_graph, dp_table, equiv_member));
+            }
+        });
     }
 
     return estimate;

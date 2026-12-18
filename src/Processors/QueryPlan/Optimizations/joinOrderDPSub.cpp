@@ -214,10 +214,13 @@ private:
     }
 
     const VectorWithMemoryTracking<JoinActionRef *> & collectJoinEdgesMask(UInt32 left_mask, UInt32 right_mask);
-    SelectivityEstimate computeSelectivityMask(const VectorWithMemoryTracking<JoinActionRef *> & edges, UInt32 left_mask, UInt32 right_mask);
+    /// `left_rows` and `right_rows` are the row counts of the inputs, see `distinctValuesInJoinInput`,
+    /// or nullopt to take the distinct counts as they are in the relations.
+    SelectivityEstimate computeSelectivityMask(
+        const VectorWithMemoryTracking<JoinActionRef *> & edges, UInt32 left_mask, UInt32 right_mask,
+        std::optional<UInt64> left_rows, std::optional<UInt64> right_rows);
 
     QueryGraph & query_graph;
-    SelectivityCache expression_selectivity;
     PlanMemo dp_table;
 
     /** Precomputed native-mask view of the query graph for the DPsub hot path. Populated once per
@@ -233,6 +236,17 @@ private:
         VectorWithMemoryTracking<TUInt> edge_pin_mask;      /// per edge: relations that must all be present (if pinned)
         VectorWithMemoryTracking<char> edge_pinned;         /// per edge: whether a pin applies
 
+        /// Per edge: `EquiConditionKeys` with the relations as masks.
+        struct EquiEdge
+        {
+            bool is_equality = false;
+            TUInt lhs_mask = 0;
+            TUInt rhs_mask = 0;
+            ColumnDistinctValues lhs;
+            ColumnDistinctValues rhs;
+        };
+        VectorWithMemoryTracking<EquiEdge> equi_edges;
+
         struct Restriction
         {
             TUInt required = 0;
@@ -246,8 +260,7 @@ private:
         struct EquivMember
         {
             TUInt relation_bit = 0;
-            std::optional<UInt64> ndv;
-            UInt64 ndv_upper_bound = 0;
+            ColumnDistinctValues values;
         };
         VectorWithMemoryTracking<VectorWithMemoryTracking<EquivMember>> equiv_classes; /// members of each distinct equivalence class
         VectorWithMemoryTracking<VectorWithMemoryTracking<TUInt>> rel_to_classes; /// relation id -> indices into equiv_classes
@@ -327,12 +340,15 @@ void DPSubJoinOrderOptimizer::initDPsubScratch()
     dpsub_data.edge_source_mask.assign(n, 0);
     dpsub_data.edge_pin_mask.assign(n, 0);
     dpsub_data.edge_pinned.assign(n, 0);
+    dpsub_data.equi_edges.assign(n, {});
     for (size_t i = 0; i < n; ++i)
     {
         const auto & edge = edges[i];
         if (!edge)
             continue;
         dpsub_data.edge_source_mask[i] = toMask(edge.getSourceRelations());
+        if (auto keys = getEquiConditionKeys(query_graph, dp_table, edge); keys.is_equality)
+            dpsub_data.equi_edges[i] = {true, toMask(keys.lhs_relations), toMask(keys.rhs_relations), keys.lhs, keys.rhs};
         /// ON-clause predicates of an outer join are pinned to its null-supplying side; the pin
         /// becomes applicable exactly when that whole side is joined.
         if (auto pin_it = query_graph.outer_join_conditions.find(edge); pin_it != query_graph.outer_join_conditions.end())
@@ -463,8 +479,7 @@ void DPSubJoinOrderOptimizer::initDPsubScratch()
                 auto relation = sources.getSingleBit();
                 if (!relation || *relation >= num_relations)
                     continue;
-                auto ndv = getColumnStats(query_graph, dp_table, sources, equiv_member.getColumnName());
-                members.push_back({static_cast<UInt32>(1) << *relation, ndv.ndv, ndv.upper_bound});
+                members.push_back({static_cast<UInt32>(1) << *relation, getKeyColumnStats(query_graph, dp_table, equiv_member)});
                 relations |= members.back().relation_bit;
                 columns.push_back(equiv_member);
             }
@@ -911,7 +926,7 @@ bool DPSubJoinOrderOptimizer::hasConstantShardKey(UInt32 relation_mask, UInt64 k
         const auto & members = dpsub_data.equiv_classes[prefix[used]];
         const bool constant = std::ranges::any_of(members, [&](const auto & member)
         {
-            return (member.relation_bit & relation_mask) && member.ndv && *member.ndv <= 1;
+            return (member.relation_bit & relation_mask) && member.values.ndv && *member.values.ndv <= 1;
         });
         if (!constant)
             return false;
@@ -951,8 +966,8 @@ double DPSubJoinOrderOptimizer::distinctValues(UInt32 relations, Int32 order_cla
 {
     UInt64 ndv = 0;
     for (const auto & member : dpsub_data.equiv_classes[order_class])
-        if ((member.relation_bit & relations) && member.ndv)
-            ndv = std::max(ndv, *member.ndv);
+        if ((member.relation_bit & relations) && member.values.ndv)
+            ndv = std::max(ndv, *member.values.ndv);
     return static_cast<double>(std::clamp<UInt64>(ndv, 1, std::max<UInt64>(rows, 1)));
 }
 
@@ -1101,9 +1116,46 @@ const VectorWithMemoryTracking<JoinActionRef *> & DPSubJoinOrderOptimizer::colle
 }
 
 SelectivityEstimate DPSubJoinOrderOptimizer::computeSelectivityMask(
-    const VectorWithMemoryTracking<JoinActionRef *> & edges, UInt32 left_mask, UInt32 right_mask)
+    const VectorWithMemoryTracking<JoinActionRef *> & edges, UInt32 left_mask, UInt32 right_mask,
+    std::optional<UInt64> left_rows, std::optional<UInt64> right_rows)
 {
-    auto estimate = DB::computeSelectivity(query_graph, dp_table, expression_selectivity, edges);
+    const std::array<std::optional<UInt64>, 2> input_rows{left_rows, right_rows};
+
+    /// The side of the join that has all relations of `mask`: 0 for the left input, 1 for the right one.
+    auto side_of = [&](UInt32 mask) -> std::optional<size_t>
+    {
+        if (!mask)
+            return {};
+        if (!(mask & ~left_mask))
+            return 0;
+        if (!(mask & ~right_mask))
+            return 1;
+        return {};
+    };
+
+    SelectivityEstimate estimate;
+    for (const auto * edge : edges)
+    {
+        const auto & keys = dpsub_data.equi_edges[edge - query_graph.edges.data()];
+        if (!keys.is_equality)
+            continue;
+
+        const auto lhs_side = side_of(keys.lhs_mask);
+        const auto rhs_side = side_of(keys.rhs_mask);
+        if (!lhs_side || !rhs_side || *lhs_side == *rhs_side)
+        {
+            applyEquiKeyDistinctValues(
+                estimate,
+                std::max(keys.lhs.ndv.value_or(0), keys.rhs.ndv.value_or(0)),
+                std::max(keys.lhs.upper_bound, keys.rhs.upper_bound));
+            continue;
+        }
+        applyEquiKeyColumns(estimate, input_rows, [&](auto && add)
+        {
+            add(*lhs_side, keys.lhs);
+            add(*rhs_side, keys.rhs);
+        });
+    }
 
     /// Account for transitively-equivalent columns spanning both sides, visiting only the classes
     /// incident to the left relations. A generation stamp deduplicates classes without allocating
@@ -1120,23 +1172,16 @@ SelectivityEstimate DPSubJoinOrderOptimizer::computeSelectivityMask(
                 continue;
             dpsub_data.class_visited[class_idx] = generation;
 
-            UInt64 max_ndv = 0;
-            UInt64 max_ndv_upper_bound = 0;
-            bool has_left = false;
-            bool has_right = false;
-            for (const auto & equiv_member : dpsub_data.equiv_classes[class_idx])
+            applyEquiKeyColumns(estimate, input_rows, [&](auto && add)
             {
-                if (left_mask & equiv_member.relation_bit)
-                    has_left = true;
-                else if (right_mask & equiv_member.relation_bit)
-                    has_right = true;
-                else
-                    continue;
-                max_ndv = std::max(max_ndv, equiv_member.ndv.value_or(0));
-                max_ndv_upper_bound = std::max(max_ndv_upper_bound, equiv_member.ndv_upper_bound);
-            }
-            if (has_left && has_right)
-                applyEquiKeyDistinctValues(estimate, max_ndv, max_ndv_upper_bound);
+                for (const auto & equiv_member : dpsub_data.equiv_classes[class_idx])
+                {
+                    if (left_mask & equiv_member.relation_bit)
+                        add(0, equiv_member.values);
+                    else if (right_mask & equiv_member.relation_bit)
+                        add(1, equiv_member.values);
+                }
+            });
         }
     }
 
@@ -1274,7 +1319,6 @@ std::shared_ptr<DPJoinEntry> DPSubJoinOrderOptimizer::solve()
     /// partial state left by an earlier algorithm in the fallback chain so this attempt
     /// has the same cost model as a standalone DPsub run.
     dp_table.clear();
-    expression_selectivity.clear();
 
     const size_t n = query_graph.relation_stats.size();
     using Bitvector = UInt32; // choose UInt64 or even UInt128 for larger sets

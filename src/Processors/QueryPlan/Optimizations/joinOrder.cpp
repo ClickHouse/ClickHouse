@@ -130,6 +130,15 @@ static std::optional<JoinActionRef> resolveInput(const JoinActionRef & ref)
     return resolved;
 }
 
+/// Whether an equality of columns of these types can put them into one equivalence class: it has to be exact and transitive.
+/// A date equals a time at midnight of that date in the time zone of the time, so for times in two time zones
+/// `d = t1 AND t1 = t2` does not imply `d = t2`.
+static bool isTransitiveKeyEquality(const DataTypePtr & lhs_type, const DataTypePtr & rhs_type)
+{
+    return JoinCommon::isExactJoinKeyEquality(lhs_type, rhs_type)
+        && isDateOrDate32(removeLowCardinalityAndNullable(lhs_type)) == isDateOrDate32(removeLowCardinalityAndNullable(rhs_type));
+}
+
 void QueryGraph::buildColumnEquivalences()
 {
     for (const auto & edge : edges)
@@ -146,8 +155,8 @@ void QueryGraph::buildColumnEquivalences()
         if (!lhs_resolved || !rhs_resolved)
             continue;
 
-        /// Only an exact equality is transitive: for `FixedString` x and `String` y, z, `x = y AND x = z` does not imply `y = z`.
-        if (!JoinCommon::isExactJoinKeyEquality(lhs_resolved->getType(), rhs_resolved->getType()))
+        /// For `FixedString` x and `String` y, z, `x = y AND x = z` does not imply `y = z`.
+        if (!isTransitiveKeyEquality(lhs_resolved->getType(), rhs_resolved->getType()))
             continue;
 
         auto lhs_rel = lhs_resolved->getSourceRelations().getSingleBit();
@@ -257,7 +266,7 @@ static void cleanupJoinPredicates(
                 return false;
 
             /// Same rule as in `buildColumnEquivalences`: such a predicate is neither redundant nor a source of equivalences.
-            if (!JoinCommon::isExactJoinKeyEquality(lhs_resolved->getType(), rhs_resolved->getType()))
+            if (!isTransitiveKeyEquality(lhs_resolved->getType(), rhs_resolved->getType()))
                 return false;
 
             auto lhs_class = equiv.getClass(*lhs_resolved);

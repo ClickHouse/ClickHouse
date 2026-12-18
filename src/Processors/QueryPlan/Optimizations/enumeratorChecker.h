@@ -135,9 +135,15 @@ EnumeratorCheckerWithCosts<TDPTable, TOptimizer>::accept(const UInt result_subse
     else if (kind == JoinKind::Inner && !connected)
         kind = JoinKind::Cross;
 
-    auto selectivity = optimizer.computeSelectivityMask(edge, left_mask, right_mask);
     const auto & left_entry = dp_table[lhs_subset];
     const auto & right_entry = dp_table[rhs_subset];
+    /// A semi or anti join takes the selectivity for the fraction of rows with a match. There a smaller distinct count
+    /// means more matches, so the limit by the rows of an input is only for the other joins.
+    const bool limit_by_input_rows = strictness == JoinStrictness::All;
+    auto selectivity = optimizer.computeSelectivityMask(
+        edge, left_mask, right_mask,
+        limit_by_input_rows ? left_entry.estimated_rows : std::nullopt,
+        limit_by_input_rows ? right_entry.estimated_rows : std::nullopt);
     /// A join with an input without a row count adds no cost: it is the only join of its graph (see `buildQueryGraph`),
     /// so its plan is not compared with another one.
     double joined_rows = 0;
