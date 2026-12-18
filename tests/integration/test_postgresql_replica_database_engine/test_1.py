@@ -628,13 +628,22 @@ def test_merge_table_over_materialized_postgresql_database(started_cluster):
         f"SELECT key, value FROM merge('test_database', '^{table_name}$')"
         " ORDER BY key, value"
     )
+    # An `Alias` table takes the forced FINAL and the columns to skip from its target table.
+    instance.query("DROP TABLE IF EXISTS alias_over_matpg")
+    instance.query(
+        f"CREATE TABLE alias_over_matpg ENGINE = Alias('test_database', '{table_name}')"
+    )
+    alias_query = "SELECT key, value FROM alias_over_matpg ORDER BY key, value"
 
-    for query in [direct_query, merge_query]:
+    for query in [direct_query, merge_query, alias_query]:
         explain = instance.query(f"EXPLAIN actions=1 {query}")
         assert "FINAL: 1" in explain, explain
 
     assert instance.query(direct_query) == expected
     assert instance.query(merge_query) == expected
+    assert instance.query(alias_query) == expected
+    assert instance.query("SELECT count() FROM alias_over_matpg") == "2\n"
+    instance.query("DROP TABLE alias_over_matpg")
 
 
 def test_reads_during_startup_window_use_final(started_cluster):
