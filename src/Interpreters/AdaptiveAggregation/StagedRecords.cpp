@@ -192,9 +192,8 @@ void fillMaskTables(AdaptiveArgumentLayout & layout)
     {
         const auto & lowest = layout.sharing_slots[static_cast<size_t>(std::countr_zero(mask))];
         const size_t rest = mask & (mask - 1);
-        layout.fixed_slot_bytes_of_mask[mask] = layout.fixed_slot_bytes_of_mask[rest] + static_cast<UInt32>(lowest.fixed_bytes);
-        layout.variable_slot_values_of_mask[mask]
-            = layout.variable_slot_values_of_mask[rest] + static_cast<UInt32>(lowest.variable_fields.size());
+        layout.fixed_slot_bytes_of_mask[mask] = layout.fixed_slot_bytes_of_mask[rest] + lowest.fixed_bytes;
+        layout.variable_slot_values_of_mask[mask] = layout.variable_slot_values_of_mask[rest] + lowest.variable_fields.size();
     }
 }
 

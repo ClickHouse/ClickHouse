@@ -153,11 +153,13 @@ struct AdaptiveArgumentLayout
     /// The sharing slots in slot order, at most `staged_max_sharing_slots`: bit `k` of the divergence byte
     /// stands for `sharing_slots[k]`.
     VectorWithMemoryTracking<SharingSlot> sharing_slots;
-    /// For every value of the divergence byte, a mask of the sharing slots: the bytes of the fixed-size slot
-    /// fields of a record that carries the slot fields of those slots, the last bytes of the record, and the
-    /// number of its variable-size slot fields. Without sharing slots there is one mask, 0, with none.
-    VectorWithMemoryTracking<UInt32> fixed_slot_bytes_of_mask;
-    VectorWithMemoryTracking<UInt32> variable_slot_values_of_mask;
+
+    /// Each divergence mask gives the total size of the fixed-size slot fields at the end of the record
+    /// and the number of variable-size slot fields. Without sharing slots, the only mask and both totals
+    /// are zero. Keep the full byte count so `PartitionedRecordBuffer` can reject an oversized record.
+    VectorWithMemoryTracking<size_t> fixed_slot_bytes_of_mask;
+    VectorWithMemoryTracking<size_t> variable_slot_values_of_mask;
+
     /// When a record may stand for several rows, as the record of a row selection with a `count` among the
     /// selecting aggregates (see `AdaptiveRowSelection`): where it keeps that number, as a staged
     /// multiplicity (see `staged_multiplicity_max`) after the fixed-size arguments, which open the record.
@@ -969,8 +971,8 @@ struct StagedRecordSlots
     const std::optional<size_t> divergence_offset;
     /// The tables of the layout (see `AdaptiveArgumentLayout::fixed_slot_bytes_of_mask`), which outlives
     /// the format.
-    const UInt32 * const fixed_bytes_of_mask;
-    const UInt32 * const variable_values_of_mask;
+    const size_t * const fixed_bytes_of_mask;
+    const size_t * const variable_values_of_mask;
 };
 
 /// The slots of a layout without sharing slots (see `StagedRecordSlots`): no record carries slot fields, and
