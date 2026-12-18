@@ -11,6 +11,8 @@ import { BetaBadge } from "/snippets/components/BetaBadge/BetaBadge.jsx";
 
 import { ClickStackIntegrates } from '/snippets/components/ClickStackIntegrates/ClickStackIntegrates.jsx'
 
+import ManagedTelemetryCredentials from '/snippets/clickstack/_managed_telemetry_credentials.mdx';
+
 <ClickStackIntegrates signals={['traces', 'metrics']} />
 
 GraphOS Router and Apollo Router Core have built-in OTLP exporters for traces and metrics. You turn them on in the router's YAML configuration and point them at ClickHouse Observability, with no collector or plugin to install.
@@ -30,7 +32,7 @@ GraphOS Router and Apollo Router Core have built-in OTLP exporters for traces an
 
 <BetaBadge label="Beta offering" />
 
-Open ClickHouse Observability and go to **Team Settings → Data → Managed Telemetry**. Copy your OTLP HTTP endpoint and API key.
+<ManagedTelemetryCredentials />
 
 </Tab>
 <Tab title="Self-managed" id="self-managed">
