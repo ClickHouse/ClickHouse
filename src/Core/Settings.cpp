@@ -8731,7 +8731,7 @@ Possible values:
 - 0 - Disable
 - 1 - Enable
 )", 0, \
-        {"26.11", false, true, "New setting to compute the expressions with a small fixed-size result of a `String` or `FixedString` column before window functions, so that the window functions buffer the result instead of the column. previous_value=false so `compatibility` with versions before 26.11 restores the previous behavior."}) \
+        {"27.1", false, true, "New setting to compute the expressions with a small fixed-size result of a `String` or `FixedString` column before window functions, so that the window functions buffer the result instead of the column. previous_value=false so `compatibility` with versions before 27.1 restores the previous behavior."}) \
     DECLARE(Bool, query_plan_convert_outer_join_to_inner_join, true, R"(
 Allow to convert `OUTER JOIN` to `INNER JOIN` if filter after `JOIN` always filters default values
 )", 0, \
