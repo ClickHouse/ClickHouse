@@ -77,7 +77,7 @@ function select_thread()
 
 echo "Starting alters"
 
-TIMEOUT=20
+TIMEOUT=10
 
 
 # Selects should run successfully

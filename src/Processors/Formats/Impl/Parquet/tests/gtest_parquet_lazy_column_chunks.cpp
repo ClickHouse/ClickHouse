@@ -12,6 +12,7 @@
 #include <Common/MemoryTracker.h>
 #include <Common/ThreadStatus.h>
 #include <Common/scope_guard_safe.h>
+#include <Common/iota.h>
 #include <IO/ReadBufferFromMemory.h>
 #include <IO/WriteBufferFromString.h>
 
@@ -22,7 +23,6 @@
 #include <chrono>
 #include <functional>
 #include <optional>
-#include <numeric>
 #include <random>
 #include <thread>
 
@@ -294,7 +294,7 @@ parq::FileMetaData parseLazy(const std::string & bytes)
     for (const auto & offsets : skeleton.offsets)
         max_columns = std::max(max_columns, offsets.empty() ? 0 : offsets.size() - 1);
     ColumnIndices all_columns(max_columns);
-    std::iota(all_columns.begin(), all_columns.end(), 0);
+    iota(all_columns.data(), all_columns.size(), size_t{0});
 
     VectorWithMemoryTracking<FileColumnChunks> chunks;
     deserializeColumnChunks(bytes.data(), bytes.size(), skeleton.offsets, all_columns, chunks);
