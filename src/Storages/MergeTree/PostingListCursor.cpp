@@ -887,7 +887,14 @@ PostingsApplyWindow PostingListCursor::linearDecodedCoarse(UInt8 * data, size_t 
 
         const size_t rows_begin = std::max(static_cast<size_t>(decoded_values_ptr[i]) << coarse_shift, row_offset);
         const size_t rows_end = std::min((static_cast<size_t>(decoded_values_ptr[run_end - 1]) + 1) << coarse_shift, window_end);
-        chassert(rows_begin < rows_end);
+
+        /// The clamps keep the range inside the window unless it is empty. `decodeBlock` checks only the last value of
+        /// a block, so a block id of a corrupted block that is below the window makes it inverted.
+        if (rows_begin >= rows_end)
+        {
+            throw Exception(ErrorCodes::CORRUPTED_DATA,
+                "Corrupted data in lazy posting list cursor: block ids of block {} are not strictly increasing", current_block);
+        }
 
         padDenseRange<op>(data + (rows_begin - row_offset), rows_end - rows_begin);
         written.extend(rows_begin, rows_end);

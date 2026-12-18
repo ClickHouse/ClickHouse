@@ -4265,3 +4265,28 @@ TEST(PostingListCursorTest, CoarseSegmentDecodeRejectsBlockBeyondRowRange)
         }
     }
 }
+
+TEST(PostingListCursorTest, CoarseLinearOrRejectsBlockIdsNotIncreasing)
+{
+    /// The encoder takes the deltas modulo 2^32, so the middle block id 5 is stored as the wrapped delta from 20.
+    /// The block still ends at the block id of its Index Section entry, which is all `decodeBlock` checks.
+    const UInt8 shift = 4;
+    for (const auto type : {IPostingListCodec::Type::PFor, IPostingListCodec::Type::Bitpacking})
+    {
+        auto data = makeCoarseMultiBlockData({{20, 5, 1000}}, shift, type);
+        auto cursor = makeMultiBlockCursor(data);
+
+        /// The rows of the block id 5 end before the window.
+        const size_t row_offset = 10 << shift;
+        std::vector<UInt8> buf(16000, 0);
+        try
+        {
+            cursor->linearOr(buf.data(), row_offset, buf.size());
+            FAIL() << "Expected CORRUPTED_DATA";
+        }
+        catch (const Exception & e)
+        {
+            EXPECT_EQ(e.code(), ErrorCodes::CORRUPTED_DATA) << e.message();
+        }
+    }
+}
