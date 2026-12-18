@@ -55,6 +55,7 @@
 #include <Storages/SelectQueryInfo.h>
 #include <Storages/StorageInMemoryMetadata.h>
 #include <fmt/ranges.h>
+#include <Common/CurrentThread.h>
 #include <Common/logger_useful.h>
 
 
@@ -445,6 +446,10 @@ std::optional<PreformattedMessage> getReasonChildPlanSetsCannotBeShipped(QueryPl
 std::optional<PreformattedMessage>
 getReasonPlanCannotBeDistributed(QueryPlan::Node & root, const QueryPlanOptimizationSettings & optimization_settings)
 {
+    /// The distributed executor takes the query context from the current thread.
+    if (!CurrentThread::tryGetQueryContext())
+        return PreformattedMessage::create("make_distributed_plan requires a query context, and the plan is built outside of a query");
+
     /// `disableProjectionsForDistributedPlan` turns the implicit projections off for a distributed plan, and the
     /// forced projection can be one of them. A query that forces a projection therefore cannot be
     /// distributed. Settings only, so it goes first.
