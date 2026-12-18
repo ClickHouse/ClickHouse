@@ -1,0 +1,15 @@
+LowCardinality(Nullable(String))
+0	a	String
+1	b	String
+2	a	String
+3	b	String
+LowCardinality(String)
+0	String
+1	String
+a	String
+a	String
+a	String
+\N	None
+a	String
+['a']
+a	LowCardinality(String)
