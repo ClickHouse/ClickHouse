@@ -3098,10 +3098,11 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
     /// A user-written `COLUMN_UUID` is accepted only while the feature is enabled. A stored definition keeps
     /// the UUIDs it carries: metadata read back from disk, a DDL replay and a backup stay loadable after the
     /// server is restarted with the setting disabled. `ATTACH ... FROM '<path>'` supplies a fresh declaration
-    /// for data whose directory does not encode identities, so it is validated like `CREATE`. The inner
-    /// tables of a TimeSeries table are checked here as well, before any of them is created.
+    /// for data whose directory does not encode identities, so it is validated like `CREATE`. An internal
+    /// `CREATE` repeats a stored or already checked definition (e.g. the target a refreshable view
+    /// re-creates). The inner tables of a TimeSeries table are checked here as well, before any of them is created.
     if (!create.isTemporary() && isFreshDefinition(mode) && !is_restore_from_backup
-        && !getContext()->isDDLOrOnClusterInternal())
+        && !getContext()->isDDLOrOnClusterInternal() && !internal)
     {
         if (!enable_column_uuids)
         {
@@ -3188,7 +3189,7 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
     /// After normalization the list contains the physical columns (`Nested` declarations are flattened and their
     /// identities derived), so check the final identities as well as the declarations checked above.
     if (!create.isTemporary() && isFreshDefinition(mode) && !is_restore_from_backup
-        && !getContext()->isDDLOrOnClusterInternal())
+        && !getContext()->isDDLOrOnClusterInternal() && !internal)
         properties.columns.validateColumnUUIDsUnique();
 
     /// Only here is an engine inherited through `AS` known. A table of a streaming engine defined by a user, with `CREATE`
