@@ -12,6 +12,9 @@
 #include <optional>
 
 #if USE_AWS_S3
+#include <Common/StringUtils.h>
+#include <IO/ReadBufferFromFile.h>
+#include <IO/ReadHelpers.h>
 #include <IO/S3/Client.h>
 #include <IO/S3/Credentials.h>
 
@@ -25,6 +28,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
+    extern const int EMPTY_DATA_PASSED;
     extern const int S3_ERROR;
     extern const int SUPPORT_IS_DISABLED;
 }
@@ -34,10 +38,12 @@ namespace IcebergRESTCatalog
 
 CredentialVendor::CredentialVendor(
     const std::shared_ptr<S3::AWSAssumeRoleClient> & sts_client_,
-    IcebergRESTCatalogWarehouseCredential warehouse_role_,
+    IcebergRESTCatalogWarehouseCredential vending_role_,
+    String web_identity_token_file_,
     const std::shared_ptr<const S3::Client> & warehouse_s3_client_)
     : sts_client(sts_client_)
-    , warehouse_role(std::move(warehouse_role_))
+    , vending_role(std::move(vending_role_))
+    , web_identity_token_file(std::move(web_identity_token_file_))
     , warehouse_s3_client(warehouse_s3_client_)
 {
 }
@@ -72,6 +78,18 @@ String escapeForIAM(const String & value)
             result += c;
     }
     return result;
+}
+
+/// Kubelet rotates token, so file is read for each request.
+String readWebIdentityToken(const String & token_file)
+{
+    String token;
+    ReadBufferFromFile in(token_file);
+    readStringUntilEOF(token, in);
+    String trimmed(trimWhitespace(token));
+    if (trimmed.empty())
+        throw Exception(ErrorCodes::EMPTY_DATA_PASSED, "Web identity token file {} is empty", token_file);
+    return trimmed;
 }
 
 /// One statement of a policy. `NotAction` and `NotResource` as keys mean "all except these".
@@ -114,7 +132,7 @@ String getPartition(const String & role_arn)
 String CredentialVendor::buildSessionPolicy(const String & bucket, const String & key, VendedAccessLevel access) const
 {
     /// Bucket is in same partition as role.
-    const auto bucket_arn = fmt::format("arn:{}:s3:::{}", getPartition(warehouse_role.role_arn), bucket);
+    const auto bucket_arn = fmt::format("arn:{}:s3:::{}", getPartition(vending_role.role_arn), bucket);
     /// Namespace and table names can have any characters.
     const auto table_prefix = key.empty() ? String() : escapeForIAM(key) + "/";
     const auto table_objects_arn = fmt::format("{}/{}*", bucket_arn, table_prefix);
@@ -190,20 +208,21 @@ S3::AssumeRoleResult CredentialVendor::assumeRole(const String & location, Vende
             policy.size(),
             MAX_SESSION_POLICY_LENGTH);
 
-    /// Build request.
-    S3::AssumeRoleRequest request(
-        Aws::String(warehouse_role.role_arn),
-        Aws::String(warehouse_role.getSessionName()),
-        Aws::String(warehouse_role.external_id),
-        Aws::String(policy));
+    std::optional<Aws::String> web_identity_token;
+    if (vending_role.usesServerIdentity())
+        web_identity_token = readWebIdentityToken(web_identity_token_file);
 
-    /// Send request.
-    const auto outcome = sts_client->assumeRole(request);
+    const auto outcome = sts_client->assumeRole(S3::AssumeRoleRequest(
+        Aws::String(vending_role.role_arn),
+        Aws::String(vending_role.getSessionName()),
+        Aws::String(vending_role.external_id),
+        Aws::String(policy),
+        std::move(web_identity_token)));
     if (!outcome.IsSuccess())
         throw Exception(
             ErrorCodes::S3_ERROR,
             "Cannot assume role {} to vend credentials for {}: {}",
-            warehouse_role.role_arn,
+            vending_role.role_arn,
             location,
             outcome.GetError().GetMessage());
     const auto & result = outcome.GetResult();
@@ -211,10 +230,10 @@ S3::AssumeRoleResult CredentialVendor::assumeRole(const String & location, Vende
     /// Verify.
     if (result.getAccessKeyID().empty() || result.getSecretAccessKey().empty())
         throw Exception(
-            ErrorCodes::S3_ERROR, "STS returned no credentials for role {} to vend credentials for {}", warehouse_role.role_arn, location);
+            ErrorCodes::S3_ERROR, "STS returned no credentials for role {} to vend credentials for {}", vending_role.role_arn, location);
     if (result.getExpiration().Millis() == 0)
         throw Exception(
-            ErrorCodes::S3_ERROR, "STS returned no expiration time for role {} to vend credentials for {}", warehouse_role.role_arn, location);
+            ErrorCodes::S3_ERROR, "STS returned no expiration time for role {} to vend credentials for {}", vending_role.role_arn, location);
 
     return result;
 }

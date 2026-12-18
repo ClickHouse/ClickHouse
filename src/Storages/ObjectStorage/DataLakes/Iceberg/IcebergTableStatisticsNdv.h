@@ -61,8 +61,9 @@ bool canWriteIcebergTableStatisticsNdvOnCurrentSnapshot(const Poco::JSON::Object
 
 /// Writes the Puffin statistics file of `snapshot` and registers it in `metadata`: `column_sketches`, unioned with the
 /// parent snapshot's sketches if `union_with_parent`, or the parent's sketches without `column_sketches` (a commit that
-/// writes no rows). Writes nothing if the parent is used and has rows but no sketches. Never throws. Returns the
-/// storage path of the written file, to remove if the commit fails.
+/// writes no rows). With `union_with_parent`, the new entry replaces the parent snapshot's. Writes nothing if the parent
+/// is used and has rows but no sketches. Never throws. Returns the storage path of the written file, to remove if the
+/// commit fails.
 std::optional<String> writeIcebergTableStatisticsNdv(
     IcebergColumnSketches * column_sketches,
     bool union_with_parent,
