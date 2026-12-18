@@ -22,6 +22,7 @@
 #include <Core/UUID.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeDynamic.h>
+#include <DataTypes/DataTypeEnum.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeNullable.h>
@@ -43,6 +44,7 @@
 #include <base/arithmeticOverflow.h>
 
 #include <functional>
+#include <limits>
 #include <unordered_set>
 
 namespace DB::ErrorCodes
@@ -1527,6 +1529,48 @@ std::optional<std::pair<ColumnVariant::Discriminator, ColumnPtr>> tryCastToInteg
     return std::nullopt;
 }
 
+/// With `output_format_parquet_enum_as_byte_array = 0` the writer stores an `Enum8` or `Enum16` member of a `Variant`
+/// as its underlying integer (a shredded `INT8`/`INT16` or a residual integer primitive), so the value is read back as
+/// an integer. When no integer arm took it, put it into the only enum arm that has this value.
+template <typename EnumType>
+bool enumHasIntegerValue(const IDataType & type, Int64 value)
+{
+    using FieldType = typename EnumType::FieldType;
+    if (value < std::numeric_limits<FieldType>::min() || value > std::numeric_limits<FieldType>::max())
+        return false;
+    return assert_cast<const EnumType &>(type).hasValue(static_cast<FieldType>(value));
+}
+
+std::optional<std::pair<ColumnVariant::Discriminator, ColumnPtr>> tryCastToEnumVariantArm(
+    const DataTypeVariant & variant_type, const DataTypePtr & source_type, const ColumnPtr & source_column)
+{
+    const auto source_type_id = source_type->getTypeId();
+    if (source_type_id != TypeIndex::Int8 && source_type_id != TypeIndex::Int16 && source_type_id != TypeIndex::Int32 && source_type_id != TypeIndex::Int64)
+        return std::nullopt;
+
+    const Int64 value = source_column->getInt(0);
+    std::optional<size_t> enum_member;
+    const auto & members = variant_type.getVariants();
+    for (size_t i = 0; i < members.size(); ++i)
+    {
+        const auto member_type_id = members[i]->getTypeId();
+        const bool has_value = (member_type_id == TypeIndex::Enum8 && enumHasIntegerValue<DataTypeEnum8>(*members[i], value))
+            || (member_type_id == TypeIndex::Enum16 && enumHasIntegerValue<DataTypeEnum16>(*members[i], value));
+        if (!has_value)
+            continue;
+        /// Ambiguous: the value cannot be attributed to one of the enum members.
+        if (enum_member)
+            return std::nullopt;
+        enum_member = i;
+    }
+
+    if (!enum_member)
+        return std::nullopt;
+
+    ColumnPtr casted = castColumnAccurate({source_column, source_type, "__parquet_variant_value"}, members[*enum_member])->convertToFullColumnIfConst();
+    return std::make_pair(static_cast<ColumnVariant::Discriminator>(*enum_member), std::move(casted));
+}
+
 /// `VARIANT` has one primitive per family of temporal and decimal types, so a value read back has the type of
 /// the primitive, not the type it was written from: a `Date` is read as `Date32`, a `DateTime` as
 /// `DateTime64(6, 'UTC')`, a `Decimal(P, S)` with the carrier width of its primitive. When the `Variant` carrier
@@ -1706,6 +1750,12 @@ void insertVariantValueIntoTypedColumn(
         if (auto array_arm = tryCastToLosslessVariantArrayArm(*variant_type, source_type, source_column))
         {
             assert_cast<ColumnVariant &>(column).insertIntoVariantFrom(array_arm->first, *array_arm->second, 0);
+            return;
+        }
+
+        if (auto enum_arm = tryCastToEnumVariantArm(*variant_type, source_type, source_column))
+        {
+            assert_cast<ColumnVariant &>(column).insertIntoVariantFrom(enum_arm->first, *enum_arm->second, 0);
             return;
         }
 

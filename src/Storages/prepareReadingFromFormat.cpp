@@ -247,7 +247,7 @@ ReadFromFormatInfo prepareReadingFromFormat(
     {
         if (supports_tuple_elements)
         {
-            columns_to_read = filterTupleColumnsToRead(info.requested_columns);
+            columns_to_read = filterTupleColumnsToRead(info.requested_columns, &storage_snapshot->metadata->getColumns());
         }
         else if (!columns_to_read.empty())
         {
@@ -367,7 +367,7 @@ ReadFromFormatInfo prepareReadingFromFormat(
     return info;
 }
 
-Names filterTupleColumnsToRead(NamesAndTypesList & requested_columns)
+Names filterTupleColumnsToRead(NamesAndTypesList & requested_columns, const ColumnsDescription * storage_columns)
 {
     /// Format can read tuple element subcolumns, e.g. `t.x` or `t.a.x`.
     /// Some formats can also read fixed `JSON` / `Dynamic` subcolumns directly.
@@ -457,7 +457,11 @@ Names filterTupleColumnsToRead(NamesAndTypesList & requested_columns)
                 column_info.type = ISerialization::createFromPath(column_info.path, column_info.path.size()).type;
             else if (const auto * object_type = typeid_cast<const DataTypeObject *>(column_to_read.getTypeInStorage().get()))
             {
-                if (object_type->getTypedPaths().contains(column_to_read.getSubcolumnName()))
+                /// When the parent column has a default expression, read the whole column, so that the default is
+                /// applied to it when it is missing from the file, and extract the path afterwards.
+                const auto * column_in_storage = storage_columns ? storage_columns->tryGet(column_info.name_in_storage) : nullptr;
+                const bool parent_has_default = column_in_storage && column_in_storage->default_desc.expression;
+                if (!parent_has_default && object_type->getTypedPaths().contains(column_to_read.getSubcolumnName()))
                     column_info.name = column_to_read.name;
             }
         }

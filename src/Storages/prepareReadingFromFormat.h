@@ -150,7 +150,9 @@ namespace DB
         const PrepareReadingFromFormatHiveParams & hive_parameters = {});
 
     /// Returns columns_to_read from file.
-    Names filterTupleColumnsToRead(NamesAndTypesList & requested_columns);
+    /// A declared `JSON` path is not read directly when its parent column has a default expression in `storage_columns`:
+    /// the default is evaluated for the whole parent column when it is absent from the file.
+    Names filterTupleColumnsToRead(NamesAndTypesList & requested_columns, const ColumnsDescription * storage_columns = nullptr);
 
     /// Returns columns that file-like storages can use in `PREWHERE` for this exact format.
     /// Top-level columns come from metadata. Format-readable subcolumns are added only for
