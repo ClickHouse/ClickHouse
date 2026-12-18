@@ -11347,6 +11347,16 @@ Allow to create databases with `Engine = MaterializedPostgreSQL(...)`.
 )", EXPERIMENTAL, allow_experimental_database_materialized_postgresql, \
         {"26.11", false, false, "Added an alias for setting `allow_experimental_database_materialized_postgresql`."}) \
     \
+    DECLARE(Bool, enable_database_overlay, false, R"(
+Allow to create databases with `Engine = Overlay(...)`.
+)", EXPERIMENTAL, \
+        {"26.11", false, false, "New setting to enable the experimental `Overlay` database engine."}) \
+    \
+    DECLARE(Bool, enable_database_cluster, false, R"(
+Allow to create databases with `Engine = Cluster(...)`.
+)", EXPERIMENTAL, \
+        {"26.11", false, false, "New setting to enable the experimental `Cluster` database engine."}) \
+    \
     DECLARE(Bool, allow_nullable_tuple_in_extracted_subcolumns, true, R"(
 Controls whether extracted subcolumns of type `Tuple(...)` can be typed as `Nullable(Tuple(...))`.
 

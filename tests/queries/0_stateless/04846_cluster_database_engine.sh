@@ -4,6 +4,8 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
+CLICKHOUSE_CLIENT="${CLICKHOUSE_CLIENT} --enable_database_cluster=1"
+
 # The `Cluster` database engine provides real-time access to the tables of a database on a cluster
 # from the server configuration. The test clusters used here (`test_shard_localhost`,
 # `test_cluster_two_shards`) point back to this same server.
