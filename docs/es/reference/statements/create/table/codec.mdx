@@ -91,6 +91,99 @@ Los niveles de compresión altos son útiles en escenarios asimétricos, como cu
   Este códec está en fase Beta y requiere `SET enable_zxc_codec = 1` para poder usarse.
 </Note>
 
+### MinLZ {#minlz}
+
+<ExperimentalBadge />
+
+`MinLZ[(level)]` — [algoritmo de compresión MinLZ](https://github.com/minio/minlz) con `level` configurable. Niveles posibles: -1, 1, 2, 4, 5, 6 y 7. Nivel predeterminado: 1.
+
+`MinLZ` tiene niveles de dos tipos. Los niveles -1, 1 y 2 son del mismo tipo que `LZ4`: LZ alineado a bytes sin codificación de entropía, pensado para una compresión rápida; el nivel -1 es el más rápido, y el nivel 2 es el que genera los datos más pequeños de los tres. Los niveles 4 a 7 añaden codificación de entropía: las coincidencias y los literales se escriben en flujos separados con códigos de Huffman, en una disposición pensada para decodificar con instrucciones vectoriales. Sus datos ocupan entre un 27 y un 38 % menos que los de los niveles -1, 1 y 2, y se descomprimen aproximadamente a la misma velocidad que los de los niveles 1 y 2 con NEON y con AVX2, y entre 1.4 y 1.65 veces más rápido con AVX-512. Los niveles 4, 5 y 6 buscan coincidencias del mismo modo que los niveles -1, 1 y 2, mientras que el nivel 7 dedica mucho más tiempo a la búsqueda. Cuando un bloque sin codificación de entropía resulta más pequeño (secuencias largas de valores iguales y datos de unos pocos kilobytes o menos), los niveles 4 a 7 escriben un bloque de ese tipo. ClickHouse cuenta con su propia implementación de los formatos de bloque de MinLZ, de modo que los datos comprimidos son bloques que las bibliotecas de MinLZ pueden leer. El nivel 3 de esas bibliotecas no está disponible: comprime decenas de veces más lento que el nivel 4 y genera datos más grandes.
+
+Los niveles 4 a 7 tienen núcleos con NEON, con AVX2 y con AVX-512. En x86-64, los núcleos con AVX-512 se seleccionan cuando el servidor se ejecuta en una CPU que dispone de las instrucciones de Intel Ice Lake (entre ellas VBMI, VBMI2, BITALG y GFNI; por ejemplo, Intel Xeon a partir de Ice Lake y AMD EPYC a partir de Zen 4); en las demás CPU se ejecutan los núcleos con AVX2. Los datos comprimidos no dependen de la CPU.
+
+A continuación se muestra la media geométrica sobre muestras de las cinco tablas de la [comparación detallada](#detailed-comparison-on-five-tables) que aparece más adelante, con la velocidad en MB de datos sin comprimir por segundo en un núcleo de CPU, en dos máquinas de AWS: Graviton4 (aarch64) e Intel Xeon Platinum 8488C (x86-64):
+
+| Códec       | Relación de compresión | Velocidad de compresión, Graviton4 | Velocidad de descompresión, Graviton4 | Velocidad de compresión, Xeon | Velocidad de descompresión, Xeon |
+| ----------- | ---------------------: | ---------------------------------: | ------------------------------------: | ----------------------------: | -------------------------------: |
+| `LZ4`       |                   3.10 |                               1112 |                                  3945 |                          1214 |                             4161 |
+| `LZ4HC`     |                   4.16 |                               43.4 |                                  4283 |                          40.7 |                             4710 |
+| `ZXC(1)`    |                   2.51 |                               1332 |                                 12006 |                          1330 |                            10325 |
+| `ZXC(3)`    |                   3.21 |                                403 |                                  9498 |                           376 |                             8312 |
+| `ZXC(7)`    |                   5.28 |                               11.6 |                                  5664 |                          12.1 |                             6106 |
+| `ZSTD(1)`   |                   5.16 |                                650 |                                  2037 |                           719 |                             2206 |
+| `ZSTD(3)`   |                   5.44 |                                544 |                                  2268 |                           590 |                             2580 |
+| `ZSTD(9)`   |                   5.74 |                               93.6 |                                  2419 |                           116 |                             2742 |
+| `MinLZ(-1)` |                   2.79 |                               1999 |                                  6072 |                          2023 |                             5475 |
+| `MinLZ(1)`  |                   3.48 |                               1204 |                                  4612 |                          1260 |                             4412 |
+| `MinLZ(2)`  |                   3.92 |                                666 |                                  4369 |                           682 |                             4236 |
+| `MinLZ(4)`  |                   4.48 |                                963 |                                  4886 |                          1332 |                             7008 |
+| `MinLZ(5)`  |                   5.01 |                                737 |                                  4544 |                           936 |                             6411 |
+| `MinLZ(6)`  |                   5.39 |                                441 |                                  4385 |                           507 |                             6135 |
+| `MinLZ(7)`  |                   5.79 |                               86.3 |                                  4506 |                           106 |                             6156 |
+
+* `MinLZ(1)`, el valor predeterminado, reduce el tamaño de los datos un 11% respecto a `LZ4` y es algo más rápido en ambos sentidos: comprime 1.08 veces más rápido en Graviton4 y 1.04 veces más rápido en el Xeon, y descomprime 1.17 veces más rápido en Graviton4 y 1.06 veces más rápido en el Xeon. Los resultados dependen de la tabla: los datos van desde un 24% más pequeños hasta un 2% más grandes, la velocidad de compresión es de 0.9 a 1.2 veces la de `LZ4` y la velocidad de descompresión es de 0.75 a 0.8 veces la de `LZ4` en texto, de 0.8 a 1.0 en JSON, igual en una tabla de analítica web y de 1.3 a 2.0 en columnas numéricas con muchos valores repetidos.
+* `MinLZ(-1)` es el más rápido al comprimir: de 1.7 a 1.8 veces más rápido que `LZ4` (de 1.25 a 2.3 veces, según la tabla), a cambio de datos un 11% más grandes. Descomprime 1.5 veces más rápido que `LZ4` en Graviton4 y 1.3 veces más rápido en el Xeon.
+* `MinLZ(2)` reduce el tamaño de los datos un 21% respecto a `LZ4`, con 0.6 veces su velocidad de compresión y aproximadamente la misma velocidad de descompresión (1.11 veces en Graviton4 y 1.02 en el Xeon). `ZSTD(1)` comprime tan rápido como `MinLZ(2)` y reduce los datos un 24% más, por lo que `MinLZ(2)` solo merece la pena por su descompresión, que es de 1.9 a 2.15 veces más rápida que la de `ZSTD(1)`.
+* Con la misma relación de compresión (`MinLZ(-1)`, `MinLZ(1)` y `MinLZ(2)` frente a `ZXC(2)`, `ZXC(4)` y `ZXC(5)`), `MinLZ` comprime de 2.4 a 4.5 veces más rápido que `ZXC`, mientras que `ZXC` descomprime de 1.6 a 2.1 veces más rápido que `MinLZ`. `ZXC` es adecuado para datos que se escriben una vez y se leen muchas veces, y `MinLZ`, para datos en los que la velocidad de compresión importa tanto como la de descompresión.
+* `MinLZ(4)` reduce el tamaño de los datos un 31% respecto a `LZ4`. En Graviton4 comprime a 0.87 veces la velocidad de `LZ4` y descomprime 1.24 veces más rápido (de 0.96 a 1.66 veces, según la tabla). En el Xeon comprime 1.1 veces más rápido que `LZ4` y descomprime 1.7 veces más rápido (de 1.4 a 2.25 veces, según la tabla). En promedio sobre el conjunto de tablas, supera a `MinLZ(2)` en todo: los datos son un 13% más pequeños, la compresión es 1.45 veces más rápida en Graviton4 y 1.95 veces más rápida en el Xeon, y la descompresión es 1.12 y 1.65 veces más rápida, respectivamente.
+* `MinLZ(5)`, `MinLZ(6)` y `MinLZ(7)` se acercan a `ZSTD(1)`, `ZSTD(3)` y `ZSTD(9)` en relación de compresión y velocidad de compresión, y descomprimen mucho más rápido: de 1.9 a 2.2 veces en promedio en Graviton4 y de 2.25 a 2.9 veces en el Xeon, y al menos 1.5 veces en todas las tablas. `MinLZ(5)` genera datos un 3% más grandes que `ZSTD(1)` y comprime 1.13 veces más rápido en Graviton4 y 1.3 veces más rápido en el Xeon. `MinLZ(6)` genera datos un 1% más grandes que `ZSTD(3)` con 0.81 veces su velocidad de compresión en Graviton4 y 0.86 en el Xeon. `MinLZ(7)` genera datos un 1% más pequeños que `ZSTD(9)` con 0.92 veces su velocidad de compresión; además, genera datos un 28% más pequeños que `LZ4HC` y comprime de 2 a 2.6 veces más rápido.
+* `ZXC(7)`, cuya relación de compresión se sitúa entre las de `MinLZ(5)` y `MinLZ(6)`, comprime entre 38 y 78 veces más lento que estos. En Graviton4 se descomprime entre 1.25 y 1.3 veces más rápido que ellos. En el Xeon, estos se descomprimen tan rápido como `ZXC(7)`: `MinLZ(5)`, 1.05 veces más rápido, y `MinLZ(6)`, a la misma velocidad.
+* Las cifras de los niveles 4 a 7 en el Xeon corresponden a los núcleos con AVX-512. Con los núcleos con AVX2, en la misma CPU, los niveles 4, 5, 6 y 7 comprimen a 1080, 826, 477 y 101 MB/s y se descomprimen a 5002, 4637, 4458 y 4571 MB/s: entre 1.05 y 1.23 veces más lentos al comprimir y entre 1.35 y 1.4 veces más lentos al descomprimir, lo que sigue siendo entre 1.07 y 1.2 veces más rápido en descompresión que `LZ4`. No se han medido CPU de AMD.
+
+El códec no conserva memoria entre bloques. Las tablas del compresor se asignan durante el procesamiento de un bloque: 32 KiB, 128 KiB y 576 KiB para los niveles -1, 1 y 2, y menos para un bloque de 64 KiB o de menor tamaño. Los niveles 4, 5 y 6 usan las tablas de los niveles -1, 1 y 2, y el nivel 7 usa tablas de 10 MiB. Los niveles 4 a 7 también mantienen en memoria los flujos de un bloque mientras se procesa: en la compresión, 1.1 MB para un bloque de 64 KiB y 2.1 MB para un bloque de 1 MiB (3.3 MB en el nivel 7), y en la descompresión, como máximo el tamaño del bloque más 0.4 MB.
+
+<Note>
+  Este códec es experimental y, para poder usarlo, es necesario ejecutar `SET enable_minlz_codec = 1`.
+</Note>
+
+### MISA77 {#misa77}
+
+<ExperimentalBadge />
+
+`MISA77[(level)]` — [algoritmo de compresión `misa77`](https://github.com/welcome-to-the-sunny-side/misa77) con `level` configurable. Niveles posibles: [1, 6] y [11, 13]. Nivel predeterminado: 3.
+
+`MISA77` es un códec pensado para el patrón de comprimir una vez y descomprimir muchas veces, como `ZXC`: dedica más tiempo de CPU a la compresión para lograr una descompresión más rápida. Los dos rangos de niveles corresponden a dos tipos de compresores y, dentro de cada rango, un nivel más alto comprime mejor, pero más despacio:
+
+* Los niveles 1 a 6 son LZ puro, como `LZ4`, `LZ4HC` y `ZXC`. Los niveles 1 a 5 escriben un formato propio de ClickHouse: el formato ligero de la biblioteca, adaptado a columnas de valores repetidos. Una coincidencia puede ser tan larga como los datos repetidos (en la biblioteca tiene como máximo 32 bytes, por lo que los datos no pueden reducirse más de unas 10 veces), y su origen puede estar a tan solo 16 bytes por detrás (en la biblioteca, 33 bytes), de modo que una secuencia de números iguales constituye una única coincidencia. El nivel 6 escribe el formato pesado de la biblioteca y es el más lento al comprimir.
+* Los niveles 11 a 13 añaden codificación de entropía, como `ZSTD`. Además, detectan valores de ancho fijo que cambian lentamente y codifican sus diferencias, como el códec `Delta`. Una columna de valores iguales no puede reducirse más de 150 a 230 veces.
+
+Media geométrica calculada sobre muestras de las cinco tablas de la [comparación detallada](#detailed-comparison-on-five-tables) que figura más abajo, en AWS Graviton4, con la velocidad expresada en MB de datos sin comprimir por segundo en un núcleo de CPU:
+
+| Códec        | Relación de compresión | Velocidad de compresión | Velocidad de descompresión |
+| ------------ | ---------------------: | ----------------------: | -------------------------: |
+| `LZ4`        |                   3.10 |                    1107 |                       3981 |
+| `LZ4HC`      |                   4.16 |                    42.5 |                       4280 |
+| `ZXC(3)`     |                   3.21 |                     399 |                       9483 |
+| `ZXC(4)`     |                   3.40 |                     299 |                       9137 |
+| `ZXC(5)`     |                   3.84 |                     153 |                       9311 |
+| `ZXC(6)`     |                   4.56 |                    18.1 |                       7293 |
+| `ZXC(7)`     |                   5.28 |                    11.6 |                       5800 |
+| `ZSTD(1)`    |                   5.16 |                     649 |                       2032 |
+| `ZSTD(3)`    |                   5.44 |                     536 |                       2266 |
+| `ZSTD(12)`   |                   5.83 |                    33.2 |                       2542 |
+| `ZSTD(22)`   |                   6.48 |                    5.45 |                       2221 |
+| `MISA77(1)`  |                   3.35 |                     521 |                      11481 |
+| `MISA77(2)`  |                   3.53 |                     359 |                      10653 |
+| `MISA77(3)`  |                   3.66 |                     186 |                      11241 |
+| `MISA77(4)`  |                   3.82 |                    71.7 |                      10317 |
+| `MISA77(5)`  |                   4.13 |                    15.1 |                      10115 |
+| `MISA77(6)`  |                   4.47 |                    3.47 |                       7401 |
+| `MISA77(11)` |                   6.07 |                    40.3 |                       3458 |
+| `MISA77(12)` |                   6.31 |                    7.31 |                       3727 |
+| `MISA77(13)` |                   6.74 |                    3.12 |                       3926 |
+
+* Los niveles LZ puros se descomprimen entre 2.5 y 2.9 veces más rápido que `LZ4`, y más rápido que el nivel de `ZXC` con la relación de compresión más cercana. `MISA77(1)` supera a `ZXC(3)` en las tres cifras: los datos ocupan un 4% menos, la compresión es 1.3 veces más rápida y la descompresión, 1.2 veces más rápida. `MISA77(3)` deja los datos un 7% más pequeños que `ZXC(4)` y se descomprime 1.2 veces más rápido, con 0.62 veces su velocidad de compresión. `MISA77(5)` deja los datos un 7% más pequeños que `ZXC(5)` y se descomprime 1.09 veces más rápido, pero comprime 10 veces más lento; tiene la relación de compresión de `LZ4HC`, se descomprime 2.4 veces más rápido y comprime 2.8 veces más lento.
+* En x86-64 (Intel Sapphire Rapids, con AVX2) las diferencias son mayores: los niveles 1 a 5 se descomprimen a entre 11.6 y 12.9 GB/s, es decir, entre 2.8 y 3.1 veces más rápido que `LZ4` y entre 1.4 y 1.6 veces más rápido que el nivel de `ZXC` con la relación de compresión más cercana.
+* La ventaja en velocidad de descompresión frente al nivel de `ZXC` con la relación de compresión más cercana depende de los datos: en AWS Graviton4 va de 1.15 a 1.8 veces en NOAA, `hits` y OnTime, y llega hasta 1.2 veces en texto (reseñas de Amazon). En `JSON` (Bluesky) solo la tienen los niveles 1 y 2: allí `ZXC(5)` se descomprime 1.4 veces más rápido que `MISA77(4)` y `MISA77(5)`, con datos entre un 1 y un 3% más grandes.
+* Una coincidencia no puede estar a menos de 16 bytes, por lo que las columnas de enteros con secuencias cortas de valores iguales se comprimen peor que con `LZ4`: `UserID` de `hits` se reduce 3.3 veces con `MISA77(3)` y 5.3 veces con `LZ4`.
+* Los niveles con codificación de entropía comprimen tan lento como los niveles altos de `ZSTD` (el nivel 11 se acerca a `ZSTD(12)`) y descomprimen aproximadamente 1.5 veces más rápido que `ZSTD`: entre 0.9 y 2 veces, según la tabla. Con el nivel 11, una tabla ocupa desde un 6% más hasta un 39% menos que con `ZSTD(3)`. La ganancia es mayor en columnas de números que cambian lentamente. No obstante, `ZSTD` comprime aún mejor estas columnas tras aplicar el códec `Delta`: `CODEC(Delta, ZSTD)`.
+
+La compresión reserva su memoria de trabajo para cada bloque. Para un bloque de 1 MiB, va de 0.3 a 2.7 MiB con los niveles 1 a 4, de 28 a 35 MiB con los niveles 5, 6 y 11, y de 50 a 65 MiB con los niveles 12 y 13. Con los niveles 1, 2 y 4, la mayor parte de esta memoria no depende del tamaño del bloque (0.13, 0.25 y 2.6 MiB), lo que los hace lentos con bloques pequeños. Los niveles con codificación de entropía están pensados para bloques grandes: el nivel 11 comprime peor que `ZSTD(1)` los bloques de 64 KiB o menos.
+
+<Note>
+  Este códec es experimental y, para usarlo, se requiere `SET enable_misa77_codec = 1`. El formato de los niveles 1 a 5 está definido en ClickHouse, y otros programas que usan la biblioteca `misa77` no pueden leerlo. Para los demás niveles, la biblioteca `misa77` no garantiza un formato estable de los datos comprimidos antes de su versión 1.0. El códec no está disponible en las compilaciones para plataformas big-endian.
+</Note>
+
 ### GDeflate {#gdeflate}
 
 <ExperimentalBadge />
@@ -286,6 +379,16 @@ El códec tampoco se puede aplicar a columnas LowCardinality de tablas MergeTree
 
 `T64` — Método de compresión que recorta los bits altos no utilizados de los valores de tipos de datos enteros (incluidos `Enum`, `Date` y `DateTime`). En cada paso de su algoritmo, el códec toma un bloque de 64 valores, los coloca en una matriz de bits de 64x64, la transpone, recorta los bits no utilizados de los valores y devuelve el resto como una secuencia. Los bits no utilizados son aquellos que no difieren entre los valores máximo y mínimo de toda la parte de datos para la que se utiliza la compresión.
 
+El códec acepta un argumento opcional que indica la variante:
+
+* `T64` o `T64('byte')` (predeterminado): la matriz de bits se transpone por bytes y solo el último byte de los valores, que se utiliza parcialmente, se transpone por bits.
+* `T64('bit')`: la matriz de bits se transpone completamente por bits. Es más lento y, por lo general, comprime mejor cuando va seguido de `ZSTD`, pero peor cuando va seguido de `LZ4`.
+* `T64('byte_mask')` y `T64('bit_mask')`: las mismas dos formas de transponer, pero el códec recorta todos los bits que son iguales en todos los valores del bloque comprimido, sea cual sea su posición en el valor, y no solo los bits altos. En los tipos con signo, estos bits se determinan por separado para los valores negativos y para los no negativos. Esto ahorra espacio cuando los bits bajos o intermedios de los valores son constantes, por ejemplo, cuando los valores son múltiplos de una potencia de dos. Estas variantes nunca almacenan más bits por valor que `T64('byte')` y `T64('bit')`, y almacenan el mismo número de bits cuando solo los bits altos son constantes.
+
+<Note>
+  Las variantes `byte_mask` y `bit_mask` son experimentales y, para utilizarlas, es necesario ejecutar `SET enable_t64_codec_mask_variants = 1`.
+</Note>
+
 Los códecs `DoubleDelta` y `Gorilla` se utilizan en Gorilla TSDB como componentes de su algoritmo de compresión. El método Gorilla es eficaz cuando hay una secuencia de valores que cambian lentamente junto con sus marcas de tiempo. Las marcas de tiempo se comprimen eficazmente con el códec `DoubleDelta` y los valores, con el códec `Gorilla`. Por ejemplo, para almacenar una tabla de forma eficiente, puede crearla con la siguiente configuración:
 
 ```sql
@@ -417,9 +520,7 @@ Cuando no se conoce el tipo de datos, como ocurre con las marcas, se utiliza la 
 
 ## Selección adaptativa de códecs {#adaptive-codec-selection}
 
-<BetaBadge />
-
-Los códecs especializados anteriores pueden reducir drásticamente el tamaño de los datos adecuados, pero elegirlos requiere experiencia, y ninguna opción única se adapta a una columna cuyos datos cambian con el tiempo. Con la configuración de MergeTree [`enable_adaptive_codec_selection`](/es/reference/settings/merge-tree-settings/enable#enable_adaptive_codec_selection) habilitada, ClickHouse elige por usted. Para las columnas que usan el códec predeterminado (`CODEC(Default)` o ningún `CODEC`), el códec que comprime un bloque al menor tamaño se elige entre el códec predeterminado de la tabla, `NONE` y los códecs especializados adecuados para el tipo de columna, ya sea cada uno por sí solo o, cuando el códec predeterminado es una compresión de uso general como `LZ4` o `ZSTD`, seguido de este. La elección se realiza en un bloque de cada [`adaptive_codec_selection_period`](/es/reference/settings/merge-tree-settings/other#adaptive_codec_selection_period) bloques y se reutiliza para los bloques intermedios.
+Los códecs especializados anteriores pueden reducir drásticamente el tamaño de los datos adecuados, pero elegirlos requiere experiencia, y ninguna opción única se adapta a una columna cuyos datos cambian con el tiempo. Con la configuración de MergeTree [`enable_adaptive_codec_selection`](/es/reference/settings/merge-tree-settings/enable#enable_adaptive_codec_selection), que está habilitada de forma predeterminada, ClickHouse elige por usted. Para las columnas que usan el códec predeterminado (`CODEC(Default)` o ningún `CODEC`), el códec que comprime un bloque al menor tamaño se elige entre el códec predeterminado de la tabla, `NONE` y los códecs especializados adecuados para el tipo de columna, ya sea cada uno por sí solo o, cuando el códec predeterminado es una compresión de uso general como `LZ4` o `ZSTD`, seguido de este. La elección se realiza en un bloque de cada [`adaptive_codec_selection_period`](/es/reference/settings/merge-tree-settings/other#adaptive_codec_selection_period) bloques y se reutiliza para los bloques intermedios.
 
 <Note>
   Actualmente se eligen códecs especializados para enteros de hasta 64 bits, enumeraciones, fechas y horas, `Decimal32`/`Decimal64`, `IPv4` y `Float32`/`Float64`. Las demás columnas eligen entre el códec predeterminado y `NONE` para sus valores.
@@ -434,8 +535,7 @@ CREATE TABLE adaptive
     user_id UInt64
 )
 ENGINE = MergeTree
-ORDER BY time
-SETTINGS enable_adaptive_codec_selection = 1;
+ORDER BY time;
 
 INSERT INTO adaptive SELECT toDateTime('2026-01-01') + number, cityHash64(number) FROM numbers(1000000);
 OPTIMIZE TABLE adaptive FINAL;
