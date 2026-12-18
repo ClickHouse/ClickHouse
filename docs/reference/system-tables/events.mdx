@@ -3668,6 +3668,14 @@ Time spent in fsync for Keeper changelog (uncompressed logs only)
 
 Time spent waiting for acquiring Keeper changelog lock
 
+### KeeperChangelogPrefilledFileNotReady {#keeperchangelogprefilledfilenotready}
+
+Number of rotations of the Keeper changelog that wanted a prefilled file and found none ready
+
+### KeeperChangelogPrefilledFiles {#keeperchangelogprefilledfiles}
+
+Number of new Keeper changelog files that were a prefilled file at the rotation
+
 ### KeeperChangelogStartupReadBytes {#keeperchangelogstartupreadbytes}
 
 Number of physical bytes (checksum + header + blob) read from changelog files by the parallel Keeper startup reader
@@ -3687,6 +3695,18 @@ Wall time spent stitching per-file parallel startup read results into LogEntrySt
 ### KeeperChangelogWrittenBytes {#keeperchangelogwrittenbytes}
 
 Number of bytes written to the changelog in Keeper
+
+### KeeperChangelogZeroFillBytes {#keeperchangelogzerofillbytes}
+
+Number of zero bytes that the Keeper thread wrote into the prefilled changelog files
+
+### KeeperChangelogZeroFillMicroseconds {#keeperchangelogzerofillmicroseconds}
+
+Time the Keeper thread spent in preparing prefilled changelog files (preallocation, zeros, sync)
+
+### KeeperChangelogZeroTailTruncations {#keeperchangelogzerotailtruncations}
+
+Number of Keeper changelog files truncated at startup because they ended with zero bytes after the last record (left by a crash in a prefilled file, see changelog_prefill_next_file)
 
 ### KeeperCheckRequest {#keepercheckrequest}
 
@@ -4851,6 +4871,10 @@ Number of attempts to acquire an exclusive lease in object storage given up beca
 ### ObjectStorageExpiredLeasesRemoved {#objectstorageexpiredleasesremoved}
 
 Number of expired lease objects and condemned markers removed from object storage.
+
+### ObjectStorageFinishedObjectsBytes {#objectstoragefinishedobjectsbytes}
+
+Total size of the objects the object storage source is done with: read to the end, or skipped without reading (e.g. by the query condition cache). It is the size of the whole objects as stored, whatever part of them was read, so it grows up to the total size of the objects of the query: compare it with `total_bytes_approx` of `system.processes` for the progress of a query whose total number of rows is not known.
 
 ### ObjectStorageGlobFilteredObjects {#objectstorageglobfilteredobjects}
 
@@ -7378,7 +7402,7 @@ Number of times a text index pattern dictionary scan was skipped because an earl
 
 ### TextIndexPatternScanSkippedByCost {#textindexpatternscanskippedbycost}
 
-Number of times a text index pattern dictionary scan of a part was skipped because the dictionary blocks to scan take more bytes than the rows still readable after the primary key and prior skip indexes take in the indexed columns.
+Number of times a text index pattern dictionary scan of a part was skipped, or stopped once the decoded tokens exceeded the budget, because matching the tokens of the dictionary blocks to scan costs more than filtering the rows of the indexed columns still readable after the primary key and prior skip indexes.
 
 ### TextIndexPhraseCandidates {#textindexphrasecandidates}
 

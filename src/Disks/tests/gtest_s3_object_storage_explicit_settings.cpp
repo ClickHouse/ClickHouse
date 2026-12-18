@@ -99,7 +99,7 @@ S3Settings applyNewSettings(const std::map<String, String> & explicit_request_se
 
     IObjectStorage::ApplyNewSettingsOptions options{.allow_client_change = false};
     options.explicit_request_settings = explicit_request_settings;
-    storage.applyNewSettings(context->getConfigRef(), "s3.", context, options);
+    storage.applyNewSettings(context->getConfigRefSlow(), "s3.", context, options);
 
     return storage.getS3Settings();
 }
