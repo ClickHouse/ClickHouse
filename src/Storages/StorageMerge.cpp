@@ -3,6 +3,8 @@
 #include <functional>
 #include <iterator>
 #include <span>
+#include <unordered_set>
+#include <base/scope_guard.h>
 #include <base/sort.h>
 #include <Access/ContextAccess.h>
 #include <Storages/getEffectiveRowPolicyFilter.h>
@@ -156,10 +158,18 @@ extern const int PARAMETER_OUT_OF_BOUND;
 extern const int UNSUPPORTED_METHOD;
 extern const int INCOMPATIBLE_COLUMNS;
 extern const int ILLEGAL_PREWHERE;
+extern const int TOO_DEEP_RECURSION;
 }
 
 namespace
 {
+
+[[noreturn]] void throwMergeTableCycle(const IStorage & table)
+{
+    throw Exception(ErrorCodes::TOO_DEEP_RECURSION,
+        "Merge table {} reads from itself through its source tables, for example through two Merge tables that match each other",
+        table.getStorageID().getNameForLogs());
+}
 
 bool queryHasOrderBy(const SelectQueryInfo & query_info)
 {
@@ -397,6 +407,12 @@ StoragePtr StorageMerge::traverseTablesUntil(F && predicate) const
 template <typename F>
 StoragePtr StorageMerge::traverseTablesUntilImpl(const ContextPtr & query_context, const IStorage * ignore_self, const DatabaseNameOrRegexp & database_name_or_regexp, F && predicate)
 {
+    /// One set per predicate type, i.e. per kind of walk: only the same walk on the same table is endless.
+    static thread_local std::unordered_set<const IStorage *> tables_in_walk;
+    if (ignore_self && !tables_in_walk.insert(ignore_self).second)
+        throwMergeTableCycle(*ignore_self);
+    SCOPE_EXIT({ if (ignore_self) tables_in_walk.erase(ignore_self); });
+
     auto database_table_iterators = database_name_or_regexp.getDatabaseIterators(query_context);
 
     for (auto & iterator : database_table_iterators)
@@ -978,6 +994,11 @@ QueryProcessingStage::Enum StorageMerge::getQueryProcessingStage(
     /// And for this we need to return FetchColumns.
     if (const auto * select = query_info.query->as<ASTSelectQuery>(); select && (hasJoin(*select) || hasArrayJoin(*select)))
         return QueryProcessingStage::FetchColumns;
+
+    static thread_local std::unordered_set<const IStorage *> tables_in_walk;
+    if (!tables_in_walk.insert(this).second)
+        throwMergeTableCycle(*this);
+    SCOPE_EXIT({ tables_in_walk.erase(this); });
 
     auto stage_in_source_tables = QueryProcessingStage::FetchColumns;
 
