@@ -15,9 +15,9 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 S3_PATH="test/${CLICKHOUSE_DATABASE}_$(basename "$0" .sh)"
 
 $CLICKHOUSE_CLIENT -q "
-    INSERT INTO FUNCTION s3(s3_conn, url = 'http://localhost:11111/${S3_PATH}/data.csv', format = CSV)
-    VALUES ('hdr'), ('1'), ('2'), ('3')
+    INSERT INTO FUNCTION s3(s3_conn, url = 'http://localhost:11111/${S3_PATH}/data.csv', format = CSV, structure = 's String')
     SETTINGS s3_truncate_on_insert = 1
+    VALUES ('hdr'), ('1'), ('2'), ('3')
 "
 
 $CLICKHOUSE_CLIENT --send_logs_level=error -q "
