@@ -27,7 +27,7 @@ namespace Setting
 BackupKeeperSettings::BackupKeeperSettings(const ContextPtr & context)
 {
     const auto & settings = context->getSettingsRef();
-    const auto & config = context->getConfigRef();
+    const auto & config = context->getConfigRefSlow();
 
     max_retries = settings[Setting::backup_restore_keeper_max_retries];
     retry_initial_backoff_ms = std::chrono::milliseconds{settings[Setting::backup_restore_keeper_retry_initial_backoff_ms]};
