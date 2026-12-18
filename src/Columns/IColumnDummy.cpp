@@ -73,10 +73,8 @@ void IColumnDummy::expand(IColumn::FilterView mask, bool)
 
 ColumnPtr IColumnDummy::permute(PermutationView perm, size_t limit) const
 {
-    if (s != perm.size())
-        throw Exception(ErrorCodes::SIZES_OF_COLUMNS_DOESNT_MATCH, "Size of permutation doesn't match size of column.");
-
-    return cloneDummy(limit ? std::min(s, limit) : s);
+    limit = getLimitForPermutation(size(), perm.size(), limit);
+    return cloneDummy(limit);
 }
 
 ColumnPtr IColumnDummy::index(const IColumn & indexes, size_t limit) const

@@ -38,7 +38,7 @@
 #include <Storages/StorageTimeSeries.h>
 #include <Storages/TimeSeries/TimeSeriesColumnNames.h>
 #include <DataTypes/TimeSeries/TimeSeriesHistogramsColumns.h>
-#include <Storages/TimeSeries/TimeSeriesIDGenerator.h>
+#include <Storages/TimeSeries/TimeSeriesID.h>
 #include <Storages/TimeSeries/TimeSeriesIDRange.h>
 #include <Storages/TimeSeries/TimeSeriesSettings.h>
 #include <Storages/TimeSeries/TimeSeriesTagNames.h>
@@ -547,7 +547,7 @@ namespace
                 id_generator = tags_id_column->default_desc.expression;
         }
         if (!id_generator)
-            id_generator = TimeSeriesIDGenerator::tryGetDefault(table_id_type);
+            id_generator = TimeSeriesID::tryGetDefaultExpression(table_id_type);
         return id_generator;
     }
 
