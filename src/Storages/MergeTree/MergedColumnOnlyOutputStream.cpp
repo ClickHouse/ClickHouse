@@ -100,11 +100,11 @@ MergeTreeData::DataPart::Checksums MergedColumnOnlyOutputStream::fillChecksums(M
         if (new_part->expired_columns.contains(column.name))
             empty_columns.emplace(column.name);
     }
-    auto removed_files = removeEmptyColumnsFromPart(new_part, columns, writer->getColumnsSubstreams(), empty_columns, serialization_infos, checksums);
+    auto removed_files = removeEmptyColumnsFromPart(new_part, columns, empty_columns, serialization_infos, checksums);
 
     for (const String & removed_file : removed_files)
     {
-        files_to_remove_after_finish.insert(removed_file);
+        new_part->getDataPartStorage().removeFileIfExists(removed_file);
         all_checksums.files.erase(removed_file);
     }
 
@@ -115,10 +115,6 @@ MergeTreeData::DataPart::Checksums MergedColumnOnlyOutputStream::fillChecksums(M
 void MergedColumnOnlyOutputStream::finish(bool sync)
 {
     writer->finish(sync);
-
-    /// Only after the writer finishes: a disk transaction registers a written file when its buffer is finalized.
-    for (const auto & file : files_to_remove_after_finish)
-        data_part_storage->removeFileIfExists(file);
 }
 
 void MergedColumnOnlyOutputStream::cancel() noexcept

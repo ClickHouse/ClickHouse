@@ -23,8 +23,6 @@ cleanup()
 {
     # A definer cannot be dropped while an object uses it, so the objects are dropped first, with SYNC.
     ${CLICKHOUSE_CLIENT} --query "
-        DROP DICTIONARY IF EXISTS ${db}.d_base SYNC;
-        DROP DICTIONARY IF EXISTS ${db}.d_base_none SYNC;
         DROP VIEW IF EXISTS ${db}.v_definer SYNC;
         DROP VIEW IF EXISTS ${db}.v_invoker SYNC;
         DROP VIEW IF EXISTS ${db}.v_set_definer SYNC;
@@ -77,19 +75,4 @@ do
     ${CLICKHOUSE_CLIENT} --query "
         SELECT kind, concat('[', u, ']'), concat('[', s, ']') FROM ${db}.${view}
         SETTINGS url_base = 'http://invoker.example/', s3_base = 's3://invoker-bucket/'"
-done
-
-echo "--- a dictionary keeps the url_base and s3_base of its own SETTINGS ---"
-definition="(k UInt64, u String, s String) PRIMARY KEY k
-    SOURCE(CLICKHOUSE(QUERY 'SELECT toUInt64(1) AS k, getSetting(''url_base'') AS u, getSetting(''s3_base'') AS s'))
-    LAYOUT(DIRECT())
-    SETTINGS(url_base = 'http://dictionary.example/', s3_base = 's3://dictionary-bucket/')"
-${CLICKHOUSE_CLIENT} --query "
-    CREATE DICTIONARY ${db}.d_base ${definition} DEFINER = ${definer2} SQL SECURITY DEFINER;
-    CREATE DICTIONARY ${db}.d_base_none ${definition} SQL SECURITY NONE;
-"
-for dictionary in d_base d_base_none
-do
-    ${CLICKHOUSE_CLIENT} --query "
-        SELECT '${dictionary}', dictGet('${db}.${dictionary}', 'u', toUInt64(1)), dictGet('${db}.${dictionary}', 's', toUInt64(1))"
 done

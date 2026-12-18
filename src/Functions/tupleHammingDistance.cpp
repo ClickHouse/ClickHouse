@@ -66,7 +66,7 @@ public:
 
         size_t tuple_size = left_types.size();
         if (tuple_size == 0)
-            return make_intrusive<DataTypeUInt8>();
+            return std::make_shared<DataTypeUInt8>();
 
         auto compare = FunctionFactory::instance().get("notEquals", context);
         auto plus = FunctionFactory::instance().get("plus", context);

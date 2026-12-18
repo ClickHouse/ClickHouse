@@ -1,6 +1,6 @@
 #pragma once
 
-#include <base/pathToString.h>
+#include <filesystem>
 #include <optional>
 #include <string>
 #include <unordered_map>
@@ -12,6 +12,8 @@
 #include <boost/program_options/variables_map.hpp>
 
 #include <Poco/Util/AbstractConfiguration.h>
+
+namespace fs = std::filesystem;
 
 namespace DB
 {
@@ -26,7 +28,7 @@ class DiskWithPath
 public:
     explicit DiskWithPath(DiskPtr disk_, std::optional<String> path_ = std::nullopt);
 
-    [[nodiscard]] String getAbsolutePath(const String & any_path) const { return normalizePath(pathToGenericString(pathFromString(path) / pathFromString(any_path))); }
+    [[nodiscard]] String getAbsolutePath(const String & any_path) const { return normalizePath(fs::path(path) / any_path); }
 
     [[nodiscard]] String getCurrentPath() const { return path; }
 

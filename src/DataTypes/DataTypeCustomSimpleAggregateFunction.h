@@ -4,13 +4,13 @@
 #include <Core/Field.h>
 #include <DataTypes/DataTypeCustom.h>
 #include <Common/VectorWithMemoryTracking.h>
-#include <DataTypes/DataTypePtr_fwd.h>
 
 
 namespace DB
 {
 
 class IDataType;
+using DataTypePtr = std::shared_ptr<const IDataType>;
 using DataTypes = VectorWithMemoryTracking<DataTypePtr>;
 
 /** The type SimpleAggregateFunction(fct, type) is meant to be used in an AggregatingMergeTree. It behaves like a standard

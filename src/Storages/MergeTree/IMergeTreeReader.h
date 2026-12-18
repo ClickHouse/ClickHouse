@@ -172,17 +172,7 @@ protected:
     [[nodiscard]] ColumnsDescription buildCombinedColumnsForDefaultExpressions() const;
 
     /// Returns true if requested column is a subcolumn with offsets of Array which is part of Nested column.
-    /// Throws if a column of that Nested takes the name of the offsets.
-    [[nodiscard]] bool isSubcolumnOffsetsOfNested(const String & name_in_storage, const NameAndTypePair & required_column) const;
-
-    /// Returns true if the table or the part has a column named like the shared offsets of the Nested column (`n.size0`).
-    [[nodiscard]] bool isNameOfNestedOffsetsTaken(const String & nested_name, const String & subcolumn_name) const;
-
-    /// The substreams read for a column are cached under this name, so that a substream shared by several columns is
-    /// read from its stream once. It is the name of the column in the storage, and the name of the Nested column for
-    /// the subcolumn with the offsets of its array (`n` for `n.x.size0`): the offsets are shared with the other arrays
-    /// of the Nested column, which are read as its subcolumns.
-    [[nodiscard]] String getNameOfSubstreamsCache(const NameAndTypePair & column_in_part) const;
+    [[nodiscard]] bool isSubcolumnOffsetsOfNested(const String & name_in_storage, const String & subcolumn_name) const;
 
     /// Returns the string value filter to apply during deserialization of the column, or nullptr.
     /// Takes the column as it is named in the part (an element of `columns_to_read`).
@@ -302,13 +292,6 @@ protected:
     /// spelled the same way is a regular column, and not caching it costs nothing but the caching.
     static bool isColumnNotCacheable(const NameAndTypePair & column);
 
-    /// The distinct-paths subcolumn of a `JSON` column, see `isColumnNotCacheable`.
-    static bool isDistinctPathsSubcolumn(const NameAndTypePair & column);
-
-    /// Whether the subcolumn holds the value of a block in its first row and nothing in the other rows, as the
-    /// distinct-paths subcolumn does: a frozen default of it is padded with empty rows instead of being replicated.
-    static bool isOncePerBlockSubcolumn(const NameAndTypePair & column);
-
     bool columns_cache_reads_possible = false;
     bool columns_cache_writes_possible = false;
 
@@ -322,11 +305,10 @@ protected:
 
     /// Names of the result columns as the query requests them, position by position with
     /// `columns_to_read`, which holds the names in the part: for a column renamed after the part
-    /// was written, the part still knows it by its old name. Cache entries are listed under the
+    /// was written, the part still knows it by its old name. Cache entries are identified by the
     /// requested name, so `system.columns_cache` and its access checks see the column as the
-    /// current schema names it, and are identified also by the name in the part: which column of
-    /// the part a requested name reads depends on the pending renames, and `KILL MUTATION` can
-    /// drop one without changing the schema.
+    /// current schema names it. The renames themselves invalidate the table's entries, so a
+    /// name never refers to two columns within one schema identity.
     Names requested_column_names;
 
     /// Invalidation generation captured once when the reader was created, not per mark range.
@@ -346,17 +328,13 @@ private:
 
     /// Returns actual column name in part, which can differ from table metadata.
     [[nodiscard]] String getColumnNameInPart(const NameAndTypePair & required_column) const;
-    /// @nested_leaf_in_part, when given, receives the name in the part of the flattened column (such as `n.x`) of the leaf of
-    /// a `Nested` column that @required_column is requested from as a subcolumn, or nothing if it is not such a column.
-    [[nodiscard]] std::pair<String, String> getStorageAndSubcolumnNameInPart(
-        const NameAndTypePair & required_column, std::optional<String> * nested_leaf_in_part = nullptr) const;
+    [[nodiscard]] std::pair<String, String> getStorageAndSubcolumnNameInPart(const NameAndTypePair & required_column) const;
 
     /// The column and its serialization as they are in the part, both of which can differ from table metadata.
     struct ColumnAndSerializationInPart
     {
         NameAndTypePair column;
         SerializationPtr serialization;
-        bool frozen = false; /// absent from the part, with a marker of the type whose default the values are
     };
 
     /// Resolves both at once: they share the lookup of the column in the part and, for a subcolumn, the
@@ -370,13 +348,7 @@ private:
 
     /// The column of the part under the given (column name, subcolumn name), or nothing when it has no such
     /// column or subcolumn.
-    /// @requested_as_nested tells that the column is a subcolumn of a `Nested` column, whose leaf is stored in the part
-    /// as the flattened column @nested_leaf_in_part (if the requested name matches a leaf).
-    [[nodiscard]] std::optional<NameAndTypePair> tryGetColumnInPart(
-        const String & name_in_storage,
-        const String & subcolumn_name,
-        bool requested_as_nested,
-        const std::optional<String> & nested_leaf_in_part) const;
+    [[nodiscard]] std::optional<NameAndTypePair> tryGetColumnInPart(const String & name_in_storage, const String & subcolumn_name) const;
 
     /// The serialization of @column_in_part the part holds (composed for a subcolumn), or null when the part holds
     /// none for it or when it is not safe to share with the other readers.
@@ -387,25 +359,6 @@ private:
 
     /// The same as above but with converted Arrays to subcolumns of Nested.
     NamesAndTypesList converted_requested_columns;
-
-    /// For a column of `converted_requested_columns` that is a subcolumn of a `Nested` column only after the conversion,
-    /// the name in storage of the requested column, which is the flattened column of its leaf: `n.x` for the subcolumn
-    /// `n.x.y.z`, requested as the subcolumn `y.z` of `n.x`. The leaf cannot always be found in the `Nested` type alone,
-    /// because the leaves `x` and `x.y` may both be requested (see `getNestedLeafLength`).
-    std::unordered_map<String, String> nested_leaf_of_converted_column;
-
-    /// A requested column that the part omits with a frozen default (see `SerializationInfoByName::MissingColumnInfo`).
-    struct FrozenColumn
-    {
-        size_t index; /// position in `converted_requested_columns`
-        String name_in_storage; /// the current name of the column
-        ColumnPtr default_row; /// one row of the default of the requested column or subcolumn
-        bool once_per_block; /// the row is the value of a whole block, the other rows stay empty (see `isOncePerBlockSubcolumn`)
-    };
-
-    /// Resolved once per reader, from the lookup of the columns in the part: `fillMissingColumns` only replicates the
-    /// one-row defaults on every read step.
-    VectorWithMemoryTracking<FrozenColumn> frozen_columns;
 
     mutable std::optional<bool> may_evaluate_missing_defaults;
 
