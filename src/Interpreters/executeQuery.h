@@ -171,6 +171,8 @@ QueryLogElement logQueryStart(
     bool async_insert,
     bool * added_to_query_log = nullptr);
 
+/// If `added_to_query_log` is set, it is set to true when the element is added to `system.query_log`, and the element keeps
+/// its `profile_counters`, so that the caller can take the element as it was logged.
 void logQueryFinish(
     QueryLogElement & elem,
     const ContextMutablePtr & context,

@@ -13,6 +13,7 @@
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <QueryPipeline/DistributedPlanExecutor.h>
 #include <Core/ProtocolDefines.h>
+#include <Core/ServerUUID.h>
 #include <unordered_set>
 
 namespace DB
@@ -325,6 +326,8 @@ DistributedQueryTaskStatus makeTaskStatusReply(StatelessTaskExecutor::TaskStatus
     reply.logs = std::move(status.logs);
     reply.query_condition_cache_entries = std::move(status.query_condition_cache_entries);
     reply.query_log = std::move(status.query_log);
+    if (reply.query_log)
+        reply.query_log_server_uuid = ServerUUID::get();
     reply.error_message = std::move(status.message);
     reply.error_code = status.error_code;
     switch (status.result)

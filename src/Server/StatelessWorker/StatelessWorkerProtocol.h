@@ -3,6 +3,7 @@
 #include <IO/Progress.h>
 #include <base/types.h>
 #include <Core/Block.h>
+#include <Core/UUID.h>
 #include <Common/VectorWithMemoryTracking.h>
 
 #include <optional>
@@ -28,7 +29,8 @@ constexpr UInt64 MAX_QUERY_LEASE_MS = 24 * 3600 * 1000;
 constexpr UInt64 TASK_STATUS_PAYLOAD_END = 0;
 constexpr UInt64 TASK_STATUS_PAYLOAD_LOGS = 1;
 constexpr UInt64 TASK_STATUS_PAYLOAD_QUERY_CONDITION_CACHE = 2;
-/// The `system.query_log` rows of an ended task: one Native block in the worker's layout of `system.query_log`.
+/// The `system.query_log` rows of an ended task: the worker's `ServerUUID`, then one Native block in the worker's layout of
+/// `system.query_log`.
 constexpr UInt64 TASK_STATUS_PAYLOAD_QUERY_LOG = 3;
 
 /// A task logs at most two rows: its start, and its finish or exception.
@@ -79,6 +81,9 @@ struct DistributedQueryTaskStatus
     /// The task's rows of `system.query_log`, in the worker's layout. The worker sets them only in the status of an
     /// ended task whose coordinator asked for them.
     ConstBlockPtr query_log;
+    /// The `ServerUUID` of the worker that logged the rows of `query_log`. It tells the coordinator whether it was the
+    /// task's worker itself and has the rows in its log already; a host name cannot, because several servers can share a host.
+    UUID query_log_server_uuid = UUIDHelpers::Nil;
     /// Set instead of `query_log` when the coordinator could not read the payload. The rows are then not written,
     /// and the query goes on: they are observability data.
     String query_log_error;
@@ -112,12 +117,19 @@ void writeQueryConditionCachePayloadFrame(WriteBuffer & out, const QueryConditio
 
 QueryConditionCacheDelta::EntriesPtr readQueryConditionCachePayload(ReadBuffer & in);
 
-/// Serializes the rows of `system.query_log` of a task as one Native block and frames it under
-/// `TASK_STATUS_PAYLOAD_QUERY_LOG`.
-void writeTaskQueryLogPayloadFrame(WriteBuffer & out, const Block & rows);
+/// The query log payload: the rows of `system.query_log` of a task and the server that logged them.
+struct TaskQueryLogPayload
+{
+    UUID server_uuid = UUIDHelpers::Nil;
+    Block rows;
+};
 
-/// Reads the block of the query log payload. Throws if it has more than `MAX_FORWARDED_QUERY_LOG_ROWS_PER_TASK` rows.
-Block readTaskQueryLogPayload(ReadBuffer & in);
+/// Serializes `server_uuid` and the rows of `system.query_log` of a task, as one Native block, and frames them under
+/// `TASK_STATUS_PAYLOAD_QUERY_LOG`.
+void writeTaskQueryLogPayloadFrame(WriteBuffer & out, const UUID & server_uuid, const Block & rows);
+
+/// Reads the query log payload. Throws if it has more than `MAX_FORWARDED_QUERY_LOG_ROWS_PER_TASK` rows.
+TaskQueryLogPayload readTaskQueryLogPayload(ReadBuffer & in);
 
 /// The body of a `get_statuses` request: the count, then the ids of the ended tasks whose final status the initiator has.
 void writeTaskIds(const Strings & task_ids, WriteBuffer & out);

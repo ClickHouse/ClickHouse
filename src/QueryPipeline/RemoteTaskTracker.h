@@ -100,7 +100,8 @@ private:
     /// Merges the skippable marks a finished task found into the initiator's query condition cache.
     void mergeQueryConditionCacheEntries(const RunningTaskInfo & task, const DistributedQueryTaskStatus & task_status);
     /// Writes the rows of `system.query_log` of an ended task into this server's `system.query_log`. Called once per task,
-    /// because a final status is applied once. Rows this server logged itself, as the task's worker, are skipped. A payload
+    /// because a final status is applied once. Rows this server logged itself, as the task's worker, are skipped: the worker
+    /// sends its `ServerUUID` with them, because several servers can share a host name. A payload
     /// that cannot be written is counted and logged, and does not fail the query.
     void handleWorkerQueryLog(const RunningTaskInfo & task, const DistributedQueryTaskStatus & task_status);
 

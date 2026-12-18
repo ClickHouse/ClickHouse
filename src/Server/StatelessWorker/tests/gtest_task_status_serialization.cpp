@@ -358,6 +358,7 @@ namespace
 
 const String task_query_id = "9f2c::stage_0_0";
 const String initial_query_id = "q1";
+const UUID worker_server_uuid = parseFromString<UUID>("6f4b4f2e-8a39-4b3c-9d6e-0d2b1f7a5c11");
 
 QueryLogElement makeQueryLogElement(QueryLogElementType type, const String & query_id)
 {
@@ -413,6 +414,7 @@ DistributedQueryTaskStatus makeEndedStatus(ConstBlockPtr query_log)
     DistributedQueryTaskStatus s;
     s.status = "Finished";
     s.query_log = std::move(query_log);
+    s.query_log_server_uuid = worker_server_uuid;
     return s;
 }
 
@@ -438,6 +440,8 @@ TEST(ForwardedQueryLog, RealRowsRoundTrip)
     auto out = deserialize(serialize(makeEndedStatus(std::make_shared<const Block>(rendered))));
     EXPECT_TRUE(out.query_log_error.empty()) << out.query_log_error;
     ASSERT_NE(out.query_log, nullptr);
+    /// The coordinator recognizes the rows it logged itself, as the task's worker, by the worker's `ServerUUID`.
+    EXPECT_EQ(out.query_log_server_uuid, worker_server_uuid);
 
     Block converted = convertForwardedQueryLogRows(*out.query_log, task_query_id, initial_query_id);
     expectSameRows(rendered, converted);

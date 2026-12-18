@@ -116,7 +116,7 @@ void DistributedQueryTaskStatus::write(WriteBuffer & out) const
     if (query_condition_cache_entries && !query_condition_cache_entries->empty())
         writeQueryConditionCachePayloadFrame(out, *query_condition_cache_entries);
     if (query_log)
-        writeTaskQueryLogPayloadFrame(out, *query_log);
+        writeTaskQueryLogPayloadFrame(out, query_log_server_uuid, *query_log);
     writeVarUInt(TASK_STATUS_PAYLOAD_END, out);
 }
 
@@ -147,7 +147,9 @@ void DistributedQueryTaskStatus::readPayload(UInt64 tag, ReadBuffer & payload)
         /// The rest of the frame is skipped by length.
         try
         {
-            query_log = std::make_shared<const Block>(readTaskQueryLogPayload(payload));
+            auto query_log_payload = readTaskQueryLogPayload(payload);
+            query_log = std::make_shared<const Block>(std::move(query_log_payload.rows));
+            query_log_server_uuid = query_log_payload.server_uuid;
         }
         catch (...)
         {
@@ -192,22 +194,25 @@ void writeTaskLogsPayloadFrame(WriteBuffer & out, const TaskLogsPayload & logs)
     writeTaskStatusPayloadFrame(out, TASK_STATUS_PAYLOAD_LOGS, payload.stringView());
 }
 
-void writeTaskQueryLogPayloadFrame(WriteBuffer & out, const Block & rows)
+void writeTaskQueryLogPayloadFrame(WriteBuffer & out, const UUID & server_uuid, const Block & rows)
 {
     WriteBufferFromOwnString payload;
+    writeUUIDBinary(server_uuid, payload);
     writeNativeBlock(rows, payload);
     payload.finalize();
     writeTaskStatusPayloadFrame(out, TASK_STATUS_PAYLOAD_QUERY_LOG, payload.stringView());
 }
 
-Block readTaskQueryLogPayload(ReadBuffer & in)
+TaskQueryLogPayload readTaskQueryLogPayload(ReadBuffer & in)
 {
-    Block rows = readNativeBlock(in);
-    if (rows.rows() > MAX_FORWARDED_QUERY_LOG_ROWS_PER_TASK)
+    TaskQueryLogPayload result;
+    readUUIDBinary(result.server_uuid, in);
+    result.rows = readNativeBlock(in);
+    if (result.rows.rows() > MAX_FORWARDED_QUERY_LOG_ROWS_PER_TASK)
         throw Exception(ErrorCodes::INCORRECT_DATA,
             "Expected at most {} rows of system.query_log for a stateless worker task, got {}",
-            MAX_FORWARDED_QUERY_LOG_ROWS_PER_TASK, rows.rows());
-    return rows;
+            MAX_FORWARDED_QUERY_LOG_ROWS_PER_TASK, result.rows.rows());
+    return result;
 }
 
 void writeTaskLogsPayload(const TaskLogsPayload & logs, WriteBuffer & out)

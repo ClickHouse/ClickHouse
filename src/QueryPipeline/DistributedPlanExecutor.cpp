@@ -1168,6 +1168,9 @@ static SettingsChanges getTaskSettingsChanges(const ContextPtr & context)
     if (!user_capped_max_threads)
         std::erase_if(changes, [](const SettingChange & change) { return change.name == "max_threads"; });
 
+    /// Only the coordinator reads it, and a worker of an older version, which does not know it, would refuse the task.
+    std::erase_if(changes, [](const SettingChange & change) { return change.name == "distributed_plan_forward_worker_query_log"; });
+
     /// The sender and the receiver of a packet must use the same limit, also when a worker's profile
     /// has another default.
     std::erase_if(changes, [](const SettingChange & change) { return change.name == "distributed_plan_exchange_max_packet_bytes"; });

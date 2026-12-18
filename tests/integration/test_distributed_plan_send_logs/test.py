@@ -177,6 +177,18 @@ def test_worker_query_log_reaches_coordinator(started_cluster):
 
     assert without_host(task_rows(workers_query_id)) == without_host(task_rows(local_query_id))
 
+    # The forwarded rows are the rows the worker logged itself, in every column, `ProfileEvents` included.
+    node2.query("SYSTEM FLUSH LOGS query_log")
+    worker_task_rows = (
+        "SELECT * FROM system.query_log "
+        f"WHERE initial_query_id = '{workers_query_id}' AND is_initial_query = 0 ORDER BY query_id, type"
+    )
+    assert node1.query(worker_task_rows) == node2.query(worker_task_rows)
+    assert int(node1.query(
+        "SELECT countIf(empty(ProfileEvents)) FROM system.query_log "
+        f"WHERE initial_query_id = '{workers_query_id}' AND is_initial_query = 0 AND type = 'QueryFinish'"
+    )) == 0
+
     # The coordinator's own row is counted the same way with and without workers.
     initial_read_rows = node1.query(
         "SELECT query_id, read_rows FROM system.query_log "

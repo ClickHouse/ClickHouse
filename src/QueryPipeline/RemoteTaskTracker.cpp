@@ -8,8 +8,8 @@
 #include <Interpreters/QueryLog.h>
 #include <Columns/IColumn.h>
 #include <Core/Block.h>
+#include <Core/ServerUUID.h>
 #include <Core/Settings.h>
-#include <base/getFQDNOrHostName.h>
 #include <Common/CurrentMetrics.h>
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
@@ -539,20 +539,18 @@ void RemoteTaskTracker::handleWorkerQueryLog(const RunningTaskInfo & task, const
     if (!query_log || (!task_status.query_log && task_status.query_log_error.empty()))
         return;
 
+    /// This server is the task's worker too, and has logged the rows itself.
+    if (task_status.query_log && task_status.query_log_server_uuid == ServerUUID::get())
+        return;
+
     String error = task_status.query_log_error;
     if (error.empty())
     {
         try
         {
             const Block block = convertForwardedQueryLogRows(*task_status.query_log, task.task_id, initial_query_id);
-            const auto & hostnames = *block.getByName("hostname").column;
-            const String & local_hostname = getFQDNOrHostName();
-            size_t num_rows = 0;
             for (size_t row = 0; row < block.rows(); ++row)
             {
-                /// This server is the task's worker too, and has logged the row itself.
-                if (hostnames.getDataAt(row) == local_hostname)
-                    continue;
                 /// The element owns its values, built inside the callback, as `SystemLog::add` requires.
                 query_log->add([&](QueryLogElement & e)
                 {
@@ -560,9 +558,8 @@ void RemoteTaskTracker::handleWorkerQueryLog(const RunningTaskInfo & task, const
                     for (const auto & column : block)
                         e.forwarded_row.push_back((*column.column)[row]);
                 });
-                ++num_rows;
             }
-            ProfileEvents::increment(ProfileEvents::DistributedPlanForwardedQueryLogRows, num_rows);
+            ProfileEvents::increment(ProfileEvents::DistributedPlanForwardedQueryLogRows, block.rows());
             return;
         }
         catch (...)

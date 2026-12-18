@@ -1212,8 +1212,10 @@ static void logQueryFinishImpl(
             }
         }
 
-        /// Already logged; `elem` lives on in a `BlockIO` callback and this snapshot would outlive the query.
-        elem.profile_counters.reset();
+        /// Already logged; `elem` lives on in a `BlockIO` callback and this snapshot would outlive the query. A caller that
+        /// passes `added_to_query_log` takes the logged element afterwards, so it keeps the snapshot.
+        if (!added_to_query_log)
+            elem.profile_counters.reset();
     }
 
     if (query_span && query_span->isTraceEnabled())
