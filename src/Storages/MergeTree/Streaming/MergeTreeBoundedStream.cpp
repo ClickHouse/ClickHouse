@@ -74,6 +74,7 @@ MergeTreeBoundedStream::MergeTreeBoundedStream(
     , read_state(stream_settings)
     , read_budget(reading_context.context, query_info_.storage_limits)
     , read_manager(reading_context, read_budget)
+    , pending_report(reading_context.context->getStreamingCursor())
 {
 }
 
@@ -89,14 +90,8 @@ IProcessor::Status MergeTreeBoundedStream::handleRunningPipeline()
 
         read_state.finishReadRound(round->partitions, round->end_block_numbers);
 
-        if (auto cursor = reading_context.context->getStreamingCursor())
-        {
-            auto local = mergeTreeCursorToCursorTree(read_state.getPartitionCursors());
-            std::lock_guard lock(cursor->mutex);
-            mergeCursors(cursor->tree, local);
-
-            /// TODO: push the query snapshot marker here, before the output is finished.
-        }
+        /// TODO: push the query snapshot marker here, before the output is finished.
+        surfaceFinalCursor();
 
         output.finish();
         return Status::Finished;
@@ -129,7 +124,73 @@ IProcessor::Status MergeTreeBoundedStream::handleRunningPipeline()
     return Status::PortFull;
 }
 
+IProcessor::Status MergeTreeBoundedStream::handleShutdown()
+{
+    /// The query does not need the rest of the rows of the bounded stream (e.g. a `DISTINCT` by constants or a `LIMIT BY`
+    /// without keys already has its result), so it stopped the read. A read for an incremental refresh still has to report
+    /// the cursor after all the rows of its snapshot: these rows are consumed by the query, although they are not read,
+    /// and the next refresh must not get them again. It holds for every parallel stream of the read, including the ones
+    /// whose round was not built yet, as the query may be stopped by another stream: otherwise their partitions would be
+    /// missing from the cursor, and the next refresh would read them again. If the query was stopped by an exception or
+    /// was cancelled instead, it fails, and the reported cursor is discarded along with it.
+    if (!isCancelled() && needsFinalCursor())
+    {
+        if (round.has_value())
+        {
+            read_state.finishReadRound(round->partitions, round->end_block_numbers);
+        }
+        else
+        {
+            /// The subscription is cancelled: the query fails, and the cursor does not matter.
+            if (subscription->isDisabled())
+                return Status::Finished;
+
+            /// The snapshot of this stream is not assigned yet: wait for it (see `onUpdatePorts`).
+            const auto [safe_block_numbers, is_subscription_updated] = subscription->snapshot();
+            if (!is_subscription_updated)
+                return Status::Async;
+
+            const auto partitions = classifyPartitions(read_state, safe_block_numbers, stream_settings);
+            read_state.updatePartitionSet(partitions);
+            read_state.finishReadRound(partitions, safe_block_numbers);
+        }
+
+        surfaceFinalCursor();
+        subscription->disable();
+    }
+
+    if (!inputs.empty())
+        inputs.front().close();
+
+    outputs.front().finish();
+    return Status::Finished;
+}
+
+void MergeTreeBoundedStream::surfaceFinalCursor()
+{
+    auto cursor = reading_context.context->getStreamingCursor();
+    if (!cursor)
+        return;
+
+    final_cursor_surfaced = true;
+    cursor->merge(mergeTreeCursorToCursorTree(read_state.getPartitionCursors()));
+    pending_report.finish();
+}
+
+bool MergeTreeBoundedStream::needsFinalCursor() const
+{
+    return !final_cursor_surfaced && reading_context.context->getStreamingCursor();
+}
+
 IProcessor::Status MergeTreeBoundedStream::prepare()
+{
+    const auto status = prepareImpl();
+    if (status == Status::Finished)
+        pending_report.finish();
+    return status;
+}
+
+IProcessor::Status MergeTreeBoundedStream::prepareImpl()
 {
     subscription->drain();
 
@@ -138,13 +199,7 @@ IProcessor::Status MergeTreeBoundedStream::prepare()
 
     const bool is_read_stopped = output.isFinished() || isCancelled();
     if (is_read_stopped)
-    {
-        if (is_round_attached)
-            inputs.front().close();
-
-        output.finish();
-        return Status::Finished;
-    }
+        return handleShutdown();
 
     if (is_round_attached)
         return handleRunningPipeline();
@@ -197,12 +252,16 @@ void MergeTreeBoundedStream::updatePipeline(PipelineUpdate & update)
 
 void MergeTreeBoundedStream::onUpdatePorts()
 {
-    if (outputs.front().isFinished())
+    /// A read for an incremental refresh keeps the subscription until it gets its snapshot, see `handleShutdown`.
+    if (outputs.front().isFinished() && !needsFinalCursor())
         subscription->disable();
 }
 
 void MergeTreeBoundedStream::onCancel() noexcept
 {
+    /// The query fails, so the cursor does not matter.
+    pending_report.finish();
+
     try
     {
         subscription->disable();
