@@ -1080,7 +1080,7 @@ void QueryPlan::optimize(const QueryPlanOptimizationSettings & optimization_sett
     /// optimization need to be applied before "mergeExpressions" optimization
     /// it removes redundant sorting steps, but keep underlying expressions,
     /// so "mergeExpressions" optimization handles them afterwards
-    /// It counts as one optimization towards `max_optimizations_to_apply`, always within the limit as the first one.
+    /// It counts as one optimization towards `max_optimizations_to_apply`. It runs first, so it never exceeds the limit.
     if (effective_settings.remove_redundant_sorting && QueryPlanOptimizations::tryRemoveRedundantSorting(root))
         ++applied_optimizations;
 
@@ -1090,6 +1090,14 @@ void QueryPlan::optimize(const QueryPlanOptimizationSettings & optimization_sett
     /// `EXPLAIN PLAN optimizations = N` shows the plan after exactly N optimizations, which the passes below would change.
     if (stopped_at_limit)
         return;
+
+    /// `EXPLAIN PLAN optimizations = N` limits only the first pass of this plan. The sub-plans optimized below must be complete:
+    /// some of them run during the optimization, e.g. a set built for the index analysis runs the plan of the CTE it reads.
+    if (effective_settings.stop_at_optimizations_limit)
+    {
+        effective_settings.stop_at_optimizations_limit = false;
+        effective_settings.max_optimizations_to_apply = 0;
+    }
 
     QueryPlanOptimizations::optimizeTreeSecondPass(effective_settings, *root, nodes, *this);
 

@@ -84,6 +84,24 @@ SELECT 5, count() > 0 FROM (EXPLAIN optimizations = 5 SELECT v FROM t_explain_pl
 DROP TABLE t_explain_plan_optimizations_merge;
 DROP TABLE t_explain_plan_optimizations;
 
+SELECT '-- the plans of materialized CTEs are fully optimized, as another CTE may run them while it is optimized';
+DROP TABLE IF EXISTS t_explain_plan_optimizations_cte;
+CREATE TABLE t_explain_plan_optimizations_cte (k UInt64, v UInt64) ENGINE = MergeTree ORDER BY k;
+INSERT INTO t_explain_plan_optimizations_cte SELECT number, number FROM numbers(10);
+-- The set of `k IN` is built by the analysis of the primary key.
+SELECT count() > 0 FROM (EXPLAIN optimizations = 3
+    WITH c AS MATERIALIZED (SELECT a.number AS k FROM numbers(10) AS a JOIN numbers(10) AS b ON a.number = b.number WHERE b.number > 5),
+    r AS MATERIALIZED (SELECT k FROM t_explain_plan_optimizations_cte WHERE k IN (SELECT k FROM c))
+    SELECT * FROM r AS x, r AS y)
+SETTINGS enable_materialized_cte = 1;
+-- The set of `v IN` is built when the condition is moved to PREWHERE.
+SELECT count() > 0 FROM (EXPLAIN optimizations = 3
+    WITH c AS MATERIALIZED (SELECT a.number AS k FROM numbers(10) AS a JOIN numbers(10) AS b ON a.number = b.number WHERE b.number > 5),
+    r AS MATERIALIZED (SELECT k FROM t_explain_plan_optimizations_cte WHERE v IN (SELECT k FROM c))
+    SELECT * FROM r AS x, r AS y)
+SETTINGS enable_materialized_cte = 1, use_index_for_in_with_subqueries = 0, optimize_move_to_prewhere = 1;
+DROP TABLE t_explain_plan_optimizations_cte;
+
 SELECT '-- other options are allowed';
 SELECT count() FROM (EXPLAIN json = 1, optimizations = 1 SELECT k, c FROM (SELECT number % 10 AS k, count() AS c FROM numbers(1000) GROUP BY k) WHERE k = 3);
 

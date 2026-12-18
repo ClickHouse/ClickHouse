@@ -43,7 +43,7 @@ class RemoveRedundantSorting : public QueryPlanVisitor<RemoveRedundantSorting>
 public:
     explicit RemoveRedundantSorting(QueryPlan::Node * root_) : QueryPlanVisitor<RemoveRedundantSorting>(root_) { }
 
-    bool removedAnySorting() const { return removed_any_sorting; }
+    [[nodiscard]] bool removedAnySorting() const { return removed_any_sorting; }
 
     bool visitTopDownImpl(QueryPlan::Node * current_node, QueryPlan::Node * parent_node)
     {

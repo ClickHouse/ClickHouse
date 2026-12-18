@@ -36,5 +36,8 @@ Expression (Project names)
 3	1
 4	1
 5	1
+-- the plans of materialized CTEs are fully optimized, as another CTE may run them while it is optimized
+1
+1
 -- other options are allowed
 1
