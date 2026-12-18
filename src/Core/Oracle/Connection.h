@@ -32,7 +32,6 @@ namespace DB
 {
 
 class ReadBufferFromPocoSocket;
-class WriteBufferFromPocoSocket;
 
 /** A client of the Oracle Database: the Oracle Net protocol (TNS transport and TTC presentation layer)
   * over TCP or TLS, without the Oracle client libraries.
@@ -143,6 +142,11 @@ public:
     };
 
     Transport(const ConnectionSettings & settings_, LoggerPtr log_);
+
+    /// For fuzzing: the bytes from the server are read from `in_`, and the bytes to the server are written to `out_`,
+    /// without a socket. `connect` only checks the address, and the packets of the next server come from the same stream.
+    Transport(const ConnectionSettings & settings_, LoggerPtr log_, std::unique_ptr<ReadBuffer> in_, std::unique_ptr<WriteBuffer> out_);
+
     ~Transport();
 
     /// Opens a connection to the address, closing the current one if any.
@@ -206,8 +210,12 @@ private:
     String current_host;
     String peer_description;
     std::unique_ptr<Poco::Net::StreamSocket> socket;
-    std::unique_ptr<ReadBufferFromPocoSocket> in;
-    std::unique_ptr<WriteBufferFromPocoSocket> out;
+    std::unique_ptr<ReadBuffer> in;
+    std::unique_ptr<WriteBuffer> out;
+    /// `in` if it is the buffer of the socket: it watches the deadline inside the TLS layer.
+    ReadBufferFromPocoSocket * socket_in = nullptr;
+    /// The buffers are given to the constructor, and there is no socket.
+    bool is_attached = false;
     bool secure = false;
 
     bool accepted = false;
@@ -283,6 +291,13 @@ class Connection : private boost::noncopyable
 public:
     /// Connects and authenticates.
     explicit Connection(const ConnectionSettings & settings_);
+
+    /// For fuzzing: the connection reads the bytes from the server from `server_in` and writes the bytes to the server
+    /// into `server_out`, without a socket and without TLS. It follows the redirects in the same stream and negotiates
+    /// the protocol and the data types, but it does not authenticate, because the server has to prove that it knows
+    /// the password: the session begins right after the negotiation.
+    Connection(const ConnectionSettings & settings_, std::unique_ptr<ReadBuffer> server_in, std::unique_ptr<WriteBuffer> server_out);
+
     ~Connection();
 
     /// Describes the result of a query without executing it.
@@ -335,6 +350,8 @@ private:
     struct CallOptions;
     class ResponseParser;
 
+    /// Checks the settings and sets the capabilities that the client announces.
+    void initialize();
     void connect();
     void sendConnectPacket(const String & connect_data, UInt8 packet_flags);
     void negotiateProtocol();
