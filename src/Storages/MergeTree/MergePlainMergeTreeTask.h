@@ -24,22 +24,10 @@ public:
         MergeMutateSelectedEntryPtr merge_mutate_entry_,
         TableLockHolder table_lock_holder_,
         IExecutableTask::TaskResultCallback & task_result_callback_,
-        ThreadGroupPtr query_thread_group_)
-        : storage(storage_)
-        , metadata_snapshot(std::move(metadata_snapshot_))
-        , deduplicate(deduplicate_)
-        , deduplicate_by_columns(std::move(deduplicate_by_columns_))
-        , cleanup(cleanup_)
-        , merge_mutate_entry(std::move(merge_mutate_entry_))
-        , table_lock_holder(std::move(table_lock_holder_))
-        , task_result_callback(task_result_callback_)
-        , query_thread_group(std::move(query_thread_group_))
-    {
-        for (auto & item : merge_mutate_entry->future_part->parts)
-            priority.value += item->getBytesOnDisk();
-    }
+        ThreadGroupPtr query_thread_group_);
 
     bool executeStep() override;
+    void setWaitingForPoolSlot(bool waiting) noexcept override;
     void onCompleted() override;
     StorageID getStorageID() const override;
     Priority getPriority() const override { return priority; }
@@ -80,6 +68,8 @@ private:
     MergeTreeData::MutableDataPartPtr new_part;
     std::unique_ptr<Stopwatch> stopwatch_ptr{nullptr};
     using MergeListEntryPtr = std::unique_ptr<MergeListEntry>;
+    /// Created together with the task: the merge is listed in `system.merges` from the moment it is assigned,
+    /// so that it is seen there also while it waits for a free thread of the background pool.
     MergeListEntryPtr merge_list_entry;
 
     Priority priority;
@@ -91,10 +81,9 @@ private:
     MergeTreeTransactionHolder txn_holder;
     MergeTreeTransactionPtr txn;
 
-    /// Collects the counters and the memory of all threads of the task, from its first step.
+    /// Collects the counters and the memory of all threads of the task.
+    /// Its parent is the group of the `OPTIMIZE` query that runs the merge, if it is not a background merge.
     ThreadGroupPtr thread_group;
-    /// The group of the `OPTIMIZE` query that runs the merge, null for a background merge. It moves into `thread_group`.
-    ThreadGroupPtr query_thread_group;
 
     ContextMutablePtr task_context;
 
