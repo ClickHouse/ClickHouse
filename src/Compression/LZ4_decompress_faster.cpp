@@ -7,6 +7,7 @@
 #include <base/unaligned.h>
 #include <Common/Stopwatch.h>
 
+#include <bit>
 #include <cstring>
 
 #ifdef __SSSE3__
@@ -493,6 +494,43 @@ bool NO_INLINE decompressImpl(const char * const source, char * const dest, size
 
         UInt8 * copy_end = nullptr;
 
+        if constexpr (copy_amount == 32)
+        {
+            /// A short literal run needs at most 14 bytes, followed by a two-byte offset
+            /// and at most one match length byte. An extension of 255 needs the general loop.
+            constexpr auto max_literals = 14;
+            constexpr auto max_match = 4 + 15 + 254;
+            if (length <= max_literals && input_end - ip >= max_literals + 3 && output_end - op >= max_literals + max_match)
+            {
+                const UInt8 * offset_pos = ip + length;
+                const size_t offset = LZ4_readLE16(offset_pos);
+                const size_t has_extension = (token & 15) == 15;
+                const size_t extension = offset_pos[2] * has_extension;
+                if (offset >= 32 && extension != 255)
+                {
+                    if (unlikely(offset > static_cast<size_t>(op - output_begin) + length))
+                        return false;
+
+                    __builtin_memcpy(op, ip, 16);
+                    op += length;
+                    ip = offset_pos + 2 + has_extension;
+
+                    /// Each 32-byte copy may read the previous one. The last pair can write
+                    /// up to 63 extra bytes, covered by the output padding.
+                    static_assert(ADDITIONAL_BYTES_AT_END_OF_BUFFER >= 64);
+                    const size_t match_length = 4 + (token & 15) + extension;
+                    const UInt8 * match = op - offset;
+                    for (size_t i = 0; i < match_length; i += 64)
+                    {
+                        __builtin_memcpy(op + i, match + i, 32);
+                        __builtin_memcpy(op + i + 32, match + i + 32, 32);
+                    }
+                    op += match_length;
+                    continue;
+                }
+            }
+        }
+
         if constexpr (short_pairs)
         {
             /// Decode a short literal/match pair with one set of buffer bounds checks.
@@ -664,6 +702,26 @@ bool NO_INLINE decompressImpl(const char * const source, char * const dest, size
         {
             if (unlikely(copy_end > output_end))
                 return false;
+            if constexpr (copy_amount == 16)
+            {
+                /// A power-of-two offset up to 16 divides the first 16 bytes evenly.
+                /// Repeat that pattern directly to avoid a dependency between successive copies.
+                if (offset <= 16 && std::has_single_bit(offset))
+                {
+                    static_assert(ADDITIONAL_BYTES_AT_END_OF_BUFFER >= 64);
+                    UInt8 pattern[16];
+                    __builtin_memcpy(pattern, op - 16, 16);
+                    for (auto * dst = op + 16; dst < copy_end; dst += 64)
+                    {
+                        __builtin_memcpy(dst, pattern, 16);
+                        __builtin_memcpy(dst + 16, pattern, 16);
+                        __builtin_memcpy(dst + 32, pattern, 16);
+                        __builtin_memcpy(dst + 48, pattern, 16);
+                    }
+                    op = copy_end;
+                    continue;
+                }
+            }
             wildCopyFromOutput<copy_amount>(op + copy_amount, match + copy_amount, copy_end - (op + copy_amount));
         }
 
