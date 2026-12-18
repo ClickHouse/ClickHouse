@@ -106,7 +106,8 @@ CREATE TABLE t_mt_sparse_sub_aes (k UInt64, p Tuple(a UInt64, b String), CODEC p
     ENGINE = MergeTree ORDER BY k SETTINGS ratio_of_defaults_for_sparse_serialization = 0.5;
 CREATE TABLE t_as AS t_mt_sparse_sub_aes ENGINE = File(TSV); -- { serverError ILLEGAL_COLUMN }
 CREATE TABLE t_as_dense AS t_mt_dense ENGINE = File(TSV);
-INSERT INTO t_as_dense SELECT * FROM t_mt_dense;
+-- With parallel replicas every replica would run this INSERT into the same local file.
+INSERT INTO t_as_dense SELECT * FROM t_mt_dense SETTINGS parallel_distributed_insert_select = 0;
 SELECT count(), sum(x) FROM t_as_dense;
 
 -- A TimeSeries table generates no codecs for an inner table of these engines, and refuses a declared one.
