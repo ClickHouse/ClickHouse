@@ -2918,17 +2918,20 @@ QueryAnalyzer::QueryTreeNodesWithNames QueryAnalyzer::resolveUnqualifiedMatcher(
                         resolve_result.resolved_identifier->getNodeTypeName(),
                         scope.scope_node->formatASTForErrorMessage());
 
+            /// The result of the compatibility lookup (see `tryResolveAliasColumnByArrayJoinAlias`) has the name of the identifier
+            /// as it is written, also if it is a column: an `ARRAY JOIN` above can make the subcolumn a column, with the name
+            /// of the subcolumn. The projection and the transformers of the matcher take the name of the pair, and `APPLY`
+            /// names its result by the name that is recorded for the node, so it is recorded like for `keep_written_names`.
+            bool is_alias_column_by_array_join_alias = resolve_result.is_alias_column_by_array_join_alias;
+
             auto column_node = resolve_result.resolved_identifier;
-            if (keep_written_names)
+            if (keep_written_names || is_alias_column_by_array_join_alias)
             {
                 column_node = column_node->clone();
                 node_to_projection_name.emplace(column_node, identifier.getFullName());
             }
 
-            /// The result of the compatibility lookup (see `tryResolveAliasColumnByArrayJoinAlias`) has the name of the identifier
-            /// as it is written, also if it is a column: an `ARRAY JOIN` above can make the subcolumn a column, with the name
-            /// of the subcolumn. The projection and the transformers of the matcher take this name.
-            bool has_name_of_resolved_column = resolved_column && !resolve_result.is_alias_column_by_array_join_alias;
+            bool has_name_of_resolved_column = resolved_column && !is_alias_column_by_array_join_alias;
 
             result.emplace_back(column_node, has_name_of_resolved_column ? resolved_column->getColumnName() : identifier.getFullName());
         }

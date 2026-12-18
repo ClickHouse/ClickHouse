@@ -351,6 +351,8 @@ SELECT `aa.v` FROM (SELECT COLUMNS(aa.v) FROM t_array_join_alias_stages ARRAY JO
 SELECT COLUMNS(aa.v) REPLACE (99 AS `aa.v`) FROM t_array_join_alias_stages ARRAY JOIN a AS aa ARRAY JOIN aa.values;
 SELECT COLUMNS(aa.keys, aa.v) EXCEPT (`aa.v`) FROM t_array_join_alias_stages ARRAY JOIN a AS aa ARRAY JOIN aa.values;
 SELECT COLUMNS(aa.v) APPLY (toString) FROM t_array_join_alias_stages ARRAY JOIN a AS aa ARRAY JOIN aa.values ORDER BY ALL FORMAT TSVWithNames;
+SELECT COLUMNS(aa.v) APPLY (x -> x + 1) FROM t_array_join_alias_stages ARRAY JOIN a AS aa ARRAY JOIN aa.values ORDER BY ALL FORMAT TSVWithNames;
+SELECT COLUMNS(aa.v) APPLY (toString, 'p_') FROM t_array_join_alias_stages ARRAY JOIN a AS aa FORMAT TSVWithNames;
 
 -- The alias is of another ARRAY JOIN now, which has no such column.
 SELECT aa.v FROM t_array_join_alias_stages ARRAY JOIN a AS aa ARRAY JOIN [map('z', 3)] AS aa; -- { serverError UNKNOWN_IDENTIFIER }

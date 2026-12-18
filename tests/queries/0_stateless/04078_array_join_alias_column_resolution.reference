@@ -97,6 +97,11 @@ aa.v
 toString(aa.v)
 1
 2
+plus(aa.v, 1)
+2
+3
+p_aa.v
+[1,2]
 ['one','two']	Array(LowCardinality(String))
 x	['one','two']	Array(LowCardinality(String))
 y	['one','two']	Array(LowCardinality(String))
