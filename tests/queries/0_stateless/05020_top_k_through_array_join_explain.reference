@@ -196,6 +196,7 @@ Limit
       │  Limit 10
       └──Distinct
          │  Columns: pk, x, arr
+         │  Aggregation candidate: 1
          └──Distinct
             │  Columns: pk, x, arr
             └──Filter
