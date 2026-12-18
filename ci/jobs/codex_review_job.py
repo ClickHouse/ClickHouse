@@ -34,10 +34,13 @@ import time
 import traceback
 import urllib.parse
 
+from ci.jobs.scripts.workflow_hooks.pr_labels_and_category import Labels
 from ci.jobs.scripts.workflow_hooks.review_threads import (
     REVIEW_COMMENT_TAG,
     REVIEW_STATE_BLOCKED,
     REVIEW_STATE_GREEN,
+    ai_review_bot_login,
+    ai_review_bot_rest_login,
     fetch_live_labels,
     fetch_review_state,
     get_unresolved_review_threads_count,
@@ -73,6 +76,9 @@ MODEL = "gpt-6.1-sol"
 FALLBACK_MODEL = "gpt-5.4"
 CYBER_RISK_FLAG = "flagged for possible cybersecurity risk"
 MODEL_AT_CAPACITY = "Selected model is at capacity"
+
+DAYBREAK_CYBER_ACCESS_PROGRAM = "daybreak_blue"
+PUBLIC_REPO = "ClickHouse/ClickHouse"
 REVIEW_HEADER = "#### AI Review"
 STATUS_PREFIX = "Status:"
 VERDICT_APPROVE = "✅ Approve"
@@ -187,11 +193,13 @@ Tools:
 
 
 def _pre_review_procedure(pr_url, repo_name):
+    login = ai_review_bot_login(repo_name)
+    rest_login = ai_review_bot_rest_login(repo_name)
     return f"""\
 Procedure:
-1. In GitHub discussions, "you" are the `clickhouse-gh` GitHub App. Its identity appears in two
-   forms depending on which GraphQL field returns it: `clickhouse-gh` in `author.login` (comments,
-   reviews) and `clickhouse-gh[bot]` in `resolvedBy.login` (review threads). Treat both as you.
+1. In GitHub discussions, "you" are the `{login}` GitHub App. Its identity appears in two
+   forms depending on which GraphQL field returns it: `{login}` in `author.login` (comments,
+   reviews) and `{rest_login}` in `resolvedBy.login` (review threads). Treat both as you.
 2. Fetch all prior discussion on this PR before reviewing.
 3. Provide a thorough review of {pr_url}. Read the current code and PR diff, not only the discussion.
 4. Read every reply on every thread. Treat each reply as a deliberate engineering decision by the
@@ -214,11 +222,11 @@ Procedure:
        "by design", "pathological", "no", a silent thread resolution are NOT fixed claims.
    In every other case, do not reply on the thread.
 7. Resolve and re-open only threads you created yourself: that means threads whose first entry in
-   `comments.nodes` has `author.login == "clickhouse-gh"`. Resolve such a thread when the issue no
+   `comments.nodes` has `author.login == "{login}"`. Resolve such a thread when the issue no
    longer holds in the current code, or when it is now listed in `Pre-existing issues`. Re-open such
    a thread only when it is resolved AND the issue is still present AND it is not listed in
    `Pre-existing issues` AND either:
-   (a) the thread's `resolvedBy.login` is `"clickhouse-gh[bot]"` (whether you resolved it
+   (a) the thread's `resolvedBy.login` is `"{rest_login}"` (whether you resolved it
        prematurely or a later commit reintroduced the issue). Re-open silently, no reply needed.
    (b) case 6(b) fires -- re-open AND post the 6(b) reply in the same run.
    Never resolve or unresolve threads whose first comment was authored by anyone else.
@@ -447,7 +455,7 @@ def _drop_stale_review_file():
             print(f"WARNING: Failed to remove stale {REVIEW_FILE}: {e}")
 
 
-def _run_codex_once(prompt, model):
+def _run_codex_once(prompt, model, daybreak):
     """Run a single attempt of `codex login` + `codex exec`.
 
     Codex stores credentials in `$CODEX_HOME/auth.json` and does NOT consult
@@ -473,6 +481,11 @@ def _run_codex_once(prompt, model):
             env={**os.environ, "CODEX_HOME": codex_home},
         )
 
+        # The daybreak cyber-access program lets the review reach memory-safety
+        # findings instead of being stopped as a cybersecurity risk.
+        cyber_access = ""
+        if daybreak:
+            cyber_access = f"--cyber-access-program {DAYBREAK_CYBER_ACCESS_PROGRAM} "
         return Result.from_commands_run(
             name="codex review",
             # -m: the review model.
@@ -487,6 +500,7 @@ def _run_codex_once(prompt, model):
             # --color never: no ANSI codes in the job log.
             command=f"CODEX_HOME={shlex.quote(codex_home)} "
                     f"codex exec "
+                    f"{cyber_access}"
                     f"-m {model} -c 'model_reasoning_effort=xhigh' "
                     f"-s workspace-write "
                     f"-c sandbox_workspace_write.network_access=true "
@@ -515,7 +529,7 @@ def _restore_job_state(path, saved):
         f.write(saved)
 
 
-def _run(prompt, flagged_sessions):
+def _run(prompt, flagged_sessions, daybreak):
     """Run the Codex agent with retries, then post the review comment.
 
     Each attempt re-fetches secrets and re-runs the agent. The attempt counts
@@ -534,7 +548,7 @@ def _run(prompt, flagged_sessions):
         try:
             review_model = model
             try:
-                result = _run_codex_once(prompt, model)
+                result = _run_codex_once(prompt, model, daybreak)
             finally:
                 _restore_job_state(environment_file, environment)
             if CYBER_RISK_FLAG in result.info:
@@ -606,6 +620,47 @@ def _review_threads_gate(info, bypass):
     return True, f"{count} unresolved review thread(s)", verdict
 
 
+def _daybreak_enabled(info):
+    """Whether to run `codex exec` with the daybreak cyber-access program.
+
+    It is turned on only when the PR carries the `cybersecurity-review` label, and
+    never in the public `ClickHouse/ClickHouse`: a cyber review can describe an unfixed
+    vulnerability, and that PR is public. Raises on API failure (the caller fails open
+    on an infrastructure error)."""
+    repo = _pr_repository(info)
+    if repo == PUBLIC_REPO:
+        print(f"Daybreak disabled for the public repo [{repo}]")
+        return False
+    if Labels.CYBERSECURITY_REVIEW not in fetch_live_labels(info):
+        print(f"No `{Labels.CYBERSECURITY_REVIEW}` label - regular review")
+        return False
+    print("Daybreak enabled: review runs with the cyber-access program")
+    return True
+
+
+def _flag_for_cybersecurity_review(info):
+    """Add the `cybersecurity-review` label after a session was stopped as a
+    cybersecurity risk, so the change gets a review with cyber access (the daybreak
+    program). Only in the public `ClickHouse/ClickHouse`: the stop happens here because
+    daybreak is disabled for it, and the label routes the change to a cyber review.
+    Best-effort: the cyber-risk note is the human-facing signal, so a labeling failure
+    only warns."""
+    repo = _pr_repository(info)
+    if repo != PUBLIC_REPO:
+        print(f"Not labeling for repo [{repo}], only the public repo is flagged")
+        return
+    try:
+        GH.api(
+            f"/repos/{repo}/issues/{info.pr_number}/labels",
+            method="POST",
+            payload={"labels": [Labels.CYBERSECURITY_REVIEW]},
+            strict=True,
+        )
+        print(f"Added the `{Labels.CYBERSECURITY_REVIEW}` label")
+    except Exception as e:  # noqa: BLE001 - labeling is best-effort, the note is the signal
+        print(f"WARNING: could not add the label: {e}")
+
+
 def review(info, skip_model):
     """Review the current change, unless `skip_model` - its change was already
     reviewed (same `Info.change_diff_hash`), so the model pass is skipped and only the
@@ -615,15 +670,19 @@ def review(info, skip_model):
     if skip_model:
         print("This change was already reviewed - skipping the codex pass, evaluating the review threads only")
         return
+    daybreak = _daybreak_enabled(info)
     prompt = _pre_review_prompt(info)
     flagged_sessions = []
     try:
-        _run(prompt, flagged_sessions)
+        _run(prompt, flagged_sessions, daybreak)
     except Exception:
         # A stopped session must not leave an earlier approval behind when the retries then fail.
         if flagged_sessions:
+            _flag_for_cybersecurity_review(info)
             _update_approval(info, cyber_risk_flagged=True)
         raise
+    if flagged_sessions:
+        _flag_for_cybersecurity_review(info)
     _update_approval(info, bool(flagged_sessions))
 
 

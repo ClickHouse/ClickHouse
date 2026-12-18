@@ -348,7 +348,7 @@ struct HashMethodSingleLowCardinalityColumn : public SingleColumnMethod
     template <typename F>
     ALWAYS_INLINE void forEachRowOfNewPosition(size_t row_begin, size_t row_end, F && f)
     {
-        const auto for_each_row = [&]<typename Index>(const PaddedPODArray<Index> & indexes)
+        const auto for_each_row = [&]<typename Index>(PaddedSpan<const Index> indexes)
         {
             const Index * index_data = indexes.data();
             const VisitValue * visited = visit_cache.data();
@@ -567,7 +567,6 @@ struct HashMethodSerialized
     PaddedPODArray<UInt64> row_sizes;
     size_t total_size = 0;
     bool use_batch_serialize = false;
-    IColumn::SerializationSettings serialization_settings;
     /// With batch serialization, the keys of a block are serialized (and their hashes are computed) gradually, in chunks of
     /// consecutive rows that fit in the CPU cache, right before they are used. If all the keys of a big block are serialized
     /// and hashed in advance, every pass goes over several megabytes of temporary data per thread, and with many threads
@@ -647,7 +646,6 @@ struct HashMethodSerialized
                             demangle(typeid(cached_val).name()));
         }
 
-        serialization_settings.serialize_string_with_zero_byte = hash_serialized_context->settings.serialize_string_with_zero_byte;
         if constexpr (nullable)
         {
             null_maps.resize(keys_size, nullptr);
@@ -655,7 +653,9 @@ struct HashMethodSerialized
             {
                 if (const auto * nullable_column = typeid_cast<const ColumnNullable *>(key_columns[i]))
                 {
-                    null_maps[i] = nullable_column->getNullMapData().data();
+                    /// A NULL flag must be serialized for the columns without a null map as well,
+                    /// so that the keys from the columns with and without a null map are equal.
+                    null_maps[i] = nullable_column->getNullMapRawDataOrZeros();
                     key_columns[i] = nullable_column->getNestedColumnPtr().get();
                 }
             }
@@ -673,7 +673,7 @@ struct HashMethodSerialized
 
             /// Calculate serialized value size for each key column in each row.
             for (size_t i = 0; i < keys_size; ++i)
-                key_columns[i]->collectSerializedValueSizes(row_sizes, null_maps[i], &serialization_settings);
+                key_columns[i]->collectSerializedValueSizes(row_sizes, null_maps[i], /*settings=*/nullptr);
 
             for (auto row_size : row_sizes)
                 total_size += row_size;
@@ -916,9 +916,9 @@ struct HashMethodSerialized
         for (size_t i = 0; i < keys_size; ++i)
         {
             if constexpr (nullable)
-                key_columns[i]->batchSerializeValueIntoMemoryWithNull(memories, begin, null_maps[i], &serialization_settings);
+                key_columns[i]->batchSerializeValueIntoMemoryWithNull(memories, begin, null_maps[i], /*settings=*/nullptr);
             else
-                key_columns[i]->batchSerializeValueIntoMemory(memories, begin, &serialization_settings);
+                key_columns[i]->batchSerializeValueIntoMemory(memories, begin, /*settings=*/nullptr);
         }
 
         serialized_rows = end;
@@ -989,9 +989,9 @@ struct HashMethodSerialized
             for (size_t j = 0; j < keys_size; ++j)
             {
                 if constexpr (nullable)
-                    memory = key_columns[j]->serializeValueIntoMemoryWithNull(row, memory, null_maps[j], &serialization_settings);
+                    memory = key_columns[j]->serializeValueIntoMemoryWithNull(row, memory, null_maps[j], /*settings=*/nullptr);
                 else
-                    memory = key_columns[j]->serializeValueIntoMemory(row, memory, &serialization_settings);
+                    memory = key_columns[j]->serializeValueIntoMemory(row, memory, /*settings=*/nullptr);
             }
 
             return ArenaKeyHolder{key, pool};
@@ -1007,13 +1007,13 @@ struct HashMethodSerialized
 
             size_t sum_size = 0;
             for (size_t j = 0; j < keys_size; ++j)
-                sum_size += key_columns[j]->serializeValueIntoArenaWithNull(row, pool, begin, null_maps[j], &serialization_settings).size();
+                sum_size += key_columns[j]->serializeValueIntoArenaWithNull(row, pool, begin, null_maps[j], /*settings=*/nullptr).size();
 
             return SerializedKeyHolder{{begin, sum_size}, pool};
         }
 
         return SerializedKeyHolder{
-            serializeKeysToPoolContiguous(row, keys_size, key_columns, pool, &serialization_settings),
+            serializeKeysToPoolContiguous(row, keys_size, key_columns, pool),
             pool};
     }
 };
