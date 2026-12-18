@@ -2,7 +2,7 @@
 
 #include <algorithm>
 #include <array>
-#include <cmath>
+#include <bit>
 #include <cstring>
 #include <limits>
 #include <IO/Operators_pcg_random.h>
@@ -286,32 +286,91 @@ public:
         }
         else
         {
+            /// `b`'s share of the slots, rounded up or down at random, takes `b`'s samples, at uniformly random slots.
+            const double scaled = static_cast<double>(b.total_values) * static_cast<double>(sample_count);
+            const double total = static_cast<double>(total_values) + static_cast<double>(b.total_values);
+
             /// `total_values` can overflow when an aggregate state is multiplied by a huge constant
-            /// (`executeAggregateMultiply` self-merges the reservoir). Saturate the sum so `p` stays at most 1.
+            /// (`executeAggregateMultiply` self-merges the reservoir), so saturate it.
             if (__builtin_add_overflow(total_values, b.total_values, &total_values))
                 total_values = std::numeric_limits<size_t>::max();
+            size_t replace = 1;
+            if (scaled < total)
+            {
+                /// Less than one slot: one slot with probability `scaled / total`.
+                if (static_cast<double>(rng()) * total >= scaled * 0x1p32)
+                    return;
+            }
+            else
+            {
+                const double share = scaled / total;
+                replace = static_cast<size_t>(share);
+                replace += static_cast<double>(rng()) < (share - static_cast<double>(replace)) * 0x1p32;
+            }
 
-            /// Each slot takes `b`'s sample with probability `p`, independently; geometric skips visit only the replaced slots.
-            const double p = static_cast<double>(b.total_values) / static_cast<double>(total_values);
-            /// (1 - p)^sample_count >= 1 - p * sample_count, so no slot is replaced.
-            const double keep_all = std::max(0.0, 1.0 - p * static_cast<double>(sample_count));
-            if (1.0 - genUniform() <= keep_all)
-                return;
             /// All generators start from the same seed: pick the slots from a stream seeded by both states,
             /// or the picks can repeat the ones that placed `b`'s samples.
             pcg32_fast b_rng = b.rng;
             rng.seed(intHash64((static_cast<UInt64>(rng()) << 32) | b_rng()));
-            /// Redraw the first draw from the new stream, given that it passed the check above: uniform on (keep_all, 1].
-            double u = 1.0 - (1.0 - keep_all) * genUniform();
-            const double log_keep = std::log1p(-p);
-            for (size_t i = 0;; ++i)
+
+            if (replace == 1)
             {
-                const double skip = std::log(u) / log_keep;
-                if (skip >= static_cast<double>(sample_count - i))
-                    break;
-                i += static_cast<size_t>(skip);
+                const size_t i = genSlot();
                 samples[i] = b.samples[i];
-                u = 1.0 - genUniform();
+                return;
+            }
+
+            DB::PODArrayWithStackMemory<UInt64, 1024> chosen;
+            chosen.resize_fill((sample_count + 63) / 64, 0);
+            size_t chosen_count = 0;
+            /// Every step below treats all slots alike, so the chosen set is uniform among the sets of its size.
+            const bool dense = replace * 4 >= sample_count;
+            if (dense)
+            {
+                /// Start from about `replace` slots: each one with probability `q / 32`, built from the binary digits of `q`.
+                const UInt64 q = (replace * 32 + sample_count / 2) / sample_count;
+                for (auto & word : chosen)
+                {
+                    UInt64 bits = ~0ULL;
+                    if (q < 32)
+                    {
+                        bits = 0;
+                        for (int digit = std::countr_zero(q); digit < 5; ++digit)
+                            bits = ((q >> digit) & 1) ? (bits | genRandom64()) : (bits & genRandom64());
+                    }
+                    word = bits;
+                }
+                if (sample_count % 64)
+                    chosen.back() &= (1ULL << (sample_count % 64)) - 1;
+                for (const auto word : chosen)
+                    chosen_count += std::popcount(word);
+
+                while (chosen_count > replace)
+                {
+                    const size_t i = genSlot();
+                    chosen_count -= (chosen[i / 64] >> (i % 64)) & 1;
+                    chosen[i / 64] &= ~(1ULL << (i % 64));
+                }
+            }
+
+            while (chosen_count < replace)
+            {
+                const size_t i = genSlot();
+                chosen_count += ((chosen[i / 64] >> (i % 64)) & 1) == 0;
+                chosen[i / 64] |= 1ULL << (i % 64);
+                samples[i] = b.samples[i];
+            }
+
+            if (dense)
+            {
+                for (size_t w = 0; w < chosen.size(); ++w)
+                {
+                    for (UInt64 bits = chosen[w]; bits; bits &= bits - 1)
+                    {
+                        const size_t i = w * 64 + std::countr_zero(bits);
+                        samples[i] = b.samples[i];
+                    }
+                }
             }
         }
     }
@@ -372,12 +431,14 @@ private:
         return (static_cast<UInt64>(rng()) * (static_cast<UInt64>(pcg32_fast::max()) + 1ULL) + static_cast<UInt64>(rng())) % limit;
     }
 
-    double genUniform()
+    UInt64 genRandom64()
     {
         const UInt64 high = rng();
-        const UInt64 low = rng();
-        return static_cast<double>((high << 21) | (low >> 11)) * 0x1p-53;
+        return (high << 32) | rng();
     }
+
+    /// A slot index from one 32-bit draw, by multiplication instead of a division.
+    size_t genSlot() { return static_cast<size_t>((static_cast<UInt64>(rng()) * sample_count) >> 32); }
 
     void sortIfNeeded()
     {
