@@ -342,7 +342,7 @@ ContextMutablePtr makeSQLSecurityOverriddenContext(ContextPtr context, std::opti
     }
 
     /// After the definer's profile has been applied: it can enable parallel replicas on its own.
-    restrictSQLSecurityOverriddenSettings(*new_context);
+    StorageInMemoryMetadata::restrictSQLSecurityOverriddenSettings(*new_context);
     return new_context;
 }
 
