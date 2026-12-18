@@ -6,11 +6,9 @@
 #include <Common/maskURIPassword.h>
 #include <Common/StringUtils.h>
 #include <Common/HashTable/HashMap.h>
-#include <Common/iota.h>
 
 #include <algorithm>
 #include <array>
-#include <bitset>
 
 namespace DB
 {
@@ -586,72 +584,142 @@ std::optional<String> maskQuerySecretsInText(std::string_view text)
 
 }
 
-/// A node is a prefix of some values: the root is the empty one.
+namespace
+{
+
+/// The values of `values` in `text`, not as part of a longer word.
+void findOneByOne(const Strings & values, std::string_view text, std::vector<SecretRange> & ranges)
+{
+    for (std::string_view value : values)
+    {
+        if (value.empty())
+            continue;
+        for (size_t begin = text.find(value); begin != std::string_view::npos; begin = text.find(value, begin + 1))
+        {
+            const size_t end = begin + value.size();
+            if ((begin == 0 || !isWordCharASCII(text[begin - 1])) && (end == text.size() || !isWordCharASCII(text[end])))
+                ranges.emplace_back(begin, end);
+        }
+    }
+}
+
+}
+
+/// A node is a prefix of some values: the root, 0, is the empty one. The first child of a node is usually created right
+/// after it, as the next byte of the same value: it is the next node, and only the other children are in a hash table.
 struct QuerySecrets::Automaton
 {
-    /// The child of a node by the next byte, under `node << 8 | byte`.
-    HashMap<UInt64, UInt32> children;
+    static constexpr UInt8 HAS_NEXT_CHILD = 1;
+    static constexpr UInt8 HAS_OTHER_CHILDREN = 2;
+    static constexpr UInt8 IS_VALUE = 4;
+
+    std::array<UInt32, 256> root_children{};
+    VectorWithMemoryTracking<UInt8> flags;
+    /// The byte of the child that is the next node.
+    VectorWithMemoryTracking<UInt8> next_child_byte;
+    /// Under `node << 8 | byte`.
+    HashMap<UInt64, UInt32> other_children;
+    VectorWithMemoryTracking<UInt32> depth;
     /// The node of the longest proper suffix that is a node too.
     VectorWithMemoryTracking<UInt32> fail;
-    /// The size of the value the node is, or 0.
-    VectorWithMemoryTracking<UInt32> value_size;
-    /// The node of the longest proper suffix that is a value, or 0.
-    VectorWithMemoryTracking<UInt32> suffix_value;
-    /// The bytes that start a value, to skip the others at the root.
-    std::bitset<256> first_bytes;
+    /// The size of the longest value that is a proper suffix of the node and follows a byte of it that is not a word
+    /// character, or 0.
+    VectorWithMemoryTracking<UInt32> word_suffix_value_size;
 
     UInt32 child(UInt32 node, UInt8 byte) const
     {
-        const auto * it = children.find(UInt64(node) << 8 | byte);
-        return it ? it->getMapped() : 0;
+        if (node == 0)
+            return root_children[byte];
+        if ((flags[node] & HAS_NEXT_CHILD) && next_child_byte[node] == byte)
+            return node + 1;
+        if (flags[node] & HAS_OTHER_CHILDREN)
+        {
+            const auto * it = other_children.find(UInt64(node) << 8 | byte);
+            return it ? it->getMapped() : 0;
+        }
+        return 0;
     }
 
     explicit Automaton(const Strings & sorted_values)
     {
         VectorWithMemoryTracking<UInt32> parent{0};
         VectorWithMemoryTracking<UInt8> last_byte{0};
-        VectorWithMemoryTracking<UInt32> depth{0};
-        value_size.push_back(0);
+        flags.push_back(0);
+        next_child_byte.push_back(0);
+        depth.push_back(0);
         for (const auto & value : sorted_values)
         {
-            if (value.empty())
-                continue;
-            first_bytes.set(static_cast<UInt8>(value[0]));
             UInt32 node = 0;
             for (const char c : value)
             {
                 const auto byte = static_cast<UInt8>(c);
-                HashMap<UInt64, UInt32>::LookupResult it = nullptr;
-                bool inserted = false;
-                children.emplace(UInt64(node) << 8 | byte, it, inserted);
-                if (inserted)
+                if (const UInt32 existing = child(node, byte))
                 {
-                    it->getMapped() = static_cast<UInt32>(parent.size());
-                    parent.push_back(node);
-                    last_byte.push_back(byte);
-                    depth.push_back(depth[node] + 1);
-                    value_size.push_back(0);
+                    node = existing;
+                    continue;
                 }
-                node = it->getMapped();
+                const auto created = static_cast<UInt32>(parent.size());
+                if (node == 0)
+                {
+                    root_children[byte] = created;
+                }
+                else if (node + 1 == created && !(flags[node] & HAS_NEXT_CHILD))
+                {
+                    flags[node] |= HAS_NEXT_CHILD;
+                    next_child_byte[node] = byte;
+                }
+                else
+                {
+                    other_children[UInt64(node) << 8 | byte] = created;
+                    flags[node] |= HAS_OTHER_CHILDREN;
+                }
+                parent.push_back(node);
+                last_byte.push_back(byte);
+                flags.push_back(0);
+                next_child_byte.push_back(0);
+                depth.push_back(depth[node] + 1);
+                node = created;
             }
-            value_size[node] = static_cast<UInt32>(value.size());
+            if (node != 0)
+                flags[node] |= IS_VALUE;
         }
 
         /// The links of a node come from the links of shorter nodes.
+        VectorWithMemoryTracking<UInt32> depth_begin(sorted_values.empty() ? 2 : std::ranges::max(sorted_values, {}, &String::size).size() + 2, 0);
+        for (const UInt32 node_depth : depth)
+            ++depth_begin[node_depth + 1];
+        for (size_t i = 1; i < depth_begin.size(); ++i)
+            depth_begin[i] += depth_begin[i - 1];
         VectorWithMemoryTracking<UInt32> by_depth(parent.size());
-        iota(by_depth.data(), by_depth.size(), UInt32(0));
-        std::ranges::stable_sort(by_depth, {}, [&](UInt32 node) { return depth[node]; });
+        for (UInt32 node = 0; node < parent.size(); ++node)
+            by_depth[depth_begin[depth[node]]++] = node;
+
+        /// The byte of the node before its `fail` suffix.
+        VectorWithMemoryTracking<UInt8> byte_before_fail(parent.size(), 0);
         fail.assign(parent.size(), 0);
-        suffix_value.assign(parent.size(), 0);
+        word_suffix_value_size.assign(parent.size(), 0);
         for (const UInt32 node : by_depth)
         {
             if (depth[node] <= 1)
                 continue;
-            UInt32 link = fail[parent[node]];
+            const UInt32 node_parent = parent[node];
+            UInt32 link_owner = node_parent;
+            UInt32 link = fail[node_parent];
             while (link != 0 && !child(link, last_byte[node]))
+            {
+                link_owner = link;
                 link = fail[link];
-            fail[node] = child(link, last_byte[node]);
-            suffix_value[node] = value_size[fail[node]] ? fail[node] : suffix_value[fail[node]];
+            }
+            const UInt32 suffix = child(link, last_byte[node]);
+            fail[node] = suffix;
+            if (suffix == 0)
+                continue;
+            /// The suffix of the parent that `suffix` extends follows the byte that it follows in a node it is the `fail` of.
+            const UInt8 before = link == 0 ? last_byte[node_parent] : byte_before_fail[link_owner];
+            byte_before_fail[node] = before;
+            word_suffix_value_size[node] = (flags[suffix] & IS_VALUE) && !isWordCharASCII(static_cast<char>(before))
+                ? depth[suffix]
+                : word_suffix_value_size[suffix];
         }
     }
 };
@@ -661,20 +729,26 @@ QuerySecrets::QuerySecrets(Strings values_)
 {
     std::ranges::sort(values);
     values.erase(std::unique(values.begin(), values.end()), values.end());
-    automaton = std::make_unique<const Automaton>(values);
+    /// A few values are looked for one by one, without the memory of the automaton.
+    if (values.size() > MAX_VALUES_TO_FIND_ONE_BY_ONE)
+        automaton = std::make_unique<const Automaton>(values);
 }
 
 QuerySecrets::~QuerySecrets() = default;
 
 void QuerySecrets::find(std::string_view text, std::vector<std::pair<size_t, size_t>> & ranges) const
 {
+    if (!automaton)
+    {
+        findOneByOne(values, text, ranges);
+        return;
+    }
+
     const Automaton & a = *automaton;
     UInt32 node = 0;
     for (size_t i = 0; i < text.size(); ++i)
     {
         const auto byte = static_cast<UInt8>(text[i]);
-        if (node == 0 && !a.first_bytes.test(byte))
-            continue;
         UInt32 next = a.child(node, byte);
         while (!next && node != 0)
         {
@@ -687,15 +761,11 @@ void QuerySecrets::find(std::string_view text, std::vector<std::pair<size_t, siz
         const size_t end = i + 1;
         if (node == 0 || (end < text.size() && isWordCharASCII(text[end])))
             continue;
-        for (UInt32 value = a.value_size[node] ? node : a.suffix_value[node]; value != 0; value = a.suffix_value[value])
-        {
-            const size_t begin = end - a.value_size[value];
-            if (begin == 0 || !isWordCharASCII(text[begin - 1]))
-            {
-                ranges.emplace_back(begin, end);
-                break;
-            }
-        }
+        const size_t node_size = a.depth[node];
+        if ((a.flags[node] & Automaton::IS_VALUE) && (end == node_size || !isWordCharASCII(text[end - node_size - 1])))
+            ranges.emplace_back(end - node_size, end);
+        else if (const size_t size = a.word_suffix_value_size[node])
+            ranges.emplace_back(end - size, end);
     }
 }
 
