@@ -78,9 +78,11 @@ collector へのプライベート接続を設定するには、**プライベ�
 
 API認証情報は、**Data → Managed Telemetry** で確認できるインジェスト API keyとは別物です。なお、MCPクライアントはどちらのAPIキーも使用せず、OAuthで認証します。
 
-### Terraform へのエクスポート {#export-to-terraform}
+### Terraform にエクスポート {#export-to-terraform}
 
-**Export to Terraform** は **実験的** 機能です。含めるリソースの種類を選択し、**Download import file** を使用して Terraform プロジェクトに追加します。UI には、ClickHouse プロバイダーでリソース設定を生成するためのコマンドが表示されます。プラットフォームで管理される接続は、参照専用の locals としてエクスポートされます。
+**Terraform にエクスポート** は **実験的** 機能です。含めるリソースの種類を選択し、**Download import file** を使用して Terraform プロジェクトに追加します。UI には、ClickHouse プロバイダーでリソース設定を生成するためのコマンドが表示されます。プラットフォームで管理される接続は、参照専用の locals としてエクスポートされます。
+
+保存済み検索とダッシュボードのタイルに設定されたアラートはエクスポートされます。タイルのアラートを含むファイルを使用するには、ClickHouse Terraform プロバイダーのバージョン 3.28.0 以降が必要です。Chart Explorer のアラートはエクスポートされません。また、ダッシュボード内で重複のない、空でない名前がタイルに付いていない場合、そのタイルのアラートもエクスポートされません。タイルのアラート用に生成される設定では、`dashboard_id` と `tile_id` にリテラル値が設定されます。適用する前に、これらを `clickhouse_clickstack_dashboard` リソースへの参照に置き換えてください。
 
 ### Generative AI の設定 {#generative-ai}
 
@@ -96,10 +98,10 @@ Webhook を管理するには、**チーム設定 → インテグレーショ�
 
 | 設定                                    | 目的                                                                     |
 | ------------------------------------- | ---------------------------------------------------------------------- |
-| **Search Row Limit**                  | 検索ページおよび検索ダッシュボードタイルで、1 回のクエリで返される行数を制限します。                            |
+| **Search Row Limit**                  | 検索ページおよび検索ダッシュボードのタイルで、1 回のクエリで返される行数を制限します。                            |
 | **Query Timeout (seconds)**           | クエリの最大実行時間を設定します。                                                      |
 | **Max Rows to Read (METADATA ONLY)**  | メタデータクエリでスキャンされるテーブル行数を制限します。                                          |
-| **Filter Keys Fetch Limit**           | 検索ページで **More filters** を選択したときに取得するフィルタキーの数を制御します。                    |
+| **Filter Keys Fetch Limit**           | 検索ページのフィルタサイドバーで、各 `Map` カラムについて取得するキーの数を設定します。デフォルトは 100 です。          |
 | **Field Metadata Queries**            | アプリケーションが ClickHouse からフィールドメタデータを取得するかどうかを制御します。                      |
 | **Parallelize Queries When Possible** | 条件を満たすウィンドウ単位のクエリを並列に実行できるようにします。これにより、ClickHouse のピーク負荷が増加する可能性があります。 |
 

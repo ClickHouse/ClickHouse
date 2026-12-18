@@ -105,6 +105,8 @@ private:
     std::map<size_t, DB::ActionsDAG::NodeRawConstPtrs> node_lists;
     /// Input nodes of the columns of the read schema, see `isReadSchemaNode`.
     std::unordered_set<const DB::ActionsDAG::Node *> read_schema_nodes;
+    /// Lists of struct patches that already start from the columns of the read schema.
+    std::unordered_set<size_t> lists_with_read_schema;
     /// First exception thrown from visitor functions.
     std::exception_ptr visitor_exception;
 
@@ -366,11 +368,13 @@ public:
         return std::pair(values, types);
     }
 
-    /// Move a list from `from_list_id` to `to_list_id`.
-    /// If prepend = false, moves one list in the end of another.
-    /// A transform expression starts from the columns of the read schema.
+    /// A struct patch starts from the columns of the read schema. The list is filled once, so that a patch that drops
+    /// every column leaves it empty.
     void fillWithReadSchemaIfEmpty(size_t list_id)
     {
+        if (!lists_with_read_schema.insert(list_id).second)
+            return;
+
         /// `read_schema` is empty when every column of the table is a partition column.
         if (node_lists[list_id].empty())
         {
@@ -387,6 +391,34 @@ public:
     [[nodiscard]] bool isReadSchemaNode(const DB::ActionsDAG::Node * node, const std::string & name) const
     {
         return node->type == DB::ActionsDAG::ActionType::INPUT && node->result_name == name && read_schema_nodes.contains(node);
+    }
+
+    /// Whether the list `list_id` of a struct patch has the input column `field_name`.
+    [[nodiscard]] bool hasReadSchemaField(size_t list_id, const std::string & field_name)
+    {
+        auto it = node_lists.find(list_id);
+        if (it == node_lists.end())
+            throw DB::Exception(DB::ErrorCodes::LOGICAL_ERROR, "Cannot find list id {}", list_id);
+
+        fillWithReadSchemaIfEmpty(list_id);
+        return std::any_of(it->second.begin(), it->second.end(), [&](const auto * node) { return isReadSchemaNode(node, field_name); });
+    }
+
+    [[nodiscard]] bool isListEmpty(size_t list_id) const
+    {
+        auto it = node_lists.find(list_id);
+        if (it == node_lists.end())
+            throw DB::Exception(DB::ErrorCodes::LOGICAL_ERROR, "Cannot find list id {}", list_id);
+        return it->second.empty();
+    }
+
+    void dropList(size_t list_id)
+    {
+        if (!node_lists.erase(list_id))
+            throw DB::Exception(DB::ErrorCodes::LOGICAL_ERROR, "Cannot find list id {}", list_id);
+
+        if (enable_logging)
+            LOG_TEST(log, "Dropped list id {}", list_id);
     }
 
     /// Replaces the input column `field_name` in the list `to_list_id` with the list `from_list_id`,
@@ -554,6 +586,9 @@ private:
         PARSE_JSON,
         MAP_TO_STRUCT,
         COALESCE,
+        ARRAY,
+        INTERVAL_YEAR_MONTH_LITERAL,
+        INTERVAL_DAY_TIME_LITERAL,
     };
     static ::EngineExpressionVisitor createVisitor(ExpressionVisitorData & data)
     {
@@ -571,6 +606,8 @@ private:
             .visit_literal_timestamp = &visitTimestampLiteral,
             .visit_literal_timestamp_ntz = &visitTimestampNtzLiteral,
             .visit_literal_date = &visitDateLiteral,
+            .visit_literal_interval_year_month = &throwNotImplementedLiteral<INTERVAL_YEAR_MONTH_LITERAL, int32_t>,
+            .visit_literal_interval_day_time = &throwNotImplementedLiteral<INTERVAL_DAY_TIME_LITERAL, int64_t>,
             .visit_literal_binary = &visitBinaryLiteral,
             .visit_literal_decimal = &visitDecimalLiteral,
             .visit_literal_struct = &visitStructLiteral,
@@ -583,7 +620,7 @@ private:
             .visit_is_null = &visitFunction<DB::FunctionIsNull>,
             .visit_to_json = &throwNotImplemented<TO_JSON>,
             .visit_parse_json = &throwNotImplementedParseJSON,
-            .visit_map_to_struct = &throwNotImplemented<MAP_TO_STRUCT>,
+            .visit_map_to_struct = &throwNotImplementedMapToStruct,
             .visit_lt = &throwNotImplemented<LT>,
             .visit_gt = &throwNotImplemented<GT>,
             .visit_eq = &throwNotImplemented<EQ>,
@@ -594,10 +631,11 @@ private:
             .visit_multiply = &throwNotImplemented<MULTIPLY>,
             .visit_divide = &throwNotImplemented<DIVIDE>,
             .visit_coalesce = &throwNotImplemented<COALESCE>,
+            .visit_array = &throwNotImplemented<ARRAY>,
             .visit_column = &visitColumnExpression,
             .visit_struct_expr = &visitStructExpression,
-            .visit_transform_expr = &visitTransformExpression,
-            .visit_field_transform = &visitFieldTransform,
+            .visit_struct_patch_expr = &visitStructPatchExpression,
+            .visit_field_patch = &visitFieldPatch,
             .visit_opaque_expr = &throwNotImplementedOpaqueExpression,
             .visit_opaque_pred = &throwNotImplementedOpaquePredicate,
             .visit_unknown = &throwNotImplementedUnknown,
@@ -641,6 +679,40 @@ private:
             throw DB::Exception(
                 DB::ErrorCodes::NOT_IMPLEMENTED,
                 "Method {} not implemented", magic_enum::enum_name(method));
+        });
+    }
+
+    template <NotImplementedMethod method, typename T>
+    static void throwNotImplementedLiteral(void * data, uintptr_t sibling_list_id, T value)
+    {
+        UNUSED(sibling_list_id);
+        UNUSED(value);
+
+        ExpressionVisitorData * state = static_cast<ExpressionVisitorData *>(data);
+        visitorImpl(*state, [&]()
+        {
+            throw DB::Exception(
+                DB::ErrorCodes::NOT_IMPLEMENTED,
+                "Method {} not implemented", magic_enum::enum_name(method));
+        });
+    }
+
+    static void throwNotImplementedMapToStruct(
+        void * data,
+        uintptr_t sibling_list_id,
+        uintptr_t child_list_id,
+        const ::FfiMapToStructOptions * options)
+    {
+        UNUSED(sibling_list_id);
+        UNUSED(child_list_id);
+        UNUSED(options);
+
+        ExpressionVisitorData * state = static_cast<ExpressionVisitorData *>(data);
+        visitorImpl(*state, [&]()
+        {
+            throw DB::Exception(
+                DB::ErrorCodes::NOT_IMPLEMENTED,
+                "Method {} not implemented", magic_enum::enum_name(MAP_TO_STRUCT));
         });
     }
 
@@ -739,12 +811,19 @@ private:
         });
     }
 
-    static void visitColumnExpression(void * data, uintptr_t sibling_list_id, ::KernelStringSlice name)
+    static void visitColumnExpression(void * data, uintptr_t sibling_list_id, const ::KernelStringSlice * parts, uintptr_t parts_len)
     {
         ExpressionVisitorData * state = static_cast<ExpressionVisitorData *>(data);
         visitorImpl(*state, [&]()
         {
-            const auto name_str = KernelUtils::fromDeltaString(name);
+            /// A nested column is named by its parts joined with dots.
+            std::string name_str;
+            for (uintptr_t i = 0; i < parts_len; ++i)
+            {
+                if (i)
+                    name_str += '.';
+                name_str += KernelUtils::fromDeltaString(parts[i]);
+            }
 
             if (state->enableLogging())
                 LOG_TEST(state->logger(), "List id: {}, name: {}, type: Column", sibling_list_id, name_str);
@@ -785,7 +864,7 @@ private:
             if (state->enableLogging())
                 LOG_TEST(state->logger(), "List id: {}, type: {}", sibling_list_id, DataType::type_id);
 
-            state->addLiteral(sibling_list_id, value, std::make_shared<DataType>());
+            state->addLiteral(sibling_list_id, value, DB::make_intrusive<DataType>());
         });
     }
 
@@ -834,19 +913,19 @@ private:
             if (precision <= DB::DecimalUtils::max_precision<DB::Decimal32>)
             {
                 value = DB::DecimalField<DB::Decimal32>(static_cast<Int32>(value_ls), scale);
-                state->addLiteral(sibling_list_id, value, std::make_shared<DB::DataTypeDecimal32>(precision, scale));
+                state->addLiteral(sibling_list_id, value, DB::make_intrusive<DB::DataTypeDecimal32>(precision, scale));
             }
             else if (precision <= DB::DecimalUtils::max_precision<DB::Decimal64>)
             {
                 value = DB::DecimalField<DB::Decimal64>(value_ls, scale);
-                state->addLiteral(sibling_list_id, value, std::make_shared<DB::DataTypeDecimal64>(precision, scale));
+                state->addLiteral(sibling_list_id, value, DB::make_intrusive<DB::DataTypeDecimal64>(precision, scale));
             }
             else if (precision <= DB::DecimalUtils::max_precision<DB::Decimal128>)
             {
                 const auto combined_value = static_cast<DB::Int128>(
                     (static_cast<DB::UInt128>(static_cast<UInt64>(value_ms)) << 64) | static_cast<DB::UInt128>(value_ls));
                 value = DB::DecimalField<DB::Decimal128>(combined_value, scale);
-                state->addLiteral(sibling_list_id, value, std::make_shared<DB::DataTypeDecimal128>(precision, scale));
+                state->addLiteral(sibling_list_id, value, DB::make_intrusive<DB::DataTypeDecimal128>(precision, scale));
             }
 
             if (state->enableLogging())
@@ -863,7 +942,7 @@ private:
                 LOG_TEST(state->logger(), "List id: {}, type: Date", sibling_list_id);
 
             const ExtendedDayNum daynum{value};
-            state->addLiteral(sibling_list_id, value, std::make_shared<DB::DataTypeDate32>());
+            state->addLiteral(sibling_list_id, value, DB::make_intrusive<DB::DataTypeDate32>());
         });
     }
 
@@ -876,7 +955,7 @@ private:
                 LOG_TEST(state->logger(), "List id: {}, type: Timestamp", sibling_list_id);
 
             const auto datetime_value = DB::DecimalField<DB::Decimal64>(value, 6);
-            state->addLiteral(sibling_list_id, datetime_value, std::make_shared<DB::DataTypeDateTime64>(6));
+            state->addLiteral(sibling_list_id, datetime_value, DB::make_intrusive<DB::DataTypeDateTime64>(6));
         });
     }
 
@@ -889,7 +968,7 @@ private:
                 LOG_TEST(state->logger(), "List id: {}, type: TimestampNtz", sibling_list_id);
 
             const auto datetime_value = DB::DecimalField<DB::Decimal64>(value, 6);
-            state->addLiteral(sibling_list_id, datetime_value, std::make_shared<DB::DataTypeDateTime64>(6));
+            state->addLiteral(sibling_list_id, datetime_value, DB::make_intrusive<DB::DataTypeDateTime64>(6));
         });
     }
 
@@ -903,7 +982,7 @@ private:
                 LOG_TEST(state->logger(), "List id: {}, type: Binary", sibling_list_id);
 
             std::string value(reinterpret_cast<const char *>(buffer), len);
-            state->addLiteral(sibling_list_id, value, std::make_shared<DB::DataTypeString>());
+            state->addLiteral(sibling_list_id, value, DB::make_intrusive<DB::DataTypeString>());
         });
     }
 
@@ -914,24 +993,24 @@ private:
         switch (type_tag)
         {
             case 0: return DB::DataTypeFactory::instance().get("Bool");  /// boolean (schema maps boolean -> Bool)
-            case 1: return std::make_shared<DB::DataTypeInt8>();         /// byte
-            case 2: return std::make_shared<DB::DataTypeInt16>();        /// short
-            case 3: return std::make_shared<DB::DataTypeInt32>();        /// integer
-            case 4: return std::make_shared<DB::DataTypeInt64>();        /// long
-            case 5: return std::make_shared<DB::DataTypeFloat32>();      /// float
-            case 6: return std::make_shared<DB::DataTypeFloat64>();      /// double
-            case 7: return std::make_shared<DB::DataTypeString>();       /// string
-            case 8: return std::make_shared<DB::DataTypeString>();       /// binary (schema maps binary -> String)
-            case 9: return std::make_shared<DB::DataTypeDate32>();       /// date
-            case 10: return std::make_shared<DB::DataTypeDateTime64>(6); /// timestamp
-            case 11: return std::make_shared<DB::DataTypeDateTime64>(6); /// timestamp_ntz
+            case 1: return DB::make_intrusive<DB::DataTypeInt8>();         /// byte
+            case 2: return DB::make_intrusive<DB::DataTypeInt16>();        /// short
+            case 3: return DB::make_intrusive<DB::DataTypeInt32>();        /// integer
+            case 4: return DB::make_intrusive<DB::DataTypeInt64>();        /// long
+            case 5: return DB::make_intrusive<DB::DataTypeFloat32>();      /// float
+            case 6: return DB::make_intrusive<DB::DataTypeFloat64>();      /// double
+            case 7: return DB::make_intrusive<DB::DataTypeString>();       /// string
+            case 8: return DB::make_intrusive<DB::DataTypeString>();       /// binary (schema maps binary -> String)
+            case 9: return DB::make_intrusive<DB::DataTypeDate32>();       /// date
+            case 10: return DB::make_intrusive<DB::DataTypeDateTime64>(6); /// timestamp
+            case 11: return DB::make_intrusive<DB::DataTypeDateTime64>(6); /// timestamp_ntz
             case 12:                                                     /// decimal
                 if (precision <= DB::DecimalUtils::max_precision<DB::Decimal32>)
-                    return std::make_shared<DB::DataTypeDecimal32>(precision, scale);
+                    return DB::make_intrusive<DB::DataTypeDecimal32>(precision, scale);
                 if (precision <= DB::DecimalUtils::max_precision<DB::Decimal64>)
-                    return std::make_shared<DB::DataTypeDecimal64>(precision, scale);
+                    return DB::make_intrusive<DB::DataTypeDecimal64>(precision, scale);
                 if (precision <= DB::DecimalUtils::max_precision<DB::Decimal128>)
-                    return std::make_shared<DB::DataTypeDecimal128>(precision, scale);
+                    return DB::make_intrusive<DB::DataTypeDecimal128>(precision, scale);
                 throw DB::Exception(
                     DB::ErrorCodes::NOT_IMPLEMENTED,
                     "Unsupported decimal precision {} for null literal", precision);
@@ -958,7 +1037,7 @@ private:
             state->addLiteral(
                 sibling_list_id,
                 DB::Null(),
-                std::make_shared<DB::DataTypeNullable>(nullInnerTypeForTag(type_tag, precision, scale)));
+                DB::make_intrusive<DB::DataTypeNullable>(nullInnerTypeForTag(type_tag, precision, scale)));
         });
     }
 
@@ -974,7 +1053,7 @@ private:
             state->addLiteral(
                 sibling_list_id,
                 std::move(values),
-                std::make_shared<DB::DataTypeArray>(types[0]));
+                DB::make_intrusive<DB::DataTypeArray>(types[0]));
         });
     }
 
@@ -994,7 +1073,7 @@ private:
                     sibling_list_id, child_field_list_id, child_value_list_id);
 
             auto [values, types] = state->extractLiteralList<DB::Tuple>(child_value_list_id);
-            state->addLiteral(sibling_list_id, values, std::make_shared<DB::DataTypeTuple>(types));
+            state->addLiteral(sibling_list_id, values, DB::make_intrusive<DB::DataTypeTuple>(types));
         });
     }
 
@@ -1036,15 +1115,17 @@ private:
             {
                 map.emplace_back(DB::Tuple({keys[i], values[i]}));
             }
-            state->addLiteral(sibling_list_id, map, std::make_shared<DB::DataTypeMap>(key_types[0], value_types[0]));
+            state->addLiteral(sibling_list_id, map, DB::make_intrusive<DB::DataTypeMap>(key_types[0], value_types[0]));
         });
     }
 
-    static void visitTransformExpression(
+    static void visitStructPatchExpression(
         void * data,
         uintptr_t sibling_list_id,
         uintptr_t input_path_list_id,
-        uintptr_t field_transform_list_id)
+        uintptr_t prepended_field_list_id,
+        uintptr_t field_patch_list_id,
+        uintptr_t appended_field_list_id)
     {
         ExpressionVisitorData * state = static_cast<ExpressionVisitorData *>(data);
         visitorImpl(*state, [&]()
@@ -1052,72 +1133,72 @@ private:
             if (state->enableLogging())
                 LOG_TEST(
                     state->logger(),
-                    "List id: {}, input path list id: {}, field transform list id: {}",
-                    sibling_list_id, input_path_list_id, field_transform_list_id);
+                    "List id: {}, input path list id: {}, prepended field list id: {}, "
+                    "field patch list id: {}, appended field list id: {}",
+                    sibling_list_id, input_path_list_id, prepended_field_list_id,
+                    field_patch_list_id, appended_field_list_id);
 
-            if (input_path_list_id)
+            /// The input path is a list of zero or one columns, and the patch applies to the top-level struct when it
+            /// is empty.
+            if (!state->isListEmpty(input_path_list_id))
             {
                 throw DB::Exception(
                     DB::ErrorCodes::NOT_IMPLEMENTED,
-                    "Non zero input_path_list_id is not supported at the moment");
+                    "A struct patch of a nested column is not supported at the moment");
             }
+            state->dropList(input_path_list_id);
+
+            /// The field patches were applied to `field_patch_list_id` already, see `visitFieldPatch`. The prepended
+            /// fields come before all fields of the input, and the appended fields after them.
+            state->fillWithReadSchemaIfEmpty(field_patch_list_id);
+            state->moveList(field_patch_list_id, prepended_field_list_id, /* after_field_name */ nullptr, /* prepend */ true);
+            state->moveList(field_patch_list_id, appended_field_list_id, /* after_field_name */ nullptr, /* prepend */ false);
 
             DB::FunctionOverloadResolverPtr function =
                 std::make_unique<DB::FunctionToOverloadResolverAdaptor>(
                     std::make_shared<DB::FunctionTuple>());
 
-            state->addFunction(sibling_list_id, field_transform_list_id, std::move(function));
+            state->addFunction(sibling_list_id, field_patch_list_id, std::move(function));
         });
     }
 
-    static void visitFieldTransform(
+    static void visitFieldPatch(
         void * data,
         uintptr_t sibling_list_id,
-        const ::KernelStringSlice * field_name,
-        uintptr_t expr_list_id,
-        bool is_replace)
+        ::KernelStringSlice field_name,
+        uintptr_t insertion_expr_list_id,
+        bool keep_input,
+        bool optional)
     {
         ExpressionVisitorData * state = static_cast<ExpressionVisitorData *>(data);
         visitorImpl(*state, [&]()
         {
-            std::string field_name_str;
-            if (field_name)
-                field_name_str = KernelUtils::fromDeltaString(*field_name);
+            const auto field_name_str = KernelUtils::fromDeltaString(field_name);
 
             if (state->enableLogging())
                 LOG_TEST(
                     state->logger(),
-                    "List id: {}, field name: {}, expr list id: {}, is replace: {}",
-                    sibling_list_id, field_name_str, expr_list_id, is_replace);
+                    "List id: {}, field name: {}, insertion expr list id: {}, keep input: {}, optional: {}",
+                    sibling_list_id, field_name_str, insertion_expr_list_id, keep_input, optional);
 
-            /// From delta-kernel-rs doc:
-            /// |field_name? |expr_list? |is_replace? |meaning|
-            /// |-|-|-|-|
-            /// | NO  | NO  | *   | NO-OP (prepend an empty list of expressions to the output)
-            /// | NO  | YES | *   | Prepend a list of expressions to the output
-            /// | YES | NO  | NO  | NO-OP (insert an empty list of expressions after the named input field)
-            /// | YES | NO  | YES | Drop the named input field
-            /// | YES | YES | NO  | Insert a list of expressions after the named input field
-            /// | YES | YES | YES | Replace the named input field with a list of expressions
+            /// The patch of an optional field that the input does not have is ignored, with its insertions.
+            if (optional && !state->hasReadSchemaField(sibling_list_id, field_name_str))
+            {
+                state->dropList(insertion_expr_list_id);
+                return;
+            }
 
-            /// A list id is never 0 here, because 0 is the id of the root list.
-            if (is_replace && field_name)
+            if (keep_input)
             {
-                /// E.g. the `_change_type` column of the change data feed, which is taken from CDC files physically.
-                state->replaceField(
-                    sibling_list_id,
-                    field_name_str,
-                    expr_list_id ? std::optional<size_t>(expr_list_id) : std::nullopt);
+                /// The input field stays, and the insertions follow it.
+                state->moveList(sibling_list_id, insertion_expr_list_id, &field_name_str, /* prepend */ false);
             }
-            else if (expr_list_id)
+            else
             {
-                state->moveList(
-                    sibling_list_id,
-                    expr_list_id,
-                    field_name ? &field_name_str : nullptr,
-                    /* prepend */!field_name);
+                /// The insertions take the place of the input field, which is dropped when there are none, e.g. the
+                /// `_change_type` column of the change data feed, which is taken from CDC files physically.
+                state->replaceField(sibling_list_id, field_name_str, insertion_expr_list_id);
             }
-            /// Otherwise it is a no-op: an empty list of expressions is inserted.
         });
     }
 

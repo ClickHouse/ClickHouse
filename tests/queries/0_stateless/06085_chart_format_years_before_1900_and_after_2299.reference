@@ -1,0 +1,131 @@
+-- two days of the year 2500
+y
+1 ┤⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⠤⠤⠤⠤⠤⠤⠤⠄
+0 ┤⠤⠤⠤⠤⠤⠤⠤⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉
+  └┬───────────────────────────┬───────────────────────────┬
+ 00:00                       12:00                     00:00
+2500-01-01                                        2500-01-02
+-- the same as an image: the descriptions of the points
+<svg xmlns="http://www.w3.org/2000/svg" width="300" height="150" viewBox="0 0 300 150" role="img">
+<style>text{font:12px system-ui,-apple-system,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums}.title{font-size:14px;font-weight:600}.grid,.axis{fill:none;shape-rendering:crispEdges}.line{fill:none;stroke-width:2;stroke-linejoin:round;stroke-linecap:round}.dot{stroke-width:2}.hit{fill:transparent}.bar:hover,.dot:hover{opacity:.75}.bg{fill:#ffffff}text{fill:#666666}.title,.value{fill:#191919}.grid{stroke:#e7e7e7}.axis{stroke:#c2c2c2}.dot{stroke:#ffffff}.s0{fill:#257de0}.l0{stroke:#257de0}@media (prefers-color-scheme:dark){.bg{fill:#191919}text{fill:#9c9c9c}.title,.value{fill:#efefef}.grid{stroke:#303030}.axis{stroke:#474747}.dot{stroke:#191919}.s0{fill:#338ced}.l0{stroke:#338ced}}</style>
+<rect class="bg" width="100%" height="100%"/>
+<path class="grid" d="M25 100H288M25 40H288"/>
+<path class="axis" d="M25 100H288M25 100v4M156.5 100v4M288 100v4"/>
+<circle class="dot s0" cx="25" cy="100" r="5"><title>2500-01-01 00:00:00: 0</title></circle>
+<circle class="dot s0" cx="288" cy="40" r="5"><title>2500-01-02 00:00:00: 1</title></circle>
+<text x="12" y="23.6">y</text>
+<text x="19" y="103.6" text-anchor="end">0</text>
+<text x="19" y="43.6" text-anchor="end">1</text>
+<text x="12" y="117.6">00:00</text>
+<text x="12" y="133.6">2500-01-01</text>
+<text x="156.5" y="117.6" text-anchor="middle">12:00</text>
+<text x="288" y="117.6" text-anchor="end">00:00</text>
+<text x="288" y="133.6" text-anchor="end">2500-01-02</text>
+</svg>
+-- a month of the year 1800
+y
+50 ┤
+   │⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⡠⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠔⠒⠒⠒⠒⠒⠒⠂
+ 0 ┤⠤⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠁
+   └───┬─────────────────────────┬─────────────────────────
+   1800-05-08                1800-05-22
+-- three points over two centuries as an image
+<svg xmlns="http://www.w3.org/2000/svg" width="300" height="150" viewBox="0 0 300 150" role="img">
+<style>text{font:12px system-ui,-apple-system,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums}.title{font-size:14px;font-weight:600}.grid,.axis{fill:none;shape-rendering:crispEdges}.line{fill:none;stroke-width:2;stroke-linejoin:round;stroke-linecap:round}.dot{stroke-width:2}.hit{fill:transparent}.bar:hover,.dot:hover{opacity:.75}.bg{fill:#ffffff}text{fill:#666666}.title,.value{fill:#191919}.grid{stroke:#e7e7e7}.axis{stroke:#c2c2c2}.dot{stroke:#ffffff}.s0{fill:#257de0}.l0{stroke:#257de0}@media (prefers-color-scheme:dark){.bg{fill:#191919}text{fill:#9c9c9c}.title,.value{fill:#efefef}.grid{stroke:#303030}.axis{stroke:#474747}.dot{stroke:#191919}.s0{fill:#338ced}.l0{stroke:#338ced}}</style>
+<rect class="bg" width="100%" height="100%"/>
+<path class="grid" d="M25 116H288M25 40H288"/>
+<path class="axis" d="M25 116H288M144.66 116v4M264.73 116v4"/>
+<circle class="dot s0" cx="25" cy="116" r="5"><title>1800-05-06: 0</title></circle>
+<circle class="dot s0" cx="156.5" cy="78" r="5"><title>1909-11-11: 1</title></circle>
+<circle class="dot s0" cx="288" cy="40" r="5"><title>2019-05-18: 2</title></circle>
+<text x="12" y="23.6">y</text>
+<text x="19" y="119.6" text-anchor="end">0</text>
+<text x="19" y="43.6" text-anchor="end">2</text>
+<text x="144.66" y="133.6" text-anchor="middle">1900</text>
+<text x="264.73" y="133.6" text-anchor="middle">2000</text>
+</svg>
+-- nine thousand years
+y
+10 ┤⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⣀⣀⣀⣀⣀⣀⠤⠤⠤⠄
+   │⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⣀⣀⣀⣀⣀⣀⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠒⠒⠒⠒⠒⠒⠉⠉⠉⠉⠉⠉
+ 0 ┤⠤⠤⠤⠒⠒⠒⠒⠒⠒⠉⠉⠉⠉⠉⠉
+   └────────────┬───────────┬───────────┬───────────┬──────
+              2000        4000        6000        8000
+-- all the dates of `Date32`
+y
+1 ┤⠄⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠄
+  │
+0 ┤
+  └┬───────────────────────────┬────────────────────────────
+ 0000                        5000
+-- the first days: the ticks are on Mondays, and the Monday before the first day has none
+y
+10 ┤⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⣀⣀⣀⣀⣀⣀⡠⠤⠤⠤
+   │⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢀⣀⣀⣀⣀⣀⡠⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠒⠒⠒⠒⠒⠒⠉⠉⠉⠉⠉⠉
+ 0 ┤⠤⠤⠤⠒⠒⠒⠒⠒⠒⠊⠉⠉⠉⠉⠉⠁
+   └────────────┬──────────────────────────────────────────┬
+            0000-01-03                            0000-01-10
+-- the last days
+y
+10 ┤⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⣀⣀⣀⣀⣀⣀⠤⠤⠤⠄
+   │⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⣀⣀⣀⣀⣀⣀⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠒⠒⠒⠒⠒⠒⠉⠉⠉⠉⠉⠉
+ 0 ┤⠤⠤⠤⠒⠒⠒⠒⠒⠒⠉⠉⠉⠉⠉⠉
+   └──────┬───────────────────────┬───────────────────────┬
+     9999-12-23              9999-12-27           9999-12-31
+-- the years across 1900, where the lookup table begins
+y
+20 ┤⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢀⣀⣀⣀⣀⡠⠤⠤⠤⠤⠤⠤⠄
+   │⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢀⣀⣀⣀⣀⡠⠤⠤⠤⠤⠤⠤⠤⠔⠒⠒⠒⠒⠊⠉⠉⠉⠉⠉⠉⠉⠁
+ 0 ┤⠤⠔⠒⠒⠒⠒⠊⠉⠉⠉⠉⠉⠉⠉⠁
+   └┬────────────┬────────────┬────────────┬─────────────
+  1890         1895         1900         1905
+-- the years across 2300, where it ends
+y
+20 ┤⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢀⣀⣀⣀⣀⡠⠤⠤⠤⠤⠤⠤⠄
+   │⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢀⣀⣀⣀⣀⡠⠤⠤⠤⠤⠤⠤⠤⠔⠒⠒⠒⠒⠊⠉⠉⠉⠉⠉⠉⠉⠁
+ 0 ┤⠤⠔⠒⠒⠒⠒⠊⠉⠉⠉⠉⠉⠉⠉⠁
+   └┬────────────┬────────────┬────────────┬─────────────
+  2290         2295         2300         2305
+-- the hours across the first midnight of 1900
+y
+10 ┤⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⠤⠤⠤⠤
+ 0 ┤⠤⠤⠤⠔⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉
+   └──────┬───────────────────┬───────────────────┬───────
+        21:00               00:00               03:00
+      1899-12-31          1900-01-01
+-- the hours across the first midnight of 2300
+y
+10 ┤⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⠤⠤⠤⠤
+ 0 ┤⠤⠤⠤⠔⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉
+   └──────┬───────────────────┬───────────────────┬───────
+        21:00               00:00               03:00
+      2299-12-31          2300-01-01
+-- Moscow in 1850, by its local mean time, which is 2:30:17 ahead of UTC: the ticks are at the round hours of that clock
+y
+20 ┤⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⡠⠤⠤⠤⠤⠤⠤⠤⠄
+ 0 ┤⠤⠔⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠊⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠁
+   └┬─────────────────┬─────────────────┬─────────────────┬
+  10:00             11:00             12:00            13:00
+1850-06-01
+-- the fractions of a second in 2500
+y
+10 ┤⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⡠⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠄
+ 0 ┤⠤⠤⠤⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠊⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉
+   └┬──────────────────────────┬──────────────────────────┬
+00:00:00.0                00:00:00.5              00:00:01.0
+2500-01-01
+-- bars of the days of 1800
+y
+5 ┤                                   ▃▃▃▃▃▃▃▃   ████████
+  │             ▂▂▂▂▂▂▂▂   ▆▆▆▆▆▆▆▆   ████████   ████████
+  │  ▅▅▅▅▅▅▅▅   ████████   ████████   ████████   ████████
+0 └─────┬─────────────────────┬─────────────────────┬─────
+    1800-05-06            1800-05-08            1800-05-10
+-- a heatmap of the hours of a day of 2500
+count 0 ░▒▓█ 1
+y
+2 ┤    ██    ██    ██    ██    ██    ██    ██    ██
+0 ┤████  ████  ████  ████  ████  ████  ████  ████
+  └─┬───────────┬───────────┬───────────┬──────────
+  00:00       06:00       12:00       18:00
+2500-01-01

@@ -236,7 +236,7 @@ SQLQueryPiece applyLabelManipulationFunction(
             res.select_query = builder.getSelectQuery();
             res.store_method = StoreMethod::VECTOR_GRID;
             res.scalar_value = {};
-            res.metric_name_dropped = (dest_label != kMetricName);
+            res.metric_name_count = (dest_label != kMetricName) ? MetricNameCount::ZERO : MetricNameCount::UNKNOWN;
 
             return res;
         }
@@ -307,7 +307,7 @@ SQLQueryPiece applyLabelManipulationFunction(
             res.select_query = std::move(column_renaming_query);
 
             if (dest_label == kMetricName)
-                res.metric_name_dropped = false;
+                res.metric_name_count = MetricNameCount::UNKNOWN;
 
             return res;
         }

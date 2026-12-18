@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Formats/FormatSettings.h>
 #include <Processors/ISource.h>
 
 #include <Storages/Kafka/StorageKafka.h>
@@ -29,6 +30,7 @@ public:
         size_t max_block_size_,
         bool commit_in_suffix = false,
         std::optional<UInt64> cancel_epoch_ = {},
+        std::optional<FormatSettings> format_settings_ = {},
         size_t poll_batch_size_ = 0,
         bool rethrow_memory_limit_ = true);
     ~KafkaSource() override;
@@ -63,6 +65,7 @@ private:
     const Block virtual_header;
     const StreamingHandleErrorMode handle_error_mode;
     const UInt64 cancel_epoch;
+    const std::optional<FormatSettings> format_settings;
 
     Poco::Timespan max_execution_time = 0;
     Stopwatch total_stopwatch {CLOCK_MONOTONIC_COARSE};
