@@ -31,9 +31,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
             b"<Error><Code>BlobNotFound</Code><Message>The specified blob does not exist.</Message></Error>"
         )
         self.send_response(404)
-        self.send_header("Content-Type", "application/xml")
-        self.send_header("Content-Length", str(len(body)))
         self.send_header("x-ms-error-code", "BlobNotFound")
+        # A HEAD has no body to parse, as on Azure: the error is in the header only.
+        if with_body:
+            self.send_header("Content-Type", "application/xml")
+            self.send_header("Content-Length", str(len(body)))
+        else:
+            self.send_header("Content-Length", "0")
         self.end_headers()
         if with_body:
             self.wfile.write(body)
