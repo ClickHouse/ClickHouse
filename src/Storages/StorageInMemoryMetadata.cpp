@@ -27,6 +27,7 @@
 #include <Storages/MergeTree/MergeTreeVirtualColumns.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/VirtualColumnsDescription.h>
+#include <Storages/extractKeyExpressionList.h>
 
 
 namespace DB
@@ -1305,7 +1306,10 @@ void StorageInMemoryMetadata::setPreviousSortingKeysFromAST(const ASTPtr & previ
             /// known to be sorted even by the columns that the engine adds to the sorting key (the version column
             /// of `VersionedCollapsingMergeTree`), so the key does not have them. It only remembers that the engine
             /// has such columns, because an assignment of a key must not lose them.
-            if (previous_key.sorting_key.column_names.size() == previous_key.sorting_key.additional_columns.size())
+            /// The key is detected by its own expressions, not by the number of its columns: an engine column that is
+            /// also written explicitly (`VersionedCollapsingMergeTree(s, v) ORDER BY v`) is not added to the key twice,
+            /// so such a valid key has as many columns as the engine adds.
+            if (extractKeyExpressionList(order_by_ast)->children.empty())
             {
                 auto empty_sorting_key = KeyDescription::buildEmptyKey();
                 empty_sorting_key.additional_columns = sorting_key.additional_columns;
