@@ -953,6 +953,27 @@ GRANT READ ON S3('s3://foo/.*') TO john
 GRANT READ ON S3('s3://bar/.*') TO john
 ```
 
+For `AZURE`, the filter is matched against the URL of the blob, without the query.
+It is the storage account URL (for a connection string, its blob endpoint) with its scheme and host in lower case, then the container and the blob path.
+A port is part of the URL, and a `$`, as in the `$logs` container, has to be escaped in the filter.
+Since version 27.1, a filter written for the blob path alone has to be rewritten.
+If it starts with the path, like `data/.*`, it matches no blob.
+If it starts with a wildcard, like `.*reports.*`, it can match the storage account URL or the container instead, and then allows every blob of a container named `reports`.
+
+```sql
+GRANT READ ON AZURE('https://myaccount\.blob\.core\.windows\.net/mycontainer/data/.*') TO john
+GRANT READ ON AZURE('http://localhost:10000/devstoreaccount1/mycontainer/.*') TO john
+GRANT READ ON AZURE('https://myaccount\.blob\.core\.windows\.net/[$]logs/.*') TO john
+```
+
+An `abfss://` URL is matched as the URL of the blob endpoint of its account.
+For example, `url('abfss://sales@<account>.dfs.core.windows.net/data/a.csv')` is matched as `https://<account>.blob.core.windows.net/sales/data/a.csv`.
+
+A storage account URL or a container with a character other than an ASCII letter, a digit, `-`, `.`, `_`, `:`, `/` or `$`, or with a dot or empty segment, needs the grant on the whole source.
+So does a blob path that starts with `/` or has a `\`, a dot segment or an empty segment.
+So does a data lake function over an Azure `disk`, because the disk adds a key prefix that the URL does not name.
+So does a OneLake connection string whose `DfsEndpoint`, where writes go, is not the DFS host of its `BlobEndpoint`.
+
 <Warning>
 Source filter takes **regexp** as a parameter, so a grant
 `GRANT READ ON URL('http://www.google.com') TO john;`
