@@ -743,7 +743,18 @@ Strings collectHiddenValues(std::string_view unmasked, std::string_view masked)
         {
             j += HIDDEN_SECRET.size();
             const std::string_view anchor = anchor_at(j);
-            size_t value_end = anchor.empty() ? unmasked.size() : unmasked.find(anchor, i);
+            /// A quoted marker can hide literals and an expression, like `'x', 'k', unhex('...')`: the anchor can follow an inner literal.
+            const size_t marker_begin = j - HIDDEN_SECRET.size();
+            size_t expression_end = std::string_view::npos;
+            if (marker_begin > 0 && masked[marker_begin - 1] == '\'' && anchor.starts_with('\'') && i > 0
+                && unmasked[i - 1] == '\'')
+                expression_end = find_expression_end(i - 1, anchor_at(j + 1));
+            /// With an expression, the value is a literal only if the anchor is right before its end: looking further
+            /// would scan the rest of the query for every marker.
+            const std::string_view searched = expression_end == std::string_view::npos
+                ? unmasked
+                : unmasked.substr(0, expression_end - 1 + anchor.size());
+            size_t value_end = anchor.empty() ? unmasked.size() : searched.find(anchor, i);
             /// A quote escaped with an odd number of backslashes is inside the hidden literal, like the `')` of
             /// `'abc\')def'`, not after it.
             if (anchor.starts_with('\''))
@@ -756,22 +767,15 @@ Strings collectHiddenValues(std::string_view unmasked, std::string_view masked)
                     return backslashes % 2 == 1;
                 };
                 while (value_end != std::string_view::npos && is_escaped(value_end))
-                    value_end = unmasked.find(anchor, value_end + 1);
+                    value_end = searched.find(anchor, value_end + 1);
             }
-            /// A quoted marker can hide literals and an expression, like `'x', 'k', unhex('...')`: the anchor can follow an inner literal.
-            const size_t marker_begin = j - HIDDEN_SECRET.size();
-            if (marker_begin > 0 && masked[marker_begin - 1] == '\'' && anchor.starts_with('\'') && i > 0
-                && unmasked[i - 1] == '\'')
+            if (expression_end != std::string_view::npos
+                && (value_end == std::string_view::npos || expression_end != value_end + 1))
             {
-                const size_t expression_end = find_expression_end(i - 1, anchor_at(j + 1));
-                if (expression_end != std::string_view::npos
-                    && (value_end == std::string_view::npos || expression_end != value_end + 1))
-                {
-                    add_with_literals(unmasked.substr(i - 1, expression_end - (i - 1)), /*in_literal=*/ false);
-                    j += 1;
-                    i = expression_end;
-                    continue;
-                }
+                add_with_literals(unmasked.substr(i - 1, expression_end - (i - 1)), /*in_literal=*/ false);
+                j += 1;
+                i = expression_end;
+                continue;
             }
             if (value_end == std::string_view::npos)
                 break;
