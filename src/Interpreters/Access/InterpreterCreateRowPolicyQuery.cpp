@@ -22,6 +22,7 @@
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
+#include <Parsers/ASTSubquery.h>
 #include <Parsers/ASTTablesInSelectQuery.h>
 #include <Planner/Utils.h>
 #include <Storages/IStorage.h>
@@ -75,17 +76,22 @@ namespace
     struct FilterNames
     {
         std::vector<Strings> names;
+        std::vector<Strings> names_outside_subqueries;
         bool calls_non_builtin_function = false;
         Strings function_name_identifiers;
     };
 
-    void collectFilterNames(const ASTPtr & ast, const ContextPtr & context, FilterNames & data, NameSet parameters = {})
+    void collectFilterNames(
+        const ASTPtr & ast, const ContextPtr & context, FilterNames & data, NameSet parameters = {}, bool in_subquery = false)
     {
+        if (ast->as<ASTSubquery>())
+            in_subquery = true;
+
         const auto * function = ast->as<ASTFunction>();
         if (function && (function->isLambdaFunction() || isASTLambdaFunction(*function)))
         {
             parameters.insert_range(RequiredSourceColumnsMatcher::extractNamesFromLambda(*function));
-            collectFilterNames(function->arguments->children[1], context, data, parameters);
+            collectFilterNames(function->arguments->children[1], context, data, parameters, in_subquery);
             return;
         }
 
@@ -97,6 +103,8 @@ namespace
             if (parameters.contains(identifier->name_parts.front()))
                 return;
             data.names.push_back(identifier->name_parts);
+            if (!in_subquery)
+                data.names_outside_subqueries.push_back(identifier->name_parts);
             if (identifier->isShort() && UserDefinedSQLFunctionFactory::instance().has(identifier->name()))
                 data.function_name_identifiers.push_back(identifier->name());
             return;
@@ -107,9 +115,9 @@ namespace
             for (const auto & child : table_expression->children)
             {
                 if (child != table_expression->table_function)
-                    collectFilterNames(child, context, data, parameters);
+                    collectFilterNames(child, context, data, parameters, in_subquery);
                 else if (const auto & arguments = child->as<ASTFunction &>().arguments)
-                    collectFilterNames(arguments, context, data, parameters);
+                    collectFilterNames(arguments, context, data, parameters, in_subquery);
             }
             return;
         }
@@ -151,7 +159,7 @@ namespace
         }
 
         for (const auto & child : ast->children)
-            collectFilterNames(child, context, data, parameters);
+            collectFilterNames(child, context, data, parameters, in_subquery);
     }
 
     /// The names an identifier can read in a reader's query, whatever its settings: the column or subcolumn it names, or the
@@ -239,6 +247,18 @@ namespace
                 }
             }
 
+            /// A column of that name can be added later.
+            for (const auto & name_parts : names.names_outside_subqueries)
+            {
+                NameSet column_names;
+                addNamesToCheck(name_parts, effective_metadata, all_columns, column_names);
+                if (column_names.empty())
+                {
+                    context->checkAccess(AccessType::SELECT, name.database, name.table_name);
+                    return;
+                }
+            }
+
             NameSet names_to_check;
             for (const auto & name_parts : names.names)
                 addNamesToCheck(name_parts, effective_metadata, all_columns, names_to_check);
@@ -270,24 +290,23 @@ namespace
             }
             else if (query.alter && query.roles)
             {
-                auto policy = context->getAccessControl().tryRead<RowPolicy>(name.toString());
-                if (!policy)
+                /// The hosts apply the query to their own copies of the policy without checking the user.
+                if (throw_if_unresolved)
                 {
-                    /// The hosts that have the policy apply the query without checking the user.
-                    if (throw_if_unresolved)
+                    try
                     {
-                        try
-                        {
-                            checkAccessToAllColumnsOfPolicyTarget(name, context);
-                        }
-                        catch (Exception & e)
-                        {
-                            e.addMessage("while checking access to the columns that the filter of row policy {} reads", name.toString());
-                            throw;
-                        }
+                        checkAccessToAllColumnsOfPolicyTarget(name, context);
+                    }
+                    catch (Exception & e)
+                    {
+                        e.addMessage("while checking access to the columns that the filter of row policy {} reads", name.toString());
+                        throw;
                     }
                     continue;
                 }
+                auto policy = context->getAccessControl().tryRead<RowPolicy>(name.toString());
+                if (!policy)
+                    continue;
                 constexpr auto filter_type = RowPolicyFilterType::SELECT_FILTER;
                 const auto & stored_filter = policy->filters[static_cast<size_t>(filter_type)];
                 if (!stored_filter.empty())

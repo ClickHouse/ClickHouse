@@ -270,7 +270,7 @@ def test_valid_until_on_cluster_mixed_timezone():
     ch1.query("DROP USER valid_until_tz_user ON CLUSTER 'cluster_tz'")
 
 
-def test_alter_row_policy_to_on_cluster_needs_select_without_policy_on_initiator():
+def test_alter_row_policy_to_on_cluster_needs_select_on_the_whole_table():
     ch1.query_with_retry(
         "CREATE TABLE IF NOT EXISTS default.rp_t ON CLUSTER 'cluster' (id UInt64, secret String) "
         "ENGINE = MergeTree ORDER BY id",
@@ -296,6 +296,21 @@ def test_alter_row_policy_to_on_cluster_needs_select_without_policy_on_initiator
         )
         == "['rp_reader']\n"
     )
+    # The initiator's copy of the policy reads only `id`; ch2's copy reads `secret`.
+    ch1.query(
+        "CREATE ROW POLICY rp_adm ON default.rp_t USING id = 1 TO rp_reader"
+    )
+    assert "ACCESS_DENIED" in ch1.query_and_get_error(
+        "ALTER ROW POLICY IF EXISTS rp_adm ON default.rp_t ON CLUSTER 'cluster' TO rp_author",
+        user="rp_author",
+    )
+    assert (
+        ch2.query(
+            "SELECT apply_to_list FROM system.row_policies WHERE short_name = 'rp_adm'"
+        )
+        == "['rp_reader']\n"
+    )
+    ch1.query("DROP ROW POLICY rp_adm ON default.rp_t")
     ch2.query("DROP ROW POLICY rp_adm ON default.rp_t")
     ch1.query("DROP USER rp_author, rp_reader ON CLUSTER 'cluster'")
     ch1.query("DROP TABLE default.rp_t ON CLUSTER 'cluster' SYNC")

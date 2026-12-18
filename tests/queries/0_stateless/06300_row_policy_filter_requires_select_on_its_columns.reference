@@ -123,3 +123,8 @@ OK
 -- a quoted column name with a dot
 OK
 OK
+-- a name that is no column of the table
+(ACCESS_DENIED)
+0
+(ACCESS_DENIED)
+0

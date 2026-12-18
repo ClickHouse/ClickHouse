@@ -14,8 +14,8 @@ cleanup()
 {
     ${CLICKHOUSE_CLIENT} --query "DROP ROW POLICY IF EXISTS p_token, p_conv, p_alias, p_qualified, p_alias_column, p_materialized, p_cluster,
         ok, sub, adm, adm2, pf, p_last, p_last2, p_folded, p_folded_ok, p_from, p_correlated, p_dead, p_null_in,
-        p_udf_later, p_udf_ho, p_udf_compose, p_lambda_ok, p_table_function, p_lambda_call, p_lambda_param, p_virtual
-        ON ${CLICKHOUSE_DATABASE}.customers"
+        p_udf_later, p_udf_ho, p_udf_compose, p_lambda_ok, p_table_function, p_lambda_call, p_lambda_param, p_virtual,
+        p_future, p_future_alias ON ${CLICKHOUSE_DATABASE}.customers"
     ${CLICKHOUSE_CLIENT} --query "DROP ROW POLICY IF EXISTS p_hidden ON ${CLICKHOUSE_DATABASE}.hidden"
     ${CLICKHOUSE_CLIENT} --query "DROP ROW POLICY IF EXISTS p_rebind, p_rebind2, p_tuple, p_meta ON ${CLICKHOUSE_DATABASE}.events"
     ${CLICKHOUSE_CLIENT} --query "DROP ROW POLICY IF EXISTS p_mirror, p_unresolved ON ${CLICKHOUSE_DATABASE}.mirror"
@@ -221,3 +221,9 @@ ${CLICKHOUSE_CLIENT} --multiquery --query "
 "
 run "${user}" "CREATE ROW POLICY p_quoted ON dotted USING \`a.b\` = 'x' TO ${user}"
 run "${user}" "DROP ROW POLICY p_quoted ON dotted"
+
+echo "-- a name that is no column of the table"
+run "${user}" "CREATE ROW POLICY p_future ON customers USING startsWith(api_token_later, 'tok-A') TO ${user}"
+stored p_future
+run "${user}" "CREATE ROW POLICY p_future_alias ON customers USING (id + 1 AS next_id) = 2 AND next_id > 0 TO ${user}"
+stored p_future_alias

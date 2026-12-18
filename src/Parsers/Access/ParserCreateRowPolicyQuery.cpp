@@ -380,6 +380,7 @@ Since version 27.1, the user who runs the statement must also be allowed to read
 - Otherwise, the user needs `SELECT` on each column that a name in the condition can refer to in any user's query. The names are taken from the text of the condition, including subqueries and branches that are not taken. An alias named like a column counts as that column; a lambda parameter does not.
 - A name refers to the column of that name, to the subcolumn it names (for example `t.a`, which needs `SELECT` on `t` or on `t.a` itself, as in a query), and to all columns of a `Nested` group of that name.
 - In a compound name such as `x.c`, `c` alone is checked as well, also when `x` is a column: a query can name the table by another name, such as the name of an `Alias` table.
+- A name outside a subquery that is not a column of the table, such as an alias or a column that does not exist yet: `SELECT` on the whole table. A column of that name can be added later.
 - For `database.*`, for a table that does not exist yet, or for a condition that calls a function that is not built in (such as a SQL user-defined function, which can be created or replaced later): `SELECT` on the whole database or table.
 - What a subquery reads from other tables is checked for each user the policy applies to, when the policy is applied.
 
@@ -598,7 +599,7 @@ ALTER [ROW] POLICY [IF EXISTS]
 
 Without `RENAME TO`, packing matches `ParserRowPolicyNames`: multiple names on **one** target, one name on **multiple** targets, or mixed `name ON target` pairs. Multi-name × multi-table (`p1, p2 ON t1, t2`) is **not** accepted. Optional `ON CLUSTER` applies once to the whole statement; run separate `ALTER ROW POLICY` statements when different clusters are required.
 
-Since version 27.1, `USING` requires the same `SELECT` privileges as in `CREATE ROW POLICY`, and `TO` without `USING` requires them for the current condition of the policy.
+Since version 27.1, `USING` requires the same `SELECT` privileges as in `CREATE ROW POLICY`, and `TO` without `USING` requires them for the current condition of the policy. With `ON CLUSTER`, `TO` without `USING` requires `SELECT` on the whole table, because another server can have another condition for the policy. This does not apply when the servers run the query as its user: with the server setting `distributed_ddl_use_initial_user_and_roles` and `distributed_ddl_entry_format_version` 8 or higher.
 
 Examples:
 
