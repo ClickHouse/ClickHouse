@@ -10,6 +10,7 @@
 #include <IO/WriteBufferFromString.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
+#include <Parsers/ASTSetQuery.h>
 #include <Parsers/IAST.h>
 
 namespace DB
@@ -119,6 +120,12 @@ void HiddenSecretsCollector::addQuotedParts(std::string_view text)
 void HiddenSecretsCollector::addIdentifier(const ASTIdentifier & identifier)
 {
     addEscaped(identifier.name(), backQuote);
+    /// A message can show a part of a compound identifier on its own, like the database of a table.
+    if (identifier.compound())
+    {
+        for (const auto & part : identifier.name_parts)
+            addEscaped(part, backQuote);
+    }
     /// A message can show the identifier as it is written in the query, like `` `db`.`my table` ``.
     WriteBufferFromOwnString text;
     identifier.format(text, IAST::FormatSettings(/*one_line=*/ true));
@@ -132,7 +139,7 @@ void HiddenSecretsCollector::add(const IAST & hidden)
         add(literal->value);
         return;
     }
-    if (const auto * identifier = hidden.as<ASTIdentifier>())
+    if (const auto * identifier = dynamic_cast<const ASTIdentifier *>(&hidden))
     {
         addIdentifier(*identifier);
         return;
@@ -151,8 +158,13 @@ void HiddenSecretsCollector::add(const IAST & hidden)
         nodes.pop_back();
         if (const auto * literal = node->as<ASTLiteral>())
             add(literal->value);
-        else if (const auto * identifier = node->as<ASTIdentifier>())
+        else if (const auto * identifier = dynamic_cast<const ASTIdentifier *>(node))
             addIdentifier(*identifier);
+        else if (const auto * set_query = node->as<ASTSetQuery>())
+        {
+            for (const auto & change : set_query->changes)
+                add(change.value);
+        }
         for (const auto & child : node->children)
             nodes.push_back(child.get());
     }

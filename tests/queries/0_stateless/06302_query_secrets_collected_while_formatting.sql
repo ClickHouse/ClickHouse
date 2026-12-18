@@ -32,6 +32,8 @@ CREATE USER user_06302 IDENTIFIED BY 'K06302_PASSWORD_11' VALID FOR toIntervalDa
 -- Hidden values that a node of a hidden expression keeps outside of its children.
 SELECT encrypt('aes-128-ecb', (SELECT 'data' SETTINGS max_threads = 'K06302_SETTING_12'), '0123456789abcdef'); -- { serverError CANNOT_PARSE_INPUT_ASSERTION_FAILED }
 SELECT encrypt('aes-128-ecb', (SELECT COLUMNS('K06302_REGEX_13[') FROM numbers(1)), '0123456789abcdef'); -- { serverError CANNOT_COMPILE_REGEXP }
+SELECT encrypt('aes-128-ecb', (SELECT 'x' SETTINGS max_threads = -12345678), '0123456789abcdef'); -- { serverError CANNOT_CONVERT_TYPE }
+SELECT encrypt('aes-128-ecb', (SELECT 1 FROM K06302_DATABASE_14.K06302_TABLE_14), '0123456789abcdef'); -- { serverError UNKNOWN_DATABASE }
 
 SYSTEM FLUSH LOGS query_log;
 
@@ -57,8 +59,8 @@ FROM system.query_log
 WHERE event_date >= yesterday() AND current_database = currentDatabase() AND type != 'QueryStart' AND exception != ''
     AND query_id = initial_query_id AND startsWith(query, 'CREATE USER');
 
-SELECT 'nested', position(exception, '_12') = 0 AND position(exception, '_13') = 0
+SELECT 'nested', position(exception, '_12') = 0 AND position(exception, '_13') = 0 AND position(exception, '12345678') = 0 AND position(exception, '_14') = 0
 FROM system.query_log
 WHERE event_date >= yesterday() AND current_database = currentDatabase() AND type != 'QueryStart' AND exception != ''
-    AND query_id = initial_query_id AND exception_code IN (27, 427)
+    AND query_id = initial_query_id AND exception_code IN (27, 427, 70, 81)
 ORDER BY event_time_microseconds;
