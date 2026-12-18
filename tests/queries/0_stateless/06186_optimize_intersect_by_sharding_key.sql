@@ -316,11 +316,12 @@ FROM (
 );
 
 -- A global `DISTINCT` limit cannot be enforced independently on each shard.
+-- Count only plan steps, not the join algorithm or join conditions.
 SELECT
-    countIf(explain LIKE '%ReadFromRemote%'),
-    countIf(explain LIKE '%IntersectOrExcept%' OR explain LIKE '%Join%')
+    countIf(trim(explain) = 'ReadFromRemote'),
+    countIf(trim(explain) IN ('IntersectOrExcept', 'Join', 'JoinLogical'))
 FROM (
-    EXPLAIN
+    EXPLAIN PLAN actions = 0, description = 0, pretty = 0
     SELECT k FROM l_dist_direct_06186
     INTERSECT DISTINCT
     SELECT rk FROM r_dist_direct_06186
