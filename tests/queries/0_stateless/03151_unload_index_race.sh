@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, no-parallel, long
+# Tags: no-fasttest, long, no-parallel
 # Disable parallel since it creates 10 different threads querying and might overload the server
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -73,7 +73,7 @@ function thread_query_table()
 export -f thread_alter_settings
 export -f thread_query_table
 
-TIMEOUT=6
+TIMEOUT=10
 READERS=10
 # Require a strict majority of readers to succeed: tolerates a couple of transiently
 # interrupted readers without re-flaking, but a starvation regression in most of the

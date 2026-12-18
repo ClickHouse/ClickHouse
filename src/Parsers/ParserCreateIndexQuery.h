@@ -1,7 +1,6 @@
 #pragma once
 
 #include <Parsers/IParserBase.h>
-#include <Common/MapWithMemoryTracking.h>
 
 namespace DB
 {
@@ -12,11 +11,8 @@ namespace DB
 
 class ParserCreateIndexQuery : public IParserBase
 {
-public:
-    [[nodiscard]] MapWithMemoryTracking<String, Documentation> getDocumentation() const override;
-
 protected:
-    [[nodiscard]] const char * getName() const override { return "CREATE INDEX query"; }
+    const char * getName() const override { return "CREATE INDEX query"; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
 };
 
@@ -28,7 +24,7 @@ public:
     ParserCreateIndexDeclaration() = default;
 
 protected:
-    [[nodiscard]] const char * getName() const override { return "index declaration in create index"; }
+    const char * getName() const override { return "index declaration in create index"; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
 };
 

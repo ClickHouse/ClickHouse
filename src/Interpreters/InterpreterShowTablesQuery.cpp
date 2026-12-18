@@ -42,7 +42,7 @@ String InterpreterShowTablesQuery::getRewrittenQuery()
         WriteBufferFromOwnString rewritten_query;
         rewritten_query << "SELECT name FROM system.databases";
 
-        if (query.has_like)
+        if (!query.like.empty())
         {
             rewritten_query
                 << " WHERE name "
@@ -66,7 +66,7 @@ String InterpreterShowTablesQuery::getRewrittenQuery()
         WriteBufferFromOwnString rewritten_query;
         rewritten_query << "SELECT DISTINCT cluster FROM system.clusters";
 
-        if (query.has_like)
+        if (!query.like.empty())
         {
             rewritten_query
                 << " WHERE cluster "
@@ -110,7 +110,7 @@ String InterpreterShowTablesQuery::getRewrittenQuery()
         if (query.changed)
             rewritten_query << " WHERE changed = 1";
 
-        if (query.has_like)
+        if (!query.like.empty())
         {
             rewritten_query
                 << (query.changed ? " AND name " : " WHERE name ")
@@ -137,12 +137,11 @@ String InterpreterShowTablesQuery::getRewrittenQuery()
                 round(progress * 100, 2) AS progress,
                 is_mutation,
                 formatReadableSize(total_size_bytes_compressed) AS size_compressed,
-                formatReadableSize(memory_usage) AS memory_usage,
-                state
+                formatReadableSize(memory_usage) AS memory_usage
             FROM system.merges
             )";
 
-        if (query.has_like)
+        if (!query.like.empty())
         {
             rewritten_query
                 << " WHERE table "
@@ -168,8 +167,7 @@ String InterpreterShowTablesQuery::getRewrittenQuery()
 
     WriteBufferFromOwnString rewritten_query;
 
-    /// `system.dictionaries` has no `engine` column.
-    if (query.full && !query.dictionaries)
+    if (query.full)
     {
         rewritten_query << "SELECT name, engine FROM system.";
     }
@@ -194,7 +192,7 @@ String InterpreterShowTablesQuery::getRewrittenQuery()
     else
         rewritten_query << "database = " << DB::quote << database;
 
-    if (query.has_like)
+    if (!query.like.empty())
         rewritten_query
             << " AND name "
             << (query.not_like ? "NOT " : "")
@@ -220,7 +218,7 @@ BlockIO InterpreterShowTablesQuery::execute()
     {
         getContext()->checkAccess(AccessType::SHOW_FILESYSTEM_CACHES);
 
-        Block sample_block{ColumnWithTypeAndName(make_intrusive<DataTypeString>(), "Caches")};
+        Block sample_block{ColumnWithTypeAndName(std::make_shared<DataTypeString>(), "Caches")};
         MutableColumns res_columns = sample_block.cloneEmptyColumns();
         auto caches = FileCacheFactory::instance().getAll();
         for (const auto & [name, _] : caches)

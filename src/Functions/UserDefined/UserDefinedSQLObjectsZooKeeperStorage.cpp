@@ -1,5 +1,6 @@
 #include <Functions/UserDefined/UserDefinedSQLObjectsZooKeeperStorage.h>
 
+#include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
 #include <Functions/UserDefined/UserDefinedSQLObjectType.h>
 #include <Interpreters/Context.h>
 #include <Parsers/ParserCreateFunctionQuery.h>
@@ -486,7 +487,7 @@ void UserDefinedSQLObjectsZooKeeperStorage::syncObjects(const zkutil::ZooKeeperP
     /// Read & parse only new SQL objects from ZooKeeper
     for (const auto & function_name : object_names)
     {
-        if (!has(function_name))
+        if (!UserDefinedSQLFunctionFactory::instance().has(function_name))
             refreshObject(zookeeper, UserDefinedSQLObjectType::Function, function_name);
     }
 
