@@ -582,9 +582,9 @@ echo "Drop the row policies that cannot be applied to a table they cover"
 row_policy_check_failed=0
 row_policy_drop_failed=0
 # The errors of the server failing to analyze a query: an unknown column, table, database or function, a wrong type or
-# number of arguments or columns, or an invalid constant. A resource limit, a timeout, a lost connection or an error
-# that depends on the reader (access, settings) is none of them.
-analysis_errors='6|20|36|38|41|42|43|44|46|47|53|59|60|69|81|153|184|190|386|407|675'
+# number of arguments or columns, an invalid constant, or a construct the server does not implement. A resource limit,
+# a timeout, a lost connection or an error that depends on the reader (access, settings) is none of them.
+analysis_errors='6|20|36|38|41|42|43|44|46|47|48|53|59|60|69|81|153|184|190|386|407|675'
 if timeout 1m clickhouse-client --query "
         SELECT id FROM system.row_policies WHERE storage != 'users_xml' AND select_filter IS NOT NULL" > /tmp/row_policy_ids.txt
 then
@@ -595,6 +595,7 @@ then
         # tables of the filter resolve in the current database, so use the policy's one, where its test reads the table.
         # One line per covered table: the check of the filter on it and the same check without the filter.
         # A parameterized view is not checked: it cannot be read without the values of its parameters.
+        # Nor is a table created AS a table function: analyzing it runs the function, whose source can be unreachable.
         if ! timeout 1m clickhouse-client --param_id="$row_policy_id" --query "
                 WITH format('USE {0}{1}{0}; DESCRIBE TABLE view(SELECT 1 FROM {0}{1}{0}.{0}{2}{0}', char(96),
                     replaceAll(replaceAll(t.database, char(92), char(92, 92)), char(96), char(92, 96)),
@@ -602,7 +603,7 @@ then
                 SELECT base64Encode(table_check || ' WHERE ' || p.select_filter || ');'), base64Encode(table_check || ');')
                 FROM system.row_policies AS p
                 INNER JOIN system.tables AS t ON t.database = p.database AND (p.table = '' OR t.name = p.table)
-                WHERE p.id = {id:UUID} AND empty(t.parameterized_view_parameters)
+                WHERE p.id = {id:UUID} AND empty(t.parameterized_view_parameters) AND t.engine != 'Proxy'
                 FORMAT TSVRaw" > /tmp/row_policy_checks.tsv 2>> /test_output/unchecked_row_policy_errors.txt
         then
             row_policy_check_failed=1

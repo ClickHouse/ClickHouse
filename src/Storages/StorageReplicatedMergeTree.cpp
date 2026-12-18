@@ -79,6 +79,7 @@
 #include <Storages/MergeTree/ReplicatedMergeTreeSink.h>
 #include <Storages/MergeTree/ReplicatedMergeTreeTableMetadata.h>
 #include <Storages/MergeTree/ZeroCopyLock.h>
+#include <Storages/MergeTree/extractZooKeeperPathFromReplicatedTableDef.h>
 #include <Storages/PartitionCommands.h>
 #include <Storages/StorageProxy.h>
 #include <Storages/StorageReplicatedMergeTree.h>
@@ -86,6 +87,8 @@
 #include <Storages/MergeTree/ReplicatedMergeTreeSinkPatch.h>
 #include <Storages/MergeTree/PatchParts/PatchPartsLock.h>
 #include <Storages/MergeTree/PatchParts/PatchPartsUtils.h>
+
+#include <Access/ContextAccess.h>
 
 #include <Databases/DatabaseOnDisk.h>
 #include <Databases/DatabaseReplicated.h>
@@ -283,6 +286,7 @@ namespace FailPoints
     extern const char rmt_mutate_pause_before_wait[];
     extern const char check_table_inject_retryable_zk_error[];
     extern const char check_table_inject_shutdown_abort[];
+    extern const char check_table_inject_no_keeper[];
 }
 
 namespace ErrorCodes
@@ -331,6 +335,7 @@ namespace ErrorCodes
     extern const int FAULT_INJECTED;
     extern const int CANNOT_FORGET_PARTITION;
     extern const int TIMEOUT_EXCEEDED;
+    extern const int ACCESS_DENIED;
 }
 
 namespace ActionLocks
@@ -2007,7 +2012,7 @@ void StorageReplicatedMergeTree::paranoidCheckForCoveredPartsInZooKeeperOnStart(
     constexpr bool paranoid_check_for_covered_parts_default = false;
 #endif
 
-    bool paranoid_check_for_covered_parts = Context::getGlobalContextInstance()->getConfigRef().getBool(
+    bool paranoid_check_for_covered_parts = Context::getGlobalContextInstance()->getConfigRefSlow().getBool(
         "replicated_merge_tree_paranoid_check_on_startup", paranoid_check_for_covered_parts_default);
     if (!paranoid_check_for_covered_parts)
         return;
@@ -3098,7 +3103,7 @@ static void paranoidCheckForCoveredPartsInZooKeeper(
     constexpr bool paranoid_check_for_covered_parts_default = false;
 #endif
 
-    bool paranoid_check_for_covered_parts = Context::getGlobalContextInstance()->getConfigRef().getBool(
+    bool paranoid_check_for_covered_parts = Context::getGlobalContextInstance()->getConfigRefSlow().getBool(
         "replicated_merge_tree_paranoid_check_on_drop_range", paranoid_check_for_covered_parts_default);
     if (!paranoid_check_for_covered_parts)
         return;
@@ -3957,7 +3962,7 @@ void StorageReplicatedMergeTree::cloneReplica(const String & source_replica, Coo
     Strings active_parts = get_part_set.getParts();
 
     /// Remove local parts if source replica does not have them, because such parts will never be fetched by other replicas.
-    static const auto test_delay = getContext()->getConfigRef().getUInt64("test.clone_replica.delay_before_removing_local_parts_ms", 0);
+    static const auto test_delay = getContext()->getConfigRefSlow().getUInt64("test.clone_replica.delay_before_removing_local_parts_ms", 0);
     if (test_delay)
         randomDelayForMaxMilliseconds(test_delay, log.load(), "cloneReplica: Before removing local parts");
 
@@ -8979,6 +8984,78 @@ static void assertSourceHasNoPatchesForPartition(
         command, source_path, patch_parts.size(), partition_id, partition_id, partition_id, command);
 }
 
+/// FETCH names its source by a ZooKeeper path, so it is authorized as every table of this server that uses the path.
+/// A source on another server has no table here to check, so it requires `SELECT` on all tables.
+static void checkAccessToFetchSource(const String & zookeeper_name, const String & zookeeper_path, const ContextPtr & context)
+{
+    const auto access = context->getAccess();
+    if (access->isGranted(AccessType::SELECT))
+        return;
+
+    const String path = zkutil::extractZooKeeperPathAndCollapseTrailingSlashes(zookeeper_path, /*check_starts_with_slash=*/ false);
+    const String display_path = zookeeper_name == zkutil::DEFAULT_ZOOKEEPER_NAME ? path : zookeeper_name + ":" + path;
+    auto throw_access_denied = [&]
+    {
+        throw Exception(
+            ErrorCodes::ACCESS_DENIED,
+            "{}: Not enough privileges. To fetch from ZooKeeper path {}, it's necessary to have the grant SELECT on the tables "
+            "of this server that use this path, or SELECT ON *.* if no table of this server uses it",
+            context->getUserName(), display_path);
+    };
+
+    bool has_local_table = false;
+    for (const auto & [_, database] : DatabaseCatalog::instance().getDatabases(GetDatabasesOptions{.with_datalake_catalogs = false}))
+    {
+        if (database->isExternal())
+            continue;
+        for (auto it = database->getTablesIterator(context, {}, /*skip_not_loaded=*/ false); it->isValid(); it->next())
+        {
+            /// The loaded storage if there is one, otherwise the lazy stand-in.
+            const StoragePtr table = resolveStorageProxy(it->table());
+            const auto * lazy_stand_in = dynamic_cast<const StorageProxy *>(table.get());
+            String table_zookeeper_name;
+            String table_zookeeper_path;
+            if (lazy_stand_in && lazy_stand_in->isLazyStandIn())
+            {
+                /// Resolved from the stored `CREATE TABLE` without loading the table.
+                ASTPtr create_ast = database->tryGetCreateTableQuery(it->name(), context);
+                if (!create_ast)
+                    continue; /// Dropped meanwhile.
+                create_ast = create_ast->clone();
+                auto & create_query = create_ast->as<ASTCreateQuery &>();
+                create_query.attach = true;
+                auto znode_info = extractZnodeInfoFromReplicatedTableDef(
+                    create_query, table->getStorageID(), LoadingStrictnessLevel::ATTACH, context);
+                if (!znode_info)
+                    continue;
+                table_zookeeper_name = znode_info->zookeeper_name;
+                table_zookeeper_path = znode_info->path;
+            }
+            else if (auto replicated = castStorage<StorageReplicatedMergeTree>(table, DeferredTable::Skip))
+            {
+                table_zookeeper_name = replicated->getZooKeeperName();
+                table_zookeeper_path = replicated->getZooKeeperPath();
+            }
+            else
+                continue;
+
+            if (table_zookeeper_name != zookeeper_name
+                || zkutil::extractZooKeeperPathAndCollapseTrailingSlashes(table_zookeeper_path, /*check_starts_with_slash=*/ false) != path)
+                continue;
+
+            const StorageID table_id = table->getStorageID();
+            /// A table the user cannot see is not named.
+            if (!access->isGranted(AccessType::SHOW_TABLES, table_id.database_name, table_id.table_name))
+                throw_access_denied();
+            context->checkAccess(AccessType::SELECT, table_id);
+            has_local_table = true;
+        }
+    }
+
+    if (!has_local_table)
+        throw_access_denied();
+}
+
 void StorageReplicatedMergeTree::fetchPartition(
     const ASTPtr & partition,
     const StorageMetadataPtr & metadata_snapshot,
@@ -8998,6 +9075,8 @@ void StorageReplicatedMergeTree::fetchPartition(
     String from = zkutil::extractZooKeeperPath(expand_from, /* check_starts_with_slash */ true);
     if (from.empty())
         throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "ZooKeeper path should not be empty");
+
+    checkAccessToFetchSource(from_zookeeper_name, from, query_context);
 
     if ((*settings)[MergeTreeSetting::disable_fetch_partition_for_zero_copy_replication]
         && (*settings)[MergeTreeSetting::allow_remote_fs_zero_copy_replication])
@@ -11461,6 +11540,16 @@ std::optional<CheckResult> StorageReplicatedMergeTree::checkDataNext(DataValidat
         fiu_do_on(FailPoints::check_table_inject_shutdown_abort, { aborted_by_shutdown = true; });
         if (aborted_by_shutdown)
             throw Exception(ErrorCodes::ABORTED, "Table shutdown was called");
+
+        /// A replica that started while Keeper was unavailable has no Keeper session. Without this
+        /// guard, part validation would fail with a non-retryable error that gets recorded as a
+        /// per-part check failure, causing `CHECK TABLE` to return 0 (false corruption alarm)
+        /// instead of failing the query. Throw `ABORTED` so the query fails and can be retried
+        /// once Keeper is back.
+        bool no_keeper = !tryGetZooKeeper();
+        fiu_do_on(FailPoints::check_table_inject_no_keeper, { no_keeper = true; });
+        if (no_keeper)
+            throw Exception(ErrorCodes::ABORTED, "Cannot check table without Keeper session");
 
         try
         {
