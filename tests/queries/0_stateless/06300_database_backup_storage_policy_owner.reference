@@ -4,6 +4,9 @@ ACCESS_DENIED
 ok
 BAD_ARGUMENTS
 0
+--- a Distributed table with its storage policy
+BAD_ARGUMENTS
+0
 --- ATTACH TABLE with its storage policy
 ok
 BAD_ARGUMENTS

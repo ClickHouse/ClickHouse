@@ -63,6 +63,10 @@ run "${user}" "CREATE DATABASE ${db}_src_2 ENGINE = Ordinary"
 run "${user}" "CREATE TABLE ${db}_src_2.t ${table_definition} SETTINGS storage_policy = '${policy}'"
 exists "${db}_src_2.t"
 
+echo '--- a Distributed table with its storage policy'
+run default "CREATE TABLE ${db}_src_2.d (x UInt64) ENGINE = Distributed(test_shard_localhost, '${db}_src_2', 't', rand(), '${policy}')"
+exists "${db}_src_2.d"
+
 echo '--- ATTACH TABLE with its storage policy'
 policy=$(setup 3)
 run "${user}" "CREATE DATABASE ${db}_src_3 ENGINE = Ordinary"
