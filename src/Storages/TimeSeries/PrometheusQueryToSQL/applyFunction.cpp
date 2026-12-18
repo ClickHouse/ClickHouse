@@ -5,6 +5,7 @@
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyDateTimeFunction.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyFunctionAbsent.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyFunctionDoubleExponentialSmoothing.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/applyFunctionIntegral.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyFunctionOverRange.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyFunctionPredictLinear.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyFunctionQuantileOverTime.h>
@@ -89,6 +90,9 @@ SQLQueryPiece applyFunction(
 
     if (isFunctionDoubleExponentialSmoothing(function_name))
         return applyFunctionDoubleExponentialSmoothing(function_node, std::move(arguments), context);
+
+    if (isFunctionIntegral(function_name))
+        return applyFunctionIntegral(function_node, std::move(arguments), context);
 
     if (isFunctionSort(function_name))
         return applyFunctionSort(function_node, std::move(arguments), context);

@@ -327,7 +327,7 @@ private:
         {
             if (i > 0)
             {
-                column_holder[i - 1] = castColumn(arguments[i], std::make_shared<DataTypeUInt64>());
+                column_holder[i - 1] = castColumn(arguments[i], make_intrusive<DataTypeUInt64>());
                 column_ptrs[i] = column_holder[i-1].get();
             }
             else
@@ -487,7 +487,7 @@ private:
         {
             if (i > 0)
             {
-                auto array_type = std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt64>());
+                auto array_type = make_intrusive<DataTypeArray>(make_intrusive<DataTypeUInt64>());
                 column_holder[i - 1] = castColumn(arguments[i], array_type);
                 column_ptrs[i] = column_holder[i-1].get();
             }
@@ -812,7 +812,7 @@ private:
             container0 = typeid_cast<const ColumnAggregateFunction &>(*column_ptrs[0]).getData();
 
         // we can always cast the second column to ColumnUInt64
-        auto uint64_column = castColumn(arguments[1], std::make_shared<DataTypeUInt64>());
+        auto uint64_column = castColumn(arguments[1], make_intrusive<DataTypeUInt64>());
         column_ptrs[1] = uint64_column.get();
         is_column_const[1] = isColumnConst(*column_ptrs[1]);
 

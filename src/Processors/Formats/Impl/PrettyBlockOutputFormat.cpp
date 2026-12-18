@@ -50,10 +50,6 @@ PrettyBlockOutputFormat::PrettyBlockOutputFormat(
             readable_number_tip = true;
     }
     format_settings.pretty_format = true;
-    /// The data that is not trusted to be written to the terminal as it is has its control characters
-    /// replaced whatever the setting is: all of them, `ESC` among them, see `sanitize_data_for_terminal`.
-    if (format_settings.sanitize_data_for_terminal)
-        format_settings.pretty.display_control_characters = true;
     /// Pretty renders nested values with default JSON settings, independent of output_format_json_*.
     /// type_json_skip_null_typed_paths is an exception: it decides which JSON paths exist at all.
     const bool skip_null_typed_paths = format_settings.json.type_json_skip_null_typed_paths;
@@ -271,10 +267,7 @@ void PrettyBlockOutputFormat::calculateWidths(
             /// while the raw control character takes none.
             if (format_settings.pretty.display_control_characters)
                 serialized_value = replaceControlCharactersWithPictures(
-                    std::move(serialized_value),
-                    /*highlight_trailing_whitespace=*/ false,
-                    /*replace_line_feeds=*/ false,
-                    format_settings.sanitize_data_for_terminal);
+                    std::move(serialized_value), /*highlight_trailing_whitespace=*/ false, /*replace_line_feeds=*/ false);
 
             size_t start_from_offset = 0;
             size_t next_offset = 0;
@@ -320,10 +313,7 @@ void PrettyBlockOutputFormat::calculateWidths(
             String elem_name = elem.name;
             if (format_settings.pretty.display_control_characters)
                 elem_name = replaceControlCharactersWithPictures(
-                    std::move(elem_name),
-                    /*highlight_trailing_whitespace=*/ false,
-                    /*replace_line_feeds=*/ true,
-                    format_settings.sanitize_data_for_terminal);
+                    std::move(elem_name), /*highlight_trailing_whitespace=*/ false, /*replace_line_feeds=*/ true);
 
             auto [name, width] = truncateName(elem_name,
                 format_settings.pretty.max_column_name_width_cut_to
@@ -474,10 +464,7 @@ void PrettyBlockOutputFormat::writeChunk(const Chunk & chunk, PortKind port_kind
         /// feed, are replaced the same way.
         if (format_settings.pretty.display_control_characters)
             group_names.push_back(replaceControlCharactersWithPictures(
-                group.name,
-                /*highlight_trailing_whitespace=*/ false,
-                /*replace_line_feeds=*/ true,
-                format_settings.sanitize_data_for_terminal));
+                group.name, /*highlight_trailing_whitespace=*/ false, /*replace_line_feeds=*/ true));
         else
             group_names.push_back(group.name);
     }
@@ -1132,8 +1119,7 @@ void PrettyBlockOutputFormat::writeValueWithPadding(
         serialized_fragment = replaceControlCharactersWithPictures(
             std::move(serialized_fragment),
             /*highlight_trailing_whitespace=*/ color && format_settings.pretty.highlight_trailing_spaces,
-            /*replace_line_feeds=*/ false,
-            format_settings.sanitize_data_for_terminal);
+            /*replace_line_feeds=*/ false);
 
     if (fragment_is_one_line)
         value_width = UTF8::computeWidth(reinterpret_cast<const UInt8 *>(serialized_fragment.data()), serialized_fragment.size(), prefix);
@@ -1345,12 +1331,6 @@ void registerOutputFormatPretty(FormatFactory & factory)
                         && (format_settings.pretty.glue_chunks == 1 || (format_settings.pretty.glue_chunks == 2 && format_settings.is_writing_to_terminal));
                     return std::make_shared<PrettyBlockOutputFormat>(buf, std::make_shared<const Block>(sample), format_settings, style, mono_block, color, glue_chunks);
                 });
-
-                /// Everything of the data that the format writes - the values, the names of the columns
-                /// and of the `Tuple` columns above their subcolumns - goes through
-                /// `replaceControlCharactersWithPictures`, and so does what the `Vertical` format writes
-                /// when the table is too wide for the terminal.
-                factory.markOutputFormatSanitizesDataForTerminal(name);
 
                 /// The header (and, for many rows, the footer) column names are written verbatim, so a
                 /// name that is not valid UTF-8 makes the output not valid UTF-8 either. The values are
