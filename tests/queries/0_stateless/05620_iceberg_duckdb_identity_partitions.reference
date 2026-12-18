@@ -80,23 +80,23 @@ partition_values_missing_from_files/shared_source
 2	eu
 2
 partition_values_missing_from_files/nested_source
-1	(NULL,'paris')
-2	(NULL,'lyon')
+1	('fr','paris')
+2	('fr','lyon')
 2
 partition_values_missing_edge_cases/mixed
-1	eu	(NULL,'paris',(NULL,'a'))
-2	eu	(NULL,'lyon',(NULL,'b'))
-3	us	(NULL,'ny',(NULL,'c'))
+1	eu	('fr','paris',(42,'a'))
+2	eu	('fr','lyon',(42,'b'))
+3	us	('us','ny',(7,'c'))
 4	\N	(NULL,'null-city',(NULL,'null-code'))
 5	ap	('jp','tokyo',(9,'d'))
 6	\N	(NULL,NULL,(NULL,NULL))
-7	eu	(NULL,NULL,(NULL,NULL))
-8	eu	(NULL,'rome',(NULL,NULL))
+7	eu	('fr','unknown-city',(84,'unknown-label'))
+8	eu	('it','rome',(12,'unknown-label'))
 9	unknown-region	('unknown-country','default-city',(-1,'default-code'))
-10	de	(NULL,'berlin',(NULL,'e'))
+10	de	('de','berlin',(16,'e'))
 11	\N	(NULL,NULL,(NULL,NULL))
-(NULL,NULL)
-(NULL,NULL)
+(84,'unknown-label')
+(12,'unknown-label')
 3	10
 1	7
 3	21
