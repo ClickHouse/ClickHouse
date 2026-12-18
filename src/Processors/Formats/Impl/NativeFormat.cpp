@@ -752,12 +752,17 @@ void registerNativeSchemaReader(FormatFactory & factory)
 {
     for (bool with_defaults_masks : {false, true})
     {
+        const String name = with_defaults_masks ? "NativeWithDefaults" : "Native";
         factory.registerSchemaReader(
-            with_defaults_masks ? "NativeWithDefaults" : "Native",
+            name,
             [with_defaults_masks](ReadBuffer & buf, const FormatSettings & settings)
             {
                 return std::make_shared<NativeSchemaReader>(buf, settings, with_defaults_masks);
             });
+        factory.registerAdditionalInfoForSchemaCacheGetter(name, [](const FormatSettings & settings)
+        {
+            return fmt::format("decode_types_in_binary_format={}", settings.native.decode_types_in_binary_format);
+        });
     }
 }
 
