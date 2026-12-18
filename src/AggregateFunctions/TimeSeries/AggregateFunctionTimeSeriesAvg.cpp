@@ -116,7 +116,7 @@ FROM
         )"
     }
     };
-    FunctionDocumentation::IntroducedIn introduced_in = {26, 12};
+    FunctionDocumentation::IntroducedIn introduced_in = {27, 1};
     FunctionDocumentation::Category category = FunctionDocumentation::Category::AggregateFunction;
     FunctionDocumentation documentation = {description, syntax, arguments, {}, returned_value, examples, introduced_in, category};
 

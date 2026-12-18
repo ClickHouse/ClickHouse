@@ -102,7 +102,8 @@ FROM
 );
 
 -- Each group gives a state, and the states are combined. The four cases: two sums that fit together, two sums
--- that overflow together, two means, and a mean with a sum.
+-- that overflow together, two means, and a mean with a sum. Then two means and a mean with a sum again, with a
+-- different number of values in each state, so that the result depends on the weights.
 SELECT '-- combined states';
 SELECT timeSeriesAvgMerge(state)
 FROM
@@ -136,6 +137,33 @@ FROM
 (
     SELECT timeSeriesAvgState(value) AS state
     FROM (SELECT arrayJoin([(1, 9.988465674311579e+307), (1, 9.988465674311579e+307), (2, 8.), (2, 12.)]) AS row, row.1 AS part, row.2 AS value)
+    GROUP BY part
+);
+SELECT timeSeriesAvgMerge(state)
+FROM
+(
+    SELECT timeSeriesAvgState(value) AS state
+    FROM
+    (
+        SELECT arrayJoin([
+            (1, 9.988465674311579e+307), (1, 9.988465674311579e+307),
+            (2, -9.988465674311579e+307), (2, -9.988465674311579e+307),
+            (2, -9.988465674311579e+307), (2, -9.988465674311579e+307)]) AS row,
+            row.1 AS part, row.2 AS value
+    )
+    GROUP BY part
+);
+SELECT timeSeriesAvgMerge(state)
+FROM
+(
+    SELECT timeSeriesAvgState(value) AS state
+    FROM
+    (
+        SELECT arrayJoin([
+            (1, 9.988465674311579e+307), (1, 9.988465674311579e+307), (1, 9.988465674311579e+307),
+            (2, 8.)]) AS row,
+            row.1 AS part, row.2 AS value
+    )
     GROUP BY part
 );
 

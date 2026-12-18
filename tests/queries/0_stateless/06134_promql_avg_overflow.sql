@@ -19,6 +19,10 @@ INSERT INTO ts (metric_name, tags, samples) VALUES
     ('data', map('test', 'ten', 'point', 'a'), [(toDateTime64(0, 3), 8.0)]),
     ('data', map('test', 'ten', 'point', 'b'), [(toDateTime64(0, 3), 10.0)]),
     ('data', map('test', 'ten', 'point', 'c'), [(toDateTime64(0, 3), 12.0)]),
+    ('data', map('test', 'mixed', 'point', 'a'), [(toDateTime64(0, 3), 2.0)]),
+    ('data', map('test', 'mixed', 'point', 'b'), [(toDateTime64(0, 3), 8.0)]),
+    ('data', map('test', 'mixed', 'point', 'c'), [(toDateTime64(0, 3), 1e100)]),
+    ('data', map('test', 'mixed', 'point', 'd'), [(toDateTime64(0, 3), -1e100)]),
     ('data', map('test', 'big', 'point', 'a'), [(toDateTime64(0, 3), 9.988465674311579e+307)]),
     ('data', map('test', 'big', 'point', 'b'), [(toDateTime64(0, 3), 9.988465674311579e+307)]),
     ('data', map('test', 'big', 'point', 'c'), [(toDateTime64(0, 3), 9.988465674311579e+307)]),
@@ -41,6 +45,11 @@ INSERT INTO ts (metric_name, tags, samples) VALUES
 -- The average of three small values.
 SELECT '-- avg(data{test="ten"})';
 SELECT tags, value FROM prometheusQuery(ts, 'avg(data{test="ten"})', 60) ORDER BY ALL;
+
+-- Two small values beside a very large and a very small one, which cancel each other. The sum fits, but a plain
+-- sum loses the small values next to the large one, and the result would be 0 or 2.5 depending on the order.
+SELECT '-- avg(data{test="mixed"})';
+SELECT tags, value FROM prometheusQuery(ts, 'avg(data{test="mixed"})', 60) ORDER BY ALL;
 
 -- The sum of the four values overflows, the average does not.
 SELECT '-- avg(data{test="big"})';

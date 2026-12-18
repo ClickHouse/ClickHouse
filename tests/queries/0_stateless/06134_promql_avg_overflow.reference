@@ -1,5 +1,7 @@
 -- avg(data{test="ten"})
 {}	10
+-- avg(data{test="mixed"})
+{}	2.5
 -- avg(data{test="big"})
 {}	9.98846567431158e307
 -- avg(data{test="-big"})
@@ -10,6 +12,7 @@
 {'test':'-big'}	-9.98846567431158e307
 {'test':'big'}	9.98846567431158e307
 {'test':'bigzero'}	0
+{'test':'mixed'}	2.5
 {'test':'ten'}	10
 -- avg_over_time(metric8[1m])
 {}	9.98846567431158e307
