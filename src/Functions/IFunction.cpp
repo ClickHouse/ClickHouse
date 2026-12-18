@@ -164,14 +164,14 @@ ColumnPtr replaceLowCardinalityColumnByNestedAndGetDictionaryIndexes(
     return indexes;
 }
 
-bool repeatsStringValues(const ColumnsWithTypeAndName & args, size_t input_rows_count)
+bool lowCardinalityStringArgumentHasRepeatedValues(const ColumnsWithTypeAndName & args, size_t input_rows_count)
 {
     for (const auto & arg : args)
     {
         if (const auto * low_cardinality = checkAndGetColumn<ColumnLowCardinality>(arg.column.get()))
         {
-            const IColumn * values = low_cardinality->getDictionary().getNestedNotNullableColumn().get();
-            return (typeid_cast<const ColumnString *>(values) || typeid_cast<const ColumnFixedString *>(values))
+            const IColumn * dictionary_values = low_cardinality->getDictionary().getNestedNotNullableColumn().get();
+            return (typeid_cast<const ColumnString *>(dictionary_values) || typeid_cast<const ColumnFixedString *>(dictionary_values))
                 && low_cardinality->getDictionary().size() * 2 <= input_rows_count;
         }
     }
@@ -691,7 +691,8 @@ ColumnPtr IExecutableFunction::executeWithoutSparseColumns(
 
             /// Run the function once per dictionary value the rows use and expand the result to the rows.
             if (!result_type->canBeInsideLowCardinality() && !isArray(result_type)
-                && isCallDeterministicInScopeOfQuery(arguments) && repeatsStringValues(arguments, input_rows_count))
+                && isCallDeterministicInScopeOfQuery(arguments)
+                && lowCardinalityStringArgumentHasRepeatedValues(arguments, input_rows_count))
             {
                 if (ColumnPtr indexes = replaceLowCardinalityColumnByNestedAndGetDictionaryIndexes(
                         columns_without_low_cardinality, /*can_be_executed_on_default_arguments=*/ false))
