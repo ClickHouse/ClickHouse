@@ -33,6 +33,10 @@ public:
     [[nodiscard]] bool isVariadic() const override { return true; }
     [[nodiscard]] size_t getNumberOfArguments() const override { return 0; }
     [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
+    [[nodiscard]] bool canBeExecutedOnDefaultArguments(const ColumnsWithTypeAndName & arguments) const override
+    {
+        return !integerArgumentMayHoldUnusedValuesOutsideInt64(arguments);
+    }
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
     [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
@@ -44,14 +48,14 @@ public:
             {"precision", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isInteger), nullptr, "(U)Int*"}};
         validateFunctionArguments(*this, arguments, mandatory_args, optional_args);
 
-        return std::make_shared<DataTypeString>();
+        return make_intrusive<DataTypeString>();
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
         const IColumn * lon_column = arguments[0].column.get();
         const IColumn * lat_column = arguments[1].column.get();
-        const IColumn * precision_column = arguments.size() >= 3 ? arguments[2].column.get() : nullptr;
+        const ColumnPtr precision_column = arguments.size() >= 3 ? clampIntegerColumnToInt64(arguments[2].column) : nullptr;
 
         auto col_str = ColumnString::create();
         col_str->reserve(input_rows_count);
