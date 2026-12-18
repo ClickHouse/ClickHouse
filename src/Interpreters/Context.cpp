@@ -8242,8 +8242,7 @@ void Context::setOSCPUOverloadSettings(double min_os_cpu_wait_time_ratio_to_drop
 bool Context::getS3QueueDisableStreaming() const
 {
     SharedLockGuard lock(shared->mutex);
-    return shared->server_settings[ServerSetting::s3queue_disable_streaming]
-        || shared->server_settings[ServerSetting::disable_insertion_and_mutation];
+    return shared->server_settings[ServerSetting::s3queue_disable_streaming];
 }
 
 void Context::setS3QueueDisableStreaming(bool s3queue_disable_streaming) const
