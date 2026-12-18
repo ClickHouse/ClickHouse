@@ -1,0 +1,40 @@
+<test>
+    <!-- Each consumer needs the full input from an unordered `DISTINCT`. -->
+    <query>
+        SELECT k % 10, count()
+        FROM (SELECT DISTINCT number % 5000000 AS k FROM numbers_mt(40000000))
+        GROUP BY k % 10
+        FORMAT Null
+    </query>
+
+    <!-- Sort in the outer query so that `DISTINCT` still receives unordered input. -->
+    <query>
+        SELECT k
+        FROM (SELECT DISTINCT number AS k FROM numbers_mt(40000000))
+        ORDER BY k DESC LIMIT 100
+        FORMAT Null
+    </query>
+
+    <!-- Half the keys on the left match in each of the following queries.
+         Keep the `DISTINCT` subquery on the build side of the `JOIN`. -->
+    <query>
+        SELECT l.number
+        FROM numbers(4950000, 100000) AS l
+        INNER JOIN (SELECT DISTINCT number % 5000000 AS k FROM numbers_mt(40000000)) AS r ON l.number = r.k
+        SETTINGS query_plan_join_swap_table = 'false'
+        FORMAT Null
+    </query>
+
+    <query>
+        SELECT number FROM numbers(1950000, 100000)
+        WHERE number IN (SELECT DISTINCT number % 2000000 FROM numbers_mt(80000000))
+        FORMAT Null
+    </query>
+
+    <query>
+        SELECT number FROM numbers(1950000, 100000)
+        INTERSECT ALL
+        SELECT DISTINCT number % 2000000 FROM numbers_mt(80000000)
+        FORMAT Null
+    </query>
+</test>
