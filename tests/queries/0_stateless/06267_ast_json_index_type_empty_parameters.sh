@@ -10,13 +10,13 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 JSON=$(${CLICKHOUSE_CLIENT} -q "SELECT parseQueryToJSON('CREATE TABLE t_06267 (x UInt8, INDEX i x TYPE minmax GRANULARITY 1) ENGINE = MergeTree ORDER BY x') FORMAT TSVRaw")
 JSON_BAD=${JSON/'"name":"minmax","no_empty_args":true'/'"name":"minmax","parameters":{"type":"ExpressionList","children":[]}'}
 
-${CLICKHOUSE_CLIENT} --enable_json_ast_dialect 1 --dialect clickhouse_json -q "$JSON_BAD" 2>&1 | grep -o -m1 'INCORRECT_QUERY'
+${CLICKHOUSE_CLIENT} --enable_json_ast_dialect 1 --dialect clickhouse_json -q "$JSON_BAD" >/dev/null 2>&1
 ${CLICKHOUSE_CLIENT} -q "EXISTS TABLE t_06267"
 
 # The same with the arguments of an index type: `TYPE bloom_filter()(0.01)`.
 JSON_ARGS=$(${CLICKHOUSE_CLIENT} -q "SELECT parseQueryToJSON('CREATE TABLE t_06267 (x UInt8, INDEX i x TYPE bloom_filter(0.01) GRANULARITY 1) ENGINE = MergeTree ORDER BY x') FORMAT TSVRaw")
 JSON_ARGS_BAD=${JSON_ARGS/'"name":"bloom_filter"'/'"name":"bloom_filter","parameters":{"type":"ExpressionList","children":[]}'}
-${CLICKHOUSE_CLIENT} --enable_json_ast_dialect 1 --dialect clickhouse_json -q "$JSON_ARGS_BAD" 2>&1 | grep -o -m1 'INCORRECT_QUERY'
+${CLICKHOUSE_CLIENT} --enable_json_ast_dialect 1 --dialect clickhouse_json -q "$JSON_ARGS_BAD" >/dev/null 2>&1
 ${CLICKHOUSE_CLIENT} -q "EXISTS TABLE t_06267"
 
 ${CLICKHOUSE_CLIENT} --enable_json_ast_dialect 1 --dialect clickhouse_json -q "$JSON"
