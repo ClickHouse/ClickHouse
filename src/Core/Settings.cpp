@@ -2668,6 +2668,8 @@ Logs index statistics per part
         {"25.8", false, false, "New setting."}) \
     DECLARE(Bool, materialize_statistics_on_insert, true, R"(
 If statistics are build and materialized for newly inserted parts. Even if disabled, statistics are still be build and stored during merges or by explicit MATERIALIZE STATISTICS. Only tables whose current size plus the size of the block being written, does not exceed `materialize_statistics_on_insert_max_table_size` are affected.
+
+See also [exclude_materialize_statistics_on_insert](#exclude_materialize_statistics_on_insert).
 )", 0, \
         {"26.8", false, true, "Materialize column statistics on INSERT by default for tables below `materialize_statistics_on_insert_max_table_size`, so cost-based join reordering has good estimates on freshly-loaded dimension tables."}, \
         {"26.4", true, false, "Disable building statistics on INSERT by default, rely on merges instead"}, \
@@ -2676,6 +2678,44 @@ If statistics are build and materialized for newly inserted parts. Even if disab
 Only build and store column statistics for newly inserted parts (see `materialize_statistics_on_insert`) for tables whose current size plus the block being written, does not exceed this value. `0` means no size limit.
 )", 0, \
         {"26.8", 0, 26843545600, "New setting."}) \
+    DECLARE(String, exclude_materialize_statistics_on_insert, "", R"(
+Excludes specified columns from having statistics built and stored during INSERTs. The excluded columns' statistics will still be built and stored [during merges](/reference/settings/merge-tree-settings/materialize#materialize_statistics_on_merge) or by an explicit
+[MATERIALIZE STATISTICS](/reference/statements/alter/statistics) query.
+
+The setting applies to explicitly declared statistics (`STATISTICS` clause) and implicitly created statistics (via setting
+[auto_statistics_types](/reference/settings/merge-tree-settings/other#auto_statistics_types)).
+
+The value is a comma-separated list of column names. Spaces around the commas are optional: `'a,b'` and `'a, b'` are the same list.
+Write a column name containing a dot, comma, space, or other special character in backquotes or as a string literal.
+Unknown column names are ignored. The list is parsed only when the INSERT builds statistics.
+
+Example:
+
+```sql
+CREATE TABLE tab
+(
+    a UInt64,
+    b UInt64,
+    c String
+)
+ENGINE = MergeTree ORDER BY a
+SETTINGS auto_statistics_types = 'basic';
+
+SET exclude_materialize_statistics_on_insert = 'b'; -- inserted parts get no statistics for `b`
+--SET exclude_materialize_statistics_on_insert = 'b, c'; -- neither column would get statistics on insert
+
+INSERT INTO tab SELECT number, number, toString(number) FROM numbers(100); -- only `a` and `c` get statistics
+
+-- since it is a session setting it can be set on a per-query level
+INSERT INTO tab SELECT number, number, toString(number) FROM numbers(100, 100)
+SETTINGS exclude_materialize_statistics_on_insert = 'c';
+
+ALTER TABLE tab MATERIALIZE STATISTICS b; -- this query can be used to explicitly materialize statistics
+
+SET exclude_materialize_statistics_on_insert = DEFAULT; -- reset setting to default
+```
+)", 0, \
+        {"27.1", "", "", "New setting. Excludes provided columns from statistics materialization during INSERTs"}) \
     DECLARE_WITH_ALIAS(String, ignore_data_skipping_indexes, "", R"(
 Ignores the skipping indexes specified if used by the query.
 
@@ -5641,7 +5681,7 @@ Use buffering before merging while reading in order of primary key. It increases
 )", 0, \
         {"24.7", false, true, "Use buffering before merging while reading in order of primary key"}) \
     DECLARE(UInt64, read_in_order_max_bytes_to_prefetch, 128_MiB, R"(
-Maximal total size in bytes of the blocks buffered ahead when reading a single part in order of the primary key with a filter, where the part is split into several streams that are concatenated in order instead of merged. The streams that come later in the order read ahead into memory while the earlier ones are consumed, and this budget is given to the nearest streams first. A larger value allows more streams to be read in parallel. The stream that is currently consumed may buffer a couple of blocks beyond this limit. With 0, the streams are not concatenated: they are merged, as in the versions before 26.12.
+Maximal total size in bytes of the blocks buffered ahead when reading a single part in order of the primary key with a filter, where the part is split into several streams that are concatenated in order instead of merged. The streams that come later in the order read ahead into memory while the earlier ones are consumed, and this budget is given to the nearest streams first. A larger value allows more streams to be read in parallel. The limit is not smaller than `prefer_external_sort_block_bytes` for each stream, which is the amount that the merge buffers. The stream that is currently consumed may buffer a couple of blocks beyond this limit. With 0, the streams are not concatenated: they are merged, as in the versions before 26.12.
 )", 0, \
         {"26.12", 0, 134217728, "New setting to limit the memory for reading ahead the streams concatenated in order when reading a single part in order of the primary key."}) \
     DECLARE(UInt64, aggregation_in_order_max_block_bytes, 50000000, R"(
@@ -7982,6 +8022,18 @@ only when col is of String or FixedString type.
 Rewrite aggregate functions with if expression as argument when logically equivalent.
 For example, `avg(if(cond, col, null))` can be rewritten to `avgOrNullIf(cond, col)`. It may improve performance.
 )", 0) \
+    DECLARE(Bool, optimize_rewrite_aggregate_function_or_null, true, R"(
+Rewrite the aggregate functions `sumOrNull`, `avgOrNull`, `minOrNull` and `maxOrNull` into the plain function and a check that there was a row to aggregate.
+For example, `sumOrNull(x)` is calculated as `if(count() = 0, NULL, sum(x))`.
+
+The plain functions are then answered from projections and from the statistics of data parts instead of reading the table.
+An aggregate projection has to calculate `count` to be used for these functions.
+The argument of the function stays as it is: the optimizations of arithmetic inside aggregate functions, such as calculating `sum(x + 1)` as `sum(x) + count(x)`, do not apply.
+A function is not rewritten if a projection of a table of the query contains it in the `-OrNull` form, because such a projection answers only that form.
+
+It also applies to the functions that get the `-OrNull` suffix from the setting [`aggregate_functions_null_for_empty`](#aggregate_functions_null_for_empty), if the query reads only from `MergeTree` tables of this server without parallel replicas.
+)", 0, \
+        {"27.1", false, true, "New setting to answer `sumOrNull`, `avgOrNull`, `minOrNull` and `maxOrNull` from projections and statistics, like the plain functions."}) \
     DECLARE(Bool, optimize_rewrite_array_exists_to_has, true, R"(
 Rewrite arrayExists() functions to has() when logically equivalent. For example, arrayExists(x -> x = 1, arr) can be rewritten to has(arr, 1)
 )", 0, \

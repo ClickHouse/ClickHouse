@@ -401,13 +401,13 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
     AccessRights required_access_rights;
     std::optional<String> sql_defined_handlers_data_path;
 
-    /// The hosts of `RESTORE ... ON CLUSTER` create the objects without the user, with only the rights on named collections
-    /// derived from their definitions, which they cannot verify: so their initiator requires them. A local `RESTORE` creates
-    /// them with the user's context, which checks their collections, except for the source of a dictionary, which is loaded
-    /// with the global context.
-    auto named_collection_rights = [&](const ASTCreateQuery & create, const ReplacedToNullOnRestore & replaced)
+    /// The hosts of `RESTORE ... ON CLUSTER` and the replicas of a `Replicated` database create the objects without the user,
+    /// with only the rights on named collections derived from their definitions, which they cannot verify: so their initiator
+    /// requires them. A local `RESTORE` into another database creates them with the user's context, which checks their
+    /// collections, except for the source of a dictionary, which is loaded with the global context.
+    auto named_collection_rights = [&](const ASTCreateQuery & create, const ReplacedToNullOnRestore & replaced, bool created_by_replicas)
     {
-        if (mode == Mode::CHECK_ACCESS_ONLY)
+        if (mode == Mode::CHECK_ACCESS_ONLY || created_by_replicas)
             return getNamedCollectionsOfDefinition(create, replaced).getRights();
         AccessRightsElements rights;
         if (!replaced.external_dictionary_source)
@@ -433,7 +433,8 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
             && (mode != Mode::CHECK_ACCESS_ONLY || restore_settings.core_settings.tryGet(setting_name) != nullptr);
     };
 
-    /// The definitions that this restore creates, with what of them the hosts replace by `Null`. The objects are created by
+    /// The definitions that this restore creates, with what of them the hosts replace by `Null`, and whether the replicas of
+    /// a `Replicated` database create the object. The objects are created by
     /// internal queries, which read the collections with full access on the hosts of `ON CLUSTER`: the initiator requires the
     /// rights on the collections of exactly these definitions, and the hosts get exactly these rights.
     auto for_each_created_definition = [&](const std::unordered_map<String, DatabaseInfo> & databases,
@@ -441,6 +442,17 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
     {
         const bool engines_replaced_to_null
             = replaced_to_null(Setting::restore_replace_external_engines_to_null, REPLACE_EXTERNAL_ENGINES_TO_NULL_SETTING);
+        /// Whether the database is `Replicated`, whether it exists or the restore creates it from the backup.
+        auto is_replicated_database = [&](const String & database_name)
+        {
+            if (auto database = DatabaseCatalog::instance().tryGetDatabase(database_name))
+                return database->getEngineName() == "Replicated";
+            const auto it = databases.find(database_name);
+            if (it == databases.end() || !it->second.create_database_query)
+                return false;
+            const auto & create_database = it->second.create_database_query->as<const ASTCreateQuery &>();
+            return create_database.storage && create_database.storage->engine && create_database.storage->engine->name == "Replicated";
+        };
         if (restore_settings.create_database != RestoreDatabaseCreationMode::kMustExist)
         {
             for (const auto & [database_name, database_info] : databases)
@@ -449,7 +461,7 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
                     continue;
                 if (engines_replaced_to_null && !getSkippedDatabaseEngine(database_info.create_database_query, context).empty())
                     continue;
-                function(database_info.create_database_query->as<const ASTCreateQuery &>(), ReplacedToNullOnRestore{});
+                function(database_info.create_database_query->as<const ASTCreateQuery &>(), ReplacedToNullOnRestore{}, /*created_by_replicas=*/ false);
             }
         }
         if (restore_settings.create_table == RestoreTableCreationMode::kMustExist)
@@ -479,7 +491,7 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
                     = replaced_to_null(Setting::restore_replace_external_table_functions_to_null, REPLACE_EXTERNAL_TABLE_FUNCTIONS_TO_NULL_SETTING)
                     && !(properties && properties->allow_readonly);
             }
-            function(create, replaced);
+            function(create, replaced, is_replicated_database(table_name.database));
         }
     };
 
@@ -500,16 +512,16 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
         if (context->isReplayWithNamedCollectionRights())
         {
             NamedCollectionsOfQuery collections;
-            for_each_created_definition(database_infos, table_infos, [&](const ASTCreateQuery & create, const ReplacedToNullOnRestore & replaced)
+            for_each_created_definition(database_infos, table_infos, [&](const ASTCreateQuery & create, const ReplacedToNullOnRestore & replaced, bool)
             {
                 collections.merge(getNamedCollectionsOfDefinition(create, replaced));
             });
             context->addReplayNamedCollectionRights(collections.getRights());
         }
 
-        for_each_created_definition(database_infos, table_infos, [&](const ASTCreateQuery & create, const ReplacedToNullOnRestore & replaced)
+        for_each_created_definition(database_infos, table_infos, [&](const ASTCreateQuery & create, const ReplacedToNullOnRestore & replaced, bool created_by_replicas)
         {
-            required_access.append_range(named_collection_rights(create, replaced));
+            required_access.append_range(named_collection_rights(create, replaced, created_by_replicas));
             required_access.append_range(InterpreterCreateQuery::getFileAccessOfDictionary(create, replaced.external_dictionary_source));
         });
 
