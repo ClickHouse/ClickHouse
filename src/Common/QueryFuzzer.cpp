@@ -3161,6 +3161,8 @@ void QueryFuzzer::fuzzCreateQuery(ASTCreateQuery & create)
         return;
     }
     create.setTable(new_name);
+    if (!register_fuzzed_tables)
+        return;
 
     SipHash sip_hash;
     sip_hash.update(original_name);
