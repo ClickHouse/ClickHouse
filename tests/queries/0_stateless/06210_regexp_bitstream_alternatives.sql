@@ -101,4 +101,9 @@ FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND Settings['compile_regular_expressions_to_bitstreams'] = '1'
     AND query LIKE 'SELECT \'%\', count(), sum(id) FROM t_regexp_bitstream_alternatives WHERE %';
 
+-- Alternations nested past the depth limit of bit streams are left to RE2.
+SELECT match(materialize('c'), concat(repeat('(', 1000), 'a|b', repeat(')|c', 1000)));
+SELECT match(materialize('d'), concat(repeat('(', 2000), 'a|b', repeat(')|c', 2000)));
+SELECT match(materialize('xb'), concat(repeat('x(?:', 1100), 'a|b', repeat('|b)', 1100)));
+
 DROP TABLE t_regexp_bitstream_alternatives;
