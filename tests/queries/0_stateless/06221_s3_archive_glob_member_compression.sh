@@ -14,7 +14,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 S3_PATH="test/${CLICKHOUSE_DATABASE}_06221"
 
 TMP_DIR=$(mktemp -d)
-trap "rm -rf $TMP_DIR" EXIT
+trap 'rm -rf "$TMP_DIR"' EXIT
 
 printf '1,a\n2,b\n' > "${TMP_DIR}/a.csv"
 printf '3,c\n4,d\n' | gzip > "${TMP_DIR}/b.csv.gz"
