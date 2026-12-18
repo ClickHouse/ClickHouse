@@ -4,6 +4,7 @@
 #include <Common/HiddenSecret.h>
 #include <Common/maskURIPassword.h>
 #include <Common/quoteString.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <base/find_symbols.h>
 #include <IO/ReadBufferFromMemory.h>
 #include <IO/ReadHelpers.h>
@@ -151,7 +152,7 @@ void HiddenSecretsCollector::add(const IAST & hidden)
     /// Some nodes keep values outside of their children, like the changes of a nested `SETTINGS`: they are found in the text.
     addQuotedParts(text.str());
 
-    std::vector<const IAST *> nodes{&hidden};
+    VectorWithMemoryTracking<const IAST *> nodes{&hidden};
     while (!nodes.empty())
     {
         const IAST * node = nodes.back();
