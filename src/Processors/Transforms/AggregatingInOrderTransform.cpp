@@ -19,6 +19,12 @@ namespace DB
 namespace FailPoints
 {
 extern const char aggregating_in_order_transform_cancel_mid_loop[];
+extern const char aggregating_in_order_transform_throw_after_first_key_states[];
+}
+
+namespace ErrorCodes
+{
+extern const int FAULT_INJECTED;
 }
 
 AggregatingInOrderTransform::AggregatingInOrderTransform(
@@ -154,8 +160,6 @@ void AggregatingInOrderTransform::consume(Chunk chunk)
     size_t key_end = 0;
     size_t key_begin = 0;
 
-    /// Allocated before the states of the first key are created below, which nothing destroys if an exception is thrown
-    /// before the result columns own them.
     SortedKeyRuns key_runs(group_by_description.size());
 
     /// If we don't have a block we create it and fill with first key
@@ -166,9 +170,16 @@ void AggregatingInOrderTransform::consume(Chunk chunk)
             res_key_columns[i] = res_header.safeGetByPosition(i).type->createColumn();
 
         if (group_by_key)
+        {
             params->aggregator.fillKeyColumnsWithSingleKey(key_columns, key_begin, res_key_columns);
+        }
         else
+        {
             params->aggregator.createStatesAndFillKeyColumnsWithSingleKey(variants, key_columns, key_begin, res_key_columns);
+            fiu_do_on(FailPoints::aggregating_in_order_transform_throw_after_first_key_states, {
+                throw Exception(ErrorCodes::FAULT_INJECTED, "Injected fault after the states of the first key were created");
+            });
+        }
 
         if (!group_by_key)
         {
