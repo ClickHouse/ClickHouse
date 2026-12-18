@@ -566,7 +566,7 @@ FROM (
     SETTINGS optimize_intersect_by_sharding_key = 1
 );
 
--- Branch-specific SETTINGS
+-- Keep the branches' `max_threads` values different even when the session uses one thread.
 SELECT
     countIf(explain LIKE '%ReadFromRemote%'),
     countIf(explain LIKE '%IntersectOrExcept%' OR explain LIKE '%Join%')
@@ -575,7 +575,7 @@ FROM (
     (SELECT k FROM l_dist_direct_06186 SETTINGS max_threads = 1)
     INTERSECT
     SELECT rk FROM r_dist_direct_06186
-    SETTINGS optimize_intersect_by_sharding_key = 1
+    SETTINGS optimize_intersect_by_sharding_key = 1, max_threads = 2
 );
 
 -- additional_table_filters non-empty
