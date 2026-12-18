@@ -305,13 +305,7 @@ Recomendamos eliminar la tabla con motor Kafka y volver a crearla con la nueva c
   ##### Depuración de incidencias {#debugging-issues}
 </div>
 
-Errores como los problemas de autenticación no se notifican en las respuestas al DDL del motor Kafka. Para diagnosticar estos problemas, recomendamos usar el archivo de registro principal de ClickHouse, clickhouse-server.err.log. También se puede habilitar un registro de trazas más detallado para la biblioteca cliente de Kafka subyacente, [librdkafka](https://github.com/edenhill/librdkafka), mediante la configuración.
-
-```xml
-<kafka>
-   <debug>all</debug>
-</kafka>
-```
+Errores como los problemas de autenticación no se notifican en las respuestas al DDL del motor Kafka. Para diagnosticar estos problemas, recomendamos usar el archivo de registro principal de ClickHouse, clickhouse-server.err.log. El cliente de Kafka de ClickHouse escribe en el registro principal del servidor, en los niveles `debug` y `trace`, los detalles sobre las conexiones, los grupos de consumidores y las solicitudes, y los errores más recientes de cada consumidor se encuentran en la columna `exceptions` de la tabla [`system.kafka_consumers`](/es/reference/system-tables/kafka_consumers).
 
 <div id="handling-malformed-messages">
   ##### Manejo de mensajes malformados {#handling-malformed-messages}
@@ -320,8 +314,8 @@ Errores como los problemas de autenticación no se notifican en las respuestas a
 Kafka se utiliza a menudo como un &quot;vertedero&quot; de datos. Esto hace que los topics contengan formatos de mensaje mixtos y nombres de campo incoherentes. Evite esta situación y aproveche funcionalidades de Kafka como Kafka Streams o ksqlDB para garantizar que los mensajes estén bien formados y sean coherentes antes de insertarlos en Kafka. Si estas opciones no son viables, ClickHouse ofrece algunas funciones que pueden ayudar.
 
 * Trate los campos del mensaje como cadenas. Se pueden usar funciones en la sentencia de la vista materializada para realizar la limpieza y la conversión de tipos si es necesario. Esto no debería considerarse una solución para producción, pero puede ser útil para una ingestión puntual.
-* Si está consumiendo JSON desde un topic con el format JSONEachRow, use la setting [`input_format_skip_unknown_fields`](/es/reference/settings/formats/input-format#input_format_skip_unknown_fields). Al escribir datos, ClickHouse, de forma predeterminada, throws an exception si los datos de entrada contienen columnas que no existen en la tabla de destino. Sin embargo, si esta opción está enabled, esas columnas sobrantes se ignorarán. De nuevo, esto no es una solución apta para producción y podría confundir a otros usuarios.
-* Considere la setting `kafka_skip_broken_messages`. Esto requiere que el usuario especifique el nivel de tolerancia por bloque para mensajes malformados, en el contexto de kafka&#95;max&#95;block&#95;size. Si se supera esta tolerancia (medida en número absoluto de mensajes), se restablecerá el comportamiento habitual de excepción y se omitirán otros mensajes.
+* Si está consumiendo JSON desde un topic con el formato JSONEachRow, el parámetro de configuración [`input_format_skip_unknown_fields`](/es/reference/settings/formats/input-format#input_format_skip_unknown_fields) controla qué ocurre con los campos que no existen en la tabla de destino. Este parámetro está habilitado de forma predeterminada, y el motor de tablas Kafka lo habilita a menos que usted lo establezca explícitamente en los `SETTINGS` de la tabla Kafka, por lo que esos campos sobrantes se ignoran. Si el parámetro está deshabilitado, ClickHouse lanza una excepción. De nuevo, depender de esto no es una solución apta para producción y podría confundir a otros usuarios.
+* Considere el parámetro de configuración `kafka_skip_broken_messages`. Esto requiere que el usuario especifique el nivel de tolerancia por bloque para mensajes malformados, en el contexto de kafka&#95;max&#95;block&#95;size. Si se supera esta tolerancia (medida en número absoluto de mensajes), se restablecerá el comportamiento habitual de excepción y se omitirán otros mensajes.
 
 <div id="delivery-semantics-and-challenges-with-duplicates">
   ##### Semántica de entrega y problemas con los duplicados {#delivery-semantics-and-challenges-with-duplicates}
@@ -512,19 +506,17 @@ Tenga en cuenta lo siguiente si desea aumentar el caudal de una tabla con motor 
 * Aumentar el número de consumidores tiene un coste. Cada consumidor mantiene sus propios búferes y threads, lo que incrementa la sobrecarga en el servidor. Tenga en cuenta esta sobrecarga y, si es posible, escale primero de forma lineal en su cluster.
 * Si el caudal de mensajes de Kafka es variable y se admiten retrasos, considere aumentar stream&#95;flush&#95;interval&#95;ms para que se vacíen bloques más grandes.
 * [background&#95;message&#95;broker&#95;schedule&#95;pool&#95;size](/es/reference/settings/server-settings/settings/background#background_message_broker_schedule_pool_size) establece el número de threads que ejecutan tareas en segundo plano. Estos threads se utilizan para el streaming de Kafka. Este parámetro de configuración se aplica al iniciar el servidor de ClickHouse y no puede modificarse en una sesión de usuario; su valor predeterminado es 16. Si observa tiempos de espera agotados en los logs, puede ser conveniente aumentarlo.
-* Para la comunicación con Kafka se utiliza la biblioteca librdkafka, que a su vez crea threads. Por ello, un gran número de tablas Kafka o de consumidores puede provocar un gran número de cambios de contexto. Distribuya esta carga por el cluster, replicando únicamente las tablas de destino si es posible, o considere utilizar un único motor de tabla para leer de varios topics (se admite una lista de valores). Varias vistas materializadas pueden leer de una misma tabla, cada una filtrando los datos de un topic específico.
+* Cada tabla Kafka realiza su trabajo en los threads del grupo en segundo plano dedicado a los intermediarios de mensajes. Un gran número de tablas Kafka o de consumidores compite por estos threads. Distribuya esta carga por el cluster, replicando únicamente las tablas de destino si es posible, o considere utilizar un único motor de tabla para leer de varios topics (se admite una lista de valores). Varias vistas materializadas pueden leer de una misma tabla, cada una filtrando los datos de un topic específico.
 
 Cualquier cambio en los ajustes debe probarse. Recomendamos monitorizar el retraso del consumidor de Kafka para comprobar que el escalado es el adecuado.
 
-<div id="additional-settings">
-  #### Ajustes adicionales {#additional-settings}
-</div>
+#### Ajustes adicionales {#additional-settings}
 
 Además de los ajustes mencionados anteriormente, los siguientes pueden resultar de interés:
 
 * [kafka&#95;max&#95;wait&#95;ms](/es/reference/settings/session-settings/kafka#kafka_max_wait_ms) - El tiempo de espera, en milisegundos, para leer mensajes de Kafka antes de reintentar. Se establece a nivel de perfil de usuario y su valor predeterminado es 5000.
 
-[Todos los ajustes ](https://github.com/edenhill/librdkafka/blob/master/CONFIGURATION.md)de la librdkafka subyacente también pueden colocarse en los archivos de configuración de ClickHouse dentro de un elemento *kafka*; los nombres de los ajustes deben ser elementos XML con los puntos sustituidos por guiones bajos; p. ej.
+Las [propiedades del cliente de Kafka](/es/reference/engines/table-engines/integrations/kafka#configuration) también pueden colocarse en los archivos de configuración de ClickHouse dentro de un elemento *kafka*; los nombres de los ajustes deben ser elementos XML con los puntos sustituidos por guiones bajos; p. ej.
 
 ```xml
 <clickhouse>

@@ -7,18 +7,29 @@
 namespace DB
 {
 
-struct DistributedQueryTaskDescription;
+struct DistributedQueryTaskBatch;
 
-/// `collectors` names what the worker should collect for the task (the `collect` URL parameter of
-/// the `start` request); the worker appends only their payloads to status replies.
-String sendTask(const String & endpoint_uri, const String & unique_task_id, const DistributedQueryTaskDescription & task_description, const String & unique_temp_file_path, const TaskCollectors & collectors, const ContextPtr & context);
+/// The stateless worker endpoint of the worker at `host` and `port`, which the requests below go to.
+String makeStatelessWorkerEndpointUri(const String & host, UInt16 port, const ContextPtr & context);
 
-/// `for_cleanup` uses short HTTP timeouts and no retries so best-effort cleanup cannot block for the
-/// normal multi-minute request budget when a worker is slow or unreachable.
-DistributedQueryTaskStatus getTaskStatus(const String & endpoint_uri, const String & task_id, UInt32 wait_for_ms, const ContextPtr & context, bool for_cleanup = false);
+/// Opens the query `unique_query_id` on the worker with a lease of `lease_ms` and returns its token. Retried: each try opens it
+/// under a new token, and the worker drops an unused one when its lease ends.
+String openQuery(const String & endpoint_uri, const String & unique_query_id, UInt64 lease_ms, const ContextPtr & context);
 
-void cancelTask(const String & endpoint_uri, const String & task_id, const ContextPtr & context);
+/// Sends `start_tasks` with the tasks of `batch`, all of the query `unique_query_id` open under `token` on this worker.
+/// `collectors` names what the worker collects for them (the `collect` URL parameter); status replies carry only those payloads.
+void sendTaskBatch(const String & endpoint_uri, const String & unique_query_id, const String & token, const DistributedQueryTaskBatch & batch,
+    const TaskCollectors & collectors, const ContextPtr & context);
 
-void forgetTask(const String & endpoint_uri, const String & task_id, const ContextPtr & context);
+/// Polls the statuses of the tasks of the query open under `token`, acknowledging the ended tasks `acknowledged`; the worker holds
+/// the request up to `wait_for_ms`. One try. Skips the query cancellation check: the polls go on after a kill, for the final statuses.
+DistributedQueryTaskStatuses getTaskStatuses(const String & endpoint_uri, const String & unique_query_id, const String & token,
+    UInt64 wait_for_ms, UInt64 receive_timeout_ms, const Strings & acknowledged, const ContextPtr & context);
+
+/// Closes `token` to new starts and cancels its tasks on the worker.
+void cancelQuery(const String & endpoint_uri, const String & unique_query_id, const String & token, const ContextPtr & context);
+
+/// Closes `token` on the worker, cancels its tasks and drops them, a running one once it ends.
+void cleanupQuery(const String & endpoint_uri, const String & unique_query_id, const String & token, const ContextPtr & context);
 
 }
