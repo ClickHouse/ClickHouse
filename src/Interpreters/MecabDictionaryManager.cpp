@@ -122,7 +122,7 @@ String copyToFileAndHashSHA256(ReadBuffer & source, WriteBuffer & out)
 /// True if S3 auth is configured under <japanese>; then an http(s) location uses the S3 client.
 bool hasS3Configuration(const ContextPtr & context)
 {
-    const auto & config = context->getConfigRef();
+    const auto & config = context->getConfigRefSlow();
     return config.has(configKey("access_key_id"))
         || config.has(configKey("no_sign_request"))
         || config.has(configKey("use_environment_credentials"))
@@ -134,7 +134,7 @@ bool hasS3Configuration(const ContextPtr & context)
 /// AWS); credentials/region are read from the <japanese> config.
 std::unique_ptr<ReadBuffer> openS3Source(const String & location, const ContextPtr & context)
 {
-    const auto auth_settings = S3::S3AuthSettings(context->getConfigRef(), context->getSettingsRef(), CONFIG_PREFIX);
+    const auto auth_settings = S3::S3AuthSettings(context->getConfigRefSlow(), context->getSettingsRef(), CONFIG_PREFIX);
     const S3::URI uri(location);
 
     static constexpr unsigned s3_max_redirects = 10;
@@ -324,7 +324,7 @@ MecabDictionaryPtr MecabDictionaryManager::loadJapaneseDictionary()
     if (!context)
         throw Exception(ErrorCodes::CANNOT_LOAD_CONFIG, "Cannot load the MeCab dictionary: the global context is not available");
 
-    const auto & config = context->getConfigRef();
+    const auto & config = context->getConfigRefSlow();
     if (!config.has(CONFIG_PREFIX))
         throw Exception(
             ErrorCodes::NO_ELEMENTS_IN_CONFIG,

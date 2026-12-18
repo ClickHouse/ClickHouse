@@ -111,6 +111,12 @@ public:
     /// handshake, on the connection that the initial query came through. Empty if that connection is not
     /// secure or the client sent no SNI. It tells under which of its host names the server was addressed.
     String tls_sni;
+    /// The TLS protocol version, cipher suite and key exchange group negotiated on the connection that this
+    /// server received the query through. Empty if that connection is not secure. Like `is_secure`, and unlike
+    /// `tls_sni`, they are not forwarded: for a secondary query they describe the connection from the initiator.
+    String tls_version;
+    String tls_cipher;
+    String tls_group;
 
     /// For tcp
     String os_user;

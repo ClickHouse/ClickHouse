@@ -29,7 +29,7 @@ std::unique_ptr<IWorkloadEntityStorage> createPersistedWorkloadEntityStorage(con
     const String zookeeper_path_key = "workload_zookeeper_path";
     const String disk_path_key = "workload_path";
 
-    const auto & config = global_context->getConfigRef();
+    const auto & config = global_context->getConfigRefSlow();
     if (config.has(zookeeper_path_key))
     {
         if (config.has(disk_path_key))

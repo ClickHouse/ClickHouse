@@ -417,8 +417,8 @@ void StorageSystemUserQueryLog::read(
     std::optional<StorageID> log_table_id;
     if (query_log)
         log_table_id = query_log->getTableID();
-    else if (context->getConfigRef().has("query_log"))
-        log_table_id = StorageID("system", context->getConfigRef().getString("query_log.table", "query_log"));
+    else if (context->getConfigRefSlow().has("query_log"))
+        log_table_id = StorageID("system", context->getConfigRefSlow().getString("query_log.table", "query_log"));
 
     StoragePtr source_table = log_table_id ? DatabaseCatalog::instance().tryGetTable(*log_table_id, context) : nullptr;
     if (!source_table)

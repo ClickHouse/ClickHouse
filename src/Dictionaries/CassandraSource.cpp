@@ -159,6 +159,7 @@ void CassandraSource::insertValue(IColumn & column, ValueType type, std::string_
 
 void CassandraSource::checkColumns(const Cassandra::ResultPage & page) const
 {
+    /// The loop below reads the sample block by the position of a result column, so check the number of columns first.
     if (page.columns() != description.sample_block.columns())
         throw Exception(ErrorCodes::NUMBER_OF_COLUMNS_DOESNT_MATCH,
             "The query to Cassandra returned {} columns, expected {}", page.columns(), description.sample_block.columns());

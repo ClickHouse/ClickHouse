@@ -642,6 +642,9 @@ SystemLogs::SystemLogs(ContextPtr global_context, const Poco::Util::AbstractConf
         aggregated_zookeeper_log->startCollect(ThreadName::AGGREGATED_ZOOKEEPER_LOG, collect_interval_milliseconds);
     }
 
+    if (query_metric_log)
+        query_metric_log->setCollectIntervalMilliseconds(QueryMetricLog::parseCollectIntervalMilliseconds(config));
+
     if (background_schedule_pool_log)
     {
         size_t duration_threshold_milliseconds = config.getUInt64("background_schedule_pool_log.duration_threshold_milliseconds", 30);
@@ -899,7 +902,7 @@ SystemLogImpl::SystemLogImpl(
     , union_table_cluster(settings_.union_table_cluster)
     , flush_overcommit_wait_time_microseconds(settings_.flush_overcommit_wait_time_microseconds)
     , flush_memory_tracker_description("System log flush of " + table_id.getFullTableName())
-    , flush_policy(std::make_unique<DefaultSystemLogFlushPolicy>(getSystemTableSkipAliasColumnsOption(context_->getConfigRef())))
+    , flush_policy(std::make_unique<DefaultSystemLogFlushPolicy>(getSystemTableSkipAliasColumnsOption(context_->getConfigRefSlow())))
 {
     /// The columns are taken once, not in every iteration of the loop: with `-fstrict-vtable-pointers`, clang deletes
     /// the second iteration of a loop that creates an object with a vtable in every iteration,
