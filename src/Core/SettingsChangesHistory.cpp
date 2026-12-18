@@ -43,7 +43,7 @@ const VersionToSettingsChangesMap & getSettingsChangesHistory()
         /// Note: please check if the key already exists to prevent duplicate entries.
         addSettingsChanges(settings_changes_history, "27.1",
         {
-            {"delta_lake_report_scan_totals_upfront", false, true, "New setting to report the totals of a read of a Delta Lake table (rows and bytes) from its metadata before the data files are read. Before, the total number of rows grew as the data files were opened."},
+            {"delta_lake_report_scan_totals_upfront", false, true, "New setting to report the totals of a read of a Delta Lake table (rows and bytes) from its metadata before the data files are read. Before, the total number of rows was not reported."},
         });
         addSettingsChanges(settings_changes_history, "26.10",
         {

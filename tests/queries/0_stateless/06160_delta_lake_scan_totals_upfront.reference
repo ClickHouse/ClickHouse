@@ -8,26 +8,26 @@ partitions pruned by ClickHouse
 files pruned by their statistics
 "total_rows_to_read":"300"
 a filter by _file
-"total_rows_to_read":"100"
+"total_rows_to_read":"0"
 a file without numRecords
 "total_rows_to_read":"0"
 the file without numRecords is pruned
 "total_rows_to_read":"1900"
 delta_lake_report_scan_totals_upfront = 0
 all files
-"total_rows_to_read":"2000"
+"total_rows_to_read":"0"
 partitions pruned by delta-kernel
-"total_rows_to_read":"200"
+"total_rows_to_read":"0"
 partitions pruned by ClickHouse
-"total_rows_to_read":"200"
+"total_rows_to_read":"0"
 files pruned by their statistics
-"total_rows_to_read":"300"
+"total_rows_to_read":"0"
 a filter by _file
-"total_rows_to_read":"100"
+"total_rows_to_read":"0"
 a file without numRecords
-"total_rows_to_read":"1900"
+"total_rows_to_read":"0"
 the file without numRecords is pruned
-"total_rows_to_read":"1900"
+"total_rows_to_read":"0"
 a table, all files, twice
 "total_rows_to_read":"2000"
 "total_rows_to_read":"2000"

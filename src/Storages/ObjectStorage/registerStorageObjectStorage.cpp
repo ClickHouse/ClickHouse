@@ -2375,7 +2375,7 @@ What is skipped later, while a data file is read, is still in the totals: row gr
 - `total_rows_approx` is the sum of `numRecords` of the data files; the rows removed by deletion vectors are counted. It is reported only if every data file has `numRecords` in the Delta log. Otherwise the number of rows of the query is not known, and it is not reported at all, rather than as a sum over a part of the files.
 - `total_bytes_approx` is the total size of the data files, which the Delta log always has. Use it when `total_rows_approx` is not known. It counts whole files, while `read_bytes` counts only the columns that the query reads, so compare it with `ProfileEvents['ObjectStorageFinishedObjectsBytes']`, the size of the data files that the query has finished reading: `elapsed * total_bytes_approx / ProfileEvents['ObjectStorageFinishedObjectsBytes']`.
 
-If a query reads more data files than one listing batch holds (1000 by default for S3, see `s3_list_object_keys_size`), the totals take one more pass over the Delta log. The `delta_lake_report_scan_totals_upfront` setting turns this behaviour off: `total_rows_approx` then grows as the data files are opened. It also does so if the query has a filter on the `_path` or `_file` virtual columns, and if the read is distributed over a cluster.
+If a query reads more data files than one listing batch holds (1000 by default for S3, see `s3_list_object_keys_size`), the totals take one more pass over the Delta log. The `delta_lake_report_scan_totals_upfront` setting turns this behaviour off: `total_rows_approx` is then not reported. Neither is it if the query has a filter on the `_path` or `_file` virtual columns, and if the read is distributed over a cluster.
 
 ## See also {#see-also}
 

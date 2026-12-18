@@ -7,6 +7,9 @@
 # left after pruning, from the Delta log: once, soon after the query starts, not as the data files are opened.
 # https://github.com/ClickHouse/ClickHouse/issues/132967
 #
+# In 26.8 a read of a Delta Lake table does not report the number of rows of the data files as they are opened,
+# so the total number of rows is 0 whenever the totals are not reported up front.
+#
 # The reads are not distributed (`enable_parallel_replicas = 0`): a read distributed over replicas reports
 # the totals as the data files are opened.
 

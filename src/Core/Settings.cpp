@@ -8171,7 +8171,7 @@ The totals are for the data files left after pruning by partitions and by the st
 
 If a query reads more data files than one listing batch holds (`s3_list_object_keys_size` and the like), the totals take an additional pass over the Delta log, which reads its files once more.
 
-When disabled, the number of rows grows as the data files are opened. The same happens with a filter on the `_path` or `_file` virtual columns, and when the read is distributed over a cluster.
+When disabled, the totals of the read are not known: only the size of each data file is added to the total number of bytes as the file is opened. The same happens with a filter on the `_path` or `_file` virtual columns, and when the read is distributed over a cluster.
 )", 0) \
     DECLARE(NonZeroUInt64, delta_lake_insert_max_rows_in_data_file, 1000000, R"(
 Defines a rows limit for a single inserted data file in delta lake.
