@@ -23,8 +23,9 @@ SELECT toDate32('2022-08-22+01:02:03'); -- { serverError CANNOT_PARSE_TEXT }
 SELECT toDate('2022-08-22 01:02:0'); -- { serverError CANNOT_PARSE_TEXT }
 SELECT toDate32('2022-08-22 01:02:0'); -- { serverError CANNOT_PARSE_TEXT }
 
-SELECT toDate('2022-08-22 01:02:03.'); -- { serverError CANNOT_PARSE_TEXT }
-SELECT toDate32('2022-08-22 01:02:03.'); -- { serverError CANNOT_PARSE_TEXT }
+-- Accepted like by `toDateTime64`.
+SELECT toDate('2022-08-22 01:02:03.');
+SELECT toDate32('2022-08-22 01:02:03.');
 
 SELECT toDate('2022-08-22 01:02:03.111a'); -- { serverError CANNOT_PARSE_TEXT }
 SELECT toDate32('2022-08-22 01:02:03.2b'); -- { serverError CANNOT_PARSE_TEXT }

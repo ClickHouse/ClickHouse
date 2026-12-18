@@ -40,7 +40,7 @@ public:
         StreamBaseManifestPtr stream_base_manifest,
         std::optional<FinishedColumns> finished_columns = {});
 
-    Block getHeader() const { return metadata_snapshot->getSampleBlock(); }
+    [[nodiscard]] Block getHeader() const { return metadata_snapshot->getSampleBlock(); }
 
     /// If the data is pre-sorted.
     void write(const Block & block) override;
@@ -82,8 +82,6 @@ public:
         const GatheredData & gathered_data,
         bool sync,
         const NamesAndTypesList * total_columns_list = nullptr);
-
-    void finalizeIndexGranularity();
 
     /// Finish the files of the columns before the part, for a merge checkpoint. The finalization then only writes metadata.
     /// Once finished, returns the same columns.

@@ -5,6 +5,7 @@
 
 #include <atomic>
 #include <memory>
+#include <mutex>
 
 #include <Common/MapWithMemoryTracking.h>
 #include <Common/NonblockingBoundedQueue.h>
@@ -36,6 +37,11 @@ using AsyncLogQueueSizes = VectorWithMemoryTracking<AsyncLogQueueSize>;
 
 class ExtendedLogMessage;
 enum class ThreadName : uint8_t;
+
+/// Messages (and the arguments of their format strings) longer than this are cut: the head and the tail are kept
+/// and the middle is replaced with a marker. 0 means no limit. Applies to every log channel, `system.text_log`
+/// and the logs sent to clients.
+void setMaxLogMessageSize(size_t max_size);
 
 class OwnSplitChannelBase : public Poco::Channel
 {
@@ -73,6 +79,9 @@ public:
     /// Makes an extended message from msg and passes it to the client logs queue and child (if possible)
     void log(const Poco::Message & msg) override;
     void log(Poco::Message && msg) override;
+
+    /// Logs a message that is already masked and cut if `is_masked_and_cut`.
+    void logImpl(Poco::Message && msg, bool is_masked_and_cut);
 
     void open() override;
     void close() override;
@@ -120,6 +129,9 @@ public:
 
     void log(const Poco::Message & msg) override;
     void log(Poco::Message && msg) override;
+
+    /// Logs a message that is already masked and cut if `is_masked_and_cut`.
+    void logImpl(Poco::Message && msg, bool is_masked_and_cut);
     void runChannel(size_t i);
     void runTextLog();
 
@@ -178,6 +190,11 @@ private:
     /// final drain.
     std::atomic<size_t> active_async_loggers = 0;
     const size_t async_queue_size;
+
+    /// Serializes channel registration (`addChannel`, `addTextLog`) with `getAsynchronousMetrics`. Keeper starts
+    /// the `AsynchronousMetrics` thread before it rebuilds the loggers, so that thread can run while channels are
+    /// being added and must not see `channels` already extended but `queues` not yet.
+    std::mutex registration_mutex;
 
     /// Each channel has a different queue, and each one a single thread handling it
     MapWithMemoryTracking<std::string, ChannelPtr> name_to_channels;

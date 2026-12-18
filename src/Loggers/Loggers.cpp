@@ -1,5 +1,10 @@
+#include <unistd.h>
+#include <base/time.h>
+#include <base/pathToString.h>
+#include <base/unit.h>
 #include <Loggers/Loggers.h>
 
+#include <Common/IO.h>
 #include <Core/Types.h>
 #include <Loggers/OwnFormattingChannel.h>
 #include <Loggers/OwnJSONPatternFormatter.h>
@@ -7,7 +12,6 @@
 #include <Loggers/OwnSplitChannel.h>
 
 #include <algorithm>
-#include <iostream>
 #include <sstream>
 
 #include <Poco/ConsoleChannel.h>
@@ -44,29 +48,33 @@ class SensitiveDataMasker;
 
 namespace ErrorCodes
 {
+extern const int NOT_IMPLEMENTED;
 extern const int BAD_ARGUMENTS;
 }
 }
 
 
+/// Both take and return `fs::path` rather than a string: the configured log path is converted
+/// once by the caller with `pathFromString`, and it stays a path through templating, directory
+/// creation and canonicalization, so no step re-enters `std::filesystem` through the narrow
+/// constructor - which on Windows would decode the UTF-8 path through the active code page.
 // TODO: move to libcommon
-static std::string createDirectory(const std::string & file)
+static void createDirectory(const fs::path & file)
 {
-    auto path = fs::path(file).parent_path();
+    const auto path = file.parent_path();
     if (path.empty())
-        return "";
+        return;
     fs::create_directories(path);
-    return path;
 }
 
-static std::string renderFileNameTemplate(time_t now, const std::string & file_path)
+static fs::path renderFileNameTemplate(time_t now, const fs::path & file_path)
 {
-    fs::path path{file_path};
+    fs::path path = file_path;
     std::tm buf{};
     localtime_r(&now, &buf); /// NOLINT(cert-err33-c)
     std::ostringstream ss; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-    ss << std::put_time(&buf, path.filename().c_str());
-    return path.replace_filename(ss.str());
+    ss << std::put_time(&buf, pathToGenericString(path.filename()).c_str());
+    return path.replace_filename(pathFromString(ss.str()));
 }
 
 /// RFC 5424 APP-NAME: 1-48 printable ASCII characters, no spaces.
@@ -120,6 +128,9 @@ void Loggers::buildLoggers(
     const std::string & cmd_name,
     const DB::Strings & keep_loggers)
 {
+    /// Applies on config reload as well, regardless of the other logger settings changing.
+    DB::setMaxLogMessageSize(config.getUInt64("logger.max_message_size", 1_MiB));
+
     auto current_logger = config.getString("logger", "");
     if (config_logger.has_value() && *config_logger == current_logger)
         return;
@@ -149,28 +160,30 @@ void Loggers::buildLoggers(
     const auto log_path_prop = config.getString("logger.log", "");
     if (!log_path_prop.empty())
     {
-        const auto log_path = renderFileNameTemplate(now, log_path_prop);
+        const auto log_path = renderFileNameTemplate(now, pathFromString(log_path_prop));
         createDirectory(log_path);
 
         std::string ext;
-        if (config.getRawString("logger.stream_compress", "false") == "true")
+        if (config.getString("logger.stream_compress", "false") == "true")
             ext = ".lz4";
 
-        std::cerr << "Logging " << log_level_string << " to " << log_path << ext << std::endl;
+        /// A failure to write is ignored: the server must start when its stderr is closed or full, too.
+        const auto message = fmt::format("Logging {} to {}{}\n", log_level_string, pathToGenericString(log_path), ext);
+        writeRetry(STDERR_FILENO, message.data(), message.size());
 
         auto log_level = Poco::Logger::parseLevel(log_level_string);
         max_log_level = std::max(log_level, max_log_level);
 
         // Set up two channel chains.
         log_file = new Poco::FileChannel;
-        log_file->setProperty(Poco::FileChannel::PROP_PATH, fs::weakly_canonical(log_path));
-        log_file->setProperty(Poco::FileChannel::PROP_ROTATION, config.getRawString("logger.rotation", config.getRawString("logger.size", "100M")));
+        log_file->setProperty(Poco::FileChannel::PROP_PATH, pathToGenericString(fs::weakly_canonical(log_path)));
+        log_file->setProperty(Poco::FileChannel::PROP_ROTATION, config.getString("logger.rotation", config.getString("logger.size", "100M")));
         log_file->setProperty(Poco::FileChannel::PROP_ARCHIVE, "number");
-        log_file->setProperty(Poco::FileChannel::PROP_COMPRESS, config.getRawString("logger.compress", "true"));
-        log_file->setProperty(Poco::FileChannel::PROP_STREAMCOMPRESS, config.getRawString("logger.stream_compress", "false"));
-        log_file->setProperty(Poco::FileChannel::PROP_PURGECOUNT, config.getRawString("logger.count", "1"));
-        log_file->setProperty(Poco::FileChannel::PROP_FLUSH, config.getRawString("logger.flush", "true"));
-        log_file->setProperty(Poco::FileChannel::PROP_ROTATEONOPEN, config.getRawString("logger.rotateOnOpen", "false"));
+        log_file->setProperty(Poco::FileChannel::PROP_COMPRESS, config.getString("logger.compress", "true"));
+        log_file->setProperty(Poco::FileChannel::PROP_STREAMCOMPRESS, config.getString("logger.stream_compress", "false"));
+        log_file->setProperty(Poco::FileChannel::PROP_PURGECOUNT, config.getString("logger.count", "1"));
+        log_file->setProperty(Poco::FileChannel::PROP_FLUSH, config.getString("logger.flush", "true"));
+        log_file->setProperty(Poco::FileChannel::PROP_ROTATEONOPEN, config.getString("logger.rotateOnOpen", "false"));
         log_file->open();
 
         Poco::AutoPtr<OwnPatternFormatter> pf = getFormatForChannel(config, "log");
@@ -182,7 +195,7 @@ void Loggers::buildLoggers(
     const auto errorlog_path_prop = config.getString("logger.errorlog", "");
     if (!errorlog_path_prop.empty())
     {
-        const auto errorlog_path = renderFileNameTemplate(now, errorlog_path_prop);
+        const auto errorlog_path = renderFileNameTemplate(now, pathFromString(errorlog_path_prop));
         createDirectory(errorlog_path);
 
         // NOTE: we don't use notice & critical in the code, so in practice error log collects fatal & error & warning.
@@ -191,20 +204,21 @@ void Loggers::buildLoggers(
         max_log_level = std::max(errorlog_level, max_log_level);
 
         std::string ext;
-        if (config.getRawString("logger.stream_compress", "false") == "true")
+        if (config.getString("logger.stream_compress", "false") == "true")
             ext = ".lz4";
 
-        std::cerr << "Logging errors to " << errorlog_path << ext << std::endl;
+        const auto message = fmt::format("Logging errors to {}{}\n", pathToGenericString(errorlog_path), ext);
+        writeRetry(STDERR_FILENO, message.data(), message.size());
 
         error_log_file = new Poco::FileChannel;
-        error_log_file->setProperty(Poco::FileChannel::PROP_PATH, fs::weakly_canonical(errorlog_path));
-        error_log_file->setProperty(Poco::FileChannel::PROP_ROTATION, config.getRawString("logger.rotation", config.getRawString("logger.size", "100M")));
+        error_log_file->setProperty(Poco::FileChannel::PROP_PATH, pathToGenericString(fs::weakly_canonical(errorlog_path)));
+        error_log_file->setProperty(Poco::FileChannel::PROP_ROTATION, config.getString("logger.rotation", config.getString("logger.size", "100M")));
         error_log_file->setProperty(Poco::FileChannel::PROP_ARCHIVE, "number");
-        error_log_file->setProperty(Poco::FileChannel::PROP_COMPRESS, config.getRawString("logger.compress", "true"));
-        error_log_file->setProperty(Poco::FileChannel::PROP_STREAMCOMPRESS, config.getRawString("logger.stream_compress", "false"));
-        error_log_file->setProperty(Poco::FileChannel::PROP_PURGECOUNT, config.getRawString("logger.count", "1"));
-        error_log_file->setProperty(Poco::FileChannel::PROP_FLUSH, config.getRawString("logger.flush", "true"));
-        error_log_file->setProperty(Poco::FileChannel::PROP_ROTATEONOPEN, config.getRawString("logger.rotateOnOpen", "false"));
+        error_log_file->setProperty(Poco::FileChannel::PROP_COMPRESS, config.getString("logger.compress", "true"));
+        error_log_file->setProperty(Poco::FileChannel::PROP_STREAMCOMPRESS, config.getString("logger.stream_compress", "false"));
+        error_log_file->setProperty(Poco::FileChannel::PROP_PURGECOUNT, config.getString("logger.count", "1"));
+        error_log_file->setProperty(Poco::FileChannel::PROP_FLUSH, config.getString("logger.flush", "true"));
+        error_log_file->setProperty(Poco::FileChannel::PROP_ROTATEONOPEN, config.getString("logger.rotateOnOpen", "false"));
 
         Poco::AutoPtr<OwnPatternFormatter> pf = getFormatForChannel(config, "errorlog");
         auto errorlog = std::make_shared<DB::OwnFormattingChannel>(pf, error_log_file);
@@ -247,10 +261,21 @@ void Loggers::buildLoggers(
         }
         else
         {
+#if defined(OS_WINDOWS)
+            UNUSED(cmd_name);
+            /// The local syslog. Windows has no such thing - its counterpart is the Event Log,
+            /// reached through `ReportEvent` rather than through `openlog`, and Poco builds
+            /// `SyslogChannel` only where there is a syslog to talk to. Remote syslog, above,
+            /// works everywhere because it is just UDP.
+            throw DB::Exception(
+                DB::ErrorCodes::NOT_IMPLEMENTED,
+                "Logging to the local syslog is not supported on Windows; set logger.syslog.address to use a remote one");
+#else
             syslog_channel = new Poco::SyslogChannel();
             syslog_channel->setProperty(Poco::SyslogChannel::PROP_NAME, syslog_program_name);
             syslog_channel->setProperty(Poco::SyslogChannel::PROP_OPTIONS, config.getString("logger.syslog.options", "LOG_CONS|LOG_PID"));
             syslog_channel->setProperty(Poco::SyslogChannel::PROP_FACILITY, config.getString("logger.syslog.facility", "LOG_DAEMON"));
+#endif
         }
         syslog_channel->open();
 
@@ -350,6 +375,8 @@ void Loggers::buildLoggers(
 
 void Loggers::updateLevels(Poco::Util::AbstractConfiguration & config, Poco::Logger & logger)
 {
+    DB::setMaxLogMessageSize(config.getUInt64("logger.max_message_size", 1_MiB));
+
     int max_log_level = 0;
 
     const auto log_level_string = config.getString("logger.level", "trace");

@@ -4,10 +4,10 @@
 
 #if USE_AWS_S3
 
-#include <sstream>
 
 #include <Poco/Util/XMLConfiguration.h>
 
+#include <Common/Config/ConfigHelper.h>
 #include <Common/RemoteHostFilter.h>
 #include <Common/tests/gtest_global_context.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/S3/S3ObjectStorage.h>
@@ -53,7 +53,7 @@ std::unique_ptr<S3::Client> createClient(const S3::URI & uri)
         /* s3_slow_all_threads_after_network_error= */ false,
         /* s3_slow_all_threads_after_retryable_error= */ false,
         /* enable_s3_requests_logging= */ false,
-        /* for_disk_s3= */ false,
+        /* group= */ HTTPConnectionGroupType::STORAGE,
         /* opt_disk_name= */ {},
         /* request_throttler= */ {},
         uri.uri.getScheme());
@@ -77,8 +77,7 @@ std::unique_ptr<S3::Client> createClient(const S3::URI & uri)
 
 S3Settings applyNewSettings(const std::map<String, String> & explicit_request_settings)
 {
-    std::istringstream config_stream{endpoint_config}; /// NOLINT(readability-redundant-string-init)
-    Poco::AutoPtr<Poco::Util::XMLConfiguration> config(new Poco::Util::XMLConfiguration(config_stream));
+    Poco::AutoPtr<Poco::Util::XMLConfiguration> config = ConfigHelper::createFromXMLString(endpoint_config);
 
     auto context = getContext().context;
     context->setConfig(config);
@@ -100,7 +99,7 @@ S3Settings applyNewSettings(const std::map<String, String> & explicit_request_se
 
     IObjectStorage::ApplyNewSettingsOptions options{.allow_client_change = false};
     options.explicit_request_settings = explicit_request_settings;
-    storage.applyNewSettings(context->getConfigRef(), "s3.", context, options);
+    storage.applyNewSettings(context->getConfigRefSlow(), "s3.", context, options);
 
     return storage.getS3Settings();
 }
