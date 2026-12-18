@@ -17,6 +17,7 @@
 #include <Storages/StorageFactory.h>
 #include <Formats/FormatFilterInfo.h>
 #include <Storages/ObjectStorage/DataLakes/IDataLakeMetadata.h>
+#include <mutex>
 #include <optional>
 #include <Databases/DataLake/StorageCredentials.h>
 #include <Storages/MergeTree/BackgroundJobsAssignee.h>
@@ -493,6 +494,19 @@ public:
 
     std::optional<String> source_disk_name;
 
+    /// The whole table metadata that a catalog returned together with the path of its metadata file.
+    struct CatalogTableMetadata
+    {
+        String metadata_file_path{};
+        Poco::JSON::Object::Ptr metadata{};
+        size_t size = 0;
+    };
+
+    void setCatalogTableMetadata(CatalogTableMetadata metadata);
+
+    /// Hands the metadata out once, and only if it belongs to `metadata_file_path`; it is dropped in any case.
+    std::optional<CatalogTableMetadata> takeCatalogTableMetadata(const String & metadata_file_path);
+
 protected:
     /// Guards the path list, which subclasses store. Never held while acquiring another lock,
     /// and never across remote I/O.
@@ -522,6 +536,8 @@ private:
     // When using `partition_strategy=hive`, a recursive reading pattern will be appended `'table_root/**.parquet'
     Path read_path;
 
+    std::mutex catalog_table_metadata_mutex;
+    CatalogTableMetadata catalog_table_metadata TSA_GUARDED_BY(catalog_table_metadata_mutex);
     SourceAccessCheck source_access_check;
 };
 
