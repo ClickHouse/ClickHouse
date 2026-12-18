@@ -586,7 +586,7 @@ std::optional<size_t> ColumnUnique<ColumnType>::getSpecialValueIndex(const Colum
 {
     if (null_map && (*null_map)[row])
         return getNullValueIndex();
-    if (getRawColumnPtr()->compareAt(getNestedTypeDefaultValueIndex(), row, src, 1) == 0)
+    if (src.getDataAt(row) == getRawColumnPtr()->getDataAt(getNestedTypeDefaultValueIndex()))
         return getNestedTypeDefaultValueIndex();
     return std::nullopt;
 }
