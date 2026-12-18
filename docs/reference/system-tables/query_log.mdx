@@ -84,7 +84,7 @@ It is safe to truncate or drop this table at any time.
 - `result_bytes` ([UInt64](/reference/data-types/int-uint)) — RAM volume in bytes used to store a query result.
 - `memory_usage` ([UInt64](/reference/data-types/int-uint)) — Memory consumption by the query.
 - `current_database` ([LowCardinality(String)](/reference/data-types/lowcardinality)) — Name of the current database.
-- `query` ([String](/reference/data-types/string)) — Query string.
+- `query` ([String](/reference/data-types/string)) — Query string. The secrets of the query, such as passwords and the credentials in the arguments of table functions and table engines, are replaced with `[HIDDEN]`. In a query with a syntax error this is best effort and must not be relied on.
 - `formatted_query` ([String](/reference/data-types/string)) — Formatted query string.
 - `normalized_query_hash` ([UInt64](/reference/data-types/int-uint)) — A numeric hash value, such as it is identical for queries differ only by values of literals.
 - `query_kind` ([LowCardinality(String)](/reference/data-types/lowcardinality)) — Type of the query.
