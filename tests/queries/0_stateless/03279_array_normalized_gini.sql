@@ -86,3 +86,14 @@ SELECT arrayNormalizedGini(materialize([0.9, 0.2, 0.5, nan]), [0, 1, 0, 1]);
 SELECT arrayNormalizedGini([0.9, 0.2, 0.5, nan], materialize([0, 1, 0, 1]));
 SELECT arrayNormalizedGini(CAST([0.9, 0.2, 0.5, nan] AS Array(Float32)), [0, 1, 0, 1]);
 SELECT arrayNormalizedGini([0.1, 0.5, 0.2, 0.9], [1, nan, 1, 0]);
+
+-- BFloat16, Decimal and wide integer arrays, in either argument and with const or non-const arrays.
+SELECT arrayNormalizedGini([0.9, 0.3, 0.8, 0.7]::Array(BFloat16), [6, 1, 0, 2]);
+SELECT arrayNormalizedGini([0.9, 0.3, 0.8, 0.7], [6, 1, 0, 2]::Array(BFloat16));
+SELECT arrayNormalizedGini([0.9, 0.3, 0.8, 0.7]::Array(Decimal32(2)), [6, 1, 0, 2]);
+SELECT arrayNormalizedGini([0.9, 0.3, 0.8, 0.7], [6, 1, 0, 2]::Array(Decimal256(10)));
+SELECT arrayNormalizedGini([0.9, 0.3, 0.8, 0.7], [6, 1, 0, 2]::Array(Int128));
+SELECT arrayNormalizedGini([0.9, 0.3, 0.8, 0.7], [6, 1, 0, 2]::Array(UInt256));
+SELECT arrayNormalizedGini(materialize([0.9, 0.3, 0.8, 0.7]::Array(BFloat16)), [6, 1, 0, 2]::Array(Int256));
+SELECT arrayNormalizedGini([0.9, 0.3, 0.8, 0.7]::Array(Decimal64(3)), materialize([6, 1, 0, 2]::Array(UInt128)));
+SELECT arrayNormalizedGini(materialize([0.9, 0.3, 0.8, 0.7]::Array(Decimal128(5))), materialize([6, 1, 0, 2]::Array(BFloat16)));

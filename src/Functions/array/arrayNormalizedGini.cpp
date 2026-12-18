@@ -10,6 +10,7 @@
 #include <Functions/IFunction.h>
 #include <Functions/castTypeToEither.h>
 #include <Interpreters/Context_fwd.h>
+#include <Interpreters/castColumn.h>
 #include <Common/NaNUtils.h>
 
 #include <algorithm>
@@ -246,8 +247,19 @@ public:
             DataTypes{make_intrusive<DataTypeFloat64>(), make_intrusive<DataTypeFloat64>(), make_intrusive<DataTypeFloat64>()});
     }
 
-    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments_, const DataTypePtr &, size_t input_rows_count) const override
     {
+        /// castType only handles native numbers, so BFloat16, Decimal and wide integer arrays are converted to Array(Float64).
+        ColumnsWithTypeAndName arguments = arguments_;
+        for (auto & argument : arguments)
+        {
+            if (!isNativeNumber(typeid_cast<const DataTypeArray &>(*argument.type).getNestedType()))
+            {
+                DataTypePtr float_array_type = make_intrusive<DataTypeArray>(make_intrusive<DataTypeFloat64>());
+                argument = {castColumn(argument, float_array_type), float_array_type, argument.name};
+            }
+        }
+
         const auto & col_predicted = arguments[0].column;
         const auto & col_labels = arguments[1].column;
 
