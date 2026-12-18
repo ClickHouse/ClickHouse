@@ -828,10 +828,7 @@ ColumnPtr ColumnString::replicate(OffsetsView replicate_offsets) const
     }
     res_chars.resize_exact(res_chars_size);
 
-    /// Many copies of one string, as when a constant is materialized, are made by copying the string once
-    /// and then copying the already copied part with `memcpy`: first doubling it, then repeating a part of
-    /// at most `max_bytes_to_copy_at_once`, which stays in the L1 cache. A few large copies are faster than
-    /// many small ones. A few copies, or a few bytes of copies, are made one by one, which is faster for them.
+    /// Many copies of one string are written by copying the written part with `memcpy`, in blocks that fit in L1 cache.
     static constexpr size_t min_copies_to_replicate_by_blocks = 16;
     static constexpr size_t min_bytes_to_replicate_by_blocks = 1024;
     static constexpr size_t max_bytes_to_copy_at_once = 16384;
