@@ -182,8 +182,8 @@ void Suggest::load(ContextPtr context, const ConnectionParameters & connection_p
                     continue;
                 if (e.code() != ErrorCodes::USER_SESSION_LIMIT_EXCEEDED)
                 {
-                    /// We should not use std::cerr here, because this method works concurrently with the main thread.
-                    /// WriteBufferFromFileDescriptor will write directly to the file descriptor, avoiding data race on std::cerr.
+                    /// This method works concurrently with the main thread, so it does not share a buffer with it:
+                    /// `WriteBufferFromFileDescriptor` writes directly to the file descriptor.
                     ///
                     /// USER_SESSION_LIMIT_EXCEEDED is ignored here. The client will try to receive
                     /// suggestions using the main connection later.
@@ -215,7 +215,7 @@ void Suggest::load(IServerConnection & connection,
                    Int32 suggestion_limit,
                    const ClientInfo & client_info,
                    const Settings & settings,
-                   std::ostream & error_stream)
+                   WriteBuffer & error_stream)
 {
     try
     {
@@ -225,7 +225,7 @@ void Suggest::load(IServerConnection & connection,
     }
     catch (...)
     {
-        error_stream << "Suggestions loading exception: " << getCurrentExceptionMessage(false, true) << std::endl;
+        error_stream << "Suggestions loading exception: " << getCurrentExceptionMessage(false, true) << "\n" << flush;
         last_error = getCurrentExceptionCode();
     }
 }
