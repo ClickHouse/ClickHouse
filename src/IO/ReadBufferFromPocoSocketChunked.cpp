@@ -8,6 +8,7 @@
 
 namespace DB::ErrorCodes
 {
+    extern const int LOGICAL_ERROR;
     extern const int NETWORK_ERROR;
 }
 
@@ -160,7 +161,8 @@ bool ReadBufferFromPocoSocketChunked::appendChunkedWithoutWaiting(size_t max_byt
             if (need_header)
             {
                 if (value == 0)
-                    throw Exception(ErrorCodes::LOGICAL_ERROR, "Native protocol: empty chunk received");
+                    throw NetException(ErrorCodes::NETWORK_ERROR, "Native protocol: empty chunk received (peer: {}, local: {})",
+                        peerAddress().toString(), ourAddress().toString());
                 payload_left = value;
                 need_header = false;
                 chunked = 2;
