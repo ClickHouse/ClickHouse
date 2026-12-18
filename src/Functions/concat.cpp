@@ -213,7 +213,6 @@ private:
 };
 
 
-/// Wraps a value into a one-element array or a one-element tuple, row by row.
 ColumnWithTypeAndName wrapAsElement(const ColumnWithTypeAndName & arg, bool into_array, size_t input_rows_count)
 {
     DataTypePtr type = into_array ? DataTypePtr(make_intrusive<DataTypeArray>(arg.type)) : make_intrusive<DataTypeTuple>(DataTypes{arg.type});
@@ -236,8 +235,7 @@ ColumnWithTypeAndName wrapAsElement(const ColumnWithTypeAndName & arg, bool into
     return {wrap(arg.column), type, arg.name};
 }
 
-/// `concat` whose first argument is an array (a tuple): the arguments that are not arrays (tuples) are wrapped into
-/// one-element arrays (tuples), and the result is the one of `arrayConcat` (`tupleConcat`) of all of them.
+/// `concat` with a leading array (tuple): `arrayConcat` (`tupleConcat`) of the arguments, each non-array (non-tuple) one as one element.
 class ConcatWithElements final : public IFunction
 {
 public:
