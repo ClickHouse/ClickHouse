@@ -1,5 +1,6 @@
 #pragma clang diagnostic ignored "-Wreserved-identifier"
 
+#include <base/clickhouseGetEnv.h>
 #include <base/time.h>
 #include <base/pathToString.h>
 #include <base/defines.h>
@@ -90,7 +91,7 @@ using namespace DB;
 [[maybe_unused]] static bool getenvBool(const char * name)
 {
     bool res = false;
-    const char * env_var = getenv(name); // NOLINT(concurrency-mt-unsafe)
+    const char * env_var = clickhouseGetEnv(name);
     if (env_var && 0 == strcmp(env_var, "1"))
         res = true;
     return res;
@@ -806,7 +807,7 @@ void BaseDaemon::setupWatchdog()
         if (config().getString("logger.stream_compress", "false") == "true")
         {
             Poco::AutoPtr<OwnPatternFormatter> pf = getFormatForChannel(config(), "console");
-            Poco::AutoPtr<OwnFormattingChannel> log = new OwnFormattingChannel(pf, new Poco::ConsoleChannel(std::cerr));
+            Poco::AutoPtr<OwnFormattingChannel> log = new OwnFormattingChannel(pf, new Poco::ConsoleChannel);
             logger().setChannel(log);
         }
 
@@ -939,7 +940,7 @@ void systemdNotify(const std::string_view & command)
     if (notifyFilesystemIsolationSupervisor(command))
         return;
 
-    const char * path = getenv("NOTIFY_SOCKET");  // NOLINT(concurrency-mt-unsafe)
+    const char * path = clickhouseGetEnv("NOTIFY_SOCKET");
 
     if (path == nullptr)
         return; /// not using systemd

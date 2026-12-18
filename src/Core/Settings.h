@@ -57,6 +57,8 @@ class WriteBuffer;
     M(CLASS_NAME, BoolForce) \
     M(CLASS_NAME, CapnProtoEnumComparingMode) \
     M(CLASS_NAME, Char) \
+    M(CLASS_NAME, ChartOutput) \
+    M(CLASS_NAME, ChartType) \
     M(CLASS_NAME, DateTimeInputFormat) \
     M(CLASS_NAME, DateTimeOutputFormat) \
     M(CLASS_NAME, DateTimeOverflowBehavior) \
@@ -134,6 +136,7 @@ class WriteBuffer;
     M(CLASS_NAME, JoinOrderAlgorithm) \
     M(CLASS_NAME, JoinOrderConflictDetector) \
     M(CLASS_NAME, HashJoinLayout) \
+    M(CLASS_NAME, HashJoinAmacMode) \
     M(CLASS_NAME, DeduplicateInsertSelectMode) \
     M(CLASS_NAME, DeduplicateInsertMode) \
     M(CLASS_NAME, FileLikeEngineDefaultPartitionStrategy) \
@@ -227,6 +230,8 @@ struct Settings
     static Field stringToValueUtil(std::string_view name, const String & str);
     static bool hasBuiltin(std::string_view name);
     static std::optional<SettingsTierType> tryGetTierOfBuiltin(std::string_view name);
+    /// Names of the settings marked as `FEATURE_GATE`: the ones that only permit using a feature.
+    static const std::vector<std::string_view> & getFeatureGateNames();
     static std::string_view resolveName(std::string_view name);
     /// `exempt_names` lists the top-level keys that must not be reported even though they are also
     /// user-level setting names, because in that config they mean something else (see the call in the

@@ -16,9 +16,6 @@
 [submodule "contrib/googletest"]
 	path = contrib/googletest
 	url = https://github.com/google/googletest
-[submodule "contrib/capnproto"]
-	path = contrib/capnproto
-	url = https://github.com/ClickHouse/capnproto
 [submodule "contrib/re2"]
 	path = contrib/re2
 	url = https://github.com/ClickHouse/re2
@@ -92,9 +89,6 @@
 [submodule "contrib/croaring"]
 	path = contrib/croaring
 	url = https://github.com/RoaringBitmap/CRoaring
-[submodule "contrib/miniselect"]
-	path = contrib/miniselect
-	url = https://github.com/danlark1/miniselect
 [submodule "contrib/rocksdb"]
 	path = contrib/rocksdb
 	url = https://github.com/ClickHouse/rocksdb
@@ -146,9 +140,6 @@
 [submodule "contrib/azure"]
 	path = contrib/azure
 	url = https://github.com/ClickHouse/azure-sdk-for-cpp
-[submodule "contrib/wyhash"]
-	path = contrib/wyhash
-	url = https://github.com/wangyi-fudan/wyhash
 [submodule "contrib/vectorscan"]
 	path = contrib/vectorscan
 	url = https://github.com/ClickHouse/vectorscan
@@ -176,9 +167,6 @@
 [submodule "contrib/libdivide"]
 	path = contrib/libdivide
 	url = https://github.com/ridiculousfish/libdivide
-[submodule "contrib/ulid-c"]
-	path = contrib/ulid-c
-	url = https://github.com/ClickHouse/ulid-c.git
 [submodule "contrib/aws"]
 	path = contrib/aws
 	url = https://github.com/ClickHouse/aws-sdk-cpp
@@ -246,9 +234,6 @@
 [submodule "contrib/pocketfft"]
 	path = contrib/pocketfft
 	url = https://github.com/mreineck/pocketfft.git
-[submodule "contrib/sqids-cpp"]
-	path = contrib/sqids-cpp
-	url = https://github.com/sqids/sqids-cpp.git
 [submodule "contrib/idna"]
 	path = contrib/idna
 	url = https://github.com/ClickHouse/idna
@@ -324,15 +309,6 @@
 [submodule "contrib/silk"]
 	path = contrib/silk
 	url = https://github.com/ClickHouse/silk.git
-[submodule "contrib/simdutf"]
-	path = contrib/simdutf
-	url = https://github.com/ClickHouse/simdutf
-[submodule "contrib/wagyu"]
-	path = contrib/wagyu
-	url = https://github.com/ClickHouse/wagyu
-[submodule "contrib/mapbox-geometry"]
-	path = contrib/mapbox-geometry
-	url = https://github.com/ClickHouse/geometry.hpp
 [submodule "contrib/pcodec"]
 	path = contrib/pcodec
 	url = https://github.com/ClickHouse/pcodec.git
