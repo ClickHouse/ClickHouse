@@ -674,6 +674,14 @@ Number of servers with committed temporary data
 
 Number of currently used connections to Distributed Cache
 
+### DistrCacheUsedConnectionsForBackgroundOperations {#distrcacheusedconnectionsforbackgroundoperations}
+
+Number of currently used connections to Distributed Cache that are held by merges, mutations and other work outside of a query
+
+### DistrCacheUsedConnectionsForQueries {#distrcacheusedconnectionsforqueries}
+
+Number of currently used connections to Distributed Cache that are held by queries
+
 ### DistrCacheWriteBuffers {#distrcachewritebuffers}
 
 Number of distributed cache write buffers
@@ -1234,6 +1242,18 @@ Number of active threads in the threadpool for keeper server reads.
 
 Number of queued or active jobs in the threadpool for keeper server reads. Meaningless metric, the actual read tasks on this thread pool are scheduled through a different mechanism.
 
+### KeeperSnapshotLoadThreads {#keepersnapshotloadthreads}
+
+Number of threads in the threadpool for loading a Keeper snapshot.
+
+### KeeperSnapshotLoadThreadsActive {#keepersnapshotloadthreadsactive}
+
+Number of threads in the threadpool for loading a Keeper snapshot running a task.
+
+### KeeperSnapshotLoadThreadsScheduled {#keepersnapshotloadthreadsscheduled}
+
+Number of queued or active jobs in the threadpool for loading a Keeper snapshot.
+
 ### KeeperTTLNodes {#keeperttlnodes}
 
 Number of nodes with a TTL set currently stored in Keeper.
@@ -1365,6 +1385,18 @@ Number of threads for ALTER TABLE FETCH PARTITION fetching part
 ### MergeTreeFetchPartitionThreadsScheduled {#mergetreefetchpartitionthreadsscheduled}
 
 Number of queued or active part fetches in ALTER TABLE FETCH PARTITION
+
+### MergeTreeIndexAnalysisThreads {#mergetreeindexanalysisthreads}
+
+Number of threads in the thread pool used for the index analysis of MergeTree parts on stateless workers.
+
+### MergeTreeIndexAnalysisThreadsActive {#mergetreeindexanalysisthreadsactive}
+
+Number of threads in the thread pool used for the index analysis of MergeTree parts on stateless workers running a task.
+
+### MergeTreeIndexAnalysisThreadsScheduled {#mergetreeindexanalysisthreadsscheduled}
+
+Number of queued or active jobs in the thread pool used for the index analysis of MergeTree parts on stateless workers.
 
 ### MergeTreeOutdatedPartsLoaderThreads {#mergetreeoutdatedpartsloaderthreads}
 
@@ -2336,15 +2368,15 @@ Number of connections to TCP server (clients with native interface), also includ
 
 ### TCPServerThreads {#tcpserverthreads}
 
-Number of threads in the thread pool that serves the connections of the TCP-based listeners: native, HTTP, MySQL, PostgreSQL, interserver, Keeper and the other servers built on `TCPServer`.
+Number of threads in the thread pool that serves the connections of the TCP-based listeners: native, HTTP, MySQL, PostgreSQL, interserver, Keeper and the other servers built on `TCPServer`, and the calls of the gRPC server.
 
 ### TCPServerThreadsActive {#tcpserverthreadsactive}
 
-Number of threads in the thread pool of the TCP-based listeners serving a connection.
+Number of threads in the thread pool of the TCP-based listeners serving a connection or a gRPC call.
 
 ### TCPServerThreadsScheduled {#tcpserverthreadsscheduled}
 
-Number of queued or active jobs in the thread pool of the TCP-based listeners. A job serves one connection, or ends at once if its listener stopped before it started.
+Number of queued or active jobs in the thread pool of the TCP-based listeners. A job serves one connection or one gRPC call, or ends at once if its listener stopped before it started.
 
 ### TemporaryFilesForAggregation {#temporaryfilesforaggregation}
 
@@ -2458,13 +2490,21 @@ Number of entries in the deduplication caches of the tags tables of TimeSeries t
 
 Number of temporary files created
 
+### TransactionLatestSnapshot {#transactionlatestsnapshot}
+
+Latest CSN loaded from the transaction log; the `start_csn` of a new transaction's TID
+
 ### TransactionLogEntries {#transactionlogentries}
 
-Number of entries in the transaction log (`/log`) at its last listing
+Number of commit entries of the transaction log (`/log`) loaded by this replica
 
 ### TransactionsRunning {#transactionsrunning}
 
 Number of running transactions started on this replica
+
+### TransactionWatermark {#transactionwatermark}
+
+Global watermark; the snapshot a new transaction reads
 
 ### TransactionWatermarkLag {#transactionwatermarklag}
 

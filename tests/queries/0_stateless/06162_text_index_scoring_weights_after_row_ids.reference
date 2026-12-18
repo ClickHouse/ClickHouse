@@ -1,0 +1,27 @@
+-- filters without scores, the row ids only
+expected	1667	4165833
+bitpacking lazy	1667	4165833
+bitpacking materialize	1667	4165833
+pfor lazy	1667	4165833
+pfor materialize	1667	4165833
+expected	1767	4414044
+bitpacking lazy	1767	4414044
+bitpacking materialize	1767	4414044
+pfor lazy	1767	4414044
+pfor materialize	1767	4414044
+-- the weights of the posting lists match the rows
+0
+0
+0
+0
+a	5000	15000
+b	1667	9995
+c	52	52
+u7	100	100
+-- after a merge
+bitpacking lazy	1667	4165833
+pfor materialize	1667	4165833
+0
+0
+0
+0

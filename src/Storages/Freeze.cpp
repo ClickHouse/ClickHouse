@@ -131,7 +131,7 @@ BlockIO Unfreezer::systemUnfreeze(const String & backup_name)
     auto component_guard = Coordination::setCurrentComponent("Unfreezer::systemUnfreeze");
     LOG_DEBUG(log, "Unfreezing backup {}", escapeForFileName(backup_name));
 
-    const auto & config = local_context->getConfigRef();
+    const auto & config = local_context->getConfigRefSlow();
     static constexpr auto config_key = "enable_system_unfreeze";
     if (!config.getBool(config_key, false))
     {
