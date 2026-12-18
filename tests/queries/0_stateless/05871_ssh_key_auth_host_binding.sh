@@ -5,7 +5,7 @@
 
 # `ssh_key` authentication over the native protocol signs the name of the host the client connects to,
 # and the server accepts the login only if that name is in `ssh_key_auth.accepted_hosts`
-# (`tests/config/config.d/ssh_key_auth.xml`: `localhost`, `127.0.0.1`, `::1`, and `ssh-key-auth-test-[0-9]+\.example\.com`).
+# (`tests/config/config.d/ssh_key_auth.xml`: `localhost`, `127.0.0.1`, `::1`, and `SSH-KEY-AUTH-TEST-[0-9]+\.example\.com`).
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -70,11 +70,6 @@ echo '--- relay at a name the server does not accept'
 run_through_relay raw "${CLICKHOUSE_PORT_TCP}" raw 127.0.0.2
 
 # The protocol-level cases use a minimal native-protocol peer over the plaintext port.
-# The version inside the signed message is the protocol revision the client announces in `Hello`.
-# A client of `REVISION_WITH_HOST` or newer must sign the message with the host name, an older one signs the legacy message.
-REVISION_WITH_HOST=54500
-REVISION_BEFORE_HOST=54499
-
 function run_peer()
 {
     python3 "${CUR_DIR}/helpers/ssh_key_auth_peer.py" client "${CLICKHOUSE_HOST}" "${CLICKHOUSE_PORT_TCP}" \
@@ -82,41 +77,63 @@ function run_peer()
 }
 
 echo '--- a listed name'
-run_peer "${REVISION_WITH_HOST}" host "${REVISION_WITH_HOST}" localhost
+run_peer host host localhost
 
-echo '--- a name matching the regular expression, in upper case and with a trailing dot'
-run_peer "${REVISION_WITH_HOST}" host "${REVISION_WITH_HOST}" SSH-KEY-AUTH-TEST-7.EXAMPLE.COM.
+echo '--- a name matching the regular expression, in another case and with a trailing dot'
+run_peer host host ssh-key-auth-test-7.EXAMPLE.COM.
 
 echo '--- a name that the regular expression matches only in part'
-run_peer "${REVISION_WITH_HOST}" host "${REVISION_WITH_HOST}" ssh-key-auth-test-7.example.com.evil.com
+run_peer host host ssh-key-auth-test-7.example.com.evil.com
 
 echo '--- a name the server does not accept'
-run_peer "${REVISION_WITH_HOST}" host "${REVISION_WITH_HOST}" evil.example.com
+run_peer host host evil.example.com
 
 echo '--- a listed name sent next to a signature over another name, as after a relay has replaced the name'
-run_peer "${REVISION_WITH_HOST}" host "${REVISION_WITH_HOST}" evil.example.com localhost
+run_peer host host evil.example.com localhost
 
-echo '--- a client of an older revision signing the legacy message'
-run_peer "${REVISION_BEFORE_HOST}" legacy "${REVISION_BEFORE_HOST}"
+echo '--- no valid signature, at a listed name and at a name the server does not accept: the same reply'
+run_peer garbage host localhost
+run_peer garbage host evil.example.com
 
-echo '--- a client of the new revision signing the legacy message, as after a relay has replaced the challenge packet'
-run_peer "${REVISION_WITH_HOST}" legacy "${REVISION_WITH_HOST}"
+echo '--- a client that signs the legacy message'
+run_peer legacy legacy
 
-echo '--- a lowered revision in Hello, while the client has signed its real revision, as after a relay has rewritten Hello'
-run_peer "${REVISION_BEFORE_HOST}" legacy "${REVISION_WITH_HOST}"
+echo '--- the message with the host name in the legacy response, as after a relay has replaced the response packet'
+run_peer host legacy localhost
+
+echo '--- the legacy message in the response with a host name'
+run_peer legacy host localhost
+
+echo '--- the legacy message over the challenge without the suffix, as after a relay has removed it'
+run_peer legacy-without-suffix legacy
+
+# The client binary against a peer that plays the server.
+function run_server_peer()
+{
+    local port_file="${TMP_DIR}/server_$1.port"
+    python3 "${CUR_DIR}/helpers/ssh_key_auth_peer.py" server "${port_file}" "$1" &
+    local server_pid=$!
+    for _ in $(seq 1 100)
+    do
+        [ -s "${port_file}" ] && break
+        sleep 0.1
+    done
+    ${CLICKHOUSE_CLIENT_BINARY} --host 127.0.0.1 --port "$(cat "${port_file}")" \
+        --user "${USER_NAME}" --ssh-key-file "${TMP_DIR}/id_ed25519" --query "SELECT 1" > /dev/null 2>&1
+    wait "${server_pid}"
+}
 
 echo '--- the client against an old server: the signature is over the exact legacy message'
-PORT_FILE="${TMP_DIR}/old_server.port"
-python3 "${CUR_DIR}/helpers/ssh_key_auth_peer.py" old-server "${PORT_FILE}" &
-OLD_SERVER_PID=$!
-for _ in $(seq 1 100)
-do
-    [ -s "${PORT_FILE}" ] && break
-    sleep 0.1
-done
-${CLICKHOUSE_CLIENT_BINARY} --host 127.0.0.1 --port "$(cat "${PORT_FILE}")" \
-    --user "${USER_NAME}" --ssh-key-file "${TMP_DIR}/id_ed25519" --query "SELECT 1" > /dev/null 2>&1
-wait "${OLD_SERVER_PID}"
+run_server_peer random
+
+echo '--- the client given bytes in front of a challenge with the suffix, as a relay that moves bytes of Hello into it'
+run_server_peer shifted
+
+echo '--- a valid signature at a name the server does not accept counts as a failed login'
+${CLICKHOUSE_CLIENT} --query "CREATE QUOTA ${USER_NAME}_quota FOR INTERVAL 1 year MAX failed_sequential_authentications = 1 TO ${USER_NAME}"
+run_peer host host evil.example.com
+run_peer host host localhost
+${CLICKHOUSE_CLIENT} --query "DROP QUOTA ${USER_NAME}_quota"
 
 ${CLICKHOUSE_CLIENT} --query "DROP USER ${USER_NAME}"
 rm -rf "${TMP_DIR}"

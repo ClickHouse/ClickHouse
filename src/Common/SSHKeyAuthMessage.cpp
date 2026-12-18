@@ -18,6 +18,7 @@ namespace ErrorCodes
 {
     extern const int CANNOT_COMPILE_REGEXP;
     extern const int UNKNOWN_ADDRESS_PATTERN_TYPE;
+    extern const int UNKNOWN_ELEMENT_IN_CONFIG;
 }
 
 namespace
@@ -27,6 +28,7 @@ namespace
 /// cannot be mistaken for a signature over any other kind of message made with the same key.
 constexpr std::string_view SSH_KEY_AUTH_MESSAGE_TAG = "ClickHouse native ssh_key auth v1";
 
+constexpr std::string_view SSH_KEY_AUTH_CONFIG = "ssh_key_auth";
 constexpr std::string_view ACCEPTED_HOSTS_CONFIG = "ssh_key_auth.accepted_hosts";
 constexpr std::string_view ALLOW_LEGACY_CLIENTS_CONFIG = "ssh_key_auth.allow_legacy_clients";
 
@@ -60,19 +62,29 @@ SSHKeyAuthServerConfig::SSHKeyAuthServerConfig(const Poco::Util::AbstractConfigu
     : allow_legacy_clients(config.getBool(String(ALLOW_LEGACY_CLIENTS_CONFIG), true))
 {
     Poco::Util::AbstractConfiguration::Keys keys;
+    config.keys(String(SSH_KEY_AUTH_CONFIG), keys);
+    for (const String & key : keys)
+    {
+        if (key != "allow_legacy_clients" && key != "accepted_hosts")
+            throw Exception(ErrorCodes::UNKNOWN_ELEMENT_IN_CONFIG,
+                "Unknown entry `{}` in `{}`, expected `allow_legacy_clients` or `accepted_hosts`", key, SSH_KEY_AUTH_CONFIG);
+    }
+
     config.keys(String(ACCEPTED_HOSTS_CONFIG), keys);
     for (const String & key : keys)
     {
         String value = config.getString(fmt::format("{}.{}", ACCEPTED_HOSTS_CONFIG, key));
-        if (key.starts_with("host_regexp"))
+        if (key == "host_regexp" || key.starts_with("host_regexp["))
         {
-            auto regexp = std::make_unique<re2::RE2>(value, re2::RE2::Quiet);
+            re2::RE2::Options options(re2::RE2::Quiet);
+            options.set_case_sensitive(false);
+            auto regexp = std::make_unique<re2::RE2>(value, options);
             if (!regexp->ok())
                 throw Exception(ErrorCodes::CANNOT_COMPILE_REGEXP,
                     "Cannot compile the regular expression '{}' in `{}`: {}", value, ACCEPTED_HOSTS_CONFIG, regexp->error());
             name_regexps.push_back(std::move(regexp));
         }
-        else if (key.starts_with("host"))
+        else if (key == "host" || key.starts_with("host["))
         {
             names.push_back(SSHKeyAuthMessage::normalizeHost(value));
         }

@@ -97,8 +97,7 @@ namespace Protocol
             MergeTreeReadTaskRequest = 16,  /// Request from a MergeTree replica to a coordinator
             TimezoneUpdate = 17,            /// Receive server's (session-wide) default timezone
             SSHChallenge = 18,              /// Return challenge for SSH signature signing
-            SSHChallengeWithHost = 19,      /// Return challenge for SSH signature signing; the signed message includes the host name the client connects to
-            MAX = SSHChallengeWithHost,
+            MAX = SSHChallenge,
 
         };
 
@@ -139,7 +138,9 @@ namespace Protocol
                                             /// Initiator's reply to a follower's announcement,
                                             /// carrying the authoritative parts list for the stream.
 
-            MAX = MergeTreeAllRangesAnnouncementResponse,
+            SSHChallengeResponseWithHost = 15, /// Reply to a challenge with `SSHKeyAuthMessage::CHALLENGE_SUFFIX`, and the signed host name
+
+            MAX = SSHChallengeResponseWithHost,
         };
 
         /// See the note on Server::toString: returns the numeric value for out-of-range packets.

@@ -50,6 +50,7 @@
 #include <Common/ISlotControl.h>
 #include <Common/Macros.h>
 #include <Common/ShellCommand.h>
+#include <Common/SSHKeyAuthMessage.h>
 #include <Common/ZooKeeper/ZooKeeper.h>
 #include <Common/ZooKeeper/ZooKeeperNodeCache.h>
 #include <Common/formatReadable.h>
@@ -2842,6 +2843,8 @@ try
                     reload_server_settings[ServerSetting::streaming_exchange_sndbuf],
                     reload_server_settings[ServerSetting::streaming_exchange_rcvbuf]);
             }
+
+            const SSHKeyAuthServerConfig validated_ssh_key_auth_config(*reload_config);
 
             config().replace("default", loaded_config, PRIO_DEFAULT, true);
 

@@ -2465,39 +2465,33 @@ void TCPHandler::receiveHello()
             return encodeSHA256(&rand, sizeof(rand));
         };
 
-        /// A client with `DBMS_MIN_REVISION_WITH_SSH_KEY_AUTH_HOST` must sign the message with the host name,
-        /// a legacy message from such a client is never accepted. This also prevents downgrades:
-        /// the protocol version is part of the signed message, so if a peer in the middle lowers the version
-        /// in the forwarded `Hello` to get the legacy message accepted, the message we verify no longer
-        /// matches the one the client has signed. If it sends `SSHChallenge` to the client instead,
-        /// the client signs the legacy message, which we do not accept.
-        const bool with_host = client_tcp_protocol_version >= DBMS_MIN_REVISION_WITH_SSH_KEY_AUTH_HOST;
-
-        /// The configuration is read on every login, so a change takes effect after `SYSTEM RELOAD CONFIG`.
-        const SSHKeyAuthServerConfig ssh_key_auth_config(server.config());
-
-        /// The answer depends only on the revision, not on the user, so it does not reveal whether the user exists.
-        if (!with_host && !ssh_key_auth_config.allowsLegacyClients())
-        {
-            Exception e(ErrorCodes::AUTHENTICATION_FAILED,
-                "Cannot authenticate user {} with SSH key: the client uses protocol revision {}, which does not bind "
-                "the signature to the server host name, and this server does not accept such clients "
-                "(`ssh_key_auth.allow_legacy_clients`). Upgrade the client",
-                backQuote(user), client_tcp_protocol_version);
-            session->onAuthenticationFailure(user, getClientAddress(client_info), e);
-            throw e; /// NOLINT
-        }
-
-        String challenge = create_challenge();
-        writeVarUInt(with_host ? Protocol::Server::SSHChallengeWithHost : Protocol::Server::SSHChallenge, *out);
+        /// A client that knows the suffix signs the message with the host name and answers with `SSHChallengeResponseWithHost`.
+        /// The legacy message ends with the challenge, so a legacy answer comes from a client that does not know it.
+        String challenge = create_challenge() + String(SSHKeyAuthMessage::CHALLENGE_SUFFIX);
+        writeVarUInt(Protocol::Server::SSHChallenge, *out);
         writeStringBinary(challenge, *out);
         out->sync();
 
         String signature;
         readVarUInt(packet_type, *in);
-        if (packet_type != Protocol::Client::SSHChallengeResponse)
+        const bool with_host = packet_type == Protocol::Client::SSHChallengeResponseWithHost;
+        if (!with_host && packet_type != Protocol::Client::SSHChallengeResponse)
             throw Exception(ErrorCodes::UNEXPECTED_PACKET_FROM_CLIENT, "Server expected to receive a packet with a response for a challenge");
         readStringBinary(signature, *in, MAX_HELLO_STRING_SIZE);
+
+        /// The configuration is read on every login, so a change takes effect after `SYSTEM RELOAD CONFIG`.
+        const SSHKeyAuthServerConfig ssh_key_auth_config(server.config());
+
+        /// The answer depends neither on the user nor on the signature, so it does not reveal whether the user exists.
+        if (!with_host && !ssh_key_auth_config.allowsLegacyClients())
+        {
+            Exception e(ErrorCodes::AUTHENTICATION_FAILED,
+                "Cannot authenticate user {} with SSH key: the client has signed a message without the server host name, "
+                "and this server does not accept such clients (`ssh_key_auth.allow_legacy_clients`). Upgrade the client",
+                backQuote(user));
+            session->onAuthenticationFailure(user, getClientAddress(client_info), e);
+            throw e; /// NOLINT
+        }
 
         auto prepare_string_for_ssh_validation = [&](const String & username, const String & challenge_)
         {
@@ -2509,23 +2503,13 @@ void TCPHandler::receiveHello()
             return output;
         };
 
+        /// The name of the host the client has connected to, as it has signed it. A peer that relays the signature
+        /// cannot replace the name without invalidating the signature, so it is enough to check that we accept it.
+        String host;
         String to_verify;
         if (with_host)
         {
-            /// The name of the host the client has connected to, as it has signed it. A peer that relays the signature
-            /// cannot replace the name without invalidating the signature, so it is enough to check that we accept it.
-            String host;
             readStringBinary(host, *in, MAX_HELLO_STRING_SIZE);
-            if (!ssh_key_auth_config.acceptsHost(host))
-            {
-                Exception e(ErrorCodes::AUTHENTICATION_FAILED,
-                    "Cannot authenticate user {} with SSH key: the client has connected to host '{}', "
-                    "which is not one of the names this server accepts (`ssh_key_auth.accepted_hosts`)",
-                    backQuote(user), host);
-                session->onAuthenticationFailure(user, getClientAddress(client_info), e);
-                throw e; /// NOLINT
-            }
-
             to_verify = SSHKeyAuthMessage{
                 .protocol_version = client_tcp_protocol_version,
                 .default_database = default_database,
@@ -2537,6 +2521,15 @@ void TCPHandler::receiveHello()
         else
         {
             to_verify = prepare_string_for_ssh_validation(user, challenge);
+        }
+
+        /// A name we do not accept fails as a wrong signature does, at the same cost: the signature is checked against a message
+        /// no client signs (a zero byte appended), so it counts against the quota and a client without the key learns nothing.
+        if (with_host && !ssh_key_auth_config.acceptsHost(host))
+        {
+            LOG_INFO(log, "Cannot authenticate user {} with SSH key: the client has connected to host {}, "
+                "which is not one of the names this server accepts (`ssh_key_auth.accepted_hosts`)", backQuote(user), quoteString(host));
+            to_verify.push_back('\0');
         }
 
         auto cred = SshCredentials(user, signature, to_verify);
