@@ -151,8 +151,7 @@ bool optimizeVectorSearchWithQuantizedCodes(
 
     /// Leave the vector-similarity-index path alone: if the first pass claimed this read for the index, do not engage
     /// the codes optimization. (PREWHERE is fine - it prefilters inside the reader.)
-    /// A parallel-replicas read is rewritten too: each replica shortlists its own rows below its own LIMIT, and the
-    /// initiator merges their results.
+    /// A parallel-replicas read is rewritten too: each replica shortlists below its own LIMIT before the initiator merges.
     if (read_step->getVectorSearchParameters().has_value())
         return false;
 
