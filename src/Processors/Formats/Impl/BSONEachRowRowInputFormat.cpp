@@ -713,6 +713,16 @@ bool BSONEachRowRowInputFormat::readField(IColumn & column, const DataTypePtr & 
             readAndInsertBigInteger<ColumnUInt256>(*in, column, data_type, bson_type);
             return true;
         }
+        case TypeIndex::Int512:
+        {
+            readAndInsertBigInteger<ColumnInt512>(*in, column, data_type, bson_type);
+            return true;
+        }
+        case TypeIndex::UInt512:
+        {
+            readAndInsertBigInteger<ColumnUInt512>(*in, column, data_type, bson_type);
+            return true;
+        }
         case TypeIndex::Float32:
         {
             readAndInsertDouble<Float32>(*in, column, data_type, bson_type);
@@ -741,6 +751,11 @@ bool BSONEachRowRowInputFormat::readField(IColumn & column, const DataTypePtr & 
         case TypeIndex::Decimal256:
         {
             readAndInsertBigInteger<ColumnDecimal<Decimal256>>(*in, column, data_type, bson_type);
+            return true;
+        }
+        case TypeIndex::Decimal512:
+        {
+            readAndInsertBigInteger<ColumnDecimal<Decimal512>>(*in, column, data_type, bson_type);
             return true;
         }
         case TypeIndex::DateTime64:
@@ -1022,7 +1037,7 @@ DataTypePtr BSONEachRowSchemaReader::getDataTypeFromBSONField(BSONType type, boo
         case BSONType::DOUBLE:
         {
             in.ignore(sizeof(Float64));
-            return std::make_shared<DataTypeFloat64>();
+            return make_intrusive<DataTypeFloat64>();
         }
         case BSONType::BOOL:
         {
@@ -1032,17 +1047,17 @@ DataTypePtr BSONEachRowSchemaReader::getDataTypeFromBSONField(BSONType type, boo
         case BSONType::INT64:
         {
             in.ignore(sizeof(Int64));
-            return std::make_shared<DataTypeInt64>();
+            return make_intrusive<DataTypeInt64>();
         }
         case BSONType::DATETIME:
         {
             in.ignore(sizeof(Int64));
-            return std::make_shared<DataTypeDateTime64>(6, "UTC");
+            return make_intrusive<DataTypeDateTime64>(6, "UTC");
         }
         case BSONType::INT32:
         {
             in.ignore(sizeof(Int32));
-            return std::make_shared<DataTypeInt32>();
+            return make_intrusive<DataTypeInt32>();
         }
         case BSONType::SYMBOL: [[fallthrough]];
         case BSONType::JAVA_SCRIPT_CODE: [[fallthrough]];
@@ -1051,12 +1066,12 @@ DataTypePtr BSONEachRowSchemaReader::getDataTypeFromBSONField(BSONType type, boo
             BSONSizeT size = 0;
             readBinaryLittleEndian(size, in);
             in.ignore(size);
-            return std::make_shared<DataTypeString>();
+            return make_intrusive<DataTypeString>();
         }
         case BSONType::OBJECT_ID:
         {
             in.ignore(BSON_OBJECT_ID_SIZE);
-            return makeNullable(std::make_shared<DataTypeFixedString>(BSON_OBJECT_ID_SIZE));
+            return makeNullable(make_intrusive<DataTypeFixedString>(BSON_OBJECT_ID_SIZE));
         }
         case BSONType::DOCUMENT:
         {
@@ -1075,9 +1090,9 @@ DataTypePtr BSONEachRowSchemaReader::getDataTypeFromBSONField(BSONType type, boo
             }
 
             if (types_are_equal)
-                return std::make_shared<DataTypeMap>(std::make_shared<DataTypeString>(), nested_types[0]);
+                return make_intrusive<DataTypeMap>(make_intrusive<DataTypeString>(), nested_types[0]);
 
-            return std::make_shared<DataTypeTuple>(std::move(nested_types), nested_names_and_types.getNames());
+            return make_intrusive<DataTypeTuple>(std::move(nested_types), nested_names_and_types.getNames());
 
         }
         case BSONType::ARRAY:
@@ -1096,9 +1111,9 @@ DataTypePtr BSONEachRowSchemaReader::getDataTypeFromBSONField(BSONType type, boo
             }
 
             if (types_are_equal)
-                return std::make_shared<DataTypeArray>(nested_types[0]);
+                return make_intrusive<DataTypeArray>(nested_types[0]);
 
-            return std::make_shared<DataTypeTuple>(std::move(nested_types));
+            return make_intrusive<DataTypeTuple>(std::move(nested_types));
         }
         case BSONType::BINARY:
         {
@@ -1110,10 +1125,10 @@ DataTypePtr BSONEachRowSchemaReader::getDataTypeFromBSONField(BSONType type, boo
             {
                 case BSONBinarySubtype::BINARY_OLD: [[fallthrough]];
                 case BSONBinarySubtype::BINARY:
-                    return std::make_shared<DataTypeString>();
+                    return make_intrusive<DataTypeString>();
                 case BSONBinarySubtype::UUID_OLD: [[fallthrough]];
                 case BSONBinarySubtype::UUID:
-                    return std::make_shared<DataTypeUUID>();
+                    return make_intrusive<DataTypeUUID>();
                 default:
                     throw Exception(ErrorCodes::UNKNOWN_TYPE, "BSON binary subtype {} is not supported", getBSONBinarySubtypeName(subtype));
             }
@@ -1271,8 +1286,10 @@ For output it uses the following correspondence between ClickHouse types and BSO
 | [Decimal64](/reference/data-types/decimal)                                                             | `\x12` int64                                                                                                  |
 | [Decimal128](/reference/data-types/decimal)                                                            | `\x05` binary, `\x00` binary subtype, size = 16                                                               |
 | [Decimal256](/reference/data-types/decimal)                                                            | `\x05` binary, `\x00` binary subtype, size = 32                                                               |
+| [Decimal512](/reference/data-types/decimal)                                                            | `\x05` binary, `\x00` binary subtype, size = 64                                                               |
 | [Int128/UInt128](/reference/data-types/int-uint)                                                       | `\x05` binary, `\x00` binary subtype, size = 16                                                               |
 | [Int256/UInt256](/reference/data-types/int-uint)                                                       | `\x05` binary, `\x00` binary subtype, size = 32                                                               |
+| [Int512/UInt512](/reference/data-types/int-uint)                                                       | `\x05` binary, `\x00` binary subtype, size = 64                                                               |
 | [String](/reference/data-types/string)/[FixedString](/reference/data-types/fixedstring) | `\x05` binary, `\x00` binary subtype or \x02 string if setting output_format_bson_string_as_string is enabled |
 | [UUID](/reference/data-types/uuid)                                                                     | `\x05` binary, `\x04` uuid subtype, size = 16                                                                 |
 | [Array](/reference/data-types/array)                                                                   | `\x04` array                                                                                                  |
@@ -1306,7 +1323,7 @@ For input it uses the following correspondence between BSON types and ClickHouse
 Other BSON types are not supported. Additionally, it performs conversion between different integer types. 
 For example, it is possible to insert a BSON `int32` value into ClickHouse as [`UInt8`](/reference/data-types/int-uint).
 
-Big integers and decimals such as `Int128`/`UInt128`/`Int256`/`UInt256`/`Decimal128`/`Decimal256` can be parsed from a BSON Binary value with the `\x00` binary subtype. 
+Big integers and decimals such as `Int128`/`UInt128`/`Int256`/`UInt256`/`Int512`/`UInt512`/`Decimal128`/`Decimal256`/`Decimal512` can be parsed from a BSON Binary value with the `\x00` binary subtype. 
 In this case, the format will validate that the size of the binary data equals the size of the expected value.
 
 <Note>

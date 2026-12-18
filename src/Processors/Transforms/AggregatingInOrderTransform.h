@@ -66,6 +66,9 @@ private:
     /// Whether the key at `row` of `key_columns` differs from the current key in the first
     /// `limit_prefix_columns` columns, i.e. whether a boundary of the `ORDER BY` prefix is reached.
     bool isLimitPrefixBoundary(const Columns & key_columns, size_t row) const;
+    /// Whether the key at `row` of `key_columns` equals the current key in the first `num_columns` columns
+    /// of `group_by_description`.
+    [[nodiscard]] bool equalsCurrentKey(const Columns & key_columns, size_t row, size_t num_columns) const;
 
     size_t max_block_size;
     size_t max_block_bytes;

@@ -27,6 +27,7 @@
 #include <Storages/SelectQueryInfo.h>
 #include <Storages/StorageFactory.h>
 #include <Storages/StorageMaterializedView.h>
+#include <Storages/StreamingSQLSecurity.h>
 #include <Common/FailPoint.h>
 #include <Common/Macros.h>
 #include <Common/RemoteHostFilter.h>
@@ -381,7 +382,7 @@ StoragePulsar::StoragePulsar(
             /// A failure to subscribe must fail CREATE TABLE, but must not prevent the server
             /// from loading an already existing table when the broker is temporarily unreachable.
             /// The missing consumers are then recreated by `init_task` once the broker is back.
-            if (mode <= LoadingStrictnessLevel::CREATE)
+            if (mode == LoadingStrictnessLevel::CREATE)
                 throw;
             tryLogCurrentException(log, "Failed to subscribe to Pulsar topics on startup; will keep retrying in the background");
         }
@@ -708,16 +709,16 @@ VirtualColumnsDescription StoragePulsar::createVirtuals()
 {
     VirtualColumnsDescription desc;
 
-    desc.addEphemeral("_topic", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Reader);
-    desc.addEphemeral("_ordering_key", std::make_shared<DataTypeString>(), "", VirtualsMaterializationPlace::Reader);
-    desc.addEphemeral("_partition_key", std::make_shared<DataTypeString>(), "", VirtualsMaterializationPlace::Reader);
-    desc.addEphemeral("_timestamp", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeDateTime>()), "", VirtualsMaterializationPlace::Reader);
-    desc.addEphemeral("_timestamp_ms", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeDateTime64>(3)), "", VirtualsMaterializationPlace::Reader);
+    desc.addEphemeral("_topic", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Reader);
+    desc.addEphemeral("_ordering_key", make_intrusive<DataTypeString>(), "", VirtualsMaterializationPlace::Reader);
+    desc.addEphemeral("_partition_key", make_intrusive<DataTypeString>(), "", VirtualsMaterializationPlace::Reader);
+    desc.addEphemeral("_timestamp", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeDateTime>()), "", VirtualsMaterializationPlace::Reader);
+    desc.addEphemeral("_timestamp_ms", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeDateTime64>(3)), "", VirtualsMaterializationPlace::Reader);
 
     if ((*pulsar_settings)[PulsarSetting::pulsar_handle_error_mode] == StreamingHandleErrorMode::STREAM)
     {
-        desc.addEphemeral("_raw_message", std::make_shared<DataTypeString>(), "", VirtualsMaterializationPlace::Reader);
-        desc.addEphemeral("_error", std::make_shared<DataTypeString>(), "", VirtualsMaterializationPlace::Reader);
+        desc.addEphemeral("_raw_message", make_intrusive<DataTypeString>(), "", VirtualsMaterializationPlace::Reader);
+        desc.addEphemeral("_error", make_intrusive<DataTypeString>(), "", VirtualsMaterializationPlace::Reader);
     }
 
     return desc;
@@ -929,6 +930,11 @@ bool StoragePulsar::streamToViews(UInt64 cycle_epoch)
         return true;
     }
 
+    /// Parse the messages with the rights of the table's `SQL SECURITY`; the insert into the views keeps using `pulsar_context`.
+    auto parsing_context = makeParsingContext(pulsar_context, *metadata_snapshot);
+    /// Pin the format settings to the engine context, so the definer's profile cannot change how the data is parsed.
+    const auto parsing_format_settings = makeParsingFormatSettings(pulsar_context, *metadata_snapshot);
+
     // Create a stream for each consumer and join them in a union stream
     std::vector<std::shared_ptr<PulsarSource>> sources;
     Pipes pipes;
@@ -944,7 +950,7 @@ bool StoragePulsar::streamToViews(UInt64 cycle_epoch)
         auto source = std::make_shared<PulsarSource>(
             *this,
             storage_snapshot,
-            pulsar_context,
+            parsing_context,
             block_io.pipeline.getHeader().getNames(),
             block_size,
             log,
@@ -953,6 +959,7 @@ bool StoragePulsar::streamToViews(UInt64 cycle_epoch)
             cycle_epoch,
             /* direct_reader */ false,
             views_changed);
+        source->setParsingFormatSettings(parsing_format_settings);
         sources.emplace_back(source);
         pipes.emplace_back(source);
     }
@@ -997,13 +1004,22 @@ bool StoragePulsar::streamToViews(UInt64 cycle_epoch)
     return some_stream_is_stalled;
 }
 
+namespace
+{
+
+SecretArgumentsSpec pulsarSecretArguments()
+{
+    return {.destination_keys = {"pulsar_service_url"}};
+}
+
+}
+
 void registerStoragePulsar(StorageFactory & factory);
 void registerStoragePulsar(StorageFactory & factory)
 {
     auto creator_fn = [](const StorageFactory::Arguments & args)
     {
-        const bool is_fresh_definition = args.mode <= LoadingStrictnessLevel::CREATE
-            || (args.mode == LoadingStrictnessLevel::ATTACH && !args.query.attach_short_syntax);
+        const bool is_fresh_definition = isFreshDefinition(args.mode);
 
         /// Existing tables must load on server startup and short ATTACH must keep working
         /// regardless of the current value of the setting. A full ATTACH supplies a new
@@ -1064,7 +1080,11 @@ void registerStoragePulsar(StorageFactory & factory)
             }
         }
 
-        if (auto named_collection = tryGetNamedCollectionWithOverrides(args.engine_args, args.getLocalContext(), true, nullptr, &args.table_id))
+        String named_collection_name;
+        String definer_key_from_named_collection;
+        auto named_collection = tryGetNamedCollectionWithOverrides(
+            args.engine_args, args.getLocalContext(), pulsarSecretArguments(), true, nullptr, &args.table_id);
+        if (named_collection)
         {
             /// `SETTINGS` of the table are applied on top of the collection, so they are overrides of its keys:
             /// a key that is `NOT OVERRIDABLE` can not be replaced, and replacing a stored key requires
@@ -1099,10 +1119,13 @@ void registerStoragePulsar(StorageFactory & factory)
                                 continue;
                         }
                     }
-                    checkNamedCollectionOverride(*named_collection, change.name, args.getLocalContext());
+                    checkNamedCollectionOverride(*named_collection, change.name, args.getLocalContext(), pulsarSecretArguments());
                 }
             }
             pulsar_settings->loadFromNamedCollection(named_collection);
+            named_collection_name = named_collection->getName();
+            definer_key_from_named_collection = StreamingSQLSecurity::findKeyFromNamedCollection(
+                *named_collection, *args.storage_def, {"pulsar_service_url", "pulsar_topic_list", "pulsar_format"});
         }
         else if (!args.storage_def->settings)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Pulsar engine must have settings");
@@ -1262,16 +1285,28 @@ void registerStoragePulsar(StorageFactory & factory)
             throw Exception(
                 ErrorCodes::BAD_ARGUMENTS, "`dead_letter_queue` mode of `pulsar_handle_error_mode` is not supported by the table engine");
 
-        return std::make_shared<StoragePulsar>(args.table_id, args.getContext(), args.columns, args.comment, std::move(pulsar_settings), args.mode);
+        /// A schema query of `format_schema_source = 'query'` runs as the definer; block it when it comes from the collection.
+        if (named_collection && definer_key_from_named_collection.empty())
+            definer_key_from_named_collection = StreamingSQLSecurity::findSchemaKeyFromNamedCollection(
+                *named_collection, *args.storage_def, "pulsar_schema");
+
+        StreamingSQLSecurity::checkDefinerNotFromNamedCollection(
+            args.query, args.mode, named_collection_name, definer_key_from_named_collection);
+        auto storage = std::make_shared<StoragePulsar>(
+            args.table_id, args.getContext(), args.columns, args.comment, std::move(pulsar_settings), args.mode);
+        storage->setDefinerKeyFromNamedCollection(named_collection_name, definer_key_from_named_collection);
+        return storage;
     };
 
     factory.registerStorage(
         "Pulsar",
         creator_fn,
-        SecretArgumentsSpec{},
+        pulsarSecretArguments(),
         StorageFactory::StorageFeatures{
             .supports_settings = true,
+            .parses_background_data_as_definer = true,
             .source_access_type = AccessTypeObjects::Source::PULSAR,
+            .named_collection_argument = true,
             .has_builtin_setting_fn = PulsarSettings::hasBuiltin,
         },
         Documentation{
@@ -1394,7 +1429,7 @@ Additional virtual columns when `pulsar_handle_error_mode = 'stream'`:
 
 Note: `_raw_message` and `_error` virtual columns are filled only in case of an exception during parsing; they are always empty when the message was parsed successfully.
 
-## Data durability {#data-durability}
+)DOCS_MD" + StreamingSQLSecurity::documentation("Pulsar(...)") + R"DOCS_MD(## Data durability {#data-durability}
 
 The `Pulsar` engine can silently lose already-consumed rows if the OS page cache is discarded before the inserted data is written to disk. After a batch is pushed to the dependent materialized views, the consumer acknowledges those messages, which lets the subscription advance past them. The inserted rows, however, are only durable once the target part is fsynced, which does not happen synchronously by default (`fsync_after_insert = 0`). If the page cache is lost after the acknowledgement but before the target part is fsynced, the messages are no longer redelivered to the subscription, so the rows are lost with no error and `count()` is simply smaller. A plain process kill does not expose this, because the kernel keeps the page cache and eventually writes it back. A loss of the page cache does expose it; examples are a device-level power loss and an unclean host or kernel reset.
 

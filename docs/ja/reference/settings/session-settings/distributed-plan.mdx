@@ -59,6 +59,23 @@ import { PrivatePreviewBadge } from "/snippets/ja/components/PrivatePreviewBadge
 * `LZ4HC` — LZ4HC コーデックをデフォルトのレベル 9 で使用します。圧縮速度は `LZ4` の数倍以上遅くなります。
 * `ZSTD` — [distributed&#95;plan&#95;exchange&#95;zstd&#95;compression&#95;level](/ja/reference/settings/session-settings/distributed-plan#distributed_plan_exchange_zstd_compression_level) で指定したレベルで ZSTD コーデックを使用します。
 
+## distributed_plan_exchange_max_held_state_packet_bytes {#distributed_plan_exchange_max_held_state_packet_bytes}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="UInt64" default_value="65536" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "65536"},{"label": "新しい設定: 分散クエリプランの streaming exchange は、集約状態の小さなパケットをまとめて送信します。以前のバージョンでは各パケットを即座に送信していました。"}]}]} />
+
+分散クエリプランの streaming exchange は、集約状態のバケットの小さなパケットを保持してまとめて送信します。これにより、socket への 1 回の書き込みで多数のパケットを送信できます。ストリームは、保持しているパケットの合計がこのバイト数に達したとき、または入力が終了したときに、それらを送信します。上限に達した時点のパケットも送信対象に含まれます。単独でこのバイト数に達するパケットは保持されず、ストリームは保持中のパケットを送信した後に、そのパケットを単独で送信します。
+
+パケットを保持するのは集約状態のカラムを持つストリームのみであり、対象となるのもバケット番号を持つ chunk のパケットのみです。部分集約では、すべての入力を読み終えた後にこうした chunk が連続して出力されるため、保持されたパケットに時間制限は設けられていません。receiver が保持されたパケットを受け取るのはその分遅くなるため、結果をバケットごとに出力するマージ (`distributed_aggregation_memory_efficient` を参照) では、最初の行が出力されるまでの時間が長くなります。最終結果自体が状態のカラムを持つ場合 (`-State` コンビネータを付けた集約関数) も同様に保持されます。この場合、結果がバケットごとに出力されると、保持されたパケットは後続のバケットを待つことになります。
+
+設定可能な値:
+
+* 0 - 各パケットを即座に送信します。
+* 正の整数 - 1 つのストリームが保持中のパケットを送信する際のしきい値となるバイト数。
+
 ## distributed_plan_exchange_zstd_compression_level {#distributed_plan_exchange_zstd_compression_level}
 
 <ExperimentalBadge />

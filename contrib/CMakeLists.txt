@@ -12,12 +12,29 @@ if (SANITIZE STREQUAL "undefined" OR SANITIZE STREQUAL "address,undefined")
     # `unsigned-integer-overflow` is not a part of the `undefined` group and has to be listed
     # separately. Header-only third-party code, which is compiled as a part of our own translation
     # units and therefore is not affected by these options, is excluded in `tests/ubsan_ignorelist.txt`.
-    # Only C/C++ (and GNU-style ASM handled by clang) understand these; scope them away from other
-    # languages such as ASM_NASM (ISA-L on amd64), whose nasm assembler reads `-fno-sanitize=undefined`
-    # as `-f no-sanitize=undefined`, an output format, and fails with `unrecognised output format`.
-    add_compile_options(
-        $<$<COMPILE_LANGUAGE:C,CXX,ASM>:-fno-sanitize=undefined>
-        $<$<COMPILE_LANGUAGE:C,CXX,ASM>:-fno-sanitize=unsigned-integer-overflow>)
+    # Only C/C++ (and GNU-style ASM handled by clang) understand these; scope them away from other languages.
+    add_compile_options($<$<COMPILE_LANGUAGE:C,CXX,ASM>:-fno-sanitize=unsigned-integer-overflow>)
+    if (ENABLE_FUZZING)
+        # Fuzzers feed arbitrary bytes into third-party parsers and decompressors, so check them for undefined behavior too.
+        # With `CONTRIB_UBSAN_RECOVER`, a UBSan report in third-party code is printed and the fuzzer continues (the runner
+        # collects such reports), so that the existing undefined behavior in third-party code can be triaged without
+        # stopping every target. Without it, a report stops the fuzzer like one in our own code does.
+        option (CONTRIB_UBSAN_RECOVER "Report UBSan errors in third-party libraries without stopping the fuzzer" ON)
+        if (CONTRIB_UBSAN_RECOVER)
+            add_compile_options($<$<COMPILE_LANGUAGE:C,CXX>:-fsanitize-recover=undefined>)
+        endif ()
+        add_compile_options($<$<COMPILE_LANGUAGE:C,CXX>:-fsanitize-ignorelist=${ClickHouse_SOURCE_DIR}/tests/ubsan_ignorelist_contrib.txt>)
+        # Runtime libraries, the C library and LLVM are not reachable from fuzzer inputs (or are the fuzzer itself).
+        set (CONTRIB_WITHOUT_UBSAN
+            compiler-rt-cmake
+            libfuzzer-cmake
+            libllvmlibc-cmake
+            libucontext-cmake
+            llvm-project-cmake
+            musl-cmake)
+    else ()
+        add_compile_options($<$<COMPILE_LANGUAGE:C,CXX,ASM>:-fno-sanitize=undefined>)
+    endif ()
 endif()
 
 set_property(DIRECTORY PROPERTY EXCLUDE_FROM_ALL 1)
@@ -47,7 +64,15 @@ function(add_contrib cmake_folder)
     endforeach()
 
     message(STATUS "Adding contrib module ${base_folders} (configuring with ${cmake_folder})")
-    add_subdirectory (${cmake_folder})
+    if (CONTRIB_WITHOUT_UBSAN AND cmake_folder IN_LIST CONTRIB_WITHOUT_UBSAN)
+        # `add_compile_options` changes the property of this directory, which every later `add_contrib` would inherit.
+        get_directory_property (contrib_compile_options COMPILE_OPTIONS)
+        add_compile_options ($<$<COMPILE_LANGUAGE:C,CXX,ASM>:-fno-sanitize=undefined>)
+        add_subdirectory (${cmake_folder})
+        set_directory_properties (PROPERTIES COMPILE_OPTIONS "${contrib_compile_options}")
+    else ()
+        add_subdirectory (${cmake_folder})
+    endif ()
 endfunction()
 
 # Use the original launchers for the projects that are needed for source code generation:
@@ -71,8 +96,6 @@ add_contrib (abseil-cpp-cmake abseil-cpp)
 add_library (_zlib INTERFACE)
 target_link_libraries (_zlib INTERFACE clickhouse_deflate)
 target_include_directories (_zlib SYSTEM BEFORE INTERFACE "${ClickHouse_SOURCE_DIR}/src/IO/Deflate/compat")
-# `minizip-ng` includes `zlib-ng.h` instead of `zlib.h` unless this is defined.
-target_compile_definitions (_zlib INTERFACE ZLIB_COMPAT)
 add_library (ch_contrib::zlib ALIAS _zlib)
 
 add_contrib (google-protobuf-cmake google-protobuf)
@@ -94,10 +117,6 @@ add_contrib (llvm-project-cmake llvm-project)
 enable_dummy_launchers_if_needed()
 enable_heavy_build_check_if_needed()
 
-add_contrib (miniselect-cmake miniselect)
-# mapbox-geometry must precede wagyu: the wagyu interface target links ch_contrib::mapbox_geometry.
-add_contrib (mapbox-geometry-cmake mapbox-geometry)
-add_contrib (wagyu-cmake wagyu)
 add_contrib (pdqsort-cmake pdqsort)
 add_contrib (ipnsort-cmake ipnsort)
 add_contrib (driftsort-cmake driftsort)
@@ -116,18 +135,15 @@ add_contrib (libmetrohash)
 add_contrib (lz4-cmake lz4)
 add_contrib (gdeflate-cmake gdeflate)
 add_contrib (murmurhash)
-add_contrib (replxx-cmake replxx)
-add_contrib (capnproto-cmake capnproto)
 add_contrib (yaml-cpp-cmake yaml-cpp)
 add_contrib (re2-cmake re2)
-add_contrib (xz-cmake xz)
 add_contrib (brotli-cmake brotli)
 add_contrib (double-conversion-cmake double-conversion)
 add_contrib (croaring-cmake croaring)
 add_contrib (zstd-cmake zstd)
 add_contrib (zxc-cmake zxc)
+add_contrib (misa77-cmake misa77)
 add_contrib (bzip2-cmake bzip2)
-add_contrib (minizip-ng-cmake minizip-ng)
 add_contrib (snappy-cmake snappy)
 add_contrib (thrift-cmake thrift)
 add_contrib (StringZilla-cmake StringZilla)
@@ -164,18 +180,17 @@ elseif (ENABLE_RUST)
     add_contrib (pcodec-cmake)
     add_contrib (vortex-cmake)
     add_contrib (wasmtime-cmake)
+    add_contrib (dwarf-cmake)
 endif()
 
 if (ENABLE_FUZZING)
     add_contrib (libprotobuf-mutator-cmake libprotobuf-mutator)
 endif()
 
-add_contrib (wyhash-cmake wyhash)
 add_contrib (cityhash102)
 add_contrib (libfarmhash)
 add_contrib (icu-cmake icu)
 add_contrib (h3-cmake h3)
-add_contrib (mariadb-connector-c-cmake mariadb-connector-c)
 add_contrib (libfiu-cmake libfiu)
 
 if (ENABLE_TESTS)
@@ -203,20 +218,16 @@ add_contrib (aws-cmake
 )
 
 add_contrib (simdjson-cmake simdjson)
-add_contrib (simdutf-cmake simdutf)
 add_contrib (rapidjson-cmake rapidjson)
 add_contrib (fastops-cmake fastops)
 add_contrib (liburing-cmake liburing)
 add_contrib (azure-cmake azure)
 add_contrib (fmtlib-cmake fmtlib)
 add_contrib (krb5-cmake krb5)
-add_contrib (cyrus-sasl-cmake cyrus-sasl) # for krb5
-add_contrib (libgsasl-cmake libgsasl) # requires krb5
-add_contrib (librdkafka-cmake librdkafka) # requires: libgsasl
-add_contrib (isa-l-cmake isa-l)
-add_contrib (libhdfs3-cmake libhdfs3) # requires: google-protobuf, krb5, isa-l
-add_contrib (hive-metastore-cmake hive-metastore) # requires: thrift, avro, arrow, libhdfs3
-add_contrib (cppkafka-cmake cppkafka)
+# The HDFS client is implemented in `src/Storages/ObjectStorage/HDFS/Client` and does not need third-party libraries
+# besides `krb5` for Kerberos.
+option(ENABLE_HDFS "Enable HDFS" ${ENABLE_LIBRARIES})
+add_contrib (hive-metastore-cmake hive-metastore) # requires: thrift, avro, arrow, HDFS
 
 option(ENABLE_LIBPQXX "Enable PostgreSQL" ${ENABLE_LIBRARIES})
 if (ENABLE_LIBPQXX)
@@ -229,7 +240,6 @@ add_contrib (nuraft-cmake NuRaft)
 add_contrib (fast_float-cmake fast_float)
 add_contrib (idna-cmake idna)
 add_contrib (datasketches-cpp-cmake datasketches-cpp)
-add_contrib (sqids-cpp-cmake sqids-cpp)
 
 option(ENABLE_CHINESE_TOKENIZER "Enable the Chinese tokenizer (jieba-style segmentation in contrib/Jieba-CPP)" ${ENABLE_LIBRARIES})
 if (ENABLE_CHINESE_TOKENIZER)
@@ -283,7 +293,6 @@ add_contrib (xxHash-cmake xxHash)
 if (ENABLE_TESTS OR ENABLE_BENCHMARKS)
     add_contrib (google-benchmark-cmake google-benchmark)
 endif ()
-add_contrib (ulid-c-cmake ulid-c)
 
 add_contrib (libssh-cmake libssh)
 

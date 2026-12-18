@@ -1,0 +1,17 @@
+join_use_nulls
+10	20	UInt8	Nullable(UInt8)
+20	\N	UInt8	Nullable(UInt8)
+unqualified column of both sides
+10	UInt8
+20	UInt8
+USING with a supertype
+1	1	\N	Nullable(UInt16)	Nullable(UInt16)	Nullable(UInt16)
+2	2	2	Nullable(UInt16)	Nullable(UInt16)	Nullable(UInt16)
+3	\N	3	Nullable(UInt16)	Nullable(UInt16)	Nullable(UInt16)
+PREWHERE
+2	20	10	UInt16
+2	UInt32	\N
+table expressions without aliases
+UInt8	Nullable(UInt8)
+UInt8	Nullable(UInt8)
+UInt8	Nullable(UInt8)
