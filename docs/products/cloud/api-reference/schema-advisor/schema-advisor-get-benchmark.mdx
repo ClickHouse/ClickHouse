@@ -1,7 +1,7 @@
 ---
 title: "Get a Schema Advisor benchmark"
 openapi: "/_specs/cloud-openapi.json GET /v1/organizations/{organizationId}/services/{serviceId}/schemaAdvisor/plans/{planId}/benchmarks/{benchmarkId}"
-description: "**Disclaimer:** This beta endpoint is evolving; the API contract may change. <br /><br /> Returns the benchmark run and, once the run is `completed`, its impact analysis: per-query latency, read rows and bytes, and result correctness for the source and candidate schemas."
+description: "**Disclaimer:** This beta endpoint is evolving; the API contract may change. <br /><br /> Returns the benchmark run and, once the run is `completed`, its impact analysis. Each entry in `summaries` compares one query on the source (`baseline`) and candidate schemas: median latency (`p50Ms`), rows and bytes read (`readRows`, `readBytes`), and whether both returned the same results (`correctness`)."
 tag: "Beta"
 ---
 
@@ -9,7 +9,7 @@ tag: "Beta"
 
 <span data-endpoint-badge="Beta"><Badge color="blue">Beta</Badge></span>
 
-**Disclaimer:** This beta endpoint is evolving; the API contract may change. <br /><br /> Returns the benchmark run and, once the run is `completed`, its impact analysis: per-query latency, read rows and bytes, and result correctness for the source and candidate schemas.
+**Disclaimer:** This beta endpoint is evolving; the API contract may change. <br /><br /> Returns the benchmark run and, once the run is `completed`, its impact analysis. Each entry in `summaries` compares one query on the source (`baseline`) and candidate schemas: median latency (`p50Ms`), rows and bytes read (`readRows`, `readBytes`), and whether both returned the same results (`correctness`).
 
 <div data-permissions class="api-section">
 <div class="api-section-heading flex flex-col gap-y-4 w-full">

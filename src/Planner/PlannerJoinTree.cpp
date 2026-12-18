@@ -3410,7 +3410,10 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                 }
 
                 /// A logical plan keeps the `PREWHERE` of a view as a filter step, like for any other storage.
-                bool move_prewhere_into_view = is_prewhere_on_view && !select_query_options.build_logical_plan;
+                /// So does the plan of a view sealed only for `EXPLAIN`: it has no read to move the condition into.
+                const auto * prewhere_view = is_prewhere_on_view ? typeid_cast<const StorageView *>(storage.get()) : nullptr;
+                bool move_prewhere_into_view = is_prewhere_on_view && !select_query_options.build_logical_plan
+                    && !prewhere_view->isSealedOnlyForExplain(*storage_snapshot->metadata, query_context);
                 for (auto && [filter_info, description] : where_filters)
                 {
                     if (query_plan.isInitialized() &&
@@ -3892,6 +3895,10 @@ JoinTreeQueryPlan buildQueryPlanForJoinNode(
         && right_join_tree_query_plan.stage == QueryProcessingStage::FetchColumns
         && right_join_tree_query_plan.useful_sets.empty();
     if (!allow_storage_join)
+        prepared_join = {};
+    /// Only the direct join uses a key-value storage. Without it the right side stays an ordinary plan,
+    /// so that filters are pushed down to it.
+    if (prepared_join.storage_key_value && !TableJoin::isEnabledAlgorithm(settings[Setting::join_algorithm].value, JoinAlgorithm::DIRECT))
         prepared_join = {};
     if (prepared_join)
     {

@@ -52,7 +52,6 @@
 #include <IO/WriteBufferFromFileBase.h>
 #include <IO/ReadBufferFromString.h>
 #include <Server/DistributedQuery/StreamingExchangeLookup.h>
-#include <Server/DistributedQuery/StreamingExchangeProtocol.h>
 #include <Processors/Transforms/MergeRuntimeFiltersTransform.h>
 #include <Interpreters/Cluster.h>
 #include <Access/ContextAccess.h>
@@ -86,11 +85,9 @@ namespace ProfileEvents
 namespace DB
 {
 
-/// The comment at `MAX_TRANSPORTED_RUNTIME_FILTER_STATE_BYTES` explains why the two limits are equal.
-static_assert(MAX_TRANSPORTED_RUNTIME_FILTER_STATE_BYTES == StreamingExchangeProtocol::MAX_DATA_PACKET_BODY_BYTES);
-
 namespace Setting
 {
+    extern const SettingsNonZeroUInt64 distributed_plan_exchange_max_packet_bytes;
     extern const SettingsBool distributed_plan_execute_locally;
     extern const SettingsBool enable_join_runtime_filters_index_analysis;
     extern const SettingsUInt64 distributed_plan_workers_num;
@@ -598,9 +595,9 @@ public:
             .createSource(std::move(output_header), exchange_stream_id, output_is_serialized, advisory);
     }
 
-    std::shared_ptr<IProcessor> createSerializer(SharedHeader input_header, const String & exchange_id) override
+    std::shared_ptr<IProcessor> createSerializer(SharedHeader input_header, const String & exchange_id, bool advisory) override
     {
-        return lookupFor(exchange_id).createSerializer(std::move(input_header), exchange_id);
+        return lookupFor(exchange_id).createSerializer(std::move(input_header), exchange_id, advisory);
     }
 
     std::shared_ptr<IProcessor> createDeserializer(SharedHeader output_header, const String & exchange_id) override
@@ -741,22 +738,14 @@ ExchangeLookupPtr createExchangeLookup(
     }
 
 #if defined(OS_LINUX) || defined(OS_DARWIN)
-    auto streaming_exchange_port = context->getConfigRef().getUInt("distributed_query.streaming_exchange_port", 0);
+    /// The listener starts at server startup, and only when both the port and a listen host are configured.
+    /// Reject here instead of connecting to a listener that never started.
+    const UInt16 streaming_exchange_port = context->getStreamingExchangeListenerPort();
     if (streaming_exchange_port == 0)
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-            "Streaming exchange requires `distributed_query.streaming_exchange_port` to be configured; "
-            "set the port, force `distributed_plan_force_exchange_kind = 'Persisted'`, or enable "
-            "`distributed_plan_execute_locally` for in-process testing");
-    if (streaming_exchange_port > 65535)
-        throw Exception(ErrorCodes::INVALID_CONFIG_PARAMETER,
-            "`distributed_query.streaming_exchange_port` must be in range 1..65535, got {}", streaming_exchange_port);
-
-    /// The listener starts only when a listen host is also configured, so streaming peers are
-    /// unreachable without one. Reject here instead of connecting to a listener that never started.
-    if (getMultipleValuesFromConfig(context->getConfigRef(), "distributed_query", "streaming_exchange_listen_host").empty())
-        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-            "Streaming exchange requires `distributed_query.streaming_exchange_listen_host` to be configured; "
-            "set it, force `distributed_plan_force_exchange_kind = 'Persisted'`, or enable "
+            "Streaming exchange requires `distributed_query.streaming_exchange_port` and "
+            "`distributed_query.streaming_exchange_listen_host` to be configured at server startup; "
+            "set them, force `distributed_plan_force_exchange_kind = 'Persisted'`, or enable "
             "`distributed_plan_execute_locally` for in-process testing");
 
     /// A task from an older initiator (version 1) ships no per-stream ports; fall back to this
@@ -764,13 +753,14 @@ ExchangeLookupPtr createExchangeLookup(
     ExchangeStreamSources sources_with_ports = exchange_stream_sources;
     for (auto & [stream, address] : sources_with_ports.stream_hosts)
         if (address.port == 0)
-            address.port = static_cast<UInt16>(streaming_exchange_port);
+            address.port = streaming_exchange_port;
 
     /// The auth token this node presents when opening an outbound exchange connection, taken from
     /// the query context (empty when connection authentication is not configured).
     auto streaming_exchanges = createStreamingExchangeLookup(
         query_id, ExchangeConnections::instance(), sources_with_ports, std::move(cancellation), /*auth_token=*/ String{},
         streamingExchangeCompressionCodec(context->getSettingsRef()),
+        streamingExchangeMaxPacketBytes(context->getSettingsRef()),
         context->getSettingsRef()[Setting::distributed_plan_exchange_max_held_state_packet_bytes]);
     return std::make_shared<AllKindsExchangeLookup>(exchanges_, persisted_exchanges, streaming_exchanges);
 #else
@@ -791,7 +781,7 @@ static String serializeQueryPlan(const QueryPlan & query_plan, const ContextPtr 
         settings[Setting::max_rows_to_transfer], settings[Setting::max_bytes_to_transfer], OverflowMode::THROW);
 
     WriteBufferFromOwnString out;
-    query_plan.serializeForDistributedTask(out, DBMS_QUERY_PLAN_SERIALIZATION_VERSION, sets_transfer_limits);
+    query_plan.serializeForDistributedTask(out, QueryPlanSerializationVersion(), sets_transfer_limits);
     return out.str();
 }
 
@@ -921,7 +911,8 @@ void doExecuteTask(const DistributedQueryTaskDescription & task_description, Obj
     auto logger = Poco::Logger::getShared("executeDistributedQuery");
 
     /// Disable the query condition cache: its per-worker state could make workers read inconsistent
-    /// data for the same fragment.
+    /// data for the same fragment. Skippable marks are instead collected into the query condition cache
+    /// delta installed on the context by the task executor, and shipped back to the coordinator.
     context->setSetting("use_query_condition_cache", false);
 
     Strings input_exchange_streams;
@@ -1105,7 +1096,7 @@ void doExecuteTask(const DistributedQueryTaskDescription & task_description, Obj
 /// from object-storage creation so it can be recomputed cheaply (e.g. for cleanup).
 static String getTemporaryFilesPath(const String & unique_temp_file_path, ContextPtr context)
 {
-    const auto & config = context->getConfigRef();
+    const auto & config = context->getConfigRefSlow();
     String config_prefix = "distributed_query.temporary_files_storage";
     if (config.has(config_prefix))
         return config.getString(config_prefix + ".endpoint_subpath") + unique_temp_file_path;
@@ -1118,7 +1109,7 @@ static String getTemporaryFilesPath(const String & unique_temp_file_path, Contex
 /// is shut down, and the storage can be S3.
 std::pair<ObjectStoragePtr, String> getObjectStorageForTemporaryFiles(const String & unique_temp_file_path, ContextPtr context)
 {
-    const auto & config = context->getConfigRef();
+    const auto & config = context->getConfigRefSlow();
     String config_prefix = "distributed_query.temporary_files_storage";
     String object_storage_path = getTemporaryFilesPath(unique_temp_file_path, context);
     if (!config.has(config_prefix))
@@ -1153,6 +1144,12 @@ static SettingsChanges getTaskSettingsChanges(const ContextPtr & context)
 
     if (!user_capped_max_threads)
         std::erase_if(changes, [](const SettingChange & change) { return change.name == "max_threads"; });
+
+    /// The sender and the receiver of a packet must use the same limit, also when a worker's profile
+    /// has another default.
+    std::erase_if(changes, [](const SettingChange & change) { return change.name == "distributed_plan_exchange_max_packet_bytes"; });
+    changes.emplace_back("distributed_plan_exchange_max_packet_bytes",
+        context->getSettingsRef()[Setting::distributed_plan_exchange_max_packet_bytes].value);
 
     /// A newer worker resets the defaults changed after this release, so it runs the task with this server's defaults. A
     /// `compatibility` of the user that is empty or newer than this release resets nothing there, so this release replaces it.
@@ -1401,7 +1398,7 @@ static WorkerAddress resolveWorkerAddress(
     WorkerAddress address;
     address.host = host;
 
-    auto server_level_exchange_port = context->getConfigRef().getUInt("distributed_query.streaming_exchange_port", 0);
+    auto server_level_exchange_port = context->getConfigRefSlow().getUInt("distributed_query.streaming_exchange_port", 0);
     /// Reject out-of-range values instead of silently narrowing them to a different or unset port.
     if (server_level_exchange_port > 65535)
         throw Exception(ErrorCodes::INVALID_CONFIG_PARAMETER,
@@ -1414,7 +1411,7 @@ static WorkerAddress resolveWorkerAddress(
     /// getInterserverIOAddress throws when unconfigured, so an explicit per-node port avoids it).
     UInt64 dispatch_port = cluster_stateless_worker_port;
     if (dispatch_port == 0)
-        dispatch_port = context->getConfigRef().getUInt("stateless_worker_client.port", 0);
+        dispatch_port = context->getConfigRefSlow().getUInt("stateless_worker_client.port", 0);
     if (dispatch_port == 0)
         dispatch_port = context->getInterserverIOAddress().second;
     if (dispatch_port == 0 || dispatch_port > 65535)
@@ -1453,7 +1450,7 @@ size_t getCascadesPlanningNodeCount(ContextPtr context)
     /// With the client disabled the default cluster plans no distributed nodes, but an explicitly named
     /// cluster cannot be served, so reject it instead of silently running locally.
     const String worker_cluster = settings[Setting::distributed_plan_worker_cluster];
-    if (!context->getConfigRef().getBool("stateless_worker_client.enabled", false))
+    if (!context->getConfigRefSlow().getBool("stateless_worker_client.enabled", false))
     {
         if (!worker_cluster.empty())
             throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
