@@ -2,7 +2,6 @@
 #include <Processors/Formats/Impl/Parquet/ThriftUtil.h>
 #include <Processors/Formats/Impl/Parquet/ALPEncoding.h>
 #include <lz4.h>
-#include <zlib.h>
 #include <variant>
 #include <Poco/JSON/JSON.h>
 #include <Poco/JSON/Object.h>
@@ -17,7 +16,8 @@
 #include <Columns/ColumnMap.h>
 #include <Columns/ColumnObject.h>
 #include <IO/WriteHelpers.h>
-#include <IO/Libdeflate.h>
+#include <IO/Deflate/Checksums.h>
+#include <IO/DeflateOneShot.h>
 #include <Common/WKB.h>
 #include <Common/config_version.h>
 #include <base/arithmeticOverflow.h>
@@ -27,6 +27,7 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/HashTable/HashMap.h>
 #include <Common/HashTable/HashTableKeyHolder.h>
+#include <Common/UTF8Helpers.h>
 #include <base/unaligned.h>
 #include <bit>
 #include <cmath>
@@ -271,14 +272,21 @@ struct StatisticsStringRef
         parq::Statistics s;
         if (min.ptr == nullptr)
             return s;
-        if (static_cast<size_t>(min.len) <= options.max_statistics_size
-            && static_cast<size_t>(max.len) <= options.max_statistics_size)
+        const size_t limit = options.max_statistics_size;
+        std::string_view min_value(reinterpret_cast<const char *>(min.ptr), static_cast<size_t>(min.len));
+        std::string_view max_value(reinterpret_cast<const char *>(max.ptr), static_cast<size_t>(max.len));
+        std::optional<std::string> max_bound;
+        if (max_value.size() > limit)
         {
-            s.__set_min_value(std::string(reinterpret_cast<const char *>(min.ptr), static_cast<size_t>(min.len)));
-            s.__set_max_value(std::string(reinterpret_cast<const char *>(max.ptr), static_cast<size_t>(max.len)));
-            s.__set_is_min_value_exact(true);
-            s.__set_is_max_value_exact(true);
+            max_bound = UTF8::truncateStringUpperBound(max_value, limit);
+            /// No shorter upper bound exists (e.g. a prefix of only 0xFF bytes).
+            if (!max_bound)
+                return s;
         }
+        s.__set_min_value(std::string(UTF8::truncateStringLowerBound(min_value, limit)));
+        s.__set_max_value(max_bound ? *max_bound : std::string(max_value));
+        s.__set_is_min_value_exact(min_value.size() <= limit);
+        s.__set_is_max_value_exact(max_value.size() <= limit);
         return s;
     }
 
@@ -1065,22 +1073,19 @@ void compressAppend(char * source, size_t size, PODArray<char> & out, Compressio
         }
 #endif
 
-#if USE_LIBDEFLATE
-        /// One-shot libdeflate for gzip: the page is already fully in memory, and libdeflate is faster
-        /// and compresses better than the streaming zlib path. Levels outside libdeflate's [1, 12]
-        /// range (e.g. level 0 = store) keep using the streaming path below.
+        /// The page is already fully in memory, so it is compressed at once: it is faster and compresses better
+        /// than the compression by parts in a buffer. The levels outside of [1, 12] go through the buffer below.
         case CompressionMethod::Gzip: {
             if (level >= 1 && level <= 12)
             {
-                const size_t max_dest_size = Libdeflate::compressBound(method, level, size);
+                const size_t max_dest_size = DeflateOneShot::compressBound(method, size);
                 out.resize(offset + max_dest_size);
-                size_t compressed_size = Libdeflate::compress(method, level, source, size, out.data() + offset, max_dest_size);
+                size_t compressed_size = DeflateOneShot::compress(method, level, source, size, out.data() + offset, max_dest_size);
                 out.resize(offset + compressed_size);
                 return;
             }
             [[fallthrough]];
         }
-#endif
 
         default:
         {
@@ -1994,7 +1999,7 @@ void writeColumnImpl(
 
         if (options.write_checksums)
         {
-            uint32_t crc = static_cast<uint32_t>(crc32_z(0, reinterpret_cast<const Bytef *>(compressed.data()), compressed.size()));
+            uint32_t crc = Deflate::crc32(0, compressed.data(), compressed.size());
             header.__set_crc(crc);
         }
 
@@ -2094,7 +2099,7 @@ void writeColumnImpl(
 
             if (options.write_checksums)
             {
-                uint32_t crc = static_cast<uint32_t>(crc32_z(0, reinterpret_cast<const Bytef *>(compressed.data()), compressed.size()));
+                uint32_t crc = Deflate::crc32(0, compressed.data(), compressed.size());
                 header.__set_crc(crc);
             }
 
@@ -2623,6 +2628,16 @@ void writeColumnChunkBody(
         case TypeIndex::Int256:  F(Int256); break;
         #undef F
 
+        /// See `preparePrimitiveColumn`: the 512-bit integers are always raw bytes.
+        case TypeIndex::UInt512:
+            writeColumnImpl<FLBAType>(
+                s, options, out, ConverterNumberAsFixedString<UInt512>(s.primitive_column));
+            break;
+        case TypeIndex::Int512:
+            writeColumnImpl<FLBAType>(
+                s, options, out, ConverterNumberAsFixedString<Int512>(s.primitive_column));
+            break;
+
         case TypeIndex::IPv6:
             writeColumnImpl<FLBAType>(
                 s, options, out, ConverterNumberAsFixedString<IPv6>(s.primitive_column));
@@ -2660,6 +2675,7 @@ void writeColumnChunkBody(
                     s, options, out, ConverterDecimal<source_type>(s.primitive_column))
         case TypeIndex::Decimal128: D(Decimal128); break;
         case TypeIndex::Decimal256: D(Decimal256); break;
+        case TypeIndex::Decimal512: D(Decimal512); break;
         #undef D
 
         default:

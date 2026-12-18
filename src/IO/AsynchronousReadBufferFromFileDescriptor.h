@@ -106,6 +106,9 @@ private:
     /// Accounts a completed read request and returns the number of bytes it read.
     size_t finishRead(const IAsynchronousReader::Result & result);
 
+    /// Reads one internal buffer straight into `to`, bypassing the working buffer. Returns 0 at EOF.
+    size_t readBufferInto(char * to);
+
     const std::string query_id;
     const std::string current_reader_id;
 
