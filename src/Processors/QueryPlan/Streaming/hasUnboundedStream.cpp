@@ -1,6 +1,7 @@
 #include <Processors/QueryPlan/Streaming/hasUnboundedStream.h>
 
 #include <Processors/QueryPlan/QueryPlan.h>
+#include <Processors/QueryPlan/ReadFromPreparedSource.h>
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
 
 #include <Common/VectorWithMemoryTracking.h>
@@ -19,9 +20,15 @@ bool hasUnboundedStream(const QueryPlan & query_plan)
         const auto * node = nodes.back();
         nodes.pop_back();
 
+        const SelectQueryInfo * query_info = nullptr;
         if (const auto * source = dynamic_cast<const SourceStepWithFilter *>(node->step.get()))
+            query_info = &source->getQueryInfo();
+        else if (const auto * storage_source = dynamic_cast<const ReadFromStorageStep *>(node->step.get()))
+            query_info = &storage_source->getQueryInfo();
+
+        if (query_info)
         {
-            const auto & modifiers = source->getQueryInfo().table_expression_modifiers;
+            const auto & modifiers = query_info->table_expression_modifiers;
             if (modifiers && modifiers->hasStream() && modifiers->getStreamSettings()->subscribe_for_updates)
                 return true;
         }

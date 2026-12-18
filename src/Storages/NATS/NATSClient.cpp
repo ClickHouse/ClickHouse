@@ -291,6 +291,23 @@ bool subjectCovers(std::string_view pattern, std::string_view subject)
     return pattern_tokens.size() == subject_tokens.size();
 }
 
+bool subjectsOverlap(std::string_view lhs, std::string_view rhs)
+{
+    std::vector<std::string_view> lhs_tokens;
+    std::vector<std::string_view> rhs_tokens;
+    boost::split(lhs_tokens, lhs, [](char c) { return c == '.'; });
+    boost::split(rhs_tokens, rhs, [](char c) { return c == '.'; });
+    for (size_t i = 0; i < lhs_tokens.size() && i < rhs_tokens.size(); ++i)
+    {
+        /// A trailing `>` matches one or more tokens, and the other pattern has at least one more token here.
+        if (lhs_tokens[i] == ">" || rhs_tokens[i] == ">")
+            return true;
+        if (lhs_tokens[i] != "*" && rhs_tokens[i] != "*" && lhs_tokens[i] != rhs_tokens[i])
+            return false;
+    }
+    return lhs_tokens.size() == rhs_tokens.size();
+}
+
 ServerAddress ServerAddress::parse(std::string_view url)
 {
     ServerAddress address;
