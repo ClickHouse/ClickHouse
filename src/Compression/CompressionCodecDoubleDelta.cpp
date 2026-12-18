@@ -178,7 +178,7 @@ struct WriteSpec
     const UInt8 prefix;
     const UInt8 data_bits;
 
-    constexpr unsigned bitCount() const { return prefix_bits + data_bits; }
+    [[nodiscard]] constexpr unsigned bitCount() const { return prefix_bits + data_bits; }
 };
 
 constexpr WriteSpec ZERO{1, 0b0, 0};
@@ -320,7 +320,8 @@ UInt32 NO_SANITIZE_UNSIGNED_OVERFLOW compressDataForType(const char * source, UI
             continue;
         }
 
-        const Int64 double_delta = static_cast<std::make_signed_t<ValueType>>(change);
+        /// The wrapped difference is reinterpreted as signed and sign-extended on purpose, also for 8-bit types.
+        const Int64 double_delta = static_cast<std::make_signed_t<ValueType>>(change); // NOLINT(bugprone-signed-char-misuse,cert-str34-c)
         const UInt64 sign = double_delta < 0;
         /// Store the magnitude minus one. Complementing negative values also handles the signed minimum.
         const UInt64 magnitude = sign ? ~static_cast<UInt64>(double_delta) : static_cast<UInt64>(double_delta) - 1;
@@ -429,7 +430,7 @@ UInt32 NO_SANITIZE_UNSIGNED_OVERFLOW decompressDataForType(const char * source, 
         }
 
         const UInt64 word = unalignedLoadBigEndian<UInt64>(pos) << (bit_offset % 8);
-        unsigned count;
+        unsigned count = 0;
         if (matchesPrefixes<ZERO, 32>(word) && remaining >= 32)
         {
             decodeBatch<ValueType, ZERO, 32>(word, dest, value, delta);
