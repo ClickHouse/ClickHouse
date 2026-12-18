@@ -594,8 +594,12 @@ MergeTreeReadTaskPtr MergeTreeReadPoolInOrderSliced::getTask(size_t task_idx, Me
 
     /// New readers are created for the slice alone: their buffers get its size, so requests opened for
     /// more marks are still read only as far as the slice needs.
+    /// The lane is refined before its first reader is created, so the map of a reader never changes.
     if (!has_readers)
-        readers = MergeTreeReadTask::createReaders(info, extras, ranges, patches_ranges);
+    {
+        const auto map = getActualReadRequestMap(*info, nullptr);
+        readers = MergeTreeReadTask::createReaders(info, extras, ranges, patches_ranges, map, getActualPatchReadRequestMaps(*info, map));
+    }
     if (has_readers || reader_ranges.back().end != ranges.back().end)
         readers.updateAllMarkRanges(reader_ranges, patches_ranges);
 
