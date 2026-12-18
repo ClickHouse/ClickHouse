@@ -77,10 +77,6 @@ struct SelectQueryOptions
     /// cannot escape it by locally clearing the setting in its own SETTINGS clause.
     bool building_distributed_plan = false;
 
-    /// This plan contributes to a query result cache write. A subquery can opt out of caching its
-    /// own result, but it must still produce a complete input for the enclosing cache writer.
-    bool query_result_cache_write = false;
-
     /// IN and scalar subqueries read the view source instead of the source table. Set by `InterpreterSelectQueryAnalyzer`
     /// when it is given the view source as storage, and passed on to the replan of the query for a `Merge` child or for
     /// the blocks of a `Buffer`.
@@ -234,12 +230,6 @@ struct SelectQueryOptions
     SelectQueryOptions & positionalArgumentsAlreadyResolved(bool value = true)
     {
         positional_arguments_already_resolved = value;
-        return *this;
-    }
-
-    SelectQueryOptions & queryResultCacheWrite(bool value = true)
-    {
-        query_result_cache_write = value;
         return *this;
     }
 

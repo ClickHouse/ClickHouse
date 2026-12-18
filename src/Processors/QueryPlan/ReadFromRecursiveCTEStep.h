@@ -10,7 +10,7 @@ namespace DB
 class ReadFromRecursiveCTEStep : public ISourceStep
 {
 public:
-    explicit ReadFromRecursiveCTEStep(SharedHeader output_header, QueryTreeNodePtr recursive_cte_union_node_, bool query_result_cache_write_);
+    explicit ReadFromRecursiveCTEStep(SharedHeader output_header, QueryTreeNodePtr recursive_cte_union_node_);
 
     [[nodiscard]] String getName() const override { return "ReadFromRecursiveCTEStep"; }
 
@@ -18,7 +18,6 @@ public:
 
 private:
     QueryTreeNodePtr recursive_cte_union_node;
-    bool query_result_cache_write;
 };
 
 }

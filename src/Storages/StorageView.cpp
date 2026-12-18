@@ -951,7 +951,6 @@ void StorageView::readImpl(
     }
 
     auto options = SelectQueryOptions(QueryProcessingStage::Complete, 0, false, query_info.settings_limit_offset_done);
-    options.query_result_cache_write = query_info.query_result_cache_write;
 
     const auto & metadata = *storage_snapshot->metadata;
     auto view_context = getViewContext(context, storage_snapshot, this, current_inner_query);
