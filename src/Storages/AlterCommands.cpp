@@ -14,7 +14,6 @@
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/NestedUtils.h>
-#include <Functions/CastOverloadResolver.h>
 #include <Analyzer/QueryTreeBuilder.h>
 #include <Analyzer/Resolve/QueryAnalyzer.h>
 #include <Analyzer/TableNode.h>
@@ -253,40 +252,6 @@ void checkColumnDeclarationIsSupportedByAlter(const ASTColumnDeclaration & ast_c
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
             "Cannot specify PRIMARY KEY in ALTER TABLE ... {}. The primary key can only be defined when the table is created",
             alter_name);
-}
-
-/// Stored `SimpleAggregateFunction` values are results of its function, and merges apply the current one, also to `Tuple` elements.
-void checkSimpleAggregateFunctionsAreKept(const String & name, const DataTypePtr & from, const DataTypePtr & to)
-{
-    const auto * from_simple = dynamic_cast<const DataTypeCustomSimpleAggregateFunction *>(from->getCustomName());
-    const auto * to_simple = dynamic_cast<const DataTypeCustomSimpleAggregateFunction *>(to->getCustomName());
-    if (from_simple && to_simple)
-    {
-        if (from_simple->getFunctionName() != to_simple->getFunctionName() || from_simple->getParameters() != to_simple->getParameters())
-            throw Exception(ErrorCodes::CANNOT_CONVERT_TYPE,
-                "Cannot change column {} from {} to {}: a SimpleAggregateFunction column keeps the values aggregated by its function, "
-                "so the function and its parameters cannot change",
-                backQuote(name), from->getName(), to->getName());
-        return;
-    }
-
-    const auto * from_tuple = Nested::tryGetFlattenableTuple(from);
-    const auto * to_tuple = Nested::tryGetFlattenableTuple(to);
-    if (!from_tuple || !to_tuple)
-        return;
-
-    const auto positions = tryGetTupleCastElementPositions(*from_tuple, *to_tuple);
-    if (!positions)
-        return;
-
-    for (size_t i = 0; i < positions->size(); ++i)
-    {
-        if (const auto & position = (*positions)[i])
-            checkSimpleAggregateFunctionsAreKept(
-                Nested::concatenateName(name, to_tuple->getElementNames()[i]),
-                from_tuple->getElements()[*position],
-                to_tuple->getElements()[i]);
-    }
 }
 
 }
@@ -1001,7 +966,12 @@ void AlterCommand::apply(
                                 "Cannot add enum values to column {} of type {}: the new type would be a plain Enum without the "
                                 "SimpleAggregateFunction. Use MODIFY COLUMN with the full SimpleAggregateFunction type instead",
                                 backQuote(target_column), column.type->getName());
-                        checkSimpleAggregateFunctionsAreKept(target_column, column.type, data_type);
+                        if (!haveSameSimpleAggregateFunctions(column.type, data_type))
+                            throw Exception(ErrorCodes::CANNOT_CONVERT_TYPE,
+                                "Cannot change column {} from {} to {}: the stored values are aggregated by the SimpleAggregateFunction "
+                                "functions of the current type, so these functions, their parameters and the aggregated tuple elements "
+                                "cannot change",
+                                backQuote(target_column), column.type->getName(), data_type->getName());
                     }
                     column.type = data_type;
                     /// Update statistics data type to match the new column type

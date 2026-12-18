@@ -62,6 +62,28 @@ SELECT k, t FROM t_saf_tuple;
 SELECT count() FROM system.mutations WHERE database = currentDatabase() AND table = 't_saf_tuple';
 DROP TABLE t_saf_tuple;
 
+-- A function of the whole tuple and functions of its elements aggregate differently, in both directions.
+DROP TABLE IF EXISTS t_saf_whole_tuple;
+CREATE TABLE t_saf_whole_tuple (k UInt8, e Tuple(a SimpleAggregateFunction(sum, UInt64)), w SimpleAggregateFunction(max, Tuple(a UInt64)),
+    n Tuple(x Tuple(a SimpleAggregateFunction(sum, UInt64))))
+ENGINE = AggregatingMergeTree ORDER BY k SETTINGS allow_tuple_element_aggregation = 1;
+INSERT INTO t_saf_whole_tuple VALUES (1, (10,), (10,), ((10,),));
+INSERT INTO t_saf_whole_tuple VALUES (1, (20,), (20,), ((20,),));
+OPTIMIZE TABLE t_saf_whole_tuple FINAL;
+ALTER TABLE t_saf_whole_tuple MODIFY COLUMN e SimpleAggregateFunction(max, Tuple(a UInt64)); -- { serverError CANNOT_CONVERT_TYPE }
+ALTER TABLE t_saf_whole_tuple MODIFY COLUMN w Tuple(a SimpleAggregateFunction(sum, UInt64)); -- { serverError CANNOT_CONVERT_TYPE }
+ALTER TABLE t_saf_whole_tuple MODIFY COLUMN n SimpleAggregateFunction(max, Tuple(x Tuple(a UInt64))); -- { serverError CANNOT_CONVERT_TYPE }
+ALTER TABLE t_saf_whole_tuple MODIFY COLUMN n Tuple(x SimpleAggregateFunction(max, Tuple(a UInt64))); -- { serverError CANNOT_CONVERT_TYPE }
+INSERT INTO t_saf_whole_tuple VALUES (1, (5,), (5,), ((5,),));
+OPTIMIZE TABLE t_saf_whole_tuple FINAL;
+SELECT k, e, w, n FROM t_saf_whole_tuple;
+-- A plain tuple on the other side is still allowed.
+ALTER TABLE t_saf_whole_tuple MODIFY COLUMN w Tuple(a UInt64);
+ALTER TABLE t_saf_whole_tuple MODIFY COLUMN w SimpleAggregateFunction(max, Tuple(a UInt64));
+SELECT name, type FROM system.columns WHERE database = currentDatabase() AND table = 't_saf_whole_tuple' ORDER BY name;
+SELECT count() FROM system.mutations WHERE database = currentDatabase() AND table = 't_saf_whole_tuple';
+DROP TABLE t_saf_whole_tuple;
+
 -- ReplicatedMergeTree goes through the same check.
 DROP TABLE IF EXISTS t_saf_replicated;
 CREATE TABLE t_saf_replicated (k UInt8, s SimpleAggregateFunction(sum, UInt64))

@@ -16,6 +16,12 @@ s	SimpleAggregateFunction(sum, Nullable(UInt64))
 0
 1	(35,20)
 0
+1	(35)	(20)	((35))
+e	Tuple(a SimpleAggregateFunction(sum, UInt64))
+k	UInt8
+n	Tuple(x Tuple(a SimpleAggregateFunction(sum, UInt64)))
+w	SimpleAggregateFunction(max, Tuple(a UInt64))
+0
 SimpleAggregateFunction(sum, UInt64)
 e	SimpleAggregateFunction(min, Enum8(\'a\' = 1, \'b\' = 2, \'c\' = 3))
 k	UInt8
