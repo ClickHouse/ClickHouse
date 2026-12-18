@@ -16122,7 +16122,7 @@ MergeTreeData::CurrentlyMovingPartsTaggerPtr MergeTreeData::selectPartsForMove()
             return false;
         }
         /// The commit stamps the part that the transaction holds: a copy that replaced it before would stay unstamped
-        if (part->version->isCreatedByUncommittedTransaction())
+        if (!part->version->getInfo().isCreated())
         {
             *reason = "part is created by a transaction that has not committed yet.";
             return false;
@@ -16158,7 +16158,7 @@ MergeTreeData::CurrentlyMovingPartsTaggerPtr MergeTreeData::checkPartsForMove(co
             throw Exception(ErrorCodes::PART_IS_TEMPORARILY_LOCKED,
                             "Cannot move part '{}' because it's participating in background process", part->name);
 
-        if (part->version->isCreatedByUncommittedTransaction())
+        if (!part->version->getInfo().isCreated())
             throw Exception(ErrorCodes::SERIALIZATION_ERROR,
                             "Cannot move part '{}' whose creation_tid {} has not committed yet",
                             part->name, part->version->getInfo().creation_tid);
