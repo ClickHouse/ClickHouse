@@ -77,6 +77,28 @@ void MergedData::initialize(const Block & header, const IMergingAlgorithm::Input
     }
 }
 
+bool MergedData::hasReplicatedColumns(const Chunk & chunk)
+{
+    if (!chunk)
+        return false;
+    for (const auto & column : chunk.getColumns())
+    {
+        if (column->isReplicated())
+            return true;
+    }
+    return false;
+}
+
+bool MergedData::hasReplicatedColumns(const IMergingAlgorithm::Inputs & inputs)
+{
+    for (const auto & input : inputs)
+    {
+        if (hasReplicatedColumns(input.chunk))
+            return true;
+    }
+    return false;
+}
+
 void MergedData::insertRow(const ColumnRawPtrs & raw_columns, size_t row, size_t block_size)
 {
     flushRows();
