@@ -13,7 +13,7 @@ class IRowOutputFormat;
 using IOutputFormatPtr = std::shared_ptr<IOutputFormat>;
 
 
-/// Storage sink for streaming engines like Kafka/RabbitMQ/NATS.
+/// Storage sink for streaming engines like Kafka/RabbitMQ/NATS/Pulsar.
 /// It implements formatting input data into messages.
 /// For row-based formats like TSV, CSV, JSONEachRow, etc, each message
 /// contains from 1 to max_rows_per_message rows.
@@ -65,10 +65,6 @@ public:
     void onFinish() override;
     void onCancel() noexcept override;
     void onException(std::exception_ptr /* exception */) override;
-
-protected:
-    /// Do some specific initialization before consuming data.
-    void initialize() {}
 
 private:
     const String format_name;

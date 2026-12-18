@@ -83,7 +83,6 @@ void MessageQueueSink::onStart()
         getLogger("MessageQueueSink"),
         "Executing startup for MessageQueueSink");
 
-    initialize();
     producer->start(context);
 
     buffer = std::make_unique<WriteBufferFromOwnString>();
