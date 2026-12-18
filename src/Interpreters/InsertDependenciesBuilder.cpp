@@ -2030,10 +2030,11 @@ Chain InsertDependenciesBuilder::createPreSink(StorageIDMaybeEmpty view_id) cons
     /// The input of an insert into a materialized view has the types of the view query. EPHEMERAL columns are not in
     /// the output header, but the defaults read them, so convert them to their declared types, as a direct insert does.
     /// A `Nullable` input stays `Nullable`: `insert_null_as_default` lets the defaults see the NULL.
-    /// The type is set even if it equals the input type, e.g. for another time zone, because the defaults take it from here.
+    /// A type that `equals` the input type, e.g. with another time zone, gets no cast from `makeConvertingActions`, so one is added.
     /// A NULL added by `Nullable` must come only from the source, so a value that fails to convert is still an error.
     const auto & inner_columns = inner_metadata->getColumns();
     std::vector<bool> nulls_from_source_only(to_convert.size(), false);
+    NameSet ephemeral_columns;
     for (size_t i = 0; i < to_convert.size(); ++i)
     {
         auto & column = to_convert[i];
@@ -2048,6 +2049,7 @@ Chain InsertDependenciesBuilder::createPreSink(StorageIDMaybeEmpty view_id) cons
             nulls_from_source_only[i] = true;
         }
         column = ColumnWithTypeAndName(type, column.name);
+        ephemeral_columns.insert(column.name);
     }
 
     auto converting_types_dag = ActionsDAG::makeConvertingActions(
@@ -2061,6 +2063,16 @@ Chain InsertDependenciesBuilder::createPreSink(StorageIDMaybeEmpty view_id) cons
         /*columns_contain_compiled_function=*/ nullptr,
         /*materialize_constants=*/ true,
         &nulls_from_source_only);
+
+    for (const auto & column : to_convert)
+    {
+        if (!ephemeral_columns.contains(column.name))
+            continue;
+
+        const auto & node = converting_types_dag.findInOutputs(column.name);
+        if (node.result_type->getName() != column.type->getName())
+            converting_types_dag.addOrReplaceInOutputs(converting_types_dag.addCast(node, column.type, column.name, insert_context));
+    }
 
     auto adding_missing_defaults_dag = addMissingDefaults(
         Block(to_convert),
