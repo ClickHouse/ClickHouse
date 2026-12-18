@@ -4,8 +4,6 @@
 #include <Interpreters/JoinOperator.h>
 #include <IO/Operators.h>
 
-#include <ranges>
-
 namespace DB
 {
 
@@ -53,9 +51,14 @@ DPJoinEntryPtr evaluateJoin(
         || query_graph.areTransitivelyConnected(left->relations, right->relations);
     auto effective_kind = (connected && join_kind == JoinKind::Cross) ? JoinKind::Inner : join_kind;
     auto cardinality = estimateJoinCardinality(left, right, selectivity, effective_kind);
-    JoinOperator join_operator(
-        effective_kind, JoinStrictness::All, JoinLocality::Unspecified,
-        std::ranges::to<VectorWithMemoryTracking<JoinActionRef>>(predicates | std::views::transform([](const auto * p) { return *p; })));
+    JoinOperator join_operator(effective_kind, JoinStrictness::All, JoinLocality::Unspecified);
+    for (const auto * predicate : predicates)
+    {
+        if (query_graph.filter_edges.contains(predicate->getNode()))
+            join_operator.residual_filter.push_back(*predicate);
+        else
+            join_operator.expression.push_back(*predicate);
+    }
     auto new_entry = std::make_shared<DPJoinEntry>(
         left, right, new_cost, selectivity.reported_value, cardinality, std::move(join_operator));
 

@@ -107,7 +107,7 @@ DPJoinEntryPtr GreedyJoinOrderOptimizer::solve()
                         /// ON clause, where it would affect matching instead of filtering and
                         /// let non-matching rows of the preserved side survive NULL-extended.
                         /// Apply it after the join instead.
-                        if (is_inner_step || query_graph.outer_join_conditions.contains(*e))
+                        if (!query_graph.filter_edges.contains(e->getNode()) && (is_inner_step || query_graph.outer_join_conditions.contains(*e)))
                             join_operator.expression.push_back(*e);
                         else
                             join_operator.residual_filter.push_back(*e);

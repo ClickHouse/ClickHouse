@@ -12,6 +12,7 @@
 #include <Common/EquivalenceClasses.h>
 #include <Common/logger_useful.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
@@ -142,6 +143,11 @@ struct QueryGraph
     /// relations are available, but they must not be merged into an outer join's ON clause -
     /// they go to the post-join `residual_filter` instead.
     UnorderedMapWithMemoryTracking<JoinActionRef, BitSet> outer_join_conditions;
+
+    /// Edges that come from a filter between joins of the original tree (`query_plan_merge_filters_into_join`), by the node
+    /// of the edge. Such an edge is applied as a filter after the join that gets it (`residual_filter`), never as a join
+    /// condition. Its source relations are the relations it has to wait for, which can be more than the ones it reads.
+    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> filter_edges;
 
     /// Relations on the null-supplying side of an outer join that `join_kinds` cannot hold, because
     /// that side has more than one relation. They are kept out of column equivalences like the
