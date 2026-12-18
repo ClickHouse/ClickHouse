@@ -111,6 +111,12 @@ public:
     /// handshake, on the connection that the initial query came through. Empty if that connection is not
     /// secure or the client sent no SNI. It tells under which of its host names the server was addressed.
     String tls_sni;
+    /// The TLS protocol version, cipher suite and key exchange group negotiated on the connection that this
+    /// server received the query through. Empty if that connection is not secure. Like `is_secure`, and unlike
+    /// `tls_sni`, they are not forwarded: for a secondary query they describe the connection from the initiator.
+    String tls_version;
+    String tls_cipher;
+    String tls_group;
 
     /// For tcp
     String os_user;
@@ -185,6 +191,9 @@ public:
     /// Server-internal query (not user-issued), propagated to remote queries.
     /// Independent of `query_kind == SECONDARY_QUERY`: either can hold without the other.
     bool is_internal = false;
+    /// Not sent. A replay (`Context::setReplayNamedCollectionRights`) forwards an empty `initial_user`, which runs with full
+    /// access on the next server over an interserver secret, so `Connection::sendQuery` refuses that.
+    bool is_restricted_replay = false;
 
     /// For parallel processing on replicas
     bool collaborate_with_initiator{false};

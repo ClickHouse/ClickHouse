@@ -89,6 +89,7 @@ struct MatchImpl
 {
     static constexpr bool use_default_implementation_for_constants = true;
     static constexpr bool supports_start_pos = false;
+    static constexpr bool is_boolean_valued = true;
     static constexpr auto name = Name::name;
 
     static ColumnNumbers getArgumentsThatAreAlwaysConstant() { return {2};}
@@ -129,6 +130,88 @@ struct MatchImpl
         }
     }
 
+    /// Whether the rows that have the required substring, which it puts in `rows`, hold under 5% of the bytes, or more for a matcher
+    /// of more than 50 ops a block: a matcher of rows on just those rows then beats bit streams.
+    static bool isRareInRows(
+        const RegexpBitstreamMatcher & matcher, ColumnString::CharsView haystack_data, ColumnString::OffsetsView haystack_offsets,
+        size_t input_rows_count, VectorWithMemoryTracking<size_t> & rows)
+    {
+        constexpr size_t typical_block_ops = 50;
+        const std::string_view substring = matcher.required_substring;
+        const size_t block_ops = std::max(matcher.block_ops, typical_block_ops);
+        /// A shorter substring is in too many rows to be worth it.
+        if (substring.size() < 3)
+            return false;
+        const UInt8 * const begin = haystack_data.data();
+        const UInt8 * const end = begin + haystack_offsets[input_rows_count - 1];
+        const size_t bytes = end - begin;
+        VolnitskyUTF8 searcher(substring.data(), substring.size(), bytes);
+        size_t bytes_with_substring = 0;
+        size_t row = 0;
+        const UInt8 * pos = begin;
+        while (pos < end && end != (pos = searcher.search(pos, end - pos)))
+        {
+            while (begin + haystack_offsets[row] <= pos)
+                ++row;
+            bytes_with_substring += haystack_offsets[row] - (row ? haystack_offsets[row - 1] : 0);
+            /// A frequent substring is known to be so after a few rows.
+            if (bytes_with_substring * 20 * typical_block_ops >= bytes * block_ops)
+                return false;
+            rows.push_back(row);
+            pos = begin + haystack_offsets[row];
+            ++row;
+        }
+        return true;
+    }
+
+    /// Whether matchers that stop at a row's first match beat bit streams; costs are in bit-stream bytes, measured on 4 KiB rows.
+    static bool matchesEarlyInRows(
+        const RegexpBitstreamMatcher & matcher, ColumnString::CharsView haystack_data, ColumnString::OffsetsView haystack_offsets,
+        size_t input_rows_count)
+    {
+        constexpr size_t row_cost = 256;
+        constexpr size_t byte_cost = 20;
+        constexpr size_t max_sample_rows = 16;
+        if (haystack_offsets[input_rows_count - 1] < input_rows_count * 2 * row_cost)
+            return false;
+
+        auto row_offset = [&](size_t row) -> size_t { return row ? haystack_offsets[row - 1] : 0; };
+        const size_t sample_rows = std::min(input_rows_count, max_sample_rows);
+        size_t rows[max_sample_rows];
+        UInt64 prefix_offsets[max_sample_rows];
+        size_t prefix_bytes = 0;
+        for (size_t i = 0; i < sample_rows; ++i)
+        {
+            rows[i] = input_rows_count * i / sample_rows;
+            const size_t size = haystack_offsets[rows[i]] - row_offset(rows[i]);
+            /// A match after 1/20 of a row does not pay off.
+            prefix_bytes += std::min(size, std::max<size_t>(size / 16, 64));
+            prefix_offsets[i] = prefix_bytes;
+        }
+        PODArray<UInt8> prefixes;
+        prefixes.resize(prefix_bytes);
+        for (size_t i = 0; i < sample_rows; ++i)
+        {
+            const size_t begin = i ? prefix_offsets[i - 1] : 0;
+            memcpy(prefixes.data() + begin, haystack_data.data() + row_offset(rows[i]), prefix_offsets[i] - begin);
+        }
+        UInt64 ends[max_sample_rows];
+        findFirstRegexpBitstreamMatchEnds(matcher, prefixes.data(), prefix_offsets, sample_rows, ends);
+
+        size_t row_matcher_cost = 0;
+        size_t bitstream_cost = 0;
+        for (size_t i = 0; i < sample_rows; ++i)
+        {
+            const size_t size = haystack_offsets[rows[i]] - row_offset(rows[i]);
+            const size_t prefix_size = prefix_offsets[i] - (i ? prefix_offsets[i - 1] : 0);
+            /// A match that ends with a cut prefix may be one only there, as with `$`.
+            const bool early = ends[i] && (ends[i] < prefix_size || prefix_size == size);
+            row_matcher_cost += row_cost + byte_cost * (early ? ends[i] : size);
+            bitstream_cost += size;
+        }
+        return row_matcher_cost < bitstream_cost;
+    }
+
 #ifndef NDEBUG
     /// Assert that the JIT-compiled matcher agrees with RE2 for every row. Debug builds only.
     static void verifyMatchAgainstRE2(
@@ -163,7 +246,8 @@ struct MatchImpl
         PaddedPODArray<UInt8> & res,
         [[maybe_unused]] ColumnUInt8 * res_null,
         size_t input_rows_count,
-        size_t regexp_jit_min_count = std::numeric_limits<size_t>::max())
+        size_t regexp_jit_min_count = std::numeric_limits<size_t>::max(),
+        bool regexp_jit_bitstream = false)
     {
         /// `res_null` serves as an output parameter for implementing an XYZOrNull variant.
         chassert(!res_null);
@@ -190,6 +274,10 @@ struct MatchImpl
             return;
         }
 
+        /// The rows that can match, if the matchers of rows check only them.
+        VectorWithMemoryTracking<size_t> rows_with_substring;
+        bool only_rows_with_substring = false;
+
         /// Fast path: a JIT-compiled matcher for a simple regular expression (see `CompileRegexp.h`).
         /// LIKE and SIMILAR TO patterns are not regular expressions (the needle is not an RE2 pattern),
         /// so they never take this path.
@@ -197,26 +285,73 @@ struct MatchImpl
         {
             if (regexp_jit_min_count != std::numeric_limits<size_t>::max())
             {
+                /// Matches all rows in one pass over the column, see `Common/RegexpJIT/BitstreamProgram.h`.
+                RegexpBitstreamMatcher bitstream_matcher;
+                if (regexp_jit_bitstream)
+                    bitstream_matcher = getRegexpBitstreamMatcher(needle, case_insensitive, /* dot_all */ true, regexp_jit_min_count);
+                if (bitstream_matcher)
+                {
+                    only_rows_with_substring
+                        = isRareInRows(bitstream_matcher, haystack_data, haystack_offsets, input_rows_count, rows_with_substring);
+                    if (only_rows_with_substring
+                        || (!bitstream_matcher.anchored_start
+                            && matchesEarlyInRows(bitstream_matcher, haystack_data, haystack_offsets, input_rows_count)))
+                        bitstream_matcher = {};
+                }
+                auto match_bitstream = [&]
+                {
+                    matchRegexpBitstream(bitstream_matcher, haystack_data.data(), haystack_offsets.data(), input_rows_count, res.data(), negate);
+#ifndef NDEBUG
+                    verifyMatchAgainstRE2(haystack_data, haystack_offsets, needle, res, input_rows_count);
+#endif
+                };
+                /// After `^`, the matcher below stops at the first failing byte; bit streams read every byte.
+                if (bitstream_matcher && !bitstream_matcher.anchored_start)
+                {
+                    match_bitstream();
+                    return;
+                }
+
                 /// `match`/`extract` build RE2 with `RE_DOT_NL` (see `Regexps::createRegexp`), so `.` matches newline.
                 if (auto matcher = getRegexpJITMatcher(needle, case_insensitive, /* dot_all */ true, regexp_jit_min_count))
                 {
                     /// Allocated once per call (not per row); reused for every row below.
                     VectorWithMemoryTracking<const uint8_t *> capture_starts(matcher.num_captures);
                     VectorWithMemoryTracking<const uint8_t *> capture_ends(matcher.num_captures);
+                    RegexpJITSearcher jit_searcher(matcher, haystack_data.data(), haystack_data.size());
 
-                    size_t prev_offset = 0;
-                    for (size_t i = 0; i < input_rows_count; ++i)
+                    if (only_rows_with_substring)
                     {
-                        const auto * str_begin = reinterpret_cast<const uint8_t *>(haystack_data.data() + prev_offset);
-                        const auto * str_end = reinterpret_cast<const uint8_t *>(haystack_data.data() + haystack_offsets[i]);
-                        const bool matched = callJITFunction(matcher.func, str_begin, str_end, str_begin, capture_starts.data(), capture_ends.data()) == 1;
-                        res[i] = negate ^ matched;
-                        prev_offset = haystack_offsets[i];
+                        memset(res.data(), negate, input_rows_count * sizeof(res[0]));
+                        for (const size_t i : rows_with_substring)
+                        {
+                            const auto * str_begin = reinterpret_cast<const uint8_t *>(haystack_data.data() + haystack_offsets[static_cast<ssize_t>(i) - 1]);
+                            const auto * str_end = reinterpret_cast<const uint8_t *>(haystack_data.data() + haystack_offsets[i]);
+                            res[i] = negate ^ jit_searcher.search(str_begin, str_end, str_begin, capture_starts.data(), capture_ends.data());
+                        }
+                    }
+                    else
+                    {
+                        size_t prev_offset = 0;
+                        for (size_t i = 0; i < input_rows_count; ++i)
+                        {
+                            const auto * str_begin = reinterpret_cast<const uint8_t *>(haystack_data.data() + prev_offset);
+                            const auto * str_end = reinterpret_cast<const uint8_t *>(haystack_data.data() + haystack_offsets[i]);
+                            const bool matched = jit_searcher.search(str_begin, str_end, str_begin, capture_starts.data(), capture_ends.data());
+                            res[i] = negate ^ matched;
+                            prev_offset = haystack_offsets[i];
+                        }
                     }
 
 #ifndef NDEBUG
                     verifyMatchAgainstRE2(haystack_data, haystack_offsets, needle, res, input_rows_count);
 #endif
+                    return;
+                }
+
+                if (bitstream_matcher)
+                {
+                    match_bitstream();
                     return;
                 }
             }
@@ -272,7 +407,16 @@ struct MatchImpl
         regexp.getAnalyzeResult(required_substring, is_trivial, required_substring_is_prefix);
         const RegexpMatchKind match_kind = regexp.getMatchKind();
 
-        if (required_substring.empty())
+        if (only_rows_with_substring)
+        {
+            memset(res.data(), negate, input_rows_count * sizeof(res[0]));
+            for (const size_t i : rows_with_substring)
+            {
+                const size_t offset = haystack_offsets[static_cast<ssize_t>(i) - 1];
+                res[i] = negate ^ regexp.match(reinterpret_cast<const char *>(&haystack_data[offset]), haystack_offsets[i] - offset);
+            }
+        }
+        else if (required_substring.empty())
         {
             if (!regexp.getRE2()) /// An empty regexp. Always matches.
                 memset(res.data(), !negate, input_rows_count * sizeof(res[0]));

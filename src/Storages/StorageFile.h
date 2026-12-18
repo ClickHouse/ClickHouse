@@ -171,8 +171,9 @@ public:
 
     static SchemaCache & getSchemaCache(const ContextPtr & context);
 
-    /// Renaming the files read (`rename_files_after_processing`) is a write to the source.
-    static void checkAccessForRenamingFiles(const ContextPtr & context);
+    /// A write to the source other than an insert into it (renaming the files read, recording the rows an
+    /// input format skipped): needs `WRITE ON FILE` and is refused in readonly mode.
+    static void checkAccessForWritingFiles(const ContextPtr & context);
 
     bool supportsTrivialCountOptimization(const StorageSnapshotPtr &, ContextPtr) const override { return true; }
 
@@ -498,6 +499,8 @@ private:
     NamesAndTypesList requested_columns;
     NamesAndTypesList requested_virtual_columns;
     Block block_for_format;
+    /// See `getColumnNamesHashForNumRowsCache`, computed once since the header and the format do not change between files.
+    std::optional<UInt128> num_rows_cache_header_hash;
     SerializationInfoByName serialization_hints;
     NameSet map_columns_read_by_keys;
     NameSet map_columns_read_by_values;

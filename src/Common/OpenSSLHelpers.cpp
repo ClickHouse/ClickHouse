@@ -14,6 +14,7 @@
 #include <openssl/core_names.h>
 #include <openssl/obj_mac.h>
 #include <openssl/pem.h>
+#include <openssl/ssl.h>
 #include <openssl/x509v3.h>
 
 #include <base/scope_guard.h>
@@ -330,6 +331,20 @@ String getOpenSSLErrors()
         out.append(str, len);
         return 1;
     }, &res);
+    return res;
+}
+
+TLSConnectionParameters getTLSConnectionParameters(SSL * ssl)
+{
+    if (!ssl || !SSL_is_init_finished(ssl))
+        return {};
+
+    TLSConnectionParameters res;
+    res.version = SSL_get_version(ssl);
+    if (const SSL_CIPHER * cipher = SSL_get_current_cipher(ssl))
+        res.cipher = SSL_CIPHER_get_name(cipher);
+    if (const char * group = SSL_get0_group_name(ssl))
+        res.group = group;
     return res;
 }
 

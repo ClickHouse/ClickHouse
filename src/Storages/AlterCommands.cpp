@@ -1,7 +1,9 @@
+#include <Compression/CompressionCodecQuantized.h>
 #include <Compression/CompressionFactory.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeAggregateFunction.h>
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeDate.h>
 #include <DataTypes/DataTypeDateTime.h>
 #include <DataTypes/DataTypeEnum.h>
@@ -38,6 +40,7 @@
 #include <Parsers/ASTColumnDeclaration.h>
 #include <Parsers/ASTConstraintDeclaration.h>
 #include <Parsers/ASTExpressionList.h>
+#include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTIndexDeclaration.h>
 #include <Parsers/ASTProjectionDeclaration.h>
@@ -87,6 +90,7 @@ namespace ErrorCodes
     extern const int DUPLICATE_COLUMN;
     extern const int NOT_IMPLEMENTED;
     extern const int ALTER_OF_COLUMN_IS_FORBIDDEN;
+    extern const int CANNOT_CONVERT_TYPE;
     extern const int ILLEGAL_SYNTAX_FOR_DATA_TYPE;
     extern const int NO_SUCH_COLUMN_IN_TABLE;
     extern const int SUPPORT_IS_DISABLED;
@@ -653,6 +657,7 @@ std::optional<AlterCommand> AlterCommand::parse(const ASTAlterCommand * command_
         command.ast = command_ast->clone();
         command.type = AlterCommand::MODIFY_SETTING;
         parseSettingsChangesAndResets(command_ast->settings_changes->as<ASTSetQuery &>(), command.settings_changes, command.settings_resets);
+        command.on_local_group = command_ast->on_local_group;
         return command;
     }
     if (command_ast->type == ASTAlterCommand::MODIFY_DATABASE_SETTING)
@@ -683,6 +688,7 @@ std::optional<AlterCommand> AlterCommand::parse(const ASTAlterCommand * command_
             if (!insertion.second)
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "Duplicate setting name {}", backQuote(identifier.name()));
         }
+        command.on_local_group = command_ast->on_local_group;
         return command;
     }
     if (command_ast->type == ASTAlterCommand::MODIFY_QUERY)
@@ -790,6 +796,7 @@ std::optional<AlterCommand> AlterCommand::extractSettingsResets()
     AlterCommand reset_command;
     reset_command.ast = ast;
     reset_command.type = RESET_SETTING;
+    reset_command.on_local_group = on_local_group;
     reset_command.settings_resets = std::move(settings_resets);
     settings_resets.clear();
     return reset_command;
@@ -953,6 +960,20 @@ void AlterCommand::apply(
 
                 if (data_type)
                 {
+                    if (!isSecondaryDDLReplay(context))
+                    {
+                        if (add_enum_values && dynamic_cast<const DataTypeCustomSimpleAggregateFunction *>(column.type->getCustomName()))
+                            throw Exception(ErrorCodes::CANNOT_CONVERT_TYPE,
+                                "Cannot add enum values to column {} of type {}: the new type would be a plain Enum without the "
+                                "SimpleAggregateFunction. Use MODIFY COLUMN with the full SimpleAggregateFunction type instead",
+                                backQuote(target_column), column.type->getName());
+                        if (!haveSameSimpleAggregateFunctions(column.type, data_type))
+                            throw Exception(ErrorCodes::CANNOT_CONVERT_TYPE,
+                                "Cannot change column {} from {} to {}: the stored values are aggregated by the SimpleAggregateFunction "
+                                "functions of the current type, so these functions, their parameters and the aggregated tuple elements "
+                                "cannot change",
+                                backQuote(target_column), column.type->getName(), data_type->getName());
+                    }
                     column.type = data_type;
                     /// Update statistics data type to match the new column type
                     if (!column.statistics.empty())
@@ -1386,25 +1407,24 @@ void AlterCommand::apply(
         /// its initiator has committed does not check it: the initiator has accepted the query, maybe with a version
         /// that did not have the check, and the replica has to store the same expressions as the initiator.
         const bool is_secondary_replay = isSecondaryDDLReplay(context);
-        auto rename_in = [&](ASTPtr & expression, RenameColumnData & data)
+        auto rename_in = [&](ASTPtr & expression, RenameColumnData & data, bool is_ttl = false)
         {
             if (is_secondary_replay)
                 RenameColumnVisitor(data).visit(expression);
             else
-                renameColumnInStoredExpression(expression, data);
+                renameColumnInStoredExpression(expression, data, is_ttl);
         };
+        renameColumnInColumnDefaults(metadata.columns, rename_data, /*check=*/ !is_secondary_replay);
         for (const auto & column : metadata.columns)
         {
             metadata.columns.modify(column.name, [&](ColumnDescription & column_to_modify)
             {
-                if (column_to_modify.default_desc.expression)
-                    rename_in(column_to_modify.default_desc.expression, rename_data);
                 if (column_to_modify.ttl)
-                    rename_in(column_to_modify.ttl, rename_data);
+                    rename_in(column_to_modify.ttl, rename_data, /*is_ttl=*/ true);
             });
         }
         if (metadata.table_ttl.definition_ast)
-            rename_in(metadata.table_ttl.definition_ast, rename_data);
+            rename_in(metadata.table_ttl.definition_ast, rename_data, /*is_ttl=*/ true);
 
         auto constraints_data = metadata.constraints.getConstraints();
         for (auto & constraint : constraints_data)
@@ -1440,7 +1460,31 @@ void AlterCommand::apply(
                     index.column_names = {rename_to};
             }
             else
-                rename_in(index.definition_ast, rename_data);
+            {
+                const auto & declaration = index.definition_ast->as<const ASTIndexDeclaration &>();
+                ASTPtr expression = declaration.getExpression();
+                rename_in(expression, rename_data);
+
+                /// Of the named arguments of a `text` index, only the values of `preprocessor` and `postprocessor` can reference columns.
+                auto index_type = declaration.getType();
+                if (index_type && index_type->arguments)
+                {
+                    for (auto argument : index_type->arguments->children)
+                    {
+                        const auto * function = argument->as<ASTFunction>();
+                        if (function && function->name == "equals" && function->arguments && function->arguments->children.size() == 2)
+                        {
+                            if (const auto * key = function->arguments->children[0]->as<ASTIdentifier>())
+                            {
+                                if (key->name() != "preprocessor" && key->name() != "postprocessor")
+                                    continue;
+                                argument = function->arguments->children[1];
+                            }
+                        }
+                        rename_in(argument, rename_data);
+                    }
+                }
+            }
         }
     }
     else if (type == MODIFY_SQL_SECURITY)
@@ -2247,7 +2291,7 @@ void AlterCommands::prepare(const StorageInMemoryMetadata & metadata, bool share
 
                             if (eti.is_nullable)
                             {
-                                command.data_type = std::make_shared<DataTypeNullable>(command.data_type);
+                                command.data_type = make_intrusive<DataTypeNullable>(command.data_type);
                             }
 
                             /// Advance the working snapshot so that a subsequent command in the same
@@ -2341,10 +2385,26 @@ void validateSubcolumnCodecCommand(
         command.codec, subcolumn.type, CodecValidationSettings(context->getSettingsRef()));
 }
 
+void checkQuantizedCodecIsSupported(const AlterCommand & command, const StoragePtr & table, const ContextPtr & context)
+{
+    if (tryExtractQuantizedCodecParams(command.codec) && !table->supportsQuantizedCodec() && !isSecondaryDDLReplay(context))
+        throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Engine {} doesn't support the Quantized codec of column {}",
+            table->getName(), backQuote(command.column_name));
+}
+
 }
 
 void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
 {
+    /// `ON LOCAL GROUP` commands change only the runtime overrides, the storage checks them in `prepareLocalGroupSettings`.
+    if (anyOnLocalGroup())
+    {
+        if (!table->supportsLocalGroupSettings())
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "`ON LOCAL GROUP` is only supported for `SharedMergeTree` tables and refreshable materialized views in `Shared` databases");
+        return;
+    }
+
     /// Load the table before taking its metadata: a table that is not loaded yet has no virtual columns.
     const auto table_merge_tree = castStorage<MergeTreeData>(table, DeferredTable::Load);
     const bool reject_reserved_names = (table_merge_tree || table->isMergeTree())
@@ -2373,6 +2433,7 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
     if (const auto * mv = dynamic_cast<const StorageMaterializedView *>(table.get()))
         defaults_evaluated_at_insert_time = mv->hasInnerTable();
     NameSet modified_columns;
+    NameSet cleared_columns;
     NameSet renamed_columns;
     const CodecValidationSettings codec_validation_settings(context->getSettingsRef());
     for (size_t i = 0; i < size(); ++i)
@@ -2456,6 +2517,7 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
                     command.codec,
                     command.data_type,
                     codec_validation_settings);
+                checkQuantizedCodecIsSupported(command, table, context);
             }
 
             /// Advance the working snapshot with the exact columns apply() would materialize
@@ -2510,6 +2572,7 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
                     command.codec,
                     command.data_type ? command.data_type : all_columns.get(column_name).type,
                     codec_validation_settings);
+                checkQuantizedCodecIsSupported(command, table, context);
             }
             auto column_default = all_columns.getDefault(column_name);
             if (column_default)
@@ -2637,7 +2700,22 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
                         }
                     }
                 }
-                all_columns.remove(command.column_name);
+                if (command.clear)
+                {
+                    /// A replayed entry may have been committed by a server that did not check the members of the group.
+                    if (all_columns.has(command.column_name) || isSecondaryDDLReplay(context))
+                        cleared_columns.insert(command.column_name);
+                    else
+                    {
+                        /// The members of a group are not always adjacent: `ADD COLUMN n.c` appends `n.c`.
+                        const String prefix = command.column_name + ".";
+                        for (const auto & column : all_columns)
+                            if (column.name.starts_with(prefix))
+                                cleared_columns.insert(column.name);
+                    }
+                }
+                if (!command.clear && !command.partition)
+                    all_columns.remove(command.column_name);
             }
             else if (!command.if_exists)
             {
@@ -2723,6 +2801,10 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
                     "Cannot rename to {}: this column name is reserved for a virtual column. "
                     "Use another name or enable the setting `allow_reserved_column_names`",
                     backQuote(command.rename_to));
+
+            if (cleared_columns.contains(command.column_name))
+                throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Cannot rename and clear the same column {} "
+                                                             "in a single ALTER query", backQuote(command.column_name));
 
             if (modified_columns.contains(column_name))
                 throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Cannot rename and modify the same column {} "
@@ -2878,6 +2960,32 @@ bool AlterCommands::areNonReplicatedAlterCommands() const
 bool AlterCommands::isSettingsAlter() const
 {
     return std::all_of(begin(), end(), [](const AlterCommand & c) { return c.isSettingsAlter(); });
+}
+
+bool AlterCommands::anyOnLocalGroup() const
+{
+    return std::ranges::any_of(*this, &AlterCommand::on_local_group);
+}
+
+void AlterCommands::applySettingsCommands(SettingsChanges & changes) const
+{
+    for (const auto & command : *this)
+    {
+        /// The resets first, as within one command.
+        std::erase_if(changes, [&](const SettingChange & change)
+        {
+            return std::ranges::any_of(command.settings_resets, [&](const String & name) { return isSameSetting(change.name, name); });
+        });
+
+        for (const auto & change : command.settings_changes)
+        {
+            auto it = std::ranges::find_if(changes, [&](const SettingChange & existing) { return isSameSetting(existing.name, change.name); });
+            if (it != changes.end())
+                *it = change;
+            else
+                changes.push_back(change);
+        }
+    }
 }
 
 bool AlterCommands::isCommentAlter() const

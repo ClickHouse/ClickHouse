@@ -82,7 +82,7 @@ SELECT
     greatest(ProfileEvents['ReadCompressedBytes'], ProfileEvents['RuntimeDataflowStatisticsInputBytes'])
         <= least(ProfileEvents['ReadCompressedBytes'], ProfileEvents['RuntimeDataflowStatisticsInputBytes']) * 1.3
 FROM system.query_log
-WHERE (event_date >= yesterday()) AND (event_time >= NOW() - INTERVAL '15 MINUTES') AND (current_database = currentDatabase()) AND (log_comment LIKE 'query_%') AND (type = 'QueryFinish')
+WHERE (event_date >= yesterday()) AND (event_time >= NOW() - INTERVAL '10 MINUTES') AND (current_database = currentDatabase()) AND (log_comment LIKE 'query_%') AND (type = 'QueryFinish')
 ORDER BY event_time_microseconds;
 
 SELECT
@@ -90,7 +90,7 @@ SELECT
     sumIf(ProfileEvents['RuntimeDataflowStatisticsInputBytes'], log_comment = 'cache_2') = sumIf(ProfileEvents['RuntimeDataflowStatisticsInputBytes'], log_comment = 'cache_1'),
     sumIf(ProfileEvents['RuntimeDataflowStatisticsInputBytes'], log_comment = 'cache_1') > 0
 FROM system.query_log
-WHERE (event_date >= yesterday()) AND (event_time >= NOW() - INTERVAL '15 MINUTES') AND (current_database = currentDatabase()) AND (log_comment LIKE 'cache_%') AND (type = 'QueryFinish');
+WHERE (event_date >= yesterday()) AND (event_time >= NOW() - INTERVAL '10 MINUTES') AND (current_database = currentDatabase()) AND (log_comment LIKE 'cache_%') AND (type = 'QueryFinish');
 
 DROP TABLE t_wide;
 DROP TABLE t_compact;
