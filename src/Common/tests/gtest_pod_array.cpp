@@ -5,6 +5,8 @@
 
 #include <type_traits>
 
+#include <unistd.h>
+
 using namespace DB;
 
 
@@ -535,7 +537,7 @@ TEST(Common, PODNoOverallocation)
         }
     }
 
-    EXPECT_EQ(capacities, (std::vector<size_t>{3969, 8065, 16257, 32641, 65409, 130945, 262017, 524161, 1048449}));
+    EXPECT_EQ(capacities, (std::vector<size_t>{3961, 8057, 16249, 32633, 65401, 130937, 262009, 524153, 1048441}));
 }
 
 template <size_t size>
@@ -732,6 +734,195 @@ TEST(Common, PaddedSpan)
         /// The allocator and the initial size of the array do not matter.
         PaddedPODArray<UInt64, 64, Allocator<true>> arr{1, 3};
         EXPECT_EQ(sumOfSizes(arr), 3);
+    }
+}
+
+TEST(Common, PODArrayGuards)
+{
+    /// The guards do not change the padding that is available to the callers.
+    EXPECT_EQ(PaddedPODArray<UInt8>::pad_right, 63);
+    EXPECT_EQ(PaddedPODArray<UInt64>::pad_right, 64);
+    EXPECT_EQ(PaddedPODArray<UInt8>::left_guard_size, 8);
+    EXPECT_EQ(PaddedPODArray<ItemWithSize<16>>::left_guard_size, 8);
+    EXPECT_EQ(PaddedPODArray<UInt8>::right_guard_size, 8);
+    EXPECT_EQ(PaddedPODArray<ItemWithSize<16>>::right_guard_size, 16);
+    EXPECT_EQ(PODArray<UInt8>::left_guard_size, 0);
+    EXPECT_EQ(PODArray<UInt8>::right_guard_size, 0);
+
+    /// Writing to the whole right padding is allowed, also when the array is full, and across reallocations.
+    PaddedPODArray<UInt8> arr;
+    for (size_t i = 0; i < 100000; ++i)
+    {
+        arr.push_back(UInt8{1});
+        if (arr.size() == arr.capacity())
+            memset(arr.data() + arr.size(), 0xFF, PaddedPODArray<UInt8>::pad_right);
+    }
+    arr.shrink_to_fit();
+    memset(arr.data() + arr.size(), 0xFF, PaddedPODArray<UInt8>::pad_right);
+
+    PaddedPODArray<UInt8> other(size_t{10}, UInt8{2});
+    arr.swap(other);
+    EXPECT_EQ(arr.size(), 10);
+    EXPECT_EQ(other.size(), 100000);
+}
+
+TEST(CommonDeathTest, PODArrayLeftGuard)
+{
+    ::testing::FLAGS_gtest_death_test_style = "threadsafe";
+
+    /// A write to the element -1, which is zero.
+    EXPECT_DEATH(
+        {
+            PaddedPODArray<UInt64> arr(size_t{10}, UInt64{1});
+            volatile UInt64 * data = arr.data();
+            data[-1] = 1;
+        },
+        "the guard before the beginning of a PODArray is damaged");
+
+    /// A write before the element -1. ASan cannot poison these bytes, because they share its 8-byte granule with the element -1.
+    EXPECT_DEATH(
+        {
+            PaddedPODArray<UInt8> arr(size_t{10}, UInt8{1});
+            volatile UInt8 * data = arr.data();
+            data[-3] = 1;
+        },
+        "the guard before the beginning of a PODArray is damaged");
+
+    /// The guard is not zero, so that a write of zeros is found as well.
+    EXPECT_DEATH(
+        {
+            PaddedPODArray<UInt8> arr(size_t{10}, UInt8{1});
+            volatile UInt8 * data = arr.data();
+            data[-3] = 0;
+        },
+        "the guard before the beginning of a PODArray is damaged");
+
+    /// The guard of an array of words is a whole granule of ASan, which reports the write itself.
+#if defined(ADDRESS_SANITIZER)
+    const char * message = "use-after-poison";
+#else
+    const char * message = "the guard before the beginning of a PODArray is damaged";
+#endif
+    EXPECT_DEATH(
+        {
+            PaddedPODArray<UInt64> arr(size_t{10}, UInt64{1});
+            volatile UInt64 * data = arr.data();
+            data[-2] = 0;
+        },
+        message);
+
+    /// The guard is checked when the array grows as well.
+    EXPECT_DEATH(
+        {
+            PaddedPODArray<UInt8> arr(size_t{10}, UInt8{1});
+            volatile UInt8 * data = arr.data();
+            data[-2] = 1;
+            arr.resize(100000);
+            _exit(0);
+        },
+        "the guard before the beginning of a PODArray is damaged");
+}
+
+TEST(CommonDeathTest, PODArrayRightGuard)
+{
+    ::testing::FLAGS_gtest_death_test_style = "threadsafe";
+
+    /// The first byte after the right padding of a full array. ASan reports the write itself.
+#if defined(ADDRESS_SANITIZER)
+    const char * message = "container-overflow";
+#else
+    const char * message = "the guard after the end of a PODArray is damaged";
+#endif
+    EXPECT_DEATH(
+        {
+            PaddedPODArray<UInt8> arr;
+            arr.resize(100);
+            arr.resize(arr.capacity());
+            volatile UInt8 * data = arr.data();
+            data[arr.size() + PaddedPODArray<UInt8>::pad_right] = 1;
+        },
+        message);
+
+    /// The capacity is a whole number of elements, and the guard follows the padding of the last one,
+    /// also when the elements do not fill the storage.
+    EXPECT_DEATH(
+        {
+            using Array = PaddedPODArray<ItemWithSize<24>>;
+            Array arr;
+            arr.reserve(1);
+            arr.resize(arr.capacity());
+            volatile char * data = reinterpret_cast<char *>(arr.data());
+            data[arr.size() * sizeof(ItemWithSize<24>) + Array::pad_right] = 1;
+        },
+        message);
+}
+
+TEST(CommonDeathTest, PODArrayGuardsOfInlineArray)
+{
+    ::testing::FLAGS_gtest_death_test_style = "threadsafe";
+
+    using Array = PODArray<UInt64, 256, AllocatorWithStackMemory<Allocator<false>, 256, alignof(UInt64)>, PADDING_FOR_SIMD - 1, PADDING_FOR_SIMD>;
+
+#if defined(ADDRESS_SANITIZER)
+    const char * left_message = "use-after-poison";
+    const char * right_message = "container-overflow";
+#else
+    const char * left_message = "the guard before the beginning of a PODArray is damaged";
+    const char * right_message = "the guard after the end of a PODArray is damaged";
+#endif
+
+    /// The inline storage is left behind when the array is moved or swapped, so its guards are checked then.
+    EXPECT_DEATH(
+        {
+            Array arr;
+            arr.push_back(1);
+            volatile UInt64 * data = arr.data();
+            data[-2] = 1;
+            Array moved(std::move(arr));
+            _exit(0);
+        },
+        left_message);
+
+    EXPECT_DEATH(
+        {
+            Array arr;
+            arr.push_back(1);
+            Array on_heap;
+            on_heap.resize(1000);
+            volatile UInt64 * data = arr.data();
+            data[-2] = 1;
+            arr.swap(on_heap);
+            _exit(0);
+        },
+        left_message);
+
+    /// The right guards of two inline arrays are written anew by a swap.
+    EXPECT_DEATH(
+        {
+            Array lhs;
+            lhs.push_back(1);
+            Array rhs;
+            rhs.push_back(2);
+            volatile char * data = reinterpret_cast<char *>(lhs.data());
+            data[lhs.capacity() * sizeof(UInt64) + Array::pad_right] = 1;
+            lhs.swap(rhs);
+            _exit(0);
+        },
+        right_message);
+}
+
+TEST(Common, PODArrayGuardsWithZeroingAllocator)
+{
+    /// The elements that a zeroing allocator adds are zero: the guard of the smaller storage does not stay among them.
+    PaddedPODArray<UInt64, 4096, Allocator<true>> arr;
+    arr.resize(1);
+    arr[0] = 1;
+
+    for (size_t size : {64, 1000, 100000})
+    {
+        arr.resize(size);
+        for (size_t i = 1; i < size; ++i)
+            ASSERT_EQ(arr[i], 0) << "element " << i << " of " << size;
     }
 }
 

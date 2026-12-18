@@ -31,7 +31,7 @@ static constexpr auto PADDING_FOR_SIMD = 64;
   * Smaller values give better cache locality, less consumption of RAM, but more overhead to process the query.
   */
 static constexpr auto DEFAULT_BLOCK_SIZE
-    = 65409; /// 65536 - PADDING_FOR_SIMD - (PADDING_FOR_SIMD - 1) bytes padding that we usually have in = arrays
+    = 65401; /// 65536 - PADDING_FOR_SIMD - (PADDING_FOR_SIMD - 1) - 8 bytes of padding and of the right guard that we usually have in arrays
 
 /** Which blocks should be formed for insertion into the table, if we control the formation of blocks.
   * (Sometimes the blocks are inserted exactly such blocks that have been read / transmitted from the outside, and this parameter does not affect their size.)
@@ -39,7 +39,7 @@ static constexpr auto DEFAULT_BLOCK_SIZE
   *  and if the parts were small, then it would be costly then to combine them.
   */
 static constexpr auto DEFAULT_INSERT_BLOCK_SIZE
-    = 1048449; /// 1048576 - PADDING_FOR_SIMD - (PADDING_FOR_SIMD - 1) bytes padding that we usually have in arrays
+    = 1048441; /// 1048576 - PADDING_FOR_SIMD - (PADDING_FOR_SIMD - 1) - 8 bytes of padding and of the right guard that we usually have in arrays
 
 /// Defaults and the 128 KiB floor for the experimental `ReaderExecutor` window, block, and
 /// connection tunables (`use_reader_executor`). The `reader_executor_*` settings, their

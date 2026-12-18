@@ -578,7 +578,8 @@ size_t LimitByGroupFilter::estimateFilteringMemory(const Chunk & chunk) const
     /// A run takes one slice, and every row can start one. A sparse selection also builds a row mask, and the
     /// output can copy the whole chunk.
     const size_t slices_bytes = roundUpToPowerOfTwoOrZero(num_rows * sizeof(ChunkRowRange));
-    const size_t mask_bytes = roundUpToPowerOfTwoOrZero(num_rows + IColumn::Filter::pad_left + IColumn::Filter::pad_right);
+    const size_t mask_bytes = roundUpToPowerOfTwoOrZero(
+        num_rows + IColumn::Filter::pad_left + IColumn::Filter::pad_right + IColumn::Filter::right_guard_size);
 
     /// Packed-key methods prepare a key per row before probing the table.
     auto estimate_prepared_keys = [num_rows, &key_sizes = data->key_sizes]<typename Method>(const Method &) -> size_t

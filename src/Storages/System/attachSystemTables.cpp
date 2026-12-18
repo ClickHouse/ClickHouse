@@ -946,7 +946,7 @@ FORMAT Vertical
 Row 1:
 ──────
 name:        min_insert_block_size_rows
-value:       1048449
+value:       1048441
 changed:     0
 description: Sets the minimum number of rows in the block that can be inserted into a table by an `INSERT` query. Smaller-sized blocks are squashed into bigger ones.
 
@@ -958,7 +958,7 @@ min:         ᴺᵁᴸᴸ
 max:         ᴺᵁᴸᴸ
 readonly:    0
 type:        UInt64
-default:     1048449
+default:     1048441
 alias_for:
 is_obsolete: 0
 tier:        Production
