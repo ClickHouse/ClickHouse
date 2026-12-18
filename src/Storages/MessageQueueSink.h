@@ -30,6 +30,9 @@ using IOutputFormatPtr = std::shared_ptr<IOutputFormat>;
 /// metadata — Kafka key, timestamp, headers). `format_column_indices`
 /// describes which columns of `header` map onto `format_header`, in order.
 /// The constructor without `format_column_indices` finds the columns of `format_header` in `header` by name.
+///
+/// `context` must have the format settings of the table applied: for the `Avro` format,
+/// `output_format_avro_rows_in_file` in it overrides `max_rows_per_message`.
 class MessageQueueSink final : public SinkToStorage
 {
 public:

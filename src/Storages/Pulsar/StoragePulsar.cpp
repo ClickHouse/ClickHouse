@@ -50,7 +50,6 @@ namespace Setting
     extern const SettingsBool enable_pulsar;
     extern const SettingsNonZeroUInt64 max_block_size;
     extern const SettingsNonZeroUInt64 max_insert_block_size;
-    extern const SettingsUInt64 output_format_avro_rows_in_file;
     extern const SettingsMilliseconds stream_flush_interval_ms;
     extern const SettingsMilliseconds stream_poll_timeout_ms;
     extern const SettingsBool use_concurrency_control;
@@ -542,27 +541,13 @@ StoragePulsar::write(const ASTPtr &, const StorageMetadataPtr & metadata_snapsho
     /// message payload contains only the non-materialized columns, as they are read back.
     const auto & header = metadata_snapshot->getSampleBlock();
 
-    size_t max_rows = max_rows_per_message;
-    /// Need for backward compatibility.
-    if (format_name == "Avro" && modified_context->getSettingsRef()[Setting::output_format_avro_rows_in_file].changed)
-        max_rows = modified_context->getSettingsRef()[Setting::output_format_avro_rows_in_file].value;
-
-    /// `MessageQueueSink` advances the row only inside the per-message loop, so a zero limit
-    /// would make an `INSERT` into a row-based format spin without ever consuming a row.
-    /// `pulsar_max_rows_per_message` is validated at `CREATE`, but `output_format_avro_rows_in_file`
-    /// of the query or of the table can override it.
-    if (max_rows < 1)
-        throw Exception(
-            ErrorCodes::BAD_ARGUMENTS,
-            "The maximum number of rows per Pulsar message must be at least 1 (check `output_format_avro_rows_in_file`)");
-
     auto producer = std::make_unique<PulsarProducer>(createProducer(), topics[0], shutdown_called, header);
 
     return std::make_shared<MessageQueueSink>(
         std::make_shared<const Block>(header),
         std::make_shared<const Block>(metadata_snapshot->getSampleBlockNonMaterialized()),
         getFormatName(),
-        max_rows,
+        max_rows_per_message,
         std::move(producer),
         getName(),
         modified_context);
