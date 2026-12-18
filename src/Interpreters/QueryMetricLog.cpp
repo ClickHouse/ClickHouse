@@ -19,6 +19,7 @@
 #include <Interpreters/ProcessList.h>
 #include <Parsers/ExpressionElementParsers.h>
 #include <Parsers/parseQuery.h>
+#include <Poco/Util/AbstractConfiguration.h>
 
 #include <chrono>
 #include <string_view>
@@ -170,6 +171,11 @@ void QueryMetricLog::collectMetric(const ProcessList & process_list, String quer
 /// If we locked it to make TSA happy, TSAN build would falsely complain about `lock-order-inversion (potential deadlock)`
 /// which is not a real issue since QueryMetricLogStatus's mutex cannot be locked by anything else
 /// until we add it to the queries map.
+UInt64 QueryMetricLog::parseCollectIntervalMilliseconds(const Poco::Util::AbstractConfiguration & config)
+{
+    return config.getUInt64("query_metric_log.collect_interval_milliseconds", 1000);
+}
+
 void QueryMetricLog::startQuery(const String & query_id, TimePoint start_time, UInt64 interval_milliseconds) TSA_NO_THREAD_SAFETY_ANALYSIS
 {
     QueryMetricLogStatus query_status;
