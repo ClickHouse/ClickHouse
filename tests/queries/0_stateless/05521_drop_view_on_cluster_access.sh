@@ -8,7 +8,8 @@ CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$CURDIR"/../shell_config.sh
 
 CLUSTER="test_shard_localhost"
-DB="${CLICKHOUSE_DATABASE}"
+# A dedicated `Atomic` database: the test database can be `Replicated`, which refuses `ON CLUSTER` queries.
+DB="${CLICKHOUSE_DATABASE}_05521"
 # Users are server-global, so the name carries the unique test name to keep this test safe against a
 # concurrent copy of itself.
 VIEW_DROPPER="view_dropper_05521_${CLICKHOUSE_TEST_UNIQUE_NAME}"
@@ -17,14 +18,14 @@ function cleanup()
 {
     ${CLICKHOUSE_CLIENT} -mq "
         DROP USER IF EXISTS ${VIEW_DROPPER};
-        DROP VIEW IF EXISTS ${DB}.v_05521;
-        DROP TABLE IF EXISTS ${DB}.t_05521;
+        DROP DATABASE IF EXISTS ${DB};
     "
 }
 cleanup
 trap cleanup EXIT
 
 ${CLICKHOUSE_CLIENT} -mq "
+    CREATE DATABASE ${DB} ENGINE = Atomic;
     CREATE USER ${VIEW_DROPPER} IDENTIFIED WITH no_password;
     GRANT CREATE VIEW, DROP VIEW ON ${DB}.* TO ${VIEW_DROPPER};
     GRANT CLUSTER ON *.* TO ${VIEW_DROPPER};
