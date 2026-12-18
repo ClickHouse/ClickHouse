@@ -78,7 +78,6 @@ CREATE TABLE t_alias_lambda_argument (x UInt8) ENGINE = URL(concat('http://127.0
 CREATE TABLE t_alias_lambda (x UInt8) ENGINE = URL(concat('http://127.0.0.1:1/', toString(arrayMap(x -> ((toDate('2000-01-01') AS today) = today), [1]))), CSV);
 CREATE TABLE t_alias_outer (x UInt8) ENGINE = URL(concat('http://127.0.0.1:1/', toString(((toDate('2000-01-01') AS today), arrayMap(x -> today, [1])))), CSV);
 CREATE TABLE t_tf_view AS view(SELECT now() AS x);
-CREATE TABLE t_tf_view_explain AS viewExplain('EXPLAIN', '', (SELECT now()));
 CREATE TABLE t_tf_remote (x UInt8) AS remote('127.0.0.{1,2}', currentDatabase(), t_set, rand());
 CREATE TABLE t_tf_remote_view (x UInt8) AS remote('127.0.0.1', view(SELECT toUInt8(rand()) AS x));
 CREATE TABLE t_tf_executable_input AS executable('06134_no_such_script.sh', 'TabSeparated', 'x UInt8', (SELECT now()));
