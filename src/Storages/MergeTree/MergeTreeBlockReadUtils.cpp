@@ -548,8 +548,8 @@ void addPatchPartsColumns(
 
         /// A table column may hide a system column of the patch part.
         for (auto & column : result.patch_columns[i])
-            if (isPatchPartSystemColumn(column.name))
-                column = patch_part_columns.getPhysical(column.name);
+            if (auto system_column = getAllPatchPartSystemColumns().tryGetByName(column.name))
+                column = *system_column;
     }
 
     auto & first_step_columns = result.pre_columns.empty() ? result.columns : result.pre_columns.front();
