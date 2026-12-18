@@ -3,6 +3,7 @@
 #include <Analyzer/IQueryTreeNode.h>
 #include <Analyzer/Identifier.h>
 #include <Common/StringUtils.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/NestedUtils.h>
@@ -334,9 +335,15 @@ std::shared_ptr<TableNode> IdentifierResolver::tryResolveTableIdentifier(
     }
     else if (!allow_table_namespaces)
     {
-        /// Resolving a non-existent database throws (its UUID lookup), which would preempt the case-insensitive
-        /// fallback, so skip the exact lookup when the database is absent and the fallback may still find it.
-        if (!allow_case_insensitive_fallback || DatabaseCatalog::instance().isDatabaseExist(table_identifier[0]))
+        /// Resolving a non-existent database throws `UNKNOWN_DATABASE` in its UUID lookup, which would preempt
+        /// the case-insensitive fallback. Skip the exact lookup only when a case variant of the database exists
+        /// for the fallback to find; when the database matches nothing at all, run the exact lookup so the same
+        /// `UNKNOWN_DATABASE` (with its hint) is reported as with the setting off. The extra catalog lookup is
+        /// confined to the setting-on path and, for an existing database (exact hit), is a single cheap probe.
+        const bool use_fallback_for_database = allow_case_insensitive_fallback
+            && !DatabaseCatalog::instance().isDatabaseExist(table_identifier[0])
+            && !DatabaseCatalog::instance().getDatabaseNamesCaseInsensitive(table_identifier[0]).empty();
+        if (!use_fallback_for_database)
             result = tryResolveTableIdentifier(table_identifier[0], table_identifier[1], context, replaced_storage);
     }
     else
@@ -391,7 +398,7 @@ std::shared_ptr<TableNode> IdentifierResolver::tryResolveTableIdentifierCaseInse
     const size_t parts_size = table_identifier.getPartsSize();
 
     /// Candidate (database, table) pairs of real, stored names. An empty database means a temporary table.
-    std::vector<std::pair<String, String>> candidates;
+    VectorWithMemoryTracking<std::pair<String, String>> candidates;
 
     if (parts_size == 1)
     {
@@ -417,7 +424,7 @@ std::shared_ptr<TableNode> IdentifierResolver::tryResolveTableIdentifierCaseInse
         const String & table_part = table_identifier[1];
 
         /// Real database names: the exact name when it exists, otherwise every name equal ignoring case.
-        std::vector<String> database_names;
+        VectorWithMemoryTracking<String> database_names;
         if (catalog.isDatabaseExist(database_part))
             database_names.push_back(database_part);
         else
@@ -429,8 +436,8 @@ std::shared_ptr<TableNode> IdentifierResolver::tryResolveTableIdentifierCaseInse
     }
 
     /// Resolve each candidate by its real name through the normal lookup and keep the ones the user may see.
-    std::vector<std::shared_ptr<TableNode>> resolved;
-    std::vector<std::shared_ptr<TableNode>> visible;
+    VectorWithMemoryTracking<std::shared_ptr<TableNode>> resolved;
+    VectorWithMemoryTracking<std::shared_ptr<TableNode>> visible;
     for (const auto & [database_name, table_name] : candidates)
     {
         auto node = tryResolveTableIdentifier(database_name, table_name, context, replaced_storage);
@@ -450,7 +457,7 @@ std::shared_ptr<TableNode> IdentifierResolver::tryResolveTableIdentifierCaseInse
 
     if (visible.size() > 1)
     {
-        std::vector<String> names;
+        VectorWithMemoryTracking<String> names;
         names.reserve(visible.size());
         for (const auto & node : visible)
             names.push_back(display_name(*node));

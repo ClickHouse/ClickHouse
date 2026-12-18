@@ -8,6 +8,7 @@
 #include <Parsers/IAST_fwd.h>
 #include <Storages/IStorage_fwd.h>
 #include <Common/SharedMutex.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/filesystemHelpers.h>
 #include <Common/escapeForFileName.h>
 
@@ -184,13 +185,13 @@ public:
     /// Real names of the databases whose name equals `database_name` ignoring ASCII case (for `enable_case_insensitive_identifiers`).
     /// Only names are compared, under the catalog mutex, so no remote or external service is queried.
     /// The caller decides about ambiguity and visibility.
-    std::vector<String> getDatabaseNamesCaseInsensitive(const String & database_name) const;
+    VectorWithMemoryTracking<String> getDatabaseNamesCaseInsensitive(const String & database_name) const;
 
     /// Real names of the tables of `database_name` to try for `table_name` (for `enable_case_insensitive_identifiers`):
     /// the exact name when the table exists, otherwise every table name that equals it ignoring ASCII case.
     /// The list of a remote or data lake catalog engine lives on a remote (possibly billed) service, so it is not scanned:
     /// only the exact name is returned for such a database, to be resolved by the normal lookup.
-    std::vector<String> getTableNamesCaseInsensitive(const String & database_name, const String & table_name, ContextPtr local_context) const;
+    VectorWithMemoryTracking<String> getTableNamesCaseInsensitive(const String & database_name, const String & table_name, ContextPtr local_context) const;
 
     /// For all of the following methods database_name in table_id must be not empty (even for temporary tables).
     void assertTableDoesntExist(const StorageID & table_id, ContextPtr context) const;

@@ -664,7 +664,8 @@ bool isUnsafeCountScalarSource(const QueryTreeNodePtr & join_tree, const Identif
     if (const auto * identifier = join_tree->as<IdentifierNode>())
     {
         auto resolve_result = IdentifierResolver::tryResolveTableIdentifierFromDatabaseCatalog(
-            identifier->getIdentifier(), scope.context, scope.allow_compound_table_identifier_qualification);
+            identifier->getIdentifier(), scope.context, scope.allow_compound_table_identifier_qualification,
+            scope.isCaseInsensitiveIdentifiersEnabled());
         resolved_table = std::move(resolve_result.resolved_identifier);
     }
 
@@ -700,7 +701,8 @@ bool hasLateAttachedTableFilter(
     if (const auto * identifier = join_tree->as<IdentifierNode>())
     {
         auto resolve_result = IdentifierResolver::tryResolveTableIdentifierFromDatabaseCatalog(
-            identifier->getIdentifier(), scope.context, scope.allow_compound_table_identifier_qualification);
+            identifier->getIdentifier(), scope.context, scope.allow_compound_table_identifier_qualification,
+            scope.isCaseInsensitiveIdentifiersEnabled());
         resolved_table = std::move(resolve_result.resolved_identifier);
     }
 
@@ -1901,6 +1903,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                     identifier.getFullName(),
                     scope.scope_node->formatASTForErrorMessage());
 
+            String first_argument_name = identifier.getFullName();
             if (is_special_function_dict_get)
             {
                 /// Check access before reading the dictionary definition, so that a user without access learns nothing
@@ -1910,9 +1913,11 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
             }
             else
             {
+                const bool case_insensitive_fallback
+                    = !table_function_arguments_in_resolve_process && scope.isCaseInsensitiveIdentifiersEnabled();
                 auto table_node = IdentifierResolver::tryResolveTableIdentifierFromDatabaseCatalog(
                     identifier, scope.context, scope.allow_compound_table_identifier_qualification,
-                    !table_function_arguments_in_resolve_process && scope.isCaseInsensitiveIdentifiersEnabled(), replaced_storage).resolved_identifier;
+                    case_insensitive_fallback, replaced_storage).resolved_identifier;
                 if (!table_node)
                     throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
                         "Function {} first argument expected table identifier '{}'. In scope {}",
@@ -1927,9 +1932,14 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                         function_name,
                         identifier.getFullName(),
                         scope.scope_node->formatASTForErrorMessage());
+
+                /// The fallback may have matched a differently-cased identifier; pass the real stored name so
+                /// `joinGet` finds the table at execution, not the lower-cased identifier.
+                if (case_insensitive_fallback)
+                    first_argument_name = table_node_typed.getStorageID().getFullTableName();
             }
 
-            first_argument = std::make_shared<ConstantNode>(identifier.getFullName());
+            first_argument = std::make_shared<ConstantNode>(first_argument_name);
         }
     }
 

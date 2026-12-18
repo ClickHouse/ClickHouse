@@ -7,4 +7,7 @@ info_schema	1	1
 temp	7
 view	3
 distributed	3
+joinget_ident	one
+joinget_ident_upper	one
+joinget_string_real	one
 off_exact	10

@@ -11,6 +11,7 @@ DROP TABLE IF EXISTS Bar;
 DROP TABLE IF EXISTS BAR;
 DROP VIEW IF EXISTS v_mixed;
 DROP TABLE IF EXISTS dist_mixed;
+DROP TABLE IF EXISTS MixedJoin;
 
 CREATE TABLE MixedCase (id UInt64) ENGINE = Memory;
 INSERT INTO MixedCase VALUES (1), (2), (3);
@@ -53,14 +54,32 @@ SELECT 'view', c FROM V_MIXED;
 CREATE TABLE dist_mixed (id UInt64) ENGINE = Distributed(test_shard_localhost, currentDatabase(), MixedCase);
 SELECT 'distributed', count() FROM DIST_MIXED;
 
--- With the setting off every case mismatch is unknown; only the exact name resolves.
+-- joinGet resolves a mixed-case StorageJoin named by an identifier in another case (the real name is passed on).
+-- The string-literal first argument is read as written (a string is not an identifier), so it is case-sensitive.
+CREATE TABLE MixedJoin (k UInt64, v String) ENGINE = Join(ANY, LEFT, k);
+INSERT INTO MixedJoin VALUES (1, 'one');
+SELECT 'joinget_ident', joinGet(mixedjoin, 'v', toUInt64(1));
+SELECT 'joinget_ident_upper', joinGet(MIXEDJOIN, 'v', toUInt64(1));
+SELECT 'joinget_string_real', joinGet('MixedJoin', 'v', toUInt64(1));
+SELECT joinGet('mixedjoin', 'v', toUInt64(1)); -- { serverError UNKNOWN_TABLE }
+
+-- The exception code of a genuinely missing database or table is the same as with the setting off.
+SELECT count() FROM no_such_db_06313.t; -- { serverError UNKNOWN_DATABASE }
+SELECT count() FROM MixedCaseNoDb_06313.t; -- { serverError UNKNOWN_DATABASE }
+SELECT count() FROM no_such_table_06313; -- { serverError UNKNOWN_TABLE }
+
+-- With the setting off every case mismatch is unknown; only the exact name resolves, with the same codes.
 SET enable_case_insensitive_identifiers = 0;
 SELECT count() FROM mixedcase; -- { serverError UNKNOWN_TABLE }
 SELECT id FROM LOWER; -- { serverError UNKNOWN_TABLE }
+SELECT joinGet(mixedjoin, 'v', toUInt64(1)); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
+SELECT count() FROM no_such_db_06313.t; -- { serverError UNKNOWN_DATABASE }
+SELECT count() FROM no_such_table_06313; -- { serverError UNKNOWN_TABLE }
 SELECT 'off_exact', id FROM lower;
 
 DROP VIEW v_mixed;
 DROP TABLE dist_mixed;
+DROP TABLE MixedJoin;
 DROP TABLE MixedCase;
 DROP TABLE lower;
 DROP TABLE foo;

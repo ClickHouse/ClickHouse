@@ -1189,9 +1189,9 @@ Databases DatabaseCatalog::getDatabases(GetDatabasesOptions options) const
     return res;
 }
 
-std::vector<String> DatabaseCatalog::getDatabaseNamesCaseInsensitive(const String & database_name) const
+VectorWithMemoryTracking<String> DatabaseCatalog::getDatabaseNamesCaseInsensitive(const String & database_name) const
 {
-    std::vector<String> result;
+    VectorWithMemoryTracking<String> result;
     std::lock_guard lock{databases_mutex};
     for (const auto & [name, _] : databases)
         if (equalsCaseInsensitive(name, database_name))
@@ -1199,7 +1199,7 @@ std::vector<String> DatabaseCatalog::getDatabaseNamesCaseInsensitive(const Strin
     return result;
 }
 
-std::vector<String> DatabaseCatalog::getTableNamesCaseInsensitive(
+VectorWithMemoryTracking<String> DatabaseCatalog::getTableNamesCaseInsensitive(
     const String & database_name, const String & table_name, ContextPtr local_context) const
 {
     auto database = tryGetDatabase(database_name);
@@ -1214,7 +1214,7 @@ std::vector<String> DatabaseCatalog::getTableNamesCaseInsensitive(
     if (database->isTableExist(table_name, local_context))
         return {table_name};
 
-    std::vector<String> result;
+    VectorWithMemoryTracking<String> result;
     /// `getAllTableNames` lists names from memory, including tables still loading asynchronously, so a table the
     /// exact lookup would find is never missed, and no table is loaded just to read its name.
     for (const auto & name : database->getAllTableNames(local_context))
