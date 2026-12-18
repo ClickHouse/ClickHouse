@@ -246,6 +246,13 @@ INSERT INTO t_05511_sn SELECT * REPLACE (concat(f.s, '!') AS s) FROM file('$STRI
 INSERT INTO t_05511_sn WITH s AS s SELECT * REPLACE (concat(s, '?') AS s) FROM file('$STRING_FILE', CSVWithNames);
 SELECT * FROM t_05511_sn ORDER BY s;
 
+SELECT 'an expression needs the source type even when its input is also projected as a string';
+TRUNCATE TABLE t_05511_count;
+INSERT INTO t_05511_count SELECT n, n + 1 FROM file('$STRING_FILE', CSVWithNames);
+INSERT INTO t_05511_count WITH n AS v, v + 2 AS increment SELECT n, increment FROM file('$STRING_FILE', CSVWithNames);
+INSERT INTO t_05511_count SELECT n, arrayMap(a -> n + a, [3])[1] FROM file('$STRING_FILE', CSVWithNames);
+SELECT * FROM t_05511_count ORDER BY c;
+
 DROP FUNCTION $UDF;
 DROP FUNCTION $UDF_ARGUMENTS_ONLY;
 DROP TABLE t_05511;

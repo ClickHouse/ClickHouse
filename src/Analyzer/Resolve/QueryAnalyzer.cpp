@@ -5498,7 +5498,7 @@ struct TableFunctionColumnsReadCheck
     /// The only name that qualifies the columns of the table function. Empty if the table function has no alias.
     const String & table_function_alias;
 
-    /// The columns of the hint that no alias hides.
+    /// Only the transformers of an asterisk can read its covered columns without changing the hint.
     NameSet covered_columns;
 
     /// Alias definitions are shared within the scope. Count a cycle as a read until the analyzer can diagnose it.
@@ -5514,6 +5514,33 @@ struct TableFunctionColumnsReadCheck
             reads = mayRead(alias);
         }
         return reads;
+    }
+
+    /// A direct alias can repeat a projected column, as in `WITH s AS ss SELECT ss, s`.
+    /// An expression such as `s + 1` needs the original type of `s`, even if `s` is also projected.
+    [[nodiscard]] bool mayReadProjectedAlias(const QueryTreeNodePtr & alias, const DB::ColumnsDescription & hint) const
+    {
+        /// If the file lacks this column, including it in the hint would mask the alias with a default value.
+        if (scope.context->getSettingsRef()[Setting::prefer_column_name_to_alias])
+            return true;
+
+        const auto & aliases = scope.aliases.alias_name_to_expression_node;
+        auto current = alias;
+        for (size_t depth = 0; depth <= aliases.size(); ++depth)
+        {
+            const auto * identifier = current->as<IdentifierNode>();
+            if (!identifier)
+                return mayReadAlias(current);
+            if (identifier->getIdentifier().isCompound())
+                return true;
+
+            const auto & name = identifier->getIdentifier().getFullName();
+            auto it = aliases.find(name);
+            if (it == aliases.end() || it->second == current)
+                return !hint.tryGet(name);
+            current = it->second;
+        }
+        return true; /// The alias chain contains a cycle.
     }
 
     /// Read the declared type of a literal, a `CAST`, or an array of equally typed values.
@@ -5993,8 +6020,9 @@ void QueryAnalyzer::resolveTableFunction(QueryTreeNodePtr & table_function_node,
         auto insert_column_names_end = insert_column_names.end();  /// end iterator of the range covered by possible asterisk
         auto virtual_column_names = table_function_ptr->getVirtualsToCheckBeforeUsingStructureHint();
         bool asterisk = false;
-        QueryTreeNodes expressions_to_check;
-        const auto & aliases = scope.aliases.alias_name_to_expression_node;
+        QueryTreeNodePtr asterisk_transformers;
+        QueryTreeNodes projected_aliases;
+        TableFunctionColumnsReadCheck read_check{scope, table_function_node_typed.getAlias(), {}};
         const auto & expression_list = scope.scope_node->as<QueryNode &>().getProjection();
         auto expression = expression_list.begin();
 
@@ -6007,19 +6035,12 @@ void QueryAnalyzer::resolveTableFunction(QueryTreeNodePtr & table_function_node,
                 if (use_structure_from_insertion_table_in_table_functions == 2)
                 {
                     const auto & identifier = identifier_node->getIdentifier();
+                    const auto & aliases = scope.aliases.alias_name_to_expression_node;
                     if (auto it = aliases.find(identifier.front()); it != aliases.end())
                     {
                         const auto * target = it->second->as<IdentifierNode>();
                         if (!target || target->getIdentifier() != identifier)
-                        {
-                            /// If the file lacks this column, including it in the hint would mask the alias with a default value.
-                            if (scope.context->getSettingsRef()[Setting::prefer_column_name_to_alias])
-                            {
-                                use_columns_from_insert_query = false;
-                                break;
-                            }
-                            expressions_to_check.push_back(it->second);
-                        }
+                            projected_aliases.push_back(it->second);
                     }
                 }
 
@@ -6089,14 +6110,16 @@ void QueryAnalyzer::resolveTableFunction(QueryTreeNodePtr & table_function_node,
                     break;
                 }
 
-                if (use_structure_from_insertion_table_in_table_functions == 2 && matcher_node->getColumnTransformersNode())
-                    expressions_to_check.push_back(matcher_node->getColumnTransformersNode());
+                asterisk_transformers = matcher_node->getColumnTransformersNode();
                 asterisk = true;
             }
             else
             {
-                if (use_structure_from_insertion_table_in_table_functions == 2)
-                    expressions_to_check.push_back(*expression);
+                if (use_structure_from_insertion_table_in_table_functions == 2 && read_check.mayRead(*expression))
+                {
+                    use_columns_from_insert_query = false;
+                    break;
+                }
 
                 /// Once we hit asterisk we want to find end of the range covered by asterisk
                 /// contributing every further SELECT expression to the tail of insert structure
@@ -6107,13 +6130,36 @@ void QueryAnalyzer::resolveTableFunction(QueryTreeNodePtr & table_function_node,
             }
         }
 
-        if (use_structure_from_insertion_table_in_table_functions == 2 && !asterisk)
+        if (use_structure_from_insertion_table_in_table_functions == 2 && use_columns_from_insert_query && !asterisk)
         {
             /// For input function we should check if input format supports reading subset of columns.
             if (table_function_ptr->getName() == "input")
                 use_columns_from_insert_query = FormatFactory::instance().checkIfFormatSupportsSubsetOfColumns(scope.context->getInsertFormat(), scope.context);
             else
                 use_columns_from_insert_query = table_function_ptr->supportsReadingSubsetOfColumns(scope.context);
+
+            if (use_columns_from_insert_query && std::ranges::any_of(
+                    projected_aliases, [&](const auto & alias) { return read_check.mayReadProjectedAlias(alias, structure_hint); }))
+                use_columns_from_insert_query = false;
+        }
+
+        /// `APPLY` and `REPLACE` of the asterisk can read columns that `EXCEPT` removed or that the insertion table lacks.
+        /// The columns that the asterisk covers are the tail of the hint.
+        if (use_structure_from_insertion_table_in_table_functions == 2 && use_columns_from_insert_query && asterisk_transformers)
+        {
+            const auto & aliases = scope.aliases.alias_name_to_expression_node;
+            for (auto it = insert_column_name_it; it != insert_column_names_end; ++it)
+            {
+                /// An alias of the column itself, as in `WITH s AS s`, hides nothing.
+                auto alias_it = aliases.find(*it);
+                const auto * aliased_identifier = alias_it != aliases.end() ? alias_it->second->as<IdentifierNode>() : nullptr;
+                if (alias_it == aliases.end() || (aliased_identifier && aliased_identifier->getIdentifier().getFullName() == *it))
+                    read_check.covered_columns.insert(*it);
+            }
+
+            read_check.alias_reads.clear();
+            if (read_check.mayRead(asterisk_transformers))
+                use_columns_from_insert_query = false;
         }
 
         if (use_columns_from_insert_query)
@@ -6133,24 +6179,7 @@ void QueryAnalyzer::resolveTableFunction(QueryTreeNodePtr & table_function_node,
                     }
                 }
 
-                /// Check dependencies after building the whole hint. An alias can refer to a column projected
-                /// before or after it, as in `WITH s AS ss SELECT ss, s`. A column hidden by an alias cannot
-                /// justify skipping the check of that alias's definition.
-                if (!expressions_to_check.empty())
-                {
-                    TableFunctionColumnsReadCheck read_check{scope, table_function_node_typed.getAlias(), {}};
-                    for (const auto & column : structure_hint)
-                    {
-                        auto it = aliases.find(column.name);
-                        const auto * target = it == aliases.end() ? nullptr : it->second->as<IdentifierNode>();
-                        if (it == aliases.end() || (target && target->getIdentifier().getFullName() == column.name))
-                            read_check.covered_columns.insert(column.name);
-                    }
-                    use_columns_from_insert_query = !std::ranges::any_of(
-                        expressions_to_check, [&](const auto & node) { return read_check.mayRead(node); });
-                }
-
-                if (use_columns_from_insert_query && !structure_hint.empty())
+                if (!structure_hint.empty())
                 {
                     removeMisboundDefaultsFromStructureHint(structure_hint, insertion_columns_by_hint_column, insert_columns);
                     table_function_ptr->setStructureHint(structure_hint);
