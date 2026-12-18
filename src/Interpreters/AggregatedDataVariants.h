@@ -662,7 +662,8 @@ struct AggregatedDataVariants : private boost::noncopyable
     bool isLowCardinality() const;
     /// Serialized hash methods; `Aggregator` passes non-nullable `LowCardinality` key columns
     /// to them without materializing full columns first.
-    bool isSerialized() const;
+    static bool isSerialized(Type type);
+    bool isSerialized() const { return isSerialized(type); }
     static ColumnsHashing::HashMethodContextPtr createCache(Type type, const ColumnsHashing::HashMethodContextSettings & settings);
     bool topKHeapEverRejected() const;
     /// Whether the active method's top-K heap is inactive for the block about to be processed: it has
@@ -747,6 +748,13 @@ concept LowCardinalityAggregationMethod = false
     APPLY_FOR_LOW_CARDINALITY_VARIANTS(M)
 #undef M
     ;
+
+/// The method of a variant that looks a key up once for the rows of a block that share it, when the key columns are
+/// replicated (see `Aggregator::executeImplByGroups`): a method whose keys may come replicated (see
+/// `aggregation_method_keys_may_be_replicated`) that keeps aggregate states and aggregates the rows of blocks.
+template <typename Method>
+concept AggregationMethodOfKeyGroups = aggregation_method_keys_may_be_replicated<Method>
+    && MapAggregationState<typename Method::StateNoCache> && !MergeBlocksOnlyAggregationMethod<Method>;
 
 /// The two-level twin of a convertible variant type; other types map to themselves.
 inline AggregatedDataVariants::Type convertToTwoLevelTypeIfPossible(AggregatedDataVariants::Type type)

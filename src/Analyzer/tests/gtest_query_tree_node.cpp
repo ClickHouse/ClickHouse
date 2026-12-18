@@ -11,12 +11,7 @@ using namespace DB;
 class SourceNode final : public ITableExpressionNode
 {
 public:
-    SourceNode() : ITableExpressionNode(0 /*children_size*/) {}
-
-    [[nodiscard]] QueryTreeNodeType getNodeType() const override
-    {
-        return QueryTreeNodeType::TABLE;
-    }
+    SourceNode() : ITableExpressionNode(QueryTreeNodeType::TABLE, 0 /*children_size*/) {}
 
     void dumpTreeImpl(WriteBuffer &, FormatState &, size_t) const override
     {
@@ -47,7 +42,7 @@ TEST(QueryTreeNode, Clone)
     {
         auto source_node = std::make_shared<SourceNode>();
 
-        NameAndTypePair column_name_and_type("value", std::make_shared<DataTypeUInt64>());
+        NameAndTypePair column_name_and_type("value", DB::make_intrusive<DataTypeUInt64>());
         auto column_node = std::make_shared<ColumnNode>(column_name_and_type, source_node);
 
         ASSERT_EQ(column_node->getColumnSource().get(), source_node.get());
@@ -62,7 +57,7 @@ TEST(QueryTreeNode, Clone)
         auto root_node = std::make_shared<ListNode>();
         auto source_node = std::make_shared<SourceNode>();
 
-        NameAndTypePair column_name_and_type("value", std::make_shared<DataTypeUInt64>());
+        NameAndTypePair column_name_and_type("value", DB::make_intrusive<DataTypeUInt64>());
         auto column_node = std::make_shared<ColumnNode>(column_name_and_type, source_node);
 
         root_node->getNodes().push_back(source_node);
@@ -93,7 +88,7 @@ TEST(QueryTreeNode, ColumnSourcesCorrespondenceInIsEqual)
     auto source_a = std::make_shared<SourceNode>();
     auto source_b = std::make_shared<SourceNode>();
 
-    NameAndTypePair column_name_and_type("value", std::make_shared<DataTypeUInt64>());
+    NameAndTypePair column_name_and_type("value", DB::make_intrusive<DataTypeUInt64>());
 
     auto make_column = [&](const std::shared_ptr<SourceNode> & source)
     {
@@ -180,7 +175,7 @@ TEST(QueryTreeNode, ColumnSourcesCorrespondenceInIsEqual)
 /// `isEqualLocal` compares the column sources by identity, except the column sources that are inside of the compared trees.
 TEST(QueryTreeNode, LocalComparisonOfColumnSources)
 {
-    NameAndTypePair column_name_and_type("value", std::make_shared<DataTypeUInt64>());
+    NameAndTypePair column_name_and_type("value", DB::make_intrusive<DataTypeUInt64>());
 
     auto make_column = [&](const std::shared_ptr<SourceNode> & source)
     {
@@ -293,5 +288,64 @@ TEST(QueryTreeNode, LocalComparisonOfColumnSources)
 
         check_equal_local(first_column, another_first_column);
         check_not_equal_local(first_column, second_column);
+    }
+
+    /// The alias of a column source outside of the tree is a part of the local hash,
+    /// so the columns with the same name of different table expressions have different hashes.
+    {
+        IQueryTreeNode::CompareOptions without_aliases{.compare_aliases = false};
+
+        auto make_source = [](const String & alias)
+        {
+            auto source = std::make_shared<SourceNode>();
+            source->setAlias(alias);
+            return source;
+        };
+
+        auto source_l = make_source("l");
+        auto source_r = make_source("r");
+
+        check_equal_local(make_column(source_l), make_column(source_l));
+        check_not_equal_local(make_column(source_l), make_column(source_r));
+        ASSERT_NE(make_column(source_l)->getTreeHashLocal(), make_column(source_r)->getTreeHashLocal());
+        ASSERT_NE(make_column(source_l)->getTreeHashLocal(), make_column(source_a)->getTreeHashLocal());
+
+        /// Also when the aliases are not compared: it is the same column source for equal columns.
+        ASSERT_TRUE(make_column(source_l)->isEqualLocal(*make_column(source_l), without_aliases));
+        ASSERT_EQ(make_column(source_l)->getTreeHashLocal(without_aliases), make_column(source_l)->getTreeHashLocal(without_aliases));
+        ASSERT_FALSE(make_column(source_l)->isEqualLocal(*make_column(source_r), without_aliases));
+        ASSERT_NE(make_column(source_l)->getTreeHashLocal(without_aliases), make_column(source_r)->getTreeHashLocal(without_aliases));
+
+        /// The order of the column sources matters.
+        ASSERT_NE(
+            make_list({make_column(source_l), make_column(source_r)})->getTreeHashLocal(),
+            make_list({make_column(source_r), make_column(source_l)})->getTreeHashLocal());
+
+        /// Column sources inside of the trees are compared as nodes at the same position, with their aliases or without them.
+        /// Their aliases are not hashed for the columns: the trees with different aliases are equal without the comparison of aliases.
+        auto make_tree = [&](const String & alias)
+        {
+            auto source = make_source(alias);
+            return make_list({source, make_column(source)});
+        };
+
+        check_equal_local(make_tree("l"), make_tree("l"));
+        check_not_equal_local(make_tree("l"), make_tree("r"));
+
+        ASSERT_TRUE(make_tree("l")->isEqualLocal(*make_tree("r"), without_aliases));
+        ASSERT_EQ(make_tree("l")->getTreeHashLocal(without_aliases), make_tree("r")->getTreeHashLocal(without_aliases));
+
+        /// The same when the column precedes its column source in the tree.
+        auto make_tree_with_column_first = [&](const String & alias)
+        {
+            auto source = make_source(alias);
+            return make_list({make_column(source), source});
+        };
+
+        check_equal_local(make_tree_with_column_first("l"), make_tree_with_column_first("l"));
+        ASSERT_TRUE(make_tree_with_column_first("l")->isEqualLocal(*make_tree_with_column_first("r"), without_aliases));
+        ASSERT_EQ(
+            make_tree_with_column_first("l")->getTreeHashLocal(without_aliases),
+            make_tree_with_column_first("r")->getTreeHashLocal(without_aliases));
     }
 }

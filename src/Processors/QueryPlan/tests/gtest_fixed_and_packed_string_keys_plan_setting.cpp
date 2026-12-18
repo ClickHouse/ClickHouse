@@ -21,16 +21,10 @@ using namespace DB;
 /// uses for fixed-width keys and one `String` key. So a peer that knows the name must receive `true`
 /// whenever an aggregation step can choose one of the `keys*_packed_string` methods. Otherwise it would
 /// aggregate with the serialized method and split keys over different two-level buckets.
-///
-/// A peer that predates the name rejects any plan carrying it. A peer below the setting's version throws on
-/// any unknown name, and a peer at that version that does not know the name yet throws because the setting is
-/// declared `IMPORTANT`. A peer below the version gets the name only where its serialized method could
-/// corrupt the distributed merge, so it fails closed there and nowhere else.
 namespace
 {
 
 constexpr UInt64 current_version = DBMS_QUERY_PLAN_SERIALIZATION_VERSION;
-constexpr UInt64 pre_setting_version = DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_FIXED_AND_PACKED_STRING_KEYS_SETTING - 1;
 constexpr UInt64 pre_nullable_setting_version
     = DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_NULLABLE_FIXED_AND_PACKED_STRING_KEYS_SETTING - 1;
 
@@ -46,7 +40,6 @@ Aggregator::Params makeParams(const Names & keys, bool enable_fixed_and_packed_s
         /*max_threads=*/1,
         /*max_block_size=*/65536,
         /*min_hit_rate_to_use_consecutive_keys_optimization=*/0.5f,
-        /*serialize_string_with_zero_byte=*/false,
         /*enable_packed_string_keys=*/true,
         enable_fixed_and_packed_string_keys);
     params.group_by_two_level_threshold = group_by_two_level_threshold;
@@ -150,12 +143,12 @@ Block makeHeader(const std::vector<std::pair<String, DataTypePtr>> & columns)
 
 DataTypePtr stringType()
 {
-    return std::make_shared<DataTypeString>();
+    return DB::make_intrusive<DataTypeString>();
 }
 
 DataTypePtr uint64Type()
 {
-    return std::make_shared<DataTypeUInt64>();
+    return DB::make_intrusive<DataTypeUInt64>();
 }
 
 /// `UInt64` and `String`: the `keys64_packed_string` method.
@@ -167,7 +160,7 @@ Block numberAndString()
 /// `UInt32` and `Nullable(String)`: the `keys64_packed_string` method with a byte of null flags.
 Block numberAndNullableString()
 {
-    return makeHeader({{"n", std::make_shared<DataTypeUInt32>()}, {"s", makeNullable(stringType())}});
+    return makeHeader({{"n", DB::make_intrusive<DataTypeUInt32>()}, {"s", makeNullable(stringType())}});
 }
 
 }
@@ -178,15 +171,15 @@ TEST(FixedAndPackedStringKeysPlanSetting, EmittedTowardsCurrentPeersWhenTheMetho
     EXPECT_TRUE(aggregatingStepCarriesSetting(header, {"k", "s"}, true, current_version));
     EXPECT_TRUE(mergingAggregatedStepCarriesSetting(header, {"k", "s"}, true, current_version));
 
-    /// Also with both two-level thresholds at `0`, where an old peer would not receive it.
+    /// Also with both two-level thresholds at `0`.
     EXPECT_TRUE(aggregatingStepCarriesSetting(header, {"k", "s"}, true, current_version, /*group_by_two_level_threshold=*/0));
 
     /// The `keys128_packed_string` method: 12 bytes of fixed-width values.
-    const Block wider = makeHeader({{"k", uint64Type()}, {"n", std::make_shared<DataTypeUInt32>()}, {"s", stringType()}});
+    const Block wider = makeHeader({{"k", uint64Type()}, {"n", DB::make_intrusive<DataTypeUInt32>()}, {"s", stringType()}});
     EXPECT_TRUE(aggregatingStepCarriesSetting(wider, {"k", "n", "s"}, true, current_version));
 
     /// The `keys32_packed_string` method: 4 bytes of fixed-width values.
-    const Block narrower = makeHeader({{"n", std::make_shared<DataTypeUInt32>()}, {"s", stringType()}});
+    const Block narrower = makeHeader({{"n", DB::make_intrusive<DataTypeUInt32>()}, {"s", stringType()}});
     EXPECT_TRUE(aggregatingStepCarriesSetting(narrower, {"n", "s"}, true, current_version));
 }
 
@@ -194,47 +187,23 @@ TEST(FixedAndPackedStringKeysPlanSetting, NotEmittedWhenDisabled)
 {
     /// The receiver's default is the serialized method already.
     const Block header = numberAndString();
-    for (const UInt64 version : {current_version, pre_setting_version})
-    {
-        EXPECT_FALSE(aggregatingStepCarriesSetting(header, {"k", "s"}, false, version));
-        EXPECT_FALSE(mergingAggregatedStepCarriesSetting(header, {"k", "s"}, false, version));
-        EXPECT_FALSE(rollupLikeStepCarriesSetting<RollupStep>(header, {"k", "s"}, false, version));
-        EXPECT_FALSE(rollupLikeStepCarriesSetting<CubeStep>(header, {"k", "s"}, false, version));
-    }
+    EXPECT_FALSE(aggregatingStepCarriesSetting(header, {"k", "s"}, false, current_version));
+    EXPECT_FALSE(mergingAggregatedStepCarriesSetting(header, {"k", "s"}, false, current_version));
+    EXPECT_FALSE(rollupLikeStepCarriesSetting<RollupStep>(header, {"k", "s"}, false, current_version));
+    EXPECT_FALSE(rollupLikeStepCarriesSetting<CubeStep>(header, {"k", "s"}, false, current_version));
 }
 
 TEST(FixedAndPackedStringKeysPlanSetting, NotEmittedWhenTheMethodIsUnreachable)
 {
     const Block header = numberAndString();
-    for (const UInt64 version : {current_version, pre_setting_version})
-    {
-        /// `count()`: no keys at all.
-        EXPECT_FALSE(aggregatingStepCarriesSetting(header, {}, true, version));
+    /// `count()`: no keys at all.
+    EXPECT_FALSE(aggregatingStepCarriesSetting(header, {}, true, current_version));
 
-        /// A lone `String` key, which has the packed method.
-        EXPECT_FALSE(aggregatingStepCarriesSetting(header, {"s"}, true, version));
-        EXPECT_FALSE(mergingAggregatedStepCarriesSetting(header, {"s"}, true, version));
-        EXPECT_FALSE(rollupLikeStepCarriesSetting<RollupStep>(header, {"s"}, true, version));
-        EXPECT_FALSE(rollupLikeStepCarriesSetting<CubeStep>(header, {"s"}, true, version));
-    }
-}
-
-TEST(FixedAndPackedStringKeysPlanSetting, EmittedTowardsOldPeersOnlyWhereTheMergeCouldMixMethods)
-{
-    const Block header = numberAndString();
-
-    /// The old peer rejects the plan: its serialized method could go two-level and number the buckets
-    /// differently.
-    EXPECT_TRUE(aggregatingStepCarriesSetting(header, {"k", "s"}, true, pre_setting_version));
-
-    /// With both serialized two-level thresholds at `0` the receiver never produces a two-level state, so its
-    /// single-level blocks merge correctly and it may run the plan with its serialized method.
-    EXPECT_FALSE(aggregatingStepCarriesSetting(header, {"k", "s"}, true, pre_setting_version, /*group_by_two_level_threshold=*/0));
-
-    /// `MergingAggregatedStep` has no such narrowing: whether its input is bucketed depends on the
-    /// thresholds of the producing steps, which its own merge params do not carry (see
-    /// `MergingAggregatedStep::serializeSettings`).
-    EXPECT_TRUE(mergingAggregatedStepCarriesSetting(header, {"k", "s"}, true, pre_setting_version));
+    /// A lone `String` key, which has the packed method.
+    EXPECT_FALSE(aggregatingStepCarriesSetting(header, {"s"}, true, current_version));
+    EXPECT_FALSE(mergingAggregatedStepCarriesSetting(header, {"s"}, true, current_version));
+    EXPECT_FALSE(rollupLikeStepCarriesSetting<RollupStep>(header, {"s"}, true, current_version));
+    EXPECT_FALSE(rollupLikeStepCarriesSetting<CubeStep>(header, {"s"}, true, current_version));
 }
 
 TEST(FixedAndPackedStringKeysPlanSetting, RollupAndCubeCarryTheValueTowardsPeersThatKnowIt)
@@ -242,10 +211,6 @@ TEST(FixedAndPackedStringKeysPlanSetting, RollupAndCubeCarryTheValueTowardsPeers
     const Block header = numberAndString();
     EXPECT_TRUE(rollupLikeStepCarriesSetting<RollupStep>(header, {"k", "s"}, true, current_version));
     EXPECT_TRUE(rollupLikeStepCarriesSetting<CubeStep>(header, {"k", "s"}, true, current_version));
-
-    /// An older peer merges with its serialized method, as does the aggregation that feeds the step there.
-    EXPECT_FALSE(rollupLikeStepCarriesSetting<RollupStep>(header, {"k", "s"}, true, pre_setting_version));
-    EXPECT_FALSE(rollupLikeStepCarriesSetting<CubeStep>(header, {"k", "s"}, true, pre_setting_version));
 }
 
 /// `enable_nullable_fixed_and_packed_string_keys_in_aggregation` is written as the setting above, for nullable keys in
@@ -263,10 +228,10 @@ TEST(FixedAndPackedStringKeysPlanSetting, NullableKeysEmittedTowardsCurrentPeers
 
     /// A `LowCardinality(Nullable(String))` key and a nullable fixed-width key.
     const Block low_cardinality = makeHeader(
-        {{"n", std::make_shared<DataTypeUInt32>()}, {"s", std::make_shared<DataTypeLowCardinality>(makeNullable(stringType()))}});
+        {{"n", DB::make_intrusive<DataTypeUInt32>()}, {"s", DB::make_intrusive<DataTypeLowCardinality>(makeNullable(stringType()))}});
     EXPECT_TRUE(aggregatingStepCarriesSetting(
         low_cardinality, {"n", "s"}, true, current_version, /*group_by_two_level_threshold=*/100000, nullable_setting));
-    const Block nullable_number = makeHeader({{"n", makeNullable(std::make_shared<DataTypeUInt32>())}, {"s", stringType()}});
+    const Block nullable_number = makeHeader({{"n", makeNullable(DB::make_intrusive<DataTypeUInt32>())}, {"s", stringType()}});
     EXPECT_TRUE(aggregatingStepCarriesSetting(
         nullable_number, {"n", "s"}, true, current_version, /*group_by_two_level_threshold=*/100000, nullable_setting));
 }
@@ -286,7 +251,7 @@ TEST(FixedAndPackedStringKeysPlanSetting, NullableKeysEmittedTowardsOldPeersOnly
 TEST(FixedAndPackedStringKeysPlanSetting, NullableKeysSettingNotEmittedWithoutANullableKeyInTheMethod)
 {
     const Block header = numberAndString();
-    const Block wide = makeHeader({{"n", std::make_shared<DataTypeUInt128>()}, {"s", makeNullable(stringType())}});
+    const Block wide = makeHeader({{"n", DB::make_intrusive<DataTypeUInt128>()}, {"s", makeNullable(stringType())}});
     for (const UInt64 version : {current_version, pre_nullable_setting_version})
     {
         /// No nullable key.

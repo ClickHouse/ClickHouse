@@ -657,7 +657,7 @@ private:
         else if (const auto * nullable = typeid_cast<const ColumnNullable *>(column))
         {
             string_null_flag = static_cast<UInt8>(1u << fixed_columns.size());
-            string_null_map = nullable->getNullMapData().data();
+            string_null_map = nullable->getNullMapRawDataOrZeros();
             column = &nullable->getNestedColumn();
             const auto & strings = assert_cast<const ColumnString &>(*column);
             if (sub_range && !batch_packs_sub_range)
@@ -712,7 +712,7 @@ private:
             {
                 if (const auto * nullable = typeid_cast<const ColumnNullable *>(fixed_columns[j]))
                 {
-                    fixed_null_maps[j] = nullable->getNullMapData().data();
+                    fixed_null_maps[j] = nullable->getNullMapRawDataOrZeros();
                     fixed_columns[j] = &nullable->getNestedColumn();
                 }
             }
@@ -957,7 +957,7 @@ private:
             const IColumn * copy = copies.back().get();
             if (const auto * nullable = typeid_cast<const ColumnNullable *>(copy))
             {
-                copied_null_maps[j] = nullable->getNullMapData().data();
+                copied_null_maps[j] = nullable->getNullMapRawDataOrZeros();
                 copy = &nullable->getNestedColumn();
             }
             copied_columns.push_back(copy);
@@ -1039,7 +1039,7 @@ struct HashMethodFixedString : public columns_hashing_impl::HashMethodBase<
     static constexpr bool has_pre_computed_hashes = false;
 
     size_t n;
-    const ColumnFixedString::Chars * chars;
+    const UInt8 * chars;
 
     HashMethodFixedString(const ColumnRawPtrs & key_columns, const Sizes & /*key_sizes*/, const HashMethodContextPtr &, RowRange /*rows*/ = {}) : Base(key_columns[0])
     {
@@ -1054,14 +1054,14 @@ struct HashMethodFixedString : public columns_hashing_impl::HashMethodBase<
         }
         const ColumnFixedString & column_string = assert_cast<const ColumnFixedString &>(*column);
         n = column_string.getN();
-        chars = &column_string.getChars();
+        chars = column_string.getChars().data();
     }
 
     /// Returns the row's bytes in the padded source column, without persisting the key. The view remains
     /// valid for this block and permits reads up to 15 bytes past its end.
     [[nodiscard]] std::string_view getKeyBytes(size_t row) const
     {
-        return {reinterpret_cast<const char *>(&(*chars)[row * n]), n};
+        return {reinterpret_cast<const char *>(&chars[row * n]), n};
     }
 
     auto getKeyHolder(size_t row, [[maybe_unused]] Arena & pool) const
@@ -1133,6 +1133,9 @@ struct HashMethodKeysFixed
 
     PaddedPODArray<Key> prepared_keys;
 
+    /// The data of the key columns for `packFixed`: of the dictionaries for `LowCardinality` keys, of the nested columns for `Nullable` ones.
+    FixedColumnsData<sizeof(Key)> fixed_columns_data{};
+
     /// Set when this state covers only a sub-range of the block. `prepared_keys` then holds that
     /// sub-range, starting at `prepared_keys_begin`, or is empty; a row it does not hold is packed on
     /// its own.
@@ -1201,6 +1204,11 @@ struct HashMethodKeysFixed
                 else
                     low_cardinality_keys.nested_columns[i] = key_columns[i];
             }
+            fillFixedColumnsData(low_cardinality_keys.nested_columns, key_sizes, fixed_columns_data);
+        }
+        else
+        {
+            fillFixedColumnsData(Base::getActualColumns(), key_sizes, fixed_columns_data);
         }
 
         if (usePreparedKeys(key_sizes))
@@ -1289,7 +1297,7 @@ struct HashMethodKeysFixed
                 {
                     if (row >= prepared_keys_begin && row - prepared_keys_begin < prepared_keys.size())
                         return prepared_keys[row - prepared_keys_begin];
-                    return packFixed<Key>(row, keys_size, Base::getActualColumns(), key_sizes, Base::createBitmap(row));
+                    return packFixed<Key>(row, keys_size, fixed_columns_data.data(), key_sizes, Base::createBitmap(row));
                 }
             }
 
@@ -1297,12 +1305,12 @@ struct HashMethodKeysFixed
                 return prepared_keys[row];
 
             auto bitmap = Base::createBitmap(row);
-            return packFixed<Key>(row, keys_size, Base::getActualColumns(), key_sizes, bitmap);
+            return packFixed<Key>(row, keys_size, fixed_columns_data.data(), key_sizes, bitmap);
         }
         else
         {
             if constexpr (has_low_cardinality)
-                return packFixed<Key, true>(row, keys_size, low_cardinality_keys.nested_columns, key_sizes,
+                return packFixed<Key, true>(row, keys_size, fixed_columns_data.data(), key_sizes,
                                             &low_cardinality_keys.positions, &low_cardinality_keys.position_sizes);
 
             if constexpr (for_sub_range)
@@ -1325,7 +1333,7 @@ struct HashMethodKeysFixed
                 return packFixedShuffle<Key>(columns_data.get(), keys_size, key_sizes.data(), row, masks.get());
             }
 #endif
-            return packFixed<Key>(row, keys_size, Base::getActualColumns(), key_sizes);
+            return packFixed<Key>(row, keys_size, fixed_columns_data.data(), key_sizes);
         }
     }
 
@@ -1412,7 +1420,7 @@ private:
             for (size_t k = 0; k < num_maps_with_nulls; ++k)
                 any_null |= maps_with_nulls[k][row];
             if (any_null)
-                prepared_keys[row - begin] = packFixed<Key>(row, keys_size, Base::getActualColumns(), key_sizes, Base::createBitmap(row));
+                prepared_keys[row - begin] = packFixed<Key>(row, keys_size, fixed_columns_data.data(), key_sizes, Base::createBitmap(row));
         }
     }
 };

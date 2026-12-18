@@ -1285,6 +1285,25 @@ true로 설정하면 TSV 포맷에서 줄 끝이 \n 대신 \r\n이 됩니다.
 
 값이 true이면 &#39;를 &#39;&#39;로 이스케이프하고, 그렇지 않으면 &#39;로 인용합니다
 
+## output_format_vortex_compression {#output_format_vortex_compression}
+
+<SettingsInfoBlock type="VortexCompression" default_value="default" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "default"},{"label": "압축기의 compact 사전 설정으로 `Vortex` 파일을 쓰기 위한 새로운 설정입니다. 이 사전 설정은 문자열에는 Zstd를, 숫자에는 Pco를 추가로 사용합니다."}]}]} />
+
+`Vortex` 파일을 쓸 때 사용하는 압축기의 사전 설정입니다. 가능한 값:
+
+* `default` — Vortex의 기본 사전 설정입니다. 경량 인코딩만 사용하므로 쓰기와 디코딩이 빠릅니다.
+* `compact` — 문자열(strings)과 바이너리 데이터에는 Zstd를, 정수(integer)와 부동소수점 수에는 Pco를 추가로 시도합니다. 파일 크기는 더 작아지지만 쓰기와 디코딩 속도는 느려집니다. 이렇게 인코딩된 컬럼에 필터(filter)를 적용하거나 포인트 읽기를 수행하면 먼저 블록을 압축 해제해야 하므로, 이 사전 설정은 장기간 보관하거나 네트워크를 통해 읽는 파일에 적합합니다.
+
+## output_format_vortex_compression_by_column {#output_format_vortex_compression_by_column}
+
+<SettingsInfoBlock type="Map" default_value="{}" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "{}"},{"label": "개별 컬럼에 사용할 `Vortex` 압축기의 사전 설정을 선택하는 새로운 설정입니다."}]}]} />
+
+개별 최상위 출력 열(output columns)에 대해 `Vortex` 압축 사전 설정을 재정의합니다. 키는 별칭을 포함한 출력 컬럼의 정확한 이름이며, 값은 `default` 또는 `compact`입니다. 맵에 없는 컬럼에는 [output&#95;format&#95;vortex&#95;compression](/ko/reference/settings/formats/output-format#output_format_vortex_compression)이 적용됩니다.
+
 ## output_format_vortex_string_as_string {#output_format_vortex_string_as_string}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
