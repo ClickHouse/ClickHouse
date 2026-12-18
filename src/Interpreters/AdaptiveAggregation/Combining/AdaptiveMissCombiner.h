@@ -606,9 +606,7 @@ AdaptiveLocalProbes ALWAYS_INLINE combineRowMisses(
             /// The combiner reads the rank of every row that it takes, so the chunk's rows are ranked first.
             if constexpr (kind == AdaptiveMissCombine::selection)
                 adaptive.row_selection_ranks.rankUpTo(chunk_end);
-            const AdaptiveLocalProbes chunk = probe.probeRows(combiner, row, chunk_end);
-            probes.hits += chunk.hits;
-            probes.null_rows += chunk.null_rows;
+            probes += probe.probeRows(combiner, row, chunk_end);
             row = chunk_end;
             if constexpr (Probe::reports_lookups)
                 open = tails.gate.addLookups(combiner.takeChunkLookups());
@@ -627,8 +625,7 @@ AdaptiveLocalProbes ALWAYS_INLINE combineRowMisses(
         const size_t missed_rows = row_end - row - rest.hits - rest.null_rows;
         combiner.finish(missed_rows);
         tails.gate.addClosedMisses(missed_rows);
-        probes.hits += rest.hits;
-        probes.null_rows += rest.null_rows;
+        probes += rest;
     }
     return probes;
 }

@@ -190,8 +190,10 @@ namespace
             [[maybe_unused]] RecordKey last_missed_key{};
             [[maybe_unused]] UInt64 last_missed_hash = 0;
             [[maybe_unused]] bool has_missed_key = false;
+            const bool repeats_add_nothing = rows.repeatsAddNothing();
+
             /// Kept for the rows of one call, so the first row of a call is probed.
-            [[maybe_unused]] LastProbedRow last_probed(find_state.keyViewsAreBlockStable(), rows.repeatsAddNothing());
+            [[maybe_unused]] LastProbedRow last_probed(find_state.keyViewsAreBlockStable(), repeats_add_nothing);
             [[maybe_unused]] size_t repeated_rows = 0;
             for (size_t i = begin; i < end; ++i)
             {
@@ -284,7 +286,11 @@ namespace
                 }
             }
             if constexpr (compares_previous_position)
+            {
+                if (repeats_add_nothing)
+                    probes.skipped_rows = repeated_rows;
                 ProfileEvents::increment(ProfileEvents::ReplicatedColumnsRepeatedRowsSkipped, repeated_rows);
+            }
             return probes;
         }
 
@@ -641,6 +647,23 @@ namespace
 
 }
 
+void AdaptiveAggregationProducer::FrozenState::recordLocalProbeResults(const AdaptiveLocalProbes & probes, size_t num_rows)
+{
+    /// The producer can still skip repeated rows after it stops probing the table.
+    skipped_rows += probes.skipped_rows;
+    if (bypass_local_probe)
+        return;
+
+    /// The hit rate counts every row represented by a lookup, including repeats of a hit or miss.
+    sampled_hits += probes.hits;
+    sampled_rows += num_rows - probes.null_rows;
+    if (sampled_rows >= adaptive_bypass_sample_rows && sampled_hits * adaptive_bypass_hit_rate_inverse < sampled_rows)
+    {
+        bypass_local_probe = true;
+        ProfileEvents::increment(ProfileEvents::AdaptiveAggregationProbeBypasses);
+    }
+}
+
 void Aggregator::executeFrozen(
     PreparedAggregateInputs & inputs,
     size_t row_begin,
@@ -816,6 +839,7 @@ void NO_INLINE Aggregator::executeFrozenWithState(
     /// blocks, so the reference stays valid for the whole block.
     auto & frozen = std::get<AdaptiveAggregationProducer::FrozenState>(adaptive.phase);
     const bool bypass_local_probe = frozen.bypass_local_probe;
+    const size_t num_rows = row_end - row_begin;
 
     auto & misses = adaptive.misses;
     const auto stage_misses = [&]
@@ -851,8 +875,7 @@ void NO_INLINE Aggregator::executeFrozenWithState(
                 adaptive, keep_key_bytes, /*selection=*/nullptr, hash, key, row_begin, row_end);
             stage_misses();
         }
-        if (frozen.recordLocalProbeResults(found ? row_end - row_begin : 0, row_end - row_begin))
-            ProfileEvents::increment(ProfileEvents::AdaptiveAggregationProbeBypasses);
+        frozen.recordLocalProbeResults({.hits = found ? num_rows : 0}, num_rows);
         keyHolderDiscardKey(key_holder);
         return;
     }
@@ -867,8 +890,7 @@ void NO_INLINE Aggregator::executeFrozenWithState(
         if (probes.null_rows)
             local_method.data.hasNullKeyData() = true;
     }
-    if (frozen.recordLocalProbeResults(probes.hits, row_end - row_begin - probes.null_rows))
-        ProfileEvents::increment(ProfileEvents::AdaptiveAggregationProbeBypasses);
+    frozen.recordLocalProbeResults(probes, num_rows);
 
     stage_misses();
 }
@@ -956,12 +978,8 @@ void NO_INLINE Aggregator::executeFrozenWithState(
     /// The kernel runs only while the producer is frozen, and phase transitions happen between
     /// blocks, so the reference stays valid for the whole block.
     auto & frozen = std::get<AdaptiveAggregationProducer::FrozenState>(adaptive.phase);
-    const auto record_local_probes = [&](size_t hits, size_t rows)
-    {
-        if (frozen.recordLocalProbeResults(hits, rows))
-            ProfileEvents::increment(ProfileEvents::AdaptiveAggregationProbeBypasses);
-    };
     const bool bypass_local_probe = frozen.bypass_local_probe;
+    const size_t num_rows = row_end - row_begin;
     auto & misses = adaptive.misses;
     const auto stage_misses = [&]
     {
@@ -1018,7 +1036,7 @@ void NO_INLINE Aggregator::executeFrozenWithState(
         {
             if (is_simple_count)
             {
-                getInlineCountState(place) += row_end - row_begin;
+                getInlineCountState(place) += num_rows;
             }
             else if (params.aggregates_size)
             {
@@ -1077,7 +1095,7 @@ void NO_INLINE Aggregator::executeFrozenWithState(
             }
             stage_misses();
         }
-        record_local_probes(found ? row_end - row_begin : 0, row_end - row_begin);
+        frozen.recordLocalProbeResults({.hits = found ? num_rows : 0}, num_rows);
         keyHolderDiscardKey(key_holder);
         return;
     }
@@ -1100,7 +1118,7 @@ void NO_INLINE Aggregator::executeFrozenWithState(
                     getInlineCountState(place) += probes.null_rows;
             }
         }
-        record_local_probes(probes.hits, row_end - row_begin - probes.null_rows);
+        frozen.recordLocalProbeResults(probes, num_rows);
         stage_misses();
         return;
     }
@@ -1114,7 +1132,7 @@ void NO_INLINE Aggregator::executeFrozenWithState(
         const AdaptiveLocalProbes probes = collectArgumentMisses</*record_places=*/false, RecordKey>(
             local_method, local_find_state, row_begin, row_end, scratch_pool, adaptive, bypass_local_probe,
             repeated_values_add_nothing, /*places_data=*/nullptr, emplace_null_key, stage_misses);
-        record_local_probes(probes.hits, row_end - row_begin);
+        frozen.recordLocalProbeResults(probes, num_rows);
         stage_misses();
         return;
     }
@@ -1131,7 +1149,7 @@ void NO_INLINE Aggregator::executeFrozenWithState(
     const AdaptiveLocalProbes probes = collectArgumentMisses</*record_places=*/true, RecordKey>(
         local_method, local_find_state, row_begin, row_end, scratch_pool, adaptive, bypass_local_probe,
         repeated_values_add_nothing, places.get(), emplace_null_key, stage_misses);
-    record_local_probes(probes.hits, row_end - row_begin - probes.null_rows);
+    frozen.recordLocalProbeResults(probes, num_rows);
     stage_misses();
 
     /// With no local hits and no NULL rows every place is null and the batch pass would only skip rows; the
