@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <Interpreters/Context_fwd.h>
 #include <Storages/ObjectStorage/Common.h>
+#include <Common/SecretString.h>
 
 namespace DB
 {
@@ -97,10 +98,12 @@ public:
     ObjectStorageType getType() const override { return type; }
     std::string getTypeName() const override { return type_name; }
     std::string getEngineName() const override { return engine_name; }
+    SecretArgumentsSpec getSecretArgumentsSpec() const override;
 
     Path getRawPath() const override { return blob_path; }
     void setRawPath(const Path & path) override { blob_path = path; }
-    const String & getRawURI() const override { return blob_path.path; }
+    String getRawURI() const override;
+    String getURIForAccessCheck(const String & write_path) const override;
 
     String getNamespace() const override { return connection_params.getContainer(); }
 
@@ -109,6 +112,10 @@ public:
     StorageObjectStorageQuerySettings getQuerySettings(const ContextPtr &) const override;
 
     String getContainer() const { return connection_params.getContainer(); }
+    String getConnectionURLWithoutQuery() const
+    {
+        return getSasKey().empty() ? connection_params.getConnectionURLWithoutQuery() : connection_params.endpoint.storage_account_url;
+    }
     String getAccountName() const { return connection_params.endpoint.account_name; }
     String getAccountKey() const { return connection_params.endpoint.account_key; }
     String getSasKey() const { return connection_params.endpoint.sas_auth; }
@@ -126,9 +133,9 @@ public:
 
     void setInitializationAsOneLake(
         const String & client_id_,
-        const String & client_secret_,
+        std::string_view client_secret_,
         const String & tenant_id_,
-        const String & access_token_,
+        std::string_view access_token_,
         AzureBlobStorage::TokenProviderCredential::TokenProvider access_token_provider_,
         bool use_blob_endpoint_)
     {
@@ -157,9 +164,9 @@ private:
     DiskPtr disk;
 
     String onelake_client_id;
-    String onelake_client_secret;
+    SecretString onelake_client_secret;
     String onelake_tenant_id;
-    String onelake_access_token;
+    SecretString onelake_access_token;
     /// Set in refresh-token mode: yields a currently valid access token (renewed by the
     /// catalog client with the Entra ID refresh token) for every storage request.
     AzureBlobStorage::TokenProviderCredential::TokenProvider onelake_access_token_provider;

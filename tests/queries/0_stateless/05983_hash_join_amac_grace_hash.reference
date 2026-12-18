@@ -1,0 +1,12 @@
+left semi	2	1	1	1
+left anti	2	1	1	1
+right any	2	1	1	1
+right any, distinct right keys	2	1	1	1
+left anti	off	0
+left anti	on	16384
+left semi	off	0
+left semi	on	16384
+right any	off	0
+right any	on	16384
+right any, distinct right keys	off	0
+right any, distinct right keys	on	16384
