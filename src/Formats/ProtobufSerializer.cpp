@@ -3697,6 +3697,25 @@ namespace
         }
 
 
+        /// Checks if the column's name starts with the name of `field_descriptor` only case-insensitively,
+        /// while another field of the message has a name with which the column's name starts in the same case.
+        static bool otherFieldMatchesWithSameCase(
+            std::string_view column_name, const FieldDescriptor & field_descriptor, const MessageDescriptor & message_descriptor)
+        {
+            if (column_name.starts_with(std::string_view{field_descriptor.name()}))
+                return false;
+
+            for (int i : collections::range(message_descriptor.field_count()))
+            {
+                const auto & other_field_descriptor = *message_descriptor.field(i);
+                std::string_view suffix;
+                if (&other_field_descriptor != &field_descriptor && column_name.starts_with(std::string_view{other_field_descriptor.name()})
+                    && columnNameStartsWithFieldName(column_name, other_field_descriptor, suffix))
+                    return true;
+            }
+            return false;
+        }
+
         /// Finds fields in the protobuf message which can be considered as matching
         /// for a specified column's name. The found fields can be nested messages,
         /// for that case suffixes are also returned.
@@ -3739,7 +3758,8 @@ namespace
             {
                 const auto & field_descriptor = *message_descriptor.field(i);
                 std::string_view suffix;
-                if (columnNameStartsWithFieldName(column_name, field_descriptor, suffix))
+                if (columnNameStartsWithFieldName(column_name, field_descriptor, suffix)
+                    && !otherFieldMatchesWithSameCase(column_name, field_descriptor, message_descriptor))
                 {
                     out_field_descriptors_with_suffixes.emplace_back(&field_descriptor, suffix);
                 }
@@ -4070,7 +4090,8 @@ namespace
                         if (used_column_indices_sorted.contains(j))
                             continue;
                         std::string_view other_suffix;
-                        if (!columnNameStartsWithFieldName(column_names[j], *field_descriptor, other_suffix))
+                        if (!columnNameStartsWithFieldName(column_names[j], *field_descriptor, other_suffix)
+                            || otherFieldMatchesWithSameCase(column_names[j], *field_descriptor, message_descriptor))
                             continue;
                         nested_column_indices.push_back(j);
                         nested_column_names.push_back(other_suffix);

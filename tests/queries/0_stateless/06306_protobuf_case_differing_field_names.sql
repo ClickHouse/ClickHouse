@@ -12,3 +12,11 @@ SELECT * FROM format(ProtobufSingle, 'nested Int32, Nested Int32', x'08051007');
 
 -- Without a field of the same case, the column is still read case-insensitively.
 SELECT * FROM format(ProtobufSingle, 'NESTED Int32', x'0805') SETTINGS format_schema = 'syntax = "proto3"; message M { int32 Nested = 1; }';
+
+-- The same for nested messages, whose columns are named with the field as a prefix.
+SET format_schema = 'syntax = "proto3"; message T { int32 value = 1; } message M { T Nested = 1; T nested = 2; }';
+
+-- The payload has Nested.value = 5 and nested.value = 7.
+SELECT * FROM format(ProtobufSingle, x'0a02080512020807');
+SELECT * FROM format(ProtobufSingle, 'nested_value Int32', x'0a02080512020807');
+SELECT * FROM format(ProtobufSingle, 'Nested_value Int32', x'0a02080512020807');
