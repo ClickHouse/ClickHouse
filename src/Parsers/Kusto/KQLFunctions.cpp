@@ -1319,6 +1319,7 @@ const MapWithMemoryTracking<String, Entry> & aggregateFunctions()
         result.emplace("make_set", rename("groupUniqArray", 1, 1));
         result.emplace("take_any", rename("any", 1, 1));
         result.emplace("dcount", rename("uniq", 1, 1));
+        result.emplace("count_distinct", rename("uniqExact", 1, 1));
         /// Kusto selects by the first argument, but ClickHouse argMax/argMin select by the second.
         result.emplace(
             "arg_max", Entry{2, 2, [](const ASTs & a) -> ASTPtr { return makeASTFunction("argMax", a[1], a[0]); }});
@@ -1341,6 +1342,7 @@ const MapWithMemoryTracking<String, Entry> & aggregateFunctions()
         result.emplace("stdevif", conditional("stddevSamp"));
         result.emplace("varianceif", conditional("varSamp"));
         result.emplace("dcountif", conditional("uniq"));
+        result.emplace("count_distinctif", conditional("uniqExact"));
         result.emplace("take_anyif", conditional("any"));
         result.emplace(
             "countif", Entry{1, 1, [](const ASTs & a) -> ASTPtr { return makeASTFunction("countIf", a[0]); }});

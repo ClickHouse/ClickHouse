@@ -87,6 +87,7 @@ class ContextAccess;
 class ContextAccessWrapper;
 class Field;
 struct User;
+struct TLSConnectionParameters;
 struct IAccessEntity;
 using UserPtr = std::shared_ptr<const User>;
 struct SettingsProfilesInfo;
@@ -147,6 +148,7 @@ class TextIndexTokensCache;
 class TextIndexHeaderCache;
 class TextIndexPostingsCache;
 class ProcessList;
+class QueryFoldedConstantsCache;
 class QueryStatus;
 using QueryStatusPtr = std::shared_ptr<QueryStatus>;
 class Macros;
@@ -155,6 +157,8 @@ struct FileProgress;
 class Clusters;
 class QueryResultCache;
 class QueryConditionCache;
+class IQueryConditionCacheSink;
+using QueryConditionCacheSinkPtr = std::shared_ptr<IQueryConditionCacheSink>;
 class AICallResultCache;
 class EncryptionHeaderCache;
 class ISystemLog;
@@ -327,6 +331,9 @@ using PreparedSetsCachePtr = std::shared_ptr<PreparedSetsCache>;
 
 class ReverseLookupCache;
 using ReverseLookupCachePtr = std::shared_ptr<ReverseLookupCache>;
+
+class FormatEncodingRunner;
+using FormatEncodingRunnerPtr = std::shared_ptr<FormatEncodingRunner>;
 
 class AIQuotaTracker;
 using AIQuotaTrackerPtr = std::shared_ptr<AIQuotaTracker>;
@@ -507,6 +514,9 @@ protected:
     std::optional<MergeTreeAllRangesCallback> merge_tree_all_ranges_callback;
     UUID parallel_replicas_group_uuid{UUIDHelpers::Nil};
 
+    /// On a stateless worker, collects query condition cache entries to send back to the coordinator.
+    QueryConditionCacheSinkPtr query_condition_cache_sink;
+
     BlockMarshallingCallback block_marshalling_callback;
 
     bool is_under_restore = false;
@@ -644,6 +654,9 @@ protected:
     mutable QueryFactoriesInfo query_factories_info;
     /// Created by `makeQueryContext` and shared by every context copied from the query context.
     DistributedPlanLocalObjectPtr distributed_plan_local_object;
+    /// Set by the interpreter of a query that automatic parallel replicas consider, and shared by every context copied
+    /// from its context.
+    std::shared_ptr<QueryFoldedConstantsCache> query_folded_constants_cache;
     QueryPrivilegesInfoPtr query_privileges_info;
     /// Query metrics for reading data asynchronously with IAsynchronousReader.
     mutable std::shared_ptr<AsyncReadCounters> async_read_counters;
@@ -728,6 +741,8 @@ protected:
     /// single-node plan. It is a context field rather than a setting, because it must reach every planning of that
     /// plan, including views analyzed later by their own interpreters, and no `SETTINGS` clause there may undo it.
     bool is_automatic_parallel_replicas_probe = false;
+    /// Set for the query that `EXPLAIN` describes: its plan is shown to the user, see `StorageView::readImpl`.
+    bool is_explain = false;
     /// Set for the context `system.tables` reads table totals with: a storage that would have to read remote
     /// storage (e.g. data lake metadata) to compute `totalRows`/`totalBytes` returns nullopt instead.
     bool totals_without_storage_access = false;
@@ -783,6 +798,9 @@ protected:
     /// Cache for reverse lookups of serialized dictionary keys used in `dictGetKeys` function.
     /// This is a per query cache and not shared across queries.
     mutable ResetOnCopy<ReverseLookupCachePtr> reverse_lookup_cache;
+    /// The encoding threads of the output formats of the query. The formats own them.
+    /// The context keeps no ownership, because a thread of the runner can be the last owner of the context.
+    mutable ResetOnCopy<std::weak_ptr<FormatEncodingRunner>> format_encoding_runner;
 
     /// AI-function quota usage for the current query, shared by every AI function call in it.
     mutable ResetOnCopy<AIQuotaTrackerPtr> ai_quota_tracker;
@@ -833,7 +851,7 @@ public:
     /// via getGlobalContextInstance() while its shared part is already
     /// destroyed. The check and the config copy happen under one lock, and the
     /// returned pointer keeps the configuration alive afterwards - unlike
-    /// getConfigRef, this cannot race with the shutdown thread.
+    /// getConfigRefSlow, this cannot race with the shutdown thread.
     Poco::AutoPtr<Poco::Util::AbstractConfiguration> tryGetConfig() const;
 
 protected:
@@ -907,6 +925,7 @@ private:
     mutable std::mutex stateless_worker_allocation_mutex;
     mutable StatelessWorkerAllocationPtr stateless_worker_allocation;
     mutable StatelessWorkersProviderPtr stateless_worker_provider;
+    mutable String stateless_worker_cluster_log_name;
 
     Context();
     Context(const Context &);
@@ -1047,7 +1066,9 @@ public:
 
     /// Global application configuration settings.
     void setConfig(const ConfigurationPtr & config);
-    const Poco::Util::AbstractConfiguration & getConfigRef() const;
+    /// Slow: every read takes the mutex of the configuration and walks the XML tree. Do not call it for every
+    /// connection or query: load the value at startup and on config reload instead, see `ServerConnectionConfig`.
+    const Poco::Util::AbstractConfiguration & getConfigRefSlow() const;
 
     AccessControl & getAccessControl();
     const AccessControl & getAccessControl() const;
@@ -1218,6 +1239,7 @@ public:
     void setScriptQueryAndLineNumber(uint32_t query_number, uint32_t line_number);
     void setHTTPClientInfo(const Poco::Net::HTTPRequest & request);
     void setTLSServerNameIndication(const String & tls_sni);
+    void setTLSConnectionParameters(const TLSConnectionParameters & tls);
     void setForwardedFor(const String & forwarded_for);
     void setQueryKind(ClientInfo::QueryKind query_kind);
     void setQueryKindInitial();
@@ -1348,6 +1370,11 @@ public:
     /// the resolvers, read by the `make_distributed_plan` fallback decision. No-op outside a query.
     void addDistributedPlanLocalObject(DistributedPlanLocalObject::Kind kind, const String & name) const;
     std::shared_ptr<const DistributedPlanLocalObject> getDistributedPlanLocalObject() const;
+
+    /// What the analyses of this query folded its non-deterministic constants to (see `QueryFoldedConstantsCache`).
+    /// Null unless automatic parallel replicas consider the query.
+    const std::shared_ptr<QueryFoldedConstantsCache> & getQueryFoldedConstantsCache() const { return query_folded_constants_cache; }
+    void setQueryFoldedConstantsCache(std::shared_ptr<QueryFoldedConstantsCache> cache) { query_folded_constants_cache = std::move(cache); }
 
     /// RAII scope that suppresses calls to addQueryFactoriesInfo() on the current thread.
     /// Use it in introspection paths (e.g. reading system.functions) where instantiating
@@ -1811,6 +1838,8 @@ public:
     StatelessWorkersProviderPtr getStatelessWorkersProvider() const;
     /// The query's allocation, shared by all of its distributed plans.
     StatelessWorkerAllocationPtr getOrCreateStatelessWorkerAllocation() const;
+    /// The name `system.query_log` shows for the cluster the query allocated workers from, empty if it allocated none.
+    String getStatelessWorkerClusterForQueryLog() const;
 
     /// Set auxiliary zookeepers configuration at server starting or configuration reloading.
     void reloadAuxiliaryZooKeepersConfigIfChanged(const ConfigurationPtr & config);
@@ -1981,6 +2010,10 @@ public:
     std::shared_ptr<AICallResultCache> getAICallResultCache() const;
     void clearAICallResultCache() const;
 
+    /// Where a stateless worker task records query condition cache entries for the coordinator (nullptr elsewhere).
+    void setQueryConditionCacheSink(QueryConditionCacheSinkPtr sink);
+    QueryConditionCacheSinkPtr getQueryConditionCacheSink() const;
+
     void setEncryptionHeaderCache(const String & cache_policy, size_t max_size_in_bytes, double size_ratio);
     void updateEncryptionHeaderCacheConfiguration(const Poco::Util::AbstractConfiguration & config, size_t max_cache_size);
     std::shared_ptr<EncryptionHeaderCache> getEncryptionHeaderCache() const;
@@ -2061,6 +2094,33 @@ public:
 
     bool isDistributedCacheServer() const;
     void setDistributedCacheServer();
+
+    /// The port of the listener of streaming exchanges of distributed queries, 0 if it is not started.
+    /// The listener is started only at server startup, so a config reload does not change it.
+    UInt16 getStreamingExchangeListenerPort() const;
+    void setStreamingExchangeListenerPort(UInt16 port);
+
+    /// Values of the server config that every connection needs. Loaded at startup and on every config reload,
+    /// so that connections and queries do not read the config.
+    struct ServerConnectionConfig
+    {
+        String display_name;
+        String proto_caps_send = "notchunked";
+        String proto_caps_recv = "notchunked";
+        unsigned default_session_timeout = 60;
+        unsigned max_session_timeout = 3600;
+        bool has_http_options_response = false;
+        std::vector<std::pair<String, String>> http_options_response_headers;
+        bool enable_verbose_replicas_status = true;
+        bool enable_webterminal = true;
+        String webterminal_allowed_origins;
+        bool auth_use_forwarded_address = false;
+    };
+    /// Parse the new values before the live config is replaced: a config reload does not roll back.
+    static std::unique_ptr<const ServerConnectionConfig> parseServerConnectionConfig(const Poco::Util::AbstractConfiguration & config);
+    void setServerConnectionConfig(std::unique_ptr<const ServerConnectionConfig> connection_config);
+    std::shared_ptr<const ServerConnectionConfig> getServerConnectionConfig() const;
+    bool getAuthUseForwardedAddress() const;
 
     Compiler & getCompiler();
 
@@ -2167,6 +2227,9 @@ public:
 
     using StoragePolicyCreator = std::function<StoragePolicyPtr(const StoragePoliciesMap & storage_policies_map)>;
     StoragePolicyPtr getOrCreateStoragePolicy(const String & name, StoragePolicyCreator creator) const;
+    /// Installs the policy, replacing any policy already cached under its name. The name must be temporary
+    /// (`StoragePolicySelector::TMP_STORAGE_POLICY_PREFIX`), otherwise this throws.
+    void addOrReplaceTemporaryStoragePolicy(StoragePolicyPtr storage_policy) const;
 
     /// Get the server uptime in seconds.
     double getUptimeSeconds() const;
@@ -2241,6 +2304,9 @@ public:
 
     bool isAutomaticParallelReplicasProbe() const { return is_automatic_parallel_replicas_probe; }
     void setIsAutomaticParallelReplicasProbe(bool value) { is_automatic_parallel_replicas_probe = value; }
+
+    [[nodiscard]] bool isExplain() const { return is_explain; }
+    void setIsExplain(bool value) { is_explain = value; }
 
     [[nodiscard]] bool totalsWithoutStorageAccess() const { return totals_without_storage_access; }
     void setTotalsWithoutStorageAccess(bool value) { totals_without_storage_access = value; }
@@ -2440,6 +2506,9 @@ public:
     PreparedSetsCachePtr getPreparedSetsCache() const;
 
     ReverseLookupCache & getReverseLookupCache() const;
+
+    /// One for all the output formats of the query, so that they share the threads.
+    FormatEncodingRunnerPtr getFormatEncodingRunner() const;
 
     AIQuotaTrackerPtr getAIQuotaTracker() const;
 
