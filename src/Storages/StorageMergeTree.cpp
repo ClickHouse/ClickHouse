@@ -1339,17 +1339,6 @@ void StorageMergeTree::checkNoUnfinishedMutationsForEngineModification() const
     /// are allocated under the alter lock, which the caller holds, so a mutation that is not seen here
     /// is allocated after this `ALTER` and is refused by `checkNoPendingEngineModificationForMutation`.
     std::optional<Int64> unfinished_mutation;
-    {
-        std::lock_guard lock(currently_processing_in_background_mutex);
-        for (const auto & [version, entry] : current_mutations_by_version)
-        {
-            if (!entry.is_done)
-            {
-                unfinished_mutation = version;
-                break;
-            }
-        }
-    }
 
     /// The same for a lightweight update that has not committed its patch part yet. It has its block number
     /// from its start to its end, and it gets the number under `engine_modification_mutex`, which the caller
@@ -1359,13 +1348,30 @@ void StorageMergeTree::checkNoUnfinishedMutationsForEngineModification() const
     /// support for patch parts.
     std::optional<Int64> unfinished_update;
 
-    for (const auto & block : getCommittingBlocks())
     {
-        /// A mutation that has its version but is not registered in `current_mutations_by_version` yet.
-        if (block.op == CommittingBlock::Op::Mutation && !unfinished_mutation)
-            unfinished_mutation = block.number;
-        else if (block.op == CommittingBlock::Op::Update && !unfinished_update)
-            unfinished_update = block.number;
+        /// Both reads are done under the same lock: a mutation that already has its version registers itself
+        /// in `current_mutations_by_version` and releases its committing block under this mutex
+        /// (`addPreparedMutationEntry`), so with separate scopes it could move between the two collections
+        /// in between the reads and be seen in neither. `committing_blocks_mutex` is taken under this mutex
+        /// also when the block holder is destroyed in `addPreparedMutationEntry`, so the lock order is the same.
+        std::lock_guard lock(currently_processing_in_background_mutex);
+        for (const auto & [version, entry] : current_mutations_by_version)
+        {
+            if (!entry.is_done)
+            {
+                unfinished_mutation = version;
+                break;
+            }
+        }
+
+        for (const auto & block : getCommittingBlocks())
+        {
+            /// A mutation that has its version but is not registered in `current_mutations_by_version` yet.
+            if (block.op == CommittingBlock::Op::Mutation && !unfinished_mutation)
+                unfinished_mutation = block.number;
+            else if (block.op == CommittingBlock::Op::Update && !unfinished_update)
+                unfinished_update = block.number;
+        }
     }
 
     if (unfinished_mutation)
