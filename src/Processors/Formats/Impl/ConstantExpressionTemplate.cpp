@@ -534,15 +534,16 @@ ConstantExpressionTemplate::Cache::getFromCacheOrConstruct(const DataTypePtr & r
     visitor.visit(expression, result_column_type->isNullable() || null_as_default);
     ReplaceQueryParameterVisitor param_visitor(context->getQueryParameters());
     param_visitor.visit(expression);
+    const bool insert_default_for_null = null_as_default && !canContainNull(*result_column_type);
 
-    UInt64 template_hash = TemplateStructure::getTemplateHash(expression, visitor.replaced_literals, result_column_type, null_as_default, salt);
+    UInt64 template_hash = TemplateStructure::getTemplateHash(expression, visitor.replaced_literals, result_column_type, insert_default_for_null, salt);
     auto iter = cache.find(template_hash);
     if (iter == cache.end())
     {
         if (max_size <= cache.size())
             cache.clear();
         auto new_structure = std::make_shared<TemplateStructure>(visitor.replaced_literals, expression_begin, expression_end,
-                                                                 expression, *result_column_type, null_as_default, context);
+                                                                 expression, *result_column_type, insert_default_for_null, context);
         new_structure->hash = template_hash;
         res = std::move(new_structure);
         cache.insert({template_hash, res});
