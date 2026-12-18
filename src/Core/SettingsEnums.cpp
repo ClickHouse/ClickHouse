@@ -514,7 +514,8 @@ IMPLEMENT_SETTING_ENUM(
      {"paimon_rest", DatabaseDataLakeCatalogType::PAIMON_REST},
      {"horizon", DatabaseDataLakeCatalogType::ICEBERG_HORIZON},
      {"s3tables", DatabaseDataLakeCatalogType::S3_TABLES},
-     {"delta_sharing", DatabaseDataLakeCatalogType::ICEBERG_DELTA_SHARING}})
+     {"delta_sharing", DatabaseDataLakeCatalogType::ICEBERG_DELTA_SHARING},
+     {"clickhouse", DatabaseDataLakeCatalogType::ICEBERG_CLICKHOUSE}})
 
 IMPLEMENT_SETTING_ENUM(
     DatabaseDataLakeSnapshotLoadingMode,
@@ -639,7 +640,8 @@ IMPLEMENT_SETTING_ENUM(
     ErrorCodes::BAD_ARGUMENTS,
     {{"v0_initial", MergeTreeTextIndexSerializationVersion::V0_Initial},
      {"v1_with_codec", MergeTreeTextIndexSerializationVersion::V1_WithCodec},
-     {"v2_with_positions", MergeTreeTextIndexSerializationVersion::V2_WithPositions}})
+     {"v2_with_positions", MergeTreeTextIndexSerializationVersion::V2_WithPositions},
+     {"v3_with_scoring", MergeTreeTextIndexSerializationVersion::V3_WithScoring}})
 
 IMPLEMENT_SETTING_ENUM(
     MergeTreePartMinMaxIndexColumns,

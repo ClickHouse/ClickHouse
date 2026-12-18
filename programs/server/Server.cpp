@@ -279,6 +279,7 @@ namespace ServerSetting
     extern const ServerSettingsString default_session_user;
     extern const ServerSettingsString insert_deduplication_version;
     extern const ServerSettingsBool disable_internal_dns_cache;
+    extern const ServerSettingsString public_macros;
     extern const ServerSettingsBool s3queue_disable_streaming;
     extern const ServerSettingsUInt64 stream_kafka_locks_refresh_polls;
     extern const ServerSettingsBool enable_read_through_distributed_cache;
@@ -2243,8 +2244,11 @@ try
     DateLUT::serverTimezoneInstance();
     LOG_TRACE(log, "Initialized DateLUT with time zone '{}'.", getDateLUTTimeZone(DateLUT::serverTimezoneInstance()));
 
-    if (config().has("macros"))
-        global_context->setMacros(std::make_unique<Macros>(config(), "macros", log));
+    {
+        auto macros = std::make_unique<Macros>(config(), "macros", log);
+        macros->setPublicMacros(server_settings[ServerSetting::public_macros]);
+        global_context->setMacros(std::move(macros));
+    }
 
     /** Directory with 'flags': files indicating temporary settings for the server set by system administrator.
       * Flags may be cleared automatically after being applied by the server.
@@ -2996,7 +3000,11 @@ try
             /// File-only, so `remote_servers` ignores the command line: `Cluster` takes the server's own `tcp_port` from this configuration
             /// to find its local replicas, and with `-- --tcp_port` the replicas on the file's port would become remote.
             global_context->setClustersConfig(loaded_config, has_zookeeper);
-            global_context->setMacros(std::make_unique<Macros>(config(), "macros", log));
+            {
+                auto macros = std::make_unique<Macros>(config(), "macros", log);
+                macros->setPublicMacros(new_server_settings[ServerSetting::public_macros]);
+                global_context->setMacros(std::move(macros));
+            }
             global_context->setExternalAuthenticatorsConfig(config());
 
             global_context->setDashboardsConfig(config());
