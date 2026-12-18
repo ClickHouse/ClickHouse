@@ -71,6 +71,9 @@ private:
 
     [[nodiscard]] size_t getNumberOfArguments() const override { return 0; }
     [[nodiscard]] bool isVariadic() const override { return true; }
+
+    /// `function_range_max_elements_in_block` limits the total size of the arrays of a block, which counts every row.
+    [[nodiscard]] bool mustRunOnEveryRow() const override { return true; }
     [[nodiscard]] bool useDefaultImplementationForNulls() const override { return false; }
     [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }

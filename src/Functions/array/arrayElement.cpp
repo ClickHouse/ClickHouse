@@ -3689,64 +3689,45 @@ ColumnPtr FunctionArrayElement<mode>::executeReplicated(
     const auto * replicated_array = typeid_cast<const ColumnReplicated *>(args[0].column.get());
     const auto * replicated_index = typeid_cast<const ColumnReplicated *>(args[1].column.get());
 
-    /// When the array and the index are replicated by the same indexes column (they came from the same expansion,
-    /// e.g. one ARRAY JOIN), row i reads nested_array[idx[i]][nested_index[idx[i]]], so the result is the nested
-    /// computation replicated by the same indexes.
-    if (replicated_array && replicated_index
-        && replicated_array->getIndexesColumn().get() == replicated_index->getIndexesColumn().get()
-        && replicated_array->getNestedColumn()->size() == replicated_index->getNestedColumn()->size())
-    {
-        /// Compute on the compact nested columns and stay lazy.(Remove unused indexes)
-        auto compact = replicated_array->getIndexes().buildCompactIndexedColumns(
-            {replicated_array->getNestedColumn(), replicated_index->getNestedColumn()});
-
-        /// Now recurse on the internal rows
-        size_t nested_rows_count = compact.compact_indexed_columns[0]->size();
-        ColumnsWithTypeAndName nested_args
-            = {{compact.compact_indexed_columns[0], args[0].type, args[0].name},
-               {compact.compact_indexed_columns[1], args[1].type, args[1].name}};
-        auto nested_res = executeImpl(nested_args, result_type, nested_rows_count);
-
-        /// Wrap the result in a new ColumnReplicated with the compacted indexes column
-        return convertToFullColumnIfReplicationNotUseful(
-            ColumnReplicated::create(std::move(nested_res), compact.compact_indexes));
-    }
-
-    /// The index argument is a per-row number and when it is replicated independently of the array,
-    /// its repetition has no structure, so materialize it.
-    args[1].column = args[1].column->convertToFullColumnIfReplicated();
+    /// An independently replicated subscript needs one value per logical row.
+    const bool shared_indexes = replicated_array && replicated_index && replicated_array->hasSameIndexesAs(*replicated_index);
+    if (!shared_indexes)
+        args[1].column = args[1].column->convertToFullColumnIfReplicated();
 
     if (!replicated_array)
         return executeImpl(args, result_type, input_rows_count);
 
     const auto * col_array = typeid_cast<const ColumnArray *>(replicated_array->getNestedColumn().get());
 
-    /// Fall back to materialization for the shapes the fast path does not cover:
-    /// Replicated over Map, and LowCardinality elements (their handling is layered above this function
-    bool fast_path_supported = col_array
+    /// The direct gather handles arrays whose elements need no special handling for
+    /// `LowCardinality` or `Map`. Other shapes need the regular implementation.
+    const bool can_gather = col_array
         && !typeid_cast<const ColumnLowCardinality *>(&col_array->getData())
         && !typeid_cast<const ColumnMap *>(&col_array->getData());
-    if (!fast_path_supported)
+
+    /// A constant subscript or one that shares the array's indexes gives one result per stored
+    /// position. For example, after an `ARRAY JOIN`, row `i` reads `arrays[idx[i]][subscripts[idx[i]]]`.
+    /// Apply the same selection to both arguments so the nested call visits only referenced values.
+    if (shared_indexes || (can_gather && args[1].column->isConst()))
+    {
+        const auto compact = replicated_array->buildCompaction();
+        args[0].column = compact.apply(replicated_array->getNestedColumn());
+        if (shared_indexes)
+            args[1].column = compact.apply(replicated_index->getNestedColumn());
+        else
+            args[1].column = args[1].column->cloneResized(compact.compact_size);
+        auto result = executeImpl(args, result_type, compact.compact_size);
+
+        /// A `NULL` subscript can produce a constant. Reuse its representation for all output rows.
+        if (result->isConst())
+            return result->cloneResized(input_rows_count);
+        return ColumnReplicated::materializeIfNotUseful(ColumnReplicated::create(result, compact.compact_indexes));
+    }
+
+    if (!can_gather)
     {
         args[0].column = args[0].column->convertToFullColumnIfReplicated();
         return executeImpl(args, result_type, input_rows_count);
-    }
-
-    if (isColumnConst(*args[1].column))
-    {
-        /// A constant index gives one value per nested row: execute on the compact nested array and replicate the result lazily.
-        /// Compact away nested rows the indexes never reference, so the nested work is proportional to the used rows.
-        auto compact = replicated_array->getIndexes().buildCompactIndexedColumns({replicated_array->getNestedColumn()});
-        size_t nested_rows_count = compact.compact_indexed_columns[0]->size();
-        ColumnsWithTypeAndName nested_args
-            = {{compact.compact_indexed_columns[0], args[0].type, args[0].name},
-               {args[1].column->cloneResized(nested_rows_count), args[1].type, args[1].name}};
-
-        /// Recurse on the internal rows
-        auto nested_res = executeImpl(nested_args, result_type, nested_rows_count);
-        /// Wrap the result in a new ColumnReplicated with the compacted indexes column
-        return convertToFullColumnIfReplicationNotUseful(
-            ColumnReplicated::create(std::move(nested_res), compact.compact_indexes));
     }
 
     const auto & offsets = col_array->getOffsets();

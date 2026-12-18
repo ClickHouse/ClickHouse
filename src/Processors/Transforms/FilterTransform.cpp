@@ -2,6 +2,7 @@
 
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnNullable.h>
+#include <Columns/ColumnBatch.h>
 #include <Columns/ColumnSet.h>
 #include <Columns/ColumnSparse.h>
 #include <Columns/ColumnsCommon.h>
@@ -550,13 +551,10 @@ void FilterTransform::applyConstantColumnsAfterFilter(Columns & columns, size_t 
 
         /// Use the value that actually passed `equals` instead of parsing the comparison constant again.
         /// Copy it in column form because some values cannot be materialized as a `Field`.
-        auto value = columns[position]->cloneEmpty();
-        value->insertFrom(*columns[position], 0);
-
-        /// The value must be unwrapped: a `ColumnSparse` (or any other wrapper) nested inside a `ColumnConst`
+        /// The value must be unwrapped. A `ColumnSparse` (or any other wrapper) nested inside a `ColumnConst`
         /// is invisible to `IColumn::isSparse`, so `IExecutableFunction::executeWithoutSparseColumns` and
         /// `Aggregator` do not materialize it and then read the raw data of a column that is not there.
-        columns[position] = ColumnConst::create(ColumnPtr(std::move(value))->convertToFullIfWrapped(), num_rows);
+        columns[position] = ColumnConst::create(columns[position]->getFullRow(0), num_rows);
     }
 }
 
@@ -726,8 +724,11 @@ void FilterTransform::doTransform(Chunk & chunk)
     size_t min_size_in_memory = std::numeric_limits<size_t>::max();
     for (size_t i = 0; i < num_columns; ++i)
     {
+        /// Leave replicated columns for the batch below. Filtering the first one
+        /// separately would create a second copy of the same filtered indexes.
         DataTypePtr type_not_null = removeNullableOrLowCardinalityNullable(types[i]);
-        if (i != filter_column_position && !isColumnConst(*columns[i]) && type_not_null->isValueRepresentedByNumber())
+        if (i != filter_column_position && !isColumnConst(*columns[i]) && !columns[i]->isReplicated()
+            && type_not_null->isValueRepresentedByNumber())
         {
             size_t size_in_memory = type_not_null->getSizeOfValueInMemory() + (isNullableOrLowCardinalityNullable(types[i]) ? 1 : 0);
             if (size_in_memory < min_size_in_memory)
@@ -785,21 +786,17 @@ void FilterTransform::doTransform(Chunk & chunk)
         updateRowNumbersInfo(chunk, mask);
     }
 
-    /// Filter the rest of the columns.
+    ColumnBatch::Transform filter_rows([&](const ColumnPtr & column)
+    {
+        if (column->isConst())
+            return column->cut(0, num_filtered_rows);
+        return filter_description->filter(*column, num_filtered_rows);
+    });
     for (size_t i = 0; i < num_columns; ++i)
     {
-        auto & current_column = columns[i];
-
-        if (i == filter_column_position && remove_filter_column)
+        if ((i == filter_column_position && remove_filter_column) || i == first_non_constant_column)
             continue;
-
-        if (i == first_non_constant_column)
-            continue;
-
-        if (isColumnConst(*current_column))
-            current_column = current_column->cut(0, num_filtered_rows);
-        else
-            current_column = filter_description->filter(*current_column, num_filtered_rows);
+        columns[i] = filter_rows.apply(columns[i]);
     }
 
     applyConstantColumnsAfterFilter(columns, num_filtered_rows);

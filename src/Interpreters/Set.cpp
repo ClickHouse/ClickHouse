@@ -4,6 +4,7 @@
 
 #include <Core/Field.h>
 
+#include <Columns/IndexedBlockView.h>
 #include <Columns/ColumnsCommon.h>
 #include <Columns/ColumnsNumber.h>
 #include <Columns/replaceNegativeZeros.h>
@@ -519,6 +520,21 @@ bool Set::insertFromColumns(const Columns & columns)
 
 bool Set::insertFromColumns(const Columns & columns, size_t max_keys, size_t & rows_taken)
 {
+    /// Membership needs only one insertion per referenced position. With a finite
+    /// `max_keys` we must report the exact input prefix consumed in `rows_taken`,
+    /// so keep the original row order and multiplicities in that case.
+    if (max_keys == std::numeric_limits<size_t>::max() && keys_size && columns.size() >= keys_size)
+    {
+        if (auto values = IndexedBlockView(columns).findReferencedValues(0, keys_size))
+        {
+            /// These are the stored columns, so the recursive call uses ordinary insertion.
+            /// Report how many original rows the whole batch consumed.
+            const bool inserted = insertFromColumns(values->values, max_keys, rows_taken);
+            rows_taken = columns[0]->size();
+            return inserted;
+        }
+    }
+
     /// Include explicit-element updates in the critical section: another owner may request a spill.
     std::lock_guard lock(rwlock);
     size_t rows = columns.at(0)->size();

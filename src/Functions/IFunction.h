@@ -32,6 +32,8 @@ struct FunctionsStressTestThread;
 namespace DB
 {
 
+class ColumnReplicated;
+class ReplicatedColumnCache;
 class Field;
 struct FieldInterval;
 using FieldIntervalPtr = std::shared_ptr<FieldInterval>;
@@ -55,7 +57,10 @@ public:
     /// Get the main function name.
     [[nodiscard]] virtual String getName() const = 0;
 
-    [[nodiscard]] ColumnPtr execute(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count, bool dry_run) const;
+    /// Calls on the same block can share a cache of materialized replicated arguments.
+    [[nodiscard]] ColumnPtr execute(
+        const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count, bool dry_run,
+        ReplicatedColumnCache * cache = nullptr) const;
 
     /// True when a NULL argument makes `result_type` NULL. The default implementation for Nulls
     /// guarantees this only when `result_type` can hold a NULL. Functions that handle NULLs
@@ -173,6 +178,12 @@ protected:
       */
     [[nodiscard]] virtual bool isDeterministicInScopeOfQuery() const { return true; }
 
+    /// Some functions must see every logical row even when equal inputs produce equal
+    /// results. For example, `range(n)` with four rows reading `n = 3` contributes 12 elements
+    /// towards `function_range_max_elements_in_block`. Running it once would count only 3.
+    /// Observable side effects also require one execution per row.
+    [[nodiscard]] virtual bool mustRunOnEveryRow() const { return false; }
+
 private:
 
     [[nodiscard]] ColumnPtr defaultImplementationForConstantArguments(
@@ -187,11 +198,16 @@ private:
     [[nodiscard]] ColumnPtr executeWithoutLowCardinalityColumns(
             const ColumnsWithTypeAndName & args, const DataTypePtr & result_type, size_t input_rows_count, bool dry_run) const;
 
-    /// The function and every lambda passed to it are deterministic in the scope of the query.
-    [[nodiscard]] bool isCallDeterministicInScopeOfQuery(const ColumnsWithTypeAndName & arguments) const;
+    /// A non-deterministic call or one with per-row effects cannot collapse repeated or default rows.
+    [[nodiscard]] bool callMustRunOnEveryRow(const ColumnsWithTypeAndName & arguments) const;
 
     [[nodiscard]] ColumnPtr executeWithoutSparseColumns(
             const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count, bool dry_run) const;
+
+    /// All non-constant arguments and lambda captures use the row mapping of `first`.
+    /// Compute a result per stored position, then use the indexes to restore row order.
+    [[nodiscard]] ColumnPtr executeOnReplicatedValues(
+        const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, const ColumnReplicated & first, bool dry_run) const;
 
     [[nodiscard]] ColumnPtr executeWithoutReplicatedColumns(
          const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count, bool dry_run) const;
@@ -273,6 +289,9 @@ public:
       * an expression is evaluated changes what an observer sees, so it has to leave the expression alone.
       */
     virtual bool hasObservableSideEffects() const { return false; }
+
+    /// See `IExecutableFunction::mustRunOnEveryRow`. A lambda must run on every row when a function of its body must.
+    [[nodiscard]] virtual bool mustRunOnEveryRow() const { return hasObservableSideEffects(); }
 
     /** Returns true if the function maps a variable-size argument (`String`, `FixedString`, `Array`, `Map`)
       * to a small fixed-size result, so that computing it early and carrying the result instead of the
@@ -524,6 +543,10 @@ public:
     virtual bool isDeterministic() const { return true; }
 
     virtual bool isDeterministicInScopeOfQuery() const { return true; }
+
+    /// The `Dynamic` and `Variant` adaptors need this before resolving the concrete argument types.
+    [[nodiscard]] virtual bool mustRunOnEveryRow() const { return false; }
+
     virtual bool isInjective(const ColumnsWithTypeAndName &) const { return false; }
     virtual bool isServerConstant() const { return false; }
     virtual bool isVolumeReducing() const { return false; }
@@ -831,6 +854,9 @@ public:
     [[nodiscard]] virtual bool isStateful() const { return false; }
     /// See `IFunctionBase::hasObservableSideEffects`.
     [[nodiscard]] virtual bool hasObservableSideEffects() const { return false; }
+
+    /// See `IExecutableFunction::mustRunOnEveryRow`.
+    [[nodiscard]] virtual bool mustRunOnEveryRow() const { return hasObservableSideEffects(); }
     /// See `IFunctionBase::isVolumeReducing`.
     [[nodiscard]] virtual bool isVolumeReducing() const { return false; }
     /// See `IFunctionBase::isExpensive`.
@@ -855,30 +881,21 @@ public:
       * every input, so they are not affected by the decisions this property is used for.
       * Logical errors are irrelevant as well, they are bugs and not a part of the contract.
       *
-      * It is used to decide whether the rows that are not referenced have to be removed from
-      * `ColumnReplicated` arguments before the function is executed: telling that a function
-      * cannot throw while it can, surfaces as an exception thrown for rows that the query does
-      * not use at all.
+      * Suppose the stored divisors are `[0, 2]` and every logical row reads position 1.
+      * Before calling `intDiv`, discard the unused zero so a valid query cannot fail.
+      * Returning `false` permits evaluation on all stored values, including unused ones.
       *
-      * It is also used to decide whether the arguments of `and`/`or` can be executed in another order
-      * (see `IFunctionBase::canThrow`), which does not accept an approximation, so a function
-      * describes this property in `canThrowIfKnown`, and `nullopt` means that it does not.
+      * The optimizer also consults `IFunctionBase::canThrow` when reordering arguments
+      * of `and` and `or`.
       *
-      * For `ColumnReplicated`, the functions that do not describe it fall back to
-      * `isSuitableForShortCircuitArgumentsExecution`, which answers a different question ("is it
-      * worth to evaluate this function lazily"), and is only a rough approximation of this one:
-      * a function that is expensive but cannot throw is reported as throwing (which is safe, it
-      * just loses an optimization), while a function that is cheap and can throw is reported as
-      * not throwing (which is not safe). Override `canThrowIfKnown` whenever possible.
+      * Both uses treat `std::nullopt` as "may throw". Declare `false` only if the
+      * function cannot throw for any value of the given types.
       */
     [[nodiscard]] virtual std::optional<bool> canThrowIfKnown(const DataTypesWithConstInfo & /*arguments*/) const { return {}; }
 
-    [[nodiscard]] bool canThrow(const DataTypesWithConstInfo & arguments) const
-    {
-        if (auto res = canThrowIfKnown(arguments))
-            return *res;
-        return isSuitableForShortCircuitArgumentsExecution(arguments);
-    }
+    /// Assume an exception is possible unless the function explicitly rules it out.
+    /// This keeps unused dictionary entries out of calls that could throw.
+    [[nodiscard]] bool canThrow(const DataTypesWithConstInfo & arguments) const { return canThrowIfKnown(arguments).value_or(true); }
 
     /// Higher-order functions accept at least one lambda expression as an argument.
     [[nodiscard]] virtual bool isHigherOrderFunction() const { return false; }

@@ -2,11 +2,13 @@
 #include <Functions/FunctionVariantAdaptor.h>
 
 #include <Columns/ColumnConst.h>
+#include <Columns/ColumnFunction.h>
 #include <Columns/ColumnLowCardinality.h>
 #include <Columns/ColumnNothing.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnSparse.h>
 #include <Columns/ColumnReplicated.h>
+#include <Columns/ReplicatedColumnCache.h>
 #include <Columns/ColumnsCommon.h>
 #include <Core/Block.h>
 #include <Core/Settings.h>
@@ -559,12 +561,6 @@ static void convertSparseColumnsToFull(ColumnsWithTypeAndName & args)
         column.column = recursiveRemoveSparse(column.column);
 }
 
-static void convertReplicatedColumnsToFull(ColumnsWithTypeAndName & args)
-{
-    for (auto & column : args)
-        column.column = column.column->convertToFullColumnIfReplicated();
-}
-
 IExecutableFunction::IExecutableFunction()
 {
     if (CurrentThread::isInitialized())
@@ -578,15 +574,33 @@ IExecutableFunction::IExecutableFunction()
     }
 }
 
-bool IExecutableFunction::isCallDeterministicInScopeOfQuery(const ColumnsWithTypeAndName & arguments) const
+namespace
 {
-    if (!isDeterministicInScopeOfQuery())
-        return false;
 
-    /// A lambda argument is as deterministic as its body: `arrayMap(i -> rand64(i), ...)` must run per output row.
-    return std::ranges::all_of(arguments, [](const auto & argument)
+/// Treat a lambda's captures like arguments when checking for shared indexes.
+/// A deferred short-circuit argument also uses `ColumnFunction`, but its caller
+/// will evaluate it only on the rows selected by the condition.
+const ColumnFunction * capturingLambda(const IColumn & column)
+{
+    const auto * lambda = typeid_cast<const ColumnFunction *>(&column);
+    return lambda && !lambda->isShortCircuitArgument() ? lambda : nullptr;
+}
+
+}
+
+bool IExecutableFunction::callMustRunOnEveryRow(const ColumnsWithTypeAndName & arguments) const
+{
+    if (mustRunOnEveryRow() || !isDeterministicInScopeOfQuery())
+        return true;
+
+    /// A lambda inherits the requirements of its body. For example, `arrayMap(i -> rand64(i), ...)` must draw
+    /// a value per row and `arrayMap(x -> range(x), ...)` must count every row towards the block limit.
+    return !std::ranges::all_of(arguments, [](const auto & argument)
     {
-        return allColumnFunctions(*argument.column, [](const IFunctionBase & function) { return function.isDeterministicInScopeOfQuery(); });
+        return allColumnFunctions(*argument.column, [](const IFunctionBase & function)
+        {
+            return function.isDeterministicInScopeOfQuery() && !function.mustRunOnEveryRow();
+        });
     });
 }
 
@@ -684,93 +698,89 @@ ColumnPtr IExecutableFunction::executeWithoutSparseColumns(
 }
 
 ColumnPtr IExecutableFunction::execute(
-    const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count, bool dry_run) const
+    const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count, bool dry_run,
+    ReplicatedColumnCache * cache) const
 {
     checkFunctionArgumentSizes(arguments, input_rows_count);
 
-    if (useDefaultImplementationForReplicatedColumns())
+    if (!useDefaultImplementationForReplicatedColumns())
+        return executeWithoutReplicatedColumns(arguments, result_type, input_rows_count, dry_run);
+
+    /// A replicated capture alone belongs to the lambda, which evaluates it on the rows of the array.
+    const auto it = std::ranges::find_if(arguments, [](const auto & argument) { return argument.column->isReplicated(); });
+    if (it == arguments.end())
+        return executeWithoutReplicatedColumns(arguments, result_type, input_rows_count, dry_run);
+
+    const auto & first = assert_cast<const ColumnReplicated &>(*it->column);
+    const auto shares_indexes = [&](const ColumnWithTypeAndName & argument)
     {
-        /// Fast path: with no replicated columns there is nothing to convert, so skip copying the
-        /// (potentially very wide) argument list and pass it straight through.
-        bool has_replicated_column = false;
-        for (const auto & argument : arguments)
+        if (argument.column->isConst())
+            return true;
+        const auto * replicated = typeid_cast<const ColumnReplicated *>(argument.column.get());
+        return replicated && first.hasSameIndexesAs(*replicated);
+    };
+    const auto can_use_values = [&](const ColumnWithTypeAndName & argument)
+    {
+        if (const auto * lambda = capturingLambda(*argument.column))
+            return std::ranges::all_of(lambda->getCapturedColumns(), shares_indexes);
+        return shares_indexes(argument);
+    };
+    if (std::ranges::all_of(arguments, can_use_values) && !callMustRunOnEveryRow(arguments))
+        return executeOnReplicatedValues(arguments, result_type, first, dry_run);
+
+    auto full_arguments = arguments;
+    for (auto & argument : full_arguments)
+        if (argument.column->isReplicated())
+            argument.column = cache ? cache->getFull(argument.column) : argument.column->convertToFullColumnIfReplicated();
+
+    return executeWithoutReplicatedColumns(full_arguments, result_type, input_rows_count, dry_run);
+}
+
+ColumnPtr IExecutableFunction::executeOnReplicatedValues(
+    const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, const ColumnReplicated & first, bool dry_run) const
+{
+    DataTypesWithConstInfo argument_types;
+    argument_types.reserve(arguments.size());
+    for (const auto & argument : arguments)
+        argument_types.push_back({argument.type, argument.column->isConst()});
+
+    /// A shared dictionary might contain `['42', 'bad']` while every row in this
+    /// block reads `'42'`. Evaluating `toUInt64` on both entries would throw on a value
+    /// the query never reads. Apply the same selection to arguments and lambda captures,
+    /// then use the remapped indexes for the result.
+    std::optional<ColumnIndex::Compaction> compaction;
+    if (canThrow(argument_types))
+        compaction = first.buildCompaction();
+
+    const size_t num_values = compaction ? compaction->compact_size : first.getNestedColumn()->size();
+    const auto to_values = [&](const ColumnPtr & column) -> ColumnPtr
+    {
+        if (const auto * constant = typeid_cast<const ColumnConst *>(column.get()))
+            return ColumnConst::create(constant->getDataColumnPtr(), num_values);
+
+        const auto & values = assert_cast<const ColumnReplicated &>(*column).getNestedColumn();
+        return compaction ? compaction->apply(values) : values;
+    };
+
+    auto value_arguments = arguments;
+    for (auto & argument : value_arguments)
+    {
+        if (const auto * lambda = capturingLambda(*argument.column))
         {
-            if (typeid_cast<const ColumnReplicated *>(argument.column.get()))
-            {
-                has_replicated_column = true;
-                break;
-            }
+            auto captures = lambda->getCapturedColumns();
+            for (auto & capture : captures)
+                capture.column = to_values(capture.column);
+            argument.column = lambda->cloneWithCapturedColumns(num_values, captures);
         }
-
-        if (!has_replicated_column)
-            return executeWithoutReplicatedColumns(arguments, result_type, input_rows_count, dry_run);
-
-        /// If we have only constants and replicated columns with the same indexes
-        /// we can execute function on nested columns and create replicated column
-        /// from the result using common indexes.
-        DataTypesWithConstInfo argument_types;
-        ColumnPtr common_replicated_indexes;
-        Columns nested_columns;
-        bool has_full_columns = false;
-        for (const auto & argument : arguments)
-        {
-            argument_types.push_back({argument.type, isColumnConst(*argument.column)});
-            if (const auto * column_replicated = typeid_cast<const ColumnReplicated *>(argument.column.get()))
-            {
-                nested_columns.push_back(column_replicated->getNestedColumn());
-                if (!common_replicated_indexes)
-                    common_replicated_indexes = column_replicated->getIndexesColumn();
-                else if (common_replicated_indexes != column_replicated->getIndexesColumn())
-                {
-                    common_replicated_indexes.reset();
-                    break;
-                }
-            }
-            else if (!isColumnConst(*argument.column))
-            {
-                has_full_columns = true;
-                break;
-            }
-        }
-
-        auto arguments_without_replicated = arguments;
-        if (has_full_columns || !common_replicated_indexes || !isCallDeterministicInScopeOfQuery(arguments))
-        {
-            convertReplicatedColumnsToFull(arguments_without_replicated);
-            return executeWithoutReplicatedColumns(arguments_without_replicated, result_type, input_rows_count, dry_run);
-        }
-
-        /// In case the function might throw an exception replicated columns must be compacted
-        // to avoid throwing on unused rows in the nested data.
-        if (canThrow(argument_types))
-        {
-            ColumnIndex column_index(common_replicated_indexes);
-            auto res = column_index.buildCompactIndexedColumns(nested_columns);
-            common_replicated_indexes = std::move(res.compact_indexes);
-            nested_columns = std::move(res.compact_indexed_columns);
-        }
-
-        size_t nested_column_size = nested_columns.empty() ? 0 : nested_columns[0]->size();
-        size_t col_idx = 0;
-        for (auto & argument : arguments_without_replicated)
-        {
-            /// Replace replicated columns to their filtered nested columns.
-            if (typeid_cast<const ColumnReplicated *>(argument.column.get()))
-                argument.column = nested_columns[col_idx++];
-            /// Change size for constants.
-            else if (const auto * column_const = checkAndGetColumn<ColumnConst>(argument.column.get()))
-                argument.column = ColumnConst::create(column_const->getDataColumnPtr(), nested_column_size);
-        }
-
-        auto result = executeWithoutReplicatedColumns(arguments_without_replicated, result_type, nested_column_size, dry_run);
-
-        if (isLazyReplicationUseful(result))
-            return ColumnReplicated::create(result, common_replicated_indexes);
-
-        return result->index(*common_replicated_indexes, 0);
+        else
+            argument.column = to_values(argument.column);
     }
 
-    return executeWithoutReplicatedColumns(arguments, result_type, input_rows_count, dry_run);
+    auto result = executeWithoutReplicatedColumns(value_arguments, result_type, num_values, dry_run);
+    const auto & indexes = compaction ? compaction->compact_indexes : first.getIndexesColumn();
+    if (ColumnReplicated::isUsefulFor(*result))
+        return ColumnReplicated::create(result, indexes);
+    return result->index(*indexes, 0);
 }
 
 ColumnPtr IExecutableFunction::executeWithoutReplicatedColumns(
@@ -811,7 +821,7 @@ ColumnPtr IExecutableFunction::executeWithoutReplicatedColumns(
             return executeWithoutSparseColumns(arguments, result_type, input_rows_count, dry_run);
 
         auto columns_without_sparse = arguments;
-        if (num_sparse_columns == 1 && num_full_columns == 0 && isCallDeterministicInScopeOfQuery(arguments))
+        if (num_sparse_columns == 1 && num_full_columns == 0 && !callMustRunOnEveryRow(arguments))
         {
             auto & arg_with_sparse = columns_without_sparse[sparse_column_position];
             ColumnPtr sparse_offsets;
