@@ -227,7 +227,7 @@ protected:
 #endif
     }
 
-    const char * leftPaddingPoisonBegin() const
+    [[nodiscard]] const char * leftPaddingPoisonBegin() const
     {
         return reinterpret_cast<const char *>((reinterpret_cast<uintptr_t>(c_start - pad_left) + 7) / 8 * 8);
     }
