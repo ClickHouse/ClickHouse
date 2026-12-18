@@ -10,6 +10,7 @@
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
 #include <Common/ProfileEvents.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/config_version.h>
 #include <Common/logger_useful.h>
 #include <Common/thread_local_rng.h>
@@ -492,20 +493,18 @@ struct RunChildCursor
         while (file_idx < files_size)
         {
             const SortedFile & file = *run->files[file_idx];
-            if (file.parent_paths_filter && !file.parent_paths_filter->findHashPair(
-                    DB::BloomFilterHashPair{ctx.parent_hash.items[0], ctx.parent_hash.items[1]}))
-            {
-                ProfileEvents::increment(ProfileEvents::KeeperLSMTListFilterSkipped);
-                ++file_idx;
-                block_idx = unpositioned_block;
-                block.reset();
-                continue;
-            }
-
             if (block_idx == unpositioned_block)
             {
                 if (!file.blocks.empty() && file.blocks.front().min_path.compare(ctx.range_end) >= 0)
                     return;
+                if (file.parent_paths_filter && !file.parent_paths_filter->findHashPair(
+                        DB::BloomFilterHashPair{ctx.parent_hash.items[0], ctx.parent_hash.items[1]}))
+                {
+                    ProfileEvents::increment(ProfileEvents::KeeperLSMTListFilterSkipped);
+                    ++file_idx;
+                    continue;
+                }
+
                 const auto block_it = std::ranges::partition_point(
                     file.blocks, [&](const SortedFile::BlockInfo & info) { return info.max_path.compare(range_start) <= 0; });
                 block_idx = static_cast<uint32_t>(block_it - file.blocks.begin());
@@ -631,7 +630,7 @@ void visitDirectChildrenAfterImpl(
     }
 
     /// Source 0 is the memtable vector. Sources 1.. are sorted runs, newest first.
-    /// Heap items view the current name in-place; copy it before advancing that source.
+    /// Advance the winning source last so its view remains valid while discarding duplicates.
     size_t mem_idx = 0;
     const auto source_valid = [&](size_t source)
     {
@@ -676,13 +675,10 @@ void visitDirectChildrenAfterImpl(
     {
         const HeapItem top = heap.top();
         heap.pop();
-        std::string name(top.name);
-        const NodeAction action = source_action(top.source);
-        advance_source(top.source);
-        if (source_valid(top.source))
-            heap.push(HeapItem{.name = source_name(top.source), .source = top.source});
+        if (source_action(top.source) != NodeAction::Remove && !on_live_name(top.name))
+            return;
 
-        while (!heap.empty() && heap.top().name == name)
+        while (!heap.empty() && heap.top().name == top.name)
         {
             const size_t source = heap.top().source;
             heap.pop();
@@ -691,11 +687,9 @@ void visitDirectChildrenAfterImpl(
                 heap.push(HeapItem{.name = source_name(source), .source = source});
         }
 
-        if (action == NodeAction::Remove)
-            continue;
-
-        if (!on_live_name(std::string_view{name}))
-            return;
+        advance_source(top.source);
+        if (source_valid(top.source))
+            heap.push(HeapItem{.name = source_name(top.source), .source = top.source});
     }
 }
 
@@ -708,6 +702,42 @@ void StorageState::listDirectChildrenPage(
 {
     out.clear();
     truncated = false;
+
+    /// With a single memtable there are no older versions to merge. For small pages keep only
+    /// the smallest matching names in a max-heap instead of copying and sorting every child.
+    constexpr uint32_t max_heap_size = 1024;
+    if (max_results != 0 && max_results <= max_heap_size && mutable_memtable && immutable_memtables.empty() && sorted_runs.empty())
+    {
+        const auto * lookup = mutable_memtable->children.find(path.hash);
+        if (!lookup)
+            return;
+
+        DB::VectorWithMemoryTracking<std::string_view> page;
+        auto it = lookup->getMapped().iterate();
+        ChildrenSet2::Entry entry;
+        while (it.next(entry))
+        {
+            const auto name = entry.str();
+            if (entry.action == NodeAction::Remove || (!start_after.empty() && name <= start_after))
+                continue;
+            if (page.size() == max_results)
+            {
+                truncated = true;
+                if (name >= page.front())
+                    continue;
+                std::ranges::pop_heap(page);
+                page.pop_back();
+            }
+            page.push_back(name);
+            std::ranges::push_heap(page);
+        }
+        std::ranges::sort_heap(page);
+        out.reserve(page.size());
+        for (const auto name : page)
+            out.emplace_back(name);
+        return;
+    }
+
     visitDirectChildrenAfterImpl(*this, path, start_after, [&](std::string_view name)
     {
         if (max_results != 0 && out.size() == max_results)
