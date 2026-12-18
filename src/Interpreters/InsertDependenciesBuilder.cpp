@@ -2208,6 +2208,7 @@ Chain InsertDependenciesBuilder::createSinkImpl(StorageIDMaybeEmpty view_id) con
         auto sink = getWriteSession(view_id)->createSink();
         sink->setRuntimeData(thread_groups.at(view_id));
         sink->setHasDependentMaterializedViews(has_dependent_materialized_views);
+        sink->setCheckPreconditionsOnStart(view_id != root_view);
         result.addSink(std::move(sink));
     }
 
