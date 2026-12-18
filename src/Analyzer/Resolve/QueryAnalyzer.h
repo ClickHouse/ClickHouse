@@ -251,6 +251,17 @@ private:
         const IdentifierLookup & identifier_lookup,
         IdentifierResolveScope & scope);
 
+    /// Whether a name not found as written may be matched ignoring case, see `enable_case_insensitive_identifiers`.
+    /// Off inside the arguments of a table function, which are read as written.
+    bool isCaseInsensitiveFallbackEnabled(const IdentifierResolveScope & scope) const;
+
+    /// For a qualified matcher whose qualifier is not found as written: resolves it as the only CTE name, alias or
+    /// table name of the join tree equal to it ignoring case. The database catalog is not checked here.
+    IdentifierResolveResult tryResolveTableIdentifierIgnoringCase(
+        const IdentifierLookup & identifier_lookup,
+        IdentifierResolveScope & scope,
+        IdentifierResolveContext identifier_resolve_context);
+
     IdentifierResolveResult tryResolveIdentifierInParentScopes(const IdentifierLookup & identifier_lookup, IdentifierResolveScope & scope, IdentifierResolveContext identifier_resolve_context);
 
     IdentifierResolveResult tryResolveIdentifier(const IdentifierLookup & identifier_lookup,

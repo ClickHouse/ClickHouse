@@ -37,6 +37,7 @@
 #include <Analyzer/TableFunctionNode.h>
 #include <Analyzer/InDepthQueryTreeVisitor.h>
 
+#include <Analyzer/Resolve/CaseInsensitiveResolution.h>
 #include <Analyzer/Resolve/IdentifierResolver.h>
 #include <Analyzer/Resolve/IdentifierResolveScope.h>
 #include <Analyzer/Resolve/ReplaceColumnsVisitor.h>
@@ -749,6 +750,23 @@ QueryTreeNodePtr IdentifierResolver::tryResolveIdentifierFromCompoundExpression(
     {
         if (can_be_not_found)
             return {};
+
+        /// A static subcolumn of a compound alias / expression argument whose path differs only in case,
+        /// see `enable_case_insensitive_identifiers`. Storage-column subcolumns are handled by the fallback in
+        /// `resolveExpressionNode`. Table function arguments are not lower-cased, so their paths match as written.
+        if (scope.isCaseInsensitiveIdentifiersEnabled())
+        {
+            auto nested_paths = CaseInsensitiveResolution::collectSubcolumnCandidates(expression_type, nested_path.getFullName());
+            if (nested_paths.size() == 1)
+                return wrapExpressionNodeInSubcolumn(compound_expression, nested_paths.front(), scope.context);
+
+            if (nested_paths.size() > 1)
+            {
+                for (auto & path : nested_paths)
+                    path = compound_expression_identifier.getFullName() + "." + path;
+                CaseInsensitiveResolution::throwAmbiguousIdentifier(expression_identifier.getFullName(), std::move(nested_paths), scope);
+            }
+        }
 
         std::unordered_set<Identifier> valid_identifiers;
         TypoCorrection::collectCompoundExpressionValidIdentifiers(

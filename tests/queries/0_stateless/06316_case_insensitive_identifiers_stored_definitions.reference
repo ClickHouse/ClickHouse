@@ -1,0 +1,41 @@
+-- CREATE TABLE AS SELECT lower-cases result column names
+CREATE TABLE default.t_as
+(
+    `mixed` UInt8,
+    `upper` UInt8
+)
+ENGINE = MergeTree
+ORDER BY tuple()
+SETTINGS index_granularity = 8192
+mixed	upper
+1	2
+1	2
+-- CREATE VIEW keeps the body as written
+Id
+MyName
+Id	MyName
+1	alice
+id	myname
+1	alice
+Id	MyName
+1	alice
+-- CREATE MATERIALIZED VIEW keeps the body as written
+Id
+Total
+id	total
+1	30
+-- ALIAS and DEFAULT expressions are read as written
+101	2
+-- mutations read their expressions as written
+Id	Val	VAL
+1	11	100
+-- INSERT target name and column list are case-sensitive
+Id	UserName
+1	a
+2	b
+-- Distributed / remote over a mixed-case table
+1	alice
+Id	UserName
+1	alice
+id	username
+1	alice

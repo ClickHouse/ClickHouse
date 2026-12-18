@@ -1,0 +1,81 @@
+-- Stored definitions under `enable_case_insensitive_identifiers`.
+-- Stored SQL (view bodies, ALIAS/DEFAULT expressions, Distributed definitions) is read exactly as written;
+-- only the identifiers of the running query get the case-insensitive fallback.
+
+DROP TABLE IF EXISTS t_as;
+DROP TABLE IF EXISTS t_base;
+DROP VIEW IF EXISTS v_ci;
+DROP TABLE IF EXISTS mv_src;
+DROP TABLE IF EXISTS mv_ci;
+DROP TABLE IF EXISTS t_def;
+DROP TABLE IF EXISTS t_mut;
+DROP TABLE IF EXISTS t_ins;
+DROP TABLE IF EXISTS t_dist;
+
+SET enable_case_insensitive_identifiers = 1;
+
+SELECT '-- CREATE TABLE AS SELECT lower-cases result column names';
+CREATE TABLE t_as ENGINE = MergeTree ORDER BY tuple() AS SELECT 1 AS Mixed, 2 AS UPPER;
+SHOW CREATE t_as FORMAT TSVRaw;
+SELECT * FROM t_as FORMAT TSVWithNames;
+SELECT mixed, UPPER FROM t_as;
+
+SELECT '-- CREATE VIEW keeps the body as written';
+CREATE TABLE t_base (Id UInt64, UserName String) ENGINE = MergeTree ORDER BY Id;
+INSERT INTO t_base VALUES (1, 'alice');
+CREATE VIEW v_ci AS SELECT Id, UserName AS MyName FROM t_base;
+-- The recorded structure keeps the written case and equals what selecting the view yields.
+SELECT name FROM system.columns WHERE database = currentDatabase() AND table = 'v_ci' ORDER BY position;
+SELECT * FROM v_ci FORMAT TSVWithNames;
+-- Querying the view with identifiers in another case uses the fallback; the header reflects the written names.
+SELECT id, myname FROM v_ci FORMAT TSVWithNames;
+-- The view definition does not depend on the setting state at query time.
+SET enable_case_insensitive_identifiers = 0;
+SELECT * FROM v_ci FORMAT TSVWithNames;
+SET enable_case_insensitive_identifiers = 1;
+
+SELECT '-- CREATE MATERIALIZED VIEW keeps the body as written';
+CREATE TABLE mv_src (Id UInt64, Val UInt64) ENGINE = MergeTree ORDER BY Id;
+CREATE MATERIALIZED VIEW mv_ci ENGINE = MergeTree ORDER BY Id AS SELECT Id, sum(Val) AS Total FROM mv_src GROUP BY Id;
+INSERT INTO mv_src VALUES (1, 10), (1, 20);
+SELECT name FROM system.columns WHERE database = currentDatabase() AND table = 'mv_ci' ORDER BY position;
+SELECT id, total FROM mv_ci FORMAT TSVWithNames;
+
+SELECT '-- ALIAS and DEFAULT expressions are read as written';
+CREATE TABLE t_def (Id UInt64, ID UInt64, Computed UInt64 DEFAULT Id + 100, Doubled UInt64 ALIAS Id * 2) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_def (Id, ID) VALUES (1, 9);
+-- `Id + 100` and `Id * 2` bind to the exact column `Id`, never the sibling `ID`.
+SELECT computed, doubled FROM t_def;
+
+SELECT '-- mutations read their expressions as written';
+CREATE TABLE t_mut (Id UInt64, Val UInt64, VAL UInt64) ENGINE = MergeTree ORDER BY Id;
+INSERT INTO t_mut VALUES (1, 10, 100), (2, 0, 1);
+-- `Val` binds to the exact column, never the sibling `VAL` (a lowered `val` would be ambiguous).
+ALTER TABLE t_mut UPDATE Val = Val + 1 WHERE Id = 1 SETTINGS mutations_sync = 1;
+ALTER TABLE t_mut DELETE WHERE Val = 0 SETTINGS mutations_sync = 1;
+SELECT * FROM t_mut ORDER BY Id FORMAT TSVWithNames;
+
+SELECT '-- INSERT target name and column list are case-sensitive';
+CREATE TABLE t_ins (Id UInt64, UserName String) ENGINE = MergeTree ORDER BY Id;
+INSERT INTO T_INS (Id, UserName) VALUES (1, 'a'); -- { serverError UNKNOWN_TABLE }
+INSERT INTO t_ins (id, username) VALUES (1, 'a'); -- { serverError NO_SUCH_COLUMN_IN_TABLE }
+INSERT INTO t_ins (Id, UserName) VALUES (1, 'a');
+-- INSERT SELECT matches by position, not by name.
+INSERT INTO t_ins SELECT 2 AS whatever, 'b' AS anything;
+SELECT * FROM t_ins ORDER BY Id FORMAT TSVWithNames;
+
+SELECT '-- Distributed / remote over a mixed-case table';
+SELECT id, username FROM cluster('test_shard_localhost', currentDatabase(), t_base) ORDER BY id;
+SELECT * FROM cluster('test_shard_localhost', currentDatabase(), t_base) FORMAT TSVWithNames;
+CREATE TABLE t_dist AS t_base ENGINE = Distributed('test_shard_localhost', currentDatabase(), t_base);
+SELECT id, username FROM t_dist ORDER BY id FORMAT TSVWithNames;
+
+DROP TABLE t_as;
+DROP VIEW v_ci;
+DROP TABLE mv_ci;
+DROP TABLE mv_src;
+DROP TABLE t_base;
+DROP TABLE t_def;
+DROP TABLE t_mut;
+DROP TABLE t_ins;
+DROP TABLE t_dist;

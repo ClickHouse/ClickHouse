@@ -29,6 +29,7 @@
 #include <Analyzer/WindowFunctionsUtils.h>
 #include <Analyzer/WindowNode.h>
 
+#include <Analyzer/Resolve/CaseInsensitiveResolution.h>
 #include <Analyzer/Resolve/CorrelatedColumnsCollector.h>
 #include <Analyzer/Resolve/IdentifierResolver.h>
 #include <Analyzer/Resolve/IdentifierResolveScope.h>
@@ -1830,6 +1831,36 @@ IdentifierResolveResult QueryAnalyzer::tryResolveIdentifierFromCTE(
     return { .resolved_identifier = cte_node, .resolve_place = IdentifierResolvePlace::CTE };
 }
 
+bool QueryAnalyzer::isCaseInsensitiveFallbackEnabled(const IdentifierResolveScope & scope) const
+{
+    /// An unknown identifier in a table function argument is not an error, see `resolveTableFunction`.
+    return !table_function_arguments_in_resolve_process && scope.isCaseInsensitiveIdentifiersEnabled();
+}
+
+IdentifierResolveResult QueryAnalyzer::tryResolveTableIdentifierIgnoringCase(
+    const IdentifierLookup & identifier_lookup,
+    IdentifierResolveScope & scope,
+    IdentifierResolveContext identifier_resolve_context)
+{
+    if (!isCaseInsensitiveFallbackEnabled(scope))
+        return {};
+
+    auto candidates = CaseInsensitiveResolution::collectTableExpressionNameCandidates(
+        identifier_lookup.identifier,
+        scope,
+        identifier_resolve_context.allow_to_check_cte,
+        identifier_resolve_context.allow_to_check_join_tree);
+
+    auto corrected_identifier = CaseInsensitiveResolution::getUniqueCandidate(identifier_lookup.identifier, candidates, scope);
+    if (!corrected_identifier)
+        return {};
+
+    auto corrected_identifier_lookup = identifier_lookup;
+    corrected_identifier_lookup.identifier = std::move(*corrected_identifier);
+    identifier_resolve_context.allow_to_check_database_catalog = false;
+    return tryResolveIdentifier(corrected_identifier_lookup, scope, identifier_resolve_context);
+}
+
 /** Try to resolve identifier recursively in parent scopes.
   *
   * If identifier is resolved to expression it must be resolved in the context of the current scope.
@@ -2322,12 +2353,27 @@ QueryAnalyzer::QueryTreeNodesWithNames QueryAnalyzer::getMatchedColumnNodesWithN
     if (nearest_query_scope)
         table_expression_data = &nearest_query_scope->getTableExpressionDataOrThrow(table_expression_node);
 
+    /// Columns that a name of the `COLUMNS` list matches only ignoring case, see `enable_case_insensitive_identifiers`.
+    NameSet columns_matched_ignoring_case;
+    if (matcher_node_typed.getMatcherType() == MatcherNodeType::COLUMNS_LIST && isCaseInsensitiveFallbackEnabled(scope))
+    {
+        for (const auto & identifier : matcher_node_typed.getColumnsIdentifiers())
+        {
+            auto listed_name = identifier.getFullName();
+            if (std::ranges::contains(matched_columns, listed_name, &NameAndTypePair::name))
+                continue;
+
+            if (auto column_name = CaseInsensitiveResolution::findUniqueNameIgnoringCase(listed_name, matched_columns, scope, &NameAndTypePair::name))
+                columns_matched_ignoring_case.insert(std::move(*column_name));
+        }
+    }
+
     QueryTreeNodes matched_column_nodes;
 
     for (const auto & column : matched_columns)
     {
         const auto & column_name = column.name;
-        if (!matcher_node_typed.isMatchingColumn(column_name))
+        if (!matcher_node_typed.isMatchingColumn(column_name) && !columns_matched_ignoring_case.contains(column_name))
             continue;
 
         /** A column that `EXCEPT` removes or `REPLACE` substitutes in `resolveMatcher` does not need to be resolved,
@@ -2674,6 +2720,8 @@ QueryAnalyzer::QueryTreeNodesWithNames QueryAnalyzer::resolveQualifiedMatcher(Qu
 
     auto table_identifier_lookup = IdentifierLookup{matcher_node_typed.getQualifiedIdentifier(), IdentifierLookupContext::TABLE_EXPRESSION};
     auto table_identifier_resolve_result = tryResolveIdentifier(table_identifier_lookup, scope, identifier_resolve_settings);
+    if (!table_identifier_resolve_result.resolved_identifier)
+        table_identifier_resolve_result = tryResolveTableIdentifierIgnoringCase(table_identifier_lookup, scope, identifier_resolve_settings);
     auto table_expression_node = table_identifier_resolve_result.resolved_identifier;
 
     if (!table_expression_node)
@@ -2830,6 +2878,13 @@ QueryAnalyzer::QueryTreeNodesWithNames QueryAnalyzer::resolveUnqualifiedMatcher(
         for (const auto & identifier : identifiers)
         {
             auto resolve_result = tryResolveIdentifier(IdentifierLookup{identifier, IdentifierLookupContext::EXPRESSION}, scope);
+            if (!resolve_result.isResolved() && isCaseInsensitiveFallbackEnabled(scope))
+            {
+                auto candidates = CaseInsensitiveResolution::collectScopeCandidates(identifier, scope);
+                if (auto corrected_identifier = CaseInsensitiveResolution::getUniqueCandidate(identifier, candidates, scope))
+                    resolve_result = tryResolveIdentifier(IdentifierLookup{*corrected_identifier, IdentifierLookupContext::EXPRESSION}, scope);
+            }
+
             if (!resolve_result.isResolved())
                 throw Exception(ErrorCodes::UNKNOWN_IDENTIFIER,
                         "Unknown identifier '{}' inside COLUMNS matcher. In scope {}",
@@ -3530,6 +3585,54 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
             strict_transformer_to_used_column_names.emplace(replace_transformer, std::unordered_set<std::string>());
     }
 
+    /// For a name listed in `EXCEPT` or `REPLACE` (both lower-cased) that is not a matched column as written:
+    /// the matched column equal to it ignoring case, mapped to the listed name, see `enable_case_insensitive_identifiers`.
+    std::unordered_map<const IQueryTreeNode *, std::unordered_map<std::string, std::string>> transformer_to_listed_column_names;
+    if (isCaseInsensitiveFallbackEnabled(scope))
+    {
+        auto get_name = [](const auto & node_with_name) -> const String & { return node_with_name.second; };
+
+        for (const auto & transformer : matcher_node_typed.getColumnTransformers().getNodes())
+        {
+            const Names * listed_names = nullptr;
+            if (auto * except_transformer = transformer->as<ExceptColumnTransformerNode>())
+            {
+                if (except_transformer->getExceptTransformerType() == ExceptColumnTransformerType::COLUMN_LIST)
+                    listed_names = &except_transformer->getExceptColumnNames();
+            }
+            else if (auto * replace_transformer = transformer->as<ReplaceColumnTransformerNode>())
+            {
+                listed_names = &replace_transformer->getReplacementsNames();
+            }
+
+            if (!listed_names)
+                continue;
+
+            for (const auto & listed_name : *listed_names)
+            {
+                if (std::ranges::contains(matched_expression_nodes_with_names, listed_name, get_name))
+                    continue;
+
+                auto matched_name = CaseInsensitiveResolution::findUniqueNameIgnoringCase(listed_name, matched_expression_nodes_with_names, scope, get_name);
+
+                /// A column listed as written keeps its own entry.
+                if (matched_name && !std::ranges::contains(*listed_names, *matched_name))
+                    transformer_to_listed_column_names[transformer.get()].emplace(std::move(*matched_name), listed_name);
+            }
+        }
+    }
+
+    /// The name under which a transformer lists the column (its own name unless it matched only ignoring case).
+    auto get_listed_column_name = [&](const IQueryTreeNode * transformer, const std::string & column_name) -> const std::string &
+    {
+        auto transformer_it = transformer_to_listed_column_names.find(transformer);
+        if (transformer_it == transformer_to_listed_column_names.end())
+            return column_name;
+
+        auto listed_name_it = transformer_it->second.find(column_name);
+        return listed_name_it == transformer_it->second.end() ? column_name : listed_name_it->second;
+    };
+
     ListNodePtr list = std::make_shared<ListNode>();
     ProjectionNames result_projection_names;
     ProjectionNames node_projection_names;
@@ -3671,10 +3774,11 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
                 if (apply_transformer_was_used || replace_transformer_was_used)
                     continue;
 
-                if (except_transformer->isColumnMatching(column_name))
+                const auto & listed_column_name = get_listed_column_name(except_transformer, column_name);
+                if (except_transformer->isColumnMatching(listed_column_name))
                 {
                     if (except_transformer->isStrict())
-                        strict_transformer_to_used_column_names[except_transformer].insert(column_name);
+                        strict_transformer_to_used_column_names[except_transformer].insert(listed_column_name);
 
                     node = {};
                     break;
@@ -3685,7 +3789,8 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
                 if (apply_transformer_was_used || replace_transformer_was_used)
                     continue;
 
-                auto replace_expression = replace_transformer->findReplacementExpression(column_name);
+                const auto & listed_column_name = get_listed_column_name(replace_transformer, column_name);
+                auto replace_expression = replace_transformer->findReplacementExpression(listed_column_name);
                 if (!replace_expression)
                     continue;
 
@@ -3711,7 +3816,7 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
                 matched_columns_before_transformers.back().projection_name_derived_from_column = true;
 
                 if (replace_transformer->isStrict())
-                    strict_transformer_to_used_column_names[replace_transformer].insert(column_name);
+                    strict_transformer_to_used_column_names[replace_transformer].insert(listed_column_name);
 
                 replace_transformer_mappings[column_name] = replace_expression;
 
@@ -4646,6 +4751,24 @@ ProjectionNames QueryAnalyzer::resolveExpressionNode(
                             }
                         }
                     }
+                }
+            }
+
+            /// Every exact interpretation failed: retry once with the only real name that differs in case.
+            /// The result keeps the projection name derived from the written (lower-cased) identifier below,
+            /// while the resolved column node carries the real name used for access, `query_log` and shards.
+            if (!resolved_identifier_node && isCaseInsensitiveFallbackEnabled(scope))
+            {
+                auto candidates = CaseInsensitiveResolution::collectScopeCandidates(unresolved_identifier, scope);
+                if (auto corrected_identifier = CaseInsensitiveResolution::getUniqueCandidate(unresolved_identifier, candidates, scope))
+                {
+                    IdentifierLookup corrected_identifier_lookup{*corrected_identifier, IdentifierLookupContext::EXPRESSION};
+                    if (node->hasOriginalAST())
+                        corrected_identifier_lookup.original_ast_node = node->getOriginalAST();
+                    auto corrected_resolve_result = tryResolveIdentifier(
+                        corrected_identifier_lookup, scope, { .allow_to_resolve_niladic_functions = allow_niladic_functions });
+                    resolved_identifier_node = corrected_resolve_result.resolved_identifier;
+                    is_resolved_from_expression_arguments = corrected_resolve_result.isResolvedFromExpressionArguments();
                 }
             }
 
@@ -5959,6 +6082,23 @@ void QueryAnalyzer::resolveInterpolateColumnsNodeList(QueryTreeNodePtr & interpo
     {
         auto & interpolate_node_typed = interpolate_node->as<InterpolateNode &>();
 
+        /// The target names a projection column, which from `*` carries its real case. Replace the written
+        /// (lower-cased) name with that real one, so the name-based checks and the planner see one spelling.
+        if (auto * identifier_node = interpolate_node_typed.getExpression()->as<IdentifierNode>();
+            identifier_node && isCaseInsensitiveFallbackEnabled(scope))
+        {
+            auto identifier = identifier_node->getIdentifier();
+            if (!tryResolveIdentifier({identifier, IdentifierLookupContext::EXPRESSION}, scope).isResolved())
+            {
+                auto candidates = CaseInsensitiveResolution::collectScopeCandidates(identifier, scope);
+                if (auto corrected_identifier = CaseInsensitiveResolution::getUniqueCandidate(identifier, candidates, scope))
+                {
+                    interpolate_node_typed.setExpressionName(corrected_identifier->getFullName());
+                    interpolate_node_typed.getExpression() = std::make_shared<IdentifierNode>(std::move(*corrected_identifier));
+                }
+            }
+        }
+
         auto column_to_interpolate_name = interpolate_node_typed.getExpressionName();
 
         if (!interpolate_column_names.emplace(column_to_interpolate_name).second)
@@ -6469,7 +6609,16 @@ void QueryAnalyzer::initializeTableExpressionData(const TableExpressionNodePtr &
                     alias_column_to_resolve->setExpression(nullptr);
             });
 
-            alias_column_to_resolve->setExpression(buildQueryTree(column_default->expression, scope.context));
+            /// An `ALIAS` expression is stored SQL, read as written: build it with the stored-SQL marker so
+            /// `enable_case_insensitive_identifiers` does not lower it (it is resolved below with the fallback off).
+            auto alias_expression_context = scope.context;
+            if (scope.isCaseInsensitiveIdentifiersEnabled())
+            {
+                auto stored_sql_context = Context::createCopy(scope.context);
+                stored_sql_context->setAllowCompoundTableIdentifierQualification(false);
+                alias_expression_context = std::move(stored_sql_context);
+            }
+            alias_column_to_resolve->setExpression(buildQueryTree(column_default->expression, alias_expression_context));
 
             auto [scope_it, scope_inserted] = node_to_scope_map.try_emplace(alias_column_to_resolve, alias_column_to_resolve, &scope /*parent_scope*/);
             /// The scope exists only if an earlier resolution of this column threw, and holds the state of that attempt.
@@ -7743,6 +7892,25 @@ void QueryAnalyzer::resolveJoin(QueryTreeNodePtr & join_node, IdentifierResolveS
                 result_left_table_expression = identifier_resolver.tryResolveIdentifierFromJoinTreeNode(identifier_lookup, join_node_typed.getLeftTableExpressionNodeTyped(), scope).resolved_identifier;
             }
 
+            /// The merged `USING` column is named after the real left column, so the name-based `USING`
+            /// machinery (`isJoinUsingKeyColumn`, the `*` deduplication) keeps working when the written key
+            /// differs from it only in case, see `enable_case_insensitive_identifiers`.
+            String join_using_column_name = identifier_full_name;
+
+            if (!result_left_table_expression && isCaseInsensitiveFallbackEnabled(scope))
+            {
+                auto candidates = CaseInsensitiveResolution::collectJoinTreeCandidates(
+                    identifier_node->getIdentifier(), join_node_typed.getLeftTableExpressionNode(), scope);
+
+                if (auto corrected_identifier = CaseInsensitiveResolution::getUniqueCandidate(identifier_node->getIdentifier(), candidates, scope))
+                {
+                    IdentifierLookup identifier_lookup{*corrected_identifier, IdentifierLookupContext::EXPRESSION};
+                    result_left_table_expression = identifier_resolver.tryResolveIdentifierFromJoinTreeNode(identifier_lookup, join_node_typed.getLeftTableExpressionNodeTyped(), scope).resolved_identifier;
+                    if (result_left_table_expression)
+                        join_using_column_name = corrected_identifier->getFullName();
+                }
+            }
+
             if (!result_left_table_expression)
             {
                 String extra_message;
@@ -7797,6 +7965,18 @@ void QueryAnalyzer::resolveJoin(QueryTreeNodePtr & join_node, IdentifierResolveS
             const auto & right_name = identifier_node->hasAlias() ? identifier_node->getAlias() : identifier_full_name;
             IdentifierLookup identifier_lookup{Identifier(right_name), IdentifierLookupContext::EXPRESSION};
             auto result_right_table_expression = identifier_resolver.tryResolveIdentifierFromJoinTreeNode(identifier_lookup, join_node_typed.getRightTableExpressionNodeTyped(), scope).resolved_identifier;
+            if (!result_right_table_expression && isCaseInsensitiveFallbackEnabled(scope))
+            {
+                auto candidates = CaseInsensitiveResolution::collectJoinTreeCandidates(
+                    identifier_lookup.identifier, join_node_typed.getRightTableExpressionNode(), scope);
+
+                if (auto corrected_identifier = CaseInsensitiveResolution::getUniqueCandidate(identifier_lookup.identifier, candidates, scope))
+                {
+                    IdentifierLookup corrected_identifier_lookup{*corrected_identifier, IdentifierLookupContext::EXPRESSION};
+                    result_right_table_expression = identifier_resolver.tryResolveIdentifierFromJoinTreeNode(corrected_identifier_lookup, join_node_typed.getRightTableExpressionNodeTyped(), scope).resolved_identifier;
+                }
+            }
+
             if (!result_right_table_expression)
                 throw Exception(ErrorCodes::UNKNOWN_IDENTIFIER,
                     "JOIN {} using identifier '{}' cannot be resolved from right table expression. In scope {}",
@@ -7852,7 +8032,7 @@ void QueryAnalyzer::resolveJoin(QueryTreeNodePtr & join_node, IdentifierResolveS
 
             result_table_expressions.push_back(result_right_table_expression);
 
-            NameAndTypePair join_using_column(identifier_full_name, common_type);
+            NameAndTypePair join_using_column(join_using_column_name, common_type);
             ListNodePtr join_using_expression = std::make_shared<ListNode>(result_table_expressions);
             auto join_using_column_node = std::make_shared<ColumnNode>(std::move(join_using_column), std::move(join_using_expression), static_pointer_cast<ITableExpressionNode>(join_node));
             join_using_node = std::move(join_using_column_node);
@@ -9203,16 +9383,24 @@ void QueryAnalyzer::resolveUnion(const QueryTreeNodePtr & union_node, Identifier
             ? non_recursive_query->as<QueryNode &>().getProjectionColumns()
             : non_recursive_query->as<UnionNode &>().computeProjectionColumns();
 
-        /// USING KEY: key columns must be a subset of the CTE projection columns.
-        for (const auto & key_column_name : union_node_typed.getRecursiveCTEKeyColumns())
+        /// USING KEY: key columns must be a subset of the CTE projection columns. With
+        /// `enable_case_insensitive_identifiers` a key written in another case binds to the real projection
+        /// column (whose name a `*` projection carries as written), and the key is rewritten to that real name.
+        const bool key_fallback_enabled = isCaseInsensitiveFallbackEnabled(scope);
+        Names corrected_key_columns = union_node_typed.getRecursiveCTEKeyColumns();
+        bool key_columns_corrected = false;
+        for (auto & key_column_name : corrected_key_columns)
         {
-            bool key_column_found = false;
-            for (const auto & column : temporary_table_columns)
+            bool key_column_found = std::ranges::contains(temporary_table_columns, key_column_name, &NameAndTypePair::name);
+
+            if (!key_column_found && key_fallback_enabled)
             {
-                if (column.name == key_column_name)
+                if (auto real_name = CaseInsensitiveResolution::findUniqueNameIgnoringCase(
+                        key_column_name, temporary_table_columns, scope, &NameAndTypePair::name))
                 {
+                    key_column_name = std::move(*real_name);
+                    key_columns_corrected = true;
                     key_column_found = true;
-                    break;
                 }
             }
 
@@ -9222,6 +9410,9 @@ void QueryAnalyzer::resolveUnion(const QueryTreeNodePtr & union_node, Identifier
                     union_node_typed.getCTEName(),
                     key_column_name);
         }
+
+        if (key_columns_corrected)
+            union_node_typed.setRecursiveCTEKeyColumns(std::move(corrected_key_columns));
 
         /// Column types are determined by iteratively applying `getLeastSupertype` across the non-recursive
         /// and recursive sides until the types stabilize (or until the configured limit of widening steps).

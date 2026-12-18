@@ -1,0 +1,75 @@
+-- setting off
+-- plain column
+1	alice
+1
+-- qualified column
+1
+1
+1	alice
+1
+1
+-- header names are lower-cased
+id	username	ts
+1	alice	2020-01-01 00:00:00
+x	username
+1	alice
+point.x	point.y
+3	4
+-- precedence: the all-lower-case column wins
+2
+2
+2
+-- ambiguity: two columns differ only in case
+-- expression alias in another case
+2	3	4
+6
+-- JSON path keeps no case (lowered, no fallback)
+lower	lower	lower
+-- tuple elements
+20	20
+3	4
+3
+3
+-- Nested
+n.key	n.value
+['a','b']	[5,6]
+-- ALIAS column
+doubled	d
+2	3
+-- JOIN ON
+1	1	left	right
+t_ci_left.id	t_ci_right.id
+1	1
+-- JOIN USING (both sides have the real column Key)
+left	right
+key	l	r
+1	left	right
+Key	L	R
+1	left	right
+-- subqueries and CTE
+1
+1
+1
+1
+left
+-- table function columns
+0
+1
+2
+-- EXCEPT / REPLACE / COLUMNS
+left
+1	left
+Id	L
+101	left
+1	left
+1	left
+1
+-- INTERPOLATE
+0	0
+1	1
+2	20
+-- quoted identifiers are lower-cased too
+1
+-- GROUP BY / HAVING / ORDER BY / PREWHERE
+alice	1
+1
