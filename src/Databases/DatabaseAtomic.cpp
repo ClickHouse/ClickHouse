@@ -290,6 +290,10 @@ void DatabaseAtomic::renameTable(ContextPtr local_context, const String & table_
     String old_metadata_path = getObjectMetadataPath(table_name);
     String new_metadata_path = to_database.getObjectMetadataPath(to_table_name);
 
+    /// Renaming a table to its own name is a no-op, so it must not touch the names in Keeper below.
+    if (inside_database && table_name == to_table_name)
+        return;
+
     /// The tables that keep their names in Keeper take them out of it before the rename, and write the new ones after it.
     /// These are requests to Keeper, so they are done without the locks of the databases: the names are taken out here,
     /// before the locks and before anything is renamed, and the object is destroyed after the locks are released.
@@ -342,9 +346,6 @@ void DatabaseAtomic::renameTable(ContextPtr local_context, const String & table_
 
     String table_data_path;
     String other_table_data_path;
-
-    if (inside_database && table_name == to_table_name)
-        return;
 
     std::unique_lock<std::mutex> db_lock;
     std::unique_lock<std::mutex> other_db_lock;
