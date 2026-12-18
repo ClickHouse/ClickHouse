@@ -186,11 +186,11 @@ public:
             && !isFiniteNonZero(constant_node->getValue()))
             return;
 
-        /// `sum(x / c)` and `avg(x / c)` add up the quotients as floats, but `sum(x)` and `avg(x)` add up an integer `x`
-        /// in an integer type, which can overflow: `sum(x / 1e10)` for large `UInt64` values.
+        /// `sum` and `avg` of a float add up floats, but `sum(x)` and `avg(x)` add up an integer `x` in an integer type,
+        /// which can overflow: `sum(x / 1e10)` or `sum(x * 0.5)` for large `UInt64` values.
         const auto & moved_argument = arithmetic_function_arguments_nodes[right_argument_constant_node ? 0 : 1];
         if ((lower_aggregate_function_name == "sum" || lower_aggregate_function_name == "avg")
-            && (arithmetic_function_name == "divide" || arithmetic_function_name == "divideExact")
+            && isFloat(removeNullable(removeLowCardinality(arithmetic_function_node_typed->getResultType())))
             && isInteger(removeNullable(removeLowCardinality(moved_argument->getResultType()))))
             return;
 
