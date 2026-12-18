@@ -15,7 +15,7 @@ ${CLICKHOUSE_CLIENT} --enable_time_series_table 1 -q "
     DROP USER IF EXISTS ${user};
     CREATE USER ${user} NOT IDENTIFIED;
     GRANT CREATE TEMPORARY TABLE ON *.* TO ${user};
-    CREATE TABLE ${db}.ts ENGINE = TimeSeries;
+    CREATE TABLE ${db}.ts ENGINE = TimeSeries SETTINGS version = 12;
     INSERT INTO ${db}.ts (metric_name, tags, samples) VALUES ('visible', map('job', 'a'), [(toDateTime64(140, 3), 1)]), ('hidden', map('job', 'b'), [(toDateTime64(140, 3), 2)]);
     GRANT SELECT ON ${db}.ts TO ${user};
 "

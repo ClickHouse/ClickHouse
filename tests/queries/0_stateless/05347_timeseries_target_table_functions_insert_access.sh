@@ -18,7 +18,7 @@ db="${CLICKHOUSE_DATABASE}"
 ${CLICKHOUSE_CLIENT} --allow_experimental_time_series_table 1 -q "
     DROP USER IF EXISTS ${user};
     CREATE USER ${user};
-    CREATE TABLE ${db}.ts ENGINE = TimeSeries;
+    CREATE TABLE ${db}.ts ENGINE = TimeSeries SETTINGS version = 12;
     GRANT SELECT ON ${db}.ts TO ${user};
     GRANT CREATE TEMPORARY TABLE ON *.* TO ${user};
 "

@@ -9,7 +9,7 @@ DROP TABLE IF EXISTS ts_bad_tags, ts_bad_tags_no_cache, ts_bad_time_ranges, ts_o
 -- blocks but lets each samples block through, so the samples can be committed before the tags and time ranges they need.
 
 SELECT '--- a failed tags insert leaves no samples, also when the later blocks are hits of the tags cache ---';
-CREATE TABLE ts_bad_tags ENGINE = TimeSeries SETTINGS recent_samples_ttl_seconds = 0
+CREATE TABLE ts_bad_tags ENGINE = TimeSeries SETTINGS version = 12, recent_samples_ttl_seconds = 0
     TAGS INNER COLUMNS (bad UInt8 MATERIALIZED throwIf(metric_name = 'bad'));
 INSERT INTO ts_bad_tags (metric_name, tags, samples)
 SELECT 'bad', map('job', 'api'), arrayMap(i -> (toDateTime64(number * 1000 + i, 3), toFloat64(i)), range(1000)) FROM numbers(8)
@@ -18,7 +18,7 @@ SETTINGS max_block_size = 1, max_insert_threads = 1, max_threads = 1, optimize_t
 SELECT count() FROM timeSeriesSamples(currentDatabase(), 'ts_bad_tags');
 
 SELECT '--- the same without the tags cache ---';
-CREATE TABLE ts_bad_tags_no_cache ENGINE = TimeSeries SETTINGS recent_samples_ttl_seconds = 0, tags_deduplication_cache_size_bytes = 0
+CREATE TABLE ts_bad_tags_no_cache ENGINE = TimeSeries SETTINGS version = 12, recent_samples_ttl_seconds = 0, tags_deduplication_cache_size_bytes = 0
     TAGS INNER COLUMNS (bad UInt8 MATERIALIZED throwIf(metric_name = 'bad'));
 INSERT INTO ts_bad_tags_no_cache (metric_name, tags, samples)
 SELECT 'bad', map('job', 'api'), arrayMap(i -> (toDateTime64(number * 1000 + i, 3), toFloat64(i)), range(1000)) FROM numbers(8)
@@ -27,7 +27,7 @@ SETTINGS max_block_size = 1, max_insert_threads = 1, max_threads = 1, optimize_t
 SELECT count() FROM timeSeriesSamples(currentDatabase(), 'ts_bad_tags_no_cache');
 
 SELECT '--- a failed time ranges insert leaves no samples a time-bounded selector would miss ---';
-CREATE TABLE ts_bad_time_ranges ENGINE = TimeSeries SETTINGS recent_samples_ttl_seconds = 0
+CREATE TABLE ts_bad_time_ranges ENGINE = TimeSeries SETTINGS version = 12, recent_samples_ttl_seconds = 0
     TIME RANGES INNER COLUMNS (bad UInt8 MATERIALIZED throwIf(max_time >= toDateTime64(0, 3)));
 INSERT INTO ts_bad_time_ranges (metric_name, tags, samples)
 SELECT 'bad', map('job', 'api'), arrayMap(i -> (toDateTime64(number * 1000 + i, 3), toFloat64(i)), range(1000)) FROM numbers(8)
@@ -37,7 +37,7 @@ SELECT count() FROM timeSeriesSamples(currentDatabase(), 'ts_bad_time_ranges');
 SELECT count() FROM timeSeriesTimeRanges(currentDatabase(), 'ts_bad_time_ranges');
 
 SELECT '--- each block commits its tags and time ranges before its samples ---';
-CREATE TABLE ts_order ENGINE = TimeSeries SETTINGS recent_samples_ttl_seconds = 0;
+CREATE TABLE ts_order ENGINE = TimeSeries SETTINGS version = 12, recent_samples_ttl_seconds = 0;
 INSERT INTO ts_order (metric_name, tags, samples)
 SELECT 'm', map('job', 'api'), arrayMap(i -> (toDateTime64(number * 1000 + i, 3), toFloat64(i)), range(1000)) FROM numbers(8)
 SETTINGS max_block_size = 1, max_insert_threads = 1, max_threads = 1, optimize_trivial_insert_select = 0,
@@ -55,7 +55,7 @@ WHERE database = currentDatabase() AND event_type = 'NewPart' AND error = 0;
 SELECT min(min_time) = toDateTime64(0, 3), max(max_time) = toDateTime64(7999, 3) FROM timeSeriesTimeRanges(currentDatabase(), 'ts_order');
 
 SELECT '--- with a deduplication token, the tags and time ranges of later blocks are kept, and a retry is deduplicated ---';
-CREATE TABLE ts_token ENGINE = TimeSeries SETTINGS recent_samples_ttl_seconds = 0
+CREATE TABLE ts_token ENGINE = TimeSeries SETTINGS version = 12, recent_samples_ttl_seconds = 0
     TAGS INNER ENGINE = ReplacingMergeTree ORDER BY (metric_name, id) SETTINGS non_replicated_deduplication_window = 100
     TIME RANGES INNER ENGINE = AggregatingMergeTree ORDER BY id SETTINGS non_replicated_deduplication_window = 100;
 INSERT INTO ts_token (metric_name, tags, samples)

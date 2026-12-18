@@ -4,7 +4,7 @@ DROP TABLE IF EXISTS ts_parts;
 
 -- The time ranges of every block are written by a new sink. A sink created for a later block must not reject
 -- the insert for the parts its earlier blocks have written. The time ranges table doesn't merge its parts here.
-CREATE TABLE ts_parts ENGINE = TimeSeries SETTINGS recent_samples_ttl_seconds = 0
+CREATE TABLE ts_parts ENGINE = TimeSeries SETTINGS version = 12, recent_samples_ttl_seconds = 0
     TIME RANGES INNER ENGINE = AggregatingMergeTree ORDER BY id
     SETTINGS parts_to_throw_insert = 2, max_bytes_to_merge_at_max_space_in_pool = 1;
 
