@@ -25,7 +25,8 @@ ${CLICKHOUSE_CLIENT} --allow_experimental_time_series_table 1 -q "
 
 function run()
 {
-    ${CLICKHOUSE_CLIENT} --user "${user}" -q "$1" 2>&1 | grep -o -m1 -E 'ACCESS_DENIED|UNEXPECTED_TABLE_ENGINE|UNKNOWN_TABLE' || echo 'OK'
+    local out
+    if out=$(${CLICKHOUSE_CLIENT} --user "${user}" -q "$1" 2>&1); then echo 'OK'; else echo "${out}" | grep -o -m1 -E '\([A-Z0-9_]+\)' | tr -d '()'; fi
 }
 
 function all()

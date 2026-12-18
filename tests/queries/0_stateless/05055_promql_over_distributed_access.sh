@@ -22,7 +22,8 @@ INSERT INTO ts_local (metric_name, tags, samples) VALUES ('m', map('job', 'a'), 
 
 function run()
 {
-    ${CLICKHOUSE_CLIENT} --user "${user}" --query "$1" 2>&1 | grep -o -m1 -E 'ACCESS_DENIED|UNEXPECTED_TABLE_ENGINE|MergeTree' | paste -sd ' ' - | grep . || echo 'OK'
+    local out
+    if out=$(${CLICKHOUSE_CLIENT} --user "${user}" --allow_experimental_time_series_table 1 --query "$1" 2>&1); then echo 'OK'; else echo "${out}" | grep -o -m1 -E 'MergeTree|\([A-Z0-9_]+\)' | tr -d '()' | paste -sd ' ' -; fi
 }
 
 function all()
