@@ -22,6 +22,8 @@ public:
     /// Validates header names and values, throwing BAD_ARGUMENTS on an invalid or forbidden one.
     void checkHeaders(const HTTPHeaderEntries & entries) const;
     void checkHeaders(const NormalizedHTTPHeaderEntries & entries) const;
+    /// Whether the name of one of the entries is forbidden. Unlike `checkHeaders`, does not validate the entries.
+    bool hasForbiddenHeader(const HTTPHeaderEntries & entries) const;
 
     /// Throws if the `Authorization` header that sends these credentials is forbidden. An empty username sends no header.
     void checkBasicCredentials(const Poco::Net::HTTPBasicCredentials & credentials) const;
@@ -30,6 +32,8 @@ public:
 
 private:
     void checkAuthorizationHeader(const std::string & reason) const;
+    /// The caller holds `mutex`.
+    bool isForbiddenName(const std::string & name) const;
 
     /// Header names are case-insensitive (RFC 9110 5.1): entries are stored
     /// lower-cased and the incoming name is lower-cased before lookup.

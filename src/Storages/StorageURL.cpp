@@ -244,7 +244,8 @@ IStorageURLBase::IStorageURLBase(
     ASTPtr partition_by_,
     bool distributed_processing_,
     const RemoteDescriptionCaller & glob_caller_,
-    bool check_redirect_access_)
+    bool check_redirect_access_,
+    bool is_replayed_definition_)
     : IStorage(table_id_)
     , uri(uri_)
     , compression_method(chooseCompressionMethod(parseURI(uri_).getPath(), compression_method_))
@@ -275,7 +276,8 @@ IStorageURLBase::IStorageURLBase(
     }
     else
     {
-        if (format_name == "auto")
+        /// A stored definition with a forbidden header loads with the format unresolved; its reads and writes are refused.
+        if (format_name == "auto" && !(is_replayed_definition_ && context_->getHTTPHeaderFilter().hasForbiddenHeader(headers)))
             format_name
                 = getTableStructureAndFormatFromData(uri, compression_method, headers, format_settings, context_, glob_caller, check_redirect_access).second;
 
@@ -285,7 +287,8 @@ IStorageURLBase::IStorageURLBase(
         storage_metadata.setColumns(columns_);
     }
 
-    supports_prewhere = FormatFactory::instance().checkIfFormatSupportsPrewhere(format_name, context_, format_settings);
+    if (format_name != "auto")
+        supports_prewhere = FormatFactory::instance().checkIfFormatSupportsPrewhere(format_name, context_, format_settings);
 
     storage_metadata.setConstraints(constraints_);
     storage_metadata.setComment(comment);
@@ -2070,7 +2073,8 @@ IStorage::ColumnSizeByName IStorageURLBase::getColumnSizes() const
 
 bool IStorageURLBase::prefersLargeBlocks() const
 {
-    return FormatFactory::instance().checkIfOutputFormatPrefersLargeBlocks(format_name);
+    /// Asked before `write`; with the format unresolved, the sink refuses the write on its headers.
+    return format_name != "auto" && FormatFactory::instance().checkIfOutputFormatPrefersLargeBlocks(format_name);
 }
 
 bool IStorageURLBase::parallelizeOutputAfterReading(ContextPtr context) const
@@ -2217,6 +2221,10 @@ void IStorageURLBase::read(
     size_t max_block_size,
     size_t num_streams)
 {
+    /// The format of a stored definition with a forbidden header is not resolved (see the constructor).
+    if (format_name == "auto")
+        local_context->getHTTPHeaderFilter().checkHeaders(headers);
+
     if (distributed_processing && local_context->getSettingsRef()[Setting::max_streams_for_files_processing_in_cluster_functions])
         num_streams = clampClusterFunctionNumStreams(
             local_context->getSettingsRef()[Setting::max_streams_for_files_processing_in_cluster_functions]);
@@ -2567,7 +2575,8 @@ StorageURL::StorageURL(
         partition_by_,
         distributed_processing_,
         glob_caller_,
-        check_redirect_access_)
+        check_redirect_access_,
+        is_replayed_definition_)
     , is_replayed_definition(is_replayed_definition_)
 {
     context_->getRemoteHostFilter().checkURL(parseURI(uri));

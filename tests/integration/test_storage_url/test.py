@@ -16,6 +16,7 @@ node1 = cluster.add_instance(
     user_configs=["configs/users.xml"],
     with_nginx=True,
     with_minio=True,
+    stay_alive=True,
 )
 # The worker of `test_cluster_node2`; `forbidden_authorization` changes only node1's configuration.
 node2 = cluster.add_instance("node2", main_configs=["configs/conf.xml"])
@@ -1236,6 +1237,78 @@ def test_stored_url_table_headers_with_forbidden_authorization(table_name, creat
                 for statement in (fresh_create, fresh_attach):
                     assert_authorization_forbidden(node1.query_and_get_error(statement), secret="Bearer probe")
             assert authorization_requests() == 0
+    finally:
+        node1.query(f"DROP TABLE IF EXISTS {table_name}")
+        node1.query(f"DROP TABLE IF EXISTS {fresh_table_name}")
+
+
+@pytest.mark.parametrize(
+    "table_name, definition, remove_format",
+    [
+        # Older versions stored a table created with format `auto` without a format, so its load infers the format.
+        pytest.param(
+            "url_headers_without_format",
+            "(x UInt64) ENGINE = URL("
+            "'http://resolver:8087/data/no_extension/part1', 'TSV', headers('Authorization'='Bearer probe'))",
+            True,
+            id="engine_without_format",
+        ),
+        # With a structure argument the table builds its storage at load.
+        pytest.param(
+            "url_headers_with_structure",
+            "(x UInt64) AS url("
+            "'http://resolver:8087/data/2025/part1.tsv', 'TSV', 'x UInt64', headers('Authorization'='Bearer probe'))",
+            False,
+            id="table_function_with_structure",
+        ),
+    ],
+)
+def test_stored_url_table_restart_with_forbidden_authorization(table_name, definition, remove_format):
+    fresh_table_name = f"{table_name}_fresh"
+    node1.query(f"DROP TABLE IF EXISTS {table_name}")
+    node1.query(f"DROP TABLE IF EXISTS {fresh_table_name}")
+    node1.query(f"CREATE TABLE {table_name} {definition}")
+    try:
+        metadata_path = os.path.join(
+            "/var/lib/clickhouse",
+            node1.query(
+                f"SELECT metadata_path FROM system.tables WHERE database = currentDatabase() AND name = '{table_name}'"
+            ).strip(),
+        )
+
+        with forbidden_authorization():
+            reset_index_page_server_stats()
+            node1.stop_clickhouse()
+            if remove_format:
+                node1.exec_in_container(["sed", "-i", "s/, 'TSV'//", metadata_path])
+                assert "'TSV'" not in node1.exec_in_container(["cat", metadata_path])
+            node1.start_clickhouse()
+
+            assert node1.query(f"SELECT name FROM system.tables WHERE name = '{table_name}'") == f"{table_name}\n"
+            for query in (
+                f"SELECT * FROM {table_name}",
+                f"INSERT INTO {table_name} VALUES (1)",
+                f"INSERT INTO {table_name} SELECT 1",
+                f"SELECT count() FROM {table_name}",
+            ):
+                assert_authorization_forbidden(node1.query_and_get_error(query), secret="Bearer probe")
+            node1.query(f"DETACH TABLE {table_name}")
+            node1.query(f"ATTACH TABLE {table_name}")
+            assert_authorization_forbidden(
+                node1.query_and_get_error(f"SELECT * FROM {table_name}"), secret="Bearer probe"
+            )
+            # A fresh definition is still refused at once.
+            for statement in (
+                f"CREATE TABLE {fresh_table_name} {definition}",
+                f"ATTACH TABLE {fresh_table_name} UUID '{uuid.uuid4()}' {definition}",
+            ):
+                assert_authorization_forbidden(node1.query_and_get_error(statement), secret="Bearer probe")
+            assert authorization_requests() == 0
+
+        # Without the ban an unresolved format is inferred again at load.
+        node1.query(f"DETACH TABLE {table_name}")
+        node1.query(f"ATTACH TABLE {table_name}")
+        assert node1.query(f"SELECT * FROM {table_name} ORDER BY ALL") == "1\n2\n"
     finally:
         node1.query(f"DROP TABLE IF EXISTS {table_name}")
         node1.query(f"DROP TABLE IF EXISTS {fresh_table_name}")

@@ -35,19 +35,29 @@ void HTTPHeaderFilter::checkHeaders(const HTTPHeaderEntries & entries) const
             || std::string_view(entry.value).contains('\r') || std::string_view(entry.value).contains('\n'))
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "HTTP header \"{}\" has invalid character", entry.name);
 
-        /// Header names are case-insensitive (RFC 9110 5.1); the forbidden set is stored lower-cased.
-        const std::string lower_name = Poco::toLower(entry.name);
-
-        if (forbidden_headers.contains(lower_name))
+        if (isForbiddenName(entry.name))
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "HTTP header \"{}\" is forbidden in configuration file, "
                                                     "see <http_forbid_headers>", entry.name);
-
-        /// Match against the original-case name so an inline (?-i) scope stays case-sensitive.
-        for (const auto & header_regex : forbidden_headers_regexp)
-            if (re2::RE2::FullMatch(entry.name, *header_regex))
-                throw Exception(ErrorCodes::BAD_ARGUMENTS, "HTTP header \"{}\" is forbidden in configuration file, "
-                                                        "see <http_forbid_headers>", entry.name);
     }
+}
+
+bool HTTPHeaderFilter::hasForbiddenHeader(const HTTPHeaderEntries & entries) const
+{
+    std::lock_guard guard(mutex);
+    return std::any_of(entries.begin(), entries.end(), [this](const auto & entry) { return isForbiddenName(entry.name); });
+}
+
+bool HTTPHeaderFilter::isForbiddenName(const std::string & name) const
+{
+    /// Header names are case-insensitive (RFC 9110 5.1); the forbidden set is stored lower-cased.
+    if (forbidden_headers.contains(Poco::toLower(name)))
+        return true;
+
+    /// Match against the original-case name so an inline (?-i) scope stays case-sensitive.
+    return std::any_of(
+        forbidden_headers_regexp.begin(),
+        forbidden_headers_regexp.end(),
+        [&name](const auto & header_regex) { return re2::RE2::FullMatch(name, *header_regex); });
 }
 
 void HTTPHeaderFilter::checkHeaders(const NormalizedHTTPHeaderEntries & entries) const
