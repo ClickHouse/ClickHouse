@@ -801,7 +801,7 @@ void IcebergWriteSession::commitWriters(
         {
             readLatestMetadata();
 
-            /// A concurrent refresh committed the same cursor, and this one has nothing else to commit.
+            /// A concurrent commit has already committed the cursor, and this session has nothing else to commit.
             if (writers.empty() && !hasNewRefreshCursor(metadata, context))
                 return;
         }
@@ -846,7 +846,7 @@ void IcebergWriteSession::commitWriters(
 
                 readLatestMetadata();
 
-                /// A concurrent refresh committed the same cursor, and this one has nothing else to commit.
+                /// A concurrent commit has already committed the cursor, and this session has nothing else to commit.
                 if (writers_to_commit.empty() && !hasNewRefreshCursor(metadata, context))
                     return;
             }
@@ -1217,7 +1217,7 @@ bool IcebergWriteSession::initializeMetadata(const VectorWithMemoryTracking<Iceb
         ManifestFileCacheKeys parent_manifests;
         std::optional<Iceberg::ManifestCompactionSearcher> compaction_searcher;
         if (auto merge_settings = Iceberg::getManifestMergeSettings(metadata, context->getSettingsRef());
-            merge_settings && parent_snapshot != -1 && written_manifests.empty() && !writers_to_commit.empty())
+            merge_settings && parent_snapshot != -1 && written_manifests.empty())
         {
             parent_manifests = Iceberg::getManifestList(
                 object_storage, persistent_table_components, context, Iceberg::getManifestListPath(metadata, parent_snapshot), log);
@@ -1228,9 +1228,7 @@ bool IcebergWriteSession::initializeMetadata(const VectorWithMemoryTracking<Iceb
         }
         /// The manifests of the parent snapshot that the manifests of the insert have taken over.
         std::unordered_set<String> merged_manifests;
-        /// On a retry the manifests are reused and only the manifest list is written.
-        /// A snapshot of an incremental refresh that appends nothing has no data files, see `hasNewRefreshCursor`.
-        if (written_manifests.empty() && !writers_to_commit.empty())
+        if (written_manifests.empty())
         {
             /// Several sinks may write the same partition: group their files, so the manifest of a partition holds all of them.
             std::unordered_map<ChunkPartitioner::PartitionKey, std::vector<const MultipleFileWriter *>, ChunkPartitioner::PartitionKeyHasher>
@@ -1239,7 +1237,8 @@ bool IcebergWriteSession::initializeMetadata(const VectorWithMemoryTracking<Iceb
                 writers_per_partition[partition_writer->partition_key].push_back(&partition_writer->writer);
 
             /// Either one manifest for every partition the insert touched, or one manifest per partition.
-            if (context->getSettingsRef()[Setting::iceberg_insert_single_manifest_for_all_partitions])
+            /// A snapshot of an incremental refresh that appends nothing has no data files, see `hasNewRefreshCursor`.
+            if (context->getSettingsRef()[Setting::iceberg_insert_single_manifest_for_all_partitions] && !writers_to_commit.empty())
             {
                 auto manifest = createManifest();
                 for (const auto & [partition_key, writers] : writers_per_partition)

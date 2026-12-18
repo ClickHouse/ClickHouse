@@ -77,8 +77,6 @@ namespace Setting
     extern const SettingsOverflowMode distinct_overflow_mode;
     extern const SettingsOverflowModeGroupBy group_by_overflow_mode;
     extern const SettingsOverflowMode join_overflow_mode;
-    extern const SettingsOverflowMode read_overflow_mode;
-    extern const SettingsOverflowMode read_overflow_mode_leaf;
     extern const SettingsOverflowMode result_overflow_mode;
     extern const SettingsOverflowMode set_overflow_mode;
     extern const SettingsOverflowMode sort_overflow_mode;
@@ -229,7 +227,7 @@ namespace
                 "Incremental refresh requires exactly one source table, but the query references other tables (in a JOIN or a subquery)");
 
         /// A streaming read reports the cursor after all the rows of the bounded stream, also when the query does not
-        /// need the rest of them (see `MergeTreeCommitOrderSource::handleShutdown`). A `LIMIT` stops the read while
+        /// need the rest of them (see `MergeTreeBoundedStream::handleShutdown`). A `LIMIT` stops the read while
         /// the rest of the rows still belongs to the result of the query over the whole source, so these rows would
         /// never be appended. Operations like `DISTINCT` and `LIMIT BY` stop the read only when the rest of the rows
         /// cannot change the result, so they are allowed.
@@ -249,17 +247,18 @@ namespace
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
                 "The settings `limit` and `offset` are not supported in the query of an incremental refresh");
 
-        /// With the overflow mode `break` (or `any` of `group_by_overflow_mode`, which stops adding new keys), a query
-        /// that reaches a limit finishes successfully with a partial result, while the read reports the cursor after
-        /// all the rows of the bounded stream: the rows that were not read (or not passed further) would never be
+        /// With the overflow mode `break` (or `any` for `group_by_overflow_mode`), a query that reaches a limit
+        /// finishes successfully with a partial result, while the read reports the cursor after all the rows of the
+        /// bounded stream: the rows that were not read (or not passed further, or not aggregated) would never be
         /// appended. Only the mode `throw` is allowed: the refresh fails and the cursor stays in place.
+        /// `read_overflow_mode` and `read_overflow_mode_leaf` are checked below: only a `MergeTree` source allows `break`.
         auto check_overflow_mode = [](const char * name, OverflowMode mode)
         {
             if (mode != OverflowMode::THROW)
                 throw Exception(ErrorCodes::NOT_IMPLEMENTED,
                     "The setting `{}` = '{}' is not supported in the query of an incremental refresh, "
-                    "because a partial result would lose the rows of the source",
-                    name, mode == OverflowMode::ANY ? "any" : "break");
+                    "because a partial result would lose the rows of the source; only 'throw' is allowed",
+                    name, mode == OverflowMode::BREAK ? "break" : "any");
         };
         check_overflow_mode("group_by_overflow_mode", query_settings[Setting::group_by_overflow_mode]);
         check_overflow_mode("sort_overflow_mode", query_settings[Setting::sort_overflow_mode]);
