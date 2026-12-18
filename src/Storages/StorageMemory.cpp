@@ -711,6 +711,9 @@ public:
 
     [[nodiscard]] String getName() const override { return "ReadFromMemoryStream"; }
 
+    /// A correlated subquery clones the outer input to build its domain when `correlated_subqueries_use_in_memory_buffer` is disabled.
+    [[nodiscard]] QueryPlanStepPtr clone() const override { return std::make_unique<ReadFromMemoryStream>(*this); }
+
     /// The row-level filter and `PREWHERE` are evaluated inside the pipe of this step, so their sets of `IN (subquery)`
     /// are built in place, for the same reason as in `ReadFromMemoryStorageStep::applyFilters`: the pipeline-level
     /// `CreatingSetsStep` is not enough, and at the end of `QueryPlan::optimize` the subquery plans are taken out of the sets.
