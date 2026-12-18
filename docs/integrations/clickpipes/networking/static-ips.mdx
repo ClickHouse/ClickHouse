@@ -28,27 +28,29 @@ Services in the Google Cloud regions listed in the Google Cloud table below use 
 
 For other services, ClickPipes traffic will originate from a default region based on your service's location:
 - **eu-central-1**: For all EU regions not explicitly listed, plus Azure EU regions and Google Cloud EU services with pre-existing ClickPipes prior to June 15th, 2026.
-- **eu-west-1**: For all services in AWS `eu-west-1` created on or after 20 Jan 2026 (services created before this date use `eu-central-1` IPs).
+- **eu-west-1**: For all services in AWS `eu-west-1` created on or after 20 Jan 2026 (fallback: `eu-central-1`).
 - **us-east-1**: For all services in AWS `us-east-1`.
-- **ap-south-1**: For services in AWS `ap-south-1` created on or after 25 Jun 2025 (services created before this date use `us-east-2` IPs).
-- **ap-northeast-2**: For services in AWS `ap-northeast-2` created on or after 14 Nov 2025 (services created before this date use `us-east-2` IPs).
-- **af-south-1**: For services in AWS `af-south-1` created on or after 15 Apr 2026 (services created before this date use `us-east-2` IPs).
-- **ap-east-1**: For services in AWS `ap-east-1` created on or after 15 Apr 2026 (services created before this date use `us-east-2` IPs).
-- **ap-east-2**: For services in AWS `ap-east-2` created on or after 4 Aug 2026 (services created before this date use `us-east-2` IPs).
-- **ap-northeast-1**: For services in AWS `ap-northeast-1` created on or after 15 Apr 2026 (services created before this date use `us-east-2` IPs).
-- **ap-southeast-1**: For services in AWS `ap-southeast-1` created on or after 18 Mar 2026 (services created before this date use `us-east-2` IPs).
-- **ap-southeast-2**: For services in AWS `ap-southeast-2` created on or after 25 Jun 2025 (services created before this date use `us-east-2` IPs).
-- **ap-southeast-3**: For services in AWS `ap-southeast-3` created on or after 6 Mar 2026 (services created before this date use `us-east-2` IPs).
+- **ap-south-1**: For services in AWS `ap-south-1` created on or after 25 Jun 2025 (fallback: `us-east-2`).
+- **ap-northeast-2**: For services in AWS `ap-northeast-2` created on or after 14 Nov 2025 (fallback: `us-east-2`).
+- **af-south-1**: For services in AWS `af-south-1` created on or after 15 Apr 2026 (fallback: `us-east-2`).
+- **ap-east-1**: For services in AWS `ap-east-1` created on or after 15 Apr 2026 (fallback: `us-east-2`).
+- **ap-east-2**: For services in AWS `ap-east-2`.
+- **ap-northeast-1**: For services in AWS `ap-northeast-1` created on or after 15 Apr 2026 (fallback: `us-east-2`).
+- **ap-southeast-1**: For services in AWS `ap-southeast-1` created on or after 18 Mar 2026 (fallback: `us-east-2`).
+- **ap-southeast-2**: For services in AWS `ap-southeast-2` created on or after 25 Jun 2025 (fallback: `us-east-2`).
+- **ap-southeast-3**: For services in AWS `ap-southeast-3` created on or after 6 Mar 2026 (fallback: `us-east-2`).
 - **ap-southeast-5**: For services in AWS `ap-southeast-5`.
-- **ca-central-1**: For services in AWS `ca-central-1` created on or after 15 Apr 2026 (services created before this date use `us-east-2` IPs).
-- **eu-north-1**: For services in AWS `eu-north-1` created on or after 15 Apr 2026 (services created before this date use `eu-central-1` IPs).
-- **eu-west-2**: For services in AWS `eu-west-2` created on or after 15 Apr 2026 (services created before this date use `eu-central-1` IPs).
-- **il-central-1**: For services in AWS `il-central-1` created on or after 15 Apr 2026 (services created before this date use `us-east-2` IPs).
+- **ca-central-1**: For services in AWS `ca-central-1` created on or after 15 Apr 2026 (fallback: `us-east-2`).
+- **eu-north-1**: For services in AWS `eu-north-1` created on or after 15 Apr 2026 (fallback: `eu-central-1`).
+- **eu-west-2**: For services in AWS `eu-west-2` created on or after 15 Apr 2026 (fallback: `eu-central-1`).
+- **il-central-1**: For services in AWS `il-central-1` created on or after 15 Apr 2026 (fallback: `us-east-2`).
 - **me-west-1**: For services in AWS `me-west-1`.
-- **mx-central-1**: For services in AWS `mx-central-1` created on or after 19 May 2026 (services created before this date use `us-east-2` IPs).
-- **sa-east-1**: For services in AWS `sa-east-1` created on or after 15 Apr 2026 (services created before this date use `us-east-2` IPs).
-- **us-west-2**: For services in AWS `us-west-2` created on or after 24 Jun 2025 (services created before this date use `us-east-2` IPs).
+- **mx-central-1**: For services in AWS `mx-central-1` created on or after 19 May 2026 (fallback: `us-east-2`).
+- **sa-east-1**: For services in AWS `sa-east-1` created on or after 15 Apr 2026 (fallback: `us-east-2`).
+- **us-west-2**: For services in AWS `us-west-2` created on or after 24 Jun 2025 (fallback: `us-east-2`).
 - **us-east-2**: For all other regions that do not match a rule above, including Azure regions and Google Cloud services with pre-existing ClickPipes prior to June 15th, 2026.
+
+For AWS regions above with a date, services created before that date use the fallback IPs in parentheses only if they had ClickPipes on 16 Jun 2026. Other older services use the region's own IPs.
 
 ### AWS static NAT IPs {#aws-static-nat-ips}
 
@@ -64,7 +66,7 @@ For other services, ClickPipes traffic will originate from a default region base
 | **ap-southeast-2** - Sydney (from 25 Jun 2025)          | `3.106.48.103`, `52.62.168.142`, `13.55.113.162`, `3.24.61.148`, `54.206.77.184`, `54.79.253.17`                                                     |
 | **af-south-1** - Cape Town (from 15 Apr 2026)           | `13.245.187.24`, `15.240.60.178`, `15.240.81.191`, `13.245.25.101`, `13.245.91.225`, `15.240.54.195`                                                 |
 | **ap-east-1** - Hong Kong (from 15 Apr 2026)            | `18.166.168.168`, `43.199.224.85`, `95.40.0.242`, `16.162.107.229`, `43.199.125.240`, `54.46.86.27`                                                  |
-| **ap-east-2** - Taipei (from 4 Aug 2026)                 | `43.212.223.232`, `43.213.191.245`, `43.213.177.170`, `43.213.254.52`, `54.54.16.115`, `43.212.222.227`                                                       |
+| **ap-east-2** - Taipei                                     | `43.212.223.232`, `43.213.191.245`, `43.213.177.170`, `43.213.254.52`, `54.54.16.115`, `43.212.222.227`                                                       |
 | **ap-northeast-1** - Tokyo (from 15 Apr 2026)           | `54.168.88.92`, `35.76.97.79`, `54.64.100.89`, `54.178.40.17`, `52.195.101.208`, `13.193.109.245`                                                    |
 | **ap-southeast-3** - Jakarta (from 6 Mar 2026)          | `16.78.195.195`, `43.218.184.235`, `16.79.88.54`, `15.232.6.147`, `15.232.46.145`, `108.137.199.68`                                                  |
 | **ap-southeast-5** - Kuala Lumpur     | `43.216.242.22`, `43.217.15.131`, `56.68.22.103`, `56.69.23.169`, `56.69.84.101`, `56.69.183.161`                                                    |
