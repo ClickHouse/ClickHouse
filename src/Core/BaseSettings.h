@@ -1626,12 +1626,11 @@ using AliasMap = UnorderedMapWithMemoryTracking<std::string_view, std::string_vi
 /// Constant description of one setting. IMPLEMENT_SETTINGS_TRAITS_COMMON emits one entry per setting
 /// into a static table that the Accessor copies into its FieldInfo vector, so the per-setting part of
 /// the generated code is data, not a sequence of inlined `emplace_back` calls in one huge function.
+/// The strings of the entries (name, path, type, description) are kept apart, in one char array: pointers in
+/// constant data are patched at every start of the position-independent binary.
 struct SettingFieldInfoInit
 {
-    std::string_view name;
-    std::string_view path;
-    std::string_view type;
-    std::string_view description;
+    UInt32 string_sizes[4];
     UInt64 flags;
     const SettingFieldOps & (*ops)();
     size_t data_offset;
@@ -1768,22 +1767,37 @@ struct SettingFieldInfoInit
             /* offsetof on non-standard-layout types is well-defined in Clang */ \
             _Pragma("clang diagnostic push") \
             _Pragma("clang diagnostic ignored \"-Winvalid-offsetof\"") \
+            _Pragma("clang diagnostic ignored \"-Woverlength-strings\"") \
             /* One constant entry per setting, emitted as data */ \
             static constexpr std::initializer_list<SettingFieldInfoInit> field_info_inits = { \
                 LIST_OF_SETTINGS_WITHOUT_PATH_MACRO(IMPLEMENT_SETTINGS_TRAITS_, IMPLEMENT_SETTINGS_TRAITS_) \
                 LIST_OF_SETTINGS_WITH_PATH_MACRO(IMPLEMENT_SETTINGS_TRAITS_WITH_PATH_, IMPLEMENT_SETTINGS_TRAITS_WITH_PATH_) \
             }; \
+            /* Four zero-terminated strings per entry of field_info_inits, in the same order */ \
+            static constexpr char field_info_strings[] = \
+                LIST_OF_SETTINGS_WITHOUT_PATH_MACRO(IMPLEMENT_SETTINGS_TRAITS_STRINGS_, IMPLEMENT_SETTINGS_TRAITS_STRINGS_) \
+                LIST_OF_SETTINGS_WITH_PATH_MACRO(IMPLEMENT_SETTINGS_TRAITS_WITH_PATH_STRINGS_, IMPLEMENT_SETTINGS_TRAITS_WITH_PATH_STRINGS_) \
+                ""; \
             _Pragma("clang diagnostic pop") \
             Accessor res; \
             /* Populate field_infos with one entry per setting */ \
             res.field_infos.reserve(field_info_inits.size()); \
+            const char * strings = field_info_strings; \
             for (const auto & init : field_info_inits) \
             { \
                 const SettingFieldOps & ops = init.ops(); \
+                std::string_view fields[4]; \
+                for (size_t i = 0; i < 4; ++i) \
+                { \
+                    fields[i] = std::string_view(strings, init.string_sizes[i]); \
+                    strings += init.string_sizes[i] + 1; \
+                } \
+                const auto & [name, path, type, description] = fields; \
                 res.field_infos.push_back(FieldInfo{ \
-                    String(init.name), init.path, init.type, init.description, init.flags, &ops, init.data_offset, \
+                    String(name), path, type, description, init.flags, &ops, init.data_offset, \
                     init.data_offset + ops.changed_offset}); \
             } \
+            chassert(strings == field_info_strings + sizeof(field_info_strings) - 1); \
             /* Build name -> index and data offset -> index maps for fast lookups */ \
             for (size_t i = 0, size = res.field_infos.size(); i < size; ++i) \
             { \
@@ -1820,10 +1834,7 @@ struct SettingFieldInfoInit
 /// NOLINTNEXTLINE
 #define IMPLEMENT_SETTINGS_TRAITS_(TYPE, NAME, DEFAULT, DESCRIPTION, FLAGS, ...) \
     SettingFieldInfoInit{ \
-        #NAME, \
-        "", \
-        #TYPE, \
-        DESCRIPTION, \
+        {sizeof(#NAME) - 1, 0, sizeof(#TYPE) - 1, sizeof(DESCRIPTION) - 1}, \
         static_cast<UInt64>(FLAGS), \
         &settingFieldOps<SettingField##TYPE>, \
         offsetof(Data, TYPE##_) + Traits_::settings_layout_.local_index[static_cast<size_t>(Traits_::SettingID_::NAME)] * sizeof(SettingField##TYPE), \
@@ -1833,12 +1844,16 @@ struct SettingFieldInfoInit
 /// NOLINTNEXTLINE
 #define IMPLEMENT_SETTINGS_TRAITS_WITH_PATH_(TYPE, NAME, DEFAULT, DESCRIPTION, FLAGS, PATH, ...) \
     SettingFieldInfoInit{ \
-        #NAME, \
-        PATH, \
-        #TYPE, \
-        DESCRIPTION, \
+        {sizeof(#NAME) - 1, sizeof(PATH) - 1, sizeof(#TYPE) - 1, sizeof(DESCRIPTION) - 1}, \
         static_cast<UInt64>(FLAGS), \
         &settingFieldOps<SettingField##TYPE>, \
         offsetof(Data, TYPE##_) + Traits_::settings_layout_.local_index[static_cast<size_t>(Traits_::SettingID_::NAME)] * sizeof(SettingField##TYPE), \
     },
+
+/// The strings of the entries above, for `field_info_strings`.
+/// NOLINTNEXTLINE
+#define IMPLEMENT_SETTINGS_TRAITS_STRINGS_(TYPE, NAME, DEFAULT, DESCRIPTION, FLAGS, ...) #NAME "\0" "\0" #TYPE "\0" DESCRIPTION "\0"
+
+/// NOLINTNEXTLINE
+#define IMPLEMENT_SETTINGS_TRAITS_WITH_PATH_STRINGS_(TYPE, NAME, DEFAULT, DESCRIPTION, FLAGS, PATH, ...) #NAME "\0" PATH "\0" #TYPE "\0" DESCRIPTION "\0"
 }

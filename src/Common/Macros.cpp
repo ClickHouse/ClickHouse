@@ -7,6 +7,8 @@
 #include <Core/ServerUUID.h>
 #include <Core/UUID.h>
 #include <IO/WriteHelpers.h>
+#include <Common/StringUtils.h>
+#include <base/find_symbols.h>
 
 
 namespace DB
@@ -46,6 +48,19 @@ Macros::Macros(const Poco::Util::AbstractConfiguration & config, const String & 
 Macros::Macros(std::map<String, String, std::less<>> map)
 {
     macros = std::move(map);
+}
+
+void Macros::setPublicMacros(const String & list)
+{
+    public_macros.clear();
+    splitInto<','>(public_macros, list);
+    for (auto & macro : public_macros)
+        macro = String(trimWhitespace(macro));
+}
+
+bool Macros::isPublic(std::string_view key) const
+{
+    return std::ranges::find(public_macros, key) != public_macros.end();
 }
 
 String Macros::expand(const String & s,

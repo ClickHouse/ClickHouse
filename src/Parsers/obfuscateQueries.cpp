@@ -136,7 +136,7 @@ const UnorderedSetWithMemoryTracking<std::string> & getObfuscateKeywords()
 
 /// The list of nouns collected from here: http://www.desiquintans.com/nounlist, Public domain.
 /// Removed nouns with spaces, words with non-ascii chars and keywords
-std::initializer_list<std::string_view> nouns
+const char nouns[][18]
 {
 "aardvark", "abacus", "abbey", "abbreviation", "abdomen", "ability", "abnormality", "abolishment", "abortion",
 "abrogation", "absence", "abundance", "abuse", "academics", "academy", "accelerant", "accelerator", "accent", "acceptance",
@@ -687,7 +687,7 @@ std::initializer_list<std::string_view> nouns
 std::string_view obfuscateWord(std::string_view src, WordMap & obfuscate_map, WordSet & used_nouns, SipHash hash_func)
 {
     /// Prevent using too many nouns
-    if (obfuscate_map.size() * 2 > nouns.size())
+    if (obfuscate_map.size() * 2 > std::size(nouns))
         throw Exception(ErrorCodes::TOO_MANY_TEMPORARY_COLUMNS, "Too many unique identifiers in queries");
 
     std::string_view & mapped = obfuscate_map[src];
@@ -695,13 +695,13 @@ std::string_view obfuscateWord(std::string_view src, WordMap & obfuscate_map, Wo
         return mapped;
 
     hash_func.update(src.data(), src.size());
-    std::string_view noun = nouns.begin()[hash_func.get64() % nouns.size()];
+    std::string_view noun = nouns[hash_func.get64() % std::size(nouns)];
 
     /// Prevent collisions
     while (!used_nouns.insert(noun).second)
     {
         hash_func.update('\0');
-        noun = nouns.begin()[hash_func.get64() % nouns.size()];
+        noun = nouns[hash_func.get64() % std::size(nouns)];
     }
 
     mapped = noun;

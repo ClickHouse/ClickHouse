@@ -2161,7 +2161,7 @@ namespace
         void dataToString(ConstAggregateDataPtr data, String & str) const
         {
             WriteBufferFromString buf{str};
-            aggregate_function->serialize(data, buf);
+            aggregate_function->serialize(data, buf, aggregate_function_data_type->getVersion());
         }
 
         AggregateDataPtr stringToData(const String & str, Arena & arena) const
@@ -2172,7 +2172,13 @@ namespace
             try
             {
                 ReadBufferFromMemory buf(str.data(), str.length());
-                aggregate_function->deserialize(data, buf, std::nullopt, &arena);
+                aggregate_function->deserialize(data, buf, aggregate_function_data_type->getVersion(), &arena);
+                if (!buf.eof())
+                    throw Exception(
+                        ErrorCodes::BAD_ARGUMENTS,
+                        "AggregateFunction state for `{}` has {} trailing byte(s) after deserialization",
+                        aggregate_function->getName(),
+                        buf.available());
                 return data;
             }
             catch (...)
@@ -4575,7 +4581,25 @@ namespace
         for (int i = 0; i != enum_descriptor->value_count(); ++i)
         {
             const auto * enum_value_descriptor = enum_descriptor->value(i);
+            /// With `allow_alias` several names share a number: keep the first one, as `FindValueByNumber` does.
+            if (enum_descriptor->FindValueByNumber(enum_value_descriptor->number()) != enum_value_descriptor)
+                continue;
             values.emplace_back(enum_value_descriptor->name(), enum_value_descriptor->number());
+        }
+        return make_intrusive<DataTypeEnum<Type>>(std::move(values));
+    }
+
+    template <typename Type>
+    DataTypePtr getOneofPresenceDataType(const OneofDescriptor * oneof_descriptor)
+    {
+        typename EnumValues<Type>::Values values;
+        values.emplace_back("omitted", 0);
+
+        for (int fnum = 0; fnum < oneof_descriptor->field_count(); ++fnum)
+        {
+            /// collect set of values with their tags
+            const FieldDescriptor * field_descriptor = oneof_descriptor->field(fnum);
+            values.emplace_back(field_descriptor->name(), field_descriptor->number());
         }
         return make_intrusive<DataTypeEnum<Type>>(std::move(values));
     }
@@ -4659,12 +4683,16 @@ namespace
                         return std::nullopt;
                     throw Exception(ErrorCodes::BAD_ARGUMENTS, "Empty enum field");
                 }
-                int max_abs = std::abs(enum_descriptor->value(0)->number());
+                int min_number = enum_descriptor->value(0)->number();
+                int max_number = min_number;
                 for (int i = 1; i != enum_descriptor->value_count(); ++i)
-                    max_abs = std::max(std::abs(enum_descriptor->value(i)->number()), max_abs);
-                if (max_abs < 128)
+                {
+                    min_number = std::min(enum_descriptor->value(i)->number(), min_number);
+                    max_number = std::max(enum_descriptor->value(i)->number(), max_number);
+                }
+                if (min_number >= std::numeric_limits<Int8>::min() && max_number <= std::numeric_limits<Int8>::max())
                     return NameAndTypePair{std::string(field_descriptor->name()), getEnumDataType<Int8>(enum_descriptor)};
-                if (max_abs < 32768)
+                if (min_number >= std::numeric_limits<Int16>::min() && max_number <= std::numeric_limits<Int16>::max())
                     return NameAndTypePair{std::string(field_descriptor->name()), getEnumDataType<Int16>(enum_descriptor)};
 
                 if (skip_unsupported_fields)
@@ -4801,16 +4829,19 @@ NamesAndTypesList protobufSchemaToCHSchema(const google::protobuf::Descriptor * 
         if (known_oneofs.contains(oneof_descriptor->name()))
             return;
 
-        EnumValues<Int8>::Values values;
-        values.emplace_back("omitted", 0);
-
+        int max_number = 0;
         for (int fnum = 0; fnum < oneof_descriptor->field_count(); ++fnum)
-        {
-            /// collect set of values with their tags
-            const FieldDescriptor * field_descriptor = oneof_descriptor->field(fnum);
-            values.emplace_back(field_descriptor->name(), field_descriptor->number());
-        }
-        oneofs.push_back({String(oneof_descriptor->name()), make_intrusive<DataTypeEnum<Int8>>(std::move(values))});
+            max_number = std::max(oneof_descriptor->field(fnum)->number(), max_number);
+
+        if (max_number <= std::numeric_limits<Int8>::max())
+            oneofs.push_back({String(oneof_descriptor->name()), getOneofPresenceDataType<Int8>(oneof_descriptor)});
+        else if (max_number <= std::numeric_limits<Int16>::max())
+            oneofs.push_back({String(oneof_descriptor->name()), getOneofPresenceDataType<Int16>(oneof_descriptor)});
+        else if (!skip_unsupported_fields)
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS,
+                "Cannot infer the presence column of oneof '{}': field tag {} does not fit in Enum16",
+                oneof_descriptor->name(), max_number);
         known_oneofs.insert(oneof_descriptor->name());
     };
 
