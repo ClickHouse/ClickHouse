@@ -590,6 +590,100 @@ def test_replicated_memory_database_stays_nil(started_cluster):
     assert z_uuid in replica_columns
 
 
+def test_replicated_inferred_schema_keeps_shared_uuid(started_cluster):
+    """
+    A replica created without a column list takes its schema and identities from Keeper. It must not
+    replace those shared identities with hashes of its own local table UUID.
+    """
+    keeper_path = "/clickhouse/tables/uuid_replicated_inferred_schema"
+    explicit_uuid = "11111111-1111-4111-8111-111111111111"
+    for node in (node_1, node_2):
+        node.query("DROP TABLE IF EXISTS uuid_replicated_inferred SYNC")
+
+    try:
+        node_1.query(
+            f"CREATE TABLE uuid_replicated_inferred (x UInt8 COLUMN_UUID '{explicit_uuid}') "
+            f"ENGINE = ReplicatedMergeTree('{keeper_path}', 'r1') ORDER BY tuple()"
+        )
+        node_2.query(
+            "CREATE TABLE uuid_replicated_inferred "
+            f"ENGINE = ReplicatedMergeTree('{keeper_path}', 'r2') ORDER BY tuple()"
+        )
+
+        assert column_uuid(node_2, "uuid_replicated_inferred", "x") == explicit_uuid
+        shared_columns = node_1.query(
+            f"SELECT value FROM system.zookeeper WHERE path = '{keeper_path}' AND name = 'columns'",
+            settings={"allow_unrestricted_reads_from_keeper": 1},
+        )
+        assert explicit_uuid in shared_columns
+
+        node_2.restart_clickhouse()
+        assert column_uuid(node_2, "uuid_replicated_inferred", "x") == explicit_uuid
+
+        node_2.query(
+            "ALTER TABLE uuid_replicated_inferred RENAME COLUMN x TO y SETTINGS alter_sync = 2"
+        )
+        node_1.query("SYSTEM SYNC REPLICA uuid_replicated_inferred")
+        assert column_uuid(node_1, "uuid_replicated_inferred", "y") == explicit_uuid
+        assert column_uuid(node_2, "uuid_replicated_inferred", "y") == explicit_uuid
+    finally:
+        for node in (node_1, node_2):
+            node.query("DROP TABLE IF EXISTS uuid_replicated_inferred SYNC")
+
+
+def test_replicated_inferred_schema_keeps_nil_shared_uuid(started_cluster):
+    """
+    Joining a shared schema without column identities must preserve the nil identities instead of
+    filling them with local UUIDs.
+    """
+    config = "/etc/clickhouse-server/config.d/enable_uuids_for_columns_is_true.xml"
+    keeper_path = "/clickhouse/tables/uuid_replicated_inferred_nil"
+    for node in (node_1, node_2):
+        node.query("DROP TABLE IF EXISTS uuid_replicated_inferred_nil SYNC")
+
+    try:
+        try:
+            node_1.exec_in_container(["bash", "-c", f"sed -i 's|true|false|' {config}"])
+            node_1.restart_clickhouse()
+            node_1.query(
+                "CREATE TABLE uuid_replicated_inferred_nil (x UInt8) "
+                f"ENGINE = ReplicatedMergeTree('{keeper_path}', 'r1') ORDER BY tuple()"
+            )
+        finally:
+            node_1.exec_in_container(["bash", "-c", f"sed -i 's|false|true|' {config}"])
+            node_1.restart_clickhouse()
+
+        zero_uuids(node_1.query(
+            "SELECT uuid FROM system.columns WHERE database = 'default' "
+            "AND table = 'uuid_replicated_inferred_nil'"
+        ))
+
+        node_2.query(
+            "CREATE TABLE uuid_replicated_inferred_nil "
+            f"ENGINE = ReplicatedMergeTree('{keeper_path}', 'r2') ORDER BY tuple()"
+        )
+        zero_uuids(node_2.query(
+            "SELECT uuid FROM system.columns WHERE database = 'default' "
+            "AND table = 'uuid_replicated_inferred_nil'"
+        ))
+
+        node_2.query(
+            "ALTER TABLE uuid_replicated_inferred_nil RENAME COLUMN x TO y SETTINGS alter_sync = 2"
+        )
+        node_1.query("SYSTEM SYNC REPLICA uuid_replicated_inferred_nil")
+        zero_uuids(node_1.query(
+            "SELECT uuid FROM system.columns WHERE database = 'default' "
+            "AND table = 'uuid_replicated_inferred_nil'"
+        ))
+        zero_uuids(node_2.query(
+            "SELECT uuid FROM system.columns WHERE database = 'default' "
+            "AND table = 'uuid_replicated_inferred_nil'"
+        ))
+    finally:
+        for node in (node_1, node_2):
+            node.query("DROP TABLE IF EXISTS uuid_replicated_inferred_nil SYNC")
+
+
 def test_on_cluster_alter_from_host_without_database(started_cluster):
     """
     `ALTER ... ON CLUSTER ADD COLUMN` is generated on the submitting host, which may not have the
