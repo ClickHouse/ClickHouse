@@ -48,22 +48,21 @@ struct IcebergColumnSketches::ColumnSketch
 };
 
 IcebergColumnSketches::IcebergColumnSketches(const Block & header, const Poco::JSON::Array::Ptr & schema_fields)
-    : runner((getParquetEncoderThreadPool().initializeWithDefaultSettingsIfNotInitialized(), getParquetEncoderThreadPool().get()), ThreadName::PARQUET_ENCODER)
+    : runner((getFormatEncodingThreadPool().initializeWithDefaultSettingsIfNotInitialized(), getFormatEncodingThreadPool().get()), ThreadName::FORMAT_ENCODER)
 {
+    std::unordered_map<String, Int32> field_name_to_id;
+    for (unsigned i = 0; i < schema_fields->size(); ++i)
+    {
+        const auto field = schema_fields->getObject(i);
+        field_name_to_id.emplace(field->getValue<String>(Iceberg::f_name), field->getValue<Int32>(Iceberg::f_id));
+    }
     for (size_t position = 0; position < header.columns(); ++position)
     {
         const auto & column = header.getByPosition(position);
         if (!PuffinColumnThetaSketch::isSupportedType(column.type))
             continue;
-        for (unsigned i = 0; i < schema_fields->size(); ++i)
-        {
-            const auto field = schema_fields->getObject(i);
-            if (field->getValue<String>(Iceberg::f_name) == column.name)
-            {
-                sketches.push_back({position, field->getValue<Int32>(Iceberg::f_id), PuffinColumnThetaSketch(column.type)});
-                break;
-            }
-        }
+        if (const auto it = field_name_to_id.find(column.name); it != field_name_to_id.end())
+            sketches.push_back({position, it->second, PuffinColumnThetaSketch(column.type)});
     }
 }
 
@@ -190,8 +189,9 @@ public:
         return parent;
     }
 
-    /// Writes `sketches` as the Puffin file `path` and registers it in the `statistics` of the metadata.
-    void write(const SketchByFieldId & sketches, const Iceberg::IcebergPathFromMetadata & path)
+    /// Writes `sketches` as the Puffin file `path` and registers it in the `statistics` of the metadata, in place of the
+    /// parent snapshot's entry if `union_with_parent`.
+    void write(const SketchByFieldId & sketches, const Iceberg::IcebergPathFromMetadata & path, bool union_with_parent)
     {
         const Int64 snapshot_id = snapshot->getValue<Int64>(Iceberg::f_metadata_snapshot_id);
         /// Format version 1 has no sequence numbers.
@@ -220,13 +220,17 @@ public:
         statistics_entry->set(Iceberg::f_file_footer_size_in_bytes, footer_size);
         statistics_entry->set(Iceberg::f_blob_metadata, blob_metadata);
 
-        auto statistics_entries = metadata->getArray(Iceberg::f_statistics);
-        if (!statistics_entries)
+        const Int64 replaced_snapshot_id = union_with_parent ? snapshot->optValue<Int64>(Iceberg::f_parent_snapshot_id, -1) : -1;
+        const auto entries = metadata->getArray(Iceberg::f_statistics);
+        Poco::JSON::Array::Ptr statistics_entries = new Poco::JSON::Array;
+        for (unsigned i = 0; entries && i < entries->size(); ++i)
         {
-            statistics_entries = new Poco::JSON::Array;
-            metadata->set(Iceberg::f_statistics, statistics_entries);
+            const auto entry = entries->getObject(i);
+            if (entry->getValue<Int64>(Iceberg::f_metadata_snapshot_id) != replaced_snapshot_id)
+                statistics_entries->add(entry);
         }
         statistics_entries->add(statistics_entry);
+        metadata->set(Iceberg::f_statistics, statistics_entries);
     }
 
 private:
@@ -404,7 +408,7 @@ std::optional<String> writeStatisticsNdv(
 
         const auto path = generator.generateStatisticsFileName(snapshot_id);
         statistics_file_path = resolver.resolve(path);
-        snapshot_statistics.write(sketches, path);
+        snapshot_statistics.write(sketches, path, union_with_parent);
         LOG_DEBUG(log, "Snapshot {}: wrote statistics file {} with {} columns", snapshot_id, statistics_file_path, sketches.size());
         return statistics_file_path;
     }
