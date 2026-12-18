@@ -279,6 +279,8 @@ public:
             Array from = std::move(samples);
             samples.assign(b.samples.begin(), b.samples.end());
             total_values = b.total_values;
+            /// All reservoirs start from the same seed: continue `b`'s stream, or later merges repeat the slot choices made inside `b`.
+            rng = b.rng;
             for (size_t i = 0; i < from.size(); ++i)
                 insert(from[i]);
         }
