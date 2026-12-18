@@ -6,6 +6,7 @@
 #include <IO/WriteHelpers.h>
 #include <Core/Block.h>
 #include <Interpreters/ExpressionActions.h>
+#include <Processors/PrefetchingConcatProcessor.h>
 #include <Processors/QueryPlan/BuildQueryPipelineSettings.h>
 #include <Processors/QueryPlan/UnionStep.h>
 #include <Processors/QueryPlan/QueryPlanStepRegistry.h>
@@ -92,8 +93,10 @@ QueryPipelineBuilderPtr UnionStep::updatePipeline(QueryPipelineBuilders pipeline
 
     size_t new_max_threads = max_threads ? max_threads : settings.max_threads;
 
-    for (auto & cur_pipeline : pipelines)
+    for (size_t input = 0; input < pipelines.size(); ++input)
     {
+        auto & cur_pipeline = pipelines[input];
+
         /// Headers for union must be equal.
         /// But, just in case, convert it to the same header if not.
         /// This can happen when PREWHERE optimization adds extra pass-through columns
@@ -121,6 +124,19 @@ QueryPipelineBuilderPtr UnionStep::updatePipeline(QueryPipelineBuilders pipeline
 #if defined(DEBUG_OR_SANITIZER_BUILD)
         assertCompatibleHeader(cur_pipeline->getHeader(), *getOutputHeader(), "UnionStep");
 #endif
+
+        const size_t num_streams = cur_pipeline->getNumStreams();
+        if (input < inputs_to_concat.size() && inputs_to_concat[input] && num_streams > 1)
+        {
+            /// The merge above lets every stream buffer `concat_max_bytes_per_stream`. A smaller shared budget would read ahead less.
+            const size_t max_buffered_bytes = std::max(concat_max_bytes_to_prefetch, num_streams * concat_max_bytes_per_stream);
+
+            QueryPipelineProcessorsCollector collector(*cur_pipeline, this);
+            cur_pipeline->addTransform(
+                std::make_shared<PrefetchingConcatProcessor>(cur_pipeline->getSharedHeader(), num_streams, max_buffered_bytes));
+            auto added_processors = collector.detachProcessors();
+            processors.insert(processors.end(), added_processors.begin(), added_processors.end());
+        }
     }
 
     *pipeline = QueryPipelineBuilder::unitePipelines(std::move(pipelines), new_max_threads, &processors);
