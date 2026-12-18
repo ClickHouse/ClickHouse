@@ -9,6 +9,8 @@
 namespace DB
 {
 
+class IRowInputFormat;
+
 using SimpleTransformPtr = std::shared_ptr<ISimpleTransform>;
 
 bool isMemoryAllocationError(const Exception & e);
@@ -69,6 +71,8 @@ private:
     const CancelCallback is_cancelled;
 
     InputFormatPtr format;
+    /// Set if `format` can append rows directly into `result_columns` (see `IRowInputFormat::readInto`).
+    IRowInputFormat * row_input_format = nullptr;
     SimpleTransformPtr adding_defaults_transform;
     std::optional<InputPort> port;
 
