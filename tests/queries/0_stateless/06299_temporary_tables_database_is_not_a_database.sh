@@ -57,6 +57,9 @@ other "SELECT count() FROM system.constraints WHERE name = 'x_is_positive'"
 ${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}" --data-binary "SELECT * FROM \`${internal_table}\`" | grep -c -F '_temporary_and_external_tables'
 ${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}" --data-binary "SELECT * FROM \`${internal_table%?}z\`" | grep -c -F "${internal_table}"
 
+echo "A table function that takes a UUID does not find the temporary table of another session"
+other "SELECT count() FROM mergeTreeAnalyzeIndexesUUID('${uuid}', k = 1)"
+
 echo "The owner works with its temporary tables"
 owner "SELECT name, database FROM system.tables WHERE is_temporary ORDER BY name"
 owner "SELECT table, database FROM system.constraints WHERE name = 'x_is_positive'"

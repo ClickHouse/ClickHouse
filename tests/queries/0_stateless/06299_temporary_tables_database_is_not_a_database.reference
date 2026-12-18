@@ -19,6 +19,8 @@ mutations	0
 0
 0
 0
+A table function that takes a UUID does not find the temporary table of another session
+UNKNOWN_TABLE
 The owner works with its temporary tables
 tmp_memory	
 tmp_merge_tree	

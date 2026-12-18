@@ -774,7 +774,11 @@ void DatabaseWithOwnTablesBase::attachTableUnlocked(const String & table_name, c
     if (table_id.hasUUID())
     {
         chassert(database_name == DatabaseCatalog::TEMPORARY_DATABASE || getUUID() != UUIDHelpers::Nil);
-        DatabaseCatalog::instance().addUUIDMapping(table_id.uuid, shared_from_this(), table);
+        /// A temporary table is not published in the map of UUIDs of the catalog: its UUID is only reserved there,
+        /// by `TemporaryTableHolder`. So nothing finds a temporary table by a UUID alone, and its session
+        /// finds it through the holder, see `DatabaseCatalog::getTableImpl`.
+        if (database_name != DatabaseCatalog::TEMPORARY_DATABASE)
+            DatabaseCatalog::instance().addUUIDMapping(table_id.uuid, shared_from_this(), table);
     }
 
     if (!tables.emplace(table_name, table).second)

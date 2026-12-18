@@ -46,7 +46,7 @@ class FutureSetFromSubquery;
 using FutureSetFromSubqueryPtr = std::shared_ptr<FutureSetFromSubquery>;
 
 /// Creates temporary table in `_temporary_and_external_tables` with randomly generated unique StorageID.
-/// Such table can be accessed from everywhere by its ID.
+/// Such table is found by its ID only from the contexts that have this holder (see `DatabaseCatalog::getTableImpl`).
 /// Removes the table from database on destruction.
 /// TemporaryTableHolder object can be attached to a query or session Context, so table will be accessible through the context.
 struct TemporaryTableHolder : boost::noncopyable, WithContext
@@ -263,6 +263,8 @@ public:
 
     static String getPathForUUID(const UUID & uuid);
 
+    /// It does not find a temporary table: the temporary tables are not in the map of UUIDs,
+    /// because a UUID can come from a query. `getTable` finds a temporary table for its owner.
     DatabaseAndTable tryGetByUUID(const UUID & uuid) const;
 
     String getPathForDroppedMetadata(const StorageID & table_id) const;
