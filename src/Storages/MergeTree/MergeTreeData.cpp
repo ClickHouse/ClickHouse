@@ -16121,6 +16121,12 @@ MergeTreeData::CurrentlyMovingPartsTaggerPtr MergeTreeData::selectPartsForMove()
             *reason = "part is already moving.";
             return false;
         }
+        /// The commit stamps the part that the transaction holds: a copy that replaced it before would stay unstamped
+        if (!part->version->getInfo().isCreated())
+        {
+            *reason = "part is created by a transaction that has not committed yet.";
+            return false;
+        }
 
         return true;
     };
@@ -16151,6 +16157,11 @@ MergeTreeData::CurrentlyMovingPartsTaggerPtr MergeTreeData::checkPartsForMove(co
         if (currently_moving_parts.contains(part) || partIsAssignedToBackgroundOperation(part))
             throw Exception(ErrorCodes::PART_IS_TEMPORARILY_LOCKED,
                             "Cannot move part '{}' because it's participating in background process", part->name);
+
+        if (!part->version->getInfo().isCreated())
+            throw Exception(ErrorCodes::SERIALIZATION_ERROR,
+                            "Cannot move part '{}' whose creation_tid {} has not committed yet",
+                            part->name, part->version->getInfo().creation_tid);
 
         parts_to_move.emplace_back(part, std::move(reservation));
     }
