@@ -277,6 +277,35 @@ def test_attach_detached_remote_database():
     node.query("DROP DATABASE remote_source_database", **ALICE)
 
 
+def test_alter_remote_database_settings():
+    # `MODIFY SETTING` can change the remote source of a database, e.g. the credentials of a `DataLakeCatalog`.
+    # A `Glue` catalog does not connect on `CREATE DATABASE`; the restriction is checked before the engine applies the settings.
+    glue_settings = {
+        "allow_experimental_database_glue_catalog": 1,
+        "allow_database_glue_catalog": 1,
+    }
+    node.query(
+        "CREATE DATABASE remote_source_catalog ENGINE = DataLakeCatalog('http://localhost:1/')"
+        " SETTINGS catalog_type = 'glue', region = 'us-east-1',"
+        " aws_access_key_id = 'key', aws_secret_access_key = 'secret'",
+        settings=glue_settings,
+        **ALICE,
+    )
+    alter = "ALTER DATABASE remote_source_catalog MODIFY SETTING region = 'us-east-2'"
+
+    node.query("CREATE USER nobody IDENTIFIED WITH no_password", **DEFAULT)
+    try:
+        error = node.query_and_get_error(alter, **ALICE)
+        assert "ACCESS_DENIED" in error
+        assert USERS_WITHOUT_PASSWORD in error
+    finally:
+        node.query("DROP USER nobody", **DEFAULT)
+
+    # Without the restriction, the engine itself decides: `Glue` does not support `MODIFY SETTING`.
+    assert "ACCESS_DENIED" not in node.query_and_get_error(alter, **ALICE)
+    node.query("DROP DATABASE remote_source_catalog", **ALICE)
+
+
 def test_attach_detached_table_with_remote_disk():
     # A short `ATTACH TABLE` builds the disk of the stored definition, which is checked like the engine.
     # The stored definition is edited to define a remote disk: it is refused before the disk is built.
