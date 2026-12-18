@@ -1,4 +1,6 @@
 #include <Processors/QueryPlan/ArrayJoinStep.h>
+#include <Formats/FormatSettings.h>
+#include <Interpreters/SetSerialization.h>
 #include <DataTypes/DataTypeArray.h>
 #include <Functions/IFunctionAdaptors.h>
 #include <Functions/array/emptyArrayToSingle.h>
@@ -11,7 +13,9 @@
 #include <Interpreters/ArrayJoinAction.h>
 #include <Interpreters/ExpressionActions.h>
 #include <IO/Operators.h>
+#include <IO/ReadHelpers.h>
 #include <Common/JSONBuilder.h>
+#include <Common/VectorWithMemoryTracking.h>
 namespace DB
 {
 
@@ -92,7 +96,7 @@ bool ArrayJoinStep::canRemoveUnusedColumns() const
     });
 }
 
-IQueryPlanStep::UnneededInputPositions ArrayJoinStep::getUnneededColumns(const std::vector<size_t> & unneeded_output_positions) const
+IQueryPlanStep::UnneededInputPositions ArrayJoinStep::getUnneededColumns(const VectorWithMemoryTracking<size_t> & unneeded_output_positions) const
 {
     auto unneeded = unneeded_output_positions;
     for (const auto & name : getReadColumns())
@@ -101,7 +105,7 @@ IQueryPlanStep::UnneededInputPositions ArrayJoinStep::getUnneededColumns(const s
 }
 
 IQueryPlanStep::RemoveUnusedColumnsResult
-ArrayJoinStep::removeUnusedColumns(const std::vector<size_t> & /*unneeded_output_positions*/, const std::vector<PrunedInput> & inputs)
+ArrayJoinStep::removeUnusedColumns(const VectorWithMemoryTracking<size_t> & /*unneeded_output_positions*/, const VectorWithMemoryTracking<PrunedInput> & inputs)
 {
     const auto & pruned = inputs.at(0);
 
@@ -199,9 +203,9 @@ void ArrayJoinStep::serializeSettings(QueryPlanSerializationSettings & settings,
 
 void ArrayJoinStep::serialize(Serialization & ctx) const
 {
-    /// The filter is only ever serialized locally (e.g. calculateHashTableCacheKeys); fusion bails for
-    /// distributed, serialized and plan-based parallel replicas plans, so an older worker or replica never
-    /// receives it and no version bump is needed
+    /// The filter is serialized locally (e.g. calculateHashTableCacheKeys) and in plan fragments of plan-based
+    /// parallel replicas, which go only to replicas that support `DBMS_QUERY_PLAN_SERIALIZATION_VERSION`
+    /// (see `RemoteQueryExecutor`), which can read it. Fusion bails for distributed and serialized plans, so an older worker never receives it
     const bool serialize_filter = element_filter.has_value();
 
     UInt8 flags = 0;
@@ -239,10 +243,13 @@ void ArrayJoinStep::serialize(Serialization & ctx) const
     if (serialize_filter)
     {
         if (ctx.for_cache_key)
-            writeIntBinary(element_filter->getOutputIdentity(element_filter_column_name, ctx.input_header), ctx.out);
+            writeIntBinary(
+                element_filter->getOutputIdentity(
+                    element_filter_column_name, ctx.input_header, ctx.registry.for_autopr_plan_matching, ctx.registry.folded_constants),
+                ctx.out);
         else
             writeStringBinary(element_filter_column_name, ctx.out);
-        element_filter->serialize(ctx.out, ctx.registry, ctx.input_header);
+        element_filter->serialize(ctx.out, ctx.actions_dag_version, ctx.registry, ctx.input_header);
     }
 }
 
@@ -283,7 +290,7 @@ QueryPlanStepPtr ArrayJoinStep::deserialize(Deserialization & ctx)
     {
         String filter_column_name;
         readStringBinary(filter_column_name, ctx.in);
-        ActionsDAG filter_dag = ActionsDAG::deserialize(ctx.in, ctx.registry, ctx.context, ctx.max_type_complexity);
+        ActionsDAG filter_dag = ActionsDAG::deserialize(ctx.in, ctx.actions_dag_version, ctx.registry, ctx.context, ctx.max_type_complexity);
         step->setElementFilter(std::move(filter_dag), std::move(filter_column_name), remove_element_filter_column);
     }
 

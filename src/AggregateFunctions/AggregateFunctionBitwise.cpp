@@ -14,6 +14,7 @@
 #include <Common/assert_cast.h>
 #include <Common/TargetSpecific.h>
 #include <base/extended_types.h>
+#include <base/sanitizer_defs.h>
 
 #include <AggregateFunctions/IAggregateFunction.h>
 
@@ -113,7 +114,7 @@ struct AggregateFunctionGroupBitXorData
 
 /// Counts bitwise operation on numbers.
 template <typename T, typename Data>
-class AggregateFunctionBitwise final : public IAggregateFunctionDataHelper<Data, AggregateFunctionBitwise<T, Data>>
+class AggregateFunctionBitwise final : public IAggregateFunctionDataHelperWithLookupTable8<Data, AggregateFunctionBitwise<T, Data>>
 {
 private:
     MULTITARGET_FUNCTION_X86_V4(
@@ -145,7 +146,7 @@ private:
     MULTITARGET_FUNCTION_X86_V4(
     MULTITARGET_FUNCTION_HEADER(
     template <bool add_if_zero>
-    static void NO_INLINE
+    static void NO_INLINE NO_SANITIZE_UNSIGNED_OVERFLOW
     ), addManyConditionalImpl, MULTITARGET_FUNCTION_BODY((Data & data, const T * __restrict ptr, const UInt8 * __restrict condition_map, size_t row_begin, size_t row_end) /// NOLINT
     {
         /// The flag is applied as an arithmetic all-ones/all-zeros mask: unlike a branch or a
@@ -189,17 +190,17 @@ private:
 
 public:
     explicit AggregateFunctionBitwise(const DataTypePtr & type)
-        : IAggregateFunctionDataHelper<Data, AggregateFunctionBitwise<T, Data>>({type}, {}, createResultType())
+        : IAggregateFunctionDataHelperWithLookupTable8<Data, AggregateFunctionBitwise<T, Data>>({type}, {}, createResultType())
     {}
 
-    String getName() const override { return Data::name(); }
+    [[nodiscard]] String getName() const override { return Data::name(); }
 
     static DataTypePtr createResultType()
     {
-        return std::make_shared<DataTypeNumber<T>>();
+        return make_intrusive<DataTypeNumber<T>>();
     }
 
-    bool allocatesMemoryInArena() const override { return false; }
+    [[nodiscard]] bool allocatesMemoryInArena() const override { return false; }
 
     void add(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena *) const override
     {
@@ -276,7 +277,7 @@ public:
 
 #if USE_EMBEDDED_COMPILER
 
-    bool isCompilable() const override
+    [[nodiscard]] bool isCompilable() const override
     {
         auto return_type = this->getResultType();
         return canBeNativeType(*return_type);
@@ -400,7 +401,7 @@ SELECT groupBitOr(num) FROM t;
     FunctionDocumentation::Category category_or = FunctionDocumentation::Category::AggregateFunction;
     FunctionDocumentation documentation_or = {description_or, syntax_or, arguments_or, parameters_or, returned_value_or, examples_or, introduced_in_or, category_or};
 
-    factory.registerFunction("groupBitOr", {createAggregateFunctionBitwise<AggregateFunctionGroupBitOrData>, documentation_or});
+    factory.registerFunction("groupBitOr", {createAggregateFunctionBitwise<AggregateFunctionGroupBitOrData>, documentation_or, {.variant_arguments_conversion = VariantArgumentsConversion::All, .ignores_identical_values = true}});
 
     FunctionDocumentation::Description description = R"(
 Applies bitwise AND for series of numbers.
@@ -438,7 +439,7 @@ SELECT groupBitAnd(num) FROM t;
     FunctionDocumentation::Category category = FunctionDocumentation::Category::AggregateFunction;
     FunctionDocumentation documentation = {description, syntax, arguments, parameters, returned_value, examples, introduced_in, category};
 
-    factory.registerFunction("groupBitAnd", {createAggregateFunctionBitwise<AggregateFunctionGroupBitAndData>, documentation});
+    factory.registerFunction("groupBitAnd", {createAggregateFunctionBitwise<AggregateFunctionGroupBitAndData>, documentation, {.variant_arguments_conversion = VariantArgumentsConversion::All, .ignores_identical_values = true}});
 
     FunctionDocumentation::Description description_xor = R"(
 Applies bitwise XOR for series of numbers.
@@ -476,7 +477,7 @@ SELECT groupBitXor(num) FROM t;
     FunctionDocumentation::Category category_xor = FunctionDocumentation::Category::AggregateFunction;
     FunctionDocumentation documentation_xor = {description_xor, syntax_xor, arguments_xor, parameters_xor, returned_value_xor, examples_xor, introduced_in_xor, category_xor};
 
-    factory.registerFunction("groupBitXor", {createAggregateFunctionBitwise<AggregateFunctionGroupBitXorData>, documentation_xor});
+    factory.registerFunction("groupBitXor", {createAggregateFunctionBitwise<AggregateFunctionGroupBitXorData>, documentation_xor, {.variant_arguments_conversion = VariantArgumentsConversion::All}});
 
     /// Aliases for compatibility with MySQL.
     factory.registerAlias("BIT_OR", "groupBitOr", AggregateFunctionFactory::Case::Insensitive);

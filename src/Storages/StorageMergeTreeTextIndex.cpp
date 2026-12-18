@@ -7,6 +7,7 @@
 #include <Columns/ColumnsNumber.h>
 #include <Columns/ColumnConst.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
+#include <Common/iota.h>
 #include <Compression/CompressedReadBufferFromFile.h>
 #include <Core/Range.h>
 #include <DataTypes/DataTypeArray.h>
@@ -14,6 +15,7 @@
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>
+#include <IO/ReadBufferFromMemory.h>
 #include <Interpreters/ClientInfo.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ExpressionActions.h>
@@ -32,7 +34,6 @@
 #include <Access/Common/AccessFlags.h>
 #include <Storages/getEffectiveRowPolicyFilter.h>
 
-#include <numeric>
 
 namespace DB
 {
@@ -46,7 +47,7 @@ namespace ErrorCodes
 }
 
 /// Reads the posting lists of the tokens of a part a dictionary block at a time, segment by segment of each posting list,
-/// with the positions of the token in the rows if they are requested.
+/// with the weights and the positions of the token in the rows if they are requested.
 struct SimplePostingsCursor
 {
     /// Reads the posting lists of a part from its files. `positions_buf_` is null if the positions are not read.
@@ -54,11 +55,13 @@ struct SimplePostingsCursor
         PostingsSerialization postings_serialization_,
         std::unique_ptr<ReadBufferFromFileBase> postings_buf_,
         std::unique_ptr<ReadBufferFromFileBase> positions_buf_,
-        size_t positions_file_size_)
+        size_t positions_file_size_,
+        bool read_weights_)
         : postings_serialization(std::move(postings_serialization_))
         , postings_buf(std::move(postings_buf_))
         , positions_buf(std::move(positions_buf_))
         , positions_file_size(positions_file_size_)
+        , read_weights(read_weights_)
     {
     }
 
@@ -72,7 +75,8 @@ struct SimplePostingsCursor
         segment_rank = 0;
     }
 
-    /// Reads the next segment of a posting list of the block into `row_ids`, and into `positions` if they are read.
+    /// Reads the next segment of a posting list of the block into `row_ids`, and into `weights`
+    /// and `positions` if they are read.
     /// Returns false if all posting lists of the block are read.
     bool readNextSegment()
     {
@@ -101,6 +105,7 @@ struct SimplePostingsCursor
 
     /// Data of the last read segment of a posting list.
     PaddedPODArray<UInt32> row_ids;
+    PaddedPODArray<UInt32> weights;
     PaddedPODArray<UInt32> position_offsets;
     PaddedPODArray<UInt32> positions;
 
@@ -109,17 +114,27 @@ private:
     void readSegment(const TokenPostingsInfo & token_info)
     {
         row_ids.clear();
+        weights.clear();
         position_offsets.clear();
         positions.clear();
 
         if (token_info.header & PostingsSerialization::Flags::EmbeddedPostings)
         {
             row_ids.insert(token_info.embedded_postings.begin(), token_info.embedded_postings.end());
+
+            if (read_weights)
+            {
+                /// Embedded postings without stored weights imply `weight == 1` for every row.
+                if (token_info.embedded_weights.empty())
+                    weights.resize_fill(row_ids.size(), 1u);
+                else
+                    weights.insert(token_info.embedded_weights.begin(), token_info.embedded_weights.end());
+            }
         }
         else
         {
             postings_buf->seek(static_cast<off_t>(token_info.offsets[segment_index]), SEEK_SET);
-            postings_serialization.deserializeToArray(*postings_buf, token_info, segment_index, row_ids);
+            postings_serialization.deserializeToArray(*postings_buf, token_info, segment_index, row_ids, read_weights ? &weights : nullptr);
         }
 
         if (positions_buf)
@@ -133,13 +148,26 @@ private:
     /// delimited by the end offsets in `position_offsets`.
     void readPositions(const TokenPostingsInfo & token_info, size_t first_rank, size_t num_ranks)
     {
-        static constexpr size_t block_docs = TextIndexBlockedPositionsCodec::BLOCK_DOCS;
+        static constexpr size_t block_size = TextIndexBlockedPositionsCodec::BLOCK_SIZE;
+
+        const bool embedded = token_info.header & PostingsSerialization::Flags::EmbeddedPositions;
+        std::optional<ReadBufferFromMemory> embedded_in;
+        if (embedded)
+            embedded_in.emplace(token_info.embedded_positions.data(), token_info.position_bytes);
+        SeekableReadBuffer & in = embedded ? static_cast<SeekableReadBuffer &>(*embedded_in) : *positions_buf;
 
         if (first_rank == 0)
         {
-            validateTokenPositions(token_info, positions_file_size);
-            positions_buf->seek(static_cast<off_t>(token_info.position_offset), SEEK_SET);
-            positions_directory = TextIndexBlockedPositionsCodec::readDirectory(*positions_buf, token_info.position_offset, token_info.cardinality, token_info.position_bytes);
+            if (embedded)
+            {
+                positions_directory = TextIndexBlockedPositionsCodec::readDirectory(in, 0, token_info.cardinality, token_info.position_bytes);
+            }
+            else
+            {
+                validateTokenPositions(token_info, positions_file_size);
+                in.seek(static_cast<off_t>(token_info.position_offset), SEEK_SET);
+                positions_directory = TextIndexBlockedPositionsCodec::readDirectory(in, token_info.position_offset, token_info.cardinality, token_info.position_bytes);
+            }
         }
 
         const size_t end_rank = first_rank + num_ranks;
@@ -151,14 +179,14 @@ private:
 
         for (size_t rank = first_rank; rank < end_rank;)
         {
-            const size_t block_idx = rank / block_docs;
-            const size_t block_end = std::min(end_rank, (block_idx + 1) * block_docs);
+            const size_t block_idx = rank / block_size;
+            const size_t block_end = std::min(end_rank, (block_idx + 1) * block_size);
 
             block_local_ranks.resize(block_end - rank);
-            std::iota(block_local_ranks.begin(), block_local_ranks.end(), static_cast<UInt32>(rank % block_docs));
+            iota(block_local_ranks.data(), block_local_ranks.size(), static_cast<UInt32>(rank % block_size));
 
-            positions_buf->seek(static_cast<off_t>(positions_directory.block_offsets[block_idx]), SEEK_SET);
-            TextIndexBlockedPositionsCodec::decodeBlock(*positions_buf, positions_directory, block_idx, block_local_ranks, position_offsets, positions, positions_scratch);
+            in.seek(static_cast<off_t>(positions_directory.block_offsets[block_idx]), SEEK_SET);
+            TextIndexBlockedPositionsCodec::decodeBlock(in, positions_directory, block_idx, block_local_ranks, position_offsets, positions, positions_scratch);
             rank = block_end;
         }
     }
@@ -168,6 +196,7 @@ private:
     std::unique_ptr<ReadBufferFromFileBase> postings_buf;
     std::unique_ptr<ReadBufferFromFileBase> positions_buf;
     size_t positions_file_size = 0;
+    bool read_weights = false;
 
     /// The next segment of the posting list of the current token, and the rank of its first posting in the list.
     size_t segment_index = 0;
@@ -212,10 +241,13 @@ public:
         if (header->has("row_id"))
             row_id_pos = header->getPositionByName("row_id");
 
+        if (header->has("weight"))
+            weight_pos = header->getPositionByName("weight");
+
         if (header->has("positions"))
             positions_pos = header->getPositionByName("positions");
 
-        read_postings = row_id_pos || positions_pos;
+        read_postings = row_id_pos || weight_pos || positions_pos;
     }
 
     String getName() const override { return "MergeTreeTextIndex"; }
@@ -287,6 +319,11 @@ private:
                     auto & row_id_data = assert_cast<ColumnUInt32 &>(*result_columns[pos]).getData();
                     row_id_data.insert(row_ids.begin(), row_ids.end());
                 }
+                else if (pos == weight_pos)
+                {
+                    auto & weight_data = assert_cast<ColumnUInt32 &>(*result_columns[pos]).getData();
+                    weight_data.insert(postings_cursor->weights.begin(), postings_cursor->weights.end());
+                }
                 else if (pos == positions_pos)
                 {
                     auto & array_column = assert_cast<ColumnArray &>(*result_columns[pos]);
@@ -327,7 +364,7 @@ private:
             const auto & col_with_type = header->getByPosition(pos);
             const auto & column_name = col_with_type.name;
 
-            if (pos == row_id_pos || pos == positions_pos || pos == token_key_pos || pos == token_value_pos)
+            if (pos == row_id_pos || pos == weight_pos || pos == positions_pos || pos == token_key_pos || pos == token_value_pos)
             {
                 /// These columns are filled separately.
                 continue;
@@ -468,6 +505,14 @@ private:
     /// whose index must store the data of the requested columns.
     void initPostingsCursor(const IMergeTreeDataPart & part)
     {
+        if (weight_pos && index_header.scoring == TextIndexScoringKind::None)
+        {
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "Cannot read the weights: the text index '{}' in part '{}' was written without scoring data. "
+                "Run `ALTER TABLE ... MATERIALIZE INDEX {}` to rebuild it",
+                index_name, part.name, index_name);
+        }
+
         if (positions_pos && !index_header.has_positions)
         {
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
@@ -490,8 +535,8 @@ private:
                 throw Exception(ErrorCodes::FILE_DOESNT_EXIST, "Text index '{}' in part '{}' has no file with positions", index_name, part.name);
         }
 
-        PostingsSerialization postings_serialization(PostingListCodecFactory::createPostingListCodec(index_header.codec_type), index_header.version);
-        postings_cursor.emplace(std::move(postings_serialization), std::move(postings_buf), std::move(positions_buf), positions_file_size);
+        PostingsSerialization postings_serialization(PostingListCodecFactory::createPostingListCodec(index_header.codec_type), index_header.version, index_header.scoring);
+        postings_cursor.emplace(std::move(postings_serialization), std::move(postings_buf), std::move(positions_buf), positions_file_size, weight_pos.has_value());
     }
 
     /// Loads the header of the index in `part` if it is needed, and finds the dictionary blocks matching the token condition.
@@ -561,7 +606,7 @@ private:
     void computeMatchingBlocks()
     {
         size_t num_blocks = index_header.sparse_index.size();
-        auto string_type = std::make_shared<DataTypeString>();
+        auto string_type = make_intrusive<DataTypeString>();
         DataTypes key_types = {string_type};
 
         /// FieldRef can reference a column cell by pointer, avoiding string copies.
@@ -597,6 +642,7 @@ private:
 
     /// Positions of the columns of the posting lists in the header, if requested.
     std::optional<size_t> row_id_pos;
+    std::optional<size_t> weight_pos;
     std::optional<size_t> positions_pos;
     bool read_postings = false;
 
@@ -616,7 +662,7 @@ private:
 class ReadFromMergeTreeTextIndex : public SourceStepWithFilter
 {
 public:
-    std::string getName() const override { return "ReadFromMergeTreeTextIndex"; }
+    [[nodiscard]] std::string getName() const override { return "ReadFromMergeTreeTextIndex"; }
     void initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &) override;
 
     ReadFromMergeTreeTextIndex(
@@ -658,7 +704,7 @@ void ReadFromMergeTreeTextIndex::applyFilters(ActionDAGNodes added_filter_nodes)
     {
         Block block_to_filter
         {
-            { {}, std::make_shared<DataTypeString>(), StorageMergeTreeTextIndex::part_name_column.name },
+            { {}, make_intrusive<DataTypeString>(), StorageMergeTreeTextIndex::part_name_column.name },
         };
 
         auto dag = VirtualColumnUtils::splitFilterDagForAllowedInputs(filter_actions_dag->getOutputs().at(0), &block_to_filter, context);
@@ -669,7 +715,7 @@ void ReadFromMergeTreeTextIndex::applyFilters(ActionDAGNodes added_filter_nodes)
         /// whose token range does not match the filter.
         ActionsDAGWithInversionPushDown inverted_dag(filter_actions_dag->getOutputs().at(0), context, /* boolean_context */ true);
 
-        auto token_column = ColumnWithTypeAndName(std::make_shared<DataTypeString>(), "token");
+        auto token_column = ColumnWithTypeAndName(make_intrusive<DataTypeString>(), "token");
         auto key_expr = std::make_shared<ExpressionActions>(ActionsDAG({token_column}));
         auto key_condition = std::make_shared<KeyCondition>(inverted_dag, context, Names{"token"}, key_expr);
 
@@ -719,15 +765,17 @@ void ReadFromMergeTreeTextIndex::initializePipeline(QueryPipelineBuilder & pipel
     pipeline.init(std::move(pipe));
 }
 
-const ColumnWithTypeAndName StorageMergeTreeTextIndex::part_name_column{std::make_shared<DataTypeString>(), "part_name"};
+const ColumnWithTypeAndName StorageMergeTreeTextIndex::part_name_column{make_intrusive<DataTypeString>(), "part_name"};
 
 StorageMergeTreeTextIndex::StorageMergeTreeTextIndex(
     const StorageID & table_id_,
     const StoragePtr & source_table_,
+    StorageMetadataPtr source_metadata_,
     MergeTreeIndexPtr text_index_,
     const ColumnsDescription & columns)
     : StorageWithCommonVirtualColumns(table_id_)
     , source_table(source_table_)
+    , source_metadata(std::move(source_metadata_))
     , text_index(std::move(text_index_))
 {
     if (!castStorage<MergeTreeData>(source_table, DeferredTable::Load))
@@ -742,24 +790,32 @@ StorageMergeTreeTextIndex::StorageMergeTreeTextIndex(
 VirtualColumnsDescription StorageMergeTreeTextIndex::createVirtuals(const MergeTreeIndexText & text_index)
 {
     VirtualColumnsDescription desc;
-    desc.addEphemeral("_table", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
-    desc.addEphemeral("_database", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_table", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_database", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
 
     desc.addEphemeral("row_id",
-        std::make_shared<DataTypeUInt32>(),
+        make_intrusive<DataTypeUInt32>(),
         "Number of the row in the data part from the posting list of the token", VirtualsMaterializationPlace::Reader);
+
+    if (text_index.params.hasScoring())
+    {
+        desc.addEphemeral("weight",
+            make_intrusive<DataTypeUInt32>(),
+            "Weight of the token in the row: the number of occurrences of the token in the row for BM25 scoring", VirtualsMaterializationPlace::Reader);
+    }
 
     if (text_index.params.enable_positions)
     {
         desc.addEphemeral("positions",
-            std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt32>()),
+            make_intrusive<DataTypeArray>(make_intrusive<DataTypeUInt32>()),
             "Positions of the token in the row", VirtualsMaterializationPlace::Reader);
     }
 
     return desc;
 }
 
-void StorageMergeTreeTextIndex::checkAccess(const ContextPtr & context, const IStorage & source_table, const IMergeTreeIndex & index)
+void StorageMergeTreeTextIndex::checkAccess(
+    const ContextPtr & context, const IStorage & source_table, const StorageInMemoryMetadata & source_metadata, const IMergeTreeIndex & index)
 {
     const auto source_storage_id = source_table.getStorageID();
     /// The checks below are for the user who runs the query, so a shard of a distributed query may run it only as the
@@ -774,7 +830,13 @@ void StorageMergeTreeTextIndex::checkAccess(const ContextPtr & context, const IS
             "distributed query can execute it only as the initiating user: through a cluster with an interserver secret, "
             "or through `remote` with the credentials of that user");
 
-    context->checkAccess(AccessType::SELECT, source_storage_id, index.getColumnsRequiredForIndexCalc());
+    /// Column-level grants are tracked against top-level storage columns only, so map any subcolumns
+    /// required for the index (e.g. `json.a.b`) to their parent storage column (e.g. `json`). Resolve them against the
+    /// metadata the index was built from, not the current one, which a concurrent `ALTER` may have changed since.
+    context->checkAccess(
+        AccessType::SELECT,
+        source_storage_id,
+        source_metadata.getColumns().getColumnNamesForSelectAccessCheck(index.getColumnsRequiredForIndexCalc(), context, source_storage_id));
 
     /// The index is built over all rows of a part, so it contains tokens of the rows a row policy hides,
     /// regardless of which columns the policy filters on. The policy cannot be applied to the dictionary.
@@ -782,6 +844,14 @@ void StorageMergeTreeTextIndex::checkAccess(const ContextPtr & context, const IS
         throw Exception(ErrorCodes::ACCESS_DENIED,
             "Cannot read from `mergeTreeTextIndex` because a row policy is applied on table {}. "
             "The text index covers all rows of the table, so reading its tokens would violate the row policy",
+            source_storage_id.getNameForLogs());
+
+    /// A masking policy rewrites values at read time, so it cannot be applied to the dictionary either.
+    /// NOLINT(storage-cast): the callers resolve the source table to the MergeTree table before calling this.
+    if (dynamic_cast<const MergeTreeData &>(source_table).hasEnabledMaskingPolicies(context))
+        throw Exception(ErrorCodes::ACCESS_DENIED,
+            "Cannot read from `mergeTreeTextIndex` because a masking policy is applied on table {}. "
+            "The text index stores the unmasked values, so reading its tokens would bypass the masking policy",
             source_storage_id.getNameForLogs());
 }
 
@@ -795,7 +865,7 @@ void StorageMergeTreeTextIndex::readImpl(
     size_t max_block_size,
     size_t num_streams)
 {
-    checkAccess(context, *source_table, *text_index);
+    checkAccess(context, *source_table, *source_metadata, *text_index);
 
     auto sample_block = std::make_shared<const Block>(storage_snapshot->getSampleBlockForColumns(column_names));
     auto this_ptr = std::static_pointer_cast<StorageMergeTreeTextIndex>(shared_from_this());

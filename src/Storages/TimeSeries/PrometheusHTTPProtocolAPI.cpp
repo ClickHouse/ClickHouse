@@ -10,6 +10,7 @@
 #include <Core/Field.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/WriteHelpers.h>
+#include <Server/PrometheusMetricsWriter.h>
 #include <Storages/StoragePrometheusQuery.h>
 #include <Storages/StorageTimeSeries.h>
 #include <Storages/StorageTimeSeriesSelector.h>
@@ -28,8 +29,10 @@
 #include <Storages/TimeSeries/PrometheusQueryToSQL/SelectQueryBuilder.h>
 #include <Storages/TimeSeries/TimeSeriesColumnNames.h>
 #include <Storages/TimeSeries/TimeSeriesSettings.h>
+#include <Storages/TimeSeries/TimeSeriesTagNames.h>
 #include <Storages/TimeSeries/checkTimeSeriesVersion.h>
 #include <Storages/TimeSeries/getPromQLResultTimestampType.h>
+#include <Storages/TimeSeries/makeASTSelectLatestSamples.h>
 #include <Storages/TimeSeries/splitTimeSeriesType.h>
 #include <Interpreters/executeQuery.h>
 #include <Interpreters/Context.h>
@@ -43,6 +46,7 @@
 #include <DataTypes/DataTypeDateTime64.h>
 #include <Core/Types.h>
 #include <Columns/ColumnArray.h>
+#include <Columns/ColumnMap.h>
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnString.h>
 
@@ -497,7 +501,7 @@ void PrometheusHTTPProtocolAPI::writeQueryResponseRangeVectorBlock(WriteBuffer &
         // Extract time series data
         writeString(R"("values":[)", response);
 
-        size_t start = (i == 0) ? 0 : offsets[i-1];
+        size_t start = (i == 0) ? 0 : offsets[static_cast<ssize_t>(i) - 1];
         size_t end = offsets[i];
 
         for (size_t j = start; j < end; ++j)
@@ -613,6 +617,8 @@ void PrometheusHTTPProtocolAPI::getSeries(
     LOG_TRACE(log, "SQL query to execute:\n{}", sql_query->formatForLogging());
 
     auto query_context = Context::createCopy(getContext());
+    /// The generated query names resolved tables: they are read as written.
+    query_context->setAllowCompoundTableIdentifierQualification(false);
     StorageTimeSeriesSelector::applySettingsForSelectIDsQuery(*query_context);
     auto [ast, io] = executeQuery(sql_query->formatWithSecretsOneLine(), query_context, serverGeneratedQueryFlags(), QueryProcessingStage::Complete);
 
@@ -794,7 +800,7 @@ void PrometheusHTTPProtocolAPI::getMetadata(
                 writeJSONString(metric_family_column.getDataAt(i), response, format_settings);
                 writeString(":[", response);
 
-                size_t start = (i == 0) ? 0 : offsets[i - 1];
+                size_t start = (i == 0) ? 0 : offsets[static_cast<ssize_t>(i) - 1];
                 size_t end = offsets[i];
 
                 for (size_t j = start; j < end; ++j)
@@ -848,18 +854,15 @@ void PrometheusHTTPProtocolAPI::getLabels(
     UInt64 limit,
     QueryFinishCallback query_finish_callback)
 {
-    /// SELECT arraySort(groupUniqArrayArray(tupleElement(timeSeriesIdToTags(series_id), 1))) AS labels FROM (<series_ids_query>)
+    /// SELECT arraySort(groupUniqArrayArray(mapKeys(timeSeriesIdToTags(series_id)))) AS labels FROM (<series_ids_query>)
     /// timeSeriesIdToTags returns the tags registered by the inner query (including `__name__`), so the label names
-    /// are the first elements of the returned pairs; groupUniqArrayArray dedups them across all the matched series,
+    /// are the keys of the returned map; groupUniqArrayArray dedups them across all the matched series,
     /// and arraySort returns them in sorted order like Prometheus does.
     auto labels_expression = makeASTFunction(
         "arraySort",
         makeASTFunction(
             "groupUniqArrayArray",
-            makeASTFunction(
-                "tupleElement",
-                makeASTFunction("timeSeriesIdToTags", make_intrusive<ASTIdentifier>("series_id")),
-                make_intrusive<ASTLiteral>(1u))));
+            makeASTFunction("mapKeys", makeASTFunction("timeSeriesIdToTags", make_intrusive<ASTIdentifier>("series_id")))));
 
     getLabelsOrLabelValues(response, std::move(labels_expression), match_params, start_param, end_param, limit, query_finish_callback);
 }
@@ -879,31 +882,23 @@ void PrometheusHTTPProtocolAPI::getLabelValues(
     if (label_name.empty() || !UTF8::isValidUTF8(reinterpret_cast<const UInt8 *>(label_name.data()), label_name.size()))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Invalid label name {}", quoteString(label_name_param));
 
-    /// SELECT arraySort(groupUniqArrayArray(arrayMap(tag -> tag.2, arrayFilter(tag -> tag.1 = <label_name> AND tag.2 != '', timeSeriesIdToTags(series_id))))) AS labels
+    /// SELECT arraySort(groupUniqArrayArray(arrayFilter(value -> value != '', [timeSeriesIdToTags(series_id)[<label_name>]]))) AS labels
     /// FROM (<series_ids_query>)
-    /// timeSeriesIdToTags returns the (name, value) pairs of the tags registered by the inner query (including `__name__`),
-    /// so the values of the requested label are the second elements of the pairs whose first element is the label name.
+    /// timeSeriesIdToTags returns the map of the tags registered by the inner query (including `__name__`),
+    /// so the value of the requested label is the element of this map with the label name as its key.
     /// An empty value means an absent label in Prometheus, so it's never returned.
-    auto tag_element = [](UInt32 index)
-    {
-        return makeASTFunction("tupleElement", make_intrusive<ASTIdentifier>("tag"), make_intrusive<ASTLiteral>(index));
-    };
+    auto label_value = makeASTFunction(
+        "arrayElement",
+        makeASTFunction("timeSeriesIdToTags", make_intrusive<ASTIdentifier>("series_id")),
+        make_intrusive<ASTLiteral>(label_name));
 
-    auto filtered_tags = makeASTFunction(
+    auto non_empty_label_values = makeASTFunction(
         "arrayFilter",
         makeASTLambda(
-            {"tag"},
-            makeASTFunction(
-                "and",
-                makeASTFunction("equals", tag_element(1), make_intrusive<ASTLiteral>(label_name)),
-                makeASTFunction("notEquals", tag_element(2), make_intrusive<ASTLiteral>(String{})))),
-        makeASTFunction("timeSeriesIdToTags", make_intrusive<ASTIdentifier>("series_id")));
+            {"value"}, makeASTFunction("notEquals", make_intrusive<ASTIdentifier>("value"), make_intrusive<ASTLiteral>(String{}))),
+        makeASTFunction("array", std::move(label_value)));
 
-    auto values_expression = makeASTFunction(
-        "arraySort",
-        makeASTFunction(
-            "groupUniqArrayArray",
-            makeASTFunction("arrayMap", makeASTLambda({"tag"}, tag_element(2)), std::move(filtered_tags))));
+    auto values_expression = makeASTFunction("arraySort", makeASTFunction("groupUniqArrayArray", std::move(non_empty_label_values)));
 
     getLabelsOrLabelValues(response, std::move(values_expression), match_params, start_param, end_param, limit, query_finish_callback);
 }
@@ -932,6 +927,8 @@ void PrometheusHTTPProtocolAPI::getLabelsOrLabelValues(
     LOG_TRACE(log, "SQL query to execute:\n{}", sql_query->formatForLogging());
 
     auto query_context = Context::createCopy(getContext());
+    /// The generated query names resolved tables: they are read as written.
+    query_context->setAllowCompoundTableIdentifierQualification(false);
     StorageTimeSeriesSelector::applySettingsForSelectIDsQuery(*query_context);
     auto [ast, io] = executeQuery(sql_query->formatWithSecretsOneLine(), query_context, serverGeneratedQueryFlags(), QueryProcessingStage::Complete);
 
@@ -965,7 +962,7 @@ void PrometheusHTTPProtocolAPI::getLabelsOrLabelValues(
 
             for (size_t i = 0; i < result_block.rows(); ++i)
             {
-                size_t start = (i == 0) ? 0 : offsets[i - 1];
+                size_t start = (i == 0) ? 0 : offsets[static_cast<ssize_t>(i) - 1];
                 for (size_t j = start; j < offsets[i]; ++j)
                 {
                     if (limit && (written == limit))
@@ -1010,18 +1007,115 @@ void PrometheusHTTPProtocolAPI::getLabelsOrLabelValues(
     finishExecutedQuery(io, query_finish_callback);
 }
 
+void PrometheusHTTPProtocolAPI::federate(WriteBuffer & response, const Strings & match_params, QueryFinishCallback query_finish_callback)
+{
+    /// Like Prometheus, no `match[]` selectors means an empty response.
+    if (match_params.empty())
+        return;
+
+    /// Prometheus reads the samples in [now - 5m, now] (its default lookback delta).
+    constexpr UInt32 time_scale = 3;
+    const DateTime64 now{std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count()};
+    const Decimal64 lookback_delta{5 * 60 * 1000};
+
+    /// The newest sample of each series, skipping the series whose newest sample is a stale marker, sorted by metric name.
+    auto sql_query = makeASTSelectLatestSamples(time_series_storage->getStorageID(), match_params, now, lookback_delta, time_scale)
+                         ->formatWithSecretsOneLine();
+
+    LOG_TRACE(log, "SQL query to execute:\n{}", sql_query);
+
+    auto [ast, io] = executeQuery(sql_query, getContext(), serverGeneratedQueryFlags(), QueryProcessingStage::Complete);
+
+    try
+    {
+        PullingAsyncPipelineExecutor executor(io.pipeline);
+        String last_metric_name;
+        Block block;
+        while (executor.pull(block))
+        {
+            if (block.rows() == 0)
+                continue;
+            const auto & tags_column = typeid_cast<const ColumnMap &>(*block.getByName(TimeSeriesColumnNames::Tags).column);
+            const auto & offsets = tags_column.getNestedColumn().getOffsets();
+            const auto & tag_names = tags_column.getNestedData().getColumn(0);
+            const auto & tag_values = tags_column.getNestedData().getColumn(1);
+            const auto & value_column = block.getByName("last_value").column;
+            const auto & timestamp_column = block.getByName("last_timestamp").column;
+
+            for (size_t row = 0; row < block.rows(); ++row)
+            {
+                const size_t start = (row == 0) ? 0 : offsets[row - 1];
+                std::string_view metric_name;
+                for (size_t j = start; j < offsets[row]; ++j)
+                    if (tag_names.getDataAt(j) == TimeSeriesTagNames::MetricName)
+                        metric_name = tag_values.getDataAt(j);
+
+                /// Like Prometheus, skip nameless series and start a metric family for each new name.
+                if (metric_name.empty())
+                    continue;
+                if (metric_name != last_metric_name)
+                {
+                    writeString("# TYPE ", response);
+                    writePrometheusLabelName(metric_name, response);
+                    writeString(" untyped\n", response);
+                    last_metric_name = metric_name;
+                }
+
+                writePrometheusLabelName(metric_name, response);
+                char separator = '{';
+                bool has_instance = false;
+                for (size_t j = start; j < offsets[row]; ++j)
+                {
+                    auto name = tag_names.getDataAt(j);
+                    auto value = tag_values.getDataAt(j);
+                    if (value.empty() || (name == TimeSeriesTagNames::MetricName))
+                        continue;
+                    writeChar(separator, response);
+                    separator = ',';
+                    writePrometheusLabelName(name, response);
+                    writeChar('=', response);
+                    writeChar('"', response);
+                    writePrometheusLabelValue(value, response);
+                    writeChar('"', response);
+                    has_instance |= (name == "instance");
+                }
+
+                /// Prometheus adds an empty `instance` label to each series without one.
+                if (!has_instance)
+                {
+                    writeChar(separator, response);
+                    writeString("instance=\"\"", response);
+                }
+                writeString("} ", response);
+                writeScalar(response, value_column->getFloat64(row));
+                writeChar(' ', response);
+                writeIntText(timestamp_column->getInt(row), response);
+                writeChar('\n', response);
+            }
+        }
+
+        io.pipeline.finalizeWriteInQueryResultCache();
+    }
+    catch (...)
+    {
+        io.onException();
+        throw;
+    }
+
+    /// Release the query slot early, flush the response and record QueryFinish.
+    finishExecutedQuery(io, query_finish_callback);
+}
+
 void PrometheusHTTPProtocolAPI::writeTags(WriteBuffer & response, const Block & result_block, size_t row_index)
 {
-    const auto & tags_column = result_block.getByName(TimeSeriesColumnNames::Tags).column;
-    const auto & array_column = typeid_cast<const ColumnArray &>(*tags_column);
-    const auto & offsets = array_column.getOffsets();
-    const auto & tuple_column = typeid_cast<const ColumnTuple &>(array_column.getData());
-    const auto & key_column = tuple_column.getColumn(0);
-    const auto & value_column = tuple_column.getColumn(1);
+    const auto & tags_column = typeid_cast<const ColumnMap &>(*result_block.getByName(TimeSeriesColumnNames::Tags).column);
+    const auto & offsets = tags_column.getNestedColumn().getOffsets();
+    const auto & key_column = tags_column.getNestedData().getColumn(0);
+    const auto & value_column = tags_column.getNestedData().getColumn(1);
 
     writeString("{", response);
 
-    size_t start = (row_index == 0) ? 0 : offsets[row_index - 1];
+    size_t start = (row_index == 0) ? 0 : offsets[static_cast<ssize_t>(row_index) - 1];
     size_t end = offsets[row_index];
 
     for (size_t j = start; j < end; ++j)
