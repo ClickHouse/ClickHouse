@@ -28,6 +28,13 @@ curl https://clickhouse.com/ | sh
 The binary you just downloaded can run all sorts of ClickHouse tools and utilities. If you want to run ClickHouse as a database server, check out the [Quick Start](/get-started/setup/install).
 </Note>
 
+`clickhouse-local` is also available as `chdb`. The packages and `clickhouse install` create `chdb` next to the `clickhouse` binary. For the downloaded binary, create the link yourself:
+
+```bash
+ln -s clickhouse chdb
+./chdb -q "SELECT 1"
+```
+
 ## Query data in a file using SQL {#query_data_in_file}
 
 A common use of `clickhouse-local` is to run ad-hoc queries on files: where you don't have to insert the data into a table. `clickhouse-local` can stream the data from a file into a temporary table and execute your SQL.
