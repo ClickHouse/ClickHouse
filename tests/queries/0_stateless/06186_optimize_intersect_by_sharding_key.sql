@@ -136,6 +136,8 @@ ENGINE = Distributed('test_cluster_two_shards_localhost', currentDatabase(), r_l
 CREATE TABLE l_remote_06186 AS l_local_06186
 ENGINE = Remote('127.0.0.{1,2}', currentDatabase(), l_local_06186, 'default', '', k);
 
+SELECT tier FROM system.settings WHERE name = 'optimize_intersect_by_sharding_key';
+
 SELECT 'default_disabled_uses_initiator_set_op';
 SELECT
     countIf(explain LIKE '%ReadFromRemote%'),

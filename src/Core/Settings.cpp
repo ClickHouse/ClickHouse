@@ -2006,8 +2006,8 @@ Optimize `INTERSECT` (`INTERSECT DISTINCT` and `INTERSECT ALL`) queries over co-
 <Note>
 Assumes that rows in all `Distributed` tables are placed strictly according to their sharding keys; otherwise a query may yield incorrect results. All participating shards must run a ClickHouse version that supports the internal `__castColumn` function (26.12+) before enabling this setting.
 </Note>
-)", 0, \
-        {"26.12", false, false, "New setting to execute co-located `INTERSECT` queries on shards instead of merging all branch rows on the initiator."}) \
+)", EXPERIMENTAL, \
+        {"26.12", false, false, "New experimental setting to execute co-located `INTERSECT` queries on shards instead of merging all branch rows on the initiator."}) \
     DECLARE(UInt64, optimize_skip_unused_shards_limit, 1000, R"(
 Limit for number of sharding key values, turns off `optimize_skip_unused_shards` if the limit is reached.
 
