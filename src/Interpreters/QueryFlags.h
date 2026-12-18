@@ -38,6 +38,9 @@ struct QueryFlags
     /// If true, `QueryResultDetails::result_column_origins` is filled for `SELECT` queries, so that a protocol
     /// can report which table column each result column comes from (e.g. the MySQL protocol does).
     bool collect_result_column_origins = false;
+    /// If true, the URL of the HTTP request sets `http_response_headers`, so the value of the query is not the one of
+    /// the session even if it is equal to it.
+    bool http_response_headers_from_request = false;
 };
 
 }
