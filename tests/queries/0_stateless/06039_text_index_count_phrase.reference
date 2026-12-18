@@ -5,34 +5,34 @@
 1
 0
 -- two tokens, matches at the chunk borders
-10000
-10000
-10000
-10000
+40000
+40000
+40000
+40000
 -- reversed order
-5000
-5000
-5000
+20000
+20000
+20000
 -- three tokens
-5000
-5000
-5000
+20000
+20000
+20000
 -- all tokens in a row, never adjacent
 0
 0
 0
 -- a repeated token
-10000
-10000
-10000
-10000
-5000
-5000
-5000
+40000
+40000
+40000
+40000
+20000
+20000
+20000
 -- a single token
-15000
-15000
-15000
+60000
+60000
+60000
 -- embedded and raw postings
 3
 3
@@ -44,39 +44,39 @@
 0
 0
 -- the second index
-8000
-8000
-8000
+32000
+32000
+32000
 -- an array phrase
-10000
-10000
+40000
+40000
 -- the reader evaluates the phrase on the column instead
-10000
+40000
 -- cached and uncached phrase results
-5000
-5000
-5000
-5000
+20000
+20000
+20000
+20000
 -- lightweight deletes
-6666
-6666
-6666
+26666
+26666
+26666
 -- posting lists without a block index
 1
-6666
-6666
-6667
-6667
-6667
--- one part of more rows than a slice of 1048576 rows, counted by several streams
-400000
-400000
-800000
-800000
-800000
-400000
-400000
-800000
+26666
+26666
+26667
+26667
+26667
+-- one part counted in slices by several streams
+133334
+133334
+266666
+266666
+266666
+133334
+133334
+266666
 -- Nullable
 333
 333

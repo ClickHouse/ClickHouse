@@ -22,7 +22,7 @@
 #include <IO/ReadHelpers.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/InterpreterInsertQuery.h>
-#include <Interpreters/InterpreterSystemQuery.h>
+#include <Interpreters/SystemCommands/SystemCommandsReplication.h>
 #include <Interpreters/OpenTelemetrySpanLog.h>
 #include <Interpreters/ProcessList.h>
 #include <Interpreters/executeQuery.h>
@@ -1728,7 +1728,7 @@ std::optional<UUID> RefreshTask::executeRefreshUnlocked(int32_t root_znode_versi
 
         if (!isAppend())
         {
-            refresh_context->setParentTable(view_storage_id.uuid);
+            refresh_context->setParentTable(view_storage_id.hasUUID() ? view_storage_id.uuid : UUIDHelpers::generateV4());
             refresh_context->setDDLQueryCancellation(execution.cancel_ddl_queries.get_token());
             if (root_znode_version != -1)
                 refresh_context->setDDLAdditionalChecksOnEnqueue({zkutil::makeCheckRequest(coordination.path, root_znode_version)});
@@ -1785,6 +1785,8 @@ std::optional<UUID> RefreshTask::executeRefreshUnlocked(int32_t root_znode_versi
                 /* async_isnert */ false);
             BlockIO block_io = interpreter.execute();
             QueryPipeline & pipeline = block_io.pipeline;
+            /// The read progress, the read limits and the read quota are accounted through the process-list element.
+            pipeline.setProcessListElement(process_list_entry->getQueryStatus());
 
             /// We log the refresh as one INSERT SELECT query, but the timespan and exceptions also
             /// cover the surrounding CREATE, EXCHANGE, and DROP queries.
@@ -2472,7 +2474,7 @@ std::tuple<StoragePtr, TableLockHolder> RefreshTask::getAndLockTargetTable(const
             {
                 try
                 {
-                    InterpreterSystemQuery::trySyncReplica(storage, SyncReplicaMode::DEFAULT, {}, context);
+                    trySyncReplica(storage, SyncReplicaMode::DEFAULT, {}, context);
                     ProfileEvents::increment(ProfileEvents::RefreshableViewSyncReplicaSuccess);
                 }
                 catch (Exception & e)
@@ -2544,7 +2546,7 @@ void RefreshTask::syncForDependentRefresh(const ContextPtr & context)
             /// Useful if there are many dependent views.
             return;
 
-        InterpreterSystemQuery::trySyncReplica(storage, SyncReplicaMode::DEFAULT, {}, context);
+        trySyncReplica(storage, SyncReplicaMode::DEFAULT, {}, context);
         ProfileEvents::increment(ProfileEvents::RefreshableViewSyncReplicaSuccess);
 
         last_synced_refresh_end_time = last_success_end_time;
