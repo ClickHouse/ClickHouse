@@ -822,8 +822,7 @@ target_link_libraries(
     dbms
     PUBLIC
         boost::circular_buffer
-        boost::heap
-        boost::iostreams)
+        boost::heap)
 
 target_link_libraries(clickhouse_common_io PUBLIC
     ch_contrib::pdqsort
