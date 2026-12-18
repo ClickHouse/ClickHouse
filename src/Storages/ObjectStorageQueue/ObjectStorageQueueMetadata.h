@@ -1,9 +1,8 @@
 #pragma once
 
-#include <base/pathToString.h>
-#include <optional>
+#include <filesystem>
 #include <mutex>
-#include <unordered_set>
+#include <optional>
 #include <unordered_map>
 #include <Core/BackgroundSchedulePoolTaskHolder.h>
 #include <Core/Types.h>
@@ -19,6 +18,7 @@
 #include <Common/ZooKeeper/ZooKeeperRetries.h>
 #include <Common/SettingsChanges.h>
 
+namespace fs = std::filesystem;
 namespace Poco { class Logger; }
 
 namespace DB
@@ -76,13 +76,12 @@ public:
     ObjectStorageQueueMetadata(
         ObjectStorageType storage_type_,
         const std::string & zookeeper_name_,
-        const std::string & zookeeper_path_,
+        const fs::path & zookeeper_path_,
         const ObjectStorageQueueTableMetadata & table_metadata_,
         size_t cleanup_interval_min_ms_,
         size_t cleanup_interval_max_ms_,
         bool use_persistent_processing_nodes_,
         size_t persistent_processing_nodes_ttl_seconds_,
-        size_t processing_state_cache_ttl_seconds_,
         size_t keeper_multiread_batch_size_,
         size_t metadata_cache_size_bytes_,
         size_t metadata_cache_size_elements_);
@@ -106,7 +105,7 @@ public:
     /// - if keeper has no `source` (metadata written by an older version), save the table's `source` there;
     static ObjectStorageQueueTableMetadata syncWithKeeper(
         const String & zookeeper_name,
-        const std::string & zookeeper_path,
+        const fs::path & zookeeper_path,
         const ObjectStorageQueueSettings & settings,
         const ColumnsDescription & columns,
         const std::string & format,
@@ -137,9 +136,6 @@ public:
     FileMetadataPtr getFileMetadata(
         const std::string & path,
         ObjectStorageQueueOrderedFileMetadata::BucketInfoPtr bucket_info = {});
-
-    bool tryAcquireExclusiveProcessing(const std::string & path);
-    void releaseExclusiveProcessing(const std::string & path);
 
     /// Register table in keeper metadata.
     /// active = false:
@@ -204,7 +200,6 @@ public:
 
     bool usePersistentProcessingNode() const { return use_persistent_processing_nodes; }
     size_t getPersistentProcessingNodeTTLSeconds() const { return persistent_processing_node_ttl_seconds; }
-    size_t getProcessingStateCacheTTLSeconds() const { return processing_state_cache_ttl_seconds; }
 
     size_t getKeeperMultireadBatchSize() const { return keeper_multiread_batch_size; }
 
@@ -216,9 +211,6 @@ public:
     void updateNewestSeenTimestamp(time_t timestamp, const StorageID & storage_id);
     /// Update the "newest object committed" watermark, see updateNewestSeenTimestamp().
     void updateNewestCommittedTimestamp(time_t timestamp, const StorageID & storage_id);
-    /// Forget both watermarks of the table and remove their metrics, so that a table which was shut down
-    /// does not leave stale series. A later update starts again from an empty watermark.
-    void removePipelineLagMetrics(const StorageID & storage_id);
 
 private:
     void cleanupThreadFunc();
@@ -240,9 +232,7 @@ private:
     const ObjectStorageQueueBucketingMode bucketing_mode;
     const ObjectStorageQueuePartitioningMode partitioning_mode;
     const std::string zookeeper_name;
-    /// A Keeper path, not a filesystem path: kept as a UTF-8 `String` end to end, so that no
-    /// `std::filesystem::path` round-trip can re-encode it or swap its separators.
-    const std::string zookeeper_path;
+    const fs::path zookeeper_path;
     const size_t keeper_multiread_batch_size;
 
     const bool cleanup_processed_files = false;
@@ -255,7 +245,6 @@ private:
     std::atomic<size_t> cleanup_interval_max_ms;
     std::atomic<bool> use_persistent_processing_nodes;
     std::atomic<size_t> persistent_processing_node_ttl_seconds;
-    std::atomic<size_t> processing_state_cache_ttl_seconds;
 
     /// Watermarks for the pipeline-lag metrics, see updateNewestSeenTimestamp().
     /// Keyed by `StorageID::getFullTableName()`, because this metadata object can be
@@ -278,8 +267,6 @@ private:
     BackgroundSchedulePoolTaskHolder cleanup_task;
 
     FileStatusesCache local_file_statuses;
-    std::mutex exclusive_processing_paths_mutex;
-    std::unordered_set<UInt128, UInt128TrivialHash> exclusive_processing_paths TSA_GUARDED_BY(exclusive_processing_paths_mutex);
 
     /// A set of currently known "active" servers.
     /// The set is updated by updateRegistryFunc().

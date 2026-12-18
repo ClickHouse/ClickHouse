@@ -11,7 +11,6 @@ $CLICKHOUSE_CLIENT -m -q "
 "
 
 # reading 1e6*8 bytes with 1M bandwith it should take (8-1)/1=7 seconds
-# The throttler counts them on CLOCK_MONOTONIC_RAW, query_duration_ms on CLOCK_MONOTONIC, which NTP slews (on macOS by up to ~4%).
 $CLICKHOUSE_CLIENT -q "insert into data select * from numbers(1e6)"
 
 query_id=$(random_str 10)
@@ -19,9 +18,8 @@ $CLICKHOUSE_CLIENT --query_id "$query_id" -q "backup table data to Disk('backups
 $CLICKHOUSE_CLIENT -m -q "
     SYSTEM FLUSH LOGS query_log;
     SELECT
-        query_duration_ms >= 6e3,
-        ProfileEvents['ReadBufferFromFileDescriptorReadBytes'] > 8e6,
-        ProfileEvents['QueryBackupThrottlerBytes'] > 8e6
+        query_duration_ms >= 7e3,
+        ProfileEvents['ReadBufferFromFileDescriptorReadBytes'] > 8e6
     FROM system.query_log
     WHERE event_date >= yesterday() AND event_time >= now() - 600 AND current_database = '$CLICKHOUSE_DATABASE' AND query_id = '$query_id' AND type != 'QueryStart'
 "

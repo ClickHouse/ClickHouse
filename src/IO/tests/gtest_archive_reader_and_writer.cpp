@@ -3,7 +3,6 @@
 
 #include <atomic>
 #include <filesystem>
-#include <thread>
 
 #include <IO/Archives/ArchiveUtils.h>
 #include <IO/Archives/IArchiveReader.h>
@@ -11,7 +10,6 @@
 #include <IO/Archives/createArchiveReader.h>
 #include <IO/Archives/createArchiveWriter.h>
 #include <IO/ReadBufferFromFile.h>
-#include <IO/ReadBufferFromFileBase.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
 #include <IO/SeekableReadBuffer.h>
@@ -20,11 +18,8 @@
 #include <IO/WriteHelpers.h>
 #include <Poco/TemporaryFile.h>
 #include <Common/Exception.h>
-#include <Common/MemoryTracker.h>
-#include <Common/ThreadStatus.h>
 #include <Common/getRandomASCIIString.h>
 #include <Common/thread_local_rng.h>
-#include <base/scope_guard.h>
 
 
 namespace DB::ErrorCodes
@@ -90,7 +85,7 @@ public:
         fs::create_directories(temp_folder.path());
     }
 
-    [[nodiscard]] const String & getPathToArchive() const { return path_to_archive; }
+    const String & getPathToArchive() const { return path_to_archive; }
 
     static void expectException(int code, const String & message, const std::function<void()> & func)
     {
@@ -197,7 +192,7 @@ TEST_P(ArchiveReaderAndWriterTest, SingleFileInArchive)
         auto enumerator = reader->firstFile();
         ASSERT_NE(enumerator, nullptr);
         EXPECT_FALSE(enumerator->nextFile());
-        expectException(ErrorCodes::CANNOT_UNPACK_ARCHIVE, "No current file", [&] { (void)enumerator->getFileName(); });
+        expectException(ErrorCodes::CANNOT_UNPACK_ARCHIVE, "No current file", [&] { enumerator->getFileName(); });
 
         expectException(ErrorCodes::CANNOT_UNPACK_ARCHIVE, "No current file", [&] { reader->readFile(std::move(enumerator)); });
     }
@@ -899,7 +894,7 @@ private:
 
 /// Test that write errors in the underlying buffer during archive creation produce
 /// a proper exception instead of std::terminate (which happens if C++ exceptions
-/// propagate through C library code like libarchive).
+/// propagate through C library code like minizip or libarchive).
 TEST_P(ArchiveReaderAndWriterTest, WriteErrorProducesException)
 {
     /// Allow writing some data so the archive header gets created, then fail.
@@ -926,6 +921,8 @@ TEST_P(ArchiveReaderAndWriterTest, WriteErrorProducesException)
 }
 
 
+#if USE_MINIZIP
+
 /// A `SeekableReadBuffer` that wraps another buffer but raises `CANNOT_SEEK_THROUGH_FILE`
 /// on the second seek. This mimics `ReadBufferFromS3` with `restricted_seek = true`,
 /// which throws once a GET stream has been started and a subsequent backward seek is needed.
@@ -944,8 +941,8 @@ public:
             throw Exception(ErrorCodes::CANNOT_SEEK_THROUGH_FILE, "Only SEEK_SET allowed");
 
         ++seek_count;
-        /// Allow the first seek (which precedes any read), then refuse the seeks
-        /// that follow the first nextImpl().
+        /// Allow the first seek (which precedes any read), then refuse the EOCD-search
+        /// backward seek that follows the first nextImpl().
         if (seek_count > 1 && read_count > 0)
             throw Exception(
                 ErrorCodes::CANNOT_SEEK_THROUGH_FILE,
@@ -990,15 +987,16 @@ private:
 
 /// Reproducer for https://github.com/ClickHouse/ClickHouse/issues/104681.
 ///
-/// When the buffer of the archive throws (here: a backward seek into S3 with
-/// `restricted_seek = true`), the original exception (`CANNOT_SEEK_THROUGH_FILE`)
-/// must surface with its code instead of an unhelpful `Couldn't unpack zip archive` error.
-///
-/// Opening the archive and listing its files takes one seek to the tail of the archive,
-/// where the central directory is, so they work even with such a buffer.
-/// Reading a file after that needs another seek, which fails.
-TEST(ZipArchiveReaderTest, RethrowsSeekException)
+/// Before the fix, when a callback throws (here: a backward seek into S3 with
+/// `restricted_seek = true`), `ZipArchiveReader` swallowed the C++ exception inside
+/// the C stream callback, let minizip report `MZ_END_OF_LIST` (-100), and surfaced
+/// the unhelpful `Couldn't unpack zip archive ...: Code = -100` error. After the
+/// fix the original exception (`CANNOT_SEEK_THROUGH_FILE`) is rethrown unchanged.
+TEST(ZipArchiveReaderTest, RethrowsCallbackExceptionOnOpen)
 {
+    /// Build a valid zip in memory. `ManyFilesInMemory` shows this works; we use a
+    /// small number of files here so the EOCD search has to look back further than
+    /// a single read's worth of data.
     String archive_in_memory;
     {
         auto writer = createArchiveWriter("archive.zip", std::make_unique<WriteBufferFromString>(archive_in_memory));
@@ -1014,94 +1012,21 @@ TEST(ZipArchiveReaderTest, RethrowsSeekException)
     auto read_archive_func
         = [&]() -> std::unique_ptr<SeekableReadBuffer> { return std::make_unique<SeekFailingReadBuffer>(archive_in_memory); };
 
-    auto reader = createArchiveReader("archive.zip", read_archive_func, archive_in_memory.size());
-    EXPECT_EQ(reader->getAllFiles(), (Strings{"file0.txt", "file1.txt", "file2.txt", "file3.txt"}));
-    EXPECT_TRUE(reader->fileExists("file3.txt"));
-    EXPECT_EQ(reader->getFileInfo("file3.txt").uncompressed_size, 64);
-
     try
     {
-        auto in = reader->readFile("file0.txt", /*throw_on_not_found=*/true);
-        String content;
-        readStringUntilEOF(content, *in);
+        auto reader = createArchiveReader("archive.zip", read_archive_func, archive_in_memory.size());
+        /// If creation succeeded we must still trigger a failing seek; the EOCD lookup
+        /// is performed lazily on the first `fileExists` / `getFileInfo` call.
+        (void)reader->getAllFiles();
         FAIL() << "Expected exception was not thrown";
     }
     catch (const Exception & e)
     {
         EXPECT_EQ(e.code(), ErrorCodes::CANNOT_SEEK_THROUGH_FILE)
-            << "Underlying CANNOT_SEEK_THROUGH_FILE must surface with its code, got: " << e.displayText();
+            << "Underlying CANNOT_SEEK_THROUGH_FILE must surface unchanged, got: " << e.displayText();
+        EXPECT_EQ(e.message().find("Code = -100"), String::npos)
+            << "Cryptic minizip code must not appear in user-visible message: " << e.message();
     }
-}
-
-
-/// A file that is stored without compression can be read from any position.
-/// The read buffer of the archive on disk has data around the local header of the file,
-/// so a seek to a position near the beginning of the file is done inside of that data.
-TEST(ZipArchiveReaderTest, SeekInStoredFileOnDisk)
-{
-    Poco::TemporaryFile temp_folder;
-    fs::create_directories(temp_folder.path());
-    const String path_to_archive = temp_folder.path() + "/archive.zip";
-
-    String data(3 * DBMS_DEFAULT_BUFFER_SIZE + 12345, 0);
-    for (size_t i = 0; i < data.size(); ++i)
-        data[i] = static_cast<char>('a' + (i * 7 + i / 1000) % 26);
-
-    {
-        auto writer = createArchiveWriter(path_to_archive);
-        writer->setCompression("store", 0);
-        {
-            auto out = writer->writeFile("small.bin");
-            writeString("0123456789", *out);
-            out->finalize();
-        }
-        {
-            auto out = writer->writeFile("file.bin");
-            writeString(data, *out);
-            out->finalize();
-        }
-        writer->finalize();
-    }
-
-    auto reader = createArchiveReader(path_to_archive);
-
-    /// Reads a few bytes at the current position, which must be `offset`.
-    auto check_read = [&](ReadBufferFromFileBase & in, off_t offset)
-    {
-        ASSERT_EQ(in.getPosition(), offset);
-        String piece(std::min<size_t>(100, data.size() - offset), 0);
-        ASSERT_EQ(in.read(piece.data(), piece.size()), piece.size());
-        EXPECT_EQ(piece, data.substr(offset, piece.size()));
-        EXPECT_EQ(in.getPosition(), static_cast<off_t>(offset + piece.size()));
-    };
-
-    const off_t buffer_size = DBMS_DEFAULT_BUFFER_SIZE;
-    for (off_t first_offset : {off_t(1), off_t(1000), buffer_size + 17, static_cast<off_t>(data.size()) - 50})
-    {
-        /// A seek before the first read.
-        auto in = reader->readFile("file.bin", /*throw_on_not_found=*/true);
-        EXPECT_EQ(in->seek(first_offset, SEEK_SET), first_offset);
-        check_read(*in, first_offset);
-
-        /// Two seeks in a row, without reading between them.
-        EXPECT_EQ(in->seek(2 * buffer_size + 5, SEEK_SET), 2 * buffer_size + 5);
-        EXPECT_EQ(in->seek(3, SEEK_SET), 3);
-        check_read(*in, 3);
-
-        /// A relative seek, and reading up to the end of the file.
-        const off_t position = in->getPosition();
-        EXPECT_EQ(in->seek(buffer_size, SEEK_CUR), position + buffer_size);
-        String rest;
-        readStringUntilEOF(rest, *in);
-        EXPECT_EQ(rest, data.substr(position + buffer_size));
-    }
-
-    /// The other file is intact.
-    auto in = reader->readFile("small.bin", /*throw_on_not_found=*/true);
-    EXPECT_EQ(in->seek(4, SEEK_SET), 4);
-    String rest;
-    readStringUntilEOF(rest, *in);
-    EXPECT_EQ(rest, "456789");
 }
 
 
@@ -1138,147 +1063,6 @@ TEST(ZipArchiveReaderTest, SeekCurOutsideWorkingBufferUsesLogicalPosition)
     readChar(c, *in);
     EXPECT_EQ(c, static_cast<char>('a' + expected_position % 26));
     EXPECT_EQ(in->getPosition(), expected_position + 1);
-}
-
-
-/// A seek inside of the data that the buffer already has, while the file is read from the beginning.
-/// The size and the checksum are calculated of what is given out to the buffer, whatever part of it is read then,
-/// so they are still verified at the end of the file, and they match.
-TEST(ZipArchiveReaderTest, SeekInsideBufferWhileReadingSequentially)
-{
-    const String data = "0123456789abcdefghijklmnopqrstuvwxyz";
-
-    for (const char * method : {"store", "deflate"})
-    {
-        SCOPED_TRACE(method);
-
-        String archive_in_memory;
-        {
-            auto writer = createArchiveWriter("archive.zip", std::make_unique<WriteBufferFromString>(archive_in_memory));
-            writer->setCompression(method, IArchiveWriter::kDefaultCompressionLevel);
-            auto out = writer->writeFile("file.txt");
-            writeString(data, *out);
-            out->finalize();
-            writer->finalize();
-        }
-
-        auto read_archive_func
-            = [&]() -> std::unique_ptr<SeekableReadBuffer> { return std::make_unique<ReadBufferFromString>(archive_in_memory); };
-        auto reader = createArchiveReader("archive.zip", read_archive_func, archive_in_memory.size());
-        auto in = reader->readFile("file.txt", /*throw_on_not_found=*/true);
-
-        String piece(10, 0);
-        ASSERT_EQ(in->read(piece.data(), 10), 10);
-        EXPECT_EQ(piece, data.substr(0, 10));
-
-        /// Back.
-        EXPECT_EQ(in->seek(2, SEEK_SET), 2);
-        ASSERT_EQ(in->read(piece.data(), 5), 5);
-        EXPECT_EQ(piece.substr(0, 5), data.substr(2, 5));
-
-        /// Forward.
-        EXPECT_EQ(in->seek(3, SEEK_CUR), 10);
-
-        String rest;
-        readStringUntilEOF(rest, *in);
-        EXPECT_EQ(rest, data.substr(10));
-        EXPECT_TRUE(in->eof());
-
-        /// The whole file again, with a seek to the beginning: the file of the method `store` can be read from any position.
-        if (std::string_view(method) == "store")
-        {
-            EXPECT_EQ(in->seek(0, SEEK_SET), 0);
-            readStringUntilEOF(rest, *in);
-            EXPECT_EQ(rest, data);
-        }
-    }
-}
-
-
-/// The checksum of a file is of the whole file: it is verified when the file is read from the beginning to the end.
-/// A file of the method `store` can be read from the middle, and what is read this way is not verified,
-/// but a seek to the beginning starts the reading and the verification anew.
-TEST(ZipArchiveReaderTest, ChecksumOfStoredFileAfterSeek)
-{
-    const String data = "0123456789abcdefghijklmnopqrstuvwxyz";
-
-    String archive_in_memory;
-    {
-        auto writer = createArchiveWriter("archive.zip", std::make_unique<WriteBufferFromString>(archive_in_memory));
-        writer->setCompression("store", IArchiveWriter::kDefaultCompressionLevel);
-        auto out = writer->writeFile("file.txt");
-        writeString(data, *out);
-        out->finalize();
-        writer->finalize();
-    }
-
-    auto read_archive_func
-        = [&]() -> std::unique_ptr<SeekableReadBuffer> { return std::make_unique<ReadBufferFromString>(archive_in_memory); };
-
-    auto expect_checksum_mismatch = [](ReadBuffer & in)
-    {
-        try
-        {
-            String content;
-            readStringUntilEOF(content, in);
-            FAIL() << "Expected exception was not thrown, the data is read: " << content;
-        }
-        catch (const Exception & e)
-        {
-            EXPECT_EQ(e.code(), ErrorCodes::CANNOT_UNPACK_ARCHIVE) << e.displayText();
-            EXPECT_TRUE(e.message().contains("Checksum mismatch")) << e.displayText();
-        }
-    };
-
-    /// A seek before anything is read, so it is not a seek inside of the buffer.
-    auto read_from_the_middle = [&](ReadBufferFromFileBase & in)
-    {
-        EXPECT_EQ(in.seek(10, SEEK_SET), 10);
-        String rest;
-        readStringUntilEOF(rest, in);
-        EXPECT_EQ(rest, data.substr(10));
-        EXPECT_EQ(in.seek(0, SEEK_SET), 0);
-    };
-
-    {
-        auto reader = createArchiveReader("archive.zip", read_archive_func, archive_in_memory.size());
-        auto in = reader->readFile("file.txt", /*throw_on_not_found=*/true);
-        read_from_the_middle(*in);
-
-        String content;
-        readStringUntilEOF(content, *in);
-        EXPECT_EQ(content, data);
-        EXPECT_TRUE(in->eof());
-    }
-
-    /// Change the checksum in the central directory: it is at the offset 16 of the record of the file.
-    const size_t central_record = archive_in_memory.rfind("PK\x01\x02");
-    ASSERT_NE(central_record, String::npos);
-    archive_in_memory[central_record + 16] ^= 0x55;
-
-    auto reader = createArchiveReader("archive.zip", read_archive_func, archive_in_memory.size());
-
-    {
-        auto in = reader->readFile("file.txt", /*throw_on_not_found=*/true);
-        expect_checksum_mismatch(*in);
-    }
-
-    {
-        auto in = reader->readFile("file.txt", /*throw_on_not_found=*/true);
-        read_from_the_middle(*in);
-        expect_checksum_mismatch(*in);
-    }
-
-    /// The same, when the beginning of the file is in the buffer at the time of the seek to it.
-    {
-        auto in = reader->readFile("file.txt", /*throw_on_not_found=*/true);
-        EXPECT_EQ(in->seek(10, SEEK_SET), 10);
-        char c = 0;
-        ASSERT_EQ(in->read(&c, 1), 1);
-        EXPECT_EQ(c, data[10]);
-        EXPECT_EQ(in->seek(0, SEEK_SET), 0);
-        expect_checksum_mismatch(*in);
-    }
 }
 
 
@@ -1338,16 +1122,24 @@ private:
 };
 
 
-/// The buffer of the archive starts to fail after the archive is opened: the exception
-/// must surface with its code from reading a file.
-TEST(ZipArchiveReaderTest, RethrowsExceptionAfterOpenSucceeded)
+/// Targets the dangling-`Opaque` use-after-scope pointed out by `clickhouse-gh[bot]` on
+/// PR #105103: minizip stores the `opaque` pointer internally during `unzOpen2_64` and
+/// dereferences it from every later callback (`readFileFunc`, `seekFunc`, `tellFunc`).
+/// Before the fix, `Opaque` was a stack-local in `StreamFromReadBuffer::open`, so any
+/// post-open callback that took the exception-capture path wrote to freed stack memory.
+/// This test triggers that exact path: open succeeds, then the underlying buffer is
+/// flipped into failure mode, causing the next stream callback to throw. With the fix,
+/// `Opaque` is heap-allocated and pinned for the handle's lifetime, so the post-open
+/// failure surfaces the underlying exception cleanly. Under ASan, this test would
+/// detect the dangling write without the fix.
+TEST(ZipArchiveReaderTest, RethrowsCallbackExceptionAfterOpenSucceeded)
 {
     String archive_in_memory;
     {
         auto writer = createArchiveWriter("archive.zip", std::make_unique<WriteBufferFromString>(archive_in_memory));
         auto out = writer->writeFile("file.txt");
-        /// Make the content large enough that reading it back requires several reads
-        /// of the archive after open has completed.
+        /// Make the content large enough that reading it back requires several callback
+        /// invocations after open has completed.
         writeString(getRandomASCIIString(16 * 1024), *out);
         out->finalize();
         writer->finalize();
@@ -1357,11 +1149,15 @@ TEST(ZipArchiveReaderTest, RethrowsExceptionAfterOpenSucceeded)
     auto read_archive_func = [&]() -> std::unique_ptr<SeekableReadBuffer>
     { return std::make_unique<SwitchableFailingReadBuffer>(archive_in_memory, fail_flag); };
 
-    /// Step 1: open the archive normally.
+    /// Step 1: open the archive normally. `Opaque` is stored inside the handle; minizip
+    /// has captured a pointer to it.
     auto reader = createArchiveReader("archive.zip", read_archive_func, archive_in_memory.size());
     EXPECT_TRUE(reader->fileExists("file.txt"));
 
-    /// Step 2: flip the buffer into failure mode and read a file.
+    /// Step 2: flip the buffer into failure mode and trigger a post-open callback. With
+    /// the stack-local `Opaque` (pre-fix), the callback's `storeException` write would
+    /// dereference a dangling pointer; with the heap-allocated `Opaque` (post-fix), the
+    /// exception is surfaced cleanly.
     fail_flag->store(true);
 
     try
@@ -1374,7 +1170,9 @@ TEST(ZipArchiveReaderTest, RethrowsExceptionAfterOpenSucceeded)
     catch (const Exception & e)
     {
         EXPECT_EQ(e.code(), ErrorCodes::CANNOT_SEEK_THROUGH_FILE)
-            << "Underlying CANNOT_SEEK_THROUGH_FILE must surface with its code, got: " << e.displayText();
+            << "Underlying CANNOT_SEEK_THROUGH_FILE must surface unchanged, got: " << e.displayText();
+        EXPECT_EQ(e.message().find("Code = -100"), String::npos)
+            << "Cryptic minizip code must not appear in user-visible message: " << e.message();
     }
 }
 
@@ -1383,7 +1181,7 @@ TEST(ZipArchiveReaderTest, RethrowsExceptionAfterOpenSucceeded)
 /// set. A read failure goes through `ReadBuffer::next()`, which calls `cancel()` on this
 /// buffer (setting the terminal `canceled` flag) and rethrows -- exactly how a mid-stream
 /// read failure poisons the underlying archive buffer in production. `seek()` never sets
-/// `canceled`, so failing on read (not seek) is what reproduces the bug of the pooled streams.
+/// `canceled`, so failing on read (not seek) is what reproduces the pooled-handle bug.
 class ReadFailingReadBuffer : public SeekableReadBuffer
 {
 public:
@@ -1433,14 +1231,15 @@ private:
 /// Reproducer for the BuzzHouse-found `ReadBuffer is canceled. Can't read from it.`
 /// LOGICAL_ERROR (STID 2508-1f27) on the backup-restore zip path.
 ///
-/// `ZipArchiveReader` keeps the read buffers of the archive in a pool and reuses them for the
+/// `ZipArchiveReader` pools its minizip handles in `free_handles` and reuses them for the
 /// next operation. When a read fails mid-stream, `ReadBuffer::next()` calls `cancel()` on
-/// the buffer of the archive (setting the terminal `canceled` flag) and rethrows.
-/// If such a buffer is returned to the pool, the next operation reads from it,
-/// and `ReadBuffer::next()` trips `chassert(!isCanceled())`.
+/// the underlying archive buffer (setting the terminal `canceled` flag) and rethrows. The
+/// `stored_exception` guards added earlier stop the *current* operation, but the poisoned
+/// handle was still returned to the pool. On the next operation minizip re-reads through
+/// that same buffer, and `ReadBuffer::next()` trips `chassert(!isCanceled())`.
 ///
-/// A canceled buffer is destroyed instead of being returned to the pool, so the next operation
-/// opens a new one. This test poisons a buffer with a failing read, then
+/// The fix closes (rather than pools) a handle whose underlying buffer is canceled, so the
+/// next operation opens a fresh handle. This test poisons a handle with a failing read, then
 /// does a normal read that must succeed rather than abort.
 TEST(ZipArchiveReaderTest, DoesNotReuseCanceledHandle)
 {
@@ -1460,7 +1259,7 @@ TEST(ZipArchiveReaderTest, DoesNotReuseCanceledHandle)
     auto reader = createArchiveReader("archive.zip", read_archive_func, archive_in_memory.size());
     ASSERT_TRUE(reader->fileExists("file.txt"));
 
-    /// Step 1: a read fails mid-stream, cancelling the pooled buffer of the archive.
+    /// Step 1: a read fails mid-stream, cancelling the underlying buffer of the pooled handle.
     fail_flag->store(true);
     try
     {
@@ -1474,8 +1273,8 @@ TEST(ZipArchiveReaderTest, DoesNotReuseCanceledHandle)
         EXPECT_EQ(e.code(), ErrorCodes::CANNOT_SEEK_THROUGH_FILE) << e.displayText();
     }
 
-    /// Step 2: recover and read normally. Before the fix this reused the canceled buffer and
-    /// aborted with `ReadBuffer is canceled. Can't read from it.`; now a new buffer is opened.
+    /// Step 2: recover and read normally. Before the fix this reused the canceled handle and
+    /// aborted with `ReadBuffer is canceled. Can't read from it.`; now a fresh handle is used.
     fail_flag->store(false);
     {
         auto in = reader->readFile("file.txt", /*throw_on_not_found=*/true);
@@ -1485,53 +1284,15 @@ TEST(ZipArchiveReaderTest, DoesNotReuseCanceledHandle)
     }
 }
 
-/// Destroying a read buffer of a file returns the buffer of the archive to `free_streams`, which may have to grow.
-/// A memory limit reached at that moment must not throw out of the destructor.
-TEST(ZipArchiveReaderTest, ReleasesHandleAtMemoryLimit)
-{
-    String archive_in_memory;
-    {
-        auto writer = createArchiveWriter("archive.zip", std::make_unique<WriteBufferFromString>(archive_in_memory));
-        auto out = writer->writeFile("a.txt");
-        writeString("Hello", *out);
-        out->finalize();
-        writer->finalize();
-    }
-
-    MemoryTracker query_tracker(&total_memory_tracker, VariableContext::Process, false);
-    std::thread([&]
-    {
-        DB::ThreadStatus thread_status;
-        thread_status.memory_tracker.setParent(&query_tracker);
-        thread_status.untracked_memory_limit = 0;
-
-        auto read_archive_func = [&]() -> std::unique_ptr<SeekableReadBuffer>
-        { return std::make_unique<ReadBufferFromString>(archive_in_memory); };
-        auto reader = createArchiveReader("archive.zip", read_archive_func, archive_in_memory.size());
-
-        {
-            /// The pool has one slot from opening the archive, so releasing the second buffer grows it.
-            auto first = reader->readFile("a.txt", /*throw_on_not_found=*/true);
-            auto second = reader->readFile("a.txt", /*throw_on_not_found=*/true);
-            first.reset();
-
-            query_tracker.setHardLimit(1);
-            SCOPE_EXIT(query_tracker.setHardLimit(0));
-            second.reset();
-        }
-
-        auto in = reader->readFile("a.txt", /*throw_on_not_found=*/true);
-        String content;
-        readStringUntilEOF(content, *in);
-        EXPECT_EQ(content, "Hello");
-    }).join();
-}
+#endif
 
 
 namespace
 {
 const char * supported_archive_file_exts[] = {
+#if USE_MINIZIP
     ".zip",
+#endif
 #if USE_LIBARCHIVE
     ".tar",
     ".tar.gz",
