@@ -58,7 +58,6 @@ namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
     extern const int SYNTAX_ERROR;
-    extern const int UNKNOWN_DATABASE;
     extern const int UNKNOWN_TABLE;
     extern const int NOT_IMPLEMENTED;
     extern const int INCORRECT_QUERY;
@@ -546,11 +545,7 @@ BlockIO InterpreterDropQuery::executeToDatabaseImpl(const ASTDropQuery & query, 
     database = tryGetDatabase(database_name, query.if_exists);
     /// Only the server sets the UUID, to drop exactly that database and not a later one with the same name.
     if (database && query.uuid != UUIDHelpers::Nil && database->getUUID() != query.uuid)
-    {
-        if (!query.if_exists)
-            throw Exception(ErrorCodes::UNKNOWN_DATABASE, "Database {} with UUID {} does not exist", backQuoteIfNeed(database_name), query.uuid);
-        database = nullptr;
-    }
+        return {};
     if (!database)
         return {};
 

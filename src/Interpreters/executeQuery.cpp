@@ -1565,7 +1565,7 @@ void normalizeAnalyzerSettings(ASTPtr ast)
     }
 }
 
-/// Remove the resource-limit settings and the stream-like direct-select ban that executeASTFuzzerQueries
+/// Remove the resource-limit settings, the stream-like direct-select ban and the explicit-UUID mode that executeASTFuzzerQueries
 /// pins on the fuzz context, plus `profile` (it would re-apply a whole settings profile over them), from the
 /// query-level SETTINGS carriers of the fuzzed AST. These caps (row/time/memory/result/block-size
 /// limits) keep a single fuzzed query from running away. They are applied to the fuzz context up front, but
@@ -1590,6 +1590,7 @@ static void stripFuzzerSafetyLimitSettings(const ASTPtr & ast)
         "max_block_size",
         "min_insert_block_size_rows",
         "stream_like_engine_allow_direct_select",
+        "database_replicated_allow_explicit_uuid",
         "profile",
     };
 
@@ -4162,18 +4163,36 @@ static bool isReadOnlyQuery(const ASTPtr & ast)
         || kind == IAST::QueryKind::Exists;
 }
 
-/// The statements of `PARALLEL WITH` and `EXECUTE AS` run as internal queries, which are not fuzzed on their own.
-static void forEachStatement(const ASTPtr & ast, const std::function<void(const ASTPtr &)> & f)
+/// Nothing else drops the databases and tables the fuzzer creates, so each one gets a UUID chosen here, to be found and dropped
+/// right after its statement. The statements of `PARALLEL WITH` and `EXECUTE AS` run as internal queries, which are not fuzzed
+/// on their own. A temporary table goes with the fuzzed query's session, and an `ATTACH` without a definition brings back an
+/// existing object with its own UUID.
+static VectorWithMemoryTracking<UUID> assignUUIDsToFuzzedCreates(const ASTPtr & ast)
 {
-    if (ast->as<ASTParallelWithQuery>())
+    VectorWithMemoryTracking<UUID> uuids;
+    VectorWithMemoryTracking<ASTPtr> statements{ast};
+    while (!statements.empty())
     {
-        for (const auto & child : ast->children)
-            forEachStatement(child, f);
+        auto statement = statements.back();
+        statements.pop_back();
+
+        if (statement->as<ASTParallelWithQuery>())
+            statements.insert(statements.end(), statement->children.rbegin(), statement->children.rend());
+        else if (const auto * execute_as = statement->as<ASTExecuteAsQuery>(); execute_as && execute_as->subquery)
+            statements.push_back(execute_as->subquery);
+        else if (auto * create = statement->as<ASTCreateQuery>(); create && !create->isTemporary())
+        {
+            /// For a database, a `SETTINGS` clause without `ENGINE` defines an `Atomic` one.
+            const bool has_definition = create->columns_list
+                || (create->storage && (create->storage->engine || (!create->table && create->storage->settings)));
+            if (!create->attach || has_definition)
+            {
+                create->uuid = UUIDHelpers::generateV4();
+                uuids.push_back(create->uuid);
+            }
+        }
     }
-    else if (const auto * execute_as = ast->as<ASTExecuteAsQuery>(); execute_as && execute_as->subquery)
-        forEachStatement(execute_as->subquery, f);
-    else
-        f(ast);
+    return uuids;
 }
 
 /// Drops the database or table the fuzzer created with this UUID, if it still exists, under its current name.
@@ -4342,21 +4361,7 @@ static void executeASTFuzzerQueries(const ASTPtr & ast, const ContextMutablePtr 
         /// The DDL worker can run an ON CLUSTER query after the client's next query, so run it on this server only.
         removeOnClusterFromFuzzedQuery(fuzzed_ast);
 
-        /// Nothing else drops the databases and tables the fuzzer creates, so each one is dropped right after its
-        /// statement, found by a UUID the fuzzer chose. A temporary table goes with the fuzzed query's session, and an
-        /// `ATTACH` without a definition brings back an existing object with its own UUID.
-        VectorWithMemoryTracking<UUID> created_uuids;
-        forEachStatement(fuzzed_ast, [&](const ASTPtr & statement)
-        {
-            auto * create = statement->as<ASTCreateQuery>();
-            if (!create || create->isTemporary())
-                return;
-            /// For a database, a `SETTINGS` clause without `ENGINE` defines an `Atomic` one.
-            const bool has_definition = create->columns_list
-                || (create->storage && (create->storage->engine || (!create->table && create->storage->settings)));
-            if (!create->attach || has_definition)
-                created_uuids.push_back(create->uuid = UUIDHelpers::generateV4());
-        });
+        const auto created_uuids = assignUUIDsToFuzzedCreates(fuzzed_ast);
 
         /// The fuzzer can produce structurally invalid ASTs (e.g. mismatched children counts)
         /// that cause crashes during formatting. Catch and skip those.
@@ -4388,20 +4393,14 @@ static void executeASTFuzzerQueries(const ASTPtr & ast, const ContextMutablePtr 
         ContextMutablePtr fuzz_session_context;
         ContextMutablePtr fuzz_context;
 
-        /// Everything this iteration owes once the query is over, on either outcome: the fuzzer state
-        /// it has to report the result to, and the transactions it has to release.
-        auto finish_iteration = [&](bool succeeded)
+        /// Everything this iteration owes once the query is over, on either outcome: the transactions
+        /// it has to release, and the copies it has to drop.
+        auto finish_iteration = [&]()
         {
             if (fuzz_context)
                 fuzz_context->setCurrentTransaction(NO_TRANSACTION_PTR);
             if (fuzz_session_context)
                 fuzz_session_context->setCurrentTransaction(NO_TRANSACTION_PTR);
-
-            if (!succeeded)
-            {
-                auto [fuzzer, lock] = getGlobalASTFuzzer();
-                fuzzer->notifyQueryFailed(fuzzed_ast);
-            }
 
             for (const auto & uuid : created_uuids)
                 dropFuzzedCopy(uuid, context);
@@ -4569,12 +4568,12 @@ static void executeASTFuzzerQueries(const ASTPtr & ast, const ContextMutablePtr 
                 }
             }
 
-            finish_iteration(/*succeeded=*/true);
+            finish_iteration();
             base_ast = fuzzed_ast;
         }
         catch (const Exception & e)
         {
-            finish_iteration(/*succeeded=*/false);
+            finish_iteration();
             if (e.code() == ErrorCodes::AST_FUZZER_ORACLE_MISMATCH)
                 throw; /// Oracle mismatch — abort the fuzzer to make it visible in CI
             LOG_TRACE(logger, "Fuzzed query failed: {}", getCurrentExceptionMessage(/*with_stacktrace=*/false));
@@ -4582,7 +4581,7 @@ static void executeASTFuzzerQueries(const ASTPtr & ast, const ContextMutablePtr 
         catch (...)
         {
             /// E.g. a Poco::Exception from a mutated URI: it must not fail the client's query, whose result is already sent.
-            finish_iteration(/*succeeded=*/false);
+            finish_iteration();
             LOG_TRACE(logger, "Fuzzed query failed: {}", getCurrentExceptionMessage(/*with_stacktrace=*/false));
         }
     }

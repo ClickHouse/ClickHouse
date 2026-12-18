@@ -3147,6 +3147,8 @@ void QueryFuzzer::fuzzCreateQuery(ASTCreateQuery & create)
         return;
     }
     create.setTable(new_name);
+    if (!register_fuzzed_tables)
+        return;
 
     SipHash sip_hash;
     sip_hash.update(original_name);
@@ -3158,7 +3160,7 @@ void QueryFuzzer::fuzzCreateQuery(ASTCreateQuery & create)
     const auto hash = getSipHash128AsPair(sip_hash);
 
     /// Save only tables with unique definition.
-    if (register_fuzzed_tables && created_tables_hashes.insert(hash).second)
+    if (created_tables_hashes.insert(hash).second)
         original_table_name_to_fuzzed[original_name].insert(new_name);
 }
 
