@@ -69,3 +69,13 @@ INSERT INTO t_values_null_dynamic_in_dynamic VALUES (CAST((toUInt8(1), NULL), 'D
 SELECT x, y, z FROM t_values_null_dynamic_in_dynamic;
 
 DROP TABLE t_values_null_dynamic_in_dynamic;
+
+DROP TABLE IF EXISTS t_values_null_dynamic_variant_date;
+CREATE TABLE t_values_null_dynamic_variant_date (x Array(Tuple(a Dynamic, b DateTime('UTC')))) ENGINE = Memory;
+
+-- A NULL in a `Variant` source does not change the other values of the same source type.
+INSERT INTO t_values_null_dynamic_variant_date VALUES ([(toUInt8(1), CAST(NULL, 'Variant(Date)')), (toUInt8(2), CAST(toDate('2020-01-01'), 'Variant(Date)'))]);
+
+SELECT x FROM t_values_null_dynamic_variant_date;
+
+DROP TABLE t_values_null_dynamic_variant_date;
