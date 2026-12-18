@@ -5,9 +5,11 @@
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeFactory.h>
+#include <DataTypes/NestedUtils.h>
 
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 #include <AggregateFunctions/IAggregateFunction.h>
+#include <Functions/CastOverloadResolver.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
@@ -208,6 +210,50 @@ bool isSimpleAggregateFunctionOfBool(const IDataType & type)
     return simple && isBool(simple->getArgumentsDataTypes().front()) && isBool(simple->getFunction()->getResultType());
 }
 
+static bool hasSimpleAggregateFunction(const DataTypePtr & type)
+{
+    if (typeid_cast<const DataTypeCustomSimpleAggregateFunction *>(type->getCustomName()))
+        return true;
+
+    const auto * tuple = Nested::tryGetFlattenableTuple(type);
+    if (!tuple)
+        return false;
+
+    for (const auto & element : tuple->getElements())
+        if (hasSimpleAggregateFunction(element))
+            return true;
+    return false;
+}
+
+bool haveSameSimpleAggregateFunctions(const DataTypePtr & from, const DataTypePtr & to)
+{
+    const auto * from_simple = typeid_cast<const DataTypeCustomSimpleAggregateFunction *>(from->getCustomName());
+    const auto * to_simple = typeid_cast<const DataTypeCustomSimpleAggregateFunction *>(to->getCustomName());
+    if (from_simple && to_simple)
+        return from_simple->getFunctionName() == to_simple->getFunctionName() && from_simple->getParameters() == to_simple->getParameters();
+
+    /// A plain type on the other side is allowed, a tuple with aggregated elements is not.
+    if (from_simple || to_simple)
+        return !hasSimpleAggregateFunction(from_simple ? to : from);
+
+    const auto * from_tuple = Nested::tryGetFlattenableTuple(from);
+    const auto * to_tuple = Nested::tryGetFlattenableTuple(to);
+    if (!from_tuple || !to_tuple)
+        return true;
+
+    const auto positions = tryGetTupleCastElementPositions(*from_tuple, *to_tuple);
+    if (!positions)
+        return true;
+
+    for (size_t i = 0; i < positions->size(); ++i)
+    {
+        const auto & position = (*positions)[i];
+        if (position && !haveSameSimpleAggregateFunctions(from_tuple->getElements()[*position], to_tuple->getElements()[i]))
+            return false;
+    }
+    return true;
+}
+
 void registerDataTypeDomainSimpleAggregateFunction(DataTypeFactory & factory)
 {
     factory.registerDataTypeCustom("SimpleAggregateFunction", create, DataTypeFactory::Case::Sensitive, Documentation{
@@ -283,6 +329,25 @@ for the same aggregate functions.
 ```sql
 CREATE TABLE simple (id UInt64, val SimpleAggregateFunction(sum, Double)) ENGINE=AggregatingMergeTree ORDER BY id;
 ```
+
+## Changing the type with `ALTER` {#changing-the-type-with-alter}
+
+Since version 27.1, `ALTER TABLE ... MODIFY COLUMN` refuses to change the aggregate function of a `SimpleAggregateFunction` column or its parameters.
+It also refuses a change between a `SimpleAggregateFunction` of a whole `Tuple` and a `Tuple` with `SimpleAggregateFunction` elements.
+It fails with the `CANNOT_CONVERT_TYPE` error.
+The stored values are results of the old function, so merges with the new function would return wrong results.
+
+The following changes are allowed:
+
+- A change of only the argument types, for example from `SimpleAggregateFunction(max, UInt32)` to `SimpleAggregateFunction(max, UInt64)`. The values are converted as for the plain type.
+- A change to the plain type, for example from `SimpleAggregateFunction(sum, UInt64)` to `UInt64`, and back.
+
+A change to the plain type and then to another function is accepted too, in two `ALTER` queries or in two `MODIFY COLUMN` commands of one query.
+It does not recompute the stored values: they keep the results of the old function, and merges apply the new function to them.
+
+`MODIFY COLUMN ... ADD ENUM VALUES` is refused for a `SimpleAggregateFunction` column, since the new type would be a plain `Enum`.
+Use `MODIFY COLUMN` with the full new type instead, for example `SimpleAggregateFunction(min, Enum8('a' = 1, 'b' = 2, 'c' = 3))`.
+
 ## Related Content {#related-content}
 
 - Blog: [Using Aggregate Combinators in ClickHouse](https://clickhouse.com/blog/aggregate-functions-combinators-in-clickhouse-for-arrays-maps-and-states)

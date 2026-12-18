@@ -4,6 +4,8 @@
 #include <chrono>
 #include <optional>
 #include <Common/Macros.h>
+#include <Common/SettingsChanges.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/ZooKeeper/ZooKeeper.h>
 #include <Common/logger_useful.h>
 #include <Core/BackgroundSchedulePoolTaskHolder.h>
@@ -38,6 +40,7 @@ public:
         ContextPtr context_,
         bool allow_server_credentials_in_user_queries_,
         std::optional<FormatSettings> format_settings_,
+        SettingsChanges format_settings_changes_,
         ASTStorage * engine_args,
         LoadingStrictnessLevel mode,
         ObjectStorageQueueTableMetadata::Source source,
@@ -156,7 +159,7 @@ private:
     /// `std::filesystem::path` round-trip can re-encode it or swap its separators.
     String zk_path;
     const bool enable_logging_to_queue_log;
-    const bool parallel_inserts;
+    std::atomic<bool> parallel_inserts;
     mutable std::mutex mutex;
     UInt64 polling_min_timeout_ms TSA_GUARDED_BY(mutex);
     UInt64 polling_max_timeout_ms TSA_GUARDED_BY(mutex);
@@ -180,6 +183,8 @@ private:
     ObjectStoragePtr object_storage;
 
     const std::optional<FormatSettings> format_settings;
+    /// The settings `format_settings` is built from, where they differ from the defaults.
+    const SettingsChanges format_settings_changes;
 
 
     std::atomic<bool> startup_finished = false;
@@ -189,12 +194,21 @@ private:
 
     mutable std::mutex streaming_mutex;
     std::shared_ptr<StorageObjectStorageQueue::FileIterator> streaming_file_iterator;
-    std::vector<BackgroundSchedulePoolTaskHolder> streaming_tasks;
-    std::vector<UInt64> streaming_task_refresh_epochs;
-    /// The polling backoff of each streaming task, accessed only by that task (it never runs concurrently with itself).
-    /// It is per task, because with `parallel_inserts` the idle cycles of many tasks would otherwise
-    /// add up to one shared backoff, and a reset by the task which found files would not wake the others.
-    std::vector<UInt64> streaming_task_reschedule_intervals_ms;
+    struct StreamingTask
+    {
+        /// Declared before the holder, since they are used by the task.
+        UInt64 refresh_epoch = 0;
+        /// The polling backoff, accessed only by this task (it never runs concurrently with itself).
+        /// It is per task, because with `parallel_inserts` the idle cycles of many tasks would otherwise
+        /// add up to one shared backoff, and a reset by the task which found files would not wake the others.
+        UInt64 reschedule_interval_ms = 0;
+        BackgroundSchedulePoolTaskHolder holder;
+    };
+    mutable std::mutex streaming_tasks_mutex;
+    using StreamingTasks = VectorWithMemoryTracking<std::unique_ptr<StreamingTask>>;
+    StreamingTasks streaming_tasks TSA_GUARDED_BY(streaming_tasks_mutex);
+    /// Set while `ALTER` waits for the streaming tasks to stop before re-creating them.
+    std::atomic<bool> restarting_streaming_tasks{false};
     ObjectStorageQueueBatchSizeOverride max_files_override;
 
     LoggerPtr log;
@@ -222,8 +236,10 @@ private:
         std::shared_ptr<ObjectStorageQueueMetadata> metadata,
         size_t max_block_size,
         ContextPtr local_context,
+        const std::optional<FormatSettings> & source_format_settings,
         bool commit_once_processed,
         bool is_direct_select,
+        bool is_deduplication_v2,
         size_t max_processed_files_override = 0);
 
     /// Get number of dependent materialized views.
@@ -231,7 +247,11 @@ private:
     /// A background thread function,
     /// executing the whole process of reading from object storage
     /// and pushing result to dependent tables.
-    void threadFunc(size_t streaming_tasks_index);
+    void threadFunc(StreamingTask & task, size_t streaming_tasks_index);
+    /// Create deactivated streaming tasks.
+    StreamingTasks createStreamingTasks(size_t count);
+    /// Replace streaming tasks, the old ones must be deactivated.
+    void setStreamingTasks(StreamingTasks tasks);
     /// A subset of logic executed by threadFunc.
     bool streamToViews(size_t streaming_tasks_index, UInt64 cycle_epoch);
     /// Remove the per-table gauges of the table with this name from the dimensional metrics,

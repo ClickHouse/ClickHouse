@@ -1,5 +1,6 @@
 #include <base/pathToString.h>
 #include <LocalServer.h>
+#include <Client/ClientBaseHelpers.h>
 
 #include <Server/StartupWarnings.h>
 
@@ -31,6 +32,7 @@
 #include <Databases/DatabaseAtomic.h>
 #include <Databases/DatabaseOnDisk.h>
 #include <Databases/DatabaseOverlay.h>
+#include <Storages/MaterializedView/RefreshSet.h>
 #include <Storages/System/attachSystemTables.h>
 #include <Storages/System/attachInformationSchemaTables.h>
 #include <Interpreters/CancellationChecker.h>
@@ -47,6 +49,7 @@
 #include <Common/Exception.h>
 #include <base/errnoToString.h>
 #include <Common/Macros.h>
+#include <Common/Config/ConfigHelper.h>
 #include <Common/Config/ConfigProcessor.h>
 #include <Common/ThreadStatus.h>
 #include <Common/ThreadFuzzer.h>
@@ -87,6 +90,7 @@
 #include <Dictionaries/registerDictionaries.h>
 #include <Interpreters/SecretArgumentsRegistry.h>
 #include <Disks/registerDisks.h>
+#include <Formats/FormatSchemaInfo.h>
 #include <Formats/registerFormats.h>
 #include <Processors/QueryPlan/QueryPlanStepRegistry.h>
 #include <boost/program_options/options_description.hpp>
@@ -116,8 +120,6 @@
 #   include <azure/storage/common/internal/xml_wrapper.hpp>
 #endif
 
-
-namespace fs = std::filesystem;
 
 namespace CurrentMetrics
 {
@@ -151,6 +153,7 @@ namespace Setting
 namespace ServerSetting
 {
     extern const ServerSettingsUInt32 allow_feature_tier;
+    extern const ServerSettingsUInt64 backups_io_thread_pool_queue_size;
     extern const ServerSettingsDouble cache_size_to_ram_max_ratio;
     extern const ServerSettingsString columns_cache_policy;
     extern const ServerSettingsDouble columns_cache_free_memory_ratio;
@@ -177,6 +180,7 @@ namespace ServerSetting
     extern const ServerSettingsUInt64 index_uncompressed_cache_size;
     extern const ServerSettingsDouble index_uncompressed_cache_size_ratio;
     extern const ServerSettingsUInt64 point_in_polygon_cache_size;
+    extern const ServerSettingsString public_macros;
     extern const ServerSettingsUInt64 query_cache_max_entry_size_in_bytes;
     extern const ServerSettingsUInt64 query_cache_max_entry_size_in_rows;
     extern const ServerSettingsString vector_similarity_index_cache_policy;
@@ -218,6 +222,8 @@ namespace ServerSetting
     extern const ServerSettingsUInt64 parquet_metadata_cache_max_entries;
     extern const ServerSettingsDouble parquet_metadata_cache_size_ratio;
     extern const ServerSettingsUInt64 max_active_parts_loading_thread_pool_size;
+    extern const ServerSettingsUInt64 max_backups_io_thread_pool_free_size;
+    extern const ServerSettingsUInt64 max_backups_io_thread_pool_size;
     extern const ServerSettingsUInt64 max_io_thread_pool_free_size;
     extern const ServerSettingsUInt64 max_io_thread_pool_size;
     extern const ServerSettingsUInt64 max_outdated_parts_loading_thread_pool_size;
@@ -233,7 +239,9 @@ namespace ServerSetting
     extern const ServerSettingsUInt64 min_allocation_size_to_log_stack_trace;
     extern const ServerSettingsUInt64 min_allocation_size_to_throw_on_memory_limit;
     extern const ServerSettingsUInt64 mmap_cache_size;
+    extern const ServerSettingsUInt64 format_schema_cache_max_entries;
     extern const ServerSettingsBool show_addresses_in_stack_traces;
+    extern const ServerSettingsUInt64 shutdown_wait_unfinished;
     extern const ServerSettingsUInt64 thread_pool_queue_size;
     extern const ServerSettingsString uncompressed_cache_policy;
     extern const ServerSettingsUInt64 uncompressed_cache_size;
@@ -423,11 +431,11 @@ void LocalServer::initialize(Poco::Util::Application & self)
     /// The names of the merge directories are derived from the name of the main config file, see
     /// `ConfigProcessor::getConfigMergeFiles`, so without a config file there is nothing to derive
     /// them from and a `config.d` in the current directory would be silently ignored. Process a
-    /// config embedded in the binary in place of the missing file, taking the current directory as
+    /// config embedded in the binary when discovery finds no file, taking the current directory as
     /// the base config path: then `./config.d` and `./conf.d` are merged into it, and running
     /// `clickhouse-local` in a directory with a `config.d` does not additionally require creating
     /// an otherwise empty `config.xml` next to it.
-    if (!fs::exists(pathFromString(config_path)))
+    if (!getClientConfiguration().has("config-file") && !fs::exists(pathFromString(config_path)))
     {
         config_path = "config.xml";
         ConfigProcessor::registerEmbeddedConfig(config_path, "<clickhouse/>");
@@ -482,6 +490,11 @@ void LocalServer::initialize(Poco::Util::Application & self)
         server_settings[ServerSetting::max_io_thread_pool_size],
         server_settings[ServerSetting::max_io_thread_pool_free_size],
         server_settings[ServerSetting::io_thread_pool_queue_size]);
+
+    getBackupsIOThreadPool().initialize(
+        server_settings[ServerSetting::max_backups_io_thread_pool_size],
+        server_settings[ServerSetting::max_backups_io_thread_pool_free_size],
+        server_settings[ServerSetting::backups_io_thread_pool_queue_size]);
 
     const size_t active_parts_loading_threads = server_settings[ServerSetting::max_active_parts_loading_thread_pool_size];
     getActivePartsLoadingThreadPool().initialize(
@@ -1188,9 +1201,14 @@ void LocalServer::cleanup()
 
         if (global_context)
         {
+            /// A refresh creates and exchanges tables, so none may run once the databases shut down.
+            global_context->getRefreshSet().setRefreshesStopped(true);
             /// Wait for the running jobs of the asynchronous table load and cancel the pending ones,
             /// so that they do not race with the shutdown of the databases, as in the server.
             global_context->getAsyncLoader().shutdown();
+            if (!global_context->getRefreshSet().joinBackgroundTasks(
+                    std::chrono::steady_clock::now() + std::chrono::seconds(server_settings[ServerSetting::shutdown_wait_unfinished])))
+                safeExit(std::uncaught_exceptions() ? 1 : 0, LeakCheck::SkipQuietly);
             global_context->shutdown();
             global_context.reset();
         }
@@ -1266,19 +1284,6 @@ std::pair<std::string, std::string> LocalServer::getInitialCreateTableQuery()
 }
 
 
-namespace
-{
-
-ConfigurationPtr getConfigurationFromXMLString(const char * xml_data)
-{
-    std::stringstream ss{std::string{xml_data}};    // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-    Poco::XML::InputSource input_source{ss};
-    return {new Poco::Util::XMLConfiguration{&input_source}};
-}
-
-}
-
-
 void LocalServer::setupUsers()
 {
     static const char * minimal_default_user_xml =
@@ -1320,6 +1325,8 @@ void LocalServer::setupUsers()
     access_control.setEnableUserNameAccessType(config.getBool("access_control_improvements.enable_user_name_access_type", true));
     access_control.setThrowOnInvalidReplicatedAccessEntities(config.getBool("access_control_improvements.throw_on_invalid_replicated_access_entities", true));
     access_control.setForbidSQLAccessEntitiesTargetingUsersConfig(config.getBool("access_control_improvements.forbid_sql_access_entities_targeting_users_config", false));
+    access_control.setReadonlyRestrictsSetRole(config.getBool("access_control_improvements.readonly_restricts_set_role", true));
+    access_control.setThrowOnAmbiguousUserOrRoleNames(config.getBool("access_control_improvements.throw_on_ambiguous_user_or_role_names", true));
     access_control.setDictionariesWithoutCredentialsUseSQLSecurity(config.getBool("access_control_improvements.dictionaries_without_credentials_use_sql_security", false));
 
     /// Keep in sync with `AccessControl::setupFromMainConfig` and `attachSystemTables`: `system.user_query_log`
@@ -1347,7 +1354,7 @@ void LocalServer::setupUsers()
         users_config_path = pathToGenericString(config_dir / pathFromString(users_config_path));
 
     if (users_config_path.empty())
-        users_config = getConfigurationFromXMLString(minimal_default_user_xml);
+        users_config = ConfigHelper::createFromXMLString(minimal_default_user_xml);
     else
     {
         ConfigProcessor config_processor(users_config_path);
@@ -1418,9 +1425,6 @@ try
 
     setupSignalHandler();
 
-    std::cout << std::fixed << std::setprecision(3);
-    std::cerr << std::fixed << std::setprecision(3);
-
 #if defined(OS_WINDOWS)
     /// There is no equivalent limit to raise: Windows caps the number of *stdio streams*
     /// (`_setmaxstdio`, and only for the CRT's own layer), not the number of open handles, which
@@ -1437,7 +1441,7 @@ try
             rlim.rlim_cur = getClientConfiguration().getUInt("max_open_files", static_cast<unsigned>(rlim.rlim_max));
             int rc = setrlimit(RLIMIT_NOFILE, &rlim);
             if (rc != 0)
-                std::cerr << fmt::format("Cannot set max number of file descriptors to {}. Try to specify max_open_files according to your system limits. error: {}", rlim.rlim_cur, errnoToString()) << '\n';
+                error_stream << fmt::format("Cannot set max number of file descriptors to {}. Try to specify max_open_files according to your system limits. error: {}", rlim.rlim_cur, errnoToString()) << '\n' << flush;
         }
     }
 #endif
@@ -1527,7 +1531,7 @@ try
     {
         clearTerminal();
         showClientVersion();
-        std::cerr << std::endl;
+        error_stream << "\n" << flush;
     }
 
     auto [table_name, initial_query] = getInitialCreateTableQuery();
@@ -1571,7 +1575,7 @@ catch (DB::Exception & e)
         return Application::EXIT_OK;
 
     bool need_print_stack_trace = getClientConfiguration().getBool("stacktrace", false);
-    std::cerr << getExceptionMessageForLogging(e, need_print_stack_trace, true) << std::endl;
+    error_stream << getExceptionMessageForLogging(e, need_print_stack_trace, true) << "\n" << flush;
     auto code = DB::getCurrentExceptionCode();
     return static_cast<UInt8>(code) ? code : 1;
 }
@@ -1580,7 +1584,7 @@ catch (...)
     if (stdout_is_broken)
         return Application::EXIT_OK;
 
-    std::cerr << DB::getCurrentExceptionMessage(true) << '\n';
+    error_stream << DB::getCurrentExceptionMessage(true) << '\n' << flush;
     auto code = DB::getCurrentExceptionCode();
     return static_cast<UInt8>(code) ? code : 1;
 }
@@ -1653,9 +1657,11 @@ void LocalServer::processConfig()
 
     LoggerRawPtr log = &logger();
 
-    /// Maybe useless
-    if (getClientConfiguration().has("macros"))
-        global_context->setMacros(std::make_unique<Macros>(getClientConfiguration(), "macros", log));
+    {
+        auto macros = std::make_unique<Macros>(getClientConfiguration(), "macros", log);
+        macros->setPublicMacros(server_settings[ServerSetting::public_macros]);
+        global_context->setMacros(std::move(macros));
+    }
 
     setDefaultFormatsAndCompressionFromConfiguration();
 
@@ -1942,6 +1948,7 @@ void LocalServer::processConfig()
         LOG_INFO(log, "Lowered mmap file cache size to {} because the system has limited RAM", formatReadableSizeWithBinarySuffix(mmap_cache_size));
     }
     global_context->setMMappedFileCache(mmap_cache_size);
+    FormatSchemaInfo::setCacheMaxEntries(server_settings[ServerSetting::format_schema_cache_max_entries]);
 
 #if USE_AVRO
     String iceberg_metadata_files_cache_policy = server_settings[ServerSetting::iceberg_metadata_files_cache_policy];
@@ -2261,6 +2268,8 @@ void LocalServer::processConfig()
         }
     }
 
+    global_context->setServerConnectionConfig(Context::parseServerConnectionConfig(getClientConfiguration()));
+
     /// Register callbacks for SYSTEM START/STOP LISTEN queries.
     global_context->setStartServersCallback([this](const ServerType & server_type)
     {
@@ -2309,11 +2318,11 @@ void LocalServer::printHelpMessage(const OptionsDescription & options_descriptio
 {
     output_stream << getHelpHeader() << "\n";
     if (options_description.main_description.has_value())
-        output_stream << options_description.main_description.value() << "\n";
+        output_stream << formatOptionsDescription(options_description.main_description.value()) << "\n";
     output_stream << "All settings are documented at https://clickhouse.com/docs/operations/settings/settings.\n\n";
     output_stream << getHelpFooter() << "\n";
     output_stream << "In addition, --param_name=value can be specified for substitution of parameters for parameterized queries.\n";
-    output_stream << "\nSee also: https://clickhouse.com/docs/en/operations/utilities/clickhouse-local/\n";
+    output_stream << "\nSee also: https://clickhouse.com/docs/en/operations/utilities/clickhouse-local/\n" << flush;
 }
 
 
@@ -2566,6 +2575,10 @@ int mainEntryClickHouseLocal(int argc, char ** argv)
         GlobalThreadPool::shutdown();
     });
 
+    /// The client is destroyed by the time its exception is caught here, with its buffers:
+    /// the message about the exception is written to this one.
+    DB::MessageWriteBuffer error_stream(STDERR_FILENO);
+
     try
     {
         DB::LocalServer app;
@@ -2574,18 +2587,18 @@ int mainEntryClickHouseLocal(int argc, char ** argv)
     }
     catch (DB::Exception & e)
     {
-        std::cerr << DB::getExceptionMessageForLogging(e, false) << std::endl;
+        error_stream << DB::getExceptionMessageForLogging(e, false) << "\n" << DB::flush;
         auto code = DB::getCurrentExceptionCode();
         return static_cast<UInt8>(code) ? code : 1;
     }
     catch (const boost::program_options::error & e)
     {
-        std::cerr << "Bad arguments: " << e.what() << std::endl;
+        error_stream << "Bad arguments: " << e.what() << "\n" << DB::flush;
         return DB::ErrorCodes::BAD_ARGUMENTS;
     }
     catch (...)
     {
-        std::cerr << DB::getCurrentExceptionMessage(true) << '\n';
+        error_stream << DB::getCurrentExceptionMessage(true) << '\n' << DB::flush;
         auto code = DB::getCurrentExceptionCode();
         return static_cast<UInt8>(code) ? code : 1;
     }
