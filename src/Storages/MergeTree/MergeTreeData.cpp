@@ -15288,44 +15288,6 @@ std::shared_ptr<const MergeTreeData> MergeTreeData::tryGetSourceTableWithDiffere
     return source_data;
 }
 
-static bool hasSimpleAggregateFunction(const DataTypePtr & type)
-{
-    if (dynamic_cast<const DataTypeCustomSimpleAggregateFunction *>(type->getCustomName()))
-        return true;
-
-    const auto * tuple = Nested::tryGetFlattenableTuple(type);
-    if (!tuple)
-        return false;
-
-    for (const auto & element : tuple->getElements())
-        if (hasSimpleAggregateFunction(element))
-            return true;
-    return false;
-}
-
-/// The types are `equals`, so the elements of tuples match by position.
-static bool haveSameSimpleAggregateFunctions(const DataTypePtr & lhs, const DataTypePtr & rhs)
-{
-    const auto * lhs_simple = dynamic_cast<const DataTypeCustomSimpleAggregateFunction *>(lhs->getCustomName());
-    const auto * rhs_simple = dynamic_cast<const DataTypeCustomSimpleAggregateFunction *>(rhs->getCustomName());
-    if (lhs_simple && rhs_simple)
-        return lhs_simple->getFunctionName() == rhs_simple->getFunctionName() && lhs_simple->getParameters() == rhs_simple->getParameters();
-
-    /// A plain type on the other side is allowed, a tuple with aggregated elements is not.
-    if (lhs_simple || rhs_simple)
-        return !hasSimpleAggregateFunction(lhs_simple ? rhs : lhs);
-
-    const auto * lhs_tuple = Nested::tryGetFlattenableTuple(lhs);
-    const auto * rhs_tuple = Nested::tryGetFlattenableTuple(rhs);
-    if (!lhs_tuple || !rhs_tuple)
-        return true;
-
-    for (size_t i = 0; i < lhs_tuple->getElements().size(); ++i)
-        if (!haveSameSimpleAggregateFunctions(lhs_tuple->getElements()[i], rhs_tuple->getElements()[i]))
-            return false;
-    return true;
-}
-
 MergeTreeData & MergeTreeData::checkStructureAndGetMergeTreeData(
     IStorage & source_table, const StorageMetadataPtr & src_snapshot, const StorageMetadataPtr & my_snapshot,
     bool allow_different_partition_key) const
@@ -15344,7 +15306,7 @@ MergeTreeData & MergeTreeData::checkStructureAndGetMergeTreeData(
     for (const auto & column : my_snapshot->getColumns().getAllPhysical())
     {
         DataTypePtr src_type = src_columns.getPhysical(column.name).type;
-        if (!haveSameSimpleAggregateFunctions(column.type, src_type))
+        if (!haveSameSimpleAggregateFunctions(src_type, column.type))
             throw Exception(ErrorCodes::INCOMPATIBLE_COLUMNS,
                 "Tables have different structure: column {} is {} in the source table and {} in the destination table",
                 backQuote(column.name), src_type->getName(), column.type->getName());

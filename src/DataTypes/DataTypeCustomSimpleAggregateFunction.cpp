@@ -5,9 +5,11 @@
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeFactory.h>
+#include <DataTypes/NestedUtils.h>
 
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 #include <AggregateFunctions/IAggregateFunction.h>
+#include <Functions/CastOverloadResolver.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
@@ -206,6 +208,50 @@ bool isSimpleAggregateFunctionOfBool(const IDataType & type)
 {
     const auto * simple = typeid_cast<const DataTypeCustomSimpleAggregateFunction *>(type.getCustomName());
     return simple && isBool(simple->getArgumentsDataTypes().front()) && isBool(simple->getFunction()->getResultType());
+}
+
+static bool hasSimpleAggregateFunction(const DataTypePtr & type)
+{
+    if (typeid_cast<const DataTypeCustomSimpleAggregateFunction *>(type->getCustomName()))
+        return true;
+
+    const auto * tuple = Nested::tryGetFlattenableTuple(type);
+    if (!tuple)
+        return false;
+
+    for (const auto & element : tuple->getElements())
+        if (hasSimpleAggregateFunction(element))
+            return true;
+    return false;
+}
+
+bool haveSameSimpleAggregateFunctions(const DataTypePtr & from, const DataTypePtr & to)
+{
+    const auto * from_simple = typeid_cast<const DataTypeCustomSimpleAggregateFunction *>(from->getCustomName());
+    const auto * to_simple = typeid_cast<const DataTypeCustomSimpleAggregateFunction *>(to->getCustomName());
+    if (from_simple && to_simple)
+        return from_simple->getFunctionName() == to_simple->getFunctionName() && from_simple->getParameters() == to_simple->getParameters();
+
+    /// A plain type on the other side is allowed, a tuple with aggregated elements is not.
+    if (from_simple || to_simple)
+        return !hasSimpleAggregateFunction(from_simple ? to : from);
+
+    const auto * from_tuple = Nested::tryGetFlattenableTuple(from);
+    const auto * to_tuple = Nested::tryGetFlattenableTuple(to);
+    if (!from_tuple || !to_tuple)
+        return true;
+
+    const auto positions = tryGetTupleCastElementPositions(*from_tuple, *to_tuple);
+    if (!positions)
+        return true;
+
+    for (size_t i = 0; i < positions->size(); ++i)
+    {
+        const auto & position = (*positions)[i];
+        if (position && !haveSameSimpleAggregateFunctions(from_tuple->getElements()[*position], to_tuple->getElements()[i]))
+            return false;
+    }
+    return true;
 }
 
 void registerDataTypeDomainSimpleAggregateFunction(DataTypeFactory & factory)
