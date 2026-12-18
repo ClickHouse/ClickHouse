@@ -240,8 +240,9 @@ TEST(HierarchyDictionariesUtils, getDescendants)
             const auto & actual_elements = result.elements;
             const auto & actual_offsets = result.offsets;
 
-            PaddedPODArray<UInt64> expected_elements = {2, 1, 1};
-            PaddedPODArray<IColumn::Offset> expected_offsets = {2, 3, 3};
+            /// Each lookup follows the cycle back to its starting key, even after a lookup from the other key.
+            PaddedPODArray<UInt64> expected_elements = {2, 1, 1, 2};
+            PaddedPODArray<IColumn::Offset> expected_offsets = {2, 4, 4};
 
             ASSERT_EQ(actual_elements, expected_elements);
             ASSERT_EQ(actual_offsets, expected_offsets);
