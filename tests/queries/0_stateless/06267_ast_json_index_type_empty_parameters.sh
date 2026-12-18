@@ -7,18 +7,22 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
+# The JSON queries are sent over HTTP: with `--allow_merge_tree_settings` (randomized `MergeTree` settings),
+# `clickhouse-client` formats a `CREATE` query as SQL, which the server then fails to parse with or without the fix.
+URL="${CLICKHOUSE_URL}&enable_json_ast_dialect=1&dialect=clickhouse_json"
+
 JSON=$(${CLICKHOUSE_CLIENT} -q "SELECT parseQueryToJSON('CREATE TABLE t_06267 (x UInt8, INDEX i x TYPE minmax GRANULARITY 1) ENGINE = MergeTree ORDER BY x') FORMAT TSVRaw")
 JSON_BAD=${JSON/'"name":"minmax","no_empty_args":true'/'"name":"minmax","parameters":{"type":"ExpressionList","children":[]}'}
 
-${CLICKHOUSE_CLIENT} --enable_json_ast_dialect 1 --dialect clickhouse_json -q "$JSON_BAD" >/dev/null 2>&1
+${CLICKHOUSE_CURL} -sS "$URL" --data-binary "$JSON_BAD" 2>&1 | grep -o -m1 'INCORRECT_QUERY'
 ${CLICKHOUSE_CLIENT} -q "EXISTS TABLE t_06267"
 
 # The same with the arguments of an index type: `TYPE bloom_filter()(0.01)`.
 JSON_ARGS=$(${CLICKHOUSE_CLIENT} -q "SELECT parseQueryToJSON('CREATE TABLE t_06267 (x UInt8, INDEX i x TYPE bloom_filter(0.01) GRANULARITY 1) ENGINE = MergeTree ORDER BY x') FORMAT TSVRaw")
 JSON_ARGS_BAD=${JSON_ARGS/'"name":"bloom_filter"'/'"name":"bloom_filter","parameters":{"type":"ExpressionList","children":[]}'}
-${CLICKHOUSE_CLIENT} --enable_json_ast_dialect 1 --dialect clickhouse_json -q "$JSON_ARGS_BAD" >/dev/null 2>&1
+${CLICKHOUSE_CURL} -sS "$URL" --data-binary "$JSON_ARGS_BAD" 2>&1 | grep -o -m1 'INCORRECT_QUERY'
 ${CLICKHOUSE_CLIENT} -q "EXISTS TABLE t_06267"
 
-${CLICKHOUSE_CLIENT} --enable_json_ast_dialect 1 --dialect clickhouse_json -q "$JSON"
+${CLICKHOUSE_CURL} -sS "$URL" --data-binary "$JSON"
 ${CLICKHOUSE_CLIENT} -q "SELECT name, type_full FROM system.data_skipping_indices WHERE database = currentDatabase() AND table = 't_06267'"
 ${CLICKHOUSE_CLIENT} -q "DROP TABLE t_06267"
