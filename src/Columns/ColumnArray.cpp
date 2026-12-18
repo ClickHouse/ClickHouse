@@ -183,7 +183,9 @@ ColumnPtr gatherArrayRows(
     {
         /// One `index` sizes the result exactly. In replication, only for elements much wider than the index.
         const size_t min_element_bytes = for_replication ? 4 * sizeof(UInt64) : sizeof(UInt64);
-        if (!copy_dictionaries && ((!for_replication && data.lowCardinality()) || data.byteSize() > data.size() * min_element_bytes))
+        size_t min_bytes = 0;
+        const bool wide_elements = !common::mulOverflow(data.size(), min_element_bytes, min_bytes) && data.byteSize() > min_bytes;
+        if (!copy_dictionaries && ((!for_replication && data.lowCardinality()) || wide_elements))
         {
             auto nested_indexes_column = ColumnVector<Index>::create(current_offset);
             fill_nested_indexes(0, limit, nested_indexes_column->getData().data());
@@ -220,8 +222,8 @@ ColumnPtr gatherArrayRows(
         while (begin < limit)
         {
             const size_t chunk_start = res_offsets[static_cast<ssize_t>(begin) - 1];
-            const size_t end = std::upper_bound(
-                res_offsets.begin() + begin, res_offsets.begin() + limit, chunk_start + max_elements_to_gather_at_once) - res_offsets.begin();
+            const size_t chunk_end = chunk_start + std::min(max_elements_to_gather_at_once, current_offset - chunk_start);
+            const size_t end = std::upper_bound(res_offsets.begin() + begin, res_offsets.begin() + limit, chunk_end) - res_offsets.begin();
 
             if (end == begin)
             {

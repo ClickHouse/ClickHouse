@@ -53,20 +53,13 @@ SELECT length(emptyArrayToSingle(x)) FROM (SELECT
 -- 11. Small control.
 SELECT arrayConcat([tuple()], [tuple(), tuple()]);
 
--- 12. The reported shape (63 nested arrayConcat doublings of two rows): the INSERT is refused, so the later filter cannot crash the server.
+-- 12. The reported table and filter: rows of 2^61 and 3 * 2^61 empty tuples, concatenated four times, wrap the offsets
+-- to [2^63, 0]. The INSERT is refused, so the later filter cannot crash the server.
 DROP TABLE IF EXISTS t_empty_tuples;
 CREATE TABLE t_empty_tuples (x Array(Tuple()), number UInt8) ENGINE = Memory;
-INSERT INTO t_empty_tuples SELECT x, number FROM (
-    SELECT arrayConcat(x, x) AS x, number FROM (SELECT arrayConcat(x, x) AS x, number FROM (SELECT arrayConcat(x, x) AS x, number FROM (SELECT arrayConcat(x, x) AS x, number FROM (SELECT arrayConcat(x, x) AS x, number FROM (SELECT arrayConcat(x, x) AS x, number FROM (SELECT arrayConcat(x, x) AS x, number FROM (
-    SELECT arrayConcat(x, x) AS x, number FROM (SELECT arrayConcat(x, x) AS x, number FROM (SELECT arrayConcat(x, x) AS x, number FROM (SELECT arrayConcat(x, x) AS x, number FROM (SELECT arrayConcat(x, x) AS x, number FROM (SELECT arrayConcat(x, x) AS x, number FROM (SELECT arrayConcat(x, x) AS x, number FROM (
-    SELECT arrayConcat(x, x) AS x, number FROM (SELECT arrayConcat(x, x) AS x, number FROM (SELECT arrayConcat(x, x) AS x, number FROM (SELECT arrayConcat(x, x) AS x, number FROM (SELECT arrayConcat(x, x) AS x, number FROM (SELECT arrayConcat(x, x) AS x, number FROM (SELECT arrayConcat(x, x) AS x, number FROM (
-    SELECT arrayConcat(x, x) AS x, number FROM (SELECT arrayConcat(x, x) AS x, number FROM (SELECT arrayConcat(x, x) AS x, number FROM (SELECT arrayConcat(x, x) AS x, number FROM (SELECT arrayConcat(x, x) AS x, number FROM (SELECT arrayConcat(x, x) AS x, number FROM (SELECT arrayConcat(x, x) AS x, number FROM (
-    SELECT arrayConcat(x, x) AS x, number FROM (SELECT arrayConcat(x, x) AS x, number FROM (SELECT arrayConcat(x, x) AS x, number FROM (SELECT arrayConcat(x, x) AS x, number FROM (SELECT arrayConcat(x, x) AS x, number FROM (SELECT arrayConcat(x, x) AS x, number FROM (SELECT arrayConcat(x, x) AS x, number FROM (
-    SELECT arrayConcat(x, x) AS x, number FROM (SELECT arrayConcat(x, x) AS x, number FROM (SELECT arrayConcat(x, x) AS x, number FROM (SELECT arrayConcat(x, x) AS x, number FROM (SELECT arrayConcat(x, x) AS x, number FROM (SELECT arrayConcat(x, x) AS x, number FROM (SELECT arrayConcat(x, x) AS x, number FROM (
-    SELECT arrayConcat(x, x) AS x, number FROM (SELECT arrayConcat(x, x) AS x, number FROM (SELECT arrayConcat(x, x) AS x, number FROM (SELECT arrayConcat(x, x) AS x, number FROM (SELECT arrayConcat(x, x) AS x, number FROM (SELECT arrayConcat(x, x) AS x, number FROM (SELECT arrayConcat(x, x) AS x, number FROM (
-    SELECT arrayConcat(x, x) AS x, number FROM (SELECT arrayConcat(x, x) AS x, number FROM (SELECT arrayConcat(x, x) AS x, number FROM (SELECT arrayConcat(x, x) AS x, number FROM (SELECT arrayConcat(x, x) AS x, number FROM (SELECT arrayConcat(x, x) AS x, number FROM (SELECT arrayConcat(x, x) AS x, number FROM (
-    SELECT arrayConcat(x, x) AS x, number FROM (SELECT arrayConcat(x, x) AS x, number FROM (SELECT arrayConcat(x, x) AS x, number FROM (SELECT arrayConcat(x, x) AS x, number FROM (SELECT arrayConcat(x, x) AS x, number FROM (SELECT arrayConcat(x, x) AS x, number FROM (SELECT arrayConcat(x, x) AS x, number FROM (
-    SELECT arrayResize(materialize([tuple()]), number * 2 + 1) AS x, number FROM numbers(2))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))); -- { serverError TOO_LARGE_ARRAY_SIZE }
+INSERT INTO t_empty_tuples SELECT arrayConcat(x, x, x, x), number FROM (
+    SELECT arrayFold((acc, i) -> arrayConcat(acc, acc), range(61), arrayResize(materialize([tuple()]), number * 2 + 1)) AS x, number
+    FROM numbers(2)); -- { serverError TOO_LARGE_ARRAY_SIZE }
 SELECT x FROM t_empty_tuples WHERE number = 0 OR length(x) % 2 = 1 LIMIT 1 FORMAT Null;
 SELECT count() FROM t_empty_tuples;
 SELECT 1;
