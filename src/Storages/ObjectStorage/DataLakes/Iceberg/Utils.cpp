@@ -31,7 +31,6 @@
 #include <Storages/ObjectStorage/DataLakes/Iceberg/PersistentTableComponents.h>
 #include <base/getThreadId.h>
 #include <base/types.h>
-#include <base/pathToString.h>
 #include <Poco/Dynamic/Var.h>
 #include <Poco/JSON/Array.h>
 #include <Poco/JSON/Object.h>
@@ -230,7 +229,7 @@ static std::optional<String> metadataPointerTargetName(const String & pointer_co
     if (std::all_of(pointer_content.begin(), pointer_content.end(), isdigit))
         return "v" + pointer_content + ".metadata.json";
     String named = pointer_content.ends_with(".metadata.json") ? pointer_content : pointer_content + ".metadata.json";
-    return pathToGenericString(std::filesystem::path(named).filename());
+    return String(std::filesystem::path(named).filename());
 }
 
 /// The version a metadata file name carries: `N` of `v<N>.metadata.json`, `v<N>-<uuid>.metadata.json` or `<N>-<uuid>.metadata.json`.
@@ -268,7 +267,7 @@ std::optional<Int32> tryGetMetadataFileVersion(const String & file_name)
 
 MetadataFileWithInfo getMetadataFileAndVersion(const std::string & path)
 {
-    String file_name = pathToGenericString(std::filesystem::path(path).filename());
+    String file_name = std::filesystem::path(path).filename();
     if (isTemporaryMetadataFile(file_name))
     {
         throw Exception(
@@ -313,7 +312,7 @@ static std::optional<String> resolveMetadataFilenameFromVersionHint(
 
     /// First try without compression.
     String candidate = "v" + version_number + ".metadata.json";
-    auto candidate_path = pathToGenericString(std::filesystem::path(table_path) / "metadata" / candidate);
+    auto candidate_path = std::filesystem::path(table_path) / "metadata" / candidate;
     if (exists(candidate_path))
         return candidate;
 
@@ -331,7 +330,7 @@ static std::optional<String> resolveMetadataFilenameFromVersionHint(
         for (const auto & suffix : {toIcebergMetadataCompressionExtension(compression_method), toContentEncodingName(compression_method)})
         {
             String compressed_candidate = "v" + version_number + "." + suffix + ".metadata.json";
-            auto compressed_path = pathToGenericString(std::filesystem::path(table_path) / "metadata" / compressed_candidate);
+            auto compressed_path = std::filesystem::path(table_path) / "metadata" / compressed_candidate;
             if (exists(compressed_path))
                 return compressed_candidate;
         }
@@ -2125,7 +2124,7 @@ static MetadataFileWithInfo getOrLoadLatestMetadataFileAndVersion(
 static String readVersionHint(
     const ObjectStoragePtr & object_storage, const String & table_path, const std::function<void(const String & path)> & check_access)
 {
-    const String version_hint_path = pathToGenericString(std::filesystem::path(table_path) / "metadata" / "version-hint.text");
+    const String version_hint_path = std::filesystem::path(table_path) / "metadata" / "version-hint.text";
     if (check_access)
         check_access(version_hint_path);
     String content;
@@ -2250,7 +2249,7 @@ static MetadataFileWithInfo getLatestMetadataFileAndVersion(
                 size_t spellings = 0;
                 for (const auto & path : metadata_files)
                 {
-                    String name = pathToGenericString(std::filesystem::path(path).filename());
+                    String name = std::filesystem::path(path).filename();
                     /// A commit in progress leaves one of these behind and it is never a candidate,
                     /// so counting its name as a scheme would describe the table by a file that
                     /// cannot be current.
@@ -2306,7 +2305,7 @@ static MetadataFileWithInfo getLatestMetadataFileAndVersion(
         bool has_versioned_candidate = false;
         for (const auto & path : metadata_files)
         {
-            String filename = pathToGenericString(std::filesystem::path(path).filename());
+            String filename = std::filesystem::path(path).filename();
             if (isTemporaryMetadataFile(filename))
             {
                 ++temporary_candidates;
@@ -2422,7 +2421,7 @@ static MetadataFileWithInfo getLatestMetadataFileAndVersion(
             bool uuid_named_candidate = false;
             for (const auto & candidate : metadata_files_with_versions)
             {
-                if (isVersionNumberedCommitScheme(pathToGenericString(std::filesystem::path(candidate.path).filename())))
+                if (isVersionNumberedCommitScheme(std::filesystem::path(candidate.path).filename()))
                     version_numbered_candidate = true;
                 else
                     uuid_named_candidate = true;
@@ -2581,7 +2580,7 @@ MetadataFileWithInfo getLatestOrExplicitMetadataFileAndVersion(
             {
                 LOG_TEST(log, "Version hint file points to {}, will read from this metadata file", *resolved);
                 ProfileEvents::increment(ProfileEvents::IcebergVersionHintUsed);
-                return getMetadataFileAndVersion(pathToGenericString(std::filesystem::path(table_path) / "metadata" / fs::path(*resolved).filename()));
+                return getMetadataFileAndVersion(std::filesystem::path(table_path) / "metadata" / fs::path(*resolved).filename());
             }
             LOG_WARNING(log, "Version hint content '{}' could not be resolved to a metadata file, falling back to listing", metadata_file);
             return getLatestMetadataFileAndVersion(
