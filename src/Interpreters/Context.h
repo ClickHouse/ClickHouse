@@ -87,6 +87,7 @@ class ContextAccess;
 class ContextAccessWrapper;
 class Field;
 struct User;
+struct TLSConnectionParameters;
 struct IAccessEntity;
 using UserPtr = std::shared_ptr<const User>;
 struct SettingsProfilesInfo;
@@ -330,6 +331,9 @@ using PreparedSetsCachePtr = std::shared_ptr<PreparedSetsCache>;
 
 class ReverseLookupCache;
 using ReverseLookupCachePtr = std::shared_ptr<ReverseLookupCache>;
+
+class FormatEncodingRunner;
+using FormatEncodingRunnerPtr = std::shared_ptr<FormatEncodingRunner>;
 
 class AIQuotaTracker;
 using AIQuotaTrackerPtr = std::shared_ptr<AIQuotaTracker>;
@@ -794,6 +798,9 @@ protected:
     /// Cache for reverse lookups of serialized dictionary keys used in `dictGetKeys` function.
     /// This is a per query cache and not shared across queries.
     mutable ResetOnCopy<ReverseLookupCachePtr> reverse_lookup_cache;
+    /// The encoding threads of the output formats of the query. The formats own them.
+    /// The context keeps no ownership, because a thread of the runner can be the last owner of the context.
+    mutable ResetOnCopy<std::weak_ptr<FormatEncodingRunner>> format_encoding_runner;
 
     /// AI-function quota usage for the current query, shared by every AI function call in it.
     mutable ResetOnCopy<AIQuotaTrackerPtr> ai_quota_tracker;
@@ -844,7 +851,7 @@ public:
     /// via getGlobalContextInstance() while its shared part is already
     /// destroyed. The check and the config copy happen under one lock, and the
     /// returned pointer keeps the configuration alive afterwards - unlike
-    /// getConfigRef, this cannot race with the shutdown thread.
+    /// getConfigRefSlow, this cannot race with the shutdown thread.
     Poco::AutoPtr<Poco::Util::AbstractConfiguration> tryGetConfig() const;
 
 protected:
@@ -1059,7 +1066,9 @@ public:
 
     /// Global application configuration settings.
     void setConfig(const ConfigurationPtr & config);
-    const Poco::Util::AbstractConfiguration & getConfigRef() const;
+    /// Slow: every read takes the mutex of the configuration and walks the XML tree. Do not call it for every
+    /// connection or query: load the value at startup and on config reload instead, see `ServerConnectionConfig`.
+    const Poco::Util::AbstractConfiguration & getConfigRefSlow() const;
 
     AccessControl & getAccessControl();
     const AccessControl & getAccessControl() const;
@@ -1230,6 +1239,7 @@ public:
     void setScriptQueryAndLineNumber(uint32_t query_number, uint32_t line_number);
     void setHTTPClientInfo(const Poco::Net::HTTPRequest & request);
     void setTLSServerNameIndication(const String & tls_sni);
+    void setTLSConnectionParameters(const TLSConnectionParameters & tls);
     void setForwardedFor(const String & forwarded_for);
     void setQueryKind(ClientInfo::QueryKind query_kind);
     void setQueryKindInitial();
@@ -2085,6 +2095,33 @@ public:
     bool isDistributedCacheServer() const;
     void setDistributedCacheServer();
 
+    /// The port of the listener of streaming exchanges of distributed queries, 0 if it is not started.
+    /// The listener is started only at server startup, so a config reload does not change it.
+    UInt16 getStreamingExchangeListenerPort() const;
+    void setStreamingExchangeListenerPort(UInt16 port);
+
+    /// Values of the server config that every connection needs. Loaded at startup and on every config reload,
+    /// so that connections and queries do not read the config.
+    struct ServerConnectionConfig
+    {
+        String display_name;
+        String proto_caps_send = "notchunked";
+        String proto_caps_recv = "notchunked";
+        unsigned default_session_timeout = 60;
+        unsigned max_session_timeout = 3600;
+        bool has_http_options_response = false;
+        std::vector<std::pair<String, String>> http_options_response_headers;
+        bool enable_verbose_replicas_status = true;
+        bool enable_webterminal = true;
+        String webterminal_allowed_origins;
+        bool auth_use_forwarded_address = false;
+    };
+    /// Parse the new values before the live config is replaced: a config reload does not roll back.
+    static std::unique_ptr<const ServerConnectionConfig> parseServerConnectionConfig(const Poco::Util::AbstractConfiguration & config);
+    void setServerConnectionConfig(std::unique_ptr<const ServerConnectionConfig> connection_config);
+    std::shared_ptr<const ServerConnectionConfig> getServerConnectionConfig() const;
+    bool getAuthUseForwardedAddress() const;
+
     Compiler & getCompiler();
 
     /// Call after initialization before using system logs. Call for global context.
@@ -2469,6 +2506,9 @@ public:
     PreparedSetsCachePtr getPreparedSetsCache() const;
 
     ReverseLookupCache & getReverseLookupCache() const;
+
+    /// One for all the output formats of the query, so that they share the threads.
+    FormatEncodingRunnerPtr getFormatEncodingRunner() const;
 
     AIQuotaTrackerPtr getAIQuotaTracker() const;
 
