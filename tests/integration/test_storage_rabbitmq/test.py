@@ -3728,18 +3728,20 @@ def test_rabbitmq_handle_error_mode_stream_enum_type_default(rabbitmq_cluster, d
     assert instance.query(f"SELECT key, e, failed FROM {db}.data ORDER BY key") == "0\ta\t1\n1\tb\t0\n"
 
 
-def attach_with_definition(node, table, table_uuid, definition):
+def attach_with_definition(node, table, table_uuid, definition, database=None):
     # A query cannot state a table definition: give a detached stand-in with this UUID the stored definition.
-    node.query(f"CREATE TABLE {table} UUID '{table_uuid}' (x UInt8) ENGINE = Memory")
-    node.query(f"DETACH TABLE {table}")
+    name = f"{database}.{table}" if database else table
+    node.query(f"CREATE TABLE {name} UUID '{table_uuid}' (x UInt8) ENGINE = Memory")
+    node.query(f"DETACH TABLE {name}")
+    database_expr = f"'{database}'" if database else "currentDatabase()"
     metadata_path = node.query(
-        f"SELECT metadata_path FROM system.detached_tables WHERE database = currentDatabase() AND table = '{table}'"
+        f"SELECT metadata_path FROM system.detached_tables WHERE database = {database_expr} AND table = '{table}'"
     ).strip()
     write_metadata(node, metadata_path, f"ATTACH TABLE _ UUID '{table_uuid}' {definition}")
     db_disk_name = get_database_disk_name(node)
     if db_disk_name != "default":
         node.query(f"SYSTEM CLEAR DISK METADATA CACHE {db_disk_name}")
-    node.query(f"ATTACH TABLE {table}")
+    node.query(f"ATTACH TABLE {name}")
 
 
 def test_attach_broken_table(rabbitmq_cluster, db, unique):
@@ -3779,15 +3781,17 @@ def test_rabbitmq_setup_retry_after_failure_on_second_queue(rabbitmq_cluster, db
     deleted_before = [int(instance.count_in_log(pattern)) for pattern in deleted]
 
     # Unlike CREATE, ATTACH keeps a table whose setup failed, and the setup is retried every 500 ms.
-    instance.query(
-        f"""
-        ATTACH TABLE {db}.rabbitmq UUID '{uuid.uuid4()}' (key UInt64) ENGINE = RabbitMQ
+    attach_with_definition(
+        instance,
+        "rabbitmq",
+        uuid.uuid4(),
+        f"""(key UInt64) ENGINE = RabbitMQ
             SETTINGS rabbitmq_host_port = 'rabbitmq1:5672',
                      rabbitmq_exchange_name = '{unique}',
                      rabbitmq_format = 'JSONEachRow',
                      rabbitmq_num_queues = 2,
-                     rabbitmq_flush_interval_ms = 500;
-        """
+                     rabbitmq_flush_interval_ms = 500""",
+        database=db,
     )
     assert "CANNOT_CONNECT_RABBITMQ" in instance.query_and_get_error(f"SELECT * FROM {db}.rabbitmq")
     instance.query(
@@ -3861,14 +3865,16 @@ def test_rabbitmq_drop_after_setup_retry_fails_on_replaced_queue(rabbitmq_cluste
         return True
 
     # Unlike CREATE, ATTACH keeps a table whose setup failed, and the setup is retried every 500 ms.
-    instance.query(
-        f"""
-        ATTACH TABLE {db}.rabbitmq UUID '{uuid.uuid4()}' (key UInt64) ENGINE = RabbitMQ
+    attach_with_definition(
+        instance,
+        "rabbitmq",
+        uuid.uuid4(),
+        f"""(key UInt64) ENGINE = RabbitMQ
             SETTINGS rabbitmq_host_port = 'rabbitmq1:5672',
                      rabbitmq_exchange_name = '{unique}',
                      rabbitmq_format = 'JSONEachRow',
-                     rabbitmq_num_queues = 3;
-        """
+                     rabbitmq_num_queues = 3""",
+        database=db,
     )
     # The attempt in ATTACH declared the first two queues and failed on the third one.
     assert "CANNOT_CONNECT_RABBITMQ" in instance.query_and_get_error(f"SELECT * FROM {db}.rabbitmq")
@@ -3930,15 +3936,17 @@ def test_rabbitmq_drop_after_setup_retry_refused_access_to_queue(rabbitmq_cluste
         # The table declares its queues without arguments, so its setup fails on the second one.
         management("PUT", f"queues/{unique}/{queues[1]}", json={"durable": True, "arguments": {"x-max-length": 5}})
         # Unlike CREATE, ATTACH keeps a table whose setup failed, and the setup is retried every 500 ms.
-        instance.query(
-            f"""
-            ATTACH TABLE {db}.rabbitmq UUID '{uuid.uuid4()}' (key UInt64) ENGINE = RabbitMQ
+        attach_with_definition(
+            instance,
+            "rabbitmq",
+            uuid.uuid4(),
+            f"""(key UInt64) ENGINE = RabbitMQ
                 SETTINGS rabbitmq_host_port = 'rabbitmq1:5672',
                          rabbitmq_vhost = '{unique}',
                          rabbitmq_exchange_name = '{unique}',
                          rabbitmq_format = 'JSONEachRow',
-                         rabbitmq_num_queues = 2;
-            """
+                         rabbitmq_num_queues = 2""",
+            database=db,
         )
         assert "CANNOT_CONNECT_RABBITMQ" in instance.query_and_get_error(f"SELECT * FROM {db}.rabbitmq")
         assert [queue_exists(queue) for queue in queues] == [True, True]
