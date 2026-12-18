@@ -187,6 +187,11 @@ AccessRights ContextAccess::addImplicitAccessRights(
         if ((res & alter_delete) && (res & select) && level <= 2)
             res |= move_partition;
 
+        /// READ, WRITE ON * => the deprecated source privileges, which a stored grant list does not keep.
+        static const AccessFlags read_write = AccessType::READ | AccessType::WRITE;
+        if ((level == 0) && res.contains(read_write))
+            res |= AccessFlags::allDeprecatedSourceFlags();
+
         max_flags |= res;
 
         return res;
@@ -223,6 +228,14 @@ AccessRights ContextAccess::addImplicitAccessRights(
             "completions",
 
             "functions", /// Can contain user-defined functions
+
+            /// The settings and limits of the server, which hold no secrets.
+            "server_settings",
+            "merge_tree_settings",
+            "replicated_merge_tree_settings",
+
+            /// Shows only the macros of the server setting `public_macros` to a user without the grant on it.
+            "macros",
 
             /// The following tables hide some rows if the current user doesn't have corresponding SHOW privileges.
             "databases",
@@ -356,13 +369,27 @@ ContextAccess::ContextAccess(const AccessControl & access_control_, const Params
 ContextAccess::~ContextAccess() = default;
 
 
+namespace
+{
+    /// The rights that a replay has only as `ContextAccessParams::replay_named_collection_rights` list them.
+    const AccessFlags replay_named_collection_flags
+        = AccessFlags{AccessType::NAMED_COLLECTION} | AccessType::SHOW_NAMED_COLLECTIONS | AccessType::SHOW_NAMED_COLLECTIONS_SECRETS;
+}
+
+
 void ContextAccess::initialize()
 {
     std::lock_guard lock{mutex};
 
     if (params.full_access)
     {
-        access = std::make_shared<AccessRights>(AccessRights::getFullAccess());
+        auto rights = AccessRights::getFullAccess();
+        if (params.replay_named_collection_rights)
+        {
+            rights.revoke(replay_named_collection_flags);
+            rights.grant(*params.replay_named_collection_rights);
+        }
+        access = std::make_shared<AccessRights>(std::move(rights));
         access_with_implicit = access;
         return;
     }
@@ -774,6 +801,14 @@ std::shared_ptr<const AccessRights> ContextAccess::getAccessRights() const
 }
 
 
+AccessRights ContextAccess::getGrantableRights() const
+{
+    if (params.full_access)
+        return AccessRights::getFullAccess();
+    return getAccessRights()->getGrantableRights();
+}
+
+
 std::shared_ptr<const AccessRights> ContextAccess::getAccessRightsWithImplicit() const
 {
     std::lock_guard lock{mutex};
@@ -798,7 +833,14 @@ bool ContextAccess::checkAccessImplHelper(QueryPrivilegesInfo & privileges_info,
     }
 
     if (params.full_access)
-        return true;
+    {
+        /// The other rights of a replay are not checked, as for any full access: the settings that restrict a user
+        /// (`readonly`, `allow_introspection_functions`) do not apply. Nor is the grant option: the initiator checks the
+        /// grants it gives (`GRANT ... ON CLUSTER`).
+        if (!params.replay_named_collection_rights || grant_option || !(flags & replay_named_collection_flags))
+            return true;
+        flags &= replay_named_collection_flags;
+    }
 
     auto access_granted = [&]
     {
@@ -921,17 +963,20 @@ bool ContextAccess::checkAccessImplHelper(QueryPrivilegesInfo & privileges_info,
         const AccessFlags resource_ddl = AccessType::CREATE_RESOURCE | AccessType::DROP_RESOURCE;
         const AccessFlags named_collection_ddl = AccessType::CREATE_NAMED_COLLECTION | AccessType::DROP_NAMED_COLLECTION | AccessType::ALTER_NAMED_COLLECTION;
         const AccessFlags handler_ddl = AccessType::CREATE_HANDLER | AccessType::ALTER_HANDLER | AccessType::DROP_HANDLER;
+        const AccessFlags iceberg_warehouse_ddl = AccessType::CREATE_ICEBERG_WAREHOUSE | AccessType::ALTER_ICEBERG_WAREHOUSE | AccessType::DROP_ICEBERG_WAREHOUSE;
         const AccessFlags table_and_dictionary_ddl = table_ddl | dictionary_ddl;
         const AccessFlags table_and_dictionary_and_function_ddl = table_ddl | dictionary_ddl | function_ddl;
         const AccessFlags write_table_access = AccessType::INSERT | AccessType::OPTIMIZE;
-        const AccessFlags write_dcl_access = AccessType::ACCESS_MANAGEMENT - AccessType::SHOW_ACCESS;
+        /// `IMPERSONATE` is not a part of `ACCESS MANAGEMENT`, and it is not for `readonly` as well:
+        /// a query that is executed as another user gets the settings of that user.
+        const AccessFlags write_dcl_access = (AccessType::ACCESS_MANAGEMENT - AccessType::SHOW_ACCESS) | AccessType::IMPERSONATE;
         /// A temporary table with an engine other than `Memory`, without the child `CREATE_TEMPORARY_TABLE` that `readonly = 2` allows.
         const AccessFlags arbitrary_temporary_table = AccessType::CREATE_ARBITRARY_TEMPORARY_TABLE - AccessType::CREATE_TEMPORARY_TABLE;
 
-        const AccessFlags not_readonly_flags = write_table_access | table_and_dictionary_and_function_ddl | workload_ddl | resource_ddl | named_collection_ddl | handler_ddl | write_dcl_access | AccessType::SYSTEM | AccessType::KILL_QUERY | AccessType::KILL_TRANSACTION | arbitrary_temporary_table;
+        const AccessFlags not_readonly_flags = write_table_access | table_and_dictionary_and_function_ddl | workload_ddl | resource_ddl | named_collection_ddl | handler_ddl | iceberg_warehouse_ddl | write_dcl_access | AccessType::SYSTEM | AccessType::KILL_QUERY | AccessType::KILL_TRANSACTION | arbitrary_temporary_table;
         const AccessFlags not_readonly_1_flags = AccessType::CREATE_TEMPORARY_TABLE | AccessType::CREATE_TEMPORARY_VIEW;
 
-        const AccessFlags ddl_flags = table_ddl | dictionary_ddl | function_ddl | workload_ddl | resource_ddl | named_collection_ddl | handler_ddl;
+        const AccessFlags ddl_flags = table_ddl | dictionary_ddl | function_ddl | workload_ddl | resource_ddl | named_collection_ddl | handler_ddl | iceberg_warehouse_ddl;
         const AccessFlags introspection_flags = AccessType::INTROSPECTION;
 
         const AccessFlags role_management_flags
@@ -1272,6 +1317,19 @@ void ContextAccess::checkCanChangeGrants() const
     if (params.readonly)
         throw Exception(ErrorCodes::READONLY, "{}: Cannot change grants in readonly mode.", getUserName());
 }
+
+bool ContextAccess::isSelectGrantedWithoutPublicSystemTables(std::string_view table, const Strings & columns) const
+{
+    if (params.full_access)
+        return true;
+
+    /// Then `addImplicitAccessRights` grants the whole `system` database, not only `always_accessible_tables`.
+    if (!access_control->doesSelectFromSystemDatabaseRequireGrant() && !params.authentication_grants)
+        return true;
+
+    return getAccessRights()->isGranted(AccessType::SELECT, DatabaseCatalog::SYSTEM_DATABASE, table, columns);
+}
+
 
 bool ContextAccess::isGrantedWithFilter(const ContextPtr & context, const AccessFlags & flags, std::string_view parameter, std::string_view to_check_by_filter) const
 {

@@ -34,6 +34,30 @@ if [ $? -ne 0 ]; then
 fi
 echo $previous_release_tag
 
+# A special case for what the previous release's tests leave behind that a later release fixes names the last release that needs it
+# and expires when a newer release is the previous one, without a commit.
+if [[ $previous_release_tag =~ ^v([0-9]+)\.([0-9]+)\. ]]
+then
+    previous_release_version=$((10#${BASH_REMATCH[1]} * 100 + 10#${BASH_REMATCH[2]}))
+else
+    echo -e "Cannot parse the previous release tag $previous_release_tag$FAIL" >> /test_output/test_results.tsv
+    echo -e 'failure\tCannot parse the previous release tag' > /test_output/check_status.tsv
+    exit 1
+fi
+
+# Whether the previous release is the release `$1` (major.minor) or older. If not, it logs the expired case named by the rest.
+function previous_release_at_most()
+{
+    local last_release=$1 && shift
+    if [[ $last_release =~ ^([0-9]+)\.([0-9]+)$ ]] \
+        && (( previous_release_version <= 10#${BASH_REMATCH[1]} * 100 + 10#${BASH_REMATCH[2]} ))
+    then
+        return 0
+    fi
+    echo "Expired special case of the upgrade check (until $last_release, the previous release is $previous_release_tag), delete it: $*" >&2
+    return 1
+}
+
 echo "Clone previous release repository"
 
 function clone_previous_release_repository()
@@ -237,13 +261,28 @@ timeout 2m clickhouse-client --query "KILL QUERY WHERE 1 SYNC" ||:
 # and it is reported instead of being read as "nothing is detached".
 echo "Restart the server if the stress phase left detached databases or tables"
 
-# The previous release's copy of `05816_kafka_server_local_file_properties` detaches its Kafka tables without
-# `PERMANENTLY`, and an interrupted run leaves one that the old server cannot attach, either detached itself or in a
-# database that could not be attached again. Its failed load at the restart below would fail every query over the
-# tables of its database (`ASYNC_LOAD_WAIT_FAILED`), so mark every leftover of these tables detached permanently, as
-# the test does on master. Removable once the previous release's copy of the test does it.
-find -L /var/lib/clickhouse/metadata -mindepth 2 -maxdepth 2 \
-    \( -name kafka_altered_table.sql -o -name kafka_altered_null_table.sql \) -exec touch {}.detached \; ||:
+# The previous release's copies of `05816_kafka_server_local_file_properties` and
+# `05998_kafka_keeper_offsets_from_named_collection` detach their Kafka tables without `PERMANENTLY`, and an
+# interrupted run leaves one that the old server cannot attach, either detached itself or in a database that could
+# not be attached again. Its failed load at the restart below would fail every query over the tables of its database
+# (`ASYNC_LOAD_WAIT_FAILED`), so mark every leftover of these tables detached permanently, as the tests do on master.
+# The copies of 26.12 do it.
+# Not in a `Replicated` database: Keeper still lists the table, so the replica would fail to recreate it at every start.
+if previous_release_at_most 26.11 "the permanent detach of the Kafka tables of 05816 and 05998"
+then
+    find -L /var/lib/clickhouse/metadata -mindepth 2 -maxdepth 2 \
+        \( -name kafka_altered_table.sql -o -name kafka_altered_null_table.sql \
+        -o -name kafka_a.sql -o -name kafka_b.sql -o -name kafka_c_renamed.sql \) \
+        -exec sh -c 'grep -qs "^ENGINE = Replicated(" "${1%/*}.sql" || touch "$1.detached"' sh {} \; ||:
+fi
+
+# The previous release's copy of `05564_custom_disk_source_grant` leaves `t_05564_n_src`, whose `storage_policy` names the
+# policy of a disk that another table of the test defines inline. A starting server resolves that name while it reads the
+# metadata, possibly before it has created the disk, and then cannot start (`UNKNOWN_POLICY`), so mark every table that
+# names the policy detached permanently, except in a `Replicated` database as above. Removable once the previous release's
+# copy of the test keeps its tables in a `Memory` database (https://github.com/ClickHouse/ClickHouse/pull/139198).
+find -L /var/lib/clickhouse/metadata -mindepth 2 -maxdepth 2 -name '*.sql' -exec grep -lsZ "'__05564_r_" {} + \
+    | xargs -0r -n1 sh -c 'grep -qs "^ENGINE = Replicated(" "${1%/*}.sql" || touch "$1.detached"' sh ||:
 
 detached_objects=unknown
 if database_metadata_files=$(find /var/lib/clickhouse/metadata -maxdepth 1 -name '*.sql' -printf '%f ' 2> /test_output/detached_objects_error.txt)
@@ -543,9 +582,9 @@ echo "Drop the row policies that cannot be applied to a table they cover"
 row_policy_check_failed=0
 row_policy_drop_failed=0
 # The errors of the server failing to analyze a query: an unknown column, table, database or function, a wrong type or
-# number of arguments or columns, or an invalid constant. A resource limit, a timeout, a lost connection or an error
-# that depends on the reader (access, settings) is none of them.
-analysis_errors='6|20|36|38|41|42|43|44|46|47|53|59|60|69|81|153|184|190|386|407|675'
+# number of arguments or columns, an invalid constant, or a construct the server does not implement. A resource limit,
+# a timeout, a lost connection or an error that depends on the reader (access, settings) is none of them.
+analysis_errors='6|20|36|38|41|42|43|44|46|47|48|53|59|60|69|81|153|184|190|386|407|675'
 if timeout 1m clickhouse-client --query "
         SELECT id FROM system.row_policies WHERE storage != 'users_xml' AND select_filter IS NOT NULL" > /tmp/row_policy_ids.txt
 then
@@ -578,9 +617,10 @@ then
             && continue
         # The run stops at the first table that fails. When that can be the table's own failure, check the tables one by
         # one: a table that fails the same way without the filter, because it cannot be analyzed or its files are gone
-        # (107 for Iceberg, 742 for Delta Lake) like those of a data lake table its test deleted, tells nothing about
-        # the filter.
-        if grep -qE "^Code: ($analysis_errors|107|742)\. DB::Exception: Received from " /tmp/row_policy_check_errors.txt
+        # (107 for Iceberg, 742 for Delta Lake) like those of a data lake table its test deleted, or its object storage
+        # cannot be listed (499) like the bucket of an `S3` table its test created without credentials, tells nothing
+        # about the filter.
+        if grep -qE "^Code: ($analysis_errors|107|499|742)\. DB::Exception: Received from " /tmp/row_policy_check_errors.txt
         then
             row_policy_verdict=keep
             row_policy_check_deadline=$((SECONDS + 300))
@@ -601,7 +641,7 @@ then
                     row_policy_verdict=judge
                     break
                 fi
-                table_check_error=$(grep -m1 -oE "^Code: ($analysis_errors|107|742)\. DB::Exception: Received from " /tmp/table_check_errors.txt ||:)
+                table_check_error=$(grep -m1 -oE "^Code: ($analysis_errors|107|499|742)\. DB::Exception: Received from " /tmp/table_check_errors.txt ||:)
                 if [ -z "$table_check_error" ] || [ "$table_check_error" != "$(grep -m1 -oE '^Code: [0-9]+\. DB::Exception: Received from ' /tmp/row_policy_check_errors.txt ||:)" ]
                 then
                     cat /tmp/table_check_errors.txt >> /tmp/row_policy_check_errors.txt
@@ -829,10 +869,18 @@ cat /etc/clickhouse-server/users.d/compatibility.xml
 
 # List of allowed reasons why the server cannot start up
 # ADD ENTRIES HERE ONLY IF YOU ARE CERTAIN THEY DO NOT INTRODUCE BACKWARD-INCOMPATIBLE CHANGES
-# 1. Lazy database engine has been removed in a backward-incompatible manner
+# 1. The substitutions `include`, `from_env` and `from_zk` have been removed from dynamic disks in a
+#    backward-incompatible manner (https://github.com/ClickHouse/ClickHouse/pull/139731): a table whose stored
+#    definition uses one of them is refused when the metadata is loaded. The previous release's tests of these
+#    substitutions leave such tables behind: `05495_custom_disk_identity_across_credentials_setting` never drops its
+#    `t_named` and `t_unnamed`, and `--fake-drop` keeps the tables of the other ones. Remove the entry when the
+#    previous release is 26.12 or newer: its tests do not create such tables.
 check_allow_list() {
     local log="/var/log/clickhouse-server/clickhouse-server.log"
-    if [ -f "$log" ] && rg -q "Unknown database engine: Lazy" "$log"; then
+    if [ -f "$log" ] && rg -q --text \
+        -e "Caught exception while loading metadata: .*not supported in the configuration of a dynamic disk" \
+        "$log"
+    then
         # cleanup errors
         echo -e "Found allow-listed error in logs. Suppressing failure"$OK > /test_output/test_results.tsv
         # Finishing tests because following checks would fail
@@ -904,10 +952,8 @@ mv /var/log/clickhouse-server/clickhouse-server.log /var/log/clickhouse-server/c
 cp /var/log/clickhouse-server/clickhouse-server.upgrade.log /test_output/clickhouse-server.upgrade.log
 
 # Error messages (we should ignore some errors)
-# FIXME https://github.com/ClickHouse/ClickHouse/issues/38643 ("Unknown index: idx.")
 # FIXME Not sure if it's expected, but some tests from stress test may not be finished yet when we restarting server.
 #       Let's just ignore all errors from queries ("} <Error> TCPHandler: Code:", "} <Error> executeQuery: Code:")
-# FIXME https://github.com/ClickHouse/ClickHouse/issues/39197 ("Missing columns: 'v3' while processing query: 'v3, k, v1, v2, p'")
 # Mutation errors are deliberately absent from this list: the mutations left unfinished by the stress
 #       phase are killed before the upgrade (the `KILL MUTATION` loop above), so the upgraded server has
 #       none to resume and a mutation error here is a real finding. Do not allow-list a new one - when a
@@ -915,20 +961,13 @@ cp /var/log/clickhouse-server/clickhouse-server.upgrade.log /test_output/clickho
 # Row-policy errors are absent for the same reason: the row policies whose filter cannot be applied to a table they
 #       cover are dropped before the upgrade. When a leftover policy's error reaches this scan, it is that drop step
 #       that is wrong.
+# `drop_until <release>` is an entry for what the previous release's tests leave behind that a later release fixes: it applies while
+#       the previous release is that release or older, and when it stops applying the job log says `Expired special case`, to delete
+#       it. An entry without a release is needed with every previous release, and its comment says why. When the cause of an entry
+#       is fixed, give it the last release without the fix.
 # `NO_SUCH_INTERSERVER_IO_ENDPOINT` is expected during upgrades because replicated tables try to fetch parts
 # from replicas that are being restarted and whose interserver endpoints are temporarily unavailable.
-# `Azure::Storage::StorageException.*Not found address of host` is a transient Azure blob DNS resolution failure
-#       for `openbucketforpublicci.blob.core.windows.net`. Filtered via regex in the secondary pipe below to match
-#       both the Azure SDK exception type AND the DNS error together, so non-Azure DNS errors are not masked.
-# `Cluster` + `Code: 198` + a first host label of one repeated character is the deliberately unresolvable
-#       host of `04725_distributed_async_insert_long_directory_name`. Master no longer carries that test, but
-#       this job runs the previous release's copy of the suite, cloned by tag above, and `--fake-drop` makes
-#       its `DROP` a no-op, so the `Remote` table survives into the upgrade restart, where attaching it
-#       resolves the address and logs the failure. The entry is needed until a release without the test is
-#       the previous one. Filtered via regex in the secondary pipe below to require the `Cluster` logger AND
-#       `Code: 198` AND a first host label of 64 or more identical characters, which is past the 63 octets
-#       RFC 1035 permits a label, so a genuine failure to resolve a cluster peer still fails this job.
-# `getInfoIfClickHouseDictionarySource` + `Code: 198` + the host `[x` is the same class for the dictionary of
+# `getInfoIfClickHouseDictionarySource` + `Code: 198` + the host `[x` is the dictionary of
 #       `05493_dictionary_host_unclosed_bracket`, whose source host cannot be resolved by design: `--fake-drop` keeps it in
 #       a shared `--database=test_N`, and the upgrade restart logs the failed resolution while it collects the dependencies
 #       of the dictionary. `[x` is neither a host name nor a bracketed IPv6 address, so a failure to resolve any real host
@@ -957,22 +996,10 @@ cp /var/log/clickhouse-server/clickhouse-server.upgrade.log /test_output/clickho
 #       failing a TTL merge on purpose: the column TTL resets `x` to 0, from which the `MATERIALIZED intDiv(100, x)` column
 #       of `t_column_ttl_materialized_undefined` cannot be computed. In a stress worker's shared `--database=test_N` the
 #       table outlives the test, as `--fake-drop` ignores its `DROP`, and both the previous release and the upgraded server
-#       retry the merge without end (issue #123953). The entry pins the code, the fixture's expression and the TTL context,
+#       retry the merge without end (issue #123953). The two entries, one per spelling of the constant (`100`, or
+#       `100_UInt8` when the analyzer builds the expression), pin the code, the fixture's expression and the TTL context,
 #       so any other failing TTL merge still fails this job.
-# `SystemLogQueue` + `Queue had been full` overflow happens under heavy stress test load and is not a
-#       compatibility bug. Filtered via regex in the secondary pipe below to require both the component name
-#       AND the specific overflow phrase together (the log format is `SystemLogQueue (system.<table>): Queue
-#       had been full ...`), so other SystemLogQueue errors are not masked.
-# `TraceCollector` + `CANNOT_READ_FROM_FILE_DESCRIPTOR` is a transient pipe close error during server shutdown,
-#       unrelated to upgrade compatibility. Filtered via regex in the secondary pipe below to require both
-#       the component name AND the specific error code together, so non-pipe TraceCollector errors are not masked.
 # `This engine is deprecated and is not supported in transactions` appears for Ordinary engine tables from old versions.
-# `e.what() = failed to parse response body` is a transient Azure blob storage batch-parsing error from
-#       `Azure::Storage::Blobs`. Narrowed with the `e.what() = ` prefix to only match caught C++ exceptions of this
-#       type (stable ClickHouse exception formatting), so arbitrary log lines containing the phrase are not masked.
-# `while loading statistics` + `ILLEGAL_STATISTICS` appears when the statistics file format version changes between
-#       releases. The new binary cannot deserialize old statistics files and throws ILLEGAL_STATISTICS (Code: 708).
-#       Filtered via regex in the secondary pipe below to require both the loading context AND the error code together.
 # `hash of uncompressed files doesn't match` + `is not byte-identical to data on another replicas` is expected while
 #       replicas run different versions (docs/guides/oss/update.mdx): the upgraded server redoes a merge or mutation that
 #       the other replica committed under the previous release, uncompressed part files such as `statistics.packed` change
@@ -980,28 +1007,6 @@ cp /var/log/clickhouse-server/clickhouse-server.upgrade.log /test_output/clickho
 #       divergent data of the part's own columns (`uncompressed hash of compressed files`), a different number of files
 #       and the KILL MUTATION `different columns hash` case still fail this job. Each projection is one uncompressed
 #       `<name>.proj` entry of the parent part's checksums, so divergent projection data is not detected here.
-# `No stream (column1_renamedcolumn1.bin) file checksum for column column1_renamed` is the unique signature of
-#       issue #102259 (`getFileNameForRenamedColumnStream` uses `substr(0, N)` instead of `substr(N)`, producing
-#       `<renamed><original>.bin` instead of `<renamed>.bin`). The fix is in PR #102689; until it lands, the
-#       upgraded server detaches the renamed-column parts of `02538_alter_rename_sequence`'s `wrong_metadata_wide`
-#       table. Matched via the exact corrupted filename + column name, which is unique to that test and that bug.
-# `No stream (ba1.bin) file checksum for column b` is the same bug observed on
-#       `02555_davengers_rename_chain`'s `wrong_metadata` table. The test chains `a -> a1` and then
-#       `a1 -> b`, so the corrupted file name is `<new=b><old=a1>.bin = ba1.bin` for column `b`. The
-#       `<column><stream>` combination is unique to this chained-rename test.
-# `wrong_metadata` + `Detaching broken part` + `backward incompatibility` is the follow-up cleanup line for
-#       the same issue: a "Detaching broken part" notice that does not contain the corrupted filename.
-#       Filtered via regex in the secondary pipe below to require all three substrings together, so unrelated
-#       broken-part detach messages are not masked. The regex matches both `wrong_metadata` (from
-#       `02555_davengers_rename_chain`) and `wrong_metadata_wide` (from `02538_alter_rename_sequence`).
-# `RaftInstance: session` + `failed to read rpc header from socket` + `due to error` is a benign NuRaft
-#       shutdown-time message emitted by `rpc_session::start` in `contrib/NuRaft/src/asio_service.cxx` when
-#       the peer side of an accepted RPC connection (in single-node Keeper this is a loopback `::1` client)
-#       closes its socket before the acceptor cancels its pending header read. The already-allow-listed sibling
-#       `RaftInstance: failed to accept a rpc connection due to error 125` is the inverse race (acceptor wins);
-#       this regex covers the other variant (peer wins, read returns EOF or another transient socket error).
-#       Filtered via regex in the secondary pipe below to require all three substrings together, so unrelated
-#       RaftInstance errors are not masked.
 # `Failed to flush system log system.metric_log` + `DEADLOCK_AVOIDED` is a transient lock-timeout emitted by
 #       `SystemLog<MetricLogElement>::flushImpl` when the background `MetricLog` flush loop races with the
 #       ongoing upgrade-test shutdown sequence. Another worker (DROP/RENAME/DETACH on `system.metric_log`,
@@ -1011,57 +1016,6 @@ cp /var/log/clickhouse-server/clickhouse-server.upgrade.log /test_output/clickho
 #       regex in the secondary pipe below to require BOTH the `SystemLog` flush wrapper for `metric_log` AND
 #       the `DEADLOCK_AVOIDED` error code together, so unrelated lock-timeout errors and unrelated
 #       `metric_log` errors are not masked.
-# `PostgreSQLConnectionPool: Connection error` and `DatabasePostgreSQL::removeOutdatedTables` + `Connection to`
-#       + `failed` are benign background-reconnection errors from a `DatabasePostgreSQL` engine left behind by
-#       `04210_show_remote_databases_in_system_tables` when the stress phase interrupts that test between its
-#       `CREATE DATABASE ... ENGINE = PostgreSQL('192.0.2.1:5432', ...)` and the final `DROP DATABASE` (the
-#       documentation IP `192.0.2.1`, RFC 5737, is intentionally unreachable). `DatabasePostgreSQL::startup`
-#       always activates the `PostgreSQLCleanerTask`, so after the upgrade restart the leftover database's cleaner
-#       task (`removeOutdatedTables`) tries to connect and the connection pool logs `<Error>` for each retry.
-#       Filtered via regex in the secondary pipe below to require the PostgreSQL connection-pool / cleaner-task
-#       context AND a connection failure to the known 04210 fixture host `192.0.2.1:5432` together, so a real
-#       cleaner-task connect failure on a different (persisted) host, or a non-connection PostgreSQL regression
-#       (auth, protocol, query errors), still fails this job.
-#       The same leftover `DatabasePostgreSQL` engine reaches the same unreachable host through two more code
-#       paths that also log the benign connection failure, so they are filtered the same way:
-#       `DatabasePostgreSQL::getTablesIterator` (a `system.tables` scan reads the leftover engine and probes
-#       the pool; it deliberately swallows the error and logs it via `tryLogCurrentException`), and
-#       `AsyncLoader::worker` (the post-upgrade startup asynchronously loads the leftover engine and logs the
-#       same `POSTGRESQL_CONNECTION_FAILURE` (Code: 614) exception). Both matchers require the PostgreSQL
-#       code-path context AND a connection failure to the known 04210 fixture host `192.0.2.1:5432` together
-#       (the `AsyncLoader` one additionally pins the PostgreSQL-specific `Code: 614`). `PoolWithFailover::get`
-#       builds every `pqxx::broken_connection` into the same `Code: 614` / `Connection to <host_port> failed`
-#       text, so scoping to the fixture host (not any `Connection to .* failed`) keeps genuine connect-time
-#       PostgreSQL regressions on a persisted `DatabasePostgreSQL` (a different host, or a non-614 code)
-#       still failing this job.
-# The MySQL matchers below filter the same class of benign connection failure from a `DatabaseMySQL` engine
-#       that `04210_show_remote_databases_in_system_tables` also creates
-#       (`ENGINE = MySQL('192.0.2.1:3306', ...)`, the same unreachable RFC 5737 host). On the post-upgrade
-#       restart the engine probes the server while loading the persisted object and logs `<Error>` for the
-#       expected connection failure. Filtered to require the MySQL component AND the connection-failure
-#       symptom together, so real MySQL regressions (auth, protocol, query errors) are not masked.
-# `is broken and needs manual correction` / `while loading part` + Code 697 (CANNOT_RESTORE_TO_NONENCRYPTED_DISK)
-#       is a benign leftover-state error from the `Backup` database engine. The `03276`/`03277`/`03278`/`03279`
-#       backup-database tests `CREATE DATABASE ... ENGINE = Backup(...)` and drop it, but the upgrade check runs
-#       the client with `--fake-drop` (DROP queries are ignored), so the database survives into the upgrade
-#       restart. When the run randomly enables `--encrypted-storage`, the backed-up parts are encrypted; on
-#       restart the MergeTree part loader reads them through the Backup engine's `DiskBackup` (a non-encrypted
-#       virtual disk), so `BackupImpl::readFileImpl` rejects each encrypted part with Code 697 and the loader logs
-#       it as a broken part. This is expected: an encrypted backup stores already-encrypted bytes and no disk key,
-#       so it can only be read back on an encrypted disk; the Backup DB engine cannot serve it, no crash/data loss.
-#       Scoped to the part-loader wrapper (`is broken and needs manual correction` OR `while loading part`), which
-#       Code 697 only carries on this background Backup-engine read path (`BackupImpl.cpp` readFileImpl, ~912).
-#       The explicit RESTORE-to-disk path (`copyFileToDisk`, ~1038) throws the same message straight to the client
-#       without a part-loader wrapper, so a real regression restoring an encrypted backup to a non-encrypted
-#       destination still surfaces. The scope is database-name-independent, so it covers all four tests regardless
-#       of the surviving DB name (`03279` -> `..._inner_backup_database`; `03277` -> `..._restore`). The follow-up
-#       `Detaching broken part` + `backward incompatibility` cleanup line carries no Code 697 message, so it is
-#       matched by the sibling regex below, scoped to the backup-database DB-name tokens (`backup_database` for
-#       `03276`/`03278`/`03279`, and the full unique test-name prefix
-#       `03277_database_backup_database_file_engine.*_restore` for `03277`) so unrelated broken-part errors are not
-#       masked. `03277`'s restore DB is named `${CLICKHOUSE_TEST_UNIQUE_NAME}_restore`, which embeds the test file
-#       name, so keying on the bare `_restore` token would also swallow real regressions for ordinary restored
-#       objects created by other previous-release tests (e.g. `${TABLE}_restored`, `t_restore_*`).
 # `DDLWorker(rdb_test_...)` + `Error on initialization of rdb_test_...` + `Mapping for table with UUID=... already
 #       exists` + `TABLE_ALREADY_EXISTS` is benign noise from the `--replicated-database` test wrapper during the
 #       upgrade restart. `clickhouse-test --replicated-database` creates each test's database as
@@ -1089,10 +1043,15 @@ cp /var/log/clickhouse-server/clickhouse-server.upgrade.log /test_output/clickho
 #       collision on any other database, or any other error of that database, still fails this job.
 # `StorageFileLog` + `The absolute data path should be inside` is expected:
 #       `04202_filelog_attach_path_outside_user_files` has an explicit `ATTACH` query for a path outside `user_files_path`.
+#       The copy of 26.12 expects the server to refuse it.
 # `StorageFileLog::StorageFileLog` + `neither a regular file, nor a directory` (a file path) or
 #       `The directory ... of the path ... does not exist` or `Globs are supported only in the file name of the path`
 #       (a glob path; the second when the directory name has glob characters) is a `FileLog` table left behind without its
 #       files by a test whose `DROP TABLE` did not run. Scoped to the tests that do this, so a missing path of any other table still fails.
+# `StorageKafka` + a `users` table + `Invalid frame size 1213486160` (`HTTP` read as a Kafka frame size) is the table of
+#       `04092_kafka_named_tuple_dot_access`: its broker `localhost:10000` is Azurite's HTTP port in this job, and `--fake-drop`
+#       keeps the table and its view, so the upgraded server polls it twice a second. Another table, frame size or Kafka error
+#       still fails this job. The copy of 26.12 uses a closed port.
 # `PartMovesBetweenShardsOrchestrator` + `NO_SUCH_DATA_PART` on the shard of `05565_part_move_to_shard_source_part_removed`
 #       or of `05842_part_move_to_shard_source_part_mutated` is the move of these tests, whose part they remove or replace
 #       by a mutation on purpose: the stress phase can stop the file before its `KILL PART_MOVE_TO_SHARD`, and the upgraded
@@ -1117,8 +1076,8 @@ cp /var/log/clickhouse-server/clickhouse-server.upgrade.log /test_output/clickho
 #       the previous release leaves the files of that column in the new part on an object storage disk without listing
 #       them in `checksums.txt` (https://github.com/ClickHouse/ClickHouse/issues/134206). The upgraded server loads such
 #       a part as outdated and removes it: removing the listed files leaves the directory non-empty, and the part is then
-#       removed recursively. It is fixed in https://github.com/ClickHouse/ClickHouse/pull/134298, so the parts written by
-#       the upgraded server do not have it; remove both entries when the previous release has the fix. The first entry
+#       removed recursively. It is fixed in https://github.com/ClickHouse/ClickHouse/pull/134298 (26.12), so the parts
+#       written by the upgraded server do not have it. The first entry
 #       requires the tables of these tests (including the `t_absent_` ones of `04869` and `05031`), so the same error for
 #       any other table still fails this job. It accepts both variants of the reason: `strerror: Directory not empty` on
 #       an encrypted disk, where the error comes from the metadata transaction, and `the directory is not empty` on a
@@ -1132,6 +1091,12 @@ cp /var/log/clickhouse-server/clickhouse-server.upgrade.log /test_output/clickho
 #       `Code: 241` can stop the file between the two, and then every restart, of the previous release too, refuses to
 #       attach the table. Requires the attach thread, the fixture table and the code together, so the same refusal of
 #       any other table still fails this job.
+# `ReplicatedMergeTreeAttachThread` + `TOO_MANY_UNEXPECTED_DATA_PARTS` on `t_fetch_missing_znode_r2` /
+#       `t_merge_missing_znode_r2` is the fixture of `05229_fetch_entry_for_local_part_missing_in_zookeeper` /
+#       `05230_merge_entry_for_local_part_missing_in_zookeeper`: each removes the ZooKeeper node of the only part of
+#       `r2` by hand and drops both tables only in its last statement. A file stopped before that statement leaves the
+#       table, and then every restart refuses to attach it. Requires the attach thread, the fixture tables and the code
+#       together, so the same refusal of any other table still fails this job.
 # `MutatePlainMergeTreeTask` / `MergeTreeBackgroundExecutor` + `FUNCTION_THROW_IF_VALUE_IS_NON_ZERO` for the task
 #       `1_1_1_0_3` is the mutation of `05331_replace_partition_covers_outdated_mutated_parts`, which fails on purpose
 #       (`k = 2 OR throwIf(k = 1)`). When an injected `Code: 241` fails the commit of the empty covering part of its
@@ -1156,103 +1121,62 @@ grep -ao -e "<Error> test_[a-z0-9_]*\.dst\( ([0-9a-f-]*)\)\?: .*StorageReplicate
     | sed -e 's/.*&part=\([A-Za-z0-9_-]*\)&$/<Error> InterserverIOHTTPHandler: Code: 232\\. DB::Exception: No part \1 in table\\. (NO_SUCH_DATA_PART)/' \
     | sort -u > /tmp/part_move_fixture_missing_parts.txt
 
+# Drops the lines that match the grep arguments after `$1` while the previous release is the release `$1` or older.
+function drop_until()
+{
+    local last_release=$1 && shift
+    if previous_release_at_most "$last_release" "$*"
+    then
+        grep -av "$@"
+    else
+        cat
+    fi
+}
+
 echo "Check for Error messages in server log:"
 rg -Fav -e "Code: 236. DB::Exception: Cancelled merging parts" \
            -e "Code: 236. DB::Exception: Cancelled mutating parts" \
-           -e "REPLICA_IS_ALREADY_ACTIVE" \
-           -e "REPLICA_ALREADY_EXISTS" \
            -e "ALL_REPLICAS_LOST" \
            -e "DDLWorker: Cannot parse DDL task query" \
            -e "RaftInstance: failed to accept a rpc connection due to error 125" \
            -e "UNKNOWN_DATABASE" \
-           -e "NETWORK_ERROR" \
            -e "UNKNOWN_TABLE" \
-           -e "ZooKeeperClient" \
            -e "KEEPER_EXCEPTION" \
-           -e "DirectoryMonitor" \
            -e "DistributedInsertQueue" \
-           -e "TABLE_IS_READ_ONLY" \
-           -e "Code: 1000, e.code() = 111, Connection refused" \
-           -e "Error during draining" \
-           -e "Timeout during draining" \
-           -e "UNFINISHED" \
-           -e "NETLINK_ERROR" \
-           -e "Renaming unexpected part" \
            -e "PART_IS_TEMPORARILY_LOCKED" \
            -e "and a merge is impossible: we didn't find" \
            -e "found in queue and some source parts for it was lost" \
            -e "is lost forever." \
-           -e "Unknown index: idx." \
            -e "} <Error> TCPHandler: Code:" \
            -e "} <Error> executeQuery: Code:" \
-           -e "Missing columns: 'v3' while processing query: 'v3, k, v1, v2, p'" \
-           -e "The set of parts restored in place of" \
-           -e "(ReplicatedMergeTreeAttachThread): Initialization failed. Error" \
-           -e "Code: 269. DB::Exception: Destination table is myself" \
-           -e "Coordination::Exception: Connection loss" \
-           -e "No connection to ZooKeeper, cannot get shared table ID" \
-           -e "Session expired" \
-           -e "TOO_MANY_PARTS" \
-           -e "Authentication failed" \
            -e "Cannot flush" \
-           -e "Container already exists" \
-           -e "doesn't have metadata version on disk" \
-           -e "Unknown codec family: ZSTD_QAT" \
-           -e "Unknown codec family: DEFLATE_QPL" \
-           -e "Bad get: has String, requested UInt64. (BAD_GET" \
-           -e "Disk does not support stat. (NOT_IMPLEMENTED" \
-           -e "QUALIFY clause is not supported in the old analyzer" \
-           -e "Cannot open file /var/lib/clickhouse/access/" \
            -e "NO_SUCH_INTERSERVER_IO_ENDPOINT" \
-           -e "Mapping for table with UUID=1f474183-1403-4282-9309-21f6e3518dab already exists" \
            -e "Cannot parse projection test_projection" \
-           -e "Key expressions cannot contain subqueries" \
-           -e "Expression must be deterministic but it contains non-deterministic part" \
            -e "This engine is deprecated and is not supported in transactions" \
-           -e "e.what() = failed to parse response body" \
-           -e "Tuple element name 'null' is reserved" \
-           -e "No stream (column1_renamedcolumn1.bin) file checksum for column column1_renamed" \
-           -e "No stream (ba1.bin) file checksum for column b" \
            -e "Query memory tracker: fault injected" \
            -e "Code: 153. DB::Exception: Division by zero: while executing 'FUNCTION intDiv(100 :: 1, x :: 0) -> intDiv(100, x) Int8 : 3': While executing TTL. (ILLEGAL_DIVISION)" \
+           -e "Code: 153. DB::Exception: Division by zero: while executing 'FUNCTION intDiv(100_UInt8 :: 1, x :: 0) -> intDiv(100_UInt8, x) Int8 : 3': While executing TTL. (ILLEGAL_DIVISION)" \
     /test_output/clickhouse-server.upgrade.log \
-    | grep -av -e "_repl_01111_.*Mapping for table with UUID" \
     | grep -av -e "Error on initialization of rdb_test_.*Mapping for table with UUID=.*already exists.*TABLE_ALREADY_EXISTS" \
     | grep -av -e "DDLWorker(rdb2_03206_replication_lag_metric_.*Mapping for table with UUID=.*already exists.*TABLE_ALREADY_EXISTS" \
-    | grep -av -e "Azure::Storage::StorageException.*Not found address of host" \
-    | grep -av -e "Cluster: Code: 198.*Not found address of host: \(.\)\1\{63,\}" \
     | grep -av -e "getInfoIfClickHouseDictionarySource.*Code: 198\. DB::NetException: Not found address of host: \[x\. (DNS_ERROR)" \
     | grep -av -e "StorageKeeperMap (.*\.\`05024_keeper_map_parenthesized_metadata.*Failed to activate table because of invalid metadata in ZooKeeper" \
     | grep -av -e "RefreshTask(test_[a-z0-9_]*_r\.bad_mv): Keeper server doesn't have all feature flags required by refreshable MV: MULTI_READ, CREATE_IF_NOT_EXISTS\. The view is stopped\." \
     | grep -av -e "<Error> shard_1\.data (ReplicatedMergeTreeAttachThread): Initialization failed, table will remain readonly\. Error: Code: 27\. DB::Exception: Cannot parse input: expected 'columns format version: 1.n' at end of stream" \
-    | grep -av -e "SystemLogQueue.*Queue had been full" \
-    | grep -av -e "TraceCollector.*CANNOT_READ_FROM_FILE_DESCRIPTOR" \
-    | grep -av -e "while loading statistics.*ILLEGAL_STATISTICS" \
     | grep -av -e "(\(Merge\|Mutate\)FromLogEntryTask): Code: 40\. DB::Exception: Checksums of parts don't match: hash of uncompressed files doesn't match ([0-9a-f]* vs [0-9a-f]*)\. (CHECKSUM_DOESNT_MATCH) (version .*)\. Data after \(merge\|mutation\) is not byte-identical to data on another replicas\." \
-    | grep -av -e "wrong_metadata.*Detaching broken part.*backward incompatibility" \
-    | grep -av -e "RaftInstance: session.*failed to read rpc header from socket.*due to error" \
     | grep -av -e "SystemLog.*Failed to flush system log system\.metric_log.*DEADLOCK_AVOIDED" \
-    | grep -av -e "PostgreSQLConnectionPool: Connection error.*192\.0\.2\.1., port 5432 failed" \
-    | grep -av -e "DatabasePostgreSQL::removeOutdatedTables.*Connection to .192\.0\.2\.1:5432. failed" \
-    | grep -av -e "DatabasePostgreSQL::getTablesIterator.*Connection to .192\.0\.2\.1:5432. failed" \
-    | grep -av -e "AsyncLoader::worker.*Code: 614.*Connection to .192\.0\.2\.1:5432. failed" \
-    | grep -av -e "mysqlxx::Pool.*Failed to connect to MySQL" \
-    | grep -av -e "Application: Connection to mysql failed" \
-    | grep -av -e "DatabaseMySQL.*Connections to mysql failed" \
-    | grep -av -e "is broken and needs manual correction.*is encrypted in the backup, it can be restored only to an encrypted disk" \
-    | grep -av -e "while loading part.*is encrypted in the backup, it can be restored only to an encrypted disk" \
-    | grep -av -e "backup_database.*Detaching broken part.*backward incompatibility" \
-    | grep -av -e "03277_database_backup_database_file_engine.*_restore.*Detaching broken part.*backward incompatibility" \
-    | grep -av -e "StorageFileLog (.*): The absolute data path should be inside" \
-    | grep -av -e "StorageFileLog::StorageFileLog(.*): Code: 36\. DB::Exception: The path .*/user_files/\(02889_file_log_save_errors\|05316_file_log_copytruncate\|05316_file_log_error_does_not_lock_table\|05316_file_log_relative_path\|05317_file_log_partial_last_line\|05318_file_log_one_bad_file\|05319_file_log_rename_in_reused_inode\|05394_file_log_modify_after_rename_recreate\|05394_filelog_engine_file_source_grant\|05395_filelog_drop_idle_while_other_busy\|06017_values_format_no_expressions_filelog\)_.* neither a regular file, nor a directory" \
+    | drop_until 26.11 -e "StorageFileLog (.*): The absolute data path should be inside" \
+    | grep -av -e "StorageFileLog::StorageFileLog(.*): Code: 36\. DB::Exception: The path .*/user_files/\(02889_file_log_save_errors\|05316_file_log_copytruncate\|05316_file_log_error_does_not_lock_table\|05316_file_log_relative_path\|05317_file_log_partial_last_line\|05318_file_log_one_bad_file\|05319_file_log_rename_in_reused_inode\|05394_file_log_modify_after_rename_recreate\|05394_filelog_engine_file_source_grant\|05395_filelog_drop_idle_while_other_busy\|06017_values_format_no_expressions_filelog\|06184_filelog_engine_arguments_evaluated_as_user\)_.* neither a regular file, nor a directory" \
     | grep -av -e "StorageFileLog::StorageFileLog(.*): Code: 36\. DB::Exception: Globs are supported only in the file name of the path .*/user_files/05316_file_log_globs_" \
     | grep -av -e "StorageFileLog::StorageFileLog(.*): Code: 36\. DB::Exception: The directory .*/user_files/05316_file_log_globs_.* of the path .* does not exist" \
+    | drop_until 26.11 -e "<Error> StorageKafka (test_[a-z0-9_]*\.users): Exception during poll: Invalid frame size 1213486160 (a response has at most [0-9]* bytes" \
     | grep -av -e "(PartMovesBetweenShardsOrchestrator): .*Code: 232\. DB::Exception: Part [^ ]* is not active on replica [^ ]*, it cannot be attached on shard /clickhouse/\(05565_part_move_to_shard_source_part_removed\|05842_part_move_to_shard_source_part_mutated\)_[^/]*/dst\. (NO_SUCH_DATA_PART)" \
     | grep -av -e "<Error> test_[a-z0-9_]*\.dst\( ([0-9a-f-]*)\)\?: .*StorageReplicatedMergeTree::processQueueEntry.*Code: 86\. DB::HTTPException: Received error from remote server [^ ]*%2Fclickhouse%2F05842_part_move_to_shard_source_part_mutated_[^%]*%2Fsrc%2Freplicas%2Fr1&part=[A-Za-z0-9_-]*&.*Code: 232\. DB::Exception: No part [^ ]* in table\. (NO_SUCH_DATA_PART)" \
     | grep -av -f /tmp/part_move_fixture_missing_parts.txt \
-    | grep -av -e "<Error> test_[a-z0-9_]*\.t_\(sibling\|two_indices\|rematerialize\|absent\)_[a-z_]*\( ([0-9a-f-]*)\)\?: Cannot quickly remove directory [^ ]*/delete_tmp_[^/ ]* by removing files; fallback to recursive removal\. Reason: Code: 566\. .*\(strerror: Directory not empty\|Unable to remove directory [^ ]*/delete_tmp_[^/ ]*, the directory is not empty\).*(CANNOT_RMDIR)" \
-    | grep -av -e "<Error> void DB::MetadataOperationsHolder::commit(): Code: 566\. DB::ErrnoException: Cannot remove directory /var/lib/clickhouse/disks/s3/[^ ]*/delete_tmp_[^/ ]*: , errno: 39, strerror: Directory not empty: While committing metadata operation" \
+    | drop_until 26.11 -e "<Error> test_[a-z0-9_]*\.t_\(sibling\|two_indices\|rematerialize\|absent\)_[a-z_]*\( ([0-9a-f-]*)\)\?: Cannot quickly remove directory [^ ]*/delete_tmp_[^/ ]* by removing files; fallback to recursive removal\. Reason: Code: 566\. .*\(strerror: Directory not empty\|Unable to remove directory [^ ]*/delete_tmp_[^/ ]*, the directory is not empty\).*(CANNOT_RMDIR)" \
+    | drop_until 26.11 -e "<Error> void DB::MetadataOperationsHolder::commit(): Code: 566\. DB::ErrnoException: Cannot remove directory /var/lib/clickhouse/disks/s3/[^ ]*/delete_tmp_[^/ ]*: , errno: 39, strerror: Directory not empty: While committing metadata operation" \
     | grep -av -e "<Error> test_[a-z0-9_]*\.t_replace_cover_rep (ReplicatedMergeTreeAttachThread): Initialization failed, table will remain readonly\. Error: Code: 231\. DB::Exception: The local set of parts of table test_[a-z0-9_]*\.t_replace_cover_rep .*(TOO_MANY_UNEXPECTED_DATA_PARTS)" \
+    | grep -av -e "<Error> test_[a-z0-9_]*\.t_\(fetch\|merge\)_missing_znode_r2 (ReplicatedMergeTreeAttachThread): Initialization failed, table will remain readonly\. Error: Code: 231\. DB::Exception: The local set of parts of table test_[a-z0-9_]*\.t_\(fetch\|merge\)_missing_znode_r2 .*(TOO_MANY_UNEXPECTED_DATA_PARTS)" \
     | grep -av -e "\({[0-9a-f-]*::1_1_1_0_3} <Error> MutatePlainMergeTreeTask\|{[0-9a-f-]*::1_1_1_0_3} <Error> virtual bool DB::MutatePlainMergeTreeTask::executeStep()\|<Error> MergeTreeBackgroundExecutor: Exception while executing background task {[0-9a-f-]*::1_1_1_0_3}\): Code: 395\. DB::Exception: Value passed to 'throwIf' function is non-zero: while executing 'FUNCTION or(equals(__table1\.k, 2_UInt8) :: 3, throwIf(equals(__table1\.k, 1_UInt8)) :: 2) -> .*(FUNCTION_THROW_IF_VALUE_IS_NON_ZERO)" \
     | grep -av -e "<Error> test_[a-z0-9_]*\.already_exists_[12] (ReplicatedMergeTreeAttachThread): Initialization failed, table will remain readonly\. Error: Code: 220\. DB::Exception: Duplicate interserver IO endpoint: DataPartsExchange:default:/clickhouse/tables/[0-9a-f-]*/s1/replicas/r1\. (DUPLICATE_INTERSERVER_IO_ENDPOINT)" \
     | grep -Fa "<Error>" > /test_output/upgrade_error_messages.txt || true
