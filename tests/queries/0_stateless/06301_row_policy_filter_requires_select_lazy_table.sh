@@ -59,3 +59,8 @@ run "${user}" "CREATE ROW POLICY p_part ON ${db}.t USING _part != '' TO ${user}"
 stored p_part
 
 run "${user}" "SELECT _partition_value FROM ${db}.t"
+
+${CLICKHOUSE_CLIENT} --query "GRANT SELECT(_part) ON ${db}.t TO ${user}"
+reattach
+run "${user}" "CREATE ROW POLICY p_part ON ${db}.t USING _part != '' TO ${user}"
+run "${user}" "SELECT id FROM ${db}.t ORDER BY id"

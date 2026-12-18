@@ -600,7 +600,7 @@ ALTER [ROW] POLICY [IF EXISTS]
 
 Without `RENAME TO`, packing matches `ParserRowPolicyNames`: multiple names on **one** target, one name on **multiple** targets, or mixed `name ON target` pairs. Multi-name × multi-table (`p1, p2 ON t1, t2`) is **not** accepted. Optional `ON CLUSTER` applies once to the whole statement; run separate `ALTER ROW POLICY` statements when different clusters are required.
 
-Since version 27.1, `USING` requires the same `SELECT` privileges as in `CREATE ROW POLICY`, and `TO` without `USING` requires them for the current condition of the policy. With `ON CLUSTER`, `USING` and `TO` without `USING` require `SELECT` on the whole table, because another server can have another copy of the table or another condition for the policy. This does not apply when the servers run the query as its user: with the server setting `distributed_ddl_use_initial_user_and_roles` and `distributed_ddl_entry_format_version` 8 or higher.
+Since version 27.1, `USING` requires the same `SELECT` privileges as in `CREATE ROW POLICY`, and `TO` without `USING` requires them for the current condition of the policy. With `ON CLUSTER`, `USING` and `TO` without `USING` require `SELECT` on the whole table (on the whole database for `database.*`), because another server can have another copy of the table or another condition for the policy. This does not apply when the servers run the query as its user: with the server setting `distributed_ddl_use_initial_user_and_roles` and `distributed_ddl_entry_format_version` 8 or higher.
 
 Examples:
 
