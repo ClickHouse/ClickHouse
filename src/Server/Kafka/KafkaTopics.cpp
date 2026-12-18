@@ -1090,7 +1090,21 @@ void produce(
                 block.insert({ColumnNullable::create(std::move(column), std::move(null_map)), makeNullable(type), "timestamp"});
             }
             else
+            {
+                /// A non-nullable column keeps the sentinel only if it stores milliseconds: a `DateTime` would clamp -1 ms to 1970
+                /// and a `DateTime64` with a lower precision would round it to a different time, which is read back as a timestamp.
+                const auto * target_type = typeid_cast<const DataTypeDateTime64 *>(topic.timestamp_type.get());
+                if (!target_type || target_type->getScale() < 3)
+                {
+                    for (size_t record_index : row_records)
+                        if (batch.records[record_index].timestamp == -1)
+                            throw Error(ErrorCode::INVALID_TIMESTAMP, ErrorCodes::INCORRECT_DATA,
+                                "A record without a timestamp cannot be written into the topic {}, where the column `timestamp` is `{}`: "
+                                "it needs a nullable column or `DateTime64` with a precision of at least milliseconds",
+                                topic.name, topic.timestamp_type->getName());
+                }
                 block.insert({std::move(column), type, "timestamp"});
+            }
         }
 
         if (topic.headers_type)
