@@ -7982,6 +7982,18 @@ only when col is of String or FixedString type.
 Rewrite aggregate functions with if expression as argument when logically equivalent.
 For example, `avg(if(cond, col, null))` can be rewritten to `avgOrNullIf(cond, col)`. It may improve performance.
 )", 0) \
+    DECLARE(Bool, optimize_rewrite_aggregate_function_or_null, true, R"(
+Rewrite the aggregate functions `sumOrNull`, `avgOrNull`, `minOrNull` and `maxOrNull` into the plain function and a check that there was a row to aggregate.
+For example, `sumOrNull(x)` is calculated as `if(count() = 0, NULL, sum(x))`.
+
+The plain functions are then answered from projections and from the statistics of data parts instead of reading the table.
+An aggregate projection has to calculate `count` to be used for these functions.
+The argument of the function stays as it is: the optimizations of arithmetic inside aggregate functions, such as calculating `sum(x + 1)` as `sum(x) + count(x)`, do not apply.
+A function is not rewritten if a projection of a table of the query contains it in the `-OrNull` form, because such a projection answers only that form.
+
+It also applies to the functions that get the `-OrNull` suffix from the setting [`aggregate_functions_null_for_empty`](#aggregate_functions_null_for_empty), if the query reads only from `MergeTree` tables of this server without parallel replicas.
+)", 0, \
+        {"27.1", false, true, "New setting to answer `sumOrNull`, `avgOrNull`, `minOrNull` and `maxOrNull` from projections and statistics, like the plain functions."}) \
     DECLARE(Bool, optimize_rewrite_array_exists_to_has, true, R"(
 Rewrite arrayExists() functions to has() when logically equivalent. For example, arrayExists(x -> x = 1, arr) can be rewritten to has(arr, 1)
 )", 0, \
@@ -10455,6 +10467,16 @@ Enables throwing an exception if there was an error when analyzing scan predicat
 Enables delta-kernel internal data pruning.
 )", 0, \
         {"25.8", true, true, "New setting"}) \
+    DECLARE(Bool, delta_lake_report_scan_totals_upfront, true, R"(
+When reading a Delta Lake table, find out from the table metadata how much the query has to read before it reads the data files, so that the totals are known soon after the query starts: `total_rows_approx` and `total_bytes_approx` in `system.processes`, the totals in the progress sent to the client, and the estimate checked by `max_estimated_execution_time` and `max_rows_to_read`.
+
+The totals are for the data files left after pruning by partitions and by the statistics in the Delta log. They are reported once, when all of these files are known. The number of rows is the sum of `numRecords` of the files (rows removed by deletion vectors are counted) and is reported only if every file has it; the number of bytes is the total size of the files. Rows skipped later while a file is read (by the statistics of a Parquet file, `PREWHERE`, the query condition cache) are in the totals, so the number of read rows may stay below the total.
+
+If a query reads more data files than one listing batch holds (`s3_list_object_keys_size` and the like), the totals take an additional pass over the Delta log, which reads its files once more.
+
+When disabled, the number of rows grows as the data files are opened. The same happens with a filter on the `_path` or `_file` virtual columns, and when the read is distributed over a cluster.
+)", 0, \
+        {"27.1", false, true, "New setting to report the totals of a read of a Delta Lake table (rows and bytes) from its metadata before the data files are read. Before, the total number of rows grew as the data files were opened."}) \
     DECLARE(NonZeroUInt64, delta_lake_insert_max_rows_in_data_file, 1000000, R"(
 Defines a rows limit for a single inserted data file in delta lake.
 )", 0, \
@@ -12070,12 +12092,6 @@ The accelerated patterns are `%value%`, `value%` and `%value`, as well as the `s
 A `multiSearchAny`, `multiSearchAnyUTF8`, `multiSearchAnyCaseInsensitive` or `multiSearchAnyCaseInsensitiveUTF8` call with one needle is searched as `%value%`.
 )", 0, \
         {"26.4", true, true, "New setting"}) \
-    DECLARE(Bool, use_text_index_for_substring_search, false, R"(
-Use the text index for `position(s, 'value') > 0` and the equivalent comparisons of `positionUTF8`, `countSubstrings` and their case-insensitive versions, by evaluating them as `s LIKE '%value%'` (`ILIKE` for the case-insensitive functions).
-
-Disabled by default because the dictionary scan that evaluates such a pattern can be slower than searching the column, e.g. when most rows have a token of their own, such as a unique id.
-)", 0, \
-        {"26.12", false, false, "New setting"}) \
     DECLARE(UInt64, text_index_like_min_pattern_length, 4, R"(
 Minimum length of the alphanumeric needle in a LIKE/ILIKE pattern, or of a `startsWith`/`endsWith` needle,
 required to use the text index LIKE evaluation by the dictionary scan.

@@ -293,7 +293,6 @@ add_contrib (xxHash-cmake xxHash)
 if (ENABLE_TESTS OR ENABLE_BENCHMARKS)
     add_contrib (google-benchmark-cmake google-benchmark)
 endif ()
-add_contrib (ulid-c-cmake ulid-c)
 
 add_contrib (libssh-cmake libssh)
 
