@@ -59,7 +59,14 @@ struct DeepCopyPtr : Pointer
     {
     }
     DeepCopyPtr(DeepCopyPtr &&) noexcept = default;
-    DeepCopyPtr & operator=(const DeepCopyPtr & other) { return *this = DeepCopyPtr(other); }
+    DeepCopyPtr & operator=(const DeepCopyPtr & other)
+    {
+        /// Copied into a temporary first, so that a throw leaves the pointed object as it was. The self-check also
+        /// spares a copy of it, and `cert-oop54-cpp` does not recognize the idiom without one.
+        if (this != &other)
+            *this = DeepCopyPtr(other);
+        return *this;
+    }
     DeepCopyPtr & operator=(DeepCopyPtr &&) noexcept = default;
 };
 
