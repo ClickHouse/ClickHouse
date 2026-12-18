@@ -8,7 +8,7 @@
 
 /// `Poco::AccessExpireCache` (the context access cache, the role cache) keeps two containers which refer to each other:
 /// the keys with an iterator into the time index, and the time index. An allocation which fails while one of them is
-/// being updated must leave both as they were.
+/// being updated must leave both as they were. The values are in a third container, which must hold the same keys.
 
 namespace
 {
@@ -59,6 +59,10 @@ struct Strategy : public Poco::AccessExpireStrategy<Key, int>
         return true;
     }
 
+    [[nodiscard]] size_t keyCount() const { return _keys.size(); }
+
+    [[nodiscard]] bool hasKey(const Key & key) const { return _keys.contains(key); }
+
     /// The key which expires first comes first.
     [[nodiscard]] std::string keysByExpiration() const
     {
@@ -73,10 +77,19 @@ struct Cache : public Poco::AbstractCache<Key, int, Strategy>
 {
     Cache() : Poco::AbstractCache<Key, int, Strategy>(Strategy(600000)) {}
 
+    /// The strategy is consistent and holds the keys of the values, no more and no less.
     [[nodiscard]] bool isConsistent()
     {
         Poco::FastMutex::ScopedLock lock(_mutex);
-        return _strategy.isConsistent();
+        if (!_strategy.isConsistent() || _data.size() != _strategy.keyCount())
+            return false;
+
+        for (const auto & entry : _data)
+        {
+            if (!_strategy.hasKey(entry.first))
+                return false;
+        }
+        return true;
     }
 
     [[nodiscard]] std::string keysByExpiration()
@@ -178,4 +191,25 @@ TEST(PocoAccessExpireCache, FailureInAddOfExistingKey)
     checkEveryFailingCopy(
         [](Cache & cache, const Key & key) { cache.add(key, 0); },
         [](Cache & cache, const Key & key) { cache.add(key, 1); });
+}
+
+TEST(PocoAccessExpireCache, FailureInAddOfSharedPtr)
+{
+    checkEveryFailingCopy(
+        [](Cache &, const Key &) {},
+        [](Cache & cache, const Key & key) { cache.add(key, Poco::SharedPtr<int>(new int(1))); });
+}
+
+TEST(PocoAccessExpireCache, FailureInUpdate)
+{
+    checkEveryFailingCopy(
+        [](Cache &, const Key &) {},
+        [](Cache & cache, const Key & key) { cache.update(key, 1); });
+}
+
+TEST(PocoAccessExpireCache, FailureInUpdateOfExistingKey)
+{
+    checkEveryFailingCopy(
+        [](Cache & cache, const Key & key) { cache.add(key, 0); },
+        [](Cache & cache, const Key & key) { cache.update(key, Poco::SharedPtr<int>(new int(1))); });
 }
