@@ -1521,6 +1521,8 @@ try
     /// After this point the global context must be stayed almost unchanged till shutdown,
     /// and all necessary changes must be made to the client context instead.
     initClientContext(Context::createCopy(global_context));
+    /// The embedded TCP and HTTP listeners create their sessions from `global_context`.
+    client_context->getClientInfo().is_in_process_query = true;
     applyCmdSettings(client_context);
     makeFormatOptionsPrivateToTheClient();
     if (!query_id.empty())
