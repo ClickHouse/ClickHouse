@@ -4790,8 +4790,18 @@ void ClientBase::processParsedSingleQuery(
 
         write_epilogue(output_stream, std_out.get(), summary_text.substr(summary_last_line_begin) + "\n\n");
     }
-    /// Collect the stderr-side diagnostics into one string and emit it below with a single write,
-    /// bounded after a Ctrl+C like the rest of the epilogue.
+    /// The stderr-side diagnostics are written with one write per group, bounded after a Ctrl+C like the
+    /// rest of the epilogue. They keep the order of the program relative to stdout: the elapsed time and
+    /// the memory usage before the `Processed rows` line, the chime after it.
+    const auto write_stderr_epilogue = [&](std::string_view data)
+    {
+        if (data.empty())
+            return;
+        WriteBufferFromFileDescriptor stderr_buf(stderr_fd);
+        write_epilogue(error_stream, &stderr_buf, data);
+        stderr_buf.finalize();
+    };
+
     /// The elapsed time is printed with fixed 3-decimal precision.
     String stderr_epilogue;
 
@@ -4811,6 +4821,8 @@ void ClientBase::processParsedSingleQuery(
         else if (print_memory_mode == "readable")
             stderr_epilogue += formatReadableSizeWithBinarySuffix(peak_memory_usage) + "\n";
     }
+
+    write_stderr_epilogue(stderr_epilogue);
 
     if (!is_interactive && getClientConfiguration().getBool("print-num-processed-rows", false))
         write_epilogue(output_stream, std_out.get(), fmt::format("Processed rows: {}\n", processed_rows));
@@ -4839,14 +4851,7 @@ void ClientBase::processParsedSingleQuery(
         && stderr_is_a_tty
         && progress_indication.clientElapsedSeconds() >= static_cast<double>(chime_threshold_seconds))
     {
-        stderr_epilogue += '\x07';
-    }
-
-    if (!stderr_epilogue.empty())
-    {
-        WriteBufferFromFileDescriptor stderr_buf(stderr_fd);
-        write_epilogue(error_stream, &stderr_buf, stderr_epilogue);
-        stderr_buf.finalize();
+        write_stderr_epilogue("\x07");
     }
 
 #if USE_CLIENT_AI
