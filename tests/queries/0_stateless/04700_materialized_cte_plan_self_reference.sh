@@ -19,4 +19,6 @@ $CLICKHOUSE_CLIENT --enable_materialized_cte=1 --query_plan_max_optimizations_to
     SELECT count() FROM a AS l JOIN a AS r ON l.uid = r.uid
 " 2>&1 | grep -oF 'TOO_MANY_QUERY_PLAN_OPTIMIZATIONS' | head -n 1
 
-timeout 30 $CLICKHOUSE_CLIENT -q "DROP TABLE t_04700 SYNC" && echo "dropped" || echo "STUCK"
+# The leak is permanent, so any finite limit catches it. `DROP ... SYNC` also waits for the server-wide drop
+# queue, which a slow drop of another test's table can hold for tens of seconds.
+timeout 120 $CLICKHOUSE_CLIENT -q "DROP TABLE t_04700 SYNC" && echo "dropped" || echo "STUCK"

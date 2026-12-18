@@ -738,6 +738,104 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
 }
 
+bool canSplitIntoLayersLikeStreams(
+    const RangesInDataParts & ranges_in_data_parts, size_t max_layers, size_t max_columns_in_index, bool in_reverse_order)
+{
+    if (max_layers <= 1)
+        return false;
+
+    IndexAccess index_access(ranges_in_data_parts, max_columns_in_index);
+
+    struct PartBounds
+    {
+        size_t part_index;
+        Values first;
+        /// The value at the last mark read: the last granule can hold larger values.
+        Values last;
+    };
+
+    VectorWithMemoryTracking<PartBounds> parts;
+    parts.reserve(ranges_in_data_parts.size());
+    size_t total_rows = 0;
+    for (size_t part_index = 0; part_index < ranges_in_data_parts.size(); ++part_index)
+    {
+        const auto & ranges = ranges_in_data_parts[part_index].ranges;
+        if (ranges.empty())
+            continue;
+
+        parts.push_back(
+            {part_index, index_access.getValue(part_index, ranges.front().begin), index_access.getValue(part_index, ranges.back().end - 1)});
+        total_rows += ranges_in_data_parts[part_index].getRowsCount();
+    }
+
+    if (parts.empty())
+        return false;
+
+    ::sort(parts.begin(), parts.end(), [&](const auto & lhs, const auto & rhs) { return compareValues(lhs.first, rhs.first, in_reverse_order) < 0; });
+
+    for (size_t i = 1; i < parts.size(); ++i)
+    {
+        if (compareValues(parts[i].first, parts[i - 1].last, in_reverse_order) < 0)
+            return false;
+    }
+
+    /// The key has to change at the rows where layers of equal size would end.
+    const size_t rows_per_layer = std::max<size_t>(total_rows / max_layers, 1);
+    size_t next_border_row = rows_per_layer;
+    size_t rows_before_range = 0;
+    std::optional<Values> previous_value;
+    for (const auto & part : parts)
+    {
+        const auto & part_ranges = ranges_in_data_parts[part.part_index];
+        const auto & index_granularity = *part_ranges.data_part->index_granularity;
+        for (const auto & range : part_ranges.ranges)
+        {
+            const size_t rows_in_range = index_granularity.getRowsCountInRange(range);
+            while (next_border_row < total_rows && next_border_row < rows_before_range + rows_in_range)
+            {
+                const size_t mark = std::min(
+                    range.begin + index_granularity.countMarksForRows(range.begin, next_border_row - rows_before_range), range.end - 1);
+                auto value = index_access.getValue(part.part_index, mark);
+                if (previous_value && compareValues(*previous_value, value, in_reverse_order) == 0)
+                    return false;
+                previous_value = std::move(value);
+                next_border_row += rows_per_layer;
+            }
+            rows_before_range += rows_in_range;
+        }
+    }
+
+    /// The key also has to change between most neighbouring marks: check evenly spaced pairs of marks.
+    static constexpr size_t mark_pairs_to_check = 64;
+    size_t total_marks = 0;
+    for (const auto & part_ranges : ranges_in_data_parts)
+        total_marks += part_ranges.getMarksCount();
+
+    const size_t step = std::max<size_t>(total_marks / mark_pairs_to_check, 1);
+    size_t checked_pairs = 0;
+    size_t equal_pairs = 0;
+    size_t next_mark = step / 2;
+    size_t marks_before_range = 0;
+    for (const auto & part : parts)
+    {
+        for (const auto & range : ranges_in_data_parts[part.part_index].ranges)
+        {
+            const size_t marks_in_range = range.end - range.begin;
+            for (; next_mark < marks_before_range + marks_in_range; next_mark += step)
+            {
+                const size_t mark = range.begin + (next_mark - marks_before_range);
+                if (mark + 1 >= range.end)
+                    continue;
+                ++checked_pairs;
+                if (compareValues(index_access.getValue(part.part_index, mark), index_access.getValue(part.part_index, mark + 1), in_reverse_order) == 0)
+                    ++equal_pairs;
+            }
+            marks_before_range += marks_in_range;
+        }
+    }
+    return equal_pairs * 8 < checked_pairs || checked_pairs == 0;
+}
+
 SplitPartsByRanges splitIntersectingPartsRangesIntoLayers(
     RangesInDataParts ranges_in_data_parts,
     size_t max_layers,
@@ -895,7 +993,7 @@ SplitPartsByRanges splitIntersectingPartsRangesIntoLayers(
             [](const auto & lhs, const auto & rhs) { return lhs.part_index_in_query < rhs.part_index_in_query; });
     }
 
-    return {std::move(result_layers), std::move(borders), in_reverse_order};
+    return {.layers = std::move(result_layers), .borders = std::move(borders), .in_reverse_order = in_reverse_order, .streams = {}};
 }
 
 
@@ -1320,19 +1418,38 @@ static void applyRangeFilterFromAST(Pipe & pipe, ASTPtr & filter_function, const
         });
 }
 
+size_t SplitPartsByRanges::numStreams() const
+{
+    if (streams.empty())
+        return layers.size();
+
+    size_t res = 0;
+    for (size_t num : streams)
+        res += num;
+    return res;
+}
+
 Pipes readByLayers(
     SplitPartsByRanges split_ranges,
     const KeyDescription & primary_key,
     ReadingInOrderStepGetter && step_getter,
     ContextPtr context)
 {
-    auto && [layers, borders, in_reverse_order] = std::move(split_ranges);
+    /// The layers which have several streams have no borders and are not read here.
+    chassert(split_ranges.streams.empty());
+    auto & layers = split_ranges.layers;
+    auto & borders = split_ranges.borders;
+    const bool in_reverse_order = split_ranges.in_reverse_order;
     auto filters = buildFilters(primary_key, borders, in_reverse_order);
     Pipes merging_pipes(layers.size());
 
     for (size_t i = 0; i < layers.size(); ++i)
     {
         merging_pipes[i] = step_getter(layers[i]);
+
+        /// Layers of whole partitions do not overlap, there is no range to filter by.
+        if (borders.empty())
+            continue;
 
         auto description = in_reverse_order ? fmt::format(
                                                   "filter values in [{}, {})",
