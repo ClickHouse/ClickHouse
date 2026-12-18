@@ -179,7 +179,12 @@ BlockIO InterpreterDeleteQuery::execute()
         mut_command.type = MutationCommand::Type::DELETE;
         auto alter_command = make_intrusive<ASTAlterCommand>();
         alter_command->type = ASTAlterCommand::DELETE;
-        alter_command->predicate = alter_command->children.emplace_back(delete_query.predicate->clone()).get();
+        /// Qualify the right side of `IN` with the database, as the other mutation paths do, so that it is read
+        /// as a table and never as a column of this table.
+        ASTPtr predicate = delete_query.predicate->clone();
+        AddDefaultDatabaseVisitor visitor(getContext(), table_id.getDatabaseName());
+        visitor.visit(predicate);
+        alter_command->predicate = alter_command->children.emplace_back(std::move(predicate)).get();
         mut_command.ast_text = alter_command->formatWithSecretsOneLine();
         mut_command.max_parser_depth = settings[Setting::max_parser_depth];
         mut_command.max_parser_backtracks = settings[Setting::max_parser_backtracks];
