@@ -2,7 +2,7 @@
 #include <Processors/QueryPlan/Optimizations/RuntimeDataflowStatistics.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <Storages/SelectQueryInfo.h>
-#include <Core/SortCursor.h>
+#include <Columns/findEqualRangeEndAssumeSorted.h>
 #include <Columns/ColumnAggregateFunction.h>
 #include <Columns/replaceNegativeZeros.h>
 #include <Common/CurrentThread.h>
@@ -10,10 +10,8 @@
 #include <Common/logger_useful.h>
 #include <Common/formatReadable.h>
 #include <Common/MemoryTracker.h>
-#include <Common/ThreadStatus.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/sortBlock.h>
-#include <base/range.h>
 
 namespace DB
 {
@@ -86,24 +84,29 @@ AggregatingInOrderTransform::AggregatingInOrderTransform(
 
 bool AggregatingInOrderTransform::isLimitPrefixBoundary(const Columns & key_columns, size_t row) const
 {
-    for (size_t i = 0; i < limit_prefix_columns; ++i)
+    return !equalsCurrentKey(key_columns, row, limit_prefix_columns);
+}
+
+bool AggregatingInOrderTransform::equalsCurrentKey(const Columns & key_columns, size_t row, size_t num_columns) const
+{
+    for (size_t i = 0; i < num_columns; ++i)
     {
         const auto & elem = group_by_description[i];
         size_t ind = elem.column_number;
         if (res_key_columns[ind]->compareAt(cur_block_size - 1, row, *key_columns[ind], elem.base.nulls_direction) != 0)
-            return true;
+            return false;
     }
-    return false;
+    return true;
 }
 
 AggregatingInOrderTransform::~AggregatingInOrderTransform() = default;
 
 static Int64 getCurrentMemoryUsage()
 {
-    if (!current_thread)
-        return 0;
-
-    return current_thread->memory_tracker.get() + current_thread->untracked_memory.load();
+    Int64 current_memory_usage = 0;
+    if (auto * memory_tracker = CurrentThread::getMemoryTracker())
+        current_memory_usage = memory_tracker->get();
+    return current_memory_usage;
 }
 
 void AggregatingInOrderTransform::consume(Chunk chunk)
@@ -151,6 +154,10 @@ void AggregatingInOrderTransform::consume(Chunk chunk)
     size_t key_end = 0;
     size_t key_begin = 0;
 
+    /// Allocated before the states of the first key are created below, which nothing destroys if an exception is thrown
+    /// before the result columns own them.
+    SortedKeyRuns key_runs(group_by_description.size());
+
     /// If we don't have a block we create it and fill with first key
     if (!cur_block_size)
     {
@@ -176,18 +183,24 @@ void AggregatingInOrderTransform::consume(Chunk chunk)
 
     Int64 current_memory_usage = 0;
 
-    Aggregator::AggregateColumnsConstData aggregate_columns_data(params->params.aggregates_size);
+    Aggregator::AggregateColumnsConstData aggregate_columns_data;
     if (params->params.only_merge)
     {
-        for (size_t i = 0, j = 0; i < columns.size(); ++i)
+        aggregate_columns_data.reserve(params->params.aggregates_size);
+        for (size_t i = 0; i < columns.size(); ++i)
         {
             if (!aggregates_mask[i])
                 continue;
-            aggregate_columns_data[j++] = &typeid_cast<const ColumnAggregateFunction &>(*columns[i]).getData();
+            aggregate_columns_data.push_back(typeid_cast<const ColumnAggregateFunction &>(*columns[i]).getData());
         }
     }
 
     size_t interval_index = 0;
+
+    /// The input is sorted, so the rows from `key_begin` that continue the current key form a run.
+    /// Only the first row of the chunk may start a new key; afterwards `key_begin` is always the row
+    /// the current key was taken from.
+    bool key_begin_is_current_key = equalsCurrentKey(key_columns, key_begin, group_by_description.size());
 
     /// Will split block into segments with the same key
     while (key_end != rows)
@@ -213,14 +226,21 @@ void AggregatingInOrderTransform::consume(Chunk chunk)
         ++interval_index;
 
         /// Find the first position of new (not current) key in current chunk
-        auto indices = collections::range(key_begin, rows);
-        auto it = std::upper_bound(indices.begin(), indices.end(), cur_block_size - 1,
-            [&](size_t lhs_row, size_t rhs_row)
-            {
-                return less(res_key_columns, key_columns, lhs_row, rhs_row, group_by_description);
-            });
-
-        key_end = (it == indices.end() ? rows : *it);
+        if (key_begin_is_current_key)
+        {
+            key_end = key_runs.findRunEnd(
+                key_begin,
+                rows,
+                [&](size_t i, size_t from, size_t bound)
+                {
+                    const auto & elem = group_by_description[i];
+                    return key_columns[elem.column_number]->getEqualRangeEndAssumeSorted(from, bound, elem.base.nulls_direction);
+                });
+        }
+        else
+        {
+            key_end = key_begin;
+        }
 
         /// Add data to aggr. state if interval is not empty. Empty when haven't found current key in new block.
         if (key_begin != key_end)
@@ -290,6 +310,7 @@ void AggregatingInOrderTransform::consume(Chunk chunk)
             else
                 params->aggregator.createStatesAndFillKeyColumnsWithSingleKey(variants, key_columns, key_end, res_key_columns);
             ++cur_block_size;
+            key_begin_is_current_key = true;
         }
 
         key_begin = key_end;

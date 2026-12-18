@@ -2,8 +2,6 @@
 
 #include <Core/ServerSettings.h>
 #include <Core/Settings.h>
-#include <Common/getMultipleKeysFromConfig.h>
-#include <Poco/Util/AbstractConfiguration.h>
 
 #include <Interpreters/Cluster.h>
 #include <Interpreters/ClusterProxy/executeQuery.h>
@@ -57,6 +55,7 @@ namespace Setting
     extern const SettingsBool distributed_plan_fallback_to_local_execution;
     extern const SettingsBool distributed_plan_execute_locally;
     extern const SettingsBool optimize_aggregation_in_order;
+    extern const SettingsBool allow_experimental_gpu_aggregation;
     extern const SettingsBool optimize_distinct_in_order;
     extern const SettingsBool optimize_limit_by_in_order;
     extern const SettingsBool optimize_read_in_order;
@@ -155,7 +154,6 @@ namespace Setting
     extern const SettingsBool automatic_parallel_replicas_remember_boundary;
     extern const SettingsUInt64 automatic_parallel_replicas_undecided_retry_after_executions;
     extern const SettingsUInt64 automatic_parallel_replicas_mode;
-    extern const SettingsUInt64 merge_tree_min_bytes_per_task_for_remote_reading;
     extern const SettingsBool automatic_parallel_replicas_ignore_thresholds;
     extern const SettingsUInt64 automatic_parallel_replicas_min_bytes_per_replica_thread;
     extern const SettingsString cluster_for_parallel_replicas;
@@ -361,6 +359,7 @@ QueryPlanOptimizationSettings::QueryPlanOptimizationSettings(
     creating_set_partitions_independently = from[Setting::query_plan_enable_optimizations] && from[Setting::allow_creating_set_partitions_independently];
     optimize_sorting_by_input_stream_properties = from[Setting::query_plan_enable_optimizations] && from[Setting::optimize_sorting_by_input_stream_properties];
     aggregation_in_order = from[Setting::query_plan_enable_optimizations] && from[Setting::optimize_aggregation_in_order];
+    gpu_aggregation = from[Setting::allow_experimental_gpu_aggregation];
     optimize_aggregation_in_order_limit = from[Setting::query_plan_enable_optimizations] && from[Setting::optimize_aggregation_in_order_limit];
     optimize_projection = from[Setting::optimize_use_projections];
     use_query_condition_cache = from[Setting::use_query_condition_cache];
@@ -521,9 +520,6 @@ QueryPlanOptimizationSettings::QueryPlanOptimizationSettings(
     /// The hash is read only when the mode is on.
     if (automatic_parallel_replicas_mode)
         parallel_replicas_boundary_settings_hash = parallelReplicasBoundarySettingsHash(from);
-
-    // It doesn't have to be equal to this setting, it just appears to be a better value than hardcoded 2Mi
-    min_bytes_per_task_for_reading = from[Setting::merge_tree_min_bytes_per_task_for_remote_reading];
 }
 
 QueryPlanOptimizationSettings::QueryPlanOptimizationSettings(ContextPtr from)
@@ -539,6 +535,7 @@ QueryPlanOptimizationSettings::QueryPlanOptimizationSettings(ContextPtr from)
         distributed_group_by_top_k = from->getSettingsRef()[Setting::distributed_group_by_top_k];
     distributed_plan_local_object = from->getDistributedPlanLocalObject();
     max_parallel_replicas = from->getSettingsRef()[Setting::max_parallel_replicas];
+    query_folded_constants = from->getQueryFoldedConstantsCache();
     if (auto cluster_name = from->getSettingsRef()[Setting::cluster_for_parallel_replicas].value; !cluster_name.empty())
     {
         if (auto cluster = from->tryGetCluster(cluster_name))
@@ -547,18 +544,12 @@ QueryPlanOptimizationSettings::QueryPlanOptimizationSettings(ContextPtr from)
     }
 
 #if defined(OS_LINUX) || defined(OS_DARWIN)
-    /// Auto-select the exchange kind when it is not forced: use Streaming only when its listener will
-    /// run (both the port and a listen host are configured), otherwise Persisted. This avoids planning
+    /// Auto-select the exchange kind when it is not forced: use Streaming only when its listener is
+    /// running (both the port and a listen host are configured), otherwise Persisted. This avoids planning
     /// Streaming exchanges that would connect to a listener that was never started. A forced kind and
     /// local execution (which routes exchanges through in-memory queues) are left untouched.
     if (distributed_plan_force_exchange_kind.empty() && !distributed_plan_execute_locally)
-    {
-        const auto & config = from->getConfigRef();
-        const bool streaming_listener_configured =
-            config.getUInt("distributed_query.streaming_exchange_port", 0) != 0
-            && !getMultipleValuesFromConfig(config, "distributed_query", "streaming_exchange_listen_host").empty();
-        distributed_plan_force_exchange_kind = streaming_listener_configured ? "Streaming" : "Persisted";
-    }
+        distributed_plan_force_exchange_kind = from->getStreamingExchangeListenerPort() != 0 ? "Streaming" : "Persisted";
 #endif
 
     if (make_distributed_plan && !enable_cascades_optimizer && distributed_plan_default_reader_bucket_count == 0)
