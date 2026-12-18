@@ -47,12 +47,12 @@ public:
         };
         validateFunctionArguments(*this, arguments, args);
 
-        return std::make_shared<DataTypeNullable>(std::make_shared<DataTypeInt32>());
+        return make_intrusive<DataTypeNullable>(make_intrusive<DataTypeInt32>());
     }
 
     [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {
-        return std::make_shared<DataTypeNullable>(std::make_shared<DataTypeInt32>());
+        return make_intrusive<DataTypeNullable>(make_intrusive<DataTypeInt32>());
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override

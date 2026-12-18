@@ -69,10 +69,10 @@ public:
         }
 
         /// Only the form with `null_string` can produce a `NULL` element.
-        DataTypePtr element_type = std::make_shared<DataTypeString>();
+        DataTypePtr element_type = make_intrusive<DataTypeString>();
         if (arguments.size() == 3)
-            element_type = std::make_shared<DataTypeNullable>(element_type);
-        return std::make_shared<DataTypeArray>(element_type);
+            element_type = make_intrusive<DataTypeNullable>(element_type);
+        return make_intrusive<DataTypeArray>(element_type);
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override

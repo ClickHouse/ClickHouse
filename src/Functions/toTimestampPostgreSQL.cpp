@@ -73,7 +73,7 @@ private:
         ColumnWithTypeAndName scale_argument =
         {
             DataTypeUInt8().createColumnConst(rows, scale),
-            std::make_shared<DataTypeUInt8>(),
+            make_intrusive<DataTypeUInt8>(),
             "scale"
         };
         return {arguments[0], scale_argument};
