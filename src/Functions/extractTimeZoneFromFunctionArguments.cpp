@@ -463,9 +463,10 @@ FunctionStability getStabilityOfConversion(const DataTypePtr & from_type, const 
         if (const auto * from_array = typeid_cast<const DataTypeArray *>(from.get()))
             return getStabilityOfConversion(from_array->getNestedType(), to_array->getNestedType());
 
-        /// A `Map` is converted to an `Array` as its nested `Array(Tuple(keys, values))` (see `FunctionCast::createArrayWrapper`).
+        /// A `Map` is converted to an `Array` as its nested `Array(Tuple(K, V))` with an unnamed tuple, so the elements
+        /// are matched by position, not by the names `keys` and `values` (see `FunctionCast::createArrayWrapper`).
         if (const auto * from_map = typeid_cast<const DataTypeMap *>(from.get()))
-            return getStabilityOfConversion(from_map->getNestedType(), to);
+            return getStabilityOfConversion(from_map->getNestedTypeWithUnnamedTuple(), to);
     }
 
     if (const auto * to_map = typeid_cast<const DataTypeMap *>(to.get()))
