@@ -915,6 +915,47 @@ def test_materialized_view_modify_query_keeps_uuid(started_cluster):
 
 
 
+def test_refreshable_materialized_view_after_disabling(started_cluster):
+    """
+    A replacement refresh re-creates the target from its stored definition internally. With column
+    UUIDs disabled, the stored COLUMN_UUID clauses must stay accepted and the target must keep its
+    identities.
+    """
+    config = "/etc/clickhouse-server/config.d/enable_uuids_for_columns_is_true.xml"
+    node_1.query("DROP TABLE IF EXISTS uuid_refresh_mv SYNC")
+    node_1.query("DROP TABLE IF EXISTS uuid_refresh_target SYNC")
+
+    try:
+        node_1.query(
+            "CREATE TABLE uuid_refresh_target (x UInt8) ENGINE = MergeTree ORDER BY tuple()"
+        )
+        node_1.query(
+            "CREATE MATERIALIZED VIEW uuid_refresh_mv "
+            "REFRESH EVERY 1 YEAR SETTINGS refresh_retries = 0 "
+            "TO uuid_refresh_target EMPTY AS SELECT toUInt8(7) AS x"
+        )
+        target_uuid = column_uuid(node_1, "uuid_refresh_target", "x")
+        assert target_uuid != "00000000-0000-0000-0000-000000000000"
+
+        node_1.query("SYSTEM REFRESH VIEW uuid_refresh_mv")
+        node_1.query("SYSTEM WAIT VIEW uuid_refresh_mv")
+        assert column_uuid(node_1, "uuid_refresh_target", "x") == target_uuid
+
+        try:
+            node_1.exec_in_container(["bash", "-c", f"sed -i 's|true|false|' {config}"])
+            node_1.restart_clickhouse()
+            node_1.query("SYSTEM REFRESH VIEW uuid_refresh_mv")
+            node_1.query("SYSTEM WAIT VIEW uuid_refresh_mv")
+        finally:
+            node_1.exec_in_container(["bash", "-c", f"sed -i 's|false|true|' {config}"])
+            node_1.restart_clickhouse()
+
+        assert column_uuid(node_1, "uuid_refresh_target", "x") == target_uuid
+    finally:
+        node_1.query("DROP TABLE IF EXISTS uuid_refresh_mv SYNC")
+        node_1.query("DROP TABLE IF EXISTS uuid_refresh_target SYNC")
+
+
 def test_materialized_view_replicated_inner_keeps_view_uuid(started_cluster):
     """
     Altering a materialized view with a replicated inner table must not replace the view's own
