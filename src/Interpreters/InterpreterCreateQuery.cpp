@@ -3429,12 +3429,13 @@ void checkForUnsupportedColumns(
     }
 
     /// Unlike the checks above, this one is not skipped for temporary tables, views and dictionaries: their engine
-    /// decides too. A replayed definition can only hold such a column if its engine accepted it.
-    if (!isReplayedTableDefinition(mode, create, context) && !storage.supportsNullableArray())
+    /// decides too. A replayed definition can only hold such a column if its engine accepted it. The storage is asked
+    /// only about a column of the type: for an `Alias`, the answer needs its target, which may not exist yet.
+    if (!isReplayedTableDefinition(mode, create, context))
     {
         for (const auto & column : metadata_snapshot->getColumns().getAll())
         {
-            if (hasNullableArray(*column.type))
+            if (hasNullableArray(*column.type) && !storage.supportsNullableArray())
                 throw Exception(ErrorCodes::NOT_IMPLEMENTED,
                     "Engine {} doesn't support the experimental type Nullable(Array) yet, but column {} has type {}",
                     storage.getName(), backQuote(column.name), column.type->getName());
