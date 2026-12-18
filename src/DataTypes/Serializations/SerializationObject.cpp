@@ -226,7 +226,7 @@ void SerializationObject::enumerateStreams(EnumerateStreamsSettings & settings, 
     settings.path.push_back(Substream::ObjectData);
 
     /// First, iterate over typed paths in sorted order, we will always serialize them.
-    /// The shared typed paths have no streams of their own: they are in the typed shared data below.
+    /// The shared typed paths are enumerated by the typed shared data below.
     /// A typed path is a dynamic subcolumn of the type (DataTypeObject::getDynamicSubcolumnInfo), so callers that
     /// handle dynamic subcolumns separately skip its streams like those of a dynamic path.
     for (const auto & path : sorted_own_typed_paths)
@@ -313,7 +313,7 @@ void SerializationObject::enumerateStreams(EnumerateStreamsSettings & settings, 
         settings.path.pop_back();
     }
 
-    /// The streams of the typed shared data are fixed by the type.
+    /// The streams of the typed shared data depend on the type and the part's layout, not on the data.
     if (typed_shared_data_serialization)
     {
         settings.path.push_back(Substream::ObjectTypedSharedData);
@@ -643,7 +643,7 @@ void SerializationObject::deserializeBinaryBulkStatePrefix(
         for (const auto & path : *structure_state_concrete->sorted_dynamic_paths)
             object_state->dynamic_path_states[path] = nullptr;
 
-        size_t task_size = std::max(structure_state_concrete->sorted_dynamic_paths->size() / num_tasks, 1ul);
+        size_t task_size = std::max(structure_state_concrete->sorted_dynamic_paths->size() / num_tasks, 1uz);
 
         /// Ensure all already-scheduled tasks are drained on any exit path (including exceptions),
         /// so pool threads do not dereference dangling references to stack locals.
@@ -1159,6 +1159,7 @@ void SerializationObject::deserializeBinaryBulkWithMultipleStreams(
         column_object.setMaxDynamicPaths(structure_state->sorted_dynamic_paths->size());
         column_object.setDynamicPaths(*structure_state->sorted_dynamic_paths);
         column_object.setStatistics(structure_state->statistics);
+        column_object.fixDynamicStructure();
     }
 
     auto & dynamic_paths = column_object.getDynamicPaths();

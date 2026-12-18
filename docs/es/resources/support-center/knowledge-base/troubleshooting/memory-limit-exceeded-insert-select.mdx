@@ -1,0 +1,139 @@
+---
+title: 'Cómo reducir el uso de memoria de INSERT INTO ... SELECT (MEMORY_LIMIT_EXCEEDED)'
+sidebarTitle: 'Uso de memoria de INSERT ... SELECT'
+slug: /resources/support-center/knowledge-base/troubleshooting/memory-limit-exceeded-insert-select
+description: 'Por qué INSERT INTO ... SELECT puede fallar con MEMORY_LIMIT_EXCEEDED y cómo max_insert_threads, max_threads y min_insert_block_size_rows permiten sacrificar memoria a cambio de velocidad y de un menor número de partes.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Errors and Exceptions', 'Settings', 'Performance and Optimizations']
+keywords: ['MEMORY_LIMIT_EXCEEDED', 'INSERT SELECT', 'max_insert_threads', 'min_insert_block_size_rows', 'min_insert_block_size_bytes', 'max_threads', 'OvercommitTracker']
+---
+
+Un `INSERT INTO ... SELECT` mantiene en memoria las filas que van a convertirse en nuevas partes de datos: por cada hilo de inserción, un bloque de hasta [`min_insert_block_size_rows`](/es/reference/settings/session-settings/min-insert#min_insert_block_size_rows) filas o [`min_insert_block_size_bytes`](/es/reference/settings/session-settings/min-insert#min_insert_block_size_bytes) bytes. Si la consulta falla con `MEMORY_LIMIT_EXCEEDED` (código 241), reduzca primero el número de hilos de inserción y, después, el tamaño de los bloques.
+
+## El error {#the-error}
+
+```text
+Code: 241. DB::Exception: Query memory limit exceeded: would use 497.40 MiB (attempt to allocate chunk of 92.08 MiB), maximum: 476.84 MiB. (MEMORY_LIMIT_EXCEEDED)
+```
+
+Las primeras palabras indican qué límite se alcanzó: `Query` es [`max_memory_usage`](/es/reference/settings/session-settings/max-memory-usage#max_memory_usage), `User` es [`max_memory_usage_for_user`](/es/reference/settings/session-settings/max-memory-usage#max_memory_usage_for_user) y `(total)` es el memory limit del servidor. Cuando el mensaje termina con `OvercommitTracker decision: Query was selected to stop by OvercommitTracker`, significa que se alcanzó el límite del usuario o del servidor y que esta consulta fue la elegida para detenerse; consulte [Sobreasignación de memoria](/es/concepts/features/configuration/settings/memory-overcommit).
+
+## Adónde va la memoria {#where-the-memory-goes}
+
+1. La parte `SELECT` lee la fuente con hasta [`max_threads`](/es/reference/settings/session-settings/max-threads#max_threads) threads.
+2. Las filas pasan a un máximo de [`max_insert_threads`](/es/reference/settings/session-settings/max-insert#max_insert_threads) flujos de inserción en paralelo, pero nunca a más flujos de los que produce el `SELECT`.
+3. Cada flujo de inserción acumula filas hasta alcanzar `min_insert_block_size_rows` filas (1048449 de forma predeterminada) o `min_insert_block_size_bytes` bytes (268402944 de forma predeterminada, unos 256 MiB), lo que ocurra primero. A continuación, ordena el bloque y lo escribe como una nueva parte, o como una parte por cada partición que abarque el bloque.
+
+Un flujo mantiene más de un bloque de este tipo a la vez, porque acumula el siguiente bloque mientras se escribe el anterior. Por lo tanto, el pico equivale a unos pocos tamaños de bloque multiplicados por el número de flujos de inserción.
+
+De forma predeterminada, `max_insert_threads` es `0`, lo que equivale al número de núcleos de CPU, por lo que un `INSERT ... SELECT` escribe en paralelo. Antes de la versión 26.8, el valor predeterminado era `1`. La [referencia de ajustes](/es/reference/settings/session-settings/max-insert#max_insert_threads) indica los valores predeterminados más bajos que utiliza ClickHouse Cloud.
+
+## Ejemplo {#example}
+
+Cree una tabla de origen con 6 millones de filas de unos 120 bytes cada una y una copia vacía:
+
+```sql
+CREATE TABLE events_src
+(
+    id UInt64,
+    ts DateTime,
+    user_id UInt32,
+    message String
+)
+ENGINE = MergeTree
+ORDER BY id;
+
+INSERT INTO events_src
+SELECT
+    number AS id,
+    toDateTime('2026-01-01 00:00:00') + intDiv(number, 100) AS ts,
+    number % 10000 AS user_id,
+    repeat(hex(cityHash64(number)), 6) AS message
+FROM numbers(6000000);
+
+CREATE TABLE events_dst AS events_src;
+```
+
+Con cuatro threads y un memory limit de 500 MB, la copia de la table falla con el error mostrado arriba:
+
+```sql
+INSERT INTO events_dst
+SELECT *
+FROM events_src
+SETTINGS max_memory_usage = 500000000, max_threads = 4, max_insert_threads = 4;
+```
+
+Con un solo hilo de inserción, la operación se completa correctamente, al igual que una inserción en paralelo con bloques más pequeños:
+
+```sql
+TRUNCATE TABLE events_dst;
+
+INSERT INTO events_dst
+SELECT *
+FROM events_src
+SETTINGS max_memory_usage = 500000000, max_threads = 4, max_insert_threads = 1;
+
+TRUNCATE TABLE events_dst;
+
+INSERT INTO events_dst
+SELECT *
+FROM events_src
+SETTINGS max_memory_usage = 500000000, max_threads = 4, max_insert_threads = 4, min_insert_block_size_rows = 100000;
+```
+
+La cláusula `SETTINGS` al final de la consulta se aplica tanto a la parte `SELECT` como a la parte `INSERT`.
+
+## Coste de cada parámetro de configuración {#what-each-setting-costs}
+
+La siguiente tabla muestra la memoria máxima (`memory_usage` en [`system.query_log`](/es/reference/system-tables/query_log)) y el número de partes nuevas para la misma copia sin memory limit. Las cifras proceden de una máquina de pruebas y serán distintas en la suya, pero el sentido de cada cambio es el mismo.
+
+| `max_threads` | `max_insert_threads` | `min_insert_block_size_rows` | Memoria máxima | Partes nuevas |
+| ------------- | -------------------- | ---------------------------- | -------------- | ------------- |
+| 4             | 4                    | predeterminado               | 989 MiB        | 6             |
+| 4             | 1                    | predeterminado               | 390 MiB        | 6             |
+| 1             | 1                    | predeterminado               | 359 MiB        | 6             |
+| 4             | 4                    | 100000                       | 243 MiB        | 57            |
+| 1             | 1                    | 100000                       | 52 MiB         | 57            |
+| 1             | 1                    | 1000                         | 12 MiB         | 733           |
+
+* **Menos hilos de inserción** reducen la memoria sin cambiar el número de partes, aunque la inserción tarda más. Establecer `max_threads = 1` tiene el mismo efecto, porque la inserción no puede tener más flujos que el `SELECT`, pero además hace que la lectura sea single-threaded.
+* **Bloques más pequeños** reducen aún más la memoria, pero cada bloque se convierte en una parte: bloques diez veces más pequeños implican diez veces más partes que deben procesar las fusiones en segundo plano. Para filas anchas, reduzca `min_insert_block_size_bytes` en lugar del número de filas.
+* **No baje demasiado.** Los bloques no se dividen, solo se combinan, por lo que un valor como `min_insert_block_size_rows = 1000` convierte cada bloque que produce el `SELECT` en una parte independiente: 733 partes en lugar de 6 en esta prueba. En una tabla grande, esto puede acabar provocando inserciones retrasadas y el error [`TOO_MANY_PARTS`](/es/resources/support-center/knowledge-base/troubleshooting/exception-too-many-parts).
+
+Puede medir su propia consulta de la misma manera:
+
+```sql
+SYSTEM FLUSH LOGS;
+
+SELECT
+    type,
+    formatReadableSize(memory_usage) AS memory,
+    written_rows,
+    ProfileEvents['InsertedWideParts'] + ProfileEvents['InsertedCompactParts'] AS new_parts,
+    Settings['max_insert_threads'] AS max_insert_threads,
+    Settings['min_insert_block_size_rows'] AS min_insert_block_size_rows
+FROM system.query_log
+WHERE event_date >= today() - 1
+    AND type IN ('QueryFinish', 'ExceptionWhileProcessing')
+    AND query_kind = 'Insert'
+    AND query LIKE 'INSERT INTO events_dst%'
+ORDER BY event_time_microseconds;
+```
+
+Para las tres inserciones del ejemplo, devuelve lo siguiente (las cifras de memoria varían en unas decenas de megabytes de una ejecución a otra):
+
+```text
+   ┌─type─────────────────────┬─memory─────┬─written_rows─┬─new_parts─┬─max_insert_threads─┬─min_insert_block_size_rows─┐
+1. │ ExceptionWhileProcessing │ 407.37 MiB │      3069867 │         0 │ 4                  │                            │
+2. │ QueryFinish              │ 391.06 MiB │      6000000 │         6 │ 1                  │                            │
+3. │ QueryFinish              │ 228.04 MiB │      6000000 │        57 │ 4                  │ 100000                     │
+   └──────────────────────────┴────────────┴──────────────┴───────────┴────────────────────┴────────────────────────────┘
+```
+
+## Otros aspectos que revisar {#other-things-to-check}
+
+* **Un `INSERT ... SELECT` fallido no se revierte.** Los bloques escritos antes del error permanecen en la tabla de destino. Elimínelos antes de reintentar, por ejemplo con `TRUNCATE TABLE` si la tabla estaba vacía.
+* **El propio `SELECT` puede ser el que consume la memoria.** Si contiene un `GROUP BY`, un `ORDER BY` o un `JOIN`, consulte [Límite de memoria superado para la consulta](/es/resources/support-center/knowledge-base/performance-optimization/memory-limit-exceeded-for-query).
+* **Tablas de destino anchas y muchas particiones.** Cada bloque se divide según la clave de partición de la tabla de destino, y cada parte abierta reserva búferes de escritura para cada columna. Consulte [¿Por qué un `INSERT` pequeño en una tabla con muchas columnas usa tanta memoria?](/es/resources/support-center/knowledge-base/troubleshooting/insert-high-memory-many-partitions-wide-table)
+* Los ajustes que, por el contrario, permiten inserciones más grandes y rápidas se describen en [¿Cómo resuelvo el error `TOO_MANY_PARTS` durante un `INSERT ... SELECT`?](/es/resources/support-center/knowledge-base/performance-optimization/insert-select-settings-tuning)

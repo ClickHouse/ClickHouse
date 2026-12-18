@@ -98,7 +98,7 @@ ObjectInfoPtr ObjectIteratorWithPathAndFileFilter::next(size_t id)
             }
         }
 
-        if (file_progress_callback)
+        if (file_progress_callback && !scan_totals_requested)
         {
             if (auto metadata = object->getObjectMetadata())
                 file_progress_callback(FileProgress(0, metadata->size_bytes));
@@ -109,6 +109,16 @@ ObjectInfoPtr ObjectIteratorWithPathAndFileFilter::next(size_t id)
         return object;
     }
     return {};
+}
+
+bool ObjectIteratorWithPathAndFileFilter::requestScanTotals()
+{
+    /// A filter by `_path` or `_file` drops objects that `iterator` has counted in its totals.
+    if (filter_actions)
+        return false;
+
+    scan_totals_requested = iterator->requestScanTotals();
+    return scan_totals_requested;
 }
 
 std::string ObjectInfo::getPathOrPathToArchiveIfArchive() const
@@ -185,9 +195,16 @@ ObjectInfoPtr ObjectIteratorSplitByBuckets::next(size_t id)
 
 ObjectInfos ObjectIteratorSplitByBuckets::splitToBuckets(const ObjectInfoPtr & object_info) const
 {
-    auto splitter = FormatFactory::instance().getSplitter(configuration->format);
+    /// An archive entry is read through the archive, not by its own key, so it stays one task.
+    if (object_info->isArchive())
+        return {object_info};
+
+    /// The format of this file, which a data lake can tell per file (an Iceberg table may hold `ORC` files), as the reader does.
+    /// Formats other than `Parquet` have no internal blocks, so the file stays one task.
+    /// Dropping it here would make `bucket` granularity return no rows.
+    auto splitter = FormatFactory::instance().getSplitter(object_info->getFileFormat().value_or(configuration->format));
     if (!splitter)
-        return {};
+        return {object_info};
 
     ObjectInfos result;
 
