@@ -130,6 +130,14 @@ void checkEveryFailingCopy(Prepare && prepare, Operation && operation)
 
         ASSERT_TRUE(cache.isConsistent());
 
+        /// Every operation sets the value of the key to 1 when it does not fail.
+        if (!failed)
+        {
+            auto attempted_value = cache.get(key);
+            ASSERT_FALSE(attempted_value.isNull());
+            ASSERT_EQ(*attempted_value, 1);
+        }
+
         /// The cache is usable afterwards: the key can be looked up, removed and added again.
         cache.get(key);
         ASSERT_TRUE(cache.isConsistent());
