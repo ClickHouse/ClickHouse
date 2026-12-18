@@ -2,7 +2,7 @@
 
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 #include <Columns/ColumnAggregateFunction.h>
-#include <Columns/ColumnsNumber.h>
+#include <Columns/ColumnConst.h>
 #include <Common/CurrentThread.h>
 #include <Common/SipHash.h>
 #include <Common/ThreadGroupSwitcher.h>
@@ -14,22 +14,16 @@
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeTuple.h>
-#include <DataTypes/DataTypesNumber.h>
 #include <Functions/FunctionFactory.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ProcessList.h>
 #include <Interpreters/misc.h>
-#include <Interpreters/parseColumnsListForTableFunction.h>
 #include <Interpreters/sortBlock.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Parsers/ASTSubquery.h>
-#include <Planner/PlannerProjection.h>
 #include <Processors/Executors/PullingPipelineExecutor.h>
-#include <Processors/QueryPlan/ExpressionStep.h>
-#include <Processors/QueryPlan/FilterStep.h>
-#include <Processors/QueryPlan/QueryPlan.h>
 #include <QueryPipeline/Pipe.h>
 #include <QueryPipeline/QueryPipeline.h>
 #include <Storages/MergeTree/AlterConversions.h>
@@ -323,7 +317,9 @@ QueryPipeline readPart(
 /// Returns why the query of a projection cannot be calculated again with the same result, or an empty optional if it can.
 /// The projection part keeps the result of one calculation of such a query, and the check calculates another one.
 /// - A function which can return different results for the same arguments, for example `rand`, `now` or `dictGet`.
-///   A function which is not found is treated as such too, because it is not known what it calculates.
+///   A function which is not found is treated as such too, because it is not known what it calculates. A function which takes
+///   this property from its arguments is not found by its name: for example, `arrayReduce` of a sampling aggregate function
+///   (`groupArraySample`). A normal projection with such a function can fail the check although it is healthy.
 /// - A subquery or a table on the right side of `IN`, whose contents can change independently of the part.
 std::optional<String> findNonRepeatableExpression(const IAST & ast, const ContextPtr & context)
 {
@@ -353,60 +349,6 @@ std::optional<String> findNonRepeatableExpression(const IAST & ast, const Contex
     for (const auto & child : ast.children)
         if (auto reason = findNonRepeatableExpression(*child, context))
             return reason;
-    return {};
-}
-
-/// Returns the first function in the calculation of a projection which can return different results for the same arguments, as
-/// the calculation resolves it. The query alone does not tell it, because a function can take the property from its arguments:
-/// for example, `arrayReduce` from the aggregate function it calls, which can sample its input (`groupArraySample`).
-std::optional<String> findNondeterministicFunctionInCalculation(
-    const ProjectionDescription & projection,
-    const Block & parent_header,
-    const StorageInMemoryMetadata & table_metadata,
-    const ContextPtr & context)
-{
-    /// A normal projection without `WHERE` copies the columns of its parent part, see `ProjectionDescription::calculateByQuery`.
-    if (projection.type == ProjectionDescription::Type::Normal && !projection.where_clause_ast)
-        return {};
-
-    /// The same plan as `ProjectionDescription::calculateByQuery` builds, for the same structure of the source.
-    Block source;
-    for (const auto & name : projection.required_columns)
-        source.insert(parent_header.getByName(name).cloneEmpty());
-    if (projection.with_parent_part_offset)
-        source.insert({ColumnUInt64::create(), make_intrusive<DataTypeUInt64>(), "_part_offset"});
-
-    ProjectionPlanner planner(projection.query_ast, projection.createQuerySource(table_metadata), createContextForStoredDefinition(context));
-    auto plan = projection.type == ProjectionDescription::Type::Aggregate
-        ? planner.buildPlanForAggregateProjection(std::move(source))
-        : planner.buildPlanForNormalProjection(std::move(source));
-
-    std::vector<const QueryPlan::Node *> nodes{plan.getRootNode()};
-    while (!nodes.empty())
-    {
-        const auto * node = nodes.back();
-        nodes.pop_back();
-
-        const ActionsDAG * dag = nullptr;
-        if (const auto * expression = typeid_cast<const ExpressionStep *>(node->step.get()))
-            dag = &expression->getExpression();
-        else if (const auto * filter = typeid_cast<const FilterStep *>(node->step.get()))
-            dag = &filter->getExpression();
-
-        if (dag)
-        {
-            for (const auto & dag_node : dag->getNodes())
-            {
-                if (dag_node.type == ActionsDAG::ActionType::ARRAY_JOIN)
-                    return "arrayJoin";
-                if (dag_node.type == ActionsDAG::ActionType::FUNCTION && dag_node.function_base && !dag_node.function_base->isDeterministic())
-                    return dag_node.function_base->getName();
-            }
-        }
-
-        for (const auto * child : node->children)
-            nodes.push_back(child);
-    }
     return {};
 }
 
@@ -530,8 +472,6 @@ ProjectionContentsCheckResult checkProjectionContents(const MergeTreeData::DataP
         Names columns_to_compare;
         ProjectionDigest with_existing_rows;
         ProjectionDigest with_all_rows;
-        /// The calculation of the projection is not repeatable, so it is not verified.
-        bool not_repeatable = false;
         /// The calculation from all rows failed, see below.
         bool all_rows_failed = false;
     };
@@ -617,20 +557,6 @@ ProjectionContentsCheckResult checkProjectionContents(const MergeTreeData::DataP
         auto pipeline = readPart(storage, metadata_snapshot, part, Names(columns_to_read.begin(), columns_to_read.end()), context);
         const StorageSnapshot storage_snapshot(storage, metadata_snapshot);
 
-        for (auto & projection : projections)
-        {
-            if (auto function = findNondeterministicFunctionInCalculation(
-                    *projection.description, pipeline.getHeader(), *metadata_snapshot, calculation_context))
-            {
-                appendLine(result.note, fmt::format(
-                    "Projection {} of part {} could not be verified: its query uses the nondeterministic function {}",
-                    projection.description->name, part->name, *function));
-                projection.not_repeatable = true;
-            }
-        }
-        if (std::ranges::all_of(projections, [](const ProjectionToCheck & projection) { return projection.not_repeatable; }))
-            return result;
-
         PullingPipelineExecutor executor(pipeline);
         Block block;
         UInt64 starting_offset = 0;
@@ -641,16 +567,13 @@ ProjectionContentsCheckResult checkProjectionContents(const MergeTreeData::DataP
                 continue;
 
             for (const auto & projection : projections)
-                if (!projection.not_repeatable)
-                    addColumnsNotStoredInPart(block, *projection.description, storage_snapshot);
+                addColumnsNotStoredInPart(block, *projection.description, storage_snapshot);
 
             Block block_with_all_rows = block;
             block_with_all_rows.erase(RowExistsColumn::name);
 
             for (auto & projection : projections)
             {
-                if (projection.not_repeatable)
-                    continue;
                 projection.with_existing_rows.add(projection.description->calculateByQuery(block, starting_offset, *metadata_snapshot, calculation_context));
 
                 /// The calculation from all rows evaluates the projection on the deleted rows too, which can fail where the existing
@@ -677,9 +600,6 @@ ProjectionContentsCheckResult checkProjectionContents(const MergeTreeData::DataP
 
     for (auto & projection : projections)
     {
-        if (projection.not_repeatable)
-            continue;
-
         const auto & description = *projection.description;
 
         /// Finishing a digest can merge its groups for the first time, and so find that they are over the limit.
@@ -699,8 +619,13 @@ ProjectionContentsCheckResult checkProjectionContents(const MergeTreeData::DataP
         /// A projection part which holds the lightweight-deleted rows has as many groups as the calculation from all rows, so if
         /// that calculation has more groups than the projection part may have, the projection part does not hold them.
         /// Finished only when it is needed: finishing merges the groups, which can fail or take memory.
-        const RowsDigest with_all_rows = projection.with_all_rows.finish();
-        const bool all_rows_unavailable = projection.all_rows_failed || projection.with_all_rows.isOverGroupLimit();
+        RowsDigest with_all_rows;
+        bool all_rows_unavailable = projection.all_rows_failed;
+        if (!all_rows_unavailable)
+        {
+            with_all_rows = projection.with_all_rows.finish();
+            all_rows_unavailable = projection.with_all_rows.isOverGroupLimit();
+        }
 
         ProjectionDigest stored(description, projection.columns_to_compare);
         {
