@@ -3,6 +3,7 @@
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeAggregateFunction.h>
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeDate.h>
 #include <DataTypes/DataTypeDateTime.h>
 #include <DataTypes/DataTypeEnum.h>
@@ -89,6 +90,7 @@ namespace ErrorCodes
     extern const int DUPLICATE_COLUMN;
     extern const int NOT_IMPLEMENTED;
     extern const int ALTER_OF_COLUMN_IS_FORBIDDEN;
+    extern const int CANNOT_CONVERT_TYPE;
     extern const int ILLEGAL_SYNTAX_FOR_DATA_TYPE;
     extern const int NO_SUCH_COLUMN_IN_TABLE;
     extern const int SUPPORT_IS_DISABLED;
@@ -955,6 +957,16 @@ void AlterCommand::apply(
 
                 if (ttl)
                     column.ttl = ttl;
+
+                if (add_enum_values && !isSecondaryDDLReplay(context))
+                {
+                    const auto * nullable = typeid_cast<const DataTypeNullable *>(column.type.get());
+                    if (nullable && dynamic_cast<const DataTypeCustomSimpleAggregateFunction *>(nullable->getNestedType()->getCustomName()))
+                        throw Exception(ErrorCodes::CANNOT_CONVERT_TYPE,
+                            "Cannot add enum values to column {} of type {}: the new type would be a plain Nullable(Enum) without the "
+                            "SimpleAggregateFunction. Use MODIFY COLUMN with the full type instead",
+                            backQuote(target_column), column.type->getName());
+                }
 
                 if (data_type)
                 {
