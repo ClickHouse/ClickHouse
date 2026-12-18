@@ -37,6 +37,7 @@ namespace ErrorCodes
 
 namespace Setting
 {
+    extern const SettingsBool cast_keep_nullable;
     extern const SettingsBool enable_positional_arguments_for_projections;
     extern const SettingsBool prefer_column_name_to_alias;
 }
@@ -281,6 +282,9 @@ ContextMutablePtr createProjectionAnalysisContext(const ASTPtr & query_ast, cons
     /// resolve aliases with the server settings, as a table reload does
     query_context->setSetting(
         "prefer_column_name_to_alias", context->getGlobalContext()->getSettingsRef()[Setting::prefer_column_name_to_alias].value);
+    /// the parts store the states of the type that the server settings give, as a table reload resolves it
+    query_context->setSetting(
+        "cast_keep_nullable", context->getGlobalContext()->getSettingsRef()[Setting::cast_keep_nullable].value);
     /// positional arguments are resolved only in an initial query
     query_context->setQueryKindInitial();
 
