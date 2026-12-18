@@ -1057,12 +1057,19 @@ void ColumnArray::insertFromEither(
     res_offsets.resize(old_rows + rows);
 
     Offset offset = old_elements;
+    bool overflow = false;
     for (size_t i = 0; i < rows; ++i)
     {
-        const size_t size_true = true_offsets[true_row(i)] - true_offsets[true_row(i) - 1];
-        const size_t size_false = false_offsets[false_row(i)] - false_offsets[false_row(i) - 1];
-        offset += condition_data[i] ? size_true : size_false;
+        const Offset size_true = true_offsets[true_row(i)] - true_offsets[true_row(i) - 1];
+        const Offset size_false = false_offsets[false_row(i)] - false_offsets[false_row(i) - 1];
+        overflow |= common::addOverflow(offset, condition_data[i] ? size_true : size_false, offset);
         res_offsets[old_rows + i] = offset;
+    }
+
+    if (overflow)
+    {
+        res_offsets.resize(old_rows);
+        throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE, "Too large total size of arrays: the number of elements overflows");
     }
 
     const size_t elements = offset - old_elements;

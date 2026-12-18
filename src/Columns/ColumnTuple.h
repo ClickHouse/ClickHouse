@@ -160,11 +160,16 @@ public:
     void takeOrCalculateStatisticsFrom(const VectorWithMemoryTracking<ColumnPtr> & source_columns) override;
 
     /// Empty tuple needs a public method to manage its size.
-    void addSize(size_t delta) { column_length += delta; }
+    void addSize(size_t delta) { checkSizeCanGrow(delta); column_length += delta; }
 
     bool canBeInsideNullable() const override { return true; }
 
 private:
+    /// An element-less tuple stores its row count in `column_length` alone, with no element memory to bound it,
+    /// so an `Array(Tuple())` could grow it past 2^64 and publish wrapped offsets. Refuse the overflow before the
+    /// counter changes. A tuple with elements is sized by its element columns, which are bounded themselves.
+    void checkSizeCanGrow(size_t delta) const;
+
     int compareAtImpl(size_t n, size_t m, const IColumn & rhs, int nan_direction_hint, const Collator * collator=nullptr) const;
 
     void getPermutationImpl(IColumn::PermutationSortDirection direction, IColumn::PermutationSortStability stability, size_t limit, int nan_direction_hint, Permutation & res, const Collator * collator) const;
