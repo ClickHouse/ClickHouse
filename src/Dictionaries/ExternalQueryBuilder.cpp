@@ -5,6 +5,7 @@
 #include <Columns/IColumn.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/IDataType.h>
+#include <DataTypes/TypeTree.h>
 #include <IO/WriteBuffer.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/WriteHelpers.h>
@@ -513,20 +514,38 @@ void ExternalQueryBuilder::composeKeyTuple(const Columns & key_columns, size_t r
     writeString(")", out);
 }
 
+static bool needsNumberQuoting(const IDataType & type)
+{
+    const WhichDataType which(type);
+    return which.isIntegerOrDecimal() && !which.isNativeInteger();
+}
+
 void ExternalQueryBuilder::writeKeyValue(size_t key_index, const IColumn & column, size_t row, LoadKeysMethod method, WriteBuffer & out) const
 {
     const auto & key_description = (*dict_struct.key)[key_index];
-    const WhichDataType which(removeNullable(key_description.type));
+    const auto & type = removeNullable(*key_description.type);
+    const bool non_null_clickhouse_key = method == CLICKHOUSE_IN_WITH_TUPLES && !column.isNullAt(row);
 
     /// CQL has unquoted UUID constants and does not accept a string constant for `uuid` and `timeuuid` columns.
-    if (method == CASSANDRA_SEPARATE_PARTITION_KEY && which.isUUID() && !column.isNullAt(row))
+    if (method == CASSANDRA_SEPARATE_PARTITION_KEY && isUUID(type) && !column.isNullAt(row))
         key_description.type_serialization->serializeText(column, row, out, format_settings);
-    else if (method == CLICKHOUSE_IN_WITH_TUPLES && which.isIntegerOrDecimal() && !which.isNativeInteger() && !column.isNullAt(row))
+    else if (non_null_clickhouse_key && needsNumberQuoting(type))
     {
         /// `IN` converts strings directly to the key type. Bare wide integers and `Decimal` literals can lose precision as `Float64`.
         writeChar('\'', out);
         key_description.type_serialization->serializeText(column, row, out, format_settings);
         writeChar('\'', out);
+    }
+    else if (non_null_clickhouse_key && isArray(type) && anyInTypeTree(type, needsNumberQuoting))
+    {
+        /// `IN` cannot convert a string to an array implicitly. Parse the elements directly as their declared types.
+        WriteBufferFromOwnString value;
+        key_description.type_serialization->serializeText(column, row, value, format_settings);
+        writeString("CAST(", out);
+        writeQuotedString(value.str(), out);
+        writeString(", ", out);
+        writeQuotedString(type.getName(), out);
+        writeChar(')', out);
     }
     else
         key_description.type_serialization->serializeTextQuoted(column, row, out, format_settings);
