@@ -98,10 +98,12 @@ public:
     ObjectStorageType getType() const override { return type; }
     std::string getTypeName() const override { return type_name; }
     std::string getEngineName() const override { return engine_name; }
+    SecretArgumentsSpec getSecretArgumentsSpec() const override;
 
     Path getRawPath() const override { return blob_path; }
     void setRawPath(const Path & path) override { blob_path = path; }
-    std::string_view getRawURI() const override { return blob_path.path; }
+    String getRawURI() const override;
+    String getURIForAccessCheck(const String & write_path) const override;
 
     String getNamespace() const override { return connection_params.getContainer(); }
 
@@ -110,6 +112,10 @@ public:
     StorageObjectStorageQuerySettings getQuerySettings(const ContextPtr &) const override;
 
     String getContainer() const { return connection_params.getContainer(); }
+    String getConnectionURLWithoutQuery() const
+    {
+        return getSasKey().empty() ? connection_params.getConnectionURLWithoutQuery() : connection_params.endpoint.storage_account_url;
+    }
     String getAccountName() const { return connection_params.endpoint.account_name; }
     String getAccountKey() const { return connection_params.endpoint.account_key; }
     String getSasKey() const { return connection_params.endpoint.sas_auth; }

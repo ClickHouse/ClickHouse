@@ -111,12 +111,18 @@ void BaseSettingsHelpers::throwValuelessSettingHasValue(std::string_view name)
 
 String BaseSettingsHelpers::formatValueForErrorMessage(const Field & value)
 {
+    /// Masked before quoting: a quoted URL does not start with its scheme.
+    if (value.getType() == Field::Types::String)
+        return applyVisitor(FieldVisitorToString(), Field(formatValueForErrorMessage(value.safeGet<String>())));
+    /// `FieldVisitorToString` shows the secrets of a custom type, like the arguments of `disk`.
+    if (value.getType() == Field::Types::CustomType)
+        return formatValueForErrorMessage(value.safeGet<CustomType>().toString(/*show_secrets=*/false));
     return formatValueForErrorMessage(applyVisitor(FieldVisitorToString(), value));
 }
 
 String BaseSettingsHelpers::formatValueForErrorMessage(String str)
 {
-    maskURIPassword(&str);
+    maskURICredentials(str);
     return str;
 }
 
