@@ -596,6 +596,9 @@ public:
 
     bool supportsPrewhere() const override { return true; }
 
+    /// A streaming read of any engine of the family goes through `MergeTreeBoundedStream`, which reports the cursor.
+    bool reportsStreamingCursor() const override { return supportsStreaming(); }
+
     /// The contract is std::nullopt here, so this only matters when a wrapper (`Merge`,
     /// `MaterializedView`, `Buffer`) delegating the read to this table forwards the question.
     bool supportedPrewhereColumnsIncludeSubcolumns() const override { return true; }
