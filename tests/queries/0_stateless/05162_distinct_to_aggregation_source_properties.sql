@@ -41,6 +41,9 @@ DROP TABLE IF EXISTS t_distinct_source_properties;
 CREATE TABLE t_distinct_source_properties (k UInt64) ENGINE = MergeTree ORDER BY tuple();
 INSERT INTO t_distinct_source_properties SELECT number % 100 FROM numbers(10000);
 
+-- Per-partition `DISTINCT` would skip the merge that the distributed plan replaces with aggregation.
+SET allow_distinct_partitions_independently = 0;
+
 -- Distributed fragments execute aggregation chosen with the full consumer tree available.
 SELECT countIf(explain LIKE '%Aggregating%') > 0
 FROM (EXPLAIN SELECT DISTINCT k FROM t_distinct_source_properties

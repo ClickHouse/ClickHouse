@@ -2,6 +2,9 @@ SET query_plan_convert_distinct_to_aggregation = 1;
 SET max_threads = 4;
 SET optimize_skip_merged_partitions = 0;
 
+-- The reference checks the ascending sorting key in physical part order.
+SET force_primary_key_reverse_order = 0;
+
 DROP TABLE IF EXISTS distinct_merge_sorted;
 DROP TABLE IF EXISTS distinct_merge_unsorted;
 
