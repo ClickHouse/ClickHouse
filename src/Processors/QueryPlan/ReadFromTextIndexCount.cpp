@@ -187,7 +187,8 @@ UInt64 countPhraseInPart(
     TextIndexPostingsStreams postings_streams;
     auto postings_serialization = PostingsSerialization(
         PostingListCodecFactory::createPostingListCodec(granule.getPostingsCodecType()),
-        granule.getSerializationVersion());
+        granule.getSerializationVersion(),
+        granule.getScoringKind());
 
     const TextIndexPhraseSources sources
     {
@@ -195,14 +196,7 @@ UInt64 countPhraseInPart(
         .postings_streams = postings_streams,
         .make_postings_stream = [&](const TokenPostingsInfo & token_info)
         {
-            /// use_page_cache_lookahead: the cursor can skip segments forward.
-            return makeTextIndexInputStream(
-                part_info,
-                index.getFileName(),
-                substreams[2],
-                reader_settings,
-                estimatePostingListBufferSize(token_info),
-                /*use_page_cache_lookahead=*/ false);
+            return makeTextIndexPostingsStream(part_info, index.getFileName(), substreams[2], reader_settings, token_info);
         },
         .postings_serialization = postings_serialization,
         .postings_cache = resolved.condition->postingsCache().get(),
@@ -355,18 +349,13 @@ UInt64 computeCountForPart(
             if (!(token_info->header & PostingsSerialization::Flags::IsCompressed))
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected uncompressed multi-block posting list in text index {}", index.index->index.name);
 
-            /// use_page_cache_lookahead: the cursor can skip segments forward.
-            cursor_streams.push_back(makeTextIndexInputStream(
-                part_info,
-                index.index->getFileName(),
-                substreams[2],
-                reader_settings,
-                estimatePostingListBufferSize(*token_info),
-                /*use_page_cache_lookahead=*/ false));
+            cursor_streams.push_back(
+                makeTextIndexPostingsStream(part_info, index.index->getFileName(), substreams[2], reader_settings, *token_info));
 
             cursors.push_back(std::make_shared<PostingListCursor>(
                 *cursor_streams.back(),
                 *token_info,
+                granule->getScoringKind(),
                 resolved.condition->postingsCache().get(),
                 granule->getIndexIdForCaches()));
         }
@@ -383,7 +372,8 @@ UInt64 computeCountForPart(
 
     auto postings_serialization = PostingsSerialization(
         PostingListCodecFactory::createPostingListCodec(granule->getPostingsCodecType()),
-        granule->getSerializationVersion());
+        granule->getSerializationVersion(),
+        granule->getScoringKind());
 
     /// The blocks of a list are read one by one after a seek each, so the buffer fits the largest segment among the lists.
     size_t largest_segment_bytes = 0;

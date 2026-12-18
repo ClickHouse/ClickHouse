@@ -828,10 +828,7 @@ void optimizeTreeSecondPass(
             /// not) and `tryTopKThroughJoin` (`top_k_through_join`): the latter injects a preserved-side
             /// `Sort + Limit` and re-optimizes that subtree, and that injected sort is exactly what can
             /// make the later `optimizeReadInOrder` pass call `requestReadingInOrder` on this fragment.
-            /// Also take `push_limit_by_into_sort`: `pushLimitByIntoSort` does not request reading in
-            /// order, but it decides whether the read opts out of `PrefetchingConcatProcessor`, which should
-            /// follow the same settings as the rest of the read-in-order decision. If a new such optimization
-            /// is added, its gate must be added here too.
+            /// If a new such optimization is added, its gate must be added here too.
             auto local_optimization_settings = optimization_settings;
             if (auto local_context = read_from_local->getContext())
             {
@@ -842,7 +839,6 @@ void optimizeTreeSecondPass(
                 local_optimization_settings.aggregation_in_order = subquery_optimization_settings.aggregation_in_order;
                 local_optimization_settings.distinct_in_order = subquery_optimization_settings.distinct_in_order;
                 local_optimization_settings.limit_by_in_order = subquery_optimization_settings.limit_by_in_order;
-                local_optimization_settings.push_limit_by_into_sort = subquery_optimization_settings.push_limit_by_into_sort;
                 local_optimization_settings.top_k_through_join = subquery_optimization_settings.top_k_through_join;
                 local_optimization_settings.reuse_storage_ordering_for_window_functions
                     = subquery_optimization_settings.reuse_storage_ordering_for_window_functions;
@@ -1181,6 +1177,13 @@ void optimizeTreeSecondPass(
     /// Keep `SortingStep` while building distributed fragments; replace it only when optimizing a local executable plan.
     if (optimization_settings.use_shuffle_for_order_by_rand && !optimization_settings.make_distributed_plan)
         traverseQueryPlan(stack, root, [&](auto & frame_node) { useShuffleForOrderByRand(frame_node); });
+
+    /// After every pass that replaces a sorting or a reading step, puts a step between them, or changes what the read reads:
+    /// the index analysis that this pass makes is the one that the read uses for the pipeline.
+    /// A distributed plan gets exchange steps later. The reads of a plan without `query_plan_optimize_primary_key` have
+    /// no index conditions: the pass runs on that plan again when it replaces the single-node plan and gets its analysis.
+    if (!optimization_settings.make_distributed_plan && optimization_settings.query_plan_optimize_primary_key)
+        traverseQueryPlan(stack, root, [&](auto & frame_node) { useConcatForReadInOrderOfSinglePart(frame_node); });
 
     /// After every pass that merges, splits or moves expression steps.
     disableCompilationOverAtMostOneRow(root);

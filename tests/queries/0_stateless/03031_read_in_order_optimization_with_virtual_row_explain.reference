@@ -1,19 +1,25 @@
 (Expression)
 ExpressionTransform
   (Sorting)
-  MergingSortedTransform 3 → 1
+  MergingSortedTransform 4 → 1
     (Expression)
-    ExpressionTransform × 3
+    ExpressionTransform × 4
       (ReadFromMergeTree)
-      ExpressionTransform × 4
+      ExpressionTransform × 5
         VirtualRowTransform
           MergeTreeSelect(pool: ReadPoolInOrder, algorithm: InOrder) 0 → 1
-            ExpressionTransform
-              PrefetchingConcat 2 → 1
+            MergingSortedTransform 2 → 1
+              ExpressionTransform × 2
                 VirtualRowTransform
                   MergeTreeSelect(pool: ReadPoolInOrder, algorithm: InOrder) 0 → 1
                     VirtualRowTransform
                       MergeTreeSelect(pool: ReadPoolInOrder, algorithm: InOrder) 0 → 1
-                        ExpressionTransform
-                          VirtualRowTransform
-                            MergeTreeSelect(pool: ReadPoolInOrder, algorithm: InOrder) 0 → 1
+                        MergingSortedTransform 2 → 1
+                          ExpressionTransform × 2
+                            VirtualRowTransform
+                              MergeTreeSelect(pool: ReadPoolInOrder, algorithm: InOrder) 0 → 1
+                                VirtualRowTransform
+                                  MergeTreeSelect(pool: ReadPoolInOrder, algorithm: InOrder) 0 → 1
+                                    ExpressionTransform
+                                      VirtualRowTransform
+                                        MergeTreeSelect(pool: ReadPoolInOrder, algorithm: InOrder) 0 → 1

@@ -209,8 +209,7 @@ ContextPtr getShippedFragmentContext(const QueryTreeNodePtr & query_tree, Contex
 /// which is the outer context even when the fragment is a subquery with its own `SETTINGS`), and that context is
 /// also the one every runtime setting lookup in `ReadFromMergeTree` goes through. So a subquery-scoped
 /// `read_in_order_use_virtual_row_per_block` would be honoured by the remote replicas, which re-plan the shipped
-/// fragment under it, but not by the initiator-local fragment, which would keep evaluating the per-part
-/// `PrefetchingConcat` guard under the outer value.
+/// fragment under it, but not by the initiator-local fragment, which would keep evaluating it under the outer value.
 ///
 /// The outer context still has to be the base: it carries the parallel-replicas plumbing the reading step needs
 /// (the cluster for parallel replicas, `max_parallel_replicas`, the client info identifying the local replica).
@@ -224,13 +223,13 @@ ContextPtr getShippedFragmentContext(const QueryTreeNodePtr & query_tree, Contex
 /// and `output_streams_limit` is re-computed the same way. The rebuilt step is handed the shipped fragment's
 /// already-budgeted stream count, so re-clamping it by the *outer* value would make the initiator-local
 /// rebuild disagree with the remote replicas on how many read streams the fragment has - and for an in-order
-/// read the per-part split streams are a coordinator contract: only the snapshot replica may introduce
+/// read the split streams are a coordinator contract: only the snapshot replica may introduce
 /// stream ids, so streams the initiator did not build are dropped as unknown.
 ///
 /// The `merge_tree_min_*_for_concurrent_read` family (with the `_for_remote_filesystem` variants) and
 /// `merge_tree_min_read_task_size` are on the list for the same reason: together they derive
-/// `PartRangesReadInfo::min_marks_for_concurrent_read`, which `spreadMarkRangesAmongStreamsWithOrder` uses both
-/// to shrink the global stream count and to cap the per-part split count. A branch-scoped override of any of
+/// `PartRangesReadInfo::min_marks_for_concurrent_read`, which `spreadMarkRangesAmongStreamsWithOrder` uses
+/// to shrink the global stream count. A branch-scoped override of any of
 /// them would make the initiator-local rebuild and the remote replicas choose different `#split_i` topologies
 /// for the same shipped fragment.
 ///
@@ -240,13 +239,6 @@ ContextPtr getShippedFragmentContext(const QueryTreeNodePtr & query_tree, Contex
 /// replica: the snapshot replica writes it into the coordinator's first announcement and the followers reuse it.
 /// Under the outer value the initiator-local fragment would announce a task size that disagrees with what the
 /// remote replicas derive from the shipped fragment's own settings.
-///
-/// `read_in_order_use_buffering` and `prefer_external_sort_block_bytes` are on the list because
-/// `spreadMarkRangesAmongStreamsWithOrder` derives the per-part `PrefetchingConcat` read-ahead budget from
-/// them at pipeline-build time. A branch-scoped `read_in_order_use_buffering = 0` would switch the read-ahead
-/// off on the remote replicas while the initiator-local fragment kept the outer budget and went on
-/// prefetching. The row half of that budget is taken from the step's own `block_size.max_block_size_rows`,
-/// which the shipped fragment already carries, so `max_block_size` does not have to be on this list.
 ///
 /// `fragment_context` is taken per reading step, not once for the whole fragment: with
 /// `parallel_replicas_allow_view_over_mergetree` a view can expand into a `UNION ALL` whose branches carry their
@@ -270,8 +262,6 @@ static ContextPtr makeShippedFragmentReadingContext(const ContextPtr & context, 
         "merge_tree_min_read_task_size",
         "merge_tree_determine_task_size_by_prewhere_columns",
         "merge_tree_min_bytes_per_task_for_remote_reading",
-        "read_in_order_use_buffering",
-        "prefer_external_sort_block_bytes",
     };
 
     if (!fragment_context || fragment_context.get() == context.get())

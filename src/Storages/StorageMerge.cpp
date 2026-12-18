@@ -69,8 +69,8 @@
 #include <Planner/Utils.h>
 #include <Processors/QueryPlan/BuildQueryPipelineSettings.h>
 #include <Processors/QueryPlan/CreatingSetsStep.h>
+#include <Processors/QueryPlan/Optimizations/Optimizations.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
-#include <Processors/QueryPlan/ArrayJoinStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/MaterializingCTEStep.h>
@@ -80,6 +80,7 @@
 #include <Processors/QueryPlan/ReadNothingStep.h>
 #include <Processors/QueryPlan/UnionStep.h>
 #include <Processors/ISimpleTransform.h>
+#include <Processors/PrefetchingConcatProcessor.h>
 #include <Processors/Sources/NullSource.h>
 #include <Processors/Transforms/AggregatingTransform.h>
 #include <Processors/Transforms/ExpressionTransform.h>
@@ -1265,76 +1266,6 @@ void ReadFromMerge::addFilter(FilterDAGInfo filter)
     pushed_down_filters.push_back(std::move(filter));
 }
 
-/// Whether the actions do work on every row, as opposed to the header plumbing of
-/// `convertAndFilterSourceStream`: renames, constants, and `materialize` of a constant.
-static bool computesPerRow(const ActionsDAG & actions)
-{
-    for (const auto & action : actions.getNodes())
-    {
-        if (action.type == ActionsDAG::ActionType::ARRAY_JOIN)
-            return true;
-
-        if (action.type == ActionsDAG::ActionType::FUNCTION
-            && !(action.function_base && action.function_base->getName() == "materialize"))
-            return true;
-    }
-
-    return false;
-}
-
-/// Mirrors the `passed_residual_cpu_step` check that `optimizeReadInOrder` does for a direct
-/// `ReadFromMergeTree`, but for the child plans of a `Merge` table. The residual filter of the outer
-/// query is pushed *into* the child plan, above the child read, where `PrefetchingConcatProcessor`
-/// would collapse the streams and serialize it. The outer pass cannot see those steps - it only sees
-/// `ReadFromMerge` - so the check has to happen here.
-static void preferMultipleStreamsForResidualCPUWork(QueryPlan::Node * node, bool passed_residual_cpu_step)
-{
-    if (auto * read_from_merge_tree = typeid_cast<ReadFromMergeTree *>(node->step.get()))
-    {
-        if (passed_residual_cpu_step)
-            read_from_merge_tree->setPreferMultipleStreams();
-        return;
-    }
-
-    /// A child table of a `Merge` table can itself be a `Merge` table. Its readers live in the
-    /// child plans of the nested step, so they can only be reached through the nested step itself.
-    if (auto * nested_read_from_merge = typeid_cast<ReadFromMerge *>(node->step.get()))
-    {
-        if (passed_residual_cpu_step)
-            nested_read_from_merge->setPreferMultipleStreams();
-        return;
-    }
-
-    /// The outer query's own expressions (e.g. a monotonic `ORDER BY` key) stay above
-    /// `ReadFromMerge`, where `findReadingStep` sees them and forwards the opt-out via
-    /// `ReadFromMerge::setPreferMultipleStreams`. The `ExpressionStep`s of a child plan are added
-    /// by `convertAndFilterSourceStream`. Most of them are header plumbing (renames, constants,
-    /// `materialize`), and counting those would disable `PrefetchingConcatProcessor` for every
-    /// read of a `Merge` table. But some compute per row: the expression of an `ALIAS` column of
-    /// the child table, a cast to the type of the `Merge` table, a subcolumn extraction. Those must
-    /// keep one instance per read stream, like a residual filter.
-    if (const auto * expression_step = typeid_cast<ExpressionStep *>(node->step.get()))
-        passed_residual_cpu_step = passed_residual_cpu_step || computesPerRow(expression_step->getExpression());
-
-    passed_residual_cpu_step = passed_residual_cpu_step
-        || typeid_cast<FilterStep *>(node->step.get()) != nullptr
-        || typeid_cast<ArrayJoinStep *>(node->step.get()) != nullptr;
-
-    /// Follow only the ordered pipeline that reaches the sort. The children of a `UnionStep` all
-    /// belong to it, but for any other step with several children (a set-creating step, a join) only
-    /// the first one does: the others build sets or the right side of a join from unrelated reads,
-    /// which the residual work of the main pipeline does not run on.
-    if (typeid_cast<UnionStep *>(node->step.get()))
-    {
-        for (auto * child : node->children)
-            preferMultipleStreamsForResidualCPUWork(child, passed_residual_cpu_step);
-    }
-    else if (!node->children.empty())
-    {
-        preferMultipleStreamsForResidualCPUWork(node->children.front(), passed_residual_cpu_step);
-    }
-}
-
 namespace
 {
 
@@ -1419,15 +1350,6 @@ void ReadFromMerge::initializePipeline(QueryPipelineBuilder & pipeline, const Bu
         return;
     }
 
-    /// Residual per-row work of the outer query is pushed *into* the child plans, above the child
-    /// reads, where `PrefetchingConcatProcessor` would collapse the streams and serialize it. Only
-    /// here are the child plans final (filter push-down runs after `requestReadingInOrder`), so this
-    /// is the earliest point at which the check can see those steps.
-    if (order_info)
-        for (const auto & child_plan : *child_plans)
-            if (child_plan.plan.isInitialized())
-                preferMultipleStreamsForResidualCPUWork(child_plan.plan.getRootNode(), /* passed_residual_cpu_step */ false);
-
     QueryPlanResourceHolder resources;
     VectorWithMemoryTracking<std::unique_ptr<QueryPipelineBuilder>> pipelines;
 
@@ -1437,10 +1359,30 @@ void ReadFromMerge::initializePipeline(QueryPipelineBuilder & pipeline, const Bu
     {
         auto & child_plan = child_plans->at(i);
         const auto & table = *table_it;
+
+        /// See `concatStreamsOfSinglePartReads`. The check is before the pipeline, which consumes the parts of the index analysis.
+        const bool concat_streams = concat_max_bytes_to_prefetch && child_plan.plan.isInitialized()
+            && QueryPlanOptimizations::givesConsecutiveRangesOfOnePart(*child_plan.plan.getRootNode());
+
+        if (concat_max_bytes_to_prefetch && child_plan.plan.isInitialized() && !concat_streams)
+        {
+            if (auto * reading = QueryPlanOptimizations::findReadToConcatStreamsOfEachPart(*child_plan.plan.getRootNode()))
+                reading->concatStreamsOfEachPart(concat_max_rows_per_stream, concat_max_bytes_per_stream);
+        }
+
         auto source_pipeline = buildPipeline(child_plan, common_processed_stage);
 
         if (source_pipeline && source_pipeline->initialized())
         {
+            const size_t num_streams = source_pipeline->getNumStreams();
+            if (concat_streams && num_streams > 1)
+            {
+                /// The merge above lets every stream buffer `concat_max_bytes_per_stream`. A smaller shared budget would read ahead less.
+                const size_t max_buffered_bytes = std::max(concat_max_bytes_to_prefetch, num_streams * concat_max_bytes_per_stream);
+                source_pipeline->addTransform(
+                    std::make_shared<PrefetchingConcatProcessor>(source_pipeline->getSharedHeader(), num_streams, max_buffered_bytes));
+            }
+
             resources.storage_holders.push_back(std::get<1>(table));
             resources.table_locks.push_back(std::get<2>(table));
 
@@ -3126,9 +3068,10 @@ StorageMerge::StorageListWithLocks ReadFromMerge::getSelectedTables(
             /// carry those tables' names, not the child's own name, so pruning the child by its
             /// name could incorrectly discard the rows the predicate selects. Such children are
             /// always read, and the predicate is applied to the rows.
+            /// The query's condition must not run on the name of a table the user cannot see: it could throw and print the name.
             if (storage.get() != storage_merge.get())
-                if (!table_filter || storage->readsFromOtherTables() || table_filter(iterator->databaseName(), iterator->name()))
-                    if (granted_show_on_all_tables || access->isGranted(AccessType::SHOW_TABLES, iterator->databaseName(), iterator->name()))
+                if (granted_show_on_all_tables || access->isGranted(AccessType::SHOW_TABLES, iterator->databaseName(), iterator->name()))
+                    if (!table_filter || storage->readsFromOtherTables() || table_filter(iterator->databaseName(), iterator->name()))
                     {
                         StorageMetadataPtr child_metadata_snapshot;
                         if (!granted_select_on_all_tables)
@@ -3708,8 +3651,7 @@ bool ReadFromMerge::requestReadingInOrder(InputOrderInfoPtr order_info_, size_t 
     /// `Merge` table mixing a `MergeTree` child with a child that cannot preserve order (an object
     /// storage table, or a nested `Merge` containing one) would return `false` here - the parent
     /// keeps its own sorting step - while the earlier children stay in read-in-order mode with a
-    /// narrowed stream budget, `has_outer_limit` and the per-part `PrefetchingConcat` safeguards
-    /// applied: all of the cost of reading in order and none of its benefit.
+    /// narrowed stream budget applied: all of the cost of reading in order and none of its benefit.
     ///
     /// `canReadInOrder` covers every rejection condition of the mutating pass (it asks every
     /// `ReadFromMergeTree` child through `ReadFromMergeTree::canReadInOrder`, rejects an object
@@ -3726,7 +3668,7 @@ bool ReadFromMerge::requestReadingInOrder(InputOrderInfoPtr order_info_, size_t 
 
     /// A nested `Merge` table is handled through its own `requestReadingInOrder`, so the nested
     /// step also records the order it must preserve when uniting its child pipelines, and the
-    /// `query_limit` reaches the readers of the nested child plans (`has_outer_limit`).
+    /// `query_limit` reaches the readers of the nested child plans (`query_task_size_limit`).
     auto request_read_in_order_nested = [order_info_, query_limit](ReadFromMerge & nested_read_from_merge)
     {
         return nested_read_from_merge.requestReadingInOrder(order_info_, query_limit);
@@ -3778,21 +3720,6 @@ void ReadFromMerge::updatePrewhereInfo(const PrewhereInfoPtr & prewhere_info_val
     SourceStepWithFilter::updatePrewhereInfo(prewhere_info_value);
     common_header = output_header;
     resetChildPlans();
-}
-
-void ReadFromMerge::setPreferMultipleStreams()
-{
-    filterTablesAndCreateChildrenPlans();
-
-    /// The opt-out has to reach the child `ReadFromMergeTree` steps: it is their
-    /// `PrefetchingConcatProcessor` that would otherwise collapse a single-part filtered read into
-    /// a single stream and serialize the per-stream work above the `Merge` table. Only the reads of
-    /// the ordered pipeline are affected: `preferMultipleStreamsForResidualCPUWork` follows all
-    /// branches of a `UnionStep` but only the first child of a join or a set-creating step, so the
-    /// build side of a join or the source of a set keeps `PrefetchingConcatProcessor`.
-    for (const auto & child_plan : *child_plans)
-        if (child_plan.plan.isInitialized())
-            preferMultipleStreamsForResidualCPUWork(child_plan.plan.getRootNode(), /* passed_residual_cpu_step */ true);
 }
 
 void ReadFromMerge::applyFilters(ActionDAGNodes added_filter_nodes)

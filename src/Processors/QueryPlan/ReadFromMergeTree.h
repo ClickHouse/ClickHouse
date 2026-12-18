@@ -423,26 +423,34 @@ public:
     bool canReadInReverseOrder() const;
 
     /// Restore the full post-`requestReadingInOrder` state that is not carried by `query_info`.
-    /// `has_outer_limit`, `prefer_multiple_streams`, `read_in_order_requested_by_plan_optimizer`,
     /// `enable_vertical_final`, `query_task_size_limit` and `virtual_row_conversion` are set by
-    /// `requestReadingInOrder`/`setPreferMultipleStreams`/`setVirtualRowConversions`,
-    /// not stored in `SelectQueryInfo`; `reader_settings.read_in_order`,
+    /// `requestReadingInOrder`/`setVirtualRowConversions`, and the per-part concatenation by
+    /// `concatStreamsOfEachPart`, not stored in `SelectQueryInfo`; `reader_settings.read_in_order`,
     /// `requested_num_streams` and `result_sort_description` are *derived* by
     /// `requestReadingInOrder` and cannot be re-derived by the constructor either.
     /// When a reading step is reconstructed from
     /// `getQueryInfo()` (which keeps `input_order_info`, so the step still reads in order) —
     /// e.g. the lazy-FINAL split in `optimizeLazyFinal`, the local parallel-replica fragment in
     /// `createLocalParallelReplicasReadingStep`, or an arbitrary optimized subtree cloned through
-    /// `clone` — all of this state must be carried over too. Otherwise the per-part
-    /// `PrefetchingConcat` contract is silently dropped, the constructor re-derives
+    /// `clone` — all of this state must be carried over too. Otherwise the constructor re-derives
     /// `enable_vertical_final` from settings (which can re-enable vertical FINAL on a cloned
     /// in-order FINAL read and violate its sorted-output contract), the limit-aware
     /// single-range task sizing keyed on `query_task_size_limit` (see line with
     /// `has_soft_limit_below_one_block`) is lost, and the rebuilt step silently loses the
-    /// virtual-row optimization — which, with `read_in_order_use_virtual_row_per_block`
-    /// enabled, would also flip `can_use_per_part_prefetching` back to `true` and produce a
-    /// different pipeline shape than the original step it was rebuilt from.
+    /// virtual-row optimization.
     void copyReadInOrderContractFrom(const ReadFromMergeTree & source);
+
+    /// Called by `useConcatForReadInOrderOfSinglePart` when the sorting above merges the streams of this read, and the steps
+    /// between them compute nothing. Then a read in order of several data parts splits every part into its own streams and
+    /// concatenates them with `WindowedPrefetchingConcatProcessor`, so the merge gets one input per part instead of one per
+    /// stream, and the read-ahead in front of the merge is bounded by the number of parts instead of `max_threads`. Every
+    /// stream in the prefetch window reads ahead up to `max_rows_per_stream` / `max_bytes_per_stream`, the budget the
+    /// sorting gives to a merge input.
+    void concatStreamsOfEachPart(size_t max_rows_per_stream, size_t max_bytes_per_stream)
+    {
+        concat_each_part_max_rows_per_stream = max_rows_per_stream;
+        concat_each_part_max_bytes_per_stream = max_bytes_per_stream;
+    }
 
     /// Whether `requestReadingInOrder` accepts `prefix_size`: it must not exceed the sorting key of this table.
     bool canReadInOrderWithPrefix(size_t prefix_size) const;
@@ -452,6 +460,8 @@ public:
         virtual_row_conversion = other.virtual_row_conversion;
     }
     void resetVirtualRowConversions() { virtual_row_conversion = nullptr; }
+    /// Whether the read in order emits a virtual row after every block.
+    bool emitsVirtualRowPerBlock() const;
 
     /// Whether every part surviving pruning has the value of its virtual row in the index.
     /// Loads only those parts' primary indexes; returns false if part filters are unavailable.
@@ -482,10 +492,8 @@ public:
 
     bool willOutputEachPartitionThroughSeparatePort() const { return output_each_partition_through_separate_port; }
 
-    /// Signal that downstream needs multiple output streams (e.g. aggregation-in-order).
-    /// When set, PrefetchingConcatProcessor will not be used to avoid collapsing parallel streams.
-    void setPreferMultipleStreams() { prefer_multiple_streams = true; }
-    bool getPreferMultipleStreams() const { return prefer_multiple_streams; }
+    void setQueryTaskSizeLimit(UInt64 query_task_size_limit_) { query_task_size_limit = query_task_size_limit_; }
+    UInt64 getQueryTaskSizeLimit() const { return query_task_size_limit; }
 
     /// Cost heuristic for per-partition (independent) processing, shared by GROUP BY, DISTINCT and
     /// window functions.
@@ -750,6 +758,10 @@ public:
     bool isTopKPrewhereQueryConditionCacheAllowed() const { return allow_top_k_prewhere_query_condition_cache; }
     bool isQueryConditionCacheAllowed() const { return allow_query_condition_cache; }
 
+    /// Whether a read of `parts` may record granules without matches in the query condition cache: the gates
+    /// `initializePipeline` applies. A read shipped to stateless workers takes the same decision on the coordinator.
+    bool canRecordInQueryConditionCache(const RangesInDataParts & parts, bool use_sampling) const;
+
     bool hasPendingTopKDynamicFilter() const
     {
         return top_k_filter_info.has_value() && top_k_filter_info->dynamic_filter_pending;
@@ -887,6 +899,9 @@ private:
     /// `ClusterProxy::getReplicasCountForParallelReplicas`, cached: it may read Keeper.
     size_t getReplicasCountForParallelReading();
 
+    /// Whether the conditions of this read may be estimated from the statistics of its parts.
+    bool canEstimateFromStatistics() const;
+
     /// What removing the columns at `unneeded_output_positions` comes to, worked out without changing anything.
     struct ColumnPruning
     {
@@ -932,25 +947,12 @@ private:
     size_t requested_num_streams;
     size_t output_streams_limit = 0;
 
-    /// True when a LIMIT exists in the query but could not be pushed
-    /// to input_order_info->limit (e.g. because of a JOIN). Set inside
-    /// `requestReadingInOrder` based on `query_limit`/`read_limit`, so it is
-    /// also recorded for child readers under a `Merge` table.
-    bool has_outer_limit = false;
+    /// See `concatStreamsOfEachPart`. 0 bytes means that the streams of a part are not concatenated.
+    size_t concat_each_part_max_rows_per_stream = 0;
+    size_t concat_each_part_max_bytes_per_stream = 0;
 
     /// Used for aggregation optimization (see DB::QueryPlanOptimizations::tryAggregateEachPartitionIndependently).
     bool output_each_partition_through_separate_port = false;
-
-    /// Set by aggregation-in-order optimizer to prevent PrefetchingConcat from collapsing streams.
-    bool prefer_multiple_streams = false;
-
-    /// True when reading in order was requested through `requestReadingInOrder` (the query-plan
-    /// optimizer entry points: `optimizeReadInOrder`, `applyOrder`, and `ReadFromMerge` forwarding).
-    /// The legacy path (`InterpreterSelectQuery` with `query_plan_read_in_order = 0`, including the
-    /// `query_info.order_optimizer` branch of `ReadFromMerge::createChildrenPlans`) sets
-    /// `query_info.input_order_info` directly instead, bypassing the opt-outs that stamp
-    /// `prefer_multiple_streams`; PrefetchingConcat must stay disabled there.
-    bool read_in_order_requested_by_plan_optimizer = false;
 
     PartitionIdToMaxBlockPtr max_block_numbers_to_read;
 

@@ -239,10 +239,16 @@ public:
 
     [[nodiscard]] const InputOrderInfoPtr & getInputOrder() const { return order_info; }
 
-    /// Forwards `ReadFromMergeTree::setPreferMultipleStreams` to the child reading steps of the ordered
-    /// pipeline (not to the build side of a join or the source of a set), so that
-    /// per-stream work installed above a `Merge` table is not serialized by the child reads.
-    void setPreferMultipleStreams();
+    /// Makes every table whose plan gives consecutive ranges of one data part (`givesConsecutiveRangesOfOnePart`)
+    /// concatenate its streams. The sorting above then merges one stream of that table. Every other table whose read
+    /// in order is below steps that compute nothing (`findReadToConcatStreamsOfEachPart`) concatenates the streams of
+    /// each of its parts (`ReadFromMergeTree::concatStreamsOfEachPart`). See `useConcatForReadInOrderOfSinglePart`.
+    void concatStreamsOfSinglePartReads(size_t max_bytes_to_prefetch, size_t max_bytes_per_stream, size_t max_rows_per_stream)
+    {
+        concat_max_bytes_to_prefetch = max_bytes_to_prefetch;
+        concat_max_bytes_per_stream = max_bytes_per_stream;
+        concat_max_rows_per_stream = max_rows_per_stream;
+    }
 
     /// Whether the child plans have been created (`filterTablesAndCreateChildrenPlans`).
     [[nodiscard]] bool hasChildPlans() const { return child_plans.has_value(); }
@@ -296,6 +302,11 @@ private:
     QueryProcessingStage::Enum common_processed_stage;
 
     InputOrderInfoPtr order_info;
+
+    /// See `concatStreamsOfSinglePartReads`. 0 means that the tables do not concatenate their streams.
+    size_t concat_max_bytes_to_prefetch = 0;
+    size_t concat_max_bytes_per_stream = 0;
+    size_t concat_max_rows_per_stream = 0;
 
     struct AliasData
     {

@@ -181,11 +181,11 @@ SELECT count() > 0 FROM (
              merge_tree_min_rows_for_concurrent_read = 1024, merge_tree_min_bytes_for_concurrent_read = 0, merge_tree_min_read_task_size = 2
 ) WHERE explain LIKE '%PrefetchingConcat%';
 
--- When a suffix of the `ORDER BY` is not covered by the read-in-order prefix, `SortingStep` cannot
--- run the prefilter per stream (the suffix keys decide which rows come first inside a group), so
--- there is nothing to protect and the per-part prefetching stays enabled.
-SELECT 'order_by_limit_by_with_sort_suffix_keeps_prefetching';
-SELECT count() > 0 FROM (
+-- When a suffix of the `ORDER BY` is not covered by the read-in-order prefix, the sorting still has
+-- the `LIMIT BY` hint, and `useConcatForReadInOrderOfSinglePart` keeps every stream for a sorting
+-- with the hint, so the per-part prefetching stays disabled.
+SELECT 'order_by_limit_by_with_sort_suffix_no_prefetching';
+SELECT count() = 0 FROM (
     EXPLAIN PIPELINE SELECT * FROM t_prefetching_concat_limit_by ORDER BY grp, key, value LIMIT 3 BY grp
     SETTINGS enable_parallel_replicas = 0, max_threads = 6, optimize_read_in_order = 1,
              merge_tree_min_rows_for_concurrent_read = 1024, merge_tree_min_bytes_for_concurrent_read = 0, merge_tree_min_read_task_size = 2
