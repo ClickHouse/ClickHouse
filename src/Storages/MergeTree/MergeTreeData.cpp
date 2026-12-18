@@ -9690,6 +9690,10 @@ void MergeTreeData::restoreAndActivatePart(const DataPartPtr & part)
     if (part->getState() == DataPartState::Active)
         return;
 
+    /// A move replaced the part by its copy, which took its place in the set (`swapActivePart`)
+    if (part->getState() == DataPartState::DeleteOnDestroy)
+        return;
+
     addPartContributionToColumnAndSecondaryIndexSizes(part);
     addPartContributionToUncompressedBytesInPatches(part);
     addPartContributionToDataVolume(part);

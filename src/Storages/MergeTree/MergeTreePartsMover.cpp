@@ -351,6 +351,16 @@ void MergeTreePartsMover::swapClonedPart(TemporaryClonedPart & cloned_part) cons
         return;
     }
 
+    /// A copy made while a transaction was removing the part has that transaction's `removal_tid`, but not its lock
+    if (const auto removal_tid = cloned_part.part->version->getInfo().removal_tid; !removal_tid.isEmpty())
+    {
+        LOG_INFO(log,
+            "Failed to swap {}. It was copied while transaction {} was removing it. Part on path '{}' {}",
+            cloned_part.part->name, removal_tid, cloned_part.part->getDataPartStorage().getFullPath(),
+            data->allowRemoveStaleMovingParts() ? "will be removed" : "will remain intact (set <allow_remove_stale_moving_parts> in config.xml, exercise caution when using)");
+        return;
+    }
+
     /// It is safe to acquire zero-copy lock for the temporary part here
     /// because no one can fetch it until it is *swapped*.
     ///

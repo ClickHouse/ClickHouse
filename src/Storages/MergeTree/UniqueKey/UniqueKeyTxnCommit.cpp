@@ -129,13 +129,12 @@ public:
             /// The version travels with the bytes: this part did not create the kills and its own
             /// csn says nothing about when they apply.
             const DeleteBitmapFileOps::BitmapFile in_result{link.csn, link.target.getPartNameV1()};
-            /// A source's links are fixed once it publishes and a target only leaves the part set, so `prepare`
-            /// carried every bitmap selected here
+            /// A source's links are fixed once it publishes, so `prepare` carried the bitmap unless its target was in
+            /// Deleting then and has returned to Outdated since (`rollbackDeletingParts`)
             auto ahead = carried_ahead.extract(in_result.fileName());
-            if (!ahead)
-                throw Exception(ErrorCodes::LOGICAL_ERROR, "UNIQUE KEY {}: bitmap {} from {} is selected under the guard, but was not carried before it",
-                    writeKind(), in_result.fileName(), held_in->name);
-            written.files[in_result.fileName()] = ahead.mapped();
+            written.files[in_result.fileName()] = ahead
+                ? ahead.mapped()
+                : DeleteBitmapFileOps::carryBitmap(held_in->getDataPartStorage(), file, own_part->getDataPartStorage(), in_result);
             staged.carried.push_back(link);
 
             LOG_TRACE(log, "UNIQUE KEY {} (partition {}): carried the delete bitmap of part {} "
