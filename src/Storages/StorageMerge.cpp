@@ -3921,6 +3921,21 @@ IStorage::ColumnSizeByName StorageMerge::getColumnSizes(const Names & columns, b
     return column_sizes;
 }
 
+NameSet StorageMerge::getUnreadableColumns(const ContextPtr & query_context) const
+{
+    NameSet unreadable;
+
+    traverseTablesUntilImpl(query_context, this, database_name_or_regexp, [&](const StoragePtr & table)
+    {
+        auto table_unreadable = table->getUnreadableColumns(query_context);
+        unreadable.insert(table_unreadable.begin(), table_unreadable.end());
+        /// Always continue to the next table.
+        return false;
+    });
+
+    return unreadable;
+}
+
 std::optional<IStorage::ColumnSizeByName> StorageMerge::tryGetColumnSizes(const ContextPtr & query_context) const
 {
     try

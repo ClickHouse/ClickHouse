@@ -252,9 +252,14 @@ def test_concurrent_transactions(started_cluster):
         count3 = instance.query(
             f"SELECT count() FROM test_database.postgresql_replica_{i}"
         )
-        print(int(count1), int(count2), int(count3), sep=" ")
+        # The same through a `Merge` table, which chooses the column its underlying table reads.
+        count4 = instance.query(
+            f"SELECT count() FROM merge('test_database', '^postgresql_replica_{i}$')"
+        )
+        print(int(count1), int(count2), int(count3), int(count4), sep=" ")
         assert int(count1) == int(count2)
         assert int(count1) == int(count3)
+        assert int(count1) == int(count4)
 
 
 def test_abrupt_connection_loss_while_heavy_replication(started_cluster):
