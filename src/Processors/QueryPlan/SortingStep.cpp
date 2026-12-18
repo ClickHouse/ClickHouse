@@ -86,6 +86,7 @@ namespace Setting
     extern const SettingsNonZeroUInt64 max_block_size;
     extern const SettingsUInt64 max_bytes_before_external_sort;
     extern const SettingsDouble max_bytes_ratio_before_external_sort;
+    extern const SettingsUInt64 min_bytes_before_external_sort;
     extern const SettingsUInt64 max_bytes_before_remerge_sort;
     extern const SettingsUInt64 max_bytes_to_sort;
     extern const SettingsUInt64 max_rows_to_sort;
@@ -107,6 +108,7 @@ namespace QueryPlanSerializationSetting
     extern const QueryPlanSerializationSettingsNonZeroUInt64 max_block_size;
     extern const QueryPlanSerializationSettingsUInt64 max_bytes_before_external_sort;
     extern const QueryPlanSerializationSettingsDouble max_bytes_ratio_before_external_sort;
+    extern const QueryPlanSerializationSettingsUInt64 min_bytes_before_external_sort;
     extern const QueryPlanSerializationSettingsUInt64 max_bytes_before_remerge_sort;
     extern const QueryPlanSerializationSettingsUInt64 max_bytes_to_sort;
     extern const QueryPlanSerializationSettingsUInt64 max_rows_to_sort;
@@ -143,6 +145,7 @@ SortingStep::Settings::Settings(const DB::Settings & settings)
     max_bytes_ratio_before_external_sort = settings[Setting::max_bytes_ratio_before_external_sort];
     max_bytes_in_block_before_external_sort = settings[Setting::max_bytes_before_external_sort];
     max_bytes_in_query_before_external_sort = getMaxBytesInQueryBeforeExternalSort(settings[Setting::max_bytes_ratio_before_external_sort]);
+    min_bytes_in_block_before_external_sort = settings[Setting::min_bytes_before_external_sort];
 
     max_external_merge_fan_in = settings[Setting::max_external_merge_fan_in];
     min_free_disk_space = settings[Setting::min_free_disk_space_for_temporary_data];
@@ -169,6 +172,7 @@ SortingStep::Settings::Settings(const QueryPlanSerializationSettings & settings)
     max_bytes_ratio_before_external_sort = settings[QueryPlanSerializationSetting::max_bytes_ratio_before_external_sort];
     max_bytes_in_block_before_external_sort = settings[QueryPlanSerializationSetting::max_bytes_before_external_sort];
     max_bytes_in_query_before_external_sort = getMaxBytesInQueryBeforeExternalSort(settings[QueryPlanSerializationSetting::max_bytes_ratio_before_external_sort]);
+    min_bytes_in_block_before_external_sort = settings[QueryPlanSerializationSetting::min_bytes_before_external_sort];
 
     max_external_merge_fan_in = settings[QueryPlanSerializationSetting::max_external_merge_fan_in];
     min_free_disk_space = settings[QueryPlanSerializationSetting::min_free_disk_space_for_temporary_data];
@@ -190,6 +194,8 @@ void SortingStep::Settings::updatePlanSettings(QueryPlanSerializationSettings & 
     settings[QueryPlanSerializationSetting::remerge_sort_lowered_memory_bytes_ratio] = remerge_lowered_memory_bytes_ratio;
     settings[QueryPlanSerializationSetting::max_bytes_before_external_sort] = max_bytes_in_block_before_external_sort;
     settings[QueryPlanSerializationSetting::max_bytes_ratio_before_external_sort] = max_bytes_ratio_before_external_sort;
+    if (version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_MIN_BYTES_BEFORE_EXTERNAL_SORT)
+        settings[QueryPlanSerializationSetting::min_bytes_before_external_sort] = min_bytes_in_block_before_external_sort;
 
     /// Unlimited merging uses the reader's default without introducing a new setting name.
     if (version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_EXTERNAL_MERGE_FAN_IN && max_external_merge_fan_in != 0)
@@ -547,8 +553,17 @@ void SortingStep::mergeSorting(
             .spilled_to_disk_operator = "sort"},
             sort_settings.temporary_files_buffer_size, sort_settings.temporary_files_codec);
 
-    if (sort_settings.max_bytes_in_block_before_external_sort && tmp_data_on_disk == nullptr)
+    if ((sort_settings.max_bytes_in_block_before_external_sort || sort_settings.min_bytes_in_block_before_external_sort)
+        && tmp_data_on_disk == nullptr)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Temporary data storage for external sorting is not provided");
+
+    const size_t max_bytes_in_block_before_external_sort = sort_settings.max_bytes_in_block_before_external_sort / num_streams;
+    const size_t max_bytes_in_query_before_external_sort_per_stream = sort_settings.max_bytes_in_query_before_external_sort / num_streams;
+    size_t min_bytes_in_block_before_external_sort = sort_settings.min_bytes_in_block_before_external_sort;
+    if (max_bytes_in_block_before_external_sort)
+        min_bytes_in_block_before_external_sort = std::min(min_bytes_in_block_before_external_sort, max_bytes_in_block_before_external_sort);
+    if (max_bytes_in_query_before_external_sort_per_stream)
+        min_bytes_in_block_before_external_sort = std::min(min_bytes_in_block_before_external_sort, max_bytes_in_query_before_external_sort_per_stream);
 
     pipeline.addSimpleTransform(
         [&, increase_sort_description_compile_attempts](
@@ -573,8 +588,9 @@ void SortingStep::mergeSorting(
                 increase_sort_description_compile_attempts_current,
                 sort_settings.max_bytes_before_remerge / num_streams,
                 sort_settings.remerge_lowered_memory_bytes_ratio,
-                sort_settings.max_bytes_in_block_before_external_sort / num_streams,
+                max_bytes_in_block_before_external_sort,
                 sort_settings.max_bytes_in_query_before_external_sort,
+                min_bytes_in_block_before_external_sort,
                 tmp_data_on_disk,
                 sort_settings.min_free_disk_space, sort_settings.max_external_merge_fan_in, threshold_tracker);
         });
