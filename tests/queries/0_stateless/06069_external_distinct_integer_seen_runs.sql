@@ -28,5 +28,18 @@ SELECT count(), sum(cityHash64(k)), min(k), max(k) FROM (SELECT DISTINCT toInt32
 SELECT count(), sum(cityHash64(k)), min(k), max(k) FROM (SELECT DISTINCT toInt64(-9223372036854775808) + (number % 100000) * 15 AS k FROM numbers(300000)) SETTINGS max_block_size = 1024, max_bytes_before_external_distinct = 131072;
 SELECT count(), sum(cityHash64(k)), min(k), max(k) FROM (SELECT DISTINCT bitNot(toUInt64(number % 100000) * 15) AS k FROM numbers(300000)) SETTINGS max_block_size = 1024, max_bytes_before_external_distinct = 131072;
 
+-- 32-bit keys spilled after 1.125 MiB: sparse ones are radix-sorted as they are, dense signed ones crossing zero use the bitmap.
+SELECT count(), sum(cityHash64(k)), min(k), max(k) FROM (SELECT DISTINCT toUInt32(intHash32(number % 60000)) AS k FROM numbers(200000)) SETTINGS max_block_size = 30000, max_bytes_before_external_distinct = 1179648;
+SELECT count(), sum(cityHash64(k)), min(k), max(k) FROM (SELECT DISTINCT toInt32(toInt32(number % 60000) - 30000) AS k FROM numbers(200000)) SETTINGS max_block_size = 30000, max_bytes_before_external_distinct = 1179648;
+
 -- `LIMIT 1 BY` keeps the first row of each key in the order of `ORDER BY`.
 SELECT count(), sum(cityHash64(k, v)) FROM (SELECT toInt64(intHash32(number) % 700000) - 350000 AS k, number AS v FROM numbers(1000000) ORDER BY v LIMIT 1 BY k) SETTINGS max_block_size = 65536, max_bytes_before_external_limit_by = 16777216;
+
+-- Every query above spilled its hash table.
+SYSTEM FLUSH LOGS query_log;
+SELECT count(), min(ProfileEvents['ExternalDistinctWritePart'] > 0) FROM system.query_log
+WHERE event_date >= yesterday() AND event_time >= now() - 600 AND type = 'QueryFinish' AND current_database = currentDatabase()
+    AND query LIKE '%SELECT count(), sum(cityHash64(k)), min(k), max(k) FROM (SELECT DISTINCT%' AND query NOT LIKE '%system.query_log%';
+SELECT count(), min(ProfileEvents['ExternalLimitByWritePart'] > 0) FROM system.query_log
+WHERE event_date >= yesterday() AND event_time >= now() - 600 AND type = 'QueryFinish' AND current_database = currentDatabase()
+    AND query LIKE '%SELECT count(), sum(cityHash64(k, v)) FROM (SELECT%' AND query NOT LIKE '%system.query_log%';
