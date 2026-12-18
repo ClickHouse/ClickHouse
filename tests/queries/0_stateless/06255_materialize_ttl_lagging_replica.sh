@@ -252,10 +252,12 @@ $CLICKHOUSE_CLIENT -m -q "
     alter table $advanced_replica materialize ttl settings mutations_sync = 0;
 "
 
+# Wait until the first attempt has finished, not only started: num_tries grows when the entry is selected,
+# before its task reads the table metadata.
 tried=0
 for ((i = 0; i < 300; ++i)); do
     tried=$($CLICKHOUSE_CLIENT -q "
-        select (select count() from system.replication_queue where database = currentDatabase() and table = '$held_replica' and type = 'MUTATE_PART' and num_tries > 0) > 0
+        select (select count() from system.replication_queue where database = currentDatabase() and table = '$held_replica' and type = 'MUTATE_PART' and num_tries > 0 and not is_currently_executing) > 0
             or (select countIf(data_version = 0) from system.parts where database = currentDatabase() and table = '$held_replica' and active) = 0")
     if [[ $tried -eq 1 ]]; then
         break
@@ -264,6 +266,8 @@ for ((i = 0; i < 300; ++i)); do
 done
 echo -n 'held replica tried to mutate the part: '
 echo "$tried"
+echo -n 'held replica kept the part as it is: '
+$CLICKHOUSE_CLIENT -q "select countIf(data_version = 0) > 0 from system.parts where database = currentDatabase() and table = '$held_replica' and active"
 
 restore_failpoints
 trap '' EXIT

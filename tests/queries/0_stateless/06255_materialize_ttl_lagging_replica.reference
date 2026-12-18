@@ -18,6 +18,7 @@ TTL is back: 1
 (UPDATE v = 1 WHERE 1)	1	
 lagging replica:
 held replica tried to mutate the part: 1
+held replica kept the part as it is: 1
 mutation done on both replicas: 1
 data on data_r1:
 2100-01-01 00:00:00	2
