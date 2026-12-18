@@ -211,7 +211,7 @@ struct QuantileExact : QuantileExactBase<Value, QuantileExact<Value>>
         else
         {
             for (size_t i = 0; i < size; ++i)
-                result[i] = Value();
+                result[i] = std::numeric_limits<Value>::quiet_NaN();
         }
     }
 };
@@ -424,7 +424,7 @@ struct QuantileExactLow : public QuantileExactBase<Value, QuantileExactLow<Value
         else
         {
             for (size_t i = 0; i < size; ++i)
-                result[i] = Value();
+                result[i] = std::numeric_limits<Value>::quiet_NaN();
         }
     }
 };
@@ -491,7 +491,7 @@ struct QuantileExactHigh : public QuantileExactBase<Value, QuantileExactHigh<Val
         else
         {
             for (size_t i = 0; i < size; ++i)
-                result[i] = Value();
+                result[i] = std::numeric_limits<Value>::quiet_NaN();
         }
     }
 };
