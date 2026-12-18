@@ -84,8 +84,6 @@ public:
 
     [[nodiscard]] String getName() const override { return "DelayedMaterializingCTEs"; }
 
-    [[nodiscard]] const VectorWithMemoryTracking<MaterializedCTEPtr> & getCTEs() const { return ctes; }
-
     QueryPipelineBuilderPtr updatePipeline(QueryPipelineBuilders, const BuildQueryPipelineSettings &) override;
 
     /// A CTE claimed by `makePlansForCTEs`: the pre-built plan to hang below the

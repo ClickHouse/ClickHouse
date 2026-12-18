@@ -31,6 +31,8 @@ SET enable_materialized_cte = 1;
 EXPLAIN WHATIF WITH c AS MATERIALIZED (SELECT x FROM t3) SELECT a FROM t2 WHERE b = 42 AND a >= 10000 UNION ALL SELECT x FROM c UNION ALL SELECT x FROM c; -- { serverError NOT_IMPLEMENTED }
 -- or the read of t2 from p_b and the read of the base table of t2 in the CTE
 EXPLAIN WHATIF WITH c AS MATERIALIZED (SELECT a FROM t2 WHERE a < 100) SELECT a FROM t2 WHERE b = 42 AND a >= 10000 UNION ALL SELECT a FROM c UNION ALL SELECT a FROM c; -- { serverError NOT_IMPLEMENTED }
+-- or both reads are in the CTE, and the query reads nothing else
+EXPLAIN WHATIF WITH c AS MATERIALIZED (SELECT a FROM t2 WHERE b = 42 AND a >= 10000 UNION ALL SELECT a FROM t2 WHERE a < 100) SELECT * FROM c AS x JOIN c AS y ON x.a = y.a; -- { serverError NOT_IMPLEMENTED }
 
 -- a TimeSeries table gets the read of its inner table during optimization too: the read of t2 from p_b and that read
 SET allow_experimental_time_series_table = 1;

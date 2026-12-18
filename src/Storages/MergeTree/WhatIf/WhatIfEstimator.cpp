@@ -74,20 +74,11 @@ void collectReadSteps(const QueryPlan::Node * node, std::vector<Step *> & steps,
     if (auto * read_step = dynamic_cast<Step *>(node->step.get()))
         steps.push_back(read_step);
 
-    /// before optimization, the plans of the sets, of the materialized CTEs and of `TimeSeries` reads are inside other steps
+    /// before optimization, the plans of the sets are inside `DelayedCreatingSetsStep`
     if (const auto * delayed = typeid_cast<const DelayedCreatingSetsStep *>(node->step.get()); delayed && !skip_sets)
         for (const auto & set : delayed->getSets())
             if (const auto * set_plan = set->getQueryPlan())
                 collectReadSteps(set_plan->getRootNode(), steps, skip_sets);
-
-    if (const auto * delayed_ctes = typeid_cast<const DelayedMaterializingCTEsStep *>(node->step.get()))
-        for (const auto & cte : delayed_ctes->getCTEs())
-            if (cte->plan)
-                collectReadSteps(cte->plan->getRootNode(), steps, skip_sets);
-
-    if (const auto * time_series = typeid_cast<const ReadFromTimeSeriesStep *>(node->step.get()))
-        if (const auto * time_series_plan = time_series->getQueryPlan())
-            collectReadSteps(time_series_plan->getRootNode(), steps, skip_sets);
 
     for (const auto & child : node->children)
         collectReadSteps(child, steps, skip_sets);
@@ -103,10 +94,18 @@ std::vector<ReadFromMergeTree *> collectReadSteps(const QueryPlan::Node * root)
     return steps;
 }
 
+template <typename Step>
+size_t countSteps(const QueryPlan::Node * root)
+{
+    std::vector<Step *> steps;
+    collectReadSteps(root, steps, /* skip_sets */ true);
+    return steps.size();
+}
+
 /// the projection half of a read that the optimizer split, as only some parts have the projection it chose
 ReadFromMergeTree * findProjectionHalfOfSplitRead(const std::vector<ReadFromMergeTree *> & read_steps, size_t reads_before_optimization)
 {
-    /// a union, a self-join, a read in a materialized CTE or of a `TimeSeries` table has two reads before optimization too
+    /// a union or a self-join has two reads before optimization too
     if (read_steps.size() != 2 || reads_before_optimization != 1)
         return nullptr;
 
@@ -448,6 +447,9 @@ WhatIfResult estimateHypotheticalObjects(
 
     /// each plan of the statement runs an `IN` subquery only if no earlier plan built its set
     const auto built_sets = std::make_shared<BuiltSetsByHash>();
+    /// a materialized CTE and a `TimeSeries` read keep their plan, with any number of reads, out of the tree until optimization
+    const bool has_plan_outside_tree
+        = countSteps<DelayedMaterializingCTEsStep>(plan.getRootNode()) + countSteps<ReadFromTimeSeriesStep>(plan.getRootNode()) > 0;
     const size_t reads_before_optimization = collectReadSteps(plan.getRootNode()).size();
     optimizeSharingSets(plan, plan_context, built_sets);
 
@@ -500,7 +502,7 @@ WhatIfResult estimateHypotheticalObjects(
             "EXPLAIN WHATIF requires a query reading from a MergeTree family table");
     }
 
-    auto * projection_read = findProjectionHalfOfSplitRead(read_steps, reads_before_optimization);
+    auto * projection_read = has_plan_outside_tree ? nullptr : findProjectionHalfOfSplitRead(read_steps, reads_before_optimization);
 
     if (read_steps.size() > 1 && !projection_read)
         throw Exception(ErrorCodes::NOT_IMPLEMENTED,

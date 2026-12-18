@@ -19,7 +19,6 @@ public:
     void initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &) override;
 
     QueryPlanPtr extractQueryPlan();
-    [[nodiscard]] const QueryPlan * getQueryPlan() const { return query_plan.get(); }
 
     [[nodiscard]] ContextPtr getReadContext() const { return read_context; }
 
