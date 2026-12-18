@@ -834,7 +834,7 @@ private:
     /// `NK_NATIVE_BF16 0` (`c/dispatch.h`), so its `bf16` kernels take `unsigned short`, whatever `nk_bf16_t` is here.
     template <typename CalcT>
     using SimdScalar = std::conditional_t<std::is_same_v<CalcT, Int8>, nk_i8_t,
-        std::conditional_t<std::is_same_v<CalcT, BFloat16>, unsigned short,
+        std::conditional_t<std::is_same_v<CalcT, BFloat16>, UInt16,
             std::conditional_t<std::is_same_v<CalcT, Float32>, nk_f32_t, nk_f64_t>>>;
 
     /// A resolved NumKong kernel. NumKong writes the result in a type that depends on the kernel and the input type
