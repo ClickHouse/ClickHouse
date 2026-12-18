@@ -994,12 +994,6 @@ void TCPHandler::runImpl()
             /// Processing Query
             std::tie(query_state->parsed_query, query_state->io) = executeQuery(query_state->query, query_state->query_context, QueryFlags{}, query_state->stage);
 
-            /// Read it again: `executeQuery` has applied the `SETTINGS` clause of the query, which can turn it on.
-            {
-                std::lock_guard lock(*callback_mutex);
-                query_state->allow_partial_result_on_first_cancel = query_state->query_context->getSettingsRef()[Setting::partial_result_on_first_cancel];
-            }
-
             after_check_cancelled.restart();
             after_send_progress.restart();
 
@@ -3074,7 +3068,9 @@ void TCPHandler::processQuery(std::shared_ptr<QueryState> & state)
 
     state->query_context->addQueryParameters(passed_params);
 
-    state->allow_partial_result_on_first_cancel = state->query_context->getSettingsRef()[Setting::partial_result_on_first_cancel];
+    /// `processCancel` reads the setting from the context, which also gets the `SETTINGS` clause of the query. This only
+    /// turns it off for a phase that has no partial result.
+    state->allow_partial_result_on_first_cancel = true;
 
     /// For testing hedged requests
     if (unlikely(sleep_after_receiving_query.totalMilliseconds()))
@@ -3360,7 +3356,7 @@ void TCPHandler::processCancel(QueryState & state)
 {
     /// The context has the `SETTINGS` clause of the query once it is parsed, which is before the planning that can be canceled.
     if (state.allow_partial_result_on_first_cancel && !state.stop_read_return_partial_result
-        && (!state.query_context || state.query_context->getSettingsRef()[Setting::partial_result_on_first_cancel]))
+        && state.query_context && state.query_context->getSettingsRef()[Setting::partial_result_on_first_cancel])
     {
         state.stop_read_return_partial_result = true;
         LOG_INFO(log, "Received 'Cancel' packet from the client, returning partial result.");
