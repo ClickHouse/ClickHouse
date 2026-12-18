@@ -319,32 +319,12 @@ public:
             if (equal)
             {
                 /// One random bit per slot.
-                T * dst = samples.data();
-                const T * src = b.samples.data();
-                for (size_t base = 0; base < sample_count; base += 64)
-                {
-                    const UInt64 bits = nextHash(counter);
-                    const size_t n = std::min<size_t>(64, sample_count - base);
-                    for (size_t t = 0; t < n; ++t)
-                    {
-                        const T from_b = src[base + t];
-                        const T kept = dst[base + t];
-                        dst[base + t] = ((bits >> t) & 1) ? from_b : kept;
-                    }
-                }
+                takeSlots(b.samples.data(), [&](size_t) { return nextHash(counter); });
                 return;
             }
 
-            /// Copy the lighter state into the heavier one at `draws` slots drawn with replacement, which leave a slot
+            /// The lighter state's sample goes to `draws` slots drawn with replacement, which leave a slot
             /// untouched with probability `(1 - 1 / sample_count) ^ draws = 1 - lighter`.
-            const T * src = b.samples.data();
-            Array from;
-            if (b_heavier)
-            {
-                from = std::move(samples);
-                samples.assign(b.samples.begin(), b.samples.end());
-                src = from.data();
-            }
             const double log_untouched = std::log1p(-1.0 / static_cast<double>(sample_count));
             const double exact = std::log1p(-lighter) / log_untouched;
             size_t draws = static_cast<size_t>(exact);
@@ -352,10 +332,20 @@ public:
             const double up = -static_cast<double>(sample_count) * std::expm1((exact - static_cast<double>(draws)) * log_untouched);
             draws += static_cast<double>(rng()) < up * 0x1p32;
 
-            if (std::has_single_bit(sample_count) && sample_count <= 65536)
-                copyAtRandomSlots<16>(src, draws, counter, [shift = 16 - std::countr_zero(sample_count)](UInt64 r) { return r >> shift; });
-            else
-                copyAtRandomSlots<32>(src, draws, counter, [count = sample_count](UInt64 r) { return (r * count) >> 32; });
+            if (!b_heavier)
+            {
+                T * dst = samples.data();
+                const T * src = b.samples.data();
+                forRandomSlots(draws, counter, [dst, src](size_t i) { dst[i] = src[i]; });
+                return;
+            }
+
+            /// Mark the slots that keep our sample, then take `b`'s sample at all the others.
+            DB::PODArrayWithStackMemory<UInt64, 1024> keep;
+            keep.resize_fill((sample_count + 63) / 64, 0);
+            UInt64 * keep_bits = keep.data();
+            forRandomSlots(draws, counter, [keep_bits](size_t i) { keep_bits[i / 64] |= 1ULL << (i % 64); });
+            takeSlots(b.samples.data(), [keep_bits](size_t block) { return ~keep_bits[block]; });
         }
     }
 
@@ -426,26 +416,47 @@ private:
 
     static UInt64 NO_SANITIZE_UNSIGNED_OVERFLOW nextHash(UInt64 & counter) { return intHash64(counter += 0x9E3779B97F4A7C15ULL); }
 
-    /// Copies `src[i]` to `samples[i]` at `draws` slots drawn with replacement, `64 / bits` slots per hash.
-    template <int bits, typename Slot>
-    void copyAtRandomSlots(const T * src, size_t draws, UInt64 counter, Slot slot)
+    /// Calls `visit` for `draws` slots drawn with replacement.
+    template <typename Visit>
+    void forRandomSlots(size_t draws, UInt64 counter, Visit visit) const
     {
-        T * dst = samples.data();
+        if (std::has_single_bit(sample_count) && sample_count <= 65536)
+            visitRandomSlots<16>(draws, counter, [shift = 16 - std::countr_zero(sample_count)](UInt64 r) { return r >> shift; }, visit);
+        else
+            visitRandomSlots<32>(draws, counter, [count = sample_count](UInt64 r) { return (r * count) >> 32; }, visit);
+    }
+
+    /// `64 / bits` slots per hash.
+    template <int bits, typename Slot, typename Visit>
+    static void visitRandomSlots(size_t draws, UInt64 counter, Slot slot, Visit visit)
+    {
         constexpr UInt64 mask = (1ULL << bits) - 1;
         size_t j = 0;
         for (; j + 64 / bits <= draws; j += 64 / bits)
         {
             const UInt64 h = nextHash(counter);
             for (int shift = 0; shift < 64; shift += bits)
-            {
-                const size_t i = slot((h >> shift) & mask);
-                dst[i] = src[i];
-            }
+                visit(slot((h >> shift) & mask));
         }
         for (UInt64 h = nextHash(counter); j < draws; ++j, h >>= bits)
+            visit(slot(h & mask));
+    }
+
+    /// Takes `src[i]` at every slot whose bit is set, with the bits of slots `64 * block ...` from `bits_of_block(block)`.
+    template <typename BitsOfBlock>
+    void takeSlots(const T * src, BitsOfBlock bits_of_block)
+    {
+        T * dst = samples.data();
+        for (size_t base = 0; base < sample_count; base += 64)
         {
-            const size_t i = slot(h & mask);
-            dst[i] = src[i];
+            const UInt64 bits = bits_of_block(base / 64);
+            const size_t n = std::min<size_t>(64, sample_count - base);
+            for (size_t t = 0; t < n; ++t)
+            {
+                const T from_src = src[base + t];
+                const T kept = dst[base + t];
+                dst[base + t] = ((bits >> t) & 1) ? from_src : kept;
+            }
         }
     }
 

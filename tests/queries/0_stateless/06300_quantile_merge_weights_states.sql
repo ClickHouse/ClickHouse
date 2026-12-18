@@ -39,6 +39,15 @@ FROM (SELECT quantileState(number) AS s1, quantileState(10000 + number) AS s2 FR
 ARRAY JOIN [s1, s2] AS s, [100000, 900000] AS cnt
 ARRAY JOIN range(cnt) AS r
 SETTINGS max_threads = 1;
+-- A full state merged into a smaller full one, and the reverse: a third of the values are 0.
+SELECT quantilesMerge(0.2, 0.4)(s)
+FROM (SELECT quantilesStateIf(0.2, 0.4)(0, number < 10000) AS s0, quantilesStateIf(0.2, 0.4)(1, number >= 10000) AS s1 FROM numbers(30000))
+ARRAY JOIN [s0, s1] AS s
+SETTINGS max_threads = 1;
+SELECT quantilesMerge(0.2, 0.4)(s)
+FROM (SELECT quantilesStateIf(0.2, 0.4)(0, number < 10000) AS s0, quantilesStateIf(0.2, 0.4)(1, number >= 10000) AS s1 FROM numbers(30000))
+ARRAY JOIN [s1, s0] AS s
+SETTINGS max_threads = 1;
 -- Two states whose value counts add up past the UInt64 maximum weigh the same, in both orders.
 SELECT finalizeAggregation((18446744073709551615 * (SELECT quantilesState(0.4, 0.6)(number * 0) FROM numbers(100000))) + (18446744073709551615 * (SELECT quantilesState(0.4, 0.6)(number * 0 + 1) FROM numbers(100000))));
 SELECT finalizeAggregation((18446744073709551615 * (SELECT quantilesState(0.4, 0.6)(number * 0 + 1) FROM numbers(100000))) + (18446744073709551615 * (SELECT quantilesState(0.4, 0.6)(number * 0) FROM numbers(100000))));
