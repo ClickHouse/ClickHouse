@@ -718,7 +718,7 @@ private:
     /// Reads `<path>/metadata` and `<path>/columns` as one consistent pair.
     std::pair<String, String> getConsistentMetadataAndColumns(const String & path, const zkutil::ZooKeeperPtr & zookeeper) const;
 
-    /// Whether the table metadata in ZooKeeper, the newest one, has any TTL.
+    /// Whether the shared table metadata in ZooKeeper has any TTL.
     bool hasAnyTTLInZooKeeper() const;
 
     /// Clone replica if it is lost.

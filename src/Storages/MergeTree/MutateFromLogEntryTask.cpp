@@ -215,9 +215,7 @@ ReplicatedMergeMutateTaskBase::PrepareResult MutateFromLogEntryTask::prepare()
             RWLockImpl::NO_QUERY, (*storage_settings_ptr)[MergeTreeSetting::lock_acquire_timeout_for_background_operations]);
     const auto metadata_snapshot = storage.getInMemoryMetadataPtr(storage.getContext(), false);
 
-    /// `MutateTask` drops `MATERIALIZE TTL` when the table has no TTL. If this replica has not applied the `ALTER` that
-    /// added one yet, fetch the part from a replica that has, or wait.
-    /// No wait when an `ALTER` created after the `MATERIALIZE TTL` is applied here: the TTL was removed after the mutation.
+    /// Without a TTL `MutateTask` skips `MATERIALIZE TTL`, so postpone while this replica lags behind a TTL in ZooKeeper.
     if (!metadata_snapshot->hasAnyTTL()
         && std::ranges::any_of(*commands, [](const MutationCommand & command) { return command.type == MutationCommand::MATERIALIZE_TTL; })
         && !storage.queue.hasAlterMutationAppliedSinceMaterializeTTL(mutation_ids, metadata_snapshot->getMetadataVersion())
