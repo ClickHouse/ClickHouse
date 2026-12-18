@@ -4296,10 +4296,23 @@ The ratio of available memory that is allowed for `ORDER BY`. Once reached, exte
 
 For example, if set to `0.6`, `ORDER BY` will allow using `60%` of available memory (under the query's `max_memory_usage` and the server/user/merges limits) at the beginning of the execution, after that, it will start using external sort. The userspace page cache above `page_cache_min_size` counts as available memory.
 
-Note, that `max_bytes_before_external_sort` is still respected, spilling to disk will be done only if the sorting block is bigger then `max_bytes_before_external_sort`.
+Note, that `max_bytes_before_external_sort` is still respected, spilling to disk will be done only if the sorting block is bigger then `max_bytes_before_external_sort`, unless `min_bytes_before_external_sort` is set.
 )", 0, \
         {"25.1", 0.0, 0.5, "Enable automatic spilling to disk by default."}, \
         {"24.12", 0., 0., "New setting."}) \
+    DECLARE(UInt64, min_bytes_before_external_sort, 0, R"(
+The minimum size in bytes of the data of one sorting stream before external `ORDER BY` writes it to disk.
+
+If set, a stream writes its data to disk once it is bigger than this value and either it is bigger than `max_bytes_before_external_sort`, or the memory of the query is over `max_bytes_ratio_before_external_sort`. So `max_bytes_ratio_before_external_sort` takes effect even with a large `max_bytes_before_external_sort`, and the query that is over it because of other operators, for example a hash join that holds a large table, does not write every block as a separate small file.
+
+The value is capped by `max_bytes_before_external_sort` and by the threshold of `max_bytes_ratio_before_external_sort`, both divided by the number of streams, so the memory that the streams hold below it is bounded by these thresholds.
+
+Possible values:
+
+- A positive integer, the size in bytes.
+- `0` — a stream writes to disk only once it is bigger than `max_bytes_before_external_sort` and the memory of the query is over `max_bytes_ratio_before_external_sort`.
+)", 0, \
+        {"27.1", 0, 0, "New setting: the minimum size of the data of one sorting stream before external `ORDER BY` writes it to disk, so that `max_bytes_ratio_before_external_sort` takes effect even with a large `max_bytes_before_external_sort`."}) \
     DECLARE(UInt64, max_bytes_before_remerge_sort, 1000000000, R"(
 In case of `ORDER BY` with `LIMIT`, when the memory used by the blocks accumulated since the previous such step is higher than specified threshold, perform additional steps of merging blocks before final merge to keep just top `LIMIT` rows. Before spilling to disk because of `max_bytes_before_external_sort`, all accumulated blocks are counted.
 )", 0) \
