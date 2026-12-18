@@ -635,9 +635,11 @@ SETTINGS disk = disk(
 | `readonly`                                                                     | ディスクからの読み取りのみを許可します。                                                                                                                                                            | `false`                               |
 | `proxy`                                                                        | `s3` ディスクタイプと同じ形式のプロキシ設定。サーバー全体の `<proxy>` セクションおよびプロキシ関連の環境変数も適用されます。プロキシは各宛先のスキームに応じて選択されるため、`google_adc_token_uri` へのリクエストにはそのスキームに対応するプロキシが使用されます。                          | -                                     |
 
-明示的な認証情報のパラメーターがいずれも設定されておらず、かつ `use_environment_credentials` が `0` 以外の場合、クライアントは [Application Default Credentials](https://cloud.google.com/docs/authentication/application-default-credentials) (`GOOGLE_APPLICATION_CREDENTIALS` 環境変数で参照されるキーファイル、または GCE/GKE 上のメタデータサーバー) にフォールバックします。
+明示的な認証情報のパラメーターがいずれも設定されておらず、かつ `use_environment_credentials` が `0` 以外の場合、クライアントは [Application Default Credentials](https://cloud.google.com/docs/authentication/application-default-credentials) にフォールバックします。その際は、次のソースのうち最初に見つかったものが使用されます。
 
-クライアントは、メタデータサーバーに問い合わせる前に、`$HOME/.config/gcloud/` 配下にある `gcloud` の認証情報ファイルを探します。このディレクトリが存在していても、サーバープロセスから読み取れない場合 (たとえば、`HOME` が `/root` なのにサーバーが `clickhouse` ユーザーとして実行されている場合など) 、クライアントはメタデータサーバーにフォールバックせず、`Cannot open credentials file` というエラーを報告します。その場合は、`HOME` をサーバーが読み取れるディレクトリ (`/var/lib/clickhouse` など) に設定するか、`GOOGLE_APPLICATION_CREDENTIALS` を明示的に設定してください。
+1. `GOOGLE_APPLICATION_CREDENTIALS` 環境変数で指定された認証情報ファイル。この変数が設定されているにもかかわらずファイルを読み取れない場合、リクエストは `Cannot open credentials file` で失敗します。
+2. `gcloud` の認証情報ファイル `$HOME/.config/gcloud/application_default_credentials.json`(サーバープロセスからその存在を確認できる場合)。サーバープロセスに検索権限がない `HOME` の場合、サーバーからはこのファイルが存在しないものとして扱われます。たとえば、公式の Docker イメージのデフォルト設定のように、サーバーが `clickhouse` ユーザーとして実行されている場合の `/root` がこれに該当します。
+3. GCE/GKE 上のメタデータサーバー：インスタンスの service account、または Workload Identity によってポッドに紐付けられた service account。
 
 #### ネイティブ GCS ディスク上の Apache Iceberg {#native-gcs-storage-parameters}
 

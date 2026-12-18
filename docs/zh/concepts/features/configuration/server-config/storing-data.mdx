@@ -706,9 +706,11 @@ SETTINGS disk = disk(
 | `readonly`                                                                     | 仅允许从该磁盘读取。                                                                                                         | `false`                               |
 | `proxy`                                                                        | 代理配置，格式与 `s3` 磁盘类型相同；服务端级的 `<proxy>` 部分以及代理相关环境变量同样适用。代理根据每个目标地址的协议选择，因此发往 `google_adc_token_uri` 的请求会使用与其协议对应的代理。 | -                                     |
 
-如果未设置任何显式凭证参数，且 `use_environment_credentials` 不为 `0`，客户端将回退到 [Application Default Credentials](https://cloud.google.com/docs/authentication/application-default-credentials) (即由 `GOOGLE_APPLICATION_CREDENTIALS` 环境变量引用的密钥文件，或 GCE/GKE 上的元数据服务端) 。
+如果未设置任何显式凭证参数，且 `use_environment_credentials` 不为 `0`，客户端将回退到 [Application Default Credentials](https://cloud.google.com/docs/authentication/application-default-credentials)，并按顺序使用以下来源中第一个可用的来源：
 
-在查询元数据服务端之前，客户端会先在 `$HOME/.config/gcloud/` 下查找 `gcloud` 凭证文件。如果该目录存在但服务端进程无法读取 (例如 `HOME` 为 `/root`，而服务端以 `clickhouse` 用户身份运行) ，客户端会报错 `Cannot open credentials file`，而不会回退到元数据服务端。此时，请将 `HOME` 指向服务端可读取的目录 (例如 `/var/lib/clickhouse`) ，或显式设置 `GOOGLE_APPLICATION_CREDENTIALS`。
+1. `GOOGLE_APPLICATION_CREDENTIALS` 环境变量所指定的凭证文件。如果已设置该变量但无法读取该文件，请求将失败并报错 `Cannot open credentials file`。
+2. `gcloud` 的凭证文件 `$HOME/.config/gcloud/application_default_credentials.json`，前提是服务端进程能够看到该文件存在。如果服务端进程无权搜索某个 `HOME` 目录，那么对服务端而言，该文件并不存在。例如，当服务端以 `clickhouse` 用户身份运行时 (官方 Docker 镜像默认如此) ，`/root` 就属于这种情况。
+3. GCE/GKE 上的元数据服务端：即该实例的服务账号，或通过 Workload Identity 绑定到该 pod (容器组) 的服务账号。
 
 #### 原生 GCS 磁盘上的 Apache Iceberg {#native-gcs-storage-iceberg}
 

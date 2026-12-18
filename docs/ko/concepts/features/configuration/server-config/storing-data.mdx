@@ -716,9 +716,11 @@ SETTINGS disk = disk(
 | `readonly`                                                                     | 디스크에서 읽기만 허용합니다.                                                                                                                                                                                     | `false`                               |
 | `proxy`                                                                        | `s3` 디스크 유형과 동일한 형식의 프록시 구성입니다. 서버 전체의 `<proxy>` 섹션과 프록시 환경 변수도 적용됩니다. 프록시는 각 대상의 URL 스킴(scheme)에 따라 선택되므로, `google_adc_token_uri`에 대한 요청은 해당 스킴용 프록시를 사용합니다.                                        | -                                     |
 
-명시적 인증 정보 매개변수가 하나도 설정되지 않았고 `use_environment_credentials`가 `0`이 아니면, 클라이언트는 [Application Default Credentials](https://cloud.google.com/docs/authentication/application-default-credentials)(`GOOGLE_APPLICATION_CREDENTIALS` 환경 변수가 참조하는 키 파일 또는 GCE/GKE의 메타데이터 서버)로 폴백합니다.
+명시적 인증 정보 매개변수가 하나도 설정되지 않았고 `use_environment_credentials`가 `0`이 아니면, 클라이언트는 [Application Default Credentials](https://cloud.google.com/docs/authentication/application-default-credentials)로 폴백합니다. 이때 다음 소스 중 가장 먼저 확인되는 소스를 사용합니다.
 
-클라이언트는 메타데이터 서버에 요청하기 전에 먼저 `$HOME/.config/gcloud/`에서 `gcloud` 자격 증명 파일을 찾습니다. 이 디렉터리가 존재하지만 서버 프로세스가 읽을 수 없으면(예: 서버는 `clickhouse` 사용자로 실행되는데 `HOME`이 `/root`인 경우), 클라이언트는 메타데이터 서버로 폴백하지 않고 `Cannot open credentials file` 오류를 보고합니다. 이때는 `HOME`이 서버가 읽을 수 있는 디렉터리(예: `/var/lib/clickhouse`)를 가리키도록 설정하거나, `GOOGLE_APPLICATION_CREDENTIALS`를 명시적으로 설정하십시오.
+1. `GOOGLE_APPLICATION_CREDENTIALS` 환경 변수가 가리키는 자격 증명 파일입니다. 이 변수가 설정되어 있지만 파일을 읽을 수 없으면 요청이 `Cannot open credentials file` 오류와 함께 실패합니다.
+2. `gcloud`의 자격 증명 파일인 `$HOME/.config/gcloud/application_default_credentials.json`입니다. 서버 프로세스가 이 파일의 존재를 확인할 수 있는 경우에만 사용됩니다. 서버 프로세스에 탐색 권한이 없는 `HOME`이라면 서버 입장에서는 이 파일이 존재하지 않는 것과 같습니다. 예를 들어 공식 Docker 이미지의 기본 설정처럼 서버가 `clickhouse` 사용자로 실행되는데 `HOME`이 `/root`인 경우가 이에 해당합니다.
+3. GCE/GKE의 메타데이터 서버입니다. 인스턴스의 서비스 계정 또는 Workload Identity를 통해 파드에 바인딩된 서비스 계정이 사용됩니다.
 
 #### 네이티브 GCS 디스크에서 Apache Iceberg 사용하기 {#native-gcs-storage-iceberg}
 

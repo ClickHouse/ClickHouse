@@ -644,9 +644,11 @@ SETTINGS disk = disk(
 | `readonly`                                                                     | السماح بالقراءة من القرص فقط.                                                                                                                                                                                                                                          | `false`                               |
 | `proxy`                                                                        | تهيئة الوكيل بالصيغة نفسها المستخدمة في نوع القرص `s3`، ويسري أيضًا قسم `<proxy>` على مستوى الخادم ومتغيرات البيئة الخاصة بالوكيل. يُختار الوكيل وفق نظام كل وجهة، لذا تستخدم الطلبات الموجّهة إلى `google_adc_token_uri` الوكيل المطابق لنظامها.                      | -                                     |
 
-إذا لم تُضبط أيٌّ من مَعلمات بيانات الاعتماد الصريحة، ولم تكن قيمة `use_environment_credentials` مساوية لـ `0`، يلجأ العميل إلى [Application Default Credentials](https://cloud.google.com/docs/authentication/application-default-credentials) كبديل (ملف مفتاح يُشار إليه بمتغير البيئة `GOOGLE_APPLICATION_CREDENTIALS`، أو خادم البيانات الوصفية على GCE/GKE).
+إذا لم تُضبط أيٌّ من مَعلمات بيانات الاعتماد الصريحة، ولم تكن قيمة `use_environment_credentials` مساوية لـ `0`، يلجأ العميل إلى [Application Default Credentials](https://cloud.google.com/docs/authentication/application-default-credentials) كبديل، ويستخدم أول مصدر متاح من المصادر التالية:
 
-قبل أن يستعلم العميل من خادم البيانات الوصفية، يبحث عن ملف بيانات اعتماد `gcloud` ضمن `$HOME/.config/gcloud/`. فإذا كان هذا الدليل موجودًا لكن عملية الخادم لا تستطيع قراءته، كأن تكون قيمة `HOME` هي `/root` بينما يعمل الخادم بصلاحيات المستخدم `clickhouse`، فإن العميل يُبلغ عن الخطأ `Cannot open credentials file` بدلًا من اللجوء إلى خادم البيانات الوصفية كبديل. وفي هذه الحالة، اضبط `HOME` ليشير إلى دليل يستطيع الخادم قراءته (مثل `/var/lib/clickhouse`)، أو عيّن `GOOGLE_APPLICATION_CREDENTIALS` صراحةً.
+1. ملف بيانات الاعتماد الذي يحدده متغير البيئة `GOOGLE_APPLICATION_CREDENTIALS`. إذا كان المتغير مُعيَّنًا وتعذّرت قراءة الملف، فستفشل الطلبات مع الخطأ `Cannot open credentials file`.
+2. ملف بيانات الاعتماد الخاص بـ `gcloud`، أي `$HOME/.config/gcloud/application_default_credentials.json`، إذا كان بإمكان عملية الخادم التحقق من وجوده. أما مجلد `HOME` الذي لا يُسمح لعملية الخادم بالبحث فيه، فلا وجود لهذا الملف فيه من منظور الخادم، ومثال ذلك `/root` عندما يعمل الخادم بصفة المستخدم `clickhouse`، كما هو الحال افتراضيًا في صورة Docker الرسمية.
+3. خادم البيانات الوصفية على GCE/GKE: حساب الخدمة الخاص بالمثيل، أو حساب الخدمة المرتبط بالـ pod عبر Workload Identity.
 
 #### Apache Iceberg على قرص GCS أصلي {#native-gcs-storage-parameters}
 

@@ -71244,47 +71244,47 @@
     },
     {
       "fileId": "2dec9f0273a6f96dab0638673281086f112fa201b99aebebda20d4f755a6206f",
-      "versionId": "dbf3248dabe5945966b81747c9e078fa0dac4359d855ea5b896ad81e3e17f8d2",
+      "versionId": "fbb863e916d6d6d957640dd29e21ee16f273ab26d311ede768c616a6e22c8ec8",
       "translations": {
         "es": {
-          "updatedAt": "2026-12-14T16:46:17.792Z",
+          "updatedAt": "2026-12-18T22:18:25.635Z",
           "fileName": "es/concepts/features/configuration/server-config/storing-data.mdx",
-          "postProcessHash": "213c8f826991359453dd5d7b6242df63df4898b55cbde2cb248e6ccc7ccf543a"
-        },
-        "ar": {
-          "updatedAt": "2026-12-14T16:46:17.793Z",
-          "fileName": "ar/concepts/features/configuration/server-config/storing-data.mdx",
-          "postProcessHash": "fc73e74f501862d0f2e5d29f8d7d439b831f360582e4bb4ac3543d835824037f"
-        },
-        "ja": {
-          "updatedAt": "2026-12-14T16:46:17.794Z",
-          "fileName": "ja/concepts/features/configuration/server-config/storing-data.mdx",
-          "postProcessHash": "9ee64599114635f64a9557647e81567462014cbafb4f72e669239fedb0b6b68e"
+          "postProcessHash": "8c4b5bceecd882f624c1cf030df44ed2c23bf4479e62b0aa4800635e02a5d1b0"
         },
         "pt-BR": {
-          "updatedAt": "2026-12-14T16:46:17.794Z",
+          "updatedAt": "2026-12-18T22:18:25.636Z",
           "fileName": "pt-BR/concepts/features/configuration/server-config/storing-data.mdx",
-          "postProcessHash": "81b8fdb856d82d0ed02e665f9c053df38abd28d62ee0f03edb15ce8abae8dbd1"
-        },
-        "ru": {
-          "updatedAt": "2026-12-14T16:46:17.795Z",
-          "fileName": "ru/concepts/features/configuration/server-config/storing-data.mdx",
-          "postProcessHash": "41ab4adb983b6b7b905038ac0d6c7b94fe6a7e9c149e1544d035ea9f4de97c29"
-        },
-        "fr": {
-          "updatedAt": "2026-12-14T16:46:17.795Z",
-          "fileName": "fr/concepts/features/configuration/server-config/storing-data.mdx",
-          "postProcessHash": "e4f13ac2194139e71e34cb42c950dd077fdaaa1d0794f9a33f97eb2cfe6b45ea"
-        },
-        "zh": {
-          "updatedAt": "2026-12-14T16:46:17.796Z",
-          "fileName": "zh/concepts/features/configuration/server-config/storing-data.mdx",
-          "postProcessHash": "2614c6a37e9071415a60979816a9d92e76ccaf427013ce6bda927eab2507c5f4"
+          "postProcessHash": "821f583f3cacfccc78e96287bb0cadbaa8150a6aa52ef0c3ee821eb389fb7730"
         },
         "ko": {
-          "updatedAt": "2026-12-14T16:46:17.796Z",
+          "updatedAt": "2026-12-18T22:18:25.636Z",
           "fileName": "ko/concepts/features/configuration/server-config/storing-data.mdx",
-          "postProcessHash": "de0cbb00b466acccd3fa9da3169f233d5893e14b2e49df5a82fef3e0917aa00c"
+          "postProcessHash": "7b21c9b8f78ba16a77d3ab200b950209997a80a98bcbd6cb595e56355fe36cc6"
+        },
+        "ja": {
+          "updatedAt": "2026-12-18T22:18:25.637Z",
+          "fileName": "ja/concepts/features/configuration/server-config/storing-data.mdx",
+          "postProcessHash": "4f2e2025f9868366b56037eb97a1d046fed0e656e308ac962d5b9bdc4aa5ab5a"
+        },
+        "zh": {
+          "updatedAt": "2026-12-18T22:18:25.637Z",
+          "fileName": "zh/concepts/features/configuration/server-config/storing-data.mdx",
+          "postProcessHash": "20c958cc1f57cb663edc5c6d7915885319dcbd8cc171a19bf66e400902adeb67"
+        },
+        "ru": {
+          "updatedAt": "2026-12-18T22:18:25.638Z",
+          "fileName": "ru/concepts/features/configuration/server-config/storing-data.mdx",
+          "postProcessHash": "a33831e50165f373f19f2f14abccf62e5b9096d6f88d373d9ea8746cfffe9a9b"
+        },
+        "ar": {
+          "updatedAt": "2026-12-18T22:18:25.639Z",
+          "fileName": "ar/concepts/features/configuration/server-config/storing-data.mdx",
+          "postProcessHash": "433573f3af7cddbe810160f350641db88d34dcf207e819758c6e30bc7e6c1cd7"
+        },
+        "fr": {
+          "updatedAt": "2026-12-18T22:18:25.639Z",
+          "fileName": "fr/concepts/features/configuration/server-config/storing-data.mdx",
+          "postProcessHash": "a5f039290cf83a782a14444329a274556b33e934f42361e69aa45facb364b7fa"
         }
       },
       "fileName": "concepts/features/configuration/server-config/storing-data.mdx"
