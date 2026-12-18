@@ -543,6 +543,9 @@ public:
                     expand = false;
                     count = countAlternatives(re, 0, expand, depth + 1);
                 }
+                /// `appendAlternatives` recurses as `countAlternatives`, which checks the depth.
+                if (failed)
+                    return m;
                 VectorWithMemoryTracking<Piece> pieces;
                 pieces.reserve(count.pieces);
                 VectorWithMemoryTracking<Alternative> alternatives;
