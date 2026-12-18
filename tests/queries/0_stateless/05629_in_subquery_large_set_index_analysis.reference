@@ -1,0 +1,23 @@
+UInt64
+300000
+1	1
+String
+300000
+1	1
+Nullable(String)
+309999
+1	1
+Tuple
+300000
+1	1
+Constant folding
+300000
+300000
+300000
+300000
+300000
+05629_sorted	0	1
+05629_reversed	0	1
+05629_one_index_thread	0	1
+05629_no_folding	1	1
+05629_folding	1	1
