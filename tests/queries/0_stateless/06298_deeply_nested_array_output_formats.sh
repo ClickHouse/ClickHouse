@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest
+# Tags: no-fasttest, no-msan
 # no-fasttest: needs the Avro format.
+# no-msan: the analysis of a type this deep takes minutes under MSan.
 
 # Every subquery wraps the column of the previous one into more arrays, so the depth of the type is the product
 # of two depths that the limits of the parser bound separately. Writing such a column must end in an exception.
