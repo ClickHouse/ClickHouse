@@ -3628,8 +3628,7 @@ void InterpreterCreateQuery::publishColumnUUIDs(IStorage & storage, const Column
     auto columns = metadata->getColumns();
     Names columns_to_update;
     for (const auto & column : definition)
-        if (UUID column_uuid = definition.getUUID(column.name); column_uuid != UUIDHelpers::Nil
-            && columns.has(column.name) && columns.getUUID(column.name) == UUIDHelpers::Nil)
+        if (columns.has(column.name) && columns.getUUID(column.name) != definition.getUUID(column.name))
             columns_to_update.push_back(column.name);
 
     if (columns_to_update.empty())
@@ -3950,8 +3949,9 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
         res = table_function->execute(table_function_ast, table_function_context, create.getTable(), properties.columns, /*use_global_context=*/true, /*is_insert_query=*/true);
         res->renameInMemory({create.getDatabase(), create.getTable(), create.uuid});
 
-        /// A table function rebuilds its columns from its arguments; the definition carries the identities,
-        /// so publish them for every mode, including `ATTACH` and DDL replays (it only fills missing ones).
+        /// A table function rebuilds its columns from its arguments; the definition is authoritative for
+        /// the identities, so publish them for every mode, including `ATTACH` and DDL replays. It may also
+        /// clear an identity the table function parsed from its structure (e.g. in a database without UUIDs).
         publishColumnUUIDs(*res, properties.columns, getContext());
 
         /// A table engine picks the comment up from the arguments the storage factory passes to it,
