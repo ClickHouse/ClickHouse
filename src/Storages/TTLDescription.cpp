@@ -51,7 +51,6 @@
 #include <DataTypes/DataTypeVariant.h>
 #include <Common/assert_cast.h>
 #include <Common/DateLUT.h>
-#include <Common/DateLUTImpl.h>
 #include <Core/DecimalFunctions.h>
 #include <Parsers/ASTLiteral.h>
 #include <base/arithmeticOverflow.h>
