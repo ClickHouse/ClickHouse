@@ -12,12 +12,15 @@ SELECT sum(v), getQueryProfileEvent('SelectedRows') BETWEEN 1 AND 29999 FROM byt
 SELECT sum(v), getQueryProfileEvent('SelectedRows') BETWEEN 1 AND 29999 FROM byte_prefix WHERE 't_' = substring(s, 1, 2);
 SELECT sum(v), getQueryProfileEvent('SelectedRows') BETWEEN 1 AND 29999 FROM byte_prefix WHERE position(s, 't_') = 1;
 
--- Each prefix occupies one Parquet row group.
+-- Each prefix occupies one Parquet row group. Generate the rows directly from `numbers` instead of reading them from
+-- the `MergeTree` table: its blocks follow the granule boundaries, so a row group could span two prefixes.
 DROP TABLE IF EXISTS byte_prefix_parquet;
 CREATE TABLE byte_prefix_parquet (s String, v UInt64) ENGINE = File(Parquet)
     SETTINGS input_format_parquet_filter_push_down = 1, output_format_parquet_row_group_size = 10000,
         output_format_parquet_row_group_size_bytes = 536870912;
-INSERT INTO byte_prefix_parquet SELECT * FROM byte_prefix ORDER BY s SETTINGS max_block_size = 10000, max_threads = 1;
+INSERT INTO byte_prefix_parquet
+SELECT concat(multiIf(number < 10000, 'aa', number < 20000, 't_', 'zz'), toString(number)), number
+FROM numbers(30000) SETTINGS max_block_size = 10000, max_threads = 1;
 
 SELECT sum(v), getQueryProfileEvent('ParquetPrunedRowGroups') FROM byte_prefix_parquet WHERE 't_' = left(s, 2);
 SELECT sum(v), getQueryProfileEvent('ParquetPrunedRowGroups') FROM byte_prefix_parquet WHERE substring(s, 1, 2) = 't_';
