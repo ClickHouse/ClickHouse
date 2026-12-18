@@ -427,7 +427,7 @@ String getNextIcebergExpireTimestamp(RandomGenerator & rg, FuzzConfig & fc)
 }
 
 std::unordered_map<String, CHSetting> performanceSettings
-    = {{"adaptive_aggregator_combine_arg_min_max", trueOrFalseSetting},
+    = {{"adaptive_aggregator_combine_rows", trueOrFalseSetting},
        {"adaptive_aggregator_disable_thaw", trueOrFalseSetting},
        {"allow_aggregate_partitions_independently", trueOrFalseSetting},
        {"allow_block_nested_loop_join", trueOrFalseSetting},

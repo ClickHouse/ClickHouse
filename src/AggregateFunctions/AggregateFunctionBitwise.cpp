@@ -44,6 +44,8 @@ struct AggregateFunctionGroupBitOrData
 {
     T value = 0;
     static const char * name() { return "groupBitOr"; }
+    /// Whether `update` with a value that the state already took leaves it unchanged.
+    static constexpr bool ignores_repeated_values = true;
     void update(T x) { value |= x; }
     void ALWAYS_INLINE updateMasked(T x, T keep_mask) { value |= x & keep_mask; }
 
@@ -68,6 +70,8 @@ struct AggregateFunctionGroupBitAndData
 {
     T value = -1; /// Two's complement arithmetic, sign extension.
     static const char * name() { return "groupBitAnd"; }
+    /// Whether `update` with a value that the state already took leaves it unchanged.
+    static constexpr bool ignores_repeated_values = true;
     void update(T x) { value &= x; }
     void ALWAYS_INLINE updateMasked(T x, T keep_mask) { value &= x | ~keep_mask; }
 
@@ -92,6 +96,8 @@ struct AggregateFunctionGroupBitXorData
 {
     T value = 0;
     static const char * name() { return "groupBitXor"; }
+    /// Whether `update` with a value that the state already took leaves it unchanged.
+    static constexpr bool ignores_repeated_values = false;
     void update(T x) { value ^= x; }
     void ALWAYS_INLINE updateMasked(T x, T keep_mask) { value ^= x & keep_mask; }
 
@@ -201,6 +207,14 @@ public:
     }
 
     [[nodiscard]] bool allocatesMemoryInArena() const override { return false; }
+
+    [[nodiscard]] AggregateFunctionRowSelection getRowSelection() const override
+    {
+        if constexpr (Data::ignores_repeated_values)
+            return {.kind = AggregateFunctionRowSelection::Kind::DistinctRows};
+        else
+            return {};
+    }
 
     void add(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena *) const override
     {
