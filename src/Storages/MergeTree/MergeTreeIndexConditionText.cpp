@@ -1268,7 +1268,7 @@ bool MergeTreeIndexConditionText::equalValuesContainTokens(const IDataType & pat
             continue;
 
         /// A `FixedString` value equals a longer constant if the rest of the constant is zero bytes.
-        if (const auto * fixed_string_type = typeid_cast<const DataTypeFixedString *>(type.get());
+        if (const auto * fixed_string_type = typeid_cast<const DataTypeFixedString *>(&removeLowCardinality(*type));
             fixed_string_type && value.getType() == Field::Types::String && value.safeGet<String>().size() > fixed_string_type->getN())
             return false;
 
@@ -1278,7 +1278,17 @@ bool MergeTreeIndexConditionText::equalValuesContainTokens(const IDataType & pat
 
         for (const auto & equal_value : equal_values)
         {
-            const auto text_tokens = stringToTokens(std::string_view(serializeFieldAsText(equal_value, type)), /*compact=*/ false);
+            const String text = serializeFieldAsText(equal_value, type);
+            VectorWithMemoryTracking<String> text_tokens;
+            try
+            {
+                text_tokens = stringToTokens(std::string_view(text), /*compact=*/ false);
+            }
+            catch (const Exception &)
+            {
+                /// Unknown which tokens the index has for this value if the preprocessor rejects its text, e.g. `toUInt64` on `true`.
+                return false;
+            }
             if (!std::ranges::all_of(needle_tokens, [&](const String & token) { return std::ranges::contains(text_tokens, token); }))
                 return false;
         }

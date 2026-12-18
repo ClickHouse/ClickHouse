@@ -10,6 +10,8 @@ DROP TABLE IF EXISTS t_string;
 DROP TABLE IF EXISTS t_zero;
 DROP TABLE IF EXISTS t_object;
 DROP TABLE IF EXISTS t_fixed;
+DROP TABLE IF EXISTS t_lc_fixed;
+DROP TABLE IF EXISTS t_preprocessor;
 
 CREATE TABLE t_dynamic (id UInt64, j JSON, INDEX idx JSONAllValues(j) TYPE text(tokenizer = 'splitByNonAlpha'))
 ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 1;
@@ -176,6 +178,22 @@ SELECT count() FROM t_object WHERE j.a::String = '[''{"s":"x/y"}'']' SETTINGS ou
 SELECT count() FROM t_object WHERE j.a::String = '[''{"x.y":1}'']' SETTINGS json_type_escape_dots_in_keys = 1;
 SELECT count() FROM t_object WHERE j.a::String = '[''{"x.y":1}'']' SETTINGS json_type_escape_dots_in_keys = 1, use_skip_indexes = 0;
 
+-- A constant longer than a `LowCardinality(FixedString)` alternative.
+CREATE TABLE t_lc_fixed (id UInt64, j JSON(w Variant(LowCardinality(FixedString(4)), Int64)), INDEX idx JSONAllValues(j) TYPE text(tokenizer = 'array'))
+ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 1;
+
+INSERT INTO t_lc_fixed VALUES (1, '{"w": 12345}');
+SELECT count() FROM t_lc_fixed WHERE j.w = '12345';
+SELECT count() FROM t_lc_fixed WHERE j.w = '12345' SETTINGS use_skip_indexes = 0;
+
+-- The preprocessor rejects `true`, the text of a `Bool` that equals `'1'`.
+CREATE TABLE t_preprocessor (id UInt64, j JSON, INDEX idx JSONAllValues(j) TYPE text(tokenizer = 'array', preprocessor = toString(toUInt64(JSONAllValues(j)))))
+ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 1;
+
+INSERT INTO t_preprocessor VALUES (1, '{"x": 1}');
+SELECT count() FROM t_preprocessor WHERE j.x = '1';
+SELECT count() FROM t_preprocessor WHERE j.x = '1' SETTINGS use_skip_indexes = 0;
+
 DROP TABLE t_dynamic;
 DROP TABLE t_typed;
 DROP TABLE t_tokens;
@@ -183,3 +201,5 @@ DROP TABLE t_string;
 DROP TABLE t_zero;
 DROP TABLE t_fixed;
 DROP TABLE t_object;
+DROP TABLE t_lc_fixed;
+DROP TABLE t_preprocessor;
