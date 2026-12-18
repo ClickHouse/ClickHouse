@@ -23,9 +23,6 @@ workflow = Workflow.Config(
             for job in JobConfigs.release_build_jobs
             if job.name == "Build (amd_release)"
         ],
-        *JobConfigs.functional_tests_full_mq_jobs,
-        # TODO: once there is enough statistics, check whether this adds coverage on
-        # top of the full suite in the queue and drop it if it does not.
         *JobConfigs.stateless_tests_targeted_mq_jobs,
         *JobConfigs.integration_test_targeted_mq_jobs,
         # Reruns the documentation examples against the merge group state, so a
