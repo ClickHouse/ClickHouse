@@ -11,6 +11,8 @@ import { BetaBadge } from "/snippets/components/BetaBadge/BetaBadge.jsx";
 
 import { ClickStackIntegrates } from '/snippets/components/ClickStackIntegrates/ClickStackIntegrates.jsx'
 
+import ManagedTelemetryCredentials from '/snippets/clickstack/_managed_telemetry_credentials.mdx';
+
 <ClickStackIntegrates signals={['logs', 'traces', 'metrics']} />
 
 Traefik Proxy has built-in OpenTelemetry exporters for traces, metrics, access logs, and its own logs. You turn them on in Traefik's install configuration and point them at ClickHouse Observability, with no collector or plugin to install.
@@ -29,7 +31,7 @@ Traefik Proxy has built-in OpenTelemetry exporters for traces, metrics, access l
 
 <BetaBadge label="Beta offering" />
 
-Open ClickHouse Observability and go to **Team Settings → Data → Managed Telemetry**. Copy your OTLP HTTP endpoint and API key.
+<ManagedTelemetryCredentials />
 
 </Tab>
 <Tab title="Self-managed" id="self-managed">
