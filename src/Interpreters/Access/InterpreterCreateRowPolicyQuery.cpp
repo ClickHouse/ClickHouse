@@ -199,8 +199,8 @@ namespace
             context->checkAccess(AccessType::SELECT, name.database, name.table_name);
     }
 
-    /// A policy that applies to its author shows them which rows the filter accepts, so the author needs `SELECT`
-    /// on what the filter reads from the table in any reader's query, so the check is made on the names in its text.
+    /// A policy that applies to its author shows them which rows its filter accepts, so the author needs `SELECT` on what
+    /// the filter can read in any reader's query.
     void checkAccessToFilterColumns(const ASTPtr & filter, const RowPolicyName & name, const ContextPtr & context)
     {
         if (!filter || filter->as<ASTLiteral>())
@@ -273,8 +273,7 @@ namespace
         }
     }
 
-    /// Checks the filters that the query applies to the users of the policy: its own `USING`, or the stored filter
-    /// of a policy whose `TO` an `ALTER` changes.
+    /// Checks the filter that the query applies to users: its `USING`, or the stored filter of a policy whose `TO` it changes.
     void checkAccessToFilterColumns(const ASTCreateRowPolicyQuery & query, const ContextPtr & context, bool throw_if_unresolved)
     {
         for (const auto & name : query.names->full_names)
