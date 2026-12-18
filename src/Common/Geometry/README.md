@@ -23,6 +23,7 @@ for the data that ClickHouse has:
 | `Overlay.h` and `Turns.h`, `Enrich.h`, `Traverse.h`, `RingAssembly.h` | Union, intersection, difference and symmetric difference of polygons, and their stages: the turns (where the boundaries meet), their enrichment, the traversal of the boundaries and the assembly of the rings. |
 | `Relate.h`, `RelateAreal.h`, `Distance.h`, `PointInGeometry.h`, `Validity.h` | `intersects`, `within`, `coveredBy`, `equals`, `distance`, a point in a geometry, the validity check. |
 | `BoxIndex.h`, `BoxPredicates.h`, `ClipLines.h` | A packed index of boxes; a box against a geometry; clipping of lines by a box. |
+| `SnapRounding.h` | Snap rounding of rings into valid polygons with integer coordinates under the even-odd rule (for the `MVT` functions). |
 | `WKT.h`, `SVG.h` | Reading of Well-Known Text; writing of SVG. |
 | `Float32Types.h`, `Float32Polygon.h` | Points and polygons in single precision, and the point-in-polygon test, the area and the correction of rings for them, with the tolerances of single precision: for the polygon dictionaries, which keep their points in `Float32`. |
 | `SortLikeStd.h` | Sorting that gives what `std::sort` gives, safely for comparisons that are not orderings. |

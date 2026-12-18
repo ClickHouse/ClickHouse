@@ -5,6 +5,7 @@
     "ko/reference/settings/server-settings/settings",
     "ko/reference/settings/server-settings/settings/access-control",
     "ko/reference/settings/server-settings/settings/aggregate-function",
+    "ko/reference/settings/server-settings/settings/ai-call",
     "ko/reference/settings/server-settings/settings/ai-function",
     "ko/reference/settings/server-settings/settings/allow",
     "ko/reference/settings/server-settings/settings/allow-experimental",

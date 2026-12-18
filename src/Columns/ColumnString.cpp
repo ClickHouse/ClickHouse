@@ -1,6 +1,8 @@
 #include <Columns/ColumnString.h>
 
+#include <algorithm>
 #include <cstring>
+#include <functional>
 #include <Columns/Collator.h>
 #include <Columns/findEqualRangeEndAssumeSorted.h>
 #include <Columns/ColumnsCommon.h>
@@ -254,8 +256,8 @@ void insertStringsFromEither(
 {
     const size_t rows = condition.size();
     const UInt8 * condition_data = condition.data();
-    const ColumnString::Offsets & true_offsets = src_true.getOffsets();
-    const ColumnString::Offsets & false_offsets = src_false.getOffsets();
+    ColumnString::OffsetsView true_offsets = src_true.getOffsets();
+    ColumnString::OffsetsView false_offsets = src_false.getOffsets();
 
     /// The first pass computes the offsets, so that `res_chars` is resized once.
     const size_t old_rows = res_offsets.size();
@@ -295,6 +297,32 @@ void insertStringsFromEither(
 
 }
 
+void ColumnString::insertRangesFrom(std::span<const SourceRange> ranges)
+{
+    size_t num_rows = 0;
+    for (const auto & range : ranges)
+        num_rows += range.length;
+    offsets.reserve(offsets.size() + num_rows);
+
+    for (const auto & range : ranges)
+    {
+        const ColumnString & src = assert_cast<const ColumnString &>(*range.column);
+        chassert(range.start + range.length <= src.offsets.size());
+
+        const size_t src_begin = src.offsetAt(range.start);
+        const size_t num_bytes = src.offsetAt(range.start + range.length) - src_begin;
+        const size_t old_chars_size = chars.size();
+        chars.resize(old_chars_size + num_bytes);
+        if (range.length == 1)
+            memcpySmallAllowReadWriteOverflow15(chars.data() + old_chars_size, src.chars.data() + src_begin, num_bytes);
+        else
+            memcpy(chars.data() + old_chars_size, src.chars.data() + src_begin, num_bytes);
+
+        for (size_t row = range.start; row < range.start + range.length; ++row)
+            offsets.push_back(old_chars_size + (src.offsets[row] - src_begin));
+    }
+}
+
 void ColumnString::insertFromEither(
     const IColumn & src_true_, bool src_true_is_const, const IColumn & src_false_, bool src_false_is_const, IColumn::FilterView condition)
 {
@@ -311,10 +339,36 @@ void ColumnString::insertFromEither(
         insertStringsFromEither<false, false>(chars, offsets, src_true, src_false, condition);
 }
 
+namespace
+{
+
+/// `filterArraysImpl` and `filterArraysImplInPlace` size their copies from differences of `offsets`,
+/// so the last offset must match `chars` and the offsets must not decrease.
+void checkOffsetsBeforeFilter(ColumnString::OffsetsView offsets, size_t chars_size)
+{
+    if (offsets.back() != chars_size)
+        throw Exception(ErrorCodes::INCORRECT_DATA,
+            "ColumnString::filter: offsets inconsistent with chars array. Last offset: {}, chars size: {}",
+            offsets.back(), chars_size);
+
+#ifdef DEBUG_OR_SANITIZER_BUILD
+    /// A linear scan, so debug and sanitizer builds only, as in the `ColumnArray` constructor.
+    const auto * non_monotonic = std::adjacent_find(offsets.begin(), offsets.end(), std::greater<>());
+    if (non_monotonic != offsets.end())
+        throw Exception(ErrorCodes::INCORRECT_DATA,
+            "ColumnString::filter: offsets inconsistent with chars array. Offset {} at position {} is greater than the next offset {}",
+            *non_monotonic, non_monotonic - offsets.begin(), *(non_monotonic + 1));
+#endif
+}
+
+}
+
 ColumnPtr ColumnString::filter(FilterView filt, ssize_t result_size_hint) const
 {
     if (offsets.empty())
         return ColumnString::create();
+
+    checkOffsetsBeforeFilter(offsets, chars.size());
 
     auto res = ColumnString::create();
 
@@ -330,6 +384,8 @@ void ColumnString::filter(FilterView filt)
 {
     if (offsets.empty())
         return;
+
+    checkOffsetsBeforeFilter(offsets, chars.size());
 
     filterArraysImplInPlace<UInt8>(chars, offsets, filt);
 }
@@ -1007,8 +1063,7 @@ size_t ColumnString::getEqualRangeEndAssumeSorted(size_t begin, size_t end, int 
     /// Compare length first then bytes if needed.
     const size_t ref_size = sizeAt(begin);
     const UInt8 * ref_data = chars.data() + offsetAt(begin);
-    auto equals = [&](size_t i)
-    { return sizeAt(i) == ref_size && 0 == memcmpSmallAllowOverflow15(chars.data() + offsetAt(i), ref_data, ref_size); };
+    auto equals = [&](size_t i) { return memequalSmallAllowOverflow15(chars.data() + offsetAt(i), sizeAt(i), ref_data, ref_size); };
 
     /// A string comparison reads offsets and bytes, which is relatively expensive, so keep the linear probe short.
     static constexpr size_t linear_probe = 8;

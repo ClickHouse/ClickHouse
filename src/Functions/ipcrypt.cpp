@@ -305,16 +305,16 @@ public:
         if constexpr (is_prefix_preserving)
         {
             if (isIPv4(ip_type))
-                return std::make_shared<DataTypeIPv4>();
+                return make_intrusive<DataTypeIPv4>();
             if (isIPv6(ip_type))
-                return std::make_shared<DataTypeIPv6>();
-            return std::make_shared<DataTypeString>();
+                return make_intrusive<DataTypeIPv6>();
+            return make_intrusive<DataTypeString>();
         }
         else
         {
             if (isString(ip_type))
-                return std::make_shared<DataTypeString>();
-            return std::make_shared<DataTypeIPv6>();
+                return make_intrusive<DataTypeString>();
+            return make_intrusive<DataTypeIPv6>();
         }
     }
 

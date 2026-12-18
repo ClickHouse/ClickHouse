@@ -95,7 +95,7 @@ ColumnPtr getFilteredDatabases(const ActionsDAG::Node * predicate, ContextPtr co
         column->insert(database_name);
     }
 
-    Block block{ColumnWithTypeAndName(std::move(column), std::make_shared<DataTypeString>(), "database")};
+    Block block{ColumnWithTypeAndName(std::move(column), make_intrusive<DataTypeString>(), "database")};
     VirtualColumnUtils::filterBlockWithPredicate(predicate, block, context);
     return block.getByPosition(0).column;
 }
@@ -112,9 +112,9 @@ ColumnPtr getFilteredTables(
     const String name_column = is_detached ? "table" : "name";
 
     Block sample{
-        ColumnWithTypeAndName(nullptr, std::make_shared<DataTypeString>(), name_column),
-        ColumnWithTypeAndName(nullptr, std::make_shared<DataTypeUUID>(), "uuid"),
-        ColumnWithTypeAndName(nullptr, std::make_shared<DataTypeString>(), "engine")};
+        ColumnWithTypeAndName(nullptr, make_intrusive<DataTypeString>(), name_column),
+        ColumnWithTypeAndName(nullptr, make_intrusive<DataTypeUUID>(), "uuid"),
+        ColumnWithTypeAndName(nullptr, make_intrusive<DataTypeString>(), "engine")};
 
     MutableColumnPtr table_column = ColumnString::create();
     MutableColumnPtr uuid_column;
@@ -208,11 +208,11 @@ ColumnPtr getFilteredTables(
         }
     }
 
-    Block block{ColumnWithTypeAndName(std::move(table_column), std::make_shared<DataTypeString>(), name_column)};
+    Block block{ColumnWithTypeAndName(std::move(table_column), make_intrusive<DataTypeString>(), name_column)};
     if (engine_column)
-        block.insert(ColumnWithTypeAndName(std::move(engine_column), std::make_shared<DataTypeString>(), "engine"));
+        block.insert(ColumnWithTypeAndName(std::move(engine_column), make_intrusive<DataTypeString>(), "engine"));
     if (uuid_column)
-        block.insert(ColumnWithTypeAndName(std::move(uuid_column), std::make_shared<DataTypeUUID>(), "uuid"));
+        block.insert(ColumnWithTypeAndName(std::move(uuid_column), make_intrusive<DataTypeUUID>(), "uuid"));
 
     if (dag)
         VirtualColumnUtils::filterBlockWithExpression(VirtualColumnUtils::buildFilterExpression(std::move(*dag), context), block);
@@ -228,93 +228,93 @@ StorageSystemTables::StorageSystemTables(const StorageID & table_id_)
     StorageInMemoryMetadata storage_metadata;
 
     auto description = ColumnsDescription{
-        {"database", std::make_shared<DataTypeString>(), "The name of the database the table is in."},
-        {"name", std::make_shared<DataTypeString>(), "Table name."},
-        {"uuid", std::make_shared<DataTypeUUID>(), "Table uuid (Atomic database)."},
-        {"engine", std::make_shared<DataTypeString>(), "Table engine name (without parameters)."},
-        {"is_temporary", std::make_shared<DataTypeUInt8>(), "Flag that indicates whether the table is temporary."},
-        {"data_paths", std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()), "Paths to the table data in the file systems."},
-        {"metadata_path", std::make_shared<DataTypeString>(), "Path to the table metadata in the file system."},
-        {"metadata_modification_time", std::make_shared<DataTypeDateTime>(), "Time of latest modification of the table metadata."},
-        {"metadata_version", std::make_shared<DataTypeInt32>(), "Metadata version for ReplicatedMergeTree table, 0 for non ReplicatedMergeTree table."},
-        {"dependencies_database", std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()), "Database dependencies."},
-        {"dependencies_table", std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()), "Table dependencies (materialized views the current table)."},
-        {"create_table_query", std::make_shared<DataTypeString>(), "The query that was used to create the table."},
-        {"engine_full", std::make_shared<DataTypeString>(), "Parameters of the table engine."},
-        {"as_select", std::make_shared<DataTypeString>(), "SELECT query for view."},
+        {"database", make_intrusive<DataTypeString>(), "The name of the database the table is in."},
+        {"name", make_intrusive<DataTypeString>(), "Table name."},
+        {"uuid", make_intrusive<DataTypeUUID>(), "Table uuid (Atomic database)."},
+        {"engine", make_intrusive<DataTypeString>(), "Table engine name (without parameters)."},
+        {"is_temporary", make_intrusive<DataTypeUInt8>(), "Flag that indicates whether the table is temporary."},
+        {"data_paths", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()), "Paths to the table data in the file systems."},
+        {"metadata_path", make_intrusive<DataTypeString>(), "Path to the table metadata in the file system."},
+        {"metadata_modification_time", make_intrusive<DataTypeDateTime>(), "Time of latest modification of the table metadata."},
+        {"metadata_version", make_intrusive<DataTypeInt32>(), "Metadata version for ReplicatedMergeTree table, 0 for non ReplicatedMergeTree table."},
+        {"dependencies_database", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()), "Database dependencies."},
+        {"dependencies_table", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()), "Table dependencies (materialized views the current table)."},
+        {"create_table_query", make_intrusive<DataTypeString>(), "The query that was used to create the table."},
+        {"engine_full", make_intrusive<DataTypeString>(), "Parameters of the table engine."},
+        {"as_select", make_intrusive<DataTypeString>(), "SELECT query for view."},
         {"parameterized_view_parameters",
-            std::make_shared<DataTypeArray>(std::make_shared<DataTypeTuple>(DataTypes{std::make_shared<DataTypeString>(), std::make_shared<DataTypeString>()}, Names{"name", "type"})),
+            make_intrusive<DataTypeArray>(make_intrusive<DataTypeTuple>(DataTypes{make_intrusive<DataTypeString>(), make_intrusive<DataTypeString>()}, Names{"name", "type"})),
             "Parameters of parameterized view."
         },
-        {"partition_key", std::make_shared<DataTypeString>(), "The partition key expression specified in the table."},
-        {"sorting_key", std::make_shared<DataTypeString>(), "The sorting key expression specified in the table."},
-        {"primary_key", std::make_shared<DataTypeString>(), "The primary key expression specified in the table."},
-        {"sampling_key", std::make_shared<DataTypeString>(), "The sampling key expression specified in the table."},
-        {"unique_key", std::make_shared<DataTypeString>(), "The unique key expression specified in the table (UNIQUE KEY clause)."},
-        {"skipping_indices_types", std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()), "An array of the distinct types of data skipping indices defined on the table (for example minmax, set, bloom_filter, ngrambf_v1, tokenbf_v1, text, vector_similarity). Empty for tables without skip indices."},
-        {"storage_policy", std::make_shared<DataTypeString>(), "The storage policy. Relevant for tables using MergeTree and Distributed engines."},
-        {"total_rows", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt64>()),
+        {"partition_key", make_intrusive<DataTypeString>(), "The partition key expression specified in the table."},
+        {"sorting_key", make_intrusive<DataTypeString>(), "The sorting key expression specified in the table."},
+        {"primary_key", make_intrusive<DataTypeString>(), "The primary key expression specified in the table."},
+        {"sampling_key", make_intrusive<DataTypeString>(), "The sampling key expression specified in the table."},
+        {"unique_key", make_intrusive<DataTypeString>(), "The unique key expression specified in the table (UNIQUE KEY clause)."},
+        {"skipping_indices_types", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()), "An array of the distinct types of data skipping indices defined on the table (for example minmax, set, bloom_filter, ngrambf_v1, tokenbf_v1, text, vector_similarity). Empty for tables without skip indices."},
+        {"storage_policy", make_intrusive<DataTypeString>(), "The storage policy. Relevant for tables using MergeTree and Distributed engines."},
+        {"total_rows", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt64>()),
             "Total number of rows, if it is possible to quickly determine exact number of rows in the table, otherwise NULL (including underlying Buffer table)."
         },
-        {"total_bytes", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt64>()),
+        {"total_bytes", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt64>()),
             "Total number of bytes, if it is possible to quickly determine exact number "
             "of bytes for the table on storage, otherwise NULL (does not includes any underlying storage). "
             "If the table stores data on disk, returns used space on disk (i.e. compressed). "
             "If the table stores data in memory, returns approximated number of used bytes in memory."
         },
-        {"total_bytes_uncompressed", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt64>()),
+        {"total_bytes_uncompressed", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt64>()),
             "Total number of uncompressed bytes, if it's possible to quickly determine the exact number "
             "of bytes from the part checksums for the table on storage, otherwise NULL (does not take underlying storage (if any) into account)."
         },
-        {"parts", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt64>()), "The total number of parts in this table."},
-        {"active_parts", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt64>()), "The number of active parts in this table."},
-        {"total_marks", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt64>()), "The total number of marks in all parts in this table."},
-        {"active_on_fly_data_mutations", std::make_shared<DataTypeUInt64>(), "Total number of active data mutations (UPDATEs and DELETEs) suitable for applying on the fly."},
-        {"active_on_fly_alter_mutations", std::make_shared<DataTypeUInt64>(), "Total number of active alter mutations (MODIFY COLUMN) suitable for applying on the fly."},
-        {"active_on_fly_metadata_mutations", std::make_shared<DataTypeUInt64>(), "Total number of active metadata mutations (RENAMEs) suitable for applying on the fly."},
-        {"columns_descriptions_cache_size", std::make_shared<DataTypeUInt64>(), "Size of columns description cache for *MergeTree tables"},
-        {"lifetime_rows", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt64>()),
+        {"parts", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt64>()), "The total number of parts in this table."},
+        {"active_parts", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt64>()), "The number of active parts in this table."},
+        {"total_marks", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt64>()), "The total number of marks in all parts in this table."},
+        {"active_on_fly_data_mutations", make_intrusive<DataTypeUInt64>(), "Total number of active data mutations (UPDATEs and DELETEs) suitable for applying on the fly."},
+        {"active_on_fly_alter_mutations", make_intrusive<DataTypeUInt64>(), "Total number of active alter mutations (MODIFY COLUMN) suitable for applying on the fly."},
+        {"active_on_fly_metadata_mutations", make_intrusive<DataTypeUInt64>(), "Total number of active metadata mutations (RENAMEs) suitable for applying on the fly."},
+        {"columns_descriptions_cache_size", make_intrusive<DataTypeUInt64>(), "Size of columns description cache for *MergeTree tables"},
+        {"lifetime_rows", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt64>()),
             "Total number of rows INSERTed since server start (only for Buffer tables)."
         },
-        {"lifetime_bytes", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt64>()),
+        {"lifetime_bytes", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt64>()),
             "Total number of bytes INSERTed since server start (only for Buffer tables)."
         },
-        {"comment", std::make_shared<DataTypeString>(), "The comment for the table."},
-        {"has_own_data", std::make_shared<DataTypeUInt8>(),
+        {"comment", make_intrusive<DataTypeString>(), "The comment for the table."},
+        {"has_own_data", make_intrusive<DataTypeUInt8>(),
             "Flag that indicates whether the table itself stores some data on disk or only accesses some other source."
         },
-        {"loading_dependencies_database", std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()),
+        {"loading_dependencies_database", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()),
             "Database loading dependencies (list of objects which should be loaded before the current object)."
         },
-        {"loading_dependencies_table", std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()),
+        {"loading_dependencies_table", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()),
             "Table loading dependencies (list of objects which should be loaded before the current object)."
         },
-        {"loading_dependent_database", std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()),
+        {"loading_dependent_database", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()),
             "Dependent loading database."
         },
-        {"loading_dependent_table", std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()),
+        {"loading_dependent_table", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()),
             "Dependent loading table."
         },
-        {"target_database", std::make_shared<DataTypeString>(),
+        {"target_database", make_intrusive<DataTypeString>(),
             "For a materialized view, the database of the destination table the view writes to "
             "(the `TO` target, or the implicit `.inner.*` table). Empty for other engines."
         },
-        {"target_table", std::make_shared<DataTypeString>(),
+        {"target_table", make_intrusive<DataTypeString>(),
             "For a materialized view, the name of the destination table the view writes to "
             "(the `TO` target, or the implicit `.inner.*` table). Empty for other engines."
         },
-        {"owner_table", std::make_shared<DataTypeString>(),
+        {"owner_table", make_intrusive<DataTypeString>(),
             "For an inner table of a materialized view or a `TimeSeries` table, the name of that view or table "
             "(always in the same database). Empty for other tables."
         },
-        {"definer", std::make_shared<DataTypeString>(), "SQL security definer's name used for the table."},
+        {"definer", make_intrusive<DataTypeString>(), "SQL security definer's name used for the table."},
 #if CLICKHOUSE_CLOUD
-        {"local_group_settings", std::make_shared<DataTypeString>(), "Table settings changed for the replica group of this server with `MODIFY SETTING ... ON LOCAL GROUP`, for example `parts_to_throw_insert = 1000`."},
+        {"local_group_settings", make_intrusive<DataTypeString>(), "Table settings changed for the replica group of this server with `MODIFY SETTING ... ON LOCAL GROUP`, for example `parts_to_throw_insert = 1000`."},
 #endif
     };
 
     description.setAliases({
-        {"table", std::make_shared<DataTypeString>(), "name"}
+        {"table", make_intrusive<DataTypeString>(), "name"}
     });
 
     storage_metadata.setColumns(std::move(description));
@@ -325,8 +325,8 @@ StorageSystemTables::StorageSystemTables(const StorageID & table_id_)
 VirtualColumnsDescription StorageSystemTables::createVirtuals()
 {
     VirtualColumnsDescription desc;
-    desc.addEphemeral("_table", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
-    desc.addEphemeral("_database", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_table", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_database", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
     return desc;
 }
 
