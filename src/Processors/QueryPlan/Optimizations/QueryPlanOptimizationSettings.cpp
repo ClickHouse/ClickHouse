@@ -48,7 +48,6 @@ namespace Setting
     extern const SettingsBool force_optimize_projection;
     extern const SettingsBool make_distributed_plan;
     extern const SettingsBool serialize_query_plan;
-    extern const SettingsBool serialize_string_in_memory_with_zero_byte;
     extern const SettingsBool enable_group_by_top_k_optimization;
     extern const SettingsBool enable_software_prefetch_in_aggregation;
     extern const SettingsBool enable_parallel_single_level_merge;
@@ -479,7 +478,6 @@ QueryPlanOptimizationSettings::QueryPlanOptimizationSettings(
         .group_by_two_level_threshold_bytes = from[Setting::group_by_two_level_threshold_bytes],
         .min_hit_rate_to_use_consecutive_keys_optimization = from[Setting::min_hit_rate_to_use_consecutive_keys_optimization],
         .enable_prefetch = from[Setting::enable_software_prefetch_in_aggregation],
-        .serialize_string_with_zero_byte = from[Setting::serialize_string_in_memory_with_zero_byte],
         .enable_parallel_single_level_merge = from[Setting::enable_parallel_single_level_merge],
         .enable_parallel_single_level_merge_by_index = from[Setting::enable_parallel_single_level_merge_by_index],
         .enable_packed_string_keys = from[Setting::enable_packed_string_keys_in_aggregation],

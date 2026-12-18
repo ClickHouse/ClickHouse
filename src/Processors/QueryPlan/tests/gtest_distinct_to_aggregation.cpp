@@ -476,8 +476,7 @@ TEST(DistinctToAggregation, DefaultAggregationLimitsSurviveSerialization)
 {
     Aggregator::Params params(Names{"k"}, AggregateDescriptions{}, /*overflow_row=*/false,
         /*max_threads=*/1, /*max_block_size=*/1000, /*min_hit_rate_to_use_consecutive_keys_optimization=*/0.5,
-        /*serialize_string_with_zero_byte=*/false, /*enable_packed_string_keys=*/true,
-        /*enable_fixed_and_packed_string_keys=*/false);
+        /*enable_packed_string_keys=*/true, /*enable_fixed_and_packed_string_keys=*/false);
     const AggregatingStep step(makeSourceHeader(), std::move(params), GroupingSetsParamsList{},
         /*final=*/true, /*max_block_size=*/1000, /*aggregation_in_order_max_block_bytes=*/0,
         /*merge_threads=*/1, /*temporary_data_merge_threads=*/1, /*storage_has_evenly_distributed_read=*/false,

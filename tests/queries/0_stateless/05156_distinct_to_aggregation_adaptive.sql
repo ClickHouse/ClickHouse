@@ -1,7 +1,6 @@
 SET query_plan_convert_distinct_to_aggregation = 1;
 SET enable_adaptive_aggregator = 1;
 SET enable_packed_string_keys_in_aggregation = 1;
-SET serialize_string_in_memory_with_zero_byte = 1;
 SET collect_hash_table_stats_during_aggregation = 0;
 SET distinct_overflow_mode = 'throw';
 SET max_threads = 4;
@@ -26,8 +25,7 @@ SELECT count() FROM (SELECT DISTINCT [number, number + 1] FROM numbers_mt(100000
 -- Both string hash-table representations and serialized keys retain their bytes through merging.
 SELECT count() FROM (SELECT DISTINCT toString(number) FROM numbers_mt(100000))
 SETTINGS enable_packed_string_keys_in_aggregation = 0;
-SELECT count() FROM (SELECT DISTINCT tuple(number, toString(number)) FROM numbers_mt(100000))
-SETTINGS serialize_string_in_memory_with_zero_byte = 0;
+SELECT count() FROM (SELECT DISTINCT tuple(number, toString(number)) FROM numbers_mt(100000));
 
 -- Adaptive-enabled aggregation preserves fixed-width, serialized, and nullable key representations.
 SELECT arraySort(groupArray(tuple(*))) FROM (SELECT DISTINCT toUInt8(number % 3) FROM numbers_mt(10000));
@@ -50,8 +48,6 @@ SELECT arraySort(groupArray(tuple(*))) FROM (SELECT DISTINCT number % 3, number 
 SELECT arraySort(groupArray(tuple(*))) FROM (SELECT DISTINCT toUInt128(number % 3), toUInt128(number % 2) FROM numbers_mt(10000));
 SELECT arraySort(groupArray(tuple(*))) FROM (SELECT DISTINCT if(number % 3 = 0, NULL, number % 3), number % 2 FROM numbers_mt(10000));
 SELECT arraySort(groupArray(tuple(*))) FROM (SELECT DISTINCT toString(number % 3), toString(number % 2) FROM numbers_mt(10000));
-SELECT arraySort(groupArray(tuple(*))) FROM (SELECT DISTINCT toString(number % 3), toString(number % 2) FROM numbers_mt(10000))
-SETTINGS serialize_string_in_memory_with_zero_byte = 0;
 SELECT arraySort(groupArray(tuple(*))) FROM (SELECT DISTINCT if(number % 3 = 0, NULL, toString(number % 3)), toString(number % 2) FROM numbers_mt(10000));
 SELECT arraySort(groupArray(tuple(*))) FROM (SELECT DISTINCT [number % 3, number % 2] FROM numbers_mt(10000));
 SELECT arraySort(groupArray(tuple(*))) FROM (SELECT DISTINCT map('k', number % 3) FROM numbers_mt(10000));

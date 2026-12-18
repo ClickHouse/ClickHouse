@@ -196,7 +196,6 @@ bool tryConvertDistinctToAggregation(
         aggregation_settings.min_hit_rate_to_use_consecutive_keys_optimization,
         StatsCollectingParams{},
         /*enable_producing_buckets_out_of_order_in_aggregation=*/true,
-        aggregation_settings.serialize_string_with_zero_byte,
         aggregation_settings.enable_parallel_single_level_merge,
         aggregation_settings.enable_parallel_single_level_merge_by_index,
         aggregation_settings.enable_packed_string_keys,
@@ -205,6 +204,7 @@ bool tryConvertDistinctToAggregation(
         aggregation_settings.adaptive_aggregator_freeze_threshold,
         aggregation_settings.adaptive_aggregator_freeze_threshold_bytes,
         aggregation_settings.adaptive_aggregator_disable_thaw,
+        /*adaptive_aggregator_combine_arg_min_max=*/false,
         aggregation_settings.use_aggregation_memory_tracker);
     params.max_bytes_to_group_by = limits.max_bytes;
     params.limit_errors = {"DISTINCT", ErrorCodes::SET_SIZE_LIMIT_EXCEEDED, ErrorCodes::SET_SIZE_LIMIT_EXCEEDED};

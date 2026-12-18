@@ -75,7 +75,6 @@ protected:
             /*min_hit_rate_to_use_consecutive_keys_optimization=*/0.5f,
             StatsCollectingParams{},
             /*enable_producing_buckets_out_of_order_in_aggregation=*/true,
-            /*serialize_string_with_zero_byte=*/false,
             /*enable_parallel_single_level_merge=*/false,
             /*enable_parallel_single_level_merge_by_index=*/false,
             /*enable_packed_string_keys=*/true,
@@ -84,6 +83,7 @@ protected:
             /*adaptive_aggregator_freeze_threshold=*/0,
             /*adaptive_aggregator_freeze_threshold_bytes=*/0,
             /*adaptive_aggregator_disable_thaw=*/false,
+            /*adaptive_aggregator_combine_arg_min_max=*/false,
             /*use_aggregation_memory_tracker=*/true);
         params.max_bytes_to_group_by = 2 * 1024 * 1024;
         return params;

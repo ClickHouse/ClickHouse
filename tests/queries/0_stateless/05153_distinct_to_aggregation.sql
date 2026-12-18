@@ -86,8 +86,6 @@ SELECT arraySort(groupArray(tuple(*))) FROM (SELECT DISTINCT number % 3, number 
 SELECT arraySort(groupArray(tuple(*))) FROM (SELECT DISTINCT toUInt128(number % 3), toUInt128(number % 2) FROM numbers_mt(10000));
 SELECT arraySort(groupArray(tuple(*))) FROM (SELECT DISTINCT if(number % 3 = 0, NULL, number % 3), number % 2 FROM numbers_mt(10000));
 SELECT arraySort(groupArray(tuple(*))) FROM (SELECT DISTINCT toString(number % 3), toString(number % 2) FROM numbers_mt(10000));
-SELECT arraySort(groupArray(tuple(*))) FROM (SELECT DISTINCT toString(number % 3), toString(number % 2) FROM numbers_mt(10000))
-SETTINGS serialize_string_in_memory_with_zero_byte = 0;
 SELECT arraySort(groupArray(tuple(*))) FROM (SELECT DISTINCT if(number % 3 = 0, NULL, toString(number % 3)), toString(number % 2) FROM numbers_mt(10000));
 SELECT arraySort(groupArray(tuple(*))) FROM (SELECT DISTINCT [number % 3, number % 2] FROM numbers_mt(10000));
 SELECT arraySort(groupArray(tuple(*))) FROM (SELECT DISTINCT map('k', number % 3) FROM numbers_mt(10000));
@@ -113,8 +111,6 @@ SELECT arraySort(groupArray(tuple(*))) FROM (SELECT DISTINCT number % 3, number 
 SELECT arraySort(groupArray(tuple(*))) FROM (SELECT DISTINCT toUInt128(number % 3), toUInt128(number % 2) FROM numbers_mt(10000));
 SELECT arraySort(groupArray(tuple(*))) FROM (SELECT DISTINCT if(number % 3 = 0, NULL, number % 3), number % 2 FROM numbers_mt(10000));
 SELECT arraySort(groupArray(tuple(*))) FROM (SELECT DISTINCT toString(number % 3), toString(number % 2) FROM numbers_mt(10000));
-SELECT arraySort(groupArray(tuple(*))) FROM (SELECT DISTINCT toString(number % 3), toString(number % 2) FROM numbers_mt(10000))
-SETTINGS serialize_string_in_memory_with_zero_byte = 0;
 SELECT arraySort(groupArray(tuple(*))) FROM (SELECT DISTINCT if(number % 3 = 0, NULL, toString(number % 3)), toString(number % 2) FROM numbers_mt(10000));
 SELECT arraySort(groupArray(tuple(*))) FROM (SELECT DISTINCT [number % 3, number % 2] FROM numbers_mt(10000));
 SELECT arraySort(groupArray(tuple(*))) FROM (SELECT DISTINCT map('k', number % 3) FROM numbers_mt(10000));

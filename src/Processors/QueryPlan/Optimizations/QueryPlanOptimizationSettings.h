@@ -248,7 +248,6 @@ struct QueryPlanOptimizationSettings
         size_t group_by_two_level_threshold_bytes = 0;
         float min_hit_rate_to_use_consecutive_keys_optimization = 0;
         bool enable_prefetch = false;
-        bool serialize_string_with_zero_byte = false;
         bool enable_parallel_single_level_merge = false;
         bool enable_parallel_single_level_merge_by_index = false;
         bool enable_packed_string_keys = false;
