@@ -234,10 +234,7 @@ public:
         return chars.isBorrowed();
     }
 
-    void resize(size_t size)
-    {
-        chars.resize(n * size);
-    }
+    void resize(size_t size);
 
     void getExtremes(Field & min, Field & max, size_t start, size_t end) const override;
 
