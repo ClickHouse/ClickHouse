@@ -644,6 +644,7 @@ def test_drop_s3_table(start_cluster):
 
     check_no_table_in_detached_table(node=node_s3, table_name=table_name)
 
+    node_s3.query("SYSTEM WAIT BLOBS CLEANUP 's3'")
     objects_after = list_objects(cluster, "data/")
     assert len(objects_before) == len(objects_after)
 
