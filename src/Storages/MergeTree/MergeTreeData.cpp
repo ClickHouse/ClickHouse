@@ -7934,11 +7934,13 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
         }
         else if (mutation_stage.unconverted_type_change)
         {
-            if (command.default_kind == ColumnDefaultKind::Ephemeral)
+            /// Another command of the same ALTER may change the kind of the column again.
+            const auto * new_column = new_metadata.getColumns().tryGet(command.column_name);
+            if (!new_column || new_column->default_desc.kind != ColumnDefaultKind::Alias)
                 throw Exception(
                     ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN,
-                    "ALTER of column {} that changes its type and makes it EPHEMERAL is forbidden, because its data in existing parts "
-                    "is not converted",
+                    "ALTER of column {} that changes its type is forbidden, because the column is not ALIAS after the ALTER "
+                    "and its data in existing parts is not converted",
                     backQuoteIfNeed(command.column_name));
 
             auto reads_column = [&](const Names & required_columns)

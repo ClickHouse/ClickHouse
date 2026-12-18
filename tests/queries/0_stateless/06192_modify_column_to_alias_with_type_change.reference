@@ -9,8 +9,17 @@ c	Int32
 1	10	20
 1	101
 1	101	20	Int64
+Int64
 Int32	
 1	101
 Int32	
 1	101
+1	10
+Array(Int32)	
+[123]
+a	Int32	
+b	Int32	
+c	Int32	
+0
+Int64
 1	10
