@@ -1684,10 +1684,13 @@ void Planner::buildPlanForQueryNode()
                 "Project names",
                 useful_sets, /*allow_in_to_join=*/ false);
         }
-
-        // For additional_result_filter setting
-        addAdditionalFilterStepIfNeeded(query_plan, query_node, select_query_options, planner_context, useful_sets);
     }
+
+    /// `ClusterProxy` strips `additional_result_filter` on shards. Apply it on the initiator even
+    /// when a `Complete` read already produced the final projection and no second stage is needed.
+    if (query_processing_info.isSecondStage() || query_processing_info.isFromAggregationState()
+        || (from_stage == QueryProcessingStage::Complete && query_processing_info.isFinalizingStage()))
+        addAdditionalFilterStepIfNeeded(query_plan, query_node, select_query_options, planner_context, useful_sets);
 
     /// A header carrying nothing but row-count-only columns cannot express "N rows" across a
     /// mergeable-stage boundary, and both sides must derive the same header.

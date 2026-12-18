@@ -46,6 +46,20 @@ distinct_branches_and_outer_filter
 7
 8
 9
+additional_result_filter_top_level
+0
+0
+additional_result_filter_outer_select
+0
+1
+2
+3
+4
+0
+1
+2
+3
+4
 explicit_alias_list_and_cte_and_shard_pruning
 80	3160
 80	3160

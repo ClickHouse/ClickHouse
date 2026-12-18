@@ -10,6 +10,7 @@
 -- - three-way `INTERSECT` (`INTERSECT DISTINCT` and `INTERSECT ALL`)
 -- - `SELECT DISTINCT` on branches
 -- - outer `WHERE` filter pushdown over subquery `INTERSECT`
+-- - `additional_result_filter` on top-level and nested `INTERSECT`
 -- - `cityHash64` `String` sharding key
 -- - declared `Distributed` type conversion (`UInt16 -> UInt8`, `DateTime64(3) -> String`
 --   context-independent `__castColumn`, and `INCOMPATIBLE_COLUMNS` agreement for `DISTINCT`)
@@ -224,6 +225,56 @@ SELECT k FROM (
     SELECT rk FROM r_dist_06187
 ) WHERE k < 10 ORDER BY k
 SETTINGS optimize_intersect_by_sharding_key = 1;
+
+SELECT 'additional_result_filter_top_level';
+-- Each top-level branch applies the filter to its own projection, so both expose `k`.
+SELECT k FROM l_dist_06187
+INTERSECT DISTINCT
+SELECT rk AS k FROM r_dist_06187
+SETTINGS optimize_intersect_by_sharding_key = 0, additional_result_filter = '0';
+
+SELECT k FROM l_dist_06187
+INTERSECT DISTINCT
+SELECT rk AS k FROM r_dist_06187
+SETTINGS optimize_intersect_by_sharding_key = 1, additional_result_filter = '0';
+
+SELECT k FROM l_dist_06187
+INTERSECT DISTINCT
+SELECT rk AS k FROM r_dist_06187
+SETTINGS optimize_intersect_by_sharding_key = 0, additional_result_filter = 'k = 0';
+
+SELECT k FROM l_dist_06187
+INTERSECT DISTINCT
+SELECT rk AS k FROM r_dist_06187
+SETTINGS optimize_intersect_by_sharding_key = 1, additional_result_filter = 'k = 0';
+
+SELECT 'additional_result_filter_outer_select';
+-- Only the outer `SELECT` applies the filter, so `0` suppresses even the aggregate row.
+SELECT count() FROM (
+    SELECT k FROM l_dist_06187
+    INTERSECT DISTINCT
+    SELECT rk FROM r_dist_06187
+) SETTINGS optimize_intersect_by_sharding_key = 0, additional_result_filter = '0';
+
+SELECT count() FROM (
+    SELECT k FROM l_dist_06187
+    INTERSECT DISTINCT
+    SELECT rk FROM r_dist_06187
+) SETTINGS optimize_intersect_by_sharding_key = 1, additional_result_filter = '0';
+
+SELECT k FROM (
+    SELECT k FROM l_dist_06187
+    INTERSECT DISTINCT
+    SELECT rk AS k FROM r_dist_06187
+) ORDER BY k
+SETTINGS optimize_intersect_by_sharding_key = 0, additional_result_filter = 'k < 5';
+
+SELECT k FROM (
+    SELECT k FROM l_dist_06187
+    INTERSECT DISTINCT
+    SELECT rk AS k FROM r_dist_06187
+) ORDER BY k
+SETTINGS optimize_intersect_by_sharding_key = 1, additional_result_filter = 'k < 5';
 
 SELECT 'explicit_alias_list_and_cte_and_shard_pruning';
 SELECT count(), sum(x) FROM (
