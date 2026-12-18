@@ -5,6 +5,8 @@
 #include <Common/maskURIPassword.h>
 #include <Common/quoteString.h>
 #include <base/find_symbols.h>
+#include <IO/ReadBufferFromMemory.h>
+#include <IO/ReadHelpers.h>
 #include <IO/WriteBufferFromString.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
@@ -84,6 +86,36 @@ void HiddenSecretsCollector::add(const Field & hidden)
     addMembers(hidden);
 }
 
+void HiddenSecretsCollector::addQuotedParts(std::string_view text)
+{
+    const char * pos = text.data();
+    const char * const end = text.data() + text.size();
+    while ((pos = find_first_symbols<'\'', '`'>(pos, end)) != end)
+    {
+        const char quote = *pos;
+        const char * token_end = pos + 1;
+        while (token_end != end && *token_end != quote)
+            token_end += (*token_end == '\\' && token_end + 1 != end) ? 2 : 1;
+        if (token_end == end)
+            return;
+        ++token_end;
+
+        const std::string_view escaped(pos + 1, token_end - pos - 2);
+        if (escaped.size() >= MIN_VALUE_SIZE && escaped != HIDDEN_SECRET)
+        {
+            values.emplace_back(escaped);
+            String value;
+            ReadBufferFromMemory buf(pos, token_end - pos);
+            if (quote == '\'')
+                readQuotedStringWithSQLStyle(value, buf);
+            else
+                readBackQuotedStringWithSQLStyle(value, buf);
+            values.push_back(std::move(value));
+        }
+        pos = token_end;
+    }
+}
+
 void HiddenSecretsCollector::addIdentifier(const ASTIdentifier & identifier)
 {
     addEscaped(identifier.name(), backQuote);
@@ -109,6 +141,8 @@ void HiddenSecretsCollector::add(const IAST & hidden)
     WriteBufferFromOwnString text;
     hidden.format(text, IAST::FormatSettings(/*one_line=*/ true));
     addValue(text.str());
+    /// Some nodes keep values outside of their children, like the changes of a nested `SETTINGS`: they are found in the text.
+    addQuotedParts(text.str());
 
     std::vector<const IAST *> nodes{&hidden};
     while (!nodes.empty())

@@ -32,6 +32,7 @@ private:
     void addEscaped(const String & value, String (*quote)(std::string_view));
     void addScalar(const Field & scalar);
     void addIdentifier(const ASTIdentifier & identifier);
+    void addQuotedParts(std::string_view text);
     void addMembers(const Field & composite);
 
     Strings values;

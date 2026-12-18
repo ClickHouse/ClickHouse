@@ -29,6 +29,9 @@ SELECT encrypt('aes-128-ecb', `K06302\tDB_09`.`K06302-COLUMN_09`, '0123456789abc
 SELECT encrypt('aes-128-ecb', toString(`K06302\tNESTED_10`), '0123456789abcdef'); -- { serverError UNKNOWN_IDENTIFIER }
 -- The password of a user, which the query text leaves out.
 CREATE USER user_06302 IDENTIFIED BY 'K06302_PASSWORD_11' VALID FOR toIntervalDay(toUInt64(concat('K06302_', 'PASSWORD_11'))); -- { serverError CANNOT_PARSE_TEXT }
+-- Hidden values that a node of a hidden expression keeps outside of its children.
+SELECT encrypt('aes-128-ecb', (SELECT 'data' SETTINGS max_threads = 'K06302_SETTING_12'), '0123456789abcdef'); -- { serverError CANNOT_PARSE_INPUT_ASSERTION_FAILED }
+SELECT encrypt('aes-128-ecb', (SELECT COLUMNS('K06302_REGEX_13[') FROM numbers(1)), '0123456789abcdef'); -- { serverError CANNOT_COMPILE_REGEXP }
 
 SYSTEM FLUSH LOGS query_log;
 
@@ -53,3 +56,9 @@ SELECT 'user', extract(exception, 'Cannot parse string .*? as UInt64')
 FROM system.query_log
 WHERE event_date >= yesterday() AND current_database = currentDatabase() AND type != 'QueryStart' AND exception != ''
     AND query_id = initial_query_id AND startsWith(query, 'CREATE USER');
+
+SELECT 'nested', position(exception, '_12') = 0 AND position(exception, '_13') = 0
+FROM system.query_log
+WHERE event_date >= yesterday() AND current_database = currentDatabase() AND type != 'QueryStart' AND exception != ''
+    AND query_id = initial_query_id AND exception_code IN (27, 427)
+ORDER BY event_time_microseconds;
