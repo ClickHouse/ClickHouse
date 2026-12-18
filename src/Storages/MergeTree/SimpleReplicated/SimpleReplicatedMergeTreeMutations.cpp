@@ -14,6 +14,8 @@
 #include <Interpreters/DDLTask.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/MutationsInterpreter.h>
+#include <Interpreters/RenameColumnVisitor.h>
+#include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTSetQuery.h>
 #include <Storages/AlterCommands.h>
 #include <Storages/MergeTree/MergeList.h>
@@ -1451,6 +1453,7 @@ StorageMetadataPtr StorageSimpleReplicatedMergeTree::getMetadataAsOfDataVersion(
     String metadata_str;
     String columns_str;
     Int64 alter_version = -1;
+    std::vector<std::pair<String, String>> renames_since_previous_metadata;
 
     {
         std::lock_guard lock(state_mutex);
@@ -1470,6 +1473,18 @@ StorageMetadataPtr StorageSimpleReplicatedMergeTree::getMetadataAsOfDataVersion(
             metadata_str = mutation.previous_metadata;
             columns_str = mutation.previous_columns;
             alter_version = mutation.alter_version;
+
+            /// The renames of columns since the previous metadata, in their order, to find the current columns by the previous names.
+            for (auto later = it; later != mutations.end(); ++later)
+            {
+                const auto & later_mutation = later->second;
+                if (later_mutation.alter_version == -1 || later_mutation.alter_version > current_metadata->getMetadataVersion())
+                    continue;
+
+                for (const auto & command : *later_mutation.commands)
+                    if (command.type == MutationCommand::RENAME_COLUMN)
+                        renames_since_previous_metadata.emplace_back(command.column_name, command.rename_to);
+            }
             break;
         }
     }
@@ -1505,6 +1520,67 @@ StorageMetadataPtr StorageSimpleReplicatedMergeTree::getMetadataAsOfDataVersion(
 
         metadata_as_of_data_version.columns.modify(column_name, [](ColumnDescription & column) { column.ttl.reset(); });
         metadata_as_of_data_version.column_ttls_by_name.erase(column_name);
+    }
+
+    /// A merge writes the columns that the source parts do not have with their defaults. An `ALTER` that changes a default
+    /// creates no mutation, so the previous default would be written instead of the current one, and the values that the
+    /// queries see would change. The current default is used for such a column, if it can be evaluated with the previous metadata.
+    for (const auto & column : metadata_as_of_data_version.columns.getAllPhysical())
+    {
+        const auto previous_column = metadata_as_of_data_version.columns.get(column.name);
+        if (!previous_column.default_desc.expression)
+            continue;
+
+        if (std::ranges::any_of(source_parts, [&](const auto & part) { return part->getColumns().contains(column.name); }))
+            continue;
+
+        String current_name = column.name;
+        for (const auto & [from, to] : renames_since_previous_metadata)
+            if (current_name == from)
+                current_name = to;
+
+        if (!current_metadata->columns.has(current_name))
+            continue;
+
+        const auto & current_default = current_metadata->columns.get(current_name).default_desc;
+        if (current_default.kind != previous_column.default_desc.kind || !current_default.expression)
+            continue;
+
+        /// The current default refers to the columns by their current names, so it is renamed back to the previous names.
+        ASTPtr expression = current_default.expression->clone();
+        for (const auto & [from, to] : renames_since_previous_metadata | std::views::reverse)
+        {
+            RenameColumnData rename_data{.column_name = to, .rename_to = from};
+            RenameColumnVisitor(rename_data).visit(expression);
+        }
+
+        if (expression->formatIgnoringRedundantParentheses() == previous_column.default_desc.expression->formatIgnoringRedundantParentheses())
+            continue;
+
+        /// The expression must refer only to the columns that the previous metadata has (a column added later is not there).
+        bool can_be_evaluated = true;
+        std::function<void(const ASTPtr &)> check_identifiers = [&](const ASTPtr & ast)
+        {
+            if (const auto * identifier = ast->as<ASTIdentifier>())
+            {
+                if (!metadata_as_of_data_version.columns.hasColumnOrSubcolumn(GetColumnsOptions::All, identifier->name()))
+                    can_be_evaluated = false;
+                return;
+            }
+            for (const auto & child : ast->children)
+                check_identifiers(child);
+        };
+        check_identifiers(expression);
+
+        if (!can_be_evaluated)
+        {
+            LOG_DEBUG(log, "The current default of the column {} cannot be evaluated with the metadata of version {}, "
+                "the previous default is used by the merge", column.name, alter_version - 1);
+            continue;
+        }
+
+        metadata_as_of_data_version.columns.modify(
+            column.name, [&](ColumnDescription & description) { description.default_desc.expression = expression; });
     }
 
     return std::make_shared<const StorageInMemoryMetadata>(std::move(metadata_as_of_data_version));
