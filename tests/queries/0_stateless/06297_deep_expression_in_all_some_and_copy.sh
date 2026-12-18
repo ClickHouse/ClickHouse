@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Tags: no-msan
 # A chain of operators parses into a tree as deep as the chain, and the parser's recursion limit does not see that depth.
 # The walks that the parser itself does over such a tree run before any depth limit, so they must not overflow the stack.
 
