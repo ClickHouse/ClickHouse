@@ -367,8 +367,9 @@ MergedBlockOutputStream::Finalizer MergedBlockOutputStream::finalizePartAsync(
         auto serialization_infos = new_part->getSerializationInfos();
 
         serialization_infos.replaceData(new_serialization_infos);
+        auto columns_substreams = ColumnsSubstreams::merge(writer->getColumnsSubstreams(), gathered_data.columns_substreams, part_columns.getNames());
         files_to_remove_after_sync
-            = removeEmptyColumnsFromPart(new_part, part_columns, new_part->expired_columns, new_part->expired_subfields_by_column, serialization_infos, checksums, &removed_unhashed_stream_names);
+            = removeEmptyColumnsFromPart(new_part, part_columns, columns_substreams, new_part->expired_columns, new_part->expired_subfields_by_column, serialization_infos, checksums, &removed_unhashed_stream_names);
 
         new_part->setColumns(part_columns, serialization_infos, metadata_snapshot->getMetadataVersion());
     }
@@ -379,8 +380,9 @@ MergedBlockOutputStream::Finalizer MergedBlockOutputStream::finalizePartAsync(
         /// freshly-built SerializationInfos otherwise.
         auto part_columns = total_columns_list ? *total_columns_list : columns_list;
         auto serialization_infos = new_part->getSerializationInfos();
+        auto columns_substreams = ColumnsSubstreams::merge(writer->getColumnsSubstreams(), gathered_data.columns_substreams, part_columns.getNames());
         files_to_remove_after_sync
-            = removeEmptyColumnsFromPart(new_part, part_columns, new_part->expired_columns, new_part->expired_subfields_by_column, serialization_infos, checksums, &removed_unhashed_stream_names);
+            = removeEmptyColumnsFromPart(new_part, part_columns, columns_substreams, new_part->expired_columns, new_part->expired_subfields_by_column, serialization_infos, checksums, &removed_unhashed_stream_names);
 
         new_part->setColumns(part_columns, serialization_infos, metadata_snapshot->getMetadataVersion());
     }

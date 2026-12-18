@@ -83,9 +83,12 @@ protected:
     /// If @removed_unhashed_stream_names is non-null, the unhashed substream names
     /// (as stored in `columns_substreams.txt`) are appended into it. The caller uses
     /// these to keep `columns_substreams.txt` consistent with the actual on-disk files.
+    ///
+    /// The streams of a removed column are taken from @columns_substreams when they are recorded there.
     NameSet removeEmptyColumnsFromPart(
         const MergeTreeDataPartPtr & data_part,
         NamesAndTypesList & columns,
+        const ColumnsSubstreams & columns_substreams,
         const NameSet & empty_columns,
         const std::map<String, NameSet> & expired_subfields_by_column,
         SerializationInfoByName & serialization_infos,
