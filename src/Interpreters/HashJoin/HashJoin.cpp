@@ -535,11 +535,10 @@ struct HashJoin::DelayedBuild
     /// `waiting_key_bytes`, and the plans add the copies to the arenas: the plan of a round, except with `OR`, whose rounds plan
     /// for no keys, and the estimate of the next round, see `HashJoin::refreshEstimate`.
     bool copies_keys_to_arena = false;
-    /// Set by a store that does not check a limited spill budget, when the waiting blocks and one more block like its own would
-    /// not fit in the memory that the query has left, by a store that checks the limits of the join, when the next round could
-    /// reach them, and by a store that a limited spill budget refuses while blocks wait, if the maps drop blocks, see
-    /// `HashJoin::canRunRepeatedRounds`. Then a repeated round inserts the waiting blocks, see `repeatedRoundDue`. Cleared by
-    /// the round.
+    /// Set by a store when the waiting blocks and one more block like its own would not fit in the memory that the query has
+    /// left, by a store that checks the limits of the join, when the next round could reach them, and by a store that a limited
+    /// spill budget refuses while blocks wait, if the maps drop blocks, see `HashJoin::canRunRepeatedRounds`. Then a repeated
+    /// round inserts the waiting blocks, see `repeatedRoundDue`. Cleared by the round.
     std::atomic<bool> round_requested = false;
     /// The rounds closed so far. A refused block comes again only if a round closed since it was refused.
     std::atomic<size_t> rounds_closed = 0;
@@ -1710,10 +1709,9 @@ HashJoin::AddBlockResult HashJoin::tryAddBlockToJoin(const Block & source_block,
                 delayed->waiting_key_bytes.fetch_add(waiting_block.key_bytes, std::memory_order_relaxed);
 
             /// A waiting block keeps metadata, such as the key columns that the join does not store, until a round inserts it, and the
-            /// round may copy as much again into its arenas. Nothing refuses a block that the store does not check against a limited
-            /// spill budget, so the store requests a repeated round once that and one more block like this one would not fit in the
-            /// memory the query has left.
-            if (!checks_budget && waiting_block.bytes
+            /// round may copy as much again into its arenas. The checks above do not bound it by the memory the query has left, so
+            /// the store requests a repeated round once that and one more block like this one would not fit there.
+            if (waiting_block.bytes
                 && JoinSpillBudget::add(data->waiting_bytes.load(std::memory_order_relaxed), block_bytes) > getQueryRoom())
                 delayed->round_requested.store(true, std::memory_order_relaxed);
 
