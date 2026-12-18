@@ -4044,9 +4044,16 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
     /// The storage has the final identities: a replicated replica joining an existing schema adopts the
     /// identities from ZooKeeper, and an engine may rebuild its columns while it is constructed. Persist
     /// those identities in the stored definition as well, so a reload sees the same schema.
+    auto storage_metadata = res->getInMemoryMetadataPtr(getContext(), false);
+    /// A table function or engine may rebuild its columns after the declarations were validated (e.g. a
+    /// static table function ignoring the explicit column list). Check the identities at the storage
+    /// boundary too, so no fresh table persists a duplicate identity.
+    if (!create.isTemporary() && !isReplayedTableDefinition(mode, create, getContext())
+        && !is_restore_from_backup && !internal)
+        storage_metadata->getColumns().validateColumnUUIDsUnique();
+
     if (create.columns_list && create.columns_list->columns)
     {
-        auto storage_metadata = res->getInMemoryMetadataPtr(getContext(), false);
         const auto & storage_columns = storage_metadata->getColumns();
         for (auto & child : create.columns_list->columns->children)
         {
