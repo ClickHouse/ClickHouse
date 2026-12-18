@@ -33,9 +33,8 @@
 /// Whether the platform delivers POSIX signals to the process: handlers installed with
 /// `sigaction`, masked with `pthread_sigmask`, raised with `raise`. A WebAssembly sandbox has no
 /// signals at all - nothing can fault into one and nothing can send one - so arming a handler
-/// there is a no-op rather than an error. Windows has no POSIX signal delivery either: mingw-w64
-/// provides no `sigaction`, and faults are reported through SEH rather than signals.
-#if !defined(OS_WASM) && !defined(OS_WINDOWS)
+/// there is a no-op rather than an error.
+#if !defined(OS_WASM)
 #    define OS_HAS_SIGNAL_HANDLERS 1
 #endif
 
@@ -72,11 +71,6 @@
 #define ALWAYS_INLINE __attribute__((__always_inline__))
 #define NO_INLINE __attribute__((__noinline__))
 #define MAY_ALIAS __attribute__((__may_alias__))
-
-/// Keeps `-fstack-protector-strong` away from a function. Use it only where the canary buys nothing and
-/// costs something: code that reads the stack layout directly, or a hot function whose only reason to be
-/// instrumented is a small fixed buffer handed to a system call. Prefer removing the reason instead.
-#define NO_STACK_PROTECTOR __attribute__((no_stack_protector))
 
 #include <base/sanitizer_defs.h>
 

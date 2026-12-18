@@ -7,22 +7,16 @@
 #include <Common/Macros.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/DDLTask.h>
+#if CLICKHOUSE_CLOUD
+#include <Interpreters/SharedDatabaseCatalog.h>
+#endif
 #include <Parsers/ASTCreateQuery.h>
 #include <Formats/FormatFactory.h>
-#include <IO/parseURI.h>
-#include <Storages/ObjectStorage/Azure/AzureSecretArguments.h>
-#include <Storages/ObjectStorage/S3/S3SecretArguments.h>
-#include <Storages/ObjectStorageQueue/AzureQueue_fwd.h>
 #include <Storages/ObjectStorageQueue/ObjectStorageQueueMoveDestinationAccess.h>
 #include <Storages/ObjectStorageQueue/ObjectStorageQueueSettings.h>
-#include <Storages/ObjectStorageQueue/S3Queue_fwd.h>
 #include <Storages/ObjectStorageQueue/StorageObjectStorageQueue.h>
 #include <Storages/StorageFactory.h>
-#include <Storages/StreamingSQLSecurity.h>
-#include <Common/NamedCollections/NamedCollections.h>
 #include <Interpreters/Context.h>
-#include <Databases/DatabaseReplicatedHelpers.h>
-#include <Databases/IDatabase.h>
 #include <Poco/URI.h>
 
 #if USE_AWS_S3
@@ -46,14 +40,13 @@ namespace ErrorCodes
 namespace Setting
 {
     extern const SettingsString s3queue_default_zookeeper_path;
-    extern const SettingsBool enable_object_storage_queue_hive_partitioning;
+    extern const SettingsBool allow_experimental_object_storage_queue_hive_partitioning;
     extern const SettingsBool s3_allow_server_credentials_in_user_queries;
     extern const SettingsS3UriStyle s3_uri_style;
 }
 
 namespace ObjectStorageQueueSetting
 {
-    extern const ObjectStorageQueueSettingsObjectStorageQueueMode mode;
     extern const ObjectStorageQueueSettingsBool use_hive_partitioning;
 }
 
@@ -83,7 +76,7 @@ ObjectStorageQueueTableMetadata::Source getQueueSource(const StorageS3Configurat
 ObjectStorageQueueTableMetadata::Source getQueueSource(const StorageAzureConfiguration & configuration, const ContextPtr &)
 {
     String endpoint = configuration.getConnectionURLWithoutQuery();
-    const Poco::URI uri = parseURI(endpoint);
+    const Poco::URI uri(endpoint);
     if (uri.getScheme() != "http" && uri.getScheme() != "https")
         return {};
     return {configuration.getTypeName(), std::move(endpoint), configuration.getContainer(), configuration.getRawPath().path};
@@ -100,7 +93,6 @@ StoragePtr createQueueStorage(const StorageFactory::Arguments & args)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "External data source must have arguments");
 
     auto configuration = std::make_shared<Configuration>();
-    configuration->is_replayed_definition = isReplayedTableDefinition(args.mode, args.query, args.getLocalContext());
     /// Parse with the create context so a `SETTINGS s3_allow_server_credentials_in_user_queries = 1` on the
     /// `CREATE` is honored (see `StorageS3Configuration::fromAST`); the processing context stays global below.
     StorageObjectStorageConfiguration::initialize(*configuration, args.engine_args, args.getLocalContext(), false, &args.table_id);
@@ -110,36 +102,30 @@ StoragePtr createQueueStorage(const StorageFactory::Arguments & args)
     // session and user are ignored.
     std::optional<FormatSettings> format_settings;
 
-    /// A stored definition is not validated again.
-    const bool is_attach = !isFreshDefinition(args.mode);
+    const bool is_attach = args.mode > LoadingStrictnessLevel::CREATE;
 
-    if (isFreshDefinition(args.mode) && args.storage_def->settings)
+    if (!is_attach && args.storage_def->settings)
     {
-        auto database = DatabaseCatalog::instance().tryGetDatabase(args.table_id.database_name);
-        const String database_engine = database ? database->getEngineName() : "";
-
-        bool is_on_cluster = args.getLocalContext()->isDDLOrOnClusterInternal();
-        bool is_replicated_database = args.getLocalContext()->isDDLOrOnClusterInternal() &&
-            database_engine == "Replicated";
-
-        /// Allow implicit {uuid} macros only for keeper_path in ON CLUSTER queries, if the UUID is explicit,
-        /// or on `RESTORE`, which assigns the UUID of the table itself.
-        bool allow_uuid_macro = is_on_cluster || is_replicated_database || args.query.has_uuid
-            || args.mode == LoadingStrictnessLevel::RESTORE;
-
-        /// `ObjectStorageQueueSettings` also takes the setting under its `s3queue_` alias.
-        for (auto & path_setting : args.storage_def->settings->changes)
+        if (auto * path_setting = args.storage_def->settings->changes.tryGetChange("keeper_path"))
         {
-            if (path_setting.name != "keeper_path" && path_setting.name != "s3queue_keeper_path")
-                continue;
+            auto database = DatabaseCatalog::instance().tryGetDatabase(args.table_id.database_name);
+            const String database_engine = database ? database->getEngineName() : "";
+
+            bool is_on_cluster = args.getLocalContext()->isDDLOrOnClusterInternal();
+            bool is_replicated_database = args.getLocalContext()->isDDLOrOnClusterInternal() &&
+                database_engine == "Replicated";
+
+            /// Allow implicit {uuid} macros only for keeper_path in ON CLUSTER queries
+            /// and if UUID was explicitly passed in CREATE TABLE (like for ATTACH)
+            bool allow_uuid_macro = is_on_cluster || is_replicated_database || args.query.attach || args.query.has_uuid;
 
             /// This value is read before the settings are applied to `ObjectStorageQueueSettings`, so the
             /// value-less form `SETTINGS keeper_path` has not been rejected yet, and `safeGet` would report
             /// it as a `Bool` where a `String` was requested.
-            if (path_setting.shorthand)
-                BaseSettingsHelpers::throwValuelessSettingIsNotBool(path_setting.name);
+            if (path_setting->shorthand)
+                BaseSettingsHelpers::throwValuelessSettingIsNotBool(path_setting->name);
 
-            String path = path_setting.value.safeGet<String>();
+            String path = path_setting->value.safeGet<String>();
 
             Macros::MacroExpansionInfo info;
             info.table_id = args.table_id;
@@ -156,7 +142,9 @@ StoragePtr createQueueStorage(const StorageFactory::Arguments & args)
 
             /// Actually expand all the macros except {uuid} macro.
             info.expand_special_macros_only = true;
-            path_setting.value = Field(args.getContext()->getMacros()->expand(path, info));
+            path = args.getContext()->getMacros()->expand(path, info);
+
+            args.storage_def->settings->changes.setSetting("keeper_path", Field(path));
         }
     }
 
@@ -165,19 +153,8 @@ StoragePtr createQueueStorage(const StorageFactory::Arguments & args)
     {
         queue_settings->loadFromQuery(*args.storage_def, is_attach, args.table_id);
 
-        /// `Settings` cannot check the valueless form of a queue setting it does not have.
-        /// The name is checked without the legacy prefix, so a format setting is never left out.
-        SettingsChanges format_changes = args.storage_def->settings->changes;
-        std::erase_if(format_changes, [](const SettingChange & change)
-        {
-            constexpr std::string_view legacy_prefix = "s3queue_";
-            std::string_view name = change.name;
-            if (name.starts_with(legacy_prefix))
-                name.remove_prefix(legacy_prefix.size());
-            return ObjectStorageQueueSettings::hasBuiltin(name) && !Settings::hasBuiltin(name);
-        });
         Settings settings = args.getContext()->getSettingsCopy();
-        settings.applyChanges(format_changes);
+        settings.applyChanges(args.storage_def->settings->changes);
         format_settings = getFormatSettings(args.getContext(), settings);
     }
     else
@@ -188,44 +165,16 @@ StoragePtr createQueueStorage(const StorageFactory::Arguments & args)
     if ((*queue_settings)[ObjectStorageQueueSetting::use_hive_partitioning])
     {
         if (!is_attach &&
-            !args.getLocalContext()->getSettingsRef()[Setting::enable_object_storage_queue_hive_partitioning])
+            !args.getLocalContext()->getSettingsRef()[Setting::allow_experimental_object_storage_queue_hive_partitioning])
         {
             throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
                             "Experimental 'use_hive_partitioning' setting is not enabled "
-                            "(the setting 'enable_object_storage_queue_hive_partitioning')");
+                            "(the setting 'allow_experimental_object_storage_queue_hive_partitioning')");
         }
     }
 
     auto source = getQueueSource(*configuration, args.getLocalContext());
-
-    /// In `exclusive` mode there is no coordination through Keeper: each server keeps the list of
-    /// processed files only in its own memory. If two servers read the same path, both will read
-    /// every file and every row will be inserted twice. So each server needs its own path.
-    /// But `ON CLUSTER` queries and `Replicated` databases send the same `CREATE` text to all
-    /// servers. The `{replica}` macro solves this: one query text, a different path per server.
-    /// The other modes need the opposite (the same path on all servers, because files in Keeper are
-    /// named by file path), so this code runs only for `exclusive` mode.
-    if ((*queue_settings)[ObjectStorageQueueSetting::mode] == ObjectStorageQueueMode::EXCLUSIVE)
-    {
-        Macros::MacroExpansionInfo info;
-        info.expand_special_macros_only = true;
-
-        const auto database = DatabaseCatalog::instance().getDatabase(args.table_id.database_name);
-
-        /// Decided by the database engine alone, because the `ATTACH` on server startup has no DDL context.
-        if (database->getEngineName() == "Replicated")
-            info.replica = getReplicatedDatabaseReplicaName(database);
-        else
-            info.replica = Context::getGlobalContextInstance()->getMacros()->tryGetValue("replica");
-
-        auto path = configuration->getPathForRead();
-        path.path = args.getContext()->getMacros()->expand(path.path, info);
-        configuration->setPathForRead(path);
-        /// Each server reads own path but they share same keeper_path so they should be considered the same.
-        source.path_pattern.clear();
-    }
-
-    source.from_named_collection = !configuration->named_collection_name.empty();
+    source.from_named_collection = configuration->initialized_from_named_collection;
 
     /// The S3 client is built once in the storage constructor and reused by background threads, so the
     /// constructor needs the effective `s3_allow_server_credentials_in_user_queries` value from the CREATE
@@ -233,28 +182,18 @@ StoragePtr createQueueStorage(const StorageFactory::Arguments & args)
     /// weakly by `WithContext` and used by background tasks, so a transient settings copy would expire.
     const bool allow_server_credentials_in_user_queries
         = args.getLocalContext()->getSettingsRef()[Setting::s3_allow_server_credentials_in_user_queries];
-    const bool strict_metadata_check = (args.is_restore_from_backup && !isSecondaryDDLReplay(args.getLocalContext()))
-        || !isReplayedTableDefinition(args.mode, args.query, args.getLocalContext());
-
-    String definer_key_from_named_collection;
-    const auto named_collection = configuration->named_collection;
-    if (named_collection)
-    {
-#if USE_AWS_S3
-        if constexpr (std::is_same_v<Configuration, StorageS3Configuration>)
-            definer_key_from_named_collection
-                = StreamingSQLSecurity::findKeyFromNamedCollection(*named_collection, *args.storage_def, {"url", "filename", "format"});
+    /// Another replica of a `Replicated` database replays the definition that its initiator has checked.
+    const auto metadata_txn = args.getLocalContext()->getZooKeeperMetadataTransaction();
+    bool is_secondary_ddl_replay = metadata_txn && !metadata_txn->isInitialQuery();
+#if CLICKHOUSE_CLOUD
+    is_secondary_ddl_replay |= args.getLocalContext()->getClientInfo().is_shared_catalog_internal
+        && !SharedDatabaseCatalog::isInitialQuery(args.getLocalContext());
 #endif
-#if USE_AZURE_BLOB_STORAGE
-        if constexpr (std::is_same_v<Configuration, StorageAzureConfiguration>)
-            definer_key_from_named_collection = StreamingSQLSecurity::findKeyFromNamedCollection(
-                *named_collection, *args.storage_def, {"connection_string", "storage_account_url", "container", "blob_path", "format"});
-#endif
-        StreamingSQLSecurity::checkDefinerNotFromNamedCollection(
-            args.query, args.mode, named_collection->getName(), definer_key_from_named_collection);
-    }
+    const bool is_replayed_definition = !isFreshTableDefinition(args.mode, args.query.attach_short_syntax)
+        || is_secondary_ddl_replay || args.getLocalContext()->isRecoveryFromStoredMetadata();
+    const bool strict_metadata_check = (args.is_restore_from_backup && !is_secondary_ddl_replay) || !is_replayed_definition;
 
-    auto storage = std::make_shared<StorageObjectStorageQueue>(
+    return std::make_shared<StorageObjectStorageQueue>(
         std::move(queue_settings),
         std::move(configuration),
         args.table_id,
@@ -269,35 +208,29 @@ StoragePtr createQueueStorage(const StorageFactory::Arguments & args)
         std::move(source),
         strict_metadata_check,
         /* keep_data_in_keeper */ false);
-    if (named_collection)
-        storage->setDefinerKeyFromNamedCollection(named_collection->getName(), definer_key_from_named_collection);
-    return storage;
 }
 
 #if USE_AWS_S3
 void registerStorageS3Queue(StorageFactory & factory);
 void registerStorageS3Queue(StorageFactory & factory)
 {
-    auto secret_arguments = s3TableEngineSecretArguments();
-    secret_arguments.secret_settings = S3Queue::settingsToHide();
     factory.registerStorage(
         "S3Queue",
         [](const StorageFactory::Arguments & args)
         {
             return createQueueStorage<StorageS3Configuration>(args);
         },
-        std::move(secret_arguments),
         {
             .supports_settings = true,
             .supports_schema_inference = true,
-            .parses_background_data_as_definer = true,
             .source_access_type = AccessTypeObjects::Source::S3,
-            .named_collection_argument = true,
             .has_builtin_setting_fn = ObjectStorageQueueSettings::hasBuiltin,
             .get_export_access_fn = getS3QueueMoveDestinationAccess,
         },
         Documentation{
             .description = R"DOCS_MD(
+import ScalePlanFeatureBadge from '@theme/badges/ScalePlanFeatureBadge'
+
 # S3Queue table engine
 
 This engine provides integration with [Amazon S3](https://aws.amazon.com/s3/) ecosystem and allows streaming import. This engine is similar to the [Kafka](/reference/engines/table-engines/integrations/kafka), [RabbitMQ](/reference/engines/table-engines/integrations/rabbitmq) engines, but provides S3-specific features.
@@ -334,9 +267,9 @@ CREATE TABLE s3_queue_engine_table (name String, value UInt32)
     [max_processing_time_sec_before_commit = 0,]
 ```
 
-<Warning>
+:::warning
 Before `24.7`, it is required to use `s3queue_` prefix for all settings apart from `mode`, `after_processing` and `keeper_path`.
-</Warning>
+:::
 
 **Engine parameters**
 
@@ -376,13 +309,13 @@ SETTINGS
 
 To get a list of settings, configured for the table, use `system.s3_queue_settings` table. Available from `24.10`.
 
-<Note title="Setting Names (24.7+)">
+:::note Setting Names (24.7+)
 Starting from version 24.7, S3Queue settings can be specified with or without the `s3queue_` prefix:
 - **Modern syntax** (24.7+): `processing_threads_num`, `tracked_file_ttl_sec`, etc.
 - **Legacy syntax** (all versions): `s3queue_processing_threads_num`, `s3queue_tracked_file_ttl_sec`, etc.
 
 Both forms are supported in 24.7+. The examples on this page use the modern syntax with no prefix.
-</Note>
+:::
 
 ### Mode {#mode}
 
@@ -390,11 +323,8 @@ Possible values:
 
 - unordered — With unordered mode, the set of all already processed files is tracked with persistent nodes in ZooKeeper.
 - ordered — With ordered mode, the files are processed in lexicographic order. It means that if file named 'BBB' was processed at some point and later on a file named 'AA' is added to the bucket, it will be ignored. Only the max name (in lexicographic sense) of the successfully consumed file, and the names of files that will be retried after unsuccessful loading attempt are being stored in ZooKeeper.
-- exclusive - With exclusive mode, nothing is tracked in Zookeeper. Your S3 url (first parameter in `S3Queue()`) *must* resolve to a unique host or path. This mode is only useful for high-throughput and/or self-hosted scenarios.
 
 Default value: `ordered` in versions before 24.6. Starting with 24.6 there is no default value, the setting becomes required to be specified manually. For tables created on earlier versions the default value will remain `Ordered` for compatibility.
-
-When using `exclusive` mode, using the `{replica}` macro in the S3 url is supported.
 
 ### `after_processing` {#after_processing}
 
@@ -537,7 +467,7 @@ Default value: `10`.
 
 ### `processing_threads_num` {#processing_threads_num}
 
-Number of threads to perform processing. Applies only for `Unordered` or `Exclusive` mode.
+Number of threads to perform processing. Applies only for `Unordered` mode.
 
 Default value: Number of CPUs or 16.
 
@@ -546,9 +476,9 @@ Default value: Number of CPUs or 16.
 By default `processing_threads_num` will produce one `INSERT`, so it will only download files and parse in multiple threads.
 But this limits the parallelism, so for better throughput use `parallel_inserts=true`, this will allow to insert data in parallel (but keep in mind that it will result in higher number of generated data parts for MergeTree family).
 
-<Note>
+:::note
 `INSERT`s will be spawned with respect to `max_process*_before_commit` settings.
-</Note>
+:::
 
 Default value: `false`.
 
@@ -590,7 +520,7 @@ Default value: `30000`.
 
 ### `tracked_files_limit` {#tracked_files_limit}
 
-Allows to limit the number of Zookeeper nodes if the 'unordered' mode is used, does nothing for 'ordered' or 'exclusive' mode.
+Allows to limit the number of Zookeeper nodes if the 'unordered' mode is used, does nothing for 'ordered' mode.
 If limit reached the oldest processed files will be deleted from ZooKeeper node and processed again.
 
 Possible values:
@@ -601,7 +531,7 @@ Default value: `1000`.
 
 ### `tracked_file_ttl_sec` {#tracked_file_ttl_sec}
 
-Maximum number of seconds to store processed files in ZooKeeper node (store forever by default) for 'unordered' mode, does nothing for 'ordered' or 'exclusive' mode.
+Maximum number of seconds to store processed files in ZooKeeper node (store forever by default) for 'unordered' mode, does nothing for 'ordered' mode.
 After the specified number of seconds, the file will be re-imported.
 
 Possible values:
@@ -637,14 +567,6 @@ This setting is deprecated and its value is ignored: persistent processing nodes
 In case of non-graceful server termination, it is possible that we can have not removed processing nodes. This setting defines a period of time when these processing nodes can safely be cleaned up. The same TTL is also used for the bucket lock in `Ordered` mode, which can be held for a longer time than a single processing node, so the value should account for that as well.
 
 Default value: `21600` (6 hours).
-
-### `processing_state_cache_ttl_seconds` {#processing_state_cache_ttl_seconds}
-
-A file whose `processing` node in keeper is held by another server is remembered as `Processing` in the in-memory file status cache, so that the following listing passes skip it without asking keeper again.
-
-Unlike `Processed` and `Failed`, this state is not final: the other processor can release the file without committing it, for instance if it dies. This setting defines for how long the cached `Processing` state is trusted; after that the file is rechecked in keeper and processed if it is free again. Zero means to always recheck keeper.
-
-Default value: `300` (5 minutes).
 
 ## S3-related settings {#s3-settings}
 
@@ -688,8 +610,7 @@ The setting `(s3queue_)buckets` is available starting with version `24.6`.
 
 SELECT queries are forbidden by default on S3Queue tables. This follows the common queue pattern where data is read once and then removed from the queue. SELECT is forbidden to prevent accidental data loss.
 However, sometimes it might be useful. To do this, you need to set the setting `stream_like_engine_allow_direct_select` to `True`.
-The S3Queue engine has a special setting for SELECT queries: `commit_on_select`. Set it to `False` to preserve data in the queue after reading, or `True` to remove it. (Note: this setting doesn't make sense in `exclusive` mode and is ignored; `exclusive` mode always acts as if `commit_on_select` is `True`.)
-
+The S3Queue engine has a special setting for SELECT queries: `commit_on_select`. Set it to `False` to preserve data in the queue after reading, or `True` to remove it.
 
 ## Description {#description}
 
@@ -720,12 +641,10 @@ CREATE MATERIALIZED VIEW consumer TO stats
 
 ## Virtual columns {#virtual-columns}
 
-- `_path` (`LowCardinality(String)`) — Path to the file.
-- `_file` (`LowCardinality(String)`) — Name of the file.
-- `_size` (`Nullable(UInt64)`) — Size of the file.
-- `_time` (`Nullable(DateTime)`) — Last modification time of the file.
-- `_etag` (`LowCardinality(String)`) — ETag of the file, if available from object storage.
-- `_tags` (`Map(String, String)`) — Tags of the file. Tags are fetched from object storage only when this column is selected.
+- `_path` — Path to the file.
+- `_file` — Name of the file.
+- `_size` — Size of the file.
+- `_time` — Time of the file creation.
 
 For more information about virtual columns see [here](/reference/engines/table-engines/index#table_engines-virtual_columns).
 
@@ -736,7 +655,7 @@ For more information about virtual columns see [here](/reference/engines/table-e
 - `*` — Substitutes any number of any characters except `/` including empty string.
 - `**` — Substitutes any number of any characters include `/` including empty string.
 - `?` — Substitutes any single character.
-- `{some_string,another_string,yet_another_one}` — Substitutes any of strings `'some_string', 'another_string', 'yet_another_one'`. Each string can itself contain the `*` and `?` wildcards, so `{csv,csv.*}` matches both `.csv` and `.csv.gz`.
+- `{some_string,another_string,yet_another_one}` — Substitutes any of strings `'some_string', 'another_string', 'yet_another_one'`.
 - `{N..M}` — Substitutes any number in range from N to M including both borders. N and M can have leading zeroes e.g. `000..078`.
 
 Constructions with `{}` are similar to the [remote](/reference/functions/table-functions/remote) table function.
@@ -755,7 +674,7 @@ Constructions with `{}` are similar to the [remote](/reference/functions/table-f
 
 3. Lost rows on a device-level power loss of the ClickHouse node. A consumed file is recorded as processed in Keeper (and its source object removed when `after_processing = 'delete'`) as soon as the insert finishes, but the inserted rows are only durable once the target part is fsynced, which does not happen synchronously by default (`fsync_after_insert = 0`). Keeper is force-synced and usually runs on a separate node, so it survives this node's power loss. If the node loses power after the file is committed as processed but before the target part is fsynced, the file is not re-read on restart and its rows are lost (unrecoverable with `after_processing = 'delete'`). A plain process kill does not expose this, because the page cache survives it. For the recommended materialized-view consumption path (the file is committed only after the whole insert pipeline finishes), setting `fsync_after_insert = 1` (and `fsync_part_directory = 1`) on the target `MergeTree` table makes the inserted part durable before the file is committed as processed, which narrows this window substantially. This does not apply to direct `INSERT ... SELECT` with `commit_on_select = 1`, where the file is committed at the end of the read before the destination sink finalizes its last part.
 
-)DOCS_MD" + StreamingSQLSecurity::documentation("S3Queue(...)") + R"DOCS_MD(## Introspection {#introspection}
+## Introspection {#introspection}
 
 For introspection use the `system.s3queue_metadata_cache` and `system.s3_queue_metadata` stateless tables and the `system.s3queue_log` persistent table.
 
@@ -799,7 +718,7 @@ rows_processed:        5068534
 status:                Processed
 processing_start_time: 2023-10-13 13:09:48
 processing_end_time:   2023-10-13 13:10:31
-ProfileEvents:         {'ZooKeeperTransactions':3,'ZooKeeperGet':2,'ZooKeeperMulti':1,'SelectedRows':5068534,'SelectedBytes':198132283,'ContextLock':1,'S3QueuePullMicroseconds':273776,'LogTest':17}
+ProfileEvents:         {'ZooKeeperTransactions':3,'ZooKeeperGet':2,'ZooKeeperMulti':1,'SelectedRows':5068534,'SelectedBytes':198132283,'ContextLock':1,'S3QueueSetFileProcessingMicroseconds':2480,'S3QueueSetFileProcessedMicroseconds':9985,'S3QueuePullMicroseconds':273776,'LogTest':17}
 exception:
 ```
 
@@ -875,7 +794,7 @@ rows_processed:        5112621
 status:                Processed
 processing_start_time: 2023-10-13 13:09:48
 processing_end_time:   2023-10-13 13:10:12
-ProfileEvents:         {'ZooKeeperTransactions':3,'ZooKeeperGet':2,'ZooKeeperMulti':1,'SelectedRows':5112621,'SelectedBytes':198577687,'ContextLock':1,'S3QueuePullMicroseconds':5841972,'LogTest':17}
+ProfileEvents:         {'ZooKeeperTransactions':3,'ZooKeeperGet':2,'ZooKeeperMulti':1,'SelectedRows':5112621,'SelectedBytes':198577687,'ContextLock':1,'S3QueueSetFileProcessingMicroseconds':1934,'S3QueueSetFileProcessedMicroseconds':17063,'S3QueuePullMicroseconds':5841972,'LogTest':17}
 exception:
 ```
 )DOCS_MD",
@@ -888,21 +807,16 @@ exception:
 void registerStorageAzureQueue(StorageFactory & factory);
 void registerStorageAzureQueue(StorageFactory & factory)
 {
-    auto secret_arguments = azureTableEngineSecretArguments();
-    secret_arguments.secret_settings = AzureQueue::settingsToHide();
     factory.registerStorage(
         "AzureQueue",
         [](const StorageFactory::Arguments & args)
         {
             return createQueueStorage<StorageAzureConfiguration>(args);
         },
-        std::move(secret_arguments),
         {
             .supports_settings = true,
             .supports_schema_inference = true,
-            .parses_background_data_as_definer = true,
             .source_access_type = AccessTypeObjects::Source::AZURE,
-            .named_collection_argument = true,
             .has_builtin_setting_fn = ObjectStorageQueueSettings::hasBuiltin,
             .get_export_access_fn = getAzureQueueMoveDestinationAccess,
         },
@@ -942,7 +856,7 @@ SETTINGS mode = 'unordered'
 
 ## Settings {#settings}
 
-The set of supported settings is mostly the same as for `S3Queue` table engine, but without `s3queue_` prefix. See [full list of settings](/reference/engines/table-engines/integrations/s3queue#settings).
+The set of supported settings is mostly the same as for `S3Queue` table engine, but without `s3queue_` prefix. See [full list of settings settings](/reference/engines/table-engines/integrations/s3queue#settings).
 To get a list of settings, configured for the table, use `system.azure_queue_settings` table. Available from `24.10`.
 
 Below are the settings only compatible with AzureQueue and not applicable for S3Queue.
@@ -991,7 +905,7 @@ SETTINGS
 
 SELECT queries are forbidden by default on AzureQueue tables. This follows the common queue pattern where data is read once and then removed from the queue. SELECT is forbidden to prevent accidental data loss.
 However, sometimes it might be useful. To do this, you need to set the setting `stream_like_engine_allow_direct_select` to `True`.
-The AzureQueue engine has a special setting for SELECT queries: `commit_on_select`. Set it to `False` to preserve data in the queue after reading, or `True` to remove it. (Note: this setting doesn't make sense in `exclusive` mode and is ignored; `exclusive` mode always acts as if `commit_on_select` is `True`.)
+The AzureQueue engine has a special setting for SELECT queries: `commit_on_select`. Set it to `False` to preserve data in the queue after reading, or `True` to remove it.
 
 ## Description {#description}
 
@@ -1029,7 +943,7 @@ SELECT * FROM stats ORDER BY key;
 
 For more information about virtual columns see [here](/reference/engines/table-engines/index#table_engines-virtual_columns).
 
-)DOCS_MD" + StreamingSQLSecurity::documentation("AzureQueue(...)") + R"DOCS_MD(## Introspection {#introspection}
+## Introspection {#introspection}
 
 Enable logging for the table via the table setting `enable_logging_to_queue_log=1`.
 

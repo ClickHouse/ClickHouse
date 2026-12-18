@@ -12,7 +12,7 @@ ColumnsDescription StorageSystemTimeZones::getColumnsDescription()
 {
     return ColumnsDescription
     {
-        {"time_zone", make_intrusive<DataTypeString>(), "List of supported time zones."},
+        {"time_zone", std::make_shared<DataTypeString>(), "List of supported time zones."},
     };
 }
 
