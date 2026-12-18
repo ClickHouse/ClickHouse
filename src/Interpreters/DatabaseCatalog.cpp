@@ -1289,7 +1289,7 @@ void DatabaseCatalog::removeCacheEntriesOfTable(const UUID & uuid)
     {
         Strings paths;
         for (const auto & [disk_name, disk] : getContext()->getDisksMap())
-            paths.push_back(fs::path(disk->getPath()) / getStoreDirPath(uuid));
+            paths.push_back(pathToGenericString(pathFromString(disk->getPath()) / getStoreDirPath(uuid)));
         mmap_cache->removeEntriesUnderPaths(paths);
     }
 }
