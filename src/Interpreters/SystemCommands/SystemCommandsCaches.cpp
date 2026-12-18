@@ -476,9 +476,9 @@ void registerSystemCommandsCaches(SystemCommandFactory & factory)
             context.getContext()->checkAccess(AccessType::SYSTEM_SYNC_FILESYSTEM_CACHE);
 
             ColumnsDescription columns{NamesAndTypesList{
-                {"cache_name", std::make_shared<DataTypeString>()},
-                {"path", std::make_shared<DataTypeString>()},
-                {"size", std::make_shared<DataTypeUInt64>()},
+                {"cache_name", make_intrusive<DataTypeString>()},
+                {"path", make_intrusive<DataTypeString>()},
+                {"size", make_intrusive<DataTypeUInt64>()},
             }};
             Block sample_block;
             for (const auto & column : columns)
@@ -590,20 +590,8 @@ void registerSystemCommandsCaches(SystemCommandFactory & factory)
 #endif
         if (caches_to_drop.contains("Files"))
         {
-            fs::path format_schema_cached_dir = fs::path(context.system_context->getFormatSchemaPath()) / FormatSchemaInfo::CACHE_DIR_NAME;
-            if (fs::exists(format_schema_cached_dir))
-            {
-                size_t count = 0;
-                for (const auto & entry : fs::directory_iterator(format_schema_cached_dir))
-                {
-                    if (entry.is_regular_file())
-                    {
-                        fs::remove(entry.path());
-                        count++;
-                    }
-                }
-                LOG_INFO(context.log, "Cleared format schema cache files {}", count);
-            }
+            size_t count = FormatSchemaInfo::clearCachedFiles(context.system_context->getFormatSchemaPath());
+            LOG_INFO(context.log, "Cleared format schema cache files {}", count);
         }
     });
 }

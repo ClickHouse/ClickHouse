@@ -1,5 +1,5 @@
-/// clickhouse docker-init — Docker entrypoint for ClickHouse images without a shell:
-/// the default image built `FROM scratch` and the distroless image.
+/// clickhouse docker-init — Docker entrypoint for ClickHouse images without a shell, built `FROM scratch`:
+/// the default server image and the `-scratch` Keeper image.
 /// Replaces entrypoint.sh in shell-free environments (no bash, no coreutils).
 ///
 /// Usage:
@@ -24,7 +24,6 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
-#include <limits>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -34,6 +33,7 @@
 #include <Poco/DOM/Document.h>
 #include <Poco/DOM/Element.h>
 #include <Poco/Exception.h>
+#include <Poco/Net/HTTPClientBody.h>
 #include <Poco/Net/HTTPClientSession.h>
 #include <Poco/Net/HTTPRequest.h>
 #include <Poco/Net/HTTPResponse.h>
@@ -44,12 +44,14 @@
 #include <Access/Authentication.h>
 #include <Access/AuthenticationData.h>
 #include <Access/UsersConfigParser.h>
+#include <base/clickhouseGetEnv.h>
 #include <IO/CompressionMethod.h>
 #include <IO/ReadBufferFromFile.h>
 #include <IO/WriteBufferFromFileDescriptor.h>
 #include <IO/copyData.h>
 #include <Common/Config/ConfigProcessor.h>
 #include <Common/Exception.h>
+#include <Common/unsetEnvironmentVariable.h>
 
 #include "config.h"
 
@@ -99,7 +101,7 @@ void shutdownHandler(int sig)
 /// is the user `default`, and `CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=` is `0`.
 std::string getEnv(const char * name, const std::string & default_value = "")
 {
-    const char * val = std::getenv(name); // NOLINT(concurrency-mt-unsafe)
+    const char * val = clickhouseGetEnv(name);
     return (val && *val) ? std::string(val) : default_value;
 }
 
@@ -580,7 +582,7 @@ bool createDirectoryAndChown(const std::string & dir, uid_t uid, gid_t gid, bool
         /// Running as root with CLICKHOUSE_DO_NOT_CHOWN or CLICKHOUSE_RUN_AS_ROOT.
         /// On NFS mounts root may be remapped to nobody, so create the directory as
         /// the target user. Fork a child that drops privileges before calling
-        /// fs::create_directories — distroless has no mkdir binary.
+        /// fs::create_directories — the image has no mkdir binary.
         pid_t pid = fork();
         if (pid < 0)
         {
@@ -1012,6 +1014,19 @@ bool createClickHouseDatabase(
     return true;
 }
 
+/// Sends a request without a body, and reads the response with its body to the end.
+std::string exchangeWithServer(Poco::Net::HTTPClientSession & session, Poco::Net::HTTPRequest & request, Poco::Net::HTTPResponse & response)
+{
+    session.sendRequestHeaders(request);
+    Poco::Net::HTTPResponseBodyReader body(session, session.receiveResponseHeaders(response));
+
+    std::string text;
+    char buffer[4096];
+    while (size_t size = body.read(buffer, sizeof(buffer)))
+        text.append(buffer, size);
+    return text;
+}
+
 /// Whether the server on 127.0.0.1:`port` answers `/ping`. It is polled while the server is starting,
 /// so failing to connect means "not ready yet". The certificate of HTTPS is not verified, as `wget --no-check-certificate`
 /// in entrypoint.sh: the server is local, and the check sends nothing secret.
@@ -1033,10 +1048,8 @@ bool pingServer(Poco::UInt16 port_number, [[maybe_unused]] bool secure)
         session->setTimeout(Poco::Timespan(1, 0));
 
         Poco::Net::HTTPRequest request(Poco::Net::HTTPRequest::HTTP_GET, "/ping", Poco::Net::HTTPMessage::HTTP_1_1);
-        session->sendRequest(request);
         Poco::Net::HTTPResponse response;
-        std::istream & body = session->receiveResponse(response);
-        body.ignore(std::numeric_limits<std::streamsize>::max());
+        exchangeWithServer(*session, request, response);
         return response.getStatus() == Poco::Net::HTTPResponse::HTTP_OK;
     }
     catch (const Poco::Exception &)
@@ -1058,10 +1071,8 @@ bool pingNativeServer(Poco::UInt16 port_number)
         session.setTimeout(Poco::Timespan(1, 0));
 
         Poco::Net::HTTPRequest request(Poco::Net::HTTPRequest::HTTP_GET, "/ping", Poco::Net::HTTPMessage::HTTP_1_0);
-        session.sendRequest(request);
         Poco::Net::HTTPResponse response;
-        std::istream & body = session.receiveResponse(response);
-        std::string text{std::istreambuf_iterator<char>(body), std::istreambuf_iterator<char>()};
+        const std::string text = exchangeWithServer(session, request, response);
         return response.getStatus() == Poco::Net::HTTPResponse::HTTP_BAD_REQUEST
             && text.contains("is for clickhouse-client program");
     }
@@ -1492,7 +1503,7 @@ int mainImpl(int argc, char ** argv)
             /// Build the full path to the symlink (e.g. /usr/bin/clickhouse-client).
             /// The symlink points to the clickhouse binary; dispatching is done by argv[0].
             /// Short names like "client" must be resolved to "clickhouse-client" since the
-            /// distroless image only has "clickhouse-*" symlinks (not bare "client", "local", etc.).
+            /// image only has "clickhouse-*" symlinks (not bare "client", "local", etc.).
             fs::path bin_dir = fs::path(g_clickhouse_binary).parent_path();
             std::string link_name = extra_args[0];
             if (!link_name.starts_with("clickhouse-"))
@@ -1633,8 +1644,8 @@ int mainImpl(int argc, char ** argv)
 
     /// Only this program decides whether the server listens on the wildcard addresses (see `docker_related_config.xml`
     /// and `manageClickHouseUser`), and the temporary server of the initialization never does.
-    unsetenv("CLICKHOUSE_DOCKER_LISTEN_HOST_IPV6"); // NOLINT(concurrency-mt-unsafe)
-    unsetenv("CLICKHOUSE_DOCKER_LISTEN_HOST_IPV4"); // NOLINT(concurrency-mt-unsafe)
+    unsetEnvironmentVariable("CLICKHOUSE_DOCKER_LISTEN_HOST_IPV6");
+    unsetEnvironmentVariable("CLICKHOUSE_DOCKER_LISTEN_HOST_IPV4");
 
     /// The server arguments can select another configuration file, e.g. `-- --config-file=/etc/clickhouse-server/other.xml`:
     /// the server parses its whole command line with `argsToConfig`, where the last `config-file` wins over the one
@@ -1775,7 +1786,7 @@ int mainImpl(int argc, char ** argv)
     signal(SIGINT, SIG_DFL); // NOLINT(cert-err33-c)
 
     /// Set watchdog env — default to disabled so Ctrl+C works in Docker.
-    if (std::getenv("CLICKHOUSE_WATCHDOG_ENABLE") == nullptr) // NOLINT(concurrency-mt-unsafe)
+    if (clickhouseGetEnv("CLICKHOUSE_WATCHDOG_ENABLE") == nullptr)
         setenv("CLICKHOUSE_WATCHDOG_ENABLE", "0", 0); // NOLINT(concurrency-mt-unsafe)
 
     /// The wildcard addresses of `docker_related_config.xml`: the access is protected, see `manageClickHouseUser`.
