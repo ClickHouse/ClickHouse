@@ -90,9 +90,8 @@ public:
         return number_of_arguments == 0 ? ErrorCodes::TOO_FEW_ARGUMENTS_FOR_FUNCTION : ErrorCodes::BAD_ARGUMENTS;
     }
 
-    /// The declarative signature cannot express a disabled `use_variant_as_common_type_for_tuple_elements`,
-    /// so in that mode the common type of the THEN and ELSE values is computed explicitly, without evaluating
-    /// the signature. The WHEN positions are `Any` in the signature, so only the arity is checked.
+    /// The declarative signature cannot express a disabled `use_variant_as_common_type_for_tuple_elements`.
+    /// Its WHEN positions are `Any`, so only the arity is checked here.
     [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
         if (!use_variant_as_common_type || use_variant_as_common_type_for_tuple_elements)
@@ -114,7 +113,6 @@ public:
         return getLeastSupertypeOrVariant(value_types, /*allow_lossy_numeric=*/ false, /*per_tuple_element=*/ false);
     }
 
-    /// Same as the `ColumnsWithTypeAndName` overload, without information about constant arguments.
     [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
     {
         ColumnsWithTypeAndName columns;

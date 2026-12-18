@@ -1502,9 +1502,8 @@ public:
     }
 
     /// The declarative signature cannot express `allow_lossy_numeric_supertype` (the `leastSupertype`
-    /// type-function always uses the strict mode) or a disabled `use_variant_as_common_type_for_tuple_elements`,
-    /// so in those modes compute the common type explicitly, mirroring the legacy implementation.
-    /// Otherwise the signature stays authoritative.
+    /// type-function always uses the strict mode) or a disabled `use_variant_as_common_type_for_tuple_elements`, so in those
+    /// modes compute the common type explicitly, mirroring the legacy implementation. Otherwise the signature stays authoritative.
     /// It also cannot express the `LowCardinality` result for constant string branches, which depends on
     /// the constness of the arguments.
     [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override

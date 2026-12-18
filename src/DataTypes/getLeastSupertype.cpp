@@ -958,7 +958,6 @@ DataTypePtr getLeastSupertypeOrString(const DataTypes & types)
 
 namespace
 {
-/// Create Variant with provided arguments as variants.
 DataTypePtr makeVariantOfTypes(const DataTypes & types)
 {
     DataTypes variants;
