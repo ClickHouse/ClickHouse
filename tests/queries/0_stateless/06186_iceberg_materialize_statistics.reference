@@ -40,6 +40,8 @@ id:600/600@- n:50/50@- s:200/200@-
 and the next run reads only the files added since the last one
 read files	1
 id:600/600@0 n:50/50@0 s:200/200@0
+and drops the base's entry: statistics entries
+1
 an ORC table
 read files	1
 id:300/300@0 n:50/50@0 s:100/100@0

@@ -152,6 +152,19 @@ std::optional<Int64> exactSchemaId(const MapWithMemoryTracking<String, String> &
     return it == properties.end() ? std::nullopt : parseSchemaId(it->second);
 }
 
+/// Whether a blob that the statistics entry `entry` lists is marked exact.
+bool hasExactBlob(const Poco::JSON::Object::Ptr & entry)
+{
+    const auto blobs = entry ? entry->getArray(Iceberg::f_blob_metadata) : nullptr;
+    for (unsigned i = 0; blobs && i < blobs->size(); ++i)
+    {
+        const auto properties = blobs->getObject(i)->getObject(Iceberg::f_properties);
+        if (properties && properties->has(EXACT_SCHEMA_ID_PROPERTY))
+            return true;
+    }
+    return false;
+}
+
 /// How the current top-level fields differ from the schema a snapshot was written with.
 struct SchemaChanges
 {
@@ -244,12 +257,12 @@ std::optional<SnapshotStatisticsNdv::ParentSketches> SnapshotStatisticsNdv::read
 }
 
 /// Writes `sketches` (those of `exact_field_ids` marked exact for the current schema) and the other blobs of the snapshot's
-/// current statistics file as the Puffin file `path`, and registers it in the `statistics` of the metadata, in place of the
-/// parent snapshot's entry if `union_with_parent`.
+/// current statistics file as the Puffin file `path`, and registers it in the `statistics` of the metadata.
+/// The entry of `replaced_snapshot_id` goes, -1 for none.
 void SnapshotStatisticsNdv::write(
     const SketchByFieldId & sketches,
     const Iceberg::IcebergPathFromMetadata & path,
-    bool union_with_parent,
+    Int64 replaced_snapshot_id,
     const std::vector<Int32> & exact_field_ids)
 {
     const Int64 snapshot_id = snapshot->getValue<Int64>(Iceberg::f_metadata_snapshot_id);
@@ -295,7 +308,6 @@ void SnapshotStatisticsNdv::write(
     statistics_entry->set(Iceberg::f_file_footer_size_in_bytes, footer_size);
     statistics_entry->set(Iceberg::f_blob_metadata, blob_metadata);
 
-    const Int64 replaced_snapshot_id = union_with_parent ? snapshot->optValue<Int64>(Iceberg::f_parent_snapshot_id, -1) : -1;
     const auto entries = metadata->getArray(Iceberg::f_statistics);
     Poco::JSON::Array::Ptr statistics_entries = new Poco::JSON::Array;
     for (unsigned i = 0; entries && i < entries->size(); ++i)
@@ -519,7 +531,10 @@ std::optional<String> writeStatisticsNdv(
 
         const auto path = generator.generateStatisticsFileName(snapshot_id);
         statistics_file_path = resolver.resolve(path);
-        snapshot_statistics.write(sketches, path, union_with_parent);
+        /// An exact parent entry stays: `MATERIALIZE STATISTICS` continues from it.
+        const Int64 parent_snapshot_id = snapshot->optValue<Int64>(Iceberg::f_parent_snapshot_id, -1);
+        const bool replace_parent = union_with_parent && !hasExactBlob(findStatisticsEntry(metadata, parent_snapshot_id));
+        snapshot_statistics.write(sketches, path, replace_parent ? parent_snapshot_id : -1);
         LOG_DEBUG(log, "Snapshot {}: wrote statistics file {} with {} columns", snapshot_id, statistics_file_path, sketches.size());
         return statistics_file_path;
     }

@@ -98,8 +98,9 @@ private:
     [[nodiscard]] VectorWithMemoryTracking<IcebergColumnSketches::Finished>
     scan(const SnapshotState & state, const Names & column_names, std::optional<Int64> added_after_sequence_number) const;
 
-    /// False on a conflict.
-    bool tryCommit(const SnapshotState & state, const std::vector<Int32> & field_ids, const SketchByFieldId & sketches);
+    /// False on a conflict. Drops the entry of `base_snapshot_id`, -1 for none: the snapshot's exact sketches supersede it.
+    bool tryCommit(
+        const SnapshotState & state, const std::vector<Int32> & field_ids, const SketchByFieldId & sketches, Int64 base_snapshot_id);
 
     const MutationCommand & command;
     const IcebergMetadata & metadata;

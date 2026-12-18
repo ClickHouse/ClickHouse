@@ -80,7 +80,7 @@ public:
     void write(
         const SketchByFieldId & sketches,
         const Iceberg::IcebergPathFromMetadata & path,
-        bool union_with_parent,
+        Int64 replaced_snapshot_id,
         const std::vector<Int32> & exact_field_ids = {});
     [[nodiscard]] bool hasExactSketches(const std::vector<Int32> & field_ids) const;
     [[nodiscard]] std::map<Int32, String> readExactSketches(const std::vector<Int32> & field_ids) const;

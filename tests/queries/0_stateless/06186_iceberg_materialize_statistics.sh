@@ -156,6 +156,8 @@ stats t_marker "id s n"
 echo "and the next run reads only the files added since the last one"
 materialize t_marker ALL
 stats t_marker "id s n"
+echo "and drops the base's entry: statistics entries"
+python3 -c "import json, sys; print(len(json.load(open(sys.argv[1]))['statistics']))" "$(find "${WORK_DIR}/t_marker/metadata/" -name '*.metadata.json' | sort -V | tail -n 1)"
 
 echo "an ORC table"
 FORMAT=ORC

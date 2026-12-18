@@ -334,7 +334,7 @@ VectorWithMemoryTracking<IcebergColumnSketches::Finished> MaterializeStatisticsE
 }
 
 bool MaterializeStatisticsExecutor::tryCommit(
-    const SnapshotState & state, const std::vector<Int32> & field_ids, const SketchByFieldId & sketches)
+    const SnapshotState & state, const std::vector<Int32> & field_ids, const SketchByFieldId & sketches, Int64 base_snapshot_id)
 {
     const Int64 snapshot_id = state.data_snapshot->snapshot_id;
     const auto & resolver = components.path_resolver;
@@ -379,7 +379,7 @@ bool MaterializeStatisticsExecutor::tryCommit(
             if (!hasCurrentType(metadata_object, field_id, state.table_state->schema_id))
                 throw Exception(ErrorCodes::ABORTED, "MATERIALIZE STATISTICS: field {} was changed during the run", field_id);
         SnapshotStatisticsNdv(metadata_object, snapshot, resolver, object_storage, context)
-            .write(sketches, statistics_path, /*union_with_parent=*/ false, field_ids);
+            .write(sketches, statistics_path, base_snapshot_id, field_ids);
 
         const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch());
         metadata_object->set(f_last_updated_ms, now.count());
@@ -460,7 +460,7 @@ void MaterializeStatisticsExecutor::run()
 
     for (int attempt = 0; attempt < MAX_TRANSACTION_RETRIES; ++attempt)
     {
-        if (!tryCommit(state, columns.field_ids, exact_sketches))
+        if (!tryCommit(state, columns.field_ids, exact_sketches, base ? base->snapshot_id : -1))
         {
             LOG_DEBUG(log, "MATERIALIZE STATISTICS: commit conflict, retrying");
             continue;
