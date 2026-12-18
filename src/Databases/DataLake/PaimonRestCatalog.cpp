@@ -24,11 +24,14 @@
 #include <IO/Operators.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/WriteHelpers.h>
+#include <IO/parseURI.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/Context_fwd.h>
 #include <Storages/ObjectStorage/DataLakes/Paimon/PaimonTableSchema.h>
 #include <Storages/ObjectStorage/DataLakes/Paimon/Utils.h>
 #include <base/types.h>
+#include <base/pathToString.h>
+#include <base/time.h>
 #include <fmt/chrono.h>
 #include <fmt/format.h>
 #include <fmt/ranges.h>
@@ -36,11 +39,11 @@
 #include <Poco/JSON/Parser.h>
 #include <Poco/JSON/Stringifier.h>
 #include <Poco/Logger.h>
-#include <Poco/MD5Engine.h>
 #include <Poco/String.h>
 #include <Common/Base64.h>
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
+#include <Common/MD5.h>
 #include <Common/HTTPHeaderFilter.h>
 #include <Common/Logger.h>
 #include <Common/OpenSSLHelpers.h>
@@ -98,9 +101,7 @@ static Poco::JSON::Array::Ptr getListingArray(const Poco::JSON::Object::Ptr & js
 
 static String md5(const String & input)
 {
-    Poco::MD5Engine md5;
-    md5.update(input);
-    return DB::base64Encode(String(reinterpret_cast<const char *>(md5.digest().data()), md5.digestLength()));
+    return DB::base64Encode(DB::encodeMD5(input));
 }
 
 static String bytesToHex(const String & bytes)
@@ -116,7 +117,7 @@ static String bytesToHex(const String & bytes)
 }
 
 
-const std::vector<String> PaimonRestCatalog::SIGNED_HEADERS
+[[clang::no_destroy]] const std::vector<String> PaimonRestCatalog::SIGNED_HEADERS
     = {Poco::toLower(String(DLF_CONTENT_MD5_HEADER_KEY)),
        Poco::toLower(String(DLF_CONTENT_TYPE_KEY)),
        Poco::toLower(String(DLF_CONTENT_SHA56_HEADER_KEY)),
@@ -139,7 +140,7 @@ PaimonRestCatalog::PaimonRestCatalog(
 void PaimonRestCatalog::loadConfig()
 {
     Poco::URI::QueryParameters params = {{"warehouse", warehouse}};
-    auto object = requestRest(std::filesystem::path(API_VERSION) / CONFIG_ENDPOINT, "GET", params);
+    auto object = requestRest(pathToGenericString(std::filesystem::path(API_VERSION) / CONFIG_ENDPOINT), "GET", params);
     auto set_config = [this](const Poco::JSON::Object::Ptr & object_)
     {
         if (!object_)
@@ -170,7 +171,7 @@ void PaimonRestCatalog::loadConfig()
     }
 }
 
-String PaimonRestCatalog::createAuthHeaders(
+std::string_view PaimonRestCatalog::createAuthHeaders(
     DB::HTTPHeaderEntries & current_headers,
     const String & resource_path,
     const std::unordered_map<String, String> & query_params,
@@ -192,7 +193,7 @@ String PaimonRestCatalog::createAuthHeaders(
         std::unordered_map<String, String> headers_map;
         for (const auto & entry : current_headers)
         {
-            headers_map.emplace(entry.name, entry.value);
+            headers_map.emplace(entry.name, String(entry.value));
         }
         auto get_or_default = [](const std::unordered_map<String, String> & map, const String & key_, const String & value_)
         {
@@ -312,7 +313,7 @@ DB::ReadWriteBufferFromHTTPPtr PaimonRestCatalog::createReadBuffer(
     const String & endpoint, const String & method, const Poco::URI::QueryParameters & params, const DB::HTTPHeaderEntries & headers) const
 {
     const auto & context = getContext();
-    Poco::URI url(base_url / endpoint);
+    Poco::URI url = DB::parseURI(pathToGenericString(base_url / endpoint));
     if (!params.empty())
         url.setQueryParameters(params);
 
@@ -324,7 +325,7 @@ DB::ReadWriteBufferFromHTTPPtr PaimonRestCatalog::createReadBuffer(
             query_parameters_map.emplace(entry.first, entry.second);
         }
         DB::HTTPHeaderEntries request_headers(headers);
-        const String bearer_token = createAuthHeaders(request_headers, endpoint, query_parameters_map, method);
+        const std::string_view bearer_token = createAuthHeaders(request_headers, endpoint, query_parameters_map, method);
         validateBearerToken(context, bearer_token);
         /// The `dlf` provider adds headers built from the database settings (`dlf_access_key_id`, `region`).
         context->getGlobalContext()->getHTTPHeaderFilter().checkHeaders(request_headers);
@@ -333,7 +334,7 @@ DB::ReadWriteBufferFromHTTPPtr PaimonRestCatalog::createReadBuffer(
         headers_string << "{";
         for (const auto & entry : request_headers)
         {
-            headers_string << entry.name << ": " << entry.value;
+            headers_string << entry.name << ": " << std::string_view(entry.value);
         }
         headers_string << "}";
         LOG_TRACE(log, "Request headers: {}", headers_string.str());
@@ -356,7 +357,7 @@ DB::ReadWriteBufferFromHTTPPtr PaimonRestCatalog::createReadBuffer(
 void PaimonRestCatalog::forEachDatabase(DB::Strings & databases, StopCondition stop_condition, ExecuteFunc execute_func) const
 {
     auto json_ptr = requestRest(
-        std::filesystem::path(API_VERSION) / prefix / DATABASES_ENDPOINT, "GET", {{"maxResults", fmt::to_string(getListMaxResults())}});
+        pathToGenericString(std::filesystem::path(API_VERSION) / prefix / DATABASES_ENDPOINT), "GET", {{"maxResults", fmt::to_string(getListMaxResults())}});
     auto databases_array = getListingArray(json_ptr, "databases");
     String next_page_token = extractNextPageToken(json_ptr);
     /// Cycle-detection guard: tracks every non-empty `nextPageToken` we have seen on this request so
@@ -401,7 +402,7 @@ void PaimonRestCatalog::forEachDatabase(DB::Strings & databases, StopCondition s
             {"maxResults", fmt::to_string(getListMaxResults())},
             {"pageToken", next_page_token},
         };
-        json_ptr = requestRest(std::filesystem::path(API_VERSION) / prefix / DATABASES_ENDPOINT, "GET", params);
+        json_ptr = requestRest(pathToGenericString(std::filesystem::path(API_VERSION) / prefix / DATABASES_ENDPOINT), "GET", params);
         databases_array = getListingArray(json_ptr, "databases");
         next_page_token = extractNextPageToken(json_ptr);
     }
@@ -411,7 +412,7 @@ void PaimonRestCatalog::forEachTables(
     const String & database, DB::Names & tables, StopCondition stop_condition, ExecuteFunc execute_func) const
 {
     auto json_ptr = requestRest(
-        std::filesystem::path(API_VERSION) / prefix / DATABASES_ENDPOINT / database / TABLES_ENDPOINT,
+        pathToGenericString(std::filesystem::path(API_VERSION) / prefix / DATABASES_ENDPOINT / database / TABLES_ENDPOINT),
         "GET",
         {{"maxResults", fmt::to_string(getListMaxResults())}});
     auto tables_array = getListingArray(json_ptr, "tables");
@@ -456,7 +457,7 @@ void PaimonRestCatalog::forEachTables(
             {"pageToken", next_page_token},
         };
         json_ptr
-            = requestRest(std::filesystem::path(API_VERSION) / prefix / DATABASES_ENDPOINT / database / TABLES_ENDPOINT, "GET", params);
+            = requestRest(pathToGenericString(std::filesystem::path(API_VERSION) / prefix / DATABASES_ENDPOINT / database / TABLES_ENDPOINT), "GET", params);
         tables_array = getListingArray(json_ptr, "tables");
         next_page_token = extractNextPageToken(json_ptr);
     }
@@ -518,7 +519,7 @@ bool PaimonRestCatalog::existsTable(const String & database_name, const String &
     try
     {
         (void)createReadBuffer(
-            std::filesystem::path(API_VERSION) / prefix / DATABASES_ENDPOINT / database_name / TABLES_ENDPOINT / table_name, "GET");
+            pathToGenericString(std::filesystem::path(API_VERSION) / prefix / DATABASES_ENDPOINT / database_name / TABLES_ENDPOINT / table_name), "GET");
     }
     catch (const DB::HTTPException & e)
     {
@@ -536,7 +537,7 @@ bool PaimonRestCatalog::tryGetTableMetadata(const String & database_name, const 
     try
     {
         auto table_json_ptr = requestRest(
-            std::filesystem::path(API_VERSION) / prefix / DATABASES_ENDPOINT / database_name / TABLES_ENDPOINT / table_name, "GET");
+            pathToGenericString(std::filesystem::path(API_VERSION) / prefix / DATABASES_ENDPOINT / database_name / TABLES_ENDPOINT / table_name), "GET");
         if (result.requiresLocation())
         {
             if (table_json_ptr->has("path"))
@@ -582,8 +583,8 @@ bool PaimonRestCatalog::tryGetTableMetadata(const String & database_name, const 
         if (result.isDefaultReadableTable() && result.requiresCredentials())
         {
             auto table_token_json_ptr = requestRest(
-                std::filesystem::path(API_VERSION) / prefix / DATABASES_ENDPOINT / database_name / TABLES_ENDPOINT / table_name
-                    / TABLE_TOKEN_ENDPOINT,
+                pathToGenericString(std::filesystem::path(API_VERSION) / prefix / DATABASES_ENDPOINT / database_name / TABLES_ENDPOINT / table_name
+                    / TABLE_TOKEN_ENDPOINT),
                 "GET");
             StorageType table_storage_type = parseStorageTypeFromLocation(result.getLocation());
             switch (table_storage_type)
