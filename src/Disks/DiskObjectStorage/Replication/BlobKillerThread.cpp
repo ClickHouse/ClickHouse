@@ -55,6 +55,9 @@ namespace
 {
 
 constexpr int64_t DEFAULT_RESCHEDULE_INTERVAL_SEC = 1;
+/// Upper bound of the delay between rounds that keep failing to remove any blob, see `BlobKillerThread::failure_backoff`.
+constexpr int64_t MAX_FAILURE_BACKOFF_SEC = 300;
+constexpr double FAILURE_BACKOFF_FACTOR = 2.0;
 constexpr int64_t DEFAULT_METADATA_REQUEST_SIZE = 1600;
 constexpr int64_t DEFAULT_MAX_METADATA_REQUEST_SIZE = 64000;
 constexpr int64_t DEFAULT_THREADS_COUNT = 16;
@@ -250,7 +253,15 @@ IMetadataStorage::BlobsToRemove removeFromObjectStorages(
     return blobs_to_remove;
 }
 
-int64_t removeBlobs(
+/// What a cleanup round found and what it managed to remove. The two differ when the object storage rejects the removal:
+/// a round that found blobs and removed none of them is a failure, a round that found nothing is not.
+struct RoundResult
+{
+    int64_t found = 0;
+    int64_t removed = 0;
+};
+
+RoundResult removeBlobs(
     RemovalWork work,
     size_t blobs_in_task,
     ThreadPoolCallbackRunnerLocal<bool> & remove_tasks_runner,
@@ -263,8 +274,9 @@ int64_t removeBlobs(
     for (const auto & batch : work.batches)
         all_blobs.insert_range(batch.blobs);
 
-    if (all_blobs.empty())
-        return 0;
+    const int64_t found_count = std::ssize(all_blobs);
+    if (found_count == 0)
+        return {};
 
     const auto remaining_locations = removeFromObjectStorages(std::move(all_blobs), blobs_in_task, remove_tasks_runner, object_storages, log);
     auto is_removed = [&](const StoredObject & blob) { return remaining_locations.at(blob).empty(); };
@@ -285,10 +297,10 @@ int64_t removeBlobs(
     int64_t removed_count = std::ssize(removed_blobs);
     for (const auto & batch : removed_batches)
         removed_count += std::ssize(batch.blobs);
-    return removed_count;
+    return {.found = found_count, .removed = removed_count};
 }
 
-int64_t executeBlobsCleanup(
+RoundResult executeBlobsCleanup(
     size_t max_to_remove,
     size_t blobs_in_task,
     ThreadPoolCallbackRunnerLocal<bool> & remove_tasks_runner,
@@ -365,7 +377,8 @@ void BlobKillerThread::run()
         dead_queue_estimate, round_request_batch, round_blobs_in_task, round_threads_count);
 
     remove_tasks_pool.setMaxThreads(round_threads_count);
-    int64_t removed_blobs = executeBlobsCleanup(round_request_batch, round_blobs_in_task, remove_tasks_runner, cluster, metadata_storage, object_storages, log);
+    const auto [found_blobs, removed_blobs] = executeBlobsCleanup(
+        round_request_batch, round_blobs_in_task, remove_tasks_runner, cluster, metadata_storage, object_storages, log);
     finished_rounds.fetch_add(1);
     finished_rounds.notify_all();
 
@@ -382,6 +395,19 @@ void BlobKillerThread::run()
             return;
         }
     }
+
+    /// The object storage rejected the removal of every blob that was found, so retrying right away would fail the same way.
+    /// A round that found nothing is not a failure: the queue is just empty.
+    if (found_blobs > 0 && removed_blobs == 0)
+    {
+        failure_backoff.up();
+        const uint64_t schedule_after_ms = failure_backoff.getCurrentDelayWithJitter(-500, 500);
+        task->scheduleAfter(schedule_after_ms);
+        LOG_DEBUG(log, "Failed to remove any of {} blobs, the next round is in {} ms", found_blobs, schedule_after_ms);
+        return;
+    }
+
+    failure_backoff.rotateToMin();
 
     if (removed_blobs < static_cast<int64_t>(0.9 * static_cast<double>(round_request_batch)))
     {
@@ -485,6 +511,10 @@ void BlobKillerThread::applyNewSettings(const Poco::Util::AbstractConfiguration 
 {
     enabled = config.getBool(config_prefix + ".enabled", true);
     reschedule_interval_sec = std::max<int64_t>(config.getUInt64(config_prefix + ".interval_sec", DEFAULT_RESCHEDULE_INTERVAL_SEC), 1);
+    failure_backoff.setConfiguration(
+        static_cast<double>(reschedule_interval_sec.load() * 1000),
+        static_cast<double>(std::max(reschedule_interval_sec.load(), MAX_FAILURE_BACKOFF_SEC) * 1000),
+        FAILURE_BACKOFF_FACTOR);
     metadata_request_batch = std::max<int64_t>(config.getUInt64(config_prefix + ".metadata_request_size", DEFAULT_METADATA_REQUEST_SIZE), 1);
     max_metadata_request_batch = std::max<int64_t>(config.getUInt64(config_prefix + ".max_metadata_request_size", DEFAULT_MAX_METADATA_REQUEST_SIZE), metadata_request_batch);
     blobs_in_task = std::clamp<int64_t>(config.getUInt64(config_prefix + ".blobs_in_task", DEFAULT_BLOBS_IN_TASK), 1, BLOBS_IN_TASK_HARDWARE_LIMIT);

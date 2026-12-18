@@ -6,6 +6,7 @@
 
 #include <Core/BackgroundSchedulePoolTaskHolder.h>
 
+#include <Common/DynamicDelay.h>
 #include <Common/threadPoolCallbackRunner.h>
 
 #include <base/defines.h>
@@ -68,6 +69,11 @@ private:
     std::atomic<int64_t> max_blobs_in_task{0};
     std::atomic<int64_t> threads_count{0};
     std::atomic<int64_t> max_threads_count{0};
+
+    /// The delay before the next round while rounds keep failing: blobs were found, but none of them could be removed.
+    /// It grows exponentially up to `MAX_FAILURE_BACKOFF_SEC` and goes back to `reschedule_interval_sec` as soon as a round removes a blob
+    /// or finds nothing to remove. It is only used by `run`, which never runs concurrently with itself.
+    DynamicDelay failure_backoff;
 
     /// Workers pool
     ThreadPool remove_tasks_pool;
