@@ -2053,7 +2053,8 @@ static void NO_SANITIZE_UNDEFINED convertDateTimeToZero(ColVecToData & vec_to, s
 }
 
 template <typename ColVecToData, typename ColVecFromData>
-static void NO_SANITIZE_UNDEFINED convertFromIPv6ToIPv4(ColVecToData & vec_to, ColVecFromData & vec_from, size_t input_rows_count, const ColumnWithTypeAndName & named_from)
+static void NO_SANITIZE_UNDEFINED convertFromIPv6ToIPv4(
+    ColVecToData & vec_to, ColVecFromData & vec_from, size_t input_rows_count, const ColumnWithTypeAndName & named_from, const UInt8 * source_null_map)
 {
     const uint8_t ip4_cidr[] {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff, 0xff, 0x00, 0x00, 0x00, 0x00};
 
@@ -2062,6 +2063,13 @@ static void NO_SANITIZE_UNDEFINED convertFromIPv6ToIPv4(ColVecToData & vec_to, C
         const uint8_t * src = reinterpret_cast<const uint8_t *>(&vec_from[i].toUnderType());
         if (!matchIPv6Subnet(src, ip4_cidr, 96))
         {
+            /// The value under a NULL of the source is any value.
+            if (source_null_map && source_null_map[i])
+            {
+                vec_to[i] = {};
+                continue;
+            }
+
             char addr[IPV6_MAX_TEXT_LENGTH + 1] {};
             char * paddr = addr;
             formatIPv6(src, paddr);
@@ -3166,6 +3174,11 @@ struct ConvertTypesImpl
                         throw Exception(ErrorCodes::CANNOT_CONVERT_TYPE, "Value {} cannot be safely converted into type {}", static_cast<double>(vec_from[i]), ToDataType::family_name);
                     vec_to[i] = result;
                 }
+                else if (source_null_map && source_null_map[i])
+                {
+                    /// The value under a NULL of the source is any value, and its conversion may throw.
+                    vec_to[i] = static_cast<ToFieldType>(0);
+                }
                 else
                 {
                     vec_to[i] = convertDecimals<FromDataType, ToDataType>(vec_from[i], col_from->getScale(), col_to->getScale());
@@ -3738,7 +3751,7 @@ struct ConvertTypesImpl
             /// IPv4 <-> IPv6 conversions
             else if constexpr (std::is_same_v<ToDataType, DataTypeIPv4> && std::is_same_v<FromDataType, DataTypeIPv6>)
             {
-                convertFromIPv6ToIPv4(vec_to, vec_from, input_rows_count, named_from);
+                convertFromIPv6ToIPv4(vec_to, vec_from, input_rows_count, named_from, source_null_map);
                 RETURN_NULLABLE_IF_NEEDED(col_to);
             }
             else if constexpr (std::is_same_v<ToDataType, DataTypeIPv6> && std::is_same_v<FromDataType, DataTypeIPv4>)

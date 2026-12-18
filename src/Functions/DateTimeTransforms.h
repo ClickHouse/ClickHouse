@@ -3386,6 +3386,17 @@ struct Transformer
 
         for (size_t i = 0; i < input_rows_count; ++i)
         {
+            if constexpr (has_source_null_map)
+            {
+                /// The value under a NULL of the source is any value, and the transform of any value may throw,
+                /// even of zero in a time zone west of UTC.
+                if (source_null_map[i])
+                {
+                    vec_to[i] = ValueType{};
+                    continue;
+                }
+            }
+
             if constexpr (is_any_of<ToType, DataTypeDateTime64, DataTypeTime64>)
             {
                 if constexpr (is_any_of<Additions, AccurateConvertStrategyAdditions, AccurateOrNullConvertStrategyAdditions>)
@@ -3565,16 +3576,7 @@ struct Transformer
                 }
             }
 
-            if constexpr (has_source_null_map)
-            {
-                /// The value under a NULL of the source is any value, and the transform may throw on it.
-                const FromValueType from = source_null_map[i] ? FromValueType{} : vec_from[i];
-                if constexpr (is_extended_result)
-                    vec_to[i] = static_cast<ValueType>(transform.executeExtendedResult(from, time_zone));
-                else
-                    vec_to[i] = static_cast<ValueType>(transform.execute(from, time_zone));
-            }
-            else if constexpr (is_extended_result)
+            if constexpr (is_extended_result)
                 vec_to[i] = static_cast<ValueType>(transform.executeExtendedResult(vec_from[i], time_zone));
             else
                 vec_to[i] = static_cast<ValueType>(transform.execute(vec_from[i], time_zone));

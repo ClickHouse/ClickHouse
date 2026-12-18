@@ -13,6 +13,14 @@
 -- from a date and a time
 \N	\N
 \N	\N
+-- a NULL is not converted, even zero in a time zone west of UTC
+\N	\N
+2024-01-01	2024-01-02
+-- Time64, Enum, Interval and IPv6 sources
+\N
+\N	\N
+\N
+\N	\N	\N
 -- the rows that are not NULL
 \N	\N
 1	1.5

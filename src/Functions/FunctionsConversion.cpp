@@ -88,13 +88,13 @@ ColumnPtr createNullableResult(IColumn::MutablePtr col_to, ColumnUInt8::MutableP
 
 bool conversionCanRejectValue(const IDataType & from, const IDataType & to, FormatSettings::DateTimeOverflowBehavior date_time_overflow_behavior)
 {
-    /// The kernels of these types read the null map of the source, and a NULL row converts the zero default of the type.
-    if (!from.isValueRepresentedByNumber() || !from.isDefaultInsertTrivial() || from.equals(to))
-        return false;
-
     const WhichDataType which_from(from);
     const WhichDataType which_to(to);
-    if (which_to.isFloat())
+    if (which_from.isIPv6() && which_to.isIPv4())
+        return true;
+
+    /// The kernels of these types read the null map of the source.
+    if (!from.isValueRepresentedByNumber() || which_to.isFloat())
         return false;
 
     return which_from.isFloat() || which_from.isDecimal() || which_from.isDateTime64() || which_from.isTime64() || which_to.isDecimal()
@@ -473,6 +473,25 @@ ExecutableFunctionPtr FunctionCast::prepare(const ColumnsWithTypeAndName & /*sam
     }
 }
 
+/// `adaptor` of `function`, which converts the nested column of a `Nullable` source with its null map when `skips_source_nulls`:
+/// the conversion can throw on a value, and the value under a NULL is any value.
+template <typename Function>
+static FunctionCast::WrapperType createConvertFunctionAdaptor(std::shared_ptr<Function> function, FunctionCast::WrapperType adaptor, bool skips_source_nulls)
+{
+    if (!skips_source_nulls)
+        return adaptor;
+
+    return [adaptor, function](ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, const ColumnNullable * nullable_source, size_t input_rows_count) -> ColumnPtr
+    {
+        if (nullable_source)
+        {
+            if (auto null_map = nullable_source->tryGetNullMapData())
+                return function->executeNestedOfNullable(arguments, result_type, input_rows_count, null_map->data());
+        }
+        return adaptor(arguments, result_type, nullable_source, input_rows_count);
+    };
+}
+
 template <typename ToDataType>
 FunctionCast::WrapperType FunctionCast::createWrapper(const DataTypePtr & from_type, const ToDataType * const to_type, bool requested_result_is_nullable) const
 {
@@ -523,22 +542,10 @@ FunctionCast::WrapperType FunctionCast::createWrapper(const DataTypePtr & from_t
     }
     else if (!can_apply_accurate_cast)
     {
-        using Function = typename FunctionTo<ToDataType>::Type;
-        auto function = std::make_shared<Function>(settings);
-        auto adaptor = createFunctionAdaptor(function, from_type);
-        if (!conversionCanRejectValue(*from_type, *to_type, settings.date_time_overflow_behavior))
-            return adaptor;
-
-        /// The function skips the values under the NULLs of the source, where its conversion can throw.
-        return [adaptor, function](ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, const ColumnNullable * nullable_source, size_t input_rows_count) -> ColumnPtr
-        {
-            if (nullable_source)
-            {
-                if (auto null_map = nullable_source->tryGetNullMapData())
-                    return function->executeNestedOfNullable(arguments, result_type, input_rows_count, null_map->data());
-            }
-            return adaptor(arguments, result_type, nullable_source, input_rows_count);
-        };
+        auto function = std::make_shared<typename FunctionTo<ToDataType>::Type>(settings);
+        return createConvertFunctionAdaptor(
+            function, createFunctionAdaptor(function, from_type),
+            conversionCanRejectValue(*from_type, *to_type, settings.date_time_overflow_behavior));
     }
 
     /// Only a conversion asked for a nullable result reports a failure as NULL, see prepareUnpackDictionaries.
@@ -754,7 +761,12 @@ FunctionCast::WrapperType FunctionCast::createFixedStringWrapper(const DataTypeP
 
 #define GENERATE_INTERVAL_CASE(INTERVAL_KIND) \
         case IntervalKind::Kind::INTERVAL_KIND: \
-            return createFunctionAdaptor(FunctionConvert<DataTypeInterval, NameToInterval##INTERVAL_KIND, PositiveMonotonicity>::createFromSettings(settings), from_type);
+        { \
+            auto function = std::make_shared<FunctionConvert<DataTypeInterval, NameToInterval##INTERVAL_KIND, PositiveMonotonicity>>(settings); \
+            return createConvertFunctionAdaptor( \
+                function, createFunctionAdaptor(function, from_type), \
+                conversionCanRejectValue(*from_type, DataTypeInterval(kind), settings.date_time_overflow_behavior)); \
+        }
 
 FunctionCast::WrapperType FunctionCast::createIntervalWrapper(const DataTypePtr & from_type, IntervalKind kind) const
 {
