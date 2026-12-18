@@ -93,6 +93,10 @@ bool conversionCanRejectValue(const IDataType & from, const IDataType & to, Form
     if (which_from.isIPv6() && which_to.isIPv4())
         return true;
 
+    /// Parsing of text can throw.
+    if (which_from.isStringOrFixedString())
+        return !which_to.isStringOrFixedString();
+
     /// The kernels of these types read the null map of the source.
     if (!from.isValueRepresentedByNumber() || which_to.isFloat())
         return false;

@@ -35,6 +35,10 @@ SELECT CAST(if(number = 0, NULL, nan) AS Nullable(IntervalSecond)), toIPv4(if(nu
 SELECT CAST(if(number = 0, NULL, nan) AS Nullable(IntervalSecond)) FROM numbers(2); -- { serverError CANNOT_CONVERT_TYPE }
 SELECT toIPv4(if(number = 0, NULL, toIPv6('::1'))) FROM numbers(2); -- { serverError CANNOT_CONVERT_TYPE }
 
+SELECT '-- the text under a NULL is not parsed';
+SELECT CAST(nullIf(toFixedString(x, 3), toFixedString('bad', 3)) AS Nullable(Int32)), CAST(nullIf(x, 'bad') AS Nullable(IntervalSecond)) FROM (SELECT arrayJoin(['123', 'bad']) AS x) ORDER BY x;
+SELECT CAST(nullIf(toFixedString(x, 3), toFixedString('bad', 3)) AS Nullable(Int32)) FROM (SELECT arrayJoin(['123', 'xyz']) AS x); -- { serverError CANNOT_PARSE_TEXT }
+
 SELECT '-- the rows that are not NULL';
 SELECT CAST(if(number % 2 = 0, NULL, number + 0.5) AS Nullable(Int32)), toDecimal32(if(number % 2 = 0, NULL, number * 1.5), 1) FROM numbers(4);
 

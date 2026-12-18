@@ -1570,7 +1570,8 @@ struct ConvertThroughParsingImpl
     template <typename Additions = void *>
     static ColumnPtr execute(
         const char * function_name, const ColumnsWithTypeAndName & arguments, const DataTypePtr & res_type, size_t input_rows_count,
-        const FunctionConvertSettings & settings, Additions additions [[maybe_unused]] = Additions())
+        const FunctionConvertSettings & settings, Additions additions [[maybe_unused]] = Additions(),
+        const UInt8 * source_null_map [[maybe_unused]] = nullptr)
     {
         using ColVecTo = typename ToDataType::ColumnType;
 
@@ -1670,6 +1671,17 @@ struct ConvertThroughParsingImpl
             size_t string_size = std::is_same_v<FromDataType, DataTypeString> ? next_offset - current_offset : fixed_string_size;
 
             const char * string_begin = reinterpret_cast<const char *>(chars->data()) + current_offset;
+
+            if constexpr (exception_mode == ConvertFromStringExceptionMode::Throw)
+            {
+                /// The text under a NULL of the source is any text.
+                if (source_null_map && source_null_map[i])
+                {
+                    vec_to[i] = typename ColVecTo::ValueType{};
+                    current_offset = next_offset;
+                    continue;
+                }
+            }
 
             /// Fast path for canonical IPv4 addresses; anything else (e.g. leading zeros) falls back to the generic parser.
             if constexpr (std::is_same_v<FromDataType, DataTypeString> && std::is_same_v<ToDataType, DataTypeIPv4>)
@@ -3575,7 +3587,7 @@ struct ConvertTypesImpl
                                      ToDataType, \
                                      ConvertFromStringExceptionMode::EXCEPTION_MODE, \
                                      ConvertFromStringParsingMode::PARSING_MODE>::execute( \
-                                         function_name, arguments, result_type, input_rows_count, settings, additions); \
+                                         function_name, arguments, result_type, input_rows_count, settings, additions, source_null_map); \
     }
 
             switch (from_string_tag)

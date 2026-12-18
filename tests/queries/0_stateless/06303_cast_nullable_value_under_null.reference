@@ -21,6 +21,9 @@
 \N	\N
 \N
 \N	\N	\N
+-- the text under a NULL is not parsed
+123	123
+\N	\N
 -- the rows that are not NULL
 \N	\N
 1	1.5
