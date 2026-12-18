@@ -64,7 +64,12 @@ void collectTableIds(const IAST & ast, const ContextPtr & context, Names & with_
     {
         for (const auto & child : select->with()->children)
             if (const auto * with_element = child->as<ASTWithElement>())
+            {
                 with_names.push_back(with_element->name);
+                /// keyed recursive members also read the accumulated state as <name>_settled
+                if (with_element->key_columns)
+                    with_names.push_back(with_element->name + "_settled");
+            }
     }
 
     if (const auto * identifier = getTableIdentifier(ast))
