@@ -2,6 +2,7 @@
 #include <Compression/CompressedReadBufferFromFile.h>
 
 #include <Compression/CompressionInfo.h>
+#include <Compression/ZstdIncrementalDecompressor.h>
 #include <Common/ProfileEvents.h>
 #include <Common/logger_useful.h>
 #include <IO/WriteHelpers.h>
@@ -37,7 +38,9 @@ bool CompressedReadBufferFromFile::startPartialDecompression(size_t size_decompr
 
     const char * frame = compressed_buffer + header_size;
     const size_t frame_size = size_compressed_without_checksum - header_size;
-    if (!partial_decompressor.start(frame, frame_size, memory.data(), size_decompressed))
+    if (!partial_decompressor)
+        partial_decompressor = std::make_unique<ZstdIncrementalDecompressor>();
+    if (!partial_decompressor->start(frame, frame_size, memory.data(), size_decompressed))
         return false;
 
     /// `readCompressedData` either copies the block to `own_compressed_buffer` after the checksum or uses it in `file_in`'s buffer.
@@ -48,24 +51,29 @@ bool CompressedReadBufferFromFile::startPartialDecompression(size_t size_decompr
     return true;
 }
 
+bool CompressedReadBufferFromFile::partialDecompressionInProgress() const
+{
+    return partial_decompressor && partial_decompressor->inProgress();
+}
+
 void CompressedReadBufferFromFile::continuePartialDecompression(size_t min_bytes)
 {
-    const size_t decompressed_before = partial_decompressor.decompressedBytes();
-    const size_t decompressed = partial_decompressor.decompressAtLeast(min_bytes);
+    const size_t decompressed_before = partial_decompressor->decompressedBytes();
+    const size_t decompressed = partial_decompressor->decompressAtLeast(min_bytes);
     ProfileEvents::increment(ProfileEvents::CompressedReadBufferBytes, decompressed - decompressed_before);
     working_buffer = WorkingBuffer::fromPaddedStorage(memory, 0, decompressed);
 }
 
 void CompressedReadBufferFromFile::detachPartialDecompressionSource()
 {
-    if (!partial_source_in_file_in || !partial_decompressor.inProgress())
+    if (!partial_source_in_file_in || !partialDecompressionInProgress())
         return;
 
-    const size_t size = partial_decompressor.remainingSourceSize();
+    const size_t size = partial_decompressor->remainingSourceSize();
     own_compressed_buffer.resize(size);
-    memcpy(own_compressed_buffer.data(), partial_decompressor.remainingSource(), size);
+    memcpy(own_compressed_buffer.data(), partial_decompressor->remainingSource(), size);
     own_compressed_buffer_header_init = false;
-    partial_decompressor.relocateSource(own_compressed_buffer.data());
+    partial_decompressor->relocateSource(own_compressed_buffer.data());
     partial_source_in_file_in = false;
 }
 
@@ -92,7 +100,7 @@ bool CompressedReadBufferFromFile::nextImpl()
 {
     try
     {
-        if (partial_decompressor.inProgress())
+        if (partialDecompressionInProgress())
         {
             /// `working_buffer` keeps the beginning of the block (ZSTD needs it as the history): skip the old part,
             /// which `next` has already added to `bytes`.
@@ -150,6 +158,8 @@ CompressedReadBufferFromFile::CompressedReadBufferFromFile(std::unique_ptr<ReadB
     LOG_TEST(log, "Decompressing {}", file_in.getFileName());
 }
 
+CompressedReadBufferFromFile::~CompressedReadBufferFromFile() = default;
+
 
 void CompressedReadBufferFromFile::prefetch(Priority priority)
 {
@@ -162,7 +172,7 @@ void CompressedReadBufferFromFile::seek(size_t offset_in_compressed_file, size_t
 {
     chassert(size_compressed || working_buffer.empty());
 
-    if (partial_decompressor.inProgress())
+    if (partialDecompressionInProgress())
     {
         if (size_compressed && offset_in_compressed_file == file_in.getPosition() - size_compressed)
         {
@@ -174,7 +184,7 @@ void CompressedReadBufferFromFile::seek(size_t offset_in_compressed_file, size_t
             }
         }
         else
-            partial_decompressor.reset();
+            partial_decompressor->reset();
     }
 
     /// Nothing to do if we already at required position
@@ -227,7 +237,7 @@ size_t CompressedReadBufferFromFile::readBig(char * to, size_t n)
         /// If you need to read more - we will, if possible, decompress at once to `to`.
         while (bytes_read < n)
         {
-            if (partial_decompressor.inProgress())
+            if (partialDecompressionInProgress())
             {
                 if (!next())
                     return bytes_read;

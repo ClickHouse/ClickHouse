@@ -244,98 +244,66 @@ UInt32 CompressionCodecZSTD::doDecompressData(const char * source, UInt32 source
     return static_cast<UInt32>(res);
 }
 
-struct ZstdIncrementalDecompressor::Impl
-{
-    ZSTD_DCtx * context = nullptr;
-    bool in_progress = false;
-    const char * source = nullptr;
-    size_t source_size = 0;
-    size_t source_pos = 0;
-    char * dest = nullptr;
-    size_t dest_size = 0;
-    size_t decompressed = 0;
-
-    /// Block by block costs more per byte, so after a frame read to the end this many next frames are decompressed at once.
-    size_t frames_to_decompress_at_once = 0;
-    size_t next_frames_to_decompress_at_once = 1;
-};
-
-ZstdIncrementalDecompressor::ZstdIncrementalDecompressor() = default;
-
-ZstdIncrementalDecompressor::~ZstdIncrementalDecompressor()
-{
-    if (impl)
-        ZSTD_freeDCtx(impl->context);
-}
-
-bool ZstdIncrementalDecompressor::inProgress() const { return impl && impl->in_progress; }
-size_t ZstdIncrementalDecompressor::decompressedBytes() const { return impl ? impl->decompressed : 0; }
-const char * ZstdIncrementalDecompressor::remainingSource() const { return impl->source + impl->source_pos; }
-size_t ZstdIncrementalDecompressor::remainingSourceSize() const { return impl->source_size - impl->source_pos; }
-
 void ZstdIncrementalDecompressor::relocateSource(const char * new_source)
 {
-    impl->source = new_source;
-    impl->source_size -= impl->source_pos;
-    impl->source_pos = 0;
+    source = new_source;
+    source_size -= source_pos;
+    source_pos = 0;
 }
 
 void ZstdIncrementalDecompressor::reset()
 {
-    if (!inProgress())
+    if (!in_progress)
         return;
 
-    if (impl->decompressed && impl->decompressed < impl->dest_size)
-        impl->next_frames_to_decompress_at_once = 1;
+    if (decompressed && decompressed < dest_size)
+        next_frames_to_decompress_at_once = 1;
 
-    impl->in_progress = false;
+    in_progress = false;
 }
 
-bool ZstdIncrementalDecompressor::start(const char * source, size_t source_size, char * dest, size_t dest_size)
+bool ZstdIncrementalDecompressor::start(const char * source_, size_t source_size_, char * dest_, size_t dest_size_)
 {
     reset();
 
-    if (impl && impl->frames_to_decompress_at_once)
+    if (frames_to_decompress_at_once)
     {
-        --impl->frames_to_decompress_at_once;
+        --frames_to_decompress_at_once;
         return false;
     }
 
     /// Several frames, skippable frames and trailing data are left to the one-shot decompression.
-    if (ZSTD_findFrameCompressedSize(source, source_size) != source_size)
+    if (ZSTD_findFrameCompressedSize(source_, source_size_) != source_size_)
         return false;
 
-    if (ZSTD_getFrameContentSize(source, source_size) != dest_size)
+    if (ZSTD_getFrameContentSize(source_, source_size_) != dest_size_)
         return false;
 
-    if (!impl)
-        impl = std::make_unique<Impl>();
-    if (!impl->context)
+    if (!context)
     {
-        impl->context = ZSTD_createDCtx();
-        if (!impl->context)
+        context.reset(ZSTD_createDCtx());
+        if (!context)
             return false;
     }
 
-    impl->in_progress = true;
-    impl->source = source;
-    impl->source_size = source_size;
-    impl->source_pos = 0;
-    impl->dest = dest;
-    impl->dest_size = dest_size;
-    impl->decompressed = 0;
+    in_progress = true;
+    source = source_;
+    source_size = source_size_;
+    source_pos = 0;
+    dest = dest_;
+    dest_size = dest_size_;
+    decompressed = 0;
 
-    ZSTD_DCtx * dctx = impl->context;
-    bool ok = !ZSTD_isError(ZSTD_decompressBegin(dctx));
-    while (ok && ZSTD_nextInputType(dctx) == ZSTDnit_frameHeader)
+    bool ok = !ZSTD_isError(ZSTD_decompressBegin(context.get()));
+    while (ok && ZSTD_nextInputType(context.get()) == ZSTDnit_frameHeader)
     {
-        const size_t src_size = ZSTD_nextSrcSizeToDecompress(dctx);
-        ok = src_size != 0 && src_size <= source_size - impl->source_pos
-            && ZSTD_decompressContinue(dctx, dest, dest_size, source + impl->source_pos, src_size) == 0;
-        impl->source_pos += src_size;
+        const size_t src_size = ZSTD_nextSrcSizeToDecompress(context.get());
+        ok = src_size != 0 && src_size <= source_size - source_pos
+            && ZSTD_decompressContinue(context.get(), dest, dest_size, source + source_pos, src_size) == 0;
+        source_pos += src_size;
     }
 
-    if (!ok || ZSTD_nextInputType(dctx) != ZSTDnit_blockHeader)
+    if (!ok || ZSTD_nextInputType(context.get()) != ZSTDnit_blockHeader)
     {
         reset();
         return false;
@@ -345,45 +313,44 @@ bool ZstdIncrementalDecompressor::start(const char * source, size_t source_size,
 
 size_t ZstdIncrementalDecompressor::decompressAtLeast(size_t min_bytes)
 {
-    if (!inProgress())
-        return decompressedBytes();
+    if (!in_progress)
+        return decompressed;
 
     CurrentMetrics::Increment metric_increment(CurrentMetrics::Decompressing);
 
-    ZSTD_DCtx * dctx = impl->context;
-    const size_t decompressed_before = impl->decompressed;
+    const size_t decompressed_before = decompressed;
     /// When the destination is full, the frame may still have stages without output (the content checksum).
     size_t src_size = 0;
-    while (impl->decompressed < min_bytes || impl->decompressed == decompressed_before || impl->decompressed == impl->dest_size)
+    while (decompressed < min_bytes || decompressed == decompressed_before || decompressed == dest_size)
     {
-        src_size = ZSTD_nextSrcSizeToDecompress(dctx);
+        src_size = ZSTD_nextSrcSizeToDecompress(context.get());
         if (src_size == 0)
             break;
-        if (src_size > impl->source_size - impl->source_pos)
+        if (src_size > source_size - source_pos)
             throw Exception(ErrorCodes::CANNOT_DECOMPRESS, "Cannot decompress ZSTD-encoded data: the frame is truncated");
 
         const size_t res = ZSTD_decompressContinue(
-            dctx, impl->dest + impl->decompressed, impl->dest_size - impl->decompressed, impl->source + impl->source_pos, src_size);
+            context.get(), dest + decompressed, dest_size - decompressed, source + source_pos, src_size);
         if (ZSTD_isError(res))
             throw Exception(ErrorCodes::CANNOT_DECOMPRESS, "Cannot decompress ZSTD-encoded data: {}", std::string(ZSTD_getErrorName(res)));
 
-        impl->source_pos += src_size;
-        impl->decompressed += res;
+        source_pos += src_size;
+        decompressed += res;
     }
 
     if (src_size == 0)
     {
-        if (impl->decompressed != impl->dest_size)
+        if (decompressed != dest_size)
             throw Exception(ErrorCodes::CANNOT_DECOMPRESS,
                 "Cannot decompress ZSTD-encoded data: the size after decompression ({}) is different than the expected size ({})",
-                impl->decompressed, impl->dest_size);
-        chassert(impl->source_pos == impl->source_size);
-        impl->frames_to_decompress_at_once = impl->next_frames_to_decompress_at_once;
-        impl->next_frames_to_decompress_at_once = std::min(2 * impl->next_frames_to_decompress_at_once, max_frames_to_decompress_at_once);
+                decompressed, dest_size);
+        chassert(source_pos == source_size);
+        frames_to_decompress_at_once = next_frames_to_decompress_at_once;
+        next_frames_to_decompress_at_once = std::min(2 * next_frames_to_decompress_at_once, max_frames_to_decompress_at_once);
         reset();
     }
 
-    return impl->decompressed;
+    return decompressed;
 }
 
 CompressionCodecZSTD::CompressionCodecZSTD(int level_, int window_log_)
