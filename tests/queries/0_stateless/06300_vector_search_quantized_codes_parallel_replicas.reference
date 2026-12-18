@@ -1,0 +1,15 @@
+exact	1000	743.5
+codes, single node	1000	679.5
+codes, parallel replicas, plan-based	1000	679.5
+codes, parallel replicas, query-based	1000	679.5
+codes, parallel replicas, plan-based, no local plan	1000	679.5
+codes, parallel replicas, query-based, no local plan	1000	679.5
+rescored, parallel replicas, plan-based	1000	743.5
+rescored, parallel replicas, query-based	1000	743.5
+explain, plan-based	1
+explain, query-based	1
+collision, exact	[(2532,3532),(7276,8276),(17636,18636),(11568,12568),(6653,7653)]
+collision, plan-based	[(2532,3532),(7276,8276),(17636,18636),(11568,12568),(6653,7653)]
+collision, query-based	[(2532,3532),(7276,8276),(17636,18636),(11568,12568),(6653,7653)]
+collision, plan-based, without rescoring	[(2532,3532),(7276,8276),(17636,18636),(11568,12568),(6653,7653)]
+collision, query-based, without rescoring	[(2532,3532),(7276,8276),(17636,18636),(11568,12568),(6653,7653)]

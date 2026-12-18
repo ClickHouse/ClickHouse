@@ -1,6 +1,4 @@
 -- Tags: no-parallel-replicas
--- (the two-stage codes rewrite is deliberately disabled under parallel replicas, so the plan-shape assertion below
---  cannot hold there; the query still returns exact results in that case.)
 -- The `prefix` (Matryoshka) method of the `Quantized(...)` codec keeps only the leading `leading_dimensions` of the vector
 -- as the readable subcolumn `<column>.quantized`, stored either as int8 (with a per-vector scale, +4 bytes) or as
 -- bfloat16. For MRL-trained embeddings the prefix carries most of the signal, so it is a cheap shortlist. The

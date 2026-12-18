@@ -1,5 +1,4 @@
 -- Tags: no-parallel-replicas
--- (the two-stage codes rewrite is disabled under parallel replicas, so the plan check below cannot hold there)
 -- A mutation that rewrites a column with a `Quantized` codec writes the codec's streams, like an insert or a merge does:
 -- the quantized codes, and the codebook of the `product` method.
 

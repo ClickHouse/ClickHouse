@@ -1,6 +1,4 @@
 -- Tags: no-parallel-replicas
--- (the two-stage codes rewrite is deliberately disabled under parallel replicas; the plan-shape assertion cannot hold
---  there. The query still returns exact results in that case.)
 -- Regression test: ClickHouse lets a physical dotted column shadow a subcolumn (`tryGetColumn` returns the physical
 -- column first). A table that declares both a `Quantized(...)` column `vec` and a physical column named `vec.quantized`
 -- would otherwise make the quantized-vector-search rewrite resolve the physical column instead of the companion codes

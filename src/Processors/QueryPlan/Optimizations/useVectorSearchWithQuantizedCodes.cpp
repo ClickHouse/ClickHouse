@@ -149,11 +149,11 @@ bool optimizeVectorSearchWithQuantizedCodes(
         read_node = read_node->children.front();
     }
 
-    /// Leave the vector-similarity-index path alone: if the first pass claimed this read for the index, or it is a
-    /// distributed read, do not engage the codes optimization. (PREWHERE is fine - it prefilters inside the reader.)
+    /// Leave the vector-similarity-index path alone: if the first pass claimed this read for the index, do not engage
+    /// the codes optimization. (PREWHERE is fine - it prefilters inside the reader.)
+    /// A parallel-replicas read is rewritten too: each replica shortlists its own rows below its own LIMIT, and the
+    /// initiator merges their results.
     if (read_step->getVectorSearchParameters().has_value())
-        return false;
-    if (read_step->isParallelReadingFromReplicas())
         return false;
 
     /// The two-stage rewrite (shortlist over quantized codes + exact rescore) is an approximate search, so it is opt-in:
@@ -284,6 +284,10 @@ bool optimizeVectorSearchWithQuantizedCodes(
     /// to the exact path on any collision rather than rewrite against an ambiguous header.
     for (const auto & col : expression_node->children.front()->step->getOutputHeader()->getColumnsWithTypeAndName())
         if (col.name.starts_with("__quantize_"))
+            return false;
+    /// Lazy materialization moves columns of the read to a lazy read that adds them back above the LIMIT.
+    for (const auto & name : read_step->getColumnsReadLazily())
+        if (name.starts_with("__quantize_"))
             return false;
 
     const String codes_column = search_column + "." + SerializationQuantizedVector::subcolumn_name;
