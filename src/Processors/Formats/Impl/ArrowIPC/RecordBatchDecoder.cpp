@@ -40,7 +40,6 @@
 #include <base/scope_guard.h>
 #include <base/unaligned.h>
 #include <boost/algorithm/string/case_conv.hpp>
-#include <boost/algorithm/string/predicate.hpp>
 
 #include <algorithm>
 #include <limits>
@@ -3127,16 +3126,31 @@ UnorderedMapWithMemoryTracking<String, DataTypePtr> RecordBatchDecoder::bindRequ
         collect(field.type, field.name);
     }
 
+    using FieldsByLowercaseName = UnorderedMapWithMemoryTracking<String, VectorWithMemoryTracking<String>>;
+    auto index = [](const UnorderedSetWithMemoryTracking<String> & fields)
+    {
+        FieldsByLowercaseName fields_by_lowercase_name;
+        for (const String & field : fields)
+            fields_by_lowercase_name[boost::to_lower_copy(field)].push_back(field);
+        return fields_by_lowercase_name;
+    };
+    const FieldsByLowercaseName top_level_fields_by_lowercase_name = index(top_level_fields);
+    const FieldsByLowercaseName nested_fields_by_lowercase_name = index(nested_fields);
+
     /// The field `prefix` + `name` if there is one, else the only one below `prefix` that differs from it only by case.
-    auto find = [](const UnorderedSetWithMemoryTracking<String> & fields, const String & prefix, std::string_view name) -> std::optional<String>
+    auto find = [](const UnorderedSetWithMemoryTracking<String> & fields, const FieldsByLowercaseName & fields_by_lowercase_name,
+                   const String & prefix, std::string_view name) -> std::optional<String>
     {
         String exact = prefix + String(name);
         if (fields.contains(exact))
             return exact;
+        auto it = fields_by_lowercase_name.find(boost::to_lower_copy(exact));
+        if (it == fields_by_lowercase_name.end())
+            return {};
         std::optional<String> match;
-        for (const String & field : fields)
+        for (const String & field : it->second)
         {
-            if (field.size() != exact.size() || !field.starts_with(prefix) || !boost::iequals(std::string_view(field).substr(prefix.size()), name))
+            if (!field.starts_with(prefix))
                 continue;
             if (match)
                 return {};
@@ -3150,10 +3164,10 @@ UnorderedMapWithMemoryTracking<String, DataTypePtr> RecordBatchDecoder::bindRequ
     UnorderedMapWithMemoryTracking<String, DataTypePtr> folded;
     for (const auto & column : header)
     {
-        auto path = find(top_level_fields, "", column.name);
+        auto path = find(top_level_fields, top_level_fields_by_lowercase_name, "", column.name);
         if (const auto [table, rest] = Nested::splitName(std::string_view(column.name)); !path && !rest.empty())
-            if (const auto root = find(top_level_fields, "", table))
-                path = find(nested_fields, *root + ".", rest);
+            if (const auto root = find(top_level_fields, top_level_fields_by_lowercase_name, "", table))
+                path = find(nested_fields, nested_fields_by_lowercase_name, *root + ".", rest);
         if (path && !types.contains(*path))
             if (auto [it, inserted] = folded.try_emplace(*path, column.type); !inserted)
                 it->second = nullptr;
