@@ -55,7 +55,7 @@ output="${CLICKHOUSE_TMP}/05061_pretty_squash_flush.out"
 # `output_format_pretty_squash_consecutive_ms` is pinned explicitly: the squashing (and therefore the
 # background writer under test) is only used when it is non-zero, and the test must not depend on the
 # default staying that way.
-$CLICKHOUSE_LOCAL --max_threads=1 --output_format_pretty_squash_consecutive_ms=50 --query "SELECT DISTINCT number % 2 AS x FROM numbers(1e18) FORMAT PrettyCompact" > "$output" 2>/dev/null &
+$CLICKHOUSE_LOCAL --max_threads=1 --output_format_pretty_squash_consecutive_ms=50 --query "SELECT DISTINCT number % 2 AS x FROM numbers(1e18) SETTINGS query_plan_convert_distinct_to_aggregation = 0 FORMAT PrettyCompact" > "$output" 2>/dev/null &
 pid=$!
 
 # The table must be there before the query is cancelled: a cancelled query finalizes the output and
@@ -86,7 +86,7 @@ framed="${CLICKHOUSE_TMP}/05061_pretty_squash_flush_framed.out"
 URL="${CLICKHOUSE_URL}&http_wait_end_of_query=0&http_response_buffer_size=0&framing_output_format=JSONEachPacketString&max_block_size=1&interactive_delay=3600000000&output_format_pretty_squash_consecutive_ms=50&max_execution_time=60&cancel_http_readonly_queries_on_client_close=1&max_rows_to_read=0"
 
 ${CLICKHOUSE_CURL_COMMAND} -q -sS --no-buffer --max-time 60 "$URL" \
-    -d "SELECT DISTINCT number % 2 AS x FROM numbers(1e18) FORMAT PrettyCompact" > "$framed" 2>/dev/null &
+    -d "SELECT DISTINCT number % 2 AS x FROM numbers(1e18) SETTINGS query_plan_convert_distinct_to_aggregation = 0 FORMAT PrettyCompact" > "$framed" 2>/dev/null &
 pid=$!
 
 # A `data` packet carrying the rendered table arrives while the query is still running. Other packet

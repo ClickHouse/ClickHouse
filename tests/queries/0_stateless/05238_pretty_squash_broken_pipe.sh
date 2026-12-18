@@ -35,7 +35,7 @@ fi
 # table, larger than the pipe buffer, so its write fails in the background thread. There are no more
 # `write` calls to notice the error, so the query has to be cancelled by the background thread itself.
 timeout 60 $CLICKHOUSE_LOCAL --max_threads=1 --output_format_pretty_squash_consecutive_ms=50 --output_format_pretty_max_rows=1000000000000 \
-    --query "SELECT DISTINCT number % 100000 AS x FROM numbers(1e18) FORMAT PrettyCompact" 2>/dev/null | head -n 1 > /dev/null
+    --query "SELECT DISTINCT number % 100000 AS x FROM numbers(1e18) SETTINGS query_plan_convert_distinct_to_aggregation = 0 FORMAT PrettyCompact" 2>/dev/null | head -n 1 > /dev/null
 
 code=${PIPESTATUS[0]}
 if [ "$code" -eq 124 ]
@@ -57,7 +57,7 @@ fi
 # server: the server would never notice the client has gone away, because it has nothing more to send.
 query_id="05238_${CLICKHOUSE_DATABASE}_$RANDOM$RANDOM"
 timeout 60 $CLICKHOUSE_CLIENT --query_id="$query_id" --max_threads=1 --interactive_delay=2000000 --output_format_pretty_squash_consecutive_ms=50 --output_format_pretty_max_rows=1000000000000 --max_rows_to_read=0 \
-    --query "SELECT DISTINCT number % 100000 AS x FROM numbers(1e18) FORMAT PrettyCompact" 2>/dev/null | head -n 1 > /dev/null
+    --query "SELECT DISTINCT number % 100000 AS x FROM numbers(1e18) SETTINGS query_plan_convert_distinct_to_aggregation = 0 FORMAT PrettyCompact" 2>/dev/null | head -n 1 > /dev/null
 
 code=${PIPESTATUS[0]}
 if [ "$code" -eq 124 ]
