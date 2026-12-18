@@ -1003,7 +1003,7 @@ def test_users_without_password_warning():
             "</global_default_user></users></clickhouse>",
         )
         node1.query("SYSTEM RELOAD CONFIG")
-        assert users_without_password(node1) == count - 1
+        wait_for_users_without_password(node1, count - 1)
 
         # The empty user name is only an alias for the user: the password is now required.
         with pytest.raises(urllib.error.HTTPError) as exc_info:
@@ -1019,7 +1019,7 @@ def test_users_without_password_warning():
         node1.exec_in_container(["rm", "-f", override_path])
         node1.query("SYSTEM RELOAD CONFIG")
 
-    assert users_without_password(node1) == count
+    wait_for_users_without_password(node1, count)
     assert execute_query_http(8123, "SELECT currentUser()") == "global_default_user\n"
 
 
@@ -1029,40 +1029,40 @@ def test_users_without_password_warning_sql_users():
         # After `TRUNCATE TABLE system.warnings` the warning stays hidden while the situation does not change ...
         node2.query("TRUNCATE TABLE system.warnings")
         node2.query("CREATE USER unrelated_user IDENTIFIED BY 'Secret_password_1'")
-        assert users_without_password(node2) == 0
+        wait_for_users_without_password(node2, 0)
 
         # ... and comes back when the reported users change.
         node2.query("ALTER USER unrelated_user IDENTIFIED WITH no_password")
-        assert users_without_password(node2) == count + 1
+        wait_for_users_without_password(node2, count + 1)
 
         node2.query("CREATE USER undeclared_user IDENTIFIED WITH no_password")
-        assert users_without_password(node2) == count + 2
+        wait_for_users_without_password(node2, count + 2)
 
         # A password removes the user from the warning.
         node2.query("ALTER USER undeclared_user IDENTIFIED BY 'Secret_password_1'")
-        assert users_without_password(node2) == count + 1
+        wait_for_users_without_password(node2, count + 1)
 
         # A host restriction does not: `remote` can connect as this user from the server's own address.
         node2.query("ALTER USER undeclared_user IDENTIFIED WITH no_password HOST LOCAL")
-        assert users_without_password(node2) == count + 2
+        wait_for_users_without_password(node2, count + 2)
         node2.query("ALTER USER undeclared_user HOST IP '10.0.0.0/8'")
-        assert users_without_password(node2) == count + 2
+        wait_for_users_without_password(node2, count + 2)
 
         # `HOST NONE` removes the user from the warning.
         node2.query("ALTER USER undeclared_user HOST NONE")
-        assert users_without_password(node2) == count + 1
+        wait_for_users_without_password(node2, count + 1)
 
         # A login without a password that expires is reported until it expires.
         valid_until = node2.query("SELECT formatDateTime(now() + 10, '%F %T')").strip()
         node2.query(
             f"ALTER USER undeclared_user IDENTIFIED WITH no_password VALID UNTIL '{valid_until}' HOST ANY"
         )
-        assert users_without_password(node2) == count + 2
+        wait_for_users_without_password(node2, count + 2)
         wait_for_users_without_password(node2, count + 1)
     finally:
         node2.query("DROP USER IF EXISTS undeclared_user, unrelated_user")
 
-    assert users_without_password(node2) == count
+    wait_for_users_without_password(node2, count)
 
 
 def test_introspection_default_session_user_reload():

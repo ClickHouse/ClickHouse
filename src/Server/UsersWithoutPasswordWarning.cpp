@@ -78,6 +78,10 @@ struct UsersWithoutPasswordWarning::State : public std::enable_shared_from_this<
 
     /// Re-checks at the expiry of a reported login. Created on first use.
     BackgroundSchedulePoolTaskHolder expiry_task TSA_GUARDED_BY(mutex);
+
+    /// Re-checks after a change of users. The check runs in the background, not in the thread of the query that changed a user:
+    /// a warning logged there would also be sent to the client of that query.
+    BackgroundSchedulePoolTaskHolder recheck_task TSA_GUARDED_BY(mutex);
 };
 
 
@@ -226,6 +230,21 @@ void UsersWithoutPasswordWarning::State::scheduleRecheck(const Context & context
 UsersWithoutPasswordWarning::UsersWithoutPasswordWarning(ContextPtr global_context)
     : state(std::make_shared<State>(global_context))
 {
+    {
+        std::lock_guard lock(state->mutex);
+        state->recheck_task = global_context->getSchedulePool()->createTask(
+            StorageID::createEmpty(),
+            "UsersWithoutPasswordWarning",
+            [weak_state = std::weak_ptr<State>(state)]
+            {
+                if (auto locked_state = weak_state.lock())
+                {
+                    std::lock_guard task_lock(locked_state->mutex);
+                    locked_state->recheck(/* changed = */ true);
+                }
+            });
+    }
+
     /// `AccessChangesNotifier::sendNotifications` calls the handlers outside of its lock, so the handler can still be called
     /// after the unsubscription: it holds the state through a `weak_ptr`.
     subscription = global_context->getAccessControl().subscribeForChanges<User>(
@@ -235,7 +254,8 @@ UsersWithoutPasswordWarning::UsersWithoutPasswordWarning(ContextPtr global_conte
             {
                 std::lock_guard lock(locked_state->mutex);
                 /// By-type handlers are also called with an empty batch, which only retries a failed check.
-                locked_state->recheck(/* changed = */ !changes.empty());
+                if (!locked_state->shut_down && (!changes.empty() || locked_state->pending))
+                    locked_state->recheck_task->schedule();
             }
         });
 }
@@ -246,12 +266,14 @@ UsersWithoutPasswordWarning::~UsersWithoutPasswordWarning()
     subscription.reset();
 
     BackgroundSchedulePoolTaskHolder expiry_task;
+    BackgroundSchedulePoolTaskHolder recheck_task;
     {
         std::lock_guard lock(state->mutex);
         state->shut_down = true;
         expiry_task = std::move(state->expiry_task);
+        recheck_task = std::move(state->recheck_task);
     }
-    /// The task holder waits for a running re-check, which takes the lock, so it is destroyed after the lock is released.
+    /// The task holders wait for a running re-check, which takes the lock, so they are destroyed after the lock is released.
 }
 
 
