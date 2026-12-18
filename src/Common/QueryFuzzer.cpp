@@ -1795,6 +1795,28 @@ void QueryFuzzer::fuzzTableStorage(ASTStorage & storage, ASTColumns * columns_li
     fuzzStorageArguments(*storage.engine, storage.settings);
     fuzzExistingEngineParameters(storage);
 
+    /// The `KeeperMap` tables of the fuzzer take their roots from a small pool, so tables sometimes share one
+    auto random_keeper_map_root = [this] { return "/fuzz_keeper_map_" + std::to_string(fuzz_rand() % 1000); };
+
+    /// A copy keeping the original's root would share its rows
+    if (engine_name == "KeeperMap" && storage.engine->arguments && !storage.engine->arguments->children.empty())
+        storage.engine->arguments->children.front() = make_intrusive<ASTLiteral>(random_keeper_map_root());
+
+    /// A named collection can give a `Kafka` table the original's Keeper path and replica, which the copy cannot replace: an empty
+    /// path makes the engine refuse such a copy, and the copy of a table that keeps no offsets in Keeper stays as it is
+    if (engine_name == "Kafka" && storage.engine->arguments && !storage.engine->arguments->children.empty()
+        && storage.engine->arguments->children.front()->as<ASTIdentifier>()
+        && !(storage.settings && storage.settings->changes.tryGet("kafka_keeper_path")))
+    {
+        if (!storage.settings)
+        {
+            auto new_settings = make_intrusive<ASTSetQuery>();
+            new_settings->is_standalone = false;
+            storage.set(storage.settings, new_settings);
+        }
+        storage.settings->changes.setSetting("kafka_keeper_path", String());
+    }
+
     /// At most one engine swap per call, so the swaps below don't overwrite each other
     bool engine_swapped = false;
 
@@ -2070,8 +2092,7 @@ void QueryFuzzer::fuzzTableStorage(ASTStorage & storage, ASTColumns * columns_li
             }
             else if (new_engine == "KeeperMap")
             {
-                /// A small pool of root paths, so tables sometimes share one
-                arguments->children.push_back(make_intrusive<ASTLiteral>("/fuzz_keeper_map_" + std::to_string(fuzz_rand() % 1000)));
+                arguments->children.push_back(make_intrusive<ASTLiteral>(random_keeper_map_root()));
                 if (fuzz_rand() % 3 == 0)
                     arguments->children.push_back(make_intrusive<ASTLiteral>(UInt64(fuzz_rand() % 100)));
                 primary_key = make_intrusive<ASTIdentifier>(pickRandomly(fuzz_rand, key_candidates));
