@@ -284,10 +284,15 @@ private:
 
 std::optional<std::string> getCgroupsV1Path()
 {
-    ReadBufferFromFile buf(std::string("/proc/self/cgroup"));
+    ReadBufferFromFile cgroup_buf(std::string("/proc/self/cgroup"));
     std::string proc_self_cgroup;
-    readStringUntilEOF(proc_self_cgroup, buf);
-    return MemoryWorkerHelpers::resolveCgroupsV1Path(proc_self_cgroup, std::filesystem::path(default_cgroups_mount));
+    readStringUntilEOF(proc_self_cgroup, cgroup_buf);
+
+    ReadBufferFromFile mountinfo_buf(std::string("/proc/self/mountinfo"));
+    std::string proc_self_mountinfo;
+    readStringUntilEOF(proc_self_mountinfo, mountinfo_buf);
+
+    return MemoryWorkerHelpers::resolveCgroupsV1Path(proc_self_cgroup, proc_self_mountinfo);
 }
 
 }
@@ -405,15 +410,12 @@ uint64_t reclaimableFromCgroupV2Stat(ReadBuffer & buf)
     return active_file + inactive_file + slab_reclaimable;
 }
 
-std::optional<std::string> resolveCgroupsV1Path(std::string_view proc_self_cgroup, const std::filesystem::path & mount_root)
+std::optional<std::string> resolveCgroupsV1Path(std::string_view proc_self_cgroup, std::string_view proc_self_mountinfo)
 {
-    const std::filesystem::path memory_mount = (mount_root / "memory").lexically_normal();
-
-    /// Format of each `/proc/self/cgroup` line is:
-    ///   hierarchy-ID:controller-list:cgroup-path
-    /// For cgroup v1, find the line whose controller list contains `memory`. The v2 entry has an
-    /// empty controller list (`0::/`) and is skipped here.
-    std::optional<std::string_view> cgroup_path;
+    /// Collect the process's own memory-controller cgroup paths from /proc/self/cgroup.
+    /// Format: hierarchy-ID:controller-list:cgroup-path. The v2 entry has an empty controller
+    /// list (`0::/`) and is skipped here.
+    std::vector<std::string_view> memory_cgroup_paths;
     size_t line_begin = 0;
     while (line_begin < proc_self_cgroup.size())
     {
@@ -450,43 +452,123 @@ std::optional<std::string> resolveCgroupsV1Path(std::string_view proc_self_cgrou
                 break;
             controller_begin = controller_end + 1;
         }
-        if (!has_memory_controller)
-            continue;
-
-        cgroup_path = line.substr(second_colon + 1);
-        break;
+        if (has_memory_controller)
+            memory_cgroup_paths.push_back(line.substr(second_colon + 1));
     }
 
-    if (!cgroup_path)
+    if (memory_cgroup_paths.empty())
         return std::nullopt;
 
-    std::filesystem::path relative{std::string(*cgroup_path)};
-    if (relative.is_absolute())
-        relative = relative.relative_path();
-    relative = relative.lexically_normal();
-    if (relative == ".")
-        relative.clear();
-
-    /// Reject paths that escape the memory hierarchy (defensive; the kernel reports normalized paths).
-    for (const auto & component : relative)
+    auto next_token = [](std::string_view & input) -> std::string_view
     {
-        if (component == "..")
-            return std::nullopt;
+        while (!input.empty() && input.front() == ' ')
+            input.remove_prefix(1);
+        size_t end = input.find(' ');
+        std::string_view token = input.substr(0, end);
+        input = (end == std::string_view::npos) ? std::string_view{} : input.substr(end);
+        return token;
+    };
+
+    auto has_mount_option = [](std::string_view options, std::string_view option)
+    {
+        size_t begin = 0;
+        while (begin <= options.size())
+        {
+            size_t end = options.find(',', begin);
+            if (end == std::string_view::npos)
+                end = options.size();
+            if (options.substr(begin, end - begin) == option)
+                return true;
+            if (end == options.size())
+                break;
+            begin = end + 1;
+        }
+        return false;
+    };
+
+    auto trim_trailing_slashes = [](std::string_view & path)
+    {
+        while (path.size() > 1 && path.back() == '/')
+            path.remove_suffix(1);
+    };
+
+    /// Find the cgroup v1 mount providing the memory controller in /proc/self/mountinfo.
+    /// Format: mount_id parent_id major:minor root mount_point mount_options [optional...] - fstype source super_options
+    size_t mount_begin = 0;
+    while (mount_begin < proc_self_mountinfo.size())
+    {
+        size_t mount_end = proc_self_mountinfo.find('\n', mount_begin);
+        if (mount_end == std::string_view::npos)
+            mount_end = proc_self_mountinfo.size();
+        std::string_view line = proc_self_mountinfo.substr(mount_begin, mount_end - mount_begin);
+        if (!line.empty() && line.back() == '\r')
+            line.remove_suffix(1);
+        mount_begin = mount_end + 1;
+
+        size_t separator = line.find(" - ");
+        if (separator == std::string_view::npos)
+            continue;
+
+        std::string_view prefix = line.substr(0, separator);
+        std::string_view suffix = line.substr(separator + 3);
+
+        std::string_view root;
+        std::string_view mount_point;
+        for (size_t i = 0; i < 5; ++i)
+        {
+            std::string_view token = next_token(prefix);
+            if (token.empty())
+                break;
+            if (i == 3)
+                root = token;
+            else if (i == 4)
+                mount_point = token;
+        }
+        if (root.empty() || mount_point.empty())
+            continue;
+
+        std::string_view fs_type = next_token(suffix);
+        (void)next_token(suffix); /// source
+        std::string_view super_options = next_token(suffix);
+        if (fs_type != "cgroup" || !has_mount_option(super_options, "memory"))
+            continue;
+
+        trim_trailing_slashes(root);
+        std::string_view root_relative = root;
+        if (!root_relative.empty() && root_relative.front() == '/')
+            root_relative.remove_prefix(1);
+
+        for (std::string_view cgroup_path : memory_cgroup_paths)
+        {
+            trim_trailing_slashes(cgroup_path);
+            std::string_view path = cgroup_path;
+            if (!path.empty() && path.front() == '/')
+                path.remove_prefix(1);
+
+            /// The process's cgroup must be inside this mount's root; otherwise this mount
+            /// cannot address it.
+            std::string_view relative;
+            if (root_relative.empty())
+                relative = path;
+            else if (path == root_relative)
+                relative = {};
+            else if (path.size() > root_relative.size() && path.starts_with(root_relative) && path[root_relative.size()] == '/')
+                relative = path.substr(root_relative.size() + 1);
+            else
+                continue;
+
+            std::filesystem::path candidate{std::string(mount_point)};
+            if (!relative.empty())
+                candidate /= std::string(relative);
+            candidate = candidate.lexically_normal();
+
+            /// Only the exact directory containing memory.stat is accepted. Do not walk up to
+            /// ancestors: that could silently return an unrelated (e.g. root) cgroup.
+            if (std::filesystem::exists(candidate / "memory.stat"))
+                return candidate.string();
+        }
     }
 
-    std::filesystem::path current = relative.empty() ? memory_mount : (memory_mount / relative).lexically_normal();
-
-    /// Walk up from the process's cgroup to the memory mount root and use the nearest directory
-    /// that has `memory.stat`. Walking up also handles container bind mounts where the mount root
-    /// already represents the process's cgroup while `/proc/self/cgroup` still shows the full path.
-    while (current != current.root_path())
-    {
-        if (std::filesystem::exists(current / "memory.stat"))
-            return current.string();
-        if (current == memory_mount)
-            break;
-        current = current.parent_path();
-    }
     return std::nullopt;
 }
 

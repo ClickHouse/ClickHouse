@@ -112,20 +112,25 @@ namespace MemoryWorkerHelpers
     uint64_t reclaimableFromCgroupV2Stat(ReadBuffer & buf);
 
     /// Resolve the cgroup v1 memory directory for the current process from the contents of
-    /// `/proc/self/cgroup` and the cgroup mount root (normally `/sys/fs/cgroup`).
+    /// `/proc/self/cgroup` and `/proc/self/mountinfo`.
     ///
     /// On cgroup v1 each controller has its own hierarchy and `memory.stat` reports
     /// non-hierarchical values: `rss` only counts memory of processes directly in that
     /// cgroup. systemd places services in child cgroups (for example
     /// `/system.slice/clickhouse-server.service`), so reading the mount root's `rss` sees
     /// only processes left in the root cgroup and misses ClickHouse's real memory usage.
-    /// Resolve the process's own memory cgroup path from `/proc/self/cgroup` and walk up to
-    /// the nearest directory containing `memory.stat` (which also covers container setups
-    /// where the memory hierarchy is bind-mounted with the process's cgroup as its root).
     ///
-    /// Returns `std::nullopt` if `/proc/self/cgroup` has no memory-controller entry or
-    /// `memory.stat` cannot be found in the process's cgroup or any of its ancestors.
-    std::optional<std::string> resolveCgroupsV1Path(std::string_view proc_self_cgroup, const std::filesystem::path & mount_root);
+    /// Find the cgroup v1 mount that provides the memory controller in `/proc/self/mountinfo`,
+    /// then combine its mount point and mount root with the process's own memory cgroup path
+    /// from `/proc/self/cgroup`. This handles non-default mount points as well as container
+    /// bind mounts whose mount root is already a sub-cgroup (for example
+    /// `/system.slice/clickhouse-server.service`).
+    ///
+    /// Only an exact directory containing `memory.stat` is accepted; there is no fallback to
+    /// an ancestor cgroup (which could silently return the root cgroup's unrelated usage).
+    /// Returns `std::nullopt` if no matching memory-controller entry/mount exists or the
+    /// exact directory does not contain `memory.stat`.
+    std::optional<std::string> resolveCgroupsV1Path(std::string_view proc_self_cgroup, std::string_view proc_self_mountinfo);
 }
 #endif
 
