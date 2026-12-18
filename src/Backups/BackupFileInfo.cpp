@@ -362,6 +362,9 @@ BackupFileInfosAndEntries buildFileInfosForBackupEntries(BackupEntries && backup
     }
     catch (...)
     {
+        /// Not every failure comes from a task that has set `failed`: scheduling in `add` can throw (`CANNOT_SCHEDULE_TASK`
+        /// when the pool cannot start a thread, or `std::bad_alloc`), so set it here to stop the tasks that have not started yet.
+        failed = true;
         /// `~TaskTracker` asserts that no task is left before it waits, so a failed or cancelled backup has to
         /// drain it here, as `copyS3File` does, or the assertion aborts a debug build while it unwinds.
         task_tracker.safeWaitAll();
