@@ -7,6 +7,7 @@
 #include <Common/PODArray.h>
 #include <Common/SetWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/maskURIPassword.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/setThreadName.h>
 #include <Common/threadPoolCallbackRunner.h>
@@ -23,6 +24,7 @@
 
 #include <Poco/String.h>
 
+#include <algorithm>
 #include <mutex>
 
 #include "config.h"
@@ -436,6 +438,13 @@ public:
         makeRequestsInParallel(requests);
     }
 
+    [[nodiscard]] String getPlace() const override
+    {
+        /// As the storage has them after it read the URL: the case of the scheme and of the host, the endpoint
+        /// that a scheme is mapped to, and the way the characters of the path are encoded do not matter here.
+        return fmt::format("{}/{}/{}", object_storage->getDescription(), object_storage->getObjectsNamespace(), key_prefix);
+    }
+
     [[nodiscard]] bool isLocal() const override { return false; }
 
 private:
@@ -650,6 +659,22 @@ FilesPtr makeFilesOfS3([[maybe_unused]] const String & url, [[maybe_unused]] con
 
 FilesPtr makeObjectStorageFiles(const String & url, const ContextPtr & context)
 {
+    /// A segment is told by a scheme, a bucket or the host of an endpoint, and a path. A URL can have more than that,
+    /// and it is not a part of a segment: its credentials are in the configuration of the server, and a query
+    /// or a fragment is a part of the path for one storage and is not for another.
+    size_t authority_begin = findURIAuthority(url);
+    if (authority_begin == String::npos)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "The file `par.txt` of a kdb+ database lists the segment {}, which is not a URL", url);
+    size_t authority_end = std::min(url.find_first_of(URI_AUTHORITY_TERMINATORS, authority_begin), url.size());
+    if (std::string_view(url).substr(authority_begin, authority_end - authority_begin).contains('@'))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "The file `par.txt` of a kdb+ database lists the segment {}, and its URL has user information. "
+            "The credentials of a segment are the ones that the configuration of the server has for its endpoint", url);
+    if (url.find_first_of("?#") != String::npos)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "The file `par.txt` of a kdb+ database lists the segment {}, and its URL has a query or a fragment. "
+            "A segment is told by a scheme, a bucket or the host of an endpoint, and a path", url);
+
     String scheme = getSchemeOfURL(url);
     URLSchemeTarget target = classifyURLScheme(url);
 

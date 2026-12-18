@@ -140,11 +140,23 @@ function check_segment()
 echo "--- The schemes of the URL of a segment"
 check_segment same "$SEGMENT/"
 check_segment twice "$SEGMENT" "$SEGMENT/"
+# The same place of the storage, told in another way: the case of the scheme, a character of the path that is encoded.
+check_segment twice_with_another_scheme "$SEGMENT" "${SEGMENT/#http/HTTP}"
+check_segment twice_with_encoded_path "$SEGMENT" "${SEGMENT%/db}/d%62"
 check_segment azure_of_kdb "ms://container/db"
 check_segment azure "az://account.blob.core.windows.net/container/db"
 check_segment hdfs "hdfs://host:9000/db"
 check_segment file "file://$DIR/local_segment"
 check_segment unknown "ftp://host/db"
+# A segment is a scheme, a bucket or the host of an endpoint, and a path, and nothing else.
+check_segment with_user "${SEGMENT/:\/\//://user:password_of_segment@}"
+check_segment with_query "$SEGMENT?X-Amz-Signature=signature_of_segment"
+check_segment with_fragment "$SEGMENT#fragment"
+
+# What is secret in a URL is not shown, whatever the URL is refused for.
+mkdir -p "$DIR/segment_secret"
+echo "ftp://user:password_of_segment@host/db?X-Amz-Signature=signature_of_segment" > "$DIR/segment_secret/par.txt"
+$CLICKHOUSE_CLIENT --enable_kdb 1 -q "SELECT count() FROM kdb('$DIR/segment_secret', 'trade')" 2>&1 | grep -c -E "password_of_segment|signature_of_segment"
 
 # A query reads a segment in the storage with its own rights: `par.txt` can be written by everyone who can write to the directory.
 function as_user()

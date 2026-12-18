@@ -55,6 +55,12 @@ public:
     /// A path that is not a file is passed by. Nothing is done for the local files.
     virtual void prefetch(const Strings & /*paths*/, const Strings & /*paths_with_rows*/) const {}
 
+    /// What tells the place of the files apart from another place, in whatever way a URL tells it: the endpoint
+    /// of the storage, the bucket and the path. Two segments of a database with the same one are one segment
+    /// that is listed twice. Nothing for the local files, whose directories the file system tells apart,
+    /// and for a place whose files are not looked at.
+    [[nodiscard]] virtual String getPlace() const { return {}; }
+
     /// True for the local file system. The files of another place are only read, and looking at one of them
     /// is a request to that place: what is asked about every partition of a table is asked there
     /// only for the partitions that a query reads.

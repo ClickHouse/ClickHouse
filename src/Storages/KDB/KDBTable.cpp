@@ -66,6 +66,8 @@ Segments readSegments(const fs::path & root, const PathPolicy & policy, const Re
     Segments res;
     /// The directories as the file system has them, whatever way they are written in the file.
     SetWithMemoryTracking<String> canonical_paths;
+    /// The places of the segments in an object storage as the storage has them, whatever way their URLs are written.
+    SetWithMemoryTracking<String> places_of_remote_segments;
     const char * pos = content.data();
     const char * end = pos + content.size();
     while (pos < end)
@@ -87,7 +89,15 @@ Segments readSegments(const fs::path & root, const PathPolicy & policy, const Re
             if (!canonical_paths.insert(url).second)
                 throw Exception(ErrorCodes::INCORRECT_DATA,
                     "The file {} lists the segment {} more than once", pathToString(segments_file), url);
-            res.push_back({url, remote_files_factory(url)});
+            FilesPtr files = remote_files_factory(url);
+            /// Two URLs can tell one place: with another case of the scheme or of the host, with the endpoint
+            /// that a scheme is mapped to, with a character of the path encoded.
+            String place = files->getPlace();
+            if (!place.empty() && !places_of_remote_segments.insert(place).second)
+                throw Exception(ErrorCodes::INCORRECT_DATA,
+                    "The file {} lists the segment {} more than once: another line tells the same place of the object storage",
+                    pathToString(segments_file), url);
+            res.push_back({url, std::move(files)});
             continue;
         }
 

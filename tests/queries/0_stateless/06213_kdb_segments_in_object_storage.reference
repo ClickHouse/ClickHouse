@@ -46,11 +46,17 @@ note	String
 --- The schemes of the URL of a segment
 60000
 (INCORRECT_DATA)
+(INCORRECT_DATA)
+(INCORRECT_DATA)
 (NOT_IMPLEMENTED)
 (NOT_IMPLEMENTED)
 (NOT_IMPLEMENTED)
 (BAD_ARGUMENTS)
 (BAD_ARGUMENTS)
+(BAD_ARGUMENTS)
+(BAD_ARGUMENTS)
+(BAD_ARGUMENTS)
+0
 --- The grants
 necessary to have the grant READ ON S3
 necessary to have the grant READ ON S3
