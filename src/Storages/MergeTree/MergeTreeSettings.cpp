@@ -3216,7 +3216,7 @@ Overrides the database setting [`lazy_load_tables`](/reference/statements/create
 - `'auto'` (default): Inherit the database setting.
 
 Set this in the table definition. `ALTER TABLE ... MODIFY SETTING lazy_load` changes the next metadata load, not whether the table is loaded now.
-A full-definition `ATTACH TABLE` also honors this setting for non-replicated `MergeTree` tables in `Atomic` and `Ordinary` databases, except when `FROM` is used. `CREATE TABLE`, short `ATTACH TABLE`, and explicit force recovery are not deferred.
+A full-definition `ATTACH TABLE` also honors this setting for non-replicated `MergeTree` tables in `Atomic` and `Ordinary` databases, except for `ATTACH TABLE ... FROM` or `table_disk = 1`. `CREATE TABLE`, short `ATTACH TABLE`, and explicit force recovery are not deferred.
 
 For deferred tables, the first access can report errors when opening the table's data. Background work such as merges and TTL processing does not start until the table is loaded.
 )", 0) \
