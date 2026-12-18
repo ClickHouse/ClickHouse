@@ -275,7 +275,6 @@ namespace ServerSetting
     extern const ServerSettingsUInt64 database_catalog_drop_table_concurrency;
     extern const ServerSettingsUInt64 database_catalog_shutdown_table_concurrency;
     extern const ServerSettingsString default_database;
-    extern const ServerSettingsString default_session_user;
     extern const ServerSettingsString insert_deduplication_version;
     extern const ServerSettingsBool disable_internal_dns_cache;
     extern const ServerSettingsBool s3queue_disable_streaming;
@@ -772,9 +771,8 @@ Strings getInterserverListenHosts(const Poco::Util::AbstractConfiguration & conf
     return getListenHosts(config);
 }
 
-/// The running listeners that authenticate users, each with the user that a connection without a user name gets.
+/// The running listeners that authenticate users.
 std::vector<UsersWithoutPasswordWarning::Listener> getUserListeners(
-    const String & global_default_session_user,
     std::initializer_list<const std::vector<ProtocolServerAdapter> *> server_lists)
 {
     std::vector<UsersWithoutPasswordWarning::Listener> listeners;
@@ -789,11 +787,7 @@ std::vector<UsersWithoutPasswordWarning::Listener> getUserListeners(
                 || server.getProtocolType() == ServerType::Type::INTERSERVER_HTTPS)
                 continue;
 
-            /// An endpoint of the `protocols` section can override the setting. The override is the one the handlers were
-            /// created with: the current configuration may differ for a server that a reload has not re-created.
-            listeners.push_back(
-                {.host = server.getListenHost(),
-                 .default_session_user = server.getDefaultSessionUser().value_or(global_default_session_user)});
+            listeners.push_back({.host = server.getListenHost()});
         }
     }
     return listeners;
@@ -2789,9 +2783,7 @@ try
     {
         try
         {
-            warning.setListeners(getUserListeners(
-                global_context->getServerSettings()[ServerSetting::default_session_user],
-                {&servers, &servers_to_start_before_tables, &introspection_servers}));
+            warning.setListeners(getUserListeners({&servers, &servers_to_start_before_tables, &introspection_servers}));
         }
         catch (...)
         {
@@ -4583,7 +4575,6 @@ std::unique_ptr<TCPProtocolStackFactory> Server::buildProtocolStackFromConfig(
     AsynchronousMetrics & async_metrics,
     bool & is_secure,
     ServerType::Type & protocol_type,
-    std::optional<String> & default_session_user,
     bool & authenticates_users)
 {
     /// The default session user for the endpoint: the `default_session_user` key looked up
@@ -4593,7 +4584,7 @@ std::unique_ptr<TCPProtocolStackFactory> Server::buildProtocolStackFromConfig(
     /// It is resolved for the whole `impl` chain up front, because a module can be both typed
     /// (so its handler factory is created while walking the chain) and inherit the setting from
     /// a module it references, which the walk reaches only later.
-    default_session_user = getEffectiveDefaultSessionUser(config, "protocols." + protocol);
+    const std::optional<String> default_session_user = getEffectiveDefaultSessionUser(config, "protocols." + protocol);
     authenticates_users = false;
 
     auto create_factory = [&](const std::string & type, const std::string & conf_name) -> TCPServerConnectionFactory::Ptr
@@ -4807,11 +4798,9 @@ void Server::createServers(
         {
             bool is_secure = false;
             auto protocol_type = ServerType::Type::END;
-            std::optional<String> default_session_user;
             bool authenticates_users = true;
             auto stack = buildProtocolStackFromConfig(
-                config, server_settings, protocol, http_params, async_metrics, is_secure, protocol_type, default_session_user,
-                authenticates_users);
+                config, server_settings, protocol, http_params, async_metrics, is_secure, protocol_type, authenticates_users);
 
             if (stack->empty())
                 throw Exception(ErrorCodes::INVALID_CONFIG_PARAMETER, "Protocol '{}' stack empty", protocol);
@@ -4834,7 +4823,6 @@ void Server::createServers(
                         socket,
                         makeServerParams(server_settings),
                         is_introspection ? TCPServerConnectionFilter::Ptr() : connection_filter));
-                adapter.setDefaultSessionUser(default_session_user);
                 adapter.setAuthenticatesUsers(authenticates_users);
                 return adapter;
             });

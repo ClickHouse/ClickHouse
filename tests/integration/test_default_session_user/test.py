@@ -979,14 +979,14 @@ def wait_for_users_without_password(node, expected, timeout=30):
 
 
 def test_users_without_password_warning():
-    # Every node listens on a non-loopback address. All users of `configs/users.xml` and the shipped `default` accept
-    # connections from any host, so the reported ones are exactly those with `no_password`, not those with a password.
+    # Every node listens on a non-loopback address. The reported users are exactly those that can log in with an empty
+    # password (an empty `<password>` in users.xml is one), not those with a password.
     for node in [node1, node2, node_reject]:
-        expected = int(
-            node.query(
-                "SELECT count() FROM system.users WHERE arrayExists(t -> toString(t) = 'no_password', auth_type)"
-            )
-        )
+        expected = 0
+        for user in node.query("SELECT name FROM system.users").split():
+            _, error = node.query_and_get_answer_with_error("SELECT 1", user=user, password="")
+            if not error:
+                expected += 1
         assert expected > 1
         assert users_without_password(node) == expected
     assert node1.contains_in_log("users can connect without a password")
