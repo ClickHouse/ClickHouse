@@ -54,8 +54,7 @@ public:
         {
             if (!it->second->first.isElapsed(this->_expireTime)) // don't extend if already expired
             {
-                /// The entry of the index is moved to the new time in place. It does not allocate, so it cannot fail,
-                /// while erasing the entry and inserting a new one left `it->second` dangling if the insertion threw.
+                /// The entry of the index is moved to the new time in place. It does not allocate, so it cannot fail.
                 Timestamp now;
                 typename ExpireStrategy<TKey, TValue>::TimeIndex::node_type node = this->_keyIndex.extract(it->second);
                 node.key() = now;
