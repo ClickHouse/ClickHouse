@@ -174,7 +174,8 @@ bool isSupportedQuery(const QueryNode & query, const DistributedReadMetadata & m
 {
     /// Positional conversions can also lead to a read inside a subquery or a view. Its query is
     /// a table expression, not a set-operation arm, and the outer conversions must be preserved.
-    if (query.isSubquery() || query.hasAlias())
+    /// An alias alone is not a barrier: the analyzer assigns aliases to direct `INTERSECT` arms too.
+    if (query.isSubquery() || query.getContext()->isViewInnerQuery())
         return false;
 
     if (query.isCTE() || query.isMaterialized() || query.isRecursiveWith() || query.isCorrelated() || query.hasWith()
