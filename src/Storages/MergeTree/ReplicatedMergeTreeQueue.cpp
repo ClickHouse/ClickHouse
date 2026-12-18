@@ -1309,6 +1309,11 @@ int32_t ReplicatedMergeTreeQueue::updateMutations(zkutil::ZooKeeperPtr zookeeper
                     /// The pointer mtime is the finish time of the mutation it points at, see `tryFinalizeMutations`.
                     if (entry->znode_name == mutation_pointer)
                         mutation.finish_time = mutation_pointer_mtime;
+                    /// `tryFinalizeMutations` skips done mutations, so finish the data stage of the alter here, as it did.
+                    /// `alter_sequence` is not reset by `clear`, so after a replica restart (e.g. a lost Keeper session
+                    /// right after the pointer was written) it may still wait for this alter, postponing later ones.
+                    if (entry->isAlterMutation())
+                        alter_sequence.finishDataAlter(entry->alter_version, state_lock);
                 }
                 else
                 {
