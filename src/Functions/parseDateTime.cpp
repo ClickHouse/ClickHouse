@@ -1023,7 +1023,7 @@ namespace
 
                 /// literal:
                 RETURN_ERROR_IF_FAILED(checkSpace(cur, end, literal.size(), "insufficient space to parse literal", fragment))
-                if (std::string_view(cur, literal.size()) != literal)
+                if (literal.size() == 1 ? *cur != literal[0] : std::string_view(cur, literal.size()) != literal)
                     RETURN_ERROR(
                         ErrorCodes::CANNOT_PARSE_DATETIME,
                         "Unable to parse fragment {} from {} because literal {} is expected but {} provided",
