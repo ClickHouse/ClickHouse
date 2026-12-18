@@ -36,7 +36,7 @@ namespace DB
 StorageSystemProjections::StorageSystemProjections(const StorageID & table_id_)
     : StorageWithCommonVirtualColumns(table_id_)
 {
-    auto projection_type_datatype = std::make_shared<DataTypeEnum8>(
+    auto projection_type_datatype = make_intrusive<DataTypeEnum8>(
         DataTypeEnum8::Values
         {
             {"Normal",       static_cast<UInt8>(ProjectionDescription::Type::Normal)},
@@ -46,17 +46,17 @@ StorageSystemProjections::StorageSystemProjections(const StorageID & table_id_)
 
     StorageInMemoryMetadata storage_metadata;
     storage_metadata.setColumns(ColumnsDescription({
-        {"database", std::make_shared<DataTypeString>(), "Database name."},
-        {"table", std::make_shared<DataTypeString>(), "Table name."},
-        {"name", std::make_shared<DataTypeString>(), "Projection name."},
+        {"database", make_intrusive<DataTypeString>(), "Database name."},
+        {"table", make_intrusive<DataTypeString>(), "Table name."},
+        {"name", make_intrusive<DataTypeString>(), "Projection name."},
         {"type", std::move(projection_type_datatype), "Projection type."},
-        {"total_rows", std::make_shared<DataTypeUInt64>(), "Total number of rows."},
-        {"data_compressed_bytes", std::make_shared<DataTypeUInt64>(), "The size of compressed data, in bytes."},
-        {"data_uncompressed_bytes", std::make_shared<DataTypeUInt64>(), "The size of decompressed data, in bytes."},
-        {"sorting_key", std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()), "Projection sorting key."},
-        {"query", std::make_shared<DataTypeString>(), "Projection query."},
+        {"total_rows", make_intrusive<DataTypeUInt64>(), "Total number of rows."},
+        {"data_compressed_bytes", make_intrusive<DataTypeUInt64>(), "The size of compressed data, in bytes."},
+        {"data_uncompressed_bytes", make_intrusive<DataTypeUInt64>(), "The size of decompressed data, in bytes."},
+        {"sorting_key", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()), "Projection sorting key."},
+        {"query", make_intrusive<DataTypeString>(), "Projection query."},
         {"settings",
-         std::make_shared<DataTypeMap>(std::make_shared<DataTypeString>(), std::make_shared<DataTypeString>()),
+         make_intrusive<DataTypeMap>(make_intrusive<DataTypeString>(), make_intrusive<DataTypeString>()),
          "Projection settings."},
     }));
     storage_metadata.setVirtuals(createVirtuals());
@@ -66,8 +66,8 @@ StorageSystemProjections::StorageSystemProjections(const StorageID & table_id_)
 VirtualColumnsDescription StorageSystemProjections::createVirtuals()
 {
     VirtualColumnsDescription desc;
-    desc.addEphemeral("_table", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
-    desc.addEphemeral("_database", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_table", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_database", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
     return desc;
 }
 
@@ -323,7 +323,7 @@ void ReadFromSystemProjections::applyFilters(ActionDAGNodes added_filter_nodes)
     {
         Block block_to_filter
         {
-            { ColumnString::create(), std::make_shared<DataTypeString>(), "database" },
+            { ColumnString::create(), make_intrusive<DataTypeString>(), "database" },
         };
 
         /// A condition on `table` prunes the enumeration the same way the one on `database` does.
@@ -382,7 +382,7 @@ void ReadFromSystemProjections::initializePipeline(QueryPipelineBuilder & pipeli
     }
 
     /// Condition on "database" in a query acts like an index.
-    Block block { ColumnWithTypeAndName(std::move(column), std::make_shared<DataTypeString>(), "database") };
+    Block block { ColumnWithTypeAndName(std::move(column), make_intrusive<DataTypeString>(), "database") };
     if (virtual_columns_filter)
         VirtualColumnUtils::filterBlockWithExpression(virtual_columns_filter, block);
 

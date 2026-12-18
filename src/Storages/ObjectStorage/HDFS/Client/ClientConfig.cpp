@@ -1,8 +1,10 @@
 #include <Storages/ObjectStorage/HDFS/Client/ClientConfig.h>
 
 #include <Common/Exception.h>
+#include <Common/RemoteHostFilter.h>
 #include <Poco/AutoPtr.h>
 #include <Poco/String.h>
+#include <Poco/URI.h>
 #include <Poco/Util/XMLConfiguration.h>
 
 #include <boost/algorithm/string/split.hpp>
@@ -112,8 +114,9 @@ static T getPositive(const Configuration & config, const String & key, Int64 def
     return static_cast<T>(value);
 }
 
-ClientSettings::ClientSettings(const Configuration & config_)
+ClientSettings::ClientSettings(const Configuration & config_, DatanodeHostFilter datanode_host_filter_)
     : config(config_)
+    , datanode_host_filter(std::move(datanode_host_filter_))
 {
     const String authentication = config.getString("hadoop.security.authentication", "simple");
     if (Poco::icompare(authentication, "kerberos") == 0)
@@ -175,6 +178,35 @@ ClientSettings::ClientSettings(const Configuration & config_)
     /// `input.localread.*`, `output.packetpool.size`, `rpc.client.ping.interval`,
     /// `dfs.client.read.striped.thread-pool.size`, `dfs.client.slow.*`, `dfs.client.read.write.metric.enable`,
     /// `dfs.client.log.severity`.
+}
+
+void ClientSettings::checkDatanodeAddress(const String & host, UInt32 port) const
+{
+    const RemoteHostFilter * filter = datanode_host_filter.filter;
+    if (!filter)
+        return;
+
+    if (const auto & disk_endpoint = datanode_host_filter.disk_endpoint)
+    {
+        /// The question that was asked when the disk was created. It is asked every time, and not once,
+        /// because the list can be changed while the disk is in use.
+        Poco::URI endpoint_uri;
+        endpoint_uri.setScheme("hdfs");
+        endpoint_uri.setHost(disk_endpoint->first);
+        endpoint_uri.setPort(disk_endpoint->second);
+        if (!filter->checkURL(endpoint_uri, /* throw_on_error= */ false))
+            return;
+    }
+
+    try
+    {
+        filter->checkHostAndPort(host, std::to_string(port));
+    }
+    catch (Exception & e)
+    {
+        e.addMessage("The address of an HDFS datanode, which the namenode returned");
+        throw;
+    }
 }
 
 /// The same as `DFSUtilClient.getNameNodeIds` and `DFSUtilClient.getAddressesForNameserviceId` in Hadoop.
