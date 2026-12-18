@@ -2925,7 +2925,12 @@ QueryAnalyzer::QueryTreeNodesWithNames QueryAnalyzer::resolveUnqualifiedMatcher(
                 node_to_projection_name.emplace(column_node, identifier.getFullName());
             }
 
-            result.emplace_back(column_node, resolved_column ? resolved_column->getColumnName() : identifier.getFullName());
+            /// The result of the compatibility lookup (see `tryResolveAliasColumnByArrayJoinAlias`) has the name of the identifier
+            /// as it is written, also if it is a column: an `ARRAY JOIN` above can make the subcolumn a column, with the name
+            /// of the subcolumn. The projection and the transformers of the matcher take this name.
+            bool has_name_of_resolved_column = resolved_column && !resolve_result.is_alias_column_by_array_join_alias;
+
+            result.emplace_back(column_node, has_name_of_resolved_column ? resolved_column->getColumnName() : identifier.getFullName());
         }
         return result;
     }

@@ -70,6 +70,11 @@ tuple elements
 1	one	1	one	1	one
 2	two	2	two	2	two
 7	seven	7	seven	7	seven
+1	100
+2	200
+10	10	10	Nullable(UInt64)
+20	20	20	Nullable(UInt64)
+\N	\N	\N	Nullable(UInt64)
 above the array join
 [1,2]	[1,2]
 1	1
@@ -83,6 +88,13 @@ above the array join
 aa.v
 1
 2
+1
+2
+99
+99
+['x','y']
+['x','y']
+toString(aa.v)
 1
 2
 ['one','two']	Array(LowCardinality(String))

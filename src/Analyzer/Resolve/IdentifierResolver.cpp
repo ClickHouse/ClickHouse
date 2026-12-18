@@ -3,6 +3,7 @@
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/NestedUtils.h>
 
@@ -2990,19 +2991,43 @@ std::optional<String> tryGetNameOfColumnOrSubcolumn(const IQueryTreeNode * expre
     return column_name;
 }
 
-/// The name of the element that `tupleElement` takes from a tuple, by its name or by its index. It is the name
-/// of a subcolumn. The tuple can be inside of arrays: then the function and the subcolumn are the arrays of the elements.
+/// Returns true for the names of the subcolumns of `Nullable` and of an array: `null`, `size0`, `size1` and so on.
+bool isNameOfSubcolumnOfNullableOrArray(std::string_view name)
+{
+    if (name == "null")
+        return true;
+
+    if (!name.starts_with("size") || name.size() == 4)
+        return false;
+
+    name.remove_prefix(4);
+    for (char digit : name)
+    {
+        if (digit < '0' || digit > '9')
+            return false;
+    }
+
+    return true;
+}
+
+/** The name of the element that `tupleElement` takes from a tuple, by its name or by its index, if the subcolumn with
+  * that name is the same element. The tuple is taken as `tupleElement` takes it: `Nullable` or not, and inside of any
+  * number of arrays. Then the function and the subcolumn are the arrays of the elements.
+  *
+  * The name of an element is not always the name of the same subcolumn:
+  * - the subcolumn `x.y` is the element `y` of the element `x`, also if the tuple has an element with the name `x.y`.
+  *   So an element with a dot in its name is not taken, and an element `x` is not taken if the name of another element
+  *   starts with `x.`: a path inside of `x` would be read as that element;
+  * - `null` and `size0` are the subcolumns of `Nullable` and of an array.
+  */
 std::optional<String> tryGetTupleElementName(const DataTypePtr & type, const Field & name_or_index)
 {
-    if (name_or_index.getType() == Field::Types::String)
-        return name_or_index.safeGet<String>();
-
-    if (name_or_index.getType() != Field::Types::UInt64 && name_or_index.getType() != Field::Types::Int64)
-        return {};
-
     const IDataType * tuple_type_in_arrays = type.get();
     while (const auto * array_type = typeid_cast<const DataTypeArray *>(tuple_type_in_arrays))
         tuple_type_in_arrays = array_type->getNestedType().get();
+
+    if (const auto * nullable_type = typeid_cast<const DataTypeNullable *>(tuple_type_in_arrays))
+        tuple_type_in_arrays = nullable_type->getNestedType().get();
 
     const auto * tuple_type = typeid_cast<const DataTypeTuple *>(tuple_type_in_arrays);
     if (!tuple_type)
@@ -3013,11 +3038,19 @@ std::optional<String> tryGetTupleElementName(const DataTypePtr & type, const Fie
 
     /// The position of the element, from 1, as `tupleElement` counts it: a negative index is counted from the end.
     UInt64 position = 0;
-    if (name_or_index.getType() == Field::Types::UInt64)
+    if (name_or_index.getType() == Field::Types::String)
+    {
+        auto position_by_name = tuple_type->tryGetPositionByName(name_or_index.safeGet<String>());
+        if (!position_by_name)
+            return {};
+
+        position = *position_by_name + 1;
+    }
+    else if (name_or_index.getType() == Field::Types::UInt64)
     {
         position = name_or_index.safeGet<UInt64>();
     }
-    else
+    else if (name_or_index.getType() == Field::Types::Int64)
     {
         Int64 index = name_or_index.safeGet<Int64>();
         if (index >= 0)
@@ -3034,11 +3067,26 @@ std::optional<String> tryGetTupleElementName(const DataTypePtr & type, const Fie
             position = elements_size - position_from_end + 1;
         }
     }
+    else
+    {
+        return {};
+    }
 
     if (position == 0 || position > elements_size)
         return {};
 
-    return element_names[position - 1];
+    const auto & element_name = element_names[position - 1];
+    if (element_name.find('.') != String::npos || isNameOfSubcolumnOfNullableOrArray(element_name))
+        return {};
+
+    String nested_path_prefix = element_name + '.';
+    for (const auto & other_element_name : element_names)
+    {
+        if (other_element_name.starts_with(nested_path_prefix))
+            return {};
+    }
+
+    return element_name;
 }
 
 /// A column of a table expression and the path of a subcolumn in it. The path is empty for the column itself.
@@ -3054,7 +3102,8 @@ struct ColumnWithSubcolumnPath
   * - a column of the table expression with the name of the subcolumn, `a.keys`, when the storage reads subcolumns;
   * - `getSubcolumn(a, 'keys')` otherwise, and `getSubcolumn(getSubcolumn(a, 'x'), 'y')` for a path;
   * - `mapKeys(a)` and `mapValues(a)`, which are the subcolumns `keys` and `values` of a `Map`;
-  * - `tupleElement(a, 'x')` and `tupleElement(a, 1)` (`a.1`, `a.-1`), which is the subcolumn with the name of the element;
+  * - `tupleElement(a, 'x')` and `tupleElement(a, 1)` (`a.1`, `a.-1`), which is the subcolumn with the name of the element
+  *   if that name cannot be read in another way (see `tryGetTupleElementName`);
   * - an `ALIAS` column of the table expression that stands for any of these, if the conversion to its declared type
   *   (`_CAST`) does not change the values. It is checked for every `ALIAS` column on the way, because a conversion
   *   of an `ALIAS` column in the middle changes the values of the columns that refer to it.
@@ -3487,7 +3536,7 @@ IdentifierResolveResult IdentifierResolver::tryResolveAliasColumnByArrayJoinAlia
 
     /// The result has the name of the identifier as it is written, not the name of the subcolumn, also where a column
     /// is taken with its own name: in the list of `COLUMNS`, if an `ARRAY JOIN` above has made the subcolumn a column.
-    node_to_projection_name.insert_or_assign(resolve_result.resolved_identifier, identifier_lookup.identifier.getFullName());
+    resolve_result.is_alias_column_by_array_join_alias = true;
 
     return resolve_result;
 }

@@ -297,6 +297,33 @@ SELECT bb.1, bb.2, bb.first, bb.second, bb.signed, bb.last FROM t_array_join_ali
 
 DROP TABLE t_array_join_alias_tuple;
 
+DROP TABLE IF EXISTS t_array_join_alias_tuple_names;
+
+CREATE TABLE t_array_join_alias_tuple_names
+(
+    a Array(Tuple(x Tuple(y UInt64), `x.y` UInt64)),
+    n Array(Nullable(Tuple(x UInt64, y UInt64))),
+    `a.dotted` Array(UInt64) ALIAS tupleElement(a, 'x.y'),
+    `a.dotted_by_index` Array(UInt64) ALIAS a.2,
+    `a.nested` Array(Tuple(y UInt64)) ALIAS tupleElement(a, 'x'),
+    `n.by_name` Array(Nullable(UInt64)) ALIAS tupleElement(n, 'y'),
+    `n.by_index` Array(Nullable(UInt64)) ALIAS tupleElement(n, 2)
+) ENGINE = Memory;
+
+INSERT INTO t_array_join_alias_tuple_names VALUES ([(tuple(1), 100), (tuple(2), 200)], [(1, 10), (2, 20), NULL]);
+
+-- The subcolumn `x.y` is the element `y` of the element `x`, not the element with the name `x.y`. So an element with a dot
+-- in its name is not a subcolumn, and the element `x` is not taken either: a path inside of it would be read as `x.y`.
+SELECT aa.x.y, tupleElement(aa, 'x.y') FROM t_array_join_alias_tuple_names ARRAY JOIN a AS aa ORDER BY ALL;
+SELECT aa.dotted FROM t_array_join_alias_tuple_names ARRAY JOIN a AS aa; -- { serverError UNKNOWN_IDENTIFIER }
+SELECT aa.dotted_by_index FROM t_array_join_alias_tuple_names ARRAY JOIN a AS aa; -- { serverError UNKNOWN_IDENTIFIER }
+SELECT aa.nested FROM t_array_join_alias_tuple_names ARRAY JOIN a AS aa; -- { serverError UNKNOWN_IDENTIFIER }
+
+-- The tuple can be Nullable, as for tupleElement.
+SELECT nn.y, nn.by_name, nn.by_index, toTypeName(nn.by_index) FROM t_array_join_alias_tuple_names ARRAY JOIN n AS nn ORDER BY ALL;
+
+DROP TABLE t_array_join_alias_tuple_names;
+
 SELECT 'above the array join';
 
 DROP TABLE IF EXISTS t_array_join_alias_stages;
@@ -321,6 +348,9 @@ SELECT aa.values, aa.v, bb.values FROM t_array_join_alias_stages ARRAY JOIN a AS
 -- The name of the result is the identifier as it is written, also in the list of COLUMNS when the subcolumn has become a column.
 SELECT COLUMNS(aa.v) FROM t_array_join_alias_stages ARRAY JOIN a AS aa ARRAY JOIN aa.values ORDER BY aa.v FORMAT TSVWithNames;
 SELECT `aa.v` FROM (SELECT COLUMNS(aa.v) FROM t_array_join_alias_stages ARRAY JOIN a AS aa ARRAY JOIN aa.values) ORDER BY 1;
+SELECT COLUMNS(aa.v) REPLACE (99 AS `aa.v`) FROM t_array_join_alias_stages ARRAY JOIN a AS aa ARRAY JOIN aa.values;
+SELECT COLUMNS(aa.keys, aa.v) EXCEPT (`aa.v`) FROM t_array_join_alias_stages ARRAY JOIN a AS aa ARRAY JOIN aa.values;
+SELECT COLUMNS(aa.v) APPLY (toString) FROM t_array_join_alias_stages ARRAY JOIN a AS aa ARRAY JOIN aa.values ORDER BY ALL FORMAT TSVWithNames;
 
 -- The alias is of another ARRAY JOIN now, which has no such column.
 SELECT aa.v FROM t_array_join_alias_stages ARRAY JOIN a AS aa ARRAY JOIN [map('z', 3)] AS aa; -- { serverError UNKNOWN_IDENTIFIER }
