@@ -92,6 +92,124 @@ struct DateTimeSubsecondPart
     UInt8 digits;
 };
 
+inline bool readDigitPair(const char * p, UInt8 & value)
+{
+    const auto tens = static_cast<UInt8>(p[0] - '0');
+    const auto units = static_cast<UInt8>(p[1] - '0');
+    if (tens > 9 || units > 9)
+        return false;
+    value = static_cast<UInt8>(10 * tens + units);
+    return true;
+}
+
+struct CanonicalDateTime
+{
+    UInt16 year = 0;
+    UInt8 month = 0;
+    UInt8 day = 0;
+    UInt8 hour = 0;
+    UInt8 minute = 0;
+    UInt8 second = 0;
+
+    /// The caller has checked that at least ten bytes are available for `YYYY-MM-DD`.
+    bool readDate(const char * s)
+    {
+        UInt8 century;
+        UInt8 short_year;
+        if (s[4] != '-' || s[7] != '-' || !readDigitPair(s, century) || !readDigitPair(s + 2, short_year)
+            || !readDigitPair(s + 5, month) || !readDigitPair(s + 8, day))
+            return false;
+        year = static_cast<UInt16>(century * 100 + short_year);
+        return true;
+    }
+
+    /// The caller has checked that at least nineteen bytes are available for `YYYY-MM-DD hh:mm:ss`.
+    bool readTime(const char * s)
+    {
+        return (s[10] == ' ' || s[10] == 'T') && s[13] == ':' && s[16] == ':'
+            && readDigitPair(s + 11, hour) && readDigitPair(s + 14, minute) && readDigitPair(s + 17, second);
+    }
+};
+
+/// Complete the common timestamp layouts in the current buffer. On a partial match the general
+/// parser must still see the original input, including any fractional digits or time zone.
+ALWAYS_INLINE bool tryFinishCanonicalDateTime(
+    time_t & res,
+    ReadBuffer & in,
+    const DateLUTImpl & local_time_zone,
+    const DateLUTImpl & utc_time_zone,
+    DateTimeSubsecondPart * fractional,
+    const CanonicalDateTime & date,
+    size_t length,
+    size_t available)
+{
+    if (date.year < DATE_LUT_MIN_YEAR || date.year > DATE_LUT_MAX_YEAR
+        || date.month < 1 || date.month > 12 || date.day < 1 || date.day > 31)
+        return false;
+
+    const char * s = in.position();
+    UInt32 fraction = 0;
+    UInt8 digits = 0;
+    if (length < available && s[length] == '.')
+    {
+        ++length;
+        /// Read complete groups of three digits for milliseconds, microseconds and nanoseconds.
+        while (available - length >= 3 && digits < 9 && isNumericASCII(s[length])
+            && isNumericASCII(s[length + 1]) && isNumericASCII(s[length + 2]))
+        {
+            const auto group = (s[length] - '0') * 100 + (s[length + 1] - '0') * 10 + (s[length + 2] - '0');
+            fraction = fraction * 1000 + static_cast<UInt32>(group);
+            digits += 3;
+            length += 3;
+        }
+        while (length < available && isNumericASCII(s[length]) && digits < 9)
+        {
+            fraction = fraction * 10 + static_cast<UInt32>(s[length] - '0');
+            ++digits;
+            ++length;
+        }
+        if (!digits)
+            return false;
+    }
+
+    Int32 offset = 0;
+    const DateLUTImpl * zone = &local_time_zone;
+    if (length < available && s[length] == 'Z')
+    {
+        zone = &utc_time_zone;
+        ++length;
+    }
+    else if (length < available && (s[length] == '+' || s[length] == '-'))
+    {
+        UInt8 hours;
+        UInt8 minutes;
+        if (available - length < 6 || s[length + 3] != ':'
+            || !readDigitPair(s + length + 1, hours) || !readDigitPair(s + length + 4, minutes))
+            return false;
+        offset = (s[length] == '-' ? -1 : 1) * (hours * 3600 + minutes * 60);
+        zone = &utc_time_zone;
+        length += 6;
+    }
+
+    /// A refill can extend the last field or supply a time zone.
+    if (length == available)
+    {
+        if (!in.isMemoryBuffer())
+            return false;
+    }
+    else if (s[length] != ',' && s[length] != '"' && s[length] != '\t' && s[length] != '\n' && s[length] != '\r')
+        return false;
+
+    if (date.day > 28 && date.day > zone->daysInMonth(date.year, date.month))
+        return false;
+
+    res = zone->makeDateTime(date.year, date.month, date.day, date.hour, date.minute, date.second) - offset;
+    if (fractional)
+        *fractional = {fraction, digits};
+    in.position() += length;
+    return true;
+}
+
 template <typename ReturnType, bool is_us_style, bool strict = false, bool is_64 = false>
 ReturnType parseDateTimeBestEffortImpl(
     time_t & res,
@@ -208,10 +326,8 @@ ReturnType parseDateTimeBestEffortImpl(
             || (len == 6 && 0 == strncasecmp(word, "Sunday", 6));
     };
 
-    /// Fast path for the canonical 'YYYY-MM-DD hh:mm:ss' / 'YYYY-MM-DD' layout (what toString(DateTime/DateTime64)
-    /// emits). Reads the fixed-offset fields directly, then falls through to the general loop below for any
-    /// optional fractional/timezone tail and to the shared finalization. It is a strict subset of the general
-    /// parser: it only engages when the token matches exactly and ends cleanly, otherwise the general loop runs.
+    /// Read the canonical `YYYY-MM-DD hh:mm:ss` or `YYYY-MM-DD` prefix. Finish complete tokens here
+    /// and leave other suffixes to the general parser.
     ///
     /// Prime the working buffer before reading position()/buffer().end(): an unprimed ReadBuffer has a
     /// null/empty buffer, so `s + date_length` would be pointer arithmetic on null. eof() is cheap on the
@@ -229,39 +345,36 @@ ReturnType parseDateTimeBestEffortImpl(
         /// into the primed working buffer) and is non-negative since position() never passes buffer().end().
         const size_t available = static_cast<size_t>(buffer_end - s);
 
-        auto is_two_digits = [](const char * p) { return isNumericASCII(p[0]) && isNumericASCII(p[1]); };
-
-        const bool date_matches =
-            available >= date_length
-            && isNumericASCII(s[0]) && isNumericASCII(s[1]) && isNumericASCII(s[2]) && isNumericASCII(s[3])
-            && s[4] == '-' && is_two_digits(s + 5)
-            && s[7] == '-' && is_two_digits(s + 8)
-            && isSymbolIn('-', allowed_date_delimiters);
-
-        if (date_matches)
+        /// A ten-byte memory buffer may contain either a date or a complete Unix timestamp.
+        if constexpr (!strict)
         {
-            const bool time_matches =
-                available >= date_time_length
-                && (s[10] == ' ' || s[10] == 'T')
-                && is_two_digits(s + 11) && s[13] == ':'
-                && is_two_digits(s + 14) && s[16] == ':'
-                && is_two_digits(s + 17);
+            if (available == 10 && s[4] != '-' && overflow == DateTimeOverflow::Saturate && in.isMemoryBuffer())
+            {
+                UInt64 value = 0;
+                size_t i = 0;
+                for (; i < 10 && isNumericASCII(s[i]); ++i)
+                    value = value * 10 + static_cast<UInt64>(s[i] - '0');
+                if (i == 10)
+                {
+                    res = static_cast<time_t>(value);
+                    in.position() += 10;
+                    return ReturnType(true);
+                }
+            }
+        }
 
+        CanonicalDateTime date;
+        if (available >= date_length && date.readDate(s) && isSymbolIn('-', allowed_date_delimiters))
+        {
+            const bool time_matches = available >= date_time_length && date.readTime(s);
             const size_t length = time_matches ? date_time_length : date_length;
 
-            /// Capture the field values while `s` is still valid: the boundary probe below may refill the
-            /// buffer and invalidate `s`.
-            const UInt16 fp_year = (s[0] - '0') * 1000 + (s[1] - '0') * 100 + (s[2] - '0') * 10 + (s[3] - '0');
-            const UInt8 fp_month = (s[5] - '0') * 10 + (s[6] - '0');
-            const UInt8 fp_day = (s[8] - '0') * 10 + (s[9] - '0');
-            UInt8 fp_hour = 0;
-            UInt8 fp_minute = 0;
-            UInt8 fp_second = 0;
-            if (time_matches)
+            if constexpr (!strict)
             {
-                fp_hour = (s[11] - '0') * 10 + (s[12] - '0');
-                fp_minute = (s[14] - '0') * 10 + (s[15] - '0');
-                fp_second = (s[17] - '0') * 10 + (s[18] - '0');
+                /// A date followed by a comma may still have a time part.
+                if ((time_matches || available == date_length) && overflow == DateTimeOverflow::Saturate
+                    && tryFinishCanonicalDateTime(res, in, local_time_zone, utc_time_zone, fractional, date, length, available))
+                    return ReturnType(true);
             }
 
             const char * const next = s + length;
@@ -287,15 +400,15 @@ ReturnType parseDateTimeBestEffortImpl(
 
             if (engage)
             {
-                year = fp_year;
+                year = date.year;
                 note_year_was_read();
-                month = fp_month;
-                day_of_month = fp_day;
+                month = date.month;
+                day_of_month = date.day;
                 if (time_matches)
                 {
-                    hour = fp_hour;
-                    minute = fp_minute;
-                    second = fp_second;
+                    hour = date.hour;
+                    minute = date.minute;
+                    second = date.second;
                     has_time = true;
                 }
                 /// The boundary branch already advanced to buffer_end (and any refill kept the position there).
