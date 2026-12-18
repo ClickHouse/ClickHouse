@@ -28,6 +28,7 @@
 #include <Parsers/ASTCreateWasmFunctionQuery.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTFunction.h>
+#include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTOrderByElement.h>
 #include <Parsers/ASTSelectQuery.h>
@@ -630,6 +631,25 @@ void TreeOptimizer::optimizeIf(ASTPtr & query, Aliases & aliases, bool if_chain_
         OptimizeIfChainsVisitor().visit(query);
 }
 
+void TreeOptimizer::foldIfWithConstantCondition(ASTPtr & query)
+{
+    /// The first part of a compound identifier may be an alias too (an element of a tuple). A name that is shadowed, e.g. by
+    /// an argument of a lambda, is counted as well: then the `if` is kept, which is correct anyway.
+    std::unordered_set<String> referenced_names;
+    std::function<void(const IAST &)> collect_names = [&](const IAST & ast)
+    {
+        if (const auto * identifier = ast.as<ASTIdentifier>())
+            referenced_names.insert(identifier->name_parts.empty() ? identifier->name() : identifier->name_parts.front());
+        for (const auto & child : ast.children)
+            collect_names(*child);
+    };
+    collect_names(*query);
+
+    Aliases aliases;
+    OptimizeIfWithConstantConditionVisitorData visitor_data(aliases, &referenced_names);
+    OptimizeIfWithConstantConditionVisitor(visitor_data).visit(query);
+}
+
 void TreeOptimizer::optimizeCountConstantAndSumOne(ASTPtr & query, ContextPtr context)
 {
     RewriteCountVariantsVisitor(context).visit(query);
@@ -730,8 +750,7 @@ void TreeOptimizer::apply(ASTPtr & query, TreeRewriterResult & result,
         optimizeInjectiveFunctionsInsideUniq(query, result.source_columns, context);
 
     /// Eliminate min/max/any aggregators of functions of GROUP BY keys.
-    /// GROUPING SETS with a single set is classified as an ordinary GROUP BY by ExpressionAnalyzer
-    /// (see analyzeAggregation), so it emits no rows with a key absent from the aggregated set and
+    /// `GROUPING SETS` with a single set emits no rows with a key absent from the aggregated set, so
     /// the elimination stays valid; only the multi-set form has to be skipped.
     const bool is_multi_set_grouping_sets = select_query->group_by_with_grouping_sets
         && select_query->groupBy() && select_query->groupBy()->children.size() > 1;

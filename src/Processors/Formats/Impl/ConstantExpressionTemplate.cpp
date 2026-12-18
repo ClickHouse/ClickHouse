@@ -15,14 +15,18 @@
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/FieldToDataType.h>
 #include <Functions/FunctionFactory.h>
-#include <Interpreters/ExpressionAnalyzer.h>
+#include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
+#include <Functions/UserDefined/UserDefinedSQLFunctionVisitor.h>
+#include <Interpreters/ExecuteScalarSubqueriesVisitor.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/PreparedSets.h>
 #include <Interpreters/ReplaceQueryParameterVisitor.h>
-#include <Interpreters/TreeRewriter.h>
+#include <Interpreters/TreeOptimizer.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/convertFieldToType.h>
 #include <Interpreters/castColumn.h>
+#include <Interpreters/misc.h>
+#include <Interpreters/substituteLambdaAliases.h>
 #include <IO/Operators.h>
 #include <IO/ReadHelpers.h>
 #include <DataTypes/Serializations/ISerialization.h>
@@ -32,6 +36,7 @@
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTQueryParameter.h>
 #include <Parsers/CommonParsers.h>
+#include <Planner/AnalyzeExpression.h>
 #include <Processors/Formats/Impl/ConstantExpressionTemplate.h>
 #include <Parsers/ExpressionElementParsers.h>
 #include <boost/functional/hash.hpp>
@@ -42,6 +47,7 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsBool enable_named_columns_in_function_tuple;
     extern const SettingsUInt64 max_parser_backtracks;
     extern const SettingsUInt64 max_parser_depth;
 }
@@ -232,6 +238,8 @@ public:
     ContextPtr context;
     const VectorWithMemoryTracking<std::optional<LiteralTokenInfo>> & token_info_vec;
     size_t token_info_index = 0;
+    /// Inside the set of `IN` the literals are not replaced.
+    bool inside_set_of_in = false;
 
     ReplaceLiteralsVisitor(ContextPtr context_, const VectorWithMemoryTracking<std::optional<LiteralTokenInfo>> & token_info_vec_)
         : context(context_), token_info_vec(token_info_vec_) { }
@@ -251,11 +259,19 @@ public:
     }
 
 private:
-    void visitChildren(ASTPtr & ast, const ColumnNumbers & dont_visit_children, const VectorWithMemoryTracking<char> & force_nullable)
+    void visitChildren(
+        ASTPtr & ast, const ColumnNumbers & dont_visit_children, const VectorWithMemoryTracking<char> & force_nullable, bool is_in)
     {
         for (size_t i = 0; i < ast->children.size(); ++i)
-            if (std::find(dont_visit_children.begin(), dont_visit_children.end(), i) == dont_visit_children.end())
-                visit(ast->children[i], force_nullable[i]);
+        {
+            if (std::find(dont_visit_children.begin(), dont_visit_children.end(), i) != dont_visit_children.end())
+                continue;
+
+            /// The set of `IN` is a constant: `x IN (1, 2)` has another meaning than `x IN (column)`, so its literals are not replaced.
+            bool was_inside_set_of_in = std::exchange(inside_set_of_in, inside_set_of_in || (is_in && i == 1));
+            visit(ast->children[i], force_nullable[i]);
+            inside_set_of_in = was_inside_set_of_in;
+        }
     }
 
     void visit(ASTFunction & function, bool force_nullable)
@@ -282,7 +298,7 @@ private:
             if (idx < force_nullable_arguments.size())
                 force_nullable_arguments[idx] = true;
 
-        visitChildren(function.arguments, dont_visit_children, force_nullable_arguments);
+        visitChildren(function.arguments, dont_visit_children, force_nullable_arguments, functionIsInOrGlobalInOperator(function.name));
     }
 
     bool visitIfLiteral(ASTPtr & ast, bool force_nullable)
@@ -326,6 +342,15 @@ private:
                     if (value.isNull())
                         return true;
             }
+
+            /// A literal of the set of `IN` that would become a placeholder makes no template, as before the analyzer
+            /// was used for it, and the rows are calculated one by one. Keeping the literals of the set in the template
+            /// would change the result of the expression: the other literals become placeholders of wider types
+            /// (`bitNot(0)` is `UInt64` there, and `UInt8` otherwise). The literals that are never replaced (an array
+            /// of only `NULL`, a tuple with `NULL`) keep the template, as before.
+            if (inside_set_of_in)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                                "The set of IN is not supported in a template of a constant expression, the rows are calculated one by one");
 
             /// When generating placeholder names, ensure that we use names
             /// requiring quotes to be valid identifiers. This prevents the
@@ -403,6 +428,64 @@ private:
 };
 
 
+/// With `enable_named_columns_in_function_tuple`, an alias of an argument of `tuple` names the element of the tuple, and `CAST`
+/// to the type of the column matches the elements of a named tuple by name. But the elements are inserted by position, whatever
+/// the aliases are, as when a row is calculated without a template. An argument inside `identity` gives no name to the element,
+/// while its alias stays visible to the rest of the expression.
+///
+/// `identity` is not calculated at the analysis, so inside an argument that must be a constant (`inside_always_constant_argument`)
+/// the aliased argument is put inside `tupleElement(tuple(argument), 1)` instead: it gives no name to the element either, and it is
+/// folded into a constant.
+///
+/// `formatRow` names the fields of the row by the names of the tuples in its arguments (`names_reach_format_row`), so the
+/// tuples whose names reach the formatted row through other tuples, arrays and maps keep them. A tuple under any other
+/// function, e.g. `CAST`, gives no names to its elements, because they are not seen in the row, but would match by name.
+static void wrapAliasedArgumentsOfTupleIntoIdentity(
+    ASTPtr & ast, const ContextPtr & context, bool inside_always_constant_argument, bool names_reach_format_row)
+{
+    auto * function = ast->as<ASTFunction>();
+    if (!function || !function->arguments)
+        return;
+
+    auto & arguments = function->arguments->children;
+
+    bool is_format_row = function->name == "formatRow" || function->name == "formatRowNoNewline";
+    bool is_tuple = function->name == "tuple";
+    bool passes_names_to_format_row = is_format_row
+        || (names_reach_format_row && (is_tuple || function->name == "array" || function->name == "map"));
+
+    ColumnNumbers always_constant_arguments;
+    if (auto resolver = FunctionFactory::instance().tryGet(function->name, context))
+        always_constant_arguments = resolver->getArgumentsThatAreAlwaysConstant();
+
+    bool is_lambda = isASTLambdaFunction(*function);
+    bool is_in = functionIsInOrGlobalInOperator(function->name);
+    for (size_t i = 0; i < arguments.size(); ++i)
+    {
+        /// The parameters of a lambda are not expressions, and the set of `IN` is a constant, in which the names mean nothing.
+        if ((is_lambda && i == 0) || (is_in && i == 1))
+            continue;
+        bool is_always_constant
+            = std::find(always_constant_arguments.begin(), always_constant_arguments.end(), i) != always_constant_arguments.end();
+        wrapAliasedArgumentsOfTupleIntoIdentity(
+            arguments[i], context, inside_always_constant_argument || is_always_constant, passes_names_to_format_row);
+    }
+
+    if (is_tuple && !names_reach_format_row)
+    {
+        for (auto & argument : arguments)
+        {
+            if (argument->tryGetAlias().empty())
+                continue;
+            if (inside_always_constant_argument)
+                argument = makeASTFunction("tupleElement", makeASTFunction("tuple", std::move(argument)), make_intrusive<ASTLiteral>(UInt64(1)));
+            else
+                argument = makeASTFunction("identity", std::move(argument));
+        }
+    }
+}
+
+
 /// Expression template is a sequence of tokens and data types of literals.
 /// E.g. template of "position('some string', 'other string') != 0" is
 /// ["position", "(", DataTypeString, ",", DataTypeString, ")", "!=", DataTypeUInt64]
@@ -449,18 +532,46 @@ ConstantExpressionTemplate::TemplateStructure::TemplateStructure(LiteralsInfo & 
         ++prev_end;
     }
 
+    /// The literals in the bodies of lambdas are not replaced, so a condition of `if` there can be a constant. Replace such an `if`
+    /// by its branch, as `TreeRewriter` did before the template was analyzed: the analysis rejects e.g. a condition of type `Int8`.
+    /// As in `TreeRewriter`, the SQL UDFs are inlined and the scalar subqueries are executed before, because the condition may come
+    /// from them. The analysis below would do both anyway.
+    if (!UserDefinedSQLFunctionFactory::instance().empty())
+        UserDefinedSQLFunctionVisitor::visit(expression, context);
+    {
+        Scalars scalars;
+        Scalars local_scalars;
+        ExecuteScalarSubqueriesVisitor::Data scalar_subqueries_data{
+            WithContext{context}, /*subquery_depth=*/ 0, scalars, local_scalars, /*only_analyze=*/ false,
+            /*is_create_parameterized_view=*/ false, /*replace_only_to_literals=*/ true, /*max_literal_size=*/ std::nullopt};
+        ExecuteScalarSubqueriesVisitor(scalar_subqueries_data).visit(expression);
+    }
+    /// `TreeRewriter` also substituted the aliases defined in the bodies of lambdas outside them, where the analysis does not see them.
+    substituteLambdaAliases(expression);
+    TreeOptimizer::foldIfWithConstantCondition(expression);
+
+    /// After the `if` is replaced: the branch with an alias may become an argument of a tuple.
+    if (context->getSettingsRef()[Setting::enable_named_columns_in_function_tuple])
+        wrapAliasedArgumentsOfTupleIntoIdentity(expression, context, /*inside_always_constant_argument=*/ false, /*names_reach_format_row=*/ false);
+
     addNodesToCastResult(result_type, expression, null_as_default);
 
-    auto syntax_result = TreeRewriter(context).analyze(expression, literals.getNamesAndTypesList());
+    /// The result column has the name of the expression as it is passed to the analysis.
     result_column_name = expression->getColumnName();
-    ExpressionAnalyzer analyzer(expression, syntax_result, context);
-    actions_on_literals = analyzer.getActions(false);
+    /// The sets of `IN` subqueries are left unbuilt to be rejected below, as without a template the row is
+    /// evaluated as a single expression, which does not allow them.
+    std::vector<FutureSetFromSubqueryPtr> unbuilt_subquery_sets; // STYLE_CHECK_ALLOW_STD_CONTAINERS: the type of the out-parameter of `analyzeExpressionToActionsDAG`
+    auto actions_dag = analyzeExpressionToActionsDAG(
+        expression, literals.getNamesAndTypesList(), context,
+        /* add_aliases */ false, /* project_result */ true, /* build_subquery_sets */ false, &unbuilt_subquery_sets);
+    actions_on_literals = std::make_shared<ExpressionActions>(
+        std::move(actions_dag), ExpressionActionsSettings(context, CompileExpressions::no), /* project_inputs */ false);
     if (actions_on_literals->hasArrayJoin())
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
                         "Array joins are not allowed in constant expressions for IN, VALUES, LIMIT and similar sections.");
 
     /// `evaluateAll` executes the actions directly, so the sets of `IN` subqueries are never built.
-    if (analyzer.getPreparedSets()->hasSubqueries())
+    if (!unbuilt_subquery_sets.empty())
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
                         "Subqueries are not allowed in constant expressions for IN, VALUES, LIMIT and similar sections.");
 

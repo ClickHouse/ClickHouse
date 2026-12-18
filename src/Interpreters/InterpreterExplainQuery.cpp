@@ -1055,7 +1055,6 @@ InterpreterExplainQuery::AnalyzedInnerQuery & InterpreterExplainQuery::getAnalyz
     /// Mirror the context and option setup that executeImpl applies before planning the inner SELECT,
     /// so the effective ignore_quota / ignore_limits we expose match what actual execution would use.
     auto inner_options = options;
-    inner_options.setExplain();
 
     auto planning_context = Context::createCopy(getContext());
     planning_context->setIsExplain(true);
@@ -1126,7 +1125,6 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
     explain_context->setIsExplain(true);
     ContextPtr query_context = explain_context;
 
-    options.setExplain();
     options.max_step_description_length = query_context->getSettingsRef()[Setting::query_plan_max_step_description_length];
 
     /// https://github.com/ClickHouse/ClickHouse/issues/88467

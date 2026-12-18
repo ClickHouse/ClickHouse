@@ -56,7 +56,6 @@ void LogicalExpressionsOptimizer::perform()
 
         /// Do not run, if AST was already converted to DAG.
         /// TODO This is temporary solution. We must completely eliminate conversion of AST to DAG.
-        /// (see ExpressionAnalyzer::normalizeTree)
         if (!inserted)
             return;
 

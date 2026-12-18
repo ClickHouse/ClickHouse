@@ -33,7 +33,6 @@
 #include <Interpreters/parseIdentifiersOrStringLiteralsWithSettings.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Planner/AnalyzeExpression.h>
-#include <Interpreters/InterpreterSelectQuery.h>
 #if CLICKHOUSE_CLOUD
 #include <Access/ContextAccess.h>
 #include <Access/EnabledMaskingPolicies.h>

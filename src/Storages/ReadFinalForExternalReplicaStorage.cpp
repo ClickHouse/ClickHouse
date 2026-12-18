@@ -13,8 +13,8 @@
 #include <Processors/Transforms/FilterTransform.h>
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/QueryPlan.h>
+#include <Processors/QueryPlan/ReadFromPreparedSource.h>
 #include <Interpreters/Context.h>
-#include <Interpreters/InterpreterSelectQuery.h>
 
 
 namespace DB
@@ -69,7 +69,7 @@ void readFinalFromNestedStorage(
 
     if (!query_plan.isInitialized())
     {
-        InterpreterSelectQuery::addEmptySourceToQueryPlan(
+        addEmptySourceToQueryPlan(
             query_plan, nested_snapshot->getSampleBlockForColumns(require_columns_name), query_info);
         return;
     }

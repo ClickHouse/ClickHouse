@@ -47,7 +47,7 @@ void ExpressionInfoMatcher::visit(const ASTFunction & ast_function, const ASTPtr
     else
     {
         /// User-defined functions are not registered in `FunctionFactory`, so they have to be resolved
-        /// through their own factories, the same way `ActionsVisitor` and `TreeOptimizer` do. Otherwise
+        /// through their own factories, the same way `TreeOptimizer` does. Otherwise
         /// a non-deterministic `EXECUTABLE` or `WASM` UDF looks like an unknown function here and is
         /// treated as deterministic, so a predicate over it may be pushed into a subquery and the
         /// function evaluated twice per row.

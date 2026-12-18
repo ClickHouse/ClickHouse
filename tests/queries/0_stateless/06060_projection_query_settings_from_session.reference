@@ -1,0 +1,30 @@
+transform_null_in
+in(n, (1, NULL))	Nullable(UInt8)
+sum(x)	AggregateFunction(sum, UInt32)
+0	100
+1	1
+\N	10
+transform_null_in, the table is loaded again
+0	100
+1	1
+\N	10
+aggregate_functions_null_for_empty
+k	UInt8
+sum(x)	AggregateFunction(sum, UInt32)
+1	11
+2	100
+aggregate_functions_null_for_empty, the table is loaded again
+1	11
+2	100
+aggregate_functions_null_for_empty, another ALTER
+k	UInt8
+sum(x)	AggregateFunction(sum, UInt32)
+1	11
+2	100
+3	1000
+legacy_column_name_of_tuple_literal
+equals(t, (1, 2))	UInt8
+sum(x)	AggregateFunction(sum, UInt32)
+legacy_column_name_of_tuple_literal, the table is loaded again
+0	10
+1	1

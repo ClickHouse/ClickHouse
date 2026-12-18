@@ -24,6 +24,10 @@ public:
         ContextPtr context);
 
     static void optimizeIf(ASTPtr & query, Aliases & aliases, bool if_chain_to_multiif, bool multiif_to_if);
+    /// Replace each `if` with a constant condition by its branch, as `TreeRewriter` did, in an expression that is analyzed
+    /// without it. The aliases are not substituted there, so an `if` is kept if the replacement would drop the definition
+    /// of an alias that is used in the expression.
+    static void foldIfWithConstantCondition(ASTPtr & query);
     static void optimizeCountConstantAndSumOne(ASTPtr & query, ContextPtr context);
     static void optimizeGroupByFunctionKeys(ASTSelectQuery * select_query);
 };

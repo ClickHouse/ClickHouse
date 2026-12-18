@@ -54,6 +54,7 @@
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
+#include <Parsers/ASTSubquery.h>
 #include <Parsers/ASTSetQuery.h>
 #include <Parsers/IAST.h>
 #include <Parsers/IdentifierQuotingStyle.h>
@@ -82,16 +83,19 @@
 #include <Interpreters/ClusterProxy/SelectStreamFactory.h>
 #include <Interpreters/ClusterProxy/executeQuery.h>
 #include <Interpreters/Cluster.h>
-#include <Interpreters/ExpressionAnalyzer.h>
+#include <Interpreters/ExecuteScalarSubqueriesVisitor.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/ExpressionContainsArrayJoin.h>
+#include <Interpreters/TreeOptimizer.h>
+#include <Interpreters/misc.h>
+#include <Interpreters/substituteLambdaAliases.h>
+#include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
+#include <Functions/UserDefined/UserDefinedSQLFunctionVisitor.h>
 #include <Planner/AnalyzeExpression.h>
-#include <Interpreters/InterpreterSelectQuery.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
 #include <Interpreters/InterpreterInsertQuery.h>
 #include <Interpreters/JoinedTables.h>
 #include <Interpreters/AddDefaultDatabaseVisitor.h>
-#include <Interpreters/TreeRewriter.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/DatabaseAndTableWithAlias.h>
@@ -109,6 +113,7 @@
 #include <Storages/Distributed/parseRemoteFunctionArguments.h>
 
 #include <Storages/buildQueryTreeForShard.h>
+#include <Storages/extractKeyExpressionList.h>
 #include <Storages/extractTableFunctionFromSelectQuery.h>
 #include <Storages/IStorageCluster.h>
 
@@ -138,6 +143,7 @@
 
 #include <memory>
 #include <filesystem>
+#include <unordered_set>
 
 namespace fs = std::filesystem;
 
@@ -286,9 +292,8 @@ UInt64 getMaximumFileNumber(const std::string & dir_path)
 struct KeyColumns
 {
     /// The source columns of the keys could not be established, and every column of the table has
-    /// to be treated as a key column. Set when the query comes without a query tree (the old analyzer
-    /// cannot be enabled since 26.9, so this is a safeguard) and for a column whose origin cannot be
-    /// traced (see `getKeyColumns`).
+    /// to be treated as a key column. Set when the query comes without a query tree and for a column
+    /// whose origin cannot be traced (see `getKeyColumns`).
     bool unknown = false;
     NameSet names;
 
@@ -304,9 +309,9 @@ KeyColumns getKeyColumns(const SelectQueryInfo & query_info, bool shards_finaliz
 
     if (!query_info.query_tree)
     {
-        /// Internal reads (e.g. of external tables) come with an empty `SelectQueryInfo`, and the old
-        /// interpreter still fills only the AST. Without the keys nothing relies on the shards; with
-        /// them, their source columns cannot be traced from the AST, so check all of them.
+        /// Internal reads (e.g. of external tables) come with an empty `SelectQueryInfo`. Without the
+        /// keys nothing relies on the shards; with them, their source columns cannot be traced from
+        /// the AST, so check all of them.
         const auto * select = query_info.query ? query_info.query->as<ASTSelectQuery>() : nullptr;
         result.unknown = select
             && (select->orderBy() || (shards_finalize_reductions && (select->groupBy() || select->limitBy() || select->distinct)));
@@ -413,17 +418,166 @@ std::string makeFormattedListOfShards(const ClusterPtr & cluster)
     return buf.str();
 }
 
+/// Collects the aliases of the sharding key that contain a dot (e.g. `a AS \`c.x\``), skipping subqueries,
+/// and all the names of identifiers and aliases, including the ones inside subqueries.
+void collectCompoundAliasesOfShardingKey(const ASTPtr & ast, std::vector<String> & compound_aliases, std::unordered_set<String> & used_names, bool inside_subquery)
+{
+    if (ast->as<ASTSubquery>() || ast->as<ASTSelectWithUnionQuery>())
+        inside_subquery = true;
+
+    const String & alias = ast->tryGetAlias();
+    if (!alias.empty())
+    {
+        used_names.insert(alias);
+        if (!inside_subquery && alias.contains('.') && std::find(compound_aliases.begin(), compound_aliases.end(), alias) == compound_aliases.end())
+            compound_aliases.push_back(alias);
+    }
+
+    if (const auto * identifier = ast->as<ASTIdentifier>())
+    {
+        used_names.insert(identifier->name());
+        if (!identifier->name_parts.empty())
+            used_names.insert(identifier->name_parts.front());
+    }
+
+    for (const auto & child : ast->children)
+        collectCompoundAliasesOfShardingKey(child, compound_aliases, used_names, inside_subquery);
+}
+
+/// Renames the compound aliases and the identifiers that refer to them, outside the expressions that define them.
+void renameCompoundAliasesOfShardingKey(ASTPtr & ast, const std::unordered_map<String, String> & new_names, std::vector<String> & defining_aliases)
+{
+    if (ast->as<ASTSubquery>() || ast->as<ASTSelectWithUnionQuery>())
+        return;
+
+    const String alias = ast->tryGetAlias();
+    auto new_alias = new_names.find(alias);
+
+    if (auto * identifier = ast->as<ASTIdentifier>())
+    {
+        /// An identifier that has an alias itself (`c.x AS z`) also refers to the compound alias. But `c.x AS \`c.x\``
+        /// defines the alias by the column, as `TreeRewriter` did not substitute an alias into its own definition.
+        auto it = new_names.find(identifier->name());
+        if (it != new_names.end() && it->first != alias
+            && std::find(defining_aliases.begin(), defining_aliases.end(), it->first) == defining_aliases.end())
+        {
+            ast = make_intrusive<ASTIdentifier>(it->second);
+            if (!alias.empty())
+                ast->setAlias(alias);
+        }
+        if (new_alias != new_names.end())
+            ast->setAlias(new_alias->second);
+        return;
+    }
+
+    if (new_alias != new_names.end())
+        defining_aliases.push_back(alias);
+
+    if (auto * function = ast->as<ASTFunction>(); function && function->arguments)
+    {
+        auto & arguments = function->arguments->children;
+        bool is_in = functionIsInOrGlobalInOperator(function->name);
+        for (size_t i = 0; i < arguments.size(); ++i)
+        {
+            /// The right side of `IN` may name a table. But a compound alias of the key is still an alias there:
+            /// `TreeRewriter` substituted it (`MarkTableIdentifiersVisitor` keeps the known aliases), and the analyzer
+            /// resolves an identifier on the right of `IN` as an expression before trying a table. An identifier there
+            /// that defines a compound alias (`b IN (arr AS \`c.x\`)`) is visited too, so that the alias is renamed.
+            if (is_in && i == 1)
+            {
+                const auto * right_identifier = arguments[i]->as<ASTIdentifier>();
+                if (right_identifier && !new_names.contains(right_identifier->name())
+                    && !new_names.contains(right_identifier->tryGetAlias()))
+                    continue;
+            }
+            renameCompoundAliasesOfShardingKey(arguments[i], new_names, defining_aliases);
+        }
+    }
+
+    if (new_alias != new_names.end())
+    {
+        defining_aliases.pop_back();
+        ast->setAlias(new_alias->second);
+    }
+}
+
 ExpressionActionsPtr buildShardingKeyExpression(const ASTPtr & sharding_key, ContextPtr context, const NamesAndTypesList & columns, bool project)
 {
-    /// Sharding key expressions go through the legacy `TreeRewriter` + `ExpressionAnalyzer`
-    /// path because `buildShardingKeyExpression` is invoked from `StorageDistributed`'s
-    /// constructor (table initialization).  The Analyzer helper `analyzeExpressionToActions`
-    /// eagerly executes subquery sets via `buildSetInplace`, which would run subqueries
-    /// during table init / DDL analysis instead of staying lazy — breaking startup if the
-    /// subquery source is unavailable.
+    /// A wildcard or a column matcher would be expanded into the columns that the table has now, so the
+    /// stored key would mean another expression after `ALTER TABLE ... ADD COLUMN`.
+    checkExpressionDoesntContainMatchersOutsideSubqueries(*sharding_key, "a sharding key");
+
+    /// A scalar subquery is replaced with its value in the AST of the sharding key itself. This AST is an
+    /// engine argument of the `CREATE` query that is being stored, so the value is calculated once, when
+    /// the table is created: rows are not placed differently after the table is loaded again, and loading
+    /// the table does not depend on the source of the subquery.
     ASTPtr query = sharding_key;
-    auto syntax_result = TreeRewriter(context).analyze(query, columns);
-    return ExpressionAnalyzer(query, syntax_result, context).getActions(project);
+    Scalars scalars;
+    Scalars local_scalars;
+    ExecuteScalarSubqueriesVisitor::Data scalar_subqueries_data{
+        WithContext{context}, /*subquery_depth=*/ 0, scalars, local_scalars, /*only_analyze=*/ false,
+        /*is_create_parameterized_view=*/ false, /*replace_only_to_literals=*/ true, /*max_literal_size=*/ std::nullopt};
+    ExecuteScalarSubqueriesVisitor(scalar_subqueries_data).visit(query);
+
+    /// `buildShardingKeyExpression` is invoked from the constructor of `StorageDistributed`, also when the
+    /// table is loaded at server startup, so the sets of `IN (subquery)` are not built here: executing
+    /// a subquery there would break the startup if its source is unavailable. Such a set stays unbuilt,
+    /// and the constructor detects it (`sharding_key_has_unbuilt_set`).
+    ///
+    /// An `if` with a constant condition is replaced with its branch before the analysis, as `TreeRewriter`
+    /// always did. A table that is already stored must keep loading: e.g. `if(toInt8(1), a, b)` is `a` here,
+    /// while the analyzer rejects the condition of type `Int8`. The name of the result may change, and the
+    /// constructor resolves it by structure (`tryFindShardingKeyOutput`).
+    ///
+    /// The SQL UDFs are inlined before, as `TreeRewriter` did, because the condition may come from them. The scalar
+    /// subqueries that they bring are executed after that, as `TreeRewriter` did too, so their values are seen by the fold.
+    /// They stay in the copy only, because the stored key keeps the call of the UDF.
+    ///
+    /// `TreeRewriter` also substituted an alias by its full name, so `c.x` meant the expression with the alias `c.x`,
+    /// even when the table has a column `c.x`. The analyzer looks up an alias only by the first part of a compound
+    /// identifier and would take the column, which would send the rows to other shards. So a compound alias and
+    /// the identifiers that refer to it are renamed to a name without a dot. An alias defined in the body of a lambda is
+    /// substituted for the identifiers outside it (`substituteLambdaAliases`).
+    ASTPtr folded_query = query->clone();
+    if (!UserDefinedSQLFunctionFactory::instance().empty())
+    {
+        UserDefinedSQLFunctionVisitor::visit(folded_query, context);
+        Scalars udf_scalars;
+        Scalars udf_local_scalars;
+        ExecuteScalarSubqueriesVisitor::Data udf_scalar_subqueries_data{
+            WithContext{context}, /*subquery_depth=*/ 0, udf_scalars, udf_local_scalars, /*only_analyze=*/ false,
+            /*is_create_parameterized_view=*/ false, /*replace_only_to_literals=*/ true, /*max_literal_size=*/ std::nullopt};
+        ExecuteScalarSubqueriesVisitor(udf_scalar_subqueries_data).visit(folded_query);
+    }
+    std::vector<String> compound_aliases;
+    std::unordered_set<String> used_names;
+    collectCompoundAliasesOfShardingKey(folded_query, compound_aliases, used_names, /*inside_subquery=*/ false);
+    if (!compound_aliases.empty())
+    {
+        /// A new name must not refer to anything else: a column, another alias or a lambda's argument.
+        for (const auto & column : columns)
+        {
+            used_names.insert(column.name);
+            used_names.insert(column.name.substr(0, column.name.find('.')));
+        }
+        std::unordered_map<String, String> compound_alias_new_names;
+        size_t suffix = 0;
+        for (const auto & compound_alias : compound_aliases)
+        {
+            String new_name;
+            do
+            {
+                new_name = fmt::format("__sharding_key_compound_alias_{}", suffix++);
+            } while (used_names.contains(new_name));
+            used_names.insert(new_name);
+            compound_alias_new_names.emplace(compound_alias, std::move(new_name));
+        }
+        std::vector<String> defining_aliases;
+        renameCompoundAliasesOfShardingKey(folded_query, compound_alias_new_names, defining_aliases);
+    }
+    substituteLambdaAliases(folded_query);
+    TreeOptimizer::foldIfWithConstantCondition(folded_query);
+    return analyzeExpressionToActions(folded_query, columns, context, project, CompileExpressions::no, /*build_subquery_sets=*/ false);
 }
 
 /// The context to analyze the sharding key of a definition that a user supplies.

@@ -950,7 +950,7 @@ void StorageView::readImpl(
         current_inner_query = query_info.view_query->clone();
     }
 
-    auto options = SelectQueryOptions(QueryProcessingStage::Complete, 0, false, query_info.settings_limit_offset_done);
+    auto options = SelectQueryOptions(QueryProcessingStage::Complete, 0, false);
 
     const auto & metadata = *storage_snapshot->metadata;
     auto view_context = getViewContext(context, storage_snapshot, this, current_inner_query);

@@ -20,13 +20,10 @@ class FutureSetFromSubquery;
 using FutureSetFromSubqueryPtr = std::shared_ptr<FutureSetFromSubquery>;
 
 /// Analyze a standalone expression AST into ActionsDAG using the Analyzer framework.
-/// This is the Analyzer equivalent of:
-///   TreeRewriter(context).analyze(ast, columns) + ExpressionAnalyzer(ast, ...).getActionsDAG(add_aliases)
 ///
 /// When add_aliases is true and project_result is true (default), the DAG projects
 /// to only the expression columns.  When add_aliases is true but project_result is
-/// false, aliases are added but source columns are preserved in the output — matching
-/// the old ExpressionAnalyzer::getActionsDAG(true, false) behavior.
+/// false, aliases are added but source columns are preserved in the output.
 ///
 /// When build_subquery_sets is true (default), `IN (subquery)` sets are executed
 /// eagerly while the DAG is built, so the resulting actions can be evaluated
