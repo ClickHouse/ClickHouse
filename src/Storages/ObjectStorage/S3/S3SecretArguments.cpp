@@ -336,24 +336,24 @@ SecretArgumentsSpec s3TableFunctionSecretArguments(bool is_cluster_function)
     /// s3('url', 'aws_access_key_id', 'aws_secret_access_key', ...)
     /// s3Cluster('cluster_name', 'url', 'aws_access_key_id', 'aws_secret_access_key', ...)
     return {.custom = [is_cluster_function](FunctionSecretArgumentsFinder & finder)
-            { findS3FunctionSecretArguments(finder, is_cluster_function); }};
+            { findS3FunctionSecretArguments(finder, is_cluster_function); }, .destination_keys = {"url", "metadata_service"}};
 }
 
 SecretArgumentsSpec s3TableEngineSecretArguments()
 {
     /// S3('url', ['aws_access_key_id', 'aws_secret_access_key',] ...)
-    return {.custom = findS3TableEngineSecretArguments};
+    return {.custom = findS3TableEngineSecretArguments, .destination_keys = {"url", "metadata_service"}};
 }
 
 SecretArgumentsSpec s3DatabaseSecretArguments()
 {
     /// S3('url', 'access_key_id', 'secret_access_key')
-    return {.custom = findS3DatabaseSecretArguments};
+    return {.custom = findS3DatabaseSecretArguments, .destination_keys = {"url", "metadata_service"}};
 }
 
 SecretArgumentsSpec s3BackupSecretArguments()
 {
-    return {.custom = findS3BackupSecretArguments};
+    return {.custom = findS3BackupSecretArguments, .destination_keys = {"url", "metadata_service"}};
 }
 
 }

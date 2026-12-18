@@ -89,7 +89,7 @@ private:
     [[nodiscard]] time_t getTTLAppliedAt(const PartitionStatistics & partition_stats) const override;
 };
 
-/// Select parts that have some expired row ttls.
+/// Select parts that have some rows expired for a ttl deleting rows (table or `WHERE`).
 class TTLRowDeleteMergeSelector : public ITTLMergeSelector
 {
 public:
@@ -102,6 +102,37 @@ private:
     /// are finished for part - it will be considered by TTLPartDropMergeSelector.
     [[nodiscard]] bool canConsiderPart(const PartProperties & part) const override;
 
+    [[nodiscard]] time_t getTTLAppliedAt(const PartitionStatistics & partition_stats) const override;
+};
+
+/// Select parts that have some rows expired for a `GROUP BY` ttl.
+class TTLGroupByRowsMergeSelector : public ITTLMergeSelector
+{
+public:
+    TTLGroupByRowsMergeSelector(const PartitionsStatistics & partitions_stats_, Int64 merge_timeout_, time_t current_time_);
+
+private:
+    [[nodiscard]] time_t getTTLForPart(const PartProperties & part) const override;
+
+    [[nodiscard]] bool canConsiderPart(const PartProperties & part) const override;
+
+    /// Shares the timeout with `TTLRowDeleteMergeSelector`, but not the time: the two kinds of merges do not postpone each other.
+    [[nodiscard]] time_t getTTLAppliedAt(const PartitionStatistics & partition_stats) const override;
+};
+
+/// Select parts whose rows have all expired for some `GROUP BY` ttl, so that a part is rewritten once per rule.
+class TTLGroupByPartsMergeSelector : public ITTLMergeSelector
+{
+public:
+    TTLGroupByPartsMergeSelector(const PartitionsStatistics & partitions_stats_, Int64 merge_timeout_, time_t current_time_);
+
+private:
+    /// Returns the earliest time at which all the rows of the part have expired for an unfinished `GROUP BY` TTL.
+    [[nodiscard]] time_t getTTLForPart(const PartProperties & part) const override;
+
+    [[nodiscard]] bool canConsiderPart(const PartProperties & part) const override;
+
+    /// The same time as of `TTLGroupByRowsMergeSelector`: both assign `TTLGroupBy` merges.
     [[nodiscard]] time_t getTTLAppliedAt(const PartitionStatistics & partition_stats) const override;
 };
 

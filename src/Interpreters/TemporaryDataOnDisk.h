@@ -87,6 +87,14 @@ struct DistributedCacheTag
 TemporaryFileProvider createTemporaryFileProvider(DistributedCacheTag);
 #endif
 
+/// For a process that must not write temporary data: every file throws `NOT_IMPLEMENTED` with `reason`.
+struct NoTemporaryFiles
+{
+    String reason;
+};
+
+TemporaryFileProvider createTemporaryFileProvider(NoTemporaryFiles no_files);
+
 /*
  * Used to account amount of temporary data written to disk.
  * If limit is set, throws exception if limit is exceeded.

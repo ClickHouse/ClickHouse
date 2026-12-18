@@ -3,6 +3,7 @@
 #include <unistd.h>
 #include <Common/DateLUT.h>
 #include <Formats/FormatSettings.h>
+#include <Formats/FormatEncodingRunner.h>
 #include <Formats/FormatParserSharedResources.h>
 #include <Formats/FormatFilterInfo.h>
 #include <Interpreters/Context.h>
@@ -408,6 +409,8 @@ FormatSettings getFormatSettings(const ContextPtr & context, const Settings & se
     format_settings.arrow.output_max_record_batch_bytes = settings[Setting::output_format_arrow_max_record_batch_size_bytes];
     format_settings.orc.allow_missing_columns = settings[Setting::input_format_orc_allow_missing_columns];
     format_settings.orc.row_batch_size = settings[Setting::input_format_orc_row_batch_size];
+    format_settings.pcap.max_block_size = settings[Setting::input_format_pcap_max_block_size];
+    format_settings.pcap.prefer_block_bytes = settings[Setting::input_format_pcap_prefer_block_bytes];
     format_settings.orc.skip_columns_with_unsupported_types_in_schema_inference = settings[Setting::input_format_orc_skip_columns_with_unsupported_types_in_schema_inference];
     format_settings.orc.dictionary_as_low_cardinality = settings[Setting::input_format_orc_dictionary_as_low_cardinality];
     format_settings.orc.case_insensitive_column_matching = settings[Setting::input_format_orc_case_insensitive_column_matching];
@@ -424,6 +427,7 @@ FormatSettings getFormatSettings(const ContextPtr & context, const Settings & se
     format_settings.vortex.max_block_size = settings[Setting::input_format_vortex_max_block_size];
     format_settings.vortex.output_string_as_string = settings[Setting::output_format_vortex_string_as_string];
     format_settings.vortex.output_compression = settings[Setting::output_format_vortex_compression];
+    format_settings.vortex.parallel_encoding = settings[Setting::output_format_vortex_parallel_encoding];
     for (const auto & entry : settings[Setting::output_format_vortex_compression_by_column].value)
     {
         const auto & pair = entry.safeGet<Tuple>();
@@ -489,6 +493,7 @@ FormatSettings getFormatSettings(const ContextPtr & context, const Settings & se
     format_settings.native.decode_types_in_binary_format = settings[Setting::input_format_native_decode_types_in_binary_format];
     format_settings.native.write_json_as_string = settings[Setting::output_format_native_write_json_as_string];
     format_settings.native.use_flattened_dynamic_and_json_serialization = settings[Setting::output_format_native_use_flattened_dynamic_and_json_serialization];
+    format_settings.native.write_header_for_empty_result = settings[Setting::output_format_native_write_header_for_empty_result];
     format_settings.max_parser_depth = settings[Setting::max_parser_depth];
     format_settings.date_time_overflow_behavior = settings[Setting::date_time_overflow_behavior];
     format_settings.try_infer_variant = settings[Setting::input_format_try_infer_variants];
@@ -498,6 +503,19 @@ FormatSettings getFormatSettings(const ContextPtr & context, const Settings & se
     format_settings.image.time_multiplier_seconds = settings[Setting::output_format_image_time_multiplier_seconds];
     format_settings.image.time_divisor_seconds = settings[Setting::output_format_image_time_divisor_seconds];
     format_settings.image.streaming_animation = settings[Setting::output_format_image_streaming_animation];
+    format_settings.chart.type = settings[Setting::chart_type];
+    format_settings.chart.output = settings[Setting::chart_output];
+    format_settings.chart.x = settings[Setting::chart_x];
+    format_settings.chart.y = settings[Setting::chart_y];
+    format_settings.chart.series = settings[Setting::chart_series];
+    format_settings.chart.value = settings[Setting::chart_value];
+    format_settings.chart.title = settings[Setting::chart_title];
+    format_settings.chart.text_width = settings[Setting::chart_text_width];
+    format_settings.chart.text_height = settings[Setting::chart_text_height];
+    format_settings.chart.image_width = settings[Setting::chart_image_width];
+    format_settings.chart.image_height = settings[Setting::chart_image_height];
+    format_settings.chart.grid_size = settings[Setting::chart_grid_size];
+    format_settings.chart.max_rows = settings[Setting::chart_max_rows];
     format_settings.client_protocol_version = context->getClientProtocolVersion();
     format_settings.allow_special_bool_values_inside_variant = settings[Setting::allow_special_bool_values_inside_variant];
     format_settings.max_block_size_bytes = settings[Setting::input_format_max_block_size_bytes];
@@ -903,14 +921,15 @@ OutputFormatPtr FormatFactory::getOutputFormatParallelIfPossible(
     const std::optional<FormatSettings> & _format_settings,
     FormatFilterInfoPtr format_filter_info) const
 {
-    const auto & output_getter = getCreators(name).output_creator;
-    if (!output_getter)
+    const auto & creators = getCreators(name);
+    const auto & output_getter = creators.output_creator;
+    if (!output_getter && !creators.output_creator_with_encoding_runner)
         throw Exception(ErrorCodes::FORMAT_IS_NOT_SUITABLE_FOR_OUTPUT, "Format {} is not suitable for output", name);
 
     auto format_settings = _format_settings ? *_format_settings : getFormatSettings(context);
     const Settings & settings = context->getSettingsRef();
 
-    if (settings[Setting::output_format_parallel_formatting] && getCreators(name).supports_parallel_formatting
+    if (output_getter && settings[Setting::output_format_parallel_formatting] && creators.supports_parallel_formatting
         && !settings[Setting::output_format_json_array_of_rows])
     {
         auto formatter_creator = [output_getter, sample, format_settings, format_filter_info] (WriteBuffer & output) -> OutputFormatPtr
@@ -940,8 +959,8 @@ OutputFormatPtr FormatFactory::getOutputFormat(
     const std::optional<FormatSettings> & _format_settings,
     FormatFilterInfoPtr format_filter_info) const
 {
-    const auto & output_getter = getCreators(name).output_creator;
-    if (!output_getter)
+    const auto & creators = getCreators(name);
+    if (!creators.output_creator && !creators.output_creator_with_encoding_runner)
         throw Exception(ErrorCodes::FORMAT_IS_NOT_SUITABLE_FOR_OUTPUT, "Format {} is not suitable for output", name);
 
     if (context->hasQueryContext() && context->getSettingsRef()[Setting::log_queries])
@@ -950,7 +969,17 @@ OutputFormatPtr FormatFactory::getOutputFormat(
     auto format_settings = _format_settings ? *_format_settings : getFormatSettings(context);
     format_settings.max_threads = context->getSettingsRef()[Setting::max_threads];
 
-    auto format = output_getter(buf, sample, format_settings, format_filter_info);
+    OutputFormatPtr format;
+    if (creators.output_creator_with_encoding_runner)
+    {
+        /// All the output formats of a query share one runner.
+        auto encoding_runner = context->hasQueryContext()
+            ? context->getFormatEncodingRunner()
+            : std::make_shared<FormatEncodingRunner>(context->getSettingsRef());
+        format = creators.output_creator_with_encoding_runner(buf, sample, format_settings, format_filter_info, std::move(encoding_runner));
+    }
+    else
+        format = creators.output_creator(buf, sample, format_settings, format_filter_info);
 
     /// It's a kludge. Because I cannot remove context from MySQL format.
     if (auto * mysql = typeid_cast<MySQLOutputFormat *>(format.get()))
@@ -1099,6 +1128,16 @@ void FormatFactory::registerOutputFormat(const String & name, OutputCreator outp
     if (target)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "FormatFactory: Output format {} is already registered", name);
     target = std::move(output_creator);
+    registerFileExtension(name, name);
+    KnownFormatNames::instance().add(name, /* case_insensitive = */ true);
+}
+
+void FormatFactory::registerOutputFormatWithEncodingRunner(const String & name, OutputCreatorWithEncodingRunner output_creator)
+{
+    auto & creators = getOrCreateCreators(name);
+    if (creators.output_creator || creators.output_creator_with_encoding_runner)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "FormatFactory: Output format {} is already registered", name);
+    creators.output_creator_with_encoding_runner = std::move(output_creator);
     registerFileExtension(name, name);
     KnownFormatNames::instance().add(name, /* case_insensitive = */ true);
 }
@@ -1315,14 +1354,6 @@ void FormatFactory::markOutputFormatNotTTYFriendly(const String & name)
     target = false;
 }
 
-void FormatFactory::markOutputFormatSanitizesDataForTerminal(const String & name)
-{
-    auto & target = getOrCreateCreators(name).sanitizes_data_for_terminal;
-    if (target)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "FormatFactory: Format {} is already marked as sanitizing the data for a terminal", name);
-    target = true;
-}
-
 void FormatFactory::markOutputFormatMayProduceRawBytes(const String & name)
 {
     auto & target = getOrCreateCreators(name).may_produce_raw_bytes;
@@ -1383,6 +1414,24 @@ bool FormatFactory::checkIfFormatSupportsPrewhere(const String & name, const Con
     return target.prewhere_support_checker && target.prewhere_support_checker(format_settings);
 }
 
+void FormatFactory::registerNumRowsDependOnColumnNamesChecker(const String & name, NumRowsDependOnColumnNamesChecker checker)
+{
+    auto & target = getOrCreateCreators(name).num_rows_depend_on_column_names_checker;
+    if (target)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "FormatFactory: Number of rows checker for format {} is already registered", name);
+    target = std::move(checker);
+}
+
+bool FormatFactory::checkIfFormatNumRowsDependOnColumnNames(const String & name, const ContextPtr & context, const std::optional<FormatSettings> & format_settings_) const
+{
+    const auto & checker = getCreators(name).num_rows_depend_on_column_names_checker;
+    if (!checker)
+        return false;
+
+    auto format_settings = format_settings_ ? *format_settings_ : getFormatSettings(context);
+    return checker(format_settings);
+}
+
 void FormatFactory::registerAdditionalInfoForSchemaCacheGetter(
     const String & name, AdditionalInfoForSchemaCacheGetter additional_info_for_schema_cache_getter)
 {
@@ -1411,7 +1460,7 @@ bool FormatFactory::isInputFormat(const String & name) const
 bool FormatFactory::isOutputFormat(const String & name) const
 {
     auto it = dict.find(boost::to_lower_copy(name));
-    return it != dict.end() && it->second.output_creator;
+    return it != dict.end() && (it->second.output_creator || it->second.output_creator_with_encoding_runner);
 }
 
 bool FormatFactory::checkIfFormatHasSchemaReader(const String & name) const
@@ -1441,12 +1490,6 @@ bool FormatFactory::checkIfOutputFormatIsTTYFriendly(const String & name) const
 {
     const auto & target = getCreators(name);
     return target.is_tty_friendly;
-}
-
-bool FormatFactory::checkIfOutputFormatSanitizesDataForTerminal(const String & name) const
-{
-    const auto & target = getCreators(name);
-    return target.sanitizes_data_for_terminal;
 }
 
 bool FormatFactory::checkIfOutputFormatMayProduceRawBytes(const String & name, const FormatSettings & settings, const Block & header) const
