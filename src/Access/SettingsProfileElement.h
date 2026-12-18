@@ -4,6 +4,7 @@
 #include <Core/Field.h>
 #include <Core/UUID.h>
 #include <Common/SettingConstraintWritability.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <optional>
 #include <unordered_map>
 #include <vector>
@@ -29,7 +30,7 @@ struct SettingsProfileElement
     std::optional<Field> value;
     std::optional<Field> min_value;
     std::optional<Field> max_value;
-    std::vector<Field> disallowed_values;
+    VectorWithMemoryTracking<Field> disallowed_values;
     std::optional<SettingConstraintWritability> writability;
 
     [[nodiscard]] auto toTuple() const { return std::tie(parent_profile, setting_name, value, min_value, max_value, disallowed_values, writability); }
