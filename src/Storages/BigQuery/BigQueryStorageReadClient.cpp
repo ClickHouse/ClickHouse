@@ -330,7 +330,8 @@ std::shared_ptr<BigQueryStorageReadClient::Channel> BigQueryStorageReadClient::c
         credentials = grpc::InsecureChannelCredentials();
 
     auto result = std::make_shared<Channel>();
-    result->channel = grpc::CreateCustomChannel(target, credentials, arguments);
+    /// The prefix gRPC adds to a target that is not a URI of one of its resolvers: without it, `unix:443` is a Unix socket.
+    result->channel = grpc::CreateCustomChannel("dns:///" + target, credentials, arguments);
     result->stub = bigquery_storage::BigQueryRead::NewStub(result->channel);
     return result;
 }
