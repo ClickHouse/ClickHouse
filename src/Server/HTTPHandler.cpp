@@ -624,6 +624,8 @@ void HTTPHandler::processQuery(
             connection_registration->handle.setIdle();
     });
 
+    /// Read before `checkSettingsConstraints`, which drops a change equal to the current value.
+    const bool http_response_headers_from_request = settings_changes.tryGet("http_response_headers") != nullptr;
     context->checkSettingsConstraints(settings_changes, SettingSource::QUERY);
     context->applySettingsChanges(settings_changes);
 
@@ -1687,6 +1689,7 @@ void HTTPHandler::processQuery(
     if (body_contract_known && feeds_request_body_to_query)
         query_flags.parse_query_from_initial_buffer = true;
     query_flags.parse_server_owned_query_without_limits = has_server_owned_query;
+    query_flags.http_response_headers_from_request = http_response_headers_from_request;
 
     executeQuery(
         std::move(in),
