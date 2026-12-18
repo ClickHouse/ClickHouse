@@ -1319,6 +1319,8 @@ private:
                 over_end = consumed_end + 2;
             else
                 throwNotSupported(name, "This OVER clause", "");
+            if (over_end > tokens.size())
+                throwNotSupported(name, "This OVER clause", "");
             tail += " " + translateSubRange(consumed_end, over_end, /*type_context=*/ false);
             consumed_end = over_end;
         }
