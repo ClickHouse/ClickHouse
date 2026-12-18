@@ -119,9 +119,9 @@ public:
     {
         PaddedPODArray<UInt64> words;
 
-        bool empty() const { return words.empty(); }
+        [[nodiscard]] bool empty() const { return words.empty(); }
         void reset(size_t rows) { words.resize_fill((rows + 63) / 64); }
-        bool test(size_t pos) const { return (words[pos / 64] >> (pos % 64)) & 1; }
+        [[nodiscard]] bool test(size_t pos) const { return (words[pos / 64] >> (pos % 64)) & 1; }
         void set(size_t pos) { words[pos / 64] |= UInt64(1) << (pos % 64); }
 
         /// Sets the bit. Returns true when the bit was not set before (a transition).

@@ -1729,7 +1729,8 @@ void MergeJoin::emitInOrderWithMixedCondition(
         {
             /// ANY: only the first pair of a row that passes.
             size_t i = (is_any_join && row_matched) ? segment.length : 0;
-            while (i < segment.length)
+            /// `mask` is null only when the batch has no candidate pairs. All segments are empty then.
+            while (mask && i < segment.length)
             {
                 if (!mask[position + i])
                 {
