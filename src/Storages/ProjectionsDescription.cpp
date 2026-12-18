@@ -133,7 +133,7 @@ ProjectionDescription ProjectionDescription::clone() const
     other.type = type;
     other.required_columns = required_columns;
     other.column_read_only_to_count_rows = column_read_only_to_count_rows;
-    other.non_nullable_source_columns = non_nullable_source_columns;
+    other.source_column_types = source_column_types;
     other.sample_block = sample_block;
     other.sample_block_for_keys = sample_block_for_keys;
     other.metadata = metadata;
@@ -623,20 +623,23 @@ void ProjectionDescription::fillProjectionDescriptionByQuery(
             for (const auto & name : argument_columns)
                 if (!name.empty())
                     null_check_columns.insert(name);
-        /// The other expressions of such a projection are matched by their analysis with the current nullability of
-        /// their columns too (`ifNull(v, 10)` is folded into `v` for a non-nullable `v`), so record every source column.
+        /// The other expressions of such a projection are matched by their analysis with the current types of their
+        /// columns too (`ifNull(v, 10)` is folded into `v` for a non-nullable `v`, also for a nullable element of
+        /// a `Tuple`), so record the type of every source column, nullable or not.
+        result.source_column_types.clear();
         if (!null_check_columns.empty())
         {
             for (const auto & name : result.required_columns)
             {
                 if (name == result.column_read_only_to_count_rows)
                     continue;
-                if (const auto column = columns.tryGetPhysical(name); column && !canContainNull(*column->type))
-                    null_check_columns.insert(name);
+                /// A source column can be a subcolumn (`v.a`), whose type can change without a change of the
+                /// nullability of the column (`Tuple(a Nullable(UInt64))` into `Tuple(a UInt64)`).
+                if (const auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, name))
+                    result.source_column_types.emplace_back(name, column->type->getName());
             }
         }
-        result.non_nullable_source_columns.assign(null_check_columns.begin(), null_check_columns.end());
-        std::sort(result.non_nullable_source_columns.begin(), result.non_nullable_source_columns.end());
+        std::ranges::sort(result.source_column_types);
     }
 
     {

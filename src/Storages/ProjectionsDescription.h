@@ -69,15 +69,16 @@ struct ProjectionDescription
     using NullCheckArguments = UnorderedMapWithMemoryTracking<String, Names>;
     [[nodiscard]] static NullCheckArguments getNullCheckArguments(const ASTPtr & query_ast, const ColumnsDescription & columns);
 
-    /// If the projection has a column of `getNullCheckArguments`: the columns of `required_columns` which are not
-    /// nullable in the columns of the table the projection was analyzed with (including those of `getNullCheckArguments`),
-    /// otherwise empty. Sorted. A query whose null check over such a column is folded into a constant can read the states
-    /// only if they were computed while the column was not nullable, so every projection part records these columns when
-    /// it is written (see `IMergeTreeDataPart::getNonNullableSourceColumns`). The other source columns are recorded too,
-    /// because the analysis folds other expressions by their nullability as well (`ifNull(v, 10)` into `v` for a
-    /// non-nullable `v`), and the states of a part computed from a nullable `v` (e.g. its `NULL` default, if the part
-    /// was written before `v` was added) do not match the matched expression. Empty for almost every projection.
-    Names non_nullable_source_columns;
+    /// If the projection has a column of `getNullCheckArguments`: each column of `required_columns` (except
+    /// `column_read_only_to_count_rows`) with the name of its type in the columns of the table the projection was
+    /// analyzed with, otherwise empty. Sorted by name. A query whose null check over such a column is folded into
+    /// a constant can read the states only if they were computed while the column was not nullable, so every projection
+    /// part records these types when it is written (see `IMergeTreeDataPart::getSourceColumnTypes`). The types of the
+    /// other source columns are recorded too, because the analysis folds other expressions by their types as well
+    /// (`ifNull(v, 10)` into `v` for a non-nullable `v`, or for a non-nullable element of a `Tuple`), and the states of
+    /// a part computed from another type of `v` (e.g. its default, if the part was written before `v` was added, so that
+    /// a type mutation does not rewrite it) do not match the matched expression. Empty for almost every projection.
+    NameToNameVector source_column_types;
 
     /// Sample block with projection columns. (NOTE: columns in block are empty, but not nullptr)
     Block sample_block;

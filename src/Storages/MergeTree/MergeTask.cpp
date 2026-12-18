@@ -713,31 +713,28 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::prepare() const
         global_ctx->new_data_part = std::move(*builder).build();
     }
 
-    /// The merged states of projection parts were computed from a non-nullable column only if the states of
-    /// every source projection part were, so the merged part records a column only if all of them record it.
+    /// The merged states of projection parts were computed from a type of a column only if the states of
+    /// every source projection part were, so the merged part records a column with its type only if all of them record it.
     if (global_ctx->parent_part)
     {
-        Names non_nullable_source_columns;
+        NameToNameVector source_column_types;
         bool is_first = true;
         for (const auto & part : global_ctx->future_part->parts)
         {
-            const auto part_columns = part->getNonNullableSourceColumns();
+            const auto part_column_types = part->getSourceColumnTypes();
             if (is_first)
             {
-                non_nullable_source_columns = *part_columns;
+                source_column_types = *part_column_types;
                 is_first = false;
             }
             else
             {
-                Names common_columns;
-                std::set_intersection(
-                    non_nullable_source_columns.begin(), non_nullable_source_columns.end(),
-                    part_columns->begin(), part_columns->end(),
-                    std::back_inserter(common_columns));
-                non_nullable_source_columns = std::move(common_columns);
+                NameToNameVector common_column_types;
+                std::ranges::set_intersection(source_column_types, *part_column_types, std::back_inserter(common_column_types));
+                source_column_types = std::move(common_column_types);
             }
         }
-        global_ctx->new_data_part->setNonNullableSourceColumns(std::move(non_nullable_source_columns));
+        global_ctx->new_data_part->setSourceColumnTypes(std::move(source_column_types));
     }
 
     {
@@ -2050,12 +2047,12 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::prepareProjectionsToMergeAndRe
         else if (projection_parts.size() == global_ctx->future_part->parts.size()
             && std::ranges::any_of(projection_parts, [&](const auto & projection_part)
             {
-                return !std::ranges::includes(*projection_part->getNonNullableSourceColumns(), projection.non_nullable_source_columns);
+                return !std::ranges::includes(*projection_part->getSourceColumnTypes(), projection.source_column_types);
             }))
         {
-            /// The merged projection part would not record these columns, and no query with a folded null check
-            /// could read it, while the part written by a rebuild records them. This is how the projection parts
-            /// written by a version which did not record the columns are replaced.
+            /// The merged projection part would not record the current types of these columns, and no query with
+            /// a folded null check could read it, while the part written by a rebuild records them. This is how the
+            /// projection parts written by a version which did not record the types, or computed from other types, are replaced.
             LOG_DEBUG(
                 ctx->log,
                 "Projection {} will be rebuilt because some projection parts do not record"

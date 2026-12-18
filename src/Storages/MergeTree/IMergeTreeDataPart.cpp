@@ -3321,48 +3321,53 @@ void IMergeTreeDataPart::loadColumns(bool require, bool load_metadata_version)
     setColumns(loaded_columns, infos, *loaded_metadata_version);
 }
 
-std::shared_ptr<const Names> IMergeTreeDataPart::getNonNullableSourceColumns() const
+std::shared_ptr<const NameToNameVector> IMergeTreeDataPart::getSourceColumnTypes() const
 {
-    std::lock_guard lock(non_nullable_source_columns_mutex);
-    if (non_nullable_source_columns)
-        return non_nullable_source_columns;
+    std::lock_guard lock(source_column_types_mutex);
+    if (source_column_types)
+        return source_column_types;
 
-    Names source_columns;
-    if (isProjectionPart() && checksums.files.contains(NON_NULLABLE_SOURCE_COLUMNS_FILE_NAME))
+    NameToNameVector column_types;
+    if (isProjectionPart() && checksums.files.contains(SOURCE_COLUMN_TYPES_FILE_NAME))
     {
-        auto source_columns_file = readFileIfExists(NON_NULLABLE_SOURCE_COLUMNS_FILE_NAME);
-        if (!source_columns_file)
+        auto source_column_types_file = readFileIfExists(SOURCE_COLUMN_TYPES_FILE_NAME);
+        if (!source_column_types_file)
             throw Exception(
                 ErrorCodes::NO_FILE_IN_DATA_PART,
                 "Part {} has no file {}, which its checksums list",
-                getDataPartStorage().getFullPath(), NON_NULLABLE_SOURCE_COLUMNS_FILE_NAME);
+                getDataPartStorage().getFullPath(), SOURCE_COLUMN_TYPES_FILE_NAME);
 
-        while (!source_columns_file->eof())
+        while (!source_column_types_file->eof())
         {
-            readEscapedString(source_columns.emplace_back(), *source_columns_file);
-            assertChar('\n', *source_columns_file);
+            auto & [column_name, type_name] = column_types.emplace_back();
+            readEscapedString(column_name, *source_column_types_file);
+            assertChar('\t', *source_column_types_file);
+            readEscapedString(type_name, *source_column_types_file);
+            assertChar('\n', *source_column_types_file);
         }
     }
 
-    non_nullable_source_columns = std::make_shared<const Names>(std::move(source_columns));
-    return non_nullable_source_columns;
+    source_column_types = std::make_shared<const NameToNameVector>(std::move(column_types));
+    return source_column_types;
 }
 
-void IMergeTreeDataPart::setNonNullableSourceColumns(Names value)
+void IMergeTreeDataPart::setSourceColumnTypes(NameToNameVector value)
 {
-    std::sort(value.begin(), value.end());
+    std::ranges::sort(value);
     value.erase(std::unique(value.begin(), value.end()), value.end());
 
-    std::lock_guard lock(non_nullable_source_columns_mutex);
-    non_nullable_source_columns = std::make_shared<const Names>(std::move(value));
+    std::lock_guard lock(source_column_types_mutex);
+    source_column_types = std::make_shared<const NameToNameVector>(std::move(value));
 }
 
-void IMergeTreeDataPart::writeNonNullableSourceColumns(WriteBuffer & out) const
+void IMergeTreeDataPart::writeSourceColumnTypes(WriteBuffer & out) const
 {
-    /// One name per line. The list is sorted, so the file is the same on every replica.
-    for (const auto & column_name : *getNonNullableSourceColumns())
+    /// A name and a type per line. The list is sorted, so the file is the same on every replica.
+    for (const auto & [column_name, type_name] : *getSourceColumnTypes())
     {
         writeEscapedString(column_name, out);
+        writeChar('\t', out);
+        writeEscapedString(type_name, out);
         writeChar('\n', out);
     }
 }

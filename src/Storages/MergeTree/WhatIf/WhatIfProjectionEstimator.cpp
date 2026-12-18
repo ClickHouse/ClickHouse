@@ -714,7 +714,7 @@ MergeTreeDataPartPtr makeSyntheticProjectionPart(
         SerializationInfoByName(SerializationInfoSettings{}),
         projection.metadata->getMetadataVersion());
     /// what the writer of a projection part records, see `MergeTreeDataWriter::writeProjectionPartImpl`
-    part->setNonNullableSourceColumns(projection.non_nullable_source_columns);
+    part->setSourceColumnTypes(projection.source_column_types);
     part->index_granularity = std::make_shared<MergeTreeIndexGranularityAdaptive>(marks_rows_partial_sums);
     part->setIndex(index_columns, /* server_owned */ false);
     return part;

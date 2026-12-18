@@ -549,11 +549,11 @@ MergedBlockOutputStream::WrittenFiles MergedBlockOutputStream::finalizePartOnDis
         });
     }
 
-    if (new_part->isProjectionPart() && !new_part->getNonNullableSourceColumns()->empty())
+    if (new_part->isProjectionPart() && !new_part->getSourceColumnTypes()->empty())
     {
-        write_hashed_file(IMergeTreeDataPart::NON_NULLABLE_SOURCE_COLUMNS_FILE_NAME, [&](auto & buffer)
+        write_hashed_file(IMergeTreeDataPart::SOURCE_COLUMN_TYPES_FILE_NAME, [&](auto & buffer)
         {
-            new_part->writeNonNullableSourceColumns(buffer);
+            new_part->writeSourceColumnTypes(buffer);
         });
     }
 

@@ -96,11 +96,11 @@ struct ProjectionCandidate
     /// Rows of the parent parts that need to be read due to missing this projection
     size_t parent_rows = 0;
 
-    /// Columns which a projection part has to record as non-nullable sources of its states to be used
-    /// (`IMergeTreeDataPart::getNonNullableSourceColumns`). An aggregate projection can match `isNull(c)` folded
-    /// into a constant for the current non-nullable `c`, while the states of an existing projection part were
-    /// computed from an older, nullable `c`.
-    Names non_nullable_source_columns;
+    /// The source columns with their current types which a projection part has to record as the types its states
+    /// were computed from to be used (`IMergeTreeDataPart::getSourceColumnTypes`). An aggregate projection can match
+    /// `isNull(c)` folded into a constant for the current non-nullable `c`, while the states of an existing projection
+    /// part were computed from an older, nullable `c` (or another type of another source column). Sorted.
+    NameToNameVector source_column_types;
 };
 
 struct UseProjectionsResult;
