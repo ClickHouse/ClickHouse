@@ -4296,10 +4296,23 @@ The ratio of available memory that is allowed for `ORDER BY`. Once reached, exte
 
 For example, if set to `0.6`, `ORDER BY` will allow using `60%` of available memory (under the query's `max_memory_usage` and the server/user/merges limits) at the beginning of the execution, after that, it will start using external sort. The userspace page cache above `page_cache_min_size` counts as available memory.
 
-Note, that `max_bytes_before_external_sort` is still respected, spilling to disk will be done only if the sorting block is bigger then `max_bytes_before_external_sort`.
+Note, that `max_bytes_before_external_sort` is still respected, spilling to disk will be done only if the sorting block is bigger then `max_bytes_before_external_sort`, unless `min_bytes_before_external_sort` is set.
 )", 0, \
         {"25.1", 0.0, 0.5, "Enable automatic spilling to disk by default."}, \
         {"24.12", 0., 0., "New setting."}) \
+    DECLARE(UInt64, min_bytes_before_external_sort, 0, R"(
+The minimum size in bytes of the data of one sorting stream before external `ORDER BY` writes it to disk.
+
+If set, a stream writes its data to disk once it is bigger than this value and either it is bigger than `max_bytes_before_external_sort`, or the memory of the query is over `max_bytes_ratio_before_external_sort`. So `max_bytes_ratio_before_external_sort` takes effect even with a large `max_bytes_before_external_sort`, and the query that is over it because of other operators, for example a hash join that holds a large table, does not write every block as a separate small file.
+
+The value is capped by `max_bytes_before_external_sort` and by the threshold of `max_bytes_ratio_before_external_sort`, both divided by the number of streams, so the memory that the streams hold below it is bounded by these thresholds.
+
+Possible values:
+
+- A positive integer, the size in bytes.
+- `0` — a stream writes to disk only once it is bigger than `max_bytes_before_external_sort` and the memory of the query is over `max_bytes_ratio_before_external_sort`.
+)", 0, \
+        {"27.1", 0, 0, "New setting: the minimum size of the data of one sorting stream before external `ORDER BY` writes it to disk, so that `max_bytes_ratio_before_external_sort` takes effect even with a large `max_bytes_before_external_sort`."}) \
     DECLARE(UInt64, max_bytes_before_remerge_sort, 1000000000, R"(
 In case of `ORDER BY` with `LIMIT`, when the memory used by the blocks accumulated since the previous such step is higher than specified threshold, perform additional steps of merging blocks before final merge to keep just top `LIMIT` rows. Before spilling to disk because of `max_bytes_before_external_sort`, all accumulated blocks are counted.
 )", 0) \
@@ -5681,7 +5694,7 @@ Use buffering before merging while reading in order of primary key. It increases
 )", 0, \
         {"24.7", false, true, "Use buffering before merging while reading in order of primary key"}) \
     DECLARE(UInt64, read_in_order_max_bytes_to_prefetch, 128_MiB, R"(
-Maximal total size in bytes of the blocks buffered ahead when reading a single part in order of the primary key with a filter, where the part is split into several streams that are concatenated in order instead of merged. The streams that come later in the order read ahead into memory while the earlier ones are consumed, and this budget is given to the nearest streams first. A larger value allows more streams to be read in parallel. The stream that is currently consumed may buffer a couple of blocks beyond this limit. With 0, the streams are not concatenated: they are merged, as in the versions before 26.12.
+Maximal total size in bytes of the blocks buffered ahead when reading a single part in order of the primary key with a filter, where the part is split into several streams that are concatenated in order instead of merged. The streams that come later in the order read ahead into memory while the earlier ones are consumed, and this budget is given to the nearest streams first. A larger value allows more streams to be read in parallel. The limit is not smaller than `prefer_external_sort_block_bytes` for each stream, which is the amount that the merge buffers. The stream that is currently consumed may buffer a couple of blocks beyond this limit. With 0, the streams are not concatenated: they are merged, as in the versions before 26.12.
 )", 0, \
         {"26.12", 0, 134217728, "New setting to limit the memory for reading ahead the streams concatenated in order when reading a single part in order of the primary key."}) \
     DECLARE(UInt64, aggregation_in_order_max_block_bytes, 50000000, R"(
@@ -9930,6 +9943,10 @@ Only has an effect in ClickHouse Cloud. Allow to read only from current availabi
 Only has an effect in ClickHouse Cloud. The maximum size of the buffer which is written to distributed cache servers, per write buffer. It is independent of the buffer which is written to the object storage: that one keeps growing towards the upload part size. If 0, `DBMS_DEFAULT_BUFFER_SIZE` (1 MiB) is used. The buffer starts at `adaptive_write_buffer_initial_size` and grows up to this size only as the stream is written, so that a part does not allocate it for every stream it writes.
 )", 0, \
         {"25.7", 0, 0, "New cloud setting"}) \
+    DECLARE(Bool, write_through_distributed_cache_skip_object_storage_write, false, R"(
+Only has an effect in ClickHouse Cloud. A setting used only for CI tests - a file which is written through the distributed cache is written to the cache only and not to the object storage, so the data is lost once the cache evicts it. Has no effect on a write which does not go through the distributed cache. It requires `ci_mode` to be enabled in the distributed cache client config: when it is not (the default, as in production), a query that routes a write through the distributed cache fails with `SUPPORT_IS_DISABLED`. A write which cannot be cached fails the query, whatever `distributed_cache_throw_on_error` is: the file would otherwise be stored nowhere.
+)", 0, \
+        {"27.1", false, false, "New setting (CI tests only) to write a file to the distributed cache without writing it to the object storage."}) \
     DECLARE(BoolAuto, table_engine_read_through_distributed_cache, Field("auto"), R"(
 Only has an effect in ClickHouse Cloud. Allow reading from distributed cache via table engines / table functions (s3, azure, Iceberg, Delta Lake, etc). `auto` (the default) means to read through the distributed cache when it is used for other reads, as decided by the server setting `enable_read_through_distributed_cache` and the setting `force_read_through_distributed_cache`. The cache is keyed on the object's ETag, so that an object overwritten in place is not served stale, or on the immutable identity of a data file taken from the table records (Iceberg, Delta Lake), so that no `HEAD` request is needed. An object without a strong ETag or such an identity is read from the object storage directly, as are reads that the cache server cannot repeat: `url` tables, `s3` reads with `NOSIGN` or with `headers`, data files with a fully qualified path (a Delta Lake shallow clone), and, unless the setting is `1`, `azure` reads.
 )", 0, \
