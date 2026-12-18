@@ -3926,8 +3926,8 @@ namespace
                 throw Exception(
                     ErrorCodes::DATA_TYPE_INCOMPATIBLE_WITH_PROTOBUF_FIELD,
                     "Column `{}` is not suitable as OneOf presence indicator. Ensure that the Enum contains the value 0 "
-                    "(which indicates an omitted element) and the tag number of every oneof case that has a matching column, "
-                    "or that the integer type can hold these tag numbers.",
+                    "(which indicates an omitted element) and the tag number of every oneof case that has a matching column. "
+                    "An integer column must be able to hold the tag number of every oneof case that has a matching column.",
                     oneof_name);
             };
 
