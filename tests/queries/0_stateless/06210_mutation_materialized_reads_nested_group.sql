@@ -34,3 +34,19 @@ ALTER TABLE t_06210_member UPDATE `n.x` = [7, 8] WHERE 1 SETTINGS mutations_sync
 SELECT `n.x`, `n.y`, `n.z` FROM t_06210_member;
 
 DROP TABLE t_06210_member;
+
+-- A scalar MATERIALIZED column with the prefix of the group is not a member of it.
+CREATE TABLE t_06210_scalar
+(
+    id UInt64,
+    n Nested(x UInt64, y UInt64),
+    v UInt64,
+    `n.sum` UInt64 MATERIALIZED arraySum(tupleElement(n, 'x'))
+)
+ENGINE = MergeTree ORDER BY id;
+
+INSERT INTO t_06210_scalar (id, `n.x`, `n.y`, v) VALUES (1, [10], [20], 1);
+ALTER TABLE t_06210_scalar UPDATE v = 2 WHERE 1 SETTINGS mutations_sync = 2;
+SELECT v, `n.sum` FROM t_06210_scalar;
+
+DROP TABLE t_06210_scalar;

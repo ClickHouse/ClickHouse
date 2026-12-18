@@ -43,14 +43,14 @@ const NamesAndTypesList & MaterializedColumnDependencies::getSourceColumns() con
 
     /// INSERT lets a MATERIALIZED expression read a flattened `Nested` group as a whole, and analysing it without the
     /// groups fails with UNKNOWN_IDENTIFIER. The groups are not stored, so they are kept apart from the source columns.
-    /// A group with a MATERIALIZED member is left out: the recalculation would read the group with the old member.
+    /// A group with a MATERIALIZED array member is left out: the recalculation would read the group with the old member.
     for (const auto & column : Nested::collect(*source_columns))
     {
         if (source_columns->contains(column.name))
             continue;
 
         bool has_materialized_member = std::ranges::any_of(*source_columns, [&](const auto & member)
-            { return materialized_columns.contains(member.name) && Nested::splitName(member.name).first == column.name; });
+            { return materialized_columns.contains(member.name) && isArray(member.type) && Nested::splitName(member.name).first == column.name; });
         if (!has_materialized_member)
             nested_groups.push_back(column);
     }
