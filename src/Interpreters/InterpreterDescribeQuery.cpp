@@ -65,7 +65,7 @@ Block InterpreterDescribeQuery::getSampleBlock(bool include_subcolumns, bool inc
 
     ColumnWithTypeAndName col;
     col.name = "name";
-    col.type = std::make_shared<DataTypeString>();
+    col.type = make_intrusive<DataTypeString>();
     col.column = col.type->createColumn();
     block.insert(col);
 
@@ -93,7 +93,7 @@ Block InterpreterDescribeQuery::getSampleBlock(bool include_subcolumns, bool inc
     if (include_subcolumns)
     {
         col.name = "is_subcolumn";
-        col.type = std::make_shared<DataTypeUInt8>();
+        col.type = make_intrusive<DataTypeUInt8>();
         col.column = col.type->createColumn();
         block.insert(col);
     }
@@ -101,7 +101,7 @@ Block InterpreterDescribeQuery::getSampleBlock(bool include_subcolumns, bool inc
     if (include_virtuals)
     {
         col.name = "is_virtual";
-        col.type = std::make_shared<DataTypeUInt8>();
+        col.type = make_intrusive<DataTypeUInt8>();
         col.column = col.type->createColumn();
         block.insert(col);
     }

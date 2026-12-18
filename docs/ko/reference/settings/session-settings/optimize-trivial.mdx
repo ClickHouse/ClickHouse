@@ -117,6 +117,27 @@ MergeTree가 이미 `serialization.json`에 유지하는 컬럼별 `num_defaults
 
 이 설정을 사용할 때는 `max_insert_threads` 설정도 명시적으로 지정하십시오. 이 최적화는 `SELECT`의 읽기 스레드 수를 최대 `max_insert_threads`개로 제한하므로 `SELECT`가 생성하는 블록 수가 달라집니다.
 
+## optimize_trivial_min_max_query {#optimize_trivial_min_max_query}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "매니페스트 파일의 통계를 사용하여 Iceberg 테이블에 대한 `min`, `max`, `count` 쿼리에 응답하는 새로운 설정입니다."}]}]} />
+
+`SELECT min(c), max(c), count(), count(c) FROM table` 형태의 쿼리(`WHERE`, `PREWHERE`, `GROUP BY` 미포함)에 대해 데이터를 읽지 않고 테이블 메타데이터만으로 응답하는 기능을 활성화하거나 비활성화합니다.
+
+현재 Iceberg 테이블(Iceberg tables)에서 지원되며, 매니페스트 파일에 저장된 컬럼별 최솟값과 최댓값 및 null 개수를 사용합니다. 이 최적화는 스냅샷에 삭제 파일(delete file)이 없고 모든 데이터 파일에 요청된 컬럼의 통계가 포함된 경우에만 적용됩니다. 즉, `count(c)`에는 null 개수가 필요하고, `min(c)`와 `max(c)`에는 최솟값과 최댓값도 추가로 필요합니다. `min`과 `max`는 Iceberg 타입 `int`, `long`, `date`, `time`, `timestamp`, `timestamptz`, `timestamp_ns`, `timestamptz_ns`에서만 지원됩니다. 그 밖의 타입은 매니페스트에 기록된 최솟값과 최댓값이 정확하지 않습니다. `string`과 `binary`는 값이 잘려 있을 수 있고, `decimal`은 반올림되어 있을 수 있으며, `float`와 `double`은 `NaN`이 고려되지 않습니다.
+
+이 최적화는 테이블의 writer가 엄밀한 최솟값과 최댓값, 즉 각 데이터 파일에 있는 각 컬럼의 정확한 최솟값과 최댓값을 저장했다고 가정합니다. 그러나 Iceberg 명세는 더 느슨한 최솟값과 최댓값도 허용합니다. writer가 실제 최솟값보다 작은 하한이나 실제 최댓값보다 큰 상한을 저장한 경우, `min`과 `max`는 실제 값 대신 해당 최솟값과 최댓값을 반환합니다. 이러한 writer로 작성된 테이블에서는 이 설정을 비활성화하십시오.
+
+가능한 값:
+
+* 0 — 최적화 비활성화.
+* 1 — 최적화 활성화.
+
+관련 항목:
+
+* [optimize&#95;trivial&#95;count&#95;query](/ko/reference/settings/session-settings/optimize-trivial#optimize_trivial_count_query)
+
 ## optimize_trivial_view_pushdown_to_distributed {#optimize_trivial_view_pushdown_to_distributed}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
