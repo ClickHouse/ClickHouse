@@ -246,18 +246,23 @@ if [[ -z $held_replica ]]; then
     echo "Table metadata version did not diverge between the replicas" >&2 && exit 1
 fi
 
+# The MUTATE_PART task of the held replica logs as '<table uuid>::<part name> (MutateFromLogEntryTask)'.
+held_uuid=$($CLICKHOUSE_CLIENT -q "select uuid from system.tables where database = currentDatabase() and name = '$held_replica'")
+
 # The held replica gets to the MUTATE_PART first.
 $CLICKHOUSE_CLIENT -m -q "
     system stop replication queues $advanced_replica;
     alter table $advanced_replica materialize ttl settings mutations_sync = 0;
 "
 
-# Wait until the first attempt has finished, not only started: num_tries grows when the entry is selected,
-# before its task reads the table metadata.
+# Wait until the held replica has decided not to mutate the part yet (or has mutated it): num_tries alone is not
+# enough, it grows when the entry is selected, also when its task is then not run.
 tried=0
 for ((i = 0; i < 300; ++i)); do
-    tried=$($CLICKHOUSE_CLIENT -q "
-        select (select count() from system.replication_queue where database = currentDatabase() and table = '$held_replica' and type = 'MUTATE_PART' and num_tries > 0 and not is_currently_executing) > 0
+    tried=$($CLICKHOUSE_CLIENT -m -q "
+        system flush logs text_log;
+        select (select count() from system.text_log where event_date >= yesterday() and event_time >= now() - interval 5 minute
+                and logger_name like '${held_uuid}::%' and message like 'Not mutating part % on this replica yet%') > 0
             or (select countIf(data_version = 0) from system.parts where database = currentDatabase() and table = '$held_replica' and active) = 0")
     if [[ $tried -eq 1 ]]; then
         break
