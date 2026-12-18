@@ -1,7 +1,8 @@
 -- MODIFY COLUMN that turns a stored column into ALIAS of another type changes metadata only.
 -- It is refused when the old data would still be read: the column becomes EPHEMERAL, or a skip index or projection reads it.
 -- When a later command of the same ALTER changes the column again (not only its comment), the data is converted as before.
--- A MODIFY COLUMN to ALIAS is refused while an unfinished mutation reads the column, also through a subcolumn or another ALIAS.
+-- A MODIFY COLUMN to ALIAS is refused while an unfinished mutation reads the column, also through a subcolumn, another ALIAS,
+-- a default the part does not store, or a MATERIALIZED column or TTL it computes. A stored column that uses it is read as stored.
 
 SET mutations_sync = 2;
 
@@ -19,6 +20,17 @@ DROP TABLE IF EXISTS t_alias_then_comment;
 DROP TABLE IF EXISTS t_alias_pending_mutation;
 DROP TABLE IF EXISTS t_alias_pending_indirect;
 DROP TABLE IF EXISTS t_alias_pending_subcolumn;
+DROP TABLE IF EXISTS t_alias_pending_dotted;
+DROP TABLE IF EXISTS t_alias_pending_stored;
+DROP TABLE IF EXISTS t_alias_pending_stored_ttl;
+DROP TABLE IF EXISTS t_alias_pending_unstored;
+DROP TABLE IF EXISTS t_alias_pending_materialize;
+DROP TABLE IF EXISTS t_alias_pending_update;
+DROP TABLE IF EXISTS t_alias_pending_clear;
+DROP TABLE IF EXISTS t_alias_pending_ttl;
+DROP TABLE IF EXISTS t_alias_pending_column_ttl;
+DROP TABLE IF EXISTS t_alias_pending_ttl_materialized;
+DROP TABLE IF EXISTS t_alias_pending_nested_clear;
 DROP TABLE IF EXISTS t_alias_then_nested_group;
 
 CREATE TABLE t_alias_type (a Int32, b Int32) ENGINE = MergeTree ORDER BY a;
@@ -130,6 +142,102 @@ SYSTEM START MERGES t_alias_pending_subcolumn;
 ALTER TABLE t_alias_pending_subcolumn DELETE WHERE a = -1;
 SELECT a, b.x FROM t_alias_pending_subcolumn;
 
+CREATE TABLE t_alias_pending_dotted (a Int32, b Int32, `b.x` Int32) ENGINE = MergeTree ORDER BY a SETTINGS share_nested_offsets = 0;
+INSERT INTO t_alias_pending_dotted VALUES (1, 42, 101), (2, 101, 42);
+SYSTEM STOP MERGES t_alias_pending_dotted;
+ALTER TABLE t_alias_pending_dotted DELETE WHERE `b.x` = 101 SETTINGS mutations_sync = 0;
+ALTER TABLE t_alias_pending_dotted MODIFY COLUMN b Int64 ALIAS a + 100;
+SYSTEM START MERGES t_alias_pending_dotted;
+ALTER TABLE t_alias_pending_dotted DELETE WHERE a = -1;
+SELECT a, b, `b.x` FROM t_alias_pending_dotted;
+
+CREATE TABLE t_alias_pending_stored (a Int32, b Int32, c Int32 DEFAULT b) ENGINE = MergeTree ORDER BY a;
+INSERT INTO t_alias_pending_stored (a, b) VALUES (1, 42), (2, 101);
+SYSTEM STOP MERGES t_alias_pending_stored;
+ALTER TABLE t_alias_pending_stored DELETE WHERE c = 101 SETTINGS mutations_sync = 0;
+ALTER TABLE t_alias_pending_stored MODIFY COLUMN b Int64 ALIAS a + 100;
+SYSTEM START MERGES t_alias_pending_stored;
+ALTER TABLE t_alias_pending_stored DELETE WHERE a = -1;
+SELECT a, b, c FROM t_alias_pending_stored;
+
+CREATE TABLE t_alias_pending_stored_ttl (a Int32, b Int32, d Date, c Int32 DEFAULT b TTL d + INTERVAL 1 DAY) ENGINE = MergeTree ORDER BY a;
+INSERT INTO t_alias_pending_stored_ttl (a, b, d) VALUES (1, 42, '2100-01-01'), (2, 101, '2100-01-01');
+SYSTEM STOP MERGES t_alias_pending_stored_ttl;
+ALTER TABLE t_alias_pending_stored_ttl DELETE WHERE c = 101 SETTINGS mutations_sync = 0;
+ALTER TABLE t_alias_pending_stored_ttl MODIFY COLUMN b Int64 ALIAS a + 100; -- { serverError BAD_ARGUMENTS }
+SYSTEM START MERGES t_alias_pending_stored_ttl;
+
+CREATE TABLE t_alias_pending_unstored (a Int32, b Int32) ENGINE = MergeTree ORDER BY a;
+INSERT INTO t_alias_pending_unstored VALUES (1, 42), (2, 101);
+ALTER TABLE t_alias_pending_unstored ADD COLUMN c Int32 DEFAULT b;
+SYSTEM STOP MERGES t_alias_pending_unstored;
+ALTER TABLE t_alias_pending_unstored DELETE WHERE c = 101 SETTINGS mutations_sync = 0;
+ALTER TABLE t_alias_pending_unstored MODIFY COLUMN b Int64 ALIAS a + 100; -- { serverError BAD_ARGUMENTS }
+SYSTEM START MERGES t_alias_pending_unstored;
+ALTER TABLE t_alias_pending_unstored DELETE WHERE a = -1;
+SELECT a, b, c FROM t_alias_pending_unstored;
+
+CREATE TABLE t_alias_pending_materialize (a Int32, b Int32, c Int32 MATERIALIZED b * 2) ENGINE = MergeTree ORDER BY a;
+INSERT INTO t_alias_pending_materialize (a, b) VALUES (1, 42);
+SYSTEM STOP MERGES t_alias_pending_materialize;
+ALTER TABLE t_alias_pending_materialize MATERIALIZE COLUMN c SETTINGS mutations_sync = 0;
+ALTER TABLE t_alias_pending_materialize MODIFY COLUMN b Int64 ALIAS a + 100; -- { serverError BAD_ARGUMENTS }
+SYSTEM START MERGES t_alias_pending_materialize;
+
+CREATE TABLE t_alias_pending_update (a Int32, b Int32, x Int32, m Int32 MATERIALIZED x + b) ENGINE = MergeTree ORDER BY a;
+INSERT INTO t_alias_pending_update (a, b, x) VALUES (1, 42, 0);
+SYSTEM STOP MERGES t_alias_pending_update;
+ALTER TABLE t_alias_pending_update UPDATE x = 1 WHERE 1 SETTINGS mutations_sync = 0, alter_update_mode = 'heavy';
+ALTER TABLE t_alias_pending_update MODIFY COLUMN b Int64 ALIAS a + 100; -- { serverError BAD_ARGUMENTS }
+SYSTEM START MERGES t_alias_pending_update;
+ALTER TABLE t_alias_pending_update DELETE WHERE a = -1;
+SELECT a, b, x, m FROM t_alias_pending_update;
+
+CREATE TABLE t_alias_pending_clear (a Int32, b Int32, c Int32 DEFAULT b) ENGINE = MergeTree ORDER BY a;
+INSERT INTO t_alias_pending_clear (a, b) VALUES (1, 42), (2, 101);
+SYSTEM STOP MERGES t_alias_pending_clear;
+ALTER TABLE t_alias_pending_clear CLEAR COLUMN c IN PARTITION tuple() SETTINGS mutations_sync = 0, alter_sync = 0;
+ALTER TABLE t_alias_pending_clear DELETE WHERE c = 101 SETTINGS mutations_sync = 0;
+ALTER TABLE t_alias_pending_clear MODIFY COLUMN b Int64 ALIAS a + 100; -- { serverError BAD_ARGUMENTS }
+SYSTEM START MERGES t_alias_pending_clear;
+ALTER TABLE t_alias_pending_clear DELETE WHERE a = -1;
+SELECT a, b, c FROM t_alias_pending_clear;
+
+CREATE TABLE t_alias_pending_ttl (a Int32, b Date) ENGINE = MergeTree ORDER BY a;
+INSERT INTO t_alias_pending_ttl VALUES (1, '2030-01-01'), (2, '2000-01-01');
+ALTER TABLE t_alias_pending_ttl ADD COLUMN c Date DEFAULT b;
+ALTER TABLE t_alias_pending_ttl MODIFY TTL c + INTERVAL 1 DAY SETTINGS materialize_ttl_after_modify = 0;
+SYSTEM STOP MERGES t_alias_pending_ttl;
+ALTER TABLE t_alias_pending_ttl MATERIALIZE TTL SETTINGS mutations_sync = 0;
+ALTER TABLE t_alias_pending_ttl MODIFY COLUMN b Date32 ALIAS if(a = 1, toDate32('2000-01-01'), toDate32('2030-01-01')); -- { serverError BAD_ARGUMENTS }
+SYSTEM START MERGES t_alias_pending_ttl;
+ALTER TABLE t_alias_pending_ttl DELETE WHERE a = -1;
+SELECT a, b, c FROM t_alias_pending_ttl;
+
+CREATE TABLE t_alias_pending_column_ttl (a Int32, b Date, d Date, c Date DEFAULT b) ENGINE = MergeTree ORDER BY a;
+INSERT INTO t_alias_pending_column_ttl (a, b, d) VALUES (1, '2030-01-01', '2000-01-01');
+ALTER TABLE t_alias_pending_column_ttl MODIFY COLUMN c Date DEFAULT b TTL d + INTERVAL 1 DAY SETTINGS materialize_ttl_after_modify = 0;
+SYSTEM STOP MERGES t_alias_pending_column_ttl;
+ALTER TABLE t_alias_pending_column_ttl MATERIALIZE TTL SETTINGS mutations_sync = 0;
+ALTER TABLE t_alias_pending_column_ttl MODIFY COLUMN b Date32 ALIAS toDate32('2040-01-01'); -- { serverError BAD_ARGUMENTS }
+SYSTEM START MERGES t_alias_pending_column_ttl;
+
+CREATE TABLE t_alias_pending_ttl_materialized (a Int32, b Int32, d Date, x Int32 DEFAULT 7, m Int32 MATERIALIZED x + b) ENGINE = MergeTree ORDER BY a;
+INSERT INTO t_alias_pending_ttl_materialized (a, b, d, x) VALUES (1, 42, '2000-01-01', 5);
+ALTER TABLE t_alias_pending_ttl_materialized MODIFY COLUMN x Int32 DEFAULT 7 TTL d + INTERVAL 1 DAY SETTINGS materialize_ttl_after_modify = 0;
+SYSTEM STOP MERGES t_alias_pending_ttl_materialized;
+ALTER TABLE t_alias_pending_ttl_materialized MATERIALIZE TTL SETTINGS mutations_sync = 0;
+ALTER TABLE t_alias_pending_ttl_materialized MODIFY COLUMN b Int64 ALIAS a + 100; -- { serverError BAD_ARGUMENTS }
+SYSTEM START MERGES t_alias_pending_ttl_materialized;
+
+CREATE TABLE t_alias_pending_nested_clear (a Int32, b Int32, `n.x` Array(Int32) DEFAULT [b], `n.y` Array(Int32) DEFAULT [0]) ENGINE = MergeTree ORDER BY a;
+INSERT INTO t_alias_pending_nested_clear (a, b) VALUES (1, 42), (2, 101);
+SYSTEM STOP MERGES t_alias_pending_nested_clear;
+ALTER TABLE t_alias_pending_nested_clear CLEAR COLUMN n IN PARTITION tuple() SETTINGS mutations_sync = 0, alter_sync = 0;
+ALTER TABLE t_alias_pending_nested_clear DELETE WHERE `n.x`[1] = 101 SETTINGS mutations_sync = 0;
+ALTER TABLE t_alias_pending_nested_clear MODIFY COLUMN b Int64 ALIAS a + 100; -- { serverError BAD_ARGUMENTS }
+SYSTEM START MERGES t_alias_pending_nested_clear;
+
 SET flatten_nested = 1;
 CREATE TABLE t_alias_then_nested_group (a Int32, n Nested(b Int32)) ENGINE = MergeTree ORDER BY a;
 INSERT INTO t_alias_then_nested_group VALUES (1, [10]);
@@ -151,4 +259,15 @@ DROP TABLE t_alias_then_comment;
 DROP TABLE t_alias_pending_mutation;
 DROP TABLE t_alias_pending_indirect;
 DROP TABLE t_alias_pending_subcolumn;
+DROP TABLE t_alias_pending_dotted;
+DROP TABLE t_alias_pending_stored;
+DROP TABLE t_alias_pending_stored_ttl;
+DROP TABLE t_alias_pending_unstored;
+DROP TABLE t_alias_pending_materialize;
+DROP TABLE t_alias_pending_update;
+DROP TABLE t_alias_pending_clear;
+DROP TABLE t_alias_pending_ttl;
+DROP TABLE t_alias_pending_column_ttl;
+DROP TABLE t_alias_pending_ttl_materialized;
+DROP TABLE t_alias_pending_nested_clear;
 DROP TABLE t_alias_then_nested_group;

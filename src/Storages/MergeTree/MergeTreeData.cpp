@@ -16316,27 +16316,52 @@ void MergeTreeData::checkDropOrRenameCommandDoesntAffectInProgressMutations(
     };
 
     /// A mutation reads a column with the metadata of the time it runs, so a new ALIAS expression changes what it reads,
-    /// also through its subcolumns and the ALIAS and default expressions that use the column.
+    /// also through its subcolumns and the columns computed from it: ALIAS columns, and stored columns in a part that lacks them.
     const bool modify_to_alias = command.isModifyToAlias();
+    StorageMetadataHandle metadata_snapshot;
     NameSet read_names{command.column_name};
     auto reads = [&](const String & identifier)
     {
         return std::ranges::any_of(read_names, [&](const String & name)
         {
-            return identifier == name || (modify_to_alias && identifier.starts_with(name + "."));
+            /// A subcolumn, not an independent column with a dotted name.
+            return identifier == name
+                || (modify_to_alias && identifier.starts_with(name + ".") && !metadata_snapshot->getColumns().has(identifier));
         });
     };
     auto reads_any = [&](const auto & identifiers) { return std::ranges::any_of(identifiers, reads); };
 
     if (modify_to_alias)
     {
-        const auto metadata_snapshot = getInMemoryMetadataPtr(local_context, false);
+        metadata_snapshot = getInMemoryMetadataPtr(local_context, false);
+        const auto parts = getDataPartsVectorForInternalUsage();
+        NameSet stored_in_every_part;
+        for (const auto & column : metadata_snapshot->getColumns())
+        {
+            /// A merge resets a column with an expired TTL to its default.
+            if (column.default_desc.expression && column.default_desc.kind != ColumnDefaultKind::Alias && !column.ttl
+                && std::ranges::all_of(parts, [&](const auto & part) { return part->getColumnPosition(column.name).has_value(); }))
+                stored_in_every_part.insert(column.name);
+        }
+        /// A pending CLEAR COLUMN removes the column, or the members of a Nested group, from the parts.
+        for (const auto & [_, commands] : unfinished_mutations)
+        {
+            for (const auto & mutation_command : commands)
+            {
+                if (mutation_command.type == MutationCommand::DROP_COLUMN)
+                    std::erase_if(stored_in_every_part, [&](const String & name)
+                    {
+                        return name == mutation_command.column_name || name.starts_with(mutation_command.column_name + ".");
+                    });
+            }
+        }
+
         for (bool added = true; added;)
         {
             added = false;
             for (const auto & column : metadata_snapshot->getColumns())
             {
-                if (!column.default_desc.expression || read_names.contains(column.name))
+                if (!column.default_desc.expression || read_names.contains(column.name) || stored_in_every_part.contains(column.name))
                     continue;
 
                 IdentifierNameSet identifiers;
@@ -16401,6 +16426,60 @@ void MergeTreeData::checkDropOrRenameCommandDoesntAffectInProgressMutations(
                         if (reads_any(collectIdentifiersFullNames(query_tree)))
                             throw_exception(mutation_name, action, "column", command.column_name);
                     }
+                }
+
+                if (modify_to_alias)
+                {
+                    /// The mutation also evaluates the default of a MATERIALIZE COLUMN target, the TTL expressions and the defaults
+                    /// an expired column TTL resets to, and the MATERIALIZED columns that use a column it writes.
+                    const auto & columns = metadata_snapshot->getColumns();
+                    IdentifierNameSet identifiers;
+                    NameSet written_columns;
+                    if (mutation_command.type == MutationCommand::MATERIALIZE_COLUMN)
+                    {
+                        const auto * column = columns.tryGet(mutation_command.column_name);
+                        if (column && column->default_desc.expression)
+                            column->default_desc.expression->collectIdentifierNames(identifiers);
+                    }
+                    else if (mutation_command.type == MutationCommand::MATERIALIZE_TTL)
+                    {
+                        if (const auto & table_ttl = metadata_snapshot->getTableTTLs().definition_ast)
+                            table_ttl->collectIdentifierNames(identifiers);
+                        for (const auto & column : columns)
+                        {
+                            if (!column.ttl)
+                                continue;
+                            column.ttl->collectIdentifierNames(identifiers);
+                            if (column.default_desc.expression)
+                                column.default_desc.expression->collectIdentifierNames(identifiers);
+                            written_columns.insert(column.name);
+                        }
+                    }
+                    else if (mutation_command.type == MutationCommand::DROP_COLUMN && mutation_command.clear)
+                    {
+                        written_columns.insert(mutation_command.column_name);
+                    }
+
+                    if (alter && alter->update_assignments)
+                    {
+                        for (const auto & child : alter->update_assignments->children)
+                            written_columns.insert(child->as<ASTAssignment &>().column_name);
+                    }
+
+                    if (!written_columns.empty())
+                    {
+                        MaterializedColumnDependencies materialized_dependencies(columns, local_context);
+                        for (const auto & column : columns.getMaterialized())
+                        {
+                            if (written_columns.contains(column.name))
+                                continue;
+                            const auto & recalculated_from = materialized_dependencies.findColumnsToRecalculate(column.name, written_columns);
+                            identifiers.insert(recalculated_from.begin(), recalculated_from.end());
+                        }
+                    }
+
+                    if (reads_any(identifiers))
+                        throw_exception(mutation_name, action, "column", command.column_name);
                 }
             }
             else if (command.type == AlterCommand::DROP_STATISTICS)
