@@ -57,7 +57,7 @@ jobs:
           PYTHONUNBUFFERED=1 python3 -m praktika run 'Config Workflow' --workflow "PR" --ci --timestamp
 
   dockers_build_amd:
-    runs-on: [self-hosted, pr-amd-tiny]
+    runs-on: [self-hosted, pr-amd-small-ci-service]
     needs:
     - config_workflow
     if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'RG9ja2VycyBCdWlsZCAoYW1kKQ==') }}
@@ -92,7 +92,7 @@ jobs:
           PYTHONUNBUFFERED=1 python3 -m praktika run 'Dockers Build (amd)' --workflow "PR" --ci --timestamp
 
   dockers_build_arm:
-    runs-on: [self-hosted, pr-arm-tiny]
+    runs-on: [self-hosted, pr-arm-small-ci-service]
     needs:
     - config_workflow
     if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'RG9ja2VycyBCdWlsZCAoYXJtKQ==') }}
@@ -127,7 +127,7 @@ jobs:
           PYTHONUNBUFFERED=1 python3 -m praktika run 'Dockers Build (arm)' --workflow "PR" --ci --timestamp
 
   dockers_build_multiplatform_manifest:
-    runs-on: [self-hosted, pr-amd-tiny]
+    runs-on: [self-hosted, pr-amd-small-ci-service]
     needs:
     - config_workflow
     - dockers_build_amd
@@ -208,7 +208,6 @@ jobs:
     - dockers_build_amd
     - dockers_build_arm
     - dockers_build_multiplatform_manifest
-    - fast_test
     - style_check
     if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'Q29kZSBSZXZpZXc=') }}
     name: "Code Review"
@@ -240,6 +239,46 @@ jobs:
         run: |
           . ./ci/tmp/praktika_setup_env.sh
           PYTHONUNBUFFERED=1 python3 -m praktika run 'Code Review' --workflow "PR" --ci --timestamp
+
+  set_sync_status:
+    runs-on: [self-hosted, pr-arm-tiny]
+    needs:
+    - code_review
+    - config_workflow
+    - dockers_build_amd
+    - dockers_build_arm
+    - dockers_build_multiplatform_manifest
+    - style_check
+    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'U2V0IHN5bmMgc3RhdHVz') }}
+    name: "Set sync status"
+    outputs:
+      data: ${{ steps.run.outputs.DATA }}
+      pipeline_status: ${{ steps.run.outputs.pipeline_status || 'undefined' }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ env.CHECKOUT_REF }}
+      - name: Prepare env script
+        run: |
+          rm -rf ./ci/tmp
+          mkdir -p ./ci/tmp
+          cat > ./ci/tmp/praktika_setup_env.sh << 'ENV_SETUP_SCRIPT_EOF'
+          export PYTHONPATH=.:./ci
+
+          cat > ./ci/tmp/workflow_job.json << 'EOF'
+          ${{ toJson(job) }}
+          EOF
+          cat > ./ci/tmp/workflow_status.json << 'EOF'
+          ${{ toJson(needs) }}
+          EOF
+          ENV_SETUP_SCRIPT_EOF
+
+      - name: Run
+        id: run
+        run: |
+          . ./ci/tmp/praktika_setup_env.sh
+          PYTHONUNBUFFERED=1 python3 -m praktika run 'Set sync status' --workflow "PR" --ci --timestamp
 
   docs_check_mintlify:
     runs-on: [self-hosted, pr-arm-medium]
@@ -324,14 +363,15 @@ jobs:
     - build_amd_debug
     - build_amd_msan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_darwin
     - build_arm_debug
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -339,9 +379,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -544,6 +584,7 @@ jobs:
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -588,6 +629,7 @@ jobs:
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -632,6 +674,7 @@ jobs:
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -676,6 +719,7 @@ jobs:
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -713,50 +757,6 @@ jobs:
           . ./ci/tmp/praktika_setup_env.sh
           PYTHONUNBUFFERED=1 python3 -m praktika run 'Build (amd_msan)' --workflow "PR" --ci --timestamp
 
-  build_amd_binary:
-    runs-on: [self-hosted, pr-arm-medium-cpu]
-    needs:
-    - build_arm_tidy_1_4
-    - build_arm_tidy_2_4
-    - build_arm_tidy_3_4
-    - build_arm_tidy_4_4
-    - config_workflow
-    - dockers_build_amd
-    - dockers_build_arm
-    - dockers_build_multiplatform_manifest
-    - fast_test
-    - style_check
-    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'QnVpbGQgKGFtZF9iaW5hcnkp') }}
-    name: "Build (amd_binary)"
-    outputs:
-      data: ${{ steps.run.outputs.DATA }}
-      pipeline_status: ${{ steps.run.outputs.pipeline_status || 'undefined' }}
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v6
-        with:
-          ref: ${{ env.CHECKOUT_REF }}
-      - name: Prepare env script
-        run: |
-          rm -rf ./ci/tmp
-          mkdir -p ./ci/tmp
-          cat > ./ci/tmp/praktika_setup_env.sh << 'ENV_SETUP_SCRIPT_EOF'
-          export PYTHONPATH=.:./ci
-
-          cat > ./ci/tmp/workflow_job.json << 'EOF'
-          ${{ toJson(job) }}
-          EOF
-          cat > ./ci/tmp/workflow_status.json << 'EOF'
-          ${{ toJson(needs) }}
-          EOF
-          ENV_SETUP_SCRIPT_EOF
-
-      - name: Run
-        id: run
-        run: |
-          . ./ci/tmp/praktika_setup_env.sh
-          PYTHONUNBUFFERED=1 python3 -m praktika run 'Build (amd_binary)' --workflow "PR" --ci --timestamp
-
   build_arm_debug:
     runs-on: [self-hosted, pr-arm-medium-cpu]
     needs:
@@ -764,6 +764,7 @@ jobs:
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -808,6 +809,7 @@ jobs:
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -852,6 +854,7 @@ jobs:
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -896,6 +899,7 @@ jobs:
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -933,67 +937,14 @@ jobs:
           . ./ci/tmp/praktika_setup_env.sh
           PYTHONUNBUFFERED=1 python3 -m praktika run 'Build (arm_msan)' --workflow "PR" --ci --timestamp
 
-  build_arm_binary:
-    runs-on: [self-hosted, pr-arm-medium-cpu]
-    needs:
-    - build_arm_tidy_1_4
-    - build_arm_tidy_2_4
-    - build_arm_tidy_3_4
-    - build_arm_tidy_4_4
-    - config_workflow
-    - dockers_build_amd
-    - dockers_build_arm
-    - dockers_build_multiplatform_manifest
-    - fast_test
-    - style_check
-    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'QnVpbGQgKGFybV9iaW5hcnkp') }}
-    name: "Build (arm_binary)"
-    outputs:
-      data: ${{ steps.run.outputs.DATA }}
-      pipeline_status: ${{ steps.run.outputs.pipeline_status || 'undefined' }}
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v6
-        with:
-          ref: ${{ env.CHECKOUT_REF }}
-      - name: Prepare env script
-        run: |
-          rm -rf ./ci/tmp
-          mkdir -p ./ci/tmp
-          cat > ./ci/tmp/praktika_setup_env.sh << 'ENV_SETUP_SCRIPT_EOF'
-          export PYTHONPATH=.:./ci
-
-          cat > ./ci/tmp/workflow_job.json << 'EOF'
-          ${{ toJson(job) }}
-          EOF
-          cat > ./ci/tmp/workflow_status.json << 'EOF'
-          ${{ toJson(needs) }}
-          EOF
-          ENV_SETUP_SCRIPT_EOF
-
-      - name: Run
-        id: run
-        run: |
-          . ./ci/tmp/praktika_setup_env.sh
-          PYTHONUNBUFFERED=1 python3 -m praktika run 'Build (arm_binary)' --workflow "PR" --ci --timestamp
-
   build_amd_release:
-    runs-on: [self-hosted, pr-arm-large]
+    runs-on: [self-hosted, pr-amd-large]
     needs:
-    - build_amd_asan_ubsan
-    - build_amd_binary
-    - build_amd_debug
-    - build_amd_msan
-    - build_amd_tsan
-    - build_arm_asan_ubsan
-    - build_arm_binary
-    - build_arm_debug
-    - build_arm_msan
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
-    - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -1034,20 +985,11 @@ jobs:
   build_arm_release:
     runs-on: [self-hosted, pr-arm-large]
     needs:
-    - build_amd_asan_ubsan
-    - build_amd_binary
-    - build_amd_debug
-    - build_amd_msan
-    - build_amd_tsan
-    - build_arm_asan_ubsan
-    - build_arm_binary
-    - build_arm_debug
-    - build_arm_msan
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
-    - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -1092,13 +1034,14 @@ jobs:
     - build_amd_debug
     - build_amd_msan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -1106,9 +1049,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -1159,13 +1102,14 @@ jobs:
     - build_amd_debug
     - build_amd_msan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -1173,9 +1117,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -1226,13 +1170,14 @@ jobs:
     - build_amd_debug
     - build_amd_msan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -1240,9 +1185,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -1293,6 +1238,7 @@ jobs:
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -1330,6 +1276,51 @@ jobs:
           . ./ci/tmp/praktika_setup_env.sh
           PYTHONUNBUFFERED=1 python3 -m praktika run 'Build (wasm_parser)' --workflow "PR" --ci --timestamp
 
+  build_amd_windows:
+    runs-on: [self-hosted, pr-amd-large]
+    needs:
+    - build_arm_tidy_1_4
+    - build_arm_tidy_2_4
+    - build_arm_tidy_3_4
+    - build_arm_tidy_4_4
+    - code_review
+    - config_workflow
+    - dockers_build_amd
+    - dockers_build_arm
+    - dockers_build_multiplatform_manifest
+    - fast_test
+    - style_check
+    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'QnVpbGQgKGFtZF93aW5kb3dzKQ==') }}
+    name: "Build (amd_windows)"
+    outputs:
+      data: ${{ steps.run.outputs.DATA }}
+      pipeline_status: ${{ steps.run.outputs.pipeline_status || 'undefined' }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ env.CHECKOUT_REF }}
+      - name: Prepare env script
+        run: |
+          rm -rf ./ci/tmp
+          mkdir -p ./ci/tmp
+          cat > ./ci/tmp/praktika_setup_env.sh << 'ENV_SETUP_SCRIPT_EOF'
+          export PYTHONPATH=.:./ci
+
+          cat > ./ci/tmp/workflow_job.json << 'EOF'
+          ${{ toJson(job) }}
+          EOF
+          cat > ./ci/tmp/workflow_status.json << 'EOF'
+          ${{ toJson(needs) }}
+          EOF
+          ENV_SETUP_SCRIPT_EOF
+
+      - name: Run
+        id: run
+        run: |
+          . ./ci/tmp/praktika_setup_env.sh
+          PYTHONUNBUFFERED=1 python3 -m praktika run 'Build (amd_windows)' --workflow "PR" --ci --timestamp
+
   build_llvm_coverage_build:
     runs-on: [self-hosted, pr-amd-large]
     needs:
@@ -1337,6 +1328,7 @@ jobs:
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -1382,6 +1374,7 @@ jobs:
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -1427,6 +1420,7 @@ jobs:
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -1464,20 +1458,21 @@ jobs:
           . ./ci/tmp/praktika_setup_env.sh
           PYTHONUNBUFFERED=1 python3 -m praktika run 'Integration tests (amd_asan_ubsan, db disk, targeted)' --workflow "PR" --ci --timestamp
 
-  integration_tests_arm_binary_distributed_plan_targeted:
+  integration_tests_arm_release_distributed_plan_targeted:
     runs-on: [self-hosted, pr-arm-medium]
     needs:
     - build_amd_asan_ubsan
     - build_amd_debug
     - build_amd_msan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -1485,9 +1480,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -1500,8 +1495,8 @@ jobs:
     - unit_tests_arm_tsan
     - unit_tests_arm_tsan_function_prop_fuzzer
     - unit_tests_arm_tsan_wyrd
-    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'SW50ZWdyYXRpb24gdGVzdHMgKGFybV9iaW5hcnksIGRpc3RyaWJ1dGVkIHBsYW4sIHRhcmdldGVkKQ==') }}
-    name: "Integration tests (arm_binary, distributed plan, targeted)"
+    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'SW50ZWdyYXRpb24gdGVzdHMgKGFybV9yZWxlYXNlLCBkaXN0cmlidXRlZCBwbGFuLCB0YXJnZXRlZCk=') }}
+    name: "Integration tests (arm_release, distributed plan, targeted)"
     outputs:
       data: ${{ steps.run.outputs.DATA }}
       pipeline_status: ${{ steps.run.outputs.pipeline_status || 'undefined' }}
@@ -1529,7 +1524,7 @@ jobs:
         id: run
         run: |
           . ./ci/tmp/praktika_setup_env.sh
-          PYTHONUNBUFFERED=1 python3 -m praktika run 'Integration tests (arm_binary, distributed plan, targeted)' --workflow "PR" --ci --timestamp
+          PYTHONUNBUFFERED=1 python3 -m praktika run 'Integration tests (arm_release, distributed plan, targeted)' --workflow "PR" --ci --timestamp
 
   integration_tests_amd_tsan_targeted:
     runs-on: [self-hosted, pr-amd-medium]
@@ -1539,13 +1534,14 @@ jobs:
     - build_amd_msan
     - build_amd_tsan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -1553,9 +1549,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -1606,13 +1602,14 @@ jobs:
     - build_amd_debug
     - build_amd_msan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -1620,9 +1617,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -1674,13 +1671,14 @@ jobs:
     - build_amd_msan
     - build_amd_tsan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -1688,9 +1686,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -1742,13 +1740,14 @@ jobs:
     - build_amd_msan
     - build_amd_tsan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -1756,9 +1755,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -1810,13 +1809,14 @@ jobs:
     - build_amd_msan
     - build_amd_tsan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -1824,9 +1824,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -1878,13 +1878,14 @@ jobs:
     - build_amd_msan
     - build_amd_tsan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -1892,9 +1893,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -1946,13 +1947,14 @@ jobs:
     - build_amd_msan
     - build_amd_tsan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -1960,9 +1962,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -2014,13 +2016,14 @@ jobs:
     - build_amd_msan
     - build_amd_tsan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -2028,9 +2031,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -2082,13 +2085,14 @@ jobs:
     - build_amd_msan
     - build_amd_tsan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -2096,9 +2100,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -2150,13 +2154,14 @@ jobs:
     - build_amd_msan
     - build_amd_tsan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -2164,9 +2169,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -2218,6 +2223,7 @@ jobs:
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -2263,6 +2269,7 @@ jobs:
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -2308,6 +2315,7 @@ jobs:
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -2353,6 +2361,7 @@ jobs:
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -2398,6 +2407,7 @@ jobs:
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -2435,7 +2445,7 @@ jobs:
           . ./ci/tmp/praktika_setup_env.sh
           PYTHONUNBUFFERED=1 python3 -m praktika run 'Stateless tests (amd_msan, flaky check)' --workflow "PR" --ci --timestamp
 
-  stateless_tests_amd_debug_flaky_check:
+  stateless_tests_amd_debug_parallelreplicas_s3_storage_flaky_check:
     runs-on: [self-hosted, pr-amd-medium]
     needs:
     - build_amd_debug
@@ -2443,14 +2453,15 @@ jobs:
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
     - dockers_build_multiplatform_manifest
     - fast_test
     - style_check
-    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'U3RhdGVsZXNzIHRlc3RzIChhbWRfZGVidWcsIGZsYWt5IGNoZWNrKQ==') }}
-    name: "Stateless tests (amd_debug, flaky check)"
+    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'U3RhdGVsZXNzIHRlc3RzIChhbWRfZGVidWcsIFBhcmFsbGVsUmVwbGljYXMsIHMzIHN0b3JhZ2UsIGZsYWt5IGNoZWNrKQ==') }}
+    name: "Stateless tests (amd_debug, ParallelReplicas, s3 storage, flaky check)"
     outputs:
       data: ${{ steps.run.outputs.DATA }}
       pipeline_status: ${{ steps.run.outputs.pipeline_status || 'undefined' }}
@@ -2478,24 +2489,25 @@ jobs:
         id: run
         run: |
           . ./ci/tmp/praktika_setup_env.sh
-          PYTHONUNBUFFERED=1 python3 -m praktika run 'Stateless tests (amd_debug, flaky check)' --workflow "PR" --ci --timestamp
+          PYTHONUNBUFFERED=1 python3 -m praktika run 'Stateless tests (amd_debug, ParallelReplicas, s3 storage, flaky check)' --workflow "PR" --ci --timestamp
 
-  stateless_tests_amd_binary_flaky_check:
+  stateless_tests_amd_release_flaky_check:
     runs-on: [self-hosted, pr-amd-medium]
     needs:
-    - build_amd_binary
+    - build_amd_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
     - dockers_build_multiplatform_manifest
     - fast_test
     - style_check
-    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'U3RhdGVsZXNzIHRlc3RzIChhbWRfYmluYXJ5LCBmbGFreSBjaGVjayk=') }}
-    name: "Stateless tests (amd_binary, flaky check)"
+    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'U3RhdGVsZXNzIHRlc3RzIChhbWRfcmVsZWFzZSwgZmxha3kgY2hlY2sp') }}
+    name: "Stateless tests (amd_release, flaky check)"
     outputs:
       data: ${{ steps.run.outputs.DATA }}
       pipeline_status: ${{ steps.run.outputs.pipeline_status || 'undefined' }}
@@ -2523,7 +2535,7 @@ jobs:
         id: run
         run: |
           . ./ci/tmp/praktika_setup_env.sh
-          PYTHONUNBUFFERED=1 python3 -m praktika run 'Stateless tests (amd_binary, flaky check)' --workflow "PR" --ci --timestamp
+          PYTHONUNBUFFERED=1 python3 -m praktika run 'Stateless tests (amd_release, flaky check)' --workflow "PR" --ci --timestamp
 
   integration_tests_amd_asan_ubsan_flaky:
     runs-on: [self-hosted, pr-amd-medium]
@@ -2533,6 +2545,7 @@ jobs:
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -2577,13 +2590,14 @@ jobs:
     - build_amd_debug
     - build_amd_msan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -2591,9 +2605,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -2644,13 +2658,14 @@ jobs:
     - build_amd_debug
     - build_amd_msan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -2658,9 +2673,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -2711,13 +2726,14 @@ jobs:
     - build_amd_debug
     - build_amd_msan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -2725,9 +2741,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -2778,13 +2794,14 @@ jobs:
     - build_amd_debug
     - build_amd_msan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -2792,9 +2809,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -2845,13 +2862,14 @@ jobs:
     - build_amd_debug
     - build_amd_msan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -2859,9 +2877,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -2912,14 +2930,15 @@ jobs:
     - build_amd_debug
     - build_amd_msan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
     - build_llvm_coverage_build
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -2927,9 +2946,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -2980,14 +2999,15 @@ jobs:
     - build_amd_debug
     - build_amd_msan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
     - build_llvm_coverage_build
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -2995,9 +3015,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -3048,14 +3068,15 @@ jobs:
     - build_amd_debug
     - build_amd_msan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
     - build_llvm_coverage_build
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -3063,9 +3084,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -3116,14 +3137,15 @@ jobs:
     - build_amd_debug
     - build_amd_msan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
     - build_llvm_coverage_build
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -3131,9 +3153,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -3184,14 +3206,15 @@ jobs:
     - build_amd_debug
     - build_amd_msan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
     - build_llvm_coverage_build
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -3199,9 +3222,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -3252,14 +3275,15 @@ jobs:
     - build_amd_debug
     - build_amd_msan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
     - build_llvm_coverage_build
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -3267,9 +3291,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -3320,14 +3344,15 @@ jobs:
     - build_amd_debug
     - build_amd_msan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
     - build_llvm_coverage_build
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -3335,9 +3360,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -3388,14 +3413,15 @@ jobs:
     - build_amd_debug
     - build_amd_msan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
     - build_llvm_coverage_build
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -3403,9 +3429,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -3456,14 +3482,15 @@ jobs:
     - build_amd_debug
     - build_amd_msan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
     - build_llvm_coverage_build
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -3471,9 +3498,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -3524,14 +3551,15 @@ jobs:
     - build_amd_debug
     - build_amd_msan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
     - build_llvm_coverage_build
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -3539,9 +3567,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -3592,14 +3620,15 @@ jobs:
     - build_amd_debug
     - build_amd_msan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
     - build_llvm_coverage_build
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -3607,9 +3636,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -3661,6 +3690,7 @@ jobs:
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -3705,13 +3735,14 @@ jobs:
     - build_amd_debug
     - build_amd_msan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -3719,9 +3750,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -3772,13 +3803,14 @@ jobs:
     - build_amd_debug
     - build_amd_msan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -3786,9 +3818,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -3839,13 +3871,14 @@ jobs:
     - build_amd_debug
     - build_amd_msan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -3853,9 +3886,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -3899,22 +3932,23 @@ jobs:
           . ./ci/tmp/praktika_setup_env.sh
           PYTHONUNBUFFERED=1 python3 -m praktika run 'Stateless tests (amd_debug, distributed plan, s3 storage, sequential)' --workflow "PR" --ci --timestamp
 
-  stateless_tests_arm_binary_parallel:
+  stateless_tests_arm_release_parallel:
     runs-on: [self-hosted, pr-arm-medium-cpu]
     needs:
-    - build_arm_binary
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
     - dockers_build_multiplatform_manifest
     - fast_test
     - style_check
-    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'U3RhdGVsZXNzIHRlc3RzIChhcm1fYmluYXJ5LCBwYXJhbGxlbCk=') }}
-    name: "Stateless tests (arm_binary, parallel)"
+    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'U3RhdGVsZXNzIHRlc3RzIChhcm1fcmVsZWFzZSwgcGFyYWxsZWwp') }}
+    name: "Stateless tests (arm_release, parallel)"
     outputs:
       data: ${{ steps.run.outputs.DATA }}
       pipeline_status: ${{ steps.run.outputs.pipeline_status || 'undefined' }}
@@ -3942,24 +3976,25 @@ jobs:
         id: run
         run: |
           . ./ci/tmp/praktika_setup_env.sh
-          PYTHONUNBUFFERED=1 python3 -m praktika run 'Stateless tests (arm_binary, parallel)' --workflow "PR" --ci --timestamp
+          PYTHONUNBUFFERED=1 python3 -m praktika run 'Stateless tests (arm_release, parallel)' --workflow "PR" --ci --timestamp
 
-  stateless_tests_arm_binary_sequential_1_2:
+  stateless_tests_arm_release_sequential_1_2:
     runs-on: [self-hosted, pr-arm-small]
     needs:
-    - build_arm_binary
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
     - dockers_build_multiplatform_manifest
     - fast_test
     - style_check
-    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'U3RhdGVsZXNzIHRlc3RzIChhcm1fYmluYXJ5LCBzZXF1ZW50aWFsLCAxLzIp') }}
-    name: "Stateless tests (arm_binary, sequential, 1/2)"
+    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'U3RhdGVsZXNzIHRlc3RzIChhcm1fcmVsZWFzZSwgc2VxdWVudGlhbCwgMS8yKQ==') }}
+    name: "Stateless tests (arm_release, sequential, 1/2)"
     outputs:
       data: ${{ steps.run.outputs.DATA }}
       pipeline_status: ${{ steps.run.outputs.pipeline_status || 'undefined' }}
@@ -3987,24 +4022,25 @@ jobs:
         id: run
         run: |
           . ./ci/tmp/praktika_setup_env.sh
-          PYTHONUNBUFFERED=1 python3 -m praktika run 'Stateless tests (arm_binary, sequential, 1/2)' --workflow "PR" --ci --timestamp
+          PYTHONUNBUFFERED=1 python3 -m praktika run 'Stateless tests (arm_release, sequential, 1/2)' --workflow "PR" --ci --timestamp
 
-  stateless_tests_arm_binary_sequential_2_2:
+  stateless_tests_arm_release_sequential_2_2:
     runs-on: [self-hosted, pr-arm-small]
     needs:
-    - build_arm_binary
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
     - dockers_build_multiplatform_manifest
     - fast_test
     - style_check
-    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'U3RhdGVsZXNzIHRlc3RzIChhcm1fYmluYXJ5LCBzZXF1ZW50aWFsLCAyLzIp') }}
-    name: "Stateless tests (arm_binary, sequential, 2/2)"
+    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'U3RhdGVsZXNzIHRlc3RzIChhcm1fcmVsZWFzZSwgc2VxdWVudGlhbCwgMi8yKQ==') }}
+    name: "Stateless tests (arm_release, sequential, 2/2)"
     outputs:
       data: ${{ steps.run.outputs.DATA }}
       pipeline_status: ${{ steps.run.outputs.pipeline_status || 'undefined' }}
@@ -4032,7 +4068,7 @@ jobs:
         id: run
         run: |
           . ./ci/tmp/praktika_setup_env.sh
-          PYTHONUNBUFFERED=1 python3 -m praktika run 'Stateless tests (arm_binary, sequential, 2/2)' --workflow "PR" --ci --timestamp
+          PYTHONUNBUFFERED=1 python3 -m praktika run 'Stateless tests (arm_release, sequential, 2/2)' --workflow "PR" --ci --timestamp
 
   stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted:
     runs-on: [self-hosted, pr-amd-large]
@@ -4042,6 +4078,7 @@ jobs:
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -4087,13 +4124,14 @@ jobs:
     - build_amd_msan
     - build_amd_tsan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -4101,9 +4139,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -4154,13 +4192,14 @@ jobs:
     - build_amd_debug
     - build_amd_msan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -4168,9 +4207,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -4214,20 +4253,21 @@ jobs:
           . ./ci/tmp/praktika_setup_env.sh
           PYTHONUNBUFFERED=1 python3 -m praktika run 'Stateless tests (arm_asan_ubsan, azure, targeted)' --workflow "PR" --ci --timestamp
 
-  stateless_tests_arm_binary_s3_storage_dbreplicated_parallel_1_2:
+  stateless_tests_arm_release_s3_storage_dbreplicated_parallel_1_2:
     runs-on: [self-hosted, pr-arm-medium]
     needs:
     - build_amd_asan_ubsan
     - build_amd_debug
     - build_amd_msan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -4235,9 +4275,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -4250,8 +4290,8 @@ jobs:
     - unit_tests_arm_tsan
     - unit_tests_arm_tsan_function_prop_fuzzer
     - unit_tests_arm_tsan_wyrd
-    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'U3RhdGVsZXNzIHRlc3RzIChhcm1fYmluYXJ5LCBzMyBzdG9yYWdlLCBEQlJlcGxpY2F0ZWQsIHBhcmFsbGVsLCAxLzIp') }}
-    name: "Stateless tests (arm_binary, s3 storage, DBReplicated, parallel, 1/2)"
+    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'U3RhdGVsZXNzIHRlc3RzIChhcm1fcmVsZWFzZSwgczMgc3RvcmFnZSwgREJSZXBsaWNhdGVkLCBwYXJhbGxlbCwgMS8yKQ==') }}
+    name: "Stateless tests (arm_release, s3 storage, DBReplicated, parallel, 1/2)"
     outputs:
       data: ${{ steps.run.outputs.DATA }}
       pipeline_status: ${{ steps.run.outputs.pipeline_status || 'undefined' }}
@@ -4279,22 +4319,23 @@ jobs:
         id: run
         run: |
           . ./ci/tmp/praktika_setup_env.sh
-          PYTHONUNBUFFERED=1 python3 -m praktika run 'Stateless tests (arm_binary, s3 storage, DBReplicated, parallel, 1/2)' --workflow "PR" --ci --timestamp
+          PYTHONUNBUFFERED=1 python3 -m praktika run 'Stateless tests (arm_release, s3 storage, DBReplicated, parallel, 1/2)' --workflow "PR" --ci --timestamp
 
-  stateless_tests_arm_binary_s3_storage_dbreplicated_parallel_2_2:
+  stateless_tests_arm_release_s3_storage_dbreplicated_parallel_2_2:
     runs-on: [self-hosted, pr-arm-medium]
     needs:
     - build_amd_asan_ubsan
     - build_amd_debug
     - build_amd_msan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -4302,9 +4343,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -4317,8 +4358,8 @@ jobs:
     - unit_tests_arm_tsan
     - unit_tests_arm_tsan_function_prop_fuzzer
     - unit_tests_arm_tsan_wyrd
-    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'U3RhdGVsZXNzIHRlc3RzIChhcm1fYmluYXJ5LCBzMyBzdG9yYWdlLCBEQlJlcGxpY2F0ZWQsIHBhcmFsbGVsLCAyLzIp') }}
-    name: "Stateless tests (arm_binary, s3 storage, DBReplicated, parallel, 2/2)"
+    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'U3RhdGVsZXNzIHRlc3RzIChhcm1fcmVsZWFzZSwgczMgc3RvcmFnZSwgREJSZXBsaWNhdGVkLCBwYXJhbGxlbCwgMi8yKQ==') }}
+    name: "Stateless tests (arm_release, s3 storage, DBReplicated, parallel, 2/2)"
     outputs:
       data: ${{ steps.run.outputs.DATA }}
       pipeline_status: ${{ steps.run.outputs.pipeline_status || 'undefined' }}
@@ -4346,22 +4387,23 @@ jobs:
         id: run
         run: |
           . ./ci/tmp/praktika_setup_env.sh
-          PYTHONUNBUFFERED=1 python3 -m praktika run 'Stateless tests (arm_binary, s3 storage, DBReplicated, parallel, 2/2)' --workflow "PR" --ci --timestamp
+          PYTHONUNBUFFERED=1 python3 -m praktika run 'Stateless tests (arm_release, s3 storage, DBReplicated, parallel, 2/2)' --workflow "PR" --ci --timestamp
 
-  stateless_tests_arm_binary_s3_storage_dbreplicated_sequential:
+  stateless_tests_arm_release_s3_storage_dbreplicated_sequential:
     runs-on: [self-hosted, pr-arm-small]
     needs:
     - build_amd_asan_ubsan
     - build_amd_debug
     - build_amd_msan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -4369,9 +4411,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -4384,8 +4426,8 @@ jobs:
     - unit_tests_arm_tsan
     - unit_tests_arm_tsan_function_prop_fuzzer
     - unit_tests_arm_tsan_wyrd
-    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'U3RhdGVsZXNzIHRlc3RzIChhcm1fYmluYXJ5LCBzMyBzdG9yYWdlLCBEQlJlcGxpY2F0ZWQsIHNlcXVlbnRpYWwp') }}
-    name: "Stateless tests (arm_binary, s3 storage, DBReplicated, sequential)"
+    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'U3RhdGVsZXNzIHRlc3RzIChhcm1fcmVsZWFzZSwgczMgc3RvcmFnZSwgREJSZXBsaWNhdGVkLCBzZXF1ZW50aWFsKQ==') }}
+    name: "Stateless tests (arm_release, s3 storage, DBReplicated, sequential)"
     outputs:
       data: ${{ steps.run.outputs.DATA }}
       pipeline_status: ${{ steps.run.outputs.pipeline_status || 'undefined' }}
@@ -4413,7 +4455,7 @@ jobs:
         id: run
         run: |
           . ./ci/tmp/praktika_setup_env.sh
-          PYTHONUNBUFFERED=1 python3 -m praktika run 'Stateless tests (arm_binary, s3 storage, DBReplicated, sequential)' --workflow "PR" --ci --timestamp
+          PYTHONUNBUFFERED=1 python3 -m praktika run 'Stateless tests (arm_release, s3 storage, DBReplicated, sequential)' --workflow "PR" --ci --timestamp
 
   stateless_tests_amd_debug_parallelreplicas_s3_storage_parallel:
     runs-on: [self-hosted, pr-amd-medium]
@@ -4422,13 +4464,14 @@ jobs:
     - build_amd_debug
     - build_amd_msan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -4436,9 +4479,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -4489,13 +4532,14 @@ jobs:
     - build_amd_debug
     - build_amd_msan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -4503,9 +4547,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -4549,20 +4593,21 @@ jobs:
           . ./ci/tmp/praktika_setup_env.sh
           PYTHONUNBUFFERED=1 python3 -m praktika run 'Stateless tests (amd_debug, ParallelReplicas, s3 storage, sequential)' --workflow "PR" --ci --timestamp
 
-  stateless_tests_arm_binary_asyncinsert_s3_storage_parallel:
+  stateless_tests_arm_release_asyncinsert_s3_storage_parallel:
     runs-on: [self-hosted, pr-arm-medium]
     needs:
     - build_amd_asan_ubsan
     - build_amd_debug
     - build_amd_msan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -4570,9 +4615,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -4585,8 +4630,8 @@ jobs:
     - unit_tests_arm_tsan
     - unit_tests_arm_tsan_function_prop_fuzzer
     - unit_tests_arm_tsan_wyrd
-    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'U3RhdGVsZXNzIHRlc3RzIChhcm1fYmluYXJ5LCBBc3luY0luc2VydCwgczMgc3RvcmFnZSwgcGFyYWxsZWwp') }}
-    name: "Stateless tests (arm_binary, AsyncInsert, s3 storage, parallel)"
+    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'U3RhdGVsZXNzIHRlc3RzIChhcm1fcmVsZWFzZSwgQXN5bmNJbnNlcnQsIHMzIHN0b3JhZ2UsIHBhcmFsbGVsKQ==') }}
+    name: "Stateless tests (arm_release, AsyncInsert, s3 storage, parallel)"
     outputs:
       data: ${{ steps.run.outputs.DATA }}
       pipeline_status: ${{ steps.run.outputs.pipeline_status || 'undefined' }}
@@ -4614,22 +4659,23 @@ jobs:
         id: run
         run: |
           . ./ci/tmp/praktika_setup_env.sh
-          PYTHONUNBUFFERED=1 python3 -m praktika run 'Stateless tests (arm_binary, AsyncInsert, s3 storage, parallel)' --workflow "PR" --ci --timestamp
+          PYTHONUNBUFFERED=1 python3 -m praktika run 'Stateless tests (arm_release, AsyncInsert, s3 storage, parallel)' --workflow "PR" --ci --timestamp
 
-  stateless_tests_arm_binary_asyncinsert_s3_storage_sequential:
+  stateless_tests_arm_release_asyncinsert_s3_storage_sequential:
     runs-on: [self-hosted, pr-arm-small]
     needs:
     - build_amd_asan_ubsan
     - build_amd_debug
     - build_amd_msan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -4637,9 +4683,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -4652,8 +4698,8 @@ jobs:
     - unit_tests_arm_tsan
     - unit_tests_arm_tsan_function_prop_fuzzer
     - unit_tests_arm_tsan_wyrd
-    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'U3RhdGVsZXNzIHRlc3RzIChhcm1fYmluYXJ5LCBBc3luY0luc2VydCwgczMgc3RvcmFnZSwgc2VxdWVudGlhbCk=') }}
-    name: "Stateless tests (arm_binary, AsyncInsert, s3 storage, sequential)"
+    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'U3RhdGVsZXNzIHRlc3RzIChhcm1fcmVsZWFzZSwgQXN5bmNJbnNlcnQsIHMzIHN0b3JhZ2UsIHNlcXVlbnRpYWwp') }}
+    name: "Stateless tests (arm_release, AsyncInsert, s3 storage, sequential)"
     outputs:
       data: ${{ steps.run.outputs.DATA }}
       pipeline_status: ${{ steps.run.outputs.pipeline_status || 'undefined' }}
@@ -4681,22 +4727,23 @@ jobs:
         id: run
         run: |
           . ./ci/tmp/praktika_setup_env.sh
-          PYTHONUNBUFFERED=1 python3 -m praktika run 'Stateless tests (arm_binary, AsyncInsert, s3 storage, sequential)' --workflow "PR" --ci --timestamp
+          PYTHONUNBUFFERED=1 python3 -m praktika run 'Stateless tests (arm_release, AsyncInsert, s3 storage, sequential)' --workflow "PR" --ci --timestamp
 
-  integration_tests_arm_binary_1_5:
+  integration_tests_arm_release_1_5:
     runs-on: [self-hosted, pr-arm-medium]
     needs:
     - build_amd_asan_ubsan
     - build_amd_debug
     - build_amd_msan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -4704,9 +4751,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -4719,8 +4766,8 @@ jobs:
     - unit_tests_arm_tsan
     - unit_tests_arm_tsan_function_prop_fuzzer
     - unit_tests_arm_tsan_wyrd
-    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'SW50ZWdyYXRpb24gdGVzdHMgKGFybV9iaW5hcnksIDEvNSk=') }}
-    name: "Integration tests (arm_binary, 1/5)"
+    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'SW50ZWdyYXRpb24gdGVzdHMgKGFybV9yZWxlYXNlLCAxLzUp') }}
+    name: "Integration tests (arm_release, 1/5)"
     outputs:
       data: ${{ steps.run.outputs.DATA }}
       pipeline_status: ${{ steps.run.outputs.pipeline_status || 'undefined' }}
@@ -4748,22 +4795,23 @@ jobs:
         id: run
         run: |
           . ./ci/tmp/praktika_setup_env.sh
-          PYTHONUNBUFFERED=1 python3 -m praktika run 'Integration tests (arm_binary, 1/5)' --workflow "PR" --ci --timestamp
+          PYTHONUNBUFFERED=1 python3 -m praktika run 'Integration tests (arm_release, 1/5)' --workflow "PR" --ci --timestamp
 
-  integration_tests_arm_binary_2_5:
+  integration_tests_arm_release_2_5:
     runs-on: [self-hosted, pr-arm-medium]
     needs:
     - build_amd_asan_ubsan
     - build_amd_debug
     - build_amd_msan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -4771,9 +4819,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -4786,8 +4834,8 @@ jobs:
     - unit_tests_arm_tsan
     - unit_tests_arm_tsan_function_prop_fuzzer
     - unit_tests_arm_tsan_wyrd
-    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'SW50ZWdyYXRpb24gdGVzdHMgKGFybV9iaW5hcnksIDIvNSk=') }}
-    name: "Integration tests (arm_binary, 2/5)"
+    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'SW50ZWdyYXRpb24gdGVzdHMgKGFybV9yZWxlYXNlLCAyLzUp') }}
+    name: "Integration tests (arm_release, 2/5)"
     outputs:
       data: ${{ steps.run.outputs.DATA }}
       pipeline_status: ${{ steps.run.outputs.pipeline_status || 'undefined' }}
@@ -4815,22 +4863,23 @@ jobs:
         id: run
         run: |
           . ./ci/tmp/praktika_setup_env.sh
-          PYTHONUNBUFFERED=1 python3 -m praktika run 'Integration tests (arm_binary, 2/5)' --workflow "PR" --ci --timestamp
+          PYTHONUNBUFFERED=1 python3 -m praktika run 'Integration tests (arm_release, 2/5)' --workflow "PR" --ci --timestamp
 
-  integration_tests_arm_binary_3_5:
+  integration_tests_arm_release_3_5:
     runs-on: [self-hosted, pr-arm-medium]
     needs:
     - build_amd_asan_ubsan
     - build_amd_debug
     - build_amd_msan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -4838,9 +4887,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -4853,8 +4902,8 @@ jobs:
     - unit_tests_arm_tsan
     - unit_tests_arm_tsan_function_prop_fuzzer
     - unit_tests_arm_tsan_wyrd
-    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'SW50ZWdyYXRpb24gdGVzdHMgKGFybV9iaW5hcnksIDMvNSk=') }}
-    name: "Integration tests (arm_binary, 3/5)"
+    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'SW50ZWdyYXRpb24gdGVzdHMgKGFybV9yZWxlYXNlLCAzLzUp') }}
+    name: "Integration tests (arm_release, 3/5)"
     outputs:
       data: ${{ steps.run.outputs.DATA }}
       pipeline_status: ${{ steps.run.outputs.pipeline_status || 'undefined' }}
@@ -4882,22 +4931,23 @@ jobs:
         id: run
         run: |
           . ./ci/tmp/praktika_setup_env.sh
-          PYTHONUNBUFFERED=1 python3 -m praktika run 'Integration tests (arm_binary, 3/5)' --workflow "PR" --ci --timestamp
+          PYTHONUNBUFFERED=1 python3 -m praktika run 'Integration tests (arm_release, 3/5)' --workflow "PR" --ci --timestamp
 
-  integration_tests_arm_binary_4_5:
+  integration_tests_arm_release_4_5:
     runs-on: [self-hosted, pr-arm-medium]
     needs:
     - build_amd_asan_ubsan
     - build_amd_debug
     - build_amd_msan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -4905,9 +4955,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -4920,8 +4970,8 @@ jobs:
     - unit_tests_arm_tsan
     - unit_tests_arm_tsan_function_prop_fuzzer
     - unit_tests_arm_tsan_wyrd
-    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'SW50ZWdyYXRpb24gdGVzdHMgKGFybV9iaW5hcnksIDQvNSk=') }}
-    name: "Integration tests (arm_binary, 4/5)"
+    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'SW50ZWdyYXRpb24gdGVzdHMgKGFybV9yZWxlYXNlLCA0LzUp') }}
+    name: "Integration tests (arm_release, 4/5)"
     outputs:
       data: ${{ steps.run.outputs.DATA }}
       pipeline_status: ${{ steps.run.outputs.pipeline_status || 'undefined' }}
@@ -4949,22 +4999,23 @@ jobs:
         id: run
         run: |
           . ./ci/tmp/praktika_setup_env.sh
-          PYTHONUNBUFFERED=1 python3 -m praktika run 'Integration tests (arm_binary, 4/5)' --workflow "PR" --ci --timestamp
+          PYTHONUNBUFFERED=1 python3 -m praktika run 'Integration tests (arm_release, 4/5)' --workflow "PR" --ci --timestamp
 
-  integration_tests_arm_binary_5_5:
+  integration_tests_arm_release_5_5:
     runs-on: [self-hosted, pr-arm-medium]
     needs:
     - build_amd_asan_ubsan
     - build_amd_debug
     - build_amd_msan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -4972,9 +5023,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -4987,8 +5038,8 @@ jobs:
     - unit_tests_arm_tsan
     - unit_tests_arm_tsan_function_prop_fuzzer
     - unit_tests_arm_tsan_wyrd
-    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'SW50ZWdyYXRpb24gdGVzdHMgKGFybV9iaW5hcnksIDUvNSk=') }}
-    name: "Integration tests (arm_binary, 5/5)"
+    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'SW50ZWdyYXRpb24gdGVzdHMgKGFybV9yZWxlYXNlLCA1LzUp') }}
+    name: "Integration tests (arm_release, 5/5)"
     outputs:
       data: ${{ steps.run.outputs.DATA }}
       pipeline_status: ${{ steps.run.outputs.pipeline_status || 'undefined' }}
@@ -5016,22 +5067,23 @@ jobs:
         id: run
         run: |
           . ./ci/tmp/praktika_setup_env.sh
-          PYTHONUNBUFFERED=1 python3 -m praktika run 'Integration tests (arm_binary, 5/5)' --workflow "PR" --ci --timestamp
+          PYTHONUNBUFFERED=1 python3 -m praktika run 'Integration tests (arm_release, 5/5)' --workflow "PR" --ci --timestamp
 
-  stateless_tests_arm_binary_parallelreplicas_plan_based_s3_storage_parallel:
+  stateless_tests_arm_release_parallelreplicas_plan_based_s3_storage_parallel:
     runs-on: [self-hosted, pr-arm-medium]
     needs:
     - build_amd_asan_ubsan
     - build_amd_debug
     - build_amd_msan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -5039,9 +5091,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -5054,8 +5106,8 @@ jobs:
     - unit_tests_arm_tsan
     - unit_tests_arm_tsan_function_prop_fuzzer
     - unit_tests_arm_tsan_wyrd
-    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'U3RhdGVsZXNzIHRlc3RzIChhcm1fYmluYXJ5LCBQYXJhbGxlbFJlcGxpY2FzLCBwbGFuLWJhc2VkLCBzMyBzdG9yYWdlLCBwYXJhbGxlbCk=') }}
-    name: "Stateless tests (arm_binary, ParallelReplicas, plan-based, s3 storage, parallel)"
+    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'U3RhdGVsZXNzIHRlc3RzIChhcm1fcmVsZWFzZSwgUGFyYWxsZWxSZXBsaWNhcywgcGxhbi1iYXNlZCwgczMgc3RvcmFnZSwgcGFyYWxsZWwp') }}
+    name: "Stateless tests (arm_release, ParallelReplicas, plan-based, s3 storage, parallel)"
     outputs:
       data: ${{ steps.run.outputs.DATA }}
       pipeline_status: ${{ steps.run.outputs.pipeline_status || 'undefined' }}
@@ -5083,22 +5135,23 @@ jobs:
         id: run
         run: |
           . ./ci/tmp/praktika_setup_env.sh
-          PYTHONUNBUFFERED=1 python3 -m praktika run 'Stateless tests (arm_binary, ParallelReplicas, plan-based, s3 storage, parallel)' --workflow "PR" --ci --timestamp
+          PYTHONUNBUFFERED=1 python3 -m praktika run 'Stateless tests (arm_release, ParallelReplicas, plan-based, s3 storage, parallel)' --workflow "PR" --ci --timestamp
 
-  stateless_tests_arm_binary_parallelreplicas_plan_based_s3_storage_sequential:
+  stateless_tests_arm_release_parallelreplicas_plan_based_s3_storage_sequential:
     runs-on: [self-hosted, pr-arm-small]
     needs:
     - build_amd_asan_ubsan
     - build_amd_debug
     - build_amd_msan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -5106,9 +5159,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -5121,8 +5174,8 @@ jobs:
     - unit_tests_arm_tsan
     - unit_tests_arm_tsan_function_prop_fuzzer
     - unit_tests_arm_tsan_wyrd
-    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'U3RhdGVsZXNzIHRlc3RzIChhcm1fYmluYXJ5LCBQYXJhbGxlbFJlcGxpY2FzLCBwbGFuLWJhc2VkLCBzMyBzdG9yYWdlLCBzZXF1ZW50aWFsKQ==') }}
-    name: "Stateless tests (arm_binary, ParallelReplicas, plan-based, s3 storage, sequential)"
+    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'U3RhdGVsZXNzIHRlc3RzIChhcm1fcmVsZWFzZSwgUGFyYWxsZWxSZXBsaWNhcywgcGxhbi1iYXNlZCwgczMgc3RvcmFnZSwgc2VxdWVudGlhbCk=') }}
+    name: "Stateless tests (arm_release, ParallelReplicas, plan-based, s3 storage, sequential)"
     outputs:
       data: ${{ steps.run.outputs.DATA }}
       pipeline_status: ${{ steps.run.outputs.pipeline_status || 'undefined' }}
@@ -5150,7 +5203,143 @@ jobs:
         id: run
         run: |
           . ./ci/tmp/praktika_setup_env.sh
-          PYTHONUNBUFFERED=1 python3 -m praktika run 'Stateless tests (arm_binary, ParallelReplicas, plan-based, s3 storage, sequential)' --workflow "PR" --ci --timestamp
+          PYTHONUNBUFFERED=1 python3 -m praktika run 'Stateless tests (arm_release, ParallelReplicas, plan-based, s3 storage, sequential)' --workflow "PR" --ci --timestamp
+
+  stateless_tests_arm_release_clock_offset_parallel:
+    runs-on: [self-hosted, pr-arm-medium]
+    needs:
+    - build_amd_asan_ubsan
+    - build_amd_debug
+    - build_amd_msan
+    - build_arm_asan_ubsan
+    - build_arm_debug
+    - build_arm_release
+    - build_arm_tidy_1_4
+    - build_arm_tidy_2_4
+    - build_arm_tidy_3_4
+    - build_arm_tidy_4_4
+    - build_arm_tsan
+    - code_review
+    - config_workflow
+    - dockers_build_amd
+    - dockers_build_arm
+    - dockers_build_multiplatform_manifest
+    - fast_test
+    - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
+    - stateless_tests_amd_debug_parallel
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
+    - style_check
+    - unit_tests_amd_msan
+    - unit_tests_amd_msan_function_prop_fuzzer
+    - unit_tests_amd_msan_wyrd
+    - unit_tests_arm_asan_ubsan
+    - unit_tests_arm_asan_ubsan_function_prop_fuzzer
+    - unit_tests_arm_asan_ubsan_wyrd
+    - unit_tests_arm_debug
+    - unit_tests_arm_debug_wyrd
+    - unit_tests_arm_tsan
+    - unit_tests_arm_tsan_function_prop_fuzzer
+    - unit_tests_arm_tsan_wyrd
+    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'U3RhdGVsZXNzIHRlc3RzIChhcm1fcmVsZWFzZSwgY2xvY2sgb2Zmc2V0LCBwYXJhbGxlbCk=') }}
+    name: "Stateless tests (arm_release, clock offset, parallel)"
+    outputs:
+      data: ${{ steps.run.outputs.DATA }}
+      pipeline_status: ${{ steps.run.outputs.pipeline_status || 'undefined' }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ env.CHECKOUT_REF }}
+      - name: Prepare env script
+        run: |
+          rm -rf ./ci/tmp
+          mkdir -p ./ci/tmp
+          cat > ./ci/tmp/praktika_setup_env.sh << 'ENV_SETUP_SCRIPT_EOF'
+          export PYTHONPATH=.:./ci
+
+          cat > ./ci/tmp/workflow_job.json << 'EOF'
+          ${{ toJson(job) }}
+          EOF
+          cat > ./ci/tmp/workflow_status.json << 'EOF'
+          ${{ toJson(needs) }}
+          EOF
+          ENV_SETUP_SCRIPT_EOF
+
+      - name: Run
+        id: run
+        run: |
+          . ./ci/tmp/praktika_setup_env.sh
+          PYTHONUNBUFFERED=1 python3 -m praktika run 'Stateless tests (arm_release, clock offset, parallel)' --workflow "PR" --ci --timestamp
+
+  stateless_tests_arm_release_clock_offset_sequential:
+    runs-on: [self-hosted, pr-arm-small]
+    needs:
+    - build_amd_asan_ubsan
+    - build_amd_debug
+    - build_amd_msan
+    - build_arm_asan_ubsan
+    - build_arm_debug
+    - build_arm_release
+    - build_arm_tidy_1_4
+    - build_arm_tidy_2_4
+    - build_arm_tidy_3_4
+    - build_arm_tidy_4_4
+    - build_arm_tsan
+    - code_review
+    - config_workflow
+    - dockers_build_amd
+    - dockers_build_arm
+    - dockers_build_multiplatform_manifest
+    - fast_test
+    - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
+    - stateless_tests_amd_debug_parallel
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
+    - style_check
+    - unit_tests_amd_msan
+    - unit_tests_amd_msan_function_prop_fuzzer
+    - unit_tests_amd_msan_wyrd
+    - unit_tests_arm_asan_ubsan
+    - unit_tests_arm_asan_ubsan_function_prop_fuzzer
+    - unit_tests_arm_asan_ubsan_wyrd
+    - unit_tests_arm_debug
+    - unit_tests_arm_debug_wyrd
+    - unit_tests_arm_tsan
+    - unit_tests_arm_tsan_function_prop_fuzzer
+    - unit_tests_arm_tsan_wyrd
+    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'U3RhdGVsZXNzIHRlc3RzIChhcm1fcmVsZWFzZSwgY2xvY2sgb2Zmc2V0LCBzZXF1ZW50aWFsKQ==') }}
+    name: "Stateless tests (arm_release, clock offset, sequential)"
+    outputs:
+      data: ${{ steps.run.outputs.DATA }}
+      pipeline_status: ${{ steps.run.outputs.pipeline_status || 'undefined' }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ env.CHECKOUT_REF }}
+      - name: Prepare env script
+        run: |
+          rm -rf ./ci/tmp
+          mkdir -p ./ci/tmp
+          cat > ./ci/tmp/praktika_setup_env.sh << 'ENV_SETUP_SCRIPT_EOF'
+          export PYTHONPATH=.:./ci
+
+          cat > ./ci/tmp/workflow_job.json << 'EOF'
+          ${{ toJson(job) }}
+          EOF
+          cat > ./ci/tmp/workflow_status.json << 'EOF'
+          ${{ toJson(needs) }}
+          EOF
+          ENV_SETUP_SCRIPT_EOF
+
+      - name: Run
+        id: run
+        run: |
+          . ./ci/tmp/praktika_setup_env.sh
+          PYTHONUNBUFFERED=1 python3 -m praktika run 'Stateless tests (arm_release, clock offset, sequential)' --workflow "PR" --ci --timestamp
 
   stateless_tests_amd_llvm_coverage_1_3:
     runs-on: [self-hosted, pr-amd-medium]
@@ -5159,14 +5348,15 @@ jobs:
     - build_amd_debug
     - build_amd_msan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
     - build_llvm_coverage_build
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -5174,9 +5364,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -5227,14 +5417,15 @@ jobs:
     - build_amd_debug
     - build_amd_msan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
     - build_llvm_coverage_build
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -5242,9 +5433,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -5295,14 +5486,15 @@ jobs:
     - build_amd_debug
     - build_amd_msan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
     - build_llvm_coverage_build
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -5310,9 +5502,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -5356,21 +5548,22 @@ jobs:
           . ./ci/tmp/praktika_setup_env.sh
           PYTHONUNBUFFERED=1 python3 -m praktika run 'Stateless tests (amd_llvm_coverage, 3/3)' --workflow "PR" --ci --timestamp
 
-  stateless_tests_amd_binary_excluded_from_llvm:
+  stateless_tests_amd_release_excluded_from_llvm:
     runs-on: [self-hosted, pr-amd-medium]
     needs:
     - build_amd_asan_ubsan
-    - build_amd_binary
     - build_amd_debug
     - build_amd_msan
+    - build_amd_release
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -5378,9 +5571,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -5393,8 +5586,8 @@ jobs:
     - unit_tests_arm_tsan
     - unit_tests_arm_tsan_function_prop_fuzzer
     - unit_tests_arm_tsan_wyrd
-    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'U3RhdGVsZXNzIHRlc3RzIChhbWRfYmluYXJ5X2V4Y2x1ZGVkX2Zyb21fbGx2bSk=') }}
-    name: "Stateless tests (amd_binary_excluded_from_llvm)"
+    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'U3RhdGVsZXNzIHRlc3RzIChhbWRfcmVsZWFzZV9leGNsdWRlZF9mcm9tX2xsdm0p') }}
+    name: "Stateless tests (amd_release_excluded_from_llvm)"
     outputs:
       data: ${{ steps.run.outputs.DATA }}
       pipeline_status: ${{ steps.run.outputs.pipeline_status || 'undefined' }}
@@ -5422,7 +5615,7 @@ jobs:
         id: run
         run: |
           . ./ci/tmp/praktika_setup_env.sh
-          PYTHONUNBUFFERED=1 python3 -m praktika run 'Stateless tests (amd_binary_excluded_from_llvm)' --workflow "PR" --ci --timestamp
+          PYTHONUNBUFFERED=1 python3 -m praktika run 'Stateless tests (amd_release_excluded_from_llvm)' --workflow "PR" --ci --timestamp
 
   integration_tests_amd_llvm_coverage_1_8:
     runs-on: [self-hosted, pr-amd-medium]
@@ -5431,14 +5624,15 @@ jobs:
     - build_amd_debug
     - build_amd_msan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
     - build_llvm_coverage_build
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -5446,9 +5640,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -5499,14 +5693,15 @@ jobs:
     - build_amd_debug
     - build_amd_msan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
     - build_llvm_coverage_build
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -5514,9 +5709,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -5567,14 +5762,15 @@ jobs:
     - build_amd_debug
     - build_amd_msan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
     - build_llvm_coverage_build
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -5582,9 +5778,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -5635,14 +5831,15 @@ jobs:
     - build_amd_debug
     - build_amd_msan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
     - build_llvm_coverage_build
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -5650,9 +5847,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -5703,14 +5900,15 @@ jobs:
     - build_amd_debug
     - build_amd_msan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
     - build_llvm_coverage_build
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -5718,9 +5916,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -5771,14 +5969,15 @@ jobs:
     - build_amd_debug
     - build_amd_msan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
     - build_llvm_coverage_build
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -5786,9 +5985,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -5839,14 +6038,15 @@ jobs:
     - build_amd_debug
     - build_amd_msan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
     - build_llvm_coverage_build
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -5854,9 +6054,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -5907,14 +6107,15 @@ jobs:
     - build_amd_debug
     - build_amd_msan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
     - build_llvm_coverage_build
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -5922,9 +6123,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -5968,21 +6169,22 @@ jobs:
           . ./ci/tmp/praktika_setup_env.sh
           PYTHONUNBUFFERED=1 python3 -m praktika run 'Integration tests (amd_llvm_coverage, 8/8)' --workflow "PR" --ci --timestamp
 
-  integration_tests_amd_binary_excluded_from_llvm:
+  integration_tests_amd_release_excluded_from_llvm:
     runs-on: [self-hosted, pr-amd-medium]
     needs:
     - build_amd_asan_ubsan
-    - build_amd_binary
     - build_amd_debug
     - build_amd_msan
+    - build_amd_release
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -5990,9 +6192,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -6005,8 +6207,8 @@ jobs:
     - unit_tests_arm_tsan
     - unit_tests_arm_tsan_function_prop_fuzzer
     - unit_tests_arm_tsan_wyrd
-    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'SW50ZWdyYXRpb24gdGVzdHMgKGFtZF9iaW5hcnlfZXhjbHVkZWRfZnJvbV9sbHZtKQ==') }}
-    name: "Integration tests (amd_binary_excluded_from_llvm)"
+    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'SW50ZWdyYXRpb24gdGVzdHMgKGFtZF9yZWxlYXNlX2V4Y2x1ZGVkX2Zyb21fbGx2bSk=') }}
+    name: "Integration tests (amd_release_excluded_from_llvm)"
     outputs:
       data: ${{ steps.run.outputs.DATA }}
       pipeline_status: ${{ steps.run.outputs.pipeline_status || 'undefined' }}
@@ -6034,7 +6236,7 @@ jobs:
         id: run
         run: |
           . ./ci/tmp/praktika_setup_env.sh
-          PYTHONUNBUFFERED=1 python3 -m praktika run 'Integration tests (amd_binary_excluded_from_llvm)' --workflow "PR" --ci --timestamp
+          PYTHONUNBUFFERED=1 python3 -m praktika run 'Integration tests (amd_release_excluded_from_llvm)' --workflow "PR" --ci --timestamp
 
   unit_tests_arm_debug:
     runs-on: [self-hosted, pr-arm-large]
@@ -6044,6 +6246,7 @@ jobs:
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -6089,6 +6292,7 @@ jobs:
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -6134,6 +6338,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -6179,6 +6384,7 @@ jobs:
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -6224,6 +6430,7 @@ jobs:
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -6269,6 +6476,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -6314,6 +6522,7 @@ jobs:
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -6359,6 +6568,7 @@ jobs:
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -6404,6 +6614,7 @@ jobs:
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -6449,6 +6660,7 @@ jobs:
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -6494,6 +6706,7 @@ jobs:
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -6538,14 +6751,15 @@ jobs:
     - build_amd_debug
     - build_amd_msan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
     - build_llvm_coverage_build
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -6553,9 +6767,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -6600,24 +6814,21 @@ jobs:
           PYTHONUNBUFFERED=1 python3 -m praktika run 'Unit tests (amd_llvm_coverage)' --workflow "PR" --ci --timestamp
 
   docker_server_image:
-    runs-on: [self-hosted, pr-amd-tiny]
+    runs-on: [self-hosted, pr-amd-small-ci-service]
     needs:
     - build_amd_asan_ubsan
-    - build_amd_binary
     - build_amd_debug
     - build_amd_msan
     - build_amd_release
-    - build_amd_tsan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
-    - build_arm_msan
     - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -6625,9 +6836,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -6672,24 +6883,21 @@ jobs:
           PYTHONUNBUFFERED=1 python3 -m praktika run 'Docker server image' --workflow "PR" --ci --timestamp
 
   docker_keeper_image:
-    runs-on: [self-hosted, pr-amd-tiny]
+    runs-on: [self-hosted, pr-amd-small-ci-service]
     needs:
     - build_amd_asan_ubsan
-    - build_amd_binary
     - build_amd_debug
     - build_amd_msan
     - build_amd_release
-    - build_amd_tsan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
-    - build_arm_msan
     - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -6697,9 +6905,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -6747,20 +6955,18 @@ jobs:
     runs-on: [self-hosted, pr-amd-tiny]
     needs:
     - build_amd_asan_ubsan
-    - build_amd_binary
     - build_amd_debug
     - build_amd_msan
     - build_amd_release
-    - build_amd_tsan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
-    - build_arm_msan
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -6768,9 +6974,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -6818,20 +7024,18 @@ jobs:
     runs-on: [self-hosted, pr-amd-tiny]
     needs:
     - build_amd_asan_ubsan
-    - build_amd_binary
     - build_amd_debug
     - build_amd_msan
     - build_amd_release
-    - build_amd_tsan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
-    - build_arm_msan
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -6839,9 +7043,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -6889,20 +7093,18 @@ jobs:
     runs-on: [self-hosted, pr-amd-tiny]
     needs:
     - build_amd_asan_ubsan
-    - build_amd_binary
     - build_amd_debug
     - build_amd_msan
     - build_amd_release
-    - build_amd_tsan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
-    - build_arm_msan
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -6910,9 +7112,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -6960,20 +7162,17 @@ jobs:
     runs-on: [self-hosted, pr-arm-tiny]
     needs:
     - build_amd_asan_ubsan
-    - build_amd_binary
     - build_amd_debug
     - build_amd_msan
-    - build_amd_tsan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
-    - build_arm_msan
     - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -6981,9 +7180,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -7031,20 +7230,17 @@ jobs:
     runs-on: [self-hosted, pr-arm-tiny]
     needs:
     - build_amd_asan_ubsan
-    - build_amd_binary
     - build_amd_debug
     - build_amd_msan
-    - build_amd_tsan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
-    - build_arm_msan
     - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -7052,9 +7248,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -7102,20 +7298,17 @@ jobs:
     runs-on: [self-hosted, pr-arm-tiny]
     needs:
     - build_amd_asan_ubsan
-    - build_amd_binary
     - build_amd_debug
     - build_amd_msan
-    - build_amd_tsan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
-    - build_arm_msan
     - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -7123,9 +7316,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -7173,20 +7366,18 @@ jobs:
     runs-on: [self-hosted, pr-amd-tiny]
     needs:
     - build_amd_asan_ubsan
-    - build_amd_binary
     - build_amd_debug
     - build_amd_msan
     - build_amd_release
-    - build_amd_tsan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
-    - build_arm_msan
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -7194,9 +7385,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -7244,20 +7435,17 @@ jobs:
     runs-on: [self-hosted, pr-arm-tiny]
     needs:
     - build_amd_asan_ubsan
-    - build_amd_binary
     - build_amd_debug
     - build_amd_msan
-    - build_amd_tsan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
-    - build_arm_msan
     - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -7265,9 +7453,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -7318,13 +7506,14 @@ jobs:
     - build_amd_debug
     - build_amd_msan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -7332,9 +7521,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -7385,13 +7574,14 @@ jobs:
     - build_amd_debug
     - build_amd_msan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -7399,9 +7589,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -7453,13 +7643,14 @@ jobs:
     - build_amd_msan
     - build_amd_tsan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -7467,9 +7658,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -7520,13 +7711,14 @@ jobs:
     - build_amd_debug
     - build_amd_msan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -7534,9 +7726,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -7584,20 +7776,17 @@ jobs:
     runs-on: [self-hosted, pr-arm-medium]
     needs:
     - build_amd_asan_ubsan
-    - build_amd_binary
     - build_amd_debug
     - build_amd_msan
-    - build_amd_tsan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
-    - build_arm_msan
     - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -7605,9 +7794,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -7658,13 +7847,14 @@ jobs:
     - build_amd_debug
     - build_amd_msan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -7672,9 +7862,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -7725,13 +7915,14 @@ jobs:
     - build_amd_debug
     - build_amd_msan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -7739,9 +7930,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -7792,13 +7983,14 @@ jobs:
     - build_amd_debug
     - build_amd_msan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -7806,9 +7998,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -7859,13 +8051,14 @@ jobs:
     - build_amd_debug
     - build_amd_msan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -7873,9 +8066,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -7926,14 +8119,15 @@ jobs:
     - build_amd_debug
     - build_amd_msan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
     - build_arm_msan
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -7941,9 +8135,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -7991,20 +8185,18 @@ jobs:
     runs-on: [self-hosted, pr-amd-medium]
     needs:
     - build_amd_asan_ubsan
-    - build_amd_binary
     - build_amd_debug
     - build_amd_msan
     - build_amd_release
-    - build_amd_tsan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
-    - build_arm_msan
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -8012,9 +8204,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -8065,13 +8257,14 @@ jobs:
     - build_amd_debug
     - build_amd_msan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -8079,9 +8272,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -8132,13 +8325,14 @@ jobs:
     - build_amd_debug
     - build_amd_msan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -8146,9 +8340,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -8200,13 +8394,14 @@ jobs:
     - build_amd_msan
     - build_amd_tsan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -8214,9 +8409,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -8267,13 +8462,14 @@ jobs:
     - build_amd_debug
     - build_amd_msan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -8281,9 +8477,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -8331,20 +8527,18 @@ jobs:
     runs-on: [self-hosted, pr-amd-medium]
     needs:
     - build_amd_asan_ubsan
-    - build_amd_binary
     - build_amd_debug
     - build_amd_msan
     - build_amd_release
-    - build_amd_tsan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
-    - build_arm_msan
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -8352,9 +8546,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -8405,13 +8599,14 @@ jobs:
     - build_amd_debug
     - build_amd_msan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -8419,9 +8614,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -8472,13 +8667,14 @@ jobs:
     - build_amd_debug
     - build_amd_msan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -8486,9 +8682,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -8540,13 +8736,14 @@ jobs:
     - build_amd_msan
     - build_amd_tsan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -8554,9 +8751,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -8607,13 +8804,14 @@ jobs:
     - build_amd_debug
     - build_amd_msan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -8621,9 +8819,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -8671,20 +8869,18 @@ jobs:
     runs-on: [self-hosted, pr-amd-medium]
     needs:
     - build_amd_asan_ubsan
-    - build_amd_binary
     - build_amd_debug
     - build_amd_msan
     - build_amd_release
-    - build_amd_tsan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
-    - build_arm_msan
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -8692,9 +8888,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -8742,20 +8938,18 @@ jobs:
     runs-on: [self-hosted, pr-amd-medium]
     needs:
     - build_amd_asan_ubsan
-    - build_amd_binary
     - build_amd_debug
     - build_amd_msan
     - build_amd_release
-    - build_amd_tsan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
-    - build_arm_msan
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -8763,9 +8957,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -8813,20 +9007,18 @@ jobs:
     runs-on: [self-hosted, pr-amd-medium]
     needs:
     - build_amd_asan_ubsan
-    - build_amd_binary
     - build_amd_debug
     - build_amd_msan
     - build_amd_release
-    - build_amd_tsan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
-    - build_arm_msan
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -8834,9 +9026,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -8884,20 +9076,18 @@ jobs:
     runs-on: [self-hosted, pr-amd-medium]
     needs:
     - build_amd_asan_ubsan
-    - build_amd_binary
     - build_amd_debug
     - build_amd_msan
     - build_amd_release
-    - build_amd_tsan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
-    - build_arm_msan
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -8905,9 +9095,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -8955,20 +9145,18 @@ jobs:
     runs-on: [self-hosted, pr-amd-medium]
     needs:
     - build_amd_asan_ubsan
-    - build_amd_binary
     - build_amd_debug
     - build_amd_msan
     - build_amd_release
-    - build_amd_tsan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
-    - build_arm_msan
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -8976,9 +9164,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -9026,20 +9214,18 @@ jobs:
     runs-on: [self-hosted, pr-amd-medium]
     needs:
     - build_amd_asan_ubsan
-    - build_amd_binary
     - build_amd_debug
     - build_amd_msan
     - build_amd_release
-    - build_amd_tsan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
-    - build_arm_msan
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -9047,9 +9233,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -9097,20 +9283,18 @@ jobs:
     runs-on: [self-hosted, pr-amd-medium]
     needs:
     - build_amd_asan_ubsan
-    - build_amd_binary
     - build_amd_debug
     - build_amd_msan
     - build_amd_release
-    - build_amd_tsan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
-    - build_arm_msan
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -9118,9 +9302,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -9168,20 +9352,18 @@ jobs:
     runs-on: [self-hosted, pr-amd-medium]
     needs:
     - build_amd_asan_ubsan
-    - build_amd_binary
     - build_amd_debug
     - build_amd_msan
     - build_amd_release
-    - build_amd_tsan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
-    - build_arm_msan
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -9189,9 +9371,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -9239,20 +9421,18 @@ jobs:
     runs-on: [self-hosted, pr-amd-medium]
     needs:
     - build_amd_asan_ubsan
-    - build_amd_binary
     - build_amd_debug
     - build_amd_msan
     - build_amd_release
-    - build_amd_tsan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
-    - build_arm_msan
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -9260,9 +9440,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -9310,20 +9490,18 @@ jobs:
     runs-on: [self-hosted, pr-amd-medium]
     needs:
     - build_amd_asan_ubsan
-    - build_amd_binary
     - build_amd_debug
     - build_amd_msan
     - build_amd_release
-    - build_amd_tsan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
-    - build_arm_msan
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -9331,9 +9509,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -9381,20 +9559,18 @@ jobs:
     runs-on: [self-hosted, pr-amd-medium]
     needs:
     - build_amd_asan_ubsan
-    - build_amd_binary
     - build_amd_debug
     - build_amd_msan
     - build_amd_release
-    - build_amd_tsan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
-    - build_arm_msan
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -9402,9 +9578,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -9452,20 +9628,18 @@ jobs:
     runs-on: [self-hosted, pr-amd-medium]
     needs:
     - build_amd_asan_ubsan
-    - build_amd_binary
     - build_amd_debug
     - build_amd_msan
     - build_amd_release
-    - build_amd_tsan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
-    - build_arm_msan
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -9473,9 +9647,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -9523,20 +9697,18 @@ jobs:
     runs-on: [self-hosted, pr-amd-medium]
     needs:
     - build_amd_asan_ubsan
-    - build_amd_binary
     - build_amd_debug
     - build_amd_msan
     - build_amd_release
-    - build_amd_tsan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
-    - build_arm_msan
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -9544,9 +9716,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -9594,20 +9766,18 @@ jobs:
     runs-on: [self-hosted, pr-amd-medium]
     needs:
     - build_amd_asan_ubsan
-    - build_amd_binary
     - build_amd_debug
     - build_amd_msan
     - build_amd_release
-    - build_amd_tsan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
-    - build_arm_msan
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -9615,9 +9785,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -9665,20 +9835,17 @@ jobs:
     runs-on: [self-hosted, pr-arm-medium]
     needs:
     - build_amd_asan_ubsan
-    - build_amd_binary
     - build_amd_debug
     - build_amd_msan
-    - build_amd_tsan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
-    - build_arm_msan
     - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -9686,9 +9853,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -9736,20 +9903,17 @@ jobs:
     runs-on: [self-hosted, pr-arm-medium]
     needs:
     - build_amd_asan_ubsan
-    - build_amd_binary
     - build_amd_debug
     - build_amd_msan
-    - build_amd_tsan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
-    - build_arm_msan
     - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -9757,9 +9921,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -9807,20 +9971,17 @@ jobs:
     runs-on: [self-hosted, pr-arm-medium]
     needs:
     - build_amd_asan_ubsan
-    - build_amd_binary
     - build_amd_debug
     - build_amd_msan
-    - build_amd_tsan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
-    - build_arm_msan
     - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -9828,9 +9989,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -9878,20 +10039,17 @@ jobs:
     runs-on: [self-hosted, pr-arm-medium]
     needs:
     - build_amd_asan_ubsan
-    - build_amd_binary
     - build_amd_debug
     - build_amd_msan
-    - build_amd_tsan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
-    - build_arm_msan
     - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -9899,9 +10057,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -9949,20 +10107,17 @@ jobs:
     runs-on: [self-hosted, pr-arm-medium]
     needs:
     - build_amd_asan_ubsan
-    - build_amd_binary
     - build_amd_debug
     - build_amd_msan
-    - build_amd_tsan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
-    - build_arm_msan
     - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -9970,9 +10125,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -10020,20 +10175,17 @@ jobs:
     runs-on: [self-hosted, pr-arm-medium]
     needs:
     - build_amd_asan_ubsan
-    - build_amd_binary
     - build_amd_debug
     - build_amd_msan
-    - build_amd_tsan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
-    - build_arm_msan
     - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -10041,9 +10193,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -10091,20 +10243,17 @@ jobs:
     runs-on: [self-hosted, pr-arm-medium]
     needs:
     - build_amd_asan_ubsan
-    - build_amd_binary
     - build_amd_debug
     - build_amd_msan
-    - build_amd_tsan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
-    - build_arm_msan
     - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -10112,9 +10261,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -10162,20 +10311,17 @@ jobs:
     runs-on: [self-hosted, pr-arm-medium]
     needs:
     - build_amd_asan_ubsan
-    - build_amd_binary
     - build_amd_debug
     - build_amd_msan
-    - build_amd_tsan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
-    - build_arm_msan
     - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -10183,9 +10329,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -10233,20 +10379,17 @@ jobs:
     runs-on: [self-hosted, pr-arm-medium]
     needs:
     - build_amd_asan_ubsan
-    - build_amd_binary
     - build_amd_debug
     - build_amd_msan
-    - build_amd_tsan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
-    - build_arm_msan
     - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -10254,9 +10397,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -10304,20 +10447,17 @@ jobs:
     runs-on: [self-hosted, pr-arm-medium]
     needs:
     - build_amd_asan_ubsan
-    - build_amd_binary
     - build_amd_debug
     - build_amd_msan
-    - build_amd_tsan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
-    - build_arm_msan
     - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -10325,9 +10465,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -10375,20 +10515,17 @@ jobs:
     runs-on: [self-hosted, pr-arm-medium]
     needs:
     - build_amd_asan_ubsan
-    - build_amd_binary
     - build_amd_debug
     - build_amd_msan
-    - build_amd_tsan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
-    - build_arm_msan
     - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -10396,9 +10533,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -10446,20 +10583,17 @@ jobs:
     runs-on: [self-hosted, pr-arm-medium]
     needs:
     - build_amd_asan_ubsan
-    - build_amd_binary
     - build_amd_debug
     - build_amd_msan
-    - build_amd_tsan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
-    - build_arm_msan
     - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -10467,9 +10601,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -10517,20 +10651,17 @@ jobs:
     runs-on: [self-hosted, pr-arm-medium]
     needs:
     - build_amd_asan_ubsan
-    - build_amd_binary
     - build_amd_debug
     - build_amd_msan
-    - build_amd_tsan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
-    - build_arm_msan
     - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -10538,9 +10669,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -10588,20 +10719,17 @@ jobs:
     runs-on: [self-hosted, pr-arm-medium]
     needs:
     - build_amd_asan_ubsan
-    - build_amd_binary
     - build_amd_debug
     - build_amd_msan
-    - build_amd_tsan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
-    - build_arm_msan
     - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -10609,9 +10737,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -10659,20 +10787,17 @@ jobs:
     runs-on: [self-hosted, pr-arm-medium]
     needs:
     - build_amd_asan_ubsan
-    - build_amd_binary
     - build_amd_debug
     - build_amd_msan
-    - build_amd_tsan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
-    - build_arm_msan
     - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -10680,9 +10805,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -10730,20 +10855,17 @@ jobs:
     runs-on: [self-hosted, pr-arm-medium]
     needs:
     - build_amd_asan_ubsan
-    - build_amd_binary
     - build_amd_debug
     - build_amd_msan
-    - build_amd_tsan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
-    - build_arm_msan
     - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -10751,9 +10873,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -10801,20 +10923,17 @@ jobs:
     runs-on: [self-hosted, pr-arm-medium]
     needs:
     - build_amd_asan_ubsan
-    - build_amd_binary
     - build_amd_debug
     - build_amd_msan
-    - build_amd_tsan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
-    - build_arm_msan
     - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -10822,9 +10941,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -10872,20 +10991,17 @@ jobs:
     runs-on: [self-hosted, pr-arm-medium]
     needs:
     - build_amd_asan_ubsan
-    - build_amd_binary
     - build_amd_debug
     - build_amd_msan
-    - build_amd_tsan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
-    - build_arm_msan
     - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -10893,9 +11009,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -10943,20 +11059,17 @@ jobs:
     runs-on: [self-hosted, pr-arm-medium]
     needs:
     - build_amd_asan_ubsan
-    - build_amd_binary
     - build_amd_debug
     - build_amd_msan
-    - build_amd_tsan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
-    - build_arm_msan
     - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -10964,9 +11077,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -11014,20 +11127,17 @@ jobs:
     runs-on: [self-hosted, pr-arm-medium]
     needs:
     - build_amd_asan_ubsan
-    - build_amd_binary
     - build_amd_debug
     - build_amd_msan
-    - build_amd_tsan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
-    - build_arm_msan
     - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -11035,9 +11145,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -11084,11 +11194,12 @@ jobs:
   parser_memory_check:
     runs-on: [self-hosted, pr-arm-small]
     needs:
-    - build_arm_binary
+    - build_arm_debug
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -11129,11 +11240,12 @@ jobs:
   storage_memory_check:
     runs-on: [self-hosted, pr-arm-small]
     needs:
-    - build_arm_binary
+    - build_arm_debug
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -11175,20 +11287,18 @@ jobs:
     runs-on: [self-hosted, pr-amd-medium]
     needs:
     - build_amd_asan_ubsan
-    - build_amd_binary
     - build_amd_debug
     - build_amd_msan
     - build_amd_release
-    - build_amd_tsan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
-    - build_arm_msan
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -11196,9 +11306,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -11246,20 +11356,17 @@ jobs:
     runs-on: [self-hosted, pr-arm-medium]
     needs:
     - build_amd_asan_ubsan
-    - build_amd_binary
     - build_amd_debug
     - build_amd_msan
-    - build_amd_tsan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
-    - build_arm_msan
     - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -11267,9 +11374,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -11320,14 +11427,15 @@ jobs:
     - build_amd_debug
     - build_amd_msan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
     - build_llvm_coverage_build
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -11357,9 +11465,9 @@ jobs:
     - stateless_tests_amd_llvm_coverage_s3_storage_dbreplicated_parallel_3_3
     - stateless_tests_amd_llvm_coverage_s3_storage_dbreplicated_sequential_1_2
     - stateless_tests_amd_llvm_coverage_s3_storage_dbreplicated_sequential_2_2
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_llvm_coverage
     - unit_tests_amd_msan
@@ -11408,26 +11516,26 @@ jobs:
     runs-on: [self-hosted, pr-arm-tiny]
     needs:
     - build_amd_asan_ubsan
-    - build_amd_binary
     - build_amd_debug
     - build_amd_msan
+    - build_amd_release
     - build_amd_tsan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
     - build_llvm_coverage_build
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
     - dockers_build_multiplatform_manifest
     - fast_test
     - integration_tests_amd_asan_ubsan_db_disk_targeted
-    - integration_tests_amd_binary_excluded_from_llvm
     - integration_tests_amd_llvm_coverage_1_8
     - integration_tests_amd_llvm_coverage_2_8
     - integration_tests_amd_llvm_coverage_3_8
@@ -11437,18 +11545,19 @@ jobs:
     - integration_tests_amd_llvm_coverage_7_8
     - integration_tests_amd_llvm_coverage_8_8
     - integration_tests_amd_msan_targeted
+    - integration_tests_amd_release_excluded_from_llvm
     - integration_tests_amd_tsan_targeted
-    - integration_tests_arm_binary_1_5
-    - integration_tests_arm_binary_2_5
-    - integration_tests_arm_binary_3_5
-    - integration_tests_arm_binary_4_5
-    - integration_tests_arm_binary_5_5
-    - integration_tests_arm_binary_distributed_plan_targeted
+    - integration_tests_arm_release_1_5
+    - integration_tests_arm_release_2_5
+    - integration_tests_arm_release_3_5
+    - integration_tests_arm_release_4_5
+    - integration_tests_arm_release_5_5
+    - integration_tests_arm_release_distributed_plan_targeted
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -11495,21 +11604,12 @@ jobs:
   build_profile_diff:
     runs-on: [self-hosted, pr-arm-small]
     needs:
-    - build_amd_asan_ubsan
-    - build_amd_binary
-    - build_amd_debug
-    - build_amd_msan
-    - build_amd_tsan
-    - build_arm_asan_ubsan
-    - build_arm_binary
-    - build_arm_debug
-    - build_arm_msan
     - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
-    - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -11551,20 +11651,17 @@ jobs:
     runs-on: [self-hosted, pr-arm-medium]
     needs:
     - build_amd_asan_ubsan
-    - build_amd_binary
     - build_amd_debug
     - build_amd_msan
-    - build_amd_tsan
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_debug
-    - build_arm_msan
     - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
     - build_arm_tsan
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -11572,9 +11669,9 @@ jobs:
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - style_check
     - unit_tests_amd_msan
     - unit_tests_amd_msan_function_prop_fuzzer
@@ -11621,11 +11718,12 @@ jobs:
   keeper_stress_tests_pr:
     runs-on: [self-hosted, pr-arm-large]
     needs:
-    - build_arm_binary
+    - build_arm_release
     - build_arm_tidy_1_4
     - build_arm_tidy_2_4
     - build_arm_tidy_3_4
     - build_arm_tidy_4_4
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -11666,10 +11764,12 @@ jobs:
   build_toolchain_pgo_bolt_amd64:
     runs-on: [self-hosted, pr-amd-medium-cpu]
     needs:
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
     - dockers_build_multiplatform_manifest
+    - style_check
     if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'QnVpbGQgVG9vbGNoYWluIChQR08sIEJPTFQpIChhbWQ2NCk=') }}
     name: "Build Toolchain (PGO, BOLT) (amd64)"
     timeout-minutes: 485
@@ -11705,10 +11805,12 @@ jobs:
   build_toolchain_pgo_bolt_aarch64:
     runs-on: [self-hosted, pr-arm-medium-cpu]
     needs:
+    - code_review
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
     - dockers_build_multiplatform_manifest
+    - style_check
     if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'QnVpbGQgVG9vbGNoYWluIChQR08sIEJPTFQpIChhYXJjaDY0KQ==') }}
     name: "Build Toolchain (PGO, BOLT) (aarch64)"
     timeout-minutes: 485
@@ -11757,13 +11859,12 @@ jobs:
     - bugfix_validation_integration_tests_amd64
     - bugfix_validation_unit_tests
     - build_amd_asan_ubsan
-    - build_amd_binary
     - build_amd_debug
     - build_amd_msan
     - build_amd_release
     - build_amd_tsan
+    - build_amd_windows
     - build_arm_asan_ubsan
-    - build_arm_binary
     - build_arm_darwin
     - build_arm_debug
     - build_arm_fuzzers
@@ -11803,7 +11904,6 @@ jobs:
     - install_packages_arm_release_tgz
     - integration_tests_amd_asan_ubsan_db_disk_targeted
     - integration_tests_amd_asan_ubsan_flaky
-    - integration_tests_amd_binary_excluded_from_llvm
     - integration_tests_amd_llvm_coverage_1_8
     - integration_tests_amd_llvm_coverage_2_8
     - integration_tests_amd_llvm_coverage_3_8
@@ -11813,6 +11913,7 @@ jobs:
     - integration_tests_amd_llvm_coverage_7_8
     - integration_tests_amd_llvm_coverage_8_8
     - integration_tests_amd_msan_targeted
+    - integration_tests_amd_release_excluded_from_llvm
     - integration_tests_amd_tsan_1_8
     - integration_tests_amd_tsan_2_8
     - integration_tests_amd_tsan_3_8
@@ -11822,12 +11923,12 @@ jobs:
     - integration_tests_amd_tsan_7_8
     - integration_tests_amd_tsan_8_8
     - integration_tests_amd_tsan_targeted
-    - integration_tests_arm_binary_1_5
-    - integration_tests_arm_binary_2_5
-    - integration_tests_arm_binary_3_5
-    - integration_tests_arm_binary_4_5
-    - integration_tests_arm_binary_5_5
-    - integration_tests_arm_binary_distributed_plan_targeted
+    - integration_tests_arm_release_1_5
+    - integration_tests_arm_release_2_5
+    - integration_tests_arm_release_3_5
+    - integration_tests_arm_release_4_5
+    - integration_tests_arm_release_5_5
+    - integration_tests_arm_release_distributed_plan_targeted
     - keeper_stress_tests_pr
     - la_casa_del_dolor_amd_debug
     - la_casa_del_dolor_amd_msan
@@ -11870,14 +11971,13 @@ jobs:
     - performance_comparison_arm_release_master_head_iceberg_s3_2_3
     - performance_comparison_arm_release_master_head_iceberg_s3_3_3
     - promql_compliance
+    - set_sync_status
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_asan_ubsan_flaky_check
-    - stateless_tests_amd_binary_excluded_from_llvm
-    - stateless_tests_amd_binary_flaky_check
     - stateless_tests_amd_debug_distributed_plan_s3_storage_parallel
     - stateless_tests_amd_debug_distributed_plan_s3_storage_sequential
-    - stateless_tests_amd_debug_flaky_check
     - stateless_tests_amd_debug_parallel
+    - stateless_tests_amd_debug_parallelreplicas_s3_storage_flaky_check
     - stateless_tests_amd_debug_parallelreplicas_s3_storage_parallel
     - stateless_tests_amd_debug_parallelreplicas_s3_storage_sequential
     - stateless_tests_amd_debug_sequential
@@ -11896,20 +11996,24 @@ jobs:
     - stateless_tests_amd_llvm_coverage_s3_storage_dbreplicated_sequential_1_2
     - stateless_tests_amd_llvm_coverage_s3_storage_dbreplicated_sequential_2_2
     - stateless_tests_amd_msan_flaky_check
+    - stateless_tests_amd_release_excluded_from_llvm
+    - stateless_tests_amd_release_flaky_check
     - stateless_tests_amd_tsan_flaky_check
     - stateless_tests_amd_tsan_s3_storage_targeted
     - stateless_tests_arm_asan_ubsan_azure_targeted
     - stateless_tests_arm_asan_ubsan_targeted
-    - stateless_tests_arm_binary_asyncinsert_s3_storage_parallel
-    - stateless_tests_arm_binary_asyncinsert_s3_storage_sequential
-    - stateless_tests_arm_binary_parallel
-    - stateless_tests_arm_binary_parallelreplicas_plan_based_s3_storage_parallel
-    - stateless_tests_arm_binary_parallelreplicas_plan_based_s3_storage_sequential
-    - stateless_tests_arm_binary_s3_storage_dbreplicated_parallel_1_2
-    - stateless_tests_arm_binary_s3_storage_dbreplicated_parallel_2_2
-    - stateless_tests_arm_binary_s3_storage_dbreplicated_sequential
-    - stateless_tests_arm_binary_sequential_1_2
-    - stateless_tests_arm_binary_sequential_2_2
+    - stateless_tests_arm_release_asyncinsert_s3_storage_parallel
+    - stateless_tests_arm_release_asyncinsert_s3_storage_sequential
+    - stateless_tests_arm_release_clock_offset_parallel
+    - stateless_tests_arm_release_clock_offset_sequential
+    - stateless_tests_arm_release_parallel
+    - stateless_tests_arm_release_parallelreplicas_plan_based_s3_storage_parallel
+    - stateless_tests_arm_release_parallelreplicas_plan_based_s3_storage_sequential
+    - stateless_tests_arm_release_s3_storage_dbreplicated_parallel_1_2
+    - stateless_tests_arm_release_s3_storage_dbreplicated_parallel_2_2
+    - stateless_tests_arm_release_s3_storage_dbreplicated_sequential
+    - stateless_tests_arm_release_sequential_1_2
+    - stateless_tests_arm_release_sequential_2_2
     - storage_memory_check
     - stress_test_amd_asan_ubsan
     - stress_test_amd_debug

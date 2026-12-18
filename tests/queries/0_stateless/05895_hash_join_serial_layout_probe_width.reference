@@ -25,6 +25,42 @@ two-stream probe	2	1
 serial layout from cached stats	4	1
 cached size of a grown probe, cache hit	1
 cached size of a grown probe	4	1
+two-stream probe, first run	2	1
+two-stream probe, next run	4	1
+two-stream probe in a subquery, next run	4	1
+two-stream probe in a subquery without statistics	2	1
+small probe, first run	4	1
+small probe, next run	1	1
+one-block probe, first run	4	1
+one-block probe, next run	4	1
+shrunk probe, before its run	4	1
+shrunk probe, after its run	1	1
+probe of small blocks, first run	4	1
+probe of small blocks, next run	4	1
+ties estimated as one row, estimated	1
+ties estimated as one row, first run	1	1
+ties estimated as one row, next run	4	1
+two-shard probe, next run	4	1
+1500	13654274868151221056
+two-stream RIGHT probe, next run	4	1
+1500	13654274868151221056
+1500	13654274868151221056
+probe cut short by LIMIT, next run	4	1
+small remote probe, next run	2	1
+large remote probe, next run	4	1
+large remote probe, after the small one	4	1
+remote probe of two copies, next run	4	1
+remote probe of one copy, next run	2	1
+remote probe of one copy, after two copies	2	1
+spilled probe, before its run	4	1
+299970000	299970000	7638480
+spilled probe, after its run	1	1
+spilled probe, after its run, smaller blocks	4	1
+05895_spilled_probe	1	1
+05895_known_matches_in_subquery	0	1
+05895_known_matches	0	1
+05895_estimated_matches_in_subquery	0	0
+05895_estimated_matches	0	0
 1000	6879937819667658287
 1000	6879937819667658287
 1000	1080294199748678623
