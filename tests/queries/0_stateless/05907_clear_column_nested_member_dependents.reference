@@ -108,7 +108,9 @@ Compact
 Wide
 1	[0,0]	[0,0]	[1,1]	1
 1	[0,0]	[0,0]	[1,1]	1
--- 17. the sizes subcolumn name of the sibling is taken by an element of the array
+-- 17. the name of the sizes subcolumn of the sibling is taken by a tuple element or a JSON path
+Compact
+Wide
 Compact
 Wide
 Compact
@@ -117,3 +119,10 @@ Wide
 1	[0,0]	[(3),(4)]	[1,1]	1
 1	[0,0]	2	[1,1]	1
 1	[0,0]	2	[1,1]	1
+1	[0,0]	[3,4]	[1,1]	1
+1	[0,0]	[3,4]	[1,1]	1
+-- 18. a MATERIALIZED member over a column with a TTL
+Compact
+Wide
+1	[0,0]	[3,4]	[946684800,946684800]	[1,1]	1
+1	[0,0]	[3,4]	[946684800,946684800]	[1,1]	1

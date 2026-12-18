@@ -2060,26 +2060,19 @@ void MutationsInterpreter::prepare(bool dry_run)
             return !column_in_metadata || isArray(column_in_metadata->type);
         };
 
-        /// `TTLTransform` runs after every stage. It may resize a member through a GROUP BY TTL, a column TTL of a member
-        /// with a default expression (without one the member keeps its sizes), or a recompute of a `MATERIALIZED` member.
+        /// `TTLTransform` runs after every stage. It may resize a member through a GROUP BY TTL or a column TTL of a member
+        /// with a default expression (without one the member keeps its sizes); it does not recompute members.
         if (std::ranges::any_of(dependencies, is_ttl_target))
         {
             if (metadata_snapshot->hasAnyGroupByTTL())
                 return {};
 
-            NameSet columns_with_ttl;
             for (const auto & [column, _] : metadata_snapshot->getColumnTTLs())
             {
                 auto column_default = metadata_snapshot->getColumns().getDefault(column);
                 if (shares_offsets_of_table(column) && column_default && column_default->expression)
                     return {};
-                columns_with_ttl.insert(column);
             }
-
-            for (const auto & column : metadata_snapshot->getColumns().getAllPhysical())
-                if (shares_offsets_of_table(column.name)
-                    && !materialized_dependencies.findColumnsToRecalculate(column.name, columns_with_ttl).empty())
-                    return {};
         }
 
         /// A member recomputed after the readonly stage rewrites the sizes of the whole group.
@@ -2157,16 +2150,10 @@ void MutationsInterpreter::prepare(bool dry_run)
                         cleared_value = column_default->expression->clone();
                     else if (auto sizes_source = isArray(col_decl.type) ? find_nested_sizes_source(column) : std::nullopt)
                     {
-                        auto sizes = *sizes_source + ".size0";
-                        ASTPtr sizes_ast = make_intrusive<ASTIdentifier>(sizes);
-                        /// `<member>.size0` may name a column or an element of the array (a `Tuple` element, a `JSON` path) instead of its sizes.
-                        auto sizes_type = metadata_snapshot->getColumns().getPhysical(*sizes_source).type->tryGetSubcolumnType("size0");
-                        if (columns_written_before_readonly_stage.contains(*sizes_source) || metadata_snapshot->getColumns().has(sizes)
-                            || !sizes_type || isArray(sizes_type))
-                            sizes_ast = makeASTFunction("length", make_intrusive<ASTIdentifier>(*sizes_source));
+                        /// Not `<member>.size0`: that name can resolve to another column, a `Tuple` element or a `JSON` path.
                         cleared_value = makeASTFunction("arrayResize",
                             makeASTFunction("_CAST", std::move(cleared_value), make_intrusive<ASTLiteral>(col_decl.type->getName())),
-                            std::move(sizes_ast));
+                            makeASTFunction("length", make_intrusive<ASTIdentifier>(*sizes_source)));
                     }
                     stages.back().column_to_updated.emplace(
                         column,
