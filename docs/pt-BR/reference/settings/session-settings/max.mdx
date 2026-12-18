@@ -106,6 +106,8 @@ O mesmo limite também restringe o número de nós criados pela substituição d
 
 O mesmo limite também restringe o número de nós copiados quando as chamadas de funções SQL definidas pelo usuário são substituídas pelos corpos das funções. Isso ocorre nas consultas que armazenam uma expressão, como `CREATE TABLE`, `CREATE VIEW`, `ALTER TABLE`, `UPDATE` e `DELETE`. São contabilizados os nós da consulta e cada cópia de um corpo ou de um argumento, incluindo as cópias descartadas por uma substituição posterior.
 
+Quando uma consulta ou uma expressão armazenada é analisada, o limite se aplica a cada expressão. No caso de uma consulta, ele também se aplica ao número de nós da consulta inteira, incluindo suas subconsultas. O limite também se aplica ao número total de nós nas cópias de funções lambda e de funções SQL definidas pelo usuário que a análise cria ao substituir suas chamadas. As cópias descartadas posteriormente também são contabilizadas. Se um desses limites for excedido, a consulta falha com o erro `BAD_ARGUMENTS`.
+
 ## max_external_merge_fan_in {#max_external_merge_fan_in}
 
 <SettingsInfoBlock type="UInt64ZeroOrAtLeastTwo" default_value="64" />

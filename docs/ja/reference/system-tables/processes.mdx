@@ -50,6 +50,7 @@ import SystemTableCloud from '/snippets/ja/_system_table_cloud.mdx';
 * `read_rows` ([UInt64](/ja/reference/data-types/int-uint)) — テーブルから読み取られた行数。分散処理では、リクエスト元サーバーではすべてのリモートサーバーの合計です。
 * `read_bytes` ([UInt64](/ja/reference/data-types/int-uint)) — テーブルから読み取られた非圧縮バイト数。分散処理では、リクエスト元サーバーではすべてのリモートサーバーの合計です。
 * `total_rows_approx` ([UInt64](/ja/reference/data-types/int-uint)) — 読み取る必要がある合計行数のおおよその値。分散処理では、リクエスト元サーバーではすべてのリモートサーバーの合計です。処理対象の新しいデータソースが判明すると、リクエスト処理中に更新されることがあります。
+* `total_bytes_approx` ([UInt64](/ja/reference/data-types/int-uint)) — 読み取る必要があるデータの、保存されている状態での合計サイズ (バイト) のおおよその値 (オブジェクトストレージ内のテーブルのデータファイルのサイズ) 。クエリのデータソースがこの値を報告しない限り 0 です。Delta Lake テーブルの読み取り (設定 `delta_lake_report_scan_totals_upfront` を参照) や、分散処理におけるリモートサーバーはこの値を報告します。`total_rows_approx` が不明な場合に、クエリの進捗を把握するために使用します。この値はファイル全体を対象とする一方、`read_bytes` は読み取られるカラムのデータのみを対象とするため、比較にはクエリが読み取りを完了したファイルのサイズである `ProfileEvents['ObjectStorageFinishedObjectsBytes']` を使用してください。
 * `written_rows` ([UInt64](/ja/reference/data-types/int-uint)) — ストレージに書き込まれた行数。
 * `written_bytes` ([UInt64](/ja/reference/data-types/int-uint)) — ストレージに書き込まれたバイト数。
 * `memory_usage` ([Int64](/ja/reference/data-types/int-uint)) — クエリが使用する RAM 容量。一部の専用メモリは含まれない場合があります。
@@ -62,7 +63,7 @@ import SystemTableCloud from '/snippets/ja/_system_table_cloud.mdx';
 * `peak_threads_usage` ([UInt64](/ja/reference/data-types/int-uint)) — クエリ実行時の同時スレッド数の最大値。
 * `ProfileEvents` ([Map(LowCardinality(String), UInt64)](/ja/reference/data-types/map)) — このクエリについて計算された ProfileEvents。
 * `Settings` ([Map(LowCardinality(String), LowCardinality(String))](/ja/reference/data-types/map)) — 変更されたユーザーレベル設定のリスト。
-* `current_database` ([String](/ja/reference/data-types/string)) — 現在のデータベース名。
+* `current_database` ([String](/ja/reference/data-types/string)) — 現在のデータベースの名前。
 * `is_internal` ([UInt8](/ja/reference/data-types/int-uint)) — 内部的に実行される補助クエリかどうかを示します。
 
 **別名:**

@@ -536,7 +536,7 @@ SELECT sum(number) FROM (SELECT number FROM test_table LIMIT 100);
 
 Par défaut, une `CTE` récursive est évaluée de manière naïve : chaque étape redérive des lignes à partir de l’intégralité de la table de travail et le résultat est la concaténation de toutes les étapes. Une requête récursive sur des données cycliques ne se termine donc pas d’elle-même et doit être protégée explicitement (voir [Détection de cycles](#cycle-detection)).
 
-Depuis la version 27.1, le modificateur facultatif `USING KEY (<key columns>)` fait passer la `CTE` à une évaluation par clé (semi-naïve). Ce modificateur est expérimental et nécessite l’activation du paramètre `enable_keyed_recursive_cte` :
+Depuis la version 26.12, le modificateur facultatif `USING KEY (<key columns>)` fait passer la `CTE` à une évaluation par clé (semi-naïve). Ce modificateur est expérimental et nécessite l’activation du paramètre `enable_keyed_recursive_cte` :
 
 * La récursion accumule une ligne par clé. Une ligne produite dont la clé est déjà accumulée remplace la ligne accumulée. Si plusieurs lignes ayant la même clé sont produites au cours d’une même étape, la dernière produite est conservée ; la notion de dernière ligne n’est bien définie que si le membre récursif trie son résultat avec `ORDER BY`. Dans le cas contraire, les lignes provenant de différents membres récursifs ou de flux parallèles peuvent être produites dans n’importe quel ordre.
 * Seules les lignes qui ont effectivement modifié l’état accumulé forment la table de travail de l’étape suivante ; une ligne redérivée à l’identique n’est donc pas propagée. C’est ce qui permet à la récursion de se terminer sur des données cycliques sans protection contre les cycles.

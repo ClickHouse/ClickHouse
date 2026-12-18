@@ -423,12 +423,12 @@ SELECT timeSeriesFromGrid('2025-06-01 00:00:00'::DateTime64(3), '2025-06-01 00:0
 
 أُضيف في: v26.4.0
 
-تُعيد مفتاح أخذ عينات مستقرًا من النوع `UInt64` مشتقًا من مجموعة من الوسوم.
+تُعيد مفتاح أخذ عينات مستقرًا من النوع `UInt64` مشتقًا من وسوم مجموعة محددة.
 
 القيمة حتمية: فالوسوم المتطابقة في الإدخال تُنتج دائمًا المفتاح نفسه.
 وهي مُعدّة لاستخدامها مفتاحَ فرز لمُعامِلات أخذ العينات مثل `limitk` و`limit_ratio`.
 
-يمكن أيضًا تمرير الوسوم على هيئة مجموعة من الوسوم (راجع [timeSeriesTagsToGroup](/ar/reference/functions/regular-functions/time-series-functions#timeSeriesTagsToGroup))، ويبقى مفتاح أخذ العينات هو نفسه.
+تُعيد الدالة [timeSeriesTagsToSamplingKey](/ar/reference/functions/regular-functions/time-series-functions#timeSeriesTagsToSamplingKey) مفتاح أخذ العينات نفسه عند تمرير الوسوم ذاتها مباشرةً.
 
 <Note>
   هذه الدالة غير حتمية: قد تُعيد نتائج مختلفة عند استدعائها بالوسيطات نفسها.
@@ -437,32 +437,20 @@ SELECT timeSeriesFromGrid('2025-06-01 00:00:00'::DateTime64(3), '2025-06-01 00:0
 **الصيغة**
 
 ```sql
-timeSeriesGroupToSamplingKey(tags)
+timeSeriesGroupToSamplingKey(group)
 ```
 
 **الوسيطات**
 
-* `tags` — مجموعة من الوسوم: خريطة تربط أسماء الوسوم بقيمها، أو مصفوفة من الأزواج (tag&#95;name, tag&#95;value). وتُقبل أيضًا مجموعة من الوسوم. [`Map(String, String)`](/ar/reference/data-types/map) أو [`Array(Tuple(String, String))`](/ar/reference/data-types/array) أو [`UInt64`](/ar/reference/data-types/int-uint)
+* `group` — مجموعة من الوسوم، راجع [timeSeriesTagsToGroup](/ar/reference/functions/regular-functions/time-series-functions#timeSeriesTagsToGroup). [`UInt64`](/ar/reference/data-types/int-uint)
 
 **القيمة المعادة**
 
-قيمة تجزئة مستقرة من النوع `UInt64` مشتقة من الوسوم. [`UInt64`](/ar/reference/data-types/int-uint)
+قيمة تجزئة مستقرة من النوع `UInt64` مشتقة من وسوم المجموعة. [`UInt64`](/ar/reference/data-types/int-uint)
 
 **أمثلة**
 
 **مثال**
-
-```sql title=Query
-SELECT timeSeriesGroupToSamplingKey(map('__name__', 'http_requests_count', 'env', 'dev', 'region', 'eu')) AS sampling_key
-```
-
-```response title=Response
-┌─────────sampling_key─┐
-│ 15511321834549144507 │
-└──────────────────────┘
-```
-
-**الوسوم المُمرَّرة بوصفها مجموعة**
 
 ```sql title=Query
 SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'http_requests_count') AS group,
@@ -1211,6 +1199,61 @@ SELECT timeSeriesTagsToMap([('region', 'eu'), ('env', 'dev')], '__name__', 'http
 ┌─tags─────────────────────────────────────────────────────────┐
 │ {'__name__':'http_requests_count','env':'dev','region':'eu'} │
 └──────────────────────────────────────────────────────────────┘
+```
+
+## timeSeriesTagsToSamplingKey {#timeSeriesTagsToSamplingKey}
+
+أُضيف في: v27.1.0
+
+تُعيد مفتاح أخذ عينات ثابتًا من النوع `UInt64` مشتقًا من مجموعة من الوسوم.
+تُحدَّد الوسوم في صورة مصفوفة من أزواج `(tag_name, tag_value)` أو خريطة، ويجوز أن تليها وسائط منفصلة لأسماء الوسوم وقيمها.
+تُتجاهَل الوسوم ذات القيم الفارغة.
+
+القيمة حتمية، أي أن الوسوم المُدخلة المتطابقة تُنتج دائمًا المفتاح نفسه.
+والغرض منها استخدامها مفتاحَ فرز لمُعامِلات أخذ العينات مثل `limitk` و`limit_ratio`.
+
+تُعيد الدالة [timeSeriesGroupToSamplingKey](/ar/reference/functions/regular-functions/time-series-functions#timeSeriesGroupToSamplingKey) مفتاح أخذ العينات نفسه لمجموعة من الوسوم.
+
+**الصيغة**
+
+```sql
+timeSeriesTagsToSamplingKey(tags, tag_name_1, tag_value_1, tag_name_2, tag_value_2, ...)
+```
+
+**الوسيطات**
+
+* `tags` — مجموعة من الوسوم: خريطة تربط أسماء الوسوم بقيمها، أو مصفوفة من الأزواج (tag&#95;name, tag&#95;value). [`Map(String, String)`](/ar/reference/data-types/map) أو [`Array(Tuple(String, String))`](/ar/reference/data-types/array) أو [`NULL`](/ar/reference/syntax#null)
+* `tag_name_i` — اسم الوسم. [`String`](/ar/reference/data-types/string) أو [`FixedString`](/ar/reference/data-types/fixedstring)
+* `tag_value_i` — قيمة الوسم. [`String`](/ar/reference/data-types/string) أو [`FixedString`](/ar/reference/data-types/fixedstring) أو [`Nullable(String)`](/ar/reference/data-types/nullable)
+
+**القيمة المعادة**
+
+قيمة تجزئة مستقرة من النوع `UInt64` مشتقة من الوسوم. [`UInt64`](/ar/reference/data-types/int-uint)
+
+**أمثلة**
+
+**مثال**
+
+```sql title=Query
+SELECT timeSeriesTagsToSamplingKey(map('__name__', 'http_requests_count', 'env', 'dev', 'region', 'eu')) AS sampling_key
+```
+
+```response title=Response
+┌─────────sampling_key─┐
+│ 15511321834549144507 │
+└──────────────────────┘
+```
+
+**الوسوم المُمرَّرة بوصفها وسيطات منفصلة**
+
+```sql title=Query
+SELECT timeSeriesTagsToSamplingKey([('region', 'eu'), ('env', 'dev')], '__name__', 'http_requests_count') AS sampling_key
+```
+
+```response title=Response
+┌─────────sampling_key─┐
+│ 15511321834549144507 │
+└──────────────────────┘
 ```
 
 ## timeSeriesThrowDuplicateSeriesIf {#timeSeriesThrowDuplicateSeriesIf}

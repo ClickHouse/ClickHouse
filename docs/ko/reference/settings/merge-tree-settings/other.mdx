@@ -432,6 +432,8 @@ shared data 직렬화 버전을 변경할 수 있는 버전은 `v3`뿐입니다.
 
 JSON 데이터 타입(data type) 내부에 있는 타입이 지정된 공유 데이터의 직렬화 버전(serialization version)입니다. 타입이 지정된 공유 데이터는 데이터 파트(part)에서 `SHARED`로 선언된 타입이 지정된 경로들을 경로별로 별도의 파일 집합에 나누어 저장하지 않고, 일정한 개수의 파일에 함께 저장하는 구조입니다.
 
+와이드 파트(wide parts)와, `SHARED` 경로를 별도로 저장하지 않는 컴팩트 파트(compact parts)에 적용됩니다(`max_shared_typed_paths_to_store_separately_in_compact_parts` 참조).
+
 가능한 값:
 
 * `v1` - 각 그래뉼(granule)마다 모든 `SHARED` 경로의 데이터를 경로 순서대로 저장하고, 각 경로 데이터의 시작 위치를 마크 스트림에 기록합니다. 따라서 일부 경로만 읽을 때는 해당 경로만 디코딩합니다.

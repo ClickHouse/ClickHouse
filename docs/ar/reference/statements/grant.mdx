@@ -233,7 +233,7 @@ GRANT SELECT(foo) ON db.table* TO john -- wrong
       * `ALTER TABLE EXECUTE`
     * `ALTER VIEW`
       * `ALTER VIEW MODIFY QUERY`
-      * `ALTER VIEW REFRESH`
+      * `ALTER VIEW MODIFY REFRESH`
       * `ALTER VIEW MODIFY SQL SECURITY`
   * [`BACKUP`](#backup)
   * [`CLUSTER`](#cluster)
@@ -489,7 +489,7 @@ GRANT INSERT(x,y) ON db.table TO john
   * `ALTER FREEZE PARTITION`. المستوى: `TABLE`. الأسماء البديلة: `FREEZE PARTITION`
   * `ALTER EXECUTE`. المستوى: `TABLE`. الأسماء البديلة: `ALTER TABLE EXECUTE`
   * `ALTER VIEW`. المستوى: `GROUP`
-  * `ALTER VIEW REFRESH`. المستوى: `VIEW`. الأسماء البديلة: `REFRESH VIEW`
+  * `ALTER VIEW MODIFY REFRESH`. المستوى: `VIEW`. الأسماء البديلة: `ALTER TABLE MODIFY REFRESH` (منذ الإصدار 27.1)
   * `ALTER VIEW MODIFY QUERY`. المستوى: `VIEW`. الأسماء البديلة: `ALTER TABLE MODIFY QUERY`
   * `ALTER VIEW MODIFY SQL SECURITY`. المستوى: `VIEW`. الأسماء البديلة: `ALTER TABLE MODIFY SQL SECURITY`
 
@@ -504,6 +504,7 @@ GRANT INSERT(x,y) ON db.table TO john
 * تتطلب عملية `ATTACH` امتياز [CREATE](#create).
 * تتطلب عملية `DETACH` امتياز [DROP](#drop).
 * لإيقاف عملية mutation باستخدام الاستعلام [KILL MUTATION](/ar/reference/statements/kill#kill-mutation)، يجب أن تمتلك امتياز بدء هذه العملية. على سبيل المثال، إذا أردت إيقاف استعلام `ALTER UPDATE`، فستحتاج إلى امتياز `ALTER UPDATE` أو `ALTER TABLE` أو `ALTER`.
+* منذ الإصدار 27.1، يتطلب الاستعلام `ALTER TABLE ... MODIFY SAMPLE BY` أيضًا امتياز `SELECT` على الأعمدة التي يقرؤها تعبير أخذ العينات الجديد. ومع `ON CLUSTER`، يتطلب امتياز `SELECT` على الجدول بأكمله. ولا يمكن تنفيذه عبر جدول `Alias`، بل يجب تنفيذه على جدول الهدف مباشرةً.
 
 ### BACKUP {#backup}
 

@@ -945,7 +945,9 @@ ALTER TABLE test MODIFY COLUMN json JSON(SHARED a UInt32, SHARED b.c Array(Strin
 
 Lorsque les [indications de type différées](#lazy-type-hints) sont activées, cette modification est limitée aux métadonnées : les parties de données existantes conservent leur disposition jusqu&#39;à leur fusion. Dans le cas contraire, les parties de données sont réécrites. Les parties de données de l&#39;une et l&#39;autre disposition sont lues conjointement.
 
-Le format sur disque des données partagées typées est versionné par le paramètre MergeTree `object_typed_shared_data_serialization_version` ; `v1` est pour l&#39;instant la seule version disponible.
+Une partie de données Compact ne comporte qu&#39;un seul fichier de données : le nombre de fichiers n&#39;y a donc pas d&#39;importance. Dans une partie de données Compact dont la colonne comporte au plus `max_shared_typed_paths_to_store_separately_in_compact_parts` (256 par défaut) chemins `SHARED`, chacun d&#39;eux est stocké comme un chemin typé à part entière, et la lecture d&#39;un chemin ne décompresse que ses propres données. Chaque chemin ajoute alors des marques et une entrée à la liste des sous-flux de la partie de données, d&#39;où la limitation du nombre de chemins. Lorsque ce paramètre vaut `0`, les chemins sont également stockés ensemble dans les parties de données Compact, soit la disposition que lisent les versions antérieures à 26.12.
+
+Le format sur disque des données partagées typées dans les autres parties de données est versionné par le paramètre MergeTree `object_typed_shared_data_serialization_version` ; `v1` est pour l&#39;instant la seule version disponible.
 
 ## Contrôle du nombre de chemins dynamiques dans JSON au sein des parts MergeTree {#controlling-the-number-of-dynamic-paths}
 

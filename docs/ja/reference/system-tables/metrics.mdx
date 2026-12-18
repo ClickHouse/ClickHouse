@@ -1242,6 +1242,18 @@ Keeper サーバーの読み取り用スレッドプールでアクティブな�
 
 Keeper サーバーの読み取り用スレッドプールで、キューに入っているジョブまたは実行中のジョブの数です。実際には意味のないメトリクスです。このスレッドプールでの実際の読み取りタスクは、別の仕組みでスケジュールされるためです。
 
+### KeeperSnapshotLoadThreads {#keepersnapshotloadthreads}
+
+Keeper のスナップショット読み込み用スレッドプール内のスレッド数。
+
+### KeeperSnapshotLoadThreadsActive {#keepersnapshotloadthreadsactive}
+
+Keeper スナップショット読み込み用のスレッドプールで、タスクを実行中のスレッド数。
+
+### KeeperSnapshotLoadThreadsScheduled {#keepersnapshotloadthreadsscheduled}
+
+Keeper スナップショットの読み込み用スレッドプールで、キューに入っているジョブまたは実行中のジョブの数。
+
 ### KeeperTTLNodes {#keeperttlnodes}
 
 Keeper に現在保存されている、有効期限 (TTL) が設定されたノード数。

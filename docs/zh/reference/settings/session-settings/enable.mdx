@@ -388,7 +388,7 @@ SET dialect = 'clickhouse_json';
 
 <SettingsInfoBlock type="Bool" default_value="0" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "0"},{"label": "新增设置，用于控制是否启用递归 CTE 的实验性 `USING KEY` 修饰符。"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "0"},{"label": "该设置已回移至 26.12。"}]}, {"id": "row-2","items": [{"label": "26.12"},{"label": "0"},{"label": "新增设置，用于控制是否启用递归 CTE 的实验性 `USING KEY` 修饰符。"}]}]} />
 
 启用递归公用表表达式的实验性 `USING KEY` 修饰符 (`WITH RECURSIVE name USING KEY (columns) AS (...)`) ，该修饰符会将递归切换为基于键的 (半朴素) 求值。
 

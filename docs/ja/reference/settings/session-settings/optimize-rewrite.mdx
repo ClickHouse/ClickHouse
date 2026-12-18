@@ -13,6 +13,22 @@ import { VersionHistory } from "/snippets/ja/components/VersionHistory/VersionHi
 
 これらの設定は [system.settings](/ja/reference/system-tables/settings) で確認でき、[ソース](https://github.com/ClickHouse/ClickHouse/blob/master/src/Core/Settings.cpp) から自動生成されています。
 
+## optimize_rewrite_aggregate_function_or_null {#optimize_rewrite_aggregate_function_or_null}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "1"},{"label": "`sumOrNull`、`avgOrNull`、`minOrNull`、`maxOrNull` を、通常の関数と同様にプロジェクションおよび統計情報から求めるための新しい設定です。"}]}]} />
+
+集約関数 `sumOrNull`、`avgOrNull`、`minOrNull`、`maxOrNull` を、通常の関数と「集約対象の行が存在したかどうか」のチェックに書き換えます。
+たとえば、`sumOrNull(x)` は `if(count() = 0, NULL, sum(x))` として計算されます。
+
+これにより、通常の関数の結果は、テーブルを読み取る代わりにプロジェクションやデータパーツの統計情報から求められるようになります。
+集約プロジェクションをこれらの関数に使用するには、そのプロジェクションで `count` を計算している必要があります。
+関数の引数は変更されません。そのため、`sum(x + 1)` を `sum(x) + count(x)` として計算するといった、集約関数内の算術演算に対する最適化は適用されません。
+クエリ対象のテーブルのプロジェクションに `-OrNull` 形式の関数が含まれている場合、その関数は書き換えられません。そのようなプロジェクションは、その形式でしか結果を返せないためです。
+
+クエリが並列レプリカを使用せず、このサーバー上の `MergeTree` テーブルのみを読み取る場合は、設定 [`aggregate_functions_null_for_empty`](/ja/reference/settings/session-settings/aggregate#aggregate_functions_null_for_empty) によって `-OrNull` 接尾辞が付与された関数にもこの書き換えが適用されます。
+
 ## optimize_rewrite_aggregate_function_with_if {#optimize_rewrite_aggregate_function_with_if}
 
 <SettingsInfoBlock type="Bool" default_value="1" />

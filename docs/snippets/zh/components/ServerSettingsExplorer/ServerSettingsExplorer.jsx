@@ -1472,7 +1472,7 @@ const ServerSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "其他",
-      count: 136,
+      count: 137,
       settings: [
         { name: "abort_on_logical_error", path: "/other#abort_on_logical_error", default: "0" },
         { name: "ai_function_allow_sql_named_collections", path: "/other#ai_function_allow_sql_named_collections", default: "1" },
@@ -1590,6 +1590,7 @@ const ServerSettingsExplorer = ({ href: baseRoute }) => {
         { name: "prometheus", path: "/other#prometheus" },
         { name: "prometheus.keeper_metrics_only", path: "/other#prometheus.keeper_metrics_only", default: "0" },
         { name: "proxy", path: "/other#proxy" },
+        { name: "public_macros", path: "/other#public_macros", default: "replica,shard,cluster" },
         { name: "quick_startup", path: "/other#quick_startup", default: "0" },
         { name: "remap_executable", path: "/other#remap_executable", default: "0" },
         { name: "replica_group_name", path: "/other#replica_group_name", default: '""' },

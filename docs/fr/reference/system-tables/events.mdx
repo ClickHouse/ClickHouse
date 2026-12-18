@@ -3670,6 +3670,14 @@ Temps passé à exécuter fsync pour le changelog de Keeper (logs non compressé
 
 Temps passé à attendre l&#39;obtention du verrou du changelog de Keeper
 
+### KeeperChangelogPrefilledFileNotReady {#keeperchangelogprefilledfilenotready}
+
+Nombre de rotations du journal des modifications de Keeper qui nécessitaient un fichier prérempli sans qu&#39;aucun ne soit prêt
+
+### KeeperChangelogPrefilledFiles {#keeperchangelogprefilledfiles}
+
+Nombre de nouveaux fichiers changelog Keeper qui étaient des fichiers préremplis au moment de la rotation
+
 ### KeeperChangelogStartupReadBytes {#keeperchangelogstartupreadbytes}
 
 Nombre d&#39;octets physiques (checksum + header + blob) lus dans les fichiers changelog par le lecteur parallèle de démarrage de Keeper
@@ -3689,6 +3697,18 @@ Wall time passé à fusionner les résultats des lectures parallèles par fichie
 ### KeeperChangelogWrittenBytes {#keeperchangelogwrittenbytes}
 
 Nombre d’octets écrits dans le changelog de Keeper
+
+### KeeperChangelogZeroFillBytes {#keeperchangelogzerofillbytes}
+
+Nombre d’octets nuls écrits par le fil d’exécution de Keeper dans les fichiers changelog préremplis
+
+### KeeperChangelogZeroFillMicroseconds {#keeperchangelogzerofillmicroseconds}
+
+Temps passé par le fil d’exécution de Keeper à préparer les fichiers changelog préremplis (préallocation, remplissage avec des zéros, synchronisation)
+
+### KeeperChangelogZeroTailTruncations {#keeperchangelogzerotailtruncations}
+
+Nombre de fichiers changelog de Keeper tronqués au démarrage, car ils se terminaient par des octets nuls après le dernier enregistrement (laissés par un plantage dans un fichier prérempli, voir changelog&#95;prefill&#95;next&#95;file)
 
 ### KeeperCheckRequest {#keepercheckrequest}
 
@@ -4853,6 +4873,10 @@ Nombre de tentatives d’acquisition d’un lease exclusif dans le stockage d’
 ### ObjectStorageExpiredLeasesRemoved {#objectstorageexpiredleasesremoved}
 
 Nombre d’objets de lease expirés et de marqueurs condamnés supprimés du stockage d’objet.
+
+### ObjectStorageFinishedObjectsBytes {#objectstoragefinishedobjectsbytes}
+
+Taille totale des objets dont la source de stockage d’objet a terminé le traitement : objets lus jusqu’au bout, ou ignorés sans être lus (par exemple grâce au cache des conditions de requête). Il s’agit de la taille des objets entiers tels qu’ils sont stockés, quelle que soit la portion effectivement lue. Cette valeur augmente donc jusqu’à atteindre la taille totale des objets de la requête : comparez-la à `total_bytes_approx` de `system.processes` pour suivre la progression d’une requête dont le nombre total de lignes est inconnu.
 
 ### ObjectStorageGlobFilteredObjects {#objectstorageglobfilteredobjects}
 
@@ -7380,7 +7404,7 @@ Nombre de fois où le parcours du dictionnaire pour un motif d&#39;index de text
 
 ### TextIndexPatternScanSkippedByCost {#textindexpatternscanskippedbycost}
 
-Nombre de fois où le parcours du dictionnaire d&#39;un index de texte pour un motif a été ignoré sur une partie de données, car les blocs de dictionnaire à parcourir occupent plus d&#39;octets que les lignes encore lisibles dans les colonnes indexées après application de la clé primaire et des index de saut précédents.
+Nombre de fois où le parcours du dictionnaire d&#39;un index de texte pour un motif a été ignoré sur une partie de données, ou interrompu dès que les jetons décodés dépassaient le budget, car la mise en correspondance des jetons des blocs de dictionnaire à parcourir coûte plus cher que le filtrage des lignes encore lisibles dans les colonnes indexées après application de la clé primaire et des index de saut précédents.
 
 ### TextIndexPhraseCandidates {#textindexphrasecandidates}
 

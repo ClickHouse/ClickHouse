@@ -3669,6 +3669,14 @@ Keeper changelog의 fsync에 소요된 시간(압축되지 않은 로그에만 �
 
 Keeper changelog 잠금을 획득할 때까지 대기한 시간
 
+### KeeperChangelogPrefilledFileNotReady {#keeperchangelogprefilledfilenotready}
+
+Keeper 변경 로그 교체 시 미리 채워진 파일이 필요했으나 준비된 파일이 없었던 횟수
+
+### KeeperChangelogPrefilledFiles {#keeperchangelogprefilledfiles}
+
+로그 교체 시 미리 채워진(prefilled) 파일로 생성된 새 Keeper 변경 로그 파일의 수
+
 ### KeeperChangelogStartupReadBytes {#keeperchangelogstartupreadbytes}
 
 병렬 Keeper 시작 리더(startup reader)가 changelog 파일에서 읽은 물리적 바이트 수(체크섬 + 헤더 + blob)
@@ -3688,6 +3696,18 @@ Keeper 시작 시 changelog를 병렬로 읽는 데 소요된 wall time
 ### KeeperChangelogWrittenBytes {#keeperchangelogwrittenbytes}
 
 Keeper의 changelog에 기록된 바이트 수
+
+### KeeperChangelogZeroFillBytes {#keeperchangelogzerofillbytes}
+
+Keeper 스레드가 미리 채워진 변경 로그 파일에 기록한 0 바이트 수
+
+### KeeperChangelogZeroFillMicroseconds {#keeperchangelogzerofillmicroseconds}
+
+Keeper 스레드가 미리 채워진 변경 로그 파일을 준비(사전 할당, 0으로 채우기, 동기화)하는 데 소요한 시간
+
+### KeeperChangelogZeroTailTruncations {#keeperchangelogzerotailtruncations}
+
+마지막 레코드 뒤가 0으로 채워진 바이트로 끝나 시작 시 잘린 Keeper 변경 로그 파일의 수입니다(미리 채워진 파일에서 크래시가 발생하면 이러한 바이트가 남습니다. changelog&#95;prefill&#95;next&#95;file 참조)
 
 ### KeeperCheckRequest {#keepercheckrequest}
 
@@ -4852,6 +4872,10 @@ mutation을 실행하는 대신 빈 파트로 대체된 파트의 총수
 ### ObjectStorageExpiredLeasesRemoved {#objectstorageexpiredleasesremoved}
 
 객체 스토리지에서 제거된, 만료된 임대 객체와 폐기 대상으로 지정된 마커의 수입니다.
+
+### ObjectStorageFinishedObjectsBytes {#objectstoragefinishedobjectsbytes}
+
+객체 스토리지 소스(object storage source)가 처리를 마친 객체의 총 크기입니다. 처리를 마쳤다는 것은 객체를 끝까지 읽었거나, 읽지 않고 건너뛰었음(예: 쿼리 조건 캐시에 의해)을 의미합니다. 이 값은 객체 중 어느 부분을 읽었는지와 관계없이 저장된 객체 전체의 크기이므로, 쿼리 대상 객체의 총 크기까지 증가합니다. 총 행 수를 알 수 없는 쿼리의 진행 상황을 확인하려면 이 값을 `system.processes`의 `total_bytes_approx`와 비교하십시오.
 
 ### ObjectStorageGlobFilteredObjects {#objectstorageglobfilteredobjects}
 
@@ -7379,7 +7403,7 @@ OS kernel 모드에서 CPU 명령어를 실행하는 처리(쿼리 및 기타 �
 
 ### TextIndexPatternScanSkippedByCost {#textindexpatternscanskippedbycost}
 
-비용 문제로 데이터 파트(part)의 텍스트 인덱스 패턴 딕셔너리 스캔(dictionary scan)을 건너뛴 횟수입니다. 스캔해야 할 사전 블록(dictionary block)의 바이트 수가, 프라이머리 키와 앞서 적용된 스킵 인덱스로 걸러낸 뒤에도 여전히 읽어야 하는 행(rows)이 인덱싱된 컬럼에서 차지하는 바이트 수보다 클 때 스캔을 건너뜁니다.
+비용 문제로 데이터 파트(part)의 텍스트 인덱스 패턴 딕셔너리 스캔(dictionary scan)을 건너뛰었거나, 디코딩된 토큰이 예산을 초과하여 스캔을 중단한 횟수입니다. 스캔해야 할 사전 블록(dictionary block)의 토큰을 매칭하는 비용이, 프라이머리 키와 앞서 적용된 스킵 인덱스로 걸러낸 뒤에도 여전히 읽어야 하는 인덱싱된 컬럼의 행(rows)을 필터링하는 비용보다 클 때 스캔을 건너뛰거나 중단합니다.
 
 ### TextIndexPhraseCandidates {#textindexphrasecandidates}
 

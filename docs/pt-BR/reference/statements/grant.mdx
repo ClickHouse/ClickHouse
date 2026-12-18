@@ -233,7 +233,7 @@ A hierarquia de privilégios no ClickHouse é mostrada abaixo:
       * `ALTER TABLE EXECUTE`
     * `ALTER VIEW`
       * `ALTER VIEW MODIFY QUERY`
-      * `ALTER VIEW REFRESH`
+      * `ALTER VIEW MODIFY REFRESH`
       * `ALTER VIEW MODIFY SQL SECURITY`
   * [`BACKUP`](#backup)
   * [`CLUSTER`](#cluster)
@@ -489,7 +489,7 @@ Permite executar consultas [ALTER](/pt-BR/reference/statements/alter/index) de a
   * `ALTER FREEZE PARTITION`. Nível: `TABLE`. Aliases: `FREEZE PARTITION`
   * `ALTER EXECUTE`. Nível: `TABLE`. Aliases: `ALTER TABLE EXECUTE`
   * `ALTER VIEW`. Nível: `GROUP`
-  * `ALTER VIEW REFRESH`. Nível: `VIEW`. Aliases: `REFRESH VIEW`
+  * `ALTER VIEW MODIFY REFRESH`. Nível: `VIEW`. Aliases: `ALTER TABLE MODIFY REFRESH` (desde a versão 27.1)
   * `ALTER VIEW MODIFY QUERY`. Nível: `VIEW`. Aliases: `ALTER TABLE MODIFY QUERY`
   * `ALTER VIEW MODIFY SQL SECURITY`. Nível: `VIEW`. Aliases: `ALTER TABLE MODIFY SQL SECURITY`
 
@@ -504,6 +504,7 @@ Exemplos de como essa hierarquia funciona:
 * A operação `ATTACH` requer o privilégio [CREATE](#create).
 * A operação `DETACH` requer o privilégio [DROP](#drop).
 * Para interromper uma mutação com a consulta [KILL MUTATION](/pt-BR/reference/statements/kill#kill-mutation), você precisa ter um privilégio para iniciar essa mutação. Por exemplo, se quiser interromper a consulta `ALTER UPDATE`, precisará do privilégio `ALTER UPDATE`, `ALTER TABLE` ou `ALTER`.
+* Desde a versão 27.1, a consulta `ALTER TABLE ... MODIFY SAMPLE BY` também requer o privilégio `SELECT` nas colunas lidas pela nova expressão de amostragem. Com `ON CLUSTER`, ela requer `SELECT` na tabela inteira. Ela não tem suporte por meio de uma tabela `Alias`: execute-a na tabela de destino.
 
 ### BACKUP {#backup}
 

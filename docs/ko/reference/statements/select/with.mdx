@@ -536,7 +536,7 @@ SELECT sum(number) FROM (SELECT number FROM test_table LIMIT 100);
 
 기본적으로 재귀 `CTE`는 단순(naive) 방식으로 평가됩니다. 즉, 각 단계에서 전체 작업 테이블로부터 행을 다시 도출하며, 결과(result)는 모든 단계의 결과를 이어 붙인 것입니다. 따라서 순환 데이터에 대한 재귀 쿼리는 스스로 종료되지 않으므로 명시적으로 보호 장치를 두어야 합니다([순환 탐지(cycle detection)](#cycle-detection) 참조).
 
-버전 27.1부터는 선택 사항인 `USING KEY (<key columns>)` 수정자를 사용하면 `CTE`가 키 기반(semi-naive) 평가 방식으로 전환됩니다. 이 기능은 Experimental 기능이며 `enable_keyed_recursive_cte` 설정을 활성화해야 합니다.
+버전 26.12부터는 선택 사항인 `USING KEY (<key columns>)` 수정자를 사용하면 `CTE`가 키 기반(semi-naive) 평가 방식으로 전환됩니다. 이 기능은 Experimental 기능이며 `enable_keyed_recursive_cte` 설정을 활성화해야 합니다.
 
 * 재귀(recursion)는 키마다 하나의 행을 누적합니다. 생성된 행의 키가 이미 누적되어 있으면 해당 행이 기존에 누적된 행을 대체합니다. 한 단계 내에서 동일한 키를 가진 행이 여러 개 생성되면 마지막으로 생성된 행이 유지됩니다. 어떤 행이 마지막 행인지는 재귀 멤버가 `ORDER BY`로 결과를 정렬하는 경우에만 명확하게 정해지며, 그렇지 않으면 서로 다른 재귀 멤버나 병렬 스트림의 행이 임의의 순서로 생성될 수 있습니다.
 * 누적된 상태(state)를 실제로 변경한 행만 다음 단계의 작업 테이블을 구성하므로, 변경 없이 다시 도출된 행은 전파되지 않습니다. 이 덕분에 순환 보호 장치 없이도 순환 데이터에서 재귀가 종료됩니다.

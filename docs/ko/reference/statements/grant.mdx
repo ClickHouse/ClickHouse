@@ -233,7 +233,7 @@ ClickHouse의 권한 계층 구조는 아래와 같습니다.
       * `ALTER TABLE EXECUTE`
     * `ALTER VIEW`
       * `ALTER VIEW MODIFY QUERY`
-      * `ALTER VIEW REFRESH`
+      * `ALTER VIEW MODIFY REFRESH`
       * `ALTER VIEW MODIFY SQL SECURITY`
   * [`BACKUP`](#backup)
   * [`CLUSTER`](#cluster)
@@ -489,7 +489,7 @@ GRANT INSERT(x,y) ON db.table TO john
   * `ALTER FREEZE PARTITION`. 수준: `TABLE`. 별칭: `FREEZE PARTITION`
   * `ALTER EXECUTE`. 수준: `TABLE`. 별칭: `ALTER TABLE EXECUTE`
   * `ALTER VIEW`. 수준: `GROUP`
-  * `ALTER VIEW REFRESH`. 수준: `VIEW`. 별칭: `REFRESH VIEW`
+  * `ALTER VIEW MODIFY REFRESH`. 수준: `VIEW`. 별칭: `ALTER TABLE MODIFY REFRESH` (버전 27.1부터)
   * `ALTER VIEW MODIFY QUERY`. 수준: `VIEW`. 별칭: `ALTER TABLE MODIFY QUERY`
   * `ALTER VIEW MODIFY SQL SECURITY`. 수준: `VIEW`. 별칭: `ALTER TABLE MODIFY SQL SECURITY`
 
@@ -504,6 +504,7 @@ GRANT INSERT(x,y) ON db.table TO john
 * `ATTACH` 작업에는 [CREATE](#create) 권한이 필요합니다.
 * `DETACH` 작업에는 [DROP](#drop) 권한이 필요합니다.
 * [KILL MUTATION](/ko/reference/statements/kill#kill-mutation) 쿼리로 mutation을 중지하려면, 해당 mutation을 시작할 수 있는 권한이 있어야 합니다. 예를 들어 `ALTER UPDATE` 쿼리를 중지하려면 `ALTER UPDATE`, `ALTER TABLE` 또는 `ALTER` 권한이 필요합니다.
+* 버전 27.1부터 `ALTER TABLE ... MODIFY SAMPLE BY` 쿼리를 실행하려면 새 샘플링 표현식(sampling expression)이 읽는 컬럼에 대한 `SELECT` 권한도 필요합니다. `ON CLUSTER`를 사용하면 테이블 전체에 대한 `SELECT` 권한이 필요합니다. 이 쿼리는 `Alias` 테이블을 통해서는 실행할 수 없으므로 target table에서 직접 실행하십시오.
 
 ### BACKUP {#backup}
 

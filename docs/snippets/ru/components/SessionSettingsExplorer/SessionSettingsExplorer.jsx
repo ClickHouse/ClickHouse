@@ -1,7 +1,8 @@
 const SessionSettingsExplorer = ({ href: baseRoute }) => {
-  // Продакшн-рендерер Mintlify вычисляет экспортируемый компонент, не
-  // сохраняя привязки области видимости модуля. Ленивое состояние хранит сгенерированные данные в
-  // этой области вычисления, создавая их только один раз при монтировании.
+  // Production-рендерер Mintlify вычисляет экспортируемый компонент, не
+  // сохраняя привязки области видимости модуля. Ленивая инициализация состояния
+  // оставляет сгенерированные данные в этой области вычисления и создаёт их
+  // лишь один раз при монтировании.
   const [entries] = useState(() => [
     {
       label: "additional_*",
@@ -606,7 +607,7 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "delta_lake_*",
-      count: 11,
+      count: 12,
       settings: [
         { name: "delta_lake_accurate_write_cast", path: "/delta-lake#delta_lake_accurate_write_cast", default: "1" },
         { name: "delta_lake_enable_engine_predicate", path: "/delta-lake#delta_lake_enable_engine_predicate", default: "1" },
@@ -615,6 +616,7 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
         { name: "delta_lake_insert_max_rows_in_data_file", path: "/delta-lake#delta_lake_insert_max_rows_in_data_file", default: "1000000" },
         { name: "delta_lake_log_metadata", path: "/delta-lake#delta_lake_log_metadata", default: "0" },
         { name: "delta_lake_reload_schema_for_consistency", path: "/delta-lake#delta_lake_reload_schema_for_consistency", default: "0" },
+        { name: "delta_lake_report_scan_totals_upfront", path: "/delta-lake#delta_lake_report_scan_totals_upfront", default: "1" },
         { name: "delta_lake_snapshot_end_version", path: "/delta-lake#delta_lake_snapshot_end_version", default: "-1" },
         { name: "delta_lake_snapshot_start_version", path: "/delta-lake#delta_lake_snapshot_start_version", default: "-1" },
         { name: "delta_lake_snapshot_version", path: "/delta-lake#delta_lake_snapshot_version", default: "-1" },
@@ -2266,8 +2268,9 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "optimize_rewrite_*",
-      count: 7,
+      count: 8,
       settings: [
+        { name: "optimize_rewrite_aggregate_function_or_null", path: "/optimize-rewrite#optimize_rewrite_aggregate_function_or_null", default: "1" },
         { name: "optimize_rewrite_aggregate_function_with_if", path: "/optimize-rewrite#optimize_rewrite_aggregate_function_with_if", default: "1" },
         { name: "optimize_rewrite_array_exists_to_has", path: "/optimize-rewrite#optimize_rewrite_array_exists_to_has", default: "1" },
         { name: "optimize_rewrite_array_filter_length_to_array_count", path: "/optimize-rewrite#optimize_rewrite_array_filter_length_to_array_count", default: "1" },
@@ -3127,9 +3130,8 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "use_text_*",
-      count: 7,
+      count: 6,
       settings: [
-        { name: "use_text_index_for_substring_search", path: "/use-text#use_text_index_for_substring_search", default: "0" },
         { name: "use_text_index_header_cache", path: "/use-text#use_text_index_header_cache", default: "1" },
         { name: "use_text_index_like_evaluation_by_dictionary_scan", path: "/use-text#use_text_index_like_evaluation_by_dictionary_scan", default: "1" },
         { name: "use_text_index_negative_tokens_cache", path: "/use-text#use_text_index_negative_tokens_cache", default: "1" },
@@ -3552,7 +3554,7 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
     const key = [...path, entry.label].join("/")
     const isOpen = isSearching || expandedGroups.has(key)
     const items = [...entry.settings.map((setting) => ({ type: "setting", value: setting })), ...entry.children.map((child) => ({ type: "group", value: child }))]
-    const countLabel = `${entry.count} ${entry.count === 1 ? "setting" : "settings"}`
+    const countLabel = `${entry.count} ${entry.count % 10 === 1 && entry.count % 100 !== 11 ? "настройка" : [2, 3, 4].includes(entry.count % 10) && ![12, 13, 14].includes(entry.count % 100) ? "настройки" : "настроек"}`
 
     return (
       <div key={key} className="min-w-max">

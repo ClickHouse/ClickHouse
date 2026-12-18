@@ -423,12 +423,12 @@ SELECT timeSeriesFromGrid('2025-06-01 00:00:00'::DateTime64(3), '2025-06-01 00:0
 
 引入版本：v26.4.0
 
-根据一组标签生成并返回一个稳定的 `UInt64` 采样键。
+根据指定标签组中的标签生成并返回一个稳定的 `UInt64` 采样键。
 
 该值是确定性的：相同的输入标签始终生成相同的键。
 它旨在用作 `limitk` 和 `limit_ratio` 等采样运算符的排序键。
 
-标签也可以以标签组的形式传入 (参见 [timeSeriesTagsToGroup](/zh/reference/functions/regular-functions/time-series-functions#timeSeriesTagsToGroup)) ，得到的采样键相同。
+函数 [timeSeriesTagsToSamplingKey](/zh/reference/functions/regular-functions/time-series-functions#timeSeriesTagsToSamplingKey) 直接根据标签本身返回相同的采样键。
 
 <Note>
   此函数具有非确定性：对于相同参数，它可能返回不同的结果。
@@ -437,32 +437,20 @@ SELECT timeSeriesFromGrid('2025-06-01 00:00:00'::DateTime64(3), '2025-06-01 00:0
 **语法**
 
 ```sql
-timeSeriesGroupToSamplingKey(tags)
+timeSeriesGroupToSamplingKey(group)
 ```
 
 **参数**
 
-* `tags` — 一组标签：可以是标签名称到标签值的映射，也可以是由 (tag&#95;name, tag&#95;value) 对组成的数组。也接受标签组。[`Map(String, String)`](/zh/reference/data-types/map) 或 [`Array(Tuple(String, String))`](/zh/reference/data-types/array) 或 [`UInt64`](/zh/reference/data-types/int-uint)
+* `group` — 一个标签组，参见 [timeSeriesTagsToGroup](/zh/reference/functions/regular-functions/time-series-functions#timeSeriesTagsToGroup)。[`UInt64`](/zh/reference/data-types/int-uint)
 
 **返回值**
 
-根据标签计算得出的稳定 `UInt64` 哈希值。[`UInt64`](/zh/reference/data-types/int-uint)
+根据该组的标签计算得出的稳定 `UInt64` 哈希值。[`UInt64`](/zh/reference/data-types/int-uint)
 
 **示例**
 
 **示例**
-
-```sql title=Query
-SELECT timeSeriesGroupToSamplingKey(map('__name__', 'http_requests_count', 'env', 'dev', 'region', 'eu')) AS sampling_key
-```
-
-```response title=Response
-┌─────────sampling_key─┐
-│ 15511321834549144507 │
-└──────────────────────┘
-```
-
-**以组的形式传递的标签**
 
 ```sql title=Query
 SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'http_requests_count') AS group,
@@ -1211,6 +1199,61 @@ SELECT timeSeriesTagsToMap([('region', 'eu'), ('env', 'dev')], '__name__', 'http
 ┌─tags─────────────────────────────────────────────────────────┐
 │ {'__name__':'http_requests_count','env':'dev','region':'eu'} │
 └──────────────────────────────────────────────────────────────┘
+```
+
+## timeSeriesTagsToSamplingKey {#timeSeriesTagsToSamplingKey}
+
+引入版本：v27.1.0
+
+根据一组标签派生出一个稳定的 `UInt64` 采样键并返回。
+标签可以以 `(tag_name, tag_value)` 对组成的 array 或 Map 的形式指定，其后还可以附加单独的标签名称/值参数。
+值为空的标签会被忽略。
+
+该值是确定性的：相同的输入标签始终生成相同的键。
+它旨在用作 `limitk` 和 `limit_ratio` 等采样运算符的排序键。
+
+函数 [timeSeriesGroupToSamplingKey](/zh/reference/functions/regular-functions/time-series-functions#timeSeriesGroupToSamplingKey) 会针对标签组返回相同的采样键。
+
+**语法**
+
+```sql
+timeSeriesTagsToSamplingKey(tags, tag_name_1, tag_value_1, tag_name_2, tag_value_2, ...)
+```
+
+**参数**
+
+* `tags` — 一组标签：由标签名称到标签值的映射，或由 (tag&#95;name, tag&#95;value) 对组成的 array。[`Map(String, String)`](/zh/reference/data-types/map) 或 [`Array(Tuple(String, String))`](/zh/reference/data-types/array) 或 [`NULL`](/zh/reference/syntax#null)
+* `tag_name_i` — 标签名称。[`String`](/zh/reference/data-types/string) 或 [`FixedString`](/zh/reference/data-types/fixedstring)
+* `tag_value_i` — 标签值。[`String`](/zh/reference/data-types/string) 或 [`FixedString`](/zh/reference/data-types/fixedstring) 或 [`Nullable(String)`](/zh/reference/data-types/nullable)
+
+**返回值**
+
+由标签计算得出的稳定 `UInt64` 哈希值。[`UInt64`](/zh/reference/data-types/int-uint)
+
+**示例**
+
+**示例**
+
+```sql title=Query
+SELECT timeSeriesTagsToSamplingKey(map('__name__', 'http_requests_count', 'env', 'dev', 'region', 'eu')) AS sampling_key
+```
+
+```response title=Response
+┌─────────sampling_key─┐
+│ 15511321834549144507 │
+└──────────────────────┘
+```
+
+**以独立参数形式传递标签**
+
+```sql title=Query
+SELECT timeSeriesTagsToSamplingKey([('region', 'eu'), ('env', 'dev')], '__name__', 'http_requests_count') AS sampling_key
+```
+
+```response title=Response
+┌─────────sampling_key─┐
+│ 15511321834549144507 │
+└──────────────────────┘
 ```
 
 ## timeSeriesThrowDuplicateSeriesIf {#timeSeriesThrowDuplicateSeriesIf}

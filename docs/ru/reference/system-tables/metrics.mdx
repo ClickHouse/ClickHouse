@@ -1243,6 +1243,18 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 
 Количество задач в очереди или выполняющихся задач в пуле потоков для чтения на сервере Keeper. Эта метрика не имеет смысла: фактические задачи чтения в этом пуле потоков планируются другим механизмом.
 
+### KeeperSnapshotLoadThreads {#keepersnapshotloadthreads}
+
+Количество потоков в пуле потоков для загрузки снимка Keeper.
+
+### KeeperSnapshotLoadThreadsActive {#keepersnapshotloadthreadsactive}
+
+Количество потоков в пуле потоков загрузки снимка Keeper, выполняющих задачу.
+
+### KeeperSnapshotLoadThreadsScheduled {#keepersnapshotloadthreadsscheduled}
+
+Количество заданий, находящихся в очереди или выполняющихся в пуле потоков для загрузки снимка Keeper.
+
 ### KeeperTTLNodes {#keeperttlnodes}
 
 Количество узлов с заданным TTL, которые сейчас хранятся в Keeper.

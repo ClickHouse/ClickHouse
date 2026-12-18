@@ -396,7 +396,7 @@ SET dialect = 'clickhouse_json';
 
 <SettingsInfoBlock type="Bool" default_value="0" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "0"},{"label": "Новая настройка, управляющая доступностью экспериментального модификатора `USING KEY` для рекурсивного CTE."}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "0"},{"label": "Настройка была бэкпортирована в 26.12."}]}, {"id": "row-2","items": [{"label": "26.12"},{"label": "0"},{"label": "Новая настройка, управляющая доступностью экспериментального модификатора `USING KEY` для рекурсивного CTE."}]}]} />
 
 Включает экспериментальный модификатор `USING KEY` для рекурсивного общего табличного выражения (CTE) (`WITH RECURSIVE name USING KEY (columns) AS (...)`), который переводит рекурсию в режим оценки по ключу (полунаивная оценка).
 

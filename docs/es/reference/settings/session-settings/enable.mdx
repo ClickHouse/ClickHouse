@@ -396,7 +396,7 @@ se materializan durante los inserts y las fusiones en segundo plano, en lugar de
 
 <SettingsInfoBlock type="Bool" default_value="0" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "0"},{"label": "Nueva configuración para controlar la habilitación del modificador experimental `USING KEY` de una CTE recursiva."}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "0"},{"label": "El parámetro de configuración se aplicó mediante backport a la versión 26.12."}]}, {"id": "row-2","items": [{"label": "26.12"},{"label": "0"},{"label": "Nueva configuración para controlar la habilitación del modificador experimental `USING KEY` de una CTE recursiva."}]}]} />
 
 Habilita el modificador experimental `USING KEY` de una expresión de tabla común recursiva (`WITH RECURSIVE name USING KEY (columns) AS (...)`), que hace que la recursión utilice una evaluación por clave (semi-naive).
 

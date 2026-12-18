@@ -105,6 +105,8 @@ ClickHouse에서는 데이터를 블록 단위로 처리하며, 블록은 컬럼
 
 이 제한은 SQL 사용자 정의 함수(user-defined function) 호출을 해당 함수의 본문으로 대체할 때 복사되는 노드 수에도 동일하게 적용됩니다. 이러한 대체는 `CREATE TABLE`, `CREATE VIEW`, `ALTER TABLE`, `UPDATE`, `DELETE`처럼 표현식을 저장하는 쿼리에서 이루어집니다. 쿼리의 노드와 함께 본문 또는 인수의 모든 복사본이 집계되며, 이후 대체 과정에서 폐기되는 복사본도 포함됩니다.
 
+쿼리 또는 저장된 표현식을 분석할 때 이 제한은 모든 표현식에 적용됩니다. 쿼리는 서브쿼리를 포함한 전체 쿼리의 노드 수에도 이 제한이 적용됩니다. 또한 분석 과정에서 람다 함수와 SQL 사용자 정의 함수의 호출을 대체하며 만드는 복사본의 전체 노드 수에도 이 제한이 적용되며, 이후 폐기되는 복사본도 집계에 포함됩니다. 이러한 제한 중 하나라도 초과하면 쿼리가 `BAD_ARGUMENTS` 오류와 함께 실패합니다.
+
 ## max_external_merge_fan_in {#max_external_merge_fan_in}
 
 <SettingsInfoBlock type="UInt64ZeroOrAtLeastTwo" default_value="64" />

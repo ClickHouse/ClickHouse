@@ -422,12 +422,12 @@ SELECT timeSeriesFromGrid('2025-06-01 00:00:00'::DateTime64(3), '2025-06-01 00:0
 
 導入バージョン: v26.4.0
 
-タグの集合から導出される、安定した `UInt64` 型のサンプリングキーを返します。
+指定したグループのタグから導出される、安定した `UInt64` 型のサンプリングキーを返します。
 
 この値は決定論的であり、同一の入力タグからは常に同じキーが生成されます。
 `limitk` や `limit_ratio` などのサンプリング演算子でソートキーとして使用することを想定しています。
 
-タグはタググループとして渡すこともできます ([timeSeriesTagsToGroup](/ja/reference/functions/regular-functions/time-series-functions#timeSeriesTagsToGroup) を参照) 。その場合も、得られるサンプリングキーは同じです。
+関数 [timeSeriesTagsToSamplingKey](/ja/reference/functions/regular-functions/time-series-functions#timeSeriesTagsToSamplingKey) は、タグそのものから同じサンプリングキーを返します。
 
 <Note>
   この関数は非決定的です。同じ引数に対して異なる結果を返す可能性があります。
@@ -436,32 +436,20 @@ SELECT timeSeriesFromGrid('2025-06-01 00:00:00'::DateTime64(3), '2025-06-01 00:0
 **構文**
 
 ```sql
-timeSeriesGroupToSamplingKey(tags)
+timeSeriesGroupToSamplingKey(group)
 ```
 
 **引数**
 
-* `tags` — タグの集合。タグ名からタグの値への Map、または (tag&#95;name, tag&#95;value) のペアの配列で指定します。タググループも指定できます。[`Map(String, String)`](/ja/reference/data-types/map) または [`Array(Tuple(String, String))`](/ja/reference/data-types/array) または [`UInt64`](/ja/reference/data-types/int-uint)
+* `group` — タググループ。[timeSeriesTagsToGroup](/ja/reference/functions/regular-functions/time-series-functions#timeSeriesTagsToGroup) を参照してください。[`UInt64`](/ja/reference/data-types/int-uint)
 
 **戻り値**
 
-タグから算出される、安定した `UInt64` ハッシュ値。[`UInt64`](/ja/reference/data-types/int-uint)
+グループのタグから算出される、安定した `UInt64` ハッシュ値。[`UInt64`](/ja/reference/data-types/int-uint)
 
 **例**
 
 **例**
-
-```sql title=Query
-SELECT timeSeriesGroupToSamplingKey(map('__name__', 'http_requests_count', 'env', 'dev', 'region', 'eu')) AS sampling_key
-```
-
-```response title=Response
-┌─────────sampling_key─┐
-│ 15511321834549144507 │
-└──────────────────────┘
-```
-
-**グループとして渡されるタグ**
 
 ```sql title=Query
 SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'http_requests_count') AS group,
@@ -1209,6 +1197,61 @@ SELECT timeSeriesTagsToMap([('region', 'eu'), ('env', 'dev')], '__name__', 'http
 ┌─tags─────────────────────────────────────────────────────────┐
 │ {'__name__':'http_requests_count','env':'dev','region':'eu'} │
 └──────────────────────────────────────────────────────────────┘
+```
+
+## timeSeriesTagsToSamplingKey {#timeSeriesTagsToSamplingKey}
+
+導入バージョン: v27.1.0
+
+タグの集合から導出される、安定した `UInt64` 型のサンプリングキーを返します。
+タグは `(tag_name, tag_value)` ペアの配列または Map で指定し、その後に個別のタグ名/値の引数を任意で続けることができます。
+値が空のタグは無視されます。
+
+値は決定論的であり、入力タグが同一であれば常に同じキーが生成されます。
+`limitk` や `limit_ratio` などのサンプリング演算子でソートキーとして使用することを想定しています。
+
+関数 [timeSeriesGroupToSamplingKey](/ja/reference/functions/regular-functions/time-series-functions#timeSeriesGroupToSamplingKey) は、タググループに対して同じサンプリングキーを返します。
+
+**構文**
+
+```sql
+timeSeriesTagsToSamplingKey(tags, tag_name_1, tag_value_1, tag_name_2, tag_value_2, ...)
+```
+
+**引数**
+
+* `tags` — タグの集合。タグ名からタグの値への Map、または (tag&#95;name, tag&#95;value) のペアの配列。[`Map(String, String)`](/ja/reference/data-types/map) または [`Array(Tuple(String, String))`](/ja/reference/data-types/array) または [`NULL`](/ja/reference/syntax#null)
+* `tag_name_i` — タグ名。[`String`](/ja/reference/data-types/string) または [`FixedString`](/ja/reference/data-types/fixedstring)
+* `tag_value_i` — タグの値。[`String`](/ja/reference/data-types/string) または [`FixedString`](/ja/reference/data-types/fixedstring) または [`Nullable(String)`](/ja/reference/data-types/nullable)
+
+**戻り値**
+
+タグから算出される安定した `UInt64` ハッシュ値。[`UInt64`](/ja/reference/data-types/int-uint)
+
+**例**
+
+**例**
+
+```sql title=Query
+SELECT timeSeriesTagsToSamplingKey(map('__name__', 'http_requests_count', 'env', 'dev', 'region', 'eu')) AS sampling_key
+```
+
+```response title=Response
+┌─────────sampling_key─┐
+│ 15511321834549144507 │
+└──────────────────────┘
+```
+
+**タグを個別の引数として渡す場合**
+
+```sql title=Query
+SELECT timeSeriesTagsToSamplingKey([('region', 'eu'), ('env', 'dev')], '__name__', 'http_requests_count') AS sampling_key
+```
+
+```response title=Response
+┌─────────sampling_key─┐
+│ 15511321834549144507 │
+└──────────────────────┘
 ```
 
 ## timeSeriesThrowDuplicateSeriesIf {#timeSeriesThrowDuplicateSeriesIf}

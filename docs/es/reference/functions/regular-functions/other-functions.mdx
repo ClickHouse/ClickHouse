@@ -2664,7 +2664,7 @@ Devuelve el valor de una macro del archivo de configuración del servidor.
 Las macros se definen en la sección [`<macros>`](/es/reference/settings/server-settings/settings/other#macros) del archivo de configuración y pueden utilizarse para distinguir servidores mediante nombres fáciles de identificar, incluso si tienen nombres de host complejos.
 Si la función se ejecuta en el contexto de una tabla distribuida, genera una columna normal con valores correspondientes a cada segmento.
 
-Requiere el privilegio `SELECT` sobre `system.macros`, igual que para leer esa tabla.
+Cualquier usuario puede leer las macros indicadas en el ajuste del servidor [`public_macros`](/es/reference/settings/server-settings/settings/other#public_macros) (de forma predeterminada, `replica`, `shard` y `cluster`). Las demás macros requieren el privilegio `SELECT` sobre `system.macros`, que solo las muestra a los usuarios que disponen de él.
 Requiere que no haya ninguna política de filas sobre `system.macros` o que, si la hay, su condición sea la constante `1` (`true`); de lo contrario, se devuelve un error `ACCESS_DENIED`.
 
 <Note>
@@ -2739,7 +2739,7 @@ Introducido en: v25.6.0
 
 Devuelve el valor actual de un SETTING de MergeTree.
 
-Requiere el privilegio `SELECT` en `system.merge_tree_settings`, al igual que para leer esa tabla.
+Cualquier usuario puede llamarla, del mismo modo que cualquier usuario puede leer `system.merge_tree_settings`.
 Requiere que no exista ninguna política de filas en `system.merge_tree_settings` o que exista una cuya condición sea la constante `1` (`true`); de lo contrario, se devuelve un error `ACCESS_DENIED`.
 
 <Note>
@@ -2856,7 +2856,7 @@ Introducido en: v25.6.0
 
 Devuelve el valor establecido actualmente a partir del nombre del ajuste del servidor.
 
-Requiere el privilegio `SELECT` en `system.server_settings`, al igual que para leer esa tabla.
+Cualquier usuario puede llamarla, del mismo modo que cualquier usuario puede leer `system.server_settings`.
 Requiere que no exista ninguna política de filas en `system.server_settings` o que la existente tenga como condición la constante `1` (`true`); de lo contrario, se devuelve un error `ACCESS_DENIED`.
 
 <Note>
@@ -2875,7 +2875,7 @@ getServerSetting(setting_name')
 
 **Valor devuelto**
 
-Devuelve el valor actual del SETTING del servidor. [`Any`](/es/reference/data-types/index)
+Devuelve el valor actual del ajuste del servidor. [`Any`](/es/reference/data-types/index)
 
 **Ejemplos**
 

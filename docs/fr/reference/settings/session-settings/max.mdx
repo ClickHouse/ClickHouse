@@ -106,6 +106,8 @@ Cette même limite s&#39;applique également au nombre de nœuds créés lors de
 
 Cette même limite s&#39;applique également au nombre de nœuds copiés lorsque les appels de fonctions SQL définies par l&#39;utilisateur sont remplacés par le corps de ces fonctions. C&#39;est le cas dans les requêtes qui stockent une expression, telles que `CREATE TABLE`, `CREATE VIEW`, `ALTER TABLE`, `UPDATE` et `DELETE`. Les nœuds de la requête ainsi que chaque copie d&#39;un corps ou d&#39;un argument sont comptabilisés, y compris les copies supprimées par un remplacement ultérieur.
 
+Lors de l&#39;analyse d&#39;une requête ou d&#39;une expression stockée, la limite s&#39;applique à chaque expression. Pour une requête, elle s&#39;applique également au nombre de nœuds de l&#39;ensemble de la requête, sous-requêtes comprises. La limite s&#39;applique aussi au nombre total de nœuds contenus dans les copies de fonctions lambda et de fonctions SQL définies par l&#39;utilisateur que l&#39;analyse génère lorsqu&#39;elle remplace leurs appels. Les copies qu&#39;elle supprime par la suite sont également comptabilisées. En cas de dépassement de l&#39;une de ces limites, la requête échoue avec l&#39;erreur `BAD_ARGUMENTS`.
+
 ## max_external_merge_fan_in {#max_external_merge_fan_in}
 
 <SettingsInfoBlock type="UInt64ZeroOrAtLeastTwo" default_value="64" />

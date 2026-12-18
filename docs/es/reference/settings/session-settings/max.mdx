@@ -105,6 +105,8 @@ Este mismo límite también restringe el número de nodos que se crean al sustit
 
 Este mismo límite también restringe el número de nodos que se copian cuando las llamadas a funciones SQL definidas por el usuario se reemplazan por los cuerpos de dichas funciones. Esto ocurre en las consultas que almacenan una expresión, como `CREATE TABLE`, `CREATE VIEW`, `ALTER TABLE`, `UPDATE` y `DELETE`. Se contabilizan los nodos de la consulta y cada copia de un cuerpo o de un argumento, incluidas las copias que un reemplazo posterior descarta.
 
+Cuando se analiza una consulta o una expresión almacenada, el límite se aplica a cada expresión. En el caso de una consulta, también se aplica al número de nodos de la consulta completa junto con sus subconsultas. El límite se aplica asimismo al número total de nodos de las copias de funciones lambda y de funciones SQL definidas por el usuario que genera el análisis al reemplazar sus llamadas. También se contabilizan las copias que se descartan posteriormente. Si se supera alguno de estos límites, la consulta falla con el error `BAD_ARGUMENTS`.
+
 ## max_external_merge_fan_in {#max_external_merge_fan_in}
 
 <SettingsInfoBlock type="UInt64ZeroOrAtLeastTwo" default_value="64" />

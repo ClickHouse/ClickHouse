@@ -2664,7 +2664,7 @@ Retorna o valor de uma macro do arquivo de configuração do servidor.
 As macros são definidas na seção [`<macros>`](/pt-BR/reference/settings/server-settings/settings/other#macros) do arquivo de configuração e podem ser usadas para diferenciar servidores por nomes convenientes, mesmo que tenham hostname complexos.
 Se a função for executada no contexto de uma tabela distribuída, ela gerará uma coluna normal com valores correspondentes a cada shard.
 
-Requer o privilégio `SELECT` em `system.macros`, assim como para ler essa tabela.
+Qualquer usuário pode ler as macros listadas na configuração do servidor [`public_macros`](/pt-BR/reference/settings/server-settings/settings/other#public_macros) (por padrão, `replica`, `shard` e `cluster`). As demais macros exigem o privilégio `SELECT` em `system.macros`, que as exibe apenas para os usuários que têm esse privilégio.
 Requer que não haja nenhuma política de linha em `system.macros` ou que haja uma cuja condição seja a constante `1` (`true`); caso contrário, será retornado um erro `ACCESS_DENIED`.
 
 <Note>
@@ -2739,7 +2739,7 @@ Introduzido em: v25.6.0
 
 Retorna o valor atual de uma configuração do MergeTree.
 
-Exige o privilégio `SELECT` em `system.merge_tree_settings`, assim como a leitura dessa tabela.
+Qualquer usuário pode chamá-la, assim como qualquer usuário pode ler `system.merge_tree_settings`.
 Exige que não haja nenhuma política de linha em `system.merge_tree_settings` ou que a política existente tenha como condição a constante `1` (`true`); caso contrário, é retornado um erro `ACCESS_DENIED`.
 
 <Note>
@@ -2856,7 +2856,7 @@ Introduzido em: v25.6.0
 
 Retorna o valor definido no momento para a configuração do servidor informada.
 
-Requer o privilégio `SELECT` em `system.server_settings`, assim como para ler essa tabela.
+Qualquer usuário pode chamá-la, assim como qualquer usuário pode ler `system.server_settings`.
 Requer que não exista nenhuma política de linha em `system.server_settings` ou que exista uma cuja condição seja a constante `1` (`true`); caso contrário, será retornado um erro `ACCESS_DENIED`.
 
 <Note>

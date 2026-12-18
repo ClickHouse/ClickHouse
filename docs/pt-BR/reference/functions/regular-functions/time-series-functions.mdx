@@ -423,12 +423,12 @@ SELECT timeSeriesFromGrid('2025-06-01 00:00:00'::DateTime64(3), '2025-06-01 00:0
 
 Introduzido em: v26.4.0
 
-Retorna uma chave de amostragem `UInt64` estável derivada de um conjunto de rótulos.
+Retorna uma chave de amostragem `UInt64` estável derivada dos rótulos de um grupo especificado.
 
 O valor é determinístico: rótulos de entrada idênticos sempre produzem a mesma chave.
 Ela foi projetada para ser usada como chave de ordenação em operadores de amostragem como `limitk` e `limit_ratio`.
 
-Os rótulos também podem ser passados como um grupo de rótulos (consulte [timeSeriesTagsToGroup](/pt-BR/reference/functions/regular-functions/time-series-functions#timeSeriesTagsToGroup)); a chave de amostragem é a mesma.
+A função [timeSeriesTagsToSamplingKey](/pt-BR/reference/functions/regular-functions/time-series-functions#timeSeriesTagsToSamplingKey) retorna a mesma chave de amostragem para os próprios rótulos.
 
 <Note>
   Esta função é não determinística: ela pode retornar resultados diferentes para os mesmos argumentos.
@@ -437,32 +437,20 @@ Os rótulos também podem ser passados como um grupo de rótulos (consulte [time
 **Sintaxe**
 
 ```sql
-timeSeriesGroupToSamplingKey(tags)
+timeSeriesGroupToSamplingKey(group)
 ```
 
 **Argumentos**
 
-* `tags` — Um conjunto de rótulos: um mapa que associa nomes de rótulos a valores de rótulo ou um array de pares (tag&#95;name, tag&#95;value). Um grupo de rótulos também é aceito. [`Map(String, String)`](/pt-BR/reference/data-types/map) ou [`Array(Tuple(String, String))`](/pt-BR/reference/data-types/array) ou [`UInt64`](/pt-BR/reference/data-types/int-uint)
+* `group` — Um grupo de rótulos; consulte [timeSeriesTagsToGroup](/pt-BR/reference/functions/regular-functions/time-series-functions#timeSeriesTagsToGroup). [`UInt64`](/pt-BR/reference/data-types/int-uint)
 
 **Valor retornado**
 
-Um hash `UInt64` estável derivado dos rótulos. [`UInt64`](/pt-BR/reference/data-types/int-uint)
+Um hash `UInt64` estável derivado dos rótulos do grupo. [`UInt64`](/pt-BR/reference/data-types/int-uint)
 
 **Exemplos**
 
 **Exemplo**
-
-```sql title=Query
-SELECT timeSeriesGroupToSamplingKey(map('__name__', 'http_requests_count', 'env', 'dev', 'region', 'eu')) AS sampling_key
-```
-
-```response title=Response
-┌─────────sampling_key─┐
-│ 15511321834549144507 │
-└──────────────────────┘
-```
-
-**Rótulos passados em grupo**
 
 ```sql title=Query
 SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'http_requests_count') AS group,
@@ -1211,6 +1199,61 @@ SELECT timeSeriesTagsToMap([('region', 'eu'), ('env', 'dev')], '__name__', 'http
 ┌─tags─────────────────────────────────────────────────────────┐
 │ {'__name__':'http_requests_count','env':'dev','region':'eu'} │
 └──────────────────────────────────────────────────────────────┘
+```
+
+## timeSeriesTagsToSamplingKey {#timeSeriesTagsToSamplingKey}
+
+Introduzido em: v27.1.0
+
+Retorna uma chave de amostragem `UInt64` estável derivada de um conjunto de rótulos.
+Os rótulos são especificados como um array de pares `(tag_name, tag_value)` ou um Map, opcionalmente seguidos por argumentos separados de nome/valor de rótulo.
+Rótulos com valores vazios são ignorados.
+
+O valor é determinístico: rótulos de entrada idênticos sempre produzem a mesma chave.
+Ele foi projetado para ser usado como chave de ordenação em operadores de amostragem como `limitk` e `limit_ratio`.
+
+A função [timeSeriesGroupToSamplingKey](/pt-BR/reference/functions/regular-functions/time-series-functions#timeSeriesGroupToSamplingKey) retorna a mesma chave de amostragem para um grupo de rótulos.
+
+**Sintaxe**
+
+```sql
+timeSeriesTagsToSamplingKey(tags, tag_name_1, tag_value_1, tag_name_2, tag_value_2, ...)
+```
+
+**Argumentos**
+
+* `tags` — Um conjunto de rótulos: um Map que associa nomes de rótulos a valores de rótulos ou um array de pares (tag&#95;name, tag&#95;value). [`Map(String, String)`](/pt-BR/reference/data-types/map) ou [`Array(Tuple(String, String))`](/pt-BR/reference/data-types/array) ou [`NULL`](/pt-BR/reference/syntax#null)
+* `tag_name_i` — O nome de um rótulo. [`String`](/pt-BR/reference/data-types/string) ou [`FixedString`](/pt-BR/reference/data-types/fixedstring)
+* `tag_value_i` — O valor de um rótulo. [`String`](/pt-BR/reference/data-types/string) ou [`FixedString`](/pt-BR/reference/data-types/fixedstring) ou [`Nullable(String)`](/pt-BR/reference/data-types/nullable)
+
+**Valor retornado**
+
+Um hash `UInt64` estável derivado dos rótulos. [`UInt64`](/pt-BR/reference/data-types/int-uint)
+
+**Exemplos**
+
+**Exemplo**
+
+```sql title=Query
+SELECT timeSeriesTagsToSamplingKey(map('__name__', 'http_requests_count', 'env', 'dev', 'region', 'eu')) AS sampling_key
+```
+
+```response title=Response
+┌─────────sampling_key─┐
+│ 15511321834549144507 │
+└──────────────────────┘
+```
+
+**Rótulos passados como argumentos separados**
+
+```sql title=Query
+SELECT timeSeriesTagsToSamplingKey([('region', 'eu'), ('env', 'dev')], '__name__', 'http_requests_count') AS sampling_key
+```
+
+```response title=Response
+┌─────────sampling_key─┐
+│ 15511321834549144507 │
+└──────────────────────┘
 ```
 
 ## timeSeriesThrowDuplicateSeriesIf {#timeSeriesThrowDuplicateSeriesIf}

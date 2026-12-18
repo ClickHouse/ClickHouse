@@ -13,6 +13,22 @@ import { VersionHistory } from "/snippets/ar/components/VersionHistory/VersionHi
 
 هذه الإعدادات متاحة في [system.settings](/ar/reference/system-tables/settings)، ويتم توليدها تلقائيًا من [المصدر](https://github.com/ClickHouse/ClickHouse/blob/master/src/Core/Settings.cpp).
 
+## optimize_rewrite_aggregate_function_or_null {#optimize_rewrite_aggregate_function_or_null}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "1"},{"label": "إعداد جديد يتيح الإجابة عن `sumOrNull` و`avgOrNull` و`minOrNull` و`maxOrNull` من الإسقاطات والإحصاءات، كما هو الحال مع الدوال العادية."}]}]} />
+
+يُعيد كتابة الدوال التجميعية `sumOrNull` و`avgOrNull` و`minOrNull` و`maxOrNull` في صورة الدالة العادية مع فحص يتحقق من وجود صف واحد على الأقل لتجميعه.
+على سبيل المثال، تُحسب `sumOrNull(x)` على أنها `if(count() = 0, NULL, sum(x))`.
+
+بعد ذلك تُستخرج نتائج الدوال العادية من الإسقاطات ومن إحصاءات أجزاء البيانات بدلًا من قراءة الجدول.
+ولكي يُستخدم الإسقاط التجميعي لهذه الدوال، يجب أن يحسب `count`.
+تبقى وسيطة الدالة كما هي، فلا تنطبق تحسينات العمليات الحسابية داخل الدوال التجميعية، مثل حساب `sum(x + 1)` على أنها `sum(x) + count(x)`.
+لا تُعاد كتابة الدالة إذا كان أحد إسقاطات جدول من جداول الاستعلام يحتويها بصيغة `-OrNull`، لأن مثل هذا الإسقاط لا يجيب إلا عن تلك الصيغة.
+
+ينطبق ذلك أيضًا على الدوال التي تكتسب اللاحقة `-OrNull` من الإعداد [`aggregate_functions_null_for_empty`](/ar/reference/settings/session-settings/aggregate#aggregate_functions_null_for_empty)، إذا كان الاستعلام يقرأ من جداول `MergeTree` على هذا الخادم فقط دون استخدام النسخ المتماثلة المتوازية.
+
 ## optimize_rewrite_aggregate_function_with_if {#optimize_rewrite_aggregate_function_with_if}
 
 <SettingsInfoBlock type="Bool" default_value="1" />

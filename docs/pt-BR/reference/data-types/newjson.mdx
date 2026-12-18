@@ -945,7 +945,9 @@ ALTER TABLE test MODIFY COLUMN json JSON(SHARED a UInt32, SHARED b.c Array(Strin
 
 Com as [dicas de tipo preguiçosas](#lazy-type-hints) habilitadas, esta é uma alteração somente de metadados, e as partes existentes mantêm seu layout até serem mescladas; caso contrário, as partes são reescritas. Partes nos dois layouts são lidas em conjunto.
 
-O formato em disco dos dados compartilhados tipados é versionado pela configuração do MergeTree `object_typed_shared_data_serialization_version`; até o momento, `v1` é a única versão.
+Uma parte Compact tem um único arquivo de dados, então, nela, o número de arquivos não importa. Em uma parte Compact cuja coluna tem no máximo `max_shared_typed_paths_to_store_separately_in_compact_parts` (256 por padrão) caminhos `SHARED`, cada um deles é armazenado como um caminho tipado próprio, e a leitura de um caminho descomprime apenas os seus dados. Por outro lado, cada caminho acrescenta marcas e uma entrada à lista de subfluxos da parte, e é por isso que o número de caminhos é limitado. Com a configuração definida como `0`, os caminhos também são armazenados juntos nas partes Compact, no layout que as versões anteriores à 26.12 conseguem ler.
+
+O formato em disco dos dados compartilhados tipados nas demais partes é versionado pela configuração do MergeTree `object_typed_shared_data_serialization_version`; até o momento, `v1` é a única versão.
 
 ## Controlando o número de caminhos dinâmicos dentro de JSON em partes do MergeTree {#controlling-the-number-of-dynamic-paths}
 

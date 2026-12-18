@@ -923,17 +923,17 @@ ORDER BY _part ASC
 这并非硬性限制：如果最后一个块小于目标值的一半，它会与前一个块合并，
 因此实际块大小的范围为 `target/2` 到 `1.5 * target`。
 
-## `SHARED` 显式指定类型的路径 {#shared-typed-paths}
+## `SHARED` 类型化路径 {#shared-typed-paths}
 
-在 [MergeTree](/zh/reference/engines/table-engines/mergetree-family/mergetree) 的 part 中，每个显式指定类型的路径都像独立的列一样存储，其类型的每个子流各对应一个文件。若某列包含数百个显式指定类型的路径，则每个 part 会产生数百个文件；而在对象存储上，每读取一个文件都是一次单独的请求。将显式指定类型的路径标记为 `SHARED` 后，它会改为存储在该 part 的显式指定类型的共享数据中：无论有多少个 `SHARED` 路径，一个列的所有 `SHARED` 路径都会一并写入三个文件。数据按粒度逐个、按路径逐一排列，并记录每个路径数据所在的位置，因此读取某个路径时，仍然只需解码该路径。
+在 [MergeTree](/zh/reference/engines/table-engines/mergetree-family/mergetree) 的 part 中，每个类型化路径都像独立的列一样存储，其类型的每个子流各对应一个文件。若某列包含数百个类型化路径，则每个 part 会产生数百个文件；而在对象存储上，每读取一个文件都是一次单独的请求。将类型化路径标记为 `SHARED` 后，它会改为存储在该 part 的显式指定类型的共享数据中：无论有多少个 `SHARED` 路径，一个列的所有 `SHARED` 路径都会一并写入三个文件。数据按粒度逐个、按路径逐一排列，并记录每个路径数据所在的位置，因此读取某个路径时，仍然只需解码该路径。
 
 ```sql
 CREATE TABLE test (json JSON(SHARED a UInt32, SHARED b.c Array(String), d String)) ENGINE = MergeTree ORDER BY tuple();
 ```
 
-此处，`a` 和 `b.c` 存储在显式指定类型的共享数据中，而 `d` 则作为独立的列存储。除存储方式不同外，`SHARED` 路径与其他显式指定类型的路径并无二致：值会被解析并 CAST 为声明的类型，该路径及其子列的读取语法也相同 (`json.a`、`json.b.c`、`json.b.c.size0`) ，同时它也参与子对象和组合子列的读取。在 MergeTree parts 之外，例如在 `Memory` 引擎或 `Native` 格式中，该修饰符不起任何作用。
+此处，`a` 和 `b.c` 存储在显式指定类型的共享数据中，而 `d` 则作为独立的列存储。除存储方式不同外，`SHARED` 路径与其他类型化路径并无二致：值会被解析并 CAST 为声明的类型，该路径及其子列的读取语法也相同 (`json.a`、`json.b.c`、`json.b.c.size0`) ，同时它也参与子对象和组合子列的读取。在 MergeTree parts 之外，例如在 `Memory` 引擎或 `Native` 格式中，该修饰符不起任何作用。
 
-如果列中包含大量显式指定类型的路径，尤其是在对象存储上，建议选择 `SHARED`，因为此时每个 part 中的文件数量比读取单个路径的字节数更为关键。读取单个 `SHARED` 路径时，需要读取存放其数据的已压缩块，而这些块可能与相邻路径共享，因此读取量可能会比拥有独立文件的路径略多；块在达到 `min_compress_block_size` 时即被截断，从而限定了额外读取量的上限。
+如果列中包含大量类型化路径，尤其是在对象存储上，建议选择 `SHARED`，因为此时每个 part 中的文件数量比读取单个路径的字节数更为关键。读取单个 `SHARED` 路径时，需要读取存放其数据的已压缩块，而这些块可能与相邻路径共享，因此读取量可能会比拥有独立文件的路径略多；块在达到 `min_compress_block_size` 时即被截断，从而限定了额外读取量的上限。
 
 可以通过 `ALTER TABLE ... MODIFY COLUMN` 添加或移除该修饰符：
 
@@ -943,7 +943,9 @@ ALTER TABLE test MODIFY COLUMN json JSON(SHARED a UInt32, SHARED b.c Array(Strin
 
 启用[惰性类型提示](#lazy-type-hints)后，这是一项 metadata-only 变更，现有 parts 会保持原有布局，直到被合并为止；否则，parts 会被重写。两种布局的 parts 会被一并读取。
 
-显式指定类型的共享数据的磁盘格式由 MergeTree 设置 `object_typed_shared_data_serialization_version` 进行版本化；目前仅有 `v1` 一个版本。
+紧凑数据分片只有一个数据文件，因此文件数量对其并无影响。若紧凑数据分片中某列的 `SHARED` 路径不超过 `max_shared_typed_paths_to_store_separately_in_compact_parts` (默认为 256) 个，则其中每个路径都会像独立的类型化路径一样存储，读取某个路径时只需解压缩该路径的数据。不过，每个路径都会增加标记，并在该 part 的子流列表中增加一个条目，这正是路径数量受到限制的原因。将该设置设为 `0` 时，这些路径在紧凑数据分片中同样会一并存储，这也是 26.12 之前的版本所读取的布局。
+
+其他 parts 中显式指定类型的共享数据的磁盘格式由 MergeTree 设置 `object_typed_shared_data_serialization_version` 进行版本化；目前仅有 `v1` 一个版本。
 
 ## 控制 MergeTree parts 中 JSON 内动态路径的数量 {#controlling-the-number-of-dynamic-paths}
 

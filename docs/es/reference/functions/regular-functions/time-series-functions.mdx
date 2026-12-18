@@ -423,12 +423,12 @@ SELECT timeSeriesFromGrid('2025-06-01 00:00:00'::DateTime64(3), '2025-06-01 00:0
 
 Introducido en: v26.4.0
 
-Devuelve una clave de muestreo `UInt64` estable derivada de un conjunto de etiquetas.
+Devuelve una clave de muestreo `UInt64` estable derivada de las etiquetas de un grupo especificado.
 
 El valor es determinista: las mismas etiquetas de entrada siempre producen la misma clave.
 Está pensada para usarse como clave de ordenación en operadores de muestreo como `limitk` y `limit_ratio`.
 
-Las etiquetas también pueden pasarse como un grupo de etiquetas (consulte [timeSeriesTagsToGroup](/es/reference/functions/regular-functions/time-series-functions#timeSeriesTagsToGroup)); la clave de muestreo resultante es la misma.
+La función [timeSeriesTagsToSamplingKey](/es/reference/functions/regular-functions/time-series-functions#timeSeriesTagsToSamplingKey) devuelve la misma clave de muestreo a partir de las propias etiquetas.
 
 <Note>
   Esta función es no determinista: puede devolver resultados distintos para los mismos argumentos.
@@ -437,32 +437,20 @@ Las etiquetas también pueden pasarse como un grupo de etiquetas (consulte [time
 **Sintaxis**
 
 ```sql
-timeSeriesGroupToSamplingKey(tags)
+timeSeriesGroupToSamplingKey(group)
 ```
 
 **Argumentos**
 
-* `tags` — Un conjunto de etiquetas: un mapa que asocia nombres de etiqueta con valores de etiqueta o un array de pares (tag&#95;name, tag&#95;value). También se acepta un grupo de etiquetas. [`Map(String, String)`](/es/reference/data-types/map) o [`Array(Tuple(String, String))`](/es/reference/data-types/array) o [`UInt64`](/es/reference/data-types/int-uint)
+* `group` — Un grupo de etiquetas; consulte [timeSeriesTagsToGroup](/es/reference/functions/regular-functions/time-series-functions#timeSeriesTagsToGroup). [`UInt64`](/es/reference/data-types/int-uint)
 
 **Valor devuelto**
 
-Un hash `UInt64` estable calculado a partir de las etiquetas. [`UInt64`](/es/reference/data-types/int-uint)
+Un hash `UInt64` estable calculado a partir de las etiquetas del grupo. [`UInt64`](/es/reference/data-types/int-uint)
 
 **Ejemplos**
 
 **Ejemplo**
-
-```sql title=Query
-SELECT timeSeriesGroupToSamplingKey(map('__name__', 'http_requests_count', 'env', 'dev', 'region', 'eu')) AS sampling_key
-```
-
-```response title=Response
-┌─────────sampling_key─┐
-│ 15511321834549144507 │
-└──────────────────────┘
-```
-
-**Etiquetas pasadas como un grupo**
 
 ```sql title=Query
 SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'http_requests_count') AS group,
@@ -1211,6 +1199,61 @@ SELECT timeSeriesTagsToMap([('region', 'eu'), ('env', 'dev')], '__name__', 'http
 ┌─tags─────────────────────────────────────────────────────────┐
 │ {'__name__':'http_requests_count','env':'dev','region':'eu'} │
 └──────────────────────────────────────────────────────────────┘
+```
+
+## timeSeriesTagsToSamplingKey {#timeSeriesTagsToSamplingKey}
+
+Introducido en: v27.1.0
+
+Devuelve una clave de muestreo `UInt64` estable derivada de un conjunto de etiquetas.
+Las etiquetas se especifican como un array de pares `(tag_name, tag_value)` o como un Map, seguidos opcionalmente de argumentos independientes de nombre/valor de etiqueta.
+Las etiquetas con valores vacíos se ignoran.
+
+El valor es determinista: las mismas etiquetas de entrada siempre generan la misma clave.
+Está pensado para usarse como clave de ordenación en operadores de muestreo como `limitk` y `limit_ratio`.
+
+La función [timeSeriesGroupToSamplingKey](/es/reference/functions/regular-functions/time-series-functions#timeSeriesGroupToSamplingKey) devuelve la misma clave de muestreo para un grupo de etiquetas.
+
+**Sintaxis**
+
+```sql
+timeSeriesTagsToSamplingKey(tags, tag_name_1, tag_value_1, tag_name_2, tag_value_2, ...)
+```
+
+**Argumentos**
+
+* `tags` — Un conjunto de etiquetas: un Map que asocia nombres de etiquetas con sus valores o un array de pares (tag&#95;name, tag&#95;value). [`Map(String, String)`](/es/reference/data-types/map) o [`Array(Tuple(String, String))`](/es/reference/data-types/array) o [`NULL`](/es/reference/syntax#null)
+* `tag_name_i` — El nombre de una etiqueta. [`String`](/es/reference/data-types/string) o [`FixedString`](/es/reference/data-types/fixedstring)
+* `tag_value_i` — El valor de una etiqueta. [`String`](/es/reference/data-types/string) o [`FixedString`](/es/reference/data-types/fixedstring) o [`Nullable(String)`](/es/reference/data-types/nullable)
+
+**Valor devuelto**
+
+Un hash `UInt64` estable derivado de las etiquetas. [`UInt64`](/es/reference/data-types/int-uint)
+
+**Ejemplos**
+
+**Ejemplo**
+
+```sql title=Query
+SELECT timeSeriesTagsToSamplingKey(map('__name__', 'http_requests_count', 'env', 'dev', 'region', 'eu')) AS sampling_key
+```
+
+```response title=Response
+┌─────────sampling_key─┐
+│ 15511321834549144507 │
+└──────────────────────┘
+```
+
+**Etiquetas pasadas como argumentos independientes**
+
+```sql title=Query
+SELECT timeSeriesTagsToSamplingKey([('region', 'eu'), ('env', 'dev')], '__name__', 'http_requests_count') AS sampling_key
+```
+
+```response title=Response
+┌─────────sampling_key─┐
+│ 15511321834549144507 │
+└──────────────────────┘
 ```
 
 ## timeSeriesThrowDuplicateSeriesIf {#timeSeriesThrowDuplicateSeriesIf}

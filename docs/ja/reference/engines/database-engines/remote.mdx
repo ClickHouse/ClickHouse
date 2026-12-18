@@ -10,9 +10,13 @@ doc_type: 'reference'
 
 `Remote` および `RemoteSecure` データベースエンジンは、native TCP プロトコル経由でリモート ClickHouse サーバー上のデータベース内のテーブルにリアルタイムでアクセスできるようにします。これらは、[`MySQL`](/ja/reference/engines/database-engines/mysql) および [`PostgreSQL`](/ja/reference/engines/database-engines/postgresql) データベースエンジンに相当する、ClickHouse 間接続用のエンジンです。
 
-テーブルの一覧とその構造は、必要に応じてリモートサーバーから取得されます (内部的には `SHOW TABLES` と `DESCRIBE TABLE` を使用します) 。そのため、このデータベースは常にリモートサーバーの最新の状態を反映します。各テーブルは、指定されたアドレスから構成されるアドホックなクラスター上の [`Distributed`](/ja/reference/engines/table-engines/special/distributed) ストレージとして公開され、`SELECT` および `INSERT` クエリをリモートサーバーに転送します。
+テーブルの一覧とその構造は、必要に応じてリモートサーバーから取得されます (内部的には `SHOW TABLES` と `DESCRIBE TABLE` を使用します) 。そのため、このデータベースは常にリモートサーバーの最新の状態を反映します。各テーブルは、指定されたアドレスから構成されるアドホックなクラスター上の [`Distributed`](/ja/reference/engines/table-engines/special/distributed) ストレージとして公開され、読み取り (`SELECT`) および書き込み (`INSERT`) クエリをリモートサーバーに転送します。
+
+`CREATE DATABASE ... ENGINE = Remote(...)` (または `RemoteSecure(...)`) ステートメントを 1 つ実行するだけで、テーブルごとに `CREATE TABLE` を実行しなくても、リモートデータベース全体のテーブルを必要に応じて公開できます。単一のリモートテーブルを永続的なローカルテーブルとして公開する場合は、代わりに [`Remote` および `RemoteSecure` テーブルエンジン](/ja/reference/engines/table-engines/special/remote) を使用してください。
 
 複数の ClickHouse クラスターをフェデレーションしたり、大規模な ClickHouse クラスターを `clickhouse-local` や小規模なクラスターに接続したりする際に便利です。
+
+`Remote` および `RemoteSecure` データベースエンジンは ClickHouse 26.8 以降で利用できます。ClickHouse Cloud で別のサービスに接続するには、`RemoteSecure` を使用してセキュアなネイティブエンドポイント経由で接続してください。ClickHouse Cloud サービスはセキュアなネイティブエンドポイントのみを公開しているため、平文の `Remote` エンジンでは接続できません。
 
 個別のアドレスを明示的に指定するのではなく、サーバー設定で定義されたクラスターに名前でアクセスするには、[`Cluster`](/ja/reference/engines/database-engines/cluster) データベースエンジンを使用してください。
 
@@ -49,17 +53,19 @@ doc_type: 'reference'
 
 アドレス式が複数の分片を指定する場合、各プロキシテーブルはそのすべてから読み取りますが、メタデータ (テーブルの一覧とその構造) は、[`remote`](/ja/reference/functions/table-functions/remote) テーブル関数と同様に任意の分片 (ローカル分片が優先されます) から取得されます。これにより、一覧表示に必要なクエリは分片ごとに 1 件ではなく、1 件だけになります。したがって、クラスターの分片は同じテーブルセットを提供することが想定されます。一部の分片にしか存在しないテーブルはプロキシ経由で提供されますが、そのテーブルを持たない分片ではクエリが失敗します。複数分片データベースのテーブルへの `INSERT` では、各行がランダムな分片に送信されます (プロキシの `Distributed` テーブルには暗黙的な `rand()` シャーディングキーがあります) 。クエリで対象の分片を固定するには、[`insert_shard_id`](/ja/reference/settings/session-settings/insert#insert_shard_id) を設定します。暗黙的なキーは挿入される行を分散するためだけに使用されます。読み取り時、テーブルはシャーディングキーを持たない `Distributed` テーブルのように動作します (特に、[`optimize_skip_unused_shards`](/ja/reference/settings/session-settings/optimize-skip#optimize_skip_unused_shards) と [`force_optimize_skip_unused_shards`](/ja/reference/settings/session-settings/force-optimize#force_optimize_skip_unused_shards) は、これを分片プルーニングキーとして扱いません) 。`SHOW CREATE TABLE` により出力される `Remote(...)` テーブル定義にはこのキーが含まれるため、それを基に再作成したテーブルでも複数分片に対する `INSERT` クエリを受け付けます。
 
-名前付きコレクションもサポートされています。
+接続パラメータは、名前付きコレクションで指定することを推奨します。コレクションには `host`、`port`、`database`、`user`、`password` を格納します。
 
 ```sql
 CREATE DATABASE remote_db
 ENGINE = Remote(my_named_collection, database = 'default');
 ```
 
+コレクションのパーサーは `table` や `sharding_key` などのテーブル固有のキーを受け付けません。そのため、同じコレクションを [`Remote` および `RemoteSecure` テーブルエンジン](/ja/reference/engines/table-engines/special/remote) でも共用できます。これらのテーブルエンジンでは、`table` (および任意の `sharding_key`) をエンジン定義で指定します。詳細は [Remote/RemoteSecure テーブルエンジンで名前付きコレクションを使用する例](/ja/concepts/features/configuration/server-config/named-collections#example-of-using-named-collections-with-the-remoteremotesecure-table-engines) を参照してください。
+
 ## 注記 {#notes}
 
-* このエンジンはリモートサーバーに対する読み取り専用ビューです。`Remote` データベースに対する `CREATE TABLE`、`DROP TABLE`、`ALTER` などの DDL ステートメントはサポートされていません。スキーマはリモートサーバー上で直接管理してください。
-* 構成されたリモートユーザーにはリモートサーバー上でアクセス権が適用され、ローカルではデータベースおよびそのテーブルに対する通常の権限が適用されます。
+* このエンジンはリモートサーバーに対する読み取り専用ビューです。`Distributed`テーブルと同様に、転送されるのは `SELECT` と `INSERT` のみです。`Remote` データベースに対するデータのミューテーション (`ALTER ... UPDATE`/`DELETE`、論理削除) および DDL (`CREATE TABLE`、`DROP TABLE`、`ALTER` など) はサポートされていません。スキーマの管理とミューテーションの実行は、リモートサーバー上で直接行ってください。
+* 設定済みのリモートユーザーにはリモートサーバー上でアクセス権が適用され、ローカルではデータベースおよびそのテーブルに対する通常の権限が適用されます。
 * ユーザーに表示が許可されていないローカル分片のテーブルは、アクセス禁止ではなく存在しないものとして報告されます。そのため、`Remote` データベースを使用して、ユーザーに権限のないローカルデータベースのテーブル名を調べることはできません。これは一覧表示 (`SHOW TABLES`、`EXISTS TABLE`) だけでなく、名前解決 (`DESCRIBE TABLE`、`SHOW CREATE TABLE`、`SELECT`) にも適用されます。また、このようなテーブルは分片のリモートレプリカ経由でも提供されません。上記のフォールバックが行われるのは、ローカルレプリカに実際にそのテーブルが存在しない場合のみです。
 * 分片のローカルレプリカに存在するデータベースのテーブルを一覧表示すると、その分片のリモートレプリカにのみ存在するテーブルも含まれます。これにより、`SHOW TABLES` と `system.tables` は、これらのレプリカにフォールバックする `EXISTS TABLE`、`DESCRIBE TABLE`、`SELECT` と整合します。リモートレプリカがいずれも応答しない場合は、利用可能なレプリカから得られた結果であるため、ローカルレプリカの一覧がそのまま返されます。
 * リモートサーバーが使用不可の場合、そのテーブルを一覧表示する操作 (`SHOW TABLES`、`system.tables`) では、同じデータベースに対する `EXISTS TABLE` や `SELECT` と同様に、空のテーブル一覧ではなく接続エラーが報告されます。このようなデータベースに到達できない間は、すべてのデータベースを対象とする `system.tables` への `SELECT` も失敗することに注意してください。

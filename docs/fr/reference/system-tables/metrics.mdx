@@ -1243,6 +1243,18 @@ Nombre de threads actifs dans le threadpool dédié aux lectures du serveur Keep
 
 Nombre de jobs en file d’attente ou actifs dans le threadpool pour les lectures du serveur Keeper. Metric dénuée de sens : les tâches de lecture réelles de ce thread pool sont planifiées par un autre mécanisme.
 
+### KeeperSnapshotLoadThreads {#keepersnapshotloadthreads}
+
+Nombre de fils d’exécution du threadpool dédié au chargement d’un snapshot Keeper.
+
+### KeeperSnapshotLoadThreadsActive {#keepersnapshotloadthreadsactive}
+
+Nombre de fils d’exécution du threadpool de chargement d’un snapshot Keeper en train d’exécuter une task.
+
+### KeeperSnapshotLoadThreadsScheduled {#keepersnapshotloadthreadsscheduled}
+
+Nombre de jobs en file d’attente ou actifs dans le threadpool de chargement d’un snapshot Keeper.
+
 ### KeeperTTLNodes {#keeperttlnodes}
 
 Nombre de nœuds avec un TTL défini actuellement stockés dans Keeper.

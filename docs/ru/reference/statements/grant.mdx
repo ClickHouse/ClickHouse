@@ -233,7 +233,7 @@ GRANT SELECT(foo) ON db.table* TO john -- неверно
       * `ALTER TABLE EXECUTE`
     * `ALTER VIEW`
       * `ALTER VIEW MODIFY QUERY`
-      * `ALTER VIEW REFRESH`
+      * `ALTER VIEW MODIFY REFRESH`
       * `ALTER VIEW MODIFY SQL SECURITY`
   * [`BACKUP`](#backup)
   * [`CLUSTER`](#cluster)
@@ -489,7 +489,7 @@ GRANT INSERT(x,y) ON db.table TO john
   * `ALTER FREEZE PARTITION`. Уровень: `TABLE`. Псевдонимы: `FREEZE PARTITION`
   * `ALTER EXECUTE`. Уровень: `TABLE`. Псевдонимы: `ALTER TABLE EXECUTE`
   * `ALTER VIEW`. Уровень: `GROUP`
-  * `ALTER VIEW REFRESH`. Уровень: `VIEW`. Псевдонимы: `REFRESH VIEW`
+  * `ALTER VIEW MODIFY REFRESH`. Уровень: `VIEW`. Псевдонимы: `ALTER TABLE MODIFY REFRESH` (начиная с версии 27.1)
   * `ALTER VIEW MODIFY QUERY`. Уровень: `VIEW`. Псевдонимы: `ALTER TABLE MODIFY QUERY`
   * `ALTER VIEW MODIFY SQL SECURITY`. Уровень: `VIEW`. Псевдонимы: `ALTER TABLE MODIFY SQL SECURITY`
 
@@ -504,6 +504,7 @@ GRANT INSERT(x,y) ON db.table TO john
 * Для операции `ATTACH` требуется привилегия [CREATE](#create).
 * Для операции `DETACH` требуется привилегия [DROP](#drop).
 * Чтобы остановить мутацию запросом [KILL MUTATION](/ru/reference/statements/kill#kill-mutation), необходимо иметь привилегию, позволяющую запускать эту мутацию. Например, если вы хотите остановить запрос `ALTER UPDATE`, вам нужна привилегия `ALTER UPDATE`, `ALTER TABLE` или `ALTER`.
+* Начиная с версии 27.1, для запроса `ALTER TABLE ... MODIFY SAMPLE BY` также требуется привилегия `SELECT` на столбцы, которые читает новое выражение для семплирования. При использовании `ON CLUSTER` требуется привилегия `SELECT` на всю таблицу. Выполнение этого запроса через таблицу `Alias` не поддерживается: выполняйте его непосредственно для целевой таблицы.
 
 ### BACKUP {#backup}
 

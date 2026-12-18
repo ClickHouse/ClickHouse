@@ -167,6 +167,22 @@ Delta Lake 쓰기는 기본적으로 비활성화되어 있는 베타 기능이�
 
 `DeltaLake` 테이블 엔진과 테이블 함수는 `S3`, `AzureBlobStorage`, `HDFS` 스토리지와 마찬가지로 데이터 캐시를 지원합니다. 자세한 내용은 [&quot;S3 테이블 엔진&quot;](/ko/reference/engines/table-engines/integrations/s3#data-cache)을 참조하십시오.
 
+## 쿼리의 진행 상황 및 예상 실행 시간 {#query-progress}
+
+Delta Lake 테이블(Delta Lake table)을 읽는 쿼리는 데이터 파일을 읽기 전에 Delta 로그를 통해 읽어야 할 양을 먼저 파악합니다. 합계는 쿼리가 시작된 직후 `system.processes`의 `total_rows_approx` 및 `total_bytes_approx` 컬럼과 클라이언트로 전송되는 진행 상황에 표시됩니다. 따라서 쿼리의 실행 시간은 `elapsed * total_rows_approx / read_rows`로 추정할 수 있습니다. `max_estimated_execution_time` 및 `max_rows_to_read` 설정도 동일한 전체 행 수를 기준으로 검사합니다.
+
+합계는 쿼리의 모든 데이터 파일이 확인된 시점에 한 번 보고되며, 다음 단계를 거친 후 남은 데이터 파일을 대상으로 합니다.
+
+* 파티션 열(partition columns) 값에 따른 프루닝
+* Delta 로그에 기록된 데이터 파일 통계(`minValues`, `maxValues`, `nullCount`)에 따른 프루닝
+
+이후 데이터 파일을 읽는 도중에 건너뛴 부분은 합계에 그대로 포함됩니다. Parquet 파일의 통계와 블룸 필터(Bloom filter)로 건너뛴 행 그룹(row groups)과 페이지, `PREWHERE`로 필터링된 행(rows), 쿼리 조건 캐시로 건너뛴 행 그룹이 이에 해당합니다. 따라서 선택적 필터를 사용하면 `read_rows`가 `total_rows_approx`에 미치지 못할 수 있으며, 이때 실행 시간 추정치는 상한값이 됩니다.
+
+* `total_rows_approx`는 데이터 파일들의 `numRecords`를 합한 값이며, 삭제 벡터(deletion vectors)로 제거된 행도 포함됩니다. 이 값은 모든 데이터 파일의 `numRecords`가 Delta 로그에 기록되어 있는 경우에만 보고됩니다. 그렇지 않으면 쿼리의 행 수를 알 수 없으므로, 일부 파일만의 합계를 보고하는 대신 아예 보고하지 않습니다.
+* `total_bytes_approx`는 데이터 파일의 전체 크기이며, 이 정보는 Delta 로그에 항상 기록되어 있습니다. `total_rows_approx`를 알 수 없을 때 이 값을 사용하십시오. 이 값은 파일 전체를 기준으로 계산되는 반면 `read_bytes`는 쿼리가 읽는 컬럼만 계산하므로, 쿼리가 읽기를 완료한 데이터 파일의 크기인 `ProfileEvents['ObjectStorageFinishedObjectsBytes']`와 비교하십시오: `elapsed * total_bytes_approx / ProfileEvents['ObjectStorageFinishedObjectsBytes']`.
+
+쿼리가 읽는 데이터 파일 수가 한 번의 목록 조회 배치에 담기는 수(S3의 경우 기본값 1000, `s3_list_object_keys_size` 참조)를 초과하면, 합계를 구하기 위해 Delta 로그를 한 번 더 탐색합니다. `delta_lake_report_scan_totals_upfront` 설정으로 이 동작을 끌 수 있으며, 이 경우 `total_rows_approx`는 데이터 파일이 열릴 때마다 증가합니다. 쿼리에 `_path` 또는 `_file` 가상 컬럼(virtual columns)에 대한 필터가 있는 경우나 읽기가 클러스터에 분산되는 경우에도 이와 같이 동작합니다.
+
 ## 관련 항목 {#see-also}
 
 * [DeltaLake 테이블 함수](/ko/reference/functions/table-functions/deltalake)

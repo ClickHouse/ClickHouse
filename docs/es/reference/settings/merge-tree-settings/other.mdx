@@ -451,6 +451,8 @@ Solo la versión `v3` permite cambiar la versión de serialización de los datos
 
 Versión de serialización de los datos compartidos tipados dentro del tipo de datos JSON: la estructura que almacena de forma conjunta las rutas tipadas declaradas como `SHARED` en una parte, en un número constante de archivos, en lugar de usar un conjunto de archivos independiente para cada ruta.
 
+Se aplica a las partes de formato Wide y a las partes compactas que no almacenan sus rutas `SHARED` por separado (consulte `max_shared_typed_paths_to_store_separately_in_compact_parts`).
+
 Valores posibles:
 
 * `v1` - para cada gránulo, los datos de todas las rutas `SHARED` ordenados por ruta, con el inicio de los datos de cada ruta registrado en un stream de marcas, de modo que al leer solo algunas rutas se decodifiquen únicamente esas.

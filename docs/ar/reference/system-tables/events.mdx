@@ -3670,6 +3670,14 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 
 الوقت المستغرق في انتظار الحصول على قفل سجل التغييرات في Keeper
 
+### KeeperChangelogPrefilledFileNotReady {#keeperchangelogprefilledfilenotready}
+
+عدد مرات تدوير سجل التغييرات الخاص بـ Keeper التي احتاجت إلى ملف مُعبّأ مسبقًا ولم تجد أي ملف جاهز
+
+### KeeperChangelogPrefilledFiles {#keeperchangelogprefilledfiles}
+
+عدد ملفات سجل التغييرات الجديدة في Keeper التي كانت ملفات مُعبّأة مسبقًا عند تدوير السجل
+
 ### KeeperChangelogStartupReadBytes {#keeperchangelogstartupreadbytes}
 
 عدد البايتات الفعلية (قيمة التحقق + header + blob) التي قرأها قارئ من ملفات سجل التغييرات
@@ -3689,6 +3697,18 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 ### KeeperChangelogWrittenBytes {#keeperchangelogwrittenbytes}
 
 عدد البايتات المكتوبة في سجل التغييرات في Keeper
+
+### KeeperChangelogZeroFillBytes {#keeperchangelogzerofillbytes}
+
+عدد البايتات الصفرية التي كتبها خيط تنفيذ Keeper في ملفات سجل التغييرات المُعبّأة مسبقًا
+
+### KeeperChangelogZeroFillMicroseconds {#keeperchangelogzerofillmicroseconds}
+
+الوقت الذي استغرقه خيط تنفيذ Keeper في تجهيز ملفات سجل التغييرات المُعبَّأة مسبقًا (التخصيص المسبق، والتعبئة بالأصفار، والمزامنة)
+
+### KeeperChangelogZeroTailTruncations {#keeperchangelogzerotailtruncations}
+
+عدد ملفات سجل التغييرات الخاصة بـ Keeper التي اقتُطعت عند بدء التشغيل لأنها تنتهي ببايتات صفرية بعد آخر سجل (وهي بقايا انهيار حدث في ملف مُعبّأ مسبقًا، راجع changelog&#95;prefill&#95;next&#95;file)
 
 ### KeeperCheckRequest {#keepercheckrequest}
 
@@ -4853,6 +4873,10 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 ### ObjectStorageExpiredLeasesRemoved {#objectstorageexpiredleasesremoved}
 
 عدد كائنات الاستئجار منتهية الصلاحية والوسوم المحددة للإزالة التي أُزيلت من التخزين الكائني.
+
+### ObjectStorageFinishedObjectsBytes {#objectstoragefinishedobjectsbytes}
+
+الحجم الإجمالي للكائنات التي انتهى منها مصدر التخزين الكائني، سواء قُرئت حتى نهايتها أو جرى تجاهلها دون قراءة (مثلًا بواسطة ذاكرة التخزين المؤقت لشروط الاستعلام). ويمثّل هذا المقياس الحجمَ الكامل للكائنات كما هي مخزَّنة، بصرف النظر عن الجزء الذي قُرئ منها، ولذلك يتزايد حتى يبلغ الحجم الإجمالي لكائنات الاستعلام. قارنه بقيمة `total_bytes_approx` في `system.processes` لمعرفة مدى التقدم في استعلام لا يُعرف العدد الإجمالي لصفوفه.
 
 ### ObjectStorageGlobFilteredObjects {#objectstorageglobfilteredobjects}
 
@@ -7380,7 +7404,7 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 
 ### TextIndexPatternScanSkippedByCost {#textindexpatternscanskippedbycost}
 
-عدد المرات التي جرى فيها تخطي مسح القاموس الخاص بنمط الفهرس النصي لجزء ما، لأن كتل القاموس المطلوب مسحها تشغل عددًا من البايتات أكبر مما تشغله الصفوف التي لا تزال قابلة للقراءة في الـ column المفهرسة بعد تطبيق المفتاح الأساسي وفهارس تخطي البيانات السابقة.
+عدد المرات التي جرى فيها تخطي مسح القاموس الخاص بنمط الفهرس النصي لجزء ما، أو إيقافه بمجرد أن تتجاوز الرموز المفككة الترميز الميزانية المحددة، لأن كلفة مطابقة رموز كتل القاموس المطلوب مسحها أعلى من كلفة تصفية الصفوف التي لا تزال قابلة للقراءة في الـ column المفهرسة بعد تطبيق المفتاح الأساسي وفهارس تخطي البيانات السابقة.
 
 ### TextIndexPhraseCandidates {#textindexphrasecandidates}
 

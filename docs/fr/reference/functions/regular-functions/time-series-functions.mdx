@@ -422,12 +422,12 @@ SELECT timeSeriesFromGrid('2025-06-01 00:00:00'::DateTime64(3), '2025-06-01 00:0
 
 Introduit dans : v26.4.0
 
-Renvoie une clé d’échantillonnage `UInt64` stable dérivée d’un ensemble d’étiquettes.
+Renvoie une clé d’échantillonnage `UInt64` stable dérivée des étiquettes d’un groupe donné.
 
 La valeur est déterministe : des étiquettes d’entrée identiques produisent toujours la même clé.
 Elle est conçue pour servir de clé de tri aux opérateurs d’échantillonnage tels que `limitk` et `limit_ratio`.
 
-Les étiquettes peuvent également être transmises sous forme de groupe d’étiquettes (voir [timeSeriesTagsToGroup](/fr/reference/functions/regular-functions/time-series-functions#timeSeriesTagsToGroup)) ; la clé d’échantillonnage obtenue est alors identique.
+La fonction [timeSeriesTagsToSamplingKey](/fr/reference/functions/regular-functions/time-series-functions#timeSeriesTagsToSamplingKey) renvoie la même clé d’échantillonnage à partir des étiquettes elles-mêmes.
 
 <Note>
   Cette fonction est non déterministe : elle peut renvoyer des résultats différents pour les mêmes arguments.
@@ -436,32 +436,20 @@ Les étiquettes peuvent également être transmises sous forme de groupe d’ét
 **Syntaxe**
 
 ```sql
-timeSeriesGroupToSamplingKey(tags)
+timeSeriesGroupToSamplingKey(group)
 ```
 
 **Arguments**
 
-* `tags` — Un ensemble d’étiquettes : un dictionnaire associant des noms d’étiquettes à des valeurs d’étiquettes, ou un tableau de paires (tag&#95;name, tag&#95;value). Un groupe d’étiquettes est également accepté. [`Map(String, String)`](/fr/reference/data-types/map) ou [`Array(Tuple(String, String))`](/fr/reference/data-types/array) ou [`UInt64`](/fr/reference/data-types/int-uint)
+* `group` — Un groupe d’étiquettes, voir [timeSeriesTagsToGroup](/fr/reference/functions/regular-functions/time-series-functions#timeSeriesTagsToGroup). [`UInt64`](/fr/reference/data-types/int-uint)
 
 **Valeur renvoyée**
 
-Un hachage `UInt64` stable calculé à partir des étiquettes. [`UInt64`](/fr/reference/data-types/int-uint)
+Un hachage `UInt64` stable calculé à partir des étiquettes du groupe. [`UInt64`](/fr/reference/data-types/int-uint)
 
 **Exemples**
 
 **Exemple**
-
-```sql title=Query
-SELECT timeSeriesGroupToSamplingKey(map('__name__', 'http_requests_count', 'env', 'dev', 'region', 'eu')) AS sampling_key
-```
-
-```response title=Response
-┌─────────sampling_key─┐
-│ 15511321834549144507 │
-└──────────────────────┘
-```
-
-**Étiquettes transmises en tant que groupe**
 
 ```sql title=Query
 SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'http_requests_count') AS group,
@@ -1210,6 +1198,61 @@ SELECT timeSeriesTagsToMap([('region', 'eu'), ('env', 'dev')], '__name__', 'http
 ┌─tags─────────────────────────────────────────────────────────┐
 │ {'__name__':'http_requests_count','env':'dev','region':'eu'} │
 └──────────────────────────────────────────────────────────────┘
+```
+
+## timeSeriesTagsToSamplingKey {#timeSeriesTagsToSamplingKey}
+
+Introduit dans : v27.1.0
+
+Renvoie une clé d’échantillonnage `UInt64` stable, dérivée d’un ensemble d’étiquettes.
+Les étiquettes sont spécifiées sous la forme d’un tableau de paires `(tag_name, tag_value)` ou d’un dictionnaire, éventuellement suivi d’arguments distincts de nom/valeur d’étiquette.
+Les étiquettes dont la valeur est vide sont ignorées.
+
+La valeur est déterministe : des étiquettes d’entrée identiques produisent toujours la même clé.
+Elle est destinée à servir de clé de tri pour les opérateurs d’échantillonnage tels que `limitk` et `limit_ratio`.
+
+La fonction [timeSeriesGroupToSamplingKey](/fr/reference/functions/regular-functions/time-series-functions#timeSeriesGroupToSamplingKey) renvoie la même clé d’échantillonnage pour un groupe d’étiquettes.
+
+**Syntaxe**
+
+```sql
+timeSeriesTagsToSamplingKey(tags, tag_name_1, tag_value_1, tag_name_2, tag_value_2, ...)
+```
+
+**Arguments**
+
+* `tags` — Un ensemble d’étiquettes : un dictionnaire associant des noms d’étiquettes à des valeurs d’étiquettes, ou un tableau de paires (tag&#95;name, tag&#95;value). [`Map(String, String)`](/fr/reference/data-types/map) ou [`Array(Tuple(String, String))`](/fr/reference/data-types/array) ou [`NULL`](/fr/reference/syntax#null)
+* `tag_name_i` — Le nom d’une étiquette. [`String`](/fr/reference/data-types/string) ou [`FixedString`](/fr/reference/data-types/fixedstring)
+* `tag_value_i` — La valeur d’une étiquette. [`String`](/fr/reference/data-types/string) ou [`FixedString`](/fr/reference/data-types/fixedstring) ou [`Nullable(String)`](/fr/reference/data-types/nullable)
+
+**Valeur renvoyée**
+
+Un hachage `UInt64` stable calculé à partir des étiquettes. [`UInt64`](/fr/reference/data-types/int-uint)
+
+**Exemples**
+
+**Exemple**
+
+```sql title=Query
+SELECT timeSeriesTagsToSamplingKey(map('__name__', 'http_requests_count', 'env', 'dev', 'region', 'eu')) AS sampling_key
+```
+
+```response title=Response
+┌─────────sampling_key─┐
+│ 15511321834549144507 │
+└──────────────────────┘
+```
+
+**Étiquettes passées en tant qu&#39;arguments distincts**
+
+```sql title=Query
+SELECT timeSeriesTagsToSamplingKey([('region', 'eu'), ('env', 'dev')], '__name__', 'http_requests_count') AS sampling_key
+```
+
+```response title=Response
+┌─────────sampling_key─┐
+│ 15511321834549144507 │
+└──────────────────────┘
 ```
 
 ## timeSeriesThrowDuplicateSeriesIf {#timeSeriesThrowDuplicateSeriesIf}

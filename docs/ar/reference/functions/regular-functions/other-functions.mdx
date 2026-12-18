@@ -2664,7 +2664,7 @@ SELECT getClientHTTPHeader('Content-Type') SETTINGS allow_get_client_http_header
 تُعرَّف وحدات الماكرو في قسم [`<macros>`](/ar/reference/settings/server-settings/settings/other#macros) من ملف التهيئة، ويمكن استخدامها لتمييز الخوادم بأسماء مناسبة حتى لو كانت أسماء المضيفين الخاصة بها معقدة.
 إذا نُفِّذت الدالة في سياق جدول موزّع، فإنها تُنشئ عمودًا عاديًا بقيم مرتبطة بكل مقطع.
 
-يتطلب صلاحية `SELECT` على `system.macros`، تمامًا كما هو الحال عند قراءة ذلك الجدول.
+يمكن لأي مستخدم قراءة وحدات الماكرو المدرجة في إعداد الخادم [`public_macros`](/ar/reference/settings/server-settings/settings/other#public_macros) (وهي افتراضيًا `replica` و`shard` و`cluster`). أما وحدات الماكرو الأخرى فتتطلب امتياز `SELECT` على `system.macros`، إذ لا يعرضها هذا الجدول إلا للمستخدمين الحاصلين على هذا الامتياز.
 ويتطلب أيضًا ألّا تكون هناك سياسة صفوف على `system.macros`، أو أن يكون شرط السياسة الموجودة هو الثابت `1` (`true`)، وإلا فسيُعاد الخطأ `ACCESS_DENIED`.
 
 <Note>
@@ -2739,7 +2739,7 @@ SELECT getMaxTableNameLengthForDatabase('default');
 
 تُرجع القيمة الحالية لأحد إعدادات MergeTree.
 
-تتطلب صلاحية `SELECT` على `system.merge_tree_settings`، تمامًا كما هو الحال عند قراءة ذلك الجدول.
+يمكن لأي مستخدم استدعاؤها، تمامًا كما يمكن لأي مستخدم قراءة `system.merge_tree_settings`.
 وتتطلب ألّا تكون هناك أي سياسة صفوف على `system.merge_tree_settings`، أو أن يكون شرط السياسة الموجودة هو الثابت `1` (`true`)، وإلا فسيُعاد error من النوع `ACCESS_DENIED`.
 
 <Note>
@@ -2856,7 +2856,7 @@ SELECT getServerPort('tcp_port');
 
 يعيد القيمة المعينة حاليًا عند تزويده باسم إعداد الخادم.
 
-يتطلب صلاحية `SELECT` على `system.server_settings`، تمامًا كما هو الحال عند قراءة ذلك الجدول.
+يمكن لأي مستخدم استدعاؤها، تمامًا كما يمكن لأي مستخدم قراءة `system.server_settings`.
 يتطلب ألا تكون هناك سياسة صفوف على `system.server_settings`، أو أن يكون شرط السياسة الموجودة هو الثابت `1` (`true`)، وإلا فسيُعاد error من النوع `ACCESS_DENIED`.
 
 <Note>

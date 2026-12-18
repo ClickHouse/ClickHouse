@@ -167,6 +167,22 @@ Les écritures Delta Lake sont une fonctionnalité Beta désactivée par défaut
 
 Le moteur de table et la fonction de table `DeltaLake` prennent en charge le cache de données, à l’instar des stockages `S3`, `AzureBlobStorage` et `HDFS`. Voir [&quot;moteur de table S3&quot;](/fr/reference/engines/table-engines/integrations/s3#data-cache) pour plus de détails.
 
+## Progression et durée d&#39;exécution estimée d&#39;une requête {#query-progress}
+
+Une requête qui lit une table Delta Lake détermine, à partir du journal Delta, la quantité de données à lire avant de lire les fichiers de données. Les totaux figurent dans les colonnes `total_rows_approx` et `total_bytes_approx` de `system.processes` ainsi que dans la progression envoyée au client, peu après le démarrage de la requête ; la durée d&#39;exécution de la requête peut donc être estimée par `elapsed * total_rows_approx / read_rows`. Les paramètres `max_estimated_execution_time` et `max_rows_to_read` contrôlent ce même nombre total de lignes.
+
+Les totaux sont communiqués une seule fois, lorsque tous les fichiers de données de la requête sont connus, et ils portent sur les fichiers de données restants après :
+
+* l&#39;élagage selon les valeurs des colonnes de partition ;
+* l&#39;élagage selon les statistiques des fichiers de données enregistrées dans le journal Delta (`minValues`, `maxValues`, `nullCount`).
+
+Ce qui est ignoré ultérieurement, pendant la lecture d&#39;un fichier de données, reste inclus dans les totaux : les groupes de lignes et les pages ignorés grâce aux statistiques et aux filtres de Bloom du fichier Parquet, les lignes exclues par `PREWHERE`, les groupes de lignes ignorés grâce au cache des conditions de requête. Avec un filtre sélectif, `read_rows` peut donc rester inférieur à `total_rows_approx` ; l&#39;estimation de la durée d&#39;exécution constitue alors une borne supérieure.
+
+* `total_rows_approx` est la somme des `numRecords` des fichiers de données ; les lignes supprimées par les vecteurs de suppression sont prises en compte. Cette valeur n&#39;est communiquée que si chaque fichier de données dispose de `numRecords` dans le journal Delta. Dans le cas contraire, le nombre de lignes de la requête est inconnu et la valeur n&#39;est pas communiquée du tout, plutôt que sous la forme d&#39;une somme ne portant que sur une partie des fichiers.
+* `total_bytes_approx` est la taille totale des fichiers de données, toujours disponible dans le journal Delta. Utilisez-la lorsque `total_rows_approx` est inconnu. Elle comptabilise des fichiers entiers, tandis que `read_bytes` ne comptabilise que les colonnes lues par la requête ; comparez-la donc avec `ProfileEvents['ObjectStorageFinishedObjectsBytes']`, c&#39;est-à-dire la taille des fichiers de données que la requête a fini de lire : `elapsed * total_bytes_approx / ProfileEvents['ObjectStorageFinishedObjectsBytes']`.
+
+Si une requête lit plus de fichiers de données que n&#39;en contient un lot d&#39;énumération (1000 par défaut pour S3, voir `s3_list_object_keys_size`), le calcul des totaux nécessite un passage supplémentaire sur le journal Delta. Le paramètre `delta_lake_report_scan_totals_upfront` permet de désactiver ce comportement : `total_rows_approx` augmente alors au fur et à mesure de l&#39;ouverture des fichiers de données. C&#39;est également le cas si la requête comporte un filtre sur les colonnes virtuelles `_path` ou `_file`, ainsi que si la lecture est distribuée sur un cluster.
+
 ## Voir aussi {#see-also}
 
 * [fonction de table DeltaLake](/fr/reference/functions/table-functions/deltalake)

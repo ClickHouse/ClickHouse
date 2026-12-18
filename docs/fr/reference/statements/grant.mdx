@@ -233,7 +233,7 @@ La hiérarchie des privilèges dans ClickHouse est présentée ci-dessous :
       * `ALTER TABLE EXECUTE`
     * `ALTER VIEW`
       * `ALTER VIEW MODIFY QUERY`
-      * `ALTER VIEW REFRESH`
+      * `ALTER VIEW MODIFY REFRESH`
       * `ALTER VIEW MODIFY SQL SECURITY`
   * [`BACKUP`](#backup)
   * [`CLUSTER`](#cluster)
@@ -457,53 +457,54 @@ Le privilège accordé permet à `john` d’insérer des données dans les colon
 
 ### ALTER {#alter}
 
-Permet d’exécuter des requêtes [ALTER](/fr/reference/statements/alter/index) selon la hiérarchie de privilèges suivante :
+Permet d’exécuter des requêtes [ALTER](/fr/reference/statements/alter/index) selon la hiérarchie de privilèges suivante :
 
-* `ALTER`. Niveau : `COLUMN`.
-  * `ALTER TABLE`. Niveau : `GROUP`
-  * `ALTER UPDATE`. Niveau : `COLUMN`. Alias : `UPDATE`
-  * `ALTER DELETE`. Niveau : `COLUMN`. Alias : `DELETE`
-  * `ALTER COLUMN`. Niveau : `GROUP`
-  * `ALTER ADD COLUMN`. Niveau : `COLUMN`. Alias : `ADD COLUMN`
-  * `ALTER DROP COLUMN`. Niveau : `COLUMN`. Alias : `DROP COLUMN`
-  * `ALTER MODIFY COLUMN`. Niveau : `COLUMN`. Alias : `MODIFY COLUMN`
-  * `ALTER COMMENT COLUMN`. Niveau : `COLUMN`. Alias : `COMMENT COLUMN`
-  * `ALTER CLEAR COLUMN`. Niveau : `COLUMN`. Alias : `CLEAR COLUMN`
-  * `ALTER RENAME COLUMN`. Niveau : `COLUMN`. Alias : `RENAME COLUMN`
-  * `ALTER INDEX`. Niveau : `GROUP`. Alias : `INDEX`
-  * `ALTER ORDER BY`. Niveau : `TABLE`. Alias : `ALTER MODIFY ORDER BY`, `MODIFY ORDER BY`
-  * `ALTER SAMPLE BY`. Niveau : `TABLE`. Alias : `ALTER MODIFY SAMPLE BY`, `MODIFY SAMPLE BY`
-  * `ALTER ADD INDEX`. Niveau : `TABLE`. Alias : `ADD INDEX`
-  * `ALTER DROP INDEX`. Niveau : `TABLE`. Alias : `DROP INDEX`
-  * `ALTER MATERIALIZE INDEX`. Niveau : `TABLE`. Alias : `MATERIALIZE INDEX`
-  * `ALTER CLEAR INDEX`. Niveau : `TABLE`. Alias : `CLEAR INDEX`
-  * `ALTER CONSTRAINT`. Niveau : `GROUP`. Alias : `CONSTRAINT`
-  * `ALTER ADD CONSTRAINT`. Niveau : `TABLE`. Alias : `ADD CONSTRAINT`
-  * `ALTER DROP CONSTRAINT`. Niveau : `TABLE`. Alias : `DROP CONSTRAINT`
-  * `ALTER MODIFY CONSTRAINT`. Niveau : `TABLE`. Alias : `MODIFY CONSTRAINT`
-  * `ALTER TTL`. Niveau : `TABLE`. Alias : `ALTER MODIFY TTL`, `MODIFY TTL`
-  * `ALTER MATERIALIZE TTL`. Niveau : `TABLE`. Alias : `MATERIALIZE TTL`
-  * `ALTER SETTINGS`. Niveau : `TABLE`. Alias : `ALTER SETTING`, `ALTER MODIFY SETTING`, `MODIFY SETTING`
-  * `ALTER MOVE PARTITION`. Niveau : `TABLE`. Alias : `ALTER MOVE PART`, `MOVE PARTITION`, `MOVE PART`
-  * `ALTER FETCH PARTITION`. Niveau : `TABLE`. Alias : `ALTER FETCH PART`, `FETCH PARTITION`, `FETCH PART`
-  * `ALTER FREEZE PARTITION`. Niveau : `TABLE`. Alias : `FREEZE PARTITION`
-  * `ALTER EXECUTE`. Niveau : `TABLE`. Alias : `ALTER TABLE EXECUTE`
-  * `ALTER VIEW`. Niveau : `GROUP`
-  * `ALTER VIEW REFRESH`. Niveau : `VIEW`. Alias : `REFRESH VIEW`
-  * `ALTER VIEW MODIFY QUERY`. Niveau : `VIEW`. Alias : `ALTER TABLE MODIFY QUERY`
-  * `ALTER VIEW MODIFY SQL SECURITY`. Niveau : `VIEW`. Alias : `ALTER TABLE MODIFY SQL SECURITY`
+* `ALTER`. Niveau : `COLUMN`.
+  * `ALTER TABLE`. Niveau : `GROUP`
+  * `ALTER UPDATE`. Niveau : `COLUMN`. Alias : `UPDATE`
+  * `ALTER DELETE`. Niveau : `COLUMN`. Alias : `DELETE`
+  * `ALTER COLUMN`. Niveau : `GROUP`
+  * `ALTER ADD COLUMN`. Niveau : `COLUMN`. Alias : `ADD COLUMN`
+  * `ALTER DROP COLUMN`. Niveau : `COLUMN`. Alias : `DROP COLUMN`
+  * `ALTER MODIFY COLUMN`. Niveau : `COLUMN`. Alias : `MODIFY COLUMN`
+  * `ALTER COMMENT COLUMN`. Niveau : `COLUMN`. Alias : `COMMENT COLUMN`
+  * `ALTER CLEAR COLUMN`. Niveau : `COLUMN`. Alias : `CLEAR COLUMN`
+  * `ALTER RENAME COLUMN`. Niveau : `COLUMN`. Alias : `RENAME COLUMN`
+  * `ALTER INDEX`. Niveau : `GROUP`. Alias : `INDEX`
+  * `ALTER ORDER BY`. Niveau : `TABLE`. Alias : `ALTER MODIFY ORDER BY`, `MODIFY ORDER BY`
+  * `ALTER SAMPLE BY`. Niveau : `TABLE`. Alias : `ALTER MODIFY SAMPLE BY`, `MODIFY SAMPLE BY`
+  * `ALTER ADD INDEX`. Niveau : `TABLE`. Alias : `ADD INDEX`
+  * `ALTER DROP INDEX`. Niveau : `TABLE`. Alias : `DROP INDEX`
+  * `ALTER MATERIALIZE INDEX`. Niveau : `TABLE`. Alias : `MATERIALIZE INDEX`
+  * `ALTER CLEAR INDEX`. Niveau : `TABLE`. Alias : `CLEAR INDEX`
+  * `ALTER CONSTRAINT`. Niveau : `GROUP`. Alias : `CONSTRAINT`
+  * `ALTER ADD CONSTRAINT`. Niveau : `TABLE`. Alias : `ADD CONSTRAINT`
+  * `ALTER DROP CONSTRAINT`. Niveau : `TABLE`. Alias : `DROP CONSTRAINT`
+  * `ALTER MODIFY CONSTRAINT`. Niveau : `TABLE`. Alias : `MODIFY CONSTRAINT`
+  * `ALTER TTL`. Niveau : `TABLE`. Alias : `ALTER MODIFY TTL`, `MODIFY TTL`
+  * `ALTER MATERIALIZE TTL`. Niveau : `TABLE`. Alias : `MATERIALIZE TTL`
+  * `ALTER SETTINGS`. Niveau : `TABLE`. Alias : `ALTER SETTING`, `ALTER MODIFY SETTING`, `MODIFY SETTING`
+  * `ALTER MOVE PARTITION`. Niveau : `TABLE`. Alias : `ALTER MOVE PART`, `MOVE PARTITION`, `MOVE PART`
+  * `ALTER FETCH PARTITION`. Niveau : `TABLE`. Alias : `ALTER FETCH PART`, `FETCH PARTITION`, `FETCH PART`
+  * `ALTER FREEZE PARTITION`. Niveau : `TABLE`. Alias : `FREEZE PARTITION`
+  * `ALTER EXECUTE`. Niveau : `TABLE`. Alias : `ALTER TABLE EXECUTE`
+  * `ALTER VIEW`. Niveau : `GROUP`
+  * `ALTER VIEW MODIFY REFRESH`. Niveau : `VIEW`. Alias : `ALTER TABLE MODIFY REFRESH` (depuis la version 27.1)
+  * `ALTER VIEW MODIFY QUERY`. Niveau : `VIEW`. Alias : `ALTER TABLE MODIFY QUERY`
+  * `ALTER VIEW MODIFY SQL SECURITY`. Niveau : `VIEW`. Alias : `ALTER TABLE MODIFY SQL SECURITY`
 
-Exemples de traitement de cette hiérarchie :
+Exemples de traitement de cette hiérarchie :
 
 * Le privilège `ALTER` inclut tous les autres privilèges `ALTER*`.
 * `ALTER CONSTRAINT` inclut les privilèges `ALTER ADD CONSTRAINT`, `ALTER DROP CONSTRAINT` et `ALTER MODIFY CONSTRAINT`.
 
 **Remarques**
 
-* Le privilège `MODIFY SETTING` permet de modifier les paramètres du moteur de table. Il n’affecte ni les settings ni les paramètres de configuration du serveur.
+* Le privilège `MODIFY SETTING` permet de modifier les paramètres du moteur de table. Il n’affecte ni les paramètres ni les paramètres de configuration du serveur.
 * L’opération `ATTACH` nécessite le privilège [CREATE](#create).
 * L’opération `DETACH` nécessite le privilège [DROP](#drop).
 * Pour arrêter une mutation avec la requête [KILL MUTATION](/fr/reference/statements/kill#kill-mutation), vous devez disposer d’un privilège permettant de lancer cette mutation. Par exemple, si vous voulez arrêter la requête `ALTER UPDATE`, vous avez besoin du privilège `ALTER UPDATE`, `ALTER TABLE` ou `ALTER`.
+* Depuis la version 27.1, la requête `ALTER TABLE ... MODIFY SAMPLE BY` nécessite également le privilège `SELECT` sur les colonnes lues par la nouvelle expression d’échantillonnage. Avec `ON CLUSTER`, elle nécessite `SELECT` sur l’ensemble de la table. Elle n’est pas prise en charge via une table `Alias` : exécutez-la sur la table cible.
 
 ### BACKUP {#backup}
 

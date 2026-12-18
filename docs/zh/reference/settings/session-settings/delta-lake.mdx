@@ -13,7 +13,7 @@ import { VersionHistory } from "/snippets/zh/components/VersionHistory/VersionHi
 
 这些设置可在 [system.settings](/zh/reference/system-tables/settings) 中查看，由 [source](https://github.com/ClickHouse/ClickHouse/blob/master/src/Core/Settings.cpp) 自动生成。
 
-## delta_lake_accurate_write_cast
+## delta_lake_accurate_write_cast {#delta_lake_accurate_write_cast}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
 
@@ -21,7 +21,7 @@ import { VersionHistory } from "/snippets/zh/components/VersionHistory/VersionHi
 
 写入 DeltaLake 表时，使用精确转换将每个值转换为 Delta 写入 schema 类型。如果值不适合目标类型，精确转换会引发异常，而普通转换会静默截断值 (例如，将 `300` 写入 Delta 的 `byte` 列) 。如需使用普通的非异常转换，请设为 `false`，或使用低于 26.9 的 `compatibility` 设置。
 
-## delta_lake_enable_engine_predicate
+## delta_lake_enable_engine_predicate {#delta_lake_enable_engine_predicate}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
 
@@ -29,7 +29,7 @@ import { VersionHistory } from "/snippets/zh/components/VersionHistory/VersionHi
 
 启用 delta-kernel 的内部数据裁剪。
 
-## delta_lake_enable_expression_visitor_logging
+## delta_lake_enable_expression_visitor_logging {#delta_lake_enable_expression_visitor_logging}
 
 <SettingsInfoBlock type="Bool" default_value="0" />
 
@@ -37,7 +37,7 @@ import { VersionHistory } from "/snippets/zh/components/VersionHistory/VersionHi
 
 启用 DeltaLake 表达式访问器的测试级别日志。即使在测试日志中，这些日志也可能过于冗长。
 
-## delta_lake_insert_max_bytes_in_data_file
+## delta_lake_insert_max_bytes_in_data_file {#delta_lake_insert_max_bytes_in_data_file}
 
 <SettingsInfoBlock type="NonZeroUInt64" default_value="1073741824" />
 
@@ -45,7 +45,7 @@ import { VersionHistory } from "/snippets/zh/components/VersionHistory/VersionHi
 
 定义 Delta Lake 中单个插入数据文件的字节数上限。
 
-## delta_lake_insert_max_rows_in_data_file
+## delta_lake_insert_max_rows_in_data_file {#delta_lake_insert_max_rows_in_data_file}
 
 <SettingsInfoBlock type="NonZeroUInt64" default_value="1000000" />
 
@@ -53,7 +53,7 @@ import { VersionHistory } from "/snippets/zh/components/VersionHistory/VersionHi
 
 定义 Delta Lake 中单个写入数据文件的行数上限。
 
-## delta_lake_log_metadata
+## delta_lake_log_metadata {#delta_lake_log_metadata}
 
 <SettingsInfoBlock type="Bool" default_value="0" />
 
@@ -61,7 +61,7 @@ import { VersionHistory } from "/snippets/zh/components/VersionHistory/VersionHi
 
 启用将 Delta Lake 元数据文件记录到系统表中。
 
-## delta_lake_reload_schema_for_consistency
+## delta_lake_reload_schema_for_consistency {#delta_lake_reload_schema_for_consistency}
 
 <SettingsInfoBlock type="Bool" default_value="0" />
 
@@ -70,7 +70,21 @@ import { VersionHistory } from "/snippets/zh/components/VersionHistory/VersionHi
 启用后，会在每次查询执行前从 DeltaLake 元数据 重新加载 schema，以确保
 查询分析期间使用的 schema 与执行期间使用的 schema 一致。
 
-## delta_lake_snapshot_end_version
+## delta_lake_report_scan_totals_upfront {#delta_lake_report_scan_totals_upfront}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "1"},{"label": "新增设置：在读取数据文件之前，根据 Delta Lake 表的元数据报告本次读取的汇总信息（行数和字节数）。此前，总行数会随着数据文件的打开而逐步增长。"}]}]} />
+
+读取 Delta Lake 表时，先根据表的元数据确定查询需要读取的数据量，再读取数据文件，从而在查询开始后不久即可得知汇总信息，包括：`system.processes` 中的 `total_rows_approx` 和 `total_bytes_approx`、发送给客户端的进度信息中的汇总值，以及 `max_estimated_execution_time` 和 `max_rows_to_read` 所检查的估算值。
+
+汇总值统计的是经过分区裁剪以及基于 Delta 日志统计信息的裁剪后剩余的数据文件，并在所有这些文件均已确定时报告一次。行数为各文件 `numRecords` 之和 (被删除向量移除的行也计算在内) ，且仅当每个文件都包含该值时才会报告；字节数为这些文件的总大小。在读取文件过程中后续被跳过的行 (例如通过 Parquet 文件的统计信息、`PREWHERE` 或查询条件缓存跳过的行) 也计入汇总值，因此实际读取的行数可能始终低于总数。
+
+如果查询读取的数据文件数量超过单个列出批次所能容纳的数量 (由 `s3_list_object_keys_size` 等设置决定) ，则计算汇总值需要额外遍历一次 Delta 日志，即重新读取一遍日志文件。
+
+禁用该设置时，行数会随着数据文件的打开而逐步增长。对 `_path` 或 `_file` 虚拟列使用过滤器，或在集群上分布式读取时，也会出现同样的情况。
+
+## delta_lake_snapshot_end_version {#delta_lake_snapshot_end_version}
 
 <SettingsInfoBlock type="Int64" default_value="-1" />
 
@@ -78,7 +92,7 @@ import { VersionHistory } from "/snippets/zh/components/VersionHistory/VersionHi
 
 要读取的 Delta Lake 快照 的结束版本。值 -1 表示读取最新版本 (值 0 也是有效的 快照 version) 。
 
-## delta_lake_snapshot_start_version
+## delta_lake_snapshot_start_version {#delta_lake_snapshot_start_version}
 
 <SettingsInfoBlock type="Int64" default_value="-1" />
 
@@ -86,7 +100,7 @@ import { VersionHistory } from "/snippets/zh/components/VersionHistory/VersionHi
 
 要读取的 delta lake 快照起始版本。值为 -1 表示读取最新版本 (0 是有效的快照版本值) 。
 
-## delta_lake_snapshot_version
+## delta_lake_snapshot_version {#delta_lake_snapshot_version}
 
 <SettingsInfoBlock type="Int64" default_value="-1" />
 
@@ -94,7 +108,7 @@ import { VersionHistory } from "/snippets/zh/components/VersionHistory/VersionHi
 
 要读取的 Delta Lake 快照版本。值 -1 表示读取最新版本 (值 0 是有效的快照版本) 。
 
-## delta_lake_throw_on_engine_predicate_error
+## delta_lake_throw_on_engine_predicate_error {#delta_lake_throw_on_engine_predicate_error}
 
 <SettingsInfoBlock type="Bool" default_value="0" />
 

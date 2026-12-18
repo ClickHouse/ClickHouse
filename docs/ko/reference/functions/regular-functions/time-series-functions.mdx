@@ -422,12 +422,12 @@ SELECT timeSeriesFromGrid('2025-06-01 00:00:00'::DateTime64(3), '2025-06-01 00:0
 
 도입 버전: v26.4.0
 
-태그 집합으로부터 도출되는 안정적인 `UInt64` 샘플링 키를 반환합니다.
+지정된 그룹의 태그로부터 도출되는 안정적인 `UInt64` 샘플링 키를 반환합니다.
 
 이 값은 결정적입니다. 즉, 입력 태그가 동일하면 항상 동일한 키가 생성됩니다.
 `limitk`, `limit_ratio`와 같은 샘플링 연산자에서 정렬 키로 사용하기 위한 것입니다.
 
-태그는 태그 그룹 형태로도 전달할 수 있으며([timeSeriesTagsToGroup](/ko/reference/functions/regular-functions/time-series-functions#timeSeriesTagsToGroup) 참조), 이 경우에도 샘플링 키는 동일합니다.
+[timeSeriesTagsToSamplingKey](/ko/reference/functions/regular-functions/time-series-functions#timeSeriesTagsToSamplingKey) 함수는 태그 자체에 대해 동일한 샘플링 키를 반환합니다.
 
 <Note>
   이 함수는 비결정적입니다. 동일한 인수에 대해서도 서로 다른 결과를 반환할 수 있습니다.
@@ -436,32 +436,20 @@ SELECT timeSeriesFromGrid('2025-06-01 00:00:00'::DateTime64(3), '2025-06-01 00:0
 **구문**
 
 ```sql
-timeSeriesGroupToSamplingKey(tags)
+timeSeriesGroupToSamplingKey(group)
 ```
 
 **인수**
 
-* `tags` — 태그 집합: 태그 이름을 태그 값에 매핑하는 맵 또는 (tag&#95;name, tag&#95;value) 쌍의 배열(Array of pairs)입니다. 태그 그룹도 사용할 수 있습니다. [`Map(String, String)`](/ko/reference/data-types/map) 또는 [`Array(Tuple(String, String))`](/ko/reference/data-types/array) 또는 [`UInt64`](/ko/reference/data-types/int-uint)
+* `group` — 태그 그룹입니다. [timeSeriesTagsToGroup](/ko/reference/functions/regular-functions/time-series-functions#timeSeriesTagsToGroup)을 참조하십시오. [`UInt64`](/ko/reference/data-types/int-uint)
 
 **반환 값**
 
-태그로부터 계산된 안정적인 `UInt64` 해시입니다. [`UInt64`](/ko/reference/data-types/int-uint)
+그룹의 태그로부터 계산된 안정적인 `UInt64` 해시입니다. [`UInt64`](/ko/reference/data-types/int-uint)
 
 **예시**
 
 **예시**
-
-```sql title=Query
-SELECT timeSeriesGroupToSamplingKey(map('__name__', 'http_requests_count', 'env', 'dev', 'region', 'eu')) AS sampling_key
-```
-
-```response title=Response
-┌─────────sampling_key─┐
-│ 15511321834549144507 │
-└──────────────────────┘
-```
-
-**그룹으로 전달되는 태그**
 
 ```sql title=Query
 SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'http_requests_count') AS group,
@@ -1208,6 +1196,61 @@ SELECT timeSeriesTagsToMap([('region', 'eu'), ('env', 'dev')], '__name__', 'http
 ┌─tags─────────────────────────────────────────────────────────┐
 │ {'__name__':'http_requests_count','env':'dev','region':'eu'} │
 └──────────────────────────────────────────────────────────────┘
+```
+
+## timeSeriesTagsToSamplingKey {#timeSeriesTagsToSamplingKey}
+
+도입 버전: v27.1.0
+
+태그 집합에서 파생된 안정적인 `UInt64` 샘플링 키를 반환합니다.
+태그는 `(tag_name, tag_value)` 쌍의 배열 또는 맵으로 지정하며, 필요하면 그 뒤에 태그 이름/값 인수를 개별적으로 추가할 수 있습니다.
+값이 비어 있는 태그는 무시됩니다.
+
+이 값은 결정적입니다. 즉, 입력 태그가 같으면 항상 같은 키가 생성됩니다.
+`limitk`, `limit_ratio` 같은 샘플링 연산자에서 정렬 키로 사용하기 위한 것입니다.
+
+[timeSeriesGroupToSamplingKey](/ko/reference/functions/regular-functions/time-series-functions#timeSeriesGroupToSamplingKey) 함수는 태그 그룹에 대해 동일한 샘플링 키를 반환합니다.
+
+**구문**
+
+```sql
+timeSeriesTagsToSamplingKey(tags, tag_name_1, tag_value_1, tag_name_2, tag_value_2, ...)
+```
+
+**인수**
+
+* `tags` — 태그 집합으로, 태그 이름을 태그 값에 매핑하는 맵(Map) 또는 쌍의 배열(Array of pairs) (tag&#95;name, tag&#95;value)입니다. [`Map(String, String)`](/ko/reference/data-types/map) 또는 [`Array(Tuple(String, String))`](/ko/reference/data-types/array) 또는 [`NULL`](/ko/reference/syntax#null)
+* `tag_name_i` — 태그 이름입니다. [`String`](/ko/reference/data-types/string) 또는 [`FixedString`](/ko/reference/data-types/fixedstring)
+* `tag_value_i` — 태그 값입니다. [`String`](/ko/reference/data-types/string) 또는 [`FixedString`](/ko/reference/data-types/fixedstring) 또는 [`Nullable(String)`](/ko/reference/data-types/nullable)
+
+**반환 값**
+
+태그에서 계산된 안정적인 `UInt64` 해시 값입니다. [`UInt64`](/ko/reference/data-types/int-uint)
+
+**예시**
+
+**예시**
+
+```sql title=Query
+SELECT timeSeriesTagsToSamplingKey(map('__name__', 'http_requests_count', 'env', 'dev', 'region', 'eu')) AS sampling_key
+```
+
+```response title=Response
+┌─────────sampling_key─┐
+│ 15511321834549144507 │
+└──────────────────────┘
+```
+
+**개별 인수로 전달된 태그**
+
+```sql title=Query
+SELECT timeSeriesTagsToSamplingKey([('region', 'eu'), ('env', 'dev')], '__name__', 'http_requests_count') AS sampling_key
+```
+
+```response title=Response
+┌─────────sampling_key─┐
+│ 15511321834549144507 │
+└──────────────────────┘
 ```
 
 ## timeSeriesThrowDuplicateSeriesIf {#timeSeriesThrowDuplicateSeriesIf}

@@ -1242,6 +1242,18 @@ Keeper server 读取线程池中的线程数量。
 
 用于 Keeper server 读取操作的线程池中，处于排队或活跃状态的作业数量。该指标没有实际意义，因为此线程池中的实际读取任务是通过另一种机制调度的。
 
+### KeeperSnapshotLoadThreads {#keepersnapshotloadthreads}
+
+用于加载 Keeper 快照的线程池中的线程数。
+
+### KeeperSnapshotLoadThreadsActive {#keepersnapshotloadthreadsactive}
+
+用于加载 Keeper 快照的线程池中正在运行任务的线程数。
+
+### KeeperSnapshotLoadThreadsScheduled {#keepersnapshotloadthreadsscheduled}
+
+用于加载 Keeper 快照的线程池中排队中或活跃的作业数。
+
 ### KeeperTTLNodes {#keeperttlnodes}
 
 当前存储在 Keeper 中、已设置生存时间 (TTL) 的节点数。

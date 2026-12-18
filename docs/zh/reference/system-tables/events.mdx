@@ -3669,6 +3669,14 @@ Keeper 更新日志执行 fsync 的耗时 (仅限未压缩日志)
 
 等待获取 Keeper 更新日志锁的耗时
 
+### KeeperChangelogPrefilledFileNotReady {#keeperchangelogprefilledfilenotready}
+
+Keeper 更新日志轮换时需要预填充文件，但未找到任何就绪的预填充文件的次数
+
+### KeeperChangelogPrefilledFiles {#keeperchangelogprefilledfiles}
+
+轮换时为预填充文件的新 Keeper 更新日志文件数量
+
 ### KeeperChangelogStartupReadBytes {#keeperchangelogstartupreadbytes}
 
 并行 Keeper 启动读取器从更新日志文件中读取的物理字节数 (校验和 + 请求头 + blob)
@@ -3688,6 +3696,18 @@ Keeper 启动期间并行读取更新日志所耗费的墙钟时间
 ### KeeperChangelogWrittenBytes {#keeperchangelogwrittenbytes}
 
 写入 Keeper 更新日志的字节数
+
+### KeeperChangelogZeroFillBytes {#keeperchangelogzerofillbytes}
+
+Keeper 线程向预填充的更新日志文件中写入的零字节数
+
+### KeeperChangelogZeroFillMicroseconds {#keeperchangelogzerofillmicroseconds}
+
+Keeper 线程准备预填充的更新日志文件 (预分配、填零、同步) 所花费的时间
+
+### KeeperChangelogZeroTailTruncations {#keeperchangelogzerotailtruncations}
+
+启动时因最后一条记录之后以零字节结尾而被截断的 Keeper 更新日志文件数量 (这些零字节是预填充文件中发生崩溃后遗留的，参见 changelog&#95;prefill&#95;next&#95;file)
 
 ### KeeperCheckRequest {#keepercheckrequest}
 
@@ -4852,6 +4872,10 @@ Move 执行器 任务在 cancel() 中耗费的时间。
 ### ObjectStorageExpiredLeasesRemoved {#objectstorageexpiredleasesremoved}
 
 从对象存储中移除的已过期租用对象及废弃标记的数量。
+
+### ObjectStorageFinishedObjectsBytes {#objectstoragefinishedobjectsbytes}
+
+对象存储源已处理完毕的对象的总大小，包括已读取到末尾的对象，以及未经读取即被跳过的对象 (例如被查询条件缓存跳过) 。该值统计的是对象在存储中的完整大小，与实际读取了对象的哪一部分无关，因此其上限为该查询涉及的全部对象的总大小。对于总行数未知的查询，可将该值与 `system.processes` 中的 `total_bytes_approx` 进行比较，以估算查询进度。
 
 ### ObjectStorageGlobFilteredObjects {#objectstorageglobfilteredobjects}
 
@@ -7379,7 +7403,7 @@ MergeTree 表复用该查询此前已为其获取的存储快照的次数，参�
 
 ### TextIndexPatternScanSkippedByCost {#textindexpatternscanskippedbycost}
 
-对一个数据分片执行文本索引模式 dictionary scan 时因成本过高而跳过的次数。跳过条件为：待扫描的字典块所占字节数，超过了经主键和此前的跳过索引筛选后，被索引列中仍可读取的行所占字节数。
+对一个数据分片执行文本索引模式 dictionary scan 时因成本过高而跳过 (或在已解码标记超出预算后停止) 的次数。跳过条件为：匹配待扫描字典块中标记的成本，高于对经主键和此前的跳过索引筛选后，被索引列中仍可读取的行进行过滤的成本。
 
 ### TextIndexPhraseCandidates {#textindexphrasecandidates}
 

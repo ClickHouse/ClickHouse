@@ -536,7 +536,7 @@ SELECT sum(number) FROM (SELECT number FROM test_table LIMIT 100);
 
 Por padrão, uma `CTE` recursiva é avaliada de forma ingênua: cada passo deriva novamente as linhas a partir de toda a tabela de trabalho, e o resultado é a concatenação de todos os passos. Assim, uma consulta recursiva sobre dados cíclicos não termina por conta própria e precisa ser protegida explicitamente (consulte [Detecção de ciclos](#cycle-detection)).
 
-A partir da versão 27.1, o modificador opcional `USING KEY (<key columns>)` faz com que a `CTE` passe a usar avaliação com chave (semi-ingênua). Ele é experimental e exige que a configuração `enable_keyed_recursive_cte` esteja habilitada:
+A partir da versão 26.12, o modificador opcional `USING KEY (<key columns>)` faz com que a `CTE` passe a usar avaliação com chave (semi-ingênua). Ele é experimental e exige que a configuração `enable_keyed_recursive_cte` esteja habilitada:
 
 * A recursão acumula uma linha por chave. Uma linha produzida cuja chave já tenha sido acumulada substitui a linha acumulada. Se várias linhas com a mesma chave forem produzidas em um mesmo passo, a última produzida é mantida. No entanto, qual linha é a última só fica bem definido quando o membro recursivo ordena seu resultado com `ORDER BY`; caso contrário, linhas de diferentes membros recursivos ou de fluxos paralelos podem ser produzidas em qualquer ordem.
 * Apenas as linhas que de fato alteraram o estado acumulado formam a tabela de trabalho do próximo passo, de modo que uma linha derivada novamente sem alterações não é propagada. É isso que permite que a recursão termine sobre dados cíclicos sem uma proteção contra ciclos.

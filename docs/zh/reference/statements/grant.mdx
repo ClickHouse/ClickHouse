@@ -233,7 +233,7 @@ ClickHouse 的特权层级如下所示：
       * `ALTER TABLE EXECUTE`
     * `ALTER VIEW`
       * `ALTER VIEW MODIFY QUERY`
-      * `ALTER VIEW REFRESH`
+      * `ALTER VIEW MODIFY REFRESH`
       * `ALTER VIEW MODIFY SQL SECURITY`
   * [`BACKUP`](#backup)
   * [`CLUSTER`](#cluster)
@@ -457,7 +457,7 @@ GRANT INSERT(x,y) ON db.table TO john
 
 ### ALTER {#alter}
 
-允许按照以下特权层级执行 [ALTER](/zh/reference/statements/alter/index) 查询：
+允许按照以下特权层次结构执行 [ALTER](/zh/reference/statements/alter/index) 查询：
 
 * `ALTER`。级别：`COLUMN`。
   * `ALTER TABLE`。级别：`GROUP`
@@ -489,11 +489,11 @@ GRANT INSERT(x,y) ON db.table TO john
   * `ALTER FREEZE PARTITION`。级别：`TABLE`。别名：`FREEZE PARTITION`
   * `ALTER EXECUTE`。级别：`TABLE`。别名：`ALTER TABLE EXECUTE`
   * `ALTER VIEW`。级别：`GROUP`
-  * `ALTER VIEW REFRESH`。级别：`VIEW`。别名：`REFRESH VIEW`
+  * `ALTER VIEW MODIFY REFRESH`。级别：`VIEW`。别名：`ALTER TABLE MODIFY REFRESH` (自版本 27.1 起)
   * `ALTER VIEW MODIFY QUERY`。级别：`VIEW`。别名：`ALTER TABLE MODIFY QUERY`
   * `ALTER VIEW MODIFY SQL SECURITY`。级别：`VIEW`。别名：`ALTER TABLE MODIFY SQL SECURITY`
 
-此层级按如下方式处理：
+此层次结构按如下方式处理：
 
 * `ALTER` 特权包含所有其他 `ALTER*` 特权。
 * `ALTER CONSTRAINT` 包含 `ALTER ADD CONSTRAINT`、`ALTER DROP CONSTRAINT` 和 `ALTER MODIFY CONSTRAINT` 特权。
@@ -504,6 +504,7 @@ GRANT INSERT(x,y) ON db.table TO john
 * `ATTACH` 操作需要 [CREATE](#create) 特权。
 * `DETACH` 操作需要 [DROP](#drop) 特权。
 * 要通过 [KILL MUTATION](/zh/reference/statements/kill#kill-mutation) 查询停止变更，你需要拥有启动该变更所需的特权。例如，如果你想停止 `ALTER UPDATE` 查询，则需要 `ALTER UPDATE`、`ALTER TABLE` 或 `ALTER` 特权。
+* 自版本 27.1 起，`ALTER TABLE ... MODIFY SAMPLE BY` 查询还需要对新采样表达式所读取的列拥有 `SELECT` 特权。使用 `ON CLUSTER` 时，则需要对整张表拥有 `SELECT` 特权。不支持通过 `Alias` 表执行该查询，请直接在目标表上执行。
 
 ### BACKUP {#backup}
 

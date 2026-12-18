@@ -233,7 +233,7 @@ A continuación se muestra la jerarquía de privilegios en ClickHouse:
       * `ALTER TABLE EXECUTE`
     * `ALTER VIEW`
       * `ALTER VIEW MODIFY QUERY`
-      * `ALTER VIEW REFRESH`
+      * `ALTER VIEW MODIFY REFRESH`
       * `ALTER VIEW MODIFY SQL SECURITY`
   * [`BACKUP`](#backup)
   * [`CLUSTER`](#cluster)
@@ -489,7 +489,7 @@ Permite ejecutar consultas [ALTER](/es/reference/statements/alter/index) según 
   * `ALTER FREEZE PARTITION`. Nivel: `TABLE`. Alias: `FREEZE PARTITION`
   * `ALTER EXECUTE`. Nivel: `TABLE`. Alias: `ALTER TABLE EXECUTE`
   * `ALTER VIEW`. Nivel: `GROUP`
-  * `ALTER VIEW REFRESH`. Nivel: `VIEW`. Alias: `REFRESH VIEW`
+  * `ALTER VIEW MODIFY REFRESH`. Nivel: `VIEW`. Alias: `ALTER TABLE MODIFY REFRESH` (desde la versión 27.1)
   * `ALTER VIEW MODIFY QUERY`. Nivel: `VIEW`. Alias: `ALTER TABLE MODIFY QUERY`
   * `ALTER VIEW MODIFY SQL SECURITY`. Nivel: `VIEW`. Alias: `ALTER TABLE MODIFY SQL SECURITY`
 
@@ -504,6 +504,7 @@ Ejemplos de cómo se aplica esta jerarquía:
 * La operación `ATTACH` requiere el privilegio [CREATE](#create).
 * La operación `DETACH` requiere el privilegio [DROP](#drop).
 * Para detener una mutación con la consulta [KILL MUTATION](/es/reference/statements/kill#kill-mutation), debes tener el privilegio necesario para iniciar esa mutación. Por ejemplo, si quieres detener la consulta `ALTER UPDATE`, necesitas el privilegio `ALTER UPDATE`, `ALTER TABLE` o `ALTER`.
+* Desde la versión 27.1, la consulta `ALTER TABLE ... MODIFY SAMPLE BY` también requiere el privilegio `SELECT` sobre las columnas que lee la nueva expresión de muestreo. Con `ON CLUSTER`, requiere `SELECT` sobre toda la tabla. No es compatible a través de una tabla `Alias`: ejecútala en la tabla de destino.
 
 ### BACKUP {#backup}
 

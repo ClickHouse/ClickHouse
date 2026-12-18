@@ -450,6 +450,8 @@ Seule la version `v3` permet de modifier la version de sérialisation des donné
 
 Version de sérialisation des données partagées typées du type de données JSON : la structure qui stocke ensemble les chemins typés déclarés `SHARED` d&#39;une part, dans un nombre constant de fichiers, au lieu d&#39;un ensemble de fichiers distinct par chemin.
 
+S&#39;applique aux parties au format Wide, ainsi qu&#39;aux parts Compact qui ne stockent pas leurs chemins `SHARED` séparément (voir `max_shared_typed_paths_to_store_separately_in_compact_parts`).
+
 Valeurs possibles :
 
 * `v1` - pour chaque granule, les données de chaque chemin `SHARED` dans l&#39;ordre des chemins, la position de début des données de chaque chemin étant enregistrée dans un flux de marques, de sorte que la lecture de certains chemins ne décode que ceux-ci.

@@ -233,7 +233,7 @@ ClickHouse における権限の階層は以下のとおりです。
       * `ALTER TABLE EXECUTE`
     * `ALTER VIEW`
       * `ALTER VIEW MODIFY QUERY`
-      * `ALTER VIEW REFRESH`
+      * `ALTER VIEW MODIFY REFRESH`
       * `ALTER VIEW MODIFY SQL SECURITY`
   * [`BACKUP`](#backup)
   * [`CLUSTER`](#cluster)
@@ -489,7 +489,7 @@ GRANT INSERT(x,y) ON db.table TO john
   * `ALTER FREEZE PARTITION`。レベル: `TABLE`。別名: `FREEZE PARTITION`
   * `ALTER EXECUTE`。レベル: `TABLE`。別名: `ALTER TABLE EXECUTE`
   * `ALTER VIEW`。レベル: `GROUP`
-  * `ALTER VIEW REFRESH`。レベル: `VIEW`。別名: `REFRESH VIEW`
+  * `ALTER VIEW MODIFY REFRESH`。レベル: `VIEW`。別名: `ALTER TABLE MODIFY REFRESH` (バージョン 27.1 以降)
   * `ALTER VIEW MODIFY QUERY`。レベル: `VIEW`。別名: `ALTER TABLE MODIFY QUERY`
   * `ALTER VIEW MODIFY SQL SECURITY`。レベル: `VIEW`。別名: `ALTER TABLE MODIFY SQL SECURITY`
 
@@ -504,6 +504,7 @@ GRANT INSERT(x,y) ON db.table TO john
 * `ATTACH` 操作には [CREATE](#create) 権限が必要です。
 * `DETACH` 操作には [DROP](#drop) 権限が必要です。
 * [KILL MUTATION](/ja/reference/statements/kill#kill-mutation)クエリでミューテーションを停止するには、そのミューテーションを開始できる権限が必要です。たとえば、`ALTER UPDATE` クエリを停止したい場合は、`ALTER UPDATE`、`ALTER TABLE`、または `ALTER` 権限が必要です。
+* バージョン 27.1 以降、`ALTER TABLE ... MODIFY SAMPLE BY` クエリには、新しいサンプリング式が読み取るカラムに対する `SELECT` 権限も必要です。`ON CLUSTER` を指定する場合は、テーブル全体に対する `SELECT` 権限が必要です。`Alias` テーブル経由での実行はサポートされていないため、ターゲットテーブルに対して直接実行してください。
 
 ### BACKUP {#backup}
 

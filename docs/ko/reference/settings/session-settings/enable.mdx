@@ -391,7 +391,7 @@ INSERT 시와 백그라운드 머지 과정에서 구체화됩니다.
 
 <SettingsInfoBlock type="Bool" default_value="0" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "0"},{"label": "재귀적 공통 테이블 식(CTE)의 실험적 `USING KEY` 수정자 사용 여부를 제어하는 새로운 설정입니다."}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "0"},{"label": "이 설정은 26.12에 백포트되었습니다."}]}, {"id": "row-2","items": [{"label": "26.12"},{"label": "0"},{"label": "재귀적 공통 테이블 식(CTE)의 실험적 `USING KEY` 수정자 사용 여부를 제어하는 새로운 설정입니다."}]}]} />
 
 재귀적 공통 테이블 표현식(common table expression)(`WITH RECURSIVE name USING KEY (columns) AS (...)`)의 실험적 `USING KEY` 수정자를 활성화합니다. 이 수정자를 사용하면 재귀(recursion)가 키 기반(semi-naive) 평가 방식으로 전환됩니다.
 

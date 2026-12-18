@@ -73,23 +73,28 @@ FROM bits
 
 ## bitCount {#bitCount}
 
-أُضيفت في: v20.3.0
+أُضيف في: v20.3.0
 
-تحسب عدد البِتّات التي تساوي 1 في التمثيل الثنائي لعدد.
+تحسب عدد البِتّات التي تساوي 1 في التمثيل الثنائي لعدد، أو في جميع بايتات قيمة من النوع `String` أو `FixedString`.
 
-**الصياغة**
+**الصيغة**
 
 ```sql
 bitCount(x)
 ```
 
-**المعاملات**
+**الوسيطات**
 
-* `x` — قيمة عدد صحيح أو عدد فاصلة عائمة. [`(U)Int*`](/ar/reference/data-types/int-uint) أو [`Float*`](/ar/reference/data-types/float)
+* `x` — قيمة عدد صحيح أو عدد فاصلة عائمة أو `String` أو `FixedString`. [`(U)Int*`](/ar/reference/data-types/int-uint) أو [`Float*`](/ar/reference/data-types/float) أو [`String`](/ar/reference/data-types/string) أو [`FixedString`](/ar/reference/data-types/fixedstring)
 
 **القيمة المُعادة**
 
-تعيد عدد البتات المعيّنة إلى واحد في `x`. [`UInt8`](/ar/reference/data-types/int-uint).
+تعيد عدد البتات المعيّنة إلى واحد في `x`:
+
+* [`UInt8`](/ar/reference/data-types/int-uint) لعدد فاصلة عائمة أو عدد صحيح يصل حجمه إلى 128 بت.
+* [`UInt16`](/ar/reference/data-types/int-uint) لعدد صحيح بحجم 256 بت أو 512 بت.
+* [`UInt64`](/ar/reference/data-types/int-uint) لقيمة `String`.
+* [`UInt32`](/ar/reference/data-types/int-uint) لقيمة `FixedString` (اعتبارًا من الإصدار 27.1؛ إذ تعيد الإصدارات الأقدم `UInt16`).
 
 <Note>
   لا تحوّل الدالة قيمة الإدخال إلى نوع أكبر ([توسيع الإشارة](https://en.wikipedia.org/wiki/Sign_extension)).
@@ -112,9 +117,9 @@ SELECT bin(333), bitCount(333);
 
 ## bitHammingDistance {#bitHammingDistance}
 
-أُضيفت في: v21.1.0
+أُضيف في: v21.1.0
 
-تُرجع [مسافة هامنغ](https://en.wikipedia.org/wiki/Hamming_distance) بين تمثيلي البِتّ لعددين.
+تُرجع [مسافة هامنج](https://en.wikipedia.org/wiki/Hamming_distance) بين تمثيلي البِتّ لعددين.
 يمكن استخدامها مع دوال [`SimHash`](/ar/reference/functions/regular-functions/hash-functions#ngramSimHash) لاكتشاف السلاسل شبه المتطابقة.
 كلما صغرت المسافة، زاد التشابه بين السلاسل.
 
@@ -124,18 +129,18 @@ SELECT bin(333), bitCount(333);
 bitHammingDistance(x, y)
 ```
 
-**المعاملات**
+**الوسيطات**
 
-* `x` — العدد الأول لحساب مسافة هامينغ. [`(U)Int*`](/ar/reference/data-types/int-uint) أو [`Float*`](/ar/reference/data-types/float)
-* `y` — العدد الثاني لحساب مسافة هامينغ. [`(U)Int*`](/ar/reference/data-types/int-uint) أو [`Float*`](/ar/reference/data-types/float)
+* `x` — العدد الأول لحساب مسافة هامنج. [`(U)Int*`](/ar/reference/data-types/int-uint) أو [`Float*`](/ar/reference/data-types/float)
+* `y` — العدد الثاني لحساب مسافة هامنج. [`(U)Int*`](/ar/reference/data-types/int-uint) أو [`Float*`](/ar/reference/data-types/float)
 
 **القيمة المُعادة**
 
-تُرجع مسافة هامينغ بين `x` و`y` من النوع [`UInt8`](/ar/reference/data-types/int-uint)
+تُرجع مسافة هامنج بين `x` و`y`: من النوع `UInt16` إذا كان عدد بتات `x` أو `y` يساوي 256 أو أكثر، وإلا فمن النوع `UInt8` [`UInt8`](/ar/reference/data-types/int-uint) أو [`UInt16`](/ar/reference/data-types/int-uint)
 
 **أمثلة**
 
-**مثال للاستخدام**
+**مثال على الاستخدام**
 
 ```sql title=Query
 SELECT bitHammingDistance(111, 121);

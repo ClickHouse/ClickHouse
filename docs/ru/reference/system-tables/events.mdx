@@ -3670,6 +3670,14 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 
 Время, затраченное на ожидание получения блокировки журнала изменений Keeper
 
+### KeeperChangelogPrefilledFileNotReady {#keeperchangelogprefilledfilenotready}
+
+Количество ротаций журнала изменений Keeper, при которых требовался предварительно заполненный файл, но ни одного готового файла не нашлось
+
+### KeeperChangelogPrefilledFiles {#keeperchangelogprefilledfiles}
+
+Количество новых файлов журнала изменений Keeper, которые при ротации оказались предварительно заполненными
+
 ### KeeperChangelogStartupReadBytes {#keeperchangelogstartupreadbytes}
 
 Количество физических байт (checksum + header + blob), прочитанных из файлов журнала изменений параллельным считывателем при запуске Keeper
@@ -3689,6 +3697,18 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 ### KeeperChangelogWrittenBytes {#keeperchangelogwrittenbytes}
 
 Количество байтов, записанных в журнал изменений Keeper
+
+### KeeperChangelogZeroFillBytes {#keeperchangelogzerofillbytes}
+
+Количество нулевых байтов, записанных потоком Keeper в предварительно заполненные файлы журнала изменений
+
+### KeeperChangelogZeroFillMicroseconds {#keeperchangelogzerofillmicroseconds}
+
+Время, затраченное потоком Keeper на подготовку предварительно заполненных файлов журнала изменений (предварительное выделение места, заполнение нулями, синхронизация)
+
+### KeeperChangelogZeroTailTruncations {#keeperchangelogzerotailtruncations}
+
+Количество файлов журнала изменений Keeper, усечённых при запуске из-за нулевых байтов в конце файла после последней записи (они остаются после аварийного завершения при работе с предварительно заполненным файлом, см. changelog&#95;prefill&#95;next&#95;file)
 
 ### KeeperCheckRequest {#keepercheckrequest}
 
@@ -4853,6 +4873,10 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 ### ObjectStorageExpiredLeasesRemoved {#objectstorageexpiredleasesremoved}
 
 Количество объектов аренды с истекшим сроком действия и маркеров пометки на удаление, удалённых из объектного хранилища.
+
+### ObjectStorageFinishedObjectsBytes {#objectstoragefinishedobjectsbytes}
+
+Общий размер объектов, обработку которых источник объектного хранилища завершил: прочитанных до конца или пропущенных без чтения (например, благодаря кэшу условий запроса). Учитывается полный размер объектов в сохранённом виде, независимо от того, какая их часть была прочитана, поэтому значение растёт вплоть до общего размера объектов запроса. Чтобы отслеживать ход выполнения запроса, общее число строк которого неизвестно, сравнивайте это значение с `total_bytes_approx` из `system.processes`.
 
 ### ObjectStorageGlobFilteredObjects {#objectstorageglobfilteredobjects}
 
@@ -7380,7 +7404,7 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 
 ### TextIndexPatternScanSkippedByCost {#textindexpatternscanskippedbycost}
 
-Количество случаев, когда сканирование по словарю текстового индекса для шаблона в части данных было пропущено, поскольку сканируемые блоки словаря занимают больше байтов, чем строки индексируемых столбцов, которые остаются доступными для чтения после применения первичного ключа и ранее применённых индексов пропуска данных.
+Количество случаев, когда сканирование по словарю текстового индекса для шаблона в части данных было пропущено или остановлено после превышения бюджета декодированными токенами, поскольку сопоставление токенов сканируемых блоков словаря обходится дороже, чем фильтрация строк индексируемых столбцов, которые остаются доступными для чтения после применения первичного ключа и ранее применённых индексов пропуска данных.
 
 ### TextIndexPhraseCandidates {#textindexphrasecandidates}
 

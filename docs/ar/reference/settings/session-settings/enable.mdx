@@ -396,7 +396,7 @@ SET dialect = 'clickhouse_json';
 
 <SettingsInfoBlock type="Bool" default_value="0" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "0"},{"label": "إعداد جديد للتحكم في تفعيل المُعدِّل التجريبي `USING KEY` لتعبير الجدول الشائع التعاودي."}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "0"},{"label": "نُقل هذا الإعداد إلى الإصدار الأقدم 26.12."}]}, {"id": "row-2","items": [{"label": "26.12"},{"label": "0"},{"label": "إعداد جديد للتحكم في تفعيل المُعدِّل التجريبي `USING KEY` لتعبير الجدول الشائع التعاودي."}]}]} />
 
 يفعّل المُعدِّل التجريبي `USING KEY` لتعبير الجدول المشترك التعاودي (`WITH RECURSIVE name USING KEY (columns) AS (...)`)، الذي يحوّل الاستدعاء الذاتي إلى تقييم قائم على المفاتيح (تقييم شبه بسيط، semi-naive).
 

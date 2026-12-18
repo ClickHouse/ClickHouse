@@ -324,7 +324,7 @@ const MergeTreeSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "max_*",
-      count: 18,
+      count: 19,
       settings: [
         { name: "max_avg_part_size_for_too_many_parts", path: "/max#max_avg_part_size_for_too_many_parts", default: "1073741824" },
         { name: "max_buckets_in_map", path: "/max#max_buckets_in_map", default: "32" },
@@ -340,6 +340,7 @@ const MergeTreeSettingsExplorer = ({ href: baseRoute }) => {
         { name: "max_row_mask_update_coalescing_commands", path: "/max#max_row_mask_update_coalescing_commands", default: "4096" },
         { name: "max_row_mask_update_coalescing_key_bytes", path: "/max#max_row_mask_update_coalescing_key_bytes", default: "65536" },
         { name: "max_row_mask_update_coalescing_keys", path: "/max#max_row_mask_update_coalescing_keys", default: "256" },
+        { name: "max_shared_typed_paths_to_store_separately_in_compact_parts", path: "/max#max_shared_typed_paths_to_store_separately_in_compact_parts", default: "256" },
         { name: "max_table_size_bytes_compressed", path: "/max#max_table_size_bytes_compressed", default: "0" },
         { name: "max_table_size_bytes_uncompressed", path: "/max#max_table_size_bytes_uncompressed", default: "0" },
         { name: "max_table_size_rows", path: "/max#max_table_size_rows", default: "0" },

@@ -39,7 +39,7 @@ Les fenêtres de mise à niveau planifiées sont disponibles pour tous les canau
   Les dates de début indiquées ci-dessous correspondent au moment où ClickHouse **commence le déploiement progressif** d&#39;une nouvelle version de la base de données sur chaque canal de publication, et non à la date à laquelle votre service sera effectivement mis à niveau.
 
   * Les déploiements progressifs sont automatisés et s&#39;étalent sur plusieurs semaines
-  * Les services pour lesquels des fenêtres de mise à niveau planifiées sont configurées sont mis à niveau pendant leur fenêtre planifiée au cours de la semaine suivant la fin du déploiement progressif du canal (à partir du lundi à 10:00 UTC)
+  * Les services pour lesquels des fenêtres de mise à niveau planifiées sont configurées sont mis à niveau pendant leur fenêtre planifiée au cours de la semaine suivant la fin du déploiement progressif du canal (à partir du lundi à 0:00 UTC)
   * La fin du déploiement progressif peut être retardée en raison de pauses dans le déploiement progressif (par exemple, un gel pendant les fêtes) ou de la surveillance de l&#39;état de santé
   * La [date de fin de vie (EOL)](https://clickhouse.com/legal/support-services-policy) intervient au plus tôt 60 jours après la fin du déploiement progressif sur le canal Slow. Pour les versions dont la date de fin sur le canal Slow n&#39;est pas encore planifiée, la date EOL est `TBD`.
 

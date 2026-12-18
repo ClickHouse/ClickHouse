@@ -106,6 +106,8 @@ import { ExperimentalBadge } from "/snippets/zh/components/ExperimentalBadge/Exp
 
 该限制同样约束将 SQL 用户自定义函数的调用替换为函数体时所复制的节点数。这种替换发生在需要存储表达式的查询中，例如 `CREATE TABLE`、`CREATE VIEW`、`ALTER TABLE`、`UPDATE` 和 `DELETE`。查询自身的节点，以及函数体或参数的每一份副本都会计入，其中也包括在后续替换中被丢弃的副本。
 
+在分析查询或已存储的表达式时，该限制适用于每个表达式。对于查询，该限制还适用于整个查询及其子查询的节点总数。此外，分析过程在替换 lambda 函数和 SQL 用户自定义函数的调用时会生成它们的副本，该限制同样适用于这些副本的节点总数，其中也包括之后被丢弃的副本。如果超出其中任一限制，查询将失败并返回 `BAD_ARGUMENTS` 错误。
+
 ## max_external_merge_fan_in {#max_external_merge_fan_in}
 
 <SettingsInfoBlock type="UInt64ZeroOrAtLeastTwo" default_value="64" />

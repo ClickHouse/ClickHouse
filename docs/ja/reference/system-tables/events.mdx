@@ -3669,6 +3669,14 @@ Keeper changelog の fsync にかかった時間 (非圧縮ログのみ)
 
 Keeper changelog lock の取得待ちに費やした時間
 
+### KeeperChangelogPrefilledFileNotReady {#keeperchangelogprefilledfilenotready}
+
+Keeper の変更ログのローテーションのうち、事前割り当て済みのファイルを必要としたが、準備済みのファイルがなかった回数
+
+### KeeperChangelogPrefilledFiles {#keeperchangelogprefilledfiles}
+
+ローテーション時に事前割り当て済みのファイルだった、新しい Keeper の changelog ファイルの数
+
 ### KeeperChangelogStartupReadBytes {#keeperchangelogstartupreadbytes}
 
 並列 Keeper 起動時リーダーが changelog ファイルから読み取った物理バイト数 (checksum + ヘッダー + ブロブ)
@@ -3688,6 +3696,18 @@ Keeper 起動時の並列 changelog 読み取りに費やされた実時間 (wal
 ### KeeperChangelogWrittenBytes {#keeperchangelogwrittenbytes}
 
 Keeper の changelog に書き込まれたバイト数
+
+### KeeperChangelogZeroFillBytes {#keeperchangelogzerofillbytes}
+
+Keeper スレッドが事前割り当て済みの changelog ファイルに書き込んだゼロバイト数
+
+### KeeperChangelogZeroFillMicroseconds {#keeperchangelogzerofillmicroseconds}
+
+Keeper スレッドが事前割り当て済みの changelog ファイルの準備 (事前割り当て、ゼロ埋め、同期) に費やした時間
+
+### KeeperChangelogZeroTailTruncations {#keeperchangelogzerotailtruncations}
+
+最後のレコードの後ろがゼロバイトのまま終わっていた (事前割り当て済みのファイルでクラッシュが発生した際に残ったもの。changelog&#95;prefill&#95;next&#95;file を参照) ために、起動時に切り詰められた Keeper の changelog ファイルの数
 
 ### KeeperCheckRequest {#keepercheckrequest}
 
@@ -4852,6 +4872,10 @@ null マップを持たない `Nullable` カラムが、null マップを必要�
 ### ObjectStorageExpiredLeasesRemoved {#objectstorageexpiredleasesremoved}
 
 オブジェクトストレージから削除された、期限切れのリースオブジェクトおよび廃棄対象マーカーの数。
+
+### ObjectStorageFinishedObjectsBytes {#objectstoragefinishedobjectsbytes}
+
+オブジェクトストレージソースが処理を終えたオブジェクトの合計サイズです。処理を終えたオブジェクトとは、末尾まで読み取られたもの、または読み取られずにスキップされたもの (例: クエリ条件キャッシュによるもの) を指します。この値は、実際に読み取られた部分にかかわらず、保存されているオブジェクト全体のサイズを表すため、最終的にはクエリの対象となるオブジェクトの合計サイズまで増加します。総行数が不明なクエリの進捗を把握するには、この値を `system.processes` の `total_bytes_approx` と比較してください。
 
 ### ObjectStorageGlobFilteredObjects {#objectstorageglobfilteredobjects}
 
@@ -7379,7 +7403,7 @@ lazy posting list モードで、出力領域の値がすでに確定してい�
 
 ### TextIndexPatternScanSkippedByCost {#textindexpatternscanskippedbycost}
 
-データパートに対するテキスト索引のパターン辞書スキャンが、コストを理由にスキップされた回数です。スキャン対象の辞書ブロックのバイト数が、主キーおよびそれより前に適用されたスキップ索引による絞り込み後もなお読み取り対象として残る行の、索引付きカラムにおけるバイト数を上回る場合にスキップされます。
+パーツに対するテキスト索引のパターン辞書スキャンが、コストを理由にスキップされた回数、またはデコード済みトークンが上限を超えた時点で中断された回数です。スキャン対象の辞書ブロックのトークンを照合するコストが、主キーおよびそれより前に適用されたスキップ索引による絞り込み後もなお読み取り対象として残る、索引付きカラムの行をフィルタリングするコストを上回る場合に、スキップまたは中断されます。
 
 ### TextIndexPhraseCandidates {#textindexphrasecandidates}
 

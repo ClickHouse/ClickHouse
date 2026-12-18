@@ -391,7 +391,7 @@ SET dialect = 'clickhouse_json';
 
 <SettingsInfoBlock type="Bool" default_value="0" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "0"},{"label": "再帰 CTE の実験的な `USING KEY` 修飾子の利用可否を制御する新しい設定。"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "0"},{"label": "この設定は 26.12 にバックポートされました。"}]}, {"id": "row-2","items": [{"label": "26.12"},{"label": "0"},{"label": "再帰 CTE の実験的な `USING KEY` 修飾子の利用可否を制御する新しい設定。"}]}]} />
 
 再帰的な共通テーブル式 (`WITH RECURSIVE name USING KEY (columns) AS (...)`) の実験的な `USING KEY` 修飾子を有効にします。この修飾子を使用すると、再帰の評価方式がキー付き (semi-naive) 評価に切り替わります。
 
