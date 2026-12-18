@@ -163,11 +163,11 @@ extern const int TOO_DEEP_RECURSION;
 namespace
 {
 
-[[noreturn]] void throwMergeTableCycle(const IStorage & table)
+/// Names no table: the walks also reach source tables that the user cannot see.
+[[noreturn]] void throwMergeTableCycle()
 {
     throw Exception(ErrorCodes::TOO_DEEP_RECURSION,
-        "Merge table {} reads from itself through its source tables, for example through two Merge tables that match each other",
-        table.getStorageID().getNameForLogs());
+        "A Merge table reads from itself through its source tables, for example through two Merge tables that match each other");
 }
 
 bool queryHasOrderBy(const SelectQueryInfo & query_info)
@@ -409,7 +409,7 @@ StoragePtr StorageMerge::traverseTablesUntilImpl(const ContextPtr & query_contex
     /// One set per predicate type, i.e. per kind of walk: only the same walk on the same table is endless.
     static thread_local UnorderedSetWithMemoryTracking<const IStorage *> tables_in_walk;
     if (ignore_self && !tables_in_walk.insert(ignore_self).second)
-        throwMergeTableCycle(*ignore_self);
+        throwMergeTableCycle();
     SCOPE_EXIT({ if (ignore_self) tables_in_walk.erase(ignore_self); });
 
     auto database_table_iterators = database_name_or_regexp.getDatabaseIterators(query_context);
@@ -996,7 +996,7 @@ QueryProcessingStage::Enum StorageMerge::getQueryProcessingStage(
 
     static thread_local UnorderedSetWithMemoryTracking<const IStorage *> tables_in_walk;
     if (!tables_in_walk.insert(this).second)
-        throwMergeTableCycle(*this);
+        throwMergeTableCycle();
     SCOPE_EXIT({ tables_in_walk.erase(this); });
 
     auto stage_in_source_tables = QueryProcessingStage::FetchColumns;
