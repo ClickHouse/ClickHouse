@@ -285,7 +285,7 @@ private:
 
     /// Lambda arguments hidden in this scope and in its parent scopes, see `hidden_expression_arguments`.
     using HiddenExpressionArgumentsInScopes = std::vector<std::pair<const IdentifierResolveScope *, std::unordered_set<std::string>>>;
-    HiddenExpressionArgumentsInScopes getHiddenExpressionArgumentsInScopes() const;
+    [[nodiscard]] HiddenExpressionArgumentsInScopes getHiddenExpressionArgumentsInScopes() const;
 
     struct IdentifierResolveCacheEntry
     {
