@@ -1755,8 +1755,12 @@ BlockIO DatabaseReplicated::tryEnqueueReplicatedDDL(const ASTPtr & query, Contex
     if (!flags.internal && query_context->isDDLOrOnClusterInternal())
         throw Exception(ErrorCodes::INCORRECT_QUERY, "It's not initial query. ON CLUSTER is not allowed for Replicated database.");
 
-    /// The replicas have only these rights on named collections, see `DDLWorker::processTask`.
-    if (!flags.internal)
+    /// The replicas have only these rights on named collections, see `DDLWorker::processTask`. A query of `RESTORE` is
+    /// internal, but it creates what the user restores, so it is checked too: here, on the database that enqueues it, after
+    /// the restore replaced what it replaces by `Null`. `RestorerFromBackup::checkAccessForObjectsFoundInBackup` checks
+    /// the same rights before the restore, but the database can be replaced by a `Replicated` one after that check.
+    /// On a host of `RESTORE ... ON CLUSTER` these are the rights that the initiator checked, given to the host for the replay.
+    if (!flags.internal || flags.distributed_backup_restore)
         query_context->checkAccess(getNamedCollectionsOfQuery(query).getRights());
 
     checkQueryValid(query, query_context);
