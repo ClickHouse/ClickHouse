@@ -92,7 +92,6 @@
 #include <IO/SharedThreadPools.h>
 #include <IO/WriteBufferDecorator.h>
 #include <IO/WriteBufferFromFileDescriptor.h>
-#include <IO/WriteBufferFromOStream.h>
 #include <Interpreters/InterpreterSetQuery.h>
 #include <Interpreters/ProfileEventsExt.h>
 #include <Interpreters/ReplaceQueryParameterVisitor.h>
@@ -118,7 +117,6 @@
 #include <algorithm>
 #include <array>
 #include <filesystem>
-#include <iostream>
 #include <limits>
 #include <map>
 #include <set>
@@ -449,12 +447,19 @@ ProgressOption toProgressOption(std::string progress)
     throw boost::program_options::validation_error(boost::program_options::validation_error::invalid_option_value);
 }
 
-std::istream& operator>> (std::istream & in, ProgressOption & progress)
+void validate(boost::any & value, const std::vector<std::string> & values, ProgressOption * /*target_type*/, int)
 {
-    std::string token;
-    in >> token;
-    progress = toProgressOption(token);
-    return in;
+    po::validators::check_first_occurrence(value);
+    const std::string & text = po::validators::get_single_string(values);
+
+    /// The value is one word, as when it was read from a stream: what follows the word is an error,
+    /// and the word itself is checked first.
+    const size_t word_end = text.find_first_of(" \t\n\v\f\r");
+    const ProgressOption progress = toProgressOption(text.substr(0, word_end));
+    if (word_end != std::string::npos)
+        throw po::invalid_option_value(text);
+
+    value = progress;
 }
 
 /// Validate the `print-memory-to-stderr` mode. The same values are accepted for the `--memory-usage`
@@ -662,23 +667,19 @@ ClientBase::~ClientBase() = default;
 ClientBase::ClientBase(
     int in_fd_,
     int out_fd_,
-    int err_fd_,
-    std::istream & input_stream_,
-    std::ostream & output_stream_,
-    std::ostream & error_stream_
+    int err_fd_
 )
-    : stdin_fd(in_fd_)
+    : output_stream(out_fd_)
+    , error_stream(err_fd_)
+    , stdin_fd(in_fd_)
     , stdout_fd(out_fd_)
     , stderr_fd(err_fd_)
     , cmd_settings(std::make_unique<Settings>())
     , cmd_merge_tree_settings(std::make_unique<MergeTreeSettings>())
     , std_in(std::make_unique<ReadBufferFromFileDescriptor>(in_fd_))
     , std_out(std::make_unique<AutoCanceledWriteBuffer<WriteBufferToStdout>>(out_fd_, stdout_is_broken))
-    , progress_indication(output_stream_, in_fd_, err_fd_)
+    , progress_indication(in_fd_, err_fd_)
     , progress_table(in_fd_, err_fd_)
-    , input_stream(input_stream_)
-    , output_stream(output_stream_)
-    , error_stream(error_stream_)
 {
     stdin_is_a_tty = isTerminal(in_fd_);
     stdout_is_a_tty = isTerminal(out_fd_);
@@ -864,7 +865,7 @@ ASTPtr ClientBase::parseQuery(const char *& pos, const char * end, const Setting
         {
             if (is_interactive || ignore_error)
             {
-                error_stream << "Exception on client:" << std::endl << getExceptionMessage(e, print_stack_trace, true) << std::endl << std::endl;
+                error_stream << "Exception on client:\n" << getExceptionMessage(e, print_stack_trace, true) << "\n\n" << flush;
                 client_exception.reset(e.clone());
 #if USE_CLIENT_AI
                 recordParseErrorForAIContext({query_begin, static_cast<size_t>(end - query_begin)}, getExceptionMessage(e, false));
@@ -916,7 +917,7 @@ ASTPtr ClientBase::parseQuery(const char *& pos, const char * end, const Setting
             }
             catch (const Exception & e)
             {
-                error_stream << "Exception on client:" << std::endl << getExceptionMessage(e, print_stack_trace, true) << std::endl << std::endl;
+                error_stream << "Exception on client:\n" << getExceptionMessage(e, print_stack_trace, true) << "\n\n" << flush;
                 client_exception.reset(e.clone());
 #if USE_CLIENT_AI
                 recordParseErrorForAIContext({query_begin, static_cast<size_t>(end - query_begin)}, getExceptionMessage(e, false));
@@ -926,7 +927,7 @@ ASTPtr ClientBase::parseQuery(const char *& pos, const char * end, const Setting
 
             if (!res)
             {
-                error_stream << std::endl << message << std::endl << std::endl;
+                error_stream << "\n" << message << "\n\n" << flush;
 #if USE_CLIENT_AI
                 /// A parse failure is reported without an exception here, so it is recorded now:
                 /// otherwise the query the user has just typed and its error would be missing from
@@ -1070,14 +1071,14 @@ void ClientBase::onData(Block & block, ASTPtr parsed_query)
     if (need_render_progress && tty_buf)
     {
         if (select_into_file && !select_into_file_and_stdout)
-            error_stream << "\r";
+            error_stream << "\r" << flush;
         std::unique_lock lock(tty_mutex);
         progress_indication.writeProgress(*tty_buf, lock);
     }
     if (need_render_progress_table && tty_buf && !cancelled)
     {
         if (!need_render_progress && select_into_file && !select_into_file_and_stdout)
-            error_stream << "\r";
+            error_stream << "\r" << flush;
         std::unique_lock lock(tty_mutex);
         progress_table.writeTable(*tty_buf, lock, progress_table_toggle_on.load(), progress_table_toggle_enabled, false);
     }
@@ -2262,7 +2263,7 @@ void ClientBase::processOrdinaryQuery(String query, ASTPtr parsed_query)
             if (processed_rows_from_blocks == 0 && e.code() == ErrorCodes::DEADLOCK_AVOIDED && --retries_left)
             {
                 error_stream << "Got a transient error from the server, will"
-                        << " retry (" << retries_left << " retries left)";
+                        << " retry (" << retries_left << " retries left)" << flush;
             }
             else
             {
@@ -2404,7 +2405,7 @@ void ClientBase::receiveResult(ASTPtr parsed_query, Int32 signals_before_stop, b
         std::rethrow_exception(local_format_error);
 
     if (cancelled && is_interactive && !cancelled_printed.exchange(true))
-        output_stream << "Query was cancelled." << std::endl;
+        output_stream << "Query was cancelled.\n" << flush;
 }
 
 
@@ -2549,9 +2550,9 @@ void ClientBase::onEndOfStream()
     if (is_interactive)
     {
         if (cancelled && !cancelled_printed.exchange(true))
-            output_stream << "Query was cancelled." << std::endl;
+            output_stream << "Query was cancelled.\n" << flush;
         else if (!written_first_block)
-            output_stream << "Ok." << std::endl;
+            output_stream << "Ok.\n" << flush;
     }
 }
 
@@ -3478,7 +3479,7 @@ bool ClientBase::sendCancel(std::exception_ptr exception_ptr)
             error_stream << ": ";
             error_stream << getExceptionMessage(exception_ptr, /*with_stacktrace=*/ true);
         }
-        error_stream << '\n';
+        error_stream << '\n' << flush;
         return false;
     }
     else
@@ -3506,7 +3507,7 @@ void ClientBase::cancelQuery()
     }
 
     if (is_interactive)
-        output_stream << "Cancelling query." << std::endl;
+        output_stream << "Cancelling query.\n" << flush;
 
     cancelled = true;
 }
@@ -3874,11 +3875,13 @@ void ClientBase::processParsedSingleQuery(
 
     if (is_interactive)
     {
-        output_stream << std::endl;
+        output_stream << "\n" << flush;
+        /// The line of the summary is finished, and so flushed, after the final progress table is drawn:
+        /// on a terminal the table is above the last line of the summary, as it was with the line-buffered `std::cout`.
         if (!server_exception || processed_rows != 0)
             output_stream << processed_rows << " row" << (processed_rows == 1 ? "" : "s") << " in set. ";
-        output_stream << "Elapsed: " << progress_indication.elapsedSeconds() << " sec. ";
-        progress_indication.writeFinalProgress();
+        output_stream << "Elapsed: " << fmt::format("{:.3f}", progress_indication.elapsedSeconds()) << " sec. ";
+        progress_indication.writeFinalProgress(output_stream);
         bool toggle_enabled = getClientConfiguration().getBool("enable-progress-table-toggle", true);
         bool show_progress_table = !toggle_enabled || progress_table_toggle_on;
         if (need_render_progress_table && show_progress_table)
@@ -3886,13 +3889,13 @@ void ClientBase::processParsedSingleQuery(
             std::unique_lock lock(tty_mutex);
             progress_table.writeFinalTable(*tty_buf, lock);
         }
-        output_stream << std::endl << std::endl;
+        output_stream << "\n\n" << flush;
     }
     else
     {
         const auto & config = getClientConfiguration();
         if (config.getBool("print-time-to-stderr", false))
-            error_stream << progress_indication.elapsedSeconds() << "\n";
+            error_stream << fmt::format("{:.3f}\n", progress_indication.elapsedSeconds()) << flush;
 
         const auto & print_memory_mode = config.getString("print-memory-to-stderr", "");
         /// The value may come from the client config file (e.g. `<print-memory-to-stderr>`), which is
@@ -3900,14 +3903,14 @@ void ClientBase::processParsedSingleQuery(
         assertMemoryUsageMode(print_memory_mode);
         auto peak_memory_usage = std::max<Int64>(progress_indication.getMemoryUsage().peak, 0);
         if (print_memory_mode == "default")
-            error_stream << peak_memory_usage << "\n";
+            error_stream << peak_memory_usage << "\n" << flush;
         else if (print_memory_mode == "readable")
-            error_stream << formatReadableSizeWithBinarySuffix(peak_memory_usage) << "\n";
+            error_stream << formatReadableSizeWithBinarySuffix(peak_memory_usage) << "\n" << flush;
     }
 
     if (!is_interactive && getClientConfiguration().getBool("print-num-processed-rows", false))
     {
-        output_stream << "Processed rows: " << processed_rows << "\n";
+        output_stream << "Processed rows: " << processed_rows << "\n" << flush;
     }
 
     /// Optional ASCII `BEL` chime when a query finishes after running for at least
@@ -3934,8 +3937,7 @@ void ClientBase::processParsedSingleQuery(
         && stderr_is_a_tty
         && progress_indication.clientElapsedSeconds() >= static_cast<double>(chime_threshold_seconds))
     {
-        error_stream << '\x07';
-        error_stream.flush();
+        error_stream << '\x07' << flush;
     }
 
 #if USE_CLIENT_AI
@@ -4437,7 +4439,7 @@ bool ClientBase::executeMultiQuery(const String & all_queries_text)
                                 error_matches_hint = false;
                                 error_stream << fmt::format(
                                     "Expected one of the server error codes '{}' but got '{}' (query: {}).\n",
-                                    test_hint.serverErrors(), server_exception->code(), full_query);
+                                    test_hint.serverErrors(), server_exception->code(), full_query) << flush;
                             }
                         }
                         else if (client_exception)
@@ -4447,7 +4449,7 @@ bool ClientBase::executeMultiQuery(const String & all_queries_text)
                                 error_matches_hint = false;
                                 error_stream << fmt::format(
                                     "Expected one of the client error codes '{}' but got '{}' (query: {}).\n",
-                                    test_hint.clientErrors(), client_exception->code(), full_query);
+                                    test_hint.clientErrors(), client_exception->code(), full_query) << flush;
                             }
                         }
                         else
@@ -4455,7 +4457,7 @@ bool ClientBase::executeMultiQuery(const String & all_queries_text)
                             error_matches_hint = false;
                             error_stream << fmt::format(
                                 "Expected either a server or client error, but got none (query: {}).\n",
-                                full_query);
+                                full_query) << flush;
                         }
                     }
                     else if (test_hint.hasServerErrors())
@@ -4464,13 +4466,13 @@ bool ClientBase::executeMultiQuery(const String & all_queries_text)
                         {
                             error_matches_hint = false;
                             error_stream << fmt::format("Expected server error code '{}' but got no server error (query: {}).\n",
-                                       test_hint.serverErrors(), full_query);
+                                       test_hint.serverErrors(), full_query) << flush;
                         }
                         else if (!test_hint.hasExpectedServerError(server_exception->code()))
                         {
                             error_matches_hint = false;
                             error_stream << fmt::format("Expected server error code: {} but got: {} (query: {}).\n",
-                                              test_hint.serverErrors(), server_exception->code(), full_query);
+                                              test_hint.serverErrors(), server_exception->code(), full_query) << flush;
                         }
                     }
                     else if (test_hint.hasClientErrors())
@@ -4479,13 +4481,13 @@ bool ClientBase::executeMultiQuery(const String & all_queries_text)
                         {
                             error_matches_hint = false;
                             error_stream << fmt::format("Expected client error code '{}' but got no client error (query: {}).\n",
-                                       test_hint.clientErrors(), full_query);
+                                       test_hint.clientErrors(), full_query) << flush;
                         }
                         else if (!test_hint.hasExpectedClientError(client_exception->code()))
                         {
                             error_matches_hint = false;
                             error_stream << fmt::format("Expected client error code '{}' but got '{}' (query: {}).\n",
-                                       test_hint.clientErrors(), client_exception->code(), full_query);
+                                       test_hint.clientErrors(), client_exception->code(), full_query) << flush;
                         }
                     }
                     else
@@ -4503,21 +4505,21 @@ bool ClientBase::executeMultiQuery(const String & all_queries_text)
                         error_matches_hint = false;
                         error_stream << fmt::format(
                                    "The query succeeded but server or client errors '{}' were expected (query: {}).\n",
-                                   test_hint.serverErrors(), full_query);
+                                   test_hint.serverErrors(), full_query) << flush;
                     }
                     else if (test_hint.hasClientErrors())
                     {
                         error_matches_hint = false;
                         error_stream << fmt::format(
                                    "The query succeeded but the client error '{}' was expected (query: {}).\n",
-                                   test_hint.clientErrors(), full_query);
+                                   test_hint.clientErrors(), full_query) << flush;
                     }
                     else if (test_hint.hasServerErrors())
                     {
                         error_matches_hint = false;
                         error_stream << fmt::format(
                                    "The query succeeded but the server error '{}' was expected (query: {}).\n",
-                                   test_hint.serverErrors(), full_query);
+                                   test_hint.serverErrors(), full_query) << flush;
                     }
                 }
 
@@ -4601,7 +4603,7 @@ bool ClientBase::processQueryText(const String & text)
         && (is_interactive || supportsLocalMetaCommands()))
     {
         if (stdout_is_a_tty)
-            output_stream << "\033[2J\033[H" << std::flush;
+            output_stream << "\033[2J\033[H" << flush;
         return true;
     }
 
@@ -4631,9 +4633,9 @@ bool ClientBase::processQueryText(const String & text)
             /// limits at UInt64::max for the rest of the session.
             adjustSettings(client_context);
             if (pager.empty())
-                output_stream << "PAGER set to stdout" << std::endl;
+                output_stream << "PAGER set to stdout\n" << flush;
             else
-                output_stream << "PAGER set to '" << pager << "'" << std::endl;
+                output_stream << "PAGER set to '" << pager << "'\n" << flush;
         };
 
         if (trimmed_input == "nopager" || trimmed_input == "\\n")
@@ -4709,7 +4711,7 @@ bool ClientBase::processQueryText(const String & text)
 
             if (dialect_name->empty())
             {
-                output_stream << "Current dialect: " << client_context->getSettingsRef()[Setting::dialect].toString() << std::endl;
+                output_stream << "Current dialect: " << client_context->getSettingsRef()[Setting::dialect].toString() << "\n" << flush;
                 return true;
             }
 
@@ -4886,7 +4888,7 @@ void ClientBase::startKeystrokeInterceptorIfExists()
         }
         catch (const Exception &)
         {
-            error_stream << getCurrentExceptionMessage(false);
+            error_stream << getCurrentExceptionMessage(false) << flush;
             keystroke_interceptor.reset();
         }
     }
@@ -4902,7 +4904,7 @@ void ClientBase::stopKeystrokeInterceptorIfExists()
         }
         catch (...)
         {
-            error_stream << getCurrentExceptionMessage(false);
+            error_stream << getCurrentExceptionMessage(false) << flush;
             keystroke_interceptor.reset();
         }
     }
@@ -5041,7 +5043,8 @@ void ClientBase::initAIAgent()
     if (!transport)
         return;
 
-    ai_agent = std::make_unique<AIAgent>(ai_config, std::move(transport), hooks, ai_query_context, output_stream, stdout_is_a_tty);
+    ai_agent = std::make_unique<AIAgent>(
+        ai_config, std::move(transport), hooks, ai_query_context, output_stream, stdout_is_a_tty, stdout_is_a_tty ? stdout_fd : -1);
 }
 
 bool ClientBase::processAIChat(const String & text_)
@@ -5152,10 +5155,9 @@ bool ClientBase::processAIChat(const String & text_)
         if (dialect_pin_required)
         {
             error_stream << "The AI chat requires the ClickHouse SQL dialect: `readonly = 1` does not allow changing "
-                            "the `dialect` setting. Run `SET dialect = 'clickhouse'` first."
-                         << std::endl;
+                            "the `dialect` setting. Run `SET dialect = 'clickhouse'` first.\n" << flush;
             if (!probe_error.empty())
-                error_stream << "The effective dialect of the session could not be determined: " << probe_error << std::endl;
+                error_stream << "The effective dialect of the session could not be determined: " << probe_error << "\n" << flush;
             return true;
         }
     }
@@ -5164,7 +5166,7 @@ bool ClientBase::processAIChat(const String & text_)
     {
         ai_agent_reset_pending = false;
         ai_agent = nullptr;
-        output_stream << "The connection to the server was re-established, so the AI conversation was started over." << std::endl;
+        output_stream << "The connection to the server was re-established, so the AI conversation was started over.\n" << flush;
     }
 
     /// From here on, whatever the client sends is sent on this session or not at all, until the
@@ -5178,8 +5180,7 @@ bool ClientBase::processAIChat(const String & text_)
         if (isEmbeeddedClient())
         {
             error_stream << "The embedded client does not use client-side AI providers (they would read the credentials\n"
-                            "of the server process), so there is no provider to choose here."
-                         << std::endl << std::endl;
+                            "of the server process), so there is no provider to choose here.\n\n" << flush;
             return true;
         }
 
@@ -5193,7 +5194,7 @@ bool ClientBase::processAIChat(const String & text_)
         catch (...)
         {
             error_stream << "Failed to " << (is_login ? "set up" : "forget") << " the AI provider: "
-                         << getCurrentExceptionMessage(false) << std::endl << std::endl;
+                         << getCurrentExceptionMessage(false) << "\n\n" << flush;
         }
         return true;
     }
@@ -5204,7 +5205,7 @@ bool ClientBase::processAIChat(const String & text_)
     }
     catch (...)
     {
-        error_stream << "Failed to initialize the AI agent: " << getCurrentExceptionMessage(false) << std::endl << std::endl;
+        error_stream << "Failed to initialize the AI agent: " << getCurrentExceptionMessage(false) << "\n\n" << flush;
         return true;
     }
 
@@ -5216,8 +5217,7 @@ bool ClientBase::processAIChat(const String & text_)
                             "The embedded client does not use client-side AI providers (they would read the API keys\n"
                             "from the environment of the server process); configure default credentials for the\n"
                             "`aiGenerate` function on the server (the `ai_function_text_default_credentials` setting)\n"
-                            "and make sure that AI functions are not disabled there (the `allow_ai_functions` setting)."
-                         << std::endl << std::endl;
+                            "and make sure that AI functions are not disabled there (the `allow_ai_functions` setting).\n\n" << flush;
             return true;
         }
 
@@ -5234,7 +5234,7 @@ bool ClientBase::processAIChat(const String & text_)
         if (ai_provider_setup_offered)
         {
             error_stream << "The AI agent is not available: no AI provider is configured.\n"
-                            "Type `? login` to choose one. " << other_ways << std::endl << std::endl;
+                            "Type `? login` to choose one. " << other_ways << "\n\n" << flush;
             return true;
         }
 
@@ -5248,13 +5248,13 @@ bool ClientBase::processAIChat(const String & text_)
         catch (...)
         {
             error_stream << "Failed to set up the AI provider: " << AIAgentDisplay::sanitizeForTerminal(getCurrentExceptionMessage(false))
-                         << std::endl << std::endl;
+                         << "\n\n" << flush;
             return true;
         }
 
         if (!provider_is_set_up)
         {
-            error_stream << "No AI provider was chosen. Type `? login` to see the choices again.\n" << other_ways << std::endl << std::endl;
+            error_stream << "No AI provider was chosen. Type `? login` to see the choices again.\n" << other_ways << "\n\n" << flush;
             return true;
         }
 
@@ -5271,7 +5271,7 @@ bool ClientBase::processAIChat(const String & text_)
                          "keeps its context between questions; type `? clear` to start over.\n"
                          "\n"
                          "After a query has failed, type `? fix` to have the agent fix it.\n"
-                         "\n";
+                         "\n" << flush;
 
         /// The two claims above hold differently in a read-only session, where the agent cannot
         /// set the limits of its read-only queries and the server refuses the rest outright.
@@ -5279,25 +5279,25 @@ bool ClientBase::processAIChat(const String & text_)
             output_stream << "Your session is read-only (readonly = 1): the read-only tool cannot enforce its\n"
                              "execution-time and memory limits, so the agent asks for your confirmation even for\n"
                              "read-only queries. Writes, DDL and setting changes are refused instead of being confirmed.\n"
-                             "\n";
+                             "\n" << flush;
         else if (readonly != 0)
             output_stream << "Your session is read-only (readonly = " << readonly << "): writes and DDL are refused\n"
                              "instead of being confirmed.\n"
-                             "\n";
+                             "\n" << flush;
 
         if (!isEmbeeddedClient())
             output_stream << "Type `? login` to choose the AI provider, `? logout` to forget the one chosen this way,\n"
                              "and `? model` to choose the model.\n"
-                             "\n";
+                             "\n" << flush;
 
-        output_stream << ai_agent->status() << "\n" << std::endl;
+        output_stream << ai_agent->status() << "\n\n" << flush;
         return true;
     }
 
     if (text == "clear" || text == "reset")
     {
         (*ai_agent).reset();
-        output_stream << "The AI conversation was cleared." << std::endl << std::endl;
+        output_stream << "The AI conversation was cleared.\n\n" << flush;
         return true;
     }
 
@@ -5313,7 +5313,7 @@ bool ClientBase::processAIChat(const String & text_)
         catch (...)
         {
             error_stream << "Failed to choose the model: " << AIAgentDisplay::sanitizeForTerminal(getCurrentExceptionMessage(false))
-                         << std::endl << std::endl;
+                         << "\n\n" << flush;
         }
         return true;
     }
@@ -5339,7 +5339,7 @@ bool ClientBase::processAIChat(const String & text_)
         /// not keep the user choosing.
         if (AIClientTransport::isModelUnavailableError(ai_agent->lastError()))
         {
-            output_stream << std::endl;
+            output_stream << "\n" << flush;
             const String model = ai_agent->getModel();
             const String reason = model.empty()
                 ? String("The model is not available.")
@@ -5351,10 +5351,10 @@ bool ClientBase::processAIChat(const String & text_)
     }
     catch (...)
     {
-        error_stream << "AI chat failed: " << getCurrentExceptionMessage(false) << std::endl;
+        error_stream << "AI chat failed: " << getCurrentExceptionMessage(false) << "\n" << flush;
     }
 
-    output_stream << std::endl;
+    output_stream << "\n" << flush;
     return true;
 }
 
@@ -5417,7 +5417,7 @@ void ClientBase::suggestAIFix(UInt64 context_seqno_before_input)
         error_stream << "Type " << example("? fix") << " to have the AI agent fix the error.";
     else
         error_stream << "Type " << example("? login") << " to set up the AI agent, and " << example("? fix") << " to have it fix the error.";
-    error_stream << std::endl << std::endl;
+    error_stream << "\n\n" << flush;
 }
 
 String ClientBase::executeInternalQueryForAI(const String & query, const NameToNameMap & params)
@@ -6204,7 +6204,7 @@ bool ClientBase::aiQueryLogMarkerAllowed()
             ai_query_log_marker_writable = false;
             error_stream << "The AI agent cannot check whether it may tag its queries in the query log, so the "
                             "query-log tool is unavailable in this session: "
-                         << getCurrentExceptionMessage(false) << std::endl;
+                         << getCurrentExceptionMessage(false) << "\n" << flush;
         }
     }
 
@@ -7279,14 +7279,13 @@ bool ClientBase::processHelpCommand(const String & word_arg)
                          "name (e.g. `file`), all of them are shown. When nothing matches, similar names and\n"
                          "entities whose documentation mentions the word are listed.\n"
                          "\n"
-                         "Examples: help MergeTree, help domainWithoutWWW, help max_threads\n"
-                      << std::endl;
+                         "Examples: help MergeTree, help domainWithoutWWW, help max_threads\n\n" << flush;
         return true;
     }
 
     if (!connection)
     {
-        error_stream << "The help command is not available: not connected to a server." << std::endl;
+        error_stream << "The help command is not available: not connected to a server.\n" << flush;
         return true;
     }
 
@@ -7325,16 +7324,15 @@ bool ClientBase::processHelpCommand(const String & word_arg)
             const auto & types = typeid_cast<const ColumnString &>(*exact.getByName("type").column);
             const auto & descriptions = typeid_cast<const ColumnString &>(*exact.getByName("description").column);
             /// Frame the output with blank lines (before, between entries, and after) for readability.
-            output_stream << '\n';
+            output_stream << '\n' << flush;
             for (size_t i = 0; i < exact.rows(); ++i)
             {
                 if (i)
-                    output_stream << '\n';
+                    output_stream << '\n' << flush;
                 output_stream << renderer.renderEntry(
-                    String(names.getDataAt(i)), String(types.getDataAt(i)), String(descriptions.getDataAt(i)));
+                    String(names.getDataAt(i)), String(types.getDataAt(i)), String(descriptions.getDataAt(i))) << flush;
             }
-            output_stream << '\n';
-            output_stream << std::flush;
+            output_stream << '\n' << flush;
             return true;
         }
 
@@ -7358,7 +7356,7 @@ bool ClientBase::processHelpCommand(const String & word_arg)
             "ORDER BY name LIMIT 30",
             {{"word", word}});
 
-        output_stream << "\nNo documentation found for '" << word << "'.\n";
+        output_stream << "\nNo documentation found for '" << word << "'.\n" << flush;
 
         std::unordered_set<String> shown_names;
         auto print_suggestions = [&](const Block & block, std::string_view header, bool record)
@@ -7380,7 +7378,7 @@ bool ClientBase::processHelpCommand(const String & word_arg)
 
                 if (!printed_header)
                 {
-                    output_stream << '\n' << header << '\n';
+                    output_stream << '\n' << header << '\n' << flush;
                     printed_header = true;
                 }
 
@@ -7389,7 +7387,7 @@ bool ClientBase::processHelpCommand(const String & word_arg)
                     output_stream << "\033[1m" << name << "\033[0m";
                 else
                     output_stream << name;
-                output_stream << "  (" << String(types.getDataAt(i)) << ")\n";
+                output_stream << "  (" << String(types.getDataAt(i)) << ")\n" << flush;
             }
             return printed_header;
         };
@@ -7398,14 +7396,13 @@ bool ClientBase::processHelpCommand(const String & word_arg)
         const bool any_content = print_suggestions(by_content, "Found in the documentation of:", /*record=*/false);
 
         if (!any_name && !any_content)
-            output_stream << "Nothing similar found. Try the name of a function, table engine, data type, format or setting.\n";
+            output_stream << "Nothing similar found. Try the name of a function, table engine, data type, format or setting.\n" << flush;
 
-        output_stream << '\n';
-        output_stream << std::flush;
+        output_stream << '\n' << flush;
     }
     catch (...)
     {
-        error_stream << "The help command failed: " << getCurrentExceptionMessage(false) << std::endl;
+        error_stream << "The help command failed: " << getCurrentExceptionMessage(false) << "\n" << flush;
     }
 
     return true;
@@ -7453,7 +7450,7 @@ bool ClientBase::checkAIProviderAcknowledgment()
         if (!ask(question, *std_in, *std_out, /*default_yes=*/ true))
         {
             // User declined
-            error_stream << "AI query cancelled.\n";
+            error_stream << "AI query cancelled.\n" << flush;
             return false;
         }
 
@@ -7478,12 +7475,10 @@ bool ClientBase::setUpAIProvider(std::string_view header)
     if (!AIClientFactory::loadConfiguration(getClientConfiguration()).provider.empty())
     {
         error_stream << "The AI provider is set in the client configuration (`ai.provider`), which takes precedence.\n"
-                        "Remove it from the configuration to choose a provider with `? login`."
-                     << std::endl << std::endl;
+                        "Remove it from the configuration to choose a provider with `? login`.\n\n" << flush;
         return false;
     }
 
-    output_stream.flush();
     auto result = AIProviderSetup(stdin_fd, *std_in, *std_out).run(header);
     std_out->next();
     if (!result)
@@ -7510,19 +7505,19 @@ bool ClientBase::setUpAIProvider(std::string_view header)
     }
 
     ai_session_provider_saved = false;
-    output_stream << "\nThe AI agent uses " << ai_agent->backend() << "." << std::endl;
+    output_stream << "\nThe AI agent uses " << ai_agent->backend() << ".\n" << flush;
 
     if (result->save)
     {
         AISavedProvider::save(result->provider);
         ai_session_provider_saved = true;
         output_stream << "It is saved in " << AISavedProvider::getPath().string()
-                      << ". Type `? login` to choose another one and `? logout` to forget it." << std::endl;
+                      << ". Type `? login` to choose another one and `? logout` to forget it.\n" << flush;
     }
     else
-        output_stream << "It is not saved: it is used until the client exits. Type `? login` to choose another one." << std::endl;
+        output_stream << "It is not saved: it is used until the client exits. Type `? login` to choose another one.\n" << flush;
 
-    output_stream << "Type `? model` to choose another model." << std::endl << std::endl;
+    output_stream << "Type `? model` to choose another model.\n\n" << flush;
     return true;
 }
 
@@ -7543,7 +7538,7 @@ void ClientBase::forgetAIProvider()
 
     if (!chosen_in_this_session && !removed && !in_use)
     {
-        output_stream << "Nothing was set up with `? login` or `? model`: there is nothing to forget." << std::endl << std::endl;
+        output_stream << "Nothing was set up with `? login` or `? model`: there is nothing to forget.\n\n" << flush;
         return;
     }
 
@@ -7553,7 +7548,7 @@ void ClientBase::forgetAIProvider()
     output_stream << "What was set up with `? login` and `? model` is forgotten";
     if (removed)
         output_stream << ": " << path.string() << " is removed";
-    output_stream << "." << std::endl << std::endl;
+    output_stream << ".\n\n" << flush;
 }
 
 bool ClientBase::chooseAIModel(const String & name_part, const String & reason)
@@ -7590,20 +7585,20 @@ bool ClientBase::chooseAIModel(const String & name_part, const String & reason)
     }
 
     if (!reason.empty())
-        output_stream << reason << std::endl;
+        output_stream << reason << "\n" << flush;
 
     if (!list_error.empty())
     {
         if (name_part.empty())
         {
             error_stream << "The models to choose from are not known: " << list_error << "\n"
-                         << "Type `? model <name>` to set the model by its name." << std::endl << std::endl;
+                         << "Type `? model <name>` to set the model by its name.\n\n" << flush;
             return false;
         }
 
         /// The name is all there is: it is taken as it is typed, and the provider is the one to
         /// say whether it has such a model.
-        output_stream << "The name is not checked, because the models are not known: " << list_error << std::endl;
+        output_stream << "The name is not checked, because the models are not known: " << list_error << "\n" << flush;
         setAIModel(name_part);
         return true;
     }
@@ -7631,7 +7626,7 @@ bool ClientBase::chooseAIModel(const String & name_part, const String & reason)
         if (models.empty())
         {
             error_stream << "No model of " << ai_agent->backend() << " has `" << AIAgentDisplay::sanitizeForTerminal(name_part)
-                         << "` in its name. Type `? model` to see the models." << std::endl << std::endl;
+                         << "` in its name. Type `? model` to see the models.\n\n" << flush;
             return false;
         }
 
@@ -7645,11 +7640,10 @@ bool ClientBase::chooseAIModel(const String & name_part, const String & reason)
     if (models.empty())
     {
         error_stream << "The provider of " << ai_agent->backend() << " lists no models.\n"
-                     << "Type `? model <name>` to set the model by its name." << std::endl << std::endl;
+                     << "Type `? model <name>` to set the model by its name.\n\n" << flush;
         return false;
     }
 
-    output_stream.flush();
     const String current = ai_agent->getModel();
     const auto chosen = AIProviderSetup(stdin_fd, *std_in, *std_out).chooseModel(
         fmt::format("The AI agent uses {}. The models to choose from:", ai_agent->backend()), models, current);
@@ -7657,7 +7651,7 @@ bool ClientBase::chooseAIModel(const String & name_part, const String & reason)
 
     if (!chosen || *chosen == current)
     {
-        output_stream << "The model is not changed." << std::endl << std::endl;
+        output_stream << "The model is not changed.\n\n" << flush;
         return false;
     }
 
@@ -7670,7 +7664,7 @@ void ClientBase::setAIModel(const String & model)
     ai_agent->setModel(model);
     ai_session_model = model;
 
-    output_stream << "\nThe AI agent uses " << ai_agent->backend() << "." << std::endl;
+    output_stream << "\nThe AI agent uses " << ai_agent->backend() << ".\n" << flush;
 
     const auto path = AISavedProvider::getPath();
     bool saved = false;
@@ -7700,7 +7694,6 @@ void ClientBase::setAIModel(const String & model)
         {
             /// The credential is of the environment and stays there. What can be kept is the
             /// choice: this provider, with this model.
-            output_stream.flush();
             if (!path.empty()
                 && ask(fmt::format("Remember this model for future sessions in {}? The credential stays in the environment. [Y/n] ", path.string()),
                     *std_in, *std_out, /*default_yes=*/ true))
@@ -7725,7 +7718,7 @@ void ClientBase::setAIModel(const String & model)
     if (saved_provider_is_another)
     {
         output_stream << "It is used until the client exits, and it is not saved: another session has changed or removed the provider saved in "
-                      << path.string() << ". Type `? model` to choose another one." << std::endl << std::endl;
+                      << path.string() << ". Type `? model` to choose another one.\n\n" << flush;
         return;
     }
 
@@ -7735,7 +7728,7 @@ void ClientBase::setAIModel(const String & model)
         output_stream << "It is used until the client exits: to keep it, set `ai.model` in the client configuration. "
                          "Type `? model` to choose another one";
 
-    output_stream << (isEmbeeddedClient() ? "." : ", and `? logout` to go back to the default.") << std::endl << std::endl;
+    output_stream << (isEmbeeddedClient() ? "." : ", and `? logout` to go back to the default.") << "\n\n" << flush;
 }
 #endif
 
@@ -8231,7 +8224,7 @@ void ClientBase::runInteractive()
             catch (const ErrnoException & e)
             {
                 if (e.getErrno() != EEXIST)
-                    error_stream << getCurrentExceptionMessage(false) << '\n';
+                    error_stream << getCurrentExceptionMessage(false) << '\n' << flush;
             }
         }
 
@@ -8321,7 +8314,6 @@ void ClientBase::runInteractive()
         .delimiters = query_delimiters,
         .word_break_characters = word_break_characters,
         .highlighter = highlight_callback,
-        .input_stream = input_stream,
         .in_fd = stdin_fd,
         .out_fd = stdout_fd,
         .err_fd = stderr_fd,
@@ -8459,7 +8451,7 @@ void ClientBase::runInteractive()
 
                 /// A misspelled `/`-command, or a failure of a `/`-command run from this mode, is
                 /// reported like in the SQL mode below instead of ending the session.
-                error_stream << "Exception on client:" << std::endl << getExceptionMessage(e, print_stack_trace, true) << std::endl << std::endl;
+                error_stream << "Exception on client:\n" << getExceptionMessage(e, print_stack_trace, true) << "\n\n" << flush;
                 client_exception.reset(e.clone());
             }
             continue;
@@ -8579,7 +8571,7 @@ void ClientBase::runInteractive()
                 break;
 
             /// We don't need to handle the test hints in the interactive mode.
-            error_stream << "Exception on client:" << std::endl << getExceptionMessage(e, print_stack_trace, true) << std::endl << std::endl;
+            error_stream << "Exception on client:\n" << getExceptionMessage(e, print_stack_trace, true) << "\n\n" << flush;
             client_exception.reset(e.clone());
 
 #if USE_CLIENT_AI
@@ -8622,11 +8614,11 @@ void ClientBase::runInteractive()
     while (true);
 
     if (isNewYearMode())
-        output_stream << "Happy new year." << std::endl;
+        output_stream << "Happy new year.\n" << flush;
     else if (isChineseNewYearMode(local_tz))
-        output_stream << "Happy Chinese new year. 春节快乐!" << fmt::format(" {}年快乐.", getChineseZodiac()) << std::endl;
+        output_stream << "Happy Chinese new year. 春节快乐!" << fmt::format(" {}年快乐.", getChineseZodiac()) << "\n" << flush;
     else
-        output_stream << "Bye." << std::endl;
+        output_stream << "Bye.\n" << flush;
 }
 
 
@@ -8735,12 +8727,12 @@ void ClientBase::clearTerminal()
     /// It is needed if garbage is left in terminal.
     /// Show cursor. It can be left hidden by invocation of previous programs.
     /// A test for this feature: perl -e 'print "x"x100000'; echo -ne '\033[0;0H\033[?25l'; clickhouse-client
-    output_stream << "\r" "\033[0J" "\033[?25h";
+    output_stream << "\r" "\033[0J" "\033[?25h" << flush;
 }
 
 void ClientBase::showClientVersion()
 {
-    output_stream << VERSION_NAME << " " + getName() + " version " << VERSION_STRING << VERSION_OFFICIAL << "." << std::endl;
+    output_stream << VERSION_NAME << " " + getName() + " version " << VERSION_STRING << VERSION_OFFICIAL << ".\n" << flush;
 }
 
 }

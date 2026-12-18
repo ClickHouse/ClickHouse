@@ -365,6 +365,8 @@ public:
     bool containsTTLPath(const std::string & path) const;
 
     void nodeLoadedFromSnapshot(std::string_view path, const KeeperNodeStats & stats);
+    /// Whether `nodeLoadedFromSnapshot` records anything for a node with these stats.
+    static bool isRecordedOnLoad(const KeeperNodeStats & stats) { return stats.isEphemeral() || stats.isTTL() || stats.isContainer(); }
 
     /// Undoes the bookkeeping done by `nodeLoadedFromSnapshot` for an orphaned node that is
     /// removed from the snapshot during startup recovery (`remove_orphaned_nodes_on_startup`).

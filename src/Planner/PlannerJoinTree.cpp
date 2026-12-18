@@ -3909,6 +3909,10 @@ JoinTreeQueryPlan buildQueryPlanForJoinNode(
         && right_join_tree_query_plan.useful_sets.empty();
     if (!allow_storage_join)
         prepared_join = {};
+    /// Only the direct join uses a key-value storage. Without it the right side stays an ordinary plan,
+    /// so that filters are pushed down to it.
+    if (prepared_join.storage_key_value && !TableJoin::isEnabledAlgorithm(settings[Setting::join_algorithm].value, JoinAlgorithm::DIRECT))
+        prepared_join = {};
     if (prepared_join)
     {
         bool use_nulls = settings[Setting::join_use_nulls] && isLeftOrFull(join_node.getKind());

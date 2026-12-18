@@ -55,6 +55,7 @@
 #include <Core/BackgroundSchedulePool.h>
 #include <Core/Settings.h>
 #include <Core/Streaming/CursorTree.h>
+#include <Formats/FormatEncodingRunner.h>
 #include <Formats/FormatFactory.h>
 #include <Databases/DatabaseReplicatedSettings.h>
 #include <Databases/IDatabase.h>
@@ -11141,6 +11142,20 @@ ReverseLookupCache & Context::getReverseLookupCache() const
             ReverseLookupCache::DEFAULT_SIZE_RATIO);
     }
     return *query_context->reverse_lookup_cache;
+}
+
+FormatEncodingRunnerPtr Context::getFormatEncodingRunner() const
+{
+    auto query_context = getQueryContext();
+
+    std::lock_guard<ContextSharedMutex> lock(query_context->mutex);
+    auto runner = query_context->format_encoding_runner.lock();
+    if (!runner)
+    {
+        runner = std::make_shared<FormatEncodingRunner>(query_context->getSettingsRef());
+        query_context->format_encoding_runner = runner;
+    }
+    return runner;
 }
 
 AIQuotaTrackerPtr Context::getAIQuotaTracker() const
