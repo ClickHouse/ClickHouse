@@ -677,6 +677,10 @@ ProjectionContentsCheckResult checkProjectionContents(const MergeTreeData::DataP
 
         const auto & description = *projection.description;
 
+        /// Finishing a digest can merge its groups for the first time, and so find that they are over the limit.
+        const RowsDigest with_existing_rows = projection.with_existing_rows.finish();
+        const RowsDigest with_all_rows = projection.with_all_rows.finish();
+
         /// The projection part has at most `max_aggregate_groups` groups, see above. More groups in the calculation from the
         /// existing rows mean that it does not match it, but not why, because the calculation from all rows has even more.
         if (projection.with_existing_rows.isOverGroupLimit())
@@ -707,8 +711,6 @@ ProjectionContentsCheckResult checkProjectionContents(const MergeTreeData::DataP
         }
 
         const RowsDigest stored_digest = stored.finish();
-        const RowsDigest with_existing_rows = projection.with_existing_rows.finish();
-        const RowsDigest with_all_rows = projection.with_all_rows.finish();
 
         if (stored_digest == with_existing_rows)
         {
