@@ -28,36 +28,37 @@ class FunctionAiFilter final : public FunctionBaseAI
 public:
     static constexpr auto name = "aiFilter";
 
-    explicit FunctionAiFilter(ContextPtr context_) : FunctionBaseAI(context_, AccessType::aiFilter) {}
+    explicit FunctionAiFilter(ContextPtr context_) : FunctionBaseAI(context_) {}
 
     static FunctionPtr create(ContextPtr context_)
     {
+        context_->checkAccess(AccessType::aiFilter);
         return std::make_shared<FunctionAiFilter>(context_);
     }
 
-    [[nodiscard]] String getName() const override { return name; }
-    [[nodiscard]] bool isVariadic() const override { return true; }
-    [[nodiscard]] size_t getNumberOfArguments() const override { return 0; }
+    String getName() const override { return name; }
+    bool isVariadic() const override { return true; }
+    size_t getNumberOfArguments() const override { return 0; }
 
-    [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
+    DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
         FunctionArgumentDescriptors mandatory_args{
             {"text", static_cast<FunctionArgumentDescriptor::TypeValidator>(&FunctionBaseAI::isStringOrNullableString), nullptr, "String"},
-            {"condition", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isString), &isConstArgumentColumn, "const String"},
+            {"condition", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isString), &isColumnConst, "const String"},
         };
         FunctionArgumentDescriptors optional_args{
-            {"params", static_cast<FunctionArgumentDescriptor::TypeValidator>(&FunctionBaseAI::isStringToStringMap), &isConstArgumentColumn, "const Map(String, String)"},
+            {"params", static_cast<FunctionArgumentDescriptor::TypeValidator>(&FunctionBaseAI::isStringToStringMap), &isColumnConst, "const Map(String, String)"},
         };
         validateFunctionArguments(*this, arguments, mandatory_args, optional_args);
 
-        return wrapReturnTypeForNullablePrompt(arguments, 0, make_intrusive<DataTypeUInt8>());
+        return wrapReturnTypeForNullablePrompt(arguments, 0, std::make_shared<DataTypeUInt8>());
     }
 
 private:
     static constexpr float default_temp = 0.0f;
     static constexpr size_t condition_arg_index = 1;
 
-    [[nodiscard]] AIParamSpecs functionParams() const override
+    AIParamSpecs functionParams() const override
     {
         return {{"temperature", AIParamKind::Float, Field(static_cast<Float64>(default_temp))}};
     }
@@ -69,14 +70,14 @@ private:
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "aiFilter: 'condition' must not be empty");
     }
 
-    [[nodiscard]] String buildSystemPrompt(const ColumnsWithTypeAndName & arguments, const AIParams &) const override
+    String buildSystemPrompt(const ColumnsWithTypeAndName & arguments, const AIParams &) const override
     {
         auto condition = String(arguments[condition_arg_index].column->getDataAt(0));
         return "You are a boolean text filter. Decide whether the given text satisfies this condition: "
             + condition + ". Respond with ONLY true or false, nothing else.";
     }
 
-    [[nodiscard]] String buildUserMessage(const ColumnsWithTypeAndName & arguments, size_t row) const override
+    String buildUserMessage(const ColumnsWithTypeAndName & arguments, size_t row) const override
     {
         return String(arguments[0].column->getDataAt(row));
     }
@@ -96,7 +97,7 @@ private:
     ///       }
     ///     }
     ///   }
-    [[nodiscard]] Poco::JSON::Object::Ptr buildResponseFormat(const ColumnsWithTypeAndName & /*arguments*/) const override
+    Poco::JSON::Object::Ptr buildResponseFormat(const ColumnsWithTypeAndName & /*arguments*/) const override
     {
         Poco::JSON::Object::Ptr match_prop = new Poco::JSON::Object;
         match_prop->set("type", "boolean");
@@ -130,7 +131,7 @@ private:
     /// returned bare text, or returned truncated/invalid JSON) falls through to `raw_response` unchanged, so
     /// `parseFilterMatch`'s fail-closed handling of unrecognised text still applies. Parse errors are
     /// swallowed on purpose - the fail-closed default takes over.
-    [[nodiscard]] String postProcessResponse(const ColumnsWithTypeAndName & /*arguments*/, const String & raw_response) const override
+    String postProcessResponse(const String & raw_response) const override
     {
         if (raw_response.empty() || raw_response.front() != '{')
             return raw_response;
@@ -198,7 +199,7 @@ Note: using `aiFilter` in `JOIN ... ON` evaluates the LLM once per candidate pai
         .arguments = {
             {"text", "Text to evaluate.", {"String"}},
             {"condition", "Constant natural-language condition the text must satisfy.", {"String"}},
-            {"params", "Optional constant `Map(String, String)` of parameters. Function-specific keys: `temperature` (sampling temperature controlling randomness; default `0.0`), `max_tokens` (maximum output tokens per call; default `1024`). The common parameters `credentials` and `model` also apply (see [AI Functions](/reference/functions/regular-functions/ai-functions)).", {"Map(String, String)"}},
+            {"params", "Optional constant `Map(String, String)` of parameters. Function-specific keys: `temperature` (sampling temperature controlling randomness; default `0.0`), `max_tokens` (maximum output tokens per call; default `1024`). The common parameters `credentials` and `model` also apply (see [AI Functions](/sql-reference/functions/ai-functions)).", {"Map(String, String)"}},
         },
         .returned_value = {"`1` if the text matches the condition, `0` otherwise. Returns the default value (`0`) if the request failed and `ai_function_throw_on_error` is disabled.", {"UInt8"}},
         .examples = {

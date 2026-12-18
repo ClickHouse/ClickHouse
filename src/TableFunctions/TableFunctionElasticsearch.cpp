@@ -52,7 +52,7 @@ private:
 
     const char * getStorageEngineName() const override { return "Elasticsearch"; }
 
-    String getFunctionURI() const override { return configuration->url; }
+    const String & getFunctionURI() const override { return configuration->url; }
 
     String getUsedNamedCollectionName() const override { return configuration ? configuration->named_collection_name : String{}; }
 
@@ -159,6 +159,8 @@ void registerTableFunctionElasticsearch(TableFunctionFactory & factory)
     factory.registerFunction<TableFunctionElasticsearch>(
         {
             .description = R"DOCS_MD(
+import { ExperimentalBadge } from "/snippets/components/ExperimentalBadge/ExperimentalBadge.jsx";
+
 <ExperimentalBadge/>
 
 Allows `SELECT` queries on documents of an index in [Elasticsearch](https://www.elastic.co/elasticsearch). Each document is returned as one row: its `_source` is exposed as a single column of the [JSON](/reference/data-types/newjson) type, and the document id and index name are available as virtual columns. The function is read-only.
@@ -280,7 +282,7 @@ SELECT * FROM elasticsearch(my_elasticsearch, index = 'logs');
 - Predicates are not pushed down. A `WHERE` condition is applied in ClickHouse after the documents have been downloaded; use the `query` argument to filter on the Elasticsearch side.
 - The `query` is sent with the `size` of a page. A query whose result depends on `size`, such as a `knn` query without `k`, returns a set of documents that depends on `page_size`. Specify such parameters explicitly.
 - Each page is a separate search request, and Elasticsearch evaluates date math such as `now-1h` in the `query` anew for each request. The point in time freezes the documents but not the clock, so a time-dependent `query` can silently skip documents near the moving boundary. Use absolute dates in the `query`.
-- Each read opens a point in time, pages through the results with `search_after` sorted by `_doc` with `_shard_doc` as the tiebreaker, and closes the point in time at the end. A page request that fails on any shard, or that times out in Elasticsearch, raises an error instead of returning partial results.
+- Each read opens a point in time, pages through the results with `search_after` sorted by `_shard_doc`, and closes the point in time at the end. A page request that fails on any shard, or that times out in Elasticsearch, raises an error instead of returning partial results.
 - Elasticsearch 7.12 or later is required: the function relies on the point in time API and on the `_shard_doc` sort field, so older versions and OpenSearch reject the first request.
 - `page_size` cannot exceed the `index.max_result_window` index setting of Elasticsearch (`10000` by default).
 
@@ -290,8 +292,7 @@ SELECT * FROM elasticsearch(my_elasticsearch, index = 'logs');
 )DOCS_MD",
             .category = FunctionDocumentation::Category::TableFunction
         },
-        elasticsearchSecretArguments(),
-        {.named_collection_argument = 0});
+        elasticsearchSecretArguments());
 }
 
 }

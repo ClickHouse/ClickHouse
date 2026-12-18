@@ -8,8 +8,8 @@
 #include <Processors/Chunk.h>
 #include <Processors/IProcessor.h>
 #include <Processors/Port.h>
+#include <Processors/Streaming/CalculateWatermarksTransform.h>
 #include <Processors/Streaming/Markers.h>
-#include <Processors/Streaming/Watermarks/CalculateWatermarksTransform.h>
 
 #include <QueryPipeline/QueryPipelineBuilder.h>
 

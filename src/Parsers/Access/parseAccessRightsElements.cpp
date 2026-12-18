@@ -9,7 +9,6 @@
 #include <Parsers/IParserBase.h>
 #include <Parsers/parseDatabaseAndTableName.h>
 #include <Parsers/parseIdentifierOrStringLiteral.h>
-#include <Common/VectorWithMemoryTracking.h>
 
 
 namespace DB
@@ -112,9 +111,9 @@ bool parseAccessFlags(IParser::Pos & pos, Expected & expected, AccessFlags & acc
 }
 
 static bool parseAccessFlagsWithColumnsImpl(IParser::Pos & pos, Expected & expected,
-                                            VectorWithMemoryTracking<ParsedAccessType> & access_types, bool allow_unknown_access_types)
+                                            std::vector<ParsedAccessType> & access_types, bool allow_unknown_access_types)
 {
-    VectorWithMemoryTracking<ParsedAccessType> res;
+    std::vector<ParsedAccessType> res;
 
     auto parse_access_and_columns = [&]
     {
@@ -135,9 +134,9 @@ static bool parseAccessFlagsWithColumnsImpl(IParser::Pos & pos, Expected & expec
 }
 
 bool parseAccessFlagsWithColumns(IParser::Pos & pos, Expected & expected,
-                                    VectorWithMemoryTracking<std::pair<AccessFlags, Strings>> & access_and_columns)
+                                    std::vector<std::pair<AccessFlags, Strings>> & access_and_columns)
 {
-    VectorWithMemoryTracking<ParsedAccessType> access_types;
+    std::vector<ParsedAccessType> access_types;
     if (!parseAccessFlagsWithColumnsImpl(pos, expected, access_types, false))
         return false;
 
@@ -158,7 +157,7 @@ static bool parseAccessRightsElementsImpl(IParser::Pos & pos, Expected & expecte
 
         auto parse_around_on = [&]
         {
-            VectorWithMemoryTracking<ParsedAccessType> access_and_columns;
+            std::vector<ParsedAccessType> access_and_columns;
             if (!parseAccessFlagsWithColumnsImpl(pos, expected, access_and_columns, unknown_access_types != nullptr))
                 return false;
 

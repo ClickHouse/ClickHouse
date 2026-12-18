@@ -21,7 +21,6 @@ namespace DB
 class X509Certificate;
 class HTTPServerResponse;
 class ReadBufferFromPocoSocket;
-struct HTTPConnectionRegistration;
 
 class HTTPServerRequest : public HTTPRequest
 {
@@ -56,10 +55,6 @@ public:
     X509Certificate peerCertificate() const;
 #endif
 
-    /// The server name that the client asked for in the Server Name Indication (SNI) extension of the TLS
-    /// handshake of this connection. Empty if the connection is not secure or the client sent no SNI.
-    std::string getTLSServerNameIndication() const;
-
     bool canKeepAlive() const
     {
         std::lock_guard lock(get_stream_mutex);
@@ -86,13 +81,14 @@ public:
 
     std::string toStringForLogging() const;
 
-    /// The registration of the connection of this request in `system.connections`.
-    /// On a keep-alive connection, the registration stays after this request.
-    /// Null if `HTTPServerConnection` does not serve the request.
-    HTTPConnectionRegistration * getConnectionRegistration() const { return connection_registration; }
-    void setConnectionRegistration(HTTPConnectionRegistration * connection_registration_) { connection_registration = connection_registration_; }
-
 private:
+    /// Limits for basic sanity checks when reading a header
+    enum Limits
+    {
+        MAX_METHOD_LENGTH = 32,
+        MAX_VERSION_LENGTH = 8,
+    };
+
     const size_t max_uri_size;
     const size_t max_fields_number;
     const size_t max_field_name_size;
@@ -107,8 +103,6 @@ private:
 
     bool stream_is_bounded = false;
     bool secure;
-
-    HTTPConnectionRegistration * connection_registration = nullptr;
 
     void readRequest(ReadBuffer & in);
 };

@@ -313,7 +313,7 @@ if err := rows.Err(); err != nil {
 
 ## 비동기 삽입 {#async-insert}
 
-삽입을 [비동기 삽입](https://clickhouse.com/docs/concepts/features/operations/insert/asyncinserts)으로 실행하려면 `async_insert` 및 `wait_for_async_insert` 설정을 지정한 컨텍스트를 `ExecContext`에 전달하십시오. `wait_for_async_insert`가 `1`이면 서버는 데이터를 기록한 후에 응답을 보냅니다. `0`이면 서버는 데이터를 수신하는 즉시 응답을 보내므로, 클라이언트는 삽입 오류를 전달받지 못합니다.
+비동기 삽입은 `ExecContext` 메서드를 사용해 삽입을 실행하면 구현할 수 있습니다. 아래와 같이 비동기 모드가 활성화된 Context를 전달해야 합니다. 이렇게 하면 클라이언트가 서버의 삽입 완료까지 기다릴지, 아니면 데이터가 수신되는 즉시 응답할지를 사용자가 지정할 수 있습니다. 이는 사실상 [wait&#95;for&#95;async&#95;insert](/ko/reference/settings/session-settings#wait_for_async_insert) 매개변수를 제어합니다.
 
 ```go
 const ddl = `
@@ -327,62 +327,20 @@ const ddl = `
 if _, err := conn.Exec(ddl); err != nil {
     return err
 }
-ctx := clickhouse.Context(context.Background(), clickhouse.WithSettings(clickhouse.Settings{
-    "async_insert":          1,
-    "wait_for_async_insert": 0,
-}))
-for i := 0; i < 100; i++ {
-    _, err := conn.ExecContext(ctx, `INSERT INTO example VALUES (?, ?, [1, 2, 3, 4, 5, 6, 7, 8, 9], now())`,
-        i, "Golang SQL database driver")
-    if err != nil {
-        return err
+ctx := clickhouse.Context(context.Background(), clickhouse.WithStdAsync(false))
+{
+    for i := 0; i < 100; i++ {
+        _, err := conn.ExecContext(ctx, fmt.Sprintf(`INSERT INTO example VALUES (
+            %d, '%s', [1, 2, 3, 4, 5, 6, 7, 8, 9], now()
+        )`, i, "Golang SQL database driver"))
+        if err != nil {
+            return err
+        }
     }
 }
 ```
 
-[전체 예시](https://github.com/ClickHouse/clickhouse-go/blob/main/examples/std/async_native.go)
-
-### 배치를 사용한 비동기 삽입 {#async-insert-batch}
-
-이 설정은 배치 삽입에도 적용됩니다. 배치는 `PrepareContext`에 전달한 컨텍스트만 사용하므로, 설정이 포함된 컨텍스트를 `PrepareContext`에 전달하십시오. `Stmt.ExecContext`에 전달한 컨텍스트는 배치에 영향을 주지 않습니다. `Commit`은 `PrepareContext`에 전달한 컨텍스트의 설정으로 배치를 전송합니다.
-
-```go
-ctx := clickhouse.Context(context.Background(), clickhouse.WithSettings(clickhouse.Settings{
-    "async_insert":          1,
-    "wait_for_async_insert": 1,
-}))
-tx, err := conn.Begin()
-if err != nil {
-    return err
-}
-stmt, err := tx.PrepareContext(ctx, "INSERT INTO example") // the settings must be on this context
-if err != nil {
-    return err
-}
-for i := 0; i < 100; i++ {
-    if _, err := stmt.Exec(i, "Golang SQL database driver", []uint8{1, 2, 3, 4, 5, 6, 7, 8, 9}, time.Now()); err != nil {
-        return err
-    }
-}
-return tx.Commit()
-```
-
-### ClickHouse 26.2 이상에서는 비동기 삽입이 기본값입니다 {#async-insert-default}
-
-ClickHouse 26.2 이상에서는 `async_insert=1` 및 `wait_for_async_insert=1`이 기본으로 설정됩니다. 따라서 삽입 빈도가 낮으면 서버가 데이터를 쓰기 전에 버퍼에 보관하므로 각 `INSERT`에 50 ms 이상이 소요됩니다. `ExecContext` 호출마다 행을 하나씩 전송하면 goroutine 하나가 초당 약 5~20회만 삽입할 수 있습니다. 자세한 설명은 [ClickHouse 26.2 이상에서는 비동기 삽입이 기본값입니다](/ko/integrations/language-clients/go/clickhouse-api#async-insert-default)를 참조하십시오.
-
-이를 방지하려면 여러 행을 하나의 배치로 묶어 전송하거나, 해당 쿼리에서 비동기 삽입을 비활성화하십시오.
-
-```go
-ctx := clickhouse.Context(context.Background(), clickhouse.WithSettings(clickhouse.Settings{
-    "async_insert": 0,
-}))
-if _, err := conn.ExecContext(ctx, "INSERT INTO example VALUES (1)"); err != nil {
-    return err
-}
-```
-
-`WithAsync`와 `WithStdAsync`는 사용 중단 권고되었습니다. 대체 방법은 [`WithAsync`와 `AsyncInsert` 사용 중단 권고](/ko/integrations/language-clients/go/clickhouse-api#async-insert-deprecated)를 참조하십시오.
+[전체 예시](https://github.com/ClickHouse/clickhouse-go/blob/main/examples/std/async.go)
 
 ## 서버 측 쿼리 매개변수 {#server-side-query-parameters}
 
@@ -436,18 +394,18 @@ fmt.Printf("Named bind count: %d\n", count)
 
 [special cases](/ko/integrations/language-clients/go/clickhouse-api#special-cases)도 여전히 적용됩니다.
 
-## 컨텍스트 사용 {#using-context}
+## Using context {#using-context}
 
-표준 API는 [ClickHouse API](/ko/integrations/language-clients/go/clickhouse-api#using-context)와 마찬가지로 컨텍스트를 통해 마감 시간, 취소 신호, 기타 요청 범위 값을 전달하는 기능을 지원합니다. ClickHouse API와 달리, 이 기능은 메서드의 `Context` 변형을 사용해 구현합니다. 즉, 기본적으로 background 컨텍스트를 사용하는 `Exec` 같은 메서드에는 컨텍스트를 첫 번째 매개변수로 전달할 수 있는 `ExecContext` 변형이 있습니다. 이를 통해 애플리케이션 흐름의 어느 단계에서나 컨텍스트를 전달할 수 있습니다. 예를 들어, `ConnContext`를 통해 연결을 설정할 때나 `QueryRowContext`를 통해 쿼리 행을 요청할 때 컨텍스트를 전달할 수 있습니다. 사용 가능한 모든 메서드의 예시는 아래와 같습니다.
+표준 API는 [ClickHouse API](/ko/integrations/language-clients/go/clickhouse-api#using-context)와 마찬가지로 context를 통해 마감 시간, 취소 신호, 기타 요청 범위 값을 전달하는 기능을 지원합니다. ClickHouse API와 달리, 이 기능은 메서드의 `Context` 변형을 사용해 구현합니다. 즉, 기본적으로 background context를 사용하는 `Exec` 같은 메서드에는 context를 첫 번째 매개변수로 전달할 수 있는 `ExecContext` 변형이 있습니다. 이를 통해 애플리케이션 흐름의 어느 단계에서나 context를 전달할 수 있습니다. 예를 들어, `ConnContext`를 통해 연결을 설정할 때나 `QueryRowContext`를 통해 쿼리 행을 요청할 때 context를 전달할 수 있습니다. 사용 가능한 모든 메서드의 예시는 아래와 같습니다.
 
-컨텍스트를 사용해 마감 시간, 취소 신호, Query id, quota 키, 연결 설정을 전달하는 방법에 대한 자세한 내용은 ClickHouse API의 [컨텍스트 사용](/ko/integrations/language-clients/go/clickhouse-api#using-context)을 참조하십시오.
+context를 사용해 마감 시간, 취소 신호, Query id, quota 키, 연결 설정을 전달하는 방법에 대한 자세한 내용은 ClickHouse API의 [Context 사용](/ko/integrations/language-clients/go/clickhouse-api#using-context)를 참조하십시오.
 
 ```go
 ctx := clickhouse.Context(context.Background(), clickhouse.WithSettings(clickhouse.Settings{
     "async_insert": "1",
 }))
 
-// queries can be cancelled using the context
+// context를 사용하여 쿼리를 취소할 수 있습니다
 ctx, cancel := context.WithCancel(context.Background())
 go func() {
     cancel()
@@ -456,15 +414,15 @@ if err = conn.QueryRowContext(ctx, "SELECT sleep(3)").Scan(); err == nil {
     return fmt.Errorf("expected cancel")
 }
 
-// set a deadline for a query - this will cancel the query after the absolute time is reached. Again terminates the connection only,
-// queries will continue to completion in ClickHouse
+// 쿼리에 데드라인을 설정합니다 - 절대 시간에 도달하면 쿼리가 취소됩니다. 마찬가지로 연결만 종료되며,
+// 쿼리는 ClickHouse에서 완료될 때까지 계속 실행됩니다
 ctx, cancel = context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
 defer cancel()
 if err := conn.PingContext(ctx); err == nil {
-    return fmt.Errorf("expected deadline exceeded")
+    return fmt.Errorf("expected deadline exceeeded")
 }
 
-// set a query id to assist tracing queries in logs e.g. see system.query_log
+// 로그에서 쿼리 추적을 위해 쿼리 id를 설정합니다 (예: system.query_log 참조)
 var one uint8
 ctx = clickhouse.Context(context.Background(), clickhouse.WithQueryID(uuid.NewString()))
 if err = conn.QueryRowContext(ctx, "SELECT 1").Scan(&one); err != nil {
@@ -476,14 +434,14 @@ defer func() {
     conn.ExecContext(context.Background(), "DROP QUOTA IF EXISTS foobar")
 }()
 ctx = clickhouse.Context(context.Background(), clickhouse.WithQuotaKey("abcde"))
-// set a quota key - first create the quota
+// quota 키를 설정합니다 - 먼저 quota를 생성합니다
 if _, err = conn.ExecContext(ctx, "CREATE QUOTA IF NOT EXISTS foobar KEYED BY client_key FOR INTERVAL 1 minute MAX queries = 5 TO default"); err != nil {
     return err
 }
 
-// queries can be cancelled using the context
+// context를 사용하여 쿼리를 취소할 수 있습니다
 ctx, cancel = context.WithCancel(context.Background())
-// we will get some results before cancel
+// 취소 전에 일부 결과를 가져옵니다
 ctx = clickhouse.Context(ctx, clickhouse.WithSettings(clickhouse.Settings{
     "max_block_size": "1",
 }))
@@ -511,7 +469,7 @@ for rows.Next() {
         cancel()
     }
 }
-// NOTE: Do not skip rows.Err() check
+// 참고: rows.Err() 확인을 생략하지 마십시오
 if err := rows.Err(); err != nil {
     return err
 }

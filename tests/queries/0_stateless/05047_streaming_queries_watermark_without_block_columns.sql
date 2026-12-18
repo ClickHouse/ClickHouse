@@ -22,8 +22,8 @@ SELECT sum(value) FROM t_streaming_duplicate_keys STREAM BOUNDED WATERMARK FOR e
 
 -- The filter keeps a single row of a duplicate-key run; the time attribute must be its own
 -- event time, not the event time of a dropped twin with the same key.
-SELECT value, timeAttribute() FROM t_streaming_duplicate_keys STREAM BOUNDED WATERMARK FOR event_time AS event_time PREWHERE value = 10;
+SELECT value, _time_attribute FROM t_streaming_duplicate_keys STREAM BOUNDED WATERMARK FOR event_time AS event_time PREWHERE value = 10;
 
-SELECT value, time_attribute FROM (
-    SELECT value, timeAttribute() AS time_attribute FROM t_streaming_duplicate_keys STREAM BOUNDED WATERMARK FOR event_time AS event_time WHERE value IN (0, 7, 14)
+SELECT value, _time_attribute FROM (
+    SELECT value, _time_attribute FROM t_streaming_duplicate_keys STREAM BOUNDED WATERMARK FOR event_time AS event_time WHERE value IN (0, 7, 14)
 ) ORDER BY value;

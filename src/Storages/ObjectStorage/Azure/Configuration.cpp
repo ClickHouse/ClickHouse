@@ -1,12 +1,10 @@
 #include "config.h"
 #include <Poco/URI.h>
-#include <Disks/IDisk.h>
 
 
 #if USE_AZURE_BLOB_STORAGE
 
 #include <Common/assert_cast.h>
-#include <Common/StringUtils.h>
 #include <Storages/ObjectStorage/Azure/Configuration.h>
 #include <azure/storage/common/storage_credential.hpp>
 #include <Storages/NamedCollectionsHelpers.h>
@@ -16,23 +14,18 @@
 #include <Disks/DiskObjectStorage/ObjectStorages/AzureBlobStorage/AzureObjectStorage.h>
 #include <Storages/checkAndGetLiteralArgument.h>
 #include <Formats/FormatFactory.h>
-#include <IO/parseURI.h>
 #include <azure/storage/blobs.hpp>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Interpreters/Context.h>
 #include <azure/identity/managed_identity_credential.hpp>
 #include <azure/identity/workload_identity_credential.hpp>
 #include <azure/identity/client_secret_credential.hpp>
-#include <Core/ServerSettings.h>
 #include <Core/Settings.h>
 #include <Common/RemoteHostFilter.h>
-#include <Common/logger_useful.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTLiteral.h>
 #include <Storages/ObjectStorage/Utils.h>
-#include <TableFunctions/ITableFunction.h>
-#include <base/scope_guard.h>
 
 namespace DB
 {
@@ -42,16 +35,10 @@ namespace Setting
     extern const SettingsBool azure_ignore_file_doesnt_exist;
     extern const SettingsUInt64 azure_list_object_keys_size;
     extern const SettingsBool azure_skip_empty_files;
-    extern const SettingsBool azure_skip_hidden_files;
     extern const SettingsBool azure_throw_on_zero_files_match;
     extern const SettingsBool azure_truncate_on_insert;
     extern const SettingsSchemaInferenceMode schema_inference_mode;
     extern const SettingsBool schema_inference_use_cache_for_azure;
-}
-
-namespace ServerSetting
-{
-    extern const ServerSettingsBool s3_load_table_anonymously_if_credentials_restricted;
 }
 
 namespace ErrorCodes
@@ -60,12 +47,12 @@ namespace ErrorCodes
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
 }
 
-[[clang::no_destroy]] const std::unordered_set<std::string_view> required_configuration_keys = {
+const std::unordered_set<std::string_view> required_configuration_keys = {
     "blob_path",
     "container",
 };
 
-[[clang::no_destroy]] const std::unordered_set<std::string_view> optional_configuration_keys = {
+const std::unordered_set<std::string_view> optional_configuration_keys = {
     "format",
     "compression",
     "structure",
@@ -80,46 +67,6 @@ namespace ErrorCodes
     "tenant_id",
 };
 
-static constexpr std::string_view metadata_key_prefix = "metadata.";
-
-/// Azure requires metadata names to be valid C# identifiers.
-static void validateBlobMetadataName(const String & name)
-{
-    auto is_start = [](char c) { return isAlphaASCII(c) || c == '_'; };
-    if (name.empty() || !is_start(name[0])
-        || !std::all_of(name.begin() + 1, name.end(), [&](char c) { return is_start(c) || isNumericASCII(c); }))
-        throw Exception(
-            ErrorCodes::BAD_ARGUMENTS,
-            "Invalid Azure blob metadata name `{}`: it must start with a letter or underscore "
-            "and contain only letters, digits and underscores",
-            name);
-}
-
-/// The value is sent verbatim in an `x-ms-meta-*` header of an authenticated request.
-static void validateBlobMetadataValue(const String & name, const String & value)
-{
-    if (value.empty() || !std::all_of(value.begin(), value.end(), isPrintableASCII))
-        throw Exception(
-            ErrorCodes::BAD_ARGUMENTS,
-            "Invalid value of Azure blob metadata `{}`: it must be non-empty and contain only printable ASCII characters",
-            name);
-}
-
-String StorageAzureConfiguration::getRawURI() const
-{
-    /// A disk adds a key prefix that the URL does not name.
-    if (disk)
-        return {};
-    return ITableFunction::getAzureURIForAccessCheck(connection_params.getContainerURLWithoutSAS(), blob_path.path);
-}
-
-String StorageAzureConfiguration::getURIForAccessCheck(const String & write_path) const
-{
-    if (disk)
-        return {};
-    return ITableFunction::getAzureURIForAccessCheck(connection_params.getContainerURLWithoutSAS(), write_path);
-}
-
 SecretArgumentsSpec StorageAzureConfiguration::getSecretArgumentsSpec() const
 {
     return azureTableEngineSecretArguments();
@@ -127,7 +74,7 @@ SecretArgumentsSpec StorageAzureConfiguration::getSecretArgumentsSpec() const
 
 void StorageAzureConfiguration::check(ContextPtr context)
 {
-    auto url = parseURI(connection_params.getConnectionURLWithoutQuery());
+    auto url = Poco::URI(connection_params.getConnectionURLWithoutQuery());
     context->getGlobalContext()->getRemoteHostFilter().checkURL(url);
     StorageObjectStorageConfiguration::check(context);
 }
@@ -144,7 +91,6 @@ StorageObjectStorageQuerySettings StorageAzureConfiguration::getQuerySettings(co
         .list_object_keys_size = settings[Setting::azure_list_object_keys_size],
         .throw_on_zero_files_match = settings[Setting::azure_throw_on_zero_files_match],
         .ignore_non_existent_file = settings[Setting::azure_ignore_file_doesnt_exist],
-        .skip_hidden_files = settings[Setting::azure_skip_hidden_files],
     };
 }
 
@@ -152,20 +98,6 @@ ObjectStoragePtr StorageAzureConfiguration::createObjectStorage(ContextPtr conte
 {
     assertInitialized();
     check(context);
-
-    connection_params.anonymous_fallback_for_server_credentials = connection_params.forbid_implicit_credentials
-        && is_loading_from_existing_metadata
-        && (context->getGlobalContext()->getServerSettings()[ServerSetting::s3_load_table_anonymously_if_credentials_restricted]
-            || force_anonymous_load_fallback);
-
-    if (connection_params.anonymous_fallback_for_server_credentials && connection_params.checkOrDropServerManagedCredentials())
-        LOG_WARNING(
-            getLogger("StorageAzureConfiguration"),
-            "Loading this table with an Azure client that has no credentials: its definition uses the server's "
-            "own identity, which is restricted for user queries "
-            "(s3_allow_server_credentials_in_user_queries = 0). It stays inaccessible until its credentials "
-            "resolve to a permitted source; set s3_load_table_anonymously_if_credentials_restricted = 0 to "
-            "fail loading instead.");
 
     auto settings = AzureBlobStorage::getRequestSettings(context->getSettingsRef());
     auto client = AzureBlobStorage::getContainerClient(connection_params, is_readonly);
@@ -197,20 +129,12 @@ AzureBlobStorage::ConnectionParams getAzureConnectionParams(
         if (!client_id || !tenant_id)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Both 'client_id' and 'tenant_id' need to be provided, but '{}' is missing", client_id ? "tenant_id" : "client_id");
 
-        /// Same heuristic as AzureBlobStorage::isConnectionString: a URL starts with http.
-        if (!connection_url.empty() && !connection_url.starts_with("http") && !connection_url.starts_with("abfss"))
-            throw Exception(
-                ErrorCodes::BAD_ARGUMENTS,
-                "Azure workload identity cannot be used with a connection_string; pass storage_account_url instead");
-
         connection_params.endpoint.storage_account_url = connection_url;
         connection_params.endpoint.container_name = container_name;
         Azure::Identity::WorkloadIdentityCredentialOptions options;
         options.ClientId = *client_id;
         options.TenantId = *tenant_id;
         connection_params.auth_method = std::make_shared<Azure::Identity::WorkloadIdentityCredential>(options);
-        connection_params.workload_identity_client_id = *client_id;
-        connection_params.workload_identity_tenant_id = *tenant_id;
     }
 
     if (account_name || account_key)
@@ -235,11 +159,6 @@ AzureBlobStorage::ConnectionParams getAzureConnectionParams(
     }
 
     connection_params.client_options = AzureBlobStorage::getClientOptions(local_context, local_context->getSettingsRef(), *request_settings, /*for_disk=*/ false);
-
-    /// Captured here because the client is built later, sometimes from the global context.
-    connection_params.forbid_implicit_credentials = local_context->shouldRestrictUserQueryS3Credentials();
-    connection_params.follows_session_restriction = true;
-
     return connection_params;
 }
 
@@ -294,7 +213,7 @@ void AzureStorageParsedArguments::fillBlobsFromURLCommon(String & connection_url
 
 void AzureStorageParsedArguments::fromNamedCollection(const NamedCollection & collection, ContextPtr context)
 {
-    validateNamedCollection(collection, required_configuration_keys, optional_configuration_keys, isAzureBlobMetadataKey);
+    validateNamedCollection(collection, required_configuration_keys, optional_configuration_keys);
 
     String connection_url;
     String container_name;
@@ -350,24 +269,6 @@ void AzureStorageParsedArguments::fromNamedCollection(const NamedCollection & co
         partition_columns_in_data_file = partition_strategy_type != PartitionStrategyFactory::StrategyType::HIVE;
 
     connection_params = getAzureConnectionParams(connection_url, container_name, account_name, account_key, client_id, tenant_id, context);
-
-    for (const auto & key : collection.getKeys())
-    {
-        if (!isAzureBlobMetadataKey(key))
-            continue;
-        String name = key.substr(metadata_key_prefix.size());
-        validateBlobMetadataName(name);
-        String value = collection.get<String>(key);
-        validateBlobMetadataValue(name, value);
-
-        /// Azure metadata names are case-insensitive, and the SDK sends them in lowercase.
-        toLowerASCII(name);
-        if (!connection_params.blob_metadata.emplace(name, std::move(value)).second)
-            throw Exception(
-                ErrorCodes::BAD_ARGUMENTS,
-                "Duplicate Azure blob metadata name `{}`: metadata names are case-insensitive",
-                name);
-    }
 }
 
 static ASTPtr extractExtraCredentials(ASTs & args)
@@ -492,11 +393,6 @@ void AzureStorageParsedArguments::initializeForOneLake(ASTs & args, ContextPtr c
 void AzureStorageParsedArguments::fromAST(ASTs & engine_args, ContextPtr context, bool with_structure)
 {
     auto extra_credentials = extractExtraCredentials(engine_args);
-    /// engine_args is the persisted engine definition; keep the credentials in it.
-    SCOPE_EXIT({
-        if (extra_credentials)
-            engine_args.push_back(extra_credentials);
-    });
 
     const size_t count = countPositionalArguments(engine_args);
     /// Like the positional arguments, the key-value arguments are persisted with evaluated values.
@@ -1124,7 +1020,7 @@ void StorageAzureConfiguration::fromAST(ASTs & engine_args, ContextPtr context, 
             parsed_arguments.connection_params.auth_method = std::make_shared<Azure::Identity::ClientSecretCredential>(
                 onelake_tenant_id,
                 onelake_client_id,
-                std::string(onelake_client_secret)
+                onelake_client_secret
             );
         }
     }
