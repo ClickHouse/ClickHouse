@@ -79,6 +79,12 @@ SELECT toTypeName([(1, 2), (3, '4')]) SETTINGS use_variant_as_common_type_for_tu
 SELECT toTypeName(if(number = 0, (1, 2), (3, toString(number)))) FROM numbers(1) SETTINGS use_variant_as_common_type_for_tuple_elements = 0;
 SELECT toTypeName([((1, 2), 'a'), ((3, '4'), 'b')]) SETTINGS use_variant_as_common_type_for_tuple_elements = 0;
 SELECT toTypeName(CASE number WHEN 0 THEN (1, 2) ELSE (3, '4') END) FROM numbers(1) SETTINGS use_variant_as_common_type_for_tuple_elements = 0;
+SELECT toTypeName(array((1, 2), (3, toString(number)))) FROM numbers(1) SETTINGS use_variant_as_common_type_for_tuple_elements = 0;
+SELECT toTypeName(multiIf(number = 0, (1, 2), number = 1, ('a', 3), (toDate('2020-01-01'), 4))) FROM numbers(1) SETTINGS use_variant_as_common_type_for_tuple_elements = 0;
+SELECT toTypeName(map('a', (1, 2), 'b', (3, '4'))) SETTINGS use_variant_as_common_type_for_tuple_elements = 0;
+SELECT toTypeName(coalesce(if(number = 0, NULL, (1, 2)), (3, '4'))) FROM numbers(1) SETTINGS use_variant_as_common_type_for_tuple_elements = 0;
+SELECT toTypeName(ifNull(if(number = 0, NULL, (1, 2)), (3, '4'))) FROM numbers(1) SETTINGS use_variant_as_common_type_for_tuple_elements = 0;
+SELECT toTypeName(x) FROM (SELECT (1, 2) AS x UNION ALL SELECT (3, 'x')) LIMIT 1 SETTINGS use_variant_as_common_type_for_tuple_elements = 0;
 SELECT toTypeName(x) FROM merge(currentDatabase(), '^tvc_m[12]$') LIMIT 1 SETTINGS use_variant_as_common_type_for_tuple_elements = 0;
 SELECT toTypeName([(1, 2), (3, '4')]) SETTINGS compatibility = '26.12';
 
