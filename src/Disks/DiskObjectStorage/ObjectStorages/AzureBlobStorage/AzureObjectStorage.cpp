@@ -221,7 +221,7 @@ bool AzureObjectStorage::exists(const StoredObject & object) const
 
     try
     {
-        auto blob_client = client_ptr->GetBlobClient(object.remote_path);
+        auto blob_client = client_ptr->GetBlobClient(object.remote_path, blob_version_id);
         blob_client.GetProperties();
         return true;
     }
@@ -772,6 +772,8 @@ void AzureObjectStorage::tagObjects( /// NOLINT
     const std::string & tag_value,
     StoredObjects * successful_objects)
 {
+    throwIfReadsBlobVersion("tag");
+
     auto client_ptr = client.get();
     setAzureBlobTag(client_ptr, objects, tag_key, tag_value, successful_objects);
 }
@@ -836,6 +838,8 @@ void AzureObjectStorage::copyObject( /// NOLINT
     const WriteSettings &,
     std::optional<ObjectAttributes> object_to_attributes)
 {
+    throwIfReadsBlobVersion("copy");
+
     auto settings_ptr = settings.get();
     auto client_ptr = client.get();
     auto object_metadata = getObjectMetadata(object_from.remote_path, false);
