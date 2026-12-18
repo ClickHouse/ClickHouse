@@ -22,12 +22,15 @@ INSERT INTO $db.records VALUES (1, '2100-01-01', '2100-01-01', 'public_1', 'secr
 GRANT SELECT(id, pd, public), ALTER UPDATE, ALTER TTL ON $db.records TO $user;
 EOF
 
+# An alias with the name of a column does not hide the column: with `prefer_column_name_to_alias` the column is read.
 echo "-- denied: expressions reading columns without SELECT"
 ${CLICKHOUSE_CLIENT} --user "$user" --mutations_sync 2 <<EOF
 ALTER TABLE $db.records UPDATE public = secret WHERE 1; -- { serverError ACCESS_DENIED }
 ALTER TABLE $db.records UPDATE public = 'x' WHERE secret = 'secret_1'; -- { serverError ACCESS_DENIED }
 ALTER TABLE $db.records UPDATE public = t.a WHERE 1; -- { serverError ACCESS_DENIED }
 UPDATE $db.records SET public = secret WHERE 1 SETTINGS enable_lightweight_update = 1; -- { serverError ACCESS_DENIED }
+ALTER TABLE $db.records UPDATE public = (toString(id) AS secret) WHERE secret = 'secret_1'; -- { serverError ACCESS_DENIED }
+UPDATE $db.records SET public = 'x' WHERE (toString(id) AS secret) != '' AND secret = 'secret_1' SETTINGS enable_lightweight_update = 1, prefer_column_name_to_alias = 1; -- { serverError ACCESS_DENIED }
 ALTER TABLE $db.records MODIFY TTL d + INTERVAL 1 DAY; -- { serverError ACCESS_DENIED }
 ALTER TABLE $db.records MODIFY TTL pd + INTERVAL 1 DAY GROUP BY id SET public = any(secret); -- { serverError ACCESS_DENIED }
 EOF

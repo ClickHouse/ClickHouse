@@ -16,15 +16,12 @@ Names getColumnsReadByExpressionsOverTable(
     const ContextPtr & context,
     const NameSet & columns_to_skip)
 {
-    /// The table as `TreeRewriter` describes the tables of a `SELECT`. Without metadata it has no columns:
-    /// then only the table prefix is stripped from the identifiers.
+    /// The table as `TreeRewriter` describes the tables of a `SELECT`, without its columns: then the visitor only
+    /// strips the prefix of `t.col` and `db.t.col`, and a name that is not a column is checked as written.
     DatabaseAndTableWithAlias table;
     table.database = table_id.database_name;
     table.table = table_id.table_name;
-    TablesWithColumns tables;
-    tables.emplace_back(table, metadata ? metadata->getColumns().getAll() : NamesAndTypesList{});
-    if (metadata)
-        tables.back().addHiddenColumns(metadata->virtuals.getNamesAndTypes(VirtualsKind::All, VirtualsMaterializationPlace::All));
+    const TablesWithColumns tables{TableWithColumnNamesAndTypes(table, NamesAndTypesList{})};
 
     RequiredSourceColumnsVisitor::Data required_columns;
     for (const auto & expression : expressions)
@@ -36,7 +33,7 @@ Names getColumnsReadByExpressionsOverTable(
         /// The passes `TreeRewriter` runs on a `SELECT` before it collects the source columns: `t.col` becomes `col`,
         /// and the right side of `IN` and the names in `dictGet` / `joinGet` are marked as tables, unless they are
         /// aliases of the expression.
-        TranslateQualifiedNamesVisitor::Data translate_data(/* source_columns_= */ {}, tables, /* has_columns_= */ static_cast<bool>(metadata));
+        TranslateQualifiedNamesVisitor::Data translate_data(/* source_columns_= */ {}, tables, /* has_columns_= */ false);
         TranslateQualifiedNamesVisitor(translate_data).visit(copy);
 
         Aliases aliases;
@@ -47,7 +44,14 @@ Names getColumnsReadByExpressionsOverTable(
         RequiredSourceColumnsVisitor(required_columns).visit(copy);
     }
 
+    /// `requiredColumns` leaves out a name that an alias of the expression defines, like `secret` in
+    /// `(f(x) AS secret) != '' AND secret = 'y'`. But with `prefer_column_name_to_alias` the analyzer reads the
+    /// column of that name, so a name that is a column is required anyway. Without the table every name is.
     NameSet names = required_columns.requiredColumns();
+    for (const auto & [name, _] : required_columns.required_names)
+        if (!metadata || metadata->getColumns().hasColumnOrSubcolumn(GetColumnsOptions::All, name) || metadata->isVirtualColumn(name))
+            names.insert(name);
+
     std::erase_if(names, [&](const String & name)
     {
         return std::ranges::any_of(columns_to_skip, [&](const String & skipped)

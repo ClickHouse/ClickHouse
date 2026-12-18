@@ -31,6 +31,7 @@ ALTER TABLE $db.records UPDATE _row_exists = 0 WHERE secret = 'secret_1'; -- { s
 DELETE FROM $db.records WHERE secret = 'secret_1'; -- { serverError ACCESS_DENIED }
 DELETE FROM $db.records WHERE secret = 'secret_1' SETTINGS enable_lightweight_update = 1, lightweight_delete_mode = 'lightweight_update_force'; -- { serverError ACCESS_DENIED }
 DELETE FROM $db.records WHERE records.secret = 'secret_1'; -- { serverError ACCESS_DENIED }
+DELETE FROM $db.records WHERE (toString(id) AS secret) != '' AND secret = 'secret_1' SETTINGS enable_lightweight_update = 1, lightweight_delete_mode = 'lightweight_update_force', prefer_column_name_to_alias = 1; -- { serverError ACCESS_DENIED }
 EOF
 
 echo "-- data unchanged"

@@ -30,6 +30,7 @@ ALTER TABLE $db.records ADD COLUMN c2 String ALIAS t.a; -- { serverError ACCESS_
 ALTER TABLE $db.records ADD COLUMN c3 String ALIAS public, ADD COLUMN c4 String ALIAS concat(c3, secret); -- { serverError ACCESS_DENIED }
 ALTER TABLE $db.records ADD COLUMN c5 String ALIAS c; -- { serverError ACCESS_DENIED }
 ALTER TABLE $db.records ADD COLUMN IF NOT EXISTS c String ALIAS secret; -- { serverError ACCESS_DENIED }
+ALTER TABLE $db.records MODIFY COLUMN public String ALIAS concat((toString(id) AS secret), secret); -- { serverError ACCESS_DENIED }
 SELECT public FROM $db.records;
 EOF
 

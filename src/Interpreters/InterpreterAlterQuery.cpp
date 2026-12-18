@@ -1240,10 +1240,9 @@ AccessRightsElements InterpreterAlterQuery::getRequiredAccess(const StoragePtr &
         alter.command_list->children,
         [](const auto & child) { return child->template as<ASTAlterCommand &>().sql_security != nullptr; });
 
-    /// The expressions of the commands need `SELECT` on the columns they read, otherwise `ADD COLUMN c ALIAS secret`,
-    /// `UPDATE public = secret`, `DELETE WHERE secret = 'x'` or `MODIFY TTL ... SET public = any(secret)` would expose
-    /// a column the user cannot read. A column added by an earlier command of this `ALTER` is not read: it does not
-    /// exist yet, and its own expression is checked. `ADD COLUMN IF NOT EXISTS` does not count, the column may exist.
+    /// The expressions of the commands need `SELECT` on the columns they read, otherwise e.g. `ADD COLUMN c ALIAS secret`
+    /// exposes a column the user cannot read. A column added by an earlier command of this `ALTER` does not exist yet
+    /// and is not read; `ADD COLUMN IF NOT EXISTS` does not count, the column may exist.
     const StorageMetadataHandle metadata = storage ? storage->getInMemoryMetadataPtr(getContext(), /*bypass_metadata_cache=*/ false) : StorageMetadataHandle{};
     NameSet columns_added_by_statement;
     for (const auto & child : alter.command_list->children)
