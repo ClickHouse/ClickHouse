@@ -30,9 +30,9 @@ SELECT toNullable(number) AS k FROM numbers(100) UNION DISTINCT SELECT toNullabl
 SETTINGS max_rows_in_distinct = 150, group_by_two_level_threshold = 0, enable_parallel_single_level_merge = 1 FORMAT Null; -- { serverError SET_SIZE_LIMIT_EXCEEDED }
 SELECT toNullable(number) AS k FROM numbers(100) UNION DISTINCT SELECT toNullable(number + 100) AS k FROM numbers(100)
 SETTINGS max_rows_in_distinct = 150, group_by_two_level_threshold = 1, enable_parallel_single_level_merge = 1 FORMAT Null; -- { serverError SET_SIZE_LIMIT_EXCEEDED }
-SELECT number, toUInt32(number) FROM numbers(100) UNION DISTINCT SELECT number + 100, toUInt32(number) FROM numbers(100)
+SELECT tuple(number, toString(number)) AS k FROM numbers(100) UNION DISTINCT SELECT tuple(number + 100, toString(number + 100)) AS k FROM numbers(100)
 SETTINGS max_rows_in_distinct = 150, group_by_two_level_threshold = 0, enable_parallel_single_level_merge = 1 FORMAT Null; -- { serverError SET_SIZE_LIMIT_EXCEEDED }
-SELECT number, toUInt32(number) FROM numbers(100) UNION DISTINCT SELECT number + 100, toUInt32(number) FROM numbers(100)
+SELECT tuple(number, toString(number)) AS k FROM numbers(100) UNION DISTINCT SELECT tuple(number + 100, toString(number + 100)) AS k FROM numbers(100)
 SETTINGS max_rows_in_distinct = 150, group_by_two_level_threshold = 1, enable_parallel_single_level_merge = 1 FORMAT Null; -- { serverError SET_SIZE_LIMIT_EXCEEDED }
 SELECT number AS k FROM numbers(200000) UNION DISTINCT SELECT number + 200000 AS k FROM numbers(200000)
 SETTINGS max_rows_in_distinct = 300000, group_by_two_level_threshold = 0, enable_parallel_single_level_merge = 1 FORMAT Null; -- { serverError SET_SIZE_LIMIT_EXCEEDED }

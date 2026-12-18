@@ -73,16 +73,24 @@ SELECT arraySort(groupArray(tuple(*))) FROM (SELECT DISTINCT toUInt32(number % 3
 SELECT arraySort(groupArray(tuple(*))) FROM (SELECT DISTINCT number % 3 FROM numbers_mt(10000));
 SELECT arraySort(groupArray(tuple(*))) FROM (SELECT DISTINCT toUInt128(number % 3) FROM numbers_mt(10000));
 SELECT arraySort(groupArray(tuple(*))) FROM (SELECT DISTINCT toUInt256(number % 3) FROM numbers_mt(10000));
+SELECT arraySort(groupArray(tuple(*))) FROM (SELECT DISTINCT toFloat64(number % 3) FROM numbers_mt(10000));
 SELECT arraySort(groupArray(tuple(*))) FROM (SELECT DISTINCT toString(number % 3) FROM numbers_mt(10000));
 SELECT arraySort(groupArray(tuple(*))) FROM (SELECT DISTINCT toString(number % 3) FROM numbers_mt(10000))
 SETTINGS enable_packed_string_keys_in_aggregation = 0;
 SELECT arraySort(groupArray(tuple(*))) FROM (SELECT DISTINCT toFixedString(toString(number % 3), 8) FROM numbers_mt(10000));
+SELECT arraySort(groupArray(tuple(*))) FROM (SELECT DISTINCT CAST(toString(number % 3), 'LowCardinality(String)') FROM numbers_mt(10000));
 SELECT arraySort(groupArray(tuple(*))) FROM (SELECT DISTINCT if(number % 3 = 0, NULL, toUInt32(number % 3)) FROM numbers_mt(10000));
+SELECT arraySort(groupArray(tuple(*))) FROM (SELECT DISTINCT CAST(if(number % 3 = 0, NULL, toString(number % 3)), 'LowCardinality(Nullable(String))') FROM numbers_mt(10000));
 SELECT arraySort(groupArray(tuple(*))) FROM (SELECT DISTINCT toUInt16(number % 3), toUInt16(number % 2) FROM numbers_mt(10000));
 SELECT arraySort(groupArray(tuple(*))) FROM (SELECT DISTINCT toUInt32(number % 3), toUInt32(number % 2) FROM numbers_mt(10000));
 SELECT arraySort(groupArray(tuple(*))) FROM (SELECT DISTINCT number % 3, number % 2 FROM numbers_mt(10000));
 SELECT arraySort(groupArray(tuple(*))) FROM (SELECT DISTINCT toUInt128(number % 3), toUInt128(number % 2) FROM numbers_mt(10000));
 SELECT arraySort(groupArray(tuple(*))) FROM (SELECT DISTINCT if(number % 3 = 0, NULL, number % 3), number % 2 FROM numbers_mt(10000));
+SELECT arraySort(groupArray(tuple(*))) FROM (SELECT DISTINCT toString(number % 3), toString(number % 2) FROM numbers_mt(10000));
+SELECT arraySort(groupArray(tuple(*))) FROM (SELECT DISTINCT if(number % 3 = 0, NULL, toString(number % 3)), toString(number % 2) FROM numbers_mt(10000));
+SELECT arraySort(groupArray(tuple(*))) FROM (SELECT DISTINCT [number % 3, number % 2] FROM numbers_mt(10000));
+SELECT arraySort(groupArray(tuple(*))) FROM (SELECT DISTINCT map('k', number % 3) FROM numbers_mt(10000));
+SELECT arraySort(groupArray(tuple(*))) FROM (SELECT DISTINCT tuple(number % 3, toString(number % 2)) FROM numbers_mt(10000));
 SET group_by_two_level_threshold = 1;
 SELECT arraySort(groupArray(tuple(*))) FROM (SELECT DISTINCT toUInt8(number % 3) FROM numbers_mt(10000));
 SELECT arraySort(groupArray(tuple(*))) FROM (SELECT DISTINCT toUInt16(number % 3) FROM numbers_mt(10000));
@@ -90,19 +98,27 @@ SELECT arraySort(groupArray(tuple(*))) FROM (SELECT DISTINCT toUInt32(number % 3
 SELECT arraySort(groupArray(tuple(*))) FROM (SELECT DISTINCT number % 3 FROM numbers_mt(10000));
 SELECT arraySort(groupArray(tuple(*))) FROM (SELECT DISTINCT toUInt128(number % 3) FROM numbers_mt(10000));
 SELECT arraySort(groupArray(tuple(*))) FROM (SELECT DISTINCT toUInt256(number % 3) FROM numbers_mt(10000));
+SELECT arraySort(groupArray(tuple(*))) FROM (SELECT DISTINCT toFloat64(number % 3) FROM numbers_mt(10000));
 SELECT arraySort(groupArray(tuple(*))) FROM (SELECT DISTINCT toString(number % 3) FROM numbers_mt(10000));
 SELECT arraySort(groupArray(tuple(*))) FROM (SELECT DISTINCT toString(number % 3) FROM numbers_mt(10000))
 SETTINGS enable_packed_string_keys_in_aggregation = 0;
 SELECT arraySort(groupArray(tuple(*))) FROM (SELECT DISTINCT toFixedString(toString(number % 3), 8) FROM numbers_mt(10000));
+SELECT arraySort(groupArray(tuple(*))) FROM (SELECT DISTINCT CAST(toString(number % 3), 'LowCardinality(String)') FROM numbers_mt(10000));
 SELECT arraySort(groupArray(tuple(*))) FROM (SELECT DISTINCT if(number % 3 = 0, NULL, toUInt32(number % 3)) FROM numbers_mt(10000));
+SELECT arraySort(groupArray(tuple(*))) FROM (SELECT DISTINCT CAST(if(number % 3 = 0, NULL, toString(number % 3)), 'LowCardinality(Nullable(String))') FROM numbers_mt(10000));
 SELECT arraySort(groupArray(tuple(*))) FROM (SELECT DISTINCT toUInt16(number % 3), toUInt16(number % 2) FROM numbers_mt(10000));
 SELECT arraySort(groupArray(tuple(*))) FROM (SELECT DISTINCT toUInt32(number % 3), toUInt32(number % 2) FROM numbers_mt(10000));
 SELECT arraySort(groupArray(tuple(*))) FROM (SELECT DISTINCT number % 3, number % 2 FROM numbers_mt(10000));
 SELECT arraySort(groupArray(tuple(*))) FROM (SELECT DISTINCT toUInt128(number % 3), toUInt128(number % 2) FROM numbers_mt(10000));
 SELECT arraySort(groupArray(tuple(*))) FROM (SELECT DISTINCT if(number % 3 = 0, NULL, number % 3), number % 2 FROM numbers_mt(10000));
+SELECT arraySort(groupArray(tuple(*))) FROM (SELECT DISTINCT toString(number % 3), toString(number % 2) FROM numbers_mt(10000));
+SELECT arraySort(groupArray(tuple(*))) FROM (SELECT DISTINCT if(number % 3 = 0, NULL, toString(number % 3)), toString(number % 2) FROM numbers_mt(10000));
+SELECT arraySort(groupArray(tuple(*))) FROM (SELECT DISTINCT [number % 3, number % 2] FROM numbers_mt(10000));
+SELECT arraySort(groupArray(tuple(*))) FROM (SELECT DISTINCT map('k', number % 3) FROM numbers_mt(10000));
+SELECT arraySort(groupArray(tuple(*))) FROM (SELECT DISTINCT tuple(number % 3, toString(number % 2)) FROM numbers_mt(10000));
 
--- Both signs of zero form one key, and either input row can survive. Different NaN payloads remain distinct.
-SELECT arraySort(groupArray(if(k = 0, 0, reinterpretAsUInt64(k))))
+-- Floating keys retain the hash equality used by unsorted `DISTINCT`, including signed zero and NaNs.
+SELECT arraySort(groupArray(reinterpretAsUInt64(k)))
 FROM (SELECT DISTINCT reinterpretAsFloat64([toUInt64(0), 9223372036854775808, 9221120237041090561, 9221120237041090562, 0][number + 1]) AS k
       FROM numbers_mt(5));
 
