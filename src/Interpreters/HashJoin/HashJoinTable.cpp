@@ -5,6 +5,7 @@
 #include <Common/Exception.h>
 #include <Common/iota.h>
 #include <base/sanitizer_defs.h>
+#include <base/unaligned.h>
 #include <Functions/castTypeToEither.h>
 #include <Interpreters/joinDispatch.h>
 #include <Processors/QueryPlan/RuntimeFilterLookup.h>
@@ -359,30 +360,49 @@ ColumnPtr probeFixedHashMap(
                 constexpr T t_hi = static_cast<T>(std::numeric_limits<BuildKey>::max());
                 const T * src = typed_col.getData().data();
 
-                /// Without branches: a key outside of the range looks up the first cell, and the result is masked.
-                /// The loops run over every row of the probe side. With a branch per row, the compiler unrolls them
-                /// into several blocks that span several cache lines, and whether the hot loop started at the beginning
-                /// of a 64-byte line (which depended only on the code before it) changed the time of a join by a third
-                /// on x86-64. `code_align` on the loops did not help: after the unrolling, the alignment applied to the remainder loop.
-                /// The table always has its buffer, so the first cell can be read.
-                auto probe_one = [&](size_t i) NO_SANITIZE_UNSIGNED_OVERFLOW -> UInt8
+                /// Most probe keys of a join with a small build side are outside of the range of the table.
+                /// The first pass finds the keys inside of the range. It does not read the table, has no branches,
+                /// and is vectorized. The second pass looks up only those keys, and skips the runs of 64 rows
+                /// that have none. A single loop with a branch per row was slower, and how much slower depended on
+                /// where the loop happened to be placed in the code (a third of the time of a join on x86-64).
+                auto in_range = [&](size_t i) NO_SANITIZE_UNSIGNED_OVERFLOW -> UInt8
                 {
                     const T v = src[i];
                     const UnsignedBK idx = static_cast<UnsignedBK>(static_cast<BuildKey>(v)) - min_key;
-                    const bool in_range = (v >= t_lo) & (v <= t_hi) & (idx < range_size);
-                    return static_cast<UInt8>(in_range & ht.has(in_range ? idx : 0));
+                    return static_cast<UInt8>((v >= t_lo) & (v <= t_hi) & (idx < range_size));
                 };
 
                 if (null_map)
                 {
                     for (size_t i = 0; i < n; ++i)
-                        result[i] = probe_one(i) & static_cast<UInt8>(!null_map[i]);
+                        result[i] = in_range(i) & static_cast<UInt8>(!null_map[i]);
                 }
                 else
                 {
                     for (size_t i = 0; i < n; ++i)
-                        result[i] = probe_one(i);
+                        result[i] = in_range(i);
                 }
+
+                auto lookup = [&](size_t i) NO_SANITIZE_UNSIGNED_OVERFLOW
+                {
+                    if (result[i])
+                        result[i] = ht.has(static_cast<UnsignedBK>(static_cast<BuildKey>(src[i])) - min_key);
+                };
+
+                static constexpr size_t chunk_size = 64;
+                size_t pos = 0;
+                for (; pos + chunk_size <= n; pos += chunk_size)
+                {
+                    UInt64 any = 0;
+                    for (size_t j = 0; j < chunk_size; j += sizeof(UInt64))
+                        any |= unalignedLoad<UInt64>(result + pos + j);
+                    if (!any)
+                        continue;
+                    for (size_t j = 0; j < chunk_size; ++j)
+                        lookup(pos + j);
+                }
+                for (; pos < n; ++pos)
+                    lookup(pos);
                 return true;
             }
             else
