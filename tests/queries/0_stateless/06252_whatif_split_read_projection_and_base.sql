@@ -38,8 +38,18 @@ EXPLAIN WHATIF WITH c AS MATERIALIZED (SELECT a FROM t2 WHERE b = 42 AND a >= 10
 SET allow_experimental_time_series_table = 1;
 DROP TABLE IF EXISTS ts;
 CREATE TABLE ts ENGINE = TimeSeries;
-INSERT INTO ts (metric_name, tags, samples) VALUES ('foo', map(), [(toDateTime64(100, 3), 10.)]);
+INSERT INTO ts (metric_name, tags, samples) VALUES ('42', map(), [(toDateTime64(100, 3), 10.)]);
 EXPLAIN WHATIF SELECT toString(a) FROM t2 WHERE b = 42 AND a >= 10000 UNION ALL SELECT metric_name FROM ts; -- { serverError NOT_IMPLEMENTED }
+-- or both reads are in an `IN` subquery, and the query reads no table outside it
+SET rewrite_in_to_join = 0;
+EXPLAIN WHATIF SELECT 1 WHERE '42' IN (SELECT toString(a) FROM t2 WHERE b = 42 AND a >= 10000 UNION ALL SELECT metric_name FROM ts); -- { serverError NOT_IMPLEMENTED }
+
+-- the `minmax_count` projection removes the read of t3 during optimization, and the reads to estimate become the two reads of t2 in the `IN` subquery
+SET optimize_use_implicit_projections = 1;
+EXPLAIN WHATIF SELECT max(x) FROM t3 HAVING max(x) IN (SELECT a FROM t2 WHERE b = 42 AND a >= 10000 UNION ALL SELECT a FROM t2 WHERE a < 100); -- { serverError NOT_IMPLEMENTED }
+
+-- an `IN` subquery that reads another table does not change the split read of t2
+EXPLAIN WHATIF SELECT * FROM t2 WHERE b = 42 AND b IN (SELECT x FROM t3) AND b IN (SELECT toUInt64(metric_name) FROM ts);
 
 DROP TABLE ts;
 DROP TABLE t3;

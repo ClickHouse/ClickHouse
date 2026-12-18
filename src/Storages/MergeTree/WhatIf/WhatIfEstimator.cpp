@@ -95,10 +95,10 @@ std::vector<ReadFromMergeTree *> collectReadSteps(const QueryPlan::Node * root)
 }
 
 template <typename Step>
-size_t countSteps(const QueryPlan::Node * root)
+size_t countSteps(const QueryPlan::Node * root, bool skip_sets)
 {
     std::vector<Step *> steps;
-    collectReadSteps(root, steps, /* skip_sets */ true);
+    collectReadSteps(root, steps, skip_sets);
     return steps.size();
 }
 
@@ -447,9 +447,11 @@ WhatIfResult estimateHypotheticalObjects(
 
     /// each plan of the statement runs an `IN` subquery only if no earlier plan built its set
     const auto built_sets = std::make_shared<BuiltSetsByHash>();
+    /// as in `collectReadSteps`, the steps in the `IN` sets count only when the query reads no table outside them
+    const bool reads_only_in_sets = countSteps<ReadFromMergeTree>(plan.getRootNode(), /* skip_sets */ true) == 0;
     /// a materialized CTE and a `TimeSeries` read keep their plan, with any number of reads, out of the tree until optimization
-    const bool has_plan_outside_tree
-        = countSteps<DelayedMaterializingCTEsStep>(plan.getRootNode()) + countSteps<ReadFromTimeSeriesStep>(plan.getRootNode()) > 0;
+    const bool has_plan_outside_tree = countSteps<DelayedMaterializingCTEsStep>(plan.getRootNode(), !reads_only_in_sets)
+        + countSteps<ReadFromTimeSeriesStep>(plan.getRootNode(), !reads_only_in_sets) > 0;
     const size_t reads_before_optimization = collectReadSteps(plan.getRootNode()).size();
     optimizeSharingSets(plan, plan_context, built_sets);
 
@@ -502,7 +504,10 @@ WhatIfResult estimateHypotheticalObjects(
             "EXPLAIN WHATIF requires a query reading from a MergeTree family table");
     }
 
-    auto * projection_read = has_plan_outside_tree ? nullptr : findProjectionHalfOfSplitRead(read_steps, reads_before_optimization);
+    /// an optimization can remove the reads outside the sets, as a `minmax_count` projection does, and then the reads to estimate are others
+    const bool same_reads = reads_only_in_sets == (countSteps<ReadFromMergeTree>(plan.getRootNode(), /* skip_sets */ true) == 0);
+    auto * projection_read
+        = has_plan_outside_tree || !same_reads ? nullptr : findProjectionHalfOfSplitRead(read_steps, reads_before_optimization);
 
     if (read_steps.size() > 1 && !projection_read)
         throw Exception(ErrorCodes::NOT_IMPLEMENTED,
