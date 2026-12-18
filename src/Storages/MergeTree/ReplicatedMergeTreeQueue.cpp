@@ -1297,7 +1297,23 @@ int32_t ReplicatedMergeTreeQueue::updateMutations(zkutil::ZooKeeperPtr zookeeper
             for (const std::shared_ptr<ReplicatedMergeTreeMutationEntry> & entry : new_mutations)
             {
                 auto & mutation = mutations_by_znode.emplace(entry->znode_name, MutationStatus(entry, format_version)).first->second;
-                incrementMutationsCounters(mutation_counters, entry->commands);
+
+                /// A mutation not newer than `mutation_pointer` is already finished on this replica: it is loaded again
+                /// when the table is attached (e.g. on server startup). Mark it done right away instead of waiting for
+                /// `tryFinalizeMutations`, otherwise `system.mutations` shows a finished mutation as not done.
+                const bool is_already_done = entry->znode_name <= mutation_pointer;
+                if (is_already_done)
+                {
+                    LOG_TRACE(log, "Adding mutation {} as done because it is <= mutation_pointer ({})", entry->znode_name, mutation_pointer);
+                    mutation.is_done = true;
+                    /// The pointer mtime is the finish time of the mutation it points at, see `tryFinalizeMutations`.
+                    if (entry->znode_name == mutation_pointer)
+                        mutation.finish_time = mutation_pointer_mtime;
+                }
+                else
+                {
+                    incrementMutationsCounters(mutation_counters, entry->commands);
+                }
                 if (hasSupportedMetadataMutation(entry->commands))
                     num_metadata_mutations_in_map.fetch_add(1, std::memory_order_release);
 
@@ -1311,6 +1327,9 @@ int32_t ReplicatedMergeTreeQueue::updateMutations(zkutil::ZooKeeperPtr zookeeper
                 });
                 LOG_TRACE(log, "Adding mutation {} for {} partitions (data versions: {})",
                           entry->znode_name, entry->block_numbers.size(), entry->getBlockNumbersForLogs());
+
+                if (is_already_done)
+                    continue;
 
                 /// Initialize `mutation.parts_to_do`. We cannot use only current_parts + virtual_parts here so we
                 /// traverse all the queue and build correct state of parts_to_do.
