@@ -2365,7 +2365,7 @@ void StorageFileSource::countRowsToReadOfCurrentFile(std::optional<size_t> rows)
 {
     if (!rows_to_read_total || !std::exchange(rows_to_read_of_current_file_pending, false))
         return;
-    if (auto increase = rows_to_read_total->addFile(current_path, rows))
+    if (auto increase = rows_to_read_total->addFile(rows))
         addTotalRowsApprox(*increase);
 }
 
@@ -4009,23 +4009,9 @@ void ReadFromFile::initializePipeline(QueryPipelineBuilder & pipeline, const Bui
     if (!storage->use_table_fd && storage->format_name != "Distributed")
     {
         if (split_file)
-            rows_to_read_total = std::make_shared<RowsToReadTotal>(split_file->buckets.size());
+            rows_to_read_total = std::make_shared<RowsToReadTotal>(split_file->buckets.size(), getQueryInfo().trivial_limit);
         else if (auto files = files_iterator->tryGetFiles(); files && !files->empty())
-        {
-            /// The sizes of the files, to estimate the rows of those not opened yet. A single file needs none, and the
-            /// files of a read with a filter (or TopN) are not estimated, see `RowsToReadTotal`.
-            std::unordered_map<String, size_t> file_sizes;
-            if (files->size() > 1 && !format_filter_info->hasFilter())
-            {
-                for (const auto & path : *files)
-                {
-                    std::error_code error;
-                    const size_t size = fs::file_size(pathFromString(path), error);
-                    file_sizes[path] = error ? 0 : size;
-                }
-            }
-            rows_to_read_total = std::make_shared<RowsToReadTotal>(files->size(), std::move(file_sizes));
-        }
+            rows_to_read_total = std::make_shared<RowsToReadTotal>(files->size(), getQueryInfo().trivial_limit);
     }
 
     Pipes pipes;

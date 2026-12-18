@@ -940,7 +940,7 @@ void StorageURLSource::countRowsToReadOfCurrentFile(std::optional<size_t> rows)
 {
     if (!rows_to_read_total || !std::exchange(rows_to_read_of_current_file_pending, false))
         return;
-    if (auto increase = rows_to_read_total->addFile(curr_uri.toString(), rows))
+    if (auto increase = rows_to_read_total->addFile(rows))
         addTotalRowsApprox(*increase);
 }
 
@@ -2398,10 +2398,10 @@ void ReadFromURL::initializePipeline(QueryPipelineBuilder & pipeline, const Buil
 
     const bool count_in_one_chunk = need_only_count && readsOnlyRowCount(query_info, info);
 
-    /// The sizes of the URLs are known only once they are opened, so the total is reported when every URL is counted.
+    /// Only if the number of URLs is known before reading, see `RowsToReadTotal`.
     RowsToReadTotalPtr rows_to_read_total;
     if (num_uris && *num_uris)
-        rows_to_read_total = std::make_shared<RowsToReadTotal>(*num_uris);
+        rows_to_read_total = std::make_shared<RowsToReadTotal>(*num_uris, getQueryInfo().trivial_limit);
 
     for (size_t i = 0; i < num_streams; ++i)
     {

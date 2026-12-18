@@ -3,16 +3,16 @@ one file
 row groups pruned by statistics
 "read_rows":"3000" "total_rows_to_read":"3000"
 "read_rows":"3000" "total_rows_to_read":"3000"
-files that look alike
+several files
 "read_rows":"60000" "total_rows_to_read":"60000"
 "read_rows":"60000" "total_rows_to_read":"60000"
 "read_rows":"60000" "total_rows_to_read":"60000"
-files that look alike: the total is known before the last file
-1
-files that disagree on rows per byte: the total waits for the last file
-"read_rows":"60000" "total_rows_to_read":"60000"
-"read_rows":"60000" "total_rows_to_read":"60000"
+several files: no total before the last file
 0
+files that differ in rows per byte, joined to a source that checks max_rows_to_read
+"read_rows":"50001" "total_rows_to_read":"50001"
+a LIMIT, joined to a source that checks max_rows_to_read
+10
 a filter that prunes all files but one
 "read_rows":"10000" "total_rows_to_read":"10000"
 "read_rows":"10000" "total_rows_to_read":"10000"

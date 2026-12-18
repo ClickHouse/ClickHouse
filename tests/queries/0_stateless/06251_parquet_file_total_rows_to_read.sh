@@ -1,11 +1,9 @@
 #!/usr/bin/env bash
 
 # A read of Parquet files with `file()` or `url()` reports the rows of the row groups left after pruning as the total number
-# of rows to read, so that the progress of the query is known. With several files and no filter, the files not opened yet are
-# estimated from their size, while the files opened so far agree on their rows per byte. A total can't be lowered, so an
-# estimate that is too high would stay: with a filter, which may prune some files and not others, the total waits for the
-# last file, and so it does for URLs, whose sizes are known only once they are opened. Whatever the order the files are
-# opened in, the total ends equal to the rows read.
+# of rows to read, so that the progress of the query is known. With several files, the total is reported once every file is
+# opened, so that it is never higher than the rows of the files: a total can't be lowered, and `max_rows_to_read` checks it.
+# Whatever the order the files are opened in, the total ends equal to the rows read.
 # https://github.com/ClickHouse/ClickHouse/issues/132584
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -14,26 +12,26 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 DIR="${CLICKHOUSE_USER_FILES_UNIQUE:?}"
 rm -rf "${DIR}"
-mkdir -p "${DIR}/same" "${DIR}/mixed" "${DIR}/ranges" "${DIR}/groups" "${DIR}/with_empty" "${DIR}/csv"
+mkdir -p "${DIR}/same" "${DIR}/dense_first" "${DIR}/ranges" "${DIR}/groups" "${DIR}/with_empty" "${DIR}/csv"
 trap 'rm -rf "${DIR}"' EXIT
 
 # One row group per file, unless the test asks for more.
 WRITE_SETTINGS="output_format_parquet_row_group_size = 1000000, output_format_parquet_row_group_size_bytes = 1000000000"
 
-# Files with the same bytes, so that the estimate from the first files is exact.
+# Six copies of one file.
 ${CLICKHOUSE_LOCAL} --query "SELECT number AS x FROM numbers(10000) SETTINGS ${WRITE_SETTINGS} FORMAT Parquet" > "${DIR}/same/f_1.parquet"
 for i in 2 3 4 5 6; do cp "${DIR}/same/f_1.parquet" "${DIR}/same/f_${i}.parquet"; done
 for i in 1 2 3; do cp "${DIR}/same/f_1.parquet" "${DIR}/with_empty/f_${i}.parquet"; done
 touch "${DIR}/with_empty/f_4.parquet"
 
-# Files that disagree on rows per byte: 3 files of one repeated value and 3 of values that don't compress, 10000 rows each.
-# Any 4 of them include both kinds, so the estimate never starts.
-for i in 1 2 3; do
+# 10000 rows each: 4 files of one repeated value (about 20 rows per byte), then one of values that don't compress (about 0.1).
+# Estimating the last file from the first four would give about 2.3 million rows.
+for i in 1 2 3 4; do
     ${CLICKHOUSE_LOCAL} --query "SELECT toUInt64(0) AS x FROM numbers(10000) SETTINGS ${WRITE_SETTINGS} FORMAT Parquet" \
-        > "${DIR}/mixed/a_${i}.parquet"
-    ${CLICKHOUSE_LOCAL} --query "SELECT cityHash64(number, ${i}) AS x FROM numbers(10000) SETTINGS ${WRITE_SETTINGS} FORMAT Parquet" \
-        > "${DIR}/mixed/b_${i}.parquet"
+        > "${DIR}/dense_first/r_${i}.parquet"
 done
+${CLICKHOUSE_LOCAL} --query "SELECT cityHash64(number) AS x FROM numbers(10000) SETTINGS ${WRITE_SETTINGS} FORMAT Parquet" \
+    > "${DIR}/dense_first/r_5.parquet"
 
 # File `r_k` has `x` from `k * 10000` to `k * 10000 + 9999`, so that a filter on `x` can prune any of the files.
 for i in 0 1 2 3 4 5; do
@@ -76,16 +74,22 @@ rows "SELECT sum(x) FROM file('${PATH_IN_USER_FILES}/same/f_1.parquet')"
 echo "row groups pruned by statistics"
 rows "SELECT sum(x) FROM file('${PATH_IN_USER_FILES}/groups/g.parquet') WHERE x < 3000" ", max_threads = 1"
 rows "SELECT sum(x) FROM file('${PATH_IN_USER_FILES}/groups/g.parquet') WHERE x < 3000" ", max_threads = 4"
-echo "files that look alike"
+echo "several files"
 rows "SELECT sum(x) FROM file('${PATH_IN_USER_FILES}/same/*.parquet')"
 rows "SELECT sum(x) FROM file('${PATH_IN_USER_FILES}/same/*.parquet')" ", max_threads = 1"
 rows "SELECT count() FROM file('${PATH_IN_USER_FILES}/same/*.parquet')"
-echo "files that look alike: the total is known before the last file"
+echo "several files: no total before the last file"
 total_before_last_file "SELECT sum(x) FROM file('${PATH_IN_USER_FILES}/same/*.parquet')"
-echo "files that disagree on rows per byte: the total waits for the last file"
-rows "SELECT sum(x) FROM file('${PATH_IN_USER_FILES}/mixed/*.parquet')"
-rows "SELECT sum(x) FROM file('${PATH_IN_USER_FILES}/mixed/*.parquet')" ", max_threads = 1"
-total_before_last_file "SELECT sum(x) FROM file('${PATH_IN_USER_FILES}/mixed/*.parquet')"
+# `numbers` checks `max_rows_to_read` against the total of the whole query, which must not be higher than the rows read.
+echo "files that differ in rows per byte, joined to a source that checks max_rows_to_read"
+rows "SELECT count() FROM numbers(1) AS n CROSS JOIN file('${PATH_IN_USER_FILES}/dense_first/r_{1,2,3,4,5}.parquet', Parquet, 'x UInt64') AS f" \
+    ", max_threads = 1, max_rows_to_read = 60000, read_overflow_mode = 'throw', join_algorithm = 'hash', query_plan_join_swap_table = 'false'"
+# A `LIMIT` that bounds the rows to read bounds the total too, as in `MergeTree`: `LIMIT 10` reads a row group or two of the
+# 10 row groups of 1000 rows, so the total of 10000 would be above `max_rows_to_read`.
+echo "a LIMIT, joined to a source that checks max_rows_to_read"
+${CLICKHOUSE_CLIENT} --query "SELECT count() FROM numbers(1) AS n
+    CROSS JOIN (SELECT x FROM file('${PATH_IN_USER_FILES}/groups/g.parquet') LIMIT 10) AS f
+    SETTINGS max_threads = 1, max_rows_to_read = 5000, read_overflow_mode = 'throw', join_algorithm = 'hash', query_plan_join_swap_table = 'false'"
 echo "a filter that prunes all files but one"
 rows "SELECT sum(x) FROM file('${PATH_IN_USER_FILES}/ranges/*.parquet') WHERE x < 10000"
 rows "SELECT sum(x) FROM file('${PATH_IN_USER_FILES}/ranges/*.parquet') WHERE x < 10000" ", max_threads = 1"
