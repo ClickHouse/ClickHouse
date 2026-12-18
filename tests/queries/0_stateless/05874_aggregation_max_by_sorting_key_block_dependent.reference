@@ -1,0 +1,11 @@
+-- blockSize in argMax
+not applied
+1	12
+1	12
+-- blockSize above LIMIT BY
+not applied
+1	11	12
+1	11	12
+-- now in argMax: the optimization still applies
+Granules: 1/3
+1	11
