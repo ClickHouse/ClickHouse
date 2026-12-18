@@ -18,6 +18,7 @@
 #include <QueryPipeline/Pipe.h>
 
 #include <boost/algorithm/string/split.hpp>
+#include <utility>
 
 namespace DB
 {
@@ -38,6 +39,8 @@ namespace YTsaurusSetting
 {
     extern const YTsaurusSettingsBool encode_utf8;
     extern const YTsaurusSettingsBool enable_heavy_proxy_redirection;
+    extern const YTsaurusSettingsUInt64Auto input_row_limit;
+    extern const YTsaurusSettingsUInt64Auto output_row_limit;
 }
 
 
@@ -45,6 +48,10 @@ void YTsaurusStorageConfiguration::validate() const
 {
     if (cypress_path.empty())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Empty `cypress_path` is passed to the YTsaurus data source");
+    if (!std::in_range<Int64>(settings[YTsaurusSetting::input_row_limit].valueOr(0)))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "YTsaurus setting `input_row_limit` must fit in Int64");
+    if (!std::in_range<Int64>(settings[YTsaurusSetting::output_row_limit].valueOr(0)))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "YTsaurus setting `output_row_limit` must fit in Int64");
 }
 
 StorageYTsaurus::StorageYTsaurus(
@@ -75,8 +82,8 @@ StorageYTsaurus::StorageYTsaurus(
 VirtualColumnsDescription StorageYTsaurus::createVirtuals()
 {
     VirtualColumnsDescription desc;
-    desc.addEphemeral("_table", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
-    desc.addEphemeral("_database", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_table", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_database", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
     return desc;
 }
 
@@ -136,9 +143,15 @@ YTsaurusStorageConfiguration StorageYTsaurus::processNamedCollectionResult(
     return configuration;
 }
 
+SecretArgumentsSpec ytsaurusSecretArguments()
+{
+    /// YTsaurus('http_proxy_url', 'cypress_path', 'oauth_token')
+    return {.positional_secret_slots = {2}, .secret_keys = {"oauth_token"}, .destination_keys = {"http_proxy_urls"}};
+}
+
 YTsaurusStorageConfiguration StorageYTsaurus::getConfiguration(ASTs engine_args, const YTsaurusSettings & settings, ContextPtr context, const StorageID * table_id)
 {
-    if (auto named_collection = tryGetNamedCollectionWithOverrides(engine_args, context, true, nullptr, table_id))
+    if (auto named_collection = tryGetNamedCollectionWithOverrides(engine_args, context, ytsaurusSecretArguments(), true, nullptr, table_id))
     {
         return StorageYTsaurus::processNamedCollectionResult(*named_collection, settings);
     }
@@ -181,8 +194,7 @@ void registerStorageYTsaurus(StorageFactory & factory)
             args.constraints,
             args.comment);
     },
-    /// YTsaurus('http_proxy_url', 'cypress_path', 'oauth_token')
-    SecretArgumentsSpec{.positional_secret_slots = {2}, .secret_keys = {"oauth_token"}},
+    ytsaurusSecretArguments(),
     {
         .supports_settings = true,
         .source_access_type = AccessTypeObjects::Source::YTSAURUS,

@@ -152,7 +152,7 @@ struct FunctionConvertSettings
 
     /// Note: context may be nullptr (i.e. via castColumn())
     explicit FunctionConvertSettings(const ContextPtr & context, FormatSettings::DateTimeOverflowBehavior datetime_overflow_behavior_,
-        TupleElementsMatching tuple_elements_matching_ = TupleElementsMatching::Default)
+        const InternalCastSettings & internal_settings = {})
         /// Only use context settings if the overflow behavior was not explicitly via createFromSettings
         : date_time_overflow_behavior(context && datetime_overflow_behavior_ == default_date_time_overflow_behavior ? context->getSettingsRef()[Setting::date_time_overflow_behavior].value : datetime_overflow_behavior_)
         , precise_float_parsing(context && context->getSettingsRef()[Setting::precise_float_parsing])
@@ -161,14 +161,14 @@ struct FunctionConvertSettings
         , cast_string_to_dynamic_use_inference(context && context->getSettingsRef()[Setting::cast_string_to_dynamic_use_inference])
         , input_format_ipv4_default_on_conversion_error(context && context->getSettingsRef()[Setting::input_format_ipv4_default_on_conversion_error])
         , input_format_ipv6_default_on_conversion_error(context && context->getSettingsRef()[Setting::input_format_ipv6_default_on_conversion_error])
-        , check_conversion_from_numbers_to_enum(context && context->getSettingsRef()[Setting::check_conversion_from_numbers_to_enum])
+        , check_conversion_from_numbers_to_enum(context ? context->getSettingsRef()[Setting::check_conversion_from_numbers_to_enum] : internal_settings.check_conversion_from_numbers_to_enum)
         , date_time_64_output_format_cut_trailing_zeros_align_to_groups_of_thousands(context && context->getSettingsRef()[Setting::date_time_64_output_format_cut_trailing_zeros_align_to_groups_of_thousands])
         , cast_keep_nullable(context && context->getSettingsRef()[Setting::cast_keep_nullable])
         , json_use_optimized_type_conversion(!context || context->getSettingsRef()[Setting::json_use_optimized_type_conversion])
         , cast_string_to_date_time_mode(context ? context->getSettingsRef()[Setting::cast_string_to_date_time_mode] : FormatSettings::DateTimeInputFormat::Basic)
         , format_settings(context ? getFormatSettings(context) : FormatSettings{})
         , format_settings_hash(context ? getFormatSettingsHash(context->getSettingsRef()) : 0)
-        , tuple_elements_matching(tuple_elements_matching_)
+        , tuple_elements_matching(internal_settings.tuple_elements_matching)
     {
     }
 
@@ -651,7 +651,8 @@ struct ToDateTime64TransformFromTime
 
     [[nodiscard]] DateTime64::NativeType execute(Int32 d, const DateLUTImpl & /*time_zone*/) const
     {
-        return DecimalUtils::decimalFromComponentsWithMultiplier<DateTime64>(d, 0, scale_multiplier);
+        /// An `Int32` multiplied by at most 10^9 always fits, so it is a plain multiplication, see `ToDateTime64Transform`.
+        return static_cast<DateTime64::NativeType>(d) * scale_multiplier;
     }
 };
 
@@ -890,9 +891,19 @@ struct ToDateTime64Transform
     static constexpr auto name = "toDateTime64";
 
     const DateTime64::NativeType scale_multiplier;
+    /// The bounds for a `Date32`, as in `ToDateTime64TransformSigned`: computed once here rather than for every row,
+    /// because they involve an integer division.
+    const time_t min_whole;
+    const time_t max_whole;
+    const DateTime64::NativeType min_ticks;
+    const DateTime64::NativeType max_ticks;
 
     ToDateTime64Transform(UInt32 scale) /// NOLINT
         : scale_multiplier(DecimalUtils::scaleMultiplier<DateTime64::NativeType>(scale))
+        , min_whole(minWholeSecondsForDateTime64(scale_multiplier))
+        , max_whole(maxWholeSecondsForDateTime64(scale_multiplier))
+        , min_ticks(minTicksForDateTime64(scale_multiplier))
+        , max_ticks(maxTicksForDateTime64(scale_multiplier))
     {}
 
     [[nodiscard]] DateTime64::NativeType execute(UInt16 d, const DateLUTImpl & time_zone) const
@@ -907,7 +918,10 @@ struct ToDateTime64Transform
          * can represent the full range supported by DateTime64.
          */
         Int64 dt = static_cast<Int64>(time_zone.fromDayNum(DayNum(d)));
-        return DecimalUtils::decimalFromComponentsWithMultiplier<DateTime64>(dt, 0, scale_multiplier);
+        /// A `Date` ends in 2149 and the scale is at most 9, so the product always fits, and it is a plain multiplication.
+        /// `decimalFromComponentsWithMultiplier` would spend a division and two overflow checks on every value
+        /// (the division is the remainder of the fractional part, which is zero here).
+        return dt * scale_multiplier;
     }
 
     [[nodiscard]] DateTime64::NativeType execute(Int32 d, const DateLUTImpl & time_zone) const
@@ -916,10 +930,8 @@ struct ToDateTime64Transform
         /// Date32 reaches 9999-12-31, whose whole-seconds value (253402214400) overflows the Int64 DateTime64 ticks
         /// at high precision (e.g. * 10^9 at scale 9 exceeds Int64::max). Reject or clamp to the scale-dependent
         /// bounds before multiplying, matching the numeric ToDateTime64Transform* transforms; otherwise
-        /// decimalFromComponents throws DECIMAL_OVERFLOW. The Date (UInt16, up to 2149) and DateTime (UInt32, up to
+        /// the multiplication overflows. The Date (UInt16, up to 2149) and DateTime (UInt32, up to
         /// 2106) source overloads stay below these bounds at every scale, so only the Date32 overload needs this.
-        const time_t min_whole = minWholeSecondsForDateTime64(scale_multiplier);
-        const time_t max_whole = maxWholeSecondsForDateTime64(scale_multiplier);
         if constexpr (date_time_overflow_behavior == FormatSettings::DateTimeOverflowBehavior::Throw)
         {
             if (dt < min_whole || dt > max_whole) [[unlikely]]
@@ -930,15 +942,17 @@ struct ToDateTime64Transform
         /// The source is a whole day, so the bound is in whole seconds, while saturation goes to the extreme
         /// value of the target - the last representable tick.
         if (dt < min_whole)
-            return minTicksForDateTime64(scale_multiplier);
+            return min_ticks;
         if (dt > max_whole)
-            return maxTicksForDateTime64(scale_multiplier);
-        return DecimalUtils::decimalFromComponentsWithMultiplier<DateTime64>(dt, 0, scale_multiplier);
+            return max_ticks;
+        /// Within `[min_whole, max_whole]` the product fits the `Int64` ticks by construction of the bounds.
+        return dt * scale_multiplier;
     }
 
     [[nodiscard]] DateTime64::NativeType execute(UInt32 dt, const DateLUTImpl & /*time_zone*/) const
     {
-        return DecimalUtils::decimalFromComponentsWithMultiplier<DateTime64>(dt, 0, scale_multiplier);
+        /// A `DateTime` ends in 2106, so the product always fits as well.
+        return static_cast<DateTime64::NativeType>(dt) * scale_multiplier;
     }
 };
 
@@ -967,7 +981,8 @@ struct ToTime64TransformUnsigned
         /// clamp in unsigned domain to avoid wrong when casting UInt64 above INT64_MAX to time_t
         if (accurate::greaterOp(from, MAX_TIME_TIMESTAMP))
             return maxTicksForTime64(scale_multiplier);
-        return DecimalUtils::decimalFromComponentsWithMultiplier<Time64>(static_cast<time_t>(from), 0, scale_multiplier);
+        /// At most `MAX_TIME_TIMESTAMP` here, so the product always fits, and it is a plain multiplication.
+        return static_cast<time_t>(from) * scale_multiplier;
     }
 };
 
@@ -999,7 +1014,8 @@ struct ToTime64TransformSigned
             return -maxTicksForTime64(scale_multiplier);
         if (accurate::greaterOp(from, MAX_TIME_TIMESTAMP))
             return maxTicksForTime64(scale_multiplier);
-        return DecimalUtils::decimalFromComponentsWithMultiplier<Time64>(static_cast<Int64>(from), 0, scale_multiplier);
+        /// Within `[-MAX_TIME_TIMESTAMP, MAX_TIME_TIMESTAMP]` here, so the product always fits, and it is a plain multiplication.
+        return static_cast<Int64>(from) * scale_multiplier;
     }
 };
 
@@ -1078,8 +1094,9 @@ struct ToTime64Transform
 
     [[nodiscard]] Time64::NativeType execute(Int32 d, const DateLUTImpl & /*time_zone*/) const
     {
-        // DataTypeTime stores seconds (or total seconds for hhh:mm:ss). Preserve value and add scale
-        return DecimalUtils::decimalFromComponentsWithMultiplier<Time64>(d, 0, scale_multiplier);
+        /// `Time` stores seconds (or total seconds for hhh:mm:ss). Preserve the value and add the scale.
+        /// An `Int32` multiplied by at most 10^9 always fits, so it is a plain multiplication.
+        return static_cast<Time64::NativeType>(d) * scale_multiplier;
     }
 
     [[nodiscard]] Time64::NativeType execute(UInt32 dt, const DateLUTImpl & time_zone) const
@@ -1089,7 +1106,8 @@ struct ToTime64Transform
         Int64 local_seconds = (static_cast<Int64>(dt) + offset) % 86400;
         if (local_seconds < 0)
             local_seconds += 86400;
-        return DecimalUtils::decimalFromComponentsWithMultiplier<Time64>(local_seconds, 0, scale_multiplier);
+        /// Less than a day, so the product always fits, and it is a plain multiplication.
+        return local_seconds * scale_multiplier;
     }
 };
 
@@ -1209,6 +1227,9 @@ struct FormatImpl<DataTypeDecimal<FieldType>>
 
 ColumnUInt8::MutablePtr copyNullMap(ColumnPtr col);
 
+/// Creates the `Nullable` result of a conversion. The null map is not kept if it has no NULLs.
+ColumnPtr createNullableResult(IColumn::MutablePtr col_to, ColumnUInt8::MutablePtr null_map);
+
 
 /// Generic conversion of any type to String or FixedString via serialization to text.
 template <typename StringColumnType>
@@ -1247,7 +1268,7 @@ struct ConvertImplGenericToString
         }
 
         if (result_type->isNullable() && null_map)
-            return ColumnNullable::create(std::move(col_to), std::move(null_map));
+            return createNullableResult(std::move(col_to), std::move(null_map));
         return col_to;
     }
 };
@@ -1504,26 +1525,21 @@ struct ConvertThroughParsingImpl
     static constexpr bool to_time64 = std::is_same_v<ToDataType, DataTypeTime64>;
     static constexpr bool to_decimal = IsDataTypeDecimal<ToDataType> && !(to_datetime64 || to_time64);
 
-    static bool isAllRead(ReadBuffer & in)
+    static bool isAllRead(ReadBufferFromMemory & in)
     {
         const auto * parsed_end = in.position();
 
         /// In case of FixedString, skip zero padding at the end.
         if constexpr (std::is_same_v<FromDataType, DataTypeFixedString>)
         {
-            while (!in.eof())
-            {
-                char * pos = in.position();
-                char * end = in.buffer().end();
-                while (pos < end && *pos == 0)
-                    ++pos;
-                in.position() = pos;
-                if (pos != end)
-                    break;
-            }
+            char * pos = in.position();
+            char * end = in.buffer().end();
+            while (pos < end && *pos == 0)
+                ++pos;
+            in.position() = pos;
         }
 
-        if (in.eof())
+        if (!in.hasPendingData())
             return true;
 
         /// Special case, that allows to parse string with DateTime or DateTime64 as Date or Date32.
@@ -2159,10 +2175,12 @@ static ColumnPtr NO_SANITIZE_UNDEFINED convertDecimal(ColTo && col_to, ColFrom &
     const auto & vec_from = col_from->getData();
     auto & vec_to = col_to->getData();
 
-    /// Batch path for decimal-to-decimal (excludes DateTime64 and Time64 which need special handling)
+    /// Batch path for decimal-to-decimal. Not for the conversions to DateTime64 and Time64, which need special handling,
+    /// and not for `accurateCast` from them, which reports an overflow as `CANNOT_CONVERT_TYPE`.
     if constexpr (IsDataTypeDecimal<FromDataType> && IsDataTypeDecimal<ToDataType>
-        && !std::is_same_v<DataTypeDateTime64, FromDataType> && !std::is_same_v<DataTypeDateTime64, ToDataType>
-        && !std::is_same_v<DataTypeTime64, FromDataType> && !std::is_same_v<DataTypeTime64, ToDataType>)
+        && !std::is_same_v<DataTypeDateTime64, ToDataType> && !std::is_same_v<DataTypeTime64, ToDataType>
+        && !((std::is_same_v<DataTypeDateTime64, FromDataType> || std::is_same_v<DataTypeTime64, FromDataType>)
+            && std::is_same_v<Additions, AccurateConvertStrategyAdditions>))
     {
         if constexpr (std::is_same_v<Additions, AccurateOrNullConvertStrategyAdditions>)
         {
@@ -3364,7 +3382,7 @@ struct ConvertTypesImpl
                 write_buffer.finalize();
 
                 if (null_map)
-                    return ColumnNullable::create(std::move(col_to), std::move(null_map));
+                    return createNullableResult(std::move(col_to), std::move(null_map));
                 return col_to;
             }
             else
@@ -3409,7 +3427,7 @@ struct ConvertTypesImpl
 
                 data_to.resize(offset_to);
                 if (result_type->isNullable() && null_map)
-                    return ColumnNullable::create(std::move(col_to), std::move(null_map));
+                    return createNullableResult(std::move(col_to), std::move(null_map));
                 return col_to;
             }
             else
@@ -3464,7 +3482,7 @@ struct ConvertTypesImpl
                 write_buffer.finalize();
 
                 if (null_map)
-                    return ColumnNullable::create(std::move(col_to), std::move(null_map));
+                    return createNullableResult(std::move(col_to), std::move(null_map));
                 return col_to;
             }
             else
@@ -3766,7 +3784,7 @@ struct ConvertImplGenericFromString
         auto serialization = data_type_to.getDefaultSerialization();
         std::optional<NullMapView> null_map;
         if (column_nullable)
-            null_map = column_nullable->getNullMapData();
+            null_map = column_nullable->tryGetNullMapData();
 
         executeImpl(column_from, *res, *serialization, input_rows_count, null_map, result_type.get(), settings);
         return res;
@@ -4085,7 +4103,7 @@ inline bool renderingCollapsesDistinctValues(const DataTypePtr & type, const For
 }
 
 template <typename ToDataType, typename Name, typename MonotonicityImpl>
-class FunctionConvert final : public IFunction
+class FunctionConvert : public IFunction
 {
 public:
     using Monotonic = MonotonicityImpl;
@@ -4119,6 +4137,8 @@ public:
     {
         return name;
     }
+
+    [[nodiscard]] const FunctionConvertSettings & getSettings() const { return settings; }
 
     void updateHash(SipHash & hash) const override { settings.updateHash(hash); }
 
@@ -4280,7 +4300,7 @@ public:
             }
         }
         if (null_presence.has_nullable && !isNullableOrLowCardinalityNullable(result_type))
-            result_type = std::make_shared<DataTypeNullable>(std::move(result_type));
+            result_type = make_intrusive<DataTypeNullable>(std::move(result_type));
 
         try
         {
@@ -4307,18 +4327,21 @@ public:
 
                             continue;
                         }
+                        const auto & arg_nullable = assert_cast<const ColumnNullable &>(*arg.column);
+                        if (!arg_nullable.hasNullMap())
+                            continue;
                         if (result_null_map)
                         {
                             MutableColumnPtr mut = IColumn::mutate(std::move(result_null_map));
                             auto & result_null_map_data = assert_cast<ColumnUInt8 &>(*mut).getData();
-                            const auto & null_map = assert_cast<const ColumnNullable &>(*arg.column).getNullMapData();
+                            NullMapView null_map = *arg_nullable.tryGetNullMapData();
                             for (size_t i = 0; i < input_rows_count; ++i)
                                 result_null_map_data[i] |= null_map[i];
                             result_null_map = std::move(mut);
                         }
                         else
                         {
-                            result_null_map = assert_cast<const ColumnNullable &>(*arg.column).getNullMapColumnPtr();
+                            result_null_map = arg_nullable.tryGetNullMapColumnPtr();
                         }
                     }
                     else if (isDynamic(*arg.type))
@@ -4817,14 +4840,14 @@ public:
             if (isTime64<Name, ToDataType>(arguments))
             {
                 if (to_time64 || scale != 0)
-                    res = std::make_shared<DataTypeTime64>(scale);
+                    res = make_intrusive<DataTypeTime64>(static_cast<UInt32>(scale));
                 else
-                    res = std::make_shared<DataTypeTime>();
+                    res = make_intrusive<DataTypeTime>();
             }
             else if (to_datetime64 || scale != 0)
-                res = std::make_shared<DataTypeDateTime64>(scale, timezone);
+                res = make_intrusive<DataTypeDateTime64>(static_cast<UInt32>(scale), timezone);
             else
-                res = std::make_shared<DataTypeDateTime>(timezone);
+                res = make_intrusive<DataTypeDateTime>(timezone);
         }
         else
         {
@@ -4875,7 +4898,7 @@ public:
             }
 
             if constexpr (std::is_same_v<ToDataType, DataTypeDateTime>)
-                res = std::make_shared<DataTypeDateTime>(extractTimeZoneNameFromFunctionArguments(arguments, 1, 0, false));
+                res = make_intrusive<DataTypeDateTime>(extractTimeZoneNameFromFunctionArguments(arguments, 1, 0, false));
             else if constexpr (std::is_same_v<ToDataType, DataTypeDateTime64>)
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected behavior for function {}: DataTypeDateTime64 is not expected here.", getName());
             else if constexpr (to_decimal)
@@ -4886,20 +4909,34 @@ public:
                     throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected behavior for function {}: createDecimalMaxPrecision didn't return any value.", getName());
             }
             else
-                res = std::make_shared<ToDataType>();
+                res = make_intrusive<ToDataType>();
         }
 
         if constexpr (exception_mode == ConvertFromStringExceptionMode::Null)
-            res = std::make_shared<DataTypeNullable>(res);
+            res = make_intrusive<DataTypeNullable>(res);
 
         return res;
     }
 
-    template <typename FromDataType, typename ConvertToDataType>
+    template <typename FromDataType, typename ConvertToDataType, ConvertFromStringParsingMode mode = parsing_mode>
     [[nodiscard]] ColumnPtr parse(
         const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count, UInt32 scale [[maybe_unused]]) const
     {
-        using Convert = ConvertThroughParsing<FromDataType, ConvertToDataType, exception_mode, parsing_mode>;
+        /// Same as in ConvertImpl: toDateTimeOrNull and similar functions parse according to cast_string_to_date_time_mode, like toDateTime.
+        if constexpr (mode == ConvertFromStringParsingMode::Basic && has_best_effort_parsing_modes<ConvertToDataType>)
+        {
+            switch (settings.cast_string_to_date_time_mode)
+            {
+                case FormatSettings::DateTimeInputFormat::Basic:
+                    break;
+                case FormatSettings::DateTimeInputFormat::BestEffort:
+                    return parse<FromDataType, ConvertToDataType, ConvertFromStringParsingMode::BestEffort>(arguments, result_type, input_rows_count, scale);
+                case FormatSettings::DateTimeInputFormat::BestEffortUS:
+                    return parse<FromDataType, ConvertToDataType, ConvertFromStringParsingMode::BestEffortUS>(arguments, result_type, input_rows_count, scale);
+            }
+        }
+
+        using Convert = ConvertThroughParsing<FromDataType, ConvertToDataType, exception_mode, mode>;
 
         /// Only the decimal types (`DateTime64` and `Time64` are among them) take the scale. Without it, the other types
         /// share the code with the conversions of `CAST` and of the functions that throw an exception, which do not pass it.
@@ -5656,7 +5693,11 @@ struct ToStringMonotonicity
         if (const auto * low_cardinality_type = checkAndGetDataType<DataTypeLowCardinality>(type_ptr))
             type_ptr = low_cardinality_type->getDictionaryType().get();
 
-        /// Order on enum values (which is the order on integers) is completely arbitrary in respect to the order on strings.
+        if (const auto * nullable_type = checkAndGetDataType<DataTypeNullable>(type_ptr))
+            type_ptr = nullable_type->getNestedType().get();
+
+        /// Enum values are ordered by their numeric codes.
+        /// Their string labels need not have the same order.
         if (WhichDataType(*type_ptr).isEnum())
             return not_monotonic;
 
@@ -6547,7 +6588,7 @@ private:
 FunctionConvertSettingsPtr createFunctionConvertSettings(
     const ContextPtr & context,
     FormatSettings::DateTimeOverflowBehavior date_time_overflow_behavior,
-    TupleElementsMatching tuple_elements_matching = TupleElementsMatching::Default);
+    const InternalCastSettings & internal_settings = {});
 
 FunctionBasePtr createFunctionBaseCast(
     const FunctionConvertSettingsPtr & settings,

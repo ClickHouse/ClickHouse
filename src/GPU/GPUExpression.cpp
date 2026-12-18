@@ -8,6 +8,7 @@
 
 #include <Common/Exception.h>
 
+#include <cuda/cmath>
 #include <cuda_runtime_api.h>
 
 #include <string>
@@ -48,7 +49,7 @@ void evaluateGPUExpression(
     arguments[inputs.count] = &result;
     arguments[inputs.count + 1] = &num_rows;
 
-    const dim3 blocks(static_cast<unsigned>((rows + expression.block_size - 1) / expression.block_size));
+    const dim3 blocks(static_cast<unsigned>(cuda::ceil_div(rows, size_t{expression.block_size})));
     checkCuda(
         cudaLaunchKernel(reinterpret_cast<const void *>(expression.kernel), blocks, dim3(expression.block_size), arguments.data(), 0, stream.get()),
         ("Cannot run kernel " + std::string(expression.name)).c_str());

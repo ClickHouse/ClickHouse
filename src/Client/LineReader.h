@@ -1,7 +1,6 @@
 #pragma once
 
 #include <functional>
-#include <iostream>
 #include <mutex>
 #include <span>
 #include <string_view>
@@ -16,6 +15,8 @@
 namespace DB
 {
 
+class Autocomplete;
+
 /// Reads the queries of an interactive client from the terminal with the line editor: one query can take several lines,
 /// there are completions and as-you-type hints, the history with its file, the AI-chat mode, an external editor,
 /// and the `vim` keys. It is the only reader of lines: `clickhouse-client`, `clickhouse-local`, the client that is
@@ -26,11 +27,19 @@ public:
     struct Suggest
     {
         using Words = std::vector<std::string>;
+
+        /// Supplies additional completion candidates for the current input (e.g. the predictions of
+        /// the autocomplete model), unique and ordered by relevance, most relevant first. Candidates
+        /// matching the typed prefix are ranked above everything else, in the returned order.
+        /// `prefix` is the text up to the cursor, and its last `prefix_length` bytes are the word
+        /// being typed.
         using Callback = std::function<Words(const String & prefix, size_t prefix_length)>;
 
-        /// Get vector for the matched range of words if any. `priority_words` (identifiers
-        /// present in the current input line) are ranked first, after words used earlier in
-        /// this session, so the most relevant completions come first.
+        /// Get vector for the matched range of words if any. Words supplied by the completions
+        /// callback are ranked first, then words used earlier in this session, then
+        /// `priority_words` (identifiers present in the current input line), so the most relevant
+        /// completions come first. `prefix_length` is the length of the word being typed as the
+        /// line editor counts it, in code points.
         LineEditor::Completions getCompletions(
             const String & prefix, size_t prefix_length, const char * break_characters,
             const Words & priority_words = {});
@@ -44,9 +53,10 @@ public:
         void setCompletionsCallback(Callback && callback) { custom_completions_callback = callback; }
 
     private:
-        /// Core of `getCompletions`: returns the matched words ordered by priority — words used
-        /// earlier this session, then `priority_words`, then the rest in the existing sorted
-        /// order. Sets `last_word_empty` when there is nothing to complete.
+        /// Core of `getCompletions`: returns the matched words ordered by priority — words from the
+        /// completions callback (in its relevance order), then words used earlier this session,
+        /// then `priority_words`, then the rest in the existing sorted order. Sets
+        /// `last_word_empty` when there is nothing to complete.
         Words getMatchingWords(
             const String & prefix, size_t prefix_length, const char * break_characters,
             const Words & priority_words, bool & last_word_empty);
@@ -72,6 +82,9 @@ public:
     struct Options
     {
         Suggest & suggest;
+        /// Optional predictive next-token model layered on top of `suggest`. When set, its
+        /// history-seeded predictions are offered as higher-priority completions and inline hints.
+        Autocomplete * autocomplete = nullptr;
         String history_file_path;
         UInt32 history_max_entries;
         bool multiline = false;
@@ -103,7 +116,7 @@ public:
         Patterns delimiters;
         std::span<char> word_break_characters;
         Highlighter highlighter;
-        std::istream & input_stream = std::cin;
+        /// When `in_fd` is not a terminal, the lines are read from it as they are.
         int in_fd = STDIN_FILENO;
         int out_fd = STDOUT_FILENO;
         int err_fd = STDERR_FILENO;
@@ -273,6 +286,9 @@ private:
     /// with identifiers from committed queries to prioritize recently-used words.
     Suggest & suggest;
 
+    /// Optional predictive next-token model (see `Options::autocomplete`). Not owned.
+    Autocomplete * autocomplete = nullptr;
+
     const char * word_break_characters;
 
     /// Whether the `/`-commands of the client are offered as hints and completions (see Options).
@@ -312,6 +328,12 @@ private:
     bool hints_visible = false;
     int hint_count = 0;
     int hint_selection = -1;
+
+    /// The text that `hints_visible` and `hint_count` were computed for. The hint callback runs
+    /// when the line is drawn, and the keys that arrive in one burst with a change of the text
+    /// are handled before that: for them the state above still describes the hints of an earlier
+    /// text, and a key must not act on it (see `hintPopupActive`).
+    std::string hint_state_text;
 
     /// Suppression of the as-you-type hints for a line that is displayed programmatically -
     /// recalled from history, found by a history search, pasted, brought back from the editor.

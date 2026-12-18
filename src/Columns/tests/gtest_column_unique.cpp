@@ -28,7 +28,7 @@ namespace DB::ErrorCodes
 TEST(ColumnUnique, InsertRange)
 {
     UnorderedMapWithMemoryTracking<String, size_t> ref_map;
-    auto data_type = std::make_shared<DataTypeString>();
+    auto data_type = make_intrusive<DataTypeString>();
     auto column_unique = ColumnUnique<ColumnString>::create(*data_type);
     auto column_string = ColumnString::create();
 
@@ -67,7 +67,7 @@ TEST(ColumnUnique, InsertRange)
 TEST(ColumnUnique, InsertRangeWithOverflow)
 {
     UnorderedMapWithMemoryTracking<String, size_t> ref_map;
-    auto data_type = std::make_shared<DataTypeString>();
+    auto data_type = make_intrusive<DataTypeString>();
     auto column_unique = ColumnUnique<ColumnString>::create(*data_type);
     auto column_string = ColumnString::create();
 
@@ -161,7 +161,7 @@ void column_unique_unique_deserialize_from_arena_impl(ColumnType & column, const
 
 TEST(ColumnUnique, DeserializeFromArenaString)
 {
-    auto data_type = std::make_shared<DataTypeString>();
+    auto data_type = make_intrusive<DataTypeString>();
     auto column_string = ColumnString::create();
 
     size_t num_values = 1000000;
@@ -179,7 +179,7 @@ TEST(ColumnUnique, DeserializeFromArenaString)
 
 TEST(ColumnUnique, DeserializeFromArenaNullableString)
 {
-    auto data_type = std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>());
+    auto data_type = make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>());
     auto column_string = ColumnString::create();
     auto null_mask = ColumnUInt8::create();
 
@@ -228,7 +228,7 @@ TEST(ColumnVector, CorrectnessOfReplicate)
 #if !defined(SANITIZER)
 TEST(ColumnUnique, NullableViewIsRestoredWhenItsReconstructionHitsMemoryLimit)
 {
-    auto data_type = std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>());
+    auto data_type = make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>());
     auto column_unique = ColumnUnique<ColumnString>::create(*data_type);
     column_unique->uniqueInsert(Field(String("a")));
     const size_t size = column_unique->size();

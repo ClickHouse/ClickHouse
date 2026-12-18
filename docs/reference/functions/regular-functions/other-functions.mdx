@@ -1020,8 +1020,9 @@ SELECT currentQueryID();
 
 Introduced in: v26.8.0
 
-Returns the HTTP request URL (path and query string) that invoked the query.
+Returns the HTTP request URL (path and query string) that invoked the query, as the client sent it.
 Returns an empty string if the query was not invoked through HTTP.
+Credentials passed in the URL, such as the `password` parameter, are returned as well.
 
 Useful, in combination with SQL-defined HTTP handlers (`CREATE HANDLER`), to extract parameters
 embedded in the request path.
@@ -4672,31 +4673,33 @@ The obfuscated query with identifiers and literals replaced while preserving the
 **Basic usage**
 
 ```sql title=Query
-SELECT obfuscateQuery('SELECT name, age FROM users WHERE age > 30')
+SELECT obfuscateQuery('SELECT title, price FROM products WHERE price > 30')
 ```
 
 ```response title=Response
-SELECT fruit, number FROM table WHERE number > 12
+SELECT verification, demur FROM riding WHERE demur > 27
 ```
 
 **With tag to prevent common subexpression elimination**
 
 ```sql title=Query
-SELECT obfuscateQuery('SELECT * FROM t', 1), obfuscateQuery('SELECT * FROM t', 2)
+SELECT obfuscateQuery('SELECT title FROM products', 1), obfuscateQuery('SELECT title FROM products', 2)
 ```
 
 ```response title=Response
-SELECT a FROM b, SELECT c FROM d
+SELECT woodland FROM privilege	SELECT phrase FROM offense
 ```
 
 **Different rows produce different results**
 
 ```sql title=Query
-SELECT obfuscateQuery('SELECT 1') AS a, obfuscateQuery('SELECT 1') AS b
+SELECT obfuscateQuery('SELECT title FROM products') AS query FROM numbers(3)
 ```
 
 ```response title=Response
-SELECT 1	SELECT 1
+SELECT carrier FROM repair
+SELECT indigence FROM fav
+SELECT act FROM online
 ```
 
 ## obfuscateQueryWithSeed {#obfuscateQueryWithSeed}
@@ -4740,27 +4743,27 @@ The obfuscated query, deterministically generated based on the provided seed. [`
 **Deterministic obfuscation with integer seed**
 
 ```sql title=Query
-SELECT obfuscateQueryWithSeed('SELECT name FROM users', 42)
+SELECT obfuscateQueryWithSeed('SELECT title, price FROM products WHERE price > 30', 42)
 ```
 
 ```response title=Response
-SELECT name FROM users
+SELECT basin, diction FROM squeegee WHERE diction > 25
 ```
 
 **Deterministic obfuscation with string seed**
 
 ```sql title=Query
-SELECT obfuscateQueryWithSeed('SELECT id, value FROM data', 'myseed')
+SELECT obfuscateQueryWithSeed('SELECT title, price FROM products WHERE price > 30', 'myseed')
 ```
 
 ```response title=Response
-SELECT id, value FROM data
+SELECT bonus, frenzy FROM timbale WHERE frenzy > 27
 ```
 
 **Same seed produces same result**
 
 ```sql title=Query
-SELECT obfuscateQueryWithSeed('SELECT 1', 100) = obfuscateQueryWithSeed('SELECT 1', 100)
+SELECT obfuscateQueryWithSeed('SELECT title FROM products', 100) = obfuscateQueryWithSeed('SELECT title FROM products', 100)
 ```
 
 ```response title=Response
@@ -5216,7 +5219,7 @@ SELECT pg_table_is_visible(0)
 └────────────────────────┘
 ```
 
-## planToASCII {#planToASCII}
+## planToString {#planToString}
 
 Introduced in: v26.12.0
 
@@ -5230,7 +5233,7 @@ An empty plan, such as the one of a `QueryStart` row, renders as an empty string
 **Syntax**
 
 ```sql
-planToASCII(query_plan)
+planToString(query_plan)
 ```
 
 **Arguments**
@@ -5249,7 +5252,7 @@ The query plan as a text tree. [`String`](/reference/data-types/string)
 SELECT count() FROM numbers(1000) WHERE number % 3 = 0 SETTINGS log_query_plans = 1 FORMAT Null;
 SYSTEM FLUSH LOGS query_log;
 
-SELECT planToASCII(query_plan)
+SELECT planToString(query_plan)
 FROM system.query_log
 WHERE type = 'QueryFinish' AND query_plan::String != '{}'
 ORDER BY event_time_microseconds DESC
@@ -6902,6 +6905,66 @@ SELECT visibleWidth(NULL)
 │                  4 │
 └────────────────────┘
 ```
+
+## windowEnd {#windowEnd}
+
+Introduced in: v26.12.0
+
+Returns the end of the window of the current row of a stream. The end does not belong to the window.
+
+A stream has windows when it is read with `STREAM ... WATERMARK ... TUMBLE` or `STREAM ... WATERMARK ... HOP`.
+Only the rows that a window aggregation returns have a window. For other rows the function throws an exception.
+    
+
+<Note>
+This function is non-deterministic: it can return different results for the same arguments.
+</Note>
+
+**Syntax**
+
+```sql
+windowEnd()
+```
+
+**Arguments**
+
+- None.
+
+**Returned value**
+
+Returns the end of the window of the current row, of the type of the `WATERMARK FOR` column. [`Date`](/reference/data-types/date) or [`Date32`](/reference/data-types/date32) or [`DateTime`](/reference/data-types/datetime) or [`DateTime64`](/reference/data-types/datetime64)
+
+**Examples**
+
+## windowStart {#windowStart}
+
+Introduced in: v26.12.0
+
+Returns the start of the window of the current row of a stream. The start belongs to the window.
+
+A stream has windows when it is read with `STREAM ... WATERMARK ... TUMBLE` or `STREAM ... WATERMARK ... HOP`.
+Only the rows that a window aggregation returns have a window. For other rows the function throws an exception.
+    
+
+<Note>
+This function is non-deterministic: it can return different results for the same arguments.
+</Note>
+
+**Syntax**
+
+```sql
+windowStart()
+```
+
+**Arguments**
+
+- None.
+
+**Returned value**
+
+Returns the start of the window of the current row, of the type of the `WATERMARK FOR` column. [`Date`](/reference/data-types/date) or [`Date32`](/reference/data-types/date32) or [`DateTime`](/reference/data-types/datetime) or [`DateTime64`](/reference/data-types/datetime64)
+
+**Examples**
 
 ## zookeeperSessionUptime {#zookeeperSessionUptime}
 

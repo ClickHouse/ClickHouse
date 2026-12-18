@@ -11,7 +11,7 @@ SET session_timezone = 'UTC';
 DROP TABLE IF EXISTS ts;
 CREATE TABLE ts ENGINE = TimeSeries SETTINGS recent_samples_ttl_seconds = 0;
 
--- The buckets of one day start at 0 and 86400 in January 1970, and at 2678400 in February 1970.
+-- The buckets of one day end at 86400 and 172800 in January 1970, and at 2764800 in February 1970.
 INSERT INTO ts (metric_name, tags, samples) VALUES
     ('cpu', map('instance', '1'), [(toDateTime64(1000, 3), 1.), (toDateTime64(87400, 3), 2.)]),
     ('cpu', map('instance', '2'), [(toDateTime64(1000, 3), 10.)]);
@@ -24,7 +24,9 @@ SELECT 'mixed', map('instance', '3'), [(toDateTime64(1000, 3), 7.)],
          'Array(Tuple(timestamp DateTime64(3), count_int Int64, sum Float64, positive_int Array(Tuple(index Int32, count Int64))))');
 
 SELECT '-- a row of the tags table per time series and bucket, a partition per month';
-SELECT metric_name, tags['instance'], toUnixTimestamp(bucket) FROM timeSeriesTags(ts) GROUP BY ALL ORDER BY ALL;
+-- Parallel replicas are disabled for the queries with `timeSeriesTags`: the initiator sends its argument to the replicas
+-- unqualified, so they look the table up in the `default` database, see https://github.com/ClickHouse/ClickHouse/issues/118130.
+SELECT metric_name, tags['instance'], toUnixTimestamp(bucket) FROM timeSeriesTags(ts) GROUP BY ALL ORDER BY ALL SETTINGS enable_parallel_replicas = 0;
 SELECT DISTINCT partition FROM system.parts WHERE database = currentDatabase() AND table LIKE '.inner\_id.tags.%' AND active ORDER BY partition;
 
 SELECT '-- queries in one bucket, over two months, in a time range without samples';
@@ -45,7 +47,7 @@ CREATE TABLE ts ENGINE = TimeSeries
 SETTINGS tags_bucket_step_seconds = 21600, tags_partition_by = 'toYYYYMMDD(toDateTime(bucket, \'UTC\'))', recent_samples_ttl_seconds = 0;
 INSERT INTO ts (metric_name, tags, samples) VALUES
     ('cpu', map(), [(toDateTime64(1000, 3), 1.), (toDateTime64(30000, 3), 2.), (toDateTime64(87400, 3), 3.)]);
-SELECT toUnixTimestamp(bucket) FROM timeSeriesTags(ts) GROUP BY ALL ORDER BY ALL;
+SELECT toUnixTimestamp(bucket) FROM timeSeriesTags(ts) GROUP BY ALL ORDER BY ALL SETTINGS enable_parallel_replicas = 0;
 SELECT DISTINCT partition FROM system.parts WHERE database = currentDatabase() AND table LIKE '.inner\_id.tags.%' AND active ORDER BY partition;
 
 DROP TABLE ts;
