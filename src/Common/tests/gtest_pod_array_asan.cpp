@@ -5,6 +5,7 @@
 #include <Common/PODArray.h>
 
 #include <gtest/gtest.h>
+#include <new>
 #include <sanitizer/asan_interface.h>
 #include <sanitizer/common_interface_defs.h>
 
@@ -92,6 +93,41 @@ void checkOperations()
     checkAnnotations(other);
 }
 
+/// Throws from `realloc` on demand.
+struct FailingAllocator : Allocator<false>
+{
+    static inline bool fail = false;
+
+    void * realloc(void * buf, size_t old_size, size_t new_size, size_t alignment = 0)
+    {
+        if (fail)
+            throw std::bad_alloc();
+        return Allocator<false>::realloc(buf, old_size, new_size, alignment);
+    }
+};
+
+}
+
+TEST(PODArrayASan, FailedReallocation)
+{
+    using Array = PODArray<UInt64, 4096, FailingAllocator, PADDING_FOR_SIMD - 1, PADDING_FOR_SIMD>;
+
+    Array arr;
+    arr.reserve(128);
+    arr.resize(1);
+    checkAnnotations(arr);
+
+    FailingAllocator::fail = true;
+    EXPECT_THROW(arr.reserve(4096), std::bad_alloc);
+    FailingAllocator::fail = false;
+
+    /// The array keeps its storage, which stays annotated.
+    EXPECT_EQ(arr.size(), 1);
+    EXPECT_GE(arr.capacity(), 128);
+    checkAnnotations(arr);
+
+    arr.push_back(1);
+    checkAnnotations(arr);
 }
 
 TEST(PODArrayASan, Padded)

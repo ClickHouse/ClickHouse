@@ -236,8 +236,18 @@ protected:
 
         ptrdiff_t end_diff = c_end - c_start;
 
-        char * allocated = reinterpret_cast<char *>(
-            TAllocator::realloc(c_start - pad_left, allocated_bytes(), bytes, std::forward<TAllocatorParams>(allocator_params)...));
+        char * allocated = nullptr;
+        try
+        {
+            allocated = reinterpret_cast<char *>(
+                TAllocator::realloc(c_start - pad_left, allocated_bytes(), bytes, std::forward<TAllocatorParams>(allocator_params)...));
+        }
+        catch (...)
+        {
+            /// The array keeps its storage.
+            poisonStorage();
+            throw;
+        }
 
         c_start = allocated + pad_left;
         c_end = c_start + end_diff;
