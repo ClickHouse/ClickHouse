@@ -192,7 +192,7 @@ public:
     }
 
     /// A preceding WHERE shares the current SELECT until another projection is added.
-    ASTPtr whereBeforeAggregation() const
+    [[nodiscard]] ASTPtr whereBeforeAggregation() const
     {
         return stage == Stage::Where ? select->where() : ASTPtr{};
     }
