@@ -2172,7 +2172,7 @@ void ZooKeeper::listWithOptions(
     options.validate();
     if (options.recursive && watch)
         throw Exception::fromMessage(Error::ZBADARGUMENTS, "ListWithOptions does not support recursive watches");
-    if (!isFeatureEnabled(KeeperFeatureFlag::LIST_WITH_OPTIONS))
+    if (!options.paginates() && !isFeatureEnabled(KeeperFeatureFlag::LIST_WITH_OPTIONS))
         throw Exception::fromMessage(Error::ZBADARGUMENTS, "ListWithOptions request type cannot be used because it is not supported by the server");
     if (options.paginates() && !isFeatureEnabled(KeeperFeatureFlag::LIST_WITH_OPTIONS_V2))
         throw Exception::fromMessage(Error::ZBADARGUMENTS, "ListWithOptions start_after pagination is not supported by the server");

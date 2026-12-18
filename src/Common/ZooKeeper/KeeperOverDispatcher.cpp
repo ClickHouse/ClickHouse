@@ -13,7 +13,6 @@
 
 namespace DB::ErrorCodes
 {
-    extern const int BAD_ARGUMENTS;
     extern const int NOT_IMPLEMENTED;
     extern const int TIMEOUT_EXCEEDED;
 }
@@ -97,8 +96,8 @@ bool KeeperOverDispatcher::isFeatureEnabled(DB::KeeperFeatureFlag feature_flag) 
 
 void KeeperOverDispatcher::pushRequest(ZooKeeperRequestPtr request, ResponseCallback callback)
 {
-    if (auto ctx = keeper_dispatcher->getKeeperContext(); ctx && !ctx->isOperationSupported(request->getOpNum()))
-        throw DB::Exception(ErrorCodes::BAD_ARGUMENTS, "Unsupported operation: {}, Path: '{}'", request->getOpNum(), request->getPath());
+    if (const auto & ctx = keeper_dispatcher->getKeeperContext())
+        ctx->checkRequestSupported(*request);
 
     request->xid = next_xid++;
 
@@ -230,7 +229,7 @@ void KeeperOverDispatcher::listWithOptions(
     options.validate();
     if (watch)
         throw DB::Exception(ErrorCodes::NOT_IMPLEMENTED, "Watch is not implemented");
-    if (!isFeatureEnabled(DB::KeeperFeatureFlag::LIST_WITH_OPTIONS))
+    if (!options.paginates() && !isFeatureEnabled(DB::KeeperFeatureFlag::LIST_WITH_OPTIONS))
         throw Coordination::Exception::fromMessage(Error::ZBADARGUMENTS, "ListWithOptions is not supported by this Keeper cluster");
     if (options.paginates() && !isFeatureEnabled(DB::KeeperFeatureFlag::LIST_WITH_OPTIONS_V2))
         throw Coordination::Exception::fromMessage(Error::ZBADARGUMENTS, "ListWithOptions start_after pagination is not supported by this Keeper cluster");

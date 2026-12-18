@@ -2176,14 +2176,21 @@ TEST_P(CoordinationTest, ListWithOptionsV2IsRejectedWhenFeatureFlagDisabled)
     v2->path = "/";
     v2->options.start_after = "";
 
+    const ZooKeeperMultiRequest multi(Requests{v1, v2}, {});
+    EXPECT_NO_THROW(this->keeper_context->checkRequestSupported(multi));
     EXPECT_TRUE(this->keeper_context->isOperationSupported(v1->getOpNum()));
     EXPECT_TRUE(this->keeper_context->isOperationSupported(v2->getOpNum()));
 
     this->keeper_context->disableFeatureFlag(KeeperFeatureFlag::LIST_WITH_OPTIONS_V2);
     EXPECT_TRUE(this->keeper_context->isOperationSupported(v1->getOpNum()));
     EXPECT_FALSE(this->keeper_context->isOperationSupported(v2->getOpNum()));
+    EXPECT_THROW(this->keeper_context->checkRequestSupported(multi), DB::Exception);
 
     this->keeper_context->enableFeatureFlag(KeeperFeatureFlag::LIST_WITH_OPTIONS_V2);
+    this->keeper_context->disableFeatureFlag(KeeperFeatureFlag::LIST_WITH_OPTIONS);
+    EXPECT_THROW(this->keeper_context->checkRequestSupported(multi), DB::Exception);
+    EXPECT_NO_THROW(this->keeper_context->checkRequestSupported(ZooKeeperMultiRequest(Requests{v2}, {})));
+    this->keeper_context->enableFeatureFlag(KeeperFeatureFlag::LIST_WITH_OPTIONS);
 }
 
 TEST(CoordinationFeatureFlags, ShortFeatureStringsDoNotReadPastTheEnd)

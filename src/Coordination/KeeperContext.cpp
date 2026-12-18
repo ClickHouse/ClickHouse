@@ -14,6 +14,7 @@
 #include <Poco/Util/JSONConfiguration.h>
 #include <Coordination/KeeperConstants.h>
 #include <Server/CloudPlacementInfo.h>
+#include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/ZooKeeper/ZooKeeperConstants.h>
 #include <Common/ZooKeeper/KeeperFeatureFlags.h>
 #include <Disks/DiskSelector.h>
@@ -808,6 +809,20 @@ bool KeeperContext::shouldBlockACL() const
 void KeeperContext::setBlockACL(bool block_acl_)
 {
     block_acl = block_acl_;
+}
+
+void KeeperContext::checkRequestSupported(const Coordination::ZooKeeperRequest & request) const
+{
+    const auto op = request.getOpNum();
+    if (!isOperationSupported(op))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unsupported operation: {}, Path: '{}'", op, request.getPath());
+
+    /// In-process `MultiRead` bypasses TCP validation and can enter Raft with `quorum_reads`.
+    if (op == Coordination::OpNum::MultiRead)
+    {
+        for (const auto & child : static_cast<const Coordination::ZooKeeperMultiRequest &>(request).requests)
+            checkRequestSupported(*child);
+    }
 }
 
 bool KeeperContext::isOperationSupported(Coordination::OpNum operation) const

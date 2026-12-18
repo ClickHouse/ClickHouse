@@ -14,6 +14,11 @@
 #include <memory>
 #include <variant>
 
+namespace Coordination
+{
+struct ZooKeeperRequest;
+}
+
 namespace DB
 {
 
@@ -133,6 +138,7 @@ public:
     void setBlockACL(bool block_acl_);
 
     bool isOperationSupported(Coordination::OpNum operation) const;
+    void checkRequestSupported(const Coordination::ZooKeeperRequest & request) const;
 
     bool shouldLogRequests() const;
     void setLogRequests(bool log_requests_);
