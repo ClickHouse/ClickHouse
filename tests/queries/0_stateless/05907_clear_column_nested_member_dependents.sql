@@ -411,6 +411,39 @@ ALTER TABLE t16_wide UPDATE z = z WHERE 0;
 SELECT k, `n.a`, `n.b`, m, m = arrayMap(x -> x + 1, `n.a`) FROM t16_compact;
 SELECT k, `n.a`, `n.b`, m, m = arrayMap(x -> x + 1, `n.a`) FROM t16_wide;
 
+SELECT '-- 17. the sizes subcolumn name of the sibling is taken by an element of the array';
+
+CREATE TABLE t17_tuple_compact (k UInt32, `n.a` Array(UInt32), `n.b` Array(Tuple(size0 UInt32)), m Array(UInt32) MATERIALIZED arrayMap(x -> x + 1, `n.a`))
+ENGINE = MergeTree ORDER BY k
+SETTINGS share_nested_offsets = 1, min_bytes_for_wide_part = 1000000000, min_rows_for_wide_part = 1000000000;
+CREATE TABLE t17_tuple_wide (k UInt32, `n.a` Array(UInt32), `n.b` Array(Tuple(size0 UInt32)), m Array(UInt32) MATERIALIZED arrayMap(x -> x + 1, `n.a`))
+ENGINE = MergeTree ORDER BY k
+SETTINGS share_nested_offsets = 1, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+CREATE TABLE t17_json_compact (k UInt32, `n.a` Array(UInt32), `n.b` Array(JSON), m Array(UInt32) MATERIALIZED arrayMap(x -> x + 1, `n.a`))
+ENGINE = MergeTree ORDER BY k
+SETTINGS share_nested_offsets = 1, min_bytes_for_wide_part = 1000000000, min_rows_for_wide_part = 1000000000;
+CREATE TABLE t17_json_wide (k UInt32, `n.a` Array(UInt32), `n.b` Array(JSON), m Array(UInt32) MATERIALIZED arrayMap(x -> x + 1, `n.a`))
+ENGINE = MergeTree ORDER BY k
+SETTINGS share_nested_offsets = 1, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+
+INSERT INTO t17_tuple_compact (k, `n.a`, `n.b`) VALUES (1, [1, 2], [(3), (4)]);
+INSERT INTO t17_tuple_wide (k, `n.a`, `n.b`) VALUES (1, [1, 2], [(3), (4)]);
+INSERT INTO t17_json_compact (k, `n.a`, `n.b`) VALUES (1, [1, 2], ['{"x":3}', '{"size0":4}']);
+INSERT INTO t17_json_wide (k, `n.a`, `n.b`) VALUES (1, [1, 2], ['{"x":3}', '{"size0":4}']);
+SELECT DISTINCT part_type FROM system.parts WHERE database = currentDatabase() AND table = 't17_tuple_compact' AND active;
+SELECT DISTINCT part_type FROM system.parts WHERE database = currentDatabase() AND table = 't17_tuple_wide' AND active;
+SELECT DISTINCT part_type FROM system.parts WHERE database = currentDatabase() AND table = 't17_json_compact' AND active;
+SELECT DISTINCT part_type FROM system.parts WHERE database = currentDatabase() AND table = 't17_json_wide' AND active;
+
+ALTER TABLE t17_tuple_compact CLEAR COLUMN `n.a`;
+ALTER TABLE t17_tuple_wide CLEAR COLUMN `n.a`;
+ALTER TABLE t17_json_compact CLEAR COLUMN `n.a`;
+ALTER TABLE t17_json_wide CLEAR COLUMN `n.a`;
+SELECT k, `n.a`, `n.b`, m, m = arrayMap(x -> x + 1, `n.a`) FROM t17_tuple_compact;
+SELECT k, `n.a`, `n.b`, m, m = arrayMap(x -> x + 1, `n.a`) FROM t17_tuple_wide;
+SELECT k, `n.a`, length(`n.b`), m, m = arrayMap(x -> x + 1, `n.a`) FROM t17_json_compact;
+SELECT k, `n.a`, length(`n.b`), m, m = arrayMap(x -> x + 1, `n.a`) FROM t17_json_wide;
+
 DROP TABLE t1_compact;
 DROP TABLE t1_wide;
 DROP TABLE t2_compact;
@@ -445,3 +478,7 @@ DROP TABLE t15_compact;
 DROP TABLE t15_wide;
 DROP TABLE t16_compact;
 DROP TABLE t16_wide;
+DROP TABLE t17_tuple_compact;
+DROP TABLE t17_tuple_wide;
+DROP TABLE t17_json_compact;
+DROP TABLE t17_json_wide;

@@ -108,3 +108,12 @@ Compact
 Wide
 1	[0,0]	[0,0]	[1,1]	1
 1	[0,0]	[0,0]	[1,1]	1
+-- 17. the sizes subcolumn name of the sibling is taken by an element of the array
+Compact
+Wide
+Compact
+Wide
+1	[0,0]	[(3),(4)]	[1,1]	1
+1	[0,0]	[(3),(4)]	[1,1]	1
+1	[0,0]	2	[1,1]	1
+1	[0,0]	2	[1,1]	1

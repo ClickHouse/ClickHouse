@@ -2159,7 +2159,10 @@ void MutationsInterpreter::prepare(bool dry_run)
                     {
                         auto sizes = *sizes_source + ".size0";
                         ASTPtr sizes_ast = make_intrusive<ASTIdentifier>(sizes);
-                        if (columns_written_before_readonly_stage.contains(*sizes_source) || metadata_snapshot->getColumns().has(sizes))
+                        /// `<member>.size0` may name a column or an element of the array (a `Tuple` element, a `JSON` path) instead of its sizes.
+                        auto sizes_type = metadata_snapshot->getColumns().getPhysical(*sizes_source).type->tryGetSubcolumnType("size0");
+                        if (columns_written_before_readonly_stage.contains(*sizes_source) || metadata_snapshot->getColumns().has(sizes)
+                            || !sizes_type || isArray(sizes_type))
                             sizes_ast = makeASTFunction("length", make_intrusive<ASTIdentifier>(*sizes_source));
                         cleared_value = makeASTFunction("arrayResize",
                             makeASTFunction("_CAST", std::move(cleared_value), make_intrusive<ASTLiteral>(col_decl.type->getName())),
