@@ -77,4 +77,37 @@ datatable(x: long) [1, 2]
 | sort by x1 asc
 | project x1, total;
 
+
+-- Parser-generated count_distinct names must not be treated as explicit aliases.
+datatable(x: long) [1, 2, 3]
+| summarize count_distinct(x + 1), count_distinct(x + 2)
+| project count_distinct_, count_distinct_1;
+
+-- Repeated calls with the same argument must also get distinct names.
+datatable(x: long) [1, 2, 3]
+| summarize count_distinct(x), count_distinct(x)
+| project count_distinct_x, count_distinct_x1;
+
+-- Unnamed count_distinctif expressions need unique output names.
+datatable(x: long) [1, 2, 3]
+| summarize count_distinctif(x, x > 1), count_distinctif(x, x > 2)
+| project count_distinctif_x, count_distinctif_x1;
+
+-- Explicit aliases still take priority over parser-generated aliases.
+datatable(x: long) [1, 2, 3]
+| summarize count_distinct(x), count_distinct_x = count_distinct(x + 1)
+| project count_distinct_x1, count_distinct_x;
+
+-- An IN subquery's identifiers must not rename the outer aggregate.
+datatable(x: long) [1, 2]
+| where x in (datatable(count_: long) [1] | project count_)
+| summarize count()
+| project count_;
+
+-- Internal grouping aliases must not collide with generated output names.
+datatable(z: long, __kql_groupkey_: long) [0, 10, 0, 20]
+| summarize count() by z, __kql_groupkey_ - 1, __kql_groupkey_ - 2, __kql_groupkey_ - 3
+| sort by __kql_groupkey_ asc
+| project z, __kql_groupkey_, __kql_groupkey_5, __kql_groupkey_6, count_;
+
 SET dialect = 'clickhouse';

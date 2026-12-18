@@ -192,7 +192,7 @@ public:
     }
 
     /// A filter in this SELECT is analyzed together with aggregation aliases.
-    ASTPtr whereBeforeAggregation() const
+    [[nodiscard]] ASTPtr whereBeforeAggregation() const
     {
         if (stage == Stage::Where)
             return select->where();
@@ -594,6 +594,9 @@ private:
                     {
                         ASTPtr node = std::move(pending.back());
                         pending.pop_back();
+                        /// Names inside a subquery belong to its own scope.
+                        if (node->as<ASTSubquery>())
+                            continue;
                         if (const auto * identifier = node->as<ASTIdentifier>())
                             reserved_names.insert(identifier->shortName());
                         for (const auto & child : node->children)
@@ -601,6 +604,10 @@ private:
                     }
                 };
                 bool has_precomputed_keys = false;
+                /// Internal aliases are visible while the grouping expressions are evaluated.
+                /// Generated output names must not reuse them.
+                for (size_t i = 1; i <= op.by_expressions.size(); ++i)
+                    reserved_names.insert(fmt::format("__kql_groupkey_{}", i));
                 for (const auto & named : op.by_expressions)
                 {
                     if (!named.alias.empty())
@@ -616,7 +623,7 @@ private:
                 for (const auto & named : op.expressions)
                 {
                     reserve_referenced_names(named.expression);
-                    if (!named.alias.empty())
+                    if (!named.alias.empty() && !named.alias_is_generated)
                         reserved_names.insert(named.alias);
                 }
 
@@ -697,13 +704,17 @@ private:
                 {
                     ASTPtr aggregate = named.expression->clone();
                     String name;
-                    if (!named.alias.empty())
+                    if (!named.alias.empty() && !named.alias_is_generated)
                     {
                         name = named.alias;
                         output_names.insert(name);
                     }
-                    else if (const String default_name = defaultAggregateName(aggregate); !default_name.empty())
-                        name = unique_default_name(default_name);
+                    else
+                    {
+                        const String default_name = named.alias_is_generated ? named.alias : defaultAggregateName(aggregate);
+                        if (!default_name.empty())
+                            name = unique_default_name(default_name);
+                    }
                     if (!name.empty())
                         aggregate->setAlias(name);
                     columns.push_back(aggregate);
