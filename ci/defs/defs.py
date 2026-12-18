@@ -405,6 +405,10 @@ class BuildTypes(metaclass=MetaClasses.WithIter):
     # to be part of the merge queue.
     # See ci/jobs/scripts/clang_tidy_changed_files.py.
     ARM_TIDY_CHANGED_FILES = "arm_tidy_changed_files"
+    # The check of owning fields of AST classes on the lines a pull request
+    # changes. Configured exactly like `arm_tidy`.
+    # See ci/jobs/scripts/clang_tidy_ast_ownership.py.
+    ARM_TIDY_AST_OWNERSHIP = "arm_tidy_ast_ownership"
     AMD_DARWIN = "amd_darwin"
     ARM_DARWIN = "arm_darwin"
     # Cross-build for Windows (mingw-w64). It links a native PE `clickhouse.exe`, runs it under
@@ -439,6 +443,7 @@ class JobNames:
     SET_SYNC_STATUS = "Set sync status"
     FAST_TEST = "Fast test"
     CLANG_TIDY_CHANGED_FILES = "Clang-tidy (changed files)"
+    AST_OWNERSHIP_CHANGED_LINES = "AST ownership (changed lines)"
     BUILD = "Build"
     UNITTEST = "Unit tests"
     STATELESS = "Stateless tests"

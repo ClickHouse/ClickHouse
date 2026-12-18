@@ -122,6 +122,8 @@ workflow = Workflow.Config(
         JobConfigs.fast_test,
         *JobConfigs.darwin_fast_test_jobs,
         *JobConfigs.tidy_build_arm_jobs,
+        # A new requirement, shown to the author without blocking the merge.
+        JobConfigs.ast_ownership_job.set_allow_failure(),
         *[
             job.set_run_after(BUILD_GATE_JOBS)
             for job in JobConfigs.build_jobs_with_examples

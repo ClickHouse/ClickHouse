@@ -536,6 +536,22 @@ class JobConfigs:
         digest_config=tidy_changed_files_digest_config,
         needs_submodules=True,
     )
+    # The check of owning fields of AST classes (`utils/clang-tidy-plugin`) on
+    # the lines a pull request changes. The tree has about two hundred such
+    # fields, so the check is a requirement for new code and not a part of the
+    # full clang-tidy check. It is a `build_clickhouse.py` build type for the
+    # reason the limited clang-tidy check is one: it needs the checkout, version
+    # and cmake steps of the tidy build. It has no digest: the result depends on
+    # the base of the pull request too, so it is not cached, and whether the job
+    # runs is decided by `should_skip_job` in `filter_job.py`.
+    ast_ownership_job = Job.Config(
+        name=JobNames.AST_OWNERSHIP_CHANGED_LINES,
+        runs_on=RunnerLabels.ARM_LARGE,
+        command=f'python3 ./ci/jobs/build_clickhouse.py --build-type "{BuildTypes.ARM_TIDY_AST_OWNERSHIP}"',
+        run_in_docker=BINARY_DOCKER_COMMAND,
+        timeout=3600 * 2,
+        needs_submodules=True,
+    )
     build_jobs = common_build_job_config.set_post_hooks(
         post_hooks=[
             "python3 ./ci/jobs/scripts/job_hooks/build_master_head_hook.py",

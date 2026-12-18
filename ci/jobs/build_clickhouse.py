@@ -8,6 +8,7 @@ import subprocess
 from concurrent.futures import ThreadPoolExecutor
 
 from ci.defs.defs import ArtifactNames, BuildTypes, ToolSet
+from ci.jobs.scripts import clang_tidy_ast_ownership
 from ci.jobs.scripts import clang_tidy_changed_files
 from ci.jobs.scripts.clickhouse_version import CHVersion
 from ci.jobs.scripts import qemu_smoke
@@ -92,6 +93,12 @@ def flavor_cmake_options(cmake_cmd, official, is_private):
 # the build: see the `ARM_TIDY_CHANGED_FILES` branch below and
 # ci/jobs/scripts/clang_tidy_changed_files.py.
 BUILD_TYPE_TO_CMAKE[BuildTypes.ARM_TIDY_CHANGED_FILES] = BUILD_TYPE_TO_CMAKE[
+    BuildTypes.ARM_TIDY
+]
+# So does the check of owning fields of AST classes: it analyzes the translation
+# units as the tidy build compiles them. See the `ARM_TIDY_AST_OWNERSHIP` branch
+# below and ci/jobs/scripts/clang_tidy_ast_ownership.py.
+BUILD_TYPE_TO_CMAKE[BuildTypes.ARM_TIDY_AST_OWNERSHIP] = BUILD_TYPE_TO_CMAKE[
     BuildTypes.ARM_TIDY
 ]
 
@@ -738,6 +745,23 @@ def main():
             results.append(
                 clang_tidy_changed_files.run(
                     changed_files=clang_tidy_changed_files.changed_files_from_ci(info),
+                    repo_dir=repo_path_normalized,
+                    build_dir=build_dir_normalized,
+                    temp_dir=temp_dir,
+                )
+            )
+        Result.create_from(results=results).complete_job(do_not_cache=True)
+        return
+
+    # The check of owning fields of AST classes has no build of its own either,
+    # and its verdict depends on the lines of the change, so it is not cached.
+    if build_type == BuildTypes.ARM_TIDY_AST_OWNERSHIP:
+        if res and JobStages.BUILD in stages:
+            results.append(
+                clang_tidy_ast_ownership.run(
+                    changes=clang_tidy_ast_ownership.changed_lines_from_ci(
+                        info, repo_path_normalized
+                    ),
                     repo_dir=repo_path_normalized,
                     build_dir=build_dir_normalized,
                     temp_dir=temp_dir,
