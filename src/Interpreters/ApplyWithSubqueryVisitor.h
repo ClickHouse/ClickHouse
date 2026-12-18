@@ -3,6 +3,7 @@
 #include <map>
 
 #include <base/types.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Interpreters/Context_fwd.h>
 #include <Parsers/IAST_fwd.h>
 
@@ -18,6 +19,14 @@ class ExpandedASTBudget;
 class ApplyWithSubqueryVisitor
 {
 public:
+    /// Keep `WITH` references in `FROM` and `IN` for the analyzer. Record where subquery settings
+    /// hide enclosing CTEs and which `IN` arguments name expressions instead of tables.
+    struct UnexpandedWith
+    {
+        UnorderedSetWithMemoryTracking<const ASTSelectQuery *> isolated_scopes;
+        UnorderedSetWithMemoryTracking<const ASTFunction *> in_expression_aliases;
+    };
+
     struct Data
     {
         std::map<String, ASTPtr> subqueries;
@@ -30,6 +39,7 @@ public:
         /// element is not substituted into a subquery whose settings hide it.
         ContextPtr context;
         ExpandedASTBudget * budget = nullptr;
+        UnexpandedWith * unexpanded_with = nullptr;
         /// The name of a recursive common table expression with `USING KEY`, set on the way from its
         /// `WITH` element down to the operands of its body. Its recursive members, which are the operands
         /// after the first one, read two tables that the analyzer puts into their scopes: the working
@@ -46,7 +56,7 @@ public:
     /// (zero means no limit). The overloads with a budget charge it instead, so that the sibling fragments
     /// of one query, such as the predicate and the assignments of an `UPDATE`, share a single limit.
     static void visit(ASTPtr & ast, size_t max_expanded_ast_elements);
-    static void visit(ASTPtr & ast, ContextPtr context, ExpandedASTBudget & budget);
+    static void visit(ASTPtr & ast, ContextPtr context, ExpandedASTBudget & budget, UnexpandedWith * unexpanded_with = nullptr);
     static void visit(ASTSelectQuery & select, size_t max_expanded_ast_elements);
     static void visit(ASTSelectWithUnionQuery & select, size_t max_expanded_ast_elements);
     static void visit(ASTSelectWithUnionQuery & select, ExpandedASTBudget & budget);

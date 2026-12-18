@@ -20,6 +20,7 @@
 #include <Parsers/ASTAlterQuery.h>
 #include <Parsers/Access/ASTCreateMaskingPolicyQuery.h>
 #include <Parsers/Access/ASTCreateRowPolicyQuery.h>
+#include <Interpreters/ApplyWithSubqueryVisitor.h>
 #include <Interpreters/DatabaseAndTableWithAlias.h>
 #include <Interpreters/IdentifierSemantic.h>
 #include <Interpreters/Context.h>
@@ -61,8 +62,18 @@ public:
         }
     }
 
-    /// A stored expression evaluated outside the session cannot depend on its temporary tables.
-    void ignoreExternalTables() { external_tables.clear(); }
+    static void visitTableTTL(ASTPtr & ast, const ContextPtr & context, const String & database_name, ExpandedASTBudget & budget)
+    {
+        /// A stored `TTL` uses server settings and cannot depend on temporary tables of the session.
+        /// Leave CTE references to the analyzer. Copying just the body would discard the column
+        /// aliases and `MATERIALIZED` on the `WITH` element.
+        ApplyWithSubqueryVisitor::UnexpandedWith scopes;
+        ApplyWithSubqueryVisitor::visit(ast, context->getGlobalContext(), budget, &scopes);
+        AddDefaultDatabaseVisitor visitor(context, database_name);
+        visitor.external_tables.clear();
+        visitor.unexpanded_with = &scopes;
+        visitor.visit(ast);
+    }
 
     void visitDDL(ASTPtr & ast) const
     {
@@ -146,6 +157,7 @@ private:
 
     const String database_name;
     std::set<String> external_tables;
+    const ApplyWithSubqueryVisitor::UnexpandedWith * unexpanded_with = nullptr;
     struct WithDeclaration
     {
         /// Whether a bare name that refers to the declaration is left unqualified.
@@ -189,13 +201,11 @@ private:
 
     void visit(ASTSelectQuery & select, ASTPtr &) const
     {
-        /// The callers of the full traversal expand the common table expressions with
-        /// `ApplyWithSubqueryVisitor` first, so a name it left in place is a table, except for a
-        /// reference of a recursive common table expression to itself: the names of a `WITH RECURSIVE`
-        /// list must not be qualified. They are visible in this select query and in its subqueries,
-        /// and are forgotten when the walk leaves it: another select query of the same `UNION`, or
-        /// a sibling subquery, may use the same name for a table, which has to be qualified.
+        /// A subquery with `enable_global_with_statement` disabled sees only its own declarations.
+        /// A sibling subquery can still see those of the enclosing query.
         auto enclosing_with_aliases = with_aliases;
+        if (unexpanded_with && unexpanded_with->isolated_scopes.contains(&select))
+            with_aliases.clear();
         addWithAliases(select);
 
         /// The right argument of IN may refer to an alias of an expression defined elsewhere
@@ -236,7 +246,8 @@ private:
                 const bool is_recursive = select.recursive_with && getRecursiveBodyBranches(with_element->subquery);
                 with_aliases[with_element->name].push_back(
                 {
-                    .hides_table = select.recursive_with,
+                    /// After expansion only recursive CTEs can still have bare references.
+                    .hides_table = unexpanded_with || select.recursive_with,
                     .is_recursive = is_recursive,
                     .is_keyed = is_recursive && with_element->key_columns,
                 });
@@ -539,6 +550,11 @@ private:
                             /// Then it is not a table name and must not be qualified with the database
                             /// (the similar code in `MarkTableIdentifiersVisitor` also checks the aliases).
                             if (!identifier->as<ASTTableIdentifier>() && expression_aliases.contains(identifier->name()))
+                                continue;
+
+                            /// Keep a visible `WITH` reference intact, including its alias.
+                            if (unexpanded_with && identifier->isShort()
+                                && (isWithAlias(identifier->name()) || unexpanded_with->in_expression_aliases.contains(&function)))
                                 continue;
 
                             /// If identifier is broken then we can do nothing and get an exception

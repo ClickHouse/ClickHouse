@@ -3022,11 +3022,7 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
                 return;
 
             ASTPtr ttl_table = storage->ttl_table->ptr();
-            /// Expand common table expressions before their names can be mistaken for table names.
-            ApplyWithSubqueryVisitor::visit(ttl_table, getContext(), expansion_budget);
-            AddDefaultDatabaseVisitor visitor(getContext(), current_database);
-            visitor.ignoreExternalTables();
-            visitor.visit(ttl_table);
+            AddDefaultDatabaseVisitor::visitTableTTL(ttl_table, getContext(), current_database, expansion_budget);
         };
 
         qualify_ttl(create.storage);

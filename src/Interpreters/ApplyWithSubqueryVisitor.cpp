@@ -80,11 +80,12 @@ void ApplyWithSubqueryVisitor::visit(ASTPtr & ast, size_t max_expanded_ast_eleme
     visit(ast, data);
 }
 
-void ApplyWithSubqueryVisitor::visit(ASTPtr & ast, ContextPtr context, ExpandedASTBudget & budget)
+void ApplyWithSubqueryVisitor::visit(ASTPtr & ast, ContextPtr context, ExpandedASTBudget & budget, UnexpandedWith * unexpanded_with)
 {
     Data data;
     data.context = std::move(context);
     data.budget = &budget;
+    data.unexpanded_with = unexpanded_with;
     visit(ast, data);
 }
 
@@ -167,6 +168,8 @@ void ApplyWithSubqueryVisitor::visitSelectQuery(ASTSelectQuery & ast, const Data
         {
             scope_data->subqueries.clear();
             scope_data->literals.clear();
+            if (data.unexpanded_with)
+                data.unexpanded_with->isolated_scopes.insert(&ast);
         }
         if (!scope_settings[Setting::enable_scopes_for_with_statement])
         {
@@ -206,7 +209,8 @@ void ApplyWithSubqueryVisitor::visitSelectQuery(ASTSelectQuery & ast, const Data
                     /// In the scope of a recursive member the two tables it reads have priority over what the
                     /// member declares itself, so such a declaration is not reachable by its name.
                     if (!isTableOfKeyedRecursiveCTE(keyed_recursive_member_of, ast_with_elem->name))
-                        new_data->subqueries[ast_with_elem->name] = ast_with_elem->key_columns ? nullptr : ast_with_elem->subquery;
+                        new_data->subqueries[ast_with_elem->name]
+                            = data.unexpanded_with || ast_with_elem->key_columns ? nullptr : ast_with_elem->subquery;
                 }
                 else
                 {
@@ -316,7 +320,7 @@ void ApplyWithSubqueryVisitor::visit(ASTFunction & func, const Data & data)
                 auto subquery_it = data.subqueries.find(name);
                 if (subquery_it != data.subqueries.end())
                 {
-                    /// A null body is a recursive common table expression with `USING KEY`, which is not expanded.
+                    /// A null body hides the name without expanding the common table expression.
                     if (!subquery_it->second)
                         return;
                     auto old_alias = func.arguments->children[1]->tryGetAlias();
@@ -330,6 +334,12 @@ void ApplyWithSubqueryVisitor::visit(ASTFunction & func, const Data & data)
                     auto literal_it = data.literals.find(name);
                     if (literal_it != data.literals.end())
                     {
+                        if (data.unexpanded_with)
+                        {
+                            data.unexpanded_with->in_expression_aliases.insert(&func);
+                            return;
+                        }
+
                         auto old_alias = func.arguments->children[1]->tryGetAlias();
                         func.arguments->children[1] = data.budget->replace(func.arguments->children[1], literal_it->second);
                         if (!old_alias.empty())
