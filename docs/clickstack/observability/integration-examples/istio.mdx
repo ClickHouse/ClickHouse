@@ -11,6 +11,8 @@ import { BetaBadge } from "/snippets/components/BetaBadge/BetaBadge.jsx";
 
 import { ClickStackIntegrates } from '/snippets/components/ClickStackIntegrates/ClickStackIntegrates.jsx'
 
+import ManagedTelemetryCredentials from '/snippets/clickstack/_managed_telemetry_credentials.mdx';
+
 <ClickStackIntegrates signals={['traces']} />
 
 The Envoy proxies in an Istio mesh create a span for every request they handle, including calls between services that have no instrumentation. Istio's OpenTelemetry tracing provider sends those spans over OTLP HTTP directly from each proxy, so ClickHouse Observability receives them without a collector.
@@ -31,7 +33,7 @@ The Envoy proxies in an Istio mesh create a span for every request they handle, 
 
 <BetaBadge label="Beta offering" />
 
-Open ClickHouse Observability and go to **Team Settings → Data → Managed Telemetry**. Copy your OTLP HTTP endpoint and API key.
+<ManagedTelemetryCredentials />
 
 </Tab>
 <Tab title="Self-managed" id="self-managed">
