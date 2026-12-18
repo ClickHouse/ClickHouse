@@ -4,7 +4,8 @@
 # orphan files, the metric rows of the last run, and the scenarios every storage runs. Source after shell_config.sh.
 
 # The orphans the tests plant are fresh, so the minimum retention is off.
-CH="${CLICKHOUSE_CLIENT} --session_timezone=UTC --allow_insert_into_iceberg=1 --allow_iceberg_remove_orphan_files=1 --iceberg_orphan_files_min_retention_seconds=0"
+# Statistics files of replaced snapshot statistics entries would show up as orphans.
+CH="${CLICKHOUSE_CLIENT} --session_timezone=UTC --allow_insert_into_iceberg=1 --allow_iceberg_remove_orphan_files=1 --iceberg_orphan_files_min_retention_seconds=0 --iceberg_write_table_statistics_ndv=0"
 LOCAL_ROOT="${CLICKHOUSE_USER_FILES_UNIQUE:?}"
 S3_ROOT="${CLICKHOUSE_TEST_UNIQUE_NAME}"
 trap 'rm -rf "${LOCAL_ROOT}"' EXIT
