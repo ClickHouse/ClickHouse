@@ -463,7 +463,7 @@ void WebTerminalRequestHandler::handleWebSocket(HTTPServerRequest & request, HTT
     if (normalized_origin.back() == '/')
         normalized_origin.pop_back();
 
-    String allowed_origins = server.config().getString("webterminal_allowed_origins", "");
+    String allowed_origins = server.context()->getServerConnectionConfig()->webterminal_allowed_origins;
 
     if (!allowed_origins.empty())
     {
@@ -663,7 +663,7 @@ void WebTerminalRequestHandler::handleWebSocket(HTTPServerRequest & request, HTT
         session->setTLSConnectionParameters(request.getTLSConnectionParameters());
         const auto & client_info = session->getClientInfo();
         const auto forwarded_address = client_info.getLastForwardedFor();
-        const bool use_forwarded_address = server.context()->getConfigRef().getBool("auth_use_forwarded_address", false);
+        const bool use_forwarded_address = server.context()->getAuthUseForwardedAddress();
         if (use_forwarded_address && !client_info.forwarded_for.empty() && !forwarded_address)
             throw Exception(
                 ErrorCodes::INCORRECT_DATA,
@@ -1070,9 +1070,7 @@ void WebTerminalRequestHandler::handleRequest(HTTPServerRequest & request, HTTPS
     /// production setting; `allow_experimental_webterminal` is its former
     /// (experimental) name, still honored for backward compatibility when the
     /// new name is not present in the config.
-    bool enabled = server.config().getBool(
-        "enable_webterminal",
-        server.config().getBool("allow_experimental_webterminal", true));
+    bool enabled = server.context()->getServerConnectionConfig()->enable_webterminal;
     if (!enabled)
     {
         response.setContentType("text/plain; charset=UTF-8");
