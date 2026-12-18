@@ -17,7 +17,6 @@
 #include <Parsers/queryNormalization.h>
 
 #include <Access/Common/AccessFlags.h>
-#include <Access/DefinerDependencies.h>
 #include <Databases/DDLDependencyVisitor.h>
 #include <Databases/IDatabase.h>
 #include <Interpreters/AddDefaultDatabaseVisitor.h>
@@ -229,7 +228,7 @@ namespace
                 "Incremental refresh requires exactly one source table, but the query references other tables (in a JOIN or a subquery)");
 
         /// A streaming read reports the cursor after all the rows of the bounded stream, also when the query does not
-        /// need the rest of them (see `MergeTreeCommitOrderSource::handleShutdown`). A `LIMIT` stops the read while
+        /// need the rest of them (see `MergeTreeBoundedStream::prepare`). A `LIMIT` stops the read while
         /// the rest of the rows still belongs to the result of the query over the whole source, so these rows would
         /// never be appended. Operations like `DISTINCT` and `LIMIT BY` stop the read only when the rest of the rows
         /// cannot change the result, so they are allowed.
@@ -353,15 +352,7 @@ StorageMaterializedView::StorageMaterializedView(
     if (storage_metadata.sql_security_type == SQLSecurityType::INVOKER)
         throw Exception(ErrorCodes::QUERY_IS_NOT_SUPPORTED_IN_MATERIALIZED_VIEW, "SQL SECURITY INVOKER can't be specified for MATERIALIZED VIEW");
 
-    if (storage_metadata.sql_security_type == SQLSecurityType::DEFINER)
-    {
-        if (!storage_metadata.definer)
-            throw Exception(ErrorCodes::INCORRECT_QUERY,
-                "Cannot resolve DEFINER = CURRENT_USER of {} {} without a current user. "
-                "If the definer is a user named `CURRENT_USER`, quote it in the stored definition",
-                getName(), table_id_.getNameForLogs());
-        DefinerDependencies::instance().addDependency(*storage_metadata.definer, table_id_);
-    }
+    storage_metadata.addDefinerDependency(table_id_);
 
     if (!query.select)
         throw Exception(ErrorCodes::INCORRECT_QUERY, "SELECT query is not specified for {}", getName());
@@ -779,9 +770,8 @@ void StorageMaterializedView::drop()
     auto table_id = getStorageID();
 
     /// The override also looks up the target table, which may be unreachable.
-    auto view_metadata = IStorage::getInMemoryMetadataPtr(getContext(), /*bypass_metadata_cache=*/ false);
-    if (view_metadata->sql_security_type == SQLSecurityType::DEFINER)
-        DefinerDependencies::instance().removeDependencies(table_id);
+    const auto metadata_handle = IStorage::getInMemoryMetadataPtr(getContext(), /*bypass_metadata_cache=*/ false);
+    metadata_handle->removeDefinerDependency(table_id);
 
     bool is_shared_catalog = false;
 
@@ -1189,11 +1179,7 @@ void StorageMaterializedView::alter(
 
     DatabaseCatalog::instance().getDatabase(table_id.database_name)->alterTable(local_context, table_id, new_metadata, /*validate_new_create_query=*/true);
 
-    auto & instance = DefinerDependencies::instance();
-    if (new_metadata.sql_security_type == SQLSecurityType::DEFINER)
-        instance.addDependency(*new_metadata.definer, table_id);
-    else
-        instance.removeDependencies(table_id);
+    new_metadata.updateDefinerDependency(table_id);
 
     setInMemoryMetadata(new_metadata);
 

@@ -158,6 +158,8 @@ struct FileProgress;
 class Clusters;
 class QueryResultCache;
 class QueryConditionCache;
+class IQueryConditionCacheSink;
+using QueryConditionCacheSinkPtr = std::shared_ptr<IQueryConditionCacheSink>;
 class AICallResultCache;
 class EncryptionHeaderCache;
 class ISystemLog;
@@ -498,6 +500,9 @@ protected:
     std::optional<MergeTreeReadTaskCallback> merge_tree_read_task_callback;
     std::optional<MergeTreeAllRangesCallback> merge_tree_all_ranges_callback;
     UUID parallel_replicas_group_uuid{UUIDHelpers::Nil};
+
+    /// On a stateless worker, collects query condition cache entries to send back to the coordinator.
+    QueryConditionCacheSinkPtr query_condition_cache_sink;
 
     BlockMarshallingCallback block_marshalling_callback;
 
@@ -1986,6 +1991,10 @@ public:
     std::shared_ptr<AICallResultCache> getAICallResultCache() const;
     void clearAICallResultCache() const;
 
+    /// Where a stateless worker task records query condition cache entries for the coordinator (nullptr elsewhere).
+    void setQueryConditionCacheSink(QueryConditionCacheSinkPtr sink);
+    QueryConditionCacheSinkPtr getQueryConditionCacheSink() const;
+
     void setEncryptionHeaderCache(const String & cache_policy, size_t max_size_in_bytes, double size_ratio);
     void updateEncryptionHeaderCacheConfiguration(const Poco::Util::AbstractConfiguration & config, size_t max_cache_size);
     std::shared_ptr<EncryptionHeaderCache> getEncryptionHeaderCache() const;
@@ -2172,6 +2181,9 @@ public:
 
     using StoragePolicyCreator = std::function<StoragePolicyPtr(const StoragePoliciesMap & storage_policies_map)>;
     StoragePolicyPtr getOrCreateStoragePolicy(const String & name, StoragePolicyCreator creator) const;
+    /// Installs the policy, replacing any policy already cached under its name. The name must be temporary
+    /// (`StoragePolicySelector::TMP_STORAGE_POLICY_PREFIX`), otherwise this throws.
+    void addOrReplaceTemporaryStoragePolicy(StoragePolicyPtr storage_policy) const;
 
     /// Get the server uptime in seconds.
     double getUptimeSeconds() const;
