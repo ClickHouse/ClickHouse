@@ -1650,7 +1650,8 @@ Minimum count of executing same regular expression before it is get compiled.
     DECLARE(Bool, compile_regular_expressions_to_bitstreams, true, R"(
 Compile the regular expressions of `match` to bitwise operations that match all rows of a column in one pass, as Parabix does. Such a matcher also supports alternation and repeated groups, and its speed does not depend on the data. Works only together with `compile_regular_expressions`.
 )", 0, \
-        {"26.12", false, true, "New setting to match regular expressions with bit streams."}) \
+        {"27.1", false, true, "Matching regular expressions with bit streams is enabled by default."}, \
+        {"26.12", false, false, "New experimental setting to match regular expressions with bit streams."}) \
     DECLARE(Bool, compile_aggregate_expressions, true, R"(
 Enables or disables JIT-compilation of aggregate functions to native code. Enabling this setting can improve the performance.
 
