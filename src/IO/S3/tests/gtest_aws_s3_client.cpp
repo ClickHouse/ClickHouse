@@ -32,6 +32,7 @@
 #include <silk/fibers/future.h>
 #endif
 
+#include <base/clickhouseGetEnv.h>
 #include <base/errnoToString.h>
 #include <base/scope_guard.h>
 
@@ -104,7 +105,7 @@ public:
     ScopedEnvVarForAwsS3ClientTests(const char * name_, const std::string & value)
         : name(name_)
     {
-        const char * prev = std::getenv(name); // NOLINT(concurrency-mt-unsafe)
+        const char * prev = clickhouseGetEnv(name);
         had_value = prev != nullptr;
         if (had_value)
             saved_value = prev;
@@ -469,7 +470,7 @@ public:
 
     explicit DeleteObjectsStubServer(bool accept_sha256_, String error_code_ = "MissingContentMD5")
         : server_socket(std::make_unique<Poco::Net::ServerSocket>(0))
-        , factory(new Factory(*this))
+        , factory(std::make_shared<Factory>(*this))
         , server(std::make_unique<DB::TestHTTPServer>(factory, *server_socket, makeMockServerParams()))
         , accept_sha256(accept_sha256_)
         , error_code(std::move(error_code_))
@@ -494,12 +495,12 @@ public:
     }
 
 private:
-    class Handler : public Poco::Net::HTTPRequestHandler
+    class Handler : public DB::HTTPRequestHandler
     {
     public:
         explicit Handler(DeleteObjectsStubServer & stub_) : stub(stub_) {}
 
-        void handleRequest(Poco::Net::HTTPServerRequest & request, Poco::Net::HTTPServerResponse & response) override
+        void handleRequest(DB::HTTPServerRequest & request, DB::HTTPServerResponse & response, const ProfileEvents::Event &) override
         {
             if (request.getMethod() == Poco::Net::HTTPRequest::HTTP_DELETE)
             {
@@ -508,7 +509,7 @@ private:
                     ++stub.plain_deletes;
                 }
                 response.setStatus(Poco::Net::HTTPResponse::HTTP_NO_CONTENT);
-                response.send();
+                DB::sendResponse(response);
                 return;
             }
 
@@ -523,28 +524,30 @@ private:
             {
                 response.setStatus(Poco::Net::HTTPResponse::HTTP_OK);
                 response.setContentType("application/xml");
-                response.send() << R"(<?xml version="1.0" encoding="UTF-8"?><DeleteResult/>)";
+                DB::sendResponse(response, R"(<?xml version="1.0" encoding="UTF-8"?><DeleteResult/>)");
                 return;
             }
 
             response.setStatus(Poco::Net::HTTPResponse::HTTP_BAD_REQUEST);
             response.setContentType("application/xml");
-            response.send() << R"(<?xml version="1.0" encoding="UTF-8"?>)"
-                               "<Error><Code>" << stub.error_code << "</Code><Message>Digest rejected</Message></Error>";
+            DB::sendResponse(
+                response,
+                R"(<?xml version="1.0" encoding="UTF-8"?>)"
+                "<Error><Code>" + stub.error_code + "</Code><Message>Digest rejected</Message></Error>");
         }
 
     private:
         DeleteObjectsStubServer & stub;
     };
 
-    class Factory : public Poco::Net::HTTPRequestHandlerFactory
+    class Factory : public DB::HTTPRequestHandlerFactory
     {
     public:
         explicit Factory(DeleteObjectsStubServer & stub_) : stub(stub_) {}
 
-        Poco::Net::HTTPRequestHandler * createRequestHandler(const Poco::Net::HTTPServerRequest &) override
+        std::unique_ptr<DB::HTTPRequestHandler> createRequestHandler(const DB::HTTPServerRequest &) override
         {
-            return new Handler(stub);
+            return std::make_unique<Handler>(stub);
         }
 
     private:
@@ -552,7 +555,7 @@ private:
     };
 
     std::unique_ptr<Poco::Net::ServerSocket> server_socket;
-    Poco::SharedPtr<Factory> factory;
+    std::shared_ptr<Factory> factory;
     std::unique_ptr<DB::TestHTTPServer> server;
     const bool accept_sha256;
     const String error_code;
@@ -760,7 +763,7 @@ public:
 
     explicit ServerSideCopyStubServer(std::chrono::milliseconds copy_delay_)
         : server_socket(std::make_unique<Poco::Net::ServerSocket>(0))
-        , factory(new Factory(*this))
+        , factory(std::make_shared<Factory>(*this))
         , server(std::make_unique<DB::TestHTTPServer>(factory, *server_socket, makeMockServerParams()))
         , copy_delay(copy_delay_)
     {
@@ -785,7 +788,7 @@ public:
     }
 
 private:
-    static Kind classify(const Poco::Net::HTTPServerRequest & request)
+    static Kind classify(const DB::HTTPServerRequest & request)
     {
         const bool has_copy_source = request.has("x-amz-copy-source");
         const auto query_parameters = Poco::URI(request.getURI()).getQueryParameters();
@@ -833,12 +836,12 @@ private:
         return "";
     }
 
-    class Handler : public Poco::Net::HTTPRequestHandler
+    class Handler : public DB::HTTPRequestHandler
     {
     public:
         explicit Handler(ServerSideCopyStubServer & stub_) : stub(stub_), copy_delay(stub_.copy_delay) {}
 
-        void handleRequest(Poco::Net::HTTPServerRequest & request, Poco::Net::HTTPServerResponse & response) override
+        void handleRequest(DB::HTTPServerRequest & request, DB::HTTPServerResponse & response, const ProfileEvents::Event &) override
         {
             const Kind kind = classify(request);
             {
@@ -852,7 +855,7 @@ private:
 
             response.setStatus(Poco::Net::HTTPResponse::HTTP_OK);
             response.setContentType("application/xml");
-            response.send() << getResponseBody(kind);
+            DB::sendResponse(response, getResponseBody(kind));
         }
 
     private:
@@ -860,14 +863,14 @@ private:
         const std::chrono::milliseconds copy_delay;
     };
 
-    class Factory : public Poco::Net::HTTPRequestHandlerFactory
+    class Factory : public DB::HTTPRequestHandlerFactory
     {
     public:
         explicit Factory(ServerSideCopyStubServer & stub_) : stub(stub_) {}
 
-        Poco::Net::HTTPRequestHandler * createRequestHandler(const Poco::Net::HTTPServerRequest &) override
+        std::unique_ptr<DB::HTTPRequestHandler> createRequestHandler(const DB::HTTPServerRequest &) override
         {
-            return new Handler(stub);
+            return std::make_unique<Handler>(stub);
         }
 
     private:
@@ -875,7 +878,7 @@ private:
     };
 
     std::unique_ptr<Poco::Net::ServerSocket> server_socket;
-    Poco::SharedPtr<Factory> factory;
+    std::shared_ptr<Factory> factory;
     std::unique_ptr<DB::TestHTTPServer> server;
     const std::chrono::milliseconds copy_delay;
 
@@ -1269,7 +1272,7 @@ TEST(IOTestAwsS3Client, AssumeRoleWithSessionPolicy)
     const std::string policy
         = R"({"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:GetObject","Resource":"arn:aws:s3:::bucket/table/*"}]})";
 
-    auto outcome = client->assumeRole(DB::S3::AssumeRoleRequest(Aws::String(role_arn), Aws::String(role_session_name), "", Aws::String(policy)));
+    auto outcome = client->assumeRole(DB::S3::AssumeRoleRequest(Aws::String(role_arn), Aws::String(role_session_name), /*external_id*/ "", Aws::String(policy), /*web_identity_token*/ std::nullopt));
     ASSERT_TRUE(outcome.IsSuccess()) << outcome.GetError().GetMessage();
 
     ASSERT_TRUE(sts_http.hasLastRequest());
@@ -1875,11 +1878,11 @@ namespace
 /// Answers `HeadBucket` with region `us-west-2`, a `HEAD` of `bucket-f` or `bucket-g` outside it with a `301` (naming the
 /// region only for `bucket-f`), a listing of `bucket-f` with a `403`, a `GET` outside it with a wrong-region `400`, else an
 /// empty object whose host it records.
-class BucketRegionHandler : public Poco::Net::HTTPRequestHandler
+class BucketRegionHandler : public DB::HTTPRequestHandler
 {
 public:
     explicit BucketRegionHandler(std::function<void(std::string)> record_) : record(std::move(record_)) {}
-    void handleRequest(Poco::Net::HTTPServerRequest & request, Poco::Net::HTTPServerResponse & response) override
+    void handleRequest(DB::HTTPServerRequest & request, DB::HTTPServerResponse & response, const ProfileEvents::Event &) override
     {
         const Poco::URI uri(request.getURI());
         const auto & path = uri.getPath();
@@ -1890,14 +1893,14 @@ public:
             if (request.getURI().contains("bucket-f"))
                 response.set("x-amz-bucket-region", "us-west-2");
             response.setContentLength(0);
-            response.send();
+            DB::sendResponse(response);
             return;
         }
         if (request.getMethod() == Poco::Net::HTTPRequest::HTTP_GET && path == "/" && request.getURI().contains("bucket-f"))
         {
             response.setStatusAndReason(Poco::Net::HTTPResponse::HTTP_FORBIDDEN);
             response.setContentLength(0);
-            response.send();
+            DB::sendResponse(response);
             return;
         }
         if (request.getMethod() == Poco::Net::HTTPRequest::HTTP_GET && !uri.getHost().contains(".s3.us-west-2."))
@@ -1908,7 +1911,7 @@ public:
             response.set("x-amz-bucket-region", "us-west-2");
             response.setContentType("application/xml");
             response.setContentLength(body.size());
-            response.send() << body;
+            DB::sendResponse(response, body);
             return;
         }
         if (path == "/" || (uri.getHost().starts_with("s3.") && std::ranges::count(path, '/') == 1))
@@ -1921,19 +1924,19 @@ public:
         }
         response.setStatus(Poco::Net::HTTPResponse::HTTP_OK);
         response.setContentLength(0);
-        response.send();
+        DB::sendResponse(response);
     }
 private:
     std::function<void(std::string)> record;
 };
 
-class BucketRegionHandlerFactory : public Poco::Net::HTTPRequestHandlerFactory
+class BucketRegionHandlerFactory : public DB::HTTPRequestHandlerFactory
 {
 public:
     explicit BucketRegionHandlerFactory(std::function<void(std::string)> record_) : record(std::move(record_)) {}
-    Poco::Net::HTTPRequestHandler * createRequestHandler(const Poco::Net::HTTPServerRequest &) override
+    std::unique_ptr<DB::HTTPRequestHandler> createRequestHandler(const DB::HTTPServerRequest &) override
     {
-        return new BucketRegionHandler(record);
+        return std::make_unique<BucketRegionHandler>(record);
     }
 private:
     std::function<void(std::string)> record;
@@ -1949,7 +1952,7 @@ TEST(IOTestAwsS3Client, GlobalEndpointRequestsGoToAllowedRegionalEndpoint)
     std::string last_host;
     Poco::Net::ServerSocket server_socket(0);
     DB::TestHTTPServer server(
-        new BucketRegionHandlerFactory([&](std::string host) { std::lock_guard lock(mutex); last_host = std::move(host); }),
+        std::make_shared<BucketRegionHandlerFactory>([&](std::string host) { std::lock_guard lock(mutex); last_host = std::move(host); }),
         server_socket, makeMockServerParams());
     server.start();
     SCOPE_EXIT(server.stop());
@@ -2050,32 +2053,30 @@ namespace
 
 /// Mock S3 endpoint that serves a fixed body and a fixed ETag for every GET, simulating an object
 /// whose current generation (ETag) differs from the one captured at listing time.
-class FixedETagHandler : public Poco::Net::HTTPRequestHandler
+class FixedETagHandler : public DB::HTTPRequestHandler
 {
 public:
     FixedETagHandler(std::string body_, std::string etag_) : body(std::move(body_)), etag(std::move(etag_)) {}
-    void handleRequest(Poco::Net::HTTPServerRequest &, Poco::Net::HTTPServerResponse & response) override
+    void handleRequest(DB::HTTPServerRequest &, DB::HTTPServerResponse & response, const ProfileEvents::Event &) override
     {
         response.set("ETag", etag);
         response.setContentType("application/octet-stream");
         response.setStatus(Poco::Net::HTTPResponse::HTTP_OK);
         response.setContentLength(static_cast<std::streamsize>(body.size()));
-        auto & os = response.send();
-        os << body;
-        os.flush();
+        DB::sendResponse(response, body);
     }
 private:
     std::string body;
     std::string etag;
 };
 
-class FixedETagHandlerFactory : public Poco::Net::HTTPRequestHandlerFactory
+class FixedETagHandlerFactory : public DB::HTTPRequestHandlerFactory
 {
 public:
     FixedETagHandlerFactory(std::string body_, std::string etag_) : body(std::move(body_)), etag(std::move(etag_)) {}
-    Poco::Net::HTTPRequestHandler * createRequestHandler(const Poco::Net::HTTPServerRequest &) override
+    std::unique_ptr<DB::HTTPRequestHandler> createRequestHandler(const DB::HTTPServerRequest &) override
     {
-        return new FixedETagHandler(body, etag);
+        return std::make_unique<FixedETagHandler>(body, etag);
     }
 private:
     std::string body;
@@ -2088,7 +2089,7 @@ public:
     FixedETagServer(std::string body, std::string etag)
         : server_socket(std::make_unique<Poco::Net::ServerSocket>(0))
         , server(std::make_unique<DB::TestHTTPServer>(
-              new FixedETagHandlerFactory(std::move(body), std::move(etag)),
+              std::make_shared<FixedETagHandlerFactory>(std::move(body), std::move(etag)),
               *server_socket, makeMockServerParams()))
     {
         server->start();
@@ -2104,11 +2105,11 @@ private:
 /// request carries an `If-Match` that differs from the object's ETag, it responds 412 Precondition
 /// Failed (before sending any body) instead of 200. Used to exercise the server-enforced overwrite
 /// detection path, as opposed to FixedETagServer which ignores If-Match (the defense-in-depth path).
-class IfMatchAwareHandler : public Poco::Net::HTTPRequestHandler
+class IfMatchAwareHandler : public DB::HTTPRequestHandler
 {
 public:
     IfMatchAwareHandler(std::string body_, std::string etag_) : body(std::move(body_)), etag(std::move(etag_)) {}
-    void handleRequest(Poco::Net::HTTPServerRequest & request, Poco::Net::HTTPServerResponse & response) override
+    void handleRequest(DB::HTTPServerRequest & request, DB::HTTPServerResponse & response, const ProfileEvents::Event &) override
     {
         const std::string if_match = request.get("If-Match", "");
         if (!if_match.empty() && if_match != etag)
@@ -2121,31 +2122,27 @@ public:
             response.setContentType("application/xml");
             response.setStatus(Poco::Net::HTTPResponse::HTTP_PRECONDITION_FAILED);
             response.setContentLength(static_cast<std::streamsize>(error_body.size()));
-            auto & os = response.send();
-            os << error_body;
-            os.flush();
+            DB::sendResponse(response, error_body);
             return;
         }
         response.set("ETag", etag);
         response.setContentType("application/octet-stream");
         response.setStatus(Poco::Net::HTTPResponse::HTTP_OK);
         response.setContentLength(static_cast<std::streamsize>(body.size()));
-        auto & os = response.send();
-        os << body;
-        os.flush();
+        DB::sendResponse(response, body);
     }
 private:
     std::string body;
     std::string etag;
 };
 
-class IfMatchAwareHandlerFactory : public Poco::Net::HTTPRequestHandlerFactory
+class IfMatchAwareHandlerFactory : public DB::HTTPRequestHandlerFactory
 {
 public:
     IfMatchAwareHandlerFactory(std::string body_, std::string etag_) : body(std::move(body_)), etag(std::move(etag_)) {}
-    Poco::Net::HTTPRequestHandler * createRequestHandler(const Poco::Net::HTTPServerRequest &) override
+    std::unique_ptr<DB::HTTPRequestHandler> createRequestHandler(const DB::HTTPServerRequest &) override
     {
-        return new IfMatchAwareHandler(body, etag);
+        return std::make_unique<IfMatchAwareHandler>(body, etag);
     }
 private:
     std::string body;
@@ -2158,7 +2155,7 @@ public:
     IfMatchAwareServer(std::string body, std::string etag)
         : server_socket(std::make_unique<Poco::Net::ServerSocket>(0))
         , server(std::make_unique<DB::TestHTTPServer>(
-              new IfMatchAwareHandlerFactory(std::move(body), std::move(etag)),
+              std::make_shared<IfMatchAwareHandlerFactory>(std::move(body), std::move(etag)),
               *server_socket, makeMockServerParams()))
     {
         server->start();
@@ -2435,7 +2432,7 @@ TEST(IOTestAwsS3Client, CredentialCapDoesNotAffectDataPlaneTimeouts)
 namespace
 {
 
-using HTTPHandlerFunction = std::function<void(Poco::Net::HTTPServerRequest &, Poco::Net::HTTPServerResponse &)>;
+using HTTPHandlerFunction = std::function<void(DB::HTTPServerRequest &, DB::HTTPServerResponse &)>;
 
 /// A mock endpoint that answers with `handler`, which is called from up to `max_threads` concurrent server threads.
 class FunctionHTTPServer
@@ -2444,7 +2441,7 @@ public:
     explicit FunctionHTTPServer(HTTPHandlerFunction handler, int max_threads = 16)
         : server_socket(std::make_unique<Poco::Net::ServerSocket>(/* port = */ 0, /* backlog = */ std::max(64, max_threads)))
         , server(std::make_unique<DB::TestHTTPServer>(
-              new Factory(std::move(handler)), *server_socket, makeServerParams(max_threads)))
+              std::make_shared<Factory>(std::move(handler)), *server_socket, makeServerParams(max_threads)))
     {
         server->start();
     }
@@ -2461,11 +2458,11 @@ private:
         return params;
     }
 
-    class Handler : public Poco::Net::HTTPRequestHandler
+    class Handler : public DB::HTTPRequestHandler
     {
     public:
         explicit Handler(const HTTPHandlerFunction & handler_) : handler(handler_) {}
-        void handleRequest(Poco::Net::HTTPServerRequest & request, Poco::Net::HTTPServerResponse & response) override
+        void handleRequest(DB::HTTPServerRequest & request, DB::HTTPServerResponse & response, const ProfileEvents::Event &) override
         {
             handler(request, response);
         }
@@ -2473,13 +2470,13 @@ private:
         const HTTPHandlerFunction & handler;
     };
 
-    class Factory : public Poco::Net::HTTPRequestHandlerFactory
+    class Factory : public DB::HTTPRequestHandlerFactory
     {
     public:
         explicit Factory(HTTPHandlerFunction handler_) : handler(std::move(handler_)) {}
-        Poco::Net::HTTPRequestHandler * createRequestHandler(const Poco::Net::HTTPServerRequest &) override
+        std::unique_ptr<DB::HTTPRequestHandler> createRequestHandler(const DB::HTTPServerRequest &) override
         {
-            return new Handler(handler);
+            return std::make_unique<Handler>(handler);
         }
     private:
         const HTTPHandlerFunction handler;
@@ -2489,13 +2486,11 @@ private:
     std::unique_ptr<DB::TestHTTPServer> server;
 };
 
-void sendHTTPBody(Poco::Net::HTTPServerResponse & response, Poco::Net::HTTPResponse::HTTPStatus status, const std::string & body)
+void sendHTTPBody(DB::HTTPServerResponse & response, Poco::Net::HTTPResponse::HTTPStatus status, const std::string & body)
 {
     response.setStatus(status);
     response.setContentLength(static_cast<std::streamsize>(body.size()));
-    auto & out = response.send();
-    out << body;
-    out.flush();
+    DB::sendResponse(response, body);
 }
 
 const std::string FIBER_TEST_CREDENTIALS_JSON = R"({"AccessKeyId": "fiber_access_key", "SecretAccessKey": "fiber_secret_key", "Token": "fiber_session_token", "Expiration": "2030-01-01T00:00:00Z"})";
@@ -2578,13 +2573,13 @@ TEST(IOTestAwsS3Client, WebIdentityInvalidationDuringRefreshIsKept)
     Poco::Event release(/* autoReset = */ false);
     release.set();
     std::atomic<size_t> sts_requests = 0;
-    FunctionHTTPServer sts([&](Poco::Net::HTTPServerRequest & request, Poco::Net::HTTPServerResponse & response)
+    FunctionHTTPServer sts([&](DB::HTTPServerRequest & request, DB::HTTPServerResponse & response)
     {
         ++sts_requests;
         sts_entered.set();
         release.wait();
         std::optional<StsRequestInfo> request_info;
-        MockStsRequestHandler(request_info, "web_identity_invalidation_access_key", "role_secret_key").handleRequest(request, response);
+        MockStsRequestHandler(request_info, "web_identity_invalidation_access_key", "role_secret_key").handleRequest(request, response, ProfileEvents::end());
     });
 
     const std::string token_file = std::filesystem::temp_directory_path() / "clickhouse_web_identity_token_for_invalidation_gtest";
@@ -2655,7 +2650,7 @@ TEST(IOTestAwsS3Client, RequestsFromConcurrentFibersDoNotBlockSchedulerThreads)
     Poco::Event release(/* autoReset = */ false);
     std::mutex requested_paths_mutex;
     std::set<std::string> requested_paths;
-    FunctionHTTPServer http([&](Poco::Net::HTTPServerRequest & request, Poco::Net::HTTPServerResponse & response)
+    FunctionHTTPServer http([&](DB::HTTPServerRequest & request, DB::HTTPServerResponse & response)
     {
         {
             std::lock_guard lock(requested_paths_mutex);
@@ -2763,19 +2758,19 @@ TEST(IOTestAwsS3Client, WebIdentityRefreshInFiber)
     static constexpr std::string_view role_access_key = "web_identity_fiber_access_key";
     std::atomic<bool> sts_answers_credentials = false;
     std::atomic<size_t> sts_requests = 0;
-    FunctionHTTPServer sts([&](Poco::Net::HTTPServerRequest & request, Poco::Net::HTTPServerResponse & response)
+    FunctionHTTPServer sts([&](DB::HTTPServerRequest & request, DB::HTTPServerResponse & response)
     {
         ++sts_requests;
         if (!sts_answers_credentials)
         {
             /// The request is read as the mock below reads it, so closing the connection does not reset it. The SDK
             /// takes an empty answer for no credentials and does not retry it.
-            Poco::Net::HTMLForm form(request, request.stream());
+            DB::readRequestBody(request);
             sendHTTPBody(response, Poco::Net::HTTPResponse::HTTP_OK, "");
             return;
         }
         std::optional<StsRequestInfo> request_info;
-        MockStsRequestHandler(request_info, std::string{role_access_key}, "role_secret_key").handleRequest(request, response);
+        MockStsRequestHandler(request_info, std::string{role_access_key}, "role_secret_key").handleRequest(request, response, ProfileEvents::end());
     });
 
     const std::string token_file = std::filesystem::temp_directory_path() / "clickhouse_web_identity_token_for_fiber_gtest";
@@ -2864,11 +2859,11 @@ class CountingStsServer
 {
 public:
     explicit CountingStsServer(std::string role_access_key)
-        : server([this, key = std::move(role_access_key)](Poco::Net::HTTPServerRequest & request, Poco::Net::HTTPServerResponse & response)
+        : server([this, key = std::move(role_access_key)](DB::HTTPServerRequest & request, DB::HTTPServerResponse & response)
         {
             ++requests;
             std::optional<StsRequestInfo> request_info;
-            MockStsRequestHandler(request_info, key, "role_secret_key").handleRequest(request, response);
+            MockStsRequestHandler(request_info, key, "role_secret_key").handleRequest(request, response, ProfileEvents::end());
         })
     {
     }
@@ -2924,7 +2919,7 @@ TEST(IOTestAwsS3Client, AssumeRoleSignsRequestFromFiber)
     /// header as a data race.
     std::mutex credential_mutex;
     std::string credential_string;
-    FunctionHTTPServer http([&](Poco::Net::HTTPServerRequest & request, Poco::Net::HTTPServerResponse & response)
+    FunctionHTTPServer http([&](DB::HTTPServerRequest & request, DB::HTTPServerResponse & response)
     {
         {
             std::lock_guard lock(credential_mutex);
@@ -2988,7 +2983,7 @@ TEST(IOTestAwsS3Client, ExpiredTokenRefreshesCredentialsAndRetriesInFiber)
     initializeFiberSchedulerForTests();
 
     std::atomic<size_t> get_requests = 0;
-    FunctionHTTPServer http([&](Poco::Net::HTTPServerRequest & request, Poco::Net::HTTPServerResponse & response)
+    FunctionHTTPServer http([&](DB::HTTPServerRequest & request, DB::HTTPServerResponse & response)
     {
         if (request.getMethod() == Poco::Net::HTTPRequest::HTTP_GET && get_requests++ == 0)
         {
@@ -3029,20 +3024,20 @@ TEST(IOTestAwsS3Client, AssumeRoleRefreshInConcurrentFibers)
     release.set();
     std::atomic<bool> refreshing = false;
     std::atomic<size_t> sts_requests = 0;
-    FunctionHTTPServer sts([&](Poco::Net::HTTPServerRequest & request, Poco::Net::HTTPServerResponse & response)
+    FunctionHTTPServer sts([&](DB::HTTPServerRequest & request, DB::HTTPServerResponse & response)
     {
         ++sts_requests;
         const std::string role_access_key = refreshing ? "refreshed_role_access_key" : "first_role_access_key";
         release.wait();
         std::optional<StsRequestInfo> request_info;
-        MockStsRequestHandler(request_info, role_access_key, "role_secret_key").handleRequest(request, response);
+        MockStsRequestHandler(request_info, role_access_key, "role_secret_key").handleRequest(request, response, ProfileEvents::end());
     });
 
     const size_t fiber_count = getFiberCountAboveSchedulerThreads();
     std::atomic<size_t> requests_signed_with_refreshed_credentials = 0;
     std::atomic<size_t> other_requests = 0;
     /// A thread per fiber: the server refuses, not queues, a connection it may start a thread for while its pool has none free.
-    FunctionHTTPServer http([&](Poco::Net::HTTPServerRequest & request, Poco::Net::HTTPServerResponse & response)
+    FunctionHTTPServer http([&](DB::HTTPServerRequest & request, DB::HTTPServerResponse & response)
     {
         if (getCredentialString(request).starts_with("Credential=refreshed_role_access_key/"))
             ++requests_signed_with_refreshed_credentials;
@@ -3102,7 +3097,7 @@ TEST(IOTestAwsS3Client, InstanceProfileCredentialsInConcurrentFibers)
     std::atomic<size_t> requests_without_token = 0;
     const std::string credentials_resource = DB::S3::AWSEC2MetadataClient::EC2_SECURITY_CREDENTIALS_RESOURCE;
 
-    FunctionHTTPServer imds([&](Poco::Net::HTTPServerRequest & request, Poco::Net::HTTPServerResponse & response)
+    FunctionHTTPServer imds([&](DB::HTTPServerRequest & request, DB::HTTPServerResponse & response)
     {
         const std::string path = Poco::URI(request.getURI()).getPath();
         if (path == DB::S3::AWSEC2MetadataClient::EC2_IMDS_TOKEN_RESOURCE)
@@ -3342,7 +3337,7 @@ std::unique_ptr<DB::S3::SSOCredentialsProvider> createSSOTestProvider(const Func
     return std::make_unique<DB::S3::SSOCredentialsProvider>(std::move(client_configuration), /* expiration_window_seconds = */ 120);
 }
 
-bool isSSOCredentialsRequest(const Poco::Net::HTTPServerRequest & request)
+bool isSSOCredentialsRequest(const DB::HTTPServerRequest & request)
 {
     const Poco::URI uri(request.getURI());
     const auto parameters = uri.getQueryParameters();
@@ -3368,7 +3363,7 @@ TEST(IOTestAwsS3Client, SSOCredentialsInConcurrentFibers)
     Poco::Event release(/* autoReset = */ false);
     std::atomic<size_t> credentials_requests = 0;
     std::atomic<size_t> unexpected_requests = 0;
-    FunctionHTTPServer portal([&](Poco::Net::HTTPServerRequest & request, Poco::Net::HTTPServerResponse & response)
+    FunctionHTTPServer portal([&](DB::HTTPServerRequest & request, DB::HTTPServerResponse & response)
     {
         if (!isSSOCredentialsRequest(request))
         {
@@ -3408,7 +3403,7 @@ TEST(IOTestAwsS3Client, SSOInvalidationDuringRefreshIsKept)
     Poco::Event release(/* autoReset = */ false);
     release.set();
     std::atomic<size_t> credentials_requests = 0;
-    FunctionHTTPServer portal([&](Poco::Net::HTTPServerRequest & request, Poco::Net::HTTPServerResponse & response)
+    FunctionHTTPServer portal([&](DB::HTTPServerRequest & request, DB::HTTPServerResponse & response)
     {
         if (!isSSOCredentialsRequest(request))
         {
@@ -3468,7 +3463,7 @@ TEST(IOTestAwsS3Client, InstanceProfileFailedLoadAndFallbackInFiber)
     std::atomic<bool> credentials_available = false;
     std::atomic<size_t> requests = 0;
     const std::string credentials_resource = DB::S3::AWSEC2MetadataClient::EC2_SECURITY_CREDENTIALS_RESOURCE;
-    FunctionHTTPServer imds([&](Poco::Net::HTTPServerRequest & request, Poco::Net::HTTPServerResponse & response)
+    FunctionHTTPServer imds([&](DB::HTTPServerRequest & request, DB::HTTPServerResponse & response)
     {
         ++requests;
         const std::string path = Poco::URI(request.getURI()).getPath();
@@ -3520,7 +3515,7 @@ TEST(IOTestAwsS3Client, InstanceProfileInvalidationDuringRefreshIsKept)
     release.set();
     std::atomic<size_t> token_requests = 0;
     const std::string credentials_resource = DB::S3::AWSEC2MetadataClient::EC2_SECURITY_CREDENTIALS_RESOURCE;
-    FunctionHTTPServer imds([&](Poco::Net::HTTPServerRequest & request, Poco::Net::HTTPServerResponse & response)
+    FunctionHTTPServer imds([&](DB::HTTPServerRequest & request, DB::HTTPServerResponse & response)
     {
         const std::string path = Poco::URI(request.getURI()).getPath();
         if (path == DB::S3::AWSEC2MetadataClient::EC2_IMDS_TOKEN_RESOURCE)
@@ -3585,13 +3580,13 @@ TEST(IOTestAwsS3Client, AssumeRoleInvalidationDuringRefreshIsKept)
     Poco::Event release(/* autoReset = */ false);
     release.set();
     std::atomic<size_t> sts_requests = 0;
-    FunctionHTTPServer sts([&](Poco::Net::HTTPServerRequest & request, Poco::Net::HTTPServerResponse & response)
+    FunctionHTTPServer sts([&](DB::HTTPServerRequest & request, DB::HTTPServerResponse & response)
     {
         ++sts_requests;
         sts_entered.set();
         release.wait();
         std::optional<StsRequestInfo> request_info;
-        MockStsRequestHandler(request_info, "invalidation_role_access_key", "role_secret_key").handleRequest(request, response);
+        MockStsRequestHandler(request_info, "invalidation_role_access_key", "role_secret_key").handleRequest(request, response, ProfileEvents::end());
     });
 
     /// The role is unique, so the provider is not shared with other tests through the credentials cache.

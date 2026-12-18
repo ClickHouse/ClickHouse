@@ -30,12 +30,8 @@ struct AggregateFunctionTimeseriesSortedValues
 
     /// The order of the values: NaN samples are kept and ordered before every real value, like in Prometheus.
     /// It is a strict weak ordering (all NaNs are equivalent), which plain `<` on floats is not.
-    static bool less(ValueType lhs, ValueType rhs)
-    {
-        if (isNaN(lhs))
-            return !isNaN(rhs);
-        return !isNaN(rhs) && lhs < rhs;
-    }
+    /// `lhs >= rhs` is false for a NaN `lhs`, so only `rhs` needs a NaN check.
+    static bool less(ValueType lhs, ValueType rhs) { return !isNaN(rhs) && !(lhs >= rhs); }
 
     /// Adds values in any order.
     void add(VectorWithMemoryTracking<ValueType> && new_values)
