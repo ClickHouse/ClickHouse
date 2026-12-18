@@ -56,6 +56,10 @@ private:
 /// Whether a commit writes statistics: `iceberg_write_table_statistics_ndv` is on. Throws if a transactional catalog commits it.
 bool shouldWriteIcebergTableStatisticsNdv(const ContextPtr & context, const std::shared_ptr<DataLake::ICatalog> & catalog);
 
+/// Whether a commit on the current snapshot of `metadata` can write statistics: the snapshot has no rows or has a statistics
+/// entry. If not, the commit writes none, and its writer skips sketching its rows. Never throws.
+bool canWriteIcebergTableStatisticsNdvOnCurrentSnapshot(const Poco::JSON::Object::Ptr & metadata);
+
 /// The write of a statistics file running while the commit writes its manifests. Its entry is in the metadata already.
 struct IcebergStatisticsNdvPendingWrite
 {
