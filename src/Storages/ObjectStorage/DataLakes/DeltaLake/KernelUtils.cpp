@@ -4,6 +4,7 @@
 #include "delta_kernel_ffi.hpp"
 
 
+#include <Common/Hex.h>
 #include <Common/logger_useful.h>
 #include <Core/UUID.h>
 #include <Core/Block.h>
@@ -14,8 +15,8 @@
 #include <Interpreters/castColumn.h>
 #include <IO/WriteHelpers.h>
 
+#include <Poco/RandomStream.h>
 #include <Poco/String.h>
-#include <random>
 #include <fmt/ranges.h>
 #include <filesystem>
 
@@ -146,11 +147,10 @@ std::mutex callback_exceptions_mutex;
 
 std::string generateCallbackExceptionToken()
 {
-    std::random_device device;
-    std::string token;
-    token.reserve(callback_exception_token_size);
-    while (token.size() < callback_exception_token_size)
-        token += fmt::format("{:08x}", static_cast<UInt32>(device()));
+    Poco::RandomInputStream random;
+    std::string token(callback_exception_token_size, '\0');
+    for (size_t i = 0; i < callback_exception_token_size / 2; ++i)
+        writeHexByteLowercase(static_cast<UInt8>(random.get()), &token[i * 2]);
     return token;
 }
 
