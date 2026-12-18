@@ -458,7 +458,7 @@ getReasonPlanCannotBeDistributed(QueryPlan::Node & root, const QueryPlanOptimiza
     /// An explicitly named cluster is refused later, when its workers are resolved.
     if (!optimization_settings.distributed_plan_execute_locally
         && query_context->getSettingsRef()[Setting::distributed_plan_worker_cluster].value.empty()
-        && !query_context->getConfigRef().getBool("stateless_worker_client.enabled", false))
+        && !query_context->getConfigRefSlow().getBool("stateless_worker_client.enabled", false))
         return PreformattedMessage::create(
             "make_distributed_plan requires stateless workers, and the stateless worker client is not enabled in the configuration");
 
