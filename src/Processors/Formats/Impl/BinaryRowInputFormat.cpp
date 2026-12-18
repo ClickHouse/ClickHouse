@@ -207,6 +207,9 @@ BinaryWithNamesAndTypesSchemaReader::BinaryWithNamesAndTypesSchemaReader(ReadBuf
 void registerInputFormatRowBinary(FormatFactory & factory);
 void registerInputFormatRowBinary(FormatFactory & factory)
 {
+    /// A row is read with the types of the read, there is no way to skip it without them.
+    const auto num_rows_depend_on_header = [](const FormatSettings &) { return true; };
+
     auto register_func = [&](const String & format_name, bool with_names, bool with_types)
     {
         factory.registerInputFormat(format_name, [with_names, with_types](
@@ -217,6 +220,7 @@ void registerInputFormatRowBinary(FormatFactory & factory)
         {
             return std::make_shared<BinaryRowInputFormat<false>>(buf, std::make_shared<const Block>(sample), params, with_names, with_types, settings);
         }, /*supports_reset_parser=*/ true);
+        factory.registerNumRowsDependOnColumnNamesChecker(format_name, num_rows_depend_on_header);
     };
 
     registerWithNamesAndTypes("RowBinary", register_func);
@@ -230,6 +234,7 @@ void registerInputFormatRowBinary(FormatFactory & factory)
     {
         return std::make_shared<BinaryRowInputFormat<true>>(buf, std::make_shared<const Block>(sample), params, false, false, settings);
     }, /*supports_reset_parser=*/ true);
+    factory.registerNumRowsDependOnColumnNamesChecker("RowBinaryWithDefaults", num_rows_depend_on_header);
 
     factory.registerInputFormat("RowBinaryWithNamesAndTypesAndDefaults", [](
          ReadBuffer & buf,
@@ -239,6 +244,7 @@ void registerInputFormatRowBinary(FormatFactory & factory)
     {
         return std::make_shared<BinaryRowInputFormat<true>>(buf, std::make_shared<const Block>(sample), params, /*with_names=*/true, /*with_types=*/true, settings);
     }, /*supports_reset_parser=*/ true);
+    factory.registerNumRowsDependOnColumnNamesChecker("RowBinaryWithNamesAndTypesAndDefaults", num_rows_depend_on_header);
 
     factory.setDocumentation("RowBinary", Documentation{
         .description = R"DOCS_MD(
