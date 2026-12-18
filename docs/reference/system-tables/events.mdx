@@ -878,6 +878,10 @@ Number of times write-through caching had to stop because a covering file segmen
 
 Number of times write-through caching shrunk a covering file segment which stayed behind the offset being written at (the ranges in between went to another distributed cache server), in order to continue caching in a new file segment
 
+### CachedWriteBufferIgnoredBytes {#cachedwritebufferignoredbytes}
+
+Bytes which write-through caching to the distributed cache did not write because the file segment already had them (a retried request repeats them)
+
 ### CacheWarmerBytesDownloaded {#cachewarmerbytesdownloaded}
 
 Amount of data fetched into filesystem cache by dedicated background threads.
@@ -1630,7 +1634,7 @@ How many preliminary `DISTINCT` transforms freed their hash table and started pa
 
 ### DistrCacheBackgroundWrites {#distrcachebackgroundwrites}
 
-Distributed Cache write buffer event. Number of cache writes that ran on a background thread (a background write slot was acquired)
+Distributed Cache write buffer event. Number of chunks given to a background thread to write to the distributed cache
 
 ### DistrCacheConnectAttempts {#distrcacheconnectattempts}
 
@@ -1674,7 +1678,7 @@ Distributed Cache registry event. Number of distributed cache hash ring rebuilds
 
 ### DistrCacheInlineWrites {#distrcacheinlinewrites}
 
-Distributed Cache write buffer event. Number of cache writes that ran inline on the calling thread (writes of temporary data, which has no object storage write to overlap with)
+Distributed Cache write buffer event. Number of chunks written to the distributed cache on the query thread (writes of temporary data, which has no object storage write to run in parallel with)
 
 ### DistrCacheKeptConnectionsInflightBytes {#distrcachekeptconnectionsinflightbytes}
 
@@ -2026,7 +2030,7 @@ Distributed Cache event. The number of server switches during read or write beca
 
 ### DistrCacheSkippedWrites {#distrcacheskippedwrites}
 
-Distributed Cache write buffer event. Number of write buffers that skipped the write-through cache write because no background write slot was free (the limit set by the `distributed_cache_write_pool_size` server setting was reached) or a background write could not be started. The data is still written to object storage
+Distributed Cache write buffer event. Number of times a write buffer skipped the write-through cache write because no background write slot was free (the limit set by the `distributed_cache_write_pool_size` server setting was reached) or a background write could not be started. The data is still written to object storage
 
 ### DistrCacheSlowedDownServerSkipped {#distrcachesloweddownserverskipped}
 
@@ -2050,7 +2054,7 @@ Distributed Cache registry event. The number of successful server registry updat
 
 ### DistrCacheSystemTablesErrors {#distrcachesystemtableserrors}
 
-Distributed Cache client event. Number of distributed cache errors during introspection system table requests (system.distributed_cache, system.distributed_cache_metrics, system.distributed_cache_events). These requests are not retried, so retriable and non-retriable errors are counted together
+Distributed Cache client event. Number of distributed cache errors during introspection system table requests (`system.distributed_cache`, `system.distributed_cache_metrics`, `system.distributed_cache_events`, `system.distributed_cache_usage`). These requests are not retried, so retriable and non-retriable errors are counted together
 
 ### DistrCacheTemporaryDataRegistryCallbackFailures {#distrcachetemporarydataregistrycallbackfailures}
 
@@ -2184,6 +2188,18 @@ Bytes passed through 'max_distributed_cache_write_bandwidth_for_server' throttle
 
 Total time a query was sleeping to conform 'max_distributed_cache_write_bandwidth_for_server' throttling.
 
+### DistrCacheWriteThroughChunksWritten {#distrcachewritethroughchunkswritten}
+
+Distributed Cache write buffer event. Number of chunks fully written to the distributed cache, by a background thread or on the query thread
+
+### DistrCacheWriteThroughSegmentResumes {#distrcachewritethroughsegmentresumes}
+
+Distributed Cache write buffer event. Number of times caching resumed with a later file segment after one was abandoned
+
+### DistrCacheWriteThroughSegmentSuspends {#distrcachewritethroughsegmentsuspends}
+
+Distributed Cache write buffer event. Number of times writing a file segment to the cache was abandoned (a cache server sent `Stop` or `SlowDown`, or, with a non-zero `distributed_cache_retry_range`, no background write slot was free or a write failed on the client side). Caching resumes later in the file
+
 ### DistributedAsyncInsertionFailures {#distributedasyncinsertionfailures}
 
 Number of failures for asynchronous insertion into a Distributed table (with 'distributed_foreground_insert' = 0)
@@ -2239,6 +2255,10 @@ Total time spent during distributed index analysis
 ### DistributedIndexAnalysisMissingParts {#distributedindexanalysismissingparts}
 
 Number of missing parts during distributed index analysis that will be resolved locally
+
+### DistributedIndexAnalysisOnWorkersAnalysisThreads {#distributedindexanalysisonworkersanalysisthreads}
+
+Threads a stateless worker may analyze the parts of an index analysis task in: the effective `max_threads`, not the threads it used
 
 ### DistributedIndexAnalysisOnWorkersAnalyzedParts {#distributedindexanalysisonworkersanalyzedparts}
 
@@ -4155,6 +4175,14 @@ Number of mark files loaded.
 ### LoadedMarksMemoryBytes {#loadedmarksmemorybytes}
 
 Size of in-memory representations of loaded marks.
+
+### LoadedPartStatistics {#loadedpartstatistics}
+
+Number of statistics loads per part and per column
+
+### LoadedPartStatisticsMicroseconds {#loadedpartstatisticsmicroseconds}
+
+Elapsed time of statistics loads per part and per column
 
 ### LoadedPrimaryIndexBytes {#loadedprimaryindexbytes}
 
