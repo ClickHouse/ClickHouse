@@ -142,8 +142,8 @@ struct AnalysisTableExpressionData
         DataTypePtr subcolumn_type;
     };
 
-    /// The columns with data decide between them by the rules between columns. An ALIAS or EPHEMERAL column is
-    /// used only for a name that none of them resolves, the shortest prefix first.
+    /// The columns with data decide between them by the rules between columns, then the EPHEMERAL ones. An ALIAS
+    /// column is used only for a name that none of them resolves, the shortest prefix first.
     std::optional<SubcolumnInfo> tryGetSubcolumnInfo(std::string_view full_identifier_name) const;
 
 private:

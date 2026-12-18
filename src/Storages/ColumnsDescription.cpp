@@ -922,7 +922,7 @@ Names ColumnsDescription::getColumnNamesForSelectAccessCheck(
         /// `ColumnsDescription::tryGetDynamicSubcolumn` and the analyzer's
         /// `TableExpressionData::tryGetSubcolumnInfo`, and `getNameInStorage` returns their parent
         /// column. A real column (including one whose name legitimately contains a dot) resolves to
-        /// itself. A subcolumn is resolved among the columns a `SELECT` reads, not `EPHEMERAL` ones.
+        /// itself.
         ///
         /// We must NOT fall back to the longest *existing* dotted prefix here: it is not type-aware
         /// and can disagree with identifier resolution. When a shorter dynamic column and a longer
@@ -931,10 +931,7 @@ Names ColumnsDescription::getColumnNamesForSelectAccessCheck(
         /// alone read `json`. Names that resolve to nothing (virtual or unknown columns) are left
         /// unchanged, which fails closed for the access check.
         String name_to_check = name;
-        std::optional<NameAndTypePair> column;
-        if (!has(name))
-            column = tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysicalAndAliases, name);
-        if (column && column->isSubcolumn())
+        if (auto column = tryGetColumnOrSubcolumn(GetColumnsOptions::All, name); column && column->isSubcolumn())
         {
             /// A subcolumn inherits the grants of its column, like a column inherits the grants of its table. A grant or
             /// revoke that names the subcolumn itself (e.g. ``GRANT SELECT(`json.a`)`` or ``REVOKE SELECT(`t.a`)``) takes
@@ -968,9 +965,7 @@ Names ColumnsDescription::getSubcolumnsWithExplicitGrant(
     Names result;
     for (auto & name : access_rights.getColumnsWithExplicitGrantAndPrefix(flags, database, table, column_name + '.'))
     {
-        if (has(name))
-            continue;
-        auto subcolumn = tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysicalAndAliases, name);
+        auto subcolumn = tryGetColumnOrSubcolumn(GetColumnsOptions::All, name);
         if (subcolumn && subcolumn->isSubcolumn() && subcolumn->getNameInStorage() == column_name)
             result.push_back(std::move(name));
     }
@@ -1410,26 +1405,25 @@ std::optional<NameAndTypePair> ColumnsDescription::tryGetDynamicSubcolumn(const 
     {
         return (defaultKindToGetKind(column.default_desc.kind) & GetColumnsOptions::AllPhysical) != 0;
     };
+    auto is_ephemeral = [](const ColumnDescription & column) { return column.default_desc.kind == ColumnDefaultKind::Ephemeral; };
 
-    /// The stored columns decide between them by the rules between columns. An ALIAS or EPHEMERAL column is used
-    /// only for a name that no stored column resolves.
-    std::vector<const ColumnDescription *> stored_claimants;
-    for (auto [prefix, _] : pairs)
+    auto find_among = [&](const auto & is_claimant) -> std::optional<NameAndTypePair>
     {
-        if (const auto * column = find_column(prefix); column && is_stored(*column))
-            stored_claimants.push_back(column);
-    }
+        std::vector<const ColumnDescription *> found;
+        for (auto [prefix, _] : pairs)
+        {
+            if (const auto * column = find_column(prefix); column && is_claimant(*column))
+                found.push_back(column);
+        }
 
-    if (!stored_claimants.empty())
-    {
         NamesAndTypes claimants;
-        if (stored_claimants.size() == 1)
-            claimants.emplace_back(stored_claimants.front()->name, stored_claimants.front()->type);
-        else
+        if (found.size() == 1)
+            claimants.emplace_back(found.front()->name, found.front()->type);
+        else if (found.size() > 1)
         {
             for (const auto & column : columns)
             {
-                if (std::ranges::contains(stored_claimants, &column))
+                if (std::ranges::contains(found, &column))
                     claimants.emplace_back(column.name, column.type);
             }
         }
@@ -1441,7 +1435,15 @@ std::optional<NameAndTypePair> ColumnsDescription::tryGetDynamicSubcolumn(const 
             if (auto dynamic_subcolumn_type = column.type->tryGetSubcolumnType(dynamic_subcolumn_name))
                 return NameAndTypePair(column.name, String(dynamic_subcolumn_name), column.type, dynamic_subcolumn_type);
         }
-    }
+        return std::nullopt;
+    };
+
+    /// The stored columns decide between them by the rules between columns, then the EPHEMERAL ones. An ALIAS
+    /// column is used only for a name that none of them resolves.
+    if (auto subcolumn = find_among(is_stored))
+        return subcolumn;
+    if (auto subcolumn = find_among(is_ephemeral))
+        return subcolumn;
 
     for (auto [ordinary_column_name, dynamic_subcolumn_name] : pairs)
     {

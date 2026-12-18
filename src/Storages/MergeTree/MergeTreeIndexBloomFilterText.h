@@ -73,7 +73,8 @@ public:
             const BloomFilterParameters & params_,
             TokenizerPtr token_extactor_,
             IsShadowingColumn is_column_shadowing_map_subcolumn_,
-            JSONIndexArgumentTypes json_argument_types_);
+            JSONIndexArgumentTypes json_argument_types_,
+            IsShadowingJSONSubcolumn is_shadowing_json_subcolumn_);
 
     ~MergeTreeConditionBloomFilterText() override = default;
 
@@ -158,6 +159,7 @@ private:
     std::unique_ptr<ITokenizer> owned_tokenizer;
     TokenizerPtr tokenizer;
     IsShadowingColumn is_column_shadowing_map_subcolumn;
+    IsShadowingJSONSubcolumn is_shadowing_json_subcolumn;
 
     RPN rpn;
 };

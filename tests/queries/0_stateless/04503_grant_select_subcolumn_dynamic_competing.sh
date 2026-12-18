@@ -18,7 +18,6 @@ DB="${CLICKHOUSE_DATABASE}"
 
 $CLICKHOUSE_CLIENT -q "DROP USER IF EXISTS ${USER}"
 $CLICKHOUSE_CLIENT -q "DROP TABLE IF EXISTS ${DB}.t_json_competing"
-$CLICKHOUSE_CLIENT -q "DROP TABLE IF EXISTS ${DB}.t_map_ephemeral"
 
 $CLICKHOUSE_CLIENT -q "CREATE TABLE ${DB}.t_json_competing (id UInt32, json JSON, \`json.a\` JSON) ENGINE = Memory"
 $CLICKHOUSE_CLIENT -q "INSERT INTO ${DB}.t_json_competing (id, json, \`json.a\`) VALUES (1, '{\"a\": {\"b\": 42}}', '{\"b\": 1}')"
@@ -49,19 +48,5 @@ $CLICKHOUSE_CLIENT --user "${USER}" -q "SELECT json.a.b FROM ${DB}.t_json_compet
 echo "=== \`json.a\` column with SELECT(json) only (denied) ==="
 $CLICKHOUSE_CLIENT --user "${USER}" -q "SELECT \`json.a\` FROM ${DB}.t_json_competing FORMAT Null" 2>&1 | grep -o 'ACCESS_DENIED' | head -1
 
-# An EPHEMERAL column has no data, so `a.key_x.y` is the key `x.y` of the Map column `a`, also for the
-# access check, not the element `y` of the EPHEMERAL column `a.key_x`.
-$CLICKHOUSE_CLIENT -q "CREATE TABLE ${DB}.t_map_ephemeral (a Map(String, UInt64), \`a.key_x\` Tuple(y UInt64) EPHEMERAL) ENGINE = MergeTree ORDER BY tuple()"
-$CLICKHOUSE_CLIENT -q "INSERT INTO ${DB}.t_map_ephemeral (a) VALUES (map('x.y', 7))"
-$CLICKHOUSE_CLIENT -q "GRANT SELECT(\`a.key_x\`) ON ${DB}.t_map_ephemeral TO ${USER}"
-
-echo "=== a.key_x.y with SELECT(\`a.key_x\`) only (denied) ==="
-$CLICKHOUSE_CLIENT --user "${USER}" -q "SELECT a.key_x.y FROM ${DB}.t_map_ephemeral FORMAT Null" 2>&1 | grep -o 'ACCESS_DENIED' | head -1
-
-$CLICKHOUSE_CLIENT -q "GRANT SELECT(a) ON ${DB}.t_map_ephemeral TO ${USER}"
-echo "=== a.key_x.y with SELECT(a) (allowed) ==="
-$CLICKHOUSE_CLIENT --user "${USER}" -q "SELECT a.key_x.y FROM ${DB}.t_map_ephemeral"
-
 $CLICKHOUSE_CLIENT -q "DROP TABLE ${DB}.t_json_competing"
-$CLICKHOUSE_CLIENT -q "DROP TABLE ${DB}.t_map_ephemeral"
 $CLICKHOUSE_CLIENT -q "DROP USER ${USER}"

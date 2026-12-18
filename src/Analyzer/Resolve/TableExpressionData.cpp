@@ -95,35 +95,44 @@ std::optional<AnalysisTableExpressionData::SubcolumnInfo> AnalysisTableExpressio
         return std::nullopt;
 
     const auto & node_map = getColumnNodeMap();
-    std::vector<std::string_view> claimant_names;
-    for (auto [column_name, _] : pairs)
+    auto find_among = [&](bool ephemeral) -> std::optional<SubcolumnInfo>
     {
-        auto it = node_map.find(column_name);
-        if (it != node_map.end() && !subcolumn_names.contains(String(column_name)) && !unresolved_alias_columns.contains(column_name)
-            && !it->second->hasExpression() && !ephemeral_columns.contains(column_name))
-            claimant_names.push_back(column_name);
-    }
-
-    NamesAndTypes claimants;
-    if (claimant_names.size() == 1)
-        claimants.emplace_back(String(claimant_names.front()), node_map.find(claimant_names.front())->second->getResultType());
-    else if (claimant_names.size() > 1)
-    {
-        for (const auto & column : column_names_and_types)
+        std::vector<std::string_view> claimant_names;
+        for (auto [column_name, _] : pairs)
         {
-            if (std::ranges::contains(claimant_names, std::string_view(column.name))
-                && std::ranges::none_of(claimants, [&](const auto & claimant) { return claimant.name == column.name; }))
-                claimants.emplace_back(column.name, node_map.find(column.name)->second->getResultType());
+            auto it = node_map.find(column_name);
+            if (it != node_map.end() && !subcolumn_names.contains(String(column_name)) && !unresolved_alias_columns.contains(column_name)
+                && !it->second->hasExpression() && ephemeral_columns.contains(column_name) == ephemeral)
+                claimant_names.push_back(column_name);
         }
-    }
 
-    if (auto position = SubcolumnResolution::findColumnOfSubcolumn(full_identifier_name, claimants))
-    {
-        const auto & column = claimants[*position];
-        auto subcolumn_name = full_identifier_name.substr(column.name.size() + 1);
-        if (auto subcolumn_type = column.type->tryGetSubcolumnType(subcolumn_name))
-            return SubcolumnInfo{tryGetColumnNode(column.name), subcolumn_name, subcolumn_type};
-    }
+        NamesAndTypes claimants;
+        if (claimant_names.size() == 1)
+            claimants.emplace_back(String(claimant_names.front()), node_map.find(claimant_names.front())->second->getResultType());
+        else if (claimant_names.size() > 1)
+        {
+            for (const auto & column : column_names_and_types)
+            {
+                if (std::ranges::contains(claimant_names, std::string_view(column.name))
+                    && std::ranges::none_of(claimants, [&](const auto & claimant) { return claimant.name == column.name; }))
+                    claimants.emplace_back(column.name, node_map.find(column.name)->second->getResultType());
+            }
+        }
+
+        if (auto position = SubcolumnResolution::findColumnOfSubcolumn(full_identifier_name, claimants))
+        {
+            const auto & column = claimants[*position];
+            auto subcolumn_name = full_identifier_name.substr(column.name.size() + 1);
+            if (auto subcolumn_type = column.type->tryGetSubcolumnType(subcolumn_name))
+                return SubcolumnInfo{tryGetColumnNode(column.name), subcolumn_name, subcolumn_type};
+        }
+        return std::nullopt;
+    };
+
+    if (auto info = find_among(/*ephemeral=*/ false))
+        return info;
+    if (auto info = find_among(/*ephemeral=*/ true))
+        return info;
 
     for (auto [column_name, subcolumn_name] : pairs)
     {

@@ -12,13 +12,13 @@ merge	1	5
 -- the sign of CollapsingMergeTree, of two declared names the first one
 collapsing	[2]
 -- a longer column declares a name that a shorter one generates
-select	[1,2,3]
-select	[1,2,3]
+select	[7,8,9]
+select	[7,8,9]
 primary key	1
 no primary key	1
 -- a generated name beats a dynamic one: the Map size, also in TTL and subqueries
-subquery	[]
-subquery	[]
+subquery	2
+subquery	2
 ttl	5	[1]
 ttl	5	[1]
 -- of two dynamic names the most specific: the path of `a.b`
@@ -36,6 +36,9 @@ after reattach	[1,2,3]
 -- an EPHEMERAL column never takes a name from a stored one
 ephemeral	2	2
 ephemeral	2	2
+-- of two EPHEMERAL columns, by the same rules
+two ephemeral	['2','2']
+two ephemeral	['2','2']
 -- a column named null
 null	5
 null	5
@@ -43,3 +46,10 @@ null	5
 exact	2	['alias']	2	3
 -- a row policy of a table read through a Merge table
 policy	2	2
+-- a skip index answers a name only for the column it is read from
+json	1
+json	1
+map	1
+map	1
+owned	0
+owned pruned	1

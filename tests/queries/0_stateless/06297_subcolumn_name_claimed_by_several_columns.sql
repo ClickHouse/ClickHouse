@@ -51,12 +51,12 @@ DROP TABLE IF EXISTS t_tuple_first;
 DROP TABLE IF EXISTS t_tuple_last;
 CREATE TABLE t_tuple_first (a Tuple(b Array(UInt64)), `a.b` Tuple(size0 UInt64)) ENGINE = MergeTree ORDER BY a.b.size0 SETTINGS index_granularity = 1;
 CREATE TABLE t_tuple_last (`a.b` Tuple(size0 UInt64), a Tuple(b Array(UInt64))) ENGINE = MergeTree ORDER BY a.b.size0 SETTINGS index_granularity = 1;
-INSERT INTO t_tuple_first VALUES (tuple([1, 2, 3]), tuple(1)), (tuple([1]), tuple(3)), (tuple([1, 2]), tuple(2));
+INSERT INTO t_tuple_first VALUES (tuple([1, 2, 3]), tuple(7)), (tuple([1]), tuple(9)), (tuple([1, 2]), tuple(8));
 INSERT INTO t_tuple_last (a, `a.b`) SELECT * FROM t_tuple_first;
-SELECT 'select', groupArray(a.b.size0) FROM t_tuple_first;
-SELECT 'select', groupArray(a.b.size0) FROM t_tuple_last;
-SELECT 'primary key', count() FROM t_tuple_first WHERE a.b.size0 = 3;
-SELECT 'no primary key', count() FROM t_tuple_first WHERE a.b.size0 = 3 SETTINGS use_primary_key = 0;
+SELECT 'select', arraySort(groupArray(a.b.size0)) FROM t_tuple_first;
+SELECT 'select', arraySort(groupArray(a.b.size0)) FROM t_tuple_last;
+SELECT 'primary key', count() FROM t_tuple_first WHERE a.b.size0 = 9;
+SELECT 'no primary key', count() FROM t_tuple_first WHERE a.b.size0 = 9 SETTINGS use_primary_key = 0;
 DROP TABLE t_tuple_first;
 DROP TABLE t_tuple_last;
 
@@ -67,8 +67,8 @@ CREATE TABLE t_ttl_map_first (d DateTime, `j.m` Map(String, UInt64), j JSON) ENG
 CREATE TABLE t_ttl_json_first (d DateTime, j JSON, `j.m` Map(String, UInt64)) ENGINE = MergeTree ORDER BY tuple() TTL d DELETE WHERE j.m.size0 = 2;
 INSERT INTO t_ttl_map_first SELECT '2000-01-01', if(number % 2, map('a', 1, 'b', 2), map('a', 1)), if(number % 2, '{"m":{"size0":1}}', '{"m":{"size0":2}}') FROM numbers(10);
 INSERT INTO t_ttl_json_first (d, `j.m`, j) SELECT * FROM t_ttl_map_first;
-SELECT 'subquery', groupUniqArray(j.m.size0) FROM (SELECT j, `j.m` FROM t_ttl_map_first WHERE length(`j.m`) = 2);
-SELECT 'subquery', groupUniqArray(j.m.size0) FROM (SELECT `j.m`, j FROM t_ttl_map_first WHERE length(`j.m`) = 2);
+SELECT 'subquery', j.m.size0 FROM (SELECT '{"m":{"size0":5}}'::JSON AS j, map('a', 1, 'b', 2) AS `j.m`);
+SELECT 'subquery', j.m.size0 FROM (SELECT map('a', 1, 'b', 2) AS `j.m`, '{"m":{"size0":5}}'::JSON AS j);
 OPTIMIZE TABLE t_ttl_map_first FINAL;
 OPTIMIZE TABLE t_ttl_json_first FINAL;
 SELECT 'ttl', count(), groupUniqArray(length(`j.m`)) FROM t_ttl_map_first;
@@ -100,7 +100,7 @@ CREATE TABLE t_declared (`a.b` JSON(x UInt64), a JSON(`b.x` UInt64)) ENGINE = Me
 CREATE TABLE t_declared_ttl (d DateTime, `a.b` JSON(x UInt64), a JSON(`b.x` UInt64)) ENGINE = MergeTree ORDER BY tuple() TTL d DELETE WHERE a.b.x = 1;
 INSERT INTO t_declared VALUES ('{"x":1}', '{"b":{"x":30}}'), ('{"x":2}', '{"b":{"x":20}}'), ('{"x":3}', '{"b":{"x":10}}');
 INSERT INTO t_declared_ttl SELECT '2000-01-01', * FROM t_declared;
-SELECT 'select', groupArray(a.b.x) FROM t_declared;
+SELECT 'select', arraySort(groupArray(a.b.x)) FROM t_declared;
 SELECT 'primary key', count() FROM t_declared WHERE a.b.x = 3;
 SELECT 'no primary key', count() FROM t_declared WHERE a.b.x = 3 SETTINGS use_primary_key = 0;
 OPTIMIZE TABLE t_declared_ttl FINAL;
@@ -109,7 +109,7 @@ ALTER TABLE t_declared MODIFY COLUMN a JSON(`b.x` UInt64) FIRST; -- { serverErro
 ALTER TABLE t_declared ADD COLUMN y UInt8;
 DETACH TABLE t_declared;
 ATTACH TABLE t_declared;
-SELECT 'after reattach', groupArray(a.b.x) FROM t_declared;
+SELECT 'after reattach', arraySort(groupArray(a.b.x)) FROM t_declared;
 DROP TABLE t_declared;
 DROP TABLE t_declared_ttl;
 
@@ -124,6 +124,20 @@ SELECT 'ephemeral', j.m.size0, d FROM t_ephemeral_first;
 SELECT 'ephemeral', j.m.size0, d FROM t_ephemeral_last;
 DROP TABLE t_ephemeral_first;
 DROP TABLE t_ephemeral_last;
+
+SELECT '-- of two EPHEMERAL columns, by the same rules';
+DROP TABLE IF EXISTS t_ephemeral_two;
+DROP TABLE IF EXISTS t_ephemeral_two_rev;
+CREATE TABLE t_ephemeral_two (a JSON EPHEMERAL, `a.b` JSON EPHEMERAL, d String DEFAULT toString(a.b.x)) ENGINE = MergeTree ORDER BY tuple();
+CREATE TABLE t_ephemeral_two_rev (`a.b` JSON EPHEMERAL, a JSON EPHEMERAL, d String DEFAULT toString(a.b.x)) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_ephemeral_two (a, `a.b`) VALUES ('{"b":{"x":1}}', '{"x":2}');
+INSERT INTO t_ephemeral_two (a, `a.b`) SELECT '{"b":{"x":1}}'::JSON, '{"x":2}'::JSON;
+INSERT INTO t_ephemeral_two_rev (a, `a.b`) VALUES ('{"b":{"x":1}}', '{"x":2}');
+INSERT INTO t_ephemeral_two_rev (a, `a.b`) SELECT '{"b":{"x":1}}'::JSON, '{"x":2}'::JSON;
+SELECT 'two ephemeral', groupArray(d) FROM t_ephemeral_two;
+SELECT 'two ephemeral', groupArray(d) FROM t_ephemeral_two_rev;
+DROP TABLE t_ephemeral_two;
+DROP TABLE t_ephemeral_two_rev;
 
 SELECT '-- a column named null';
 DROP TABLE IF EXISTS t_null_first;
@@ -162,3 +176,33 @@ SELECT 'policy', (SELECT count() FROM t_policy), (SELECT count() FROM t_policy_m
 DROP ROW POLICY p_06297 ON t_policy;
 DROP TABLE t_policy_merge;
 DROP TABLE t_policy;
+
+SELECT '-- a skip index answers a name only for the column it is read from';
+SET allow_suspicious_indices = 1;
+DROP TABLE IF EXISTS t_index_json;
+DROP TABLE IF EXISTS t_index_map;
+CREATE TABLE t_index_json
+(
+    a JSON, `a.b` JSON,
+    INDEX i1 (JSONAllPaths(a), JSONAllPaths(`a.b`)) TYPE bloom_filter GRANULARITY 1,
+    INDEX i2 JSONAllPaths(a) TYPE tokenbf_v1(256, 2, 0) GRANULARITY 1,
+    INDEX i3 JSONAllPaths(a) TYPE text(tokenizer = 'splitByNonAlpha') GRANULARITY 1,
+    INDEX i4 JSONAllValues(a) TYPE text(tokenizer = 'splitByNonAlpha') GRANULARITY 1
+) ENGINE = MergeTree ORDER BY tuple() SETTINGS index_granularity = 1;
+CREATE TABLE t_index_map
+(
+    a Map(String, UInt64), `a.key_1` Map(String, UInt64),
+    INDEX k1 mapKeys(a) TYPE bloom_filter GRANULARITY 1,
+    INDEX k2 mapKeys(a) TYPE text(tokenizer = 'array') GRANULARITY 1
+) ENGINE = MergeTree ORDER BY tuple() SETTINGS index_granularity = 1, share_nested_offsets = 0;
+INSERT INTO t_index_json VALUES ('{"b": {"x": "u"}}', '{"y": "v"}');
+INSERT INTO t_index_map VALUES (map('1', 11), map('foo', 55));
+SELECT 'json', count() FROM t_index_json WHERE a.b.y = 'v';
+SELECT 'json', count() FROM t_index_json WHERE a.b.y = 'v' SETTINGS use_skip_indexes = 0;
+SELECT 'map', count() FROM t_index_map WHERE a.key_1.key_foo = 55;
+SELECT 'map', count() FROM t_index_map WHERE a.key_1.key_foo = 55 SETTINGS use_skip_indexes = 0;
+SELECT 'owned', count() FROM t_index_json WHERE a.c = 'w';
+SELECT 'owned pruned', count() > 0 FROM (EXPLAIN indexes = 1 SELECT count() FROM t_index_json WHERE a.c = 'w' SETTINGS use_skip_indexes_on_data_read = 0, use_query_condition_cache = 0)
+WHERE explain ILIKE '%Granules: 0/1%';
+DROP TABLE t_index_json;
+DROP TABLE t_index_map;

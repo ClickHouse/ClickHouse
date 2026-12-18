@@ -1184,24 +1184,27 @@ bool TreeRewriterResult::collectUsedColumns(const ASTPtr & query, bool is_select
     /// Check for subcolumns in unknown required columns.
     if (!unknown_required_source_columns.empty() && (!storage || storage->supportsSubcolumns()))
     {
-        /// The columns with data decide between them by the rules between columns, the others (ALIAS, EPHEMERAL)
-        /// are used in the order of the list only for a name that none of them resolves.
+        /// The columns with data decide between them by the rules between columns, then the EPHEMERAL ones. The others
+        /// (ALIAS) are used in the order of the list only for a name that none of them resolves.
         const ColumnsDescription * columns_description = storage_snapshot ? &storage_snapshot->metadata->getColumns() : nullptr;
-        auto find_subcolumn_type = [&](const String & name) -> DataTypePtr
+        auto has_kind = [&](const NameAndTypePair & column, bool ephemeral)
+        {
+            if (!columns_description)
+                return !ephemeral;
+            const auto * column_description = columns_description->tryGet(column.name);
+            if (!column_description || column_description->default_desc.kind == ColumnDefaultKind::Alias)
+                return false;
+            return (column_description->default_desc.kind == ColumnDefaultKind::Ephemeral) == ephemeral;
+        };
+        auto find_among = [&](const String & name, bool ephemeral) -> DataTypePtr
         {
             NamesAndTypes claimants;
             for (const auto & column : required_source_columns)
             {
                 if (name.size() <= column.name.size() || name[column.name.size()] != '.' || !name.starts_with(column.name))
                     continue;
-                if (columns_description)
-                {
-                    const auto * column_description = columns_description->tryGet(column.name);
-                    if (!column_description || column_description->default_desc.kind == ColumnDefaultKind::Alias
-                        || column_description->default_desc.kind == ColumnDefaultKind::Ephemeral)
-                        continue;
-                }
-                claimants.push_back(column);
+                if (has_kind(column, ephemeral))
+                    claimants.push_back(column);
             }
 
             if (auto position = SubcolumnResolution::findColumnOfSubcolumn(name, claimants))
@@ -1210,6 +1213,14 @@ bool TreeRewriterResult::collectUsedColumns(const ASTPtr & query, bool is_select
                 if (auto subcolumn_type = column.type->tryGetSubcolumnType(std::string_view(name).substr(column.name.size() + 1)))
                     return subcolumn_type;
             }
+            return nullptr;
+        };
+        auto find_subcolumn_type = [&](const String & name) -> DataTypePtr
+        {
+            if (auto subcolumn_type = find_among(name, /*ephemeral=*/ false))
+                return subcolumn_type;
+            if (auto subcolumn_type = find_among(name, /*ephemeral=*/ true))
+                return subcolumn_type;
 
             for (const auto & column : required_source_columns)
             {

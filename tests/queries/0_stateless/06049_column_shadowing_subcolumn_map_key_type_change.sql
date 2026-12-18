@@ -1,7 +1,6 @@
--- A column `a.key_1` next to a `Map` column `a`: the name `a.key_1.key_foo` is the key `1.key_foo` of a `Map(String, ...)`
--- column `a`, but no key of a `Map(Float64, ...)` one, so it is the subcolumn `key_foo` of `a.key_1` then. Changing the key
--- type of `a` would move the name from one column to the other, while the sorting key and the projections keep the values
--- computed from the old column, so it is refused.
+-- A column `a.key_1` next to a `Map` column `a`: the name `a.key_1.key_foo` is the key `foo` of `a.key_1`, the most
+-- specific of the two columns, whatever the key type of `a`. Changing the key type of `a` is refused: which names a `Map`
+-- resolves depends on its key type, and the sorting key and the projections keep the values computed before.
 
 DROP TABLE IF EXISTS t_shadow_map_key_type;
 
