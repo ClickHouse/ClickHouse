@@ -184,6 +184,8 @@ bool isDayKey(const FunctionOfDayCall & call)
 ///   session;
 /// - the expression is deterministic: an argument with the time zone can be a constant folded from a function such as
 ///   `currentDatabase`, whose value in the query is not the one of the `INSERT`.
+/// A constant folded from deterministic functions can still depend on settings, as `CAST` of a `String` does, and the actions
+/// do not tell it from a literal, so the caller does not use the day keys of a projection whose keys have folded constants.
 bool isStableAcrossSessions(const FunctionOfDayCall & call)
 {
     return call.time_zone_is_explicit && skipAliases(call.moment)->type == ActionsDAG::ActionType::INPUT

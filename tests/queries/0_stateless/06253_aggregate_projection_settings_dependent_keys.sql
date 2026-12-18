@@ -67,6 +67,32 @@ USE {CLICKHOUSE_DATABASE:Identifier};
 
 DROP TABLE tab;
 
+-- A time zone argument folded from deterministic functions can still depend on settings, as `CAST` of a `String` does.
+SET cast_string_to_date_time_mode = 'best_effort';
+
+CREATE TABLE tab
+(
+    t DateTime('UTC'),
+    PROJECTION p
+    (
+        SELECT toDate(t, if(toMonth(CAST('04/03/2024 00:00:00' AS DateTime('UTC'))) = 3, 'America/New_York', 'UTC')), count()
+        GROUP BY toDate(t, if(toMonth(CAST('04/03/2024 00:00:00' AS DateTime('UTC'))) = 3, 'America/New_York', 'UTC'))
+    )
+)
+ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO tab VALUES ('2024-03-01 01:00:00'), ('2024-03-01 12:00:00');
+
+SET cast_string_to_date_time_mode = 'best_effort_us';
+
+SELECT 'A folded time zone', toYYYYMM(t) AS m, count() FROM tab GROUP BY m ORDER BY m SETTINGS optimize_use_projection_day_keys = 1;
+SELECT 'A folded time zone, a range', count() FROM tab WHERE t >= '2024-03-01 00:00:00' SETTINGS optimize_use_projection_day_keys = 1;
+SELECT 'A folded time zone, DISTINCT', groupArray(m) FROM (SELECT DISTINCT toYYYYMM(t) AS m FROM tab ORDER BY m) SETTINGS optimize_use_projection_day_keys = 1;
+SELECT toYYYYMM(t) AS m, count() FROM tab GROUP BY m SETTINGS optimize_use_projection_day_keys = 1, force_optimize_projection_name = 'p'; -- { serverError INCORRECT_DATA }
+
+DROP TABLE tab;
+
+SET cast_string_to_date_time_mode = DEFAULT;
+
 -- The moment of the key has to be a column: an expression can depend on settings.
 SET cast_string_to_date_time_mode = 'best_effort';
 

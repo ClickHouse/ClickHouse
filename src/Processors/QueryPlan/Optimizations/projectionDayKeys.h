@@ -23,6 +23,7 @@ namespace DB
 ///
 /// The key is computed with the settings of the `INSERT`, and they are not known. So `t` has to be a column, the key has to
 /// name the time zone, in an argument or in the type of the column, and the key has to be deterministic.
+/// The caller also rejects keys with constants that the analysis folded from expressions.
 ///
 /// A comparison of `t` with a constant is one more function of a day when the constant is a boundary between days:
 /// `t >= '2024-03-01 00:00:00'` is `toDate(t) >= '2024-03-01'`. Such comparisons are what a query has in the filter for

@@ -28,6 +28,7 @@
 #include <Processors/Sources/NullSource.h>
 
 #include <AggregateFunctions/AggregateFunctionCount.h>
+#include <Analyzer/ConstantNode.h>
 #include <Analyzer/JoinNode.h>
 #include <Analyzer/QueryNode.h>
 
@@ -298,11 +299,26 @@ struct AggregateProjectionInfo
     /// the keys under the names of the columns of the projection part, they are not outputs of before_aggregation
     ActionsDAG::NodeRawConstPtrs keys;
     AggregateDescriptions aggregates;
+    /// Whether a key has a constant that the analysis folded from an expression, such as a time zone argument
+    /// `if(cond, 'America/New_York', 'UTC')`. The expression can give another value in the `INSERT` that computed the part.
+    bool keys_have_folded_constants = false;
 
     /// A context copy from interpreter which was used for analysis.
     /// Just in case it is used by some function.
     ContextPtr context;
 };
+
+static bool hasFoldedConstant(const IQueryTreeNode & node)
+{
+    if (const auto * constant = node.as<ConstantNode>())
+        return constant->hasSourceExpression();
+
+    for (const auto & child : node.getChildren())
+        if (child && hasFoldedConstant(*child))
+            return true;
+
+    return false;
+}
 
 /// Get required info from aggregate projection.
 /// Ideally, this should be pre-calculated and stored inside ProjectionDescription.
@@ -318,6 +334,7 @@ static AggregateProjectionInfo getAggregatingProjectionInfo(
     info.context = projection_planner.getContext();
     info.before_aggregation = projection_planner.buildBeforeAggregationActions(info.keys);
     info.aggregates = projection_planner.getAggregates();
+    info.keys_have_folded_constants = hasFoldedConstant(projection_planner.getQueryTree()->as<QueryNode &>().getGroupBy());
 
     /// Add part/partition virtual columns to projection aggregation keys.
     /// We can do it because projection is stored for every part separately.
@@ -545,7 +562,9 @@ static std::optional<ActionsDAG> analyzeAggregateProjection(
     /// A function of a calendar day, such as `CAST(t AS Date)` or `toStartOfMonth(t)`, does not have to be a function of
     /// the keys as it is written: a key that is the day of `t`, such as `toStartOfDay(t)`, is enough to compute it.
     FunctionsOfDayFromKeys functions_of_day;
-    if (query_context->getSettingsRef()[Setting::optimize_use_projection_day_keys])
+    /// The day keys are computed with the settings of the `INSERT`: a folded constant in a key, such as its time zone argument,
+    /// could have another value there, and the analysis cannot tell it from a literal by the actions.
+    if (query_context->getSettingsRef()[Setting::optimize_use_projection_day_keys] && !info.keys_have_folded_constants)
         functions_of_day = computeFunctionsOfDayFromKeys(*query.dag, matches, info.keys, query_context);
 
     /// Here we want to match query keys with projection keys.
