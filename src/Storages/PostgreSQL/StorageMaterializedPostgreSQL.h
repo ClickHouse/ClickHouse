@@ -100,6 +100,10 @@ public:
 
     bool needRewriteQueryWithFinal(const Names & column_names) const override;
 
+    /// `_sign` and `_version` decide which rows `read` returns: reading `_sign` keeps the deleted rows,
+    /// and reading `_version` turns off `FINAL`. A query that needs no column must count its rows by another column.
+    NameSet getUnreadableColumns(const ContextPtr & query_context) const override;
+
     /// The read is delegated to the nested `ReplacingMergeTree` (see `read`), which receives the very same
     /// `SelectQueryInfo`, so the wrapper must advertise the capabilities and the statistics of the nested
     /// table instead of the `IStorage` defaults. Otherwise a query over the wrapper - directly or through
