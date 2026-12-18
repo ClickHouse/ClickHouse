@@ -40,7 +40,7 @@ struct InternalCastSettings
     /// Off by default: a cast without a context does not check that a number is an `Enum` element, as before.
     bool check_conversion_from_numbers_to_enum = false;
     /// If set, takes the place of the setting `cast_fixed_string_to_string_strip_trailing_zeros`, also when there is a context.
-    std::optional<bool> fixed_string_to_string_strip_trailing_zeros;
+    std::optional<bool> fixed_string_to_string_strip_trailing_zeros = std::nullopt;
 };
 
 struct CastDiagnostic
