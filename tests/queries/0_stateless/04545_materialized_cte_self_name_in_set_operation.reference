@@ -11,3 +11,10 @@ two consumers
 two consumers, no set operation
 10000
 10000
+dead branch
+1
+1
+nested same name
+(1,0)
+(1,0)
+(0,1)

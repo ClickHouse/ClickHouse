@@ -4581,13 +4581,21 @@ ProjectionNames QueryAnalyzer::resolveExpressionNode(
                         if (!mat_subquery_is_resolved)
                         {
                             /// Not `resolved_identifier_node`: the guard only sees the map nodes.
-                            auto cte_map_nodes = findCTENodeInScopes(materialized_cte_ptr->cte_name, scope);
-
-                            for (const auto & cte_map_node : cte_map_nodes)
+                            auto cte_definition = findCTEDefinitionInScopes(materialized_cte_ptr->cte_name, scope);
+                            if (cte_definition)
                             {
-                                ctes_in_resolve_process.insert(cte_map_node);
-                                cte_definitions_in_resolve_process.insert(cte_map_node.get());
+                                ctes_in_resolve_process.insert(cte_definition);
+                                cte_definitions_in_resolve_process.insert(cte_definition.get());
                             }
+
+                            /// Also on exception: `if` and `multiIf` resolve the live branch after the dead one throws.
+                            SCOPE_EXIT({
+                                if (cte_definition)
+                                {
+                                    ctes_in_resolve_process.erase(cte_definition);
+                                    cte_definitions_in_resolve_process.erase(cte_definition.get());
+                                }
+                            });
 
                             IdentifierResolveScope & mat_subquery_scope = createIdentifierResolveScope(mat_subquery, &scope);
                             mat_subquery_scope.subquery_depth = scope.subquery_depth + 1;
@@ -4596,12 +4604,6 @@ ProjectionNames QueryAnalyzer::resolveExpressionNode(
                                 resolveQuery(mat_subquery, mat_subquery_scope);
                             else
                                 resolveUnion(mat_subquery, mat_subquery_scope);
-
-                            for (const auto & cte_map_node : cte_map_nodes)
-                            {
-                                ctes_in_resolve_process.erase(cte_map_node);
-                                cte_definitions_in_resolve_process.erase(cte_map_node.get());
-                            }
 
                             checkMaterializedCTESubqueryIsNotCorrelated(mat_subquery, materialized_cte_ptr->cte_name, scope.scope_node);
                         }
@@ -7178,13 +7180,17 @@ void QueryAnalyzer::resolveArrayJoin(QueryTreeNodePtr & array_join_node, Identif
     array_join_nodes = std::move(array_join_column_expressions);
 }
 
-QueryTreeNodes QueryAnalyzer::findCTENodeInScopes(const std::string & cte_name, IdentifierResolveScope & scope)
+QueryTreeNodePtr QueryAnalyzer::findCTEDefinitionInScopes(const std::string & cte_name, IdentifierResolveScope & scope) const
 {
     for (auto * current_scope = &scope; current_scope; current_scope = current_scope->parent_scope)
     {
         auto it = current_scope->cte_name_to_query_node.find(cte_name);
-        if (it != current_scope->cte_name_to_query_node.end())
-            return it->second;
+        if (it == current_scope->cte_name_to_query_node.end())
+            continue;
+
+        for (auto node_it = it->second.rbegin(); node_it != it->second.rend(); ++node_it)
+            if (!ctes_in_resolve_process.contains(*node_it))
+                return *node_it;
     }
 
     return {};

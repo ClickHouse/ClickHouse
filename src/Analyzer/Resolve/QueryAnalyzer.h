@@ -194,10 +194,9 @@ private:
 
     void checkDuplicateTableNamesOrAliasForPasteJoin(const JoinNode & join_node, IdentifierResolveScope & scope) const;
 
-    /// Returns the nodes stored in `cte_name_to_query_node` for `cte_name`, searching `scope` and its
-    /// parents. These exact nodes are what `tryResolveIdentifierFromCTE` tests against
-    /// `ctes_in_resolve_process`, so they are the only nodes that work as a self-reference guard.
-    static QueryTreeNodes findCTENodeInScopes(const std::string & cte_name, IdentifierResolveScope & scope);
+    /// Returns the `cte_name_to_query_node` definition of `cte_name` that `tryResolveIdentifierFromCTE` picks from
+    /// `scope` and its parents: the nearest one not being resolved. Only this node works as a self-reference guard.
+    QueryTreeNodePtr findCTEDefinitionInScopes(const std::string & cte_name, IdentifierResolveScope & scope) const;
 
     /// `referenced_lambda_arguments`: arguments of the lambdas outside the sub-expression whose
     /// parameters it references. While it is non-empty, the sub-expression is not a valid GROUP BY key.

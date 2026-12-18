@@ -73,3 +73,25 @@ WITH test1 AS MATERIALIZED
 SELECT toInt64(4) AS i, toInt64(5) AS j FROM numbers(3) WHERE (i, j) IN (test1);
 
 DROP TABLE test1;
+
+-- A dead `if`/`multiIf` branch that throws while resolving the CTE body must not
+-- hide the CTE from the live branch, which would then read the table `c` instead.
+SELECT 'dead branch';
+DROP TABLE IF EXISTS c SYNC;
+CREATE TABLE c (i UInt64) ENGINE = Memory;
+INSERT INTO c VALUES (2);
+WITH c AS MATERIALIZED (SELECT x AS i)
+SELECT if(1, (WITH 1 AS x SELECT 1 IN c), 1 IN c);
+WITH c AS MATERIALIZED (SELECT x AS i)
+SELECT multiIf(1, (WITH 1 AS x SELECT 1 IN c), 1 IN c);
+
+-- An inner CTE of the same name reads the outer materialized CTE more than once:
+-- the inner CTE keeps its mark, and the outer one reads the table `c` (2).
+SELECT 'nested same name';
+WITH c AS MATERIALIZED (SELECT 1 AS i)
+SELECT (WITH c AS (SELECT (1 IN c, 2 IN c)) SELECT * FROM c);
+WITH c AS MATERIALIZED (SELECT 1 AS i)
+SELECT (WITH c AS MATERIALIZED (SELECT (1 IN c, 2 IN c) AS t) SELECT * FROM c);
+WITH c AS MATERIALIZED (SELECT i + 1 AS i FROM c)
+SELECT (WITH c AS (SELECT (2 IN c, 3 IN c)) SELECT * FROM c);
+DROP TABLE c;
