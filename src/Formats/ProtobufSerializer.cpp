@@ -1784,14 +1784,36 @@ namespace
         {
             switch (field_typeid)
             {
+                /// An address is written to a signed 32-bit field as the `Int32` with the same bits, and read back from it.
                 case FieldTypeId::TYPE_INT32:
+                {
+                    write_function = [this](IPv4 value) { writeInt(static_cast<Int32>(value.toUnderType())); };
+                    read_function = [this]() -> IPv4 { return IPv4(static_cast<UInt32>(static_cast<Int32>(readInt()))); };
+                    default_function = [this]() -> IPv4 { return IPv4(static_cast<UInt32>(field_descriptor.default_value_int32())); };
+                    break;
+                }
+
                 case FieldTypeId::TYPE_SINT32:
+                {
+                    write_function = [this](IPv4 value) { writeSInt(static_cast<Int32>(value.toUnderType())); };
+                    read_function = [this]() -> IPv4 { return IPv4(static_cast<UInt32>(static_cast<Int32>(readSInt()))); };
+                    default_function = [this]() -> IPv4 { return IPv4(static_cast<UInt32>(field_descriptor.default_value_int32())); };
+                    break;
+                }
+
+                case FieldTypeId::TYPE_SFIXED32:
+                {
+                    write_function = [this](IPv4 value) { writeFixed<Int32>(static_cast<Int32>(value.toUnderType())); };
+                    read_function = [this]() -> IPv4 { return IPv4(static_cast<UInt32>(readFixed<Int32>())); };
+                    default_function = [this]() -> IPv4 { return IPv4(static_cast<UInt32>(field_descriptor.default_value_int32())); };
+                    break;
+                }
+
                 case FieldTypeId::TYPE_UINT32:
                 case FieldTypeId::TYPE_INT64:
                 case FieldTypeId::TYPE_SINT64:
                 case FieldTypeId::TYPE_UINT64:
                 case FieldTypeId::TYPE_FIXED32:
-                case FieldTypeId::TYPE_SFIXED32:
                 case FieldTypeId::TYPE_FIXED64:
                 case FieldTypeId::TYPE_SFIXED64:
                 case FieldTypeId::TYPE_FLOAT:
