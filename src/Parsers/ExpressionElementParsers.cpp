@@ -1798,6 +1798,12 @@ bool ParserNumber::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
     /// NaN and Inf
     if (pos->type == TokenType::BareWord)
     {
+        /// `strtod` reads no other word than `inf`, `infinity` and `nan`.
+        if (const char c = *pos->begin; c != 'i' && c != 'I' && c != 'n' && c != 'N')
+        {
+            expected.add(pos, name);
+            return false;
+        }
         return try_read_float(pos->begin, pos->end);
     }
 
