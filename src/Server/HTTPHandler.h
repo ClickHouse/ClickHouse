@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Access/Common/SQLSecurityDefs.h>
+#include <Common/Exception.h>
 
 #include <optional>
 #include <string>
@@ -180,6 +181,9 @@ private:
         std::shared_ptr<CascadeWriteBuffer> out_delayed_and_compressed_holder;
         /// Points to out_maybe_compressed or to CascadeWriteBuffer.
         std::shared_ptr<WriteBuffer>  out_maybe_delayed_and_compressed;
+
+        bool structured_exception = false;
+        ExceptionQueryInfo exception_query_info;
 
         bool finalized = false;
         bool canceled = false;

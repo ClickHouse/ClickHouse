@@ -1,4 +1,7 @@
 #include <base/MemorySanitizer.h>
+#include <Formats/FormatSettings.h>
+#include <IO/WriteBufferFromString.h>
+#include <IO/WriteBufferValidUTF8.h>
 #include <base/pathToString.h>
 #include <IO/Operators.h>
 #include <IO/ReadBufferFromFile.h>
@@ -23,6 +26,7 @@
 #include <Common/maskURIPassword.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstdlib>
 #include <cstring>
@@ -56,6 +60,104 @@ namespace ErrorCodes
     extern const int CANNOT_MREMAP;
     extern const int POTENTIALLY_BROKEN_DATA_PART;
     extern const int CORRUPTED_DATA;
+}
+
+namespace
+{
+
+String formatExceptionJSONImpl(
+    int code,
+    std::string_view name,
+    std::string_view code_name,
+    std::string_view query_id,
+    std::string_view query,
+    std::string_view formatted_message)
+{
+    WriteBufferFromOwnString out;
+    WriteBufferValidUTF8 utf8_out(out);
+    const FormatSettings settings;
+    writeCString("{\"code\":", utf8_out);
+    writeIntText(code, utf8_out);
+    writeCString(",\"name\":", utf8_out);
+    writeJSONString(name, utf8_out, settings);
+    writeCString(",\"code_name\":", utf8_out);
+    writeJSONString(code_name, utf8_out, settings);
+    writeCString(",\"query_id\":", utf8_out);
+    writeJSONString(query_id, utf8_out, settings);
+    writeCString(",\"query\":", utf8_out);
+    writeJSONString(query, utf8_out, settings);
+    writeCString(",\"formatted_message\":", utf8_out);
+    writeJSONString(formatted_message, utf8_out, settings);
+    writeChar('}', utf8_out);
+    utf8_out.finalize();
+    return out.str();
+}
+
+/// The largest length not exceeding `length` that does not split a UTF-8 sequence of `s`.
+size_t alignToUTF8Boundary(std::string_view s, size_t length)
+{
+    while (length > 0 && length < s.size() && (static_cast<UInt8>(s[length]) & 0xC0) == 0x80)
+        --length;
+    return length;
+}
+
+/// `s` with every run of invalid UTF-8 bytes replaced the same way as `WriteBufferValidUTF8` in `formatExceptionJSONImpl` does.
+String toValidUTF8(std::string_view s)
+{
+    WriteBufferFromOwnString out;
+    WriteBufferValidUTF8 utf8_out(out);
+    writeString(s, utf8_out);
+    utf8_out.finalize();
+    return out.str();
+}
+
+}
+
+String formatExceptionJSON(
+    int code, std::string_view name, const ExceptionQueryInfo & query_info, std::string_view formatted_message, size_t max_size)
+{
+    /// The exception is often reported while the memory tracker of the failed query is still attached and over its limit
+    /// (e.g. for `MEMORY_LIMIT_EXCEEDED`). Formatting must not fail with another memory exception there, otherwise the
+    /// client gets no exception at all.
+    LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Global);
+
+    String result = formatExceptionJSONImpl(code, name, query_info.code_name, query_info.query_id, query_info.query, formatted_message);
+    if (max_size == 0 || result.size() <= max_size)
+        return result;
+
+    /// Shorten the longest of `query`, `formatted_message` and `query_id`, which are the only fields of unbounded
+    /// length (the query id is set by the client), until the result fits. The fields are made valid UTF-8 first:
+    /// a run of invalid bytes produces a single replacement character, so shortening it would not shorten the result.
+    /// After that, every source byte produces at least one output byte, so every step removes at least as many output
+    /// bytes as the result exceeds the limit by, and the loop finishes in a few steps.
+    static constexpr std::string_view truncated_suffix = "... (truncated)";
+    const std::array<String, 3> sources{
+        toValidUTF8(query_info.query), toValidUTF8(formatted_message), toValidUTF8(query_info.query_id)};
+    std::array<size_t, 3> lengths{sources[0].size(), sources[1].size(), sources[2].size()};
+
+    auto shorten = [&](size_t i) -> String
+    {
+        if (lengths[i] == sources[i].size())
+            return String(sources[i]);
+        if (lengths[i] == 0)
+            return String(truncated_suffix);
+        return sources[i].substr(0, lengths[i]) + String(truncated_suffix);
+    };
+
+    while (result.size() > max_size)
+    {
+        const size_t i = static_cast<size_t>(std::max_element(lengths.begin(), lengths.end()) - lengths.begin());
+        if (lengths[i] == 0)
+            break;
+
+        const size_t excess = result.size() - max_size + truncated_suffix.size();
+        lengths[i] = lengths[i] > excess ? alignToUTF8Boundary(sources[i], lengths[i] - excess) : 0;
+
+        result = formatExceptionJSONImpl(code, name, query_info.code_name, shorten(2), shorten(0), shorten(1));
+    }
+
+    /// The result can still exceed the limit only if the fixed fields alone do not fit, which a sane limit excludes.
+    return result;
 }
 
 void abortOnFailedAssertion(const String & description, std::string_view format_string, void * const * trace, size_t trace_offset, size_t trace_size)
@@ -616,6 +718,26 @@ PreformattedMessage getCurrentExceptionMessageAndPattern(
     return PreformattedMessage{maskedForeignMessage(stream.str()), message_format_string, message_format_string_args};
 }
 
+
+const char * getCurrentExceptionName()
+{
+    if (!std::current_exception())
+        return "DB::Exception";
+
+    try
+    {
+        throw;
+    }
+    catch (const Exception & e)
+    {
+        return e.name();
+    }
+    catch (...)
+    {
+        /// Ok: not a `DB::Exception`, report the base class like the native protocol does.
+        return "DB::Exception";
+    }
+}
 
 int getCurrentExceptionCode()
 {

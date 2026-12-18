@@ -239,7 +239,12 @@ bool WriteBufferFromHTTPServerResponse::isFixedLength() const
     return HTTPWriteBuffer::isFixedLength();
 }
 
-bool WriteBufferFromHTTPServerResponse::cancelWithException(HTTPServerRequest & request, int exception_code_, const std::string & message, WriteBuffer * compression_buffer) noexcept
+bool WriteBufferFromHTTPServerResponse::cancelWithException(
+    HTTPServerRequest & request,
+    int exception_code_,
+    const std::string & message,
+    WriteBuffer * compression_buffer,
+    const ExceptionQueryInfo * structured_exception) noexcept
 {
     bool use_compression_buffer = compression_buffer && !compression_buffer->isCanceled() && !compression_buffer->isFinalized();
 
@@ -273,6 +278,8 @@ bool WriteBufferFromHTTPServerResponse::cancelWithException(HTTPServerRequest & 
             // Set HTTP code and HTTP message. Add "X-ClickHouse-Exception-Code" header.
             // If it is not HEAD request send the message in the body.
             setExceptionCode(exception_code_);
+            if (structured_exception)
+                response.setContentType("application/json; charset=UTF-8");
 
             /// Without a usable compression buffer (e.g. it has been canceled by a compression
             /// failure before producing any output) the exception message below is written raw, so
@@ -281,8 +288,10 @@ bool WriteBufferFromHTTPServerResponse::cancelWithException(HTTPServerRequest & 
                 compression_method = CompressionMethod::None;
 
             auto & out = use_compression_buffer ? *compression_buffer : *this;
-            writeString(message, out);
-            if (!message.ends_with('\n'))
+            const std::string body
+                = structured_exception ? formatExceptionJSON(exception_code_, structured_exception->name, *structured_exception, message) : message;
+            writeString(body, out);
+            if (!body.ends_with('\n'))
                 writeChar('\n', out);
 
             if (use_compression_buffer)
@@ -370,7 +379,12 @@ bool WriteBufferFromHTTPServerResponse::cancelWithException(HTTPServerRequest & 
             writeString(exception_tag, out);
             writeCString("\r\n", out);
 
-            std::string limited_message = message;
+            /// A JSON exception is fitted into the block by shortening its longest fields (`query`, `formatted_message`,
+            /// `query_id`), so that it stays a valid object.
+            /// Only a plain text message can still be longer than the block, and it is cut.
+            std::string limited_message = structured_exception
+                ? formatExceptionJSON(exception_code_, structured_exception->name, *structured_exception, message, max_exception_message_size)
+                : message;
             if (limited_message.size() > max_exception_message_size)
                 limited_message = limited_message.substr(0, max_exception_message_size);
 
