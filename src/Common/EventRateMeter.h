@@ -52,7 +52,7 @@ public:
     {
         start = now;
         // `add` measures elapsed time as `now - duration.time`, and while heating it
-        // re-seeds `start` from `events.time`; the default reference time is 0.
+        // re-seeds `start` from `events.time`, so both counters start at `now`.
         events = ExponentiallySmoothedAverage(0.0, now);
         duration = ExponentiallySmoothedAverage(0.0, now);
         data_points = data_points_;
