@@ -10,6 +10,7 @@
 #include <Poco/Net/HTTPResponse.h>
 #include <memory>
 #include <string_view>
+#include <utility>
 
 namespace DB
 {
@@ -95,11 +96,15 @@ struct AIResponse
     /// The generated text content from the model.
     String result;
 
-    /// Number of tokens in the input (prompt + system prompt), as reported by the provider. Used for quota tracking.
+    /// Total input tokens, including cache reads and writes. Used for quota tracking.
     UInt64 input_tokens = 0;
 
     /// Number of tokens in the generated output, as reported by the provider. Used for quota tracking.
     UInt64 output_tokens = 0;
+
+    /// Input tokens read from or written to the provider's prompt cache. Subsets of `input_tokens`.
+    UInt64 cache_read_tokens = 0;
+    UInt64 cache_write_tokens = 0;
 
     /// Canonical reason the model stopped generating, normalized from the provider's native value.
     FinishReason finish_reason = FinishReason::Complete;
@@ -148,6 +153,10 @@ struct AIEmbeddingResponse
 class IAIProvider
 {
 public:
+    explicit IAIProvider(HTTPHeaderEntries custom_headers_ = {})
+        : custom_headers(std::move(custom_headers_))
+    {
+    }
     virtual ~IAIProvider() = default;
 
     /// Send a chat completion request. Replaces the contents of `response`, filling the token counts
@@ -155,15 +164,25 @@ public:
     virtual void call(const AIChatRequest & ai_request, const ConnectionTimeouts & timeouts, AIResponse & response) = 0;
 
     /// Provider-specific headers (credentials, API version) sent with every request.
-    virtual HTTPHeaderEntries getHeaders() const = 0;
+    [[nodiscard]] virtual HTTPHeaderEntries getHeaders() const = 0;
 
     /// Whether this provider exposes an embeddings endpoint.
-    virtual bool supportsEmbeddings() const { return false; }
+    [[nodiscard]] virtual bool supportsEmbeddings() const { return false; }
 
     /// Send an embedding request. Only valid when `supportsEmbeddings()` is true. Replaces the contents of
     /// `response`, filling `input_tokens` before the payload is validated: so a failed request can still update token counts
     virtual void embed(
         const AIEmbeddingRequest & ai_embedding_request, const ConnectionTimeouts & timeouts, AIEmbeddingResponse & response);
+
+protected:
+    /// Format a remote error without exposing configured credentials.
+    [[nodiscard]] String formatProviderError(int status_code, const String & response_body, std::string_view api_key) const;
+
+    /// Reject ambiguous, case-insensitive duplicates instead of silently replacing authentication.
+    [[nodiscard]] HTTPHeaderEntries addCustomHeaders(HTTPHeaderEntries headers) const;
+
+private:
+    const HTTPHeaderEntries custom_headers;
 };
 
 using AIProviderPtr = std::unique_ptr<IAIProvider>;
@@ -171,10 +190,11 @@ using AIProviderPtr = std::unique_ptr<IAIProvider>;
 /// Also validates the provider's headers with `HTTPHeaderFilter`.
 AIProviderPtr createAIProvider(
     const ContextPtr & context,
-    const String & provider_name, const String & endpoint, const String & api_key, const String & api_version);
-
-/// Build an error message from a provider's non-200 HTTP response, for use in an exception that is logged.
-String formatProviderError(int status_code, const String & response_body);
+    const String & provider_name,
+    const String & endpoint,
+    std::string_view api_key,
+    const String & api_version,
+    HTTPHeaderEntries custom_headers);
 
 /// Replace control characters (including `\t \n \r`) with spaces.
 /// Needed to block provider-controlled text from forging log lines or corrupt a terminal when embedded in a logged exception.

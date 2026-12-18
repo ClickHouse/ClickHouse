@@ -12,6 +12,7 @@
 #include <Databases/DataLake/ICatalog.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
+#include <Interpreters/parseColumnsListForTableFunction.h>
 #include <Storages/AlterCommands.h>
 #include <Storages/ObjectStorage/DataLakes/IDataLakeMetadata.h>
 #include <TableFunctions/TableFunctionFactory.h>
@@ -44,6 +45,7 @@ namespace Setting
 
 namespace ErrorCodes
 {
+    extern const int ACCESS_DENIED;
     extern const int LOGICAL_ERROR;
     extern const int NOT_IMPLEMENTED;
 }
@@ -109,6 +111,10 @@ String StorageObjectStorageCluster::getPathSample(ContextPtr context)
     /// the query during analysis. A key that is really needed for reading is probed again by the reader,
     /// which does report the error.
     query_settings.ignore_non_existent_file = true;
+    /// Force serial listing: see StorageObjectStorage::getPathSample. The sample path must be
+    /// deterministic (independent of `s3_list_object_parallelism`) so hive-partitioning detection
+    /// is stable.
+    query_settings.list_object_parallelism = 1;
     auto file_iterator = StorageObjectStorageSource::createFileIterator(
         configuration,
         query_settings,
@@ -255,7 +261,20 @@ SinkToStoragePtr StorageObjectStorageCluster::write(
         configuration->update(object_storage, local_context);
 
     return StorageObjectStorage::createSink(
-        configuration, object_storage, getStorageID(), format_settings, catalog, metadata_snapshot, local_context);
+        configuration, object_storage, getStorageID(), format_settings, catalog, metadata_snapshot, local_context,
+        getPartitionedWriteAccessCheck());
+}
+
+StorageWriteSessionPtr StorageObjectStorageCluster::beginWrite(
+    const ASTPtr & query,
+    const StorageMetadataPtr & metadata_snapshot,
+    ContextPtr local_context,
+    bool async_insert)
+{
+    if (auto session = StorageObjectStorage::createWriteSession(
+            configuration, object_storage, getStorageID(), format_settings, catalog, metadata_snapshot, local_context))
+        return session;
+    return IStorage::beginWrite(query, metadata_snapshot, local_context, async_insert);
 }
 
 bool StorageObjectStorageCluster::supportsParallelInsert() const
@@ -272,16 +291,36 @@ bool StorageObjectStorageCluster::supportsDelete() const
     return configuration->supportsDelete();
 }
 
+bool StorageObjectStorageCluster::supportsTruncate() const
+{
+    return configuration->supportsTruncate();
+}
+
+void StorageObjectStorageCluster::truncate(
+    const ASTPtr & /* query */,
+    const StorageMetadataPtr & /* metadata_snapshot */,
+    ContextPtr local_context,
+    TableExclusiveLockHolder & /* table_holder */)
+{
+    if (!configuration->supportsTruncate())
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Truncate is not supported by storage {}", getName());
+
+    /// The table is created lazily. Load its metadata before use.
+    configuration->update(object_storage, local_context);
+    configuration->getExternalMetadata()->truncate(local_context, catalog, getStorageID());
+}
+
 bool StorageObjectStorageCluster::optimize(
     const ASTPtr & /*query*/,
     const StorageMetadataPtr & metadata_snapshot,
-    const ASTPtr & /*partition*/,
+    const ASTPtr & partition,
     bool /*final*/,
-    bool /*deduplicate*/,
+    bool deduplicate,
     const Names & /*deduplicate_by_columns*/,
-    bool /*cleanup*/,
+    bool cleanup,
     ContextPtr context)
 {
+    StorageObjectStorage::checkOptimizeModifiers(partition, deduplicate, cleanup, getName());
     return configuration->optimize(object_storage, metadata_snapshot, context, format_settings, catalog);
 }
 
@@ -347,7 +386,7 @@ void StorageObjectStorageCluster::checkAlterIsPossible(const AlterCommands & com
 Pipe StorageObjectStorageCluster::alterPartition(
     const StorageMetadataPtr & /*metadata_snapshot*/, const PartitionCommands & commands, ContextPtr context)
 {
-    return configuration->alterPartition(commands, std::move(context), catalog, getStorageID());
+    return configuration->alterPartition(object_storage, commands, std::move(context), catalog, getStorageID());
 }
 
 void StorageObjectStorageCluster::checkAlterPartitionIsPossible(
@@ -384,6 +423,9 @@ std::optional<UInt64> StorageObjectStorageCluster::totalRows(ContextPtr query_co
 
 std::optional<UInt64> StorageObjectStorageCluster::totalRowsInSnapshot(const StorageSnapshotPtr & storage_snapshot, ContextPtr query_context) const
 {
+    if (query_context->totalsWithoutStorageAccess())
+        return std::nullopt;
+
     configuration->lazyInitializeIfNeeded(
         object_storage,
         query_context);
@@ -395,12 +437,40 @@ std::optional<UInt64> StorageObjectStorageCluster::totalRowsInSnapshot(const Sto
     return configuration->totalRows(query_context, state);
 }
 
+std::optional<MinMaxCountStatistics>
+StorageObjectStorageCluster::getMinMaxCountStatistics(
+    const MinMaxCountColumns & columns, const StorageSnapshotPtr & storage_snapshot, ContextPtr query_context) const
+{
+    if (!configuration->isDataLakeConfiguration())
+        return std::nullopt;
+
+    configuration->lazyInitializeIfNeeded(object_storage, query_context);
+
+    std::optional<DataLakeTableStateSnapshot> state;
+    if (storage_snapshot && storage_snapshot->metadata)
+        state = storage_snapshot->metadata->datalake_table_state;
+
+    return configuration->getMinMaxCountStatistics(columns, query_context, state);
+}
+
 std::optional<UInt64> StorageObjectStorageCluster::totalBytes(ContextPtr query_context) const
 {
+    if (query_context->totalsWithoutStorageAccess())
+        return std::nullopt;
+
     configuration->lazyInitializeIfNeeded(
         object_storage,
         query_context);
     return configuration->totalBytes(query_context);
+}
+
+bool StorageObjectStorageCluster::canSendToNodes(
+    const StorageObjectStorageConfiguration & configuration, const ContextPtr & context, const String & cluster_name)
+{
+    if (!configuration.isSourceAccessFiltered())
+        return true;
+    const auto cluster = cluster_name.empty() ? nullptr : context->tryGetCluster(cluster_name);
+    return cluster && !cluster->getSecret().empty();
 }
 
 void StorageObjectStorageCluster::updateQueryToSendIfNeeded(
@@ -410,6 +480,12 @@ void StorageObjectStorageCluster::updateQueryToSendIfNeeded(
     const String & target_cluster_name,
     bool add_structure_and_format)
 {
+    if (!canSendToNodes(*configuration, context, target_cluster_name))
+        throw Exception(
+            ErrorCodes::ACCESS_DENIED,
+            "Not enough privileges. To execute this query, it's necessary to have the grant on the source without a filter: "
+            "the nodes of the cluster without an interserver secret read the table as the cluster user");
+
     auto * table_function = extractTableFunctionFromSelectQuery(query);
     if (!table_function)
         return;
@@ -423,7 +499,12 @@ void StorageObjectStorageCluster::updateQueryToSendIfNeeded(
     }
 
     ASTs & args = expression_list->children;
-    const auto & structure = storage_snapshot->metadata->getColumns().getAll().toNamesAndTypesDescription();
+    const auto & columns = storage_snapshot->metadata->getColumns();
+    /// The `DEFAULT`s of an `'auto'` structure are the insertion table's, those of a written one are resolved against it alone.
+    const auto * insertion_columns = configuration->structure == "auto" ? context->getInsertionTableColumnsDescription().get() : nullptr;
+    const String structure = !add_structure_and_format ? String{}
+        : configuration->isDataLakeConfiguration() ? columns.getAll().toNamesAndTypesDescription()
+        : getStructureToSend(columns, insertion_columns);
     if (args.empty())
     {
         throw Exception(
@@ -546,6 +627,7 @@ RemoteQueryExecutor::Extension StorageObjectStorageCluster::getTaskIteratorExten
     ClusterPtr cluster,
     StorageMetadataPtr storage_metadata_snapshot) const
 {
+    checkWriteAccessIfErrorsAreRecorded(local_context);
     auto iterator = StorageObjectStorageSource::createFileIterator(
         configuration,
         configuration->getQuerySettings(local_context),
@@ -560,16 +642,18 @@ RemoteQueryExecutor::Extension StorageObjectStorageCluster::getTaskIteratorExten
         nullptr,
         local_context->getFileProgressCallback(),
         /*ignore_archive_globs=*/false,
-        /*skip_object_metadata=*/true);
+        /*skip_object_metadata=*/true,
+        /*with_tags=*/false,
+        format_settings);
 
     if (local_context->getSettingsRef()[Setting::cluster_table_function_split_granularity] == ObjectStorageGranularityLevel::BUCKET)
     {
         iterator = std::make_shared<ObjectIteratorSplitByBuckets>(
             std::move(iterator),
-            configuration->format,
+            configuration,
             object_storage,
-            local_context
-        );
+            local_context,
+            getStorageID());
     }
 
     std::vector<std::string> ids_of_hosts;
@@ -589,17 +673,18 @@ RemoteQueryExecutor::Extension StorageObjectStorageCluster::getTaskIteratorExten
         iterator,
         std::move(ids_of_hosts),
         /* send_over_whole_archive */!local_context->getSettingsRef()[Setting::cluster_function_process_archive_on_multiple_nodes],
-        /* wait_for_owner */ std::chrono::milliseconds(local_context->getSettingsRef()[Setting::cluster_function_wait_for_replica_ms].totalMilliseconds()));
+        /* wait_for_owner */ std::chrono::milliseconds(local_context->getSettingsRef()[Setting::cluster_function_wait_for_replica_ms].totalMilliseconds()),
+        local_context->getProcessListElementSafe());
 
     auto callback = std::make_shared<TaskIterator>(
-        [task_distributor, local_context](size_t number_of_current_replica) mutable -> ClusterFunctionReadTaskResponsePtr
+        [task_distributor, local_context](size_t number_of_current_replica, const std::atomic_bool & stop_waiting) mutable -> ClusterFunctionReadTaskResponsePtr
         {
             fiu_do_on(FailPoints::storage_cluster_read_sleep,
             {
                 sleepForSeconds(10);
             });
 
-            auto task = task_distributor->getNextTask(number_of_current_replica);
+            auto task = task_distributor->getNextTask(number_of_current_replica, &stop_waiting);
             if (task)
                 return std::make_shared<ClusterFunctionReadTaskResponse>(std::move(task), local_context);
             return std::make_shared<ClusterFunctionReadTaskResponse>();

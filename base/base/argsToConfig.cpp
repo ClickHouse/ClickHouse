@@ -74,6 +74,9 @@ void argsToConfig(const Poco::Util::Application::ArgVec & argv,
         key = "";
     }
 
+    if (!key.empty())
+        add_arg(key, "1");
+
     Poco::Util::MapConfiguration::Keys keys;
     map_config->keys(keys);
 
