@@ -39,51 +39,51 @@ INSERT INTO tab SELECT 201 + number, 'error budget' FROM numbers(16);
 OPTIMIZE TABLE tab FINAL;
 
 -- The first word may end a longer token and the last may start one: 'xjava heap' and 'java heapdump' match.
-SELECT 'like', groupArray(id) FROM tab WHERE message LIKE '%java heap%' SETTINGS log_comment = '05315_like';
-SELECT 'like, no index', groupArray(id) FROM tab WHERE message LIKE '%java heap%' SETTINGS use_skip_indexes = 0;
+SELECT 'like', arraySort(groupArray(id)) FROM tab WHERE message LIKE '%java heap%' SETTINGS log_comment = '05315_like';
+SELECT 'like, no index', arraySort(groupArray(id)) FROM tab WHERE message LIKE '%java heap%' SETTINGS use_skip_indexes = 0;
 
-SELECT 'like, punctuation', groupArray(id) FROM tab WHERE message LIKE '%java.lang%' SETTINGS log_comment = '05315_like_punctuation';
-SELECT 'like, punctuation, no index', groupArray(id) FROM tab WHERE message LIKE '%java.lang%' SETTINGS use_skip_indexes = 0;
+SELECT 'like, punctuation', arraySort(groupArray(id)) FROM tab WHERE message LIKE '%java.lang%' SETTINGS log_comment = '05315_like_punctuation';
+SELECT 'like, punctuation, no index', arraySort(groupArray(id)) FROM tab WHERE message LIKE '%java.lang%' SETTINGS use_skip_indexes = 0;
 
 -- The last word is shorter than text_index_like_min_pattern_length, so nothing is pruned.
-SELECT 'like, short last word', groupArray(id) FROM tab WHERE message LIKE '%java hea%' SETTINGS log_comment = '05315_like_short';
-SELECT 'like, short last word, no index', groupArray(id) FROM tab WHERE message LIKE '%java hea%' SETTINGS use_skip_indexes = 0;
+SELECT 'like, short last word', arraySort(groupArray(id)) FROM tab WHERE message LIKE '%java hea%' SETTINGS log_comment = '05315_like_short';
+SELECT 'like, short last word, no index', arraySort(groupArray(id)) FROM tab WHERE message LIKE '%java hea%' SETTINGS use_skip_indexes = 0;
 
-SELECT 'ilike', groupArray(id) FROM tab WHERE message ILIKE '%JAVA HEAP%' SETTINGS log_comment = '05315_ilike';
-SELECT 'ilike, no index', groupArray(id) FROM tab WHERE message ILIKE '%JAVA HEAP%' SETTINGS use_skip_indexes = 0;
+SELECT 'ilike', arraySort(groupArray(id)) FROM tab WHERE message ILIKE '%JAVA HEAP%' SETTINGS log_comment = '05315_ilike';
+SELECT 'ilike, no index', arraySort(groupArray(id)) FROM tab WHERE message ILIKE '%JAVA HEAP%' SETTINGS use_skip_indexes = 0;
 
 -- 'heap' is a whole token here. Words starting with 's' are not searched.
-SELECT 'ilike, three words', groupArray(id) FROM tab WHERE message ILIKE '%java heap space%' SETTINGS log_comment = '05315_ilike_three';
-SELECT 'ilike, three words, no index', groupArray(id) FROM tab WHERE message ILIKE '%java heap space%' SETTINGS use_skip_indexes = 0;
+SELECT 'ilike, three words', arraySort(groupArray(id)) FROM tab WHERE message ILIKE '%java heap space%' SETTINGS log_comment = '05315_ilike_three';
+SELECT 'ilike, three words, no index', arraySort(groupArray(id)) FROM tab WHERE message ILIKE '%java heap space%' SETTINGS use_skip_indexes = 0;
 
 -- Only 'heap' is searched, so the first word may contain 'k'.
-SELECT 'ilike, kelvin sign', groupArray(id) FROM tab WHERE message ILIKE '%Kelvin heap%' SETTINGS log_comment = '05315_ilike_kelvin';
-SELECT 'ilike, kelvin sign, no index', groupArray(id) FROM tab WHERE message ILIKE '%Kelvin heap%' SETTINGS use_skip_indexes = 0;
+SELECT 'ilike, kelvin sign', arraySort(groupArray(id)) FROM tab WHERE message ILIKE '%Kelvin heap%' SETTINGS log_comment = '05315_ilike_kelvin';
+SELECT 'ilike, kelvin sign, no index', arraySort(groupArray(id)) FROM tab WHERE message ILIKE '%Kelvin heap%' SETTINGS use_skip_indexes = 0;
 
 -- A word starting with 'k' or 's' is not searched; here no other word is left, so nothing is pruned.
-SELECT 'ilike, only word with k', groupArray(id) FROM tab WHERE message ILIKE '%java kafka%' SETTINGS log_comment = '05315_ilike_k';
-SELECT 'ilike, only word with k, no index', groupArray(id) FROM tab WHERE message ILIKE '%java kafka%' SETTINGS use_skip_indexes = 0;
-SELECT 'ilike, only word with s', groupArray(id) FROM tab WHERE message ILIKE '%java sunrise%' SETTINGS log_comment = '05315_ilike_s';
-SELECT 'ilike, only word with s, no index', groupArray(id) FROM tab WHERE message ILIKE '%java sunrise%' SETTINGS use_skip_indexes = 0;
+SELECT 'ilike, only word with k', arraySort(groupArray(id)) FROM tab WHERE message ILIKE '%java kafka%' SETTINGS log_comment = '05315_ilike_k';
+SELECT 'ilike, only word with k, no index', arraySort(groupArray(id)) FROM tab WHERE message ILIKE '%java kafka%' SETTINGS use_skip_indexes = 0;
+SELECT 'ilike, only word with s', arraySort(groupArray(id)) FROM tab WHERE message ILIKE '%java sunrise%' SETTINGS log_comment = '05315_ilike_s';
+SELECT 'ilike, only word with s, no index', arraySort(groupArray(id)) FROM tab WHERE message ILIKE '%java sunrise%' SETTINGS use_skip_indexes = 0;
 
 -- Both 'heap' and 'ab001' can be searched; the longer 'ab001' is chosen.
-SELECT 'ilike, two searchable words', groupArray(id) FROM tab WHERE message ILIKE '%java heap ab001%' SETTINGS log_comment = '05315_ilike_two_words';
-SELECT 'ilike, two searchable words, no index', groupArray(id) FROM tab WHERE message ILIKE '%java heap ab001%' SETTINGS use_skip_indexes = 0;
+SELECT 'ilike, two searchable words', arraySort(groupArray(id)) FROM tab WHERE message ILIKE '%java heap ab001%' SETTINGS log_comment = '05315_ilike_two_words';
+SELECT 'ilike, two searchable words, no index', arraySort(groupArray(id)) FROM tab WHERE message ILIKE '%java heap ab001%' SETTINGS use_skip_indexes = 0;
 
 SELECT 'not like', count() FROM tab WHERE NOT (message LIKE '%java heap%');
 SELECT 'not like, no index', count() FROM tab WHERE NOT (message LIKE '%java heap%') SETTINGS use_skip_indexes = 0;
 SELECT 'not ilike', count() FROM tab WHERE NOT (message ILIKE '%java heap%');
 SELECT 'not ilike, no index', count() FROM tab WHERE NOT (message ILIKE '%java heap%') SETTINGS use_skip_indexes = 0;
 
-SELECT 'like and ilike', groupArray(id) FROM tab WHERE message LIKE '%java heap%' AND message ILIKE '%JAVA HEAPDUMP%' SETTINGS log_comment = '05315_like_and_ilike';
-SELECT 'like and ilike, no index', groupArray(id) FROM tab WHERE message LIKE '%java heap%' AND message ILIKE '%JAVA HEAPDUMP%' SETTINGS use_skip_indexes = 0;
+SELECT 'like and ilike', arraySort(groupArray(id)) FROM tab WHERE message LIKE '%java heap%' AND message ILIKE '%JAVA HEAPDUMP%' SETTINGS log_comment = '05315_like_and_ilike';
+SELECT 'like and ilike, no index', arraySort(groupArray(id)) FROM tab WHERE message LIKE '%java heap%' AND message ILIKE '%JAVA HEAPDUMP%' SETTINGS use_skip_indexes = 0;
 
-SELECT 'postings budget exhausted', groupArray(id) FROM tab WHERE message LIKE '%error budget%' SETTINGS log_comment = '05315_like_budget', text_index_like_max_postings_to_read = 0;
-SELECT 'postings budget exhausted, no index', groupArray(id) FROM tab WHERE message LIKE '%error budget%' SETTINGS use_skip_indexes = 0;
+SELECT 'postings budget exhausted', arraySort(groupArray(id)) FROM tab WHERE message LIKE '%error budget%' SETTINGS log_comment = '05315_like_budget', text_index_like_max_postings_to_read = 0;
+SELECT 'postings budget exhausted, no index', arraySort(groupArray(id)) FROM tab WHERE message LIKE '%error budget%' SETTINGS use_skip_indexes = 0;
 
 -- The phrase is not searched along with another pattern, so its postings cannot exhaust the budget of '%lang%'.
-SELECT 'like and phrase, postings budget', groupArray(id) FROM tab WHERE message LIKE '%lang%' AND message LIKE '%error budget%' SETTINGS log_comment = '05315_like_and_budget', text_index_like_max_postings_to_read = 0;
-SELECT 'like and phrase, postings budget, no index', groupArray(id) FROM tab WHERE message LIKE '%lang%' AND message LIKE '%error budget%' SETTINGS use_skip_indexes = 0;
+SELECT 'like and phrase, postings budget', arraySort(groupArray(id)) FROM tab WHERE message LIKE '%lang%' AND message LIKE '%error budget%' SETTINGS log_comment = '05315_like_and_budget', text_index_like_max_postings_to_read = 0;
+SELECT 'like and phrase, postings budget, no index', arraySort(groupArray(id)) FROM tab WHERE message LIKE '%lang%' AND message LIKE '%error budget%' SETTINGS use_skip_indexes = 0;
 
 SYSTEM FLUSH LOGS query_log;
 
@@ -128,10 +128,10 @@ INSERT INTO tab_nullable SELECT number + 1, if(number % 4 = 0, NULL, concat('ab'
 INSERT INTO tab_nullable VALUES (101, 'java heap'), (102, NULL), (103, 'JAVA HEAP'), (104, 'heap');
 OPTIMIZE TABLE tab_nullable FINAL;
 
-SELECT 'like', groupArray(id) FROM tab_nullable WHERE message LIKE '%java heap%' SETTINGS log_comment = '05315_nullable_like';
-SELECT 'like, no index', groupArray(id) FROM tab_nullable WHERE message LIKE '%java heap%' SETTINGS use_skip_indexes = 0;
-SELECT 'ilike', groupArray(id) FROM tab_nullable WHERE message ILIKE '%java heap%' SETTINGS log_comment = '05315_nullable_ilike';
-SELECT 'ilike, no index', groupArray(id) FROM tab_nullable WHERE message ILIKE '%java heap%' SETTINGS use_skip_indexes = 0;
+SELECT 'like', arraySort(groupArray(id)) FROM tab_nullable WHERE message LIKE '%java heap%' SETTINGS log_comment = '05315_nullable_like';
+SELECT 'like, no index', arraySort(groupArray(id)) FROM tab_nullable WHERE message LIKE '%java heap%' SETTINGS use_skip_indexes = 0;
+SELECT 'ilike', arraySort(groupArray(id)) FROM tab_nullable WHERE message ILIKE '%java heap%' SETTINGS log_comment = '05315_nullable_ilike';
+SELECT 'ilike, no index', arraySort(groupArray(id)) FROM tab_nullable WHERE message ILIKE '%java heap%' SETTINGS use_skip_indexes = 0;
 SELECT 'not like', count() FROM tab_nullable WHERE NOT (message LIKE '%java heap%');
 SELECT 'not like, no index', count() FROM tab_nullable WHERE NOT (message LIKE '%java heap%') SETTINGS use_skip_indexes = 0;
 SELECT 'not ilike', count() FROM tab_nullable WHERE NOT (message ILIKE '%java heap%');
@@ -173,10 +173,10 @@ INSERT INTO tab_lower VALUES (101, 'java heap'), (102, 'JAVA HEAP'), (103, 'Java
 OPTIMIZE TABLE tab_lower FINAL;
 
 -- LIKE is case-sensitive, so a lowercased index does not answer it and nothing is pruned.
-SELECT 'like', groupArray(id) FROM tab_lower WHERE message LIKE '%java heap%' SETTINGS log_comment = '05315_lower_like';
-SELECT 'like, no index', groupArray(id) FROM tab_lower WHERE message LIKE '%java heap%' SETTINGS use_skip_indexes = 0;
-SELECT 'ilike', groupArray(id) FROM tab_lower WHERE message ILIKE '%JAVA HEAP%' SETTINGS log_comment = '05315_lower_ilike';
-SELECT 'ilike, no index', groupArray(id) FROM tab_lower WHERE message ILIKE '%JAVA HEAP%' SETTINGS use_skip_indexes = 0;
+SELECT 'like', arraySort(groupArray(id)) FROM tab_lower WHERE message LIKE '%java heap%' SETTINGS log_comment = '05315_lower_like';
+SELECT 'like, no index', arraySort(groupArray(id)) FROM tab_lower WHERE message LIKE '%java heap%' SETTINGS use_skip_indexes = 0;
+SELECT 'ilike', arraySort(groupArray(id)) FROM tab_lower WHERE message ILIKE '%JAVA HEAP%' SETTINGS log_comment = '05315_lower_ilike';
+SELECT 'ilike, no index', arraySort(groupArray(id)) FROM tab_lower WHERE message ILIKE '%JAVA HEAP%' SETTINGS use_skip_indexes = 0;
 SELECT 'not ilike', count() FROM tab_lower WHERE NOT (message ILIKE '%java heap%');
 SELECT 'not ilike, no index', count() FROM tab_lower WHERE NOT (message ILIKE '%java heap%') SETTINGS use_skip_indexes = 0;
 
