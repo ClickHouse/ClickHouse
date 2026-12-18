@@ -42,7 +42,7 @@ WITH arrayMap(x -> toFloat32(x), range(8)) AS ref
 SELECT DISTINCT toTypeName(dotProductTransposed(vec, ref, 3)) FROM qbit_plain SETTINGS optimize_qbit_distance_function_reads = 1;
 
 SELECT 'Original fuzzer shape must not throw a logical error during analysis';
-SELECT DISTINCT round(dotProductTransposed(vec, CAST(range(8), 'Dynamic(max_types=8)'), 3)::Float64, 4) FROM qbit_plain ORDER BY ALL DESC SETTINGS optimize_qbit_distance_function_reads = 1;
+SELECT DISTINCT round(dotProductTransposed(vec, CAST(range(8), 'Dynamic(max_types=8)'), 3)::Float64, 4) FROM qbit_plain SETTINGS optimize_qbit_distance_function_reads = 1;
 
 -- Variant branch of the isVariant(ref_vec_type) || isDynamic(ref_vec_type) skip. A Variant reference vector makes the
 -- original result Nullable; the rewritten result type must stay identical whether or not the optimization fires.

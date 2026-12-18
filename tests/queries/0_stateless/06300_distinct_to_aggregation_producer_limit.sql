@@ -1,4 +1,5 @@
 SET query_plan_convert_distinct_to_aggregation = 1;
+SET force_distinct_to_aggregation = 1;
 SET enable_adaptive_aggregator = 1;
 SET collect_hash_table_stats_during_aggregation = 0;
 SET adaptive_aggregator_freeze_threshold = 0;

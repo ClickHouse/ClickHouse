@@ -1,6 +1,5 @@
 -- Disable force_primary_key_reverse_order: Tests distinct-in-order optimization sensitive to sort direction
 SET force_primary_key_reverse_order = 0;
-SET query_plan_convert_distinct_to_aggregation = 0;
 
 select '-- enable distinct in order optimization';
 set optimize_distinct_in_order=1;

@@ -1,4 +1,5 @@
 SET query_plan_convert_distinct_to_aggregation = 1;
+SET force_distinct_to_aggregation = 1;
 SET enable_adaptive_aggregator = 0;
 SET distinct_overflow_mode = 'throw';
 SET max_threads = 2;

@@ -1,4 +1,5 @@
 SET query_plan_convert_distinct_to_aggregation = 1;
+SET force_distinct_to_aggregation = 1;
 SET query_plan_remove_redundant_distinct = 0;
 SET max_threads = 2;
 

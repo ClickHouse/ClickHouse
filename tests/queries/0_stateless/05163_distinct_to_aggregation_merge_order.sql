@@ -1,4 +1,5 @@
 SET query_plan_convert_distinct_to_aggregation = 1;
+SET force_distinct_to_aggregation = 1;
 SET max_threads = 4;
 SET optimize_skip_merged_partitions = 0;
 

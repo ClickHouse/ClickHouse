@@ -1,9 +1,6 @@
 -- Tags: no-random-settings, no-random-merge-tree-settings, no-parallel-replicas
 -- no-random-settings, no-random-merge-tree-settings, no-parallel-replicas: Explain output may differ
 
--- Keep the first occurrence of each line in the order printed by `EXPLAIN`.
-SET query_plan_convert_distinct_to_aggregation = 0;
-
 -- { echo }
 
 -- Permuted negative LIMIT BY: the global order is (g, x) but the query lists the keys reversed (x, g).

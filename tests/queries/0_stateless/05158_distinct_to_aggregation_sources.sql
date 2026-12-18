@@ -1,4 +1,5 @@
 SET query_plan_convert_distinct_to_aggregation = 1;
+SET force_distinct_to_aggregation = 1;
 SET query_plan_remove_redundant_distinct = 0;
 SET max_threads = 2;
 
@@ -16,7 +17,7 @@ FROM (EXPLAIN PIPELINE SELECT DISTINCT number % 3 FROM numbers(10));
 SELECT countIf(explain LIKE '%AggregatingTransform%') > 0
 FROM (EXPLAIN PIPELINE SELECT DISTINCT prime % 3 FROM primes(10));
 
--- A limit below `DISTINCT` bounds the input before aggregation consumes it.
+-- A limit pushed into a number or prime source bounds the input pipeline.
 SELECT countIf(explain LIKE '%AggregatingTransform%') > 0
 FROM (EXPLAIN PIPELINE SELECT DISTINCT number % 3 FROM (SELECT number FROM system.numbers LIMIT 10));
 SELECT countIf(explain LIKE '%AggregatingTransform%') > 0

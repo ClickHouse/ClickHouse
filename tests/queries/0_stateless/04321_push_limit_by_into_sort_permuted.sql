@@ -5,9 +5,6 @@ SET query_plan_push_limit_by_into_sort = 1;
 SET max_threads = 16;
 SET explain_query_plan_default = 'legacy';
 
--- Keep the first occurrence of each line in the order printed by `EXPLAIN`.
-SET query_plan_convert_distinct_to_aggregation = 0;
-
 -- { echo }
 
 -- Permuted LIMIT BY pushed into the sort: ORDER BY (key, val) covers the LIMIT BY keys (val, key) in a

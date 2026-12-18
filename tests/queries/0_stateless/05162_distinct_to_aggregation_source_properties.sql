@@ -1,4 +1,5 @@
 SET query_plan_convert_distinct_to_aggregation = 1;
+SET force_distinct_to_aggregation = 1;
 SET query_plan_remove_redundant_distinct = 0;
 SET enable_parallel_replicas = 0;
 SET distinct_overflow_mode = 'throw';
@@ -24,7 +25,7 @@ SELECT DISTINCT n FROM t
 SETTINGS max_threads = 1, max_result_rows = 3, result_overflow_mode = 'break',
     max_recursive_cte_evaluation_depth = 10 FORMAT Null;
 
--- A `Merge` source can wrap an unbounded generator whose read bounds are unknown to its consumer.
+-- A `Merge` source propagates the unbounded stream of its child pipeline.
 SELECT countIf(explain LIKE '%AggregatingTransform%') > 0
 FROM (EXPLAIN PIPELINE SELECT DISTINCT number FROM merge('system', '^numbers$'));
 SELECT DISTINCT number FROM merge('system', '^numbers$')
@@ -45,16 +46,16 @@ INSERT INTO t_distinct_source_properties SELECT number % 100 FROM numbers(10000)
 SET allow_distinct_partitions_independently = 0;
 SET distributed_plan_fallback_to_local_execution = 0;
 
--- Distributed fragments execute aggregation chosen with the full consumer tree available.
-SELECT countIf(explain LIKE '%Aggregating%') > 0
-FROM (EXPLAIN SELECT DISTINCT k FROM t_distinct_source_properties
+-- The initiator sends the decision to the worker, which checks the actual input pipeline.
+SELECT countIf(explain LIKE '%Aggregation candidate%') > 0
+FROM (EXPLAIN actions = 1 SELECT DISTINCT k FROM t_distinct_source_properties
       SETTINGS make_distributed_plan = 1, distributed_plan_execute_locally = 1);
 SELECT count(), sum(k) FROM (SELECT DISTINCT k FROM t_distinct_source_properties)
 SETTINGS make_distributed_plan = 1, distributed_plan_execute_locally = 1;
 SELECT count(), sum(k), min(c), max(c) FROM (SELECT DISTINCT k, 7 AS c FROM t_distinct_source_properties)
 SETTINGS make_distributed_plan = 1, distributed_plan_execute_locally = 1;
 
--- At one thread `UNION DISTINCT` leaves both limits to the serialized aggregation.
+-- With one thread, the worker enforces both serialized limits for `UNION DISTINCT`.
 SELECT k FROM t_distinct_source_properties UNION DISTINCT SELECT toUInt64(0) AS k
 SETTINGS make_distributed_plan = 1, distributed_plan_execute_locally = 1, max_threads = 1, max_rows_in_distinct = 50 FORMAT Null; -- { serverError SET_SIZE_LIMIT_EXCEEDED }
 SELECT k FROM t_distinct_source_properties UNION DISTINCT SELECT toUInt64(0) AS k

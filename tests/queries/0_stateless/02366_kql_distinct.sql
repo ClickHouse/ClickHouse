@@ -14,17 +14,17 @@ set enable_kusto_dialect=1;
 set dialect = 'kusto';
 
 print '--  distinct * --';
-Customers | distinct * | order by LastName asc;
+Customers | distinct *;
 
 print '--  distinct one column --';
-Customers | distinct Occupation | order by Occupation asc;
+Customers | distinct Occupation;
 
 print '--  distinct two column --';
-Customers | distinct Occupation, Education | order by Occupation asc, Education asc;
+Customers | distinct Occupation, Education;
 
 print '--  distinct with where --';
 -- [removed in the KQL rewrite] Syntax error in KQL query at position 1: 'where' is a pipeline operator, so it must follow a '|', found 'where'
 -- Customers where Age <30 | distinct Occupation, Education;
 
 print '--  distinct with where, order --';
-Customers | where Age < 30 | order by Age | distinct Occupation, Education | order by Occupation asc, Education asc;
+Customers |where Age <30 | order by Age| distinct Occupation, Education;

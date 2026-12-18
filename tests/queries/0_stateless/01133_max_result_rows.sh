@@ -16,7 +16,7 @@ function check_rows
     fi
 }
 
-SETTINGS="SETTINGS query_plan_convert_distinct_to_aggregation = 0, max_block_size = 10, max_result_rows = 20, result_overflow_mode = 'throw'"
+SETTINGS="SETTINGS max_block_size = 10, max_result_rows = 20, result_overflow_mode = 'throw'"
 
 # When using result_overflow_mode=throw ClickHouse does not guarantee the number of rows returned
 # is exactly the maximum. For that behavior, result_overflow_mode=break should be used.
@@ -30,7 +30,7 @@ echo "-- Check that nothing is thrown if the limit is not reached"
 $CLICKHOUSE_CLIENT --query "SELECT DISTINCT intDiv(number, 10) FROM numbers(190) $SETTINGS;"
 $CLICKHOUSE_CLIENT --query "SELECT DISTINCT intDiv(number, 10) FROM numbers(200) $SETTINGS;"
 
-SETTINGS="SETTINGS query_plan_convert_distinct_to_aggregation = 0, max_block_size = 10, max_result_rows = 20, result_overflow_mode = 'break'"
+SETTINGS="SETTINGS max_block_size = 10, max_result_rows = 20, result_overflow_mode = 'break'"
 
 echo "-- Check that result_overflow_mode = 'break' works"
 $CLICKHOUSE_CLIENT --query "SELECT DISTINCT intDiv(number, 10) FROM numbers(300) $SETTINGS;"

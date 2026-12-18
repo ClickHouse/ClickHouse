@@ -7,8 +7,6 @@ SELECT arrayJoin([5, 25]) IN (SELECT DISTINCT toUInt8(intDiv(number, 10)) FROM n
 SELECT arrayJoin([5, 25]) IN (SELECT DISTINCT toUInt8(intDiv(number, 10)) FROM numbers(200));
 SELECT arrayJoin([5, 25]) IN (SELECT DISTINCT toUInt8(intDiv(number, 10)) FROM numbers(210)); -- { serverError SET_SIZE_LIMIT_EXCEEDED }
 
--- In `break` mode the first distinct keys fill the set in input order.
-SET query_plan_convert_distinct_to_aggregation = 0;
 SET set_overflow_mode = 'break';
 
 SELECT '---';
