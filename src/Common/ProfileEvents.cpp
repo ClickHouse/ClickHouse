@@ -1182,6 +1182,7 @@ The server successfully detected this situation and will download merged part fr
     M(ObjectStorageGlobFilteredObjects, "Objects that did not match the glob or regex pattern and were skipped during listing.", ValueType::Number) \
     M(ObjectStoragePredicateFilteredObjects, "Objects removed by virtual column predicate filtering on _path/_file.", ValueType::Number) \
     M(ObjectStorageReadObjects, "Objects actually opened for reading by the object storage source.", ValueType::Number) \
+    M(ObjectStorageFinishedObjectsBytes, "Total size of the objects the object storage source is done with: read to the end, or skipped without reading (e.g. by the query condition cache). It is the size of the whole objects as stored, whatever part of them was read, so it grows up to the total size of the objects of the query: compare it with `total_bytes_approx` of `system.processes` for the progress of a query whose total number of rows is not known.", ValueType::Bytes) \
     \
     M(ServerStartupMilliseconds, "Time elapsed from starting server to listening to sockets in milliseconds", ValueType::Milliseconds) \
     M(IOUringSQEsSubmitted, "Total number of io_uring SQEs submitted", ValueType::Number) \

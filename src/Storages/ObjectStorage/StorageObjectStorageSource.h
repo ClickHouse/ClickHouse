@@ -162,6 +162,13 @@ protected:
     std::future<ReaderHolder> createReaderAsync();
 
     void addNumRowsToCache(const ObjectInfo & object_info, size_t num_rows);
+    /// Add the totals of the whole scan to the totals of the query when `file_iterator` gets to know them
+    /// (see `IObjectIterator::requestScanTotals`). The sources of a read share the iterator, and only one of
+    /// them gets the totals.
+    void addScanTotalsFromIterator();
+    /// Count the size of an object the source is done with (read to the end, or skipped without reading)
+    /// in `ObjectStorageFinishedObjectsBytes`, the counterpart of the total number of bytes to read.
+    static void addFinishedObjectBytes(const ObjectInfo & object_info);
     void lazyInitialize();
 };
 
