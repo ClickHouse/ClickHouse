@@ -14,6 +14,7 @@
 #include <boost/multiprecision/cpp_int.hpp>
 #include <pcg_random.hpp>
 #include <Poco/Exception.h>
+#include <Common/HashTable/Hash.h>
 #include <Common/NaNUtils.h>
 #include <Common/PODArray.h>
 
@@ -279,7 +280,6 @@ public:
             Array from = std::move(samples);
             samples.assign(b.samples.begin(), b.samples.end());
             total_values = b.total_values;
-            /// All reservoirs start from the same seed: continue `b`'s stream, or later merges repeat the slot choices made inside `b`.
             rng = b.rng;
             for (size_t i = 0; i < from.size(); ++i)
                 insert(from[i]);
@@ -293,10 +293,16 @@ public:
 
             /// Each slot takes `b`'s sample with probability `p`, independently; geometric skips visit only the replaced slots.
             const double p = static_cast<double>(b.total_values) / static_cast<double>(total_values);
-            double u = 1.0 - genUniform();
             /// (1 - p)^sample_count >= 1 - p * sample_count, so no slot is replaced.
-            if (u <= 1.0 - p * static_cast<double>(sample_count))
+            const double keep_all = std::max(0.0, 1.0 - p * static_cast<double>(sample_count));
+            if (1.0 - genUniform() <= keep_all)
                 return;
+            /// All generators start from the same seed: pick the slots from a stream seeded by both states,
+            /// or the picks can repeat the ones that placed `b`'s samples.
+            pcg32_fast b_rng = b.rng;
+            rng.seed(intHash64((static_cast<UInt64>(rng()) << 32) | b_rng()));
+            /// Redraw the first draw from the new stream, given that it passed the check above: uniform on (keep_all, 1].
+            double u = 1.0 - (1.0 - keep_all) * genUniform();
             const double log_keep = std::log1p(-p);
             for (size_t i = 0;; ++i)
             {

@@ -19,6 +19,20 @@ FROM
     GROUP BY g2
 )
 SETTINGS max_threads = 1;
+-- Unequal states merged in pairs, sized so that merging the pairs could repeat the choices made inside the second pair:
+-- batches 0, 1 hold half of the values and batch 2 a quarter, so the answer is 2.
+SELECT quantileMerge(0.6)(m)
+FROM
+(
+    SELECT intDiv(batch, 2) AS g, quantileMergeState(0.6)(s) AS m
+    FROM
+    (
+        SELECT multiIf(number < 91032, 0, number < 200000, 1, number < 300000, 2, 3) AS batch, quantileState(0.6)(batch) AS s
+        FROM numbers(400000) GROUP BY batch ORDER BY batch
+    )
+    GROUP BY g ORDER BY g
+)
+SETTINGS max_threads = 1;
 -- Many merges of a small state into a much larger one, where most merges replace no sample.
 SELECT abs(quantileMerge(0.05)(s) - 5000) < 2000, abs(quantileMerge(0.5)(s) - 14444) < 1500
 FROM (SELECT quantileState(number) AS s1, quantileState(10000 + number) AS s2 FROM numbers(10000))
