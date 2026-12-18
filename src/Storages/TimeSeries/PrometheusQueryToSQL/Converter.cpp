@@ -7,6 +7,7 @@
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyBinaryOperator.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyFunction.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyFusedAggregationBinaryOperator.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/applyLabelManipulationFunction.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyOffset.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applySubquery.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyUnaryOperator.h>
@@ -75,6 +76,17 @@ namespace
             case NodeType::Function:
             {
                 const auto * function = static_cast<const PrometheusQueryTree::Function *>(node);
+
+                if (isLabelManipulationFunction(function->function_name))
+                {
+                    /// Nested label manipulation functions are applied together.
+                    auto chain = getLabelManipulationFunctionChain(function);
+                    std::vector<SQLQueryPiece> arguments;
+                    for (const auto * argument_node : chain.argument_nodes)
+                        arguments.push_back(visitNode(argument_node, context));
+                    return applyLabelManipulationFunction(chain.function_nodes, std::move(arguments), context);
+                }
+
                 std::vector<SQLQueryPiece> arguments;
                 for (const auto * arg_node : function->getArguments())
                 {
