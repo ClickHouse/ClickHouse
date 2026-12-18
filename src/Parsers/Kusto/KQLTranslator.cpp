@@ -98,8 +98,11 @@ String defaultAggregateName(const ASTPtr & expression)
     if (!function->arguments || function->arguments->children.empty())
         return base + "_";
 
-    const auto & first = function->arguments->children.front();
-    if (const auto * identifier = first->as<ASTIdentifier>())
+    /// argMax/argMin reverse Kusto's selector and return-value arguments during translation.
+    const size_t name_argument_index
+        = (function->name == "argMax" || function->name == "argMin") && function->arguments->children.size() == 2 ? 1 : 0;
+    const auto & name_argument = function->arguments->children[name_argument_index];
+    if (const auto * identifier = name_argument->as<ASTIdentifier>())
         return base + "_" + identifier->shortName();
     return base + "_";
 }

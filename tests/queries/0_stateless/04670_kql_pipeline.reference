@@ -55,6 +55,8 @@ b	3
 a	z
 x	a	z
 y	b	x
+20	10
+10	20
 -- distinct / count --
 1
 2

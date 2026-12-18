@@ -56,6 +56,14 @@ datatable (G:string, Score:long, Label:string) ['x', 1, 'z', 'x', 2, 'a', 'y', 1
 | summarize max_label = arg_max(Score, Label), min_label = arg_min(Score, Label) by G
 | sort by G asc;
 
+-- Unaliased arg_max/arg_min calls with the same return column need distinct selector-based names.
+datatable (A:long, B:long, V:long) [1, 2, 10, 2, 1, 20]
+| summarize arg_max(A, V), arg_max(B, V)
+| project arg_max_A, arg_max_B;
+datatable (A:long, B:long, V:long) [1, 2, 10, 2, 1, 20]
+| summarize arg_min(A, V), arg_min(B, V)
+| project arg_min_A, arg_min_B;
+
 print '-- distinct / count --';
 datatable (N:long) [1, 1, 2] | distinct N | sort by N asc;
 datatable (N:long) [1, 1, 2] | count;
