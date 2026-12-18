@@ -106,6 +106,23 @@ struct BackupFileInfo
     /// true, and `IBackupCoordination::startWritingFile` lets only one of them write it.
     [[nodiscard]] bool hasDataToWrite() const { return !data_file_name.empty() && !isReference() && !hasObjectKey(); }
 
+    BackupFileInfo() = default;
+    /// The copy constructor is defaulted and `DeepCopyPtr` makes it deep-copy, so a copy gets its own groups and keeps
+    /// the value semantics the fields had while they were stored inline. The copy assignment is a copy and a move
+    /// rather than a list of fields, so that a field added here later is copied without anyone having to remember it;
+    /// `RESTORE` needs it, copying infos with `info = it->second;`. The moves must stay declared: without them this
+    /// `operator=` would be the only assignment and would call itself.
+    BackupFileInfo(const BackupFileInfo &) = default;
+    BackupFileInfo & operator=(const BackupFileInfo & other)
+    {
+        /// The self-check spares a copy, and without one `cert-oop54-cpp` does not accept this.
+        if (this != &other)
+            *this = BackupFileInfo(other);
+        return *this;
+    }
+    BackupFileInfo(BackupFileInfo &&) noexcept = default;
+    BackupFileInfo & operator=(BackupFileInfo &&) noexcept = default;
+
     struct LessByFileName
     {
         bool operator()(const BackupFileInfo & lhs, const BackupFileInfo & rhs) const { return (lhs.file_name < rhs.file_name); }
@@ -131,9 +148,8 @@ struct BackupFileInfo
     [[nodiscard]] String describe() const;
 
 private:
-    /// `DeepCopyPtr` rather than `unique_ptr`, so that the copy operations stay defaulted and keep the value semantics
-    /// the fields had while they were stored inline: a copy gets its own groups. Writing them out by hand instead would
-    /// silently drop a field added here later, since nothing would fail to compile.
+    /// `DeepCopyPtr` rather than `unique_ptr`, so that a copy of an info gets its own groups rather than failing to
+    /// compile: `DeepCopyPtr` deep-copies the pointed object.
     DeepCopyPtr<std::unique_ptr<ReferenceExtras>> reference_extras;
     DeepCopyPtr<std::unique_ptr<SnapshotExtras>> snapshot_extras;
 };
