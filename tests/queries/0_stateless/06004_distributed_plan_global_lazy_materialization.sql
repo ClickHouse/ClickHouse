@@ -239,6 +239,69 @@ SELECT 'distributed IN plain', count(), sum(cityHash64(id, payload))
 FROM t_dp_glm_other WHERE (id, payload) IN (SELECT id, payload FROM t_dp_glm ORDER BY k, id LIMIT 10)
 SETTINGS make_distributed_plan = 1, distributed_plan_global_lazy_materialization = 0, log_comment = '06004_in_plain';
 
+SELECT '-- outer shapes';
+-- A top-K subquery under `UNION ALL`, a CTE used twice, an aggregate, a window function or another top-K.
+SELECT countIf(explain LIKE '%Rows of the global lazy materialization%') FROM (EXPLAIN
+    SELECT id, payload FROM (SELECT id, payload FROM t_dp_glm ORDER BY k, id LIMIT 5)
+    UNION ALL
+    SELECT id, payload FROM (SELECT id, payload FROM t_dp_glm WHERE id % 3 = 2 ORDER BY k DESC, id LIMIT 7)
+    SETTINGS make_distributed_plan = 1);
+SELECT 'local union', count(), sum(cityHash64(id, payload)) FROM (
+    SELECT id, payload FROM (SELECT id, payload FROM t_dp_glm ORDER BY k, id LIMIT 5)
+    UNION ALL
+    SELECT id, payload FROM (SELECT id, payload FROM t_dp_glm WHERE id % 3 = 2 ORDER BY k DESC, id LIMIT 7));
+SELECT 'distributed union', count(), sum(cityHash64(id, payload)) FROM (
+    SELECT id, payload FROM (SELECT id, payload FROM t_dp_glm ORDER BY k, id LIMIT 5)
+    UNION ALL
+    SELECT id, payload FROM (SELECT id, payload FROM t_dp_glm WHERE id % 3 = 2 ORDER BY k DESC, id LIMIT 7))
+SETTINGS make_distributed_plan = 1;
+SELECT 'local CTE twice', count(), sum(cityHash64(id, payload)) FROM (
+    WITH top AS (SELECT id, k, payload FROM t_dp_glm ORDER BY k, id LIMIT 6)
+    SELECT a.id AS id, b.payload AS payload FROM top AS a INNER JOIN top AS b ON a.id = b.id);
+SELECT 'distributed CTE twice', count(), sum(cityHash64(id, payload)) FROM (
+    WITH top AS (SELECT id, k, payload FROM t_dp_glm ORDER BY k, id LIMIT 6)
+    SELECT a.id AS id, b.payload AS payload FROM top AS a INNER JOIN top AS b ON a.id = b.id)
+SETTINGS make_distributed_plan = 1;
+SELECT countIf(explain LIKE '%Rows of the global lazy materialization%') FROM (EXPLAIN
+    SELECT sum(cityHash64(payload)), uniqExact(payload), max(id) FROM (SELECT id, payload FROM t_dp_glm ORDER BY k, id LIMIT 9)
+    SETTINGS make_distributed_plan = 1);
+SELECT 'local aggregate', sum(cityHash64(payload)), uniqExact(payload), max(id) FROM (SELECT id, payload FROM t_dp_glm ORDER BY k, id LIMIT 9);
+SELECT 'distributed aggregate', sum(cityHash64(payload)), uniqExact(payload), max(id) FROM (SELECT id, payload FROM t_dp_glm ORDER BY k, id LIMIT 9)
+SETTINGS make_distributed_plan = 1;
+SELECT 'local GROUP BY', arraySort(groupArray((first, c))) FROM (
+    SELECT substring(payload, 1, 1) AS first, count() AS c FROM (SELECT id, payload FROM t_dp_glm ORDER BY k, id LIMIT 20) GROUP BY first);
+SELECT 'distributed GROUP BY', arraySort(groupArray((first, c))) FROM (
+    SELECT substring(payload, 1, 1) AS first, count() AS c FROM (SELECT id, payload FROM t_dp_glm ORDER BY k, id LIMIT 20) GROUP BY first)
+SETTINGS make_distributed_plan = 1;
+SELECT countIf(explain LIKE '%Rows of the global lazy materialization%') FROM (EXPLAIN
+    SELECT id, sum(length(payload)) OVER (ORDER BY k, id ROWS UNBOUNDED PRECEDING) FROM (SELECT id, k, payload FROM t_dp_glm ORDER BY k, id LIMIT 8)
+    SETTINGS make_distributed_plan = 1);
+SELECT 'local window', count(), sum(cityHash64(id, s, r)) FROM (
+    SELECT id, sum(length(payload)) OVER (ORDER BY k, id ROWS UNBOUNDED PRECEDING) AS s, row_number() OVER (ORDER BY k, id) AS r
+    FROM (SELECT id, k, payload FROM t_dp_glm ORDER BY k, id LIMIT 8));
+SELECT 'distributed window', count(), sum(cityHash64(id, s, r)) FROM (
+    SELECT id, sum(length(payload)) OVER (ORDER BY k, id ROWS UNBOUNDED PRECEDING) AS s, row_number() OVER (ORDER BY k, id) AS r
+    FROM (SELECT id, k, payload FROM t_dp_glm ORDER BY k, id LIMIT 8))
+SETTINGS make_distributed_plan = 1;
+SELECT countIf(explain LIKE '%Rows of the global lazy materialization%') FROM (EXPLAIN
+    SELECT id, payload FROM (SELECT id, k, payload FROM t_dp_glm ORDER BY k, id LIMIT 100) ORDER BY k, id LIMIT 10
+    SETTINGS make_distributed_plan = 1);
+SELECT 'local nested', count(), sum(cityHash64(id, payload)) FROM (
+    SELECT id, payload FROM (SELECT id, k, payload FROM t_dp_glm ORDER BY k, id LIMIT 100) ORDER BY k, id LIMIT 10);
+SELECT 'distributed nested', count(), sum(cityHash64(id, payload)) FROM (
+    SELECT id, payload FROM (SELECT id, k, payload FROM t_dp_glm ORDER BY k, id LIMIT 100) ORDER BY k, id LIMIT 10)
+SETTINGS make_distributed_plan = 1;
+SELECT 'local nested other order', count(), sum(cityHash64(id, payload)) FROM (
+    SELECT id, payload FROM (SELECT id, k, payload FROM t_dp_glm ORDER BY k, id LIMIT 100) ORDER BY id DESC LIMIT 10 OFFSET 3);
+SELECT 'distributed nested other order', count(), sum(cityHash64(id, payload)) FROM (
+    SELECT id, payload FROM (SELECT id, k, payload FROM t_dp_glm ORDER BY k, id LIMIT 100) ORDER BY id DESC LIMIT 10 OFFSET 3)
+SETTINGS make_distributed_plan = 1;
+SELECT 'local nested filter', count(), sum(cityHash64(id, payload)) FROM (
+    SELECT id, payload FROM (SELECT id, k, payload FROM t_dp_glm ORDER BY k, id LIMIT 100) WHERE id % 2 = 0 ORDER BY k DESC, id LIMIT 10);
+SELECT 'distributed nested filter', count(), sum(cityHash64(id, payload)) FROM (
+    SELECT id, payload FROM (SELECT id, k, payload FROM t_dp_glm ORDER BY k, id LIMIT 100) WHERE id % 2 = 0 ORDER BY k DESC, id LIMIT 10)
+SETTINGS make_distributed_plan = 1;
+
 SELECT '-- projections and forced indexes';
 -- A task does not serve a read that numbers its rows like the initiator from a projection, whose `_part_offset` is the
 -- offset in the projection part.

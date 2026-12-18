@@ -58,6 +58,27 @@ distributed both same table	15	13400069630545026752
 local IN	6	15794831122948289613
 distributed IN	6	15794831122948289613
 distributed IN plain	6	15794831122948289613
+-- outer shapes
+2
+local union	12	15040874118545929020
+distributed union	12	15040874118545929020
+local CTE twice	6	15794831122948289613
+distributed CTE twice	6	15794831122948289613
+1
+local aggregate	14038940083061524652	3	32582
+distributed aggregate	14038940083061524652	3	32582
+local GROUP BY	[('x',7),('y',7),('z',6)]
+distributed GROUP BY	[('x',7),('y',7),('z',6)]
+1
+local window	8	2340349940720330211
+distributed window	8	2340349940720330211
+1
+local nested	10	8120630999903414550
+distributed nested	10	8120630999903414550
+local nested other order	10	14385787074883597901
+distributed nested other order	10	14385787074883597901
+local nested filter	10	12654384355062237750
+distributed nested filter	10	12654384355062237750
 -- projections and forced indexes
 1
 local	[19999,19998,19997,19996,19995]	[1,2,3,4,5]	['19999','19998','19997','19996','19995']
