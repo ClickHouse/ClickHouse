@@ -1332,6 +1332,7 @@ Pipe ExternalGroupLimitTransform<Traits>::createMergePipe(Chunks tail)
             /*remerge_lowered_memory_bytes_ratio_=*/ 2.,
             max_bytes_before_external ? minBytesInRun() : 0,
             max_bytes_before_external,
+            /*min_bytes_in_block_before_external_sort_=*/ 0,
             tmp_data,
             min_free_disk_space,
             max_external_merge_fan_in));

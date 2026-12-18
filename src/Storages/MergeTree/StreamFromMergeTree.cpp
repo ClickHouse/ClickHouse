@@ -2,7 +2,8 @@
 
 #include <Storages/MergeTree/Streaming/Cursors/CursorUtils.h>
 #include <Storages/MergeTree/Streaming/Subscription/MergeTreeBoundsSubscription.h>
-#include <Storages/MergeTree/Streaming/MergeTreeCommitOrderSource.h>
+#include <Storages/MergeTree/Streaming/MergeTreeBoundedStream.h>
+#include <Storages/MergeTree/Streaming/MergeTreeUnboundedStream.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/StorageSnapshot.h>
 
@@ -42,6 +43,11 @@ namespace
 bool hasTimeAttribute(const SelectQueryInfo & query_info)
 {
     return query_info.table_expression_modifiers->getStreamSettings()->watermark != nullptr;
+}
+
+bool isBoundedRead(const SelectQueryInfo & query_info)
+{
+    return !query_info.table_expression_modifiers->getStreamSettings()->subscribe_for_updates;
 }
 
 const String & getTimeAttributeColumn(const SelectQueryInfo & query_info)
@@ -163,7 +169,11 @@ void StreamFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, co
     {
         auto subscription = std::make_shared<MergeTreeBoundsSubscription>(num_streams, i);
         data.subscription_manager.registerSubscription(subscription);
-        pipes.emplace_back(makeMergeTreeCommitOrderSource(source_header, data, query_info, context, source_columns, num_streams, max_block_size, std::move(subscription)));
+
+        if (isBoundedRead(query_info))
+            pipes.emplace_back(makeMergeTreeBoundedStream(source_header, data, query_info, context, source_columns, num_streams, max_block_size, std::move(subscription)));
+        else
+            pipes.emplace_back(makeMergeTreeUnboundedStream(source_header, data, query_info, context, source_columns, num_streams, max_block_size, std::move(subscription)));
     }
 
     data.triggerStreamingSubscriptionEnrichment();
