@@ -6,6 +6,7 @@
 #include <IO/Operators.h>
 #include <Interpreters/Context.h>
 #include <Processors/Merges/MergingSortedTransform.h>
+#include <Processors/PrefetchingConcatProcessor.h>
 #include <Processors/QueryPlan/BufferChunksTransform.h>
 #include <Processors/QueryPlan/QueryPlanSerializationSettings.h>
 #include <Processors/QueryPlan/QueryPlanFormat.h>
@@ -94,6 +95,7 @@ namespace Setting
     extern const SettingsUInt64 prefer_external_sort_block_bytes;
     extern const SettingsBool read_in_order_use_virtual_row;
     extern const SettingsBool read_in_order_use_virtual_row_per_block;
+    extern const SettingsUInt64 read_in_order_max_bytes_to_prefetch;
     extern const SettingsBool read_in_order_use_buffering;
     extern const SettingsInt64 read_in_order_virtual_row_prefetch_window;
     extern const SettingsFloat remerge_sort_lowered_memory_bytes_ratio;
@@ -151,6 +153,7 @@ SortingStep::Settings::Settings(const DB::Settings & settings)
     read_in_order_use_virtual_row_per_block = settings[Setting::read_in_order_use_virtual_row] && settings[Setting::read_in_order_use_virtual_row_per_block];
     read_in_order_use_buffering = settings[Setting::read_in_order_use_buffering];
     virtual_row_prefetch_window = settings[Setting::read_in_order_virtual_row_prefetch_window];
+    read_in_order_max_bytes_to_prefetch = settings[Setting::read_in_order_max_bytes_to_prefetch];
     temporary_files_codec = settings[Setting::temporary_files_codec];
     temporary_files_buffer_size = settings[Setting::temporary_files_buffer_size];
 }
@@ -456,16 +459,39 @@ void SortingStep::mergingSorted(
     /// If there are several streams, then we merge them into one
     if (pipeline.getNumStreams() > 1)
     {
+        /// Buffering in the transform is the same optimization `BufferChunksTransform`
+        /// provides and follows its setting; without it a lane keeps just its next chunk
+        /// ready, the one the merge used to request ahead into its input port.
+        bool buffering = use_buffering && sort_settings.read_in_order_use_buffering;
+
+        const size_t num_streams = pipeline.getNumStreams();
+
+        /// The streams are consecutive ranges of one data part, so their concatenation is sorted: no merge is needed.
+        /// The later streams read ahead within the budget while the earlier ones are consumed. With a limit the query
+        /// usually stops before the later streams are reached, so reading them ahead only competes with the first one.
+        /// 0 is the budget under `compatibility` below 26.12, so it must give the merge of those versions.
+        /// Per-block virtual rows have no bytes, so the concatenation would buffer them without a limit.
+        bool use_virtual_row_per_block = apply_virtual_row_conversions && sort_settings.read_in_order_use_virtual_row_per_block;
+        if (buffering && !use_virtual_row_per_block && sort_settings.read_in_order_max_bytes_to_prefetch && !read_ahead_limit
+            && input_streams_are_consecutive_ranges)
+        {
+            /// The merge lets every stream buffer `max_block_bytes`. A smaller shared budget would read ahead less than the merge.
+            const size_t max_buffered_bytes
+                = std::max<size_t>(sort_settings.read_in_order_max_bytes_to_prefetch, num_streams * sort_settings.max_block_bytes);
+
+            pipeline.addTransform(std::make_shared<PrefetchingConcatProcessor>(pipeline.getSharedHeader(), num_streams, max_buffered_bytes));
+
+            if (apply_virtual_row_conversions)
+                pipeline.addSimpleTransform(RemoveVirtualRowTransform::create);
+
+            return;
+        }
+
         /// One thread alternates between the merge and the source it demands; only the
         /// remaining threads have capacity for speculative reads.
         size_t read_ahead_window = sort_settings.virtual_row_prefetch_window < 0
             ? pipeline.getNumThreads() - std::min<size_t>(1, pipeline.getNumThreads())
             : static_cast<size_t>(sort_settings.virtual_row_prefetch_window);
-
-        /// Buffering in the transform is the same optimization `BufferChunksTransform`
-        /// provides and follows its setting; without it a lane keeps just its next chunk
-        /// ready, the one the merge used to request ahead into its input port.
-        bool buffering = use_buffering && sort_settings.read_in_order_use_buffering;
 
         /// The transform ranks lane boundaries with collation-unaware comparisons. Virtual
         /// rows follow the binary order of the primary key, which a collated ORDER BY does
@@ -480,7 +506,6 @@ void SortingStep::mergingSorted(
         bool read_ahead_transform = apply_virtual_row_conversions && !has_collation && (read_ahead_window > 0 || buffering);
 
         /// With a limit, an input stops buffering once the inputs that sort before it cover the limit.
-        const size_t num_streams = pipeline.getNumStreams();
         std::shared_ptr<ReadInOrderReadAheadTracker> read_ahead_tracker;
         if (buffering && read_ahead_limit && !always_read_till_end && !has_collation && num_streams <= ReadInOrderReadAheadTracker::max_inputs)
             read_ahead_tracker = std::make_shared<ReadInOrderReadAheadTracker>(

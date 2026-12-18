@@ -57,6 +57,7 @@ public:
         size_t min_free_disk_space = 0;
         size_t max_block_bytes = 0;
         size_t read_in_order_use_buffering = 0;
+        size_t read_in_order_max_bytes_to_prefetch = 0;
         bool read_in_order_use_virtual_row_per_block = false;
         /// -1 means as many as the pipeline has threads; 0 disables the read-ahead.
         Int64 virtual_row_prefetch_window = -1;
@@ -200,6 +201,9 @@ public:
     [[nodiscard]] bool supportsDataflowStatisticsCollection() const override { return true; }
     void setTopKThresholdTracker(TopKThresholdTrackerPtr threshold_tracker_) { threshold_tracker = threshold_tracker_; }
     [[nodiscard]] bool hasTopKThresholdTracker() const { return threshold_tracker != nullptr; }
+    /// The input streams, in their order, are consecutive ranges of one data part, so their concatenation is sorted.
+    /// See `useConcatForReadInOrderOfSinglePart`.
+    void setInputStreamsAreConsecutiveRanges(bool value) { input_streams_are_consecutive_ranges = value; }
 
     void updateLimitByHint(
         Names limit_by_columns_,
@@ -207,19 +211,6 @@ public:
         UInt64 limit_by_offset_,
         UInt64 limit_by_outer_limit_,
         bool limit_by_always_read_till_end_);
-
-    /// True when `transformPipeline` will attach the per-stream `LIMIT BY` pre-filter for the
-    /// order this step currently has. A `FinishSorting` that still has to sort a suffix skips the
-    /// pre-filter, because applying `LIMIT BY` before the final order is known could drop the
-    /// wrong rows. See `addPerStreamLimitByIfNeeded` and `transformPipeline`.
-    [[nodiscard]] bool willAddPerStreamLimitBy() const
-    {
-        if (limit_by_columns.empty())
-            return false;
-        if (type == Type::FinishSorting)
-            return prefix_description.size() >= result_description.size();
-        return true;
-    }
 
     [[nodiscard]] VectorWithMemoryTracking<size_t> getStepGroups() const override;
     [[nodiscard]] String getStepGroupName(size_t group) const override;
@@ -288,6 +279,8 @@ private:
     bool apply_virtual_row_conversions = false;
 
     TopKThresholdTrackerPtr threshold_tracker;
+    /// Not copied by `clone` and not serialized: without it the sorting merges the streams.
+    bool input_streams_are_consecutive_ranges = false;
 
     Settings sort_settings;
 

@@ -105,6 +105,7 @@
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/ExternalDictionariesLoader.h>
 #include <Interpreters/ProcessList.h>
+#include <Interpreters/QueryMetricLog.h>
 #include <Interpreters/executeQuery.h>
 #include <Interpreters/loadMetadata.h>
 #include <Interpreters/registerInterpreters.h>
@@ -2402,6 +2403,7 @@ try
             }
             if (exchange_servers.empty())
                 throw Exception(ErrorCodes::NETWORK_ERROR, "Failed to start ExchangeServer on port {}", streaming_exchange_port);
+            global_context->setStreamingExchangeListenerPort(static_cast<UInt16>(streaming_exchange_port));
         }
     }
 
@@ -2869,7 +2871,16 @@ try
                     reload_server_settings[ServerSetting::streaming_exchange_rcvbuf]);
             }
 
+            /// Parsed BEFORE config().replace below, for the same reason as above.
+            auto new_connection_config = Context::parseServerConnectionConfig(*reload_config);
+            const UInt64 new_query_metric_log_collect_interval = QueryMetricLog::parseCollectIntervalMilliseconds(*reload_config);
+
             config().replace("default", loaded_config, PRIO_DEFAULT, true);
+
+            /// Right after the replacement, so that they never disagree with the live config if a later step throws.
+            global_context->setServerConnectionConfig(std::move(new_connection_config));
+            if (auto query_metric_log = global_context->getQueryMetricLog())
+                query_metric_log->setCollectIntervalMilliseconds(new_query_metric_log_collect_interval);
 
             ServerSettings new_server_settings;
             new_server_settings.loadSettingsFromConfig(config());
@@ -3425,7 +3436,7 @@ try
 
         auto config_getter = [this] () -> const Poco::Util::AbstractConfiguration &
         {
-            return global_context->getConfigRef();
+            return global_context->getConfigRefSlow();
         };
 
         /// `updateServers` does not recreate Keeper listeners, so a config reload must not stop them.
@@ -4388,7 +4399,7 @@ try
         for (const auto & graphite_key : DB::getMultipleKeysFromConfig(config(), "", "graphite"))
         {
             metrics_transmitters.emplace_back(std::make_unique<MetricsTransmitter>(
-                global_context->getConfigRef(), graphite_key, *async_metrics));
+                global_context->getConfigRefSlow(), graphite_key, *async_metrics));
         }
 
         waitForTerminationRequest();

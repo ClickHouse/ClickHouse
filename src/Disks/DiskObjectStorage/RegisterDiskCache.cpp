@@ -49,7 +49,7 @@ static std::pair<FileCachePtr, FileCacheSettings> getCache(
     if (is_custom_disk)
     {
         static constexpr auto custom_cached_disks_base_dir_in_config = "custom_cached_disks_base_directory";
-        auto custom_cached_disk_path_prefix = context->getConfigRef().getString(
+        auto custom_cached_disk_path_prefix = context->getConfigRefSlow().getString(
             custom_cached_disks_base_dir_in_config,
             config_fs_caches_dir);
 
