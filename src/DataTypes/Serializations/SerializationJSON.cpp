@@ -1,6 +1,6 @@
 #include <Common/SipHash.h>
 #include <Common/StringUtils.h>
-#include <Common/hex.h>
+#include <Common/Hex.h>
 #include <Formats/FormatSettings.h>
 #include <DataTypes/Serializations/SerializationJSON.h>
 #include <IO/WriteHelpers.h>
