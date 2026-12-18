@@ -25,7 +25,11 @@ The timing columns explain whether an alert is keeping up. Query duration record
 
 Skipped buckets make the resulting backlog visible. A value of seven means seven scheduled evaluation windows were missed and processed later.
 
-**Related PRs:** [#2833](https://github.com/hyperdxio/hyperdx/pull/2833) alert evaluations read model and GET /alerts/:id/evaluations, [#2834](https://github.com/hyperdxio/hyperdx/pull/2834) persist alert evaluation errors and analytics in AlertHistory, [#2835](https://github.com/hyperdxio/hyperdx/pull/2835) alert detail page with evaluation history
+<Note>
+Evaluation history is available in the alert detail page. The `GET /alerts/:id/evaluations` endpoint is internal to the UI; it is not part of the public ClickStack API (`/api/v2`) and is not exposed through the ClickHouse Cloud API. You cannot use an API key to retrieve evaluation history through this endpoint.
+</Note>
+
+**Related PRs:** [#2833](https://github.com/hyperdxio/hyperdx/pull/2833) alert evaluations read model and internal UI endpoint, [#2834](https://github.com/hyperdxio/hyperdx/pull/2834) persist alert evaluation errors and analytics in AlertHistory, [#2835](https://github.com/hyperdxio/hyperdx/pull/2835) alert detail page with evaluation history
 
 ## Measuring metric tool adoption in the MCP with evals {#measuring-metric-tool-adoption-in-the-mcp-with-evals}
 
@@ -73,7 +77,7 @@ The series limit fix is subtler. When a `GROUP BY` produces multiple series, you
 
 Source defaulting on the search page has changed too. It previously selected the first configured source, even if that source contained metrics or sessions. Users could land on an incompatible-source error for a choice they hadn't made. Search now defaults to the first enabled source it can actually use.
 
-Selecting a trace from a log side panel also had an expensive lookup hiding behind it. HyperDX searched by span and trace ID alone, ignoring the timestamp partition and primary keys. That gets slow on high-volume deployments. The lookup is now bounded by a date range inferred from the source, with a deliberate fallback to an unbounded query when the window misses. A log linked to a span that began several hours earlier is one example where that fallback matters.
+Selecting a trace from a log side panel also had an expensive lookup hiding behind it. ClickStack UI searched by span and trace ID alone, ignoring the timestamp partition and primary keys. That gets slow on high-volume deployments. The lookup is now bounded by a date range inferred from the source, with a deliberate fallback to an unbounded query when the window misses. A log linked to a span that began several hours earlier is one example where that fallback matters.
 
 Source-name deep links landed the previous week, followed by the entirely fair question of how users were supposed to discover them. The URL parameters accepted by each page were already treated as a contract, so they're now documented as one. Source filters are the only omission because they remain ClickHouse-only for now. A separate documentation pass added source configuration fields such as span links, covering both recent additions and a few things that had simply been missed.
 

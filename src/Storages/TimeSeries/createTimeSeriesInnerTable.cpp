@@ -46,12 +46,14 @@ void createTimeSeriesInnerTable(
     boost::intrusive_ptr<ASTStorage> inner_storage_def,
     const StorageID & time_series_storage_id,
     UInt64 version,
-    ContextPtr context)
+    ContextPtr context,
+    bool is_restore_from_backup)
 {
     auto create_context = Context::createCopy(context);
-    /// The default samples and recent samples codecs use `ALP` independently of the query setting.
+    /// The generated codecs of the samples and recent samples tables are declared for the elements
+    /// of the tuples in the `samples` column (subcolumn codecs) independently of the query settings.
     if ((inner_table_kind == ViewTarget::Samples) || (inner_table_kind == ViewTarget::RecentSamples))
-        create_context->setSetting("enable_alp_codec", true);
+        create_context->setSetting("enable_subcolumn_codecs", true);
 
     auto manual_create_query = getInnerTableCreateQuery(
         inner_table_kind, inner_table_uuid, inner_columns,
@@ -59,6 +61,8 @@ void createTimeSeriesInnerTable(
 
     InterpreterCreateQuery create_interpreter(manual_create_query, create_context);
     create_interpreter.setInternal(true);
+    /// The inner definition comes from the backup too, so it is restored like the table itself.
+    create_interpreter.setIsRestoreFromBackup(is_restore_from_backup);
     create_interpreter.execute();
 }
 

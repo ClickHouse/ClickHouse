@@ -1,5 +1,3 @@
--- Tags: no-fasttest
-
 SELECT generateULID(1) != generateULID(2), toTypeName(generateULID());
 
 -- The value is unpredictable, so assert the number of distinct values and never the values. The
