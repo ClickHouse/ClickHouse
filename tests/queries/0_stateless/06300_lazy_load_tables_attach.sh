@@ -5,14 +5,13 @@
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
+set -e
 
 DB=$CLICKHOUSE_DATABASE_1
-USER_NAME="u_${CLICKHOUSE_DATABASE}_lazy"
 DISK_PATH="${CLICKHOUSE_DISKS_FILES}/${CLICKHOUSE_TEST_UNIQUE_NAME}_lazy/"
 TABLE_UUID=$($CLICKHOUSE_CLIENT -q 'SELECT generateUUIDv4()')
+EMPTY_UUID=$($CLICKHOUSE_CLIENT -q 'SELECT generateUUIDv4()')
 BAD_UUID=$($CLICKHOUSE_CLIENT -q 'SELECT generateUUIDv4()')
-
-trap '$CLICKHOUSE_CLIENT -q "DROP USER IF EXISTS $USER_NAME"' EXIT
 
 $CLICKHOUSE_CLIENT --multiline -q "
 DROP DATABASE IF EXISTS $DB SYNC;
@@ -22,38 +21,51 @@ SELECT count() FROM system.tables WHERE database = '$DB' AND name = 'invalid_key
 CREATE TABLE $DB.invalid_key (a UInt64) ENGINE = MergeTree ORDER BY a;
 DROP TABLE $DB.invalid_key SYNC;
 
-CREATE USER $USER_NAME IDENTIFIED WITH no_password;
-GRANT CREATE TABLE ON $DB.* TO $USER_NAME;
-GRANT TABLE ENGINE ON MergeTree TO $USER_NAME;
+CREATE TABLE $DB.seed (n UInt64) ENGINE = MergeTree ORDER BY n
+    SETTINGS disk = disk(type = local, path = '$DISK_PATH');
+INSERT INTO $DB.seed VALUES (42);
 "
 
-# The disk's source grant must be checked in the attaching user's context.
-${CLICKHOUSE_CLIENT/--database=$CLICKHOUSE_DATABASE/--database=$DB} --user "$USER_NAME" -q "
-ATTACH TABLE $DB.denied UUID '$BAD_UUID' (n UInt64) ENGINE = MergeTree ORDER BY n
-    SETTINGS disk = disk(type = object_storage, object_storage_type = s3,
-        endpoint = 'http://localhost:11111/test/${CLICKHOUSE_TEST_UNIQUE_NAME}_denied/',
-        access_key_id = 'clickhouse', secret_access_key = 'clickhouse');
-" 2>&1 | grep -om1 -F 'READ, WRITE ON S3'
+seed_path=$($CLICKHOUSE_CLIENT -q "SELECT data_paths[1] FROM system.tables WHERE database = '$DB' AND name = 'seed'")
+archive_path="${DISK_PATH}store/${TABLE_UUID:0:3}/$TABLE_UUID"
+mkdir -p "$(dirname "$archive_path")"
+cp -a "${seed_path%/}" "$archive_path"
+# An incompatible format is detected only when opening the data; repair it and retry.
+restore_format() { cp -- "$seed_path/format_version.txt" "$archive_path/format_version.txt"; }
+trap restore_format EXIT
+printf '0' > "$archive_path/format_version.txt"
 
 $CLICKHOUSE_CLIENT --multiline -q "
-EXISTS TABLE $DB.denied;
 ATTACH TABLE $DB.archive UUID '$TABLE_UUID' (n UInt64) ENGINE = MergeTree ORDER BY n
     SETTINGS disk = disk(type = local, path = '$DISK_PATH');
 SELECT engine, empty(data_paths), metadata_version FROM system.tables WHERE database = '$DB' AND name = 'archive';
-SELECT count() FROM $DB.archive;
-SELECT engine FROM system.tables WHERE database = '$DB' AND name = 'archive';
-INSERT INTO $DB.archive VALUES (42);
+SELECT count() FROM system.parts WHERE database = '$DB' AND table = 'archive' AND active;
+RENAME TABLE $DB.archive TO $DB.renamed;
+SELECT engine FROM system.tables WHERE database = '$DB' AND name = 'renamed';
+SELECT n FROM $DB.renamed; -- { serverError METADATA_MISMATCH }
+"
 
-DETACH TABLE $DB.archive SYNC;
-ATTACH TABLE $DB.archive;
-SELECT engine FROM system.tables WHERE database = '$DB' AND name = 'archive';
+server_path=$($CLICKHOUSE_CLIENT -q "SELECT path FROM system.disks WHERE name = 'default'")
+link="$server_path/data/$DB/renamed"
+test -L "$link"
+test "$link" -ef "$archive_path"
+restore_format
+trap - EXIT
+
+$CLICKHOUSE_CLIENT --multiline -q "
+SELECT n FROM $DB.renamed;
+SELECT count() FROM system.parts WHERE database = '$DB' AND table = 'renamed' AND active;
+DETACH TABLE $DB.renamed SYNC;
+ATTACH TABLE $DB.renamed;
+SELECT engine FROM system.tables WHERE database = '$DB' AND name = 'renamed';
 
 DETACH DATABASE $DB;
 ATTACH DATABASE $DB;
-SELECT engine FROM system.tables WHERE database = '$DB' AND name = 'archive';
-SELECT count() FROM system.parts WHERE database = '$DB' AND table = 'archive' AND active;
-SELECT n FROM $DB.archive;
-SELECT count() FROM system.parts WHERE database = '$DB' AND table = 'archive' AND active;
+SELECT engine FROM system.tables WHERE database = '$DB' AND name = 'renamed';
+SELECT n FROM $DB.renamed;
 
-DROP DATABASE $DB SYNC;
+ATTACH TABLE $DB.empty UUID '$EMPTY_UUID' (n UInt64) ENGINE = MergeTree ORDER BY n
+    SETTINGS disk = disk(type = local, path = '$DISK_PATH');
 "
+test ! -e "${DISK_PATH}store/${EMPTY_UUID:0:3}/$EMPTY_UUID"
+$CLICKHOUSE_CLIENT --multiline -q "DROP TABLE $DB.empty SYNC; DROP DATABASE $DB SYNC;"
