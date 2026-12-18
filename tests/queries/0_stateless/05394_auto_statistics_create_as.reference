@@ -1,0 +1,25 @@
+system.columns
+dst_basic	x	basic(auto)
+dst_basic	y	basic(auto),uniq_v2
+dst_copy	x	basic(auto),uniq_v2(auto)
+dst_copy	y	basic(auto),uniq_v2
+dst_memory	x	
+dst_memory	y	uniq_v2
+dst_none	x	
+dst_none	y	uniq_v2
+src	x	basic(auto),uniq_v2(auto)
+src	y	basic(auto),uniq_v2
+system.parts_columns
+dst_basic	x	['Basic']	\N
+dst_basic	y	['Basic','UniqV2']	10
+dst_copy	x	['Basic','UniqV2']	10
+dst_copy	y	['Basic','UniqV2']	10
+dst_none	x	[]	\N
+dst_none	y	['UniqV2']	10
+system.columns, attached again
+dst_basic	x	basic(auto)
+dst_basic	y	basic(auto),uniq_v2
+dst_copy	x	basic(auto),uniq_v2(auto)
+dst_copy	y	basic(auto),uniq_v2
+dst_none	x	
+dst_none	y	uniq_v2

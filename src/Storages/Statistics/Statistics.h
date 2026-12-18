@@ -309,6 +309,7 @@ private:
 };
 
 void removeImplicitStatistics(ColumnsDescription & columns);
+/// Replaces the implicit statistics of `columns`.
 void addImplicitStatistics(ColumnsDescription & columns, const String & statistics_types_str);
 
 /// Whether statistics record the exact minimum and maximum of a column of this type. Only
