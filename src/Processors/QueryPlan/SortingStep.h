@@ -50,6 +50,7 @@ public:
         double max_bytes_ratio_before_external_sort = 0.;
         size_t max_bytes_in_block_before_external_sort = 0;
         size_t max_bytes_in_query_before_external_sort = 0;
+        size_t min_bytes_in_block_before_external_sort = 0;
 
         size_t max_external_merge_fan_in = 64;
         size_t min_free_disk_space = 0;
