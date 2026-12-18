@@ -22,6 +22,7 @@ struct YTsaurusSettingsImpl;
     M(CLASS_NAME, Bool) \
     M(CLASS_NAME, Milliseconds) \
     M(CLASS_NAME, UInt64) \
+    M(CLASS_NAME, UInt64Auto) \
 
 YTSAURUS_SETTINGS_SUPPORTED_TYPES(YTsaurusSettings, DECLARE_SETTING_TRAIT)
 
@@ -33,7 +34,7 @@ struct YTsaurusSettings
     ~YTsaurusSettings();
     YTSAURUS_SETTINGS_SUPPORTED_TYPES(YTsaurusSettings, DECLARE_SETTING_SUBSCRIPT_OPERATOR)
 
-    VectorWithMemoryTracking<std::string_view> getAllRegisteredNames() const;
+    [[nodiscard]] VectorWithMemoryTracking<std::string_view> getAllRegisteredNames() const;
     void loadFromQuery(ASTStorage & storage_def);
     void loadFromQuery(const ASTSetQuery & settings_def);
     void loadFromNamedCollection(const NamedCollection & named_collection);
