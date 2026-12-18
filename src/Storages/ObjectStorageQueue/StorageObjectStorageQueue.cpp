@@ -116,6 +116,8 @@ namespace ObjectStorageQueueSetting
     extern const ObjectStorageQueueSettingsUInt32 cleanup_interval_max_ms;
     extern const ObjectStorageQueueSettingsUInt32 cleanup_interval_min_ms;
     extern const ObjectStorageQueueSettingsUInt32 enable_logging_to_queue_log;
+    extern const ObjectStorageQueueSettingsUInt64 input_format_parquet_memory_high_watermark;
+    extern const ObjectStorageQueueSettingsUInt64 input_format_parquet_prefer_block_bytes;
     extern const ObjectStorageQueueSettingsString keeper_path;
     extern const ObjectStorageQueueSettingsObjectStorageQueueMode mode;
     extern const ObjectStorageQueueSettingsObjectStorageQueueBucketingMode bucketing_mode;
@@ -2244,6 +2246,12 @@ ObjectStorageQueueSettings StorageObjectStorageQueue::getSettings(const ObjectSt
     ObjectStorageQueueSettings settings;
     /// Format settings cannot be altered.
     settings.applyChanges(format_settings_changes);
+    /// `getFormatSettings` caps these by the server memory limit.
+    if (format_settings)
+    {
+        settings[ObjectStorageQueueSetting::input_format_parquet_memory_high_watermark] = format_settings->parquet.memory_high_watermark;
+        settings[ObjectStorageQueueSetting::input_format_parquet_prefer_block_bytes] = format_settings->parquet.prefer_block_bytes;
+    }
     /// If startup() for a table was not called, just use the default queue settings.
     /// The same holds after shutdown(), which drops the metadata handle while `startup_finished` stays set.
     if (!startup_finished && !table_metadata_)
