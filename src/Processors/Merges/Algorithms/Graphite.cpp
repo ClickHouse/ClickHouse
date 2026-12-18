@@ -455,7 +455,7 @@ static const Pattern & appendGraphitePattern(
 
 void setGraphitePatternsFromConfig(ContextPtr context, const String & config_element, Graphite::Params & params)
 {
-    const auto & config = context->getConfigRef();
+    const auto & config = context->getConfigRefSlow();
 
     if (!config.has(config_element))
         throw Exception(ErrorCodes::NO_ELEMENTS_IN_CONFIG, "No '{}' element in configuration file", config_element);

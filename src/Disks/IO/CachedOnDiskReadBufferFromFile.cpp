@@ -1302,7 +1302,7 @@ bool CachedOnDiskReadBufferFromFile::writeCache(
     catch (ErrnoException & e)
     {
         int code = e.getErrno();
-        if (code == /* No space left on device */28 || code == /* Quota exceeded */122)
+        if (isNoSpaceLeftOnDevice(code))
         {
             LOG_INFO(log, "Insert into cache is skipped due to insufficient disk space. ({})", e.displayText());
             chassert(file_segment.state() == FileSegment::State::PARTIALLY_DOWNLOADED_NO_CONTINUATION);
