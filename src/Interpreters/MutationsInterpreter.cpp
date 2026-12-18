@@ -45,6 +45,8 @@
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTSelectQuery.h>
+#include <Parsers/ExpressionListParsers.h>
+#include <Parsers/parseQuery.h>
 #include <IO/WriteHelpers.h>
 #include <Processors/QueryPlan/CreatingSetsStep.h>
 #include <DataTypes/NestedUtils.h>
@@ -2062,6 +2064,23 @@ void MutationsInterpreter::prepare(bool dry_run)
 
         if (!unchanged_columns.empty())
         {
+            /// A `FREEZE COLUMN DEFAULT` that follows the clear of a column (`CLEAR COLUMN` together with `MODIFY COLUMN`
+            /// that changes the default) makes the part that no longer stores the column record the previous default
+            /// (see `getPendingFrozenDefaults` in `MutateTask`). The rows read that default then, not the current one.
+            auto try_get_frozen_default_after_clear = [&](const String & column) -> const AlterConversions::FrozenDefault *
+            {
+                const auto & part = source.getMergeTreeDataPart();
+                const auto & alter_conversions = source.getAlterConversions();
+                if (!part || !alter_conversions)
+                    return nullptr;
+
+                const String & name_in_part = alter_conversions->isColumnRenamed(column)
+                    ? alter_conversions->getColumnOldName(column)
+                    : column;
+                const bool share_nested_offsets = (*part->storage.getSettings())[MergeTreeSetting::share_nested_offsets];
+                return alter_conversions->tryGetFrozenDefault(name_in_part, share_nested_offsets);
+            };
+
             /// Special step to recalculate affected indices, projections and TTL expressions.
             stages.emplace_back(context);
             stages.back().is_readonly = true;
@@ -2069,14 +2088,30 @@ void MutationsInterpreter::prepare(bool dry_run)
             {
                 if (cleared_columns_with_dependencies.contains(column))
                 {
-                    /// For columns being cleared, provide the current column DEFAULT
-                    /// expression (or the type default when no expression exists)
-                    /// instead of the original value from the source part.
+                    /// For columns being cleared, provide the value the rows have after the clear instead of the
+                    /// original value from the source part: the frozen previous default, or the current column
+                    /// DEFAULT expression (or the type default when no expression exists).
                     auto col_decl = metadata_snapshot->getColumns().getPhysical(column);
-                    auto column_default = metadata_snapshot->getColumns().getDefault(column);
-                    ASTPtr cleared_value = column_default && column_default->expression
-                        ? column_default->expression->clone()
-                        : make_intrusive<ASTLiteral>(col_decl.type->getDefault());
+                    ASTPtr cleared_value;
+                    if (const auto * frozen = try_get_frozen_default_after_clear(column))
+                    {
+                        ParserExpression expression_parser;
+                        ASTPtr frozen_value = frozen->default_expression.empty()
+                            ? make_intrusive<ASTLiteral>(frozen->type->getDefault())
+                            : parseQuery(
+                                  expression_parser, frozen->default_expression, "frozen default expression", 0,
+                                  DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
+                        cleared_value = makeASTFunction("_CAST",
+                            std::move(frozen_value),
+                            make_intrusive<ASTLiteral>(frozen->type->getName()));
+                    }
+                    else
+                    {
+                        auto column_default = metadata_snapshot->getColumns().getDefault(column);
+                        cleared_value = column_default && column_default->expression
+                            ? column_default->expression->clone()
+                            : make_intrusive<ASTLiteral>(col_decl.type->getDefault());
+                    }
                     stages.back().column_to_updated.emplace(
                         column,
                         makeASTFunction("_CAST",
