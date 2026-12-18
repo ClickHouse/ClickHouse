@@ -137,7 +137,8 @@ struct HasNonDeterministicFunctionsMatcher
         }
         if (const auto is_deterministic = UserDefinedExecutableFunctionFactory::tryGetIsDeterministic(name, data.context))
         {
-            data.has_non_deterministic_functions = !is_deterministic.value();
+            if (!*is_deterministic)
+                data.has_non_deterministic_functions = true;
             return;
         }
     }

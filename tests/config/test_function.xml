@@ -45,31 +45,6 @@
         <command_argument>{ print $1 + p }</command_argument>
         <execute_direct>1</execute_direct>
     </function>
-    <function>
-        <type>executable</type>
-        <name>test_function_parameter</name>
-        <return_type>UInt64</return_type>
-        <argument>
-            <type>UInt64</type>
-        </argument>
-        <format>TabSeparated</format>
-        <command>awk -F'\t' -v p={p:UInt64} '{print $1 + p}'</command>
-        <command_read_timeout>60000</command_read_timeout>
-        <execute_direct>0</execute_direct>
-    </function>
-    <function>
-        <type>executable</type>
-        <name>test_function_parameter_deterministic</name>
-        <return_type>UInt64</return_type>
-        <argument>
-            <type>UInt64</type>
-        </argument>
-        <format>TabSeparated</format>
-        <command>awk -F'\t' -v p={p:UInt64} '{print $1 + p}'</command>
-        <command_read_timeout>60000</command_read_timeout>
-        <execute_direct>0</execute_direct>
-        <deterministic>true</deterministic>
-    </function>
     <!-- What the server sees of the filesystem: see `filesystem_isolation` in `config.d/filesystem_isolation.xml`. -->
     <function>
         <type>executable</type>

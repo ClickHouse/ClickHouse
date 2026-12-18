@@ -359,7 +359,7 @@ bool namesNonDeterministicRegularFunction(const String & name, const ContextPtr 
     if (UserDefinedSQLFunctionFactory::instance().tryGet(name))
         /// SQL UDF determinism is not introspectable — treat as non-deterministic.
         return true;
-    if (const auto is_deterministic = UserDefinedExecutableFunctionFactory::tryGetIsDeterministic(name, context); !is_deterministic.value())
+    if (const auto is_deterministic = UserDefinedExecutableFunctionFactory::tryGetIsDeterministic(name, context); is_deterministic && !*is_deterministic)
         return true;
 
     return false;
