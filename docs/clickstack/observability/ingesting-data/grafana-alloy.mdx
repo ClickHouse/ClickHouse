@@ -11,6 +11,8 @@ import { BetaBadge } from "/snippets/components/BetaBadge/BetaBadge.jsx";
 
 import { ClickStackIntegrates } from '/snippets/components/ClickStackIntegrates/ClickStackIntegrates.jsx'
 
+import ManagedTelemetryCredentials from '/snippets/clickstack/_managed_telemetry_credentials.mdx';
+
 <ClickStackIntegrates signals={['logs', 'metrics', 'traces']} />
 
 Grafana Alloy sends OpenTelemetry data with the `otelcol.exporter.otlphttp` component. Add one exporter next to the one you use today, and Alloy sends your logs, metrics, and traces to both destinations. Your receivers and processors stay as they are.
@@ -28,7 +30,7 @@ Grafana Alloy sends OpenTelemetry data with the `otelcol.exporter.otlphttp` comp
 
 <BetaBadge label="Beta offering" />
 
-Open ClickHouse Observability and go to **Team Settings → Data → Managed Telemetry**. Copy your OTLP HTTP endpoint and API key.
+<ManagedTelemetryCredentials />
 
 </Tab>
 <Tab title="Self-managed" id="self-managed">
