@@ -234,16 +234,38 @@ class ElOraculoDeTablas:
                 logger.warn(message)
                 raise ValueError(message)
 
+    # A replica with `always_fetch_merged_part` never merges and fails each assigned merge with `NO_REPLICA_HAS_PART` until another
+    # replica has the merged part, forever when it is the only one. Only the last clause, `SETTINGS`, sets it; the last assignment wins.
+    # Quoted strings and names are removed first, since their text can look like that clause or an assignment
+    ALWAYS_FETCH_MERGED_PART_ON = (
+        r"arrayElement(extractAll(extract(replaceRegexpAll(engine_full, '\'(?:[^\'\\\\]|\\\\.)*\'|`(?:[^`\\\\]|\\\\.)*`', ''), "
+        "'.* SETTINGS (.*)'), '(?:^|, )(always_fetch_merged_part = [^ ,]+)'), -1) "
+        "IN ('always_fetch_merged_part = 1', 'always_fetch_merged_part = true')"
+    )
+    ALWAYS_FETCH_MERGED_PART_TABLE = f"(database, table) IN (SELECT database, name FROM system.tables WHERE {ALWAYS_FETCH_MERGED_PART_ON})"
+    # `part_log` keeps the name a table had at the time of the event, so a table with a UUID is matched by it, which `RENAME` and
+    # `EXCHANGE` keep
+    ALWAYS_FETCH_MERGED_PART_LOGGED_TABLE = (
+        f"if(empty(table_uuid), {ALWAYS_FETCH_MERGED_PART_TABLE}, "
+        f"table_uuid IN (SELECT uuid FROM system.tables WHERE {ALWAYS_FETCH_MERGED_PART_ON}))"
+    )
     # Errors caused by the data, not the server, e.g. a mutation stuck on `MODIFY COLUMN` to a non-Nullable type
     # over NULLs retries forever. `CANNOT_PARSE_*`, `CANNOT_CONVERT_TYPE`, out of range, `CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN`,
     # `CANNOT_READ_ARRAY_FROM_TEXT` (`MODIFY COLUMN` from `String` to `Array`), `NO_COMMON_TYPE`,
     # which a comparison of a number with a non-constant `String` throws only when it runs, and `ILLEGAL_DIVISION`:
     # an index not built on insert (`materialize_skip_indexes_on_insert`, `exclude_materialize_skip_indexes_on_insert`)
     # is built by the merges, which fail on every retry when its expression divides by a value of the part,
-    # e.g. `modulo(365, c1)` over a row with `c1 = 0`
-    DATA_CONVERSION_ERRORS = (
-        "(6, 25, 26, 27, 38, 41, 70, 72, 130, 153, 321, 349, 376, 386, 407, 441, 467, 675, 676)"
-    )
+    # e.g. `modulo(365, c1)` over a row with `c1 = 0`, and `TABLE_SIZE_LIMIT_EXCEEDED`: while a table is over a
+    # `max_table_size_*` limit, it refuses every merge or mutation whose new part is larger than the parts it replaces.
+    # A function in such an expression fails the same way on a value of the part: `CANNOT_COMPILE_REGEXP` (a non-constant pattern),
+    # `UNKNOWN_ELEMENT_OF_ENUM` (`MODIFY COLUMN` to an `Enum` without the value) and `throwIf`
+    DATA_CONVERSION_ERRORS = "(6, 25, 26, 27, 38, 41, 70, 72, 130, 153, 321, 349, 376, 386, 395, 407, 427, 441, 467, 675, 676, 691, 1016)"
+    # Data errors only when a function throws them, because reading a truncated or corrupted part throws them too:
+    # `ATTEMPT_TO_READ_AFTER_EOF` (`MODIFY COLUMN` from `String` to a number over ''), `ARGUMENT_OUT_OF_BOUND` (`range`, a seek),
+    # `INCORRECT_DATA` (to `JSON`, `base64Decode`), `TOO_LARGE_ARRAY_SIZE` (`arrayResize`, array offsets),
+    # `TOO_LARGE_STRING_SIZE` (`repeat`, `MODIFY COLUMN` to a shorter `FixedString`, string sizes)
+    # and `SIZES_OF_ARRAYS_DONT_MATCH` (`arrayMap`, `arrayZip`, `Nested` offsets)
+    DATA_FUNCTION_ERRORS = "(32, 69, 117, 128, 131, 190)"
     # The same errors in a replicated mutation or merge, which records them in its queue entry too. The code is only in the text.
     # `FAULT_INJECTED` (710) comes from the fail points BuzzHouse enables, and `MEMORY_LIMIT_EXCEEDED` (241) with
     # `fault injected` from `memory_tracker_fault_probability`, which the task retries
@@ -251,19 +273,25 @@ class ElOraculoDeTablas:
         "last_exception != '' AND NOT startsWith(last_exception, 'Code: 710.') AND "
         "NOT (startsWith(last_exception, 'Code: 241.') AND last_exception LIKE '%fault injected%') AND NOT (type IN ('MUTATE_PART', 'MERGE_PARTS') AND "
         f"toUInt32OrZero(extract(last_exception, '^Code: ([0-9]+)[.]')) IN {DATA_CONVERSION_ERRORS})"
+        " AND NOT (type IN ('MUTATE_PART', 'MERGE_PARTS') AND "
+        f"toUInt32OrZero(extract(last_exception, '^Code: ([0-9]+)[.]')) IN {DATA_FUNCTION_ERRORS} AND "
+        "last_exception LIKE '%while executing%FUNCTION%')"
         # A replicated CLEANUP merge assigned while `allow_experimental_replacing_merge_with_cleanup` was on
         # fails on every retry once the setting is turned off, which BuzzHouse does with `ALTER ... MODIFY SETTING`
         " AND NOT (startsWith(last_exception, 'Code: 344.') AND last_exception LIKE '%merges with CLEANUP are not allowed%')"
         # A Keeper interruption fails the tasks until the session is back, and a replica that never reconnects fails check 6
         " AND NOT (startsWith(last_exception, 'Code: 999.') AND "
         "match(last_exception, 'Coordination error: (Connection loss|Session expired|Operation timeout)'))"
+        f" AND NOT (type = 'MERGE_PARTS' AND startsWith(last_exception, 'Code: 234.') AND {ALWAYS_FETCH_MERGED_PART_TABLE})"
     )
     # Temporary data only in the distributed cache fails merges while no cache server is registered, e.g. after a restart.
     # A merge or mutation cancelled by `SYSTEM STOP MERGES`, `KILL MUTATION`, `TRUNCATE` or a partition operation is retried, not failed
     UNEXPECTED_PART_ERROR = (
         f"exception != '' AND error NOT IN (236, 710) AND error NOT IN {DATA_CONVERSION_ERRORS} "
+        f"AND NOT (error IN {DATA_FUNCTION_ERRORS} AND exception LIKE '%while executing%FUNCTION%') "
         "AND NOT (error = 241 AND exception LIKE '%fault injected%') "
         "AND NOT (error = 900 AND exception LIKE '%no server is available%') "
+        f"AND NOT (error = 234 AND event_type = 'MergeParts' AND {ALWAYS_FETCH_MERGED_PART_LOGGED_TABLE}) "
         "AND NOT (error = 344 AND exception LIKE '%merges with CLEANUP are not allowed%')"
     )
     # `SYSTEM RESTORE DATABASE REPLICA` on a healthy database with tables fails on its replica's `digest` node, which is expected.
