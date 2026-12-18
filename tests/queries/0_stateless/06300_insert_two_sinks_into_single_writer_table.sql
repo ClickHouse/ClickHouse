@@ -1,6 +1,6 @@
 -- Tags: log-engine
 
--- An INSERT whose views write into one TinyLog/Log/StripeLog table from two places fails at once,
+-- An INSERT whose views write into one TinyLog/Log/StripeLog/File table from two places fails at once,
 -- instead of waiting `lock_acquire_timeout` for a lock that its own first sink holds.
 
 SET lock_acquire_timeout = 5;
@@ -14,6 +14,9 @@ DROP TABLE IF EXISTS tgt_log;
 DROP TABLE IF EXISTS src_stripelog;
 DROP TABLE IF EXISTS src2_stripelog;
 DROP TABLE IF EXISTS tgt_stripelog;
+DROP TABLE IF EXISTS src_file;
+DROP TABLE IF EXISTS src2_file;
+DROP TABLE IF EXISTS tgt_file;
 DROP TABLE IF EXISTS src_paths;
 DROP TABLE IF EXISTS mid_paths;
 DROP TABLE IF EXISTS tgt_paths;
@@ -34,8 +37,8 @@ CREATE MATERIALIZED VIEW mv3_tinylog TO tgt_tinylog AS SELECT k FROM src2_tinylo
 INSERT INTO src2_tinylog VALUES (3);
 SELECT 'tinylog', count() FROM tgt_tinylog;
 
--- A refreshable view runs its own INSERT with one sink.
-CREATE MATERIALIZED VIEW rmv_tinylog REFRESH EVERY 1 YEAR APPEND TO tgt_tinylog AS SELECT 4 AS k;
+-- A refreshable view runs its own INSERT with one sink. `all_replicas = 1` keeps the refresh on this replica in a Replicated database.
+CREATE MATERIALIZED VIEW rmv_tinylog REFRESH EVERY 1 YEAR SETTINGS all_replicas = 1 APPEND TO tgt_tinylog AS SELECT 4 AS k;
 SYSTEM WAIT VIEW rmv_tinylog;
 SELECT 'tinylog', count() FROM tgt_tinylog;
 
@@ -67,6 +70,19 @@ CREATE MATERIALIZED VIEW mv3_stripelog TO tgt_stripelog AS SELECT k FROM src2_st
 INSERT INTO src2_stripelog VALUES (3);
 SELECT 'stripelog', count() FROM tgt_stripelog;
 
+-- File
+CREATE TABLE src_file (k Int32) ENGINE = Null;
+CREATE TABLE src2_file (k Int32) ENGINE = Null;
+CREATE TABLE tgt_file (k Int32) ENGINE = File(TSV);
+INSERT INTO tgt_file VALUES (2);
+CREATE MATERIALIZED VIEW mv1_file TO tgt_file AS SELECT k FROM src_file;
+CREATE MATERIALIZED VIEW mv2_file TO tgt_file AS SELECT k FROM src_file;
+INSERT INTO src_file VALUES (1); -- { serverError NOT_IMPLEMENTED }
+SELECT 'file', arraySort(groupArray(k)) FROM tgt_file;
+CREATE MATERIALIZED VIEW mv3_file TO tgt_file AS SELECT k FROM src2_file;
+INSERT INTO src2_file VALUES (3);
+SELECT 'file', arraySort(groupArray(k)) FROM tgt_file;
+
 -- One view into the TinyLog table, reached by two paths.
 CREATE TABLE src_paths (k Int32) ENGINE = Null;
 CREATE TABLE mid_paths (k Int32) ENGINE = Null;
@@ -95,6 +111,9 @@ DROP TABLE mv3_log;
 DROP TABLE mv1_stripelog;
 DROP TABLE mv2_stripelog;
 DROP TABLE mv3_stripelog;
+DROP TABLE mv1_file;
+DROP TABLE mv2_file;
+DROP TABLE mv3_file;
 DROP TABLE mva_paths;
 DROP TABLE mvb_paths;
 DROP TABLE mvt_paths;
@@ -109,6 +128,9 @@ DROP TABLE tgt_log;
 DROP TABLE src_stripelog;
 DROP TABLE src2_stripelog;
 DROP TABLE tgt_stripelog;
+DROP TABLE src_file;
+DROP TABLE src2_file;
+DROP TABLE tgt_file;
 DROP TABLE src_paths;
 DROP TABLE mid_paths;
 DROP TABLE tgt_paths;

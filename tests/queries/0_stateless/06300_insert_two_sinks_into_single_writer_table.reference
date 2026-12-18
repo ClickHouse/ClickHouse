@@ -8,5 +8,7 @@ log	2
 stripelog	0
 stripelog	1
 stripelog	2
+file	[2]
+file	[2,3]
 paths	0
 set	1	1
