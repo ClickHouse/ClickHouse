@@ -29,22 +29,21 @@ Expression (Project names)
           Expression ((Before ORDER BY + Projection))
             Aggregating
               JoinLogical (Shuffle HashJoin  swapped swapped)
-                ShuffleExchange
-                  JoinLogical (Shuffle HashJoin )
-                    ShuffleExchange
-                      JoinLogical (Shuffle HashJoin  swapped)
-                        Expression (Change column names to column identifiers)
+                JoinLogical (Shuffle HashJoin )
+                  ShuffleExchange
+                    JoinLogical (Shuffle HashJoin  swapped)
+                      Expression (Change column names to column identifiers)
+                        ShuffleExchange
+                          ReadFromMergeTree (ParallelRead default.orders)
+                      Expression (Change column names to column identifiers)
+                        ShuffleExchange
+                          ReadFromMergeTree (ParallelRead default.customer)
+                  Expression ((WHERE + (Create the result of IN for the matched rows + (Project names + Projection))))
+                    Filter (HAVING)
+                      Aggregating
+                        Expression ((Before GROUP BY + Change column names to column identifiers))
                           ShuffleExchange
-                            ReadFromMergeTree (ParallelRead default.orders)
-                        Expression ((WHERE + Create result for always true EXISTS expression))
-                          Filter (((WHERE + (Renaming correlated columns to equivalent expressions in subquery + (Change column names to column identifiers + (Project names + (Projection + (Change column names to column identifiers + (Project names + Projection))))))) + HAVING))
-                            Aggregating
-                              Expression ((((WHERE + (Renaming correlated columns to equivalent expressions in subquery + (Change column names to column identifiers + (Project names + (Projection + (Change column names to column identifiers + (Project names + Projection))))))) + HAVING) + (Before GROUP BY + Change column names to column identifiers)))
-                                ShuffleExchange
-                                  ReadFromMergeTree (ParallelRead default.lineitem)
-                    Expression (Change column names to column identifiers)
-                      ShuffleExchange
-                        ReadFromMergeTree (ParallelRead default.customer)
+                            ReadFromMergeTree (ParallelRead default.lineitem)
                 ShuffleExchange
                   Aggregating
                     Expression (Change column names to column identifiers)

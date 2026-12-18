@@ -6,7 +6,6 @@
 #include <Processors/QueryPlan/Optimizations/projectionsCommon.h>
 #include <Storages/MergeTree/WhatIf/HypotheticalProjection.h>
 #include <Columns/ColumnConst.h>
-#include <Common/FieldAccurateComparison.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionsLogical.h>
 #include <Functions/IFunctionAdaptors.h>
@@ -51,6 +50,7 @@
 #include <Planner/PlannerProjection.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/parseColumnsListForTableFunction.h>
 #include <Interpreters/GatherFunctionQuantileVisitor.h>
 #include <Storages/MergeTree/MergeTreeDataSelectExecutor.h>
 #include <Storages/MergeTree/MergeTreeIndices.h>
@@ -148,14 +148,7 @@ static bool matchDAGNodeToAST(const ActionsDAG::Node * node, const ASTPtr & ast)
     }
 
     if (const auto * literal = ast->as<ASTLiteral>())
-    {
-        if (node->type != ActionsDAG::ActionType::COLUMN || !node->column)
-            return false;
-        const auto * const_col = typeid_cast<const ColumnConst *>(node->column.get());
-        if (!const_col)
-            return false;
-        return accurateEquals(const_col->getField(), literal->value);
-    }
+        return isConstantOfLiteral(*node, literal->value);
 
     return false;
 }
@@ -215,8 +208,6 @@ static bool doesQueryFilterImplyProjectionWhere(
         if (const auto * projection_select = projection_query_ast->as<ASTSelectQuery>())
         {
             if (projection_select->with())
-                return false;
-            if (projection_select->select() && containsAliases(projection_select->select()))
                 return false;
         }
     }
@@ -320,16 +311,11 @@ struct AggregateProjectionInfo
 /// Ideally, this should be pre-calculated and stored inside ProjectionDescription.
 static AggregateProjectionInfo getAggregatingProjectionInfo(
     const ProjectionDescription & projection,
+    const StorageInMemoryMetadata & table_metadata,
     const ContextPtr & context,
-    const StorageMetadataPtr & metadata_snapshot,
     const Block & key_virtual_columns)
 {
-    auto source_columns = metadata_snapshot->getColumns().getByNames(
-        GetColumnsOptions(GetColumnsOptions::All).withSubcolumns(), projection.required_columns);
-    /// a projection that only counts rows can need no column, but the planner needs a table with a column
-    if (source_columns.empty())
-        source_columns = metadata_snapshot->getColumns().getAllPhysical();
-    ProjectionPlanner projection_planner(projection.query_ast, ColumnsDescription(std::move(source_columns)), context);
+    ProjectionPlanner projection_planner(projection.query_ast, projection.createQuerySource(table_metadata), createContextForStoredDefinition(context));
 
     AggregateProjectionInfo info;
     info.context = projection_planner.getContext();
@@ -477,7 +463,7 @@ static void appendAggregateFunctions(
     {
         const auto & aggregate = aggregates[i];
         const auto & match = matched_aggregates[i];
-        auto type = std::make_shared<DataTypeAggregateFunction>(aggregate.function, match.argument_types, aggregate.parameters);
+        auto type = make_intrusive<DataTypeAggregateFunction>(aggregate.function, match.argument_types, aggregate.parameters);
 
         /// The type of the state stored in the projection, as the aggregation header builds it. It can differ from the
         /// query's (e.g. `quantile(0.3)` in projection and `quantile(0.5)` in query), and then the cast below makes
@@ -486,7 +472,7 @@ static void appendAggregateFunctions(
         if (!input)
             input = &proj_dag.addInput(
                 match.description->column_name,
-                std::make_shared<DataTypeAggregateFunction>(match.description->function, match.argument_types, match.description->parameters));
+                make_intrusive<DataTypeAggregateFunction>(match.description->function, match.argument_types, match.description->parameters));
 
         const auto * node = input;
 
@@ -969,7 +955,7 @@ static AggregateProjectionCandidates getAggregateProjectionCandidates(
     if (can_use_minmax_projection)
     {
         const auto * projection = &*(metadata->minmax_count_projection);
-        auto info = getAggregatingProjectionInfo(*projection, context, metadata, key_virtual_columns);
+        auto info = getAggregatingProjectionInfo(*projection, *metadata, context, key_virtual_columns);
         if (auto proj_dag = analyzeAggregateProjection(info, dag, query_index, keys, aggregates, max_set_size_for_match))
         {
             AggregateProjectionCandidate candidate{.info = std::move(info), .dag = std::move(*proj_dag)};
@@ -1033,7 +1019,7 @@ static AggregateProjectionCandidates getAggregateProjectionCandidates(
             if (projection->where_clause_ast && dag.filter_node && dag.dag)
                 dag.filter_node = buildResidualFilterNode(original_filter, projection->where_clause_ast, *dag.dag);
 
-            auto info = getAggregatingProjectionInfo(*projection, context, metadata, key_virtual_columns);
+            auto info = getAggregatingProjectionInfo(*projection, *metadata, context, key_virtual_columns);
             if (auto proj_dag = analyzeAggregateProjection(info, dag, query_index, keys, aggregates, max_set_size_for_match))
             {
                 AggregateProjectionCandidate candidate{.info = std::move(info), .dag = std::move(*proj_dag)};
@@ -1121,7 +1107,7 @@ static AggregateProjectionCandidates getAggregateProjectionCandidates(
         if (projection->where_clause_ast && dag.filter_node && dag.dag)
             dag.filter_node = buildResidualFilterNode(original_filter, projection->where_clause_ast, *dag.dag);
 
-        auto info = getAggregatingProjectionInfo(*projection, context, metadata, key_virtual_columns);
+        auto info = getAggregatingProjectionInfo(*projection, *metadata, context, key_virtual_columns);
         if (auto proj_dag = analyzeAggregateProjection(info, dag, query_index, keys, aggregates, max_set_size_for_match))
         {
             AggregateProjectionCandidate candidate{.info = std::move(info), .dag = std::move(*proj_dag)};
@@ -1248,7 +1234,8 @@ static Block makeBlockFromStatistics(
             /// after `KILL MUTATION`). A conversion that keeps the representation (e.g. an extended
             /// `Enum`) leaves the values, and so the statistics, valid. A part without the column
             /// (added after the part was written) is read, so that its `DEFAULT` is evaluated.
-            auto part_column = part->tryGetColumn(stats_aggregate.column_name);
+            /// A column that the part does not hold is not taken for a subcolumn of another column named like it.
+            auto part_column = part->tryGetColumnForTable(stats_aggregate.column_name, metadata->getColumns());
             const auto * metadata_column = metadata->getColumns().tryGet(stats_aggregate.column_name);
             if (!part_column || !metadata_column
                 || !isRepresentationPreservingConversion(part_column->type.get(), metadata_column->type.get()))
@@ -1401,7 +1388,7 @@ static Block makeBlockFromStatistics(
 
         block.insert(ColumnWithTypeAndName(
             std::move(column),
-            std::make_shared<DataTypeAggregateFunction>(function, function->getArgumentTypes(), stats_aggregate.aggregate->parameters),
+            make_intrusive<DataTypeAggregateFunction>(function, function->getArgumentTypes(), stats_aggregate.aggregate->parameters),
             stats_aggregate.aggregate->column_name));
     }
 
@@ -2012,8 +1999,12 @@ UseProjectionsResult optimizeUseAggregateProjections(
 
                 size_t parent_reading_marks = parent_reading_select_result->selected_marks;
                 if (candidate.projection == hypothetical_projection)
-                    hypothetical->outcome.forced = relax_projection_checks && candidate.sum_marks > parent_reading_marks;
-                if (!relax_projection_checks && candidate.sum_marks > parent_reading_marks)
+                {
+                    hypothetical->outcome.forced
+                        = relax_projection_checks && !projectionBeatsParent(candidate.sum_marks, parent_reading_marks, true);
+                    hypothetical->outcome.parent_marks = parent_reading_marks;
+                }
+                if (!relax_projection_checks && !projectionBeatsParent(candidate.sum_marks, parent_reading_marks, true))
                 {
                     auto message = PreformattedMessage::create(
                         "Projection {} is usable but requires reading {} marks, which is not better than the original table with {} marks",
@@ -2181,7 +2172,7 @@ UseProjectionsResult optimizeUseAggregateProjections(
 
         Block block_with_count{
             {createSingleCountStateColumn(agg_count, exact_count),
-             std::make_shared<DataTypeAggregateFunction>(agg_count, DataTypes{}, Array{}),
+             make_intrusive<DataTypeAggregateFunction>(agg_count, DataTypes{}, Array{}),
              candidates.only_count_column}};
 
         /// The exact count optimization may modify the `ReadFromMergeTree` to use `ReadFromPreparedSource`.
