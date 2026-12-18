@@ -13,6 +13,7 @@ namespace DB
 {
 
 class Block;
+class ColumnsDescription;
 class IDataPartStorage;
 class IDataType;
 class IMergeTreeDataPart;
@@ -24,6 +25,7 @@ struct MergeTreeSettings;
 using MergeTreeSettingsPtr = std::shared_ptr<const MergeTreeSettings>;
 struct StorageInMemoryMetadata;
 using StorageMetadataPtr = std::shared_ptr<const StorageInMemoryMetadata>;
+struct WriteSettings;
 
 /// Index that for each part stores min and max values of a set of columns. This allows quickly excluding
 /// parts based on conditions on these columns imposed by a query.
@@ -52,10 +54,12 @@ public:
 
     using WrittenFiles = std::vector<std::unique_ptr<WriteBufferFromFileBase>>;
 
-    [[nodiscard]] WrittenFiles store(StorageMetadataPtr metadata_snapshot, IDataPartStorage & part_storage, Checksums & checksums, const MergeTreeSettingsPtr & storage_settings) const;
-    [[nodiscard]] WrittenFiles store(const NamesAndTypesList & columns, IDataPartStorage & part_storage, Checksums & checksums, const MergeTreeSettingsPtr & storage_settings) const;
+    [[nodiscard]] WrittenFiles store(StorageMetadataPtr metadata_snapshot, IDataPartStorage & part_storage, Checksums & checksums, const MergeTreeSettingsPtr & storage_settings, const WriteSettings & settings) const;
+    [[nodiscard]] WrittenFiles store(const NamesAndTypesList & columns, IDataPartStorage & part_storage, Checksums & checksums, const MergeTreeSettingsPtr & storage_settings, const WriteSettings & settings) const;
 
-    void update(const Block & block, const NamesAndTypesList & columns);
+    /// A column of the index that the block does not hold by its name is a subcolumn. It is taken from the column
+    /// that the table gives the name (`table_columns`), as the partition key expression takes it.
+    void update(const Block & block, const NamesAndTypesList & columns, const ColumnsDescription & table_columns);
     void merge(const MergeTreePartMinMaxIndex & other);
 
     /// Repair the block column ranges of an index inherited from `source_part` when that part does not

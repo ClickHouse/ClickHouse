@@ -473,6 +473,15 @@ struct ResourceGuardSessionDataHooks : public Poco::Net::IHTTPSessionDataHooks
         request.finish(0, link);
     }
 
+    void atUnrequested(int bytes) override
+    {
+        /// The bytes came inside another request, where waiting for a slot could wait for that request itself:
+        /// they are charged to the budget of the queue instead, so that the next requests pay for them.
+        if (link.queue)
+            link.queue->adjustBudget(0, bytes);
+        ProfileEvents::increment(request.metrics->cost, static_cast<ProfileEvents::Count>(bytes));
+    }
+
     ResourceLink link;
     ResourceGuard::Request request;
     bool active = false; // Whether `request` is active (granted by the scheduler and not yet finished)
@@ -600,11 +609,11 @@ private:
                 Session::reconnect(connect_time);
                 ProfileEvents::increment(metrics.created);
             }
-            /// Poco can reconnect from inside sendRequest when the borrowed connection turns out
+            /// Poco can reconnect from inside `sendRequestHeaders` when the borrowed connection turns out
             /// to be dead. The idle time of the socket that is going to carry the request was
             /// sampled when `getPooledConnection` handed it out, and `assignFrom` carried it over;
             /// a freshly opened socket gets zero from `notifySocketInode`. The connection itself is
-            /// published by `sendRequest` once the request has gone out, so it describes this
+            /// published by `sendRequestHeaders` once the request has gone out, so it describes this
             /// socket, not the discarded one.
             notifySocketInode();
         }
@@ -622,7 +631,7 @@ private:
         }
 
         /// Installs IO scheduling hooks and per-thread throttlers on the session.
-        /// It has to run before any socket I/O of the exchange starts, so both send entrypoints call it.
+        /// It has to run before any socket I/O of the exchange starts.
         void installTransportHooks(const Poco::Net::HTTPRequest & request)
         {
             // Set data hooks for IO scheduling
@@ -636,18 +645,18 @@ private:
                 Session::setSendThrottler(throttler);
         }
 
-        /// Runs one of Poco's send entrypoints, recording the connection that carried the request.
+        /// Sends the request, recording the connection that carried it.
         ///
-        /// Only for a request that is going to be logged: the pool is shared by many callers that
-        /// never read it, and they should not pay for the sampling.
+        /// The recording is only for a request that is going to be logged: the pool is shared by
+        /// many callers that never read it, and they should not pay for the sampling.
         ///
         /// The connection is published only after the send returns, i.e. once the request has
         /// actually been written to the socket. Anything that throws before that - a failed
         /// reconnect of a dead keep-alive socket, the IO scheduler refusing the request in the
         /// data hooks - leaves the slot empty, so the row the caller writes for the error does
         /// not claim a connection that never carried it.
-        template <typename Send>
-        decltype(auto) sendWithConnectionInfo(const Poco::Net::HTTPRequest & request, Send && send)
+        Poco::Net::HTTPClientSession::BodyInfo
+        sendRequestHeaders(Poco::Net::HTTPRequest & request, UInt64 * connect_time, UInt64 * first_byte_time) override
         {
             const bool capture_connection_info = isHTTPConnectionInfoCaptureEnabled();
             if (capture_connection_info)
@@ -655,7 +664,7 @@ private:
 
             installTransportHooks(request);
 
-            decltype(auto) result = send();
+            auto body_info = Session::sendRequestHeaders(request, connect_time, first_byte_time);
             if (capture_connection_info)
                 publishConnectionInfo();
             ++requests_on_socket;
@@ -665,20 +674,7 @@ private:
             /// user was holding, not one that was idle in the pool.
             last_idle_time = Poco::Timespan(0);
 
-            return result;
-        }
-
-        Poco::Net::HTTPClientSession::BodyInfo
-        sendRequestHeaders(Poco::Net::HTTPRequest & request, UInt64 * connect_time, UInt64 * first_byte_time) override
-        {
-            return sendWithConnectionInfo(request, [&]() { return Session::sendRequestHeaders(request, connect_time, first_byte_time); });
-        }
-
-        /// `getConnection` hands out a full `Poco::Net::HTTPClientSession`, so callers may still use the
-        /// legacy iostream API. It does not go through `sendRequestHeaders`, hence the separate override.
-        std::ostream & sendRequest(Poco::Net::HTTPRequest & request, UInt64 * connect_time, UInt64 * first_byte_time) override
-        {
-            return sendWithConnectionInfo(request, [&]() -> std::ostream & { return Session::sendRequest(request, connect_time, first_byte_time); });
+            return body_info;
         }
 
         void reset() override
@@ -742,7 +738,7 @@ private:
         /// identity the first time we see it.
         ///
         /// Called on every route by which a session gets a connected socket: `doConnect`, the
-        /// `reconnect` override (which Poco also uses for the lazy connect inside sendRequest), and
+        /// `reconnect` override (which Poco also uses for the lazy connect inside `sendRequestHeaders`), and
         /// the copy made by `assignFrom` when a connection is stored for reuse. The identity is
         /// derived from the socket itself, so calling it again for a socket already seen is
         /// harmless: `publishConnectionInfo` does that as a safety net, but only for requests that
@@ -866,9 +862,7 @@ private:
         /// A connection can only be reused when both the request and the response of the last
         /// exchange were transferred to the end: anything left unsent or unread would be taken
         /// for a part of the next request or response.
-        /// Not `const`: for a chunked response body the check has to peek into the socket to tell
-        /// a body that ended exactly at the last chunk from a truncated one.
-        bool isCompleted()
+        [[nodiscard]] bool isCompleted() const
         {
             return Session::isRequestBodyComplete() && Session::isResponseBodyComplete();
         }

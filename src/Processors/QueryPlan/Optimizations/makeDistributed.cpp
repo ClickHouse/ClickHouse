@@ -54,6 +54,7 @@
 #include <Storages/SelectQueryInfo.h>
 #include <Storages/StorageInMemoryMetadata.h>
 #include <fmt/ranges.h>
+#include <Common/CurrentThread.h>
 #include <Common/logger_useful.h>
 
 
@@ -441,6 +442,10 @@ std::optional<PreformattedMessage> getReasonChildPlanSetsCannotBeShipped(QueryPl
 std::optional<PreformattedMessage>
 getReasonPlanCannotBeDistributed(QueryPlan::Node & root, const QueryPlanOptimizationSettings & optimization_settings)
 {
+    /// The distributed executor takes the query context from the current thread.
+    if (!CurrentThread::tryGetQueryContext())
+        return PreformattedMessage::create("make_distributed_plan requires a query context, and the plan is built outside of a query");
+
     /// A distributed read is bucketed and pinned to the coordinator's part list, so it cannot be
     /// served from a projection (`ReadFromMergeTree::serialize` refuses it) and
     /// `disableProjectionsForDistributedPlan` turns projection rewrites off for a distributed plan.
@@ -1082,8 +1087,11 @@ void tryMakeDistributedRead(QueryPlan::Node & node, QueryPlan::Nodes & nodes, co
     {
         /// Check if table is big enough for distributed read
         /// TODO: implement better logic for choosing number of parallel readers
+        /// A read narrowed to its top-K granules (see `tryOptimizeTopK`) is small for this reason only. Only the buckets
+        /// carry the narrowed marks to the workers, which read the whole table otherwise.
         auto analysis_result = read_from_merge_tree_step->getOrCreateAnalyzedResult();
-        if (analysis_result && analysis_result->selected_rows <= optimization_settings.distributed_plan_max_rows_to_broadcast)
+        if (analysis_result && analysis_result->selected_rows <= optimization_settings.distributed_plan_max_rows_to_broadcast
+            && !read_from_merge_tree_step->isSelectedForTopKFilterOptimization())
             return;
 
         if (configured_bucket_count == 0)

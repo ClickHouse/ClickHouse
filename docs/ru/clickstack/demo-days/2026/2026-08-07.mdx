@@ -25,7 +25,11 @@ keywords: ['ClickStack', 'Демо-дни']
 
 Пропущенные бакеты делают накопившуюся очередь заметной. Значение семь означает, что семь запланированных окон проверки были пропущены и обработаны позже.
 
-**Связанные PR:** [#2833](https://github.com/hyperdxio/hyperdx/pull/2833) модель чтения проверок оповещений и GET /alerts/:id/evaluations, [#2834](https://github.com/hyperdxio/hyperdx/pull/2834) сохранение ошибок проверок оповещений и аналитики в AlertHistory, [#2835](https://github.com/hyperdxio/hyperdx/pull/2835) страница сведений об оповещении с историей проверок
+<Note>
+  История проверок доступна на странице сведений об оповещении. Конечная точка `GET /alerts/:id/evaluations` является внутренней для интерфейса: она не входит в публичный API ClickStack (`/api/v2`) и не предоставляется через ClickHouse Cloud API. Получить историю проверок через эту конечную точку с помощью ключа API невозможно.
+</Note>
+
+**Связанные PR:** [#2833](https://github.com/hyperdxio/hyperdx/pull/2833) модель чтения проверок оповещений и внутренняя конечная точка интерфейса, [#2834](https://github.com/hyperdxio/hyperdx/pull/2834) сохранение ошибок проверок оповещений и аналитики в AlertHistory, [#2835](https://github.com/hyperdxio/hyperdx/pull/2835) страница сведений об оповещении с историей проверок
 
 ## Оценка использования инструментов метрик в MCP с помощью evals {#measuring-metric-tool-adoption-in-the-mcp-with-evals}
 

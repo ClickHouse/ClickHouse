@@ -64,14 +64,14 @@ ColumnsDescription StorageSystemAsynchronousMetrics::getColumnsDescription()
 {
     auto description = ColumnsDescription
     {
-        {"metric", std::make_shared<DataTypeString>(), "Metric name."},
-        {"value", std::make_shared<DataTypeFloat64>(), "Metric value. For key-value metrics (broken down per CPU core, block device, disk, ...) it is NaN, and the values are in the `key_values` column."},
-        {"key_values", std::make_shared<DataTypeMap>(std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), std::make_shared<DataTypeFloat64>()), "Values of a key-value metric, e.g. keyed by the CPU core number or the block device name. Empty for scalar metrics."},
-        {"description", std::make_shared<DataTypeString>(), "Metric description."},
+        {"metric", make_intrusive<DataTypeString>(), "Metric name."},
+        {"value", make_intrusive<DataTypeFloat64>(), "Metric value. For key-value metrics (broken down per CPU core, block device, disk, ...) it is NaN, and the values are in the `key_values` column."},
+        {"key_values", make_intrusive<DataTypeMap>(make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), make_intrusive<DataTypeFloat64>()), "Values of a key-value metric, e.g. keyed by the CPU core number or the block device name. Empty for scalar metrics."},
+        {"description", make_intrusive<DataTypeString>(), "Metric description."},
     };
 
     description.setAliases({
-        {"name", std::make_shared<DataTypeString>(), "metric"}
+        {"name", make_intrusive<DataTypeString>(), "metric"}
     });
 
     return description;
