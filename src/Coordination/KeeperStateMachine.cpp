@@ -3,6 +3,7 @@
 #include <cerrno>
 #include <chrono>
 #include <exception>
+#include <limits>
 #include <optional>
 #include <string>
 #include <Coordination/CoordinationSettings.h>
@@ -169,6 +170,12 @@ void KeeperStateMachine::init()
             std::lock_guard lock(snapshots_lock);
 
             auto snapshot_buf = snapshot_manager.deserializeSnapshotBufferFromDisk(latest_log_index);
+            if (latest_log_index == std::numeric_limits<uint64_t>::max()
+                || snapshot_manager.deserializeSnapshotMetadataFromBuffer(snapshot_buf)->get_last_log_idx()
+                    == std::numeric_limits<uint64_t>::max())
+                throw Exception(
+                    ErrorCodes::CORRUPTED_DATA, "The last log index of the snapshot is the maximum value and has no next log index");
+
             auto new_storage = KeeperStorage::create(
                 keeper_context->getCoordinationSettings()[CoordinationSetting::dead_session_check_period_ms].totalMilliseconds(),
                 superdigest, keeper_context, /* initialize_system_nodes */ false);
@@ -518,6 +525,49 @@ bool conflictsWithRemovedSubtree(std::string_view path, RequestPathKind kind, st
     return kind == RequestPathKind::Subtree || path == Coordination::parentNodePath(subtree_root);
 }
 
+}
+
+bool KeeperStateMachine::discardLogNotContinuingSnapshot()
+{
+    auto snapshot = last_snapshot();
+    if (!log_store || !snapshot)
+        return false;
+
+    const uint64_t snapshot_idx = snapshot->get_last_log_idx();
+    const uint64_t snapshot_term = snapshot->get_last_log_term();
+    const uint64_t start_idx = log_store->start_index();
+    const uint64_t next_slot = log_store->next_slot();
+
+    uint64_t checked_idx = 0;
+    if (snapshot_idx >= start_idx && snapshot_idx < next_slot)
+    {
+        if (log_store->term_at(snapshot_idx) == snapshot_term)
+            return false;
+        checked_idx = snapshot_idx;
+    }
+    else if (snapshot_idx + 1 == start_idx && start_idx < next_slot)
+    {
+        /// A compaction or a `discard_all` up to the snapshot's index left this log. Only an older version, whose install
+        /// compacted before checking the term, leaves one that does not continue the snapshot. Terms never decrease along a log,
+        /// so a log continuing the snapshot starts with a term >= the snapshot's; a higher term proves nothing, so the log is kept.
+        if (log_store->term_at(start_idx) >= snapshot_term)
+            return false;
+        checked_idx = start_idx;
+    }
+    else
+        return false;
+
+    LOG_WARNING(
+        log,
+        "Log entry {} has term {}, so the log does not continue the snapshot at index {} with term {}, discarding logs {} - {}",
+        checked_idx,
+        log_store->term_at(checked_idx),
+        snapshot_idx,
+        snapshot_term,
+        start_idx,
+        next_slot - 1);
+    log_store->discard_all(snapshot_idx);
+    return true;
 }
 
 std::optional<KeeperStateMachine::OrphanLogTailConflict>
@@ -2382,7 +2432,7 @@ struct LocalSnapshotLoader : private boost::noncopyable, public ISnapshotLoader
         }
 
         LOG_INFO(log_, "Opening snapshot file {} for chunked transfer", full_path);
-        fd = ::open(full_path.string().c_str(), O_RDONLY);
+        fd = ::open(full_path.string().c_str(), O_RDONLY | O_CLOEXEC);
         if (fd < 0)
         {
             LOG_WARNING(log_, "Error opening {}, error: {}, errno: {}", full_path, errnoToString(), errno);

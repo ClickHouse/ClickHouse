@@ -2060,6 +2060,10 @@ For the query to run successfully, the following conditions must be met:
 - If the source part has non-adaptive index granularity, both tables must have the same `index_granularity`: such a part stores no per-mark row counts, so the destination table's value is used to interpret its marks.
 - The destination table must include all indices and projections from the source table. If the `enforce_index_structure_match_on_partition_manipulation` setting is enabled in destination table, the indices and projections must be identical. Otherwise, the destination table can have a superset of the source table's indices and projections.
 
+<Note>
+On `SharedMergeTree`, `REPLACE PARTITION`, `ATTACH PARTITION ... FROM` and `MOVE PARTITION ... TO TABLE` don't wait for other replicas, whatever the [`alter_sync`](/reference/settings/session-settings/alter#alter_sync) value. A read on another replica right after the statement can miss the new parts. See [`ALTER` and mutation visibility](/products/cloud/features/infrastructure/shared-merge-tree#alter-and-mutation-visibility).
+</Note>
+
 ## MOVE PARTITION TO TABLE {#move-partition-to-table}
 
 ```sql
