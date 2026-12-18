@@ -197,6 +197,7 @@ Iceberg::ManifestFileIterator::ManifestFileEntriesHandle getManifestFileEntriesH
     LoggerPtr log,
     const ManifestFileCacheKey & cache_key,
     Int32 table_snapshot_schema_id,
+    Int32 table_format_version,
     IcebergSchemaProcessor::LegacySchemaScopePtr legacy_schema_scope)
 {
     auto cacheable_info = getManifestFile(
@@ -207,7 +208,8 @@ Iceberg::ManifestFileIterator::ManifestFileEntriesHandle getManifestFileEntriesH
         cache_key.manifest_file_path);
 
     return getManifestFileEntriesHandle(
-        cacheable_info, persistent_table_components, local_context, cache_key, table_snapshot_schema_id, std::move(legacy_schema_scope));
+        cacheable_info, persistent_table_components, local_context, cache_key, table_snapshot_schema_id, table_format_version,
+        std::move(legacy_schema_scope));
 }
 
 Iceberg::ManifestFileIterator::ManifestFileEntriesHandle getManifestFileEntriesHandle(
@@ -216,22 +218,11 @@ Iceberg::ManifestFileIterator::ManifestFileEntriesHandle getManifestFileEntriesH
     ContextPtr local_context,
     LoggerPtr log,
     const ManifestFileCacheKey & cache_key,
-    Int32 table_snapshot_schema_id)
+    Int32 table_snapshot_schema_id,
+    Int32 table_format_version)
 {
     return getManifestFileEntriesHandle(
-        object_storage, persistent_table_components, local_context, log, cache_key, table_snapshot_schema_id,
-        persistent_table_components.schema_processor->getLegacySchemaScope());
-}
-
-Iceberg::ManifestFileIterator::ManifestFileEntriesHandle getManifestFileEntriesHandle(
-    const ManifestFileCacheableInfo & manifest_file,
-    const PersistentTableComponents & persistent_table_components,
-    ContextPtr local_context,
-    const ManifestFileCacheKey & cache_key,
-    Int32 table_snapshot_schema_id)
-{
-    return getManifestFileEntriesHandle(
-        manifest_file, persistent_table_components, local_context, cache_key, table_snapshot_schema_id,
+        object_storage, persistent_table_components, local_context, log, cache_key, table_snapshot_schema_id, table_format_version,
         persistent_table_components.schema_processor->getLegacySchemaScope());
 }
 
@@ -241,6 +232,20 @@ Iceberg::ManifestFileIterator::ManifestFileEntriesHandle getManifestFileEntriesH
     ContextPtr local_context,
     const ManifestFileCacheKey & cache_key,
     Int32 table_snapshot_schema_id,
+    Int32 table_format_version)
+{
+    return getManifestFileEntriesHandle(
+        manifest_file, persistent_table_components, local_context, cache_key, table_snapshot_schema_id, table_format_version,
+        persistent_table_components.schema_processor->getLegacySchemaScope());
+}
+
+Iceberg::ManifestFileIterator::ManifestFileEntriesHandle getManifestFileEntriesHandle(
+    const ManifestFileCacheableInfo & manifest_file,
+    const PersistentTableComponents & persistent_table_components,
+    ContextPtr local_context,
+    const ManifestFileCacheKey & cache_key,
+    Int32 table_snapshot_schema_id,
+    Int32 table_format_version,
     IcebergSchemaProcessor::LegacySchemaScopePtr legacy_schema_scope)
 {
     auto iterator = Iceberg::ManifestFileIterator::create(
@@ -255,6 +260,7 @@ Iceberg::ManifestFileIterator::ManifestFileEntriesHandle getManifestFileEntriesH
         local_context,
         nullptr,
         table_snapshot_schema_id,
+        table_format_version,
         std::move(legacy_schema_scope));
 
     while (iterator->next())
@@ -296,6 +302,13 @@ ManifestFileCacheKeys getManifestList(
         /// still reference v1 manifest lists, and those do not carry the v2-only
         /// `sequence_number`/`content` columns.
         const Int64 manifest_list_format_version = manifest_list_deserializer.getFormatVersionFromManifestFileMetadata();
+
+        /// Iceberg Java before 1.5 names the file counts `added_data_files_count` etc.
+        auto files_count_field = [&](const char * name, const char * old_name)
+        { return manifest_list_deserializer.hasPath(name) ? name : old_name; };
+        const char * added_files_count_field = files_count_field(f_added_files_count, f_added_data_files_count);
+        const char * existing_files_count_field = files_count_field(f_existing_files_count, f_existing_data_files_count);
+        const char * deleted_files_count_field = files_count_field(f_deleted_files_count, f_deleted_data_files_count);
 
         ManifestFileCacheKeys manifest_file_cache_keys;
 
@@ -361,7 +374,7 @@ ManifestFileCacheKeys getManifestList(
             Int32 partition_spec_id = static_cast<Int32>(
                 manifest_list_deserializer.getValueFromRowByName(i, f_partition_spec_id, TypeIndex::Int32).safeGet<Int32>());
             Int64 live_files_count = 0;
-            for (const auto * count_field : {f_added_files_count, f_existing_files_count})
+            for (const auto * count_field : {added_files_count_field, existing_files_count_field})
             {
                 if (!manifest_list_deserializer.hasPath(count_field))
                     continue;
@@ -377,6 +390,18 @@ ManifestFileCacheKeys getManifestList(
                         i,
                         count_field);
             }
+            Int64 entries_count = 0;
+            for (const auto * count_field : {added_files_count_field, existing_files_count_field, deleted_files_count_field})
+            {
+                auto count = manifest_list_deserializer.hasPath(count_field)
+                    ? manifest_list_deserializer.getValueFromRowByName(i, count_field) : Field();
+                if (count.isNull() || count.safeGet<Int64>() < 0
+                    || common::addOverflow(entries_count, count.safeGet<Int64>(), entries_count))
+                {
+                    entries_count = -1;
+                    break;
+                }
+            }
 
             std::optional<UInt64> first_row_id;
             if (manifest_list_format_version > 2 && manifest_list_deserializer.hasPath(f_manifest_first_row_id))
@@ -388,7 +413,8 @@ ManifestFileCacheKeys getManifestList(
 
             manifest_file_cache_keys.emplace_back(
                 manifest_file_name, manifest_length, added_sequence_number, added_snapshot_id.safeGet<Int64>(), content_type,
-                partition_spec_id, parsePartitionFieldSummaries(manifest_list_deserializer, i), live_files_count, first_row_id);
+                partition_spec_id, parsePartitionFieldSummaries(manifest_list_deserializer, i), live_files_count, first_row_id,
+                entries_count);
 
             insertRowToLogTable(
                 local_context,
