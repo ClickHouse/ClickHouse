@@ -27,8 +27,7 @@ namespace DB
   *
   * The step is judged against two limits:
   *  - half the spill threshold, see `crossesLimits`;
-  *  - the memory that the query can still allocate. `realloc` charges the new buffer before it releases the old one,
-  *    and one bucket per build slot can be in it at once, so the check also covers that.
+  *  - the remaining query memory. `realloc` charges both buffers during a resize. Up to `num_slots` workers can resize one bucket each.
   */
 class JoinGrowthBudget
 {
@@ -53,8 +52,7 @@ public:
     /// The budget of the next hash table of the join. Call it before the first insert.
     Table & addTable() { return tables.emplace_back(*this); }
 
-    /// The budget keeps a pointer to `total_bytes`, the byte count of the join, and reads it during the build. `buckets` is the
-    /// number of buckets of each hash table. Call it before the first insert.
+    /// The budget reads `total_bytes` throughout the build. Set the bucket count and worker limit before each two-level round.
     void configure(const std::atomic<size_t> & total_bytes_, size_t cell_size_, size_t buckets_, size_t num_slots_);
 
     /// The threshold of `SpillingHashJoin`, 0 if the join cannot spill. Call it before the first insert.

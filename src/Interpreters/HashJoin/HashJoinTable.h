@@ -1,7 +1,6 @@
 #pragma once
 
 #include <Interpreters/HashJoin/AddedColumns.h>
-#include <Interpreters/HashJoin/BuildSlots.h>
 #include <Interpreters/HashJoin/HashJoin.h>
 #include <Interpreters/HashJoin/JoinUsedFlags.h>
 #include <Interpreters/HashJoin/KeyGetter.h>
@@ -229,64 +228,48 @@ public:
     template <typename Maps>
     bool holds() const { return std::holds_alternative<Maps>(maps); }
 
-    /// The arena of build stream `stream`. No other call may use it at the same time.
-    Arena & arena(size_t stream) { return *arenas[stream]; }
+    /// Only one worker may use an arena at a time.
+    Arena & arena(size_t worker) { return *arenas[worker]; }
     size_t arenaBytes() const;
-    /// Sets the size up to which the arena chunks double, see `arena_chunk_bytes`. Call it before the first insert.
+    /// Include alignment padding in `bytes`. The bound assumes each allocation fits in 1/32 of the smallest chunk.
+    size_t arenaGrowthBound(const Arena & arena, size_t bytes) const;
+    /// Sets the size up to which arena chunks double, see `arena_chunk_bytes`. Call it before the first insert.
     void setArenaChunkBytes(size_t bytes);
+    size_t arenaChunkBytes() const { return arena_chunk_bytes; }
     /// Moves out the arenas that hold memory. They are freed when the caller drops the result.
     std::vector<std::unique_ptr<Arena>> releaseArenas();
 
-    /// The rows of a stored block to insert.
-    struct InsertRows
+    struct SketchRows
     {
         const ColumnRawPtrs & key_columns;
         const ScatteredBlock::Selector & selector;
-        UInt32 stored_block_no;
         std::optional<NullMapView> null_map;
         const JoinCommon::JoinMask & join_mask;
     };
 
-    /// What `insert` reads from the join.
-    struct InsertSettings
+    /// With zero `cells`, the bucket grows as keys arrive. Zero `reserved_cells` allows unrestricted growth.
+    void setRoundBucketSize(size_t cells, bool robin_hood, size_t reserved_cells)
     {
-        bool any_take_last_row;
-        bool enable_software_prefetch;
-        bool must_keep_right_blocks;
-        std::optional<TypeIndex> asof_type;
-        ASOFJoinInequality asof_inequality;
-    };
-
-    /// Routes `rows` over the slots and inserts the rows of each slot under its lock. Keys and row lists go to the arena of
-    /// build stream `stream`, which no other call uses at the same time. Calls `add_bytes(bytes, true)` under the lock with
-    /// the growth of the slot's buffers, and `add_bytes(bytes, false)` after the insert with the growth of the arena. Before it
-    /// inserts rows that can allocate in the arena, it calls `reserve_arena(bytes)` with what the arena can have grown by during
-    /// this insert once they are in, estimated from the average key bytes per row of the block. If that returns false, it tries
-    /// fewer rows. A failed one-row reservation or a slot with refused bucket growth sets `BuildResult::capacity_limit_reached`.
-    /// Defined in `InsertKeys.h` and instantiated in `InsertKeysMaps*.cpp`, one file per map.
-    template <typename Maps>
-    BuildResult insert(
-        const InsertSettings & settings,
-        const InsertRows & rows,
-        size_t stream,
-        absl::FunctionRef<void(size_t, bool)> add_bytes,
-        absl::FunctionRef<bool(size_t)> reserve_arena);
-
-    /// The buckets of the next round get at least `cells` cells each, see `BuildSlots::setRoundBucketSize`, in the Robin Hood mode if
-    /// `robin_hood` or `robinHoodBucket`. Unless `may_grow`, the inserts of the round never grow a bucket. Call it while no insert runs.
-    void setRoundBucketSize(size_t cells, bool robin_hood, bool may_grow)
-    {
-        slots.setRoundBucketSize(cells, roundMaxFillPercent(cells, robin_hood), robin_hood, may_grow);
-        round_sized = true;
-        round_refuses_growth = !may_grow;
+        round_cells = cells;
+        round_robin_hood = robin_hood;
+        round_reserved_cells = reserved_cells;
+        bucket_states.fill({.stop = {.growth_disabled = reserved_cells != 0}});
     }
 
-    /// The inserts of the next round do not size the buckets: they grow as the keys come.
-    void leaveRoundUnsized()
+    /// Only the worker that owns this bucket touches its state.
+    template <typename Bucket>
+    const JoinGrowthStop & prepareBucket(Bucket & bucket, size_t index)
     {
-        slots.allowGrowth();
-        round_sized = false;
-        round_refuses_growth = false;
+        auto & state = bucket_states[index];
+        if constexpr (!is_partitioned_fixed_table<Bucket>)
+        {
+            if (!state.prepared)
+            {
+                sizeBucket(bucket, state.stop);
+                state.prepared = true;
+            }
+        }
+        return state.stop;
     }
 
     /// Whether a round puts a bucket of `cells` cells in the Robin Hood mode for its size alone, see `enable_robin_hood_hash_for_joins`.
@@ -302,24 +285,22 @@ public:
     /// The fill above which an insert of a round grows a bucket of `cells` cells, in the Robin Hood mode if `robin_hood`.
     size_t roundMaxFillPercent(size_t cells, bool robin_hood) const
     {
-        return robin_hood || robinHoodBucket(cells) ? HashJoin::JoinTwoLevelHashTableGrower::robin_hood_max_fill_percent
-                                                    : round_max_fill_percent;
+        using Grower = HashJoin::JoinTwoLevelHashTableGrower;
+        return robin_hood || robinHoodBucket(cells) ? Grower::robin_hood_max_fill_percent : Grower::round_max_fill_percent;
     }
 
     /// The buckets that a round sizes, 0 for a map that has all its cells from the start.
     size_t roundBuckets() const;
 
-    /// Estimates routing and selector bytes for `rows` selected rows, plus prepared keys and skip masks for `block_rows` source rows.
-    /// Returns zero without scatter. Excludes packed `keysN` arrays and temporary buffers used to hash composite keys.
-    size_t scatterBytes(size_t rows, size_t block_rows) const;
-
-    /// The cells that a bucket grows to while `keys` keys come, from the reserve at its first insert, see
-    /// `BuildSlots::reserveOnFirstInsert`. 0 if it ends in the Robin Hood mode.
+    /// Existing buckets can be larger than the size chosen for this round.
+    size_t plannedCells(size_t cells) const;
+    static constexpr size_t min_round_keys = 128;
+    /// Cells reached by growing from `min_round_keys`. Zero if the bucket ends in Robin Hood mode.
     size_t grownBucketCells(size_t keys) const;
 
-    /// Adds to `sketch` the keys of the rows that `insert` takes, skipping those with a `NULL` key or filtered out by the
+    /// Adds to `sketch` the keys to insert, skipping rows with a `NULL` key or filtered out by the
     /// `ON` mask. The sketch belongs to the caller's build stream.
-    void sketchKeys(const InsertRows & rows, JoinKeySketch & sketch) const;
+    void sketchKeys(const SketchRows & rows, JoinKeySketch & sketch) const;
 
     /// Scans for the non-joined rows of a join with a used flag per cell. Walks the buckets `b` with `b % num_shares == share`
     /// from `cursor`. Appends to `words` the refs of the cells whose flag is unset, and stops once `max_rows` rows are appended.
@@ -367,10 +348,9 @@ public:
         dispatchType([&]<Type TYPE>() { typedMap<TYPE, Maps>(*this).forEachMapped(std::forward<F>(f)); });
     }
 
-    /// Computes bucket cell ranges and prefix sums, direct-addressed min/max bounds, and AMAC support. Call after the last `insert`.
+    /// Computes bucket cell ranges and prefix sums, direct-addressed min/max bounds, and AMAC support. Call after the last build round.
     void freezeForProbing();
-    /// Computes the bucket prefixes of a two-level map, which number its cells for a lookup of the probe, without the rest of
-    /// `freezeForProbing`. Call it after a round, while no insert runs.
+    /// Refresh the cell offsets for known-key lookups after a round, while no insert runs.
     void computeBucketPrefixes();
 
     bool shouldUseAmacLookup(HashJoinAmacMode mode) const
@@ -422,11 +402,11 @@ public:
         return typedMap<TYPE, Maps>(*this);
     }
 
-private:
-    template <Type TYPE, typename Maps, typename Self>
-    static auto & typedMap(Self & self)
+    /// Calls `f.template operator()<Maps>()` with the maps kind of the table.
+    template <typename F>
+    decltype(auto) dispatchMaps(F && f) const
     {
-        return *std::get<Maps>(self.maps).template mapOf<TYPE>();
+        return std::visit([&]<typename Maps>(const Maps &) -> decltype(auto) { return f.template operator()<Maps>(); }, maps);
     }
 
     /// Calls `f.template operator()<TYPE>()` with the key type of the table.
@@ -444,97 +424,31 @@ private:
         UNREACHABLE();
     }
 
-    [[noreturn]] static void throwKeysNotRecoverable(Type type);
+private:
+    friend struct JoinPartitionedBuild::BuildTask;
 
-    /// Does `insert` for the key type `TYPE`, which must be `type()`. Keys and row lists go to `arena`.
-    template <Type TYPE, typename Maps>
-    BuildResult insertTyped(
-        const InsertSettings & settings,
-        const InsertRows & rows,
-        Arena & arena,
-        absl::FunctionRef<void(size_t, bool)> add_bytes,
-        absl::FunctionRef<bool(size_t)> reserve_arena);
-
-    /// Bounds arena growth after `setArenaChunkBytes`. Include alignment padding in `bytes` and in the size of each allocation.
-    /// The bound assumes every allocation since setup fits in 1/32 of the smallest chunk. Larger ones can leave longer unused tails.
-    size_t arenaGrowthBound(const Arena & arena, size_t bytes) const;
-
-    /// Whether each bucket of `slot` takes its new keys without growing: `bucket_rows[b]` of them in bucket `b`, or `slot_rows`
-    /// in every bucket if `bucket_rows` is `nullptr`. Call under the slot lock.
-    template <typename Map>
-    bool rowsFitInRound(const Map & map, size_t slot, const UInt32 * bucket_rows, size_t slot_rows) const
+    template <Type TYPE, typename Maps, typename Self>
+    static auto & typedMap(Self & self)
     {
-        if constexpr (is_partitioned_fixed_table<Map>)
-            return true;
-        else
-        {
-            for (size_t bucket = slot; bucket < Map::NUM_BUCKETS; bucket += slots.size())
-                if (map.impls[bucket].getGrower().overflow((bucket_rows ? bucket_rows[bucket] : slot_rows) + map.impls[bucket].size()))
-                    return false;
-            return true;
-        }
+        return *std::get<Maps>(self.maps).template mapOf<TYPE>();
     }
 
-    /// Routes each row the way `map` places its key: by `map.hash` and `getBucketOfKey`. If `bucket_rows` is set, adds the
-    /// routed row count of each bucket to it.
-    template <Type TYPE, bool is_asof_join, typename Map>
-    std::vector<ScatteredBlock::Selector> scatterBySlot(
-        const Map & map, const InsertRows & rows, [[maybe_unused]] PaddedPODArray<UInt128> & prebuilt_keys, UInt32 * bucket_rows) const
+    [[noreturn]] static void throwKeysNotRecoverable(Type type);
+
+    template <typename Bucket>
+    void sizeBucket(Bucket & bucket, JoinGrowthStop & stop)
     {
-        using KeyGetter = KeyGetterForType<TYPE, Map>::Type;
-
-        if constexpr (requires { KeyGetter::has_pre_computed_hashes; })
-            static_assert(!KeyGetter::has_pre_computed_hashes, "Bucket routing assumes the map computes the hash it places by");
-
-        const auto & key_columns = rows.key_columns;
-        const auto & selector = rows.selector;
-
-        KeyGetter key_getter = createJoinKeyGetter<KeyGetter, is_asof_join>(key_columns, key_sizes);
-
-        /// The rows are routed by these keys below, and the slot inserts read them too.
-        if constexpr (PreparedKeyGetter<KeyGetter>)
-            key_getter.buildAllKeys(selector, prebuilt_keys);
-
-        /// Nothing here outlives the call: the key holders are read for their hash, never persisted.
-        Arena scratch_pool;
-
-        const size_t num_rows = selector.size();
-        const size_t num_slots = slots.size();
-
-        PODArray<UInt32> row_to_slot(num_rows);
-        std::vector<size_t> counts(num_slots, 0);
-        for (size_t i = 0; i < num_rows; ++i)
+        if (round_cells)
+            bucket.resizeWithMaxFill(round_cells, roundMaxFillPercent(round_cells, round_robin_hood), round_robin_hood);
+        else
         {
-            auto key_holder = key_getter.getKeyHolder(selector[i], scratch_pool);
-            const auto & key = keyHolderGetKey(key_holder);
-
-            const size_t bucket = getBucketOfKey<Map>(key, map.hash(key));
-            /// The slot count is a power of two, so this is `bucket % num_slots`.
-            const auto slot = static_cast<UInt32>(bucket & (num_slots - 1));
-            row_to_slot[i] = slot;
-            ++counts[slot];
-            if (bucket_rows)
-                ++bucket_rows[bucket];
+            /// `reserve` starts with two cells per key. An earlier round may already have reached the reservation.
+            bucket.reserve(round_reserved_cells ? std::min(min_round_keys, round_reserved_cells / 2) : min_round_keys);
+            if (round_reserved_cells && bucket.getBufferSizeInCells() >= round_reserved_cells)
+                bucket.getGrower().applyRoundFillLimit();
         }
-
-        std::vector<ScatteredBlock::Selector::IndexesPtr> indexes;
-        indexes.reserve(num_slots);
-        for (size_t slot = 0; slot < num_slots; ++slot)
-        {
-            auto column = ScatteredBlock::Selector::Indexes::create();
-            column->getData().reserve(counts[slot]);
-            indexes.push_back(std::move(column));
-        }
-
-        for (size_t i = 0; i < num_rows; ++i)
-            indexes[row_to_slot[i]]->getData().push_back(selector[i]);
-
-        std::vector<ScatteredBlock::Selector> result;
-        result.reserve(num_slots);
-        for (auto & column : indexes)
-            result.emplace_back(std::move(column));
-
-        return result;
+        bucket.getGrower().growth_stop = &stop;
+        bucket.getGrower().reserved_cells = round_reserved_cells;
     }
 
     template <Type TYPE, typename Maps>
@@ -635,31 +549,29 @@ private:
     bool tryConvertToFixedHashMapImpl(Maps & maps_);
 
     template <Type TYPE, typename Maps>
-    void sketchKeysTyped(const InsertRows & rows, JoinKeySketch & sketch) const;
+    void sketchKeysTyped(const SketchRows & rows, JoinKeySketch & sketch) const;
 
     Type key_type;
     JoinKeyRange key_range;
     Sizes key_sizes;
     HashJoin::MapsVariant maps;
-    /// One arena per build stream, for the strings of string keys and the nodes of the row ref lists. `Arena` is unsynchronized,
-    /// and calls of one stream never overlap. Neither kind of allocation needs contiguity or rollback, so a key and its list can
-    /// be in different arenas. The arenas are behind pointers so that `releaseArenas` can move them out and free them alone.
+    /// A worker may append to a list whose key another worker copied. Both arenas live until `releaseArenas` transfers ownership.
     std::vector<std::unique_ptr<Arena>> arenas;
-    /// After `setArenaChunkBytes`, the arena chunks double from `initial_arena_chunk_bytes` up to `arena_chunk_bytes`, a power
-    /// of two so that the doubling stops at it, as `arenaGrowthBound` assumes. An arena frees its chunks by recursion, and an
-    /// unchecked round can grow it far past the budget, so `arena_chunk_bytes` is at least `min_arena_chunk_bytes`. Until
-    /// then it is zero, and the arenas grow as a default `Arena` does. Only a round that checks a limited spill budget relies
-    /// on `arenaGrowthBound`, and `HashJoin::setSpillBudget` sets the size for such a budget.
+    /// `Arena` frees chunks recursively. The minimum chunk size limits recursion depth in unchecked rounds.
     static constexpr size_t initial_arena_chunk_bytes = 4096;
     static constexpr size_t min_arena_chunk_bytes = 64 * 1024;
     static constexpr size_t max_arena_chunk_bytes = 4 * 1024 * 1024;
     size_t arena_chunk_bytes = 0;
-    BuildSlots slots;
-    /// A bucket that a round sized grows only once it is filled above this, unless it is in the Robin Hood mode.
-    static constexpr size_t round_max_fill_percent = 75;
-    /// Set by `setRoundBucketSize` and `leaveRoundUnsized` while no insert runs.
-    bool round_sized = false;
-    bool round_refuses_growth = false;
+
+    struct BucketState
+    {
+        JoinGrowthStop stop;
+        bool prepared = false;
+    };
+    std::array<BucketState, NUM_HASH_TABLE_BUCKETS> bucket_states{};
+    size_t round_cells = 0;
+    size_t round_reserved_cells = 0;
+    bool round_robin_hood = false;
     /// When the buckets of the maps switch to the Robin Hood mode.
     RobinHoodMode robin_hood_buckets = RobinHoodMode::Never;
     std::atomic<size_t> num_keys = 0;

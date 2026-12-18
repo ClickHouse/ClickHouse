@@ -3,6 +3,7 @@
 #include <Columns/ColumnDecimal.h>
 #include <Columns/ColumnFixedString.h>
 #include <Columns/ColumnNullable.h>
+#include <Columns/ColumnSparse.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnsNumber.h>
@@ -152,6 +153,43 @@ bool Hash128ManyRows::addParts(const IColumn & column, std::vector<Part> & parts
         return true;
     }
     return false;
+}
+
+size_t Hash128ManyRows::maxScratchBytes(const ColumnRawPtrs & columns)
+{
+    if constexpr (!hashes_many_rows)
+        return 0;
+
+    size_t parts_count = 0;
+    size_t fixed_bytes = 0;
+    auto count_parts = [&](this auto && self, const IColumn & column) -> void
+    {
+        if (const auto * tuple = typeid_cast<const ColumnTuple *>(&column))
+        {
+            for (const auto & element : tuple->getColumns())
+                self(*element);
+        }
+        else if (const auto * nullable = typeid_cast<const ColumnNullable *>(&column))
+            self(nullable->getNestedColumn());
+        /// A later block can store the same field densely, even inside a tuple.
+        else if (const auto * sparse = typeid_cast<const ColumnSparse *>(&column))
+            self(sparse->getValuesColumn());
+        else
+        {
+            ++parts_count;
+            if (typeid_cast<const ColumnFixedString *>(&column) || isNumberColumn(column))
+                fixed_bytes += column.sizeOfValueIfFixed();
+        }
+    };
+    for (const auto * column : columns)
+        count_parts(*column);
+
+    /// Skipped rows can force a copy even for `Layout::Fixed`. Count both allocations
+    /// while `parts` or `buffer` doubles in size.
+    using Buffer = decltype(buffer);
+    const size_t chunk = std::max(max_chunk_bytes, chunk_rows * fixed_bytes);
+    const size_t bytes = std::bit_ceil(chunk + Buffer::pad_left + Buffer::pad_right);
+    return bytes + bytes / 2 + 3 * parts_count * sizeof(Part);
 }
 
 Hash128ManyRows::Hash128ManyRows(const ColumnRawPtrs & key_columns_)

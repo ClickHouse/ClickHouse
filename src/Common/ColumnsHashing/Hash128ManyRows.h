@@ -23,6 +23,9 @@ public:
     /// left unset. `skip` may be nullptr, then no row is skipped.
     void buildRange(size_t begin, size_t end, UInt128 * __restrict keys, const UInt8 * skip);
 
+    /// Upper bound on the heap space used by `parts` and the copy buffer for `buildRange`.
+    [[nodiscard]] static size_t maxScratchBytes(const ColumnRawPtrs & columns);
+
     /// Whether `buildRange` hashes the rows in batches, rather than with `build` for each row.
     [[nodiscard]] bool hashesRowsInBatches() const { return layout != Layout::PerRow; }
 

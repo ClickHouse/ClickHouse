@@ -2112,8 +2112,10 @@ The server successfully detected this situation and will download merged part fr
     \
     M(JoinBuildPostProcessingMicroseconds, "Elapsed time of post-processing steps after building the right JOIN side.", ValueType::Microseconds) \
     M(HashJoinSketchKeysMicroseconds, "Time hash joins spent on the pass over the keys of each right block when it was added, summed over the build streams. The pass adds the keys to the estimate of the number of distinct keys.", ValueType::Microseconds) \
-    M(HashJoinBuildRounds, "Number of rounds of hash joins. A round inserts the waiting right blocks into the hash tables, and sizes the tables for the number of keys it estimates. It does not size a fixed-size table, such as the one for a key of one or two bytes. Nor does it size the tables of a join with `OR` in its `ON` clause, or of a round that could take the join to `max_bytes_in_join`: these grow as the keys come. A round that has no room for its tables under the spill threshold or the memory limits counts too, and inserts nothing.", ValueType::Number) \
+    M(HashJoinBuildRounds, "Number of nonempty hash join build rounds, including those refused before insertion. A round sizes resizable tables from its estimate of distinct keys. Buckets can grow on demand for `OR` joins or when the join may reach `max_bytes_in_join`.", ValueType::Number) \
     M(HashJoinBuildRoundMicroseconds, "Elapsed time of the rounds of hash joins (see `HashJoinBuildRounds`).", ValueType::Microseconds) \
+    M(HashJoinBuildScatterReservedBytes, "Extra bytes reserved across hash join build rounds for queued output and larger scatter batches, beyond one block per worker.", ValueType::Bytes) \
+    M(HashJoinBuildPartitions, "Sum of bucket counts for parallel hash joins with resizable tables, counted once per build across all rounds and clauses.", ValueType::Number) \
     \
     M(JoinBuildRowStoreMicroseconds, "Elapsed time transforming the right JOIN side payload into row-major format.", ValueType::Microseconds) \
     \

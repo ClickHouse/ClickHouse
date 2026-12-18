@@ -178,12 +178,15 @@ HashJoinTable::HashJoinTable(
     HashTableGrowthBudget * growth_budget)
     : key_type(layout.two_level ? toTwoLevelType(key_class) : key_class)
     , key_sizes(std::move(key_sizes_))
-    , slots(layout.num_slots)
     /// The two-level maps have the Robin Hood grower, except the direct-addressed ones, whose buckets a round never sizes.
     , robin_hood_buckets(layout.two_level ? robin_hood_mode : RobinHoodMode::Never)
 {
     joinDispatchInit(kind, strictness, maps, maps_kind);
     std::visit([&](auto & maps_) { maps_.create(key_type, robin_hood_mode, growth_budget); }, maps);
+
+    /// Allocate lookup metadata with the table. Closing a refused round must be able to
+    /// refresh the offsets of known keys without allocating under memory pressure.
+    computeBucketPrefixes();
 
     arenas.reserve(layout.num_build_streams);
     for (size_t stream = 0; stream < layout.num_build_streams; ++stream)
@@ -226,7 +229,6 @@ size_t HashJoinTable::arenaBytes() const
 
 std::vector<std::unique_ptr<Arena>> HashJoinTable::releaseArenas()
 {
-    /// An arena allocates its first chunk on its first use, so the arena of a stream that inserted nothing holds nothing.
     std::vector<std::unique_ptr<Arena>> res;
     for (auto & arena : arenas)
         if (arena && arena->allocatedBytes() != 0)
@@ -367,27 +369,19 @@ size_t HashJoinTable::roundBuckets() const
         maps);
 }
 
-size_t HashJoinTable::scatterBytes(size_t rows, size_t block_rows) const
+size_t HashJoinTable::plannedCells(size_t cells) const
 {
-    if (slots.size() <= 1 || !rows)
-        return 0;
-    return std::visit(
-        [&](const auto & maps_)
+    size_t total = 0;
+    std::visit([&](const auto & maps_)
+    {
+        maps_.visit(key_type, [&]<typename Table>(const std::shared_ptr<Table> & table)
         {
-            using Maps = std::remove_cvref_t<decltype(maps_)>;
-            return dispatchType(
-                [&]<Type TYPE>() -> size_t
-                {
-                    using Map = JoinMapOf<TYPE, Maps>;
-                    /// The slot of each row and the selectors of the slots, see `scatterBySlot`.
-                    size_t bytes = rows * (sizeof(UInt32) + sizeof(UInt64));
-                    /// Count the key and both skip masks that `buildAllKeys` holds for an indexed selector.
-                    if constexpr (PreparedKeyGetter<typename KeyGetterForType<TYPE, Map>::Type>)
-                        bytes += block_rows * (sizeof(UInt128) + 2 * sizeof(UInt8));
-                    return bytes;
-                });
-        },
-        maps);
+            if constexpr (!is_partitioned_fixed_table<Table>)
+                for (const auto & bucket : table->impls)
+                    total += std::max(cells, bucket.getBufferSizeInCells());
+        });
+    }, maps);
+    return total;
 }
 
 size_t HashJoinTable::grownBucketCells(size_t keys) const
@@ -395,7 +389,7 @@ size_t HashJoinTable::grownBucketCells(size_t keys) const
     if (roundBuckets() == 1)
     {
         HashJoin::JoinHashTableGrowerSingleLevel grower;
-        grower.set(BuildSlots::min_keys_per_bucket);
+        grower.set(min_round_keys);
         while (grower.overflow(keys))
             grower.increaseSize();
         return grower.bufSize();
@@ -404,14 +398,14 @@ size_t HashJoinTable::grownBucketCells(size_t keys) const
     HashJoin::JoinTwoLevelHashTableGrower grower;
     /// With `OnMemoryPressure` a bucket switches to the Robin Hood mode only when the budget says so, which a plan cannot know.
     grower.setRobinHoodMode(robin_hood_buckets == RobinHoodMode::Always ? RobinHoodMode::Always : RobinHoodMode::Never, nullptr);
-    grower.set(BuildSlots::min_keys_per_bucket);
+    grower.set(min_round_keys);
     while (grower.overflow(keys))
         grower.increaseSize();
     return grower.isRobinHood() ? 0 : grower.bufSize();
 }
 
 template <HashJoin::Type TYPE, typename Maps>
-void HashJoinTable::sketchKeysTyped(const InsertRows & rows, JoinKeySketch & sketch) const
+void HashJoinTable::sketchKeysTyped(const SketchRows & rows, JoinKeySketch & sketch) const
 {
     using Map = JoinMapOf<TYPE, Maps>;
     using KeyGetter = typename KeyGetterForType<TYPE, Map>::Type;
@@ -511,15 +505,12 @@ void HashJoinTable::sketchKeysTyped(const InsertRows & rows, JoinKeySketch & ske
     sketch.markChanged();
 }
 
-void HashJoinTable::sketchKeys(const InsertRows & rows, JoinKeySketch & sketch) const
+void HashJoinTable::sketchKeys(const SketchRows & rows, JoinKeySketch & sketch) const
 {
-    std::visit(
-        [&](const auto & maps_)
-        {
-            using Maps = std::decay_t<decltype(maps_)>;
-            dispatchType([&]<Type TYPE>() { sketchKeysTyped<TYPE, Maps>(rows, sketch); });
-        },
-        maps);
+    dispatchMaps([&]<typename Maps>()
+    {
+        dispatchType([&]<Type TYPE>() { sketchKeysTyped<TYPE, Maps>(rows, sketch); });
+    });
 }
 
 /// The keys are reinterpreted signed values, so the range is computed in wrapping unsigned arithmetic.
