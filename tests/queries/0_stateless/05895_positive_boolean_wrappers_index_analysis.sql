@@ -24,6 +24,8 @@ DROP TABLE IF EXISTS t_nkf2;
 DROP TABLE IF EXISTS t_nku;
 DROP TABLE IF EXISTS t_nkd1;
 DROP TABLE IF EXISTS t_nkd2;
+DROP TABLE IF EXISTS t_nkdec1;
+DROP TABLE IF EXISTS t_nkdec2;
 
 CREATE TABLE t
 (
@@ -249,7 +251,7 @@ INSERT INTO t_nkf1 VALUES (nan), (1), (NULL);
 INSERT INTO t_nkf2 VALUES (nan), (1), (NULL);
 SELECT 'nullable float join values', (SELECT count() FROM t_nkf1 JOIN t_nkf2 ON (t_nkf1.x = t_nkf2.y) = 1), (SELECT count() FROM t_nkf1, t_nkf2 WHERE (t_nkf1.x = t_nkf2.y) = 1);
 SELECT 'nullable join on or keys', countIf(explain ILIKE '%Type: inner%'), countIf(explain ILIKE '%Type: cross%') FROM (EXPLAIN PLAN SELECT count() FROM t_nk1 JOIN t_nk2 ON ((t_nk1.a = t_nk2.b) OR (t_nk1.c = t_nk2.d)) = 1);
--- A key that is not a column keeps the wrapper, as does a pair of keys with no common type or with `Dynamic` inside.
+-- A key that is not a column keeps the wrapper, as does a pair of keys of different types or with `Dynamic` inside.
 SELECT 'nullable stateful key', count() FROM (EXPLAIN QUERY TREE SELECT count() FROM t_nk1 JOIN t_nk2 ON (t_nk1.a + rowNumberInAllBlocks() = t_nk2.b) = 1) WHERE explain LIKE '%function_name: equals%';
 SELECT 'nullable non-deterministic key', count() FROM (EXPLAIN QUERY TREE SELECT count() FROM t_nk1 JOIN t_nk2 ON (t_nk1.a + rand() = t_nk2.b) = 1) WHERE explain LIKE '%function_name: equals%';
 SELECT 'nullable throwing key', count() FROM (EXPLAIN QUERY TREE SELECT count() FROM t_nk1 JOIN t_nk2 ON ((t_nk1.a = t_nk2.b) OR (t_nk1.c = intDiv(t_nk2.d, t_nk2.b))) = 1) WHERE explain LIKE '%function_name: equals%';
@@ -260,6 +262,12 @@ CREATE TABLE t_nkd2 (arr Array(Dynamic), b Nullable(Int32)) ENGINE = Memory;
 INSERT INTO t_nkd1 VALUES ([1], 1), ([2], NULL);
 INSERT INTO t_nkd2 VALUES ([1], 1), ([3], 3);
 SELECT 'nullable nested dynamic join values', count() FROM t_nkd1 JOIN t_nkd2 ON ((t_nkd1.arr = t_nkd2.arr) AND (t_nkd1.a = t_nkd2.b)) = 1;
+-- A JOIN casts keys of different types to a common type, which can throw where `equals` does not.
+CREATE TABLE t_nkdec1 (a Nullable(Int32), c Decimal64(0)) ENGINE = Memory;
+CREATE TABLE t_nkdec2 (b Nullable(Int32), d Decimal64(18)) ENGINE = Memory;
+INSERT INTO t_nkdec1 VALUES (1, 100);
+INSERT INTO t_nkdec2 VALUES (1, 0);
+SELECT 'nullable decimal keys of two scales', count() FROM t_nkdec1 JOIN t_nkdec2 ON ((t_nkdec1.a = t_nkdec2.b) OR (t_nkdec1.c = t_nkdec2.d)) = 1;
 
 DROP TABLE t;
 DROP TABLE m;
@@ -281,3 +289,5 @@ DROP TABLE t_nkf2;
 DROP TABLE t_nku;
 DROP TABLE t_nkd1;
 DROP TABLE t_nkd2;
+DROP TABLE t_nkdec1;
+DROP TABLE t_nkdec2;

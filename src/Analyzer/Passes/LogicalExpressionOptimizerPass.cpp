@@ -26,7 +26,6 @@
 #include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/TypeTree.h>
-#include <DataTypes/getLeastSupertype.h>
 #include <Functions/ComparisonOrderDomain.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/indexHint.h>
@@ -84,7 +83,7 @@ static const IQueryTreeNode * getTableOfKeyColumn(const IQueryTreeNode & node)
     return source.get();
 }
 
-/// `x = y`, or an `and`/`or` of such, over columns of two tables, on types where a JOIN key matches exactly the pairs `equals` matches.
+/// `x = y`, or an `and`/`or` of such, over columns of two tables, on one type where a JOIN key matches exactly the pairs `equals` matches.
 static bool isJoinKeyCondition(const FunctionNode & function)
 {
     const auto & arguments = function.getArguments().getNodes();
@@ -101,7 +100,8 @@ static bool isJoinKeyCondition(const FunctionNode & function)
     const auto * rhs_table = getTableOfKeyColumn(*arguments[1]);
     const auto & lhs_type = arguments[0]->getResultType();
     const auto & rhs_type = arguments[1]->getResultType();
-    return lhs_table && rhs_table && lhs_table != rhs_table && tryGetLeastSupertype(DataTypes{lhs_type, rhs_type})
+    return lhs_table && rhs_table && lhs_table != rhs_table
+        && removeLowCardinalityAndNullable(lhs_type)->equals(*removeLowCardinalityAndNullable(rhs_type))
         && !hasDynamicType(lhs_type) && !hasDynamicType(rhs_type)
         && !JoinCommon::keyMatchesValuesEqualsRejects(lhs_type) && !JoinCommon::keyMatchesValuesEqualsRejects(rhs_type);
 }

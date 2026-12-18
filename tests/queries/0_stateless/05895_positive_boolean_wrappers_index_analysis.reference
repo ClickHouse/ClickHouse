@@ -148,3 +148,4 @@ nullable non-deterministic key	2
 nullable throwing key	3
 nullable no common type	2
 nullable nested dynamic join values	1
+nullable decimal keys of two scales	1
