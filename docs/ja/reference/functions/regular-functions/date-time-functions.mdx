@@ -5802,6 +5802,78 @@ SELECT TODAY, CURDATE,CURRENT_DATE
 └────────────┴────────────┴──────────────┘
 ```
 
+## workdaysBetween {#workdaysBetween}
+
+導入バージョン: v26.12.0
+
+`start_date` と `end_date` の間の営業日数を返します。
+`dateDiff('day', start_date, end_date)` と同様に、`start_date` は計算に含まれますが、`end_date` は含まれません。
+両方を含めるには、`end_date + INTERVAL 1 DAY` を渡します。
+
+週末ではなく、かつ `holidays` に含まれていない日が営業日となります。
+デフォルトでは、週末は土曜日と日曜日です。
+
+`start_date` が `end_date` より後の場合、結果は負の値になります。
+`DateTime` および `DateTime64` の引数では、その引数のタイムゾーンにおける日付のみが使用されます。
+
+**構文**
+
+```sql
+workdaysBetween(start_date, end_date[, holidays[, weekend]])
+```
+
+**引数**
+
+* `start_date` — 範囲の初日。[`Date`](/ja/reference/data-types/date) または [`Date32`](/ja/reference/data-types/date32) または [`DateTime`](/ja/reference/data-types/datetime) または [`DateTime64`](/ja/reference/data-types/datetime64)
+* `end_date` — 範囲の最終日の翌日。[`Date`](/ja/reference/data-types/date) または [`Date32`](/ja/reference/data-types/date32) または [`DateTime`](/ja/reference/data-types/datetime) または [`DateTime64`](/ja/reference/data-types/datetime64)
+* `holidays` — 任意。営業日ではない日付。定数である必要があります。日付は任意の順序で指定でき、重複や週末の日付を含んでいても構いません。[`Array(Date)`](/ja/reference/data-types/array) または [`Array(Date32)`](/ja/reference/data-types/array)
+* `weekend` — 任意。営業日ではない曜日。`toDayOfWeek` と同様に、1 (月曜日) から 7 (日曜日) までの番号で指定します。定数である必要があります。デフォルト: `[6, 7]`。[`Array(UInt8)`](/ja/reference/data-types/array)
+
+**戻り値**
+
+`start_date` から `end_date` までの営業日数を返します (`end_date` は含みません) 。[`Int64`](/ja/reference/data-types/int-uint)
+
+**例**
+
+**月曜日から金曜日**
+
+```sql title=Query
+SELECT workdaysBetween(toDate('2026-12-21'), toDate('2027-01-04')) AS res
+```
+
+```response title=Response
+┌─res─┐
+│  10 │
+└─────┘
+```
+
+**祝日を考慮する場合**
+
+```sql title=Query
+SELECT workdaysBetween(
+    toDate('2026-12-21'),
+    toDate('2027-01-04'),
+    [toDate('2026-12-24'), toDate('2026-12-25'), toDate('2026-12-26'), toDate('2027-01-01')]) AS res
+```
+
+```response title=Response
+┌─res─┐
+│   7 │
+└─────┘
+```
+
+**金曜日と土曜日を週末とする場合**
+
+```sql title=Query
+SELECT workdaysBetween(toDate('2026-12-21'), toDate('2027-01-04'), [], [5, 6]) AS res
+```
+
+```response title=Response
+┌─res─┐
+│  10 │
+└─────┘
+```
+
 ## yesterday {#yesterday}
 
 導入バージョン: v1.1.0

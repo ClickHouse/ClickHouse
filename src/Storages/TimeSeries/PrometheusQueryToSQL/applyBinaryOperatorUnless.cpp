@@ -51,12 +51,12 @@ SQLQueryPiece applyBinaryOperatorUnless(
     {
         SelectQueryBuilder builder;
 
-        bool right_metric_name_dropped = right_argument.metric_name_dropped;
+        MetricNameCount right_metric_name_count = right_argument.metric_name_count;
         builder.select_list.push_back(transformGroupASTForBinaryOperator(
             operator_node,
             make_intrusive<ASTIdentifier>(ColumnNames::Group),
-            /*drop_metric_name=*/ true,
-            right_metric_name_dropped));
+            right_metric_name_count,
+            /*drop_metric_name=*/ true));
         builder.select_list.back()->setAlias(ColumnNames::JoinGroup);
 
         builder.select_list.push_back(makePresenceMask(make_intrusive<ASTIdentifier>(ColumnNames::Values)));
@@ -79,14 +79,14 @@ SQLQueryPiece applyBinaryOperatorUnless(
     ///
     ASTPtr step2;
     {
-        bool left_metric_name_dropped = left_argument.metric_name_dropped;
+        MetricNameCount left_metric_name_count = left_argument.metric_name_count;
         ASTPtr left_join_key = makeJoinKeyColumn(
             left,
             transformGroupASTForBinaryOperator(
                 operator_node,
                 make_intrusive<ASTIdentifier>(ColumnNames::Group),
-                /*drop_metric_name=*/ true,
-                left_metric_name_dropped),
+                left_metric_name_count,
+                /*drop_metric_name=*/ true),
             context);
 
         SelectQueryBuilder builder;
@@ -128,8 +128,7 @@ SQLQueryPiece applyBinaryOperatorUnless(
 
     SQLQueryPiece res{operator_node, ResultType::INSTANT_VECTOR, StoreMethod::VECTOR_GRID};
     res.select_query = std::move(step2);
-    res.metric_name_dropped = left_argument.metric_name_dropped;
-    res.single_metric_name = left_argument.single_metric_name;
+    res.metric_name_count = left_argument.metric_name_count;
 
     res.start_time = left_argument.start_time;
     res.end_time = left_argument.end_time;
