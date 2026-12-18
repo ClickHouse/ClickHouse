@@ -28,12 +28,13 @@
 #include <Storages/StorageDummy.h>
 #include <Storages/StorageInMemoryMetadata.h>
 #include <Storages/buildQueryTreeForShard.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/checkStackSize.h>
 #include <Common/logger_useful.h>
 #include <Common/typeid_cast.h>
 
 #include <algorithm>
-#include <unordered_set>
 
 namespace DB
 {
@@ -196,14 +197,14 @@ struct Branch
     const QueryNode & query;
 };
 
-using Branches = std::vector<Branch>;
+using Branches = VectorWithMemoryTracking<Branch>;
 
 /// Preserve the nesting of `ALL` and `DISTINCT`, including each intermediate common type.
 /// A leaf refers to its already planned read; no query trees are changed while matching.
 struct IntersectTree
 {
     SelectUnionMode mode = SelectUnionMode::INTERSECT_ALL;
-    std::vector<IntersectTree> children;
+    VectorWithMemoryTracking<IntersectTree> children;
     size_t branch_index = 0;
 };
 
@@ -294,15 +295,15 @@ bool hasCommonShardingKey(const Branches & branches, size_t columns)
 
 /// The reads already reflect `optimize_skip_unused_shards`. Subclusters retain the original
 /// shard numbers, whereas `getClusterWithMultipleShards` takes zero-based positions.
-std::vector<size_t> intersectShards(const Branches & branches)
+VectorWithMemoryTracking<size_t> intersectShards(const Branches & branches)
 {
     const auto & shards = branches.front().metadata.cluster->getShardsInfo();
-    std::vector<size_t> indices;
+    VectorWithMemoryTracking<size_t> indices;
     for (size_t i = 0; i < shards.size(); ++i)
         indices.push_back(i);
     for (const auto & branch : branches)
     {
-        std::unordered_set<UInt32> selected;
+        UnorderedSetWithMemoryTracking<UInt32> selected;
         for (const auto & shard : branch.read.getShards())
             selected.insert(shard.shard_info.shard_num);
         std::erase_if(indices, [&](size_t i) { return !selected.contains(shards[i].shard_num); });
@@ -422,7 +423,7 @@ QueryPlan buildRemotePlan(const IntersectTree & tree, const Branches & branches,
     SelectQueryInfo info;
     info.cluster = first.cluster;
     if (indices.size() < first.cluster->getShardCount())
-        info.optimized_cluster = first.cluster->getClusterWithMultipleShards(indices);
+        info.optimized_cluster = first.cluster->getClusterWithMultipleShards({indices.begin(), indices.end()});
     info.planner_context = first.planner_context;
     info.storage_limits = branches.front().read.getStorageLimits();
     info.query_tree = buildShardQuery(tree, branches, makeAliases(branches, expected_header->columns()), shard_context);
@@ -469,7 +470,7 @@ QueryPlan buildRemotePlan(const IntersectTree & tree, const Branches & branches,
 void optimizeColocatedIntersect(QueryPlan & query_plan)
 {
     /// Prefer the largest eligible subtree, but still try its children if some arm is not eligible.
-    std::vector<Node *> stack{query_plan.getRootNode()};
+    VectorWithMemoryTracking<Node *> stack{query_plan.getRootNode()};
     while (!stack.empty())
     {
         auto * node = stack.back();
