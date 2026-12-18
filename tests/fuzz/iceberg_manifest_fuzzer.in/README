@@ -2,7 +2,7 @@ Made by the `iceberg_manifest` adapter of `tests/fuzz/seeds/make_seeds.py` from 
 `../iceberg_metadata_fuzzer.in/README`, at most two per table, named `<table>_<n>`. Each input is the VarUInt size and
 the bytes of the newest `metadata.json` of the table, of the manifest list of its current snapshot (empty for the
 embedded manifests of format version 1) and of the file name of a manifest that it names, followed by the manifest.
-The full set is the `repository-iceberg` source of `make_seeds.py`.
+The full set, without the DuckDB tables, is the `repository-iceberg` source of `make_seeds.py`.
 
 `legacy_v1_1`, `add_columns_with_defaults_in_struct_1` and `add_columns_with_defaults_in_struct_2` contain files of
 the DuckDB Iceberg extension tests (`data_iceberg/duckdb/`), distributed under the MIT License of duckdb-iceberg:
