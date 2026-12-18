@@ -1414,6 +1414,12 @@ getTypedNodesForChainedOptimization(
     return {function_node, first_argument_column_node, column_source, std::move(intermediates)};
 }
 
+bool isOptimizationEnabled(const Settings & settings, bool only_filter_clauses)
+{
+    return settings[Setting::optimize_functions_to_subcolumns]
+        && (!only_filter_clauses || settings[Setting::optimize_functions_to_subcolumns_on_shards]);
+}
+
 /// First pass collects info about identifiers to determine which identifiers are allowed to optimize.
 class FunctionToSubcolumnsVisitorFirstPass : public InDepthQueryTreeVisitorWithContext<FunctionToSubcolumnsVisitorFirstPass>
 {
@@ -1437,7 +1443,7 @@ public:
             query_nodes.push_back(node);
         }
 
-        if (!isOptimizationEnabled())
+        if (!isOptimizationEnabled(getSettings(), only_filter_clauses))
             return;
 
         if (node->as<TableNode>() || node->as<TableFunctionNode>())
@@ -1519,7 +1525,7 @@ public:
             query_nodes.pop_back();
         }
 
-        if (!isOptimizationEnabled())
+        if (!isOptimizationEnabled(getSettings(), only_filter_clauses))
             return;
 
         if (node->as<QueryNode>())
@@ -1612,13 +1618,6 @@ public:
     }
 
 private:
-    [[nodiscard]] bool isOptimizationEnabled() const
-    {
-        const auto & settings = getSettings();
-        return settings[Setting::optimize_functions_to_subcolumns]
-            && (!only_filter_clauses || settings[Setting::optimize_functions_to_subcolumns_on_shards]);
-    }
-
     const bool only_filter_clauses = false;
 
     /// On a storage whose `PREWHERE` takes only top-level columns, a `Map` is read whole if `PREWHERE` reads it or its parent
@@ -1867,13 +1866,6 @@ private:
     SubcolumnSupportCache subcolumn_support_cache;
     const bool only_filter_clauses = false;
 
-    [[nodiscard]] bool isOptimizationEnabled() const
-    {
-        const auto & settings = getSettings();
-        return settings[Setting::optimize_functions_to_subcolumns]
-            && (!only_filter_clauses || settings[Setting::optimize_functions_to_subcolumns_on_shards]);
-    }
-
     [[nodiscard]] bool shouldOptimizeIdentifier(const ColumnInSource & qualified_name, const IQueryTreeNode * node) const
     {
         /// The first pass never counts a correlated use, but the identifier can still be in
@@ -1925,7 +1917,7 @@ public:
 
     void enterImpl(QueryTreeNodePtr & node)
     {
-        if (!isOptimizationEnabled())
+        if (!isOptimizationEnabled(getSettings(), only_filter_clauses))
             return;
 
         if (auto * query_node = node->as<QueryNode>())
@@ -1999,7 +1991,7 @@ public:
 
     void leaveImpl(const QueryTreeNodePtr & node)
     {
-        if (!isOptimizationEnabled())
+        if (!isOptimizationEnabled(getSettings(), only_filter_clauses))
             return;
 
         if (node->as<QueryNode>())

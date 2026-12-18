@@ -4,13 +4,13 @@
 -- optimize_functions_to_subcolumns never applied through a Distributed table; now shards apply
 -- it inside WHERE/PREWHERE, where it cannot change the header expected by the initiator.
 
-SET enable_analyzer = 1;
 SET optimize_functions_to_subcolumns = 1;
 SET optimize_functions_to_subcolumns_on_shards = 1;
 SET enable_parallel_replicas = 0;
 SET log_queries = 1;
 
 DROP VIEW IF EXISTS v_map_shard_plan_remote;
+DROP TABLE IF EXISTS t_map_shard_merge;
 DROP TABLE IF EXISTS t_map_shard;
 DROP TABLE IF EXISTS t_map_shard_dist;
 
@@ -29,6 +29,7 @@ INSERT INTO t_map_shard SELECT
 FROM numbers(1000);
 
 CREATE TABLE t_map_shard_dist AS t_map_shard ENGINE = Distributed(test_shard_localhost, currentDatabase(), t_map_shard);
+CREATE TABLE t_map_shard_merge AS t_map_shard ENGINE = Merge(currentDatabase(), '^t_map_shard(_dist)?$');
 
 CREATE VIEW v_map_shard_plan_remote AS
 SELECT count() AS c FROM t_map_shard_dist
@@ -49,6 +50,12 @@ SELECT count() FROM t_map_shard_dist WHERE tags['k1'] != '' SETTINGS log_comment
 SELECT count() FROM t_map_shard_dist WHERE tags['k1'] != '' SETTINGS log_comment = '04838_map_dist_shard_off', prefer_localhost_replica = 1, serialize_query_plan = 0, optimize_functions_to_subcolumns_on_shards = 0;
 SELECT count() FROM t_map_shard_dist WHERE tags['k1'] != '' SETTINGS log_comment = '04838_map_dist_remote_shard_off', prefer_localhost_replica = 0, serialize_query_plan = 0, optimize_functions_to_subcolumns_on_shards = 0;
 
+-- Merge over MergeTree + Distributed: outer StorageMerge declines subcolumn optimization because
+-- of the Distributed child, so child plans run the shard filter-only pass instead.
+SELECT count() FROM t_map_shard_merge WHERE tags['k1'] != '' SETTINGS log_comment = '04838_map_merge', prefer_localhost_replica = 1, serialize_query_plan = 0;
+SELECT count() FROM t_map_shard_merge WHERE tags['k1'] != '' SETTINGS log_comment = '04838_map_merge_noopt', prefer_localhost_replica = 1, serialize_query_plan = 0, optimize_functions_to_subcolumns = 0;
+SELECT count() FROM t_map_shard_merge WHERE tags['k1'] != '' SETTINGS log_comment = '04838_map_merge_shard_off', prefer_localhost_replica = 1, serialize_query_plan = 0, optimize_functions_to_subcolumns_on_shards = 0;
+
 SELECT count() FROM t_map_shard_dist WHERE mapContainsKey(tags, 'k1');
 SELECT count() FROM t_map_shard_dist WHERE mapContainsKey(tags, 'no_such_key');
 SELECT count() FROM t_map_shard_dist WHERE n IS NULL;
@@ -68,6 +75,7 @@ SELECT substring(tags['k1'], 201) AS v, count() FROM t_map_shard_dist WHERE tags
 SELECT substring(tags['k1'], 201) AS v, count() FROM t_map_shard_dist WHERE tags['k1'] != '' GROUP BY v ORDER BY v SETTINGS prefer_localhost_replica = 1, serialize_query_plan = 1;
 SELECT substring(tags['k1'], 201) AS v, count() FROM t_map_shard_dist WHERE tags['k1'] != '' GROUP BY v ORDER BY v SETTINGS prefer_localhost_replica = 0, serialize_query_plan = 1;
 SELECT id FROM t_map_shard_dist WHERE tags['k1'] != '' ORDER BY id LIMIT 2 SETTINGS prefer_localhost_replica = 0, serialize_query_plan = 0;
+SELECT substring(tags['k1'], 201) AS v, count() FROM t_map_shard_merge WHERE tags['k1'] != '' GROUP BY v ORDER BY v SETTINGS prefer_localhost_replica = 1, serialize_query_plan = 0;
 
 SELECT 'shared alias and non-deterministic filter';
 
@@ -128,6 +136,18 @@ ORDER BY log_comment;
 
 WITH
     (SELECT max(read_bytes) FROM system.query_log
+        WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND is_initial_query AND log_comment = '04838_map_merge_noopt') AS whole_merge_bytes
+SELECT
+    log_comment,
+    max(read_bytes) * 3 < whole_merge_bytes AS reads_subcolumn
+FROM system.query_log
+WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND is_initial_query
+    AND log_comment IN ('04838_map_merge', '04838_map_merge_shard_off')
+GROUP BY log_comment
+ORDER BY log_comment;
+
+WITH
+    (SELECT max(read_bytes) FROM system.query_log
         WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND is_initial_query AND log_comment = '04838_arr_dist_noopt') AS whole_array_bytes
 SELECT
     log_comment,
@@ -152,5 +172,6 @@ WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND is_initi
 GROUP BY log_comment;
 
 DROP VIEW v_map_shard_plan_remote;
+DROP TABLE t_map_shard_merge;
 DROP TABLE t_map_shard_dist;
 DROP TABLE t_map_shard;
