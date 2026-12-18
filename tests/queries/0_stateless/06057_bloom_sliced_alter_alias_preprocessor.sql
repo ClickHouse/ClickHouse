@@ -1,7 +1,7 @@
 -- An `ALTER` of an `ALIAS` column used only in the `preprocessor` of an existing `bloom_sliced` index must be
 -- rejected: the existing parts were built with the old transform and would not be rebuilt.
 -- An unrelated `ALTER` of a table that already has a `bloom_sliced` index must keep working
--- when `allow_experimental_bloom_sliced_index` is disabled.
+-- when `allow_experimental_bloom_sliced_index` is disabled, and so must rebuilding the existing index.
 
 DROP TABLE IF EXISTS bloom_sliced_alter_alias;
 
@@ -27,6 +27,7 @@ ALTER TABLE bloom_sliced_alter_alias MODIFY COLUMN u String ALIAS concat(s, '!')
 SET allow_experimental_bloom_sliced_index = 0;
 ALTER TABLE bloom_sliced_alter_alias ADD COLUMN x UInt8;
 ALTER TABLE bloom_sliced_alter_alias ADD INDEX idx2 s TYPE bloom_sliced(tokenizer = ngrams(3)); -- { serverError SUPPORT_IS_DISABLED }
+ALTER TABLE bloom_sliced_alter_alias MATERIALIZE INDEX idx SETTINGS mutations_sync = 2;
 
 SELECT id FROM bloom_sliced_alter_alias WHERE s LIKE '%World%' ORDER BY id;
 

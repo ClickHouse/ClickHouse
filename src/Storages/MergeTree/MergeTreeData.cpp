@@ -8528,10 +8528,10 @@ void MergeTreeData::checkMutationIsPossible(const MutationCommands & commands, c
     }
 
     const auto materialization_metadata_snapshot = getInMemoryMetadataPtr(getContext(), false);
+    /// `MATERIALIZE INDEX` only rebuilds an index that is already declared, and its declaration was
+    /// gated by `allow_experimental_bloom_sliced_index`; merges rebuild it regardless of the setting,
+    /// so the explicit rebuild is not gated either.
     const bool materializes_bloom_sliced_index = hasBloomSlicedIndexMaterialization(commands, materialization_metadata_snapshot);
-    if (materializes_bloom_sliced_index && !settings[Setting::allow_experimental_bloom_sliced_index])
-        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-            "Bloom-sliced index feature is experimental (turn on setting 'allow_experimental_bloom_sliced_index')");
 
     const bool materializes_text_index = hasTextIndexMaterialization(commands, materialization_metadata_snapshot);
 
