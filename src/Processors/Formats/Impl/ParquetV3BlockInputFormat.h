@@ -132,7 +132,7 @@ public:
 private:
     Chunk read() override;
 
-    void prefetch() override;
+    void prefetch(const InputFormatStreamMemoryPtr & stream_memory_, bool start_reading_data) override;
 
     void onCancel() noexcept override;
 
@@ -167,9 +167,10 @@ private:
     std::pair<size_t, size_t> approx_rows_and_bytes_read_after_last_chunk;
 
     void readFileFooterIfNeeded();
-    void initializeIfNeeded();
+    void initializeIfNeeded(bool defer_decoding = false);
     std::shared_ptr<ParquetFileBucketInfo> buckets_to_read;
     Parquet::RowGroupSelection rowGroupSelection() const;
+    InputFormatStreamMemoryPtr stream_memory;
 
     /// nullopt if the metadata cache is not used.
     std::optional<ParquetMetadataCacheKey> getMetadataCacheKey() const;
