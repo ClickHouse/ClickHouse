@@ -75,6 +75,12 @@ public:
         MutableColumnPtr result_holder = result_type->createColumn();
         IColumn & res_col = *result_holder;
 
+        /// The states of the `-State` combinator itself are created in the arena of the result column and moved into it,
+        /// if the arena holds nothing else than the states.
+        const bool move_states = typeid_cast<const AggregateFunctionState *>(&agg_func) && !agg_func.allocatesMemoryInArena();
+        auto * column_of_states = move_states ? &assert_cast<ColumnAggregateFunction &>(res_col) : nullptr;
+        Arena * states_arena = column_of_states ? &column_of_states->createOrGetArena() : arena.get();
+
         PODArray<AggregateDataPtr> places(input_rows_count);
         size_t size_of_data = 0;
         size_t align_of_data = 0;
@@ -85,7 +91,7 @@ public:
         }
         for (size_t i = 0; i < input_rows_count; ++i)
         {
-            places[i] = arena->alignedAlloc(size_of_data, align_of_data);
+            places[i] = states_arena->alignedAlloc(size_of_data, align_of_data);
             try
             {
                 agg_func.create(places[i]);
@@ -98,9 +104,9 @@ public:
             }
         }
 
-        const bool has_trivial_destructor = agg_func.hasTrivialDestructor();
+        bool destroy_states = !agg_func.hasTrivialDestructor();
         SCOPE_EXIT_MEMORY_SAFE({
-            if (!has_trivial_destructor)
+            if (destroy_states)
             {
                 for (size_t i = 0; i < input_rows_count; ++i)
                     agg_func.destroy(places[i]);
@@ -112,10 +118,16 @@ public:
             /// Unnest consecutive trailing -State combinators
             while (const auto * func = typeid_cast<const AggregateFunctionState *>(that))
                 that = func->getNestedFunction().get();
-            that->addBatch(0, input_rows_count, places.data(), 0, aggregate_arguments, arena.get());
+            that->addBatch(0, input_rows_count, places.data(), 0, aggregate_arguments, states_arena);
         }
 
-        if (agg_func.isState())
+        if (column_of_states)
+        {
+            /// `insertResultIntoBatch` destroys the states that it did not move, also on exception.
+            destroy_states = false;
+            agg_func.insertResultIntoBatch(0, input_rows_count, places.data(), 0, res_col, states_arena);
+        }
+        else if (agg_func.isState())
         {
             /// We should use insertMergeResultInto to insert result into ColumnAggregateFunction
             /// correctly if result contains AggregateFunction's states
