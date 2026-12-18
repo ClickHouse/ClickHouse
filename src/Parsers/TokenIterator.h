@@ -7,6 +7,7 @@
 #include <functional>
 #include <string_view>
 #include <vector>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 
 
@@ -27,6 +28,8 @@ private:
     size_t max_pos = 0;
     Lexer lexer;
     bool skip_insignificant;
+    /// See `markUniquePredicateParseFailed`.
+    UnorderedSetWithMemoryTracking<size_t> failed_unique_predicate_positions;
     std::function<void(const Token &)> on_token_lexed;
 
 public:
@@ -56,6 +59,13 @@ public:
     {
         max_pos = 0;
     }
+
+    /// The argument of `unique(...)` is first tried as the `UNIQUE` predicate over a subquery, and parsed as
+    /// an ordinary expression if that fails. The outcome depends only on the tokens, so a failure is remembered
+    /// by the index of the first token of the argument: when an enclosing expression is parsed again after
+    /// backtracking, the failed attempt is not repeated. Otherwise every nesting level would double the work.
+    void markUniquePredicateParseFailed(size_t index) { failed_unique_predicate_positions.insert(index); }
+    [[nodiscard]] bool isUniquePredicateParseFailed(size_t index) const { return failed_unique_predicate_positions.contains(index); }
 
     /// Called for every token as it is lexed, insignificant ones included. The parser can only advance over
     /// an input by lexing it, so a caller parsing a long text can observe the progress here, e.g. to check
@@ -105,6 +115,10 @@ public:
 
     /// Rightmost token we had looked.
     ALWAYS_INLINE const Token & max() { return tokens->max(); }
+
+    /// See `Tokens::markUniquePredicateParseFailed`.
+    void markUniquePredicateParseFailed() { tokens->markUniquePredicateParseFailed(index); }
+    [[nodiscard]] bool isUniquePredicateParseFailed() const { return tokens->isUniquePredicateParseFailed(index); }
 };
 
 
