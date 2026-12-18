@@ -13,6 +13,7 @@ CREATE TABLE dict_src (id UInt64, value String) ENGINE = Memory;
 INSERT INTO dict_src VALUES (1, 'one'), (2, 'two');
 CREATE DICTIONARY d (id UInt64, value String) PRIMARY KEY id SOURCE(CLICKHOUSE(TABLE 'dict_src')) LAYOUT(FLAT()) LIFETIME(0);
 CREATE TABLE t_dict AS dictionary(currentDatabase() || '.d');
+CREATE TABLE t_dict_unqualified AS dictionary(d);
 
 -- A query with a column list, and a copy `AS` such a table, keep the table function.
 CREATE TABLE t_null_cols (a String) AS null();
@@ -31,6 +32,7 @@ FROM system.tables WHERE database = currentDatabase() AND name LIKE 't\_%' ORDER
 
 -- The tables read the same as the functions.
 SELECT * FROM t_dict ORDER BY id;
+SELECT * FROM t_dict_unqualified ORDER BY id;
 SELECT * FROM dictionary(currentDatabase() || '.d') ORDER BY id;
 
 WITH
@@ -73,6 +75,8 @@ DETACH TABLE t_random_plain;
 ATTACH TABLE t_random_plain;
 DETACH TABLE t_dict;
 ATTACH TABLE t_dict;
+DETACH TABLE t_dict_unqualified;
+ATTACH TABLE t_dict_unqualified;
 DETACH TABLE t_null_cols;
 ATTACH TABLE t_null_cols;
 DETACH TABLE t_null_list_ttl;
@@ -92,3 +96,9 @@ ATTACH TABLE t_dict_later;
 
 SELECT name, engine, replaceAll(create_table_query, currentDatabase(), 'db')
 FROM system.tables WHERE database = currentDatabase() AND name LIKE 't\_%' ORDER BY name;
+
+-- `t_dict_unqualified` depends on the dictionary of the current database.
+DROP TABLE t_dict;
+DROP DICTIONARY d; -- { serverError HAVE_DEPENDENT_OBJECTS }
+DROP TABLE t_dict_unqualified;
+DROP DICTIONARY d;

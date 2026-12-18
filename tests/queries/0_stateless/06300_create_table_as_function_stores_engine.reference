@@ -1,6 +1,7 @@
 t_dict	Dictionary	CREATE TABLE db.t_dict (`id` UInt64, `value` String) ENGINE = Dictionary(\'db.d\')
 t_dict_later	Proxy	CREATE TABLE db.t_dict_later (`id` UInt64, `value` String) AS dictionary(\'db.d_later\')
 t_dict_sub	Proxy	CREATE TABLE db.t_dict_sub (`id` UInt64) AS dictionary(\'db.d\')
+t_dict_unqualified	Dictionary	CREATE TABLE db.t_dict_unqualified (`id` UInt64, `value` String) ENGINE = Dictionary(\'db.d\')
 t_null	Null	CREATE TABLE db.t_null (`a` UInt8, `b` String) ENGINE = `Null`
 t_null_cast	Proxy	CREATE TABLE db.t_null_cast (`a` String) AS `null`(\'a UInt8\')
 t_null_cols	Proxy	CREATE TABLE db.t_null_cols (`a` String) AS `null`()
@@ -12,6 +13,8 @@ t_random_copy	GenerateRandom	CREATE TABLE db.t_random_copy (`a` UInt8) AS genera
 t_random_null	GenerateRandom	CREATE TABLE db.t_random_null (`a` UInt8) ENGINE = GenerateRandom(NULL, 5, 3)
 t_random_plain	GenerateRandom	CREATE TABLE db.t_random_plain (`a` UInt8) ENGINE = GenerateRandom
 t_random_same	GenerateRandom	CREATE TABLE db.t_random_same (`a` UInt8) AS generateRandom(\'a UInt8\', 42)
+1	one
+2	two
 1	one
 2	two
 1	one
@@ -31,6 +34,7 @@ t_null_cast	0
 t_dict	Dictionary	CREATE TABLE db.t_dict (`id` UInt64, `value` String) ENGINE = Dictionary(\'db.d\')
 t_dict_later	Proxy	CREATE TABLE db.t_dict_later (`id` UInt64, `value` String) AS dictionary(\'db.d_later\')
 t_dict_sub	Proxy	CREATE TABLE db.t_dict_sub (`id` UInt64) AS dictionary(\'db.d\')
+t_dict_unqualified	Dictionary	CREATE TABLE db.t_dict_unqualified (`id` UInt64, `value` String) ENGINE = Dictionary(\'db.d\')
 t_null	Null	CREATE TABLE db.t_null (`a` UInt8, `b` String) ENGINE = `Null`
 t_null_cast	Proxy	CREATE TABLE db.t_null_cast (`a` String) AS `null`(\'a UInt8\')
 t_null_cols	Proxy	CREATE TABLE db.t_null_cols (`a` String) AS `null`()

@@ -41,6 +41,8 @@ void TableFunctionDictionary::parseArguments(const ASTPtr & ast_function, Contex
         arg = evaluateConstantExpressionOrIdentifierAsLiteral(arg, context);
 
     dictionary_name = checkAndGetLiteralArgument<String>(args[0], "dictionary_name");
+    qualified_dictionary_name = context->getExternalDictionariesLoader()
+        .qualifyDictionaryNameWithDatabase(dictionary_name, context->getCurrentDatabase()).getFullName();
 }
 
 ColumnsDescription TableFunctionDictionary::getActualTableStructure(ContextPtr context, bool /*is_insert_query*/) const
@@ -75,7 +77,7 @@ ASTPtr TableFunctionDictionary::getTableEngineDefinition(bool columns_inferred_f
 {
     if (!columns_inferred_from_this_call)
         return nullptr;
-    return makeTableEngineDefinition("Dictionary", {make_intrusive<ASTLiteral>(dictionary_name)});
+    return makeTableEngineDefinition("Dictionary", {make_intrusive<ASTLiteral>(qualified_dictionary_name)});
 }
 
 StoragePtr TableFunctionDictionary::executeImpl(

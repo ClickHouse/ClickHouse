@@ -28,6 +28,7 @@ public:
 
 private:
     String dictionary_name;
+    String qualified_dictionary_name;
     ColumnsDescription dictionary_columns;
 };
 

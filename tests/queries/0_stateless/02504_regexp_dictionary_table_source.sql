@@ -37,7 +37,7 @@ select * from dictionary(regexp_dict1);
 
 -- A table created from the function is a `Dictionary` table with the columns that the dictionary is read with.
 create table regexp_dict1_table as dictionary(regexp_dict1);
-select engine_full from system.tables where database = currentDatabase() and name = 'regexp_dict1_table';
+select replaceAll(engine_full, currentDatabase(), 'db') from system.tables where database = currentDatabase() and name = 'regexp_dict1_table';
 select * from regexp_dict1_table order by id;
 drop table regexp_dict1_table;
 create table regexp_dict1_attr (name String) engine = Dictionary(regexp_dict1); -- { serverError THERE_IS_NO_COLUMN }
