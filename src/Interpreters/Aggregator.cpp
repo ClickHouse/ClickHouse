@@ -1123,13 +1123,15 @@ void Aggregator::createAggregateStates(AggregateDataPtr & aggregate_data) const
         }
         catch (...)
         {
-            for (size_t rollback_j = 0; rollback_j < j; ++rollback_j)
+            for (size_t rollback_j = 0; rollback_j < params.aggregates_size; ++rollback_j)
             {
+                /// The JIT function created all compiled states before this loop, at any position.
+                bool is_created = rollback_j < j;
                 if constexpr (skip_compiled_aggregate_functions)
-                    if (is_aggregate_function_compiled[j])
-                        continue;
+                    is_created = is_created || is_aggregate_function_compiled[rollback_j];
 
-                aggregate_functions[rollback_j]->destroy(aggregate_data + offsets_of_aggregate_states[rollback_j]);
+                if (is_created)
+                    aggregate_functions[rollback_j]->destroy(aggregate_data + offsets_of_aggregate_states[rollback_j]);
             }
 
             throw;
