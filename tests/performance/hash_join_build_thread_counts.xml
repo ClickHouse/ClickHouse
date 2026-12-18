@@ -1,0 +1,26 @@
+<test>
+    <!-- This test times the build of the right side of a hash join at `max_threads` of 4, 8 and 32.
+         `hash_join_build_states` has 1 and 16 threads.
+         Every query has 1000 rows on the left side, so the probe adds almost nothing to its time.
+         `query_plan_join_swap_table = false` keeps the large table on the right side.
+         `enable_join_runtime_filters = 0` keeps the query from also building a filter for the left side from the keys of the right side.
+         `collect_hash_table_stats_during_joins = 0` keeps the planner from using statistics that an earlier run of the query recorded. -->
+    <settings>
+        <query_plan_join_swap_table>false</query_plan_join_swap_table>
+        <enable_join_runtime_filters>0</enable_join_runtime_filters>
+        <collect_hash_table_stats_during_joins>0</collect_hash_table_stats_during_joins>
+    </settings>
+
+    <!-- Unique `UInt64` keys. -->
+    <query>SELECT count(), sum(r.v) FROM (SELECT number AS k FROM numbers(1000)) AS l INNER JOIN (SELECT number AS k, number AS v FROM numbers_mt(32500000)) AS r ON l.k = r.k SETTINGS max_threads = 4 FORMAT Null</query>
+    <query>SELECT count(), sum(r.v) FROM (SELECT number AS k FROM numbers(1000)) AS l INNER JOIN (SELECT number AS k, number AS v FROM numbers_mt(64900000)) AS r ON l.k = r.k SETTINGS max_threads = 8 FORMAT Null</query>
+    <query>SELECT count(), sum(r.v) FROM (SELECT number AS k FROM numbers(1000)) AS l INNER JOIN (SELECT number AS k, number AS v FROM numbers_mt(64900000)) AS r ON l.k = r.k SETTINGS max_threads = 32 FORMAT Null</query>
+    <!-- Unique `String` keys. -->
+    <query>SELECT count(), sum(r.v) FROM (SELECT toString(number) AS k FROM numbers(1000)) AS l INNER JOIN (SELECT toString(number) AS k, number AS v FROM numbers_mt(19050000)) AS r ON l.k = r.k SETTINGS max_threads = 4 FORMAT Null</query>
+    <query>SELECT count(), sum(r.v) FROM (SELECT toString(number) AS k FROM numbers(1000)) AS l INNER JOIN (SELECT toString(number) AS k, number AS v FROM numbers_mt(32300000)) AS r ON l.k = r.k SETTINGS max_threads = 8 FORMAT Null</query>
+    <query>SELECT count(), sum(r.v) FROM (SELECT toString(number) AS k FROM numbers(1000)) AS l INNER JOIN (SELECT toString(number) AS k, number AS v FROM numbers_mt(32300000)) AS r ON l.k = r.k SETTINGS max_threads = 32 FORMAT Null</query>
+    <!-- Two key columns. -->
+    <query>SELECT count(), sum(r.v) FROM (SELECT number AS k1, 0 AS k2 FROM numbers(1000)) AS l INNER JOIN (SELECT number % 1000 AS k1, intDiv(number, 1000) AS k2, number AS v FROM numbers_mt(19050000)) AS r ON l.k1 = r.k1 AND l.k2 = r.k2 SETTINGS max_threads = 4 FORMAT Null</query>
+    <query>SELECT count(), sum(r.v) FROM (SELECT number AS k1, 0 AS k2 FROM numbers(1000)) AS l INNER JOIN (SELECT number % 1000 AS k1, intDiv(number, 1000) AS k2, number AS v FROM numbers_mt(38400000)) AS r ON l.k1 = r.k1 AND l.k2 = r.k2 SETTINGS max_threads = 8 FORMAT Null</query>
+    <query>SELECT count(), sum(r.v) FROM (SELECT number AS k1, 0 AS k2 FROM numbers(1000)) AS l INNER JOIN (SELECT number % 1000 AS k1, intDiv(number, 1000) AS k2, number AS v FROM numbers_mt(32300000)) AS r ON l.k1 = r.k1 AND l.k2 = r.k2 SETTINGS max_threads = 32 FORMAT Null</query>
+</test>
