@@ -20,6 +20,23 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
 }
 
+namespace
+{
+
+/// A CTE keeps the context of the scope that defines it, shared by all its references,
+/// so a reference below a value-changing `SETTINGS` clause gets a copy with that clause's mark.
+void inheritSettingsDifferFromEnclosingScope(ContextMutablePtr & context, const IdentifierResolveScope * parent_scope)
+{
+    if (!parent_scope || !parent_scope->context || !parent_scope->context->settingsDifferFromEnclosingScope()
+        || context->settingsDifferFromEnclosingScope())
+        return;
+
+    context = Context::createCopy(context);
+    context->setSettingsDifferFromEnclosingScope(true);
+}
+
+}
+
 IdentifierResolveScope::IdentifierResolveScope(QueryTreeNodePtr scope_node_, IdentifierResolveScope * parent_scope_)
     : scope_node(std::move(scope_node_))
     , parent_scope(parent_scope_)
@@ -47,6 +64,7 @@ IdentifierResolveScope::IdentifierResolveScope(QueryTreeNodePtr scope_node_, Ide
             union_node->getMutableContext()->setDistributed(parent_scope->context->isDistributed());
         if (!allow_compound_table_identifier_qualification)
             union_node->getMutableContext()->setAllowCompoundTableIdentifierQualification(false);
+        inheritSettingsDifferFromEnclosingScope(union_node->getMutableContext(), parent_scope);
 
         context = union_node->getContext();
     }
@@ -56,6 +74,7 @@ IdentifierResolveScope::IdentifierResolveScope(QueryTreeNodePtr scope_node_, Ide
             query_node->getMutableContext()->setDistributed(parent_scope->context->isDistributed());
         if (!allow_compound_table_identifier_qualification)
             query_node->getMutableContext()->setAllowCompoundTableIdentifierQualification(false);
+        inheritSettingsDifferFromEnclosingScope(query_node->getMutableContext(), parent_scope);
 
         context = query_node->getContext();
         group_by_use_nulls = context->getSettingsRef()[Setting::group_by_use_nulls]

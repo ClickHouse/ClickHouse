@@ -2,6 +2,8 @@ remote subquery	1
 distributed subquery	2
 view	2
 cte	2
+cte read below a change	2
+cte union read below a change	4
 middle scope	2
 union operand	4
 union trailing	4

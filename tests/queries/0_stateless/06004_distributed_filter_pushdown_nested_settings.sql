@@ -40,6 +40,17 @@ SELECT 'view', count() FROM v WHERE d < '20260102';
 WITH x AS (SELECT * FROM dist SETTINGS cast_string_to_date_time_mode = 'basic')
 SELECT 'cte', count() FROM x WHERE d < '20260102';
 
+-- A CTE defined above the clause that changes a value is read with the settings of its definition.
+WITH x AS (SELECT * FROM dist)
+SELECT 'cte read below a change', count()
+FROM (SELECT * FROM x WHERE d < '20260102' SETTINGS cast_string_to_date_time_mode = 'best_effort')
+SETTINGS cast_string_to_date_time_mode = 'basic';
+
+WITH x AS (SELECT * FROM (SELECT * FROM dist) UNION ALL SELECT * FROM dist)
+SELECT 'cte union read below a change', count()
+FROM (SELECT * FROM x WHERE d < '20260102' SETTINGS cast_string_to_date_time_mode = 'best_effort')
+SETTINGS cast_string_to_date_time_mode = 'basic';
+
 SELECT 'middle scope', count()
 FROM (SELECT * FROM (SELECT * FROM dist) SETTINGS cast_string_to_date_time_mode = 'basic')
 WHERE d < '20260102';
