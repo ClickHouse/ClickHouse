@@ -17,6 +17,7 @@
 
 #include <Access/Common/AccessFlags.h>
 #include <Access/DefinerDependencies.h>
+#include <Compression/CompressionFactory.h>
 #include <Databases/DDLDependencyVisitor.h>
 #include <Databases/IDatabase.h>
 #include <Interpreters/AddDefaultDatabaseVisitor.h>
@@ -942,11 +943,25 @@ StorageMaterializedView::prepareRefresh(RefreshMode mode, ContextMutablePtr refr
         /// The temporary table repeats the stored definition of the existing target.
         refresh_context->setSetting("allow_reserved_column_names", Field(UInt64{1}));
 
+        /// Its codecs were checked when the target was created. The settings that allow codecs also gate the query of the
+        /// view, so they are changed only for the CREATE.
+        Strings codec_setting_names = CompressionCodecFactory::instance().getGateSettingNames();
+        codec_setting_names.emplace_back("allow_suspicious_codecs");
+        SettingsChanges query_codec_settings;
+        for (const auto & name : codec_setting_names)
+        {
+            query_codec_settings.emplace_back(name, refresh_context->getSettingsRef().get(name));
+            refresh_context->setSetting(name, Field(UInt64{1}));
+        }
+
         InterpreterCreateQuery create_interpreter(create_query, refresh_context);
         create_interpreter.setInternal(true);
         /// Notice that we discard the BlockIO that execute() returns. This means that in case of DatabaseReplicated we don't wait
         /// for other replicas to execute the query, only the current replica. Same in exchangeTargetTable() and dropTempTable().
         create_interpreter.execute();
+
+        for (const auto & change : query_codec_settings)
+            refresh_context->setSetting(change.name, change.value);
 
         target_table = StorageID(db_name, new_table_name, create_query->uuid);
         out_temp_table_id = target_table;

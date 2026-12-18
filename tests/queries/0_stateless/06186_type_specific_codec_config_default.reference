@@ -3,3 +3,13 @@ BAD_ARGUMENTS
 FPC(12)
 BAD_ARGUMENTS
 0
+config_default	10
+FPC(12)
+explicit_default	10
+FPC(12)
+ttl	10
+LZ4
+gated	10
+LZ4
+1
+enable_t64_codec_mask_variants

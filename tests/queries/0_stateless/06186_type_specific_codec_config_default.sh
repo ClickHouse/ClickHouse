@@ -30,4 +30,43 @@ local_with_fpc_default --allow_suspicious_codecs 1 --allow_deprecated_syntax_for
     --query "CREATE TABLE legacy (d Date, s String) ENGINE = MergeTree(d, d, 8192)"
 local_with_fpc_default --query "SELECT count() FROM legacy"
 
+# A refresh of a refreshable materialized view recreates its target from the stored definition. Tables stored with
+# such a codec as the config default, an explicit default or a TTL recompression codec, or with a codec that needed
+# a setting at CREATE, are refreshed after a restart.
+local_with_fpc_default --allow_suspicious_codecs 1 --enable_t64_codec_mask_variants 1 --multiquery --query "
+    CREATE DATABASE rmv ENGINE = Atomic;
+    CREATE TABLE rmv.config_default (f Float64) ENGINE = MergeTree ORDER BY tuple();
+    CREATE TABLE rmv.explicit_default (f Float64) ENGINE = MergeTree ORDER BY tuple() SETTINGS default_compression_codec = 'FPC';
+    CREATE TABLE rmv.ttl (d Date, x UInt64) ENGINE = MergeTree ORDER BY tuple()
+        TTL d + INTERVAL 1 DAY RECOMPRESS CODEC(T64, LZ4) SETTINGS default_compression_codec = 'LZ4';
+    CREATE TABLE rmv.gated (x UInt64 CODEC(T64('byte_mask'), LZ4)) ENGINE = MergeTree ORDER BY tuple()
+        SETTINGS default_compression_codec = 'LZ4';
+    CREATE MATERIALIZED VIEW rmv.config_default_mv REFRESH EVERY 1 YEAR SETTINGS refresh_retries = 0
+        TO rmv.config_default EMPTY AS SELECT toFloat64(number) AS f FROM numbers(10);
+    CREATE MATERIALIZED VIEW rmv.explicit_default_mv REFRESH EVERY 1 YEAR SETTINGS refresh_retries = 0
+        TO rmv.explicit_default EMPTY AS SELECT toFloat64(number) AS f FROM numbers(10);
+    CREATE MATERIALIZED VIEW rmv.ttl_mv REFRESH EVERY 1 YEAR SETTINGS refresh_retries = 0
+        TO rmv.ttl EMPTY AS SELECT toDate('2100-01-01') AS d, number AS x FROM numbers(10);
+    CREATE MATERIALIZED VIEW rmv.gated_mv REFRESH EVERY 1 YEAR SETTINGS refresh_retries = 0
+        TO rmv.gated EMPTY AS SELECT number AS x FROM numbers(10);
+    CREATE TABLE rmv.ratio (r Float64) ENGINE = MergeTree ORDER BY tuple();
+    CREATE MATERIALIZED VIEW rmv.ratio_mv REFRESH EVERY 1 YEAR SETTINGS refresh_retries = 0
+        TO rmv.ratio EMPTY AS SELECT estimateCompressionRatio('T64(\\'byte_mask\\')')(number) AS r FROM numbers(10);
+    INSERT INTO rmv.config_default VALUES (11);
+    INSERT INTO rmv.explicit_default VALUES (11);
+    INSERT INTO rmv.ttl VALUES ('2100-01-01', 11);
+    INSERT INTO rmv.gated VALUES (11);"
+for table in config_default explicit_default ttl gated
+do
+    local_with_fpc_default --multiquery --query "
+        SYSTEM REFRESH VIEW rmv.${table}_mv;
+        SYSTEM WAIT VIEW rmv.${table}_mv;
+        SELECT '${table}', count() FROM rmv.${table};
+        SELECT default_compression_codec FROM system.parts WHERE database = 'rmv' AND table = '${table}' AND active;"
+done
+local_with_fpc_default --query "SELECT engine_full LIKE '%RECOMPRESS CODEC(T64, LZ4)%' FROM system.tables WHERE database = 'rmv' AND name = 'ttl'"
+# The query of the view is still checked against the settings of the refresh.
+local_with_fpc_default --multiquery --query "SYSTEM REFRESH VIEW rmv.ratio_mv; SYSTEM WAIT VIEW rmv.ratio_mv;" 2>&1 \
+    | grep -o -m1 'enable_t64_codec_mask_variants'
+
 rm -rf "$dir"
