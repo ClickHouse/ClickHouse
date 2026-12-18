@@ -2597,11 +2597,11 @@ namespace
 
             if (!default_value_column)
             {
-                ColumnPtr nested_column = column_lc.getDictionary().getNestedColumn();
-                default_value_column = nested_column->cloneEmpty();
-                nested_serializer->setColumns(&default_value_column, 1);
-                nested_serializer->insertDefaults(0);
+                auto value_column = column_lc.getDictionary().getNestedColumn()->cloneEmpty();
                 read_value_column_set = false;
+                nested_serializer->setColumns(&value_column, 1);
+                nested_serializer->insertDefaults(0);
+                default_value_column = std::move(value_column);
             }
 
             column_lc.insertFromFullColumn(*default_value_column, 0);
@@ -3060,21 +3060,8 @@ namespace
                         }
                         /// A singular field keeps its last occurrence, also over an earlier occurrence of the parent message.
                         popFieldRows(info, row_num);
-                        try
-                        {
-                            info.field_serializer->readRow(row_num);
-                            info.pending_error = nullptr;
-                        }
-                        catch (...)
-                        {
-                            /// A value that does not fit fails the row only if no later occurrence replaces it.
-                            if (getCurrentExceptionCode() != ErrorCodes::PROTOBUF_BAD_CAST)
-                                throw;
-                            info.pending_error = std::current_exception();
-                            /// Until then the row holds the column's default, which is never seen.
-                            for (size_t column_index : info.column_indices)
-                                insertDefaultBorrowed(*mutable_columns[column_index]);
-                        }
+                        info.pending_error = nullptr;
+                        keepConversionError(info, [&] { info.field_serializer->readRow(row_num); });
                         info.field_read = true;
                     }
 
@@ -3096,6 +3083,10 @@ namespace
                                     nullable_ser->insertNestedDefaults(row_num, enum_default);
                                 else
                                     info.field_serializer->insertDefaults(row_num);
+                            }
+                            else if (info.keeps_last_occurrence)
+                            {
+                                keepConversionError(info, [&] { info.field_serializer->insertDefaults(row_num); });
                             }
                             else
                             {
@@ -3136,7 +3127,7 @@ namespace
             size_t old_size = mutable_columns.empty() ? 0 : mutable_columns[0]->size();
             try
             {
-                for (const FieldInfo & info : field_infos)
+                for (FieldInfo & info : field_infos)
                 {
                     if (!info.field_serializer)
                         continue;
@@ -3147,6 +3138,8 @@ namespace
                         : nullptr;
                     if (nullable_ser)
                         nullable_ser->insertNestedDefaults(row_num, emptyWrapperDefault(*info.field_descriptor), /* is_null = */ true);
+                    else if (info.keeps_last_occurrence && parent_field_descriptor && !parent_field_descriptor->is_repeated())
+                        keepConversionError(info, [&] { info.field_serializer->insertDefaults(row_num); });
                     else
                         info.field_serializer->insertDefaults(row_num);
                 }
@@ -3305,6 +3298,25 @@ namespace
                 auto & column = *mutable_columns[column_index];
                 if (column.size() > row_num)
                     popBackBorrowed(column, column.size() - row_num);
+            }
+        }
+
+        /// A value that does not fit fails the row only if no later occurrence of the field replaces it.
+        /// Until then the row holds the column's default, which is never seen.
+        template <typename Func>
+        void keepConversionError(FieldInfo & info, Func && func)
+        {
+            try
+            {
+                func();
+            }
+            catch (...)
+            {
+                if (getCurrentExceptionCode() != ErrorCodes::PROTOBUF_BAD_CAST)
+                    throw;
+                info.pending_error = std::current_exception();
+                for (size_t column_index : info.column_indices)
+                    insertDefaultBorrowed(*mutable_columns[column_index]);
             }
         }
 

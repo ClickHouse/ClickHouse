@@ -39,6 +39,20 @@ SET format_schema = 'syntax = "proto3"; message P { string x = 1; int32 k = 2; }
 SELECT * FROM format(ProtobufSingle, '`p.x` UInt64, `p.k` Int32', unhex('0A040A022D310A050A01321001'));
 -- p { x: "2" }, p { x: "-1" k: 1 }
 SELECT * FROM format(ProtobufSingle, '`p.x` UInt64, `p.k` Int32', unhex('0A030A01320A060A022D311001')); -- { serverError PROTOBUF_BAD_CAST }
+-- p { k: 1 }, p { x: "2" }
+SELECT * FROM format(ProtobufSingle, '`p.x` UInt64, `p.k` Int32', unhex('0A0210010A030A0132'));
+SELECT * FROM format(ProtobufSingle, 'p Tuple(x UInt64, k Int32)', unhex('0A0210010A030A0132'));
+-- p { k: 1 }, p { k: 2 }
+SELECT * FROM format(ProtobufSingle, '`p.x` UInt64, `p.k` Int32', unhex('0A0210010A021002')); -- { serverError PROTOBUF_BAD_CAST }
+-- p { k: 1 }, p { x: "2" } / p { k: 1 }
+SELECT * FROM format(Protobuf, '`p.x` LowCardinality(UInt64), `p.k` Int32', unhex('090A0210010A030A0132040A021001')) SETTINGS allow_suspicious_low_cardinality_types = 1; -- { serverError PROTOBUF_BAD_CAST }
+SET format_schema = 'syntax = "proto3"; message P { string x = 1; int32 k = 2; } message Q { P p = 1; } message M { Q q = 1; }', format_schema_message_name = 'M';
+-- q { p { k: 1 } }, q { p { x: "2" } }
+SELECT * FROM format(ProtobufSingle, '`q.p.x` UInt64, `q.p.k` Int32', unhex('0A040A0210010A050A030A0132'));
+-- q {}, q { p { x: "2" } }
+SELECT * FROM format(ProtobufSingle, '`q.p.x` UInt64, `q.p.k` Int32', unhex('0A000A050A030A0132'));
+-- q {}
+SELECT * FROM format(ProtobufSingle, '`q.p.x` UInt64, `q.p.k` Int32', unhex('0A00')); -- { serverError PROTOBUF_BAD_CAST }
 SET format_schema = 'syntax = "proto3"; message S { string x = 1; int32 k = 2; }', format_schema_message_name = 'S';
 -- x: "-1", x: "2", k: 1
 SELECT * FROM format(ProtobufSingle, 'x UInt64, k Int32', unhex('0A022D310A01321001'));
