@@ -41,6 +41,7 @@ namespace DB::ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
     extern const int DELTA_KERNEL_ERROR;
+    extern const int S3_ERROR;
 }
 
 namespace DB::Setting
@@ -236,7 +237,7 @@ public:
     /// enqueued yet — replaying would emit duplicates to the consumer.
     bool tryRefreshAndRetryScanState(const DB::Exception & e)
     {
-        if (e.code() != DB::ErrorCodes::DELTA_KERNEL_ERROR)
+        if (e.code() != DB::ErrorCodes::DELTA_KERNEL_ERROR && e.code() != DB::ErrorCodes::S3_ERROR)
             return false;
         const auto & msg = e.message();
         const bool stale_credentials_error =
@@ -892,7 +893,7 @@ bool TableSnapshot::tryRefreshAfterStaleTokenError(
     DB::UInt128 pre_fingerprint,
     const char * context_for_log) const
 {
-    if (e.code() != DB::ErrorCodes::DELTA_KERNEL_ERROR)
+    if (e.code() != DB::ErrorCodes::DELTA_KERNEL_ERROR && e.code() != DB::ErrorCodes::S3_ERROR)
         return false;
     const auto & msg = e.message();
     const bool stale_credentials_error =

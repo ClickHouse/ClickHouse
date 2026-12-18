@@ -15,6 +15,7 @@
 #include <IO/WriteHelpers.h>
 
 #include <Poco/String.h>
+#include <charconv>
 #include <fmt/ranges.h>
 #include <filesystem>
 
@@ -131,6 +132,54 @@ bool isKernelErrorAllocation(uintptr_t error)
     return allocated_errors.contains(error);
 }
 
+constexpr std::string_view callback_exception_marker = "(ClickHouse exception #";
+
+struct CallbackException
+{
+    const void * owner;
+    std::exception_ptr exception;
+};
+
+std::mutex callback_exceptions_mutex;
+[[clang::no_destroy]] std::unordered_map<UInt64, CallbackException> callback_exceptions;
+UInt64 next_callback_exception_id = 0;
+
+std::exception_ptr takeCallbackException(std::string_view message)
+{
+    std::lock_guard guard(callback_exceptions_mutex);
+    for (size_t pos = message.find(callback_exception_marker); pos != std::string_view::npos;
+         pos = message.find(callback_exception_marker, pos + 1))
+    {
+        UInt64 id = 0;
+        const char * begin = message.data() + pos + callback_exception_marker.size();
+        const char * end = message.data() + message.size();
+        const auto [ptr, ec] = std::from_chars(begin, end, id);
+        if (ec != std::errc{} || ptr == begin || ptr == end || *ptr != ')')
+            continue;
+        if (auto it = callback_exceptions.find(id); it != callback_exceptions.end())
+        {
+            auto exception = std::move(it->second.exception);
+            callback_exceptions.erase(it);
+            return exception;
+        }
+    }
+    return {};
+}
+
+}
+
+std::string KernelUtils::rememberCallbackException(const void * owner, std::exception_ptr exception)
+{
+    std::lock_guard guard(callback_exceptions_mutex);
+    const auto id = next_callback_exception_id++;
+    callback_exceptions.emplace(id, CallbackException{.owner = owner, .exception = std::move(exception)});
+    return fmt::format("{}{})", callback_exception_marker, id);
+}
+
+void KernelUtils::forgetCallbackExceptions(const void * owner)
+{
+    std::lock_guard guard(callback_exceptions_mutex);
+    std::erase_if(callback_exceptions, [owner](const auto & entry) { return entry.second.owner == owner; });
 }
 
 ::EngineError * KernelUtils::allocateError(::FFIKernelError etype, ::KernelStringSlice message)
@@ -167,6 +216,19 @@ bool isKernelErrorAllocation(uintptr_t error)
         delete error;
 
         std::string error_message = forgetKernelErrorAllocation(error_ptr);
+
+        if (auto exception = takeCallbackException(error_message))
+        {
+            try
+            {
+                std::rethrow_exception(exception);
+            }
+            catch (DB::Exception & e)
+            {
+                e.addMessage("in {}", from);
+                throw;
+            }
+        }
 
         throw DB::Exception(
             DB::ErrorCodes::DELTA_KERNEL_ERROR,

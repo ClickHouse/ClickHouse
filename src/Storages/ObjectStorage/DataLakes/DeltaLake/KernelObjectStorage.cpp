@@ -210,6 +210,27 @@ void setFailure(::EngineExecResult<T> * out, ::FFIKernelError etype, const std::
     out->failure._0 = ::EngineExecError{.etype = etype, .message = string.ok._0};
 }
 
+template <typename T>
+void setCurrentExceptionAsFailure(const void * context, ::EngineExecResult<T> * out) noexcept
+{
+    try
+    {
+        auto message = DB::getCurrentExceptionMessage(/* with_stacktrace */ false);
+        if (DB::getCurrentExceptionCode() == DB::ErrorCodes::FILE_DOESNT_EXIST)
+        {
+            setFailure(out, ::FFIKernelError::FileNotFoundError, message);
+            return;
+        }
+        message += ' ';
+        message += KernelUtils::rememberCallbackException(context, std::current_exception());
+        setFailure(out, ::FFIKernelError::ObjectStoreError, message);
+    }
+    catch (...)
+    {
+        DB::tryLogCurrentException("KernelObjectStorage");
+    }
+}
+
 template <typename Push, typename Item>
 class Sink
 {
@@ -239,10 +260,7 @@ void runCallback(void * context, ::EngineExecResult<T> * out, F && f)
     }
     catch (...)
     {
-        const auto etype = DB::getCurrentExceptionCode() == DB::ErrorCodes::FILE_DOESNT_EXIST
-            ? ::FFIKernelError::FileNotFoundError
-            : ::FFIKernelError::ObjectStoreError;
-        setFailure(out, etype, DB::getCurrentExceptionMessage(/* with_stacktrace */ false));
+        setCurrentExceptionAsFailure(context, out);
     }
 }
 
@@ -251,14 +269,15 @@ void runCallback(void * context, ::EngineExecResult<T> * out, F && f)
     std::string_view path,
     uint64_t offset,
     uint64_t length,
+    bool from_end,
     const Sink<::ExternalPushBytesFn, ::KernelBytesSlice> & emit)
 {
     const auto key = storage.toKey(path);
     const auto metadata = storage.getObjectMetadata(key);
 
     const uint64_t size = metadata.size_bytes;
-    const uint64_t begin = std::min(offset, size);
-    const uint64_t end = size - begin < length ? size : begin + length;
+    const uint64_t begin = from_end ? size - std::min(length, size) : std::min(offset, size);
+    const uint64_t end = from_end || size - begin < length ? size : begin + length;
     if (begin < end)
     {
         auto in = storage.open(key, metadata);
@@ -321,13 +340,14 @@ void readObject(
     ::KernelStringSlice path,
     uint64_t offset,
     uint64_t length,
+    bool from_end,
     void * sink,
     ::ExternalPushBytesFn push,
     ::EngineExecResult<::ExternalObjectMeta> * out)
 {
     runCallback(context, out, [&](const ObjectStorageContext & storage)
     {
-        return readObjectImpl(storage, KernelUtils::fromDeltaString(path), offset, length, {sink, push});
+        return readObjectImpl(storage, KernelUtils::fromDeltaString(path), offset, length, from_end, {sink, push});
     });
 }
 
@@ -347,6 +367,7 @@ void listObjects(
 
 void freeContext(void * context)
 {
+    KernelUtils::forgetCallbackExceptions(context);
     delete static_cast<ObjectStorageContext *>(context);
 }
 
