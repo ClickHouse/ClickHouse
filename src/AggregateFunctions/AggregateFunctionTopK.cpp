@@ -1,4 +1,5 @@
 #include <AggregateFunctions/AggregateFunctionFactory.h>
+#include <Columns/ColumnString.h>
 #include <Columns/ColumnTuple.h>
 #include <AggregateFunctions/Helpers.h>
 #include <AggregateFunctions/FactoryHelpers.h>
@@ -17,6 +18,7 @@
 
 #include <Common/SpaceSaving.h>
 #include <Common/assert_cast.h>
+#include <Common/typeid_cast.h>
 
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <AggregateFunctions/KeyHolderHelpers.h>
@@ -142,6 +144,7 @@ public:
     {
         auto & set = this->data(place).value;
         ensureCapacity(set);
+        set.reserveForBatch(row_end - row_begin);
 
         const auto & data = assert_cast<const ColumnVector<T> &>(*columns[0]).getData();
 
@@ -182,6 +185,7 @@ public:
     {
         auto & set = this->data(place).value;
         ensureCapacity(set);
+        set.reserveForBatch(row_end - row_begin);
 
         const auto & data = assert_cast<const ColumnVector<T> &>(*columns[0]).getData();
 
@@ -325,6 +329,7 @@ class AggregateFunctionTopKGeneric final
 {
 private:
     using State = AggregateFunctionTopKGenericData;
+    using Base = IAggregateFunctionDataHelper<State, AggregateFunctionTopKGeneric>;
 
     UInt64 threshold;
     UInt64 reserved;
@@ -334,7 +339,7 @@ private:
 public:
     AggregateFunctionTopKGeneric(
         UInt64 threshold_, UInt64 reserved_, bool include_counts_, bool is_approx_top_k_, const DataTypes & argument_types_, const Array & params)
-        : IAggregateFunctionDataHelper<AggregateFunctionTopKGenericData, AggregateFunctionTopKGeneric<is_plain_column, is_weighted>>(argument_types_, params, createResultType(argument_types_, include_counts_))
+        : Base(argument_types_, params, createResultType(argument_types_, include_counts_))
         , threshold(threshold_), reserved(reserved_), include_counts(include_counts_), is_approx_top_k(is_approx_top_k_) {}
 
     [[nodiscard]] String getName() const override
@@ -391,6 +396,48 @@ public:
     {
         auto & set = this->data(place).value;
         set.read(buf, reserved);
+    }
+
+    void addBatchSinglePlace(
+        size_t row_begin, size_t row_end, AggregateDataPtr __restrict place, const IColumn ** columns, Arena * arena, ssize_t if_argument_pos)
+        const override
+    {
+        auto & set = this->data(place).value;
+        set.reserveForBatch(row_end - row_begin);
+
+        if constexpr (is_plain_column)
+        {
+            if (if_argument_pos < 0 && row_begin < row_end)
+            {
+                if (const auto * strings = typeid_cast<const ColumnString *>(columns[0]))
+                {
+                    ensureCapacity(set);
+                    for (size_t row = row_begin; row < row_end; ++row)
+                    {
+                        if constexpr (is_weighted)
+                            set.insert(strings->getDataAt(row), columns[1]->getUInt(row));
+                        else
+                            set.insert(strings->getDataAt(row));
+                    }
+                    return;
+                }
+            }
+        }
+
+        Base::addBatchSinglePlace(row_begin, row_end, place, columns, arena, if_argument_pos);
+    }
+
+    void addBatchSinglePlaceNotNull(
+        size_t row_begin,
+        size_t row_end,
+        AggregateDataPtr __restrict place,
+        const IColumn ** columns,
+        const UInt8 * null_map,
+        Arena * arena,
+        ssize_t if_argument_pos) const override
+    {
+        this->data(place).value.reserveForBatch(row_end - row_begin);
+        Base::addBatchSinglePlaceNotNull(row_begin, row_end, place, columns, null_map, arena, if_argument_pos);
     }
 
     void add(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena * arena) const override

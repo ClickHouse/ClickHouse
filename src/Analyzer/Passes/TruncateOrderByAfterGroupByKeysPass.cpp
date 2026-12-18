@@ -105,7 +105,7 @@ public:
 
         /// Different groups can be equal in the comparison: `NaN`s with different payloads, 0 and -0 in `Dynamic`.
         bool has_merged_keys = false;
-        QueryTreeNodePtrWithHashSet columns_of_merged_keys;
+        QueryTreeNodePtrWithLocalHashSet columns_of_merged_keys;
         for (const auto & key : group_by_nodes)
         {
             if (comparisonCanMergeDistinctValues(*key->getResultType()))
@@ -169,7 +169,7 @@ private:
             || hasFunctionNode(query.getLimitByNode(), "arrayJoin");
     }
 
-    static void collectColumns(const QueryTreeNodePtr & node, QueryTreeNodePtrWithHashSet & columns)
+    static void collectColumns(const QueryTreeNodePtr & node, QueryTreeNodePtrWithLocalHashSet & columns)
     {
         checkStackSize();
 
@@ -231,7 +231,7 @@ private:
     /// An expression in ORDER BY of a query with GROUP BY is a function of keys, unless it has aggregate or window functions, or
     /// functions that return different values for the same arguments. It is not necessarily written with the keys, because it can
     /// be already replaced: `toYear(d) = 2024` with a condition on `d`.
-    static bool isFunctionOfKeys(const QueryTreeNodePtr & node, const QueryTreeNodePtrWithHashSet & columns_to_exclude)
+    static bool isFunctionOfKeys(const QueryTreeNodePtr & node, const QueryTreeNodePtrWithLocalHashSet & columns_to_exclude)
     {
         checkStackSize();
 
