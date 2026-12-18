@@ -143,8 +143,8 @@ def test_experimental_gate(pulsar_cluster):
 
 
 def test_source_grant_required(pulsar_cluster):
-    # `Pulsar` declares the `PULSAR` source, so both `CREATE` and a full `ATTACH`
-    # need `READ, WRITE ON PULSAR`, like the other external source engines.
+    # `Pulsar` declares the `PULSAR` source, so `CREATE` needs `READ, WRITE ON PULSAR`,
+    # like the other external source engines. A full `ATTACH` is refused.
     instance.query("CREATE DATABASE IF NOT EXISTS test")
     instance.query("DROP USER IF EXISTS pulsar_grant_user")
     instance.query("CREATE USER pulsar_grant_user")
@@ -159,16 +159,14 @@ def test_source_grant_required(pulsar_cluster):
         )
 
         assert "Not enough privileges" in instance.query_and_get_error(create, user="pulsar_grant_user")
-        assert "Not enough privileges" in instance.query_and_get_error(full_attach, user="pulsar_grant_user")
+        assert "SUPPORT_IS_DISABLED" in instance.query_and_get_error(full_attach, user="pulsar_grant_user")
         assert instance.query("EXISTS TABLE test.pulsar_reader") == "0\n"
         assert instance.query("EXISTS TABLE test.pulsar_reader_grant_attach") == "0\n"
 
         instance.query("GRANT READ, WRITE ON PULSAR TO pulsar_grant_user")
 
         instance.query(create, user="pulsar_grant_user")
-        instance.query(full_attach, user="pulsar_grant_user")
         assert instance.query("EXISTS TABLE test.pulsar_reader") == "1\n"
-        assert instance.query("EXISTS TABLE test.pulsar_reader_grant_attach") == "1\n"
     finally:
         instance.query("DROP TABLE IF EXISTS test.pulsar_reader_grant_attach SYNC")
         instance.query("DROP USER IF EXISTS pulsar_grant_user")
@@ -227,8 +225,7 @@ def test_dead_letter_queue_mode_rejected(pulsar_cluster):
 
 
 def test_dead_letter_queue_mode_rejected_on_full_attach(pulsar_cluster):
-    # A full ATTACH supplies a brand-new engine definition, so the unsupported
-    # mode must fail at DDL time exactly like CREATE, not later in streaming.
+    # A full ATTACH is refused at DDL time.
     instance.query("CREATE DATABASE IF NOT EXISTS test")
     full_attach = pulsar_table(
         "test.pulsar_reader_dlq_attach",
@@ -241,7 +238,7 @@ def test_dead_letter_queue_mode_rejected_on_full_attach(pulsar_cluster):
         1,
     )
     error = instance.query_and_get_error(full_attach)
-    assert "BAD_ARGUMENTS" in error
+    assert "SUPPORT_IS_DISABLED" in error
 
 
 def test_csv_first_row_is_not_treated_as_header(pulsar_cluster):
@@ -1143,12 +1140,11 @@ def test_macros_are_unfolded_on_create(pulsar_cluster):
 
 
 def test_macros_are_unfolded_on_full_attach(pulsar_cluster):
-    # A full ATTACH supplies a fresh definition, so its {database}/{table} macros must be
-    # stored expanded as well, and a short ATTACH after a rename must keep the original names.
+    # A full ATTACH is refused.
     instance.query("CREATE DATABASE IF NOT EXISTS test")
     instance.query("DROP TABLE IF EXISTS test.pulsar_full_attach SYNC")
     instance.query("DROP TABLE IF EXISTS test.pulsar_full_attach_renamed SYNC")
-    instance.query(
+    error = instance.query_and_get_error(
         """
         ATTACH TABLE test.pulsar_full_attach UUID '00000000-0000-0000-0000-000000000002'
         (key UInt64, value UInt64)
@@ -1159,21 +1155,7 @@ def test_macros_are_unfolded_on_full_attach(pulsar_cluster):
                  pulsar_format = 'JSONEachRow'
         """
     )
-
-    def check_create_query(table):
-        create_query = instance.query(f"SHOW CREATE TABLE {table}")
-        assert "pulsar_full_attach_attach_topic" in create_query
-        assert "test_pulsar_full_attach_attach_group" in create_query
-        assert "{table}" not in create_query and "{database}" not in create_query
-
-    check_create_query("test.pulsar_full_attach")
-
-    instance.query("RENAME TABLE test.pulsar_full_attach TO test.pulsar_full_attach_renamed")
-    instance.query("DETACH TABLE test.pulsar_full_attach_renamed")
-    instance.query("ATTACH TABLE test.pulsar_full_attach_renamed")
-    check_create_query("test.pulsar_full_attach_renamed")
-
-    instance.query("DROP TABLE test.pulsar_full_attach_renamed SYNC")
+    assert "SUPPORT_IS_DISABLED" in error
 
 
 def test_nested_table_macros_are_unfolded_on_create(pulsar_cluster):
@@ -1415,7 +1397,7 @@ def test_named_collection_overrides_in_settings(pulsar_cluster):
     instance.query("GRANT READ, WRITE ON PULSAR TO pulsar_nc_user")
     instance.query("GRANT NAMED COLLECTION ON * TO pulsar_nc_user")
 
-    # A locked key can not be replaced, either by `CREATE` or by a full `ATTACH`.
+    # A locked key can not be replaced by `CREATE`, and a full `ATTACH` is refused.
     error = instance.query_and_get_error(
         "CREATE TABLE test.pulsar_nc (key UInt64, value UInt64) ENGINE = Pulsar(pulsar_nc) "
         "SETTINGS pulsar_topic_list = 'another_topic'"
@@ -1426,7 +1408,7 @@ def test_named_collection_overrides_in_settings(pulsar_cluster):
         "(key UInt64, value UInt64) ENGINE = Pulsar(pulsar_nc) "
         "SETTINGS pulsar_topic_list = 'another_topic'"
     )
-    assert "Override not allowed for 'pulsar_topic_list'" in error
+    assert "SUPPORT_IS_DISABLED" in error
 
     # Replacing a stored key requires the secrets privilege.
     error = instance.query_and_get_error(
@@ -1437,7 +1419,7 @@ def test_named_collection_overrides_in_settings(pulsar_cluster):
     assert "SHOW NAMED COLLECTIONS SECRETS" in error
 
     # The locked key with macros is unfolded and stored in the definition. The definition
-    # stays loadable after a rename, and can be attached again from `SHOW CREATE TABLE`.
+    # stays loadable after a rename.
     instance.query(
         "CREATE TABLE test.pulsar_nc (key UInt64, value UInt64) ENGINE = Pulsar(pulsar_nc)",
         user="pulsar_nc_user",
@@ -1451,13 +1433,6 @@ def test_named_collection_overrides_in_settings(pulsar_cluster):
     instance.query("ATTACH TABLE test.pulsar_nc_renamed")
     assert "pulsar_nc_nc_topic" in instance.query("SHOW CREATE TABLE test.pulsar_nc_renamed")
     instance.query("DROP TABLE test.pulsar_nc_renamed SYNC")
-
-    instance.query(
-        "ATTACH TABLE test.pulsar_nc UUID '00000000-0000-0000-0000-000000000006' "
-        "(key UInt64, value UInt64) ENGINE = Pulsar(pulsar_nc) "
-        "SETTINGS pulsar_topic_list = 'pulsar_nc_nc_topic'"
-    )
-    instance.query("DROP TABLE test.pulsar_nc SYNC")
 
     # A locked key reaching `{table}` through a macro from the server configuration is stored
     # unfolded, and the definition stays loadable after the macro stops depending on the table.

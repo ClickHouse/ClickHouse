@@ -22,21 +22,15 @@ ORD1="${CLICKHOUSE_DATABASE}_ord1"
 ORD2="${CLICKHOUSE_DATABASE}_ord2"
 EXPLICIT_DIR="${CLICKHOUSE_USER_FILES_UNIQUE}"
 
-ATTACH_PID=""
 # Failpoint state lives in the server and outlives this script, so a run that dies between
-# enabling and disabling one leaves it armed for whatever executes next. The paused query has
-# to be released as well: nothing else resumes it.
+# enabling and disabling one leaves it armed for whatever executes next.
 function cleanup()
 {
     for failpoint in rocksdb_rename_throw_filesystem_error rocksdb_rename_fail_reopen \
-                     rocksdb_rename_pause_before_rollback attach_from_path_pause_before_relocation
+                     rocksdb_rename_pause_before_rollback
     do
         $CLIENT -q "SYSTEM DISABLE FAILPOINT $failpoint" 2>/dev/null
     done
-    if [ -n "$ATTACH_PID" ]; then
-        wait "$ATTACH_PID" 2>/dev/null
-        ATTACH_PID=""
-    fi
 }
 trap cleanup EXIT
 
@@ -143,21 +137,29 @@ echo "8 read_only explicit path reloaded $(reloaded_count "$ORD1" t8)"
 
 # 9. ATTACH TABLE ... FROM is the other caller of IStorage::rename. Before the fix the data was
 # left at the source directory; now it is moved into the table's own directory.
-$CLIENT -q --multiline "
-    DROP TABLE IF EXISTS $CLICKHOUSE_DATABASE.t9_seed SYNC;
-    CREATE TABLE $CLICKHOUSE_DATABASE.t9_seed (k UInt64, v String)
-        ENGINE = EmbeddedRocksDB(0, '${EXPLICIT_DIR}/attach_src') PRIMARY KEY k;
-    INSERT INTO $CLICKHOUSE_DATABASE.t9_seed SELECT number, toString(number) FROM numbers(7);
-    DROP TABLE $CLICKHOUSE_DATABASE.t9_seed SYNC SETTINGS ignore_drop_queries_probability = 0;
-    DROP TABLE IF EXISTS $CLICKHOUSE_DATABASE.t9 SYNC;
+# This case runs in clickhouse-local, over a data directory of this test.
+LOCAL_DATA="${CLICKHOUSE_TMP:?}/04648_data"
+function local_query()
+{
+    $CLICKHOUSE_LOCAL --path="$LOCAL_DATA" --optimize_trivial_approximate_count_query 0 "$@"
+}
+local_query -q --multiline "
+    CREATE TABLE t9_seed (k UInt64, v String)
+        ENGINE = EmbeddedRocksDB(0, '${LOCAL_DATA}/attach_src') PRIMARY KEY k;
+    INSERT INTO t9_seed SELECT number, toString(number) FROM numbers(7);
+    DROP TABLE t9_seed SYNC;
 "
-$CLIENT -q "ATTACH TABLE $CLICKHOUSE_DATABASE.t9 FROM '${CLICKHOUSE_TEST_UNIQUE_NAME}/attach_src' (k UInt64, v String) ENGINE = EmbeddedRocksDB PRIMARY KEY k"
-echo "9 attach from count $($CLIENT -q "SELECT count() FROM $CLICKHOUSE_DATABASE.t9")"
-echo "9 attach from moved $($CLIENT -q "SELECT data_paths[1] NOT LIKE '%${CLICKHOUSE_TEST_UNIQUE_NAME}%' FROM system.tables WHERE database = '$CLICKHOUSE_DATABASE' AND name = 't9'")"
+local_query -q --multiline "
+    ATTACH TABLE t9 FROM '${LOCAL_DATA}/attach_src' (k UInt64, v String) ENGINE = EmbeddedRocksDB PRIMARY KEY k;
+    SELECT '9 attach from count ' || toString(count()) FROM t9;
+    SELECT '9 attach from moved ' || toString(data_paths[1] NOT LIKE '%attach_src%')
+        FROM system.tables WHERE database = currentDatabase() AND name = 't9';
+"
 # The live handle keeps answering from wherever it was opened, so only a reload proves the data
 # is at the table's own directory and the source directory is empty.
-echo "9 attach from reloaded $(reloaded_count "$CLICKHOUSE_DATABASE" t9)"
-echo "9 source dir gone $(ls -d "${EXPLICIT_DIR}/attach_src" >/dev/null 2>&1 && echo 0 || echo 1)"
+echo "9 attach from reloaded $(local_query -q "DETACH TABLE t9 SYNC; ATTACH TABLE t9; SELECT count() FROM t9")"
+echo "9 source dir gone $(ls -d "${LOCAL_DATA}/attach_src" >/dev/null 2>&1 && echo 0 || echo 1)"
+rm -rf "$LOCAL_DATA"
 
 # An existing destination directory, and the two double-failure states that need a directory
 # planted at the old location, are covered by tests/integration/test_rocksdb_rename_data_loss:
@@ -188,39 +190,11 @@ $CLIENT -q "SYSTEM DISABLE FAILPOINT rocksdb_rename_fail_reopen"
 # The data was never moved, so a reload recovers the table completely.
 echo "12 reloaded $(reloaded_count "$ORD1" t12)"
 
-# 13. ATTACH TABLE ... FROM publishes the table and only then relocates its directory, so without
-# a table lock a concurrent reader could hold an iterator into the RocksDB the relocation is about
-# to close. The PAUSEABLE_ONCE failpoint stops the attach exactly in that window.
-$CLIENT -q --multiline "
-    DROP TABLE IF EXISTS $CLICKHOUSE_DATABASE.t13_seed SYNC;
-    CREATE TABLE $CLICKHOUSE_DATABASE.t13_seed (k UInt64, v String)
-        ENGINE = EmbeddedRocksDB(0, '${EXPLICIT_DIR}/attach_src13') PRIMARY KEY k;
-    INSERT INTO $CLICKHOUSE_DATABASE.t13_seed SELECT number, toString(number) FROM numbers(5);
-    DROP TABLE $CLICKHOUSE_DATABASE.t13_seed SYNC SETTINGS ignore_drop_queries_probability = 0;
-    DROP TABLE IF EXISTS $CLICKHOUSE_DATABASE.t13 SYNC;
-"
-$CLIENT -q "SYSTEM ENABLE FAILPOINT attach_from_path_pause_before_relocation"
-$CLIENT -q "ATTACH TABLE $CLICKHOUSE_DATABASE.t13 FROM '${CLICKHOUSE_TEST_UNIQUE_NAME}/attach_src13' (k UInt64, v String) ENGINE = EmbeddedRocksDB PRIMARY KEY k" &
-ATTACH_PID=$!
-# Returns as soon as the attach has paused; no sleeping and no polling.
-$CLIENT -q "SYSTEM WAIT FAILPOINT attach_from_path_pause_before_relocation PAUSE"
-# A short lock timeout keeps this bounded: with the lock held the reader cannot get the table,
-# without it the reader would read through the handle that is about to be closed.
-CONCURRENT_READ=$($CLIENT --lock_acquire_timeout 1 -q "SELECT count() FROM $CLICKHOUSE_DATABASE.t13" 2>&1)
-# The reader has to be excluded by the table lock specifically, so the error code is part of
-# the assertion: any other failure, down to a misspelled table name, is not that.
-echo "13 concurrent read excluded $(echo "$CONCURRENT_READ" | grep -c "DEADLOCK_AVOIDED")"
-# DISABLE resumes the paused attach and removes the failpoint in one step.
-$CLIENT -q "SYSTEM DISABLE FAILPOINT attach_from_path_pause_before_relocation"
-wait $ATTACH_PID
-ATTACH_PID=""
-echo "13 attach from count $($CLIENT -q "SELECT count() FROM $CLICKHOUSE_DATABASE.t13")"
-echo "13 attach from reloaded $(reloaded_count "$CLICKHOUSE_DATABASE" t13)"
+# 13. A full-definition ATTACH TABLE ... FROM is refused.
+$CLIENT -q "ATTACH TABLE $CLICKHOUSE_DATABASE.t13 FROM '${CLICKHOUSE_TEST_UNIQUE_NAME}/attach_src13' (k UInt64, v String) ENGINE = EmbeddedRocksDB PRIMARY KEY k" 2>&1 | grep -c -m1 "SUPPORT_IS_DISABLED" | sed 's/^/13 attach from refused /'
 
 $CLIENT --force_remove_data_recursively_on_drop 1 -q --multiline "
     DROP TABLE IF EXISTS $CLICKHOUSE_DATABASE.t4 SYNC;
-    DROP TABLE IF EXISTS $CLICKHOUSE_DATABASE.t9 SYNC;
-    DROP TABLE IF EXISTS $CLICKHOUSE_DATABASE.t13 SYNC;
     DROP TABLE IF EXISTS $ORD1.t11 SYNC;
     DROP TABLE IF EXISTS $ORD1.t12 SYNC;
     DROP DATABASE IF EXISTS $ORD1 SYNC;

@@ -58,31 +58,10 @@ ENGINE = NATS(nats_config_certificates, nats_url = 'nats://attacker:4222'); -- {
 CREATE TABLE nats_certificates_with_server_list_override (key UInt64) ENGINE = NATS(nats_config_certificates)
 SETTINGS nats_server_list = 'nats://attacker:4222'; -- { serverError BAD_ARGUMENTS }
 
--- A full-definition `ATTACH` is fresh user input and is validated like `CREATE`.
+-- A full-definition `ATTACH` is not supported on a server, so it cannot state the destination override either.
 ATTACH TABLE nats_certificates_attach_with_url_override UUID 'c6d2423a-9ab2-4a37-8e56-10e479542001' (key UInt64)
-ENGINE = NATS(nats_config_certificates, nats_url = 'nats://attacker:4222'); -- { serverError BAD_ARGUMENTS }
+ENGINE = NATS(nats_config_certificates, nats_url = 'nats://attacker:4222'); -- { serverError SUPPORT_IS_DISABLED }
 DROP TABLE IF EXISTS nats_certificates_attach_with_url_override;
-
--- SQL named collections stay mutable after a table is created. Create a table while its collection
--- carries no certificates, then replay its stored metadata with a short `ATTACH` after adding a
--- path. The current contents must be validated on every reload; otherwise changing the collection
--- afterwards would bypass the restriction.
-CREATE NAMED COLLECTION 05029_nats_existing_sql_collection AS
-    nats_url = '127.0.0.1:1', nats_subjects = 'subject', nats_format = 'JSONEachRow',
-    nats_startup_connect_tries = 0, nats_reconnect_wait = 1;
--- A full-definition `ATTACH` tolerates a failing connection attempt, so the table exists afterwards
--- and its metadata can be replayed. All of its settings come from the named collection, so the stored
--- definition must carry no `SETTINGS` clause at all.
-ATTACH TABLE nats_certificates_from_existing_sql_collection UUID 'c6d2423a-9ab2-4a37-8e56-10e479542002' (key UInt64)
-ENGINE = NATS(05029_nats_existing_sql_collection);
-DETACH TABLE nats_certificates_from_existing_sql_collection;
-ALTER NAMED COLLECTION 05029_nats_existing_sql_collection
-    SET nats_secure = 1, nats_ca_file = '/etc/clickhouse-server/server.crt';
-ATTACH TABLE nats_certificates_from_existing_sql_collection; -- { serverError BAD_ARGUMENTS }
-ALTER NAMED COLLECTION 05029_nats_existing_sql_collection DELETE nats_ca_file;
-ATTACH TABLE nats_certificates_from_existing_sql_collection;
-DROP TABLE nats_certificates_from_existing_sql_collection;
-DROP NAMED COLLECTION 05029_nats_existing_sql_collection;
 
 -- A certificate without its key, and certificates without `nats_secure`, are rejected wherever
 -- they come from: neither can produce a working TLS connection.
@@ -103,10 +82,10 @@ CREATE TABLE nats_certificates_without_secure (key UInt64) ENGINE = NATS(05029_n
 DROP NAMED COLLECTION 05029_nats_certificates_without_secure;
 
 -- A certificate the server cannot read is a mistake in the definition, so it is rejected for every
--- fresh definition. A full-definition `ATTACH` is user input just like `CREATE`.
+-- fresh definition. A full-definition `ATTACH` of it is not supported on a server.
 CREATE TABLE nats_unreadable_certificate (key UInt64) ENGINE = NATS(nats_config_unreadable_certificate); -- { serverError BAD_ARGUMENTS }
 
 ATTACH TABLE nats_unreadable_certificate_attached UUID 'c6d2423a-9ab2-4a37-8e56-10e479542003' (key UInt64)
 ENGINE = NATS(nats_config_unreadable_certificate)
-SETTINGS nats_num_consumers = 1; -- { serverError BAD_ARGUMENTS }
+SETTINGS nats_num_consumers = 1; -- { serverError SUPPORT_IS_DISABLED }
 DROP TABLE IF EXISTS nats_unreadable_certificate_attached;

@@ -2,8 +2,8 @@
 # Tags: zookeeper, no-shared-merge-tree, no-replicated-database, no-ordinary-database
 # Tag zookeeper: the page under test reports on replicated tables.
 # Tag no-shared-merge-tree: a replica left read-only by an empty Keeper path is a ReplicatedMergeTree state; the private CI rewrites the engine.
-# Tag no-replicated-database: a Replicated database assigns table UUIDs itself, so the ATTACH below cannot name one.
-# Tag no-ordinary-database: ATTACH TABLE with an explicit UUID needs an Atomic database.
+# Tag no-replicated-database: a Replicated database assigns table UUIDs itself, so the CREATE below cannot name one.
+# Tag no-ordinary-database: CREATE TABLE with an explicit UUID needs an Atomic database.
 
 # `/replicas_status` reports the replication lag of every replicated table of the server, and
 # `verbose=1` asks for the per-table lines rather than a bare "Ok."
@@ -20,7 +20,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 STATUS_URL="${CLICKHOUSE_PORT_HTTP_PROTO}://${CLICKHOUSE_HOST}:${CLICKHOUSE_PORT_HTTP}/replicas_status"
 
-# A full-definition ATTACH warns on stderr, which says nothing about the page under test.
+# The server logs say nothing about the page under test.
 CLIENT="${CLICKHOUSE_CLIENT} --server_logs_file=/dev/null"
 
 # A `Filesystem` database is external: it holds no ClickHouse tables at all. A relative path
@@ -33,7 +33,11 @@ ${CLIENT} -q "CREATE DATABASE ${CLICKHOUSE_DATABASE}_fs ENGINE = Filesystem('.')
 # A replica that works, and a replica attached over an empty Keeper path, which stays read-only.
 ${CLIENT} -q "CREATE TABLE t_live (a UInt64) ENGINE = ReplicatedMergeTree('/clickhouse/$CLICKHOUSE_TEST_ZOOKEEPER_PREFIX/live', 'r1') ORDER BY a"
 TABLE_UUID=$(${CLIENT} -q "SELECT generateUUIDv4()")
-${CLIENT} -q "ATTACH TABLE t_ro UUID '${TABLE_UUID}' (a UInt64) ENGINE = ReplicatedMergeTree('/clickhouse/$CLICKHOUSE_TEST_ZOOKEEPER_PREFIX/absent', 'r1') ORDER BY a" 2>/dev/null
+${CLIENT} -q "CREATE TABLE t_ro UUID '${TABLE_UUID}' (a UInt64) ENGINE = ReplicatedMergeTree('/clickhouse/$CLICKHOUSE_TEST_ZOOKEEPER_PREFIX/absent', 'r1') ORDER BY a"
+# Its Keeper path is emptied while it is detached.
+${CLIENT} -q "DETACH TABLE t_ro"
+${CLIENT} -q "SYSTEM DROP REPLICA 'r1' FROM ZKPATH '/clickhouse/$CLICKHOUSE_TEST_ZOOKEEPER_PREFIX/absent'"
+${CLIENT} -q "ATTACH TABLE t_ro" 2>/dev/null
 
 # In range: the two tables really are in the two states the page has to tell apart.
 ${CLIENT} -q "SELECT table, is_readonly FROM system.replicas WHERE database = currentDatabase() ORDER BY table"

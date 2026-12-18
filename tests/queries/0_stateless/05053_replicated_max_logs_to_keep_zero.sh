@@ -16,13 +16,13 @@ $CLICKHOUSE_CLIENT --query "
     SETTINGS max_replicated_logs_to_keep = 0;
 " 2>&1 | grep -F -q "$ERR" && echo 1 || echo 0
 
-# An ATTACH that carries a full definition is user input too, and reaches the same check.
+# An ATTACH that carries a full definition is refused.
 uuid=$($CLICKHOUSE_CLIENT --query "SELECT generateUUIDv4()")
 $CLICKHOUSE_CLIENT --query "
     ATTACH TABLE max_logs_zero UUID '$uuid' (x UInt64)
     ENGINE = ReplicatedMergeTree('/clickhouse/tables/$CLICKHOUSE_TEST_ZOOKEEPER_PREFIX/r', '1') ORDER BY x
     SETTINGS max_replicated_logs_to_keep = 0;
-" 2>&1 | grep -F -q "$ERR" && echo 1 || echo 0
+" 2>&1 | grep -F -q "SUPPORT_IS_DISABLED" && echo 1 || echo 0
 
 $CLICKHOUSE_CLIENT --query "
     CREATE TABLE max_logs (x UInt64) ENGINE = ReplicatedMergeTree('/clickhouse/tables/$CLICKHOUSE_TEST_ZOOKEEPER_PREFIX/r2', '1') ORDER BY x;

@@ -14,14 +14,20 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 url="http://localhost:11111/test/${CLICKHOUSE_DATABASE}"
 
-# A full `ATTACH` replays a stored definition, as `RESTORE` does.
+# A full `ATTACH` replays a stored definition, as `RESTORE` does. The tables live in a clickhouse-local data
+# directory that all the steps below share.
+local_dir="${CLICKHOUSE_TMP}/${CLICKHOUSE_TEST_UNIQUE_NAME}_tables"
+rm -rf "$local_dir"
+$CLICKHOUSE_LOCAL --path "$local_dir" -q "CREATE DATABASE db ENGINE = Atomic"
+LOCAL="$CLICKHOUSE_LOCAL --path $local_dir --database db"
+
 function attach_stored_definition()
 {
     local name=$1 columns=$2 key=$3
     local path=${4:-$name.parquet} engine_extra=${5:-}
     local uuid
     uuid=$($CLICKHOUSE_CLIENT -q "SELECT generateUUIDv4()")
-    $CLICKHOUSE_CLIENT --send_logs_level=error -q "ATTACH TABLE $name UUID '$uuid' ($columns)
+    $LOCAL --send_logs_level=error -q "ATTACH TABLE $name UUID '$uuid' ($columns)
         ENGINE = S3('$url/$path', 'NOSIGN', 'Parquet'$engine_extra) PARTITION BY $key"
 }
 
@@ -29,7 +35,7 @@ query_describe="SELECT name, partition_key, extract(create_table_query, 'partiti
 
 function describe()
 {
-    $CLICKHOUSE_CLIENT -q "$query_describe WHERE database = currentDatabase() AND name = '$1'"
+    $LOCAL -q "$query_describe WHERE database = currentDatabase() AND name = '$1'"
 }
 
 echo "-- keys 'hive' can't take: no strategy"
@@ -50,25 +56,27 @@ for name in t_string t_tuple t_expression_naming_column; do describe $name; done
 
 echo "-- short ATTACH"
 for name in t_nullable t_string; do
-    $CLICKHOUSE_CLIENT -q "DETACH TABLE $name"
-    $CLICKHOUSE_CLIENT -q "ATTACH TABLE $name"
+    # In one run: the next clickhouse-local start loads a table detached without `PERMANENTLY` again.
+    $LOCAL -q "DETACH TABLE $name; ATTACH TABLE $name"
     describe $name
 done
 
 echo "-- RESTORE"
-backup="Disk('backups', '${CLICKHOUSE_TEST_UNIQUE_NAME}')"
-$CLICKHOUSE_CLIENT -q "BACKUP TABLE t_nullable TO $backup FORMAT Null"
-$CLICKHOUSE_CLIENT -q "RESTORE TABLE t_nullable AS t_restored FROM $backup FORMAT Null"
+backup_dir="${CLICKHOUSE_TMP}/${CLICKHOUSE_TEST_UNIQUE_NAME}_backup"
+rm -rf "$backup_dir"
+backup="File('$backup_dir')"
+$LOCAL -q "BACKUP TABLE t_nullable TO $backup FORMAT Null" -- --backups.allowed_path="$backup_dir"
+$LOCAL -q "RESTORE TABLE t_nullable AS t_restored FROM $backup FORMAT Null" -- --backups.allowed_path="$backup_dir"
 describe t_restored
 
 echo "-- the format doesn't decide: with format 'auto' and a key 'hive' can take, 'hive' refuses the format, as before"
 uuid=$($CLICKHOUSE_CLIENT -q "SELECT generateUUIDv4()")
-$CLICKHOUSE_CLIENT -q "ATTACH TABLE t_auto_format UUID '$uuid' (k String, x UInt64)
+$LOCAL -q "ATTACH TABLE t_auto_format UUID '$uuid' (k String, x UInt64)
     ENGINE = S3('$url/t_auto_format', 'NOSIGN', 'auto') PARTITION BY k" 2>&1 | grep -o -m1 'BAD_ARGUMENTS'
 
 echo "-- a full ATTACH without columns: 'hive' refuses the key, as before"
 uuid=$($CLICKHOUSE_CLIENT -q "SELECT generateUUIDv4()")
-$CLICKHOUSE_CLIENT -q "ATTACH TABLE t_no_columns UUID '$uuid'
+$LOCAL -q "ATTACH TABLE t_no_columns UUID '$uuid'
     ENGINE = S3('$url/t_no_columns.parquet', 'NOSIGN', 'Parquet') PARTITION BY k" 2>&1 | grep -o -m1 'UNKNOWN_IDENTIFIER'
 
 echo "-- an explicit 'hive' is still checked"
@@ -76,12 +84,12 @@ attach_stored_definition t_explicit_hive 'k Nullable(String), x UInt64' 'k' 't_e
 
 echo "-- CREATE is unchanged"
 $CLICKHOUSE_CLIENT -q "CREATE TABLE t_create_string (k String, x UInt64) ENGINE = S3('$url/t_create_string', 'NOSIGN', 'Parquet') PARTITION BY k"
-describe t_create_string
+$CLICKHOUSE_CLIENT -q "$query_describe WHERE database = currentDatabase() AND name = 't_create_string'"
 $CLICKHOUSE_CLIENT -q "CREATE TABLE t_create_nullable (k Nullable(String), x UInt64) ENGINE = S3('$url/t_create_nullable', 'NOSIGN', 'Parquet') PARTITION BY k" 2>&1 | grep -o -m1 'BAD_ARGUMENTS'
 
 echo "-- a table with no strategy reads and writes the file at the path"
-$CLICKHOUSE_CLIENT -q "INSERT INTO t_nullable VALUES ('a', 1), (NULL, 2), ('c', 3)"
-$CLICKHOUSE_CLIENT -q "SELECT count() FROM t_nullable"
+$LOCAL -q "INSERT INTO t_nullable VALUES ('a', 1), (NULL, 2), ('c', 3)"
+$LOCAL -q "SELECT count() FROM t_nullable"
 $CLICKHOUSE_CLIENT -q "SELECT count() FROM s3('$url/t_nullable.parquet', 'NOSIGN', 'Parquet')"
 
 echo "-- startup with stored definitions that have no 'partition_strategy'"
@@ -105,6 +113,5 @@ sed -i --follow-symlinks 's/^PARTITION BY k$/PARTITION BY tuple(toString(x) AS k
 $CLICKHOUSE_LOCAL --path "$dir" -q "$query_describe WHERE database = 'd' ORDER BY name"
 rm -rf "$dir"
 
-for name in t_nullable t_low_cardinality t_expression t_unknown_column t_tuple_with_float t_every_column t_schema_hash t_string t_tuple t_expression_naming_column t_restored t_create_string; do
-    $CLICKHOUSE_CLIENT -q "DROP TABLE $name"
-done
+rm -rf "$local_dir" "$backup_dir"
+$CLICKHOUSE_CLIENT -q "DROP TABLE t_create_string"

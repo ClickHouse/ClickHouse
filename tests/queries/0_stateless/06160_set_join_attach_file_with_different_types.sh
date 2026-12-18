@@ -11,7 +11,6 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$CUR_DIR"/../shell_config.sh
 
 DIR="${CLICKHOUSE_USER_FILES_UNIQUE}"
-NAME="${CLICKHOUSE_TEST_UNIQUE_NAME}"
 
 function cleanup()
 {
@@ -28,15 +27,19 @@ $CLICKHOUSE_LOCAL -q "SELECT toUInt64(4000000) AS k, toUInt64(1) AS v FROM numbe
 $CLICKHOUSE_LOCAL -q "SELECT 'abc' AS k FORMAT Native" | $CLICKHOUSE_COMPRESSOR > "$DIR/set_same_type/1.bin"
 $CLICKHOUSE_LOCAL -q "SELECT 'abc' AS k, toUInt64(1) AS v FORMAT Native" | $CLICKHOUSE_COMPRESSOR > "$DIR/join_same_type/1.bin"
 
-$CLICKHOUSE_CLIENT -m <<EOF
+# clickhouse-local attaches the files. Its data path is in the same directory, so that the files move within one
+# file system.
+$CLICKHOUSE_LOCAL --path "$DIR/local" -m <<EOF
+CREATE DATABASE d ENGINE = Memory;
+USE d;
 SELECT 'Another type of the key';
-ATTACH TABLE set_other_type FROM '$NAME/set_other_type' (k String) ENGINE = Set; -- { serverError TYPE_MISMATCH }
-ATTACH TABLE join_other_type FROM '$NAME/join_other_type' (k String, v UInt64) ENGINE = Join(ANY, LEFT, k); -- { serverError TYPE_MISMATCH }
+ATTACH TABLE set_other_type FROM '$DIR/set_other_type' (k String) ENGINE = Set; -- { serverError TYPE_MISMATCH }
+ATTACH TABLE join_other_type FROM '$DIR/join_other_type' (k String, v UInt64) ENGINE = Join(ANY, LEFT, k); -- { serverError TYPE_MISMATCH }
 
 SELECT 'The type of the table';
-ATTACH TABLE set_same_type FROM '$NAME/set_same_type' (k String) ENGINE = Set;
+ATTACH TABLE set_same_type FROM '$DIR/set_same_type' (k String) ENGINE = Set;
 SELECT 'abc' IN set_same_type, 'x' IN set_same_type;
-ATTACH TABLE join_same_type FROM '$NAME/join_same_type' (k String, v UInt64) ENGINE = Join(ANY, LEFT, k);
+ATTACH TABLE join_same_type FROM '$DIR/join_same_type' (k String, v UInt64) ENGINE = Join(ANY, LEFT, k);
 SELECT k, v FROM join_same_type;
 SELECT joinGet(join_same_type, 'v', 'abc');
 EOF

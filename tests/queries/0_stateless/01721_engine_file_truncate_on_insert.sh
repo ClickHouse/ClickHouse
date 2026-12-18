@@ -1,6 +1,18 @@
--- Tags: no-replicated-database, no-parallel
--- Tag no-replicated-database: user_files
+#!/usr/bin/env bash
+# Tags: no-replicated-database, no-parallel
+# Tag no-replicated-database: user_files
 
+CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=../shell_config.sh
+. "$CUR_DIR"/../shell_config.sh
+
+# The `ATTACH ... FROM` runs in clickhouse-local, which resolves the relative paths against its working directory.
+dir="${CLICKHOUSE_TMP:?}/${CLICKHOUSE_TEST_UNIQUE_NAME}"
+rm -rf "$dir"
+mkdir -p "$dir"
+cd "$dir" || exit 1
+
+$CLICKHOUSE_LOCAL <<'EOF'
 DROP TABLE IF EXISTS test;
 
 INSERT INTO TABLE FUNCTION file('01721_file/test/data.TSV', 'TSV', 'id UInt32') VALUES (1);
@@ -22,3 +34,6 @@ SELECT * FROM test;
 
 SET engine_file_truncate_on_insert=0;
 DROP TABLE test;
+EOF
+
+cd "$CUR_DIR" && rm -rf "$dir"

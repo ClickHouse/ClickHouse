@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # Tags: no-fasttest
 # A FileLog table whose stored definition has a path outside `user_files_path` still loads (it stays
-# registered, but does not read anything), while a new definition with such a path is rejected,
-# also by a full-definition ATTACH.
+# registered, but does not read anything), while a full-definition ATTACH with such a path is refused.
 
 set -eu
 
@@ -18,7 +17,7 @@ fi
 
 ${CLICKHOUSE_CLIENT} --query "DROP TABLE IF EXISTS filelog_bad_path_attach SYNC;"
 
-${CLICKHOUSE_CLIENT} --query "ATTACH TABLE filelog_bad_path_attach ${UUID_CLAUSE} (k UInt8, v UInt8) ENGINE = FileLog('/tmp/nonexistent_4202_pr62421.csv', 'CSV'); -- { serverError BAD_ARGUMENTS }"
+${CLICKHOUSE_CLIENT} --query "ATTACH TABLE filelog_bad_path_attach ${UUID_CLAUSE} (k UInt8, v UInt8) ENGINE = FileLog('/tmp/nonexistent_4202_pr62421.csv', 'CSV'); -- { serverError SUPPORT_IS_DISABLED }"
 
 # The table is stored in a clickhouse-local data directory with a valid relative path, its stored
 # definition is rewritten to the outside path, and the next start loads it. Error lines on stderr are expected.

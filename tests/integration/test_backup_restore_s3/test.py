@@ -1525,7 +1525,7 @@ def test_backup_restore_s3_plain(cluster):
     instance.query(
         f"""
         DROP TABLE sample SYNC;
-        ATTACH TABLE sample UUID '{table_uuid}' (key Int, value String)
+        CREATE TABLE sample UUID '{table_uuid}' (key Int, value String)
         ENGINE = MergeTree() ORDER BY tuple()
         SETTINGS storage_policy='policy_s3_plain', max_suspicious_broken_parts=0, max_suspicious_broken_parts_bytes=0
         """
@@ -1606,7 +1606,7 @@ def test_backup_restore_s3_plain_backup_metadata_only(cluster):
     instance.query(
         f"""
         DROP TABLE sample SYNC;
-        ATTACH TABLE sample UUID '{sample_uuid}' (key Int, value String) ENGINE = MergeTree PARTITION BY key % 2 ORDER BY key
+        CREATE TABLE sample UUID '{sample_uuid}' (key Int, value String) ENGINE = MergeTree PARTITION BY key % 2 ORDER BY key
         SETTINGS storage_policy = '{policy}';
         """
     )
@@ -1721,7 +1721,7 @@ def test_backup_restore_s3_plain_backup_metadata_only(cluster):
     # An existing table with another UUID doesn't see the data of the table from the backup.
     instance.query(
         f"""
-        ATTACH TABLE sample UUID '{uuid.uuid4()}' (key Int, value String) ENGINE = MergeTree PARTITION BY key % 2 ORDER BY key
+        CREATE TABLE sample UUID '{uuid.uuid4()}' (key Int, value String) ENGINE = MergeTree PARTITION BY key % 2 ORDER BY key
         SETTINGS storage_policy = '{policy}'
         """
     )

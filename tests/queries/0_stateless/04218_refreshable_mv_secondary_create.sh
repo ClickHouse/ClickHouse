@@ -24,7 +24,7 @@ CREATE TABLE ${db}.target_tbl (id Int64, val Float64) ENGINE = MergeTree ORDER B
 INSERT INTO ${db}.target_tbl VALUES (1, 1.0), (2, 2.0);
 EOF
 
-# (1) A new definition of the bad combination is rejected, also by a full-definition ATTACH.
+# (1) A new definition of the bad combination is rejected. A full-definition ATTACH is refused.
 ${CLICKHOUSE_CLIENT} --distributed_ddl_output_mode=none -q "
     CREATE MATERIALIZED VIEW ${db}.bad_mv
         REFRESH EVERY 100 YEAR
@@ -38,7 +38,7 @@ ${CLICKHOUSE_CLIENT} --distributed_ddl_output_mode=none --database_replicated_al
         TO ${db}.target_tbl
         (id Int64, val Float64)
         AS SELECT id, val FROM ${db}.target_tbl
-" 2>&1 | grep -q "BAD_ARGUMENTS" && echo 'attach_rejected'
+" 2>&1 | grep -q "SUPPORT_IS_DISABLED" && echo 'attach_rejected'
 
 # Get the MV into the database with a replicated target, then replace the target with the non-replicated one.
 # The view is created with `EMPTY`, so that it does not refresh at creation. The timeslots of `EVERY 100 YEAR` are 1970, 2070, ...,

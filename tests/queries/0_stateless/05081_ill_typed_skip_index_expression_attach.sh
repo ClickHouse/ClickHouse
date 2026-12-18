@@ -1,16 +1,8 @@
 #!/usr/bin/env bash
 
-# The creation of an Ordinary database emits a warning.
-CLICKHOUSE_CLIENT_SERVER_LOGS_LEVEL=fatal
-
 CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CURDIR"/../shell_config.sh
-
-ORD="${CLICKHOUSE_DATABASE}_ord"
-
-$CLICKHOUSE_CLIENT -q "DROP DATABASE IF EXISTS ${ORD}"
-$CLICKHOUSE_CLIENT --allow_deprecated_database_ordinary=1 -q "CREATE DATABASE ${ORD} ENGINE = Ordinary"
 
 # Emulates a table stored before the check existed in a clickhouse-local data directory: a well-typed
 # index is created, its stored definition is rewritten to the ill-typed one, and the next start loads it.
@@ -32,7 +24,8 @@ attach_stored_ill_typed()
 }
 
 echo 'D0 a full-definition ATTACH of such an index is rejected like CREATE'
-$CLICKHOUSE_CLIENT -q "ATTACH TABLE ${ORD}.g (c0 String, c1 Int8, INDEX i0 c0 = c1 TYPE set(0)) ENGINE = MergeTree ORDER BY c1" 2>&1 | grep -c 'NO_COMMON_TYPE'
+$CLICKHOUSE_LOCAL -q "CREATE DATABASE d ENGINE = Memory;
+    ATTACH TABLE d.g (c0 String, c1 Int8, INDEX i0 c0 = c1 TYPE set(0)) ENGINE = MergeTree ORDER BY c1" 2>&1 | grep -c 'NO_COMMON_TYPE'
 
 # A table declared before this check existed keeps loading, so an upgrade cannot strand one.
 echo 'D1 a table already carrying such an index still attaches'
@@ -69,4 +62,3 @@ local_query -q "SELECT expr FROM system.data_skipping_indices WHERE database = c
 local_query -q "ALTER TABLE g3 DROP INDEX i0" && echo ok
 
 rm -rf "${CLICKHOUSE_TMP:?}/05081_data" "${CLICKHOUSE_TMP:?}/05081_data.sql"
-$CLICKHOUSE_CLIENT -q "DROP DATABASE ${ORD} SYNC"

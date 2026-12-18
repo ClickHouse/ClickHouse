@@ -7,15 +7,10 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # A text bloom filter index with the total size of filters over the limit cannot be created anymore,
 # but a table created before the check still loads and can be altered, as long as its index does not grow.
 
-# An `Atomic` or `Replicated` database attaches a table with a full definition only with its UUID; `Ordinary` has none.
-UUID_CLAUSE=""
-if [ "$(${CLICKHOUSE_CLIENT} --query "SELECT engine FROM system.databases WHERE name = currentDatabase()")" != "Ordinary" ]; then
-    UUID_CLAUSE="UUID '$(${CLICKHOUSE_CLIENT} --query "SELECT generateUUIDv4()")'"
-fi
-
 # A full-definition ATTACH is validated like CREATE.
-$CLICKHOUSE_CLIENT -q "
-ATTACH TABLE t_bf_total_size_attach ${UUID_CLAUSE} (a String, b String, INDEX idx (a, b) TYPE tokenbf_v1(536870913, 3, 0) GRANULARITY 1) ENGINE = MergeTree ORDER BY tuple(); -- { serverError BAD_ARGUMENTS }
+$CLICKHOUSE_LOCAL --send_logs_level=error -q "
+CREATE DATABASE d ENGINE = Memory;
+ATTACH TABLE d.t_bf_total_size_attach (a String, b String, INDEX idx (a, b) TYPE tokenbf_v1(536870913, 3, 0) GRANULARITY 1) ENGINE = MergeTree ORDER BY tuple(); -- { serverError BAD_ARGUMENTS }
 "
 
 # The table is stored in a clickhouse-local data directory, its stored definition is rewritten to carry

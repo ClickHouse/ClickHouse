@@ -16,11 +16,10 @@ ENGINE = MergeTree ORDER BY k; -- { serverError INCORRECT_QUERY }
 CREATE TABLE t_constraint_repeated_name (k UInt32, CONSTRAINT c CHECK k > 0, CONSTRAINT c ASSUME k < 1000)
 ENGINE = MergeTree ORDER BY k; -- { serverError INCORRECT_QUERY }
 
--- A full-definition `ATTACH` states the definition in the query itself, so it is user input like
--- `CREATE` is, rather than a replay of metadata this server has already accepted.
+-- The server refuses a full-definition `ATTACH`.
 ATTACH TABLE t_constraint_repeated_name UUID 'c2d4f1b7-3a86-4e52-9f0c-71d5e8a29b64'
 (k UInt32, CONSTRAINT c CHECK k > 0, CONSTRAINT c CHECK k < 1000)
-ENGINE = MergeTree ORDER BY k; -- { serverError INCORRECT_QUERY }
+ENGINE = MergeTree ORDER BY k; -- { serverError SUPPORT_IS_DISABLED }
 
 CREATE TABLE t_constraint_repeated_name (k UInt32, CONSTRAINT c CHECK k > 0, CONSTRAINT c2 CHECK k < 1000)
 ENGINE = MergeTree ORDER BY k;

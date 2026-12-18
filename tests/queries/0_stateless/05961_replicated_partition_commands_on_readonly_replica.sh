@@ -12,21 +12,31 @@ CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CURDIR"/../shell_config.sh
 
-# A full-definition ATTACH warns on stderr.
+# Attaching a replica that Keeper holds no metadata for warns on stderr.
 CLIENT="${CLICKHOUSE_CLIENT} --server_logs_file=/dev/null"
 
 $CLIENT -q "
 CREATE TABLE src_r2 (p UInt64, k UInt64) ENGINE = ReplicatedMergeTree('/clickhouse/$CLICKHOUSE_TEST_ZOOKEEPER_PREFIX/src', 'r2') PARTITION BY p ORDER BY k;
 CREATE TABLE dst_r2 (p UInt64, k UInt64) ENGINE = ReplicatedMergeTree('/clickhouse/$CLICKHOUSE_TEST_ZOOKEEPER_PREFIX/dst', 'r2') PARTITION BY p ORDER BY k;
 CREATE TABLE src_mt (p UInt64, k UInt64) ENGINE = MergeTree PARTITION BY p ORDER BY k;
-INSERT INTO src_r2 SELECT 1 + number % 2, number FROM numbers(10);
-INSERT INTO src_mt SELECT 2, number FROM numbers(5);
 "
 
+# Each r1 replica is created while the tables are empty, detached, and its Keeper metadata is dropped.
 for t in src dst; do
-    $CLIENT -q "ATTACH TABLE ${t}_r1 UUID '$($CLIENT -q "SELECT generateUUIDv4()")' (p UInt64, k UInt64)
-                ENGINE = ReplicatedMergeTree('/clickhouse/$CLICKHOUSE_TEST_ZOOKEEPER_PREFIX/$t', 'r1') PARTITION BY p ORDER BY k"
+    $CLIENT -q "
+    CREATE TABLE ${t}_r1 (p UInt64, k UInt64)
+        ENGINE = ReplicatedMergeTree('/clickhouse/$CLICKHOUSE_TEST_ZOOKEEPER_PREFIX/$t', 'r1') PARTITION BY p ORDER BY k;
+    DETACH TABLE ${t}_r1 SYNC;
+    SYSTEM DROP REPLICA 'r1' FROM ZKPATH '/clickhouse/$CLICKHOUSE_TEST_ZOOKEEPER_PREFIX/$t';
+    "
 done
+
+$CLIENT -q "
+INSERT INTO src_r2 SELECT 1 + number % 2, number FROM numbers(10);
+INSERT INTO src_mt SELECT 2, number FROM numbers(5);
+ATTACH TABLE src_r1;
+ATTACH TABLE dst_r1;
+"
 $CLIENT -q "SELECT table, is_readonly FROM system.replicas WHERE database = currentDatabase() ORDER BY table"
 
 $CLIENT -q "

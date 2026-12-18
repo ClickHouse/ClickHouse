@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tags: no-fasttest
-# `S3Queue` rejects a setting given twice in a new definition (`CREATE` or a full-definition `ATTACH`).
+# `S3Queue` rejects a setting given twice in a new definition (`CREATE`); a full-definition `ATTACH` is refused.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -18,5 +18,5 @@ if [ "$(${CLICKHOUSE_CLIENT} --query "SELECT engine FROM system.databases WHERE 
     UUID_CLAUSE="UUID '$(${CLICKHOUSE_CLIENT} --query "SELECT generateUUIDv4()")'"
 fi
 ${CLICKHOUSE_CLIENT} --query "ATTACH TABLE q ${UUID_CLAUSE} (a String) ENGINE = ${ENGINE} SETTINGS ${SETTINGS}" 2>&1 \
-    | grep -o -m1 'Setting polling_min_timeout_ms is defined multiple times'
+    | grep -o -m1 'SUPPORT_IS_DISABLED'
 

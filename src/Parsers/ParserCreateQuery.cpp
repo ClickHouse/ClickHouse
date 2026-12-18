@@ -4194,6 +4194,7 @@ ATTACH TABLE|DICTIONARY|DATABASE [IF NOT EXISTS] [db.]name [ON CLUSTER cluster] 
 The query does not create data on disk, but assumes that data is already in the appropriate places, and just adds information about the specified table, dictionary or database to the server. After executing the `ATTACH` query, the server will know about the existence of the table, dictionary or database.
 
 If a table was previously detached ([DETACH](/reference/statements/detach) query), meaning that its structure is known, you can use shorthand without defining the structure.
+On a server, this shorthand is the only form of `ATTACH TABLE` that a query can use.
 
 ## Attach Existing Table {#attach-existing-table}
 
@@ -4208,6 +4209,12 @@ This query is used when starting the server. The server stores table metadata as
 If the table was detached permanently, it won't be reattached at the server start, so you need to use `ATTACH` query explicitly.
 
 ## Create New Table And Attach Data {#create-new-table-and-attach-data}
+
+Since version 27.1, a server refuses the queries of this section with the `SUPPORT_IS_DISABLED` error.
+They still work in [clickhouse-local](/concepts/features/tools-and-utilities/clickhouse-local).
+
+On a server, use [CREATE TABLE](/reference/statements/create/table) to create a new table.
+Use the short `ATTACH TABLE name` to re-attach a detached table.
 
 ### With Specified Path to Table Data {#with-specified-path-to-table-data}
 

@@ -4,14 +4,11 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
-DB="${CLICKHOUSE_DATABASE_1}"
-
-# The creation of an Ordinary database emits a warning.
-$CLICKHOUSE_CLIENT --send_logs_level=fatal --allow_deprecated_database_ordinary=1 -q "DROP DATABASE IF EXISTS ${DB}; CREATE DATABASE ${DB} ENGINE = Ordinary"
-
 # A full-definition ATTACH is validated like CREATE.
-$CLICKHOUSE_CLIENT -q "ATTACH TABLE ${DB}.t_direct (x UInt8, c0 UInt8 ALIAS c0) ENGINE = Memory; -- { serverError CYCLIC_ALIASES }"
-$CLICKHOUSE_CLIENT -q "DROP DATABASE ${DB}"
+$CLICKHOUSE_LOCAL -m -q "
+CREATE DATABASE d ENGINE = Memory;
+ATTACH TABLE d.t_direct (x UInt8, c0 UInt8 ALIAS c0) ENGINE = Memory; -- { serverError CYCLIC_ALIASES }
+"
 
 # Emulates a stored table definition that CREATE would reject in a clickhouse-local data directory: a
 # table is created, the columns of its stored definition are replaced with `$2`, and the next start loads it.

@@ -326,8 +326,7 @@ def test_postgresql_attach_failure_rolls_back_table_cache(started_cluster):
 
     `getCreateTableQueryImpl` reads the cache without consulting the detached set, unlike
     `tryGetTable` and `getTablesIterator`, so a storage left behind by a failed attach would be
-    served to later callers. With `use_table_cache = 1` a full-definition `ATTACH` supplies its
-    own columns, which is what makes a poisoned entry observable: the column would survive.
+    served to later callers. A full-definition `ATTACH` is refused.
     """
     suffix = uuid.uuid4().hex[:8]
     pg_db = f"pg_cache_rollback_{suffix}"
@@ -348,12 +347,11 @@ def test_postgresql_attach_failure_rolls_back_table_cache(started_cluster):
 
         set_immutable(ch_db, True)
         try:
-            # A full-definition `ATTACH`: its `wrong_column` reaches the cache before the unlink.
-            with pytest.raises(Exception):
-                node.query(
-                    f"ATTACH TABLE {ch_db}.t (wrong_column Int64) "
-                    f"ENGINE = PostgreSQL('postgres1:5432', '{pg_db}', 't', 'postgres', '{pg_pass}')"
-                )
+            error = node.query_and_get_error(
+                f"ATTACH TABLE {ch_db}.t (wrong_column Int64) "
+                f"ENGINE = PostgreSQL('postgres1:5432', '{pg_db}', 't', 'postgres', '{pg_pass}')"
+            )
+            assert "SUPPORT_IS_DISABLED" in error, error
             assert marker_files(ch_db) == ["t.removed"]
         finally:
             set_immutable(ch_db, False)

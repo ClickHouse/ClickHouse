@@ -30,13 +30,12 @@ $CLICKHOUSE_CLIENT -q "CREATE TABLE ${CLICKHOUSE_DATABASE}.target3 (c0 Int32) EN
 $CLICKHOUSE_CLIENT -q "CREATE MATERIALIZED VIEW ${MEM_DB}.v0 REFRESH AFTER 1 YEAR TO ${CLICKHOUSE_DATABASE}.target0 (c0 Int32) AS SELECT 1 AS c0" 2>&1 \
     | grep -q "INCORRECT_QUERY" && echo "create_rejected"
 
-# Full-definition ATTACH used to bypass the check (this is the query that reproduced the crash).
+# A full-definition ATTACH (the query that reproduced the crash) is refused.
 $CLICKHOUSE_CLIENT -q "ATTACH MATERIALIZED VIEW ${MEM_DB}.v1 REFRESH AFTER 1 YEAR TO ${CLICKHOUSE_DATABASE}.target1 (c0 Int32) AS SELECT 1 AS c0" 2>&1 \
-    | grep -q "INCORRECT_QUERY" && echo "attach_rejected"
+    | grep -q "SUPPORT_IS_DISABLED" && echo "attach_rejected"
 
-# APPEND refreshable MVs are allowed in any database engine (no over-blocking). Full-definition
-# ATTACH prints a "not recommended" warning to stderr, which is expected here; drop it.
-$CLICKHOUSE_CLIENT --send_logs_level=none -q "ATTACH MATERIALIZED VIEW ${MEM_DB}.v2 REFRESH AFTER 1 YEAR APPEND TO ${CLICKHOUSE_DATABASE}.target2 (c0 Int32) AS SELECT 1 AS c0" 2>/dev/null \
+# APPEND refreshable MVs are allowed in any database engine (no over-blocking).
+$CLICKHOUSE_CLIENT -q "CREATE MATERIALIZED VIEW ${MEM_DB}.v2 REFRESH AFTER 1 YEAR APPEND TO ${CLICKHOUSE_DATABASE}.target2 (c0 Int32) AS SELECT 1 AS c0" \
     && echo "append_allowed"
 
 # A non-APPEND refreshable MV in an Atomic database stays allowed.

@@ -284,12 +284,8 @@ def test_user_attach_wrapped_in_parallel_with_respects_remote_host_filter(starte
 
 
 def test_user_attach_table_respects_multi_address_validation(started_cluster):
-    # A user `ATTACH TABLE` with a full table definition is a fresh, user-supplied definition,
-    # not a metadata replay -- exempting it from the multi-address `addresses_expr` rejection
-    # would let a broken definition (whose replication connection string degenerates to `:0`)
-    # be attached and persisted, because replication only starts asynchronously and never
-    # aborts the ATTACH. Only replaying previously persisted metadata (server startup,
-    # short-syntax re-attach) keeps the legacy leniency.
+    # A user `ATTACH TABLE` with a full table definition is refused. Only replaying previously
+    # persisted metadata (server startup, short-syntax re-attach) keeps the legacy leniency.
     node.query("DROP TABLE IF EXISTS mpg_attach_multi_tbl SYNC")
     error = node.query_and_get_error(
         """
@@ -298,7 +294,7 @@ def test_user_attach_table_respects_multi_address_validation(started_cluster):
         ORDER BY id
         """,
     )
-    assert "BAD_ARGUMENTS" in error
+    assert "SUPPORT_IS_DISABLED" in error
 
 
 def test_startup_metadata_replay_skips_remote_host_filter(started_cluster):

@@ -119,13 +119,13 @@ out=$(${CLICKHOUSE_CLIENT} --user "${USER}" -q "ATTACH TABLE ${POC}.leak" 2>&1)
 rc=$?
 if [ "$rc" -eq 0 ] && created leak; then echo "short-attach-allowed"; else echo "short-attach-FAILED (unexpected): rc=$rc $out"; fi
 
-echo "--- an ATTACH carrying a full definition is checked like CREATE ---"
+echo "--- an ATTACH carrying a full definition is refused ---"
 # Attaching a full definition into an Atomic database (the default) requires an explicit UUID, derived
 # from the per-copy name above so two live copies cannot ask for the same one. `sipHash128` rather than
 # `MD5`: `MD5` throws `SUPPORT_IS_DISABLED` in OpenSSL FIPS builds.
 UUID=$(${CLICKHOUSE_CLIENT} -q "SELECT reinterpretAsUUID(sipHash128('${NAME}_attached'))")
 ${CLICKHOUSE_CLIENT} --user "${USER}" -q "ATTACH TABLE ${POC}.attached UUID '${UUID}' (k String, v String) ENGINE = EmbeddedRocksDB(0, '${SECRET_DIR}', 1) PRIMARY KEY k" 2>&1 \
-    | denied_read && echo "full-attach-denied" || echo "NOT DENIED"
+    | grep -qF "(SUPPORT_IS_DISABLED)" && echo "full-attach-refused" || echo "NOT REFUSED"
 created attached && echo "CREATED ANYWAY (unexpected)" || echo "not-created"
 
 echo "--- a RESTORE carries a fresh definition and is checked like CREATE ---"

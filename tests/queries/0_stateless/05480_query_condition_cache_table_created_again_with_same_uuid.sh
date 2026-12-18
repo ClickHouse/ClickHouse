@@ -48,18 +48,26 @@ create "$uuid"
 $CLICKHOUSE_CLIENT -q "INSERT INTO tab SELECT number FROM numbers(1000)"
 query tab
 
-# ATTACH with a full definition creates a new table too.
+# ATTACH with a full definition creates a new table too. It runs in one clickhouse-local process,
+# which keeps its caches between the queries.
 uuid=$($CLICKHOUSE_CLIENT -q "SELECT generateUUIDv4()")
-create "$uuid"
-$CLICKHOUSE_CLIENT -q "INSERT INTO tab SELECT number + 100 FROM numbers(100)"
-query tab
-# send_logs_level: the server warns that ATTACH with a full definition is not recommended.
-$CLICKHOUSE_CLIENT --send_logs_level=error -q "
+definition="tab UUID '$uuid' (a UInt64) ENGINE = MergeTree ORDER BY tuple()
+    SETTINGS index_granularity = 8, index_granularity_bytes = '10Mi'"
+select="SELECT count() FROM tab WHERE a < 50
+    SETTINGS use_query_condition_cache = 1, use_statistics_for_part_pruning = 0, use_uncompressed_cache = 1,
+        use_columns_cache = 1, enable_reads_from_columns_cache = 1, enable_writes_to_columns_cache = 1"
+$CLICKHOUSE_LOCAL --send_logs_level=error -q "
+    CREATE DATABASE d ENGINE = Atomic;
+    USE d;
+    CREATE TABLE $definition;
+    INSERT INTO tab SELECT number + 100 FROM numbers(100);
+    $select, optimize_move_to_prewhere = 0;
+    $select, optimize_move_to_prewhere = 1;
     DROP TABLE tab SYNC;
-    ATTACH TABLE tab UUID '$uuid' (a UInt64) ENGINE = MergeTree ORDER BY tuple()
-        SETTINGS index_granularity = 8, index_granularity_bytes = '10Mi';"
-$CLICKHOUSE_CLIENT -q "INSERT INTO tab SELECT number FROM numbers(100)"
-query tab
+    ATTACH TABLE $definition;
+    INSERT INTO tab SELECT number FROM numbers(100);
+    $select, optimize_move_to_prewhere = 0;
+    $select, optimize_move_to_prewhere = 1;"
 
 # A table moved to a database without UUIDs keeps its parts, and its UUID can be used again.
 uuid=$($CLICKHOUSE_CLIENT -q "SELECT generateUUIDv4()")

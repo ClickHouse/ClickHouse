@@ -17,8 +17,8 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # `S3`/`AzureBlobStorage`/`File` and require those engine grants. The denial naming the target engine
 # proves the dispatched backend (not the plain URL engine) is the one created. The http case is
 # asserted here too, so a denial cannot pass merely because the user holds no engine grant at all.
-# A full-definition `ATTACH` is such a fresh definition and is checked the same way, while a short
-# `ATTACH TABLE t` replays a definition already stored on this server and is not re-checked.
+# A full-definition `ATTACH` is refused, while a short `ATTACH TABLE t` replays a definition already
+# stored on this server and is not re-checked.
 
 S3_URL="s3://my-bucket/my-key.csv"
 
@@ -80,29 +80,9 @@ echo "--- TABLE ENGINE ON URL grant alone: ENGINE = URL('az://...') is denied (d
 ${CLICKHOUSE_CLIENT} --user "${USER}" -q "CREATE TABLE ${CLICKHOUSE_DATABASE}.${CLICKHOUSE_TEST_UNIQUE_NAME}_d_az (a UInt32) ENGINE = URL('az://account.blob.core.windows.net/container/blob.csv', 'CSV')" 2>&1 \
     | denied_on AzureBlobStorage && echo "azure-engine-denied" || echo "NOT DENIED"
 
-echo "--- ATTACH carrying a full definition is checked like CREATE: URL('file://...') is denied (dispatches to File) ---"
-${CLICKHOUSE_CLIENT} --user "${USER}" -q "ATTACH TABLE ${CLICKHOUSE_DATABASE}.${CLICKHOUSE_TEST_UNIQUE_NAME}_a_file UUID '$(attach_uuid a_file)' (s String) ENGINE = URL('file://${CLICKHOUSE_USER_FILES}/${CLICKHOUSE_TEST_UNIQUE_NAME}_a.csv', 'LineAsString')" 2>&1 \
-    | denied_on File && echo "attach-file-engine-denied" || echo "NOT DENIED"
-
-echo "--- ATTACH carrying a full definition is checked like CREATE: URL('az://...') is denied (dispatches to AzureBlobStorage) ---"
+echo "--- ATTACH carrying a full definition is refused: URL('az://...') ---"
 ${CLICKHOUSE_CLIENT} --user "${USER}" -q "ATTACH TABLE ${CLICKHOUSE_DATABASE}.${CLICKHOUSE_TEST_UNIQUE_NAME}_a_az UUID '$(attach_uuid a_az)' (a UInt32) ENGINE = URL('az://account.blob.core.windows.net/container/blob.csv', 'CSV')" 2>&1 \
-    | denied_on AzureBlobStorage && echo "attach-azure-engine-denied" || echo "NOT DENIED"
-
-echo "--- ATTACH carrying a full definition: URL('http://...') is still allowed (URL engine) ---"
-# A table left behind by an interrupted run would make this ATTACH fail `TABLE_ALREADY_EXISTS` while
-# still leaving the name present, so the target is removed first and its absence is what makes the
-# post-statement presence below evidence that this statement is the one that created it.
-${CLICKHOUSE_CLIENT} -q "DROP TABLE IF EXISTS ${CLICKHOUSE_DATABASE}.${CLICKHOUSE_TEST_UNIQUE_NAME}_a_http SYNC"
-out=$(${CLICKHOUSE_CLIENT} --user "${USER}" -q "ATTACH TABLE ${CLICKHOUSE_DATABASE}.${CLICKHOUSE_TEST_UNIQUE_NAME}_a_http UUID '$(attach_uuid a_http)' (a UInt32) ENGINE = URL('http://example.com/data.csv', 'CSV')" 2>&1)
-rc=$?
-if echo "$out" | grep -qiE "Not enough privileges|ACCESS_DENIED"; then
-    echo "attach-http-DENIED (unexpected)"
-elif [ "$rc" -eq 0 ] && attached "${CLICKHOUSE_TEST_UNIQUE_NAME}_a_http"; then
-    echo "attach-http-allowed"
-else
-    echo "attach-http-FAILED (unexpected): rc=$rc $out"
-fi
-${CLICKHOUSE_CLIENT} --user "${USER}" -q "DROP TABLE IF EXISTS ${CLICKHOUSE_DATABASE}.${CLICKHOUSE_TEST_UNIQUE_NAME}_a_http"
+    | grep -qF "SUPPORT_IS_DISABLED" && echo "attach-full-definition-refused" || echo "NOT REFUSED"
 
 # A short `ATTACH TABLE t` replays the definition already stored on this server, so it is not
 # re-checked: revoking the target engine grant must not make an existing table unattachable.

@@ -6,13 +6,11 @@ CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CURDIR"/../shell_config.sh
 
-# A full-definition ATTACH does not need the broker, and nothing listens on port 1.
-# The UUID is generated because the flaky check runs this test concurrently with itself.
-uuid=$($CLICKHOUSE_CLIENT -q "SELECT generateUUIDv4()")
+# With `rabbitmq_queue_consume` the CREATE does not connect to the broker, and nothing listens on port 1.
 $CLICKHOUSE_CLIENT --send_logs_level fatal -q "
-    ATTACH TABLE rmq UUID '$uuid' (c0 UInt64) ENGINE = RabbitMQ
+    CREATE TABLE rmq (c0 UInt64) ENGINE = RabbitMQ
     SETTINGS rabbitmq_host_port = '127.0.0.1:1', rabbitmq_username = 'u', rabbitmq_password = 'p',
-        rabbitmq_exchange_name = 'e', rabbitmq_format = 'JSONEachRow'"
+        rabbitmq_exchange_name = 'e', rabbitmq_format = 'JSONEachRow', rabbitmq_queue_consume = 1"
 
 # The native protocol sends the data after the query, so the INSERT pipeline built for it is cancelled without running.
 reply=$(echo '{"c0": 1}' | timeout 60 $CLICKHOUSE_CLIENT --async_insert 1 --wait_for_async_insert 1 \

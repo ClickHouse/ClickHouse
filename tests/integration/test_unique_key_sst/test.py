@@ -507,13 +507,13 @@ def test_unique_key_on_a_non_plain_engine_still_loads(started_cluster):
     node.restart_clickhouse()
     assert node.query("SELECT id, v FROM uk_old_engine ORDER BY id") == EXPECTED_ROWS
 
-    # A definition supplied now is still rejected, at both levels that count as fresh.
+    # A definition supplied now is still rejected by CREATE, and a full ATTACH is refused.
     assert "BAD_ARGUMENTS" in node.query_and_get_error(
         "CREATE TABLE uk_new_engine (id UInt64, v String, ver UInt64) "
         "ENGINE = ReplacingMergeTree(ver) ORDER BY id UNIQUE KEY (id)",
         settings=UK_SETTINGS,
     )
-    assert "BAD_ARGUMENTS" in node.query_and_get_error(
+    assert "SUPPORT_IS_DISABLED" in node.query_and_get_error(
         "ATTACH TABLE uk_new_engine UUID '00000000-0000-0000-0000-00000a104046' "
         "(id UInt64, v String, ver UInt64) "
         "ENGINE = ReplacingMergeTree(ver) ORDER BY id UNIQUE KEY (id)",

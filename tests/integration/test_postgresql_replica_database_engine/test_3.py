@@ -3765,7 +3765,7 @@ def test_user_managed_slot_with_unique_consumer_identifier_rejected(started_clus
     error = instance.query_and_get_error(
         f"ATTACH TABLE test_user_slot_table UUID '{uuid.uuid4()}' {table_definition}"
     )
-    assert "BAD_ARGUMENTS" in error and message in error, error
+    assert "SUPPORT_IS_DISABLED" in error, error
     assert "0" == instance.query(
         "SELECT count() FROM system.tables WHERE database = 'default' AND name = 'test_user_slot_table'"
     ).strip()

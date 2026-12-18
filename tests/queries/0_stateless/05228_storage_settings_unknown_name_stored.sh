@@ -18,10 +18,10 @@ rm -rf "${WORKING_DIR}"
 mkdir -p "${WORKING_DIR}"
 
 echo '--- a full-definition ATTACH states its settings, so they are checked ---'
-# A literal UUID would collide between parallel runs, since it is server-global.
-uuid=$($CLICKHOUSE_CLIENT -q "SELECT generateUUIDv4()")
-$CLICKHOUSE_CLIENT --send_logs_level fatal -q "
-ATTACH TABLE t_stored_unknown UUID '${uuid}' (a UInt64) ENGINE = File(CSV)
+# The server does not support such an ATTACH, so it runs in clickhouse-local.
+$CLICKHOUSE_LOCAL --send_logs_level fatal -q "
+CREATE DATABASE d ENGINE = Memory;
+ATTACH TABLE d.t_stored_unknown (a UInt64) ENGINE = File(CSV)
 SETTINGS not_a_setting_at_all = 1;" 2>&1 >/dev/null | grep -o -m 1 -F 'UNKNOWN_SETTING'
 
 echo '--- a stored definition naming a non-setting still loads ---'

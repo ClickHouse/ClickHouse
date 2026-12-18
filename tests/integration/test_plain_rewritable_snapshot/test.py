@@ -151,7 +151,7 @@ def test_readonly_replica_uses_snapshot(start_cluster):
     assert event(reader, "DiskPlainRewritableSnapshotRead") >= 1
     assert event(reader, "DiskPlainRewritableSnapshotWritten") == 0
 
-    reader.query(f"ATTACH TABLE t_reader UUID '{table_uuid}' (id UInt64) ENGINE = MergeTree ORDER BY id SETTINGS storage_policy = 'snapshot_readonly', refresh_parts_interval = 1")
+    reader.query(f"CREATE TABLE t_reader UUID '{table_uuid}' (id UInt64) ENGINE = MergeTree ORDER BY id SETTINGS storage_policy = 'snapshot_readonly', refresh_parts_interval = 1")
     assert reader.query("SELECT count(), sum(id) FROM t_reader") == "10\t45\n"
 
     # The changes of the writer become visible through the periodic refresh.
@@ -179,7 +179,7 @@ def test_readonly_replica_trusts_snapshot(start_cluster):
     # The read-only disk loads the state from this snapshot on startup.
     reader.query("DROP TABLE IF EXISTS t_lazy SYNC")
     reader.restart_clickhouse()
-    reader.query(f"ATTACH TABLE t_lazy UUID '{table_uuid}' (id UInt64) ENGINE = MergeTree ORDER BY id SETTINGS storage_policy = 'snapshot_lazy_readonly', refresh_parts_interval = 1")
+    reader.query(f"CREATE TABLE t_lazy UUID '{table_uuid}' (id UInt64) ENGINE = MergeTree ORDER BY id SETTINGS storage_policy = 'snapshot_lazy_readonly', refresh_parts_interval = 1")
     assert reader.query("SELECT count(), sum(id) FROM t_lazy") == "10\t45\n"
 
     # The reader works on a delayed state: it trusts the snapshot and does not list the object storage,
@@ -247,7 +247,7 @@ def test_readonly_replica_follows_moved_part(start_cluster):
     table_uuid = writer.query("SELECT uuid FROM system.tables WHERE database = 'default' AND table = 't_move'").strip()
 
     reader.query("DROP TABLE IF EXISTS t_move SYNC")
-    reader.query(f"ATTACH TABLE t_move UUID '{table_uuid}' (id UInt64) ENGINE = MergeTree ORDER BY id SETTINGS storage_policy = 'two_disks_readonly', add_minmax_index_for_numeric_columns = 0")
+    reader.query(f"CREATE TABLE t_move UUID '{table_uuid}' (id UInt64) ENGINE = MergeTree ORDER BY id SETTINGS storage_policy = 'two_disks_readonly', add_minmax_index_for_numeric_columns = 0")
     active_disk = "SELECT disk_name FROM system.parts WHERE database = 'default' AND table = 't_move' AND active"
     assert reader.query(active_disk) == "disk_move_1_readonly\n"
 

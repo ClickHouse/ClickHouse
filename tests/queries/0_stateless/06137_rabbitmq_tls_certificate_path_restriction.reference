@@ -17,7 +17,7 @@ BAD_ARGUMENTS
 9 address in SETTINGS over the collection
 BAD_ARGUMENTS
 10 host overridden in a full ATTACH
-BAD_ARGUMENTS
+SUPPORT_IS_DISABLED
 11 collection created by SQL changed under an existing table
 OK
 OK
@@ -35,7 +35,7 @@ BAD_ARGUMENTS
 16 unreadable CA without connecting at CREATE
 BAD_ARGUMENTS
 17 unreadable CA in a full ATTACH
-BAD_ARGUMENTS
+SUPPORT_IS_DISABLED
 18 readable files without connecting at CREATE
 OK
 OK

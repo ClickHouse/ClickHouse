@@ -31,7 +31,7 @@ dropped
 0
 -- a named collection that sets the schema
 BAD_ARGUMENTS
-BAD_ARGUMENTS
+SUPPORT_IS_DISABLED
 BAD_ARGUMENTS
 BAD_ARGUMENTS
 -- a value in the table definition wins over the named collection

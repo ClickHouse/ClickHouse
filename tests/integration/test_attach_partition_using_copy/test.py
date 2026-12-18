@@ -54,9 +54,11 @@ def create_source_table(node, table_name, replicated):
         if replicated
         else "MergeTree()"
     )
+    # A ReplicatedMergeTree refuses a CREATE over parts that already exist
+    statement = "ATTACH" if replicated else "CREATE"
     node.query_with_retry(
         """
-        ATTACH TABLE {table_name} UUID 'cf712b4f-2ca8-435c-ac23-c4393efe52f7'
+        {statement} TABLE {table_name} UUID 'cf712b4f-2ca8-435c-ac23-c4393efe52f7'
         (
         price UInt32,
         date Date,
@@ -77,7 +79,7 @@ def create_source_table(node, table_name, replicated):
         ORDER BY (postcode1, postcode2, addr1, addr2)
         SETTINGS disk = disk(type = web, endpoint = 'https://raw.githubusercontent.com/ClickHouse/web-tables-demo/main/web/')
         """.format(
-            table_name=table_name, engine=engine
+            statement=statement, table_name=table_name, engine=engine
         )
     )
 

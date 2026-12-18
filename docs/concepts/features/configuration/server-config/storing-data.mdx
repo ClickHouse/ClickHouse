@@ -204,10 +204,10 @@ There is also a possibility to specify storage configuration without a predefine
 disk in configuration in a configuration file, but can be configured in the 
 `CREATE`/`ATTACH` query settings.
 
-The following query attaches a read-only table stored at a URL.
+The following query creates a read-only table over data stored at a URL.
 
 ```sql highlight={20-23}
-ATTACH TABLE uk_price_paid UUID 'cf712b4f-2ca8-435c-ac23-c4393efe52f7'
+CREATE TABLE uk_price_paid UUID 'cf712b4f-2ca8-435c-ac23-c4393efe52f7'
 (
     price UInt32,
     date Date,
@@ -235,7 +235,7 @@ ORDER BY (postcode1, postcode2, addr1, addr2)
 The example below adds a cache to external storage.
 
 ```sql highlight={20-28}
-ATTACH TABLE uk_price_paid UUID 'cf712b4f-2ca8-435c-ac23-c4393efe52f7'
+CREATE TABLE uk_price_paid UUID 'cf712b4f-2ca8-435c-ac23-c4393efe52f7'
 (
     price UInt32,
     date Date,
@@ -286,7 +286,7 @@ A combination of config-based configuration and sql-defined configuration is
 also possible:
 
 ```sql highlight={20-25}
-ATTACH TABLE uk_price_paid UUID 'cf712b4f-2ca8-435c-ac23-c4393efe52f7'
+CREATE TABLE uk_price_paid UUID 'cf712b4f-2ca8-435c-ac23-c4393efe52f7'
 (
     price UInt32,
     date Date,
@@ -400,7 +400,7 @@ allow executing merges on the existing data and does not allow inserting of new
 data. A use case for this disk type is to create backups on it, which can be done
 via `BACKUP TABLE data TO Disk('plain_disk_name', 'backup_name')`. Afterward, 
 you can do `RESTORE TABLE data AS data_restored FROM Disk('plain_disk_name', 'backup_name')` 
-or use `ATTACH TABLE data (...) ENGINE = MergeTree() SETTINGS disk = 'plain_disk_name'`.
+or use `CREATE TABLE data (...) ENGINE = MergeTree() SETTINGS disk = 'plain_disk_name'`.
 
 Configuration:
 
@@ -1020,10 +1020,10 @@ Example output from an older server; columns and values depend on the version an
 ### Using static Web storage (read-only) {#web-storage}
 
 This is a read-only disk. Its data is only read and never modified. A new table 
-is loaded to this disk via `ATTACH TABLE` query (see example below). Local disk 
+is loaded to this disk via `CREATE TABLE` query (see example below). Local disk 
 is not actually used, each `SELECT` query will result in a `http` request to 
 fetch required data. All modification of the table data will result in an 
-exception, i.e. the following types of queries are not allowed: [`CREATE TABLE`](/reference/statements/create/table),
+exception, i.e. the following types of queries are not allowed: [`INSERT`](/reference/statements/insert-into),
 [`ALTER TABLE`](/reference/statements/alter/index), [`RENAME TABLE`](/reference/statements/rename#rename-table),
 and [`TRUNCATE TABLE`](/reference/statements/truncate).
 Web storage can be used for read-only purposes. An example use is for hosting 
@@ -1082,10 +1082,10 @@ A [demo dataset](https://github.com/ClickHouse/web-tables-demo) is hosted in Git
 storage see the tool [clickhouse-static-files-uploader](/concepts/features/tools-and-utilities/static-files-disk-uploader)
 </Tip>
 
-In this `ATTACH TABLE` query the `UUID` provided matches the directory name of the data, and the endpoint is the URL for the raw GitHub content.
+In this `CREATE TABLE` query the `UUID` provided matches the directory name of the data, and the endpoint is the URL for the raw GitHub content.
 
 ```sql highlight={1,20-23}
-ATTACH TABLE uk_price_paid UUID 'cf712b4f-2ca8-435c-ac23-c4393efe52f7'
+CREATE TABLE uk_price_paid UUID 'cf712b4f-2ca8-435c-ac23-c4393efe52f7'
 (
     price UInt32,
     date Date,
@@ -1137,7 +1137,7 @@ A ready test case. You need to add this configuration to config:
 And then execute this query:
 
 ```sql
-ATTACH TABLE test_hits UUID '1ae36516-d62d-4218-9ae3-6516d62da218'
+CREATE TABLE test_hits UUID '1ae36516-d62d-4218-9ae3-6516d62da218'
 (
     WatchID UInt64,
     JavaEnable UInt8,

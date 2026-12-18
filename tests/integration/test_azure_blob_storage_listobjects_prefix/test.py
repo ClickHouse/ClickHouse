@@ -12,7 +12,7 @@ ordinary MergeTree disks never exercise the buggy path. This test therefore:
 
   * builds a MergeTree table with several wide parts on the default (local) disk,
   * uploads its ``store/<uuid>/`` tree into Azurite under a prefixed endpoint,
-  * ATTACHes it read-only from a ``metadata_type=plain`` Azure disk with
+  * creates a table over it read-only from a ``metadata_type=plain`` Azure disk with
     ``list_object_keys_size=1`` so every directory listing crosses page 1,
   * reads it back.
 
@@ -160,11 +160,11 @@ def test_listobjects_prefix_crosses_page(cluster):
     # 3. Drop the local table; the data now lives only in Azurite.
     node.query("DROP TABLE local_db.src SYNC")
 
-    # 4. Attach the same UUID read-only from the plain-metadata Azure disk.
+    # 4. Create a table with the same UUID read-only over the plain-metadata Azure disk.
     node.query("CREATE DATABASE IF NOT EXISTS azure_db")
     azure_query(
         node,
-        f"ATTACH TABLE azure_db.dst UUID '{table_uuid}' (num UInt32, data String) "
+        f"CREATE TABLE azure_db.dst UUID '{table_uuid}' (num UInt32, data String) "
         "ENGINE=MergeTree ORDER BY num "
         "SETTINGS storage_policy='azure_plain_readonly'",
         query_on_retry="DROP TABLE IF EXISTS azure_db.dst SYNC",

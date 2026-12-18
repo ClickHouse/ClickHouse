@@ -156,7 +156,6 @@ namespace Setting
     extern const SettingsBool allow_statistics;
     extern const SettingsBool allow_materialized_view_with_bad_select;
     extern const SettingsBool allow_reserved_column_names;
-    extern const SettingsBool cloud_mode;
     extern const SettingsBool compatibility_ignore_collation_in_create_table;
     extern const SettingsBool compatibility_ignore_auto_increment_in_create_table;
     extern const SettingsBool create_if_not_exists;
@@ -2907,7 +2906,6 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
     /// only `list_of_modes`, and the analyzer rejects `union_mode == UNION_DEFAULT`.
     normalizeSetOperations(query_ptr, getContext());
 
-    /// TODO throw exception if !create.attach_short_syntax && !create.attach_from_path && !internal
     if (!create.attach_short_syntax && create.attach_as_replicated.has_value())
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
                 "Attaching table as [not] replicated is supported only for short attach queries");
@@ -4820,11 +4818,12 @@ BlockIO InterpreterCreateQuery::execute()
 
     bool is_create_database = create.database && !create.table;
 
-    /// In Cloud, a user query can attach a detached table, but cannot create a table from a definition.
-    /// Checked here because ON CLUSTER can send the query to other hosts before `createTable` runs.
+    /// A user query can re-attach a detached table, but cannot attach a table from a definition it states.
+    /// `clickhouse-local` has no server state to protect. Checked here because ON CLUSTER can send the query
+    /// to other hosts before `createTable` runs.
     if (!is_create_database && create.attach && !isStubAttach(create)
         && !internal && !getContext()->isDDLOrOnClusterInternal()
-        && getContext()->getSettingsRef()[Setting::cloud_mode])
+        && getContext()->getApplicationType() != Context::ApplicationType::LOCAL)
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
             "ATTACH TABLE with a full table definition is not supported. "
             "Use ATTACH TABLE {} to reattach an existing detached table.",
