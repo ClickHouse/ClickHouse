@@ -608,6 +608,7 @@ namespace DB
     REGULAR(whatif_projection_scan_cut_short) \
     REGULAR(http_connection_socket_inode_unavailable) \
     REGULAR(kdb_fail_after_first_table_of_block) \
+    REGULAR(kdb_fail_to_keep_opened_part) \
     PAUSEABLE(silk_fiber_socket_send_timeout_expires_after_write)
 
 namespace FailPoints

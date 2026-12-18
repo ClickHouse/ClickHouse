@@ -7,6 +7,7 @@
 #include <Common/CurrentThread.h>
 #include <Common/DequeWithMemoryTracking.h>
 #include <Common/Exception.h>
+#include <Common/FailPoint.h>
 #include <Common/SetWithMemoryTracking.h>
 #include <Common/assert_cast.h>
 #include <Core/Settings.h>
@@ -35,6 +36,7 @@
 #include <Storages/checkAndGetLiteralArgument.h>
 
 #include <base/pathToString.h>
+#include <base/scope_guard.h>
 #include <base/unaligned.h>
 
 #include <fmt/ranges.h>
@@ -70,11 +72,17 @@ namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
     extern const int CANNOT_EXTRACT_TABLE_STRUCTURE;
+    extern const int FAULT_INJECTED;
     extern const int FILE_DOESNT_EXIST;
     extern const int INCORRECT_DATA;
     extern const int NO_SUCH_COLUMN_IN_TABLE;
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
     extern const int SUPPORT_IS_DISABLED;
+}
+
+namespace FailPoints
+{
+    extern const char kdb_fail_to_keep_opened_part[];
 }
 
 namespace
@@ -252,26 +260,26 @@ struct ReadState
             {
                 size_t part = next_part++;
                 ++parts_being_opened;
-                lock.unlock();
-
-                OpenedPart opened;
-                try
-                {
-                    opened = openPart(part);
-                }
-                catch (...)
-                {
-                    lock.lock();
+                /// The sources that wait for this part are told when this source is done with it, whatever comes of it:
+                /// also when looking at the part fails, and when the part does not get to the list because of the limit
+                /// of memory. Otherwise they would wait for a part that no source looks at any more, and the query
+                /// would not end.
+                SCOPE_EXIT({
+                    if (!lock.owns_lock())
+                        lock.lock();
                     --parts_being_opened;
                     part_is_opened.notify_all();
-                    throw;
-                }
+                });
 
+                lock.unlock();
+                OpenedPart opened = openPart(part);
                 lock.lock();
-                --parts_being_opened;
+
+                /// The part is put to a list, which can fail because of the limit of memory.
+                fiu_do_on(FailPoints::kdb_fail_to_keep_opened_part,
+                    throw Exception(ErrorCodes::FAULT_INJECTED, "Injected failure to keep a part of a kdb+ table that was looked at"););
                 if (!opened.ranges.empty())
                     opened_parts.push_back(std::move(opened));
-                part_is_opened.notify_all();
                 continue;
             }
 
