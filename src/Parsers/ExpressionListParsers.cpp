@@ -170,7 +170,7 @@ static bool modifyAST(ASTPtr & ast, SubqueryFunctionType type)
     /* Rewrite in AST:
      *  = ANY --> IN
      * != ALL --> NOT IN
-     *  = ALL --> compareAll('equal', lhs, (SELECT tuple(min(*), max(*), count(), max(isNull(*))) FROM subquery))
+     *  = ALL --> compareAll('equal', lhs, (SELECT tuple(singleValueOrNull(*), count(), countIf(isNull(*))) FROM subquery))
      * != ANY --> NOT IN (SELECT singleValueOrNull(*) FROM subquery)
     **/
 
@@ -179,11 +179,10 @@ static bool modifyAST(ASTPtr & ast, SubqueryFunctionType type)
 
     if (operator_name == "equals" && type == SubqueryFunctionType::ALL)
     {
-        auto minimum = makeASTFunction("min", make_intrusive<ASTAsterisk>());
-        auto maximum = makeASTFunction("max", make_intrusive<ASTAsterisk>());
+        auto single_value = makeASTFunction("singleValueOrNull", make_intrusive<ASTAsterisk>());
         auto count = makeASTFunction("count");
-        auto has_null = makeASTFunction("max", makeASTFunction("isNull", make_intrusive<ASTAsterisk>()));
-        auto aggregate_tuple = makeASTFunction("tuple", std::move(minimum), std::move(maximum), std::move(count), std::move(has_null));
+        auto null_count = makeASTFunction("countIf", makeASTFunction("isNull", make_intrusive<ASTAsterisk>()));
+        auto aggregate_tuple = makeASTFunction("tuple", std::move(single_value), std::move(count), std::move(null_count));
 
         ASTPtr left_expression = function->arguments->children[0];
         auto table_expression = make_intrusive<ASTTableExpression>();
