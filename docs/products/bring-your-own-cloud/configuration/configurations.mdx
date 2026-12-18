@@ -28,7 +28,21 @@ BYOC deployments utilize **Network Load Balancers (NLBs)** to manage and route t
 - Typically enabled by default when using a customer-managed VPC.
 - Disabled by default when using a ClickHouse-managed dedicated VPC.
 
-You can enable the private load balancer for your BYOC infrastructure directly in the ClickHouse Cloud console. For other endpoint adjustments (for example, removing the public load balancer), work with **ClickHouse Cloud Support**.
+You can enable or disable both the public and the private load balancer yourself in the ClickHouse Cloud console.
+
+<div className="ch-image-md">
+
+<Frame>
+
+![BYOC load balancer toggles in the ClickHouse Cloud console](/images/cloud/reference/byoc-private-load-balancer.webp)
+
+</Frame>
+
+</div>
+
+<Note>
+Disabling the public load balancer removes the internet-facing endpoint for every service on the infrastructure. Before you turn it off, make sure your clients connect through the private load balancer or a private endpoint (AWS PrivateLink, GCP Private Service Connect, or Azure Private Link).
+</Note>
 
 ### Private Load Balancer Security Group for AWS {#private-load-balancer-security-group}
 
