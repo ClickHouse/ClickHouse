@@ -721,16 +721,14 @@ def test_replicated_inferred_schema_keeps_nil_shared_uuid(started_cluster):
 
 def test_table_function_duplicate_column_uuid_rejected(started_cluster):
     """
-    A static table function can rebuild columns after the explicit declarations were validated;
-    duplicate identities it produces must still be rejected before the table is persisted.
+    A static table function with duplicate identities in its structure string is rejected when there
+    is no outer column declaration to supply the table's identities.
     """
     duplicate_uuid = "33333333-3333-4333-8333-333333333333"
     node_1.query("DROP TABLE IF EXISTS uuid_tf_duplicate_uuids")
     with pytest.raises(QueryRuntimeException) as exc:
         node_1.query(
             "CREATE TABLE uuid_tf_duplicate_uuids "
-            "(x UInt8 COLUMN_UUID '11111111-1111-4111-8111-111111111111', "
-            "y UInt8 COLUMN_UUID '22222222-2222-4222-8222-222222222222') "
             f"AS generateRandom('x UInt8 COLUMN_UUID ''{duplicate_uuid}'', "
             f"y UInt8 COLUMN_UUID ''{duplicate_uuid}''')"
         )
@@ -742,6 +740,64 @@ def test_table_function_duplicate_column_uuid_rejected(started_cluster):
         ).strip()
         == "0"
     )
+
+
+def test_static_table_function_keeps_outer_column_uuid(started_cluster):
+    """
+    A static table function rebuilds its columns from its structure argument; the table's own column
+    declarations are authoritative for identities, and a database without UUIDs still clears them.
+    """
+    outer_uuid = "11111111-1111-4111-8111-111111111111"
+    second_outer_uuid = "22222222-2222-4222-8222-222222222222"
+    function_uuid = "33333333-3333-4333-8333-333333333333"
+    duplicate_function_uuid = "44444444-4444-4444-8444-444444444444"
+
+    node_1.query("DROP TABLE IF EXISTS uuid_tf_outer_uuid")
+    node_1.query(
+        f"CREATE TABLE uuid_tf_outer_uuid (x UInt8 COLUMN_UUID '{outer_uuid}') "
+        f"AS generateRandom('x UInt8 COLUMN_UUID ''{function_uuid}''')"
+    )
+    assert column_uuid(node_1, "uuid_tf_outer_uuid", "x") == outer_uuid
+
+    node_1.query("DETACH TABLE uuid_tf_outer_uuid")
+    node_1.query("ATTACH TABLE uuid_tf_outer_uuid")
+    assert column_uuid(node_1, "uuid_tf_outer_uuid", "x") == outer_uuid
+    node_1.query("DROP TABLE uuid_tf_outer_uuid SYNC")
+
+    node_1.query("DROP TABLE IF EXISTS uuid_tf_duplicate_outer_uuids")
+    node_1.query(
+        "CREATE TABLE uuid_tf_duplicate_outer_uuids "
+        f"(x UInt8 COLUMN_UUID '{outer_uuid}', y UInt8 COLUMN_UUID '{second_outer_uuid}') "
+        f"AS generateRandom('x UInt8 COLUMN_UUID ''{duplicate_function_uuid}'', "
+        f"y UInt8 COLUMN_UUID ''{duplicate_function_uuid}''')"
+    )
+    assert table_column_uuids(node_1, "uuid_tf_duplicate_outer_uuids") == {
+        "x": outer_uuid,
+        "y": second_outer_uuid,
+    }
+    node_1.query("DROP TABLE uuid_tf_duplicate_outer_uuids SYNC")
+
+    node_1.query("DROP TABLE IF EXISTS uuid_tf_file_outer_uuid")
+    node_1.query(
+        f"CREATE TABLE uuid_tf_file_outer_uuid (x UInt8 COLUMN_UUID '{outer_uuid}') "
+        f"AS file('uuid_tf_outer.csv', 'CSV', 'x UInt8 COLUMN_UUID ''{function_uuid}''')"
+    )
+    assert column_uuid(node_1, "uuid_tf_file_outer_uuid", "x") == outer_uuid
+    node_1.query("DROP TABLE uuid_tf_file_outer_uuid SYNC")
+
+    node_1.query("DROP DATABASE IF EXISTS uuid_tf_memory_db")
+    node_1.query("CREATE DATABASE uuid_tf_memory_db ENGINE = Memory")
+    try:
+        node_1.query(
+            "CREATE TABLE uuid_tf_memory_db.t (x UInt8) "
+            f"AS generateRandom('x UInt8 COLUMN_UUID ''{function_uuid}''')"
+        )
+        assert (
+            column_uuid(node_1, "t", "x", database="uuid_tf_memory_db")
+            == "00000000-0000-0000-0000-000000000000"
+        )
+    finally:
+        node_1.query("DROP DATABASE IF EXISTS uuid_tf_memory_db")
 
 
 def test_on_cluster_alter_from_host_without_database(started_cluster):
