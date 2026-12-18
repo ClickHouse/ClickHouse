@@ -157,7 +157,7 @@ void StorageSystemProjectionPartsColumns::processPart(
     /// The rendered text is identical for every column of a part.
     String partition_str;
     if (columns_mask[0])
-        partition_str = part->partition.serializeToString(state.partition_key_samples.get(*part));
+        partition_str = parent_part->partition.serializeToString(state.partition_key_samples.get(*parent_part));
 
     size_t column_position = 0;
     auto & columns_info = state.projection_columns_info[part->name];
