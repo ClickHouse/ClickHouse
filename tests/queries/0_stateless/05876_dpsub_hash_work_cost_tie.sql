@@ -1,6 +1,6 @@
 -- The outer join graph of TPC-DS q54 at SF1, with the sizes and key NDVs of the benchmark's statistics: `r0` stands for
--- the `my_customers` subquery, which has no row estimate. Every join order then costs the same up to the last bits of
--- the sums, and the order chosen with `query_plan_join_order_use_interesting_orders` must be the one chosen without it.
+-- the `my_customers` subquery, which has no row estimate, so the joins keep their written order. The order chosen with
+-- `query_plan_join_order_use_interesting_orders` must be the one chosen without it.
 
 SET query_plan_optimize_join_order_algorithm = 'dpsub';
 SET query_plan_optimize_join_order_limit = 10;

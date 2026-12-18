@@ -10,12 +10,12 @@ Expression ((Project names + Projection))
                   Sorting (Sorting for window \'PARTITION BY __table3.key\')
                     Expression ((Before WINDOW + Change column names to column identifiers))
                       ReadFromMergeTree (default.test)
-            Expression ((Right Pre Join Actions + (Change column names to column identifiers + (Project names + Projection))))
-              Aggregating
-                Expression ((Before GROUP BY + Change column names to column identifiers))
-                  ReadFromMergeTree (default.test)
-        Expression (Right Pre Join Actions)
-          Filter ((((WHERE + (Change column names to column identifiers + (Project names + (Projection + WHERE)))) + WHERE) + (Change column names to column identifiers + (Project names + Projection))))
-            Aggregating
-              Expression ((Before GROUP BY + Change column names to column identifiers))
-                ReadFromMergeTree (default.test)
+            Expression (Right Pre Join Actions)
+              Filter ((((WHERE + (Change column names to column identifiers + (Project names + (Projection + WHERE)))) + WHERE) + (Change column names to column identifiers + (Project names + Projection))))
+                Aggregating
+                  Expression ((Before GROUP BY + Change column names to column identifiers))
+                    ReadFromMergeTree (default.test)
+        Expression ((Right Pre Join Actions + (Change column names to column identifiers + (Project names + Projection))))
+          Aggregating
+            Expression ((Before GROUP BY + Change column names to column identifiers))
+              ReadFromMergeTree (default.test)

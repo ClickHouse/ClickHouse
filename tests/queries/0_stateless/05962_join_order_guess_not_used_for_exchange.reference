@@ -1,0 +1,7 @@
+join, filtered build side of 50000 rows	0
+join, filtered build side of 1000 rows	0
+join, build side of 1000 rows	1
+join, build side is a join over a filtered table	1
+aggregation, filtered	1
+aggregation	1
+1

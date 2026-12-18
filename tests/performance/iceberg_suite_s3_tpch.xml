@@ -4,6 +4,8 @@
     <settings file="../benchmarks/tpc-h/settings.json"/>
     <settings>
         <max_bytes_ratio_before_external_join>0</max_bytes_ratio_before_external_join>
+        <!-- The join order needs row counts: they come from the manifest files. Without them the joins keep their written order. -->
+        <use_datalake_metadata_statistics>1</use_datalake_metadata_statistics>
         <iceberg_metadata_log_level>none</iceberg_metadata_log_level>
     </settings>
     <!-- The S3 TPC-H dataset is shared and must not be dropped. -->
