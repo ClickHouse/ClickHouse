@@ -22,7 +22,7 @@ function result()
     local code
     code=$(echo "$out" | grep -oE '\(([A-Z_]+)\)' | tail -n1 | tr -d '()')
     if [ "$code" = "ACCESS_DENIED" ]; then
-        echo "$code $(echo "$out" | grep -oE "necessary to have the grant [A-Z ]+ ON [^ ]+" | head -n1 \
+        echo "$code $(echo "$out" | grep -oE "necessary to have the grant [A-Z, ]+ ON [^ ]+" | head -n1 \
             | sed -e 's/^necessary to have the grant //' -e "s/${CLICKHOUSE_DATABASE}\./db./" -e 's/\.$//')"
     else
         echo "$code"

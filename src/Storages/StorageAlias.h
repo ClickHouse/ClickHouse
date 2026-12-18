@@ -358,6 +358,9 @@ private:
     /// The target, after checking the grants that `commands` need on it.
     StoragePtr getTargetTableForPartitionCommands(const PartitionCommands & commands, const ContextPtr & local_context) const;
 
+    /// The target, after checking the grants that `commands` need on it, the same as for the target directly.
+    StoragePtr getTargetTableForMutationCommands(const MutationCommands & commands, const ContextPtr & local_context) const;
+
 protected:
     String target_database;
     String target_table;
