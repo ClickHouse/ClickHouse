@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Tags: no-shared-merge-tree
+# Tag no-shared-merge-tree: the inner tables are SharedMergeTree outside of a `Replicated` database there, which could be truncated by
+# another replica, so the deduplication caches are not used.
 
 # After a TTL is added to an inner tags or metric families table, materialized and removed, the next insert writes the removed rows again.
 

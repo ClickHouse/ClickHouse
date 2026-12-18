@@ -1,7 +1,9 @@
--- Tags: no-parallel-replicas
+-- Tags: no-parallel-replicas, no-shared-merge-tree
 -- Tag no-parallel-replicas: the replicas execute the `timeSeriesMetricFamilies` table function without coordinating
 -- with the initiator, so a `count()` answered from the primary key index alone is summed up once per replica,
 -- see https://github.com/ClickHouse/ClickHouse/issues/118130.
+-- Tag no-shared-merge-tree: the inner tables are SharedMergeTree outside of a `Replicated` database there, which could be truncated by
+-- another replica, so the deduplication caches are not used.
 
 SET allow_experimental_time_series_table = 1;
 
