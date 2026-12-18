@@ -73,6 +73,7 @@
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
 #include <Processors/QueryPlan/ArrayJoinStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
+#include <Processors/QueryPlan/LazilyUnorderedReadFromMergeTree.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/MaterializingCTEStep.h>
 #include <Processors/QueryPlan/QueryPlan.h>
@@ -2586,6 +2587,10 @@ static void shareDefaultExpressionsSets(QueryPlan::Node * node, const DefaultExp
 {
     if (auto * source = dynamic_cast<SourceStepWithFilterBase *>(node->step.get()))
         source->setDefaultExpressionsSets(sets);
+    /// The lazy `FINAL` optimization (`optimizeLazyFinal`) reads the rows of the final parts with this step, which is
+    /// not a `SourceStepWithFilterBase` and builds its own `ReadFromMergeTree` only when the pipeline is built.
+    else if (auto * lazy_reading = dynamic_cast<LazilyUnorderedReadFromMergeTree *>(node->step.get()))
+        lazy_reading->setDefaultExpressionsSets(sets);
     for (auto * child : node->children)
         shareDefaultExpressionsSets(child, sets);
 }
