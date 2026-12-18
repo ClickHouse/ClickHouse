@@ -456,49 +456,54 @@ def test_commit_every_batch_is_excluded(kafka_cluster):
 def test_commit_every_batch_keeps_previous_error_handling(kafka_cluster):
     """With `kafka_commit_every_batch` a block spans polls whose offsets are already committed and
     nothing rewinds them, so a memory error is handled by the callback as before instead of being
-    rethrown: a throw would commit those rows without ever delivering them.
+    rethrown: a throw would commit those rows without ever delivering them. The error comes from a
+    message that declares a 15 GiB string under a limit that leaves 4 GiB, so it is raised while
+    that message is parsed, where the callback runs, and nothing else runs short of memory.
     """
     instance.rotate_logs()
     topic_name = f"kafka_mem_commit_stream_{k.random_string(6)}"
-    events_before = reductions_event()
+    reductions_before = reductions_event()
     failed_before = messages_failed_event()
+    good = 8
 
     with k.kafka_topic(k.get_admin_client(kafka_cluster), topic_name):
-        produce_wide_messages(kafka_cluster, topic_name)
-        pin_memory_to_headroom()
+        messages = [row_binary_message(i, b"v") for i in range(1, good + 1)]
+        messages.append(row_binary_message(0, b"", declared_size=15 * 1024**3))
+        messages += [row_binary_message(i, b"v") for i in range(good + 1, 2 * good + 1)]
+        k.kafka_produce(kafka_cluster, topic_name, messages)
+        set_server_memory_limit(settled_memory_usage() + 4 * 1024**3)
         create_kafka_pipeline(
             topic_name,
             extra_settings=(
                 ",\n                     kafka_commit_every_batch = 1"
                 ",\n                     kafka_handle_error_mode = 'stream'"
+                ",\n                     format_binary_max_string_size = 0"
             ),
             dst_columns="key UInt64, value String, error String",
             mv_select="key, value, _error AS error",
+            kafka_format="RowBinary",
+            block_size=4,
+            poll_size=2,
         )
 
-        # Same trigger as the test above, and the only one available while the memory is pinned:
-        # reaching a memory error is what this test needs, not a block that got through.
-        assert wait_for_memory_errors(1) >= 1
+        # A rethrown memory error would fail every cycle at the same message, and this mode does
+        # not reduce, so the rows behind it would never arrive.
+        delivered = instance.query_with_retry(
+            "SELECT count() FROM test.dst WHERE value = 'v'",
+            retry_count=120,
+            sleep_time=1,
+            check_callback=lambda res: int(res.strip() or 0) == 2 * good,
+        )
+        assert int(delivered.strip()) == 2 * good
 
-        release_memory()
-
-        # The load-bearing assertion. The rethrow sits immediately ahead of this increment, so a
-        # rethrown memory error leaves `KafkaMessagesFailed` untouched, and `on_error` is its only
-        # increment site. No message here is malformed, so every increment is a memory error that
-        # was handled as a bad message, which is the previous behaviour this mode keeps.
-        assert messages_failed_event() > failed_before
-
-        # The reduction is excluded in this mode through the other path as well.
+        errors = instance.query("SELECT error FROM test.dst WHERE error != ''")
+        errors = errors.strip().splitlines()
+        assert len(errors) == 1 and "memory limit exceeded" in errors[0], errors
+        assert messages_failed_event() - failed_before == 1
+        # Taken as a bad message at its first failure: without `kafka_commit_every_batch` the same
+        # message is redelivered at two reduced sizes first.
+        assert reductions_event() == reductions_before
         assert reduced_block_sizes() == []
-        assert reductions_event() == events_before
-
-        # Deliberately not asserted, so that a later reader does not "strengthen" this test into
-        # flakiness. That a cycle delivered rows, or that a substituted error row reached the
-        # table: both need a full-size block to complete inside the headroom, and this mode is
-        # excluded from the reduction that would make one fit. That no cycle ended with a memory
-        # error: one still can, raised by the materialized-view push outside `on_error`. An exact
-        # delivered row count: this mode loses a committed prefix whenever that push throws. All
-        # three predate this change.
 
 
 @pytest.mark.parametrize("mode", ["stream", "dead_letter_queue"])
