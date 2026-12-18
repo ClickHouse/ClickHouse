@@ -28,6 +28,7 @@ namespace MergeTreeSetting
     extern const MergeTreeSettingsUInt64 min_age_to_force_merge_seconds;
     extern const MergeTreeSettingsUInt64 min_partition_age_to_force_merge_seconds;
     extern const MergeTreeSettingsBool ttl_only_drop_parts;
+    extern const MergeTreeSettingsBool ttl_group_by_only_fully_expired_parts;
     extern const MergeTreeSettingsUInt64 parts_to_throw_insert;
     extern const MergeTreeSettingsMergeSelectorAlgorithm merge_selector_algorithm;
     extern const MergeTreeSettingsBool merge_selector_enable_heuristic_to_remove_small_parts_at_right;
@@ -114,7 +115,38 @@ MergeSelectorChoices tryChooseTTLMerge(const ChooseContext & ctx)
             return pack(ctx, std::move(merge_ranges), MergeType::TTLDelete);
     }
 
-    /// Recompression - 4 priority
+    /// Aggregate rows - 4 priority
+    ///
+    /// It goes after the merges deleting rows and columns: such a merge leaves no expired row or column in its part, while
+    /// a part partly expired for a `GROUP BY` rule stays eligible after its merge. Taken first, it could win every time
+    /// and postpone the deletion in the other parts until the rule expires for all its rows.
+    ///
+    /// `ttl_group_by_only_fully_expired_parts` is for the `GROUP BY` TTLs what `ttl_only_drop_parts` is for the TTLs
+    /// deleting rows: a part is taken only when all its rows have expired for a `GROUP BY` TTL, not as soon as one has.
+    /// Such a part is taken regardless of `ttl_only_drop_parts`, as the drop selector needs every TTL of the table
+    /// to have expired.
+    /// A partition is postponed by its last `GROUP BY` merge, not by the last merge deleting rows, and vice versa.
+    if (!ctx.merge_constraints.empty() && ctx.metadata_snapshot.hasAnyGroupByTTL())
+    {
+        if (ctx.merge_tree_settings[MergeTreeSetting::ttl_group_by_only_fully_expired_parts])
+        {
+            TTLGroupByPartsMergeSelector group_by_ttl_selector(
+                ctx.partitions_stats, ctx.merge_tree_settings[MergeTreeSetting::merge_with_ttl_timeout], ctx.current_time);
+
+            if (auto merge_ranges = group_by_ttl_selector.select(ctx.ranges, ctx.merge_constraints, ctx.range_filter); !merge_ranges.empty())
+                return pack(ctx, std::move(merge_ranges), MergeType::TTLGroupBy);
+        }
+        else if (!ctx.merge_tree_settings[MergeTreeSetting::ttl_only_drop_parts])
+        {
+            TTLGroupByRowsMergeSelector group_by_ttl_selector(
+                ctx.partitions_stats, ctx.merge_tree_settings[MergeTreeSetting::merge_with_ttl_timeout], ctx.current_time);
+
+            if (auto merge_ranges = group_by_ttl_selector.select(ctx.ranges, ctx.merge_constraints, ctx.range_filter); !merge_ranges.empty())
+                return pack(ctx, std::move(merge_ranges), MergeType::TTLGroupBy);
+        }
+    }
+
+    /// Recompression - 5 priority
     if (!ctx.merge_constraints.empty() && ctx.metadata_snapshot.hasAnyRecompressionTTL())
     {
         TTLRecompressMergeSelector recompress_ttl_selector(

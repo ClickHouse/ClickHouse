@@ -1116,7 +1116,7 @@ void considerEnablingParallelReplicas(
             LOG_TRACE(
                 getLogger("AutoParallelReplicas"),
                 "Not building the parallel replicas plan because the largest read in the plan gives at most {} bytes per replica, "
-                "less than automatic_parallel_replicas_min_bytes_per_replica {}",
+                "less than the {} required by automatic_parallel_replicas_min_bytes_per_replica",
                 max_bytes_to_read / num_replicas,
                 min_bytes_per_replica);
             return;
@@ -1128,11 +1128,16 @@ void considerEnablingParallelReplicas(
     /// matched them left the latter's key under the single-replica plan's root, so no replicas plan has to be
     /// built to find it again. Mode 2 recollects, so it always matches against a fresh replicas plan, and with
     /// `automatic_parallel_replicas_remember_boundary` off every query does.
-    const auto nopr_node_hashes = calculateHashTableCacheKeys(root);
+    ///
+    /// The statistics and the remembered boundary are for the next execution, which folds `now() - INTERVAL 1 DAY` to
+    /// another value, so their keys take such a constant as the expression it was folded from. The remembered boundary
+    /// can only decline: a plan that goes parallel is matched again below, on the values.
+    const auto statistics_keys = calculateHashTableCacheKeys(
+        root, /*for_autopr_plan_matching=*/false, optimization_settings.query_folded_constants.get());
     auto & stats_cache = getRuntimeDataflowStatisticsCache();
     /// Where the replicas' half ends also depends on settings that leave the single-replica plan as it is, so the
     /// key carries them beside the root's hash.
-    const auto root_key = sipHash64Of(nopr_node_hashes.at(&root), optimization_settings.parallel_replicas_boundary_settings_hash);
+    const auto root_key = sipHash64Of(statistics_keys.at(&root), optimization_settings.parallel_replicas_boundary_settings_hash);
     QueryPlan::Node * single_replica_plan_boundary = nullptr;
     size_t single_replica_plan_boundary_hash = 0;
     ReadFromMergeTree * remembered_coordinated_read = nullptr;
@@ -1148,10 +1153,10 @@ void considerEnablingParallelReplicas(
         if (const auto remembered = stats_cache.getBoundary(root_key))
         {
             std::tie(single_replica_plan_boundary, single_replica_plan_boundary_hash)
-                = findCorrespondingNodeInSingleNodePlan(remembered->boundary_hash, root, nopr_node_hashes);
+                = findCorrespondingNodeInSingleNodePlan(remembered->boundary_hash, root, statistics_keys);
             if (single_replica_plan_boundary)
                 remembered_coordinated_read
-                    = findCoordinatedReadByHash(*single_replica_plan_boundary, remembered->coordinated_read_hash, nopr_node_hashes);
+                    = findCoordinatedReadByHash(*single_replica_plan_boundary, remembered->coordinated_read_hash, statistics_keys);
         }
     }
 
@@ -1267,12 +1272,13 @@ void considerEnablingParallelReplicas(
     LOG_TRACE(getLogger("AutoParallelReplicas"), "Top node of replicas plan: {}", replicas_plan_boundary->step->getName());
 
     /// The replicas plan takes over this plan's index analysis, so the two are to match only where they compute the same
-    /// values. The keys above leave out a large constant, which can differ between the plans: the replicas plan is
-    /// built with other settings, and a query can compute a value from one of them (`getSetting`). So the plans are
-    /// matched on keys that identify such a constant by the column holding it: the plans share that column for the
+    /// values. The statistics keys above leave out a large constant, which can differ between the plans, and they hash a
+    /// folded `now()` as its expression, which does not tell its values apart. So the plans are matched on keys that hash
+    /// a constant by its value, and identify a large one by the column holding it: the plans share that column for the
     /// result of a scalar subquery, and reading a large value to hash it would cost more than the rest of planning. The
-    /// keys above stay what the statistics and the boundary are stored under: the boundary remembered from them can
-    /// only decline.
+    /// analysis of the replicas plan folds `now()` to what the analysis of this plan did (see `QueryFoldedConstantsCache`),
+    /// so the two agree on it. The statistics keys stay what the statistics and the boundary are stored under: the
+    /// boundary remembered from them can only decline.
     const auto nopr_matching_hashes = calculateHashTableCacheKeys(root, /*for_autopr_plan_matching=*/true);
     const auto pr_node_hashes
         = calculateHashTableCacheKeys(*plan_with_parallel_replicas->getRootNode(), /*for_autopr_plan_matching=*/true);
@@ -1292,7 +1298,7 @@ void considerEnablingParallelReplicas(
         end_undecided(ProfileEvents::AutoParallelReplicasPlansNotComparable);
         return;
     }
-    single_replica_plan_boundary_hash = nopr_node_hashes.at(single_replica_plan_boundary);
+    single_replica_plan_boundary_hash = statistics_keys.at(single_replica_plan_boundary);
 
     /// Now we need to identify the reading step that should be instrumented for statistics collection.
     /// It has to be the read parallel replicas will actually coordinate, because the cost model divides its
@@ -1329,7 +1335,7 @@ void considerEnablingParallelReplicas(
         stats_cache.setBoundary(
             root_key,
             {.boundary_hash = single_replica_plan_boundary_hash,
-             .coordinated_read_hash = nopr_node_hashes.at(findNodeOfStep(*single_replica_plan_boundary, *reads.to_instrument))});
+             .coordinated_read_hash = statistics_keys.at(findNodeOfStep(*single_replica_plan_boundary, *reads.to_instrument))});
 
     /// The replicas plan exists now, so the decision cannot ask for it again.
     [[maybe_unused]] const bool needs_replicas_plan = decideAtBoundary(
@@ -1457,18 +1463,16 @@ static bool decideAtBoundary(
         if (apply_plan_with_parallel_replicas)
         {
             const auto max_threads = optimization_settings.max_threads;
-            // This value is an upper bound on the number of threads that can be used for reading (we simply don't have enough data to utilize more threads).
-            // Since the Auto PR optimization is currently estimates only reading, it is better to use this value to avoid overestimating the benefits of PRs.
-            /// Ignoring the cap makes both sides of the comparison divide by the real thread counts.
-            /// Otherwise a read too small to occupy `max_threads` clamps both sides to the same value,
-            /// the comparison collapses to `0 > output_bytes / replicas`, and the query is decided here
-            /// rather than by the cost model - which is the point of the cap outside of testing.
-            const auto effective_max_reading_threads
-                = (optimization_settings.automatic_parallel_replicas_ignore_thresholds
-                   || !optimization_settings.min_bytes_per_task_for_reading)
-                ? SIZE_MAX
-                : stats->input_bytes / optimization_settings.min_bytes_per_task_for_reading + 1;
             const auto num_replicas = optimization_settings.max_parallel_replicas;
+            /// The comparison below takes it that the read keeps every thread of every replica busy. That needs at
+            /// least one task per stream: a stream reads at least a task at a time, and a replica asks the
+            /// coordinator for a task per stream at once. There can be more streams than threads
+            /// (`max_streams_to_max_threads_ratio`). This is only a sanity check of that premise; which reads are too
+            /// small to be worth distributing is decided by `automatic_parallel_replicas_min_bytes_per_replica`.
+            const size_t streams = std::max<size_t>(source_reading_step->getNumStreams(), 1);
+            const size_t tasks = source_reading_step->getTasksForParallelReplicas(analysis->parts_with_ranges, streams, num_replicas);
+            const bool enough_tasks = optimization_settings.automatic_parallel_replicas_ignore_thresholds
+                || tasks >= num_replicas * streams;
             /// Dividing `output_bytes` by `num_replicas` assumes the replicas partition the output
             /// between them, as they do for `Aggregating` or a plain `Sorting`. A boundary that keeps a
             /// bounded top-N per replica instead makes every replica ship the whole `output_bytes`:
@@ -1483,9 +1487,9 @@ static bool decideAtBoundary(
                 || (boundary_sorting_step && boundary_sorting_step->getLimit() != 0)
                 || (boundary_aggregating_step && boundary_aggregating_step->getParams().top_k.has_value());
             const size_t output_replicas_divisor = output_is_replicated ? 1 : num_replicas;
-            const auto local_plan_cost_estimation = stats->input_bytes / std::min<size_t>(max_threads, effective_max_reading_threads);
+            const auto local_plan_cost_estimation = stats->input_bytes / max_threads;
             const auto replicas_plan_cost_estimation
-                = (stats->input_bytes / std::min<size_t>(max_threads * num_replicas, effective_max_reading_threads)) + stats->output_bytes / output_replicas_divisor;
+                = stats->input_bytes / (max_threads * num_replicas) + stats->output_bytes / output_replicas_divisor;
             /// Winning on time is necessary but not sufficient. Only the coordinated read is split; every
             /// other read of the subtree runs on each replica in full, so the cluster does
             /// `num_replicas` times that work for no change in wall-clock time - the comparison above
@@ -1497,7 +1501,7 @@ static bool decideAtBoundary(
             const auto total_read_bytes = stats->input_bytes + stats->duplicated_bytes;
             const double duplicated_read_ratio
                 = total_read_bytes ? static_cast<double>(stats->duplicated_bytes) / static_cast<double>(total_read_bytes) : 0.0;
-            const bool replicas_plan_is_cheaper = local_plan_cost_estimation > replicas_plan_cost_estimation;
+            const bool replicas_plan_is_cheaper = enough_tasks && local_plan_cost_estimation > replicas_plan_cost_estimation;
             const bool rejected_by_duplicated_reads = replicas_plan_is_cheaper
                 && duplicated_read_ratio > static_cast<double>(optimization_settings.automatic_parallel_replicas_max_duplicated_read_ratio);
             const bool rejected_by_threshold = replicas_plan_is_cheaper
@@ -1521,11 +1525,18 @@ static bool decideAtBoundary(
                 ProfileEvents::AutoParallelReplicasBytesPerReplica, stats->input_bytes / num_replicas);
             LOG_TRACE(
                 getLogger("AutoParallelReplicas"),
+                "The read has {} tasks for {} streams on each of {} replicas{}",
+                tasks,
+                streams,
+                num_replicas,
+                enough_tasks ? "" : ", fewer than one per stream: not distributing it");
+            LOG_TRACE(
+                getLogger("AutoParallelReplicas"),
                 "The applied formula: {} / {} ? ({} / {} + {} / {}) ≡ {} ? {}",
                 stats->input_bytes,
-                std::min<size_t>(max_threads, effective_max_reading_threads),
+                max_threads,
                 stats->input_bytes,
-                std::min<size_t>(max_threads * num_replicas, effective_max_reading_threads),
+                max_threads * num_replicas,
                 stats->output_bytes,
                 output_replicas_divisor,
                 local_plan_cost_estimation,
@@ -1555,7 +1566,7 @@ static bool decideAtBoundary(
                     LOG_TRACE(
                         getLogger("AutoParallelReplicas"),
                         "Not enabling parallel replicas reading because the read of {} bytes gives {} per replica, "
-                        "less than automatic_parallel_replicas_min_bytes_per_replica {}",
+                        "less than the {} required by automatic_parallel_replicas_min_bytes_per_replica",
                         stats->input_bytes,
                         stats->input_bytes / num_replicas,
                         optimization_settings.automatic_parallel_replicas_min_bytes_per_replica);
@@ -1671,8 +1682,11 @@ static bool decideAtBoundary(
         if (!replicas)
             return true;
 
-        auto statistics_block
-            = std::make_shared<RuntimeDataflowStatisticsBlock>(single_replica_plan_boundary_hash, rows_to_read, undecided_query_key);
+        auto statistics_block = std::make_shared<RuntimeDataflowStatisticsBlock>(
+            single_replica_plan_boundary_hash,
+            rows_to_read,
+            optimization_settings.automatic_parallel_replicas_max_counted_ranges,
+            undecided_query_key);
         auto updater = std::make_shared<RuntimeDataflowStatisticsCacheUpdater>(statistics_block);
 
         /// A replica whose partial aggregation uses memory-bound merging sorts its output by the group
