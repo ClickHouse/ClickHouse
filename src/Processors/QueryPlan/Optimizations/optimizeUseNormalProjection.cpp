@@ -32,8 +32,7 @@
 #include <Parsers/IAST.h>
 #include <Storages/MergeTree/WhatIf/HypotheticalProjection.h>
 
-#include <unordered_map>
-#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <optional>
 
 namespace DB
 {
@@ -289,8 +288,7 @@ static bool doesQueryFilterImplyProjectionWhere(
 
 /// Normal projection analysis result in case it can be applied.
 /// For now, it is empty.
-/// Normal projection can fully replace the table read only if it contains all required source columns.
-/// Otherwise it may still be used for projection filtering (part/row pruning) when optimize_use_projection_filtering is on.
+/// Normal projection can be used only if it contains all required source columns.
 /// It would not be hard to support pre-computed expressions and filtration.
 struct NormalProjectionCandidate : public ProjectionCandidate
 {
@@ -587,82 +585,6 @@ UseProjectionsResult optimizeUseNormalProjections(
     if (ratio < 0 || ratio > 1)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Setting optimize_projection_skip_index_ratio should be >= 0 and <= 1 ({})", ratio);
 
-    /// Filtering projections are recorded once the parent part set is final.
-    /// Part pruning has already changed that set, so it counts even when a full projection later
-    /// replaces the parent branch. Row filtering counts only for parts the parent read still executes.
-    struct FilteringProjectionUse
-    {
-        String name;
-        bool pruned_parts = false;
-        UnorderedSetWithMemoryTracking<const IMergeTreeDataPart *> row_filtered_parts;
-    };
-    VectorWithMemoryTracking<FilteringProjectionUse> filtering_projections;
-
-    auto set_filtering_description = [&](const String & name, const char * description)
-    {
-        for (auto & stat : parent_reading_select_result->projection_stats)
-        {
-            if (stat.name == name)
-                stat.description = description;
-        }
-        for (auto & stat : parent_reading_select_result->index_stats)
-        {
-            if (stat.type == ReadFromMergeTree::IndexType::Projection && stat.name == name)
-                stat.description = description;
-        }
-    };
-
-    /// `parent_read_may_be_rewritten` is set when this call applies a full projection and leaves the
-    /// parent read in the plan. The caller then optimizes that read again, and the next rewrite can
-    /// replace the parts a row filter would scan. Part pruning has already removed parts, so it
-    /// counts now. A row filter counts only once this read will not be rewritten again.
-    auto commit_filtering_projections = [&](bool parent_read_may_be_rewritten)
-    {
-        const auto & surviving_parts = parent_reading_select_result->parts_with_ranges;
-        for (const auto & use : filtering_projections)
-        {
-            const bool row_filter_survives = std::any_of(surviving_parts.begin(), surviving_parts.end(), [&](const auto & part)
-            {
-                return use.row_filtered_parts.contains(part.data_part.get());
-            });
-            const bool pruned_earlier = std::any_of(
-                parent_reading_select_result->projection_stats.begin(),
-                parent_reading_select_result->projection_stats.end(),
-                [&](const auto & stat) { return stat.name == use.name && stat.filtered_parts > 0; });
-            const bool pruned = use.pruned_parts || pruned_earlier;
-
-            if (!pruned && !row_filter_survives)
-            {
-                /// Analyzed, but neither effect is in the final plan. Drop the index entry so
-                /// EXPLAIN indexes does not claim the filter runs on the remaining parent read.
-                std::erase_if(parent_reading_select_result->index_stats, [&](const auto & stat)
-                {
-                    return stat.type == ReadFromMergeTree::IndexType::Projection && stat.name == use.name;
-                });
-                set_filtering_description(use.name, "Projection has been analyzed, but it does not filter the final read");
-                continue;
-            }
-
-            /// The row filter was attached to parts a full projection has since taken over.
-            /// Only the part pruning still affects the plan.
-            if (pruned && !row_filter_survives && !use.row_filtered_parts.empty())
-                set_filtering_description(use.name, "Projection has been analyzed and is used for part-level filtering");
-
-            if (!pruned && parent_read_may_be_rewritten)
-                continue;
-
-            result.used_filtering_projections.insert(use.name);
-            if (!query_info.is_internal && context->hasQueryContext())
-            {
-                context->getQueryContext()->addQueryAccessInfo(Context::QualifiedProjectionName
-                {
-                    .storage_id = reading->getMergeTreeData().getStorageID(),
-                    .projection_name = use.name,
-                });
-            }
-        }
-    };
-
     /// Phase 1: analyze every viable projection candidate. We do not yet compare any candidate
     /// against the base-table read cost; that comparison is deferred until after the best candidate
     /// is chosen so the (potentially expensive) skip-index refinement of the parent runs at most
@@ -697,22 +619,16 @@ UseProjectionsResult optimizeUseNormalProjections(
             if (query.filter_node && optimize_use_projection_filtering)
             {
                 MergeTreeDataSelectExecutor reader(reading->getMergeTreeData(), projection);
-                if (auto effect = filterPartsAndCollectProjectionCandidates(
-                        *reading,
-                        *projection,
-                        reader,
-                        empty_mutations_snapshot,
-                        *parent_reading_select_result,
-                        projection_query_info,
-                        query.filter_node,
-                        context))
-                {
-                    filtering_projections.push_back(FilteringProjectionUse{
-                        .name = projection->name,
-                        .pruned_parts = effect->pruned_parts,
-                        .row_filtered_parts = std::move(effect->row_filtered_parts),
-                    });
-                }
+                filterPartsAndCollectProjectionCandidates(
+                    *reading,
+                    result,
+                    *projection,
+                    reader,
+                    empty_mutations_snapshot,
+                    *parent_reading_select_result,
+                    projection_query_info,
+                    query.filter_node,
+                    context);
             }
 
             continue;
@@ -728,124 +644,61 @@ UseProjectionsResult optimizeUseNormalProjections(
 
         MergeTreeDataSelectExecutor reader(reading->getMergeTreeData(), projection);
         bool analyzed = analyzeProjectionCandidate(
+            *reading,
+            result,
             candidate,
             reader,
-            reading->getMutationsSnapshot(),
             empty_mutations_snapshot,
             required_columns,
-            metadata,
             *parent_reading_select_result,
             projection_query_info,
-            reading->getTopKFilterInfo(),
-            reading->isQueryConditionCacheAllowed(),
-            reading->isTopKPrewhereQueryConditionCacheAllowed(),
             context,
             hypothetical.get(),
             lazy_read_from_projection_parts ? reading->getColumnsReadLazily() : Names{});
 
-        /// Covering candidates prune parent parts in `analyzeProjectionCandidate`. Count that
-        /// pruning even when the candidate is later rejected as a read because it did not beat
-        /// the remaining base cost.
-        if (candidate.filtered_parts > 0)
-        {
-            filtering_projections.push_back(FilteringProjectionUse{
-                .name = projection->name,
-                .pruned_parts = true,
-                .row_filtered_parts = {},
-            });
-        }
-
         if (!analyzed)
         {
-            result.projection_reject_reasons.try_emplace(projection->name, "no selected part has the projection materialized, or its analysis exceeded the read limits");
+            result.projection_reject_reasons.try_emplace(
+                projection->name, "no selected part has the projection materialized, or its analysis exceeded the read limits");
             continue;
         }
 
-        auto & stat = parent_reading_select_result->projection_stats.emplace_back();
-        stat.name = candidate.projection->name;
-        for (const auto & index_stat : candidate.merge_tree_projection_select_result_ptr->index_stats)
-        {
-            if (index_stat.type == ReadFromMergeTree::IndexType::PrimaryKey)
-            {
-                stat.condition = index_stat.condition;
-                stat.search_algorithm = index_stat.search_algorithm;
-            }
-        }
-        stat.selected_parts = candidate.selected_parts;
-        stat.selected_marks = candidate.selected_marks;
-        stat.selected_ranges = candidate.selected_ranges;
-        stat.selected_rows = candidate.selected_rows;
-        stat.filtered_parts = candidate.filtered_parts;
-        candidate.stat = &stat;
-
         LOG_DEBUG(logger, "Projection {} analyzed: {} marks, projection condition {}",
-            candidate.projection->name, candidate.sum_marks, stat.condition);
-
-        /// `forced` matters only with `relax_projection_checks`, which disables the skip-index pass below,
-        /// so the primary-key-only parent estimate is the final one here.
-        if (hypothetical && projection == &hypothetical->projection)
-        {
-            const size_t parent_reading_marks = parent_reading_select_result->selected_marks;
-            const bool sort_order_helps = projection_sort_order_useful(projection);
-            const bool worse_by_cost = !projectionBeatsParent(candidate.sum_marks, parent_reading_marks, sort_order_helps);
-            hypothetical->outcome.forced = relax_projection_checks && (helps_nothing || worse_by_cost);
-            hypothetical->outcome.serves_order = sort_order_helps;
-        }
+            candidate.projection->name, candidate.sum_marks, candidate.stat->condition);
     }
-
-    /// `analyzeProjectionCandidate` removes from the parent read the parts whose projection ranges are
-    /// empty, so a candidate analyzed earlier can still count such parts in `sum_marks` when it is not
-    /// materialized on them (`parent_parts`). The chosen projection reads only the surviving parent
-    /// parts (see `filterPartsByProjection` below), so recompute every candidate's parent contribution
-    /// from the surviving ranges before the candidates are compared with each other. Otherwise the
-    /// ranking depends on the declaration order of the projections.
-    auto refresh_candidate_costs = [&]
-    {
-        UnorderedMapWithMemoryTracking<const IMergeTreeDataPart *, size_t> parent_marks_by_part;
-        for (const auto & part : parent_reading_select_result->parts_with_ranges)
-            parent_marks_by_part[part.data_part.get()] = part.getMarksCount();
-
-        for (auto & candidate : candidates)
-        {
-            if (!candidate.stat || candidate.parent_parts.empty())
-                continue;
-
-            candidate.sum_marks = candidate.merge_tree_projection_select_result_ptr->selected_marks;
-            for (const auto * part : candidate.parent_parts)
-            {
-                if (auto it = parent_marks_by_part.find(part); it != parent_marks_by_part.end())
-                    candidate.sum_marks += it->second;
-            }
-        }
-    };
 
     /// Phase 2: pick the candidate with the smallest sum_marks. Break ties by preferring a
     /// candidate whose sort order matches the query's ORDER BY.
     auto choose_best_candidate = [&]
     {
+        refreshProjectionCandidates(candidates, *parent_reading_select_result, result);
         best_candidate = nullptr;
         for (auto & candidate : candidates)
         {
             if (!candidate.stat)
                 continue;
 
-            bool sort_order_helps = projection_sort_order_useful(candidate.projection);
+            const bool sort_order_helps = projection_sort_order_useful(candidate.projection);
+            if (hypothetical && candidate.projection == &hypothetical->projection)
+            {
+                const bool worse_by_cost
+                    = !projectionBeatsParent(candidate.sum_marks, parent_reading_select_result->selected_marks, sort_order_helps);
+                hypothetical->outcome.forced = relax_projection_checks && (helps_nothing || worse_by_cost);
+                hypothetical->outcome.serves_order = sort_order_helps;
+            }
+
             if (best_candidate == nullptr
                 || candidate.sum_marks < best_candidate->sum_marks
                 || (candidate.sum_marks == best_candidate->sum_marks && sort_order_helps && !projection_sort_order_useful(best_candidate->projection)))
                 best_candidate = &candidate;
         }
-    };
-    refresh_candidate_costs();
-    choose_best_candidate();
-
-    if (!best_candidate)
-    {
-        if (hypothetical)
+        if (!best_candidate && hypothetical)
             recordHypotheticalOutcome(*hypothetical, result, findCandidate(candidates, &hypothetical->projection), false);
-        commit_filtering_projections(false);
+        return best_candidate != nullptr;
+    };
+
+    if (!choose_best_candidate())
         return result;
-    }
 
     /// Phase 3: compare the best candidate against the parent's primary-key-only read estimate.
     /// When use_skip_indexes_on_data_read is enabled, the parent's mark count was estimated by
@@ -971,8 +824,8 @@ UseProjectionsResult optimizeUseNormalProjections(
                 /// A partially materialized projection also reads the parts that lack it from the
                 /// parent, and its sum_marks counted them with the primary-key-only estimate.
                 /// Recompute these costs from the refined ranges and choose the best candidate again.
-                refresh_candidate_costs();
-                choose_best_candidate();
+                if (!choose_best_candidate())
+                    return result;
             }
         }
     }
@@ -1046,7 +899,6 @@ UseProjectionsResult optimizeUseNormalProjections(
     {
         if (hypothetical)
             recordHypotheticalOutcome(*hypothetical, result, findCandidate(candidates, &hypothetical->projection), false);
-        commit_filtering_projections(false);
         return result;
     }
 
@@ -1066,10 +918,7 @@ UseProjectionsResult optimizeUseNormalProjections(
         recordHypotheticalOutcome(*hypothetical, result, own, own == best_candidate);
         /// never read a hypothetical projection
         if (best_candidate->projection == &hypothetical->projection)
-        {
-            commit_filtering_projections(false);
             return result;
-        }
     }
 
     auto storage_snapshot = reading->getStorageSnapshot();
@@ -1215,7 +1064,6 @@ UseProjectionsResult optimizeUseNormalProjections(
         if (!blocksHaveEqualStructure(*main_stream, **proj_stream))
         {
             result.projection_reject_reasons.try_emplace(best_candidate->projection->name, "the projection stream and the table stream have different headers");
-            commit_filtering_projections(false);
             return result;
         }
 
@@ -1227,7 +1075,7 @@ UseProjectionsResult optimizeUseNormalProjections(
     }
 
     /// Filter out parts in parent_ranges that overlap with those already read by the best candidate projection
-    filterPartsByProjection(*parent_reading_select_result, best_candidate->parent_parts);
+    splitProjectionRead(*parent_reading_select_result, *best_candidate, projection_reading_node.step);
 
     if (!query_info.is_internal && context->hasQueryContext())
     {
@@ -1241,42 +1089,6 @@ UseProjectionsResult optimizeUseNormalProjections(
     /// Here we remove last steps from stack to be able to optimize again.
     stack.resize(iter.base() - stack.begin());
     result.applied_projection = best_candidate->projection->name;
-    /// `has_parent_parts` is whether the parent branch stays in the plan. It does not say whether a
-    /// filtering projection already removed parts, so commit from the final part set either way.
-    /// Row filters stay uncounted while that branch will be optimized again.
-    commit_filtering_projections(has_parent_parts);
-
-    /// The parent step is no longer in the plan, and EXPLAIN only visits steps that are.
-    /// Part-pruning records stay on the surviving projection read, with the parent part and
-    /// granule counts kept out of that read's own funnel.
-    /// Skip the covering projection that *is* this read: its analysis belongs on the parent, and
-    /// copying it here made `EXPLAIN indexes` / `EXPLAIN projections` describe the replacement
-    /// read as if it were still a parent-level filter.
-    if (!has_parent_parts)
-    {
-        if (auto * surviving_reading = typeid_cast<ReadFromMergeTree *>(projection_reading_node.step.get()))
-        {
-            auto surviving = surviving_reading->getOrCreateAnalyzedResult();
-            const String & applied_name = best_candidate->projection->name;
-            for (const auto & stat : parent_reading_select_result->index_stats)
-            {
-                if (stat.type != ReadFromMergeTree::IndexType::Projection)
-                    continue;
-                if (stat.name == applied_name)
-                    continue;
-
-                surviving->part_level_projection_index_stats.push_back(stat);
-                for (const auto & projection_stat : parent_reading_select_result->projection_stats)
-                {
-                    if (projection_stat.name == stat.name)
-                    {
-                        surviving->projection_stats.push_back(projection_stat);
-                        break;
-                    }
-                }
-            }
-        }
-    }
     return result;
 }
 

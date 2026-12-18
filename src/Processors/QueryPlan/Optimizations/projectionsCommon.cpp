@@ -343,8 +343,7 @@ bool QueryDAG::build(QueryPlan::Node & node)
     return true;
 }
 
-size_t filterPartsByProjection(
-    ReadFromMergeTree::AnalysisResult & reading_select_result, const UnorderedSetWithMemoryTracking<const IMergeTreeDataPart *> & valid_parts)
+static size_t filterParts(ReadFromMergeTree::AnalysisResult & reading_select_result, auto && keep_part)
 {
     size_t filtered_parts = 0;
     auto & parts_with_ranges = reading_select_result.parts_with_ranges;
@@ -353,7 +352,7 @@ size_t filterPartsByProjection(
     for (auto it = parts_with_ranges.begin(); it != parts_with_ranges.end(); ++it)
     {
         const auto & part = *it;
-        if (valid_parts.contains(part.data_part.get()))
+        if (keep_part(part))
         {
             if (out != it)
                 *out = std::move(*it);
@@ -373,34 +372,230 @@ size_t filterPartsByProjection(
     return filtered_parts;
 }
 
-void recordProjectionFilteringIndexStat(
-    ReadFromMergeTree::AnalysisResult & parent_reading_select_result,
-    const String & projection_name,
-    String description,
-    String condition,
-    MarkRanges::SearchAlgorithm search_algorithm)
+static size_t filterPartsByProjection(
+    ReadFromMergeTree::AnalysisResult & reading_select_result, const UnorderedSetWithMemoryTracking<const IMergeTreeDataPart *> & valid_parts)
 {
-    ReadFromMergeTree::IndexStat * index_stat = nullptr;
-    for (auto & stat : parent_reading_select_result.index_stats)
+    return filterParts(reading_select_result, [&](const auto & part) { return valid_parts.contains(part.data_part.get()); });
+}
+
+/// The previous index's totals are the next index's denominators. Splitting a read between a
+/// projection and its parent is not filtering. Start a new baseline, just as before the first index.
+static void startIndexBaseline(ReadFromMergeTree::AnalysisResult & read)
+{
+    auto & stats = read.index_stats;
+    if (stats.empty() || (stats.back().num_parts_after == read.selected_parts && stats.back().num_granules_after == read.selected_marks))
+        return;
+
+    stats.push_back(ReadFromMergeTree::IndexStat{
+        .type = ReadFromMergeTree::IndexType::None,
+        .num_parts_after = read.selected_parts,
+        .num_granules_after = read.selected_marks,
+    });
+}
+
+static void copyProjectionCounts(ReadFromMergeTree::ProjectionStat & stat, const auto & source)
+{
+    stat.selected_parts = source.selected_parts;
+    stat.selected_marks = source.selected_marks;
+    stat.selected_rows = source.selected_rows;
+    stat.selected_ranges = source.selected_ranges;
+}
+
+void refreshProjectionCandidate(ProjectionCandidate & candidate, const ParentPartsByPtr & parent_parts, UseProjectionsResult & result)
+{
+    auto & projection = *candidate.merge_tree_projection_select_result_ptr;
+    if (projection.parts_with_ranges.size() + candidate.parent_parts.size() != parent_parts.size())
     {
-        if (stat.type == ReadFromMergeTree::IndexType::Projection && stat.name == projection_name)
+        /// This analysis is also passed to `readFromParts`. Updating only the cost would still read
+        /// the projection parts of parents eliminated by a later projection.
+        if (filterParts(projection, [&](const auto & part) { return parent_parts.contains(part.parent_part.get()); }))
         {
-            index_stat = &stat;
-            break;
+            copyProjectionCounts(*candidate.stat, projection);
+            if (projection.parts_with_ranges.empty() && !candidate.stat->filtered_parts)
+            {
+                /// Even under `prefer_optimize_projection`, an empty branch must not count as using this projection.
+                candidate.stat->description = "all parts with this projection were removed by other filters";
+                result.projection_reject_reasons.try_emplace(candidate.projection->name, candidate.stat->description);
+                candidate.stat = nullptr;
+                return;
+            }
+            startIndexBaseline(projection);
         }
     }
-    if (!index_stat)
-        index_stat = &parent_reading_select_result.index_stats.emplace_back();
 
-    *index_stat = ReadFromMergeTree::IndexStat{
+    candidate.sum_marks = projection.selected_marks;
+    candidate.parent_rows = 0;
+    for (const auto * part : candidate.parent_parts)
+    {
+        if (auto it = parent_parts.find(part); it != parent_parts.end())
+        {
+            candidate.sum_marks += it->second->getMarksCount();
+            candidate.parent_rows += it->second->getRowsCount();
+        }
+    }
+}
+
+static constexpr auto part_filter_description = "Projection has been analyzed and is used for part-level filtering";
+static constexpr auto row_filter_description = "Projection has been analyzed and will be applied during reading";
+
+static void recordFilteringProjection(ReadFromMergeTree & reading, UseProjectionsResult & result, const String & name)
+{
+    if (!result.used_filtering_projections.insert(name).second)
+        return;
+
+    const auto & context = reading.getContext();
+    if (!reading.getQueryInfo().is_internal && context->hasQueryContext())
+    {
+        context->getQueryContext()->addQueryAccessInfo(Context::QualifiedProjectionName
+        {
+            .storage_id = reading.getMergeTreeData().getStorageID(),
+            .projection_name = name,
+        });
+    }
+}
+
+static void appendProjectionIndex(
+    ReadFromMergeTree::AnalysisResult & parent, const ReadFromMergeTree::ProjectionStat & stat, const char * description)
+{
+    parent.index_stats.push_back(ReadFromMergeTree::IndexStat{
         .type = ReadFromMergeTree::IndexType::Projection,
-        .name = projection_name,
-        .description = std::move(description),
-        .condition = std::move(condition),
-        .num_parts_after = parent_reading_select_result.selected_parts,
-        .num_granules_after = parent_reading_select_result.selected_marks,
-        .search_algorithm = search_algorithm,
-    };
+        .name = stat.name,
+        .description = description,
+        .condition = stat.condition,
+        .num_parts_after = parent.selected_parts,
+        .num_granules_after = parent.selected_marks,
+        .search_algorithm = stat.search_algorithm,
+    });
+}
+
+static ReadFromMergeTree::ProjectionStat & addProjectionStat(
+    ReadFromMergeTree & reading,
+    UseProjectionsResult & result,
+    ReadFromMergeTree::AnalysisResult & parent,
+    const String & name,
+    const ReadFromMergeTree::AnalysisResult & projection,
+    size_t filtered_parts)
+{
+    auto & stat = parent.projection_stats.emplace_back();
+    stat.name = name;
+    for (const auto & index : projection.index_stats)
+    {
+        if (index.type == ReadFromMergeTree::IndexType::PrimaryKey)
+        {
+            stat.condition = index.condition;
+            stat.search_algorithm = index.search_algorithm;
+        }
+    }
+    copyProjectionCounts(stat, projection);
+    stat.filtered_parts = filtered_parts;
+
+    /// Whole parts are gone for good, even if this candidate does not win the read.
+    /// Keep the counts from this point in the analysis. A later row filter cannot change them.
+    if (filtered_parts)
+    {
+        recordFilteringProjection(reading, result, name);
+        appendProjectionIndex(parent, stat, part_filter_description);
+    }
+    return stat;
+}
+
+void finalizeProjectionFilters(ReadFromMergeTree & reading, UseProjectionsResult & result)
+{
+    auto & desc = reading.getProjectionIndexReadDescription();
+    if (desc.read_infos.empty())
+        return;
+
+    /// On a second visit even a one-mark part can have a filter installed by the first visit.
+    /// Keep exactly the ranges assigned to parts the parent still reads.
+    auto & parent = *reading.getAnalyzedResult();
+    ProjectionIndexReadRangesByIndex retained;
+    retained.reserve(std::min(parent.parts_with_ranges.size(), desc.read_ranges.size()));
+    UnorderedMapWithMemoryTracking<String, ReadFromMergeTree::ProjectionStat> counts;
+    for (const auto & part : parent.parts_with_ranges)
+    {
+        auto ranges = desc.read_ranges.extract(part.part_index_in_query);
+        if (!ranges)
+            continue;
+
+        for (const auto & range : ranges.mapped())
+        {
+            auto & count = counts[range.data_part->name];
+            ++count.selected_parts;
+            count.selected_marks += range.getMarksCount();
+            count.selected_rows += range.getRowsCount();
+            count.selected_ranges += range.ranges.size();
+        }
+        retained.insert(std::move(ranges));
+    }
+    desc.read_ranges = std::move(retained);
+
+    startIndexBaseline(parent);
+    for (const auto & info : desc.read_infos)
+    {
+        const auto & name = info.projection->name;
+        auto it = counts.find(name);
+        const bool active = it != counts.end();
+        if (active)
+            recordFilteringProjection(reading, result, name);
+
+        auto stat = std::ranges::find(parent.projection_stats, name, &ReadFromMergeTree::ProjectionStat::name);
+        if (stat == parent.projection_stats.end())
+            continue;
+        if (!active)
+        {
+            stat->description = stat->filtered_parts ? part_filter_description
+                : "Projection has been analyzed, but it does not filter the final read";
+            continue;
+        }
+
+        stat->description = row_filter_description;
+        copyProjectionCounts(*stat, it->second);
+        if (!stat->filtered_parts)
+            appendProjectionIndex(parent, *stat, row_filter_description);
+        else
+        {
+            for (auto & index : parent.index_stats)
+                if (index.type == ReadFromMergeTree::IndexType::Projection && index.name == name)
+                    index.description = row_filter_description;
+        }
+    }
+
+    std::erase_if(desc.read_infos, [&](const auto & info) { return !counts.contains(info.projection->name); });
+}
+
+void splitProjectionRead(
+    ReadFromMergeTree::AnalysisResult & parent, const ProjectionCandidate & candidate, const QueryPlanStepPtr & replacement)
+{
+    filterPartsByProjection(parent, candidate.parent_parts);
+    if (!parent.parts_with_ranges.empty())
+    {
+        if (!parent.index_stats.empty() && parent.index_stats.back().type == ReadFromMergeTree::IndexType::Projection)
+            startIndexBaseline(parent);
+        return;
+    }
+
+    auto * reading = typeid_cast<ReadFromMergeTree *>(replacement.get());
+    if (!reading)
+        return;
+
+    /// A replaced parent never executes its row filters. Only part pruning is recorded at this point.
+    /// Its counters do not belong to the replacement read's index sequence.
+    for (const auto & index : parent.index_stats)
+    {
+        if (index.type != ReadFromMergeTree::IndexType::Projection || index.name == candidate.projection->name)
+            continue;
+
+        auto surviving = reading->getOrCreateAnalyzedResult();
+        surviving->part_level_projection_index_stats.push_back(index);
+        for (const auto & stat : parent.projection_stats)
+        {
+            if (stat.name == index.name && stat.filtered_parts)
+            {
+                surviving->projection_stats.push_back(stat);
+                break;
+            }
+        }
+    }
 }
 
 /// The projection's column set is re-derived from its query at every table load, so it can drift
@@ -517,21 +712,21 @@ static ContextPtr getContextForProjectionAnalysis(const ContextPtr & context)
 }
 
 bool analyzeProjectionCandidate(
+    ReadFromMergeTree & reading,
+    UseProjectionsResult & result,
     ProjectionCandidate & candidate,
     const MergeTreeDataSelectExecutor & reader,
-    const MergeTreeData::MutationsSnapshotPtr & parent_mutations_snapshot,
     MergeTreeData::MutationsSnapshotPtr empty_mutations_snapshot,
     const Names & required_column_names,
-    const StorageMetadataPtr & parent_metadata,
     ReadFromMergeTree::AnalysisResult & parent_reading_select_result,
     const SelectQueryInfo & projection_query_info,
-    const std::optional<TopKFilterInfo> & top_k_filter_info,
-    bool allow_query_condition_cache,
-    bool allow_top_k_prewhere_query_condition_cache,
     const ContextPtr & context,
     const HypotheticalProjection * hypothetical_projection,
     const Names & lazily_read_column_names)
 {
+    const auto & parent_metadata = reading.getStorageMetadata();
+    const auto & parent_mutations_snapshot = reading.getMutationsSnapshot();
+
     /// The columns a projection part has to have to serve its part: the ones of the read, and the ones a lazy read reads
     /// from it. A part can lack a column its projection has now, e.g. after an `ALIAS` the projection selects changed.
     Names part_column_names = required_column_names;
@@ -577,14 +772,14 @@ bool analyzeProjectionCandidate(
         required_column_names,
         candidate.projection->metadata,
         projection_query_info,
-        top_k_filter_info,
+        reading.getTopKFilterInfo(),
         getContextForProjectionAnalysis(context),
         context->getSettingsRef()[Setting::max_threads],
         /*max_block_numbers_to_read=*/nullptr,
         /// The candidate's marks are reused by the projection read, so it must not consult the cache
         /// when the analyzed read has it disabled for correctness (`disableQueryConditionCache`).
-        allow_query_condition_cache,
-        allow_top_k_prewhere_query_condition_cache);
+        reading.isQueryConditionCacheAllowed(),
+        reading.isTopKPrewhereQueryConditionCacheAllowed());
 
     /// If projection analysis exceeded limits, skip this candidate
     if (!projection_result_ptr->isUsable())
@@ -595,42 +790,25 @@ bool analyzeProjectionCandidate(
         valid_parts.emplace(part.data_part->getParentPart());
 
     /// Remove ranges whose data parts are fully filtered by projection.
-    size_t filtered_parts = filterPartsByProjection(parent_reading_select_result, valid_parts);
-    candidate.filtered_parts = filtered_parts;
-
-    if (filtered_parts > 0)
-    {
-        std::string condition;
-        MarkRanges::SearchAlgorithm search_algorithm = MarkRanges::SearchAlgorithm::Unknown;
-        for (const auto & stat : projection_result_ptr->index_stats)
-        {
-            if (stat.type == ReadFromMergeTree::IndexType::PrimaryKey)
-            {
-                condition = stat.condition;
-                search_algorithm = stat.search_algorithm;
-            }
-        }
-
-        recordProjectionFilteringIndexStat(
-            parent_reading_select_result,
-            candidate.projection->name,
-            "Projection has been analyzed and is used for part-level filtering",
-            std::move(condition),
-            search_algorithm);
-    }
-
-    /// Under `force_primary_key` a scan must be restricted by the primary key of whatever is read.
-    /// Only check after filterPartsByProjection to still utilize parts pruning
-    if (context->getSettingsRef()[Setting::force_primary_key] && !projection_result_ptr->pk_condition_useful)
+    const size_t filtered_parts = filterPartsByProjection(parent_reading_select_result, valid_parts);
+    /// `force_primary_key` rules out the projection read, but any whole-part pruning still applies.
+    const bool key_unused_under_force_primary_key
+        = context->getSettingsRef()[Setting::force_primary_key] && !projection_result_ptr->pk_condition_useful;
+    if (key_unused_under_force_primary_key && !filtered_parts)
         return false;
 
-    candidate.selected_parts = projection_result_ptr->selected_parts;
-    candidate.selected_marks = projection_result_ptr->selected_marks;
-    candidate.selected_ranges = projection_result_ptr->selected_ranges;
-    candidate.selected_rows = projection_result_ptr->selected_rows;
+    auto & stat = addProjectionStat(
+        reading, result, parent_reading_select_result, candidate.projection->name, *projection_result_ptr, filtered_parts);
+
+    if (key_unused_under_force_primary_key)
+    {
+        stat.description = part_filter_description;
+        return false;
+    }
+    candidate.stat = &stat;
 
     candidate.merge_tree_projection_select_result_ptr = std::move(projection_result_ptr);
-    candidate.sum_marks += candidate.merge_tree_projection_select_result_ptr->selected_marks + parent_parts_sum_marks;
+    candidate.sum_marks = candidate.merge_tree_projection_select_result_ptr->selected_marks + parent_parts_sum_marks;
 
     return true;
 }
@@ -644,7 +822,7 @@ void recordHypotheticalOutcome(
     if (candidate && candidate->stat)
     {
         outcome.marks = candidate->sum_marks;
-        outcome.rows = candidate->selected_rows + candidate->parent_rows;
+        outcome.rows = candidate->stat->selected_rows + candidate->parent_rows;
         outcome.chosen = chosen;
         if (!candidate->stat->description.empty())
             outcome.reason = candidate->stat->description;
@@ -655,8 +833,9 @@ void recordHypotheticalOutcome(
     outcome.forced = outcome.forced && outcome.chosen;
 }
 
-std::optional<ProjectionFilteringEffect> filterPartsAndCollectProjectionCandidates(
+void filterPartsAndCollectProjectionCandidates(
     ReadFromMergeTree & reading,
+    UseProjectionsResult & result,
     const ProjectionDescription & projection,
     const MergeTreeDataSelectExecutor & reader,
     MergeTreeData::MutationsSnapshotPtr empty_mutations_snapshot,
@@ -667,6 +846,12 @@ std::optional<ProjectionFilteringEffect> filterPartsAndCollectProjectionCandidat
 {
     RangesInDataParts projection_parts;
     UnorderedSetWithMemoryTracking<const IMergeTreeDataPart *> valid_parts;
+
+    /// A later pass sees a subset of the same parent parts. Keep the installed filter even
+    /// if its remaining projection parts would no longer make the cut in isolation.
+    auto & desc = reading.getProjectionIndexReadDescription();
+    if (std::ranges::any_of(desc.read_infos, [&](const auto & info) { return info.projection == &projection; }))
+        return;
 
     /// Route a drifted projection part (see projectionPartHasRequiredColumns) to a parent read rather
     /// than evaluating the filter over it, which would prune the wrong parent rows. Only the filter
@@ -718,7 +903,7 @@ std::optional<ProjectionFilteringEffect> filterPartsAndCollectProjectionCandidat
     }
 
     if (projection_parts.empty())
-        return std::nullopt;
+        return;
 
     auto projection_marks_to_read = projection_parts.getMarksCountAllParts();
 
@@ -753,7 +938,7 @@ std::optional<ProjectionFilteringEffect> filterPartsAndCollectProjectionCandidat
 
     /// Projection has no filtering effect, skip it
     if (projection_result_ptr->selected_marks == projection_marks_to_read)
-        return std::nullopt;
+        return;
 
     /// Under `force_primary_key`, read the projection index only when its own key did the filtering.
     /// Marks can also be dropped without the key (through the query condition cache), which would
@@ -762,18 +947,14 @@ std::optional<ProjectionFilteringEffect> filterPartsAndCollectProjectionCandidat
     bool projection_index_allowed
         = !context->getSettingsRef()[Setting::force_primary_key] || projection_result_ptr->pk_condition_useful;
 
-    auto & desc = reading.getProjectionIndexReadDescription();
-    ProjectionFilteringEffect effect;
     bool in_use = false;
     for (auto & part : projection_result_ptr->parts_with_ranges)
     {
-        const auto * parent_part = part.data_part->getParentPart();
-        valid_parts.emplace(parent_part);
+        valid_parts.emplace(part.data_part->getParentPart());
         if (projection_index_allowed && projection.sample_block.has("_parent_part_offset")
             && part.getRowsCount() <= max_projection_rows_to_use_projection_index
             && part.parent_ranges.total_rows >= min_table_rows_to_use_projection_index)
         {
-            effect.row_filtered_parts.emplace(parent_part);
             desc.read_ranges[part.part_index_in_query].push_back(std::move(part));
             in_use = true;
         }
@@ -781,7 +962,6 @@ std::optional<ProjectionFilteringEffect> filterPartsAndCollectProjectionCandidat
 
     /// Remove ranges whose data parts are fully filtered by projection.
     size_t filtered_parts = filterPartsByProjection(parent_reading_select_result, valid_parts);
-    effect.pruned_parts = filtered_parts > 0;
 
     if (in_use)
     {
@@ -816,72 +996,10 @@ std::optional<ProjectionFilteringEffect> filterPartsAndCollectProjectionCandidat
 
     if (in_use || filtered_parts > 0)
     {
-        std::string description;
-        if (in_use)
-            description = "Projection has been analyzed and will be applied during reading";
-        else
-            description = "Projection has been analyzed and is used for part-level filtering";
-
-        std::string condition;
-        MarkRanges::SearchAlgorithm search_algorithm = MarkRanges::SearchAlgorithm::Unknown;
-        for (const auto & stat : projection_result_ptr->index_stats)
-        {
-            if (stat.type == ReadFromMergeTree::IndexType::PrimaryKey)
-            {
-                condition = stat.condition;
-                search_algorithm = stat.search_algorithm;
-            }
-        }
-
-        /// A previous rewrite already recorded part pruning for this projection. Those counts
-        /// describe the parent read at that stage. The same read is analyzed again after a full
-        /// projection takes some parts, and replacing the record would either duplicate it or
-        /// swap in the reduced part set.
-        const bool part_pruning_already_recorded = std::any_of(
-            parent_reading_select_result.projection_stats.begin(),
-            parent_reading_select_result.projection_stats.end(),
-            [&](const auto & stat) { return stat.name == projection.name && stat.filtered_parts > 0; });
-        if (part_pruning_already_recorded)
-            return effect;
-
-        ReadFromMergeTree::ProjectionStat * projection_stat = nullptr;
-        for (auto & stat : parent_reading_select_result.projection_stats)
-        {
-            if (stat.name == projection.name)
-            {
-                projection_stat = &stat;
-                break;
-            }
-        }
-        if (!projection_stat)
-            projection_stat = &parent_reading_select_result.projection_stats.emplace_back();
-
-        projection_stat->name = projection.name;
-        projection_stat->description = description;
-        projection_stat->condition = condition;
-        projection_stat->search_algorithm = search_algorithm;
-        projection_stat->selected_parts = projection_result_ptr->selected_parts;
-        projection_stat->selected_marks = projection_result_ptr->selected_marks;
-        projection_stat->selected_ranges = projection_result_ptr->selected_ranges;
-        projection_stat->selected_rows = projection_result_ptr->selected_rows;
-        projection_stat->filtered_parts = filtered_parts;
-
-        /// `num_parts_after` / `num_granules_after` describe the parent-table read after this
-        /// stage, including parts that still fall back to the base read. Projection marks are
-        /// ordered by the projection key, so they are not a substitute for parent granules.
-        /// A later rewrite of the same read overwrites a row-filter entry in place. A part-pruning
-        /// entry is left as recorded above.
-        recordProjectionFilteringIndexStat(
-            parent_reading_select_result,
-            projection.name,
-            std::move(description),
-            std::move(condition),
-            search_algorithm);
-
-        return effect;
+        auto & stat = addProjectionStat(reading, result, parent_reading_select_result, projection.name, *projection_result_ptr, filtered_parts);
+        if (filtered_parts)
+            stat.description = part_filter_description;
     }
-
-    return std::nullopt;
 }
 
 void fallbackToLocalProjectionReading(const QueryPlanStepPtr & projection_reading)

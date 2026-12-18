@@ -1593,43 +1593,29 @@ UseProjectionsResult optimizeUseAggregateProjections(
 
                 MergeTreeDataSelectExecutor reader(reading->getMergeTreeData(), candidate.projection);
                 bool analyzed = analyzeProjectionCandidate(
+                    *reading,
+                    result,
                     candidate,
                     reader,
-                    reading->getMutationsSnapshot(),
                     empty_mutations_snapshot,
                     required_column_names,
-                    metadata,
                     *parent_reading_select_result,
                     projection_query_info,
-                    reading->getTopKFilterInfo(),
-                    reading->isQueryConditionCacheAllowed(),
-                    reading->isTopKPrewhereQueryConditionCacheAllowed(),
                     context,
                     candidate.projection == hypothetical_projection ? hypothetical.get() : nullptr);
 
                 if (!analyzed)
-                {
-                    result.projection_reject_reasons.try_emplace(candidate.projection->name, "no selected part has the projection materialized, or its analysis exceeded the read limits");
+                    result.projection_reject_reasons.try_emplace(
+                        candidate.projection->name, "no selected part has the projection materialized, or its analysis exceeded the read limits");
+            }
+
+            /// Evaluate costs only after every candidate has had a chance to prune whole parts.
+            refreshProjectionCandidates(candidates.real, *parent_reading_select_result, result);
+            for (auto & candidate : candidates.real)
+            {
+                if (!candidate.stat)
                     continue;
-                }
-
-                auto & stat = parent_reading_select_result->projection_stats.emplace_back();
-                stat.name = candidate.projection->name;
-                for (const auto & index_stat : candidate.merge_tree_projection_select_result_ptr->index_stats)
-                {
-                    if (index_stat.type == ReadFromMergeTree::IndexType::PrimaryKey)
-                    {
-                        stat.condition = index_stat.condition;
-                        stat.search_algorithm = index_stat.search_algorithm;
-                    }
-                }
-                stat.selected_parts = candidate.selected_parts;
-                stat.selected_marks = candidate.selected_marks;
-                stat.selected_ranges = candidate.selected_ranges;
-                stat.selected_rows = candidate.selected_rows;
-                stat.filtered_parts = candidate.filtered_parts;
-                candidate.stat = &stat;
-
+                auto & stat = *candidate.stat;
                 size_t parent_reading_marks = parent_reading_select_result->selected_marks;
                 if (candidate.projection == hypothetical_projection)
                 {
@@ -1824,7 +1810,7 @@ UseProjectionsResult optimizeUseAggregateProjections(
             reading->getParallelReadingExtension());
 
         /// Filter out parts in parent_ranges that overlap with those already read by the best candidate projection
-        filterPartsByProjection(*parent_reading_select_result, best_candidate->parent_parts);
+        splitProjectionRead(*parent_reading_select_result, *best_candidate, projection_reading);
         has_parent_parts = !parent_reading_select_result->parts_with_ranges.empty();
 
         /// Only the initiator should read the projection to avoid potential data duplication.

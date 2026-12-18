@@ -16,6 +16,7 @@
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
 #include <Processors/QueryPlan/Optimizations/Utils.h>
 #include <Processors/QueryPlan/Optimizations/considerEnablingParallelReplicas.h>
+#include <Processors/QueryPlan/Optimizations/projectionsCommon.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/ReadFromLocalReplica.h>
 #include <Processors/QueryPlan/ReadFromTimeSeries.h>
@@ -312,6 +313,7 @@ void optimizeTreeSecondPass(
 {
     const size_t max_optimizations_to_apply = optimization_settings.max_optimizations_to_apply;
     UnorderedSetWithMemoryTracking<String> applied_projection_names;
+    UnorderedSetWithMemoryTracking<String> filtering_projection_names;
     UnorderedMapWithMemoryTracking<String, String> projection_reject_reasons;
     bool has_reading_from_mt = false;
 
@@ -685,6 +687,7 @@ void optimizeTreeSecondPass(
                 if (optimization_settings.optimize_projection && is_aggregation_step)
                 {
                     auto result = optimizeUseAggregateProjections(*frame.node, nodes, optimization_settings);
+                    filtering_projection_names.merge(result.used_filtering_projections);
                     projection_reject_reasons.merge(result.projection_reject_reasons);
                     if (result.applied_projection)
                         applied_projection_names.insert(*result.applied_projection);
@@ -713,16 +716,15 @@ void optimizeTreeSecondPass(
             }
         }
 
-        const auto * reading = typeid_cast<const ReadFromMergeTree *>(stack.back().node->step.get());
+        auto * reading = typeid_cast<ReadFromMergeTree *>(stack.back().node->step.get());
         if (reading && optimization_settings.optimize_projection)
         {
-            /// Projection optimization relies on PK optimization
             auto result = optimizeUseNormalProjections(stack, nodes, optimization_settings);
+            /// A rewrite revisits the surviving parent. Its row filters are final only on the last visit.
+            if (!result.applied_projection)
+                finalizeProjectionFilters(*reading, result);
+            filtering_projection_names.merge(result.used_filtering_projections);
             projection_reject_reasons.merge(result.projection_reject_reasons);
-            /// Names arrive only for filters that survived this rewrite. Row filters whose parts may
-            /// still be replaced are omitted until the parent read is final, so they are not stuck
-            /// in `applied_projection_names` after a later rewrite drops them.
-            applied_projection_names.insert(result.used_filtering_projections.begin(), result.used_filtering_projections.end());
             if (result.applied_projection)
             {
                 applied_projection_names.insert(*result.applied_projection);
@@ -1083,6 +1085,8 @@ void optimizeTreeSecondPass(
         }
     }
 
+    /// A filter counts as use for the force settings, but does not trigger another optimization pass.
+    applied_projection_names.merge(filtering_projection_names);
     if (optimization_settings.force_use_projection && !optimization_settings.skip_forced_projection_check && has_reading_from_mt
         && applied_projection_names.empty())
         throw Exception(

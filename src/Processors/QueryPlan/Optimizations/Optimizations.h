@@ -513,10 +513,7 @@ struct UseProjectionsResult
 {
     std::optional<String> applied_projection;
     UnorderedMapWithMemoryTracking<String, String> projection_reject_reasons;
-    /// Filtering projections that still affect the plan after this rewrite.
-    /// Part pruning counts as soon as the parts are gone. A row filter on parts the parent read
-    /// still owns is included only when that read will not be rewritten again, so a later full
-    /// projection cannot leave the name in `force_optimize_projection_name`.
+    /// Whole-part pruning and row filters on the final parent read.
     UnorderedSetWithMemoryTracking<String> used_filtering_projections;
 };
 
