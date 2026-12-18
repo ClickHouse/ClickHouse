@@ -1,0 +1,126 @@
+---
+title: '如何合理设置 min_insert_block_size_bytes 以避免宽表出现 TOO_MANY_PARTS'
+sidebarTitle: '合理设置 min_insert_block_size_bytes'
+slug: /resources/support-center/knowledge-base/performance-optimization/sizing-min-insert-block-size-bytes
+description: 'min_insert_block_size_bytes 统计的是内存中未压缩的字节数，因此磁盘上的 parts 远小于该设置值。在调高该设置之前，请先测量压缩率和插入操作的内存占用。'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Performance and Optimizations', 'Settings', 'Data Ingestion']
+keywords: ['min_insert_block_size_bytes', 'min_insert_block_size_rows', 'max_insert_threads', 'TOO_MANY_PARTS', 'too many parts', 'insert block size', 'wide table']
+---
+
+`min_insert_block_size_bytes` 决定了一次 `INSERT` 在写入数据分区片段之前要累积多少数据。它统计的是块在内存中压缩前的字节数。因此，对于压缩效果良好的宽表，磁盘上的 parts 会比该设置值小很多倍，一次插入产生的 parts 也会比预期更多。当 parts 的生成速度超过后台合并的速度时，插入就会失败，并报出 `TOO_MANY_PARTS` 错误 (错误码 252) 。
+
+调高该设置可以生成数量更少、体积更大的 parts，代价是每次插入占用更多内存。请根据以下两项测量结果来确定该设置的取值：新插入 parts 的压缩率，以及单次插入的峰值内存占用。
+
+## 块如何变成 parts {#how-blocks-become-parts}
+
+在执行 `INSERT` 期间，ClickHouse 会将传入的数据合并为块，并为每个块 (以及该块涉及的每个分区) 写入一个 part。在默认设置下，块一旦达到 [`min_insert_block_size_rows`](/zh/reference/settings/session-settings/min-insert#min_insert_block_size_rows) (默认 1,048,449 行) 或 [`min_insert_block_size_bytes`](/zh/reference/settings/session-settings/min-insert#min_insert_block_size_bytes) (默认 268,402,944 字节，约 256 MiB) 中的任一阈值，就会立即关闭。
+
+对于列较多或列较大的表，会先触及字节上限。调高字节上限后，行数上限就会成为新的瓶颈，因此请同时调高两者，或设置 `min_insert_block_size_rows = 0` 以忽略行数限制。
+
+## 实测示例 {#measured-example}
+
+下表代表一张宽日志表：其中的重复字符串和 `Map` 列都易于压缩。
+
+```sql
+CREATE TABLE logs
+(
+    timestamp DateTime,
+    service LowCardinality(String),
+    level LowCardinality(String),
+    host LowCardinality(String),
+    trace_id UInt64,
+    message String,
+    attributes Map(LowCardinality(String), String)
+)
+ENGINE = MergeTree
+ORDER BY (service, timestamp);
+
+INSERT INTO logs
+SELECT
+    toDateTime('2026-01-01 00:00:00') + intDiv(number, 100),
+    concat('service-', toString(number % 20)),
+    ['debug', 'info', 'warning', 'error'][number % 4 + 1],
+    concat('host-', toString(number % 50)),
+    cityHash64(number),
+    concat('Request ', toString(number), ' to /api/v1/items/', toString(number % 1000), ' finished with status 200 in ', toString(number % 300), ' ms; ', repeat('payload ', 20)),
+    map('region', concat('region-', toString(number % 5)), 'version', '1.2.3', 'user', toString(number % 10000), 'path', concat('/api/v1/items/', toString(number % 1000)))
+FROM numbers(4000000);
+
+CREATE TABLE logs_copy AS logs;
+SYSTEM STOP MERGES logs_copy;
+
+INSERT INTO logs_copy SELECT * FROM logs SETTINGS max_insert_threads = 1;
+```
+
+查看此次插入创建的 parts (`level = 0` 用于筛选尚未合并的 parts) ：
+
+```sql
+SELECT
+    count() AS parts,
+    round(avg(rows)) AS rows_per_part,
+    formatReadableSize(avg(data_uncompressed_bytes)) AS uncompressed,
+    formatReadableSize(avg(bytes_on_disk)) AS on_disk,
+    round(sum(data_uncompressed_bytes) / sum(bytes_on_disk), 1) AS ratio,
+    groupUniqArray(part_type) AS part_types
+FROM system.parts
+WHERE database = currentDatabase() AND table = 'logs_copy' AND active AND level = 0;
+```
+
+```text
+   ┌─parts─┬─rows_per_part─┬─uncompressed─┬─on_disk──┬─ratio─┬─part_types─┐
+1. │     5 │        800000 │ 254.08 MiB   │ 8.11 MiB │  31.3 │ ['Wide']   │
+   └───────┴───────────────┴──────────────┴──────────┴───────┴────────────┘
+```
+
+在默认值约为 256 MiB 时，每个 part 在磁盘上仅约 8 MiB。此次插入的峰值内存占用可在 `system.query_log` 中查看：
+
+```sql
+SELECT
+    formatReadableSize(memory_usage) AS peak_memory,
+    written_rows
+FROM system.query_log
+WHERE type = 'QueryFinish'
+    AND query_kind = 'Insert'
+    AND has(tables, concat(currentDatabase(), '.logs_copy'))
+ORDER BY event_time_microseconds DESC
+LIMIT 1;
+```
+
+```text
+   ┌─peak_memory─┬─written_rows─┐
+1. │ 873.78 MiB  │      4000000 │ -- 4.00 million
+   └─────────────┴──────────────┘
+```
+
+改用其他设置 (例如 `SETTINGS max_insert_threads = 1, min_insert_block_size_bytes = 1073741824, min_insert_block_size_rows = 0`) ，对已清空的表 (`TRUNCATE TABLE logs_copy`) 重复执行该插入，在一台运行 26.12 版本的测试机器上得到如下结果 (内存用量每次运行都会有所不同) ：
+
+| `min_insert_block_size_bytes` | `min_insert_block_size_rows` | `max_insert_threads` | Parts 数 | 每个 part 的行数 | 每个 part 的磁盘占用 | 峰值内存占用   |
+| ----------------------------- | ---------------------------- | -------------------- | ------- | ----------- | ------------- | -------- |
+| 64 MiB                        | default                      | 1                    | 20      | 200,000     | 3.57 MiB      | 449 MiB  |
+| 64 MiB                        | default                      | 8                    | 20      | 200,000     | 3.57 MiB      | 1.58 GiB |
+| default                       | default                      | 1                    | 5       | 800,000     | 8.11 MiB      | 874 MiB  |
+| default                       | default                      | 8                    | 5       | 800,000     | 8.09 MiB      | 2.27 GiB |
+| 1 GiB                         | default                      | 1                    | 4       | 1,000,000   | 10.14 MiB     | 1.16 GiB |
+| 1 GiB                         | 0                            | 1                    | 2       | 2,000,000   | 20.22 MiB     | 1.94 GiB |
+
+## 数据说明了什么 {#what-the-numbers-show}
+
+* **该设置并不等于 part 大小。** 磁盘上一个 part 的大小可估算为块大小除以 0 级 parts 的压缩率，再根据期望的 part 大小反推设置值。更改后请重新测量压缩率：在本示例中，小块的压缩效果更差 (64 MiB 时为 17.8，默认值时为 31.3) 。
+* **内存占用是该设置的倍数，且该倍数并非常量。** 写入一个块的同时，下一个块已在收集中；而块按其逻辑大小计算，该大小小于实际为其分配的内存。请从 `system.query_log` 中获取实际插入操作的峰值内存占用，并逐步调大该设置，而不要仅凭设置值估算内存预算。
+* **`max_insert_threads` 不会改变 parts 的数量。** 数据在交给插入线程之前，就已在单个 stream 上被划分为块，因此这些阈值作用于整个插入，而非每个线程。随后，这些线程会同时构建并写入多个块：插入速度更快，但内存占用也更高。减少线程数是为了节省内存，而不能减少 parts。自 26.8 版本起，默认值为 `0`，表示使用 CPU 核心数；此前默认值为 `1`。
+* **调高字节上限后，行数上限就会开始起作用。** 设置为 1 GiB 并使用默认行数上限时，块在约一百万行处就停止增长。
+
+## 调高该设置之前 {#before-you-raise-the-setting}
+
+* 服务器会将 `min_insert_block_size_bytes` 的实际生效值限制在其内存限制的一定比例以内，该比例由 [`insert_squashing_max_memory_ratio`](/zh/reference/settings/session-settings/insert#insert_squashing_max_memory_ratio) 指定 (默认为 0.1125) 。超过该上限的值不会再产生任何效果：例如，当内存限制为 16 GiB 时，上限为 1.8 GiB。
+* 更改后，请使用上述查询检查 `part_type`。在其他表设置均为默认值的情况下，当块达到 [`min_bytes_for_wide_part`](/zh/reference/settings/merge-tree-settings/min-bytes#min_bytes_for_wide_part) (开源 ClickHouse 中默认为 10 MiB；您服务器上的取值请查看 `system.merge_tree_settings`) 时，part 以 `Wide` 格式写入，低于该值时则以 `Compact` 格式写入。如果表还设置了 [`min_rows_for_wide_part`](/zh/reference/settings/merge-tree-settings/min-rows#min_rows_for_wide_part) 或 [`min_level_for_wide_part`](/zh/reference/settings/merge-tree-settings/min-level#min_level_for_wide_part) (两者默认均为 `0`) ，则只有同时达到这三个阈值时，part 才会是 `Wide`：行数不足的块无论大小都保持 `Compact`；而当 `min_level_for_wide_part = 1` 或更高时，所有插入产生的 part 都是 `Compact`，因为新 part 的级别为 0。字节比较依据的是块在内存中的大小，与 `system.parts` 中的 `data_uncompressed_bytes` 或 `bytes_on_disk` 并非同一数值。`Wide` parts 将每一列分别存储在单独的文件中，这意味着每次插入都需要执行更多文件操作，在对象存储上尤为明显。
+* [`parts_to_delay_insert`](/zh/reference/settings/merge-tree-settings/parts-to#parts_to_delay_insert) 和 [`parts_to_throw_insert`](/zh/reference/settings/merge-tree-settings/parts-to#parts_to_throw_insert) 按分区统计活跃 parts。如果一次插入涉及多个分区，每个块都会按分区拆分，每个分区生成一个 part；此时增大块的效果不如采用更粗粒度的分区键。
+
+## 相关页面 {#related-pages}
+
+* [解决 ClickHouse 中的“parts 过多”异常](/zh/resources/support-center/knowledge-base/troubleshooting/exception-too-many-parts)
+* [如何解决 INSERT...SELECT 过程中出现的 TOO MANY PARTS 错误？](/zh/resources/support-center/knowledge-base/performance-optimization/insert-select-settings-tuning)
+* [了解数据分片类型和存储格式](/zh/resources/support-center/knowledge-base/data-management/understanding-part-types-and-storage-formats)
+* [`max_insert_threads`](/zh/reference/settings/session-settings/max-insert#max_insert_threads)
