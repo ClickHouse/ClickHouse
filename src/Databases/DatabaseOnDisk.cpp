@@ -1003,9 +1003,6 @@ ASTPtr DatabaseOnDisk::getCreateQueryFromMetadata(const String & table_name, boo
     {
         auto & ast_create_query = ast->as<ASTCreateQuery &>();
         ast_create_query.attach = false;
-        /// A stored TimeSeries definition without `version` is version 0; a CREATE query without it gets the latest version.
-        if (ast_create_query.is_time_series_table && !hasExplicitTimeSeriesVersion(ast_create_query))
-            setTimeSeriesVersion(ast_create_query, 0);
         ast_create_query.setDatabase(getDatabaseName());
     }
 

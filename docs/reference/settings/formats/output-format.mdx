@@ -669,14 +669,6 @@ Write data types in binary format instead of type names in Native output format
 
 Write data of [JSON](/reference/data-types/newjson) and [Dynamic](/reference/data-types/dynamic) columns in a flattened format (all types/paths as separate subcolumns).
 
-## output_format_native_write_header_for_empty_result {#output_format_native_write_header_for_empty_result}
-
-<SettingsInfoBlock type="Bool" default_value="1" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "1"},{"label": "Write a block with the column names and types for a result without rows in the `Native` output format"}]}]}/>
-
-When a result has no rows, write one block with the names and types of its columns and no rows in the `Native` output format, so the reader still learns the structure of the result, as with the native protocol. If disabled, the output for such a result is empty.
-
 ## output_format_native_write_json_as_string {#output_format_native_write_json_as_string}
 
 <SettingsInfoBlock type="Bool" default_value="0" />

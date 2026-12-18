@@ -98,38 +98,13 @@ struct MessageProperties
     FieldTable headers;
 };
 
-/// Each credential is a path to a PEM file or the PEM contents, at most one of the two.
-/// Without a CA the certificate of the broker is not verified.
-struct TLSSettings
-{
-    String ca_file;
-    String client_cert_file;
-    String client_key_file;
-
-    String ca_pem;
-    String client_cert_pem;
-    String client_key_pem;
-
-    [[nodiscard]] bool hasCA() const { return !ca_file.empty() || !ca_pem.empty(); }
-    [[nodiscard]] bool hasClientCertificate() const { return !client_cert_file.empty() || !client_cert_pem.empty(); }
-    [[nodiscard]] bool hasClientKey() const { return !client_key_file.empty() || !client_key_pem.empty(); }
-};
-
-/// Checks that the credentials of the TLS settings can be loaded. Throws `BAD_ARGUMENTS`.
-void validateTLSSettings(const TLSSettings & tls);
-
 struct ConnectionSettings
 {
     Address address;
-    TLSSettings tls;
     Poco::Timespan connect_timeout{5, 0};
     /// Bounds waiting for a reply and every single read or write on the socket.
     Poco::Timespan request_timeout{30, 0};
 };
-
-/// The reply code of the broker for a request that conflicts with the current state,
-/// e.g. declaring a queue that exists with other arguments.
-constexpr UInt16 PRECONDITION_FAILED = 406;
 
 class Connection
 {
@@ -150,8 +125,6 @@ public:
 
     /// The broker has closed the channel, but not the connection. Then this is the reason, otherwise empty.
     [[nodiscard]] const String & getChannelCloseReason() const { return channel_close_reason; }
-    /// The reply code of that closing, otherwise 0.
-    [[nodiscard]] UInt16 getChannelCloseCode() const { return channel_close_code; }
 
 
     void declareExchange(const String & name, ExchangeType type, bool durable, bool auto_delete, const FieldTable & arguments = {});
@@ -263,7 +236,6 @@ private:
     /// Set when anything fails or the broker closes the connection: the connection can not be used anymore.
     String error;
     String channel_close_reason;
-    UInt16 channel_close_code = 0;
 
     DequeWithMemoryTracking<Delivery> deliveries;
     VectorWithMemoryTracking<Confirm> confirms;

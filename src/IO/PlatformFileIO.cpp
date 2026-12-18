@@ -603,9 +603,9 @@ int platformOpenDirectory(const std::string & path)
 {
     /// macOS has no `O_DIRECTORY`; a plain read-only open of a directory works there.
 #if defined(O_DIRECTORY)
-    return ::open(path.c_str(), O_DIRECTORY | O_CLOEXEC);
+    return ::open(path.c_str(), O_DIRECTORY);
 #else
-    return ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    return ::open(path.c_str(), O_RDONLY);
 #endif
 }
 

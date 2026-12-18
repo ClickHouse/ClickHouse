@@ -432,7 +432,7 @@ AccessRights AccessRestorerFromBackup::getRequiredAccess() const
                 AccessFlags flags = AccessType::CREATE_ROW_POLICY;
                 if (replace)
                     flags |= AccessType::DROP_ROW_POLICY;
-                res.grant(AccessRightsElement{flags, policy.getDatabase(), policy.getTableName()});
+                res.grant(flags, policy.getDatabase(), policy.getTableName());
                 break;
             }
 

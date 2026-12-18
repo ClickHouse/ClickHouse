@@ -734,31 +734,3 @@ TEST(Common, PaddedSpan)
         EXPECT_EQ(sumOfSizes(arr), 3);
     }
 }
-
-TEST(Common, PODArrayWithStackMemoryShrinkFromHeap)
-{
-    using Array = PODArrayWithStackMemory<UInt64, 64>;
-    auto in_stack_memory = [](const Array & arr)
-    {
-        const char * data = reinterpret_cast<const char *>(arr.data());
-        const char * object = reinterpret_cast<const char *>(&arr);
-        return data >= object && data < object + sizeof(arr);
-    };
-
-    Array arr;
-    for (UInt64 i = 0; i < 100; ++i)
-        arr.push_back(i);
-    ASSERT_FALSE(in_stack_memory(arr));
-
-    /// The heap memory is freed when the elements move back to the stack memory, rather than leaked.
-    arr.resize(3);
-    arr.shrink_to_fit();
-    ASSERT_TRUE(in_stack_memory(arr));
-    EXPECT_EQ(arr, (Array{0, 1, 2}));
-
-    for (UInt64 i = 3; i < 100; ++i)
-        arr.push_back(i);
-    ASSERT_FALSE(in_stack_memory(arr));
-    for (UInt64 i = 0; i < 100; ++i)
-        ASSERT_EQ(arr[i], i);
-}

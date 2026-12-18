@@ -785,9 +785,6 @@ struct HashMethodKeysFixed
 
     PaddedPODArray<Key> prepared_keys;
 
-    /// The data of the key columns for `packFixed`: of the dictionaries for `LowCardinality` keys, of the nested columns for `Nullable` ones.
-    FixedColumnsData<sizeof(Key)> fixed_columns_data{};
-
     /// Set when this state covers only a sub-range of the block. `prepared_keys` then holds that
     /// sub-range, starting at `prepared_keys_begin`, or is empty; a row it does not hold is packed on
     /// its own.
@@ -856,11 +853,6 @@ struct HashMethodKeysFixed
                 else
                     low_cardinality_keys.nested_columns[i] = key_columns[i];
             }
-            fillFixedColumnsData(low_cardinality_keys.nested_columns, key_sizes, fixed_columns_data);
-        }
-        else
-        {
-            fillFixedColumnsData(Base::getActualColumns(), key_sizes, fixed_columns_data);
         }
 
         if (usePreparedKeys(key_sizes))
@@ -949,7 +941,7 @@ struct HashMethodKeysFixed
                 {
                     if (row >= prepared_keys_begin && row - prepared_keys_begin < prepared_keys.size())
                         return prepared_keys[row - prepared_keys_begin];
-                    return packFixed<Key>(row, keys_size, fixed_columns_data.data(), key_sizes, Base::createBitmap(row));
+                    return packFixed<Key>(row, keys_size, Base::getActualColumns(), key_sizes, Base::createBitmap(row));
                 }
             }
 
@@ -957,12 +949,12 @@ struct HashMethodKeysFixed
                 return prepared_keys[row];
 
             auto bitmap = Base::createBitmap(row);
-            return packFixed<Key>(row, keys_size, fixed_columns_data.data(), key_sizes, bitmap);
+            return packFixed<Key>(row, keys_size, Base::getActualColumns(), key_sizes, bitmap);
         }
         else
         {
             if constexpr (has_low_cardinality)
-                return packFixed<Key, true>(row, keys_size, fixed_columns_data.data(), key_sizes,
+                return packFixed<Key, true>(row, keys_size, low_cardinality_keys.nested_columns, key_sizes,
                                             &low_cardinality_keys.positions, &low_cardinality_keys.position_sizes);
 
             if constexpr (for_sub_range)
@@ -985,7 +977,7 @@ struct HashMethodKeysFixed
                 return packFixedShuffle<Key>(columns_data.get(), keys_size, key_sizes.data(), row, masks.get());
             }
 #endif
-            return packFixed<Key>(row, keys_size, fixed_columns_data.data(), key_sizes);
+            return packFixed<Key>(row, keys_size, Base::getActualColumns(), key_sizes);
         }
     }
 
@@ -1072,7 +1064,7 @@ private:
             for (size_t k = 0; k < num_maps_with_nulls; ++k)
                 any_null |= maps_with_nulls[k][row];
             if (any_null)
-                prepared_keys[row - begin] = packFixed<Key>(row, keys_size, fixed_columns_data.data(), key_sizes, Base::createBitmap(row));
+                prepared_keys[row - begin] = packFixed<Key>(row, keys_size, Base::getActualColumns(), key_sizes, Base::createBitmap(row));
         }
     }
 };

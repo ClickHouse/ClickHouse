@@ -259,8 +259,7 @@ add_headers_and_sources(dbms Core/Streaming)
 add_headers_and_sources(dbms Storages/Streaming)
 add_headers_and_sources(dbms Storages/MergeTree/Streaming)
 add_headers_and_sources(dbms Storages/MergeTree/Streaming/Cursors)
-add_headers_and_sources(dbms Storages/MergeTree/Streaming/ReadRound)
-add_headers_and_sources(dbms Storages/MergeTree/Streaming/ReadRound/Plan)
+add_headers_and_sources(dbms Storages/MergeTree/Streaming/ReadingPlan)
 add_headers_and_sources(dbms Storages/MergeTree/Streaming/Subscription)
 
 if (USE_RABBITMQ)
@@ -340,12 +339,6 @@ if (NOT ENABLE_SSL)
 endif ()
 
 add_library(clickhouse_common_io ${clickhouse_common_io_headers} ${clickhouse_common_io_sources})
-
-# `FiberLocal.h` reaches `FiberLocalStorageThreadStorage` only from inline asm, which the linker does not see, so a binary
-# that links only `clickhouse_common_io` would not take `FiberLocal.cpp` from the archive.
-if (OS_LINUX OR OS_FREEBSD)
-    target_link_options(clickhouse_common_io INTERFACE "LINKER:-u,FiberLocalStorageThreadStorage")
-endif ()
 
 if (ENABLE_CLICKHOUSE_DISTRIBUTED_CACHE)
     target_compile_definitions(clickhouse_common_io PUBLIC ENABLE_DISTRIBUTED_CACHE=1)
@@ -437,7 +430,6 @@ add_object_library(clickhouse_core Core)
 list (APPEND dbms_sources Common/ExceptionExt.cpp)
 
 add_object_library(clickhouse_core_mysql Core/MySQL)
-add_object_library(clickhouse_core_time_series Core/TimeSeries)
 add_object_library(clickhouse_querypipeline QueryPipeline)
 add_object_library(clickhouse_datatypes DataTypes)
 add_object_library(clickhouse_datatypes_serializations DataTypes/Serializations)
@@ -449,7 +441,6 @@ add_object_library(clickhouse_analyzer Analyzer)
 add_object_library(clickhouse_analyzer_passes Analyzer/Passes)
 add_object_library(clickhouse_analyzer_passes Analyzer/Resolve)
 add_object_library(clickhouse_planner Planner)
-add_object_library(clickhouse_planner_streaming Planner/Streaming)
 add_object_library(clickhouse_interpreters Interpreters)
 add_object_library(clickhouse_interpreters_cache Interpreters/Cache)
 add_object_library(clickhouse_interpreters_filecache Interpreters/FileCache)
@@ -574,7 +565,6 @@ add_object_library(clickhouse_processors_merges Processors/Merges)
 add_object_library(clickhouse_processors_ttl Processors/TTL)
 add_object_library(clickhouse_processors_merges_algorithms Processors/Merges/Algorithms)
 add_object_library(clickhouse_processors_streaming Processors/Streaming)
-add_object_library(clickhouse_processors_streaming_watermarks Processors/Streaming/Watermarks)
 add_object_library(clickhouse_processors_queryplan Processors/QueryPlan)
 add_object_library(clickhouse_processors_queryplan_fragments Processors/QueryPlan/Fragments)
 add_object_library(clickhouse_processors_queryplan_optimizations Processors/QueryPlan/Optimizations)
@@ -587,9 +577,6 @@ add_object_library(clickhouse_processors_queryplan_profiling_capture Processors/
 add_object_library(clickhouse_processors_queryplan_streaming Processors/QueryPlan/Streaming)
 add_object_library(clickhouse_processors_queryplan_optimizations_cascades Processors/QueryPlan/Optimizations/Cascades)
 add_object_library(clickhouse_processors_queryplan_optimizations_cascades_rules Processors/QueryPlan/Optimizations/Cascades/Rules)
-if (TARGET ch_contrib::substrait)
-    add_object_library(clickhouse_processors_queryplan_substrait Processors/QueryPlan/Substrait)
-endif()
 
 # Work around LLVM x86 backend bug https://github.com/llvm/llvm-project/issues/191800
 # At -Og with AVX2+ targets, the compiler miscompiles functions that combine
@@ -821,13 +808,16 @@ target_link_libraries(
     dbms
     PUBLIC
         boost::circular_buffer
-        boost::heap)
+        boost::heap
+        boost::iostreams)
 
 target_link_libraries(clickhouse_common_io PUBLIC
+    ch_contrib::miniselect
     ch_contrib::pdqsort
     ch_contrib::ipnsort
     ch_contrib::driftsort)
 target_link_libraries(dbms PUBLIC
+    ch_contrib::miniselect
     ch_contrib::pdqsort
     ch_contrib::ipnsort
     ch_contrib::driftsort)
@@ -902,10 +892,6 @@ if (TARGET ch_contrib::protobuf)
     target_link_libraries(dbms PRIVATE ch_contrib::protobuf)
     target_link_libraries (clickhouse_common_io PUBLIC ch_contrib::protobuf)
 endif ()
-
-if (TARGET ch_contrib::substrait)
-    target_link_libraries(dbms PRIVATE ch_contrib::substrait)
-endif()
 
 if (TARGET clickhouse_grpc_protos)
     target_link_libraries(dbms PUBLIC clickhouse_grpc_protos)
@@ -990,8 +976,16 @@ if (TARGET ch_contrib::stemmer)
     target_link_libraries(dbms PUBLIC ch_contrib::stemmer)
 endif()
 
+if (TARGET ch_contrib::ulid)
+    target_link_libraries(dbms PUBLIC ch_contrib::ulid)
+endif()
+
 if (TARGET ch_contrib::bzip2)
     target_link_libraries (clickhouse_common_io PRIVATE ch_contrib::bzip2)
+endif()
+
+if (TARGET ch_contrib::simdutf)
+    target_link_libraries (clickhouse_common_io PUBLIC ch_contrib::simdutf)
 endif()
 
 if (TARGET ch_contrib::libarchive)

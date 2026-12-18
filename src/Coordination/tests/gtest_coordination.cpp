@@ -21,7 +21,6 @@
 #include <Coordination/KeeperLogStore.h>
 #include <Coordination/KeeperStateMachine.h>
 #include <Coordination/KeeperStateManager.h>
-#include <Coordination/KeeperReconfiguration.h>
 #include <Coordination/RaftServerConfig.h>
 
 #include <Coordination/WriteBufferFromNuraftBuffer.h>
@@ -117,40 +116,6 @@ TEST(CoordinationSettingsValidation, RemoteDiskStreamingRequiresChunks)
     EXPECT_THROW(load(""), DB::Exception);
     EXPECT_THROW(load("<snapshot_transfer_chunk_size>0</snapshot_transfer_chunk_size>"), DB::Exception);
     EXPECT_NO_THROW(load("<snapshot_transfer_chunk_size>4096</snapshot_transfer_chunk_size>"));
-}
-
-TEST(CoordinationSettingsValidation, SnapshotNodesPerChunk)
-{
-    auto load = [](const std::string & value)
-    {
-        Poco::AutoPtr<Poco::Util::XMLConfiguration> config = DB::ConfigHelper::createFromXMLString(
-            "<clickhouse><keeper_server><coordination_settings><snapshot_nodes_per_chunk>" + value
-            + "</snapshot_nodes_per_chunk></coordination_settings></keeper_server></clickhouse>");
-        DB::CoordinationSettings settings;
-        settings.loadFromConfig("keeper_server.coordination_settings", *config);
-    };
-
-    /// One frame per handful of nodes is rejected; 0 writes one frame.
-    EXPECT_NO_THROW(load("0"));
-    EXPECT_NO_THROW(load("1000"));
-    EXPECT_THROW(load("1"), DB::Exception);
-    EXPECT_THROW(load("999"), DB::Exception);
-}
-
-TEST(CoordinationSettingsValidation, SnapshotLoadThreads)
-{
-    auto load = [](const std::string & value)
-    {
-        Poco::AutoPtr<Poco::Util::XMLConfiguration> config = DB::ConfigHelper::createFromXMLString(
-            "<clickhouse><keeper_server><coordination_settings><snapshot_load_threads>" + value
-            + "</snapshot_load_threads></coordination_settings></keeper_server></clickhouse>");
-        DB::CoordinationSettings settings;
-        settings.loadFromConfig("keeper_server.coordination_settings", *config);
-    };
-
-    EXPECT_NO_THROW(load("0"));
-    EXPECT_NO_THROW(load("256"));
-    EXPECT_THROW(load("257"), DB::Exception);
 }
 
 TEST(CoordinationSettingsValidation, CommitProfilerRequiresSamplingProfiler)
@@ -395,17 +360,6 @@ TEST_P(CoordinationTest, RaftServerClusterConfigParse)
     EXPECT_EQ(
         parse("server.1=host:80,server.2=host:81"),
         (Servers{Cfg{1, "host:80"}, Cfg{2, "host:81"}}));
-}
-
-TEST_P(CoordinationTest, ReconfigPriorityUpdateSerialize)
-{
-    auto config = std::make_shared<nuraft::cluster_config>();
-    config->get_servers().push_back(nuraft::cs_new<nuraft::srv_config>(1, 0, "host:80", "", false, 1));
-    config->get_servers().push_back(nuraft::cs_new<nuraft::srv_config>(2, 0, "host:81", "", false, 1));
-
-    auto updates = DB::joiningToClusterUpdates(config, "server.2=host:81;participant;5");
-    ASSERT_EQ(updates.size(), 1);
-    EXPECT_EQ(DB::serializeClusterConfig(config, updates), "server.2=host:81;participant;5\nserver.1=host:80;participant;1");
 }
 
 TEST_P(CoordinationTest, BuildTest)

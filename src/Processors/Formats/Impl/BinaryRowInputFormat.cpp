@@ -1667,23 +1667,6 @@ void registerRowBinaryWithNamesAndTypesSchemaReader(FormatFactory & factory)
     {
         return std::make_shared<BinaryWithNamesAndTypesSchemaReader>(buf, settings);
     });
-
-    auto get_additional_info = [](const FormatSettings & settings)
-    {
-        return fmt::format("read_json_as_string={}", settings.binary.read_json_as_string);
-    };
-    factory.registerAdditionalInfoForSchemaCacheGetter("RowBinary", get_additional_info);
-    factory.registerAdditionalInfoForSchemaCacheGetter("RowBinaryWithNames", get_additional_info);
-    factory.registerAdditionalInfoForSchemaCacheGetter("RowBinaryWithDefaults", get_additional_info);
-
-    auto get_additional_info_with_types = [](const FormatSettings & settings)
-    {
-        return fmt::format(
-            "read_json_as_string={}, decode_types_in_binary_format={}, with_types_use_header={}",
-            settings.binary.read_json_as_string, settings.binary.decode_types_in_binary_format, settings.with_types_use_header);
-    };
-    factory.registerAdditionalInfoForSchemaCacheGetter("RowBinaryWithNamesAndTypes", get_additional_info_with_types);
-    factory.registerAdditionalInfoForSchemaCacheGetter("RowBinaryWithNamesAndTypesAndDefaults", get_additional_info_with_types);
 }
 
 

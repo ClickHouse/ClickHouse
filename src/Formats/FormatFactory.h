@@ -57,9 +57,6 @@ using FormatParserSharedResourcesPtr = std::shared_ptr<FormatParserSharedResourc
 struct FormatFilterInfo;
 using FormatFilterInfoPtr = std::shared_ptr<FormatFilterInfo>;
 
-class FormatEncodingRunner;
-using FormatEncodingRunnerPtr = std::shared_ptr<FormatEncodingRunner>;
-
 struct FileBucketInfo;
 using FileBucketInfoPtr = std::shared_ptr<FileBucketInfo>;
 
@@ -160,14 +157,6 @@ private:
         const FormatSettings & settings,
         FormatFilterInfoPtr format_filter_info)>;
 
-    /// For the formats that encode in several threads.
-    using OutputCreatorWithEncodingRunner = std::function<OutputFormatPtr(
-        WriteBuffer & buf,
-        const Block & sample,
-        const FormatSettings & settings,
-        FormatFilterInfoPtr format_filter_info,
-        FormatEncodingRunnerPtr encoding_runner)>;
-
     /// Some input formats can have non trivial readPrefix() and readSuffix(),
     /// so in some cases there is no possibility to use parallel parsing.
     /// The checker should return true if parallel parsing should be disabled.
@@ -207,10 +196,6 @@ private:
 
     using PrewhereSupportChecker = std::function<bool(const FormatSettings & settings)>;
 
-    /// The number of rows read from the same data can depend on the column names of the read
-    /// (e.g. a header row is detected by matching them).
-    using NumRowsDependOnColumnNamesChecker = std::function<bool(const FormatSettings & settings)>;
-
     struct Creators
     {
         String name;
@@ -220,7 +205,6 @@ private:
         RandomAccessInputCreator random_access_input_creator;
         RandomAccessInputCreatorWithMetadata random_access_input_creator_with_metadata;
         OutputCreator output_creator;
-        OutputCreatorWithEncodingRunner output_creator_with_encoding_runner;
         FileSegmentationEngineCreator file_segmentation_engine_creator;
         SchemaReaderCreator schema_reader_creator;
         ExternalSchemaReaderCreator external_schema_reader_creator;
@@ -241,7 +225,6 @@ private:
         AdditionalInfoForSchemaCacheGetter additional_info_for_schema_cache_getter;
         SubsetOfColumnsSupportChecker subset_of_columns_support_checker;
         PrewhereSupportChecker prewhere_support_checker;
-        NumRowsDependOnColumnNamesChecker num_rows_depend_on_column_names_checker;
         Documentation documentation;
     };
 
@@ -376,7 +359,6 @@ public:
     void registerRandomAccessInputFormat(const String & name, RandomAccessInputCreator input_creator, bool supports_reset_parser = false);
     void registerRandomAccessInputFormatWithMetadata(const String & name, RandomAccessInputCreatorWithMetadata input_creator_with_metadata);
     void registerOutputFormat(const String & name, OutputCreator output_creator);
-    void registerOutputFormatWithEncodingRunner(const String & name, OutputCreatorWithEncodingRunner output_creator);
 
     /// Attach embedded documentation to a format by its name.
     void setDocumentation(const String & name, Documentation documentation);
@@ -421,9 +403,6 @@ public:
 
     void registerPrewhereSupportChecker(const String & name, PrewhereSupportChecker prewhere_support_checker);
     [[nodiscard]] bool checkIfFormatSupportsPrewhere(const String & name, const ContextPtr & context, const std::optional<FormatSettings> & format_settings_ = std::nullopt) const;
-
-    void registerNumRowsDependOnColumnNamesChecker(const String & name, NumRowsDependOnColumnNamesChecker checker);
-    [[nodiscard]] bool checkIfFormatNumRowsDependOnColumnNames(const String & name, const ContextPtr & context, const std::optional<FormatSettings> & format_settings_ = std::nullopt) const;
 
     [[nodiscard]] bool checkIfFormatHasSchemaReader(const String & name) const;
     [[nodiscard]] bool checkIfFormatHasExternalSchemaReader(const String & name) const;

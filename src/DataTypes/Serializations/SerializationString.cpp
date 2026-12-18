@@ -104,11 +104,9 @@ void SerializationString::deserializeBinary(Field & field, ReadBuffer & istr, co
 }
 
 
-namespace
+void SerializationString::serializeBinary(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings) const
 {
-
-ALWAYS_INLINE void serializeStringBinary(std::string_view s, WriteBuffer & ostr, const FormatSettings & settings)
-{
+    const std::string_view & s = assert_cast<const ColumnString &>(column).getDataAt(row_num);
     if (settings.binary.max_binary_string_size && s.size() > settings.binary.max_binary_string_size)
         throw Exception(
             ErrorCodes::TOO_LARGE_STRING_SIZE,
@@ -119,25 +117,6 @@ ALWAYS_INLINE void serializeStringBinary(std::string_view s, WriteBuffer & ostr,
 
     writeVarUInt(s.size(), ostr);
     writeString(s, ostr);
-}
-
-}
-
-void SerializationString::serializeBinary(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings) const
-{
-    serializeStringBinary(assert_cast<const ColumnString &>(column).getDataAt(row_num), ostr, settings);
-}
-
-void SerializationString::serializeBinaryRange(const IColumn & column, size_t begin, size_t end, WriteBuffer & ostr, const FormatSettings & settings) const
-{
-    const auto & column_string = assert_cast<const ColumnString &>(column);
-    for (size_t row = begin; row < end; ++row)
-        serializeStringBinary(column_string.getDataAt(row), ostr, settings);
-}
-
-bool SerializationString::hasFastSerializeBinaryRange() const
-{
-    return true;
 }
 
 

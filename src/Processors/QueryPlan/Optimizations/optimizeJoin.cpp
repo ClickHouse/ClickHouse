@@ -93,7 +93,6 @@ struct RuntimeHashStatisticsContext
     /// whatever was originally stamped into `cache_keys` during the pre-reorder walk.
     UnorderedMapWithMemoryTracking<const QueryPlan::Node *, UInt64> raw_hashes;
     StatsCollectingParams params;
-    bool runtime_filters_enabled = false;
 
     RuntimeHashStatisticsContext(const QueryPlanOptimizationSettings & optimization_settings, const QueryPlan::Node & root_node)
         : params{
@@ -101,7 +100,6 @@ struct RuntimeHashStatisticsContext
             /*enable=*/ optimization_settings.collect_hash_table_stats_during_joins,
             optimization_settings.max_entries_for_hash_table_stats,
             optimization_settings.max_size_to_preallocate_for_joins}
-        , runtime_filters_enabled(optimization_settings.enable_join_runtime_filters)
     {
         if (optimization_settings.collect_hash_table_stats_during_joins)
         {
@@ -126,23 +124,12 @@ struct RuntimeHashStatisticsContext
         return 0;
     }
 
-    /// Runtime filters of other joins reduce a build, so a query without them reads and writes its own entries.
-    [[nodiscard]] UInt64 getStatisticsKey(UInt64 cache_key) const
-    {
-        if (!cache_key || runtime_filters_enabled)
-            return cache_key;
-        SipHash hash;
-        hash.update(cache_key);
-        hash.update(std::string_view("without join runtime filters"));
-        return hash.get64();
-    }
-
     std::optional<size_t> getCachedHint(const QueryPlan::Node * node)
     {
         if (auto cache_key = getCachedKey(node))
         {
             auto & hash_table_stats = getHashTablesStatistics<HashJoinEntry>();
-            if (auto hint = hash_table_stats.getSizeHint(params.setKey(getStatisticsKey(cache_key))))
+            if (auto hint = hash_table_stats.getSizeHint(params.setKey(cache_key)))
                 return hint->source_rows;
         }
         return {};
@@ -210,7 +197,7 @@ struct RuntimeHashStatisticsContext
             condition.getNode()->updateHash(output_hash);
         }
 
-        return {getStatisticsKey(right_key), raw_new ? output_hash.get64() : 0};
+        return {right_key, raw_new ? output_hash.get64() : 0};
     }
 };
 
@@ -692,7 +679,7 @@ static size_t addChildQueryGraph(
         stats = getRandomizedStats(seed, graph.relation_stats.size(), stats.table_name, *node->step->getOutputHeader());
 
     LOG_TRACE(getLogger("optimizeJoin"), "Estimated statistics{} for {} {}",
-        stats.source == RowEstimateSource::HashTableCache ? " (from cache)" : "",
+        num_rows_from_cache.has_value() ? " (from cache)" : "",
         node->step->getName(), dumpRelationStatsForLogs(stats));
     graph.relation_stats.push_back(stats);
     return 1;

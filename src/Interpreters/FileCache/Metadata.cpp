@@ -1295,7 +1295,8 @@ void CacheMetadata::downloadImpl(FileSegment & file_segment, std::optional<Memor
         }
         catch (ErrnoException & e)
         {
-            if (isNoSpaceLeftOnDevice(e.getErrno()))
+            int code = e.getErrno();
+            if (code == /* No space left on device */28 || code == /* Quota exceeded */122)
             {
                 LOG_INFO(log, "Insert into cache is skipped due to insufficient disk space. ({})", e.displayText());
                 break;

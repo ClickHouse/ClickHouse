@@ -90,7 +90,7 @@ bool isExpressionFunctionOfKeys(const QueryTreeNodePtr & node, const QueryTreeNo
 
     std::vector<NodeWithInfo> candidates;
     auto & function_arguments = function->getArguments().getNodes();
-    bool is_deterministic = function_base->isDeterministicInScopeOfQuery() && !function_base->isStateful();
+    bool is_deterministic = function_base->isDeterministicInScopeOfQuery();
     for (auto it = function_arguments.rbegin(); it != function_arguments.rend(); ++it)
         candidates.push_back({ *it, is_deterministic });
 
@@ -126,7 +126,7 @@ bool isExpressionFunctionOfKeys(const QueryTreeNodePtr & node, const QueryTreeNo
                         return false;
 
                     bool is_deterministic_function = parents_are_only_deterministic &&
-                        func_base->isDeterministicInScopeOfQuery() && !func_base->isStateful();
+                        func_base->isDeterministicInScopeOfQuery();
                     for (auto it = arguments.rbegin(); it != arguments.rend(); ++it)
                         candidates.push_back({ *it, is_deterministic_function });
                 }

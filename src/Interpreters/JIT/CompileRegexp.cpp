@@ -18,7 +18,6 @@
 #include <Common/RegexpJIT/BitstreamProgram.h>
 #include <Common/RegexpJIT/RegexpProgram.h>
 #include <Common/SipHash.h>
-#include <Common/StringUtils.h>
 #include <Common/logger_useful.h>
 #include <base/types.h>
 
@@ -1399,14 +1398,6 @@ RegexpBitstreamMatcher getRegexpBitstreamMatcher(
     /// The matcher is called for every block, so a compiled pattern is not parsed again.
     if (auto entry = compiled_expression_cache->get(key))
         return make_result(std::static_pointer_cast<CompiledRegexpBitstreamHolder>(entry));
-
-    /// `match` finds the required substring of a case-insensitive pattern folding fewer code points than RE2 and bit streams, e.g. `k` to U+212A.
-    if (case_insensitive)
-    {
-        const std::string required_substring = OptimizedRegularExpression::analyze(pattern).required_substring;
-        if (std::ranges::any_of(required_substring, [](char c) { return !isASCII(c) || c == 'k' || c == 'K' || c == 's' || c == 'S'; }))
-            return {};
-    }
 
     auto program = tryCompileToBitstreamProgram(pattern, case_insensitive, dot_all);
     if (!program)

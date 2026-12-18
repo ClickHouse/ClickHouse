@@ -13,12 +13,6 @@
 #if USE_SSL
 #include <Poco/Net/Context.h>
 #include <Poco/Net/SecureStreamSocket.h>
-#include <Poco/Net/SecureStreamSocketImpl.h>
-#include <Common/Crypto/X509Certificate.h>
-#include <Common/OpenSSLHelpers.h>
-#include <openssl/pem.h>
-#include <openssl/ssl.h>
-#include <openssl/x509.h>
 #endif
 
 #include <algorithm>
@@ -258,74 +252,10 @@ void enableKeepAlive(Poco::Net::StreamSocket & socket)
 }
 
 #if USE_SSL
-X509Certificate::List readCertificates(const String & pem, const char * setting)
+/// The certificate of the broker is not verified, as it was not with the library used before.
+Poco::Net::Context::Ptr getTLSContext()
 {
-    try
-    {
-        return X509Certificate::fromBuffer(pem);
-    }
-    catch (const Exception & e)
-    {
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot read the certificates of `{}`: {}", setting, e.message());
-    }
-}
-
-/// The contents go to the context with OpenSSL: `Poco::Net::Context` loads only files.
-void loadPEMContents(SSL_CTX * ssl_context, const TLSSettings & tls)
-{
-    if (!tls.ca_pem.empty())
-    {
-        X509_STORE * store = SSL_CTX_get_cert_store(ssl_context);
-        for (const auto & certificate : readCertificates(tls.ca_pem, "rabbitmq_ca_pem"))
-            if (X509_STORE_add_cert(store, static_cast<X509 *>(certificate)) != 1)
-                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot add a certificate of `rabbitmq_ca_pem`: {}", getOpenSSLErrors());
-    }
-
-    if (!tls.client_cert_pem.empty())
-    {
-        /// The certificates after the first one are its chain.
-        const auto certificates = readCertificates(tls.client_cert_pem, "rabbitmq_client_cert_pem");
-        if (SSL_CTX_use_certificate(ssl_context, static_cast<X509 *>(certificates.front())) != 1)
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot use the certificate of `rabbitmq_client_cert_pem`: {}", getOpenSSLErrors());
-        for (size_t i = 1; i < certificates.size(); ++i)
-            if (SSL_CTX_add1_chain_cert(ssl_context, static_cast<X509 *>(certificates[i])) != 1)
-                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot use the chain of `rabbitmq_client_cert_pem`: {}", getOpenSSLErrors());
-    }
-
-    if (!tls.client_key_pem.empty())
-    {
-        using BIOPtr = std::unique_ptr<BIO, decltype(&BIO_free)>;
-        using KeyPtr = std::unique_ptr<EVP_PKEY, decltype(&EVP_PKEY_free)>;
-        const BIOPtr bio(BIO_new_mem_buf(tls.client_key_pem.data(), static_cast<int>(tls.client_key_pem.size())), BIO_free);
-        /// An encrypted key fails instead of asking for a passphrase on the terminal.
-        auto no_passphrase = [](char *, int, int, void *) { return -1; };
-        const KeyPtr key(bio ? PEM_read_bio_PrivateKey(bio.get(), nullptr, no_passphrase, nullptr) : nullptr, EVP_PKEY_free);
-        if (!key)
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot read the private key of `rabbitmq_client_key_pem`: {}", getOpenSSLErrors());
-        if (SSL_CTX_use_PrivateKey(ssl_context, key.get()) != 1)
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot use the private key of `rabbitmq_client_key_pem`: {}", getOpenSSLErrors());
-    }
-
-    if (tls.hasClientCertificate() && SSL_CTX_check_private_key(ssl_context) != 1)
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "The client key does not match the client certificate: {}", getOpenSSLErrors());
-}
-
-/// Without a CA the certificate of the broker is not verified. With one, only that CA is trusted.
-Poco::Net::Context::Ptr makeTLSContext(const TLSSettings & tls)
-{
-    if (!tls.hasCA() && !tls.hasClientCertificate())
-    {
-        static Poco::Net::Context::Ptr context = new Poco::Net::Context(Poco::Net::Context::CLIENT_USE, "", Poco::Net::Context::VERIFY_NONE);
-        return context;
-    }
-
-    Poco::Net::Context::Params params;
-    params.verificationMode = tls.hasCA() ? Poco::Net::Context::VERIFY_STRICT : Poco::Net::Context::VERIFY_NONE;
-    params.caLocation = tls.ca_file;
-    params.certificateFile = tls.client_cert_file;
-    params.privateKeyFile = tls.client_key_file;
-    Poco::Net::Context::Ptr context = new Poco::Net::Context(Poco::Net::Context::CLIENT_USE, params);
-    loadPEMContents(context->sslContext(), tls);
+    static Poco::Net::Context::Ptr context = new Poco::Net::Context(Poco::Net::Context::CLIENT_USE, "", Poco::Net::Context::VERIFY_NONE);
     return context;
 }
 #endif
@@ -341,23 +271,6 @@ String formatReply(Reader & reader)
     return fmt::format("{} {}", code, text);
 }
 
-}
-
-
-void validateTLSSettings([[maybe_unused]] const TLSSettings & tls)
-{
-#if USE_SSL
-    try
-    {
-        makeTLSContext(tls);
-    }
-    catch (const Poco::Exception & e)
-    {
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot load the TLS certificates of RabbitMQ: {}", e.displayText());
-    }
-#else
-    throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "TLS connections to RabbitMQ are disabled, because ClickHouse was built without SSL support");
-#endif
 }
 
 
@@ -523,18 +436,12 @@ Connection::Connection(const ConnectionSettings & settings_, LoggerPtr log_)
 {
     try
     {
-#if USE_SSL
-        Poco::Net::Context::Ptr tls_context;
-        if (settings.address.secure)
-            tls_context = makeTLSContext(settings.tls);
-#endif
-
         auto make_socket = [&]() -> std::unique_ptr<Poco::Net::StreamSocket>
         {
             if (settings.address.secure)
             {
 #if USE_SSL
-                auto secure_socket = std::make_unique<Poco::Net::SecureStreamSocket>(tls_context);
+                auto secure_socket = std::make_unique<Poco::Net::SecureStreamSocket>(getTLSContext());
                 secure_socket->setPeerHostName(settings.address.host);
                 /// The handshake is done explicitly after connecting.
                 secure_socket->setLazyHandshake(true);
@@ -575,16 +482,6 @@ Connection::Connection(const ConnectionSettings & settings_, LoggerPtr log_)
         {
             /// The handshake is bounded by the socket timeouts. Everything after it waits with `poll` against deadlines.
             secure_socket->completeHandshake();
-
-            if (settings.tls.hasCA())
-            {
-                /// The explicit handshake does not check the host name, and the verification callback of Poco lets the global handler
-                /// of invalid certificates ignore an untrusted chain, so both are checked here.
-                const auto * impl = static_cast<const Poco::Net::SecureStreamSocketImpl *>(secure_socket->impl());
-                if (const auto result = SSL_get_verify_result(impl->ssl()); result != X509_V_OK)
-                    throw Exception(ErrorCodes::CANNOT_CONNECT_RABBITMQ, "The certificate of the broker cannot be verified: {}", X509_verify_cert_error_string(result));
-                secure_socket->verifyPeerCertificate();
-            }
         }
 #endif
         socket->setBlocking(false);
@@ -929,7 +826,6 @@ std::optional<Connection::Method> Connection::processFrame(Frame frame)
 
     if (method.class_id == Class::CHANNEL && method.method_id == ChannelMethod::CLOSE)
     {
-        channel_close_code = Reader(args).readShort();
         channel_close_reason = formatReply(args);
         sendMethod(CHANNEL, Class::CHANNEL, ChannelMethod::CLOSE_OK, {});
         flushOutput();

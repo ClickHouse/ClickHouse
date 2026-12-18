@@ -60,7 +60,6 @@
 namespace DB::CoordinationSetting
 {
     extern const CoordinationSettingsBool compress_snapshots_with_zstd_format;
-    extern const CoordinationSettingsUInt64 snapshot_nodes_per_chunk;
     extern const CoordinationSettingsUInt64 snapshot_transfer_chunk_size;
     extern const CoordinationSettingsBool snapshot_transfer_remote_disk_streaming;
 }
@@ -878,51 +877,40 @@ TEST_P(CoordinationTestWithCompression, TestStorageSnapshotSimple)
 
 TEST(KeeperSnapshotCompressionLevel, ConfiguredLevelIsUsedForMemoryAndDiskSnapshots)
 {
-    /// For the one-frame writer and for the chunked writer.
-    for (const uint64_t nodes_per_chunk : {0, 1000})
+    ChangelogDirTest snapshots("./snapshots_zstd_level");
+    auto keeper_context = makeKeeperContext(false);
+    auto snapshot_disk = std::make_shared<DB::DiskLocal>("SnapshotDisk", "./snapshots_zstd_level");
+    keeper_context->setSnapshotDisk(snapshot_disk);
+
+    auto storage = DB::KeeperStorage::create(500, "", keeper_context);
+    std::string payload;
+    for (size_t i = 0; i < 2048; ++i)
+        payload += fmt::format("keeper-snapshot-compression-pattern-{:03};", i % 251);
+    for (size_t i = 0; i < 32; ++i)
+        addNode(*storage, fmt::format("/node_{}", i), payload + std::to_string(i));
+
+    const auto serialize_at_level = [&](int level)
     {
-        ChangelogDirTest snapshots("./snapshots_zstd_level");
-        auto settings = std::make_shared<DB::CoordinationSettings>();
-        (*settings)[DB::CoordinationSetting::snapshot_nodes_per_chunk] = nodes_per_chunk;
-        auto keeper_context = makeKeeperContext(false, settings);
-        auto snapshot_disk = std::make_shared<DB::DiskLocal>("SnapshotDisk", "./snapshots_zstd_level");
-        keeper_context->setSnapshotDisk(snapshot_disk);
+        DB::KeeperStorageSnapshot snapshot(storage.get(), 10, nullptr, keeper_context->getWriteSnapshotVersion());
+        return serializeSnapshotWithZstdLevel(snapshot, keeper_context, level);
+    };
 
-        auto storage = DB::KeeperStorage::create(500, "", keeper_context);
-        std::string payload;
-        for (size_t i = 0; i < 2048; ++i)
-            payload += fmt::format("keeper-snapshot-compression-pattern-{:03};", i % 251);
-        for (size_t i = 0; i < 32; ++i)
-            addNode(*storage, fmt::format("/node_{}", i), payload + std::to_string(i));
+    auto expected_level_1 = serialize_at_level(1);
+    auto expected_level_3 = serialize_at_level(DB::DEFAULT_KEEPER_SNAPSHOT_ZSTD_COMPRESSION_LEVEL);
+    ASSERT_FALSE(nuraftBuffersEqual(expected_level_1, expected_level_3));
 
-        const auto serialize_at_level = [&](int level)
-        {
-            DB::KeeperStorageSnapshot snapshot(storage.get(), 10, nullptr, keeper_context->getWriteSnapshotVersion());
-            if (nodes_per_chunk == 0)
-                return serializeSnapshotWithZstdLevel(snapshot, keeper_context, level);
-            DB::WriteBufferFromNuraftBuffer writer;
-            DB::KeeperStorageSnapshot::serializeChunked(snapshot, writer, keeper_context, level, nodes_per_chunk);
-            writer.finalize();
-            return writer.getBuffer();
-        };
+    DB::KeeperSnapshotManager manager(3, keeper_context, true, 1);
+    DB::KeeperStorageSnapshot memory_snapshot(storage.get(), 10, nullptr, keeper_context->getWriteSnapshotVersion());
+    auto memory_buffer = manager.serializeSnapshotToBuffer(memory_snapshot);
+    EXPECT_TRUE(nuraftBuffersEqual(memory_buffer, expected_level_1));
 
-        auto expected_level_1 = serialize_at_level(1);
-        auto expected_level_3 = serialize_at_level(DB::DEFAULT_KEEPER_SNAPSHOT_ZSTD_COMPRESSION_LEVEL);
-        ASSERT_FALSE(nuraftBuffersEqual(expected_level_1, expected_level_3));
-
-        DB::KeeperSnapshotManager manager(3, keeper_context, true, 1);
-        DB::KeeperStorageSnapshot memory_snapshot(storage.get(), 10, nullptr, keeper_context->getWriteSnapshotVersion());
-        auto memory_buffer = manager.serializeSnapshotToBuffer(memory_snapshot);
-        EXPECT_TRUE(nuraftBuffersEqual(memory_buffer, expected_level_1)) << nodes_per_chunk;
-
-        DB::KeeperStorageSnapshot disk_snapshot(storage.get(), 10, nullptr, keeper_context->getWriteSnapshotVersion());
-        auto file_info = manager.serializeSnapshotToDisk(disk_snapshot);
-        auto disk_reader = snapshot_disk->readFile(file_info->path, {});
-        std::string disk_contents;
-        DB::readStringUntilEOF(disk_contents, *disk_reader);
-        ASSERT_EQ(disk_contents.size(), expected_level_1->size()) << nodes_per_chunk;
-        EXPECT_EQ(std::memcmp(disk_contents.data(), expected_level_1->data_begin(), disk_contents.size()), 0) << nodes_per_chunk;
-    }
+    DB::KeeperStorageSnapshot disk_snapshot(storage.get(), 10, nullptr, keeper_context->getWriteSnapshotVersion());
+    auto file_info = manager.serializeSnapshotToDisk(disk_snapshot);
+    auto disk_reader = snapshot_disk->readFile(file_info->path, {});
+    std::string disk_contents;
+    DB::readStringUntilEOF(disk_contents, *disk_reader);
+    ASSERT_EQ(disk_contents.size(), expected_level_1->size());
+    EXPECT_EQ(std::memcmp(disk_contents.data(), expected_level_1->data_begin(), disk_contents.size()), 0);
 }
 
 TEST(KeeperSnapshotCompressionLevel, RejectsUnsupportedLevel)
@@ -998,7 +986,7 @@ TEST_P(CoordinationTestWithCompression, TestStorageSnapshotDirectoryFsync)
         EXPECT_EQ(snapshotFilesForIdx("./snapshots", idx, /*include_tmp_markers=*/true).size(), 1);
     };
 
-    /// writeSnapshotBufferToFile: a snapshot received from the leader in one piece.
+    /// writeSnapshotBufferToFile: KeeperStateMachine routes remote snapshot disks here.
     {
         DB::KeeperStorageSnapshot snapshot(&storage, 1, nullptr, this->keeper_context->getWriteSnapshotVersion());
         auto buf = manager.serializeSnapshotToBuffer(snapshot);
@@ -1019,7 +1007,7 @@ TEST_P(CoordinationTestWithCompression, TestStorageSnapshotDirectoryFsync)
         assert_synced_and_complete(2, before);
     }
 
-    /// writeSnapshotFile: every snapshot that KeeperStateMachine creates.
+    /// writeSnapshotFile: KeeperStateMachine routes local snapshot disks here.
     {
         DB::KeeperStorageSnapshot snapshot(&storage, 3, nullptr, this->keeper_context->getWriteSnapshotVersion());
         size_t before = counting_disk->removalLog().size();

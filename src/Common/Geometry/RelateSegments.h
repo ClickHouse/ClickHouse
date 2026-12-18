@@ -12,13 +12,12 @@
 #include <Common/Geometry/Types.h>
 
 #include <base/defines.h>
-#include <base/simd.h>
 
 #include <algorithm>
 #include <cmath>
 #include <limits>
 
-#if CH_SIMD_ARM
+#if defined(__aarch64__) && defined(__ARM_NEON)
 #    include <arm_neon.h>
 #elif defined(__SSE2__)
 #    include <emmintrin.h>
@@ -68,7 +67,7 @@ inline void accumulateExtent(
     bool numbers = true;
     size_t i = 0;
 
-#if CH_SIMD_ARM
+#if defined(__aarch64__) && defined(__ARM_NEON)
     if (size >= 4)
     {
         float64x2_t low0 = vdupq_n_f64(std::numeric_limits<Float64>::infinity());

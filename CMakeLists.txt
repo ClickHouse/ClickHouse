@@ -79,8 +79,6 @@ if (NOT EXISTS "${ClickHouse_SOURCE_DIR}/contrib/sysroot/README.md")
 endif ()
 
 option(ENABLE_CHECK_HEAVY_BUILDS "Don't allow C++ translation units to compile too long or to take too much memory while compiling." OFF)
-# The compiler launchers as a program instead of scripts (sets COMPILER_LAUNCHER_DIR).
-include (cmake/compiler_launcher.cmake)
 if (ENABLE_CHECK_HEAVY_BUILDS)
     enable_heavy_build_check_if_needed()
 endif ()
@@ -372,12 +370,8 @@ if (ENABLE_BUILD_PATH_MAPPING)
     # the source directory through the link `.clickhouse-source` (see the script): the same wherever the build directory is.
     file (REMOVE "${CMAKE_BINARY_DIR}/.clickhouse-source")
     file (CREATE_LINK "${PROJECT_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/.clickhouse-source" SYMBOLIC)
-    if (COMPILER_LAUNCHER_DIR)
-        set (RELATIVE_SOURCE_PATH_LAUNCHER "${COMPILER_LAUNCHER_DIR}/relative_source_path")
-    else ()
-        set (RELATIVE_SOURCE_PATH_LAUNCHER "${PROJECT_SOURCE_DIR}/cmake/relative_source_path.sh")
-    endif ()
-    if (NOT USING_DUMMY_LAUNCHERS AND NOT CMAKE_CXX_COMPILER_LAUNCHER MATCHES "/relative_source_path(\\.sh)?(;|$)")
+    set (RELATIVE_SOURCE_PATH_LAUNCHER "${PROJECT_SOURCE_DIR}/cmake/relative_source_path.sh")
+    if (NOT USING_DUMMY_LAUNCHERS AND NOT CMAKE_CXX_COMPILER_LAUNCHER MATCHES "/cmake/relative_source_path.sh")
         set (CMAKE_CXX_COMPILER_LAUNCHER "${RELATIVE_SOURCE_PATH_LAUNCHER}" ${CMAKE_CXX_COMPILER_LAUNCHER})
         set (CMAKE_C_COMPILER_LAUNCHER "${RELATIVE_SOURCE_PATH_LAUNCHER}" ${CMAKE_C_COMPILER_LAUNCHER})
         # The heavy build check (ENABLE_CHECK_HEAVY_BUILDS, on in CI) is already on and restores the launcher it saved
@@ -668,10 +662,9 @@ set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fstrict-vtable-pointers")
 # Do not remove this after that bug is fixed: our own code reaches `unreachable` too when a place marked unreachable
 # (`__builtin_unreachable`, `std::unreachable`) is reached by mistake, for example after a call that was expected not to
 # return, and stopping there is better than continuing with wrong results.
-# Compile-only: CMAKE_*_FLAGS also reach the link step, where clang warns that `-mllvm` is unused.
-# The C/C++ code of Rust crates gets them in contrib/corrosion-cmake.
 set (TRAP_UNREACHABLE_FLAGS "-mllvm -trap-unreachable -mllvm -no-trap-after-noreturn")
-add_compile_options ("$<$<COMPILE_LANGUAGE:C,CXX>:SHELL:${TRAP_UNREACHABLE_FLAGS}>")
+set (CMAKE_C_FLAGS "${CMAKE_C_FLAGS} ${TRAP_UNREACHABLE_FLAGS}")
+set (CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} ${TRAP_UNREACHABLE_FLAGS}")
 
 # CFI requires ThinLTO. Validate here, after ENABLE_THINLTO has been resolved by
 # the option() call above. sanitize.cmake is included earlier (before the option()
@@ -1211,7 +1204,7 @@ if (FUZZER)
                 # `Dwarf` reader skips them, which only costs line numbers in ClickHouse's own traces.
                 # Unlike the compiler, a linker built without zlib does not ignore the option, it fails:
                 # configure the fuzzers with -DCOMPRESS_DEBUG_SECTIONS=OFF for such a toolchain.
-                if (LINKER_IS_LLD AND COMPRESS_DEBUG_SECTIONS AND NOT STRIP_DEBUG_SYMBOLS_AT_LINK)
+                if (LINKER_IS_LLD AND COMPRESS_DEBUG_SECTIONS)
                     target_link_options(${target} PRIVATE "-Wl,--compress-debug-sections=zlib")
                 endif ()
                 # Add to fuzzers bundle

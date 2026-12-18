@@ -67,7 +67,6 @@ ReplacingSortedAlgorithm::ReplacingSortedAlgorithm(
 
 void ReplacingSortedAlgorithm::initialize(Inputs inputs)
 {
-    merged_data->setMayHaveReplicatedColumns(MergedData::hasReplicatedColumns(inputs));
     IMergingAlgorithmWithSharedChunks::initialize(std::move(inputs));
 
     /// Skipping runs needs the queue to actually detect batches. A batch longer than one row is
@@ -84,11 +83,6 @@ void ReplacingSortedAlgorithm::initialize(Inputs inputs)
 
 void ReplacingSortedAlgorithm::consume(Input & input, size_t source_num)
 {
-    /// The deferred rows of the merged data can refer to the chunk that is replaced.
-    merged_data->flushRows();
-    if (!merged_data->mayHaveReplicatedColumns() && MergedData::hasReplicatedColumns(input.chunk))
-        merged_data->setMayHaveReplicatedColumns(true);
-
     source_key_runs[source_num].end = 0;
     IMergingAlgorithmWithSharedChunks::consume(input, source_num);
 }
@@ -145,7 +139,7 @@ void ReplacingSortedAlgorithm::insertRowImpl()
     }
     else
     {
-        merged_data->insertRowsDeferred(*selected_row.all_columns, selected_row.row_num, 1, selected_row.owned_chunk->getNumRows());
+        merged_data->insertRow(*selected_row.all_columns, selected_row.row_num, selected_row.owned_chunk->getNumRows());
     }
 
     selected_row.clear();

@@ -2,7 +2,6 @@
 #include <Storages/StorageInMemoryMetadata.h>
 
 #include <Access/AccessControl.h>
-#include <Access/DefinerDependencies.h>
 #include <Access/User.h>
 
 #include <Core/Settings.h>
@@ -142,36 +141,6 @@ void StorageInMemoryMetadata::setSQLSecurity(const ASTSQLSecurity & sql_security
     sql_security_type = sql_security.type;
 }
 
-void StorageInMemoryMetadata::addDefinerDependency(const StorageID & table_id) const
-{
-    if (sql_security_type != SQLSecurityType::DEFINER)
-        return;
-
-    /// A stored definition is loaded as it is, so a `DEFINER = CURRENT_USER` in it has no user to resolve to.
-    if (!definer)
-        throw Exception(
-            ErrorCodes::INCORRECT_QUERY,
-            "Cannot resolve DEFINER = CURRENT_USER of {} without a current user. "
-            "If the definer is a user named `CURRENT_USER`, quote it in the stored definition",
-            table_id.getNameForLogs());
-
-    DefinerDependencies::instance().addDependency(*definer, table_id);
-}
-
-void StorageInMemoryMetadata::updateDefinerDependency(const StorageID & table_id) const
-{
-    if (sql_security_type == SQLSecurityType::DEFINER)
-        addDefinerDependency(table_id);
-    else
-        DefinerDependencies::instance().removeDependencies(table_id);
-}
-
-void StorageInMemoryMetadata::removeDefinerDependency(const StorageID & table_id) const
-{
-    if (sql_security_type == SQLSecurityType::DEFINER)
-        DefinerDependencies::instance().removeDependencies(table_id);
-}
-
 UUID StorageInMemoryMetadata::getDefinerID(DB::ContextPtr context) const
 {
     if (!definer)
@@ -233,7 +202,6 @@ ContextMutablePtr StorageInMemoryMetadata::getSQLSecurityOverriddenContext(Conte
     /// this view's inner query. So must the mark of the automatic mode's plan with parallel replicas.
     new_context->setJoinAnalyzeMode(context->getJoinAnalyzeMode());
     new_context->setIsAutomaticParallelReplicasProbe(context->isAutomaticParallelReplicasProbe());
-    new_context->setIsExplain(context->isExplain());
 
     if (context->getCurrentTransaction())
         new_context->setCurrentTransaction(context->getCurrentTransaction());
@@ -270,9 +238,6 @@ ContextMutablePtr StorageInMemoryMetadata::getSQLSecurityOverriddenContext(Conte
         changed_settings.removeSetting("parallel_replicas_count");
         changed_settings.removeSetting("parallel_replica_offset");
     }
-
-    /// Relative sources in the body resolve against the base of the definer, not one that the invoker chooses.
-    changed_settings.removeSettings({"url_base", "s3_base"});
 
     /// Drop the invoker's key even if only the definer's profile activates it.
     const bool drop_custom_key = context->canUseParallelReplicasCustomKey() || changed_settings.tryGet("parallel_replicas_custom_key");
@@ -337,21 +302,17 @@ ContextMutablePtr StorageInMemoryMetadata::getSQLSecurityOverriddenContext(Conte
     }
 
     /// After the definer's profile has been applied: it can enable parallel replicas on its own.
-    restrictSQLSecurityOverriddenSettings(*new_context);
-    return new_context;
-}
-
-void StorageInMemoryMetadata::restrictSQLSecurityOverriddenSettings(Context & context)
-{
-    context.restrictParallelReplicasInSQLSecurityOverriddenBody();
+    new_context->restrictParallelReplicasInSQLSecurityOverriddenBody();
 
     /// The obsolete `allow_experimental_analyzer` is normalized in `executeQuery`, which this context
     /// does not go through: it starts from the global context and then takes the definer's profile,
     /// and a settings profile is applied without consulting the constraints that refuse a `0`. The
     /// body of this view is analyzed by the analyzer either way, so a `0` left here would only make
     /// `getSetting` inside the body report an analysis that did not happen.
-    if (!context.getSettingsRef()[Setting::allow_experimental_analyzer])
-        context.setSetting("allow_experimental_analyzer", true);
+    if (!new_context->getSettingsRef()[Setting::allow_experimental_analyzer])
+        new_context->setSetting("allow_experimental_analyzer", true);
+
+    return new_context;
 }
 
 void StorageInMemoryMetadata::setColumns(ColumnsDescription columns_)

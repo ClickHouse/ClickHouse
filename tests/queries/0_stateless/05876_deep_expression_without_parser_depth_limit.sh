@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Tags: no-msan
 # A chain of `+` parses into a tree as deep as the chain. With `max_parser_depth = 0`, or in `INSERT ... VALUES`, nothing
 # bounds that depth before `max_ast_depth` is checked, so the walks over the tree before that check must not overflow the stack.
 

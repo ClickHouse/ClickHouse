@@ -80,9 +80,6 @@ struct ChangelogRecord
     nuraft::ptr<nuraft::buffer> blob;
 };
 
-/// The checksum that is stored before the record header. It is never 0 for a record with an all-zero header.
-Checksum computeRecordChecksum(const ChangelogRecord & record);
-
 struct ChangelogFileOperation;
 using ChangelogFileOperationPtr = std::shared_ptr<ChangelogFileOperation>;
 
@@ -104,10 +101,6 @@ struct ChangelogFileDescription
     std::string path;
 
     bool broken_at_end = false;
-
-    /// Set by the startup read if the file ends with zeros after its last record (a prefilled file after a crash): the end of
-    /// that record. `Changelog::finalizeChangelogsAfterRead` cuts the zeros off and resets it.
-    std::optional<uint64_t> zero_tail_valid_end;
 
     /// Guards disk/path/removed_from_disk. Readers take the shared lock and run concurrently;
     /// removal/move take the exclusive lock and wait for in-flight reads before mutating/deleting.
@@ -209,10 +202,6 @@ struct LogFileSettings
     /// 0 = automatically use the number of CPU cores (resolved by Changelog's constructor).
     uint64_t startup_read_max_streams = 0;
     uint64_t startup_read_buffer_size = 8 * 1024 * 1024;
-    /// Prefill the next changelog file, see `ChangelogPrefiller` (the setting `changelog_prefill_next_file`).
-    bool prefill_next_file = false;
-    /// How long the start waits for the first prefilled file. Not a coordination setting: only tests change it.
-    uint64_t prefill_startup_wait_ms = 10000;
 };
 
 struct FlushSettings
@@ -667,14 +656,6 @@ public:
         return last_durable_idx;
     }
 
-    /// Wait until all appended logs are durable. Does not request a flush: a flush must be
-    /// already requested (`flushAsync`), else it waits forever.
-    void waitAllLogsDurable()
-    {
-        std::unique_lock lock{durable_idx_mutex};
-        durable_idx_cv.wait(lock, [&] { return last_durable_idx == max_log_id.load(std::memory_order_relaxed); });
-    }
-
     void setRaftServer(const nuraft::ptr<nuraft::raft_server> & raft_server_);
 
     bool isInitialized() const;
@@ -689,9 +670,6 @@ public:
 
     /// Test-only: forwards to LogEntryStorage::hasCommitReaderForTests.
     bool hasCommitReaderForTests() const { return entry_storage.hasCommitReaderForTests(); }
-
-    /// Test-only: the changelog writer has a prefilled spare file for the next rotation.
-    bool isPrefilledFileReadyForTests() const;
 
     /// Test-only: force the serial (non-parallel) startup read path regardless of compression state.
     void setForceSerialStartupReadForTesting(bool value) { force_serial_startup_read_for_test = value; }
@@ -721,10 +699,7 @@ private:
 
     void removeExistingLogs(ChangelogIter begin, ChangelogIter end);
 
-    /// Handles all changelogs with start index bigger than `remove_after_log_start_index`, the start index of the last file that the
-    /// read used. These are files with no record at or after the start of the read, and files after a gap where the read stopped.
-    /// An empty file is deleted, any other file (a torn record, zeros whose cut failed, records after the gap) is moved to `detached`
-    /// for inspection. A file that stayed would be picked by `writeAt` (inside the range of the continued file) or reused by `rotate`.
+    /// Remove all changelogs from disk with start_index bigger than remove_after_log_start_index
     void removeAllLogsAfter(uint64_t remove_after_log_start_index);
     /// Remove all changelogs from disk with start index smaller than remove_before_log_start_index
     void removeAllLogFilesBefore(uint64_t remove_before_log_start_index);
@@ -756,18 +731,14 @@ private:
         bool compressed_log = false;
     };
 
-    /// Cuts the file to `valid_end` bytes and makes the new size durable. Returns false, and leaves the file as it is,
-    /// if the file is compressed or not on a local disk, or if anything fails.
-    bool truncateZeroTail(ChangelogFileDescription & description, uint64_t valid_end);
-
-    /// Shared tail of the serial and parallel startup reads: truncates the zero tails of the files, decides what to do
-    /// with the on-disk log set based on what the read produced -- remove everything, continue writing into an
-    /// incomplete last log, or start writing after a clean last log -- then makes sure every file (including the
+    /// Shared tail of the serial and parallel startup reads: decides what to do with the on-disk log
+    /// set based on what the read produced -- remove everything, continue writing into an incomplete
+    /// last log, or start writing after a clean last log -- then makes sure every file (including the
     /// new writer's) lives on the correct disk.
     void finalizeChangelogsAfterRead(
         uint64_t last_commited_log_index,
         uint64_t remove_logs_before_index,
-        std::optional<LastChangelogReadOutcome> last_log_read_outcome,
+        const std::optional<LastChangelogReadOutcome> & last_log_read_outcome,
         bool last_log_is_not_complete) TSA_REQUIRES(writer_mutex);
 
     /// Thread for operations on changelog file, e.g. removing the file
