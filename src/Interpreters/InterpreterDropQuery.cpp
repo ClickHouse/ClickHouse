@@ -160,8 +160,17 @@ BlockIO InterpreterDropQuery::executeToTable(ASTDropQuery & query)
 
 static void checkTableIsEmpty(const StoragePtr & table, const String & table_name, const ContextPtr & context)
 {
-    if (auto rows = table->totalRows(context); rows > 0)
+    auto rows = table->totalRows(context);
+    if (rows > 0)
         throw Exception(ErrorCodes::TABLE_NOT_EMPTY, "Table {} is not empty", backQuoteIfNeed(table_name));
+
+    /// `totalRows` is only an optional count: for example, a nonempty `TinyLog` or `File` table does not report it.
+    /// If such a table keeps its own data on disk, `DROP` would delete rows we could not count, so refuse.
+    /// A proxy that stores nothing itself (e.g. a never resolved table function) may still be dropped.
+    if (!rows && table->storesDataOnDisk())
+        throw Exception(ErrorCodes::TABLE_NOT_EMPTY,
+            "Cannot check whether table {} is empty: its engine {} does not report the number of rows",
+            backQuoteIfNeed(table_name), table->getName());
 }
 
 BlockIO InterpreterDropQuery::executeToTableImpl(const ContextPtr & context_, ASTDropQuery & query, DatabasePtr & db, UUID & uuid_to_wait)
