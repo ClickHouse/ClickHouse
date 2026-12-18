@@ -55,11 +55,15 @@ SELECT ([1, 2] || 3) = arrayConcat([1, 2], [3]), (['a'] || 'b') = arrayConcat(['
 -- A first argument that is not an array or a tuple keeps the conversion to strings.
 SELECT 0 || [1, 2], 'With ' || ['a', 'b'], 'a' || 'b' || ['c'], map(1, 2) || 3, NULL || [1], 1 || 2, 'a' || 'b';
 
--- Dynamic and Variant arguments.
+-- Dynamic and Variant arguments. A later one is one element as it is, a leading one picks the mode row by row.
 SELECT [1, 2] || CAST(3 AS Dynamic) AS x, toTypeName(x);
-SELECT CAST([1, 2] AS Dynamic) || 3 AS x, toTypeName(x);
 SELECT (1, 2) || CAST(3 AS Dynamic) AS x, toTypeName(x);
-SELECT [1, 2] || CAST(3 AS Variant(UInt8, String)) AS x, toTypeName(x);
+SELECT number, [1] || d AS x, toTypeName(x) FROM (SELECT number, multiIf(number = 0, NULL, number = 1, CAST(2 AS Dynamic), CAST('a' AS Dynamic)) AS d FROM numbers(3)) ORDER BY number;
+SELECT number, (1, 2) || v AS x, toTypeName(x) FROM (SELECT number, multiIf(number = 0, NULL, number = 1, CAST(2 AS Variant(UInt8, String)), CAST('a' AS Variant(UInt8, String))) AS v FROM numbers(3)) ORDER BY number;
+SELECT number, CAST([1], 'Array(Variant(UInt8, String))') || v AS x, toTypeName(x) FROM (SELECT number, multiIf(number = 0, NULL, number = 1, CAST(2 AS Variant(UInt8, String)), CAST('a' AS Variant(UInt8, String))) AS v FROM numbers(3)) ORDER BY number;
+SELECT [1, 2] || CAST(3 AS Variant(UInt8, String)); -- { serverError NO_COMMON_TYPE }
+SELECT CAST([1, 2] AS Dynamic) || 3 AS x, toTypeName(x);
+SELECT number, [1] || v FROM (SELECT number, if(number = 0, NULL, CAST(2 AS Variant(UInt8, String))) AS v FROM numbers(2)) ORDER BY number SETTINGS function_concat_appends_elements_to_arrays_and_tuples = 0;
 
 -- An argument of type Nothing gives the result type Nothing, as with the setting disabled.
 SELECT [1] || arrayJoin([]); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }

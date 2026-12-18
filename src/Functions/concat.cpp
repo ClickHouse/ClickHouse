@@ -22,6 +22,7 @@
 #include <Interpreters/Context.h>
 #include <DataTypes/Serializations/ISerialization.h>
 
+#include <optional>
 #include <ranges>
 
 namespace DB
@@ -312,14 +313,8 @@ public:
             return map_concat->build(arguments);
         if (!arguments.empty() && std::ranges::all_of(arguments, [](const auto & elem) { return isTuple(elem.type); }))
             return tuple_concat->build(arguments);
-        if (appends_elements && arguments.size() >= 2
-            && std::ranges::none_of(arguments, [](const auto & elem) { return isNothing(elem.type); }))
-        {
-            if (isArray(arguments[0].type))
-                return buildWithElements(arguments, /* into_array = */ true);
-            if (isTuple(removeNullable(arguments[0].type)))
-                return buildWithElements(arguments, /* into_array = */ false);
-        }
+        if (auto into_array = elementMode(arguments))
+            return buildWithElements(arguments, *into_array);
         return std::make_unique<FunctionToFunctionBaseAdaptor>(
             ConcatImpl::create(nullptr),
             DataTypes{std::from_range_t{}, arguments | std::views::transform([](auto & elem) { return elem.type; })},
@@ -337,7 +332,30 @@ public:
         return make_intrusive<DataTypeString>();
     }
 
+    /// In the element mode a later `Dynamic` or `Variant` argument is one element as it is, a NULL in it too.
+    bool useDefaultImplementationForDynamicOrVariantArgument(const ColumnsWithTypeAndName & arguments, size_t argument_index) const override
+    {
+        return argument_index == 0 || !elementMode(arguments).has_value();
+    }
+
 private:
+    /// `true` for the array mode, `false` for the tuple mode, empty when no argument is added as an element.
+    std::optional<bool> elementMode(const ColumnsWithTypeAndName & arguments) const
+    {
+        if (!appends_elements || arguments.size() < 2)
+            return {};
+        if (std::ranges::all_of(arguments, [](const auto & elem) { return isArray(elem.type); })
+            || std::ranges::all_of(arguments, [](const auto & elem) { return isMap(elem.type); })
+            || std::ranges::all_of(arguments, [](const auto & elem) { return isTuple(elem.type); })
+            || std::ranges::any_of(arguments, [](const auto & elem) { return isNothing(elem.type); }))
+            return {};
+        if (isArray(arguments[0].type))
+            return true;
+        if (isTuple(removeNullable(arguments[0].type)))
+            return false;
+        return {};
+    }
+
     FunctionBasePtr buildWithElements(const ColumnsWithTypeAndName & arguments, bool into_array) const
     {
         VectorWithMemoryTracking<bool> is_element(arguments.size());
@@ -398,7 +416,7 @@ Concatenates the given arguments.
 Arguments which are not of types [`String`](/reference/data-types/string) or [`FixedString`](/reference/data-types/fixedstring) are converted to strings using their default serialization.
 As this decreases performance, it is not recommended to use non-String/FixedString arguments.
 
-When all arguments are arrays, maps or tuples, they are concatenated as [`arrayConcat`](/reference/functions/regular-functions/array-functions#arrayConcat), [`mapConcat`](/reference/functions/regular-functions/tuple-map-functions#mapConcat) and [`tupleConcat`](/reference/functions/regular-functions/tuple-functions#tupleConcat) do.
+When there are two or more arguments and all of them are arrays, maps or tuples, they are concatenated as [`arrayConcat`](/reference/functions/regular-functions/array-functions#arrayConcat), [`mapConcat`](/reference/functions/regular-functions/tuple-map-functions#mapConcat) and [`tupleConcat`](/reference/functions/regular-functions/tuple-functions#tupleConcat) do.
 
 Since version 27.1, when the first argument is an array or a tuple, the other arguments are added to it:
 

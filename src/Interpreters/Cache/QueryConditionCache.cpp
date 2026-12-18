@@ -108,7 +108,7 @@ UInt64 queryConditionCacheSettingsSalt(const Settings & settings)
     hash.update(settings[Setting::parsedatetime_e_requires_space_padding].value);
     /// `locate` swaps its haystack and needle arguments.
     hash.update(settings[Setting::function_locate_has_mysql_compatible_argument_order].value);
-    /// `concat` with a `Dynamic` argument returns `Nullable(String)` in both modes, with different values.
+    /// `concat` with a leading `Dynamic` argument returns `Nullable(String)` in both modes, with different values.
     hash.update(settings[Setting::function_concat_appends_elements_to_arrays_and_tuples].value);
     /// `least` / `greatest` propagate or skip NULL arguments.
     hash.update(settings[Setting::least_greatest_legacy_null_behavior].value);

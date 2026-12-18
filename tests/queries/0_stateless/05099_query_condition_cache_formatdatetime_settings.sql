@@ -40,12 +40,12 @@ SELECT count() FROM t_qcc_formatdatetime WHERE locate(s, 'b') = 2 SETTINGS funct
 SELECT count() FROM t_qcc_formatdatetime WHERE locate(s, 'b') = 2 SETTINGS function_locate_has_mysql_compatible_argument_order = 0;
 SELECT count() FROM t_qcc_formatdatetime WHERE locate(s, 'b') = 2 SETTINGS use_query_condition_cache = 0, function_locate_has_mysql_compatible_argument_order = 0;
 
--- `concat` of an array and a `Dynamic` value is `Nullable(String)` under both values of
+-- `concat` of a `Dynamic` array and a number is `Nullable(String)` under both values of
 -- `function_concat_appends_elements_to_arrays_and_tuples`: '[1,2]0' without it and '[1,2,0]' with it.
 SYSTEM DROP QUERY CONDITION CACHE;
-SELECT count() FROM t_qcc_formatdatetime WHERE concat([1, 2], CAST(k % 1, 'Dynamic')) = '[1,2,0]' SETTINGS function_concat_appends_elements_to_arrays_and_tuples = 0;
-SELECT count() FROM t_qcc_formatdatetime WHERE concat([1, 2], CAST(k % 1, 'Dynamic')) = '[1,2,0]' SETTINGS function_concat_appends_elements_to_arrays_and_tuples = 1;
-SELECT count() FROM t_qcc_formatdatetime WHERE concat([1, 2], CAST(k % 1, 'Dynamic')) = '[1,2,0]' SETTINGS use_query_condition_cache = 0, function_concat_appends_elements_to_arrays_and_tuples = 1;
+SELECT count() FROM t_qcc_formatdatetime WHERE concat(CAST([1, 2], 'Dynamic'), k % 1) = '[1,2,0]' SETTINGS function_concat_appends_elements_to_arrays_and_tuples = 0;
+SELECT count() FROM t_qcc_formatdatetime WHERE concat(CAST([1, 2], 'Dynamic'), k % 1) = '[1,2,0]' SETTINGS function_concat_appends_elements_to_arrays_and_tuples = 1;
+SELECT count() FROM t_qcc_formatdatetime WHERE concat(CAST([1, 2], 'Dynamic'), k % 1) = '[1,2,0]' SETTINGS use_query_condition_cache = 0, function_concat_appends_elements_to_arrays_and_tuples = 1;
 
 -- `cast_string_to_date_time_mode` is frozen in `ComparisonParams` when the comparison function is built and
 -- decides how a string literal compared to a `DateTime` column is parsed, which the condition's `ActionsDAG`
