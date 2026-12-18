@@ -70,6 +70,16 @@ ALTER TABLE t_materialize_column_subcolumn MODIFY COLUMN m Tuple(x UInt64) MATER
 ALTER TABLE t_materialize_column_subcolumn MATERIALIZE COLUMN m;
 SELECT count() FROM t_materialize_column_subcolumn WHERE m.x >= 100 SETTINGS use_skip_indexes = 0;
 SELECT count() FROM t_materialize_column_subcolumn WHERE m.x >= 100 SETTINGS use_skip_indexes = 1, force_data_skipping_indices = 'idx_m_x';
+
+SELECT 'MATERIALIZE COLUMN with MATERIALIZE INDEX';
+ALTER TABLE t_materialize_column_subcolumn ADD INDEX idx_new m.x TYPE minmax GRANULARITY 1;
+ALTER TABLE t_materialize_column_subcolumn MODIFY COLUMN m Tuple(x UInt64) MATERIALIZED tuple(id + 200);
+ALTER TABLE t_materialize_column_subcolumn MATERIALIZE COLUMN m, MATERIALIZE INDEX idx_new;
+SELECT count() FROM t_materialize_column_subcolumn WHERE m.x >= 200 SETTINGS use_skip_indexes = 0;
+SELECT count() FROM t_materialize_column_subcolumn WHERE m.x >= 200
+    SETTINGS use_skip_indexes = 1, force_data_skipping_indices = 'idx_m_x', ignore_data_skipping_indices = 'idx_new';
+SELECT count() FROM t_materialize_column_subcolumn WHERE m.x >= 200
+    SETTINGS use_skip_indexes = 1, force_data_skipping_indices = 'idx_new', ignore_data_skipping_indices = 'idx_m_x';
 DROP TABLE t_materialize_column_subcolumn;
 
 -- The TTL rules over the column are not run, as on master, so the mutation keeps every row. The part's TTL
