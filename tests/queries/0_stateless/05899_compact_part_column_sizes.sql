@@ -152,7 +152,7 @@ SYSTEM FLUSH LOGS query_log;
 SELECT ProfileEvents['AutoParallelReplicasSkippedEarly'],
     ProfileEvents['AutoParallelReplicasBytesPerReplica'] * 6 >= ProfileEvents['ReadCompressedBytes']
 FROM system.query_log
-WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 15 MINUTE AND current_database = currentDatabase()
+WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 10 MINUTE AND current_database = currentDatabase()
     AND log_comment = '05899_compact_sizes_autopr' AND type = 'QueryFinish' AND is_initial_query;
 DROP TABLE t_compact_sizes_autopr;
 
