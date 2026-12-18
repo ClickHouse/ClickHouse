@@ -32,3 +32,8 @@ DROP TABLE t;
 SELECT formatQuery('CREATE DATABASE d ENGINE = MaterializedPostgreSQL(''h:5432'', ''db'', ''u'', ''p'') TABLE OVERRIDE t (PARTITION BY (a AS {p:Identifier}))'); -- { serverError SYNTAX_ERROR }
 SELECT formatQuery('CREATE DATABASE d ENGINE = MaterializedPostgreSQL(''h:5432'', ''db'', ''u'', ''p'') TABLE OVERRIDE t (ORDER BY (a AS y))'); -- { serverError SYNTAX_ERROR }
 SELECT formatQuerySingleLine('CREATE DATABASE d ENGINE = MaterializedPostgreSQL(''h:5432'', ''db'', ''u'', ''p'') TABLE OVERRIDE t (PARTITION BY (a) ORDER BY ((a AS y) + 1))');
+
+-- Masking policy `WHERE`, `VALID FOR` and `COPY (query)` reject a top-level alias of either kind.
+SELECT formatQuery('CREATE MASKING POLICY p ON db.t UPDATE x = 1 WHERE (y = 1 AS {p:Identifier}) TO ALL'); -- { serverError SYNTAX_ERROR }
+SELECT formatQuery('CREATE USER u VALID FOR (INTERVAL 1 DAY AS {p:Identifier})'); -- { serverError SYNTAX_ERROR }
+SELECT formatQuery('COPY (SELECT 1) AS {p:Identifier} TO STDOUT'); -- { serverError SYNTAX_ERROR }
