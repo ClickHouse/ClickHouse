@@ -25,5 +25,6 @@ the grants of MOVE PARTITION TO TABLE are required
 ACCESS_DENIED
 ACCESS_DENIED
 ACCESS_DENIED
+ACCESS_DENIED
 RENAME of the source keeps the destination
 TO TABLE db.dst

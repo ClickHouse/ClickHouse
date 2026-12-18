@@ -16137,9 +16137,9 @@ bool MergeTreeData::scheduleMovePartitionToTableByTTL(BackgroundJobsAssignee & a
     if (due_partition_id.empty())
         return false;
 
-    ttl_move_to_table_scheduled = true;
     /// Owned by the task, so that it is reset when the task has run or is dropped.
     auto scheduled_guard = std::make_shared<scope_guard>([this] { ttl_move_to_table_scheduled = false; });
+    ttl_move_to_table_scheduled = true;
 
     return assignee.scheduleMoveTask(std::make_shared<ExecutableLambdaAdapter>(
         [this, partition_id = due_partition_id, destination = StorageID(rule->destination_database, rule->destination_name),
@@ -16152,6 +16152,14 @@ bool MergeTreeData::scheduleMovePartitionToTableByTTL(BackgroundJobsAssignee & a
 bool MergeTreeData::moveExpiredPartitionToTable(const String & partition_id, const StorageID & destination)
 {
     TTLMoveToTable ttl_move;
+    SCOPE_EXIT({
+        if (!ttl_move.destination_touched)
+        {
+            std::lock_guard lock(ttl_move_to_table_mutex);
+            ttl_move_to_table_blocked_partitions.erase(partition_id);
+        }
+    });
+
     try
     {
         if (destination.database_name.empty())
@@ -16168,6 +16176,12 @@ bool MergeTreeData::moveExpiredPartitionToTable(const String & partition_id, con
 
         auto partition = make_intrusive<ASTPartition>();
         partition->setPartitionID(make_intrusive<ASTLiteral>(partition_id));
+
+        /// Marked before the move, so that a failed move needs no allocation to stay marked.
+        {
+            std::lock_guard lock(ttl_move_to_table_mutex);
+            ttl_move_to_table_blocked_partitions.insert(partition_id);
+        }
         movePartitionToTableByTTL(dest_table, partition, context, ttl_move);
 
         if (ttl_move.moved)
@@ -16188,8 +16202,6 @@ bool MergeTreeData::moveExpiredPartitionToTable(const String & partition_id, con
             const auto backoff = std::chrono::seconds(std::min<size_t>(600, size_t{1} << std::min<size_t>(ttl_move_to_table_failures, 10)));
             ++ttl_move_to_table_failures;
             ttl_move_to_table_retry_after = std::chrono::steady_clock::now() + backoff;
-            if (ttl_move.destination_touched)
-                ttl_move_to_table_blocked_partitions.insert(partition_id);
         }
 
         if (ttl_move.destination_touched)

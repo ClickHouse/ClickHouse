@@ -2348,7 +2348,7 @@ An existing table keeps moving its partitions when the setting is disabled.
 The rule acts like a scheduled [ALTER TABLE ... MOVE PARTITION ... TO TABLE](/reference/statements/alter/partition#move-partition-to-table):
 
 - It moves whole partitions. A partition is moved when all rows of all its parts have expired for the rule.
-- The destination must meet the requirements of `MOVE PARTITION ... TO TABLE`. It has the same structure and a compatible storage policy, and its partition key is the same or coarser. A `MergeTree` table moves to a `MergeTree` table, a `ReplicatedMergeTree` table to a `ReplicatedMergeTree` table.
+- The destination must meet the requirements of `MOVE PARTITION ... TO TABLE`. It has the same structure and a compatible storage policy, and its partition key is the same or coarser. Each partition of the table must go into one partition of the destination. The rule moves the partitions in order, so a partition that cannot be moved holds back the next ones. A `MergeTree` table moves to a `MergeTree` table, a `ReplicatedMergeTree` table to a `ReplicatedMergeTree` table.
 - The background moves run the rule, so `SYSTEM STOP MOVES` pauses it.
 - A move that fails before the destination got the rows, for example because the destination does not exist, leaves the rows in the source. The move is retried later.
 - The move is not atomic for a query that reads both tables. While a partition is moved, such a query can see its rows twice or not at all.
@@ -2361,17 +2361,22 @@ Other things to know:
 - The rule does not wait for the other TTL rules of the table. A part whose expired rows are not deleted or aggregated yet is moved as it is. Give such rules time before the `TO TABLE` rule, or define them on the destination.
 - The moved parts keep the TTL information computed in the source. The TTL rules of the destination apply to them after a merge in the destination, or after `ALTER TABLE ... MATERIALIZE TTL`.
 - Rows inserted later into a moved partition are moved when they expire.
+- A partition with patch parts of lightweight updates is moved after they are applied, by a merge or `ALTER TABLE ... APPLY PATCHES`.
 
 If a move fails after the destination got the rows, the rows can be in both tables.
 The rule then logs an error and does not move that partition again until the table is loaded again, for example after a server restart.
+Then it moves the partition again, so repair it before that.
 Check the destination. If it has the rows, drop the partition from the source with `ALTER TABLE ... DROP PARTITION ID '...'`.
 Otherwise, move it with `ALTER TABLE ... MOVE PARTITION ID '...' TO TABLE ...`.
-A crash in the middle of a move can also leave the rows in both tables.
+After a crash in the middle of a move, the rule moves the partition again when the table is loaded, so the destination can get a second copy of its rows.
 
 For `ReplicatedMergeTree`, one replica at a time runs the rule: the replica that holds the `ttl_to_table_executor` node in Keeper.
 `SYSTEM STOP MOVES` on that replica pauses the rule for the table.
+Only the replica that runs the rule knows which partitions it does not move.
+If its table is detached or restarted, or if it loses its Keeper session in the middle of a move, another replica runs the rule and can move such a partition again.
 All replicas must run a version that supports the rule before it is defined.
 A row inserted into a partition while the partition is moved can be lost, as for `MOVE PARTITION`, see [#135880](https://github.com/ClickHouse/ClickHouse/issues/135880).
+The rule does not move a partition while this replica still has to fetch, merge or drop parts of it.
 
 **Example**
 

@@ -938,7 +938,12 @@ private:
     bool canMovePartitionsToTableByTTL(const TTLDescription & rule) override;
     bool isPartitionReadyForTTLToTable(const DataPartsVector & parts) const override;
     void movePartitionToTableByTTL(const StoragePtr & dest_table, const ASTPtr & partition, ContextPtr query_context, TTLMoveToTable & ttl_move) override;
-    void movePartitionToTableImpl(const StoragePtr & dest_table, const ASTPtr & partition, ContextPtr query_context, TTLMoveToTable * ttl_move);
+    void movePartitionToTableImpl(
+        const StoragePtr & dest_table,
+        const ASTPtr & partition,
+        ContextPtr query_context,
+        TTLMoveToTable * ttl_move,
+        const zkutil::ZooKeeperPtr & lease_zookeeper);
     void movePartitionToShard(const ASTPtr & partition, bool move_part, const String & to, ContextPtr query_context) override;
     CancellationCode killPartMoveToShard(const UUID & task_uuid) override;
     void fetchPartition(

@@ -56,6 +56,7 @@ $CLIENT -q "
 
 echo "each expired partition is in the destination once"
 wait_for "SELECT count() FROM dst_r1" 3
+wait_for "SELECT count() FROM src_r1" 1
 sync_all
 contents
 
@@ -69,7 +70,29 @@ echo "the other replica runs it when that one is detached"
 $CLICKHOUSE_CLIENT -q "DETACH TABLE src_$executor"
 $CLIENT -q "SYSTEM STOP MOVES src_$other; INSERT INTO src_$other VALUES ('2020-03-05', 5); SYSTEM START MOVES src_$other"
 wait_for "SELECT count() FROM dst_r1" 4
+wait_for "SELECT count() FROM src_$other" 1
 $CLICKHOUSE_CLIENT -q "SELECT value = '$other' FROM system.zookeeper WHERE path = '$ZK_SRC' AND name = 'ttl_to_table_executor'"
 $CLICKHOUSE_CLIENT -q "ATTACH TABLE src_$executor"
+sync_all
+contents
+
+echo "a partition is not moved while the executor still has to fetch a part of it"
+# 6 is a pending GET_PART of the executor in partition 20200401, which is scanned before 20200402.
+# The executor syncs before its fetches stop, because the GET_PART entries of its own inserts wait for fetches too.
+$CLICKHOUSE_CLIENT -q "
+    SYSTEM STOP MOVES src_r1;
+    SYSTEM STOP MOVES src_r2;
+    INSERT INTO src_$other VALUES ('2020-04-01', 7), ('2020-04-02', 8);
+    SYSTEM SYNC REPLICA src_$other;
+    SYSTEM STOP FETCHES src_$other;
+    INSERT INTO src_$executor VALUES ('2020-04-01', 6);
+    SYSTEM SYNC REPLICA src_$other PULL;
+    SYSTEM START MOVES src_$other;
+"
+wait_for "SELECT has(groupArray(x), 8) FROM dst_r1" 1
+$CLICKHOUSE_CLIENT -q "SELECT has(groupArray(x), 6), has(groupArray(x), 7) FROM dst_r1"
+$CLICKHOUSE_CLIENT -q "SYSTEM START FETCHES src_$other"
+wait_for "SELECT count() FROM dst_r1 WHERE x IN (6, 7, 8)" 3
+wait_for "SELECT count() FROM src_$other" 1
 sync_all
 contents

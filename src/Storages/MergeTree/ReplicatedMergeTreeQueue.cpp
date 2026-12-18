@@ -1561,6 +1561,22 @@ void ReplicatedMergeTreeQueue::waitForCurrentlyExecutingOpsInRange(const MergeTr
         entry->execution_complete.wait(lock, [&entry] { return !entry->currently_executing; });
 }
 
+bool ReplicatedMergeTreeQueue::hasPartProducingEntriesInPartition(const String & partition_id) const
+{
+    std::lock_guard lock(state_mutex);
+
+    for (const auto & entry : queue)
+    {
+        for (const auto & virtual_part_name : entry->getVirtualPartNames(format_version))
+        {
+            if (MergeTreePartInfo::fromPartName(virtual_part_name, format_version).getPartitionId() == partition_id)
+                return true;
+        }
+    }
+
+    return false;
+}
+
 bool ReplicatedMergeTreeQueue::isCoveredByFuturePartsImpl(const LogEntry & entry, const String & new_part_name,
                                                           String & out_reason, std::unique_lock<SharedMutex> & /* queue_lock */,
                                                           std::vector<LogEntryPtr> * covered_entries_to_wait) const

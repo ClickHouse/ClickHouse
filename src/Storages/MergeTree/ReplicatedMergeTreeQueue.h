@@ -446,6 +446,9 @@ public:
     /// Wait for the execution of currently executing actions with virtual parts intersecting with part_info
     void waitForCurrentlyExecutingOpsInRange(const MergeTreePartInfo & part_info) const;
 
+    /// Whether an entry of the queue, executing or not, produces, replaces or drops a part of the partition.
+    bool hasPartProducingEntriesInPartition(const String & partition_id) const;
+
     /** In the case where there are not enough parts to perform the merge in part_name
       * - move actions with merged parts to the end of the queue
       * (in order to download a already merged part from another replica).

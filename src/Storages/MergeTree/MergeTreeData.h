@@ -1797,7 +1797,8 @@ private:
 
     std::atomic<bool> ttl_move_to_table_scheduled = false;
     std::mutex ttl_move_to_table_mutex;
-    /// The partitions that the rule does not move again, because a move of them failed after the destination got their rows.
+    /// The partition being moved, and the partitions that the rule does not move again because a move of them failed
+    /// after the destination got their rows.
     std::unordered_set<String> ttl_move_to_table_blocked_partitions TSA_GUARDED_BY(ttl_move_to_table_mutex);
     /// The moves assignee retries a scheduled task at once, so failed moves are retried with a backoff of their own.
     size_t ttl_move_to_table_failures TSA_GUARDED_BY(ttl_move_to_table_mutex) = 0;

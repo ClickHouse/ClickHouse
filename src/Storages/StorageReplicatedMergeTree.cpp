@@ -10657,8 +10657,7 @@ bool StorageReplicatedMergeTree::canMovePartitionsToTableByTTL(const TTLDescript
     if (!node)
         return false;
 
-    /// The `DROP_RANGE` of a move of the previous executor is in the log before its node is removed.
-    /// Pulled, it covers the moved parts, so `isPartitionReadyForTTLToTable` does not move them again.
+    /// A node released in `shutdown` has its last `DROP_RANGE` in the log; pulled, it covers the moved parts.
     queue.pullLogsToQueue(zookeeper, {}, ReplicatedMergeTreeQueue::SYNC);
 
     LOG_INFO(log, "This replica runs the TTL TO TABLE rule");
@@ -10676,23 +10675,35 @@ void StorageReplicatedMergeTree::releaseTTLToTableExecutor()
 
 bool StorageReplicatedMergeTree::isPartitionReadyForTTLToTable(const DataPartsVector & parts) const
 {
-    /// A pending merge, `DROP_RANGE` or `REPLACE_RANGE` is going to replace the parts.
-    return std::ranges::none_of(parts, [&](const DataPartPtr & part) { return queue.isVirtualPart(part); });
+    /// No queue entry is going to add, replace or drop parts of the partition.
+    return !queue.hasPartProducingEntriesInPartition(parts.front()->info.getPartitionId());
 }
 
 void StorageReplicatedMergeTree::movePartitionToTable(const StoragePtr & dest_table, const ASTPtr & partition, ContextPtr query_context)
 {
-    movePartitionToTableImpl(dest_table, partition, query_context, nullptr);
+    movePartitionToTableImpl(dest_table, partition, query_context, nullptr, nullptr);
 }
 
 void StorageReplicatedMergeTree::movePartitionToTableByTTL(
     const StoragePtr & dest_table, const ASTPtr & partition, ContextPtr query_context, TTLMoveToTable & ttl_move)
 {
-    movePartitionToTableImpl(dest_table, partition, query_context, &ttl_move);
+    zkutil::ZooKeeperPtr lease_zookeeper;
+    {
+        std::lock_guard lock(ttl_to_table_executor_mutex);
+        if (!ttl_to_table_executor_node || ttl_to_table_executor_node->isLost())
+            return;
+        lease_zookeeper = ttl_to_table_executor_zookeeper;
+    }
+
+    movePartitionToTableImpl(dest_table, partition, query_context, &ttl_move, lease_zookeeper);
 }
 
 void StorageReplicatedMergeTree::movePartitionToTableImpl(
-    const StoragePtr & dest_table, const ASTPtr & partition, ContextPtr query_context, TTLMoveToTable * ttl_move)
+    const StoragePtr & dest_table,
+    const ASTPtr & partition,
+    ContextPtr query_context,
+    TTLMoveToTable * ttl_move,
+    const zkutil::ZooKeeperPtr & lease_zookeeper)
 {
     auto component_guard = Coordination::setCurrentComponent("StorageReplicatedMergeTree::movePartitionToTable");
     auto dest_table_storage = castStorage<StorageReplicatedMergeTree>(dest_table, DeferredTable::Load);
@@ -10735,6 +10746,9 @@ void StorageReplicatedMergeTree::movePartitionToTableImpl(
 
     /// A range for log entry to remove parts from the source table (myself).
     auto zookeeper = getZooKeeperAndAssertNotReadonly();
+    /// The move runs on the session that holds the executor node.
+    if (ttl_move && zookeeper != lease_zookeeper)
+        return;
     /// The destination may use another (auxiliary) ZooKeeper.
     auto dest_zookeeper = dest_table_storage->getZooKeeperAndAssertNotReadonly();
     /// Retry if alter_partition_version changes
@@ -10759,6 +10773,13 @@ void StorageReplicatedMergeTree::movePartitionToTableImpl(
         {
             auto pause_checking_parts = part_check_thread.temporaryPause();
             part_check_thread.cancelRemovedPartsCheck(drop_range);
+        }
+
+        if (ttl_move)
+        {
+            queue.pullLogsToQueue(zookeeper, {}, ReplicatedMergeTreeQueue::SYNC);
+            if (queue.hasPartProducingEntriesInPartition(partition_id))
+                return;
         }
 
         DataPartPtr covering_part;

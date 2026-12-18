@@ -736,12 +736,17 @@ void checkNoRowPolicyForExport(const ASTAlterQuery & alter, const String & datab
         }
 
         auto row_policy_filter = context->getRowPolicyFilter(database, alter.getTable(), RowPolicyFilterType::SELECT_FILTER);
+        if (moves_to_table && row_policy_filter && !row_policy_filter->isAlwaysTrue())
+            throw Exception(
+                ErrorCodes::ACCESS_DENIED,
+                "Cannot set a TTL TO TABLE rule on table {}.{} because a row policy applies to it. "
+                "The rule moves the data as it is stored, so its rows cannot be filtered",
+                backQuoteIfNeed(database), backQuoteIfNeed(alter.getTable()));
         if (row_policy_filter && !row_policy_filter->isAlwaysTrue())
             throw Exception(
                 ErrorCodes::ACCESS_DENIED,
-                "Cannot {} of table {}.{} that send its data elsewhere because a row policy applies to it. "
+                "Cannot change the settings of table {}.{} that send its data elsewhere because a row policy applies to it. "
                 "The data is copied as it is stored, so its rows cannot be filtered",
-                moves_to_table ? "set the TTL TO TABLE rule" : "change the settings",
                 backQuoteIfNeed(database), backQuoteIfNeed(alter.getTable()));
     }
 }
