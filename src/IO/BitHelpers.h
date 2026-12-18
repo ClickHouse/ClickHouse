@@ -60,7 +60,8 @@ public:
         {
             fillBitBuffer();
             if (bits_to_read > bits_count) [[unlikely]]
-                throw Exception(ErrorCodes::ATTEMPT_TO_READ_AFTER_EOF, "Cannot read {} bits, only {} bits left", bits_to_read, bits_count);
+                throw Exception(ErrorCodes::ATTEMPT_TO_READ_AFTER_EOF, "Cannot read {} bits, only {} bits left",
+                                UInt32{bits_to_read}, UInt32{bits_count});
         }
 
         return getBitsFromBitBuffer<CONSUME>(bits_to_read);
