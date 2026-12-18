@@ -27,7 +27,9 @@ function error() { grep -oE 'ACCESS_DENIED|FILE_ALREADY_EXISTS|BAD_ARGUMENTS' ||
 
 function cleanup()
 {
-    rm -f "$S/$N".* "$S/${N}"_*.* "$S/__cache__/$N".* "$CLICKHOUSE_USER_FILES/${N}"_*.pb "$CLICKHOUSE_TMP/${N}"_local.proto
+    rm -f "$S/$N".* "$S/${N}"_*.* "$S/__cache__/$N".* "$S/__CACHE__/$N".* "$CLICKHOUSE_USER_FILES/${N}"_*.pb "$CLICKHOUSE_TMP/${N}"_local.proto
+    $CLICKHOUSE_CLIENT -q "DROP TABLE IF EXISTS a_data"
+    $CLICKHOUSE_CLIENT -q "DROP TABLE IF EXISTS b_data"
     $CLICKHOUSE_CLIENT -q "DROP USER IF EXISTS $UA, $UB"
 }
 cleanup
@@ -71,6 +73,7 @@ grep -c 'invoice_total = 1' "$S/${N}_b.proto"
 echo "-- the schema cache directory is refused"
 query "$UB" "$B_EXPORT SETTINGS output_format_schema = '__cache__/$N.proto'" | error
 query "$UB" "$B_EXPORT SETTINGS output_format_schema = './__cache__/$N.proto'" | error
+query "$UB" "$B_EXPORT SETTINGS output_format_schema = '__CACHE__/$N.proto'" | error
 test -e "$S/__cache__/$N.proto" && echo 'created' || echo 'not created'
 
 echo "-- one query that builds the schema for each file"

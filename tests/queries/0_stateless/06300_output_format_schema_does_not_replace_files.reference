@@ -15,6 +15,7 @@ unchanged
 -- the schema cache directory is refused
 BAD_ARGUMENTS
 BAD_ARGUMENTS
+BAD_ARGUMENTS
 not created
 -- one query that builds the schema for each file
 5
