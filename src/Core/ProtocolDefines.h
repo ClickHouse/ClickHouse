@@ -187,6 +187,8 @@ static constexpr auto DBMS_MERGE_TREE_PART_INFO_VERSION = 1;
 /// version 23 do not change anymore.
 /// Version 24 is the version of release 27.1. It writes the same bytes as version 23 until a change of the 27.1 cycle
 /// uses it.
+/// Version 24 also adds the read size-limit plan settings (`max_rows_to_read`, `read_overflow_mode_leaf`, ...), written by
+/// a read step whose size limits are not the defaults. A peer below it applies the limits of the query to the read.
 ///
 /// Rules for this version:
 /// - Bump it once in every release, on master right after the previous release is cut: 27.1 is 24, the next release 25.
@@ -289,6 +291,7 @@ static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_SET_OPERATI
 /// actions DAG. Below it, a join whose two inputs share a column name is not sent.
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_JOIN_INPUT_SIDES = 22;
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_HASH_JOIN_AMAC = 23;
+static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_READ_SIZE_LIMITS = 24;
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_MIN_BYTES_BEFORE_EXTERNAL_SORT = 24;
 /// Version 1 added the initiator's settings changes to the task.
 /// Version 2 added per-stream streaming-exchange ports to exchange_stream_sources.

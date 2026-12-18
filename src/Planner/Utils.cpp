@@ -48,6 +48,7 @@
 #include <Analyzer/Passes/QueryAnalysisPass.h>
 #include <Analyzer/Passes/LogicalExpressionOptimizerPass.h>
 
+#include <Core/ProtocolDefines.h>
 #include <Core/Settings.h>
 
 #include <Planner/CollectSets.h>
@@ -57,6 +58,8 @@
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
 #include <Processors/QueryPlan/LimitStep.h>
+#include <Processors/QueryPlan/QueryPlanSerializationSettings.h>
+#include <Common/SettingsChanges.h>
 #include <Common/VectorWithMemoryTracking.h>
 
 #include <deque>
@@ -86,6 +89,16 @@ namespace Setting
     extern const SettingsSeconds timeout_before_checking_execution_speed;
     extern const SettingsOverflowMode timeout_overflow_mode;
     extern const SettingsBool use_variant_as_common_type;
+}
+
+namespace QueryPlanSerializationSetting
+{
+    extern const QueryPlanSerializationSettingsUInt64 max_bytes_to_read;
+    extern const QueryPlanSerializationSettingsUInt64 max_bytes_to_read_leaf;
+    extern const QueryPlanSerializationSettingsUInt64 max_rows_to_read;
+    extern const QueryPlanSerializationSettingsUInt64 max_rows_to_read_leaf;
+    extern const QueryPlanSerializationSettingsOverflowMode read_overflow_mode;
+    extern const QueryPlanSerializationSettingsOverflowMode read_overflow_mode_leaf;
 }
 
 namespace ErrorCodes
@@ -345,6 +358,56 @@ StorageLimits buildStorageLimits(const Context & context, const SelectQueryOptio
 
     return {limits, leaf_limits};
 }
+
+#define APPLY_FOR_READ_SIZE_LIMIT_SETTINGS(M) \
+    M(max_rows_to_read) \
+    M(max_bytes_to_read) \
+    M(read_overflow_mode) \
+    M(max_rows_to_read_leaf) \
+    M(max_bytes_to_read_leaf) \
+    M(read_overflow_mode_leaf)
+
+void writeReadSizeLimitPlanSettings(const ContextPtr & context, QueryPlanSerializationSettings & plan_settings, UInt64 version)
+{
+    if (version < DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_READ_SIZE_LIMITS || !context)
+        return;
+
+    static const QueryPlanSerializationSettings defaults;
+    const auto & settings = context->getSettingsRef();
+
+#define M(NAME) \
+    if (settings[Setting::NAME].value != defaults[QueryPlanSerializationSetting::NAME].value) \
+        plan_settings[QueryPlanSerializationSetting::NAME] = settings[Setting::NAME].value;
+
+    APPLY_FOR_READ_SIZE_LIMIT_SETTINGS(M)
+#undef M
+}
+
+ContextPtr applyReadSizeLimitPlanSettings(const ContextPtr & context, const QueryPlanSerializationSettings & plan_settings, UInt64 version)
+{
+    if (version < DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_READ_SIZE_LIMITS)
+        return context;
+
+    const auto & settings = context->getSettingsRef();
+    SettingsChanges changes;
+
+#define M(NAME) \
+    if (plan_settings[QueryPlanSerializationSetting::NAME].value != settings[Setting::NAME].value) \
+        changes.emplace_back(#NAME, static_cast<Field>(plan_settings[QueryPlanSerializationSetting::NAME]));
+
+    APPLY_FOR_READ_SIZE_LIMIT_SETTINGS(M)
+#undef M
+
+    if (changes.empty())
+        return context;
+
+    auto read_context = Context::createCopy(context);
+    read_context->clampToSettingsConstraints(changes, SettingSource::QUERY);
+    read_context->applySettingsChanges(changes);
+    return read_context;
+}
+
+#undef APPLY_FOR_READ_SIZE_LIMIT_SETTINGS
 
 std::pair<ActionsDAG, CorrelatedSubtrees> buildActionsDAGFromExpressionNode(
     const QueryTreeNodePtr & expression_node,
