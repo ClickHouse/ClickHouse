@@ -1,10 +1,10 @@
 #pragma once
 
+#include <algorithm>
 #include <string>
 #include <cstring>
 #include <stdexcept>
 #include <Common/DateLUT.h>
-#include <Common/DateLUTImpl.h>
 #include <Common/LocalDate.h>
 
 /**
@@ -30,18 +30,21 @@ private:
      * @param time Time in `time_t` format.
      * @param time_zone Time zone information.
      */
-    void init(time_t time, const DateLUTImpl & time_zone)
+    void init(time_t time, [[maybe_unused]] const DateLUTImpl & time_zone)
     {
-        if (time < 0)
-            is_negative = true;
+        /// A `Time` does not depend on the time zone.
+        constexpr Int64 max_time = 1000 * 3600 - 1;
 
-        auto time_to_split = is_negative ? time * (-1) : time;
+        Int64 t = time;
+        is_negative = t < 0;
 
-        const auto components = time_zone.toTimeComponents(static_cast<DateLUTImpl::Time>(time_to_split));
+        t = std::clamp(t, -max_time, max_time);
+        if (is_negative)
+            t = -t;
 
-        m_hour = components.hour;
-        m_minute = components.minute;
-        m_second = components.second;
+        m_hour = static_cast<uint64_t>(t / 3600);
+        m_minute = static_cast<unsigned char>(t / 60 % 60);
+        m_second = static_cast<unsigned char>(t % 60);
     }
 
     /**
@@ -132,7 +135,7 @@ private:
 
     // Helper function to compute the total seconds represented by the LocalTime.
     // For negative times, the total seconds is negative.
-    inline int64_t totalSeconds() const
+    [[nodiscard]] inline int64_t totalSeconds() const
     {
         // Compute total seconds from hours, minutes, and seconds.
         int64_t total = static_cast<int64_t>(m_hour) * 3600
@@ -199,10 +202,10 @@ public:
     LocalTime & operator= (const LocalTime &) noexcept = default;
 
     // Accessor methods
-    bool negative() const { return is_negative; }
+    [[nodiscard]] bool negative() const { return is_negative; }
     uint64_t hour() const { return m_hour; } /// NOLINT
-    unsigned char minute() const { return m_minute; }
-    unsigned char second() const { return m_second; }
+    [[nodiscard]] unsigned char minute() const { return m_minute; }
+    [[nodiscard]] unsigned char second() const { return m_second; }
 
     // Mutator methods
     void negative(bool b) { is_negative = b; }

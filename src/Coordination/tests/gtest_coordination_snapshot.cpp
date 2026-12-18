@@ -7,6 +7,7 @@
 #include <Coordination/KeeperLogStore.h>
 #include <Coordination/KeeperSnapshotManager.h>
 #include <Coordination/KeeperStateMachine.h>
+#include <Coordination/KeeperStateManager.h>
 #include <Coordination/ReadBufferFromNuraftBuffer.h>
 #include <Coordination/WriteBufferFromNuraftBuffer.h>
 #include <Coordination/SnapshotableHashTable.h>
@@ -16,17 +17,23 @@
 #include <IO/ReadHelpers.h>
 #include <IO/copyData.h>
 
+#include <Common/FailPoint.h>
+#include <Common/ProfileEvents.h>
 #include <Common/SipHash.h>
 #include <Common/tests/gtest_global_context.h>
 
+#include <Disks/DiskLocal.h>
 #include <Disks/DiskObjectStorage/DiskObjectStorage.h>
 #include <Disks/DiskObjectStorage/MetadataStorages/Local/MetadataStorageFromDisk.h>
+#include <Disks/DiskObjectStorage/MetadataStorages/Plain/MetadataStorageFromPlainObjectStorage.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/Local/LocalObjectStorage.h>
 #include <Disks/DiskObjectStorage/Replication/ClusterConfiguration.h>
 #include <Disks/DiskObjectStorage/Replication/ObjectStorageRouter.h>
-#include <Disks/DiskLocal.h>
+#include <Disks/LocalDirectorySyncGuard.h>
 
 #include <IO/ReadBufferFromFileBase.h>
+#include <IO/ReadBufferFromFileDecorator.h>
+#include <IO/ReadSettings.h>
 #include <IO/WriteBufferFromFile.h>
 #include <IO/WriteBufferFromFileDecorator.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
@@ -34,6 +41,7 @@
 #include <Poco/Util/MapConfiguration.h>
 
 #include <base/scope_guard.h>
+#include <pcg_random.hpp>
 
 #include <atomic>
 #include <chrono>
@@ -47,20 +55,65 @@
 #include <stdexcept>
 #include <thread>
 #include <vector>
+#include <unistd.h>
 
 namespace DB::CoordinationSetting
 {
     extern const CoordinationSettingsBool compress_snapshots_with_zstd_format;
+    extern const CoordinationSettingsUInt64 snapshot_nodes_per_chunk;
     extern const CoordinationSettingsUInt64 snapshot_transfer_chunk_size;
+    extern const CoordinationSettingsBool snapshot_transfer_remote_disk_streaming;
+}
+
+namespace DB::FailPoints
+{
+    extern const char keeper_changelog_removed_from_disk_set[];
+}
+
+namespace DB::ErrorCodes
+{
+    extern const int CORRUPTED_DATA;
+}
+
+namespace ProfileEvents
+{
+    extern const Event KeeperReadSnapshotStreamingSeeks;
+    extern const Event KeeperSnapshotApplys;
+    extern const Event KeeperSnapshotApplyMicroseconds;
 }
 
 namespace
 {
 
+class FailingSnapshotReadBuffer : public DB::ReadBufferFromFileDecorator
+{
+public:
+    FailingSnapshotReadBuffer(std::unique_ptr<DB::ReadBufferFromFileBase> impl_, const std::atomic<bool> & fail_)
+        : DB::ReadBufferFromFileDecorator(std::move(impl_))
+        , fail(fail_)
+    {
+    }
+
+    bool nextImpl() override
+    {
+        if (fail)
+            throw std::runtime_error("Injected snapshot read failure");
+        return DB::ReadBufferFromFileDecorator::nextImpl();
+    }
+
+    size_t getFileOffsetOfBufferEnd() const override { return impl->getFileOffsetOfBufferEnd(); }
+
+private:
+    const std::atomic<bool> & fail;
+};
+
 class TestLocalObjectStorage : public DB::LocalObjectStorage
 {
 public:
     mutable std::atomic<int> read_count{0};
+    /// Lets a test break one reader mid-transfer: the buffer of this `readObject` call (1-based) throws once `fail_reads` is set.
+    std::atomic<int> failing_read{0};
+    std::atomic<bool> fail_reads{false};
 
     explicit TestLocalObjectStorage(DB::LocalObjectStorageSettings settings)
         : DB::LocalObjectStorage(std::move(settings)) {}
@@ -72,8 +125,10 @@ public:
         bool use_external_buffer,
         bool restrict_seek) const override
     {
-        ++read_count;
-        return DB::LocalObjectStorage::readObject(object, read_settings, read_hint, use_external_buffer, restrict_seek);
+        auto buf = DB::LocalObjectStorage::readObject(object, read_settings, read_hint, use_external_buffer, restrict_seek);
+        if (++read_count == failing_read)
+            return std::make_unique<FailingSnapshotReadBuffer>(std::move(buf), fail_reads);
+        return buf;
     }
 };
 
@@ -399,8 +454,8 @@ void assertNoSnapshotArtifactsAndNoRegistration(Manager & manager, const std::st
     EXPECT_EQ(manager.getLatestSnapshotInfo(), nullptr);
 }
 
-std::pair<std::shared_ptr<DB::DiskObjectStorage>, std::shared_ptr<TestLocalObjectStorage>>
-createLocalObjectStorageDisk(const std::string & meta_path, const std::string & obj_path)
+std::pair<std::shared_ptr<DB::DiskObjectStorage>, std::shared_ptr<TestLocalObjectStorage>> createLocalObjectStorageDisk(
+    const std::string & meta_path, const std::string & obj_path, bool plain_metadata = false, DB::DiskPtr meta_disk = nullptr)
 {
     auto obj_storage = std::make_shared<TestLocalObjectStorage>(
         DB::LocalObjectStorageSettings("SnapshotDisk", obj_path, false));
@@ -408,10 +463,18 @@ createLocalObjectStorageDisk(const std::string & meta_path, const std::string & 
     auto cluster = std::make_shared<DB::ClusterConfiguration>("SnapshotDisk", std::move(cluster_locations));
     auto router = std::make_shared<DB::ObjectStorageRouter>(
         std::unordered_map<DB::Location, DB::ObjectStoragePtr>{{"main", obj_storage}});
-    auto meta_disk = std::make_shared<DB::DiskLocal>("SnapshotMetaDisk", meta_path);
-    DB::MetadataStoragePtr metadata_storage = std::make_shared<DB::MetadataStorageFromDisk>(
-        meta_disk, "", obj_storage->createKeyGenerator(), /*persist_removal_queue_=*/false, /*removal_log_compaction_threshold_=*/static_cast<size_t>(0));
+    DB::MetadataStoragePtr metadata_storage;
     Poco::AutoPtr<Poco::Util::MapConfiguration> config_ptr(new Poco::Util::MapConfiguration);
+    if (plain_metadata)
+        metadata_storage = std::make_shared<DB::MetadataStorageFromPlainObjectStorage>(obj_storage, "", 0);
+    else
+        metadata_storage = std::make_shared<DB::MetadataStorageFromDisk>(
+            meta_disk ? meta_disk : std::make_shared<DB::DiskLocal>("SnapshotMetaDisk", meta_path),
+            "",
+            obj_storage->createKeyGenerator(),
+            *config_ptr,
+            /*config_prefix=*/"");
+    getContext().context->setConfig(config_ptr);
     auto disk = std::make_shared<DB::DiskObjectStorage>("SnapshotDisk", cluster, metadata_storage, router, /*wrapped_disk=*/nullptr, *config_ptr, "");
     return {disk, obj_storage};
 }
@@ -421,7 +484,7 @@ struct IntNode
     int value;
     IntNode(int value_) : value(value_) { } /// NOLINT(google-explicit-constructor)
     IntNode copyFromSnapshotNode() { return *this; }
-    [[maybe_unused]] UInt64 sizeInBytes() const { return sizeof value; }
+    [[nodiscard]] [[maybe_unused]] UInt64 sizeInBytes() const { return sizeof value; }
     [[maybe_unused]] bool operator==(const int & rhs) const { return value == rhs; }
     [[maybe_unused]] bool operator!=(const int & rhs) const { return rhs != this->value; }
 };
@@ -443,6 +506,15 @@ TEST(ACLMapTest, OverflowWraparound)
 
     auto id3 = acl_map.convertACLs({{1, "digest", "user3:pwd"}});
     EXPECT_EQ(id3, 2);
+
+    /// Restore the mappings, including the maximum ID, as a snapshot does.
+    DB::ACLMap restored;
+    for (const auto & [id, acls] : acl_map.getMapping())
+        restored.addMapping(id, acls);
+    EXPECT_EQ(restored.convertACLs({{1, "digest", "user2:pwd"}}), std::numeric_limits<DB::ACLId>::max());
+    auto id4 = restored.convertACLs({{1, "digest", "user4:pwd"}});
+    EXPECT_NE(id4, 0);
+    EXPECT_NE(id4, std::numeric_limits<DB::ACLId>::max());
 }
 
 TEST(ACLMapTest, RemoveUnusedACLs)
@@ -806,40 +878,51 @@ TEST_P(CoordinationTestWithCompression, TestStorageSnapshotSimple)
 
 TEST(KeeperSnapshotCompressionLevel, ConfiguredLevelIsUsedForMemoryAndDiskSnapshots)
 {
-    ChangelogDirTest snapshots("./snapshots_zstd_level");
-    auto keeper_context = makeKeeperContext(false);
-    auto snapshot_disk = std::make_shared<DB::DiskLocal>("SnapshotDisk", "./snapshots_zstd_level");
-    keeper_context->setSnapshotDisk(snapshot_disk);
-
-    auto storage = DB::KeeperStorage::create(500, "", keeper_context);
-    std::string payload;
-    for (size_t i = 0; i < 2048; ++i)
-        payload += fmt::format("keeper-snapshot-compression-pattern-{:03};", i % 251);
-    for (size_t i = 0; i < 32; ++i)
-        addNode(*storage, fmt::format("/node_{}", i), payload + std::to_string(i));
-
-    const auto serialize_at_level = [&](int level)
+    /// For the one-frame writer and for the chunked writer.
+    for (const uint64_t nodes_per_chunk : {0, 1000})
     {
-        DB::KeeperStorageSnapshot snapshot(storage.get(), 10, nullptr, keeper_context->getWriteSnapshotVersion());
-        return serializeSnapshotWithZstdLevel(snapshot, keeper_context, level);
-    };
+        ChangelogDirTest snapshots("./snapshots_zstd_level");
+        auto settings = std::make_shared<DB::CoordinationSettings>();
+        (*settings)[DB::CoordinationSetting::snapshot_nodes_per_chunk] = nodes_per_chunk;
+        auto keeper_context = makeKeeperContext(false, settings);
+        auto snapshot_disk = std::make_shared<DB::DiskLocal>("SnapshotDisk", "./snapshots_zstd_level");
+        keeper_context->setSnapshotDisk(snapshot_disk);
 
-    auto expected_level_1 = serialize_at_level(1);
-    auto expected_level_3 = serialize_at_level(DB::DEFAULT_KEEPER_SNAPSHOT_ZSTD_COMPRESSION_LEVEL);
-    ASSERT_FALSE(nuraftBuffersEqual(expected_level_1, expected_level_3));
+        auto storage = DB::KeeperStorage::create(500, "", keeper_context);
+        std::string payload;
+        for (size_t i = 0; i < 2048; ++i)
+            payload += fmt::format("keeper-snapshot-compression-pattern-{:03};", i % 251);
+        for (size_t i = 0; i < 32; ++i)
+            addNode(*storage, fmt::format("/node_{}", i), payload + std::to_string(i));
 
-    DB::KeeperSnapshotManager manager(3, keeper_context, true, 1);
-    DB::KeeperStorageSnapshot memory_snapshot(storage.get(), 10, nullptr, keeper_context->getWriteSnapshotVersion());
-    auto memory_buffer = manager.serializeSnapshotToBuffer(memory_snapshot);
-    EXPECT_TRUE(nuraftBuffersEqual(memory_buffer, expected_level_1));
+        const auto serialize_at_level = [&](int level)
+        {
+            DB::KeeperStorageSnapshot snapshot(storage.get(), 10, nullptr, keeper_context->getWriteSnapshotVersion());
+            if (nodes_per_chunk == 0)
+                return serializeSnapshotWithZstdLevel(snapshot, keeper_context, level);
+            DB::WriteBufferFromNuraftBuffer writer;
+            DB::KeeperStorageSnapshot::serializeChunked(snapshot, writer, keeper_context, level, nodes_per_chunk);
+            writer.finalize();
+            return writer.getBuffer();
+        };
 
-    DB::KeeperStorageSnapshot disk_snapshot(storage.get(), 10, nullptr, keeper_context->getWriteSnapshotVersion());
-    auto file_info = manager.serializeSnapshotToDisk(disk_snapshot);
-    auto disk_reader = snapshot_disk->readFile(file_info->path, {});
-    std::string disk_contents;
-    DB::readStringUntilEOF(disk_contents, *disk_reader);
-    ASSERT_EQ(disk_contents.size(), expected_level_1->size());
-    EXPECT_EQ(std::memcmp(disk_contents.data(), expected_level_1->data_begin(), disk_contents.size()), 0);
+        auto expected_level_1 = serialize_at_level(1);
+        auto expected_level_3 = serialize_at_level(DB::DEFAULT_KEEPER_SNAPSHOT_ZSTD_COMPRESSION_LEVEL);
+        ASSERT_FALSE(nuraftBuffersEqual(expected_level_1, expected_level_3));
+
+        DB::KeeperSnapshotManager manager(3, keeper_context, true, 1);
+        DB::KeeperStorageSnapshot memory_snapshot(storage.get(), 10, nullptr, keeper_context->getWriteSnapshotVersion());
+        auto memory_buffer = manager.serializeSnapshotToBuffer(memory_snapshot);
+        EXPECT_TRUE(nuraftBuffersEqual(memory_buffer, expected_level_1)) << nodes_per_chunk;
+
+        DB::KeeperStorageSnapshot disk_snapshot(storage.get(), 10, nullptr, keeper_context->getWriteSnapshotVersion());
+        auto file_info = manager.serializeSnapshotToDisk(disk_snapshot);
+        auto disk_reader = snapshot_disk->readFile(file_info->path, {});
+        std::string disk_contents;
+        DB::readStringUntilEOF(disk_contents, *disk_reader);
+        ASSERT_EQ(disk_contents.size(), expected_level_1->size()) << nodes_per_chunk;
+        EXPECT_EQ(std::memcmp(disk_contents.data(), expected_level_1->data_begin(), disk_contents.size()), 0) << nodes_per_chunk;
+    }
 }
 
 TEST(KeeperSnapshotCompressionLevel, RejectsUnsupportedLevel)
@@ -915,7 +998,7 @@ TEST_P(CoordinationTestWithCompression, TestStorageSnapshotDirectoryFsync)
         EXPECT_EQ(snapshotFilesForIdx("./snapshots", idx, /*include_tmp_markers=*/true).size(), 1);
     };
 
-    /// writeSnapshotBufferToFile: KeeperStateMachine routes remote snapshot disks here.
+    /// writeSnapshotBufferToFile: a snapshot received from the leader in one piece.
     {
         DB::KeeperStorageSnapshot snapshot(&storage, 1, nullptr, this->keeper_context->getWriteSnapshotVersion());
         auto buf = manager.serializeSnapshotToBuffer(snapshot);
@@ -936,7 +1019,7 @@ TEST_P(CoordinationTestWithCompression, TestStorageSnapshotDirectoryFsync)
         assert_synced_and_complete(2, before);
     }
 
-    /// writeSnapshotFile: KeeperStateMachine routes local snapshot disks here.
+    /// writeSnapshotFile: every snapshot that KeeperStateMachine creates.
     {
         DB::KeeperStorageSnapshot snapshot(&storage, 3, nullptr, this->keeper_context->getWriteSnapshotVersion());
         size_t before = counting_disk->removalLog().size();
@@ -1450,6 +1533,30 @@ TEST_P(CoordinationTest, ApplySnapshotReplacesCommittedState)
     EXPECT_EQ(state_machine->last_commit_index(), 1);
 }
 
+TEST_P(CoordinationTest, ApplySnapshotMicroseconds)
+{
+    ChangelogDirTest snapshots("./snapshots");
+
+    auto ctx = makeContextForSnapshotApply(GetParam(), "./snapshots");
+    DB::SnapshotsQueue snapshots_queue{1};
+    auto state_machine = std::make_shared<DB::KeeperStateMachine>(nullptr, snapshots_queue, ctx, nullptr);
+    state_machine->init();
+
+    auto snapshot_storage = DB::KeeperStorage::create(500, "", ctx);
+    addNode(*snapshot_storage, "/committed", "from_snapshot");
+    TSA_SUPPRESS_WARNING_FOR_WRITE(snapshot_storage->zxid) = 1;
+
+    nuraft::snapshot snapshot(1, 0, std::make_shared<nuraft::cluster_config>());
+    auto snapshot_buf = makeSnapshotBufferFromStorage(*snapshot_storage, 1, ctx);
+    saveSingleObjectSnapshot(*state_machine, snapshot, snapshot_buf);
+
+    const auto applies_before = ProfileEvents::global_counters[ProfileEvents::KeeperSnapshotApplys];
+    const auto apply_us_before = ProfileEvents::global_counters[ProfileEvents::KeeperSnapshotApplyMicroseconds];
+    EXPECT_TRUE(state_machine->apply_snapshot(snapshot));
+    EXPECT_GT(ProfileEvents::global_counters[ProfileEvents::KeeperSnapshotApplys], applies_before);
+    EXPECT_GT(ProfileEvents::global_counters[ProfileEvents::KeeperSnapshotApplyMicroseconds], apply_us_before);
+}
+
 TEST_P(CoordinationTest, ApplySnapshotPreservesPreprocessedTailAboveSnapshotIndex)
 {
     ChangelogDirTest snapshots("./snapshots");
@@ -1545,6 +1652,375 @@ TEST_P(CoordinationTest, ApplySnapshotPreservesEphemeralTailForClosePreprocess)
     state_machine->commit(3, close_entry->get_buf());
     EXPECT_FALSE(committedNodeExists(state_machine->getStorageUnsafe(), "/ephemeral"));
     EXPECT_EQ(state_machine->last_commit_index(), 3);
+}
+
+/// A node preprocessed entries 2..4 as the leader of term 1. A snapshot at 2 is installed: from a
+/// leader of term 2 (diverged, NuRaft rolls back 4 and 3 and discards the log) or of term 1 (the
+/// log continues the snapshot, NuRaft compacts it and the tail is replayed).
+TEST_P(CoordinationTest, ApplySnapshotAfterDiscardingDivergedLog)
+{
+    static constexpr int64_t session_id = 1;
+    static constexpr int64_t absorbed_xid = 2;
+
+    for (uint64_t log_entry_version : {0, 1})
+    {
+        for (bool diverged : {true, false})
+        {
+            SCOPED_TRACE(fmt::format("log_entry_version {}, diverged {}", log_entry_version, diverged));
+
+            ChangelogDirTest snapshots("./snapshots");
+            ChangelogDirTest logs("./logs");
+
+            auto settings = std::make_shared<DB::CoordinationSettings>();
+            (*settings)[DB::CoordinationSetting::compress_snapshots_with_zstd_format] = true;
+            auto ctx = ::makeKeeperContext(GetParam(), settings);
+            ctx->setLocalLogsPreprocessed();
+            ctx->setDigestEnabled(true);
+            ctx->setSnapshotDisk(std::make_shared<DB::DiskLocal>("SnapshotDisk", "./snapshots"));
+            ctx->setLogDisk(std::make_shared<DB::DiskLocal>("LogDisk", "./logs"));
+
+            DB::KeeperLogStore changelog({}, {}, DB::ReadAheadSettings{}, ctx);
+            changelog.init(0, 1000);
+            DB::SnapshotsQueue snapshots_queue{1};
+            auto state_machine = std::make_shared<DB::KeeperStateMachine>(nullptr, snapshots_queue, ctx, nullptr);
+            state_machine->init();
+            state_machine->setLogStore(&changelog);
+
+            const auto make_entry = [&](uint64_t term, int64_t xid, Coordination::ZooKeeperRequestPtr request)
+            {
+                request->xid = xid;
+                DB::KeeperRequestBatch batch;
+                batch.requests.push_back(DB::KeeperRequestForSession{.session_id = session_id, .request = std::move(request)});
+                auto buffers = DB::KeeperStateMachine::serializeRequestBatch(batch, log_entry_version);
+                EXPECT_EQ(buffers.size(), 1);
+                return nuraft::cs_new<nuraft::log_entry>(term, buffers.at(0));
+            };
+            const auto make_create = [](const std::string & path, const std::string & data)
+            {
+                auto request = std::make_shared<Coordination::ZooKeeperCreateRequest>();
+                request->path = path;
+                request->data = data;
+                return request;
+            };
+            const auto make_set = [](const std::string & path, const std::string & data)
+            {
+                auto request = std::make_shared<Coordination::ZooKeeperSetRequest>();
+                request->path = path;
+                request->data = data;
+                request->version = -1;
+                return request;
+            };
+            /// As in the PreAppendLogLeader branch of `KeeperServer::callbackFunc`.
+            const auto leader_pre_append = [&](const LogEntryPtr & entry)
+            {
+                DB::KeeperStateMachine::ZooKeeperLogSerializationVersion serialization_version{};
+                size_t patched_fields_offset = 0;
+                auto & data = entry->get_buf();
+                auto batch = state_machine->parseRequestBatch(
+                    data, /*final=*/false, &serialization_version, &patched_fields_offset, entry.get());
+                batch->first_zxid = state_machine->getNextZxid();
+                auto digest = state_machine->preprocessBatch(*batch, /*lock_mutex=*/true);
+                ASSERT_TRUE(digest.has_value());
+                batch->digest = *digest;
+                batch->committed_log_idx = static_cast<int64_t>(state_machine->last_commit_index());
+                DB::KeeperStateMachine::patchSerializedRequestBatch(data, serialization_version, patched_fields_offset, *batch);
+            };
+
+            auto base_entry = make_entry(1, 1, make_create("/node", "base"));
+            changelog.append(base_entry);
+            state_machine->pre_commit(1, base_entry->get_buf());
+            state_machine->commit(1, base_entry->get_buf());
+
+            std::vector<LogEntryPtr> old_entries{
+                make_entry(1, absorbed_xid, make_set("/node", "old_2")),
+                make_entry(1, 3, make_create("/old", "x")),
+                make_entry(1, 4, make_set("/node", "old_4"))};
+            for (size_t i = 0; i < old_entries.size(); ++i)
+            {
+                leader_pre_append(old_entries[i]);
+                changelog.append(old_entries[i]);
+                state_machine->pre_commit(i + 2, old_entries[i]->get_buf());
+            }
+            changelog.end_of_append_batch(0, 0);
+            waitDurableLogs(changelog);
+
+            auto config = std::make_shared<nuraft::cluster_config>();
+            DB::KeeperSnapshotManager manager(3, ctx, true);
+            nuraft::ptr<nuraft::buffer> snapshot_buf;
+            uint64_t snapshot_term = diverged ? 2 : 1;
+            if (diverged)
+            {
+                auto leader_storage = DB::KeeperStorage::create(500, "", ctx);
+                addNode(*leader_storage, "/node", "new_2");
+                TSA_SUPPRESS_WARNING_FOR_WRITE(leader_storage->zxid) = 2;
+                DB::KeeperStorageSnapshot leader_snapshot(
+                    leader_storage.get(), std::make_shared<DB::SnapshotMetadata>(2, snapshot_term, config), nullptr, ctx->getWriteSnapshotVersion());
+                snapshot_buf = manager.serializeSnapshotToBuffer(leader_snapshot);
+            }
+            else
+            {
+                state_machine->commit(2, old_entries[0]->get_buf());
+                DB::KeeperStorageSnapshot leader_snapshot(
+                    &state_machine->getStorageUnsafe(),
+                    std::make_shared<DB::SnapshotMetadata>(2, snapshot_term, config),
+                    nullptr,
+                    ctx->getWriteSnapshotVersion());
+                snapshot_buf = manager.serializeSnapshotToBuffer(leader_snapshot);
+            }
+            nuraft::snapshot snapshot(2, snapshot_term, config);
+            saveSingleObjectSnapshot(*state_machine, snapshot, snapshot_buf);
+
+            /// What NuRaft does to the log before it applies the snapshot.
+            if (diverged)
+            {
+                state_machine->rollback(4, changelog.entry_at(4)->get_buf());
+                state_machine->rollback(3, changelog.entry_at(3)->get_buf());
+                ASSERT_TRUE(changelog.discard_all(2));
+            }
+            else
+            {
+                ASSERT_TRUE(changelog.compact(2));
+            }
+            ASSERT_TRUE(state_machine->apply_snapshot(snapshot));
+            EXPECT_EQ(state_machine->last_commit_index(), 2);
+            EXPECT_EQ(changelog.start_index(), 3);
+
+            if (diverged)
+            {
+                auto & storage = state_machine->getStorageUnsafe();
+                EXPECT_EQ(changelog.next_slot(), 3);
+                EXPECT_EQ(storage.getLastUncommittedLogIdx(), 0);
+                EXPECT_EQ(committedNodeData(storage, "/node"), "new_2");
+                EXPECT_FALSE(committedNodeExists(storage, "/old"));
+                EXPECT_EQ(uncommittedNodeData(storage, "/old"), "<NO NODE>");
+
+                /// The new leader's entry has the key of the absorbed entry 2.
+                auto new_entry = make_entry(2, absorbed_xid, make_create("/old", "y"));
+                changelog.append(new_entry);
+                state_machine->pre_commit(3, new_entry->get_buf());
+                state_machine->commit(3, new_entry->get_buf());
+                EXPECT_EQ(committedNodeData(storage, "/old"), "y");
+                EXPECT_EQ(committedNodeData(storage, "/node"), "new_2");
+                changelog.end_of_append_batch(0, 0);
+                waitDurableLogs(changelog);
+
+                DB::KeeperLogStore changelog_reader({}, {}, DB::ReadAheadSettings{}, ctx);
+                changelog_reader.init(2, 1000);
+                EXPECT_EQ(changelog_reader.next_slot(), 4);
+                EXPECT_EQ(changelog_reader.entry_at(3)->get_term(), 2);
+            }
+            else
+            {
+                auto & storage = state_machine->getStorageUnsafe();
+                EXPECT_EQ(changelog.next_slot(), 5);
+                EXPECT_EQ(storage.getLastUncommittedLogIdx(), 4);
+                state_machine->commit(3, old_entries[1]->get_buf());
+                state_machine->commit(4, old_entries[2]->get_buf());
+                EXPECT_EQ(committedNodeData(storage, "/node"), "old_4");
+                EXPECT_EQ(committedNodeData(storage, "/old"), "x");
+                EXPECT_EQ(state_machine->last_commit_index(), 4);
+            }
+        }
+    }
+}
+
+/// As above, but the node stops right after saving the snapshot at 2, before NuRaft discards its log. The restart must
+/// discard a log that does not continue the snapshot, with the entry at 2 kept (also with `reserved_log_items` = 0),
+/// compacted (an older version compacted the log before aborting) or left by a purge that removed only the newest file.
+/// The entries of a diverged log have a lower term than the snapshot, or a higher one (from a leader that never
+/// committed them).
+TEST_P(CoordinationTest, StartupDiscardsLogNotContinuingSnapshot)
+{
+    static constexpr int64_t session_id = 1;
+    static constexpr uint64_t log_entry_version = 1;
+
+    for (std::string_view state : {"kept", "compacted", "no_reserved_logs", "mid_purge"})
+    {
+        for (auto [diverged, higher_term] : {std::pair{true, false}, std::pair{true, true}, std::pair{false, false}})
+        {
+            /// Only a diverged install purges the log.
+            if (state == "mid_purge" && !diverged)
+                continue;
+            /// Without the entry at 2, a log starting with a higher term is also what an install continuing the log leaves.
+            if (higher_term && state == "compacted")
+                continue;
+            const uint64_t old_term = higher_term ? 3 : 1;
+            SCOPED_TRACE(fmt::format("state {}, diverged {}, higher_term {}", state, diverged, higher_term));
+
+            ChangelogDirTest snapshots("./snapshots");
+            ChangelogDirTest logs("./logs");
+            ChangelogDirTest crash_logs("./logs_crash");
+            const auto log_settings
+                = state == "compacted" || state == "mid_purge" ? DB::LogFileSettings{.rotate_interval = 2} : DB::LogFileSettings{};
+
+            auto settings = std::make_shared<DB::CoordinationSettings>();
+            (*settings)[DB::CoordinationSetting::compress_snapshots_with_zstd_format] = true;
+            auto snapshot_disk = std::make_shared<DB::DiskLocal>("SnapshotDisk", "./snapshots");
+            auto log_disk = std::make_shared<DB::DiskLocal>("LogDisk", "./logs");
+            const auto make_context = [&]
+            {
+                auto ctx = ::makeKeeperContext(GetParam(), settings);
+                ctx->setDigestEnabled(true);
+                ctx->setSnapshotDisk(snapshot_disk);
+                ctx->setLogDisk(log_disk);
+                return ctx;
+            };
+
+            {
+                auto ctx = make_context();
+                ctx->setLocalLogsPreprocessed();
+                DB::KeeperLogStore changelog(log_settings, {}, DB::ReadAheadSettings{}, ctx);
+                changelog.init(0, 1000);
+                DB::SnapshotsQueue snapshots_queue{1};
+                auto state_machine = std::make_shared<DB::KeeperStateMachine>(nullptr, snapshots_queue, ctx, nullptr);
+                state_machine->init();
+                state_machine->setLogStore(&changelog);
+
+                const auto make_entry = [&](uint64_t term, int64_t xid, Coordination::ZooKeeperRequestPtr request)
+                {
+                    request->xid = xid;
+                    DB::KeeperRequestBatch batch;
+                    batch.requests.push_back(DB::KeeperRequestForSession{.session_id = session_id, .request = std::move(request)});
+                    auto buffers = DB::KeeperStateMachine::serializeRequestBatch(batch, log_entry_version);
+                    EXPECT_EQ(buffers.size(), 1);
+                    return nuraft::cs_new<nuraft::log_entry>(term, buffers.at(0));
+                };
+                const auto make_create = [](const std::string & path, const std::string & data)
+                {
+                    auto request = std::make_shared<Coordination::ZooKeeperCreateRequest>();
+                    request->path = path;
+                    request->data = data;
+                    return request;
+                };
+                const auto make_set = [](const std::string & path, const std::string & data)
+                {
+                    auto request = std::make_shared<Coordination::ZooKeeperSetRequest>();
+                    request->path = path;
+                    request->data = data;
+                    request->version = -1;
+                    return request;
+                };
+                const auto leader_pre_append = [&](const LogEntryPtr & entry)
+                {
+                    DB::KeeperStateMachine::ZooKeeperLogSerializationVersion serialization_version{};
+                    size_t patched_fields_offset = 0;
+                    auto & data = entry->get_buf();
+                    auto batch = state_machine->parseRequestBatch(
+                        data, /*final=*/false, &serialization_version, &patched_fields_offset, entry.get());
+                    batch->first_zxid = state_machine->getNextZxid();
+                    auto digest = state_machine->preprocessBatch(*batch, /*lock_mutex=*/true);
+                    ASSERT_TRUE(digest.has_value());
+                    batch->digest = *digest;
+                    batch->committed_log_idx = static_cast<int64_t>(state_machine->last_commit_index());
+                    DB::KeeperStateMachine::patchSerializedRequestBatch(data, serialization_version, patched_fields_offset, *batch);
+                };
+
+                auto base_entry = make_entry(1, 1, make_create("/node", "base"));
+                changelog.append(base_entry);
+                state_machine->pre_commit(1, base_entry->get_buf());
+                state_machine->commit(1, base_entry->get_buf());
+
+                std::vector<LogEntryPtr> old_entries{
+                    make_entry(old_term, 2, make_set("/node", "old_2")),
+                    make_entry(old_term, 3, make_create("/old", "x")),
+                    make_entry(old_term, 4, make_set("/node", "old_4"))};
+                for (size_t i = 0; i < old_entries.size(); ++i)
+                {
+                    leader_pre_append(old_entries[i]);
+                    changelog.append(old_entries[i]);
+                    state_machine->pre_commit(i + 2, old_entries[i]->get_buf());
+                }
+                changelog.end_of_append_batch(0, 0);
+                waitDurableLogs(changelog);
+
+                auto config = std::make_shared<nuraft::cluster_config>();
+                DB::KeeperSnapshotManager manager(3, ctx, true);
+                nuraft::ptr<nuraft::buffer> snapshot_buf;
+                uint64_t snapshot_term = diverged ? 2 : 1;
+                if (diverged)
+                {
+                    auto leader_storage = DB::KeeperStorage::create(500, "", ctx);
+                    addNode(*leader_storage, "/node", "new_2");
+                    TSA_SUPPRESS_WARNING_FOR_WRITE(leader_storage->zxid) = 2;
+                    DB::KeeperStorageSnapshot leader_snapshot(
+                        leader_storage.get(), std::make_shared<DB::SnapshotMetadata>(2, snapshot_term, config), nullptr, ctx->getWriteSnapshotVersion());
+                    snapshot_buf = manager.serializeSnapshotToBuffer(leader_snapshot);
+                }
+                else
+                {
+                    state_machine->commit(2, old_entries[0]->get_buf());
+                    DB::KeeperStorageSnapshot leader_snapshot(
+                        &state_machine->getStorageUnsafe(),
+                        std::make_shared<DB::SnapshotMetadata>(2, snapshot_term, config),
+                        nullptr,
+                        ctx->getWriteSnapshotVersion());
+                    snapshot_buf = manager.serializeSnapshotToBuffer(leader_snapshot);
+                }
+                nuraft::snapshot snapshot(2, snapshot_term, config);
+                saveSingleObjectSnapshot(*state_machine, snapshot, snapshot_buf);
+                if (state == "compacted")
+                    ASSERT_TRUE(changelog.compact(2));
+                if (state == "mid_purge")
+                {
+                    /// Copy the logs when the purge has removed changelog_3_4 and waits to remove changelog_1_2.
+                    DB::FailPointInjection::enableFailPoint(DB::FailPoints::keeper_changelog_removed_from_disk_set);
+                    std::thread discarder([&] { changelog.discard_all(2); });
+                    DB::FailPointInjection::waitForPause(DB::FailPoints::keeper_changelog_removed_from_disk_set);
+                    DB::FailPointInjection::notifyFailPoint(DB::FailPoints::keeper_changelog_removed_from_disk_set);
+                    DB::FailPointInjection::waitForPause(DB::FailPoints::keeper_changelog_removed_from_disk_set);
+                    fs::copy("./logs", "./logs_crash", fs::copy_options::recursive);
+                    DB::FailPointInjection::disableFailPoint(DB::FailPoints::keeper_changelog_removed_from_disk_set);
+                    discarder.join();
+                }
+            }
+
+            if (state == "mid_purge")
+            {
+                fs::remove_all("./logs");
+                fs::rename("./logs_crash", "./logs");
+            }
+
+            auto ctx2 = make_context();
+            /// Loads the log as `KeeperServer::startup` does.
+            DB::KeeperStateManager state_manager(1, "localhost", 9181, ctx2);
+            DB::SnapshotsQueue snapshots_queue2{1};
+            auto state_machine2 = std::make_shared<DB::KeeperStateMachine>(nullptr, snapshots_queue2, ctx2, nullptr);
+            state_machine2->init();
+            EXPECT_EQ(state_machine2->last_commit_index(), 2);
+            state_manager.loadLogStore(state_machine2->last_commit_index(), state == "no_reserved_logs" ? 0 : 1000);
+            auto & changelog2 = *state_manager.getLogStore();
+            state_machine2->setLogStore(&changelog2);
+            EXPECT_EQ(changelog2.next_slot(), state == "mid_purge" ? 3 : 5);
+            if (state == "compacted")
+            {
+                EXPECT_EQ(changelog2.start_index(), 3);
+                EXPECT_EQ(changelog2.term_at(3), old_term);
+            }
+            else
+            {
+                if (state == "no_reserved_logs")
+                    EXPECT_EQ(changelog2.start_index(), 2);
+                EXPECT_EQ(changelog2.term_at(2), old_term);
+            }
+
+            EXPECT_EQ(state_machine2->discardLogNotContinuingSnapshot(), diverged);
+            if (diverged)
+            {
+                EXPECT_EQ(changelog2.start_index(), 3);
+                EXPECT_EQ(changelog2.next_slot(), 3);
+                DB::KeeperLogStore changelog_reader(log_settings, {}, DB::ReadAheadSettings{}, ctx2);
+                changelog_reader.init(2, 1000);
+                EXPECT_EQ(changelog_reader.next_slot(), 3);
+            }
+            else
+            {
+                EXPECT_EQ(changelog2.next_slot(), 5);
+                ctx2->setLocalLogsPreprocessed();
+                state_machine2->preprocessUncommittedLogEntries(3, 5, /*lock_mutex=*/true);
+                EXPECT_EQ(state_machine2->getStorageUnsafe().getLastUncommittedLogIdx(), 4);
+            }
+        }
+    }
 }
 
 TEST_P(CoordinationTest, CorruptSnapshotPrefixFailsBeforeDroppingStorage)
@@ -1764,6 +2240,56 @@ TEST_P(CoordinationTest, RestartAfterSavedButNotAppliedRecoversNewestDiskSnapsho
         /// A stale save at 3 after restart does not regress the mark.
         saveInstallSnapshot(*sm2, ctx2, 3, "/from_snap3");
         EXPECT_EQ(sm2->last_snapshot()->get_last_log_idx(), 5);
+    }
+}
+
+/// The file name index and the metadata index are checked separately: a received snapshot is saved
+/// under the request's index whatever its metadata says.
+TEST_P(CoordinationTest, InitRefusesSnapshotWithoutNextLogIndex)
+{
+    constexpr uint64_t max_idx = std::numeric_limits<uint64_t>::max();
+    const std::vector<std::pair<uint64_t, uint64_t>> cases = {{max_idx, max_idx}, {5, max_idx}, {max_idx, 5}, {5, 5}};
+    for (const auto & [file_idx, meta_idx] : cases)
+    {
+        SCOPED_TRACE(fmt::format("file index {}, metadata index {}", file_idx, meta_idx));
+        ChangelogDirTest snapshots("./snapshots");
+
+        {
+            auto ctx = makeContextForSnapshotApply(GetParam(), "./snapshots");
+            DB::SnapshotsQueue snapshots_queue{1};
+            auto state_machine = std::make_shared<DB::KeeperStateMachine>(nullptr, snapshots_queue, ctx, nullptr);
+            state_machine->init();
+
+            auto snapshot_storage = DB::KeeperStorage::create(500, "", ctx);
+            addNode(*snapshot_storage, "/from_snapshot", "data");
+            TSA_SUPPRESS_WARNING_FOR_WRITE(snapshot_storage->zxid) = 5;
+
+            nuraft::snapshot snapshot(file_idx, 0, std::make_shared<nuraft::cluster_config>());
+            saveSingleObjectSnapshot(*state_machine, snapshot, makeSnapshotBufferFromStorage(*snapshot_storage, meta_idx, ctx));
+            ASSERT_EQ(snapshotFilesForIdx("./snapshots", file_idx).size(), 1u);
+        }
+
+        auto ctx = makeContextForSnapshotApply(GetParam(), "./snapshots");
+        DB::SnapshotsQueue snapshots_queue{1};
+        auto restarted = std::make_shared<DB::KeeperStateMachine>(nullptr, snapshots_queue, ctx, nullptr);
+        if (file_idx == max_idx || meta_idx == max_idx)
+        {
+            try
+            {
+                restarted->init();
+                ADD_FAILURE() << "init() loaded the snapshot, last commit index " << restarted->last_commit_index();
+            }
+            catch (const DB::Exception & e)
+            {
+                EXPECT_EQ(e.code(), DB::ErrorCodes::CORRUPTED_DATA) << e.message();
+            }
+        }
+        else
+        {
+            restarted->init();
+            EXPECT_EQ(restarted->last_commit_index(), 5);
+            EXPECT_TRUE(committedNodeExists(restarted->getStorageUnsafe(), "/from_snapshot"));
+        }
     }
 }
 
@@ -2122,6 +2648,95 @@ TEST_P(CoordinationTestWithCompression, TestReadSnapshotParallelMultiChunk)
     snap_disk->shutdown();
 }
 
+/// `snapshot_transfer_remote_disk_streaming` gives every transfer its own reader of the remote file: a reader
+/// error fails only its transfer, and repeated or backward objects reposition the reader.
+TEST_P(CoordinationTestWithCompression, TestReadSnapshotStreaming)
+{
+    getContext(); /// needed for `DiskObjectStorage` background threads
+
+    ChangelogDirTest snap_meta("./snapshots");
+    ChangelogDirTest snap_obj("./snapshots_obj");
+
+    constexpr uint64_t chunk_size = 384 * 1024;
+    auto settings = std::make_shared<DB::CoordinationSettings>();
+    (*settings)[DB::CoordinationSetting::snapshot_transfer_chunk_size] = chunk_size;
+    (*settings)[DB::CoordinationSetting::snapshot_transfer_remote_disk_streaming] = true;
+    auto keeper_context = this->makeKeeperContext(settings);
+    auto [snap_disk, obj_storage] = createLocalObjectStorageDisk("./snapshots", "./snapshots_obj/");
+    keeper_context->setSnapshotDisk(snap_disk);
+
+    /// Random data spans several 1 MiB read buffers; objects straddle refills, so re-reads that leave the buffer call `readObject` again.
+    DB::KeeperSnapshotManager manager(3, keeper_context, this->enable_compression);
+    const auto storage_ptr = DB::KeeperStorage::create(500, "", keeper_context);
+    pcg64_fast rng(42);
+    for (int i = 0; i < 4; ++i)
+    {
+        std::string data(1024 * 1024, '\0');
+        for (auto & c : data)
+            c = static_cast<char>(rng());
+        addNode(*storage_ptr, fmt::format("/node{}", i), data);
+    }
+    DB::KeeperStorageSnapshot snap(storage_ptr.get(), 50, nullptr, keeper_context->getWriteSnapshotVersion());
+    auto snap_buf = manager.serializeSnapshotToBuffer(snap);
+    const auto file_info = manager.serializeSnapshotBufferToDisk(*snap_buf, 50);
+
+    DB::SnapshotsQueue snapshots_queue{1};
+    auto leader = std::make_shared<DB::KeeperStateMachine>(nullptr, snapshots_queue, keeper_context, nullptr);
+    leader->init();
+
+    std::string file;
+    DB::readStringUntilEOF(file, *snap_disk->readFile(file_info->path, DB::getReadSettings()));
+    const uint64_t objects = (file.size() + chunk_size - 1) / chunk_size;
+    ASSERT_GT(objects, 8u);
+
+    nuraft::snapshot s(50, 0, std::make_shared<nuraft::cluster_config>());
+    auto read = [&](void *& transfer, uint64_t obj_id)
+    {
+        nuraft::ptr<nuraft::buffer> data;
+        bool is_last = false;
+        if (leader->read_logical_snp_obj(s, transfer, obj_id, data, is_last) < 0)
+            return false;
+        EXPECT_EQ(is_last, obj_id + 1 == objects);
+        EXPECT_TRUE(std::string_view(reinterpret_cast<const char *>(data->data_begin()), data->size())
+            == std::string_view(file).substr(obj_id * chunk_size, chunk_size)) << "object " << obj_id;
+        return true;
+    };
+    auto seeks = [] { return ProfileEvents::global_counters[ProfileEvents::KeeperReadSnapshotStreamingSeeks]; };
+    const auto seeks_before = seeks();
+
+    /// Transfer A gets the first reader opened, which breaks after A and B have both started.
+    const int reads_before = obj_storage->read_count.load();
+    obj_storage->failing_read = reads_before + 1;
+    void * transfer_a = nullptr;
+    void * transfer_b = nullptr;
+    ASSERT_TRUE(read(transfer_a, 0));
+    ASSERT_TRUE(read(transfer_b, 0));
+    obj_storage->fail_reads = true;
+    uint64_t obj_a = 1;
+    while (obj_a < objects && read(transfer_a, obj_a))
+        ++obj_a;
+    EXPECT_LT(obj_a, objects);
+    EXPECT_EQ(transfer_a, nullptr);
+    for (uint64_t obj = 1; obj < objects; ++obj)
+        ASSERT_TRUE(read(transfer_b, obj)) << "object " << obj;
+    leader->free_user_snp_ctx(transfer_b);
+    EXPECT_EQ(obj_storage->read_count.load() - reads_before, 2);
+    EXPECT_EQ(seeks() - seeks_before, 0u);
+
+    /// NuRaft re-requests an object after an RPC error, also the final one after the reader reached EOF.
+    std::vector<uint64_t> requests{0, 1, 2, 2, 1};
+    for (uint64_t obj = 2; obj < objects; ++obj)
+        requests.push_back(obj);
+    requests.push_back(objects - 1);
+    void * transfer_c = nullptr;
+    for (auto obj : requests)
+        ASSERT_TRUE(read(transfer_c, obj)) << "object " << obj;
+    leader->free_user_snp_ctx(transfer_c);
+    EXPECT_EQ(seeks() - seeks_before, 3u);
+
+    snap_disk->shutdown();
+}
+
 TEST_P(CoordinationTestWithCompression, TestStorageSnapshotTTLRoundTrip)
 {
     using namespace Coordination;
@@ -2142,7 +2757,7 @@ TEST_P(CoordinationTestWithCompression, TestStorageSnapshotTTLRoundTrip)
     create_request->include_ttl = true;
     create_request->ttl = ttl_ms;
 
-    storage.preprocessRequest(create_request, session_id, /*time=*/0, ++zxid, /*check_acl=*/true, /*digest=*/std::nullopt, /*log_idx=*/0);
+    storage.preprocessRequest(create_request, session_id, /*time=*/0, ++zxid, /*check_acl=*/true, /*log_idx=*/0);
     auto responses = storage.processRequest(create_request, session_id, zxid);
     ASSERT_EQ(responses[0].response->error, Error::ZOK);
 
@@ -2663,7 +3278,8 @@ void writeSnapshotWithOrphans(
     const std::vector<std::string> & present_nodes,
     const std::vector<std::string> & orphan_nodes,
     const std::vector<std::pair<std::string, int64_t>> & present_ephemeral_nodes = {},
-    const std::vector<std::pair<std::string, int64_t>> & ephemeral_orphan_nodes = {})
+    const std::vector<std::pair<std::string, int64_t>> & ephemeral_orphan_nodes = {},
+    const DB::SnapshotMetadataPtr & snapshot_meta = nullptr)
 {
     DB::KeeperSnapshotManager manager(3, ctx, enable_compression);
     const auto storage_ptr = DB::KeeperStorage::create(500, "", ctx);
@@ -2690,11 +3306,421 @@ void writeSnapshotWithOrphans(
     }
 
     TSA_SUPPRESS_WARNING_FOR_WRITE(storage.zxid) = static_cast<int64_t>(up_to_log_idx);
-    DB::KeeperStorageSnapshot snapshot(&storage, up_to_log_idx, nullptr, ctx->getWriteSnapshotVersion());
+    auto meta
+        = snapshot_meta ? snapshot_meta : std::make_shared<DB::SnapshotMetadata>(up_to_log_idx, 0, std::make_shared<DB::ClusterConfig>());
+    DB::KeeperStorageSnapshot snapshot(&storage, meta, snapshot_meta ? meta->get_last_config() : nullptr, ctx->getWriteSnapshotVersion());
     auto buf = manager.serializeSnapshotToBuffer(snapshot);
     manager.serializeSnapshotBufferToDisk(*buf, up_to_log_idx);
 }
 
+}
+
+/// Recovery must persist the tree before serving a follower or restarting without the recovery setting.
+TEST_P(CoordinationTestWithCompression, OrphanRemovalPersistsSnapshotBeforeTransferAndRestart)
+{
+    if (GetParam().use_lsmt_storage)
+        GTEST_SKIP() << "Orphaned-nodes cleanup is only supported by the in-memory nodes storage";
+
+    enum class SnapshotDiskType
+    {
+        Local,
+        Object,
+        Plain,
+    };
+    for (const auto & [disk_type, has_log_tail] :
+         {std::pair{SnapshotDiskType::Local, false},
+          std::pair{SnapshotDiskType::Local, true},
+          std::pair{SnapshotDiskType::Object, false},
+          std::pair{SnapshotDiskType::Object, true},
+          std::pair{SnapshotDiskType::Plain, false},
+          std::pair{SnapshotDiskType::Plain, true}})
+    {
+        SCOPED_TRACE(fmt::format("disk_type={}, has_log_tail={}", static_cast<int>(disk_type), has_log_tail));
+        ChangelogDirTest snapshots("./snapshots");
+        ChangelogDirTest objects("./snapshot_objects");
+        ChangelogDirTest logs("./logs");
+        ChangelogDirTest follower_snapshots("./follower_snapshots");
+
+        auto settings = std::make_shared<DB::CoordinationSettings>();
+        (*settings)[DB::CoordinationSetting::compress_snapshots_with_zstd_format] = this->enable_compression;
+        (*settings)[DB::CoordinationSetting::snapshot_transfer_chunk_size] = 32;
+        auto ctx = ::makeKeeperContext(false, settings);
+        ctx->setDigestEnabled(false);
+        ctx->setRemoveOrphanedNodesOnStartup(true);
+        ctx->setLogDisk(std::make_shared<DB::DiskLocal>("LogDisk", "./logs"));
+        DB::DiskPtr disk = std::make_shared<DB::DiskLocal>("SnapshotDisk", "./snapshots");
+        if (disk_type != SnapshotDiskType::Local)
+        {
+            getContext();
+            disk = createLocalObjectStorageDisk("./snapshots", "./snapshot_objects/", disk_type == SnapshotDiskType::Plain).first;
+        }
+        SCOPE_EXIT({ disk->shutdown(); });
+        ctx->setSnapshotDisk(disk);
+
+        auto config = std::make_shared<DB::ClusterConfig>();
+        config->get_servers().push_back(std::make_shared<nuraft::srv_config>(1, "localhost:9234"));
+        auto meta = std::make_shared<DB::SnapshotMetadata>(2, 7, config);
+        writeSnapshotWithOrphans(ctx, this->enable_compression, 2, {"/present"}, {"/missing/child"}, {}, {}, meta);
+        DB::KeeperSnapshotManager manager(3, ctx, this->enable_compression);
+        auto original_info = manager.getLatestSnapshotInfo();
+        auto original_bytes = manager.deserializeLatestSnapshotBufferFromDisk();
+
+        DB::KeeperLogStore changelog({}, {}, DB::ReadAheadSettings{}, ctx);
+        changelog.init(0, 1000);
+        DB::SnapshotsQueue queue{1};
+        auto leader = std::make_shared<DB::KeeperStateMachine>(nullptr, queue, ctx, nullptr);
+        leader->init();
+        leader->setLogStore(&changelog);
+        for (size_t i = 0; i < 2; ++i)
+            appendEntry(changelog, makeSetEntry(*leader, "/present", "covered"));
+        if (has_log_tail)
+            appendEntry(changelog, makeSetEntry(*leader, "/present", "tail"));
+        changelog.end_of_append_batch(0, 0);
+        waitDurableLogs(changelog);
+
+        ASSERT_FALSE(leader->findOrphanConflictInLogTail(3, changelog.next_slot()).has_value());
+        DB::KeeperSnapshotManager repaired_manager(3, ctx, this->enable_compression);
+        auto repaired_bytes = repaired_manager.deserializeLatestSnapshotBufferFromDisk();
+        EXPECT_FALSE(nuraftBuffersEqual(original_bytes, repaired_bytes));
+        DB::SnapshotFileInfo backup("orphaned_" + original_info->path, disk);
+        EXPECT_TRUE(nuraftBuffersEqual(original_bytes, manager.deserializeSnapshotBufferFromDisk(backup)));
+        EXPECT_EQ(leader->getLatestSnapshotSize(), repaired_bytes->size());
+        ASSERT_FALSE(leader->findOrphanConflictInLogTail(3, changelog.next_slot()).has_value());
+        EXPECT_TRUE(nuraftBuffersEqual(repaired_bytes, repaired_manager.deserializeLatestSnapshotBufferFromDisk()));
+
+        /// Check the transferred bytes before applying them: the unfixed implementation must fail
+        /// this assertion rather than terminate the whole test binary inside `apply_snapshot`.
+        auto follower_ctx = makeContextForSnapshotApply(false, "./follower_snapshots");
+        DB::SnapshotsQueue follower_queue{1};
+        DB::KeeperStateMachine follower(nullptr, follower_queue, follower_ctx, nullptr);
+        follower.init();
+        auto snapshot_meta = leader->last_snapshot();
+        void * transfer_ctx = nullptr;
+        SCOPE_EXIT({
+            if (leader)
+                leader->free_user_snp_ctx(transfer_ctx);
+        });
+        bool is_last = false;
+        uint64_t obj_id = 0;
+        while (!is_last)
+        {
+            nuraft::ptr<nuraft::buffer> data;
+            const bool is_first = obj_id == 0;
+            ASSERT_GT(leader->read_logical_snp_obj(*snapshot_meta, transfer_ctx, obj_id, data, is_last), 0);
+            follower.save_logical_snp_obj(*snapshot_meta, obj_id, *data, is_first, is_last);
+        }
+        EXPECT_GT(obj_id, 1);
+        DB::KeeperSnapshotManager follower_manager(3, follower_ctx);
+        auto check_storage = DB::KeeperStorage::create(500, "", follower_ctx, false);
+        ASSERT_NO_THROW(follower_manager.restoreFromLatestSnapshot(*check_storage));
+        ASSERT_TRUE(follower.apply_snapshot(*snapshot_meta));
+        EXPECT_EQ(committedNodeData(follower.getStorageUnsafe(), "/present"), "present");
+        EXPECT_FALSE(committedNodeExists(follower.getStorageUnsafe(), "/missing/child"));
+
+        /// No graceful shutdown snapshot: only the recovery write can make this restart succeed.
+        leader->free_user_snp_ctx(transfer_ctx);
+        leader.reset();
+        ctx->setRemoveOrphanedNodesOnStartup(false);
+        ctx->setDigestEnabled(true);
+        DB::KeeperStateMachine restarted(nullptr, queue, ctx, nullptr);
+        ASSERT_NO_THROW(restarted.init());
+        EXPECT_EQ(restarted.last_commit_index(), 2);
+        EXPECT_EQ(restarted.last_snapshot()->get_last_log_term(), 7);
+        ASSERT_TRUE(restarted.getClusterConfig());
+        EXPECT_TRUE(nuraftBuffersEqual(restarted.getClusterConfig()->serialize(), config->serialize()));
+        EXPECT_EQ(committedNodeData(restarted.getStorageUnsafe(), "/present"), "present");
+        EXPECT_FALSE(committedNodeExists(restarted.getStorageUnsafe(), "/missing/child"));
+        if (has_log_tail)
+        {
+            restarted.setLogStore(&changelog);
+            restarted.pre_commit(3, changelog.entry_at(3)->get_buf());
+            restarted.commit(3, changelog.entry_at(3)->get_buf());
+            EXPECT_EQ(committedNodeData(restarted.getStorageUnsafe(), "/present"), "tail");
+        }
+    }
+}
+
+TEST_P(CoordinationTestWithCompression, OrphanRemovalArchivesSameIndexDuplicates)
+{
+    if (GetParam().use_lsmt_storage)
+        GTEST_SKIP() << "Orphaned-nodes cleanup is only supported by the in-memory nodes storage";
+
+    ChangelogDirTest snapshots("./snapshots");
+    ChangelogDirTest latest_snapshots("./latest_snapshots");
+    ChangelogDirTest logs("./logs");
+    auto ctx = makeContextForOrphanRemoval(false, this->enable_compression, "./snapshots", "./logs");
+    writeSnapshotWithOrphans(ctx, this->enable_compression, 2, {"/present"}, {"/missing/child"});
+    const auto original_name = snapshotFilesForIdx("./snapshots", 2).at(0);
+    const auto * const duplicate_name = "snapshot_2_duplicate.bin";
+    fs::copy_file(fs::path("./snapshots") / original_name, fs::path("./snapshots") / duplicate_name);
+    fs::copy_file(fs::path("./snapshots") / original_name, fs::path("./latest_snapshots") / original_name);
+    ctx->setLatestSnapshotDisk(std::make_shared<DB::DiskLocal>("LatestSnapshotDisk", "./latest_snapshots"));
+
+    DB::SnapshotsQueue queue{1};
+    {
+        DB::KeeperStateMachine state_machine(nullptr, queue, ctx, nullptr);
+        state_machine.init();
+        ASSERT_FALSE(state_machine.findOrphanConflictInLogTail(3, 3).has_value());
+    }
+    EXPECT_TRUE(snapshotFilesForIdx("./snapshots", 2).empty());
+    EXPECT_EQ(snapshotFilesForIdx("./latest_snapshots", 2).size(), 1);
+    size_t backups = 0;
+    for (const auto & directory : {"./snapshots", "./latest_snapshots"})
+        for (const auto & entry : fs::directory_iterator(directory))
+            backups += entry.path().filename().string().starts_with("orphaned_");
+    EXPECT_EQ(backups, 3);
+
+    ctx->setRemoveOrphanedNodesOnStartup(false);
+    for (size_t i = 0; i < 2; ++i)
+    {
+        DB::KeeperStateMachine restarted(nullptr, queue, ctx, nullptr);
+        ASSERT_NO_THROW(restarted.init());
+        EXPECT_EQ(committedNodeData(restarted.getStorageUnsafe(), "/present"), "present");
+        EXPECT_FALSE(committedNodeExists(restarted.getStorageUnsafe(), "/missing/child"));
+    }
+}
+
+TEST_P(CoordinationTestWithCompression, OrphanRemovalRewriteFailurePreservesOriginal)
+{
+    if (GetParam().use_lsmt_storage)
+        GTEST_SKIP() << "Orphaned-nodes cleanup is only supported by the in-memory nodes storage";
+
+    for (const auto & [prefix, mode] : std::vector<std::pair<std::string, SnapshotDiskFailureMode>>{
+             {"snapshot_2_recovered_", SnapshotDiskFailureMode::SyncFile},
+             {"orphaned_", SnapshotDiskFailureMode::SyncFile},
+             {"snapshot_", SnapshotDiskFailureMode::RemoveFileOnce}})
+    {
+        SCOPED_TRACE(prefix);
+        ChangelogDirTest snapshots("./snapshots");
+        ChangelogDirTest logs("./logs");
+        auto ctx = makeContextForOrphanRemoval(false, this->enable_compression, "./snapshots", "./logs");
+        writeSnapshotWithOrphans(ctx, this->enable_compression, 2, {"/present"}, {"/missing/child"});
+        auto disk = std::make_shared<ThrowingSnapshotDisk>("SnapshotDisk", "./snapshots", prefix, mode);
+        ctx->setSnapshotDisk(disk);
+        DB::KeeperSnapshotManager manager(3, ctx, this->enable_compression);
+        auto original_bytes = manager.deserializeLatestSnapshotBufferFromDisk();
+
+        DB::SnapshotsQueue queue{1};
+        DB::KeeperStateMachine state_machine(nullptr, queue, ctx, nullptr);
+        state_machine.init();
+        EXPECT_THROW(state_machine.findOrphanConflictInLogTail(3, 3), std::runtime_error);
+        EXPECT_FALSE(state_machine.getRemovedOrphanSubtreeRoots().empty());
+        EXPECT_TRUE(nuraftBuffersEqual(original_bytes, manager.deserializeLatestSnapshotBufferFromDisk()));
+
+        disk->disarm();
+        ASSERT_FALSE(state_machine.findOrphanConflictInLogTail(3, 3).has_value());
+        ctx->setRemoveOrphanedNodesOnStartup(false);
+        DB::KeeperStateMachine restarted(nullptr, queue, ctx, nullptr);
+        ASSERT_NO_THROW(restarted.init());
+        EXPECT_EQ(committedNodeData(restarted.getStorageUnsafe(), "/present"), "present");
+    }
+}
+
+namespace
+{
+
+class RecoveryDirectorySyncFailureDisk : public DB::DiskLocal
+{
+public:
+    RecoveryDirectorySyncFailureDisk()
+        : DB::DiskLocal("SnapshotDisk", "./snapshots")
+    {
+    }
+
+    size_t fail_at = 0;
+    mutable size_t sync_calls = 0;
+
+    DB::SyncGuardPtr getDirectorySyncGuard(const String & path) const override
+    {
+        if (fail_at && ++sync_calls == fail_at)
+        {
+            /// Exercise the real sync error path without relying on a new test-only API.
+            return std::make_unique<DB::LocalDirectorySyncGuard>(std::numeric_limits<int>::max());
+        }
+        return DB::DiskLocal::getDirectorySyncGuard(path);
+    }
+};
+
+constexpr int interrupted_recovery_exit_code = 86;
+
+class InterruptRecoveryDisk : public DB::DiskLocal
+{
+public:
+    explicit InterruptRecoveryDisk(bool on_publication_)
+        : DB::DiskLocal("SnapshotDisk", "./snapshots")
+        , on_publication(on_publication_)
+    {
+    }
+
+    bool armed = false;
+
+    void removeFile(const String & path) override
+    {
+        DB::DiskLocal::removeFile(path);
+        interruptIfNeeded(path);
+    }
+
+    void moveFile(const String & from, const String & to) override
+    {
+        DB::DiskLocal::moveFile(from, to);
+        /// Object-storage metadata removal first moves the metadata to a random name.
+        interruptIfNeeded(from);
+    }
+
+private:
+    void interruptIfNeeded(const String & path) const
+    {
+        const bool publishing = path.starts_with("tmp_snapshot_") && path.contains("_recovered_");
+        const bool archiving = path.starts_with("snapshot_") && !path.contains("_recovered_");
+        if (armed && (on_publication ? publishing : archiving))
+            ::_exit(interrupted_recovery_exit_code);
+    }
+
+    bool on_publication;
+};
+
+void checkInterruptedOrphanRecovery(bool compression, bool object_storage, bool on_publication)
+{
+    SCOPE_EXIT({
+        fs::remove_all("./snapshots");
+        fs::remove_all("./snapshot_objects");
+        fs::remove_all("./logs");
+    });
+    const auto previous_death_test_style = ::testing::FLAGS_gtest_death_test_style;
+    ::testing::FLAGS_gtest_death_test_style = "threadsafe";
+    SCOPE_EXIT({ ::testing::FLAGS_gtest_death_test_style = previous_death_test_style; });
+
+    ASSERT_EXIT(
+        {
+            ChangelogDirTest snapshots("./snapshots");
+            ChangelogDirTest objects("./snapshot_objects");
+            ChangelogDirTest logs("./logs");
+            auto ctx = makeContextForOrphanRemoval(false, compression, "./snapshots", "./logs");
+            auto interrupt_disk = std::make_shared<InterruptRecoveryDisk>(on_publication);
+            if (object_storage)
+                ctx->setSnapshotDisk(createLocalObjectStorageDisk("./snapshots", "./snapshot_objects/", false, interrupt_disk).first);
+            else
+                ctx->setSnapshotDisk(interrupt_disk);
+            writeSnapshotWithOrphans(ctx, compression, 2, {"/present"}, {"/missing/child"});
+            DB::SnapshotsQueue queue{1};
+            DB::KeeperStateMachine state(nullptr, queue, ctx, nullptr);
+            state.init();
+            interrupt_disk->armed = true;
+            state.findOrphanConflictInLogTail(3, 3);
+            ::_exit(0);
+        },
+        ::testing::ExitedWithCode(interrupted_recovery_exit_code),
+        "");
+
+    auto ctx = makeContextForOrphanRemoval(false, compression, "./snapshots", "./logs");
+    DB::DiskPtr disk = ctx->getSnapshotDisk();
+    if (object_storage)
+        disk = createLocalObjectStorageDisk("./snapshots", "./snapshot_objects/").first;
+    SCOPE_EXIT({ disk->shutdown(); });
+    ctx->setSnapshotDisk(disk);
+    ctx->setRemoveOrphanedNodesOnStartup(false);
+    DB::SnapshotsQueue queue{1};
+    DB::KeeperStateMachine restarted(nullptr, queue, ctx, nullptr);
+    ASSERT_NO_THROW(restarted.init());
+    EXPECT_EQ(restarted.last_commit_index(), 2);
+    EXPECT_EQ(committedNodeData(restarted.getStorageUnsafe(), "/present"), "present");
+    EXPECT_FALSE(committedNodeExists(restarted.getStorageUnsafe(), "/missing/child"));
+}
+
+}
+
+TEST_P(CoordinationTestWithCompression, OrphanRemovalPropagatesDirectorySyncFailure)
+{
+    if (GetParam().use_lsmt_storage)
+        GTEST_SKIP() << "Orphaned-nodes cleanup is only supported by the in-memory nodes storage";
+
+    /// Marker creation, publication, backup creation, and original removal must each be durable.
+    for (size_t fail_at = 1; fail_at <= 4; ++fail_at)
+    {
+        SCOPED_TRACE(fail_at);
+        ChangelogDirTest snapshots("./snapshots");
+        ChangelogDirTest logs("./logs");
+        auto ctx = makeContextForOrphanRemoval(false, this->enable_compression, "./snapshots", "./logs");
+        auto disk = std::make_shared<RecoveryDirectorySyncFailureDisk>();
+        ctx->setSnapshotDisk(disk);
+        writeSnapshotWithOrphans(ctx, this->enable_compression, 2, {"/present"}, {"/missing/child"});
+        DB::SnapshotsQueue queue{1};
+        DB::KeeperStateMachine state(nullptr, queue, ctx, nullptr);
+        state.init();
+        disk->fail_at = fail_at;
+        EXPECT_THROW(state.findOrphanConflictInLogTail(3, 3), DB::Exception);
+        EXPECT_FALSE(state.getRemovedOrphanSubtreeRoots().empty());
+        disk->fail_at = 0;
+        ASSERT_FALSE(state.findOrphanConflictInLogTail(3, 3).has_value());
+        ctx->setRemoveOrphanedNodesOnStartup(false);
+        DB::KeeperStateMachine restarted(nullptr, queue, ctx, nullptr);
+        ASSERT_NO_THROW(restarted.init());
+        EXPECT_EQ(committedNodeData(restarted.getStorageUnsafe(), "/present"), "present");
+    }
+}
+
+TEST_P(CoordinationTestWithCompression, OrphanRemovalInterruptedLocalPublication)
+{
+    if (GetParam().use_lsmt_storage)
+        GTEST_SKIP() << "Orphaned-nodes cleanup is only supported by the in-memory nodes storage";
+    checkInterruptedOrphanRecovery(this->enable_compression, false, true);
+}
+
+TEST_P(CoordinationTestWithCompression, OrphanRemovalInterruptedObjectPublication)
+{
+    if (GetParam().use_lsmt_storage)
+        GTEST_SKIP() << "Orphaned-nodes cleanup is only supported by the in-memory nodes storage";
+    checkInterruptedOrphanRecovery(this->enable_compression, true, true);
+}
+
+TEST_P(CoordinationTestWithCompression, OrphanRemovalInterruptedLocalArchival)
+{
+    if (GetParam().use_lsmt_storage)
+        GTEST_SKIP() << "Orphaned-nodes cleanup is only supported by the in-memory nodes storage";
+    checkInterruptedOrphanRecovery(this->enable_compression, false, false);
+}
+
+TEST_P(CoordinationTestWithCompression, OrphanRemovalInterruptedObjectArchival)
+{
+    if (GetParam().use_lsmt_storage)
+        GTEST_SKIP() << "Orphaned-nodes cleanup is only supported by the in-memory nodes storage";
+    checkInterruptedOrphanRecovery(this->enable_compression, true, false);
+}
+
+TEST_P(CoordinationTestWithCompression, OrphanRemovalPrefersCompletedRecoveryGeneration)
+{
+    if (GetParam().use_lsmt_storage)
+        GTEST_SKIP() << "Orphaned-nodes cleanup is only supported by the in-memory nodes storage";
+
+    ChangelogDirTest snapshots("./snapshots");
+    ChangelogDirTest logs("./logs");
+    auto ctx = makeContextForOrphanRemoval(false, this->enable_compression, "./snapshots", "./logs");
+    writeSnapshotWithOrphans(ctx, this->enable_compression, 2, {"/present"}, {"/missing/child"});
+    DB::KeeperSnapshotManager manager(3, ctx, this->enable_compression);
+    auto damaged = manager.deserializeLatestSnapshotBufferFromDisk();
+    auto storage = DB::KeeperStorage::create(500, "", ctx);
+    addNode(*storage, "/present", "recovered");
+    TSA_SUPPRESS_WARNING_FOR_WRITE(storage->zxid) = 2;
+    DB::KeeperStorageSnapshot snapshot(storage.get(), 2, nullptr, ctx->getWriteSnapshotVersion());
+    auto repaired = manager.serializeSnapshotToBuffer(snapshot);
+    auto disk = ctx->getSnapshotDisk();
+
+    /// An older completed recovery may itself have needed repair. A newer incomplete write must
+    /// not hide the last completed generation, regardless of directory iteration order.
+    writeSnapshotBufferToFile(disk, "snapshot_2_recovered_1_aaaaaaaa.bin", damaged);
+    writeSnapshotBufferToFile(disk, "snapshot_2_recovered_2_bbbbbbbb.bin", repaired);
+    writeSnapshotBufferToFile(disk, "snapshot_2_recovered_3_cccccccc.bin", damaged);
+    disk->writeFile("tmp_snapshot_2_recovered_3_cccccccc.bin")->finalize();
+
+    ctx->setRemoveOrphanedNodesOnStartup(false);
+    DB::SnapshotsQueue queue{1};
+    DB::KeeperStateMachine state(nullptr, queue, ctx, nullptr);
+    ASSERT_NO_THROW(state.init());
+    EXPECT_EQ(state.last_commit_index(), 2);
+    EXPECT_EQ(committedNodeData(state.getStorageUnsafe(), "/present"), "recovered");
+    EXPECT_FALSE(committedNodeExists(state.getStorageUnsafe(), "/missing/child"));
+    EXPECT_FALSE(disk->existsFile("snapshot_2_recovered_3_cccccccc.bin"));
+    EXPECT_EQ(snapshotFilesForIdx("./snapshots", 2).size(), 1);
 }
 
 /// The recorded anchor must be the *absent parent* (`/missing`), not the orphaned node itself
@@ -2735,6 +3761,9 @@ TEST_P(CoordinationTestWithCompression, OrphanRemovalRefusesConflictingLogTail)
     auto ctx = makeContextForOrphanRemoval(GetParam().use_lsmt_storage, this->enable_compression, "./snapshots", "./logs");
     writeSnapshotWithOrphans(ctx, this->enable_compression, 2, {"/present"}, {"/missing/child"});
 
+    DB::KeeperSnapshotManager manager(3, ctx, this->enable_compression);
+    auto original_bytes = manager.deserializeLatestSnapshotBufferFromDisk();
+
     DB::KeeperLogStore changelog({}, {}, DB::ReadAheadSettings{}, ctx);
     changelog.init(0, 1000);
     DB::SnapshotsQueue snapshots_queue{1};
@@ -2759,6 +3788,8 @@ TEST_P(CoordinationTestWithCompression, OrphanRemovalRefusesConflictingLogTail)
 
     /// The roots are kept on conflict so the caller can report them; only a clean tail clears them.
     EXPECT_FALSE(state_machine->getRemovedOrphanSubtreeRoots().empty());
+    EXPECT_TRUE(nuraftBuffersEqual(original_bytes, manager.deserializeLatestSnapshotBufferFromDisk()));
+    EXPECT_FALSE(fs::exists(fs::path("./snapshots") / ("orphaned_" + manager.getLatestSnapshotInfo()->path)));
 }
 
 /// A tail entry below a pruned node: its parent is gone, so `Create` would return `ZNONODE`.
@@ -3020,7 +4051,7 @@ TEST_P(CoordinationTestWithCompression, OrphanRemovalAllowsRejectedRecursiveRequ
 
     appendEntry(changelog, makeCreateEntry(*state_machine, "/covered", "covered"));
     appendEntry(changelog, getLogEntryFromZKRequest(0, 1, state_machine->getNextZxid(), make_remove_recursive("/")));
-    appendEntry(changelog, getLogEntryFromZKRequest(0, 1, state_machine->getNextZxid(), make_remove_recursive(DB::keeper_system_path)));
+    appendEntry(changelog, getLogEntryFromZKRequest(0, 1, state_machine->getNextZxid(), make_remove_recursive(String(DB::keeper_system_path))));
     appendEntry(changelog, getLogEntryFromZKRequest(0, 1, state_machine->getNextZxid(), make_recursive_list("/", /*has_watch=*/ true)));
     /// Control: the same recursive listing without a watch is valid and walks the pruned subtree.
     appendEntry(changelog, getLogEntryFromZKRequest(0, 1, state_machine->getNextZxid(), make_recursive_list("/", /*has_watch=*/ false)));

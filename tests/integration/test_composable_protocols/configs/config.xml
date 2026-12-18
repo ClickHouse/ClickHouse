@@ -12,6 +12,11 @@
             <disableProtocols>sslv2,sslv3,tlsv1_3</disableProtocols>
             <preferServerCiphers>true</preferServerCiphers>
         </server>
+        <client>
+            <cipherList>DEFAULT@SECLEVEL=0</cipherList>
+            <verificationMode>none</verificationMode>
+            <extendedVerification>false</extendedVerification>
+        </client>
     </openSSL>
 
     <listen_host>0.0.0.0</listen_host>
@@ -77,6 +82,7 @@
             <disableProtocols>sslv2,sslv3,tlsv1,tlsv1_1,tlsv1_2</disableProtocols>
             <certificateFile>/etc/clickhouse-server/config.d/server.crt</certificateFile>
             <privateKeyFile>/etc/clickhouse-server/config.d/server.key</privateKeyFile>
+            <cipherSuites>TLS_AES_256_GCM_SHA384</cipherSuites>
         </https_tls1_3>
         <https_no_tls1_3>
             <type>tls</type>
@@ -88,6 +94,95 @@
             <certificateFile>/etc/clickhouse-server/config.d/server.crt</certificateFile>
             <privateKeyFile>/etc/clickhouse-server/config.d/server.key</privateKeyFile>
         </https_no_tls1_3>
+        <https_seclevel0>
+            <type>tls</type>
+            <impl>http</impl>
+            <host>0.0.0.0</host>
+            <port>8448</port>
+            <description>https protocol with the OpenSSL security level lowered to 0</description>
+            <cipherList>DEFAULT@SECLEVEL=0</cipherList>
+            <certificateFile>/etc/clickhouse-server/config.d/server.crt</certificateFile>
+            <privateKeyFile>/etc/clickhouse-server/config.d/server.key</privateKeyFile>
+        </https_seclevel0>
+        <https_tls1_1_only>
+            <type>tls</type>
+            <impl>http</impl>
+            <host>0.0.0.0</host>
+            <port>8449</port>
+            <description>https protocol with TLSv1_1 only</description>
+            <cipherList>DEFAULT@SECLEVEL=0</cipherList>
+            <requireTLSv1_1>true</requireTLSv1_1>
+            <disableProtocols>sslv2,sslv3,tlsv1_2,tlsv1_3</disableProtocols>
+            <certificateFile>/etc/clickhouse-server/config.d/server.crt</certificateFile>
+            <privateKeyFile>/etc/clickhouse-server/config.d/server.key</privateKeyFile>
+        </https_tls1_1_only>
+        <https_tls1_1_minimum>
+            <type>tls</type>
+            <impl>http</impl>
+            <host>0.0.0.0</host>
+            <port>8450</port>
+            <description>https protocol with TLSv1_1 or newer</description>
+            <cipherList>DEFAULT@SECLEVEL=0</cipherList>
+            <requireTLSv1_1>true</requireTLSv1_1>
+            <certificateFile>/etc/clickhouse-server/config.d/server.crt</certificateFile>
+            <privateKeyFile>/etc/clickhouse-server/config.d/server.key</privateKeyFile>
+        </https_tls1_1_minimum>
+        <https_tls1_minimum>
+            <type>tls</type>
+            <impl>http</impl>
+            <host>0.0.0.0</host>
+            <port>8451</port>
+            <description>https protocol with TLSv1 or newer</description>
+            <cipherList>DEFAULT@SECLEVEL=0</cipherList>
+            <requireTLSv1>true</requireTLSv1>
+            <certificateFile>/etc/clickhouse-server/config.d/server.crt</certificateFile>
+            <privateKeyFile>/etc/clickhouse-server/config.d/server.key</privateKeyFile>
+        </https_tls1_minimum>
+        <https_tls1_2_minimum>
+            <type>tls</type>
+            <impl>http</impl>
+            <host>0.0.0.0</host>
+            <port>8452</port>
+            <description>https protocol with TLSv1_2 or newer</description>
+            <cipherList>DEFAULT@SECLEVEL=0</cipherList>
+            <requireTLSv1_2>true</requireTLSv1_2>
+            <certificateFile>/etc/clickhouse-server/config.d/server.crt</certificateFile>
+            <privateKeyFile>/etc/clickhouse-server/config.d/server.key</privateKeyFile>
+        </https_tls1_2_minimum>
+        <tcp_secure_tls1_only>
+            <type>tls</type>
+            <impl>tcp</impl>
+            <host>0.0.0.0</host>
+            <port>9442</port>
+            <description>secure native protocol with TLSv1 only</description>
+            <cipherList>DEFAULT@SECLEVEL=0</cipherList>
+            <requireTLSv1>true</requireTLSv1>
+            <disableProtocols>sslv2,sslv3,tlsv1_1,tlsv1_2,tlsv1_3</disableProtocols>
+            <certificateFile>/etc/clickhouse-server/config.d/server.crt</certificateFile>
+            <privateKeyFile>/etc/clickhouse-server/config.d/server.key</privateKeyFile>
+        </tcp_secure_tls1_only>
+        <tcp_secure_tls1_1_only>
+            <type>tls</type>
+            <impl>tcp</impl>
+            <host>0.0.0.0</host>
+            <port>9443</port>
+            <description>secure native protocol with TLSv1_1 only</description>
+            <cipherList>DEFAULT@SECLEVEL=0</cipherList>
+            <requireTLSv1_1>true</requireTLSv1_1>
+            <disableProtocols>sslv2,sslv3,tlsv1_2,tlsv1_3</disableProtocols>
+            <certificateFile>/etc/clickhouse-server/config.d/server.crt</certificateFile>
+            <privateKeyFile>/etc/clickhouse-server/config.d/server.key</privateKeyFile>
+        </tcp_secure_tls1_1_only>
+        <tcp_secure_tls1_3_only>
+            <type>tls</type>
+            <impl>tcp</impl>
+            <host>0.0.0.0</host>
+            <port>9444</port>
+            <description>secure native protocol with TLSv1_3 only</description>
+            <disableProtocols>sslv2,sslv3,tlsv1,tlsv1_1,tlsv1_2</disableProtocols>
+            <certificateFile>/etc/clickhouse-server/config.d/server.crt</certificateFile>
+            <privateKeyFile>/etc/clickhouse-server/config.d/server.key</privateKeyFile>
+        </tcp_secure_tls1_3_only>
         <http_proxy>
             <type>proxy1</type>
             <impl>http</impl>
@@ -98,8 +193,6 @@
     </protocols>
 
     <!--tcp_port>9010</tcp_port--> 
-
-    <validate_tcp_client_information>true</validate_tcp_client_information>
 
     <query_log>
         <database>system</database>

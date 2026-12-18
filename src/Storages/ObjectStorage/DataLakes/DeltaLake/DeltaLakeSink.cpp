@@ -22,9 +22,15 @@ namespace Setting
     extern const SettingsBool delta_lake_accurate_write_cast;
 }
 
+namespace ErrorCodes
+{
+    extern const int FAULT_INJECTED;
+}
+
 namespace FailPoints
 {
     extern const char delta_lake_write_cancel_in_commit_window[];
+    extern const char delta_lake_write_throw_before_commit[];
 }
 
 DeltaLakeSink::DeltaLakeSink(
@@ -33,6 +39,7 @@ DeltaLakeSink::DeltaLakeSink(
     ContextPtr context_,
     SharedHeader sample_block_,
     const std::optional<FormatSettings> & format_settings_,
+    FormatFilterInfoPtr format_filter_info_,
     const String & format,
     const String & compression_method)
     : SinkToStorage(sample_block_)
@@ -40,6 +47,7 @@ DeltaLakeSink::DeltaLakeSink(
     , delta_transaction(delta_transaction_)
     , object_storage(object_storage_)
     , format_settings(format_settings_)
+    , format_filter_info(std::move(format_filter_info_))
     , sample_block(sample_block_)
     , write_header(DeltaLake::makeDeltaWriteHeader(*sample_block_, delta_transaction_->getWriteSchema()))
     , data_file_max_rows(context_->getSettingsRef()[Setting::delta_lake_insert_max_rows_in_data_file])
@@ -94,7 +102,8 @@ DeltaLakeSink::StorageSinkPtr DeltaLakeSink::createStorageSink() const
         write_header,
         getContext(),
         write_format,
-        write_compression_method);
+        write_compression_method,
+        format_filter_info);
 }
 
 void DeltaLakeSink::consume(Chunk & chunk)
@@ -120,7 +129,8 @@ void DeltaLakeSink::consume(Chunk & chunk)
 
 void DeltaLakeSink::onFinish()
 {
-    if (isCancelled())
+    /// A commit with an empty file list is not a no-op: it still appends a version holding only `commitInfo`.
+    if (isCancelled() || data_files.empty())
         return;
 
     std::vector<DeltaLake::WriteTransaction::CommitFile> files;
@@ -140,6 +150,12 @@ void DeltaLakeSink::onFinish()
     fiu_do_on(FailPoints::delta_lake_write_cancel_in_commit_window, {
         if (auto query_context = CurrentThread::tryGetQueryContext())
             query_context->killCurrentQuery();
+    });
+
+    /// Test-only hook: fail between the finalized data files and the commit, exercising the
+    /// cleanup of already-uploaded files for a failed commit.
+    fiu_do_on(FailPoints::delta_lake_write_throw_before_commit, {
+        throw Exception(ErrorCodes::FAULT_INJECTED, "Injected failure before the Delta commit");
     });
 
     try

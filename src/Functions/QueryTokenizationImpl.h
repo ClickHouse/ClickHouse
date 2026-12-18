@@ -8,7 +8,7 @@
 ///   #undef ENUM_TYPE
 #define ENUM8_ENTRY_(NAME) {#NAME, static_cast<Int8>(ENUM_TYPE::NAME)},
 #define MAKE_ENUM8_TYPE(APPLY_MACRO) \
-    std::make_shared<DataTypeEnum8>(DataTypeEnum8::Values{APPLY_MACRO(ENUM8_ENTRY_)})
+    make_intrusive<DataTypeEnum8>(DataTypeEnum8::Values{APPLY_MACRO(ENUM8_ENTRY_)})
 
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnString.h>
@@ -21,6 +21,7 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/IFunction.h>
+#include <Interpreters/CancellationBudget.h>
 #include <Interpreters/Context.h>
 
 
@@ -51,7 +52,10 @@ struct QueryTokenizationSettings
 ///                          PaddedPODArray<UInt64> & data_end,
 ///                          PaddedPODArray<Int8> & data_type,
 ///                          size_t & total,
-///                          const QueryTokenizationSettings & settings);
+///                          const QueryTokenizationSettings & settings,
+///                          CancellationBudget & budget);
+/// and has to charge `budget` for the text it lexes or parses, so that a single long row is
+/// interruptible as well.
 template <typename Impl>
 class FunctionQueryTokenization final : public IFunction
 {
@@ -74,22 +78,30 @@ public:
         }
     }
 
-    String getName() const override { return name; }
-    size_t getNumberOfArguments() const override { return 1; }
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo &) const override { return true; }
-    bool useDefaultImplementationForConstants() const override { return true; }
+    [[nodiscard]] String getName() const override { return name; }
+    [[nodiscard]] size_t getNumberOfArguments() const override { return 1; }
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo &) const override { return true; }
+    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
 
-    DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
+    [[nodiscard]] String getSignatureString() const override
     {
-        FunctionArgumentDescriptors args{{"query", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isString), nullptr, "String"}};
-        validateFunctionArguments(*this, arguments, args);
-
-        DataTypes types{std::make_shared<DataTypeUInt64>(), std::make_shared<DataTypeUInt64>(), Impl::makeEnumType()};
-        Strings names{"begin", "end", "type"};
-        return std::make_shared<DataTypeArray>(std::make_shared<DataTypeTuple>(std::move(types), std::move(names)));
+        /// The "type" tuple element is an Enum8 with a non-trivial member list that the
+        /// signature grammar cannot lex directly — embed the rendered name as a double-quoted
+        /// type literal (take-this-name-verbatim). Backslash-escape per double-quoted string
+        /// rules; the rendered Enum name contains single quotes, which need no escaping here.
+        String enum_type = Impl::makeEnumType()->getName();
+        String escaped;
+        escaped.reserve(enum_type.size() + 16);
+        for (char c : enum_type)
+        {
+            if (c == '"' || c == '\\')
+                escaped += '\\';
+            escaped += c;
+        }
+        return "(String) -> Array(Tuple(begin UInt64, end UInt64, type \"" + escaped + "\"))";
     }
 
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
         const ColumnString & col_query = assert_cast<const ColumnString &>(*arguments[0].column);
 
@@ -105,12 +117,17 @@ public:
         offsets.resize(input_rows_count);
 
         size_t total = 0;
+        const std::function<void()> check_cancellation = makeCancellationCheck(name);
+        CancellationBudget budget(check_cancellation);
 
         for (size_t i = 0; i < input_rows_count; ++i)
         {
             std::string_view query = col_query.getDataAt(i);
 
-            Impl::processRow(query, data_begin, data_end, data_type, total, parser_settings);
+            /// The row itself; `processRow` charges for the text as it goes through it.
+            budget.chargeUnits(1);
+
+            Impl::processRow(query, data_begin, data_end, data_type, total, parser_settings, budget);
 
             offsets[i] = total;
         }

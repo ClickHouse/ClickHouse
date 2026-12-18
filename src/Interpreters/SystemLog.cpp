@@ -1,4 +1,5 @@
 #include <Interpreters/SystemLog.h>
+#include <Interpreters/SystemLogSettingsFromConfig.h>
 #include <Common/Exception.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Daemon/BaseDaemon.h>
@@ -9,12 +10,17 @@
 #include <Common/FieldVisitorToString.h>
 #include <Common/Logger.h>
 #include <Common/SystemLogBase.h>
+#include <Common/ThreadGroupSwitcher.h>
+#include <Common/ThreadStatus.h>
 #include <Common/logger_useful.h>
 #include <Common/quoteString.h>
 #include <Common/setThreadName.h>
 #include <Common/StringUtils.h>
 #include <Core/ServerSettings.h>
 #include <Core/UUID.h>
+#include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeMap.h>
+#include <DataTypes/DataTypeString.h>
 #include <Interpreters/AsynchronousInsertLog.h>
 #include <Interpreters/AsynchronousMetricLog.h>
 #include <Interpreters/BackupLog.h>
@@ -48,20 +54,24 @@
 #include <Interpreters/DeadLetterQueue.h>
 #include <Interpreters/SessionLog.h>
 #include <Interpreters/TextLog.h>
+#include <Interpreters/TraceCollector.h>
 #include <Interpreters/TraceLog.h>
 #include <Interpreters/TransactionsInfoLog.h>
 #include <Interpreters/ZooKeeperLog.h>
 #include <Interpreters/AggregatedZooKeeperLog.h>
 #include <IO/WriteHelpers.h>
 #include <Parsers/ASTAlterQuery.h>
+#include <Parsers/ASTAssignment.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTFunction.h>
+#include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTInsertQuery.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTRenameQuery.h>
 #include <Parsers/ASTSetQuery.h>
 #include <Parsers/CommonParsers.h>
+#include <Parsers/ExpressionListParsers.h>
 #include <Parsers/parseQuery.h>
 #include <Parsers/ParserCreateQuery.h>
 #include <Parsers/ParserSetQuery.h>
@@ -79,6 +89,7 @@
 
 #include <fmt/core.h>
 #include <fmt/ranges.h>
+#include <Databases/IDatabase.h>
 
 
 namespace ProfileEvents
@@ -92,6 +103,7 @@ namespace DB
 namespace FailPoints
 {
     extern const char sleep_in_logs_flush[];
+    extern const char system_log_flush_throw[];
 }
 
 namespace ServerSetting
@@ -102,6 +114,7 @@ namespace ServerSetting
 namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
+    extern const int FAULT_INJECTED;
     extern const int LOGICAL_ERROR;
 }
 
@@ -133,6 +146,18 @@ void flushAsyncTextLogsIfPossible()
 /// `ALIAS` columns keep it query-compatible with the older `wide` schema.
 constexpr auto DEFAULT_METRIC_LOG_SCHEMA_TYPE = "bucketed";
 
+bool getSystemTableSkipAliasColumnsOption(const Poco::Util::AbstractConfiguration & config)
+{
+    if (config.has("system_tables.skip_alias_columns"))
+        return config.getBool("system_tables.skip_alias_columns");
+    if (config.has("default_system_log_flush_policy.skip_alias_columns"))
+    {
+        LOG_WARNING(getLogger("SystemLog"), "Using deprecated default_system_log_flush_policy.skip_alias_columns, please use system_tables.skip_alias_columns instead");
+        return config.getBool("default_system_log_flush_policy.skip_alias_columns");
+    }
+    return false;
+}
+
 /// The schema of `system.metric_log` configured in `config_prefix`.
 ///
 /// The `bucketed` schema is the default, but it needs two things that the configuration can take
@@ -144,12 +169,13 @@ constexpr auto DEFAULT_METRIC_LOG_SCHEMA_TYPE = "bucketed";
 /// - the bucketed `Map` serialization comes from the default table definition, and an explicit
 ///   `engine` in the configuration replaces it, which would give a table with the shape of the
 ///   `bucketed` schema but without the bucketed reads that motivate it.
+
 String getMetricLogSchemaType(const Poco::Util::AbstractConfiguration & config, const String & config_prefix)
 {
     if (config.has(config_prefix + ".schema_type"))
         return config.getString(config_prefix + ".schema_type");
 
-    if (DefaultSystemLogFlushPolicy(config).shouldSkipAliasColumns())
+    if (getSystemTableSkipAliasColumnsOption(config))
         return "wide";
 
     if (config.has(config_prefix + ".engine"))
@@ -158,20 +184,49 @@ String getMetricLogSchemaType(const Poco::Util::AbstractConfiguration & config, 
     return DEFAULT_METRIC_LOG_SCHEMA_TYPE;
 }
 
+/// What the configuration of a system log takes from the class of the log.
+struct SystemLogDefaults
+{
+    const char * partition_by = "";
+    const char * ttl = "";
+    const char * order_by = "";
+    const char * engine_settings = "";
+    SystemLogQueueDefaults queue;
+    bool turn_off_logger = false;
+
+    template <typename TSystemLog>
+    static SystemLogDefaults of()
+    {
+        return
+        {
+            .partition_by = TSystemLog::getDefaultPartitionBy(),
+            .ttl = TSystemLog::getDefaultTTL(),
+            .order_by = TSystemLog::getDefaultOrderBy(),
+            .engine_settings = TSystemLog::getDefaultEngineSettings(),
+            .queue = SystemLogQueueDefaults::of<TSystemLog>(),
+            .turn_off_logger = TSystemLog::shouldTurnOffLogger(),
+        };
+    }
+};
+
 constexpr size_t DEFAULT_METRIC_LOG_COLLECT_INTERVAL_MILLISECONDS = 1000;
 constexpr size_t DEFAULT_ERROR_LOG_COLLECT_INTERVAL_MILLISECONDS = 1000;
 constexpr size_t DEFAULT_AGGREGATED_ZOOKEEPER_LOG_COLLECT_INTERVAL_MILLISECONDS = 1000;
 
 /// Creates a system log with MergeTree engine using parameters from config
-template <typename TSystemLog>
-std::shared_ptr<TSystemLog> createSystemLog(
-    ContextPtr context,
+/// This function reads the parameters, and `createSystemLog` below creates the log. It is not a template, so that it is
+/// compiled once and not for every system log. Returns nothing if the log is not in the configuration.
+/// `engine_settings_mismatches` are the differences of the engine from `SystemLogDefaults::engine_settings`.
+std::optional<SystemLogSettings> readSystemLogSettings(
+    const ContextPtr & context,
     const String & default_database_name,
     const String & default_table_name,
     const Poco::Util::AbstractConfiguration & config,
     const String & config_prefix,
     const String & comment,
-    const char * documentation_source = SYSTEM_LOG_DOCUMENTATION_SOURCE)
+    const char * documentation_source,
+    const SystemLogDefaults & defaults,
+    Strings & engine_settings_mismatches)
 {
     if (!config.has(config_prefix))
     {
@@ -235,28 +290,27 @@ std::shared_ptr<TSystemLog> createSystemLog(
         log_settings.engine = "ENGINE = MergeTree";
 
         /// PARTITION expr is not necessary.
-        String partition_by = config.getString(config_prefix + ".partition_by", TSystemLog::getDefaultPartitionBy());
+        String partition_by = getSystemTableOption<std::string>("partition_by", config, config_prefix).value_or(defaults.partition_by);
         if (!partition_by.empty())
             log_settings.engine += " PARTITION BY (" + partition_by + ")";
 
         /// TTL expr is not necessary.
-        String ttl = config.getString(config_prefix + ".ttl", "");
+        String ttl = getSystemTableOption<std::string>("ttl", config, config_prefix).value_or(defaults.ttl);
         if (!ttl.empty())
             log_settings.engine += " TTL " + ttl;
 
         /// ORDER BY expr is necessary.
-        String order_by = config.getString(config_prefix + ".order_by", TSystemLog::getDefaultOrderBy());
+        String order_by = getSystemTableOption<std::string>("order_by", config, config_prefix).value_or(defaults.order_by);
         log_settings.engine += " ORDER BY (" + order_by + ")";
 
-        /// SETTINGS expr is not necessary.
-        ///   https://clickhouse.com/docs/reference/engines/table-engines/mergetree-family/mergetree#settings
-        ///
         /// STORAGE POLICY expr is retained for backward compatible.
-        String storage_policy = config.getString(config_prefix + ".storage_policy", "");
-        String settings = config.getString(config_prefix + ".settings", "");
+        String storage_policy = getSystemTableOption<std::string>("storage_policy", config, config_prefix).value_or("");
+        /// Optional SETTINGS expr.
+        String settings = getSystemTableOption<std::string>("settings", config, config_prefix).value_or("");
+
         /// Some logs add engine settings to the default table definition
         /// (e.g. the bucketed Map serialization for the 'bucketed' schema of metric_log).
-        String merged_settings = TSystemLog::getDefaultEngineSettings();
+        String merged_settings = defaults.engine_settings;
         if (!storage_policy.empty())
             merged_settings += String(merged_settings.empty() ? "" : ", ") + "storage_policy = " + quoteString(storage_policy);
         /// If 'storage_policy' is repeated, the 'settings' configuration is preferred.
@@ -276,8 +330,7 @@ std::shared_ptr<TSystemLog> createSystemLog(
     /// the `bucketed` schema of `metric_log`) but are missing or have a different value in the
     /// parsed engine. Compare the parsed settings rather than the text of the engine, because a
     /// substring search would also match `map_serialization_version_for_zero_level_parts`.
-    Strings engine_settings_mismatches;
-    if (const String default_engine_settings = TSystemLog::getDefaultEngineSettings(); !default_engine_settings.empty())
+    if (const String default_engine_settings = defaults.engine_settings; !default_engine_settings.empty())
     {
         ParserSetQuery default_settings_parser(/* parse_only_internals_ = */ true, /* shorthand_syntax_ = */ false);
         auto default_settings_ast = parseQuery(default_settings_parser, default_engine_settings,
@@ -285,8 +338,15 @@ std::shared_ptr<TSystemLog> createSystemLog(
 
         const auto * engine_storage = storage_with_comment.storage ? storage_with_comment.storage->as<ASTStorage>() : nullptr;
         const auto * engine_settings = engine_storage ? engine_storage->settings : nullptr;
+        /// A setting omitted from the engine takes the effective `MergeTree` default, which may already be the required value.
+        const bool is_replicated = engine_storage && engine_storage->engine && engine_storage->engine->name.starts_with("Replicated");
+        const MergeTreeSettings & effective_defaults = is_replicated ? context->getReplicatedMergeTreeSettings() : context->getMergeTreeSettings();
         for (const auto & required : default_settings_ast->as<ASTSetQuery &>().changes)
         {
+            /// It only controls how zero-level parts are written before merges, not the bucket layout of merged parts.
+            if (required.name == "map_serialization_version_for_zero_level_parts")
+                continue;
+
             /// The last occurrence wins, e.g. when `settings` from the configuration override the defaults.
             const Field * actual = nullptr;
             if (engine_settings)
@@ -294,7 +354,10 @@ std::shared_ptr<TSystemLog> createSystemLog(
                     if (change.name == required.name)
                         actual = &change.value;
             if (!actual)
-                engine_settings_mismatches.push_back(fmt::format("{} is not set", required.name));
+            {
+                if (effective_defaults.get(required.name) != required.value)
+                    engine_settings_mismatches.push_back(fmt::format("{} is not set", required.name));
+            }
             else if (*actual != required.value)
                 engine_settings_mismatches.push_back(fmt::format("{} = {} instead of {}",
                     required.name, applyVisitor(FieldVisitorToString(), *actual), applyVisitor(FieldVisitorToString(), required.value)));
@@ -335,39 +398,36 @@ std::shared_ptr<TSystemLog> createSystemLog(
                             " at least one of 'merge_rotated_tables' and 'cluster' has to be specified");
     }
 
-    log_settings.queue_settings.flush_interval_milliseconds = config.getUInt64(config_prefix + ".flush_interval_milliseconds",
-                                                                               TSystemLog::getDefaultFlushIntervalMilliseconds());
+    readSystemLogQueueSettingsFromConfig(log_settings.queue_settings, config, config_prefix, defaults.queue);
 
-    log_settings.queue_settings.max_size_rows = config.getUInt64(config_prefix + ".max_size_rows",
-                                                                 TSystemLog::getDefaultMaxSize());
+    log_settings.flush_overcommit_wait_time_microseconds
+        = getSystemTableOption<size_t>("flush_overcommit_wait_time_microseconds", config, config_prefix).value_or(5'000'000);
 
-    if (log_settings.queue_settings.max_size_rows < 1)
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "{0}.max_size_rows {1} should be 1 at least",
-                        config_prefix,
-                        log_settings.queue_settings.max_size_rows);
+    log_settings.queue_settings.turn_off_logger = defaults.turn_off_logger;
 
-    log_settings.queue_settings.reserved_size_rows = config.getUInt64(config_prefix + ".reserved_size_rows",
-                                                                      TSystemLog::getDefaultReservedSize());
+    return log_settings;
+}
 
-    if (log_settings.queue_settings.max_size_rows < log_settings.queue_settings.reserved_size_rows)
-    {
-         throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                         "{0}.max_size_rows {1} should be greater or equal to {0}.reserved_size_rows {2}",
-                         config_prefix,
-                         log_settings.queue_settings.max_size_rows,
-                         log_settings.queue_settings.reserved_size_rows);
-    }
-
-    log_settings.queue_settings.buffer_size_rows_flush_threshold = config.getUInt64(config_prefix + ".buffer_size_rows_flush_threshold",
-                                                                                    log_settings.queue_settings.max_size_rows / 2);
-
-    log_settings.queue_settings.notify_flush_on_crash = config.getBool(config_prefix + ".flush_on_crash",
-                                                                       TSystemLog::shouldNotifyFlushOnCrash());
+template <typename TSystemLog>
+std::shared_ptr<TSystemLog> createSystemLog(
+    ContextPtr context,
+    const String & default_database_name,
+    const String & default_table_name,
+    const Poco::Util::AbstractConfiguration & config,
+    const String & config_prefix,
+    const String & comment,
+    const char * documentation_source = SYSTEM_LOG_DOCUMENTATION_SOURCE)
+{
+    Strings engine_settings_mismatches;
+    auto settings = readSystemLogSettings(
+        context, default_database_name, default_table_name, config, config_prefix, comment, documentation_source,
+        SystemLogDefaults::of<TSystemLog>(), engine_settings_mismatches);
+    if (!settings)
+        return {};
+    SystemLogSettings & log_settings = *settings;
 
     if constexpr (std::is_same_v<TSystemLog, TraceLog>)
         log_settings.symbolize_traces = config.getBool(config_prefix + ".symbolize", true);
-
-    log_settings.queue_settings.turn_off_logger = TSystemLog::shouldTurnOffLogger();
 
     if constexpr (std::is_same_v<TSystemLog, MetricLog>)
     {
@@ -650,7 +710,7 @@ constexpr String getLowerCaseAndRemoveUnderscores(const String & name)
 }
 }
 
-void SystemLogs::flushImpl(const std::vector<std::pair<String, String>> & names, bool should_prepare_tables_anyway, bool ignore_errors)
+void SystemLogs::flushImpl(const VectorWithMemoryTracking<std::pair<String, String>> & names, bool should_prepare_tables_anyway, bool ignore_errors)
 {
     std::vector<std::pair<ISystemLog *, ISystemLog::Index>> logs_to_wait;
 
@@ -658,6 +718,10 @@ void SystemLogs::flushImpl(const std::vector<std::pair<String, String>> & names,
     {
         if (text_log)
             flushAsyncTextLogsIfPossible();
+
+        /// Not at shutdown (`ignore_errors`), which a stuck collector would delay.
+        if (trace_log && !ignore_errors)
+            TraceCollector::flush();
 
         for (auto * log : getAllLogs())
         {
@@ -723,6 +787,8 @@ void SystemLogs::flushImpl(const std::vector<std::pair<String, String>> & names,
 
             if (log == text_log.get())
                 flushAsyncTextLogsIfPossible();
+            else if (log == trace_log.get())
+                TraceCollector::flush();
 
             log->flushBufferToLog(std::chrono::system_clock::now());
 
@@ -753,7 +819,7 @@ void SystemLogs::flushImpl(const std::vector<std::pair<String, String>> & names,
     }
 }
 
-void SystemLogs::flush(const std::vector<std::pair<String, String>> & names)
+void SystemLogs::flush(const VectorWithMemoryTracking<std::pair<String, String>> & names)
 {
     flushImpl(names, /*should_prepare_tables_anyway=*/ true, /*ignore_errors=*/ false);
 }
@@ -766,9 +832,21 @@ void SystemLogs::flushAndShutdown()
 
 void SystemLogs::shutdown()
 {
+    /// Shut down every log even if one of them throws: otherwise the saving threads of the remaining logs are not
+    /// joined. Also, the constructor calls this in its `catch` block, where an exception from here would replace the
+    /// original error.
     auto logs = getAllLogs();
     for (auto & log : logs)
-        log->shutdown();
+    {
+        try
+        {
+            log->shutdown();
+        }
+        catch (...)
+        {
+            tryLogCurrentException(__PRETTY_FUNCTION__);
+        }
+    }
 }
 
 void SystemLogs::handleCrash()
@@ -805,39 +883,46 @@ void SystemLogs::handleCrash()
     }
 }
 
-template <typename LogElement>
-SystemLog<LogElement>::SystemLog(
+SystemLogImpl::SystemLogImpl(
     ContextPtr context_,
     const SystemLogSettings & settings_,
-    std::shared_ptr<SystemLogQueue<LogElement>> queue_)
-    : Base(settings_.queue_settings, queue_)
+    std::shared_ptr<SystemLogQueueBase> queue_,
+    const SystemLogElementInfo & log_element_)
+    : Base(std::move(queue_))
     , WithContext(context_)
     , log(getLogger("SystemLog (" + settings_.queue_settings.database + "." + settings_.queue_settings.table + ")"))
+    , log_element(log_element_)
     , table_id(settings_.queue_settings.database, settings_.queue_settings.table)
     , union_table_id(settings_.queue_settings.database, "all_" + settings_.queue_settings.table)
     , storage_def(settings_.engine)
     , union_table_merge_rotated_tables(settings_.union_table_merge_rotated_tables)
     , union_table_cluster(settings_.union_table_cluster)
-    , flush_policy(std::make_unique<DefaultSystemLogFlushPolicy>(context_->getConfigRef()))
+    , flush_overcommit_wait_time_microseconds(settings_.flush_overcommit_wait_time_microseconds)
+    , flush_memory_tracker_description("System log flush of " + table_id.getFullTableName())
+    , flush_policy(std::make_unique<DefaultSystemLogFlushPolicy>(getSystemTableSkipAliasColumnsOption(context_->getConfigRef())))
 {
+    /// The columns are taken once, not in every iteration of the loop: with `-fstrict-vtable-pointers`, clang deletes
+    /// the second iteration of a loop that creates an object with a vtable in every iteration,
+    /// see https://github.com/llvm/llvm-project/issues/247718
+    const ColumnsDescription columns = log_element.getColumnsDescription();
     for (const auto * column : {"clickhouse_version", "system_processor"})
-        if (!LogElement::getColumnsDescription().has(column))
+        if (!columns.has(column))
             throw Exception(ErrorCodes::LOGICAL_ERROR, "System log {} does not declare the common column {}", table_id.getNameForLogs(), column);
 
     create_query = getCreateTableQuery()->formatWithSecretsOneLine();
     if (union_table_merge_rotated_tables || !union_table_cluster.empty())
         union_create_query = getCreateUnionTableQuery()->formatWithSecretsOneLine();
     chassert(settings_.queue_settings.database == DatabaseCatalog::SYSTEM_DATABASE);
+
+    SystemLogMetrics::createFlushCounters(table_id.getDatabaseName(), table_id.getTableName());
 }
 
-template <typename LogElement>
-SystemLog<LogElement>::~SystemLog()
+SystemLogImpl::~SystemLogImpl()
 {
     Base::stopFlushThread();
 }
 
-template <typename LogElement>
-void SystemLog<LogElement>::shutdown()
+void SystemLogImpl::shutdown()
 {
     Base::stopFlushThread();
 
@@ -847,8 +932,7 @@ void SystemLog<LogElement>::shutdown()
 }
 
 
-template <typename LogElement>
-void SystemLog<LogElement>::savingThreadFunction()
+void SystemLogImpl::savingThreadFunction()
 {
     DB::setThreadName(ThreadName::SYSTEM_LOG_FLUSH);
 
@@ -864,9 +948,9 @@ void SystemLog<LogElement>::savingThreadFunction()
                 return;
             }
 
-            if (!result.logs.empty())
+            if (result.logs)
             {
-                flushImpl(result.logs, result.last_log_index);
+                flushImpl(*result.logs, result.last_log_index);
             }
             else if (result.create_table_force)
             {
@@ -876,14 +960,14 @@ void SystemLog<LogElement>::savingThreadFunction()
         }
         catch (...)
         {
-            tryLogCurrentException(__PRETTY_FUNCTION__);
+            /// The logger has the name of the table.
+            tryLogCurrentException(log);
         }
     }
 }
 
 
-template <typename LogElement>
-void SystemLog<LogElement>::flushImpl(const std::vector<LogElement> & to_flush, uint64_t to_flush_end)
+void SystemLogImpl::flushImpl(const SystemLogQueueBase::Batch & to_flush, uint64_t to_flush_end)
 {
     auto component_guard = Coordination::setCurrentComponent("SystemLog::flushImpl");
     Stopwatch stopwatch;
@@ -904,6 +988,11 @@ void SystemLog<LogElement>::flushImpl(const std::vector<LogElement> & to_flush, 
             sleepForSeconds(30);
         });
 
+        fiu_do_on(FailPoints::system_log_flush_throw,
+        {
+            throw Exception(ErrorCodes::FAULT_INJECTED, "Failed to flush system log {}", table_id.getNameForLogs());
+        });
+
         /// We check for existence of the table and create it as needed at every
         /// flush. This is done to allow user to drop the table at any moment
         /// (new empty table will be created automatically). BTW, flush method
@@ -912,8 +1001,20 @@ void SystemLog<LogElement>::flushImpl(const std::vector<LogElement> & to_flush, 
         prepare_table_time = stopwatch.elapsedMilliseconds();
         stopwatch.restart();
 
+        /// With its own thread group, the flush (also in pool threads that inherit the group) asks the overcommit tracker
+        /// to stop another query when the server memory limit is reached, instead of failing. It is not in `ProcessList`,
+        /// so it is never stopped itself.
+        ThreadGroupPtr flush_thread_group;
+        if (flush_overcommit_wait_time_microseconds != 0)
+        {
+            flush_thread_group = ThreadGroup::createWithoutQueryContext(getContext());
+            flush_thread_group->memory_tracker.setDescription(flush_memory_tracker_description.c_str());
+            flush_thread_group->memory_tracker.setOvercommitWaitingTime(flush_overcommit_wait_time_microseconds);
+        }
+        ThreadGroupSwitcher thread_group_switcher(flush_thread_group, ThreadName::SYSTEM_LOG_FLUSH);
+
         ColumnsWithTypeAndName log_element_columns;
-        auto log_element_names_and_types = LogElement::getColumnsDescription();
+        auto log_element_names_and_types = log_element.getColumnsDescription();
 
         for (const auto & name_and_type : log_element_names_and_types.getAll())
             log_element_columns.emplace_back(name_and_type.type, name_and_type.name);
@@ -925,8 +1026,7 @@ void SystemLog<LogElement>::flushImpl(const std::vector<LogElement> & to_flush, 
         for (auto & column : columns)
             column->reserve(to_flush.size());
 
-        for (const auto & elem : to_flush)
-            elem.appendToBlock(columns);
+        to_flush.appendToBlock(columns);
 
         block.setColumns(std::move(columns));
         prepare_insert_data_to_block = stopwatch.elapsedMilliseconds();
@@ -970,12 +1070,17 @@ void SystemLog<LogElement>::flushImpl(const std::vector<LogElement> & to_flush, 
         flush_policy->afterFlush(io, is_manual_flush, flush_size);
         execute_insert_time = stopwatch.elapsedMilliseconds();
         stopwatch.restart();
+
+        /// This must stay the last statement of the `try` block: if a later statement throws,
+        /// the same flush is counted both as a success and as a failure.
+        SystemLogMetrics::onFlushSuccess(table_id.getDatabaseName(), table_id.getTableName(), flush_size);
     }
     catch (...)
     {
         if (is_manual_flush)
             flush_policy->cancelManualFlush();
         ProfileEvents::increment(ProfileEvents::SystemLogErrorOnFlush);
+        SystemLogMetrics::onFlushFailure(table_id.getDatabaseName(), table_id.getTableName(), flush_size);
         tryLogCurrentException(__PRETTY_FUNCTION__, fmt::format("Failed to flush system log {} with {} entries up to offset {}",
             table_id.getNameForLogs(), to_flush.size(), to_flush_end));
     }
@@ -998,14 +1103,12 @@ void SystemLog<LogElement>::flushImpl(const std::vector<LogElement> & to_flush, 
         LOG_TRACE(log, "Flushed system log up to offset {}. Entries {}. ({} ms)", to_flush_end, flush_size, total_time);
 }
 
-template <typename LogElement>
-StoragePtr SystemLog<LogElement>::getStorage() const
+StoragePtr SystemLogImpl::getStorage() const
 {
     return DatabaseCatalog::instance().tryGetTable(table_id, getContext());
 }
 
-template <typename LogElement>
-void SystemLog<LogElement>::prepareTable()
+void SystemLogImpl::prepareTable()
 {
     auto component_guard = Coordination::setCurrentComponent("SystemLog::prepareTable");
     String description = table_id.getNameForLogs();
@@ -1025,9 +1128,9 @@ void SystemLog<LogElement>::prepareTable()
             auto old_create_query_ast = getCreateTableQueryClean(table_id, getContext());
             auto expected_create_query_ast = getCreateTableQuery();
 
-            auto & expected_create = expected_create_query_ast->template as<ASTCreateQuery &>();
+            auto & expected_create = expected_create_query_ast->as<ASTCreateQuery &>();
             const String expected_comment = expected_create.comment
-                ? expected_create.comment->template as<ASTLiteral &>().value.template safeGet<String>()
+                ? expected_create.comment->as<ASTLiteral &>().value.safeGet<String>()
                 : String{};
 
             auto format_without_comment = [](ASTPtr query_ast)
@@ -1109,7 +1212,10 @@ void SystemLog<LogElement>::prepareTable()
             query_context->makeQueryContext();
             addSettingsForQuery(query_context, IAST::QueryKind::Rename);
 
-            InterpreterRenameQuery(rename, query_context).execute();
+            InterpreterRenameQuery interpreter_rename(rename, query_context);
+            /// Views over the log read it by name, so they stay with the name, not with the archived table.
+            interpreter_rename.setKeepSourceViewDependencies(true);
+            interpreter_rename.execute();
 
             if (rotated_documentation_source)
                 registerSystemTableDocumentationSource(rotated_table_name, rotated_documentation_source);
@@ -1188,21 +1294,23 @@ void SystemLog<LogElement>::prepareTable()
             union_table_broken = false;
         }
         else if (!is_prepared)
-            LOG_DEBUG(log, "Will use existing table {} for {}", description, LogElement::name());
+            LOG_DEBUG(log, "Will use existing table {} for {}", description, log_element.name());
     }
 
     if (!table)
     {
         /// Create the table.
-        LOG_DEBUG(log, "Creating new table {} for {}", description, LogElement::name());
+        LOG_DEBUG(log, "Creating new table {} for {}", description, log_element.name());
 
         auto query_context = Context::createCopy(context);
         query_context->makeQueryContext();
+
         addSettingsForQuery(query_context, IAST::QueryKind::Create);
 
         auto create_query_ast = getCreateTableQuery();
         InterpreterCreateQuery interpreter(create_query_ast, query_context);
         interpreter.setInternal(true);
+        interpreter.setIsSystemLogTable(true);
         interpreter.execute();
 
         table = DatabaseCatalog::instance().getTable(table_id, getContext());
@@ -1215,8 +1323,7 @@ void SystemLog<LogElement>::prepareTable()
     prepareUnionTable();
 }
 
-template <typename LogElement>
-void SystemLog<LogElement>::prepareUnionTable()
+void SystemLogImpl::prepareUnionTable()
 {
     if (union_create_query.empty() || union_table_broken)
         return;
@@ -1286,8 +1393,12 @@ void SystemLog<LogElement>::prepareUnionTable()
         }
         else
         {
-            LOG_DEBUG(log, "Creating new table {} for {}", union_table_id.getNameForLogs(), LogElement::name());
+            LOG_DEBUG(log, "Creating new table {} for {}", union_table_id.getNameForLogs(), log_element.name());
         }
+
+        /// Replacing the table may wait for the previous one to be dropped, which cannot
+        /// happen while it is still referenced here.
+        union_table.reset();
 
         auto query_context = Context::createCopy(context);
         query_context->makeQueryContext();
@@ -1326,8 +1437,7 @@ void SystemLog<LogElement>::prepareUnionTable()
     }
 }
 
-template <typename LogElement>
-void SystemLog<LogElement>::addSettingsForQuery(ContextMutablePtr & mutable_context, IAST::QueryKind query_kind) const
+void SystemLogImpl::addSettingsForQuery(ContextMutablePtr & mutable_context, IAST::QueryKind query_kind) const
 {
     if (query_kind == IAST::QueryKind::Insert)
     {
@@ -1351,10 +1461,53 @@ void SystemLog<LogElement>::addSettingsForQuery(ContextMutablePtr & mutable_cont
         /// (e.g. marking a rotated table as readonly).
         mutable_context->setSetting("max_query_size", Field{UInt64{0}});
     }
+    else if (query_kind == IAST::QueryKind::Create)
+    {
+        /// Ensure system tables keep a stable schema.
+        /// Disable user-configurable type-related settings to avoid implicit data type changes.
+        /// This applies to the log table as well as to its union table: both are created from
+        /// the same explicit column list, so a session that flips one of these settings would
+        /// otherwise be able to give them different structures, which makes the union table
+        /// mismatch its definition on every check and be recreated on every flush.
+        /// Note: `data_type_default_nullable` is the live half of this pin (several log tables
+        /// declare plain types that it would wrap into `Nullable`), while `flatten_nested` is
+        /// defensive: no system log element currently declares a `Nested` column, so it only
+        /// protects future schema additions and cannot be exercised by a regression test today.
+        mutable_context->setSetting("flatten_nested", false);
+        mutable_context->setSetting("data_type_default_nullable", false);
+    }
 }
 
-template <typename LogElement>
-ASTPtr SystemLog<LogElement>::getCreateTableQuery()
+/// Replace references to ALIAS columns with their expressions.
+static void replaceAliasColumns(ASTPtr & ast, const std::unordered_map<String, ASTPtr> & alias_expressions)
+{
+    if (const auto * identifier = ast->as<ASTIdentifier>())
+    {
+        if (auto it = alias_expressions.find(identifier->name()); it != alias_expressions.end())
+            ast = it->second->clone();
+        return;
+    }
+
+    /// The assigned column is a name, not an expression, so only an alias to a renamed column can be mapped.
+    if (auto * assignment = ast->as<ASTAssignment>())
+    {
+        if (auto it = alias_expressions.find(assignment->column_name); it != alias_expressions.end())
+            if (const auto * target = it->second->as<ASTIdentifier>())
+                assignment->column_name = target->name();
+    }
+
+    for (auto & child : ast->children)
+    {
+        const IAST * old_ptr = child.get();
+        replaceAliasColumns(child, alias_expressions);
+
+        /// Some AST classes have pointers to children elements as members (e.g. the keys of `TTL ... GROUP BY`).
+        if (child.get() != old_ptr)
+            ast->updatePointerToChild(old_ptr, child);
+    }
+}
+
+ASTPtr SystemLogImpl::getCreateTableQuery()
 {
     auto create = make_intrusive<ASTCreateQuery>();
 
@@ -1362,25 +1515,24 @@ ASTPtr SystemLog<LogElement>::getCreateTableQuery()
     create->setTable(table_id.table_name);
 
     auto new_columns_list = make_intrusive<ASTColumns>();
-    auto ordinary_columns = LogElement::getColumnsDescription();
-    auto alias_columns = LogElement::getNamesAndAliases();
+    auto ordinary_columns = log_element.getColumnsDescription();
+    auto alias_columns = log_element.getNamesAndAliases();
     /// S3-backed engines do not support alias columns; `shouldSkipAliasColumns` returns
     /// `true` for `SharedSystemLogFlushPolicy` and for `DefaultSystemLogFlushPolicy` when
-    /// `default_system_log_flush_policy.skip_alias_columns` is set to `true` in config.
+    /// `system_tables.skip_alias_columns` is set to `true` in config.
     if (flush_policy->shouldSkipAliasColumns())
     {
         /// Some logs keep their user-facing interface only in the alias columns
         /// (the `bucketed` schema of `system.metric_log` stores everything in a single Map
         /// column and exposes every metric as an alias). Silently dropping the aliases would
         /// silently break every query against such a table, so reject the combination instead.
-        if constexpr (requires { LogElement::alias_columns_are_required; })
-            if (LogElement::alias_columns_are_required)
-                throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                    "The table {} cannot be created without alias columns, but they are disabled "
-                    "(the storage does not support them, or "
-                    "`default_system_log_flush_policy.skip_alias_columns` is set in the configuration). "
-                    "Use another schema of this table",
-                    table_id.getFullTableName());
+        if (log_element.alias_columns_are_required)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "The table {} cannot be created without alias columns, but they are disabled "
+                "(the storage does not support them, or "
+                "`system_tables.skip_alias_columns` is set in the configuration). "
+                "Use another schema of this table",
+                table_id.getFullTableName());
     }
     else
         ordinary_columns.setAliases(alias_columns);
@@ -1391,7 +1543,7 @@ ASTPtr SystemLog<LogElement>::getCreateTableQuery()
 
     ASTPtr storage_with_comment_ast = parseQuery(
         storage_parser, storage_def.data(), storage_def.data() + storage_def.size(),
-        "Storage to create table for " + LogElement::name(), 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
+        "Storage to create table for " + log_element.name(), 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
 
     StorageWithComment & storage_with_comment = storage_with_comment_ast->as<StorageWithComment &>();
 
@@ -1401,6 +1553,35 @@ ASTPtr SystemLog<LogElement>::getCreateTableQuery()
     /// does not emit those artificial wrapping parens in `system.tables.engine_full`.
     if (auto * storage = storage_with_comment.storage->as<ASTStorage>())
     {
+        /// Key and TTL expressions cannot use ALIAS columns, while the configuration may
+        /// still reference renamed columns that are kept as aliases for compatibility
+        /// (e.g. `finish_date` in `system.opentelemetry_span_log`), so replace them with
+        /// the aliased expressions.
+        if (!alias_columns.empty())
+        {
+            std::unordered_map<String, ASTPtr> alias_expressions;
+            ParserExpression expression_parser;
+            for (const auto & alias : alias_columns)
+                alias_expressions[alias.name] = parseQuery(expression_parser, alias.expression,
+                    "expression for alias column " + backQuote(alias.name),
+                    0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
+
+            auto replace_aliases = [&](IAST *& key)
+            {
+                if (!key)
+                    return;
+                ASTPtr new_key = key->ptr();
+                replaceAliasColumns(new_key, alias_expressions);
+                if (new_key.get() != key)
+                    storage->replace(key, new_key);
+            };
+            replace_aliases(storage->partition_by);
+            replace_aliases(storage->order_by);
+            replace_aliases(storage->primary_key);
+            replace_aliases(storage->sample_by);
+            replace_aliases(storage->ttl_table);
+        }
+
         if (storage->partition_by)
             storage->partition_by->setParenthesized(false);
         if (storage->order_by)
@@ -1426,7 +1607,7 @@ ASTPtr SystemLog<LogElement>::getCreateTableQuery()
         {
             ParserIndexDeclaration parser;
             ASTPtr ast = parseQuery(parser, definition, definition + strlen(definition),
-                "index declaration for " + LogElement::name(), 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
+                "index declaration for " + log_element.name(), 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
             indices->children.push_back(ast);
         };
 
@@ -1457,8 +1638,7 @@ ASTPtr SystemLog<LogElement>::getCreateTableQuery()
     return create;
 }
 
-template <typename LogElement>
-ASTPtr SystemLog<LogElement>::getCreateUnionTableQuery()
+ASTPtr SystemLogImpl::getCreateUnionTableQuery()
 {
     auto create = make_intrusive<ASTCreateQuery>();
 
@@ -1471,9 +1651,38 @@ ASTPtr SystemLog<LogElement>::getCreateUnionTableQuery()
     /// Note: unlike the log table itself, no skipping indices - they are not supported for
     /// tables created over a table function.
     auto new_columns_list = make_intrusive<ASTColumns>();
-    auto ordinary_columns = LogElement::getColumnsDescription();
-    auto alias_columns = LogElement::getNamesAndAliases();
-    if (!flush_policy->shouldSkipAliasColumns())
+    auto ordinary_columns = log_element.getColumnsDescription();
+    auto alias_columns = log_element.getNamesAndAliases();
+    if (log_element.is_bucketed_metric_log)
+    {
+        /// The `Enum16` keys of `metrics` are numbered by the position of a metric, which changes between versions,
+        /// and a cast between two such enums fails or relabels the keys. A `String` key is cast by name.
+        ordinary_columns.modify("metrics", [](ColumnDescription & column)
+        {
+            const auto & map_type = typeid_cast<const DataTypeMap &>(*column.type);
+            column.type = make_intrusive<DataTypeMap>(
+                make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), map_type.getValueType());
+        });
+
+        /// The per-metric columns of the `bucketed` schema are `ALIAS metrics['...']`, while the rotated
+        /// tables of the `wide` schema (which was the default before) have them as ordinary columns and
+        /// have no `metrics` column at all. An `ALIAS` in the union table would be expanded before reading
+        /// and give the default values for the rotated `wide` tables, so declare these columns as physical
+        /// ones: then every underlying table provides them on its own, either physically or as its `ALIAS`.
+        /// They are `MATERIALIZED` rather than ordinary, so that, like the `ALIAS` columns of the log table,
+        /// they are not expanded by an asterisk: `SELECT *` would otherwise compute a thousand of them.
+        if (!flush_policy->shouldSkipAliasColumns())
+        {
+            ColumnsDescription materialized_columns;
+            materialized_columns.setAliases(std::move(alias_columns));
+            for (auto column : materialized_columns)
+            {
+                column.default_desc.kind = ColumnDefaultKind::Materialized;
+                ordinary_columns.add(std::move(column));
+            }
+        }
+    }
+    else if (!flush_policy->shouldSkipAliasColumns())
         ordinary_columns.setAliases(alias_columns);
     new_columns_list->set(new_columns_list->columns, InterpreterCreateQuery::formatColumns(ordinary_columns));
     create->set(create->columns_list, new_columns_list);
@@ -1535,6 +1744,33 @@ ASTPtr SystemLog<LogElement>::getCreateUnionTableQuery()
     create->set(create->comment, make_intrusive<ASTLiteral>(comment));
 
     return create;
+}
+
+/// What remains of a system log for every type of the log element: a constructor, and `add` in the header.
+template <typename LogElement>
+static SystemLogElementInfo getSystemLogElementInfo()
+{
+    SystemLogElementInfo info;
+    info.name = []() -> String { return LogElement::name(); };
+    info.getColumnsDescription = []() -> ColumnsDescription { return LogElement::getColumnsDescription(); };
+    info.getNamesAndAliases = []() -> NamesAndAliases { return LogElement::getNamesAndAliases(); };
+    if constexpr (requires { LogElement::alias_columns_are_required; })
+        info.alias_columns_are_required = LogElement::alias_columns_are_required;
+    info.is_bucketed_metric_log = std::is_same_v<LogElement, BucketedMetricLogElement>;
+    return info;
+}
+
+template <typename LogElement>
+SystemLog<LogElement>::SystemLog(
+    ContextPtr context_,
+    const SystemLogSettings & settings_,
+    std::shared_ptr<SystemLogQueue<LogElement>> queue_)
+    : SystemLogImpl(
+        context_,
+        settings_,
+        queue_ ? std::move(queue_) : std::make_shared<SystemLogQueue<LogElement>>(settings_.queue_settings),
+        getSystemLogElementInfo<LogElement>())
+{
 }
 
 #define INSTANTIATE_SYSTEM_LOG(ELEMENT) template class SystemLog<ELEMENT>;

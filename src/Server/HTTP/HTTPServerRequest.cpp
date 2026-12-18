@@ -10,9 +10,8 @@
 #include <Server/HTTP/HTTPServerResponse.h>
 #include <Server/HTTP/ReadHeaders.h>
 
-#include <Poco/Net/HTTPHeaderStream.h>
-#include <Poco/Net/HTTPStream.h>
 #include <Poco/Net/NetException.h>
+#include <Poco/String.h>
 
 #include <Common/NetException.h>
 #include <Common/checkSSLReturnCode.h>
@@ -80,6 +79,8 @@ HTTPServerRequest::HTTPServerRequest(HTTPContextPtr context, HTTPServerResponse 
             throw Poco::Net::MessageException("Timeout exceeded while reading HTTP headers");
         }
     }
+
+    checkBodyFraming(*this);
 
     auto in = std::move(socket_in);
 
@@ -149,62 +150,43 @@ X509Certificate HTTPServerRequest::peerCertificate() const
 }
 #endif
 
+std::string HTTPServerRequest::getTLSServerNameIndication() const
+{
+#if USE_SSL
+    if (secure)
+        if (const auto * secure_socket = dynamic_cast<const Poco::Net::SecureStreamSocketImpl *>(socket))
+            return secure_socket->getServerNameIndication();
+#endif
+    return {};
+}
+
 void HTTPServerRequest::readRequest(ReadBuffer & in)
 {
-    char ch = 0;
-    std::string method;
-    std::string uri;
-    std::string version;
-
-    method.reserve(16);
-    uri.reserve(64);
-    version.reserve(16);
-
-    if (in.eof())
-        throw Poco::Net::NoMessageException();
-
-    skipWhitespaceIfAny(in);
-
-    if (in.eof())
-        throw Poco::Net::MessageException("No HTTP request header");
-
-    while (in.read(ch) && !Poco::Ascii::isSpace(ch) && method.size() <= MAX_METHOD_LENGTH)
-        method += ch;
-
-    if (method.size() > MAX_METHOD_LENGTH)
-        throw Poco::Net::MessageException("HTTP request method invalid or too long");
-
-    skipWhitespaceIfAny(in);
-
-    while (in.read(ch) && !Poco::Ascii::isSpace(ch) && uri.size() <= max_uri_size)
-        uri += ch;
-
-    if (uri.size() > max_uri_size)
-        throw Poco::Net::MessageException("HTTP request URI invalid or too long");
-
-    skipWhitespaceIfAny(in);
-
-    while (in.read(ch) && !Poco::Ascii::isSpace(ch) && version.size() <= MAX_VERSION_LENGTH)
-        version += ch;
-
-    if (version.size() > MAX_VERSION_LENGTH)
-        throw Poco::Net::MessageException(fmt::format("Invalid HTTP version string: {}", version));
-
-    // since HTTP always use Windows-style EOL '\r\n' we always can safely skip to '\n'
-
-    skipToNextLineOrEOF(in);
-
-    readHeaders(*this, in, max_fields_number, max_field_name_size, max_field_value_size, max_request_header_size);
-
-    skipToNextLineOrEOF(in);
-
-    setMethod(method);
-    setURI(uri);
-    setVersion(version);
+    readHTTPRequestHead(
+        in,
+        *this,
+        HTTPRequestHeadLimits{
+            .max_uri_size = max_uri_size,
+            .max_fields_number = max_fields_number,
+            .max_field_name_size = max_field_name_size,
+            .max_field_value_size = max_field_value_size,
+            .max_request_header_size = max_request_header_size,
+        });
 }
 
 std::string HTTPServerRequest::toStringForLogging() const
 {
+    std::string forwarded_for;
+    for (const auto & header : *this)
+    {
+        if (Poco::icompare(header.first, "X-Forwarded-For") == 0)
+        {
+            if (!forwarded_for.empty())
+                forwarded_for += ", ";
+            forwarded_for += header.second;
+        }
+    }
+
     return fmt::format(
         "Method: {}, Address: {}, User-Agent: {}{}, Content Type: {}, Transfer Encoding: {}, X-Forwarded-For: {}",
         getMethod(),
@@ -213,7 +195,7 @@ std::string HTTPServerRequest::toStringForLogging() const
         (hasContentLength() ? fmt::format(", Length: {}", getContentLength()) : ""),
         getContentType(),
         getTransferEncoding(),
-        get("X-Forwarded-For", "(none)"));
+        forwarded_for.empty() ? "(none)" : forwarded_for);
 }
 
 }

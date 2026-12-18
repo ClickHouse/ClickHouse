@@ -21,18 +21,27 @@ ASTPtr ASTShowTablesQuery::clone() const
 {
     auto res = make_intrusive<ASTShowTablesQuery>(*this);
     res->children.clear();
+    res->from = nullptr;
+    res->where_expression.reset();
+    res->limit_length.reset();
+
+    /// In the order of `ParserShowTablesQuery`, so that the clone has the same tree hash.
     if (from)
         res->set(res->from, from->clone());
-
-    /// `where_expression` and `limit_length` are not children: the parser puts them into the
-    /// members only. Do not leave them shared with the source.
     if (where_expression)
-        res->where_expression = where_expression->clone();
+        res->set(res->where_expression, where_expression->clone());
     if (limit_length)
-        res->limit_length = limit_length->clone();
+        res->set(res->limit_length, limit_length->clone());
 
     cloneOutputOptions(*res);
     return res;
+}
+
+void ASTShowTablesQuery::forEachPointerToChild(std::function<void(IAST **, boost::intrusive_ptr<IAST> *)> f)
+{
+    f(&from, nullptr);
+    f(nullptr, &where_expression);
+    f(nullptr, &limit_length);
 }
 
 void ASTShowTablesQuery::updateTreeHashImpl(SipHash & hash_state, bool ignore_aliases) const
@@ -60,12 +69,9 @@ void ASTShowTablesQuery::updateTreeHashImpl(SipHash & hash_state, bool ignore_al
     update_string(cluster_str);
     update_string(like);
 
+    /// The expressions are children and are hashed as such; their presence tells which child is which.
     hash_state.update(where_expression != nullptr);
-    if (where_expression)
-        where_expression->updateTreeHash(hash_state, ignore_aliases);
     hash_state.update(limit_length != nullptr);
-    if (limit_length)
-        limit_length->updateTreeHash(hash_state, ignore_aliases);
 
     ASTQueryWithOutput::updateTreeHashImpl(hash_state, ignore_aliases);
 }
@@ -98,49 +104,46 @@ void ASTShowTablesQuery::formatLimit(WriteBuffer & ostr, const FormatSettings & 
 
 void ASTShowTablesQuery::formatQueryImpl(WriteBuffer & ostr, const FormatSettings & settings, FormatState & state, FormatStateStacked frame) const
 {
+    /// `ParserShowTablesQuery` accepts `FULL` before every form.
+    ostr << "SHOW " << (full ? "FULL " : "");
+
     if (databases)
     {
-        ostr << "SHOW DATABASES";
+        ostr << "DATABASES";
         formatLike(ostr, settings);
         formatLimit(ostr, settings, state, frame);
-
     }
     else if (clusters)
     {
-        ostr << "SHOW CLUSTERS";
+        ostr << "CLUSTERS";
         formatLike(ostr, settings);
         formatLimit(ostr, settings, state, frame);
-
     }
     else if (cluster)
     {
-        ostr << "SHOW CLUSTER";
+        ostr << "CLUSTER";
         ostr << " " << backQuoteIfNeed(cluster_str);
     }
     else if (caches)
     {
-        ostr << "SHOW FILESYSTEM CACHES";
+        ostr << "FILESYSTEM CACHES";
         formatLike(ostr, settings);
         formatLimit(ostr, settings, state, frame);
     }
     else if (m_settings)
     {
-        ostr << "SHOW " << (changed ? "CHANGED " : "") << "SETTINGS";
+        ostr << (changed ? "CHANGED " : "") << "SETTINGS";
         formatLike(ostr, settings);
     }
     else if (merges)
     {
-        ostr << "SHOW MERGES";
+        ostr << "MERGES";
         formatLike(ostr, settings);
         formatLimit(ostr, settings, state, frame);
     }
     else
     {
-        /// `full` changes the result schema of the table/dictionary form (`InterpreterShowTablesQuery`
-        /// selects `name, engine` instead of `name`), so dropping it here would make the formatted
-        /// query execute differently from the original.
-        ostr << "SHOW " << (full ? "FULL " : "") << (temporary ? "TEMPORARY " : "") <<
-             (dictionaries ? "DICTIONARIES" : "TABLES");
+        ostr << (temporary ? "TEMPORARY " : "") << (dictionaries ? "DICTIONARIES" : "TABLES");
 
         if (from)
         {
@@ -238,9 +241,9 @@ void ASTShowTablesQuery::readJSON(const Poco::JSON::Object & json)
     auto from_child = r.readChildOfType<ASTIdentifier>("from");
     if (from_child)
         set(from, from_child);
-    /// These are member-only in parser-produced ASTs and are hashed explicitly in updateTreeHashImpl.
-    where_expression = r.readChild("where_expression");
-    limit_length = r.readChild("limit_length");
+    /// As `ParserShowTablesQuery` does, they are added to `children` after the database.
+    set(where_expression, r.readChild("where_expression"));
+    set(limit_length, r.readChild("limit_length"));
 
     /// Restore output options inherited from `ASTQueryWithOutput` through the shared helper so
     /// the validation of their interdependencies stays in one place instead of diverging from
