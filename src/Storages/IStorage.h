@@ -313,7 +313,8 @@ public:
     virtual std::optional<ColumnSizeByName> tryGetColumnSizes(const ContextPtr & /*query_context*/) const { return getColumnSizes(); }
 
     /// The physical columns that `read` with `query_context` cannot read, e.g. of a type the read path chosen by the
-    /// settings of the query does not support. A query that needs no column reads another column to count its rows.
+    /// settings of the query does not support, or that change which rows `read` returns when they are read.
+    /// A query that needs no column reads another column to count its rows.
     virtual NameSet getUnreadableColumns(const ContextPtr & /*query_context*/) const { return {}; }
 
     /// Optional size information of each secondary index.
