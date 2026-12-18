@@ -16,6 +16,7 @@
 #include <Coordination/KeeperMemNodesStorage.h>
 #include <Coordination/KeeperStorage_fwd.h>
 #include <Coordination/KeeperCommon.h>
+#include <Coordination/KeeperLogStore.h>
 
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 
@@ -29,7 +30,6 @@
 #include <Poco/ConsoleChannel.h>
 
 #include <libnuraft/log_entry.hxx>
-#include <libnuraft/log_store.hxx>
 
 #include <gtest/gtest.h>
 
@@ -80,7 +80,7 @@ public:
 
     void commonSetup()
     {
-        Poco::AutoPtr<Poco::ConsoleChannel> channel(new Poco::ConsoleChannel(std::cerr));
+        Poco::AutoPtr<Poco::ConsoleChannel> channel(new Poco::ConsoleChannel);
         Poco::Logger::root().setChannel(channel);
         const char * log_level = clickhouseGetEnv("TEST_LOG_LEVEL");
         Poco::Logger::root().setLevel(log_level ? log_level : "none");
@@ -150,7 +150,8 @@ using LogEntryPtr = nuraft::ptr<nuraft::log_entry>;
 
 LogEntryPtr getLogEntry(const std::string & s, size_t term);
 
-void waitDurableLogs(nuraft::log_store & log_store);
+/// Wait until the flush that the caller requested (`end_of_append_batch`) makes all logs durable.
+void waitDurableLogs(DB::KeeperLogStore & log_store);
 
 void assertFileDeleted(std::string path);
 
