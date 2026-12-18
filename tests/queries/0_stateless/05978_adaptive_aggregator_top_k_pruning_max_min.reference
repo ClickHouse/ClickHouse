@@ -1,0 +1,89 @@
+v	Sparse
+max, table-held	1	1
+max, staged, replaced	1	1
+max and count, staged, decreasing	1	1
+max, staged, no combining	1	1
+max, staged on four threads	1	1
+min, Int64	1	1
+max, Int32	1	1
+max, UInt64 near 2^64	1	1
+max, Date32	1	1
+max, Date	1	1
+max, DateTime	1	1
+max, DateTime64	1	1
+min, Decimal64	1	1
+max, Decimal32	1	1
+max, Enum8	1	1
+max, IPv4	1	1
+max, Nullable key	1	1
+max, NULL key below the top	1	1
+max, LowCardinality(Nullable) key	1	1
+max DateTime, Nullable key, classic	1	1
+max DateTime, LowCardinality(Nullable) key, classic	1	1
+spilled records	1	1
+streams that never froze	1	1
+JIT	1	1
+JIT, classic	1	1
+ties at the limit	1	1
+classic, table-held	1	1
+classic, staged	1	1
+classic, offset	1	1
+offset	1	1
+classic, IPv4	1	1
+classic, min IPv4	1	1
+classic, IPv4, limit above the bucket groups	1	1
+thaw	1	1
+sparse argument	1	1
+EXPLAIN max DESC	Bucket top-K: 10 descending
+EXPLAIN min ASC	Bucket top-K: 10 ascending
+EXPLAIN offset	Bucket top-K: 8 descending
+EXPLAIN DateTime64	Bucket top-K: 10 descending
+EXPLAIN Decimal64	Bucket top-K: 10 ascending
+EXPLAIN Enum8	Bucket top-K: 10 descending
+EXPLAIN IPv4	Bucket top-K: 10 descending
+EXPLAIN max ASC	Bucket top-K by result: 10 ascending
+EXPLAIN min DESC	Bucket top-K by result: 10 descending
+EXPLAIN Float64	Bucket top-K by result: 10 descending
+EXPLAIN Nullable	Bucket top-K by result: 10 descending
+EXPLAIN maxIf	Bucket top-K by result: 10 descending
+EXPLAIN String	Bucket top-K by result: 10 descending
+EXPLAIN IPv6	Bucket top-K by result: 10 descending
+EXPLAIN Int128	Bucket top-K by result: 10 descending
+EXPLAIN Decimal128	Bucket top-K by result: 10 descending
+max, table-held	1	1	1	0	0	0
+max, staged, replaced	1	1	1	0	1	0
+max and count, staged, decreasing	1	1	1	0	1	0
+max, staged, no combining	1	1	1	0	0	0
+max, staged on four threads	1	1	1	0	1	0
+min, Int64	1	1	1	0	0	0
+max, Int32	1	1	1	0	0	0
+max, UInt64 near 2^64	1	1	1	0	0	0
+max, Date32	1	1	1	0	0	0
+max, Date	1	1	1	0	0	0
+max, DateTime	1	1	1	0	0	0
+max, DateTime64	1	1	1	0	0	0
+min, Decimal64	1	1	1	0	0	0
+max, Decimal32	1	1	1	0	0	0
+max, Enum8	1	1	1	0	0	0
+max, IPv4	1	1	1	0	0	0
+max, Nullable key	1	1	1	0	0	0
+max, NULL key below the top	1	1	1	0	0	0
+max, LowCardinality(Nullable) key	0	0	1	0	0	0
+max DateTime, Nullable key, classic	0	0	0	1	0	0
+max DateTime, LowCardinality(Nullable) key, classic	0	0	1	0	0	0
+spilled records	1	1	1	0	0	0
+streams that never froze	1	0	1	0	0	0
+JIT	1	1	1	0	0	0
+JIT, classic	0	0	0	1	0	0
+ties at the limit	1	1	1	0	0	0
+classic, table-held	0	0	0	1	0	0
+classic, staged	0	0	0	1	0	0
+classic, offset	0	0	0	1	0	0
+offset	1	1	1	0	0	0
+classic, IPv4	0	0	1	0	0	0
+classic, min IPv4	0	0	1	0	0	0
+classic, IPv4, limit above the bucket groups	0	0	0	0	0	0
+thaw	1	1	1	0	0	1
+sparse argument	1	1	1	0	0	0
+spilled records	1	1
+streams that never froze	0	0

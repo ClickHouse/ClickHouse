@@ -10,6 +10,15 @@ namespace DB
 AdaptiveTopKPruning::ProducerBins AdaptiveTopKPruning::finalizeProducerCounts(AdaptiveTopKCountBins && counts)
 {
     ProducerBins producer{.counts = std::move(counts)};
+    if (producer.counts.isExtremum())
+    {
+        for (size_t bucket = 0; bucket < ADAPTIVE_AGGREGATION_NUM_BUCKETS; ++bucket)
+        {
+            const UInt64 * bucket_bins = producer.counts.extremes.get() + bucket * adaptive_extreme_bins_per_bucket;
+            producer.max_extreme_per_bucket[bucket] = *std::max_element(bucket_bins, bucket_bins + adaptive_extreme_bins_per_bucket);
+        }
+        return producer;
+    }
     for (size_t bucket = 0; bucket < ADAPTIVE_AGGREGATION_NUM_BUCKETS; ++bucket)
     {
         const UInt16 * bucket_bins = producer.counts.bins.get() + bucket * adaptive_count_bins_per_bucket;
@@ -27,6 +36,16 @@ void AdaptiveTopKPruning::orderBuckets()
 AdaptiveTopKPruning::BucketBounds AdaptiveTopKPruning::boundsForBucket(size_t bucket) const
 {
     BucketBounds bounds{};
+    if (extremum)
+    {
+        for (const auto & producer : producer_bins)
+        {
+            const UInt64 * extremes = producer.extremes.get() + bucket * adaptive_extreme_bins_per_bucket;
+            for (size_t bin = 0; bin < adaptive_count_bins_per_bucket; ++bin)
+                bounds[bin] = std::max(bounds[bin], extremes[bin >> adaptive_extreme_bin_shift]);
+        }
+        return bounds;
+    }
     for (const auto & counts : producer_bins)
     {
         const UInt16 * bins = counts.bins.get() + bucket * adaptive_count_bins_per_bucket;
