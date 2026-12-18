@@ -70,8 +70,10 @@ do
 done
 mkdir -p "$DIR/local_segment"
 cp -r "$DIR/src/2024.01.05" "$DIR/local_segment/"
-# The fourth partition is also in another segment of the bucket.
+# Another segment of the bucket has the fourth partition, and the third one with other rows: a partition can be
+# in several segments, and its rows are the rows of all of them.
 put_directory "$DIR/src/2024.01.05" "$PREFIX/db2/2024.01.05"
+put_directory "$DIR/src/2024.01.03" "$PREFIX/db2/2024.01.04"
 # A partition of the bucket that does not have the table `trade`, before the other partitions, and one after them.
 put_directory "$DIR/src/2024.01.02/sorted" "$PREFIX/db/2023.12.31/other"
 put_directory "$DIR/src/2024.01.02/sorted" "$PREFIX/db/2024.01.09/other"
@@ -151,6 +153,8 @@ check_segment twice "$SEGMENT" "$SEGMENT/"
 # The same place of the storage, told in another way: the case of the scheme, a character of the path that is encoded.
 check_segment twice_with_another_scheme "$SEGMENT" "${SEGMENT/#http/HTTP}"
 check_segment twice_with_encoded_path "$SEGMENT" "${SEGMENT%/db}/d%62"
+# The storage under another name of its host: the URLs do not tell that it is one place, and the files of a partition do.
+check_segment twice_with_another_host "$SEGMENT" "${SEGMENT/localhost/127.0.0.1}"
 check_segment azure_of_kdb "ms://container/db"
 check_segment azure "az://account.blob.core.windows.net/container/db"
 check_segment hdfs "hdfs://host:9000/db"

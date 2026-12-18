@@ -445,13 +445,36 @@ public:
         return fmt::format("{}/{}/{}", object_storage->getDescription(), object_storage->getObjectsNamespace(), key_prefix);
     }
 
+    [[nodiscard]] String getIdentityOfDirectory(const String & path) const override
+    {
+        ListingPtr listing = getListing(getKey(path));
+        String res;
+        for (const auto & [name, file] : listing->files)
+        {
+            /// Without a tag nothing tells the content of a file, and without a time nothing tells a copy of a file from the file.
+            if (file.etag.empty() || !file.is_last_modified_known)
+                return {};
+            res += fmt::format("{}/{}/{}/{}\n", name, file.size, file.etag, file.last_modified);
+        }
+        return res;
+    }
+
     [[nodiscard]] bool isLocal() const override { return false; }
 
 private:
+    struct FileOfListing
+    {
+        UInt64 size = 0;
+        /// What the storage tells about the content of the file and about the time when it was written, if it does.
+        String etag;
+        Int64 last_modified = 0;
+        bool is_last_modified_known = false;
+    };
+
     struct Listing
     {
-        /// The sizes of the files by their names.
-        MapWithMemoryTracking<String, UInt64> files;
+        /// The files by their names.
+        MapWithMemoryTracking<String, FileOfListing> files;
         SetWithMemoryTracking<String> directories;
     };
     using ListingPtr = std::shared_ptr<const Listing>;
@@ -507,10 +530,14 @@ private:
                 String key = object->getPath();
                 if (!key.starts_with(prefix) || key.size() == prefix.size())
                     continue;
-                UInt64 size = object->metadata && object->metadata->is_size_known
-                    ? object->metadata->size_bytes
-                    : object_storage->getObjectMetadata(key, /* with_tags */ false).size_bytes;
-                listing->files.emplace(key.substr(prefix.size()), size);
+                ObjectMetadata metadata = object->metadata && object->metadata->is_size_known
+                    ? *object->metadata
+                    : object_storage->getObjectMetadata(key, /* with_tags */ false);
+                listing->files.emplace(key.substr(prefix.size()), FileOfListing{
+                    .size = metadata.size_bytes,
+                    .etag = metadata.etag,
+                    .last_modified = metadata.last_modified.epochMicroseconds(),
+                    .is_last_modified_known = metadata.is_last_modified_known});
             }
 
             for (const auto & common_prefix : page.common_prefixes)
@@ -548,7 +575,7 @@ private:
         if (auto it = shared_files.find(key); it != shared_files.end())
             return it->second;
 
-        auto shared = std::make_shared<SharedFile>(object_storage, key, file->second, path, read_settings);
+        auto shared = std::make_shared<SharedFile>(object_storage, key, file->second.size, path, read_settings);
 
         /// The pieces that the readers of the files share take memory until the query ends, and a query can read many files.
         /// So the files that were opened first are forgotten when the pieces can take too much: the readers that have them

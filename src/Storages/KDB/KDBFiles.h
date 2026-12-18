@@ -61,6 +61,13 @@ public:
     /// and for a place whose files are not looked at.
     [[nodiscard]] virtual String getPlace() const { return {}; }
 
+    /// What tells the files of a directory from the files of any other directory without reading them, if the place
+    /// of the files can tell it: for an object storage, the names of the files with their sizes, tags and modification
+    /// times. Two directories of storages with the same one are one directory that two URLs lead to, such as two names
+    /// of the host of one storage, which `getPlace` does not tell. Nothing for a directory without files, for a storage
+    /// that does not tell all of it, and for the local files: the file system tells its directories apart.
+    [[nodiscard]] virtual String getIdentityOfDirectory(const String & /*path*/) const { return {}; }
+
     /// True for the local file system. The files of another place are only read, and looking at one of them
     /// is a request to that place: what is asked about every partition of a table is asked there
     /// only for the partitions that a query reads.

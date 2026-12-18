@@ -345,6 +345,35 @@ private:
         }
 
         res.rows = countSplayedTableRows(*part.files, part.path, column_of_partitions);
+
+        /// One directory of an object storage can be a partition in two segments: under two names of the host of the storage,
+        /// for example, which the URLs of the segments do not tell (see `IFiles::getPlace`). Its rows would be read twice.
+        /// So the directories of one partition in the storages are told apart by their files, as the directories
+        /// of the file system are told apart by their inodes in `locateTable`. The lists of the files are the ones
+        /// that the parts are read with, so this takes no request. The directory that is later in the list is refused.
+        if (res.rows && !part.files->isLocal())
+        {
+            String identity;
+            for (size_t i = part_index; i > 0 && location.parts[i - 1].partition_value == part.partition_value; --i)
+            {
+                const TablePart & other = location.parts[i - 1];
+                if (other.files->isLocal())
+                    continue;
+                if (identity.empty())
+                {
+                    identity = part.files->getIdentityOfDirectory(part.path);
+                    if (identity.empty())
+                        break;
+                }
+                if (identity == other.files->getIdentityOfDirectory(other.path))
+                    throw Exception(ErrorCodes::INCORRECT_DATA,
+                        "The directories {} and {} of the kdb+ table {} have the same files, with the same sizes, tags "
+                        "and modification times: they are one directory of an object storage that two URLs lead to, "
+                        "so its rows would be read twice",
+                        other.path, part.path, location.table_name);
+            }
+        }
+
         if (row_selector)
             res.ranges = row_selector->select(part.files, part.path, column_of_partitions, location.root, domains, res.rows);
         else if (res.rows)
@@ -1553,7 +1582,7 @@ A partition has a table if the directory of the table has the file `.d` there. A
 
 ### Segmented databases {#segmented-databases}
 
-If the directory of the database has the file `par.txt`, its lines are the directories of the segments, where the partitions are. A line is an absolute path or a path from the directory of the database, or the URL of a segment in an object storage: see [Segments in an object storage](#segments-in-object-storage). On a server every segment has to be inside of `user_files_path` as well. A directory that is listed twice, in whatever way it is written, is an error: the rows of its tables would be read twice. So are two URLs that tell the same endpoint, bucket and path of an object storage, in whatever way they are written; the same storage under another name of its host is not recognized.
+If the directory of the database has the file `par.txt`, its lines are the directories of the segments, where the partitions are. A line is an absolute path or a path from the directory of the database, or the URL of a segment in an object storage: see [Segments in an object storage](#segments-in-object-storage). On a server every segment has to be inside of `user_files_path` as well. A directory that is listed twice, in whatever way it is written, is an error: the rows of its tables would be read twice. So are two URLs that tell the same endpoint, bucket and path of an object storage, in whatever way they are written. One storage under two names of its host is not told by the URLs: it is found when a partition is read, by the files of its directories in the two segments, which have the same names, sizes, tags and modification times, and the query fails.
 
 A partition can be in several segments, and then its rows are the rows of all of them. The directories of the table in these segments have to be different directories. If two paths lead to one directory (a segment has a symbolic link to a partition of another segment, or to the directory of the table in it), it is an error as well, for every query to the table. A symbolic link to a partition under another name is another partition with the same rows.
 
