@@ -5,6 +5,7 @@
 #include <Interpreters/convertFieldToType.h>
 #include <Interpreters/castColumn.h>
 #include <Interpreters/Context.h>
+#include <Parsers/CommonParsers.h>
 #include <Parsers/TokenIterator.h>
 #include <Processors/Formats/Impl/ValuesBlockInputFormat.h>
 #include <Formats/FormatFactory.h>
@@ -66,8 +67,7 @@ ValuesBlockInputFormat::ValuesBlockInputFormat(
         params(params_), format_settings(format_settings_), num_columns(header_->columns()),
         parser_type_for_column(num_columns, ParserType::Streaming),
         attempts_to_deduce_template(num_columns), attempts_to_deduce_template_cached(num_columns),
-        rows_parsed_using_template(num_columns), keep_template_for_next_input(num_columns), templates(num_columns),
-        types(header_->getDataTypes()), serializations(header_->getSerializations())
+        rows_parsed_using_template(num_columns), templates(num_columns), types(header_->getDataTypes()), serializations(header_->getSerializations())
     , block_missing_values(getPort().getHeader().columns())
 {
 }
@@ -274,30 +274,21 @@ bool ValuesBlockInputFormat::tryParseExpressionUsingTemplate(MutableColumnPtr & 
     readUntilTheEndOfRowAndReTokenize(column_idx);
     IParser::Pos start = *token_iterator;
 
-    /// In the first row of an input the template can only be one that `resetParser` kept from the previous input.
-    const bool kept_from_previous_input = total_rows == 0;
-
     /// Try to parse expression using template if one was successfully deduced while parsing the first row
     const auto & settings = context->getSettingsRef();
     bool parsed = false;
-    if (!kept_from_previous_input || templates_cache.contains(*templates[column_idx]))
+    try
     {
-        try
-        {
-            Exception::SuppressErrorCodesScope suppress_error_codes;
-            parsed = templates[column_idx]->parseExpression(
-                *buf, *token_iterator, format_settings, settings, /*match_fresh_deduction=*/ kept_from_previous_input);
-        }
-        catch (Exception & e)
-        {
-            e.recordToSystemErrors();
-            throw;
-        }
+        Exception::SuppressErrorCodesScope suppress_error_codes;
+        parsed = templates[column_idx]->parseExpression(*buf, *token_iterator, format_settings, settings);
+    }
+    catch (Exception & e)
+    {
+        e.recordToSystemErrors();
+        throw;
     }
     if (parsed)
     {
-        if (kept_from_previous_input)
-            ++attempts_to_deduce_template_cached[column_idx];
         ++rows_parsed_using_template[column_idx];
         return true;
     }
@@ -318,12 +309,6 @@ bool ValuesBlockInputFormat::tryParseExpressionUsingTemplate(MutableColumnPtr & 
     templates[column_idx].reset();
     buf->rollbackToCheckpoint();
     token_iterator = start;
-
-    if (kept_from_previous_input)
-    {
-        parser_type_for_column[column_idx] = ParserType::Streaming;
-        return tryReadValue(*column, column_idx);
-    }
 
     /// It will deduce new template or fallback to slow SQL parser
     return parseExpression(*column, column_idx);
@@ -497,6 +482,7 @@ bool ValuesBlockInputFormat::parseExpression(IColumn & column, size_t column_idx
 
     bool expression_parsed = false;
     bool delimiter_found = false;
+    bool is_default = false;
     ASTPtr ast;
     std::optional<IParser::Pos> ti_start;
     LiteralTokenMap literal_token_map;
@@ -512,7 +498,16 @@ bool ValuesBlockInputFormat::parseExpression(IColumn & column, size_t column_idx
         ti_start = IParser::Pos(
             *token_iterator, static_cast<unsigned>(settings[Setting::max_parser_depth]), static_cast<unsigned>(settings[Setting::max_parser_backtracks]));
 
-        expression_parsed = parser.parse(*token_iterator, ast, expected);
+        IParser::Pos after_default = *token_iterator;
+        if (ParserKeyword{Keyword::DEFAULT}.ignore(after_default, expected)
+            && (after_default->type == TokenType::Comma || after_default->type == TokenType::ClosingRoundBracket))
+        {
+            *token_iterator = after_default;
+            expression_parsed = true;
+            is_default = true;
+        }
+        else
+            expression_parsed = parser.parse(*token_iterator, ast, expected);
 
         /// The delimiter after the value ( ',' or ')' ) is considered part of the expression.
         if (is_last_column)
@@ -568,6 +563,14 @@ bool ValuesBlockInputFormat::parseExpression(IColumn & column, size_t column_idx
 
     ++(*token_iterator);
 
+    if (is_default)
+    {
+        buf->position() = const_cast<char *>((*token_iterator)->begin);
+        type.insertDefaultInto(column);
+        parser_type_for_column[column_idx] = ParserType::Streaming;
+        return false;
+    }
+
     /** The data may be read with a context that has no user, so that nothing in it is checked against access rights:
       * this is how a streaming table engine consumes on its own and how a dictionary is loaded
       * (see `Context::areExpressionsInInputDataAllowed`).
@@ -583,7 +586,7 @@ bool ValuesBlockInputFormat::parseExpression(IColumn & column, size_t column_idx
         throw Exception(
             ErrorCodes::INCORRECT_DATA,
             "Cannot parse the value of column {} of type {} here: {}. Only literals are accepted: SQL expressions "
-            "are not interpreted in the data read without a user (e.g. consumed by a streaming table engine "
+            "are not interpreted in the data read without a user (consumed by a streaming table engine "
             "or loaded by a dictionary), because no access rights would apply to them",
             backQuote(header.getByPosition(column_idx).name),
             type.getName(),
@@ -661,8 +664,6 @@ bool ValuesBlockInputFormat::parseExpression(IColumn & column, size_t column_idx
                      column_idx, structure->dumpTemplate());
 
             templates[column_idx].emplace(structure);
-            /// Kept only if a fresh input would deduce the same template: not for a lone literal or inaccurate literal types.
-            keep_template_for_next_input[column_idx] = !ast->as<ASTLiteral>() && format_settings.values.accurate_types_of_literals;
             if (found_in_cache)
                 ++attempts_to_deduce_template_cached[column_idx];
             else
@@ -826,12 +827,8 @@ void ValuesBlockInputFormat::resetParser()
 {
     for (size_t i = 0; i < num_columns; ++i)
     {
-        /// An exception may have left rows in the template that were never evaluated.
-        if (got_exception || parser_type_for_column[i] != ParserType::BatchTemplate || !keep_template_for_next_input[i])
-        {
-            templates[i].reset();
-            parser_type_for_column[i] = ParserType::Streaming;
-        }
+        templates[i].reset();
+        parser_type_for_column[i] = ParserType::Streaming;
         attempts_to_deduce_template[i] = 0;
         attempts_to_deduce_template_cached[i] = 0;
         rows_parsed_using_template[i] = 0;
@@ -1019,28 +1016,16 @@ An expression is evaluated with the access rights of the user who runs the query
 the same way as if it were written in the query itself. For example, a subquery in
 the data can read only the tables which that user can read.
 
-When the server reads the data, it interprets the expressions only where the access
-rights of a user apply to them. Where none apply, only literals are accepted, regardless
-of the settings. A value that is not a literal is then a parsing error.
-
-No user's access rights apply, for example, to the data read by:
-
-- a streaming table engine ([Kafka](/reference/engines/table-engines/integrations/kafka),
-  [RabbitMQ](/reference/engines/table-engines/integrations/rabbitmq),
-  [NATS](/reference/engines/table-engines/integrations/nats),
-  [S3Queue](/reference/engines/table-engines/integrations/s3queue),
-  [FileLog](/reference/engines/table-engines/special/filelog) and the like) when it
-  feeds materialized views;
-- the source of a [dictionary](/reference/statements/create/dictionary) (a file, a
-  response of an HTTP server, the output of a command);
-- a mutation;
-- a distributed DDL query that does not run as its initiator (see the server setting
-  `distributed_ddl_use_initial_user_and_roles`);
-- a startup script without a user;
-- a view or another object with `SQL SECURITY NONE`.
-
-`clickhouse-client` and `clickhouse-local` interpret the expressions in the data they
-parse themselves, e.g. in an inline `INSERT ... VALUES`.
+A streaming table engine ([Kafka](/reference/engines/table-engines/integrations/kafka),
+[RabbitMQ](/reference/engines/table-engines/integrations/rabbitmq),
+[NATS](/reference/engines/table-engines/integrations/nats),
+[S3Queue](/reference/engines/table-engines/integrations/s3queue),
+[FileLog](/reference/engines/table-engines/special/filelog) and the like) consumes the
+data on its own when it feeds materialized views, and there is no user whose access rights
+could apply. The same is true for the source of a [dictionary](/reference/statements/create/dictionary)
+(a file, a response of an HTTP server, the output of a command). Expressions are never
+interpreted in such data, regardless of the settings: only literals are accepted, and a
+value that is not a literal is a parsing error.
 
 ### Selecting data {#selecting-data}
 

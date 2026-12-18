@@ -163,18 +163,18 @@ public:
         const DataTypePtr & arg = arguments[0];
 
         if (WhichDataType(arg).isBFloat16())
-            return make_intrusive<DataTypeInt8>();
+            return std::make_shared<DataTypeInt8>();
 
         if (const auto * array_type = checkAndGetDataType<DataTypeArray>(arg.get()))
         {
             if (WhichDataType(array_type->getNestedType()).isBFloat16())
-                return make_intrusive<DataTypeArray>(make_intrusive<DataTypeInt8>());
+                return std::make_shared<DataTypeArray>(std::make_shared<DataTypeInt8>());
         }
         else if (const auto * qbit_type = checkAndGetDataType<DataTypeQBit>(arg.get()))
         {
             if (WhichDataType(qbit_type->getElementType()).isBFloat16())
-                return make_intrusive<DataTypeQBit>(
-                    make_intrusive<DataTypeInt8>(), qbit_type->getDimension(), qbit_type->getStride());
+                return std::make_shared<DataTypeQBit>(
+                    std::make_shared<DataTypeInt8>(), qbit_type->getDimension(), qbit_type->getStride());
         }
 
         throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
@@ -225,18 +225,18 @@ public:
         const DataTypePtr & arg = arguments[0];
 
         if (WhichDataType(arg).isInt8())
-            return make_intrusive<DataTypeBFloat16>();
+            return std::make_shared<DataTypeBFloat16>();
 
         if (const auto * array_type = checkAndGetDataType<DataTypeArray>(arg.get()))
         {
             if (WhichDataType(array_type->getNestedType()).isInt8())
-                return make_intrusive<DataTypeArray>(make_intrusive<DataTypeBFloat16>());
+                return std::make_shared<DataTypeArray>(std::make_shared<DataTypeBFloat16>());
         }
         else if (const auto * qbit_type = checkAndGetDataType<DataTypeQBit>(arg.get()))
         {
             if (WhichDataType(qbit_type->getElementType()).isInt8())
-                return make_intrusive<DataTypeQBit>(
-                    make_intrusive<DataTypeBFloat16>(), qbit_type->getDimension(), qbit_type->getStride());
+                return std::make_shared<DataTypeQBit>(
+                    std::make_shared<DataTypeBFloat16>(), qbit_type->getDimension(), qbit_type->getStride());
         }
 
         throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,

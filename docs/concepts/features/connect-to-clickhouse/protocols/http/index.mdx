@@ -116,7 +116,7 @@ X-ClickHouse-Summary: {"read_rows":"1","read_bytes":"1","written_rows":"0","writ
 Date: Tue, 11 Nov 2025 18:16:01 GMT
 Connection: Close
 Content-Type: text/tab-separated-values; charset=UTF-8
-Access-Control-Expose-Headers: X-ClickHouse-Query-Id,X-ClickHouse-Summary,X-ClickHouse-Server-Display-Name,X-ClickHouse-Format,X-ClickHouse-Format-Content-Type,X-ClickHouse-Timezone,X-ClickHouse-Exception-Code,X-ClickHouse-Exception-Tag,Content-Disposition
+Access-Control-Expose-Headers: X-ClickHouse-Query-Id,X-ClickHouse-Summary,X-ClickHouse-Server-Display-Name,X-ClickHouse-Format,X-ClickHouse-Timezone,X-ClickHouse-Exception-Code,X-ClickHouse-Exception-Tag
 X-ClickHouse-Server-Display-Name: MacBook-Pro.local
 X-ClickHouse-Query-Id: ec0d8ec6-efc4-4e1d-a14f-b748e01f5294
 X-ClickHouse-Format: TabSeparated
@@ -338,28 +338,6 @@ The format settings also work with other protocols, including the native client 
 
 Binary and compressed HTTP responses include a `Content-Disposition: attachment; filename=…` header. The filename is derived from the URL path, or uses `result.<format>.<compression>` when the path does not provide one.
 
-### Download a query result as a file {#into-outfile}
-
-A query with [`INTO OUTFILE`](/reference/statements/select/into-outfile) returns the file as the response. The server does not write a file. A query written for the command-line client can be pasted into a browser UI, and the browser downloads the result.
-
-- The response has a `Content-Disposition: attachment` header with the file name, without directories.
-- The format and the compression come from the file name, like in the command-line client.
-- The `FORMAT` clause and the `format` and `output_format` settings win over the file extension. `default_format` applies only to a file name without a known extension.
-- The response is never framed, even if `framing_output_format` is set.
-- If the query fails before the response starts, the response is the error message as plain text, without `Content-Disposition`, so a browser shows the error instead of saving it as the file. This applies to every response that would be an attachment, unless the message is compressed with the file: by the `compression` setting, the compression in the URL path, or `compress=1`.
-- If the query fails after the response starts, the transfer breaks. Discard the incomplete file.
-
-```bash
-curl -OJ 'http://localhost:8123/' --data-binary "SELECT number FROM numbers(3) INTO OUTFILE 'numbers.csv.gz'"
-zcat numbers.csv.gz
-```
-
-```response
-0
-1
-2
-```
-
 ### Use a path table with a query {#implicit-table}
 
 When the path identifies a table and you also provide a `query` parameter, the path table is exposed through [`implicit_table_at_top_level`](/reference/settings/session-settings/implicit#implicit_table_at_top_level). A `SELECT` without a `FROM` clause reads from the path table:
@@ -373,7 +351,7 @@ If the query already contains a `FROM` clause, the path component only supplies 
 
 ### Upload data to a path table {#path-table-inserts}
 
-An HTTP `PUT` request to `/database/table.format` inserts the request body into a table. The path extension supplies the input format by default. As with a regular `INSERT`, the `input_format` setting takes precedence over the path format, followed by the bidirectional `format` setting. The request must contain at least one decoded byte and must not include a `query` parameter. This is useful when a file name already contains both the target table and the input format:
+An HTTP `PUT` request to `/database/table.format` inserts the request body into an existing table. The path extension supplies the input format by default. As with a regular `INSERT`, the `input_format` setting takes precedence over the path format, followed by the bidirectional `format` setting. The request must contain at least one decoded byte and must not include a `query` parameter. This is useful when a file name already contains both the target table and the input format:
 
 ```bash
 printf '1,"one"\n2,"two"\n' \
@@ -385,13 +363,13 @@ printf '{"a":3,"b":"three"}\n' \
       'http://localhost:8123/my_db/hits.JSONEachRow'
 ```
 
-By default, the table must already exist; see [below](#path-table-inserts-create-table) for how to let the upload
-create it. For a database-prefixed upload, `http_allow_database_as_path` enables the
+The table must already exist. For a database-prefixed upload, `http_allow_database_as_path` enables the
 `/database/table.format` path. An unqualified `/table.format` upload still requires
 `http_allow_table_as_file`. The request body may use a compression suffix such as `.CSV.gz`; the server
 decompresses it before inserting the rows. Path-table `PUT` uploads use normal `INSERT` semantics, so repeating
-the same request can insert the rows again. Multipart uploads are not supported. Use the regular
-[`INSERT` over HTTP](#insert-queries) form when the query or upload behavior needs to be customized.
+the same request can insert the rows again. Auto-creation, schema inference, and multipart uploads are not
+supported. Use the regular [`INSERT` over HTTP](#insert-queries) form when the query or upload behavior needs
+to be customized.
 
 The final path component is percent-decoded after path splitting, so an encoded format dot such as
 `hits%2ECSV` is also accepted.
@@ -402,54 +380,6 @@ gzip -c rows.csv \
   | curl -X PUT --data-binary @- \
       'http://localhost:8123/my_db/hits.CSV.gz'
 ```
-
-#### Create the table on upload {#path-table-inserts-create-table}
-
-With the `http_put_create_table_with_inferred_schema_if_not_exists` setting enabled, a `PUT` upload to a table that
-does not exist creates the table first. The setting can be passed as a URL parameter or set in a user profile:
-
-```bash
-printf '1,"one",1.5\n2,"two",2.5\n' \
-  | curl -X PUT --data-binary @- \
-      'http://localhost:8123/my_db/events.CSV?http_put_create_table_with_inferred_schema_if_not_exists=1'
-
-curl 'http://localhost:8123/?query=SHOW+CREATE+TABLE+my_db.events+FORMAT+TSVRaw'
-```
-
-```response
-CREATE TABLE my_db.events
-(
-    `c1` Nullable(Int64),
-    `c2` Nullable(String),
-    `c3` Nullable(Float64)
-)
-ENGINE = MergeTree
-ORDER BY tuple()
-SETTINGS index_granularity = 8192
-```
-
-The structure of the table is determined by [schema inference](/concepts/features/operations/insert/schema-inference)
-from the uploaded data, the same way as for the `file`, `url` and `s3` table functions. So the format has to support
-schema inference, and the schema inference settings apply. Formats that carry the names of the columns, such as
-`CSVWithNames`, `JSONEachRow`, `Parquet` or `Native`, give the table meaningful column names.
-
-The table is created as by a `CREATE TABLE` query without the `ENGINE` and `ORDER BY` clauses: with the engine from the
-[`default_table_engine`](/reference/settings/session-settings/default#default_table_engine) setting and, for the
-`MergeTree` family, with an empty primary key. It suits loading and exploring the data. For a table that is queried
-a lot, create it explicitly with a suitable `ORDER BY` key and column types.
-
-Things to be aware of:
-
-- Creating the table requires the privileges of such a `CREATE TABLE` query in addition to the `INSERT` privilege:
-  the `CREATE TABLE` privilege and, if the server requires grants for table engines, the `TABLE ENGINE` privilege
-  for the default engine.
-- If the table already exists, the setting has no effect: the rows are inserted into the existing table,
-  whatever its structure is.
-- Only the table is created. The database must exist.
-- If the insertion fails after the table has been created, for example on a malformed row in the middle of
-  the data, the table remains.
-- The table is created by the upload itself: there is no separate `CREATE TABLE` query in `system.query_log`.
-  The server logs the definition of the created table at the `debug` level.
 
 ## Insert queries over HTTP/HTTPS {#insert-queries}
 
@@ -1102,6 +1032,10 @@ The configuration methods for different `type`s are discussed next.
 `predefined_query_handler` supports setting `Settings` and `query_params` values. You can configure `query` in the type of `predefined_query_handler`.
 
 `query` value is a predefined query of `predefined_query_handler`, which is executed by ClickHouse when an HTTP request is matched and the result of the query is returned. It is a must configuration.
+
+The request body is appended to the query only as the data of an `INSERT` (or of the `input` table function). It never extends any other configured query.
+
+The body of an `INSERT` query is its data verbatim. Leading whitespace in the body, such as a space or a newline, is part of the data and is not skipped.
 
 The following example defines the values of [`max_threads`](/reference/settings/session-settings/max-threads#max_threads) and [`max_final_threads`](/reference/settings/session-settings/max#max_final_threads) settings, then queries the system table to check whether these settings were set successfully.
 

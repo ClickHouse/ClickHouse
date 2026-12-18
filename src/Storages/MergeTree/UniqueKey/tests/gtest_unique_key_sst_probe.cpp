@@ -112,7 +112,7 @@ namespace
     /// `writeFromBlock` callers. Keys are inserted in input order.
     Block makeUInt64Block(const std::vector<UInt64> & keys)
     {
-        auto type_u64 = make_intrusive<DataTypeUInt64>();
+        auto type_u64 = std::make_shared<DataTypeUInt64>();
         auto col = type_u64->createColumn();
         auto * typed = typeid_cast<ColumnUInt64 *>(col.get());
         for (UInt64 k : keys)
@@ -267,7 +267,7 @@ TEST_F(SSTFixture, NumEntriesDiscriminatesWrongCountSST)
               checksums, /*fsync=*/false, getContext().context),
               1u);
 
-    auto reader = openSSTReaderFromStorage(storage, SSTIndexWriter::FILE_NAME);
+    auto reader = openSSTReaderFromStorage(storage, SSTIndexWriter::FILE_NAME, ReadSettings{});
     /// Opens and every block checksum verifies - the damage is size-preserving.
     ASSERT_TRUE(reader->verifyChecksum().ok());
 
@@ -355,7 +355,7 @@ TEST_F(SSTFixture, RowNumbersMonotonic)
 /// memory sort + `_part_offset` row_number derivation.
 TEST_F(SSTFixture, UnsortedBlockSortedBeforeWrite)
 {
-    auto type_u64 = make_intrusive<DataTypeUInt64>();
+    auto type_u64 = std::make_shared<DataTypeUInt64>();
     auto col = type_u64->createColumn();
     auto * typed = typeid_cast<ColumnUInt64 *>(col.get());
     std::vector<UInt64> values{500, 100, 900, 200, 300, 800, 400, 700, 600, 1000};
@@ -411,7 +411,7 @@ TEST_F(SSTFixture, UnsortedBlockSortedBeforeWrite)
 /// `SstFileWriter::Put` would reject it.
 TEST_F(SSTFixture, UnsortedNullableSortsConsistently)
 {
-    auto type_nullable_u64 = makeNullable(make_intrusive<DataTypeUInt64>());
+    auto type_nullable_u64 = makeNullable(std::make_shared<DataTypeUInt64>());
     auto col = type_nullable_u64->createColumn();
 
     /// Mix: non-null 50, NULL, non-null 10, non-null 30. Insert order
@@ -457,7 +457,7 @@ TEST_F(SSTFixture, UnsortedNullableSortsConsistently)
 /// permutation), not the source-row index.
 TEST_F(SSTFixture, UnsortedWithCallerPermutationStoresPartOffset)
 {
-    auto type_u64 = make_intrusive<DataTypeUInt64>();
+    auto type_u64 = std::make_shared<DataTypeUInt64>();
     auto col = type_u64->createColumn();
     auto * typed = typeid_cast<ColumnUInt64 *>(col.get());
     /// Source-order UKs: 500, 100, 900, 200, 300.
@@ -504,7 +504,7 @@ TEST_F(SSTFixture, UnsortedWithCallerPermutationStoresPartOffset)
 /// the expected SST shape (sorted keys + monotonic row_numbers).
 TEST_F(SSTFixture, WriteFromBlockProducesSortedSST)
 {
-    auto type_u64 = make_intrusive<DataTypeUInt64>();
+    auto type_u64 = std::make_shared<DataTypeUInt64>();
     auto col = type_u64->createColumn();
     auto * typed = typeid_cast<ColumnUInt64 *>(col.get());
     constexpr size_t N = 64;
@@ -537,7 +537,7 @@ TEST_F(SSTFixture, WriteFromBlockProducesSortedSST)
 /// (encoder static_casts based on getDataType(), UB on ColumnConst).
 TEST_F(SSTFixture, WriteFromBlockConstUKColumnAccepted)
 {
-    auto type_u64 = make_intrusive<DataTypeUInt64>();
+    auto type_u64 = std::make_shared<DataTypeUInt64>();
     auto inner = type_u64->createColumn();
     typeid_cast<ColumnUInt64 *>(inner.get())->insertValue(42);
     ColumnPtr const_col = ColumnConst::create(std::move(inner), 1);
@@ -597,7 +597,7 @@ TEST_F(SSTFixture, DuplicateKeyInBlockRejected)
 /// and every key round-trips.
 TEST_F(SSTFixture, WriteDenseIndexDescPrefixFallsBackToUnsorted)
 {
-    auto type_u64 = make_intrusive<DataTypeUInt64>();
+    auto type_u64 = std::make_shared<DataTypeUInt64>();
     auto col = type_u64->createColumn();
     auto * typed = typeid_cast<ColumnUInt64 *>(col.get());
     /// DESC physical layout, as a part ordered by `k DESC` would store it.
@@ -716,7 +716,7 @@ TEST(UniqueKeyNoRocksDB, StaticWritersThrowSupportIsDisabled)
     col->insert(Field(UInt64(1)));
     col->insert(Field(UInt64(2)));
     Block block{
-        {col->getPtr(), make_intrusive<DataTypeUInt64>(), "a"}
+        {col->getPtr(), std::make_shared<DataTypeUInt64>(), "a"}
     };
 
     Names uk_names{"a"};
@@ -779,7 +779,7 @@ TEST(UniqueKeyNoRocksDB, WriteDenseIndexOnInsertThrowsSupportIsDisabled)
     col->insert(Field(UInt64(1)));
     col->insert(Field(UInt64(2)));
     Block block{
-        {col->getPtr(), make_intrusive<DataTypeUInt64>(), "a"}
+        {col->getPtr(), std::make_shared<DataTypeUInt64>(), "a"}
     };
 
     auto metadata = std::make_shared<StorageInMemoryMetadata>();

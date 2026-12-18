@@ -75,8 +75,6 @@ ALTER TABLE system.session_log_1
 * `certificate_issuer` ([LowCardinality(String)](/ko/reference/data-types/lowcardinality)) — TLS 클라이언트 인증서의 발급자입니다. 인증서가 제시되지 않은 경우 비어 있습니다.
 * `certificate_not_before` ([Nullable(DateTime64(0, &#39;UTC&#39;))](/ko/reference/data-types/nullable)) — TLS 클라이언트 인증서가 유효해지는 시각입니다. 인증서가 제시되지 않은 경우 NULL입니다.
 * `certificate_not_after` ([Nullable(DateTime64(0, &#39;UTC&#39;))](/ko/reference/data-types/nullable)) — TLS 클라이언트 인증서가 만료되는 시각입니다. 인증서가 제시되지 않은 경우 NULL입니다.
-* `tls_sni` ([LowCardinality(String)](/ko/reference/data-types/lowcardinality)) — 클라이언트가 TLS 핸드셰이크의 SNI(Server Name Indication) 확장에서 요청한 서버 이름입니다. 클라이언트가 서버에 접속할 때 사용한 호스트 이름을 나타냅니다. 보안 연결이 아니었거나 클라이언트가 SNI를 보내지 않은 경우 비어 있습니다.
-* `http_host` ([LowCardinality(String)](/ko/reference/data-types/lowcardinality)) — 로그인에 사용된 HTTP 요청의 HTTP 헤더 `Host`입니다. 클라이언트가 서버에 접속할 때 사용한 호스트 이름(및 경우에 따라 포트)을 나타냅니다. HTTP를 통한 로그인이 아닌 경우 비어 있습니다.
 
 ## 예시 {#example}
 

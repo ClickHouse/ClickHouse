@@ -46,6 +46,11 @@ public:
         return children[interpolate_expression_child_index];
     }
 
+    [[nodiscard]] QueryTreeNodeType getNodeType() const override
+    {
+        return QueryTreeNodeType::INTERPOLATE;
+    }
+
     [[nodiscard]] const std::string & getExpressionName() const { return expression_name; }
 
     void dumpTreeImpl(WriteBuffer & buffer, FormatState & format_state, size_t indent) const override;

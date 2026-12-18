@@ -115,7 +115,7 @@ BlockIO createHypotheticalProjection(
 
     checkHypotheticalObjectIsAddable(merge_tree, metadata, expanded_projection_decl, context);
 
-    store.addProjection(table_id, projection_desc, HypotheticalBinding::of(projection_desc, *metadata, context), query.if_not_exists);
+    store.addProjection(table_id, projection_desc, HypotheticalBinding::of(projection_desc, *metadata), query.if_not_exists);
     return {};
 }
 
@@ -150,8 +150,7 @@ BlockIO createHypotheticalIndex(
         metadata->getColumns(),
         /* is_implicitly_created = */ false,
         /* escape_filenames = */ true,
-        context,
-        /* validate_expressions = */ true);
+        context);
 
     /// Empirical estimation reads the index's columns, so require column-level
     /// SELECT — otherwise a user with table-level access could infer a restricted
@@ -206,7 +205,7 @@ BlockIO createHypotheticalIndex(
     /// sparse_grams), so construct once here instead of failing later inside EXPLAIN WHATIF
     (void)MergeTreeIndexFactory::instance().get(metadata, index_desc, *merge_tree.getSettings());
 
-    store.add(table_id, index_desc, HypotheticalBinding::of(index_desc, *metadata, context), query.if_not_exists);
+    store.add(table_id, index_desc, HypotheticalBinding::of(index_desc, *metadata), query.if_not_exists);
     return {};
 }
 

@@ -419,7 +419,7 @@ private:
     /// `result_scale_multiplier` converts the rounded seconds of a DateTime64 argument to the scale of the result.
     template <IntervalKind::Kind unit, typename TimeColumnType, bool saturate, typename ResultContainer>
     static bool tryExecuteArithmeticRounding(
-        typename TimeColumnType::ContainerView time_data,
+        const typename TimeColumnType::Container & time_data,
         ResultContainer & result_data,
         Int64 num_units,
         const DateLUTImpl & time_zone,
@@ -537,53 +537,6 @@ private:
         return true;
     }
 
-    /// The start of the interval of one value, in the representation of the result type.
-    template <typename ResultDataType, typename TimeColumnType, IntervalKind::Kind unit, bool saturate>
-    ALWAYS_INLINE static Int64 executeRow(
-        auto time, Int64 num_units, const DateLUTImpl & time_zone, Int64 scale_multiplier, Int64 result_scale_multiplier)
-    {
-        /// A `DateTime` result that clamps (`to_start_of_interval_preserves_argument_type`) is computed with the
-        /// signed overload: the unsigned one clamps a day before the epoch to the first day after it, which
-        /// starts after the timestamp zero in a time zone with a negative offset, and the result would exceed
-        /// the argument. The legacy behavior keeps the unsigned overload, so that the setting restores the old results.
-        if constexpr (saturate && std::is_same_v<TimeColumnType, ColumnDateTime>)
-            return convertToResultRepresentation<unit, ResultDataType>(
-                ToStartOfInterval<unit>::execute(static_cast<Int64>(time), num_units, time_zone, 1), time_zone, result_scale_multiplier);
-        else if constexpr (unit == IntervalKind::Kind::Hour && std::is_same_v<TimeColumnType, ColumnDateTime>)
-        {
-            /// Rounding to hours is inlined into the loop over the rows as a whole (see also
-            /// `ToStartOfInterval<IntervalKind::Kind::Hour>::execute`), so that the number of hours and the
-            /// properties of the time zone are checked once per column and not in a call for every row.
-            [[clang::always_inline]] return convertToResultRepresentation<unit, ResultDataType>(
-                ToStartOfInterval<unit>::execute(time, num_units, time_zone, scale_multiplier), time_zone, result_scale_multiplier);
-        }
-        else
-            return convertToResultRepresentation<unit, ResultDataType>(
-                ToStartOfInterval<unit>::execute(time, num_units, time_zone, scale_multiplier), time_zone, result_scale_multiplier);
-    }
-
-    /// The generic way: the start of the interval of every value, one after another.
-    ///
-    /// It is a function of its own that is not inlined, and what it reads is passed by value. `execute` is inlined, with
-    /// the code of every unit, into `dispatchForIntervalColumn`, which is large, and as a part of it this loop had
-    /// the pointer to the values and the counter of rows in stack slots, with a load and a store of each for every row:
-    /// rounding to hours in a time zone with an offset of half an hour was one tenth slower on AArch64.
-    template <typename ResultDataType, typename TimeColumnType, IntervalKind::Kind unit, bool saturate>
-    NO_INLINE static void executeRows(
-        typename TimeColumnType::ContainerView time_data,
-        typename ResultDataType::FieldType * result_data,
-        Int64 num_units,
-        const DateLUTImpl & time_zone,
-        Int64 scale_multiplier,
-        Int64 result_scale_multiplier)
-    {
-        const size_t size = time_data.size();
-        for (size_t i = 0; i != size; ++i)
-            result_data[i] = saturatingResultCast<saturate, typename ResultDataType::FieldType>(
-                executeRow<ResultDataType, TimeColumnType, unit, saturate>(
-                    time_data[i], num_units, time_zone, scale_multiplier, result_scale_multiplier));
-    }
-
     template <typename ResultDataType, typename TimeDataType, typename TimeColumnType, IntervalKind::Kind unit>
     [[nodiscard]] ColumnPtr execute(const TimeDataType &, const TimeColumnType & time_column_type, Int64 num_units, const ColumnWithTypeAndName & origin_column, const DataTypePtr & result_type, const DateLUTImpl & time_zone, UInt16 scale) const
     {
@@ -691,6 +644,21 @@ private:
 
             auto execute_default = [&]<bool saturate>()
             {
+                /// The start of the interval of one value, in the representation of the result type.
+                auto execute_row = [&](auto time)
+                {
+                    /// A `DateTime` result that clamps (`to_start_of_interval_preserves_argument_type`) is computed with the
+                    /// signed overload: the unsigned one clamps a day before the epoch to the first day after it, which
+                    /// starts after the timestamp zero in a time zone with a negative offset, and the result would exceed
+                    /// the argument. The legacy behavior keeps the unsigned overload, so that the setting restores the old results.
+                    if constexpr (saturate && std::is_same_v<TimeColumnType, ColumnDateTime>)
+                        return convertToResultRepresentation<unit, ResultDataType>(
+                            ToStartOfInterval<unit>::execute(static_cast<Int64>(time), num_units, time_zone, 1), time_zone, result_scale_multiplier);
+                    else
+                        return convertToResultRepresentation<unit, ResultDataType>(
+                            ToStartOfInterval<unit>::execute(time, num_units, time_zone, scale_multiplier), time_zone, result_scale_multiplier);
+                };
+
                 if constexpr ((unit == IntervalKind::Kind::Second || unit == IntervalKind::Kind::Minute || unit == IntervalKind::Kind::Hour)
                     && (std::is_same_v<TimeColumnType, ColumnDateTime> || std::is_same_v<TimeColumnType, ColumnDateTime64>))
                 {
@@ -728,16 +696,14 @@ private:
                         {
                             for (size_t i = 0; i != size; ++i)
                                 if (time_data[i] < min_time_with_first_day_after_epoch)
-                                    result_data[i] = saturatingResultCast<saturate, typename ResultDataType::FieldType>(
-                                        executeRow<ResultDataType, TimeColumnType, unit, saturate>(
-                                            time_data[i], num_units, time_zone, scale_multiplier, result_scale_multiplier));
+                                    result_data[i] = saturatingResultCast<saturate, typename ResultDataType::FieldType>(execute_row(time_data[i]));
                         }
                         return;
                     }
                 }
 
-                executeRows<ResultDataType, TimeColumnType, unit, saturate>(
-                    time_data, result_data.data(), num_units, time_zone, scale_multiplier, result_scale_multiplier);
+                for (size_t i = 0; i != size; ++i)
+                    result_data[i] = saturatingResultCast<saturate, typename ResultDataType::FieldType>(execute_row(time_data[i]));
             };
 
             /// A result of the argument type (`to_start_of_interval_preserves_argument_type`) clamps too: rounding the
@@ -962,13 +928,13 @@ public:
         switch (result_type)
         {
             case ResultType::Date:
-                return make_intrusive<DataTypeDate>();
+                return std::make_shared<DataTypeDate>();
             case ResultType::Date32:
-                return make_intrusive<DataTypeDate32>();
+                return std::make_shared<DataTypeDate32>();
             case ResultType::DateTime:
             {
                 const size_t time_zone_arg_num = (overload == ToStartOfIntervalOverload::Default) ? 2 : 3;
-                return make_intrusive<DataTypeDateTime>(extractTimeZoneNameFromFunctionArguments(arguments, time_zone_arg_num, 0, false));
+                return std::make_shared<DataTypeDateTime>(extractTimeZoneNameFromFunctionArguments(arguments, time_zone_arg_num, 0, false));
             }
             case ResultType::DateTime64:
             {
@@ -995,7 +961,7 @@ public:
                     scale = unit_scale;
 
                 const size_t time_zone_arg_num = (overload == ToStartOfIntervalOverload::Default) ? 2 : 3;
-                return make_intrusive<DataTypeDateTime64>(scale, extractTimeZoneNameFromFunctionArguments(arguments, time_zone_arg_num, 0, false));
+                return std::make_shared<DataTypeDateTime64>(scale, extractTimeZoneNameFromFunctionArguments(arguments, time_zone_arg_num, 0, false));
             }
         }
 

@@ -111,11 +111,11 @@ StoragePtr ITableFunction::execute(const ASTPtr & ast_function, ContextPtr conte
     auto context_to_use = use_global_context ? context->getGlobalContext() : context;
 
     StoragePtr storage;
-    if (!isTableDefinition(cached_columns))
+    if (cached_columns.empty())
     {
         storage = executeImpl(ast_function, context, table_name, std::move(cached_columns), is_insert_query);
     }
-    else if (hasStaticStructure() && cached_columns == getActualTableStructure(context_to_use, is_insert_query))
+    else if (hasStaticStructure() && cached_columns == getActualTableStructure(context, is_insert_query))
     {
         storage = executeImpl(ast_function, context_to_use, table_name, std::move(cached_columns), is_insert_query);
     }
@@ -262,15 +262,6 @@ std::pair<String, String> getSourceAccessSubjects(AccessTypeObjects::Source sour
         return {uri, escapeGlobCharacters(uri)};
     }
 
-    /// An Arrow Flight endpoint is the gRPC target `host:port`, used as written. gRPC decodes `%` escapes and ends the host at
-    /// `?`, so only the characters of a host name, an IP address and a port give a subject.
-    if (source == AccessTypeObjects::Source::ARROW_FLIGHT)
-    {
-        if (!std::ranges::all_of(uri, [](char c) { return isAlphaNumericASCII(c) || std::string_view("-._:[]").contains(c); }))
-            return {};
-        return {uri, uri};
-    }
-
     /// A fragment is never part of the accessed location.
     if (uri.contains('#'))
         return {};
@@ -352,9 +343,8 @@ void ITableFunction::appendNamedArgumentIndexes(
         if (is_wrapper(arguments[i]->as<FunctionNode>()))
             result.push_back(i);
 
-    for (size_t i = arguments.size(); i > 0;)
+    for (size_t i = arguments.size(); i-- > 0;)
     {
-        --i;
         const auto * function_node = arguments[i]->as<FunctionNode>();
         if (!function_node)
             break;
