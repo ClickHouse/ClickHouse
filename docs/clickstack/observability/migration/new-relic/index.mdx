@@ -11,6 +11,8 @@ import { BetaBadge } from "/snippets/components/BetaBadge/BetaBadge.jsx";
 
 import { ClickStackIntegrates } from '/snippets/components/ClickStackIntegrates/ClickStackIntegrates.jsx'
 
+import ManagedTelemetryCredentials from '/snippets/clickstack/_managed_telemetry_credentials.mdx';
+
 <ClickStackIntegrates signals={['logs', 'traces', 'metrics']} />
 
 This guide is for OpenTelemetry data you send to New Relic over OTLP: from OpenTelemetry SDKs, or from a collector such as NRDOT, New Relic's distribution of the OpenTelemetry Collector. Moving that data to ClickHouse Observability is an endpoint and header change. New Relic's own APM and infrastructure agents use New Relic's protocol and can't send to other backends. Pick the path that matches your setup:
@@ -28,7 +30,7 @@ This guide is for OpenTelemetry data you send to New Relic over OTLP: from OpenT
 
 <BetaBadge label="Beta offering" />
 
-Open ClickHouse Observability and go to **Team Settings → Data → Managed Telemetry**. Copy your OTLP HTTP endpoint and API key; the examples below use both.
+<ManagedTelemetryCredentials />
 
 </Tab>
 <Tab title="Self-managed" id="self-managed">
