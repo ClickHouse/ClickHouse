@@ -1,0 +1,89 @@
+---
+slug: /clickstack/observability/migration/jaeger
+title: 'Migrating from Jaeger'
+sidebarTitle: 'Migrating from Jaeger'
+description: 'Send traces from Jaeger, and from applications that report to Jaeger, to managed or self-managed ClickHouse Observability.'
+doc_type: 'guide'
+keywords: ['Jaeger', 'Jaeger v2', 'tracing', 'migration', 'OpenTelemetry', 'ClickHouse Observability']
+---
+
+import { BetaBadge } from "/snippets/components/BetaBadge/BetaBadge.jsx";
+
+import { ClickStackIntegrates } from '/snippets/components/ClickStackIntegrates/ClickStackIntegrates.jsx'
+
+<ClickStackIntegrates signals={['traces']} />
+
+Jaeger v2 runs on the OpenTelemetry Collector, and the Jaeger client libraries are retired in favor of the OpenTelemetry SDKs. Most Jaeger setups already speak OTLP, so moving traces to ClickHouse Observability is a configuration change. Pick the path that matches your setup:
+
+| Your setup | What to change |
+| --- | --- |
+| Applications use OpenTelemetry SDKs and send to Jaeger | [Point the SDKs at ClickHouse Observability](#from-opentelemetry-sdks) |
+| You run Jaeger v2 | [Add one exporter to Jaeger](#from-jaeger-v2) and keep Jaeger running while you compare |
+| You run Jaeger v1 | [Upgrade to Jaeger v2](#from-jaeger-v1) first; v1 can't forward over OTLP |
+
+## Connection details {#connection-details}
+
+<Tabs>
+<Tab title="Fully managed">
+
+<BetaBadge label="Beta offering" />
+
+Open ClickHouse Observability and go to **Team Settings → Data → Managed Telemetry**. Copy your OTLP HTTP endpoint and API key; the examples below use both.
+
+</Tab>
+<Tab title="Self-managed" id="self-managed">
+
+Use your collector's OTLP HTTP endpoint, for example `http://YOUR_COLLECTOR_HOST:4318`, in the examples below. If your collector doesn't require authentication, leave out the `authorization` header.
+
+</Tab>
+</Tabs>
+
+## From OpenTelemetry SDKs {#from-opentelemetry-sdks}
+
+Applications instrumented with OpenTelemetry SDKs usually reach Jaeger through its OTLP ports, 4317 or 4318. Point the exporter at ClickHouse Observability instead:
+
+```shell
+export OTEL_EXPORTER_OTLP_ENDPOINT='https://YOUR_OTEL_ENDPOINT:4318'
+export OTEL_EXPORTER_OTLP_PROTOCOL='http/protobuf'
+export OTEL_EXPORTER_OTLP_HEADERS='authorization=Bearer%20YOUR_API_KEY'
+```
+
+If an application still sets `OTEL_TRACES_EXPORTER=jaeger`, change it to `otlp`. The OpenTelemetry SDKs deprecated their Jaeger exporters, and most have removed them.
+
+## From Jaeger v2 {#from-jaeger-v2}
+
+Jaeger v2 ships the `otlphttp` exporter, so it can forward a copy of every span to ClickHouse Observability. Your applications don't change, and Jaeger keeps storing traces as before, so you can compare both before switching over.
+
+Add the `otlphttp/clickstack` exporter and list it in the traces pipeline of your Jaeger configuration:
+
+```yaml
+exporters:
+  # Your existing storage exporter stays as it is.
+  jaeger_storage_exporter:
+    trace_storage: some_store
+  otlphttp/clickstack:
+    endpoint: https://YOUR_OTEL_ENDPOINT:4318
+    headers:
+      authorization: Bearer YOUR_API_KEY
+
+service:
+  pipelines:
+    traces:
+      receivers: [otlp, jaeger, zipkin]
+      processors: [batch, adaptive_sampling]
+      exporters: [jaeger_storage_exporter, otlphttp/clickstack]
+```
+
+The pipeline above follows Jaeger's default configuration. Keep your own receivers and processors; only the exporter is new. Restart Jaeger to apply the change.
+
+Tested with Jaeger 2.21.0, December 2026.
+
+Jaeger v2 also accepts the Jaeger and Zipkin protocols, so spans from applications that still use Jaeger or Zipkin client libraries are converted to OTLP and forwarded too.
+
+## From Jaeger v1 {#from-jaeger-v1}
+
+Jaeger v1 can't forward spans over OTLP. Upgrade to Jaeger v2, which accepts the same Jaeger protocols your agents and clients use today, and then follow the previous section. If you can't upgrade, an OpenTelemetry Collector with the `jaeger` receiver can forward spans instead; see [Ingesting with OpenTelemetry](/clickstack/observability/ingesting-data/opentelemetry).
+
+## Verify {#verify}
+
+Open **Search** and select your traces source. Spans keep their Jaeger names: the Jaeger service becomes `ServiceName`, process tags become resource attributes, and span tags become span attributes, so existing filters translate directly.
