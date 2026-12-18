@@ -11389,7 +11389,8 @@ snapshot of the table has rows but no such statistics, for example in a table wr
 table in a REST or Unity catalog records none. It throws instead if this setting is enabled with `SET`, a `SETTINGS`
 clause or a settings profile. Available since version 26.12.
 )", BETA, \
-        {"26.12", false, true, "New setting, enabled by default."}) \
+        {"27.1", false, true, "Enabled by default and moved to Beta."}, \
+        {"26.12", false, false, "New setting."}) \
     DECLARE(Bool, iceberg_insert_merge_manifests, true, R"(
 An `INSERT` into an Iceberg table of format version 2 merges its new manifest files with the small manifest files of the
 previous snapshot, the way `MergeAppend` of Iceberg Java does, instead of only adding new manifest files. This bounds the
