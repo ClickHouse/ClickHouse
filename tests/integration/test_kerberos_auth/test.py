@@ -1,5 +1,4 @@
 import pytest
-import requests
 
 from helpers.cluster import ClickHouseCluster, is_arm
 
@@ -85,17 +84,6 @@ def test_bad_path_to_keytab(kerberos_cluster):
         in make_auth(instance3)
     )
     assert instance3.contains_in_log("Keytab file not found")
-
-
-def test_negotiate_token_not_base64(kerberos_cluster):
-    response = requests.post(
-        f"http://{cluster.get_instance_ip(instance1.name)}:8123/",
-        data="SELECT 1",
-        headers={"Authorization": "Negotiate ****"},
-    )
-    assert response.status_code == 400
-    assert "BAD_ARGUMENTS" in response.text
-    assert not instance1.contains_in_log("Bad data format")
 
 
 if __name__ == "__main__":

@@ -2,7 +2,6 @@
 #include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
 
-#include <Columns/IColumn.h>
 #include <Core/CaseAwareBlockNameMap.h>
 
 #include <DataTypes/NestedUtils.h>
@@ -53,9 +52,6 @@ JSONEachRowRowInputFormat::JSONEachRowRowInputFormat(
 {
     name_map.initFromBlock(getPort().getHeader());
     const auto & header = getPort().getHeader();
-    default_insert_trivial.reserve(header.columns());
-    for (const auto & column : header)
-        default_insert_trivial.push_back(column.type->isDefaultInsertTrivial());
     if (format_settings_.import_nested_json)
     {
         for (size_t i = 0; i != header.columns(); ++i)
@@ -135,16 +131,7 @@ void JSONEachRowRowInputFormat::skipUnknownField(std::string_view name_ref)
 void JSONEachRowRowInputFormat::readField(size_t index, MutableColumns & columns)
 {
     if (seen_columns[index])
-    {
-        if (!format_settings.skip_duplicated_fields)
-            throw Exception(
-                ErrorCodes::INCORRECT_DATA,
-                "Duplicate field found while parsing JSONEachRow format: {}. You can enable setting input_format_skip_duplicated_fields to keep the first value of a repeated field",
-                columnName(index));
-
-        skipJSONField(*in, columnName(index), format_settings.json);
-        return;
-    }
+        throw Exception(ErrorCodes::INCORRECT_DATA, "Duplicate field found while parsing JSONEachRow format: {}", columnName(index));
 
     seen_columns[index] = true;
     seen_columns_count++;
@@ -177,9 +164,7 @@ void JSONEachRowRowInputFormat::readJSONObject(MutableColumns & columns)
     for (size_t key_index = 0; advanceToNextKey(key_index); ++key_index)
     {
         std::string_view name_ref = readColumnName(*in);
-        /// Without `input_format_skip_unknown_fields`, only the lookup below tells a repeated field from an unknown one.
-        if (seen_columns_count >= total_columns && format_settings.json.ignore_unnecessary_fields
-            && (format_settings.skip_unknown_fields || !format_settings.skip_duplicated_fields))
+        if (seen_columns_count >= total_columns && format_settings.json.ignore_unnecessary_fields)
         {
             // Keep parsing the remaining fields in case of the json is invalid.
             // But not look up the name in the name_map since the cost cannot be ignored
@@ -249,22 +234,13 @@ bool JSONEachRowRowInputFormat::readRow(MutableColumns & columns, RowReadExtensi
     const auto & header = getPort().getHeader();
     /// Fill non-visited columns with the default values.
     for (size_t i = 0; i < num_columns; ++i)
-    {
-        if (seen_columns[i])
-            continue;
-
-        if (format_settings.force_null_for_omitted_fields)
+        if (!seen_columns[i])
         {
             const auto & type = header.getByPosition(i).type;
-            if (!isNullableOrLowCardinalityNullable(type))
+            if (format_settings.force_null_for_omitted_fields && !isNullableOrLowCardinalityNullable(type))
                 throw Exception(ErrorCodes::TYPE_MISMATCH, "Cannot insert NULL value into a column `{}` of type '{}'", columnName(i), type->getName());
+            type->insertDefaultInto(*columns[i]);
         }
-
-        if (default_insert_trivial[i])
-            columns[i]->insertDefault();
-        else
-            header.getByPosition(i).type->insertDefaultInto(*columns[i]);
-    }
 
 
     /// Return info about defaults set.
@@ -430,7 +406,7 @@ void registerInputFormatJSONEachRow(FormatFactory & factory)
             const FormatSettings & settings)
         {
             return std::make_shared<JSONEachRowRowInputFormat>(buf, std::make_shared<const Block>(sample), std::move(params), settings, json_strings);
-        }, /*supports_reset_parser=*/ true);
+        });
     };
 
     register_format("JSONEachRow", false);

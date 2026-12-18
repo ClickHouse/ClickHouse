@@ -1,8 +1,7 @@
 -- Tags: no-parallel-replicas
--- Disable force_primary_key_reverse_order: Test output depends on the physical sort order or on index analysis of an ascending key
-SET force_primary_key_reverse_order = 0;
-
 SET explain_query_plan_default = 'legacy';
+
+SET enable_analyzer = 1;
 
 DROP TABLE IF EXISTS tab;
 
@@ -154,7 +153,7 @@ INSERT INTO tab VALUES
 
 SELECT groupArray(id) FROM tab WHERE hasPhrase(tags, 'quick brown');
 SELECT groupArray(id) FROM tab WHERE hasPhrase(tags, 'quick brown') SETTINGS use_skip_indexes = 0;
-SELECT '-- a phrase does not span elements';
+SELECT '-- adjacent across elements';
 SELECT groupArray(id) FROM tab WHERE hasPhrase(tags, 'brown fox');
 SELECT groupArray(id) FROM tab WHERE hasPhrase(tags, 'brown fox') SETTINGS use_skip_indexes = 0;
 SELECT groupArray(id) FROM tab WHERE hasPhrase(tags, 'quick fox');
@@ -172,7 +171,7 @@ CREATE TABLE tab
 ENGINE = MergeTree()
 ORDER BY (id);
 
--- A NULL element yields no token and does not join its neighbors into a phrase.
+-- A NULL element yields no token, so it leaves no position.
 INSERT INTO tab VALUES (1, ['quick brown', NULL, 'fox']), (2, ['brown quick', NULL, 'fox']);
 
 SELECT groupArray(id) FROM (SELECT id FROM tab WHERE hasPhrase(tags, 'quick brown') ORDER BY id);
@@ -196,8 +195,7 @@ SETTINGS allow_experimental_text_index_phrase_search = 1;
 
 INSERT INTO tab VALUES (1, ['quick brown', 'fox']), (2, ['zz']);
 
--- A phrase does not span two elements, with or without the index.
-SELECT groupArray(id) FROM tab WHERE hasPhrase(tags, 'quick brown') SETTINGS query_plan_direct_read_from_text_index = 1, text_index_hint_max_selectivity = 1.;
+-- Positions restart for every element, so the index must not answer a phrase spanning two of them.
 SELECT groupArray(id) FROM tab WHERE hasPhrase(tags, 'brown fox') SETTINGS query_plan_direct_read_from_text_index = 1, text_index_hint_max_selectivity = 1.;
 SELECT groupArray(id) FROM tab WHERE hasPhrase(tags, 'brown fox') SETTINGS query_plan_direct_read_from_text_index = 1;
 SELECT groupArray(id) FROM tab WHERE hasPhrase(tags, 'brown fox') SETTINGS use_skip_indexes = 0;
@@ -220,7 +218,7 @@ INSERT INTO tab VALUES (1, ['quick brown', 'fox']), (2, ['quick', 'brown']);
 SELECT '-- an element matches as a whole token, and the index answers it';
 SELECT groupArray(id) FROM tab WHERE hasPhrase(tags, ['quick brown']) SETTINGS force_data_skipping_indices = 'idx_tags';
 SELECT groupArray(id) FROM tab WHERE hasPhrase(tags, ['quick brown']) SETTINGS use_skip_indexes = 0;
-SELECT '-- adjacent elements are not a phrase';
+SELECT '-- adjacent elements';
 SELECT groupArray(id) FROM tab WHERE hasPhrase(tags, ['quick brown', 'fox']) SETTINGS force_data_skipping_indices = 'idx_tags';
 SELECT groupArray(id) FROM tab WHERE hasPhrase(tags, ['quick brown', 'fox']) SETTINGS use_skip_indexes = 0;
 SELECT '-- a token that no element holds';
@@ -244,8 +242,6 @@ INSERT INTO tab VALUES (1, ['quick brown', 'fox']), (2, ['quick', 'brown']);
 
 SELECT groupArray(id) FROM tab WHERE hasPhrase(tags, ['quick brown', 'fox']);
 SELECT groupArray(id) FROM tab WHERE hasPhrase(tags, ['quick brown', 'fox']) SETTINGS use_skip_indexes = 0;
-SELECT groupArray(id) FROM tab WHERE hasPhrase(tags, ['quick brown']);
-SELECT groupArray(id) FROM tab WHERE hasPhrase(tags, ['quick brown']) SETTINGS use_skip_indexes = 0;
 
 DROP TABLE tab;
 

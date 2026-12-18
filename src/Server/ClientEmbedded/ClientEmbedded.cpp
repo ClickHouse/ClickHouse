@@ -36,11 +36,7 @@ ClientEmbedded::ClientEmbedded(
     std::ostream & error_stream_)
     : ClientBase(in_fd_, out_fd_, err_fd_, input_stream_, output_stream_, error_stream_), session(std::move(session_))
 {
-    /// The caller may have already created the session context, e.g. to check the session limits
-    /// and to read the user's settings before starting the client.
-    global_context = session->sessionContext();
-    if (!global_context)
-        global_context = session->makeSessionContext();
+    global_context = session->makeSessionContext();
     configuration = ConfigHelper::createEmpty();
     layered_configuration = new Poco::Util::LayeredConfiguration();
     layered_configuration->addWriteable(configuration, 0);
@@ -135,25 +131,6 @@ bool ClientEmbedded::isEmbeeddedClient() const
 }
 
 
-void ClientEmbedded::resetClientContextAfterQuery(const Settings & settings_before_query)
-{
-    /// The query may have changed the session (`SET`, `SET profile`, `SET ROLE`, `USE`, `EXECUTE AS`), so take its state from there:
-    /// the client context also evaluates the expressions in the data of an `INSERT`.
-    if (const auto user_id = global_context->getUserID(); user_id && user_id != client_context->getUserID())
-        client_context->setUser(*user_id, /* external_roles_= */ {}, global_context->getAuthenticationGrants(), global_context->getAuthenticationValidUntil());
-    client_context->setCurrentUserName(global_context->getClientInfo().current_user);
-    client_context->setInitialUserName(global_context->getClientInfo().initial_user);
-    client_context->setCurrentRoles(global_context->getCurrentRoles(), /* check_grants= */ false);
-    client_context->setSettingsConstraintsAndCurrentProfiles(global_context->getSettingsConstraintsAndCurrentProfiles());
-    client_context->setSettings(global_context->getSettingsRef());
-    /// The session does not have the settings that the AI agent pins for all statements of its query.
-    for (const auto & name : settings_pinned_for_running_query)
-        client_context->setSetting(name, settings_before_query.get(name));
-    if (const String database = global_context->getCurrentDatabase(); database != client_context->getCurrentDatabase())
-        client_context->setCurrentDatabase(database);
-}
-
-
 int ClientEmbedded::run(const NameToNameMap & envVars, const String & first_query)
 try
 {
@@ -243,8 +220,7 @@ try
         toProgressOption(getClientConfiguration().getString("progress-table", "default")));
     initKeystrokeInterceptor();
 
-    /// A copy, so that the settings the client applies for a single query do not reach the session.
-    initClientContext(Context::createCopy(global_context));
+    initClientContext(session->sessionContext());
     /// Note, QueryScope will be initialized in the LocalConnection
 
     if (is_interactive)

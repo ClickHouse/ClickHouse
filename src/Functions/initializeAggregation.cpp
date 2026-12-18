@@ -1,5 +1,3 @@
-#include <Core/Settings.h>
-#include <Interpreters/Context.h>
 #include <Functions/IFunction.h>
 #include <Functions/IFunctionAdaptors.h>
 #include <Functions/FunctionFactory.h>
@@ -37,23 +35,23 @@ public:
     FunctionInitializeAggregation(ContextPtr context_, AggregateFunctionPtr aggregate_function_)
         : WithContext(context_), aggregate_function(std::move(aggregate_function_)) {}
 
-    [[nodiscard]] String getName() const override { return name; }
+    String getName() const override { return name; }
 
-    [[nodiscard]] bool isVariadic() const override { return true; }
-    [[nodiscard]] size_t getNumberOfArguments() const override { return 0; }
+    bool isVariadic() const override { return true; }
+    size_t getNumberOfArguments() const override { return 0; }
 
-    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
-    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
-    [[nodiscard]] bool useDefaultImplementationForNulls() const override { return false; }
-    [[nodiscard]] ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {0}; }
+    bool useDefaultImplementationForConstants() const override { return true; }
+    bool useDefaultImplementationForNulls() const override { return false; }
+    ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {0}; }
 
-    [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & /*arguments*/) const override
+    DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & /*arguments*/) const override
     {
         return aggregate_function->getResultType();
     }
 
-    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
+    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
     {
         const IAggregateFunction & agg_func = *aggregate_function;
         std::unique_ptr<Arena> arena = std::make_unique<Arena>();
@@ -76,16 +74,9 @@ public:
         IColumn & res_col = *result_holder;
 
         PODArray<AggregateDataPtr> places(input_rows_count);
-        size_t size_of_data = 0;
-        size_t align_of_data = 0;
-        if (input_rows_count != 0)
-        {
-            size_of_data = agg_func.sizeOfData();
-            align_of_data = agg_func.alignOfData();
-        }
         for (size_t i = 0; i < input_rows_count; ++i)
         {
-            places[i] = arena->alignedAlloc(size_of_data, align_of_data);
+            places[i] = arena->alignedAlloc(agg_func.sizeOfData(), agg_func.alignOfData());
             try
             {
                 agg_func.create(places[i]);
@@ -98,13 +89,9 @@ public:
             }
         }
 
-        const bool has_trivial_destructor = agg_func.hasTrivialDestructor();
         SCOPE_EXIT_MEMORY_SAFE({
-            if (!has_trivial_destructor)
-            {
-                for (size_t i = 0; i < input_rows_count; ++i)
-                    agg_func.destroy(places[i]);
-            }
+            for (size_t i = 0; i < input_rows_count; ++i)
+                agg_func.destroy(places[i]);
         });
 
         {
@@ -148,15 +135,6 @@ public:
     size_t getNumberOfArguments() const override { return 0; }
     bool useDefaultImplementationForNulls() const override { return false; }
     ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {0}; }
-
-    /// Documentation-only — the result type is the aggregate function's result
-    /// type, derived dynamically from the const-string first argument and the
-    /// trailing data-column types. The DSL doesn't resolve aggregate functions,
-    /// so the override below is authoritative.
-    String getSignatureString() const override
-    {
-        return "(const String, Any, ...) -> Any";
-    }
 
     DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
@@ -214,11 +192,7 @@ private:
 
         auto action = NullsAction::EMPTY; /// It is already embedded in the function name itself
         AggregateFunctionProperties properties;
-        auto aggregate_function = AggregateFunctionFactory::instance().get(aggregate_function_name, action, argument_types, params_row, properties);
-        /// Not for stored definitions, see `Context::shouldCheckAggregateFunctionsAgainstSettings`.
-        if (getContext()->shouldCheckAggregateFunctionsAgainstSettings())
-            aggregate_function->checkAllowedBySettings(getContext()->getSettingsRef());
-        return aggregate_function;
+        return AggregateFunctionFactory::instance().get(aggregate_function_name, action, argument_types, params_row, properties);
     }
 };
 
