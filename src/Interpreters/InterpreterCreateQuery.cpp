@@ -4012,15 +4012,26 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
             /// `ON CLUSTER` statement then gets the same UUID for the logical table's column.
             if (properties.columns.empty() && !create.is_dictionary && res->getName() != "Alias")
             {
+                /// A replica whose column list was omitted obtains the definition from the shared Keeper
+                /// schema, and `StorageReplicatedMergeTree` has already aligned its identities with it.
+                /// Hashing the local table UUID here would give this replica different identities from its
+                /// peers and let a later metadata alter overwrite the shared ones.
+                const bool has_shared_replicated_schema
+                    = castStorage<StorageReplicatedMergeTree>(res, DeferredTable::Skip) != nullptr;
                 const bool deterministic_inferred_uuids
-                    = !create.isTemporary()
+                    = !has_shared_replicated_schema
+                    && !create.isTemporary()
                     && !reset_column_uuids
                     && create.uuid != UUIDHelpers::Nil
                     && (mode == LoadingStrictnessLevel::CREATE || mode == LoadingStrictnessLevel::SECONDARY_CREATE)
                     && !is_restore_from_backup
                     && isColumnUUIDsEnabled();
                 applyColumnUUIDPolicyToInferredColumns(
-                    *res, create_query, generate_column_uuids, reset_column_uuids, deterministic_inferred_uuids);
+                    *res,
+                    create_query,
+                    generate_column_uuids && !has_shared_replicated_schema,
+                    reset_column_uuids,
+                    deterministic_inferred_uuids);
             }
 
             /// Add any inferred engine args if needed. For example, data format for engines File/S3/URL/etc
