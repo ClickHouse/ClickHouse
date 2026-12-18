@@ -4023,7 +4023,7 @@ def test_namespace_time_series_reads_targets_as_written(started_cluster):
             f"SELECT arrayMap(s -> s.2, samples) FROM default.{TS}": "[1,2]",
             f"SELECT metric_name, tags['job'] FROM default.{TS}": "up\tkek",
             f"SELECT metric_family, type, help FROM default.{TS}": "up\tgauge\tis it up",
-            f"SELECT value FROM timeSeriesSelector(default.{TS}, 'up', 0, 1000, 'timestamp_and_value') "
+            f"SELECT value FROM timeSeriesSelector(default.{TS}, 'up', min_time = 0, max_time = 1000, return_columns = 'timestamp_and_value') "
             f"ORDER BY timestamp": "1\n2",
             # inner targets `default`.`.inner_id.<kind>.<uuid>`
             f"SELECT count() FROM (SELECT metric_name FROM default.{TS_INNER})": "1",

@@ -35,7 +35,7 @@ local_query -q "SELECT engine, position(create_table_query, 'version = 999, futu
 echo '--- every PromQL entry point rejects it ---'
 local_query -q "SELECT * FROM prometheusQuery(ts_future_version, 'up', 1000)" 2>&1 | grep -o "INCOMPATIBLE_SCHEMA" | head -1
 local_query -q "SELECT * FROM prometheusQueryRange(ts_future_version, 'up', 1000, 2000, 60)" 2>&1 | grep -o "INCOMPATIBLE_SCHEMA" | head -1
-local_query -q "SELECT * FROM timeSeriesSelector(ts_future_version, 'up', 1000, 2000, 'samples')" 2>&1 | grep -o "INCOMPATIBLE_SCHEMA" | head -1
+local_query -q "SELECT * FROM timeSeriesSelector(ts_future_version, 'up', min_time = 1000, max_time = 2000, return_columns = 'samples')" 2>&1 | grep -o "INCOMPATIBLE_SCHEMA" | head -1
 local_query --allow_experimental_time_series_table=1 --dialect=promql --promql_table=ts_future_version -q "up" 2>&1 | grep -o "INCOMPATIBLE_SCHEMA" | head -1
 
 echo '--- reads, writes, alters and maintenance are rejected too ---'

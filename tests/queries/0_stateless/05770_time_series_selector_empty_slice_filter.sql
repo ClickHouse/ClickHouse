@@ -16,12 +16,12 @@ INSERT INTO ts (metric_name, tags, samples) VALUES
     ('m', map('env', 'prod'), [(toDateTime64(600, 3), 1.), (toDateTime64(1199.999, 3), 2.), (toDateTime64(1250, 3), 3.)]);
 
 -- 599.997 seconds, inside the bucket 600 between its two samples: its row matches by min_time and max_time and is filtered out.
-SELECT count() FROM timeSeriesSelector(ts, 'm', toDateTime64(600.001, 3), toDateTime64(1199.998, 3), 'samples');
+SELECT count() FROM timeSeriesSelector(ts, 'm', min_time = toDateTime64(600.001, 3), max_time = toDateTime64(1199.998, 3), return_columns = 'samples');
 -- 600 seconds: both rows have samples in the range.
-SELECT count(), countIf(empty(samples)) FROM timeSeriesSelector(ts, 'm', toDateTime64(800, 3), toDateTime64(1400, 3), 'samples');
+SELECT count(), countIf(empty(samples)) FROM timeSeriesSelector(ts, 'm', min_time = toDateTime64(800, 3), max_time = toDateTime64(1400, 3), return_columns = 'samples');
 
 -- The filter is generated for the shorter range only.
-SELECT countIf(explain ILIKE '%empty(%') > 0 FROM (EXPLAIN actions = 1 SELECT * FROM timeSeriesSelector(ts, 'm', toDateTime64(600.001, 3), toDateTime64(1199.998, 3), 'samples'));
-SELECT countIf(explain ILIKE '%empty(%') > 0 FROM (EXPLAIN actions = 1 SELECT * FROM timeSeriesSelector(ts, 'm', toDateTime64(800, 3), toDateTime64(1400, 3), 'samples'));
+SELECT countIf(explain ILIKE '%empty(%') > 0 FROM (EXPLAIN actions = 1 SELECT * FROM timeSeriesSelector(ts, 'm', min_time = toDateTime64(600.001, 3), max_time = toDateTime64(1199.998, 3), return_columns = 'samples'));
+SELECT countIf(explain ILIKE '%empty(%') > 0 FROM (EXPLAIN actions = 1 SELECT * FROM timeSeriesSelector(ts, 'm', min_time = toDateTime64(800, 3), max_time = toDateTime64(1400, 3), return_columns = 'samples'));
 
 DROP TABLE ts;

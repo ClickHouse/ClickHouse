@@ -38,41 +38,41 @@ INSERT INTO ts_probe_metrics (metric_name, tags, samples) VALUES
 SELECT '-- two metrics in one selector: no single metric range, so no range condition';
 
 -- A regex of two alternatives on `__name__` selects both metrics: every series of both is returned.
-SELECT value FROM timeSeriesSelector(ts_probe_metrics, '{__name__=~"alpha|beta"}', 0, 1000, 'timestamp_and_value') ORDER BY value;
+SELECT value FROM timeSeriesSelector(ts_probe_metrics, '{__name__=~"alpha|beta"}', min_time = 0, max_time = 1000, return_columns = 'timestamp_and_value') ORDER BY value;
 
 SELECT plan LIKE '%ffffffff-ffff-ffff-ffff-ffffffffffff%' AS has_id_range, plan LIKE '%IN subquery%' AS keeps_id_set
 FROM (SELECT arrayStringConcat(groupArray(explain), '\n') AS plan
-      FROM (EXPLAIN indexes = 1 SELECT count() FROM timeSeriesSelector(ts_probe_metrics, '{__name__=~"alpha|beta"}', 0, 1000, 'timestamp_and_value')));
+      FROM (EXPLAIN indexes = 1 SELECT count() FROM timeSeriesSelector(ts_probe_metrics, '{__name__=~"alpha|beta"}', min_time = 0, max_time = 1000, return_columns = 'timestamp_and_value')));
 
 SELECT '-- the metric selected by a regex of one alternative: the range is emitted';
 
 -- A PromQL regex matcher is fully anchored, so `=~"alpha"` selects the metric `alpha` and nothing else.
-SELECT value FROM timeSeriesSelector(ts_probe_metrics, '{__name__=~"alpha"}', 0, 1000, 'timestamp_and_value') ORDER BY value;
+SELECT value FROM timeSeriesSelector(ts_probe_metrics, '{__name__=~"alpha"}', min_time = 0, max_time = 1000, return_columns = 'timestamp_and_value') ORDER BY value;
 
 SELECT plan LIKE '%ffffffff-ffff-ffff-ffff-ffffffffffff%' AS has_id_range, plan LIKE '%IN subquery%' AS keeps_id_set
 FROM (SELECT arrayStringConcat(groupArray(explain), '\n') AS plan
-      FROM (EXPLAIN indexes = 1 SELECT count() FROM timeSeriesSelector(ts_probe_metrics, '{__name__=~"alpha"}', 0, 1000, 'timestamp_and_value')));
+      FROM (EXPLAIN indexes = 1 SELECT count() FROM timeSeriesSelector(ts_probe_metrics, '{__name__=~"alpha"}', min_time = 0, max_time = 1000, return_columns = 'timestamp_and_value')));
 
 SELECT '-- a second matcher on __name__ that no series of the metric fails: the range is still emitted';
 
 -- `__name__!="beta"` is neither the equality nor the regex that selects the metric, so it is one of the
 -- "other matchers" the probe looks for a counterexample to. No series of `alpha` is named `beta`,
 -- so the selector still matches the whole metric.
-SELECT value FROM timeSeriesSelector(ts_probe_metrics, '{__name__=~"alpha", __name__!="beta"}', 0, 1000, 'timestamp_and_value') ORDER BY value;
+SELECT value FROM timeSeriesSelector(ts_probe_metrics, '{__name__=~"alpha", __name__!="beta"}', min_time = 0, max_time = 1000, return_columns = 'timestamp_and_value') ORDER BY value;
 
 SELECT plan LIKE '%ffffffff-ffff-ffff-ffff-ffffffffffff%' AS has_id_range, plan LIKE '%IN subquery%' AS keeps_id_set
 FROM (SELECT arrayStringConcat(groupArray(explain), '\n') AS plan
-      FROM (EXPLAIN indexes = 1 SELECT count() FROM timeSeriesSelector(ts_probe_metrics, '{__name__=~"alpha", __name__!="beta"}', 0, 1000, 'timestamp_and_value')));
+      FROM (EXPLAIN indexes = 1 SELECT count() FROM timeSeriesSelector(ts_probe_metrics, '{__name__=~"alpha", __name__!="beta"}', min_time = 0, max_time = 1000, return_columns = 'timestamp_and_value')));
 
 SELECT '-- a second matcher on __name__ that every series of the metric fails: the probe falls back';
 
 -- Every series of `alpha` fails `__name__!="alpha"`: the selector selects none of them, the probe finds
 -- the contradiction and the range is not emitted.
-SELECT count() FROM timeSeriesSelector(ts_probe_metrics, '{__name__=~"alpha", __name__!="alpha"}', 0, 1000, 'timestamp_and_value');
+SELECT count() FROM timeSeriesSelector(ts_probe_metrics, '{__name__=~"alpha", __name__!="alpha"}', min_time = 0, max_time = 1000, return_columns = 'timestamp_and_value');
 
 SELECT plan LIKE '%ffffffff-ffff-ffff-ffff-ffffffffffff%' AS has_id_range, plan LIKE '%IN subquery%' AS keeps_id_set
 FROM (SELECT arrayStringConcat(groupArray(explain), '\n') AS plan
-      FROM (EXPLAIN indexes = 1 SELECT count() FROM timeSeriesSelector(ts_probe_metrics, '{__name__=~"alpha", __name__!="alpha"}', 0, 1000, 'timestamp_and_value')));
+      FROM (EXPLAIN indexes = 1 SELECT count() FROM timeSeriesSelector(ts_probe_metrics, '{__name__=~"alpha", __name__!="alpha"}', min_time = 0, max_time = 1000, return_columns = 'timestamp_and_value')));
 
 SELECT '-- samples `id` of an equal but differently named type: no range condition, same rows';
 
@@ -102,18 +102,18 @@ INSERT INTO ts_probe_samples_id_control (metric_name, tags, samples) VALUES
 INSERT INTO ts_probe_samples_id_type (metric_name, tags, samples) VALUES
     ('gamma', map('env', 'prod'), [(toDateTime64(100, 3), 1.)]), ('gamma', map('env', 'dev'), [(toDateTime64(100, 3), 2.)]);
 
-SELECT value FROM timeSeriesSelector(ts_probe_samples_id_control, 'gamma', 0, 1000, 'timestamp_and_value') ORDER BY value;
-SELECT value FROM timeSeriesSelector(ts_probe_samples_id_type, 'gamma', 0, 1000, 'timestamp_and_value') ORDER BY value;
+SELECT value FROM timeSeriesSelector(ts_probe_samples_id_control, 'gamma', min_time = 0, max_time = 1000, return_columns = 'timestamp_and_value') ORDER BY value;
+SELECT value FROM timeSeriesSelector(ts_probe_samples_id_type, 'gamma', min_time = 0, max_time = 1000, return_columns = 'timestamp_and_value') ORDER BY value;
 
 -- the control: the samples `id` has exactly the type of the tags `id`, so the range conditions are emitted
 SELECT arrayExists(x -> x LIKE '%indexHint()%', arraySlice(rows, 1, idx)) AS has_range_hint, arrayExists(x -> x LIKE '%IN subquery%', rows) AS keeps_id_set
 FROM (SELECT groupArray(explain) AS rows, arrayFirstIndex(x -> x LIKE '%inner_id.samples%', rows) AS idx
-      FROM (EXPLAIN SELECT count() FROM timeSeriesSelector(ts_probe_samples_id_control, 'gamma', 0, 1000, 'timestamp_and_value')));
+      FROM (EXPLAIN SELECT count() FROM timeSeriesSelector(ts_probe_samples_id_control, 'gamma', min_time = 0, max_time = 1000, return_columns = 'timestamp_and_value')));
 
 -- the equal but differently named samples `id` type: no range conditions
 SELECT arrayExists(x -> x LIKE '%indexHint()%', arraySlice(rows, 1, idx)) AS has_range_hint, arrayExists(x -> x LIKE '%IN subquery%', rows) AS keeps_id_set
 FROM (SELECT groupArray(explain) AS rows, arrayFirstIndex(x -> x LIKE '%inner_id.samples%', rows) AS idx
-      FROM (EXPLAIN SELECT count() FROM timeSeriesSelector(ts_probe_samples_id_type, 'gamma', 0, 1000, 'timestamp_and_value')));
+      FROM (EXPLAIN SELECT count() FROM timeSeriesSelector(ts_probe_samples_id_type, 'gamma', min_time = 0, max_time = 1000, return_columns = 'timestamp_and_value')));
 
 DROP TABLE ts_probe_samples_id_type;
 DROP TABLE ts_probe_samples_id_control;

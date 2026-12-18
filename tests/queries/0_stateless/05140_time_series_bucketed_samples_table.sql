@@ -40,7 +40,7 @@ SELECT '-- without FINAL the rows of the unmerged parts are returned as they are
 SELECT metric_name, tags, samples FROM ts ORDER BY tags, samples;
 SELECT metric_name, tags, samples FROM ts FINAL ORDER BY tags, samples;
 SELECT '-- timeSeriesSelector and PromQL merge the rows of the unmerged parts too (the greatest value wins for the duplicate timestamp 100)';
-SELECT timeSeriesGroupArray(samples) FROM timeSeriesSelector(ts, 'm{env="prod"}', 0, 200, 'samples') GROUP BY id;
+SELECT timeSeriesGroupArray(samples) FROM timeSeriesSelector(ts, 'm{env="prod"}', min_time = 0, max_time = 200, return_columns = 'samples') GROUP BY id;
 SELECT * FROM prometheusQuery(ts, 'm{env="prod"}[5m]', 200);
 
 OPTIMIZE TABLE ts FINAL;
@@ -52,19 +52,19 @@ ORDER BY env;
 
 SELECT '-- timeSeriesSelector returns the buckets cut to the requested interval, the rows of a series can be merged with timeSeriesGroupArray';
 
-DESCRIBE timeSeriesSelector(ts, 'm', 0, 1, 'samples');
-SELECT samples FROM timeSeriesSelector(ts, 'm{env="prod"}', 120, 1200, 'samples') ORDER BY samples;
-SELECT timeSeriesGroupArray(samples) FROM timeSeriesSelector(ts, 'm{env="prod"}', 120, 1200, 'samples') GROUP BY id;
-SELECT count() FROM timeSeriesSelector(ts, 'm{env="prod"}', 200, 600, 'samples');
-SELECT count() FROM timeSeriesSelector(ts, 'm{env="prod"}', 1300, 2000, 'samples');
+DESCRIBE timeSeriesSelector(ts, 'm', min_time = 0, max_time = 1, return_columns = 'samples');
+SELECT samples FROM timeSeriesSelector(ts, 'm{env="prod"}', min_time = 120, max_time = 1200, return_columns = 'samples') ORDER BY samples;
+SELECT timeSeriesGroupArray(samples) FROM timeSeriesSelector(ts, 'm{env="prod"}', min_time = 120, max_time = 1200, return_columns = 'samples') GROUP BY id;
+SELECT count() FROM timeSeriesSelector(ts, 'm{env="prod"}', min_time = 200, max_time = 600, return_columns = 'samples');
+SELECT count() FROM timeSeriesSelector(ts, 'm{env="prod"}', min_time = 1300, max_time = 2000, return_columns = 'samples');
 -- The bucket 1200 has samples at 700 and 1199.999, so its row matches the interval [800, 1000] by `min_time` and `max_time`
 -- but has no samples in it; such rows are filtered out.
-SELECT count() FROM timeSeriesSelector(ts, 'm{env="prod"}', 800, 1000, 'samples');
+SELECT count() FROM timeSeriesSelector(ts, 'm{env="prod"}', min_time = 800, max_time = 1000, return_columns = 'samples');
 
 -- The generated query filters the samples table by the `bucket`, `min_time` and `max_time` columns.
 SELECT plan LIKE '%bucket%' AS filters_by_bucket, plan LIKE '%max_time%' AS filters_by_max_time, plan LIKE '%min_time%' AS filters_by_min_time,
        plan LIKE '%timeSeriesSliceSortedArray%' AS slices_samples
-FROM (SELECT arrayStringConcat(groupArray(explain), '\n') AS plan FROM (EXPLAIN actions = 1 SELECT id, samples FROM timeSeriesSelector(ts, 'm', 120, 1200, 'samples')));
+FROM (SELECT arrayStringConcat(groupArray(explain), '\n') AS plan FROM (EXPLAIN actions = 1 SELECT id, samples FROM timeSeriesSelector(ts, 'm', min_time = 120, max_time = 1200, return_columns = 'samples')));
 
 DROP TABLE ts;
 
@@ -110,7 +110,7 @@ SELECT extract(create_table_query, 'SAMPLES INNER COLUMNS \((.*?)\) SAMPLES INNE
 INSERT INTO ts_types (metric_name, tags, samples) VALUES ('m', map(), [(100, 1.5), (50, 2.5)]);
 SELECT samples FROM ts_types;
 SELECT bucket, samples, min_time, max_time FROM timeSeriesSamples(ts_types);
-SELECT * FROM timeSeriesSelector(ts_types, 'm', 60, 100, 'samples') FORMAT TSVWithNamesAndTypes;
+SELECT * FROM timeSeriesSelector(ts_types, 'm', min_time = 60, max_time = 100, return_columns = 'samples') FORMAT TSVWithNamesAndTypes;
 DROP TABLE ts_types;
 
 CREATE TABLE ts_types ENGINE = TimeSeries SETTINGS recent_samples_ttl_seconds = 0

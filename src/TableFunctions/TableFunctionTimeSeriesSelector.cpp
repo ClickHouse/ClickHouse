@@ -1,5 +1,8 @@
 #include <TableFunctions/TableFunctionTimeSeriesSelector.h>
 
+#include <Analyzer/TableFunctionNode.h>
+#include <DataTypes/DataTypeMap.h>
+#include <DataTypes/DataTypeString.h>
 #include <Parsers/ASTFunction.h>
 #include <Storages/TimeSeries/TimeSeriesColumnNames.h>
 #include <TableFunctions/TableFunctionFactory.h>
@@ -23,6 +26,15 @@ void TableFunctionTimeSeriesSelector::parseArguments(const ASTPtr & ast_function
 
     auto & args = args_func.arguments->children;
     config = StorageTimeSeriesSelector::getConfiguration(args, context);
+}
+
+VectorWithMemoryTracking<size_t> TableFunctionTimeSeriesSelector::skipAnalysisForArguments(const QueryTreeNodePtr & query_node_table_function, ContextPtr) const
+{
+    /// getConfiguration reads the named arguments (`name = value`) unresolved from the AST of the call itself; the positional
+    /// database, table and selector go through the ordinary analysis, which keeps them as they are written unless they resolve to a constant.
+    VectorWithMemoryTracking<size_t> result;
+    appendNamedArgumentIndexes(query_node_table_function, result);
+    return result;
 }
 
 ColumnsDescription TableFunctionTimeSeriesSelector::getActualTableStructure(ContextPtr /* context */, bool /* is_insert_query */) const
@@ -58,6 +70,13 @@ ColumnsDescription TableFunctionTimeSeriesSelector::getActualTableStructure(Cont
                 {TimeSeriesColumnNames::ID, config.table_id_type},
                 {TimeSeriesColumnNames::Timestamp, config.table_timestamp_type},
                 {TimeSeriesColumnNames::Value, config.table_value_type}
+            });
+
+        /// The column `tags`: the tags of a time series as a map sorted by name, like the `tags` column of a `TimeSeries` table, one row per time series.
+        case ReturnColumns::Tags:
+            return ColumnsDescription({
+                {TimeSeriesColumnNames::ID, config.table_id_type},
+                {TimeSeriesColumnNames::Tags, make_intrusive<DataTypeMap>(make_intrusive<DataTypeString>(), make_intrusive<DataTypeString>())}
             });
     }
     UNREACHABLE();

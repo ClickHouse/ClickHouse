@@ -49,11 +49,11 @@ SELECT groupArray(value) FROM (SELECT value FROM prometheusQuery(rx, 'a_total{jo
 
 SELECT '-- metric name alternatives equal the union of two equality selectors and use the primary key';
 SELECT arraySort(groupArray((id, samples))) = (SELECT arraySort(groupArray((id, samples))) FROM (
-        SELECT * FROM timeSeriesSelector(rx, 'a_total', 0, 2000, 'samples') UNION ALL SELECT * FROM timeSeriesSelector(rx, 'b_total', 0, 2000, 'samples'))),
+        SELECT * FROM timeSeriesSelector(rx, 'a_total', min_time = 0, max_time = 2000, return_columns = 'samples') UNION ALL SELECT * FROM timeSeriesSelector(rx, 'b_total', min_time = 0, max_time = 2000, return_columns = 'samples'))),
     arraySort(arrayFlatten(groupArray(arrayMap(sample -> sample.2, samples))))
-FROM timeSeriesSelector(rx, '{__name__=~"a_total|b_total"}', 0, 2000, 'samples');
-SELECT sum(length(samples)) FROM timeSeriesSelector(rx, '{__name__=~"a_total|b_total"}', 0, 2000, 'samples') SETTINGS force_primary_key = 1;
-SELECT sum(length(samples)) FROM timeSeriesSelector(rx, '{__name__=~"(a_total)|(b_total)"}', 0, 2000, 'samples') SETTINGS force_primary_key = 1;
-SELECT sum(length(samples)) FROM timeSeriesSelector(rx, '{__name__!~"a_total|b_total", job="api"}', 0, 2000, 'samples');
+FROM timeSeriesSelector(rx, '{__name__=~"a_total|b_total"}', min_time = 0, max_time = 2000, return_columns = 'samples');
+SELECT sum(length(samples)) FROM timeSeriesSelector(rx, '{__name__=~"a_total|b_total"}', min_time = 0, max_time = 2000, return_columns = 'samples') SETTINGS force_primary_key = 1;
+SELECT sum(length(samples)) FROM timeSeriesSelector(rx, '{__name__=~"(a_total)|(b_total)"}', min_time = 0, max_time = 2000, return_columns = 'samples') SETTINGS force_primary_key = 1;
+SELECT sum(length(samples)) FROM timeSeriesSelector(rx, '{__name__!~"a_total|b_total", job="api"}', min_time = 0, max_time = 2000, return_columns = 'samples');
 
 DROP TABLE rx;

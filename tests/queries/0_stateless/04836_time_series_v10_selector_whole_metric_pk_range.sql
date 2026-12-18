@@ -42,10 +42,10 @@ INSERT INTO ts_clustered (metric_name, tags, samples) VALUES
 
 SELECT '-- whole-metric selector: same rows as a filtered read, and the WHERE carries the id range';
 
-SELECT timestamp, value FROM timeSeriesSelector(ts_clustered, 'foo', 0, 1000, 'timestamp_and_value') ORDER BY value, timestamp;
+SELECT timestamp, value FROM timeSeriesSelector(ts_clustered, 'foo', min_time = 0, max_time = 1000, return_columns = 'timestamp_and_value') ORDER BY value, timestamp;
 
 SELECT plan LIKE '%ffffffff-ffff-ffff-ffff-ffffffffffff%' AS has_id_range, plan LIKE '%IN subquery%' AS keeps_id_set
-FROM (SELECT arrayStringConcat(groupArray(explain), '\n') AS plan FROM (EXPLAIN indexes = 1 SELECT count() FROM timeSeriesSelector(ts_clustered, 'foo', 0, 1000, 'timestamp_and_value')));
+FROM (SELECT arrayStringConcat(groupArray(explain), '\n') AS plan FROM (EXPLAIN indexes = 1 SELECT count() FROM timeSeriesSelector(ts_clustered, 'foo', min_time = 0, max_time = 1000, return_columns = 'timestamp_and_value')));
 
 SELECT '-- the range is an index condition only: it is not part of any row-level filter';
 
@@ -54,34 +54,34 @@ SELECT
     countIf(explain ILIKE '%filter column:%' AND explain ILIKE '%ffffffff-ffff-ffff-ffff-ffffffffffff%') = 0 AS range_not_row_level,
     -- control for the check above: filter descriptions are printed and this pattern does match them
     countIf(explain ILIKE '%filter column:%' AND explain ILIKE '%timestamp%') > 0 AS filter_lines_present
-FROM (EXPLAIN indexes = 1 SELECT count() FROM timeSeriesSelector(ts_clustered, 'foo', 0, 1000, 'timestamp_and_value'));
+FROM (EXPLAIN indexes = 1 SELECT count() FROM timeSeriesSelector(ts_clustered, 'foo', min_time = 0, max_time = 1000, return_columns = 'timestamp_and_value'));
 
 SELECT '-- whole-metric-by-data selector (a matcher every series passes): the range is still emitted';
 
-SELECT timestamp, value FROM timeSeriesSelector(ts_clustered, 'foo{env=~".*"}', 0, 1000, 'timestamp_and_value') ORDER BY value, timestamp;
+SELECT timestamp, value FROM timeSeriesSelector(ts_clustered, 'foo{env=~".*"}', min_time = 0, max_time = 1000, return_columns = 'timestamp_and_value') ORDER BY value, timestamp;
 
 SELECT plan LIKE '%ffffffff-ffff-ffff-ffff-ffffffffffff%' AS has_id_range
-FROM (SELECT arrayStringConcat(groupArray(explain), '\n') AS plan FROM (EXPLAIN indexes = 1 SELECT count() FROM timeSeriesSelector(ts_clustered, 'foo{env=~".*"}', 0, 1000, 'timestamp_and_value')));
+FROM (SELECT arrayStringConcat(groupArray(explain), '\n') AS plan FROM (EXPLAIN indexes = 1 SELECT count() FROM timeSeriesSelector(ts_clustered, 'foo{env=~".*"}', min_time = 0, max_time = 1000, return_columns = 'timestamp_and_value')));
 
 SELECT '-- partial-metric selector (a matcher filters some series out): falls back to the id set only';
 
-SELECT timestamp, value FROM timeSeriesSelector(ts_clustered, 'foo{env="prod"}', 0, 1000, 'timestamp_and_value') ORDER BY value, timestamp;
-SELECT timestamp, value FROM timeSeriesSelector(ts_clustered, 'foo{env!=""}', 0, 1000, 'timestamp_and_value') ORDER BY value, timestamp;
+SELECT timestamp, value FROM timeSeriesSelector(ts_clustered, 'foo{env="prod"}', min_time = 0, max_time = 1000, return_columns = 'timestamp_and_value') ORDER BY value, timestamp;
+SELECT timestamp, value FROM timeSeriesSelector(ts_clustered, 'foo{env!=""}', min_time = 0, max_time = 1000, return_columns = 'timestamp_and_value') ORDER BY value, timestamp;
 
 SELECT plan LIKE '%ffffffff-ffff-ffff-ffff-ffffffffffff%' AS has_id_range
-FROM (SELECT arrayStringConcat(groupArray(explain), '\n') AS plan FROM (EXPLAIN indexes = 1 SELECT count() FROM timeSeriesSelector(ts_clustered, 'foo{env="prod"}', 0, 1000, 'timestamp_and_value')));
+FROM (SELECT arrayStringConcat(groupArray(explain), '\n') AS plan FROM (EXPLAIN indexes = 1 SELECT count() FROM timeSeriesSelector(ts_clustered, 'foo{env="prod"}', min_time = 0, max_time = 1000, return_columns = 'timestamp_and_value')));
 
 SELECT '-- regex matcher on the metric name: falls back';
 
-SELECT timestamp, value FROM timeSeriesSelector(ts_clustered, '{__name__=~"foo|bar", env="dev"}', 0, 1000, 'timestamp_and_value') ORDER BY value, timestamp;
+SELECT timestamp, value FROM timeSeriesSelector(ts_clustered, '{__name__=~"foo|bar", env="dev"}', min_time = 0, max_time = 1000, return_columns = 'timestamp_and_value') ORDER BY value, timestamp;
 
 SELECT plan LIKE '%ffffffff-ffff-ffff-ffff-ffffffffffff%' AS has_id_range
-FROM (SELECT arrayStringConcat(groupArray(explain), '\n') AS plan FROM (EXPLAIN indexes = 1 SELECT count() FROM timeSeriesSelector(ts_clustered, '{__name__=~"foo|bar"}', 0, 1000, 'timestamp_and_value')));
+FROM (SELECT arrayStringConcat(groupArray(explain), '\n') AS plan FROM (EXPLAIN indexes = 1 SELECT count() FROM timeSeriesSelector(ts_clustered, '{__name__=~"foo|bar"}', min_time = 0, max_time = 1000, return_columns = 'timestamp_and_value')));
 
 SELECT '-- selector with no series in the time range: empty result either way';
 
-SELECT count() FROM timeSeriesSelector(ts_clustered, 'foo', 2000, 3000, 'timestamp_and_value');
-SELECT count() FROM timeSeriesSelector(ts_clustered, 'no_such_metric', 0, 1000, 'timestamp_and_value');
+SELECT count() FROM timeSeriesSelector(ts_clustered, 'foo', min_time = 2000, max_time = 3000, return_columns = 'timestamp_and_value');
+SELECT count() FROM timeSeriesSelector(ts_clustered, 'no_such_metric', min_time = 0, max_time = 1000, return_columns = 'timestamp_and_value');
 
 SELECT '-- full PromQL evaluations over whole-metric and partial selectors';
 
@@ -93,8 +93,8 @@ SELECT '-- the id set stays in the row-level filter: series of another metric ar
 
 -- `foo` and `bar` have different first id components, so this holds by the range too; the check
 -- documents that the kept `id IN <set>` condition is what guarantees it on any layout.
-SELECT count() FROM timeSeriesSelector(ts_clustered, 'foo', 0, 1000, 'timestamp_and_value')
-WHERE id IN (SELECT id FROM timeSeriesSelector(ts_clustered, 'bar', 0, 1000, 'timestamp_and_value'));
+SELECT count() FROM timeSeriesSelector(ts_clustered, 'foo', min_time = 0, max_time = 1000, return_columns = 'timestamp_and_value')
+WHERE id IN (SELECT id FROM timeSeriesSelector(ts_clustered, 'bar', min_time = 0, max_time = 1000, return_columns = 'timestamp_and_value'));
 
 SELECT '-- single-component id layout: no metric clustering, no id range, same results';
 
@@ -104,10 +104,10 @@ INSERT INTO ts_plain (metric_name, tags, samples) VALUES
     ('foo', map('env', 'prod'), [(toDateTime64(100, 3), 1.), (toDateTime64(200, 3), 2.)]),
     ('foo', map('env', 'dev'), [(toDateTime64(150, 3), 10.)]);
 
-SELECT timestamp, value FROM timeSeriesSelector(ts_plain, 'foo', 0, 1000, 'timestamp_and_value') ORDER BY value, timestamp;
+SELECT timestamp, value FROM timeSeriesSelector(ts_plain, 'foo', min_time = 0, max_time = 1000, return_columns = 'timestamp_and_value') ORDER BY value, timestamp;
 
 SELECT plan LIKE '%ffffffff-ffff-ffff-ffff-ffffffffffff%' AS has_id_range
-FROM (SELECT arrayStringConcat(groupArray(explain), '\n') AS plan FROM (EXPLAIN indexes = 1 SELECT count() FROM timeSeriesSelector(ts_plain, 'foo', 0, 1000, 'timestamp_and_value')));
+FROM (SELECT arrayStringConcat(groupArray(explain), '\n') AS plan FROM (EXPLAIN indexes = 1 SELECT count() FROM timeSeriesSelector(ts_plain, 'foo', min_time = 0, max_time = 1000, return_columns = 'timestamp_and_value')));
 
 SELECT '-- custom id generator: no structural guarantee, no id range, same results';
 
@@ -118,10 +118,10 @@ INSERT INTO ts_custom_gen (metric_name, tags, samples) VALUES
     ('foo', map('env', 'prod'), [(toDateTime64(100, 3), 1.)]),
     ('foo', map('env', 'dev'), [(toDateTime64(150, 3), 10.)]);
 
-SELECT timestamp, value FROM timeSeriesSelector(ts_custom_gen, 'foo', 0, 1000, 'timestamp_and_value') ORDER BY value, timestamp;
+SELECT timestamp, value FROM timeSeriesSelector(ts_custom_gen, 'foo', min_time = 0, max_time = 1000, return_columns = 'timestamp_and_value') ORDER BY value, timestamp;
 
 SELECT plan LIKE '%ffffffff-ffff-ffff-ffff-ffffffffffff%' AS has_id_range
-FROM (SELECT arrayStringConcat(groupArray(explain), '\n') AS plan FROM (EXPLAIN indexes = 1 SELECT count() FROM timeSeriesSelector(ts_custom_gen, 'foo', 0, 1000, 'timestamp_and_value')));
+FROM (SELECT arrayStringConcat(groupArray(explain), '\n') AS plan FROM (EXPLAIN indexes = 1 SELECT count() FROM timeSeriesSelector(ts_custom_gen, 'foo', min_time = 0, max_time = 1000, return_columns = 'timestamp_and_value')));
 
 SELECT '-- a series written with another id generator has an id outside the range: the probe detects it and falls back';
 
@@ -142,10 +142,10 @@ INSERT INTO ts_foreign_id (metric_name, tags, samples) VALUES
     ('foo', map('env', 'new'), [(toDateTime64(200, 3), 2.)]);
 
 -- Both series must be returned.
-SELECT timestamp, value FROM timeSeriesSelector(ts_foreign_id, 'foo', 0, 1000, 'timestamp_and_value') ORDER BY value, timestamp;
+SELECT timestamp, value FROM timeSeriesSelector(ts_foreign_id, 'foo', min_time = 0, max_time = 1000, return_columns = 'timestamp_and_value') ORDER BY value, timestamp;
 
 SELECT plan LIKE '%ffffffff-ffff-ffff-ffff-ffffffffffff%' AS has_id_range
-FROM (SELECT arrayStringConcat(groupArray(explain), '\n') AS plan FROM (EXPLAIN indexes = 1 SELECT count() FROM timeSeriesSelector(ts_foreign_id, 'foo', 0, 1000, 'timestamp_and_value')));
+FROM (SELECT arrayStringConcat(groupArray(explain), '\n') AS plan FROM (EXPLAIN indexes = 1 SELECT count() FROM timeSeriesSelector(ts_foreign_id, 'foo', min_time = 0, max_time = 1000, return_columns = 'timestamp_and_value')));
 
 SELECT '-- Tuple(UInt64, UInt64) id layout: the range is emitted with the max-UInt64 literal';
 
@@ -155,10 +155,10 @@ INSERT INTO ts_u64 (metric_name, tags, samples) VALUES
     ('foo', map('env', 'prod'), [(toDateTime64(100, 3), 1.)]),
     ('foo', map('env', 'dev'), [(toDateTime64(150, 3), 10.)]);
 
-SELECT timestamp, value FROM timeSeriesSelector(ts_u64, 'foo', 0, 1000, 'timestamp_and_value') ORDER BY value, timestamp;
+SELECT timestamp, value FROM timeSeriesSelector(ts_u64, 'foo', min_time = 0, max_time = 1000, return_columns = 'timestamp_and_value') ORDER BY value, timestamp;
 
 SELECT plan LIKE '%18446744073709551615%' AS has_id_range
-FROM (SELECT arrayStringConcat(groupArray(explain), '\n') AS plan FROM (EXPLAIN indexes = 1 SELECT count() FROM timeSeriesSelector(ts_u64, 'foo', 0, 1000, 'timestamp_and_value')));
+FROM (SELECT arrayStringConcat(groupArray(explain), '\n') AS plan FROM (EXPLAIN indexes = 1 SELECT count() FROM timeSeriesSelector(ts_u64, 'foo', min_time = 0, max_time = 1000, return_columns = 'timestamp_and_value')));
 
 SELECT '-- the index-only range still drops the part that holds another metric';
 
@@ -177,12 +177,12 @@ INSERT INTO ts_prune (metric_name, tags, samples) VALUES
 INSERT INTO ts_prune (metric_name, tags, samples) VALUES
     ('bar', map('env', 'prod'), [(toDateTime64(100, 3), 4.)]);
 
-SELECT sum(value), count() FROM timeSeriesSelector(ts_prune, 'foo', 0, 1000, 'timestamp_and_value');
+SELECT sum(value), count() FROM timeSeriesSelector(ts_prune, 'foo', min_time = 0, max_time = 1000, return_columns = 'timestamp_and_value');
 
 SELECT
     countIf(explain LIKE '%Parts: 1/2%') > 0 AS prunes_the_other_metrics_part,
     countIf(explain ILIKE '%Condition:%' AND explain ILIKE '%element set%') = 0 AS id_set_not_in_index_analysis
-FROM (EXPLAIN indexes = 1 SELECT count() FROM timeSeriesSelector(ts_prune, 'foo', 0, 1000, 'timestamp_and_value'));
+FROM (EXPLAIN indexes = 1 SELECT count() FROM timeSeriesSelector(ts_prune, 'foo', min_time = 0, max_time = 1000, return_columns = 'timestamp_and_value'));
 
 DROP TABLE ts_prune;
 DROP TABLE ts_u64;

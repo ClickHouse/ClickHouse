@@ -34,11 +34,11 @@ SELECT '-- generated regular expressions';
 -- A regex of a matcher is passed to `fullMatch` as is: the anchoring happens inside the function,
 -- in a way that keeps the leading literal visible to `extractFixedPrefixFromRegularExpression`,
 -- so the primary key on `metric_name` can filter by the fixed prefix of the regex.
-SELECT count() FROM timeSeriesSelector(rx, '{__name__=~"^(node_foo|node_bar)$"}', 0, 2000, 'timestamp_and_value') SETTINGS log_comment = 'promql_anchor_1';
-SELECT count() FROM timeSeriesSelector(rx, '{__name__=~"m.*"}', 0, 2000, 'timestamp_and_value') SETTINGS log_comment = 'promql_anchor_2';
-SELECT count() FROM timeSeriesSelector(rx, '{__name__=~"zzz|m.*"}', 0, 2000, 'timestamp_and_value') SETTINGS log_comment = 'promql_anchor_3';
-SELECT count() FROM timeSeriesSelector(rx, '{__name__=~"\\\\Qm"}', 0, 2000, 'timestamp_and_value') SETTINGS log_comment = 'promql_anchor_4';
-SELECT count() FROM timeSeriesSelector(rx, '{__name__=~"zzz|\\\\Qm"}', 0, 2000, 'timestamp_and_value') SETTINGS log_comment = 'promql_anchor_5';
+SELECT count() FROM timeSeriesSelector(rx, '{__name__=~"^(node_foo|node_bar)$"}', min_time = 0, max_time = 2000, return_columns = 'timestamp_and_value') SETTINGS log_comment = 'promql_anchor_1';
+SELECT count() FROM timeSeriesSelector(rx, '{__name__=~"m.*"}', min_time = 0, max_time = 2000, return_columns = 'timestamp_and_value') SETTINGS log_comment = 'promql_anchor_2';
+SELECT count() FROM timeSeriesSelector(rx, '{__name__=~"zzz|m.*"}', min_time = 0, max_time = 2000, return_columns = 'timestamp_and_value') SETTINGS log_comment = 'promql_anchor_3';
+SELECT count() FROM timeSeriesSelector(rx, '{__name__=~"\\\\Qm"}', min_time = 0, max_time = 2000, return_columns = 'timestamp_and_value') SETTINGS log_comment = 'promql_anchor_4';
+SELECT count() FROM timeSeriesSelector(rx, '{__name__=~"zzz|\\\\Qm"}', min_time = 0, max_time = 2000, return_columns = 'timestamp_and_value') SETTINGS log_comment = 'promql_anchor_5';
 
 SYSTEM FLUSH LOGS query_log, text_log;
 SELECT q.log_comment, extract(t.message, 'fullMatch\\(metric_name, (\'[^\']*\')\\)')

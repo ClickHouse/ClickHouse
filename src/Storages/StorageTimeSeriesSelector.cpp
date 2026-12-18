@@ -53,7 +53,9 @@
 #include <base/insertAtEnd.h>
 
 #include <algorithm>
+#include <array>
 #include <limits>
+#include <map>
 #include <vector>
 
 
@@ -105,12 +107,13 @@ String getStringConstArgument(const ASTPtr & arg, const ContextPtr & context, st
 /// to whole seconds when the timestamps in the table have a coarser scale.
 constexpr UInt32 MIN_TIME_SCALE = 3;
 
-/// Returns the scale of `min_time` and `max_time` (see `Configuration::time_scale`).
+/// Returns the scale of `min_time` and `max_time` (see `Configuration::time_scale`); an absent bound has no type.
 UInt32 getTimeScale(UInt32 table_timestamp_scale, const DataTypePtr & min_time_type, const DataTypePtr & max_time_type)
 {
     UInt32 time_scale = std::max(table_timestamp_scale, MIN_TIME_SCALE);
     for (const auto & type : {min_time_type, max_time_type})
-        time_scale = std::max(time_scale, tryGetDecimalScale(*removeNullable(type)).value_or(0));
+        if (type)
+            time_scale = std::max(time_scale, tryGetDecimalScale(*removeNullable(type)).value_or(0));
     return time_scale;
 }
 
@@ -133,7 +136,7 @@ DateTime64 convertToScale(DateTime64 timestamp, UInt32 timestamp_scale, UInt32 t
 }
 
 /// Parses the value of the argument `return_columns` of the table function, the names of the returned columns:
-/// 'samples', 'histograms', 'samples_and_histograms' or 'timestamp_and_value'.
+/// 'samples', 'histograms', 'samples_and_histograms', 'timestamp_and_value' or 'tags'.
 StorageTimeSeriesSelector::Configuration::ReturnColumns parseReturnColumns(std::string_view str, std::string_view function_name)
 {
     if (str == "samples")
@@ -144,9 +147,11 @@ StorageTimeSeriesSelector::Configuration::ReturnColumns parseReturnColumns(std::
         return StorageTimeSeriesSelector::Configuration::ReturnColumns::SamplesAndHistograms;
     if (str == "timestamp_and_value")
         return StorageTimeSeriesSelector::Configuration::ReturnColumns::TimestampAndValue;
+    if (str == "tags")
+        return StorageTimeSeriesSelector::Configuration::ReturnColumns::Tags;
     throw Exception(ErrorCodes::BAD_ARGUMENTS,
-        "Table function '{}' requires the argument 'return_columns' to be 'samples', 'histograms', 'samples_and_histograms' "
-        "or 'timestamp_and_value', got {}",
+        "Table function '{}' requires the argument 'return_columns' to be 'samples', 'histograms', 'samples_and_histograms', "
+        "'timestamp_and_value' or 'tags', got {}",
         function_name, quoteString(str));
 }
 
@@ -159,6 +164,11 @@ bool isWithinRecentSamplesTTL(UInt64 recent_samples_ttl_seconds, Int64 now_secon
     return timestamp_seconds >= now_seconds - static_cast<Int64>(recent_samples_ttl_seconds) + safety_margin_seconds;
 }
 
+/// Formats a bound of a time range for the log: an absent bound is unlimited.
+String timeBoundForLog(const std::optional<DateTime64> & bound)
+{
+    return bound ? fmt::format("{}", Field{*bound}) : "unlimited";
+}
 /// A closed time range with the type of the timestamps in the table, see `makeTableTimeRange`.
 /// An absent bound is unlimited: the range contains all timestamps if both bounds are absent,
 /// and no timestamps if `min_time > max_time`.
@@ -239,51 +249,106 @@ StorageTimeSeriesSelector::Configuration StorageTimeSeriesSelector::getConfigura
 {
     std::string_view function_name = "timeSeriesSelector";
 
-    size_t min_num_args = 5;
-    size_t max_num_args = 6;
-
-    if ((args.size() < min_num_args) || (args.size() > max_num_args))
+    /// The arguments can be given by name (`name = value`, the shape `ITableFunction::appendNamedArgumentIndexes` recognizes):
+    /// `database`, `table`, `selector` and the optional `min_time`, `max_time`, `return_columns`, `store_tags_in_context`.
+    /// The positional arguments fill the slots `database`, `table`, `selector` in this order; `table` and `selector` are required,
+    /// the optional arguments are given by name only. Split the arguments into the positional ones and the named ones.
+    ASTs positional_args;
+    positional_args.reserve(args.size());
+    std::map<String, ASTPtr> named_args;
+    for (auto & arg : args)
     {
-        std::string_view expected_args = "[database, ] time_series_table, selector, min_time, max_time, return_columns";
-        throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,
-                        "Table function '{}' requires {}..{} arguments: {}({})",
-                        function_name, min_num_args, max_num_args, function_name, expected_args);
+        if (const auto * equals = arg->as<ASTFunction>();
+            equals && (equals->name == "equals") && equals->arguments && equals->arguments->children.size() == 2
+            && equals->arguments->children[0]->as<ASTIdentifier>())
+        {
+            const auto name = equals->arguments->children[0]->as<ASTIdentifier>()->name();
+            if (!named_args.emplace(name, equals->arguments->children[1]).second)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Table function '{}' has the argument '{}' given more than once",
+                                function_name, quoteString(name));
+            continue;
+        }
+        positional_args.push_back(arg);
     }
 
-    size_t argument_index = 0;
+    /// The argument names in the order the positional arguments fill their slots.
+    static constexpr std::array<std::string_view, 7> argument_names = {"database", "table", "selector", "min_time", "max_time", "return_columns", "store_tags_in_context"};
+    for (const auto & [name, value] : named_args)
+        if (std::none_of(argument_names.begin(), argument_names.end(),
+                         [&](auto known_name) { return known_name == name; }))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Table function '{}' has no argument '{}'", function_name, quoteString(name));
+
+    /// The table is given as a single argument (an identifier `mydb.mytable` or a string '[my_db.]mytable'), or as the
+    /// database and the table as two arguments. The optional arguments are named, so three or more positional arguments
+    /// can only be the database/table/selector layout; the table and the selector may be computed expressions, and the
+    /// database argument itself may be a dotted name.
+    bool table_as_two_arguments = positional_args.size() >= 3;
+
+    /// The positional arguments fill the slots in order; the named arguments fill the slots they are given for.
+    ASTPtr positional_slots[7] = {};
+    size_t next_positional = 0;
+    size_t slot = table_as_two_arguments ? 0u : 1u;
+    while (next_positional < positional_args.size() && slot < 3)
+        positional_slots[slot++] = positional_args[next_positional++];
+
+    ASTPtr slots[7];
+    for (size_t i = 0; i < 7; ++i)
+    {
+        slots[i] = positional_slots[i];
+        const auto named = named_args.find(String(argument_names[i]));
+        if (named != named_args.end())
+        {
+            if (slots[i])
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                                "Table function '{}' has the argument '{}' given both positionally and by name",
+                                function_name, argument_names[i]);
+            slots[i] = named->second;
+        }
+    }
+
+    if (!slots[1] || !slots[2])
+    {
+        std::string_view expected_args = "[database, ] time_series_table, selector";
+        throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,
+                        "Table function '{}' requires the arguments table and selector given positionally or by name: {}({})",
+                        function_name, function_name, expected_args);
+    }
+
+    if (next_positional < positional_args.size())
+        throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,
+                        "Table function '{}' has too many arguments: {}({})",
+                        function_name, function_name,
+                        std::string_view("[database, ] time_series_table, selector"));
 
     StorageID time_series_storage_id = StorageID::createEmpty();
 
-    if (args.size() == min_num_args)
+    /// timeSeriesSelector( [my_db.]my_time_series_table, ... ), the table as an identifier or as a string
+    if (const auto * id = slots[1]->as<ASTIdentifier>())
     {
-        /// timeSeriesSelector( [my_db.]my_time_series_table, ... )
-        if (const auto * id = args[argument_index]->as<ASTIdentifier>())
-        {
-            if (auto table_id = id->createTable())
-            {
-                time_series_storage_id = table_id->getTableId();
-                ++argument_index;
-            }
-        }
+        if (auto table_id = id->createTable())
+            time_series_storage_id = table_id->getTableId();
     }
 
     if (time_series_storage_id.empty())
     {
-        if (args.size() == min_num_args)
+        /// timeSeriesSelector( '[my_db.]my_time_series_table', ... )
+        auto table_name = getStringConstArgument(slots[1], context, "table");
+        if (slots[0])
         {
-            /// timeSeriesSelector( '[my_db.]my_time_series_table', ... )
-            auto table_name = getStringConstArgument(args[argument_index++], context, "table_name");
+            /// The database is given separately, so the table is a plain name and is not split at a dot.
+            time_series_storage_id.table_name = table_name;
+        }
+        else
+        {
             auto qualified_name = QualifiedTableName::tryParseFromString(table_name).value_or(QualifiedTableName{.database = {}, .table = table_name});
             time_series_storage_id.database_name = qualified_name.database;
             time_series_storage_id.table_name = qualified_name.table;
         }
-        else
-        {
-            /// timeSeriesSelector( 'mydb', 'my_time_series_table', ... )
-            time_series_storage_id.database_name = getStringConstArgument(args[argument_index++], context, "database_name");
-            time_series_storage_id.table_name = getStringConstArgument(args[argument_index++], context, "table_name");
-        }
     }
+
+    /// The database given by name or as the first positional argument; it overrides the database of a qualified table name.
+    if (slots[0])
+        time_series_storage_id.database_name = getStringConstArgument(slots[0], context, "database");
 
     time_series_storage_id = context->resolveStorageID(time_series_storage_id);
     /// The configuration is read from the definition of the TimeSeries table, as `DESCRIBE TABLE` of it does. Checked before the table
@@ -299,21 +364,46 @@ StorageTimeSeriesSelector::Configuration StorageTimeSeriesSelector::getConfigura
     auto tags_target_metadata = tags_target->getInMemoryMetadataPtr(context, false);
     DataTypePtr table_id_type = tags_target_metadata->columns.get(TimeSeriesColumnNames::ID).type;
 
-    PrometheusQueryTree selector{getStringConstArgument(args[argument_index++], context, "selector")};
+    PrometheusQueryTree selector{getStringConstArgument(slots[2], context, "selector")};
 
-    const auto min_time_value = evaluateConstantExpressionAsColumn(args[argument_index++], context);
-    const auto max_time_value = evaluateConstantExpressionAsColumn(args[argument_index++], context);
+    std::optional<ConstantValue> min_time_value;
+    std::optional<ConstantValue> max_time_value;
+    if (slots[3])
+        min_time_value = evaluateConstantExpressionAsColumn(slots[3], context);
+    if (slots[4])
+        max_time_value = evaluateConstantExpressionAsColumn(slots[4], context);
 
     UInt32 table_timestamp_scale = tryGetDecimalScale(*table_timestamp_type).value_or(0);
-    UInt32 parameters_scale = getTimeScale(table_timestamp_scale, min_time_value.getType(), max_time_value.getType());
-    auto min_time = parseTimeSeriesTimestamp(resolveActiveAlternative(min_time_value), parameters_scale);
-    auto max_time = parseTimeSeriesTimestamp(resolveActiveAlternative(max_time_value), parameters_scale);
+    UInt32 parameters_scale = getTimeScale(table_timestamp_scale,
+        min_time_value ? min_time_value->getType() : DataTypePtr(), max_time_value ? max_time_value->getType() : DataTypePtr());
+    auto min_time = min_time_value
+        ? std::optional<DateTime64>(parseTimeSeriesTimestamp(resolveActiveAlternative(*min_time_value), parameters_scale))
+        : std::nullopt;
+    auto max_time = max_time_value
+        ? std::optional<DateTime64>(parseTimeSeriesTimestamp(resolveActiveAlternative(*max_time_value), parameters_scale))
+        : std::nullopt;
 
-    /// The argument `return_columns` names the columns returning the samples (see `Configuration::ReturnColumns`).
-    String return_columns_str = getStringConstArgument(args[argument_index++], context, "return_columns");
-    auto return_columns = parseReturnColumns(return_columns_str, function_name);
+    /// The argument `return_columns` names the returned columns (see `Configuration::ReturnColumns`), 'tags' by default.
+    using ReturnColumns = Configuration::ReturnColumns;
+    ReturnColumns return_columns = ReturnColumns::Tags;
+    String return_columns_str = "tags";
+    if (slots[5])
+    {
+        return_columns_str = getStringConstArgument(slots[5], context, "return_columns");
+        return_columns = parseReturnColumns(return_columns_str, function_name);
+    }
 
-    chassert(argument_index == args.size());
+    /// The argument `store_tags_in_context` tells whether the tags of the time series are registered for timeSeriesIdToTags(),
+    /// false by default.
+    bool store_tags_in_context = false;
+    if (slots[6])
+    {
+        const auto store_tags_value = evaluateConstantExpressionAsColumn(slots[6], context);
+        if (!isBool(removeLowCardinalityAndNullable(store_tags_value.getType())) || store_tags_value.isNull())
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Argument 'store_tags_in_context' must be a literal with type Bool, got {}",
+                            store_tags_value.isNull() ? "NULL" : store_tags_value.getType()->getName());
+        store_tags_in_context = store_tags_value.getBool();
+    }
 
     Configuration config;
     config.time_series_storage_id = std::move(time_series_storage_id);
@@ -335,6 +425,7 @@ StorageTimeSeriesSelector::Configuration StorageTimeSeriesSelector::getConfigura
     config.time_scale = parameters_scale;
     config.min_time = min_time;
     config.max_time = max_time;
+    config.store_tags_in_context = store_tags_in_context;
     return config;
 }
 
@@ -348,9 +439,9 @@ StorageTimeSeriesSelector::StorageTimeSeriesSelector(
     if (!node || (node->node_type != PrometheusQueryTree::NodeType::InstantSelector))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "{} is not an instant selector", quoteString(config.selector.toString()));
 
-    if (config.min_time > config.max_time)
+    if (config.min_time && config.max_time && *config.min_time > *config.max_time)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Max time {} is less than min time {}",
-                        Field{config.max_time}, Field{config.min_time});
+                        Field{*config.max_time}, Field{*config.min_time});
 
     StorageInMemoryMetadata storage_metadata;
     storage_metadata.setColumns(columns_);
@@ -696,6 +787,28 @@ namespace
         return wrapIntoSelectWithUnionQuery(select_query);
     }
 
+    /// What a query selecting from the tags table returns (see makeSelectQueryFromTagsTable).
+    enum class TagsTableSelectList
+    {
+        /// `timeSeriesStoreTags(...)`, which returns `id` and registers the tags for timeSeriesIdToTags().
+        StoreTags,
+        /// Just `id`.
+        ID,
+        /// `id` and the tags of the time series as a sorted array of pairs.
+        ///  The tags are made from the same arguments as `timeSeriesStoreTags` gets, but nothing is registered.
+        Tags,
+    };
+
+    /// The name of the column with the tags in the result of the query made by makeSelectQueryFromTagsTable() with TagsTableSelectList::Tags.
+    /// It differs from the columns of the tags table, including those named by `tags_to_columns`, so the WHERE clause still sees the table columns.
+    String getSeriesTagsColumnName(const std::unordered_map<String, String> & column_name_by_tag_name)
+    {
+        String name = "series_tags";
+        while (std::ranges::any_of(column_name_by_tag_name, [&](const auto & tag_name_and_column_name) { return tag_name_and_column_name.second == name; }))
+            name = "_" + name;
+        return name;
+    }
+
     ASTPtr makeSelectQueryFromTagsTable(
         const StorageID & tags_table_id,
         const PrometheusQueryTree::MatcherList & matchers,
@@ -705,17 +818,21 @@ namespace
         bool end_inclusive_buckets,
         const StorageID & time_ranges_table_id,
         const std::optional<TimeSeriesIDRanges> & metric_id_ranges,
-        const DataTypePtr & table_timestamp_type)
+        const DataTypePtr & table_timestamp_type,
+        TagsTableSelectList select_list_kind = TagsTableSelectList::StoreTags)
     {
         auto select_query = make_intrusive<ASTSelectQuery>();
 
         /// SELECT timeSeriesStoreTags(id, tags, '__name__', metric_name, tag_name1, tag_column1, ...)
+        /// or SELECT id
+        /// or SELECT id, timeSeriesTagsToMap(tags, '__name__', metric_name, ...) AS series_tags
         {
             auto select_list_exp = make_intrusive<ASTExpressionList>();
             auto & select_list = select_list_exp->children;
 
             ASTs args;
-            args.push_back(make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::ID));
+            if (select_list_kind == TagsTableSelectList::StoreTags)
+                args.push_back(make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::ID));
             args.push_back(make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Tags));
             args.push_back(make_intrusive<ASTLiteral>(TimeSeriesTagNames::MetricName));
             args.push_back(make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::MetricName));
@@ -726,7 +843,20 @@ namespace
                 args.push_back(make_intrusive<ASTIdentifier>(column_name));
             }
 
-            select_list.push_back(makeASTFunction("timeSeriesStoreTags", std::move(args)));
+            switch (select_list_kind)
+            {
+                case TagsTableSelectList::StoreTags:
+                    select_list.push_back(makeASTFunction("timeSeriesStoreTags", std::move(args)));
+                    break;
+                case TagsTableSelectList::ID:
+                    select_list.push_back(make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::ID));
+                    break;
+                case TagsTableSelectList::Tags:
+                    select_list.push_back(make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::ID));
+                    select_list.push_back(makeASTFunction("timeSeriesTagsToMap", std::move(args)));
+                    select_list.back()->setAlias(getSeriesTagsColumnName(column_name_by_tag_name));
+                    break;
+            }
             select_query->setExpression(ASTSelectQuery::Expression::SELECT, select_list_exp);
         }
 
@@ -811,6 +941,9 @@ namespace
                 return {histograms};
             case ReturnColumns::SamplesAndHistograms:
                 return {samples, histograms};
+            /// 'tags' reads no samples (see readImpl).
+            case ReturnColumns::Tags:
+                return {};
         }
         UNREACHABLE();
     }
@@ -1074,6 +1207,7 @@ namespace
                                   bool table_has_bucketed_samples,
                                   StorageTimeSeriesSelector::Configuration::ReturnColumns return_columns)
     {
+        chassert(return_columns != StorageTimeSeriesSelector::Configuration::ReturnColumns::Tags);
         const bool return_arrays = (return_columns != StorageTimeSeriesSelector::Configuration::ReturnColumns::TimestampAndValue);
         if (table_has_bucketed_samples == return_arrays)
             return select_query;
@@ -1113,6 +1247,41 @@ namespace
             makeTablesInSelectQuery(make_intrusive<ASTSubquery>(std::move(select_query))));
 
         return wrapIntoSelectWithUnionQuery(std::move(outer_select_query));
+    }
+
+    /// Makes the query returning the tags of the selected time series, one row per time series:
+    ///
+    /// SELECT _CAST(id, 'UInt64') AS id, series_tags AS tags
+    /// FROM (SELECT id, timeSeriesTagsToMap(tags, '__name__', metric_name, ...) AS series_tags
+    ///       FROM tags_table WHERE <filter>)
+    /// LIMIT 1 BY id
+    ///
+    /// The tags table can have several rows of a time series until they are merged, and `LIMIT 1 BY id` keeps one of them.
+    /// The tags are a map sorted by name, the same for the same time series on any server, so they can be
+    /// compared and joined unlike the group numbers registered by `timeSeriesStoreTags`. The cast of `id` gives it the type
+    /// which the query reading the samples returns, so the results can be joined by `id`.
+    ASTPtr makeSelectTagsQuery(ASTPtr select_query_from_tags_table, const String & series_tags_column_name, const DataTypePtr & table_id_type)
+    {
+        auto select_query = make_intrusive<ASTSelectQuery>();
+
+        auto select_list_exp = make_intrusive<ASTExpressionList>();
+        auto & select_list = select_list_exp->children;
+        select_list.push_back(makeASTFunction(
+            "_CAST", make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::ID), make_intrusive<ASTLiteral>(table_id_type->getName())));
+        select_list.back()->setAlias(TimeSeriesColumnNames::ID);
+        select_list.push_back(make_intrusive<ASTIdentifier>(series_tags_column_name));
+        select_list.back()->setAlias(TimeSeriesColumnNames::Tags);
+        select_query->setExpression(ASTSelectQuery::Expression::SELECT, select_list_exp);
+
+        select_query->setExpression(ASTSelectQuery::Expression::TABLES,
+            makeTablesInSelectQuery(make_intrusive<ASTSubquery>(std::move(select_query_from_tags_table))));
+
+        auto limit_by_list = make_intrusive<ASTExpressionList>();
+        limit_by_list->children.push_back(make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::ID));
+        select_query->setExpression(ASTSelectQuery::Expression::LIMIT_BY_LENGTH, make_intrusive<ASTLiteral>(UInt64{1}));
+        select_query->setExpression(ASTSelectQuery::Expression::LIMIT_BY, std::move(limit_by_list));
+
+        return wrapIntoSelectWithUnionQuery(std::move(select_query));
     }
 
     /// Makes a mapping from a tag name to a column name.
@@ -1366,14 +1535,15 @@ void StorageTimeSeriesSelector::readImpl(
     if (recent_samples_ttl_seconds && context->getSettingsRef()[Setting::time_series_prefer_recent_samples_table])
     {
         /// If the start of the range is within the TTL, the whole range is: the recent samples table keeps everything after that.
-        if (isWithinRecentSamplesTTL(recent_samples_ttl_seconds, std::time(nullptr), config.min_time, config.time_scale)
+        if (isWithinRecentSamplesTTL(recent_samples_ttl_seconds, std::time(nullptr),
+                                     config.min_time.value_or(timeSeriesMinRepresentableTime(config.table_timestamp_type)), config.time_scale)
             && time_series_storage->tryGetTargetTable(ViewTarget::RecentSamples, context))
         {
             samples_table_kind = ViewTarget::RecentSamples;
             if (time_series_settings->hasBucketedSamples())
                 samples_bucket_step_seconds = (*time_series_settings)[TimeSeriesSetting::recent_samples_bucket_step_seconds];
             LOG_DEBUG(log, "Selector {} time range [{}, {}] fits in the recent samples TTL window: reading from the recent samples table",
-                      quoteString(config.selector.toString()), config.min_time.value, config.max_time.value);
+                      quoteString(config.selector.toString()), timeBoundForLog(config.min_time), timeBoundForLog(config.max_time));
         }
     }
 
@@ -1392,7 +1562,7 @@ void StorageTimeSeriesSelector::readImpl(
     {
         /// No timestamp of the table is in the time range. Nothing is read - an uninitialized query plan reads from an empty source.
         LOG_DEBUG(log, "Selector {} time range [{}, {}] contains no timestamp of the table: returning no samples",
-                  quoteString(config.selector.toString()), config.min_time.value, config.max_time.value);
+                  quoteString(config.selector.toString()), timeBoundForLog(config.min_time), timeBoundForLog(config.max_time));
         return;
     }
     const TableTimeRange time_range_to_filter_samples = table_time_range;
@@ -1428,67 +1598,86 @@ void StorageTimeSeriesSelector::readImpl(
     const UInt64 tags_bucket_step_seconds = getTagsBucketStepSeconds(*time_series_settings);
     const bool end_inclusive_buckets = time_series_settings->hasEndInclusiveBuckets();
 
-    /// A table storing one sample per row (see `TimeSeriesSettings::hasBucketedSamples`) can read the samples table by a primary-key
-    /// range of the whole metric instead of the id set, if a probe of the tags table shows that the selector matches the whole metric
-    /// (see tryMakeWholeMetricIDRangeConditions). A table with buckets of samples reads the samples table with the id set only:
-    /// the set is used by the primary-key index analysis too, which is cheap with the few rows of such a table, and the set selects
-    /// the granules of the selected series only, while the probe would cost a query per selector.
-    ASTPtr whole_metric_id_range_condition;
-    if (!time_series_settings->hasBucketedSamples())
+    using ReturnColumns = StorageTimeSeriesSelector::Configuration::ReturnColumns;
+
+    ASTPtr select_query;
+    if (config.return_columns == ReturnColumns::Tags)
     {
-        whole_metric_id_range_condition = tryMakeWholeMetricIDRangeConditions(
-            metric_id_ranges,
-            matchers,
-            column_name_by_tag_name,
+        /// Only the tags table is read, the samples aren't needed.
+        select_query = makeSelectTagsQuery(
+            makeSelectQueryFromTagsTable(
+                tags_table_id, matchers, time_range_to_filter_ids, column_name_by_tag_name, tags_bucket_step_seconds, end_inclusive_buckets,
+                time_ranges_table_id, metric_id_ranges, config.table_timestamp_type, TagsTableSelectList::Tags),
+            getSeriesTagsColumnName(column_name_by_tag_name),
+            config.table_id_type);
+    }
+    else
+    {
+        /// A table storing one sample per row (see `TimeSeriesSettings::hasBucketedSamples`) can read the samples table by a primary-key
+        /// range of the whole metric instead of the id set, if a probe of the tags table shows that the selector matches the whole metric
+        /// (see tryMakeWholeMetricIDRangeConditions). A table with buckets of samples reads the samples table with the id set only:
+        /// the set is used by the primary-key index analysis too, which is cheap with the few rows of such a table, and the set selects
+        /// the granules of the selected series only, while the probe would cost a query per selector.
+        ASTPtr whole_metric_id_range_condition;
+        if (!time_series_settings->hasBucketedSamples())
+        {
+            whole_metric_id_range_condition = tryMakeWholeMetricIDRangeConditions(
+                metric_id_ranges,
+                matchers,
+                column_name_by_tag_name,
+                samples_table_id,
+                samples_table_metadata->getColumns(),
+                tags_table_id,
+                tags_bucket_step_seconds,
+                end_inclusive_buckets,
+                time_ranges_table_id,
+                time_range_to_filter_ids,
+                config.table_id_type,
+                config.table_timestamp_type,
+                interpreter_context,
+                log);
+        }
+
+        /// `timeSeriesStoreTags` registers the tags of the selected time series for timeSeriesIdToTags(), the samples don't need them
+        /// when `store_tags_in_context` is false.
+        ASTPtr select_query_from_tags_table = makeSelectQueryFromTagsTable(
+            tags_table_id, matchers, time_range_to_filter_ids, column_name_by_tag_name, tags_bucket_step_seconds, end_inclusive_buckets,
+            time_ranges_table_id, metric_id_ranges, config.table_timestamp_type,
+            config.store_tags_in_context ? TagsTableSelectList::StoreTags : TagsTableSelectList::ID);
+
+        if (whole_metric_id_range_condition)
+        {
+            /// The `id IN <tags subquery>` condition stays in the WHERE for exact row-level filtering,
+            /// but its set is excluded from the primary-key index analysis: `KeyCondition` would run an expensive
+            /// exclusion search with the whole set, while the range conditions select the same granules cheaply.
+            modified_context->setSetting("use_index_for_in_with_subqueries_max_values", UInt64{1});
+            LOG_DEBUG(log, "Selector {} matches the whole metric: adding a primary-key range on id and excluding the id set from index analysis",
+                      quoteString(config.selector.toString()));
+        }
+
+        ASTPtr select_query_from_samples_table = makeSelectQueryFromSamplesTable(
             samples_table_id,
-            samples_table_metadata->getColumns(),
-            tags_table_id,
-            tags_bucket_step_seconds,
+            columns_to_read,
+            select_query_from_tags_table,
+            time_range_to_filter_samples,
+            samples_bucket_step_seconds,
             end_inclusive_buckets,
-            time_ranges_table_id,
-            time_range_to_filter_ids,
+            std::move(whole_metric_id_range_condition),
+            config.table_timestamp_type);
+
+        select_query = makeSelectQuery(
+            columns_to_read,
+            std::move(select_query_from_samples_table),
+            time_range_to_filter_samples,
+            samples_bucket_step_seconds,
             config.table_id_type,
-            config.table_timestamp_type,
-            interpreter_context,
-            log);
+            config.table_timestamp_type);
+
+        select_query = convertToReturnColumns(
+            std::move(select_query), config.table_samples_type, time_series_settings->hasBucketedSamples(), config.return_columns);
+
+        LOG_DEBUG(log, "Building SQL for selector: {}", config.selector.toString());
     }
-
-    ASTPtr select_query_from_tags_table = makeSelectQueryFromTagsTable(
-        tags_table_id, matchers, time_range_to_filter_ids, column_name_by_tag_name, tags_bucket_step_seconds, end_inclusive_buckets,
-        time_ranges_table_id, metric_id_ranges, config.table_timestamp_type);
-
-    if (whole_metric_id_range_condition)
-    {
-        /// The `id IN <tags subquery>` condition stays in the WHERE for exact row-level filtering,
-        /// but its set is excluded from the primary-key index analysis: `KeyCondition` would run an expensive
-        /// exclusion search with the whole set, while the range conditions select the same granules cheaply.
-        modified_context->setSetting("use_index_for_in_with_subqueries_max_values", UInt64{1});
-        LOG_DEBUG(log, "Selector {} matches the whole metric: adding a primary-key range on id and excluding the id set from index analysis",
-                  quoteString(config.selector.toString()));
-    }
-
-    ASTPtr select_query_from_samples_table = makeSelectQueryFromSamplesTable(
-        samples_table_id,
-        columns_to_read,
-        select_query_from_tags_table,
-        time_range_to_filter_samples,
-        samples_bucket_step_seconds,
-        end_inclusive_buckets,
-        std::move(whole_metric_id_range_condition),
-        config.table_timestamp_type);
-
-    ASTPtr select_query = makeSelectQuery(
-        columns_to_read,
-        std::move(select_query_from_samples_table),
-        time_range_to_filter_samples,
-        samples_bucket_step_seconds,
-        config.table_id_type,
-        config.table_timestamp_type);
-
-    select_query = convertToReturnColumns(
-        std::move(select_query), config.table_samples_type, time_series_settings->hasBucketedSamples(), config.return_columns);
-
-    LOG_DEBUG(log, "Building SQL for selector: {}", config.selector.toString());
     LOG_DEBUG(log, "Will execute query:\n{}", select_query->formatForLogging());
 
     auto options = SelectQueryOptions(QueryProcessingStage::Complete, 0, false, query_info.settings_limit_offset_done);
