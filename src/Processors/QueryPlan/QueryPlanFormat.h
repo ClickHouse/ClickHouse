@@ -18,6 +18,7 @@ namespace DB
 {
 
 class WriteBuffer;
+struct CancellationBudget;
 class IQueryPlanStep;
 class JoinStep;
 class QueryPlan;
@@ -105,6 +106,7 @@ namespace QueryPlanFormat
         const PrettyRuntimeFilterNameMap & runtime_filter_names,
         PrettySetNameMap & subquery_set_names,
         PrettyNodeCache & cache,
+        CancellationBudget & budget,
         size_t max_length,
         int parent_precedence = 0);
     String formatColumnPretty(const String & column_name, const UnorderedMapWithMemoryTracking<String, PrettyColumnName> & pretty_names);
