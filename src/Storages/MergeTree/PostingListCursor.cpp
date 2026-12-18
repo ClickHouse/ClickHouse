@@ -75,9 +75,15 @@ inline UInt32 requireUInt32(UInt64 value, std::string_view field_name)
 
 }
 
-PostingListCursor::PostingListCursor(MergeTreeReaderStream & stream_, const TokenPostingsInfo & info_, TextIndexPostingsCache * postings_cache_, const String & index_id_for_cache_)
+PostingListCursor::PostingListCursor(
+    MergeTreeReaderStream & stream_,
+    const TokenPostingsInfo & info_,
+    TextIndexScoringKind scoring_,
+    TextIndexPostingsCache * postings_cache_,
+    const String & index_id_for_cache_)
     : stream(&stream_)
     , info(&info_)
+    , scoring(PostingsSerialization::getScoring(info_.header, scoring_))
     , postings_cache(postings_cache_)
     , index_id_for_cache(index_id_for_cache_)
     , total_segments(info_.offsets.size())
@@ -197,6 +203,15 @@ PostingListSegment PostingListCursor::buildPostingSegment(size_t segment_idx)
 
     segment.doc_count = requireUInt32(seg_cardinality, "seg_cardinality");
     segment.first_row_id = requireUInt32(first_row_id, "first_row_id");
+    const bool has_weights = scoring != TextIndexScoringKind::None;
+
+    /// The weights follow the Index Section, and the cursor does not read them.
+    if (has_weights)
+    {
+        readBinaryLittleEndian(segment.min_dl_byte, *data_buffer);
+        readBinaryLittleEndian(segment.max_weight_minus_one, *data_buffer);
+        ignoreVarUInt(*data_buffer);
+    }
 
     const auto & segment_range = info->ranges[segment_idx];
 
@@ -234,8 +249,7 @@ PostingListSegment PostingListCursor::buildPostingSegment(size_t segment_idx)
 
     /// Cap `payload_bytes` before resizing so corrupted metadata can't force a huge allocation.
     const UInt64 max_blocks_count = (static_cast<UInt64>(segment.doc_count) + IPostingListBlockCodec::BLOCK_SIZE - 1) / IPostingListBlockCodec::BLOCK_SIZE;
-    const UInt64 per_block_cap = block_codec->maxBlockBytes();
-    const UInt64 max_payload_bytes = max_blocks_count * per_block_cap;
+    const UInt64 max_payload_bytes = max_blocks_count * block_codec->maxBlockBytes();
 
     if (payload_bytes > max_payload_bytes)
     {
