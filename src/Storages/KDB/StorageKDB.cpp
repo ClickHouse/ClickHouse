@@ -1225,6 +1225,20 @@ IStorage::ColumnSizeByName StorageKDB::getColumnSizes(const Names & columns, boo
     return res;
 }
 
+IStorage::ColumnSizeByName StorageKDB::getColumnSizes() const
+{
+    String column_of_partitions = locateTable(configuration).getColumnOfPartitions();
+    if (column_of_partitions.empty())
+        return {};
+
+    const auto metadata = getInMemoryMetadataPtr(nullptr, false);
+    ColumnSizeByName res = getColumnSizes(metadata->getColumns().getNamesOfPhysical(), false);
+    /// The table can be declared without this column.
+    if (auto it = res.find(column_of_partitions); it != res.end())
+        it->second = ColumnSize{};
+    return res;
+}
+
 SinkToStoragePtr StorageKDB::write(const ASTPtr &, const StorageMetadataPtr & metadata_snapshot, ContextPtr, bool)
 {
     /// What is found here tells the columns that the query has to insert, and what cannot be inserted is refused before
@@ -1520,6 +1534,7 @@ An `INSERT` appends rows to the files of the columns, and creates the table, the
 ## Reading {#reading}
 
 - Only the files of the columns that a query needs are read, and only the partitions that the conditions on the column of the partition allow.
+- `count()` over the whole table, without conditions, reads no column: the number of the rows of a table is told by the file of its first column, in every partition (the setting [optimize_trivial_count_query](/reference/settings/session-settings/optimize-trivial#optimize_trivial_count_query)). A table in one file is loaded for it. The column of the partitions is not a file either, so a query that takes only this column, such as the number of the rows of every partition, reads no file of a column. Another query that takes no column of the table, such as a query that selects only constants, reads one column to count the rows: the column of the partitions in a partitioned table, and the column of the smallest type in another one.
 - If a column has the attribute `s#` or `p#`, or the table has a key, only the rows that the conditions of the query can hold for are read: see [Sorted tables](#sorted-tables).
 - `PREWHERE` is supported, and the conditions of `WHERE` are moved to it as for a `MergeTree` table (the setting [optimize_move_to_prewhere](/reference/settings/session-settings/optimize-move-to-prewhere#optimize_move_to_prewhere)). The columns of a condition are read first, and the other columns of the query are read only for the rows that the condition holds for: if a few rows of a block of the table are left, only the pieces of the files with these rows are read, and if none is left, the other columns of the block are not read at all. The files of all columns of a query are still opened in every part of the table that is read: a file that is not there, is not a column, or has less rows than the table, and a list of symbols that is not there, fail the query whatever rows are left, so if a query fails does not depend on where its conditions are calculated. What is wrong with the rows that are not read is not found: a row that refers to a symbol that the list of symbols does not have, or a row of another type in a column of lists. The conditions on the columns that take less are calculated first, each for the rows that the previous ones left (the setting [enable_multiple_prewhere_read_steps](/reference/settings/session-settings/enable#enable_multiple_prewhere_read_steps)). A file does not tell what a column takes without being read, so the types tell it: a number takes its size, a symbol takes 8 bytes, a string or a list is taken for 64 bytes. The filter of a row policy is calculated the same way, before `PREWHERE`.
 - A table is read by several threads, and the rows of different parts of it come in any order. Use `ORDER BY`, or [max_threads](/reference/settings/session-settings/max-threads#max_threads) `= 1` to get the rows in the order of the table.

@@ -70,11 +70,28 @@ public:
 
     /// What a row of the columns takes in the files, told by the types of the columns: nothing is read for it.
     /// The sizes are only compared with each other, to choose the conditions of `WHERE` that are calculated
-    /// as `PREWHERE` and the order of them. The sizes of the columns of the table are not known without
-    /// looking at every partition, so the method without arguments tells nothing.
+    /// as `PREWHERE` and the order of them.
     [[nodiscard]] ColumnSizeByName getColumnSizes(const Names & columns, bool calculate_subcolumn_sizes) const override;
 
+    /// A query that takes no column of the table reads the column that takes the least, to count the rows.
+    /// In a partitioned table it is the column of the partitions: its values are the names of the directories,
+    /// and no file is read for it. So for such a table this tells the same sizes for all columns, and nothing for that one.
+    /// The table is looked for, as a query does. Nothing is told for another table: the type of a column is all that is known.
+    [[nodiscard]] ColumnSizeByName getColumnSizes() const override;
+
+    /// The sizes of the columns of the table are not known without looking at every partition, and what is told above
+    /// is not them: `system.columns` gets nothing, and the files are not looked for.
+    [[nodiscard]] std::optional<ColumnSizeByName> tryGetColumnSizes(const ContextPtr &) const override { return ColumnSizeByName{}; }
+
+    /// The number of the rows of a table is the number of the rows of its first column in every partition,
+    /// and the file of a column tells it without its rows being read: it is what a query that reads the table takes
+    /// for the number of the rows as well. Nothing is told for a table in one file, which has to be loaded for that.
     std::optional<UInt64> totalRows(ContextPtr query_context) const override;
+
+    /// `count()` over the whole table takes the number of the rows from `totalRows`, so it reads no column.
+    /// Otherwise the query would read a column of the table only to count its rows. If `totalRows` tells nothing,
+    /// the table is read as for any other query.
+    [[nodiscard]] bool supportsTrivialCountOptimization(const StorageSnapshotPtr &, ContextPtr) const override { return true; }
 
     /// Makes the configuration out of the arguments of the table engine or of the table function: `path[, table]`.
     static Configuration getConfiguration(ASTs & args, const KDBSettings & settings, ContextPtr context);

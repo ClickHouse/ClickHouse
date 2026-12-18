@@ -175,7 +175,7 @@ A table object with the columns that are found in the files of the kdb+ table. S
 
 ## Reading {#reading}
 
-Only the files of the columns that a query needs are read, and only the partitions that the conditions on the column of the partitions allow. If a column has the attribute `s#` or `p#` of kdb+, only the rows that the conditions on the column can hold for are read: see [Sorted tables](/reference/engines/table-engines/integrations/kdb#sorted-tables). The table function does not know the key of a table: declare it with `ORDER BY` in a `KDB` table.
+Only the files of the columns that a query needs are read, and only the partitions that the conditions on the column of the partitions allow. If a column has the attribute `s#` or `p#` of kdb+, only the rows that the conditions on the column can hold for are read: see [Sorted tables](/reference/engines/table-engines/integrations/kdb#sorted-tables). The table function does not know the key of a table: declare it with `ORDER BY` in a `KDB` table. `count()` over the whole table, without conditions, reads no column: the file of the first column of the table tells the number of the rows.
 
 A column that is stored as one serialized object is an exception: such a file does not tell where its rows are, so it is loaded as a whole, and it takes the memory of its size and of its items. The table function loads it for every query, to find the type of the column, also when the query does not read the column. A `KDB` table with a list of columns loads it for the queries that read the column, whatever rows `PREWHERE` leaves, and for every query if it is the first column of the table: see [Reading](/reference/engines/table-engines/integrations/kdb#reading).
 
