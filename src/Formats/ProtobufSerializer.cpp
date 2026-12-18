@@ -451,6 +451,11 @@ namespace
         Int64 readSInt() { return reader->readSInt(); }
         UInt64 readUInt() { return reader->readUInt(); }
 
+        /// A 32-bit field keeps the low 32 bits of the varint, as Protobuf parsers do.
+        Int32 readInt32() { return static_cast<Int32>(reader->readUInt()); }
+        Int32 readSInt32() { return decodeZigZag32(static_cast<UInt32>(reader->readUInt())); }
+        UInt32 readUInt32() { return static_cast<UInt32>(reader->readUInt()); }
+
         template <typename FieldType>
         FieldType readFixed()
         {
@@ -619,7 +624,7 @@ namespace
                 case FieldTypeId::TYPE_INT32:
                 {
                     write_function = [this](NumberType value) { writeInt(value); };
-                    read_function = [this]() -> NumberType { return castNumber<NumberType>(readInt()); };
+                    read_function = [this]() -> NumberType { return castNumber<NumberType>(readInt32()); };
                     default_function = [this]() -> NumberType { return castNumber<NumberType>(field_descriptor.default_value_int32()); };
                     break;
                 }
@@ -627,7 +632,7 @@ namespace
                 case FieldTypeId::TYPE_SINT32:
                 {
                     write_function = [this](NumberType value) { writeSInt(value); };
-                    read_function = [this]() -> NumberType { return castNumber<NumberType>(readSInt()); };
+                    read_function = [this]() -> NumberType { return castNumber<NumberType>(readSInt32()); };
                     default_function = [this]() -> NumberType { return castNumber<NumberType>(field_descriptor.default_value_int32()); };
                     break;
                 }
@@ -635,7 +640,7 @@ namespace
                 case FieldTypeId::TYPE_UINT32:
                 {
                     write_function = [this](NumberType value) { writeUInt(value); };
-                    read_function = [this]() -> NumberType { return castNumber<NumberType>(readUInt()); };
+                    read_function = [this]() -> NumberType { return castNumber<NumberType>(readUInt32()); };
                     default_function = [this]() -> NumberType { return castNumber<NumberType>(field_descriptor.default_value_uint32()); };
                     break;
                 }
@@ -770,7 +775,7 @@ namespace
                         writeInt(number);
                     };
 
-                    read_function = [this]() -> NumberType { return castNumber<NumberType>(readInt()); };
+                    read_function = [this]() -> NumberType { return castNumber<NumberType>(readInt32()); };
                     default_function = [this]() -> NumberType { return castNumber<NumberType>(field_descriptor.default_value_enum()->number()); };
                     break;
                 }
@@ -951,7 +956,7 @@ namespace
                 case FieldTypeId::TYPE_INT32:
                 {
                     write_function = [this](std::string_view str) { writeInt(parseFromStr<Int32>(str)); };
-                    read_function = [this](PaddedPODArray<UInt8> & str) { toStringAppend(readInt(), str); };
+                    read_function = [this](PaddedPODArray<UInt8> & str) { toStringAppend(readInt32(), str); };
                     default_function = [this]() -> String { return toString(field_descriptor.default_value_int32()); };
                     break;
                 }
@@ -959,7 +964,7 @@ namespace
                 case FieldTypeId::TYPE_SINT32:
                 {
                     write_function = [this](std::string_view str) { writeSInt(parseFromStr<Int32>(str)); };
-                    read_function = [this](PaddedPODArray<UInt8> & str) { toStringAppend(readSInt(), str); };
+                    read_function = [this](PaddedPODArray<UInt8> & str) { toStringAppend(readSInt32(), str); };
                     default_function = [this]() -> String { return toString(field_descriptor.default_value_int32()); };
                     break;
                 }
@@ -967,7 +972,7 @@ namespace
                 case FieldTypeId::TYPE_UINT32:
                 {
                     write_function = [this](std::string_view str) { writeUInt(parseFromStr<UInt32>(str)); };
-                    read_function = [this](PaddedPODArray<UInt8> & str) { toStringAppend(readUInt(), str); };
+                    read_function = [this](PaddedPODArray<UInt8> & str) { toStringAppend(readUInt32(), str); };
                     default_function = [this]() -> String { return toString(field_descriptor.default_value_uint32()); };
                     break;
                 }
@@ -1424,7 +1429,7 @@ namespace
                 case FieldTypeId::TYPE_INT32:
                 {
                     write_function = [this](const DecimalType & decimal) { writeInt(decimalToNumber<Int32>(decimal)); };
-                    read_function = [this]() -> DecimalType { return numberToDecimal(readInt()); };
+                    read_function = [this]() -> DecimalType { return numberToDecimal(readInt32()); };
                     default_function = [this]() -> DecimalType { return numberToDecimal(field_descriptor.default_value_int32()); };
                     break;
                 }
@@ -1432,7 +1437,7 @@ namespace
                 case FieldTypeId::TYPE_SINT32:
                 {
                     write_function = [this](const DecimalType & decimal) { writeSInt(decimalToNumber<Int32>(decimal)); };
-                    read_function = [this]() -> DecimalType { return numberToDecimal(readSInt()); };
+                    read_function = [this]() -> DecimalType { return numberToDecimal(readSInt32()); };
                     default_function = [this]() -> DecimalType { return numberToDecimal(field_descriptor.default_value_int32()); };
                     break;
                 }
@@ -1440,7 +1445,7 @@ namespace
                 case FieldTypeId::TYPE_UINT32:
                 {
                     write_function = [this](const DecimalType & decimal) { writeUInt(decimalToNumber<UInt32>(decimal)); };
-                    read_function = [this]() -> DecimalType { return numberToDecimal(readUInt()); };
+                    read_function = [this]() -> DecimalType { return numberToDecimal(readUInt32()); };
                     default_function = [this]() -> DecimalType { return numberToDecimal(field_descriptor.default_value_uint32()); };
                     break;
                 }

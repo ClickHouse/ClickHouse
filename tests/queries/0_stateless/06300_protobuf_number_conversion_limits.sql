@@ -38,3 +38,21 @@ SELECT * FROM format(ProtobufSingle, 'x Int8', '\x08\x80\x01'); -- { serverError
 SELECT * FROM format(ProtobufSingle, 'x Enum8(\'a\' = 1, \'b\' = 2)', '\x08\x81\x02'); -- { serverError PROTOBUF_BAD_CAST }
 SET format_schema = 'syntax = "proto3"; message M { uint32 x = 1; }';
 SELECT hex(formatRow('Protobuf', toInt8(-1) AS x)); -- { serverError PROTOBUF_BAD_CAST }
+
+-- A 32-bit field keeps the low 32 bits of the varint, and `sint32` is ZigZag-decoded after that.
+SET format_schema = 'syntax = "proto3"; message M { int32 x = 1; }';
+SELECT * FROM format(ProtobufSingle, 'x Int8', '\x08\xff\xff\xff\xff\x0f');
+SELECT * FROM format(ProtobufSingle, 'x Int8', '\x08\xff\xff\xff\xff\xff\xff\xff\xff\xff\x01');
+SELECT * FROM format(ProtobufSingle, 'x Enum8(\'a\' = -1, \'b\' = 1)', '\x08\xff\xff\xff\xff\x0f');
+SELECT * FROM format(ProtobufSingle, 'x Enum8(\'a\' = -1, \'b\' = 1)', '\x08\xff\xff\xff\xff\xff\xff\xff\xff\xff\x01');
+SELECT * FROM format(ProtobufSingle, 'x String', '\x08\xff\xff\xff\xff\x0f');
+SELECT * FROM format(ProtobufSingle, 'x Decimal32(2)', '\x08\xff\xff\xff\xff\x0f');
+SELECT * FROM format(ProtobufSingle, 'x Int8', '\x08\x80\x01'); -- { serverError PROTOBUF_BAD_CAST }
+SET format_schema = 'syntax = "proto3"; message M { uint32 x = 1; }';
+SELECT * FROM format(ProtobufSingle, 'x Int8', '\x08\x81\x80\x80\x80\x10');
+SELECT * FROM format(ProtobufSingle, 'x String', '\x08\x81\x80\x80\x80\x10');
+SET format_schema = 'syntax = "proto3"; message M { sint32 x = 1; }';
+SELECT * FROM format(ProtobufSingle, 'x Int8', '\x08\x81\x80\x80\x80\x10');
+SELECT * FROM format(ProtobufSingle, 'x String', '\x08\x81\x80\x80\x80\x10');
+SET format_schema = 'syntax = "proto3"; enum E { Z = 0; N = -1; } message M { E x = 1; }';
+SELECT * FROM format(ProtobufSingle, 'x Int8', '\x08\xff\xff\xff\xff\x0f');
