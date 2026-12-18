@@ -1,6 +1,7 @@
 #include <Interpreters/Cache/QueryResultCache.h>
 
 #include <Interpreters/Cache/QueryResultCacheOnDisk.h>
+#include <Analyzer/Resolve/FunctionCompositionRewrite.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
 #include <Functions/UserDefined/UserDefinedExecutableFunctionFactory.h>
@@ -100,7 +101,10 @@ struct HasNonDeterministicFunctionsMatcher
         }
 
         if (const auto * function = node->as<ASTFunction>())
-            visitFunction(function->name, data);
+        {
+            if (!isFunctionComposition(*function))
+                visitFunction(function->name, data);
+        }
         /// The function of `APPLY(f)` is a name in the transformer, as the name of a function is in `ASTFunction`:
         /// there is no node of this function among the children. The function of `APPLY(x -> f(x))` is.
         else if (const auto * apply = node->as<ASTColumnsApplyTransformer>(); apply && !apply->func_name.empty())

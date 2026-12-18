@@ -28,6 +28,7 @@
 #include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Parsers/ASTSubquery.h>
 #include <Parsers/ASTTTLElement.h>
+#include <Analyzer/Resolve/FunctionCompositionRewrite.h>
 #include <Core/Settings.h>
 #include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
 #include <Interpreters/Context.h>
@@ -206,7 +207,8 @@ void collectNames(const IAST & tree, NamesInTree & names)
         }
         else if (const auto * function = node->as<ASTFunction>())
         {
-            names.functions.insert(function->name);
+            if (!isFunctionComposition(*function))
+                names.functions.insert(function->name);
         }
 
         if (auto alias = node->tryGetAlias(); !alias.empty())
@@ -649,6 +651,10 @@ ASTPtr UserDefinedSQLFunctionVisitor::tryToReplaceFunction(
     ExpandedASTBudget & budget,
     const Scope * outer_scope)
 {
+    /// The `f | g` operator is not a call of a SQL function named `__compose`.
+    if (isFunctionComposition(function))
+        return nullptr;
+
     if (udf_in_replace_process.contains(function.name))
         throw Exception(ErrorCodes::UNSUPPORTED_METHOD,
             "Recursive function call detected during function call {}",
