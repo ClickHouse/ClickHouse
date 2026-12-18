@@ -185,8 +185,9 @@ static constexpr auto DBMS_MERGE_TREE_PART_INFO_VERSION = 1;
 /// Version 23 is also the version of release 26.12, with the backport of the plan format and the `ActionsDAG` version
 /// (https://github.com/ClickHouse/ClickHouse/pull/141455), but without `enable_amac_in_hash_join`. So the bytes of
 /// version 23 do not change anymore.
-/// Version 24 is the version of release 27.1. It writes the same bytes as version 23 until a change of the 27.1 cycle
-/// uses it.
+/// Version 24 is the version of release 27.1. It adds version 2 of the `ReadFromMergeTree` step, which carries the
+/// sorting key of a distributed read in order or with `FINAL` (see
+/// `DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_READ_IN_ORDER_SORTING_KEY`).
 ///
 /// Rules for this version:
 /// - Bump it once in every release, on master right after the previous release is cut: 27.1 is 24, the next release 25.
@@ -261,6 +262,13 @@ static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_FIXED_AND_P
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_ADAPTIVE_AGGREGATOR_COMBINE_ARG_MIN_MAX = 22;
 /// First global query-plan version that writes version 2 of `Distinct` and `PreDistinct`, adding the limit hint.
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_DISTINCT_LIMIT_HINT = 21;
+/// First global query-plan version that writes version 2 of `ReadFromMergeTree`: a distributed read in order carries
+/// the prefix of the sorting key that the coordinator reads in the order of, next to the length of the prefix, and
+/// a distributed read with `FINAL` carries the sorting key and the size of the primary key that its buckets are for.
+/// The keys of a table can be changed by `ALTER TABLE ... MODIFY ORDER BY`, and the servers apply the change
+/// one after another, so a server whose table has other keys refuses the plan instead of giving the rows
+/// in another order or merging them by another key. Towards an older peer the keys are omitted, and the peer uses its own.
+static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_READ_IN_ORDER_SORTING_KEY = 24;
 /// First query-plan serialization version that knows `max_external_merge_fan_in`. Below it, the name is not written,
 /// and the older peer merges all its temporary files at once. Zero, the unlimited fan-in, is not written either,
 /// because it is the default of the reader.

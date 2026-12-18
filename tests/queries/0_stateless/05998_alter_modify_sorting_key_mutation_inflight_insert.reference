@@ -1,0 +1,7 @@
+the mutation of the column of the previous sorting key is refused
+1	20	1
+2	10	1
+1	20	1
+2	10	1
+t_modify_key_inflight_r1	2	0
+t_modify_key_inflight_r2	2	0

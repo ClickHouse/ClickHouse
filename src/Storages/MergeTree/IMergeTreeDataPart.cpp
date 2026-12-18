@@ -774,11 +774,40 @@ IMergeTreeDataPart::IndexPtr IMergeTreeDataPart::getIndex() const
     if (index)
         return index;
 
+    /// Without the keys of the part, there is nothing to load. It is not kept: the table will get the keys.
+    if (hasUnknownSortingKeyVersion())
+        return std::make_shared<Index>();
+
     if (auto index_cache = storage.getPrimaryIndexCache())
         return loadIndexToCache(*index_cache);
 
     index = loadIndex();
     return index;
+}
+
+IMergeTreeDataPart::IndexPtr IMergeTreeDataPart::getIndexForKeysOf(const StorageMetadataPtr & table_metadata) const
+{
+    /// The keys of projection parts and of patch parts do not change.
+    if (parent_part || info.isPatch())
+        return getIndex();
+
+    const auto metadata_with_keys_of_part = getMetadataSnapshotWithKeysOfPart(table_metadata);
+    const auto & primary_key = metadata_with_keys_of_part->getPrimaryKey();
+    const auto live_key_matches = [&] { return primary_key.column_names == getMetadataSnapshot()->getPrimaryKey().column_names; };
+    if (live_key_matches())
+    {
+        auto result = getIndex();
+        /// `getIndex` may load the index with the live metadata, which is published without any lock held here: the previous
+        /// key of the part may have been retired between the check above and the loading. A retired key is never restored, so
+        /// if the live key still matches after the loading, the index was loaded with the key of the snapshot.
+        if (live_key_matches())
+            return result;
+    }
+
+    /// The current metadata of the table describes the part with another primary key: its previous key was retired
+    /// after the snapshot was taken. Load the index for the key from the snapshot. It is neither kept in the part
+    /// nor put into the primary index cache, because the shared entries must stay consistent with the current metadata.
+    return loadIndex(primary_key);
 }
 
 IMergeTreeDataPart::IndexPtr IMergeTreeDataPart::tryGetIndex() const
@@ -789,6 +818,12 @@ IMergeTreeDataPart::IndexPtr IMergeTreeDataPart::tryGetIndex() const
 
 IMergeTreeDataPart::IndexPtr IMergeTreeDataPart::loadIndexToCache(PrimaryIndexCache & index_cache) const
 {
+    /// Without the keys of the part, there is nothing to load (see `getIndex`), and nothing is put into the cache:
+    /// the key of an entry is the path of the part, so an empty index would be found there
+    /// also when the table has got the keys. It matters for the prewarming of the cache, which calls this method directly.
+    if (hasUnknownSortingKeyVersion())
+        return std::make_shared<Index>();
+
     auto key = PrimaryIndexCache::hash(getDataPartStorage().getDiskName() + ":" + getRelativePathOfActivePart());
     auto callback = [this] { return loadIndex(); };
     return index_cache.getOrSet(key, callback);
@@ -1032,9 +1067,44 @@ StorageMetadataPtr IMergeTreeDataPart::getMetadataSnapshot() const
 
     const auto metadata_snapshot = storage.getInMemoryMetadataPtr(storage.getContext(), false);
     if (!parent_part)
-        return StorageMetadataPtr(metadata_snapshot);
+    {
+        /// The part keeps the sorting key and the primary key that it was written with.
+        return getMetadataSnapshotWithKeysOfPart(StorageMetadataPtr(metadata_snapshot));
+    }
 
     return metadata_snapshot->projections.get(getProjectionName()).metadata;
+}
+
+StorageMetadataPtr IMergeTreeDataPart::getMetadataSnapshotWithKeysOfPart(const StorageMetadataPtr & table_metadata) const
+{
+    /// The keys of projection parts and of patch parts are not the keys of the table, and they do not change.
+    if (parent_part || info.isPatch())
+        return table_metadata;
+
+    return StorageInMemoryMetadata::getForSortingKeyVersion(table_metadata, sorting_key_version);
+}
+
+bool IMergeTreeDataPart::hasUnknownSortingKeyVersion() const
+{
+    if (parent_part || info.isPatch() || sorting_key_version == 0)
+        return false;
+
+    const auto metadata_snapshot = storage.getInMemoryMetadataPtr(storage.getContext(), false);
+    return sorting_key_version > metadata_snapshot->getSortingKeyVersion();
+}
+
+size_t IMergeTreeDataPart::getSortedPrefixSizeOfSortingKeyOf(const StorageMetadataPtr & table_metadata) const
+{
+    const auto & sorting_key = table_metadata->getSortingKey();
+    if (parent_part || info.isPatch() || sorting_key_version == table_metadata->getSortingKeyVersion())
+        return sorting_key.column_names.size();
+
+    return KeyDescription::getCommonPrefixSize(getMetadataSnapshotWithKeysOfPart(table_metadata)->getSortingKey(), sorting_key);
+}
+
+bool IMergeTreeDataPart::isSortedBySortingKeyOf(const StorageMetadataPtr & table_metadata) const
+{
+    return getSortedPrefixSizeOfSortingKeyOf(table_metadata) == table_metadata->getSortingKey().column_names.size();
 }
 
 NameAndTypePair IMergeTreeDataPart::getColumn(const String & column_name) const
@@ -1975,8 +2045,11 @@ void IMergeTreeDataPart::loadColumnsChecksumsIndexes(bool require_columns_checks
             /// the sort-key columns from it, and the index cannot be deserialized without them.
             loadPatchPartIndex();
 
+            /// The same about the version of the sorting key: it tells which primary key the index is built for.
+            loadSortingKeyVersion();
+
             /// It's important to load index after index granularity.
-            if (!(*storage.getSettings())[MergeTreeSetting::primary_key_lazy_load])
+            if (!(*storage.getSettings())[MergeTreeSetting::primary_key_lazy_load] && !hasUnknownSortingKeyVersion())
                 index = loadIndex();
 
             loadRowsCount(); /// Must be called after loadIndexGranularity() as it uses the value of `index_granularity`.
@@ -2234,6 +2307,11 @@ void IMergeTreeDataPart::optimizeIndexColumns(size_t marks_count, Columns & inde
 
 std::shared_ptr<IMergeTreeDataPart::Index> IMergeTreeDataPart::loadIndex() const
 {
+    return loadIndex(getMetadataSnapshot()->getPrimaryKey());
+}
+
+std::shared_ptr<IMergeTreeDataPart::Index> IMergeTreeDataPart::loadIndex(const KeyDescription & primary_key) const
+{
     auto component_guard = Coordination::setCurrentComponent("IMergeTreeDataPart::loadIndex");
     /// Memory for index must not be accounted as memory usage for query, because it belongs to a table.
     ServerOwnedMemoryScope temporarily_disable_memory_tracker;
@@ -2244,11 +2322,10 @@ std::shared_ptr<IMergeTreeDataPart::Index> IMergeTreeDataPart::loadIndex() const
     /// after the part is committed and could fail the INSERT, so the primary index lives in one arena.
     ScopedJemallocThreadArena mergetree_arena_scope(JemallocMergeTreeArena::getArenaIndex());
 
-    auto metadata_snapshot = getMetadataSnapshot();
     const size_t marks_count = index_granularity->getMarksCount();
     auto loaded_index = loadPrimaryIndexFromStorage(
         getDataPartStorage(),
-        metadata_snapshot->getPrimaryKey(),
+        primary_key,
         marks_count,
         getReadSettings(),
         [&](MutableColumns & index_columns) { optimizeIndexColumns(marks_count, index_columns); });
@@ -3163,6 +3240,25 @@ void IMergeTreeDataPart::loadTTLInfos()
     }
 }
 
+
+void IMergeTreeDataPart::loadSortingKeyVersion()
+{
+    sorting_key_version = 0;
+
+    if (parent_part || info.isPatch())
+        return;
+
+    /// The file is listed in checksums, so for all the parts without it (which is nearly all the parts)
+    /// its absence is known without a request to the disk.
+    if (!checksums.empty() && !checksums.has(SORTING_KEY_VERSION_FILE_NAME))
+        return;
+
+    if (auto in = readFileIfExists(SORTING_KEY_VERSION_FILE_NAME))
+    {
+        readIntText(sorting_key_version, *in);
+        assertEOF(*in);
+    }
+}
 
 void IMergeTreeDataPart::loadUUID()
 {

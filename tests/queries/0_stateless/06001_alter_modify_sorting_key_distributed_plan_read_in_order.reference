@@ -1,0 +1,40 @@
+-- the prefix of the sorting key is passed with the plan
+0
+1
+2
+3
+4
+89999
+89998
+89997
+89996
+89995
+-- a plan that was built for another sorting key is refused
+0
+1
+2
+3
+4
+-- after the sorting key is changed, the parts with the previous one are read in the order of the new one
+0	3
+1	1
+1
+2
+3
+4
+5
+90010
+90009
+90008
+90007
+90006
+500500	1000
+0
+1
+2
+3
+4
+-- a read with FINAL is split into buckets by the primary key, and the keys are passed with the plan
+100000	200000	100000
+-- a plan with FINAL that was built for other keys is refused
+100000	200000	100000

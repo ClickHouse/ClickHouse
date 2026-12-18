@@ -100,6 +100,9 @@ public:
         /// non-replicated MergeTree variants — replicated metadata does not yet
         /// serialize `unique_key`, which would allow replicas to diverge silently.
         bool supports_unique_key = false;
+        /// Whether the `PREVIOUS [PRIMARY KEY expr] ORDER BY expr` clauses are accepted: the keys that the table had before
+        /// they were changed by `ALTER TABLE ... MODIFY ORDER BY`, see `StorageInMemoryMetadata::previous_sorting_keys`.
+        bool supports_previous_sorting_keys = false;
         bool supports_sql_security = false;
         /// The engine consumes data in the background and parses it as the `DEFINER` of the table, see `StreamingSQLSecurity`.
         /// `StorageFactory::get` stores the `SQL SECURITY` clause in the metadata of the table. Implies `supports_sql_security`.
@@ -160,6 +163,7 @@ public:
         .supports_parallel_insert = false,
         .supports_schema_inference = false,
         .supports_unique_key = false,
+        .supports_previous_sorting_keys = false,
         .supports_sql_security = false,
         .parses_background_data_as_definer = false,
         .source_access_type = std::nullopt,

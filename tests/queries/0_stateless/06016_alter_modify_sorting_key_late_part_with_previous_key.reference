@@ -1,0 +1,43 @@
+-- a mutation of a column of the previous sorting key, and a part with that key which appears before the mutation has its version
+ALTER_OF_COLUMN_IS_FORBIDDEN
+0
+all_2_2_0	0
+x	UInt64
+0
+10	45
+-- with the part in the table, the mutation is refused at once, and it is accepted when the part is rewritten
+CANNOT_UPDATE_COLUMN
+all_2_2_1_3	1
+10	55
+-- ALTER of a column of the previous sorting key
+ALTER_OF_COLUMN_IS_FORBIDDEN
+0
+all_2_2_0	0
+x	UInt64
+0
+10	45
+-- ALTER that sets a TTL for a column of the previous sorting key
+ALTER_OF_COLUMN_IS_FORBIDDEN
+0
+all_2_2_0	0
+x	UInt64
+0
+10	45
+-- a part with the previous sorting key that appears when a column of that key has a TTL already
+all_3_3_0	0
+-- MATERIALIZE TTL would change the key column of the part
+ALTER_OF_COLUMN_IS_FORBIDDEN
+-- and ALTER does not replace the TTL of the column with another one, but it can repeat the same TTL
+ILLEGAL_COLUMN
+the same TTL
+0
+-- a mutation that changes the column of the TTL expression only calculates the TTL of the part again, and it finishes
+0
+all_3_3_0_4	0
+10	45	1
+1
+-- a merge writes the part with the sorting key of the table and applies the TTL
+1
+10	0
+-- then the TTL of the column can be replaced
+1

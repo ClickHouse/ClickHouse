@@ -413,6 +413,13 @@ bool aggregatesInOrder(const ReadFromMergeTree & reading, const std::vector<Name
         IMergeTreeDataPart::IndexPtr index;
         size_t last = 0;
     };
+    /// The parts written with a previous sorting key are sorted by it, not by the current key, and their indexes are of that key.
+    const UInt32 sorting_key_version = reading.getStorageMetadata()->getSortingKeyVersion();
+    for (const auto & part : parts)
+    {
+        if (part.data_part->getSortingKeyVersion() != sorting_key_version)
+            GPU_IN_ORDER_REFUSE("a part written with a previous sorting key");
+    }
     for (const auto & part : parts)
     {
         if (!part.data_part->index_granularity->hasFinalMark())
