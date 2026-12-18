@@ -5,6 +5,7 @@
 #include <Analyzer/ConstantNode.h>
 #include <Analyzer/FunctionNode.h>
 #include <Analyzer/InDepthQueryTreeVisitor.h>
+#include <Analyzer/Utils.h>
 
 #include <Core/Settings.h>
 
@@ -50,20 +51,29 @@ struct ExpressionUsage
 
     [[nodiscard]] bool hasNested() const { return !nested_subcolumn_names.empty(); }
 
-    /// `type` resolves the name to a substream path, as `getSubcolumn` does. The first tuple element of the path is the used subcolumn.
+    /// `type` resolves the name to a substream path, as `getSubcolumn` does: the first subcolumn with this name.
+    /// The first tuple element of the path is the used subcolumn.
     void markUsedBySubcolumn(const IDataType & type, const String & subcolumn_name)
     {
-        if (auto info = type.tryGetSubcolumnInfo(subcolumn_name))
-        {
-            auto element = std::ranges::find(info->substreams_path, ISerialization::Substream::TupleElement, &ISerialization::Substream::type);
-            if (element != info->substreams_path.end() && std::ranges::contains(nested_subcolumn_names, element->name_of_substream))
+        bool found = false;
+        std::optional<String> element_name;
+        IDataType::forEachSubcolumn(
+            [&](const ISerialization::SubstreamPath & path, const String & name, const ISerialization::SubstreamData &)
             {
-                used_subcolumns.insert(element->name_of_substream);
-                return;
-            }
-        }
+                if (found || name != subcolumn_name)
+                    return;
 
-        fully_used = true;
+                found = true;
+                auto element = std::ranges::find(path, ISerialization::Substream::TupleElement, &ISerialization::Substream::type);
+                if (element != path.end())
+                    element_name = element->name_of_substream;
+            },
+            ISerialization::SubstreamData(type.getDefaultSerialization()).withType(type.getPtr()));
+
+        if (element_name && std::ranges::contains(nested_subcolumn_names, *element_name))
+            used_subcolumns.insert(*element_name);
+        else
+            fully_used = true;
     }
 
     [[nodiscard]] bool isUsed() const { return fully_used || !used_subcolumns.empty(); }
@@ -71,7 +81,8 @@ struct ExpressionUsage
 
 struct ArrayJoinUsage
 {
-    ArrayJoinNode * array_join_node = nullptr;
+    /// owned: pruning one node can free a subquery that has other collected nodes
+    std::shared_ptr<ArrayJoinNode> array_join_node;
 
     /// Keyed by the ARRAY JOIN column name.
     std::unordered_map<std::string, ExpressionUsage> expressions;
@@ -128,7 +139,7 @@ public:
             return;
 
         ArrayJoinUsage usage;
-        usage.array_join_node = array_join_node;
+        usage.array_join_node = std::static_pointer_cast<ArrayJoinNode>(node);
 
         for (const auto & join_expr : array_join_node->getJoinExpressions().getNodes())
         {
@@ -137,9 +148,12 @@ public:
                 continue;
 
             ExpressionUsage expr_usage;
+            /// arrayJoin multiplies rows even when its result is unused
+            expr_usage.fully_used = hasFunctionNode(column_node->getExpression(), "arrayJoin");
 
             auto * function_node = column_node->getExpression()->as<FunctionNode>();
-            if (function_node && function_node->getFunctionName() == "nested")
+            /// names of several dimensions give an array of tuples: no element to prune
+            if (function_node && function_node->getFunctionName() == "nested" && isTuple(column_node->getColumnType()))
             {
                 const auto & args = function_node->getArguments().getNodes();
                 if (args.size() >= 2)
@@ -320,7 +334,7 @@ void pruneNestedFunctionArguments(
     for (size_t idx : indices_to_keep)
         pruned_names_array.push_back(subcolumn_names[idx]);
 
-    auto pruned_names_type = make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>());
+    auto pruned_names_type = std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>());
     pruned_args.push_back(std::make_shared<ConstantNode>(std::move(pruned_names_array), std::move(pruned_names_type)));
 
     for (size_t idx : indices_to_keep)

@@ -245,7 +245,8 @@ def test_backup_with_bad_kind_stack(started_cluster, name, edit, error):
     message = node.query_and_get_error(
         f"RESTORE DATABASE db_kind_src AS db_kind_restored FROM Disk('backups', '{backup}')"
     )
-    assert "BACKUP_DAMAGED" in message and error in message, message
+    # In this release, RESTORE reports the error of the part as it is.
+    assert "INCORRECT_DATA" in message and error in message, message
     node.query("DROP DATABASE IF EXISTS db_kind_restored SYNC")
 
     # A `Backup` database reads the parts from the backup. The bad part does not load.

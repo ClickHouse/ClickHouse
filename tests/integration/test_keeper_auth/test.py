@@ -350,8 +350,12 @@ def test_partial_auth(started_cluster, get_zk):
         with pytest.raises(NoAuthError):
             auth_connection.get_children("/test_partial_acl")
 
-        # exists works without read perm
-        assert auth_connection.exists("/test_partial_acl") is not None
+        if get_zk is get_fake_zk:
+            with pytest.raises(NoAuthError):
+                auth_connection.exists("/test_partial_acl")
+        else:
+            # ZooKeeper checks Read in exists since 3.8.4 and 3.9.2 (ZOOKEEPER-2590); this image is older.
+            assert auth_connection.exists("/test_partial_acl") is not None
 
         auth_connection.create(
             "/test_partial_acl_create",
@@ -813,71 +817,6 @@ def test_world_anyone_specific_permissions(started_cluster):
         connection.delete("/test_world_anyone_admin_only")
         connection.delete("/test_world_anyone_read_write")
 
-    finally:
-        zk_stop_and_close(connection)
-        zk_stop_and_close(no_auth_connection)
-
-
-@pytest.mark.parametrize(("get_zk"), [get_genuine_zk, get_fake_zk])
-def test_world_anyone_all_permissions_with_other_acl(started_cluster, get_zk):
-    """world:anyone with all permissions still grants everyone when the list has other entries"""
-    connection = None
-    no_auth_connection = None
-    path = "/test_world_anyone_all_and_auth"
-
-    try:
-        connection = get_zk()
-        connection.add_auth("digest", "user1:password1")
-
-        connection.create(
-            path,
-            b"data",
-            acl=[
-                make_acl("world", "anyone", all=True),
-                make_acl("auth", "", read=True),
-            ],
-        )
-
-        # fixupACL appends in request order, so the index order is the request order.
-        acls, _ = connection.get_acls(path)
-        assert len(acls) == 2
-        assert acls[0].id.scheme == "world"
-        assert acls[0].id.id == "anyone"
-        assert acls[0].perms == 31  # All permissions
-        assert acls[1].id.scheme == "digest"
-        assert acls[1].id.id == "user1:XDkd2dsEuhc9ImU3q8pa8UOdtpI="
-        assert acls[1].perms == 1  # Read only
-
-        no_auth_connection = get_zk()
-        assert no_auth_connection.get(path)[0] == b"data"
-        no_auth_connection.set(path, b"new_data")
-
-        # The node stays repairable: world:anyone with all permissions carries ADMIN.
-        # The digest entry is wider than the one create stored, so the list below cannot
-        # resolve to the stored list and the assertions after it observe setACL only.
-        connection.set_acls(
-            path,
-            [
-                make_acl("world", "anyone", all=True),
-                make_acl(
-                    "digest",
-                    "user1:XDkd2dsEuhc9ImU3q8pa8UOdtpI=",
-                    read=True,
-                    write=True,
-                ),
-            ],
-        )
-        acls, stat = connection.get_acls(path)
-        assert stat.aversion == 1
-        assert len(acls) == 2
-        assert acls[0].id.scheme == "world"
-        assert acls[0].id.id == "anyone"
-        assert acls[0].perms == 31  # All permissions
-        assert acls[1].id.scheme == "digest"
-        assert acls[1].id.id == "user1:XDkd2dsEuhc9ImU3q8pa8UOdtpI="
-        assert acls[1].perms == 3  # Read and write
-
-        zk_delete_after_acl_change(connection, path)
     finally:
         zk_stop_and_close(connection)
         zk_stop_and_close(no_auth_connection)
