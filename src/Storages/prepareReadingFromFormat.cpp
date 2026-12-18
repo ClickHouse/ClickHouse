@@ -597,6 +597,12 @@ bool ReadFromFormatInfo::defaultsDependOnTheirBlock(const ContextPtr & context) 
                 available.insert({input.type->createColumn(), input.type, input.name});
         };
         const auto & expression = *column.default_desc.expression;
+        IdentifierNameSet identifiers;
+        expression.collectIdentifierNames(identifiers);
+        UnorderedSetWithMemoryTracking<String> parts;
+        for (const auto & identifier : identifiers)
+            for (const auto & part : Identifier(identifier).getParts())
+                parts.insert(part);
         /// A SQL UDF is inlined only by the analyzer here, and its body can read columns no identifier names.
         if (usesFunctionNotBuiltIn(expression, context))
         {
@@ -605,12 +611,6 @@ bool ReadFromFormatInfo::defaultsDependOnTheirBlock(const ContextPtr & context) 
         }
         else
         {
-            IdentifierNameSet identifiers;
-            expression.collectIdentifierNames(identifiers);
-            UnorderedSetWithMemoryTracking<String> parts;
-            for (const auto & identifier : identifiers)
-                for (const auto & part : Identifier(identifier).getParts())
-                    parts.insert(part);
             for (const auto & part : parts)
                 if (auto it = physical_columns_by_first_part.find(part); it != physical_columns_by_first_part.end())
                     for (const auto * physical_column : it->second)
@@ -619,11 +619,11 @@ bool ReadFromFormatInfo::defaultsDependOnTheirBlock(const ContextPtr & context) 
         for (const auto & hive_column : hive_partition_columns_read_by_defaults)
             if (!available.has(hive_column.name))
                 available.insert({hive_column.type->createColumn(), hive_column.type, hive_column.name});
-        /// The analyzer needs a non-empty block. The placeholder is named so that it does not hide a column.
+        /// The analyzer needs a non-empty block; the placeholder must bind no identifier.
         if (!available.columns())
         {
             String placeholder = "_dummy";
-            while (columns_description.has(placeholder))
+            while (columns_description.has(placeholder) || parts.contains(placeholder))
                 placeholder = "_" + placeholder;
             available.insert({DataTypeUInt8().createColumn(), make_intrusive<DataTypeUInt8>(), placeholder});
         }

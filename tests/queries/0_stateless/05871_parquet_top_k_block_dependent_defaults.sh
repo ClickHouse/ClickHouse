@@ -122,3 +122,12 @@ diff \
     <(${CLICKHOUSE_LOCAL} --query "${CREATE} ${DUMMY_QUERY}, ${ON}") \
     <(${CLICKHOUSE_LOCAL} --query "${CREATE} ${DUMMY_QUERY}, ${OFF}") \
     && echo "OK"
+
+echo "-- file, a default with an alias named _dummy"
+CREATE="CREATE TABLE t (k UInt64, v UInt64, g UInt64 DEFAULT length(('A' AS _dummy)) + length(_dummy)) ENGINE = File(Parquet, '${DIR}/t.parquet');"
+PREFER_COLUMN="prefer_column_name_to_alias = 1"
+${CLICKHOUSE_LOCAL} --format JSON --query "${CREATE} ${ROWS_READ_QUERY}, ${PREFER_COLUMN}" | skipped
+diff \
+    <(${CLICKHOUSE_LOCAL} --query "${CREATE} $(queries "${ON}, ${PREFER_COLUMN}")") \
+    <(${CLICKHOUSE_LOCAL} --query "${CREATE} $(queries "${OFF}, ${PREFER_COLUMN}")") \
+    && echo "OK"
