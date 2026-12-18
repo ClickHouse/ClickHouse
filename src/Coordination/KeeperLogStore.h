@@ -66,6 +66,9 @@ public:
     /// Call fsync to the stored data
     bool flush() override;
 
+    /// Stop background cleanup thread in change
+    void shutdownChangelog();
+
     /// Flush logstore and call shutdown of background thread in changelog
     bool flushChangelogAndShutdown();
 
@@ -73,9 +76,6 @@ public:
     uint64_t size() const;
 
     uint64_t last_durable_index() override;
-
-    /// Wait until all appended logs are durable, without requesting a flush (see `end_of_append_batch`)
-    void waitAllLogsDurable();
 
     /// Flush batch of appended entries
     void end_of_append_batch(uint64_t start_index, uint64_t count) override;

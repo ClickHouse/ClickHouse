@@ -1,15 +1,11 @@
 {
   "groups": [
     {
-      "group": "Explore articles",
-      "root": "ko/resources/support-center/home",
-      "pages": []
-    },
-    {
-      "group": "Knowledgebase",
+      "group": "지식 베이스",
       "pages": [
+        "ko/resources/support-center/home",
         {
-          "group": "Performance & optimization",
+          "group": "성능 및 최적화",
           "pages": [
             "ko/resources/support-center/knowledge-base/performance-optimization/insert-select-settings-tuning",
             "ko/resources/support-center/knowledge-base/performance-optimization/async-vs-optimize-read-in-order",
@@ -21,10 +17,7 @@
             "ko/resources/support-center/knowledge-base/performance-optimization/optimize-final-vs-final",
             "ko/resources/support-center/knowledge-base/performance-optimization/query-max-execution-time",
             "ko/resources/support-center/knowledge-base/performance-optimization/tips-tricks-optimizing-basic-data-types-in-clickhouse",
-            "ko/resources/support-center/knowledge-base/performance-optimization/why-is-my-primary-key-not-used",
-            "ko/resources/support-center/knowledge-base/performance-optimization/replacingmergetree-final-query-performance",
-            "ko/resources/support-center/knowledge-base/performance-optimization/sizing-min-insert-block-size-bytes",
-            "ko/resources/support-center/knowledge-base/performance-optimization/enable-column-statistics-with-old-compatibility"
+            "ko/resources/support-center/knowledge-base/performance-optimization/why-is-my-primary-key-not-used"
           ]
         },
         {
@@ -43,15 +36,11 @@
             "ko/resources/support-center/knowledge-base/cloud-services/ingest-failures-23-9-release",
             "ko/resources/support-center/knowledge-base/cloud-services/multi-region-replication",
             "ko/resources/support-center/knowledge-base/cloud-services/opt-out-core-dump-collection",
-            "ko/resources/support-center/knowledge-base/cloud-services/unable-to-access-cloud-service",
-            "ko/resources/support-center/knowledge-base/cloud-services/cloud-service-cpu-memory-allocation-and-usage-sql",
-            "ko/resources/support-center/knowledge-base/cloud-services/cloud-service-size-history-from-system-tables",
-            "ko/resources/support-center/knowledge-base/cloud-services/manage-ip-access-list-with-cloud-api",
-            "ko/resources/support-center/knowledge-base/cloud-services/clickpipes-privatelink-nlb-security-group-inbound-rules"
+            "ko/resources/support-center/knowledge-base/cloud-services/unable-to-access-cloud-service"
           ]
         },
         {
-          "group": "Data import & export",
+          "group": "데이터 가져오기 및 내보내기",
           "pages": [
             "ko/resources/support-center/knowledge-base/data-import-export/achieving-atomic-inserts",
             "ko/resources/support-center/knowledge-base/data-import-export/cannot-append-data-to-parquet-format",
@@ -67,31 +56,22 @@
             "ko/resources/support-center/knowledge-base/data-import-export/mysql-to-parquet-csv-json",
             "ko/resources/support-center/knowledge-base/data-import-export/parquet-to-csv-json",
             "ko/resources/support-center/knowledge-base/data-import-export/postgresql-to-parquet-csv-json",
-            "ko/resources/support-center/knowledge-base/data-import-export/s3-export-data-year-month-folders",
-            "ko/resources/support-center/knowledge-base/data-import-export/json-array-of-objects-to-rows",
-            "ko/resources/support-center/knowledge-base/data-import-export/kafka-table-engine-dead-letter-topic",
-            "ko/resources/support-center/knowledge-base/data-import-export/s3queue-store-file-name-and-path",
-            "ko/resources/support-center/knowledge-base/data-import-export/date-time-input-format-does-not-apply-to-date",
-            "ko/resources/support-center/knowledge-base/data-import-export/s3queue-rotate-credentials"
+            "ko/resources/support-center/knowledge-base/data-import-export/s3-export-data-year-month-folders"
           ]
         },
         {
-          "group": "Configuration & settings",
+          "group": "구성 및 설정",
           "pages": [
             "ko/resources/support-center/knowledge-base/configuration-settings/about-quotas-and-query-complexity",
             "ko/resources/support-center/knowledge-base/configuration-settings/alter-user-settings-exception",
             "ko/resources/support-center/knowledge-base/configuration-settings/change-the-prompt-in-clickhouse-client",
             "ko/resources/support-center/knowledge-base/configuration-settings/configure-a-user-setting",
             "ko/resources/support-center/knowledge-base/configuration-settings/ignoring-incorrect-settings",
-            "ko/resources/support-center/knowledge-base/configuration-settings/maximum-number-of-tables-and-databases",
-            "ko/resources/support-center/knowledge-base/configuration-settings/add-disk-to-clickhouse-server",
-            "ko/resources/support-center/knowledge-base/configuration-settings/configure-odbc-bridge-logging",
-            "ko/resources/support-center/knowledge-base/configuration-settings/server-setting-change-requires-restart",
-            "ko/resources/support-center/knowledge-base/configuration-settings/query-settings-in-create-table-settings-are-not-stored"
+            "ko/resources/support-center/knowledge-base/configuration-settings/maximum-number-of-tables-and-databases"
           ]
         },
         {
-          "group": "Integrations & client libraries",
+          "group": "통합 및 클라이언트 라이브러리",
           "pages": [
             "ko/resources/support-center/knowledge-base/integrations/node-js-example",
             "ko/resources/support-center/knowledge-base/integrations/ODBC-authentication-failed-error-using-PowerBI-CH-connector",
@@ -99,15 +79,11 @@
             "ko/resources/support-center/knowledge-base/integrations/how-to-set-up-ch-on-docker-odbc-connect-mssql",
             "ko/resources/support-center/knowledge-base/integrations/python-clickhouse-connect-example",
             "ko/resources/support-center/knowledge-base/integrations/python-http-requests",
-            "ko/resources/support-center/knowledge-base/integrations/terraform-example",
-            "ko/resources/support-center/knowledge-base/integrations/postgresql-more-connections-than-pool-size",
-            "ko/resources/support-center/knowledge-base/integrations/python-clickhouse-connect-arrow-stream-chunk-size",
-            "ko/resources/support-center/knowledge-base/integrations/log-pipeline-best-practices-duplicates-retry-storms-timestamps",
-            "ko/resources/support-center/knowledge-base/integrations/tableau-cloud-ip-access-list"
+            "ko/resources/support-center/knowledge-base/integrations/terraform-example"
           ]
         },
         {
-          "group": "Troubleshooting & errors",
+          "group": "문제 해결 및 오류",
           "pages": [
             "ko/resources/support-center/troubleshooting/index",
             "ko/resources/support-center/troubleshooting/troubleshooting",
@@ -119,38 +95,11 @@
             "ko/resources/support-center/knowledge-base/troubleshooting/fix-developer-verification-error-in-macos",
             "ko/resources/support-center/knowledge-base/troubleshooting/part-intersects-previous-part",
             "ko/resources/support-center/knowledge-base/troubleshooting/recovering-from-corrupt-keeper-snapshot",
-            "ko/resources/support-center/knowledge-base/troubleshooting/restore-replica-after-storage-failure",
-            "ko/resources/support-center/knowledge-base/troubleshooting/cannot-drop-table-or-partition-max-size-to-drop",
-            "ko/resources/support-center/knowledge-base/troubleshooting/rows-missing-after-delete-and-reinsert",
-            "ko/resources/support-center/knowledge-base/troubleshooting/stop-running-optimize-final",
-            "ko/resources/support-center/knowledge-base/troubleshooting/find-failed-merges-and-mutations",
-            "ko/resources/support-center/knowledge-base/troubleshooting/s3-part-number-exceeded-during-merge",
-            "ko/resources/support-center/knowledge-base/troubleshooting/too-many-mutations-error",
-            "ko/resources/support-center/knowledge-base/troubleshooting/unload-primary-key-of-unused-tables",
-            "ko/resources/support-center/knowledge-base/troubleshooting/enum-renumbered-by-alter-unknown-element-of-enum",
-            "ko/resources/support-center/knowledge-base/troubleshooting/patch-parts-not-applied-by-merges",
-            "ko/resources/support-center/knowledge-base/troubleshooting/too-many-parts-in-total-vs-partitions-per-insert-block",
-            "ko/resources/support-center/knowledge-base/troubleshooting/throttle-replica-recovery",
-            "ko/resources/support-center/knowledge-base/troubleshooting/mutation-unfinished-inactive-replicas",
-            "ko/resources/support-center/knowledge-base/troubleshooting/memory-limit-exceeded-insert-select",
-            "ko/resources/support-center/knowledge-base/troubleshooting/insert-high-memory-many-partitions-wide-table",
-            "ko/resources/support-center/knowledge-base/troubleshooting/high-memory-usage-working-set-or-jemalloc-fragmentation",
-            "ko/resources/support-center/knowledge-base/troubleshooting/troubleshoot-async-inserts",
-            "ko/resources/support-center/knowledge-base/troubleshooting/zero-rows-max-execution-time-timeout-overflow-mode-break",
-            "ko/resources/support-center/knowledge-base/troubleshooting/json-cannot-parse-escape-sequence-surrogate-pair",
-            "ko/resources/support-center/knowledge-base/troubleshooting/http-long-running-query-no-response",
-            "ko/resources/support-center/knowledge-base/troubleshooting/http-request-uri-invalid-or-too-long",
-            "ko/resources/support-center/knowledge-base/troubleshooting/create-table-as-select-replicated-database",
-            "ko/resources/support-center/knowledge-base/troubleshooting/s3queue-no-zookeeper-configuration",
-            "ko/resources/support-center/knowledge-base/troubleshooting/on-cluster-ddl-fails-after-replacing-failed-replica",
-            "ko/resources/support-center/knowledge-base/troubleshooting/system-log-table-missing-after-enabling",
-            "ko/resources/support-center/knowledge-base/troubleshooting/unknown-table-in-subquery-with-remote",
-            "ko/resources/support-center/knowledge-base/troubleshooting/alter-fails-previous-mutations-not-finished",
-            "ko/resources/support-center/knowledge-base/troubleshooting/mysql-interface-lost-connection-in-cloud"
+            "ko/resources/support-center/knowledge-base/troubleshooting/restore-replica-after-storage-failure"
           ]
         },
         {
-          "group": "Tables & schema",
+          "group": "테이블 및 스키마",
           "pages": [
             "ko/resources/support-center/knowledge-base/tables-schema/add-column",
             "ko/resources/support-center/knowledge-base/tables-schema/delete-old-data",
@@ -159,15 +108,11 @@
             "ko/resources/support-center/knowledge-base/tables-schema/recreate-table-across-terminals",
             "ko/resources/support-center/knowledge-base/tables-schema/runbook-json",
             "ko/resources/support-center/knowledge-base/tables-schema/schema-migration-tools",
-            "ko/resources/support-center/knowledge-base/tables-schema/search-across-node-for-tables-with-a-wildcard",
-            "ko/resources/support-center/knowledge-base/tables-schema/timestamp-precision-in-primary-key",
-            "ko/resources/support-center/knowledge-base/tables-schema/scd-type-2-in-clickhouse",
-            "ko/resources/support-center/knowledge-base/tables-schema/rename-column-with-dot-in-name",
-            "ko/resources/support-center/knowledge-base/tables-schema/rename-key-column-with-alias-column"
+            "ko/resources/support-center/knowledge-base/tables-schema/search-across-node-for-tables-with-a-wildcard"
           ]
         },
         {
-          "group": "Queries & SQL",
+          "group": "쿼리 및 SQL",
           "pages": [
             "ko/resources/support-center/knowledge-base/queries-sql/calculate-pi-using-sql",
             "ko/resources/support-center/knowledge-base/queries-sql/compare-resultsets",
@@ -177,34 +122,20 @@
             "ko/resources/support-center/knowledge-base/queries-sql/how-to-insert-all-rows-from-another-table",
             "ko/resources/support-center/knowledge-base/queries-sql/pivot",
             "ko/resources/support-center/knowledge-base/queries-sql/useful-queries-for-troubleshooting",
-            "ko/resources/support-center/knowledge-base/queries-sql/using-array-join-to-extract-and-query-attributes",
-            "ko/resources/support-center/knowledge-base/queries-sql/snowflake-flatten-json-equivalent",
-            "ko/resources/support-center/knowledge-base/queries-sql/choosing-a-count-distinct-function",
-            "ko/resources/support-center/knowledge-base/queries-sql/parse-string-as-array",
-            "ko/resources/support-center/knowledge-base/queries-sql/parameterized-view-datetime-parameter-time-zone",
-            "ko/resources/support-center/knowledge-base/queries-sql/array-lookup-with-mapfromarrays-and-arraymap",
-            "ko/resources/support-center/knowledge-base/queries-sql/merge-table-function-with-schema-changes",
-            "ko/resources/support-center/knowledge-base/queries-sql/softmax-udf",
-            "ko/resources/support-center/knowledge-base/queries-sql/convert-timestamps-with-time-zone-from-column"
+            "ko/resources/support-center/knowledge-base/queries-sql/using-array-join-to-extract-and-query-attributes"
           ]
         },
         {
-          "group": "Materialized views & projections",
+          "group": "구체화된 뷰 및 프로젝션",
           "pages": [
             "ko/resources/support-center/knowledge-base/materialized-views/are-materialized-views-inserted-asynchronously",
             "ko/resources/support-center/knowledge-base/materialized-views/how-to-display-queries-using-mv",
             "ko/resources/support-center/knowledge-base/materialized-views/how-to-use-parametrised-views",
-            "ko/resources/support-center/knowledge-base/materialized-views/projection-example",
-            "ko/resources/support-center/knowledge-base/materialized-views/what-happens-to-refreshable-materialized-views-when-the-server-restarts",
-            "ko/resources/support-center/knowledge-base/materialized-views/last-point-queries-materialized-view-vs-projection",
-            "ko/resources/support-center/knowledge-base/materialized-views/materialized-view-join-inserts-default-values",
-            "ko/resources/support-center/knowledge-base/materialized-views/group-by-modifiers-in-materialized-views",
-            "ko/resources/support-center/knowledge-base/materialized-views/aggregate-multiple-time-buckets-with-one-materialized-view",
-            "ko/resources/support-center/knowledge-base/materialized-views/modify-refresh-append-refreshable-materialized-view"
+            "ko/resources/support-center/knowledge-base/materialized-views/projection-example"
           ]
         },
         {
-          "group": "Monitoring & debugging",
+          "group": "모니터링 및 디버깅",
           "pages": [
             "ko/resources/support-center/knowledge-base/monitoring-debugging/check-query-cache-in-use",
             "ko/resources/support-center/knowledge-base/monitoring-debugging/collect-and-draw-traces",
@@ -215,34 +146,22 @@
             "ko/resources/support-center/knowledge-base/monitoring-debugging/send-logs-level",
             "ko/resources/support-center/knowledge-base/monitoring-debugging/which-processes-are-currently-running",
             "ko/resources/support-center/knowledge-base/monitoring-debugging/view-number-of-active-mutations",
-            "ko/resources/support-center/knowledge-base/monitoring-debugging/why-default-logging-verbose",
-            "ko/resources/support-center/knowledge-base/monitoring-debugging/monitor-broken-and-lost-parts",
-            "ko/resources/support-center/knowledge-base/monitoring-debugging/find-oldest-unfinished-mutation",
-            "ko/resources/support-center/knowledge-base/monitoring-debugging/system-errors-shows-errors-for-successful-queries",
-            "ko/resources/support-center/knowledge-base/monitoring-debugging/useful-queries-for-monitoring-and-alerting",
-            "ko/resources/support-center/knowledge-base/monitoring-debugging/check-insert-deduplication"
+            "ko/resources/support-center/knowledge-base/monitoring-debugging/why-default-logging-verbose"
           ]
         },
         {
-          "group": "Security & access control",
+          "group": "보안 및 액세스 제어",
           "pages": [
             "ko/resources/support-center/knowledge-base/security/check-users-roles",
             "ko/resources/support-center/knowledge-base/security/common-rbac-queries",
             "ko/resources/support-center/knowledge-base/security/remove-default-user",
             "ko/resources/support-center/knowledge-base/security/row-column-policy",
             "ko/resources/support-center/knowledge-base/security/set-role-not-persisting-in-sql-console",
-            "ko/resources/support-center/knowledge-base/security/windows-active-directory-to-ch-roles",
-            "ko/resources/support-center/knowledge-base/security/system-tables-empty-after-grant-select",
-            "ko/resources/support-center/knowledge-base/security/grants-for-advanced-dashboard",
-            "ko/resources/support-center/knowledge-base/security/create-read-only-user",
-            "ko/resources/support-center/knowledge-base/security/grafana-dashboard-grants",
-            "ko/resources/support-center/knowledge-base/security/remove-default-user-in-cluster-use-secret",
-            "ko/resources/support-center/knowledge-base/security/dynamic-row-policy-with-custom-settings",
-            "ko/resources/support-center/knowledge-base/security/cloud-user-and-role-with-full-access-to-one-database"
+            "ko/resources/support-center/knowledge-base/security/windows-active-directory-to-ch-roles"
           ]
         },
         {
-          "group": "Data management",
+          "group": "데이터 관리",
           "pages": [
             "ko/resources/support-center/knowledge-base/data-management/backing-up-a-specific-partition",
             "ko/resources/support-center/knowledge-base/data-management/calculate-ratio-of-zero-sparse-serialization",
@@ -250,32 +169,26 @@
             "ko/resources/support-center/knowledge-base/data-management/dictionary-using-strings",
             "ko/resources/support-center/knowledge-base/data-management/read-consistency",
             "ko/resources/support-center/knowledge-base/data-management/understanding-part-types-and-storage-formats",
-            "ko/resources/support-center/knowledge-base/data-management/when-is-ttl-applied",
-            "ko/resources/support-center/knowledge-base/data-management/backup-restore-on-cluster",
-            "ko/resources/support-center/knowledge-base/data-management/update-column-from-another-table-using-dictionary",
-            "ko/resources/support-center/knowledge-base/data-management/bulk-delete-or-correct-rows-with-replace-partition",
-            "ko/resources/support-center/knowledge-base/data-management/reduce-backup-size"
+            "ko/resources/support-center/knowledge-base/data-management/when-is-ttl-applied"
           ]
         },
         {
-          "group": "Setup & installation",
+          "group": "설정 및 설치",
           "pages": [
             "ko/resources/support-center/knowledge-base/setup-installation/difference-between-official-builds-and-3rd-party",
             "ko/resources/support-center/knowledge-base/setup-installation/enabling-ssl-with-lets-encrypt",
             "ko/resources/support-center/knowledge-base/setup-installation/how-to-increase-thread-pool-size",
             "ko/resources/support-center/knowledge-base/setup-installation/install-clickhouse-windows10",
             "ko/resources/support-center/knowledge-base/setup-installation/llvm-clang-up-to-date",
-            "ko/resources/support-center/knowledge-base/setup-installation/production",
-            "ko/resources/support-center/knowledge-base/setup-installation/set-up-clickhouse-documentation-mcp-server",
-            "ko/resources/support-center/knowledge-base/setup-installation/default-paths-and-files"
+            "ko/resources/support-center/knowledge-base/setup-installation/production"
           ]
         },
         {
-          "group": "General & FAQs",
+          "group": "일반 및 FAQ",
           "pages": [
             "ko/resources/support-center/knowledge-base/general-faqs/faq-index",
             {
-              "group": "General",
+              "group": "일반",
               "pages": [
                 "ko/resources/support-center/knowledge-base/general-faqs/index",
                 "ko/resources/support-center/knowledge-base/general-faqs/columnar-database",
@@ -284,25 +197,20 @@
                 "ko/resources/support-center/knowledge-base/general-faqs/datalake",
                 "ko/resources/support-center/knowledge-base/general-faqs/dbms-naming",
                 "ko/resources/support-center/knowledge-base/general-faqs/dependencies",
-                "ko/resources/support-center/knowledge-base/general-faqs/distributed-consensus",
                 "ko/resources/support-center/knowledge-base/general-faqs/distributed-join",
                 "ko/resources/support-center/knowledge-base/general-faqs/federated",
                 "ko/resources/support-center/knowledge-base/general-faqs/how-do-i-contribute-code-to-clickhouse",
                 "ko/resources/support-center/knowledge-base/general-faqs/mapreduce",
                 "ko/resources/support-center/knowledge-base/general-faqs/ne-tormozit",
                 "ko/resources/support-center/knowledge-base/general-faqs/olap",
-                "ko/resources/support-center/knowledge-base/general-faqs/perfect-forward-secrecy",
-                "ko/resources/support-center/knowledge-base/general-faqs/post-quantum-cryptography",
                 "ko/resources/support-center/knowledge-base/general-faqs/sql",
                 "ko/resources/support-center/knowledge-base/general-faqs/updates",
                 "ko/resources/support-center/knowledge-base/general-faqs/who-is-using-clickhouse",
-                "ko/resources/support-center/knowledge-base/general-faqs/why-recommend-clickhouse-keeper-over-zookeeper",
-                "ko/resources/support-center/knowledge-base/general-faqs/test-queries-on-different-clickhouse-versions",
-                "ko/resources/support-center/knowledge-base/general-faqs/clickhouse-version-numbering"
+                "ko/resources/support-center/knowledge-base/general-faqs/why-recommend-clickhouse-keeper-over-zookeeper"
               ]
             },
             {
-              "group": "Use cases",
+              "group": "사용 사례",
               "pages": [
                 "ko/resources/support-center/knowledge-base/general-faqs/use-cases-index",
                 "ko/resources/support-center/knowledge-base/general-faqs/key-value",
@@ -312,7 +220,7 @@
               ]
             },
             {
-              "group": "Integration",
+              "group": "통합",
               "pages": [
                 "ko/resources/support-center/knowledge-base/integrations/index",
                 "ko/resources/support-center/knowledge-base/data-import-export/json-import",
@@ -320,7 +228,7 @@
               ]
             },
             {
-              "group": "Operations",
+              "group": "운영",
               "pages": [
                 "ko/resources/support-center/knowledge-base/general-faqs/operations-index",
                 "ko/resources/support-center/knowledge-base/tables-schema/delete-old-data",
@@ -332,7 +240,7 @@
           ]
         },
         {
-          "group": "Tips & tricks",
+          "group": "팁과 요령",
           "pages": [
             "ko/resources/support-center/tips-and-tricks/community-wisdom",
             "ko/resources/support-center/tips-and-tricks/cost-optimization",
@@ -346,5 +254,6 @@
       ]
     }
   ],
-  "item": "Knowledge base & FAQ"
+  "icon": "/images/icons/icon-support-center.svg",
+  "item": "지원 센터"
 }

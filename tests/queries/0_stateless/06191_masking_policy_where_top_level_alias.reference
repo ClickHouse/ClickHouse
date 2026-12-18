@@ -1,1 +1,0 @@
-CREATE MASKING POLICY p ON db.t UPDATE x = 1 WHERE (y = 1 AS a) AND (z = 2) TO ALL

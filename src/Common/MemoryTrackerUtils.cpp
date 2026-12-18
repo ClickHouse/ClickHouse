@@ -31,7 +31,7 @@ static std::optional<UInt64> getMostStrictAvailableMemory(MemoryTracker * memory
     return available;
 }
 
-std::optional<UInt64> getAvailableMemoryForSpilling()
+static std::optional<UInt64> getAvailableMemoryForSpilling()
 {
     auto * memory_tracker = DB::CurrentThread::getMemoryTracker();
     while (memory_tracker && memory_tracker->level == VariableContext::Thread)
@@ -80,9 +80,21 @@ size_t getMaxBytesBeforeExternalProcessing(size_t max_bytes, double max_bytes_ra
     return threshold.value_or(0);
 }
 
-std::optional<UInt64> getCurrentQueryAvailableMemory()
+std::optional<UInt64> getCurrentQueryHardLimit()
 {
-    return getMostStrictAvailableMemory(DB::CurrentThread::getMemoryTracker());
+    Int64 hard_limit = std::numeric_limits<Int64>::max();
+    MemoryTracker * memory_tracker = DB::CurrentThread::getMemoryTracker();
+    while (memory_tracker)
+    {
+        if (Int64 tracker_limit = memory_tracker->getHardLimit(); tracker_limit > 0)
+        {
+            hard_limit = std::min(hard_limit, tracker_limit);
+        }
+        memory_tracker = memory_tracker->getParent();
+    }
+    if (hard_limit == std::numeric_limits<Int64>::max())
+        return {};
+    return hard_limit;
 }
 
 
@@ -100,32 +112,7 @@ Int64 getCurrentQueryMemoryUsage()
 }
 
 
-void setCurrentQueryMemoryDriftExpected()
-{
-    if (auto * tracker = DB::CurrentThread::getMemoryTracker())
-        tracker->setDriftExpected();
-}
-
-
-void handOverCurrentQueryMemoryToServer(Int64 size)
-{
-    /// The trackers have to hold what the thread allocated so far before it is taken off them.
-    DB::CurrentThread::flushUntrackedMemory();
-    if (auto * tracker = DB::CurrentThread::getMemoryTracker())
-        tracker->handOverToServer(size);
-}
-
-
-MemoryTracker * getCurrentUserMemoryTracker()
-{
-    auto * tracker = DB::CurrentThread::getMemoryTracker();
-    while (tracker && tracker->level != VariableContext::User)
-        tracker = tracker->getParent();
-    return tracker;
-}
-
-
-std::unique_ptr<MemoryTracker> tryCreateMemoryTrackerUnderCurrentQuery(VariableContext level)
+std::unique_ptr<MemoryTracker> tryCreateMemoryTrackerUnderCurrentQuery()
 {
     auto * thread_memory_tracker = DB::CurrentThread::getMemoryTracker();
     if (!thread_memory_tracker || thread_memory_tracker->level != VariableContext::Thread)
@@ -135,39 +122,37 @@ std::unique_ptr<MemoryTracker> tryCreateMemoryTrackerUnderCurrentQuery(VariableC
     if (!query_memory_tracker || query_memory_tracker->level != VariableContext::Process)
         return nullptr;
 
-    return std::make_unique<MemoryTracker>(query_memory_tracker, level, /*log_peak_memory_usage_in_destructor*/ false);
+    return std::make_unique<MemoryTracker>(query_memory_tracker, VariableContext::Thread);
 }
 
 
 extern MemoryTracker total_memory_tracker;
 
-std::optional<Int64> getServerFreeMemory()
+static size_t getMaxThreadsForAvailableMemoryImpl(size_t max_threads, UInt64 min_free_per_thread)
 {
-    Int64 hard_limit = total_memory_tracker.getHardLimit();
-    if (hard_limit <= 0)
-        return std::nullopt;
-    return hard_limit - total_memory_tracker.get();
-}
-
-static size_t getMaxThreadsForFreeMemoryImpl(size_t max_threads, UInt64 min_free_per_thread, std::optional<Int64> free_memory)
-{
-    if (min_free_per_thread == 0 || max_threads <= 1 || !free_memory)
+    if (min_free_per_thread == 0 || max_threads <= 1)
         return max_threads;
 
-    if (*free_memory <= 0)
+    Int64 hard_limit = total_memory_tracker.getHardLimit();
+    if (hard_limit <= 0)
+        return max_threads;
+
+    Int64 tracked = total_memory_tracker.get();
+    Int64 free_memory = hard_limit - tracked;
+
+    if (free_memory <= 0)
         return 1;
 
-    auto allowed = static_cast<size_t>(static_cast<UInt64>(*free_memory) / min_free_per_thread);
+    auto allowed = static_cast<size_t>(static_cast<UInt64>(free_memory) / min_free_per_thread);
     if (allowed < 1)
         return 1;
     if (allowed < max_threads)
         return allowed;
     return max_threads;
 }
-
-size_t getMaxThreadsForFreeMemory(size_t max_threads, UInt64 min_free_per_thread, std::optional<Int64> free_memory)
+size_t getMaxThreadsForAvailableMemory(size_t max_threads, UInt64 min_free_per_thread)
 {
-    size_t effective_threads = getMaxThreadsForFreeMemoryImpl(max_threads, min_free_per_thread, free_memory);
+    size_t effective_threads = getMaxThreadsForAvailableMemoryImpl(max_threads, min_free_per_thread);
     if (effective_threads != max_threads)
         LOG_DEBUG(getLogger("MemoryTrackerUtils"), "Lower number of threads for query to {} ({} requested)", effective_threads, max_threads);
     return effective_threads;
