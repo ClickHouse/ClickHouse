@@ -10,8 +10,6 @@
 #include <Formats/FormatSettings.h>
 #include <boost/functional/hash.hpp>
 
-#include <ranges>
-
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeMap.h>
@@ -143,11 +141,6 @@ void ColumnMapper::setStorageColumnEncoding(ColumnNameToFieldId && storage_encod
             throw Exception(ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION, "Duplicate field id {}", field_id);
 }
 
-bool ColumnMapper::isReservedIcebergFieldId(Int64 field_id)
-{
-    return field_id > 2147483447; /// Integer.MAX_VALUE - 200
-}
-
 String ColumnMapper::getIcebergParentPath(const String & path) const
 {
     if (const String * struct_path = getIcebergStructPath(path))
@@ -157,20 +150,20 @@ String ColumnMapper::getIcebergParentPath(const String & path) const
     return pos == String::npos ? String{} : path.substr(0, pos);
 }
 
-String ColumnMapper::getIcebergFieldPath(const String & path, const String & root) const
+String ColumnMapper::getIcebergFieldPath(const String & path) const
 {
     /// A subcolumn path does not name list elements and map keys and values (`l.x` is the field `x` of the elements of `l`).
     auto is_reached_through_structs = [&](String field)
     {
         for (const String * struct_path = getIcebergStructPath(field); struct_path; struct_path = getIcebergStructPath(field))
         {
-            if (*struct_path == root)
+            if (struct_path->empty())
                 return true;
             field = *struct_path;
         }
         return false;
     };
-    for (size_t end = path.size(); end != String::npos && end > root.size(); end = path.rfind('.', end - 1))
+    for (size_t end = path.size(); end != String::npos && end > 0; end = path.rfind('.', end - 1))
     {
         String prefix = path.substr(0, end);
         if (storage_encoding.contains(prefix) && is_reached_through_structs(prefix))
@@ -183,7 +176,7 @@ UInt64 ColumnMapper::getIcebergInitialDefaultsHash() const
 {
     if (iceberg_initial_defaults.empty())
         return 0;
-    VectorWithMemoryTracking<std::pair<std::string_view, const Field *>> sorted;
+    std::vector<std::pair<std::string_view, const Field *>> sorted;
     sorted.reserve(iceberg_initial_defaults.size());
     for (const auto & [path, initial_default] : iceberg_initial_defaults)
         sorted.emplace_back(path, &initial_default.value);
@@ -391,37 +384,10 @@ std::optional<size_t> FormatFilterInfo::computeConditionHash(
 
 FormatFilterInfo::FormatFilterInfo() = default;
 
-FormatFilterInfo::SetHashes FormatFilterInfo::getOrComputeSetHashes(
-    const ColumnPtr & set_column, const String & hash_kind, const std::function<SetHashes()> & compute)
-{
-    std::shared_ptr<SetHashesEntry> entry;
-    {
-        std::lock_guard lock(set_hashes_mutex);
-        auto & slot = set_hashes[std::make_pair(set_column.get(), hash_kind)];
-        if (!slot)
-        {
-            slot = std::make_shared<SetHashesEntry>();
-            slot->set_column = set_column;
-        }
-        entry = slot;
-    }
-
-    std::call_once(entry->computed, [&] { entry->hashes = compute(); });
-    return entry->hashes;
-}
 
 bool FormatFilterInfo::hasFilter() const
 {
     return filter_actions_dag || row_level_filter || prewhere_info || top_k_filter;
-}
-
-bool FormatFilterInfo::canTakeMinMaxFromStatistics(const DataTypePtr & type)
-{
-    const DataTypePtr nested = removeNullable(type);
-    const WhichDataType which(nested);
-    return !isBool(nested)
-        && (which.isNativeInt() || which.isNativeUInt() || which.isDate() || which.isDate32() || which.isDateTime()
-            || which.isDateTime64() || which.isDecimal());
 }
 
 namespace
@@ -539,11 +505,10 @@ std::optional<std::shared_ptr<const KeyCondition>> FormatFilterInfo::tryGetJoinR
 
     /// The predicate reads each key as the type of the read step's output; KeyCondition would compare the statistics of
     /// a column of another type wrongly. Renamed, the column is unknown to the predicate, which then ignores that key.
-    for (const auto * input : join_runtime_filter_predicate->getDescriptors()
-            | std::views::transform(&RuntimeFilterIndexAnalysisDescriptor::getKeyInputs) | std::views::join)
+    for (const auto & descriptor : join_runtime_filter_predicate->getDescriptors())
     {
-        auto it = std::ranges::find(columns, input->result_name, &ColumnWithTypeAndName::name);
-        if (it != columns.end() && !it->type->equals(*input->result_type))
+        auto it = std::ranges::find(columns, descriptor.key_column_name, &ColumnWithTypeAndName::name);
+        if (it != columns.end() && !it->type->equals(*descriptor.key_column_type))
             it->name = "__join_runtime_filter_key_of_another_type_" + it->name;
     }
 
@@ -556,52 +521,6 @@ std::optional<std::shared_ptr<const KeyCondition>> FormatFilterInfo::tryGetJoinR
     join_runtime_filter_key_condition = std::make_shared<const KeyCondition>(
         inverted_dag, ctx, names, std::make_shared<ExpressionActions>(ActionsDAG(columns)));
     return join_runtime_filter_key_condition;
-}
-
-std::shared_ptr<const KeyCondition> FormatFilterInfo::getPrewherePassCondition(const Block & keys)
-{
-    std::lock_guard lock(prewhere_pass_condition_mutex);
-    if (prewhere_pass_condition_built)
-        return prewhere_pass_condition;
-
-    /// Without `need_filter` PREWHERE only computes columns, and a step that computes a column
-    /// of the result has to run on every row.
-    auto ctx = context.lock();
-    const ActionsDAG::Node * filter_node = prewhere_info && prewhere_info->need_filter
-        ? prewhere_info->prewhere_actions.tryFindInOutputs(prewhere_info->prewhere_column_name)
-        : nullptr;
-
-    std::shared_ptr<const KeyCondition> condition;
-    if (ctx && filter_node)
-    {
-        ColumnsWithTypeAndName columns = keys.getColumnsWithTypeAndName();
-        for (const auto & column : additional_columns)
-            columns.push_back(column);
-
-        Names names;
-        DataTypes types;
-        names.reserve(columns.size());
-        types.reserve(columns.size());
-        for (const auto & column : columns)
-        {
-            names.push_back(column.name);
-            types.push_back(column.type);
-        }
-
-        ActionsDAGWithInversionPushDown inverted_dag(filter_node, ctx, /*boolean_context=*/ true);
-        condition = std::make_shared<const KeyCondition>(
-            inverted_dag, ctx, names, std::make_shared<ExpressionActions>(ActionsDAG(columns)),
-            /*single_point_=*/ false, /*skip_analysis_=*/ false, /*require_ready_sets_=*/ true);
-
-        /// A relaxed condition can tell that no row passes, but not that every row does,
-        /// see `KeyCondition::isRelaxed`.
-        if (condition->isRelaxed() || condition->mayClaimNestedNullOrNaN(types))
-            condition = nullptr;
-    }
-
-    prewhere_pass_condition = std::move(condition);
-    prewhere_pass_condition_built = true;
-    return prewhere_pass_condition;
 }
 
 }

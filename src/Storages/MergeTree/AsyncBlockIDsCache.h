@@ -49,7 +49,7 @@ private:
     std::condition_variable cv;
     UInt64 version = 0;
 
-    const String path;
+    const std::filesystem::path path;
 
     BackgroundSchedulePoolTaskHolder task;
 

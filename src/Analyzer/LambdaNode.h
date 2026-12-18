@@ -41,6 +41,7 @@ class LambdaArgumentsNode final : public ITableExpressionNode
 public:
     explicit LambdaArgumentsNode(Names argument_names);
 
+    [[nodiscard]] QueryTreeNodeType getNodeType() const override { return QueryTreeNodeType::LAMBDA_ARGS; }
     void dumpTreeImpl(WriteBuffer & buffer, FormatState & format_state, size_t indent) const override;
 
     [[nodiscard]] const Names & getNames() const { return names; }
@@ -83,6 +84,24 @@ public:
         return static_pointer_cast<LambdaArgumentsNode>(children[arguments_child_index]);
     }
 
+    // /// Get arguments
+    // ListNode & getArguments()
+    // {
+    //     return children[arguments_child_index]->as<ListNode &>();
+    // }
+
+    /// Get arguments node
+    // const QueryTreeNodePtr & getArgumentsNode() const
+    // {
+    //     return children[arguments_child_index];
+    // }
+
+    // /// Get arguments node
+    // QueryTreeNodePtr & getArgumentsNode()
+    // {
+    //     return children[arguments_child_index];
+    // }
+
     /// Get expression
     [[nodiscard]] const QueryTreeNodePtr & getExpression() const
     {
@@ -93,6 +112,11 @@ public:
     QueryTreeNodePtr & getExpression()
     {
         return children[expression_child_index];
+    }
+
+    [[nodiscard]] QueryTreeNodeType getNodeType() const override
+    {
+        return QueryTreeNodeType::LAMBDA;
     }
 
     [[nodiscard]] DataTypePtr getResultType() const override
