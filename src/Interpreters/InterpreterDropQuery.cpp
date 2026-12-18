@@ -240,18 +240,46 @@ BlockIO InterpreterDropQuery::executeToTableImpl(const ContextPtr & context_, AS
                 check_access_before_loading();
                 return proxy->getNested();
             }();
-            /// A materialized view reports the row count of the inner table it owns, which can be
-            /// such a stand-in as well, so it is loaded too. The operation removes or truncates
-            /// the data of that inner table, so the right to do it on the view is required to load it.
-            const auto load_inner_table_of_view = [](const StoragePtr & storage, const std::function<bool()> & may_load)
+            /// A materialized view or a `TimeSeries` table reports the row count of the inner tables it owns,
+            /// which can be such stand-ins as well, so they are loaded too: an inner table that is not loaded
+            /// makes the row count unknown, which would pass the check. The operation removes or truncates
+            /// the data of those inner tables, so the right to do it on the owner is required to load them.
+            const auto load_inner_table_of_view = [&](const StoragePtr & storage, const std::function<bool()> & may_load)
             {
-                const auto * view = dynamic_cast<const StorageMaterializedView *>(storage.get());
-                if (!view || !view->hasInnerTable())
-                    return;
-                const auto target = view->tryGetTargetTable();
-                const auto * target_proxy = dynamic_cast<const StorageProxy *>(target.get());
-                if (target_proxy && target_proxy->isLazyStandIn() && !target_proxy->tryGetNested() && may_load())
-                    target_proxy->getNested();
+                std::vector<StoragePtr> inner_tables;
+                if (const auto * view = dynamic_cast<const StorageMaterializedView *>(storage.get()))
+                {
+                    if (view->hasInnerTable())
+                        inner_tables.push_back(view->tryGetTargetTable());
+                }
+                else if (const auto * time_series = dynamic_cast<const StorageTimeSeries *>(storage.get()))
+                {
+                    if (time_series->hasInnerTables())
+                    {
+                        for (auto target_kind : StorageTimeSeries::getTargetKinds())
+                        {
+                            if (time_series->isInnerTable(target_kind))
+                                inner_tables.push_back(time_series->tryGetTargetTable(target_kind, context_));
+                        }
+                    }
+                }
+
+                bool allowed = false;
+                bool asked = false;
+                for (const auto & inner_table : inner_tables)
+                {
+                    const auto * inner_proxy = dynamic_cast<const StorageProxy *>(inner_table.get());
+                    if (!inner_proxy || !inner_proxy->isLazyStandIn() || inner_proxy->tryGetNested())
+                        continue;
+                    if (!asked)
+                    {
+                        allowed = may_load();
+                        asked = true;
+                    }
+                    if (!allowed)
+                        return;
+                    inner_proxy->getNested();
+                }
             };
             load_inner_table_of_view(storage_to_count, [&]
             {
