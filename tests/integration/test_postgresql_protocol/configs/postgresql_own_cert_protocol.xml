@@ -1,0 +1,13 @@
+<clickhouse>
+    <!-- A PostgreSQL endpoint with its own certificate, which requests the client certificate. -->
+    <protocols>
+        <postgres_own_cert>
+            <type>postgres</type>
+            <port>5436</port>
+            <description>postgres with own certificate</description>
+            <certificateFile>/etc/clickhouse-server/config.d/server.crt</certificateFile>
+            <privateKeyFile>/etc/clickhouse-server/config.d/server.key</privateKeyFile>
+            <verificationMode>relaxed</verificationMode>
+        </postgres_own_cert>
+    </protocols>
+</clickhouse>

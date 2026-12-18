@@ -23,11 +23,10 @@ class DecompressionBatch;
 class CompressedHostColumn
 {
 public:
-    /// Appends a block of compression `method`, `payload` after its header, which expands to `decompressed_bytes`, of
-    /// which the column takes `kept_bytes` after `skipped_bytes`. Only the first block skips bytes, and no block follows
-    /// one cut short. `reserve_bytes` is about what the whole run takes, to allocate once. Throws `NOT_IMPLEMENTED` on a
-    /// codec the device does not expand.
-    void append(UInt8 method, std::string_view payload, size_t decompressed_bytes, size_t skipped_bytes, size_t kept_bytes, size_t reserve_bytes);
+    /// Appends a compressed block as it is stored, its header and then its payload, which expands to `decompressed_bytes`,
+    /// of which the column takes `kept_bytes` after `skipped_bytes`. Only the first block skips bytes, and no block follows
+    /// one cut short. A block of a codec the device does not expand is expanded here, as the read on the CPU does.
+    void append(std::string_view block, size_t decompressed_bytes, size_t skipped_bytes, size_t kept_bytes);
 
     bool empty() const { return chunks.empty(); }
 
