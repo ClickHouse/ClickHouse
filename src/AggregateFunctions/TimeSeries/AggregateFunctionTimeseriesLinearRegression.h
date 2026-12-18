@@ -99,7 +99,12 @@ struct AggregateFunctionTimeseriesLinearRegressionTraits
         {
             if (count == 0)
             {
-                *this = other;
+                /// Field by field: a whole-struct copy keeps the sum of `getCurrentSum` in memory instead of registers.
+                mean_x = other.mean_x;
+                mean_y = other.mean_y;
+                m2_x = other.m2_x;
+                c_xy = other.c_xy;
+                count = other.count;
                 return;
             }
 

@@ -67,7 +67,10 @@ struct AggregateFunctionTimeseriesVarianceTraits
             /// Each window starts from an empty summary, so the first merge must reproduce `other` exactly.
             if (count == 0)
             {
-                *this = other;
+                /// Field by field: a whole-struct copy keeps the sum of `getCurrentSum` in memory instead of registers.
+                count = other.count;
+                mean = other.mean;
+                m2 = other.m2;
                 return;
             }
 
