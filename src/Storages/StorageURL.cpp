@@ -188,6 +188,37 @@ namespace
             "Wildcard expansion for `ENGINE = URL` from HTTP index pages is experimental. "
             "Set `allow_url_wildcard_from_index_pages = 1` to enable it");
     }
+
+    /// The address that a read of `uri` tries first: the first replica of its first shard.
+    String getFirstAddress(const String & uri, const ContextPtr & context, const RemoteDescriptionCaller & caller)
+    {
+        if (!urlWithGlobs(uri))
+            return uri;
+        String shard = getSampleURI(uri, context, caller);
+        auto replicas = parseReplicasOfShard(shard, uri, context->getSettingsRef()[Setting::glob_expansion_max_elements], caller);
+        return replicas.empty() ? shard : replicas.front();
+    }
+
+    /// Whether the first request of a read of `uri` sends a header that <http_forbid_headers> forbids: one of
+    /// `headers`, or the `Authorization` header that `setCredentialsFromURL` makes of a userinfo with a username.
+    bool readSendsForbiddenHeader(
+        const String & uri, const HTTPHeaderEntries & headers, const ContextPtr & context, const RemoteDescriptionCaller & caller)
+    {
+        HTTPHeaderEntries sent_headers = headers;
+        const String user_info(parseURI(getFirstAddress(uri, context, caller)).getUserInfo());
+        if (!user_info.empty() && !user_info.starts_with(':'))
+            sent_headers.emplace_back("Authorization", "Basic");
+        return context->getHTTPHeaderFilter().hasForbiddenHeader(sent_headers);
+    }
+
+    /// Throws the error of the header that `readSendsForbiddenHeader` finds.
+    void checkReadHeaders(
+        const String & uri, const HTTPHeaderEntries & headers, const ContextPtr & context, const RemoteDescriptionCaller & caller)
+    {
+        context->getHTTPHeaderFilter().checkHeaders(headers);
+        Poco::Net::HTTPBasicCredentials credentials;
+        setCredentialsFromURL(credentials, parseURI(getFirstAddress(uri, context, caller)), context->getHTTPHeaderFilter());
+    }
 }
 
 
@@ -277,7 +308,7 @@ IStorageURLBase::IStorageURLBase(
     else
     {
         /// A stored definition with a forbidden header loads with the format unresolved; its reads and writes are refused.
-        if (format_name == "auto" && !(is_replayed_definition_ && context_->getHTTPHeaderFilter().hasForbiddenHeader(headers)))
+        if (format_name == "auto" && !(is_replayed_definition_ && readSendsForbiddenHeader(uri, headers, context_, glob_caller)))
             format_name
                 = getTableStructureAndFormatFromData(uri, compression_method, headers, format_settings, context_, glob_caller, check_redirect_access).second;
 
@@ -2223,7 +2254,7 @@ void IStorageURLBase::read(
 {
     /// The format of a stored definition with a forbidden header is not resolved (see the constructor).
     if (format_name == "auto")
-        local_context->getHTTPHeaderFilter().checkHeaders(headers);
+        checkReadHeaders(uri, headers, local_context, glob_caller);
 
     if (distributed_processing && local_context->getSettingsRef()[Setting::max_streams_for_files_processing_in_cluster_functions])
         num_streams = clampClusterFunctionNumStreams(
@@ -2466,6 +2497,10 @@ void StorageURLWithFailover::read(
 
 SinkToStoragePtr IStorageURLBase::write(const ASTPtr & query, const StorageMetadataPtr & metadata_snapshot, ContextPtr context, bool /*async_insert*/)
 {
+    /// A write does not send the userinfo, but the format is not resolved (see the constructor).
+    if (format_name == "auto")
+        checkReadHeaders(uri, headers, context, glob_caller);
+
     const String write_method = http_method.empty() ? Poco::Net::HTTPRequest::HTTP_POST : http_method;
 
     bool has_wildcards = uri.contains(PartitionedSink::PARTITION_ID_WILDCARD);
