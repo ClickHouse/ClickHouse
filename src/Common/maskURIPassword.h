@@ -102,7 +102,7 @@ public:
     explicit QuerySecrets(Strings values_);
     ~QuerySecrets();
 
-    const Strings & getValues() const { return values; }
+    [[nodiscard]] const Strings & getValues() const { return values; }
 
     /// Adds ranges of `text` that cover every place where a value is, not as part of a longer word. Does not allocate but
     /// in `ranges`.

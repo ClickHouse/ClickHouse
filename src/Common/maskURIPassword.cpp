@@ -633,7 +633,7 @@ struct QuerySecrets::Automaton
     /// character, or 0.
     VectorWithMemoryTracking<UInt32> word_suffix_value_size;
 
-    UInt32 child(UInt32 node, UInt8 byte) const
+    [[nodiscard]] UInt32 child(UInt32 node, UInt8 byte) const
     {
         if (node == 0)
             return root_children[byte];
