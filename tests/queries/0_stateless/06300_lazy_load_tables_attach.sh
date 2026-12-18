@@ -15,7 +15,7 @@ BAD_UUID=$($CLICKHOUSE_CLIENT -q 'SELECT generateUUIDv4()')
 
 $CLICKHOUSE_CLIENT --multiline -q "
 DROP DATABASE IF EXISTS $DB SYNC;
-CREATE DATABASE $DB ENGINE = Atomic SETTINGS lazy_load_tables = 1;
+CREATE DATABASE $DB ENGINE = Atomic SETTINGS lazy_load_tables = 1, disk = 'default';
 ATTACH TABLE $DB.invalid_key UUID '$BAD_UUID' (a UInt64, b UInt64) ENGINE = MergeTree ORDER BY a PRIMARY KEY b; -- { serverError BAD_ARGUMENTS }
 SELECT count() FROM system.tables WHERE database = '$DB' AND name = 'invalid_key';
 CREATE TABLE $DB.invalid_key (a UInt64) ENGINE = MergeTree ORDER BY a;
@@ -61,11 +61,14 @@ SELECT engine FROM system.tables WHERE database = '$DB' AND name = 'renamed';
 
 DETACH DATABASE $DB;
 ATTACH DATABASE $DB;
-SELECT engine FROM system.tables WHERE database = '$DB' AND name = 'renamed';
-SELECT n FROM $DB.renamed;
+RENAME TABLE $DB.renamed TO $DB.archive;
+SELECT engine FROM system.tables WHERE database = '$DB' AND name = 'archive';
+SELECT n FROM $DB.archive;
 
 ATTACH TABLE $DB.empty UUID '$EMPTY_UUID' (n UInt64) ENGINE = MergeTree ORDER BY n
     SETTINGS disk = disk(type = local, path = '$DISK_PATH');
 "
+test -L "$server_path/data/$DB/archive"
+test "$server_path/data/$DB/archive" -ef "$archive_path"
 test ! -e "${DISK_PATH}store/${EMPTY_UUID:0:3}/$EMPTY_UUID"
 $CLICKHOUSE_CLIENT --multiline -q "DROP TABLE $DB.empty SYNC; DROP DATABASE $DB SYNC;"
