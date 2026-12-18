@@ -292,7 +292,9 @@ void SerializationJSON<Parser>::deserializeObject(IColumn & column, std::string_
     String error;
     JSONExtractInsertSettings insert_settings;
     insert_settings.escape_dots_in_json_keys = settings.json.json_type_escape_dots_in_keys;
-    insert_settings.skip_invalid_typed_paths = settings.json.type_json_skip_invalid_typed_paths && !(settings.narrow_float_overflow && *settings.narrow_float_overflow);
+    const bool after_narrow_float_overflow = settings.narrow_float_overflow && *settings.narrow_float_overflow;
+    insert_settings.skip_invalid_typed_paths = settings.json.type_json_skip_invalid_typed_paths && !after_narrow_float_overflow;
+    insert_settings.reject_partial_tuples = after_narrow_float_overflow;
     insert_settings.use_partial_match_to_skip_paths_by_regexp = settings.json.type_json_use_partial_match_to_skip_paths_by_regexp;
     bool narrow_float_overflow = false;
     if (settings.reject_narrow_float_overflow)

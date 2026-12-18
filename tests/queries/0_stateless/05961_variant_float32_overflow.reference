@@ -62,3 +62,6 @@ inf
 {"a":1e100,"b":-40000,"c":true}	JSON(a Float64, b Int64, c Bool)
 {"a":1e100,"b":-40000}	JSON(a Float64, b Int64)
 (1e100,'{"b":-40000}')	Tuple(Float64, JSON(b Int64))
+(1e100,'{"b":-40000}')	Tuple(Float64, JSON(b Int64))
+{"a":1e100,"b":-40000}	JSON(a Float64, b Int64)
+{"a":["1e100","42"]}	JSON(a Tuple(String, String))

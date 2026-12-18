@@ -1500,6 +1500,9 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
         /// A `Float32` or `BFloat16` alternative must not turn a finite number parsed from a string into infinity.
         FormatSettings variant_format_settings = format_settings;
         variant_format_settings.reject_narrow_float_overflow = true;
+        bool narrow_float_overflow = false;
+        if (!variant_format_settings.narrow_float_overflow)
+            variant_format_settings.narrow_float_overflow = &narrow_float_overflow;
 
         /// Note: the exact-alternative preference below applies only to fields that fall through to
         /// the conversion loop. A field accepted by the two fast paths above keeps `ColumnVariant`'s
