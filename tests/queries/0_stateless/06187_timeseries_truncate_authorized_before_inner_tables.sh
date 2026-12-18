@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Tags: no-replicated-database
+# Tag no-replicated-database: on this release, the entry of a `Replicated` database runs without the user (no `run_as_submitting_user`).
 # `TRUNCATE` of a `TimeSeries` table truncates its inner tables one by one, with the access rights of the user.
 # The grant on an inner table itself is not required. But when the table under the inner name forwards the operation
 # to another table, as an `Alias` does, the grant on that table is required, and it is checked for all the inner tables
@@ -38,35 +40,41 @@ $CLICKHOUSE_CLIENT --multiline -q "
 
     SET allow_experimental_time_series_table = 1;
     CREATE TABLE ts ENGINE = TimeSeries;
-    INSERT INTO ts (metric_name, tags, samples) VALUES ('m', map('a', 'b'), [(now64(3), 1)]);
 
     GRANT TRUNCATE ON ${CLICKHOUSE_DATABASE}.ts TO $user;
 "
 
-read -r samples_name _ < <(inner_table samples)
+read -r data_name _ < <(inner_table data)
 read -r tags_name _ < <(inner_table tags)
+
+# On this release, a `TimeSeries` table accepts no plain `INSERT`, so the rows are inserted into its inner tables.
+$CLICKHOUSE_CLIENT --multiline -q "
+    INSERT INTO \`$data_name\` (id, timestamp, value) VALUES ('00000000-0000-0000-0000-000000000001', now64(3), 1);
+    INSERT INTO \`$tags_name\` (id, metric_name, tags) VALUES ('00000000-0000-0000-0000-000000000001', 'm', map('a', 'b'));
+"
 
 function rows()
 {
     $CLICKHOUSE_CLIENT --multiline -q "
-        SELECT 'samples', count() FROM \`$samples_name\`;
+        SELECT 'data', count() FROM \`$data_name\`;
         SELECT 'tags', count() FROM \`$tags_name\`;
         SELECT 'victim', count() FROM victim;
     "
 }
 
 # Put an `Alias` table in place of the inner table that is truncated last: with the same name and, where tables have them, the same UUID.
-read -r inner_name inner_uuid < <(inner_table metricfamilies)
+read -r inner_name inner_uuid < <(inner_table metrics)
 uuid_clause=""
 if [ "$inner_uuid" != "00000000-0000-0000-0000-000000000000" ]; then
     uuid_clause="UUID '$inner_uuid'"
 fi
 $CLICKHOUSE_CLIENT -q "DROP TABLE \`$inner_name\` SYNC"
 # The server warns about an explicit UUID when the database of the test is `Replicated`.
-$CLICKHOUSE_CLIENT --send_logs_level=none --database_replicated_allow_explicit_uuid 1 -q "CREATE TABLE \`$inner_name\` $uuid_clause ENGINE = Alias(currentDatabase(), 'middle')"
+$CLICKHOUSE_CLIENT --send_logs_level=none --database_replicated_allow_explicit_uuid 1 --allow_experimental_alias_table_engine 1 -q "CREATE TABLE \`$inner_name\` $uuid_clause ENGINE = Alias(currentDatabase(), 'middle')"
 # The alias leads to the table `victim` in two steps. An `Alias` of an `Alias` cannot be created, but the target of an `Alias` can become one.
 $CLICKHOUSE_CLIENT --multiline -q "
     DROP TABLE middle SYNC;
+    SET allow_experimental_alias_table_engine = 1;
     CREATE TABLE middle ENGINE = Alias(currentDatabase(), 'victim');
 "
 
