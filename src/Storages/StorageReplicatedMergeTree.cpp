@@ -30,6 +30,7 @@
 #include <Common/typeid_cast.h>
 #include <Common/threadPoolCallbackRunner.h>
 #include <Common/ThreadStatus.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 #include <Core/BackgroundSchedulePool.h>
 #include <Core/ServerUUID.h>
@@ -465,32 +466,73 @@ ColumnsDescription applyZookeeperColumnUUIDs(
 ColumnsDescription carrySharedColumnUUIDs(
     const ColumnsDescription & shared_columns, ColumnsDescription columns, const AlterCommands & commands, ContextPtr context)
 {
+    /// Keep the column order: `ColumnsDescription::remove` removes an exact column when its name
+    /// exists, otherwise only the first contiguous `name.*` group. A later group of `name.*`
+    /// columns survives the DROP and must keep its shared identity.
+    VectorWithMemoryTracking<String> column_names;
     std::map<String, UUID> identities;
-    std::set<String> column_names;
     for (const auto & column : shared_columns)
     {
-        column_names.insert(column.name);
+        column_names.push_back(column.name);
         if (UUID uuid = shared_columns.getUUID(column.name); uuid != UUIDHelpers::Nil)
             identities.emplace(column.name, uuid);
     }
 
-    auto erase_prefix = [&](const String & column_name)
+    auto find_column_range = [&](const String & column_name) -> std::pair<size_t, size_t>
     {
+        if (auto exact = std::find(column_names.begin(), column_names.end(), column_name); exact != column_names.end())
+        {
+            const size_t pos = static_cast<size_t>(exact - column_names.begin());
+            return {pos, pos + 1};
+        }
+
         const String prefix = column_name + ".";
-        for (auto it = identities.begin(); it != identities.end();)
-        {
-            if (startsWith(it->first, prefix))
-                it = identities.erase(it);
-            else
-                ++it;
-        }
-        for (auto it = column_names.begin(); it != column_names.end();)
-        {
-            if (startsWith(*it, prefix))
-                it = column_names.erase(it);
-            else
-                ++it;
-        }
+        auto begin = std::find_if(column_names.begin(), column_names.end(),
+            [&](const String & name) { return startsWith(name, prefix); });
+        if (begin == column_names.end())
+            return {column_names.size(), column_names.size()};
+
+        auto end = begin;
+        while (end != column_names.end() && startsWith(*end, prefix))
+            ++end;
+        return {
+            static_cast<size_t>(begin - column_names.begin()),
+            static_cast<size_t>(end - column_names.begin())};
+    };
+
+    auto erase_range = [&](size_t begin, size_t end)
+    {
+        for (size_t i = begin; i < end; ++i)
+            identities.erase(column_names[i]);
+        column_names.erase(column_names.begin() + begin, column_names.begin() + end);
+    };
+
+    auto insert_column = [&](const String & name, const String & after_column, bool first)
+    {
+        size_t pos = column_names.size();
+        if (first)
+            pos = 0;
+        else if (!after_column.empty())
+            pos = find_column_range(after_column).second;
+        column_names.insert(column_names.begin() + pos, name);
+    };
+
+    auto move_column_range = [&](const String & column_name, const String & after_column, bool first)
+    {
+        if (!first && (after_column.empty() || after_column == column_name))
+            return;
+
+        const auto range = find_column_range(column_name);
+        if (range.first == range.second)
+            return;
+
+        VectorWithMemoryTracking<String> moving(
+            column_names.begin() + range.first, column_names.begin() + range.second);
+        column_names.erase(
+            column_names.begin() + range.first, column_names.begin() + range.second);
+
+        const size_t pos = first ? 0 : find_column_range(after_column).second;
+        column_names.insert(column_names.begin() + pos, moving.begin(), moving.end());
     };
 
     for (const auto & command : commands)
@@ -500,6 +542,7 @@ ColumnsDescription carrySharedColumnUUIDs(
 
         if (command.type == AlterCommand::ADD_COLUMN)
         {
+            VectorWithMemoryTracking<String> names_to_add;
             if (context->getSettingsRef()[Setting::flatten_nested] && command.data_type && isNested(command.data_type))
             {
                 const auto * array_type = typeid_cast<const DataTypeArray *>(command.data_type.get());
@@ -507,18 +550,42 @@ ColumnsDescription carrySharedColumnUUIDs(
                 if (tuple_type && tuple_type->hasExplicitNames())
                 {
                     for (const auto & element : tuple_type->getElementNames())
-                        column_names.insert(Nested::concatenateName(command.column_name, element));
+                        names_to_add.push_back(Nested::concatenateName(command.column_name, element));
                 }
                 else
-                    column_names.insert(command.column_name);
+                    names_to_add.push_back(command.column_name);
             }
             else
-                column_names.insert(command.column_name);
+                names_to_add.push_back(command.column_name);
+
+            if (command.if_not_exists)
+            {
+                std::erase_if(names_to_add, [&](const String & name)
+                {
+                    return std::find(column_names.begin(), column_names.end(), name) != column_names.end();
+                });
+            }
+
+            if (!command.after_column.empty() || command.first)
+            {
+                for (auto it = names_to_add.rbegin(); it != names_to_add.rend(); ++it)
+                    insert_column(*it, command.after_column, command.first);
+            }
+            else
+            {
+                for (const auto & name : names_to_add)
+                    insert_column(name, command.after_column, command.first);
+            }
+        }
+        else if (command.type == AlterCommand::MODIFY_COLUMN)
+        {
+            move_column_range(command.column_name, command.after_column, command.first);
         }
         else if (command.type == AlterCommand::RENAME_COLUMN)
         {
-            if (column_names.erase(command.column_name))
-                column_names.insert(command.rename_to);
+            if (auto it = std::find(column_names.begin(), column_names.end(), command.column_name);
+                it != column_names.end())
+                *it = command.rename_to;
 
             auto it = identities.find(command.column_name);
             if (it != identities.end())
@@ -534,12 +601,11 @@ ColumnsDescription carrySharedColumnUUIDs(
             if (command.clear || command.partition)
                 continue;
 
-            /// `ColumnsDescription::remove` removes only the exact column when its name exists, and
-            /// otherwise removes the `name.*` nested group. Mirror that precedence.
-            if (column_names.erase(command.column_name))
-                identities.erase(command.column_name);
-            else
-                erase_prefix(command.column_name);
+            /// Mirror `ColumnsDescription::remove`: an exact column takes precedence and removes
+            /// only itself; otherwise only the first contiguous `name.*` group is removed.
+            const auto range = find_column_range(command.column_name);
+            if (range.first != range.second)
+                erase_range(range.first, range.second);
         }
     }
 
