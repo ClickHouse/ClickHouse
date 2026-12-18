@@ -799,6 +799,7 @@ void MergeJoin::mergeInMemoryRightBlocks()
         /*remerge_lowered_memory_bytes_ratio_*/0,
         /*max_bytes_in_block_before_external_sort_*/0,
         /*max_bytes_in_query_before_external_sort_*/0,
+        /*min_bytes_in_block_before_external_sort_*/0,
         /*tmp_data_*/nullptr,
         /*min_free_disk_space_*/0,
         /*max_external_merge_fan_in_=*/0));

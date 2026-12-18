@@ -430,12 +430,12 @@ SELECT timeSeriesFromGrid('2025-06-01 00:00:00'::DateTime64(3), '2025-06-01 00:0
 
 Introduced in: v26.4.0
 
-Returns a stable `UInt64` sampling key derived from a set of tags.
+Returns a stable `UInt64` sampling key derived from the tags of a specified group.
 
 The value is deterministic: identical input tags always produce the same key.
 It's intended as a sort key for sampling operators like `limitk` and `limit_ratio`.
 
-The tags can also be passed as a group of tags (see [timeSeriesTagsToGroup](/reference/functions/regular-functions/time-series-functions#timeSeriesTagsToGroup)), the sampling key is the same.
+The function [timeSeriesTagsToSamplingKey](/reference/functions/regular-functions/time-series-functions#timeSeriesTagsToSamplingKey) returns the same sampling key for the tags themselves.
     
 
 <Note>
@@ -445,32 +445,20 @@ This function is non-deterministic: it can return different results for the same
 **Syntax**
 
 ```sql
-timeSeriesGroupToSamplingKey(tags)
+timeSeriesGroupToSamplingKey(group)
 ```
 
 **Arguments**
 
-- `tags` — A set of tags: a map of tag names to tag values or an array of pairs (tag_name, tag_value). A group of tags is also accepted. [`Map(String, String)`](/reference/data-types/map) or [`Array(Tuple(String, String))`](/reference/data-types/array) or [`UInt64`](/reference/data-types/int-uint)
+- `group` — A group of tags, see [timeSeriesTagsToGroup](/reference/functions/regular-functions/time-series-functions#timeSeriesTagsToGroup). [`UInt64`](/reference/data-types/int-uint)
 
 **Returned value**
 
-A stable `UInt64` hash derived from the tags. [`UInt64`](/reference/data-types/int-uint)
+A stable `UInt64` hash derived from the tags of the group. [`UInt64`](/reference/data-types/int-uint)
 
 **Examples**
 
 **Example**
-
-```sql title=Query
-SELECT timeSeriesGroupToSamplingKey(map('__name__', 'http_requests_count', 'env', 'dev', 'region', 'eu')) AS sampling_key
-```
-
-```response title=Response
-┌─────────sampling_key─┐
-│ 15511321834549144507 │
-└──────────────────────┘
-```
-
-**Tags passed as a group**
 
 ```sql title=Query
 SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'http_requests_count') AS group,
@@ -1229,6 +1217,62 @@ SELECT timeSeriesTagsToMap([('region', 'eu'), ('env', 'dev')], '__name__', 'http
 ┌─tags─────────────────────────────────────────────────────────┐
 │ {'__name__':'http_requests_count','env':'dev','region':'eu'} │
 └──────────────────────────────────────────────────────────────┘
+```
+
+## timeSeriesTagsToSamplingKey {#timeSeriesTagsToSamplingKey}
+
+Introduced in: v27.1.0
+
+Returns a stable `UInt64` sampling key derived from a set of tags.
+The tags are specified as an array of `(tag_name, tag_value)` pairs or a map, optionally followed by separate tag name/value arguments.
+Tags with empty values are ignored.
+
+The value is deterministic: identical input tags always produce the same key.
+It's intended as a sort key for sampling operators like `limitk` and `limit_ratio`.
+
+The function [timeSeriesGroupToSamplingKey](/reference/functions/regular-functions/time-series-functions#timeSeriesGroupToSamplingKey) returns the same sampling key for a group of tags.
+    
+
+**Syntax**
+
+```sql
+timeSeriesTagsToSamplingKey(tags, tag_name_1, tag_value_1, tag_name_2, tag_value_2, ...)
+```
+
+**Arguments**
+
+- `tags` — A set of tags: a map of tag names to tag values or an array of pairs (tag_name, tag_value). [`Map(String, String)`](/reference/data-types/map) or [`Array(Tuple(String, String))`](/reference/data-types/array) or [`NULL`](/reference/syntax#null)
+- `tag_name_i` — The name of a tag. [`String`](/reference/data-types/string) or [`FixedString`](/reference/data-types/fixedstring)
+- `tag_value_i` — The value of a tag. [`String`](/reference/data-types/string) or [`FixedString`](/reference/data-types/fixedstring) or [`Nullable(String)`](/reference/data-types/nullable)
+
+**Returned value**
+
+A stable `UInt64` hash derived from the tags. [`UInt64`](/reference/data-types/int-uint)
+
+**Examples**
+
+**Example**
+
+```sql title=Query
+SELECT timeSeriesTagsToSamplingKey(map('__name__', 'http_requests_count', 'env', 'dev', 'region', 'eu')) AS sampling_key
+```
+
+```response title=Response
+┌─────────sampling_key─┐
+│ 15511321834549144507 │
+└──────────────────────┘
+```
+
+**Tags passed as separate arguments**
+
+```sql title=Query
+SELECT timeSeriesTagsToSamplingKey([('region', 'eu'), ('env', 'dev')], '__name__', 'http_requests_count') AS sampling_key
+```
+
+```response title=Response
+┌─────────sampling_key─┐
+│ 15511321834549144507 │
+└──────────────────────┘
 ```
 
 ## timeSeriesThrowDuplicateSeriesIf {#timeSeriesThrowDuplicateSeriesIf}

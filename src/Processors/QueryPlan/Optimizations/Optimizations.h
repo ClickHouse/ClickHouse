@@ -415,10 +415,6 @@ void optimizeLimitForAggregationInOrder(QueryPlan::Node & root);
 void useShuffleForOrderByRand(QueryPlan::Node & node);
 void optimizeLimitByInOrder(QueryPlan::Node & node, QueryPlan::Nodes &, const QueryPlanOptimizationSettings &);
 void pushLimitByIntoSort(const Stack & stack, bool push_down_limit);
-/// Descends from `node` through order-preserving steps to the reading step below it and marks that
-/// read as preferring multiple streams, so `PrefetchingConcatProcessor` does not collapse the
-/// per-stream pipeline into a single stream and serialize per-stream work above the read.
-void preferMultipleStreamsForReadingBelow(QueryPlan::Node * node);
 void optimizeAggregationPerPartition(QueryPlan::Node & node, QueryPlan::Nodes &, const QueryPlanOptimizationSettings &);
 void optimizeLimitByPerPartition(QueryPlan::Node & node, QueryPlan::Nodes &, const QueryPlanOptimizationSettings &);
 void optimizeDistinctPerPartition(QueryPlan::Node & node, QueryPlan::Nodes &, const QueryPlanOptimizationSettings &);
@@ -508,6 +504,17 @@ void applyOrder(const QueryPlanOptimizationSettings & optimization_settings, Que
 /// A separate tree traverse that propagates the stream-disjointness property (no two output streams
 /// carry the same key value).
 void applyStreamDisjointness(const QueryPlanOptimizationSettings & optimization_settings, QueryPlan::Node & root);
+
+/// Whether the streams of the plan of `node`, in their order, are consecutive ranges of one data part: a `ReadFromMergeTree`
+/// reads one part in order, and the steps above it keep every stream.
+bool givesConsecutiveRangesOfOnePart(const QueryPlan::Node & node);
+
+/// Tells a sorting that merges streams read in order that they are consecutive ranges of one data part, if
+/// `givesConsecutiveRangesOfOnePart` holds for its input. Then the sorting concatenates them.
+/// If the input is a `UnionStep` or a `Merge` table, every branch or table that reads one data part concatenates its own streams,
+/// but only if the sorting uses buffering, has a prefetch budget, and has no limit and no `LIMIT BY` pre-filter.
+/// For a `Merge` table, the steps between it and the sorting must also compute nothing.
+void useConcatForReadInOrderOfSinglePart(QueryPlan::Node & node);
 
 /// Lets an offset based parallel replicas read use several replicas of a shard only if no consumer needs stream order.
 void allowReadingShardsFromSeveralReplicas(QueryPlan::Node & root);

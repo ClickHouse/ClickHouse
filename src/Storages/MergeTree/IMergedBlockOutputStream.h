@@ -41,6 +41,12 @@ public:
         return writer->getIndexGranularity();
     }
 
+    /// Fixes the last granule to the number of rows written. Call once, after the last block.
+    void finalizeIndexGranularity()
+    {
+        writer->finalizeIndexGranularity();
+    }
+
     [[nodiscard]] MergeTreeWriterSettings getWriterSettings() const
     {
         return writer->getWriterSettings();
