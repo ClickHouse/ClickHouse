@@ -1314,12 +1314,15 @@ private:
         {
             size_t over_end = 0;
             if (isTypeAt(consumed_end + 1, TokenType::OpeningRoundBracket))
-                over_end = findMatchingParen(consumed_end + 1) + 1;
+            {
+                size_t over_close = findMatchingParen(consumed_end + 1);
+                if (over_close == tokens.size())
+                    throwNotSupported(name, "This OVER clause", "");
+                over_end = over_close + 1;
+            }
             else if (isTypeAt(consumed_end + 1, TokenType::BareWord) || isTypeAt(consumed_end + 1, TokenType::QuotedIdentifier))
                 over_end = consumed_end + 2;
             else
-                throwNotSupported(name, "This OVER clause", "");
-            if (over_end > tokens.size())
                 throwNotSupported(name, "This OVER clause", "");
             tail += " " + translateSubRange(consumed_end, over_end, /*type_context=*/ false);
             consumed_end = over_end;
