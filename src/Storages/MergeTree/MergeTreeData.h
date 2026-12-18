@@ -1314,6 +1314,12 @@ public:
     /// Checks that the settings can change from `current_changes` to `new_changes`, both full lists of the changed settings.
     void checkSettingsChange(SettingsChanges current_changes, SettingsChanges new_changes, ContextPtr local_context, bool disk_setting_changed) const;
 
+    /// Copy the index filename policy from the committed `escape_index_filenames` setting into
+    /// @metadata. `changeSettings` is the sole writer of these metadata fields, so an `ALTER` that
+    /// changes the setting and then republishes a metadata copy taken earlier (`commands.apply`
+    /// never touches them) has to re-apply them, or the policy silently reverts until a restart.
+    void applyEscapeIndexFilenamesFromSettings(StorageInMemoryMetadata & metadata) const;
+
     std::pair<String, bool> getNewImplicitStatisticsTypes(const StorageInMemoryMetadata & new_metadata, const MergeTreeSettings & old_settings) const;
     static void verifySortingKey(const KeyDescription & sorting_key);
 
