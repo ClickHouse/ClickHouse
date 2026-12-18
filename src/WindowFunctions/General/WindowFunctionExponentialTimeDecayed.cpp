@@ -89,7 +89,7 @@ public:
     }
 
     /// The time of `row` minus the time of `back_row`, in seconds.
-    Float64 difference(const WindowArguments & arguments, Int64 row, Int64 back_row) const
+    [[nodiscard]] Float64 difference(const WindowArguments & arguments, Int64 row, Int64 back_row) const
     {
         if (ticks_per_second == 0)
             return argumentAt(arguments, argument, row) - argumentAt(arguments, argument, back_row);
