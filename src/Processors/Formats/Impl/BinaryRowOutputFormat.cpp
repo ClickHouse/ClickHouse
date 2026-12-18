@@ -1,6 +1,8 @@
 #include <IO/WriteBuffer.h>
 #include <IO/WriteHelpers.h>
 #include <DataTypes/Serializations/ISerialization.h>
+#include <DataTypes/Serializations/SerializationNumber.h>
+#include <Columns/ColumnVector.h>
 #include <Columns/IColumn.h>
 #include <DataTypes/IDataType.h>
 #include <DataTypes/DataTypesBinaryEncoding.h>
@@ -48,6 +50,81 @@ void BinaryRowOutputFormat::writePrefix()
             for (size_t i = 0; i < columns; ++i)
                 writeStringBinary(header.safeGetByPosition(i).type->getName(), out);
         }
+    }
+}
+
+namespace
+{
+
+/// The size of a value of `column` if `serialization` writes it as its raw little-endian bytes, 0 otherwise.
+template <typename... T>
+[[nodiscard]] UInt8 rawValueSizeImpl(const IColumn & column, const ISerialization & serialization)
+{
+    if constexpr (std::endian::native != std::endian::little)
+        return 0;
+
+    UInt8 size = 0;
+    ((typeid(serialization) == typeid(SerializationNumber<T>) && typeid(column) == typeid(ColumnVector<T>) && (size = sizeof(T))) || ...);
+    return size;
+}
+
+[[nodiscard]] UInt8 rawValueSize(const IColumn & column, const ISerialization & serialization)
+{
+    return rawValueSizeImpl<UInt8, UInt16, UInt32, UInt64, UInt128, UInt256, Int8, Int16, Int32, Int64, Int128, Int256, Float32, Float64>(
+        column, serialization);
+}
+
+template <size_t size>
+ALWAYS_INLINE void writeRawValue(const char * values, size_t row_num, WriteBuffer & out)
+{
+    out.write(values + row_num * size, size);
+}
+
+}
+
+void BinaryRowOutputFormat::consume(Chunk chunk)
+{
+    const size_t num_rows = chunk.getNumRows();
+    const auto & columns = chunk.getColumns();
+    updateSerializationsIfNeeded(columns);
+
+    raw_value_sizes.resize(num_columns);
+    raw_values.resize(num_columns);
+    bool has_raw_values = false;
+    for (size_t i = 0; i < num_columns; ++i)
+    {
+        raw_value_sizes[i] = rawValueSize(*columns[i], *serializations[i]);
+        raw_values[i] = raw_value_sizes[i] ? columns[i]->getRawData().data() : nullptr;
+        has_raw_values |= raw_value_sizes[i] != 0;
+    }
+
+    if (!has_raw_values)
+    {
+        for (size_t row = 0; row < num_rows; ++row)
+        {
+            for (size_t i = 0; i < num_columns; ++i)
+                serializations[i]->serializeBinary(*columns[i], row, out, format_settings);
+            first_row = false;
+        }
+        return;
+    }
+
+    for (size_t row = 0; row < num_rows; ++row)
+    {
+        for (size_t i = 0; i < num_columns; ++i)
+        {
+            switch (raw_value_sizes[i])
+            {
+                case 1: writeRawValue<1>(raw_values[i], row, out); break;
+                case 2: writeRawValue<2>(raw_values[i], row, out); break;
+                case 4: writeRawValue<4>(raw_values[i], row, out); break;
+                case 8: writeRawValue<8>(raw_values[i], row, out); break;
+                case 16: writeRawValue<16>(raw_values[i], row, out); break;
+                case 32: writeRawValue<32>(raw_values[i], row, out); break;
+                default: serializations[i]->serializeBinary(*columns[i], row, out, format_settings); break;
+            }
+        }
+        first_row = false;
     }
 }
 

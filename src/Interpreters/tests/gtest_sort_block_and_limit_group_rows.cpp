@@ -1,7 +1,6 @@
 #include <gtest/gtest.h>
 
 #include <limits>
-#include <numeric>
 
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnNullable.h>
@@ -16,6 +15,7 @@
 #include <Interpreters/sortBlock.h>
 #include <Common/assert_cast.h>
 #include <Common/typeid_cast.h>
+#include <Common/iota.h>
 
 using namespace DB;
 
@@ -30,7 +30,7 @@ ColumnWithTypeAndName numbers(const String & name, const std::vector<UInt64> & v
     auto column = ColumnUInt64::create();
     for (const auto value : values)
         column->insertValue(value);
-    return {std::move(column), std::make_shared<DataTypeUInt64>(), name};
+    return {std::move(column), DB::make_intrusive<DataTypeUInt64>(), name};
 }
 
 ColumnWithTypeAndName strings(const String & name, const std::vector<String> & values)
@@ -38,13 +38,13 @@ ColumnWithTypeAndName strings(const String & name, const std::vector<String> & v
     auto column = ColumnString::create();
     for (const auto & value : values)
         column->insertData(value.data(), value.size());
-    return {std::move(column), std::make_shared<DataTypeString>(), name};
+    return {std::move(column), DB::make_intrusive<DataTypeString>(), name};
 }
 
 ColumnWithTypeAndName arrivals(size_t rows)
 {
     std::vector<UInt64> values(rows);
-    std::iota(values.begin(), values.end(), 0);
+    iota(values.data(), values.size(), UInt64{0});
     return numbers("arrival", values);
 }
 
@@ -72,7 +72,7 @@ Block blockWithSharedIndexes(const std::vector<UInt64> & indexes)
     left.column = ColumnReplicated::create(left.column, indexes_column);
     right.column = ColumnReplicated::create(right.column, indexes_column);
     ColumnWithTypeAndName key{
-        ColumnConst::create(ColumnUInt64::create(1, 7), indexes.size()), std::make_shared<DataTypeUInt64>(), "k"};
+        ColumnConst::create(ColumnUInt64::create(1, 7), indexes.size()), DB::make_intrusive<DataTypeUInt64>(), "k"};
     return {std::move(key), std::move(left), std::move(right), arrivals(indexes.size())};
 }
 
@@ -171,7 +171,7 @@ TEST(SortBlockAndLimitGroupRows, SortedRowsWithinTheLimitStayAsTheyAre)
 
         EXPECT_EQ(block.getByName("k").column.get(), column_before);
         std::vector<UInt64> arrival(keys.size());
-        std::iota(arrival.begin(), arrival.end(), 0);
+        iota(arrival.data(), arrival.size(), UInt64{0});
         EXPECT_EQ(values(block, "arrival"), arrival);
     }
 }
@@ -201,7 +201,7 @@ TEST(SortBlockAndLimitGroupRows, DescendingDirection)
 TEST(SortBlockAndLimitGroupRows, NullsAreOneKey)
 {
     /// `NULL` values sort last (`nulls_direction` = 1) and form one key, which keeps its first rows.
-    auto nullable_type = std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt64>());
+    auto nullable_type = DB::make_intrusive<DataTypeNullable>(DB::make_intrusive<DataTypeUInt64>());
     for (const auto & [group_limit, arrival] : std::vector<std::pair<size_t, std::vector<UInt64>>>{{1, {1, 0}}, {2, {1, 3, 0, 2}}})
     {
         SCOPED_TRACE(group_limit);
@@ -337,7 +337,7 @@ TEST(SortBlockAndLimitGroupRows, GroupLimitPreservesSharedIndexes)
         Block constant = blockWithSharedIndexes(indexes);
         sortBlockAndLimitGroupRows(constant, ascending({"k"}), group_limit, IColumn::PermutationSortStability::Stable);
         std::vector<UInt64> constant_arrival(constant_rows);
-        std::iota(constant_arrival.begin(), constant_arrival.end(), 0);
+        iota(constant_arrival.data(), constant_arrival.size(), UInt64{0});
         expect_rows(constant, constant_arrival);
     }
 }

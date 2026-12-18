@@ -17,6 +17,7 @@
 #include <Common/noexcept_scope.h>
 #include <Common/StringUtils.h>
 #include <Common/CurrentMetrics.h>
+#include <Common/FailPoint.h>
 #include <Common/formatReadable.h>
 #include <Storages/MutationCommands.h>
 #include <Interpreters/DatabaseCatalog.h>
@@ -35,6 +36,11 @@ namespace ProfileEvents
 
 namespace DB
 {
+
+namespace FailPoints
+{
+    extern const char replicated_queue_pause_before_selecting_entry[];
+}
 
 namespace MergeTreeSetting
 {
@@ -2233,7 +2239,15 @@ ReplicatedMergeTreeQueue::SelectedEntryPtr ReplicatedMergeTreeQueue::selectEntry
 
     const bool merges_delayed_after_startup = data.areMergesDelayedAfterStartup();
 
+    FailPointInjection::pauseFailPoint(FailPoints::replicated_queue_pause_before_selecting_entry);
+
     std::unique_lock lock(state_mutex);
+
+    /// The caller has checked that the queue is not stopped, but it can be stopped after that (`SYSTEM STOP REPLICATION QUEUES`),
+    /// for example, while the committing blocks are being requested from Keeper above. The check is repeated under the lock
+    /// of the queue, so an entry that gets into the queue after the queue was stopped is not selected.
+    if (actions_blocker.isCancelled())
+        return {};
 
     for (auto it = queue.begin(); it != queue.end(); ++it)
     {
