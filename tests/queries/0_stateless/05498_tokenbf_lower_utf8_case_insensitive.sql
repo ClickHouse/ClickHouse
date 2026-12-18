@@ -84,6 +84,9 @@ ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 1, index_granularity
 INSERT INTO t_map_lower VALUES (1, map('k', 'Hello')), (2, map('k', 'other')), (3, map('j', 'Hello'));
 INSERT INTO t_map_lower_utf8 SELECT * FROM t_map_lower;
 
+-- Keep `m['k']` as the indexed expression even when bucketed maps expose it as a subcolumn.
+SET optimize_functions_to_subcolumns = 0;
+
 SELECT '-- tokenbf_v1 on (mapKeys(m), lower(m[k]))';
 SELECT count() FROM t_map_lower WHERE hasTokenCaseInsensitive(m['k'], 'hello') SETTINGS use_skip_indexes = 0;
 SELECT count() FROM t_map_lower WHERE hasTokenCaseInsensitive(m['k'], 'hello');
