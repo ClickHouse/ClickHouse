@@ -4,6 +4,8 @@
 check, the user can write a backup to (and read one from) any bucket the server can reach.
 """
 
+import re
+
 import pytest
 
 from helpers.cluster import ClickHouseCluster
