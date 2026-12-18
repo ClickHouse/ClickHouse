@@ -1,0 +1,30 @@
+-- one table
+286	1285	18144591410002710784
+286	1285	18144591410002710784
+1
+-- one table, two sort keys and an offset that skips a whole group of ties
+29	29232	11459031908846046835
+29	29232	11459031908846046835
+1
+-- a join, sorted by columns that are not in a sorting key
+87	210	4322733573543781067	3713129703338082622
+87	210	4322733573543781067	3713129703338082622
+2
+-- a LEFT JOIN, the padded side read lazily
+100	0	5189183155884900976	9227170980866629340
+100	0	5189183155884900976	9227170980866629340
+2
+-- a join, a column fixed by the filter, then a column that is not in a sorting key
+45	0	16278530956062591727	17239009613426764143
+45	0	16278530956062591727	17239009613426764143
+2
+-- a join, sorted by a sorting key
+0
+0
+0
+-- query_plan_lazy_materialization_with_ties = 0: no lazy read
+0
+0
+-- a read in order with a filter: no lazy read
+0
+66666	3603802925240576987
