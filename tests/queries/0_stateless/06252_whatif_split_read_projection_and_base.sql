@@ -32,5 +32,13 @@ EXPLAIN WHATIF WITH c AS MATERIALIZED (SELECT x FROM t3) SELECT a FROM t2 WHERE 
 -- or the read of t2 from p_b and the read of the base table of t2 in the CTE
 EXPLAIN WHATIF WITH c AS MATERIALIZED (SELECT a FROM t2 WHERE a < 100) SELECT a FROM t2 WHERE b = 42 AND a >= 10000 UNION ALL SELECT a FROM c UNION ALL SELECT a FROM c; -- { serverError NOT_IMPLEMENTED }
 
+-- a TimeSeries table gets the read of its inner table during optimization too: the read of t2 from p_b and that read
+SET allow_experimental_time_series_table = 1;
+DROP TABLE IF EXISTS ts;
+CREATE TABLE ts ENGINE = TimeSeries;
+INSERT INTO ts (metric_name, tags, samples) VALUES ('foo', map(), [(toDateTime64(100, 3), 10.)]);
+EXPLAIN WHATIF SELECT toString(a) FROM t2 WHERE b = 42 AND a >= 10000 UNION ALL SELECT metric_name FROM ts; -- { serverError NOT_IMPLEMENTED }
+
+DROP TABLE ts;
 DROP TABLE t3;
 DROP TABLE t2;
