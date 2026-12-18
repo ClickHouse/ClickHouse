@@ -560,7 +560,7 @@ StorageKafka2::write(const ASTPtr &, const StorageMetadataPtr & metadata_snapsho
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Can't write to Kafka table with multiple topics");
 
     KafkaConfigLoader::ProducerConfigParams config_params{
-        {getContext()->getConfigRef(), collection_name, topics, log, getContext()}, brokers, client_id};
+        {getContext()->getConfigRefSlow(), collection_name, topics, log, getContext()}, brokers, client_id};
     auto producer_configuration = KafkaConfigLoader::getProducerConfiguration(*this, config_params);
 
     const Settings & settings = getContext()->getSettingsRef();
@@ -720,7 +720,7 @@ KafkaConsumer2Ptr StorageKafka2::createKafkaConsumer(size_t consumer_number)
 KafkaConsumer2::Configuration StorageKafka2::getConsumerConfiguration(size_t consumer_number)
 {
     KafkaConfigLoader::ConsumerConfigParams params{
-        {getContext()->getConfigRef(), collection_name, topics, log, getContext()},
+        {getContext()->getConfigRefSlow(), collection_name, topics, log, getContext()},
         brokers,
         group,
         num_consumers > 1,

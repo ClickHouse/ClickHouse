@@ -4,6 +4,7 @@
 #include <Common/Base64.h>
 #include <Common/CurrentMemoryTracker.h>
 #include <Common/HTTPHeaderFilter.h>
+#include <Common/OpenSSLHelpers.h>
 #include <Server/HTTPHandler.h>
 #include <Server/HTTP/AWSSignatureV4.h>
 #include <Server/HTTP/authenticateUserByHTTP.h>
@@ -179,9 +180,10 @@ bool authenticateUserByHTTP(
     /// authentication failures.
     session.setHTTPClientInfo(request);
     session.setTLSServerNameIndication(request.getTLSServerNameIndication());
+    session.setTLSConnectionParameters(request.getTLSConnectionParameters());
     const auto & client_info = session.getClientInfo();
     auto forwarded_address = client_info.getLastForwardedFor();
-    const bool use_forwarded_address = global_context->getConfigRef().getBool("auth_use_forwarded_address", false);
+    const bool use_forwarded_address = global_context->getAuthUseForwardedAddress();
     if (use_forwarded_address && !client_info.forwarded_for.empty() && !forwarded_address)
         throw Exception(
             ErrorCodes::INCORRECT_DATA,

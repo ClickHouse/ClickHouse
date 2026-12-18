@@ -499,6 +499,8 @@ private:
     NamesAndTypesList requested_columns;
     NamesAndTypesList requested_virtual_columns;
     Block block_for_format;
+    /// See `getColumnNamesHashForNumRowsCache`, computed once since the header and the format do not change between files.
+    std::optional<UInt128> num_rows_cache_header_hash;
     SerializationInfoByName serialization_hints;
     NameSet map_columns_read_by_keys;
     NameSet map_columns_read_by_values;

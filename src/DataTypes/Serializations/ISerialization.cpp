@@ -17,6 +17,7 @@
 #include <IO/WriteHelpers.h>
 #include <IO/ReadHelpers.h>
 #include <absl/strings/str_split.h>
+#include <bit>
 #include <base/EnumReflection.h>
 #include <base/demangle.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
@@ -470,6 +471,8 @@ String getNameForSubstreamPath(
             stream_name += ".paths_data";
         else if (it->type == SubstreamType::ObjectTypedSharedDataPathsMarks)
             stream_name += ".paths_marks";
+        else if (it->type == SubstreamType::ObjectTypedSharedDataPaths)
+            stream_name += ".paths";
         else if (it->type == SubstreamType::ObjectTypedSharedDataPath)
         {
             /// The path shares its files with every other SHARED path, so the element exists in cache keys only.
@@ -740,12 +743,28 @@ void ISerialization::serializeForHashCalculation(const IColumn & column, size_t 
     serializeBinary(column, row_num, ostr, getDefaultFormatSettings());
 }
 
+void ISerialization::alignRowForHashCalculation(WriteBuffer & ostr, size_t row_alignment)
+{
+    static constexpr char padding[8] = {};
+    chassert(row_alignment >= 1 && row_alignment <= sizeof(padding) && std::has_single_bit(row_alignment));
+    if (const size_t misalignment = ostr.count() & (row_alignment - 1))
+        ostr.write(padding, row_alignment - misalignment);
+}
+
 size_t ISerialization::serializeRangeForHashCalculation(
-    const IColumn & column, size_t begin, size_t end, WriteBuffer & ostr, size_t max_bytes, PaddedPODArray<UInt64> & row_ends) const
+    const IColumn & column,
+    size_t begin,
+    size_t end,
+    WriteBuffer & ostr,
+    size_t max_bytes,
+    size_t row_alignment,
+    PaddedPODArray<UInt64> & row_ends) const
 {
     size_t row = begin;
     for (; row < end && ostr.count() < max_bytes; ++row)
     {
+        if (row_alignment != 1)
+            alignRowForHashCalculation(ostr, row_alignment);
         serializeForHashCalculation(column, row, ostr);
         row_ends.push_back(ostr.count());
     }

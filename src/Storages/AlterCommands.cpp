@@ -3,6 +3,7 @@
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeAggregateFunction.h>
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeDate.h>
 #include <DataTypes/DataTypeDateTime.h>
 #include <DataTypes/DataTypeEnum.h>
@@ -89,6 +90,7 @@ namespace ErrorCodes
     extern const int DUPLICATE_COLUMN;
     extern const int NOT_IMPLEMENTED;
     extern const int ALTER_OF_COLUMN_IS_FORBIDDEN;
+    extern const int CANNOT_CONVERT_TYPE;
     extern const int ILLEGAL_SYNTAX_FOR_DATA_TYPE;
     extern const int NO_SUCH_COLUMN_IN_TABLE;
     extern const int SUPPORT_IS_DISABLED;
@@ -958,6 +960,20 @@ void AlterCommand::apply(
 
                 if (data_type)
                 {
+                    if (!isSecondaryDDLReplay(context))
+                    {
+                        if (add_enum_values && dynamic_cast<const DataTypeCustomSimpleAggregateFunction *>(column.type->getCustomName()))
+                            throw Exception(ErrorCodes::CANNOT_CONVERT_TYPE,
+                                "Cannot add enum values to column {} of type {}: the new type would be a plain Enum without the "
+                                "SimpleAggregateFunction. Use MODIFY COLUMN with the full SimpleAggregateFunction type instead",
+                                backQuote(target_column), column.type->getName());
+                        if (!haveSameSimpleAggregateFunctions(column.type, data_type))
+                            throw Exception(ErrorCodes::CANNOT_CONVERT_TYPE,
+                                "Cannot change column {} from {} to {}: the stored values are aggregated by the SimpleAggregateFunction "
+                                "functions of the current type, so these functions, their parameters and the aggregated tuple elements "
+                                "cannot change",
+                                backQuote(target_column), column.type->getName(), data_type->getName());
+                    }
                     column.type = data_type;
                     /// Update statistics data type to match the new column type
                     if (!column.statistics.empty())
