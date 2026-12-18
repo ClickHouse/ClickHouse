@@ -3076,7 +3076,7 @@ std::optional<String> tryGetTupleElementName(const DataTypePtr & type, const Fie
         return {};
 
     const auto & element_name = element_names[position - 1];
-    if (element_name.find('.') != String::npos || isNameOfSubcolumnOfNullableOrArray(element_name))
+    if (element_name.contains('.') || isNameOfSubcolumnOfNullableOrArray(element_name))
         return {};
 
     String nested_path_prefix = element_name + '.';
