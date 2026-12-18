@@ -5,6 +5,14 @@ intersect_distinct_equivalence
 intersect_all_equivalence
 160	6320
 160	6320
+subquery_and_view_arms
+2
+300	14850
+300	14850
+100	4950
+100	4950
+256	32640
+256	32640
 same_table_where_equivalence
 100	4950
 100	4950

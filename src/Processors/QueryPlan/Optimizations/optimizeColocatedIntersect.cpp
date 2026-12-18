@@ -172,6 +172,11 @@ bool isSupportedExpression(const QueryTreeNodePtr & expression, const TableNode 
 
 bool isSupportedQuery(const QueryNode & query, const DistributedReadMetadata & metadata, size_t columns)
 {
+    /// Positional conversions can also lead to a read inside a subquery or a view. Its query is
+    /// a table expression, not a set-operation arm, and the outer conversions must be preserved.
+    if (query.isSubquery() || query.hasAlias())
+        return false;
+
     if (query.isCTE() || query.isMaterialized() || query.isRecursiveWith() || query.isCorrelated() || query.hasWith()
         || query.hasPrewhere() || query.hasGroupBy() || query.isGroupByAll() || query.hasHaving() || query.hasWindow()
         || query.hasQualify() || query.hasOrderBy() || query.isOrderByAll() || query.hasInterpolate() || query.hasLimitBy()

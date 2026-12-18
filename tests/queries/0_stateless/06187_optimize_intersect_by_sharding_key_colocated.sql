@@ -23,6 +23,7 @@ SET max_rows_in_join = 0, max_bytes_in_join = 0, max_rows_in_distinct = 0, max_b
 CREATE DATABASE IF NOT EXISTS shard_0;
 CREATE DATABASE IF NOT EXISTS shard_1;
 
+DROP VIEW IF EXISTS v_06187;
 DROP TABLE IF EXISTS l_dist_06187;
 DROP TABLE IF EXISTS r_dist_06187;
 DROP TABLE IF EXISTS t_dist_06187;
@@ -102,6 +103,50 @@ SELECT count(), sum(k) FROM (
     INTERSECT ALL
     SELECT rk FROM r_dist_06187
 ) SETTINGS optimize_intersect_by_sharding_key = 1;
+
+SELECT 'subquery_and_view_arms';
+-- A remote read inside a table expression is not a direct arm of `INTERSECT`.
+SELECT countIf(explain LIKE '%ReadFromRemote%') FROM (
+    EXPLAIN
+    SELECT k FROM (SELECT k FROM l_dist_06187)
+    INTERSECT ALL
+    SELECT k FROM (SELECT k FROM l_dist_06187)
+    SETTINGS optimize_intersect_by_sharding_key = 1
+);
+SELECT count(), sum(k) FROM (
+    SELECT k FROM (SELECT k FROM l_dist_06187)
+    INTERSECT ALL
+    SELECT k FROM (SELECT k FROM l_dist_06187)
+) SETTINGS optimize_intersect_by_sharding_key = 0;
+SELECT count(), sum(k) FROM (
+    SELECT k FROM (SELECT k FROM l_dist_06187)
+    INTERSECT ALL
+    SELECT k FROM (SELECT k FROM l_dist_06187)
+) SETTINGS optimize_intersect_by_sharding_key = 1;
+SELECT count(), sum(k) FROM (
+    SELECT k FROM (SELECT k FROM l_dist_06187) AS a
+    INTERSECT DISTINCT
+    SELECT k FROM (SELECT k FROM l_dist_06187) AS b
+) SETTINGS optimize_intersect_by_sharding_key = 0;
+SELECT count(), sum(k) FROM (
+    SELECT k FROM (SELECT k FROM l_dist_06187) AS a
+    INTERSECT DISTINCT
+    SELECT k FROM (SELECT k FROM l_dist_06187) AS b
+) SETTINGS optimize_intersect_by_sharding_key = 1;
+
+-- The conversion declared by the view has to run before intersecting the rows.
+CREATE VIEW v_06187 (k UInt64, lv UInt8) AS SELECT k, lv FROM l_dist_06187;
+SELECT count(), sum(lv) FROM (
+    SELECT k, lv FROM v_06187
+    INTERSECT ALL
+    SELECT k, lv FROM l_dist_06187
+) SETTINGS optimize_intersect_by_sharding_key = 0;
+SELECT count(), sum(lv) FROM (
+    SELECT k, lv FROM v_06187
+    INTERSECT ALL
+    SELECT k, lv FROM l_dist_06187
+) SETTINGS optimize_intersect_by_sharding_key = 1;
+DROP VIEW v_06187;
 
 SELECT 'same_table_where_equivalence';
 SELECT count(), sum(k) FROM (
