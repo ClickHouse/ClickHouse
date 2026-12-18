@@ -114,7 +114,7 @@ bool isAzureCollectionKey(std::string_view key)
     static const std::unordered_set<std::string_view> keys = {"blob_path", "container", "format", "compression", "structure",
         "compression_method", "account_name", "account_key", "connection_string", "storage_account_url", "partition_strategy",
         "partition_columns_in_data_file", "client_id", "tenant_id"};
-    return keys.contains(key);
+    return keys.contains(key) || isAzureBlobMetadataKey(key);
 }
 
 /// The key of a `key = value` argument if it is one of those keys. Any other left operand can be the
@@ -451,6 +451,12 @@ SecretArgumentsSpec azureTableFunctionSecretArguments(bool is_cluster_function)
     /// azureBlobStorageCluster(cluster, connection_string|storage_account_url, container_name, blobpath, [account_name, account_key, format, compression, structure])
     return {.custom = [is_cluster_function](FunctionSecretArgumentsFinder & finder)
             { findAzureBlobStorageFunctionSecretArguments(finder, is_cluster_function); }, .destination_keys = {"connection_string", "storage_account_url"}};
+}
+
+bool isAzureBlobMetadataKey(std::string_view key)
+{
+    static constexpr std::string_view prefix = "metadata.";
+    return key.starts_with(prefix) && key.size() > prefix.size() && key.find('.', prefix.size()) == std::string_view::npos;
 }
 
 SecretArgumentsSpec azureTableEngineSecretArguments()
