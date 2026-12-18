@@ -1,4 +1,5 @@
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
+#include <Processors/QueryPlan/Optimizations/optimizePrewhere.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/ITransformingStep.h>
 #include <Processors/QueryPlan/LimitByStep.h>
@@ -158,6 +159,11 @@ size_t tryPushDownLimit(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes,
     if (!transform_traits.preserves_number_of_rows)
         return 0;
 
+    /// OFFSET must not drop rows before a function that depends on the other rows, such as `rowNumberInAllBlocks`.
+    if (const auto * expression = typeid_cast<const ExpressionStep *>(child.get());
+        expression && limit->getOffset() != 0 && hasRowDependentFunctions(expression->getExpression()))
+        return 0;
+
     /// Input stream for Limit have changed.
     limit->updateInputHeader(transforming->getInputHeaders().front());
 
@@ -197,9 +203,8 @@ void pushLimitByIntoSort(const Stack & stack, bool push_down_limit)
     if (!expr_step || expr_node->children.size() != 1)
         return;
 
-    QueryPlan::Node * sort_node = expr_node->children.front();
-    auto * sort = typeid_cast<SortingStep *>(sort_node->step.get());
-    if (!sort || sort_node->children.size() != 1)
+    auto * sort = typeid_cast<SortingStep *>(expr_node->children.front()->step.get());
+    if (!sort)
         return;
 
     /// `arrayJoin` in the expression above sort changes row cardinality after the sort runs.
@@ -237,14 +242,6 @@ void pushLimitByIntoSort(const Stack & stack, bool push_down_limit)
 
     const UInt64 limit = push_down_limit ? getLimitAboveLimitBy(stack, *limit_by) : 0;
     sort->updateLimitByHint(limit_by->getColumns(), length, offset, limit, limit_by->alwaysReadTillEnd());
-
-    /// The pre-filter runs per stream, so the pipeline below the sort must keep several streams:
-    /// `PrefetchingConcatProcessor` would otherwise collapse a single-part filtered read into one
-    /// stream and serialize the `LIMIT BY` reduction. The opt-out is decided here, together with
-    /// the hint, because `optimizeReadInOrder` runs before this pass (it converts the sort to
-    /// `FinishSorting`) and therefore cannot see the hint.
-    if (sort->willAddPerStreamLimitBy())
-        preferMultipleStreamsForReadingBelow(sort_node->children.front());
 }
 
 }

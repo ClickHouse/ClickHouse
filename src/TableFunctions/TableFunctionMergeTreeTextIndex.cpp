@@ -2,6 +2,7 @@
 #include <TableFunctions/ITableFunction.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
+#include <Storages/StorageAlias.h>
 #include <Storages/StorageProxy.h>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Storages/checkAndGetLiteralArgument.h>
@@ -95,12 +96,12 @@ void TableFunctionMergeTreeTextIndex::parseArguments(const ASTPtr & ast_function
     source_index_name = checkAndGetLiteralArgument<String>(index_name_arg, "index_name");
 }
 
-static std::shared_ptr<DataTypeEnum8> getDictionaryCompressionType()
+static boost::intrusive_ptr<DataTypeEnum8> getDictionaryCompressionType()
 {
     DataTypeEnum8::Values values;
     values.emplace_back("raw", static_cast<Int8>(0));
     values.emplace_back("front_coded", static_cast<Int8>(1));
-    return std::make_shared<DataTypeEnum8>(std::move(values));
+    return make_intrusive<DataTypeEnum8>(std::move(values));
 }
 
 TableFunctionMergeTreeTextIndex::ResolvedIndex TableFunctionMergeTreeTextIndex::resolveIndex(ContextPtr context) const
@@ -119,7 +120,7 @@ TableFunctionMergeTreeTextIndex::ResolvedIndex TableFunctionMergeTreeTextIndex::
     StorageID source_table_id{source_database, source_table};
     auto source_table_ptr = resolveStorageProxyLoading(DatabaseCatalog::instance().getTable(source_table_id, context));
     /// The metadata of an `Alias` is its target's, so the index below is the target's index.
-    checkSourceStorageAccess(context, source_table_ptr, source_table_id, AccessType::SHOW_COLUMNS);
+    StorageAlias::checkTargetGrantedIfAlias(source_table_ptr, context, AccessType::SHOW_COLUMNS, source_table_id);
     const auto metadata_handle = source_table_ptr->getInMemoryMetadataPtr(context, false);
     StorageMetadataPtr metadata_snapshot = metadata_handle;
     const auto & index_desc = metadata_snapshot->getSecondaryIndices().getByName(source_index_name);
@@ -143,8 +144,8 @@ ColumnsDescription TableFunctionMergeTreeTextIndex::getColumns(const MergeTreeIn
 {
     NamesAndTypesList columns
     {
-        {"part_name", std::make_shared<DataTypeString>()},
-        {"token", std::make_shared<DataTypeString>()},
+        {"part_name", make_intrusive<DataTypeString>()},
+        {"token", make_intrusive<DataTypeString>()},
     };
 
     /// A `keyValuePairs` token is a `(key, value)` pair of a `Map` with a binary trailer. Expose its parts.
@@ -152,18 +153,18 @@ ColumnsDescription TableFunctionMergeTreeTextIndex::getColumns(const MergeTreeIn
 
     if (text_index.tokenizer->getType() == ITokenizer::Type::KeyValuePairs)
     {
-        columns.emplace_back("token_key", std::make_shared<DataTypeString>());
-        columns.emplace_back("token_value", std::make_shared<DataTypeString>());
+        columns.emplace_back("token_key", make_intrusive<DataTypeString>());
+        columns.emplace_back("token_value", make_intrusive<DataTypeString>());
     }
 
     columns.insert(columns.end(),
     {
         {"dictionary_compression", getDictionaryCompressionType()},
-        {"cardinality", std::make_shared<DataTypeUInt64>()},
-        {"num_posting_blocks", std::make_shared<DataTypeUInt64>()},
-        {"has_embedded_postings", std::make_shared<DataTypeUInt8>()},
-        {"has_raw_postings", std::make_shared<DataTypeUInt8>()},
-        {"has_compressed_postings", std::make_shared<DataTypeUInt8>()},
+        {"cardinality", make_intrusive<DataTypeUInt64>()},
+        {"num_posting_blocks", make_intrusive<DataTypeUInt64>()},
+        {"has_embedded_postings", make_intrusive<DataTypeUInt8>()},
+        {"has_raw_postings", make_intrusive<DataTypeUInt8>()},
+        {"has_compressed_postings", make_intrusive<DataTypeUInt8>()},
     });
 
     return ColumnsDescription{columns};
