@@ -7,6 +7,7 @@
 #include <Functions/IFunction.h>
 
 #include <Analyzer/InDepthQueryTreeVisitor.h>
+#include <Analyzer/ColumnNode.h>
 #include <Analyzer/ConstantNode.h>
 #include <Analyzer/FunctionNode.h>
 #include <Analyzer/Utils.h>
@@ -68,6 +69,23 @@ bool isFiniteNonZero(const Field & value)
     if (value.getType() == Field::Types::Float64)
         return isFinite(value.safeGet<Float64>()) && value.safeGet<Float64>() != 0;
     return value != zeroField(value);
+}
+
+bool isWideInteger(const DataTypePtr & type)
+{
+    const auto stripped_type = removeNullable(removeLowCardinality(type));
+    return isInteger(stripped_type) && !isNativeInteger(stripped_type);
+}
+
+/// Whether `node` or an argument of it at any depth is an integer wider than 64 bits.
+bool hasWideIntegerSubexpression(const QueryTreeNodePtr & node)
+{
+    if (!node->as<FunctionNode>() && !node->as<ColumnNode>() && !node->as<ConstantNode>())
+        return false;
+    if (isWideInteger(node->getResultType()))
+        return true;
+    const auto * function_node = node->as<FunctionNode>();
+    return function_node && std::ranges::any_of(function_node->getArguments().getNodes(), hasWideIntegerSubexpression);
 }
 
 /** Rewrites:   sum([multiply|divide]) -> [multiply|divide](sum)
@@ -172,15 +190,10 @@ public:
         /// `avg` sums such an integer in its own type, which can overflow, and rounds the mean to `Float64`.
         if (lower_aggregate_function_name == "avg")
         {
-            auto is_wide_integer = [](const DataTypePtr & type)
-            {
-                const auto stripped_type = removeNullable(removeLowCardinality(type));
-                return isInteger(stripped_type) && !isNativeInteger(stripped_type);
-            };
             const auto & averaged_argument = arithmetic_function_arguments_nodes[right_argument_constant_node ? 0 : 1];
-            if (is_wide_integer(averaged_argument->getResultType())
+            if (hasWideIntegerSubexpression(averaged_argument)
                 || (arithmetic_function_name != "divide" && arithmetic_function_name != "divideExact"
-                    && is_wide_integer(constant_node->getResultType())))
+                    && isWideInteger(constant_node->getResultType())))
                 return;
         }
 

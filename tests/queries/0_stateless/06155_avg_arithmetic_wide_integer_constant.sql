@@ -20,6 +20,9 @@ WITH 1000000000000000000 AS c SELECT avg((number + toUInt256(c)) - c) FROM numbe
 WITH bitShiftLeft(toInt128(1), 126) AS c SELECT avg((number + c) / c) FROM numbers(2);
 WITH bitShiftLeft(toUInt256(1), 255) AS c SELECT avg((number + c) / c) FROM numbers(2);
 WITH bitShiftLeft(toInt512(1), 510) AS c SELECT avg((number + c) / c) FROM numbers(2);
+WITH 9007199254740992 AS c SELECT avg((number * 4 + toInt128(2 * c)) / 2 - c) FROM numbers(2);
+WITH 9007199254740992 AS c SELECT avg((number * 4 + toUInt256(2 * c)) / 2 - c) FROM numbers(2);
+WITH 9007199254740992 AS c SELECT avg((number * 4 + toInt512(2 * c)) / 2 - c) FROM numbers(2);
 SELECT count() FROM (EXPLAIN SYNTAX run_query_tree_passes = 1 SELECT avg(toInt256(number) * 2) FROM numbers(5)) WHERE explain ILIKE 'SELECT avg(multiply(%';
 
 -- The rewrite is kept where the hoisted operation has a result.
