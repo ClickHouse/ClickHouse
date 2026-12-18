@@ -18,6 +18,7 @@
 #include <AggregateFunctions/ReservoirSampler.h>
 #include <AggregateFunctions/registerAggregateFunctions.h>
 #include <Client/ClientBaseHelpers.h>
+#include <base/clickhouseGetEnv.h>
 #include <base/defines.h>
 #include <boost/program_options.hpp>
 #include <Common/ConcurrentBoundedQueue.h>
@@ -224,7 +225,7 @@ public:
             std::string default_host;
             if (connection_arguments.hosts.has_value())
                 default_host = connection_arguments.hosts->front();
-            else if (const char * env_host = getenv("CLICKHOUSE_HOST")) // NOLINT(concurrency-mt-unsafe)
+            else if (const char * env_host = clickhouseGetEnv("CLICKHOUSE_HOST"))
                 default_host = env_host;
             else
                 default_host = "localhost";
@@ -518,19 +519,19 @@ private:
         std::optional<std::string> env_host_str;
         std::optional<std::string> env_quota_key_str;
 
-        const char * env_user = getenv("CLICKHOUSE_USER"); // NOLINT(concurrency-mt-unsafe)
+        const char * env_user = clickhouseGetEnv("CLICKHOUSE_USER");
         if (env_user != nullptr)
             env_user_str.emplace(std::string(env_user));
 
-        const char * env_password = getenv("CLICKHOUSE_PASSWORD"); // NOLINT(concurrency-mt-unsafe)
+        const char * env_password = clickhouseGetEnv("CLICKHOUSE_PASSWORD");
         if (env_password != nullptr)
             env_password_str.emplace(std::string(env_password));
 
-        const char * env_host = getenv("CLICKHOUSE_HOST"); // NOLINT(concurrency-mt-unsafe)
+        const char * env_host = clickhouseGetEnv("CLICKHOUSE_HOST");
         if (env_host != nullptr)
             env_host_str.emplace(std::string(env_host));
 
-        const char * env_quota_key = getenv("CLICKHOUSE_QUOTA_KEY"); // NOLINT(concurrency-mt-unsafe)
+        const char * env_quota_key = clickhouseGetEnv("CLICKHOUSE_QUOTA_KEY");
         if (env_quota_key != nullptr)
             env_quota_key_str.emplace(std::string(env_quota_key));
 
