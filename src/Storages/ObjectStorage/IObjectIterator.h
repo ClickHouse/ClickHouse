@@ -9,7 +9,10 @@
 #include <Common/Macros.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Formats/FormatSettings.h>
+#include <condition_variable>
 #include <limits>
+#include <mutex>
+#include <queue>
 
 namespace DB
 {
@@ -88,8 +91,35 @@ struct ObjectInfo
 };
 
 using ObjectInfoPtr = std::shared_ptr<ObjectInfo>;
+
+/// An object whose size the table metadata records.
+struct ObjectInfoWithFileSizeHint : public ObjectInfo
+{
+    ObjectInfoWithFileSizeHint(const RelativePathWithMetadata & relative_path_with_metadata_, size_t file_size_hint_)
+        : ObjectInfo(relative_path_with_metadata_)
+        , file_size_hint(file_size_hint_)
+    {
+    }
+
+    [[nodiscard]] std::shared_ptr<ObjectInfo> clone() const override { return std::make_shared<ObjectInfoWithFileSizeHint>(*this); }
+
+    [[nodiscard]] std::optional<size_t> getFileSizeHint() const override { return file_size_hint; }
+
+    const size_t file_size_hint;
+};
 using ObjectInfos = std::vector<ObjectInfoPtr>;
 class ExpressionActions;
+
+/// How much all the objects of an iterator hold, for the progress of the query that reads them.
+struct ObjectIteratorScanTotals
+{
+    /// The number of rows of all the objects, as the table metadata records it, before applying deletes.
+    /// Not set when the metadata lacks the number of rows of at least one object: a sum over the rest
+    /// would look like the total while being less than it.
+    std::optional<UInt64> rows;
+    /// The size of all the objects.
+    UInt64 bytes = 0;
+};
 
 struct IObjectIterator
 {
@@ -97,6 +127,21 @@ struct IObjectIterator
     virtual ObjectInfoPtr next(size_t) = 0;
     virtual size_t estimatedKeysCount() = 0;
     [[nodiscard]] virtual std::optional<UInt64> getSnapshotVersion() const { return std::nullopt; }
+
+    /// Asks the iterator to find out the totals of the whole scan (the objects left after its own pruning)
+    /// from the table metadata ahead of handing the objects out, so that the query knows how much it has
+    /// to read soon after it starts, not only when it gets to the last object.
+    ///
+    /// Returns false if the iterator cannot do it. Otherwise the totals come from `takeScanTotals`, and the
+    /// iterator no longer reports them per object: the objects it hands out have no `getNumRowsHint`, and
+    /// the file progress callback is not called for them.
+    ///
+    /// Must be called before the first `next`, by a caller that polls `takeScanTotals`.
+    virtual bool requestScanTotals() { return false; }
+
+    /// The totals of the scan, once: when they become known after `requestScanTotals`, at the latest when
+    /// `next` has returned the last object. Not set otherwise.
+    [[nodiscard]] virtual std::optional<ObjectIteratorScanTotals> takeScanTotals() { return std::nullopt; }
 
     /// When false, the iterator should not emit ProfileEvents.
     /// Used when the iterator is created for metadata purposes (e.g. `getPathSample`)
@@ -109,6 +154,10 @@ struct IObjectIterator
     /// The predicate of the JOIN runtime filters every row of the read passes, set before the first `next`.
     /// An iterator may skip the objects that cannot contain any of their keys once it is built.
     virtual void setJoinRuntimeFilters(std::shared_ptr<const RuntimeFilterPruningPredicate> /*predicate*/) {}
+
+    /// The TopN dynamic filter of the read. An iterator may hand out the objects it has not handed out yet in the order
+    /// of their bounds of the sort column and skip those beyond the threshold.
+    virtual void setTopKFilter(std::shared_ptr<const FormatTopKFilterInfo> /*top_k_filter*/) {}
 };
 
 using ObjectIterator = std::shared_ptr<IObjectIterator>;
@@ -140,6 +189,18 @@ public:
         iterator->setJoinRuntimeFilters(std::move(predicate));
     }
 
+    bool requestScanTotals() override;
+    [[nodiscard]] std::optional<ObjectIteratorScanTotals> takeScanTotals() override
+    {
+        /// Not the totals of `iterator` if this iterator has refused to report them: it drops objects.
+        return scan_totals_requested ? iterator->takeScanTotals() : std::nullopt;
+    }
+
+    void setTopKFilter(std::shared_ptr<const FormatTopKFilterInfo> top_k_filter) override
+    {
+        iterator->setTopKFilter(std::move(top_k_filter));
+    }
+
 private:
     const ObjectIterator iterator;
     const StorageObjectStorageConfigurationPtr configuration;
@@ -147,6 +208,8 @@ private:
     const NamesAndTypesList hive_partition_columns;
     const std::shared_ptr<ExpressionActions> filter_actions;
     const std::function<void(FileProgress)> file_progress_callback;
+    /// The size of the objects is in the totals of `iterator`, see `requestScanTotals`.
+    bool scan_totals_requested = false;
     LoggerPtr log = getLogger("ObjectIteratorWithPathAndFileFilter");
 };
 
@@ -190,6 +253,14 @@ public:
         iterator->setEmitProfileEvents(value);
     }
 
+    /// No `requestScanTotals`: the peeked objects were already taken from `iterator`, so it is too late to ask.
+    [[nodiscard]] std::optional<ObjectIteratorScanTotals> takeScanTotals() override { return iterator->takeScanTotals(); }
+
+    void setTopKFilter(std::shared_ptr<const FormatTopKFilterInfo> top_k_filter) override
+    {
+        iterator->setTopKFilter(std::move(top_k_filter));
+    }
+
 private:
     std::mutex mutex;
     const ObjectInfos peeked_objects;
@@ -217,6 +288,9 @@ public:
     size_t estimatedKeysCount() override { return 1; }
     [[nodiscard]] std::optional<UInt64> getSnapshotVersion() const override { return snapshot_source->getSnapshotVersion(); }
 
+    /// The object comes from `snapshot_source`, which knows the totals of the scan it belongs to.
+    [[nodiscard]] std::optional<ObjectIteratorScanTotals> takeScanTotals() override { return snapshot_source->takeScanTotals(); }
+
 private:
     const ObjectInfoPtr object;
     const ObjectIterator snapshot_source;
@@ -239,6 +313,8 @@ public:
     [[nodiscard]] std::optional<UInt64> getSnapshotVersion() const override { return iterator->getSnapshotVersion(); }
 
 private:
+    [[nodiscard]] ObjectInfos splitToBuckets(const ObjectInfoPtr & object_info) const;
+
     const ObjectIterator iterator;
     StorageObjectStorageConfigurationPtr configuration;
     ObjectStoragePtr object_storage;
@@ -247,7 +323,11 @@ private:
     FormatFilterInfoPtr format_filter_info;
     QueryConditionCachePtr query_condition_cache;
 
+    std::mutex mutex;
+    std::condition_variable objects_split_cv;
     std::queue<ObjectInfoPtr> pending_objects_info;
+    size_t objects_being_split = 0;
+    bool iterator_exhausted = false;
     const LoggerPtr log = getLogger("GlobIterator");
 };
 

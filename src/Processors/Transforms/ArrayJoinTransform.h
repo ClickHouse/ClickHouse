@@ -29,6 +29,7 @@ protected:
     bool canGenerate() override;
     Chunk generate() override;
     void onCancel() noexcept override;
+    bool passesMarkers() const override { return true; }
 
 private:
     ArrayJoinActionPtr array_join;

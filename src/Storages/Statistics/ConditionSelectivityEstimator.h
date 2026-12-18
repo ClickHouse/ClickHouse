@@ -42,11 +42,14 @@ class ConditionSelectivityEstimator : public WithContext
 public:
     explicit ConditionSelectivityEstimator(ContextPtr context_) : WithContext(context_) {}
 
+    /// The rows and column statistics of the relation after the given predicates. A statistic whose type differs from
+    /// the type of its column in `metadata` is outdated (an `ALTER MODIFY COLUMN` is not materialized yet) and skipped;
+    /// without `metadata`, every statistic is used.
     RelationProfile estimateRelationProfile(const StorageMetadataPtr & metadata, const ActionsDAG::Node * filter, const ActionsDAG::Node * prewhere) const;
     RelationProfile estimateRelationProfile(const StorageMetadataPtr & metadata, const ActionsDAG::Node * node) const;
     [[nodiscard]] RelationProfile estimateRelationProfile(const StorageMetadataPtr & metadata, const RPNBuilderTreeNode & node) const;
     [[nodiscard]] RelationProfile estimateRelationProfile(const StorageMetadataPtr & metadata, const std::vector<RPNBuilderTreeNode> & nodes) const;
-    [[nodiscard]] RelationProfile estimateRelationProfile() const;
+    [[nodiscard]] RelationProfile estimateRelationProfile(const StorageMetadataPtr & metadata) const;
 
     struct RPNElement
     {
@@ -114,6 +117,8 @@ public:
     using AtomMap = std::unordered_map<std::string, void(*)(RPNElement & out, const String & column, const Field & value)>;
     static const AtomMap atom_map;
 
+    bool extractAtomFromTree(const StorageMetadataPtr & metadata, const RPNBuilderTreeNode & node, RPNElement & out) const;
+
     [[nodiscard]] UInt64 getTotalRows() const { return total_rows; }
 
 private:
@@ -128,7 +133,6 @@ private:
     };
 
     RelationProfile estimateRelationProfileImpl(std::vector<RPNElement> & rpn, const StorageMetadataPtr & metadata) const;
-    bool extractAtomFromTree(const StorageMetadataPtr & metadata, const RPNBuilderTreeNode & node, RPNElement & out) const;
 
     /// Selectivity of `column IN (set)` derived from the size of the set rather than from its contents:
     /// the share of rows inside the set's bounding range, capped by the share of distinct values the set
@@ -137,6 +141,11 @@ private:
     [[nodiscard]] Selectivity estimateSelectivityFromSetSize(
         const StorageMetadataPtr & metadata, const String & column_name, const IColumn & set_elements,
         const DataTypePtr & set_type, bool negative) const;
+
+    /// Decides an atom over an expression of one column other than `compared_name` from the column's bounds:
+    /// sets `out` to the whole or an empty range of the column when every row or no row matches.
+    bool decideByColumnBounds(const StorageMetadataPtr & metadata, const RPNBuilderTreeNode & node, const String & compared_name, RPNElement & out) const;
+
     [[nodiscard]] UInt64 estimateSelectivity(const RPNBuilderTreeNode & node) const;
 
     /// Selectivity of an equality with any of `num_values` values of `type` when no statistics can estimate it.
@@ -151,7 +160,13 @@ private:
     static constexpr Float64 default_like_factor = 0.1;
     static constexpr Float64 default_cardinality_ratio = 0.1;
 
+    /// The rows of the relation, which selectivities are shares of: those of the parts or files, less the deleted rows
+    /// that are known.
     UInt64 total_rows = 0;
+    /// The rows that the column statistics have to count to cover the relation: those of the parts or files, deleted
+    /// rows included, as the statistics count them. Statistics over fewer rows miss some parts or files, however many
+    /// rows were deleted.
+    UInt64 described_rows = 0;
     ColumnEstimators column_estimators;
 };
 
@@ -167,7 +182,11 @@ class ConditionSelectivityEstimatorBuilder
 public:
     explicit ConditionSelectivityEstimatorBuilder(ContextPtr context_);
     void addStatistics(const String & column_name, const ColumnStatisticsPtr & column_stats);
+    /// Adds the rows of a part or file, which its statistics count.
     void incrementRowCount(UInt64 rows);
+    /// Removes deleted rows from the rows of the relation. The statistics still count them, so they are not subtracted
+    /// from the rows the statistics have to cover.
+    void subtractDeletedRows(UInt64 rows);
     /// See `ColumnStatistics::setCardinality`; the column must have statistics.
     void setCardinality(const String & column_name, UInt64 cardinality);
     [[nodiscard]] ConditionSelectivityEstimatorPtr getEstimator() const;
