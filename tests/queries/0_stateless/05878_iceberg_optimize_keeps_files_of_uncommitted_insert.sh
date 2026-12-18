@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, no-parallel
+# Tags: no-fasttest, no-parallel, no-random-detach
 # - no-fasttest: requires `IcebergLocal` (USE_AVRO build option)
 # - no-parallel: the fail point is global, and the insert of another test could hit it.
+# - no-random-detach: a reattach of the table before `OPTIMIZE` waits for the insert, which is paused on the fail point
+#   until `OPTIMIZE` finishes, so the test hangs.
 
 # `OPTIMIZE` that rewrites the table between the upload of an insert and its commit must not remove the files of the
 # insert, which are not referenced by the table metadata yet. The insert loses the commit race, retries on top of the
