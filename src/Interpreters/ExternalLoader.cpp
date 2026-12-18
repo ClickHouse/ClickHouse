@@ -8,7 +8,7 @@
 #include <Common/Config/AbstractConfigurationComparison.h>
 #include <Common/CurrentThread.h>
 #include <Common/Exception.h>
-#include <Common/MemoryTrackerBlockerInThread.h>
+#include <Common/ServerOwnedMemory.h>
 #include <Common/Scheduler/CurrentCPULease.h>
 #include <Common/StringUtils.h>
 #include <Common/ThreadPool.h>
@@ -18,6 +18,7 @@
 #include <Common/setThreadName.h>
 #include <Common/ThreadGroupSwitcher.h>
 #include <Common/ThreadStatus.h>
+#include <Common/StopToken.h>
 
 
 namespace DB
@@ -28,11 +29,21 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
     extern const int DEADLOCK_AVOIDED;
     extern const int DICTIONARIES_WAS_NOT_LOADED;
+    extern const int ABORTED;
 }
 
 
 namespace
 {
+    thread_local StopToken current_loading_stop_token;
+
+    void throwIfLoadingStopped(const StopToken & stop_token)
+    {
+        if (stop_token.stop_requested())
+            throw Exception(ErrorCodes::ABORTED,
+                "The loading was stopped because it is no longer needed: the object was removed or reloaded again, or the server is shutting down");
+    }
+
     template <typename ReturnType>
     ReturnType convertTo(ExternalLoader::LoadResult result)
     {
@@ -404,6 +415,7 @@ public:
     ~LoadingDispatcher()
     {
         std::unique_lock lock{mutex};
+        stopLoadings();
         infos.clear(); /// We clear this map to tell the threads that we don't want any load results anymore.
         joinLoadingThreads(lock);
     }
@@ -419,6 +431,7 @@ private:
     {
         while (!loading_threads.empty())
         {
+            stopLoadings();
             auto it = loading_threads.begin();
             auto thread = std::move(it->second);
             loading_threads.erase(it);
@@ -429,13 +442,26 @@ private:
         }
     }
 
+    void stopLoadings()
+    {
+        for (auto & [name, info] : infos)
+            if (info.isLoading())
+                info.stop_source.request_stop();
+    }
+
 public:
 
     using ObjectConfigsPtr = LoadablesConfigReader::ObjectConfigsPtr;
 
     /// Sets new configurations for all the objects.
-    void setConfiguration(const ObjectConfigsPtr & new_configs)
+    void setConfiguration(const std::function<ObjectConfigsPtr()> & read_configs)
     {
+        /// Objects removed from the configuration, collected before the removal loop so that the loop does not allocate.
+        /// They are destroyed after `mutex` and `config_mutex` are unlocked.
+        std::vector<std::pair<String, LoadablePtr>> removed;
+        std::lock_guard config_lock{config_mutex};
+        auto new_configs = read_configs();
+
         std::lock_guard lock{mutex};
         if (configs == new_configs)
             return;
@@ -444,24 +470,16 @@ public:
         if (!new_configs)
             return;
 
-        /// The following check prevents a race when two threads are trying to update configuration
-        /// at almost the same time:
-        /// 1) first thread reads a configuration (for example as a part of periodic updates)
-        /// 2) second thread sets a new configuration (for example after executing CREATE DICTIONARY)
-        /// 3) first thread sets the configuration it read in 1) and thus discards the changes made in 2).
-        /// So we use `counter` here to ensure we exchange the current configuration only for a newer one.
+        /// Never replace the configuration with an older one. Reads and applies are serialized by `config_mutex`, so this is only a guard.
         if (configs && (configs->counter >= new_configs->counter))
             return;
 
-        configs = new_configs;
-
-        std::vector<String> removed_names;
         for (auto & [name, info] : infos)
         {
             auto new_config_it = new_configs->configs_by_name.find(name);
             if (new_config_it == new_configs->configs_by_name.end())
             {
-                removed_names.emplace_back(name);
+                removed.emplace_back(name, info.object);
             }
             else
             {
@@ -505,16 +523,20 @@ public:
         }
 
         /// Remove from the map those objects which were removed from the configuration.
-        for (const String & name : removed_names)
+        for (const auto & [name, _] : removed)
         {
             if (auto it = infos.find(name); it != infos.end())
             {
-                const auto & info = it->second;
+                auto & info = it->second;
                 if (info.loaded() || info.isLoading())
                     LOG_TRACE(log, "Unloading '{}' because its configuration has been removed or detached", name);
+                cancelLoading(info);
                 infos.erase(it);
             }
         }
+
+        /// Assigned only after the changes are applied, so a call that threw is not skipped when retried.
+        configs = new_configs;
 
         /// Maybe we have just added new objects which require to be loaded
         /// or maybe we have just removed object which were been loaded,
@@ -685,16 +707,22 @@ public:
 
     bool unload(const String & name)
     {
+        LoadablePtr object; /// Destroyed after `mutex` is unlocked.
         std::lock_guard lock{mutex};
         Info * info = getInfo(name);
+        if (info)
+            object = info->object;
         return unload(info);
     }
 
     void unloadAll()
     {
+        std::vector<LoadablePtr> objects; /// Destroyed after `mutex` is unlocked.
         std::lock_guard lock{mutex};
+        objects.reserve(infos.size());
         for (auto & [_, info] : infos)
         {
+            objects.push_back(info.object);
             unload(&info);
         }
     }
@@ -792,14 +820,14 @@ private:
     {
         Info(const String & name_, const std::shared_ptr<const ObjectConfig> & config_) : name(name_), config(config_) {}
 
-        bool loaded() const { return object != nullptr; }
-        bool failed() const { return !object && exception; }
-        bool loadedOrFailed() const { return loaded() || failed(); }
-        bool triedToLoad() const { return loaded() || failed() || isLoading(); }
-        bool failedToReload() const { return loaded() && exception != nullptr; }
-        bool isLoading() const { return loading_id > state_id; }
+        [[nodiscard]] bool loaded() const { return object != nullptr; }
+        [[nodiscard]] bool failed() const { return !object && exception; }
+        [[nodiscard]] bool loadedOrFailed() const { return loaded() || failed(); }
+        [[nodiscard]] bool triedToLoad() const { return loaded() || failed() || isLoading(); }
+        [[nodiscard]] bool failedToReload() const { return loaded() && exception != nullptr; }
+        [[nodiscard]] bool isLoading() const { return loading_id > state_id; }
 
-        Status status() const
+        [[nodiscard]] Status status() const
         {
             if (object)
                 return isLoading() ? Status::LOADED_AND_RELOADING : Status::LOADED;
@@ -808,7 +836,7 @@ private:
             return isLoading() ? Status::LOADING : Status::NOT_LOADED;
         }
 
-        Duration loadingDuration() const
+        [[nodiscard]] Duration loadingDuration() const
         {
             if (isLoading())
                 return std::chrono::duration_cast<Duration>(std::chrono::system_clock::now() - loading_start_time);
@@ -816,7 +844,7 @@ private:
         }
 
         template <typename ReturnType>
-        ReturnType getLoadResult() const
+        [[nodiscard]] ReturnType getLoadResult() const
         {
             if constexpr (std::is_same_v<ReturnType, LoadResult>)
             {
@@ -850,6 +878,7 @@ private:
         size_t error_count = 0; /// Numbers of errors since last successful loading.
         std::exception_ptr exception; /// Last error occurred.
         TimePoint next_update_time = TimePoint::max(); /// Time of the next update, `TimePoint::max()` means "never".
+        StopSource stop_source; /// Asked to stop when the current loading is no longer needed.
     };
 
     void resetInfoToUnloaded(const String & name, Info & info)
@@ -1034,6 +1063,8 @@ private:
 
         putBackFinishedThreadsToPool();
 
+        info.stop_source = StopSource();
+
         /// All loadings have unique loading IDs.
         size_t loading_id = next_id_counter;
         ++next_id_counter;
@@ -1049,7 +1080,10 @@ private:
             ThreadFromGlobalPool thread;
             try
             {
-                thread = ThreadFromGlobalPool{&LoadingDispatcher::doLoading, this, info.name, loading_id, forced_to_reload, min_id_to_finish_loading_dependencies_, true, CurrentThread::getGroup()};
+                thread = ThreadFromGlobalPool{NamedJob{ThreadName::EXTERNAL_LOADER, [this, name = info.name, loading_id, forced_to_reload, min_id_to_finish_loading_dependencies_, thread_group = CurrentThread::getGroup()]
+                {
+                    doLoading(name, loading_id, forced_to_reload, min_id_to_finish_loading_dependencies_, true, thread_group);
+                }}};
             }
             catch (...)
             {
@@ -1085,9 +1119,9 @@ private:
         if (!info.isLoading())
             return;
 
-        /// In fact we cannot actually CANCEL the loading (because it's possibly already being performed in another thread).
-        /// But we can reset the `loading_id` and doLoading() will understand it as a signal to stop loading.
+        /// A loading running in another thread discards its result once `loading_id` is reset; the stop request lets it end early.
         info.loading_id = info.state_id;
+        info.stop_source.request_stop();
         info.loading_end_time = std::chrono::system_clock::now();
     }
 
@@ -1109,7 +1143,7 @@ private:
         ThreadGroupSwitcher switcher(thread_group, ThreadName::EXTERNAL_LOADER);
 
         /// Do not account memory that was occupied by the dictionaries for the query/user context.
-        MemoryTrackerBlockerInThread memory_blocker;
+        ServerOwnedMemoryScope memory_blocker;
 
         LOG_TRACE(log, "Start loading object '{}'", name);
         try
@@ -1136,6 +1170,9 @@ private:
             loading_set.insert(name);
             SCOPE_EXIT({ loading_set.erase(name); });
 
+            auto previous_stop_token = std::exchange(current_loading_stop_token, info->stop_source.get_token());
+            SCOPE_EXIT({ current_loading_stop_token = std::move(previous_stop_token); });
+
             /// Loading.
             auto [new_object, new_exception] = loadSingleObject(name, *info->config, previous_version_as_base_for_loading);
             if (!new_object && !new_exception)
@@ -1145,9 +1182,17 @@ private:
             {
                 LoadingGuardForAsyncLoad lock(async, mutex);
                 saveResultOfLoadingSingleObject(name, loading_id, info->object, new_object, new_exception, info->error_count, lock);
-                finishLoadingSingleObject(name, loading_id, lock);
             }
             event.notify_all();
+
+            /// Destroy the previous version or a discarded result before this thread is reported as finished,
+            /// because startLoading() joins finished threads with `mutex` locked.
+            info.reset();
+            previous_version_as_base_for_loading.reset();
+            new_object.reset();
+
+            LoadingGuardForAsyncLoad lock(async, mutex);
+            finishLoadingSingleObject(name, loading_id, lock);
         }
         catch (...)
         {
@@ -1347,6 +1392,9 @@ private:
     const LoggerPtr log;
     const ExternalLoader & external_loader;
 
+    /// Serializes setConfiguration(). Lock order: `config_mutex`, the reader's mutex (released again), `mutex`.
+    /// Nothing run under it (`read_configs`, repository callbacks, synchronous loads, destructors) may call setConfiguration().
+    std::mutex config_mutex;
     mutable std::mutex mutex;
     std::condition_variable event;
     ObjectConfigsPtr configs;
@@ -1428,7 +1476,7 @@ private:
             lock.unlock();
             try
             {
-                loading_dispatcher.setConfiguration(config_files_reader.read());
+                loading_dispatcher.setConfiguration([this] { return config_files_reader.read(); });
                 loading_dispatcher.reloadOutdated();
             }
             catch (...)
@@ -1466,12 +1514,15 @@ scope_guard ExternalLoader::addConfigRepository(std::unique_ptr<IExternalLoaderC
     auto * ptr = repository.get();
     String name = ptr->getName();
 
-    /// Avoid leaving dangling repository in case of reloadConfig() fails
+    /// Avoid leaving dangling repository in case applying the configuration fails
     /// (it can be possible in case of CANNOT_SCHEDULE_TASK)
     try
     {
-        config_files_reader->addConfigRepository(std::move(repository));
-        reloadConfig(name);
+        loading_dispatcher->setConfiguration([&]
+        {
+            config_files_reader->addConfigRepository(std::move(repository));
+            return config_files_reader->read(name);
+        });
     }
     catch (...)
     {
@@ -1481,8 +1532,11 @@ scope_guard ExternalLoader::addConfigRepository(std::unique_ptr<IExternalLoaderC
 
     return [this, ptr, name]()
     {
-        config_files_reader->removeConfigRepository(ptr);
-        reloadConfig(name);
+        loading_dispatcher->setConfiguration([&]
+        {
+            config_files_reader->removeConfigRepository(ptr);
+            return config_files_reader->read(name);
+        });
     };
 }
 
@@ -1514,6 +1568,16 @@ void ExternalLoader::enablePeriodicUpdates(bool enable_)
 void ExternalLoader::joinLoadingThreads()
 {
     loading_dispatcher->joinLoadingThreads();
+}
+
+void ExternalLoader::checkLoadingCancelled()
+{
+    throwIfLoadingStopped(current_loading_stop_token);
+}
+
+std::function<void()> ExternalLoader::getLoadingCancellationCheck()
+{
+    return [stop_token = current_loading_stop_token] { throwIfLoadingStopped(stop_token); };
 }
 
 bool ExternalLoader::hasLoadedObjects() const
@@ -1600,7 +1664,7 @@ ReturnType ExternalLoader::load(const FilterByNameFunction & filter) const
 template <typename ReturnType, typename>
 ReturnType ExternalLoader::loadOrReload(const String & name) const
 {
-    loading_dispatcher->setConfiguration(config_files_reader->read());
+    loading_dispatcher->setConfiguration([this] { return config_files_reader->read(); });
     auto result = loading_dispatcher->tryLoadOrReload<LoadResult>(name, WAIT);
     checkLoaded(result, true);
     return convertTo<ReturnType>(result);
@@ -1609,7 +1673,7 @@ ReturnType ExternalLoader::loadOrReload(const String & name) const
 template <typename ReturnType, typename>
 ReturnType ExternalLoader::loadOrReload(const FilterByNameFunction & filter) const
 {
-    loading_dispatcher->setConfiguration(config_files_reader->read());
+    loading_dispatcher->setConfiguration([this] { return config_files_reader->read(); });
     auto results = loading_dispatcher->tryLoadOrReload<LoadResults>(filter, WAIT);
     checkLoaded(results, true);
     return convertTo<ReturnType>(results);
@@ -1707,17 +1771,17 @@ void ExternalLoader::checkLoaded(const ExternalLoader::LoadResults & results,
 
 void ExternalLoader::reloadConfig() const
 {
-    loading_dispatcher->setConfiguration(config_files_reader->read());
+    loading_dispatcher->setConfiguration([this] { return config_files_reader->read(); });
 }
 
 void ExternalLoader::reloadConfig(const String & repository_name) const
 {
-    loading_dispatcher->setConfiguration(config_files_reader->read(repository_name));
+    loading_dispatcher->setConfiguration([&] { return config_files_reader->read(repository_name); });
 }
 
 void ExternalLoader::reloadConfig(const String & repository_name, const String & path) const
 {
-    loading_dispatcher->setConfiguration(config_files_reader->read(repository_name, path));
+    loading_dispatcher->setConfiguration([&] { return config_files_reader->read(repository_name, path); });
 }
 
 ExternalLoader::LoadableMutablePtr ExternalLoader::createOrCloneObject(

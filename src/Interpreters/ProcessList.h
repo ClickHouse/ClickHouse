@@ -50,6 +50,11 @@ class ThreadGroup;
 using ThreadGroupPtr = std::shared_ptr<ThreadGroup>;
 class ProcessListEntry;
 
+/// True for statements that change only metadata, judged by the kind of statement: e.g. DROP, RENAME,
+/// access control, SYSTEM, CREATE without a `SELECT` or a table function, and ALTER without commands
+/// that copy parts. Such queries are exempt from workload scheduling.
+bool isMetadataQuery(const IAST & ast);
+
 /// Forward-declare to avoid pulling the whole scheduler stack into every TU that includes this header.
 /// The unique_ptr destructor is instantiated only in ProcessList.cpp where MemoryReservation.h is included.
 struct MemoryReservation;
@@ -78,6 +83,7 @@ struct QueryStatusInfo
     size_t read_rows;
     size_t read_bytes;
     size_t total_rows;
+    size_t total_bytes;
     size_t written_rows;
     size_t written_bytes;
     Int64 memory_usage;
@@ -125,7 +131,10 @@ protected:
     /// Info about all threads involved in query execution
     ThreadGroupPtr thread_group;
 
-    Stopwatch watch;
+    /// Since the query start, including the wait for admission. For system.processes
+    Stopwatch total_watch;
+    /// Since admission. For max_execution_time.
+    Stopwatch execution_watch;
 
     /// Progress of input stream
     Progress progress_in;
@@ -144,6 +153,10 @@ protected:
     /// Allocated on the first exclusion.
     mutable std::mutex excluded_profile_events_mutex;
     std::unique_ptr<ProfileEvents::Counters> excluded_profile_events TSA_GUARDED_BY(excluded_profile_events_mutex);
+
+    /// What `ReadProgressCallback` has added to `SelectedRows` / `SelectedBytes` of `thread_group` (see `addSelected`).
+    std::atomic<UInt64> selected_rows = 0;
+    std::atomic<UInt64> selected_bytes = 0;
 
     /// Whether a scalar subquery not exempt from quotas has been executed while this query was analyzed. Such a subquery runs
     /// in the thread group of this query, so what it consumes is charged to the quotas over profile events with this query,
@@ -305,6 +318,9 @@ public:
     /// Returns the sum of the excluded profile events, if any were added.
     std::optional<ProfileEvents::Counters::Snapshot> getExcludedProfileEvents() const;
 
+    /// Adds read progress to `selected_rows` / `selected_bytes` saturating, and returns how much of it was added.
+    std::pair<UInt64, UInt64> addSelected(UInt64 rows, UInt64 bytes);
+
     /// See `executed_non_exempt_scalar_subquery`.
     void markNonExemptScalarSubqueryExecuted() { executed_non_exempt_scalar_subquery.store(true, std::memory_order_relaxed); }
     bool hasExecutedNonExemptScalarSubquery() const { return executed_non_exempt_scalar_subquery.load(std::memory_order_relaxed); }
@@ -343,7 +359,7 @@ public:
     [[nodiscard]] bool checkTimeLimitSoft();
 
     /// Get the reference for the start of the query. Used to synchronize with other Stopwatches
-    UInt64 getQueryCPUStartTime() { return watch.getStart(); }
+    UInt64 getQueryCPUStartTime() { return total_watch.getStart(); }
 
     bool isInternal() const
     {
@@ -440,7 +456,7 @@ public:
     ~ProcessListEntry();
 
     QueryStatusPtr getQueryStatus() { return *it; }
-    QueryStatusPtr getQueryStatus() const { return *it; }
+    [[nodiscard]] QueryStatusPtr getQueryStatus() const { return *it; }
 };
 
 /** List of currently executing queries.

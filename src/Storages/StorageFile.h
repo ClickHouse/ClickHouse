@@ -143,6 +143,7 @@ public:
     /// Unlike `.null`/`.size0`, a tuple element is a real leaf in the file, so the format can serve
     /// `t.x` on its own and prune on it.
     bool supportsOptimizationToTupleElementSubcolumns() const override { return true; }
+    bool supportsOptimizationToMapKeysAndValuesSubcolumns() const override { return true; }
 
     bool supportsColumnsWithDynamicStructure() const override { return true; }
 
@@ -170,6 +171,10 @@ public:
 
     static SchemaCache & getSchemaCache(const ContextPtr & context);
 
+    /// A write to the source other than an insert into it (renaming the files read, recording the rows an
+    /// input format skipped): needs `WRITE ON FILE` and is refused in readonly mode.
+    static void checkAccessForWritingFiles(const ContextPtr & context);
+
     bool supportsTrivialCountOptimization(const StorageSnapshotPtr &, ContextPtr) const override { return true; }
 
     void addInferredEngineArgsToCreateQuery(ASTs & args, const ContextPtr & context) const override;
@@ -182,7 +187,7 @@ public:
         const ReadFromFormatInfo & info,
         const ContextPtr & context,
         size_t max_block_size,
-        std::vector<FileLazyMaterializingRows::FileRows> files);
+        VectorWithMemoryTracking<FileLazyMaterializingRows::FileRows> files);
 
 protected:
     friend class StorageFileSource;
@@ -275,7 +280,8 @@ public:
             const NamesAndTypesList & hive_columns_,
             const ContextPtr & context_,
             bool distributed_processing_ = false,
-            String archive_member_path_ = {});
+            String archive_member_path_ = {},
+            std::optional<FormatSettings> format_settings_ = std::nullopt);
 
         String next();
 
@@ -314,6 +320,7 @@ private:
         ExpressionActionsPtr deferred_filter_actions;
         NamesAndTypesList virtual_columns;
         NamesAndTypesList hive_columns;
+        const std::optional<FormatSettings> format_settings;
         /// A known archive member is part of the user-visible `_path` / `_file` value, although
         /// this iterator must open the outer archive file.
         const String archive_member_path;
@@ -353,8 +360,8 @@ private:
     };
     using TopKQueryConditionCacheKeyPtr = std::shared_ptr<const TopKQueryConditionCacheKey>;
 
-    /// A single file that is read by several sources in parallel, each reading one bucket (a subset of
-    /// the row groups) of it. Made by `ReadFromFile::trySplitSingleFile` and shared by these sources.
+    /// A single file that is read by several sources in parallel, which take its buckets (subsets of the
+    /// row groups) one at a time. Made by `ReadFromFile::trySplitSingleFile` and shared by these sources.
     struct SplitFile
     {
         String path;
@@ -362,8 +369,9 @@ private:
         /// describe this version only, so every source checks that it reads this version.
         String file_cache_version;
         VectorWithMemoryTracking<FileBucketInfoPtr> buckets;
+        std::atomic<size_t> next_bucket = 0;
 
-        /// Every source reads only the row groups of its own bucket, so the query condition cache entry
+        /// Every source reads only the row groups of the buckets it takes, so the query condition cache entry
         /// for the file can be written only after all buckets are read.
         std::mutex mutex;
         size_t buckets_read TSA_GUARDED_BY(mutex) = 0;
@@ -381,13 +389,13 @@ private:
         FilesIteratorPtr files_iterator_,
         std::unique_ptr<ReadBuffer> read_buf_,
         bool need_only_count_,
+        bool count_in_one_chunk_,
         FormatParserSharedResourcesPtr parser_shared_resources_,
         FormatFilterInfoPtr format_filter_info_,
         LazyFileRegistryPtr lazy_row_index_registry_ = nullptr,
         TopKQueryConditionCacheKeyPtr top_k_query_condition_cache_key_ = nullptr,
         const UUID & query_condition_cache_table_id_ = UUIDHelpers::Nil,
-        SplitFilePtr split_file_ = nullptr,
-        size_t split_file_bucket_ = 0);
+        SplitFilePtr split_file_ = nullptr);
 
     /**
       * If specified option --rename_files_after_processing and files created by TableFunctionFile
@@ -477,7 +485,7 @@ private:
     };
     std::vector<PendingTopKQueryConditionCacheEntry> pending_top_k_query_condition_cache_entries;
 
-    /// If set, this source reads only bucket `split_file_bucket` of `split_file`.
+    /// If set, this source reads the buckets of `split_file` it takes; `split_file_bucket` is the current one.
     SplitFilePtr split_file;
     size_t split_file_bucket = 0;
 
@@ -491,13 +499,19 @@ private:
     NamesAndTypesList requested_columns;
     NamesAndTypesList requested_virtual_columns;
     Block block_for_format;
+    /// See `getColumnNamesHashForNumRowsCache`, computed once since the header and the format do not change between files.
+    std::optional<UInt128> num_rows_cache_header_hash;
     SerializationInfoByName serialization_hints;
+    NameSet map_columns_read_by_keys;
+    NameSet map_columns_read_by_values;
     NamesAndTypesList hive_partition_columns_to_read_from_file_path;
+    NamesAndTypesList hive_partition_columns_read_by_defaults;
 
     UInt64 max_block_size;
 
     bool finished_generate = false;
     bool need_only_count = false;
+    const bool count_in_one_chunk = false;
     size_t total_rows_in_file = 0;
 
     /// Lazy materialization: when set, a `__global_row_index` column is appended to every chunk
@@ -527,6 +541,8 @@ public:
 
     bool supportsMinMaxFromStatistics() const override;
     void setMinMaxFromStatistics() override { read_min_max_from_statistics = true; }
+
+    bool canSkipDataByFilterOn(const ColumnWithTypeAndName & column) const override;
 
     ReadFromFile(
         const Names & column_names_,

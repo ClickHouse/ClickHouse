@@ -238,6 +238,15 @@ private:
         }
 
         /// Scale the histogram to the range [0, BAR_LEVELS]
+        ///
+        /// Vectorization is disabled because of a bug in the loop vectorizer of clang 23 that shows up in
+        /// baseline x86-64 builds (`-DX86_ARCH_LEVEL=1`): `mulOverflow` is widened to a vector
+        /// `llvm.umul.with.overflow`, but the predicated division below is replicated per lane and takes the
+        /// whole vector struct member as a scalar operand, which produces ill-typed IR and a backend failure
+        /// (`Cannot select: i32 = any_extend`). Fixed on LLVM main by
+        /// https://github.com/llvm/llvm-project/pull/219941, not backported to any 23.1.x release.
+        /// The loop is at most 1024 iterations long, so it does not matter for performance.
+#pragma clang loop vectorize(disable)
         for (auto & y : histogram)
         {
             if (isNaN(y) || y <= 0)
@@ -272,7 +281,7 @@ private:
 
 public:
     AggregateFunctionSparkbar(const DataTypes & arguments, const Array & params)
-        : IAggregateFunctionDataHelper<AggregateFunctionSparkbarData<X, Y>, AggregateFunctionSparkbar>(arguments, params, std::make_shared<DataTypeString>())
+        : IAggregateFunctionDataHelper<AggregateFunctionSparkbarData<X, Y>, AggregateFunctionSparkbar>(arguments, params, make_intrusive<DataTypeString>())
         , width(params.empty() ? 0 : params.at(0).safeGet<UInt64>())
         , is_specified_range_x(params.size() >= 3)
         , begin_x(is_specified_range_x ? static_cast<X>(params.at(1).safeGet<X>()) : std::numeric_limits<X>::min())
@@ -281,11 +290,14 @@ public:
         if (width < 2 || 1024 < width)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Parameter width must be in range [2, 1024]");
 
+        if (is_specified_range_x && (begin_x != params.at(1).safeGet<X>() || end_x != params.at(2).safeGet<X>()))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Parameters `min_x` and `max_x` must fit in the type of `x`");
+
         if (begin_x >= end_x)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Parameter `min_x` must be less than `max_x`");
     }
 
-    String getName() const override
+    [[nodiscard]] String getName() const override
     {
         return "sparkbar";
     }
@@ -315,7 +327,7 @@ public:
         this->data(place).deserialize(buf);
     }
 
-    bool allocatesMemoryInArena() const override { return false; }
+    [[nodiscard]] bool allocatesMemoryInArena() const override { return false; }
 
     void insertResultInto(AggregateDataPtr __restrict place, IColumn & to, Arena * /*arena*/) const override
     {
@@ -344,8 +356,10 @@ template <typename ... TArgs>
 AggregateFunctionPtr createAggregateFunctionSparkbarImpl(const std::string & name, const IDataType & x_argument_type, const IDataType & y_argument_type, TArgs ... args)
 {
     WhichDataType which(y_argument_type);
+/// The 512-bit integers are not supported: the function has a kernel for every pair of the types of its arguments.
 #define DISPATCH(TYPE) \
-    if (which.idx == TypeIndex::TYPE) return AggregateFunctionPtr(createWithUIntegerOrTimeType<AggregateFunctionSparkbar, TYPE>(name, x_argument_type, std::forward<TArgs>(args)...));
+    if constexpr (sizeof(TYPE) < sizeof(UInt512)) \
+        if (which.idx == TypeIndex::TYPE) return AggregateFunctionPtr(createWithUIntegerOrTimeType<AggregateFunctionSparkbar, TYPE>(name, x_argument_type, std::forward<TArgs>(args)...));
     FOR_NUMERIC_TYPES(DISPATCH)
 #undef DISPATCH
 

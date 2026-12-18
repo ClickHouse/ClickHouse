@@ -72,6 +72,7 @@ namespace Setting
 extern const SettingsBool ast_fuzzer_oracle;
 extern const SettingsBool enable_global_with_statement;
 extern const SettingsJoinStrictness join_default_strictness;
+extern const SettingsBool make_distributed_plan;
 extern const SettingsUInt64 max_expanded_ast_elements;
 extern const SettingsUInt64 max_parser_backtracks;
 extern const SettingsUInt64 max_parser_depth;
@@ -364,9 +365,7 @@ bool namesNonDeterministicRegularFunction(const String & name, const ContextPtr 
     return false;
 }
 
-/// Calls `f` on each sub-AST of `ast` until a call returns true, and returns whether one did.
-/// Besides `children`, these are the `lambda` and `parameters` of `ASTColumnsApplyTransformer`:
-/// its `clone` copies them by hand rather than through `cloneChildren`, so neither is a child.
+/// Calls `f` on each child of `ast` until a call returns true, and returns whether one did.
 template <typename F>
 bool anyChild(const ASTPtr & ast, F && f)
 {
@@ -374,14 +373,6 @@ bool anyChild(const ASTPtr & ast, F && f)
     {
         if (f(child))
             return true;
-    }
-    if (const auto * apply = ast->as<ASTColumnsApplyTransformer>())
-    {
-        for (const auto & member : {apply->lambda, apply->parameters})
-        {
-            if (member && f(member))
-                return true;
-        }
     }
     return false;
 }
@@ -432,6 +423,10 @@ bool hasNonDeterministicFunctionsImpl(const ASTPtr & ast, const ContextPtr & con
 {
     if (!ast)
         return false;
+
+    /// `SHUFFLE` returns the rows in random order, and with `LIMIT` a random subset of them.
+    if (const auto * select = ast->as<ASTSelectQuery>(); select && select->shuffle)
+        return true;
 
     if (const auto * table_expr = ast->as<ASTTableExpression>())
     {
@@ -915,6 +910,24 @@ bool hasWithTotalsAnywhere(const ASTPtr & ast)
     return anyChild(ast, [](const ASTPtr & child) { return hasWithTotalsAnywhere(child); });
 }
 
+/// True if any SELECT keeps a subset of its rows chosen by position.
+bool hasRowLimitAnywhere(const ASTPtr & ast)
+{
+    if (!ast)
+        return false;
+    if (const auto * select = ast->as<ASTSelectQuery>())
+        if (select->limitLength() || select->limitOffset() || select->limitBy() || select->limitAfter() || select->limitUntil())
+            return true;
+    return anyChild(ast, [](const ASTPtr & child) { return hasRowLimitAnywhere(child); });
+}
+
+/// A distributed plan feeds a `LIMIT` one stream per source task, so the rows it keeps can change with the query
+/// around it, and the oracle's rewritten reads of the same subquery can keep different rows.
+bool hasRowLimitInDistributedPlan(const ASTPtr & ast, const ContextPtr & context)
+{
+    return context->getSettingsRef()[Setting::make_distributed_plan] && hasRowLimitAnywhere(ast);
+}
+
 /// True if any table expression in the query uses `FINAL`. FINAL's dedup is
 /// global over the table's row versions and is NOT distributive over a WHERE
 /// predicate: the TLP rewrites split rows into `p` / `NOT p` / `p IS NULL`
@@ -1090,7 +1103,7 @@ bool referencesDistributedTableAnywhere(const ASTPtr & ast, const ContextPtr & c
             database = context->getCurrentDatabase();
         try
         {
-            auto storage = DatabaseCatalog::instance().tryGetTable({database, table_id->shortName()}, context);
+            auto storage = DatabaseCatalog::instance().tryGetTable({database, table_id->getTableName()}, context);
             if (storage && storage->getName() == "Distributed")
                 return true;
         }
@@ -1127,7 +1140,7 @@ bool referencesUnscreenedDefinitionAnywhere(const ASTPtr & ast, const ContextPtr
             /// Resolve the name as a read resolves it: a temporary view lives in the session
             /// namespace, not a database, and a `{name:Identifier}` placeholder has no name
             /// until substitution. A name that does not resolve cannot be proven safe.
-            const StorageID resolved = context->tryResolveStorageID(StorageID{table_id->getDatabaseName(), table_id->shortName()});
+            const StorageID resolved = context->tryResolveStorageID(StorageID{table_id->getDatabaseName(), table_id->getTableName()});
             if (!resolved)
                 return true;
 
@@ -1188,6 +1201,7 @@ bool referencesUnscreenedDefinitionAnywhere(const ASTPtr & ast, const ContextPtr
                         || hasWithTotalsAnywhere(definition)
                         || referencesSystemDatabaseAnywhere(definition, context->getCurrentDatabase())
                         || referencesDistributedTableAnywhere(definition, context)
+                        || hasRowLimitInDistributedPlan(definition, context)
                         || referencesUnscreenedDefinitionAnywhere(definition, context, depth + 1))
                         return true;
             }
@@ -1282,7 +1296,7 @@ void collectReadParts(const ASTPtr & ast, const ContextPtr & context, Strings & 
     if (const auto * table_id = ast->as<ASTTableIdentifier>();
         table_id && (table_id->compound() || !from_aliases.contains(table_id->shortName())))
     {
-        const StorageID resolved = context->tryResolveStorageID(StorageID{table_id->getDatabaseName(), table_id->shortName()});
+        const StorageID resolved = context->tryResolveStorageID(StorageID{table_id->getDatabaseName(), table_id->getTableName()});
         if (auto storage = resolved ? DatabaseCatalog::instance().tryGetTable(resolved, context) : nullptr)
         {
             if (const auto merge_tree = castStorage<MergeTreeData>(storage, DeferredTable::Load))
@@ -1372,8 +1386,8 @@ void scanAggregatesSafe(const ASTPtr & ast, SafeAggregateScan & out)
 
     /// `SELECT * APPLY any` (or `APPLY x -> any(x)`) aggregates every expanded
     /// column, but the aggregate is not an `ASTFunction` in the AST: the
-    /// transformer keeps a bare function name (or a lambda that is not among its
-    /// children). Missing it routes an aggregating query into the non-aggregate
+    /// transformer keeps a bare function name (or a lambda, which is not a call
+    /// of an aggregate function). Missing it routes an aggregating query into the non-aggregate
     /// oracles, where a partition over an empty WHERE still yields the one row
     /// every aggregate returns on no input — a false mismatch. Record the
     /// transformer itself as an aggregate: `hasAggregates` then reports it, and
@@ -2961,6 +2975,12 @@ bool QueryOracleChecker::check(const ASTPtr & query_ast, const ContextMutablePtr
     if (hasWithTotalsAnywhere(query_ast))
     {
         LOG_TRACE(logger, "Oracle skip: WITH TOTALS (the totals row is not distributive over WHERE partitions)");
+        return false;
+    }
+
+    if (hasRowLimitInDistributedPlan(query_ast, context))
+    {
+        LOG_TRACE(logger, "Oracle skip: LIMIT/OFFSET in a query run as a distributed plan");
         return false;
     }
 

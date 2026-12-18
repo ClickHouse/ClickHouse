@@ -248,7 +248,7 @@ public:
         }
     };
 
-    const std::unordered_map<QueryTreeNodePtr, Columns> & getColumnSourceToColumns() const
+    [[nodiscard]] const std::unordered_map<QueryTreeNodePtr, Columns> & getColumnSourceToColumns() const
     {
         return column_source_to_columns;
     }
@@ -316,12 +316,12 @@ public:
         size_t subquery_depth = 0;
     };
 
-    const IQueryTreeNode::ReplacementMap & getReplacementMap() const
+    [[nodiscard]] const IQueryTreeNode::ReplacementMap & getReplacementMap() const
     {
         return replacement_map;
     }
 
-    const std::vector<InFunctionOrJoin> & getGlobalInOrJoinNodes() const
+    [[nodiscard]] const std::vector<InFunctionOrJoin> & getGlobalInOrJoinNodes() const
     {
         return global_in_or_join_nodes;
     }
@@ -604,7 +604,7 @@ public:
 
         auto scalar_query_hash_string = DB::toString(node_with_hash.hash);
 
-        auto scalar_query_hash_constant_node = std::make_shared<ConstantNode>(std::move(scalar_query_hash_string), std::make_shared<DataTypeString>());
+        auto scalar_query_hash_constant_node = std::make_shared<ConstantNode>(std::move(scalar_query_hash_string), make_intrusive<DataTypeString>());
 
         auto get_scalar_function_node = std::make_shared<FunctionNode>("__getScalar");
         get_scalar_function_node->getArguments().getNodes().push_back(std::move(scalar_query_hash_constant_node));
@@ -804,7 +804,7 @@ QueryTreeNodePtr getSubqueryFromTableExpression(
 
         if (subquery_projection_nodes.empty())
         {
-            auto constant_data_type = std::make_shared<DataTypeUInt64>();
+            auto constant_data_type = make_intrusive<DataTypeUInt64>();
             subquery_projection_nodes.push_back(std::make_shared<ConstantNode>(1UL, constant_data_type));
             projection_columns.push_back({"1", std::move(constant_data_type)});
         }
@@ -1614,7 +1614,7 @@ std::optional<ActionsDAG> buildShardCollapseFanOut(
     /// Collected locally and published to `duplicate_to_representative` only on the successful return, so that a
     /// declining return always leaves the caller's map empty however many decline paths there are.
     std::unordered_map<String, String> duplicates;
-    ColumnNodePtrWithHashSet empty_correlated_columns_set;
+    ColumnNodePtrWithLocalHashSet empty_correlated_columns_set;
     for (size_t i = 0; i < expected_header.columns(); ++i)
     {
         const auto & expected_column = expected_header.getByPosition(i);

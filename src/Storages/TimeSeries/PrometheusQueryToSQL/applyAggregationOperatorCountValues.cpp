@@ -6,6 +6,7 @@
 #include <Parsers/Prometheus/stepsInTimeSeriesRange.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/ConverterContext.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/SelectQueryBuilder.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/checkArguments.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/toVectorGrid.h>
 #include <Storages/TimeSeries/timeSeriesTypesToAST.h>
 #include <Common/Exception.h>
@@ -34,43 +35,6 @@ constexpr const char * VALUE_COUNT = "value_count";
 constexpr const char * COUNT_PAIRS = "count_pairs";
 constexpr const char * COUNTS = "counts";
 
-void checkArgumentTypes(
-    const PrometheusQueryTree::AggregationOperator * operator_node, const std::vector<SQLQueryPiece> & arguments, const ConverterContext & context)
-{
-    const auto & operator_name = operator_node->operator_name;
-
-    if (arguments.size() != 2)
-    {
-        throw Exception(
-            ErrorCodes::CANNOT_EXECUTE_PROMQL_QUERY,
-            "Aggregation operator '{}' expects 2 arguments, but was called with {} arguments",
-            operator_name,
-            arguments.size());
-    }
-
-    if (arguments[0].type != ResultType::STRING)
-    {
-        throw Exception(
-            ErrorCodes::CANNOT_EXECUTE_PROMQL_QUERY,
-            "Aggregation operator '{}' expects first argument of type {}, but expression {} has type {}",
-            operator_name,
-            ResultType::STRING,
-            getPromQLText(arguments[0], context),
-            arguments[0].type);
-    }
-
-    if (arguments[1].type != ResultType::INSTANT_VECTOR)
-    {
-        throw Exception(
-            ErrorCodes::CANNOT_EXECUTE_PROMQL_QUERY,
-            "Aggregation operator '{}' expects second argument of type {}, but expression {} has type {}",
-            operator_name,
-            ResultType::INSTANT_VECTOR,
-            getPromQLText(arguments[1], context),
-            arguments[1].type);
-    }
-}
-
 ASTPtr setValueLabel(ASTPtr group, const String & label_name)
 {
     auto tags_without_value_label = makeASTFunction(
@@ -83,7 +47,11 @@ ASTPtr setValueLabel(ASTPtr group, const String & label_name)
         make_intrusive<ASTIdentifier>(LABEL_VALUE));
 }
 
-ASTPtr transformGroup(const PrometheusQueryTree::AggregationOperator * operator_node, ASTPtr group, const String & label_name, bool & metric_name_dropped)
+ASTPtr transformGroup(
+    const PrometheusQueryTree::AggregationOperator * operator_node,
+    ASTPtr group,
+    const String & label_name,
+    MetricNameCount & metric_name_count)
 {
     if (operator_node->without)
     {
@@ -92,7 +60,7 @@ ASTPtr transformGroup(const PrometheusQueryTree::AggregationOperator * operator_
         std::sort(tags_to_remove.begin(), tags_to_remove.end());
         tags_to_remove.erase(std::unique(tags_to_remove.begin(), tags_to_remove.end()), tags_to_remove.end());
 
-        metric_name_dropped = true;
+        metric_name_count = MetricNameCount::ZERO;
         return makeASTFunction(
             "timeSeriesRemoveTags", std::move(group), make_intrusive<ASTLiteral>(Array{tags_to_remove.begin(), tags_to_remove.end()}));
     }
@@ -105,7 +73,7 @@ ASTPtr transformGroup(const PrometheusQueryTree::AggregationOperator * operator_
     tags_to_keep.erase(std::unique(tags_to_keep.begin(), tags_to_keep.end()), tags_to_keep.end());
 
     if (!std::binary_search(tags_to_keep.begin(), tags_to_keep.end(), kMetricName))
-        metric_name_dropped = true;
+        metric_name_count = MetricNameCount::ZERO;
 
     return makeASTFunction(
         "timeSeriesRemoveAllTagsExcept", std::move(group), make_intrusive<ASTLiteral>(Array{tags_to_keep.begin(), tags_to_keep.end()}));
@@ -116,7 +84,9 @@ ASTPtr transformGroup(const PrometheusQueryTree::AggregationOperator * operator_
 SQLQueryPiece applyAggregationOperatorCountValues(
     const PrometheusQueryTree::AggregationOperator * operator_node, std::vector<SQLQueryPiece> && arguments, ConverterContext & context)
 {
-    checkArgumentTypes(operator_node, arguments, context);
+    checkNumberOfArguments(operator_node, arguments, 2);
+    checkArgumentType(operator_node, arguments, 0, ResultType::STRING, context);
+    checkArgumentType(operator_node, arguments, 1, ResultType::INSTANT_VECTOR, context);
 
     const auto * label_argument_node = operator_node->getArguments().at(0);
     const auto * label_node = static_cast<const PrometheusQueryTree::StringLiteral *>(label_argument_node);
@@ -125,7 +95,8 @@ SQLQueryPiece applyAggregationOperatorCountValues(
     {
         throw Exception(
             ErrorCodes::CANNOT_EXECUTE_PROMQL_QUERY,
-            "Aggregation operator 'count_values' received invalid label name {}",
+            "{} received invalid label name {}",
+            operator_node->getTypeAndName(),
             quoteString(label_name));
     }
 
@@ -138,7 +109,7 @@ SQLQueryPiece applyAggregationOperatorCountValues(
     SQLQueryPiece res = vector_argument;
     res.node = operator_node;
     if (label_name == kMetricName)
-        res.metric_name_dropped = false;
+        res.metric_name_count = MetricNameCount::UNKNOWN;
 
     /// Step 1: unroll each per-series values array into one row per non-null grid point.
     ASTPtr unrolled_query;
@@ -193,7 +164,7 @@ SQLQueryPiece applyAggregationOperatorCountValues(
         builder.from_table = context.subqueries.back().name;
 
         builder.select_list.push_back(
-            transformGroup(operator_node, make_intrusive<ASTIdentifier>(SET_GROUP), label_name, res.metric_name_dropped));
+            transformGroup(operator_node, make_intrusive<ASTIdentifier>(SET_GROUP), label_name, res.metric_name_count));
         builder.select_list.back()->setAlias(ColumnNames::NewGroup);
         builder.select_list.push_back(make_intrusive<ASTIdentifier>(TIME_INDEX));
         builder.select_list.push_back(makeASTFunction("count"));

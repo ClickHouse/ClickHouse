@@ -42,12 +42,12 @@ struct ParquetFileBucketInfo : public FileBucketInfo
     ParquetFileBucketInfo(UInt64 offset, UInt64 length);
     void serialize(WriteBuffer & buffer, size_t protocol_version) const override;
     void deserialize(ReadBuffer & buffer, size_t protocol_version) override;
-    String getIdentifier() const override;
-    String getFormatName() const override
+    [[nodiscard]] String getIdentifier() const override;
+    [[nodiscard]] String getFormatName() const override
     {
         return "Parquet";
     }
-    std::shared_ptr<FileBucketInfo> filterByMatchingRowGroups(const RowGroupIndices & matching_row_groups) const override;
+    [[nodiscard]] std::shared_ptr<FileBucketInfo> filterByMatchingRowGroups(const RowGroupIndices & matching_row_groups) const override;
 };
 using ParquetFileBucketInfoPtr = std::shared_ptr<ParquetFileBucketInfo>;
 
@@ -98,17 +98,36 @@ public:
         return previous_approx_bytes_read_for_chunk;
     }
 
+    size_t getApproxRowsReadForChunk() const override
+    {
+        return previous_approx_rows_read_for_chunk;
+    }
+
+    std::pair<size_t, size_t> getApproxRowsAndBytesReadAfterLastChunk() const override
+    {
+        return approx_rows_and_bytes_read_after_last_chunk;
+    }
+
     void setBucketsToRead(const FileBucketInfoPtr & buckets_to_read_) override;
 
     std::optional<std::pair<VectorWithMemoryTracking<size_t>, size_t>> getMatchedBuckets() const override;
     VectorWithMemoryTracking<std::pair<size_t, Field>> getTopKBestValuesOfBuckets() const override;
     bool isTopKFilterApplied() const override;
+    [[nodiscard]] bool isJoinRuntimeFilterApplied() const override;
     bool isMinMaxFromStatisticsApplied() const override { return min_max_from_statistics; }
 
     void cacheFilterColumnStatistics() override;
 
     /// Use the columns cache, see `Parquet::ColumnsCacheOptions`. Must be called before the first read.
     void setColumnsCacheOptions(std::shared_ptr<const Parquet::ColumnsCacheOptions> options) { read_options.columns_cache = std::move(options); }
+
+    void setMapColumnsReadByOneSide(const NameSet & by_keys, const NameSet & by_values) override
+    {
+        read_options.map_columns_read_by_keys = by_keys;
+        read_options.map_columns_read_by_values = by_values;
+    }
+
+    void setBytesPerRowAddedAfterReading(size_t bytes) override { read_options.bytes_per_row_added_after_reading = bytes; }
 
 private:
     Chunk read() override;
@@ -142,6 +161,10 @@ private:
 
     BlockMissingValues previous_block_missing_values;
     size_t previous_approx_bytes_read_for_chunk = 0;
+    size_t previous_approx_rows_read_for_chunk = 0;
+    /// Set only when `read` returns no chunk, see `ReadManager::read`. Not left at the values of the last chunk:
+    /// those were reported with the chunk, and a cancelled read can end before `read` returns no chunk.
+    std::pair<size_t, size_t> approx_rows_and_bytes_read_after_last_chunk;
 
     void readFileFooterIfNeeded();
     void initializeIfNeeded();
@@ -157,6 +180,8 @@ private:
     /// Only a cell found in the cache keeps statistics: counting them moves the cell, which only a hit may do.
     ParquetMetadataCache::MappedPtr metadata_cache_cell;
     std::optional<ParquetMetadataCacheKey> metadata_cache_key;
+    /// The cell found in the cache (under `footer_cache_key`) that keeps the offset indexes the reader reads, see `read`.
+    ParquetMetadataCache::MappedPtr offset_indexes_cache_cell;
 };
 
 /// Skips a file version, without opening it, if the kept statistics show that the reader would prune every row group.
@@ -185,6 +210,40 @@ private:
     DataTypes key_types;
 };
 
+/// Reads a file from the caches only, without a read buffer: its footer from the metadata cache and its columns from the columns cache.
+class ParquetFullyCachedInputFormat final : public IInputFormat
+{
+public:
+    explicit ParquetFullyCachedInputFormat(SharedHeader header_);
+
+    /// nullptr unless the caches hold the footer and every column of `header` in every row group the footer statistics select.
+    /// Also nullptr if the column index can prune the pages of such a row group: the index is in the file.
+    static std::shared_ptr<ParquetFullyCachedInputFormat> tryCreate(
+        SharedHeader header,
+        const FormatSettings & format_settings,
+        FormatFilterInfoPtr format_filter_info,
+        const std::optional<RelativePathWithMetadata> & object_with_metadata,
+        const FileBucketInfoPtr & buckets_to_read,
+        const NameSet & map_columns_read_by_keys,
+        const NameSet & map_columns_read_by_values,
+        const ContextPtr & context);
+
+    String getName() const override { return "ParquetFullyCachedInputFormat"; }
+
+    size_t getApproxBytesReadForChunk() const override { return approx_bytes_read_for_chunk; }
+
+    std::optional<std::pair<VectorWithMemoryTracking<size_t>, size_t>> getMatchedBuckets() const override;
+    [[nodiscard]] bool isJoinRuntimeFilterApplied() const override { return reader.row_groups_pruned_by_join_runtime_filter > 0; }
+
+private:
+    Chunk read() override;
+
+    Parquet::Reader reader;
+    size_t next_row_group = 0;
+    size_t next_row_subgroup = 0;
+    size_t approx_bytes_read_for_chunk = 0;
+};
+
 class NativeParquetSchemaReader final : public ISchemaReader
 {
 public:
@@ -192,6 +251,7 @@ public:
 
     NamesAndTypesList readSchema() override;
     std::optional<size_t> readNumberOrRows() override;
+    [[nodiscard]] bool needSchemaInferenceHintsApplied() const override { return true; }
 
 private:
     void initializeIfNeeded();
