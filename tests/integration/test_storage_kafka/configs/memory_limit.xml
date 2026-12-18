@@ -11,9 +11,10 @@
     <users_to_ignore_early_memory_limit_check>default</users_to_ignore_early_memory_limit_check>
     <kafka>
         <consumer>
-            <!-- One fetch of a partition holds a whole poll of the test's 512 KiB messages, so a poll
-                 returns up to `kafka_poll_max_batch_size` of them, and not the two of the default 1 MiB. -->
-            <fetch_message_max_bytes>35651584</fetch_message_max_bytes>
+            <!-- One fetch of a partition holds eight of the test's 512 KiB messages, a whole poll of
+                 `kafka_poll_max_batch_size`. The fetch buffers count against the pinned limit too, so
+                 a larger fetch would leave the block no room. -->
+            <fetch_message_max_bytes>4456448</fetch_message_max_bytes>
         </consumer>
     </kafka>
 </clickhouse>

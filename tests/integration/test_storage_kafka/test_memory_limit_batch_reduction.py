@@ -39,7 +39,8 @@ MEMORY_LIMIT_CONFIG = "/etc/clickhouse-server/config.d/memory_limit.xml"
 ROW_BYTES = 512 * 1024
 MESSAGES = 256
 BLOCK_SIZE = 256
-POLL_SIZE = 64
+# What one fetch of `configs/memory_limit.xml` holds.
+POLL_SIZE = 8
 
 # What a full block of rows holds. A column grows by doubling, so a full block needs about twice
 # this and cannot fit whatever a build flavour adds, while a block a few halvings smaller fits.
@@ -250,17 +251,6 @@ def wait_for_more_reductions(seen, timeout=180):
     return sizes
 
 
-def wait_for_polls(after, timeout=180):
-    """Sizes of the polls made after the first reduction. A reduced cycle logs the marker before it
-    builds its sources, so its first poll reaches the log later than the marker does."""
-    deadline = time.monotonic() + timeout
-    polled = polled_batch_sizes(after=after)
-    while not polled and time.monotonic() < deadline:
-        time.sleep(1)
-        polled = polled_batch_sizes(after=after)
-    return polled
-
-
 def wait_for_delivery_at_reduced_size(after, timeout=180):
     """Row counts of the cycles that delivered rows after the first reduction. Read from the log
     because the memory is still pinned while this waits."""
@@ -325,13 +315,6 @@ def test_batch_size_is_reduced_after_memory_limit(kafka_cluster):
         sizes = reduced_block_sizes()
         assert sizes[0] == BLOCK_SIZE // 2, sizes
 
-        # The poll shrinks together with the block. Without this the block size is only a floor:
-        # a block is never cut short of a polled batch, so a poll of the original size still
-        # allocates the original amount.
-        polled = wait_for_polls(after=REDUCTION_LINE)
-        assert polled, "no poll was observed after the reduction"
-        assert max(polled) <= POLL_SIZE // 2, polled
-
         # The point of the reduction: rows reach the views while the memory is still pinned. Not
         # under a sanitizer: its resident memory is over the pin by the first failure and only
         # grows, so whether any size still fits is a race.
@@ -341,6 +324,13 @@ def test_batch_size_is_reduced_after_memory_limit(kafka_cluster):
 
         # The input is not lost, which is what makes retrying a smaller unit sufficient.
         drain_topic(MESSAGES)
+        # The poll shrinks together with the block. Without this the block size is only a floor:
+        # a block is never cut short of a polled batch, so a poll of the original size still
+        # allocates the original amount. Read after the drain, as the reduction is kept: while the
+        # memory is pinned a sanitizer build may not fit even a poll.
+        polled = polled_batch_sizes(after=REDUCTION_LINE)
+        assert polled, "no poll was observed after the reduction"
+        assert max(polled) <= POLL_SIZE // 2, polled
         # Every cycle after the reduction delivered at the smaller size, so a reduction that shrinks
         # nothing fails here. A block is only checked against its size once the polled batch it is
         # filling is drained, so it can overshoot by up to one batch short of a whole one.
