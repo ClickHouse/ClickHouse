@@ -8,6 +8,7 @@
 #include <Columns/ColumnSparse.h>
 #include <Columns/ColumnReplicated.h>
 #include <Columns/ColumnsCommon.h>
+#include <Columns/isSameValueAt.h>
 #include <Core/Block.h>
 #include <Core/Settings.h>
 #include <Core/TypeId.h>
@@ -30,7 +31,6 @@
 #include <cstdlib>
 #include <memory>
 #include <algorithm>
-#include <bit>
 
 #if USE_EMBEDDED_COMPILER
 #    include <llvm/IR/IRBuilder.h>
@@ -1386,36 +1386,24 @@ bool isConstantArgument(const ColumnWithTypeAndName & argument)
     return argument.column && isColumnConst(*argument.column);
 }
 
-/// Unlike `Field::operator==`, the floating point values are compared by their bits: a function can give different results for
-/// `0.` and `-0.`, e.g. `1 / x` or `cityHash64(x)`, and for NaNs with different payloads.
-bool isSameValue(const Field & value, const Field & other_value)
+/// The value of a constant without `LowCardinality`, and without `Nullable` if it is not NULL.
+ColumnPtr getConstantValue(const ColumnWithTypeAndName & argument)
 {
-    if (value.getType() != other_value.getType())
-        return false;
-
-    const auto is_same_elements = [](const auto & elements, const auto & other_elements)
-    {
-        return elements.size() == other_elements.size() && std::equal(elements.begin(), elements.end(), other_elements.begin(), isSameValue);
-    };
-
-    switch (value.getType())
-    {
-        case Field::Types::Float64:
-            return std::bit_cast<UInt64>(value.safeGet<Float64>()) == std::bit_cast<UInt64>(other_value.safeGet<Float64>());
-        case Field::Types::Array:
-            return is_same_elements(value.safeGet<Array>(), other_value.safeGet<Array>());
-        case Field::Types::Tuple:
-            return is_same_elements(value.safeGet<Tuple>(), other_value.safeGet<Tuple>());
-        case Field::Types::Map:
-            return is_same_elements(value.safeGet<Map>(), other_value.safeGet<Map>());
-        default:
-            return value == other_value;
-    }
+    ColumnPtr value = assert_cast<const ColumnConst &>(*argument.column).getDataColumnPtr()->convertToFullColumnIfLowCardinality();
+    if (const auto * nullable = typeid_cast<const ColumnNullable *>(value.get()); nullable && !nullable->isNullAt(0))
+        value = nullable->getNestedColumnPtr();
+    return value;
 }
 
+/// The constants have the same value. Their types are the same, or the same without `Nullable` and `LowCardinality`.
 bool isSameConstant(const ColumnWithTypeAndName & argument, const ColumnWithTypeAndName & other_argument)
 {
-    return isSameValue((*argument.column)[0], (*other_argument.column)[0]);
+    const auto value = getConstantValue(argument);
+    const auto other_value = getConstantValue(other_argument);
+    /// A NULL and a value can have the same bytes, e.g. NULL and `1` as `UInt8`.
+    if (value->isNullAt(0) != other_value->isNullAt(0))
+        return false;
+    return isSameValueAt(*value, 0, *other_value, 0);
 }
 
 /// The same types and the same constants.
@@ -1503,7 +1491,6 @@ bool IFunction::hasSameResultFor(
             || isConstantArgument(argument) != isConstantArgument(other_argument))
             return false;
 
-        /// `Field` of a `Nullable` or a `LowCardinality` constant is the value of its nested type.
         if (isConstantArgument(argument) && !isSameConstant(argument, other_argument))
             return false;
     }

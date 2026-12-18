@@ -3,6 +3,7 @@
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnFunction.h>
 #include <Columns/ColumnNullable.h>
+#include <Columns/isSameValueAt.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/IDataType.h>
@@ -211,9 +212,12 @@ ActionsDAGStructuralClasses::ClassId ActionsDAGStructuralClasses::getInputClass(
         return it == scope.input_classes->end() ? createClass() : it->second;
     }
 
+    /// The inputs with one name read one column, and its values do not depend on the wrappers, the time zone or the custom name of
+    /// the type: e.g. a data lake makes the partition key without `Nullable`. A function of the inputs still needs the same types.
+    const auto remove_wrappers = [](const DataTypePtr & type) { return removeNullable(removeLowCardinality(type)); };
     auto & inputs = inputs_by_name[node.result_name];
     for (const auto & input : inputs)
-        if (isSameType(*input.type, *node.result_type))
+        if (remove_wrappers(input.type)->equals(*remove_wrappers(node.result_type)))
             return input.class_id;
 
     inputs.push_back({.type = node.result_type, .class_id = createClass()});
@@ -236,11 +240,10 @@ ActionsDAGStructuralClasses::ClassId ActionsDAGStructuralClasses::getConstantCla
     if (!value_type->isComparable())
         return createClass();
 
-    /// The hash reads the bytes of the value, so NaNs with different payloads and the two zeros of a floating point type have
-    /// different hashes, although `compareAt` finds them equal.
+    /// Not `compareAt`: it finds NaNs with different payloads and the two zeros of a floating point type equal.
     auto & constants = constants_by_hash[hashConstant(*value_type, *value)];
     for (const auto & constant : constants)
-        if (isSameType(*constant.type, *value_type) && constant.column->compareAt(0, 0, *value, /*nan_direction_hint=*/1) == 0)
+        if (isSameType(*constant.type, *value_type) && isSameValueAt(*constant.column, 0, *value, 0))
             return constant.class_id;
 
     constants.push_back({.type = value_type, .column = value, .class_id = createClass()});

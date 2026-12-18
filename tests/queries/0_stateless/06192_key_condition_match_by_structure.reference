@@ -42,3 +42,5 @@ Bool and UInt8	1
 Nullable in one key column	1
 curve, by structure	1
 curve, by name	1
+Dynamic of other types	1
+Variant of other types in an array	1

@@ -157,3 +157,16 @@ INSERT INTO t_curve SELECT number % 32, intDiv(number, 32) FROM numbers(1024);
 SELECT 'curve, by structure', count() FROM t_curve WHERE x = 7 AND y = 7 SETTINGS analyze_index_match_key_by_structure = 1, force_primary_key = 1;
 SELECT 'curve, by name', count() FROM t_curve WHERE x = 7 AND y = 7 SETTINGS analyze_index_match_key_by_structure = 0, force_primary_key = 1;
 DROP TABLE t_curve;
+
+-- A `Field` of a `Dynamic` or `Variant` value loses its type: `toDateTime(0)` and `toUInt32(0)` are both `UInt64(0)`.
+DROP TABLE IF EXISTS t_dynamic;
+CREATE TABLE t_dynamic (x UInt64) ENGINE = MergeTree PARTITION BY toJSONString(tuple(x, CAST(toDateTime(0, 'UTC'), 'Dynamic'))) ORDER BY tuple();
+INSERT INTO t_dynamic VALUES (7);
+SELECT 'Dynamic of other types', count() FROM t_dynamic WHERE toJSONString(tuple(x, CAST(toUInt32(0), 'Dynamic'))) = toJSONString(tuple(toUInt64(7), CAST(toUInt32(0), 'Dynamic')));
+DROP TABLE t_dynamic;
+
+DROP TABLE IF EXISTS t_variant;
+CREATE TABLE t_variant (x UInt64) ENGINE = MergeTree PARTITION BY toJSONString(tuple(x, [CAST(toDateTime(0, 'UTC'), 'Variant(DateTime(\'UTC\'), UInt32)')])) ORDER BY tuple();
+INSERT INTO t_variant VALUES (7);
+SELECT 'Variant of other types in an array', count() FROM t_variant WHERE toJSONString(tuple(x, [CAST(toUInt32(0), 'Variant(DateTime(\'UTC\'), UInt32)')])) = toJSONString(tuple(toUInt64(7), [CAST(toUInt32(0), 'Variant(DateTime(\'UTC\'), UInt32)')]));
+DROP TABLE t_variant;

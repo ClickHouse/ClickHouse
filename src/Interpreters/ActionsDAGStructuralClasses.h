@@ -21,7 +21,8 @@ struct LambdaCapture;
   * nodes of one class can have such different types, e.g. `intDiv(x, 10)` and `intDiv(x, toNullable(10))`.
   *
   * Two nodes are in one class if:
-  * - they are inputs with the same name and type: the DAGs read the same columns;
+  * - they are inputs with the same name, and types that are equal without `Nullable` and `LowCardinality`: the DAGs read the
+  *   same columns;
   * - they are constants (a `COLUMN` node, or a folded function) with the same value;
   * - they are aliases of nodes of one class: an alias is in the class of its argument;
   * - they are calls of functions with the same name and the same captured settings (`IFunctionBase::updateHash`),
@@ -39,8 +40,9 @@ struct LambdaCapture;
   * `Options::function_substitutions`. It is used for a partition key with `moduloLegacy` and a predicate with `modulo`.
   * The order in which the nodes are added does not matter.
   *
-  * The types are compared by their names (`isSameType`), because `IDataType::equals` ignores the time zone of `DateTime` and
-  * the custom names, e.g. `Bool`, and a function can give other values for them, e.g. `toString`.
+  * Except for the inputs, the types are compared by their names (`isSameType`), because `IDataType::equals` ignores the time
+  * zone of `DateTime` and the custom names, e.g. `Bool`, and a function can give other values for them, e.g. `toString`. The
+  * constants are compared by their bytes (`isSameValueAt`), not as `Field`.
   *
   * The functions are compared by their names, which the analyzer makes the same for the aliases and the case variants of a
   * function. The factory handle (`IFunctionBase::getFactoryHandle`) is another way, if a resolver gives one function two names.
