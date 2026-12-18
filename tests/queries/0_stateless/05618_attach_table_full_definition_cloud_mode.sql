@@ -1,4 +1,4 @@
--- A user query cannot attach a table from a definition, with or without cloud_mode;
+-- A user query cannot attach a table from a definition it states, also with cloud_mode = 0;
 -- the short syntax re-attaches a detached table.
 
 SET cloud_mode = 0;
