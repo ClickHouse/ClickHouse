@@ -789,7 +789,7 @@ PatternScanBudget getPatternScanBudget(
     }
     else
     {
-        /// Other parts keep all columns in one file and record only its total size, not the sizes of the columns.
+        /// Other parts keep all columns in one file and record only its total uncompressed size, not that of each column.
         /// The total size is an upper estimate of the bytes of the indexed columns.
         indexed_columns_bytes = part_info.getDataPart()->getTotalColumnsSize().data_uncompressed;
     }
