@@ -86,15 +86,11 @@ static void appendRepeatedString(ColumnString & col, std::string_view s, size_t 
 
     char * out = reinterpret_cast<char *>(chars.data()) + pos;
 #if defined(__aarch64__)
-    /// On Graviton the lines just written to `out` are mostly not in L1, so a value longer than 32 bytes is not
-    /// doubled in place: it goes through a block on the stack, or row by row when the run is short.
-    if (s.size() > 32)
+    /// On Graviton the lines just written to `out` are mostly not in L1, so a long run of a value longer than
+    /// 32 bytes is not doubled in place: it goes through a block on the stack.
+    if (s.size() > 32 && s.size() <= 2048 && n >= 16 && total_bytes >= 2048)
     {
-        if (n >= 16 && s.size() <= 2048 && total_bytes >= 2048)
-            fillThroughBlock(out, s.data(), s.size(), n);
-        else
-            for (size_t i = 0; i < n; ++i)
-                memcpy(out + i * s.size(), s.data(), s.size());
+        fillThroughBlock(out, s.data(), s.size(), n);
         return;
     }
 #endif
