@@ -2,10 +2,8 @@
 -- A monotonic `ORDER BY` expression (e.g. `ORDER BY toDate(d)` over a `DateTime` sorting key)
 -- reuses the storage order through a non-trivial `ExpressionStep` that materializes the sort
 -- key per row. That is residual per-row CPU work above the read, exactly like a residual
--- `FilterStep`: the multi-stream path runs it in parallel (`ExpressionTransform` per stream),
--- while `PrefetchingConcatProcessor` would collapse the read into a single stream and
--- serialize it. So a non-trivial `ExpressionStep` must opt out of `PrefetchingConcat`,
--- while a trivial projection (inputs and aliases only) must not.
+-- `FilterStep`. `PrefetchingConcatProcessor` concatenates the streams above it, so it still
+-- runs in parallel (`ExpressionTransform` per stream).
 
 SET read_in_order_two_level_merge_threshold = 100;
 SET merge_tree_read_split_ranges_into_intersecting_and_non_intersecting_injection_probability = 0;
@@ -41,9 +39,9 @@ SELECT count() > 0 FROM (
     ORDER BY toDate(d)
 ) WHERE explain LIKE '%InOrder%';
 
--- PrefetchingConcat must NOT appear: the `ExpressionStep` computing `toDate(d)` is residual
--- per-row CPU work, and the per-stream `ExpressionTransform`s must stay parallel.
-SELECT 'no_prefetching_monotonic_expression';
+-- PrefetchingConcat appears above the `ExpressionStep` computing `toDate(d)`, which is residual
+-- per-row CPU work: the per-stream `ExpressionTransform`s stay parallel.
+SELECT 'prefetching_monotonic_expression';
 SELECT count() > 0 FROM (
     EXPLAIN PIPELINE SELECT * FROM t_monotonic_expr_prefetching
     PREWHERE value % 10 != 9
@@ -75,9 +73,9 @@ FROM (
     )
 );
 
--- The same hole must be closed for a `Merge` table: the `ExpressionStep` computing the
--- monotonic sort key sits above `ReadFromMerge`, and the opt-out is forwarded to the child
--- reads. (`EXPLAIN PIPELINE graph = 1` is needed to see the child pipelines.)
+-- A `Merge` table concatenates inside `ReadFromMerge`, below the `ExpressionStep` computing the
+-- monotonic sort key. That step would then run on one stream, so the table does not concatenate.
+-- (`EXPLAIN PIPELINE graph = 1` is needed to see the child pipelines.)
 DROP TABLE IF EXISTS merge_monotonic_expr_prefetching;
 CREATE TABLE merge_monotonic_expr_prefetching (d DateTime, value UInt64)
 ENGINE = Merge(currentDatabase(), '^t_monotonic_expr_prefetching$');
