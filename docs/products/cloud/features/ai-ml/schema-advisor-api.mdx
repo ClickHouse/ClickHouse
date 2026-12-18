@@ -1,0 +1,470 @@
+---
+description: 'Run a Schema Advisor change from the Cloud API: generate a plan, measure it, and apply it only after you approve each step.'
+sidebarTitle: 'Use the API'
+slug: /cloud/features/ai-ml/schema-advisor-api
+title: 'Use Schema Advisor through the API'
+doc_type: 'guide'
+keywords: ['Schema Advisor', 'Cloud API', 'OpenAPI', 'impact analysis', 'schema change', 'private preview']
+---
+
+import { PrivatePreviewBadge } from '/snippets/components/PrivatePreviewBadge/PrivatePreviewBadge.jsx';
+
+<PrivatePreviewBadge />
+
+Everything you can do with [Schema Advisor](/products/cloud/features/ai-ml/schema-advisor) in the Cloud console, you can also do through the Cloud API.
+This guide walks you through the calls in the order of the [Schema Advisor flow](#how-to-make-a-schema-change).
+The workflow never moves on by itself, so nothing touches your production table until you explicitly call `apply`.
+
+If you're new to Schema Advisor, we recommend reading the [console guide](/products/cloud/features/ai-ml/schema-advisor) first to understand what each step does. This page focuses on how to drive those steps from a script or an agent.
+
+<Warning>
+Schema Advisor is in private preview and these endpoints are in beta, so the API may change. The feature is not covered by the standard ClickHouse Cloud SLA.
+Keep in mind that `apply` changes your production table.
+</Warning>
+
+## Before you start {#before-you-start}
+
+You need:
+
+- **Access to Schema Advisor.** Your organization must have [requested access](/products/cloud/features/ai-ml/schema-advisor#request-access). The endpoints won't work until access is turned on.
+- **AI features turned on for your organization.** Schema Advisor is an AI feature, so the endpoints return `403` if AI features are turned off.
+- **An [API key](/cloud/manage/openapi) in the same organization as the service you want to change**, with the permissions in the table below. The Organization Admin and Service Admin roles have both by default while Service reader can only view.
+- **Two more permissions if you want to run [impact analysis](#run-impact-analysis) on an `ephemeral` service:** `control-plane:organization:create-service` and `control-plane:service:manage-backups`, because Schema Advisor creates a temporary service from your latest backup. Running it on the `source` service doesn't need these.
+- **A request address on the key's IP allow list**, if you've set one. Requests from other addresses get a `403`.
+
+| Calls | Permission |
+| --- | --- |
+| `GET` | `control-plane:service:view-schema-advisor` |
+| `POST` and `PATCH` | `control-plane:service:manage-schema-advisor` |
+
+All requests go to `https://api.clickhouse.cloud` and use [HTTP Basic authentication](/cloud/manage/openapi) with your key ID as the username and the key secret as the password.
+Responses are wrapped in an envelope, and the data you care about is in `result`. When something goes wrong you'll get an `error` message instead, plus an `issues` list if a field in your request was invalid.
+Hold on to the `requestId` from any response you have questions about, since it helps support find your request.
+
+For every field on every endpoint, see the [Schema Advisor API reference](/products/cloud/api-reference/schema-advisor/schema-advisor-list-plans).
+
+## How to make a schema change {#how-to-make-a-schema-change}
+
+```mermaid
+flowchart TD
+    Start["Recommendation or prompt"]
+    Plan["Generate a plan and poll"]
+    Review["Approve unresolved issues, if asked"]
+    Bench["Impact analysis, optional"]
+    Mode{"finalization.mode"}
+    Promote["Copy the table, full table rebuild only"]
+    Apply["Apply the SQL from the latest GET"]
+    Materialize["Materialize existing data"]
+    Cleanup["Drop the sandbox tables"]
+
+    Start --> Plan --> Review --> Bench --> Mode
+    Review --> Mode
+    Mode -->|"cutover (full table rebuild)"| Promote --> Apply
+    Mode -->|"in_place (ALTER TABLE)"| Apply
+    Apply -->|"adds an index or a projection"| Materialize --> Cleanup
+    Apply --> Cleanup
+```
+
+Impact analysis is optional, but we recommend it: it compares how your most frequent queries perform on a sample before anything changes in production.
+
+How the change is deployed depends on the plan, the same way it does in the [console](/products/cloud/features/ai-ml/schema-advisor#deploy-a-change). The API reports this in the plan's finalization `mode`:
+
+- **Full table rebuild** (`mode` is `cutover`): Schema Advisor builds a new table with the new schema, copies your data into it, and swaps it into place with [`EXCHANGE TABLES`](/sql-reference/statements/exchange). Changing the sort order or the primary key works this way.
+- **`ALTER TABLE`** (`mode` is `in_place`): Schema Advisor changes the live table directly, with no rebuild. Adding an index or a projection works this way.
+
+Some tables can't be deployed during the preview. See [Limitations](/products/cloud/features/ai-ml/schema-advisor#limitations) for the list.
+
+### The calls, in order {#the-calls-in-order}
+
+Here's the whole sequence at a glance. `$SA` stands for `https://api.clickhouse.cloud/v1/organizations/{organizationId}/services/{serviceId}/schemaAdvisor`.
+
+```plaintext
+# 1. Start. 202. Save result.planId.
+#    To start from a recommendation, list them first. tableName is optional.
+GET   $SA/recommendations[?tableName=<table>]
+POST  $SA/recommendations/{recommendationId}/plans
+POST  $SA/plans                                          {"prompt","table","database"}
+
+# 2. Poll until ready, plan_waiting_for_approval, or plan_failed.
+GET   $SA/plans/{planId}
+
+# 3. Only when the status is plan_waiting_for_approval.
+PATCH $SA/plans/{planId}/status                          {"command":"approve"}
+
+# 4. Optional. 202. Poll the benchmark until completed. ephemeral needs create-service and manage-backups.
+#    The plain list shows the plan's runs, if you lose a benchmarkId.
+POST  $SA/plans/{planId}/benchmarks                      {"target":"source"|"ephemeral"}
+GET   $SA/plans/{planId}/benchmarks/{benchmarkId}
+GET   $SA/plans/{planId}/benchmarks
+
+# 5. Full table rebuild (cutover) only. Poll until the promotion is completed.
+POST  $SA/plans/{planId}/promotion                       {}
+GET   $SA/plans/{planId}/promotion
+
+# 6. Read applySql, then send that exact string back.
+GET   $SA/plans/{planId}/finalization
+PATCH $SA/plans/{planId}/finalization/status             {"command":"apply","expectedSql":"<applySql>"}
+
+# 7. ALTER TABLE (in_place) plans that add an index or a projection. Poll materialization.
+PATCH $SA/plans/{planId}/finalization/status             {"command":"materialize","expectedSql":"<materializeSql>"}
+
+# 8. After the new schema has proven itself.
+PATCH $SA/plans/{planId}/finalization/status             {"command":"cleanup","expectedSql":"<cleanupSql>"}
+```
+
+If you lose track of a plan ID, `GET $SA/plans` lists the service's plans, newest first. It pages with `cursor` and `limit`, the same way as the recommendations list.
+See [List Schema Advisor plans](/products/cloud/api-reference/schema-advisor/schema-advisor-list-plans) in the reference.
+
+## Set your variables {#set-your-variables}
+
+The examples below use these variables, and they use `jq` to pull values out of `result`.
+
+```shell
+export KEY_ID="<key id>"
+export KEY_SECRET="<key secret>"
+export ORG_ID="<organization uuid>"
+export SERVICE_ID="<service uuid>"
+
+SA="https://api.clickhouse.cloud/v1/organizations/$ORG_ID/services/$SERVICE_ID/schemaAdvisor"
+```
+
+## Start a plan {#start-a-plan}
+
+You can start from one of Schema Advisor's recommendations, or describe the change yourself if you already know what you want.
+
+### From a recommendation {#from-a-recommendation}
+
+You don't need to know which table to look at first. To see every active recommendation on the service, call the list without any parameters:
+
+```shell
+curl -sS --user "$KEY_ID:$KEY_SECRET" \
+  "$SA/recommendations"
+```
+
+The list comes back in pages of up to 100. If the response has a `nextCursor`, pass it as `cursor` to get the next page.
+
+To narrow the list to one table, pass its exact name in `tableName`:
+
+```shell
+curl -sS --user "$KEY_ID:$KEY_SECRET" \
+  "$SA/recommendations?tableName=sales_analysis"
+```
+
+Each recommendation includes an `id`, the `tableName` it applies to, a `kind` (such as `change_pk`), a `message` explaining it, and the `queries` it's based on.
+When you find one you want to act on, generate a plan from it:
+
+```shell
+curl -sS -X POST --user "$KEY_ID:$KEY_SECRET" \
+  "$SA/recommendations/$RECOMMENDATION_ID/plans"
+```
+
+If a recommendation isn't useful, you can dismiss it by sending `{"command":"dismiss"}` to `PATCH .../recommendations/{recommendationId}/status`.
+It disappears from the list, but you can still fetch it by ID, and it shows `status` `dismissed`.
+See [Get a table recommendation](/products/cloud/api-reference/schema-advisor/schema-advisor-get-table-recommendation) and [Update a table recommendation status](/products/cloud/api-reference/schema-advisor/schema-advisor-recommendation-status-update) in the reference.
+
+### From a prompt {#from-a-prompt}
+
+To describe the change yourself, send a `prompt` along with the `table` it applies to. Both are required, and `database` defaults to `default` if you leave it out.
+
+```shell
+curl -sS -X POST --user "$KEY_ID:$KEY_SECRET" \
+  -H "Content-Type: application/json" \
+  "$SA/plans" \
+  -d '{
+    "database": "default",
+    "table": "sales_analysis",
+    "prompt": "Change the primary key to match the filters we run most often"
+  }'
+```
+
+Either way, you'll get back a `202` with `result.planId`. Save it as `PLAN_ID`, since every remaining call uses it.
+See [Generate a Schema Advisor plan](/products/cloud/api-reference/schema-advisor/schema-advisor-generate-plan) and [Generate a plan from a recommendation](/products/cloud/api-reference/schema-advisor/schema-advisor-generate-plan-from-recommendation) in the reference.
+
+## Wait for the plan {#poll-until-the-plan-is-ready}
+
+Generating a plan takes a little while, so poll the plan until its status tells you what to do next:
+
+```shell
+for attempt in $(seq 1 120); do
+  BODY=$(curl -sS --user "$KEY_ID:$KEY_SECRET" "$SA/plans/$PLAN_ID")
+  STATUS=$(printf '%s' "$BODY" | jq -r '.result.status // empty')
+  echo "${STATUS:-NO_STATUS}"
+  case "$STATUS" in
+    planning)
+      sleep 5
+      ;;
+    ready|plan_waiting_for_approval|plan_failed|cancelled|dismissed)
+      printf '%s\n' "$BODY" | jq '.result | {status, title, errorMessage, errorCode, unresolvedIssues, support}'
+      break
+      ;;
+    *)
+      printf '%s\n' "$BODY"
+      break
+      ;;
+  esac
+done
+```
+
+| `status` | What to do |
+| --- | --- |
+| `planning` | The plan is still being generated. Keep polling. |
+| `ready` | The plan has no blocking issues. Run impact analysis, or skip ahead to deploying. |
+| `plan_waiting_for_approval` | The review found issues it couldn't resolve. Read `unresolvedIssues`, then approve or dismiss the plan. |
+| `plan_failed` | Something went wrong. Check `errorMessage` and `errorCode`, then start a new plan. |
+| `cancelled` | Plan generation was cancelled. Start a new plan. |
+| `dismissed` | Someone dismissed the plan, for example in the console. Start a new plan if you still want the change. |
+
+The loop only keeps polling while the status is `planning`, and it checks at most 120 times, five seconds apart. If the plan is still `planning` after about 10 minutes, the loop stops, so check the plan again later.
+If the loop prints `NO_STATUS`, the response was an error rather than a plan. The loop prints the full response body and stops, so you can inspect `error`, and `issues` if a field was invalid.
+
+Once the plan is generated, `recommendedSchema` shows the proposed table definition.
+The `support` field tells you up front whether this plan can be benchmarked and deployed. If either is `false`, its `reasons` explain why, so you'll know before a later call fails.
+See [Get a Schema Advisor plan](/products/cloud/api-reference/schema-advisor/schema-advisor-get-plan) in the reference.
+
+## Approve or dismiss the plan {#approve-or-dismiss}
+
+You only need to approve a plan when its status is `plan_waiting_for_approval`. Approving it means you've read `unresolvedIssues` and are comfortable going ahead anyway.
+Each issue has a `severity` of `critical`, `warning`, or `info`. Take `critical` issues seriously: they mean the review isn't confident the change is safe for this table.
+
+```shell
+curl -sS -X PATCH --user "$KEY_ID:$KEY_SECRET" \
+  -H "Content-Type: application/json" \
+  "$SA/plans/$PLAN_ID/status" \
+  -d '{"command":"approve"}'
+```
+
+If you decide not to go ahead, dismiss the plan instead. This removes it from the plan list and drops any sandbox tables it created.
+
+```shell
+curl -sS -X PATCH --user "$KEY_ID:$KEY_SECRET" \
+  -H "Content-Type: application/json" \
+  "$SA/plans/$PLAN_ID/status" \
+  -d '{"command":"dismiss"}'
+```
+
+See [Update a Schema Advisor plan status](/products/cloud/api-reference/schema-advisor/schema-advisor-plan-status-update) in the reference.
+
+## Run impact analysis {#run-impact-analysis}
+
+Impact analysis takes a sample of your table and replays your most frequent queries against two copies of it: one with the original schema and one with the recommended one.
+It's optional. If you already trust the plan you can skip straight to deploying, since a promotion doesn't require a completed benchmark.
+
+When you start a benchmark, choose where it runs with `target`:
+
+- `source` runs it on the service you're changing.
+- `ephemeral` runs it on a temporary service restored from your latest backup, so your production service isn't loaded. Your service needs a backup for this option.
+
+<Note>
+To use `ephemeral`, your API key needs permission to create a service, because Schema Advisor creates the temporary service on your behalf. That means `control-plane:organization:create-service` on the organization and `control-plane:service:manage-backups` on the service, in addition to `control-plane:service:manage-schema-advisor`.
+The Organization Admin role has all three. A key with only the Service Admin role can't create services, so use `source` instead or add an organization role that can.
+</Note>
+
+```shell
+RESP=$(curl -sS -X POST --user "$KEY_ID:$KEY_SECRET" \
+  -H "Content-Type: application/json" \
+  "$SA/plans/$PLAN_ID/benchmarks" \
+  -d '{"target":"ephemeral"}')
+
+BENCHMARK_ID=$(printf '%s' "$RESP" | jq -r '.result.benchmarkId // empty')
+if [ -z "$BENCHMARK_ID" ]; then
+  printf '%s\n' "$RESP"
+else
+  echo "$BENCHMARK_ID"
+fi
+```
+
+You'll get a `202` once the run has started. Then poll the benchmark until it finishes:
+
+```shell
+for attempt in $(seq 1 120); do
+  [ -n "$BENCHMARK_ID" ] || break
+  BODY=$(curl -sS --user "$KEY_ID:$KEY_SECRET" \
+    "$SA/plans/$PLAN_ID/benchmarks/$BENCHMARK_ID")
+  STATUS=$(printf '%s' "$BODY" | jq -r '.result.status // empty')
+  echo "${STATUS:-NO_STATUS}"
+  case "$STATUS" in
+    queued|creating_ephemeral_service|extracting_workload|materializing_data|tables_ready|running)
+      sleep 5
+      ;;
+    completed|failed|cancelled)
+      break
+      ;;
+    *)
+      printf '%s\n' "$BODY"
+      break
+      ;;
+  esac
+done
+```
+
+The loop keeps polling only while the benchmark is in a running state, and it checks at most 120 times, five seconds apart.
+
+When the status is `completed`, `summaries` compares the two schemas side by side: latency, rows read, bytes read, and whether the queries returned the same results.
+If the run `failed`, `errorMessage` explains why. You can start a new run after a failure or a cancellation, but not after a run has completed.
+
+To stop a benchmark that's still running, send `{"command":"cancel"}` to `PATCH .../benchmarks/{benchmarkId}/status`. It can take a moment for the status to change to `cancelled`.
+
+`GET .../plans/{planId}/benchmarks` lists a plan's benchmark runs, paged with `cursor` and `limit` like the other lists. It's useful if you lose a `benchmarkId`, or want to check earlier runs before starting a new one after a failure or a cancellation.
+
+See [Benchmark a Schema Advisor plan](/products/cloud/api-reference/schema-advisor/schema-advisor-start-benchmark), [List Schema Advisor benchmarks](/products/cloud/api-reference/schema-advisor/schema-advisor-list-benchmarks), and [Update Schema Advisor benchmark status](/products/cloud/api-reference/schema-advisor/schema-advisor-update-benchmark-status) in the reference.
+
+## Deploy the change {#deploy-the-change}
+
+Before you touch production, fetch the plan's finalization details:
+
+```shell
+curl -sS --user "$KEY_ID:$KEY_SECRET" \
+  "$SA/plans/$PLAN_ID/finalization" | jq '.result | {mode, status, availability, sourceTable, applySql}'
+```
+
+This tells you a few important things:
+
+- `mode` decides the next step. `cutover` means a full table rebuild, and `in_place` means an `ALTER TABLE` change.
+- `availability.apply.allowed` says whether you can apply the change right now. If you can't, `availability.apply.reason` explains why.
+- `sourceTable` is the table that will change. Double-check that it's the one you expect.
+
+### Copy the table (full table rebuild only) {#copy-the-table}
+
+For a full table rebuild, Schema Advisor needs to copy all of your data into a new table with the new schema before it can swap the tables. The API calls this step a promotion.
+If your plan is an `ALTER TABLE` change, skip ahead to [applying the change](#apply-the-sql). Promoting one fails with `PROMOTION_NOT_APPLICABLE`.
+
+You can start a promotion with an empty body (`{}`), or set either of these options:
+
+- `candidate` controls which table the data is copied into. `auto` reuses the table from your benchmark if it still matches the plan and creates a new one otherwise. `reuseBenchmark` always reuses it and fails if it can't, and `create` always starts from a new table.
+- `verification` controls how the copy is checked. `rowCount` compares row counts, and `checksum` also compares a checksum of every row. A checksum is more thorough, but it has to scan both tables.
+
+```shell
+curl -sS -X POST --user "$KEY_ID:$KEY_SECRET" \
+  -H "Content-Type: application/json" \
+  "$SA/plans/$PLAN_ID/promotion" \
+  -d '{"candidate":"auto","verification":"rowCount"}'
+```
+
+A `202` means the copy has started, and a `200` means a promotion is already running for this plan. Either way, poll `GET $SA/plans/$PLAN_ID/promotion` until `status` is `completed`, `failed`, or `cancelled`.
+When it's `completed`, the new table has all of your data and `verification.result` is `matched`. Your live table still hasn't changed at this point.
+
+To stop a promotion that's still running, send `{"command":"cancel"}` to `PATCH .../promotion/status`.
+The new table is kept, so you can start the promotion again later, or dismiss the plan to drop it.
+
+See [Promote a Schema Advisor plan](/products/cloud/api-reference/schema-advisor/schema-advisor-start-promotion), [Get a Schema Advisor promotion](/products/cloud/api-reference/schema-advisor/schema-advisor-get-promotion), and [Update Schema Advisor promotion status](/products/cloud/api-reference/schema-advisor/schema-advisor-promotion-status-update) in the reference.
+
+### Apply the change {#apply-the-sql}
+
+To apply the change, send back the exact `applySql` from the latest finalization response as `expectedSql`.
+This is a safety check: it makes sure the SQL that runs is the SQL you reviewed. If the plan changed since you last fetched it,
+the call fails with `FINALIZATION_SQL_CHANGED`, and you'll need to fetch the finalization again and review the new SQL.
+
+```shell
+FINAL=$(curl -sS --user "$KEY_ID:$KEY_SECRET" "$SA/plans/$PLAN_ID/finalization")
+APPLY_SQL=$(printf '%s' "$FINAL" | jq -r '.result.applySql')
+
+curl -sS -X PATCH --user "$KEY_ID:$KEY_SECRET" \
+  -H "Content-Type: application/json" \
+  "$SA/plans/$PLAN_ID/finalization/status" \
+  -d "$(jq -n --arg sql "$APPLY_SQL" '{command:"apply", expectedSql:$sql}')"
+```
+
+<Warning>
+This step changes production.
+For a full table rebuild, your table name now points at the table with the new schema, and your original table is moved to the sandbox.
+For an `ALTER TABLE` change, the `ALTER` statement runs on your production table. It only applies to new data, so if the plan adds an index or a projection, you'll also need to [materialize it for existing data](#materialize-existing-data).
+</Warning>
+
+If a full table rebuild doesn't behave the way you expected, you can roll it back by calling `apply` again. This swaps the tables back, and the finalization status returns to `not_applied`.
+Fetch the finalization first, because `applySql` is different after the first swap and the old SQL won't match.
+Rolling back only works until you clean up.
+
+See [Update Schema Advisor finalization status](/products/cloud/api-reference/schema-advisor/schema-advisor-finalization-status-update) in the reference.
+
+### Materialize existing data {#materialize-existing-data}
+
+When an `ALTER TABLE` change adds an index or a projection, applying it only covers rows inserted from then on.
+To build it for the rows you already have, run the materialize command after `apply`.
+`materializeSql` holds one `MATERIALIZE INDEX` or `MATERIALIZE PROJECTION` statement for each index or projection the plan adds.
+Send it as `expectedSql` with `command` set to `materialize`, the same way you did for apply.
+
+```shell
+FINAL=$(curl -sS --user "$KEY_ID:$KEY_SECRET" "$SA/plans/$PLAN_ID/finalization")
+MATERIALIZE_SQL=$(printf '%s' "$FINAL" | jq -r '.result.materializeSql')
+
+curl -sS -X PATCH --user "$KEY_ID:$KEY_SECRET" \
+  -H "Content-Type: application/json" \
+  "$SA/plans/$PLAN_ID/finalization/status" \
+  -d "$(jq -n --arg sql "$MATERIALIZE_SQL" '{command:"materialize", expectedSql:$sql}')"
+```
+
+The call returns as soon as ClickHouse has queued the work. To follow progress, fetch the finalization and check `materialization.status`, which moves through `not_started`, `running`, and then `complete` or `failed`.
+If it fails, `materialization.error` has the most recent reason.
+
+```shell
+for attempt in $(seq 1 120); do
+  BODY=$(curl -sS --user "$KEY_ID:$KEY_SECRET" "$SA/plans/$PLAN_ID/finalization")
+  STATUS=$(printf '%s' "$BODY" | jq -r '.result.materialization.status // empty')
+  echo "${STATUS:-NO_STATUS}"
+  case "$STATUS" in
+    not_started|running)
+      sleep 5
+      ;;
+    complete|failed)
+      printf '%s\n' "$BODY" | jq '.result.materialization'
+      break
+      ;;
+    *)
+      printf '%s\n' "$BODY"
+      break
+      ;;
+  esac
+done
+```
+
+## Clean up {#clean-up}
+
+Cleanup drops the sandbox tables Schema Advisor created along the way.
+For a full table rebuild, the sandbox is where your original table ended up after the swap, so cleaning up also
+removes your ability to roll back. We recommend waiting until the new schema has handled real traffic for a while before you do this.
+Check that `availability.cleanup.allowed` is `true`, then send `cleanupSql` back:
+
+```shell
+FINAL=$(curl -sS --user "$KEY_ID:$KEY_SECRET" "$SA/plans/$PLAN_ID/finalization")
+CLEANUP_SQL=$(printf '%s' "$FINAL" | jq -r '.result.cleanupSql')
+
+curl -sS -X PATCH --user "$KEY_ID:$KEY_SECRET" \
+  -H "Content-Type: application/json" \
+  "$SA/plans/$PLAN_ID/finalization/status" \
+  -d "$(jq -n --arg sql "$CLEANUP_SQL" '{command:"cleanup", expectedSql:$sql}')"
+```
+
+After cleanup, the finalization status is `cleaned_up` and the plan is `complete`.
+If you're abandoning a plan rather than finishing it, [dismiss it](#approve-or-dismiss) instead, which also drops its sandbox tables.
+
+## Troubleshooting {#when-a-call-fails}
+
+| Status | What it usually means |
+| --- | --- |
+| `400` | Something in the request body is invalid, and `issues` points to the field. If there's a `code` instead, the plan can't accept this call, for example `PROMOTION_NOT_APPLICABLE` when you try to promote an `ALTER TABLE` change. |
+| `401` | The key ID and secret don't match any key. Check that you haven't swapped them, and that the key hasn't been deleted. |
+| `403` | The key belongs to a different organization or doesn't have the right permission, Schema Advisor isn't enabled for your organization, AI features are turned off for your organization, or your IP address isn't on the key's allow list. |
+| `404` | One of the IDs in the URL is wrong: the service, plan, benchmark, or recommendation. |
+| `409` | The plan isn't in the right state for this call. `code` tells you why, for example `PLAN_NOT_READY` or `FINALIZATION_SQL_CHANGED`. |
+| `429` | You've hit the [rate limit](/cloud/manage/api/api-overview#rate-limits). Wait for the number of seconds in `Retry-After`, then try again. |
+
+Some failures happen after the request itself succeeds, so you'll get a `200` but the plan, benchmark, or
+promotion will show a failed status. When that happens, `errorMessage` and `errorCode` explain what went wrong.
+
+## Use this guide with an agent {#give-this-flow-to-an-agent}
+
+You can hand this guide straight to an AI agent and have it run the steps for you.
+Every docs page has a Markdown version at the same URL with `.md` on the end, which is easier for agents to read:
+
+```shell
+curl -fsSL https://clickhouse.com/docs/products/cloud/features/ai-ml/schema-advisor-api.md
+```
+
+## Related pages {#related-pages}
+
+- [Schema Advisor](/products/cloud/features/ai-ml/schema-advisor)
+- [ClickHouse Cloud API](/cloud/manage/api/api-overview)
+- [Managing API keys](/cloud/manage/openapi)
+- [Schema Advisor API reference](/products/cloud/api-reference/schema-advisor/schema-advisor-list-plans)
+- [Query Advisor API reference](/products/cloud/api-reference/query-advisor/query-advisor-list-recommendations), for per-query recommendations
+- [`EXCHANGE`](/sql-reference/statements/exchange)
