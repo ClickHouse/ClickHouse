@@ -162,7 +162,7 @@ static void addToNullableIfNeeded(
 
     if (outputs.empty())
     {
-        auto column_type = std::make_shared<DataTypeUInt8>();
+        auto column_type = make_intrusive<DataTypeUInt8>();
         auto column = column_type->createColumnConst(0, 0);
         const auto * node = &actions_dag->addColumn(std::move(column), column_type, String(join_dummy_result_name));
         actions_after_join.push_back(node);
@@ -641,7 +641,7 @@ JoinStepLogical::removeUnusedColumns(const VectorWithMemoryTracking<size_t> & un
 
     if (plan.adds_dummy_output)
     {
-        auto column_type = std::make_shared<DataTypeUInt8>();
+        auto column_type = make_intrusive<DataTypeUInt8>();
         auto column = column_type->createColumnConst(0, 0);
         const auto * node = &actions_dag.addColumn(std::move(column), column_type, String(join_dummy_result_name));
         new_actions_after_join.push_back(node);
@@ -829,7 +829,7 @@ static JoinActionRef toBoolIfNeeded(JoinActionRef condition)
     if (WhichDataType(removeNullable(condition_type)).isUInt8())
         return condition;
 
-    DataTypePtr bool_type = std::make_shared<DataTypeUInt8>();
+    DataTypePtr bool_type = make_intrusive<DataTypeUInt8>();
     if (isNullableOrLowCardinalityNullable(condition_type))
         bool_type = makeNullable(bool_type);
 
@@ -907,7 +907,7 @@ static const ActionsDAG::Node * addTrimZeroBytes(ActionsDAG & dag, const Actions
     const auto & factory = FunctionFactory::instance();
     if (!isTuple(removeNullable(node->result_type)))
     {
-        auto string_type = std::make_shared<DataTypeString>();
+        auto string_type = make_intrusive<DataTypeString>();
         const auto & zero_byte = dag.addColumn(string_type->createColumnConst(1, String(1, '\0')), string_type, "'\\0'_String");
         return &dag.addFunction(factory.get("trimRight", nullptr), {node, &zero_byte}, {});
     }
@@ -917,7 +917,7 @@ static const ActionsDAG::Node * addTrimZeroBytes(ActionsDAG & dag, const Actions
 
     const auto other_tuple_type = removeLowCardinalityAndNullable(other_type);
     const auto & other_elements = assert_cast<const DataTypeTuple &>(*other_tuple_type).getElements();
-    auto index_type = std::make_shared<DataTypeUInt64>();
+    auto index_type = make_intrusive<DataTypeUInt64>();
     ActionsDAG::NodeRawConstPtrs elements;
     for (size_t i = 0; i < other_elements.size(); ++i)
     {
@@ -2446,6 +2446,8 @@ static QueryPlanNode buildPhysicalJoinImpl(
     }
 
     VectorWithMemoryTracking<const ActionsDAG::Node *> required_residual_nodes;
+    /// A condition can share nodes (`x + x` in a chain), so each node is visited once: the number of paths is exponential.
+    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> visited_condition_nodes;
     auto collect_required_input_nodes = [&](const JoinActionRef & condition)
     {
         if (!condition)
@@ -2456,6 +2458,8 @@ static QueryPlanNode buildPhysicalJoinImpl(
         {
             const auto * node = stack.top();
             stack.pop();
+            if (!visited_condition_nodes.insert(node).second)
+                continue;
             if (node->type == ActionsDAG::ActionType::INPUT)
             {
                 if (actions_after_join_fold.contains(node))
@@ -2518,12 +2522,15 @@ static QueryPlanNode buildPhysicalJoinImpl(
                 if (prepared_join_storage.storage_key_value)
                 {
                     /// The whole action is merged into the right-side DAG below, so the DAG gets only its inputs.
+                    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> visited;
                     StackWithMemoryTracking<const ActionsDAG::Node *> stack;
                     stack.push(action);
                     while (!stack.empty())
                     {
                         const auto * node = stack.top();
                         stack.pop();
+                        if (!visited.insert(node).second)
+                            continue;
                         if (node->type == ActionsDAG::ActionType::INPUT)
                             used_expressions.emplace_back(node, expression_actions);
                         for (const auto * child : node->children)
@@ -2562,6 +2569,9 @@ static QueryPlanNode buildPhysicalJoinImpl(
         for (const auto & expression : used_expressions)
             used_nodes.insert(expression.getNode());
 
+        /// The used expressions can share nodes (`p1 = p0 AND p0` chains), so each node is visited once,
+        /// not once per path: otherwise the walk takes exponential time in the depth of such a chain.
+        UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> visited;
         StackWithMemoryTracking<const ActionsDAG::Node *> stack;
         for (const auto * node : used_nodes)
             for (const auto * child : node->children)
@@ -2570,6 +2580,8 @@ static QueryPlanNode buildPhysicalJoinImpl(
         {
             const auto * node = stack.top();
             stack.pop();
+            if (!visited.insert(node).second)
+                continue;
             if (node->type == ActionsDAG::ActionType::INPUT)
             {
                 if (!used_nodes.contains(node))
@@ -3184,7 +3196,7 @@ VectorWithMemoryTracking<JoinActionRef> JoinStepLogical::getOutputActions() cons
 
 void JoinStepLogical::serializeSettings(QueryPlanSerializationSettings & settings, UInt64 version) const
 {
-    join_settings.updatePlanSettings(settings, version, join_operator);
+    join_settings.updatePlanSettings(settings, version);
     sorting_settings.updatePlanSettings(settings, version);
 }
 
@@ -3221,7 +3233,7 @@ void JoinStepLogical::serialize(Serialization & ctx) const
 
     writeVarUInt(1, ctx.out);
     auto actions_dag = expression_actions.getActionsDAG();
-    actions_dag->serialize(ctx.out, ctx.registry);
+    actions_dag->serialize(ctx.out, ctx.actions_dag_version, ctx.registry);
 
     /// Inputs of both sides can share a name (`__join_result_dummy`), so the side cannot be inferred from it.
     if (ctx.step_version >= 2)
@@ -3254,7 +3266,7 @@ void JoinStepLogical::serialize(Serialization & ctx) const
     /// optimizer or from its read of the right side, decides from it and ignores the bit. The byte
     /// is left out of a plan cache key because it differs between the single-node and the
     /// parallel-replicas plan build, and those two builds have to hash alike.
-    if (ctx.version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_JOIN_DECISIONS && !ctx.for_cache_key)
+    if (!ctx.for_cache_key)
     {
         UInt8 optimizer_flags = 0;
         if (optimized)
@@ -3315,7 +3327,7 @@ QueryPlanStepPtr JoinStepLogical::deserialize(Deserialization & ctx)
         if (num_dags != 1)
             throw Exception(ErrorCodes::INCORRECT_DATA, "JoinStepLogical deserialization expect 3 DAGs, got {}", num_dags);
 
-        actions_dag = ActionsDAG::deserialize(ctx.in, ctx.registry, ctx.context, ctx.max_type_complexity);
+        actions_dag = ActionsDAG::deserialize(ctx.in, ctx.actions_dag_version, ctx.registry, ctx.context, ctx.max_type_complexity);
     }
     auto id_to_node = actions_dag.getIdToNode();
 
@@ -3368,19 +3380,16 @@ QueryPlanStepPtr JoinStepLogical::deserialize(Deserialization & ctx)
     /// the disjunction push-down runs a second time there and duplicates a predicate the read already
     /// applies through PREWHERE.
     step->setDisjunctionsOptimizationApplied(flags & JOIN_LOGICAL_FLAG_DISJUNCTIONS_OPTIMIZATION_APPLIED);
-    if (ctx.version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_JOIN_DECISIONS)
-    {
-        UInt8 optimizer_flags = 0;
-        readIntBinary(optimizer_flags, ctx.in);
+    UInt8 optimizer_flags = 0;
+    readIntBinary(optimizer_flags, ctx.in);
 
-        step->optimized = bool(optimizer_flags & 1);
-        step->runtime_filter_declined_small_probe = bool(optimizer_flags & 2);
-        if (optimizer_flags & 4)
-            step->planned_algorithm = JoinAlgorithm::FULL_SORTING_MERGE;
-        step->sender_estimated_small_right_side = bool(optimizer_flags & 8);
-        step->has_runtime_filters = bool(optimizer_flags & 16);
-        step->inputs_sorted_by_key = bool(optimizer_flags & 32);
-    }
+    step->optimized = bool(optimizer_flags & 1);
+    step->runtime_filter_declined_small_probe = bool(optimizer_flags & 2);
+    if (optimizer_flags & 4)
+        step->planned_algorithm = JoinAlgorithm::FULL_SORTING_MERGE;
+    step->sender_estimated_small_right_side = bool(optimizer_flags & 8);
+    step->has_runtime_filters = bool(optimizer_flags & 16);
+    step->inputs_sorted_by_key = bool(optimizer_flags & 32);
     return step;
 }
 
