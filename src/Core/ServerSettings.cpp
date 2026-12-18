@@ -659,6 +659,13 @@ A server of version 26.11 or older can't load a table with the `SQL SECURITY` cl
 Changing this setting affects only tables created afterwards; the stored definitions of existing tables stay unchanged.
 </Note>
 )", 0)  \
+    DECLARE(Bool, create_table_as_table_function_with_engine, true, R"(
+If true, a new `CREATE TABLE t AS merge(...)` query is stored as `CREATE TABLE t (columns) ENGINE = Merge(...)`. The arguments are evaluated once, by the server that receives the query. The other hosts of `ON CLUSTER` and the other replicas of a `Replicated` database get the rewritten query.
+
+If false, the query is stored as written.
+
+Tables created before are not changed. Available since version 27.1.
+)", 0) \
     DECLARE(UInt64, max_build_vector_similarity_index_thread_pool_size, 16, R"(
 The maximum number of threads to use for building vector indexes.
 
