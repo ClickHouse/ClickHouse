@@ -19,12 +19,13 @@
 namespace DB::ErrorCodes
 {
     extern const int LOGICAL_ERROR;
+    extern const int UNEXPECTED_PACKET_FROM_SERVER;
 }
 
 namespace ProfileEvents
 {
 
-std::shared_ptr<DB::DataTypeEnum8> TypeEnum = std::make_shared<DB::DataTypeEnum8>(DB::DataTypeEnum8::Values{
+boost::intrusive_ptr<DB::DataTypeEnum8> TypeEnum = DB::make_intrusive<DB::DataTypeEnum8>(DB::DataTypeEnum8::Values{
     { "increment", static_cast<Int8>(INCREMENT)},
     { "gauge",     static_cast<Int8>(GAUGE)},
 });
@@ -150,12 +151,12 @@ DB::Block getSampleBlock()
 {
     using namespace DB;
     static const NamesAndTypesList column_names_and_types = {
-        {"host_name", std::make_shared<DataTypeString>()},
-        {"current_time", std::make_shared<DataTypeDateTime>()},
-        {"thread_id", std::make_shared<DataTypeUInt64>()},
+        {"host_name", make_intrusive<DataTypeString>()},
+        {"current_time", make_intrusive<DataTypeDateTime>()},
+        {"thread_id", make_intrusive<DataTypeUInt64>()},
         {"type", TypeEnum},
-        {"name", std::make_shared<DataTypeString>()},
-        {"value", std::make_shared<DataTypeInt64>()},
+        {"name", make_intrusive<DataTypeString>()},
+        {"value", make_intrusive<DataTypeInt64>()},
     };
 
     ColumnsWithTypeAndName temp_columns;
@@ -163,6 +164,22 @@ DB::Block getSampleBlock()
         temp_columns.emplace_back(name_and_type.type, name_and_type.name);
 
     return Block(std::move(temp_columns));
+}
+
+void checkBlockStructure(const DB::Block & block)
+{
+    using namespace DB;
+
+    static const Block sample_block = getSampleBlock();
+
+    /// Not `blocksHaveEqualStructure`: a sparse column of the expected type is as unusable for the
+    /// consumers as a column of another type.
+    if (!blocksHaveIdenticalStructure(sample_block, block))
+        throw Exception(
+            ErrorCodes::UNEXPECTED_PACKET_FROM_SERVER,
+            "Unexpected structure of a block with profile events: {}, expected: {}",
+            block.dumpStructure(),
+            sample_block.dumpStructure());
 }
 
 DB::Block getProfileEvents(
@@ -220,6 +237,11 @@ DB::Block getProfileEvents(
     /// after the queue creation decision was already made during connection setup.
     while (profile_queue && profile_queue->tryPop(curr_block))
     {
+        /// The blocks of the queue are the packets of other servers. They are checked where they are
+        /// received (see `Connection::receiveProfileEvents`), but the columns are appended below by position
+        /// and without a check of their types, so whatever has put a block into the queue, it must fit.
+        checkBlockStructure(curr_block);
+
         auto curr_columns = curr_block.getColumns();
         for (size_t j = 0; j < curr_columns.size(); ++j)
             columns[j]->insertRangeFrom(*curr_columns[j], 0, curr_columns[j]->size());

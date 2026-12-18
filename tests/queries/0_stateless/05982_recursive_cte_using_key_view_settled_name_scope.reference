@@ -1,0 +1,6 @@
+creation database	outer	3	7
+creation database	sibling	3	7
+creation database	seed	7	10	4
+other database	outer	3	7
+other database	sibling	3	7
+other database	seed	7	10	4
