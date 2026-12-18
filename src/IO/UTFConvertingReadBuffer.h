@@ -102,6 +102,10 @@ private:
     /// The range of the source offsets that the current working buffer was converted from (only for UTF-16/UTF-32).
     size_t converted_source_begin = 0;
     size_t converted_source_end = 0;
+    /// The number of bytes at the beginning of that range that do not produce converted data (the byte order mark).
+    /// They are charged as soon as any converted data is consumed, so that the offsets of a reader that consumed
+    /// whole characters match the source exactly for fixed-width characters.
+    size_t converted_source_skip = 0;
 };
 
 }

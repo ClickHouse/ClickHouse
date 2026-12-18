@@ -650,12 +650,14 @@ bool UTFConvertingReadBuffer::nextImpl()
         return false;
     }
 
+    bool first_conversion = false;
     if (!bom_detected)
     {
         /// The byte order mark is charged to the first converted buffer.
         converted_source_end = getDataOffsetMaybeCompressed(*impl);
         detectBOM();
         bom_detected = true;
+        first_conversion = true;
     }
 
     if (encoding == Encoding::UTF8)
@@ -689,6 +691,7 @@ bool UTFConvertingReadBuffer::nextImpl()
     if (encoding == Encoding::UTF16_LE || encoding == Encoding::UTF16_BE)
     {
         converted_source_begin = converted_source_end;
+        converted_source_skip = first_conversion ? 2 : 0;
         const bool converted = convertFromUTF16();
         converted_source_end = getDataOffsetMaybeCompressed(*impl);
         if (converted)
@@ -703,6 +706,7 @@ bool UTFConvertingReadBuffer::nextImpl()
     if (encoding == Encoding::UTF32_LE || encoding == Encoding::UTF32_BE)
     {
         converted_source_begin = converted_source_end;
+        converted_source_skip = first_conversion ? 4 : 0;
         const bool converted = convertFromUTF32();
         converted_source_end = getDataOffsetMaybeCompressed(*impl);
         if (converted)
@@ -739,9 +743,14 @@ std::optional<size_t> UTFConvertingReadBuffer::getConvertedSourceOffset(size_t c
     /// The products fit into 64 bits: all factors are bounded by the sizes of the buffers.
     const size_t source_size = converted_source_end - converted_source_begin;
     consumed = std::min(consumed, buffer_size);
-    if (consumed >= rewind)
+    if (consumed > rewind)
     {
-        return converted_source_begin + source_size * (consumed - rewind) / buffer_size;
+        const size_t skip = std::min(converted_source_skip, source_size);
+        return converted_source_begin + skip + (source_size - skip) * (consumed - rewind) / buffer_size;
+    }
+    if (consumed == rewind)
+    {
+        return converted_source_begin;
     }
 
     const size_t source_rewind = source_size * (rewind - consumed) / buffer_size;

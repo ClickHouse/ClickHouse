@@ -21,6 +21,7 @@ files = {
     'utf32.csv': b'\xff\xfe\x00\x00' + ('x\n' + lines).encode('utf-32-le'),
     'utf16.csv': b'\xfe\xff' + ('x\n' + lines).encode('utf-16-be'),
     'utf32.txt': b'\xff\xfe\x00\x00' + lines.encode('utf-32-le'),
+    'utf32.tsv': b'\xff\xfe\x00\x00' + ('x\n' + lines).encode('utf-32-le'),
     'utf32.jsonl': b'\xff\xfe\x00\x00' + json.encode('utf-32-le'),
     'utf32.json': b'\xff\xfe\x00\x00' + columns.encode('utf-32-le'),
 }
@@ -51,6 +52,9 @@ print(sys.argv[2], sys.argv[3], r['data'][0]['sum(length(x))'], 'OK' if size - 1
 check utf32.csv CSVWithNames "input_format_parallel_parsing = 0"
 check utf16.csv CSVWithNames "input_format_parallel_parsing = 0"
 check utf32.csv CSVWithNames "input_format_parallel_parsing = 1, max_parsing_threads = 2"
+# CSV and TSV read through a `PeekableReadBuffer` on top of the converting buffer.
+check utf32.csv CSVWithNames "input_format_parallel_parsing = 0, max_block_size = 1"
+check utf32.tsv TSVWithNames "input_format_parallel_parsing = 0, max_block_size = 1"
 check utf32.txt LineAsString "input_format_parallel_parsing = 0, max_block_size = 1"
 check utf32.txt LineAsString "input_format_parallel_parsing = 0"
 check utf32.jsonl JSONEachRow "input_format_parallel_parsing = 1, max_parsing_threads = 2"
