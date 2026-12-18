@@ -28,6 +28,13 @@ SELECT * FROM format(Protobuf, 'x IPv4', (SELECT formatRow('Protobuf', toInt32(-
 SET format_schema = 'syntax = "proto3"; message M { sfixed32 x = 1; }';
 SELECT * FROM format(Protobuf, 'x IPv4', (SELECT formatRow('Protobuf', toInt32(-2) AS x)));
 
+-- An address round-trips through `sint32`, and the 64-bit ZigZag encoding older versions wrote still reads as the same address.
+SET format_schema = 'syntax = "proto3"; message M { sint32 x = 1; }';
+SELECT * FROM format(Protobuf, 'x IPv4', (SELECT formatRow('Protobuf', toIPv4('128.0.0.0') AS x)));
+SELECT * FROM format(Protobuf, 'x IPv4', (SELECT formatRow('Protobuf', toIPv4('200.1.2.3') AS x)));
+SELECT * FROM format(Protobuf, 'x IPv4', (SELECT formatRow('Protobuf', toIPv4('255.255.255.255') AS x)));
+SELECT * FROM format(ProtobufSingle, 'x IPv4', '\x08\x86\x88\x88\x80\x19');
+
 SET format_schema = 'syntax = "proto3"; message M { double x = 1; }';
 SELECT * FROM format(ProtobufSingle, 'x Int128', '\x09\x00\x00\x00\x00\x00\x00\xf0\x7f'); -- { serverError PROTOBUF_BAD_CAST }
 SELECT * FROM format(ProtobufSingle, 'x IPv4', '\x09\x00\x00\x00\x00\x00\x00\xf0\x7f'); -- { serverError PROTOBUF_BAD_CAST }
