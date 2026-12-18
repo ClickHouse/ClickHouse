@@ -175,7 +175,7 @@ static bool mergeTreeReadCanBeCoordinated(const ReadFromMergeTree & read)
     /// `createParallelReplicasPlan` checks the read's context, where the planner may have disabled parallel replicas.
     /// Only a coordinated read has to pass it: a read which is only shipped, like the broadcast side of a join or the
     /// read of an `IN` set, is executed whole by every replica.
-    /// It also keeps a query that uses time series tags local, see `ClusterProxy::queryUsesTimeSeriesTags`.
+    /// It also keeps a query that uses time series tags from being distributed, see `ClusterProxy::queryUsesTimeSeriesTags`.
     return mergeTreeReadCanBeShipped(read) && ClusterProxy::canUseParallelReplicasOnInitiator(read.getContext());
 }
 
@@ -224,7 +224,7 @@ static bool subtreeIsShippable(const QueryPlan::Node * node)
 
     LOG_DEBUG(
         getLogger("ApplyParallelReplicas"),
-        "Keeping the plan fragment local: step '{}' is not serializable for remote execution",
+        "Not distributing the read: step '{}' is not serializable for remote execution",
         offending->step->getName());
     return false;
 }
@@ -287,7 +287,7 @@ static bool dagReferencesUnshippableSubquerySet(
         if (!from_subquery || !visited.insert(from_subquery).second)
             continue;
 
-        /// Marking a set of a fragment that stays local after all is harmless: only a serialized fragment reads the mark.
+        /// Marking a set of a fragment that is not shipped after all is harmless: only a serialized fragment reads the mark.
         if (setCanBeShippedAsValues(*from_subquery, transfer_limits))
         {
             from_subquery->markShippedAsValues();
@@ -300,7 +300,7 @@ static bool dagReferencesUnshippableSubquerySet(
             const auto ast = from_subquery->getSourceAST();
             LOG_DEBUG(
                 getLogger("ApplyParallelReplicas"),
-                "Keeping the plan fragment local: IN-subquery set {} was built without its values, and its plan was consumed",
+                "Not distributing the read: IN-subquery set {} was built without its values, and its plan was consumed",
                 ast ? ast->formatForLogging(/*max_length=*/ 1000) : node.result_name);
             return true;
         }
@@ -309,7 +309,7 @@ static bool dagReferencesUnshippableSubquerySet(
         {
             LOG_DEBUG(
                 getLogger("ApplyParallelReplicas"),
-                "Keeping the plan fragment local: step '{}' of an IN-subquery set is not serializable for "
+                "Not distributing the read: step '{}' of an IN-subquery set is not serializable for "
                 "remote execution",
                 offending->step->getName());
             return true;
@@ -320,7 +320,7 @@ static bool dagReferencesUnshippableSubquerySet(
         {
             LOG_DEBUG(
                 getLogger("ApplyParallelReplicas"),
-                "Keeping the plan fragment local: an IN-subquery set reads a table that cannot be read on a replica");
+                "Not distributing the read: an IN-subquery set reads a table that cannot be read on a replica");
             return true;
         }
 
@@ -332,7 +332,7 @@ static bool dagReferencesUnshippableSubquerySet(
         {
             LOG_DEBUG(
                 getLogger("ApplyParallelReplicas"),
-                "Keeping the plan fragment local: an IN-subquery set is not deterministic, so every replica "
+                "Not distributing the read: an IN-subquery set is not deterministic, so every replica "
                 "would build a different one");
             return true;
         }
@@ -424,8 +424,8 @@ static bool checkQueryPlanActionDAGs(const QueryPlan::Node * node, const std::fu
     return false;
 }
 
-/// True if any step in the fragment references a subquery set which cannot be shipped. Used to keep that
-/// fragment local instead of shipping it. Marks the sets that the fragment ships as their values.
+/// True if any step in the fragment references a subquery set which cannot be shipped: the fragment is not shipped then,
+/// and the read is not distributed. Marks the sets that the fragment ships as their values.
 static bool fragmentHasUnshippableSubquerySet(const QueryPlan::Node * node, const SizeLimits & transfer_limits)
 {
     UnorderedSetWithMemoryTracking<const FutureSetFromSubquery *> visited;
@@ -817,8 +817,8 @@ public:
 
         /// The fragment is serialized and shipped to the replicas. An `IN` set is shipped as its values if it is already
         /// built with them, and otherwise as its subquery plan, so a referenced set with neither makes the whole
-        /// fragment unserializable. Keep it local: leaving the split marker unconverted makes it a
-        /// pass-through, so the read runs single-node.
+        /// fragment unserializable. Then the fragment is dropped: leaving the split marker unconverted makes it a
+        /// pass-through, so the original plan runs single-node.
         const auto & settings = context->getSettingsRef();
         const SizeLimits transfer_limits(
             settings[Setting::max_rows_to_transfer], settings[Setting::max_bytes_to_transfer], OverflowMode::BREAK);
