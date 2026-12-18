@@ -9,7 +9,6 @@
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeTuple.h>
-#include <DataTypes/TypeTree.h>
 #include <Columns/ColumnString.h>
 #include <Core/Settings.h>
 #include <Interpreters/castColumn.h>
@@ -112,6 +111,8 @@ static void validateNestedTypesForAccurateCastOrNull(const DataTypePtr & type)
 
 struct FunctionConvertSettings;
 using FunctionConvertSettingsPtr = std::shared_ptr<const FunctionConvertSettings>;
+
+ColumnPtr castColumnWithInitiatorTimeZone(ColumnWithTypeAndName source, const DataTypePtr & result_type, std::string_view time_zone);
 
 FunctionConvertSettingsPtr createFunctionConvertSettings(
     const ContextPtr & context,
@@ -409,23 +410,7 @@ public:
         if (argument.type->equals(*result_type))
             return castColumn(argument, result_type);
 
-        /// `NativeReader` reconstructs even nested implicit time zones in the initiator's session.
-        /// Keep the type name implicit when the shard session already has that time zone.
-        const auto time_zone = arguments[2].column->getDataAt(0);
-        auto source = argument;
-        source.type = rewriteTypeTree(
-            source.type,
-            [time_zone](const DataTypePtr & type) -> DataTypePtr
-            {
-                if (!isDateTimeOrDateTime64(*type) || !getDateTimeTimezone(*type).empty())
-                    return type;
-                const auto zone = time_zone == getDateLUTTimeZone(DateLUT::instance()) ? std::string_view{} : time_zone;
-                if (const auto * dt64 = typeid_cast<const DataTypeDateTime64 *>(type.get()))
-                    return make_intrusive<DataTypeDateTime64>(dt64->getScale(), zone);
-                return make_intrusive<DataTypeDateTime>(zone);
-            },
-            CustomizationPolicy::Keep);
-        return castColumn(source, result_type);
+        return castColumnWithInitiatorTimeZone(argument, result_type, arguments[2].column->getDataAt(0));
     }
 };
 

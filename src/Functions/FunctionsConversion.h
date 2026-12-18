@@ -149,6 +149,8 @@ struct FunctionConvertSettings
     /// was derived from instead (see `getFormatSettingsHash`).
     const UInt64 format_settings_hash;
     const TupleElementsMatching tuple_elements_matching;
+    /// Only `__castColumn` needs to reconstruct implicit time zones in runtime `Dynamic` types.
+    const DateLUTImpl * initiator_time_zone = nullptr;
 
     /// Note: context may be nullptr (i.e. via castColumn())
     explicit FunctionConvertSettings(const ContextPtr & context, FormatSettings::DateTimeOverflowBehavior datetime_overflow_behavior_,
@@ -210,6 +212,7 @@ struct FunctionConvertSettings
         , format_settings(normalizeNestedConversionFormatSettings(base.format_settings))
         , format_settings_hash(base.format_settings_hash)
         , tuple_elements_matching(base.tuple_elements_matching)
+        , initiator_time_zone(base.initiator_time_zone)
     {
     }
 
@@ -238,6 +241,8 @@ struct FunctionConvertSettings
         hash.update(cast_string_to_date_time_mode);
         hash.update(format_settings_hash);
         hash.update(static_cast<UInt8>(tuple_elements_matching));
+        if (initiator_time_zone)
+            hash.update(getDateLUTTimeZone(*initiator_time_zone));
     }
 };
 
@@ -6568,6 +6573,9 @@ private:
 
 }
 
+
+/// Apply the same context-free conversion as `castColumn` to the types a remote read would reconstruct.
+ColumnPtr castColumnWithInitiatorTimeZone(ColumnWithTypeAndName source, const DataTypePtr & result_type, std::string_view time_zone);
 
 /// `context` may be nullptr.
 FunctionConvertSettingsPtr createFunctionConvertSettings(

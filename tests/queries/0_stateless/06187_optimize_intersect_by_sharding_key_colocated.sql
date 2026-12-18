@@ -31,6 +31,13 @@ DROP TABLE IF EXISTS l_dist_hash_06187;
 DROP TABLE IF EXISTS r_dist_hash_06187;
 DROP TABLE IF EXISTS l_dist_cast_06187;
 DROP TABLE IF EXISTS r_dist_cast_06187;
+DROP TABLE IF EXISTS dyn_write_06187;
+DROP TABLE IF EXISTS dyn_read_06187;
+DROP TABLE IF EXISTS dyn_expected_06187;
+DROP TABLE IF EXISTS shard_0.dyn_local_06187;
+DROP TABLE IF EXISTS shard_1.dyn_local_06187;
+DROP TABLE IF EXISTS shard_0.dyn_expected_local_06187;
+DROP TABLE IF EXISTS shard_1.dyn_expected_local_06187;
 DROP TABLE IF EXISTS l_dist_dt_06187;
 DROP TABLE IF EXISTS r_dist_dt_06187;
 DROP TABLE IF EXISTS shard_0.l_local_06187;
@@ -463,6 +470,55 @@ SELECT k FROM (
 ) ORDER BY k
 SETTINGS optimize_intersect_by_sharding_key = 1;
 
+SELECT 'dynamic_time_zone';
+-- `Dynamic` only exposes the stored time zones at execution. Force `shared_v` into shared storage.
+SET session_timezone = 'UTC';
+CREATE TABLE shard_0.dyn_local_06187 (k UInt64, v Dynamic, shared_v Dynamic(max_types=0), explicit_v Dynamic) ENGINE = Memory;
+CREATE TABLE shard_1.dyn_local_06187 AS shard_0.dyn_local_06187;
+CREATE TABLE shard_0.dyn_expected_local_06187 (k UInt64, v String, shared_v String, explicit_v String) ENGINE = Memory;
+CREATE TABLE shard_1.dyn_expected_local_06187 AS shard_0.dyn_expected_local_06187;
+CREATE TABLE dyn_write_06187 AS shard_0.dyn_local_06187
+ENGINE = Distributed('test_cluster_two_shards_different_databases', '', 'dyn_local_06187', k);
+CREATE TABLE dyn_read_06187 AS shard_0.dyn_expected_local_06187
+ENGINE = Distributed('test_cluster_two_shards_different_databases', '', 'dyn_local_06187', k);
+CREATE TABLE dyn_expected_06187 AS shard_0.dyn_expected_local_06187
+ENGINE = Distributed('test_cluster_two_shards_different_databases', '', 'dyn_expected_local_06187', k);
+
+INSERT INTO dyn_write_06187 SELECT 0,
+    toDateTime('2020-01-01 00:00:00')::Dynamic,
+    CAST(toDateTime64('2020-01-01 00:00:00.123', 3), 'Dynamic(max_types=0)'),
+    toDateTime('2020-01-01 00:00:00', 'UTC')::Dynamic;
+INSERT INTO dyn_expected_06187 VALUES (0, '2020-01-01 09:00:00', '2020-01-01 09:00:00.123', '2020-01-01 00:00:00');
+
+SET session_timezone = 'Asia/Tokyo';
+SELECT countIf(explain LIKE '%ReadFromRemote%') FROM (
+    EXPLAIN
+    SELECT k, v, shared_v, explicit_v FROM dyn_read_06187
+    INTERSECT ALL
+    SELECT k, v, shared_v, explicit_v FROM dyn_expected_06187
+    SETTINGS optimize_intersect_by_sharding_key = 1
+);
+SELECT count() FROM (
+    SELECT k, v, shared_v, explicit_v FROM dyn_read_06187
+    INTERSECT ALL
+    SELECT k, v, shared_v, explicit_v FROM dyn_expected_06187
+) SETTINGS optimize_intersect_by_sharding_key = 0;
+SELECT count() FROM (
+    SELECT k, v, shared_v, explicit_v FROM dyn_read_06187
+    INTERSECT ALL
+    SELECT k, v, shared_v, explicit_v FROM dyn_expected_06187
+) SETTINGS optimize_intersect_by_sharding_key = 1;
+SELECT count() FROM (
+    SELECT k, v, shared_v, explicit_v FROM dyn_read_06187
+    INTERSECT DISTINCT
+    SELECT k, v, shared_v, explicit_v FROM dyn_expected_06187
+) SETTINGS optimize_intersect_by_sharding_key = 0;
+SELECT count() FROM (
+    SELECT k, v, shared_v, explicit_v FROM dyn_read_06187
+    INTERSECT DISTINCT
+    SELECT k, v, shared_v, explicit_v FROM dyn_expected_06187
+) SETTINGS optimize_intersect_by_sharding_key = 1;
+
 -- The implicit time zone must come from the initiator at query time, not from the shard table at creation.
 -- An explicit `UTC` and the default `castColumn` fractional formatting must be preserved.
 SET session_timezone = 'UTC', allow_suspicious_low_cardinality_types = 1;
@@ -536,6 +592,13 @@ DROP TABLE l_dist_hash_06187;
 DROP TABLE r_dist_hash_06187;
 DROP TABLE l_dist_cast_06187;
 DROP TABLE r_dist_cast_06187;
+DROP TABLE dyn_write_06187;
+DROP TABLE dyn_read_06187;
+DROP TABLE dyn_expected_06187;
+DROP TABLE shard_0.dyn_local_06187;
+DROP TABLE shard_1.dyn_local_06187;
+DROP TABLE shard_0.dyn_expected_local_06187;
+DROP TABLE shard_1.dyn_expected_local_06187;
 DROP TABLE l_dist_dt_06187;
 DROP TABLE r_dist_dt_06187;
 DROP TABLE shard_0.l_local_06187;

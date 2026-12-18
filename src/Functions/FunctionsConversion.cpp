@@ -4322,6 +4322,25 @@ FunctionCast::WrapperType FunctionCast::createVariantWrapper(const DataTypePtr &
     return createColumnToVariantWrapper(from_type, assert_cast<const DataTypeVariant &>(*to_type));
 }
 
+/// A remote read reconstructs implicit time zones in the initiator's session. Rebuild the type
+/// even if the sessions agree: the stored column can predate the current shard session.
+static DataTypePtr withInitiatorTimeZone(const DataTypePtr & source, const DateLUTImpl & time_zone)
+{
+    return rewriteTypeTree(
+        source,
+        [&time_zone](const DataTypePtr & type) -> DataTypePtr
+        {
+            if (!isDateTimeOrDateTime64(*type) || !getDateTimeTimezone(*type).empty())
+                return type;
+            /// Keep the type name implicit when the shard session already has that time zone.
+            const std::string_view zone = &time_zone == &DateLUT::instance() ? std::string_view{} : getDateLUTTimeZone(time_zone);
+            if (const auto * dt64 = typeid_cast<const DataTypeDateTime64 *>(type.get()))
+                return make_intrusive<DataTypeDateTime64>(dt64->getScale(), zone);
+            return make_intrusive<DataTypeDateTime>(zone);
+        },
+        CustomizationPolicy::Keep);
+}
+
 FunctionCast::WrapperType FunctionCast::createDynamicToColumnWrapper(const DataTypePtr & to_type, bool report_failures_as_null) const
 {
     const bool reports_failures = cast_type == CastType::accurateOrNull
@@ -4341,6 +4360,9 @@ FunctionCast::WrapperType FunctionCast::createDynamicToColumnWrapper(const DataT
             /// Types without values are not converted, so they cannot fail the conversion.
             if (args[0].column->empty())
                 return nullptr;
+            /// Both regular and shared variants expose their actual source type only here.
+            if (settings.initiator_time_zone)
+                args[0].type = withInitiatorTimeZone(args[0].type, *settings.initiator_time_zone);
             wrapper = prepareUnpackDictionaries(args[0].type, result_type);
         }
 
@@ -5444,6 +5466,14 @@ FunctionCast::WrapperType FunctionCast::prepareImpl(const DataTypePtr & from_typ
             from_type->getName(), to_type->getName());
 }
 
+}
+
+ColumnPtr castColumnWithInitiatorTimeZone(ColumnWithTypeAndName source, const DataTypePtr & result_type, std::string_view time_zone)
+{
+    auto settings = std::make_shared<FunctionConvertSettings>(nullptr, FormatSettings::DateTimeOverflowBehavior::Saturate);
+    settings->initiator_time_zone = &DateLUT::instance(time_zone);
+    source.type = detail::withInitiatorTimeZone(source.type, *settings->initiator_time_zone);
+    return detail::castColumnWithSettings(source, result_type, settings, CastType::nonAccurate);
 }
 
 FunctionConvertSettingsPtr createFunctionConvertSettings(
