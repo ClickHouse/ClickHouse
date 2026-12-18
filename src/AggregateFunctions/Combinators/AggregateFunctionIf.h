@@ -288,6 +288,28 @@ public:
         nested_func->insertMergeResultInto(place, to, arena);
     }
 
+    void insertResultIntoBatch(
+        size_t row_begin,
+        size_t row_end,
+        AggregateDataPtr * places,
+        size_t place_offset,
+        IColumn & to,
+        Arena * arena) const override
+    {
+        nested_func->insertResultIntoBatch(row_begin, row_end, places, place_offset, to, arena);
+    }
+
+    void insertResultIntoBatchWithoutDestroying(
+        size_t row_begin,
+        size_t row_end,
+        const AggregateDataPtr * places,
+        size_t place_offset,
+        IColumn & to,
+        Arena * arena) const override
+    {
+        nested_func->insertResultIntoBatchWithoutDestroying(row_begin, row_end, places, place_offset, to, arena);
+    }
+
     void rollbackInsertResult(ConstAggregateDataPtr __restrict place, IColumn & to) const noexcept override
     {
         nested_func->rollbackInsertResult(place, to);
