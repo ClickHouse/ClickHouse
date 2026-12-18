@@ -20,7 +20,7 @@
 /// `Aggregator::executeFrozenImpl`). When the aggregation's records combine, a kernel stages them through
 /// one of two combiners, as the gate of the tails decides (see `AdaptiveTailsGate`): one folds the misses of
 /// a key into the tail of its partition, and the other only the repeats of the previous miss. The driver of
-/// the kernels, `combineRowMisses` in `Producer.cpp`, runs their probe loop through the combiners and hands
+/// the kernels, `combineRowMisses` in `ProducerImpl.h`, runs their probe loop through the combiners and hands
 /// them the parts of the producer they work on. Otherwise a stager stages every miss as a record of its own.
 /// Some blocks whose rows all miss while the tails are closed skip the kernel, and a third combiner stages
 /// them with the records of the second (see `AdaptiveBypassedRunCombiner`).
