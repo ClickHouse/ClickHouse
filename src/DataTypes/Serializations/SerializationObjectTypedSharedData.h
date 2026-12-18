@@ -18,22 +18,30 @@ namespace ErrorCodes
 extern const int NOT_IMPLEMENTED;
 }
 
-/// Serialization of the typed shared data of a JSON column: the typed paths declared SHARED, stored together in a
-/// constant number of streams inside a MergeTree part instead of a set of streams per path. Paths are sorted by name
-/// and everything on disk refers to a path by its position in this order. Streams:
-/// - ObjectTypedSharedDataHeader (.header): <serialization version>, written by the prefix once per Wide part and per
-///   granule in Compact parts. In Wide parts the suffix appends, per path, <compressed bytes> <uncompressed bytes> of
-///   the path's data in the part; paths share compressed blocks, so the compressed bytes are apportioned by the
+/// Serialization of the typed shared data of a JSON column: the typed paths declared SHARED, stored inside a MergeTree
+/// part in one of two layouts. Paths are sorted by name and everything on disk refers to a path by its position in
+/// this order. The stream ObjectTypedSharedDataHeader (.header) starts with <layout>, written by the prefix once per
+/// Wide part and per granule in Compact parts.
+///
+/// Layout SEPARATE, written in Compact parts and in the typed shared data nested in values (both have the Compact
+/// data_part_type) when there are at most max_shared_typed_paths_to_store_separately_in_compact_parts paths: after the
+/// header, every path in the streams of its type behind ObjectTypedSharedDataPaths and ObjectTypedPath (.paths.<path>),
+/// in path order, in the prefix, the data and the suffix. Each reader reads its paths like ordinary typed paths.
+///
+/// Layout PLAIN: the paths together in a constant number of streams instead of a set of streams per path:
+/// - ObjectTypedSharedDataHeader: in Wide parts the suffix appends, per path, <compressed bytes> <uncompressed bytes>
+///   of the path's data in the part; paths share compressed blocks, so the compressed bytes are apportioned by the
 ///   stream's ratio.
 /// - ObjectTypedSharedDataPathsData (.paths_data): per granule, per path: <the path's data of the granule, prefix and
 ///   all substreams of the path type, serialized like a column of a Compact part with a fresh state>. A block is cut
 ///   before a substream once the open block holds min_compress_block_size bytes, and after the granule's last path.
 /// - ObjectTypedSharedDataPathsMarks (.paths_marks): per granule: <number of rows>, then per path <start of the
 ///   path's data in .paths_data>, as varint deltas.
-/// Readers of some paths (SerializationObjectTypedSharedDataPath, SerializationSubObjectTypedSharedData) share the work
-/// of a call: the first of them decodes every requested path of the call's granules, seeking to their marks, and
-/// caches the columns; the others take them from the substreams cache. The whole column decodes every granule
-/// sequentially. Every reader's prefix registers its paths in the structure state shared by the readers of a column.
+/// In this layout readers of some paths (SerializationObjectTypedSharedDataPath, SerializationSubObjectTypedSharedData)
+/// share the work of a call: the first of them decodes every requested path of the call's granules, seeking to their
+/// marks, and caches the columns; the others take them from the substreams cache. The whole column decodes every
+/// granule sequentially. Every reader's prefix registers its paths in the structure state shared by the readers of a
+/// column.
 class SerializationObjectTypedSharedData final : public SimpleTextSerialization
 {
 public:
@@ -87,10 +95,16 @@ public:
     void deserializeText(IColumn &, ReadBuffer &, const FormatSettings &, bool) const override { throwNoSerialization(); }
     bool tryDeserializeText(IColumn &, ReadBuffer &, const FormatSettings &, bool) const override { throwNoSerialization(); }
 
+    enum class Layout : UInt8
+    {
+        PLAIN = 1,
+        SEPARATE = 2,
+    };
+
     /// The header, read once per part and shared by all readers of the column.
     struct Header
     {
-        MergeTreeObjectTypedSharedDataSerializationVersion serialization_version = MergeTreeObjectTypedSharedDataSerializationVersion::V1;
+        Layout layout = Layout::PLAIN;
         /// Per path, the bytes of its data in the part; written by the suffix of a Wide part, empty in Compact parts.
         std::vector<Substream::SizeHint> path_sizes;
     };

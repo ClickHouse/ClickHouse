@@ -313,7 +313,7 @@ DataTypePtr setTypeComparingBytes(const DataTypePtr & type)
         return type;
     return rewriteTypeTree(
         type,
-        [](const DataTypePtr & nested) -> DataTypePtr { return isBool(nested) ? std::make_shared<DataTypeUInt8>() : nested; },
+        [](const DataTypePtr & nested) -> DataTypePtr { return isBool(nested) ? make_intrusive<DataTypeUInt8>() : nested; },
         CustomizationPolicy::Keep);
 }
 
@@ -1267,7 +1267,7 @@ void AdaptiveSetRuntimeFilter::serialize(WriteBuffer & out)
     auto values = exact_filter->getValuesColumn();
     writeVarUInt(values->size(), out);
     Block block({ColumnWithTypeAndName(values, recursiveRemoveLowCardinality(filter_column_target_type), "values")});
-    NativeWriter writer(out, DBMS_TCP_PROTOCOL_VERSION, std::make_shared<const Block>(block.cloneEmpty()));
+    NativeWriter writer(out, DBMS_DISTRIBUTED_PLAN_NATIVE_REVISION, std::make_shared<const Block>(block.cloneEmpty()));
     writer.write(block);
 }
 
@@ -1340,7 +1340,7 @@ AdaptiveSetRuntimeFilter AdaptiveSetRuntimeFilter::deserialize(
         Block block;
         {
             LimitReadBuffer limited(in, {.read_no_more = max_state_bytes});
-            block = NativeReader(limited, DBMS_TCP_PROTOCOL_VERSION).read();
+            block = NativeReader(limited, DBMS_DISTRIBUTED_PLAN_NATIVE_REVISION).read();
         }
         if (block.columns() != 1 || block.rows() != rows || !block.getByPosition(0).type->equals(*element_type))
             throw Exception(ErrorCodes::INCORRECT_DATA, "Runtime filter values have unexpected structure: {}", block.dumpStructure());
@@ -1726,7 +1726,7 @@ static const ActionsDAG::Node * convertRuntimeFilterToKeyConditionDAG(
             CityHash_v1_0_2::uint128{}, ASTPtr{}, ColumnsWithTypeAndName{set_values}, false, SizeLimits{});
         auto set_column = ColumnConst::create(ColumnSet::create(1, std::move(future_set)), 0);
         const auto & set_node
-            = dag.addColumn(std::move(set_column), std::make_shared<DataTypeSet>(), "__runtime_filter_in_set_" + key_name);
+            = dag.addColumn(std::move(set_column), make_intrusive<DataTypeSet>(), "__runtime_filter_in_set_" + key_name);
         LOG_DEBUG(
             getLogger("JoinRuntimeFilterIndexAnalysis"),
             "Index analysis engaged on join key '{}': pruning by exact IN-set of {} value(s)",

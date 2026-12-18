@@ -249,7 +249,10 @@ bytes) replace it to SipHash128
     DECLARE(Bool, escape_index_filenames, true, R"(
 Prior to 26.1 we didn't escape special symbols in filenames created for secondary indices, which could lead to issues with some
 characters in index names producing broken parts. This is added purely for compatibility reasons. It should not be changed unless you
-are reading old parts with indices using non-ascii characters in their names.
+are reading old parts with indices whose names contain characters other than ASCII letters, digits and underscores.
+
+Since version 26.12, the setting is read-only: `ALTER TABLE ... MODIFY SETTING` and `ALTER TABLE ... RESET SETTING` cannot change it.
+To use such an old index again, rebuild it with `ALTER TABLE ... MATERIALIZE INDEX`.
 )", 0, \
         {"26.1", false, true, "Escape non-ascii characters in filenames created for indices"}) \
     DECLARE(UInt64, max_file_name_length, 127, R"(
@@ -357,7 +360,8 @@ Escape special symbols in filenames created for subcolumns of Variant data type 
     DECLARE(Bool, share_nested_offsets, true, R"(
 When enabled (default), Array columns with dotted names that share a common prefix (e.g. n.a and n.b)
 are treated as part of a Nested structure: they share a single offsets file on disk (e.g. n.size0),
-and their array sizes are validated to be equal during INSERT.
+and their array sizes are validated to be equal during INSERT. As n.size0 names the shared array sizes,
+no Array column can be named n.size0 then.
 When disabled, each Array column gets its own independent offset file, dotted names carry no special
 semantics, and a scalar column may coexist with dotted Array columns sharing the same prefix
 (e.g. n UInt32 alongside n.a Array(String)). This setting is immutable after table creation.
@@ -493,10 +497,18 @@ Smaller values reduce peak memory during merges of JSON columns with many unique
     DECLARE(MergeTreeObjectTypedSharedDataSerializationVersion, object_typed_shared_data_serialization_version, "v1", R"(
 Serialization version of the typed shared data inside JSON data type: the structure that stores the typed paths declared `SHARED` in a part together, in a constant number of files, instead of a separate set of files per path.
 
+Applies to Wide parts, and to Compact parts that do not store their `SHARED` paths separately (see `max_shared_typed_paths_to_store_separately_in_compact_parts`).
+
 Possible values:
 - `v1` - for each granule the data of every `SHARED` path in path order, with the start of every path's data recorded in a marks stream, so that a read of some paths decodes only them.
 )", 0, \
         {"26.11", "v1", "v1", "New setting"}) \
+    DECLARE(UInt64, max_shared_typed_paths_to_store_separately_in_compact_parts, 256, R"(
+In Compact parts, the typed paths declared `SHARED` in a JSON type are stored like ordinary typed paths, each in substreams of its own, if the type has at most this many of them; otherwise they are stored together as in Wide parts. A Compact part has a single data file, so separate substreams cost no files, but every substream adds marks and an entry to the list of the part's substreams. A narrow read then decompresses only its paths.
+
+`0` - the `SHARED` paths are always stored together. Parts that store them separately cannot be read by versions before 26.12.
+)", 0, \
+        {"27.1", 0, 256, "New setting. Compact parts store up to 256 SHARED typed paths of JSON separately; 0 keeps the previous layout, which older versions read"}) \
     DECLARE(MergeTreeDynamicSerializationVersion, dynamic_serialization_version, "v3", R"(
 Serialization version for Dynamic data type. Required for compatibility.
 
@@ -964,6 +976,13 @@ ALTER TABLE tab MODIFY SETTING exclude_materialize_skip_indexes_on_merge = '';
 ```
 )", 0, \
         {"25.10", "", "", "New setting."}) \
+    DECLARE(Bool, merge_text_indexes_and_projections_on_delete_only_merges, true, R"(
+When enabled, merges that can only delete source rows (e.g. merges in `ReplacingMergeTree` and `CollapsingMergeTree`,
+merges applying lightweight deletes or `TTL ... DELETE`) merge text indexes and projections with the `_part_offset` column
+instead of rebuilding them for the resulting part. A text index of a column is still built for the resulting part
+when a vertical merge keeps at most a tenth of the source rows.
+)", 0, \
+        {"26.12", false, true, "New setting to merge text indexes and projections with the `_part_offset` column instead of rebuilding them in merges that can only delete rows"}) \
     DECLARE(NonZeroUInt64, text_index_dictionary_block_size, 8192, R"(
 Default dictionary block size for text indexes.
 Can be overridden by explicit `dictionary_block_size` index argument.
@@ -1000,6 +1019,11 @@ which stores token positions to support exact phrase matching.
 )", BETA, allow_experimental_text_index_phrase_search, \
         {"26.12", false, true, "Make phrase search Beta and enable it by default. Added an alias for setting `allow_experimental_text_index_phrase_search`."}, \
         {"26.7", false, false, "New setting"}) \
+    DECLARE(Bool, allow_experimental_text_index_scoring, false, R"(
+Allow creating text indexes with the experimental `scoring` argument
+which stores the per-row weights of the tokens (term frequencies) and document lengths to support BM25 relevance scoring.
+)", EXPERIMENTAL, \
+        {"27.1", false, false, "New setting to gate the experimental `scoring` text index argument that stores BM25 scoring data in the `v3_with_scoring` text index format."}) \
     DECLARE(MergeTreeTextIndexSerializationVersion, text_index_serialization_version, MergeTreeTextIndexSerializationVersion::V2_WithPositions, R"(
 The preferred on-disk serialization format version for writing text indexes.
 
@@ -1015,6 +1039,7 @@ Possible values:
 - `v0_initial` — The original format. Does not persist the posting list codec type.
 - `v1_with_codec` — Persists the posting list codec type in the text index header.
 - `v2_with_positions` — Persists token positions for indexes with `support_phrase_search`.
+- `v3_with_scoring` — Persists the per-row weights of the tokens (term frequencies) and document lengths for indexes with `scoring = 'bm25'`.
 )", 0, \
         {"26.8", "v1_with_codec", "v2_with_positions", "Allow the 'v2_with_positions' text index format that persists token positions for phrase search. Reverts to 'v1_with_codec' under older compatibility so that newer servers keep writing the format that older servers can read during a rolling upgrade."}, \
         {"26.6", "v0_initial", "v1_with_codec", "New setting. Controls the on-disk format version of text indexes. Reverts to 'v0_initial' under older compatibility so that newer servers keep writing the previous format that older servers can read during a rolling upgrade."}) \
@@ -2446,6 +2471,7 @@ Compress in memory values of index granularity if it is possible
 )", 0) \
     DECLARE(Int64, merge_with_ttl_timeout, 3600 * 4, R"(
 Minimum delay in seconds before repeating a merge with delete TTL in the same partition.
+The merges with `GROUP BY` TTL are delayed in the same way, separately from the merges with delete TTL.
 With `persist_ttl_merge_times`, the delay is kept after a server restart too.
 )", 0) \
     DECLARE(Int64, merge_with_recompression_ttl_timeout, 3600 * 4, R"(
@@ -2453,7 +2479,7 @@ Minimum delay in seconds before repeating a merge with recompression TTL in the 
 With `persist_ttl_merge_times`, the delay is kept after a server restart too.
 )", 0) \
     DECLARE(Bool, persist_ttl_merge_times, false, R"(
-Store the time of the last merge with delete TTL and of the last merge with recompression TTL in the
+Store the time of the last merge with delete TTL, with `GROUP BY` TTL and with recompression TTL in the
 `ttl.txt` file of the parts, and count `merge_with_ttl_timeout` and `merge_with_recompression_ttl_timeout`
 from it. Without it, the time is kept only in memory: after a server restart every partition with expired
 rows gets a TTL merge at once, and every replica of a `ReplicatedMergeTree` table counts the timeout
@@ -2485,6 +2511,28 @@ honoured by rewriting the part, so the merges that clear expired columns are
 still assigned when this setting is enabled. Such a merge rewrites the part
 anyway, and therefore also removes the rows that have expired in it.
 )", 0) \
+    DECLARE(Bool, ttl_group_by_only_fully_expired_parts, false, R"(
+Controls when a background merge is started to apply a `GROUP BY` rule of the
+table `TTL`.
+
+When disabled (by default), a part is merged as soon as some of its rows have
+expired for a rule, and again every `merge_with_ttl_timeout` while it has both
+expired and unexpired rows. Each of these merges rewrites the whole part.
+With `ttl_only_drop_parts`, a part is merged only when its rows have expired
+for every rule of the `TTL`.
+
+When enabled, a part is merged only when all its rows have expired for a
+rule, so it is rewritten once per rule. Each rule is considered separately:
+the part is merged even if other rules of the `TTL` are not due for it yet.
+A row whose `TTL` is 0 never expires, so it is not waited for: the part is
+merged when all its other rows have expired for the rule.
+These merges are started with `ttl_only_drop_parts` too; such a merge rewrites
+the part anyway, and therefore also removes the rows that have expired in it.
+
+The setting only chooses when to start a merge: a merge started for another
+reason still applies the `GROUP BY` rules to the expired rows.
+)", 0, \
+        {"26.12", false, false, "New setting to apply a `GROUP BY` rule of the table `TTL` to a part only once, when all its rows have expired for the rule."}) \
     DECLARE(Bool, materialize_ttl_recalculate_only, false, R"(
 When enabled, `MATERIALIZE TTL` recalculates the stored `TTL` metadata for each data part without removing expired data during that operation. When disabled, normal TTL materialization usually applies the configured row, column, or `GROUP BY` TTL actions. For tables with only row TTL and `ttl_only_drop_parts` enabled, it instead recalculates `TTL` metadata and drops only fully expired parts.
 )", 0) \
@@ -3166,6 +3214,9 @@ If set to true, the table is in read-only mode.
 All foreground operations that would modify the table are rejected: inserts, mutations, `OPTIMIZE`, and the data-mutating partition commands
 (`ATTACH`/`MOVE`/`DROP`/`DROP DETACHED`/`FETCH`/`REPLACE PARTITION`, as well as `MOVE PARTITION ... TO TABLE` targeting this table). Operations
 that do not modify the table's data, such as `FREEZE`/`UNFREEZE` and `FORGET PARTITION`, remain allowed.
+
+Since version 26.12, a `RESTORE` of data into the table is rejected as well. Only a `RESTORE` with the setting
+`create_table = 'create'` is allowed, because it creates the table. Use that setting to restore a backup of a read-only table.
 
 Background work that modifies table data is not scheduled: regular merges, TTL merges (`DELETE`/`MOVE`/recompression), recompression merges, background mutations,
 and background part moves are all suppressed. As a consequence, a table with a TTL no longer reclaims or moves its expired data while this setting
@@ -3944,6 +3995,7 @@ bool MergeTreeSettings::isReadonlySetting(const String & name)
         || name == "table_disk"
         || name == "allow_tuple_element_aggregation"
         || name == "share_nested_offsets"
+        || name == "escape_index_filenames"
     ;
 }
 

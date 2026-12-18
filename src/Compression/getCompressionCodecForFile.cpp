@@ -1,12 +1,14 @@
-#include <Compression/getCompressionCodecForFile.h>
-#include <Compression/CompressionInfo.h>
-#include <Compression/CompressionFactory.h>
+#include <span>
 #include <Compression/CompressionCodecMultiple.h>
-#include <Common/Exception.h>
-#include <Common/PODArray.h>
+#include <Compression/CompressionFactory.h>
+#include <Compression/CompressionInfo.h>
+#include <Compression/getCompressionCodecForFile.h>
 #include <Storages/MergeTree/IDataPartStorage.h>
 #include <IO/ReadSettings.h>
 #include <base/unaligned.h>
+#include <Common/Exception.h>
+#include <Common/PODArray.h>
+#include <Common/typeid_cast.h>
 
 #include <limits>
 
@@ -107,6 +109,23 @@ CompressionCodecPtr getCompressionCodecForFile(const IDataPartStorage & data_par
     UInt32 size_compressed = 0;
     UInt32 size_decompressed = 0;
     return getCompressionCodecForFile(*read_buffer, size_compressed, size_decompressed, false);
+}
+
+String getCodecFamilyChain(const CompressionCodecPtr & codec)
+{
+    /// Chain inside a chain is impossible.
+    std::span<const CompressionCodecPtr> stages(&codec, 1);
+    if (const auto * multiple = typeid_cast<const CompressionCodecMultiple *>(codec.get()))
+        stages = multiple->getCodecs();
+
+    String result;
+    for (const auto & stage : stages)
+    {
+        if (!result.empty())
+            result += ", ";
+        result += CompressionCodecFactory::getCodecNameAndArguments(stage->getCodecDescription()).first;
+    }
+    return result;
 }
 
 }
