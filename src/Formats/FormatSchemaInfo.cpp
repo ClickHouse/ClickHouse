@@ -90,8 +90,7 @@ namespace
             && std::string_view(existing).substr(first_line_end) == std::string_view(schema).substr(first_line_end);
     }
 
-    /// Never replaces an existing file: the complete file appears under its name through a hard link, which fails if the
-    /// name exists. Returns false if the file exists and holds another schema.
+    /// Returns false if the file exists and holds another schema.
     bool storeGeneratedSchemaWithoutReplacing(const fs::path & path, const String & schema, bool skip_file_id_line)
     {
         if (fs::exists(path))
