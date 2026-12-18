@@ -1,7 +1,6 @@
 #pragma once
 
 #include <Parsers/IParserBase.h>
-#include <Common/MapWithMemoryTracking.h>
 
 
 namespace DB
@@ -29,7 +28,7 @@ private:
     const char * end;
     bool allow_settings_after_format_in_insert;
 
-    [[nodiscard]] const char * getName() const override { return "INSERT query"; }
+    const char * getName() const override { return "INSERT query"; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
 public:
     explicit ParserInsertQuery(const char * end_, bool allow_settings_after_format_in_insert_)
@@ -37,7 +36,7 @@ public:
         , allow_settings_after_format_in_insert(allow_settings_after_format_in_insert_)
     {}
 
-    [[nodiscard]] MapWithMemoryTracking<String, Documentation> getDocumentation() const override;
+    std::map<String, Documentation> getDocumentation() const override;
 };
 
 /** Insert accepts an identifier and an asterisk with variants.
@@ -45,7 +44,7 @@ public:
 class ParserInsertElement : public IParserBase
 {
 protected:
-    [[nodiscard]] const char * getName() const override { return "insert element"; }
+    const char * getName() const override { return "insert element"; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
 };
 

@@ -8,8 +8,13 @@
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnsNumber.h>
 #include <Common/Exception.h>
-#include <Common/isValidUTF8.h>
 #include <base/types.h>
+
+#include "config.h"
+
+#if USE_SIMDUTF
+#    include <simdutf.h>
+#endif
 
 namespace DB
 {
@@ -17,6 +22,29 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int ILLEGAL_TYPE_OF_ARGUMENT;
+}
+
+namespace
+{
+
+UInt8 isValidASCII(const UInt8 * data, UInt64 len)
+{
+#if USE_SIMDUTF
+    /// The dispatched call is not free, so do not pay for it on empty strings.
+    if (len == 0)
+        return 1;
+    /// Hand-written SIMD kernels with runtime dispatch. The plain OR-reduction below is vectorized with
+    /// 32-bit lanes by clang 23 (the accumulator is promoted to int), which quarters its throughput.
+    return simdutf::validate_ascii(reinterpret_cast<const char *>(data), len);
+#else
+    /// https://lemire.me/blog/2025/12/20/performance-trick-optimistic-vs-pessimistic-checks/
+    UInt8 res = 0;
+    for (UInt64 i = 0; i < len; ++i)
+        res |= data[i];
+    return res <= 0x7F;
+#endif
+}
+
 }
 
 class FunctionIsValidASCII final : public IFunction
@@ -29,27 +57,27 @@ public:
         return std::make_shared<DB::FunctionIsValidASCII>();
     }
 
-    [[nodiscard]] String getName() const override
+    String getName() const override
     {
         return name;
     }
 
-    [[nodiscard]] size_t getNumberOfArguments() const override
+    size_t getNumberOfArguments() const override
     {
         return 1;
     }
 
-    [[nodiscard]] String getSignatureString() const override
+    DataTypePtr getReturnTypeImpl(const DataTypes & /*arguments*/) const override
     {
-        return "(StringOrFixedString) -> UInt8";
+        return std::make_shared<DataTypeUInt8>();
     }
 
-    [[nodiscard]] bool useDefaultImplementationForConstants() const override
+    bool useDefaultImplementationForConstants() const override
     {
         return true;
     }
 
-    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
+    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
         const auto & column = arguments[0];
 
@@ -69,23 +97,45 @@ public:
         }
     }
 
-    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override
+    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override
     {
         return true;
     }
 
 private:
-    static ColumnPtr executeString(const ColumnString * col_str, size_t input_rows_count)
+    ColumnPtr executeString(const ColumnString * col_str, size_t input_rows_count) const
     {
         auto result = ColumnUInt8::create(input_rows_count);
-        UTF8::isASCIIRows(col_str->getChars().data(), col_str->getOffsets().data(), 0, input_rows_count, result->getData().data());
+        auto & result_data = result->getData();
+
+        const auto & chars = col_str->getChars();
+        const auto & offsets = col_str->getOffsets();
+
+        size_t prev_offset = 0;
+        for (size_t i = 0; i < input_rows_count; ++i)
+        {
+            size_t current_offset = offsets[i];
+            size_t string_size = current_offset - prev_offset;
+            result_data[i] = isValidASCII(chars.data() + prev_offset, string_size);
+            prev_offset = current_offset;
+        }
+
         return result;
     }
 
-    static ColumnPtr executeFixedString(const ColumnFixedString * col_fixed_str, size_t input_rows_count)
+    ColumnPtr executeFixedString(const ColumnFixedString * col_fixed_str, size_t input_rows_count) const
     {
         auto result = ColumnUInt8::create(input_rows_count);
-        UTF8::isASCIIRows(col_fixed_str->getChars().data(), nullptr, col_fixed_str->getN(), input_rows_count, result->getData().data());
+        auto & result_data = result->getData();
+
+        const auto & chars = col_fixed_str->getChars();
+        size_t string_size = col_fixed_str->getN();
+
+        for (size_t i = 0; i < input_rows_count; ++i)
+        {
+            result_data[i] = isValidASCII(chars.data() + i * string_size, string_size);
+        }
+
         return result;
     }
 };

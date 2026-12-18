@@ -19,15 +19,12 @@ public:
         const ASTCreateQuery & query,
         const ColumnsDescription & columns_,
         const String & comment,
-        bool is_parameterized_view_ = false,
-        bool query_is_table_function_argument_ = false);
+        bool is_parameterized_view_ = false);
 
     std::string getName() const override { return "View"; }
     bool isView() const override { return true; }
     bool supportsTruncate() const override { return false; }
     bool isParameterizedView() const { return is_parameterized_view; }
-    /// The query is a part of the calling query (a table function such as `view`), not a stored definition.
-    bool isQueryTableFunctionArgument() const { return query_is_table_function_argument; }
 
     /// It is passed inside the query and solved at its level.
     bool supportsSampling() const override { return true; }
@@ -37,7 +34,6 @@ public:
     /// differ from the view's declared ones, so a rewritten `arr.size0` may not resolve there.
     bool supportsOptimizationToSubcolumns() const override { return false; }
     bool supportsColumnsWithDynamicStructure() const override { return true; }
-    bool supportsQuantizedCodec() const override { return true; }
 
     void checkAlterIsPossible(const AlterCommands & commands, ContextPtr local_context) const override;
 
@@ -59,10 +55,6 @@ public:
     /// A sealed view hides nothing from a query that runs with the identity of the view's own query (its definer,
     /// with the definer's default roles), so such a query reads it transparently.
     bool isReadByDefiner(const StorageInMemoryMetadata & metadata, const ContextPtr & context) const;
-
-    /// `EXPLAIN` shows the plan of the query, so there a view that runs with other privileges and is transparent otherwise
-    /// is sealed as well if the user may not see its plan.
-    bool isSealedOnlyForExplain(const StorageInMemoryMetadata & metadata, const ContextPtr & context) const;
 
     /// If this is a trivial view over a Distributed table, returns the underlying StorageDistributed.
     /// Returns nullptr otherwise.
@@ -95,7 +87,6 @@ public:
 
 protected:
     bool is_parameterized_view;
-    const bool query_is_table_function_argument;
 };
 
 }
