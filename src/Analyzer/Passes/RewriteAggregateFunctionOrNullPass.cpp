@@ -152,17 +152,11 @@ public:
             /// `-OrNull` returns NULL if there was no row, and every row counts for an argument that cannot be NULL.
             auto count_function = std::make_shared<FunctionNode>("count");
             resolveAggregateFunctionNodeByName(*count_function, "count");
-
-            auto no_rows = std::make_shared<FunctionNode>("equals");
-            no_rows->markAsOperator();
-            no_rows->getArguments().getNodes() = {std::move(count_function), std::make_shared<ConstantNode>(static_cast<UInt64>(0))};
-            resolveOrdinaryFunctionNodeByName(*no_rows, "equals", getContext());
-
-            auto if_function = std::make_shared<FunctionNode>("if");
-            if_function->getArguments().getNodes() = {std::move(no_rows), std::make_shared<ConstantNode>(Field{}), std::move(plain_function)};
-            resolveOrdinaryFunctionNodeByName(*if_function, "if", getContext());
-
-            result = std::move(if_function);
+            result = FunctionNode::from_args("if", getContext(),
+                                             FunctionNode::operator_from_args(
+                                                 "equals", getContext(), count_function,
+                                                 std::make_shared<ConstantNode>(static_cast<UInt64>(0))),
+                                             std::make_shared<ConstantNode>(Field{}), std::move(plain_function));
         }
 
         if (!result->getResultType()->equals(*result_type))
