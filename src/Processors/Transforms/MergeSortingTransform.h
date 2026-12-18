@@ -68,6 +68,24 @@ private:
     SpillableAdapter<MergeSortingTransform> spillable{*this};
     ISpillable * const spillable_ptr = &spillable;
     size_t max_bytes_before_remerge;
+    /// Whether `MergeSorter::canCountRowBytes` accepted the header; otherwise the threshold is not lowered.
+    bool row_bytes_countable = true;
+    /// Rows of the chunks accumulated since the previous re-merge or spill: before and after the partial sort.
+    size_t sort_input_rows = 0;
+    size_t rows_after_partial_sort = 0;
+    /// What the sort would hold without the lowering: the chunk kept by its last re-merge, unshrunk, and the rest.
+    size_t full_threshold_kept_bytes = 0;
+    size_t full_threshold_new_bytes = 0;
+    /// The rows of the same window: a spill merges them in blocks of at most `max_merged_block_size` rows.
+    size_t full_threshold_kept_rows = 0;
+    size_t full_threshold_new_rows = 0;
+    /// The bytes of the rows a lowered re-merge would keep, as far as measured at the last lookup; a lower bound
+    /// while no result that pays off and fits could hold them.
+    size_t lowered_result_bytes = 0;
+    bool lowered_result_understated = false;
+    bool lowered_result_known = false;
+    /// Chunk bytes since the last lookup: added to the bytes found, which can only overstate them.
+    size_t lowered_bytes_since_lookup = 0;
     double remerge_lowered_memory_bytes_ratio;
     size_t max_bytes_in_block_before_external_sort;
     size_t max_bytes_in_query_before_external_sort;
@@ -85,7 +103,19 @@ private:
     bool remerge_is_useful = true;
 
     /// Merges accumulated chunks and retains at most `limit` rows to release discarded rows' memory.
-    void remerge();
+    /// `at_full_threshold`: a re-merge the sort makes without the lowering.
+    void remerge(bool at_full_threshold);
+
+    size_t remergeThreshold() const;
+
+    /// A lowered re-merge holds its input and its result at once: only when the result is known to pay off and to fit.
+    bool loweredThresholdRemergeDue(size_t bytes_for_remerge);
+
+    /// What a spill without the lowering holds besides its chunks: the block it merges.
+    double spillBlockBytes() const;
+
+    /// Forgets the rows a re-merge at the lowered threshold would keep: the chunks they were found in are gone.
+    void forgetLoweredResult();
 
     bool isSpillDue() const;
 

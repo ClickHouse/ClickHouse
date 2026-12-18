@@ -1,3 +1,5 @@
+#include <memory>
+
 #include <Columns/ColumnReplicated.h>
 #include <Columns/ColumnSparse.h>
 #include <Core/SortCursor.h>
@@ -206,12 +208,14 @@ void TopKThresholdCollector::add(const IColumn & sorted, size_t rows)
 
 PartialSortingTransform::PartialSortingTransform(
     SharedHeader header_, const SortDescription & description_, UInt64 limit_,
-    TopKThresholdTrackerPtr threshold_tracker_, TopKThresholdCollectorPtr threshold_collector_)
+    TopKThresholdTrackerPtr threshold_tracker_, TopKThresholdCollectorPtr threshold_collector_,
+    bool input_rows_info_)
     : ISimpleTransform(header_, header_, false)
     , description(description_)
     , limit(limit_)
     , threshold_tracker(threshold_tracker_)
     , threshold_collector(threshold_collector_)
+    , input_rows_info(input_rows_info_)
 {
     // Sorting by no columns doesn't make sense.
     chassert(!description_.empty());
@@ -235,6 +239,9 @@ void PartialSortingTransform::transform(Chunk & chunk)
 
     /// Sorting reorders the rows, so source row numbers no longer describe them.
     chunk.getChunkInfos().extract<ChunkInfoRowNumbers>();
+
+    if (input_rows_info)
+        chunk.getChunkInfos().add(std::make_shared<ChunkInfoSortInputRows>(chunk.getNumRows()));
 
     auto block = getInputPort().getHeader().cloneWithColumns(chunk.detachColumns());
 
