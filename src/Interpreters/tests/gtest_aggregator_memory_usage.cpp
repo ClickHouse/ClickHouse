@@ -21,7 +21,7 @@ class AggregatorMemoryUsage : public ::testing::TestWithParam<String>
 protected:
     ThreadStatus thread_status;
     DiskPtr disk;
-    Block header{{std::make_shared<DataTypeUInt64>(), "k"}};
+    Block header{{make_intrusive<DataTypeUInt64>(), "k"}};
 
     void SetUp() override
     {

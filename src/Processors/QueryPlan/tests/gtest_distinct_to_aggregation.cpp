@@ -77,7 +77,7 @@ void optimizeDistinct(QueryPlan & plan, const QueryPlanOptimizationSettings & se
 
 SharedHeader makeSourceHeader()
 {
-    auto type = std::make_shared<DataTypeUInt64>();
+    auto type = make_intrusive<DataTypeUInt64>();
     return std::make_shared<const Block>(Block{{type->createColumn(), type, "k"}});
 }
 
@@ -223,7 +223,7 @@ TEST(DistinctToAggregation, DuplicateColumnsRequireIdenticalValues)
         {
             SCOPED_TRACE(::testing::Message() << "duplicate_columns=" << static_cast<int>(duplicate_columns)
                                              << ", preliminary=" << preliminary);
-            auto type = std::make_shared<DataTypeUInt64>();
+            auto type = make_intrusive<DataTypeUInt64>();
             Block input_header{{type->createColumn(), type, "x"}, {type->createColumn(), type, "y"}};
             ActionsDAG actions;
             const auto & x = actions.addInput("x", type);
@@ -277,7 +277,7 @@ TEST(DistinctToAggregation, ConstantColumnsPreserveOutputHeader)
         for (const Names & keys : {Names{"c", "k"}, Names{"k"}, Names{}, Names{"c"}})
         {
             SCOPED_TRACE(::testing::Message() << "all_constant=" << all_constant << ", keys=" << ::testing::PrintToString(keys));
-            auto type = std::make_shared<DataTypeUInt64>();
+            auto type = make_intrusive<DataTypeUInt64>();
             ColumnPtr key_column = type->createColumn();
             if (all_constant)
                 key_column = type->createColumnConst(0, UInt64(3));
