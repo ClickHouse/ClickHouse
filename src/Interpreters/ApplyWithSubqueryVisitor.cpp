@@ -173,6 +173,8 @@ void ApplyWithSubqueryVisitor::visitSelectQuery(ASTSelectQuery & ast, const Data
         }
         if (!scope_settings[Setting::enable_scopes_for_with_statement])
         {
+            if (data.unexpanded_with)
+                data.unexpanded_with->scopes_with_copied_aliases.insert(&ast);
             for (const auto & [name, node] : scope_data->exported_literals)
                 scope_data->literals[name] = node;
         }
@@ -185,8 +187,8 @@ void ApplyWithSubqueryVisitor::visitSelectQuery(ASTSelectQuery & ast, const Data
         for (auto & child : with->children)
         {
             auto * ast_with_elem = child->as<ASTWithElement>();
-            /// For a table `TTL`, `AddDefaultDatabaseVisitor` tracks the CTE names. A CTE body can
-            /// refer to a scalar alias declared later in `WITH`, so visit it after collecting the aliases.
+            /// For a table `TTL`, `AddDefaultDatabaseVisitor` tracks the CTE names. Visit the bodies
+            /// after collecting the scalar aliases that can be substituted into `dictGet`.
             if (data.unexpanded_with && ast_with_elem)
                 continue;
 
@@ -322,6 +324,9 @@ void ApplyWithSubqueryVisitor::visit(ASTFunction & func, const Data & data)
     /// Special CTE case, where the right argument of IN is alias (ASTIdentifier) from WITH clause.
     if (checkFunctionIsInOrGlobalInOperator(func))
     {
+        if (data.unexpanded_with)
+            return;
+
         auto & ast = func.arguments->children.at(1);
         if (const auto * identifier = ast->as<ASTIdentifier>())
         {
@@ -347,12 +352,6 @@ void ApplyWithSubqueryVisitor::visit(ASTFunction & func, const Data & data)
                     auto literal_it = data.literals.find(name);
                     if (literal_it != data.literals.end())
                     {
-                        if (data.unexpanded_with)
-                        {
-                            data.unexpanded_with->in_expression_aliases.insert(&func);
-                            return;
-                        }
-
                         auto old_alias = func.arguments->children[1]->tryGetAlias();
                         func.arguments->children[1] = data.budget->replace(func.arguments->children[1], literal_it->second);
                         if (!old_alias.empty())

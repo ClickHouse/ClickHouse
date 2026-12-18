@@ -1,5 +1,7 @@
 #pragma once
 
+#include <base/scope_guard.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/typeid_cast.h>
 #include <Parsers/ASTWithElement.h>
@@ -30,7 +32,7 @@
 #include <algorithm>
 #include <set>
 #include <unordered_map>
-#include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace DB
@@ -100,17 +102,19 @@ public:
 
     void visit(ASTPtr & ast) const
     {
-        if (auto * subquery = ast->as<ASTSubquery>(); subquery && isCopyOfWithElementBody(*subquery))
+        /// The alias being defined cannot resolve a reference inside its own expression.
+        /// For example, in `WITH (SELECT x IN vals) AS vals`, `vals` can still be a table.
+        if (unexpanded_with && expression_aliases && !expression_aliases->names.empty())
         {
-            visitCopyOfWithElementBody(*subquery, [&](ASTPtr & node) { visit(node); });
-            return;
+            if (auto alias = ast->tryGetAlias(); !alias.empty())
+            {
+                auto hidden = expression_aliases->names.extract(alias);
+                visitNode(ast);
+                expression_aliases->names.insert(std::move(hidden));
+                return;
+            }
         }
-
-        if (!tryVisit<ASTSelectQuery>(ast) &&
-            !tryVisit<ASTSelectWithUnionQuery>(ast) &&
-            !tryVisit<ASTFunction>(ast) &&
-            !tryVisit<ASTRefreshStrategy>(ast))
-            visitChildren(*ast);
+        visitNode(ast);
     }
 
     void visit(ASTSelectQuery & select) const
@@ -171,8 +175,37 @@ private:
     /// The declarations of the common table expressions of the enclosing select queries by name,
     /// the nearest last.
     mutable std::unordered_map<String, std::vector<WithDeclaration>> with_aliases;
-    /// The aliases of the expressions of the current select query.
-    mutable std::unordered_set<String> expression_aliases;
+
+    struct ExpressionAliasScope
+    {
+        /// The flag is true for aliases declared in `WITH` with `enable_scopes_for_with_statement` disabled.
+        UnorderedMapWithMemoryTracking<String, bool> names;
+        const ExpressionAliasScope * parent = nullptr;
+        bool isolated = false;
+        bool copy_with_aliases = false;
+
+        bool contains(const String & name) const
+        {
+            bool visible = true;
+            bool use_copies = false;
+            for (const auto * scope = this; scope && (visible || use_copies); scope = scope->parent)
+            {
+                auto it = scope->names.find(name);
+                if (it != scope->names.end() && (visible || it->second))
+                    return true;
+
+                /// A query with scopes disabled reads the copied aliases even when it cannot
+                /// look into its parent scope, including through an intervening isolated query.
+                if (visible && scope->copy_with_aliases)
+                    use_copies = true;
+                if (scope->isolated)
+                    visible = false;
+            }
+            return false;
+        }
+    };
+    mutable ExpressionAliasScope * expression_aliases = nullptr;
+
     /// The tables that the analyzer puts into the scopes of the recursive members being visited: the
     /// working table `<name>` and the accumulated state `<name>_settled` of each enclosing recursive
     /// common table expression with `USING KEY`. In the scope of a recursive member they have
@@ -183,6 +216,21 @@ private:
 
     bool only_replace_current_database_function = false;
     bool only_replace_in_join = false;
+
+    void visitNode(ASTPtr & ast) const
+    {
+        if (auto * subquery = ast->as<ASTSubquery>(); subquery && isCopyOfWithElementBody(*subquery))
+        {
+            visitCopyOfWithElementBody(*subquery, [&](ASTPtr & node) { visit(node); });
+            return;
+        }
+
+        if (!tryVisit<ASTSelectQuery>(ast) &&
+            !tryVisit<ASTSelectWithUnionQuery>(ast) &&
+            !tryVisit<ASTFunction>(ast) &&
+            !tryVisit<ASTRefreshStrategy>(ast))
+            visitChildren(*ast);
+    }
 
     void visit(ASTSelectWithUnionQuery & select, ASTPtr &) const
     {
@@ -201,22 +249,30 @@ private:
 
     void visit(ASTSelectQuery & select, ASTPtr &) const
     {
-        /// A subquery with `enable_global_with_statement` disabled sees only its own declarations.
+        /// A subquery with `enable_global_with_statement` disabled sees only its own CTEs.
         /// A sibling subquery can still see those of the enclosing query.
         auto enclosing_with_aliases = with_aliases;
-        if (unexpanded_with && unexpanded_with->isolated_scopes.contains(&select))
+        const bool isolated = unexpanded_with && unexpanded_with->isolated_scopes.contains(&select);
+        if (isolated)
             with_aliases.clear();
         addWithAliases(select);
 
         /// The right argument of IN may refer to an alias of an expression defined elsewhere
         /// in the query, possibly after the point of use - then it is not a table name.
         /// Collect the aliases before descending into the children.
-        /// Like in `MarkTableIdentifiersVisitor`, only the aliases of the current select query
-        /// are considered: an alias is not visible inside a nested select query and vice versa.
-        auto enclosing_query_aliases = std::move(expression_aliases);
-        expression_aliases.clear();
+        /// In an unexpanded table `TTL`, a scalar subquery can use any visible expression alias
+        /// of an enclosing query, including one declared later in the same `WITH` list.
+        ExpressionAliasScope scope;
+        if (unexpanded_with)
+        {
+            scope.parent = expression_aliases;
+            scope.isolated = isolated;
+            scope.copy_with_aliases = unexpanded_with->scopes_with_copied_aliases.contains(&select);
+        }
+        auto * enclosing_query_aliases = std::exchange(expression_aliases, &scope);
+        SCOPE_EXIT({ expression_aliases = enclosing_query_aliases; });
         for (const auto & child : select.children)
-            collectAliases(child);
+            collectAliases(child, scope.copy_with_aliases && child == select.with());
 
         if (select.tables())
             tryVisit<ASTTablesInSelectQuery>(select.refTables());
@@ -229,7 +285,6 @@ private:
                 visit(child);
         }
 
-        expression_aliases = std::move(enclosing_query_aliases);
         with_aliases = std::move(enclosing_with_aliases);
     }
 
@@ -363,17 +418,24 @@ private:
 
     /// Collect aliases of expressions in the subtree, skipping nested select queries:
     /// their aliases are collected when the visitor descends into them.
-    void collectAliases(const ASTPtr & ast) const
+    void collectAliases(const ASTPtr & ast, bool exported) const
     {
         if (ast->as<ASTSelectQuery>() || ast->as<ASTSelectWithUnionQuery>() || ast->as<ASTTableExpression>())
             return;
 
         String alias = ast->tryGetAlias();
         if (!alias.empty())
-            expression_aliases.insert(alias);
+            expression_aliases->names.emplace(std::move(alias), exported);
+
+        /// The lambda itself can have an alias, but its body has a separate scope.
+        if (unexpanded_with)
+        {
+            if (const auto * function = ast->as<ASTFunction>(); function && isASTLambdaFunction(*function))
+                return;
+        }
 
         for (const auto & child : ast->children)
-            collectAliases(child);
+            collectAliases(child, exported);
     }
 
     void visit(ASTSelectIntersectExceptQuery & select, ASTPtr &) const
@@ -504,6 +566,25 @@ private:
 
     void visit(ASTFunction & function, ASTPtr &) const
     {
+        if (unexpanded_with && isASTLambdaFunction(function))
+        {
+            /// As in `QueryAnalyzer`, parameters and aliases in the body are local to this lambda.
+            ExpressionAliasScope scope;
+            scope.parent = expression_aliases;
+            auto * enclosing_aliases = std::exchange(expression_aliases, &scope);
+            SCOPE_EXIT({ expression_aliases = enclosing_aliases; });
+
+            auto & arguments = function.arguments->children;
+            for (const auto & parameter : arguments.front()->as<ASTFunction &>().arguments->children)
+                if (const auto * identifier = parameter->as<ASTIdentifier>())
+                    scope.names.emplace(identifier->name(), false);
+
+            auto & body = arguments.at(1);
+            collectAliases(body, false);
+            visit(body);
+            return;
+        }
+
         bool is_operator_in = functionIsInOrGlobalInOperator(function.name);
         bool is_dict_get = functionIsDictGet(function.name);
 
@@ -549,12 +630,12 @@ private:
                             /// e.g. `SELECT 'foo' AS object WHERE (object IN (('foo', 'bar') AS objects)) AND object IN objects`.
                             /// Then it is not a table name and must not be qualified with the database
                             /// (the similar code in `MarkTableIdentifiersVisitor` also checks the aliases).
-                            if (!identifier->as<ASTTableIdentifier>() && expression_aliases.contains(identifier->name()))
+                            if (!identifier->as<ASTTableIdentifier>() && expression_aliases
+                                && expression_aliases->contains(identifier->name()))
                                 continue;
 
                             /// Keep a visible `WITH` reference intact, including its alias.
-                            if (unexpanded_with && identifier->isShort()
-                                && (isWithAlias(identifier->name()) || unexpanded_with->in_expression_aliases.contains(&function)))
+                            if (unexpanded_with && identifier->isShort() && isWithAlias(identifier->name()))
                                 continue;
 
                             /// If identifier is broken then we can do nothing and get an exception

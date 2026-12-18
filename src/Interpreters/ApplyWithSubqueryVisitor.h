@@ -19,12 +19,12 @@ class ExpandedASTBudget;
 class ApplyWithSubqueryVisitor
 {
 public:
-    /// Keep `WITH` references in `FROM` and `IN` for the analyzer. Record where subquery settings
-    /// hide enclosing CTEs and which `IN` arguments name expressions instead of tables.
+    /// Keep `WITH` references in `FROM` and `IN` for the analyzer. Record the subquery settings
+    /// that control which declarations the qualifier can see.
     struct UnexpandedWith
     {
         UnorderedSetWithMemoryTracking<const ASTSelectQuery *> isolated_scopes;
-        UnorderedSetWithMemoryTracking<const ASTFunction *> in_expression_aliases;
+        UnorderedSetWithMemoryTracking<const ASTSelectQuery *> scopes_with_copied_aliases;
     };
 
     struct Data
