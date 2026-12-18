@@ -1,0 +1,52 @@
+<test>
+    <!-- Joins and set operations over `ColumnReplicated` columns. An `ARRAY JOIN` that repeats the rows of
+         `hits_10m_single` wraps its `String` columns into `ColumnReplicated` (`enable_lazy_columns_replication`), and the
+         settings below keep the joins above the `ARRAY JOIN`, where they read the replicated columns. One query per
+         path: the probe of a hash join, an OR join, a replicated payload, a cross join, grace and parallel hash joins,
+         runtime filters, a direct join, the block nested-loop join, and `INTERSECT` and `EXCEPT` both as joins and
+         through their own operator. -->
+    <settings>
+        <query_plan_lift_up_array_join>0</query_plan_lift_up_array_join>
+        <query_plan_filter_push_down>0</query_plan_filter_push_down>
+        <query_plan_fuse_filter_into_array_join>0</query_plan_fuse_filter_into_array_join>
+        <optimize_move_to_prewhere>0</optimize_move_to_prewhere>
+        <query_plan_top_k_through_array_join>0</query_plan_top_k_through_array_join>
+    </settings>
+
+    <create_query>CREATE TABLE replicated_url_dict_source (URL String, v UInt64) ENGINE = MergeTree ORDER BY URL</create_query>
+    <create_query>CREATE DICTIONARY replicated_url_dict (URL String, v UInt64) PRIMARY KEY URL SOURCE(CLICKHOUSE(TABLE 'replicated_url_dict_source' DB 'default')) LIFETIME(0) LAYOUT(COMPLEX_KEY_HASHED())</create_query>
+
+    <fill_query>INSERT INTO replicated_url_dict_source SELECT URL, any(CounterID) FROM hits_10m_single WHERE CounterID &lt; 1000 GROUP BY URL</fill_query>
+
+    <!-- The probe of a hash join looks up each value of a replicated key once, an OR join makes the keys full once per
+         block, a RIGHT JOIN keeps a replicated payload, and a cross join replicates a replicated right side. -->
+    <query>SELECT count() FROM (SELECT URL FROM hits_10m_single ARRAY JOIN range(4) AS r) AS a INNER JOIN (SELECT DISTINCT URL FROM hits_10m_single WHERE CounterID &lt; 1000) AS b ON a.URL = b.URL FORMAT Null SETTINGS enable_join_runtime_filters = 0</query>
+    <query>SELECT count() FROM (SELECT URL, Referer FROM hits_10m_single ARRAY JOIN range(4) AS r WHERE CounterID &lt; 10000) AS a INNER JOIN (SELECT DISTINCT URL FROM hits_10m_single WHERE CounterID &lt; 100) AS b ON a.URL = b.URL OR a.Referer = b.URL FORMAT Null SETTINGS max_joined_block_size_rows = 8192, enable_join_runtime_filters = 0</query>
+    <query>SELECT count(), max(a.Title) FROM (SELECT WatchID, Title FROM hits_10m_single ARRAY JOIN range(4) AS r WHERE CounterID &lt; 10000) AS a RIGHT JOIN (SELECT WatchID FROM hits_10m_single WHERE CounterID &lt; 10000) AS b ON a.WatchID = b.WatchID FORMAT Null</query>
+    <query>SELECT count(), max(b.URL) FROM numbers(10) AS a CROSS JOIN (SELECT URL FROM hits_10m_single ARRAY JOIN range(4) AS r WHERE CounterID &lt; 100) AS b FORMAT Null</query>
+
+    <!-- Both sides replicated: grace hash keeps them replicated through its buckets, and parallel hash scatters them
+         with their indexes shared. -->
+    <query>SELECT count(), max(a.Title) FROM (SELECT URL, Title FROM hits_10m_single ARRAY JOIN range(4) AS r WHERE CounterID &lt; 1000) AS a INNER JOIN (SELECT URL, Title FROM hits_10m_single ARRAY JOIN range(2) AS r2 WHERE CounterID &lt; 100) AS b ON a.URL = b.URL FORMAT Null SETTINGS join_algorithm = 'grace_hash', grace_hash_join_initial_buckets = 4</query>
+    <query>SELECT count(), max(a.Title) FROM (SELECT URL, Title FROM hits_10m_single ARRAY JOIN range(4) AS r WHERE CounterID &lt; 1000) AS a INNER JOIN (SELECT URL, Title FROM hits_10m_single ARRAY JOIN range(2) AS r2 WHERE CounterID &lt; 100) AS b ON a.URL = b.URL FORMAT Null SETTINGS join_algorithm = 'parallel_hash'</query>
+
+    <!-- A runtime filter is built from the values of a replicated right side and probed once per value of the left. -->
+    <query>SELECT count() FROM (SELECT URL FROM hits_10m_single ARRAY JOIN range(4) AS r) AS a INNER JOIN (SELECT URL FROM hits_10m_single ARRAY JOIN range(2) AS r2 WHERE CounterID &lt; 1000) AS b ON a.URL = b.URL FORMAT Null</query>
+
+    <!-- A direct join looks up each value of a replicated key once in the dictionary. -->
+    <query>SELECT count(), max(d.v) FROM (SELECT URL FROM hits_10m_single ARRAY JOIN range(4) AS r) AS a INNER JOIN replicated_url_dict AS d ON a.URL = d.URL FORMAT Null SETTINGS join_algorithm = 'direct'</query>
+
+    <!-- A LEFT JOIN without equality keys runs as a block nested-loop join, which gathers the replicated columns of each
+         tile and of the output with their indexes shared. -->
+    <query>SELECT count() FROM (SELECT CounterID, URL FROM hits_10m_single ARRAY JOIN range(4) AS r WHERE CounterID &lt; 2000) AS a LEFT JOIN (SELECT number + 50 AS m FROM numbers(100)) AS b ON a.CounterID &lt; b.m AND a.URL != toString(b.m) FORMAT Null</query>
+
+    <!-- INTERSECT and EXCEPT DISTINCT run as a semi and an anti join, or through their own operator, which inserts and
+         looks up each value once. -->
+    <query>SELECT count() FROM (SELECT URL FROM hits_10m_single ARRAY JOIN range(4) AS r WHERE CounterID % 3 = 0 INTERSECT DISTINCT SELECT URL FROM hits_10m_single ARRAY JOIN range(2) AS r2 WHERE CounterID % 2 = 0) FORMAT Null</query>
+    <query>SELECT count() FROM (SELECT URL FROM hits_10m_single ARRAY JOIN range(4) AS r WHERE CounterID % 3 = 0 EXCEPT DISTINCT SELECT URL FROM hits_10m_single ARRAY JOIN range(2) AS r2 WHERE CounterID % 2 = 0) FORMAT Null</query>
+    <query>SELECT count() FROM (SELECT URL FROM hits_10m_single ARRAY JOIN range(4) AS r WHERE CounterID % 3 = 0 INTERSECT DISTINCT SELECT URL FROM hits_10m_single ARRAY JOIN range(2) AS r2 WHERE CounterID % 2 = 0) FORMAT Null SETTINGS rewrite_intersect_except_distinct_to_join = 0</query>
+    <query>SELECT count() FROM (SELECT URL FROM hits_10m_single ARRAY JOIN range(4) AS r WHERE CounterID % 3 = 0 EXCEPT DISTINCT SELECT URL FROM hits_10m_single ARRAY JOIN range(2) AS r2 WHERE CounterID % 2 = 0) FORMAT Null SETTINGS rewrite_intersect_except_distinct_to_join = 0</query>
+
+    <drop_query>DROP DICTIONARY IF EXISTS replicated_url_dict</drop_query>
+    <drop_query>DROP TABLE IF EXISTS replicated_url_dict_source</drop_query>
+</test>
