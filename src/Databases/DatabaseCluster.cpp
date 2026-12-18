@@ -155,7 +155,7 @@ ASTPtr DatabaseCluster::getCreateTableQueryImpl(const String & table_name, Conte
         return nullptr;
     }
 
-    auto table_storage_define = parseDatabaseEngineDefinition(database_engine_define);
+    auto table_storage_define = database_engine_define->clone();
     {
         ASTStorage * ast_storage = table_storage_define->as<ASTStorage>();
         ast_storage->engine->name = "Distributed";
@@ -189,8 +189,9 @@ void registerDatabaseCluster(DatabaseFactory & factory)
 {
     auto create_fn = [](const DatabaseFactory::Arguments & args) -> DatabasePtr
     {
-        /// A database that is loaded from stored metadata was accepted when it was created, and it must load without the setting.
-        if (isFreshDefinition(args.mode) && !args.context->getSettingsRef()[Setting::enable_database_cluster])
+        /// Startup and short `ATTACH DATABASE` reuse a stored definition that was accepted when the database was created.
+        const bool is_fresh_definition = !args.isLoadingFromExistingMetadata() && !args.create_query.attach_short_syntax;
+        if (is_fresh_definition && !args.context->getSettingsRef()[Setting::enable_database_cluster])
             throw Exception(
                 ErrorCodes::SUPPORT_IS_DISABLED,
                 "`Cluster` is an experimental database engine. Enable the setting `enable_database_cluster` to use it");
@@ -204,7 +205,7 @@ void registerDatabaseCluster(DatabaseFactory & factory)
         /// starting; every user query, including an explicit `ATTACH DATABASE`, is validated in full.
         /// The loader flag, not `internal`, is the discriminator: wrappers such as `PARALLEL WITH` run
         /// user statements as internal ones.
-        const bool is_metadata_replay = args.is_metadata_replay && expectsExistingState(args.mode);
+        const bool is_metadata_replay = args.is_metadata_replay && args.mode >= LoadingStrictnessLevel::ATTACH;
 
         if (!engine->arguments || engine->arguments->children.size() != 2)
             throw Exception(

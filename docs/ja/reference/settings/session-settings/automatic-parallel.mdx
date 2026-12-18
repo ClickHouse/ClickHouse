@@ -10,101 +10,30 @@ doc_type: 'reference'
 
 import SettingsInfoBlock from "/snippets/ja/components/SettingsInfoBlock/SettingsInfoBlock.jsx";
 import { VersionHistory } from "/snippets/ja/components/VersionHistory/VersionHistory.jsx";
+import { ExperimentalBadge } from "/snippets/ja/components/ExperimentalBadge/ExperimentalBadge.jsx";
 
 これらの設定は [system.settings](/ja/reference/system-tables/settings) で参照でき、[ソースコード](https://github.com/ClickHouse/ClickHouse/blob/master/src/Core/Settings.cpp) から自動生成されています。
 
-## automatic_parallel_replicas_ignore_thresholds {#automatic_parallel_replicas_ignore_thresholds}
+## automatic_parallel_replicas_min_bytes_per_replica
 
-<SettingsInfoBlock type="Bool" default_value="0" />
+<ExperimentalBadge />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "新しい設定: テスト用に、自動並列レプリカのコストモデルにおける読み取りスレッド数の上限を無視します。これにより、小さな読み取りは上限によって short-circuit されず、比較によって判定されるようになります。"}]}]} />
+<SettingsInfoBlock type="UInt64" default_value="1048576" />
 
-自動並列レプリカのコストモデルをテストするための設定です。2 つの実行計画を比較する前に、小さな読み取りの判定を確定させてしまう 2 つのしきい値を無視します。1 つ目は、1 回の読み取りが有効に使用できるスレッド数の上限 (`merge_tree_min_bytes_per_task_for_remote_reading` から導出) です。この上限は、`max_threads` を使い切れないほど小さな読み取りに対して、比較の両辺を同じ値に制限します。2 つ目は、`automatic_parallel_replicas_min_bytes_per_replica` の自動値です。ただし、明示的に設定された値は引き続き適用されます。この設定を有効にしない場合、小さなテーブルに対するクエリは、2 つの実行計画の比較結果にかかわらず分散されません。
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.1"},{"label": "1048576"},{"label": "テスト結果に基づく、より適切なデフォルト値"}]}, {"id": "row-2","items": [{"label": "25.12"},{"label": "0"},{"label": "新しい設定"}]}]} />
 
-この設定は、読み取りタスクのサイジングを変更することも、ドリフトしたSTATISTICSの再収集を抑止することもありません。
+並列レプリカを自動的に有効化するための、レプリカごとの読み取りバイト数のしきい値です (`automatic_parallel_replicas_mode`=1 の場合にのみ適用されます) 。0 はしきい値なしを意味します。
+読み取る合計バイト数は、収集された統計情報に基づいて推定されます。
 
-## automatic_parallel_replicas_max_counted_ranges {#automatic_parallel_replicas_max_counted_ranges}
+## automatic_parallel_replicas_mode
 
-<SettingsInfoBlock type="UInt64" default_value="1000000" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1000000"},{"label": "新しい設定"}]}]} />
-
-自動並列レプリカが統計情報を収集する際、クエリが読み取るバイト数を測定するために保持する圧縮ブロックの範囲の数です。
-この値を超えると、保持中の範囲のバイト数を集計したうえで範囲を解放し、集計を最初からやり直します。そのため、
-解放の前後どちらでも読み取られたブロックは二重に集計されます。0 は無制限を意味します。
-
-## automatic_parallel_replicas_max_duplicated_read_ratio {#automatic_parallel_replicas_max_duplicated_read_ratio}
-
-<SettingsInfoBlock type="Float" default_value="0.5" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.10"},{"label": "0.5"},{"label": "自動並列レプリカは、読み取りの半分を超える部分をすべてのレプリカで重複して実行することになるクエリについて、適用を見送るようになりました。以前は上限がなく、1 を指定すると引き続きその動作になります。"}]}]} />
-
-クエリの読み取り量のうち、レプリカ間で分割されずにすべてのレプリカで読み取られてもよい部分の割合を、全体に対する比率で指定します。この比率を超えると、自動並列レプリカはそのクエリへの適用を見送ります。
-
-分割されるのは、並列レプリカが協調して行う読み取りのみです。同じサブツリーに対するそれ以外の読み取りは、各レプリカですべて実行されます。これらの読み取りにかかる実時間はどちらの場合も変わらないため、コストモデルによる比較には反映されません。しかし、クラスター全体ではこれらの読み取りに `max_parallel_replicas` 倍の処理を行うことになります。この設定は、そうした無駄の上限を定めるものです。デフォルトの 0.5 では、協調読み取りが全読み取り量の半分未満のクエリは、時間比較の結果にかかわらず、引き続き 1 つのノード上で実行されます。
-
-1 に設定すると重複読み取りの量を問わず受け入れるようになり、時間のみを比較する従来の動作に戻ります。
-
-## automatic_parallel_replicas_min_bytes_per_replica {#automatic_parallel_replicas_min_bytes_per_replica}
-
-<SettingsInfoBlock type="UInt64Auto" default_value="auto" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "auto"},{"label": "デフォルトでは、しきい値は `max_threads` に比例して自動的に決定されます"}]}, {"id": "row-2","items": [{"label": "26.1"},{"label": "1048576"},{"label": "テスト結果に基づきデフォルト値を改善"}]}, {"id": "row-3","items": [{"label": "25.12"},{"label": "0"},{"label": "新しい設定"}]}]} />
-
-自動並列レプリカの最適化を適用するための、レプリカあたりの読み取りバイト数のしきい値です (`automatic_parallel_replicas_mode`=1 の場合にのみ適用されます) 。`auto` の場合、しきい値は `max_threads` 個のスレッドそれぞれにつき `automatic_parallel_replicas_min_bytes_per_replica_thread` (デフォルトは 16 MiB) となり、レプリカのサイズに応じて大きくなります。0 の場合、しきい値は設定されません。
-読み取る総バイト数は、STATISTICSに基づいて推定されます。
-
-## automatic_parallel_replicas_min_bytes_per_replica_thread {#automatic_parallel_replicas_min_bytes_per_replica_thread}
-
-<SettingsInfoBlock type="UInt64" default_value="16777216" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "16777216"},{"label": "新しい設定"}]}]} />
-
-レプリカごとに読み取るバイト数の自動しきい値 (`automatic_parallel_replicas_min_bytes_per_replica` = `auto` の場合) は、`max_threads` 個のスレッドそれぞれについてこのバイト数を割り当てた値になります。レプリカのスレッド 1 つあたりの読み取り量がおおよそこの値を下回ると、読み取りを分散することで得られる効果よりも、分散にかかるコストの方が大きくなる可能性があります。0 を指定すると、自動しきい値は使用されません。`automatic_parallel_replicas_min_bytes_per_replica` に数値が設定されている場合、この設定は効果を持ちません。
-
-## automatic_parallel_replicas_mode {#automatic_parallel_replicas_mode}
+<ExperimentalBadge />
 
 <SettingsInfoBlock type="UInt64" default_value="0" />
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "25.12"},{"label": "0"},{"label": "新しい設定"}]}]} />
 
-STATISTICSに基づいて、並列レプリカによる実行へ自動的に切り替える機能を有効にします。`enable_parallel_replicas = 1`、`parallel_replicas_local_plan = 1`、`enable_shared_storage_snapshot_in_query = 1` が必要で、さらに `cluster_for_parallel_replicas` を指定する必要があります。`enable_parallel_replicas = 2` の場合は並列レプリカが強制的に使用され、自動モードは適用されません。
-0 - 無効、1 - 有効、2 - STATISTICSの収集のみ有効 (並列レプリカによる実行への切り替えは無効) 。
-
-## automatic_parallel_replicas_remember_boundary {#automatic_parallel_replicas_remember_boundary}
-
-<SettingsInfoBlock type="Bool" default_value="1" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.10"},{"label": "1"},{"label": "新しい設定。自動並列レプリカは、レプリカが担当する処理の境界をクエリ実行計画ごとに記憶するようになりました。以前は、この境界を特定するために、すべてのクエリで並列レプリカを用いたクエリ実行計画を構築していました。"}]}]} />
-
-自動並列レプリカが、レプリカの担当する処理がどこまでかをクエリ実行計画ごとに記憶できるようにします。これにより、STATISTICSから並列レプリカを使用しないと判断されるクエリが繰り返し実行された場合に、
-並列レプリカを用いたクエリ実行計画を構築することなく
-判断できるようになります。
-
-無効にすると、記憶された境界は使用されなくなります。並列レプリカを用いたクエリ実行計画の構築コストをベンチマークで測定する場合は、
-`automatic_parallel_replicas_undecided_retry_after_executions = 0` も設定してください。前回の構築が判断に至らずに終了したクエリ実行計画は、
-この設定とは無関係にスキップされるためです。
-
-## automatic_parallel_replicas_statistics_drift_ratio {#automatic_parallel_replicas_statistics_drift_ratio}
-
-<SettingsInfoBlock type="Float" default_value="1.5" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "1.5"},{"label": "新しい設定。従来この比率は 2 で固定されており、変更できませんでした。現在はデータの変化に応じてSTATISTICSがより早く再収集されます。"}]}]} />
-
-読み取りで選択される行数が、自動並列レプリカによるSTATISTICS収集時に選択された行数からどの程度乖離してもよいかを、大きい方と小さい方の比率で指定します。この比率を超えるとSTATISTICSは古くなったとみなされ、そのSTATISTICSに基づいて判断するのではなく、STATISTICSが再収集されます。
-
-対象となる行はイニシエーターの索引解析で選択される行です。そのため、レプリカが読み取り時にのみ行う枝刈り (例えば各レプリカ自身のクエリ条件キャッシュによるもの) は考慮されません。比率を低くすると、テーブルの変化に応じてSTATISTICSがより早く再収集されます。1 より大きい値を指定してください。
-
-## automatic_parallel_replicas_undecided_retry_after_executions {#automatic_parallel_replicas_undecided_retry_after_executions}
-
-<SettingsInfoBlock type="UInt64" default_value="10" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "10"},{"label": "新しい設定。自動並列レプリカは、直前の構築が判定なしで終了したクエリプランについて、一定回数の実行の間、並列レプリカを使用した実行計画の構築をスキップするようになりました。以前は実行のたびに構築していました。"}]}]} />
-
-自動並列レプリカにおいて、クエリプランの直前の構築が判定なしで終了した場合に、並列レプリカを使用した実行計画の構築をスキップする実行回数を指定します。判定なしとなるのは、2つの実行計画を比較できなかった場合、並列レプリカを使用して構築した実行計画でプランナーが並列レプリカを使用しなかった場合
-、実行計画のいずれかのステップがSTATISTICSを収集できない場合、または収集で何も計測されなかった場合です。同時実行される実行は交代で再構築を担当し、`automatic_parallel_replicas_undecided_retry_after_executions + 1` 回につき 1 回の実行が実行計画を再構築します。
-あるクエリプランでこのような結果が初めて発生した後は、最初の実行によって他のSTATISTICSキャッシュにデータが投入され、プランニングの判断が変わる可能性があるため、念のため次の実行で直ちに実行計画を再構築します。
-
-0 を指定すると、判定なしの結果の後の延期が無効になります。この設定は `automatic_parallel_replicas_remember_boundary` とは独立しています。後者は、STATISTICSに基づいて判定された実行計画の構築を省略するための設定です。
+統計情報に基づいて、並列レプリカによる実行へ自動的に切り替える機能を有効にします。`enable_parallel_replicas != 0`、`parallel_replicas_local_plan = 1` が必要で、さらに `cluster_for_parallel_replicas` を指定する必要があります。
+0 - 無効、1 - 有効、2 - 統計の収集のみ有効 (並列レプリカによる実行への切り替えは無効) 。
 
 {/*AUTOGENERATED_END*/}

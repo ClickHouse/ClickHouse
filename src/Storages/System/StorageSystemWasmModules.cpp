@@ -39,12 +39,12 @@ namespace ErrorCodes
 ColumnsDescription StorageSystemWasmModules::getColumnsDescription()
 {
     return ColumnsDescription{
-        {"name", make_intrusive<DataTypeString>(),
+        {"name", std::make_shared<DataTypeString>(),
             "Name of the WebAssembly module"},
-        {"code", make_intrusive<DataTypeString>(),
+        {"code", std::make_shared<DataTypeString>(),
             "Binary WebAssembly module code in raw format. "
             "This column is write-only and contains empty values when read."},
-        {"hash", make_intrusive<DataTypeUInt256>(),
+        {"hash", std::make_shared<DataTypeUInt256>(),
             "SHA256 hash of the module's binary code, used for integrity verification. "
             "Contains zero if the module exists on disk but is not currently loaded into memory"},
     };
