@@ -14,6 +14,7 @@
 #include <Poco/String.h>
 
 #include <Common/NetException.h>
+#include <Common/OpenSSLHelpers.h>
 #include <Common/checkSSLReturnCode.h>
 #include <Common/logger_useful.h>
 #include <Common/scope_guard_safe.h>
@@ -79,6 +80,8 @@ HTTPServerRequest::HTTPServerRequest(HTTPContextPtr context, HTTPServerResponse 
             throw Poco::Net::MessageException("Timeout exceeded while reading HTTP headers");
         }
     }
+
+    checkBodyFraming(*this);
 
     auto in = std::move(socket_in);
 
@@ -154,6 +157,16 @@ std::string HTTPServerRequest::getTLSServerNameIndication() const
     if (secure)
         if (const auto * secure_socket = dynamic_cast<const Poco::Net::SecureStreamSocketImpl *>(socket))
             return secure_socket->getServerNameIndication();
+#endif
+    return {};
+}
+
+TLSConnectionParameters HTTPServerRequest::getTLSConnectionParameters() const
+{
+#if USE_SSL
+    if (secure)
+        if (const auto * secure_socket = dynamic_cast<const Poco::Net::SecureStreamSocketImpl *>(socket))
+            return DB::getTLSConnectionParameters(secure_socket->ssl());
 #endif
     return {};
 }

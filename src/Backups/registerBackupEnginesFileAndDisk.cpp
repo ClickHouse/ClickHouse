@@ -145,7 +145,7 @@ namespace
                 throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "Backup engine 'File' requires 1 argument (path)");
 
             location.path = pathFromString(args[0].safeGet<String>());
-            location.allowed_path = checkPath(location.path, context->getConfigRef(), fs::absolute(pathFromString(context->getPath())));
+            location.allowed_path = checkPath(location.path, context->getConfigRefSlow(), fs::absolute(pathFromString(context->getPath())));
         }
         else if (engine_name == "Disk")
         {
@@ -155,7 +155,7 @@ namespace
                     "Backup engine 'Disk' requires 2 arguments (disk_name, path)");
 
             location.disk_name = args[0].safeGet<String>();
-            checkDiskName(location.disk_name, context->getConfigRef());
+            checkDiskName(location.disk_name, context->getConfigRefSlow());
             location.path = pathFromString(args[1].safeGet<String>());
             location.disk = context->getDisk(location.disk_name);
             checkPath(location.disk_name, location.disk, location.path);
