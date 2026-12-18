@@ -2108,6 +2108,8 @@ Applies to database engines that store table metadata on disk (e.g. `Atomic`, `O
 
 In `Atomic` and `Ordinary` databases, the setting also defers non-replicated `MergeTree` tables attached with a full-definition `ATTACH TABLE` query. The definition is validated during `ATTACH`, but the table's data is opened on first access. `CREATE TABLE`, short `ATTACH TABLE`, and `ATTACH TABLE ... FROM` still load eagerly.
 
+A `MergeTree` table can override the database default with the [`lazy_load`](/reference/settings/merge-tree-settings/other#lazy_load) table setting.
+
 **When to use:** This setting is useful for databases with a large number of tables (hundreds or thousands) where only a subset is actively queried. It reduces server startup time and memory usage by deferring the creation of table engine objects, scanning of data parts, and initialization of background threads until first access.
 
 **Impact on `system.tables`:**

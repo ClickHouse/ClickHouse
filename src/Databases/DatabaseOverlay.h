@@ -77,7 +77,7 @@ public:
     void loadStoredObjects(ContextMutablePtr local_context, LoadingStrictnessLevel mode) override;
     bool supportsLoadingInTopologicalOrder() const override;
     void beforeLoadingMetadata(ContextMutablePtr local_context, LoadingStrictnessLevel mode) override;
-    void loadTablesMetadata(ContextPtr local_context, ParsedTablesMetadata & metadata, bool is_startup) override;
+    void loadTablesMetadata(ContextPtr local_context, ParsedTablesMetadata & metadata, LoadingStrictnessLevel mode) override;
     void loadTableFromMetadata(
         ContextMutablePtr local_context,
         const String & file_path,

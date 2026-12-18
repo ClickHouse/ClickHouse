@@ -1,0 +1,8 @@
+archive	TableProxy
+hot	MergeTree
+inherited	TableProxy
+archive	TableProxy
+hot	MergeTree
+inherited	TableProxy
+42
+TableProxy

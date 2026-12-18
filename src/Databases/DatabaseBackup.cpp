@@ -380,13 +380,13 @@ void DatabaseBackup::beforeLoadingMetadata(ContextMutablePtr local_context, Load
         std::make_shared<StoragePolicy>(storage_policy_name, Volumes{volume}, move_factor_for_single_disk_volume));
 }
 
-void DatabaseBackup::loadTablesMetadata(ContextPtr local_context, ParsedTablesMetadata & metadata, bool is_startup)
+void DatabaseBackup::loadTablesMetadata(ContextPtr local_context, ParsedTablesMetadata & metadata, LoadingStrictnessLevel mode)
 {
     if (!backup)
     {
         /// The backup could not be opened on server startup (see beforeLoadingMetadata).
         /// Load the database without any tables instead of failing the whole server.
-        if (is_startup)
+        if (isLoadingFromExistingMetadata(mode))
             return;
 
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Backup is not initialized");
