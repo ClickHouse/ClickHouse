@@ -123,6 +123,14 @@ std::optional<std::string_view> adjustSettingName(std::string_view name)
     return std::nullopt;
 }
 
+bool isQueueSetting(std::string_view name)
+{
+#define QUEUE_SETTING_NAME(TYPE, NAME, ...) #NAME,
+    static constexpr std::string_view queue_setting_names[] = {OBJECT_STORAGE_QUEUE_RELATED_SETTINGS(QUEUE_SETTING_NAME, QUEUE_SETTING_NAME)};
+#undef QUEUE_SETTING_NAME
+    return std::ranges::contains(queue_setting_names, name);
+}
+
 }
 
 void ObjectStorageQueueSettings::dumpToSystemEngineSettingsColumns(
@@ -156,14 +164,17 @@ void ObjectStorageQueueSettings::dumpToSystemEngineSettingsColumns(
         return StorageObjectStorageQueue::isSettingChangeable(setting_name, (*this)[ObjectStorageQueueSetting::mode]);
     };
     /// Hides what `SHOW CREATE TABLE` hides. A secret is hidden whole, as its masker renders SQL.
-    auto render_value = [&](const std::string & setting_name, const Field & value) -> String
+    /// A format setting is rendered as in `system.settings`.
+    auto render_value = [&](const auto & setting) -> String
     {
+        const auto & setting_name = setting.getName();
+        const Field value = setting.getValue();
         if (!display_secrets)
         {
             if (auto masked = getSecretArgumentsFinder().renderSecretSetting(setting_name, value); masked && masked->contains(HIDDEN_SECRET))
                 return String(HIDDEN_SECRET);
         }
-        String rendered = convertFieldToString(value);
+        String rendered = isQueueSetting(setting_name) ? convertFieldToString(value) : setting.getValueString(display_secrets);
         if (!display_secrets)
             CoreSettings::maskSettingValue(setting_name, value, rendered);
         return rendered;
@@ -176,7 +187,7 @@ void ObjectStorageQueueSettings::dumpToSystemEngineSettingsColumns(
         res_columns[i++]->insert(database_name);
         res_columns[i++]->insert(table_name);
         res_columns[i++]->insert(name);
-        res_columns[i++]->insert(render_value(name, change.getValue()));
+        res_columns[i++]->insert(render_value(change));
         res_columns[i++]->insert(change.getTypeName());
         res_columns[i++]->insert(is_changed(name));
         res_columns[i++]->insert(change.getDescription());
@@ -273,16 +284,12 @@ bool ObjectStorageQueueSettings::hasBuiltin(std::string_view name)
 
 SettingsChanges ObjectStorageQueueSettings::getFormatSettingsChanges(const Settings & settings)
 {
-#define QUEUE_SETTING_NAME(TYPE, NAME, ...) #NAME,
-    static constexpr std::string_view queue_setting_names[] = {OBJECT_STORAGE_QUEUE_RELATED_SETTINGS(QUEUE_SETTING_NAME, QUEUE_SETTING_NAME)};
-#undef QUEUE_SETTING_NAME
-
     SettingsChanges changes;
     const ObjectStorageQueueSettingsImpl defaults;
     for (const auto & setting : defaults.all())
     {
         const auto & name = setting.getName();
-        if (std::ranges::contains(queue_setting_names, name))
+        if (isQueueSetting(name))
             continue;
         Field value = settings.get(name);
         if (value != setting.getValue())

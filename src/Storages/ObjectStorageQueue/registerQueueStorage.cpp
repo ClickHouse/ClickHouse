@@ -3,6 +3,7 @@
 #include <Core/FormatFactorySettings.h>
 #include <Core/BaseSettings.h>
 #include <Core/Settings.h>
+#include <Core/SettingsQuirks.h>
 #include <Core/UUID.h>
 #include <Common/Macros.h>
 #include <Interpreters/DatabaseCatalog.h>
@@ -168,6 +169,7 @@ StoragePtr createQueueStorage(const StorageFactory::Arguments & args)
 
         Settings settings = args.getContext()->getSettingsCopy();
         settings.applyChanges(args.storage_def->settings->changes);
+        doSettingsSanityCheckClamp(settings, getLogger("SettingsSanity"));
         format_settings = getFormatSettings(args.getContext(), settings);
         format_settings_changes = ObjectStorageQueueSettings::getFormatSettingsChanges(settings);
     }
