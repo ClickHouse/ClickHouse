@@ -30,11 +30,30 @@ FROM (SELECT k FROM vrow_active WHERE probe % 2 = 0 ORDER BY k LIMIT 5000)
 SETTINGS read_in_order_use_virtual_row_per_block = 1, read_in_order_virtual_row_block_interval = 1, log_comment = '05137_per_block',
          prefer_external_sort_block_bytes = 0;
 
+-- A stream the merge has not reached stops buffering once the streams before it cover the limit.
+-- Part 0 has no matching rows, part 1 has 64, every row of part 2 matches, part 3 has 64. The merge
+-- reads parts 0 and 1 to the end and takes the rest from part 2. Part 3 is read ahead, and must not be
+-- read to its end.
+SELECT count()
+FROM
+(
+    SELECT k FROM vrow_active
+    WHERE multiIf(bitShiftRight(k, 15) = 0, 0, bitShiftRight(k, 15) = 2, 1, probe % 512 = 0)
+    ORDER BY k LIMIT 100
+)
+SETTINGS max_threads = 1, read_in_order_virtual_row_prefetch_window = 3, read_in_order_use_virtual_row_per_block = 0,
+         log_comment = '05137_limit_covered';
+
 SYSTEM FLUSH LOGS query_log;
 SELECT count() = 2 AND max(read_rows) <= 10240
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish'
     AND log_comment IN ('05137_initial', '05137_per_block') AND event_date >= today() - 1;
+
+SELECT count() = 1 AND max(read_rows) < 80000
+FROM system.query_log
+WHERE current_database = currentDatabase() AND type = 'QueryFinish'
+    AND log_comment = '05137_limit_covered' AND event_date >= today() - 1;
 
 -- Exhaust the first stream, then drain queued rows from later streams. Each
 -- stream may stop after its own limit, while the merge applies the global limit.

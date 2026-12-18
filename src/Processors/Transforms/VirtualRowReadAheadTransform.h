@@ -3,6 +3,7 @@
 #include <Core/SortDescription.h>
 #include <Processors/Chunk.h>
 #include <Processors/IProcessor.h>
+#include <Processors/QueryPlan/BufferChunksTransform.h>
 
 #include <Common/DequeWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
@@ -25,6 +26,9 @@ namespace DB
 /// exhausted. With a `LIMIT` the window opens only after the merge has moved past a lane: until then
 /// the front lane alone may answer the query. The window is refilled on the merge's requests only,
 /// never on a source event, so the merge never waits for the sources it wakes.
+///
+/// Limit: with a `ReadInOrderReadAheadTracker`, a lane the merge has not started to consume keeps one
+/// chunk ready and buffers no more once the lanes that sort before it cover the limit of the sort.
 class VirtualRowReadAheadTransform final : public IProcessor
 {
 public:
@@ -36,7 +40,8 @@ public:
         UInt64 limit_,
         size_t max_rows_to_buffer_,
         size_t max_bytes_to_buffer_,
-        size_t read_ahead_window_);
+        size_t read_ahead_window_,
+        std::shared_ptr<ReadInOrderReadAheadTracker> read_ahead_tracker_ = nullptr);
 
     String getName() const override { return "VirtualRowReadAhead"; }
 
@@ -71,6 +76,9 @@ private:
         Stage stage = Stage::Fresh;
         bool parked = false;
         bool delivered_data = false;
+        /// The merge took data from the lane after it initialized: it reads the lane now.
+        bool consumed = false;
+        ReadInOrderReadAheadTracker::InputsBefore inputs_before;
         UInt64 visited_pass = 0;
     };
 
@@ -78,7 +86,9 @@ private:
     /// merge has just made the lane's output port ready for data.
     void processLane(size_t i, bool asked);
     /// Records the chunk in the lane's state; returns false for an empty chunk to drop.
-    bool accept(Lane & lane, const Chunk & chunk);
+    bool accept(size_t lane_index, const Chunk & chunk);
+    /// True if the lanes that sort before the lane, and the rows it has read, cover the limit of the sort.
+    bool limitCoveredBefore(size_t lane_index);
     Columns extractKey(const Chunk & virtual_row) const;
     void setStage(Lane & lane, Stage stage);
     void finishLane(Lane & lane);
@@ -92,6 +102,7 @@ private:
     const size_t max_rows_to_buffer;
     const size_t max_bytes_to_buffer;
     const size_t read_ahead_window;
+    const std::shared_ptr<ReadInOrderReadAheadTracker> read_ahead_tracker;
     VectorWithMemoryTracking<size_t> sort_positions;
 
     VectorWithMemoryTracking<Lane> lanes;

@@ -18,7 +18,8 @@ VirtualRowReadAheadTransform::VirtualRowReadAheadTransform(
     UInt64 limit_,
     size_t max_rows_to_buffer_,
     size_t max_bytes_to_buffer_,
-    size_t read_ahead_window_)
+    size_t read_ahead_window_,
+    std::shared_ptr<ReadInOrderReadAheadTracker> read_ahead_tracker_)
     : IProcessor(InputPorts(num_lanes, header_), OutputPorts(num_lanes, header_))
     , header(std::move(header_))
     , description(std::move(description_))
@@ -27,6 +28,7 @@ VirtualRowReadAheadTransform::VirtualRowReadAheadTransform(
     , max_rows_to_buffer(max_rows_to_buffer_)
     , max_bytes_to_buffer(max_bytes_to_buffer_)
     , read_ahead_window(read_ahead_window_)
+    , read_ahead_tracker(std::move(read_ahead_tracker_))
     , lanes(num_lanes)
     , num_fresh(num_lanes)
 {
@@ -93,8 +95,9 @@ void VirtualRowReadAheadTransform::setStage(Lane & lane, Stage stage)
     lane.stage = stage;
 }
 
-bool VirtualRowReadAheadTransform::accept(Lane & lane, const Chunk & chunk)
+bool VirtualRowReadAheadTransform::accept(size_t lane_index, const Chunk & chunk)
 {
+    auto & lane = lanes[lane_index];
     bool is_virtual_row = isVirtualRow(chunk);
     if (lane.stage == Stage::Fresh)
     {
@@ -116,9 +119,26 @@ bool VirtualRowReadAheadTransform::accept(Lane & lane, const Chunk & chunk)
 
     /// As in `BufferChunksTransform`, a merge needs at most `LIMIT` rows per source.
     lane.rows_read += chunk.getNumRows();
+    if (read_ahead_tracker)
+        read_ahead_tracker->addChunk(lane_index, chunk, lane.rows_read);
     if (limit && lane.rows_read >= limit)
         lane.input->close();
     return true;
+}
+
+bool VirtualRowReadAheadTransform::limitCoveredBefore(size_t lane_index)
+{
+    auto & lane = lanes[lane_index];
+    /// As in `BufferChunksTransform`. A lane the merge consumes is exempt: the merge can need its rows
+    /// although the lanes before it cover the limit, when their key ranges overlap.
+    if (!read_ahead_tracker || lane.consumed || lane.rows_read == 0)
+        return false;
+
+    size_t rows = read_ahead_tracker->rowsProducedBefore(lane_index, lane.inputs_before);
+    /// A merge without a limit of its own can need all rows of the lane, e.g. to fill a block from overlapping lanes.
+    if (limit)
+        rows += lane.rows_read;
+    return rows >= read_ahead_tracker->getLimit();
 }
 
 void VirtualRowReadAheadTransform::finishLane(Lane & lane)
@@ -200,6 +220,8 @@ void VirtualRowReadAheadTransform::processLane(size_t i, bool asked)
             return false;
         if (lane.chunks.empty())
             return true;
+        if (limitCoveredBefore(i))
+            return false;
 
         size_t rows = lane.buffered_rows;
         size_t bytes = lane.buffered_bytes;
@@ -215,7 +237,7 @@ void VirtualRowReadAheadTransform::processLane(size_t i, bool asked)
     if (input.hasData() && (merge_waiting || may_read_ahead()))
     {
         Chunk chunk = input.pull(/* set_not_needed */ true);
-        if (accept(lane, chunk))
+        if (accept(i, chunk))
         {
             if (isVirtualRow(chunk))
             {
@@ -250,7 +272,10 @@ void VirtualRowReadAheadTransform::processLane(size_t i, bool asked)
             /// The merge takes a lane's first chunk while initializing, without consuming it,
             /// so a lane that started with data enters the bookkeeping from its second chunk.
             if (lane.delivered_data || !lane.key.empty())
+            {
                 last_lane_with_data = static_cast<ssize_t>(i);
+                lane.consumed = true;
+            }
             lane.delivered_data = true;
             if (lane.stage != Stage::Active)
                 setStage(lane, Stage::Active);

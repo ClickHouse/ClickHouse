@@ -478,6 +478,14 @@ void SortingStep::mergingSorted(
         /// pass-through: the merge alone already consumes the streams strictly on demand (a
         /// port is left NotNeeded after a virtual row). Skip the extra hop then.
         bool read_ahead_transform = apply_virtual_row_conversions && !has_collation && (read_ahead_window > 0 || buffering);
+
+        /// With a limit, an input stops buffering once the inputs that sort before it cover the limit.
+        const size_t num_streams = pipeline.getNumStreams();
+        std::shared_ptr<ReadInOrderReadAheadTracker> read_ahead_tracker;
+        if (buffering && read_ahead_limit && !always_read_till_end && !has_collation && num_streams <= ReadInOrderReadAheadTracker::max_inputs)
+            read_ahead_tracker = std::make_shared<ReadInOrderReadAheadTracker>(
+                num_streams, pipeline.getHeader(), result_sort_desc, read_ahead_limit, limit_ != 0);
+
         if (read_ahead_transform)
         {
             /// The streams announce their positions with virtual rows; this transform owns the
@@ -491,18 +499,13 @@ void SortingStep::mergingSorted(
                 limit_,
                 buffering ? sort_settings.max_block_size : 0,
                 buffering ? sort_settings.max_block_bytes : 0,
-                read_ahead_window));
+                read_ahead_window,
+                read_ahead_tracker));
         }
         /// Without virtual rows (the setting is disabled, or the read does not provide them) the
         /// plain buffering path remains.
-        else if (!apply_virtual_row_conversions && use_buffering && sort_settings.read_in_order_use_buffering)
+        else if (!apply_virtual_row_conversions && buffering)
         {
-            const size_t num_streams = pipeline.getNumStreams();
-            std::shared_ptr<ReadInOrderReadAheadTracker> read_ahead_tracker;
-            if (read_ahead_limit && !always_read_till_end && !has_collation && num_streams <= ReadInOrderReadAheadTracker::max_inputs)
-                read_ahead_tracker = std::make_shared<ReadInOrderReadAheadTracker>(
-                    num_streams, pipeline.getHeader(), result_sort_desc, read_ahead_limit, limit_ != 0);
-
             size_t next_input_index = 0;
             pipeline.addSimpleTransform([&](const SharedHeader & header, QueryPipelineBuilder::StreamType stream_type) -> ProcessorPtr
             {
