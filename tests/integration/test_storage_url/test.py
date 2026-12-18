@@ -1507,3 +1507,55 @@ def test_stored_s3_glob_table_headers_forbidden_on_restart(keys, path, format_na
         assert node1.query(f"SELECT * FROM {table_name} ORDER BY ALL") == "1\n2\n"
     finally:
         node1.query(f"DROP TABLE IF EXISTS {table_name}")
+
+
+S3_ENDPOINT_CONFIG_PATH = "/etc/clickhouse-server/config.d/s3_endpoint_header.xml"
+
+
+def write_s3_endpoint_header(header):
+    node1.exec_in_container(
+        [
+            "bash",
+            "-c",
+            f"echo '<clickhouse><s3><endpoint_header><endpoint>http://resolver:8087/data/</endpoint><header>{header}</header>"
+            f"<use_environment_credentials>false</use_environment_credentials></endpoint_header></s3></clickhouse>' "
+            f"> {S3_ENDPOINT_CONFIG_PATH}",
+        ]
+    )
+
+
+@pytest.mark.parametrize("insert_first", [pytest.param(False, id="select"), pytest.param(True, id="insert")])
+def test_s3_table_endpoint_header_replaced_with_allowed_one(insert_first):
+    # A table uses the endpoint header that replaced a forbidden one at the same reload.
+    settings = {"s3_allow_server_credentials_in_user_queries": 1}
+
+    def check_select():
+        assert node1.query("SELECT * FROM s3_endpoint_header ORDER BY ALL", settings=settings) == "1\n2\n"
+
+    def check_insert():
+        error = node1.query_and_get_error("INSERT INTO s3_endpoint_header VALUES (3)", settings=settings)
+        assert "already exists" in error, error
+
+    write_s3_endpoint_header("Authorization: Bearer old")
+    node1.query("SYSTEM RELOAD CONFIG")
+    node1.query("DROP TABLE IF EXISTS s3_endpoint_header")
+    node1.query(
+        "CREATE TABLE s3_endpoint_header (x UInt64) ENGINE = S3('http://resolver:8087/data/2025/part1.tsv', 'TSV')",
+        settings=settings,
+    )
+    try:
+        reset_index_page_server_stats()
+        check_select()
+        assert authorization_requests() > 0
+
+        write_s3_endpoint_header("X-Allowed: 1")
+        with forbidden_authorization():
+            reset_index_page_server_stats()
+            # The first query replaces the client, so the second one would pass without its own check.
+            for check in [check_insert, check_select] if insert_first else [check_select, check_insert]:
+                check()
+            assert authorization_requests() == 0
+    finally:
+        node1.query("DROP TABLE IF EXISTS s3_endpoint_header")
+        node1.exec_in_container(["rm", "-f", S3_ENDPOINT_CONFIG_PATH])
+        node1.query("SYSTEM RELOAD CONFIG")

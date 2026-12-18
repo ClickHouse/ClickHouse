@@ -897,8 +897,6 @@ void StorageObjectStorage::read(
     size_t max_block_size,
     size_t num_streams)
 {
-    checkHeadersAndFormat(local_context);
-
     /// Some paths bypass updateExternalDynamicMetadataIfExists and reach read with the resolution pending.
     resolveHivePartitioningSamplePathIfDeferred(local_context);
 
@@ -973,6 +971,8 @@ void StorageObjectStorage::read(
         configuration->update(object_storage, local_context);
     }
 
+    /// After `update`, which can replace the client with one built from the current endpoint settings.
+    checkHeadersAndFormat(local_context);
 
     if (configuration->partition_strategy && configuration->partition_strategy_type != PartitionStrategyFactory::StrategyType::HIVE)
     {
@@ -1090,13 +1090,13 @@ SinkToStoragePtr StorageObjectStorage::write(
     ContextPtr local_context,
     bool /* async_insert */)
 {
-    checkHeadersAndFormat(local_context);
-
     /// For data lake we did update in getExternalDynamicMetadata.
     if (!is_table_function && !configuration->isDataLakeConfiguration())
     {
         configuration->update(object_storage, local_context);
     }
+
+    checkHeadersAndFormat(local_context);
 
     return createSink(
         configuration, object_storage, storage_id, format_settings, catalog, metadata_snapshot, local_context,
