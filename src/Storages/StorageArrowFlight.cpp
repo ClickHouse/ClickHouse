@@ -6,7 +6,9 @@
 #if USE_ARROWFLIGHT
 #include <Common/Logger.h>
 #include <Common/RemoteHostFilter.h>
+#include <Common/StringUtils.h>
 #include <Common/parseAddress.h>
+#include <Common/quoteString.h>
 #include <Interpreters/Context.h>
 #include <Core/Settings.h>
 #include <Formats/FormatFactory.h>
@@ -79,6 +81,13 @@ StorageArrowFlight::Configuration StorageArrowFlight::getConfiguration(ASTs & ar
             configuration.password = checkAndGetLiteralArgument<String>(args[3], "password");
         }
     }
+
+    /// gRPC reads `%`, `?` and `#` in a target as URI syntax, so only the characters of a host name, an IP address and
+    /// a port are accepted: <remote_url_allow_hosts> then checks the host that is dialed.
+    if (!std::ranges::all_of(configuration.host, [](char c) { return isAlphaNumericASCII(c) || std::string_view("-._:[]").contains(c); }))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "Arrow Flight host {} contains characters which gRPC would read as URI syntax. "
+            "Specify a plain host name or IP address and a port", quoteString(configuration.host));
 
     /// Enforce <remote_url_allow_hosts> before any connection is established.
     context_->getGlobalContext()->getRemoteHostFilter().checkHostAndPort(
