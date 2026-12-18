@@ -28,6 +28,7 @@ AMQP::ConnectionSettings RabbitMQConfiguration::getConnectionSettings() const
         settings.address.vhost = vhost;
         settings.address.secure = secure;
     }
+    settings.tls = tls;
     settings.request_timeout = Poco::Timespan(static_cast<Poco::Timespan::TimeDiff>(RABBITMQ_REQUEST_TIMEOUT_MS) * 1000);
     return settings;
 }

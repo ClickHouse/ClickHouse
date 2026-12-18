@@ -74,6 +74,8 @@ from .config_cluster import (
     minio_access_key,
     minio_secret_key,
     mongo_pass,
+    mssql_pass,
+    mssql_user,
     mongo_user,
     mysql_pass,
     mysql_user,
@@ -878,6 +880,7 @@ class ClickHouseCluster:
         self.base_mongo_cmd = []
         self.base_redis_cmd = []
         self.base_elasticsearch_cmd = []
+        self.base_mssql_cmd = []
         self.base_azurite_cmd = []
         self.base_gcs_cmd = []
         self.base_nginx_cmd = []
@@ -916,6 +919,7 @@ class ClickHouseCluster:
         self.with_net_trics = False
         self.with_redis = False
         self.with_elasticsearch = False
+        self.with_mssql = False
         self.with_cassandra = False
         self.with_oracle = False
         self.with_ldap = False
@@ -1088,6 +1092,11 @@ class ClickHouseCluster:
         # available when with_elasticsearch == True
         self.elasticsearch_host = "elasticsearch1"
         self._elasticsearch_port = 0
+
+        # available when with_mssql == True
+        self.mssql_host = "mssql1"
+        self.mssql_internal_port = 1433
+        self._mssql_port = 0
 
         # available when with_postgres == True
         self.postgres_host = "postgres1"
@@ -1339,6 +1348,13 @@ class ClickHouseCluster:
             return self._elasticsearch_port
         self._elasticsearch_port = self.port_pool.get_port()
         return self._elasticsearch_port
+
+    @property
+    def mssql_port(self):
+        if self._mssql_port:
+            return self._mssql_port
+        self._mssql_port = self.port_pool.get_port()
+        return self._mssql_port
 
     @property
     def ldap_external_port(self):
@@ -1977,6 +1993,23 @@ class ClickHouseCluster:
         )
         return self.base_redis_cmd
 
+    def setup_mssql_cmd(self, instance, env_variables, docker_compose_yml_dir):
+        self.with_mssql = True
+        env_variables["MSSQL_HOST"] = self.mssql_host
+        env_variables["MSSQL_EXTERNAL_PORT"] = str(self.mssql_port)
+        env_variables["MSSQL_INTERNAL_PORT"] = str(self.mssql_internal_port)
+
+        self.base_cmd.extend(
+            ["--file", p.join(docker_compose_yml_dir, "docker_compose_mssql.yml")]
+        )
+        self.base_mssql_cmd = self.compose_cmd(
+            "--env-file",
+            instance.env_file,
+            "--file",
+            p.join(docker_compose_yml_dir, "docker_compose_mssql.yml"),
+        )
+        return self.base_mssql_cmd
+
     def setup_elasticsearch_cmd(self, instance, env_variables, docker_compose_yml_dir):
         self.with_elasticsearch = True
         env_variables["ELASTICSEARCH_HOST"] = self.elasticsearch_host
@@ -2114,6 +2147,8 @@ class ClickHouseCluster:
         env_variables["MINIO_CERTS_DIR"] = cert_d
         env_variables["MINIO_DATA_DIR"] = self.minio_data_dir
         env_variables["MINIO_PORT"] = str(self.minio_port)
+        env_variables["MINIO_UID"] = str(os.getuid())
+        env_variables["MINIO_GID"] = str(os.getgid())
         env_variables["SSL_CERT_FILE"] = p.join(self.base_dir, cert_d, "public.crt")
         env_variables["RESOLVER_LOGS"] = self.resolver_logs_dir
         env_variables["RESOLVER_LOGS_FS"] = "bind"
@@ -2464,6 +2499,7 @@ class ClickHouseCluster:
         with_nginx=False,
         with_redis=False,
         with_elasticsearch=False,
+        with_mssql=False,
         with_minio=False,
         # The config is defined in tests/integration/helpers/remote_database_disk.xml
         # However, some tests cannot use with_remote_database_disk by their configs: e.g using secure keeper
@@ -2530,7 +2566,10 @@ class ClickHouseCluster:
         exported to the CI Logs cluster in CI (see helpers/ci_logs_export.py).
         Turn it off for a server whose memory or CPU budget the test measures:
         the export materialises every log table at startup and keeps a sender
-        per table running.
+        per table running. Turn it off as well for a server whose `system.errors`
+        the test checks for errors that it does not expect: the errors that the
+        senders receive from the CI Logs cluster (it does not answer, it is short
+        of memory) are counted there.
 
         name - the name of the instance directory and the value of the 'instance' macro in ClickHouse.
         base_config_dir - a directory with config.xml and users.xml files which will be copied to /etc/clickhouse-server/ directory
@@ -2624,6 +2663,7 @@ class ClickHouseCluster:
             with_mongo=with_mongo,
             with_redis=with_redis,
             with_elasticsearch=with_elasticsearch,
+            with_mssql=with_mssql,
             with_minio=with_minio,
             with_remote_database_disk=with_remote_database_disk,
             with_azurite=with_azurite,
@@ -2867,6 +2907,11 @@ class ClickHouseCluster:
                 self.setup_elasticsearch_cmd(
                     instance, env_variables, docker_compose_yml_dir
                 )
+            )
+
+        if with_mssql and not self.with_mssql:
+            cmds.append(
+                self.setup_mssql_cmd(instance, env_variables, docker_compose_yml_dir)
             )
 
         # Iceberg/Glue/HMS catalogs use the standard MinIO (minio1) for S3 storage.
@@ -3700,8 +3745,11 @@ class ClickHouseCluster:
     def wait_zookeeper_nodes_to_start(
         self,
         nodes: List[str],
-        timeout: float = 60,
+        timeout: float = 180,
     ) -> None:
+        # The timeout covers the leader election too: a Keeper node does not listen for clients before it,
+        # and after a restart of a part of the ensemble it can take many rounds, each one as long as
+        # the election timeout.
         start = time.time()
         err = Exception("")
         while time.time() - start < timeout:
@@ -3828,6 +3876,38 @@ class ClickHouseCluster:
             except Exception as ex:
                 logging.debug("Can't connect to Mongo " + str(ex))
                 time.sleep(1)
+
+    def get_mssql_connection(self, database="master", timeout=60):
+        # Imported here, so that the tests of everything else do not need this package.
+        import pytds
+
+        return pytds.connect(
+            dsn="localhost",
+            port=self.mssql_port,
+            user=mssql_user,
+            password=mssql_pass,
+            database=database,
+            autocommit=True,
+            login_timeout=timeout,
+            timeout=timeout,
+        )
+
+    def wait_mssql_to_start(self, timeout=300):
+        start = time.time()
+        errors = []
+        while time.time() - start < timeout:
+            try:
+                connection = self.get_mssql_connection(timeout=10)
+                connection.close()
+                logging.debug("SQL Server started")
+                return
+            except Exception as ex:
+                errors += [str(ex)]
+                time.sleep(1)
+
+        run_and_check(["docker", "ps", "--all"])
+        logging.error("Can't connect to SQL Server: {}".format(errors[-5:]))
+        raise Exception("Cannot wait SQL Server container")
 
     def wait_elasticsearch_to_start(self, timeout=180):
         password = urllib.parse.quote_plus(elasticsearch_pass)
@@ -4427,12 +4507,15 @@ class ClickHouseCluster:
                                         f"{indentation}{feature_flag}: {get_feature_flag_value(feature_flag)}\n"
                                     )
 
+                                indentation = 4 * " "
+                                ff_config.write(
+                                    f"{indentation}coordination_settings:\n"
+                                )
+                                indentation *= 2
+                                ff_config.write(
+                                    f"{indentation}changelog_prefill_next_file: 1\n"
+                                )
                                 if self.keeper_randomize_feature_flags:
-                                    indentation = 4 * " "
-                                    ff_config.write(
-                                        f"{indentation}coordination_settings:\n"
-                                    )
-                                    indentation *= 2
                                     ff_config.write(
                                         f"{indentation}nuraft_streaming_mode: {nuraft_streaming_mode}\n"
                                     )
@@ -4721,6 +4804,12 @@ class ClickHouseCluster:
                 subprocess_check_call(self.base_elasticsearch_cmd + common_opts)
                 self.up_called = True
                 self.wait_elasticsearch_to_start()
+
+            if self.with_mssql and self.base_mssql_cmd:
+                logging.debug("Setup SQL Server")
+                subprocess_check_call(self.base_mssql_cmd + common_opts)
+                self.up_called = True
+                self.wait_mssql_to_start()
 
             if self.with_hive and self.base_hive_cmd:
                 logging.debug("Setup hive")
@@ -5675,6 +5764,7 @@ class ClickHouseInstance:
         with_mongo,
         with_redis,
         with_elasticsearch,
+        with_mssql,
         with_minio,
         with_remote_database_disk,
         with_azurite,
@@ -5814,6 +5904,7 @@ class ClickHouseInstance:
         self.with_arrowflight = with_arrowflight
         self.with_redis = with_redis
         self.with_elasticsearch = with_elasticsearch
+        self.with_mssql = with_mssql
         self.with_minio = with_minio
         self.with_remote_database_disk = with_remote_database_disk
         self.with_azurite = with_azurite

@@ -687,7 +687,8 @@ QueryTreeNodePtr QueryTreeBuilder::buildInterpolateList(const ASTPtr & interpola
     for (auto & expression : expression_list_typed.children)
     {
         const auto & interpolate_element = expression->as<const ASTInterpolateElement &>();
-        auto expression_to_interpolate = std::make_shared<IdentifierNode>(Identifier(interpolate_element.column));
+        /// The target is a single identifier, which may contain dots when quoted (`a.b`), so it is not split into parts.
+        auto expression_to_interpolate = std::make_shared<IdentifierNode>(Identifier(std::vector<std::string>{interpolate_element.column}));
         auto interpolate_expression = buildExpression(interpolate_element.expr, context);
         auto interpolate_node = std::make_shared<InterpolateNode>(std::move(expression_to_interpolate), std::move(interpolate_expression));
 
@@ -993,6 +994,7 @@ std::shared_ptr<TableFunctionNode> QueryTreeBuilder::buildTableFunction(const AS
     auto & table_function_expression = table_function->as<ASTFunction &>();
 
     auto node = std::make_shared<TableFunctionNode>(table_function_expression.name);
+    node->setIsCompoundName(table_function_expression.isCompoundName());
 
     if (table_function_expression.arguments)
     {
@@ -1085,8 +1087,10 @@ QueryTreeNodePtr QueryTreeBuilder::buildJoinTree(bool is_subquery, const ASTSele
                     stream_settings = StreamSettings{};
                     stream_settings->subscribe_for_updates = ast_stream_settings.subscribe_for_updates;
                     stream_settings->unordered = ast_stream_settings.unordered;
+                    stream_settings->tail = ast_stream_settings.tail;
                     stream_settings->cursor = ast_stream_settings.cursor;
                     stream_settings->watermark = ast_stream_settings.watermark;
+                    stream_settings->window = ast_stream_settings.window;
                 }
 
                 table_expression_modifiers = TableExpressionModifiers(has_final, sample_size_ratio, sample_offset_ratio, std::move(stream_settings));
