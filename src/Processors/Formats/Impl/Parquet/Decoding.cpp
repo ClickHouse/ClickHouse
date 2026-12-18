@@ -2724,9 +2724,21 @@ void BigEndianDecimalFixedSizeConverter<T>::convertColumn(std::span<const char> 
             return;
         }
     }
-    for (size_t i = 0; i < num_values; ++i)
+    /// `convertPaddedValue` reads `sizeof(T)` bytes, which is past the value. The input is not always followed
+    /// by padding: a page may be served from a cell of the page cache and end where the cell ends.
+    /// So the last values, whose read would cross the end of the input, are converted without it.
+    size_t num_padded = 0;
+    if (input_size && data.size() >= sizeof(T))
+        num_padded = std::min(num_values, (data.size() - sizeof(T)) / input_size + 1);
+
+    for (size_t i = 0; i < num_padded; ++i)
     {
         to[i] = helper.convertPaddedValue(from_bytes);
+        from_bytes += input_size;
+    }
+    for (size_t i = num_padded; i < num_values; ++i)
+    {
+        to[i] = helper.convertUnpaddedValue(std::span(from_bytes, input_size));
         from_bytes += input_size;
     }
 }
@@ -2881,6 +2893,7 @@ void BigEndianDecimalStringConverter<T>::convertColumn(std::span<const char> cha
     chassert(to_bytes.size() == num_values * sizeof(T));
     T * to = reinterpret_cast<T *>(to_bytes.data());
 
+    const char * chars_end = chars.data() + chars.size();
     for (size_t i = 0; i < num_values; ++i)
     {
         const char * data = chars.data() + offsets[ssize_t(i) - 1];
@@ -2888,7 +2901,13 @@ void BigEndianDecimalStringConverter<T>::convertColumn(std::span<const char> cha
         if (size > sizeof(T))
             throw Exception(ErrorCodes::CANNOT_PARSE_NUMBER, "Unexpectedly wide Decimal value: {} > {} bytes", size, sizeof(T));
 
-        to[i] = BigEndianHelper<T>(size).convertPaddedValue(data);
+        /// `convertPaddedValue` reads `sizeof(T)` bytes, and `chars` is not always followed by padding,
+        /// see `BigEndianDecimalFixedSizeConverter::convertColumn`.
+        BigEndianHelper<T> helper(size);
+        if (static_cast<size_t>(chars_end - data) >= sizeof(T))
+            to[i] = helper.convertPaddedValue(data);
+        else
+            to[i] = helper.convertUnpaddedValue(std::span(data, size));
     }
 }
 
