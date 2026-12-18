@@ -25,6 +25,12 @@ namespace HistogramMetrics
     extern MetricFamily & KeeperReadProcessTimeMetricFamily;
 }
 
+namespace ProfileEvents
+{
+    extern const Event KeeperPreprocessPrefetchLookups;
+    extern const Event KeeperPreprocessPrefetchAbsent;
+}
+
 namespace DB::CoordinationSetting
 {
     extern const CoordinationSettingsUInt64 parallel_read_threads;
@@ -3855,6 +3861,26 @@ std::vector<Coordination::Error> responseErrors(const DB::KeeperResponsesForSess
     return {};
 }
 
+/// The path created by the response to `request`, or by each create sub-request of a multi.
+std::vector<std::string> createdPaths(const DB::KeeperResponsesForSessions & responses, const Coordination::ZooKeeperRequestPtr & request)
+{
+    std::vector<std::string> paths;
+    for (const auto & response_for_session : responses)
+    {
+        const auto & response = response_for_session.response;
+        if (response->xid != request->xid)
+            continue;
+        if (const auto * create = dynamic_cast<const Coordination::ZooKeeperCreateResponse *>(response.get()))
+            paths.push_back(create->path_created);
+        if (const auto * multi = dynamic_cast<const Coordination::ZooKeeperMultiResponse *>(response.get()))
+            for (const auto & sub_response : multi->responses)
+                if (const auto * create = dynamic_cast<const Coordination::ZooKeeperCreateResponse *>(sub_response.get()))
+                    paths.push_back(create->path_created);
+        break;
+    }
+    return paths;
+}
+
 }
 
 /// Every path of the multi is absent from the committed nodes, so the prefetch marks it absent; the sub-requests after
@@ -3875,12 +3901,23 @@ TEST_P(CoordinationTest, TestPreprocessPrefetchSeesNodesCreatedEarlierInMulti)
         makeCheckOp("/a/b", -1, /*not_exists=*/true),
     });
     multi->xid = 1;
+    const auto lookups_before = ProfileEvents::global_counters[ProfileEvents::KeeperPreprocessPrefetchLookups];
+    const auto absent_before = ProfileEvents::global_counters[ProfileEvents::KeeperPreprocessPrefetchAbsent];
     storage.preprocessRequest(multi, 1, 0, 1, /*check_acl=*/true, /*log_idx=*/0);
+    const auto lookups_after = ProfileEvents::global_counters[ProfileEvents::KeeperPreprocessPrefetchLookups];
+    const auto absent_after = ProfileEvents::global_counters[ProfileEvents::KeeperPreprocessPrefetchAbsent];
     const auto errors = responseErrors(storage.processRequest(multi, 1, 1), multi);
 
     EXPECT_EQ(errors, std::vector<Error>(7, Error::ZOK));
     EXPECT_EQ(committedNodeData(storage, "/a"), "2");
     EXPECT_FALSE(committedNodeExists(storage, "/a/b"));
+
+    /// The prefetch looks up "/", "/a" and "/a/b", and finds only "/". A Debug build can preprocess the batch twice.
+    if (!use_lsmt_storage)
+    {
+        EXPECT_GE(lookups_after - lookups_before, 3U);
+        EXPECT_GE(absent_after - absent_before, 2U);
+    }
 }
 
 /// All requests are preprocessed before the first one is committed, so every lookup of a path that an earlier request
@@ -4019,6 +4056,13 @@ TEST_P(CoordinationTest, TestPreprocessAheadOfConcurrentCommitsMatchesSequential
 
     using NodeState = std::tuple<std::string, int32_t, int32_t, int32_t, int64_t, int64_t, int64_t, int64_t>;
     using Tree = std::map<std::string, NodeState>;
+    struct RunResult
+    {
+        std::vector<std::vector<Error>> errors;
+        std::vector<std::vector<std::string>> created;
+        std::vector<uint64_t> digests;
+        Tree tree;
+    };
 
     const auto run = [&](bool concurrent)
     {
@@ -4027,15 +4071,19 @@ TEST_P(CoordinationTest, TestPreprocessAheadOfConcurrentCommitsMatchesSequential
             addNode(*storage, fmt::format("/p{}", p), "");
 
         std::vector<std::vector<Error>> errors(num_requests);
+        std::vector<std::vector<std::string>> created(num_requests);
+        std::vector<uint64_t> digests(num_requests);
         const auto preprocess = [&](size_t i)
         {
-            storage->preprocessRequest(
+            digests[i] = storage->preprocessRequest(
                 requests[i], session_id, /*time=*/static_cast<int64_t>(i), /*commit_zxid=*/static_cast<int64_t>(i + 1),
-                /*check_acl=*/true, /*log_idx=*/0);
+                /*check_acl=*/true, /*log_idx=*/0).value;
         };
         const auto commit = [&](size_t i)
         {
-            errors[i] = responseErrors(storage->processRequest(requests[i], session_id, static_cast<int64_t>(i + 1)), requests[i]);
+            const auto responses = storage->processRequest(requests[i], session_id, static_cast<int64_t>(i + 1));
+            errors[i] = responseErrors(responses, requests[i]);
+            created[i] = createdPaths(responses, requests[i]);
         };
 
         if (!concurrent)
@@ -4054,6 +4102,9 @@ TEST_P(CoordinationTest, TestPreprocessAheadOfConcurrentCommitsMatchesSequential
 
             std::thread committer([&]
             {
+                /// The first `max_in_flight` requests are all preprocessed before the first commit.
+                while (preprocessed.load(std::memory_order_acquire) < std::min(max_in_flight, num_requests))
+                    std::this_thread::yield();
                 for (size_t i = 0; i < num_requests; ++i)
                 {
                     while (preprocessed.load(std::memory_order_acquire) <= i)
@@ -4098,17 +4149,24 @@ TEST_P(CoordinationTest, TestPreprocessAheadOfConcurrentCommitsMatchesSequential
             tree.emplace(
                 std::string{path},
                 NodeState{std::string{data}, stats.version, stats.cversion, stats.getNumChildren(), stats.czxid, stats.mzxid, stats.pzxid, stats.mtime});
-        return std::pair{std::move(errors), std::move(tree)};
+        return RunResult{std::move(errors), std::move(created), std::move(digests), std::move(tree)};
     };
 
-    const auto [expected_errors, expected_tree] = run(/*concurrent=*/false);
-    const auto [errors, tree] = run(/*concurrent=*/true);
+    const auto [expected_errors, expected_created, expected_digests, expected_tree] = run(/*concurrent=*/false);
+    const auto [errors, created, digests, tree] = run(/*concurrent=*/true);
 
-    size_t mismatches = 0;
-    for (size_t i = 0; i < num_requests; ++i)
-        if (errors[i] != expected_errors[i] && ++mismatches <= 10)
-            ADD_FAILURE() << "Request " << i << " got another response: " << requests[i]->toString(/*short_format=*/true);
-    EXPECT_EQ(mismatches, 0);
+    const auto count_mismatches = [&](const auto & actual, const auto & expected, std::string_view what)
+    {
+        size_t mismatches = 0;
+        for (size_t i = 0; i < num_requests; ++i)
+            if (actual[i] != expected[i] && ++mismatches <= 10)
+                ADD_FAILURE() << "Request " << i << " got another " << what << ": " << requests[i]->toString(/*short_format=*/true);
+        return mismatches;
+    };
+    EXPECT_EQ(count_mismatches(errors, expected_errors, "response"), 0);
+    EXPECT_EQ(count_mismatches(created, expected_created, "created path"), 0);
+    EXPECT_EQ(count_mismatches(digests, expected_digests, "digest"), 0);
+    EXPECT_NE(expected_digests.front(), expected_digests.back());
 
     if (tree != expected_tree)
     {
