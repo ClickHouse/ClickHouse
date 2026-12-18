@@ -457,9 +457,9 @@ String serializeSymbolsFile(const Strings & names)
     return res;
 }
 
-Strings readSymbolsFile(const String & path)
+Strings readSymbolsFile(const IFiles & files, const String & path)
 {
-    FileReader file(path);
+    FileReader file(files, path);
     SymbolDomain domain(path, SymbolDomain::Empty{});
     domain.update(file);
     /// The number of names in the header does not tell if the file is complete: kdb+ writes zero there for many tables.
@@ -489,9 +489,9 @@ bool isSafeFileName(std::string_view name)
 }
 
 
-SymbolDomain::SymbolDomain(const String & path_) : path(path_), names(ColumnString::create())
+SymbolDomain::SymbolDomain(const FilesPtr & files_, const String & path_) : files(files_), path(path_), names(ColumnString::create())
 {
-    FileReader file(path);
+    FileReader file(*files, path);
     update(file);
 }
 

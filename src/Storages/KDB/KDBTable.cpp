@@ -29,6 +29,7 @@ namespace ErrorCodes
     extern const int CANNOT_STAT;
     extern const int DATABASE_ACCESS_DENIED;
     extern const int INCORRECT_DATA;
+    extern const int NOT_IMPLEMENTED;
 }
 
 namespace KDB
@@ -40,13 +41,21 @@ namespace
 constexpr auto columns_file_name = ".d";
 constexpr auto segments_file_name = "par.txt";
 
+struct Segment
+{
+    /// A directory of the local file system, or a URL.
+    String path;
+    FilesPtr files;
+};
+using Segments = VectorWithMemoryTracking<Segment>;
+
 /// The directories of the segments of a segmented database, or the directory of the database itself.
-Strings readSegments(const fs::path & root, const PathPolicy & policy)
+Segments readSegments(const fs::path & root, const PathPolicy & policy, const RemoteFilesFactory & remote_files_factory)
 {
     fs::path segments_file = root / segments_file_name;
     std::error_code ec;
     if (!fs::is_regular_file(segments_file, ec))
-        return {pathToString(root)};
+        return {{pathToString(root), getLocalFiles()}};
 
     String content;
     {
@@ -54,7 +63,7 @@ Strings readSegments(const fs::path & root, const PathPolicy & policy)
         readStringUntilEOF(content, in);
     }
 
-    Strings res;
+    Segments res;
     /// The directories as the file system has them, whatever way they are written in the file.
     SetWithMemoryTracking<String> canonical_paths;
     const char * pos = content.data();
@@ -69,6 +78,18 @@ Strings readSegments(const fs::path & root, const PathPolicy & policy)
             line.remove_suffix(1);
         if (line.empty())
             continue;
+
+        /// A segment in an object storage, as kdb+ lists it: `s3://bucket/path`. The file can be written by anyone
+        /// who can write to the directory, so what makes the place of the files checks if the query can read from there.
+        if (isURL(line))
+        {
+            String url(line);
+            if (!canonical_paths.insert(url).second)
+                throw Exception(ErrorCodes::INCORRECT_DATA,
+                    "The file {} lists the segment {} more than once", pathToString(segments_file), url);
+            res.push_back({url, remote_files_factory(url)});
+            continue;
+        }
 
         fs::path segment = pathFromString(line);
         if (segment.is_relative())
@@ -90,7 +111,7 @@ Strings readSegments(const fs::path & root, const PathPolicy & policy)
             throw Exception(ErrorCodes::INCORRECT_DATA,
                 "The file {} lists the segment {} more than once", pathToString(segments_file), pathToString(segment));
 
-        res.push_back(pathToString(segment));
+        res.push_back({pathToString(segment), getLocalFiles()});
     }
 
     if (res.empty())
@@ -155,8 +176,24 @@ void PathPolicy::check(const String & path) const
         throw Exception(ErrorCodes::DATABASE_ACCESS_DENIED, "The path {} is not inside of {}", path, user_files_path);
 }
 
+FilesPtr refuseSegmentInObjectStorage(const String & url)
+{
+    throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+        "The kdb+ database has the segment {} in an object storage. Rows cannot be inserted into the tables of such a database: "
+        "what is in an object storage is only read, as it is for kdb+", url);
+}
+
+bool hasTable(const TablePart & part)
+{
+    return part.files->isLocal() || part.files->isFile(joinPath(part.path, columns_file_name));
+}
+
 TableLocation locateTable(
-    const String & path_, const String & table_name, const PathPolicy & policy, std::optional<PartitionKind> requested_partition_kind)
+    const String & path_,
+    const String & table_name,
+    const PathPolicy & policy,
+    std::optional<PartitionKind> requested_partition_kind,
+    const RemoteFilesFactory & remote_files_factory)
 {
     String path_string = path_;
     while (path_string.size() > 1 && path_string.back() == '/')
@@ -239,13 +276,20 @@ TableLocation locateTable(
     if (!fs::is_directory(path, ec))
         return res;
 
-    res.segments = readSegments(path, policy);
+    Segments segments = readSegments(path, policy, remote_files_factory);
+    for (const auto & segment : segments)
+    {
+        res.segments.push_back(segment.path);
+        res.has_remote_segments |= !segment.files->isLocal();
+    }
 
     /// kdb+ tells the kind of the partitions by the names of the directories.
     struct Candidate
     {
-        fs::path path;
+        /// The directory of the partition.
+        String path;
         String name;
+        FilesPtr files;
     };
     VectorWithMemoryTracking<Candidate> candidates;
     bool has_dates = false;
@@ -253,14 +297,13 @@ TableLocation locateTable(
     bool has_numbers = false;
     bool all_numbers_are_years = true;
 
-    for (const auto & segment : res.segments)
+    for (const auto & segment : segments)
     {
-        for (const auto & entry : fs::directory_iterator(pathFromString(segment)))
+        for (auto & name : segment.files->listDirectories(segment.path))
         {
-            String name = pathToString(entry.path().filename());
             PartitionKind kind = PartitionKind::Int;
             Int64 value = 0;
-            if (!tryParsePartitionName(name, kind, value) || !entry.is_directory(ec))
+            if (!tryParsePartitionName(name, kind, value))
                 continue;
 
             has_dates |= kind == PartitionKind::Date;
@@ -270,7 +313,8 @@ TableLocation locateTable(
                 has_numbers = true;
                 all_numbers_are_years &= kind == PartitionKind::Year;
             }
-            candidates.push_back({entry.path(), std::move(name)});
+            String partition_path = joinPath(segment.path, name);
+            candidates.push_back({std::move(partition_path), std::move(name), segment.files});
         }
     }
 
@@ -296,19 +340,24 @@ TableLocation locateTable(
         if (!tryParsePartitionNameOfKind(candidate.name, res.partition_kind, value))
             continue;
         /// The file with the names of the columns is written last: a directory without it is a table that is being written
-        /// for the first time, or what is left of one.
-        fs::path table_path = candidate.path / table_name;
-        if (fs::is_regular_file(table_path / columns_file_name, ec))
-            res.parts.push_back({pathToString(table_path), value});
+        /// for the first time, or what is left of one. In an object storage this is a request for every partition,
+        /// so it is asked when a partition is read: see `hasTable`.
+        String table_path = joinPath(candidate.path, table_name);
+        if (!candidate.files->isLocal() || candidate.files->isFile(joinPath(table_path, columns_file_name)))
+            res.parts.push_back({std::move(table_path), value, candidate.files});
     }
-
-    if (res.parts.empty())
-        return res;
 
     std::sort(res.parts.begin(), res.parts.end(), [](const TablePart & lhs, const TablePart & rhs)
     {
         return std::tie(lhs.partition_value, lhs.path) < std::tie(rhs.partition_value, rhs.path);
     });
+
+    /// The latest partition of the table tells its columns, so the table has to be there.
+    while (!res.parts.empty() && !hasTable(res.parts.back()))
+        res.parts.pop_back();
+
+    if (res.parts.empty())
+        return res;
 
     /// A partition can be in several segments, and its rows are the rows of all of them. But a directory that two paths lead to
     /// (a symbolic link in a segment to a partition of another one) would be read twice, like a segment that is listed twice.
@@ -324,6 +373,9 @@ TableLocation locateTable(
             MapWithMemoryTracking<std::pair<UInt64, UInt64>, size_t> directories;
             for (size_t i = begin; i < end; ++i)
             {
+                /// The directories of an object storage are told apart by their URLs, and a segment is not listed twice.
+                if (!res.parts[i].files->isLocal())
+                    continue;
                 const String & part_path = res.parts[i].path;
                 struct stat directory{};
                 if (0 != stat(part_path.c_str(), &directory))
@@ -359,10 +411,10 @@ String getPathForNewPartition(const TableLocation & location, Int64 partition_va
     return pathToString(segment / partition_name / location.table_name);
 }
 
-Names readColumnNames(const String & table_path, const String & column_of_partitions)
+Names readColumnNames(const IFiles & files, const String & table_path, const String & column_of_partitions)
 {
-    String path = pathToString(pathFromString(table_path) / columns_file_name);
-    Strings names = readSymbolsFile(path);
+    String path = joinPath(table_path, columns_file_name);
+    Strings names = readSymbolsFile(files, path);
     /// A table has columns: a list without names is not a table without columns, it is a file that is not written yet.
     if (names.empty())
         throw Exception(ErrorCodes::INCORRECT_DATA, "The file {} lists no columns", path);
@@ -388,27 +440,51 @@ Names readColumnNames(const String & table_path, const String & column_of_partit
     return names;
 }
 
+void prefetchColumnFiles(const IFiles & files, const String & table_path, const Names & columns, const Names & columns_with_rows)
+{
+    if (files.isLocal())
+        return;
+
+    auto get_paths = [&](const Names & names)
+    {
+        Strings paths;
+        paths.reserve(names.size() * 3);
+        for (const auto & name : names)
+        {
+            String path = joinPath(table_path, name);
+            /// The files that go together with the file of a column of lists.
+            paths.push_back(path + "#");
+            paths.push_back(path + "##");
+            paths.push_back(std::move(path));
+        }
+        return paths;
+    };
+    files.prefetch(get_paths(columns), get_paths(columns_with_rows));
+}
+
 TableColumns readSplayedTableColumns(
-    const String & table_path, const String & root, SymbolDomainCache & domains, const String & column_of_partitions)
+    const FilesPtr & files, const String & table_path, const String & root, SymbolDomainCache & domains, const String & column_of_partitions)
 {
     TableColumns res;
-    for (const auto & name : readColumnNames(table_path, column_of_partitions))
+    Names names = readColumnNames(*files, table_path, column_of_partitions);
+    prefetchColumnFiles(*files, table_path, names, {});
+    for (const auto & name : names)
     {
-        ColumnReader reader(pathToString(pathFromString(table_path) / name), root, domains, {});
+        ColumnReader reader(files, joinPath(table_path, name), root, domains, {});
         res.push_back({name, reader.getKind(), reader.isKindTold()});
     }
     return res;
 }
 
-UInt64 countSplayedTableRows(const String & table_path, const String & column_of_partitions)
+UInt64 countSplayedTableRows(const IFiles & files, const String & table_path, const String & column_of_partitions)
 {
-    Names names = readColumnNames(table_path, column_of_partitions);
-    return countColumnRows(pathToString(pathFromString(table_path) / names.front()));
+    Names names = readColumnNames(files, table_path, column_of_partitions);
+    return countColumnRows(files, joinPath(table_path, names.front()));
 }
 
 FlatTable readFlatTable(const String & path, const std::function<FlatColumnRequest(const String &)> & get_request)
 {
-    FileReader file(path);
+    FileReader file(*getLocalFiles(), path);
     PODArray<char> content;
     file.readTo(content, 0, file.size());
     Object object = parseObjectFile(std::string_view(content.data(), content.size()), path);

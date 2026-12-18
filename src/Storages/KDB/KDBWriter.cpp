@@ -780,7 +780,7 @@ TableWriter::TableWriter(
 
 void TableWriter::refreshLocation()
 {
-    location = locateTable(target_path, target_table_name, policy, requested_partition_kind);
+    location = locateTable(target_path, target_table_name, policy, requested_partition_kind, refuseSegmentInObjectStorage);
 
     /// The column of the partitions of the block is what was told when the `INSERT` started.
     auto current_partition_kind = getPartitionKindForInsert(location, target_table_name, requested_partition_kind);
@@ -856,7 +856,7 @@ void TableWriter::loadColumnsOfExistingPartitions()
     const String & last_partition_path = location.parts.back().path;
     /// A column of the directory with the name of the column of the partitions is not a column of the table,
     /// so a new partition is written without it.
-    for (const auto & existing : readSplayedTableColumns(last_partition_path, location.root, domains, partitionColumnName(*partition_kind)))
+    for (const auto & existing : readSplayedTableColumns(getLocalFiles(), last_partition_path, location.root, domains, partitionColumnName(*partition_kind)))
     {
         existing_names.push_back(existing.name);
         /// A column of lists that are all empty does not tell what its lists are made of.
@@ -866,7 +866,7 @@ void TableWriter::loadColumnsOfExistingPartitions()
 
         /// The name of the list of symbols is a part of the type of a column for kdb+, and a table in a format of kdb+ before 3.6
         /// is read by the versions that do not know the newer formats, so a new partition gets what the table has.
-        FileReader reader(pathToString(pathFromString(last_partition_path) / existing.name));
+        FileReader reader(*getLocalFiles(), pathToString(pathFromString(last_partition_path) / existing.name));
         ColumnFileInfo info = readColumnFileInfo(reader);
         if (info.layout == ColumnLayout::Enum || info.layout == ColumnLayout::Nested)
             existing_formats.emplace(existing.name, std::move(info));
@@ -1133,7 +1133,7 @@ void TableWriter::prepareAppend(TableAppend & append, const String & table_path,
         /// The queries do not see it (see `readColumnNames`), and nothing would be written to its file here,
         /// so it would have fewer rows than the other columns after that.
         String column_of_partitions = partition_kind ? String(partitionColumnName(*partition_kind)) : String();
-        append.names = readColumnNames(table_path, {});
+        append.names = readColumnNames(*getLocalFiles(), table_path, {});
         if (!column_of_partitions.empty() && std::find(append.names.begin(), append.names.end(), column_of_partitions) != append.names.end())
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                 "Cannot insert into the kdb+ table {}: it has a file of the column `{}`, which is the column of the partitions. "
@@ -1149,7 +1149,7 @@ void TableWriter::prepareAppend(TableAppend & append, const String & table_path,
                 "Cannot insert into the kdb+ table {}: it has the columns ({}), and the columns to insert are ({}). "
                 "All columns of the table and nothing else have to be inserted",
                 table_path, fmt::join(append.names, ", "), fmt::join(block.getNames(), ", "));
-        old_rows = countSplayedTableRows(table_path, column_of_partitions);
+        old_rows = countSplayedTableRows(*getLocalFiles(), table_path, column_of_partitions);
     }
 
     /// A table with a key gets the rows of a block in the order of the key.
@@ -1218,7 +1218,7 @@ Block TableWriter::sortRowsByKey(const Block & block, const String & table_path,
         std::optional<ColumnKind> kind;
         if (!is_new_table)
         {
-            FileReader reader(pathToString(pathFromString(table_path) / name));
+            FileReader reader(*getLocalFiles(), pathToString(pathFromString(table_path) / name));
             ColumnFileInfo info = readColumnFileInfo(reader);
             if (info.layout == ColumnLayout::Values)
                 kind = ColumnKind{info.type, 0};
@@ -1330,14 +1330,14 @@ std::unique_ptr<ColumnFiles> TableWriter::appendColumn(
 
     ColumnFileInfo info;
     {
-        FileReader reader(column_path);
+        FileReader reader(*getLocalFiles(), column_path);
         info = readColumnFileInfo(reader);
     }
 
     if (info.layout == ColumnLayout::Serialized)
     {
         /// kdb+ writes a column of lists that has no rows as an empty list. It becomes a column of the usual form with the first rows.
-        ColumnReader reader(column_path, location.root, domains, tryGetKindForDataType(column.type));
+        ColumnReader reader(getLocalFiles(), column_path, location.root, domains, tryGetKindForDataType(column.type));
         if (reader.rows() || old_rows)
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
                 "Cannot append to the column {}: it is stored as a serialized object, which cannot be appended to", column_path);
@@ -1479,7 +1479,7 @@ void TableWriter::appendValuesColumn(
         if (info.rows && rows)
         {
             char last_value[16];
-            FileReader reader(column_path);
+            FileReader reader(*getLocalFiles(), column_path);
             reader.read(info.data_offset + (info.rows - 1) * info.item_size, last_value, info.item_size);
             files.last_row_vs_new_rows = compareValues(info.type, last_value, data.data());
             if (key_position == 0uz && *files.last_row_vs_new_rows > 0)
@@ -1581,7 +1581,7 @@ void TableWriter::appendEnumColumn(
         if (info.rows && rows)
         {
             char last_index[8];
-            FileReader reader(column_path);
+            FileReader reader(*getLocalFiles(), column_path);
             reader.read(info.data_offset + (info.rows - 1) * info.item_size, last_index, info.item_size);
             auto last_name = getSymbolOfIndex(last_index, info.item_size, symbols);
             auto first_new_name = getSymbolOfIndex(data.data(), info.item_size, symbols);
@@ -1616,7 +1616,7 @@ void TableWriter::appendNestedColumn(
     UInt64 last_end = 0;
     if (info.rows)
     {
-        FileReader reader(column_path);
+        FileReader reader(*getLocalFiles(), column_path);
         last_end = unalignedLoadLittleEndian<UInt64>(reader.view(info.data_offset + (info.rows - 1) * 8, 8));
     }
 
@@ -1645,7 +1645,7 @@ void TableWriter::appendAnyMapColumn(
     /// What the lists are made of is told by the rows that the column has. If they do not tell, by the type of the column to insert.
     ColumnKind kind;
     {
-        ColumnReader reader(column_path, location.root, domains, tryGetKindForDataType(column.type));
+        ColumnReader reader(getLocalFiles(), column_path, location.root, domains, tryGetKindForDataType(column.type));
         kind = reader.getKind();
     }
 

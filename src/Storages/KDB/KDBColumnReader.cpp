@@ -99,7 +99,7 @@ void appendSymbols(ColumnBuilder & builder, const Object & object, const SymbolS
     if (!isSafeFileName(object.enum_domain))
         throw Exception(ErrorCodes::INCORRECT_DATA, "The file {} refers to a list of symbols with an incorrect name", path);
 
-    SymbolDomainPtr domain = source.domains.get(pathToString(pathFromString(source.root) / object.enum_domain));
+    SymbolDomainPtr domain = source.domains.get(getLocalFiles(), pathToString(pathFromString(source.root) / object.enum_domain));
     for (size_t i = 0; i < object.count; ++i)
     {
         Int32 index = unalignedLoadLittleEndian<Int32>(object.data.data() + i * 4);
@@ -208,18 +208,18 @@ void appendObject(ColumnBuilder & builder, const Object & object, size_t level, 
 }
 
 
-SymbolDomainPtr SymbolDomainCache::get(const String & path)
+SymbolDomainPtr SymbolDomainCache::get(const FilesPtr & files, const String & path)
 {
     std::lock_guard lock(mutex);
     auto it = domains.find(path);
     if (it != domains.end())
         return it->second;
-    if (!fs::exists(pathFromString(path)))
+    if (!files->exists(path))
         throw Exception(ErrorCodes::FILE_DOESNT_EXIST,
             "A column of the kdb+ table has symbols of the list {}, and there is no such file. The lists of symbols are files "
             "in the directory of the database. For a table in a partition of a partitioned database, "
             "specify the directory of the database and the name of the table", path);
-    auto domain = std::make_shared<SymbolDomain>(path);
+    auto domain = std::make_shared<SymbolDomain>(files, path);
     domains.emplace(path, domain);
     return domain;
 }
@@ -233,7 +233,7 @@ SymbolDomainPtr SymbolDomainCache::getWithAppendedSymbols(const SymbolDomainPtr 
         return it->second;
 
     /// The list is shared by the columns and the threads that read it now, so it is not changed: it is loaded once more.
-    auto updated = std::make_shared<SymbolDomain>(domain->getPath());
+    auto updated = std::make_shared<SymbolDomain>(domain->getFiles(), domain->getPath());
     if (updated->size() <= domain->size())
         return domain;
     domains[domain->getPath()] = updated;
@@ -342,9 +342,9 @@ std::optional<ColumnKind> inferKind(const Object & object, const String & path)
     return {};
 }
 
-UInt64 countColumnRows(const String & path)
+UInt64 countColumnRows(const IFiles & files, const String & path)
 {
-    FileReader file(path);
+    FileReader file(files, path);
     ColumnFileInfo info = readColumnFileInfo(file);
     if (info.layout != ColumnLayout::Serialized)
         return info.rows;
@@ -384,8 +384,9 @@ ColumnPtr makeColumn(const Object & object, const ColumnKind & kind, const Strin
 }
 
 
-ColumnReader::ColumnReader(const String & path_, const String & root_, SymbolDomainCache & domains_, std::optional<ColumnKind> hint)
-    : path(path_), root(root_), domains(domains_), file(path)
+ColumnReader::ColumnReader(
+    const FilesPtr & files_, const String & path_, const String & root_, SymbolDomainCache & domains_, std::optional<ColumnKind> hint)
+    : files(files_), path(path_), root(root_), domains(domains_), file(*files, path)
 {
     info = readColumnFileInfo(file);
     num_rows = info.rows;
@@ -408,7 +409,7 @@ ColumnReader::ColumnReader(const String & path_, const String & root_, SymbolDom
         case ColumnLayout::Nested:
         {
             kind = {info.type, 1};
-            companion.emplace(path + "#");
+            companion.emplace(*files, path + "#");
             /// The file of the values has nothing but the values.
             if (size_t value_size = valueSize(kind.type); companion->size() % value_size)
                 throw Exception(ErrorCodes::INCORRECT_DATA,
@@ -418,7 +419,7 @@ ColumnReader::ColumnReader(const String & path_, const String & root_, SymbolDom
         }
         case ColumnLayout::AnyMap:
         {
-            companion.emplace(path + "#");
+            companion.emplace(*files, path + "#");
             char head[2] = {};
             if (companion->size() >= file_page_size)
                 companion->read(0, head, sizeof(head));
@@ -516,15 +517,16 @@ void ColumnReader::loadSymbols()
         /// The names of the symbols of the lists are a file of the column. It is loaded as a whole, once for all readers
         /// of the column. It has the symbols of the rows that are read: the number of them is known by now,
         /// and the file only grows.
-        if (!arena_symbols && fs::exists(pathFromString(path + "##")))
-            arena_symbols = domains.get(path + "##");
+        if (!arena_symbols && files->exists(path + "##"))
+            arena_symbols = domains.get(files, path + "##");
         return;
     }
 
     if (info.layout != ColumnLayout::Enum || domain)
         return;
 
-    domain = domains.get(pathToString(pathFromString(root) / info.enum_domain));
+    /// The lists of symbols of a database are in its directory, which is local also when its partitions are not.
+    domain = domains.get(getLocalFiles(), pathToString(pathFromString(root) / info.enum_domain));
 }
 
 ColumnPtr ColumnReader::makeEnumColumn(UInt64 count, std::string_view what, UInt64 first)

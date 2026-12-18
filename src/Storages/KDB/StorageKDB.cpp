@@ -4,6 +4,8 @@
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnsNumber.h>
 #include <Columns/FilterDescription.h>
+#include <Common/CurrentThread.h>
+#include <Common/DequeWithMemoryTracking.h>
 #include <Common/Exception.h>
 #include <Common/SetWithMemoryTracking.h>
 #include <Common/assert_cast.h>
@@ -23,6 +25,7 @@
 #include <QueryPipeline/Pipe.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <Storages/KDB/KDBColumnReader.h>
+#include <Storages/KDB/KDBObjectStorageFiles.h>
 #include <Storages/KDB/KDBRowSelector.h>
 #include <Storages/KDB/KDBSettings.h>
 #include <Storages/KDB/KDBWriter.h>
@@ -37,6 +40,7 @@
 #include <fmt/ranges.h>
 
 #include <algorithm>
+#include <condition_variable>
 #include <filesystem>
 #include <mutex>
 
@@ -204,50 +208,78 @@ struct ReadState
     /// The next rows to read. The number of rows of a table is the number of rows of its first column
     /// at the moment when the first of the rows are asked for: what is appended later is not read.
     /// If the order of the rows tells which of them the conditions of the query can hold for, only these rows are read.
+    ///
+    /// A part is looked at (the number of its rows, the rows to read) by the source that asks for rows when there are none,
+    /// and not under the lock: for a part in an object storage these are requests, and the sources make them at the same time.
+    /// The rows of a part that was looked at are for all sources.
     std::optional<Task> getTask()
     {
-        std::lock_guard lock(mutex);
-        while (current_range == current_ranges.size() || current_ranges[current_range].begin == current_ranges[current_range].end)
+        std::unique_lock lock(mutex);
+        while (true)
         {
-            if (current_range < current_ranges.size())
+            while (!opened_parts.empty())
             {
-                ++current_range;
+                OpenedPart & opened = opened_parts.front();
+                while (opened.next_range < opened.ranges.size()
+                    && opened.ranges[opened.next_range].begin == opened.ranges[opened.next_range].end)
+                    ++opened.next_range;
+                if (opened.next_range == opened.ranges.size())
+                {
+                    opened_parts.pop_front();
+                    continue;
+                }
+
+                /// A block takes the rows of as many ranges as it has room for: a block for every range of a few rows
+                /// would take longer than the rows of it.
+                Task task;
+                task.part = opened.part;
+                task.part_rows = opened.rows;
+                while (task.rows < max_block_size && opened.next_range < opened.ranges.size())
+                {
+                    RowRange & range = opened.ranges[opened.next_range];
+                    UInt64 rows = std::min<UInt64>(max_block_size - task.rows, range.end - range.begin);
+                    if (rows)
+                        task.ranges.push_back({range.begin, range.begin + rows});
+                    task.rows += rows;
+                    range.begin += rows;
+                    if (range.begin == range.end)
+                        ++opened.next_range;
+                }
+                return task;
+            }
+
+            if (next_part < location.parts.size())
+            {
+                size_t part = next_part++;
+                ++parts_being_opened;
+                lock.unlock();
+
+                OpenedPart opened;
+                try
+                {
+                    opened = openPart(part);
+                }
+                catch (...)
+                {
+                    lock.lock();
+                    --parts_being_opened;
+                    part_is_opened.notify_all();
+                    throw;
+                }
+
+                lock.lock();
+                --parts_being_opened;
+                if (!opened.ranges.empty())
+                    opened_parts.push_back(std::move(opened));
+                part_is_opened.notify_all();
                 continue;
             }
 
-            if (next_part >= location.parts.size())
+            if (!parts_being_opened)
                 return {};
-            current_part = next_part++;
-            current_range = 0;
-            current_ranges.clear();
-
-            const String & path = location.parts[current_part].path;
-            String column_of_partitions = location.getColumnOfPartitions();
-            UInt64 rows = countSplayedTableRows(path, column_of_partitions);
-            current_part_rows = rows;
-            if (row_selector)
-                current_ranges = row_selector->select(path, column_of_partitions, location.root, domains, rows);
-            else if (rows)
-                current_ranges.push_back({0, rows});
+            /// Another source is looking at a part, and its rows are for this source as well.
+            part_is_opened.wait(lock);
         }
-
-        /// A block takes the rows of as many ranges as it has room for: a block for every range of a few rows
-        /// would take longer than the rows of it.
-        Task task;
-        task.part = current_part;
-        task.part_rows = current_part_rows;
-        while (task.rows < max_block_size && current_range < current_ranges.size())
-        {
-            RowRange & range = current_ranges[current_range];
-            UInt64 rows = std::min<UInt64>(max_block_size - task.rows, range.end - range.begin);
-            if (rows)
-                task.ranges.push_back({range.begin, range.begin + rows});
-            task.rows += rows;
-            range.begin += rows;
-            if (range.begin == range.end)
-                ++current_range;
-        }
-        return task;
     }
 
     const TableLocation location;
@@ -263,15 +295,63 @@ struct ReadState
     SymbolDomainCache domains;
 
 private:
+    /// A part that was looked at, and the rows of it that are not read yet.
+    struct OpenedPart
+    {
+        size_t part = 0;
+        UInt64 rows = 0;
+        RowRanges ranges;
+        size_t next_range = 0;
+    };
+
+    OpenedPart openPart(size_t part_index)
+    {
+        OpenedPart res;
+        res.part = part_index;
+        const TablePart & part = location.parts[part_index];
+        /// A partition in an object storage is in the list of the parts without a look at its files: see `locateTable`.
+        if (!hasTable(part))
+            return res;
+
+        String column_of_partitions = location.getColumnOfPartitions();
+
+        /// The files of a part in an object storage are read by requests: the first column, which tells the number
+        /// of the rows, and the columns of the query are asked for at the same time, and what is brought is for all sources.
+        if (!part.files->isLocal())
+        {
+            Names part_columns = readColumnNames(*part.files, part.path, column_of_partitions);
+            NameSet names_of_part_columns(part_columns.begin(), part_columns.end());
+            Names columns_to_open{part_columns.front()};
+            for (const auto & column : source_columns)
+                if (column.name != columns_to_open.front() && names_of_part_columns.contains(column.name))
+                    columns_to_open.push_back(column.name);
+
+            /// The rows of the columns that the first step of the filter takes are read whatever the filter leaves,
+            /// and so are the rows of all columns if there is no filter.
+            Names columns_to_read;
+            for (const auto & column : filter.steps.empty() ? source_columns : filter.steps.front().input_columns)
+                if (names_of_part_columns.contains(column.name))
+                    columns_to_read.push_back(column.name);
+
+            prefetchColumnFiles(*part.files, part.path, columns_to_open, columns_to_read);
+        }
+
+        res.rows = countSplayedTableRows(*part.files, part.path, column_of_partitions);
+        if (row_selector)
+            res.ranges = row_selector->select(part.files, part.path, column_of_partitions, location.root, domains, res.rows);
+        else if (res.rows)
+            res.ranges.push_back({0, res.rows});
+        return res;
+    }
+
     const std::shared_ptr<const RowSelector> row_selector;
 
     std::mutex mutex;
+    std::condition_variable part_is_opened;
     size_t next_part = 0;
-    size_t current_part = 0;
-    UInt64 current_part_rows = 0;
-    /// The rows of the current part that are not read yet.
-    RowRanges current_ranges;
-    size_t current_range = 0;
+    size_t parts_being_opened = 0;
+    /// In the order in which the sources finished looking at them: it is the order of the parts if there is one source.
+    DequeWithMemoryTracking<OpenedPart> opened_parts;
 };
 
 /// The first position from `pos` where `data` is not zero, or `size`.
@@ -394,7 +474,7 @@ protected:
         {
             readers.clear();
             part_columns.clear();
-            for (auto & name : readColumnNames(part.path, state->location.getColumnOfPartitions()))
+            for (auto & name : readColumnNames(*part.files, part.path, state->location.getColumnOfPartitions()))
                 part_columns.insert(std::move(name));
             open_part = task->part;
 
@@ -453,8 +533,9 @@ private:
             throw Exception(ErrorCodes::NO_SUCH_COLUMN_IN_TABLE,
                 "The kdb+ table in the directory {} does not have the column {}", part.path, column.name);
 
-        String path = pathToString(pathFromString(part.path) / column.name);
-        auto new_reader = std::make_unique<ColumnReader>(path, state->location.root, state->domains, tryGetKindForDataType(column.type));
+        String path = joinPath(part.path, column.name);
+        auto new_reader = std::make_unique<ColumnReader>(
+            part.files, path, state->location.root, state->domains, tryGetKindForDataType(column.type));
         /// More rows than the table has are not an error: the first column of a table tells the number of its rows,
         /// and it is the last one that gets the rows of an `INSERT`. So what a column has after the rows of the table
         /// is the rows of an `INSERT` that is being done, or of one that was stopped in the middle, and it is not read.
@@ -823,7 +904,7 @@ private:
     {
         if (location)
             return;
-        location = StorageKDB::locateTable(configuration);
+        location = StorageKDB::locateTable(configuration, context);
         if (!location->exists)
             throwTableDoesNotExist(configuration);
     }
@@ -912,7 +993,7 @@ void StorageKDB::checkDefinitionOfNewTable(ContextPtr context) const
     }
 
     /// What is wrong with the path or with the name of the table is found as every query to the table would find it.
-    TableLocation location = locateTable(configuration);
+    TableLocation location = locateTable(configuration, context);
 
     /// The column of the partitions is what the files tell: a table that is told to have another one
     /// would have a column that no query can read, and no `INSERT` could write to it.
@@ -963,7 +1044,7 @@ void StorageKDB::checkDefinitionOfNewTable(ContextPtr context) const
         /// The files of the latest partition tell what the columns are, as they tell the columns of the table.
         SymbolDomainCache domains;
         TableColumns table_columns = readSplayedTableColumns(
-            location.parts.back().path, location.root, domains, location.getColumnOfPartitions());
+            location.parts.back().files, location.parts.back().path, location.root, domains, location.getColumnOfPartitions());
         for (const auto & name : key_columns)
         {
             auto it = std::find_if(table_columns.begin(), table_columns.end(), [&](const TableColumn & column) { return column.name == name; });
@@ -996,7 +1077,7 @@ void StorageKDB::checkDefinitionOfNewTable(ContextPtr context) const
             if (!column_of_partitions.empty())
                 names_in_files.push_back(column_of_partitions);
             /// The latest partition tells the columns of a partitioned table, as it is in kdb+.
-            for (auto & name : readColumnNames(location.parts.back().path, column_of_partitions))
+            for (auto & name : readColumnNames(*location.parts.back().files, location.parts.back().path, column_of_partitions))
                 names_in_files.push_back(std::move(name));
         }
 
@@ -1055,9 +1136,18 @@ std::optional<PartitionKind> StorageKDB::parsePartitionBy(const ASTPtr & partiti
         "Got: PARTITION BY {}", partition_by->formatForErrorMessage());
 }
 
-TableLocation StorageKDB::locateTable(const Configuration & configuration)
+TableLocation StorageKDB::locateTable(const Configuration & configuration, const ContextPtr & context)
 {
-    return KDB::locateTable(configuration.path, configuration.table_name, configuration.policy, configuration.requested_partition_kind);
+    return KDB::locateTable(
+        configuration.path, configuration.table_name, configuration.policy, configuration.requested_partition_kind,
+        [&](const String & url) { return makeObjectStorageFiles(url, context); });
+}
+
+TableLocation StorageKDB::locateTableForInsert(const Configuration & configuration)
+{
+    return KDB::locateTable(
+        configuration.path, configuration.table_name, configuration.policy, configuration.requested_partition_kind,
+        refuseSegmentInObjectStorage);
 }
 
 StorageKDB::Configuration StorageKDB::getConfiguration(ASTs & args, const KDBSettings & settings, ContextPtr context)
@@ -1111,7 +1201,7 @@ StorageKDB::Configuration StorageKDB::getConfiguration(ASTs & args, const KDBSet
 ColumnsDescription StorageKDB::getTableStructureFromData(
     const Configuration & configuration, ContextPtr context, const ColumnsDescription & hint)
 {
-    TableLocation location = locateTable(configuration);
+    TableLocation location = locateTable(configuration, context);
     if (!location.exists)
         throw Exception(ErrorCodes::CANNOT_EXTRACT_TABLE_STRUCTURE,
             "The kdb+ table {}{}{} does not exist, so its columns are not known. "
@@ -1146,7 +1236,7 @@ ColumnsDescription StorageKDB::getTableStructureFromData(
             /// that column is not seen, and its file is not opened.
             SymbolDomainCache domains;
             TableColumns table_columns = readSplayedTableColumns(
-                location.parts.back().path, location.root, domains, location.getColumnOfPartitions());
+                location.parts.back().files, location.parts.back().path, location.root, domains, location.getColumnOfPartitions());
 
             /// The column of the partitions is the first one.
             if (location.form == TableForm::Partitioned)
@@ -1227,7 +1317,12 @@ IStorage::ColumnSizeByName StorageKDB::getColumnSizes(const Names & columns, boo
 
 IStorage::ColumnSizeByName StorageKDB::getColumnSizes() const
 {
-    String column_of_partitions = locateTable(configuration).getColumnOfPartitions();
+    /// The table is looked for with the rights of the query: a segment of its database can be in an object storage.
+    ContextPtr context = CurrentThread::tryGetQueryContext();
+    if (!context)
+        return {};
+
+    String column_of_partitions = locateTable(configuration, context).getColumnOfPartitions();
     if (column_of_partitions.empty())
         return {};
 
@@ -1245,7 +1340,7 @@ SinkToStoragePtr StorageKDB::write(const ASTPtr &, const StorageMetadataPtr & me
     /// the query does its work. The table is found again before every block is written: see `TableWriter::refreshLocation`.
     const auto & requested_partition_kind = configuration.requested_partition_kind;
     std::optional<PartitionKind> partition_kind
-        = getPartitionKindForInsert(locateTable(configuration), configuration.table_name, requested_partition_kind);
+        = getPartitionKindForInsert(locateTableForInsert(configuration), configuration.table_name, requested_partition_kind);
 
     /// All columns that are stored: a `MATERIALIZED` column is calculated by the query and written as the other columns are.
     Block header = metadata_snapshot->getSampleBlock();
@@ -1270,14 +1365,27 @@ SinkToStoragePtr StorageKDB::write(const ASTPtr &, const StorageMetadataPtr & me
 
 std::optional<UInt64> StorageKDB::totalRows(ContextPtr) const
 {
-    TableLocation location = locateTable(configuration);
+    /// In an object storage the number of the rows of every partition is a few requests. A query that reads the table
+    /// makes them from all its sources at the same time, and here they would be made one after another. So nothing
+    /// is told for a database with a segment there, and nothing is asked from the storage: this is also called
+    /// for `system.tables`, for every table.
+    bool has_remote_segments = false;
+    TableLocation location = KDB::locateTable(
+        configuration.path, configuration.table_name, configuration.policy, configuration.requested_partition_kind,
+        [&](const String &)
+        {
+            has_remote_segments = true;
+            return getNoFiles();
+        });
+    if (has_remote_segments)
+        return {};
     /// A flat table has to be loaded to tell the number of its rows.
     if (!location.exists || location.form == TableForm::Flat)
         return {};
 
     UInt64 rows = 0;
     for (const auto & part : location.parts)
-        rows += countSplayedTableRows(part.path, location.getColumnOfPartitions());
+        rows += countSplayedTableRows(*part.files, part.path, location.getColumnOfPartitions());
     return rows;
 }
 
@@ -1437,11 +1545,48 @@ A partition has a table if the directory of the table has the file `.d` there. A
 
 ### Segmented databases {#segmented-databases}
 
-If the directory of the database has the file `par.txt`, its lines are the directories of the segments, where the partitions are. A line is an absolute path or a path from the directory of the database. On a server every segment has to be inside of `user_files_path` as well. A directory that is listed twice, in whatever way it is written, is an error: the rows of its tables would be read twice.
+If the directory of the database has the file `par.txt`, its lines are the directories of the segments, where the partitions are. A line is an absolute path or a path from the directory of the database, or the URL of a segment in an object storage: see [Segments in an object storage](#segments-in-object-storage). On a server every segment has to be inside of `user_files_path` as well. A directory that is listed twice, in whatever way it is written, is an error: the rows of its tables would be read twice.
 
 A partition can be in several segments, and then its rows are the rows of all of them. The directories of the table in these segments have to be different directories. If two paths lead to one directory (a segment has a symbolic link to a partition of another segment, or to the directory of the table in it), it is an error as well, for every query to the table. A symbolic link to a partition under another name is another partition with the same rows.
 
 A new partition is created in the segment with the number that is the remainder of the division of the value of the partition, as kdb+ counts it, by the number of the segments. It is what `.Q.par` of kdb+ does.
+
+### Segments in an object storage {#segments-in-object-storage}
+
+kdb+ keeps the partitions of a database in an object storage this way: the directory of the database is on the local file system, with the file `par.txt` and the lists of symbols (`sym`), and a line of `par.txt` is the URL of the segment instead of a directory, without a slash at its end. The partitions are in the storage under that URL:
+
+```text
+db/par.txt       s3://bucket/hdb
+db/sym
+s3://bucket/hdb/2024.01.02/trade/.d
+s3://bucket/hdb/2024.01.02/trade/price
+```
+
+Such a table is read as any other table of the database: by `KDB('db', 'trade')` and by `kdb('db', 'trade')`. A database can have segments in directories and segments in an object storage at once.
+
+- The storages with the interface of S3 are supported. The scheme of a URL tells the storage as it does for the [URL](/reference/engines/table-engines/special/url) table engine: `s3://`, `gs://`, `gcs://` and `oss://`. The endpoint of a scheme is told by [url_scheme_mappers](/reference/settings/server-settings/settings/other#url_scheme_mappers) in the configuration of the server, and `s3://bucket` is `https://bucket.s3.amazonaws.com` without it: this is where the endpoint of another storage with the interface of S3 is set, which kdb+ takes from the environment variable `KX_S3_ENDPOINT`. A line with `http://` or `https://` is the URL of such an endpoint with the bucket and the path, as the [s3](/reference/functions/table-functions/s3) table function takes it; the documentation of kdb+ does not describe such a line. Azure Blob Storage (`ms://` in kdb+) and other storages are not supported yet.
+- The storage is used as the `s3` table function with the URL as its only argument uses it. A line of `par.txt` has no place for credentials: they are set in the configuration of the server, see [Credentials of a segment](#segments-in-object-storage-credentials).
+- Everyone who can write to the directory of the database can write `par.txt`, so a query reads such a segment with its own rights: it needs the grant to read from the source `S3` for the URL of the segment with a slash at its end (see [SOURCES](/reference/statements/grant#sources)), and the host has to be allowed by [remote_url_allow_hosts](/reference/settings/server-settings/settings/remote#remote_url_allow_hosts).
+- The partitions of such a segment are only read. An `INSERT` into a table of a database that has such a segment fails. kdb+ does not write its tables to an object storage either: by its documentation, a database is written to local files, which are then copied to the storage.
+- The names of the partitions are listed by a query, a thousand of them by one request. What tells if a partition has the table is asked when the partition is read, and a partition without the table is passed by: so a query asks about the partitions that the conditions on the column of the partitions leave, and not about every partition. Only the latest partition is asked about by every query, because it tells the columns of the table, as in kdb+.
+- For every partition that a query reads, the files of the table are listed by one request, which tells their sizes. Of every file of a column that the query reads, the first 128 KiB are read by one request: they are all that is needed of a small file, and they tell the number of the rows. A file of up to 8 MiB is brought whole, by one or two more requests. A larger file is read by pieces: its last 64 KiB tell where the blocks of a compressed file are, the rows that are read one after another are brought by pieces of 1 MiB to 4 MiB, and a place that is searched for, such as the rows of a key of a sorted table, by a piece of 256 KiB. The requests for the files of the columns of a partition are made at the same time, and the sources of a query do this for different partitions at the same time, so more threads read a table faster than they would read local files. Nothing is kept between queries.
+- The number of the rows of a table is not known without these requests for every partition, so `count()` over the whole table reads the table: only the column of the partitions is taken, and for every partition the first column of the table is asked about.
+
+#### Credentials of a segment {#segments-in-object-storage-credentials}
+
+The credentials of a segment are the ones that the configuration of the server has for the endpoint of its URL (see [Endpoint-based settings](/reference/engines/table-engines/integrations/s3#endpoint-settings)): `access_key_id` and `secret_access_key`, or `no_sign_request` for a bucket that is read without credentials. The endpoint of such a section is the URL that the scheme is mapped to, so it is `https://bucket.s3.amazonaws.com/hdb/` for the line `s3://bucket/hdb`:
+
+```xml
+<s3>
+    <hdb>
+        <endpoint>https://bucket.s3.amazonaws.com/hdb/</endpoint>
+        <access_key_id>...</access_key_id>
+        <secret_access_key>...</secret_access_key>
+    </hdb>
+</s3>
+```
+
+A query on a server does not use the credentials of the environment of the server, unless [s3_allow_server_credentials_in_user_queries](/reference/settings/session-settings/s3-allow#s3_allow_server_credentials_in_user_queries) lets it. So a query fails if the endpoint has neither the keys nor `no_sign_request`, while `use_environment_credentials` is enabled for it, as it is by default. `clickhouse-local` uses the credentials of its environment, and it reads without credentials if there are none.
 
 ## Data types {#data-types}
 
@@ -1520,6 +1665,7 @@ When rows are appended to a table that exists, the files tell the types: the val
 An `INSERT` appends rows to the files of the columns, and creates the table, the partitions and the file of symbols that do not exist yet. An `INSERT` of no rows creates an empty splayed table. It does not create a partitioned table: there is no partition for it to be in.
 
 - The columns to insert have to be all columns of the kdb+ table, and nothing else. A new partition of a table that is in other partitions gets the columns of the table (of its latest partition), in their order.
+- Rows are not inserted into a table of a database that has a segment in an object storage: see [Segments in an object storage](#segments-in-object-storage).
 - An `INSERT` into the `kdb` table function of a table that exists gives the columns of the query to the columns of the table by position, and converts the values as every `INSERT ... SELECT` does: an integer that does not fit into the type of the column wraps around. Insert the values of the types of the table, or insert into a `KDB` table whose columns are declared with the types of the query: then such a value is not inserted, and the query fails.
 - The files of a column keep their format: a table that was written by an old version of kdb+ stays readable by it. New tables are written in the format of kdb+ 3.6 and newer versions.
 - A new partition of a table is written like its latest partition. A column of symbols is enumerated over the same list of symbols, which can be another file than `sym`, and a column that is in a format of kdb+ before 3.6 there (an enumeration with indices of 32 bits, lists with their values in one file) gets the same format. A partition with a column in such a format cannot be created compressed.
@@ -1534,7 +1680,7 @@ An `INSERT` appends rows to the files of the columns, and creates the table, the
 ## Reading {#reading}
 
 - Only the files of the columns that a query needs are read, and only the partitions that the conditions on the column of the partition allow.
-- `count()` over the whole table, without conditions, reads no column: the number of the rows of a table is told by the file of its first column, in every partition (the setting [optimize_trivial_count_query](/reference/settings/session-settings/optimize-trivial#optimize_trivial_count_query)). A table in one file is loaded for it. The column of the partitions is not a file either, so a query that takes only this column, such as the number of the rows of every partition, reads no file of a column. Another query that takes no column of the table, such as a query that selects only constants, reads one column to count the rows: the column of the partitions in a partitioned table, and the column of the smallest type in another one.
+- `count()` over the whole table, without conditions, reads no column: the number of the rows of a table is told by the file of its first column, in every partition (the setting [optimize_trivial_count_query](/reference/settings/session-settings/optimize-trivial#optimize_trivial_count_query)). A table in one file is loaded for it, and a table with partitions in an object storage is read for it: see [Segments in an object storage](#segments-in-object-storage). The column of the partitions is not a file either, so a query that takes only this column, such as the number of the rows of every partition, reads no file of a column. Another query that takes no column of the table, such as a query that selects only constants, reads one column to count the rows: the column of the partitions in a partitioned table, and the column of the smallest type in another one.
 - If a column has the attribute `s#` or `p#`, or the table has a key, only the rows that the conditions of the query can hold for are read: see [Sorted tables](#sorted-tables).
 - `PREWHERE` is supported, and the conditions of `WHERE` are moved to it as for a `MergeTree` table (the setting [optimize_move_to_prewhere](/reference/settings/session-settings/optimize-move-to-prewhere#optimize_move_to_prewhere)). The columns of a condition are read first, and the other columns of the query are read only for the rows that the condition holds for: if a few rows of a block of the table are left, only the pieces of the files with these rows are read, and if none is left, the other columns of the block are not read at all. The files of all columns of a query are still opened in every part of the table that is read: a file that is not there, is not a column, or has less rows than the table, and a list of symbols that is not there, fail the query whatever rows are left, so if a query fails does not depend on where its conditions are calculated. What is wrong with the rows that are not read is not found: a row that refers to a symbol that the list of symbols does not have, or a row of another type in a column of lists. The conditions on the columns that take less are calculated first, each for the rows that the previous ones left (the setting [enable_multiple_prewhere_read_steps](/reference/settings/session-settings/enable#enable_multiple_prewhere_read_steps)). A file does not tell what a column takes without being read, so the types tell it: a number takes its size, a symbol takes 8 bytes, a string or a list is taken for 64 bytes. The filter of a row policy is calculated the same way, before `PREWHERE`.
 - A table is read by several threads, and the rows of different parts of it come in any order. Use `ORDER BY`, or [max_threads](/reference/settings/session-settings/max-threads#max_threads) `= 1` to get the rows in the order of the table.

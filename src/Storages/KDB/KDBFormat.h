@@ -94,7 +94,7 @@ String serializeSymbolsFile(const Strings & names);
 
 /// Reads a file with a list of symbols that is written as a whole, such as the list of columns (`.d`).
 /// Unlike the file of symbols (`sym`), which kdb+ appends to, a file that is empty or ends in the middle of a name is not correct.
-Strings readSymbolsFile(const String & path);
+Strings readSymbolsFile(const IFiles & files, const String & path);
 
 /// True, if the name can be the name of a file in a directory: the names of columns come from a file and cannot be trusted.
 bool isSafeFileName(std::string_view name);
@@ -105,13 +105,15 @@ bool isSafeFileName(std::string_view name);
 class SymbolDomain
 {
 public:
-    /// Loads the file.
-    explicit SymbolDomain(const String & path_);
+    /// Loads the file. `files_` is where it is.
+    SymbolDomain(const FilesPtr & files_, const String & path_);
     /// Does not load anything: the content of the file is given to `parse`.
     struct Empty {};
     SymbolDomain(const String & path_, Empty);
 
     [[nodiscard]] const String & getPath() const { return path; }
+    /// Where the file was loaded from. Nothing, if it was not loaded: see `Empty`.
+    [[nodiscard]] const FilesPtr & getFiles() const { return files; }
     [[nodiscard]] size_t size() const { return names->size(); }
     [[nodiscard]] const ColumnString & getNames() const { return *names; }
 
@@ -125,6 +127,7 @@ public:
     [[nodiscard]] UInt64 loadedSize() const { return loaded_size; }
 
 private:
+    FilesPtr files;
     String path;
     ColumnString::MutablePtr names;
     UInt64 loaded_size = 0;

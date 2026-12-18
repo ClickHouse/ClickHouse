@@ -3,6 +3,7 @@
 #include <Common/PODArray.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Core/Types.h>
+#include <Storages/KDB/KDBFiles.h>
 
 #include <array>
 #include <optional>
@@ -74,11 +75,12 @@ bool compressBlock(const CompressionParams & params, const char * src, size_t sr
 /** Random access to the content of a file.
   * If the file is compressed (it starts with `kxzipped`), the content is what it decompresses to,
   * and only the blocks that are asked for are decompressed.
+  * `files` is where the file is: the local file system or an object storage.
   */
 class FileReader
 {
 public:
-    explicit FileReader(const String & path_);
+    FileReader(const IFiles & files, const String & path_);
     ~FileReader();
 
     FileReader(const FileReader &) = delete;
@@ -106,12 +108,12 @@ public:
 
 private:
     void checkRange(UInt64 offset, size_t size) const;
-    void readFromFile(UInt64 offset, char * to, size_t size) const;
+    void readFromFile(UInt64 offset, char * to, size_t size);
     void loadBlock(size_t index, char * to);
     [[nodiscard]] size_t blockContentSize(size_t index) const;
 
     String path;
-    int fd = -1;
+    std::unique_ptr<IReadableFile> file;
     UInt64 file_size = 0;
     UInt64 content_size = 0;
     std::optional<CompressedFileInfo> compressed;

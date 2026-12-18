@@ -104,7 +104,12 @@ public:
     /// The kind of the partitions that `PARTITION BY` tells: it is the name of the column of the partitions.
     static std::optional<KDB::PartitionKind> parsePartitionBy(const ASTPtr & partition_by);
 
-    static KDB::TableLocation locateTable(const Configuration & configuration);
+    /// Finds the table for a query that reads it. The file `par.txt` of a database can list segments in an object storage:
+    /// they are read with the rights of `context`, and it is checked that the query is allowed to read from there.
+    static KDB::TableLocation locateTable(const Configuration & configuration, const ContextPtr & context);
+
+    /// Finds the table for an `INSERT`. A database with a segment in an object storage is refused: it is only read.
+    static KDB::TableLocation locateTableForInsert(const Configuration & configuration);
 
     /// Checks what a new table with `PARTITION BY` has to have whatever files there are:
     /// the name of the table in the database and the column of the partitions.

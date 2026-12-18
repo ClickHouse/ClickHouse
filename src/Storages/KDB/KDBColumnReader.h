@@ -21,7 +21,8 @@ namespace DB::KDB
 class SymbolDomainCache
 {
 public:
-    SymbolDomainPtr get(const String & path);
+    /// `files` is where the file of the list is.
+    SymbolDomainPtr get(const FilesPtr & files, const String & path);
 
     /// The list as the file has it now, if the file has more symbols than `domain`, which was loaded before, and `domain` otherwise.
     /// The file only grows: another query or kdb+ can append symbols to it while a query reads the table,
@@ -83,7 +84,7 @@ std::optional<ColumnKind> inferKind(const Object & object, const String & path);
 
 /// The number of rows in the file of a column. What the rows are is not looked at,
 /// so the rows of a column that cannot be read are counted as well.
-UInt64 countColumnRows(const String & path);
+UInt64 countColumnRows(const IFiles & files, const String & path);
 
 /// Makes a column out of a serialized object: a vector or a list with an item per row.
 /// `root` is the directory with the lists of symbols that the enumerations of the object refer to.
@@ -94,9 +95,11 @@ ColumnPtr makeColumn(const Object & object, const ColumnKind & kind, const Strin
 class ColumnReader
 {
 public:
-    /// `root` is the directory of the database: the lists of symbols are there.
+    /// `files` is where the files of the column are: the local file system or an object storage.
+    /// `root` is the directory of the database: the lists of symbols are there, and it is a directory of the local file system.
     /// `hint` is the kind to read the column as, if its content does not tell the kind.
-    ColumnReader(const String & path_, const String & root_, SymbolDomainCache & domains_, std::optional<ColumnKind> hint);
+    ColumnReader(
+        const FilesPtr & files_, const String & path_, const String & root_, SymbolDomainCache & domains_, std::optional<ColumnKind> hint);
 
     [[nodiscard]] UInt64 rows() const { return num_rows; }
     [[nodiscard]] const ColumnKind & getKind() const { return kind; }
@@ -162,6 +165,7 @@ private:
     void appendArenaObject(ColumnBuilder & builder, UInt64 slot, size_t level);
     std::string_view getArenaSymbol(const char * index_data);
 
+    FilesPtr files;
     String path;
     String root;
     SymbolDomainCache & domains;

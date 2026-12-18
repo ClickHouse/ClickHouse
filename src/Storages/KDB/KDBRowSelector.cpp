@@ -405,7 +405,12 @@ bool RowSelector::isUseful() const
 }
 
 RowRanges RowSelector::select(
-    const String & table_path, const String & column_of_partitions, const String & root, SymbolDomainCache & domains, UInt64 rows) const
+    const FilesPtr & files,
+    const String & table_path,
+    const String & column_of_partitions,
+    const String & root,
+    SymbolDomainCache & domains,
+    UInt64 rows) const
 {
     RowRanges ranges;
     if (!rows)
@@ -414,7 +419,7 @@ RowRanges RowSelector::select(
 
     /// A file that is not in the list of the columns of the table is not a column of it.
     SetWithMemoryTracking<String> table_columns;
-    for (auto & name : readColumnNames(table_path, column_of_partitions))
+    for (auto & name : readColumnNames(*files, table_path, column_of_partitions))
         table_columns.insert(std::move(name));
 
     /// The reader of a column whose rows are values or symbols. Nothing for another column: its rows have no order.
@@ -426,17 +431,17 @@ RowRanges RowSelector::select(
         auto [it, inserted] = readers.try_emplace(name);
         if (inserted && table_columns.contains(name))
         {
-            String path = pathToString(pathFromString(table_path) / name);
+            String path = joinPath(table_path, name);
             bool has_plain_rows = false;
             {
                 /// A column of lists is not opened as a column: that looks at its rows.
-                FileReader file(path);
+                FileReader file(*files, path);
                 ColumnLayout layout = readColumnFileInfo(file).layout;
                 has_plain_rows = layout == ColumnLayout::Values || layout == ColumnLayout::Enum;
             }
             if (has_plain_rows)
             {
-                auto reader = std::make_unique<ColumnReader>(path, root, domains, tryGetKindForDataType(type));
+                auto reader = std::make_unique<ColumnReader>(files, path, root, domains, tryGetKindForDataType(type));
                 if (reader->rows() >= rows)
                     it->second = std::move(reader);
             }

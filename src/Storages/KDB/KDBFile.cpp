@@ -144,14 +144,34 @@ void closeNoThrow(int & fd)
     }
 }
 
-/// Reads the description of a compressed file. Returns nothing for a file that is not compressed.
-std::optional<CompressedFileInfo> readCompressedFileInfo(int fd, const String & path, UInt64 file_size)
+/// A file that was opened by what writes to it, for what reads a file through `IReadableFile`. The descriptor is not its own.
+class DescriptorFile final : public IReadableFile
 {
+public:
+    DescriptorFile(int fd_, const String & path_, UInt64 file_size_) : fd(fd_), path(path_), file_size(file_size_) {}
+
+    [[nodiscard]] UInt64 size() const override { return file_size; }
+
+    void read(UInt64 offset, char * to, size_t size) override
+    {
+        readExact(fd, path, offset, to, size);
+    }
+
+private:
+    int fd;
+    const String & path;
+    UInt64 file_size;
+};
+
+/// Reads the description of a compressed file. Returns nothing for a file that is not compressed.
+std::optional<CompressedFileInfo> readCompressedFileInfo(IReadableFile & file, const String & path)
+{
+    UInt64 file_size = file.size();
     if (file_size < compressed_magic.size())
         return {};
 
     char magic[8];
-    readExact(fd, path, 0, magic, sizeof(magic));
+    file.read(0, magic, sizeof(magic));
     if (std::string_view(magic, sizeof(magic)) != compressed_magic)
         return {};
 
@@ -159,7 +179,7 @@ std::optional<CompressedFileInfo> readCompressedFileInfo(int fd, const String & 
         throw Exception(ErrorCodes::INCORRECT_DATA, "The compressed file {} is too short", path);
 
     char num_blocks_buf[8];
-    readExact(fd, path, file_size - 8, num_blocks_buf, sizeof(num_blocks_buf));
+    file.read(file_size - 8, num_blocks_buf, sizeof(num_blocks_buf));
     UInt64 num_blocks = unalignedLoadLittleEndian<UInt64>(num_blocks_buf);
     if (num_blocks > (file_size - compressed_magic.size() - compressed_description_size) / 8)
         throw Exception(ErrorCodes::INCORRECT_DATA, "The compressed file {} has an incorrect number of blocks: {}", path, num_blocks);
@@ -170,7 +190,7 @@ std::optional<CompressedFileInfo> readCompressedFileInfo(int fd, const String & 
     /// and the memory for the blocks is taken as they are read and found to be right.
     UInt64 tail_offset = file_size - compressed_description_size - 8 * num_blocks;
     char description[compressed_description_size - 8];
-    readExact(fd, path, tail_offset, description, sizeof(description));
+    file.read(tail_offset, description, sizeof(description));
 
     CompressedFileInfo info;
     info.version = unalignedLoadLittleEndian<Int32>(description);
@@ -211,7 +231,7 @@ std::optional<CompressedFileInfo> readCompressedFileInfo(int fd, const String & 
     {
         size_t blocks_to_read = std::min(blocks_in_portion, num_blocks - first);
         portion.resize(8 * blocks_to_read);
-        readExact(fd, path, tail_offset + sizeof(description) + 8 * first, portion.data(), portion.size());
+        file.read(tail_offset + sizeof(description) + 8 * first, portion.data(), portion.size());
         for (size_t i = 0; i < blocks_to_read; ++i)
         {
             const char * entry = portion.data() + 8 * i;
@@ -640,30 +660,14 @@ bool compressBlock(const CompressionParams & params, const char * src, size_t sr
 }
 
 
-FileReader::FileReader(const String & path_) : path(path_)
+FileReader::FileReader(const IFiles & files, const String & path_) : path(path_), file(files.open(path_))
 {
-    fd = platformOpenFile(path, O_RDONLY | O_CLOEXEC | open_without_waiting);
-    if (fd < 0)
-        ErrnoException::throwFromPath(
-            errno == ENOENT ? ErrorCodes::FILE_DOESNT_EXIST : ErrorCodes::CANNOT_OPEN_FILE, path, "Cannot open file {}", path);
-
-    try
-    {
-        file_size = getRegularFileSize(fd, path);
-        compressed = readCompressedFileInfo(fd, path, file_size);
-        content_size = compressed ? compressed->uncompressed_size : file_size;
-    }
-    catch (...)
-    {
-        closeNoThrow(fd);
-        throw;
-    }
+    file_size = file->size();
+    compressed = readCompressedFileInfo(*file, path);
+    content_size = compressed ? compressed->uncompressed_size : file_size;
 }
 
-FileReader::~FileReader()
-{
-    closeNoThrow(fd);
-}
+FileReader::~FileReader() = default;
 
 void FileReader::checkRange(UInt64 offset, size_t size) const
 {
@@ -673,9 +677,9 @@ void FileReader::checkRange(UInt64 offset, size_t size) const
             path, content_size, size, offset);
 }
 
-void FileReader::readFromFile(UInt64 offset, char * to, size_t size) const
+void FileReader::readFromFile(UInt64 offset, char * to, size_t size)
 {
-    readExact(fd, path, offset, to, size);
+    file->read(offset, to, size);
 }
 
 size_t FileReader::blockContentSize(size_t index) const
@@ -826,7 +830,10 @@ FileWriter::FileWriter(const String & path_) : path(path_)
     try
     {
         original_file_size = getRegularFileSize(fd, path);
-        compressed = readCompressedFileInfo(fd, path, original_file_size);
+        {
+            DescriptorFile file(fd, path, original_file_size);
+            compressed = readCompressedFileInfo(file, path);
+        }
 
         if (!compressed)
         {

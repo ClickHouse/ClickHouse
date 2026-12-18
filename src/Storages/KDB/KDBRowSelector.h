@@ -63,11 +63,16 @@ public:
     /// False if the conditions tell nothing about the rows, whatever the files have.
     [[nodiscard]] bool isUseful() const;
 
-    /// The rows to read out of the first `rows` rows of the table in the directory `table_path`.
+    /// The rows to read out of the first `rows` rows of the table in the directory `table_path` of `files`.
     /// `root` is the directory of the database. See `readColumnNames` about `column_of_partitions`:
     /// the order of a file with this name tells nothing about the rows.
     [[nodiscard]] RowRanges select(
-        const String & table_path, const String & column_of_partitions, const String & root, SymbolDomainCache & domains, UInt64 rows) const;
+        const FilesPtr & files,
+        const String & table_path,
+        const String & column_of_partitions,
+        const String & root,
+        SymbolDomainCache & domains,
+        UInt64 rows) const;
 
 private:
     /// What the conditions tell about one column, if the file of the column has an attribute.
