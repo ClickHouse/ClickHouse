@@ -292,15 +292,22 @@ class EC2Instance:
                         f"EC2Instance '{self.name}': ensured {len(merged_tags)} tag(s) on {len(instance_ids)} existing instance(s)"
                     )
 
-                    # RunInstances below only covers new instances, so enforce
-                    # metadata options on the existing (long-lived) fleet too.
+                    # Enforce on existing instances too (RunInstances covers only
+                    # new ones). ModifyInstanceMetadataOptions only accepts
+                    # running/stopped, so skip transient states; they converge on
+                    # the next deploy.
                     if self.metadata_options:
-                        for iid in instance_ids:
+                        modifiable = [
+                            iid
+                            for iid, state in zip(instance_ids, states)
+                            if state in ("running", "stopped")
+                        ]
+                        for iid in modifiable:
                             ec2.modify_instance_metadata_options(
                                 InstanceId=iid, **self.metadata_options
                             )
                         print(
-                            f"EC2Instance '{self.name}': enforced metadata options on {len(instance_ids)} existing instance(s)"
+                            f"EC2Instance '{self.name}': enforced metadata options on {len(modifiable)} existing instance(s)"
                         )
 
                 missing = self.quantity - len(existing_instances)
