@@ -181,6 +181,9 @@ private:
     /// single `Download` request, so that no `If-Match` condition pins it.
     ObjectMetadata getObjectMetadataOfListedGeneration(const StoredObject & object) const;
 
+    /// A version of a blob is read-only, so a storage with `blob_version_id` rejects writes and removals.
+    void throwIfReadsBlobVersion(std::string_view operation) const;
+
     void removeObjectImpl(
         const StoredObject & object,
         const std::shared_ptr<const AzureBlobStorage::ContainerClient> & client_ptr,

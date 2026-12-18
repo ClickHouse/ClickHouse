@@ -131,13 +131,14 @@ void StorageAzureConfiguration::check(ContextPtr context)
     auto url = parseURI(connection_params.getConnectionURLWithoutQuery());
     context->getGlobalContext()->getRemoteHostFilter().checkURL(url);
 
-    /// A version ID belongs to one blob (it is the time of the write that created the version), and a listing
-    /// returns only the blobs that have a current version, so a deleted blob would be skipped silently.
-    if (!blob_version_id.empty() && blob_path.hasGlobs())
+    /// A listing returns only blobs with a current version, so a deleted blob would be skipped silently.
+    /// The read path also has the globs that hive partitioning and a queue add to the path.
+    if (!blob_version_id.empty() && (blob_path.hasGlobs() || getPathForRead().hasGlobs()))
         throw Exception(
             ErrorCodes::BAD_ARGUMENTS,
-            "The `version_id` argument selects a version of a single blob, so it cannot be used with a path with globs: {}",
-            blob_path.path);
+            "The `version_id` argument reads a version of a single blob, so it cannot be used with a path that "
+            "lists blobs (globs, hive partitioning or a queue): {}",
+            getPathForRead().path);
 
     StorageObjectStorageConfiguration::check(context);
 }
@@ -1058,6 +1059,10 @@ void StorageAzureConfiguration::initializeFromParsedArguments(const AzureStorage
     blob_path = parsed_arguments.blob_path;
     connection_params = parsed_arguments.connection_params;
     blob_version_id = parsed_arguments.blob_version_id;
+
+    /// A data lake table has many files, and a version ID belongs to one blob.
+    if (!blob_version_id.empty() && isDataLakeConfiguration())
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "The `version_id` argument cannot be used with a data lake table");
 }
 
 std::string StorageAzureConfiguration::getMetadataLocationURI() const

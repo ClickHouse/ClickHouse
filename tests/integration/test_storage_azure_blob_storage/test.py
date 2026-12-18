@@ -2204,9 +2204,31 @@ def test_read_blob_version(cluster):
     azure_query(node, f"SELECT * FROM {blob()}", expect_error=True)
     # A version that does not exist.
     azure_query(node, f"SELECT * FROM {blob('2026-11-20T10:00:02.0000003Z')}", expect_error=True)
-    # A version belongs to a single blob, so a path with globs is rejected.
-    assert "cannot be used with a path with globs" in azure_query(
+    # A version belongs to a single blob, so every read that lists blobs is rejected: a path with globs,
+    # and hive partitioning, which reads the path as a directory.
+    assert "cannot be used with a path that lists blobs" in azure_query(
         node, f"SELECT * FROM {blob(old_version, path='*.csv')}", expect_error=True
+    )
+    assert "cannot be used with a path that lists blobs" in azure_query(
+        node,
+        f"CREATE TABLE test_read_blob_version_hive (year UInt16, key UInt64) "
+        f"ENGINE = AzureBlobStorage(azure_conf2, storage_account_url = '{url}', container = 'cont', "
+        f"blob_path = 'hive_root', format = 'Parquet', partition_strategy = 'hive', version_id = '{old_version}') "
+        f"PARTITION BY year",
+        expect_error=True,
+    )
+    # A data lake table has many files.
+    assert "cannot be used with a data lake table" in azure_query(
+        node,
+        f"SELECT * FROM icebergAzure('{url}', 'cont', 'iceberg/', 'devstoreaccount1', '{account_key}', "
+        f"version_id = '{old_version}')",
+        expect_error=True,
+    )
+    # A version can only be read.
+    assert "a version of a blob can only be read" in azure_query(
+        node,
+        f"INSERT INTO TABLE FUNCTION {blob(old_version, path='new.csv')} VALUES (1)",
+        expect_error=True,
     )
 
 

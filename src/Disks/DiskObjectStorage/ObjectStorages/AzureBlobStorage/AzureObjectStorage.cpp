@@ -426,6 +426,14 @@ AzureObjectStorage::buildDataLakeFileClient(const String & blob_path) const
             blob_path));
 }
 
+void AzureObjectStorage::throwIfReadsBlobVersion(std::string_view operation) const
+{
+    if (!blob_version_id.empty())
+        throw Exception(
+            ErrorCodes::UNSUPPORTED_METHOD,
+            "Cannot {} a blob with the `version_id` argument: a version of a blob can only be read", operation);
+}
+
 std::unique_ptr<WriteBufferFromFileBase> AzureObjectStorage::writeObject( /// NOLINT
     const StoredObject & object,
     WriteMode mode,
@@ -433,6 +441,8 @@ std::unique_ptr<WriteBufferFromFileBase> AzureObjectStorage::writeObject( /// NO
     size_t buf_size,
     const WriteSettings & write_settings)
 {
+    throwIfReadsBlobVersion("write");
+
     if (mode != WriteMode::Rewrite)
         throw Exception(ErrorCodes::UNSUPPORTED_METHOD, "Azure storage doesn't support append");
 
@@ -588,6 +598,7 @@ void AzureObjectStorage::removeObjectImpl(
 
 void AzureObjectStorage::removeObjectIfExists(const StoredObject & object)
 {
+    throwIfReadsBlobVersion("remove");
     auto blob_storage_log = BlobStorageLogWriter::create(name);
     removeObjectImpl(object, client.get(), true, std::move(blob_storage_log));
 }
@@ -706,6 +717,8 @@ void AzureObjectStorage::removeObjectsIfExist( /// NOLINT
 {
     if (objects.empty())
         return;
+
+    throwIfReadsBlobVersion("remove");
 
     auto client_ptr = client.get();
     auto blob_storage_log = BlobStorageLogWriter::create(name);
