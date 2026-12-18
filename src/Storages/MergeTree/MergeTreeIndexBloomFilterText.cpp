@@ -621,7 +621,7 @@ bool MergeTreeConditionBloomFilterText::traverseTreeEquals(
     /// type is not the compared expression's type. `convertFieldToType` dispatches on this.
     DataTypePtr const_source_type = value_type;
     /// An index on `lower` of the compared expression itself is probed with the original value, not the map key.
-    const Field needle = const_value;
+    const Field original_needle = const_value;
 
     /// The tokenizer would tokenize such a pattern differently than the scan does and could prune a
     /// granule holding matching rows.
@@ -729,8 +729,8 @@ bool MergeTreeConditionBloomFilterText::traverseTreeEquals(
     /// so an index on it can only be used for an ASCII needle. Only for `tokenbf_v1`: `lowerUTF8` can change the byte
     /// length of characters, which shifts the n-grams of invalid UTF-8 in `ngrambf_v1`.
     if (is_has_token_case_insensitive && !lowercase_key_index && tokenizer->getType() == ITokenizer::Type::SplitByNonAlpha
-        && needle.getType() == Field::Types::String
-        && std::ranges::all_of(needle.safeGet<String>(), [](char c) { return isASCII(c); }))
+        && original_needle.getType() == Field::Types::String
+        && std::ranges::all_of(original_needle.safeGet<String>(), [](char c) { return isASCII(c); }))
         lowercase_key_index = getKeyIndex(fmt::format("lowerUTF8({})", column_name));
     if (const auto is_case_insensitive_scenario = is_has_token_case_insensitive && lowercase_key_index;
         function_name.starts_with("hasToken") && ((!is_has_token_case_insensitive && key_index) || is_case_insensitive_scenario))
@@ -739,7 +739,7 @@ bool MergeTreeConditionBloomFilterText::traverseTreeEquals(
         out.function = RPNElement::FUNCTION_EQUALS;
         out.bloom_filter = std::make_unique<BloomFilter>(params);
 
-        auto value = (is_case_insensitive_scenario ? needle : const_value).safeGet<String>();
+        auto value = (is_case_insensitive_scenario ? original_needle : const_value).safeGet<String>();
         if (is_case_insensitive_scenario)
             std::ranges::transform(value, value.begin(), [](const auto & c) { return static_cast<char>(std::tolower(c)); });
 
