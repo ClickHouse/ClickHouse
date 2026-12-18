@@ -44,9 +44,7 @@ SecretArgumentsResult SecretArgumentsRegistry::find(ASTFunction::Kind kind, cons
     bool generic_rules = true;
     switch (kind)
     {
-        /// The parser marks any call followed by `OVER` as a window function, also one that cannot be, like `encrypt(...) OVER ()`.
         case ASTFunction::Kind::ORDINARY_FUNCTION:
-        case ASTFunction::Kind::WINDOW_FUNCTION:
             spec = TableFunctionFactory::instance().tryGetSecretArgumentsSpec(name);
             if (!spec)
             {
@@ -70,6 +68,7 @@ SecretArgumentsResult SecretArgumentsRegistry::find(ASTFunction::Kind kind, cons
             spec = BackupFactory::instance().tryGetSecretArgumentsSpec(name);
             generic_rules = false;
             break;
+        case ASTFunction::Kind::WINDOW_FUNCTION:
         case ASTFunction::Kind::LAMBDA_FUNCTION:
         case ASTFunction::Kind::CODEC:
         case ASTFunction::Kind::STATISTICS:

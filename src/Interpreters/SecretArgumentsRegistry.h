@@ -5,8 +5,8 @@
 namespace DB
 {
 
-/// Finds secrets with the `SecretArgumentsSpec` that each factory registration declares: table functions, then functions
-/// for `ORDINARY_FUNCTION` and `WINDOW_FUNCTION`; table, database and backup engines; dictionary sources and engine settings.
+/// Finds secrets with the `SecretArgumentsSpec` that each factory registration declares: table functions, then
+/// functions for `ORDINARY_FUNCTION`; table, database and backup engines; dictionary sources and engine settings.
 class SecretArgumentsRegistry final : public ISecretArgumentsFinder
 {
 public:
