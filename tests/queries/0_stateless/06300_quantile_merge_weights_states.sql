@@ -40,6 +40,6 @@ ARRAY JOIN [s1, s2] AS s, [100000, 900000] AS cnt
 ARRAY JOIN range(cnt) AS r
 SETTINGS max_threads = 1;
 -- Two states whose value counts add up past the UInt64 maximum weigh the same, in both orders.
-SELECT finalizeAggregation((18446744073709551615 * (SELECT quantileState(number * 0) FROM numbers(100000))) + (18446744073709551615 * (SELECT quantileState(number * 0 + 1) FROM numbers(100000))));
-SELECT finalizeAggregation((18446744073709551615 * (SELECT quantileState(number * 0 + 1) FROM numbers(100000))) + (18446744073709551615 * (SELECT quantileState(number * 0) FROM numbers(100000))));
+SELECT finalizeAggregation((18446744073709551615 * (SELECT quantilesState(0.4, 0.6)(number * 0) FROM numbers(100000))) + (18446744073709551615 * (SELECT quantilesState(0.4, 0.6)(number * 0 + 1) FROM numbers(100000))));
+SELECT finalizeAggregation((18446744073709551615 * (SELECT quantilesState(0.4, 0.6)(number * 0 + 1) FROM numbers(100000))) + (18446744073709551615 * (SELECT quantilesState(0.4, 0.6)(number * 0) FROM numbers(100000))));
 DROP TABLE daily;

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cmath>
 #include <cstring>
 #include <limits>
 #include <IO/Operators_pcg_random.h>
@@ -286,92 +287,75 @@ public:
         }
         else
         {
-            /// `b`'s share of the slots, rounded up or down at random, takes `b`'s samples, at uniformly random slots.
-            const double scaled = static_cast<double>(b.total_values) * static_cast<double>(sample_count);
+            /// Every slot takes `b`'s sample with probability `b.total_values / (total_values + b.total_values)`.
             const double total = static_cast<double>(total_values) + static_cast<double>(b.total_values);
+            const double scaled = static_cast<double>(b.total_values) * static_cast<double>(sample_count);
+            const bool equal = total_values == b.total_values;
+            const bool b_heavier = b.total_values > total_values;
+            const double lighter = static_cast<double>(b_heavier ? total_values : b.total_values) / total;
 
             /// `total_values` can overflow when an aggregate state is multiplied by a huge constant
             /// (`executeAggregateMultiply` self-merges the reservoir), so saturate it.
             if (__builtin_add_overflow(total_values, b.total_values, &total_values))
                 total_values = std::numeric_limits<size_t>::max();
-            size_t replace = 1;
-            if (scaled < total)
-            {
-                /// Less than one slot: one slot with probability `scaled / total`.
-                if (static_cast<double>(rng()) * total >= scaled * 0x1p32)
-                    return;
-            }
-            else
-            {
-                const double share = scaled / total;
-                replace = static_cast<size_t>(share);
-                replace += static_cast<double>(rng()) < (share - static_cast<double>(replace)) * 0x1p32;
-            }
+
+            /// Less than one slot: one slot with probability `scaled / total`.
+            if (scaled < total && static_cast<double>(rng()) * total >= scaled * 0x1p32)
+                return;
 
             /// All generators start from the same seed: pick the slots from a stream seeded by both states,
             /// or the picks can repeat the ones that placed `b`'s samples.
             pcg32_fast b_rng = b.rng;
             rng.seed(intHash64((static_cast<UInt64>(rng()) << 32) | b_rng()));
 
-            if (replace == 1)
+            if (scaled < total)
             {
                 const size_t i = genSlot();
                 samples[i] = b.samples[i];
                 return;
             }
 
-            DB::PODArrayWithStackMemory<UInt64, 1024> chosen;
-            chosen.resize_fill((sample_count + 63) / 64, 0);
-            size_t chosen_count = 0;
-            /// Every step below treats all slots alike, so the chosen set is uniform among the sets of its size.
-            const bool dense = replace * 4 >= sample_count;
-            if (dense)
+            UInt64 counter = genRandom64();
+            if (equal)
             {
-                /// Start from about `replace` slots: each one with probability `q / 32`, built from the binary digits of `q`.
-                const UInt64 q = (replace * 32 + sample_count / 2) / sample_count;
-                for (auto & word : chosen)
+                /// One random bit per slot.
+                T * dst = samples.data();
+                const T * src = b.samples.data();
+                for (size_t base = 0; base < sample_count; base += 64)
                 {
-                    UInt64 bits = ~0ULL;
-                    if (q < 32)
+                    const UInt64 bits = nextHash(counter);
+                    const size_t n = std::min<size_t>(64, sample_count - base);
+                    for (size_t t = 0; t < n; ++t)
                     {
-                        bits = 0;
-                        for (int digit = std::countr_zero(q); digit < 5; ++digit)
-                            bits = ((q >> digit) & 1) ? (bits | genRandom64()) : (bits & genRandom64());
-                    }
-                    word = bits;
-                }
-                if (sample_count % 64)
-                    chosen.back() &= (1ULL << (sample_count % 64)) - 1;
-                for (const auto word : chosen)
-                    chosen_count += std::popcount(word);
-
-                while (chosen_count > replace)
-                {
-                    const size_t i = genSlot();
-                    chosen_count -= (chosen[i / 64] >> (i % 64)) & 1;
-                    chosen[i / 64] &= ~(1ULL << (i % 64));
-                }
-            }
-
-            while (chosen_count < replace)
-            {
-                const size_t i = genSlot();
-                chosen_count += ((chosen[i / 64] >> (i % 64)) & 1) == 0;
-                chosen[i / 64] |= 1ULL << (i % 64);
-                samples[i] = b.samples[i];
-            }
-
-            if (dense)
-            {
-                for (size_t w = 0; w < chosen.size(); ++w)
-                {
-                    for (UInt64 bits = chosen[w]; bits; bits &= bits - 1)
-                    {
-                        const size_t i = w * 64 + std::countr_zero(bits);
-                        samples[i] = b.samples[i];
+                        const T from_b = src[base + t];
+                        const T kept = dst[base + t];
+                        dst[base + t] = ((bits >> t) & 1) ? from_b : kept;
                     }
                 }
+                return;
             }
+
+            /// Copy the lighter state into the heavier one at `draws` slots drawn with replacement, which leave a slot
+            /// untouched with probability `(1 - 1 / sample_count) ^ draws = 1 - lighter`.
+            const T * src = b.samples.data();
+            Array from;
+            if (b_heavier)
+            {
+                from = std::move(samples);
+                samples.assign(b.samples.begin(), b.samples.end());
+                src = from.data();
+            }
+            const double log_untouched = std::log1p(-1.0 / static_cast<double>(sample_count));
+            const double exact = std::log1p(-lighter) / log_untouched;
+            size_t draws = static_cast<size_t>(exact);
+            /// One more draw with the probability that keeps the expected untouched share exact.
+            const double up = -static_cast<double>(sample_count) * std::expm1((exact - static_cast<double>(draws)) * log_untouched);
+            draws += static_cast<double>(rng()) < up * 0x1p32;
+
+            if (std::has_single_bit(sample_count) && sample_count <= 65536)
+                copyAtRandomSlots<16>(src, draws, counter, [shift = 16 - std::countr_zero(sample_count)](UInt64 r) { return r >> shift; });
+            else
+                copyAtRandomSlots<32>(src, draws, counter, [count = sample_count](UInt64 r) { return (r * count) >> 32; });
         }
     }
 
@@ -439,6 +423,31 @@ private:
 
     /// A slot index from one 32-bit draw, by multiplication instead of a division.
     size_t genSlot() { return static_cast<size_t>((static_cast<UInt64>(rng()) * sample_count) >> 32); }
+
+    static UInt64 NO_SANITIZE_UNSIGNED_OVERFLOW nextHash(UInt64 & counter) { return intHash64(counter += 0x9E3779B97F4A7C15ULL); }
+
+    /// Copies `src[i]` to `samples[i]` at `draws` slots drawn with replacement, `64 / bits` slots per hash.
+    template <int bits, typename Slot>
+    void copyAtRandomSlots(const T * src, size_t draws, UInt64 counter, Slot slot)
+    {
+        T * dst = samples.data();
+        constexpr UInt64 mask = (1ULL << bits) - 1;
+        size_t j = 0;
+        for (; j + 64 / bits <= draws; j += 64 / bits)
+        {
+            const UInt64 h = nextHash(counter);
+            for (int shift = 0; shift < 64; shift += bits)
+            {
+                const size_t i = slot((h >> shift) & mask);
+                dst[i] = src[i];
+            }
+        }
+        for (UInt64 h = nextHash(counter); j < draws; ++j, h >>= bits)
+        {
+            const size_t i = slot(h & mask);
+            dst[i] = src[i];
+        }
+    }
 
     void sortIfNeeded()
     {
