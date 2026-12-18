@@ -172,6 +172,30 @@ Possible values:
 - 0 — Optimization disabled.
 - 1 — Optimization enabled.
 
+## optimize_insert_select_in_order {#optimize_insert_select_in_order}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "1"},{"label": "New setting to read the rows of INSERT SELECT in the order of the sorting key of the destination table."}]}]}/>
+
+Reads the rows of `INSERT ... SELECT` in the order of the sorting key of the destination [MergeTree](/reference/engines/table-engines/mergetree-family/mergetree) table, if the `SELECT` can return them in this order without sorting. For example, in `INSERT INTO dst SELECT * FROM src`, where both tables have the same `ORDER BY`.
+
+The blocks of the `SELECT` then arrive already sorted, so they are not sorted before they are written, and the created parts do not overlap by the sorting key, which makes merging them cheaper.
+
+The optimization is applied when all of the following holds:
+- The `SELECT` can read from its table in the order of the sorting key of that table, in the same way as [optimize_read_in_order](/reference/settings/session-settings/optimize#optimize_read_in_order) does for `ORDER BY`, and this order covers the whole sorting key of the destination table. It requires `optimize_read_in_order` to be enabled.
+- The `SELECT` returns columns of the table as they are, possibly renamed, reordered, through subqueries, and filtered in `PREWHERE` (a condition of `WHERE` is usually moved there). Functions of columns, a filter that stays in `WHERE`, `ARRAY JOIN`, `JOIN`, `GROUP BY`, `ORDER BY`, `LIMIT` and `UNION` disable the optimization: the streams that are read in order are merged into one, which would make the calculations of the query single-threaded.
+- The columns of the sorting key of the destination table are in the list of inserted columns, and the `SELECT` returns them with the same data types as in the table.
+- The destination table has no partition key, or its partition key consists of monotonic functions of the first expression of the sorting key, like in `PARTITION BY toYYYYMM(time) ORDER BY (time, id)`.
+- The rows are written by a single thread: [max_insert_threads](/reference/settings/session-settings/max-insert#max_insert_threads) is 1, or its automatic value is 1 (it is limited by the number of CPU cores and by the amount of free memory). With several insert threads the streams of the `SELECT` are not merged into one, so that the rows are read, sorted and written in parallel.
+- Neither the destination table nor the target of any materialized view over it depends on the order of inserted rows with equal sorting keys, like `ReplacingMergeTree` and `CollapsingMergeTree` do.
+- The `SELECT` does not use parallel replicas.
+
+Possible values:
+
+- 0 — Disabled.
+- 1 — Enabled.
+
 ## optimize_inverse_dictionary_lookup {#optimize_inverse_dictionary_lookup}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
@@ -334,7 +358,9 @@ If it is set to true, it will respect aliases in WHERE/GROUP BY/ORDER BY, that w
 
 <SettingsInfoBlock type="Bool" default_value="1" />
 
-Optimize sorting by sorting properties of input stream
+If the data coming into an `ORDER BY` is already sorted by a prefix of the sorting key (for example, after a subquery with `ORDER BY` or a sort-merge join), only the rows with equal values of that prefix are sorted instead of sorting the whole data. The order of the result of a sort-merge join is also reused by the sorting for a later join.
+
+Takes effect only if `query_plan_enable_optimizations` is enabled.
 
 ## optimize_substitute_columns {#optimize_substitute_columns}
 

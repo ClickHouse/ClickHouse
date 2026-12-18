@@ -4,12 +4,14 @@
 %readonly-tables
 %includes
 %compare-strncmp
+%pic
 %{
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wimplicit-fallthrough"
 #pragma clang diagnostic ignored "-Wzero-as-null-pointer-constant"
 #pragma clang diagnostic ignored "-Wunused-macros"
-// NOLINTBEGIN(modernize-macro-to-enum)
+#pragma clang diagnostic ignored "-Wold-style-cast"
+// NOLINTBEGIN(modernize-macro-to-enum, modernize-use-nullptr)
 %}
 # List generated using https://publicsuffix.org/list/public_suffix_list.dat
 %%
@@ -5059,4 +5061,4 @@ basicserver.io
 virtualserver.io
 enterprisecloud.nu
 %%
-// NOLINTEND(modernize-macro-to-enum)
+// NOLINTEND(modernize-macro-to-enum, modernize-use-nullptr)

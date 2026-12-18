@@ -12,6 +12,7 @@
 #include <IO/copyData.h>
 #include <Interpreters/registerInterpreters.h>
 #include <Parsers/ASTAlterQuery.h>
+#include <Parsers/ASTFormatting.h>
 #include <Parsers/ASTInsertQuery.h>
 #include <Parsers/ParserQuery.h>
 #include <Parsers/obfuscateQueries.h>
@@ -84,6 +85,7 @@ int mainEntryClickHouseFormat(int argc, char ** argv)
             ("hilite,highlight", "add syntax highlight with ANSI terminal escape sequences (can also use --highlight)")
             ("oneline", "format in single line")
             ("max_line_length", po::value<size_t>()->default_value(0), "format in single line queries with length less than specified")
+            ("wrap_width", po::value<size_t>()->default_value(0), "wrap multiline queries at this display width (0 disables wrapping)")
             ("quiet,q", "just check syntax, no output on success")
             ("multiquery,n", "allow multiple queries in the same file")
             ("obfuscate", "obfuscate instead of formatting")
@@ -115,6 +117,7 @@ int mainEntryClickHouseFormat(int argc, char ** argv)
         bool quiet = options.contains("quiet");
         bool multiple = options.contains("multiquery");
         size_t max_line_length = options["max_line_length"].as<size_t>();
+        size_t wrap_width = options["wrap_width"].as<size_t>();
         bool obfuscate = options.contains("obfuscate");
         bool backslash = options.contains("backslash");
         bool rainbow_parentheses = !options.contains("no_rainbow_parentheses");
@@ -130,14 +133,6 @@ int mainEntryClickHouseFormat(int argc, char ** argv)
         auto context = Context::createGlobal(shared_context.get());
         auto context_const = WithContext(context).getContext();
         context->makeGlobalContext();
-
-#if !USE_REPLXX
-        if (hilite)
-        {
-            std::cerr << "Option 'hilite' is only available if ClickHouse is built with replxx library." << std::endl;
-            return 2;
-        }
-#endif
 
         if (quiet && (hilite || oneline || obfuscate))
         {
@@ -302,17 +297,13 @@ int mainEntryClickHouseFormat(int argc, char ** argv)
                     {
                         WriteBufferFromOwnString str_buf;
 
-                        WriteBufferFromOwnString query_buf;
                         bool oneline_current_query = oneline || approx_query_length < max_line_length;
                         IAST::FormatSettings settings(oneline_current_query);
                         settings.show_secrets = show_secrets;
                         settings.print_pretty_type_names = !oneline_current_query;
-                        res->format(query_buf, settings);
-                        String formatted_query = query_buf.str();
-#if USE_REPLXX
+                        String formatted_query = formatASTWithWrapping(*res, settings, wrap_width);
                         if (hilite)
                             formatted_query = highlighted(formatted_query, *context, rainbow_parentheses);
-#endif
                         str_buf.write(formatted_query.data(), formatted_query.size());
 
                         if (insert_query_payload)
@@ -360,7 +351,8 @@ int mainEntryClickHouseFormat(int argc, char ** argv)
                         IAST::FormatSettings settings(oneline_current_query);
                         settings.show_secrets = show_secrets;
                         settings.print_pretty_type_names = !oneline_current_query;
-                        res->format(str_buf, settings);
+                        String formatted_query = formatASTWithWrapping(*res, settings, wrap_width);
+                        str_buf.write(formatted_query.data(), formatted_query.size());
 
                         if (insert_query_payload)
                         {
@@ -368,11 +360,9 @@ int mainEntryClickHouseFormat(int argc, char ** argv)
                             copyData(*insert_query_payload, str_buf);
                         }
 
-                        String formatted_query = str_buf.str();
-#if USE_REPLXX
+                        formatted_query = str_buf.str();
                         if (hilite)
                             formatted_query = highlighted(formatted_query, *context, rainbow_parentheses);
-#endif
                         WriteBufferFromOStream res_cout(std::cout, 4096);
 
                         const char * s_pos = formatted_query.data();

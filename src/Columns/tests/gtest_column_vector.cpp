@@ -1,3 +1,4 @@
+#include <bit>
 #include <cmath>
 #include <limits>
 #include <type_traits>
@@ -44,7 +45,7 @@ static MutableColumnPtr createColumn(size_t n)
     return column;
 }
 
-static bool checkFilter(const PaddedPODArray<UInt8> & flit, const IColumn & src, const IColumn & dst)
+static bool checkFilter(PaddedSpan<const UInt8> flit, const IColumn & src, const IColumn & dst)
 {
     size_t n = flit.size();
     size_t dst_size = dst.size();
@@ -152,6 +153,39 @@ TEST(ColumnVector, GetExtremes)
     }
 }
 
+TEST(ColumnVector, NaNValueNames)
+{
+    auto check = []<typename T>(T canonical, T payload, T other_payload)
+    {
+        auto column = ColumnVector<T>::create();
+        auto & values = column->getData();
+        values.push_back(canonical);
+        values.push_back(payload);
+        values.push_back(other_payload);
+        values.push_back(-canonical);
+        values.push_back(payload);
+
+        EXPECT_EQ(column->getValueName(0, {}), "nan");
+        EXPECT_NE(column->getValueName(0, {}), column->getValueName(1, {}));
+        EXPECT_NE(column->getValueName(0, {}), column->getValueName(2, {}));
+        EXPECT_NE(column->getValueName(0, {}), column->getValueName(3, {}));
+        EXPECT_NE(column->getValueName(1, {}), column->getValueName(2, {}));
+        EXPECT_NE(column->getValueName(1, {}), column->getValueName(3, {}));
+        EXPECT_NE(column->getValueName(2, {}), column->getValueName(3, {}));
+        EXPECT_EQ(column->getValueName(1, {}), column->getValueName(4, {}));
+    };
+
+    check(std::numeric_limits<Float64>::quiet_NaN(),
+        std::bit_cast<Float64>(UInt64{0x7ff8000000000001}),
+        std::bit_cast<Float64>(UInt64{0x7ff8000000000002}));
+    check(std::numeric_limits<Float32>::quiet_NaN(),
+        std::bit_cast<Float32>(UInt32{0x7fc00001}),
+        std::bit_cast<Float32>(UInt32{0x7fc00002}));
+    check(BFloat16(std::numeric_limits<Float32>::quiet_NaN()),
+        BFloat16::fromBits(0x7fc1),
+        BFloat16::fromBits(0x7fc2));
+}
+
 TEST(ColumnVector, Filter)
 {
     testFilter<UInt8>();
@@ -160,6 +194,8 @@ TEST(ColumnVector, Filter)
     testFilter<Int64>();
     testFilter<UInt128>();
     testFilter<Int256>();
+    testFilter<UInt512>();
+    testFilter<Int512>();
     testFilter<BFloat16>();
     testFilter<Float32>();
     testFilter<Float64>();

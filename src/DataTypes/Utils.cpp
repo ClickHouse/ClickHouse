@@ -16,7 +16,7 @@ namespace
 {
 
 /// The stored integer of a decimal is bounded by its native type, not by the declared precision.
-std::pair<Int256, Int256> decimalNativeRange(TypeIndex type)
+std::pair<Int512, Int512> decimalNativeRange(TypeIndex type)
 {
     switch (type)
     {
@@ -28,6 +28,8 @@ std::pair<Int256, Int256> decimalNativeRange(TypeIndex type)
             return {std::numeric_limits<Int128>::min(), std::numeric_limits<Int128>::max()};
         case TypeIndex::Decimal256:
             return {std::numeric_limits<Int256>::min(), std::numeric_limits<Int256>::max()};
+        case TypeIndex::Decimal512:
+            return {std::numeric_limits<Int512>::min(), std::numeric_limits<Int512>::max()};
         default:
             break;
     }
@@ -55,6 +57,7 @@ bool canBeSafelyCast(const DataTypePtr & from_type, const DataTypePtr & to_type)
         case TypeIndex::UInt64:
         case TypeIndex::UInt128:
         case TypeIndex::UInt256:
+        case TypeIndex::UInt512:
         {
             if (to_which_type.isUInt() &&
                 to_type_unwrapped->getSizeOfValueInMemory() >= from_type->getSizeOfValueInMemory())
@@ -71,6 +74,7 @@ bool canBeSafelyCast(const DataTypePtr & from_type, const DataTypePtr & to_type)
         case TypeIndex::Int64:
         case TypeIndex::Int128:
         case TypeIndex::Int256:
+        case TypeIndex::Int512:
         {
             if (to_which_type.isInt() &&
                 to_type_unwrapped->getSizeOfValueInMemory() >= from_type->getSizeOfValueInMemory())
@@ -116,6 +120,7 @@ bool canBeSafelyCast(const DataTypePtr & from_type, const DataTypePtr & to_type)
         case TypeIndex::Decimal64:
         case TypeIndex::Decimal128:
         case TypeIndex::Decimal256:
+        case TypeIndex::Decimal512:
         {
             if (to_which_type.isDecimal())
             {
@@ -131,7 +136,7 @@ bool canBeSafelyCast(const DataTypePtr & from_type, const DataTypePtr & to_type)
 
                 auto [from_min, from_max] = decimalNativeRange(from_which_type.idx);
                 auto [to_min, to_max] = decimalNativeRange(to_which_type.idx);
-                Int256 multiplier = DecimalUtils::scaleMultiplier<Int256>(to_type_decimal_scale - from_type_decimal_scale);
+                Int512 multiplier = DecimalUtils::scaleMultiplier<Int512>(to_type_decimal_scale - from_type_decimal_scale);
                 return from_max <= to_max / multiplier && from_min >= to_min / multiplier;
             }
 
