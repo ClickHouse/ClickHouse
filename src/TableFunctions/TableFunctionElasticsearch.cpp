@@ -281,6 +281,8 @@ SELECT * FROM elasticsearch(my_elasticsearch, index = 'logs');
 - Documents are returned in the order in which Elasticsearch stores them, not by relevance, and there is no `_score`. For example, `query('{"match": ...}')` with `LIMIT 10` returns some 10 matching documents, not the 10 best ones.
 - The `JSON` column holds the `_source` of each document. Values that exist only in the index are not available: multi-fields such as `title.keyword`, `copy_to` fields, runtime fields and stored fields.
 - `WHERE` is applied in ClickHouse to the downloaded documents and compares the stored values. To filter on the Elasticsearch side, and for full-text search, use `query`.
+- `count()` reads every document; `count(_id)` reads only the document ids.
+- `LIMIT 10` still downloads a whole page of `page_size` documents.
 - A `knn` query returns up to `k` nearest neighbors from each shard, so an index with several shards returns more than `k` documents. Without `k`, Elasticsearch uses `page_size` as `k`.
 - Use absolute dates in `query`. Relative dates such as `now-1h` are evaluated again for each page, so documents near the boundary can be skipped.
 - Requires Elasticsearch 7.12 or later. OpenSearch is not supported.
@@ -302,23 +304,6 @@ Objects work the same way. If `user` is an array of objects in some documents, `
 ```sql
 WHERE document.user.first = 'John' OR has(document.user[].first, 'John')
 ```
-
-## Performance tips {#performance-tips}
-
-- `count()` downloads every document. Use `count(_id)`: it reads only the document ids.
-- `LIMIT` does not reduce the request: `LIMIT 10` still downloads one page of `page_size` documents.
-- For slow queries, raise [`http_receive_timeout`](/reference/settings/session-settings/http#http_receive_timeout).
-
-## Migrating a large index {#migrating-a-large-index}
-
-One query reads an index with one thread. To copy a large index faster, run several `INSERT ... SELECT` queries at the same time, each with a `query` for one range of a field:
-
-```sql
-INSERT INTO target SELECT document
-FROM elasticsearch('https://localhost:9200', 'logs', query('{"range": {"@timestamp": {"gte": "2026-01-01", "lt": "2026-02-01"}}}'));
-```
-
-Choose the field the index is sorted by (`index.sort`), or the ingestion or event time if the index has no `index.sort`. With another field, the copy can be slower than with one query.
 
 ## Related {#related}
 

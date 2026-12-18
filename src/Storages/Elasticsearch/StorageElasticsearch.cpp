@@ -473,11 +473,9 @@ The parameters can also be passed as a [named collection](/concepts/features/con
 | Setting      | Default | Description |
 |--------------|---------|-------------|
 | `keep_alive` | `60`    | How long, in seconds, Elasticsearch keeps the point in time open between two consecutive page requests. |
-| `page_size`  | `10000` | The number of documents requested from Elasticsearch per request. Each page becomes one block, so this setting also sets the block size of the read; [`max_block_size`](/reference/settings/session-settings/max#max_block_size) has no effect. Values above the `index.max_result_window` index setting of Elasticsearch (`10000` by default) are rejected by Elasticsearch. Memory use grows with `page_size` and the document size. If a query runs out of memory, lower `page_size`. |
+| `page_size`  | `10000` | The number of documents requested from Elasticsearch per request. Each page becomes one block, so this setting also sets the block size of the read; [`max_block_size`](/reference/settings/session-settings/max#max_block_size) has no effect. Values above the `index.max_result_window` index setting of Elasticsearch (`10000` by default) are rejected by Elasticsearch. Memory use grows with `page_size` and the document size. |
 
 The settings cannot be changed with `ALTER TABLE ... MODIFY SETTING`. To change them, recreate the table.
-
-To copy a large index, read it with several queries at the same time, see [Migrating a large index](/reference/functions/table-functions/elasticsearch#migrating-a-large-index).
 
 ## Virtual columns {#virtual-columns}
 
