@@ -1,0 +1,71 @@
+---
+slug: /clickstack/observability/ingesting-data/telegraf
+title: 'Ingesting with Telegraf'
+sidebarTitle: 'Telegraf'
+description: 'Add an OpenTelemetry output to the Telegraf you already run to send metrics to ClickHouse Observability.'
+doc_type: 'guide'
+keywords: ['Telegraf', 'InfluxData', 'OpenTelemetry output', 'OTLP', 'metrics', 'ClickHouse Observability']
+---
+
+import { BetaBadge } from "/snippets/components/BetaBadge/BetaBadge.jsx";
+
+import { ClickStackIntegrates } from '/snippets/components/ClickStackIntegrates/ClickStackIntegrates.jsx'
+
+<ClickStackIntegrates signals={['metrics']} />
+
+Telegraf's OpenTelemetry output plugin converts the metrics your input plugins collect to OTLP and sends them over HTTPS. Add it to the Telegraf you already run, next to your current outputs. The plugin writes metrics only, so this guide doesn't cover logs or traces.
+
+## Prerequisites {#prerequisites}
+
+- **Version:** Telegraf 1.38.0 or later. Earlier versions of the OpenTelemetry output send over gRPC only. Run `telegraf --version` to check.
+- **Tested with:** Telegraf 1.41.0, December 2026.
+
+## Connection details {#connection-details}
+
+<Tabs>
+<Tab title="Fully managed">
+
+<BetaBadge label="Beta offering" />
+
+Open ClickHouse Observability and go to **Team Settings → Data → Managed Telemetry**. Copy your OTLP HTTP endpoint and API key.
+
+</Tab>
+<Tab title="Self-managed" id="self-managed">
+
+Use your collector's OTLP HTTP endpoint, for example `http://YOUR_COLLECTOR_HOST:4318`, and keep the `/v1/metrics` path in `service_address`. If your collector doesn't require authentication, leave out the `[outputs.opentelemetry.headers]` table. If you secured the ClickStack collector with `OTLP_AUTH_TOKEN`, send that token without the `Bearer` prefix.
+
+</Tab>
+</Tabs>
+
+## Add the OpenTelemetry output {#add-output}
+
+Add this output to your Telegraf configuration file. Your input plugins and current outputs stay as they are.
+
+```toml
+[[outputs.opentelemetry]]
+  ## An http:// or https:// URL selects HTTP instead of gRPC.
+  service_address = "https://YOUR_OTEL_ENDPOINT:4318/v1/metrics"
+
+  ## Tables go at the end of the plugin definition.
+  [outputs.opentelemetry.attributes]
+    "service.name" = "telegraf"
+
+  [outputs.opentelemetry.headers]
+    Authorization = "Bearer YOUR_API_KEY"
+```
+
+A `service_address` with an `http://` or `https://` scheme switches the plugin from gRPC to HTTP. Over HTTP, the plugin posts to the URL exactly as written, so it needs the `/v1/metrics` path. The plugin sends protobuf by default, so you don't need `encoding_type`.
+
+The `attributes` table adds `service.name` as a resource attribute, so Telegraf's metrics get a service name. Keep both tables after every other option, because TOML reads options below a table header as part of that table.
+
+On Telegraf 1.39.0 or later, you can pass the key with the `token` option instead of the `headers` table. `token` accepts secret-store references, so the key can stay out of the configuration file. Restart Telegraf to apply the change.
+
+## Verify {#verify}
+
+Open **Chart Explorer**, select your **Metrics** source, and filter for `ServiceName:telegraf`. Metric names join the measurement and field names with an underscore, so the `usage_idle` field of the `cpu` input arrives as `cpu_usage_idle`. Telegraf tags such as `host` and `cpu` become metric attributes.
+
+## Troubleshooting {#troubleshooting}
+
+- **Telegraf logs `received unexpected status: Unauthorized (401)`.** Check that the `Authorization` header reads `Bearer` followed by your API key.
+- **Telegraf logs `received unexpected status: Not Found (404)`.** Check that `service_address` ends in `/v1/metrics`.
+- **Telegraf reports gRPC errors.** The plugin uses gRPC when `service_address` has no `http://` or `https://` scheme, and versions before 1.38.0 use gRPC only. Check the address and your Telegraf version.
