@@ -256,6 +256,8 @@ add_headers_and_sources(dbms Core/MSSQL)
 add_headers_and_sources(dbms Storages/MSSQL)
 
 add_headers_and_sources(dbms Core/Streaming)
+add_headers_and_sources(dbms Core/Streaming/QuerySnapshots)
+add_headers_and_sources(dbms Core/Streaming/QuerySnapshots/Local)
 add_headers_and_sources(dbms Storages/Streaming)
 add_headers_and_sources(dbms Storages/MergeTree/Streaming)
 add_headers_and_sources(dbms Storages/MergeTree/Streaming/Cursors)

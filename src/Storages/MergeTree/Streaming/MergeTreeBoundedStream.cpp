@@ -1,4 +1,5 @@
 #include <Storages/MergeTree/Streaming/MergeTreeBoundedStream.h>
+#include <Storages/MergeTree/Streaming/MergeTreeCommitOrderSourceSnapshot.h>
 #include <Storages/MergeTree/Streaming/Cursors/CursorUtils.h>
 #include <Storages/MergeTree/Streaming/ReadRound/PartitionsClassification.h>
 #include <Storages/MergeTree/Streaming/ReadRound/Plan/AlignStreams.h>
@@ -25,7 +26,6 @@
 #include <Common/logger_useful.h>
 
 #include <memory>
-#include <mutex>
 #include <utility>
 
 namespace DB
@@ -64,12 +64,16 @@ MergeTreeBoundedStream::MergeTreeBoundedStream(
     Names user_requested_columns_,
     size_t requested_num_streams_,
     UInt64 max_block_size_,
-    MergeTreeBoundsSubscriptionPtr subscription_)
+    MergeTreeBoundsSubscriptionPtr subscription_,
+    QuerySnapshotParticipantPtr query_snapshot_participant_,
+    String step_id_)
     : IProcessor({}, {Block(*header_)})
     , header(std::move(header_))
     , subscription(std::move(subscription_))
     , stream_settings(*query_info_.table_expression_modifiers->getStreamSettings())
     , reading_context(makeReadRoundContext(storage_, query_info_, std::move(context_), std::move(user_requested_columns_), requested_num_streams_, max_block_size_, header))
+    , query_snapshot_participant(std::move(query_snapshot_participant_))
+    , step_id(std::move(step_id_))
     , log(getLogger("MergeTreeBoundedStream"))
     , read_state(stream_settings)
     , read_budget(reading_context.context, query_info_.storage_limits)
@@ -89,11 +93,12 @@ IProcessor::Status MergeTreeBoundedStream::handleRunningPipeline()
 
         read_state.finishReadRound(round->partitions, round->end_block_numbers);
 
-        if (auto cursor = reading_context.context->getStreamingCursor())
+        const auto snapshot_id = query_snapshot_participant ? query_snapshot_participant->getRequestedSnapshotId() : std::nullopt;
+        if (snapshot_id.has_value())
         {
-            auto local = mergeTreeCursorToCursorTree(read_state.getPartitionCursors());
-            std::lock_guard lock(cursor->mutex);
-            mergeCursors(cursor->tree, local);
+            auto snapshot = std::make_shared<MergeTreeCommitOrderSourceSnapshot>();
+            snapshot->cursor = mergeTreeCursorToCursorTree(read_state.getPartitionCursors());
+            query_snapshot_participant->addProcessorSnapshot(*snapshot_id, step_id, std::move(snapshot));
 
             /// TODO: push the query snapshot marker here, before the output is finished.
         }
@@ -221,7 +226,9 @@ ProcessorPtr makeMergeTreeBoundedStream(
     Names user_requested_columns,
     size_t requested_num_streams,
     UInt64 max_block_size,
-    MergeTreeBoundsSubscriptionPtr subscription)
+    MergeTreeBoundsSubscriptionPtr subscription,
+    QuerySnapshotParticipantPtr query_snapshot_participant,
+    String step_id)
 {
     return std::make_shared<MergeTreeBoundedStream>(
         std::move(header),
@@ -231,12 +238,14 @@ ProcessorPtr makeMergeTreeBoundedStream(
         std::move(user_requested_columns),
         requested_num_streams,
         max_block_size,
-        std::move(subscription));
+        std::move(subscription),
+        std::move(query_snapshot_participant),
+        std::move(step_id));
 }
 
 #else
 
-ProcessorPtr makeMergeTreeBoundedStream(SharedHeader, const MergeTreeData &, const SelectQueryInfo &, ContextPtr, Names, size_t, UInt64, MergeTreeBoundsSubscriptionPtr)
+ProcessorPtr makeMergeTreeBoundedStream(SharedHeader, const MergeTreeData &, const SelectQueryInfo &, ContextPtr, Names, size_t, UInt64, MergeTreeBoundsSubscriptionPtr, QuerySnapshotParticipantPtr, String)
 {
     throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Streaming queries are supported only on Linux and macOS");
 }

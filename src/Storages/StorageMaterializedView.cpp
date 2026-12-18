@@ -228,8 +228,8 @@ namespace
                 "Incremental refresh source table {} has engine {}, which does not support streaming",
                 source->getStorageID().getNameForLogs(), source->getName());
 
-        /// The refresh resumes from the cursor that the read reports through `Context::getStreamingCursor`, and only
-        /// a `MergeTree` read reports it. A source of another engine that supports STREAM (e.g. a queue) would be
+        /// The refresh resumes from the cursor that the read gives in the snapshot of the query, and only
+        /// a `MergeTree` read gives it. A source of another engine that supports STREAM (e.g. a queue) would be
         /// read from the beginning on every refresh, appending the same rows again.
         const auto * merge_tree = castStorage<MergeTreeData>(source, DeferredTable::Load).get();
         if (!merge_tree)
@@ -902,6 +902,7 @@ StorageMaterializedView::prepareRefresh(RefreshMode mode, ContextMutablePtr refr
         refresh_context->setSetting("enable_parallel_replicas", Field(UInt64{0}));
         refresh_context->setSetting("parallel_replicas_for_non_replicated_merge_tree", Field(UInt64{0}));
         refresh_context->setSetting("allow_insert_into_iceberg", Field(UInt64{1}));
+        refresh_context->setSetting("iceberg_insert_snapshot_interval_minutes", Field(Float64{0}));
     }
 
     if (!append)
