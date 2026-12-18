@@ -828,6 +828,14 @@ ColumnPtr ColumnString::replicate(OffsetsView replicate_offsets) const
     }
     res_chars.resize_exact(res_chars_size);
 
+    /// Many copies of one string, as when a constant is materialized, are made by copying the string once
+    /// and then copying the already copied part with `memcpy`: first doubling it, then repeating a part of
+    /// at most `max_bytes_to_copy_at_once`, which stays in the L1 cache. A few large copies are faster than
+    /// many small ones. A few copies, or a few bytes of copies, are made one by one, which is faster for them.
+    static constexpr size_t min_copies_to_replicate_by_blocks = 16;
+    static constexpr size_t min_bytes_to_replicate_by_blocks = 1024;
+    static constexpr size_t max_bytes_to_copy_at_once = 16384;
+
     size_t curr_row = 0;
     size_t curr_offset = 0;
     for (size_t i = 0; i < col_size; ++i)
@@ -835,6 +843,36 @@ ColumnPtr ColumnString::replicate(OffsetsView replicate_offsets) const
         const size_t size_to_replicate = replicate_offsets[i] - replicate_offsets[static_cast<ssize_t>(i) - 1];
         const size_t string_size = offsets[i] - offsets[static_cast<ssize_t>(i) - 1];
         const UInt8 * src = &chars[offsets[static_cast<ssize_t>(i) - 1]];
+
+        if (size_to_replicate >= min_copies_to_replicate_by_blocks
+            && size_to_replicate * string_size >= min_bytes_to_replicate_by_blocks)
+        {
+            /// Cannot overflow: the sizes were checked above.
+            const size_t replicated_size = size_to_replicate * string_size;
+            UInt8 * dst = &res_chars[curr_offset];
+            memcpySmallAllowReadWriteOverflow15(dst, src, string_size);
+
+            /// `dst` begins with `copied` bytes of whole copies, the first `source_size` of which are copied next.
+            size_t copied = string_size;
+            size_t source_size = string_size;
+            while (copied < replicated_size)
+            {
+                const size_t size_to_copy = std::min(source_size, replicated_size - copied);
+                memcpy(dst + copied, dst, size_to_copy);
+                copied += size_to_copy;
+                if (copied <= max_bytes_to_copy_at_once)
+                    source_size = copied;
+            }
+
+            for (size_t j = 0; j < size_to_replicate; ++j)
+            {
+                curr_offset += string_size;
+                res_offsets[curr_row] = curr_offset;
+                ++curr_row;
+            }
+            continue;
+        }
+
         for (size_t j = 0; j < size_to_replicate; ++j)
         {
             memcpySmallAllowReadWriteOverflow15(
