@@ -129,13 +129,20 @@ static bool haveCompatibleColumnStructure(const IColumn & actual, const IColumn 
         return haveCompatibleColumnStructure(*actual_replicated->getNestedColumn(), *expected_replicated.getNestedColumn());
     }
 
+    /// `Nullable` may or may not have a null map, which is not a property of the type.
+    /// Compare only the nested column.
+    if (const auto * actual_nullable = typeid_cast<const ColumnNullable *>(&actual))
+    {
+        const auto & expected_nullable = assert_cast<const ColumnNullable &>(expected);
+        return haveCompatibleColumnStructure(actual_nullable->getNestedColumn(), expected_nullable.getNestedColumn());
+    }
+
     /// Descend only into the plain container columns whose name is a pure composition of the
     /// nested column names, so that for everything else the comparison stays exactly as strict
     /// as comparing full column names. `Dynamic`/`Object` are deliberately left strict because
     /// their nested structure is not fixed by the type.
     const bool is_compositional = typeid_cast<const ColumnTuple *>(&actual) || typeid_cast<const ColumnArray *>(&actual)
-        || typeid_cast<const ColumnMap *>(&actual) || typeid_cast<const ColumnNullable *>(&actual)
-        || typeid_cast<const ColumnConst *>(&actual);
+        || typeid_cast<const ColumnMap *>(&actual) || typeid_cast<const ColumnConst *>(&actual);
 
     if (!is_compositional)
         return actual.getName() == expected.getName();
@@ -1292,7 +1299,7 @@ String addDummyColumnWithRowCount(Block & block, size_t num_rows)
 
     ColumnWithTypeAndName dummy_column;
     dummy_column.column = DataTypeUInt8().createColumnConst(num_rows, Field(1));
-    dummy_column.type = std::make_shared<DataTypeUInt8>();
+    dummy_column.type = make_intrusive<DataTypeUInt8>();
     /// Generate a random name to avoid collisions with real columns.
     dummy_column.name = "....dummy...." + toString(UUIDHelpers::generateV4());
     block.insert(dummy_column);

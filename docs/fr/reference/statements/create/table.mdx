@@ -321,7 +321,9 @@ CREATE TABLE [IF NOT EXISTS] [db.]table_name [ON CLUSTER cluster]
 ) ENGINE = engine
 ```
 
-`boolean_expr_1` peut être n’importe quelle expression booléenne. Si des contraintes sont définies pour la table, chacune d’elles sera vérifiée pour chaque ligne de la requête `INSERT`. Si une contrainte n’est pas respectée, le serveur renverra une exception indiquant le nom de la contrainte et l’expression vérifiée.
+`boolean_expr_1` peut être n’importe quelle expression booléenne. Si des contraintes sont définies pour la table, chacune d’elles sera vérifiée pour chaque ligne de la requête `INSERT`. Si une contrainte n’est pas respectée, le serveur lèvera une exception indiquant le nom de la contrainte et l’expression vérifiée.
+
+Les sous-requêtes et les noms de tables ne sont pas autorisés dans une expression de contrainte `CHECK`, à deux exceptions près, dans la partie droite d’un opérateur `IN` : une sous-requête directe, par exemple `CONSTRAINT c CHECK x IN (SELECT ...)`, et le nom d’une table `Set`, par exemple `CONSTRAINT c CHECK x IN set_table`, dont le set est déjà construit. Le nom d’une table utilisant tout autre moteur à cet emplacement, comme `CONSTRAINT c CHECK x IN other_table`, n’est pas autorisé. Tout identifiant nu à cet emplacement est interprété comme un nom de table, même lorsqu’une colonne de la table porte le même nom : la contrainte est stockée avec l’identifiant qualifié par la base de données courante, de sorte que `CONSTRAINT c CHECK x IN arr` est un set adossé à une table et est donc également rejeté (sauf s’il existe une table `Set` portant ce nom). Utilisez `CONSTRAINT c CHECK has(arr, x)` pour tester l’appartenance à une colonne de type tableau. Toute autre sous-requête (y compris une sous-requête scalaire telle que `x = (SELECT 1)`, une sous-requête imbriquée plus profondément dans l’opérande de `IN`, ou une sous-requête dissimulée dans le corps d’une fonction SQL définie par l’utilisateur) est rejetée avec une exception `BAD_ARGUMENTS` lors de l’exécution de `CREATE TABLE`, de `ATTACH TABLE t (...) ENGINE = ...` avec définition complète et de `ALTER TABLE ... ADD|MODIFY CONSTRAINT`. Les tables dont les métadonnées contiennent déjà une telle contrainte continuent d’être chargées, mais la même exception est levée lorsque la contrainte est compilée lors d’un `INSERT`.
 
 L’ajout d’un grand nombre de contraintes peut nuire aux performances des requêtes `INSERT` volumineuses.
 
@@ -403,7 +405,7 @@ Définit la durée de conservation des valeurs. Ne peut être spécifiée que po
 
 <a id="adaptive-codec-selection" />
 
-Par défaut, ClickHouse utilise la compression `lz4` dans la version autogérée et `zstd` dans ClickHouse Cloud. Vous pouvez également définir la méthode de compression pour chaque colonne dans la requête `CREATE TABLE` :
+Par défaut, ClickHouse compresse les données avec `ZSTD(3)`. Les parts des tables `MergeTree` dont la taille est inférieure à 100 Mio au moment de leur écriture sont compressées avec `LZ4`, plus rapide, puis recompressées avec `ZSTD(3)` lors des fusions, une fois qu&#39;elles ont grossi (voir le paramètre du serveur [compression](/fr/reference/settings/server-settings/settings/other#compression)). Vous pouvez également définir la méthode de compression pour chaque colonne dans la requête `CREATE TABLE` :
 
 ```sql
 CREATE TABLE codec_example

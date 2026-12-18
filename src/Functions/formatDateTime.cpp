@@ -30,6 +30,9 @@
 #include <Core/DecimalFunctions.h>
 #include <Core/Settings.h>
 
+#include <algorithm>
+#include <array>
+#include <limits>
 #include <type_traits>
 #include <concepts>
 
@@ -72,18 +75,40 @@ enum class FormatSyntax : uint8_t
 constexpr size_t MAX_JODA_TIMEZONE_NAME_LENGTH = 32;
 
 template <typename DataType> struct InstructionValueTypeMap {};
-template <> struct InstructionValueTypeMap<DataTypeInt8>       { using InstructionValueType = UInt32; };
+/// Integer arguments of fromUnixTimestamp / FROM_UNIXTIME:
+/// Int8/Int16/Int32: non-negative rows use the UInt32 instruction path at runtime; negatives use Int64.
+/// UInt64: values that fit in UInt32 stay on that fast path; larger values use Int64 with saturation
+/// above Int64::max (so years after 2299 and values >= 2^63 stay correct). See executeType dual path.
+/// UInt8/UInt16/UInt32 stay on UInt32. Date / DateTime column types keep their native widths.
+template <> struct InstructionValueTypeMap<DataTypeInt8>       { using InstructionValueType = Int64; };
 template <> struct InstructionValueTypeMap<DataTypeUInt8>      { using InstructionValueType = UInt32; };
-template <> struct InstructionValueTypeMap<DataTypeInt16>      { using InstructionValueType = UInt32; };
+template <> struct InstructionValueTypeMap<DataTypeInt16>      { using InstructionValueType = Int64; };
 template <> struct InstructionValueTypeMap<DataTypeUInt16>     { using InstructionValueType = UInt32; };
-template <> struct InstructionValueTypeMap<DataTypeInt32>      { using InstructionValueType = UInt32; };
+template <> struct InstructionValueTypeMap<DataTypeInt32>      { using InstructionValueType = Int64; };
 template <> struct InstructionValueTypeMap<DataTypeUInt32>     { using InstructionValueType = UInt32; };
 template <> struct InstructionValueTypeMap<DataTypeInt64>      { using InstructionValueType = Int64; };
-template <> struct InstructionValueTypeMap<DataTypeUInt64>     { using InstructionValueType = UInt64; };
+template <> struct InstructionValueTypeMap<DataTypeUInt64>     { using InstructionValueType = Int64; };
 template <> struct InstructionValueTypeMap<DataTypeDate>       { using InstructionValueType = UInt16; };
 template <> struct InstructionValueTypeMap<DataTypeDate32>     { using InstructionValueType = Int32; };
 template <> struct InstructionValueTypeMap<DataTypeDateTime>   { using InstructionValueType = UInt32; };
 template <> struct InstructionValueTypeMap<DataTypeDateTime64> { using InstructionValueType = Int64; };
+
+/// Narrow a column value to the instruction time type. A UInt64 above Int64::max is saturated so it is
+/// not reinterpreted as a negative Unix time (see #135386).
+template <typename To, typename From>
+To toInstructionValue(From value)
+{
+    if constexpr (std::is_same_v<To, From>)
+        return value;
+    else if constexpr (std::is_unsigned_v<From> && std::is_signed_v<To> && sizeof(From) >= sizeof(To))
+    {
+        if (value > static_cast<From>(std::numeric_limits<To>::max()))
+            return std::numeric_limits<To>::max();
+        return static_cast<To>(value);
+    }
+    else
+        return static_cast<To>(value);
+}
 
 /// Cast value from integer to string, making sure digits number in result string is no less than total_digits by padding leading '0'.
 String padValue(UInt32 val, size_t min_digits)
@@ -130,18 +155,39 @@ public:
     // Holds literal characters that will be copied into the output. Used by the mysqlLiteral instruction.
     String literal;
 
+    /// Literal characters written after the output of the instruction. Only used in MySQL format syntax.
+    static constexpr size_t max_trailing_literal_size = 16;
+    std::array<char, max_trailing_literal_size> trailing_literal{};
+    UInt8 trailing_literal_size = 0;
+
     Instruction() = default;
 
     void setMysqlFunc(FuncMysql && func) { func_mysql = std::move(func); }
     void setJodaFunc(FuncJoda && func) { func_joda = std::move(func); }
     void setLiteral(std::string_view literal_) { literal = literal_; }
 
+    [[nodiscard]] bool tryAppendTrailingLiteral(std::string_view literal_)
+    {
+        if (trailing_literal_size + literal_.size() > max_trailing_literal_size)
+            return false;
+        memcpy(trailing_literal.data() + trailing_literal_size, literal_.data(), literal_.size());
+        trailing_literal_size += literal_.size();
+        return true;
+    }
+
+    template <bool with_trailing_literal>
     void perform(char *& dest, Time source, UInt64 fractional_second, UInt32 scale, const DateLUTImpl & timezone)
     {
         size_t shift = func_mysql
                        ? std::invoke(func_mysql, this, dest, source, fractional_second, scale, timezone)
                        : std::invoke(func_joda, dest, source, fractional_second, scale, timezone);
-        dest += shift + extra_shift;
+        dest += shift;
+        if constexpr (with_trailing_literal)
+        {
+            memcpy(dest, trailing_literal.data(), max_trailing_literal_size);
+            dest += trailing_literal_size;
+        }
+        dest += extra_shift;
     }
 
 private:
@@ -1140,10 +1186,33 @@ public:
             ? containsOnlyFixedWidthMySQLFormatters(format, mysql_M_is_month_name, mysql_format_ckl_without_leading_zeros, mysql_e_with_space_padding)
             : false;
 
+        /// Dual instruction paths keep the hot UInt32 calendar lookup for common in-range values while
+        /// preserving correctness on the signed / oversized edges:
+        /// - Int8/Int16/Int32: non-negative -> UInt32, negative -> Int64
+        /// - UInt64: <= UInt32::max -> UInt32, larger -> Int64 (with saturation above Int64::max)
+        constexpr bool use_signed_unix_dual_path = support_integer == SupportInteger::Yes
+            && (std::is_same_v<DataType, DataTypeInt8> || std::is_same_v<DataType, DataTypeInt16>
+                || std::is_same_v<DataType, DataTypeInt32>);
+        constexpr bool use_uint64_unix_dual_path = support_integer == SupportInteger::Yes
+            && std::is_same_v<DataType, DataTypeUInt64>;
+
         using T = typename InstructionValueTypeMap<DataType>::InstructionValueType;
         VectorWithMemoryTracking<Instruction<T>> instructions;
+        VectorWithMemoryTracking<Instruction<UInt32>> instructions_u32;
+        VectorWithMemoryTracking<Instruction<Int64>> instructions_i64;
         String out_template;
-        size_t out_template_size = parseFormat(format, instructions, scale, mysql_with_only_fixed_length_formatters, out_template);
+        size_t out_template_size = 0;
+        if constexpr (use_signed_unix_dual_path || use_uint64_unix_dual_path)
+        {
+            String unused_template;
+            out_template_size = parseFormat(format, instructions_u32, scale, mysql_with_only_fixed_length_formatters, out_template);
+            size_t wide_template_size = parseFormat(format, instructions_i64, scale, mysql_with_only_fixed_length_formatters, unused_template);
+            chassert(out_template_size == wide_template_size);
+        }
+        else
+        {
+            out_template_size = parseFormat(format, instructions, scale, mysql_with_only_fixed_length_formatters, out_template);
+        }
 
         if (castType(arguments[0].type.get(), [&]([[maybe_unused]] const auto & type) { return true; }))
         {
@@ -1200,37 +1269,78 @@ public:
         /// Lots of queries use only a handful of different time zones. As an optimization, cache the resolved time zones.
         TimeZoneCache time_zone_cache;
 
-        for (size_t i = 0; i < input_rows_count; ++i)
+        auto format_rows = [&]<bool with_trailing_literal>()
         {
-            if (!const_time_zone_column && arguments.size() > 2)
+            for (size_t i = 0; i < input_rows_count; ++i)
             {
-                std::string_view time_zone_name = arguments[2].column->getDataAt(i);
-                if (time_zone_name.empty())
-                    throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Provided time zone must be non-empty");
-                time_zone = &time_zone_cache.getOrSet(time_zone_name);
-            }
-            if constexpr (std::is_same_v<DataType, DataTypeDateTime64>)
-            {
-                auto c = DecimalUtils::split(vec[i], scale);
-
-                // -1.123 splits to -1 /  0.123
-                if (vec[i].value < 0 && c.fractional)
+                if (!const_time_zone_column && arguments.size() > 2)
                 {
-                    using F = typename DataType::FieldType;
-                    c.fractional = DecimalUtils::scaleMultiplier<F>(scale) + (c.whole ? F(-1) : F(1)) * c.fractional;
-                    --c.whole;
+                    std::string_view time_zone_name = arguments[2].column->getDataAt(i);
+                    if (time_zone_name.empty())
+                        throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Provided time zone must be non-empty");
+                    time_zone = &time_zone_cache.getOrSet(time_zone_name);
                 }
+                if constexpr (std::is_same_v<DataType, DataTypeDateTime64>)
+                {
+                    auto c = DecimalUtils::split(vec[i], scale);
 
-                for (auto & instruction : instructions)
-                    instruction.perform(pos, static_cast<Int64>(c.whole), c.fractional, scale, *time_zone);
+                    // -1.123 splits to -1 /  0.123
+                    if (vec[i].value < 0 && c.fractional)
+                    {
+                        using F = typename DataType::FieldType;
+                        c.fractional = DecimalUtils::scaleMultiplier<F>(scale) + (c.whole ? F(-1) : F(1)) * c.fractional;
+                        --c.whole;
+                    }
+
+                    for (auto & instruction : instructions)
+                        instruction.template perform<with_trailing_literal>(pos, static_cast<Int64>(c.whole), c.fractional, scale, *time_zone);
+                }
+                else if constexpr (use_signed_unix_dual_path)
+                {
+                    if (vec[i] < 0)
+                    {
+                        for (auto & instruction : instructions_i64)
+                            instruction.template perform<with_trailing_literal>(pos, static_cast<Int64>(vec[i]), 0, 0, *time_zone);
+                    }
+                    else
+                    {
+                        for (auto & instruction : instructions_u32)
+                            instruction.template perform<with_trailing_literal>(pos, static_cast<UInt32>(vec[i]), 0, 0, *time_zone);
+                    }
+                }
+                else if constexpr (use_uint64_unix_dual_path)
+                {
+                    if (vec[i] <= static_cast<UInt64>(std::numeric_limits<UInt32>::max()))
+                    {
+                        for (auto & instruction : instructions_u32)
+                            instruction.template perform<with_trailing_literal>(pos, static_cast<UInt32>(vec[i]), 0, 0, *time_zone);
+                    }
+                    else
+                    {
+                        /// Saturate once per row above Int64::max; do not repeat per formatter.
+                        const Int64 instruction_value = toInstructionValue<Int64>(vec[i]);
+                        for (auto & instruction : instructions_i64)
+                            instruction.template perform<with_trailing_literal>(pos, instruction_value, 0, 0, *time_zone);
+                    }
+                }
+                else
+                {
+                    const T instruction_value = toInstructionValue<T>(vec[i]);
+                    for (auto & instruction : instructions)
+                        instruction.template perform<with_trailing_literal>(pos, instruction_value, 0, 0, *time_zone);
+                }
+                res_offsets[i] = pos - begin;
             }
-            else
-            {
-                for (auto & instruction : instructions)
-                    instruction.perform(pos, static_cast<T>(vec[i]), 0, 0, *time_zone);
-            }
-            res_offsets[i] = pos - begin;
-        }
+        };
+
+        auto has_trailing_literal = [](const auto & instructions_to_check)
+        {
+            return std::ranges::any_of(instructions_to_check, [](const auto & instruction) { return instruction.trailing_literal_size != 0; });
+        };
+        if (has_trailing_literal(instructions) || has_trailing_literal(instructions_u32) || has_trailing_literal(instructions_i64))
+            format_rows.template operator()<true>();
+        else
+            format_rows.template operator()<false>();
 
         res_data.resize(pos - begin);
         return col_res;
@@ -1263,6 +1373,8 @@ public:
 
         auto add_literal_instruction = [&](std::string_view literal)
         {
+            if (!instructions.empty() && instructions.back().tryAppendTrailingLiteral(literal))
+                return;
             Instruction<T> instruction;
             instruction.setMysqlFunc(&Instruction<T>::mysqlLiteral);
             instruction.setLiteral(literal);
@@ -1281,7 +1393,7 @@ public:
         {
             /// DateTime/DateTime64 --> insert instruction
             /// Other types cannot provide the requested data --> write out template
-            if constexpr (is_any_of<T, UInt32, Int64, UInt64>)
+            if constexpr (is_any_of<T, UInt32, Int64>)
             {
                 Instruction<T> instruction;
                 instruction.setMysqlFunc(std::move(func));
@@ -1785,9 +1897,18 @@ public:
     size_t parseJodaFormat(const String & format, VectorWithMemoryTracking<Instruction<T>> & instructions, UInt32, bool, String &) const
     {
         /// If the argument was DateTime, add instruction for printing. If it was date, just append default literal
+        auto add_literal_instruction = [&](std::string_view literal)
+        {
+            if (!instructions.empty() && instructions.back().tryAppendTrailingLiteral(literal))
+                return;
+            Instruction<T> instruction;
+            instruction.setJodaFunc(std::bind_front(&Instruction<T>::template jodaLiteral<String>, String(literal)));
+            instructions.push_back(std::move(instruction));
+        };
+
         auto add_instruction = [&]([[maybe_unused]] typename Instruction<T>::FuncJoda && func, [[maybe_unused]] const String & default_literal)
         {
-            if constexpr (is_any_of<T, UInt32, Int64, UInt64>)
+            if constexpr (is_any_of<T, UInt32, Int64>)
             {
                 Instruction<T> instruction;
                 instruction.setJodaFunc(std::move(func));
@@ -1795,9 +1916,7 @@ public:
             }
             else
             {
-                Instruction<T> instruction;
-                instruction.setJodaFunc(std::bind_front(&Instruction<T>::template jodaLiteral<String>, default_literal));
-                instructions.push_back(std::move(instruction));
+                add_literal_instruction(default_literal);
             }
         };
 
@@ -1813,10 +1932,7 @@ public:
                 // Case 1: 2 consecutive single quote
                 if (pos + 1 < end && *(pos + 1) == '\'')
                 {
-                    Instruction<T> instruction;
-                    std::string_view literal(cur_token, 1);
-                    instruction.setJodaFunc(std::bind_front(&Instruction<T>::template jodaLiteral<decltype(literal)>, literal));
-                    instructions.push_back(std::move(instruction));
+                    add_literal_instruction(std::string_view(cur_token, 1));
                     ++reserve_size;
                     pos += 2;
                 }
@@ -1829,10 +1945,7 @@ public:
 
                     for (Int64 i = 1; i <= count; i++)
                     {
-                        Instruction<T> instruction;
-                        std::string_view literal(cur_token + i, 1);
-                        instruction.setJodaFunc(std::bind_front(&Instruction<T>::template jodaLiteral<decltype(literal)>, literal));
-                        instructions.push_back(std::move(instruction));
+                        add_literal_instruction(std::string_view(cur_token + i, 1));
                         ++reserve_size;
                         if (*(cur_token + i) == '\'')
                             i += 1;
@@ -2032,10 +2145,7 @@ public:
                         if (isalpha(*cur_token))
                             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "format is not supported for {}", String(cur_token, repetitions));
 
-                        Instruction<T> instruction;
-                        std::string_view literal(cur_token, pos - cur_token);
-                        instruction.setJodaFunc(std::bind_front(&Instruction<T>::template jodaLiteral<decltype(literal)>, literal));
-                        instructions.push_back(std::move(instruction));
+                        add_literal_instruction(std::string_view(cur_token, pos - cur_token));
                         reserve_size += pos - cur_token;
                         break;
                     }
