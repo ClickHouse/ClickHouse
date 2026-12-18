@@ -249,9 +249,17 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 
 عدد العمليات العاملة التي أُنشئت للدوال المعرّفة من قِبل المستخدم من نوع executable وexecutable&#95;pool، بما في ذلك العمليات المتفرعة منها.
 
+### FilesystemCacheActiveBytes {#filesystemcacheactivebytes}
+
+البايتات المميزة من نظام الملفات الافتراضي `cache` التي قُدِّمت من ذاكرة التخزين المؤقت خلال آخر نافذة كفاءة كاملة (`efficiency_window_sec`)، مُقرَّبةً إلى الأعلى إلى حبيبات بحجم 64 KiB. لا تُحتسب إلا البايتات المقدَّمة من ذاكرة التخزين المؤقت؛ أما القراءة التي تملأ ذاكرة التخزين المؤقت فلا تُحتسب. تحتسب الإصابة (hit) البايتات التي تملؤها ذاكرة التخزين المؤقت في مخزن القراءة المؤقت (ذاكرة مؤقتة واحدة حجمها `prefetch_buffer_size` افتراضيًا، تُقتطع عند نهاية القراءة)، لا البايتات التي يفك الاستعلام ضغطها. تُحتسب القراءة عندما يحرر القارئ الـ file segment، لذا قد تُحتسب القراءة الواقعة في نهاية نافذةٍ ضمن النافذة التالية. تُجمَّد النافذة بعد انتهائها في غضون تحديث واحد على الأكثر للمقاييس غير المتزامنة. يساوي مجموع البايتات النشطة والسلبية والخاملة حجمَ ذاكرة التخزين المؤقت، باستثناء البيانات المؤقتة وعمليات التنزيل الجارية.
+
 ### FilesystemCacheBytes {#filesystemcachebytes}
 
 إجمالي عدد البايتات في نظام الملفات الافتراضي `cache`. تُحفَظ هذه الذاكرة المؤقتة على القرص.
+
+### FilesystemCacheBytesBySegmentSize {#filesystemcachebytesbysegmentsize}
+
+عدد البايتات في نظام الملفات الافتراضي `cache` موزّعةً حسب حجم نطاق file segment. يمثّل المفتاح الحد الأعلى الشامل لحاوية الحجم بالبايتات، أو `inf`. لا تُحتسب البيانات المؤقتة. ويُحتسب التنزيل عندما تُحرِّر أداة التنزيل الـ file segment.
 
 ### FilesystemCacheCapacity {#filesystemcachecapacity}
 
@@ -260,6 +268,30 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 ### FilesystemCacheFiles {#filesystemcachefiles}
 
 إجمالي عدد أجزاء الملفات المخزنة مؤقتًا في نظام الملفات الافتراضي `cache`. وتُحفَظ هذه الذاكرة المؤقتة على القرص.
+
+### FilesystemCacheFileSegmentsBySize {#filesystemcachefilesegmentsbysize}
+
+عدد مقاطع الملفات في نظام الملفات الافتراضي `cache` مصنّفةً حسب حجم نطاقها. المفتاح هو الحد الأعلى الشامل لحاوية الحجم بالبايتات، أو `inf`. لا تُحتسب البيانات المؤقتة. ويُحتسب التنزيل عندما تُحرّر أداة التنزيل مقطع الملف.
+
+### FilesystemCacheIdleBytes {#filesystemcacheidlebytes}
+
+عدد بايتات نظام الملفات الافتراضي `cache` الموجودة في مقاطع الملفات التي لم تُسجَّل لها أي إصابة في ذاكرة التخزين المؤقت خلال آخر نافذة كفاءة كاملة. ولا تُحتسب البيانات المؤقتة.
+
+### FilesystemCacheLargeSegmentsActiveBytes {#filesystemcachelargesegmentsactivebytes}
+
+جزء `FilesystemCacheActiveBytes` الموجود في مقاطع الملفات الكبيرة، أي المقاطع التي يتجاوز نطاقها `boundary_alignment`.
+
+### FilesystemCacheLargeSegmentsIdleBytes {#filesystemcachelargesegmentsidlebytes}
+
+جزء `FilesystemCacheIdleBytes` الموجود في مقاطع الملفات الكبيرة، أي المقاطع التي يتجاوز نطاقها `boundary_alignment`.
+
+### FilesystemCacheLargeSegmentsPassiveBytes {#filesystemcachelargesegmentspassivebytes}
+
+الجزء من `FilesystemCachePassiveBytes` الموجود في مقاطع الملفات الكبيرة، أي المقاطع التي يتجاوز نطاقها `boundary_alignment`.
+
+### FilesystemCachePassiveBytes {#filesystemcachepassivebytes}
+
+بايتات نظام الملفات الافتراضي `cache` التي لم تُخدَم من ذاكرة التخزين المؤقت خلال آخر نافذة كفاءة كاملة، ضمن مقاطع الملفات التي سُجِّلت فيها إصابة واحدة على الأقل في ذاكرة التخزين المؤقت. تُحسب كفاءة ذاكرة التخزين المؤقت بالمعادلة: النشطة / (النشطة + السلبية).
 
 ### FilesystemLogsPathAvailableBytes {#filesystemlogspathavailablebytes}
 
