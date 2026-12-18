@@ -2273,6 +2273,12 @@ namespace
                 nested_serializer->resetState();
         }
 
+        void throwPendingErrors() override
+        {
+            if (nested_serializer)
+                nested_serializer->throwPendingErrors();
+        }
+
         /// The presence tag is published before the selected branch payload is read. If the nested
         /// step throws, take the tag back so the presence column does not run one row ahead of the
         /// branch columns (the same row-level rollback the `Nullable` and array serializers do).
@@ -2462,6 +2468,8 @@ namespace
         {
             nested_serializer->resetState();
         }
+
+        void throwPendingErrors() override { nested_serializer->throwPendingErrors(); }
 
         void describeTree(WriteBuffer & out, size_t indent) const override
         {
@@ -3040,9 +3048,31 @@ namespace
                         size_t field_index = findFieldIndexByFieldTag(field_tag);
                         if (field_index == static_cast<size_t>(-1))
                             continue;
-                        auto * field_serializer = field_infos[field_index].field_serializer.get();
-                        field_serializer->readRow(row_num);
-                        field_infos[field_index].field_read = true;
+                        auto & info = field_infos[field_index];
+                        if (!info.keeps_last_occurrence)
+                        {
+                            info.field_serializer->readRow(row_num);
+                            info.field_read = true;
+                            continue;
+                        }
+                        /// A singular field keeps its last occurrence, also over an earlier occurrence of the parent message.
+                        popFieldRows(info, row_num);
+                        try
+                        {
+                            info.field_serializer->readRow(row_num);
+                            info.pending_error = nullptr;
+                        }
+                        catch (...)
+                        {
+                            /// A value that does not fit fails the row only if no later occurrence replaces it.
+                            if (getCurrentExceptionCode() != ErrorCodes::PROTOBUF_BAD_CAST)
+                                throw;
+                            info.pending_error = std::current_exception();
+                            /// Until then the row holds the column's default, which is never seen.
+                            for (size_t column_index : info.column_indices)
+                                insertDefaultBorrowed(*mutable_columns[column_index]);
+                        }
+                        info.field_read = true;
                     }
 
                     for (auto & info : field_infos)
@@ -3078,10 +3108,21 @@ namespace
                     reader->endMessage(false);
 
                 addDefaultsToMissingColumns(row_num);
+
+                /// A later occurrence of a singular parent message can still replace the values.
+                if (!parent_field_descriptor || parent_field_descriptor->is_repeated())
+                    throwPendingErrors();
             }
             catch (...)
             {
                 popRowsAddedSince(old_size);
+                if (row_num < old_size)
+                {
+                    LockMemoryExceptionInThread lock(VariableContext::Global);
+                    for (auto & column : mutable_columns)
+                        if (column->size() < old_size)
+                            insertDefaultBorrowed(*column);
+                }
                 resetState();
                 throw;
             }
@@ -3121,12 +3162,24 @@ namespace
             for (auto & info : field_infos)
             {
                 info.field_read = false;
+                info.pending_error = nullptr;
                 if (info.field_serializer)
                     info.field_serializer->resetState();
             }
 
             last_field_tag = 0;
             last_field_index = static_cast<size_t>(-1);
+        }
+
+        void throwPendingErrors() override
+        {
+            for (auto & info : field_infos)
+            {
+                if (info.pending_error)
+                    std::rethrow_exception(info.pending_error);
+                if (info.field_serializer)
+                    info.field_serializer->throwPendingErrors();
+            }
         }
 
         void describeTree(WriteBuffer & out, size_t indent) const override
@@ -3228,6 +3281,8 @@ namespace
                 , field_tag(field_descriptor_ ? field_descriptor_->number() : -1)
                 , should_pack_repeated(field_descriptor_ ? shouldPackRepeated(*field_descriptor_) : false)
                 , field_serializer(std::move(field_serializer_))
+                , keeps_last_occurrence(field_descriptor && !field_descriptor->is_repeated() && !field_descriptor->message_type()
+                    && !dynamic_cast<const ProtobufSerializerOneOf *>(field_serializer.get()))
             {
             }
             VectorWithMemoryTracking<size_t> column_indices;
@@ -3235,8 +3290,21 @@ namespace
             int field_tag;
             bool should_pack_repeated;
             std::unique_ptr<ProtobufSerializer> field_serializer;
+            bool keeps_last_occurrence;
+            std::exception_ptr pending_error;
             bool field_read = false;
         };
+
+        /// Removes the rows of a field from `row_num` on.
+        void popFieldRows(const FieldInfo & info, size_t row_num)
+        {
+            for (size_t column_index : info.column_indices)
+            {
+                auto & column = *mutable_columns[column_index];
+                if (column.size() > row_num)
+                    popBackBorrowed(column, column.size() - row_num);
+            }
+        }
 
         const FieldDescriptor * const parent_field_descriptor;
         bool has_envelope_as_parent = false;
@@ -3388,6 +3456,7 @@ namespace
         void readRow(size_t row_num) override { message_serializer->readRow(row_num); }
         void insertDefaults(size_t row_num) override { message_serializer->insertDefaults(row_num); }
         void resetState() override { message_serializer->resetState(); }
+        void throwPendingErrors() override { message_serializer->throwPendingErrors(); }
 
         void describeTree(WriteBuffer & out, size_t indent) const override
         {

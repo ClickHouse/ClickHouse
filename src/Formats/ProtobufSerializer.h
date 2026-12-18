@@ -30,6 +30,8 @@ public:
     virtual void writeRow(size_t row_num) = 0;
     virtual void finalizeWrite() {}
     virtual void resetState() {}
+    /// Throws an error kept for a value that a later occurrence of its field could still replace.
+    virtual void throwPendingErrors() {}
 
     virtual void setColumns(const MutableColumnPtr * columns, size_t num_columns) = 0;
     virtual void startReading() {}
