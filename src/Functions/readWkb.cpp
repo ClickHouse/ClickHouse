@@ -429,7 +429,7 @@ SELECT readWKBGeometryCollection(unhex('0107000000020000000101000000000000000000
         )DOCS_MD"
     }
     };
-    FunctionDocumentation::IntroducedIn introduced_in_geometry_collection = {26, 12};
+    FunctionDocumentation::IntroducedIn introduced_in_geometry_collection = {27, 1};
     FunctionDocumentation::Category category_geometry_collection = FunctionDocumentation::Category::Geo;
     FunctionDocumentation function_documentation_geometry_collection = {description_geometry_collection, syntax_geometry_collection, arguments_geometry_collection, {}, returned_value_geometry_collection, examples_geometry_collection, introduced_in_geometry_collection, category_geometry_collection};
 

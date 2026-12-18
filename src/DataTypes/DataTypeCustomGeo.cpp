@@ -251,11 +251,11 @@ SELECT gc, toTypeName(gc), wkt(gc) FROM geo_collection;
 `Geometry` is a common type for all the types above. It is equivalent to a Variant of those types.
 
 <Note>
-`GeometryCollection` became a member of `Geometry` in version 26.12. It changed the representation of every `Geometry` column in the `Native` format, which is also the format of the native protocol (see the [format specification](/resources/develop-contribute/native-protocol/format#type-aliases)), whether the column contains collections or not.
+`GeometryCollection` became a member of `Geometry` in version 27.1. It changed the representation of every `Geometry` column in the `Native` format, which is also the format of the native protocol (see the [format specification](/resources/develop-contribute/native-protocol/format#type-aliases)), whether the column contains collections or not.
 
-- Tables of the `MergeTree` family written by the versions before 26.12 are read, merged and mutated as before. The `RowBinary` format and the text formats did not change.
-- A version before 26.12 and a version since 26.12 cannot exchange `Geometry` columns in the `Native` format. It applies to the files in this format, to the tables with the `StripeLog` engine, and to the data sent between a client and a server or between the servers of a cluster with different versions (a `SELECT` or an `INSERT` of such a column, a distributed query that transfers it). The reader usually reports an error. A version before 26.12 can also read wrong values from the data of a newer version without an error, so do not let it read such data.
-- A version before 26.12 cannot read a data part in the compact format that has a `Geometry` column and was written by a version since 26.12 (it reports an error), and it cannot read a column that contains a collection. A part in the wide format without collections is read.
+- Tables of the `MergeTree` family written by the versions before 27.1 are read, merged and mutated as before. The `RowBinary` format and the text formats did not change.
+- A version before 27.1 and a version since 27.1 cannot exchange `Geometry` columns in the `Native` format. It applies to the files in this format, to the tables with the `StripeLog` engine, and to the data sent between a client and a server or between the servers of a cluster with different versions (a `SELECT` or an `INSERT` of such a column, a distributed query that transfers it). The reader usually reports an error. A version before 27.1 can also read wrong values from the data of a newer version without an error, so do not let it read such data.
+- A version before 27.1 cannot read a data part in the compact format that has a `Geometry` column and was written by a version since 27.1 (it reports an error), and it cannot read a column that contains a collection. A part in the wide format without collections is read.
 
 If the tables have `Geometry` columns, upgrade the clients together with the servers, do not query these columns through a cluster while it runs different versions, and transfer the data between the versions in another format, such as `RowBinary` or `Parquet`.
 </Note>
