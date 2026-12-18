@@ -378,7 +378,8 @@ bool MaterializeStatisticsExecutor::tryCommit(
         for (const auto & [field_id, sketch] : sketches)
             if (!hasCurrentType(metadata_object, field_id, state.table_state->schema_id))
                 throw Exception(ErrorCodes::ABORTED, "MATERIALIZE STATISTICS: field {} was changed during the run", field_id);
-        SnapshotStatisticsNdv(metadata_object, snapshot, resolver, object_storage, context).write(sketches, statistics_path, field_ids);
+        SnapshotStatisticsNdv(metadata_object, snapshot, resolver, object_storage, context)
+            .write(sketches, statistics_path, /*union_with_parent=*/ false, field_ids);
 
         const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch());
         metadata_object->set(f_last_updated_ms, now.count());

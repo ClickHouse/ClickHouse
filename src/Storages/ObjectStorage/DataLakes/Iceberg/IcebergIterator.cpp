@@ -292,6 +292,7 @@ IcebergIterator::IcebergIterator(
     , data_snapshot(data_snapshot_)
     , persistent_components(persistent_components_)
     , manifest_filter_dag(makeManifestFilterDag(filter_dag_, local_context_))
+    , shared_file_pruners(std::make_shared<Iceberg::SharedManifestFilesPruners>())
     , callback(std::move(callback_))
     , added_after_sequence_number(added_after_sequence_number_)
 {
@@ -522,7 +523,8 @@ Iceberg::ManifestIteratorPtr IcebergIterator::createManifestIterator(
         table_state_snapshot->schema_id,
         data_snapshot->format_version,
         data_snapshot ? data_snapshot->legacy_schema_scope : nullptr,
-        data_snapshot ? data_snapshot->name_mapping : nullptr);
+        data_snapshot ? data_snapshot->name_mapping : nullptr,
+        shared_file_pruners);
 }
 
 struct IcebergIterator::PuffinFooterOnce
