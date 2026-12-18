@@ -9,8 +9,8 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 config="${CLICKHOUSE_TMP}/${CLICKHOUSE_TEST_UNIQUE_NAME}.xml"
 trap 'rm -f "$config"' EXIT
 
-# Encrypted values shorter than the 9-byte header of the codec.
-for value in 00 00000000000000ff; do
+# Encrypted values shorter than the 9-byte header of the codec, and a header declaring more data than the value holds.
+for value in 00 00000000000000ff 9600000000ffffffff; do
     cat > "$config" <<EOF
 <clickhouse>
     <encryption_codecs>
@@ -26,5 +26,5 @@ for value in 00 00000000000000ff; do
 </clickhouse>
 EOF
     $CLICKHOUSE_BINARY extract-from-config --config-file "$config" --user-accepts-empty-password default 2>&1 \
-        | grep -o -m1 "Cannot read encrypted text, it is shorter than the header of the codec"
+        | grep -o -m1 -E "Cannot read encrypted text, (it is shorter than the header of the codec|the declared size is larger than the value)"
 done
