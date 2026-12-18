@@ -11,6 +11,8 @@ import { BetaBadge } from "/snippets/components/BetaBadge/BetaBadge.jsx";
 
 import { ClickStackIntegrates } from '/snippets/components/ClickStackIntegrates/ClickStackIntegrates.jsx'
 
+import ManagedTelemetryCredentials from '/snippets/clickstack/_managed_telemetry_credentials.mdx';
+
 <ClickStackIntegrates signals={['logs', 'metrics', 'traces']} />
 
 Fluent Bit's `opentelemetry` output sends logs, metrics, and traces over OTLP/HTTP. Add it to the Fluent Bit you already run, and ClickHouse Observability receives the records your inputs collect today. Your inputs, filters, and other outputs stay as they are.
@@ -27,7 +29,7 @@ Fluent Bit's `opentelemetry` output sends logs, metrics, and traces over OTLP/HT
 
 <BetaBadge label="Beta offering" />
 
-Open ClickHouse Observability and go to **Team Settings → Data → Managed Telemetry**. Copy your OTLP HTTP endpoint and API key.
+<ManagedTelemetryCredentials />
 
 </Tab>
 <Tab title="Self-managed" id="self-managed">
