@@ -48,22 +48,21 @@ struct IcebergColumnSketches::ColumnSketch
 };
 
 IcebergColumnSketches::IcebergColumnSketches(const Block & header, const Poco::JSON::Array::Ptr & schema_fields)
-    : runner((getParquetEncoderThreadPool().initializeWithDefaultSettingsIfNotInitialized(), getParquetEncoderThreadPool().get()), ThreadName::PARQUET_ENCODER)
+    : runner((getFormatEncodingThreadPool().initializeWithDefaultSettingsIfNotInitialized(), getFormatEncodingThreadPool().get()), ThreadName::FORMAT_ENCODER)
 {
+    std::unordered_map<String, Int32> field_name_to_id;
+    for (unsigned i = 0; i < schema_fields->size(); ++i)
+    {
+        const auto field = schema_fields->getObject(i);
+        field_name_to_id.emplace(field->getValue<String>(Iceberg::f_name), field->getValue<Int32>(Iceberg::f_id));
+    }
     for (size_t position = 0; position < header.columns(); ++position)
     {
         const auto & column = header.getByPosition(position);
         if (!PuffinColumnThetaSketch::isSupportedType(column.type))
             continue;
-        for (unsigned i = 0; i < schema_fields->size(); ++i)
-        {
-            const auto field = schema_fields->getObject(i);
-            if (field->getValue<String>(Iceberg::f_name) == column.name)
-            {
-                sketches.push_back({position, field->getValue<Int32>(Iceberg::f_id), PuffinColumnThetaSketch(column.type)});
-                break;
-            }
-        }
+        if (const auto it = field_name_to_id.find(column.name); it != field_name_to_id.end())
+            sketches.push_back({position, it->second, PuffinColumnThetaSketch(column.type)});
     }
 }
 
@@ -151,21 +150,24 @@ public:
     {
     }
 
+    /// Whether `readParentSketches` of a commit on the snapshot `parent_snapshot_id` of `metadata` returns sketches.
+    [[nodiscard]] static bool canReadParentSketches(const Poco::JSON::Object::Ptr & metadata, Int64 parent_snapshot_id)
+    {
+        return !mayHaveRows(metadata, parent_snapshot_id) || findStatisticsEntry(metadata, parent_snapshot_id);
+    }
+
     /// Nothing if the parent snapshot has rows but no sketches.
     [[nodiscard]] std::optional<ParentSketches> readParentSketches() const
     {
         const Int64 parent_snapshot_id
             = snapshot->has(Iceberg::f_parent_snapshot_id) ? snapshot->getValue<Int64>(Iceberg::f_parent_snapshot_id) : -1;
-        if (parent_snapshot_id == -1)
-            return ParentSketches{};
-        const auto parent_snapshot = findSnapshot(parent_snapshot_id);
-        const auto summary = parent_snapshot ? parent_snapshot->getObject(Iceberg::f_summary) : nullptr;
-        if (summary && summary->has(Iceberg::f_total_records) && summary->getValue<String>(Iceberg::f_total_records) == "0")
+        if (!mayHaveRows(metadata, parent_snapshot_id))
             return ParentSketches{};
 
-        const auto parent_entry = findStatisticsEntry(parent_snapshot_id);
+        const auto parent_entry = findStatisticsEntry(metadata, parent_snapshot_id);
         if (!parent_entry)
             return {};
+        const auto parent_snapshot = findSnapshot(metadata, parent_snapshot_id);
         const auto parent_path
             = resolver.resolve(Iceberg::IcebergPathFromMetadata::deserialize(parent_entry->getValue<String>(Iceberg::f_statistics_path)));
         RelativePathWithMetadata object_info(parent_path);
@@ -187,8 +189,9 @@ public:
         return parent;
     }
 
-    /// Writes `sketches` as the Puffin file `path` and registers it in the `statistics` of the metadata.
-    void write(const SketchByFieldId & sketches, const Iceberg::IcebergPathFromMetadata & path)
+    /// Writes `sketches` as the Puffin file `path` and registers it in the `statistics` of the metadata, in place of the
+    /// parent snapshot's entry if `union_with_parent`.
+    void write(const SketchByFieldId & sketches, const Iceberg::IcebergPathFromMetadata & path, bool union_with_parent)
     {
         const Int64 snapshot_id = snapshot->getValue<Int64>(Iceberg::f_metadata_snapshot_id);
         /// Format version 1 has no sequence numbers.
@@ -217,17 +220,31 @@ public:
         statistics_entry->set(Iceberg::f_file_footer_size_in_bytes, footer_size);
         statistics_entry->set(Iceberg::f_blob_metadata, blob_metadata);
 
-        auto statistics_entries = metadata->getArray(Iceberg::f_statistics);
-        if (!statistics_entries)
+        const Int64 replaced_snapshot_id = union_with_parent ? snapshot->optValue<Int64>(Iceberg::f_parent_snapshot_id, -1) : -1;
+        const auto entries = metadata->getArray(Iceberg::f_statistics);
+        Poco::JSON::Array::Ptr statistics_entries = new Poco::JSON::Array;
+        for (unsigned i = 0; entries && i < entries->size(); ++i)
         {
-            statistics_entries = new Poco::JSON::Array;
-            metadata->set(Iceberg::f_statistics, statistics_entries);
+            const auto entry = entries->getObject(i);
+            if (entry->getValue<Int64>(Iceberg::f_metadata_snapshot_id) != replaced_snapshot_id)
+                statistics_entries->add(entry);
         }
         statistics_entries->add(statistics_entry);
+        metadata->set(Iceberg::f_statistics, statistics_entries);
     }
 
 private:
-    [[nodiscard]] Poco::JSON::Object::Ptr findStatisticsEntry(Int64 snapshot_id) const
+    /// False for no snapshot and for a snapshot whose summary says it has no rows.
+    [[nodiscard]] static bool mayHaveRows(const Poco::JSON::Object::Ptr & metadata, Int64 snapshot_id)
+    {
+        if (snapshot_id == -1)
+            return false;
+        const auto snapshot = findSnapshot(metadata, snapshot_id);
+        const auto summary = snapshot ? snapshot->getObject(Iceberg::f_summary) : nullptr;
+        return !summary || !summary->has(Iceberg::f_total_records) || summary->getValue<String>(Iceberg::f_total_records) != "0";
+    }
+
+    [[nodiscard]] static Poco::JSON::Object::Ptr findStatisticsEntry(const Poco::JSON::Object::Ptr & metadata, Int64 snapshot_id)
     {
         const auto statistics_entries = metadata->getArray(Iceberg::f_statistics);
         for (unsigned i = 0; statistics_entries && i < statistics_entries->size(); ++i)
@@ -239,7 +256,7 @@ private:
         return nullptr;
     }
 
-    [[nodiscard]] Poco::JSON::Object::Ptr findSnapshot(Int64 snapshot_id) const
+    [[nodiscard]] static Poco::JSON::Object::Ptr findSnapshot(const Poco::JSON::Object::Ptr & metadata, Int64 snapshot_id)
     {
         const auto snapshots = metadata->getArray(Iceberg::f_snapshots);
         for (unsigned i = 0; snapshots && i < snapshots->size(); ++i)
@@ -391,7 +408,7 @@ std::optional<String> writeStatisticsNdv(
 
         const auto path = generator.generateStatisticsFileName(snapshot_id);
         statistics_file_path = resolver.resolve(path);
-        snapshot_statistics.write(sketches, path);
+        snapshot_statistics.write(sketches, path, union_with_parent);
         LOG_DEBUG(log, "Snapshot {}: wrote statistics file {} with {} columns", snapshot_id, statistics_file_path, sketches.size());
         return statistics_file_path;
     }
@@ -458,6 +475,23 @@ std::optional<String> writeIcebergTableStatisticsNdv(
         return result;
     };
     return writeStatisticsNdv(union_sketches, union_with_parent, metadata, snapshot, generator, resolver, object_storage, context);
+}
+
+bool canWriteIcebergTableStatisticsNdvOnCurrentSnapshot(const Poco::JSON::Object::Ptr & metadata)
+{
+    if (!metadata->has(Iceberg::f_current_snapshot_id) || metadata->isNull(Iceberg::f_current_snapshot_id))
+        return true;
+    /// Malformed metadata fails the statistics write, not the commit, as in `writeStatisticsNdv`.
+    try
+    {
+        return SnapshotStatisticsNdv::canReadParentSketches(metadata, metadata->getValue<Int64>(Iceberg::f_current_snapshot_id));
+    }
+    catch (...)
+    {
+        tryLogCurrentException(
+            getLogger("IcebergTableStatisticsNdv"), "Cannot read the statistics of the current snapshot, no statistics will be written");
+        return false;
+    }
 }
 
 bool shouldWriteIcebergTableStatisticsNdv(const ContextPtr & context, const std::shared_ptr<DataLake::ICatalog> & catalog)
