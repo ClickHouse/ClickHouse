@@ -9,6 +9,7 @@
 #include <Parsers/ASTSelectQuery.h>
 #include <Analyzer/InDepthQueryTreeVisitor.h>
 
+#include <Common/DateLUTImpl.h>
 #include <Common/checkStackSize.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnDynamic.h>
