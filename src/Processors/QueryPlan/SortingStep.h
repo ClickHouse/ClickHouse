@@ -112,6 +112,8 @@ public:
     [[nodiscard]] UInt64 getLimit() const { return limit; }
     /// Add limit or change it to lower value.
     void updateLimit(size_t limit_);
+    /// the step above needs only the first rows and the rows equal to the last of them
+    void setLimitWithTies(UInt64 limit_with_ties_);
 
     [[nodiscard]] const SortDescription & getSortDescription() const override { return result_description; }
 
@@ -171,7 +173,8 @@ public:
         UInt64 limit_,
         bool skip_partial_sort = false,
         TopKThresholdTrackerPtr threshold_tracker = nullptr,
-        bool sort_totals = false);
+        bool sort_totals = false,
+        bool with_ties = false);
 
     void serializeSettings(QueryPlanSerializationSettings & settings, UInt64 version) const override;
     void serialize(Serialization & ctx) const override;
@@ -209,6 +212,12 @@ public:
     void describePipeline(FormatSettings & settings) const override;
 
 private:
+    /// only a plain full sort without a limit of its own keeps ties
+    [[nodiscard]] bool usesLimitWithTies() const
+    {
+        return type == Type::Full && limit == 0 && limit_with_ties != 0 && partition_by_description.empty() && limit_by_columns.empty();
+    }
+
     void scatterByPartitionIfNeeded(QueryPipelineBuilder& pipeline);
     void updateOutputHeader() override;
 
@@ -221,7 +230,7 @@ private:
         QueryPipelineBuilder & pipeline,
         const Settings & sort_settings,
         const SortDescription & result_sort_desc,
-        UInt64 limit_, TopKThresholdTrackerPtr threshold_tracker, bool sort_totals);
+        UInt64 limit_, TopKThresholdTrackerPtr threshold_tracker, bool sort_totals, bool with_ties);
 
     void mergingSorted(
         QueryPipelineBuilder & pipeline,
@@ -265,6 +274,7 @@ private:
     bool is_partial_top_n = false;
 
     UInt64 limit;
+    UInt64 limit_with_ties = 0;
     bool always_read_till_end = false;
     bool use_buffering = false;
     bool apply_virtual_row_conversions = false;

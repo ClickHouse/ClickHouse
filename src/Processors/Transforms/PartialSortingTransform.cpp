@@ -37,7 +37,7 @@ ColumnRawPtrs extractRawColumns(const Block & block, const SortDescriptionWithPo
 
 size_t getFilterMask(const ColumnRawPtrs & raw_block_columns, const Columns & threshold_columns,
                      const SortDescription & description, size_t num_rows, IColumn::Filter & filter,
-                     PaddedPODArray<UInt64> & rows_to_compare, PaddedPODArray<Int8> & compare_results)
+                     PaddedPODArray<UInt64> & rows_to_compare, PaddedPODArray<Int8> & compare_results, bool keep_equal)
 {
     filter.resize(num_rows);
     compare_results.resize(num_rows);
@@ -69,7 +69,7 @@ size_t getFilterMask(const ColumnRawPtrs & raw_block_columns, const Columns & th
     for (size_t i = 0; i < num_rows; ++i)
     {
         /// Leave only rows that are less then row from rhs.
-        filter[i] = compare_results[i] < 0;
+        filter[i] = compare_results[i] < (keep_equal ? 1 : 0);
         result_size_hint += filter[i];
     }
 
@@ -206,10 +206,12 @@ void TopKThresholdCollector::add(const IColumn & sorted, size_t rows)
 
 PartialSortingTransform::PartialSortingTransform(
     SharedHeader header_, const SortDescription & description_, UInt64 limit_,
-    TopKThresholdTrackerPtr threshold_tracker_, TopKThresholdCollectorPtr threshold_collector_)
+    TopKThresholdTrackerPtr threshold_tracker_, TopKThresholdCollectorPtr threshold_collector_, bool with_ties_)
     : ISimpleTransform(header_, header_, false)
     , description(description_)
     , limit(limit_)
+    , with_ties(with_ties_)
+    , has_collation(std::ranges::any_of(description_, [](const auto & column) { return column.collator != nullptr; }))
     , threshold_tracker(threshold_tracker_)
     , threshold_collector(threshold_collector_)
 {
@@ -256,7 +258,7 @@ void PartialSortingTransform::transform(Chunk & chunk)
 
         size_t result_size_hint = getFilterMask(
                 block_columns, sort_description_threshold_columns,
-                description, rows_num, filter, rows_to_compare, compare_results);
+                description, rows_num, filter, rows_to_compare, compare_results, with_ties);
 
         /// Everything was filtered. Skip whole chunk.
         if (result_size_hint == 0)
@@ -269,7 +271,9 @@ void PartialSortingTransform::transform(Chunk & chunk)
         }
     }
 
-    sortBlock(block, description, limit);
+    /// a partial sort of most of a block is slower than a full one, the merge cuts it
+    const bool sort_fully = with_ties && limit > block.rows() / 3;
+    sortBlock(block, description, sort_fully ? 0 : limit, IColumn::PermutationSortStability::Unstable, with_ties);
 
     if (threshold_collector && block.rows())
         threshold_collector->add(
@@ -278,7 +282,7 @@ void PartialSortingTransform::transform(Chunk & chunk)
             block.rows());
 
     /// Check if we can use this block for optimization.
-    if ((min_limit_for_partial_sort_optimization <= limit || threshold_tracker) && limit <= block.rows())
+    if (!has_collation && (min_limit_for_partial_sort_optimization <= limit || threshold_tracker) && limit <= block.rows())
     {
         /** If we filtered more than limit rows from block take block last row.
           * Otherwise take last limit row.

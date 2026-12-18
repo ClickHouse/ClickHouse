@@ -340,6 +340,13 @@ void SortingStep::updateLimit(size_t limit_)
         use_buffering = false;
 }
 
+void SortingStep::setLimitWithTies(UInt64 limit_with_ties_)
+{
+    limit_with_ties = limit_with_ties_;
+    if (limit_with_ties)
+        transform_traits.preserves_number_of_rows = false;
+}
+
 void SortingStep::convertToFinishSorting(SortDescription prefix_description_, bool use_buffering_, bool apply_virtual_row_conversions_)
 {
     type = Type::FinishSorting;
@@ -538,7 +545,7 @@ void SortingStep::mergingSorted(
 }
 
 void SortingStep::mergeSorting(
-    QueryPipelineBuilder & pipeline, const Settings & sort_settings, const SortDescription & result_sort_desc, UInt64 limit_, TopKThresholdTrackerPtr threshold_tracker, bool sort_totals)
+    QueryPipelineBuilder & pipeline, const Settings & sort_settings, const SortDescription & result_sort_desc, UInt64 limit_, TopKThresholdTrackerPtr threshold_tracker, bool sort_totals, bool with_ties)
 {
     bool increase_sort_description_compile_attempts = !sort_totals;
     const size_t num_streams = sort_totals ? 1 : pipeline.getNumStreams();
@@ -592,7 +599,8 @@ void SortingStep::mergeSorting(
                 sort_settings.max_bytes_in_query_before_external_sort,
                 min_bytes_in_block_before_external_sort,
                 tmp_data_on_disk,
-                sort_settings.min_free_disk_space, sort_settings.max_external_merge_fan_in, threshold_tracker);
+                sort_settings.min_free_disk_space, sort_settings.max_external_merge_fan_in, threshold_tracker,
+                with_ties ? MergeSorter::Mode::WithTies : MergeSorter::Mode::PreserveRows);
         });
 }
 
@@ -603,7 +611,8 @@ void SortingStep::fullSortStreams(
     const UInt64 limit_,
     const bool skip_partial_sort,
     TopKThresholdTrackerPtr threshold_tracker,
-    const bool sort_totals)
+    const bool sort_totals,
+    const bool with_ties)
 {
     const auto sorted_stream_type = sort_totals ? QueryPipelineBuilder::StreamType::Totals : QueryPipelineBuilder::StreamType::Main;
 
@@ -617,7 +626,7 @@ void SortingStep::fullSortStreams(
                 if (stream_type != sorted_stream_type)
                     return nullptr;
 
-                return std::make_shared<PartialSortingTransform>(header, result_sort_desc, limit_, threshold_tracker, threshold_collector);
+                return std::make_shared<PartialSortingTransform>(header, result_sort_desc, limit_, threshold_tracker, threshold_collector, with_ties);
             });
 
         StreamLocalLimits limits;
@@ -634,7 +643,7 @@ void SortingStep::fullSortStreams(
             });
     }
 
-    mergeSorting(pipeline, sort_settings, result_sort_desc, limit_, threshold_tracker, sort_totals);
+    mergeSorting(pipeline, sort_settings, result_sort_desc, limit_, threshold_tracker, sort_totals, with_ties);
 }
 
 /// With all-constant keys every row ties, so a merge drains its inputs one after another, and a fan-out
@@ -656,7 +665,11 @@ void SortingStep::fullSort(QueryPipelineBuilder & pipeline, const SortDescriptio
     scatterByPartitionIfNeeded(pipeline);
     scatter_stage = collector.detachProcessors(static_cast<size_t>(SortingStage::Scatter));
 
-    fullSortStreams(pipeline, sort_settings, result_sort_desc, limit_, skip_partial_sort, threshold_tracker);
+    /// each stream keeps its ties, so the merge of the streams takes no limit
+    const bool with_ties = usesLimitWithTies();
+    fullSortStreams(
+        pipeline, sort_settings, result_sort_desc, with_ties ? limit_with_ties : limit_, skip_partial_sort, threshold_tracker,
+        /*sort_totals=*/ false, with_ties);
 
     addPerStreamLimitByIfNeeded(pipeline, result_sort_desc);
 
@@ -818,6 +831,8 @@ void SortingStep::describeActions(FormatSettings & settings) const
 
     if (limit)
         settings.out << prefix << "Limit " << limit << '\n';
+    else if (usesLimitWithTies())
+        settings.out << prefix << "Limit " << limit_with_ties << " with ties\n";
 
     if (skip_scatter_by_partition)
         settings.out << prefix << "Skip scatter by partition: 1\n";
@@ -856,6 +871,8 @@ void SortingStep::describeActions(JSONBuilder::JSONMap & map) const
 
     if (limit)
         map.add("Limit", limit);
+    else if (usesLimitWithTies())
+        map.add("Limit With Ties", limit_with_ties);
 
     if (skip_scatter_by_partition)
         map.add("Skip scatter by partition", true);
@@ -999,6 +1016,7 @@ QueryPlanStepPtr SortingStep::clone() const
     else
         cloned = std::make_unique<SortingStep>(
             input_headers.front(), result_description, partition_by_description, limit, sort_settings);
+    cloned->limit_with_ties = limit_with_ties;
     cloned->always_read_till_end = always_read_till_end;
     cloned->is_partial_top_n = is_partial_top_n;
     cloned->is_window_sorting = is_window_sorting;
